@@ -23,7 +23,7 @@ fn convert_pfn(val: &Sv) -> Sv {
     } else if num::numify_warn(val, "numeric eq (==)").to_num() == 1.0 {
         "On".into()
     } else {
-        format!("On ({})", val.to_text()).into()
+        [b"On (", &val.to_pstr()[..], b")"].concat().into()
     }
 }
 
@@ -360,6 +360,7 @@ mod tests {
     fn personal_functions() {
         let print = |v: i64| convert_pfn(&v.into()).to_text();
         assert_eq!([0, 1, 2].map(print), ["Off", "On", "On (2)"]);
+        assert_eq!(convert_pfn(&Sv::from(b"\xe9".to_vec())).data(), b"On (\xe9)"[..]);
         assert_eq!(["on", "OFF", "x"].map(|v| convert_pfn_inv(&v.into()).to_text()), ["1", "0", ""]);
     }
 }

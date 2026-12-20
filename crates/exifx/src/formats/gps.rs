@@ -288,9 +288,14 @@ mod tests {
             ("0 0 3600", "01:00:00"),
             ("10", "10:00:00"),
             ("", "00:00:00"),
+            ("-1 2 3", "00:-57:-57"),
         ] {
             assert_eq!(convert_time_stamp(&val.into()), expected, "{val}");
         }
+        let (time, warnings) = crate::perl::collect_warnings(|| convert_time_stamp(&"1 x y".into()));
+        assert_eq!(time, "01:00:00");
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[1], "Argument \"y\" isn't numeric in addition (+)\n");
         for (val, expected) in [
             ("14:27:07.24", "14:27:07.24"),
             ("14:27:07.123456789", "14:27:07.123457"),
