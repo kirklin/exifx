@@ -93,7 +93,8 @@ fn process_flir_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             if let Some(v) = escaped.replace_all(&val, |c| unescape_flir(&c[1])) {
                 val = v;
             }
-            val = et.decode(&val, "UTF8");
+            // (the original doesn't use the result, so the text stays UTF-8 for any character set)
+            et.decode(&val, "UTF8");
         }
         if !tags.contains(&id) {
             add_tag_to_table(tags, &id, TagInfo::new(id.clone()), false);
@@ -357,6 +358,22 @@ mod tests {
         assert_eq!(unescape_flir(b"0041"), "A");
         assert_eq!(unescape_flir(b"\\"), "\\");
         assert_eq!(unescape_flir(b"d800"), &b"\xed\xa0\x80"[..]);
+    }
+
+    /// ExifTool converts the text to another character set, but doesn't use the result.
+    #[test]
+    fn text_with_unicode() {
+        let mut et = ExifTool::new();
+        et.init();
+        et.options.charset = "Latin".into();
+        let text = br#".01.label unicode "Gr\00fc\00dfe \20ac \041f"
+.02.label text "x\\y""#;
+        let text = [&[0; 12][..], text].concat();
+        et.process_directory(&mut DirInfo::from_data(text), table("FLIR::TextInfo"));
+        let value = |tag: &str| et.value.get(tag.as_bytes()).map(Sv::to_text).unwrap_or_default();
+        assert_eq!(value("Label01"), "Gr\u{fc}\u{df}e \u{20ac} \u{41f}");
+        assert_eq!(value("Label02"), r"x\\y");
+        assert_eq!(value("Warning"), "Some character(s) could not be encoded in Latin");
     }
 
     #[test]
