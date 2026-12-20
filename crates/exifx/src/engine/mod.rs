@@ -34,7 +34,7 @@ pub mod filetype;
 pub mod found;
 pub mod functions;
 pub mod generate;
-mod geolocate;
+pub(crate) mod geolocate;
 pub mod globals;
 pub mod image_hash;
 pub mod info;

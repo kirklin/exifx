@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Geolocation tags: the city for the position or place names in a file (from
-//! `DoneExtract`).
+//! `DoneExtract`), and the tags to write for a place.
 
+use super::out::OutFile;
 use super::{globals, ExifTool};
 use crate::formats::geolocation::{self, SearchOptions};
 use crate::perl::{catch_warnings, num, regex, PStr, Sv};
@@ -95,6 +96,92 @@ impl Place {
     }
 }
 
+/// Tags of a place in each group. (The more general groups XMP and QuickTime are not in this
+/// lookup.)
+const TAG_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "xmp-iptcext",
+        &[
+            "LocationShownCity",
+            "LocationShownProvinceState",
+            "LocationShownCountryCode",
+            "LocationShownCountryName",
+            "LocationShownGPSLatitude",
+            "LocationShownGPSLongitude",
+        ],
+    ),
+    ("xmp-photoshop", &["City", "State", "Country"]),
+    ("xmp-iptccore", &["CountryCode"]),
+    ("iptc", &["City", "Province-State", "Country-PrimaryLocationCode", "Country-PrimaryLocationName"]),
+    ("gps", &["GPSLatitude", "GPSLongitude", "GPSLatitudeRef", "GPSLongitudeRef"]),
+    ("xmp-exif", &["GPSLatitude", "GPSLongitude"]),
+    ("itemlist", &["GPSCoordinates"]),
+    ("userdata", &["GPSCoordinates"]),
+];
+
+/// Get a list of tags to write when setting `Geolocate`. `want_group` has the groups to write,
+/// separated by colons. `write_gps` says whether to write the position (true) or the names of
+/// the place (false); all tags are returned if it is `None` (to delete them).
+///
+/// @perl Image::ExifTool::GetGeolocateTags
+pub fn geolocate_tags(want_group: &[u8], write_gps: Option<bool>) -> Vec<String> {
+    let has_group = !want_group.is_empty() && want_group != b"0";
+    let mut groups: Vec<String> = Vec::new();
+    if has_group {
+        let names = want_group.split(|&b| b == b':');
+        groups.extend(names.map(|g| String::from_utf8_lossy(g).to_ascii_lowercase()));
+    }
+    let is_wanted = |groups: &[String], name: &str| groups.iter().any(|g| g == name);
+    if is_wanted(&groups, "exif") && !is_wanted(&groups, "gps") {
+        groups.push("gps".into());
+    }
+    let has = |name: &str| is_wanted(&groups, name);
+    // set specific City and GPS tags
+    let mut tags: Vec<String> = Vec::new();
+    for group in &groups {
+        if let Some((_, names)) = TAG_GROUPS.iter().find(|(g, _)| g == group) {
+            tags.extend(names.iter().map(|name| format!("{group}:{name}")));
+        }
+    }
+    // set default XMP City tags if necessary
+    if write_gps != Some(true) {
+        if has("keys") {
+            tags.push("Keys:LocationName".into());
+        }
+        if has("xmp") || (tags.is_empty() && !has("quicktime")) {
+            let names = ["XMP:City", "XMP:State", "XMP:CountryCode", "XMP:Country", "Keys:LocationName"];
+            tags.extend(names.map(String::from));
+        }
+    }
+    let write_gps = write_gps.unwrap_or(true); // (delete both City and GPS)
+    if write_gps && has("keys") {
+        tags.push("Keys:GPSCoordinates".into());
+    }
+    // set default QuickTime tag if necessary
+    let did_qt = tags.iter().any(|t| t.ends_with("GPSCoordinates"));
+    if (has("quicktime") && !did_qt) || (write_gps && tags.is_empty() && !has("xmp")) {
+        tags.push("QuickTime:GPSCoordinates".into());
+    }
+    // set default GPS tags if necessary
+    if write_gps {
+        if has("xmp") && !has("xmp-exif") {
+            tags.extend(["XMP:GPSLatitude", "XMP:GPSLongitude"].map(String::from));
+        }
+        if !has_group {
+            tags.extend(["GPSLatitude", "GPSLongitude", "GPSLatitudeRef", "GPSLongitudeRef"].map(String::from));
+        }
+    }
+    tags
+}
+
+crate::subs! { "Image::ExifTool" =>
+    List GetGeolocateTags = |_, a| {
+        let group = a.get(1).map(Sv::to_pstr).unwrap_or_default();
+        let write_gps = a.get(2).filter(|v| v.is_defined()).map(Sv::truthy);
+        geolocate_tags(&group, write_gps).into_iter().map(Sv::from).collect()
+    };
+}
+
 impl ExifTool {
     /// Generate geolocation tags as specified by the `Geolocation` option.
     pub(super) fn geolocation_tags(&mut self) {
@@ -147,11 +234,10 @@ impl ExifTool {
         geolocation::load();
         if self.options.verbose.truthy() {
             // (this is always printed on the standard output)
-            self.options.text_out.flush();
-            match geolocation::db_info() {
-                Some(i) => println!("Loaded {i}"),
-                None => println!("Error loading Geolocation.dat"),
-            }
+            OutFile::stdout().write(match geolocation::db_info() {
+                Some(info) => [b"Loaded ", &info[..], b"\n"].concat(),
+                None => b"Error loading Geolocation.dat\n".to_vec(),
+            });
         }
         globals::set_warning(None);
         self.vprint(0, [b"Geolocation arguments: '", &arg[..], b"'\n"].concat());
@@ -176,21 +262,14 @@ impl ExifTool {
                 self.next_doc();
             }
             let geo = geolocation::get_entry(city, &lang, false).unwrap_or_default();
-            let feature_type = geo.feature_type.unwrap_or_default();
-            for (tag, val, is_optional) in [
-                ("GeolocationCity", geo.city, false),
-                ("GeolocationRegion", geo.region, true),
-                ("GeolocationSubregion", geo.subregion, true),
-                ("GeolocationCountryCode", geo.country_code, false),
-                ("GeolocationCountry", geo.country, true),
-                ("GeolocationTimeZone", geo.time_zone, true),
-                ("GeolocationFeatureCode", geo.feature_code, false),
-                ("GeolocationFeatureType", feature_type, true),
-            ] {
-                if !is_optional || Sv::from(&val).truthy() {
-                    self.found_tag(tag, val);
-                }
-            }
+            self.found_tag("GeolocationCity", geo.city);
+            self.found_optional("GeolocationRegion", geo.region);
+            self.found_optional("GeolocationSubregion", geo.subregion);
+            self.found_tag("GeolocationCountryCode", geo.country_code);
+            self.found_optional("GeolocationCountry", geo.country);
+            self.found_optional("GeolocationTimeZone", geo.time_zone);
+            self.found_tag("GeolocationFeatureCode", geo.feature_code);
+            self.found_optional("GeolocationFeatureType", geo.feature_type);
             self.found_tag("GeolocationPopulation", geo.population);
             self.found_tag("GeolocationPosition", [&geo.latitude[..], b" ", &geo.longitude].concat());
             if let Some((distance, bearing)) = found.distances.as_ref().and_then(|d| d.get(i)) {
@@ -202,5 +281,84 @@ impl ExifTool {
             }
         }
         self.doc_num = Sv::Undef;
+    }
+
+    /// Add a tag, unless the name is missing or empty.
+    fn found_optional(&mut self, tag: &str, name: Option<PStr>) {
+        if let Some(name) = name.map(Sv::Str).filter(Sv::truthy) {
+            self.found_tag(tag, name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (All values are from ExifTool.)
+    #[test]
+    fn tags_to_write() {
+        for (group, write_gps, tags) in [
+            (
+                "",
+                None,
+                "XMP:City XMP:State XMP:CountryCode XMP:Country Keys:LocationName GPSLatitude GPSLongitude \
+                    GPSLatitudeRef GPSLongitudeRef",
+            ),
+            ("0", Some(false), "XMP:City XMP:State XMP:CountryCode XMP:Country Keys:LocationName"),
+            ("", Some(true), "QuickTime:GPSCoordinates GPSLatitude GPSLongitude GPSLatitudeRef GPSLongitudeRef"),
+            ("EXIF", Some(true), "gps:GPSLatitude gps:GPSLongitude gps:GPSLatitudeRef gps:GPSLongitudeRef"),
+            (
+                "XMP",
+                None,
+                "XMP:City XMP:State XMP:CountryCode XMP:Country Keys:LocationName XMP:GPSLatitude \
+                    XMP:GPSLongitude",
+            ),
+            ("XMP", Some(true), "XMP:GPSLatitude XMP:GPSLongitude"),
+            (
+                "xmp:xmp-exif",
+                Some(false),
+                "xmp-exif:GPSLatitude xmp-exif:GPSLongitude XMP:City XMP:State XMP:CountryCode XMP:Country \
+                    Keys:LocationName",
+            ),
+            (
+                "xmp-photoshop:xmp-iptcCore",
+                Some(false),
+                "xmp-photoshop:City xmp-photoshop:State xmp-photoshop:Country xmp-iptccore:CountryCode",
+            ),
+            (
+                "IPTC",
+                Some(false),
+                "iptc:City iptc:Province-State iptc:Country-PrimaryLocationCode \
+                    iptc:Country-PrimaryLocationName",
+            ),
+            ("QuickTime", Some(false), "QuickTime:GPSCoordinates"),
+            ("ItemList:QuickTime", Some(true), "itemlist:GPSCoordinates"),
+            ("Keys", None, "Keys:LocationName Keys:GPSCoordinates"),
+            (
+                "Keys:XMP",
+                Some(false),
+                "Keys:LocationName XMP:City XMP:State XMP:CountryCode XMP:Country Keys:LocationName",
+            ),
+            (
+                "UserData:EXIF:IPTC",
+                Some(true),
+                "userdata:GPSCoordinates iptc:City iptc:Province-State iptc:Country-PrimaryLocationCode \
+                    iptc:Country-PrimaryLocationName gps:GPSLatitude gps:GPSLongitude gps:GPSLatitudeRef \
+                    gps:GPSLongitudeRef",
+            ),
+            ("QuickTime:XMP", Some(true), "QuickTime:GPSCoordinates XMP:GPSLatitude XMP:GPSLongitude"),
+            ("Other", Some(true), "QuickTime:GPSCoordinates"),
+            ("quicktime:keys", Some(false), "Keys:LocationName QuickTime:GPSCoordinates"),
+            (
+                "xmp-iptcExt",
+                Some(true),
+                "xmp-iptcext:LocationShownCity xmp-iptcext:LocationShownProvinceState \
+                    xmp-iptcext:LocationShownCountryCode xmp-iptcext:LocationShownCountryName \
+                    xmp-iptcext:LocationShownGPSLatitude xmp-iptcext:LocationShownGPSLongitude",
+            ),
+        ] {
+            assert_eq!(geolocate_tags(group.as_bytes(), write_gps).join(" "), tags, "{group}, {write_gps:?}");
+        }
     }
 }

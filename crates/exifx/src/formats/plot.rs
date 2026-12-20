@@ -101,8 +101,10 @@ impl Default for Plot {
     ///
     /// @perl Image::ExifTool::Plot::new
     fn default() -> Plot {
+        // (each plot must have its own lists)
+        let copy = |v: Sv| v.as_list().map(|l| Sv::list(l.clone())).unwrap_or_else(|| v.clone());
         // (names with capital letters aren't settings)
-        let settings = pdata!("Plot.pm/defaults").iter().map(|(k, v)| (PStr::from(k), v.to_sv()));
+        let settings = pdata!("Plot.pm/defaults").iter().map(|(k, v)| (PStr::from(k), copy(v.to_sv())));
         Plot {
             error: None,
             warning: None,
