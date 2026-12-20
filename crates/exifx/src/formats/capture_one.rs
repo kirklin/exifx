@@ -132,8 +132,10 @@ pub fn process_eip(et: &mut ExifTool, zip: &mut Zip) {
             // process Capture One Settings files
             process_cos(et, &mut DirInfo { dir_start: None, ..DirInfo::from_data(data) }, Table::none());
         } else {
-            // TODO(port): set HtmlDump error ("Sorry, can't dump images embedded in ZIP files")
-            // because it doesn't work with embedded files
+            // set HtmlDump error if necessary because it doesn't work with embedded files
+            if let Some(dump) = &mut et.html_dump {
+                dump.error = Some("Sorry, can't dump images embedded in ZIP files".into());
+            }
             // process IIQ, JPEG and TIFF images
             et.extract_embedded(Raf::from_data(data));
         }
