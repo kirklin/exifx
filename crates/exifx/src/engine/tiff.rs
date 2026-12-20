@@ -367,12 +367,13 @@ impl ExifTool {
         if !version.truthy() {
             return;
         }
-        let version = version.to_text();
-        let known = rx!(r"^(\d+) (\d+)").captures(version.as_bytes()).is_some_and(|c| {
+        let version = version.to_pstr();
+        let known = rx!(r"^(\d+) (\d+)").captures(&version).is_some_and(|c| {
             Sv::from([&c[1], b".", &c[2]].concat()).to_num() <= 1.7
         });
         if !known {
-            self.error_minor(format!("DNG Version {} not yet tested", version.replace(' ', ".")), true);
+            let version: Vec<u8> = version.iter().map(|b| if *b == b' ' { b'.' } else { *b }).collect();
+            self.error_minor([b"DNG Version ", &version[..], b" not yet tested"].concat(), true);
         }
     }
 

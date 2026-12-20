@@ -43,10 +43,10 @@ impl IfdWriter<'_> {
     }
 
     /// Value of the `Start` or `Base` expression of a sub-directory.
-    fn eval_dir(&mut self, expr: &Expr, vars: &[(&'static str, i64)]) -> Sv {
+    fn eval_dir<const N: usize>(&mut self, expr: &Expr, vars: [(&'static str, Sv); N]) -> Sv {
         let mut scope = Vars::new();
         for (name, val) in vars {
-            scope.set(name, *val);
+            scope.set(name, val);
         }
         self.et.eval_expr(expr, &mut scope).unwrap_or_default()
     }
@@ -189,7 +189,7 @@ impl IfdWriter<'_> {
         if table.process_proc().is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData")) {
             let mut loc = 0;
             if let Some(start) = sub.as_ref().and_then(|s| s.start.clone()) {
-                let start = self.eval_dir(&start, &[("valuePtr", old.ptr)]).to_int();
+                let start = self.eval_dir(&start, [("valuePtr", old.ptr.into())]).to_int();
                 loc = start - old.ptr;
                 dir.dir_start = Some(start);
                 dir.dir_len = Some(dir.len() - loc);
@@ -309,7 +309,8 @@ impl IfdWriter<'_> {
         let mut start = pointer.to_int() - self.data_pos;
         let mut header_len = 0;
         if let Some(expr) = &sub.start {
-            let new_start = self.eval_dir(expr, &[("val", pointer.to_int())]);
+            // (the pointer is undefined if the value is too short for the format)
+            let new_start = self.eval_dir(expr, [("val", pointer.clone())]);
             if !is_int(&new_start.to_pstr()) {
                 self.et.error(format!("Bad subdirectory start for {}", tag.name()));
                 return Ok(SubIfd::Deleted);
@@ -320,7 +321,7 @@ impl IfdWriter<'_> {
         }
         let mut base = self.base;
         if let Some(expr) = sub.base.as_ref().filter(|e| e.src.truthy()) {
-            base += self.eval_dir(expr, &[("start", start + self.data_pos), ("base", self.base)]).to_int();
+            base += self.eval_dir(expr, [("start", (start + self.data_pos).into()), ("base", self.base.into())]).to_int();
         }
         // (offsets are changed immediately if they are relative (Sony IDC hack))
         let relative = sub.get("RelativeBase").truthy();
@@ -403,13 +404,13 @@ impl IfdWriter<'_> {
         // set subdirectory Start and Base
         let mut start = old.ptr;
         if let Some(expr) = &sub.start {
-            start = self.eval_dir(expr, &[("valuePtr", old.ptr)]).to_int();
+            start = self.eval_dir(expr, [("valuePtr", old.ptr.into())]).to_int();
             // must adjust directory size if start changed
             old.size -= start - old.ptr;
         }
         let mut base = self.base;
         if let Some(expr) = sub.base.as_ref().filter(|e| e.src.truthy()) {
-            base += self.eval_dir(expr, &[("start", start + old.data_pos), ("base", self.base)]).to_int();
+            base += self.eval_dir(expr, [("start", (start + old.data_pos).into()), ("base", self.base.into())]).to_int();
         }
         let fixup = Fixup::new();
         let mut dir = DirInfo {

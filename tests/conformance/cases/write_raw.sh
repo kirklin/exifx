@@ -462,3 +462,31 @@ cp $IMAGES/Pentax.jpg a.jpg
 exiftool -o b.jpg -ShutterCount= a.jpg
 exiftool -o c.jpg -ShutterCount=1234 a.jpg
 exiftool -ShutterCount b.jpg c.jpg
+
+### sony-private-odd-pointers
+# The pointer to SR2Private is too short for its format, or it isn't an integer
+n=0
+for pointer in "int8u 1" "int16u 26" "int16u 8 0" "string abc" "float 8.5" "int32u 100000"; do
+    n=$((n+1))
+    perl $TOOLS/tiff.pl a.sr2 "II
+ifd IFD0
+0x10f string SONY
+0x110 string DSC-R1
+0xc634 $pointer"
+    exiftool -a -G1 -s -Warning -SR2:all a.sr2
+    exiftool -o b$n.sr2 -v2 -Artist=x a.sr2
+    exiftool -o c$n.sr2 -v2 -m -ExifByteOrder=MM -EXIF:all= -Artist=x a.sr2
+done
+
+### dng-odd-versions
+n=0
+for version in "int8u 1 7 1 0" "int8u 1 8 0 0" "int8u 254 1" "int16u 1" "string 1 2 3" "undef hex:fe2031ff00e4"; do
+    n=$((n+1))
+    perl $TOOLS/tiff.pl a.dng "MM
+ifd IFD0
+0x110 string camera
+0xc612 $version"
+    exiftool -a -G1 -s -Warning -DNGVersion a.dng
+    exiftool -o b$n.dng -v2 -Artist=x a.dng
+    exiftool -o c$n.dng -m -Artist=x a.dng 2>&1 | od -An -c
+done
