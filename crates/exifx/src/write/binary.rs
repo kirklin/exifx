@@ -195,8 +195,8 @@ impl ExifTool {
         let packed = write_counted(&mut new_val, &format, count);
         if packed.is_some_and(|p| new.replace(entry, p.len(), &p)) {
             let dir_name = dir.name();
-            self.verbose_value(&format!("- {dir_name}:{name}"), &val, "");
-            self.verbose_value(&format!("+ {dir_name}:{name}"), &new_val, "");
+            self.verbose_value(format!("- {dir_name}:{name}"), &val, "");
+            self.verbose_value(format!("+ {dir_name}:{name}"), &new_val, "");
             self.w.changed += 1;
         } else {
             self.warn(format!("Error packing {name} value"));

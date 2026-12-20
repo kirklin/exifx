@@ -550,8 +550,8 @@ impl Dr4Entry {
             let count = self.len / format_size(&self.format).max(1);
             if let Some(bytes) = write_value(&new, &self.format, Some(count)) {
                 *data = data.splice(self.off, bytes.len() as i64, &bytes);
-                et.verbose_value(&format!("- CanonVRD:{}", info.name()), &self.val, "");
-                et.verbose_value(&format!("+ CanonVRD:{}", info.name()), &new, "");
+                et.verbose_value(format!("- CanonVRD:{}", info.name()), &self.val, "");
+                et.verbose_value(format!("+ CanonVRD:{}", info.name()), &new, "");
                 et.w.changed += 1;
             }
         }

@@ -365,8 +365,8 @@ fn new_entry_value(et: &mut ExifTool, dir: &DirInfo, tag: &TagRef, e: &Entry, ol
     let count = (format != "string" && format != "undef").then_some(count);
     let data = write_value(&new, &format.to_text(), count)?;
     let name = format!("{}:{}", dir.name(), tag.name());
-    et.verbose_value(&format!("- {name}"), &val, "");
-    et.verbose_value(&format!("+ {name}"), &new, "");
+    et.verbose_value(format!("- {name}"), &val, "");
+    et.verbose_value(format!("+ {name}"), &new, "");
     et.w.changed += 1;
     Some(data)
 }

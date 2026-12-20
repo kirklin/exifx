@@ -395,7 +395,7 @@ impl IfdWriter<'_> {
             }
             if new.action == Action::Edit {
                 self.et.w.changed += 1;
-                self.et.verbose_value(&format!("- {}:{}", self.dir_name, tag.name()), old_val, "");
+                self.et.verbose_value(format!("- {}:{}", self.dir_name, tag.name()), old_val, "");
             }
             return Outcome::Drop;
         };
@@ -441,14 +441,14 @@ impl IfdWriter<'_> {
         if self.et.verbose() > 1 {
             let label = format!("{}:{}", self.dir_name, tag.name());
             if new.action == Action::Edit {
-                self.et.verbose_value(&format!("- {label}"), old_val, "");
+                self.et.verbose_value(format!("- {label}"), old_val, "");
             }
             let is_pair = tag.offset_pair().is_some_and(|n| n != 0);
             if is_pair && val.str_eq(DATA_PLACEHOLDER.to_string()) {
                 outf!(self.et.options.text_out, "    + {label} = <tbd>\n");
             } else {
                 let extra = if new_value.is_some() { "" } else { " (mandatory)" };
-                self.et.verbose_value(&format!("+ {label}"), val, extra);
+                self.et.verbose_value(format!("+ {label}"), val, extra);
             }
         }
         Outcome::Write

@@ -206,8 +206,8 @@ fn new_value(et: &mut ExifTool, info: &TagRef, old: &Sv) -> Option<Sv> {
 }
 
 fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Sv, new: &Sv) {
-    et.verbose_value(&format!("- {group}:{}", info.name()), old, "");
-    et.verbose_value(&format!("+ {group}:{}", info.name()), new, "");
+    et.verbose_value(format!("- {group}:{}", info.name()), old, "");
+    et.verbose_value(format!("+ {group}:{}", info.name()), new, "");
     et.w.changed += 1;
 }
 

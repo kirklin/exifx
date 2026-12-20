@@ -451,8 +451,8 @@ impl CrwEntry {
         let new = et.get_new_value(&nv)?;
         let bytes = write_value(&new, &self.format.to_text(), self.count)?;
         // (the old value is printed as it is in the file)
-        et.verbose_value(&format!("- CanonRaw:{}", info.name()), &Sv::Str(self.value.clone()), "");
-        et.verbose_value(&format!("+ CanonRaw:{}", info.name()), &new, "");
+        et.verbose_value(format!("- CanonRaw:{}", info.name()), &Sv::Str(self.value.clone()), "");
+        et.verbose_value(format!("+ CanonRaw:{}", info.name()), &new, "");
         et.w.changed += 1;
         Some(bytes)
     }

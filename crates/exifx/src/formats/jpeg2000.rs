@@ -358,7 +358,7 @@ fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
                 return false;
             }
             et.w.changed += 1;
-            et.verbose_value(&format!("+ Jpeg2000:{}", tag.name()), &val.into(), "");
+            et.verbose_value(format!("+ Jpeg2000:{}", tag.name()), &val.into(), "");
         }
     }
     // add UUID boxes (and/or JXL Exif/XML boxes)
@@ -853,7 +853,7 @@ impl Boxes {
             || et.get_new_value_hash(tag, None).is_some_and(|nv| et.is_overwriting(&nv, None) != 0);
         if deleting {
             let val = self.data.substr(cur.value, cur.len);
-            et.verbose_value(&format!("- Jpeg2000:{}", tag.name()), &val.into(), "");
+            et.verbose_value(format!("- Jpeg2000:{}", tag.name()), &val.into(), "");
             et.w.changed += 1;
         } else if !tag.is_list() {
             et.state::<State>().add_tags.shift_remove(&TagId::from(cur.id.clone()));

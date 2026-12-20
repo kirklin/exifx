@@ -140,7 +140,7 @@ fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         let id = |name: &str| PStr::from(format!("Meas{i}{name}"));
         // generate tag table entries for this tool if necessary
         for name in ["Type", "Params", "Label"] {
-            if tags.contains(&id(name)) {
+            if tags.contains(id(name)) {
                 break;
             }
             let info = TagInfo::new(id(name));

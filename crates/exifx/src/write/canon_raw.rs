@@ -516,8 +516,8 @@ fn edit_value(
     if let Some(bytes) = bytes {
         *value = Some(bytes);
         et.w.changed += 1;
-        et.verbose_value(&format!("- CanonRaw:{}", info.name()), &old, "");
-        et.verbose_value(&format!("+ CanonRaw:{}", info.name()), &new, "");
+        et.verbose_value(format!("- CanonRaw:{}", info.name()), &old, "");
+        et.verbose_value(format!("+ CanonRaw:{}", info.name()), &new, "");
     }
 }
 

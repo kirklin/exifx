@@ -1076,7 +1076,7 @@ impl<'a> GroupWriter<'a> {
             if let Some(units) = &el.units {
                 val = Sv::from([&val.to_pstr()[..], b"(", units, b")"].concat());
             }
-            self.et.verbose_value(&format!("- {}:{}", self.grp1, info.name()), &val, "");
+            self.et.verbose_value(format!("- {}:{}", self.grp1, info.name()), &val, "");
         }
         self.deleted = el.tag.clone(); // remember that we deleted this tag
         self.et.w.changed += 1; // we deleted the old value
@@ -1142,7 +1142,7 @@ impl<'a> GroupWriter<'a> {
         self.write(&[&[b'~', new.format, tag.len() as u8, code], &tag, &extended, &data]);
         // we changed a tag unless just editing a subdirectory
         if !self.edit_dirs.contains_key(&id_of(&tag)) {
-            self.et.verbose_value(&format!("+ {}:{}", self.grp1, new.info.name()), &new.value, "");
+            self.et.verbose_value(format!("+ {}:{}", self.grp1, new.info.name()), &new.value, "");
             self.et.w.changed += 1;
         }
     }

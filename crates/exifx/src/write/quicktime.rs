@@ -1025,7 +1025,7 @@ impl Atoms {
                 } else if self.can_create {
                     // delete other languages when writing default
                     let name = full_name(et, lang_info.as_ref());
-                    et.verbose_value(&format!("- {name}"), &Sv::Str(t.val), "");
+                    et.verbose_value(format!("- {name}"), &Sv::Str(t.val), "");
                     et.w.changed += 1;
                     return Edited::Drop;
                 }
@@ -1047,12 +1047,12 @@ impl Atoms {
             }
             et.w.changed += 1;
             let name = full_name(et, lang_info.as_ref());
-            et.verbose_value(&format!("- {name}"), &val, "");
+            et.verbose_value(format!("- {name}"), &val, "");
             // must not delete items from iprp because it will mess up the ordering
             if (new.is_none() || et.qt.writing.did(&nv)) && self.index.is_none() {
                 return Edited::Drop;
             }
-            et.verbose_value(&format!("+ {name}"), new.as_ref().unwrap_or(&Sv::Undef), "");
+            et.verbose_value(format!("+ {name}"), new.as_ref().unwrap_or(&Sv::Undef), "");
             new = new.and_then(|new| match (&text, &format) {
                 // add back necessary header and encode as necessary
                 (Some(text), _) => Some(text.format(et, info, text_len, &new.data()).into()),
@@ -1122,7 +1122,7 @@ impl Atoms {
                     let copy = || buff.substr(0, pos - 16).to_vec();
                     let Some(value) = value.filter(|_| !delete && !done) else {
                         // delete the tag
-                        et.verbose_value(&format!("- {name}"), &val, "");
+                        et.verbose_value(format!("- {name}"), &val, "");
                         new.get_or_insert_with(copy);
                         et.w.changed += 1;
                         pos = end;
@@ -1134,8 +1134,8 @@ impl Atoms {
                         pos = end;
                         continue;
                     };
-                    et.verbose_value(&format!("- {name}"), &val, "");
-                    et.verbose_value(&format!("+ {name}"), &value, "");
+                    et.verbose_value(format!("- {name}"), &val, "");
+                    et.verbose_value(format!("+ {name}"), &value, "");
                     let is_default = lang == UND_LANG && !et.options.quick_time_und_lang.truthy();
                     let lang = if is_default { 0 } else { lang };
                     add_data_atom(new.get_or_insert_with(copy), &data, flags, country, lang);
@@ -1182,7 +1182,7 @@ impl Atoms {
             let Some((lang, country)) = pack_lang_code(et, tag) else { continue };
             add_data_atom(new.get_or_insert_with(|| before.to_vec()), &data, flags, country, lang);
             let name = full_name(et, Some(tag));
-            et.verbose_value(&format!("+ {name}"), &value, "");
+            et.verbose_value(format!("+ {name}"), &value, "");
             et.w.changed += 1;
         }
     }
@@ -1419,7 +1419,7 @@ impl Atoms {
         }
         let header = [&(new.len() as u32 + 8).to_be_bytes()[..], &self.tag].concat();
         self.write_box(info.str("WriteLast").filter(PStr::truthy), &header, &new);
-        et.verbose_value(&format!("+ {name}"), &value, "");
+        et.verbose_value(format!("+ {name}"), &value, "");
         et.qt.writing.set_did(&nv);
         et.w.changed += 1;
     }

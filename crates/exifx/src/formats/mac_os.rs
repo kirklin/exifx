@@ -125,7 +125,7 @@ pub fn set_mac_os_tags(et: &mut ExifTool, file: &PStr, tags: &[&str]) -> i64 {
         let error = if set.command.is_empty() { set.error } else { system(&set.command) };
         if error == 0 {
             if let Some(val) = set.val {
-                et.verbose_value(&format!("+ {tag}"), &val.into(), "");
+                et.verbose_value(format!("+ {tag}"), &val.into(), "");
             }
             result = 1;
         } else if set.silent_error != Some(error) {

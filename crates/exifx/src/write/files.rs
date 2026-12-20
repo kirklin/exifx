@@ -79,7 +79,7 @@ impl ExifTool {
         }
         self.w.changed += 1;
         self.w.written.insert(tag.into(), val.to_int()); // remember that we wrote this tag
-        self.verbose_value(&format!("+ {tag}"), &val, "");
+        self.verbose_value(format!("+ {tag}"), &val, "");
         1
     }
 

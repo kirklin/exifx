@@ -150,14 +150,14 @@ fn new_ducky_value(et: &mut ExifTool, info: &TagRef, old: Option<Sv>) -> Option<
         if et.is_overwriting(&nv, Some(val)) == 0 {
             return old;
         }
-        et.verbose_value(&format!("- Ducky:{name}"), val, "");
+        et.verbose_value(format!("- Ducky:{name}"), val, "");
     } else if !nv.is_creating() {
         return None;
     }
     let val = et.get_new_value(&nv);
     et.w.changed += 1;
     if let Some(val) = &val {
-        et.verbose_value(&format!("+ Ducky:{name}"), val, "");
+        et.verbose_value(format!("+ Ducky:{name}"), val, "");
     }
     val
 }
