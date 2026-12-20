@@ -6,7 +6,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
-use crate::perl::pstr::{substr, substr_from};
+use crate::perl::pstr::{substr, substr_from, trim_space};
 use crate::perl::PStr;
 use crate::rx;
 
@@ -26,7 +26,7 @@ fn process_ocad(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     et.verbose_dir("APP0 Ocad", None, Some(data.len() as i64));
     for c in rx!(r"\$(\w+):([^\0\$]+)").captures_iter(&data) {
         // remove leading/trailing spaces
-        handle_new_tag(et, table, c.pstr(1), c.get(2).unwrap_or_default().trim_ascii());
+        handle_new_tag(et, table, c.pstr(1), trim_space(c.get(2).unwrap_or_default()));
     }
     1
 }

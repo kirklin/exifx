@@ -5,6 +5,7 @@ use super::*;
 use crate::engine::binary::{get32u, get64u, put32, put_bytes, set_order};
 use crate::engine::convert::is_int;
 use crate::engine::table::require;
+use crate::formats::canon_raw::process_crw;
 use crate::perl::pstr::index;
 
 /// The segment being processed.
@@ -214,8 +215,7 @@ impl Reader {
                 let mut dir = DirInfo::from_raf(&Raf::from_data(app.data.clone()));
                 et.set_group1 = Some("CIFF".into());
                 et.path.push("CIFF".into());
-                let crw = table("CanonRaw::Main");
-                et.call_process(&find_code("Image::ExifTool::CanonRaw::ProcessCRW"), &mut dir, crw);
+                process_crw(et, &mut dir, table("CanonRaw::Main"));
                 et.path.pop();
                 et.set_group1 = None;
                 Report::new("CIFF")

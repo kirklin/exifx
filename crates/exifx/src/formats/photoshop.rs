@@ -7,12 +7,12 @@ use crate::engine::binary::{get16s, get16u, get32s, get32u, get64u, get8u, set32
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{get_tag_table, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::{globals, ExifTool};
 use crate::pdata;
 use crate::perl::{PStr, Sv};
+use crate::write::photoshop::write_photoshop;
 use crate::write::writer::copy_block;
 use std::collections::BTreeMap;
 
@@ -662,10 +662,8 @@ fn write_psd(et: &mut ExifTool, raf: &Raf, out: &OutFile, head: &PStr) -> i64 {
         dir_name: Some("Photoshop".into()),
         ..DirInfo::default()
     };
-    let write = find_code("Image::ExifTool::Photoshop::WritePhotoshop");
-    let Some(data) = et.call_write(&write, &mut dir, table("Photoshop::Main")).filter(|d| !d.is_empty()) else {
-        return -1;
-    };
+    let data = write_photoshop(et, &mut dir, table("Photoshop::Main"));
+    let Some(data) = data.filter(|d| !d.is_empty()) else { return -1 };
     ok &= out.write(set32(data.len() as i64)) && out.write(&data);
     if !write_trailer(et, raf, out, &mut ok) {
         // copy over the rest of the file

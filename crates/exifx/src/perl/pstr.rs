@@ -175,6 +175,18 @@ pub fn index(data: &[u8], what: &[u8], from: usize) -> Option<usize> {
     rest.windows(what.len()).position(|w| w == what).map(|i| from + i)
 }
 
+/// Is this a whitespace character (`\s` in a pattern)?
+pub fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// `s/^\s+//; s/\s+$//`: remove whitespace from both ends.
+pub fn trim_space(data: &[u8]) -> &[u8] {
+    let start = data.iter().position(|b| !is_space(*b)).unwrap_or(data.len());
+    let end = data.iter().rposition(|b| !is_space(*b)).map_or(start, |i| i + 1);
+    &data[start..end]
+}
+
 impl Deref for PStr {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -320,6 +332,14 @@ mod tests {
     }
 
     /// Results of `substr($s, $start, $len) = $new` in Perl.
+    #[test]
+    fn whitespace() {
+        assert_eq!(trim_space(b" \t\n\x0b\x0c\r a b\x0b "), b"a b");
+        assert_eq!(trim_space(b"\xa0a\0"), b"\xa0a\0");
+        assert_eq!(trim_space(b" \n"), b"");
+        assert_eq!(trim_space(b""), b"");
+    }
+
     #[test]
     fn splice() {
         let s = PStr::from_static(b"abcdefgh");

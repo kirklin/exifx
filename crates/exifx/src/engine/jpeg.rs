@@ -20,9 +20,10 @@ use super::value::ValueType;
 use super::verbose::{hex_dump, DumpOpts};
 use super::ExifTool;
 use crate::formats::{jpeg_digest, panasonic};
-use crate::{outf, pdata};
 use crate::perl::num::fmt_num;
+use crate::perl::pstr::is_space;
 use crate::perl::{unpack, PStr, Sv};
+use crate::{outf, pdata};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -377,7 +378,7 @@ fn has(data: &[u8], text: &[u8]) -> bool {
 /// Quality written by GraphicConverter: "Q 80"
 fn quality(data: &[u8]) -> Option<PStr> {
     let d = data.strip_prefix(b"Q")?;
-    let d = &d[d.iter().take_while(|b| b.is_ascii_whitespace() || **b == 0x0b).count()..];
+    let d = &d[d.iter().take_while(|b| is_space(**b)).count()..];
     let n = d.iter().take_while(|b| b.is_ascii_digit()).count();
     (n > 0).then(|| PStr::from(&d[..n]))
 }

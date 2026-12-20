@@ -277,7 +277,7 @@ impl Editor {
 /// Write Photoshop IRB resources. The result may be empty if there is no Photoshop data.
 ///
 /// @perl Image::ExifTool::Photoshop::WritePhotoshop
-fn write_photoshop(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> Option<PStr> {
+pub fn write_photoshop(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> Option<PStr> {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);

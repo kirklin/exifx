@@ -7,6 +7,7 @@ use crate::engine::table::{add_tag_to_table, get_lang_info, get_tag_table, table
 use crate::engine::tag::{Conv, SubDir, TagId, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::eval::Vars;
+use crate::perl::pstr::is_space;
 use crate::perl::regex::split_words;
 use crate::perl::{PStr, Sv};
 use crate::{pdata, psprintf, taginfo};
@@ -146,7 +147,7 @@ fn metadata_name(key: &[u8]) -> Vec<u8> {
     let mut name = Vec::new();
     let mut start = true; // (of a word)
     for &b in key {
-        if b.is_ascii_whitespace() || b == 0x0b {
+        if is_space(b) {
             start = true;
             continue;
         }
