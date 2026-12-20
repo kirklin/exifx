@@ -66,25 +66,6 @@ fn from_substr<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) ->
     }
 }
 
-/// `Set16u($val, $dataPt, $pos)`: the value is also written to the data if this is given.
-fn packed(a: &[Sv], bytes: impl AsRef<[u8]>) -> Sv {
-    let bytes = PStr::from(bytes.as_ref());
-    if let Some(Sv::Ref(r)) = a.get(1) {
-        let mut data = r.borrow().to_pstr().into_vec();
-        let pos = arg(a, 2).to_int();
-        let pos = if pos < 0 { pos + data.len() as i64 } else { pos };
-        match usize::try_from(pos) {
-            Ok(p) if p <= data.len() => {
-                let end = (p + bytes.len()).min(data.len());
-                data.splice(p..end, bytes.iter().copied());
-                *r.borrow_mut() = data.into();
-            }
-            _ => return die("substr outside of string".into()),
-        }
-    }
-    bytes.into()
-}
-
 fn read_value(a: &[Sv]) -> Vec<Sv> {
     let data = arg(a, 0).data();
     let number = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_int);
@@ -350,15 +331,6 @@ crate::subs! { "Image::ExifTool" =>
     Val GetFixed32s = |_, a| from_substr(a, 4, |d, p| binary::get_fixed32s(d, p));
     Val GetFixed32u = |_, a| unpacked(a, 4, |d, p| binary::get_fixed32u(d, p));
     Val GetFixed64s = |_, a| from_substr(a, 8, |d, p| binary::get_fixed64s(d, p));
-    Val Set8s = |_, a| packed(a, [arg(a, 0).to_int() as u8]);
-    Val Set8u = |_, a| packed(a, [arg(a, 0).to_int() as u8]);
-    Val Set16s = |_, a| packed(a, binary::set16(arg(a, 0).to_int()));
-    Val Set16u = |_, a| packed(a, binary::set16(arg(a, 0).to_int()));
-    Val Set16uRev = |_, a| packed(a, binary::set16_rev(arg(a, 0).to_int()));
-    Val Set32s = |_, a| packed(a, binary::set32(arg(a, 0).to_int()));
-    Val Set32u = |_, a| packed(a, binary::set32(arg(a, 0).to_int()));
-    Val SetFloat = |_, a| packed(a, binary::set_float(arg(a, 0).to_num()));
-    Val SetDouble = |_, a| packed(a, binary::set_double(arg(a, 0).to_num()));
     List ReadValue = |_, a| read_value(a);
     Val FormatSize = |_, a| binary::format_size(text(a, 0)).into();
 
@@ -393,7 +365,6 @@ crate::subs! { "Image::ExifTool" =>
         et.hdump(arg(a, 1).to_int(), arg(a, 2).to_int(), &string(a, 3), tip.as_deref(), arg(a, 5).to_int(), ifd.as_deref());
         Sv::Undef
     };
-    Val TimeNow = |et, a| et.time_now(arg(a, 1).truthy()).into();
 
     // ---- extracted information
     Val ImageInfo = |et, a| image_info(et, a);
@@ -465,6 +436,4 @@ crate::subs! { "Image::ExifTool" =>
         symtab::topic().set(image);
         result.into()
     };
-    Val NewGUID = |_, _| super::generate::new_guid().into();
-    Val NewUUID = |_, _| super::generate::new_uuid().into();
 }

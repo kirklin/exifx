@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Checking and encoding values (`CheckValue`, `WriteValue`...).
 
-use crate::engine::binary::{self, set16, set16_rev, set32, set8};
+use super::inverse::encode_bits;
+use crate::engine::binary;
 use crate::engine::binary_data::split_count;
 use crate::engine::convert::{is_float, is_hex, is_int, is_rational};
 use crate::engine::globals;
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
+use crate::perl::pack::try_pack;
 use crate::perl::regex::split_words;
-use crate::perl::{num, warn, PStr, Sv};
+use crate::perl::{die, num, warn, PStr, Sv};
 use crate::rx;
 use std::cmp::Ordering;
 
@@ -34,9 +36,12 @@ pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
     if let Some((n, d)) = fraction(text.strip_prefix(b"+").unwrap_or(&text)) {
         return (n.into(), d.into());
     }
-    let val = val.to_num();
+    let val = num::numify_named(val, "$val", "numeric eq (==)").to_num();
     if val == 0.0 {
         return (Sv::Int(0), Sv::Int(1));
+    }
+    if val.is_nan() {
+        return (Sv::Int(0), Sv::Int(0)); // (the original never ends in this case)
     }
     let sign = if val < 0.0 { -1 } else { 1 };
     let (val, limit) = (val.abs(), max as f64);
@@ -80,84 +85,83 @@ fn fraction(s: &[u8]) -> Option<(&[u8], &[u8])> {
     (digits(n.strip_prefix(b"-").unwrap_or(n)) && digits(d)).then_some((n, d))
 }
 
-/// `Set64u($val)`: numbers with more than 53 bits may be rounded.
-///
-/// @perl Image::ExifTool::Set64u
-pub fn set64u(val: &Sv) -> [u8; 8] {
-    const WORD: Sv = Sv::Int(0x1_0000_0000);
-    let high = num::int(&num::div(val, &WORD).unwrap_or_default());
-    let low = num::sub(val, &num::mul(&high, &WORD));
-    let (high, low) = (set32(wrapped(&high)), set32(wrapped(&low)));
-    let big = binary::byte_order() == binary::Order::Big;
-    let (first, second) = if big { (high, low) } else { (low, high) };
-    let mut out = [0; 8];
-    out[..4].copy_from_slice(&first);
-    out[4..].copy_from_slice(&second);
-    out
-}
-
-/// `Set64s($val)`: small negative numbers don't work due to round-off errors.
-///
-/// @perl Image::ExifTool::Set64s
-pub fn set64s(val: &Sv) -> [u8; 8] {
-    const RANGE: f64 = 4_294_967_296.0 * 4_294_967_296.0;
-    if val.to_num() < 0.0 { set64u(&Sv::Num(val.to_num() + RANGE)) } else { set64u(val) }
-}
-
-/// Integer for one of the functions that only use the lowest bits.
-fn wrapped(val: &Sv) -> i64 {
-    num::to_uv(val) as i64
-}
-
 /// `$writeValueProc{$format}`: binary data for one number. `None` if the format isn't for
-/// numbers.
-///
-/// @perl Image::ExifTool::Set16s, Image::ExifTool::Set32s, Image::ExifTool::SetRational64u
-/// @perl Image::ExifTool::SetRational64s, Image::ExifTool::SetRational32u
-/// @perl Image::ExifTool::SetRational32s, Image::ExifTool::SetFixed16u
-/// @perl Image::ExifTool::SetFixed16s, Image::ExifTool::SetFixed32u
-/// @perl Image::ExifTool::SetFixed32s, Image::ExifTool::SetFloat, Image::ExifTool::SetDouble
+/// numbers, or if the number is infinite and the format only for integers.
 pub fn set_number(val: &Sv, format: &str) -> Option<PStr> {
-    let ratio = |max| {
+    try_set_number(val, format).unwrap_or_default()
+}
+
+/// Same as [`set_number`]. The error is the message for infinite numbers and NaN, where
+/// ExifTool stops.
+///
+/// @perl Image::ExifTool::Set8u, Image::ExifTool::Set8s, Image::ExifTool::Set16u
+/// @perl Image::ExifTool::Set16s, Image::ExifTool::Set16uRev, Image::ExifTool::Set32u
+/// @perl Image::ExifTool::Set32s, Image::ExifTool::Set64u, Image::ExifTool::Set64s
+/// @perl Image::ExifTool::SetRational64u, Image::ExifTool::SetRational64s
+/// @perl Image::ExifTool::SetRational32u, Image::ExifTool::SetRational32s
+/// @perl Image::ExifTool::SetFixed16u, Image::ExifTool::SetFixed16s
+/// @perl Image::ExifTool::SetFixed32u, Image::ExifTool::SetFixed32s
+/// @perl Image::ExifTool::SetFloat, Image::ExifTool::SetDouble
+/// @perl Image::ExifTool::DoPackStd, Image::ExifTool::DoPackRev
+fn try_set_number(val: &Sv, format: &str) -> Result<Option<PStr>, PStr> {
+    let big = binary::byte_order() == binary::Order::Big;
+    // code for `pack` with the current byte order
+    let packed = |big_code, little_code, val: &Sv| {
+        try_pack(if big { big_code } else { little_code }, std::slice::from_ref(val))
+    };
+    let set = |val: &Sv, format| try_set_number(val, format).map(Option::unwrap_or_default);
+    let two = |first: &PStr, second: &PStr| PStr::from([&first[..], &second[..]].concat());
+    let rational = |max, numerator, denominator| -> Result<PStr, PStr> {
         let (n, d) = rationalize(val, max);
-        (wrapped(&n), wrapped(&d))
+        Ok(two(&set(&n, numerator)?, &set(&d, denominator)?))
     };
-    let long = |max| {
-        let (n, d) = ratio(max);
-        PStr::from([set32(n), set32(d)].concat())
+    // negative numbers are increased by a power of two
+    let unsigned = |power: Sv| {
+        let val = num::numify_warn(val, "numeric lt (<)");
+        if val.to_num() < 0.0 { num::add(&val, &power) } else { val }
     };
-    let short = |max| {
-        let (n, d) = ratio(max);
-        PStr::from([set16(n), set16(d)].concat())
+    // rounded fixed-point number
+    let fixed = |scale: i64, is_signed: bool| {
+        let val = num::numify_warn(val, "multiplication (*)");
+        let half = if is_signed && val.to_num() < 0.0 { -0.5 } else { 0.5 };
+        num::int(&num::add(&num::mul(&val, &scale.into()), &half.into()))
     };
-    let fixed = |scale: f64, signed: bool| {
-        let n = val.to_num();
-        wrapped(&num::int(&Sv::Num(n * scale + if signed && n < 0.0 { -0.5 } else { 0.5 })))
-    };
-    Some(match format {
-        "int8u" | "int8s" => set8(wrapped(val))[..].into(),
-        "int16u" | "int16s" => set16(wrapped(val))[..].into(),
-        "int16uRev" => set16_rev(wrapped(val))[..].into(),
-        "int32u" | "int32s" | "ifd" => set32(wrapped(val))[..].into(),
-        "int64u" => set64u(val)[..].into(),
-        "int64s" => set64s(val)[..].into(),
-        "rational64u" => long(0xffff_ffff),
-        "rational64s" => long(0x7fff_ffff),
-        "rational32u" => short(0xffff),
-        "rational32s" => short(0x7fff),
-        "fixed16u" => set16(fixed(256.0, false))[..].into(),
-        "fixed16s" => set16(fixed(256.0, true))[..].into(),
-        "fixed32u" => set32(fixed(65536.0, false))[..].into(),
-        "fixed32s" => set32(fixed(65536.0, true))[..].into(),
-        "float" => {
-            let n = val.to_num();
-            // (numbers that are only slightly too large become infinite too)
-            let max = f64::from(f32::MAX);
-            binary::set_float(if n.abs() > max { n * f64::INFINITY } else { n })[..].into()
+    Ok(Some(match format {
+        "int8u" => packed("C", "C", val)?,
+        "int8s" => packed("c", "c", val)?,
+        "int16u" => packed("n", "v", val)?,
+        "int16uRev" => packed("v", "n", val)?,
+        "int16s" => set(&unsigned(0x1_0000.into()), "int16u")?,
+        "int32u" | "ifd" => packed("N", "V", val)?,
+        "int32s" => {
+            let val = num::numify_warn(val, "numeric lt (<)");
+            let is_negative = val.to_num() < 0.0;
+            // (0xffffffff is added first)
+            set(&if is_negative { num::inc(&num::add(&val, &0xffff_ffff_i64.into())) } else { val }, "int32u")?
         }
-        "double" => binary::set_double(val.to_num())[..].into(),
-        _ => return None,
-    })
+        "int64u" => {
+            // (subject to round-off errors)
+            const WORD: Sv = Sv::Int(0x1_0000_0000);
+            let val = num::numify_warn(val, "division (/)");
+            let high = num::int(&num::div(&val, &WORD).unwrap_or_default());
+            let low = set(&num::sub(&val, &num::mul(&high, &WORD)), "int32u")?;
+            let high = set(&high, "int32u")?;
+            if big { two(&high, &low) } else { two(&low, &high) }
+        }
+        // (small negative numbers don't work due to round-off errors)
+        "int64s" => set(&unsigned(Sv::Num(4_294_967_296.0 * 4_294_967_296.0)), "int64u")?,
+        "rational64u" => rational(0xffff_ffff, "int32u", "int32u")?,
+        "rational64s" => rational(0x7fff_ffff, "int32s", "int32u")?,
+        "rational32u" => rational(0xffff, "int16u", "int16u")?,
+        "rational32s" => rational(0x7fff, "int16s", "int16u")?,
+        "fixed16u" => set(&fixed(0x100, false), "int16u")?,
+        "fixed16s" => set(&fixed(0x100, true), "int16s")?,
+        "fixed32u" => set(&fixed(0x1_0000, false), "int32u")?,
+        "fixed32s" => set(&fixed(0x1_0000, true), "int32s")?,
+        "float" => packed("f>", "f<", val)?,
+        "double" => packed("d>", "d<", val)?,
+        _ => return Ok(None),
+    }))
 }
 
 // ---- values --------------------------------------------------------------------------
@@ -172,13 +176,21 @@ pub fn write_value(val: &Sv, format: &str, count: Option<i64>) -> Option<PStr> {
 }
 
 /// Same as [`write_value`], but the value is changed if it had to be rounded to an integer.
+pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PStr> {
+    try_write_value(val, format, count).unwrap_or_default()
+}
+
+/// Same as [`write_rounded_value`], with the message if a number is infinite after rounding.
 ///
 /// @perl Image::ExifTool::WriteValue
-pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PStr> {
+fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Option<PStr>, PStr> {
     let count = count.unwrap_or(0);
     if format == "string" || format == "undef" {
-        let mut data = val.to_pstr().into_vec();
         let is_string = format == "string";
+        if val.is_undef() && !is_string && count <= 0 {
+            return Ok(None);
+        }
+        let mut data = val.to_pstr().into_vec();
         if is_string {
             data.push(0); // null-terminate strings
         }
@@ -189,11 +201,14 @@ pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Op
             }
             data.resize(len, 0);
         }
-        return Some(data.into());
+        return Ok(Some(data.into()));
     }
     if set_number(&Sv::Int(0), format).is_none() {
         warn(format!("Sorry, Can't write {format} values on this platform\n"));
-        return None;
+        return Ok(None);
+    }
+    if val.is_undef() {
+        num::warn_undef_var("$val", "split");
     }
     let mut vals = split_words(&val.to_pstr()).into_iter().map(Sv::from);
     let count = match count {
@@ -203,13 +218,13 @@ pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Op
     };
     let mut packed = Vec::new();
     for _ in 0..count {
-        let mut v = vals.next()?;
+        let Some(mut v) = vals.next() else { return Ok(None) };
         let text = v.to_pstr();
         // validate numerical formats
         if format.starts_with("int") {
             if !is_int(&text) && !is_hex(&text) {
                 if !is_float(&mut v) {
-                    return None;
+                    return Ok(None);
                 }
                 v = round(&v);
                 *val = v.clone();
@@ -217,11 +232,11 @@ pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Op
         } else if !is_float(&mut v)
             && !(format.starts_with("rational") && (text == "inf" || text == "undef" || is_rational(&text)))
         {
-            return None;
+            return Ok(None);
         }
-        packed.extend_from_slice(&set_number(&v, format)?);
+        packed.extend_from_slice(&try_set_number(&v, format)?.unwrap_or_default());
     }
-    Some(packed.into())
+    Ok(Some(packed.into()))
 }
 
 /// Round to the nearest integer.
@@ -385,7 +400,8 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
         let mut found = entries.iter().filter(|(_, v)| test(v)).map(|(k, _)| k);
         let Some(first) = found.next() else { continue };
         // multiple matches are bad unless they were exact
-        if exact || found.next().is_none() {
+        // (or the value ends with "$", since the original looks for this in its patterns)
+        if exact || find.ends_with(b"$") || found.next().is_none() {
             return (first.into(), false);
         }
         multi = true;
@@ -405,13 +421,10 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
 
 /// The raw value in "Unknown (5)" or "Unknown (0x5)".
 fn unknown_value(val: &[u8]) -> Option<Sv> {
-    let rest = val.get(7..).filter(|_| val[..7].eq_ignore_ascii_case(b"Unknown"))?;
-    let inner = rest.trim_ascii_start().strip_prefix(b"(")?.strip_suffix(b")")?;
-    Some(match inner.strip_prefix(b"0x") {
-        Some(h) if !h.is_empty() && h.iter().all(u8::is_ascii_hexdigit) => {
-            crate::perl::catch_warnings(|| crate::perl::num::hex(h))
-        }
-        _ => inner.into(),
+    let val = rx!(r"^Unknown\s*\((.*)\)$"; "i").captures(val)?.pstr(1);
+    Some(match rx!(r"^0x([\da-fA-F]+)$").captures(&val) {
+        Some(hex) => crate::perl::catch_warnings(|| num::hex(&hex[1])),
+        None => val.into(),
     })
 }
 
@@ -443,9 +456,81 @@ impl ExifTool {
     }
 }
 
-/// Argument of a function that encodes one number.
+/// `Set16u($val, \$data, $offset)`: encode a number for an expression, and store it if there is a
+/// reference to data.
 fn number(args: &[Sv], format: &str) -> Sv {
-    set_number(args.first().unwrap_or(&Sv::Undef), format).into()
+    match try_set_number(args.first().unwrap_or(&Sv::Undef), format) {
+        Ok(packed) => store(packed, args.get(1), args.get(2)),
+        Err(e) => die(e),
+    }
+}
+
+/// The encoded value for an expression. If there is a reference to data, it is also stored there.
+fn store(packed: Option<PStr>, data: Option<&Sv>, offset: Option<&Sv>) -> Sv {
+    if let (Some(packed), Some(Sv::Ref(data))) = (&packed, data) {
+        let mut bytes = data.borrow().to_pstr().into_vec();
+        let start = offset.map_or(0, Sv::to_int);
+        let start = if start < 0 { start + bytes.len() as i64 } else { start };
+        let Some(start) = usize::try_from(start).ok().filter(|&n| n <= bytes.len()) else {
+            return die("substr outside of string".into());
+        };
+        let end = bytes.len().min(start + packed.len());
+        bytes.splice(start..end, packed.iter().copied());
+        *data.borrow_mut() = Sv::from(bytes);
+    }
+    packed.into()
+}
+
+/// `CheckValue(\$val, $format, $count)` called from an expression.
+fn check_value_sub(args: &[Sv]) -> Sv {
+    let Some(Sv::Ref(val)) = args.first() else { return Sv::Undef };
+    let format = args.get(1).map(Sv::to_text).unwrap_or_default();
+    let mut new = val.borrow().clone();
+    let error = check_value(&mut new, &format, args.get(2).map(Sv::to_int));
+    *val.borrow_mut() = new;
+    error.into()
+}
+
+/// `WriteValue($val, $format, $count, \$data, $offset)` called from an expression. The value
+/// changes if it has to be rounded.
+fn write_value_sub(args: &mut [Sv]) -> Sv {
+    let [val, rest @ ..] = args else { return Sv::Undef };
+    let format = rest.first().map(Sv::to_text).unwrap_or_default();
+    match try_write_value(val, &format, rest.get(1).map(Sv::to_int)) {
+        Ok(packed) => store(packed, rest.get(2), rest.get(3)),
+        Err(e) => die(e),
+    }
+}
+
+/// `ReverseLookup($val, \%conv)` called from an expression in list context.
+fn reverse_lookup_sub(et: &mut ExifTool, args: &[Sv]) -> Vec<Sv> {
+    let undef = Sv::Undef;
+    let val = args.first().unwrap_or(&undef);
+    if val.is_undef() {
+        return vec![undef];
+    }
+    let (val, multi) = reverse_lookup_all(et, val, args.get(1).unwrap_or(&undef));
+    vec![val, if multi { Sv::Int(1) } else { Sv::Undef }]
+}
+
+/// `EncodeBits($val, \%lookup, $bitsPerWord, $bitsTotal)` called from an expression in list
+/// context.
+fn encode_bits_sub(et: &mut ExifTool, args: &[Sv]) -> Vec<Sv> {
+    let number = |i: usize| args.get(i).map_or(0, Sv::to_int);
+    let lookup = match args.get(1) {
+        Some(Sv::Hash(h)) => Some(h),
+        _ => None,
+    };
+    match encode_bits(et, args.first().unwrap_or(&Sv::Undef), lookup, number(2), number(3)) {
+        Ok(words) => vec![words.into()],
+        Err(None) => vec![Sv::Undef],
+        Err(Some(message)) => vec![Sv::Undef, message.into()],
+    }
+}
+
+/// The first value of a list.
+fn first(list: Vec<Sv>) -> Sv {
+    list.into_iter().next().unwrap_or_default()
 }
 
 crate::subs! { "Image::ExifTool" =>
@@ -457,10 +542,15 @@ crate::subs! { "Image::ExifTool" =>
     Val Set16s = |_, a| number(a, "int16s");
     Val Set32u = |_, a| number(a, "int32u");
     Val Set32s = |_, a| number(a, "int32s");
+    Val Set16uRev = |_, a| number(a, "int16uRev");
     Val Set64u = |_, a| number(a, "int64u");
     Val Set64s = |_, a| number(a, "int64s");
     Val SetRational64u = |_, a| number(a, "rational64u");
     Val SetRational64s = |_, a| number(a, "rational64s");
+    Val SetRational32u = |_, a| number(a, "rational32u");
+    Val SetRational32s = |_, a| number(a, "rational32s");
+    Val SetFixed16u = |_, a| number(a, "fixed16u");
+    Val SetFixed16s = |_, a| number(a, "fixed16s");
     Val SetFixed32u = |_, a| number(a, "fixed32u");
     Val SetFixed32s = |_, a| number(a, "fixed32s");
     Val SetFloat = |_, a| number(a, "float");
@@ -470,10 +560,10 @@ crate::subs! { "Image::ExifTool" =>
         let (n, d) = rationalize(a.first().unwrap_or(&Sv::Undef), max);
         vec![n, d]
     };
-    Val WriteValue = |_, a| {
-        let format = a.get(1).map(Sv::to_text).unwrap_or_default();
-        write_value(a.first().unwrap_or(&Sv::Undef), &format, a.get(2).map(Sv::to_int)).into()
-    };
+    Mut WriteValue = |_, a| write_value_sub(a);
+    Val CheckValue = |_, a| check_value_sub(a);
+    Ctx ReverseLookup = (|et, a| first(reverse_lookup_sub(et, a)), reverse_lookup_sub);
+    Ctx EncodeBits = (|et, a| first(encode_bits_sub(et, a)), encode_bits_sub);
 }
 
 #[cfg(test)]
@@ -537,7 +627,8 @@ mod tests {
             ("0.1", "rational64u", 0, "000000010000000a", "010000000a000000"),
             ("-0.1", "rational64s", 0, "ffffffff0000000a", "ffffffff0a000000"),
             ("0.1", "rational32u", 0, "0001000a", "01000a00"), ("-0.1", "rational32s", 0, "ffff000a", "ffff0a00"),
-            ("1/3 inf undef", "rational64u", -1, "000000010000000300000001000000000000000000000000", "010000000300000001000000000000000000000000000000"),
+            ("1/3 inf", "rational64u", -1, "00000001000000030000000100000000", "01000000030000000100000000000000"),
+            ("undef", "rational64u", 0, "0000000000000000", "0000000000000000"),
             ("-1/3", "rational64s", 0, "ffffffff00000003", "ffffffff03000000"),
             ("1.5", "fixed16u", 0, "0180", "8001"), ("-1.5", "fixed16s", 0, "fe80", "80fe"),
             ("1.23456", "fixed32u", 0, "00013c0c", "0c3c0100"), ("-1.23456", "fixed32s", 0, "fffec3f4", "f4c3feff"),

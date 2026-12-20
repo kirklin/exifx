@@ -9,7 +9,7 @@ use crate::engine::{globals, ExifTool};
 use crate::formats::{html, xmp};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
-use crate::perl::{warn, HashRef, Hv, PStr, Regex, Sv};
+use crate::perl::{num, warn, HashRef, Hv, PStr, Regex, Sv};
 use crate::rx;
 
 /// The tag for which a value is converted.
@@ -354,6 +354,9 @@ pub fn encode_bits(
     let width = if width == 0 { 32 } else { width };
     let total = if total == 0 { width } else { total };
     let mut words = vec![0u64; ((total + width - 1) / width).max(0) as usize];
+    if val.is_undef() {
+        num::warn_undef_var("$val", "split");
+    }
     let val = val.to_pstr();
     let names = if val == "(none)" { Vec::new() } else { rx!(r"\s*,\s*").split(&val, 0) };
     for name in &names {

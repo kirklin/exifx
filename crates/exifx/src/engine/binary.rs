@@ -191,15 +191,14 @@ pub fn get_double(d: &[u8], pos: impl Pos) -> f64 {
 
 /// `GetExtended`: 80-bit floating point number.
 ///
+/// With little endian byte order, ExifTool looks for the exponent in the wrong place. (There is no
+/// file format that uses this.)
+///
 /// @perl Image::ExifTool::GetExtended
 pub fn get_extended(d: &[u8], pos: impl Pos) -> f64 {
     let p = pos.at();
-    let big = byte_order() == Order::Big;
-    let (sig, exp) = if big {
-        (get64u(d, p.saturating_add(2)), get16u(d, p))
-    } else {
-        (get64u(d, p), get16u(d, p.saturating_add(8)))
-    };
+    let (exp, sig) = if byte_order() == Order::Big { (p, p.saturating_add(2)) } else { (p.saturating_add(2), p) };
+    let (exp, sig) = (get16u(d, exp), get64u(d, sig));
     let sign = if exp & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = (exp & 0x7fff) - 16383 - 63; // (fractional part is 63 bits)
     sign * (sig as u64 as f64) * 2f64.powf(exp as f64)
