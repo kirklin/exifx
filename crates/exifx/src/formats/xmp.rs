@@ -35,7 +35,7 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{self, add_tag_to_table, get_tag_table, raw_table, Table};
 use crate::engine::tag::{Conv, Groups, TagId, TagInfo, TagRef};
-use crate::engine::{globals, ExifTool, FxIndexMap};
+use crate::engine::{ExifTool, FxIndexMap};
 use crate::pdata;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, Hv, PStr, Sv};

@@ -509,6 +509,7 @@ sub states {
 sub set_state {
     my ($et, $state) = @_;
     $et->Init();
+    $$et{FILE_TYPE} = '';   # (always defined while a file is read)
     Image::ExifTool::SetByteOrder('MM');
     foreach (keys %$state) {
         if ($_ eq '!order') { Image::ExifTool::SetByteOrder($$state{$_}) }

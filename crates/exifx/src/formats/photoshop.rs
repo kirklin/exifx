@@ -9,7 +9,8 @@ use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{get_tag_table, table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::{globals, ExifTool};
+use crate::engine::ExifTool;
+use crate::formats::mwg;
 use crate::pdata;
 use crate::perl::{PStr, Sv};
 use crate::write::photoshop::write_photoshop;
@@ -480,7 +481,7 @@ fn document_block(
 /// Is this Photoshop information in a standard location? If not, it is ignored in strict MWG
 /// compatibility mode (then this returns false).
 fn check_location(et: &mut ExifTool) -> bool {
-    let strict = globals::with(|g| g.mwg_strict == Some(true));
+    let strict = mwg::is_strict();
     if !(strict || et.options.validate.truthy()) || !matches!(&et.file_type[..], b"JPEG" | b"TIFF" | b"PSD") {
         return true;
     }

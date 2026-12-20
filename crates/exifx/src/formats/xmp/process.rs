@@ -213,7 +213,7 @@ fn standard_path(et: &ExifTool) -> Option<PStr> {
 /// XMP must be ignored.
 fn check_path(et: &mut ExifTool, dir: &DirInfo, path: &PStr) -> bool {
     // ignore non-standard XMP while in strict MWG compatibility mode
-    let is_strict = globals::with(|g| g.mwg_strict == Some(true));
+    let is_strict = crate::formats::mwg::is_strict();
     let validate = et.options.validate.truthy();
     if !(is_strict || validate)
         || et.xmp().capture.is_some()

@@ -7,7 +7,8 @@ use crate::engine::binary::{be16, format_size};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, get_tag_table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::{addr, globals, ExifTool};
+use crate::engine::{addr, ExifTool};
+use crate::formats::mwg;
 use crate::perl::{PStr, Sv};
 use crate::{pdata, rx, taginfo};
 use md5::{Digest, Md5};
@@ -99,7 +100,7 @@ fn check_location(et: &mut ExifTool, data: &[u8]) -> bool {
         }
         return true;
     }
-    let strict = globals::with(|g| g.mwg_strict == Some(true));
+    let strict = mwg::is_strict();
     if (strict || et.options.validate.truthy()) && matches!(&et.file_type[..], b"JPEG" | b"TIFF" | b"PSD") {
         if strict {
             // ignore non-standard IPTC while in strict MWG compatibility mode

@@ -15,8 +15,8 @@ use crate::engine::dirs::TagLookup;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_tag_table, Table};
 use crate::engine::tag::{Expr, SubDir, TagId, TagRef};
-use crate::engine::{globals, registry, ExifTool};
-use crate::formats::maker_notes;
+use crate::engine::{registry, ExifTool};
+use crate::formats::{maker_notes, mwg};
 use crate::formats::validate::{validate_exif, validate_offset_info};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
@@ -541,7 +541,7 @@ fn check_maker_notes(et: &mut ExifTool, dir: &DirInfo) {
 /// Check that EXIF is at its standard location. Returns false if it should be ignored
 /// because it isn't (in strict MWG compatibility mode).
 fn check_exif_location(et: &mut ExifTool, validate: bool) -> bool {
-    let strict = globals::with(|g| g.mwg_strict == Some(true));
+    let strict = mwg::is_strict();
     if !(validate || strict) || !matches!(&et.file_type[..], b"JPEG" | b"TIFF" | b"PSD") {
         return true;
     }

@@ -3,8 +3,8 @@
 
 use crate::engine::registry::find_code;
 use crate::engine::table::{self, table, CompositeSource};
-use crate::engine::{addr, globals, ExifTool};
-use crate::perl::{PStr, Sv};
+use crate::engine::{addr, ExifTool};
+use crate::perl::{symtab, PStr, Sv};
 use crate::write::new_value::NvRef;
 use crate::write::writer::SetOpts;
 use std::cell::Cell;
@@ -16,14 +16,16 @@ crate::subs! { "Image::ExifTool::MWG" =>
     Val ReconcileIPTCDigest = |et, _| reconcile_iptc_digest(et);
 }
 
+const STRICT: &[u8] = b"Image::ExifTool::MWG::strict";
+
 thread_local! {
     /// `$mwgLoaded`
     static LOADED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Make the MWG Composite tags available. This also enables strict MWG conformance: EXIF,
-/// IPTC and XMP are ignored in places where they shouldn't be, unless
-/// [`mwg_strict`](globals::Globals::mwg_strict) was set to false before.
+/// IPTC and XMP are ignored in places where they shouldn't be, unless the configuration file
+/// has set `$Image::ExifTool::MWG::strict` to 0.
 ///
 /// @perl Image::ExifTool::MWG::Load
 pub fn load() {
@@ -47,7 +49,15 @@ pub fn load() {
 
     // enable MWG strict mode if not set already
     // (causes non-standard EXIF, IPTC and XMP to be ignored)
-    globals::with(|g| _ = g.mwg_strict.get_or_insert(true));
+    let strict = symtab::glob(STRICT);
+    if strict.get().is_undef() {
+        strict.set(1);
+    }
+}
+
+/// Is strict MWG conformance enabled?
+pub fn is_strict() -> bool {
+    symtab::glob(STRICT).get().truthy()
 }
 
 /// Change a list of values to a string using MWG rules.
@@ -268,5 +278,17 @@ mod tests {
         assert_eq!(result, ["abc", "abcdef", "wxyz", "abcd"]);
         assert_eq!(recover_truncated_iptc(&"abcd".into(), &xmp, 4).to_pstr(), "abcdef");
         assert!(recover_truncated_iptc(&Sv::Undef, &xmp, 4).is_undef());
+    }
+
+    #[test]
+    fn strict_mode() {
+        assert!(!is_strict());
+        load();
+        assert!(is_strict());
+        // (a value of the configuration file isn't changed)
+        LOADED.set(false);
+        symtab::glob(STRICT).set(0);
+        load();
+        assert!(!is_strict());
     }
 }
