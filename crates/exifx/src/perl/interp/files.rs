@@ -9,7 +9,6 @@ use crate::perl::symtab::{self, Glob};
 use crate::perl::system::{self, Access, UserKey};
 use crate::perl::{modules, objects, PStr, Sv};
 use std::cell::RefCell;
-use std::io::Write;
 use std::rc::Rc;
 
 thread_local! {
@@ -243,7 +242,7 @@ impl Interp<'_> {
                 if status == -1 {
                     return Ok(Sv::bool(false));
                 }
-                std::process::exit((status >> 8) as i32);
+                io::exit((status >> 8) as i32);
             }
             Func::Backtick => {
                 let c = self.string_arg(&args[0], op, true)?;
@@ -254,8 +253,7 @@ impl Interp<'_> {
                     Some(e) => self.scalar(e)?.to_int(),
                     None => 0,
                 };
-                let _ = std::io::stdout().flush();
-                std::process::exit(n as i32);
+                io::exit(n as i32);
             }
             Func::Wait => Sv::Int(-1),
             Func::Getlogin => system::login_name(),

@@ -36,6 +36,7 @@ pub mod utf8;
 pub mod warnings;
 pub mod zlib;
 
+pub(crate) use io::at_exit;
 pub use members::EtPart;
 pub use pack::{pack, unpack, unpack1};
 pub use pstr::PStr;

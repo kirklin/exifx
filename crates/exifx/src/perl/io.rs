@@ -7,6 +7,7 @@
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
 use crate::engine::files::{errno_text, path, path_bytes};
+use crate::engine::out::OutFile;
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -43,6 +44,8 @@ thread_local! {
     static ERRNO: RefCell<(i32, String)> = const { RefCell::new((0, String::new())) };
     /// Name of the last file handle that was read, and its line number, for messages.
     static LAST_READ: RefCell<Option<(PStr, i64)>> = const { RefCell::new(None) };
+    /// What the program does before it ends (`END`).
+    static AT_EXIT: Cell<Option<fn()>> = const { Cell::new(None) };
 }
 
 /// Remember an error in `$!`.
@@ -183,7 +186,7 @@ impl FileHandle {
                 let at = r.stream_position();
                 at.and_then(|p| r.seek(SeekFrom::Start(p))).and_then(|_| r.get_mut().write_all(data))
             }
-            Stream::Stdout => io::stdout().write_all(data),
+            Stream::Stdout => return OutFile::stdout().write(data),
             Stream::Stderr => io::stderr().write_all(data),
             Stream::MemWrite(r) => {
                 let old = std::mem::take(&mut *r.borrow_mut()).to_pstr();
@@ -394,8 +397,24 @@ pub fn read_line(g: &Glob) -> Option<PStr> {
 
 // ---- processes -----------------------------------------------------------------------------------
 
-/// A command given as one string for the shell, or as a list of arguments.
+/// Do this before the program ends with [`exit`].
+pub fn at_exit(f: fn()) {
+    AT_EXIT.set(Some(f));
+}
+
+/// `exit($status)`: end the program from within Perl code.
+pub fn exit(status: i32) -> ! {
+    if let Some(f) = AT_EXIT.get() {
+        f();
+    }
+    OutFile::stdout().flush();
+    std::process::exit(status)
+}
+
+/// A command given as one string for the shell, or as a list of arguments. What has been printed
+/// so far appears before the output of the command.
 fn command(args: &[Sv]) -> Command {
+    OutFile::stdout().flush();
     match args {
         [one] => {
             let text = one.to_pstr();
@@ -445,7 +464,6 @@ fn set_status(status: &std::process::ExitStatus) {
 
 /// `system(@args)`: the status of the process, or -1 if it can't be started.
 pub fn system(args: &[Sv]) -> i64 {
-    let _ = io::stdout().flush();
     match command(args).status() {
         Ok(s) => {
             set_status(&s);
@@ -461,7 +479,6 @@ pub fn system(args: &[Sv]) -> i64 {
 
 /// `` `command` ``: the output of a command.
 pub fn backtick(text: &PStr) -> Option<PStr> {
-    let _ = io::stdout().flush();
     let out = succeeded(command(&[Sv::Str(text.clone())]).stderr(Stdio::inherit()).output())?;
     set_status(&out.status);
     Some(out.stdout.into())

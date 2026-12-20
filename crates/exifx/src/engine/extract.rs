@@ -865,7 +865,7 @@ impl ExifTool {
             || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&b"exif"[..]))
         {
             let data = self.patches.apply(&data);
-            self.found_tag("EXIF", Sv::bin(data));
+            self.found_tag("EXIF", data);
         }
     }
 
@@ -1014,6 +1014,11 @@ impl ExifTool {
             }
         }
         alt.extract_file(&file, &[]);
+        if alt.flag("GeolocationRead") {
+            // (both files have the same options in Perl, and looking for the location changes them)
+            self.options.print_conv = Sv::Int(0);
+            self.options.duplicates = Sv::Int(0);
+        }
         let err = alt.raw_value("Error");
         if err.truthy() {
             self.warn([&err.to_pstr()[..], b" \"", &file, b"\""].concat());

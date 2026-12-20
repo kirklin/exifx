@@ -276,3 +276,20 @@ e -h -j -api structformat=jsonq
 e -h -X
 exiftool -h -j -struct -subject -regioninfo $IMAGES/XMP5.xmp $IMAGES/XMP.xmp
 e -htmldump -j | tail -4
+
+### output-csv-in-html
+# (without the names of the files there are no rows, and the columns are sorted)
+mkdir d; cp $IMAGES/Canon.jpg d/a.jpg; cp $IMAGES/Nikon.jpg d/b.jpg
+exiftool -csv -h -exif:all d
+exiftool -csv -h -G1 -make -model -foo -f d
+exiftool -h -csv -make -aperture d/b.jpg
+
+### output-verbose-exif-block
+exiftool -exif -v $IMAGES/Nikon.jpg | grep 'EXIF ='
+exiftool -exif -v3 $IMAGES/Canon.jpg | grep -A 3 'EXIF ='
+
+### output-other-file-with-geolocation
+# (looking for the location in the other file changes the options)
+mkdir d; cp $IMAGES/Canon.jpg d/a.jpg; cp $IMAGES/Nikon.jpg d/b.jpg
+exiftool -file2 $IMAGES/GPS.jpg -a -api geolocation -exif:all d
+exiftool -file2 missing.jpg -a -api geolocation -exif:all -geolocationcity d

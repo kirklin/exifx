@@ -3,7 +3,7 @@
 
 use super::{is_true, Printer, Tag};
 use crate::cli::bytes::{cat, find, is_space, replace, strip_prefix_nocase};
-use crate::cli::state::Command;
+use crate::cli::state::{Command, Html};
 use crate::engine::charset::is_utf8;
 use crate::engine::out::OutFile;
 use crate::formats::xmp::encode_base64;
@@ -58,7 +58,8 @@ impl Printer<'_> {
         }
         // (don't save unextracted tag name unless -f was used)
         csv.tags.insert(lc.clone(), if val.is_some() { full } else { PStr::EMPTY });
-        if csv.files.is_empty() {
+        // (there are no files in the list if it's written as HTML, too)
+        if csv.files.is_empty() && self.cmd.html == Html::No {
             csv.order.push(lc); // save order of tags for first file
         } else {
             csv.order.clear();

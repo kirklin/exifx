@@ -277,6 +277,11 @@ pub(crate) fn standard_input() -> io::Result<File> {
     standard_stream(Mode::Read)
 }
 
+/// The standard output as a file, to change its times.
+pub(crate) fn standard_output() -> io::Result<File> {
+    standard_stream(Mode::Write)
+}
+
 impl ExifTool {
     /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
     /// `CharsetFileName` option. (The options for wide characters and long paths of

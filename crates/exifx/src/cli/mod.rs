@@ -74,6 +74,7 @@ pub fn start(args: Vec<PStr>) -> i32 {
 
 /// Run the application with these arguments. Returns the exit status.
 pub fn run(args: Vec<PStr>) -> i32 {
+    crate::perl::at_exit(signals::remove_temporary_files);
     let mut app = App { args: args.into(), ..App::default() };
     let config_files = config::config_args(&mut app.args);
     // (the configuration can read and change the arguments)

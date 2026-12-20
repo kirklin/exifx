@@ -356,3 +356,17 @@ e() { exiftool "$@"; echo $?; ls; }
 e -o new.jpg $IMAGES/MIE.mie $IMAGES/PDF.pdf $IMAGES/PNG.png
 e -o new.png -q -q $IMAGES/MIE.mie $IMAGES/PDF.pdf
 e -o new.jpg -title=x
+
+### write-make-not-changed
+# (the maker notes can be rewritten only if the make is known, also if a new value isn't used)
+for i in Canon.jpg Nikon.jpg Olympus.jpg Pentax.jpg Sony.jpg Panasonic.jpg Casio2.jpg FujiFilm.jpg Minolta.jpg Ricoh.jpg CanonRaw.cr2 Nikon.nef; do
+  exiftool -q -make-=Foo -model-=Foo -artist=me -v3 -o "x$i" $IMAGES/$i | grep -v '^ *|'
+  exiftool -q -wm c -make=Foo -model=Foo -artist=me -o "y$i" $IMAGES/$i
+  exiftool -a -u -G1 -s --system:all "x$i" "y$i"
+done
+
+### write-standard-input-preserve-time
+exiftool -filename=b.jpg -P - < $IMAGES/Canon.jpg | wc -c
+exiftool -make-=foo -P - < $IMAGES/Canon.jpg | wc -c
+exiftool -make-=foo -P - < $IMAGES/Canon.jpg > a.jpg
+exiftool -make=foo -P - < $IMAGES/Canon.jpg | wc -c

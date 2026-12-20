@@ -587,6 +587,7 @@ impl ExifTool {
         globals::set_warning(None);
         let mut vars = Vars::new();
         vars.set("self", Sv::Et);
+        vars.set("advFmtSelf", Sv::Et);
         vars.set("tag", key);
         vars.set("val", &val);
         vars.set_list("val", list.clone());

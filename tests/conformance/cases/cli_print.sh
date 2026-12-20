@@ -126,3 +126,16 @@ exiftool -n -if '$orientation == 1' -s -orientation $IMAGES/Canon.jpg; echo $?
 cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg
 exiftool -if '$make eq "Canon"' -artist=x a.jpg b.jpg; echo $?
 exiftool -T -filename -artist a.jpg b.jpg
+
+### print-in-expressions
+# (the output of an expression, of another program and of exiftool must be in the right order)
+cp $IMAGES/Nikon.jpg a.jpg; cp $IMAGES/Canon.jpg b.jpg; cp $IMAGES/Sony.jpg c.jpg
+exiftool -if 'print "p\n"' -make a.jpg b.jpg
+exiftool -p '${model;print "x\n"; system "echo other"; $_ = qx(echo result)}' a.jpg b.jpg
+exiftool -p '${make;$_ = $advFmtSelf->GetValue("Model")}' a.jpg b.jpg
+
+### exit-in-expressions
+cp $IMAGES/Nikon.jpg a.jpg; cp $IMAGES/Canon.jpg b.jpg; cp $IMAGES/Sony.jpg c.jpg
+exiftool -p '${model;exit if /DIG/}' a.jpg b.jpg c.jpg; echo "status $?"
+exiftool -p '${model;print "x\n"; exit 5 if /DIG/}' -w txt a.jpg b.jpg c.jpg; echo "status $?"; ls
+exiftool -make a.jpg -execute -if 'exit 3' b.jpg -execute -model b.jpg; echo "status $?"

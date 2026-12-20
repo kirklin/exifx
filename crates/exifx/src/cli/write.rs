@@ -770,8 +770,10 @@ impl Command {
             et.unlink(temp.as_slice());
             self.count.same += 1;
         } else {
-            if let (Some([a, m, c]), Some(out)) = (times, &job.out) {
-                et.set_file_time(out, a, m, c, false);
+            match (times, &job.out) {
+                (Some([Some(a), Some(m), _]), None) => et.set_stdout_time(a, m),
+                (Some([a, m, c]), Some(out)) => _ = et.set_file_time(out, a, m, c, false),
+                _ => {}
             }
             if self.w.overwrite != Overwrite::No && et.unlink(std::slice::from_ref(&job.file)) == 0 {
                 self.warn(cat!["Error erasing original ", job.file, "\n"]);

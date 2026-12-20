@@ -2,7 +2,7 @@
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
 use super::new_value::NvRef;
-use crate::engine::files::{split_file_name, Mode};
+use crate::engine::files::{split_file_name, standard_output, Mode};
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
@@ -379,6 +379,17 @@ impl ExifTool {
             self.warn("Error setting file time");
         }
         success
+    }
+
+    /// Set the times of the file that the standard output is redirected to. This fails with a
+    /// warning if it isn't a file.
+    ///
+    /// @perl Image::ExifTool::SetFileTime
+    pub fn set_stdout_time(&mut self, atime: f64, mtime: f64) {
+        let times = file_times(Some(atime), Some(mtime), None);
+        if !standard_output().is_ok_and(|f| f.set_times(times).is_ok()) {
+            self.warn("Error setting file time");
+        }
     }
 
     /// `$self->CopyFileAttrs($src, $dst)`: copy permissions and owner of a file, except

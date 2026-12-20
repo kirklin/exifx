@@ -206,6 +206,7 @@ impl ExifTool {
         self.options.duplicates = Sv::Int(0);
         let (info, tags) = self.get_info_list_for(&tags); // (returns tags in proper case)
         (self.options.print_conv, self.options.duplicates) = saved;
+        self.set("GeolocationRead", 1);
         let mut place = Place::default();
         for tag in tags {
             if let Some(val) = info.get(&tag) {
