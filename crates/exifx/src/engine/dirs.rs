@@ -364,7 +364,7 @@ impl ExifTool {
                     let at = |e: i64| data.get((e + dir_start).max(0) as usize..).unwrap_or(&[]);
                     match f {
                         b"ustring" => {
-                            n = at(entry).chunks_exact(2).position(|c| c == [0, 0]).map(|i| i as i64 * 2 + 2);
+                            n = at(entry).as_chunks::<2>().0.iter().position(|c| *c == [0, 0]).map(|i| i as i64 * 2 + 2);
                             var_size -= 2; // (count includes base size of 2 bytes)
                         }
                         b"pstring" => {

@@ -14,6 +14,8 @@
 //! | [`info`], [`value`], [`composite`] | returning tags and their values |
 //! | [`convert`] | conversions shared by many formats |
 //! | [`filetype`] | file type identification |
+//! | [`insert`] | tag values in strings (`-p`) |
+//! | [`lists`] | lists of all tags and groups |
 //! | [`verbose`] | verbose output and hex dumps |
 
 pub mod binary;
@@ -28,6 +30,8 @@ pub mod filetype;
 pub mod found;
 pub mod globals;
 pub mod info;
+pub mod insert;
+pub mod lists;
 pub mod options;
 pub mod out;
 pub mod raf;
