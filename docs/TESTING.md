@@ -18,6 +18,11 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 
 `cargo xtask TASK --help` lists the options of a task.
 
+exifx always has the functions of the optional Perl modules that ExifTool uses, but few installations
+of Perl have all of these modules. For the ones that don't come with Perl, there are small
+replacements in `tools/testing/perl`. They leave compression (Brotli and LZMA) to exifx, so this
+is only tested by comparing the results with the programs `brotli` and `xz`.
+
 ## Perl and the functions of ExifTool
 
 Some tests of `cargo test` run a function with many arguments and compare the results, including
