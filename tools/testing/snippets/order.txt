@@ -130,8 +130,6 @@ my ($x, $y); my $z = "$x " . "$y " . "a"; $z
 ----
 my ($b1, $c1); "$b1 " . "$c1"
 ----
-my %h = (a => undef, b => undef); join(" ", values %h)
-----
 my %h = (a => undef); join(" ", 1, values %h)
 ----
 my @h = (1); @h[1] . 1

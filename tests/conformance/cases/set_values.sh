@@ -27,7 +27,7 @@ for t in -Nikon:all= -PreviewIFD:Compression=1 -PreviewIFD:PreviewImage= -System
 for t in -all=x -xmp:all=x; do echo "== $t"; exiftool -v3 "$t" -o new.jpg $IMAGES/Writer.jpg | grep -v '^  \(FileName\|Directory\|File[A-Za-z]*Date\)\|^JPEG\|^ *[0-9a-f]\{4\}: ' | sort; exiftool -a -G1 -s -x System:all -x File:all -x ExifTool:all new.jpg | sort; rm -f new.jpg; done
 
 ### wildcards-in-names
-try() { echo "== $*"; exiftool -v3 "$@" -o new.jpg $IMAGES/Writer.jpg | grep -v '^  \(FileName\|Directory\|File[A-Za-z]*Date\)\|^JPEG\|^ *[0-9a-f]\{4\}: ' | head -200; exiftool -a -G1 -s -x System:all -x File:all -x ExifTool:all new.jpg; rm -f new.jpg; }
+try() { echo "== $*"; exiftool -v3 "$@" -o new.jpg $IMAGES/Writer.jpg | grep -v '^  \(FileName\|Directory\|File[A-Za-z]*Date\)\|^JPEG\|^ *[0-9a-f]\{4\}: ' | sed -n 1,200p; exiftool -a -G1 -s -x System:all -x File:all -x ExifTool:all new.jpg; rm -f new.jpg; }
 for t in '-iso*=5' '-xmp:*date*=2020:01:02' '-*:iso=5' '-?=x' '-??=x' '-xyz*=x' '-exif:xyz*=x' '-File*=x' '-GPSImg*=5' '-canon:*iso*=5' '-Artis?=me' '-xmp-dc:*=x' '-xmp-dc:*=' '-exif:*by*=x' '-exif:*Resolution=72' '-composite:*=1' '-*Mode*-=1' '-iptc:*Name+=x' '-xmp-xmp:*Date+=1:0' '-*title-de=x' '-ICC_Profile:*=x' '-JFIF:*=1' '-MIE:*=x'; do
   try "$t"; try -wm c "$t"; try -wm g "$t"
 done 2>&1 | head -c 3000000
