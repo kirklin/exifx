@@ -175,12 +175,11 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
 ///
 /// @perl Image::ExifTool::Canon::PrintFocalRange
 fn print_focal_range(short: &Sv, long: &Sv, scale: &Sv) -> PStr {
-    let (short, long) = (short.to_num(), long.to_num());
-    let scale = if scale.truthy() { scale.to_num() } else { 1.0 };
-    if short == long {
-        psprintf!("%.1f mm", short * scale)
+    let scale = if scale.truthy() { scale } else { &Sv::Int(1) };
+    if short.to_num() == long.to_num() {
+        psprintf!("%.1f mm", num::mul(short, scale))
     } else {
-        psprintf!("%.1f - %.1f mm", short * scale, long * scale)
+        psprintf!("%.1f - %.1f mm", num::mul(short, scale), num::mul(long, scale))
     }
 }
 
@@ -902,5 +901,8 @@ mod tests {
         assert_eq!(print(50.0, 50.0, Sv::Undef), "50.0 mm");
         assert_eq!(print(18.0, 55.0, 1.6.into()), "28.8 - 88.0 mm");
         assert_eq!(print(50.0, 50.0, 1.6.into()), "80.0 mm");
+        // (a product of whole numbers has no negative zero)
+        assert_eq!(print(-0.0, -2.5, Sv::Undef), "0.0 - -2.5 mm");
+        assert_eq!(print(-0.0, -2.5, 1.5.into()), "-0.0 - -3.8 mm");
     }
 }
