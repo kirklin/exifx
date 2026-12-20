@@ -1,0 +1,6 @@
+CA.08.3510	Frontenac	Frontenac	300
+CA.08.3506	Ottawa	Ottawa	301
+CA.10.06	Montréal, Region	Montreal	302
+CN.22.11876380	Beijing Shi	Beijing Shi	303
+GB.ENG.A1	Shire	Shire	304
+GB.ENG.A2	King's Shire	King's Shire	305

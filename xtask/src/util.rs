@@ -144,12 +144,21 @@ pub fn jobs() -> usize {
 
 /// Build the exifx program, or an example. Returns its path.
 pub fn build(example: Option<&str>, release: bool) -> Option<PathBuf> {
+    match example {
+        Some(name) => build_target("--example", name, release),
+        None => build_program("exifx", release),
+    }
+}
+
+/// Build one of the programs. Returns its path.
+pub fn build_program(name: &str, release: bool) -> Option<PathBuf> {
+    build_target("--bin", name, release)
+}
+
+fn build_target(kind: &str, name: &str, release: bool) -> Option<PathBuf> {
     let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     c.current_dir(root()).args(["build", "--quiet", "--package", "exifx", "--message-format", "json-render-diagnostics"]);
-    match example {
-        Some(name) => c.args(["--example", name]),
-        None => c.args(["--bin", "exifx"]),
-    };
+    c.args([kind, name]);
     if release {
         c.arg("--release");
     }

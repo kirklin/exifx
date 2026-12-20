@@ -77,14 +77,14 @@ enum Kind {
 
 /// What a program did.
 #[derive(PartialEq)]
-struct Outcome {
+pub struct Outcome {
     /// Sections by name: "stdout", "stderr", "status" and the files that were written
-    parts: BTreeMap<String, Vec<u8>>,
+    pub parts: BTreeMap<String, Vec<u8>>,
 }
 
 impl Outcome {
     /// From the exit status, standard output and standard error (`None`: it took too long).
-    fn new(r: Option<(String, Vec<u8>, Vec<u8>)>) -> Outcome {
+    pub fn new(r: Option<(String, Vec<u8>, Vec<u8>)>) -> Outcome {
         let mut parts = BTreeMap::new();
         match r {
             Some((status, out, err)) => {
@@ -170,6 +170,12 @@ pub fn without_perl_messages(err: &[u8], all: bool) -> Vec<u8> {
     out
 }
 
+/// Remove the place in the code that Perl adds to messages.
+pub fn without_places(err: &[u8]) -> Vec<u8> {
+    let lines = err.split_inclusive(|b| *b == b'\n');
+    lines.flat_map(|l| without_place(l).map_or_else(|| l.to_vec(), |msg| [msg, b"\n"].concat())).collect()
+}
+
 /// The part of a message before " at FILE line 12.", where the file is a part of ExifTool.
 fn without_place(line: &[u8]) -> Option<&[u8]> {
     fn before<'a>(d: &'a [u8], text: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
@@ -186,7 +192,7 @@ fn without_place(line: &[u8]) -> Option<&[u8]> {
     let (rest, number) = before(place, b" line ")?;
     let (msg, file) = before(rest, b" at ")?;
     let is_code =
-        file.starts_with(b"(eval ") || [&b".pm"[..], b".pl", b"exiftool"].iter().any(|e| file.ends_with(e));
+        file.starts_with(b"(eval ") || [&b".pm"[..], b".pl", b"exiftool", b"build_geolocation"].iter().any(|e| file.ends_with(e));
     (is_number(number) && is_code).then_some(msg)
 }
 
@@ -693,7 +699,7 @@ pub fn output(mut c: Command, limit: Duration) -> Option<(String, Vec<u8>, Vec<u
 }
 
 /// Description of the first differences.
-fn difference(want: &Outcome, got: &Outcome, max: usize) -> String {
+pub fn difference(want: &Outcome, got: &Outcome, max: usize) -> String {
     let mut s = String::new();
     let mut left = max;
     let keys: std::collections::BTreeSet<&String> = want.parts.keys().chain(got.parts.keys()).collect();

@@ -1,0 +1,66 @@
+# Arguments of build_geolocation for `cargo xtask geolocation`, one set in each line. The directory "input"
+# has the files in tests/geonames/input.
+
+input
+-v input
+-v -l de,fr input
+-l -de input
+-v -l -fr,de input
+-v -l '-.*' input
+-v -l '-zh(-cn)?' input
+-l '-(' input
+-l '' input
+-v -l '' input
+-v -l , input
+-v -l '-' input
+-ver 1.02 input
+-v -ver 1.02 -c +LK input
+-v -ver 1.02 -c +PPLH input
+-v -p CA=100000 -p 0 input
+-v -p 'CA.Ontario,CN,GB.ENG=100000' -c 'CA.10,GB=-PPLA' -cp '+LK,XXX' input
+-v -p 'ca.ontario,ca.quebec=1' -p 99999999 input
+-v -p 'CA.08,CA.Ontario=1' input
+-v -o out input
+-o input/Geolocation_out input
+-o nosuch/x input
+-o input/countryInfo.txt input
+-c CH=LK input/allCountries.txt
+-h
+-h -v
+-l x,ja,de -ver 1.02 -h
+-l '' -h
+-c '??=PPL' -cp '??=PPLC' -v input
+-c '??.X=PPL' input
+input -p 100000
+input -p 100000 input
+-v -p 1 input -p 50000 -c LK input/allCountries.txt -c PPL
+-c '' -cp '' -v input
+-c '=' -cp 'CA=' -v input
+-p '=5' -v input
+-p ',=5' input
+-p 'CA,,US=5' input
+-p 'CA=5=6' -v input
+-p 1.5 input
+-p -1 input
+-p CA.Nowhere=5 input
+-p CA=x input
+-p CAN=5 input
+-p ca,gb=5 -v input
+-c CAN=PPL input
+-cp CAN=PPL input
+-ver 1.04 input
+-ver 1.0 input
+-x input
+--v input
+-
+-p
+-c
+-cp
+-l
+-o
+-ver
+nosuch
+input/
+input\\
+input/nosuch.txt
+-v input/ input input

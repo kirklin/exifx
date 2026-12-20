@@ -1,0 +1,13 @@
+Geolocation database:
+City,Region,Subregion,CountryCode,Country,TimeZone,FeatureCode,Population,Latitude,Longitude,AltNames
+Ville d'eau,England,Shire,GB,Royaume-Uni,Europe/London,PPLA,0,51.5000,-1.2500,Kreis (Stadt),Ville d'eau
+Kingston-sur-Mer,Land's End,,GB,Royaume-Uni,Europe/London,PPL,10000,-42.9699,147.3098,Kingston-sur-Mer
+Kingston-sur-le-Lac,Ontario (province),Frontenac,CA,Canada,America/Toronto,PPL,110000,44.2298,-76.4810,Katarokwi,Kingston-sur-le-Lac
+Kingston-sur-Mer,England,King's Shire,GB,Royaume-Uni,Europe/London,PPL,310000,53.7446,-0.3351,Hull,Kingston upon Hull,Kingston-sur-Mer
+L'Île-Perrot,Quebec,,CA,Canada,America/Toronto,PPL,9900,45.3833,-73.9493,L'Ile Perrot,L'Île-Perrot
+Montréal,Quebec,Région de Montréal,CA,Canada,America/Toronto,PPLA2,1600000,45.5088,-73.5878,Montreal,Montreal Stadt,Montréal
+New Town,England,,GB,Royaume-Uni,Europe/London,PPL,35000,51.7501,-1.2500
+Ottawa,Ontario (province),Ottawa,CA,Canada,America/Toronto,PPLC,810000,45.4111,-75.6982,Ottawa,Оттава,渥太华
+Shanghai,Shanghai,,CN,Chine,Asia/Shanghai,PPLA,25000000,31.2223,121.4580,上海,沪
+Taipei,Taipei City,,TW,Taiwan,Asia/Taipei,PPLC,7900000,25.0531,121.5263,台北市,臺北市
+Pékin,Pékin,Beijing Shi,CN,Chine,Asia/Shanghai,PPLC,19000000,39.9075,116.3974,BJS,Beijing,Peking,Pékin,北京

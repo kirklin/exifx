@@ -39,6 +39,8 @@ The pages of [exiftool.org](https://exiftool.org/) about [tag names](https://exi
 geotagging, structured information and so on are valid for exifx, too. The few intended differences are
 listed [here](docs/TESTING.md#expected-differences).
 
+`build_geolocation` makes a larger or smaller [database of cities](docs/GEOLOCATION.md) for the Geolocation option.
+
 ## In your own programs
 
 exifx is also a library for Rust. Its functions have the names of those of the

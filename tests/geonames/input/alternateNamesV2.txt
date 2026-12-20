@@ -1,0 +1,40 @@
+1	1	fr	Kingston-sur-le-Lac						
+2	1		Katarokwi				1		
+3	2	fr	Ottawa	1					
+4	2	ru	Оттава						
+5	2	zh	渥太华						
+6	3	en	Montreal						
+7	3	de	Montreal, Stadt						
+8	3	fr	Montréal	1					
+9	4	fr	L'Île-Perrot						
+10	4	en	L'Ile Perrot		1				
+11	5	en	Beijing	1					
+12	5	en	Peking						
+13	5	zh	北京	1					
+14	5	link	https://en.wikipedia.org/wiki/Beijing						
+15	5		BJS						
+16	5	fr	Pékin	1	1				
+17	5	de	Peking						
+18	7	de	Kreis (Stadt)						
+19	7	fr	Ville d'eau						
+20	100	de	Kanada						
+21	101	de	China						
+22	101	fr	Chine	1					
+23	102	de	Vereinigtes Königreich						
+24	102	fr	Royaume-Uni						
+25	200	fr	Ontario (province)						
+26	200	ru	Онтарио		1				
+27	302	fr	Région de Montréal						
+28	202	fr	Pékin						
+29	303	fr	Pékin (ville)						
+30	1		KINGSTON-SUR-LE-LAC						
+31	14	fr	Kingston-sur-Mer						
+32	15	fr	Kingston-sur-Mer						
+33	12	zh	上海						
+34	12	zh	沪	1	1				
+35	13	zh	台北市						
+36	13	zh-TW	臺北市	1					
+37	104	de	Taiwan						
+38	14		Hull			1			
+39	14	en	Kingston upon Hull	1					
+40	208	de	Kap 'Ende'						

@@ -142,6 +142,14 @@ jobs:
         if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
         run: cargo xtask upstream --release --show
+      - name: Functions of the library
+        if: matrix.part == 'commands' && !cancelled()
+        working-directory: exifx
+        run: cargo xtask api --release
+      - name: Databases of cities
+        if: matrix.part == 'commands' && !cancelled()
+        working-directory: exifx
+        run: cargo xtask geolocation --release
       - name: Generated files
         if: matrix.part == 'files' && !cancelled()
         working-directory: exifx

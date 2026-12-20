@@ -107,6 +107,7 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
+pub mod build_geolocation;
 pub mod cli;
 pub mod data;
 pub mod engine;

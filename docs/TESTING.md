@@ -15,6 +15,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask photos` | all tags found in photos of real cameras, which aren't part of the repository |
 | `cargo xtask upstream` | the test scripts of ExifTool, which then run exifx |
 | `cargo xtask api` | the methods and functions of the library, with all kinds of arguments |
+| `cargo xtask geolocation` | databases of cities made by `build_geolocation`, and its messages |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 | `cargo xtask windows` | output and files for commands that depend on the system, on Windows |
@@ -408,6 +409,16 @@ cargo xtask api --show 100 writing         # one script, with up to 100 lines th
 `documentation.pl` has all examples from the documentation of the library (`lib/Image/ExifTool.pod`), and
 `options.pl` sets every option to many values. The scripts don't print what is random or depends on the
 computer, such as addresses and the order of names that only differ in case.
+
+## Databases of cities: `geolocation`
+
+`cargo xtask geolocation` runs `build_geolocation` of ExifTool and the one of exifx with the small files in
+`tests/geonames/input` and all arguments in `tests/geonames/arguments.txt`, and then with random files. It compares
+the messages, the exit status and all files that they write. `tools/testing/geonames.pl` makes the random files, with
+unusual names, missing columns, unknown codes, several cities in the same place and so on. `--seed`, `--count` and
+`--cities` give other files, more, and larger ones.
+
+A test of `cargo test` makes one database and compares it with the stored one in `tests/geonames/expected`.
 
 ## Stored results: `cargo test`
 

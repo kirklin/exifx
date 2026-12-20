@@ -1,0 +1,9 @@
+CA.08	Ontario	Ontario	200
+CA.10	Quebec	Quebec	201
+CN.22	Beijing	Beijing	202
+CN.23	Shanghai	Shanghai	206
+TW.03	Taipei, City	Taipei	207
+GB.ENG	England	England	203
+GB.SCT	Land's End	Land's End	208
+CH.VS	Valais	Valais	204
+US.NY	New York	New York	205

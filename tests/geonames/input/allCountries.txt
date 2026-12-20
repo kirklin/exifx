@@ -1,0 +1,14 @@
+1	Kingston	Kingston		44.22976	-76.48098	P	PPL	CA		08	3510			114195		10	America/Toronto	2024-01-01
+2	Ottawa	Ottawa		45.41117	-75.69812	P	PPLC	CA		08	3506			812129		10	America/Toronto	2024-01-01
+3	Montréal	Montral		45.50884	-73.58781	P	PPLA2	CA		10	06			1600000		10	America/Toronto	2024-01-01
+4	L'Île-Perrot	L'le-Perrot		45.38338	-73.94917	P	PPL	CA		10	16			9927		10	America/Toronto	2024-01-01
+5	北京			39.9075	116.39723	P	PPLC	CN		22	11876380			18960744		10	Asia/Shanghai	2024-01-01
+6	Hamlet	Hamlet		50	0	P	PPL	GB		ENG	A1			12		10	Europe/London	2024-01-01
+7	County Town	County Town		51.5	-1.25	P	PPLA	GB		ENG	A1			0		10	Europe/London	2024-01-01
+8	Old Town, Upper	Old Town, Upper		51.75	-1.25	P	PPLH	GB		ENG				34500		10	Europe/London	2024-01-01
+9	New Town	New Town		51.75	-1.25	P	PPL	GB		ENG				34501		10	Europe/London	2024-01-01
+10	Lakeside	Lakeside		46	7	L	LK	CH		VS				5000		10	Europe/Zurich	2024-01-01
+12	Shanghai	Shanghai		31.22222	121.45806	P	PPLA	CN		23				24874500		10	Asia/Shanghai	2024-01-01
+13	Taipei	Taipei		25.05306	121.52639	P	PPLC	TW		03				7871900		10	Asia/Taipei	2024-01-01
+14	Kingston	Kingston		53.7446	-0.33525	P	PPL	GB		ENG	A2			310500		10	Europe/London	2024-01-01
+15	Kingston	Kingston		-42.97	147.31	P	PPL	GB		SCT				9999		10	Europe/London	2024-01-01

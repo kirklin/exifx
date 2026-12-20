@@ -15,6 +15,8 @@ mod definitions;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]
+mod geolocation;
+#[cfg(unix)]
 mod images;
 #[cfg(unix)]
 mod ledger;
@@ -48,6 +50,8 @@ Tasks:
   damage    compare the tags found in damaged files, and look for crashes
   photos    compare the tags found in photos of real cameras
   api       compare the functions of the library with those of the Perl module
+  geolocation
+            compare the databases of cities that build_geolocation makes
   upstream  run the test scripts of ExifTool with exifx
   images    renew the test images and results that `cargo test` uses
   ledger    show which subroutines of ExifTool have been ported
@@ -55,8 +59,9 @@ Tasks:
   extract   regenerate the data in crates/exifx/data from ExifTool
   windows   compare what is different on Windows with ExifTool for Windows
 
-All others than the last one need a Unix system. All tasks need a copy of ExifTool, in the directory given by the environment variable
-EXIFTOOL_DIR or in target/exiftool. `cargo xtask TASK --help` lists the options.";
+All others than the last one need a Unix system. All tasks need a copy of ExifTool, in the directory
+given by the environment variable EXIFTOOL_DIR or in target/exiftool. `cargo xtask TASK --help` lists
+the options.";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -81,6 +86,7 @@ fn run(task: &str, args: &[String]) -> bool {
         "damage" => damage::main(args),
         "photos" => photos::main(args),
         "api" => api::main(args),
+        "geolocation" => geolocation::main(args),
         "upstream" => upstream::main(args),
         "images" => images::main(args),
         "ledger" => ledger::main(args),

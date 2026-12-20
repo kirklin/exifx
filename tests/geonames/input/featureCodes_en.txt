@@ -1,0 +1,6 @@
+P.PPL	populated place	a city
+P.PPLC	capital of a political entity	
+P.PPLA	seat of a first-order administrative division	x
+H.LK	lake	a large inland body of standing water
+P.PPLH	historical populated place	
+null	not available	
