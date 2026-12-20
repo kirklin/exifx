@@ -1,24 +1,87 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Members of the ExifTool object that are used when writing.
 
-use super::fixup::FixupRef;
+use super::fixup::{Fixup, FixupRef};
 use super::new_value::NvRef;
 use crate::engine::binary::Order;
+use crate::engine::tag::TagRef;
 use crate::engine::FxIndexMap;
-use crate::perl::{PStr, Sv};
+use crate::perl::PStr;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Preview image to be added after the main image (`$$self{PREVIEW_INFO}`).
+/// Preview image that is added when it is known where it fits: into the EXIF segment, or
+/// after the main image (`$$self{PREVIEW_INFO}`).
 #[derive(Clone)]
 pub struct PreviewInfo {
+    /// `Data`: the image, or [`LOAD_PREVIEW`].
     pub data: PStr,
+    /// `Fixup`: the pointers to the image, with the marker "PreviewImage".
     pub fixup: FixupRef,
+    /// `BaseShift`: added to the position of the image.
+    pub base_shift: i64,
+    /// `Relative`: the pointers are relative to the maker notes.
+    pub relative: bool,
+    /// `ChangeBase`: only the pointer to the preview is relative (Leica S2).
     pub change_base: bool,
+    /// `NoBaseShift`: ignore the `BaseShift` of the maker notes.
     pub no_base_shift: bool,
-    /// The preview wasn't in a trailer.
+    /// `WasContained`: the original preview wasn't in a trailer.
     pub was_contained: bool,
+    /// `IsTrailer`: the image must be stored in a trailer.
     pub is_trailer: bool,
-    pub extra: Vec<(&'static str, Sv)>,
+    /// `IsShort`: the pointers have only 16 bits.
+    pub is_short: bool,
+    /// `Absolute`: the pointers are positions in the file.
+    pub absolute: bool,
+    /// `Junk`: data that precedes the image.
+    pub junk: Option<PStr>,
+}
+
+/// Stands for a preview image that must be copied from the original file.
+pub const LOAD_PREVIEW: &[u8] = b"LOAD_PREVIEW";
+
+impl PreviewInfo {
+    pub fn new(data: impl Into<PStr>) -> PreviewInfo {
+        PreviewInfo {
+            data: data.into(),
+            fixup: Fixup::new(),
+            base_shift: 0,
+            relative: false,
+            change_base: false,
+            no_base_shift: false,
+            was_contained: false,
+            is_trailer: false,
+            is_short: false,
+            absolute: false,
+            junk: None,
+        }
+    }
+}
+
+/// Leica maker notes in a trailer of a JPEG file (`$$self{LeicaTrailer}`). This is used for
+/// reading as well.
+#[derive(Clone)]
+pub struct LeicaTrailer {
+    /// `TagInfo`: definition of the maker notes.
+    pub tag_info: Option<TagRef>,
+    /// `Offset`, `Size`: position in the file and size according to the directory entry.
+    pub offset: i64,
+    pub size: i64,
+    /// `TrailPos`, `TrailLen`: position and size of the trailer.
+    pub trail_pos: Option<i64>,
+    pub trail_len: Option<i64>,
+    /// `Fixup`: the pointers to the maker notes, with the marker "LeicaTrailer".
+    pub fixup: FixupRef,
+}
+
+/// Sony HiddenData at the end of a file (`$$self{HiddenData}`).
+#[derive(Clone)]
+pub struct HiddenData {
+    pub offset: i64,
+    pub size: i64,
+    pub base: i64,
+    /// The pointers to the data, with the marker "HiddenData".
+    pub fixup: FixupRef,
 }
 
 /// Everything used only when writing.
@@ -49,8 +112,12 @@ pub struct WriteState {
     pub changed: i64,
     /// `PREVIEW_INFO`
     pub preview_info: Option<PreviewInfo>,
-    /// `DEL_PREVIEW`
+    /// `DEL_PREVIEW`: don't copy the preview image that follows the main image.
     pub del_preview: bool,
+    /// `LeicaTrailer`
+    pub leica_trailer: Option<LeicaTrailer>,
+    /// `HiddenData`
+    pub hidden_data: Option<HiddenData>,
     /// `MAKER_NOTE_FIXUP`, `MAKER_NOTE_BYTE_ORDER`
     pub maker_note_fixup: Option<FixupRef>,
     pub maker_note_byte_order: Option<Order>,
@@ -64,5 +131,7 @@ impl WriteState {
         self.written.clear();
         self.force_write.clear();
         self.changed = 0;
+        self.leica_trailer = None;
+        self.hidden_data = None;
     }
 }
