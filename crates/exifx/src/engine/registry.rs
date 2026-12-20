@@ -9,6 +9,7 @@ use super::dirinfo::DirInfo;
 use super::table::Table;
 use super::tag::TagRef;
 use super::ExifTool;
+use crate::pdata;
 use crate::perl::{CodeRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
@@ -135,6 +136,23 @@ pub(crate) fn call_init_table(c: &CodeRef, t: Table) {
     if let CodeRef::Native(SubDef { f: SubFn::Init(f), .. }) = c {
         f(t);
     }
+}
+
+/// `&$writeProc()`: a call without arguments only loads the file with the code to write a table
+/// ("WriteExif.pl"), which may change the table. False if its tags can't be written.
+///
+/// @perl Image::ExifTool::DoAutoLoad, Image::ExifTool::AUTOLOAD
+pub fn load_writer(c: &CodeRef) -> bool {
+    let name = c.name();
+    // "Image::ExifTool::MODULE::FUNCTION" is in WriteMODULE.pl unless the module has it
+    if let [_, _, module, _] = name.split("::").collect::<Vec<_>>()[..] {
+        let file = format!("Write{module}.pl");
+        if pdata!("module/package").contains(&file) {
+            super::table::require(&format!("Image/ExifTool/{file}"));
+        }
+    }
+    // (this function expects its arguments)
+    name != "Image::ExifTool::Kodak::WriteKodakIFD"
 }
 
 /// Code that Perl modules run when they are loaded, other than defining tables.

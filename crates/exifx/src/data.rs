@@ -164,6 +164,11 @@ impl Node {
         }
     }
 
+    /// The value that a scalar reference refers to.
+    pub fn target(self) -> Option<Node> {
+        (self.kind() == Kind::Scalar).then(|| Node(self.arg(0)))
+    }
+
     /// Item of a list.
     pub fn at(self, i: usize) -> Option<Node> {
         (self.kind() == Kind::List && i < self.len()).then(|| Node(self.arg(i)))

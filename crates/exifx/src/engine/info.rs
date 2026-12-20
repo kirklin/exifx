@@ -196,7 +196,7 @@ fn alt_file_number(tag: &[u8]) -> Option<&[u8]> {
 
 /// Does a name match a pattern with the wildcards `*` and `?`? They only stand for
 /// characters that are allowed in names. The case isn't significant.
-fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
     match pattern.split_first() {
         None => name.is_empty(),
         Some((b'*', rest)) => {
@@ -216,7 +216,7 @@ fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
 /// tag ID?
 ///
 /// @perl Image::ExifTool::IsSameID
-fn is_same_id(id: &PStr, group: &[u8]) -> bool {
+pub(crate) fn is_same_id(id: &PStr, group: &[u8]) -> bool {
     let mut id = id.clone();
     let mut group = group.to_vec();
     loop {

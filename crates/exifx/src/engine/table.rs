@@ -11,7 +11,7 @@ use super::tag::{code_from_sv, Conv, Groups, GroupsRef, SubDir, TagId, TagInfo, 
 use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::package_hash;
-use crate::perl::{CodeRef, Hv, PStr, Sv};
+use crate::perl::{CodeRef, HashRef, Hv, PStr, Sv};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::cell::{Cell, RefCell};
@@ -814,12 +814,12 @@ pub fn get_tag_table(name: impl AsRef<[u8]>) -> Option<Table> {
             if g.loaded_user_composite {
                 return None;
             }
-            let d = g.user_defined.as_ref()?.borrow().get(name).cloned()?;
+            g.user_defined.as_ref()?.borrow().get(name)?;
             g.loaded_user_composite = true;
-            Some(d)
+            Some(())
         });
-        if let Some(d) = defs {
-            add_composite_tags(CompositeSource::User(&d), true);
+        if let Some(defs) = defs.and_then(|()| user_definitions(name)) {
+            add_composite_tags(CompositeSource::User(&Sv::Hash(defs)), true);
         }
     }
     Some(table)
@@ -885,16 +885,11 @@ fn load_table(name: &str) -> Option<Table> {
     // (SetupTagTable is done for each tag as it is used)
     // add any user-defined tags (except Composite tags, which are handled specially)
     if name != "Image::ExifTool::Composite" {
-        let user = globals::with(|g| g.user_defined.as_ref().and_then(|u| u.borrow().get(name.as_bytes()).cloned()));
-        if let Some(defs) = user {
-            if let Some(h) = defs.as_hash() {
-                for (id, def) in h.iter().filter(|(k, _)| !is_special(k)) {
+        if let Some(defs) = user_definitions(name.as_bytes()) {
+            for (id, def) in defs.borrow().iter() {
+                if let Sv::Tag(tag) = def {
                     t.remove(id);
-                    match def {
-                        // (a conditional list isn't a hash, so Perl uses it as a name)
-                        Sv::Hash(_) | Sv::Tag(_) => add_tag_to_table(t, id, TagInfo::from_sv(def), true),
-                        other => add_tag_to_table(t, id, TagInfo::named(other.to_pstr()), true),
-                    };
+                    add_shared_tag(t, id, tag.clone(), true);
                 }
             }
         }
@@ -904,6 +899,23 @@ fn load_table(name: &str) -> Option<Table> {
         g.tables.insert(name.into(), t);
     });
     Some(t)
+}
+
+/// Definitions of tags for a table in the configuration file (`$UserDefined{$tableName}`). They
+/// are converted to tag definitions, which are shared by everything that uses them.
+pub fn user_definitions(name: &[u8]) -> Option<HashRef> {
+    let user = globals::with(|g| g.user_defined.clone())?;
+    let Some(Sv::Hash(defs)) = user.borrow().get(name).cloned() else { return None };
+    for (_, def) in defs.borrow_mut().iter_mut().filter(|(id, _)| !is_special(id)) {
+        let tag = match def {
+            Sv::Tag(_) => continue,
+            Sv::Hash(_) => TagInfo::from_sv(def),
+            // (a conditional list isn't a hash, so Perl uses it as a name)
+            _ => TagInfo::named(def.to_pstr()),
+        };
+        *def = Sv::Tag(tag.into_ref());
+    }
+    Some(defs)
 }
 
 /// Is a table defined in this file? This is known for the files in `module/tables`: `.pl` files,
@@ -938,8 +950,12 @@ fn default_prefix(name: &str) -> String {
 ///
 /// @perl Image::ExifTool::AddTagToTable
 pub fn add_tag_to_table(table: Table, id: impl Into<TagId>, info: TagInfo, no_prefix: bool) -> TagRef {
+    add_shared_tag(table, id, info.into_ref(), no_prefix)
+}
+
+/// Same as [`add_tag_to_table`] for a definition that is also used elsewhere.
+pub fn add_shared_tag(table: Table, id: impl Into<TagId>, tag: TagRef, no_prefix: bool) -> TagRef {
     let id = id.into();
-    let tag = info;
     match tag.groups() {
         Some(g) => g.fill_from(&table.groups()),
         None => tag.set_groups(Rc::new(table.groups().copy())),
@@ -976,7 +992,6 @@ pub fn add_tag_to_table(table: Table, id: impl Into<TagId>, info: TagInfo, no_pr
     }
     tag.set_name(name);
     let unknown = tag.unknown() != 0;
-    let tag = tag.into_ref();
     if !table.contains(&id) && !is_special(&id.to_pstr()) {
         table.insert(id, tag.clone());
         if unknown && !tag.is_sub_dir() {

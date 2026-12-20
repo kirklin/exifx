@@ -380,7 +380,7 @@ fn tag_name(ns: &PStr, nm: PStr) -> PStr {
 
 /// The structure of a tag. If it is given by the name of a structure in the configuration file,
 /// which is allowed for backward compatibility only, the name is replaced.
-fn struct_table(info: &TagRef) -> Option<Table> {
+pub(crate) fn struct_table(info: &TagRef) -> Option<Table> {
     if let Some(t) = info.struct_table() {
         return Some(t);
     }
