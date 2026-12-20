@@ -5,3 +5,10 @@
 #
 # The reference is ExifTool with the modules that come with Perl on macOS, and with the
 # replacements for optional modules in tools/testing/perl.
+
+# ExifTool joins the fields of structures while it goes through a hash, so with several structures
+# of the same kind outside of XMP the order of the fields is different in each run.
+images/Geotag.gpx [json-struct,xml-struct,max]: random order of the fields in structures
+images/Geotag.kml [json-struct,xml-struct,max]: random order of the fields in structures
+images/Geotag.xml [json-struct,xml-struct,max]: random order of the fields in structures
+images/XISF.xisf [json-struct]: random order of the fields in structures

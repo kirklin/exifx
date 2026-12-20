@@ -252,7 +252,11 @@ impl Test<'_> {
 
     /// Is a process started just for this test?
     fn is_alone(&self) -> bool {
-        self.setup.split(' ').any(|s| s == "alone" || s.starts_with("stdin=")) || self.writes_structure()
+        // (this tag has the ID of a field of another tag, and it is written at another place if the
+        // fields of that tag have been used before)
+        let is_ambiguous = self.name == "XMP::crs:LookName";
+        let needs_process = |s: &str| s == "alone" || s.starts_with("stdin=");
+        is_ambiguous || self.setup.split(' ').any(needs_process) || self.writes_structure()
     }
 
     /// Is the value of a tag a structure? ExifTool remembers how its fields are written. If the

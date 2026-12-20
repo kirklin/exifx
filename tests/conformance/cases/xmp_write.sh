@@ -1,0 +1,288 @@
+# Writing XMP: all kinds of properties, existing XMP with mistakes, and the format of the result.
+
+### xmp-new-file
+exiftool -xmp:title=Hello -xmp:subject=a -xmp:subject=b -xmp-dc:creator=me -xmp:rating=3 a.xmp; echo $?
+exiftool -G1 -s -XMP:all a.xmp; cat a.xmp
+exiftool -o b.xmp -xmp:label=x; echo $?; cat b.xmp
+
+### xmp-delete-all
+exiftool -q -xmp:title=Hello -xmp-exif:exposuretime=1/20 a.xmp
+exiftool -xmp:all= a.xmp; echo $?; cat a.xmp
+exiftool -all= -xmp-dc:format=text/plain a.xmp; echo $?; cat a.xmp
+
+### xmp-delete-namespace
+cp $IMAGES/XMP.xmp a.xmp; exiftool -XMP-exif:all= -XMP-xmpMM:all= -v2 a.xmp | sort; cat a.xmp
+cp $IMAGES/XMP.xmp b.xmp; exiftool -XMP:all= --XMP-dc:all --XMP-tiff:all b.xmp; echo $?; cat b.xmp
+
+### xmp-types
+exiftool -xmp:exposuretime=1/3 -xmp:fnumber=2.8 -xmp:gpslatitude='12 30 11.5 S' -xmp:gpsaltitude=-4.5 \
+ -xmp:createdate='2020:01:02 03:04:05.67+08:00' -xmp-exif:flashfired=true -xmp-xmprights:marked=1 \
+ -xmp:colormode=RGB -xmp-tiff:orientation='Rotate 180' -xmp-photoshop:urgency=9 a.xmp; echo $?
+cat a.xmp
+exiftool -xmp:createdate=nonsense -xmp:rating=x -xmp:exposuretime=y -xmp-tiff:orientation=z a.xmp; echo $?
+exiftool -xmp-xmprights:marked=no -xmp:exposuretime=inf -xmp:rating=+3 -xmp:createdate=2020 \
+ -xmp:metadatadate='11:12' a.xmp; echo $?; cat a.xmp
+
+### xmp-toolkit-and-about
+exiftool -xmp:title=x -xmptoolkit='my <toolkit>' -xmp-rdf:about="uuid:'1'" -v2 a.xmp; echo $?; cat a.xmp
+exiftool -xmptoolkit= -xmp:about= -v2 a.xmp; echo $?; cat a.xmp
+exiftool -xmp:about=y -xmp:title= a.xmp; echo $?; cat a.xmp
+
+### xmp-languages
+exiftool -q -title=default -title-de=deutsch -title-fr=français a.xmp; echo $?; cat a.xmp
+exiftool -title-de=neu -v2 a.xmp; echo $?; cat a.xmp
+exiftool -title-de= a.xmp; echo $?; exiftool -s -a -title a.xmp
+exiftool -title-x-default=new a.xmp; echo $?; exiftool -s -a -title a.xmp; cat a.xmp
+exiftool -title=only a.xmp; echo $?; cat a.xmp
+exiftool -title-en-us=american -title-EN=english a.xmp; echo $?; cat a.xmp
+exiftool -title= a.xmp; echo $?; cat a.xmp
+
+### xmp-languages-conditional
+exiftool -q -title=default -title-de=deutsch a.xmp
+exiftool -title-de-=nothing -v2 a.xmp; echo $?
+exiftool -title-de-=deutsch -title-de=x a.xmp; echo $?; cat a.xmp
+exiftool -title-=default -title=y a.xmp; echo $?; cat a.xmp
+exiftool -title-ja=z -title+=w a.xmp; echo $?; cat a.xmp
+
+### xmp-languages-x-default-last
+exiftool -q -title-de=deutsch -title-fr=f a.xmp; cat a.xmp; exiftool -v2 -title=default a.xmp; echo $?; cat a.xmp
+
+### xmp-lists
+exiftool -q -subject=1 -subject=2 -subject=3 -creator=a a.xmp
+exiftool -subject-=2 -subject+=4 -subject+=5 -v2 a.xmp; echo $?; cat a.xmp
+exiftool -subject-=1 -subject=6 -subject=7 -subject=8 -subject=9 a.xmp; echo $?; cat a.xmp
+for i in 1 2 3; do exiftool -q -overwrite_original -creator+=$i$i -creator+=x$i a.xmp; done; cat a.xmp
+exiftool -q -overwrite_original '-subject<${subject;$_=join ",", 1..15}' -sep , a.xmp; cat a.xmp
+exiftool -subject=x a.xmp; echo $?; cat a.xmp
+
+### xmp-list-of-languages
+exiftool -q -xmp-plus:otherconstraints=a -xmp-iptcext:artworktitle=t -xmp-iptcext:artworktitle-de=d a.xmp; echo $?; cat a.xmp
+exiftool -xmp-plus:custom1=one -xmp-plus:custom1=two -xmp-plus:custom1-de=eins a.xmp; echo $?; cat a.xmp
+exiftool -xmp-plus:custom1+=three -v2 a.xmp; echo $?; cat a.xmp
+exiftool -xmp-plus:custom1-de+=drei -v2 a.xmp; echo $?; cat a.xmp
+exiftool -xmp-plus:custom1-=one a.xmp; echo $?; cat a.xmp
+
+### xmp-flattened
+exiftool -q -xmp-iptccore:creatorcity=Paris -xmp-iptccore:creatorcountry=France a.xmp; echo $?; cat a.xmp
+exiftool -creatorcity= -v2 a.xmp; echo $?; cat a.xmp
+exiftool -creatorcountry= -v2 a.xmp; echo $?; cat a.xmp
+exiftool -regionname=x -regiontype=Face -regionareax=.5 -regionareay=.5 -regionareaunit=normalized a.xmp; echo $?; cat a.xmp
+exiftool -regionname+=y -regionname=z -regiontype=Pet a.xmp; echo $?; cat a.xmp
+
+### xmp-structures
+exiftool -v2 -creatorcontactinfo='{CiAdrCity=Rome,ciAdrCtry=Italy,CiUrlWork=http://a|,b}' a.xmp; echo $?; cat a.xmp
+exiftool -struct -s -XMP:all a.xmp
+exiftool -creatorcontactinfo='{CiAdrCity=Oslo}' a.xmp; echo $?; cat a.xmp
+exiftool -creatorcontactinfo-='{CiAdrCity=Rome}' a.xmp; echo $?
+exiftool -creatorcontactinfo-='{CiAdrCity=Oslo}' -v2 a.xmp; echo $?; cat a.xmp
+exiftool -creatorcontactinfo='{}' a.xmp; echo $?; cat a.xmp
+exiftool -creatorcontactinfo='{NoSuch=1}' a.xmp; echo $?
+exiftool -creatorcontactinfo='{NoSuch=1,CiAdrCity=Oslo}' a.xmp; echo $?
+exiftool -creatorcontactinfo='{CiAdrCity=[a,b]}' a.xmp; echo $?
+exiftool -creatorcontactinfo='{CiAdrCity={x=1}}' a.xmp; echo $?
+exiftool -creatorcontactinfo='nothing' a.xmp; echo $?
+exiftool -creatorcontactinfo='[{CiAdrCity=Oslo}]' a.xmp; echo $?
+
+### xmp-lists-of-structures
+exiftool -q -history='[{Action=a,When=2020:01:02 03:04:05},{action=b,Changed=/x}]' a.xmp; echo $?; cat a.xmp
+exiftool -history+='{Action=c,softwareAgent=me}' -v2 a.xmp; echo $?; cat a.xmp
+exiftool -history-='{Action=b}' -v2 a.xmp; echo $?; cat a.xmp
+exiftool -history-='{action=a}' -history='{action=d}' -history+='{action=e}' a.xmp; echo $?; cat a.xmp
+exiftool -historyaction=new a.xmp; echo $?; cat a.xmp
+exiftool -history='[{Action=a},{When=bad}]' a.xmp; echo $?; exiftool -struct -s -history a.xmp
+exiftool -history='[{Action=a},text]' a.xmp; echo $?
+exiftool -history= a.xmp; echo $?; cat a.xmp
+
+### xmp-structures-in-structures
+exiftool -q -regioninfo='{AppliedToDimensions={W=10,H=20,Unit=pixel},RegionList=[{Name=n,Type=Face,Area={X=.1,Y=.2,W=.3,H=.4,Unit=normalized}},{Name=m,Type=Pet,Description=d,Extensions={XMP-dc:Title=t,XMP-xmp:Rating=4,XMP-dc:Subject=[p,q],XMP-dc:Title-de=u,Nothing=1}}]}' a.xmp; echo $?; cat a.xmp
+exiftool -struct -G1 -a -s -XMP:all a.xmp
+exiftool -regionname= a.xmp; echo $?; cat a.xmp
+exiftool -artworkorobject='{AOTitle=x,AOTitle-de=y,AOCreator=[1,2],AODateCreated=2020:01:02}' a.xmp
+echo $?; cat a.xmp
+exiftool -artworkorobject+='{AOTitle=z}' a.xmp; echo $?; cat a.xmp
+
+### xmp-copy-structures
+exiftool -q -history='[{Action=a,When=2020:01:02 03:04:05},{action=b,Changed=/x}]' -creatorcity=Rom -title=x -title-de=y a.xmp
+exiftool -tagsfromfile a.xmp b.xmp; echo $?; cat b.xmp
+exiftool -tagsfromfile a.xmp -struct -xmp:all c.xmp; echo $?; cat c.xmp
+exiftool -tagsfromfile a.xmp '-xmp-xmpMM:historyaction' '-xmp-dc:description<title' d.xmp; echo $?; cat d.xmp
+
+### xmp-shorthand
+exiftool -q -api compact=shorthand -title=x -format=y -rating=3 -creatorcity=Rom -history='[{Action=a,When=2020:01:02 03:04:05},{action=b,Changed=/x}]' \
+ -regioninfo='{AppliedToDimensions={W=10,H=20,Unit=pixel},RegionList=[{Name=n,Type=Face,Description=1,Extensions={XMP-dc:Title=t,XMP-xmp:Rating=4}}]}' \
+ a.xmp; echo $?; cat a.xmp
+exiftool -s -G1 -struct -XMP:all a.xmp
+exiftool -q -api compact=shorthand -format= -label=z a.xmp; echo $?; cat a.xmp
+
+### xmp-compact
+for c in NoPadding NoIndent NoNewline OneDesc AllSpace AllFormat All Shorthand,NoIndent 0 1 2 3 4 5; do
+echo "== $c"; exiftool -api compact=$c -title=x -format=y -rating=3 -creatorcity=Rom -subject=1 -subject=2 -xmp-exif:fnumber=2 -o $c.xmp; cat $c.xmp; echo
+cp $IMAGES/Writer.jpg $c.jpg; exiftool -q -overwrite_original -all= -api compact=$c -title=x -format=y -rating=3 -subject=1 $c.jpg; done
+
+### xmp-fix-list-type
+cat > a.xmp <<XMP
+<x:xmpmeta xmlns:x='adobe:ns:meta/'>
+<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+ <rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:xmp='http://ns.adobe.com/xap/1.0/'
+  xmlns:MicrosoftPhoto='http://ns.microsoft.com/photo/1.0/'>
+  <dc:creator><rdf:Bag><rdf:li>a</rdf:li><rdf:li>b</rdf:li></rdf:Bag></dc:creator>
+  <dc:subject>only</dc:subject>
+  <dc:title>text</dc:title>
+  <dc:format><rdf:Alt><rdf:li xml:lang='de'>f</rdf:li></rdf:Alt></dc:format>
+  <xmp:rating>2</xmp:rating>
+  <dc:Description><rdf:Alt><rdf:li xml:lang='x-default'>d</rdf:li></rdf:Alt></dc:Description>
+ </rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+XMP
+cp a.xmp b.xmp; cp a.xmp c.xmp; cp a.xmp d.xmp
+exiftool -creator=x -subject+=y -title-de=t -format=g -rating=5 -description=e a.xmp; echo $?; cat a.xmp
+exiftool -v2 -creator+=x -subject-=only -title=t -format-=f -rating= -description-de=e b.xmp; echo $?; cat b.xmp
+exiftool -m -creator+=x c.xmp; echo $?; exiftool -creator+=x d.xmp; echo $?
+
+### xmp-fix-structure
+cat > a.xmp <<XMP
+<x:xmpmeta xmlns:x='adobe:ns:meta/'>
+<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+ <rdf:Description rdf:about='' xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/'
+  xmlns:stEvt='http://ns.adobe.com/xap/1.0/sType/ResourceEvent#'>
+  <xmpMM:History><rdf:Bag><rdf:li rdf:parseType='Resource'><stEvt:action>a</stEvt:action></rdf:li>
+  <rdf:li rdf:parseType='Resource'><stEvt:action>b</stEvt:action><stEvt:When>2020-01-02</stEvt:When></rdf:li></rdf:Bag></xmpMM:History>
+ </rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>
+XMP
+cp a.xmp b.xmp; cp a.xmp c.xmp
+exiftool -historyaction=x a.xmp; echo $?; cat a.xmp
+exiftool -historywhen+=2021 b.xmp; echo $?; cat b.xmp
+exiftool -history+='{action=z}' c.xmp; echo $?; cat c.xmp
+
+### xmp-other-prefixes
+cat > a.xmp <<XMP
+<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>
+<x:xapmeta xmlns:x='adobe:ns:meta/' x:xaptk='XMP toolkit 2.8'>
+<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns:iX='http://ns.adobe.com/iX/1.0/'>
+ <rdf:Description about='uuid:1' xmlns:pur='http://purl.org/dc/elements/1.1/' xmlns:xap='http://ns.adobe.com/xap/1.0/'
+  xmlns:zz='http://example.com/zz/' xap:Label='old' zz:one='1'>
+  <pur:title><rdf:Alt><rdf:li xml:lang='x-default'>t</rdf:li></rdf:Alt></pur:title>
+  <zz:two zz:attr='q'>2</zz:two>
+ </rdf:Description>
+</rdf:RDF>
+</x:xapmeta>
+<?xpacket end='r'?>
+XMP
+cp a.xmp b.xmp
+exiftool -title=x -label=y -subject=s -rating=1 a.xmp; echo $?; cat a.xmp
+exiftool -xmp-zz:all= -v2 b.xmp | sort; exiftool -xmp:all= -title=x b.xmp; echo $?; cat b.xmp
+
+### xmp-resources-and-types
+cat > a.xmp <<XMP
+<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns:cc='http://creativecommons.org/ns#'
+ xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:s='http://example.com/s/'>
+ <rdf:Description rdf:about=''>
+  <cc:license rdf:resource='http://a/b'/>
+  <s:thing><rdf:Description><rdf:type rdf:resource='http://example.com/T'/><s:x>1</s:x></rdf:Description></s:thing>
+  <dc:relation rdf:value='v' s:q='w'/>
+  <dc:source rdf:parseType='Resource'><rdf:value>src</rdf:value><s:qual>y</s:qual></dc:source>
+ </rdf:Description>
+</rdf:RDF>
+XMP
+cp a.xmp b.xmp
+exiftool -xmp-cc:license=http://c/d -title=x a.xmp; echo $?; cat a.xmp
+exiftool '-xmp-cc:license=not a uri' -xmp-cc:morepermissions=http://x -source=new -relation+=r b.xmp; echo $?; cat b.xmp
+
+### xmp-node-ids
+cat > a.xmp <<XMP
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+ <rdf:Description rdf:about='' xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/' xmlns:dc='http://purl.org/dc/elements/1.1/'>
+  <xmpMM:DerivedFrom rdf:nodeID='n1'/><dc:format>f</dc:format></rdf:Description>
+ <rdf:Description rdf:nodeID='n1' xmlns:stRef='http://ns.adobe.com/xap/1.0/sType/ResourceRef#'>
+  <stRef:instanceID>i</stRef:instanceID><stRef:documentID>d</stRef:documentID></rdf:Description>
+</rdf:RDF></x:xmpmeta>
+XMP
+exiftool -derivedfrominstanceid=x -title=y a.xmp; echo $?; cat a.xmp
+
+### xmp-damaged
+printf '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">' > a.xmp
+printf '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:format>a</dc:format>' >> a.xmp
+cp a.xmp b.xmp; exiftool -title=x a.xmp; echo $?; cat a.xmp
+printf '<dc:format>b</dc:format></rdf:Description></rdf:RDF></x:xmpmeta>' >> b.xmp; cp b.xmp c.xmp
+exiftool -title=x b.xmp; echo $?; exiftool -m -title=x c.xmp; echo $?; cat c.xmp
+printf '<x:xmpmeta xmlns:x="adobe:ns:meta/"><a:b>c</a:b></x:xmpmeta>' > d.xmp; exiftool -title=x d.xmp; echo $?
+: > e.xmp; exiftool -title=x e.xmp; echo $?; cat e.xmp
+printf 'nothing' > f.xmp; exiftool -title=x f.xmp; echo $?
+
+### xmp-duplicates
+cat > a.xmp <<XMP
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+ <rdf:Description rdf:about='a' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:format>f</dc:format></rdf:Description>
+ <rdf:Description rdf:about='b' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:source>s</dc:source></rdf:Description>
+</rdf:RDF></x:xmpmeta>
+XMP
+cp a.xmp b.xmp; exiftool -title=x a.xmp; echo $?; exiftool -m -title=x a.xmp; echo $?; cat a.xmp
+
+### xmp-unknown-namespace
+cat > a.xmp <<XMP
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+ <rdf:Description rdf:about='a' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:format>f</dc:format><no:such>1</no:such></rdf:Description>
+</rdf:RDF></x:xmpmeta>
+XMP
+exiftool -title=x a.xmp; echo $?; cat a.xmp
+
+### xmp-shift-dates
+exiftool -q -createdate='2020:01:31 03:04:05' -datecreated=2020:01:31 -gpsaltitude=10 -xmp:rating=3 a.xmp
+exiftool -createdate+='0:1:0 1:0:0' -datecreated-=1 -xmp:rating+=1 -v2 a.xmp; echo $?; cat a.xmp
+exiftool -alldates+=1 -xmp:all a.xmp; echo $?; exiftool -createdate-='2020:01:01 00:00:00' -createdate=2000 a.xmp; echo $?; cat a.xmp
+
+### xmp-create-and-edit-only
+exiftool -q -title=a a.xmp
+exiftool -wm w -title=b -format=c a.xmp; echo $?; exiftool -wm c -title=d -label=e a.xmp; echo $?; cat a.xmp
+exiftool -wm cg -subject=1 -title-de=f -creatorcity=x a.xmp; echo $?; cat a.xmp
+exiftool -wm wc -history='{action=a}' -creatorcontactinfo='{CiAdrCity=Oslo}' a.xmp; echo $?; cat a.xmp
+
+### xmp-block
+exiftool -q -title=a a.xmp; cp $IMAGES/Writer.jpg a.jpg; exiftool '-xmp<=a.xmp' a.jpg; echo $?; exiftool -G1 -s -XMP:all a.jpg
+exiftool -xmp -b a.jpg; echo; exiftool '-xmp<=nosuch' b.xmp; printf '<x:xmpmeta>' > c.xmp; exiftool '-xmp<=c.xmp' a.jpg; echo $?
+exiftool '-xmp<=a.xmp' -v2 c.xmp; echo $?; cat c.xmp; exiftool -xmp= a.jpg; echo $?; exiftool -G1 -s -XMP:all a.jpg
+exiftool -q -title=b a.xmp; exiftool -tagsfromfile a.xmp -xmp a.jpg; echo $?; exiftool -G1 -s -XMP:all a.jpg
+
+### xmp-force-write
+cp $IMAGES/XMP.xmp a.xmp; exiftool -forcewrite=xmp a.xmp; echo $?; cat a.xmp
+cp $IMAGES/XMP5.xmp b.xmp; exiftool -forcewrite=xmp b.xmp; echo $?; cat b.xmp
+cp $IMAGES/XMP.jpg c.jpg; exiftool -forcewrite=xmp c.jpg; echo $?; exiftool -xmp -b c.jpg
+
+### xmp-exiftool-xml
+exiftool -X $IMAGES/Writer.jpg > a.xml; exiftool -title=x -IFD0:make=y a.xml; echo $?
+mv a.xml a.xmp; exiftool -title=x a.xmp; echo $?; head -30 a.xmp; exiftool -IFD0:all= -v2 a.xmp; echo $?; cat a.xmp
+
+### xmp-extended
+perl -e 'print "x" x 40000' > big.txt; perl -e 'print "y" x 50000' > big2.txt; cp $IMAGES/Writer.jpg a.jpg
+exiftool '-xmp:description<=big.txt' '-xmp-dc:source<=big2.txt' -xmp:title=t -rating=2 -v2 a.jpg; echo $?
+exiftool -a -G1 -s -XMP:all a.jpg | cut -c1-150; exiftool -v3 a.jpg | grep -v 'File[A-Za-z]*Date' | cut -c1-150
+exiftool -title=u a.jpg; echo $?; exiftool -a -G1 -s -XMP:all a.jpg | cut -c1-150
+exiftool -source= a.jpg; echo $?; exiftool -a -G1 -s -XMP:all a.jpg | cut -c1-150
+cp $IMAGES/ExtendedXMP.jpg b.jpg; exiftool -title=x -api compact=shorthand b.jpg; echo $?
+
+### xmp-many-files
+for f in XMP.xmp XMP2.xmp XMP3.xmp XMP4.xmp XMP5.xmp XMP6.xmp XMP7.xmp XMP8.xmp XMP9.xmp PLUS.xmp XMP.jpg XMP.svg XMP.inx; do
+cp $IMAGES/$f $f; echo "== $f"; exiftool -xmp:title=new -xmp:subject+=item -xmp:label= $f; echo $?; done
+
+### xmp-special-characters
+exiftool -title="a & b <c> \"d\" 'e' ü € 	tab" -format='&amp;' -rating=1 a.xmp; echo $?; cat a.xmp
+exiftool -E -title='&lt;&#x20ac;&eacute;' -ex -label='&lt;&amp;&#65;' a.xmp; echo $?; cat a.xmp
+printf 'a\001b\377c\r\nd' > t.txt; exiftool '-title<=t.txt' '-label<=t.txt' a.xmp; echo $?; cat a.xmp
+exiftool -charset latin -title="$(printf 'd\344')" a.xmp; echo $?; cat a.xmp
+
+### xmp-utf16
+exiftool -q -title=ü -format=f b.xmp
+perl -MEncode -0777 -pe '$_=encode("UTF-16",decode("UTF-8",$_))' b.xmp > a.xmp; exiftool -s -xmp:all a.xmp
+exiftool -format=g a.xmp; echo $?; cat a.xmp
+perl -MEncode -0777 -pe '$_=encode("UTF-32LE",decode("UTF-8",$_))' b.xmp > c.xmp; exiftool -s -xmp:all c.xmp
+exiftool -format=g c.xmp; echo $?; cat c.xmp
+
+### xmp-options
+exiftool -q -title=a -subject=1 a.xmp
+exiftool -overwrite_original -P -m -subject+=2 -if '$title eq "a"' a.xmp; echo $?
+exiftool -nop -title=x -title=y -subject=, -sep , a.xmp; echo $?; cat a.xmp
+exiftool -title-=y -v3 a.xmp; echo $?; exiftool -api xmpautoconv=0 -title=t a.xmp; echo $?
+exiftool -api strictxmp=1 -title=t2 a.xmp; echo $?; exiftool -n -xmp-tiff:orientation=6 -xmp-tiff:orientation#=3 a.xmp; echo $?; cat a.xmp
