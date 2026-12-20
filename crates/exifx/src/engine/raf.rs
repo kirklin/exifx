@@ -177,6 +177,12 @@ impl Raf {
         if new < 0 || (s.no_buffer && matches!(s.src, Source::Pipe { .. }) && new < s.pos) {
             return false;
         }
+        // (how large a file can be depends on the file system)
+        if let Source::File(f) = &mut s.src {
+            if new >= 1 << 40 && f.seek(SeekFrom::Start(new as u64)).is_err() {
+                return false;
+            }
+        }
         s.pos = new;
         true
     }
