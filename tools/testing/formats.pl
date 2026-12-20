@@ -826,6 +826,8 @@ END
         my $packed;
         IO::Compress::Bzip2::bzip2(\$meta, \$packed, BlockSize100K => $set{block} || 1) or die;
         $packed = $set{packed} if defined $set{packed};
+        # (old versions of bzip2 set this bit in the first block, and changed the byte at 617)
+        substr($packed, 14, 1) |= "\x80" if $set{random};
         my $header = pack('Q<4x4VV', $end0, $pos1, $end1, $pos2, defined $set{size} ? $set{size} : length $meta, length $packed);
         my $data = 'rawzor' . pack('vvQ<Q<x12Q<', $set{version} || 199, 201, defined $set{total} ? $set{total} : 1000,
             $set{original} || $size, defined $set{offset} ? $set{offset} : 50) . 'skip';
@@ -835,6 +837,7 @@ END
     put('RWZ.rwz', $rwz->($tif));
     my $len = length $jpeg;
     put('RWZ_jpg.rwz', $rwz->($jpeg, parts => [ $len - 60, $len - 50, $len - 40, $len - 30 ]));
+    put('RWZ_random.rwz', $rwz->($jpeg, parts => [ $len - 60, $len - 50, $len - 40, $len - 30 ], random => 1));
     put('RWZ_blocks.rwz', $rwz->($tif . join('', map { chr($_ * $_ % 251) . chr($_ % 7) } 1 .. 80000)));
     put('RWZ_unknown.rwz', $rwz->('no known file ' x 200));
     put('RWZ_version.rwz', $rwz->($tif, version => 200));
@@ -1143,6 +1146,10 @@ sub any_jpeg {
         "<Property id=\"XISF:Title\" type=\"String\" value=\"&lt;a&gt; &amp; b\"/></Metadata></xisf>";
     my $n = 0;
     put('XISF_' . $n++ . '.xisf', $xisf->(sprintf $header, $_)) foreach '100:50:3', '100:50', '100', '', '0', ':5:', '1:2:3:4';
+    # (the size of an image is only used if the image has no ID)
+    (my $no_id = $header) =~ s/ id="M31"//;
+    $n = 0;
+    put('XISF_size' . $n++ . '.xisf', $xisf->(sprintf $no_id, $_)) foreach '100:50:3', '100:50', '100', '', '0', ':5:', '1:2:3:4', '::', '1::', ' 1 : 2 ';
     put('XISF_cut.xisf', $xisf->(sprintf($header, '1:2:3'), 5000));
     put('XISF_empty.xisf', $xisf->('', 0));
     put('XISF_no_xml.xisf', $xisf->('not XML'));

@@ -63,7 +63,8 @@ fn process_xisf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 
     let geometry = et.raw_value("ImageGeometry").to_pstr();
     if geometry.truthy() {
-        let parts = rx!(":").split(&geometry, 0);
+        // (Perl keeps empty values at the end when the result is assigned to 3 variables)
+        let parts = rx!(":").split(&geometry, 4);
         for (i, tag) in ["ImageWidth", "ImageHeight", "NumPlanes"].into_iter().enumerate() {
             et.found_tag(tag, parts.get(i).map_or(Sv::Undef, Sv::from));
         }
