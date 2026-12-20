@@ -5,6 +5,7 @@ use super::fixup::{Fixup, FixupRef};
 use super::new_value::NvRef;
 use crate::engine::binary::Order;
 use crate::engine::tag::TagRef;
+use crate::engine::value::ValueType;
 use crate::engine::FxIndexMap;
 use crate::perl::PStr;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -108,6 +109,8 @@ pub struct WriteState {
     pub force_write: FxHashSet<PStr>,
     /// `WRITTEN`
     pub written: FxHashMap<PStr, i64>,
+    /// `Recreated`: paths of deleted directories that were written again.
+    pub recreated: FxHashSet<PStr>,
     /// `CHANGED`: number of tags changed.
     pub changed: i64,
     /// `CHECK_WARN`: warning of a `CHECK_PROC` about a value that it accepted
@@ -125,12 +128,18 @@ pub struct WriteState {
     pub maker_note_byte_order: Option<Order>,
     /// `INDENT2`: indentation of messages from SetNewValue.
     pub indent2: String,
+    /// `ConvType`: form of the values given to the last call of SetNewValue.
+    pub conv_type: Option<ValueType>,
+    /// The last argument of a `CHECK_PROC` (`$convType`): form in which the value was given.
+    /// This is set only while a new value is converted.
+    pub check_type: Option<ValueType>,
 }
 
 impl WriteState {
     /// The part of `Init` for these members.
     pub fn init(&mut self) {
         self.written.clear();
+        self.recreated.clear();
         self.force_write.clear();
         self.changed = 0;
         self.leica_trailer = None;

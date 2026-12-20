@@ -2,19 +2,16 @@
 //! Port of `Writer.pl`: setting new values and rewriting files.
 
 use super::fixup::FixupRef;
-use super::new_value::NvRef;
-use crate::engine::dirinfo::DirInfo;
+pub use super::new_value::TagsById;
+use crate::data::Node;
 use crate::engine::extract::Source;
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{table, Table};
-use crate::engine::tag::{TagId, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::{addr, EtHandle, ExifTool, FxIndexMap};
-use crate::data::Node;
+use crate::engine::{EtHandle, ExifTool};
 use crate::pdata;
-use crate::perl::{CodeRef, Hv, PStr, Sv};
+use crate::perl::PStr;
 
 /// Options of [`ExifTool::set_new_value`].
 #[derive(Clone, Default)]
@@ -70,26 +67,6 @@ pub enum Dest {
 }
 
 impl ExifTool {
-    /// `$self->SetNewValue($tag, $value, %options)`: set the new value of a tag. The value
-    /// may be a list; undef deletes the tag. Returns the number of tags set, and an error
-    /// message if something went wrong.
-    ///
-    /// @perl Image::ExifTool::SetNewValue
-    pub fn set_new_value(
-        &mut self,
-        tag: impl AsRef<[u8]>,
-        value: impl Into<Sv>,
-        opts: &SetOpts,
-    ) -> (i64, Option<PStr>) {
-        let _ = (tag.as_ref(), value.into(), opts);
-        (0, Some("Writing isn't implemented yet".into())) // TODO(port)
-    }
-
-    /// `$self->SetNewValue()`: forget all new values.
-    pub fn clear_new_values(&mut self) {
-        // TODO(port)
-    }
-
     /// `$self->SetNewValuesFromFile($file, @tags)`: copy tags from another file. Returns
     /// the information that was set, with an Error or Warning if something went wrong.
     ///
@@ -104,36 +81,6 @@ impl ExifTool {
     pub fn set_new_values_from(&mut self, src: &mut ExifTool, tags: &[SetArg]) -> Info {
         let _ = (src, tags);
         Info::new() // TODO(port)
-    }
-
-    /// `$self->GetNewValues($tag)`: raw new values of a tag.
-    ///
-    /// @perl Image::ExifTool::GetNewValue
-    pub fn get_new_values(&mut self, tag: impl AsRef<[u8]>) -> Vec<Sv> {
-        let _ = tag.as_ref();
-        Vec::new() // TODO(port)
-    }
-
-    /// `$self->CountNewValues()`: number of new values, and how many of them don't require
-    /// rewriting the file.
-    ///
-    /// @perl Image::ExifTool::CountNewValues
-    pub fn count_new_values(&mut self) -> (i64, i64) {
-        (0, 0) // TODO(port)
-    }
-
-    /// `$self->SaveNewValues()`: returns how often the new values have been saved.
-    ///
-    /// @perl Image::ExifTool::SaveNewValues
-    pub fn save_new_values(&mut self) -> i64 {
-        0 // TODO(port)
-    }
-
-    /// `$self->RestoreNewValues()`
-    ///
-    /// @perl Image::ExifTool::RestoreNewValues
-    pub fn restore_new_values(&mut self) {
-        // TODO(port)
     }
 
     /// `$self->SetAlternateFile($group, $file)`: file for the tags of a family 8 group
@@ -188,116 +135,6 @@ impl ExifTool {
     /// @perl Image::ExifTool::GetNewGroups
     pub fn get_new_groups(&self) -> Vec<PStr> {
         self.w.write_groups.clone()
-    }
-}
-
-/// Tag definitions by their ID.
-pub type TagsById = FxIndexMap<TagId, TagRef>;
-
-/// What the functions that write a format need to know about the new values.
-impl ExifTool {
-    /// `$self->GetNewTagInfoList($table)`: definitions of all tags that have a new value,
-    /// in the order they were set. Only those of one table if it is given.
-    ///
-    /// @perl Image::ExifTool::GetNewTagInfoList
-    pub fn get_new_tag_info_list(&self, table: Option<Table>) -> Vec<TagRef> {
-        let _ = table;
-        Vec::new() // TODO(port)
-    }
-
-    /// `$self->GetNewTagInfoHash(@tables)`: the same by tag ID, for one or more tables.
-    ///
-    /// @perl Image::ExifTool::GetNewTagInfoHash
-    pub fn get_new_tag_info_hash(&self, tables: &[Table]) -> TagsById {
-        let _ = tables;
-        TagsById::default() // TODO(port)
-    }
-
-    /// `$self->GetAddDirHash($table, $parent)`: the tags of a table with a sub-directory
-    /// that must be created, and those with one that must be edited (which includes the
-    /// former). The default for the name of the parent directory is group 0 of the table.
-    ///
-    /// @perl Image::ExifTool::GetAddDirHash
-    pub fn get_add_dir_hash(&mut self, table: Table, parent: Option<&PStr>) -> (TagsById, TagsById) {
-        let _ = (table, parent);
-        (TagsById::default(), TagsById::default()) // TODO(port)
-    }
-
-    /// `$self->GetNewValueHash($tagInfo, $writeGroup)`: the new value of a tag for a write
-    /// group, or the first one if no group is given.
-    ///
-    /// @perl Image::ExifTool::GetNewValueHash
-    pub fn get_new_value_hash(&self, tag: &TagRef, write_group: Option<&PStr>) -> Option<NvRef> {
-        let _ = (tag, write_group);
-        None // TODO(port)
-    }
-
-    /// `$self->IsOverwriting($nvHash, $val)`: 1 if the existing value of a tag should be
-    /// replaced (or deleted), 0 if not, and -1 if that depends on the value, which wasn't
-    /// given. A new value that is a shift is applied to the old value.
-    ///
-    /// @perl Image::ExifTool::IsOverwriting
-    pub fn is_overwriting(&mut self, nv: &NvRef, val: Option<&Sv>) -> i64 {
-        let _ = (nv, val);
-        0 // TODO(port)
-    }
-
-    /// `$self->GetNewValue($nvHash)` in scalar context: the raw value to write, or `None`
-    /// to delete the tag. Call it after [`ExifTool::is_overwriting`].
-    pub fn get_new_value(&mut self, nv: &NvRef) -> Option<Sv> {
-        self.get_new_value_list(nv).into_iter().next() // TODO(port)
-    }
-
-    /// `$self->GetNewValue($nvHash)` in list context: all raw values to write.
-    pub fn get_new_value_list(&mut self, nv: &NvRef) -> Vec<Sv> {
-        let _ = nv;
-        Vec::new() // TODO(port)
-    }
-
-    /// `$self->GetNewValue('Name', \$nvHash)` for a tag of the Extra table, such as
-    /// "CanonVRD": the raw value to write, and the entry it comes from.
-    pub fn get_new_extra(&mut self, name: &str) -> (Option<Sv>, Option<NvRef>) {
-        let tag = table("Extra").info(name);
-        let nv = tag.and_then(|t| self.get_new_value_hash(&t, None));
-        (nv.as_ref().and_then(|nv| self.get_new_value(nv)), nv)
-    }
-
-    /// `$$self{NEW_VALUE}{$tagInfo}`: is there a new value for a tag (or is it deleted)?
-    pub fn has_new_value(&self, tag: &TagRef) -> bool {
-        self.w.new_value.contains_key(&addr(tag))
-    }
-
-    /// Same as [`ExifTool::has_new_value`] for a tag of the Extra table.
-    pub fn has_new_extra(&self, name: &str) -> bool {
-        table("Extra").info(name).is_some_and(|t| self.has_new_value(&t))
-    }
-
-    /// `$self->InitWriteDirs($fileType, $preferredGroup, $altGroup)`: find out which
-    /// directories must be edited or created in a type of file.
-    pub fn init_write_dirs(&mut self, file_type: &str, preferred: Option<&str>, alt: Option<&str>) {
-        let _ = (file_type, preferred, alt); // TODO(port)
-    }
-
-    /// Same as [`ExifTool::init_write_dirs`] with the parent of each directory: a name, a
-    /// list of names, or undef.
-    ///
-    /// @perl Image::ExifTool::InitWriteDirs
-    pub fn init_write_dirs_map(&mut self, dirs: &Hv, preferred: Option<&str>, alt: Option<&str>) {
-        let _ = (dirs, preferred, alt); // TODO(port)
-    }
-
-    /// `$self->WriteDirectory($dirInfo, $table)`: the new data of a directory. It is empty
-    /// if the directory is deleted or wasn't created, and `None` if it stays as it is.
-    pub fn write_directory(&mut self, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-        self.write_directory_with(dir, table, None)
-    }
-
-    /// Same as [`ExifTool::write_directory`] with a specific function to write it.
-    ///
-    /// @perl Image::ExifTool::WriteDirectory
-    pub fn write_directory_with(&mut self, dir: &mut DirInfo, table: Table, proc: Option<&CodeRef>) -> Option<PStr> {
-        let _ = (dir, table, proc);
-        None // TODO(port)
     }
 }
 

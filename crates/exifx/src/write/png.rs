@@ -252,7 +252,7 @@ fn add_tag(et: &mut ExifTool, out: &OutFile, tag: &PStr, info: &TagRef) -> bool 
     }
     let Some(nv) = et.get_new_value_hash(info, None) else { return true };
     // (native PNG information is always preferred, so don't rely on just IsCreating)
-    if nv.is_creating.get() == 0 && et.is_overwriting(&nv, None) <= 0 {
+    if !nv.is_creating() && et.is_overwriting(&nv, None) <= 0 {
         return true;
     }
     let Some(val) = et.get_new_value(&nv) else { return true };

@@ -50,6 +50,12 @@ pub fn names() -> Vec<PStr> {
     names
 }
 
+/// The tags of a shortcut. The case of its name isn't significant.
+pub fn find(name: &[u8]) -> Option<Vec<PStr>> {
+    let all = shortcuts();
+    all.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, tags)| tags.clone())
+}
+
 /// Use the shortcuts defined in a configuration file
 /// (`%Image::ExifTool::UserDefined::Shortcuts`) which was read after shortcuts were used.
 pub fn load_user_defined() {

@@ -7,11 +7,13 @@
 
 pub mod binary;
 pub mod canon_raw;
+pub mod directory;
 pub mod exif;
 pub mod files;
 pub mod fixup;
 pub mod image_data;
 pub mod info;
+pub mod inverse;
 pub mod iptc;
 pub mod jpeg;
 pub mod new_value;
@@ -21,6 +23,7 @@ pub mod png;
 pub mod postscript;
 pub mod quicktime;
 pub mod riff;
+pub mod set_value;
 pub mod shift;
 pub mod state;
 pub mod tiff;

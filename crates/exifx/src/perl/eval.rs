@@ -220,6 +220,11 @@ impl Vars {
         self.lists.iter().find(|(k, _)| *k == name).map_or(&[], |(_, l)| l)
     }
 
+    /// The hash `%name`.
+    pub fn hash(&self, name: &str) -> Option<&HashRef> {
+        self.hashes.iter().find(|(k, _)| *k == name).map(|(_, h)| h)
+    }
+
     /// Set `%name`.
     pub fn set_hash(&mut self, name: &'static str, h: Hv) {
         let h = Rc::new(std::cell::RefCell::new(h));

@@ -108,3 +108,17 @@ each test twice, in a different order and with another order of its hashes. If t
 the same, the test gets a process of its own, and if they still aren't, it isn't used (`--list alone`
 and `--list unstable` show these tests). `--list unwritten` shows tags that no test changes, and
 `--list missing` those for which there is no file.
+
+## New values: `cargo test --test new_values`
+
+`crates/exifx/tests/data/new_values.txt` is a transcript of commands that set new values, such as
+`> set EXIF:Artist x`. Each one is followed by what ExifTool returned, and what it printed with
+the `Verbose` option. Every part ends with a list of all values that will be written. The test runs
+the commands with exifx, and expects the same output. To add a test, write the commands into this
+file, and let ExifTool fill in the output:
+
+```sh
+EXIFTOOL_DIR=target/exiftool perl tools/new_values.pl crates/exifx/tests/data/new_values.txt
+```
+
+The commands are described in `tools/new_values.pl`.

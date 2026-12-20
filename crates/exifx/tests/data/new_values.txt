@@ -1,0 +1,3021 @@
+# New values with the output of ExifTool, see tools/new_values.pl
+
+## One tag in all groups
+> set Artist "Phil Harvey"
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+PNG::TextualData Artist: WriteGroup=PNG Value=["Phil Harvey"] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=["Phil Harvey"]
+QuickTime::UserData Artist: WriteGroup=UserData Value=["Phil Harvey"]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=["Phil Harvey"] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=["Phil Harvey"]
+XMP::tiff Artist: WriteGroup=XMP Value=["Phil Harvey"]
+XMP::xmpDM Artist: WriteGroup=XMP Value=["Phil Harvey"]
+Exif::Main Artist: WriteGroup=IFD0 Value=["Phil Harvey"] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=["Phil Harvey"] IsCreating=0
+
+## Requested groups
+> set EXIF:Artist a
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set xmp:artist b
+= 2
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+> set XMP-tiff:artist c
+= 1
+| Writing XMP-tiff:Artist
+> set IFD1:Artist d
+= 2
+| Writing IFD1:Artist
+| Writing IFD1:Artist if tag exists
+> set 1ifd0:artist e
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set 0EXIF:Artist f
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set 2Author:Artist g
+= 6
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing PNG:Artist
+> set Author:Artist h
+= 6
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing PNG:Artist
+> set 7ID-315:Artist i
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set ID-0x13b:Artist j
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set EXIF:IFD0:Artist k
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set XMP:IFD0:Artist l
+= 0 "Sorry, XMP:IFD0:Artist doesn't exist or isn't writable"
+| Sorry, XMP:IFD0:Artist doesn't exist or isn't writable
+> set 3Main:Artist m
+= 0
+> set 2IFD0:Artist n
+= 0 "Sorry, 2IFD0:Artist doesn't exist or isn't writable"
+| Sorry, 2IFD0:Artist doesn't exist or isn't writable
+> set subifd2:Artist o
+= 2
+| Writing SubIFD2:Artist
+| Writing SubIFD2:Artist if tag exists
+> set Foo:Artist p
+= 0 "Sorry, Foo:Artist doesn't exist or isn't writable"
+| Sorry, Foo:Artist doesn't exist or isn't writable
+> set 1ID-315:Artist q
+= 0
+Exif::Main Artist: WriteGroup=IFD0 WantGroup=EXIF:IFD0 Value=[k] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: WriteGroup=IFD0 WantGroup=EXIF:IFD0 Value=[k] IsCreating=0
+XMP::tiff Artist: WriteGroup=XMP WantGroup=Author Value=[h] IsCreating=1 CreateGroups=XMP
+XMP::xmpDM Artist: WriteGroup=XMP WantGroup=Author Value=[h]
+Exif::Main Artist: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=[d] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=[d] IsCreating=0
+Pentax::Main Artist: WriteGroup=MakerNotes WantGroup=Author Value=[h]
+PNG::TextualData Artist: WriteGroup=PNG WantGroup=Author Value=[h] IsCreating=1 CreateGroups=PNG
+Exif::Main Artist: #3 WriteGroup=SubIFD2 WantGroup=SubIFD2 Value=[o] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: #3 WriteGroup=SubIFD2 WantGroup=SubIFD2 Value=[o] IsCreating=0
+
+## Values of other types
+> set Artist# r
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set -Type=ValueConv Artist s
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set all:Artist t
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set *:Artist u
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set "Artist (1)" v
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+PNG::TextualData Artist: WriteGroup=PNG Value=[v] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[v]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[v]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[v] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[v]
+XMP::tiff Artist: WriteGroup=XMP Value=[v]
+XMP::xmpDM Artist: WriteGroup=XMP Value=[v]
+Exif::Main Artist: WriteGroup=IFD0 Value=[v] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[v] IsCreating=0
+
+## Lists
+> set Keywords one two
+= 12
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+> set -Replace=0 Keywords three
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> set -Replace=1 Keywords four five
+= 12
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+> set -AddValue=1 Keywords six
+= 4 "Can't add XMP-xmp:Keywords (not a List type)"
+| Adding PDF:Keywords if tag exists
+| Adding MIE-Doc:Keywords
+| Can't add PostScript:Keywords (not a List type)
+| Can't add Keys:Keywords (not a List type)
+| Adding XMP-acdsee:Keywords if tag exists
+| Can't add XMP-pdf:Keywords (not a List type)
+| Can't add XMP-xmp:Keywords (not a List type)
+| Adding IPTC:Keywords
+> set -DelValue=1 Keywords seven
+= 8
+| Deleting PDF:Keywords from list if value is 'seven'
+| Deleting MIE-Doc:Keywords from list if value is 'seven'
+| Deleting PostScript:Keywords if value is 'seven'
+| Deleting Keys:Keywords if value is 'seven'
+| Deleting XMP-acdsee:Keywords from list if value is 'seven'
+| Deleting XMP-pdf:Keywords if value is 'seven'
+| Deleting XMP-xmp:Keywords if value is 'seven'
+| Deleting IPTC:Keywords from list if value is 'seven'
+> set -DelValue=1 Keywords eight nine
+= 12
+| Deleting PDF:Keywords from list if value is 'eight'
+| Deleting MIE-Doc:Keywords from list if value is 'eight'
+| Deleting XMP-acdsee:Keywords from list if value is 'eight'
+| Deleting IPTC:Keywords from list if value is 'eight'
+| Deleting PDF:Keywords from list if value is 'nine'
+| Deleting MIE-Doc:Keywords from list if value is 'nine'
+| Deleting XMP-acdsee:Keywords from list if value is 'nine'
+| Deleting IPTC:Keywords from list if value is 'nine'
+| Deleting PostScript:Keywords if value is 'eight, nine'
+| Deleting Keys:Keywords if value is 'eight, nine'
+| Deleting XMP-pdf:Keywords if value is 'eight, nine'
+| Deleting XMP-xmp:Keywords if value is 'eight, nine'
+> set Subject one two
+= 7
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing PDF:Subject if tag exists
+| Writing PostScript:Subject
+| Writing XMP-pdf:Subject if tag exists
+> set Artist one two
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set -AddValue=1 Artist three
+= 0 "Can't add IFD0:Artist (not a List type)"
+| Can't add PNG:Artist (not a List type)
+| Can't add Keys:Artist (not a List type)
+| Can't add UserData:Artist (not a List type)
+| Can't add ItemList:Artist (not a List type)
+| Can't add Pentax:Artist (not a List type)
+| Can't add XMP-tiff:Artist (not a List type)
+| Can't add XMP-xmpDM:Artist (not a List type)
+| Can't add IFD0:Artist (not a List type)
+| Can't add IFD0:Artist (not a List type)
+> set -AddValue=2 Artist three
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+PDF::Info Keywords: WriteGroup=PDF Value=[four five six] DelValue=[seven eight nine] NoReplace=1
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[four five six] DelValue=[seven eight nine] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE
+XMP::acdsee Keywords: WriteGroup=XMP Value=[four five six] DelValue=[seven eight nine] NoReplace=1
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[four five six] DelValue=[seven eight nine] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE
+PostScript::Main Keywords: WriteGroup=PostScript Value=["four, five"] DelValue=[seven "eight, nine"] IsCreating=0 CreateGroups=PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=["four, five"] DelValue=[seven "eight, nine"] IsCreating=0
+XMP::pdf Keywords: WriteGroup=XMP Value=["four, five"] DelValue=[seven "eight, nine"] IsCreating=0
+XMP::xmp Keywords: WriteGroup=XMP Value=["four, five"] DelValue=[seven "eight, nine"] IsCreating=0
+XMP::dc Subject: WriteGroup=XMP Value=[one two] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::xmpMM Subject: WriteGroup=XMP Value=[one two] NoReplace=1
+PDF::Info Subject: WriteGroup=PDF Value=["one, two"]
+PostScript::Main Subject: WriteGroup=PostScript Value=["one, two"] IsCreating=1 CreateGroups=PostScript
+XMP::pdf Subject: WriteGroup=XMP Value=["one, two"]
+PNG::TextualData Artist: WriteGroup=PNG Value=[three] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[three]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[three]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[three] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[three]
+XMP::tiff Artist: WriteGroup=XMP Value=[three]
+XMP::xmpDM Artist: WriteGroup=XMP Value=[three]
+Exif::Main Artist: WriteGroup=IFD0 Value=[three] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[three] IsCreating=0
+
+## Conditions
+> set -DelValue=1 Artist one
+= 9
+| Deleting PNG:Artist if value is 'one'
+| Deleting Keys:Artist if value is 'one'
+| Deleting UserData:Artist if value is 'one'
+| Deleting ItemList:Artist if value is 'one'
+| Replacing Pentax:Artist if value is 'one'
+| Deleting XMP-tiff:Artist if value is 'one'
+| Deleting XMP-xmpDM:Artist if value is 'one'
+| Deleting IFD0:Artist if value is 'one'
+| Replacing IFD0:Artist if value is 'one'
+> set Artist two
+= 9
+| Writing PNG:Artist if tag was deleted
+| Writing Keys:Artist if tag was deleted
+| Writing UserData:Artist if tag was deleted
+| Writing ItemList:Artist if tag was deleted
+| Writing Pentax:Artist if tag was deleted
+| Writing XMP-tiff:Artist if tag was deleted
+| Writing XMP-xmpDM:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+> set -Replace=1 -DelValue=1 Artist ""
+= 9
+| Deleting PNG:Artist if value is ''
+| Deleting Keys:Artist if value is ''
+| Deleting UserData:Artist if value is ''
+| Deleting ItemList:Artist if value is ''
+| Replacing Pentax:Artist if value is ''
+| Deleting XMP-tiff:Artist if value is ''
+| Deleting XMP-xmpDM:Artist if value is ''
+| Deleting IFD0:Artist if value is ''
+| Replacing IFD0:Artist if value is ''
+> set -DelValue=1 Artist
+= 2 "No value to add or delete in IFD0:Artist"
+| No value to add or delete in PNG:Artist
+| No value to add or delete in Keys:Artist
+| No value to add or delete in UserData:Artist
+| No value to add or delete in ItemList:Artist
+| Replacing Pentax:Artist if value is ''
+| No value to add or delete in XMP-tiff:Artist
+| No value to add or delete in XMP-xmpDM:Artist
+| No value to add or delete in IFD0:Artist
+| Replacing IFD0:Artist if value is ''
+> set -AddValue=1 Artist
+= 2 "No value to add or delete in IFD0:Artist"
+| No value to add or delete in PNG:Artist
+| No value to add or delete in Keys:Artist
+| No value to add or delete in UserData:Artist
+| No value to add or delete in ItemList:Artist
+| Adding Pentax:Artist if tag was deleted
+| No value to add or delete in XMP-tiff:Artist
+| No value to add or delete in XMP-xmpDM:Artist
+| No value to add or delete in IFD0:Artist
+| Adding IFD0:Artist if tag was deleted
+> compare Artist one
+= 0
+> compare EXIF:Artist ""
+= 1
+> compare EXIF:Artist x
+= 0
+PNG::TextualData Artist: WriteGroup=PNG DelValue=[""] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys DelValue=[""]
+QuickTime::UserData Artist: WriteGroup=UserData DelValue=[""]
+QuickTime::ItemList Artist: WriteGroup=ItemList DelValue=[""] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[""] DelValue=["" ""]
+XMP::tiff Artist: WriteGroup=XMP DelValue=[""]
+XMP::xmpDM Artist: WriteGroup=XMP DelValue=[""]
+Exif::Main Artist: WriteGroup=IFD0 DelValue=[""] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[""] DelValue=["" ""] IsCreating=0
+
+## Modes
+> option WriteMode w
+> set Artist a
+= 9
+| Writing PNG:Artist if tag exists
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist if tag exists
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Artist if tag exists
+> option WriteMode wc
+> set Artist b
+= 9
+| Writing PNG:Artist if PNG exists
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist if ItemList exists
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist if IFD0 exists
+| Writing IFD0:Artist if tag exists
+> option WriteMode cg
+> set Artist c
+= 3
+| Writing PNG:Artist if tag doesn't exist
+| Not creating Keys:Artist (not preferred)
+| Not creating UserData:Artist (not preferred)
+| Writing ItemList:Artist if tag doesn't exist
+| Not creating Pentax:Artist (permanent)
+| Not creating XMP-tiff:Artist (not preferred)
+| Not creating XMP-xmpDM:Artist (avoided)
+| Writing IFD0:Artist if tag doesn't exist
+| Not creating IFD0:Artist (permanent)
+> set IPTC:By-line d
+= 1
+| Writing IPTC:By-line if tag doesn't exist
+> option WriteMode c
+> set Artist e
+= 3
+| Writing PNG:Artist if PNG exists and tag doesn't
+| Not creating Keys:Artist (not preferred)
+| Not creating UserData:Artist (not preferred)
+| Writing ItemList:Artist if ItemList exists and tag doesn't
+| Not creating Pentax:Artist (permanent)
+| Not creating XMP-tiff:Artist (not preferred)
+| Not creating XMP-xmpDM:Artist (avoided)
+| Writing IFD0:Artist if IFD0 exists and tag doesn't
+| Not creating IFD0:Artist (permanent)
+> option WriteMode g
+> set Artist f
+= 0
+> option WriteMode wcg
+> set -EditOnly=1 Artist g
+= 9
+| Writing PNG:Artist if tag was deleted
+| Writing Keys:Artist if tag was deleted
+| Writing UserData:Artist if tag was deleted
+| Writing ItemList:Artist if tag was deleted
+| Writing Pentax:Artist if tag was deleted
+| Writing XMP-tiff:Artist if tag was deleted
+| Writing XMP-xmpDM:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+> set -EditGroup=1 Artist h
+= 9
+| Writing PNG:Artist if PNG exists
+| Writing Keys:Artist if tag was deleted
+| Writing UserData:Artist if tag was deleted
+| Writing ItemList:Artist if ItemList exists
+| Writing Pentax:Artist if tag was deleted
+| Writing XMP-tiff:Artist if tag was deleted
+| Writing XMP-xmpDM:Artist if tag was deleted
+| Writing IFD0:Artist if IFD0 exists
+| Writing IFD0:Artist if tag was deleted
+PNG::TextualData Artist: WriteGroup=PNG Value=[h] DelValue=[""] IsCreating=2 EditOnly=1 CreateOnly=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[h] DelValue=[""] EditOnly=1 CreateOnly=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[h] DelValue=[""] EditOnly=1 CreateOnly=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[h] DelValue=[""] IsCreating=2 EditOnly=1 CreateOnly=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[h] DelValue=[""] EditOnly=1 CreateOnly=1
+XMP::tiff Artist: WriteGroup=XMP Value=[h] DelValue=[""] EditOnly=1 CreateOnly=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[h] DelValue=[""] EditOnly=1 CreateOnly=1
+Exif::Main Artist: WriteGroup=IFD0 Value=[h] DelValue=[""] IsCreating=2 EditOnly=1 CreateOnly=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[h] DelValue=[""] IsCreating=0 EditOnly=1 CreateOnly=1
+IPTC::ApplicationRecord By-line: WriteGroup=IPTC WantGroup=IPTC Value=[d] DelValue=[""] IsCreating=1 CreateOnly=1 NoReplace=1 CreateGroups=IPTC
+
+## Delete tags
+> set Artist
+= 9
+| Deleting PNG:Artist
+| Deleting Keys:Artist
+| Deleting UserData:Artist
+| Deleting ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Deleting XMP-tiff:Artist
+| Deleting XMP-xmpDM:Artist
+| Deleting IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set EXIF:Artist x
+= 2
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set EXIF:Artist
+= 2
+| Deleting IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set XMP:Artist
+= 2
+| Deleting XMP-tiff:Artist
+| Deleting XMP-xmpDM:Artist
+> set -Replace=2 Artist
+= 9
+> set IFD0:Orientation
+= 2
+| Deleting IFD0:Orientation
+| Deleting IFD0:Orientation
+> set ISO
+= 9 "Can't delete Permanent tag Sony:ISO"
+| Deleting MIE-Camera:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Not an integer for Casio:ISO
+| Can't delete Permanent tag Casio:ISO
+| Not an integer for Casio:ISO
+| Can't delete Permanent tag Casio:ISO
+| Can't convert Casio:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Casio:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Deleting KodakIFD:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Can't take log of 0 in Kodak:ISO (ValueConvInv)
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't delete Permanent tag Minolta:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't delete Permanent tag Minolta:ISO
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Can't delete Permanent tag Nikon:ISO
+| Not enough values specified (2 required) for Nikon:ISO
+| Can't delete Permanent tag Nikon:ISO
+| Not an integer for Panasonic:ISO
+| Can't delete Permanent tag Panasonic:ISO
+| Not an integer for Pentax:ISO
+| Can't delete Permanent tag Pentax:ISO
+| Can't convert Pentax:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Pentax:ISO
+| Can't convert Pentax:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Pentax:ISO
+| Writing PhaseOne:ISO if tag exists
+| Not an integer for Samsung:ISO
+| Can't delete Permanent tag Samsung:ISO
+| Not an integer for Sigma:ISO
+| Can't delete Permanent tag Sigma:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Deleting XMP-exif:ISO
+| Deleting ExifIFD:ISO
+| Deleting IFD0:ISO
+| Deleting IFD0:ISO
+> set -IgnorePermanent=1 MakerNotes:ISO
+= 0
+> set MakerNotes:ISO
+= 5 "Can't delete Permanent tag Sony:ISO"
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't delete Permanent tag Canon:ISO
+| Not an integer for Casio:ISO
+| Can't delete Permanent tag Casio:ISO
+| Not an integer for Casio:ISO
+| Can't delete Permanent tag Casio:ISO
+| Can't convert Casio:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Casio:ISO
+| Writing IFD0:ISO if tag exists
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Deleting KodakIFD:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Can't take log of 0 in Kodak:ISO (ValueConvInv)
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't delete Permanent tag Kodak:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't delete Permanent tag Minolta:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't delete Permanent tag Minolta:ISO
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Can't delete Permanent tag Nikon:ISO
+| Not enough values specified (2 required) for Nikon:ISO
+| Can't delete Permanent tag Nikon:ISO
+| Not an integer for Panasonic:ISO
+| Can't delete Permanent tag Panasonic:ISO
+| Not an integer for IFD0:ISO
+| Can't delete Permanent tag IFD0:ISO
+| Not an integer for IFD0:ISO
+| Can't delete Permanent tag IFD0:ISO
+| Not an integer for Pentax:ISO
+| Can't delete Permanent tag Pentax:ISO
+| Can't convert Pentax:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Pentax:ISO
+| Can't convert Pentax:ISO (matches more than one PrintConv)
+| Can't delete Permanent tag Pentax:ISO
+| Writing PhaseOne:ISO if tag exists
+| Not an integer for Samsung:ISO
+| Can't delete Permanent tag Samsung:ISO
+| Not an integer for Sigma:ISO
+| Can't delete Permanent tag Sigma:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+| Not an integer for Sony:ISO
+| Can't delete Permanent tag Sony:ISO
+Exif::Main Orientation: WriteGroup=IFD0 WantGroup=IFD0
+PanasonicRaw::Main Orientation: WriteGroup=IFD0 WantGroup=IFD0
+MIE::Camera ISO: WriteGroup=MIE-Camera
+Canon::CameraInfo1DmkII ISO: WriteGroup=MakerNotes WantGroup=MakerNotes Value=["\x00\x00\x00\x00\x00"] IsCreating=0
+Canon::CameraInfo1DmkIIN ISO: WriteGroup=MakerNotes WantGroup=MakerNotes Value=["\x00\x00\x00\x00\x00"] IsCreating=0
+PhaseOne::Main ISO: WriteGroup=MakerNotes WantGroup=MakerNotes Value=[""] IsCreating=0
+XMP::exif ISO: WriteGroup=XMP
+Exif::Main ISO: WriteGroup=ExifIFD
+PanasonicRaw::Main ISO: WriteGroup=IFD0
+PanasonicRaw::Main ISO: WriteGroup=IFD0
+Exif::Main ISO: #2 WriteGroup=MakerNotes WantGroup=MakerNotes Value=[""] IsCreating=0
+Kodak::IFD ISO: WriteGroup=KodakIFD WantGroup=MakerNotes
+
+## Delete groups
+> set EXIF:all
+= 1
+|   Deleting tags in: EXIF
+> members
+DEL_GROUP: EXIF=1
+NV_COUNT: 0
+SAVE_COUNT: 0
+> set Artist a
+= 9
+|   Writing new tags after deleting groups: EXIF
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> members
+DEL_GROUP: EXIF=2
+NV_COUNT: 9
+SAVE_COUNT: 0
+> set XMP:all
+= 1
+| Removed new value for XMP-tiff:Artist
+| Removed new value for XMP-xmpDM:Artist
+|   Deleting tags in: XMP XMP-*
+> set XMP-dc:all
+= 1
+|   Deleting tags in: XMP-DC
+> set xmp-foo:all
+= 1
+|   Deleting tags in: XMP-FOO
+> set XMP-*:all
+= 0 "Not a deletable group: XMP-*"
+> set MIE2:all
+= 1
+|   Deleting tags in: MIE2
+> set 0XMP:*
+= 0 "Not a deletable group: 0XMP"
+> set Author:all
+= 250
+| Deleting XMP-iptcExt:AboutCvTerm
+| Deleting XMP-iptcExt:AboutCvTermCvId
+| Deleting XMP-iptcExt:AboutCvTermId
+| Deleting XMP-iptcExt:AboutCvTermName
+| Deleting XMP-iptcExt:AboutCvTermRefinedAbout
+| Deleting XMP-iptcExt:AdditionalModelInformation
+| Deleting XMP-plus:AdultContentWarning
+| Deleting XMP-iptcExt:AIPromptInformation
+| Deleting XMP-iptcExt:AIPromptWriterName
+| Deleting XMP-iptcExt:AISystemUsed
+| Deleting XMP-iptcExt:AISystemVersionUsed
+| Deleting IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing Pentax:Artist if tag exists
+| Deleting XMP-tiff:Artist
+| Deleting XMP-xmpDM:Artist
+| Deleting XMP-iptcExt:ArtworkContentDescription
+| Deleting XMP-iptcExt:ArtworkContributionDescription
+| Deleting XMP-iptcExt:ArtworkCopyrightNotice
+| Deleting XMP-iptcExt:ArtworkCopyrightOwnerID
+| Deleting XMP-iptcExt:ArtworkCopyrightOwnerName
+| Deleting XMP-iptcExt:ArtworkCreator
+| Deleting XMP-iptcExt:ArtworkCreatorID
+| Deleting XMP-iptcExt:ArtworkLicensorID
+| Deleting XMP-iptcExt:ArtworkLicensorName
+| Deleting XMP-iptcExt:ArtworkOrObject
+| Deleting XMP-iptcExt:ArtworkPhysicalDescription
+| Deleting XMP-iptcExt:ArtworkSource
+| Deleting XMP-iptcExt:ArtworkSourceInventoryNo
+| Deleting XMP-iptcExt:ArtworkSourceInvURL
+| Deleting XMP-iptcExt:ArtworkStylePeriod
+| Deleting XMP-iptcExt:ArtworkTitle
+| Deleting XMP-cc:AttributionName
+| Deleting XMP-cc:AttributionURL
+| Deleting PDF:Author
+| Deleting ItemList:Author
+| Deleting Keys:Author
+| Deleting UserData:Author
+| Deleting XMP-acdsee:Author
+| Deleting XMP-pdf:Author
+| Deleting XMP-xmp:Author
+| Deleting XMP-photoshop:AuthorsPosition
+| Deleting Microsoft:AuthorURL
+| Deleting IPTC:By-line
+| Deleting IPTC:By-lineTitle
+| Deleting XMP-photoshop:CaptionWriter
+| Deleting XMP-xmpRights:Certificate
+| Deleting XMP-xmpDM:Composer
+| Deleting IPTC:Contact
+| Deleting XMP-dc:Contributor
+| Deleting XMP-iptcExt:Contributor
+| Deleting XMP-iptcExt:ContributorIdentifier
+| Deleting XMP-iptcExt:ContributorName
+| Deleting XMP-iptcExt:ContributorRole
+| Deleting XMP-iptcExt:ControlledVocabularyTerm
+| Deleting Ducky:Copyright
+| Deleting IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+| Writing Pentax:Copyright if tag exists
+| Deleting ItemList:Copyright
+| Deleting Keys:Copyright
+| Deleting UserData:Copyright
+| Deleting XMP-pdf:Copyright
+| Deleting XMP-pur:Copyright
+| Deleting XMP-tiff:Copyright
+| Deleting XMP-xmpDM:Copyright
+| Deleting Photoshop:CopyrightFlag
+| Deleting IPTC:CopyrightNotice
+| Deleting XMP-plus:CopyrightOwner
+| Deleting XMP-plus:CopyrightOwnerID
+| Deleting XMP-plus:CopyrightOwnerImageID
+| Deleting XMP-plus:CopyrightOwnerName
+| Deleting XMP-plus:CopyrightRegistrationNumber
+| Deleting XMP-plus:CopyrightStatus
+| Deleting XMP-dc:Creator
+| Deleting XMP-iptcExt:Creator
+| Deleting XMP-pdf:Creator
+| Deleting XMP-iptcCore:CreatorAddress
+| Deleting XMP-iptcCore:CreatorCity
+| Deleting XMP-iptcCore:CreatorContactInfo
+| Deleting XMP-iptcCore:CreatorCountry
+| Deleting XMP-iptcExt:CreatorIdentifier
+| Deleting XMP-iptcExt:CreatorName
+| Deleting XMP-iptcCore:CreatorPostalCode
+| Deleting XMP-iptcCore:CreatorRegion
+| Deleting XMP-iptcExt:CreatorRole
+| Deleting XMP-iptcCore:CreatorWorkEmail
+| Deleting XMP-iptcCore:CreatorWorkTelephone
+| Deleting XMP-iptcCore:CreatorWorkURL
+| Deleting IPTC:Credit
+| Deleting XMP-photoshop:Credit
+| Deleting XMP-xmpPLUS:CreditLineReq
+| Deleting XMP-plus:CreditLineRequired
+| Deleting XMP-plus:Custom1
+| Deleting XMP-plus:Custom10
+| Deleting XMP-plus:Custom2
+| Deleting XMP-plus:Custom3
+| Deleting XMP-plus:Custom4
+| Deleting XMP-plus:Custom5
+| Deleting XMP-plus:Custom6
+| Deleting XMP-plus:Custom7
+| Deleting XMP-plus:Custom8
+| Deleting XMP-plus:Custom9
+| Deleting XMP-plus:DataMining
+| Deleting XMP-iptcExt:EmbdEncRightsExpr
+| Deleting XMP-iptcExt:EmbeddedEncodedRightsExpr
+| Deleting XMP-iptcExt:EmbeddedEncodedRightsExprLangID
+| Deleting XMP-iptcExt:EmbeddedEncodedRightsExprType
+| Deleting XMP-plus:EndUser
+| Deleting XMP-plus:EndUserID
+| Deleting XMP-plus:EndUserName
+| Deleting XMP-iptcExt:Event
+| Deleting XMP-iptcExt:EventID
+| Deleting XMP-plus:FileNameAsDelivered
+| Deleting XMP-plus:ImageAlterationConstraints
+| Deleting XMP-plus:ImageCreator
+| Deleting XMP-plus:ImageCreatorID
+| Deleting XMP-plus:ImageCreatorImageID
+| Deleting XMP-plus:ImageCreatorName
+| Deleting XMP-plus:ImageDuplicationConstraints
+| Deleting XMP-plus:ImageFileConstraints
+| Deleting XMP-plus:ImageFileFormatAsDelivered
+| Deleting XMP-plus:ImageFileSizeAsDelivered
+| Deleting XMP-plus:ImageSupplier
+| Deleting XMP-plus:ImageSupplierID
+| Deleting XMP-plus:ImageSupplierImageID
+| Deleting XMP-plus:ImageSupplierName
+| Deleting XMP-plus:ImageType
+| Deleting XMP-cc:Jurisdiction
+| Deleting XMP-cc:LegalCode
+| Deleting XMP-cc:License
+| Deleting XMP-plus:Licensee
+| Deleting XMP-plus:LicenseeID
+| Deleting XMP-plus:LicenseeImageID
+| Deleting XMP-plus:LicenseeImageNotes
+| Deleting XMP-plus:LicenseeName
+| Deleting XMP-plus:LicenseeProjectReference
+| Deleting XMP-plus:LicenseeTransactionID
+| Deleting XMP-plus:LicenseID
+| Deleting XMP-plus:Licensor
+| Deleting XMP-plus:LicensorCity
+| Deleting XMP-plus:LicensorCountry
+| Deleting XMP-plus:LicensorEmail
+| Deleting XMP-plus:LicensorExtendedAddress
+| Deleting XMP-plus:LicensorID
+| Deleting XMP-plus:LicensorImageID
+| Deleting XMP-plus:LicensorName
+| Deleting XMP-plus:LicensorNotes
+| Deleting XMP-plus:LicensorPostalCode
+| Deleting XMP-plus:LicensorRegion
+| Deleting XMP-plus:LicensorStreetAddress
+| Deleting XMP-plus:LicensorTelephone1
+| Deleting XMP-plus:LicensorTelephone2
+| Deleting XMP-plus:LicensorTelephoneType1
+| Deleting XMP-plus:LicensorTelephoneType2
+| Deleting XMP-plus:LicensorTransactionID
+| Deleting XMP-plus:LicensorURL
+| Deleting XMP-iptcExt:LinkedEncodedRightsExpr
+| Deleting XMP-iptcExt:LinkedEncodedRightsExprLangID
+| Deleting XMP-iptcExt:LinkedEncodedRightsExprType
+| Deleting XMP-iptcExt:LinkedEncRightsExpr
+| Deleting XMP-xmpMM:Manager
+| Deleting XMP-xmpMM:ManageTo
+| Deleting XMP-xmpRights:Marked
+| Deleting XMP-plus:MediaConstraints
+| Deleting XMP-plus:MediaSummaryCode
+| Deleting XMP-iptcExt:MetadataAuthority
+| Deleting XMP-iptcExt:MetadataAuthorityIdentifier
+| Deleting XMP-iptcExt:MetadataAuthorityName
+| Deleting XMP-iptcExt:MetadataLastEditor
+| Deleting XMP-iptcExt:MetadataLastEditorIdentifier
+| Deleting XMP-iptcExt:MetadataLastEditorName
+| Deleting XMP-plus:MinorModelAgeDisclosure
+| Deleting XMP-iptcExt:ModelAge
+| Deleting XMP-plus:ModelReleaseID
+| Deleting XMP-plus:ModelReleaseStatus
+| Deleting XMP-cc:MorePermissions
+| Deleting XMP-iptcExt:OrganisationInImageCode
+| Deleting XMP-iptcExt:OrganisationInImageName
+| Deleting XMP-plus:OtherConditions
+| Deleting XMP-plus:OtherConstraints
+| Deleting XMP-plus:OtherImageInfo
+| Deleting XMP-plus:OtherLicenseDocuments
+| Deleting XMP-plus:OtherLicenseInfo
+| Deleting XMP-plus:OtherLicenseRequirements
+| Deleting XMP-xmpRights:Owner
+| Deleting XMP-iptcExt:ParentID
+| Deleting XMP-cc:Permits
+| Deleting XMP-iptcExt:PersonInImage
+| Deleting XMP-iptcExt:PersonInImageCharacteristic
+| Deleting XMP-iptcExt:PersonInImageCvTermCvId
+| Deleting XMP-iptcExt:PersonInImageCvTermId
+| Deleting XMP-iptcExt:PersonInImageCvTermName
+| Deleting XMP-iptcExt:PersonInImageCvTermRefinedAbout
+| Deleting XMP-iptcExt:PersonInImageDescription
+| Deleting XMP-iptcExt:PersonInImageId
+| Deleting XMP-iptcExt:PersonInImageName
+| Deleting XMP-iptcExt:PersonInImageWDetails
+| Deleting XMP-exifEX:Photographer
+| Deleting XMP-iptcExt:PlanningRef
+| Deleting XMP-iptcExt:PlanningRefIdentifier
+| Deleting XMP-iptcExt:PlanningRefName
+| Deleting XMP-iptcExt:PlanningRefRole
+| Deleting XMP-plus:PLUSVersion
+| Deleting XMP-pdf:Producer
+| Deleting XMP-iptcExt:ProductInImage
+| Deleting XMP-iptcExt:ProductInImageDescription
+| Deleting XMP-iptcExt:ProductInImageGTIN
+| Deleting XMP-iptcExt:ProductInImageName
+| Deleting XMP-iptcExt:ProductInImageProductId
+| Deleting XMP-plus:ProductOrServiceConstraints
+| Deleting XMP-cc:Prohibits
+| Deleting XMP-plus:PropertyReleaseID
+| Deleting XMP-plus:PropertyReleaseStatus
+| Deleting XMP-dc:Publisher
+| Deleting XMP-plus:RegionConstraints
+| Deleting XMP-iptcExt:RegistryEntryRole
+| Deleting XMP-iptcExt:RegistryID
+| Deleting XMP-iptcExt:RegistryItemID
+| Deleting XMP-iptcExt:RegistryOrganisationID
+| Deleting XMP-cc:Requires
+| Deleting XMP-plus:Reuse
+| Deleting XMP-xmpPLUS:ReuseAllowed
+| Deleting XMP-dc:Rights
+| Deleting IPTC:Source
+| Deleting XMP-dc:Source
+| Deleting XMP-photoshop:Source
+| Deleting XMP-plus:TermsAndConditionsText
+| Deleting XMP-plus:TermsAndConditionsURL
+| Deleting Photoshop:URL
+| Deleting XMP-xmpRights:UsageTerms
+| Deleting XMP-cc:UseGuidelines
+| Deleting XMP-xmpRights:WebStatement
+| Deleting Microsoft:Writer
+| Deleting IPTC:Writer-Editor
+| Deleting IFD0:XPAuthor
+| Deleting UserData:AlbumArtist
+| Deleting PNG:Artist
+| Deleting MIE-Doc:Author
+| Deleting PNG:Author
+| Deleting PostScript:Author
+| Deleting MIE-Doc:Contributors
+| Deleting MIE-Doc:Copyright
+| Deleting PNG:Copyright
+| Deleting UserData:Copyright
+| Deleting MIE-Doc:Email
+| Deleting MIE-Doc:PhoneNumber
+| Deleting ItemList:AlbumArtist
+| Deleting ItemList:Author
+| Deleting ItemList:Copyright
+> set PDF-update:all
+= 1
+|   Deleting tags in: PDF-update
+> set Foo:all
+= 0 "Not a deletable group: Foo"
+> set EXIF:Author:all
+= 5
+| Deleting IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Deleting IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+| Deleting IFD0:XPAuthor
+> members
+DEL_GROUP: EXIF=2 MIE2=1 PDF-update=1 XMP=1 XMP-*=1 XMP-DC=1 XMP-FOO=1
+NV_COUNT: 260
+SAVE_COUNT: 0
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes WantGroup=Author Value=[""]
+PanasonicRaw::Main Artist: WriteGroup=IFD0 WantGroup=EXIF:Author Value=[""] IsCreating=0
+XMP::iptcExt AboutCvTerm: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AboutCvTermCvId: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AboutCvTermId: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AboutCvTermName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AboutCvTermRefinedAbout: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AdditionalModelInformation: WriteGroup=XMP WantGroup=Author
+PLUS::XMP AdultContentWarning: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AIPromptInformation: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AIPromptWriterName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AISystemUsed: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt AISystemVersionUsed: WriteGroup=XMP WantGroup=Author
+XMP::tiff Artist: WriteGroup=XMP WantGroup=Author
+XMP::xmpDM Artist: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkContentDescription: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkContributionDescription: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkCopyrightNotice: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkCopyrightOwnerID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkCopyrightOwnerName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkCreator: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkCreatorID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkLicensorID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkLicensorName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkOrObject: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkPhysicalDescription: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkSource: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkSourceInventoryNo: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkSourceInvURL: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkStylePeriod: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ArtworkTitle: WriteGroup=XMP WantGroup=Author
+XMP::cc AttributionName: WriteGroup=XMP WantGroup=Author
+XMP::cc AttributionURL: WriteGroup=XMP WantGroup=Author
+PDF::Info Author: WriteGroup=PDF WantGroup=Author
+QuickTime::ItemList Author: WriteGroup=ItemList WantGroup=Author
+QuickTime::Keys Author: WriteGroup=Keys WantGroup=Author
+QuickTime::UserData Author: WriteGroup=UserData WantGroup=Author
+XMP::acdsee Author: WriteGroup=XMP WantGroup=Author
+XMP::pdf Author: WriteGroup=XMP WantGroup=Author
+XMP::xmp Author: WriteGroup=XMP WantGroup=Author
+XMP::photoshop AuthorsPosition: WriteGroup=XMP WantGroup=Author
+Microsoft::Xtra AuthorURL: WriteGroup=Microsoft WantGroup=Author
+IPTC::ApplicationRecord By-line: WriteGroup=IPTC WantGroup=Author
+IPTC::ApplicationRecord By-lineTitle: WriteGroup=IPTC WantGroup=Author
+XMP::photoshop CaptionWriter: WriteGroup=XMP WantGroup=Author
+XMP::xmpRights Certificate: WriteGroup=XMP WantGroup=Author
+XMP::xmpDM Composer: WriteGroup=XMP WantGroup=Author
+IPTC::ApplicationRecord Contact: WriteGroup=IPTC WantGroup=Author
+XMP::dc Contributor: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt Contributor: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ContributorIdentifier: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ContributorName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ContributorRole: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ControlledVocabularyTerm: WriteGroup=XMP WantGroup=Author
+APP12::Ducky Copyright: WriteGroup=Ducky WantGroup=Author
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 WantGroup=EXIF:Author Value=[""] IsCreating=0
+Pentax::Main Copyright: WriteGroup=MakerNotes WantGroup=Author Value=[""]
+QuickTime::ItemList Copyright: WriteGroup=ItemList WantGroup=Author
+QuickTime::Keys Copyright: WriteGroup=Keys WantGroup=Author
+QuickTime::UserData Copyright: WriteGroup=UserData WantGroup=Author
+XMP::pdf Copyright: WriteGroup=XMP WantGroup=Author
+XMP::pur Copyright: WriteGroup=XMP WantGroup=Author
+XMP::tiff Copyright: WriteGroup=XMP WantGroup=Author
+XMP::xmpDM Copyright: WriteGroup=XMP WantGroup=Author
+Photoshop::Main CopyrightFlag: WriteGroup=Photoshop WantGroup=Author
+IPTC::ApplicationRecord CopyrightNotice: WriteGroup=IPTC WantGroup=Author
+PLUS::XMP CopyrightOwner: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CopyrightOwnerID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CopyrightOwnerImageID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CopyrightOwnerName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CopyrightRegistrationNumber: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CopyrightStatus: WriteGroup=XMP WantGroup=Author
+XMP::dc Creator: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt Creator: WriteGroup=XMP WantGroup=Author
+XMP::pdf Creator: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorAddress: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorCity: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorContactInfo: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorCountry: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt CreatorIdentifier: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt CreatorName: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorPostalCode: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorRegion: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt CreatorRole: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorWorkEmail: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorWorkTelephone: WriteGroup=XMP WantGroup=Author
+XMP::iptcCore CreatorWorkURL: WriteGroup=XMP WantGroup=Author
+IPTC::ApplicationRecord Credit: WriteGroup=IPTC WantGroup=Author
+XMP::photoshop Credit: WriteGroup=XMP WantGroup=Author
+XMP::xmpPLUS CreditLineReq: WriteGroup=XMP WantGroup=Author
+PLUS::XMP CreditLineRequired: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom1: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom10: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom2: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom3: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom4: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom5: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom6: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom7: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom8: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Custom9: WriteGroup=XMP WantGroup=Author
+PLUS::XMP DataMining: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt EmbdEncRightsExpr: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt EmbeddedEncodedRightsExpr: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt EmbeddedEncodedRightsExprLangID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt EmbeddedEncodedRightsExprType: WriteGroup=XMP WantGroup=Author
+PLUS::XMP EndUser: WriteGroup=XMP WantGroup=Author
+PLUS::XMP EndUserID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP EndUserName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt Event: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt EventID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP FileNameAsDelivered: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageAlterationConstraints: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageCreator: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageCreatorID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageCreatorImageID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageCreatorName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageDuplicationConstraints: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageFileConstraints: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageFileFormatAsDelivered: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageFileSizeAsDelivered: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageSupplier: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageSupplierID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageSupplierImageID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageSupplierName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ImageType: WriteGroup=XMP WantGroup=Author
+XMP::cc Jurisdiction: WriteGroup=XMP WantGroup=Author
+XMP::cc LegalCode: WriteGroup=XMP WantGroup=Author
+XMP::cc License: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Licensee: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeImageID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeImageNotes: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeProjectReference: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseeTransactionID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicenseID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Licensor: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorCity: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorCountry: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorEmail: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorExtendedAddress: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorImageID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorNotes: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorPostalCode: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorRegion: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorStreetAddress: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorTelephone1: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorTelephone2: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorTelephoneType1: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorTelephoneType2: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorTransactionID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP LicensorURL: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt LinkedEncodedRightsExpr: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt LinkedEncodedRightsExprLangID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt LinkedEncodedRightsExprType: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt LinkedEncRightsExpr: WriteGroup=XMP WantGroup=Author
+XMP::xmpMM Manager: WriteGroup=XMP WantGroup=Author
+XMP::xmpMM ManageTo: WriteGroup=XMP WantGroup=Author
+XMP::xmpRights Marked: WriteGroup=XMP WantGroup=Author
+PLUS::XMP MediaConstraints: WriteGroup=XMP WantGroup=Author
+PLUS::XMP MediaSummaryCode: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataAuthority: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataAuthorityIdentifier: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataAuthorityName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataLastEditor: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataLastEditorIdentifier: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt MetadataLastEditorName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP MinorModelAgeDisclosure: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ModelAge: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ModelReleaseID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ModelReleaseStatus: WriteGroup=XMP WantGroup=Author
+XMP::cc MorePermissions: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt OrganisationInImageCode: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt OrganisationInImageName: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherConditions: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherConstraints: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherImageInfo: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherLicenseDocuments: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherLicenseInfo: WriteGroup=XMP WantGroup=Author
+PLUS::XMP OtherLicenseRequirements: WriteGroup=XMP WantGroup=Author
+XMP::xmpRights Owner: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ParentID: WriteGroup=XMP WantGroup=Author
+XMP::cc Permits: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImage: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageCharacteristic: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageCvTermCvId: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageCvTermId: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageCvTermName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageCvTermRefinedAbout: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageDescription: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageId: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PersonInImageWDetails: WriteGroup=XMP WantGroup=Author
+XMP::exifEX Photographer: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PlanningRef: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PlanningRefIdentifier: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PlanningRefName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt PlanningRefRole: WriteGroup=XMP WantGroup=Author
+PLUS::XMP PLUSVersion: WriteGroup=XMP WantGroup=Author
+XMP::pdf Producer: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ProductInImage: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ProductInImageDescription: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ProductInImageGTIN: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ProductInImageName: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt ProductInImageProductId: WriteGroup=XMP WantGroup=Author
+PLUS::XMP ProductOrServiceConstraints: WriteGroup=XMP WantGroup=Author
+XMP::cc Prohibits: WriteGroup=XMP WantGroup=Author
+PLUS::XMP PropertyReleaseID: WriteGroup=XMP WantGroup=Author
+PLUS::XMP PropertyReleaseStatus: WriteGroup=XMP WantGroup=Author
+XMP::dc Publisher: WriteGroup=XMP WantGroup=Author
+PLUS::XMP RegionConstraints: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt RegistryEntryRole: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt RegistryID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt RegistryItemID: WriteGroup=XMP WantGroup=Author
+XMP::iptcExt RegistryOrganisationID: WriteGroup=XMP WantGroup=Author
+XMP::cc Requires: WriteGroup=XMP WantGroup=Author
+PLUS::XMP Reuse: WriteGroup=XMP WantGroup=Author
+XMP::xmpPLUS ReuseAllowed: WriteGroup=XMP WantGroup=Author
+XMP::dc Rights: WriteGroup=XMP WantGroup=Author
+IPTC::ApplicationRecord Source: WriteGroup=IPTC WantGroup=Author
+XMP::dc Source: WriteGroup=XMP WantGroup=Author
+XMP::photoshop Source: WriteGroup=XMP WantGroup=Author
+PLUS::XMP TermsAndConditionsText: WriteGroup=XMP WantGroup=Author
+PLUS::XMP TermsAndConditionsURL: WriteGroup=XMP WantGroup=Author
+Photoshop::Main URL: WriteGroup=Photoshop WantGroup=Author
+XMP::xmpRights UsageTerms: WriteGroup=XMP WantGroup=Author
+XMP::cc UseGuidelines: WriteGroup=XMP WantGroup=Author
+XMP::xmpRights WebStatement: WriteGroup=XMP WantGroup=Author
+Microsoft::Xtra Writer: WriteGroup=Microsoft WantGroup=Author
+IPTC::ApplicationRecord Writer-Editor: WriteGroup=IPTC WantGroup=Author
+QuickTime::UserData AlbumArtist: WriteGroup=UserData WantGroup=Author
+PNG::TextualData Artist: WriteGroup=PNG WantGroup=Author
+MIE::Doc Author: WriteGroup=MIE-Doc WantGroup=Author
+PNG::TextualData Author: WriteGroup=PNG WantGroup=Author
+PostScript::Main Author: WriteGroup=PostScript WantGroup=Author
+MIE::Doc Contributors: WriteGroup=MIE-Doc WantGroup=Author
+MIE::Doc Copyright: WriteGroup=MIE-Doc WantGroup=Author
+PNG::TextualData Copyright: WriteGroup=PNG WantGroup=Author
+QuickTime::UserData Copyright: WriteGroup=UserData WantGroup=Author
+MIE::Doc Email: WriteGroup=MIE-Doc WantGroup=Author
+MIE::Doc PhoneNumber: WriteGroup=MIE-Doc WantGroup=Author
+QuickTime::ItemList AlbumArtist: WriteGroup=ItemList WantGroup=Author
+QuickTime::ItemList Author: WriteGroup=ItemList WantGroup=Author
+QuickTime::ItemList Copyright: WriteGroup=ItemList WantGroup=Author
+Exif::Main Artist: WriteGroup=IFD0 WantGroup=EXIF:Author
+Exif::Main Copyright: WriteGroup=IFD0 WantGroup=EXIF:Author
+Exif::Main XPAuthor: WriteGroup=IFD0 WantGroup=EXIF:Author
+
+## Delete all groups except some
+> set all
+= 1
+|   Deleting tags in: * AFCP APP0 APP1 APP10 APP11 APP12 APP13 APP14 APP15 APP2 APP3 APP4 APP5 APP6 APP7 APP8 APP9 AROT AudioKeys CIFF CanonVRD Ducky EXIF ExifIFD File FlashPix FotoStation GPS ICC_Profile IFD0 IPTC Insta360 ItemList ItemList JFIF JUMBF Jpeg2000 Keys Keys MIE MPF MakerNotes Meta MetaIFD Microsoft Nextbase NikonApp NikonCapture PDF PNG PNG-pHYs PhotoMechanic Photoshop PrintIM QuickTime RMETA RSRC SEAL Trailer UserData UserData VideoKeys Vivo XML XML-* XML-* XMP XMP-* XMP-* XMP-SEAL iTunes
+> members
+DEL_GROUP: *=1 AFCP=1 APP0=1 APP1=1 APP10=1 APP11=1 APP12=1 APP13=1 APP14=1 APP15=1 APP2=1 APP3=1 APP4=1 APP5=1 APP6=1 APP7=1 APP8=1 APP9=1 AROT=1 AudioKeys=1 CIFF=1 CanonVRD=1 Ducky=1 EXIF=1 ExifIFD=1 File=1 FlashPix=1 FotoStation=1 GPS=1 ICC_Profile=1 IFD0=1 IPTC=1 Insta360=1 ItemList=1 JFIF=1 JUMBF=1 Jpeg2000=1 Keys=1 MIE=1 MPF=1 MakerNotes=1 Meta=1 MetaIFD=1 Microsoft=1 Nextbase=1 NikonApp=1 NikonCapture=1 PDF=1 PNG=1 PNG-pHYs=1 PhotoMechanic=1 Photoshop=1 PrintIM=1 QuickTime=1 RMETA=1 RSRC=1 SEAL=1 Trailer=1 UserData=1 VideoKeys=1 Vivo=1 XML=1 XML-*=1 XMP=1 XMP-*=1 XMP-SEAL=1 iTunes=1
+NV_COUNT: 0
+SAVE_COUNT: 0
+> set -Replace=2 EXIF:all
+= 1
+|   Excluding from deletion: APP1 EXIF ExifIFD GPS IFD0 MakerNotes PrintIM
+> set -Replace=2 XMP-dc:all
+= 1
+|   Excluding from deletion: XMP XMP-DC
+> members
+DEL_GROUP: *=1 -XMP-DC=1 AFCP=1 APP0=1 APP10=1 APP11=1 APP12=1 APP13=1 APP14=1 APP15=1 APP2=1 APP3=1 APP4=1 APP5=1 APP6=1 APP7=1 APP8=1 APP9=1 AROT=1 AudioKeys=1 CIFF=1 CanonVRD=1 Ducky=1 File=1 FlashPix=1 FotoStation=1 ICC_Profile=1 IPTC=1 Insta360=1 ItemList=1 JFIF=1 JUMBF=1 Jpeg2000=1 Keys=1 MIE=1 MPF=1 Meta=1 MetaIFD=1 Microsoft=1 Nextbase=1 NikonApp=1 NikonCapture=1 PDF=1 PNG=1 PNG-pHYs=1 PhotoMechanic=1 Photoshop=1 QuickTime=1 RMETA=1 RSRC=1 SEAL=1 Trailer=1 UserData=1 VideoKeys=1 Vivo=1 XML=1 XML-*=1 XMP-*=1 XMP-SEAL=1 iTunes=1
+NV_COUNT: 0
+SAVE_COUNT: 0
+> set -Replace=2 XMP:all
+= 1
+|   Excluding from deletion: XMP-* XMP-SEAL
+> set -Replace=2 MakerNotes:all
+= 1
+|   Excluding from deletion: APP0 CIFF
+> set -Replace=2 all
+= 1
+|   Excluding from deletion: * AFCP APP10 APP11 APP12 APP13 APP14 APP15 APP2 APP3 APP4 APP5 APP6 APP7 APP8 APP9 AROT AudioKeys CanonVRD Ducky File FlashPix FotoStation ICC_Profile IPTC Insta360 ItemList JFIF JUMBF Jpeg2000 Keys MIE MPF Meta MetaIFD Microsoft Nextbase NikonApp NikonCapture PDF PNG PNG-pHYs PhotoMechanic Photoshop QuickTime RMETA RSRC SEAL Trailer UserData VideoKeys Vivo XML XML-* iTunes
+> members
+DEL_GROUP:
+NV_COUNT: 0
+SAVE_COUNT: 0
+
+## New values are removed with their group
+> set Artist a
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set Keywords b
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> set IFD0:Copyright c
+= 2
+| Writing IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+> set XMP-dc:Creator d
+= 1
+| Writing XMP-dc:Creator
+> set IPTC:all
+= 1
+| Removed new value for IPTC:Keywords
+|   Deleting tags in: IPTC
+> set IFD0:all
+= 1
+| Removed new value for IFD0:Artist
+| Removed new value for IFD0:Artist
+| Removed new value for IFD0:Copyright
+| Removed new value for IFD0:Copyright
+| Removed new value for Pentax:Artist
+|   Deleting tags in: IFD0
+> set XMP:all
+= 1
+| Removed new value for XMP-acdsee:Keywords
+| Removed new value for XMP-dc:Creator
+| Removed new value for XMP-pdf:Keywords
+| Removed new value for XMP-tiff:Artist
+| Removed new value for XMP-xmp:Keywords
+| Removed new value for XMP-xmpDM:Artist
+|   Deleting tags in: XMP XMP-*
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PDF::Info Keywords: WriteGroup=PDF Value=[b] NoReplace=1
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[b] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[b]
+
+## Entire groups
+> set EXIF
+= 0 "Sorry, EXIF is unsafe for writing"
+| Sorry, EXIF:EXIF is unsafe for writing
+> set XMP
+= 1
+| Sorry, CanonVRD:XMP is unsafe for writing
+| Sorry, XMP:XMP is unsafe for writing
+| Deleting GIF:XMP
+> set ICC_Profile
+= 1
+| Sorry, ICC_Profile:ICC_Profile is unsafe for writing
+| Deleting GIF:ICC_Profile
+> set MakerNotes
+= 189
+| Sorry, MakerNotes is not writable
+| Deleting ExifIFD:MakerNoteApple
+| Deleting ExifIFD:MakerNoteApple
+| Writing Canon:MakerNoteCanon if tag exists
+| Deleting ExifIFD:MakerNoteCanon
+| Deleting ExifIFD:MakerNoteCanon
+| Deleting ExifIFD:MakerNoteCasio
+| Deleting ExifIFD:MakerNoteCasio
+| Deleting ExifIFD:MakerNoteCasio2
+| Deleting ExifIFD:MakerNoteCasio2
+| Deleting ExifIFD:MakerNoteDJI
+| Deleting ExifIFD:MakerNoteDJI
+| Deleting ExifIFD:MakerNoteDJIInfo
+| Deleting ExifIFD:MakerNoteDJIInfo
+| Deleting ExifIFD:MakerNoteFLIR
+| Deleting ExifIFD:MakerNoteFLIR
+| Deleting ExifIFD:MakerNoteFujiFilm
+| Deleting ExifIFD:MakerNoteFujiFilm
+| Deleting ExifIFD:MakerNoteGE
+| Deleting ExifIFD:MakerNoteGE
+| Deleting ExifIFD:MakerNoteGE2
+| Deleting ExifIFD:MakerNoteGE2
+| Deleting ExifIFD:MakerNoteGoogle
+| Deleting ExifIFD:MakerNoteGoogle
+| Deleting ExifIFD:MakerNoteHasselblad
+| Deleting ExifIFD:MakerNoteHasselblad
+| Deleting ExifIFD:MakerNoteHP
+| Deleting ExifIFD:MakerNoteHP
+| Deleting ExifIFD:MakerNoteHP2
+| Deleting ExifIFD:MakerNoteHP2
+| Deleting ExifIFD:MakerNoteHP4
+| Deleting ExifIFD:MakerNoteHP4
+| Deleting ExifIFD:MakerNoteHP6
+| Deleting ExifIFD:MakerNoteHP6
+| Deleting ExifIFD:MakerNoteISL
+| Deleting ExifIFD:MakerNoteISL
+| Deleting ExifIFD:MakerNoteJVC
+| Deleting ExifIFD:MakerNoteJVC
+| Deleting ExifIFD:MakerNoteJVCText
+| Deleting ExifIFD:MakerNoteJVCText
+| Deleting ExifIFD:MakerNoteKodak1a
+| Deleting ExifIFD:MakerNoteKodak1a
+| Deleting ExifIFD:MakerNoteKodak1b
+| Deleting ExifIFD:MakerNoteKodak1b
+| Deleting ExifIFD:MakerNoteKodak2
+| Deleting ExifIFD:MakerNoteKodak2
+| Deleting ExifIFD:MakerNoteKodak3
+| Deleting ExifIFD:MakerNoteKodak3
+| Deleting ExifIFD:MakerNoteKodak4
+| Deleting ExifIFD:MakerNoteKodak4
+| Deleting ExifIFD:MakerNoteKodak5
+| Deleting ExifIFD:MakerNoteKodak5
+| Deleting ExifIFD:MakerNoteKodak6a
+| Deleting ExifIFD:MakerNoteKodak6a
+| Deleting ExifIFD:MakerNoteKodak6b
+| Deleting ExifIFD:MakerNoteKodak6b
+| Deleting ExifIFD:MakerNoteKodak7
+| Deleting ExifIFD:MakerNoteKodak7
+| Deleting ExifIFD:MakerNoteKodak8a
+| Deleting ExifIFD:MakerNoteKodak8a
+| Deleting ExifIFD:MakerNoteKodak8b
+| Deleting ExifIFD:MakerNoteKodak8b
+| Deleting ExifIFD:MakerNoteKodak8c
+| Deleting ExifIFD:MakerNoteKodak8c
+| Deleting ExifIFD:MakerNoteKodak9
+| Deleting ExifIFD:MakerNoteKodak9
+| Deleting ExifIFD:MakerNoteKodak10
+| Deleting ExifIFD:MakerNoteKodak10
+| Deleting ExifIFD:MakerNoteKodak11
+| Deleting ExifIFD:MakerNoteKodak11
+| Deleting ExifIFD:MakerNoteKodak12
+| Deleting ExifIFD:MakerNoteKodak12
+| Deleting ExifIFD:MakerNoteKodakUnknown
+| Deleting ExifIFD:MakerNoteKodakUnknown
+| Deleting ExifIFD:MakerNoteKyocera
+| Deleting ExifIFD:MakerNoteKyocera
+| Deleting ExifIFD:MakerNoteMinolta
+| Deleting ExifIFD:MakerNoteMinolta
+| Deleting ExifIFD:MakerNoteMinolta2
+| Deleting ExifIFD:MakerNoteMinolta2
+| Deleting ExifIFD:MakerNoteMinolta3
+| Deleting ExifIFD:MakerNoteMinolta3
+| Deleting ExifIFD:MakerNoteMotorola
+| Deleting ExifIFD:MakerNoteMotorola
+| Deleting ExifIFD:MakerNoteNikon
+| Deleting ExifIFD:MakerNoteNikon
+| Deleting ExifIFD:MakerNoteNikon2
+| Deleting ExifIFD:MakerNoteNikon2
+| Deleting ExifIFD:MakerNoteNikon3
+| Deleting ExifIFD:MakerNoteNikon3
+| Deleting ExifIFD:MakerNoteNintendo
+| Deleting ExifIFD:MakerNoteNintendo
+| Deleting ExifIFD:MakerNoteOlympus
+| Deleting ExifIFD:MakerNoteOlympus
+| Deleting ExifIFD:MakerNoteOlympus2
+| Deleting ExifIFD:MakerNoteOlympus2
+| Deleting ExifIFD:MakerNoteOlympus3
+| Deleting ExifIFD:MakerNoteOlympus3
+| Deleting ExifIFD:MakerNoteLeica
+| Deleting ExifIFD:MakerNoteLeica
+| Deleting ExifIFD:MakerNoteLeica2
+| Deleting ExifIFD:MakerNoteLeica2
+| Deleting ExifIFD:MakerNoteLeica3
+| Deleting ExifIFD:MakerNoteLeica3
+| Deleting ExifIFD:MakerNoteLeica4
+| Deleting ExifIFD:MakerNoteLeica4
+| Deleting ExifIFD:MakerNoteLeica5
+| Deleting ExifIFD:MakerNoteLeica5
+| Deleting ExifIFD:MakerNoteLeica6
+| Deleting ExifIFD:MakerNoteLeica6
+| Deleting ExifIFD:MakerNoteLeica7
+| Deleting ExifIFD:MakerNoteLeica7
+| Deleting ExifIFD:MakerNoteLeica8
+| Deleting ExifIFD:MakerNoteLeica8
+| Deleting ExifIFD:MakerNoteLeica9
+| Deleting ExifIFD:MakerNoteLeica9
+| Deleting ExifIFD:MakerNoteLeica10
+| Deleting ExifIFD:MakerNoteLeica10
+| Deleting ExifIFD:MakerNotePanasonic
+| Deleting ExifIFD:MakerNotePanasonic
+| Deleting ExifIFD:MakerNotePanasonic2
+| Deleting ExifIFD:MakerNotePanasonic2
+| Deleting ExifIFD:MakerNotePanasonic3
+| Deleting ExifIFD:MakerNotePanasonic3
+| Deleting ExifIFD:MakerNotePentax
+| Deleting ExifIFD:MakerNotePentax
+| Deleting ExifIFD:MakerNotePentax2
+| Deleting ExifIFD:MakerNotePentax2
+| Deleting ExifIFD:MakerNotePentax3
+| Deleting ExifIFD:MakerNotePentax3
+| Deleting ExifIFD:MakerNotePentax4
+| Deleting ExifIFD:MakerNotePentax4
+| Deleting ExifIFD:MakerNotePentax5
+| Deleting ExifIFD:MakerNotePentax5
+| Deleting ExifIFD:MakerNotePentax6
+| Deleting ExifIFD:MakerNotePentax6
+| Deleting ExifIFD:MakerNotePhaseOne
+| Deleting ExifIFD:MakerNotePhaseOne
+| Deleting ExifIFD:MakerNoteReconyxHyperFire
+| Deleting ExifIFD:MakerNoteReconyxHyperFire
+| Deleting ExifIFD:MakerNoteReconyxUltraFire
+| Deleting ExifIFD:MakerNoteReconyxUltraFire
+| Deleting ExifIFD:MakerNoteReconyxHyperFire2
+| Deleting ExifIFD:MakerNoteReconyxHyperFire2
+| Deleting ExifIFD:MakerNoteReconyxMicroFire
+| Deleting ExifIFD:MakerNoteReconyxMicroFire
+| Deleting ExifIFD:MakerNoteReconyxHyperFire4K
+| Deleting ExifIFD:MakerNoteReconyxHyperFire4K
+| Deleting ExifIFD:MakerNoteRicohPentax
+| Deleting ExifIFD:MakerNoteRicohPentax
+| Deleting ExifIFD:MakerNoteRicoh
+| Deleting ExifIFD:MakerNoteRicoh
+| Deleting ExifIFD:MakerNoteRicoh2
+| Deleting ExifIFD:MakerNoteRicoh2
+| Deleting ExifIFD:MakerNoteRicohText
+| Deleting ExifIFD:MakerNoteRicohText
+| Deleting ExifIFD:MakerNoteSamsung1a
+| Deleting ExifIFD:MakerNoteSamsung1a
+| Deleting ExifIFD:MakerNoteSamsung1b
+| Deleting ExifIFD:MakerNoteSamsung1b
+| Deleting ExifIFD:MakerNoteSamsung2
+| Deleting ExifIFD:MakerNoteSamsung2
+| Deleting ExifIFD:MakerNoteSanyo
+| Deleting ExifIFD:MakerNoteSanyo
+| Deleting ExifIFD:MakerNoteSanyoC4
+| Deleting ExifIFD:MakerNoteSanyoC4
+| Deleting ExifIFD:MakerNoteSanyoPatch
+| Deleting ExifIFD:MakerNoteSanyoPatch
+| Deleting ExifIFD:MakerNoteSigma
+| Deleting ExifIFD:MakerNoteSigma
+| Deleting ExifIFD:MakerNoteSony
+| Deleting ExifIFD:MakerNoteSony
+| Deleting ExifIFD:MakerNoteSony2
+| Deleting ExifIFD:MakerNoteSony2
+| Deleting ExifIFD:MakerNoteSony3
+| Deleting ExifIFD:MakerNoteSony3
+| Deleting ExifIFD:MakerNoteSony4
+| Deleting ExifIFD:MakerNoteSony4
+| Deleting ExifIFD:MakerNoteSony5
+| Deleting ExifIFD:MakerNoteSony5
+| Deleting ExifIFD:MakerNoteSonyEricsson
+| Deleting ExifIFD:MakerNoteSonyEricsson
+| Deleting ExifIFD:MakerNoteSonySRF
+| Deleting ExifIFD:MakerNoteSonySRF
+| Deleting ExifIFD:MakerNoteUnknownText
+| Deleting ExifIFD:MakerNoteUnknownText
+| Deleting ExifIFD:MakerNoteUnknownBinary
+| Deleting ExifIFD:MakerNoteUnknownBinary
+| Deleting ExifIFD:MakerNoteUnknown
+| Deleting ExifIFD:MakerNoteUnknown
+> set Photoshop
+= 0 "Sorry, Photoshop is not writable"
+| Sorry, Photoshop is not writable
+> set CanonVRD
+= 0 "Sorry, CanonVRD is unsafe for writing"
+| Sorry, CanonVRD:CanonVRD is unsafe for writing
+> set PhotoshopThumbnail
+= 0 "Sorry, PhotoshopThumbnail is unsafe for writing"
+| Sorry, Photoshop:PhotoshopThumbnail is unsafe for writing
+> set ThumbnailImage
+= 11 "Can't delete Permanent tag SubIFD:ThumbnailLength for ThumbnailLength in All:ThumbnailImage (WriteAlso)"
+| Deleting All:ThumbnailImage
+| +Deleting IFD1:ThumbnailLength
+| Not an integer for IFD0:ThumbnailLength
+| Can't delete Permanent tag IFD0:ThumbnailLength
+| Not an integer for SubIFD:ThumbnailLength
+| Can't delete Permanent tag SubIFD:ThumbnailLength
+| Can't delete Permanent tag SubIFD:ThumbnailLength for ThumbnailLength in All:ThumbnailImage (WriteAlso)
+| +Deleting IFD1:ThumbnailOffset
+| Not an integer for IFD0:ThumbnailOffset
+| Can't delete Permanent tag IFD0:ThumbnailOffset
+| Not an integer for SubIFD:ThumbnailOffset
+| Can't delete Permanent tag SubIFD:ThumbnailOffset
+| Can't delete Permanent tag SubIFD:ThumbnailOffset for ThumbnailOffset in All:ThumbnailImage (WriteAlso)
+| Deleting FotoStation:ThumbnailImage
+| Deleting MIE-Thumbnail:ThumbnailImage
+| Deleting UserData:ThumbnailImage
+| Deleting ItemList:ThumbnailImage
+| Writing Canon:ThumbnailImage if tag exists
+| Deleting CanonRaw:ThumbnailImage
+| Writing Olympus:ThumbnailImage if tag exists
+| Deleting XMP-xmp:ThumbnailImage
+> members
+DEL_GROUP:
+NV_COUNT: 202
+SAVE_COUNT: 0
+GIF::Extensions XMP: WriteGroup=GIF
+GIF::Extensions ICC_Profile: WriteGroup=GIF
+DNG::AdobeData MakerNoteApple: WriteGroup=ExifIFD
+Exif::Main MakerNoteApple: WriteGroup=ExifIFD
+Canon::uuid MakerNoteCanon: WriteGroup=MakerNotes Value=[""]
+DNG::AdobeData MakerNoteCanon: WriteGroup=ExifIFD
+Exif::Main MakerNoteCanon: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteCasio: WriteGroup=ExifIFD
+Exif::Main MakerNoteCasio: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteCasio2: WriteGroup=ExifIFD
+Exif::Main MakerNoteCasio2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteDJI: WriteGroup=ExifIFD
+Exif::Main MakerNoteDJI: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteDJIInfo: WriteGroup=ExifIFD
+Exif::Main MakerNoteDJIInfo: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteFLIR: WriteGroup=ExifIFD
+Exif::Main MakerNoteFLIR: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteFujiFilm: WriteGroup=ExifIFD
+Exif::Main MakerNoteFujiFilm: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteGE: WriteGroup=ExifIFD
+Exif::Main MakerNoteGE: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteGE2: WriteGroup=ExifIFD
+Exif::Main MakerNoteGE2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteGoogle: WriteGroup=ExifIFD
+Exif::Main MakerNoteGoogle: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteHasselblad: WriteGroup=ExifIFD
+Exif::Main MakerNoteHasselblad: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteHP: WriteGroup=ExifIFD
+Exif::Main MakerNoteHP: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteHP2: WriteGroup=ExifIFD
+Exif::Main MakerNoteHP2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteHP4: WriteGroup=ExifIFD
+Exif::Main MakerNoteHP4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteHP6: WriteGroup=ExifIFD
+Exif::Main MakerNoteHP6: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteISL: WriteGroup=ExifIFD
+Exif::Main MakerNoteISL: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteJVC: WriteGroup=ExifIFD
+Exif::Main MakerNoteJVC: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteJVCText: WriteGroup=ExifIFD
+Exif::Main MakerNoteJVCText: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak1a: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak1a: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak1b: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak1b: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak2: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak3: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak4: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak5: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak5: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak6a: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak6a: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak6b: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak6b: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak7: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak7: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak8a: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak8a: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak8b: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak8b: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak8c: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak8c: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak9: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak9: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak10: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak10: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak11: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak11: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodak12: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodak12: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKodakUnknown: WriteGroup=ExifIFD
+Exif::Main MakerNoteKodakUnknown: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteKyocera: WriteGroup=ExifIFD
+Exif::Main MakerNoteKyocera: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteMinolta: WriteGroup=ExifIFD
+Exif::Main MakerNoteMinolta: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteMinolta2: WriteGroup=ExifIFD
+Exif::Main MakerNoteMinolta2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteMinolta3: WriteGroup=ExifIFD
+Exif::Main MakerNoteMinolta3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteMotorola: WriteGroup=ExifIFD
+Exif::Main MakerNoteMotorola: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteNikon: WriteGroup=ExifIFD
+Exif::Main MakerNoteNikon: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteNikon2: WriteGroup=ExifIFD
+Exif::Main MakerNoteNikon2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteNikon3: WriteGroup=ExifIFD
+Exif::Main MakerNoteNikon3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteNintendo: WriteGroup=ExifIFD
+Exif::Main MakerNoteNintendo: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteOlympus: WriteGroup=ExifIFD
+Exif::Main MakerNoteOlympus: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteOlympus2: WriteGroup=ExifIFD
+Exif::Main MakerNoteOlympus2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteOlympus3: WriteGroup=ExifIFD
+Exif::Main MakerNoteOlympus3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica2: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica3: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica4: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica5: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica5: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica6: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica6: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica7: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica7: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica8: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica8: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica9: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica9: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteLeica10: WriteGroup=ExifIFD
+Exif::Main MakerNoteLeica10: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePanasonic: WriteGroup=ExifIFD
+Exif::Main MakerNotePanasonic: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePanasonic2: WriteGroup=ExifIFD
+Exif::Main MakerNotePanasonic2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePanasonic3: WriteGroup=ExifIFD
+Exif::Main MakerNotePanasonic3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax2: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax3: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax4: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax5: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax5: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePentax6: WriteGroup=ExifIFD
+Exif::Main MakerNotePentax6: WriteGroup=ExifIFD
+DNG::AdobeData MakerNotePhaseOne: WriteGroup=ExifIFD
+Exif::Main MakerNotePhaseOne: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteReconyxHyperFire: WriteGroup=ExifIFD
+Exif::Main MakerNoteReconyxHyperFire: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteReconyxUltraFire: WriteGroup=ExifIFD
+Exif::Main MakerNoteReconyxUltraFire: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteReconyxHyperFire2: WriteGroup=ExifIFD
+Exif::Main MakerNoteReconyxHyperFire2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteReconyxMicroFire: WriteGroup=ExifIFD
+Exif::Main MakerNoteReconyxMicroFire: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteReconyxHyperFire4K: WriteGroup=ExifIFD
+Exif::Main MakerNoteReconyxHyperFire4K: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteRicohPentax: WriteGroup=ExifIFD
+Exif::Main MakerNoteRicohPentax: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteRicoh: WriteGroup=ExifIFD
+Exif::Main MakerNoteRicoh: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteRicoh2: WriteGroup=ExifIFD
+Exif::Main MakerNoteRicoh2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteRicohText: WriteGroup=ExifIFD
+Exif::Main MakerNoteRicohText: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSamsung1a: WriteGroup=ExifIFD
+Exif::Main MakerNoteSamsung1a: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSamsung1b: WriteGroup=ExifIFD
+Exif::Main MakerNoteSamsung1b: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSamsung2: WriteGroup=ExifIFD
+Exif::Main MakerNoteSamsung2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSanyo: WriteGroup=ExifIFD
+Exif::Main MakerNoteSanyo: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSanyoC4: WriteGroup=ExifIFD
+Exif::Main MakerNoteSanyoC4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSanyoPatch: WriteGroup=ExifIFD
+Exif::Main MakerNoteSanyoPatch: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSigma: WriteGroup=ExifIFD
+Exif::Main MakerNoteSigma: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSony: WriteGroup=ExifIFD
+Exif::Main MakerNoteSony: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSony2: WriteGroup=ExifIFD
+Exif::Main MakerNoteSony2: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSony3: WriteGroup=ExifIFD
+Exif::Main MakerNoteSony3: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSony4: WriteGroup=ExifIFD
+Exif::Main MakerNoteSony4: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSony5: WriteGroup=ExifIFD
+Exif::Main MakerNoteSony5: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSonyEricsson: WriteGroup=ExifIFD
+Exif::Main MakerNoteSonyEricsson: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteSonySRF: WriteGroup=ExifIFD
+Exif::Main MakerNoteSonySRF: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteUnknownText: WriteGroup=ExifIFD
+Exif::Main MakerNoteUnknownText: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteUnknownBinary: WriteGroup=ExifIFD
+Exif::Main MakerNoteUnknownBinary: WriteGroup=ExifIFD
+DNG::AdobeData MakerNoteUnknown: WriteGroup=ExifIFD
+Exif::Main MakerNoteUnknown: WriteGroup=ExifIFD
+Composite ThumbnailImage: WriteGroup=All
+Exif::Main ThumbnailLength: WriteGroup=IFD1
+Exif::Main ThumbnailOffset: WriteGroup=IFD1
+FotoStation::Main ThumbnailImage: WriteGroup=FotoStation
+MIE::Thumbnail ThumbnailImage: WriteGroup=MIE-Thumbnail
+QuickTime::UserData ThumbnailImage: WriteGroup=UserData
+QuickTime::ItemList ThumbnailImage: WriteGroup=ItemList
+Canon::CNTH ThumbnailImage: WriteGroup=MakerNotes Value=[""]
+CanonRaw::Main ThumbnailImage: WriteGroup=MakerNotes
+Olympus::Main ThumbnailImage: WriteGroup=MakerNotes Value=[""]
+XMP::xmp ThumbnailImage: WriteGroup=XMP
+
+## Errors
+> set Foo x
+= 0 "Tag 'Foo' is not defined"
+| Tag 'Foo' is not defined
+> set EXIF:Foo x
+= 0 "Tag 'EXIF:Foo' is not defined"
+| Tag 'EXIF:Foo' is not defined
+> set TAG x
+= 0 "Tag 'TAG' is not defined (specify a writable tag name, not 'TAG' literally)"
+| Tag 'TAG' is not defined (specify a writable tag name, not 'TAG' literally)
+> set $Artist x
+= 0 "Invalid tag name '$Artist' (remove the leading '$')"
+| Invalid tag name '$Artist' (remove the leading '$')
+> set "Ar!tist" x
+= 0 "Invalid tag name 'Ar!tist'"
+| Invalid tag name 'Ar!tist'
+> set FileSize 12
+= 0 "Sorry, FileSize is not writable"
+| Sorry, FileSize is not writable
+> set EXIF:FileSize 12
+= 0 "Sorry, EXIF:FileSize doesn't exist or isn't writable"
+| Sorry, EXIF:FileSize doesn't exist or isn't writable
+> set Artist-foo x
+= 4
+| Writing PNG:Artist-foo
+| Writing Keys:Artist-foo if tag exists
+| Writing UserData:Artist-foo if tag exists
+| Writing ItemList:Artist-foo
+> set Title-xx-YY x
+= 9
+| Writing MIE-Doc:Title-xx_YY
+| Writing PNG:Title-xx-YY
+| Writing ItemList:Title-xx-YY if tag exists
+| Writing Keys:Title-xx-YY if tag exists
+| Writing UserData:Title-xx-YY if tag exists
+| Writing UserData:Title-xx-YY if tag exists
+| Writing ItemList:Title-xx-YY
+| Writing XMP-dc:Title-xx-YY
+| Writing XMP-xmp:Title-xx-YY if tag exists
+> set Artist-de x
+= 4
+| Writing PNG:Artist-de
+| Writing Keys:Artist-de if tag exists
+| Writing UserData:Artist-de if tag exists
+| Writing ItemList:Artist-de
+> set FileS* 12
+= 1 "Can't convert ExifIFD:FileSource (not in PrintConv)"
+| Writing FujiFilm:FileSource if tag exists
+| Can't convert XMP-exif:FileSource (not in PrintConv)
+| Can't convert ExifIFD:FileSource (not in PrintConv)
+> set Foo* 12
+= 0 "Tag 'Foo*' is not defined"
+| Tag 'Foo*' is not defined
+> set EXIF:Foo* 12
+= 0 "Tag 'EXIF:Foo*' is not defined"
+| Tag 'EXIF:Foo*' is not defined
+> set ExifVersion 0232
+= 2
+| Writing XMP-exif:ExifVersion if tag exists
+| Writing ExifIFD:ExifVersion
+> set JpgFromRaw x
+= 0 "[Minor] Not a valid image for CanonRaw:JpgFromRaw"
+| Sorry, IFD0:JpgFromRaw is unsafe for writing
+| [Minor] Not a valid image for All:JpgFromRaw
+| [Minor] Not a valid image for CanonRaw:JpgFromRaw
+> set Protected x
+= 0 "Sorry, Protected is not writable"
+| Sorry, Protected is not writable
+PNG::TextualData Artist-foo: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime
+QuickTime::Keys Artist-foo: WriteGroup=Keys Value=[x]
+QuickTime::UserData Artist-foo: WriteGroup=UserData Value=[x]
+QuickTime::ItemList Artist-foo: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime
+MIE::Doc Title-xx_YY: WriteGroup=MIE-Doc Value=[x] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+PNG::TextualData Title-xx-YY: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+QuickTime::ItemList Title-xx-YY: WriteGroup=ItemList Value=[x]
+QuickTime::Keys Title-xx-YY: WriteGroup=Keys Value=[x]
+QuickTime::UserData Title-xx-YY: WriteGroup=UserData Value=[x]
+QuickTime::UserData Title-xx-YY: WriteGroup=UserData Value=[x]
+QuickTime::ItemList Title-xx-YY: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+XMP::dc Title-xx-YY: WriteGroup=XMP Value=[x] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+XMP::xmp Title-xx-YY: WriteGroup=XMP Value=[x]
+PNG::TextualData Artist-de: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime
+QuickTime::Keys Artist-de: WriteGroup=Keys Value=[x]
+QuickTime::UserData Artist-de: WriteGroup=UserData Value=[x]
+QuickTime::ItemList Artist-de: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime
+FujiFilm::Main FileSource: WriteGroup=MakerNotes Value=[12]
+XMP::exif ExifVersion: WriteGroup=XMP Value=[0232]
+Exif::Main ExifVersion: WriteGroup=ExifIFD Value=[0232] IsCreating=1 CreateGroups=EXIF
+
+## Unsafe and protected tags
+> set PreviewImageStart 12
+= 0 "Sorry, PreviewImageStart is protected for writing"
+| Sorry, Canon:PreviewImageStart is protected for writing
+| Sorry, Casio:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, All:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, Minolta:PreviewImageStart is protected for writing
+| Sorry, PreviewIFD:PreviewImageStart is protected for writing
+| Sorry, Olympus:PreviewImageStart is protected for writing
+| Sorry, Olympus:PreviewImageStart is protected for writing
+| Sorry, Pentax:PreviewImageStart is protected for writing
+| Sorry, Ricoh:PreviewImageStart is protected for writing
+| Sorry, Samsung:PreviewImageStart is protected for writing
+| Sorry, Sigma:PreviewImageStart is protected for writing
+| Sorry, Sigma:PreviewImageStart is protected for writing
+| Sorry, Sony:PreviewImageStart is protected for writing
+> set ThumbnailOffset 12
+= 0 "Sorry, ThumbnailOffset is protected for writing"
+| Sorry, IFD1:ThumbnailOffset is protected for writing
+| Sorry, IFD0:ThumbnailOffset is protected for writing
+| Sorry, SubIFD:ThumbnailOffset is protected for writing
+> set ImageWidth 100
+= 4
+| Sorry, IFD0:ImageWidth is unsafe for writing
+| Writing MinoltaRaw:ImageWidth if tag exists
+| Writing PhaseOne:ImageWidth if tag exists
+| Writing XMP-GDepth:ImageWidth if tag exists
+| Writing XMP-tiff:ImageWidth
+> set -Protected=1 EXIF:ImageWidth 100
+= 1
+| Writing IFD0:ImageWidth
+> set -Protected=2 EXIF:ThumbnailOffset 100
+= 3
+| Writing IFD1:ThumbnailOffset
+| Writing IFD0:ThumbnailOffset if tag exists
+| Writing SubIFD:ThumbnailOffset if tag exists
+> set IFD0:StripOffsets 1
+= 0 "Sorry, IFD0:StripOffsets doesn't exist or isn't writable"
+| Sorry, IFD0:StripOffsets doesn't exist or isn't writable
+> set -Protected=1 IFD0:StripOffsets 1
+= 0 "Sorry, IFD0:StripOffsets doesn't exist or isn't writable"
+| Sorry, IFD0:StripOffsets doesn't exist or isn't writable
+MinoltaRaw::PRD ImageWidth: WriteGroup=MakerNotes Value=[100]
+PhaseOne::Main ImageWidth: WriteGroup=MakerNotes Value=[100]
+Google::GDepth ImageWidth: WriteGroup=XMP Value=[100]
+XMP::tiff ImageWidth: WriteGroup=XMP Value=[100] IsCreating=1 CreateGroups=XMP
+Exif::Main ImageWidth: WriteGroup=IFD0 WantGroup=EXIF Value=[100] IsCreating=1 CreateGroups=EXIF
+Exif::Main ThumbnailOffset: WriteGroup=IFD1 WantGroup=EXIF Value=[100] IsCreating=1 CreateGroups=EXIF
+Exif::Main ThumbnailOffset: WriteGroup=IFD0 WantGroup=EXIF Value=[100] IsCreating=0
+Exif::Main ThumbnailOffset: WriteGroup=SubIFD WantGroup=EXIF Value=[100] IsCreating=0
+
+## Languages
+> set XMP:Title-de Titel
+= 2
+| Writing XMP-dc:Title-de
+| Writing XMP-xmp:Title-de if tag exists
+> set XMP-dc:title-FR-ca Titre
+= 1
+| Writing XMP-dc:Title-fr-CA
+> set Title-en title
+= 8
+| Writing PNG:Title-en
+| Writing ItemList:Title-en if tag exists
+| Writing Keys:Title-en if tag exists
+| Writing UserData:Title-en if tag exists
+| Writing UserData:Title-en if tag exists
+| Writing ItemList:Title-en
+| Writing XMP-dc:Title-en
+| Writing XMP-xmp:Title-en if tag exists
+> set MIE:Title-en_ca title
+= 1
+| Writing MIE-Doc:Title-en_CA
+> set Copyright-de x
+= 8
+| Writing PNG:Copyright-de
+| Writing ItemList:Copyright-de if tag exists
+| Writing Keys:Copyright-de if tag exists
+| Writing UserData:Copyright-de if tag exists
+| Writing UserData:Copyright-de if tag exists
+| Writing ItemList:Copyright-de
+| Writing XMP-pur:Copyright-de if tag exists
+| Writing XMP-tiff:Copyright-de
+> set Subject-de x
+= 0 "Tag 'Subject' does not support alternate languages"
+| Tag 'Subject' does not support alternate languages
+XMP::dc Title-de: WriteGroup=XMP WantGroup=XMP Value=[Titel] IsCreating=1 CreateGroups=XMP
+XMP::xmp Title-de: WriteGroup=XMP WantGroup=XMP Value=[Titel]
+XMP::dc Title-fr-CA: WriteGroup=XMP WantGroup=XMP-dc Value=[Titre] IsCreating=1 CreateGroups=XMP
+PNG::TextualData Title-en: WriteGroup=PNG Value=[title] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+QuickTime::ItemList Title-en: WriteGroup=ItemList Value=[title]
+QuickTime::Keys Title-en: WriteGroup=Keys Value=[title]
+QuickTime::UserData Title-en: WriteGroup=UserData Value=[title]
+QuickTime::UserData Title-en: WriteGroup=UserData Value=[title]
+QuickTime::ItemList Title-en: WriteGroup=ItemList Value=[title] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+XMP::dc Title-en: WriteGroup=XMP Value=[title] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+XMP::xmp Title-en: WriteGroup=XMP Value=[title]
+MIE::Doc Title-en_CA: WriteGroup=MIE-Doc WantGroup=MIE Value=[title] IsCreating=1 CreateGroups=MIE
+PNG::TextualData Copyright-de: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+QuickTime::ItemList Copyright-de: WriteGroup=ItemList Value=[x]
+QuickTime::Keys Copyright-de: WriteGroup=Keys Value=[x]
+QuickTime::UserData Copyright-de: WriteGroup=UserData Value=[x]
+QuickTime::UserData Copyright-de: WriteGroup=UserData Value=[x]
+QuickTime::ItemList Copyright-de: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+XMP::pur Copyright-de: WriteGroup=XMP Value=[x]
+XMP::tiff Copyright-de: WriteGroup=XMP Value=[x] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+
+## Shortcuts
+> set AllDates
+= 21
+| Deleting MIE-Doc:DateTimeOriginal
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Deleting UserData:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in CanonRaw:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag CanonRaw:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Kodak:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Kodak:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Reconyx:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Reconyx:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Reconyx:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Reconyx:DateTimeOriginal
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Can't delete Permanent tag Reconyx:DateTimeOriginal
+| Deleting XMP-exif:DateTimeOriginal
+| Deleting ExifIFD:DateTimeOriginal
+| Deleting PDF:CreateDate
+| Deleting MIE-Doc:CreateDate
+| Deleting PNG:CreateDate
+| Deleting PostScript:CreateDate
+| Writing QuickTime:CreateDate if tag exists
+| Deleting XMP-dcterms:CreateDate
+| Deleting XMP-xmp:CreateDate
+| Deleting ExifIFD:CreateDate
+| Deleting PDF:ModifyDate
+| Deleting MIE-Doc:ModifyDate
+| Deleting PNG:ModifyDate
+| Deleting PostScript:ModifyDate
+| Writing QuickTime:ModifyDate if tag exists
+| Deleting XMP-dcterms:ModifyDate
+| Deleting XMP-xmp:ModifyDate
+| Deleting IFD0:ModifyDate
+> set Common x
+= 34
+| Sorry, File:FileName is unsafe for writing
+| Sorry, FileSize is not writable
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model if tag exists
+| Writing IFD0:Model
+| Writing IFD0:Model
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in MIE-Doc:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in QuickTime:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in UserData:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in CanonRaw:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Kodak:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in XMP-exif:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in ExifIFD:DateTimeOriginal (PrintConvInv)
+| Writing MIE-Image:ImageSize
+| Error converting value for Ducky:Quality (PrintConvInv)
+| Can't convert Canon:Quality (not in PrintConv)
+| Can't convert Casio:Quality (not in PrintConv)
+| Can't convert Casio:Quality (not in PrintConv)
+| Writing FujiFilm:Quality if tag exists
+| Can't convert Kodak:Quality (not in PrintConv)
+| Writing Nikon:Quality if tag exists
+| Writing Nikon:Quality if tag exists
+| Can't convert value for Olympus:Quality (no PrintConvInv)
+| Can't convert Leica:Quality (not in PrintConv)
+| Can't convert Pentax:Quality (matches more than one PrintConv)
+| Can't convert Pentax:Quality (not in PrintConv)
+| Error converting value for Sigma:Quality (ValueConvInv)
+| Writing Sony:Quality if tag exists
+| Writing Sony:Quality if tag exists
+| Can't convert Sony:Quality (not in PrintConv)
+| Writing Sony:Quality if tag exists
+| Can't convert Sony:Quality (matches more than one PrintConv)
+| Not a floating point number for MIE-Lens:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Not an integer for Canon:FocalLength
+| Writing Canon:FocalLength if tag exists
+| Argument "x" isn't numeric in multiplication (*) in Canon:FocalLength (ValueConvInv)
+| Not a floating point number for Casio:FocalLength
+| Argument "x" isn't numeric in multiplication (*) in Kodak:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Minolta:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in numeric gt (>) in Nikon:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in numeric gt (>) in Nikon:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in numeric gt (>) in Nikon:FocalLength (ValueConvInv)
+| Not an integer for Nikon:FocalLength
+| Argument "x" isn't numeric in multiplication (*) in Leica:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Pentax:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Pentax:FocalLength (ValueConvInv)
+| Not a floating point number for PhaseOne:FocalLength
+| Not a floating point number for Ricoh:FocalLength
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Argument "x" isn't numeric in multiplication (*) in Sony:FocalLength (ValueConvInv)
+| Not a floating point number for XMP-exif:FocalLength
+| Not a floating point number for ExifIFD:FocalLength
+| Sorry, ShutterSpeed is not writable
+| Sorry, Aperture is not writable
+| Not an integer for MIE-Camera:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Writing Canon:ISO if tag exists
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Not an integer for Casio:ISO
+| Not an integer for Casio:ISO
+| Can't convert Casio:ISO (not in PrintConv)
+| Not an integer for Kodak:ISO
+| Not an integer for KodakIFD:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Kodak:ISO (ValueConvInv)
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Not enough values specified (2 required) for Nikon:ISO
+| Not an integer for Panasonic:ISO
+| Not an integer for Pentax:ISO
+| Can't convert Pentax:ISO (not in PrintConv)
+| Can't convert Pentax:ISO (not in PrintConv)
+| Writing PhaseOne:ISO if tag exists
+| Not an integer for Samsung:ISO
+| Not an integer for Sigma:ISO
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Not an integer for XMP-exif:ISO
+| Not an integer for ExifIFD:ISO
+| Not an integer for IFD0:ISO
+| Not an integer for IFD0:ISO
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Canon:WhiteBalance (not in PrintConv)
+| Can't convert Casio:WhiteBalance (not in PrintConv)
+| Can't convert Casio:WhiteBalance (not in PrintConv)
+| Can't convert Casio:WhiteBalance (not in PrintConv)
+| Can't convert FujiFilm:WhiteBalance (not in PrintConv)
+| Can't convert Hasselblad:WhiteBalance (not in PrintConv)
+| Can't convert KodakIFD:WhiteBalance (not in PrintConv)
+| Can't convert KDC_IFD:WhiteBalance (not in PrintConv)
+| Can't convert Kodak:WhiteBalance (not in PrintConv)
+| Can't convert Kodak:WhiteBalance (not in PrintConv)
+| Can't convert value for Minolta:WhiteBalance (no PrintConvInv)
+| Can't convert Minolta:WhiteBalance (not in PrintConv)
+| Can't convert Minolta:WhiteBalance (not in PrintConv)
+| Can't convert Minolta:WhiteBalance (not in PrintConv)
+| Can't convert Minolta:WhiteBalance (not in PrintConv)
+| Writing Nikon:WhiteBalance if tag exists
+| Writing Nikon:WhiteBalance if tag exists
+| Can't convert Leica:WhiteBalance (not in PrintConv)
+| Can't convert Panasonic:WhiteBalance (not in PrintConv)
+| Can't convert Leica:WhiteBalance (not in PrintConv)
+| Can't convert Pentax:WhiteBalance (not in PrintConv)
+| Can't convert Pentax:WhiteBalance (not in PrintConv)
+| Can't convert Ricoh:WhiteBalance (not in PrintConv)
+| Can't convert Ricoh:WhiteBalance (not in PrintConv)
+| Writing Sigma:WhiteBalance if tag exists
+| Writing Sigma:WhiteBalance if tag exists
+| Writing Sigma:WhiteBalance if tag exists
+| Writing Sigma:WhiteBalance if tag exists
+| Can't convert Sony:WhiteBalance (not in PrintConv)
+| Can't convert Sony:WhiteBalance (not in PrintConv)
+| Can't convert Sony:WhiteBalance (not in PrintConv)
+| Can't convert Sony:WhiteBalance (not in PrintConv)
+| Can't convert XMP-crd:WhiteBalance (not in PrintConv)
+| Can't convert XMP-crs:WhiteBalance (not in PrintConv)
+| Can't convert XMP-exif:WhiteBalance (not in PrintConv)
+| Can't convert ExifIFD:WhiteBalance (not in PrintConv)
+| Writing ExifIFD:WhiteBalance if tag exists
+| Can't convert Composite:Flash (not in PrintConv)
+| Can't convert Kodak:Flash (not in PrintConv)
+| Can't convert Minolta:Flash (not in PrintConv)
+| Can't convert Minolta:Flash (not in PrintConv)
+| Can't convert Reconyx:Flash (not in PrintConv)
+| Can't convert Reconyx:Flash (not in PrintConv)
+| Can't convert Reconyx:Flash (not in PrintConv)
+| Improperly formed structure for XMP-exif:Flash
+| Can't convert ExifIFD:Flash (not in PrintConv)
+> set EXIF:AllDates
+= 3
+| Deleting ExifIFD:DateTimeOriginal
+| Deleting ExifIFD:CreateDate
+| Deleting IFD0:ModifyDate
+> set -NoShortcut=1 AllDates
+= 0 "Tag 'AllDates' is not defined"
+| Tag 'AllDates' is not defined
+MIE::Doc DateTimeOriginal: WriteGroup=MIE-Doc
+QuickTime::Main DateTimeOriginal: WriteGroup=QuickTime Value=[0000-00-00T00:00:00+0000]
+QuickTime::UserData DateTimeOriginal: WriteGroup=UserData
+XMP::exif DateTimeOriginal: WriteGroup=XMP
+PDF::Info CreateDate: WriteGroup=PDF
+MIE::Doc CreateDate: WriteGroup=MIE-Doc
+PNG::TextualData CreateDate: WriteGroup=PNG
+PostScript::Main CreateDate: WriteGroup=PostScript
+QuickTime::MovieHeader CreateDate: WriteGroup=QuickTime Value=[0]
+XMP::dcterms CreateDate: WriteGroup=XMP
+XMP::xmp CreateDate: WriteGroup=XMP
+PDF::Info ModifyDate: WriteGroup=PDF
+MIE::Doc ModifyDate: WriteGroup=MIE-Doc
+PNG::Main ModifyDate: WriteGroup=PNG
+PostScript::Main ModifyDate: WriteGroup=PostScript
+QuickTime::MovieHeader ModifyDate: WriteGroup=QuickTime Value=[0]
+XMP::dcterms ModifyDate: WriteGroup=XMP
+XMP::xmp ModifyDate: WriteGroup=XMP
+MIE::Camera Model: WriteGroup=MIE-Camera Value=[x] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PNG::TextualData Model: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+QuickTime::Keys Model: WriteGroup=Keys Value=[x]
+QuickTime::UserData Model: WriteGroup=UserData Value=[x]
+QuickTime::UserData Model: WriteGroup=UserData Value=[x]
+QuickTime::UserData Model: WriteGroup=UserData Value=[x]
+QuickTime::UserData Model: WriteGroup=UserData Value=[x]
+QuickTime::UserData Model: WriteGroup=UserData Value=[x] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+CanonRaw::MakeModel Model: WriteGroup=MakerNotes Value=[x]
+Pentax::Main Model: WriteGroup=MakerNotes Value=[x]
+Sigma::Main Model: WriteGroup=MakerNotes Value=[x]
+Google::GDepth Model: WriteGroup=XMP Value=[x]
+XMP::pmi Model: WriteGroup=XMP Value=[x]
+XMP::tiff Model: WriteGroup=XMP Value=[x]
+Exif::Main Model: WriteGroup=IFD0 Value=[x] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PanasonicRaw::Main Model: WriteGroup=IFD0 Value=[x] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+MIE::Image ImageSize: WriteGroup=MIE-Image Value=[" "] IsCreating=1 CreateGroups=MIE
+FujiFilm::Main Quality: WriteGroup=MakerNotes Value=[x] IsCreating=0
+Nikon::Main Quality: WriteGroup=MakerNotes Value=[x] IsCreating=0
+Nikon::Type2 Quality: WriteGroup=MakerNotes Value=[x] IsCreating=0
+Sony::CameraSettings Quality: WriteGroup=MakerNotes Value=[16] IsCreating=0
+Sony::CameraSettings2 Quality: WriteGroup=MakerNotes Value=[16] IsCreating=0
+Sony::Main Quality: WriteGroup=MakerNotes Value=[5] IsCreating=0
+Canon::FocalLength FocalLength: WriteGroup=MakerNotes Value=[x]
+Canon::CameraInfo1DmkII ISO: WriteGroup=MakerNotes Value=["x\x00\x00\x00\x00"]
+Canon::CameraInfo1DmkIIN ISO: WriteGroup=MakerNotes Value=["x\x00\x00\x00\x00"]
+PhaseOne::Main ISO: WriteGroup=MakerNotes Value=[x]
+Nikon::Main WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Nikon::Type2 WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Sigma::Main WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Sigma::Main WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Sigma::Main WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Sigma::Main WhiteBalance: WriteGroup=MakerNotes Value=[x]
+Exif::Main WhiteBalance: WriteGroup=ExifIFD Value=["White Balance: x"]
+Exif::Main DateTimeOriginal: WriteGroup=ExifIFD WantGroup=EXIF
+Exif::Main CreateDate: WriteGroup=ExifIFD WantGroup=EXIF
+Exif::Main ModifyDate: WriteGroup=IFD0 WantGroup=EXIF
+
+## Wildcards
+> set EXIF:Artis?
+= 2
+| Deleting IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set *Artist x
+= 16
+| Writing PNG:Artist
+| Writing Microsoft:AlbumArtist if tag exists
+| Writing Keys:Artist if tag exists
+| Writing Microsoft:OriginalArtist if tag exists
+| Writing UserData:AlbumArtist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:AlbumArtist
+| Writing ItemList:Artist
+| Writing ItemList:OriginalArtist
+| Writing ItemList:SortAlbumArtist
+| Writing ItemList:SortArtist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set IPTC:*City* x
+= 1
+| Writing IPTC:City
+Exif::Main Artist: WriteGroup=IFD0 Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[x] IsCreating=0
+PNG::TextualData Artist: WriteGroup=PNG Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Microsoft::Xtra AlbumArtist: WriteGroup=Microsoft Value=[x]
+QuickTime::Keys Artist: WriteGroup=Keys Value=[x]
+Microsoft::Xtra OriginalArtist: WriteGroup=Microsoft Value=[x]
+QuickTime::UserData AlbumArtist: WriteGroup=UserData Value=[x]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[x]
+QuickTime::ItemList AlbumArtist: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::ItemList OriginalArtist: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::ItemList SortAlbumArtist: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::ItemList SortArtist: WriteGroup=ItemList Value=[x] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[x]
+XMP::tiff Artist: WriteGroup=XMP Value=[x]
+XMP::xmpDM Artist: WriteGroup=XMP Value=[x]
+IPTC::ApplicationRecord City: WriteGroup=IPTC WantGroup=IPTC Value=[x] IsCreating=1 CreateGroups=IPTC
+
+## Save and restore
+> set Artist a
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set Keywords b
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> set XMP-dc:all
+= 1
+|   Deleting tags in: XMP-DC
+> save
+= 1
+> set Artist c
+= 9
+|   Writing new tags after deleting groups: XMP-DC
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set -Replace=1 Keywords d
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> set -Replace=0 Subject e
+= 5
+| Writing PDF:Subject if tag exists
+| Writing PostScript:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+> set EXIF:all
+= 1
+| Removed new value for IFD0:Artist
+| Removed new value for IFD0:Artist
+| Removed new value for Pentax:Artist
+|   Deleting tags in: EXIF
+> list
+PNG::TextualData Artist: WriteGroup=PNG Value=[c] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+saved PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[c]
+saved QuickTime::Keys Artist: WriteGroup=Keys Value=[a] Save=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[c]
+saved QuickTime::UserData Artist: WriteGroup=UserData Value=[a] Save=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[c] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+saved QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+saved Pentax::Main Artist: WriteGroup=MakerNotes Value=[a] Save=1
+XMP::tiff Artist: WriteGroup=XMP Value=[c]
+saved XMP::tiff Artist: WriteGroup=XMP Value=[a] Save=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[c]
+saved XMP::xmpDM Artist: WriteGroup=XMP Value=[a] Save=1
+saved Exif::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+saved PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=0 Save=1
+saved PDF::Info Keywords: WriteGroup=PDF Value=[b] NoReplace=1 Save=1
+saved MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+saved PostScript::Main Keywords: WriteGroup=PostScript Value=[b] IsCreating=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+saved QuickTime::Keys Keywords: WriteGroup=Keys Value=[b] Save=1
+saved XMP::acdsee Keywords: WriteGroup=XMP Value=[b] NoReplace=1 Save=1
+saved XMP::pdf Keywords: WriteGroup=XMP Value=[b] Save=1
+saved XMP::xmp Keywords: WriteGroup=XMP Value=[b] Save=1
+saved IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+PDF::Info Keywords: WriteGroup=PDF Value=[d]
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[d] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[d] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[d]
+XMP::acdsee Keywords: WriteGroup=XMP Value=[d]
+XMP::pdf Keywords: WriteGroup=XMP Value=[d]
+XMP::xmp Keywords: WriteGroup=XMP Value=[d]
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[d] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+PDF::Info Subject: WriteGroup=PDF Value=[e]
+PostScript::Main Subject: WriteGroup=PostScript Value=[e] IsCreating=1 CreateGroups=PostScript,XMP
+XMP::dc Subject: WriteGroup=XMP Value=[e] IsCreating=1 NoReplace=1 CreateGroups=PostScript,XMP
+XMP::pdf Subject: WriteGroup=XMP Value=[e]
+XMP::xmpMM Subject: WriteGroup=XMP Value=[e] NoReplace=1
+> members
+DEL_GROUP: EXIF=1 XMP-DC=2
+NV_COUNT: 30
+SAVE_COUNT: 1
+> restore
+> list
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a] Save=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a] Save=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[a] Save=1
+XMP::tiff Artist: WriteGroup=XMP Value=[a] Save=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[a] Save=1
+Exif::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=0 Save=1
+PDF::Info Keywords: WriteGroup=PDF Value=[b] NoReplace=1 Save=1
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[b] IsCreating=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[b] Save=1
+XMP::acdsee Keywords: WriteGroup=XMP Value=[b] NoReplace=1 Save=1
+XMP::pdf Keywords: WriteGroup=XMP Value=[b] Save=1
+XMP::xmp Keywords: WriteGroup=XMP Value=[b] Save=1
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE,PostScript
+> members
+DEL_GROUP: XMP-DC=1
+NV_COUNT: 30
+SAVE_COUNT: 1
+> set -Replace=0 Keywords f
+= 8
+| Writing PDF:Keywords if tag exists
+|   Writing new tags after deleting groups: XMP-DC
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> save
+= 2
+> set -Replace=0 Keywords g
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> list
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a] Save=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a] Save=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[a] Save=1
+XMP::tiff Artist: WriteGroup=XMP Value=[a] Save=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[a] Save=1
+Exif::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=0 Save=1
+PDF::Info Keywords: WriteGroup=PDF Value=[b f g] NoReplace=1
+saved PDF::Info Keywords: WriteGroup=PDF Value=[b f] NoReplace=1 Save=2
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b f g] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE,PostScript
+saved MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b f] IsCreating=1 NoReplace=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[g] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+saved PostScript::Main Keywords: WriteGroup=PostScript Value=[f] IsCreating=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[g]
+saved QuickTime::Keys Keywords: WriteGroup=Keys Value=[f] Save=2
+XMP::acdsee Keywords: WriteGroup=XMP Value=[b f g] NoReplace=1
+saved XMP::acdsee Keywords: WriteGroup=XMP Value=[b f] NoReplace=1 Save=2
+XMP::pdf Keywords: WriteGroup=XMP Value=[g]
+saved XMP::pdf Keywords: WriteGroup=XMP Value=[f] Save=2
+XMP::xmp Keywords: WriteGroup=XMP Value=[g]
+saved XMP::xmp Keywords: WriteGroup=XMP Value=[f] Save=2
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b f g] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE,PostScript
+saved IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b f] IsCreating=1 NoReplace=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+> restore
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a] Save=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a] Save=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[a] Save=1
+XMP::tiff Artist: WriteGroup=XMP Value=[a] Save=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[a] Save=1
+Exif::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=0 Save=1
+PDF::Info Keywords: WriteGroup=PDF Value=[b f] NoReplace=1 Save=2
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b f] IsCreating=1 NoReplace=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[f] IsCreating=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[f] Save=2
+XMP::acdsee Keywords: WriteGroup=XMP Value=[b f] NoReplace=1 Save=2
+XMP::pdf Keywords: WriteGroup=XMP Value=[f] Save=2
+XMP::xmp Keywords: WriteGroup=XMP Value=[f] Save=2
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b f] IsCreating=1 NoReplace=1 Save=2 CreateGroups=IPTC,MIE,PostScript
+
+## Protect saved values
+> set Artist a
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set -Replace=0 Keywords b c
+= 12
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+> save
+= 1
+> set -ProtectSaved=0 Artist d
+= 9
+> set -ProtectSaved=0 -Replace=0 Keywords e
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+> set -ProtectSaved=0 -Replace=0 Keywords f
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+> set -ProtectSaved=1 Artist g
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set -ProtectSaved=0 -DelValue=1 Artist h
+= 9
+| Deleting PNG:Artist if value is 'h'
+| Deleting Keys:Artist if value is 'h'
+| Deleting UserData:Artist if value is 'h'
+| Deleting ItemList:Artist if value is 'h'
+| Replacing Pentax:Artist if value is 'h'
+| Deleting XMP-tiff:Artist if value is 'h'
+| Deleting XMP-xmpDM:Artist if value is 'h'
+| Deleting IFD0:Artist if value is 'h'
+| Replacing IFD0:Artist if value is 'h'
+> list
+PNG::TextualData Artist: WriteGroup=PNG Value=[g] DelValue=[h] IsCreating=0 CreateGroups=EXIF,PNG,QuickTime
+saved PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[g] DelValue=[h] IsCreating=0
+saved QuickTime::Keys Artist: WriteGroup=Keys Value=[a] Save=1
+QuickTime::UserData Artist: WriteGroup=UserData Value=[g] DelValue=[h] IsCreating=0
+saved QuickTime::UserData Artist: WriteGroup=UserData Value=[a] Save=1
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[g] DelValue=[h] IsCreating=0 CreateGroups=EXIF,PNG,QuickTime
+saved QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[g] DelValue=[h] IsCreating=0
+saved Pentax::Main Artist: WriteGroup=MakerNotes Value=[a] Save=1
+XMP::tiff Artist: WriteGroup=XMP Value=[g] DelValue=[h] IsCreating=0
+saved XMP::tiff Artist: WriteGroup=XMP Value=[a] Save=1
+XMP::xmpDM Artist: WriteGroup=XMP Value=[g] DelValue=[h] IsCreating=0
+saved XMP::xmpDM Artist: WriteGroup=XMP Value=[a] Save=1
+Exif::Main Artist: WriteGroup=IFD0 Value=[g] DelValue=[h] IsCreating=0 CreateGroups=EXIF,PNG,QuickTime
+saved Exif::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=1 Save=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[g] DelValue=[h] IsCreating=0
+saved PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a] IsCreating=0 Save=1
+PDF::Info Keywords: WriteGroup=PDF Value=[e f b c] NoReplace=1 AddBefore=2
+saved PDF::Info Keywords: WriteGroup=PDF Value=[b c] NoReplace=1 Save=1
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[e f b c] IsCreating=1 NoReplace=1 AddBefore=2 CreateGroups=IPTC,MIE
+saved MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b c] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE
+XMP::acdsee Keywords: WriteGroup=XMP Value=[e f b c] NoReplace=1 AddBefore=2
+saved XMP::acdsee Keywords: WriteGroup=XMP Value=[b c] NoReplace=1 Save=1
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[e f b c] IsCreating=1 NoReplace=1 AddBefore=2 CreateGroups=IPTC,MIE
+saved IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b c] IsCreating=1 NoReplace=1 Save=1 CreateGroups=IPTC,MIE
+PostScript::Main Keywords: WriteGroup=PostScript Value=["b, c"] IsCreating=1 Save=1 CreateGroups=PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=["b, c"] Save=1
+XMP::pdf Keywords: WriteGroup=XMP Value=["b, c"] Save=1
+XMP::xmp Keywords: WriteGroup=XMP Value=["b, c"] Save=1
+> save
+= 2
+> set -ProtectSaved=1 Artist i
+= 9
+| Writing PNG:Artist if tag was deleted
+| Writing Keys:Artist if tag was deleted
+| Writing UserData:Artist if tag was deleted
+| Writing ItemList:Artist if tag was deleted
+| Writing Pentax:Artist if tag was deleted
+| Writing XMP-tiff:Artist if tag was deleted
+| Writing XMP-xmpDM:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+> set -ProtectSaved=0 Artist j
+= 9
+| Writing PNG:Artist if tag was deleted
+| Writing Keys:Artist if tag was deleted
+| Writing UserData:Artist if tag was deleted
+| Writing ItemList:Artist if tag was deleted
+| Writing Pentax:Artist if tag was deleted
+| Writing XMP-tiff:Artist if tag was deleted
+| Writing XMP-xmpDM:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+| Writing IFD0:Artist if tag was deleted
+PNG::TextualData Artist: WriteGroup=PNG Value=[j] DelValue=[h] IsCreating=0 AddBefore=1 CreateGroups=EXIF,PNG,QuickTime
+saved PNG::TextualData Artist: WriteGroup=PNG Value=[g] DelValue=[h] IsCreating=0 Save=2 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved QuickTime::Keys Artist: WriteGroup=Keys Value=[g] DelValue=[h] IsCreating=0 Save=2
+QuickTime::UserData Artist: WriteGroup=UserData Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved QuickTime::UserData Artist: WriteGroup=UserData Value=[g] DelValue=[h] IsCreating=0 Save=2
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[j] DelValue=[h] IsCreating=0 AddBefore=1 CreateGroups=EXIF,PNG,QuickTime
+saved QuickTime::ItemList Artist: WriteGroup=ItemList Value=[g] DelValue=[h] IsCreating=0 Save=2 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved Pentax::Main Artist: WriteGroup=MakerNotes Value=[g] DelValue=[h] IsCreating=0 Save=2
+XMP::tiff Artist: WriteGroup=XMP Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved XMP::tiff Artist: WriteGroup=XMP Value=[g] DelValue=[h] IsCreating=0 Save=2
+XMP::xmpDM Artist: WriteGroup=XMP Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved XMP::xmpDM Artist: WriteGroup=XMP Value=[g] DelValue=[h] IsCreating=0 Save=2
+Exif::Main Artist: WriteGroup=IFD0 Value=[j] DelValue=[h] IsCreating=0 AddBefore=1 CreateGroups=EXIF,PNG,QuickTime
+saved Exif::Main Artist: WriteGroup=IFD0 Value=[g] DelValue=[h] IsCreating=0 Save=2 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[j] DelValue=[h] IsCreating=0 AddBefore=1
+saved PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[g] DelValue=[h] IsCreating=0 Save=2
+PDF::Info Keywords: WriteGroup=PDF Value=[e f b c] NoReplace=1 AddBefore=2 Save=2
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[e f b c] IsCreating=1 NoReplace=1 AddBefore=2 Save=2 CreateGroups=IPTC,MIE
+XMP::acdsee Keywords: WriteGroup=XMP Value=[e f b c] NoReplace=1 AddBefore=2 Save=2
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[e f b c] IsCreating=1 NoReplace=1 AddBefore=2 Save=2 CreateGroups=IPTC,MIE
+PostScript::Main Keywords: WriteGroup=PostScript Value=["b, c"] IsCreating=1 Save=1 CreateGroups=PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=["b, c"] Save=1
+XMP::pdf Keywords: WriteGroup=XMP Value=["b, c"] Save=1
+XMP::xmp Keywords: WriteGroup=XMP Value=["b, c"] Save=1
+
+## Get values
+> set Artist a
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set Keywords b c
+= 12
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+> set FileName x.jpg
+= 0 "Sorry, FileName is unsafe for writing"
+| Sorry, File:FileName is unsafe for writing
+> set Orientation# 6
+= 5
+| Writing Mini:Orientation if tag exists
+| Writing XMP-pmi:Orientation if tag exists
+| Writing XMP-tiff:Orientation if tag exists
+| Writing IFD0:Orientation
+| Writing IFD0:Orientation
+> get Artist
+= a
+> get EXIF:Artist
+= a
+> get IFD0:Artist
+= a
+> get XMP:Artist
+= a
+> get xmp:Artist
+=
+> get XMP-tiff:Artist
+= a
+> get Keywords
+= b c
+> get FileName
+=
+> get Orientation
+= 6
+> get IPTC:Orientation
+=
+> get Foo
+=
+> count
+= 22 0
+> set FileModifyDate "2020:01:02 03:04:05"
+= 0 "Sorry, FileModifyDate is unsafe for writing"
+| Sorry, File:FileModifyDate is unsafe for writing
+> count
+= 22 0
+> clear
+> count
+= 0 0
+
+## Directories
+> set Artist a
+= 9
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> set Keywords b
+= 8
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> set XMP-dc:Title c
+= 1
+| Writing XMP-dc:Title
+> set MIE:Title d
+= 1
+| Writing MIE-Doc:Title
+> dirs JPEG
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef CIFF=APP0 ExifIFD=IFD0 IFD0=APP1 IPTC=Photoshop ItemList=undef JFIF=IFD1 Keys=undef MIE-Doc=undef MakerNotes=ExifIFD PDF=undef PNG=undef Photoshop=APP13 PostScript=undef UserData=undef XMP=APP1
+ADD_DIRS: APP1=undef APP13=undef IFD0=APP1 IPTC=Photoshop ItemList=undef MIE-Doc=undef PNG=undef Photoshop=APP13 PostScript=undef XMP=APP1
+|   Editing tags in: APP0 APP1 APP13 CIFF ExifIFD IFD0 IPTC ItemList JFIF Keys MIE-Doc MakerNotes PDF PNG Photoshop PostScript UserData XMP 
+|   Creating tags in: APP1 APP13 IFD0 IPTC ItemList MIE-Doc PNG Photoshop PostScript XMP 
+> dirs JPEG EXIF
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef CIFF=APP0 ExifIFD=IFD0 IFD0=APP1 IPTC=Photoshop ItemList=undef JFIF=IFD1 Keys=undef MIE-Doc=undef MakerNotes=ExifIFD PDF=undef PNG=undef Photoshop=APP13 PostScript=undef UserData=undef XMP=APP1
+ADD_DIRS: APP1=undef APP13=undef IFD0=APP1 IPTC=Photoshop MIE-Doc=undef Photoshop=APP13 PostScript=undef XMP=APP1
+|   Editing tags in: APP0 APP1 APP13 CIFF ExifIFD IFD0 IPTC ItemList JFIF Keys MIE-Doc MakerNotes PDF PNG Photoshop PostScript UserData XMP 
+|   Creating tags in: APP1 APP13 IFD0 IPTC MIE-Doc Photoshop PostScript XMP 
+> dirs JPEG XMP
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef CIFF=APP0 ExifIFD=IFD0 IFD0=APP1 IPTC=Photoshop ItemList=undef JFIF=IFD1 Keys=undef MIE-Doc=undef MakerNotes=ExifIFD PDF=undef PNG=undef Photoshop=APP13 PostScript=undef UserData=undef XMP=APP1
+ADD_DIRS: APP1=undef APP13=undef IFD0=APP1 IPTC=Photoshop ItemList=undef MIE-Doc=undef PNG=undef Photoshop=APP13 PostScript=undef XMP=APP1
+|   Editing tags in: APP0 APP1 APP13 CIFF ExifIFD IFD0 IPTC ItemList JFIF Keys MIE-Doc MakerNotes PDF PNG Photoshop PostScript UserData XMP 
+|   Creating tags in: APP1 APP13 IFD0 IPTC ItemList MIE-Doc PNG Photoshop PostScript XMP 
+> dirs TIFF
+EDIT_DIRS: ExifIFD=IFD0 IFD0=TIFF IPTC=IFD0 ItemList=undef Keys=undef MIE-Doc=undef MakerNotes=ExifIFD PDF=undef PNG=undef PostScript=undef TIFF=undef UserData=undef XMP=IFD0
+ADD_DIRS: IFD0=TIFF IPTC=IFD0 ItemList=undef MIE-Doc=undef PNG=undef PostScript=undef TIFF=undef XMP=IFD0
+|   Editing tags in: ExifIFD IFD0 IPTC ItemList Keys MIE-Doc MakerNotes PDF PNG PostScript TIFF UserData XMP 
+|   Creating tags in: IFD0 IPTC ItemList MIE-Doc PNG PostScript TIFF XMP 
+> dirs EXIF
+EDIT_DIRS: ExifIFD=IFD0 IFD0=undef IPTC=undef ItemList=undef Keys=undef MIE-Doc=undef MakerNotes=ExifIFD PDF=undef PNG=undef PostScript=undef UserData=undef XMP=undef
+ADD_DIRS: IFD0=undef IPTC=undef ItemList=undef MIE-Doc=undef PNG=undef PostScript=undef XMP=undef
+|   Editing tags in: ExifIFD IFD0 IPTC ItemList Keys MIE-Doc MakerNotes PDF PNG PostScript UserData XMP 
+|   Creating tags in: IFD0 IPTC ItemList MIE-Doc PNG PostScript XMP 
+> dirs PSD
+EDIT_DIRS:
+ADD_DIRS:
+> set EXIF:all
+= 1
+| Removed new value for IFD0:Artist
+| Removed new value for IFD0:Artist
+| Removed new value for Pentax:Artist
+|   Deleting tags in: EXIF
+> set XMP-dc:all
+= 1
+| Removed new value for XMP-dc:Title
+|   Deleting tags in: XMP-DC
+> set Meta:all
+= 1
+|   Deleting tags in: Meta
+> dirs JPEG
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef APP3=undef ExifIFD=IFD0 IFD0=APP1 IPTC=Photoshop ItemList=undef JFIF=IFD1 Keys=undef MIE-Doc=undef Meta=APP3 MetaIFD=Meta PDF=undef PNG=undef Photoshop=APP13 PostScript=undef UserData=undef XMP=APP1
+ADD_DIRS: APP13=undef IPTC=Photoshop ItemList=undef MIE-Doc=undef PNG=undef Photoshop=APP13 PostScript=undef
+|   Editing tags in: APP0 APP1 APP13 APP3 ExifIFD IFD0 IPTC ItemList JFIF Keys MIE-Doc Meta MetaIFD PDF PNG Photoshop PostScript UserData XMP 
+|   Creating tags in: APP13 IPTC ItemList MIE-Doc PNG Photoshop PostScript 
+> dirs JPEG EXIF Photoshop
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef APP3=undef ExifIFD=IFD0 IFD0=APP1 IPTC=Photoshop ItemList=undef JFIF=IFD1 Keys=undef MIE-Doc=undef Meta=APP3 MetaIFD=Meta PDF=undef PNG=undef Photoshop=APP13 PostScript=undef UserData=undef XMP=APP1
+ADD_DIRS: APP13=undef IPTC=Photoshop MIE-Doc=undef Photoshop=APP13 PostScript=undef
+|   Editing tags in: APP0 APP1 APP13 APP3 ExifIFD IFD0 IPTC ItemList JFIF Keys MIE-Doc Meta MetaIFD PDF PNG Photoshop PostScript UserData XMP 
+|   Creating tags in: APP13 IPTC MIE-Doc Photoshop PostScript 
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+XMP::tiff Artist: WriteGroup=XMP Value=[a]
+XMP::xmpDM Artist: WriteGroup=XMP Value=[a]
+PDF::Info Keywords: WriteGroup=PDF Value=[b] NoReplace=1
+MIE::Doc Keywords: WriteGroup=MIE-Doc Value=[b] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE,PostScript
+PostScript::Main Keywords: WriteGroup=PostScript Value=[b] IsCreating=1 CreateGroups=IPTC,MIE,PostScript
+QuickTime::Keys Keywords: WriteGroup=Keys Value=[b]
+XMP::acdsee Keywords: WriteGroup=XMP Value=[b] NoReplace=1
+XMP::pdf Keywords: WriteGroup=XMP Value=[b]
+XMP::xmp Keywords: WriteGroup=XMP Value=[b]
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC Value=[b] IsCreating=1 NoReplace=1 CreateGroups=IPTC,MIE,PostScript
+MIE::Doc Title: WriteGroup=MIE-Doc WantGroup=MIE Value=[d] IsCreating=1 CreateGroups=MIE
+
+## Forced directories
+> set ForceWrite EXIF,XMP
+= 1
+| Writing *:ForceWrite if tag exists
+> dirs JPEG
+EDIT_DIRS: APP0=undef APP1=undef EXIF=IFD0 IFD0=APP1 JFIF=IFD1 XMP=APP1
+ADD_DIRS:
+FORCE_WRITE: EXIF XMP
+|   Editing tags in: APP0 APP1 EXIF IFD0 JFIF XMP 
+|   Creating tags in: 
+> set ForceWrite all
+= 1
+| Writing *:ForceWrite if tag exists
+> dirs JPEG
+EDIT_DIRS: APP0=undef APP1=undef APP13=undef EXIF=IFD0 FixBase=undef IFD0=APP1 IPTC=Photoshop JFIF=IFD1 PNG=undef Photoshop=APP13 XMP=APP1
+ADD_DIRS:
+FORCE_WRITE: EXIF FixBase IPTC PNG XMP
+|   Editing tags in: APP0 APP1 APP13 EXIF FixBase IFD0 IPTC JFIF PNG Photoshop XMP 
+|   Creating tags in: 
+> set ForceWrite FixBase
+= 1
+| Writing *:ForceWrite if tag exists
+> dirs JPEG
+EDIT_DIRS: APP0=undef APP1=undef EXIF=IFD0 FixBase=undef IFD0=APP1 JFIF=IFD1
+ADD_DIRS:
+FORCE_WRITE: EXIF FixBase IPTC PNG XMP
+|   Editing tags in: APP0 APP1 EXIF FixBase IFD0 JFIF 
+|   Creating tags in: 
+> set ForceWrite other
+= 1
+| Writing *:ForceWrite if tag exists
+> dirs JPEG
+EDIT_DIRS:
+ADD_DIRS:
+FORCE_WRITE: EXIF FixBase IPTC PNG XMP
+|   Editing tags in: 
+|   Creating tags in: 
+Extra ForceWrite: WriteGroup=* Value=[other]
+
+## Priority of groups
+> groups XMP EXIF
+> set Artist a
+= 9
+| Writing Pentax:Artist if tag exists
+| Writing Keys:Artist if tag exists
+| Writing PNG:Artist
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Artist if tag exists
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+> set Copyright b
+= 18
+| Writing Ducky:Copyright if tag exists
+| Writing Pentax:Copyright if tag exists
+| Writing ItemList:Copyright if tag exists
+| Writing Keys:Copyright if tag exists
+| Writing UserData:Copyright if tag exists
+| Writing MIE-Doc:Copyright
+| Writing PNG:Copyright
+| Writing PostScript:Copyright
+| Writing UserData:Copyright if tag exists
+| Writing ItemList:Copyright
+| Writing IFD0:Copyright if tag exists
+| Writing IFD0:Copyright if tag exists
+| Writing XMP-crd:Copyright if tag exists
+| Writing XMP-crs:Copyright if tag exists
+| Writing XMP-pdf:Copyright if tag exists
+| Writing XMP-pur:Copyright if tag exists
+| Writing XMP-tiff:Copyright
+| Writing XMP-xmpDM:Copyright if tag exists
+> groups IPTC
+> set City c
+= 4
+| Writing Panasonic:City if tag exists
+| Writing XMP-photoshop:City if tag exists
+| Writing MIE-Geo:City
+| Writing IPTC:City
+> groups
+> set City d
+= 4
+| Writing MIE-Geo:City
+| Writing Panasonic:City if tag exists
+| Writing XMP-photoshop:City if tag exists
+| Writing IPTC:City
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[a]
+QuickTime::Keys Artist: WriteGroup=Keys Value=[a]
+PNG::TextualData Artist: WriteGroup=PNG Value=[a] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+QuickTime::UserData Artist: WriteGroup=UserData Value=[a]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[a] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+Exif::Main Artist: WriteGroup=IFD0 Value=[a]
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[a]
+XMP::tiff Artist: WriteGroup=XMP Value=[a] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+XMP::xmpDM Artist: WriteGroup=XMP Value=[a]
+APP12::Ducky Copyright: WriteGroup=Ducky Value=["\x00\x00\x00\x01\x00b"]
+Pentax::Main Copyright: WriteGroup=MakerNotes Value=[b]
+QuickTime::ItemList Copyright: WriteGroup=ItemList Value=[b]
+QuickTime::Keys Copyright: WriteGroup=Keys Value=[b]
+QuickTime::UserData Copyright: WriteGroup=UserData Value=[b]
+MIE::Doc Copyright: WriteGroup=MIE-Doc Value=[b] IsCreating=1 CreateGroups=MIE,PNG,PostScript,QuickTime,XMP
+PNG::TextualData Copyright: WriteGroup=PNG Value=[b] IsCreating=1 CreateGroups=MIE,PNG,PostScript,QuickTime,XMP
+PostScript::Main Copyright: WriteGroup=PostScript Value=[b] IsCreating=1 CreateGroups=MIE,PNG,PostScript,QuickTime,XMP
+QuickTime::UserData Copyright: WriteGroup=UserData Value=[b]
+QuickTime::ItemList Copyright: WriteGroup=ItemList Value=[b] IsCreating=1 CreateGroups=MIE,PNG,PostScript,QuickTime,XMP
+Exif::Main Copyright: WriteGroup=IFD0 Value=[b]
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 Value=[b]
+XMP::crd Copyright: WriteGroup=XMP Value=[b]
+XMP::crs Copyright: WriteGroup=XMP Value=[b]
+XMP::pdf Copyright: WriteGroup=XMP Value=[b]
+XMP::pur Copyright: WriteGroup=XMP Value=[b]
+XMP::tiff Copyright: WriteGroup=XMP Value=[b] IsCreating=1 CreateGroups=MIE,PNG,PostScript,QuickTime,XMP
+XMP::xmpDM Copyright: WriteGroup=XMP Value=[b]
+Panasonic::Main City: WriteGroup=MakerNotes Value=[d]
+XMP::photoshop City: WriteGroup=XMP Value=[d]
+MIE::Geo City: WriteGroup=MIE-Geo Value=[d] IsCreating=1 CreateGroups=IPTC,MIE
+IPTC::ApplicationRecord City: WriteGroup=IPTC Value=[d] IsCreating=1 CreateGroups=IPTC,MIE

@@ -92,10 +92,19 @@ impl PStr {
 
     /// `ucfirst($s)`
     pub fn ucfirst(&self) -> PStr {
+        self.change_first(u8::is_ascii_lowercase, u8::make_ascii_uppercase)
+    }
+
+    /// `lcfirst($s)`
+    pub fn lcfirst(&self) -> PStr {
+        self.change_first(u8::is_ascii_uppercase, u8::make_ascii_lowercase)
+    }
+
+    fn change_first(&self, test: fn(&u8) -> bool, change: fn(&mut u8)) -> PStr {
         match self.first() {
-            Some(c) if c.is_ascii_lowercase() => {
+            Some(c) if test(c) => {
                 let mut v = self.to_vec();
-                v[0].make_ascii_uppercase();
+                change(&mut v[0]);
                 PStr::from(v)
             }
             _ => self.clone(),
@@ -270,6 +279,16 @@ impl<const N: usize> PartialEq<&[u8; N]> for PStr {
     fn eq(&self, o: &&[u8; N]) -> bool {
         self.as_bytes() == *o
     }
+}
+
+/// Join strings and byte strings: `pcat!["Error opening ", file, "\n"]`.
+#[macro_export]
+macro_rules! pcat {
+    ($($part:expr),+ $(,)?) => {{
+        let mut out: Vec<u8> = Vec::new();
+        $( out.extend_from_slice(::std::convert::AsRef::<[u8]>::as_ref(&$part)); )+
+        $crate::perl::PStr::from(out)
+    }};
 }
 
 impl fmt::Display for PStr {

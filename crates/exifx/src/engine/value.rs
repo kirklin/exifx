@@ -28,16 +28,24 @@ pub enum ValueType {
 
 /// One of the two conversions applied to a raw value.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
+pub(crate) enum Stage {
     ValueConv,
     PrintConv,
 }
 
 impl Stage {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Stage::ValueConv => "ValueConv",
             Stage::PrintConv => "PrintConv",
+        }
+    }
+
+    /// Name of the attribute with the inverse conversion.
+    pub(crate) fn inverse_name(self) -> &'static str {
+        match self {
+            Stage::ValueConv => "ValueConvInv",
+            Stage::PrintConv => "PrintConvInv",
         }
     }
 }

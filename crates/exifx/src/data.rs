@@ -125,6 +125,17 @@ impl Node {
         self.len() == 0
     }
 
+    /// Is this true in a condition?
+    pub fn truthy(self) -> bool {
+        match self.kind() {
+            Kind::Undef => false,
+            Kind::Int | Kind::Uint => self.bits() != 0,
+            Kind::Num => self.to_num() != 0.0,
+            Kind::Str => !matches!(self.bytes(), b"" | b"0"),
+            _ => true,
+        }
+    }
+
     /// Bytes of a string (or the name of a subroutine or file handle).
     pub fn bytes(self) -> &'static [u8] {
         match self.kind() {

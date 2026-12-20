@@ -202,7 +202,7 @@ impl Gif {
     /// Write new comments and application extensions.
     fn add_metadata(&mut self, et: &mut ExifTool) {
         // write the comment first if necessary
-        if self.comment_value.as_ref().is_some_and(|nv| nv.is_creating.get() != 0) {
+        if self.comment_value.as_ref().is_some_and(|nv| nv.is_creating()) {
             if let Some(comment) = self.new_comment.take() {
                 // write comment marker
                 self.write(&[b"\x21\xfe"]);
