@@ -195,6 +195,8 @@ pub struct Parser<'a> {
     last_quoted: (u32, u32, u8, u8),
     /// The source is the contents of a string or pattern.
     in_string: bool,
+    /// The quoted text is a pattern.
+    in_pattern: bool,
     /// The source is a file, which Perl reads line by line.
     in_file: bool,
     /// The value of the last statement is used in scalar context.
@@ -243,6 +245,7 @@ impl<'a> Source<'a> {
             operator_at: usize::MAX,
             last_quoted: (0, 0, 0, 0),
             in_string: false,
+            in_pattern: false,
             in_file: false,
             is_scalar: false,
             within: strings::Within::Code,

@@ -10,6 +10,12 @@ use super::warn;
 /// The largest character that Perl accepts.
 pub const MAX_CHAR: u64 = i64::MAX as u64;
 
+/// What Perl says about a larger character. `digits` is its code as it is written, in base 8 or 16.
+pub fn not_allowed_message(digits: &str, radix: u32) -> String {
+    let (prefix, max) = if radix == 8 { ("0", format!("{MAX_CHAR:o}")) } else { ("0x", format!("{MAX_CHAR:X}")) };
+    format!("Use of code point {prefix}{digits} is not allowed; the permissible max is {prefix}{max}")
+}
+
 /// Number of bytes needed for a character.
 fn encoded_len(c: u64) -> usize {
     match c {

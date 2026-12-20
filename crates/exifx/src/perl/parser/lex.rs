@@ -4,8 +4,14 @@
 use super::{Note, ParseError, Parser, Result};
 use crate::perl::ast::Func;
 use crate::perl::symtab::Sigil;
+use crate::perl::utf8::{push_char, MAX_CHAR};
 use crate::perl::warnings::Line;
 use crate::perl::{num, PStr, Sv};
+
+/// Kinds of numbers with digits of 1, 3 and 4 bits.
+const KINDS: [&str; 3] = ["binary", "octal", "hexadecimal"];
+/// Warning about an underscore that isn't between two digits.
+const MISPLACED: &str = "Misplaced _ in number";
 
 pub(super) fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
@@ -402,41 +408,60 @@ impl Parser<'_> {
     /// Read a number. The position is at a digit, or at a decimal point followed by one.
     pub(super) fn number(&mut self) -> Result<Sv> {
         let start = self.pos;
-        let digits = |p: &mut Self, ok: fn(u8) -> bool| {
+        // (underscores are allowed between two digits)
+        let mut misplaced = false;
+        let mut digits = |p: &mut Self, ok: fn(u8) -> bool| {
             let mut v = Vec::new();
-            while ok(p.peek()) || p.peek() == b'_' && !v.is_empty() {
+            while ok(p.peek()) || p.peek() == b'_' {
                 if p.peek() != b'_' {
                     v.push(p.peek());
+                } else if v.is_empty() || !ok(p.peek_at(1)) {
+                    misplaced = true;
                 }
                 p.pos += 1;
             }
             v
         };
-        if self.peek() == b'0' && matches!(self.peek_at(1), b'x' | b'X' | b'b' | b'B' | b'0'..=b'9' | b'_') {
+        if self.peek() == b'0' && matches!(self.peek_at(1), b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'0'..=b'9' | b'_')
+        {
             let (shift, skip) = match self.peek_at(1) {
                 b'x' | b'X' => (4, 2),
                 b'b' | b'B' => (1, 2),
+                b'o' | b'O' => (3, 2),
                 _ => (3, 1),
             };
             self.pos += skip;
-            while self.peek() == b'_' {
-                self.pos += 1;
-            }
             let text = match shift {
                 4 => digits(self, |c| c.is_ascii_hexdigit()),
                 _ => digits(self, |c| c.is_ascii_digit()),
             };
+            if misplaced {
+                self.warning(MISPLACED);
+            }
             let max = 1 << shift;
             if let Some(&bad) = text.iter().find(|c| (**c as char).to_digit(16).is_none_or(|d| d >= max)) {
                 let kind = if shift == 1 { "binary" } else { "octal" };
                 return Err(self.error_at_line_end(&format!("Illegal {kind} digit '{}'", bad as char)));
             }
+            if let Some(n) = self.hex_float(&text, shift as i32) {
+                return Ok(Sv::Num(n));
+            }
+            if skip == 2 && text.is_empty() {
+                // (the message shows the bad character)
+                let end = self.pos + usize::from(!self.eof());
+                return Err(self.error_to(end, &format!("No digits found for {} literal", KINDS[shift / 2])));
+            }
             let mut n: Sv = Sv::Int(0);
+            let mut exact = Some(0u64);
             for c in text {
-                let d = i64::from((c as char).to_digit(16).unwrap_or(0));
-                n = num::add(&num::mul(&n, &Sv::Int(i64::from(max))), &Sv::Int(d));
+                let d = (c as char).to_digit(16).unwrap_or(0);
+                n = num::add(&num::mul(&n, &Sv::Int(i64::from(max))), &Sv::Int(d.into()));
+                exact = exact.and_then(|n| n.checked_mul(max.into())?.checked_add(d.into()));
             }
             if n.to_num() > f64::from(u32::MAX) {
+                if exact.is_none() {
+                    self.warning(format!("Integer overflow in {} number", KINDS[shift / 2]));
+                }
                 let (kind, largest) = match shift {
                     4 => ("Hexadecimal", "0xffffffff"),
                     3 => ("Octal", "037777777777"),
@@ -451,44 +476,97 @@ impl Parser<'_> {
         if self.peek() == b'.' && self.peek_at(1) != b'.' {
             // three numbers with two dots are a string of characters
             let mut end = self.pos + 1;
-            while self.src.get(end).is_some_and(u8::is_ascii_digit) {
+            while self.src.get(end).is_some_and(|c| c.is_ascii_digit() || *c == b'_') {
                 end += 1;
             }
             let two_dots = self.src.get(end) == Some(&b'.') && self.src.get(end + 1).is_some_and(u8::is_ascii_digit);
             if two_dots && end > self.pos + 1 && !text.is_empty() {
                 self.pos = start;
-                return Ok(self.version_string());
+                return self.version_string();
             }
             self.pos += 1;
             text.push(b'.');
             text.extend(digits(self, |c| c.is_ascii_digit()));
         }
         if matches!(self.peek(), b'e' | b'E') {
-            let sign = usize::from(matches!(self.peek_at(1), b'+' | b'-'));
-            if self.peek_at(1 + sign).is_ascii_digit() {
-                text.extend_from_slice(&self.src[self.pos..self.pos + 1 + sign]);
-                self.pos += 1 + sign;
+            let before = self.src[self.pos + 1..].iter().take_while(|&&c| c == b'_').count();
+            let sign = usize::from(matches!(self.peek_at(1 + before), b'+' | b'-'));
+            let after = self.src[self.pos + 1 + before + sign..].iter().take_while(|&&c| c == b'_').count();
+            if self.peek_at(1 + before + sign + after).is_ascii_digit() {
+                text.push(b'e');
+                text.extend_from_slice(&self.src[self.pos + 1 + before..self.pos + 1 + before + sign]);
+                self.pos += 1 + before + sign;
                 text.extend(digits(self, |c| c.is_ascii_digit()));
+                misplaced |= before > 0;
             }
+        }
+        if misplaced {
+            self.warning(MISPLACED);
         }
         let n = num::parse_num(&text);
         // (1e15 is a floating point number, which makes a difference when it is printed)
         Ok(if text.len() > whole && n.to_num().abs() >= 1e15 { Sv::Num(n.to_num()) } else { n })
     }
 
+    /// The rest of a number such as `0x1.8p3`, where each of the digits before it stands for
+    /// `shift` bits. Returns `None` if there is no exponent.
+    fn hex_float(&mut self, digits: &[u8], shift: i32) -> Option<f64> {
+        let mut pos = self.pos;
+        let at = |i: usize| self.src.get(i).copied().unwrap_or(0);
+        let value = |c: u8| f64::from(char::from(c).to_digit(16).unwrap_or(0));
+        let mut n = digits.iter().fold(0.0, |n, &c| n * 2f64.powi(shift) + value(c));
+        if at(pos) == b'.' {
+            pos += 1;
+            let mut unit = 1.0;
+            while at(pos).is_ascii_hexdigit() {
+                unit /= 2f64.powi(shift);
+                n += value(at(pos)) * unit;
+                pos += 1;
+            }
+        }
+        if !matches!(at(pos), b'p' | b'P') {
+            return None;
+        }
+        pos += 1;
+        let is_negative = at(pos) == b'-';
+        pos += usize::from(matches!(at(pos), b'-' | b'+'));
+        let start = pos;
+        let mut exp = 0i32;
+        while at(pos).is_ascii_digit() {
+            exp = exp.saturating_mul(10).saturating_add(i32::from(at(pos) - b'0'));
+            pos += 1;
+        }
+        if pos == start {
+            return None;
+        }
+        self.pos = pos;
+        Some(n * 2f64.powi(if is_negative { -exp } else { exp }))
+    }
+
     /// `v1.2.3` or `1.2.3`: a string of characters with these codes.
-    pub(super) fn version_string(&mut self) -> Sv {
+    pub(super) fn version_string(&mut self) -> Result<Sv> {
         if self.peek() == b'v' {
             self.pos += 1;
         }
         let mut chars = Vec::new();
         loop {
-            let mut n = 0u32;
+            let mut n = 0u64;
+            let mut overflow = false;
             while self.peek().is_ascii_digit() || self.peek() == b'_' {
                 if self.peek() != b'_' {
-                    n = n.saturating_mul(10).saturating_add(u32::from(self.peek() - b'0'));
+                    let next = u128::from(n) * 10 + u128::from(self.peek() - b'0');
+                    n = next as u64;
+                    overflow |= u128::from(n) != next;
                 }
                 self.pos += 1;
+            }
+            if overflow {
+                self.warning("Integer overflow in decimal number");
+            }
+            if n > MAX_CHAR {
+                return Err(self.fatal(&format!(
+                    "Use of code point 0x{n:X} is not allowed; the permissible max is 0x{MAX_CHAR:X}"
+                )));
             }
             chars.push(n);
             if !(self.peek() == b'.' && self.peek_at(1).is_ascii_digit()) {
@@ -496,7 +574,7 @@ impl Parser<'_> {
             }
             self.pos += 1;
         }
-        Sv::Str(char_string(&chars))
+        Ok(Sv::Str(char_string(&chars)))
     }
 
     /// The current line for a statement.
@@ -591,7 +669,7 @@ impl Parser<'_> {
     }
 
     fn missing_bracket(&self) -> String {
-        let place = if self.in_string { "within string" } else { "at end of line" };
+        let place = if self.in_string { self.kind_of_string() } else { "at end of line" };
         format!("Missing right curly or square bracket at {} line {}, {place}\n", self.file, self.last_line())
     }
 
@@ -793,6 +871,11 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Where an error is in quoted text.
+    fn kind_of_string(&self) -> &'static str {
+        if self.in_pattern { "within pattern" } else { "within string" }
+    }
+
     /// The previous token if it is still in Perl's buffer, and the current one. A line of a file
     /// replaces the previous one, unless Perl skips the white space after a token at once.
     fn known_tokens(&self) -> impl Iterator<Item = usize> {
@@ -804,17 +887,23 @@ impl Parser<'_> {
 
     /// An error with the source from the previous token to the current position.
     pub(super) fn error(&mut self, msg: &str) -> Box<ParseError> {
+        self.error_to(self.pos, msg)
+    }
+
+    /// Same with the source up to the position `end`.
+    fn error_to(&mut self, end: usize, msg: &str) -> Box<ParseError> {
         let line = self.line_of(self.pos);
         let mut text = format!("{msg} at {} line {line}, ", self.file).into_bytes();
-        let from = |start: &usize| *start < self.pos && self.pos - *start < 200;
+        let from = |start: &usize| *start < end && end - *start < 200;
         match self.known_tokens().find(from) {
             _ if self.tokens[1] >= self.src.len() || self.src[self.tokens[1]] == b';' && !self.reads_lines() => {
-                text.extend_from_slice(if self.in_string { b"within string\n" } else { b"at EOF\n" });
+                text.extend_from_slice(if self.in_string { self.kind_of_string() } else { "at EOF" }.as_bytes());
+                text.push(b'\n');
             }
             Some(start) => {
                 text.extend_from_slice(b"near \"");
-                text.extend_from_slice(&self.src[start..self.pos.min(self.src.len())]);
-                if self.pos >= self.src.len() && self.takes_space(self.tokens[1]) && !self.in_string {
+                text.extend_from_slice(&self.src[start..end.min(self.src.len())]);
+                if end >= self.src.len() && self.takes_space(self.tokens[1]) && !self.in_string {
                     // (Perl adds a line feed and a semicolon)
                     text.push(b'\n');
                 }
@@ -857,11 +946,13 @@ pub(super) fn is_operator_word(w: &[u8]) -> bool {
 
 /// Characters as a byte string. Codes above 255 can't be represented, so if there are any the
 /// whole string is encoded as UTF-8, which is what Perl writes for it.
-pub(super) fn char_string(chars: &[u32]) -> PStr {
+pub(super) fn char_string(chars: &[u64]) -> PStr {
+    let mut text = Vec::with_capacity(chars.len());
     if chars.iter().all(|&c| c < 256) {
-        return chars.iter().map(|&c| c as u8).collect::<Vec<u8>>().into();
+        text.extend(chars.iter().map(|&c| c as u8));
+    } else {
+        chars.iter().for_each(|&c| push_char(&mut text, c));
     }
-    let text: String = chars.iter().map(|&c| char::from_u32(c).unwrap_or('\u{fffd}')).collect();
     text.into()
 }
 
@@ -872,4 +963,44 @@ fn remove_indent(text: &PStr) -> PStr {
     let n = lines().filter(|l| !l.trim_ascii().is_empty()).map(indent).min().unwrap_or(0);
     let cut: Vec<&[u8]> = lines().map(|l| &l[n.min(indent(l))..]).collect();
     cut.concat().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::ExifTool;
+    use crate::perl::collect_warnings;
+    use crate::perl::eval::{compile_cached, run, Vars};
+
+    #[test]
+    fn numbers() {
+        let misplaced = "Misplaced _ in number";
+        // code, its value and the warnings of Perl
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("1_0.2_5", "10.25", &[]),
+            ("1__0", "10", &[misplaced]),
+            ("1_", "1", &[misplaced]),
+            ("1_.5", "1.5", &[misplaced]),
+            ("0x_f", "15", &[misplaced]),
+            ("0o17", "15", &[]),
+            ("0b1_1", "3", &[]),
+            ("0x1.8p1", "3", &[]),
+            ("0x1P-2", "0.25", &[]),
+            ("0x1.8", "18", &[]),
+            ("0x100000000", "4294967296", &["Hexadecimal number > 0xffffffff non-portable"]),
+            (
+                "02000000000000000000000",
+                "1.84467440737096e+19",
+                &["Integer overflow in octal number", "Octal number > 037777777777 non-portable"],
+            ),
+        ];
+        for (code, value, warnings) in cases {
+            let (result, given) = collect_warnings(|| {
+                let prog = compile_cached(&(*code).into()).unwrap();
+                run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap()
+            });
+            assert_eq!(result.to_text(), *value, "{code}");
+            let given: Vec<_> = given.iter().map(|w| w.to_text().split(" at (eval ").next().map(String::from)).collect();
+            assert_eq!(given, warnings.iter().map(|w| Some(w.to_string())).collect::<Vec<_>>(), "{code}");
+        }
+    }
 }

@@ -2,6 +2,7 @@
 //! Parser for regular expressions, with the errors and warnings of Perl 5.34.
 
 use super::class::{self, ByteSet};
+use crate::perl::utf8::{not_allowed_message, MAX_CHAR};
 use crate::perl::PStr;
 
 /// No upper limit in a quantifier.
@@ -1371,17 +1372,34 @@ impl Parser<'_> {
             }
             return self.error("Missing right brace on \\x{}");
         };
-        let mut n = 0u32;
-        let digits = self.src[start..start + len].trim_ascii();
+        let digits = self.src[start..start + len].trim_ascii().to_vec();
+        self.pos = start + len + 1;
+        let mut n = Some(0u64);
         for (i, &b) in digits.iter().enumerate() {
             match digit(Some(b)) {
-                Some(d) => n = n.saturating_mul(16).saturating_add(d),
+                Some(d) => n = n.and_then(|n| n.checked_mul(16)?.checked_add(d.into())),
                 None if b == b'_' && i > 0 => {}
-                None => break,
+                None => {
+                    let read = String::from_utf8_lossy(&digits[..i]).replace('_', "");
+                    let bad = char::from(b);
+                    let quote = if b == b' ' || b.is_ascii_graphic() { "'" } else { "" };
+                    let msg = format!(
+                        "Non-hex character {quote}{bad}{quote} terminates \\x early.  Resolved as \"\\x{{{read:0>2}}}\""
+                    );
+                    self.warn(&msg, self.pos);
+                    break;
+                }
             }
         }
-        self.pos = start + len + 1;
-        Ok(n)
+        if n.is_none() {
+            self.warnings.push("Hexadecimal number > 0xffffffff non-portable".into());
+        }
+        let Some(n) = n.filter(|n| *n <= MAX_CHAR) else {
+            let digits = String::from_utf8_lossy(&digits).replace('_', "");
+            return self.error_with(not_allowed_message(&digits, 16), self.pos);
+        };
+        // (texts don't have larger characters)
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
     /// `\N{U+41}`, from the brace on.

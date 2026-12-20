@@ -5,6 +5,7 @@ use super::lex::{char_string, is_word, is_word_start, name_end, Quoted};
 use super::{Note, Parser, Result};
 use crate::perl::ast::{Expr, Func, Pattern};
 use crate::perl::symtab;
+use crate::perl::utf8::{not_allowed_message, MAX_CHAR};
 use crate::perl::{PStr, Sv};
 use std::cell::{OnceCell, RefCell};
 
@@ -32,7 +33,7 @@ struct Section {
     func: Option<Func>,
     parts: Vec<Expr>,
     /// Characters after the last variable.
-    text: Vec<u32>,
+    text: Vec<u64>,
 }
 
 impl Section {
@@ -101,6 +102,7 @@ impl Parser<'_> {
     fn sections(&mut self, q: Quoted, within: Within, extended: bool) -> Result<Expr> {
         let outer = self.enter(q.text, q.line);
         let old = std::mem::replace(&mut self.within, within);
+        let was_pattern = std::mem::replace(&mut self.in_pattern, within == Within::Pattern);
         let had_brackets = std::mem::take(&mut self.has_brackets);
         let since = self.notes.len();
         let statement_line = self.statement_line;
@@ -112,6 +114,7 @@ impl Parser<'_> {
         }
         self.has_brackets = had_brackets;
         self.within = old;
+        self.in_pattern = was_pattern;
         self.leave(outer);
         r
     }
@@ -144,7 +147,7 @@ impl Parser<'_> {
                 };
                 if let Some(end) = comment {
                     let n = self.rest().iter().position(|&c| c == end).unwrap_or(self.rest().len());
-                    top.text.extend(self.rest()[..n].iter().map(|&c| u32::from(c)));
+                    top.text.extend(self.rest()[..n].iter().map(|&c| u64::from(c)));
                     self.pos += n;
                     continue;
                 }
@@ -154,7 +157,7 @@ impl Parser<'_> {
                 b']' => in_class = false,
                 _ => {}
             }
-            top.text.push(u32::from(c));
+            top.text.push(u64::from(c));
             self.pos += 1;
         }
         while stack.len() > 1 {
@@ -223,17 +226,24 @@ impl Parser<'_> {
         }
         let text = &mut last(stack).text;
         if within == Within::Pattern {
+            if c == b'N' && self.peek_at(2) == b'{' {
+                // (names are looked up here)
+                let name = self.rest()[3..].split(|&c| c == b'}').next().unwrap_or(&[]).trim_ascii();
+                if name.is_empty() && self.rest().contains(&b'}') {
+                    return Err(self.error("Unknown charname ''"));
+                }
+            }
             // the regular expression engine takes care of all others
-            text.push(u32::from(b'\\'));
+            text.push(u64::from(b'\\'));
             if self.pos + 1 < self.src.len() {
-                text.push(u32::from(c));
+                text.push(u64::from(c));
             }
             self.pos += 2;
             return Ok(());
         }
         self.pos += 1;
         if self.eof() {
-            text.push(u32::from(b'\\'));
+            text.push(u64::from(b'\\'));
             return Ok(());
         }
         let n = self.escaped_char()?;
@@ -259,7 +269,7 @@ impl Parser<'_> {
     }
 
     /// Code of the character given by an escape in a string. The position is after the backslash.
-    fn escaped_char(&mut self) -> Result<u32> {
+    fn escaped_char(&mut self) -> Result<u64> {
         let c = self.peek();
         self.pos += 1;
         Ok(match c {
@@ -274,30 +284,83 @@ impl Parser<'_> {
                 self.pos -= 1;
                 self.digits(8, 3)
             }
-            b'o' if self.peek() == b'{' => self.braced_code(8, 1)?,
-            b'x' if self.peek() == b'{' => self.braced_code(16, 1)?,
+            b'o' if self.peek() == b'{' => self.braced_code('o')?,
+            b'o' => return Err(self.error("Missing braces on \\o{}")),
+            b'x' if self.peek() == b'{' => self.braced_code('x')?,
             b'x' => self.digits(16, 2),
-            b'c' => {
-                let k = self.peek().to_ascii_uppercase();
-                self.pos += 1;
-                u32::from(k ^ 64)
-            }
-            b'N' if self.rest().starts_with(b"{U+") => self.braced_code(16, 3)?,
+            b'c' => self.control_char()?,
+            b'N' if self.peek() == b'{' => self.named_char()?,
+            b'N' => return Err(self.error("Missing braces on \\N{}")),
             c => {
                 if c.is_ascii_alphanumeric() {
                     self.warning(format!("Unrecognized escape \\{} passed through", char::from(c)));
                 }
-                u32::from(c)
+                u64::from(c)
             }
         })
     }
 
+    /// An error after which Perl doesn't look at the rest of the code.
+    fn give_up(&mut self, msg: &str) {
+        let e = self.error(msg);
+        let since = self.notes.len();
+        self.notes.push(Note::Error(e.text.into()));
+        self.notes.push(Note::GiveUp { since });
+    }
+
+    /// `\cA`: the position is after the letter `c`.
+    fn control_char(&mut self) -> Result<u64> {
+        if self.eof() {
+            self.give_up("Missing control char name in \\c");
+            return Ok(0);
+        }
+        let c = self.peek();
+        if !(b' '..=b'~').contains(&c) {
+            return Err(self.error("Character following \"\\c\" must be printable ASCII"));
+        }
+        self.pos += 1;
+        if c == b'{' {
+            self.give_up("Use \";\" instead of \"\\c{\"");
+            return Ok(0);
+        }
+        let code = c.to_ascii_uppercase() ^ 64;
+        if (b' '..=b'~').contains(&code) {
+            let slash = if code.is_ascii_alphanumeric() { "" } else { "\\" };
+            let (c, code) = (char::from(c), char::from(code));
+            self.warning(format!("\"\\c{c}\" is more clearly written simply as \"{slash}{code}\""));
+        }
+        Ok(u64::from(code))
+    }
+
+    /// `\N{U+263A}`: the position is at the opening brace. (The names of characters aren't known.)
+    fn named_char(&mut self) -> Result<u64> {
+        let Some(n) = self.rest().iter().position(|&c| c == b'}') else {
+            self.give_up("Missing right brace on \\N{}");
+            self.pos = self.src.len();
+            return Ok(0);
+        };
+        let name = String::from_utf8_lossy(&self.rest()[1..n]).into_owned();
+        let Some(digits) = name.strip_prefix("U+") else {
+            return Err(self.error(&format!("Unknown charname '{name}'")));
+        };
+        let digits = digits.replace('_', "");
+        if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(self.error("Invalid hexadecimal number in \\N{U+...}"));
+        }
+        let code = u64::from_str_radix(&digits, 16).ok();
+        if code.is_none_or(|c| c > u64::from(u32::MAX)) {
+            self.warning("Hexadecimal number > 0xffffffff non-portable");
+        }
+        self.pos += n + 1;
+        self.allowed_code(code, &digits, 16)
+    }
+
     /// A number without braces, such as `\101` or `\x41`.
-    fn digits(&mut self, radix: u32, max: usize) -> u32 {
+    fn digits(&mut self, radix: u32, max: usize) -> u64 {
         let (start, mut n) = (self.pos, 0);
         while self.pos < start + max {
             let Some(d) = (self.peek() as char).to_digit(radix) else { break };
-            n = n * radix + d;
+            n = n * u64::from(radix) + u64::from(d);
             self.pos += 1;
         }
         let is_short = self.pos < start + max && !self.eof();
@@ -320,22 +383,29 @@ impl Parser<'_> {
         ));
     }
 
-    /// `{263a}`: the number starts after the given number of characters.
-    fn braced_code(&mut self, radix: u32, start: usize) -> Result<u32> {
+    /// `\x{263a}` or `\o{101}`: the position is at the opening brace.
+    fn braced_code(&mut self, letter: char) -> Result<u64> {
+        let radix = if letter == 'x' { 16 } else { 8 };
         let Some(n) = self.rest().iter().position(|&c| c == b'}') else {
-            let kind = if radix == 16 { "Missing right brace on \\x{}" } else { "Missing right brace on \\o{}" };
-            return Err(self.fatal(kind));
+            return Err(self.error(&format!("Missing right brace on \\{letter}{{}}")));
         };
+        if radix == 8 && self.rest()[1..n].iter().all(|&c| c == b' ') {
+            return Err(self.error("Empty \\o{}"));
+        }
         let end = self.pos + n + 1;
-        self.pos += start;
-        let mut code = 0u32;
+        // (blanks are only allowed around the number)
+        let blanks = |text: &[u8]| text.iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        self.pos += 1 + blanks(&self.rest()[1..n]);
+        let mut code = Some(0u64);
         let mut digits = String::new();
         while self.pos + 1 < end {
             let c = char::from(self.peek());
             if let Some(d) = c.to_digit(radix) {
-                code = code.wrapping_mul(radix).wrapping_add(d);
                 digits.push(c);
-            } else if c != '_' && c != ' ' {
+                code = code.and_then(|n| n.checked_mul(radix.into())?.checked_add(d.into()));
+            } else if self.pos + blanks(self.rest()) + 1 >= end {
+                break;
+            } else if c != '_' {
                 match radix {
                     16 => self.ends_early("hex", 'x', &format!("{{{digits:0>2}}}")),
                     _ => self.ends_early("octal", 'o', &format!("{{{digits:0>3}}}")),
@@ -345,6 +415,25 @@ impl Parser<'_> {
             self.pos += 1;
         }
         self.pos = end;
+        if code.is_none() {
+            self.warning(match radix {
+                16 => "Hexadecimal number > 0xffffffff non-portable",
+                _ => "Octal number > 037777777777 non-portable",
+            });
+        }
+        self.allowed_code(code, &digits, radix)
+    }
+
+    /// Check the code of a character, which is `None` if it is larger than any number.
+    fn allowed_code(&mut self, code: Option<u64>, digits: &str, radix: u32) -> Result<u64> {
+        let Some(code) = code.filter(|n| *n <= MAX_CHAR) else {
+            return Err(self.error(&not_allowed_message(digits, radix)));
+        };
+        if code > 0x7fff_ffff {
+            self.warning(format!(
+                "Code point 0x{code:X} is not Unicode, requires a Perl extension, and so is not portable"
+            ));
+        }
         Ok(code)
     }
 
@@ -549,9 +638,34 @@ mod tests {
             (r#""\u\La\Eb\ua\E""#, "AbA", &[r"Useless use of \E"]),
             (r"s/a/\y/; $_", "yb8", &[r"Unrecognized escape \y passed through"]),
             (r"tr/b\-\d//d; $_", "a8", &[r"Unrecognized escape \d passed through"]),
+            (r#""\N{U+41}\N{U+4_2}\x{ 43 }""#, "ABC", &[]),
+            (r#""\x{4 1}""#, "\x04", &[r#"Non-hex character ' ' terminates \x early.  Resolved as "\x{04}""#]),
+            (r#""\c'\cA""#, "g\x01", &[r#""\c'" is more clearly written simply as "g""#]),
+            (r#""\c;""#, "{", &[r#""\c;" is more clearly written simply as "\{""#]),
         ];
         for (code, value, warnings) in cases {
             assert_eq!(eval(code), (value.to_string(), warnings.iter().map(|w| w.to_string()).collect()), "{code}");
+        }
+    }
+
+    #[test]
+    fn invalid_escapes() {
+        let cases = [
+            (r#""\N""#, r"Missing braces on \N{}"),
+            (r#""\N{}""#, r"Unknown charname ''"),
+            (r#""\N{U+x}""#, r"Invalid hexadecimal number in \N{U+...}"),
+            (r#""\o""#, r"Missing braces on \o{}"),
+            (r#""\o{}""#, r"Empty \o{}"),
+            (r#""\x{41""#, r"Missing right brace on \x{}"),
+            (
+                r#""\x{8000000000000000}""#,
+                "Use of code point 0x8000000000000000 is not allowed; the permissible max is 0x7FFFFFFFFFFFFFFF",
+            ),
+        ];
+        for (code, message) in cases {
+            let e = compile_cached(&code.into()).err().unwrap_or_default();
+            assert!(e.to_text().starts_with(&format!("{message} at (eval ")), "{code}: {e}");
+            assert!(e.ends_with(b" line 1, within string\n"), "{code}: {e}");
         }
     }
 

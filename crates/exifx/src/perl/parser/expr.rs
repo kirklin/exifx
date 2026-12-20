@@ -6,6 +6,7 @@ use super::lex::{
 };
 use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
+use crate::engine::registry;
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
@@ -1183,6 +1184,13 @@ impl Parser<'_> {
                 self.pos = end;
                 Callee::Named(symtab::glob(&self.qualify(&name)))
             }
+            // (names of special variables are possible, too, but nobody defines such a subroutine)
+            c if c.is_ascii_graphic() => {
+                let digits = self.rest().iter().take_while(|c| c.is_ascii_digit()).count();
+                let name = self.src.slice(self.pos..self.pos + digits.max(1));
+                self.pos += name.len();
+                Callee::Named(symtab::glob(&[b"main::", &name[..]].concat()))
+            }
             _ => return Err(self.syntax_error()),
         };
         self.skip();
@@ -1296,7 +1304,11 @@ impl Parser<'_> {
 
     /// Has a subroutine with this name been defined?
     pub(super) fn known_sub(&self, name: &[u8]) -> bool {
-        !matches!(symtab::find(&self.qualify(name)).map(|g| g.code()), None | Some(CodeRef::Missing(_)))
+        match symtab::find(&self.qualify(name)).map(|g| g.code()) {
+            Some(CodeRef::Native(d)) => registry::is_declared(d.name),
+            None | Some(CodeRef::Missing(_)) => false,
+            Some(CodeRef::Perl(_)) => true,
+        }
     }
 
     /// Is the word at the position the start of a string like v65.66?
@@ -1318,7 +1330,7 @@ impl Parser<'_> {
             return Ok(Expr::Const(Sv::Str(normal_name(&self.src[start..full_end]))));
         }
         if self.is_version_string(&word) {
-            return Ok(Expr::Const(self.version_string()));
+            return Ok(Expr::Const(self.version_string()?));
         }
         self.pos = simple_end;
         // quotes can be followed by any delimiter

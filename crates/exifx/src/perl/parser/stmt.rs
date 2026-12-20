@@ -6,7 +6,7 @@ use super::lex::{is_space, is_word_start, name_end, normal_name};
 use super::strings::Within;
 use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
-use crate::perl::eval::{PerlSub, Redefinition};
+use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Line;
 use crate::perl::{CodeRef, PStr, Sv};
@@ -394,7 +394,9 @@ impl Parser<'_> {
             b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();
                 let sub = self.sub_code(PStr::from(word))?;
-                if word != b"END" {
+                if word == b"END" {
+                    eval::add_end_block(sub);
+                } else {
                     self.run_now(&sub)?;
                 }
             }
@@ -463,7 +465,18 @@ impl Parser<'_> {
         if g.own_code().is_none() {
             g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
         }
-        let sub = CodeRef::Perl(self.sub_code(g.name.clone())?);
+        let code = self.sub_code(g.name.clone())?;
+        if name == b"END" || name == b"BEGIN" {
+            // (these are blocks also after the word "sub")
+            g.set_code(None);
+            if name == b"END" {
+                eval::add_end_block(code);
+            } else {
+                self.run_now(&code)?;
+            }
+            return Ok(());
+        }
+        let sub = CodeRef::Perl(code);
         let change = Redefinition::new(&old, &sub, &g.name, &String::from_utf8_lossy(name));
         // (a declaration without a prototype isn't compared)
         if let Some(text) = change.mismatch.filter(|_| is_defined || old.prototype().is_some()) {
