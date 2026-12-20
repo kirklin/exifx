@@ -212,45 +212,42 @@ impl ExifTool {
         let format = parms.format.as_ref().filter(|f| f.truthy());
         let has_extra = extra.is_some_and(|e| e.truthy());
         if verbose > 1 && (has_extra || format.is_some() || data.is_some() || size.is_some() || id.contains(&b'/')) {
-            let mut line = format!("{indent}- Tag ");
+            let mut line = format!("{indent}- Tag ").into_bytes();
             match &hex {
-                Some(h) => line += h,
+                Some(h) => line.extend_from_slice(h.as_bytes()),
                 None => {
-                    line += "'";
+                    line.push(b'\'');
                     for &b in id.iter() {
                         if (0x20..0x7f).contains(&b) {
-                            line.push(b as char);
+                            line.push(b);
                         } else {
-                            line += &format!("\\x{b:02x}");
+                            line.extend_from_slice(format!("\\x{b:02x}").as_bytes());
                         }
                     }
-                    line += "'";
+                    line.push(b'\'');
                 }
             }
-            let mut line = line.into_bytes();
             line.extend_from_slice(extra.map_or(&[], |e| e));
-            let mut rest = String::new();
             if format.is_some() || size.is_some() {
-                rest += " (";
+                line.extend_from_slice(b" (");
                 if let Some(n) = size {
-                    rest += &format!("{n} bytes");
+                    line.extend_from_slice(format!("{n} bytes").as_bytes());
                     if format.is_some() {
-                        rest += ", ";
+                        line.extend_from_slice(b", ");
                     }
                 }
                 if let Some(f) = format {
-                    rest += &f.to_text();
+                    line.extend_from_slice(f);
                     if let Some(n) = parms.count.filter(|n| *n != 0) {
-                        rest += &format!("[{n}]");
+                        line.extend_from_slice(format!("[{n}]").as_bytes());
                     }
                 }
-                rest.push(')');
+                line.push(b')');
             }
             if verbose > 2 && data.is_some() {
-                rest.push(':');
+                line.push(b':');
             }
-            rest.push('\n');
-            line.extend_from_slice(rest.as_bytes());
+            line.push(b'\n');
             out.write(line);
         }
 
