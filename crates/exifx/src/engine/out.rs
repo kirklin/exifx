@@ -137,6 +137,14 @@ impl OutFile {
         }
     }
 
+    /// Close a file, so that it can be renamed. Everything written later is discarded. Returns
+    /// false if there was an error.
+    pub fn close(&self) -> bool {
+        let ok = self.flush();
+        *self.0.borrow_mut() = Inner::Null;
+        ok
+    }
+
     /// Flush and return a handle for the underlying file.
     pub fn file(&self) -> Option<File> {
         match &mut *self.0.borrow_mut() {

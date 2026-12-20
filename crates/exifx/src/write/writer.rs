@@ -165,16 +165,6 @@ impl ExifTool {
         true
     }
 
-    /// `$self->WriteInfo($infile, $outfile, $type)`: write the new values to a file.
-    /// Returns 1 if the file was written, 2 if nothing changed, 0 if there was an error.
-    /// Without a source, a new file is created.
-    ///
-    /// @perl Image::ExifTool::WriteInfo
-    pub fn write_info(&mut self, src: Option<Source>, dst: Dest, file_type: Option<&str>) -> i64 {
-        let _ = (src, dst, file_type);
-        0 // TODO(port)
-    }
-
     /// `$self->SetNewGroups(@groups)`: set the priority of groups for new tags. The
     /// default is used if none are given.
     ///

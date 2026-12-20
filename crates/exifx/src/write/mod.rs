@@ -10,6 +10,7 @@ pub mod exif;
 pub mod files;
 pub mod fixup;
 pub mod image_data;
+pub mod info;
 pub mod iptc;
 pub mod jpeg;
 pub mod new_value;
