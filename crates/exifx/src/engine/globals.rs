@@ -40,6 +40,11 @@ pub struct Globals {
     pub eval_warning: Option<PStr>,
     /// `%Image::ExifTool::UserDefined`: table name => tag definitions.
     pub user_defined: Option<HashRef>,
+    /// `$Image::ExifTool::MWG::strict`
+    pub mwg_strict: Option<bool>,
+    /// `@Image::ExifTool::pluginTags`: names of tables with writable tags that aren't in the
+    /// lookup of `TagLookup.pm`, each with the name of the table that the tags were added to.
+    pub plugin_tags: Vec<(PStr, PStr)>,
     /// `%Image::ExifTool::UserDefined::Options`
     pub user_options: Option<HashRef>,
     /// `$$compTable{VARS}{LOADED_USERDEFINED}`
