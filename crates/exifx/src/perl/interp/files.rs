@@ -8,6 +8,7 @@ use crate::perl::ast::*;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob};
 use crate::perl::system::{self, Access, UserKey};
+use crate::perl::num::to_iv;
 use crate::perl::{modules, objects, PStr, Sv};
 use crate::pcat;
 use std::cell::RefCell;
@@ -118,8 +119,8 @@ impl Interp<'_> {
             }
             Func::Seek => {
                 let h = self.handle_arg(args.first())?;
-                let pos = self.scalar(&args[1])?.to_int();
-                let whence = self.scalar(&args[2])?.to_int();
+                let pos = to_iv(&self.scalar(&args[1])?);
+                let whence = to_iv(&self.scalar(&args[2])?);
                 Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.seek(pos, whence)))
             }
             Func::Tell => {
@@ -220,7 +221,7 @@ impl Interp<'_> {
             }
             Func::Chmod => {
                 let mut values = self.values(args)?.into_iter();
-                let mode = values.next().unwrap_or_default().to_int() as u32;
+                let mode = to_iv(&values.next().unwrap_or_default()) as u32;
                 Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_mode(n, mode))
             }
             Func::Utime => {
@@ -231,7 +232,7 @@ impl Interp<'_> {
             }
             Func::Truncate => {
                 let v = self.scalar(&args[0])?;
-                let len = self.scalar(&args[1])?.to_int().max(0) as u64;
+                let len = to_iv(&self.scalar(&args[1])?).max(0) as u64;
                 let file = std::fs::OpenOptions::new().write(true).open(path(&objects::text(&v)));
                 Self::succeeded(file.and_then(|f| f.set_len(len)))
             }
@@ -288,7 +289,7 @@ impl Interp<'_> {
             }
             Func::Exit => {
                 let n = match args.first() {
-                    Some(e) => self.scalar(e)?.to_int(),
+                    Some(e) => to_iv(&self.scalar(e)?),
                     None => 0,
                 };
                 io::exit(n as i32);
@@ -338,7 +339,7 @@ impl Interp<'_> {
                 }
             }
             Func::Getpwuid | Func::Getgrgid => {
-                let id = UserKey::Id(self.number_arg(&args[0], f.desc())?.to_int());
+                let id = UserKey::Id(to_iv(&self.number_arg(&args[0], f.desc())?));
                 out.extend(if f == Func::Getpwuid { system::user(&id) } else { system::group(&id) });
             }
             Func::Getpwnam | Func::Getgrnam => {
@@ -474,9 +475,9 @@ impl Interp<'_> {
     fn read(&mut self, args: &[Expr]) -> R<Sv> {
         let h = self.handle_arg(args.first())?;
         let place = self.place(&args[1])?;
-        let len = self.scalar(&args[2])?.to_int().max(0) as usize;
+        let len = to_iv(&self.scalar(&args[2])?).max(0) as usize;
         let offset = match args.get(3) {
-            Some(e) => self.scalar(e)?.to_int(),
+            Some(e) => to_iv(&self.scalar(e)?),
             None => 0,
         };
         let Some(data) = h.and_then(|g| io::stream(&g)).and_then(|h| h.read(len)) else { return Ok(Sv::Undef) };

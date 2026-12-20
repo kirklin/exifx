@@ -139,7 +139,9 @@ impl TagExtra {
         *g = Some(name);
     }
 
+    /// One of the values without a field here, by Perl name.
     pub fn get(&self, key: &str) -> Sv {
+        debug_assert!(!matches!(key, "BinVal" | "Rational" | "Struct" | "Fixup" | "NoList"), "{key} has a field");
         self.other.iter().find(|(k, _)| *k == key).map_or(Sv::Undef, |(_, v)| v.clone())
     }
 

@@ -9,6 +9,7 @@ use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
 use crate::perl::symtab::{self, Glob, Sigil};
+use crate::perl::num::to_iv;
 use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -335,7 +336,7 @@ impl Interp<'_> {
             v => {
                 let simple = v.is_defined() && matches!(e, Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic);
                 self.check_number(&v, e, if simple { "array or hash lookup" } else { "array element" })?;
-                Ok(v.to_int())
+                Ok(to_iv(&v))
             }
         }
     }
@@ -549,9 +550,9 @@ impl Interp<'_> {
             },
             Expr::Func(Func::Substr, args) => {
                 let p = self.place(&args[0])?;
-                let start = self.scalar(&args[1])?.to_int();
+                let start = to_iv(&self.scalar(&args[1])?);
                 let len = match args.get(2) {
-                    Some(e) => self.scalar(e)?.defined().map(|v| v.to_int()),
+                    Some(e) => self.scalar(e)?.defined().map(|v| to_iv(&v)),
                     None => None,
                 };
                 Place::Substr(Box::new(p), start, len)
@@ -651,7 +652,7 @@ impl Interp<'_> {
             }
             Place::Key(h, k) => self.hash_set(h, k.clone(), v),
             Place::LastIndex(a) => {
-                let (old, n) = (a.borrow().len(), v.to_int().saturating_add(1).max(0) as usize);
+                let (old, n) = (a.borrow().len(), to_iv(&v).saturating_add(1).max(0) as usize);
                 if n > MAX_REPEAT / 16 {
                     return Err(self.die("Out of memory!"));
                 }
@@ -673,7 +674,7 @@ impl Interp<'_> {
             }
             Place::Pos(p) => self.set_position(p, &v)?,
             Place::Glob(g) => self.assign_glob(g, &v)?,
-            Place::Errno => crate::perl::io::set_errno(v.to_int() as i32),
+            Place::Errno => crate::perl::io::set_errno(to_iv(&v) as i32),
             Place::Temp(_) | Place::Const(..) => return Err(self.die("Modification of a read-only value attempted")),
         }
         Ok(())

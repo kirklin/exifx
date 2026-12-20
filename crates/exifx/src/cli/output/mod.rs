@@ -301,27 +301,28 @@ impl Printer<'_> {
             // don't allow duplicates, but avoid suppressing the priority tag
             return priority.is_none();
         };
-        let mut group = self.et.get_group_spec(tag.key, &families);
+        let mut group = self.et.group_name(tag.key, &families);
         // look ahead to see if this tag may suppress a priority tag in
         // the same group, and if so suppress this tag instead
-        if priority.is_some_and(|k| self.et.get_group_spec(&k, &families) == group) {
+        if priority.is_some_and(|k| self.et.group_name(&k, &families) == group) {
             return false;
         }
         let for_all = self.cmd.group_for_all();
-        if !is_true(&group) && (self.cmd.xml || self.cmd.json.is_some() || self.cmd.csv.is_some()) {
+        if !group.as_deref().is_some_and(is_true) && (self.cmd.xml || self.cmd.json.is_some() || self.cmd.csv.is_some()) {
             if !families.split(':').any(|f| f == "4") {
-                group = "Unknown".into();
+                group = Some("Unknown".into());
             } else if self.cmd.json.is_some() && !for_all {
-                group = "Copy0".into();
+                group = Some("Copy0".into());
             }
         }
         if self.text.is_some() && !for_all && self.cmd.csv.is_none() {
+            let group = group.unwrap_or_default();
             if self.last_group != group {
                 self.print_group(&group);
                 self.last_group = group;
             }
         } else {
-            tag.group = Some(group);
+            tag.group = group;
         }
         true
     }

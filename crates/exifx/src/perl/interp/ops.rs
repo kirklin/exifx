@@ -6,6 +6,7 @@ use super::operands::{has_no_effects, last_change};
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
+use crate::perl::num::to_iv;
 use crate::perl::{io, num, objects, PStr, Sv};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -437,7 +438,7 @@ impl Interp<'_> {
             if [&x, &y].iter().any(|v| !limits.contains(&v.to_num())) {
                 return Err(self.die("Range iterator outside integer range"));
             }
-            return Ok(Bounds::Ints(x.to_int(), y.to_int()));
+            return Ok(Bounds::Ints(to_iv(&x), to_iv(&y)));
         }
         if x.is_undef() {
             if is_loop {

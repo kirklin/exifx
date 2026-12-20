@@ -5,6 +5,7 @@ use super::messages::Culprit;
 use super::{same, Ctl, Interp, Out, Place, Saved, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob};
+use crate::perl::num::to_iv;
 use crate::perl::{num, objects, CodeRef, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -32,7 +33,7 @@ impl Interp<'_> {
                 // (unlike the whole array, items of one that doesn't exist create it)
                 if let Some(a) = self.array(&b.0, true)? {
                     let a = a.borrow();
-                    out.extend(index.iter().map(|i| super::vars::at(&a, i.to_int()).cloned().unwrap_or_default()));
+                    out.extend(index.iter().map(|i| super::vars::at(&a, to_iv(i)).cloned().unwrap_or_default()));
                 } else {
                     out.extend(index.iter().map(|_| Sv::Undef));
                 }
@@ -52,7 +53,7 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 let a = self.array(&b.0, true)?;
                 for i in index {
-                    let v = a.as_ref().and_then(|a| super::vars::at(&a.borrow(), i.to_int()).cloned());
+                    let v = a.as_ref().and_then(|a| super::vars::at(&a.borrow(), to_iv(&i)).cloned());
                     out.push(i);
                     out.push(v.unwrap_or_default());
                 }
@@ -74,7 +75,7 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 // (a slice of an empty list is empty)
                 if !l.is_empty() {
-                    out.extend(index.iter().map(|i| super::vars::at(&l, i.to_int()).cloned().unwrap_or_default()));
+                    out.extend(index.iter().map(|i| super::vars::at(&l, to_iv(i)).cloned().unwrap_or_default()));
                 }
             }
             Expr::RepeatList(b) => self.repeat_list(&b.0, &b.1, out)?,
@@ -195,7 +196,7 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
                     for i in index {
-                        let p = self.item_place(&a, i.to_int())?;
+                        let p = self.item_place(&a, to_iv(&i))?;
                         let v = self.load(&p)?;
                         if v.is_undef() {
                             self.store(&p, Sv::Undef)?; // (slices create missing elements here)
@@ -526,7 +527,7 @@ impl Interp<'_> {
                 Expr::Slice(b) => {
                     let indexes = self.simple_list(&b.1)?;
                     if let Some(v) = i.checked_sub(start).and_then(|i| indexes.get(i)) {
-                        return Some(Item::Index(&b.0, v.to_int()));
+                        return Some(Item::Index(&b.0, to_iv(&v)));
                     }
                     indexes.len()
                 }

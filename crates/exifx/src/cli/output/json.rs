@@ -305,11 +305,11 @@ impl Printer<'_> {
                 if let Some(format) = extra.group(6) {
                     add("fmt", format.into());
                 }
-                if let Some(data) = extra.get("BinVal").defined() {
-                    add("hex", self.hex_dump(&data.to_pstr()).into());
+                if let Some(data) = &extra.bin_val {
+                    add("hex", self.hex_dump(data).into());
                 }
-                if let Some(r) = extra.get("Rational").defined().filter(|_| self.et.options.save_bin.truthy()) {
-                    add("rat", r);
+                if let Some(r) = extra.rational.as_ref().filter(|_| self.et.options.save_bin.truthy()) {
+                    add("rat", r.into());
                 }
             }
         }

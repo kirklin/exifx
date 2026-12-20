@@ -6,6 +6,7 @@ use super::ops::{is_plain, single_part};
 use super::{Interp, Matched, Place, R};
 use crate::perl::ast::*;
 use crate::perl::regex::{self, Captures, Regex};
+use crate::perl::num::to_iv;
 use crate::perl::{num, objects, PStr, Sv};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -434,7 +435,7 @@ impl Interp<'_> {
         let text = objects::text(&v);
         let limit = match (count, limit.first()) {
             (Some(n), _) => n as i64 + 1,
-            (None, Some(e)) => self.scalar(e)?.to_int(),
+            (None, Some(e)) => to_iv(&self.scalar(e)?),
             (None, None) => 0,
         };
         Ok(match words {

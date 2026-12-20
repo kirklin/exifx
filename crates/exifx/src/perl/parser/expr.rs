@@ -624,6 +624,8 @@ impl Parser<'_> {
         self.mark();
         let next = self.peek_at(1);
         match self.peek() {
+            // (these are always operators with two operands, even at the start of an expression)
+            b'!' if matches!(next, b'~' | b'=') => Err(self.syntax_error()),
             b'!' => {
                 self.pos += 1;
                 let e = self.binary(prec::UNARY)?;
@@ -746,7 +748,7 @@ impl Parser<'_> {
             }
             b'@' => return self.at_sign(),
             b'%' => return self.percent(),
-            b'&' => self.ampersand()?,
+            b'&' if self.peek_at(1) != b'&' => self.ampersand()?,
             b'*' => self.star()?,
             b'(' => return self.parentheses(),
             b'[' => {
@@ -1485,10 +1487,18 @@ impl Parser<'_> {
         }))
     }
 
+    /// Letters after `tr`. (Others belong to what follows.)
+    fn tr_modifiers(&mut self) -> String {
+        let n = self.rest().iter().take_while(|c| b"cdsr".contains(c)).count();
+        let m = self.src.slice(self.pos..self.pos + n);
+        self.pos += n;
+        m.to_text().to_string()
+    }
+
     /// Letters after a pattern.
     fn modifiers(&mut self, allowed: &str) -> Result<String> {
         let mut m = String::new();
-        while self.peek().is_ascii_alphabetic() {
+        while is_word(self.peek()) {
             let c = self.peek() as char;
             if !allowed.contains(c) {
                 // it may be an operator that follows directly
@@ -1578,7 +1588,7 @@ impl Parser<'_> {
     fn transliteration(&mut self) -> Result<Expr> {
         let from = self.quoted(Escapes::Drop, "Transliteration pattern")?;
         let to = self.second_part(from.open, Escapes::Drop, "Transliteration replacement")?;
-        let flags = self.modifiers("cdsr")?;
+        let flags = self.tr_modifiers();
         self.check_escapes(&from)?;
         self.check_escapes(&to)?;
         let count_only = to.text.is_empty() && !flags.contains('d') || to.text == from.text;

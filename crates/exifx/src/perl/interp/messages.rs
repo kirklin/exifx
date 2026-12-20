@@ -7,6 +7,7 @@ use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
+use crate::perl::num::to_iv;
 use crate::perl::{num, objects, warnings, ArrayRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -320,7 +321,7 @@ impl Interp<'_> {
             Expr::Index(b) if !matches!(b.0, Array::Deref(..)) => {
                 let i = self.simple_value(&b.1).or_else(|| self.undefined_element(&b.1));
                 match (self.array(&b.0, false), i) {
-                    (Ok(Some(a)), Some(i)) => self.element(a, i.to_int()),
+                    (Ok(Some(a)), Some(i)) => self.element(a, to_iv(&i)),
                     _ => Culprit::New,
                 }
             }
@@ -334,7 +335,7 @@ impl Interp<'_> {
             // (these elements have no names, but it matters whether they exist)
             Expr::Index(b) => match self.again(e) {
                 Some(_) => match (self.array(&b.0, false), self.again(&b.1)) {
-                    (Ok(Some(a)), Some(i)) => self.element(a, i.to_int()),
+                    (Ok(Some(a)), Some(i)) => self.element(a, to_iv(&i)),
                     _ => Culprit::Nothing,
                 },
                 None => Culprit::New,
@@ -482,7 +483,7 @@ impl Interp<'_> {
         };
         let shown = |i: i64| Some(format!("${name}[{i}]").into());
         if let Some(n) = i.and_then(constant) {
-            let n = n.to_int();
+            let n = to_iv(&n);
             let is_it = found.is_some_and(|i| self.existing_index(&array, n) == usize::try_from(i).ok());
             return if sole || is_it { shown(n) } else { None };
         }

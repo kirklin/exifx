@@ -7,7 +7,7 @@ use super::tag::{Groups, GroupsRef, TagId, TagRef};
 use super::value::{do_escape, ValueType};
 use super::{EtHandle, ExifTool, TagExtra};
 use crate::data::{Kind, Node};
-use crate::perl::num::to_uv;
+use crate::perl::num::{to_iv, to_uv};
 use crate::perl::regex::Variable;
 use crate::perl::{PStr, Regex, Sv};
 use indexmap::IndexMap;
@@ -414,23 +414,22 @@ impl GroupSource<'_> {
     }
 
     /// Names for several families, given as "0:1", joined with colons.
-    fn spec(&self, families: &[u8]) -> PStr {
+    fn spec(&self, families: &[u8]) -> Option<PStr> {
         let numbers = || families.split(|b| !b.is_ascii_digit()).filter(|n| !n.is_empty());
-        let number = |n: &[u8]| Sv::from(n).to_int();
-        if families.is_empty() {
-            return PStr::EMPTY;
-        }
         if families.iter().all(u8::is_ascii_digit) {
-            return self.get(number(families)).unwrap_or_default();
+            let family = to_iv(&families.into());
+            // (these two are looked up by the text and not by the number)
+            let is_other_text = matches!(family, 0 | 2) && families.len() > 1;
+            return (!is_other_text).then(|| self.numbered(family));
         }
         if numbers().next().is_none() {
-            return self.get(0).unwrap_or_default();
+            return self.get(0);
         }
         // create list of group names (without identical adjacent groups if simplifying)
         let simplify = families[0] != b':';
         let mut names: Vec<PStr> = Vec::new();
         for f in numbers() {
-            let name = set_name(self.get(number(f)).as_ref());
+            let name = set_name(Some(&self.numbered(to_iv(&f.into()))));
             if simplify && (name.is_none() || name.as_ref() == names.last()) {
                 continue;
             }
@@ -440,7 +439,18 @@ impl GroupSource<'_> {
         if simplify && names.len() > 1 && names[0] == "Main" {
             names.remove(0);
         }
-        names.join(&b':').into()
+        Some(names.join(&b':').into())
+    }
+
+    /// Item of the list with the names for all families. (Numbers that are too large for Perl
+    /// are negative as an index, and count from the end of the list.)
+    fn numbered(&self, family: i64) -> PStr {
+        if family >= 0 {
+            return self.get(family).unwrap_or_default();
+        }
+        let names = self.all(false);
+        let from_end = usize::try_from(family.unsigned_abs()).ok().and_then(|n| names.len().checked_sub(n));
+        from_end.and_then(|i| names.get(i).cloned()).unwrap_or_default()
     }
 }
 
@@ -564,7 +574,7 @@ impl GroupFilter {
     fn priority(&self, src: &GroupSource<'_>) -> Option<usize> {
         let mut want = usize::from(self.all);
         for (family, groups) in &self.wanted {
-            match groups.get(&src.spec(family)) {
+            match groups.get(&src.spec(family).unwrap_or_default()) {
                 None => {}
                 Some(0) => return None,
                 Some(&w) if want != 0 && want < w => {}
@@ -809,7 +819,7 @@ impl ExifTool {
                 let mut count: FxHashMap<PStr, usize> = FxHashMap::default();
                 let mut group: FxHashMap<PStr, usize> = FxHashMap::default();
                 for k in in_order {
-                    let g = self.group_source(GroupOf::Key(&k)).spec(&families);
+                    let g = self.group_source(GroupOf::Key(&k)).spec(&families).unwrap_or_default();
                     let next = count.len() + 1;
                     group.insert(k, *count.entry(g).or_insert(next));
                 }
@@ -879,6 +889,12 @@ impl ExifTool {
     /// Identical names that follow each other are only used once, unless the families
     /// start with a colon.
     pub fn get_group_spec<'a>(&self, tag: impl Into<GroupOf<'a>>, families: &str) -> PStr {
+        self.group_name(tag, families).unwrap_or_default()
+    }
+
+    /// Same as [`ExifTool::get_group_spec`], but `None` if the name is undefined in Perl. This
+    /// is the case for the families 0 and 2 with leading zeros ("00").
+    pub(crate) fn group_name<'a>(&self, tag: impl Into<GroupOf<'a>>, families: &str) -> Option<PStr> {
         self.group_source(tag.into()).spec(families.as_bytes())
     }
 

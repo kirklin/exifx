@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Assignment.
 
+use crate::perl::num::to_iv;
 use super::{pairs, Interp, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::Sigil;
@@ -90,7 +91,7 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
                     for i in index {
-                        let p = self.item_place(&a, i.to_int())?;
+                        let p = self.item_place(&a, to_iv(&i))?;
                         self.store(&p, values.next().unwrap_or_default())?;
                     }
                 }
@@ -144,7 +145,7 @@ fn undivided(e: &Expr) -> Option<&[Expr]> {
         Expr::List(l) if l.len() == 1 => undivided(&l[0]),
         Expr::Func(Func::Split, args) => match &args[..] {
             [_, _] => Some(args),
-            [_, _, Expr::Const(n)] if n.to_int() == 0 => Some(args),
+            [_, _, Expr::Const(n)] if to_iv(n) == 0 => Some(args),
             _ => None,
         },
         _ => None,

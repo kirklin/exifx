@@ -5,6 +5,7 @@ use super::lists::Item;
 use super::{Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
+use crate::perl::num::to_iv;
 use crate::perl::{num, objects, pack, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::Cell;
 
@@ -139,7 +140,7 @@ impl Interp<'_> {
                 let text = self.string_arg(text, op, false)?;
                 let what = self.string_arg(what, op, false)?;
                 let from = match rest.first() {
-                    Some(e) => Some(self.number_of(e, op, args)?.to_int()),
+                    Some(e) => Some(to_iv(&self.number_of(e, op, args)?)),
                     None => None,
                 };
                 let found = if f == Func::Index {
@@ -174,7 +175,7 @@ impl Interp<'_> {
                 }
                 self.check_number(&v, e, op)?;
                 let mut out = Vec::new();
-                match v.to_int() {
+                match to_iv(&v) {
                     n @ 0..=0xff => out.push(n as u8),
                     n if n < 0 => {
                         self.warn(format!("Invalid negative number ({}) in chr", v.to_text()))?;
@@ -276,7 +277,7 @@ impl Interp<'_> {
             }
             (Func::Srand, _) => {
                 let seed = match args.first() {
-                    Some(e) => self.number_arg(e, op)?.to_int(),
+                    Some(e) => to_iv(&self.number_arg(e, op)?),
                     None => (time::now() * 1e6) as i64 & 0xffff_ffff,
                 };
                 seed_random(seed as u64);
@@ -551,8 +552,8 @@ impl Interp<'_> {
         const OP: &str = "substr";
         if let [len, with] = rest {
             let place = self.place(e)?;
-            let start = self.number_of(start, OP, args)?.to_int();
-            let len = self.scalar(len)?.defined().map(|v| v.to_int());
+            let start = to_iv(&self.number_of(start, OP, args)?);
+            let len = self.scalar(len)?.defined().map(|v| to_iv(&v));
             let with = self.string_arg(with, OP, false)?;
             let old = self.load(&place)?;
             if old.is_undef() {
@@ -567,10 +568,10 @@ impl Interp<'_> {
             return Ok(cut.into());
         }
         let text = self.scalar(e)?;
-        let from = self.number_of(start, OP, args)?.to_int();
+        let from = to_iv(&self.number_of(start, OP, args)?);
         let len = match rest.first() {
             // (an undefined length means zero)
-            Some(e) => Some(self.number_of(e, OP, args)?.to_int()),
+            Some(e) => Some(to_iv(&self.number_of(e, OP, args)?)),
             None => None,
         };
         let s = match text {
@@ -771,7 +772,7 @@ impl Interp<'_> {
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
-                    out.extend(index.iter().map(|i| delete_item(&a, i.to_int())));
+                    out.extend(index.iter().map(|i| delete_item(&a, to_iv(i))));
                 }
             }
             Expr::Local(x) => {
@@ -812,11 +813,11 @@ impl Interp<'_> {
         let [array, rest @ ..] = args else { return Ok(()) };
         let Some(array) = self.array_arg(array)? else { return Ok(()) };
         let start = match rest.first() {
-            Some(e) => self.number_arg(e, OP)?.to_int(),
+            Some(e) => to_iv(&self.number_arg(e, OP)?),
             None => 0,
         };
         let count = match rest.get(1) {
-            Some(e) => self.scalar(e)?.defined().map(|v| v.to_int()),
+            Some(e) => self.scalar(e)?.defined().map(|v| to_iv(&v)),
             None => None,
         };
         let new = self.values(rest.get(2..).unwrap_or(&[]))?;
@@ -907,7 +908,7 @@ impl Interp<'_> {
     /// `caller` and `caller($n)`
     fn caller(&mut self, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
         let level = match args.first() {
-            Some(e) => Some(self.scalar(e)?.to_int().max(0) as usize),
+            Some(e) => Some(to_iv(&self.scalar(e)?).max(0) as usize),
             None => None,
         };
         let i = self.callers.len().checked_sub(level.unwrap_or(0) + 1);
