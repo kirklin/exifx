@@ -42,6 +42,7 @@ use FindBin;
 use lib $FindBin::Bin;
 use Gen;
 use POSIX ();
+$^W = 1;     # (the exiftool script enables warnings as well)
 
 # show the warnings of the modules too, as the exiftool application does
 $^W = 1;
