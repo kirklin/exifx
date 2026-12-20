@@ -191,8 +191,7 @@ impl Resources<'_> {
         self.left -= 1;
         let (raf, base) = (self.raf, self.base);
         // read the resource header
-        let read = |pos: i64, len: i64| if raf.seek(pos, 0) { raf.read_exact(len) } else { None };
-        let head = read(start + base, 16)?;
+        let head = raf.read_at(start + base, 16)?;
         let count = le16(&head, 12) + le16(&head, 14); // named entries, and entries with an ID
         if count > 10000 {
             return None;
@@ -220,11 +219,11 @@ impl Resources<'_> {
             } else if self.is_version && level == 2 && !self.got_version {
                 // (only process first Version resource)
                 // get position of this resource in the file
-                let head = read(pos + base, 16)?;
+                let head = raf.read_at(pos + base, 16)?;
                 let (addr, len) = (le32(&head, 0), le32(&head, 4));
                 // determine which section this is in so we can convert the virtual address
                 let offset = get_file_offset(addr, self.sections).filter(|&n| n != 0)?;
-                let data = read(offset, len)?;
+                let data = raf.read_at(offset, len)?;
                 if !process_pe_version(et, &data) {
                     et.warn("Possibly corrupt Version resource");
                 }
@@ -474,10 +473,8 @@ fn process_pe(et: &mut ExifTool, raf: &Raf, mut data: PStr, fast: bool) {
     }
     // get file offset for debug section
     let Some(offset) = get_file_offset(addr, &sections).filter(|&n| n != 0) else { return };
-    if raf.seek(offset, 0) {
-        if let Some(data) = raf.read_exact(len) {
-            process_pe_debug(et, raf, &data);
-        }
+    if let Some(data) = raf.read_at(offset, len) {
+        process_pe_debug(et, raf, &data);
     }
 }
 
@@ -486,10 +483,10 @@ fn process_pe_debug(et: &mut ExifTool, raf: &Raf, data: &[u8]) {
     for entry in data.as_chunks::<28>().0 {
         let kind = le32(entry, 12);
         let (len, pos) = (le32(entry, 16), le32(entry, 24));
-        if !matches!(kind, 2 | 4) || len >= 10000 || !raf.seek(pos, 0) {
+        if !matches!(kind, 2 | 4) || len >= 10000 {
             continue;
         }
-        let Some(data) = raf.read_exact(len) else { continue };
+        let Some(data) = raf.read_at(pos, len) else { continue };
         if kind == 2 {
             // CodeView debug info
             let table = match data.get(..4) {
@@ -563,8 +560,7 @@ fn process_fat_mach_o(et: &mut ExifTool, raf: &Raf, head: &PStr, fast: bool) {
         et.handle_tag(table, 4, format!("{cpu_type} {sub_type}"));
     }
     // load first Mach-O header to get the object file type
-    let object = if raf.seek(get32u(&data, 16), 0) { raf.read_exact(16) } else { None };
-    let Some(object) = object else {
+    let Some(object) = raf.read_at(get32u(&data, 16), 16) else {
         et.warn("Error reading file");
         return;
     };
@@ -614,8 +610,7 @@ fn process_library(et: &mut ExifTool, raf: &Raf) {
     // (these are ar structures, each 60 bytes long, followed by the data)
     for i in 0..10 {
         // seek to start of the ar structure and read it
-        let head = if raf.seek(pos, 0) { raf.read_exact(60) } else { None };
-        let Some(head) = head else { break };
+        let Some(head) = raf.read_at(pos, 60) else { break };
         if !head.ends_with(b"`\n") {
             et.warn("Invalid archive header");
             break;

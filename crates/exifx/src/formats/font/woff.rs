@@ -67,16 +67,11 @@ fn unbrotli(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
     Some(data.into())
 }
 
-/// Read at a position.
-fn read_at(raf: &Raf, pos: i64, len: i64) -> Option<PStr> {
-    if raf.seek(pos, 0) { raf.read_exact(len) } else { None }
-}
-
 /// Read information from WOFF/WOFF2 font files.
 ///
 /// @perl Image::ExifTool::Font::ProcessWOFF
 pub fn process_woff(et: &mut ExifTool, raf: &Raf) -> i64 {
-    let Some(head) = read_at(raf, 0, 48) else { return 0 };
+    let Some(head) = raf.read_at(0, 48) else { return 0 };
     let is_woff2 = match &head[..4] {
         b"wOFF" => false,
         b"wOF2" => true,
@@ -100,7 +95,7 @@ pub fn process_woff(et: &mut ExifTool, raf: &Raf) -> i64 {
     // read compressed XML-format metadata (NC)
     let (meta_pos, meta_len) = (get32u(&head, pos + 4), get32u(&head, pos + 8));
     if meta_len != 0 {
-        let Some(data) = read_at(raf, meta_pos, meta_len) else {
+        let Some(data) = raf.read_at(meta_pos, meta_len) else {
             et.warn("Error reading metadata");
             return 1;
         };
@@ -116,7 +111,7 @@ pub fn process_woff(et: &mut ExifTool, raf: &Raf) -> i64 {
 
 /// Process the font table of a WOFF file. Returns `None` if there is an error.
 fn read_woff_tables(et: &mut ExifTool, raf: &Raf, count: i64) -> Option<()> {
-    let Some(entries) = read_at(raf, 44, count * 20) else {
+    let Some(entries) = raf.read_at(44, count * 20) else {
         et.warn("Error reading font table");
         return None;
     };
@@ -126,7 +121,7 @@ fn read_woff_tables(et: &mut ExifTool, raf: &Raf, count: i64) -> Option<()> {
         if !is_processed(tag) && et.verbose() == 0 {
             continue;
         }
-        let Some(mut data) = read_at(raf, pos, comp_len) else {
+        let Some(mut data) = raf.read_at(pos, comp_len) else {
             et.warn("Bad font table entry");
             return None;
         };

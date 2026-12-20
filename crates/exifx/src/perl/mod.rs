@@ -11,6 +11,7 @@ pub mod ast;
 pub mod brotli;
 pub mod bunzip2;
 pub mod eval;
+pub mod lzma;
 pub mod num;
 pub mod pack;
 pub mod parser;

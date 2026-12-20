@@ -237,8 +237,7 @@ fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
             continue;
         }
         let (offset, size) = (get32u(entry, 8), get32u(entry, 12));
-        let data = if raf.seek(offset + base, 0) { raf.read_exact(size) } else { None };
-        let Some(data) = data else {
+        let Some(data) = raf.read_at(offset + base, size) else {
             et.warn([b"Error reading '", tag, b"' data"].concat());
             continue;
         };
@@ -327,7 +326,7 @@ fn process_pfm(et: &mut ExifTool, raf: &Raf, head: &[u8]) -> i64 {
     // validate "DeviceType" string (must be "PostScript\0")
     // the DeviceType should be "PostScript\0", but FontForge
     // incorrectly writes "Postscript\0", so ignore case
-    let device = if raf.seek(get32u(&head, 101), 0) { raf.read_exact(11) } else { None };
+    let device = raf.read_at(get32u(&head, 101), 11);
     if !device.is_some_and(|d| d.eq_ignore_ascii_case(b"postscript\0")) {
         return 0;
     }

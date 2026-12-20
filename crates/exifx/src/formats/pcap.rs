@@ -49,7 +49,8 @@ fn start(et: &mut ExifTool, file_type: &str, order: Order, head: &[u8], ver_pos:
 
 /// Extract information from the start of a Windows Network Monitor 2.0 CAP file.
 fn process_cap(et: &mut ExifTool, raf: &Raf, head: &[u8]) {
-    // http://web.archive.org/web/20240430011527/https://learn.microsoft.com/en-us/windows/win32/netmon2/capturefile-header-values
+    // http://web.archive.org/web/20240430011527/https://learn.microsoft.com/en-us/windows/win32/
+    // netmon2/capturefile-header-values
     set_file_description("CAP", "Microsoft Network Monitor Capture");
     et.set_file_type_to(Some("CAP"), Some("application/octet-stream"), Some("cap"));
     let table = table("PCAP::Main");
