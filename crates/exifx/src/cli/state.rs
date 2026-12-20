@@ -147,6 +147,22 @@ pub enum Overwrite {
     InPlace,
 }
 
+/// Dates of the original file that are given to the new file (`$preserveTime`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PreserveTime {
+    No,
+    /// Only the creation date (the default on Windows, because the new file is another one).
+    Created,
+    /// All dates (`-P`).
+    All,
+}
+
+impl Default for PreserveTime {
+    fn default() -> PreserveTime {
+        if cfg!(windows) { PreserveTime::Created } else { PreserveTime::No }
+    }
+}
+
 /// Origin of new values that are imported for each file (`$csv`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Database {
@@ -306,8 +322,8 @@ pub struct Writing {
     /// `$noCopy`: don't create the output file if nothing changed (`-o-`).
     pub no_copy: bool,
     pub overwrite: Overwrite,
-    /// `$preserveTime`: keep the dates of the file.
-    pub preserve_time: bool,
+    /// `$preserveTime`
+    pub preserve_time: PreserveTime,
     /// `%preserveTime`: dates to set again at the end.
     pub times: IndexMap<PStr, [Option<f64>; 3]>,
     /// `$doSetFileName`: the name of the file may be changed.
@@ -476,6 +492,8 @@ pub struct Command {
     // ---- while processing files --------------------------------------------------
     /// `$multiFile`: more than one file is processed.
     pub multi_file: bool,
+    /// `$doGlob` is 2: some file names had wildcards (only on Windows).
+    pub used_wildcards: bool,
     /// `$validFile`: a file wasn't rejected because of its extension.
     pub valid_file: bool,
     /// `$filtered`: a file was rejected because of its extension.
@@ -576,6 +594,7 @@ impl Default for Command {
             w: Writing::default(),
             to_delete: Vec::new(),
             multi_file: false,
+            used_wildcards: false,
             valid_file: false,
             filtered: false,
             end_dirs: HashSet::new(),

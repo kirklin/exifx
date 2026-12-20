@@ -3,6 +3,7 @@
 //! second does what depends on them, like loading files and printing lists.
 
 use super::bytes::{cat, find, is_word, number, replace, split_digits, strip_prefix_nocase};
+use super::glob::glob;
 use super::names::{clean_filename, has_name_codes, has_tag_codes, has_wildcards, is_module_name};
 use super::print_format::requested_tags;
 use super::state::*;
@@ -11,6 +12,7 @@ use crate::engine::out::OutFile;
 use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
 use crate::perl::{catch_warnings, PStr, Sv};
+use crate::rx;
 use crate::write::writer::{SetArg, SetOpts};
 use std::collections::VecDeque;
 
@@ -32,51 +34,15 @@ fn execute_id(arg: &[u8]) -> Option<Option<PStr>> {
     rest.is_empty().then(|| (!id.is_empty()).then(|| id.into()))
 }
 
-/// Does a tag name have the group MWG (`/^([-_0-9A-Z]+:)*1?mwg:/i`)?
+/// Does a tag name have the group MWG?
 fn is_mwg_tag(tag: &[u8]) -> bool {
-    let mut parts = tag.split(|&b| b == b':').peekable();
-    while let Some(group) = parts.next() {
-        if parts.peek().is_none() || !group.iter().all(|&b| is_word(b) || b == b'-') {
-            return false;
-        }
-        if group.eq_ignore_ascii_case(b"mwg") || group.eq_ignore_ascii_case(b"1mwg") {
-            return true;
-        }
-    }
-    false
+    rx!(r"^([-_0-9A-Z]+:)*1?mwg:"; "i").is_match(tag)
 }
 
-/// Split a tag after its groups (`/^([-_0-9A-Z]+:)*/i`).
-fn split_groups(tag: &[u8]) -> (&[u8], &[u8]) {
-    let is_name = |&b: &u8| is_word(b) || b == b'-';
-    let mut start = 0;
-    while let Some(n) = tag[start..].iter().position(|b| !is_name(b)) {
-        if n == 0 || tag[start + n] != b':' {
-            break;
-        }
-        start += n + 1;
-    }
-    tag.split_at(start)
+/// Does writing this tag change the name of the file?
+fn is_file_name(tag: &[u8]) -> bool {
+    rx!(r"^([-_0-9A-Z]+:)*(filename|directory|testname)\b"; "i").is_match(tag)
 }
-
-/// Does a string start with one of these words, not case sensitive and followed by `\b`?
-fn starts_with_word<'a>(s: &[u8], words: &[&'a str]) -> Option<&'a str> {
-    let n = s.iter().position(|&b| !is_word(b)).unwrap_or(s.len());
-    words.iter().copied().find(|w| s[..n].eq_ignore_ascii_case(w.as_bytes()))
-}
-
-/// Does a string end with one of these words, not case sensitive, preceded by `\b` and
-/// optionally followed by "#"?
-fn ends_with_word(s: &[u8], words: &[&str]) -> bool {
-    let s = s.strip_suffix(b"#").unwrap_or(s);
-    let start = s.iter().rposition(|&b| !is_word(b)).map_or(0, |i| i + 1);
-    words.iter().any(|w| s[start..].eq_ignore_ascii_case(w.as_bytes()))
-}
-
-/// Tags that change the name of the file.
-const FILE_NAME_TAGS: &[&str] = &["filename", "directory", "testname"];
-/// Tags that must be set before others.
-const GEO_TAGS: &[&str] = &["geotag", "geotime", "geosync", "geolocate"];
 
 /// Parser for the arguments of one command.
 pub struct Parser<'a> {
@@ -240,6 +206,10 @@ impl<'a> Parser<'a> {
         if self.pass == 0 {
             // defer to next pass so the filename charset is available
             self.next_pass.push(arg);
+        } else if cfg!(windows) && has_wildcards(&arg) {
+            // (the shell doesn't replace wildcards on Windows)
+            self.cmd.files.extend(glob(&arg));
+            self.cmd.used_wildcards = true;
         } else {
             self.cmd.src_stdin |= arg == "-";
             self.cmd.files.push(arg);
@@ -480,7 +450,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            ("P" | "preserve", "", b"") => self.cmd.w.preserve_time = true,
+            ("P" | "preserve", "", b"") => self.cmd.w.preserve_time = PreserveTime::All,
             ("password", "", b"") => {
                 let password = self.next_arg();
                 self.set("Password", password);
@@ -783,7 +753,7 @@ impl<'a> Parser<'a> {
         };
         // allow wildcards in file name
         if has_wildcards(&file) {
-            let mut files = super::glob::glob(&file);
+            let mut files = glob(&file);
             let Some(last) = files.pop() else {
                 return self.fail("No matching file found for -geotag option\n");
             };
@@ -1029,23 +999,20 @@ impl<'a> Parser<'a> {
         w.new_values.push(NewValue::Assign(arg.clone()));
         if is_mwg_tag(&arg) {
             self.use_mwg = true;
-            return;
-        }
-        let (groups, name) = split_groups(&arg);
-        if starts_with_word(name, FILE_NAME_TAGS).is_some() {
+        } else if is_file_name(&arg) {
             w.sets_file_name = true;
-        } else if let Some(tag) = starts_with_word(name, GEO_TAGS) {
-            if tag == "geotime" {
+        } else if let Some(m) =
+            rx!(r"^([-_0-9A-Z]+:)*(geotag|geotime|geosync|geolocate)\b"; "i").captures(&arg)
+        {
+            if m[2].eq_ignore_ascii_case(b"geotime") {
                 self.add_geotime = Some(PStr::EMPTY);
                 return;
             }
             // add geotag/geosync/geolocate commands first
             w.new_values.rotate_right(1);
             let wanted = self.add_geotime.as_ref().is_none_or(|t| !t.is_empty());
-            if tag == "geotag" && wanted && !val.is_empty() {
-                // (use the last group)
-                let start = groups.iter().rev().skip(1).position(|&b| b == b':').map_or(0, |n| groups.len() - n - 1);
-                self.add_geotime = Some(cat![&groups[start..], GEOTIME].into());
+            if m[2].eq_ignore_ascii_case(b"geotag") && wanted && !val.is_empty() {
+                self.add_geotime = Some(cat![m.pstr(1), GEOTIME].into());
             }
         }
     }
@@ -1053,26 +1020,16 @@ impl<'a> Parser<'a> {
     /// Check a tag that is copied with `-tagsFromFile`: "DST<SRC", "SRC>DST" or only "TAG".
     /// (As in the script, `redirect` is known only if this argument is the first of its kind.)
     fn copy_tag(&mut self, arg: &[u8], redirect: Option<u8>) {
-        if redirect == Some(b'>') {
-            let mut parts = (0..arg.len()).filter(|&i| arg[i] == b'>').map(|i| arg[i + 1..].trim_ascii_start());
-            self.use_mwg |= is_mwg_tag(arg) || parts.any(is_mwg_tag);
-            if ends_with_word(arg, FILE_NAME_TAGS) {
-                self.cmd.w.sets_file_name = true;
-            } else if ends_with_word(arg, &["geotime"]) {
-                self.add_geotime = Some(PStr::EMPTY);
-            }
-            return;
-        }
-        // look for tags with the group MWG in the source, too
-        let src = arg.iter().position(|&b| b == b'<').map_or(arg, |i| arg[i + 1..].trim_ascii_start());
-        let mut in_text = (0..src.len()).filter(|&i| src[i] == b'$').map(|i| &src[i + 1..]);
-        self.use_mwg |= is_mwg_tag(arg)
-            || is_mwg_tag(src)
-            || in_text.any(|s| is_mwg_tag(s.strip_prefix(b"{").unwrap_or(s)));
-        let (_, name) = split_groups(arg);
-        if starts_with_word(name, FILE_NAME_TAGS).is_some() {
-            self.cmd.w.sets_file_name = true;
-        } else if starts_with_word(name, &["geotime"]).is_some() {
+        let sets_time = if redirect == Some(b'>') {
+            self.use_mwg |= rx!(r"^(.*>\s*)?([-_0-9A-Z]+:)*1?mwg:"; "si").is_match(arg);
+            self.cmd.w.sets_file_name |= rx!(r"\b(filename|directory|testname)#?$"; "i").is_match(arg);
+            rx!(r"\bgeotime#?$"; "i").is_match(arg)
+        } else {
+            self.use_mwg |= rx!(r"^([^<]+<\s*(.*\$\{?)?)?([-_0-9A-Z]+:)*1?mwg:"; "si").is_match(arg);
+            self.cmd.w.sets_file_name |= is_file_name(arg);
+            rx!(r"^([-_0-9A-Z]+:)*geotime\b"; "i").is_match(arg)
+        };
+        if sets_time {
             self.add_geotime = Some(PStr::EMPTY);
         }
     }
@@ -1153,44 +1110,25 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Split "TAG=VALUE" or "TAG<=FILE" (`/^[^<]+(<?)=(.*)/s`). Returns the value or file name, and
-/// whether it is a file name.
+/// Split "TAG=VALUE" or "TAG<=FILE". Returns the value or file name, and whether it is a file
+/// name. (The value isn't complete if it contains more than one "=".)
 fn split_assignment(arg: &PStr) -> Option<(PStr, bool)> {
-    let i = arg.iter().position(|&b| b == b'<').unwrap_or(arg.len());
-    if i > 0 && arg.get(i + 1) == Some(&b'=') {
-        return Some((arg.slice(i + 2..), true));
-    }
-    // (this value isn't complete if it contains more than one "=")
-    let i = arg[..i].iter().rposition(|&b| b == b'=').filter(|&i| i > 0)?;
-    Some((arg.slice(i + 1..), false))
+    let m = rx!(r"^[^<]+(<?)=(.*)"; "s").captures(arg)?;
+    Some((m.pstr(2), !m[1].is_empty()))
 }
 
-/// `/^[-+]?\d*$/`: value for the -F option.
+/// Is this a value for the -F option?
 fn is_offset(s: &[u8]) -> bool {
-    let d = s.strip_prefix(b"-").or(s.strip_prefix(b"+")).unwrap_or(s);
-    d.iter().all(u8::is_ascii_digit)
+    rx!(r"^[-+]?\d*$").is_match(s)
 }
 
-/// `/^([-_0-9A-Z*]+:)*([-_0-9A-Z*?]+)#?$/i`
 fn is_tag_name(tag: &[u8]) -> bool {
-    let tag = tag.strip_suffix(b"\n").unwrap_or(tag); // ("$" matches before the last newline)
-    let tag = tag.strip_suffix(b"#").unwrap_or(tag);
-    let mut parts = tag.rsplit(|&b| b == b':');
-    let ok = |s: &[u8], more: &[u8]| !s.is_empty() && s.iter().all(|b| is_word(*b) || more.contains(b));
-    parts.next().is_some_and(|name| ok(name, b"-*?")) && parts.all(|group| ok(group, b"-*"))
+    rx!(r"^([-_0-9A-Z*]+:)*([-_0-9A-Z*?]+)#?$"; "i").is_match(tag)
 }
 
-/// Replace the word "all" by "*" (`s/\ball\b/\*/ig`).
-pub fn all_to_star(tag: &[u8]) -> PStr {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < tag.len() {
-        let n = tag[i..].iter().position(|&b| !is_word(b)).unwrap_or(tag.len() - i).max(1);
-        let word = &tag[i..i + n];
-        out.extend_from_slice(if word.eq_ignore_ascii_case(b"all") { b"*" } else { word });
-        i += n;
-    }
-    out.into()
+/// Replace the word "all" by "*".
+pub fn all_to_star(tag: &PStr) -> PStr {
+    rx!(r"\ball\b"; "i").replace_all(tag, |_| "*".into()).unwrap_or_else(|| tag.clone())
 }
 
 /// Replace each backslash with the character that follows it (`s/\\(.)/.../sg`).
@@ -1213,29 +1151,13 @@ pub fn unescape(s: &[u8], f: impl Fn(u8) -> Vec<u8>) -> PStr {
 }
 
 /// Regular expression to split a value at a list separator.
-fn split_pattern(sep: &[u8]) -> Vec<u8> {
-    // quote special characters
-    let mut quoted = Vec::new();
-    for &b in sep {
-        if !is_word(b) {
-            quoted.push(b'\\');
-        }
-        quoted.push(b);
-    }
+fn split_pattern(sep: &[u8]) -> PStr {
+    let quote = |b: &u8| if is_word(*b) { vec![*b] } else { vec![b'\\', *b] };
+    let quoted: PStr = sep.iter().flat_map(quote).collect::<Vec<u8>>().into();
     // a space in the string matches zero or more white space characters
-    let mut out = Vec::new();
-    let mut rest = &quoted[..];
-    while let Some(i) = find(rest, b"\\ ") {
-        out.extend_from_slice(&rest[..i]);
-        out.extend_from_slice(b"\\s*");
-        rest = &rest[i..];
-        while let Some(r) = rest.strip_prefix(b"\\ ") {
-            rest = r;
-        }
-    }
-    out.extend_from_slice(rest);
+    let pattern = rx!(r"(\\ )+").replace_all(&quoted, |_| r"\s*".into()).unwrap_or(quoted);
     // but a single space alone matches one or more white space characters
-    if out == b"\\s*" { b"\\s+".to_vec() } else { out }
+    if pattern == r"\s*" { r"\s+".into() } else { pattern }
 }
 
 /// Double all "$" characters, which mark tag names in some arguments.
@@ -1262,18 +1184,15 @@ mod tests {
         assert!(is_mwg_tag(b"XMP:1mwg:Keywords"));
         assert!(!is_mwg_tag(b"MWG"));
         assert!(!is_mwg_tag(b"a b:MWG:x"));
-        assert_eq!(split_groups(b"IPTC:1:Keywords+=x"), (&b"IPTC:1:"[..], &b"Keywords+=x"[..]));
-        assert_eq!(starts_with_word(b"FileName<x", FILE_NAME_TAGS), Some("filename"));
-        assert_eq!(starts_with_word(b"FileNameX", FILE_NAME_TAGS), None);
-        assert!(ends_with_word(b"createdate>filename#", FILE_NAME_TAGS));
-        assert!(!ends_with_word(b"createdate>myfilename", FILE_NAME_TAGS));
+        assert!(is_file_name(b"File:System:FileName<x"));
+        assert!(!is_file_name(b"FileNameX=y"));
         assert!(is_tag_name(b"EXIF:IFD0:Model#"));
         assert!(is_tag_name(b"*date?"));
         assert!(!is_tag_name(b"a?:b"));
         assert!(!is_tag_name(b"Foo.Bar"));
         assert!(!is_tag_name(b":Foo"));
-        assert_eq!(all_to_star(b"All:EXIF:all#"), "*:EXIF:*#");
-        assert_eq!(all_to_star(b"small-all"), "small-*");
+        assert_eq!(all_to_star(&"All:EXIF:all#".into()), "*:EXIF:*#");
+        assert_eq!(all_to_star(&"small-all".into()), "small-*");
     }
 
     #[test]
@@ -1290,10 +1209,10 @@ mod tests {
     #[test]
     fn separators() {
         // (results from the script)
-        assert_eq!(split_pattern(b", "), b"\\,\\s*");
-        assert_eq!(split_pattern(b" "), b"\\s+");
-        assert_eq!(split_pattern(b"  "), b"\\s+");
-        assert_eq!(split_pattern(b"a  b c"), b"a\\s*b\\s*c");
-        assert_eq!(split_pattern(b"//"), b"\\/\\/");
+        assert_eq!(split_pattern(b", "), "\\,\\s*");
+        assert_eq!(split_pattern(b" "), "\\s+");
+        assert_eq!(split_pattern(b"  "), "\\s+");
+        assert_eq!(split_pattern(b"a  b c"), "a\\s*b\\s*c");
+        assert_eq!(split_pattern(b"//"), "\\/\\/");
     }
 }

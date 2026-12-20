@@ -9,7 +9,7 @@ use super::names::{filename_sprintf, has_name_codes, TagParts};
 use super::output::is_true;
 use super::read::error_info;
 use super::signals::{self, set_temporary, temporary, Temp};
-use super::state::{Abort, Command, Dynamic, NewValue, Overwrite, Step};
+use super::state::{Abort, Command, Dynamic, NewValue, Overwrite, PreserveTime, Step};
 use crate::engine::files::Mode;
 use crate::engine::filetype::{can_create, get_file_type};
 use crate::engine::info::Info;
@@ -159,7 +159,7 @@ impl Command {
                 NewValue::Assign(arg) => arg,
             };
             let Some(i) = arg.iter().position(|&b| b == b'=') else { continue };
-            let mut tag = all_to_star(&arg[..i]);
+            let mut tag = all_to_star(&arg.slice(..i));
             let mut val = Some(arg.slice(i + 1..));
             // an empty value deletes the tag, except with "^="
             let signs = tag.iter().rposition(|b| !b"-+".contains(b)).map_or(0, |i| i + 1);
@@ -720,12 +720,13 @@ impl Command {
     fn finish_file(&mut self, et: &mut ExifTool, job: &Job, result: i64) -> bool {
         // get file time if preserving it
         let mut times = None;
-        if self.w.preserve_time && !job.file.is_empty() && result != 0 {
+        let preserve = self.w.preserve_time;
+        if preserve != PreserveTime::No && !job.file.is_empty() && result != 0 {
             let time = et.get_file_time(&job.file);
             // don't override date/time values written by the user
             let written = |et: &ExifTool, tag: &str| et.w.written.get(tag.as_bytes()).is_some_and(|n| *n != 0);
             let created = time.map(|t| t.2).filter(|_| !written(et, "FileCreateDate"));
-            if !written(et, "FileModifyDate") {
+            if preserve == PreserveTime::All && !written(et, "FileModifyDate") {
                 times = Some([time.map(|t| t.0), time.map(|t| t.1), created]);
             } else if created.is_some() {
                 times = Some([None, None, created]); // only preserve FileCreateDate

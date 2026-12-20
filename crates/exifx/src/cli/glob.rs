@@ -64,8 +64,10 @@ fn unquote(s: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Does a file name match a pattern?
+/// Does a file name match a pattern? (The case is ignored on Windows.)
 fn matches(pattern: &[u8], name: &[u8]) -> bool {
+    let same = |a: u8, b: u8| if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b };
+    let starts_with = |c: u8| name.first().is_some_and(|&b| same(b, c));
     let Some((&p, rest)) = pattern.split_first() else { return name.is_empty() };
     match p {
         b'*' => (0..=name.len()).any(|i| matches(rest, &name[i..])),
@@ -73,13 +75,14 @@ fn matches(pattern: &[u8], name: &[u8]) -> bool {
         b'[' => {
             // ("]" as the first character is part of the set)
             let Some(end) = rest.iter().skip(1).position(|&b| b == b']').map(|n| n + 1) else {
-                return name.first() == Some(&b'[') && matches(rest, &name[1..]);
+                return starts_with(b'[') && matches(rest, &name[1..]);
             };
             let Some((&c, tail)) = name.split_first() else { return false };
-            in_set(&rest[..end], c) && matches(&rest[end + 1..], tail)
+            let found = in_set(&rest[..end], c) || cfg!(windows) && in_set(&rest[..end], c.to_ascii_lowercase());
+            found && matches(&rest[end + 1..], tail)
         }
-        b'\\' if !rest.is_empty() => name.first() == Some(&rest[0]) && matches(&rest[1..], &name[1..]),
-        c => name.first() == Some(&c) && matches(rest, &name[1..]),
+        b'\\' if !rest.is_empty() => starts_with(rest[0]) && matches(&rest[1..], &name[1..]),
+        c => starts_with(c) && matches(rest, &name[1..]),
     }
 }
 

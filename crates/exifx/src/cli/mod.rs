@@ -63,7 +63,7 @@ pub fn start(args: Vec<PStr>) -> i32 {
         // (the reason for a panic outside of the processing of a file has been printed)
         Ok(thread) => thread.join().unwrap_or(1),
         Err(e) => {
-            print_stderr(&format!("Error starting: {e}\n"));
+            print_stderr(format!("Error starting: {e}\n"));
             1
         }
     }

@@ -58,6 +58,9 @@ impl Command {
         // print help
         let has_tags = !self.tags.is_empty() && self.w.out.is_none();
         if !has_tags && self.files.is_empty() && self.w.new_values.is_empty() && !self.geo_only {
+            if self.used_wildcards {
+                return self.stop("No matching files\n");
+            }
             if self.w.out.is_some() {
                 return self.stop("Nothing to write\n");
             }
@@ -79,7 +82,7 @@ impl Command {
         // can't do anything if no file specified
         if self.files.is_empty() {
             if self.w.out.is_none() {
-                return self.stop("No file specified\n");
+                return self.stop(if self.used_wildcards { "No matching files\n" } else { "No file specified\n" });
             }
             self.files.push(PStr::EMPTY); // create file from nothing
         }
