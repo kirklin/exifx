@@ -303,3 +303,29 @@ exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
 exiftool -Make-=x -Model-=x -o a/ $IMAGES/Canon1DmkIII.jpg $IMAGES/CanonRaw.cr2 $IMAGES/Kodak.jpg $IMAGES/Minolta.mrw
 exiftool -Make-=x -Model-=x -o a/ $IMAGES/OlympusE1.jpg $IMAGES/Panasonic.rw2 $IMAGES/SigmaDP2.x3f $IMAGES/Sony.jpg
 exiftool -wm c -Make=y -Model=z -o b/ $IMAGES/GE.jpg $IMAGES/JVC.jpg $IMAGES/Minolta.jpg $IMAGES/Ricoh.jpg
+
+### unknown-filter-settings
+# (after they were written, settings that aren't known have no name for the files that follow)
+perl $TOOLS/tiff.pl a.jpg 'MM
+jpeg
+ifd IFD0
+0x10f string PENTAX
+0x110 string "PENTAX K-5"
+0x8769 int32u @Exif
+ifd Exif
+0x9000 undef 0230
+0x927c !undef[@end-@Head] @Head
+hex Head 414f43004d4d
+ifd Pentax
+0x1 int16u 1
+0x22a !undef[277] @filters-@Head-6
+hex filters 0000000000
+hex one 03080437003905000000000000000000
+hex two 003737024e0000000000000000000000
+hex three 00fc043301000000000000000000000000
+hex rest 00 x227
+hex end'
+exiftool -a -G1 -s '-DigitalFilter*' -warning a.jpg
+exiftool -v3 -o b.jpg -tagsFromFile @ '-DigitalFilter*' a.jpg -execute -a -G1 -s '-DigitalFilter*' -warning a.jpg
+exiftool -o c/ -tagsFromFile @ -all:all a.jpg b.jpg
+exiftool -a -G1 -s '-DigitalFilter*' c/a.jpg c/b.jpg

@@ -7,14 +7,22 @@ use crate::engine::convert::is_int;
 use crate::engine::ExifTool;
 use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
 use crate::perl::regex::split_words;
-use crate::perl::{sprintf, PStr, Sv};
+use crate::perl::{sprintf, Hv, PStr, Sv};
 use crate::write::values::reverse_lookup;
 use crate::{pdata, rx};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 /// Settings of digital filters by their ID: name, and either a format or a lookup table for
 /// the value.
 fn filter_settings() -> Node {
     pdata!("Pentax.pm/filterSettings")
+}
+
+thread_local! {
+    /// IDs of settings that ExifTool doesn't know. Because of a mistake, it adds them to its
+    /// table when they are written, without a name and format.
+    static UNNAMED: RefCell<BTreeSet<PStr>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Is a number in a string anything but zero?
@@ -36,7 +44,16 @@ fn print_filter(val: &Sv, conv: &Sv) -> Sv {
             continue;
         }
         let Some(setting) = filter_settings().lookup(id) else {
-            out.push(format!("Unknown({id})={val}").into());
+            out.push(if !UNNAMED.with_borrow(|ids| ids.contains(id)) {
+                format!("Unknown({id})={val}").into()
+            } else if is_set(val) {
+                warn_undef_var("$c1", "sprintf");
+                num::warn_undef("concatenation (.) or string");
+                "=".into()
+            } else {
+                num::warn_undef("concatenation (.) or string");
+                format!("={val}").into()
+            });
             continue;
         };
         let format = setting.at(1);
@@ -67,14 +84,19 @@ fn parse_filter(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Option<Sv> {
     let mut out = vec![reverse_lookup(et, &vals.first().cloned().into(), &names).defined()?.to_pstr()];
     // generate a lookup table for the filter setting name
     let settings = filter_settings();
-    let names = settings.iter().filter_map(|(id, s)| Some((id.into(), s.at(0)?.to_sv()))).collect();
+    let mut names: Hv = settings.iter().filter_map(|(id, s)| Some((id.into(), s.at(0)?.to_sv()))).collect();
+    UNNAMED.with_borrow(|ids| names.extend(ids.iter().map(|id| (id.clone(), Sv::Undef))));
     let names = Sv::hash(names);
     // convert filter settings
     for v in vals.iter().skip(1) {
         let m = rx!("^(.*)=(.*)$").captures(v)?;
         // look up settings name
         let id = reverse_lookup(et, &m.pstr(1).into(), &names).defined()?.to_pstr();
-        let val = match settings.lookup(&id).and_then(|s| s.at(1)) {
+        let setting = settings.lookup(&id);
+        if setting.is_none() {
+            UNNAMED.with_borrow_mut(|ids| ids.insert(id.clone()));
+        }
+        let val = match setting.and_then(|s| s.at(1)) {
             // look up settings value
             Some(names) if names.kind() == Kind::Hash => {
                 reverse_lookup(et, &m.pstr(2).into(), &names.to_sv()).defined()?.to_pstr()

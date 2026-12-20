@@ -376,19 +376,20 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
     if let Some(v) = unknown_value(&text) {
         return (v, false);
     }
-    // values and their keys (the sort order matters only if several values match exactly)
-    let mut entries: Vec<(PStr, PStr)> = Vec::new();
+    // keys and their values (the sort order matters only if several values match exactly)
+    let mut entries: Vec<(PStr, Option<PStr>)> = Vec::new();
     let mut other = None;
     if let Some(h) = conv.as_hash() {
         for (k, v) in h.iter() {
             match &k[..] {
                 b"OTHER" => other = Some(v.clone()),
                 b"BITMASK" | b"Notes" => {} // (these are not values)
-                _ => entries.push((k.clone(), v.to_pstr())),
+                _ => entries.push((k.clone(), v.is_defined().then(|| v.to_pstr()))),
             }
         }
     }
     entries.sort();
+    let has_undef = entries.iter().any(|(_, v)| v.is_none());
     let find = &text[..text.iter().rposition(|&b| !is_space(b)).map_or(0, |i| i + 1)];
     let same = |v: &[u8]| v.eq_ignore_ascii_case(find);
     let tests: [(bool, &dyn Fn(&[u8]) -> bool); 4] = [
@@ -401,12 +402,18 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
     ];
     let mut multi = false;
     for (exact, test) in tests {
-        let mut found = entries.iter().filter(|(_, v)| test(v)).map(|(k, _)| k);
+        if has_undef {
+            num::warn_undef_var("$_", "pattern match (m//)");
+        }
+        let mut found = (0..entries.len()).filter(|&i| test(entries[i].1.as_deref().unwrap_or_default()));
         let Some(first) = found.next() else { continue };
         // multiple matches are bad unless they were exact
         // (or the value ends with "$", since the original looks for this in its patterns)
         if exact || find.ends_with(b"$") || found.next().is_none() {
-            return (first.into(), false);
+            if entries[..=first].iter().any(|(_, v)| v.is_none()) {
+                num::warn_undef("pattern match (m//)");
+            }
+            return (Sv::from(&entries[first].0), false);
         }
         multi = true;
         break;
