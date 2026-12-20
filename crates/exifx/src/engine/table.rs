@@ -321,7 +321,18 @@ impl TagTable {
 
     /// `defined $$table{$tagID}`
     pub fn contains(&self, id: impl Into<TagId>) -> bool {
-        self.tags.borrow().contains_key(&id.into())
+        let id = id.into();
+        self.tags.borrow().contains_key(&id) || self.attribute(&id).is_some()
+    }
+
+    /// Attribute of the table that has the same name as a tag ID. (All tables that can get tags
+    /// with any name have notes, but these aren't part of our data.)
+    fn attribute(&self, id: &TagId) -> Option<Sv> {
+        match id {
+            TagId::Str(s) if &s[..] == b"NOTES" => Some(Sv::Int(1)),
+            TagId::Str(s) if is_special(s) => self.get(&s.to_text()).defined(),
+            _ => None,
+        }
     }
 
     /// `if ($$table{$tagID})`: unlike [`TagTable::contains`], false for a tag which is defined
@@ -330,7 +341,7 @@ impl TagTable {
         match self.tags.borrow().get(id) {
             Some(Slot::Raw(n)) => matches!(n.kind(), Kind::Hash | Kind::List) || n.to_sv().truthy(),
             Some(_) => true,
-            None => matches!(id, TagId::Str(s) if is_special(s) && self.flag(&s.to_text())),
+            None => self.attribute(id).is_some_and(|v| v.truthy()),
         }
     }
 

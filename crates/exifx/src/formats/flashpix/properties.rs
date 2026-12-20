@@ -237,7 +237,7 @@ impl Reader<'_> {
                 if !(is_text && no_pad) {
                     len = (len + 3) & 0xffff_fffc;
                 }
-                if is_text { self.decode(et, data, format).before_null().into() } else { Sv::bin(data) }
+                if is_text { self.decode(et, data, format).before_null().into() } else { data.into() }
             }
         };
         *pos = start + len;
