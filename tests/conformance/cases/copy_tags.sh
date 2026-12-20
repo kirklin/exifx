@@ -67,6 +67,17 @@ exiftool -o j.vrd -tagsFromFile $IMAGES/CanonVRD.vrd -CanonVRD
 exiftool -o k.jpg '-Comment<$ThumbnailImage' -tagsFromFile $IMAGES/Canon.jpg -ThumbnailImage a.jpg
 exiftool -a -G1 -s --System:all b.jpg c.jpg d.jpg e.jpg f.jpg g.xmp h.exif i.icc j.vrd k.jpg
 
+### copy-blocks-with-conditions
+cp $IMAGES/ExifTool.jpg a.jpg; cp $IMAGES/Writer.jpg b.jpg
+exiftool -b -XMP a.jpg > a.xmp; exiftool -b -ICC_Profile a.jpg > a.icc
+exiftool -b -EXIF a.jpg > a.exif; exiftool -b -IPTC a.jpg > a.iptc; exiftool -o b.xmp -Title=new
+exiftool '-XMP-<=a.xmp' -o c1.jpg a.jpg; exiftool '-XMP-<=a.icc' -o c2.jpg a.jpg
+exiftool '-ICC_Profile-<=a.icc' -o c3.jpg a.jpg; exiftool '-EXIF-<=a.exif' -o c4.jpg a.jpg
+exiftool '-IPTC-<=a.iptc' -o c5.jpg a.jpg; exiftool '-XMP-<=a.xmp' '-XMP<=b.xmp' -o c6.jpg a.jpg
+exiftool '-XMP-<=b.xmp' '-XMP<=b.xmp' -o c7.jpg a.jpg; exiftool '-EXIF-=' '-EXIF<=a.exif' -o c8.jpg b.jpg
+exiftool '-XMP-=' '-XMP<=b.xmp' -o c9.jpg b.jpg
+for i in 1 2 3 4 5 6 7 8 9; do exiftool -G1 -a -s -XMP -ICC_Profile -EXIF -IPTC c$i.jpg; done
+
 ### copy-dates-and-names
 cp $IMAGES/ExifTool.jpg a.jpg; cp $IMAGES/Canon.jpg b.jpg
 exiftool '-FileModifyDate<DateTimeOriginal' a.jpg
