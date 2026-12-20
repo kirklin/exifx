@@ -1,0 +1,3 @@
+# The same bytes on all systems: many files are embedded in the program or compared with its output
+* -text
+tests/images/* -diff

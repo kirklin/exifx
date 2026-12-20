@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build
+        run: cargo build --all-targets
+      - name: Clippy
+        run: cargo clippy --all-targets -- --deny warnings
+      - name: Test
+        run: cargo test
+
+  minimum-version:
+    name: Oldest supported version of Rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$version" --profile minimal
+          cargo "+$version" check --workspace --all-targets
+
+  compare:
+    name: Compare with ExifTool on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      EXIFTOOL_DIR: ${{ github.workspace }}/exiftool
+      EXIFX_CONFORM: ${{ github.workspace }}/conform
+      EXIFX_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: exifx
+      - name: Get ExifTool
+        uses: actions/checkout@v4
+        with:
+          repository: exiftool/exiftool
+          ref: "13.69"
+          path: exiftool
+      # (macOS has this module; without it, ExifTool can't read compressed files in archives)
+      - name: Install a Perl module
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libarchive-zip-perl
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      # the results of ExifTool take much longer than those of exifx
+      - name: Cache the results of ExifTool
+        uses: actions/cache@v4
+        with:
+          path: conform
+          key: conform-${{ runner.os }}-13.69-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}
+          restore-keys: conform-${{ runner.os }}-13.69-
+      - name: Clippy for the tools
+        working-directory: exifx
+        run: cargo clippy --package xtask -- --deny warnings
+      - name: Definitions of all tags
+        working-directory: exifx
+        run: cargo xtask definitions
+      - name: Conversions of all tags
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask tables --release
+      - name: Output for the test images
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask conform --all --release
+      - name: Test scripts of ExifTool
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask upstream --release --show
+      - name: Generated files
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask synth --release
+      - name: Damaged files
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask damage --release
