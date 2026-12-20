@@ -5,6 +5,8 @@
 pub mod ifd;
 pub mod image;
 pub mod lens;
+#[cfg(test)]
+mod tests;
 
 use crate::engine::binary::{get16u, get_rational64u};
 use crate::engine::charset::TextOrder;

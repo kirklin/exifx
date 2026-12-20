@@ -258,3 +258,109 @@ crate::subs! { "Image::ExifTool::GPS" =>
         to_degrees(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), coord)
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // (the expected values are from ExifTool)
+
+    #[test]
+    fn time_stamps() {
+        for (val, expected) in [
+            ("14 27 7.24", "14:27:07.24"),
+            ("12 0 0", "12:00:00"),
+            ("23 59 59.9999999999", "24:00:00"),
+            ("1.5 0 0", "01:30:00"),
+            ("5 61 0", "06:01:00"),
+            ("0 0 3600", "01:00:00"),
+            ("10", "10:00:00"),
+            ("", "00:00:00"),
+        ] {
+            assert_eq!(convert_time_stamp(&val.into()), expected, "{val}");
+        }
+        for (val, expected) in [
+            ("14:27:07.24", "14:27:07.24"),
+            ("14:27:07.123456789", "14:27:07.123457"),
+            ("14:27:09.99999999", "14:27:10"),
+            ("14:27:07", "14:27:07"),
+            ("abc", "abc"),
+        ] {
+            assert_eq!(print_time_stamp(&val.into()), expected, "{val}");
+        }
+    }
+
+    fn dms(format: Option<&str>, val: &str, kind: DmsFormat, reference: Option<&str>) -> String {
+        let mut et = ExifTool::new();
+        et.options.coord_format = format.map(str::to_string).into();
+        let v = to_dms(&et, &val.into(), kind, reference);
+        if v.is_undef() { "undef".into() } else { v.to_text() }
+    }
+
+    #[test]
+    fn degrees_minutes_seconds() {
+        use DmsFormat::*;
+        for (val, kind, reference, expected) in [
+            ("40.446", CoordFormat, Some("N"), "40 deg 26' 45.60\" N"),
+            ("-40.446", CoordFormat, Some("N"), "40 deg 26' 45.60\" S"),
+            ("-79.98", CoordFormat, Some("E"), "79 deg 58' 48.00\" W"),
+            ("-40.446", CoordFormat, None, "40 deg 26' 45.60\""),
+            ("72.99999999", CoordFormat, Some("N"), "73 deg 0' 0.00\" N"), // (not 60")
+            ("40.446", Plain, None, "40 26 45.5999999999926"),
+            ("0", Plain, Some("N"), "0 0 0 N"),
+            ("0.5", Plain, None, "0 30 0"),
+            ("-40.446", Signed, None, "-40 -26 -45.5999999999926"),
+            ("40.446", Xmp, Some("N"), "40,26.76N"),
+            ("-79.5", Xmp, Some("E"), "79,30.0W"),
+            ("12", Xmp, Some("N"), "12,0.0N"),
+            ("59.99999999999", Xmp, Some("N"), "60,0.0N"),
+            ("", CoordFormat, Some("N"), ""),
+            ("", Xmp, Some("N"), "undef"),
+        ] {
+            assert_eq!(dms(None, val, kind, reference), expected, "{val} {kind:?} {reference:?}");
+        }
+    }
+
+    #[test]
+    fn coordinate_formats() {
+        for (format, north, south, unsigned) in [
+            ("%.6f", "40.446000 N", "40.446000 S", "40.446000"),
+            ("%+.6f", "+40.446000", "-40.446000", "40.446000"),
+            ("%-.6f", "40.446000", "-40.446000", "40.446000"),
+            ("%d %d %.4f", "40 26 45.6000 N", "40 26 45.6000 S", "40 26 45.6000"),
+            ("%d deg %.4f min", "40 deg 26.7600 min N", "40 deg 26.7600 min S", "40 deg 26.7600 min"),
+            ("%.6f%%", "40.446000% N", "40.446000% S", "40.446000%"),
+            ("%+d %.3f", "+40 26.760", "-40 26.760", "40 26.760"),
+            ("none", "none N", "none S", "none"),
+        ] {
+            let text = |val: &str, reference| dms(Some(format), val, DmsFormat::CoordFormat, reference);
+            assert_eq!(text("40.446", Some("N")), north);
+            assert_eq!(text("-40.446", Some("N")), south);
+            assert_eq!(text("-40.446", None), unsigned);
+        }
+    }
+
+    #[test]
+    fn decimal_degrees() {
+        let both = "40 deg 26' 46.30\" N, 79 deg 58' 56\" W";
+        for (val, signed, coord, expected) in [
+            ("40 26 46.3 N", true, None, "40.4461944444444"),
+            ("40 26 46.3 S", true, None, "-40.4461944444444"),
+            ("40.446S", true, None, "-40.446"),
+            ("-40.446", true, None, "-40.446"),
+            ("-40.446", false, None, "40.446"),
+            (both, true, Some(Coord::Lat), "40.4461944444444"),
+            (both, true, Some(Coord::Lon), "-79.9822222222222"),
+            ("40,26.7717N", true, None, "40.446195"),
+            ("12 South", true, None, "-12"),
+            ("5 US", true, None, "5"),
+            ("0 S", true, None, "0"),
+            ("40 30", false, None, "40.5"),
+            ("1e2", false, None, "1.03333333333333"),
+            ("undef undef undef", false, None, ""),
+            ("abc", true, None, ""),
+        ] {
+            assert_eq!(to_degrees(&val.into(), signed, coord).to_text(), expected, "{val}");
+        }
+    }
+}
