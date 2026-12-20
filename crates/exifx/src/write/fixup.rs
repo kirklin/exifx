@@ -33,6 +33,8 @@ pub struct Fixup {
     /// Amount to shift offsets (relative to `start`).
     pub shift: Cell<i64>,
     pointers: RefCell<Vec<(Kind, Vec<i64>)>>,
+    /// `exists $$fixup{Pointers}`: a pointer has been added, or contained fixups were applied.
+    has_pointers: Cell<bool>,
     fixups: RefCell<Vec<FixupRef>>,
 }
 
@@ -49,6 +51,7 @@ impl Fixup {
             start: self.start.clone(),
             shift: self.shift.clone(),
             pointers: self.pointers.clone(),
+            has_pointers: self.has_pointers.clone(),
             fixups: RefCell::new(self.fixups.borrow().iter().map(|f| f.deep_clone()).collect()),
         })
     }
@@ -81,6 +84,7 @@ impl Fixup {
     }
 
     fn push(&self, kind: Kind, list: &[i64]) {
+        self.has_pointers.set(true);
         let mut p = self.pointers.borrow_mut();
         match p.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, l)) => l.extend_from_slice(list),
@@ -120,7 +124,11 @@ impl Fixup {
             set_order(save);
         }
         // recurse into contained fixups
-        for f in self.fixups.take() {
+        let fixups = self.fixups.take();
+        if !fixups.is_empty() {
+            self.has_pointers.set(true);
+        }
+        for f in fixups {
             // adjust the subfixup start and shift
             f.add_start(start);
             f.add_shift(shift - start);
@@ -129,6 +137,7 @@ impl Fixup {
             for (kind, list) in f.pointers.take() {
                 self.push(kind, &list);
             }
+            f.has_pointers.set(false);
         }
         self.start.set(0);
         self.shift.set(0);
@@ -141,10 +150,14 @@ impl Fixup {
         self.pointers.borrow().iter().all(|(_, l)| l.is_empty())
     }
 
+    /// Is there a pointer with this marker? (As in ExifTool, contained fixups are only
+    /// considered if this one has pointers too.)
+    ///
     /// @perl Image::ExifTool::Fixup::HasMarker
     pub fn has_marker(&self, marker: &str) -> bool {
-        self.pointers.borrow().iter().any(|(k, _)| is_marker(k, marker))
-            || self.fixups.borrow().iter().any(|f| f.has_marker(marker))
+        self.has_pointers.get()
+            && (self.pointers.borrow().iter().any(|(k, _)| is_marker(k, marker))
+                || self.fixups.borrow().iter().any(|f| f.has_marker(marker)))
     }
 
     /// Set all pointers with a marker to a value. `offset` is the start of the data
@@ -250,5 +263,18 @@ mod tests {
         assert!(!f.is_empty());
         f.retain_marker("Other");
         assert!(f.is_empty());
+    }
+
+    /// `HasMarker` returns 0 for a fixup without pointers of its own.
+    #[test]
+    fn markers_of_contained_fixups() {
+        set_order(Order::Little);
+        let (f, sub) = (Fixup::new(), Fixup::new());
+        sub.add_marked(0, "Some_Image");
+        f.add_fixup(&sub);
+        assert!(sub.has_marker("Image") && sub.has_marker("Some_Image") && !sub.has_marker("mage"));
+        assert!(!f.has_marker("Image") && !f.deep_clone().has_marker("Image"));
+        f.apply(&mut [0; 4]);
+        assert!(f.has_marker("Image") && f.deep_clone().has_marker("Image") && !sub.has_marker("Image"));
     }
 }

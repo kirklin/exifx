@@ -95,7 +95,7 @@ impl TagId {
 /// Value of a string that is exactly how Perl would print an integer.
 fn canonical_int(s: &[u8]) -> Option<i64> {
     let digits = s.strip_prefix(b"-").unwrap_or(s);
-    if digits.is_empty() || digits.len() > 18 || !digits.iter().all(u8::is_ascii_digit) {
+    if digits.is_empty() || digits.len() > 19 || !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
     if digits[0] == b'0' && s.len() > 1 {
@@ -123,9 +123,20 @@ impl fmt::Debug for TagId {
 }
 
 macro_rules! tag_id_int {
-    ($($t:ty),*) => { $(impl From<$t> for TagId { fn from(v: $t) -> TagId { TagId::Int(v as i64) } })* };
+    ($($t:ty),*) => { $(impl From<$t> for TagId { fn from(v: $t) -> TagId { TagId::Int(v.into()) } })* };
 }
-tag_id_int!(i8, i16, i32, i64, u8, u16, u32, u64, usize);
+tag_id_int!(i8, i16, i32, i64, u8, u16, u32);
+
+impl From<u64> for TagId {
+    fn from(v: u64) -> TagId {
+        i64::try_from(v).map_or_else(|_| TagId::Str(v.to_string().into()), TagId::Int)
+    }
+}
+impl From<usize> for TagId {
+    fn from(v: usize) -> TagId {
+        TagId::from(v as u64)
+    }
+}
 
 impl From<PStr> for TagId {
     fn from(s: PStr) -> TagId {
@@ -553,6 +564,7 @@ macro_rules! tag_info {
             /// Set any attribute by its Perl name. Setting undef removes it.
             pub fn set(&self, key: &str, v: impl Into<Sv>) {
                 let v: Sv = v.into();
+                self.extra_set(key, Sv::Undef);
                 match key {
                     $( $sk => *self.$sf.borrow_mut() = v.defined().map(|v| v.to_pstr()), )*
                     $( $ik => self.$if_.set(if v.is_undef() { NONE } else { v.to_int() }), )*
@@ -574,7 +586,7 @@ macro_rules! tag_info {
                 }
             }
 
-            /// Names of the attributes that are defined.
+            /// Names of all attributes.
             pub fn keys(&self) -> Vec<PStr> {
                 let mut k: Vec<PStr> = Vec::new();
                 $( if self.$sf.borrow().is_some() { k.push($sk.into()); } )*
@@ -585,13 +597,18 @@ macro_rules! tag_info {
                         k.push(n.into());
                     }
                 }
-                k.extend(self.extra.borrow().iter().map(|(n, _)| n.clone()));
+                for (n, _) in self.extra.borrow().iter() {
+                    if !k.contains(n) {
+                        k.push(n.clone());
+                    }
+                }
                 k
             }
 
             /// Set an attribute from the static data.
             pub(crate) fn set_node(&self, key: &str, n: Node) {
                 match key {
+                    _ if n.kind() == Kind::Undef => self.set_undef(key),
                     $( $sk => *self.$sf.borrow_mut() = Some(n.to_pstr()), )*
                     $( $ik => self.$if_.set(n.to_int()), )*
                     $( $ck => *self.$cf.borrow_mut() = Conv::from_sv(&n.to_sv()), )*
@@ -655,6 +672,13 @@ impl TagInfo {
         let t = TagInfo::default();
         t.set_name(name);
         t
+    }
+
+    /// `$name ? { Name => $name } : { }`: a definition given by its name. Without one, the name
+    /// is made from the ID when the tag is added to a table.
+    pub fn named(name: impl Into<PStr>) -> TagInfo {
+        let name = name.into();
+        if name.truthy() { TagInfo::new(name) } else { TagInfo::default() }
     }
 
     pub fn name(&self) -> PStr {
@@ -769,9 +793,21 @@ impl TagInfo {
         self.inhibit.borrow().clone()
     }
 
-    /// `exists $$tagInfo{$key}`
+    /// `defined $$tagInfo{$key}`
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_defined()
+    }
+
+    /// `exists $$tagInfo{$key}`: also true for attributes which are undefined on purpose, such
+    /// as `PrintConv => undef` to avoid the default conversion of the table.
+    pub fn exists(&self, key: &str) -> bool {
+        self.extra.borrow().iter().any(|(k, _)| *k == key) || self.has(key)
+    }
+
+    /// Define an attribute as undef. (It is in `extra`, even if there is a field for it.)
+    fn set_undef(&self, key: &str) {
+        self.set(key, Sv::Undef);
+        self.extra.borrow_mut().push((key.into(), Sv::Undef));
     }
 
     /// Truth of any attribute: `if ($$tagInfo{LongBinary})`.
@@ -822,7 +858,8 @@ impl TagInfo {
         match v {
             Sv::Hash(h) => {
                 for (k, v) in h.borrow().iter() {
-                    t.set(&k.to_text(), v.clone());
+                    let k = k.to_text();
+                    if v.is_undef() { t.set_undef(&k) } else { t.set(&k, v.clone()) }
                 }
             }
             Sv::Tag(src) => return (**src).clone(),
@@ -912,6 +949,36 @@ mod tests {
         }
         assert_eq!(TagId::from("0"), TagId::Int(0));
         assert_eq!(TagId::from("586.1").num(), 586.1);
+        // a number is always the same ID as its text
+        for n in [i64::MIN, -1, 999_999_999_999_999_999, 1_000_000_000_000_000_000, i64::MAX] {
+            assert_eq!(TagId::from(n), TagId::from(n.to_string()));
+        }
+        for n in [0, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
+            assert_eq!(TagId::from(n), TagId::from(n.to_string()));
+            assert_eq!(TagId::from(n).to_pstr(), n.to_string());
+        }
+    }
+
+    /// An attribute may be undefined to disable a default.
+    #[test]
+    fn undefined_attributes() {
+        let mut h = crate::perl::Hv::new();
+        h.insert("Name".into(), "Test".into());
+        h.insert("PrintConv".into(), Sv::Undef);
+        h.insert("Other".into(), Sv::Undef);
+        let t = TagInfo::from_sv(&Sv::hash(h)).clone();
+        assert!(t.exists("PrintConv") && !t.has("PrintConv") && t.print_conv().is_none());
+        assert!(t.exists("Other") && !t.exists("ValueConv") && t.exists("Name"));
+        assert_eq!(t.keys().len(), 3);
+        t.set("PrintConv", "$val");
+        assert_eq!(t.keys().len(), 3);
+        assert!(t.has("PrintConv") && t.get("PrintConv").to_text() == "$val");
+        t.delete("PrintConv");
+        t.delete("Other");
+        assert!(!t.exists("PrintConv") && !t.exists("Other"));
+        // PrintConv of Nikon tag 0x001d, whose table has a PRINT_CONV
+        let t = crate::engine::table::table("Nikon::Main").info(0x1d).unwrap();
+        assert!(t.exists("PrintConv") && t.print_conv().is_none());
     }
 
     #[test]

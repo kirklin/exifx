@@ -345,12 +345,14 @@ impl ExifTool {
         // delete all DataMember variables (lower-case names)
         self.members.retain(|k, _| !k.iter().any(u8::is_ascii_lowercase));
         self.state.clear();
+        self.cleanup.clear();
         // reset static variables
         let utc = self.options.keep_utc_time.clone();
         let res = self.options.system_time_res.to_int();
         globals::with(|g| {
             g.keep_utc_time = utc;
             g.system_time_res = res;
+            g.file_descriptions.clear();
         });
         self.found_tags = None;
         self.exif_data = None;
@@ -385,6 +387,7 @@ impl ExifTool {
         self.low_priority_dir.clear();
         self.low_priority_dir.insert("PreviewIFD".into());
         self.tiff_type = PStr::EMPTY;
+        self.members.remove(&b"FMT_EXPR"[..]);
         self.has_doc.clear();
         for k in ["Make", "Model", "CameraType", "FileType"] {
             self.set(k, "");
@@ -450,8 +453,17 @@ impl ExifTool {
                 b"DOC_COUNT" => return self.doc_count = v.to_int(),
                 b"SET_GROUP0" => return self.set_group0 = opt(v),
                 b"SET_GROUP1" => return self.set_group1 = opt(v),
+                b"NUM_FOUND" => return self.num_found = v.to_int(),
                 b"PRIORITY_DIR" => return self.priority_dir = v.to_pstr(),
                 b"EXIF_DATA" => return self.exif_data = opt(v),
+                b"EXIF_POS" => return self.exif_pos = v.defined().map(|v| v.to_int()),
+                b"FIRST_EXIF_POS" => return self.first_exif_pos = v.defined().map(|v| v.to_int()),
+                b"FILE_SEQUENCE" => return self.file_sequence = v.to_int(),
+                b"FILES_WRITTEN" => return self.files_written = v.to_int(),
+                b"PATH" => {
+                    self.path = v.as_list().map(|l| l.iter().map(Sv::to_pstr).collect()).unwrap_or_default();
+                    return;
+                }
                 b"CHANGED" => return self.w.changed = v.to_int(),
                 _ => {}
             }

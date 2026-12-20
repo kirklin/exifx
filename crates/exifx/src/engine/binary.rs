@@ -509,7 +509,7 @@ fn items<'a>(
     }
     let size = size.unwrap_or_else(|| (d.len() as i64).saturating_sub(offset));
     let mut count = match count {
-        Some(n) if n == 0.0 => return Err(Sv::Str(PStr::EMPTY)),
+        Some(0.0) => return Err(Sv::Str(PStr::EMPTY)),
         None if size < len => return Err(Sv::Str(PStr::EMPTY)),
         None => (size / len) as f64,
         Some(n) => n,

@@ -301,7 +301,8 @@ impl ExifTool {
             let conv = match stage {
                 Stage::ValueConv => info.value_conv(),
                 // use PRINT_CONV from tag table if PrintConv doesn't exist
-                Stage::PrintConv => info.print_conv().or_else(|| info.table()?.print_conv()),
+                Stage::PrintConv if info.exists("PrintConv") => info.print_conv(),
+                Stage::PrintConv => info.table().and_then(|t| t.print_conv()),
             };
             let (conv, binary) = match conv {
                 Some(c) => (Some(c), false),

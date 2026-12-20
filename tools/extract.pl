@@ -224,6 +224,12 @@ survey($rootRef{$_}, [ $_ ]) foreach @roots;
 
 my (%anon, $anonCount);
 
+# key of a hash (a reference used as a key is replaced by the name of the variable)
+sub key_name {
+    my $key = shift;
+    return $key =~ /^[A-Z]+\((0x[0-9a-f]+)\)$/ && $root{hex $1} || $key;
+}
+
 sub is_text { my $s = shift; return utf8::decode(my $t = $s) }
 
 sub jstr {
@@ -314,7 +320,8 @@ sub json {
         foreach (sort_keys($ref)) {
             next if is_doc($path, $_, $$ref{$_});
             my $v = json($$ref{$_}, [ @$path, $_ ]);
-            push @items, $odd ? '[' . jval_str($_) . ",$v]" : jstr($_) . ":$v";
+            my $k = key_name($_);
+            push @items, $odd ? '[' . jval_str($k) . ",$v]" : jstr($k) . ":$v";
         }
         my $j = join ',', @items;
         return $odd ? "{\"\$hash\":[$j]}" : "{$j}";
@@ -342,7 +349,7 @@ sub write_root {
         $$fh .= '{"hash":' . jstr($n) . "}\n";
         foreach (sort_keys($ref)) {
             next if is_doc([ $name ], $_, $$ref{$_});
-            $$fh .= '[' . jval_str($_) . ',' . json($$ref{$_}, [ $name, $_ ]) . "]\n";
+            $$fh .= '[' . jval_str(key_name($_)) . ',' . json($$ref{$_}, [ $name, $_ ]) . "]\n";
         }
     } elsif ($t eq 'ARRAY') {
         $$fh .= '{"array":' . jstr($n) . "}\n";
@@ -391,10 +398,10 @@ load_dir('Lang');
         (my $m = $_) =~ s{^Image/(ExifTool/)?}{};
         $t .= '[' . jstr($m) . ',[' . join(',', map jstr($_), @d) . "]]\n" if @d;
     }
-    # tables that are defined in the .pl files
+    # tables that are defined in the .pl files, and those of other modules in ExifTool.pm
     $t .= qq({"hash":"module/tables"}\n);
-    foreach (sort grep /\.pl$/, keys %source) {
-        my @t = $source{$_} =~ /^%(Image::ExifTool::[\w:]+)\s*=/mg or next;
+    foreach (sort grep m{^Image/ExifTool\.pm$|\.pl$}, keys %source) {
+        my @t = $source{$_} =~ /^%(Image::ExifTool::\w+::[\w:]+)\s*=/mg or next;
         (my $m = $_) =~ s{^Image/(ExifTool/)?}{};
         $t .= '[' . jstr($m) . ',[' . join(',', map jstr($_), @t) . "]]\n";
     }

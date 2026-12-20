@@ -150,20 +150,17 @@ impl ExifTool {
         let out = self.options.text_out.clone();
         // generate hex number if tagID is numerical
         // (Note: ExifTool looks for ID_FMT in the wrong place, so it is always hex)
-        let mut hex = match id {
-            Some(TagId::Int(n @ 0..)) => Some(format!("0x{n:04x}")),
-            _ => None,
-        };
+        let mut hex = id.filter(|i| i.is_digits()).map(TagId::to_hex);
         let id = id.map_or_else(|| PStr::from("Unknown"), TagId::to_pstr);
         // get tag name
-        let tag: PStr = if let Some(n) = info.map(|t| t.name()).filter(|n| !n.is_empty()) {
+        let tag: PStr = if let Some(n) = info.map(|t| t.name()).filter(PStr::truthy) {
             n
-        } else if let Some(n) = parms.name.clone().filter(|n| !n.is_empty()) {
+        } else if let Some(n) = parms.name.clone().filter(PStr::truthy) {
             // (used for PNG Plus FPX tags)
             hex = None;
             n
         } else {
-            let prefix = parms.table.map(|t| t.tag_prefix()).filter(|p| !p.is_empty());
+            let prefix = parms.table.map(|t| t.tag_prefix()).filter(PStr::truthy);
             if prefix.is_some() || hex.is_some() {
                 let p = prefix.unwrap_or_else(|| "Unknown".into());
                 let n = hex.as_ref().map_or_else(|| id.clone(), PStr::from);
@@ -211,8 +208,8 @@ impl ExifTool {
 
         // Level 2: print detailed information about the tag
         let extra = parms.extra.as_ref();
-        let format = parms.format.as_ref().filter(|f| !f.is_empty());
-        let has_extra = extra.is_some_and(|e| !e.is_empty());
+        let format = parms.format.as_ref().filter(|f| f.truthy());
+        let has_extra = extra.is_some_and(|e| e.truthy());
         if verbose > 1 && (has_extra || format.is_some() || data.is_some() || size.is_some() || id.contains(&b'/')) {
             let mut line = format!("{indent}- Tag ");
             match &hex {
@@ -229,29 +226,30 @@ impl ExifTool {
                     line += "'";
                 }
             }
-            if let Some(e) = extra {
-                line += &e.to_text();
-            }
+            let mut line = line.into_bytes();
+            line.extend_from_slice(extra.map_or(&[], |e| e));
+            let mut rest = String::new();
             if format.is_some() || size.is_some() {
-                line += " (";
+                rest += " (";
                 if let Some(n) = size {
-                    line += &format!("{n} bytes");
+                    rest += &format!("{n} bytes");
                     if format.is_some() {
-                        line += ", ";
+                        rest += ", ";
                     }
                 }
                 if let Some(f) = format {
-                    line += &f.to_text();
+                    rest += &f.to_text();
                     if let Some(n) = parms.count.filter(|n| *n != 0) {
-                        line += &format!("[{n}]");
+                        rest += &format!("[{n}]");
                     }
                 }
-                line.push(')');
+                rest.push(')');
             }
             if verbose > 2 && data.is_some() {
-                line.push(':');
+                rest.push(':');
             }
-            line.push('\n');
+            rest.push('\n');
+            line.extend_from_slice(rest.as_bytes());
             out.write(line);
         }
 

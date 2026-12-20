@@ -2,6 +2,7 @@
 //! The part of the test tools that calls exifx as a library. It is started by the tasks
 //! in `xtask` (see docs/TESTING.md) and isn't meant to be used directly.
 
+mod definitions;
 mod progress;
 mod tables;
 mod value;
@@ -11,6 +12,7 @@ fn main() {
     let task = args.next().unwrap_or_default();
     let args: Vec<String> = args.collect();
     let run: fn(&[String]) = match task.as_str() {
+        "definitions" => definitions::main,
         "tables" => tables::main,
         _ => {
             eprintln!("Use `cargo xtask` to run the test tools.");

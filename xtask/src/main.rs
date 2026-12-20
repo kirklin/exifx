@@ -2,6 +2,7 @@
 //! Development tasks: `cargo xtask TASK`.
 
 mod conform;
+mod definitions;
 mod ledger;
 mod tables;
 mod util;
@@ -12,6 +13,8 @@ Usage: cargo xtask TASK [OPTIONS]
 Tasks:
   conform   compare the output of exifx with that of ExifTool
   tables    compare the conversions of all tags with those of ExifTool
+  definitions
+            compare the definitions of all tags with those of ExifTool
   ledger    show which subroutines of ExifTool have been ported
   extract   regenerate the data in crates/exifx/data from ExifTool
 
@@ -25,6 +28,7 @@ fn main() {
     let ok = match task.as_str() {
         "conform" => conform::main(&args),
         "tables" => tables::main(&args),
+        "definitions" => definitions::main(&args),
         "ledger" => ledger::main(&args),
         "extract" => extract(),
         _ => {

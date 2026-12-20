@@ -10,6 +10,7 @@ use super::globals;
 use super::tag::{code_from_sv, Conv, Groups, GroupsRef, SubDir, TagId, TagInfo, TagRef};
 use crate::data::{Kind, Node};
 use crate::pdata;
+use crate::perl::eval::package_hash;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
@@ -262,9 +263,26 @@ impl TagTable {
         }
     }
 
+    /// Names of all table attributes.
+    pub fn attributes(&self) -> Vec<PStr> {
+        let names = ["TABLE_NAME", "SHORT_NAME", "GROUPS"];
+        let typed = [
+            "PROCESS_PROC", "WRITE_PROC", "CHECK_PROC", "LANG_INFO", "FORMAT", "PRIORITY", "FIRST_ENTRY", "TAG_PREFIX",
+            "VARS",
+        ];
+        let typed = names.into_iter().filter(|_| !self.is_struct).chain(typed.into_iter().filter(|k| self.has(k)));
+        let special = self.special.borrow();
+        typed.map(PStr::from).chain(special.iter().map(|(k, _)| k.clone())).collect()
+    }
+
     /// `defined $$table{$key}` for a table attribute.
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_defined()
+    }
+
+    /// `exists $$table{$key}` for a table attribute: `NAMESPACE` may be undefined on purpose.
+    pub fn exists(&self, key: &str) -> bool {
+        self.special.borrow().iter().any(|(k, _)| *k == key) || self.has(key)
     }
 
     /// `if ($$table{$key})` for a table attribute.
@@ -728,7 +746,7 @@ pub fn raw_table(name: &str) -> Option<Table> {
         t.fill_from_node(n);
     } else {
         // tables may also be defined in configuration files
-        let v = crate::perl::eval::package_hash(name)?;
+        let v = package_hash(name)?;
         t.fill_from_sv(&v);
     }
     globals::with(|g| g.raw_tables.insert(name.into(), t));
@@ -742,6 +760,7 @@ pub fn define_table(name: &str) -> Table {
     globals::with(|g| {
         g.raw_tables.insert(name.into(), t);
         g.tables.remove(name.as_bytes());
+        g.short_names.clear();
     });
     t
 }
@@ -752,7 +771,15 @@ pub fn define_table(name: &str) -> Table {
 /// # Panics
 /// If there is no such table. The names in the source are checked by a test.
 pub fn table(name: &str) -> Table {
-    get_tag_table(format!("Image::ExifTool::{name}")).unwrap_or_else(|| panic!("no tag table {name}"))
+    if let Some(t) = globals::with(|g| g.short_names.get(name.as_bytes()).copied()) {
+        return t;
+    }
+    let t = get_tag_table(format!("Image::ExifTool::{name}")).unwrap_or_else(|| panic!("no tag table {name}"));
+    // (GetTagTable has more to do each time for the Composite table)
+    if name != "Composite" {
+        globals::with(|g| g.short_names.insert(name.into(), t));
+    }
+    t
 }
 
 /// Get a tag table by its full name, loading its module if necessary.
@@ -786,16 +813,18 @@ pub fn get_tag_table(name: impl AsRef<[u8]>) -> Option<Table> {
 }
 
 fn load_table(name: &str) -> Option<Table> {
-    if name.is_empty() {
+    if !PStr::from(name).truthy() {
         return None;
     }
-    // load the module for this table
-    if let Some((module, _)) = name.rsplit_once("::") {
-        if module != "Image::ExifTool" {
+    if let Some((module, _)) = name.rsplit_once("::").filter(|(m, _)| *m != "Image::ExifTool") {
+        let known = Node::root(name).is_some();
+        // (a few tables of JPEG and JFIF are in ExifTool.pm, others in configuration files)
+        let loaded = if known { defined_in(name, "ExifTool.pm") } else { package_hash(name).is_some() };
+        if !loaded {
+            // load the module for this table
             require(module);
-            // tables which are in separate files
-            let in_file = |f: &str| crate::data::Node::root(name).is_some() && defined_in(name, f);
-            if module == "Image::ExifTool::XMP" && in_file("XMP2.pl") {
+            // load additional modules if required
+            if module == "Image::ExifTool::XMP" && (!known || defined_in(name, "XMP2.pl")) {
                 require("Image/ExifTool/XMP2.pl");
             } else if name == "Image::ExifTool::QuickTime::Stream" {
                 require("Image/ExifTool/QuickTimeStream.pl");
@@ -837,12 +866,7 @@ fn load_table(name: &str) -> Option<Table> {
     }
     // generate a tag prefix for unknown tags if necessary
     if t.0.tag_prefix.borrow().is_none() {
-        let p = name.split_once("::").and_then(|(_, r)| r.split_once("::")).map_or(name, |(_, r)| r);
-        let p = match p.rfind("::Main") {
-            Some(i) if name.starts_with("Image::") => &p[..i],
-            _ => p,
-        };
-        *t.0.tag_prefix.borrow_mut() = Some(p.replace("::", "_").into());
+        *t.0.tag_prefix.borrow_mut() = Some(default_prefix(name).into());
     }
     // (SetupTagTable is done for each tag as it is used)
     // add any user-defined tags (except Composite tags, which are handled specially)
@@ -855,7 +879,7 @@ fn load_table(name: &str) -> Option<Table> {
                     match def {
                         // (a conditional list isn't a hash, so Perl uses it as a name)
                         Sv::Hash(_) | Sv::Tag(_) => add_tag_to_table(t, id, TagInfo::from_sv(def), true),
-                        other => add_tag_to_table(t, id, TagInfo::new(other.to_pstr()), true),
+                        other => add_tag_to_table(t, id, TagInfo::named(other.to_pstr()), true),
                     };
                 }
             }
@@ -868,17 +892,30 @@ fn load_table(name: &str) -> Option<Table> {
     Some(t)
 }
 
-/// Is a table defined in one of the `.pl` files that are loaded separately?
+/// Is a table defined in this file? This is known for the files in `module/tables`: `.pl` files,
+/// and ExifTool.pm for the tables of other modules.
 fn defined_in(name: &str, file: &str) -> bool {
     pdata!("module/tables").lookup(file).is_some_and(|l| l.items().any(|n| n.text() == name))
 }
 
+/// The part of a table name after the main module: "Canon::Main" for
+/// "Image::ExifTool::Canon::Main" (`/Image::.*?::(.*)/`).
+fn after_module(name: &str) -> Option<&str> {
+    let (_, rest) = name.split_once("Image::")?;
+    rest.split_once("::").map(|(_, r)| r)
+}
+
 /// Default group name for a table: "Canon" for "Image::ExifTool::Canon::Main".
 fn module_group(name: &str) -> &str {
-    let Some(rest) = name.strip_prefix("Image::") else { return name };
-    match rest.split_once("::") {
-        Some((_, r)) => r.split(':').next().unwrap_or(r),
-        None => name,
+    after_module(name).map_or(name, |r| r.split(':').next().unwrap_or(r))
+}
+
+/// Default prefix for the names of unknown tags: "Canon" for "Image::ExifTool::Canon::Main",
+/// "Canon_ShotInfo" for "Image::ExifTool::Canon::ShotInfo".
+fn default_prefix(name: &str) -> String {
+    match after_module(name) {
+        Some(r) => r.rfind("::Main").map_or(r, |i| &r[..i]).replace("::", "_"),
+        None => name.to_string(),
     }
 }
 

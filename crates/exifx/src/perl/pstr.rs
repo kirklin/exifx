@@ -353,7 +353,8 @@ mod tests {
         let s = PStr::from("abcdef");
         assert_eq!(s.slice(2..4), "cd");
         assert_eq!(s.slice(4..100), "ef");
-        assert_eq!(s.slice(5..2), "");
+        let (start, end) = (5, 2);
+        assert_eq!(s.slice(start..end), "");
         assert_eq!(s.slice(..=1), "ab");
         assert_eq!(s.slice(..=usize::MAX), "abcdef");
         assert_eq!(s.substr(-2, 1), "e");

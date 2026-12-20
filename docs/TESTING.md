@@ -10,6 +10,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo test` | unit tests; needs neither Perl nor ExifTool |
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
+| `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 
 `cargo xtask TASK --help` lists the options of a task.
 
@@ -56,3 +57,14 @@ compared. The report names the file with the data, which is next to the test cas
 
 `tools/testing/tables.pl` writes the values with the results of ExifTool to
 `$EXIFX_CONFORM/tables`. It describes the format of the files.
+
+## Definitions of all tags: `definitions`
+
+The tag tables are extracted from ExifTool by `tools/extract.pl`, compiled into the library, and
+converted to typed definitions when they are used. Modules also change tables when they are
+loaded. This test loads all tables in both programs and compares each attribute of each tag.
+
+```sh
+cargo xtask definitions                    # everything, about a second
+cargo xtask definitions -n 50 XMP::crd     # one table, with more of the differences
+```

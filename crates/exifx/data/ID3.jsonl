@@ -282,8 +282,8 @@
 ["XSOP","PerformerSortOrder"]
 ["XSOT","TitleSortOrder"]
 {"hash":"ID3.pm/otherTable"}
-["HASH(0x7b3263b378)","Image::ExifTool::ID3::v2_4"]
-["HASH(0x7b3263b720)","Image::ExifTool::ID3::v2_3"]
+["Image::ExifTool::ID3::v2_3","Image::ExifTool::ID3::v2_4"]
+["Image::ExifTool::ID3::v2_4","Image::ExifTool::ID3::v2_3"]
 {"hash":"ID3.pm/pictureType"}
 ["0","Other"]
 ["1","32x32 PNG Icon"]

@@ -5,9 +5,9 @@ use super::out::OutFile;
 use super::table::{add_tag_to_table, get_tag_table, require};
 use super::tag::TagInfo;
 use super::{globals, ExifTool};
+use crate::data::Node;
 use crate::pdata;
 use crate::perl::{warn, HashRef, Hv, PStr, Sv};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 macro_rules! options {
@@ -154,7 +154,7 @@ options! {
     time_zone "TimeZone" Sv::Undef;
     undef_tags "UndefTags" Sv::Undef;
     unknown "Unknown" Sv::Int(0);
-    user_param "UserParam" Sv::hash(Hv::new());
+    user_param "UserParam" default_user_param();
     validate "Validate" Sv::Undef;
     verbose "Verbose" Sv::Int(0);
     windows_long_path "WindowsLongPath" Sv::Int(0);
@@ -165,10 +165,24 @@ options! {
     xmp_shorthand "XMPShorthand" Sv::Int(0);
 }
 
+/// Default value of `UserParam`. ExifTool changes this hash in place, so parameters stay
+/// defined after `ClearOptions`, and are the same in all ExifTool objects.
+fn default_user_param() -> Sv {
+    globals::with(|g| Sv::Hash(g.user_param.clone()))
+}
+
 impl Options {
     /// `exists $$options{$name}`
     fn exists(&self, name: &str) -> bool {
         self.get(name).is_some() || matches!(name, "Group#" | "TextOut")
+    }
+
+    /// `AvailableOptions()`: name, default value and description of all options. (The fourth
+    /// item is true for those that aren't listed by `exiftool -api`.)
+    ///
+    /// @perl Image::ExifTool::AvailableOptions
+    pub fn available() -> Node {
+        pdata!("@ExifTool.pm/availableOptions")
     }
 
     /// All settings that aren't API options ("Group1" etc.).
@@ -295,7 +309,8 @@ impl ExifTool {
                         self.options.request_tags.push(Sv::from(tag.to_ascii_lowercase()));
                     }
                     // add requested groups with trailing colon
-                    for g in grps.split(|&b| b == b':').filter(|_| !grps.is_empty()) {
+                    let last = grps.iter().rposition(|&b| b != b':').map_or(0, |i| i + 1);
+                    for g in grps[..last].split(|&b| b == b':').filter(|_| last > 0) {
                         let g = [&g.to_ascii_lowercase()[..], b":"].concat();
                         self.options.request_tags.push(Sv::from(g));
                     }
@@ -489,7 +504,7 @@ impl ExifTool {
                 let lc = PStr::from(k.to_ascii_lowercase());
                 params.insert(lc.clone(), h[k].clone());
                 table.remove(&lc);
-                add_tag_to_table(table, lc, TagInfo::new(k), false);
+                add_tag_to_table(table, lc, TagInfo::named(k), false);
             }
             self.options.user_param = Sv::hash(params);
             return old;
@@ -497,26 +512,25 @@ impl ExifTool {
         let clean = |s: &[u8]| -> Vec<u8> {
             s.iter().copied().filter(|b| b.is_ascii_alphanumeric() || b"-_#".contains(b)).collect()
         };
-        // (don't change a hash that may be shared with saved options)
-        let params: HashRef = Rc::new(RefCell::new(match self.options.user_param.as_hash() {
-            Some(h) => h.clone(),
-            None => Hv::new(),
-        }));
+        // (this is changed in place, even if it is shared with saved options)
+        let params: HashRef = match &self.options.user_param {
+            Sv::Hash(h) => h.clone(),
+            _ => Rc::default(),
+        };
         let text = new.to_pstr();
         let (mut key, old) = match text.iter().position(|&b| b == b'=') {
             // set/reset single UserParam parameter
             Some(i) => {
-                let (name, force) = match text[..i].strip_suffix(b"^") {
-                    Some(n) => (clean(n), true),
-                    None => (clean(&text[..i]), false),
-                };
+                let name = &text[..i];
+                let force = name.strip_suffix(b"\n").unwrap_or(name).ends_with(b"^");
+                let name = clean(name);
                 let val = text.slice(i + 1..);
                 let key = name.to_ascii_lowercase();
                 table.remove(&key[..]);
                 let old = params.borrow().get(&key[..]).cloned().unwrap_or_default();
                 if !val.is_empty() || force {
                     params.borrow_mut().insert(PStr::from(&key), Sv::Str(val));
-                    add_tag_to_table(table, &key[..], TagInfo::new(name), false);
+                    add_tag_to_table(table, &key[..], TagInfo::named(name), false);
                 } else {
                     params.borrow_mut().shift_remove(&key[..]);
                 }
@@ -604,6 +618,160 @@ pub(crate) fn split_tag_arg(s: &[u8], allow_empty: bool) -> Option<(&[u8], &[u8]
         None => (&s[..0], s),
     };
     let t = t.strip_suffix(b"#").unwrap_or(t);
-    let ok = t.iter().all(|b| b.is_ascii_alphanumeric() || b"-_?*".contains(b));
+    let ok = !g.contains(&b'\n') && t.iter().all(|b| b.is_ascii_alphanumeric() || b"-_?*".contains(b));
     (ok && (allow_empty || !t.is_empty())).then_some((g, t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Text form of a value, for comparison.
+    fn text(v: &Sv) -> String {
+        match v {
+            Sv::Undef => "undef".into(),
+            Sv::Array(a) => format!("[{}]", a.borrow().iter().map(text).collect::<Vec<_>>().join(" ")),
+            Sv::Hash(h) => {
+                let mut l: Vec<String> = h.borrow().iter().map(|(k, v)| format!("{k}={}", text(v))).collect();
+                l.sort();
+                format!("{{{}}}", l.join(" "))
+            }
+            v => v.to_text(),
+        }
+    }
+
+    fn list(items: &[&str]) -> Sv {
+        Sv::list(items.iter().map(|s| Sv::from(*s)).collect())
+    }
+
+    /// Set options and compare the old and the new value with those of `Options` in Perl.
+    fn check(et: &mut ExifTool, cases: &[(&str, Sv, &str, &str)]) {
+        for (name, val, old, new) in cases {
+            assert_eq!(text(&et.set_option(name, val.clone())), *old, "old value of {name}");
+            assert_eq!(text(&et.option(name.trim_end_matches('+'))), *new, "{name} = {}", text(val));
+        }
+    }
+
+    #[test]
+    fn values_of_options() {
+        let mut et = ExifTool::new();
+        let s = |s: &str| Sv::from(s);
+        let all = "[a: y : x: make exif: -foo* b: c:]";
+        check(
+            &mut et,
+            &[
+                ("RequestTags", s("a::, :x:y, EXIF:Make#, -foo*"), "undef", "[a: y : x: make exif: -foo*]"),
+                // (the old value is the same list)
+                ("requesttags", list(&["::", "b:c:"]), all, all),
+                ("RequestTags", Sv::Undef, all, "undef"),
+                ("IgnoreGroups", s("EXIF:"), "undef", "{}"),
+                ("NoWarning", s("abc"), "undef", "abc"),
+                ("nowarning+", s("def"), "abc", "abc|def"),
+                ("NoWarning+", Sv::Undef, "abc|def", "abc|def"),
+                ("NoWarning", Sv::Undef, "abc|def", "undef"),
+                ("NoWarning+", s("x"), "undef", "x"),
+                ("ByteUnit", s("Metric"), "SI", "SI"),
+                ("ByteUnit", s("binary"), "SI", "Binary"),
+                ("ByteUnit", s("IT"), "Binary", "Binary"),
+                ("ByteUnit", s("x"), "Binary", "Binary"),
+                ("ByteUnit", Sv::Undef, "Binary", "Binary"),
+                ("ByteUnit", s("Symbol"), "Binary", "SI"),
+                ("StructFormat", s("jsonq"), "undef", "JSONQ"),
+                ("StructFormat", s("xml"), "JSONQ", "JSONQ"),
+                ("StructFormat", Sv::Undef, "JSONQ", "undef"),
+                ("ImageHashType", s("sha256"), "MD5", "SHA256"),
+                ("ImageHashType", s("x"), "SHA256", "SHA256"),
+                ("Plot", s("a"), "undef", "a"),
+                ("Plot", s("b"), "a", "a,b"),
+                ("Plot", Sv::Undef, "a,b", "undef"),
+                ("CharsetEXIF", s("utf8"), "undef", "UTF8"),
+                ("CharsetEXIF", s(""), "UTF8", ""),
+                ("CharsetEXIF", s("nope"), "", ""),
+                ("CharsetEXIF", s("0"), "", "0"),
+                ("CharsetID3", s("cp1251"), "Latin", "Cyrillic"),
+                ("CharsetID3", s(""), "Cyrillic", "Latin"),
+                ("CharsetQuickTime", s(""), "MacRoman", "MacRoman"),
+                ("IPTCCharset", s("cp1250"), "undef", "Latin2"),
+                ("CharsetIPTC", s("latin"), "Latin2", "Latin"),
+                ("Lang", s("de"), "en", "de"),
+                ("Lang", s("xx"), "de", "de"),
+                ("Lang", Sv::Undef, "de", "en"),
+                ("group3", s("1"), "undef", "1"),
+                ("Group3", s("2"), "1", "2"),
+                ("GROUP#", s("3"), "undef", "3"),
+                ("nosuch", s("1"), "undef", "1"),
+                ("NOSUCH", s("2"), "1", "2"),
+                ("Exclude", s("EXIF:Make#"), "undef", "[EXIF:Make]"),
+                ("Exclude", Sv::Undef, "[EXIF:Make]", "undef"),
+            ],
+        );
+    }
+
+    #[test]
+    fn options_that_change_others() {
+        let mut et = ExifTool::new();
+        let s = |s: &str| Sv::from(s);
+        check(&mut et, &[("Compact", s("NoPadding NoNewline shorthand"), "undef", "NoPadding NoNewline shorthand")]);
+        let compact = "{Compact=NoPadding NoNewline shorthand NoNewline=1 NoPadding=1 Shorthand=1 XMPShorthand=undef}";
+        assert_eq!(text(&et.options.compact), compact);
+        check(&mut et, &[("XMPShorthand", s("1"), "undef", "1")]);
+        assert_eq!(text(&et.options.compact), compact.replace("undef", "1"));
+        check(
+            &mut et,
+            &[
+                ("Compact", s("xx"), "NoPadding NoNewline shorthand", "NoPadding NoNewline shorthand"),
+                ("Compact", Sv::Undef, "NoPadding NoNewline shorthand", "undef"),
+            ],
+        );
+        assert_eq!(text(&et.options.compact), "{Compact=undef Shorthand=1 XMPShorthand=1}");
+        check(&mut et, &[("ListSep", s("|"), ", ", "|"), ("List", s("0"), "undef", "0")]);
+        assert_eq!(text(&et.options.list_join), "|");
+        check(&mut et, &[("List", s("1"), "0", "1")]);
+        assert_eq!(text(&et.options.list_join), "undef");
+        check(&mut et, &[("ListJoin", s(" - "), "undef", " - ")]);
+        assert_eq!((text(&et.options.list), text(&et.options.list_sep)), ("0".into(), " - ".into()));
+        check(&mut et, &[("ListJoin", Sv::Undef, " - ", "undef")]);
+        assert_eq!((text(&et.options.list), text(&et.options.list_sep)), ("1".into(), " - ".into()));
+    }
+
+    #[test]
+    fn user_parameters() {
+        let mut et = ExifTool::new();
+        let set = |et: &mut ExifTool, v: Sv, old: &str, params: &str, tags: &str| {
+            let given = text(&v);
+            assert_eq!(text(&et.set_option("UserParam", v)), old, "old value for {given}");
+            assert_eq!(text(&et.options.user_param), params, "after {given}");
+            let table = get_tag_table("Image::ExifTool::UserParam").unwrap();
+            let mut names: Vec<String> =
+                table.keys().iter().map(|k| format!("{k}:{}", table.info(k).unwrap().name())).collect();
+            names.sort();
+            assert_eq!(names.join(" "), tags, "after {given}");
+        };
+        for (val, old, params, tags) in [
+            ("Abc=1", "undef", "{abc=1}", "abc:Abc"),
+            ("abc", "1", "{abc=1}", ""),
+            ("Abc#=2", "undef", "{abc#=2}", "abc#:Abc"),
+            ("abc", "undef", "{}", ""),
+            ("abc=5", "undef", "{abc=5}", "abc:Abc"),
+            ("x y^=", "undef", "{abc=5 xy=}", "abc:Abc xy:Xy"),
+            ("0=zero", "undef", "{0=zero abc=5 xy=}", "0:UserParam_0 abc:Abc xy:Xy"),
+            ("X y=", "", "{0=zero abc=5}", "0:UserParam_0 abc:Abc"),
+            ("q^\n=1", "undef", "{0=zero abc=5 q=1}", "0:UserParam_0 abc:Abc q:TagQ"),
+            ("Abc=3=4", "5", "{0=zero abc=3=4 q=1}", "0:UserParam_0 abc:Abc q:TagQ"),
+        ] {
+            set(&mut et, val.into(), old, params, tags);
+        }
+        // the default is the same hash for all objects
+        let other = ExifTool::new();
+        et.clear_options();
+        let tags = "0:UserParam_0 abc:Abc new:New q:TagQ";
+        set(&mut et, "new=1".into(), "undef", "{0=zero abc=3=4 new=1 q=1}", tags);
+        assert_eq!(text(&other.options.user_param), "{0=zero abc=3=4 new=1 q=1}");
+        let all: Hv = [("B", "1"), ("a", "2"), ("0", "3")].iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+        let tags = "0:UserParam_0 a:TagA abc:Abc b:TagB new:New q:TagQ";
+        set(&mut et, Sv::hash(all), "{0=zero abc=3=4 new=1 q=1}", "{0=3 a=2 b=1}", tags);
+        set(&mut et, Sv::Undef, "{0=3 a=2 b=1}", "{}", tags);
+        set(&mut et, "z=1".into(), "undef", "{z=1}", &format!("{tags} z:TagZ"));
+        assert_eq!(text(&other.options.user_param), "{0=zero abc=3=4 new=1 q=1}");
+    }
 }

@@ -17,6 +17,8 @@ use std::rc::Rc;
 pub struct Globals {
     /// `%allTables`: tables returned by `GetTagTable`.
     pub tables: FxHashMap<PStr, Table>,
+    /// The same tables by their names without "Image::ExifTool::", for [`super::table::table`].
+    pub short_names: FxHashMap<PStr, Table>,
     /// `@tableOrder`: names in the order the tables were loaded.
     pub table_order: Vec<PStr>,
     /// Tables that haven't been through `GetTagTable`.
@@ -44,6 +46,8 @@ pub struct Globals {
     pub user_lenses: Vec<PStr>,
     /// `$Image::ExifTool::MWG::strict`
     pub mwg_strict: Option<bool>,
+    /// Default value of the `UserParam` option, which all objects share.
+    pub user_param: HashRef,
     /// `%Image::ExifTool::UserDefined::Options`
     pub user_options: Option<HashRef>,
     /// `$$compTable{VARS}{LOADED_USERDEFINED}`
@@ -81,6 +85,7 @@ pub fn clean_warning(msg: Option<&[u8]>) -> Option<PStr> {
         None => get_warning()?,
     };
     let end = s.windows(4).position(|w| w == b" at ").unwrap_or(s.len());
-    let trimmed = s[..end].trim_ascii_end();
-    Some(PStr::from(trimmed))
+    let space = |b: &u8| matches!(b, b' ' | b'\t'..=b'\r');
+    let len = s[..end].iter().rposition(|b| !space(b)).map_or(0, |i| i + 1);
+    Some(s.slice(..len))
 }
