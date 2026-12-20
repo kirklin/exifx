@@ -37,6 +37,8 @@ pub enum SubFn {
     Mut(MutFn),
     Process(ProcessFn),
     Write(WriteFn),
+    /// One subroutine that is both `PROCESS_PROC` and `WRITE_PROC` of a table.
+    Both((ProcessFn, WriteFn)),
     Check(CheckFn),
     Lang(LangFn),
     Init(InitFn),
@@ -58,9 +60,10 @@ impl SubDef {
 /// Declare the `SUBS` table of a module:
 ///
 /// ```ignore
-/// subs! { "Image::ExifTool::Canon" =>
-///     Process ProcessSerialData = process_serial_data;
-///     Val CanonEv = |_, a| canon_ev(&a[0]);
+/// subs! { "Image::ExifTool::Sony" =>
+///     Process ProcessSRF = process_srf;
+///     Both ProcessMoreInfo = (process_more_info, write_more_info);
+///     Val ConvLensSpec = |_, a| conv_lens_spec(&a[0]);
 /// }
 /// ```
 #[macro_export]
@@ -136,7 +139,7 @@ impl ExifTool {
     /// Call a `PROCESS_PROC`.
     pub fn call_process(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> i64 {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::Process(f), .. }) => f(self, dir, table),
+            CodeRef::Native(SubDef { f: SubFn::Process(f) | SubFn::Both((f, _)), .. }) => f(self, dir, table),
             CodeRef::Perl(s) => {
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
                 self.call_perl(s, &args).to_int()
@@ -151,7 +154,7 @@ impl ExifTool {
     /// Call a `WRITE_PROC`.
     pub fn call_write(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> Option<PStr> {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::Write(f), .. }) => f(self, dir, table),
+            CodeRef::Native(SubDef { f: SubFn::Write(f) | SubFn::Both((_, f)), .. }) => f(self, dir, table),
             CodeRef::Perl(s) => {
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
                 self.call_perl(s, &args).defined().map(|v| v.to_pstr())

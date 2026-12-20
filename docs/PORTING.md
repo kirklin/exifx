@@ -38,6 +38,7 @@ of their module:
 crate::subs! { "Image::ExifTool::Canon" =>
     Process ProcessSerialData = process_serial_data;   // PROCESS_PROC
     Write WriteCanon = write_canon;                    // WRITE_PROC
+    Both ProcessFoo = (process_foo, write_foo);        // used as both
     Check CheckCanon = check_canon;                    // CHECK_PROC
     Val CanonEv = |_, a| canon_ev(&a[0]);              // called from an expression
     List UnpackLens = |et, a| unpack_lens(et, &a[0]);  // returns a list
