@@ -342,3 +342,21 @@ printf 'exit 3;' > d.config; f 2 -config d.config
 f 4 -v5 -artist=me -o b.jpg a.jpg; cksum < b.jpg
 printf -- '-j\n--System:all\na.jpg\n-execute\n-artist=x\na.jpg\n-execute\n-ver\n-execute\n-stay_open\nFalse\n' > a.args; f 4 -stay_open True -@ a.args
 exiftool -s -artist a.jpg
+
+### dates-in-other-languages
+# (what is written is always UTF-8)
+cp $IMAGES/Canon.jpg a.jpg
+exiftool -overwrite_original '-CreateDate=2003:03:01 11:12:13' '-DateTimeOriginal=2003:08:14 01:02:03' a.jpg
+for l in de_DE.UTF-8 fr_FR.UTF-8 ru_RU.UTF-8 ja_JP.UTF-8 el_GR.UTF-8 de_DE.ISO8859-1 ja_JP.eucJP ru_RU.KOI8-R C; do
+  export LC_ALL=$l; echo "== $l"
+  exiftool -d '%B %%e' '-testname<CreateDate' a.jpg 2> /dev/null
+  exiftool -d '%A, %d. %b' '-Comment<CreateDate' '-XMP:Title<DateTimeOriginal' '-IPTC:Headline<DateTimeOriginal' -o $l.jpg a.jpg
+  exiftool -d '%B é' -s -CreateDate -DateTimeOriginal a.jpg
+  exiftool -d '%Y %m' -s -CreateDate -DateTimeOriginal a.jpg
+done
+for l in ru_RU.UTF-8 ja_JP.UTF-8 zh_CN.UTF-8; do
+  export LC_ALL=$l; echo "== $l"
+  exiftool -d '%B %d' -s -CreateDate -DateTimeOriginal a.jpg 2> /dev/null
+  exiftool -d '%B %d' -p '$CreateDate, $DateTimeOriginal' a.jpg 2> /dev/null
+done
+export LC_ALL=de_DE.UTF-8; exiftool -d '%B %d' -s -L -CreateDate a.jpg

@@ -366,6 +366,10 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   A Perl script that uses the library without this option doesn't get the ones about values that aren't numbers
   and the like. For ExifTool some of them are errors: `SetNewValue("FocalLength", "x")` sets one tag with `-w`,
   which is a string, but without it also 15 others to 0.
+- **Dates in other languages.** If the language of the system isn't English and its character set is UTF-8, Perl marks
+  the names of months and days (`-d %B`) as Unicode text, and ExifTool isn't prepared for this. It prints them in
+  Latin-1, with question marks in JSON, or in UTF-8 with the message "Wide character in print". What it writes to
+  files is right. exifx always gives UTF-8, or the character set of `-charset`.
 - **Options for a single call.** Where the methods of the Perl library have options in their arguments, there is
   `ExifTool::with_options`, which sets them before the call. `ExtractInfo` reads its arguments after it has looked
   at `FastScan`, `RequestAll` and `HtmlDump`, so they only work there if they are set before.

@@ -7,7 +7,7 @@ use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_v
 use crate::perl::strptime::strptime;
 use crate::perl::symtab::is_windows;
 use crate::perl::time::{self, Tm};
-use crate::perl::{die, modules, utf8, warn, HashRef, PStr, Regex, Sv};
+use crate::perl::{die, modules, warn, HashRef, PStr, Regex, Sv};
 use crate::write::shift::{days_in_month, shift_time};
 use crate::{psprintf, rx};
 use std::cell::Cell;
@@ -636,10 +636,10 @@ impl ExifTool {
         if !format.is_ascii() {
             return Ok(self.sanitize(&date.into()));
         }
-        // Perl marks the result as Unicode text if it has other characters (from the names of
-        // months), and this is written as Latin-1 text if possible.
-        Ok(match utf8::downgrade(&date) {
-            Some(latin) if !date.is_ascii() => latin.into(),
+        // (Perl marks names of months that aren't English as Unicode text in a UTF-8 locale. ExifTool isn't
+        // prepared for this, and prints them in Latin-1.)
+        Ok(match std::str::from_utf8(&date) {
+            Ok(text) if !text.is_ascii() => self.decode(&date, "UTF8").into(),
             _ => date.into(),
         })
     }
