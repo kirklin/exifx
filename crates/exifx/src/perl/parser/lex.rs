@@ -455,8 +455,29 @@ impl Parser<'_> {
         // the text shown starts with the previous token and ends with the one that is wrong
         self.skip();
         self.mark();
+        if let Some(e) = self.unterminated() {
+            return e;
+        }
         self.pos = self.token_end();
         self.error("syntax error")
+    }
+
+    /// The error for a pattern without an end at the current position (`$val m`). Perl reads
+    /// all of a token before it finds out that it is in the wrong place.
+    fn unterminated(&mut self) -> Option<Box<ParseError>> {
+        let start = self.pos;
+        let end = self.token_end();
+        let what = match self.src.get(start..end)? {
+            b"m" => "Search pattern",
+            b"s" => "Substitution pattern",
+            b"y" | b"tr" => "Transliteration pattern",
+            _ => return None,
+        };
+        self.pos = end;
+        self.skip();
+        let result = if self.rest().starts_with(b"=>") { None } else { self.quoted(Escapes::Keep, what).err() };
+        self.pos = start;
+        result
     }
 
     /// An error with the source near the current position.
