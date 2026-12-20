@@ -787,12 +787,15 @@ pub fn is_sub_loaded(name: &str) -> bool {
 
 /// `%$name`: is this table defined by a module that has been loaded?
 pub fn is_defined(name: &str) -> bool {
-    let in_file = |f: &str| defined_in(name, f);
-    let file = ["Image/ExifTool/XMP2.pl", "Image/ExifTool/QuickTimeStream.pl"]
-        .into_iter()
-        .find(|f| f.rsplit_once('/').is_some_and(|(_, f)| in_file(f)));
     let module = name.rsplit_once("::").map_or("", |(module, _)| module);
-    is_loaded(file.unwrap_or(module)) && crate::data::Node::root(name).is_some()
+    is_loaded(extra_file(name).unwrap_or(module)) && crate::data::Node::root(name).is_some()
+}
+
+/// The file with this table, if it isn't in the module of its name.
+fn extra_file(name: &str) -> Option<&'static str> {
+    ["Image/ExifTool/XMP2.pl", "Image/ExifTool/QuickTimeStream.pl"]
+        .into_iter()
+        .find(|f| f.rsplit_once('/').is_some_and(|(_, f)| defined_in(name, f)))
 }
 
 // ---- finding tables -----------------------------------------------------------
@@ -892,7 +895,9 @@ fn load_table(name: &str) -> Option<Table> {
             }
         }
     }
-    let Some(t) = raw_table(name) else {
+    // (tables in QuickTimeStream.pl don't exist until something else needs this file)
+    let exists = extra_file(name).is_none_or(is_loaded);
+    let Some(t) = raw_table(name).filter(|_| exists) else {
         crate::perl::warn(format!("Can't find table {name}\n"));
         return None;
     };

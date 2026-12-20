@@ -56,7 +56,9 @@ the directory are compared.
 
 `$TOOLS` is `tools/testing`. `perl $TOOLS/tiff.pl a.tif 'DESCRIPTION'` makes TIFF files, or JPEG
 files with EXIF data, from a list of their directories and entries. It is used for structures that
-aren't in any of the images, and for damaged ones.
+aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTORY FORMAT` writes
+a set of small audio or video files in one format, with all kinds of streams and values that the
+test images don't have.
 
 ## Conversions of all tags: `tables`
 

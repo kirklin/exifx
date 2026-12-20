@@ -8,7 +8,14 @@ use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::Sv;
 use crate::{pdata, rx};
+use std::cell::RefCell;
 use std::collections::HashMap;
+
+thread_local! {
+    /// `$$profile{Duration}`: the duration of the last file with each profile. It is shown for the
+    /// next one as well if the size of that file isn't known.
+    static DURATIONS: RefCell<HashMap<usize, Sv>> = RefCell::default();
+}
 
 crate::subs! { "Image::ExifTool::DV" =>
     Process ProcessDV = process_dv;
@@ -29,10 +36,11 @@ fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         return 0;
     }
     et.set_file_type();
-    let Some(profile) = find_profile(&data, start) else {
+    let Some(index) = find_profile(&data, start) else {
         et.warn("Unrecognized DV profile");
         return 1;
     };
+    let Some(profile) = pdata!("@DV.pm/dvProfiles").at(index) else { return 1 };
     let mut vals: HashMap<&str, Sv> = HashMap::new();
     for (key, val) in profile.iter() {
         vals.insert(std::str::from_utf8(key).unwrap_or(""), val.to_sv());
@@ -41,8 +49,12 @@ fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let number = |key: &str| profile.lookup(key).map_or(0.0, Node::to_num);
     let byte_rate = number("FrameSize") * number("FrameRate");
     vals.insert("TotalBitrate", (8.0 * byte_rate).into());
-    if let Some(size) = et.raw_value("FileSize").defined() {
-        vals.insert("Duration", (size.to_num() / byte_rate).into());
+    let duration = et.raw_value("FileSize").defined().map(|size| Sv::from(size.to_num() / byte_rate));
+    if let Some(val) = &duration {
+        DURATIONS.with_borrow_mut(|d| d.insert(index, val.clone()));
+    }
+    if let Some(val) = duration.or_else(|| DURATIONS.with_borrow(|d| d.get(&index).cloned())) {
+        vals.insert("Duration", val);
     }
     read_video_control(&data, start, &mut vals);
     read_audio_control(&data, start, &mut vals);
@@ -67,17 +79,16 @@ fn find_header(data: &[u8]) -> Option<i64> {
         .find(|start| *start >= 0)
 }
 
-/// Properties of this type of video.
-fn find_profile(data: &[u8], start: i64) -> Option<Node> {
-    let profiles = pdata!("@DV.pm/dvProfiles");
+/// Index of the properties of this type of video.
+fn find_profile(data: &[u8], start: i64) -> Option<usize> {
     let dsf = (get8u(data, start + 3) & 0x80) >> 7;
     let stype = get8u(data, start + BLOCK * 5 + 48 + 3) & 0x1f;
     // 576i50 25Mbps 4:1:1 is a special case
     if dsf == 1 && stype == 0 && get8u(data, 4) & 0x07 != 0 {
-        return profiles.at(2);
+        return Some(2);
     }
     let is = |p: Node, key: &str, val: i64| p.lookup(key).is_some_and(|n| n.to_int() == val);
-    profiles.items().find(|p| is(*p, "DSF", dsf) && is(*p, "VideoSType", stype))
+    pdata!("@DV.pm/dvProfiles").items().position(|p| is(p, "DSF", dsf) && is(p, "VideoSType", stype))
 }
 
 /// Read DVPack metadata from the VAUX DIF's to extract video tags.

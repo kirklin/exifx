@@ -1,0 +1,109 @@
+# Audio and video files with streams, values and errors that none of the test images has
+
+### transport-streams
+perl $TOOLS/video.pl d ts
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 d/[!l]* | grep -av 'File.*Date ='
+exiftool -a -G1 -s -Duration -validate -warning d/long*
+rm -r d
+
+### dashcam-streams
+perl $TOOLS/video.pl d gps
+exiftool -a -G1 -s --system:all d/*
+exiftool -a -G3:1 -s -n -ee --system:all d/*
+exiftool -v3 -ee d/* | grep -av 'File.*Date ='
+rm -r d
+
+### misb-streams
+# (the order of warnings about values is random, and so are the addresses of binary data)
+perl $TOOLS/video.pl d misb
+exiftool -a -G3:1 -s -U -H -ee --system:all d/* | sed 's/(0x[0-9a-f]*)//g'
+exiftool -v3 -ee d/* | grep -av 'File.*Date =\|^  Warning = '
+exiftool -v3 -ee d/value* | grep -a '^  Warning = ' | sort
+rm -r d
+
+### misb-numbers
+perl $TOOLS/video.pl d misb
+exiftool -j -struct -G1 -ee -n -D --system:all d/* | sed 's/(0x[0-9a-f]*)//g'
+rm -r d
+
+### h264-streams
+perl $TOOLS/video.pl d h264
+exiftool -a -G3:1 -s -u -ee --system:all d/*
+exiftool -v3 -ee d/* | grep -av 'File.*Date ='
+exiftool -j -n -U -ee3 -G3 -H --system:all d/*
+rm -r d
+
+### mpeg
+perl $TOOLS/video.pl d mpeg
+exiftool -a -G1 -s -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -j -n -D --system:all d/*
+rm -r d
+
+### flash-video
+# (lists in lists are shown with their random addresses)
+perl $TOOLS/video.pl d flv
+exiftool -a -G1 -s -u --system:all d/* | sed 's/(0x[0-9a-f]*)//g'
+exiftool -v3 d/* | grep -av 'File.*Date =' | sed 's/(0x[0-9a-f]*)//g'
+exiftool -j -n -struct --system:all d/*
+rm -r d
+
+### shockwave-flash
+perl $TOOLS/video.pl d swf
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
+
+### real-media
+perl $TOOLS/video.pl d real
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -fast3 -s -filetype -mimetype -title d/*
+exiftool -j -n -D --system:all d/*
+rm -r d
+
+### asf
+perl $TOOLS/video.pl d asf
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 -api LargeFileSupport=2 d/* | grep -av 'File.*Date ='
+exiftool -j -n -b -D --system:all -api LargeFileSupport=0 d/*
+rm -r d
+
+### wtv
+perl $TOOLS/video.pl d wtv
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -j -n -D --system:all d/*
+rm -r d
+
+### mxf
+perl $TOOLS/video.pl d mxf
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -v3 -ee d/* | grep -av 'File.*Date ='
+exiftool -j -n -G5 -ee3 --system:all d/*
+rm -r d
+
+### matroska
+perl $TOOLS/video.pl d mkv
+exiftool -a -G1 -s -u --system:all d/*
+exiftool -a -G5 -s -ee --system:all d/*
+exiftool -v3 -api LargeFileSupport=2 d/* | grep -av 'File.*Date ='
+exiftool -j -struct -n -U --system:all d/*
+rm -r d
+
+### dv
+perl $TOOLS/video.pl d dv
+exiftool -a -G1 -s --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -n -s -duration -framerate -totalbitrate - < d/start.dv
+# (the size of the second file isn't known, so the duration of the first one is shown)
+cat d/start.dv | exiftool -s -duration -framerate d/profile0_1.dv -execute -s -duration -framerate -
+rm -r d
+
+### float-map
+perl $TOOLS/video.pl d pfm
+exiftool -a -G1 -s --system:all d/*
+exiftool -n -s -j --system:all d/*
+exiftool -fast3 -s -filetype -mimetype d/*
+rm -r d
