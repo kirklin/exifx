@@ -155,8 +155,9 @@ fn insert_tag_values(et: &mut ExifTool, a: &[Sv]) -> Sv {
 /// `GetAllGroups($family)` or `$self->GetAllGroups($family)`
 fn get_all_groups(et: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
     let is_method = arg(a, 0).is_ref();
-    let family = arg(a, is_method.into()).to_int();
-    list(lists::get_all_groups(family, is_method && et.options.hex_tag_ids.truthy()))
+    let family = arg(a, is_method.into()).to_pstr();
+    let family = if family.truthy() { family.to_text() } else { "0".into() };
+    list(lists::get_all_groups(&family, is_method && et.options.hex_tag_ids.truthy()))
 }
 
 crate::subs! { "Image::ExifTool" =>
