@@ -569,17 +569,18 @@ fn sort_families(sort: &str) -> Option<PStr> {
 impl ExifTool {
     // ---- returning values ---------------------------------------------------------------
 
-    /// `$self->GetInfo()`: values of the requested tags (all if none were requested), in
-    /// the order of the `Sort` option.
+    /// `$self->GetInfo(undef)`: values of the tags that were requested when the file was read
+    /// (all if none were requested), in the order of the `Sort` option. Use
+    /// [`ExifTool::get_info_for`] to get other tags.
     ///
     /// @perl Image::ExifTool::GetInfo
     pub fn get_info(&mut self) -> Info {
         self.get_info_list().0
     }
 
-    /// `$self->GetInfo(\@tags)`: same as [`ExifTool::get_info`], and also returns the
-    /// sorted list of tag keys. In addition to the tags in `Info` this has the requested
-    /// tags that don't exist, with keys like "Tag (0)".
+    /// Same as [`ExifTool::get_info`], and also returns the sorted list of tag keys. In addition
+    /// to the tags in `Info` this has the requested tags that don't exist, with keys like
+    /// "Tag (0)".
     pub fn get_info_list(&mut self) -> (Info, Vec<PStr>) {
         // get list of tags for which we will return info
         let mut found = self.set_found_tags();

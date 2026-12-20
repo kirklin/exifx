@@ -235,12 +235,11 @@ impl ExifTool {
     }
 
     fn set_source(&mut self, src: Source) {
-        self.filename = None;
-        self.raf = None;
-        match src {
-            Source::File(f) => self.filename = Some(f),
-            Source::Raf(r) => self.raf = Some(r),
-        }
+        (self.filename, self.raf) = match src {
+            Source::File(f) => (Some(f), None),
+            // (an empty name indicates that we have a file but didn't open it)
+            Source::Raf(r) => (Some(PStr::EMPTY), Some(r)),
+        };
     }
 
     /// The part of `ParseArguments` that handles tag names: sets the requested and
