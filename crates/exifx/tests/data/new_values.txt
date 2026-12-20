@@ -3728,3 +3728,51 @@ Pentax::Main Time: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x19=="] IsCre
 | Can't convert Pentax:AFPointsInFocus (not in PrintConv)
 | Can't encode Pentax:AFPointsInFocus (no match for '[-16]')
 Pentax::Main AFPointsInFocus: WriteGroup=MakerNotes WantGroup=Pentax Value=[2147483648] IsCreating=0
+
+## Extended bracketing of Pentax cameras
+> clear
+> set Pentax:AutoBracketing "0.3 EV, WB-BA+5"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=["1 261"] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "0.5 EV, Unknown(9)+300"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=["10 2604"] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "1.3ev,No Extended Bracket"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=["4 0"] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "2.0 EV, HighLowKey+1, 7"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=["6 1793 7"] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "0 EV"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=[0] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "0.3 EV, "
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=[1] IsCreating=0
+> clear
+> set Pentax:AutoBracketing ""
+= 0 "Use of uninitialized value $v[0] in join or string in Pentax:AutoBracketing (PrintConvInv)"
+| Use of uninitialized value $v[0] in join or string in Pentax:AutoBracketing (PrintConvInv)
+> list
+> clear
+> set Pentax:AutoBracketing "0.7 EV, wb-ba+5"
+= 0 "Bad extended bracket in Pentax:AutoBracketing (PrintConvInv)"
+| Bad extended bracket in Pentax:AutoBracketing (PrintConvInv)
+> list
