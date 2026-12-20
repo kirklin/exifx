@@ -8,6 +8,7 @@ use super::table::Table;
 use super::tag::TagRef;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
+use crate::write::image_data::ImageData;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -52,6 +53,10 @@ pub struct DirInfo {
     pub fix_base: Option<i64>,
     /// `IsWriting`
     pub is_writing: bool,
+    /// `HeaderPtr`: header of the new file. Values that must come first are added to it.
+    pub header: Option<Rc<RefCell<Vec<u8>>>>,
+    /// `ImageData`: whether image data may be copied later, or the blocks to copy.
+    pub image_data: ImageData,
     /// Everything else, by Perl name.
     pub extra: Vec<(&'static str, Sv)>,
 }

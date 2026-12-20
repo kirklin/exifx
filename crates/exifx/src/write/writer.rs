@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Writer.pl`: setting new values and rewriting files.
 
+use super::fixup::FixupRef;
 use super::new_value::NvRef;
 use crate::engine::binary::{byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
@@ -46,6 +47,8 @@ pub struct SetOpts {
     pub protect_saved: Option<i64>,
     /// `IgnorePermanent`: ignore attempts to delete a permanent tag.
     pub ignore_permanent: bool,
+    /// `Fixup`: pointers in maker notes that are set as a block.
+    pub fixup: Option<FixupRef>,
 }
 
 /// Argument of [`ExifTool::set_new_values_from_file`].

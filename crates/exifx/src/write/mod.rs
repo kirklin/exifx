@@ -9,6 +9,7 @@ pub mod canon_raw;
 pub mod exif;
 pub mod files;
 pub mod fixup;
+pub mod image_data;
 pub mod iptc;
 pub mod jpeg;
 pub mod new_value;

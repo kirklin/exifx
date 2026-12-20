@@ -53,6 +53,7 @@ pub mod verbose;
 use crate::data::Node;
 use crate::formats::html_dump::HtmlDump;
 use crate::perl::{HashRef, PStr, Sv};
+use crate::write::fixup::FixupRef;
 use crate::write::state::WriteState;
 use indexmap::{IndexMap, IndexSet};
 use options::Options;
@@ -95,6 +96,8 @@ pub struct TagExtra {
     /// Items of a list when the NoList option of `ListItem` etc. is in effect.
     pub no_list: Option<Vec<Sv>>,
     pub no_list_del: bool,
+    /// `Fixup`: pointers in maker notes that were extracted as a block.
+    pub fixup: Option<FixupRef>,
     /// Everything else, by Perl name.
     pub other: Vec<(&'static str, Sv)>,
 }

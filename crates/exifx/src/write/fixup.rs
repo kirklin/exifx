@@ -187,6 +187,12 @@ impl Fixup {
         out
     }
 
+    /// Remove all pointers except those with a marker. (This doesn't change contained
+    /// fixups.)
+    pub fn retain_marker(&self, marker: &str) {
+        self.pointers.borrow_mut().retain(|(k, _)| is_marker(k, marker));
+    }
+
     /// Description for debugging.
     ///
     /// @perl Image::ExifTool::Fixup::Dump
@@ -201,6 +207,12 @@ impl Fixup {
             s += &f.dump(&format!("{indent}  "));
         }
         s
+    }
+}
+
+impl std::fmt::Debug for Fixup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.dump(""))
     }
 }
 
@@ -234,5 +246,9 @@ mod tests {
         assert_eq!(get32u(&data, 4), 108);
         assert_eq!(get32u(&data, 16), 114);
         assert_eq!(f.marker_pointers(&data, "Preview", 0), [114]);
+        f.retain_marker("Preview");
+        assert!(!f.is_empty());
+        f.retain_marker("Other");
+        assert!(f.is_empty());
     }
 }
