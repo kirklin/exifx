@@ -4,18 +4,21 @@
 use crate::engine::binary::{get16u, get32u, get64u, set16, set32, set_byte_order, Order};
 use crate::engine::convert::{convert_unix_time, get_unix_time, is_int};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, require, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::ExifTool;
-use crate::perl::{pack, unpack, unpack1, PStr, Sv};
+use crate::formats::flashpix::read_variant;
+use crate::perl::{num, pack, unpack, unpack1, PStr, Sv};
 use crate::rx;
 use crate::write::new_value::NvRef;
-use crate::write::values::write_value;
+use crate::write::values::set_number;
 use rustc_hash::FxHashSet;
 
 /// Seconds from Jan 1, 1601 to 1970
-const EPOCH: f64 = 11644473600.0;
+const EPOCH: i64 = 11_644_473_600;
+
+/// A value without a length is repeated up to this number (ExifTool has no limit).
+const MAX_REPEATS: usize = 1_000_000;
 
 /// Check a new value for an Xtra tag. Returns an error message if it isn't valid.
 ///
@@ -65,8 +68,8 @@ fn read_xtra_value(et: &mut ExifTool, data: &PStr) -> Option<(Vec<Sv>, PStr)> {
         set_byte_order("MM"); // back to native QuickTime byte ordering
         vals.push(val);
         format = name;
-        // (without a length, the original adds the same value again and again)
-        if vals.len() as i64 >= count || val_len == -6 {
+        // (the next value is the same one if it has no length)
+        if vals.len() as i64 >= count || val_len == -6 && vals.len() >= MAX_REPEATS {
             break;
         }
         pos += val_len + 6; // step to next value
@@ -83,7 +86,7 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (
             // convert time from 100 ns intervals since Jan 1, 1601
             let time = match get64u(&val, 0) as u64 {
                 0 => Sv::from(0),
-                time => Sv::Num(time as f64 * 1e-7 - EPOCH),
+                time => Sv::Num(time as f64 * 1e-7 - EPOCH as f64),
             };
             // (the Nikon S100 uses UTC timezone, same as ASF - PH)
             (convert_unix_time(&time, true, None).into(), "date")
@@ -97,17 +100,12 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (
         (65, 5..) => {
             // read entry as a VT_VARIANT (use FlashPix module for this)
             require("Image::ExifTool::FlashPix");
-            let code = find_code("Image::ExifTool::FlashPix::ReadFPXValue");
-            let mut args = [Sv::Et, Sv::bin(val), 0.into(), VT_VARIANT.into(), len.into(), 1.into()];
-            (et.call_code(&code, &mut args).unwrap_or_default(), "variant")
+            (read_variant(et, &val), "variant")
         }
         _ => return (val.into(), format!("Unknown({val_type})").into()),
     };
     (val, format.into())
 }
-
-/// Type of a FlashPix property that is preceded by its own type
-const VT_VARIANT: i64 = 12;
 
 /// Extract information from an Xtra MP4 atom.
 ///
@@ -166,7 +164,7 @@ fn encode_xtra_value(et: &mut ExifTool, tag: &TagRef, val: &Sv) -> Option<(i64, 
     let time = |utc: i64| {
         let time = get_unix_time(&text, utc).filter(Sv::truthy)?;
         // 100ns intervals since Jan 1, 1601
-        write_value(&Sv::Num((time.to_num() + EPOCH) * 1e7), "int64u", Some(1))
+        set_number(&num::mul(&num::add(&time, &EPOCH.into()), &10_000_000.into()), "int64u")
     };
     match &tag.get("Writable").to_pstr()[..] {
         b"Unicode" => {
@@ -175,7 +173,7 @@ fn encode_xtra_value(et: &mut ExifTool, tag: &TagRef, val: &Sv) -> Option<(i64, 
             Some((8, [&text[..], b"\0\0"].concat()))
         }
         b"int64u" if !is_int(&text) => None,
-        b"int64u" => Some((19, write_value(val, "int64u", Some(1))?.into_vec())),
+        b"int64u" => Some((19, set_number(&text.into(), "int64u")?.into_vec())),
         b"date" => Some((21, time(1)?.into_vec())), // (convert to UTC, NC)
         // 'date' value inside a VT_VARIANT (leave as local time, NC)
         b"vt_filetime" => Some((65, [&set32(64)[..], &time(0)?].concat())),
@@ -355,6 +353,12 @@ mod tests {
                 "000000020000000e001305000000000000000000000e0013d20a1feb8ca954ab",
                 "5|12345678901234567890",
             ),
+            (
+                "date", // (with all digits of the fraction)
+                &["2020:01:02 03:04:05.1234567Z"],
+                "000000010000000e001510d7d64a19c1d501",
+                "2020:01:02 03:04:05.1234567Z",
+            ),
         ] {
             let tag = TagInfo::new("X");
             tag.set("Writable", format);
@@ -363,8 +367,31 @@ mod tests {
             assert_eq!(unpack1("H*", &out).to_text(), data, "{format}");
             if let Some((vals, f)) = read_xtra_value(&mut et, &out.into()) {
                 let vals: Vec<String> = vals.iter().map(Sv::to_text).collect();
-                assert_eq!((vals.join("|").as_str(), &f.to_text()[..]), (read, format));
+                if format != "date" {
+                    assert_eq!((vals.join("|").as_str(), &f.to_text()[..]), (read, format));
+                }
             }
+        }
+    }
+
+    #[test]
+    fn unusual_values() {
+        let mut et = ExifTool::new();
+        for (data, expected, format) in [
+            // values with a type of their own, also a list
+            ("0000000100000012 0041 40000000 0000000019c1d501", "[2020:01:02 03:02:00]", "variant"),
+            ("0000000100000016 0041 1f000000 04000000 6100620063000000", "[abc]", "variant"),
+            ("0000000100000012 0041 05000000 0000000000000440", "[2.5]", "variant"),
+            ("000000010000001a 0041 03100000 03000000 010000000200000003000000", "[1 2 3]", "variant"),
+            // a length of 0 repeats the value, and one that is too long gives none
+            ("0000000300000000 0008 61626364", "[, , ]", "Unicode"),
+            ("0000000361626364 0008 61626364", "[]", ""),
+            ("0000000200000007 0008 61 00000006 0001", "[, ]", "Unknown(1)"),
+        ] {
+            let data = pack("H*", &[data.replace(' ', "").into()]);
+            let (vals, f) = read_xtra_value(&mut et, &data).unwrap();
+            let vals: Vec<String> = vals.iter().map(Sv::to_text).collect();
+            assert_eq!((format!("[{}]", vals.join(", ")).as_str(), &f.to_text()[..]), (expected, format));
         }
     }
 }

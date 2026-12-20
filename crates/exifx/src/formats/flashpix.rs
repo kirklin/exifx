@@ -15,6 +15,8 @@ mod contents;
 mod properties;
 mod word;
 
+pub(crate) use properties::read_variant;
+
 use crate::engine::binary::{be16, be32, get16u, get32u, get8u, set_order, Order};
 use crate::engine::charset::{convert, TextOrder};
 use crate::engine::dirinfo::{DirInfo, Parms};

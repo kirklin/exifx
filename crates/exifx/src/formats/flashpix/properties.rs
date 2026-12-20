@@ -54,6 +54,13 @@ pub(super) fn hyperlinks(et: &mut ExifTool, data: &PStr) -> Sv {
     Sv::list(links.collect())
 }
 
+/// Read data which starts with the type of its value, as in the Xtra atom of videos. The values
+/// of a vector are joined. Undefined if there was an error.
+pub fn read_variant(et: &mut ExifTool, data: &PStr) -> Sv {
+    let reader = Reader { data, end: data.len() as i64, code_page: Sv::Undef };
+    reader.read(et, &mut 0, VARIANT, true, 0).join(et).unwrap_or_default()
+}
+
 /// Values of a property.
 enum Values {
     Numbers(Vec<Sv>),
