@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Character sets (`Charset.pm`): converting text between encodings.
 
-use super::binary::{byte_order, Order};
+use super::binary::{byte_order, init_order, Order};
 use super::{globals, ExifTool};
 use crate::data::{Kind, Node};
 use crate::pdata;
@@ -473,6 +473,7 @@ pub fn push_utf8(out: &mut Vec<u8>, c: impl Into<u64>) {
 ///
 /// @perl Image::ExifTool::PackUTF8
 pub fn pack_utf8(chars: &[u32]) -> PStr {
+    init_order();
     let mut out = Vec::with_capacity(chars.len());
     for &c in chars {
         // (more bits are discarded, but there are still 4 bytes)
@@ -491,6 +492,7 @@ pub fn pack_utf8(chars: &[u32]) -> PStr {
 ///
 /// @perl Image::ExifTool::UnpackUTF8
 pub fn unpack_utf8(val: &[u8]) -> Vec<u32> {
+    init_order();
     let mut out = Vec::with_capacity(val.len());
     let mut rest = val;
     while let Some((&lead, tail)) = rest.split_first() {

@@ -144,9 +144,21 @@ getters! {
     /// for the value of a tag.
     ///
     /// @perl Image::ExifTool::Get64u
-    get64u get64u_rev u64, 8, ORDER;
+    get64u get64u_rev u64, 8, WIDE_ORDER;
     /// @perl Image::ExifTool::Get64s
-    get64s get64s_rev i64, 8, ORDER;
+    get64s get64s_rev i64, 8, WIDE_ORDER;
+}
+
+/// Byte order of 64-bit numbers. ExifTool's functions for these are in `Writer.pl`, so the
+/// first call has the effect of [`init_order`].
+struct WideOrder;
+const WIDE_ORDER: WideOrder = WideOrder;
+
+impl WideOrder {
+    fn get(&self) -> Order {
+        init_order();
+        ORDER.get()
+    }
 }
 
 /// `unpack("x${pos}n", $data)`: numbers whose byte order doesn't depend on the current one.
@@ -592,6 +604,9 @@ mod tests {
         };
         let native = i16::from_ne_bytes([1, 2]).into();
         assert_eq!(std::thread::spawn(read).join().unwrap(), ((0x102, native), 0x102));
+        // reading a 64-bit number has the same effect
+        let read = || (get16s(&[1, 2], 0), get64u(&[0, 0, 0, 0, 0, 0, 1, 2], 0), get16s(&[1, 2], 0));
+        assert_eq!(std::thread::spawn(read).join().unwrap(), (native, 0x102, 0x102));
     }
 
     #[test]

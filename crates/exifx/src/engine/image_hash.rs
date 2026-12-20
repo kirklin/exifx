@@ -62,6 +62,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ImageDataHash
     pub fn image_data_hash(&mut self, raf: &Raf, size: Option<i64>, what: Option<&str>, quiet: bool) -> i64 {
+        super::binary::init_order();
         if self.image_hash.is_none() {
             return 0;
         }

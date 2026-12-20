@@ -9,7 +9,7 @@ use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{SubDir, TagInfo};
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::{pdata, rx};
 
 // ---- conversions -----------------------------------------------------------------------
@@ -28,26 +28,30 @@ fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
         et.set("SystemTimeListSorted", 1);
     }
     let list = et.get("SystemTimeList");
-    let time = |t: &Sv| (t.at(0).to_num(), t.at(1).to_num());
-    let times: Vec<(f64, f64)> = list.as_list().map_or(vec![], |l| l.iter().map(time).collect());
-    let Some(last) = times.len().checked_sub(1) else { return Sv::Undef };
-    let val = val.to_num();
+    let Some(times) = list.as_list().filter(|l| !l.is_empty()) else { return Sv::Undef };
+    let known = |i: usize, column: usize| times.get(i).map_or(Sv::Undef, |t| t.at(column));
+    let number = val.to_num();
     // perform binary search to find this system time value
-    let (mut i, mut j) = (0, last);
+    let (mut i, mut j) = (0, times.len() - 1);
     while j - i > 1 {
         let t = (i + j) / 2;
-        if val < times[t].0 { j = t } else { i = t }
+        if number < known(t, 0).to_num() { j = t } else { i = t }
     }
-    let ((x0, y0), (x1, y1)) = (times[i], times[j]);
+    let ((x0, y0), (x1, y1)) = ((known(i, 0), known(i, 1)), (known(j, 0), known(j, 1)));
     // interpolate between values
-    let time = if x0 == x1 { y0 } else { y0 + (y1 - y0) * (val - x0) / (x1 - x0) };
+    let scaled = num::mul(&num::sub(&y1, &y0), &num::sub(val, &x0));
+    let time = num::div(&scaled, &num::sub(&x1, &x0)).map_or(y0.clone(), |offset| num::add(&y0, &offset));
     // (a bit tricky to remove fractional seconds then add them back again after
     //  the date/time conversion while avoiding round-off errors which could
     //  put the seconds out by 1...)
-    let text = Sv::Num(time).to_pstr();
+    let text = time.to_pstr();
     let parts = rx!(r"^(\d+)(\.\d+)").captures(&text).map(|m| (Sv::from(m.pstr(1)), m.pstr(2)));
+    let known_time = parts.is_some();
     let (seconds, fraction) = parts.unwrap_or_default();
     let date = convert_unix_time(&seconds, et.options.quick_time_utc.truthy(), None);
+    if !known_time {
+        num::warn_undef_var("$f", "concatenation (.) or string");
+    }
     [&date[..], &fraction].concat().into()
 }
 
@@ -55,21 +59,23 @@ fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::GoPro::ScaleValues
 fn scale_values(val: &mut Sv, scale: &Sv) {
-    let numbers = |v: &Sv| split_words(&v.to_pstr()).into_iter().map(|n| Sv::from(n).to_num()).collect::<Vec<f64>>();
+    let numbers = |v: &Sv| split_words(&v.to_pstr()).into_iter().map(Sv::from).collect::<Vec<Sv>>();
     let scale = numbers(scale);
-    // (the original stops with an error if a constant is zero)
-    if !val.truthy() || scale.is_empty() || scale.contains(&0.0) {
+    if !val.truthy() || scale.is_empty() {
         return;
     }
-    let scaled = |v: &Sv| -> Sv {
-        let vals = numbers(v).into_iter().zip(scale.iter().cycle()).map(|(n, s)| Sv::Num(n / s).to_pstr());
-        vals.collect::<Vec<PStr>>().join(&b' ').into()
+    let scaled = |v: &Sv| -> Option<Sv> {
+        let vals = numbers(v);
+        let vals = vals.iter().zip(scale.iter().cycle()).map(|(n, s)| Some(num::div(n, s)?.to_pstr()));
+        Some(vals.collect::<Option<Vec<PStr>>>()?.join(&b' ').into())
     };
     let new = match val.as_list() {
         Some(list) if list.len() == 1 => scaled(&list[0]),
-        Some(list) => Sv::list(list.iter().map(scaled).collect()),
+        Some(list) => list.iter().map(scaled).collect::<Option<Vec<Sv>>>().map(Sv::list),
         None => scaled(val),
     };
+    // (the original stops with an error if one of the constants is zero)
+    let Some(new) = new else { return };
     *val = new;
 }
 
@@ -321,6 +327,27 @@ crate::subs! { "Image::ExifTool::GoPro" =>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
+
+    #[test]
+    fn system_time() {
+        let mut et = ExifTool::new();
+        assert_eq!(convert_system_time(&mut et, &"1.5".into()).to_text(), "<uncalibrated>");
+        let known: Vec<Sv> = [["3", "1544123460.25"], ["1", "1544123456"], ["7", "1544123464.75"]]
+            .iter()
+            .map(|t| Sv::list(vec![t[0].into(), t[1].into()]))
+            .collect();
+        et.set("SystemTimeList", Sv::list(known));
+        let mut convert = |val: &str| {
+            let (date, warnings) = collect_warnings(|| convert_system_time(&mut et, &val.into()));
+            (date.to_text().to_string(), warnings.last().map(|w| w.to_text().trim_end().to_string()))
+        };
+        assert_eq!(convert("2"), ("2018:12:06 19:10:58.125".into(), None));
+        assert_eq!(convert("5"), ("2018:12:06 19:11:02.5".into(), None));
+        // a time without a fraction isn't recognized
+        let warning = "Use of uninitialized value $f in concatenation (.) or string";
+        assert_eq!(convert("1"), ("0000:00:00 00:00:00".into(), Some(warning.into())));
+    }
 
     #[test]
     fn scaling() {
@@ -336,5 +363,8 @@ mod tests {
         assert_eq!(scaled(Sv::list(vec!["1 2 3".into(), "4".into()]), "3"), "0.333333333333333 0.666666666666667 1|1.33333333333333");
         assert_eq!(scaled(Sv::list(vec!["10".into()]), "4"), "2.5");
         assert_eq!(scaled("5".into(), ""), "5");
+        // large integers stay exact, and only the constants that are used must not be zero
+        assert_eq!(scaled("18446744073709551611 5".into(), "1 2 0"), "18446744073709551611 2.5");
+        assert_eq!(scaled("1 2".into(), "1 0"), "1 2");
     }
 }

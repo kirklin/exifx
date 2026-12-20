@@ -121,6 +121,7 @@ pub fn to_float(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::DecodeBits
 pub fn decode_bits(val: &Sv, lookup: Option<&HashRef>, bits: i64) -> PStr {
+    super::binary::init_order();
     if val.is_undef() {
         warn_undef_var("$vals", "split");
     }
