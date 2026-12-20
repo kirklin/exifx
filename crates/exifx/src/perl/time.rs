@@ -84,8 +84,9 @@ const DAY: i64 = 86400;
 /// Times that Perl accepts: their year fits in 32 bits.
 const TIME_RANGE: std::ops::RangeInclusive<i64> = -67_768_100_567_755_200..=67_767_976_233_316_800;
 
-/// Perl uses the C library for times from here on (2 January of the year 0).
-const FIRST_SYSTEM_TIME: i64 = -62_167_104_000;
+/// Times for which Perl uses the C library: from 2 January of the year 0 on, or from 1970 to 2038 on Windows.
+const SYSTEM_TIMES: std::ops::RangeInclusive<i64> =
+    if cfg!(windows) { 0..=0x7fff_ffff } else { -62_167_104_000..=i64::MAX };
 
 /// `gmtime($time)`. If the time is out of range, for which Perl returns an empty list, all
 /// values are 0.
@@ -145,17 +146,25 @@ fn checked_localtime(time: i64) -> Option<Tm> {
     if !TIME_RANGE.contains(&time) {
         return None;
     }
-    if time >= FIRST_SYSTEM_TIME {
+    if SYSTEM_TIMES.contains(&time) {
         return sys::localtime(time);
     }
+    in_safe_year(time, sys::localtime)
+}
+
+/// Local time from the rules of another year.
+fn in_safe_year(time: i64, localtime: fn(i64) -> Option<Tm>) -> Option<Tm> {
     let year = date_of_day(time.div_euclid(DAY)).0;
     let safe = safe_year(year);
-    let mut tm = sys::localtime(time + (first_day(safe) - first_day(year)) * DAY)?;
+    let mut tm = localtime(time + (first_day(safe) - first_day(year)) * DAY)?;
     tm.year = i64::from((tm.year + year - safe) as i32);
+    if tm.yday == 365 && !is_leap_year(tm.year + 1900) {
+        tm.yday -= 1; // (31 December)
+    }
     Some(tm)
 }
 
-/// The year whose rules Perl uses for early times: it is between 2010 and 2037 and has the
+/// The year whose rules Perl uses for other times: it is between 2010 and 2037 and has the
 /// same calendar (`S_safe_year` in Perl's `time64.c`).
 fn safe_year(year: i64) -> i64 {
     // The calendar repeats every 28 years, except when a century has no leap year
@@ -649,6 +658,24 @@ mod tests {
         assert_eq!(gmtime(-1).to_text(), "Wed Dec 31 23:59:59 1969");
         assert_eq!(gmtime(-62_135_596_801).to_text(), "Sun Dec 31 23:59:59 0");
         assert_eq!(gmtime(i64::MAX), Tm::default());
+    }
+
+    #[test]
+    fn local_times_in_other_years() {
+        // (Windows only knows times from 1970 on)
+        let zone = |t: i64| checked_gmtime(t - 5 * 3600).filter(|_| t >= 0);
+        for (time, text) in [
+            (-157_766_400, "Thu Dec 31 19:00:00 1964"),
+            (-157_748_400, "Fri Jan  1 00:00:00 1965"),
+            (-2_208_988_800, "Sun Dec 31 19:00:00 1899"),
+            (-2_177_452_800, "Mon Dec 31 19:00:00 1900"),
+            (4_102_444_800, "Thu Dec 31 19:00:00 2099"),
+            (4_107_542_400, "Sun Feb 28 19:00:00 2100"),
+        ] {
+            let tm = in_safe_year(time, zone).unwrap();
+            assert_eq!(tm.to_text(), text);
+            assert_eq!(tm.yday, checked_gmtime(time - 5 * 3600).unwrap().yday, "{text}");
+        }
     }
 
     #[test]
