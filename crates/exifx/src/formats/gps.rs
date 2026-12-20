@@ -83,7 +83,11 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
     // (Perl warns about text where it is used as a number for the first time)
     let op = if reference.is_some() || format == DmsFormat::Signed { "numeric lt (<)" } else { "abs" };
     let negative = num::numify_warn(val, op).to_num() < 0.0;
-    let val = if negative || reference.is_none() { num::abs(val) } else { val.clone() };
+    let val = match reference {
+        None => num::abs(val),
+        Some(_) if negative => num::neg(val),
+        Some(_) => val.clone(),
+    };
     // the letter for the direction, and the sign for formats that show it
     let mut dir = String::new();
     let mut signs = None;
@@ -104,6 +108,11 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
         _ => None,
     };
     let specs = fmt.as_ref().map(format_specifiers);
+    if negative && reference.is_some() && specs.as_ref().is_none_or(|s| s.len() > 1) {
+        // (a string with more than a number only got another sign, and is converted again)
+        num::numify_warn(&val, "int");
+        num::numify_warn(&val, "subtraction (-)");
+    }
     let coords = split_degrees(&val, specs.as_deref());
     let Some(fmt) = fmt else {
         let coords: Vec<PStr> = coords
