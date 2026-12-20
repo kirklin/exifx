@@ -17,7 +17,16 @@ pub fn sprintf(format: &[u8], args: &[Sv]) -> PStr {
 /// Same as [`sprintf`], and returns the message of an error, which is fatal in Perl.
 pub fn try_sprintf(format: &[u8], args: &[Sv]) -> Result<PStr, PStr> {
     let args = Cow::Borrowed(args);
-    let mut f = Formatter { fmt: format, pos: 0, args, next: 0, converted: Vec::new(), unused_ok: false, out: Vec::new(), wide: false };
+    let mut f = Formatter {
+        fmt: format,
+        pos: 0,
+        args,
+        next: 0,
+        converted: Vec::new(),
+        unused_ok: false,
+        out: Vec::new(),
+        wide: false,
+    };
     f.run()?;
     Ok(f.out.into())
 }
@@ -188,26 +197,25 @@ impl Formatter<'_> {
         self.args.get(i).cloned()
     }
 
-    /// Get an argument as a number.
-    fn arg_as_number(&mut self, index: usize) -> Option<Sv> {
+    /// Get an argument that is used as a number.
+    fn arg_as_number(&mut self, index: usize, warn: fn(&Sv)) -> Option<Sv> {
         let i = self.arg_index(index);
         let v = self.args.get(i)?;
-        if let Sv::Str(_) = v {
-            if self.converted.contains(&i) {
-                return Some(v.numify());
-            }
+        // Perl remembers that a string was used as a number, and doesn't warn again
+        if !matches!(v, Sv::Str(_)) || !self.converted.contains(&i) {
+            warn(v);
             self.converted.push(i);
         }
-        Some(num::numify_warn(v, "sprintf"))
+        Some(v.clone())
     }
 
     /// Width or precision given by an argument, and whether it is negative.
     fn int_arg(&mut self, index: usize, spec: &mut Spec) -> Result<(usize, bool), PStr> {
-        let Some(v) = self.arg_as_number(index) else {
+        let Some(v) = self.arg_as_number(index, |v| drop(num::numify_warn(v, "sprintf"))) else {
             spec.missing = true;
             return Ok((0, false));
         };
-        if let Sv::Uint(_) = v {
+        if let Sv::Uint(_) = v.numify() {
             return Err(overflow());
         }
         let n = num::to_iv(&v);
@@ -316,8 +324,8 @@ impl Formatter<'_> {
             return Ok(false);
         }
         if spec.width.max(spec.precision.unwrap_or(0)) > MAX_FIELD {
-            let float = matches!(spec.conv, b'a' | b'A' | b'e' | b'E' | b'f' | b'g' | b'G');
-            return Err(if float { "Numeric format result too large" } else { "Out of memory!" }.into());
+            let message = if is_float(spec.conv) { "Numeric format result too large" } else { "Out of memory!" };
+            return Err(message.into());
         }
         match spec.conv {
             b'%' => self.put_text(spec, b"%", false),
@@ -327,7 +335,7 @@ impl Formatter<'_> {
             }
             b'c' => {
                 let v = self.number_arg(spec);
-                if let Some(s) = infinite(&v, None) {
+                if let Some(s) = num::special(&v).and_then(|n| infinite(n, None)) {
                     return Err(format!("Cannot printf {s} with 'c'").into());
                 }
                 let c = num::to_uv(&v);
@@ -354,13 +362,10 @@ impl Formatter<'_> {
                 if matches!(spec.size, b'c' | b'h' | b'j' | b't' | b'z') {
                     return Ok(false);
                 }
-                let v = self.number_arg(spec);
-                match infinite(&v, spec.plus) {
-                    Some(s) => self.put(spec, b"", 0, s.as_bytes(), false),
-                    None => {
-                        let s = float(v.to_num(), spec);
-                        self.push(s.as_bytes());
-                    }
+                let n = self.number_arg(spec).to_num();
+                match infinite(n, spec.plus) {
+                    Some(s) => self.put_special(spec, s),
+                    None => self.push(float(n, spec).as_bytes()),
                 }
             }
             b'p' => {
@@ -389,15 +394,25 @@ impl Formatter<'_> {
 
     /// The argument as a number (0 if it is missing).
     fn number_arg(&mut self, spec: &mut Spec) -> Sv {
-        let v = self.arg_as_number(spec.index);
+        let v = self.arg_as_number(spec.index, match is_float(spec.conv) {
+            true => |v| {
+                num::to_num_warn(v, "sprintf");
+            },
+            false => |v| {
+                // (there is no warning for something like "info")
+                if num::special(v).is_none() {
+                    num::numify_warn(v, "sprintf");
+                }
+            },
+        });
         spec.missing |= v.is_none();
         v.unwrap_or(Sv::Int(0))
     }
 
     fn integer(&mut self, spec: &mut Spec) {
         let v = self.number_arg(spec);
-        if let Some(s) = infinite(&v, spec.plus) {
-            return self.put(spec, b"", 0, s.as_bytes(), false);
+        if let Some(s) = num::special(&v).and_then(|n| infinite(n, spec.plus)) {
+            return self.put_special(spec, s);
         }
         if spec.conv == b'd' {
             let n = num::to_iv(&v);
@@ -476,6 +491,12 @@ impl Formatter<'_> {
         self.put(spec, b"", 0, s, wide);
     }
 
+    /// Add infinity or NaN, which may be padded with zeros like a number.
+    fn put_special(&mut self, spec: &mut Spec, s: &str) {
+        spec.precision = None;
+        self.put(spec, b"", 0, s.as_bytes(), false);
+    }
+
     /// Add an item, which is UTF-8 if `wide`, padded to the width of the conversion.
     fn put(&mut self, spec: &Spec, prefix: &[u8], mut zeros: usize, s: &[u8], wide: bool) {
         if wide && !self.wide {
@@ -506,6 +527,11 @@ impl Formatter<'_> {
     }
 }
 
+/// Is this a conversion for floating point numbers?
+fn is_float(conv: u8) -> bool {
+    matches!(conv, b'a' | b'A' | b'e' | b'E' | b'f' | b'g' | b'G')
+}
+
 /// An argument as a string.
 fn string(v: Sv) -> PStr {
     if v.is_undef() {
@@ -515,14 +541,12 @@ fn string(v: Sv) -> PStr {
 }
 
 /// "Inf" or "NaN" if the number is one of these.
-fn infinite(v: &Sv, plus: Option<u8>) -> Option<&'static str> {
-    match v {
-        Sv::Num(n) if n.is_nan() => Some("NaN"),
-        Sv::Num(n) if n.is_infinite() => Some(match (*n > 0.0, plus) {
-            (false, _) => "-Inf",
-            (true, Some(_)) => "+Inf",
-            (true, None) => "Inf",
-        }),
+fn infinite(n: f64, plus: Option<u8>) -> Option<&'static str> {
+    match (n, plus) {
+        _ if n.is_nan() => Some("NaN"),
+        (f64::NEG_INFINITY, _) => Some("-Inf"),
+        (f64::INFINITY, Some(_)) => Some("+Inf"),
+        (f64::INFINITY, None) => Some("Inf"),
         _ => None,
     }
 }

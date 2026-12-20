@@ -218,12 +218,8 @@ impl Sv {
             Sv::Int(i) => *i as f64,
             Sv::Uint(u) => *u as f64,
             Sv::Num(n) => *n,
-            _ => match self.numify() {
-                Sv::Int(i) => i as f64,
-                Sv::Uint(u) => u as f64,
-                Sv::Num(n) => n,
-                _ => 0.0,
-            },
+            Sv::Str(s) => num::atof(s),
+            _ => self.addr() as f64,
         }
     }
 
@@ -234,12 +230,7 @@ impl Sv {
             Sv::Int(i) => *i,
             Sv::Uint(u) => *u as i64,
             Sv::Num(n) => *n as i64,
-            _ => match self.numify() {
-                Sv::Int(i) => i,
-                Sv::Uint(u) => u as i64,
-                Sv::Num(n) => n as i64,
-                _ => 0,
-            },
+            _ => num::to_iv(self),
         }
     }
 

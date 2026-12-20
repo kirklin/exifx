@@ -56,6 +56,8 @@ pub fn try_unpack1(template: impl AsRef<[u8]>, data: &[u8]) -> Result<Sv> {
 
 const MAX_LEVEL: usize = 100;
 
+const TWO_64: f64 = 18_446_744_073_709_551_616.0;
+
 /// How the repeat count of an item is given.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Count {
@@ -1020,18 +1022,16 @@ impl Packer<'_> {
     /// The next argument as a number.
     fn number(&mut self, count: &mut Option<Sv>, code: u8) -> Result<Sv> {
         let Some(v) = self.arg(count) else { return Ok(Sv::Int(0)) };
-        let v = num::numify_warn(&v, "pack");
-        if let Sv::Num(n) = v {
-            if !n.is_finite() {
-                let n = num::fmt_num(n);
-                return Err(if code == b'w' {
-                    format!("Cannot compress {n} in pack")
-                } else {
-                    format!("Cannot pack {n} with '{}'", code as char)
-                }
-                .into());
+        if let Some(n) = num::special(&v) {
+            let n = num::fmt_num(n);
+            return Err(if code == b'w' {
+                format!("Cannot compress {n} in pack")
+            } else {
+                format!("Cannot pack {n} with '{}'", code as char)
             }
+            .into());
         }
+        num::numify_warn(&v, "pack");
         Ok(v)
     }
 
@@ -1249,16 +1249,17 @@ impl Packer<'_> {
         Ok(())
     }
 
-    /// `w`
+    /// `w`: an integer of any size in the notation of BER.
     fn compress(&mut self, count: &mut Option<Sv>) -> Result<()> {
         let arg = self.arg(count).unwrap_or(Sv::Int(0));
-        let v = self.number(&mut Some(arg.clone()), b'w')?;
-        if v.to_num() < 0.0 {
+        self.number(&mut Some(arg.clone()), b'w')?;
+        let n = arg.to_num();
+        if n < 0.0 {
             return Err("Cannot compress negative numbers in pack".into());
         }
-        let mut digits = match (&v, &arg) {
+        let mut digits = match &arg {
             // a string with too many digits for an integer
-            (Sv::Num(n), Sv::Str(s)) if *n >= 18_446_744_073_709_551_616.0 => {
+            Sv::Str(s) if n >= TWO_64 => {
                 let s = s.trim_ascii();
                 let s = s.strip_prefix(b"+").unwrap_or(s);
                 if s.is_empty() || !s.iter().all(u8::is_ascii_digit) {
@@ -1267,7 +1268,7 @@ impl Packer<'_> {
                 let digits: Vec<u8> = s.iter().map(|b| b - b'0').collect();
                 convert_base(&digits, 10, 128)
             }
-            (Sv::Num(n), _) if *n >= 18_446_744_073_709_551_616.0 => {
+            Sv::Num(_) if n >= TWO_64 => {
                 let mut n = n.floor();
                 let mut digits = Vec::new();
                 while n > 0.0 {
@@ -1279,7 +1280,7 @@ impl Packer<'_> {
                 digits
             }
             _ => {
-                let mut n = num::to_uv(&v);
+                let mut n = num::to_uv(&arg.numify());
                 let mut digits = Vec::new();
                 while n > 0 {
                     digits.push(n as u8 & 0x7f);
@@ -1326,7 +1327,7 @@ impl Packer<'_> {
     /// Integers and floating point numbers of a fixed size.
     fn pack_number(&mut self, sym: &Symbol, count: &mut Option<Sv>) -> Result<()> {
         if matches!(sym.code, b'f' | b'd' | b'F') {
-            let v = self.arg(count).map_or(0.0, |v| num::numify_warn(&v, "pack").to_num());
+            let v = self.arg(count).map_or(0.0, |v| num::to_num_warn(&v, "pack"));
             let mut b = if sym.code == b'f' { to_f32(v).to_le_bytes().to_vec() } else { v.to_le_bytes().to_vec() };
             if sym.is_big() {
                 b.reverse();

@@ -7,6 +7,7 @@
 //! operator here follows the rules of the corresponding `pp_*` function.
 
 use super::sv::Sv;
+use super::{utf8, PStr};
 use std::cmp::Ordering;
 
 /// Integers of magnitude below 2^53 are exact in a double, so Perl treats such
@@ -150,154 +151,269 @@ fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-/// Result of scanning a number at the start of a string.
-struct Scan {
-    /// Offset of the first digit or sign.
-    start: usize,
-    /// End of the number (0 if there is none).
-    end: usize,
-    /// Has a decimal point or an exponent.
-    float: bool,
-    /// Digits before any decimal point or exponent.
-    int_end: usize,
-    special: Option<f64>,
+fn skip(s: &[u8], from: usize, what: fn(&u8) -> bool) -> usize {
+    from + s.get(from..).map_or(0, |rest| rest.iter().take_while(|b| what(b)).count())
 }
 
-fn scan(s: &[u8]) -> Scan {
-    let mut i = 0;
-    while i < s.len() && is_space(s[i]) {
-        i += 1;
+fn skip_space(s: &[u8], from: usize) -> usize {
+    skip(s, from, |&b| is_space(b))
+}
+
+fn skip_digits(s: &[u8], from: usize) -> usize {
+    skip(s, from, u8::is_ascii_digit)
+}
+
+fn is_sign(b: Option<&u8>) -> bool {
+    matches!(b, Some(b'+' | b'-'))
+}
+
+/// A string that is a number for Perl.
+enum Numeric {
+    Integer(Whole),
+    /// There is a decimal point. Integer operations only use the part before it.
+    Fraction(Whole),
+    /// There is an exponent, or the number is too large for an integer.
+    Float,
+    /// Infinity or NaN, and whether there is something else after it.
+    Special(f64, bool),
+}
+
+/// What kind of number is in a string? `None` if there is anything else in it (except white
+/// space), which is what Perl warns about. This does the same as Perl's `grok_number()`.
+fn grok_number(s: &[u8]) -> Option<Numeric> {
+    let start = skip_space(s, 0);
+    let neg = s.get(start) == Some(&b'-');
+    let first = start + usize::from(is_sign(s.get(start)));
+    let point = skip_digits(s, first);
+    let mut end = point;
+    if s.get(point) == Some(&b'.') {
+        end = skip_digits(s, point + 1);
+        if point == first && end == point + 1 {
+            return None;
+        }
     }
-    let start = i;
-    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
-        i += 1;
-    }
-    let none = Scan { start, end: 0, float: false, int_end: 0, special: None };
-    let digits = i;
-    while i < s.len() && s[i].is_ascii_digit() {
-        i += 1;
-    }
-    let int_end = i;
-    let mut any = i > digits;
     let mut float = false;
-    if i < s.len() && s[i] == b'.' {
-        let dot = i;
-        i += 1;
-        while i < s.len() && s[i].is_ascii_digit() {
-            i += 1;
+    if end > first && matches!(s.get(end), Some(b'e' | b'E')) {
+        let exponent = end + 1 + usize::from(is_sign(s.get(end + 1)));
+        end = skip_digits(s, exponent);
+        if end == exponent {
+            return None;
         }
-        if any || i > dot + 1 {
-            float = true;
-            any = true;
-        }
+        float = true;
     }
-    if !any {
-        // "Inf", "Infinity" and "NaN" in any case
-        let rest = &s[digits..];
-        let neg = s.get(start) == Some(&b'-');
-        let is = |w: &str| rest.len() >= w.len() && rest[..w.len()].eq_ignore_ascii_case(w.as_bytes());
-        let (val, len) = if is("infinity") {
-            (f64::INFINITY, 8)
-        } else if is("inf") {
-            (f64::INFINITY, 3)
-        } else if is("nan") {
-            (f64::NAN, 3)
-        } else {
-            return none;
-        };
-        return Scan {
-            start,
-            end: digits + len,
-            float: true,
-            int_end: digits,
-            special: Some(if neg { -val } else { val }),
-        };
+    let rest = skip_space(s, end);
+    if rest == s.len() {
+        if end == first {
+            // (only a minus sign and white space is a number for Perl)
+            return (neg && rest > first).then_some(Numeric::Integer(Whole { neg: false, mag: 0 }));
+        }
+        // (there may be no digits before the decimal point)
+        let mag = s[first..point].iter().try_fold(0u64, |n, b| n.checked_mul(10)?.checked_add(u64::from(b - b'0')));
+        return Some(match mag {
+            Some(mag) if !float && point == end => Numeric::Integer(Whole { neg, mag }),
+            Some(mag) if !float => Numeric::Fraction(Whole { neg, mag }),
+            _ => Numeric::Float,
+        });
     }
-    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
-        let mut j = i + 1;
-        if j < s.len() && (s[j] == b'+' || s[j] == b'-') {
-            j += 1;
-        }
-        let d = j;
-        while j < s.len() && s[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j > d {
-            float = true;
-            i = j;
-        }
+    if s == b"0 but true" {
+        return Some(Numeric::Integer(Whole { neg: false, mag: 0 }));
     }
-    Scan { start, end: i, float, int_end, special: None }
+    // (text starting with "inf" or "nan" has at least 3 characters)
+    if rest + 2 >= s.len() || !matches!(s[rest].to_ascii_lowercase(), b'i' | b'n' | b'q' | b's' | b'#') {
+        return None;
+    }
+    let special = grok_infnan(&s[first..])?;
+    let value = if neg && special.value == f64::INFINITY { -special.value } else { special.value };
+    Some(Numeric::Special(value, special.trailing))
 }
 
-/// Numeric value of a string: its leading number, or 0. Integers that fit stay
-/// integers; anything with a decimal point or exponent is a double.
+/// Infinity or NaN at the start of a string.
+struct Special {
+    value: f64,
+    /// There is something after it.
+    trailing: bool,
+    /// Perl's conversion to a double doesn't know everything that `grok_infnan()` accepts.
+    known: bool,
+}
+
+/// Find infinity or NaN at the start of a string, in all spellings that exist in some C
+/// library. This does the same as Perl's `grok_infnan()`.
+fn grok_infnan(s: &[u8]) -> Option<Special> {
+    let at = |i: usize| s.get(i).map_or(0, u8::to_ascii_lowercase);
+    let has = |i: usize, word: &[u8]| s.get(i..i + word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let infinity = if at(0) == b'-' { f64::NEG_INFINITY } else { f64::INFINITY };
+    let mut i = usize::from(is_sign(s.first()));
+    // Visual C writes "1.#INF", "1.#QNAN" and "1.#IND" (indeterminate, which is a NaN)
+    let visual_c = at(i) == b'1';
+    if visual_c {
+        i += if at(i + 1) == b'.' { 2 } else { 1 };
+        if at(i) != b'#' {
+            return None;
+        }
+        i += 1;
+    }
+    if has(i, b"inf") {
+        i += 3;
+        if has(i, b"inity") {
+            i += 5;
+        } else if at(i) == b'i' {
+            return Some(Special { value: infinity, trailing: true, known: true });
+        } else if visual_c {
+            i = skip(s, i, |&b| b == b'0');
+        }
+        return Some(Special { value: infinity, trailing: at(skip_space(s, i)) != 0, known: true });
+    }
+    if visual_c && has(i, b"ind") {
+        let trailing = at(skip(s, i + 3, |&b| b == b'0')) != 0;
+        return Some(Special { value: f64::NAN, trailing, known: true });
+    }
+    // signalling and quiet NaN: "snan", "qnan", "nans", "nanq"
+    i += usize::from(matches!(at(i), b'q' | b's'));
+    if !has(i, b"nan") {
+        return None;
+    }
+    i += 3;
+    if i < s.len() && matches!(at(i), b'q' | b's') {
+        i += 1;
+    }
+    let trailing = match at(i) {
+        _ if i >= s.len() => return Some(Special { value: f64::NAN, trailing: false, known: false }),
+        b'(' => nan_payload(&s[i + 1..])?,
+        _ => at(skip_space(s, i)) != 0,
+    };
+    Some(Special { value: f64::NAN, trailing, known: true })
+}
+
+/// Check what follows in "nan(123)": is there something strange in it? `None` if the number
+/// isn't an integer.
+fn nan_payload(s: &[u8]) -> Option<bool> {
+    let Some(end) = s.iter().skip(1).position(|&b| b == b')').map(|n| n + 1) else { return Some(true) };
+    let is_number =
+        |base: u32, digits: &[u8]| !digits.is_empty() && digits.iter().all(|&b| char::from(b).is_digit(base));
+    match &s[..end] {
+        [b'0', b'x' | b'X', digits @ ..] if is_number(16, digits) => Some(false),
+        [b'0', b'b' | b'B', digits @ ..] if is_number(2, digits) => Some(false),
+        digits => match grok_number(digits) {
+            Some(Numeric::Fraction(_) | Numeric::Float) if !is_number(10, digits) => None,
+            _ => Some(!is_number(10, digits)),
+        },
+    }
+}
+
+/// Value of a string as a double: the number at its start, or 0. This is Perl's `Atof()`.
+pub fn atof(s: &[u8]) -> f64 {
+    // fast path for short plain integers
+    if !s.is_empty() && s.len() <= 15 && s.iter().all(u8::is_ascii_digit) {
+        return s.iter().fold(0i64, |n, b| n * 10 + i64::from(b - b'0')) as f64;
+    }
+    let s = &s[skip_space(s, 0)..];
+    let neg = s.first() == Some(&b'-');
+    let rest = &s[usize::from(is_sign(s.first()))..];
+    if let Some(special) = grok_infnan(if neg { s } else { rest }) {
+        if special.known {
+            // (the constant for NaN that is compiled into Perl has the sign bit)
+            return if special.value.is_nan() { -special.value } else { special.value };
+        }
+    }
+    if matches!(rest, [b'0', b'x' | b'X' | b'b' | b'B', _, ..]) {
+        return 0.0;
+    }
+    strtod(rest).map_or(0.0, |n| if neg { -n } else { n })
+}
+
+/// The function of the C library: `None` if there is no number. Perl calls it after removing the
+/// sign, so that "- 5" is -5 and "--5" is 5.
+fn strtod(s: &[u8]) -> Option<f64> {
+    let start = skip_space(s, 0);
+    let neg = s.get(start) == Some(&b'-');
+    let s = &s[start + usize::from(is_sign(s.get(start)))..];
+    let has = |word: &[u8]| s.get(..word.len()).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let n = if has(b"inf") {
+        f64::INFINITY
+    } else if has(b"nan") {
+        f64::NAN
+    } else if has(b"0x") {
+        s[2..].iter().map_while(|&b| char::from(b).to_digit(16)).fold(0.0, |n, d| n * 16.0 + f64::from(d))
+    } else {
+        let digits = skip_digits(s, 0);
+        let mut end = if s.get(digits) == Some(&b'.') { skip_digits(s, digits + 1) } else { digits };
+        if matches!(s.get(end), Some(b'e' | b'E')) {
+            let exponent = end + 1 + usize::from(is_sign(s.get(end + 1)));
+            let exponent_end = skip_digits(s, exponent);
+            if exponent_end > exponent {
+                end = exponent_end;
+            }
+        }
+        std::str::from_utf8(&s[..end]).ok()?.parse().ok()?
+    };
+    Some(if neg { -n } else { n })
+}
+
+/// Numeric value of a string: the number at its start, or 0. This is an integer if nothing
+/// follows it and it has an integer value ("1e3"), unless there is a decimal point.
 pub fn parse_num(s: &[u8]) -> Sv {
     // fast path for short plain integers
     if !s.is_empty() && s.len() <= 18 && s.iter().all(u8::is_ascii_digit) {
         return Sv::Int(s.iter().fold(0i64, |n, b| n * 10 + i64::from(b - b'0')));
     }
-    let sc = scan(s);
-    if let Some(v) = sc.special {
-        return Sv::Num(v);
+    match grok_number(s) {
+        Some(Numeric::Integer(n)) => n.to_number(),
+        Some(Numeric::Fraction(_)) => Sv::Num(atof(s)),
+        Some(Numeric::Special(n, _)) => Sv::Num(n),
+        Some(Numeric::Float) => match atof(s) {
+            n if n.trunc() != n || !(-TWO_63..TWO_64).contains(&n) => Sv::Num(n),
+            n if n < 0.0 => Sv::Int(n as i64),
+            n => Sv::uint(n as u64),
+        },
+        None => Sv::Num(atof(s)),
     }
-    if sc.end == 0 {
-        return signed_twice(&s[sc.start..]);
-    }
-    let text = std::str::from_utf8(&s[sc.start..sc.end]).unwrap_or("0");
-    if !sc.float {
-        let (neg, digits) = match text.as_bytes()[0] {
-            b'-' => (true, &text[1..]),
-            b'+' => (false, &text[1..]),
-            _ => (false, text),
-        };
-        if let Ok(u) = digits.parse::<u64>() {
-            if !neg {
-                return Sv::uint(u);
-            }
-            if u <= 1 << 63 {
-                return Sv::Int((u as i64).wrapping_neg());
-            }
-        }
-    }
-    Sv::Num(text.trim_start_matches('+').parse().unwrap_or(0.0))
-}
-
-/// Value of a string that isn't a number for Perl itself. Perl removes the sign before it
-/// calls `strtod()`, which allows white space and another sign: "- 5" is -5, "--5" is 5.
-fn signed_twice(s: &[u8]) -> Sv {
-    let (Some(b'-' | b'+'), Some(rest)) = (s.first(), s.get(1..)) else { return Sv::Int(0) };
-    let sc = scan(rest);
-    if sc.end == 0 {
-        return Sv::Int(0);
-    }
-    let n = parse_num(rest).to_num();
-    Sv::Num(if s[0] == b'-' { -n } else { n })
 }
 
 /// Would Perl accept the whole string as a number (`looks_like_number`)?
 /// Leading and trailing white space is allowed.
 pub fn looks_like_number(s: &[u8]) -> bool {
-    let sc = scan(s);
-    sc.end > 0 && s[sc.end..].iter().all(|&b| is_space(b))
+    grok_number(s).is_some_and(|n| !matches!(n, Numeric::Special(_, true)))
 }
 
 /// Same as [`Sv::numify`], with the warnings that Perl gives for undefined values and for
-/// strings that aren't numbers. `op` is Perl's name of the operation ("sprintf",
+/// strings that aren't numbers. `op` is Perl's name of the operation ("addition (+)",
 /// "multiplication (*)").
 pub fn numify_warn(v: &Sv, op: &str) -> Sv {
+    numify_named(v, "", op)
+}
+
+/// Same as [`numify_warn`] for a variable: its name ("$val") is part of the warning if it is
+/// undefined.
+pub fn numify_named(v: &Sv, name: &str, op: &str) -> Sv {
     match v {
-        _ if !super::symtab::warnings_enabled() => {}
-        Sv::Undef => warn_undef(op),
-        Sv::Str(s) if !looks_like_number(s) => {
-            let mut msg = b"Argument \"".to_vec();
-            msg.extend_from_slice(&displayed(s));
-            msg.extend_from_slice(format!("\" isn't numeric in {op}\n").as_bytes());
-            super::warn(msg);
-        }
+        Sv::Undef => warn_undef_var(name, op),
+        Sv::Str(s) if !looks_like_number(s) => warn_not_numeric(s, op),
         _ => {}
     }
     v.numify()
+}
+
+/// Same as [`Sv::to_num`], with the warnings that Perl gives if a function needs a floating
+/// point number.
+pub fn to_num_warn(v: &Sv, op: &str) -> f64 {
+    match v {
+        Sv::Undef => warn_undef(op),
+        // (unlike in calculations, it doesn't matter if there is something after "inf")
+        Sv::Str(s) if grok_number(s).is_none() => warn_not_numeric(s, op),
+        _ => {}
+    }
+    v.to_num()
+}
+
+/// Infinity or NaN if the value is one of these, for the functions that treat them in a
+/// special way (`sprintf`, `pack`). Strings must start with it.
+pub fn special(v: &Sv) -> Option<f64> {
+    let n = match v {
+        Sv::Num(n) => *n,
+        Sv::Str(s) if grok_infnan(s).is_some() => atof(s),
+        _ => return None,
+    };
+    (!n.is_finite()).then_some(n)
 }
 
 /// The warning for the use of an undefined value.
@@ -313,9 +429,18 @@ pub fn warn_undef_var(name: &str, op: &str) {
     }
 }
 
+fn warn_not_numeric(s: &[u8], op: &str) {
+    if super::symtab::warnings_enabled() {
+        let mut msg = b"Argument \"".to_vec();
+        msg.extend_from_slice(&displayed(s));
+        msg.extend_from_slice(format!("\" isn't numeric in {op}\n").as_bytes());
+        super::warn(msg);
+    }
+}
+
 /// A string as it is shown in a warning: control characters are replaced, and it is
 /// shortened if it is long.
-pub(crate) fn displayed(s: &[u8]) -> Vec<u8> {
+pub fn displayed(s: &[u8]) -> Vec<u8> {
     const LIMIT: usize = 64 - 8;
     let mut out = Vec::new();
     for &b in s {
@@ -364,6 +489,11 @@ impl Whole {
         }
     }
 
+    /// Back to a value, which is a double if a negative number is out of range.
+    fn to_number(self) -> Sv {
+        self.to_sv().unwrap_or(Sv::Num(self.to_f64()))
+    }
+
     fn to_f64(self) -> f64 {
         let n = self.mag as f64;
         if self.neg { -n } else { n }
@@ -380,14 +510,6 @@ fn whole(v: &Sv) -> Option<Whole> {
         Sv::Str(s) => match parse_num(s) {
             Sv::Int(i) => Some(Whole::from_i64(i)),
             Sv::Uint(u) => Some(Whole { neg: false, mag: u }),
-            // (a string like "10.0" stays a double, but "1e1" doesn't)
-            Sv::Num(n) => {
-                let sc = scan(s);
-                let digits = &s[sc.start..sc.int_end.max(sc.start)];
-                let has_int = digits.iter().any(u8::is_ascii_digit);
-                let dot = s.get(sc.int_end) == Some(&b'.');
-                if has_int && dot { None } else { whole_f64(n) }
-            }
             _ => None,
         },
         other => Some(Whole::from_i64(other.addr() as i64)),
@@ -422,54 +544,84 @@ pub fn f64_to_uv(n: f64) -> u64 {
     }
 }
 
+/// Integer value of a string.
+fn str_to_iv(s: &[u8]) -> i64 {
+    match grok_number(s) {
+        // (the integer part is exact, even if the number isn't as a double)
+        Some(Numeric::Integer(n) | Numeric::Fraction(n)) => match n.neg {
+            true if n.mag > 1 << 63 => i64::MIN,
+            true => (n.mag as i64).wrapping_neg(),
+            false => n.mag as i64,
+        },
+        // (the result isn't defined in Perl)
+        Some(Numeric::Special(..)) => 0,
+        Some(Numeric::Float) | None => f64_to_iv(atof(s)),
+    }
+}
+
 /// Unsigned operand of a bit operator (negative numbers wrap).
 pub fn to_uv(v: &Sv) -> u64 {
-    match v.numify() {
-        Sv::Int(i) => i as u64,
-        Sv::Uint(u) => u,
-        Sv::Num(n) => f64_to_uv(n),
-        _ => 0,
+    match v {
+        Sv::Int(i) => *i as u64,
+        Sv::Uint(u) => *u,
+        Sv::Num(n) => f64_to_uv(*n),
+        // (a large number has the same bits in both types)
+        Sv::Str(s) => str_to_iv(s) as u64,
+        _ => v.addr() as u64,
     }
 }
 
 /// Signed integer value as used by `%d` and `int` contexts.
 pub fn to_iv(v: &Sv) -> i64 {
-    match v.numify() {
-        Sv::Int(i) => i,
-        Sv::Uint(u) => u as i64,
-        Sv::Num(n) => f64_to_iv(n),
-        _ => 0,
+    match v {
+        Sv::Int(i) => *i,
+        Sv::Uint(u) => *u as i64,
+        Sv::Num(n) => f64_to_iv(*n),
+        Sv::Str(s) => str_to_iv(s),
+        _ => v.addr() as i64,
     }
 }
 
 // ---- arithmetic ------------------------------------------------------------
 
+/// `$a + $b`
 pub fn add(a: &Sv, b: &Sv) -> Sv {
-    if let (Sv::Int(x), Sv::Int(y)) = (a, b) {
-        if let Some(r) = x.checked_add(*y) {
-            return Sv::Int(r);
-        }
+    if let Some(r) = as_i64(a, b).and_then(|(x, y)| x.checked_add(y)) {
+        return Sv::Int(r);
     }
     if let (Some(x), Some(y)) = (whole(a), whole(b)) {
-        if let Some(r) = add_whole(x, y).and_then(Whole::to_sv) {
-            return r;
+        if let Some(r) = add_whole(x, y) {
+            return r.to_number();
         }
     }
     Sv::Num(a.to_num() + b.to_num())
 }
 
+/// `$a - $b`
 pub fn sub(a: &Sv, b: &Sv) -> Sv {
-    if let (Sv::Int(x), Sv::Int(y)) = (a, b) {
-        if let Some(r) = x.checked_sub(*y) {
-            return Sv::Int(r);
-        }
+    if let Some(r) = as_i64(a, b).and_then(|(x, y)| x.checked_sub(y)) {
+        return Sv::Int(r);
     }
     if let (Some(x), Some(y)) = (whole(a), whole(b)) {
-        if let Some(r) = add_whole(x, Whole { neg: !y.neg, mag: y.mag }).and_then(Whole::to_sv) {
-            return r;
+        if let Some(r) = add_whole(x, Whole { neg: !y.neg, mag: y.mag }) {
+            return r.to_number();
         }
     }
     Sv::Num(a.to_num() - b.to_num())
+}
+
+/// Two operands of the same kind as integers. If both are doubles, larger numbers are allowed
+/// than in [`whole`].
+fn as_i64(a: &Sv, b: &Sv) -> Option<(i64, i64)> {
+    const LIMIT: f64 = TWO_63 / 2.0;
+    match (a, b) {
+        (Sv::Int(x), Sv::Int(y)) => Some((*x, *y)),
+        (Sv::Num(x), Sv::Num(y)) => {
+            let fits = |n: f64| n == n.trunc() && (-LIMIT..LIMIT).contains(&n);
+            (fits(*x) && fits(*y)).then_some((*x as i64, *y as i64))
+        }
+        _ => None,
+    }
 }
 
 fn add_whole(x: Whole, y: Whole) -> Option<Whole> {
@@ -482,12 +634,11 @@ fn add_whole(x: Whole, y: Whole) -> Option<Whole> {
     })
 }
 
+/// `$a * $b`
 pub fn mul(a: &Sv, b: &Sv) -> Sv {
     if let (Some(x), Some(y)) = (whole(a), whole(b)) {
-        if let Some(mag) = x.mag.checked_mul(y.mag) {
-            if let Some(r) = (Whole { neg: x.neg != y.neg, mag }).to_sv() {
-                return r;
-            }
+        if let Some(r) = x.mag.checked_mul(y.mag).and_then(|mag| Whole { neg: x.neg != y.neg, mag }.to_sv()) {
+            return r;
         }
     }
     Sv::Num(a.to_num() * b.to_num())
@@ -501,8 +652,7 @@ pub fn div(a: &Sv, b: &Sv) -> Option<Sv> {
         }
         // integers that a double can't hold are divided exactly when possible
         if x.mag >= y.mag && x.mag > 1 << 53 && x.mag % y.mag == 0 {
-            let r = Whole { neg: x.neg != y.neg, mag: x.mag / y.mag };
-            return Some(r.to_sv().unwrap_or(Sv::Num(r.to_f64())));
+            return Some(Whole { neg: x.neg != y.neg, mag: x.mag / y.mag }.to_number());
         }
     }
     let d = b.to_num();
@@ -511,69 +661,87 @@ pub fn div(a: &Sv, b: &Sv) -> Option<Sv> {
 
 /// `a % b`: the result has the sign of the right operand. `None` for modulus zero.
 pub fn rem(a: &Sv, b: &Sv) -> Option<Sv> {
-    let split = |v: &Sv| -> (bool, Option<u64>, f64) {
-        match v.numify() {
-            Sv::Int(i) => (i < 0, Some(i.unsigned_abs()), 0.0),
-            Sv::Uint(u) => (false, Some(u), 0.0),
-            Sv::Num(n) => {
-                let m = n.abs();
-                (n < 0.0, (m < TWO_64).then_some(m as u64), m)
+    /// An operand: is it negative, and its magnitude (rounded down) if that fits in 64 bits.
+    fn split(v: &Sv) -> (bool, Option<u64>, f64) {
+        match whole(v) {
+            Some(n) => (n.neg, Some(n.mag), n.mag as f64),
+            None => {
+                let n = v.to_num();
+                (n < 0.0, (n.abs() < TWO_64).then_some(n.abs() as u64), n.abs())
             }
-            _ => (false, Some(0), 0.0),
         }
-    };
-    let (rneg, ru, rf) = split(b);
-    let (lneg, lu, lf) = split(a);
-    if let (Some(l), Some(r)) = (lu, ru) {
-        if r == 0 {
-            return None;
-        }
-        let mut m = l % r;
-        if lneg != rneg && m != 0 {
-            m = r - m;
-        }
-        return Some(if rneg {
-            if m <= 1 << 63 { Sv::Int((m as i64).wrapping_neg()) } else { Sv::Num(-(m as f64)) }
-        } else {
-            Sv::uint(m)
+    }
+    let (right_neg, right, mut dright) = split(b);
+    let (left_neg, left, mut dleft) = split(a);
+    let other_sign = left_neg != right_neg;
+    if let (Some(left), Some(right)) = (left, right) {
+        let r = left.checked_rem(right)?;
+        let r = if other_sign && r != 0 { right - r } else { r };
+        return Some(match right_neg {
+            true if r <= 1 << 63 => Sv::Int((r as i64).wrapping_neg()),
+            true => Sv::Num(-(r as f64)),
+            false => Sv::uint(r),
         });
     }
-    let l = lu.map_or(lf, |u| u as f64).floor();
-    let r = ru.map_or(rf, |u| u as f64).floor();
-    if r == 0.0 {
-        return None;
-    }
-    let mut m = l % r;
-    if lneg != rneg && m != 0.0 {
-        m = r - m;
-    }
-    Some(Sv::Num(if rneg { -m } else { m }))
-}
-
-pub fn pow(a: &Sv, b: &Sv) -> Sv {
-    if let (Some(x), Some(y)) = (whole(a), whole(b)) {
-        // a power that is certain to fit is calculated with integers
-        if !y.neg && x.mag & x.mag.wrapping_sub(1) != 0 {
-            let bits = u64::from(64 - x.mag.leading_zeros());
-            if y.mag.checked_mul(bits).is_some_and(|n| n <= 64) {
-                let mag = (0..y.mag).fold(1u64, |r, _| r.wrapping_mul(x.mag));
-                let r = Whole { neg: x.neg && y.mag & 1 == 1, mag };
-                return r.to_sv().unwrap_or(Sv::Num(r.to_f64()));
-            }
+    if right.is_some() {
+        dleft = (dleft + 0.5).floor();
+        if whole(b).is_none() {
+            dright = (dright + 0.5).floor();
         }
     }
-    let (x, y) = (a.to_num(), b.to_num());
-    let r = x.powf(y);
-    // small results of integer powers are integers again
-    Sv::Num(r)
+    if dright == 0.0 {
+        return None;
+    }
+    let r = dleft % dright;
+    let r = if other_sign && r != 0.0 { dright - r } else { r };
+    Some(Sv::Num(if right_neg { -r } else { r }))
 }
 
+/// `a ** b`: an integer if both operands are integers and the result is certain to fit.
+/// (Powers of 2 aren't: Perl prints `2 ** 50` as 1.12589990684262e+15.)
+pub fn pow(a: &Sv, b: &Sv) -> Sv {
+    if let Some((x, y)) = whole(a).zip(whole(b)).filter(|(_, y)| !y.neg) {
+        if x.mag & x.mag.wrapping_sub(1) == 0 {
+            return Sv::Num(power_of_two(x.to_f64(), y.mag));
+        }
+        // (the overflow for absurdly large exponents is also in Perl)
+        let bits = u64::from(64 - x.mag.leading_zeros());
+        if y.mag.wrapping_mul(bits) <= 64 {
+            let (mut mag, mut base, mut exponent) = (1u64, x.mag, y.mag);
+            while exponent > 0 {
+                if exponent & 1 == 1 {
+                    mag = mag.wrapping_mul(base);
+                }
+                base = base.wrapping_mul(base);
+                exponent >>= 1;
+            }
+            return Whole { neg: x.neg && y.mag & 1 == 1, mag }.to_number();
+        }
+    }
+    Sv::Num(a.to_num().powf(b.to_num()))
+}
+
+/// Power of a power of 2 (or of 0), which is exact in a double.
+fn power_of_two(mut base: f64, mut exponent: u64) -> f64 {
+    let mut result = 1.0;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result *= base;
+        }
+        base *= base;
+        exponent >>= 1;
+    }
+    result
+}
+
+/// `-$a`
 pub fn neg(a: &Sv) -> Sv {
     match a {
-        Sv::Str(s) if !s.is_empty() && !looks_like_number(s) => match s[0] {
-            b'-' => prefixed(b'+', &s[1..]),
-            b'+' => prefixed(b'-', &s[1..]),
-            c if c.is_ascii_alphabetic() || c == b'_' => prefixed(b'-', s),
+        // the sign of a string is changed, and a word gets one
+        Sv::Str(s) => match s.first() {
+            Some(b'+') => prefixed(b'-', &s[1..]),
+            Some(b'-') if !looks_like_number(s) => prefixed(b'+', &s[1..]),
+            Some(c) if c.is_ascii_alphabetic() || *c == b'_' => prefixed(b'-', s),
             _ => neg_num(&a.numify()),
         },
         _ => neg_num(&a.numify()),
@@ -599,7 +767,7 @@ fn neg_num(a: &Sv) -> Sv {
 pub fn int(a: &Sv) -> Sv {
     match a.numify() {
         Sv::Num(n) if (0.0..TWO_64).contains(&n) => Sv::uint(n as u64),
-        Sv::Num(n) if (-TWO_63..0.0).contains(&n) => Sv::Int(n as i64),
+        Sv::Num(n) if n < 0.0 && n > -TWO_63 => Sv::Int(n as i64),
         Sv::Num(n) => Sv::Num(n.trunc()),
         other => other,
     }
@@ -607,10 +775,9 @@ pub fn int(a: &Sv) -> Sv {
 
 /// `abs($a)`
 pub fn abs(a: &Sv) -> Sv {
-    match a.numify() {
-        Sv::Int(i) => Sv::uint(i.unsigned_abs()),
-        Sv::Num(n) => Sv::Num(n.abs()),
-        other => other,
+    match whole(a) {
+        Some(n) => Sv::uint(n.mag),
+        None => Sv::Num(a.to_num().abs()),
     }
 }
 
@@ -628,20 +795,20 @@ pub fn cmp(a: &Sv, b: &Sv) -> Option<Ordering> {
 
 // ---- bit operators ---------------------------------------------------------
 
-/// Bitwise and/or/xor: numeric unless both operands are strings, in which case
-/// the bytes of the strings are combined.
+/// Bitwise and/or/xor: numeric if one of the operands is a number, otherwise the bytes of the
+/// strings are combined.
 pub fn bitop(op: u8, a: &Sv, b: &Sv) -> Sv {
-    if let (Sv::Str(x), Sv::Str(y)) = (a, b) {
-        let n = if op == b'&' { x.len().min(y.len()) } else { x.len().max(y.len()) };
-        let at = |s: &[u8], i: usize| s.get(i).copied().unwrap_or(0);
-        let v: Vec<u8> = (0..n)
-            .map(|i| match op {
-                b'&' => at(x, i) & at(y, i),
-                b'|' => at(x, i) | at(y, i),
-                _ => at(x, i) ^ at(y, i),
-            })
-            .collect();
-        return Sv::from(v);
+    let is_number = |v: &Sv| matches!(v, Sv::Int(_) | Sv::Uint(_) | Sv::Num(_));
+    if !is_number(a) && !is_number(b) {
+        let (x, y) = (a.to_pstr(), b.to_pstr());
+        let len = if op == b'&' { x.len().min(y.len()) } else { x.len().max(y.len()) };
+        let bytes = |i: usize| (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
+        let combined = (0..len).map(bytes).map(|(x, y)| match op {
+            b'&' => x & y,
+            b'|' => x | y,
+            _ => x ^ y,
+        });
+        return Sv::from(combined.collect::<Vec<u8>>());
     }
     let (x, y) = (to_uv(a), to_uv(b));
     Sv::uint(match op {
@@ -654,6 +821,7 @@ pub fn bitop(op: u8, a: &Sv, b: &Sv) -> Sv {
 /// `~$a`
 pub fn bitnot(a: &Sv) -> Sv {
     match a {
+        Sv::Undef => Sv::Str(PStr::EMPTY),
         Sv::Str(s) => Sv::from(s.iter().map(|b| !b).collect::<Vec<u8>>()),
         _ => Sv::uint(!to_uv(a)),
     }
@@ -661,12 +829,22 @@ pub fn bitnot(a: &Sv) -> Sv {
 
 /// `$a << $b`
 pub fn shl(a: &Sv, b: &Sv) -> Sv {
-    shift(to_uv(a), to_iv(b))
+    shift(to_uv(a), shift_count(b))
 }
 
 /// `$a >> $b`
 pub fn shr(a: &Sv, b: &Sv) -> Sv {
-    shift(to_uv(a), to_iv(b).saturating_neg())
+    shift(to_uv(a), shift_count(b).saturating_neg())
+}
+
+/// Number of bits for a shift. Unlike elsewhere, a large number isn't converted to a negative
+/// one.
+fn shift_count(v: &Sv) -> i64 {
+    match v.numify() {
+        Sv::Num(n) if matches!(v, Sv::Str(_)) && n.is_infinite() && special(v).is_some() => 0,
+        n if n.to_num() >= TWO_63 => i64::MAX,
+        _ => to_iv(v),
+    }
 }
 
 fn shift(v: u64, n: i64) -> Sv {
@@ -677,19 +855,37 @@ fn shift(v: u64, n: i64) -> Sv {
     })
 }
 
-/// `++$a`, including the "magic" increment of alphanumeric strings.
+/// `++$a`. Letters and digits are incremented like the numbers of an odometer ("a9" is followed
+/// by "b0", and "09" by "10").
 pub fn inc(a: &Sv) -> Sv {
-    if let Sv::Str(s) = a {
-        let alpha = s.iter().take_while(|b| b.is_ascii_alphabetic()).count();
-        let digits = s[alpha..].iter().take_while(|b| b.is_ascii_digit()).count();
-        if alpha > 0 && alpha + digits == s.len() {
-            return Sv::from(magic_inc(s));
-        }
-        if s.is_empty() {
-            return Sv::Int(1);
-        }
+    match a {
+        Sv::Str(s) if s.is_empty() => Sv::Int(1),
+        Sv::Str(s) if skip_digits(s, skip(s, 0, u8::is_ascii_alphabetic)) == s.len() => magic_inc(s).into(),
+        _ => match (whole(a), a) {
+            (Some(_), _) => add(a, &Sv::Int(1)),
+            (None, Sv::Num(n)) => Sv::Num(step(*n, 1.0)),
+            _ => Sv::Num(a.to_num() + 1.0),
+        },
     }
-    add(&a.numify(), &Sv::Int(1))
+}
+
+/// `--$a`. Unlike in a subtraction, a floating point number stays one.
+pub fn dec(a: &Sv) -> Sv {
+    match (a, a.numify()) {
+        (Sv::Num(n), _) => Sv::Num(step(*n, -1.0)),
+        (_, Sv::Num(n)) => Sv::Num(n - 1.0),
+        (_, Sv::Int(i64::MIN)) => Sv::Num(step(-TWO_63, -1.0)),
+        (_, n) => sub(&n, &Sv::Int(1)),
+    }
+}
+
+/// Add 1 or -1, with a warning if a double isn't exact for numbers of this size.
+fn step(n: f64, by: f64) -> f64 {
+    if n.is_finite() && (n.abs() > NV_INT_LIMIT || n == by * NV_INT_LIMIT) {
+        let name = if by > 0.0 { "incrementing" } else { "decrementing" };
+        super::warn(format!("Lost precision when {name} {n:.6} by 1\n"));
+    }
+    n + by
 }
 
 fn magic_inc(s: &[u8]) -> Vec<u8> {
@@ -763,7 +959,11 @@ impl Notation {
                     continue;
                 }
                 if b != 0 && (self.base != 8 || b.is_ascii_digit()) {
-                    super::warn(format!("Illegal {} digit '{}' ignored\n", self.name, char::from(b)));
+                    let mut msg = format!("Illegal {} digit '", self.name).into_bytes();
+                    // (Perl prints the value of a negative "char" as an unsigned code point)
+                    utf8::push_char(&mut msg, u64::from(i32::from(b as i8) as u32));
+                    msg.extend_from_slice(b"' ignored\n");
+                    super::warn(msg);
                 }
                 break;
             };
@@ -952,7 +1152,8 @@ mod tests {
         assert_eq!(s(bitop(b'&', &Sv::Int(-3), &Sv::Int(255))), "253");
         assert_eq!(s(shr(&Sv::Int(-1), &Sv::Int(60))), "15");
         assert_eq!(s(shl(&Sv::Int(1), &Sv::Int(64))), "0");
-        for (a, b) in [("az", "ba"), ("Zz", "AAa"), ("a9", "b0"), ("zz", "aaa"), ("3.5", "4.5"), ("", "1"), ("-3", "-2")] {
+        let next = [("az", "ba"), ("Zz", "AAa"), ("a9", "b0"), ("zz", "aaa"), ("3.5", "4.5"), ("", "1"), ("-3", "-2")];
+        for (a, b) in next {
             assert_eq!(s(inc(&st(a))), b);
         }
         assert_eq!(s(neg(&st("foo"))), "-foo");

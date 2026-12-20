@@ -243,7 +243,7 @@ impl Interp<'_> {
         }
         let place = self.place(e)?;
         let old = self.load(&place)?;
-        let new = if delta > 0 { num::inc(&old) } else { num::sub(&old.numify(), &Sv::Int(1)) };
+        let new = if delta > 0 { num::inc(&old) } else { num::dec(&old) };
         self.store(&place, new.clone())?;
         if !wanted {
             return Ok(Sv::Undef);
