@@ -250,6 +250,7 @@ impl ExifTool {
         let mut line: &[u8] = s;
         while let Some((pre, item, rest)) = next_item(line) {
             line = rest;
+            let after_dollar = out.strip_suffix(b"\n").unwrap_or(&out).ends_with(b"$");
             out.extend_from_slice(pre);
             let tag = match item {
                 Item::NewLine => {
@@ -259,7 +260,6 @@ impl ExifTool {
                 Item::Dollar => {
                     // ("$$self{var}" in string)
                     let is_self = rest.starts_with(b"self") && !rest.get(4).is_some_and(|&b| is_word(b));
-                    let after_dollar = pre.is_empty() && out.last() == Some(&b'$');
                     out.extend_from_slice(if is_self && !after_dollar { b"$$" } else { b"$" });
                     continue;
                 }
@@ -724,6 +724,23 @@ mod tests {
         ];
         for (line, expected) in cases {
             assert_eq!(parsed(line.as_bytes()), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn dollar_symbols() {
+        let mut et = ExifTool::new();
+        // ("$$self" is kept for Perl code, unless the result ends with "$" already)
+        for (s, expected) in [
+            ("$$self{a}", "$$self{a}"),
+            ("$$$$self{a}", "$$self{a}"),
+            ("$$ x$$self{a}", "$ x$self{a}"),
+            ("$$$/$$self{a}", "$\n$self{a}"),
+            ("a$$self", "a$$self"),
+            ("$$selfie", "$selfie"),
+        ] {
+            let val = et.insert_tag_values(&s.into(), Some(&[]), Missing::Empty, None, None);
+            assert_eq!(val.unwrap_or_default(), expected, "{s}");
         }
     }
 
