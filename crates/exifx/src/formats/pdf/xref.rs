@@ -203,7 +203,7 @@ impl Pdf {
         let (mut encrypt, mut id) = (Obj::Undef, None);
         // (free objects are saved for the last xref table only)
         let mut save_free = true;
-        let (mut xref_size, mut dict_size) = (0, 0);
+        let (mut xref_size, mut dict_size) = (0, Sv::from(0));
         while let Some((offset, pos, kind)) = offsets.pop_front() {
             if loaded.contains(&offset) {
                 continue; // avoid infinite recursion
@@ -244,7 +244,10 @@ impl Pdf {
                 continue;
             };
             // keep track of total trailer dictionary Size
-            dict_size = dict_size.max(dict.get("Size").int());
+            let size = dict.get("Size").to_sv();
+            if size.truthy() && size.to_num() > dict_size.to_num() {
+                dict_size = size;
+            }
             if is_stream && !self.add_xref_stream(et, &dict) {
                 problem(et, Failure::XrefStream, "Invalid xref stream in secondary dictionary")?;
             }
@@ -265,8 +268,9 @@ impl Pdf {
             }
             trailers.push((dict, kind));
         }
-        if xref_size > dict_size {
-            let msg = format!("Objects in xref table ({xref_size}) exceed trailer dictionary Size ({dict_size})");
+        if xref_size as f64 > dict_size.to_num() {
+            let msg = format!("Objects in xref table ({xref_size}) exceed trailer dictionary Size (");
+            let msg = [msg.as_bytes(), &dict_size.to_pstr(), b")"].concat();
             if self.capture.is_some() { et.error(msg) } else { et.warn(msg) };
         }
         Ok((trailers, encrypt, id))

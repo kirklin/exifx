@@ -15,7 +15,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
+use crate::perl::regex::{split_words, split_words_limit};
 use crate::perl::{pstr, PStr, Sv};
 use crate::rx;
 pub use crypt::{Encryption, KeyExt};
@@ -210,8 +210,8 @@ impl Pdf {
             Some(Location::Stream(index, stream)) => {
                 let Some(dict) = self.object_stream(et, &stream, tag, depth) else { return Obj::Undef };
                 // use the original object number
-                let num = Sv::from(split_words(reference).first()).to_int();
-                let Some(mut data) = stream_object(&dict, index, num) else {
+                let num = split_words(reference).first().cloned().map_or(Sv::Undef, Sv::from);
+                let Some(mut data) = stream_object(&dict, index, &num) else {
                     et.warn([b"Bad index for stream object ", &tag[..]].concat());
                     return Obj::Undef;
                 };
@@ -237,19 +237,25 @@ impl Pdf {
         let obj = self.fetch_nested(et, reference, tag, depth + 1);
         // make sure it contains everything we need
         let dict = obj.as_dict()?;
-        let (first, count) = (dict.get("First").if_true()?.int(), dict.get("N").if_true()?.int());
+        let (first, count) = (dict.get("First").if_true()?.int(), dict.get("N").if_true()?.to_sv());
         if !self.decode_stream(et, dict) {
             return None;
         }
         // read the list of object number/offset pairs from the stream header
         let data = dict.borrow().stream.clone()?;
-        let count = usize::try_from(count).ok()?.checked_mul(2)?;
-        let words = data.split(|b| is_space(*b)).filter(|w| !w.is_empty());
-        let numbers: Vec<i64> = words.take(count).map(|w| Sv::from(w).to_int()).collect();
-        if numbers.len() != count {
+        let count = count.to_num() * 2.0;
+        let mut words = split_words_limit(&data, count as i64);
+        if words.len() as f64 != count {
             return None;
         }
-        dict.borrow_mut().table = numbers;
+        // trim excess from last number
+        if let Some(last) = words.last_mut() {
+            let digits = last.iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0 {
+                *last = last.slice(..digits);
+            }
+        }
+        dict.borrow_mut().table = words.into_iter().map(Sv::from).collect();
         // remove everything before first object in stream
         dict.set_stream(pstr::substr_from(&data, first));
         // save the object stream so we don't have to re-load it later
@@ -390,21 +396,23 @@ fn find_object_id(data: &[u8], object: &[u8]) -> Option<(usize, usize)> {
 }
 
 /// The data of an object in a stream that contains objects.
-fn stream_object(dict: &DictRef, index: i64, num: i64) -> Option<PStr> {
-    let count = dict.get("N").int();
+fn stream_object(dict: &DictRef, index: i64, num: &Sv) -> Option<PStr> {
+    let count = dict.get("N").to_sv().to_num();
     let d = dict.borrow();
     let i = usize::try_from(index).ok()?.checked_mul(2)?;
+    let entry = |i: usize| d.table.get(i).cloned().unwrap_or_default();
     // verify that we have the specified object
-    if index >= count || *d.table.get(i)? != num {
+    if index as f64 >= count || entry(i).to_num() != num.to_num() {
         return None;
     }
     // extract the object at the specified index in the stream
     // (offsets in table are in sequential order, so we can subtract from
     //  the next offset to get the object length)
     let data = d.stream.clone().unwrap_or_default();
-    let offset = *d.table.get(i + 1)?;
-    let end = d.table.get(i + 3).copied().filter(|n| *n != 0).unwrap_or(data.len() as i64);
-    Some(data.substr(offset, end.saturating_sub(offset)))
+    let offset = entry(i + 1).to_num();
+    let end = entry(i + 3);
+    let end = if end.truthy() { end.to_num() } else { data.len() as f64 };
+    Some(data.substr(offset as i64, (end - offset) as i64))
 }
 
 /// Decode a literal string.

@@ -20,6 +20,7 @@ use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
 use crate::formats::pdf::xref::{Xref, XrefEntry};
 use crate::formats::pdf::{take_captured, DictRef, Encryption, KeyExt, Obj, Pdf};
+use crate::perl::num;
 use crate::perl::sv::Hv;
 use crate::perl::{PStr, Sv};
 use crate::rx;
@@ -40,6 +41,10 @@ crate::subs! { "Image::ExifTool::PDF" =>
 // comments to mark beginning and end of ExifTool incremental update
 const BEGIN_COMMENT: &str = "%BeginExifToolUpdate";
 const END_COMMENT: &str = "%EndExifToolUpdate ";
+
+/// Tags that ExifTool uses in dictionary objects for itself. They are never written.
+const INTERNAL_TAGS: [&str; 7] =
+    ["_tags", "_stream", "_decrypted", "_needCrypt", "_filtered", "_entry_size", "_table"];
 
 /// Validate raw PDF values for writing (string date integer real boolean name).
 ///
@@ -191,14 +196,15 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         return 0;
     };
     // check version number
-    if pdf.version > 2.0
+    if version.to_num() > 2.0
         && et.error_minor([b"Writing PDF ", &version.to_pstr()[..], b" is untested"].concat(), true)
     {
         return 0;
     }
     let capture = pdf.capture.take().unwrap_or_default();
     // fail if we had any serious errors while extracting information
-    if let Some(e) = capture.error.clone().or_else(|| info.get("Error").map(Sv::to_pstr)) {
+    let error = capture.error.clone().filter(PStr::truthy);
+    if let Some(e) = error.or_else(|| info.get("Error").map(Sv::to_pstr).filter(PStr::truthy)) {
         et.error(e);
         return 1;
     }
@@ -207,7 +213,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         (Some(main), Some(root)) => (main, root),
         (main, _) => {
             // any warning we received may give a clue about why this object is missing
-            if let Some(warning) = info.get("Warning") {
+            if let Some(warning) = info.get("Warning").filter(|w| w.truthy()) {
                 et.error(warning.to_pstr());
             }
             et.error(format!("Can't find {} object", if main.is_none() { "Main" } else { "Root" }));
@@ -227,10 +233,10 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let previous =
         rx!(r"%EndExifToolUpdate (\d+)\s+(startxref\s+\d+\s+%%EOF\s+)?$"; "s").captures(&end).map(|m| m.int(1));
     let mut update = Update {
+        version: version.to_num(),
         base,
         previous: previous.filter(|n| *n != 0),
-        next_object: 0,
-        size: None,
+        next_object: Obj::Undef,
         meta_ref: None,
         main,
         root,
@@ -281,6 +287,8 @@ enum Stop {
 /// Changes to a PDF file.
 struct Update {
     pdf: Pdf,
+    /// `$pdfVer`: version of the file, which may be higher than the one in its header.
+    version: f64,
     out: OutFile,
     /// `PDFBase`: position of the header in the file. Other positions are relative to it.
     base: i64,
@@ -290,11 +298,9 @@ struct Update {
     root: DictRef,
     /// `$metaRef`: reference of the Metadata object, if it can be used again.
     meta_ref: Option<PStr>,
-    /// `$nextObject`: number for the next object that is added.
-    next_object: i64,
-    /// This number as it was in the file, until an object is added. (If it isn't a number, it
-    /// is written again, but there is an error when it is used for a reference.)
-    size: Option<PStr>,
+    /// `$nextObject`: number for the next object that is added. (Until then, this is the Size of
+    /// the file. If it isn't a number, it is written again, but it can't be used for a reference.)
+    next_object: Obj,
     /// `$keyExt`: number of the current object, which is a part of the encryption key.
     key: PStr,
     /// `%newObj`: objects to write by their reference, or `None` to free them.
@@ -321,7 +327,7 @@ impl Update {
         }
         self.add_free_entries(free);
         // prepare our main dictionary for writing
-        self.main.set("Size", Obj::Plain(self.next_number())); // update number of objects
+        self.main.set("Size", self.next_object.clone()); // update number of objects
         self.change_id();
         // remember position of xref table in file (we will write this next)
         let start = self.tell() + self.newline_len();
@@ -406,38 +412,28 @@ impl Update {
             let prev = prev.ok_or(Stop::Error("Can't locate trailer dictionary prior to last edit"))?;
             // start from previous size so the xref table doesn't continue
             // to grow if we repeatedly add and delete the Metadata object
-            self.set_size(&prev.get("Size"));
+            self.next_object = prev.get("Size");
             // don't re-use Meta reference if object was added in a previous update
-            meta_ref = meta_ref.filter(|r| object_id(r).is_none_or(|(num, _)| num < self.next_object));
+            meta_ref = meta_ref.filter(|r| object_id(r).is_none_or(|(num, _)| self.is_old(num)));
         } else {
-            self.set_size(&self.main.get("Size"));
+            self.next_object = self.main.get("Size");
         }
         self.meta_ref = meta_ref;
         Ok(())
     }
 
-    /// Start with the number of objects from a trailer dictionary.
-    fn set_size(&mut self, size: &Obj) {
-        self.next_object = size.int();
-        self.size = match size {
-            Obj::Plain(s) => Some(s.clone()),
-            _ => None,
-        };
-    }
-
-    /// The number of the next object as text.
-    fn next_number(&self) -> PStr {
-        self.size.clone().unwrap_or_else(|| self.next_object.to_string().into())
+    /// Is this the number of an object that wasn't added by us?
+    fn is_old(&self, id: i64) -> bool {
+        (id as f64) < self.next_object.to_sv().to_num()
     }
 
     /// Reference of the next object, if its generation number is 0.
     fn next_reference(&self) -> PStr {
-        [&self.next_number()[..], b" 0 R"].concat().into()
+        [&self.next_object.text()[..], b" 0 R"].concat().into()
     }
 
     fn count_object(&mut self) {
-        self.next_object += 1;
-        self.size = None;
+        self.next_object = Obj::Plain(num::inc(&self.next_object.to_sv()).to_pstr());
     }
 
     /// Change the Info dictionary. The parameters are the information in the file, this
@@ -513,7 +509,7 @@ impl Update {
         tags.sort_by_cached_key(|(id, _)| id.to_pstr());
         for (id, tag) in tags {
             let (id, name) = (id.to_pstr(), tag.name());
-            if self.pdf.version >= 2.0 && !tag.flag("PDF2") {
+            if self.version >= 2.0 && !tag.flag("PDF2") {
                 let msg = [b"Writing PDF:", &name[..], b" is deprecated for PDF 2.0 documents"].concat();
                 if et.warn_minor(msg, 2) {
                     continue;
@@ -595,7 +591,7 @@ impl Update {
         Encoder {
             crypt: Some((&mut self.pdf.crypt, &self.key)),
             newline: &self.pdf.newline,
-            version: self.pdf.version,
+            version: self.version,
         }
     }
 
@@ -608,8 +604,12 @@ impl Update {
             // only literal strings and hex strings are encrypted
             Obj::Plain(s) if matches!(s.first(), Some(b'(' | b'<')) => {
                 self.pdf.last_fetched = None; // (reset this just in case)
-                match self.pdf.read_value(obj) {
-                    Obj::Plain(s) => return Obj::Plain(self.encoder().string(s)),
+                let val = self.pdf.read_value(obj);
+                // (the line separator of the file isn't used yet)
+                let newline = PStr::from_static(b"\n");
+                let mut encoder = Encoder { newline: &newline, ..self.encoder() };
+                match val {
+                    Obj::Plain(s) => return Obj::Plain(encoder.string(s)),
                     other => return other,
                 }
             }
@@ -696,14 +696,18 @@ impl Update {
 
     /// Add new Root dictionary if necessary.
     fn root(&mut self) -> Result<(), Stop> {
-        let Obj::Ref(reference) = self.main.get("Root") else {
-            return Err(Stop::Error("Can't find Root dictionary"));
-        };
-        // must still write Root dictionary if it was previously updated
-        if self.is_updated(&reference) {
-            self.root_changed();
+        match self.main.get("Root") {
+            // must still write Root dictionary if it was previously updated
+            Obj::Ref(reference) => {
+                if self.is_updated(&reference) {
+                    self.root_changed();
+                }
+                Ok(())
+            }
+            // (written with the trailer if it is a part of it)
+            root if root.truthy() => Ok(()),
+            _ => Err(Stop::Error("Can't find Root dictionary")),
         }
-        Ok(())
     }
 
     /// Write new objects.
@@ -721,17 +725,17 @@ impl Update {
                 self.xref.insert(id, XrefEntry { offset: 0, generation, free: true });
                 continue;
             };
-            self.write_object(id, generation, &dict);
+            let offset = self.tell() + self.newline_len();
+            self.xref.insert(id, XrefEntry { offset, generation, free: false });
+            self.write_object(format!("{id} {generation} obj"), &dict);
         }
         // add xref entry for head of free-object list
         self.xref.insert(0, XrefEntry { offset: 0, generation: 65535, free: true });
     }
 
-    /// Write an object, and create a new entry for the xref table.
-    fn write_object(&mut self, id: i64, generation: i64, dict: &DictRef) {
-        let offset = self.tell() + self.newline_len();
-        self.xref.insert(id, XrefEntry { offset, generation, free: false });
-        self.key = format!("{id} {generation} obj").into(); // (must set for stream encryption)
+    /// Write an object with the given text at its start.
+    fn write_object(&mut self, start: String, dict: &DictRef) {
+        self.key = start.into(); // (must set for stream encryption)
         let mut text = [&self.pdf.newline[..], &self.key].concat();
         self.format_object(&Obj::Dict(dict.clone()), &mut text);
         text.extend_from_slice(&self.pdf.newline);
@@ -790,7 +794,7 @@ impl Update {
         for tag in tags {
             // ignore already-written or missing entries
             let val = dict.get(&tag);
-            if val.is_undef() || !written.insert(tag.clone()) {
+            if val.is_undef() || INTERNAL_TAGS.iter().any(|t| tag == *t) || !written.insert(tag.clone()) {
                 continue;
             }
             out.extend_from_slice(&newline);
@@ -825,8 +829,8 @@ impl Update {
         }
         // no need to add free entry for objects added by us
         // in previous edits then freed again
-        let next_object = self.next_object;
-        self.xref.retain(|id, entry| !entry.free || *id < next_object);
+        let size = self.next_object.to_sv().to_num();
+        self.xref.retain(|id, entry| !entry.free || (*id as f64) < size);
         // connect linked list of free object in our xref table
         let mut prev_free = 0;
         for (id, entry) in self.xref.iter_mut().rev().filter(|(_, entry)| entry.free) {
@@ -863,11 +867,11 @@ impl Update {
     /// Write the xref table as a stream.
     fn write_xref_stream(&mut self) {
         // create entry for the xref stream object itself
-        let id = self.next_object;
+        let (id, num) = (self.next_object.int(), self.next_object.text());
         self.count_object();
         let offset = self.tell() + self.newline_len();
         self.xref.insert(id, XrefEntry { offset, generation: 0, free: false });
-        self.main.set("Size", number(self.next_object));
+        self.main.set("Size", self.next_object.clone());
         // create xref stream and Index entry (switch to 64-bit integer offsets if necessary)
         let is_large = self.xref.values().any(|e| e.offset > 0xffffffff);
         let widths = [1, if is_large { 8 } else { 4 }, 2]; // int8u, int32u/int64u, int16u
@@ -883,8 +887,11 @@ impl Update {
         self.main.set("W", Obj::array(widths.map(number).to_vec()));
         self.main.set_stream(stream);
         // write the xref stream object (it should NOT be encrypted)
+        // (ExifTool uses the last number in the table, even if this is another object)
+        let last = self.xref.keys().next_back().filter(|last| **last != id);
+        let num = last.map_or(num, |last| last.to_string().into());
         let main = self.main.clone();
-        self.write_object(id, 0, &main);
+        self.write_object(format!("{num} 0 obj"), &main);
     }
 
     /// Numbers of the objects in the xref table, in groups of contiguous numbers.

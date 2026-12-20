@@ -175,12 +175,12 @@ impl Rc4 {
 ///
 /// @perl Image::ExifTool::PDF::GetHash
 /// @perl Image::ExifTool::PDF::CipherUpdate
-fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: i64) -> [u8; 32] {
+fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: f64) -> [u8; 32] {
     let mut hash = Sha256::digest([password, salt, vector].concat()).to_vec();
     // (rev 5 only uses SHA-256, rev 6 a "hardened hash")
     let mut round = 0;
     let mut last = 0;
-    while rev != 5 && (round < 64 || round < i64::from(last) + 32) {
+    while rev != 5.0 && (round < 64 || round < i64::from(last) + 32) {
         let mut data = [password, &hash, vector].concat().repeat(64);
         let iv = std::array::from_fn(|i| hash[16 + i]);
         if let Ok(mut aes) = Aes::new(&hash[..16], iv) {
@@ -200,8 +200,8 @@ fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: i64) -> [u8; 
 
 /// The entries of the Encrypt dictionary which are needed to find the encryption key.
 struct Params {
-    version: i64,
-    revision: i64,
+    version: f64,
+    revision: f64,
     /// `Length`: number of bits of the key
     length: Option<i64>,
     /// `O` and `U`: hashes of the owner and user passwords
@@ -219,7 +219,7 @@ impl Params {
     /// The key for a password (which has been converted to the necessary character set), or
     /// `None` if it isn't the right one.
     fn find_key(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
-        if self.version < 5 { self.find_key_md5(password) } else { self.find_key_sha(password) }
+        if self.version < 5.0 { self.find_key_md5(password) } else { self.find_key_sha(password) }
     }
 
     fn find_key_md5(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
@@ -227,7 +227,7 @@ impl Params {
         let password: Vec<u8> = password.iter().chain(&PAD).take(32).copied().collect();
         let mut key = [&password, &self.owner[..], &(self.permissions as u32).to_le_bytes(), &self.id].concat();
         let mut rep = 1;
-        if matches!(self.revision, 3 | 4) {
+        if self.revision == 3.0 || self.revision == 4.0 {
             // must add this if metadata not encrypted
             if !self.metadata {
                 key.extend_from_slice(b"\xff\xff\xff\xff");
@@ -235,7 +235,7 @@ impl Params {
             rep += 50; // repeat MD5 50 more times if revision is 3 or greater
         }
         let mut len = 5;
-        if self.version != 1 {
+        if self.version != 1.0 {
             let bits = self.length.unwrap_or(40);
             if bits < 40 {
                 return Err("Bad Encrypt Length".into());
@@ -247,7 +247,7 @@ impl Params {
         }
         // decrypt U to see if a user password is required
         let mut dat;
-        if self.revision >= 3 {
+        if self.revision >= 3.0 {
             dat = Md5::digest([&PAD, &self.id[..]].concat()).to_vec();
             for i in 0..=19 {
                 let k: Vec<u8> = key.iter().map(|b| b ^ i).collect();
@@ -328,25 +328,23 @@ impl Pdf {
         }
         et.handle_tag(tags, "P", encrypt.get("P").to_sv());
 
-        let (version, revision) = (ver.int(), rev.int());
+        let (version, revision) = (ver.to_sv().to_num(), rev.to_sv().to_num());
         let (mut owner_key, mut user_key) = (PStr::EMPTY, PStr::EMPTY);
-        match version {
-            1 | 2 => {
-                self.crypt.strings = true;
-                self.crypt.streams = true;
+        if version == 1.0 || version == 2.0 {
+            self.crypt.strings = true;
+            self.crypt.streams = true;
+        } else if version == 4.0 || version == 5.0 {
+            self.crypt.strings = standard_filter(encrypt, "StrF")?;
+            self.crypt.streams = standard_filter(encrypt, "StmF")?;
+            if self.crypt.strings || self.crypt.streams {
+                self.crypt.method = crypt_method(encrypt)?;
             }
-            4 | 5 => {
-                self.crypt.strings = standard_filter(encrypt, "StrF")?;
-                self.crypt.streams = standard_filter(encrypt, "StmF")?;
-                if self.crypt.strings || self.crypt.streams {
-                    self.crypt.method = crypt_method(encrypt)?;
-                }
-                if version == 5 {
-                    owner_key = self.encrypted_key(encrypt, "OE")?;
-                    user_key = self.encrypted_key(encrypt, "UE")?;
-                }
+            if version == 5.0 {
+                owner_key = self.encrypted_key(encrypt, "OE")?;
+                user_key = self.encrypted_key(encrypt, "UE")?;
             }
-            _ => return Err([b"Encryption version ", &ver.text()[..], b" currently not supported"].concat().into()),
+        } else {
+            return Err([b"Encryption version ", &ver.text()[..], b" currently not supported"].concat().into());
         }
         let Some(id) = id.filter(|id| !matches!(&id[..], b"" | b"0")) else {
             return Err("Can't decrypt (no document ID)".into());
@@ -354,7 +352,7 @@ impl Pdf {
         // set flag indicating whether metadata is encrypted
         // (in version 4 and higher, metadata streams may not be encrypted)
         let meta = encrypt.get("EncryptMetadata").text().to_ascii_lowercase();
-        self.crypt.metadata = version < 4 || !meta.windows(5).any(|w| w == b"false");
+        self.crypt.metadata = version < 4.0 || !meta.windows(5).any(|w| w == b"false");
         let params = Params {
             version,
             revision,
@@ -378,7 +376,7 @@ impl Pdf {
                 // Note: this should be good for passwords containing reasonable characters,
                 // but to be bullet-proof we need to apply the SASLprep (IETF RFC 4013) profile
                 // of stringprep (IETF RFC 3454) to the password before encoding in UTF-8
-                let set = if version < 5 { "PDFDoc" } else { "UTF8" };
+                let set = if version < 5.0 { "PDFDoc" } else { "UTF8" };
                 password = et.encode(&password, set, None::<Order>).slice(..127);
             }
             key = params.find_key(&password)?;
@@ -452,15 +450,15 @@ mod tests {
         let h = |pwd: &str, salt: &str, vector: &str, rev| {
             hex(&password_hash(pwd.as_bytes(), salt.as_bytes(), vector.as_bytes(), rev))
         };
-        assert_eq!(h("", "12345678", "", 5), "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f");
-        assert_eq!(h("user", "12345678", "", 5), "8a35e0ef6b995a3af7a084c7b39f3f9aa96f4ce6b961d27d5ee084a779b93ec3");
-        assert_eq!(h("", "12345678", "", 6), "eace262798d0f7325982b486540ff1c118871e1515e59ad3ae35f093a26a54a6");
+        assert_eq!(h("", "12345678", "", 5.0), "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f");
+        assert_eq!(h("user", "12345678", "", 5.0), "8a35e0ef6b995a3af7a084c7b39f3f9aa96f4ce6b961d27d5ee084a779b93ec3");
+        assert_eq!(h("", "12345678", "", 6.0), "eace262798d0f7325982b486540ff1c118871e1515e59ad3ae35f093a26a54a6");
         assert_eq!(
-            h("password", "abcdefgh", &"x".repeat(48), 6),
+            h("password", "abcdefgh", &"x".repeat(48), 6.0),
             "d81b4b422b84ad866d7d6e3ecdeacfc12b39778728ba370fc621eaa9865ce3f0"
         );
         assert_eq!(
-            h(&"p".repeat(127), "abcdefgh", &"y".repeat(48), 6),
+            h(&"p".repeat(127), "abcdefgh", &"y".repeat(48), 6.0),
             "43b1cb596ee53485afd2f27a4c42d2611a97b9fa4838a564f084237f75890ff1"
         );
     }

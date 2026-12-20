@@ -363,7 +363,109 @@ sub pdf_files {
         &$save("pdf_linearized_$name", &$write($name eq 'yes' ? length &$write(100) : 999));
     }
 
-    push @files, pdf_embedded();
+    push @files, pdf_values(), pdf_embedded();
+    return @files;
+}
+
+# PDF files with values of another type than expected, and unusual syntax
+sub pdf_values {
+    my @files;
+    my $save = sub { my ($name, $data) = @_; push @files, [ "pdf_$name", 'pdf', ref $data ? $$data{out} : $data ] };
+    # change the first match in a file, and set the positions of the objects again
+    my $changed = sub { my ($pdf, $re, $new) = @_; (my $data = $$pdf{out}) =~ s/$re/$new/s or die "No $re\n"; return repaired($data) };
+
+    # numbers that aren't integers
+    my %numbers = (half => '.5', fraction => '4.5', plus => '+3', exp => '1e3', text => '(x)', empty => '()', list => '[ 1 2 ]', none => '');
+    foreach (sort keys %numbers) {
+        my $n = $numbers{$_};
+        &$save("size_$_", &$changed(pdf({ }, { xmp => 'x' }), qr{/Size \d+}, "/Size $n"));
+        next if /list/;
+        my $pdf = PdfFile->new(version => '1.5', stream => 1);
+        my @nums = map { $pdf->reserve } 1..3;
+        $pdf->add_compressed({ nums => \@nums }, "<< /Type /Catalog /Pages $nums[1] 0 R /Lang (de) >>", '<< /Type /Pages /Count 0 /Kids [ ] >>', "<< $info >>");
+        $pdf->finish("/Root $nums[0] 0 R /Info $nums[2] 0 R");
+        my $data = $$pdf{out};
+        $data =~ s{/N 3}{/N $n} or die;
+        &$save("count_$_", $data);
+    }
+    my $encrypted = pdf({ encrypt => { V => 2, R => 3, bits => 128 } }, { xmp => 'x' });
+    &$save('encrypted_V1.5', &$changed($encrypted, qr{/V 2}, '/V 1.5'));
+    &$save('encrypted_R3.5', &$changed($encrypted, qr{/R 3}, '/R 3.5'));
+    # the version in the Root dictionary
+    foreach my $version ('/2.1', '3', '(12)', '[ 1 2 ]') {
+        (my $name = $version) =~ s/\W+/_/g;
+        &$save("root_version$name", pdf({ }, { root => "/Version $version", xmp => 'x' }));
+    }
+    # strings that continue on the next line, and other escape sequences
+    my $n = 0;
+    foreach my $string ("(a\\\r\nb)", "(a\\\rb\\\n\rc)", "(a\\)", "(\\8\\12\\1234)", "<414 2>", "<41zz42>", "<FEFF0041>", "(\xff\xfea\0b\0)", "(\\376\\377\\000a)", "(\xfe\xff\0a\0)", "(\x18\x1f\x7f\x9f\xad)") {
+        &$save('string' . $n++, pdf({ }, { info => "/Subject $string /Keywords $string /AAPL:Keywords [ $string $string ]" }));
+    }
+    # entries of dictionaries
+    $n = 0;
+    foreach my $entry ('/Foo (a) /Foo (b)', '/Foo << /A (a) >>>', '/Foo', '/Foo 1 0 R 2 0 R', '/Foo 1 R', '/Foo [1 0 R(a)[[(b)]]]', '(a) (b)', '/ (empty) /Bar (b)', '/Foo/Bar(b)/Baz<</A 1>>/Qux 5', "/Foo\0(a)", '/Foo endobj') {
+        &$save('entry' . $n++, pdf({ }, { info => $entry, root => $entry, trailer => $entry, page => $entry, xmp => 'x' }));
+    }
+    # objects that aren't dictionaries, or only references to them
+    foreach my $key (qw(Root Info Metadata Pages)) {
+        $n = 0;
+        foreach my $object ('NUM 0 R', '[ NUM 0 R ]', '(x)', '[ /Title (in an array) /Count 5 ]', "% comment\n<< /Title (after a comment) >>", '') {
+            my $pdf = PdfFile->new;
+            my %text = (Info => "<< $info >>", Pages => '<< /Type /Pages /Kids [ ] /Count 0 >>');
+            my $pages = $pdf->reserve;
+            $text{Root} = "<< /Type /Catalog /Pages $pages 0 R /Metadata " . ($pages + 1) . ' 0 R >>';
+            my $num = { Pages => $pages, Metadata => $pages + 1, Root => $pages + 2, Info => $pages + 3 };
+            (my $other = $object) =~ s/NUM/$pages + 4/e;
+            $pdf->reserve foreach 1..3;
+            foreach (qw(Pages Metadata Root Info)) {
+                if ($_ eq $key) { $pdf->add($other, undef, $$num{$_}) }
+                elsif ($_ eq 'Metadata') { $pdf->add($meta, xmp('x'), $$num{$_}) }
+                else { $pdf->add($text{$_}, undef, $$num{$_}) }
+            }
+            $pdf->add($text{$key} || $meta);
+            &$save(lc("object_$key") . $n++, $pdf->finish("/Root $$num{Root} 0 R /Info $$num{Info} 0 R"));
+        }
+    }
+    # items of lists that are linked with each other
+    my %next = (
+        array => sub { my ($pdf, @n) = @_; return "<< /Title (a) /Next [ $n[0] 0 R $n[1] 0 R ] /Last $n[2] 0 R >>" },
+        array_ref => sub { my ($pdf, @n) = @_; return '<< /Title (a) /Next ' . $pdf->add("[ $n[0] 0 R $n[1] 0 R $n[2] 0 R ]") . ' 0 R /Count 4 >>' },
+        fetched => sub { my ($pdf, @n) = @_; return "<< /First $n[0] 0 R /Next $n[0] 0 R /Count 1 >>" },
+        later => sub { my ($pdf, @n) = @_; return "<< /Next $n[0] 0 R /First $n[0] 0 R /Count 1 >>" },
+        missing => sub { return '<< /Title (a) /Next 99 0 R /Count 2 >>' },
+        number => sub { my $pdf = shift; return '<< /Title (a) /Next ' . $pdf->add('12') . ' 0 R /Count 2 >>' },
+        chain => sub { my ($pdf, @n) = @_; return "<< /First $n[3] 0 R /Next $n[1] 0 R >>" },
+    );
+    foreach (sort keys %next) {
+        my $link = $next{$_};
+        &$save("next_$_", pdf({ }, { objects => sub {
+            my $pdf = shift;
+            my @n = map { $pdf->add("<< /Title ($_) >>") } 1..3;
+            my @chain = map { $pdf->reserve } 1..55;
+            $pdf->add("<< /Title ($_) /Next $chain[$_ + 1] 0 R /Foo $_ >>", undef, $chain[$_]) foreach 0..53;
+            $pdf->add('<< /Title (end) >>', undef, $chain[54]);
+            return (root => '/Outlines ' . $link->($pdf, @n, $chain[0]));
+        } }));
+    }
+    # entries which are deprecated in newer versions
+    &$save('deprecated', pdf({ version => '2.0' }, { info => '/Keywords (a) /ModDate (D:20200102030405Z) /Foo (b) /Trapped /True', xmp => 'x' }));
+    # values of the file ID, which is changed when the file is written
+    $n = 0;
+    foreach my $id ('[ (a) ]', '[ (a) (abc) ]', "[ (a) ('bc) ]", "[ (a) (\\)bc) ]", "[ (a) (\xfe) ]", '[ (a) () ]', '[ <aF> <aF> ]', '[ <f> <f> ]', '[ /a /b ]', '(abc)', '') {
+        &$save('id' . $n++, &$changed(pdf({ }, { xmp => 'x' }), qr{/ID \[.*?\]}, $id && "/ID $id"));
+    }
+    # objects with strings that are encrypted again when the file is written
+    foreach my $encrypt ({ V => 1, R => 2 }, { V => 4, R => 4, bits => 128, method => 'AESV2' }) {
+        my $pdf = PdfFile->new(version => '1.5', stream => 1, nl => "\r", encrypt => $encrypt);
+        my @nums = map { $pdf->reserve } 1..4;
+        $pdf->add_compressed({ nums => \@nums }, "<< /Type /Catalog /Pages $nums[1] 0 R /Lang " . str('de') . ' >>', '<< /Type /Pages /Count 0 /Kids [ ] >>',
+            "<< $info /Keywords " . str('a b ' x 30) . ' /Foo [ ' . str("x\n" x 50) . ' << /A ' . str('b' x 100) . " >> ] /Subject $nums[3] 0 R /Bar /baz >>", str("In a stream\n" x 10));
+        &$save("encrypt_again_V$$encrypt{V}", $pdf->finish("/Root $nums[0] 0 R /Info $nums[2] 0 R"));
+    }
+    # dates
+    my @dates = map { str($_) } 'D:', 'D:200507', "D:20050711123456+01'", "D:20050711123456+1'2", "D:20050711123456Z00'00'", 'D:2005-07-11', '191050711123456', 'D:2005 07 11 12 34 56', "\xfe\xff\0D\0:\0002\0000\0000\0005", "D:20050711123456+123'456";
+    &$save('dates', pdf({ }, { info => join(' ', '/ModDate', $dates[0], map { "/Date#23$_ $dates[$_]" } 1..$#dates) }));
+    foreach my $i (1..$#dates) { &$save("date$i", pdf({ }, { info => "/ModDate $dates[$i] /SourceModified $dates[$i]" })) }
     return @files;
 }
 

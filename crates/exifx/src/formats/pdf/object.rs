@@ -50,7 +50,7 @@ pub struct Dict {
     /// `_entry_size`: size of an entry in a cross-reference stream.
     pub entry_size: i64,
     /// `_table`: numbers and offsets of the objects in an object stream.
-    pub table: Vec<i64>,
+    pub table: Vec<Sv>,
 }
 
 /// A shared dictionary.
