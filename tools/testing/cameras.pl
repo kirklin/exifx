@@ -682,6 +682,7 @@ sub protobuf {
     put('Samsung_sound.jpg', $jpg . $before . $qdio->($start, $start + length $sound));
     put('Samsung_no_audio.jpg', $jpg . $trailer->(blocks => [ @more[0, 2] ]) . $qdio->(1, 2));
     put('Samsung_only_qdio.jpg', $jpg . $qdio->(1, 2));
+    put('Samsung_qdio_size.jpg', $jpg . $before . 'QDIO' . pack('V5', 101, 1, 1, 2, 3) . pack('V', 24) . 'QDIOBS');
     my $t = $trailer->(blocks => [ @more[0, 2] ]);
     put('Samsung_junk.jpg', $jpg . $t . 'junk' . pack('V', 60) . 'SEFT');
     put('Samsung_bad_count.jpg', $jpg . $t =~ s/(SEFH....)..../$1\xff\0\0\0/sr);
@@ -761,6 +762,31 @@ sub protobuf {
     put('Kodak_text.dcr', $dcr->('dcr', [ 0x8290, 'ifd', [ @wb ] ], [ 0x8ac0, 2, $text ]));
     put('Kodak_sub.dcr', $dcr->('dcr', [ 0xfe00, 'ifd', [ @wb, [ 0x1024, 5, 1, 2 ], [ 0xfa02, 3, 5 ],
         [ 0x03f1, 2, "$text\0" ], [ 0x0408, 2, "x\0" ] ] ]));
+    # the numbers for the levels don't have the names that the Composite tag needs, so give them in XMP
+    foreach my $i (0 .. 4) {
+        my $n = 0;
+        my $xmp = join '', (map { "<x:WB_RGBMul$_>" . join(' ', $_ + 1.25, 1, 0.77, 5) . "</x:WB_RGBMul$_>" } 0 .. 3),
+            map { my $c = $_; my $data = pack 'u', join ' ', map { $_ / 7 + $c } 1 .. ($c == 3 ? 11 : 12);
+                $data =~ s/^.//mg; $data =~ s/\n//g; $data =~ tr{` -_}{AA-Za-z0-9+/};
+                "<x:WB_RGBCoeffs$c rdf:datatype='http://www.w3.org/2001/XMLSchema#base64Binary'>$data</x:WB_RGBCoeffs$c>" } 0 .. 3;
+        $xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>" .
+            "<rdf:Description rdf:about='' xmlns:x='http://example.com/x/'>$xmp</rdf:Description></rdf:RDF></x:xmpmeta>";
+        put("Kodak_levels_$i.dcr", $dcr->('dcr', [ 700, 1, $xmp ], [ 0x8290, 'ifd', [ [ 0x0903, 3, $i ],
+            $i == 1 ? [ 0x0846, 3, 5000 ] : () ] ]));
+    }
+    # maker notes with directories that start with the byte order
+    my $kodak8 = sub { return exif_jpeg('II', [ [ 0x10f, 2, "EASTMAN KODAK COMPANY\0" ],
+        [ 0x110, 2, "KODAK Z1012\0" ] ],
+        [ @date, [ 0x927c, 7, $_[0] ] ]) };
+    foreach ([ sub => 'II' ], [ sub_mm => 'MM' ], [ sub_bad => 'XX' ]) {
+        my ($name, $mark) = @$_;
+        my $dir = $mark . ifd($mark eq 'MM' ? 'MM' : 'II', 2, [ [ 0x1000, 3, 5 ], [ 0x1001, 2, "text value\0" ] ]);
+        put("Kodak_$name.jpg", $kodak8->(tiff('II', '', [ map([ $_, 7, $dir ], 0xfc00 .. 0xfc06),
+            [ 0xfcff, 7, $dir ] ])));
+        put("Kodak_offset_$name.jpg", $kodak8->(tiff('II', $dir, [ map([ $_, 4, 8 ], 0xfc00 .. 0xfc06),
+            [ 0xfcff, 4, 8 ],
+            [ 0x9000, 3, 1 ] ])));
+    }
     put('Kodak_no_text.dcr', $dcr->('dcr', [ 0xfe00, 'ifd', [ [ 0x03f1, 2, "nothing here\0" ] ] ]));
     put('Kodak_kdc.kdc', $dcr->('kdc', [ 0xfe00, 'ifd', [ [ 0xfa00, 2, "ABC123\0" ], [ 0xfa0d, 3, 1 ],
         [ 0xfa13, 3, 5 ], [ 0xfa19, 2, "DC50\0" ], [ 0xfa25, 4, 1000, 1024, 1500 ] ] ]));
@@ -926,6 +952,10 @@ sub protobuf {
     put('Red_2_search.r3d', $red2->([ 1, 1, 1 ], 'xy' . pack('n', 5) . $entry->(0x1000, "2020010\0\0\0\0") . join '',
         @tags[1 .. 5]));
     put('Red_2_nothing.r3d', $red2->([ 1, 1, 1 ], ''));
+    # (a block that ends before the position of the directory)
+    my $short = pack('N', 0x44 + 40) . 'RED2' . "\0" x 0x38 . pack('C4', 9, 9, 9, 0) . join '', @tags[0, 3, 4];
+    put('Red_2_short.r3d', $short . "\0" x 40);
+    put('Red_2_short_none.r3d', $short =~ s/\0\x0f\x10/\0\x0f\x11/r . "\0" x 40);
     put('Red_2_format.r3d', $red2->([ 0, 0, 0 ], $dir->(@tags[0 .. 11], $entry->(0xb000, 'abcd'), $tags[17])));
     my $head1 = pack('N', 0x100) . 'RED1' . pack('C*', map { $_ % 100 } 1 .. 0xf8);
     put('Red_1.r3d', $head1 . pack('N', 0x1000) . 'REOB' . "\0" x 26 . $dir->(@tags));
@@ -1052,11 +1082,140 @@ sub protobuf {
     # HP APP6
     my $tdhd = sub { my ($tag, $type, $val) = @_; return $tag . pack('VV', $type, length $val) . $val };
     my @tdhd = ($tdhd->('CSRN', 1, "SN123\0"), $tdhd->('LSLV', 1, pack 'C', 5),
+        $tdhd->('ONE ', 1, "\5"),
         $tdhd->('GDEV', 0x10001, $tdhd->('CSRN', 1, 'inner') . $tdhd->('AB-1', 1, pack 'v', 7) . ' ' x 13),
         $tdhd->('NEW2', 1, pack 'V', -3 & 0xffffffff),
         $tdhd->('BIG ', 1, 'x' x 90), ' ' x 13);
     put('HP_tdhd.jpg', jpeg([ 6, 'TDHD' . pack('VV', 1, 12) . join '', @tdhd ]));
     put('HP_tdhd_cut.jpg', jpeg([ 6, 'TDHD' . pack('VV', 1, 12) . substr join('', @tdhd), 0, 40 ]));
+
+    # JVC text
+    put("JVC_text_$_.jpg", exif_jpeg('II', [ [ 0x10f, 2, "$_\0" ], [ 0x110, 2, "GR-DV700\0" ] ],
+        [ @date, [ 0x927c, 7, "VER:0100QTY:STNDABC:12345NEW:\n\0\1X:ab" ] ])) foreach 'JVC', 'Victor';
+
+    # Panasonic: times that are rounded to a full minute
+    foreach ([ 1, 11, 5999.9 ], [ 2, 11, 359999.75 ], [ 3, 12, 8640000 * 3 + 5999.9999 ], [ 4, 4, 8639999 ],
+        [ 5, 4, 86400000 ]) {
+        my ($name, @time) = @$_;
+        my $notes = sub { return "Panasonic\0\0\0" . ifd('II', $_[0] + 12, [ [ 0x29, @time ] ]) };
+        put("Panasonic_time_$name.jpg", exif_jpeg('II', [ [ 0x10f, 2, "Panasonic\0" ], [ 0x110, 2, "DMC-FZ50\0" ] ],
+            [ @date, [ 0x927c, 7, $notes ] ]));
+    }
+
+    # Leica maker notes in videos
+    my $leic = sub { my ($count, $size, $dir) = @_; return atom('LEIC', pack('vV', $count, $size) . substr $dir, 2) };
+    foreach my $add (0, 100, -100) {
+        my $dir = ifd('II', 2, [ [ 0x303, 2, "Lens name that is long\0" ], [ 0x304, 3, 1 ],
+            [ 0x311, 2, "text value\0" ] ]);
+        put("Leica_video_$add.mp4", mp4('mp42', atom('moov', atom('udta', $leic->(3, length($dir) - 2 + $add, $dir)))));
+    }
+    put('Leica_video_count.mp4', mp4('mp42', atom('moov', atom('udta', $leic->(256, 5000, "\0" x 5010)))));
+    put('Leica_video_short.mp4', mp4('mp42', atom('moov', atom('udta', atom('LEIC', 'abcde')))));
+
+    # Multi-Picture Format: the images are in the trailer, and their offsets relative to the TIFF header at position 10
+    my $mpf = sub {
+        my ($order, $shift, @images) = @_;
+        my $l = $order eq 'II' ? 'V' : 'N';
+        my $s = $order eq 'II' ? 'v' : 'n';
+        my $build = sub {
+            my $pos = shift;
+            my $list = join '', map { my $at = $pos - 10; $pos += length $$_[1];
+                pack("$l$l$l$s$s", $$_[0], length $$_[1], $$_[1] eq $images[0][1] ? 0 : $at + $shift, 0, 0) } @images;
+            return jpeg([ 2, "MPF\0" . tiff($order, '', [ [ 0xb000, 7, '0100' ], [ 0xb001, 4, scalar @images ],
+                [ 0xb002, 7, $list ], [ 0xb201, 4, 0x02030201 ] ]) ], [ 1, "Exif\0\0" . tiff('II', '', [
+                    [ 0x10f, 2, "Me\0" ] ]) ]);
+        };
+        return $build->(length $build->(0)) . join '', map { $$_[1] } @images[1 .. $#images];
+    };
+    my $small = sub { return exif_jpeg('MM', [ [ 0x10f, 2, "Maker $_[0]\0" ], [ 0x110, 2, "Model $_[0]\0" ] ],
+        [ @date ]) };
+    foreach my $order ('II', 'MM') {
+        my @images = ([ 0x20030000, 'main' ], [ 0x010001, $small->(1) ], [ 0x010002, $small->(2) ],
+            [ 0x020001, $small->(3) ]);
+        put("MPF_$order.jpg", $mpf->($order, 0, @images));
+        put("MPF_shift_$order.jpg", $mpf->($order, 5, @images));
+        put("MPF_far_$order.jpg", $mpf->($order, 50000, @images));
+        put("MPF_one_$order.jpg", $mpf->($order, 0, @images[0, 3]));
+        put("MPF_nested_$order.jpg", $mpf->($order, 0, $images[0], [ 0x030000, $mpf->('II', 0, @images[0, 1, 2]) ],
+            $images[3]));
+    }
+
+    # trailers of phones: Google (listed in XMP), Vivo and OnePlus
+    my $google = sub {
+        my ($data, @items) = @_;    # items: semantic, type, length, padding
+        my $list = join '',
+            map { "<rdf:li rdf:parseType='Resource'><Container:Item Item:Mime='$$_[1]' Item:Semantic='$$_[0]'" .
+            (defined $$_[2] ? " Item:Length='$$_[2]'" : '') . (defined $$_[3] ? " Item:Padding='$$_[3]'" : '') .
+                "/></rdf:li>" } @items;
+        my $xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>" .
+            "<rdf:Description rdf:about='' xmlns:Container='http://ns.google.com/photos/1.0/container/' " .
+            "xmlns:Item='http://ns.google.com/photos/1.0/container/item/'><Container:Directory><rdf:Seq>$list</rdf:Seq>" .
+            "</Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>";
+        return jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0$xmp" ]) . $data;
+    };
+    my $clip = mp4('mp42', atom('moov', atom('mvhd', "\0" x 100)));
+    my @first = ('Primary', 'image/jpeg');
+    my ($small1, $n1, $n2) = ($small->(1), length $small->(1), length $clip);
+    put('Google_map.jpg', $google->($small1 . $clip, [ @first ], [ 'GainMap', 'image/jpeg', $n1 ],
+        [ 'MotionPhoto', 'video/mp4', $n2 ]));
+    put('Google_gap.jpg', $google->("some data$small1$clip", [ @first, 0 ], [ 'GainMap', 'image/jpeg', $n1 ],
+        [ 'MotionPhoto', 'video/mp4', $n2 ]));
+    put('Google_padding.jpg', $google->("${small1}1234567$clip", [ @first, 0, 0 ], [ 'my-new_map.x', 'image/jpeg',
+        $n1, 7 ],
+        [ 'my clip', 'video/mp4', $n2, 0 ]));
+    put('Google_second_gap.jpg', $google->("${small1}1234567$clip", [ @first ], [ 'GainMap', 'image/jpeg', $n1 ],
+        [ 'MotionPhoto', 'video/mp4', $n2 ]));
+    put('Google_other.jpg', $google->($small1 . $clip, [ @first ], [ 'Audio', 'audio/mp4', 10 ],
+        [ 'Depth', 'image/jpeg', $n1 ],
+        [ 'NoLength', 'image/jpeg' ], [ 'Clip', 'video/mp4', $n2 ]));
+    put('Google_long.jpg', $google->($small1, [ @first ], [ 'GainMap', 'image/jpeg', $n1 + 1 ]));
+    put('Google_gap_long.jpg', $google->("data$small1", [ @first ], [ 'GainMap', 'image/jpeg', $n1 + 1 ]));
+    put('Google_gap_other.jpg', $google->('data' x 10, [ @first ], [ 'GainMap', 'image/jpeg', 20 ]));
+    put('Google_numbers.jpg', $google->($small1 . $clip, [ @first ], [ 'GainMap', 'image/jpeg', 'abc' ],
+        [ 'Clip', 'image/jpeg', -5 ]));
+    put('Google_fraction.jpg', $google->($small1 . $clip, [ @first ], [ 'GainMap', 'image/jpeg', $n1 ],
+        [ 'Clip', 'video/mp4', 9.5 ]));
+    put("Google_length_$_.jpg", $google->("data$small1", [ @first ], [ 'GainMap', 'image/jpeg', $_ ]))
+        foreach -5, 'abc', '1e2', '0x10', 'inf', '0', '00';
+    put('Google_one.jpg', $google->($small1, [ @first ]));
+    put('Google_none.jpg', $google->('', [ @first ], [ 'GainMap', 'image/jpeg', $n1 ]));
+    put('Google_exif.jpg', exif_jpeg('II', [ [ 0x10f, 2, "Google\0" ], [ 0x110, 2, "Pixel 8\0" ] ], [ @date ],
+        [ 1, substr($google->('', [ @first ], [ 'Depth', 'image/jpeg', $n1 ], [ 'MotionPhoto', 'video/mp4', $n2 ]),
+            6) =~
+        s/<\/x:xmpmeta>.*/<\/x:xmpmeta>/sr ]) . $small1 . $clip);
+
+    my $vivo_end = "\xff\xff\xff\xff\x1b*9HWfu\x84\x93\xa2\xb1";
+    my $vivo_json = 'vivo{"a":{"b":1},"c":[1,2]}' . "\0";
+    put('Vivo.jpg', $thumb . "streamdata${small1}streaminfo$vivo_json..$vivo_end");
+    put('Vivo_count.jpg', $thumb . "junk streamdata${small1}streamcoun$vivo_json$vivo_end");
+    put('Vivo_json.jpg', $thumb . "$vivo_json$vivo_end");
+    put('Vivo_open.jpg', $thumb . 'vivo{"a":1' . $vivo_end);
+    put('Vivo_image.jpg', $thumb . "streamdata${small1}stream$vivo_end");
+    put('Vivo_none.jpg', $thumb . "nothing$vivo_end");
+    my $plus = sub {
+        my ($json, $data, $len) = @_;
+        return $thumb . $data . $json . "\0\0jxrs" . pack 'V', defined $len ? $len : 10 + length $json;
+    };
+    my $items = join ',', map { sprintf '{"name":"%s","length":%s,"offset":%s,"version":1}',
+        @$_ } [ 'watermark.device', 9, 30 ],
+        [ 'private.emptyspace', 4, 21 ], [ 'other.name', 5, 17 ], [ 'zero', 0, 5 ], [ 'far', 5, 5000 ],
+            [ 'long', 500, 4 ];
+    my $plus_data = "\1\2\3\4\5dev\0" . pack('N', 30) . 'value' . 'rest of data';
+    put('OnePlus.jpg', $plus->("[$items]", $plus_data));
+    put('OnePlus_near.jpg', $plus->('[' . $items =~ s/,\{"name":"far".*//r . ']', $plus_data));
+    put('OnePlus_empty.jpg', $plus->('[]', ''));
+    put('OnePlus_object.jpg', $plus->('{"name":"watermark.device"}', $plus_data));
+    put('OnePlus_error.jpg', $plus->('[{"name":', $plus_data));
+    put('OnePlus_length.jpg', $plus->("[$items]", $plus_data, 100_000));
+    put('OnePlus_small.jpg', $plus->("[$items]", $plus_data, 8));
+
+    # PhotoMechanic trailer
+    my $iptc = sub { my ($id, $val) = @_; return "\x1c\2" . pack('Cn', $id, length $val) . $val };
+    my $pm = $iptc->(209, pack 'N', 1) . $iptc->(210, pack 'N', 100) . $iptc->(216, pack 'N', 1) . $iptc->(221,
+        pack 'N', 3);
+    put('PhotoMechanic.jpg', $thumb . $pm . pack('N', length $pm) . 'cbipcbbl');
+    put('PhotoMechanic_bad.jpg', $thumb . $pm . pack('N', 50000) . 'cbipcbbl');
+    put('PhotoMechanic_negative.jpg', $thumb . $pm . pack('N', 0x80000001) . 'cbipcbbl');
 
     # Qualcomm
     my $q = sub { my ($name, $format, $val) = @_; return pack('vC', length $val, length $name) . $name .
@@ -1068,6 +1227,8 @@ sub protobuf {
         substr $q->('aec_current_sensor_luma', 2, pack 'V', 5), 0, 20 ]));
     put('Qualcomm_dual.jpg',
         jpeg([ 4, "Qualcomm Dual Camera Attributes\nLens = 5\nmade_up_name = a b\nno value\nlast = 1\n" ]));
+    put('Qualcomm_dual2.jpg', jpeg([ 4, "Qualcomm Dual Camera AttributesLens = 5\nmade_up_name = a b\n= x\n0=1\n" .
+        "with space  =  2  \nT\xc3\xa9l=\xe9\nno value\nlast = 1\n" ]));
 
     # DJI
     my @dji = ([ 0x10f, 2, "DJI\0" ], [ 0x110, 2, "MAVIC2-ENTERPRISE-ADVANCED\0" ]);
@@ -1104,7 +1265,7 @@ sub protobuf {
 
     # tags of the Windows Explorer in videos
     my $wide = sub { return join('', map { pack 'v', ord } split //, $_[0]) . "\0\0" };
-    my $value = sub { my ($type, $data) = @_; return pack('Vv', 6 + length $data, $type) . $data };
+    my $value = sub { my ($type, $data) = @_; return pack('Nn', 6 + length $data, $type) . $data };
     my $xtra = sub { my ($name, @vals) = @_; my $data = pack('N', length $name) . $name . pack('N', scalar @vals) .
         join '', @vals; return pack('N', 4 + length $data) . $data };
     my @xtra = ($xtra->('WM/Category', $value->(8, $wide->('one')), $value->(8, $wide->('two'))),
@@ -1113,7 +1274,18 @@ sub protobuf {
         $xtra->('WM/EncodingTime', $value->(21, pack 'VV', 0x9c4ac400, 0x1d5c119)),
         $xtra->('NewText', $value->(8, $wide->('abc'))), $xtra->('WM/NewID', $value->(72, pack 'C16', 1 .. 16)),
         $xtra->('Other', $value->(65, 'binary')), $xtra->('not a name!', $value->(8, $wide->('x'))),
-        $xtra->('WM/PeriodDate', $value->(9999, 'abc')));
+        $xtra->('WM/PeriodDate', $value->(9999, 'abc')), $xtra->('Other2', $value->(65, pack('V2V', 64, 0, 0x1d5c119))),
+        $xtra->('Other3', $value->(65, pack('V3', 31, 4, 0x620061) . "c\0\0\0")), $xtra->('Other4', $value->(65,
+            'abc')),
+        $xtra->('WM/Time', $value->(21, "\0" x 8), $value->(21, "\xff" x 8)), $xtra->('Number', $value->(19,
+            "\xff" x 8)),
+        $xtra->('Number2', $value->(19, 'abc')), $xtra->('New ID', $value->(72, 'abc')),
+        # (lengths that don't match the data: the first is little-endian)
+        $xtra->('Length', pack('Vv', 10, 8) . $wide->('a')), $xtra->('Length2', pack('Nn', 0, 8) . $wide->('a')),
+        pack('NNa7Na10', 29, 7, 'Length3', 3, 'abcd'), pack('NNa7Na10', 29, 7, 'Length4', 3, "\0\0\0\7\0\x08abcd"),
+        pack('NNa7Na10', 29, 7, 'Length5', 0, "\0\0\0\3\0\x08abcd"),
+        pack('NNa7Na10', 29, 7, 'Length6', 3, "\0\0\0\0\0\x08abcd"),
+        pack('NNa7Na10', 29, 7, 'Length7', 9, "\0\0\0\1\0\x08abcd"));
     put('Microsoft_xtra.mp4', mp4('mp42', atom('moov', atom('udta', atom('Xtra', @xtra)))));
     foreach my $i (0 .. $#xtra) {
         put("Microsoft_xtra_$i.mp4", mp4('mp42', atom('moov', atom('udta', atom('Xtra', $xtra[$i])))));
