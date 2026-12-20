@@ -12,11 +12,14 @@ use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, raw_ta
 use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::formats::exif::arg;
 use crate::perl::{num, warn, PStr, Sv};
 use crate::{groups, pdata, rx};
+use std::cell::RefCell;
 use std::sync::OnceLock;
 
 /// Decryption of a block of data. The algorithm is symmetrical, so this encrypts as well.
+#[derive(Clone)]
 struct Cipher {
     ci: u8,
     cj: u8,
@@ -54,6 +57,23 @@ impl Cipher {
             *b ^= cj;
         }
     }
+}
+
+/// `Decrypt($dataPt, $start, $len, $serial, $count)` for code in configuration files: decrypt a part of
+/// some data, and return all of it. Without the keys, this continues with those of the last call.
+pub(super) fn decrypted(a: &[Sv]) -> Sv {
+    thread_local!(static LAST: RefCell<Option<Cipher>> = const { RefCell::new(None) });
+    let given = |i: usize| a.get(i).filter(|v| v.is_defined());
+    let mut data = arg(a, 0).data().into_vec();
+    LAST.with_borrow_mut(|last| {
+        if let (Some(serial), Some(count)) = (given(3), given(4)) {
+            *last = Some(Cipher::new(serial, count));
+        }
+        if let Some(cipher) = last {
+            cipher.apply(&mut data, given(1).map_or(0, Sv::to_int), given(2).map(Sv::to_int));
+        }
+    });
+    data.into()
 }
 
 /// The decoding tables (ref 4: <http://www.cybercom.net/~dcoffin/dcraw/>).
@@ -491,6 +511,19 @@ mod tests {
             decrypt(1.into(), 2.into(), 38, Some(10)),
             "00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc0363d9"
         );
+    }
+
+    /// The example is from t/Nikon.t.
+    #[test]
+    fn decryption_for_perl_code() {
+        let data = Sv::bin(vec![0x34, 0xa2, 0x90, 0xd3]);
+        let keys = [0x1234_5678.into(), 0x123.into()];
+        let all = decrypted(&[&[data.clone(), Sv::Undef, Sv::Undef], &keys[..]].concat());
+        assert_eq!(hex(&all.to_pstr()), "cae17d2f");
+        // in two parts
+        let first = decrypted(&[&[data, 0.into(), 1.into()], &keys[..]].concat());
+        assert_eq!(hex(&first.to_pstr()), "caa290d3");
+        assert_eq!(hex(&decrypted(&[Sv::new_ref(first), 1.into()]).to_pstr()), "cae17d2f");
     }
 
     #[test]

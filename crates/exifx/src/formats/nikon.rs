@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (being ported by "canikon")
 //! Port of `Nikon.pm`: maker notes of Nikon cameras, and information in Nikon videos.
 //!
 //! References: <http://park2.wakwak.com/~tsuruzoh/Computer/Digicams/exif-e.html>,
@@ -56,6 +55,7 @@ crate::subs! { "Image::ExifTool::Nikon" =>
     Val PrintPCInv = |_, a| print_pc_inv(arg(a, 0), arg(a, 1));
     Val LensIDConv = |_, a| lens_id_conv(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), arg(a, 2)).into();
     Val FormatString = |et, a| format_string(et, &arg(a, 0).to_pstr()).into();
+    Val Decrypt = |_, a| encrypted::decrypted(a);
 }
 
 // ---- value conversions ------------------------------------------------------------

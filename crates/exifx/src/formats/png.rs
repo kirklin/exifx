@@ -37,6 +37,12 @@ crate::subs! { "Image::ExifTool::PNG" =>
     Val ConvertPNGDate = |et, a| convert_png_date(et, &a[0].to_pstr()).into();
     Val InversePNGDate = |et, a| inverse_png_date(et, &a[0].to_pstr()).into();
     Lang GetLangInfo = get_lang_info;
+    Val CalculateCRC = |_, a| {
+        let number = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_int);
+        let data = a.first().map(Sv::data).unwrap_or_default();
+        let part = data.substr(number(2).unwrap_or(0), number(3).unwrap_or(i64::MAX));
+        i64::from(zlib::crc32(&part, number(1).unwrap_or(0) as u32)).into()
+    };
 }
 
 /// Largest chunk of image data to read into memory.

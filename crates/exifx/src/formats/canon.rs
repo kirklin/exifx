@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (being ported by "canikon")
 //! Port of `Canon.pm`: maker notes of Canon cameras, and the timed metadata of CR3 files.
 //!
 //! References: <http://www.wonderland.org/crw/>,
