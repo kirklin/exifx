@@ -389,3 +389,9 @@ exiftool -echo one -tagsFromFile %d%f.none - $IMAGES/Canon.jpg - < $IMAGES/Write
 for i in ?.txt; do echo "--- $i"; grep -a -b -o '^Error: File not found\|Warning: Error opening file\|one\|Canon PowerShot' $i; done
 exiftool -all= -o - $IMAGES/XMP.xmp; echo "status $?"
 exiftool -echo one -all= -o - $IMAGES/XMP.xmp > c.txt; echo "status $?"; cat c.txt
+
+### write-flash-that-is-no-number
+# (only the first of the related tags fails: Perl warns once about the value)
+cp $IMAGES/Writer.jpg a.jpg
+exiftool -n -flash=fired a.jpg; exiftool -flash -a -G1 -s a.jpg; exiftool -xmp:all -G1 -s a.jpg
+exiftool -v3 -flash#=x -o b.xmp | grep -v '^Setting'; exiftool -xmp:all -G1 -s b.xmp
