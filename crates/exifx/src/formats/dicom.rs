@@ -202,7 +202,7 @@ impl Reader<'_> {
     /// 1.2.840.10008.1.2.1.99 = deflated
     fn apply_transfer_syntax(&mut self, syntax: &PStr, header: PStr) -> Result<PStr, Stop> {
         let Some(c) = rx!(r"^1\.2\.840\.10008\.1\.2(\.\d+)?(\.\d+)?").captures(syntax) else {
-            self.et.warn(format!("Unrecognized transfer syntax {syntax}"));
+            self.et.warn([b"Unrecognized transfer syntax ", &syntax[..]].concat());
             return Err(Stop::Corrupted);
         };
         match (c.get(1), c.get(2)) {

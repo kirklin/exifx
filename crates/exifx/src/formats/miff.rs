@@ -51,13 +51,13 @@ fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     // process profile information
     for (kind, len) in profiles {
         if len.is_empty() || !len.iter().all(u8::is_ascii_digit) {
-            et.warn(format!("Invalid length for {kind} profile"));
+            et.warn([b"Invalid length for ", &kind[..], b" profile"].concat());
             break; // don't try to read the rest
         }
         match raf.read_exact(Sv::from(&len).to_int()) {
             Some(data) => process_profile(et, &raf, &kind, data),
             None => {
-                et.warn(format!("Error reading {kind} profile ({len} bytes)"));
+                et.warn([b"Error reading ", &kind[..], b" profile (", &len, b" bytes)"].concat());
             }
         }
     }
@@ -170,7 +170,7 @@ fn process_profile(et: &mut ExifTool, raf: &Raf, kind: &PStr, data: PStr) {
         _ => 0,
     };
     if processed == 0 {
-        et.warn(format!("Unknown MIFF {kind} profile data"));
+        et.warn([b"Unknown MIFF ", &kind[..], b" profile data"].concat());
         if et.options.verbose.truthy() {
             et.verbose_dir(kind, Some(0), Some(len));
             et.verbose_dump(&data, DumpOpts::default());

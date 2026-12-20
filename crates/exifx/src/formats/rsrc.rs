@@ -116,7 +116,7 @@ fn process_resource(et: &mut ExifTool, dir: &mut DirInfo, res: &Resource) {
     let len = raf.read_at(res.offset, 4).map(|b| get32u(&b, 0));
     // (arbitrary size limit of 100MB)
     let Some(val) = len.filter(|&n| n < 100_000_000).and_then(|n| raf.read_exact(n)) else {
-        et.warn(format!("Error reading {} resource", res.ty));
+        et.warn([b"Error reading ", &res.ty[..], b" resource"].concat());
         return;
     };
     let len = val.len() as i64;

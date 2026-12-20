@@ -69,8 +69,8 @@ fn add_tag(et: &mut ExifTool, main: Table, tag: &[u8], is_list: bool) {
     if is_list {
         info.set("List", 1);
     }
-    let renamed = if name == tag { String::new() } else { format!(" as {name}") };
-    et.vprint(0, format!("  [adding {}{renamed}]\n", PStr::from(tag)));
+    let new_name = if name == tag { PStr::EMPTY } else { [b" as ", &name[..]].concat().into() };
+    et.vprint(0, [b"  [adding ", tag, &new_name, b"]\n"].concat());
     add_tag_to_table(main, tag, info, false);
 }
 
@@ -102,7 +102,8 @@ fn process_lfp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
             break;
         };
         let kind = header.slice(1..4);
-        et.vprint(0, format!("{kind} segment ({size} bytes, {})\n", id.before_null()));
+        let text = format!(" segment ({size} bytes, ");
+        et.vprint(0, [&kind[..], text.as_bytes(), &id.before_null(), b")\n"].concat());
         if size > 20_000_000 {
             if !raf.seek(size, 1) {
                 et.warn("Seek error in LFP file");
