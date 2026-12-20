@@ -25,6 +25,8 @@
 use strict;
 use warnings;
 use B ();
+use POSIX ();
+use Time::Local ();
 
 $^W = 1;
 my ($dir, $count, $seed, @names) = @ARGV;
@@ -36,7 +38,10 @@ my %tests = (
     sprintf => \&sprintf_cases,
     pack    => \&pack_cases,
     unpack  => \&unpack_cases,
+    time    => \&time_cases,
 );
+
+POSIX::setlocale(POSIX::LC_ALL(), 'C');
 
 my ($fh, $warning);
 $SIG{__WARN__} = sub { $warning = $_[0] };
@@ -77,7 +82,7 @@ sub case {
     my @in = map { encode($_) } @args;
     undef $warning;
     my @out = eval { $sub->(@args) };
-    my @res = $@ ? '!' . clean($@) : map { encode($_) } @out;
+    my @res = $@ ? '!' . substr(encode(clean($@)), 1) : map { encode($_) } @out;
     push @res, 'w' . encode(clean($warning)) if defined $warning;
     print $fh join("\t", @in, '=', @res), "\n";
 }
@@ -256,5 +261,68 @@ sub unpack_cases {
             pack('C0U*', map { pick(65, 0xe9, 0x263a, 0x1f600) } 1 .. rand 10));
         utf8::downgrade($data); # ("U*" without arguments is like "U0")
         case($run, $t, $data, pick(1, 0, 0));
+    }
+}
+
+#------------------------------------------------------------------------------
+
+# arguments: name of the function, time zone, arguments of the function
+sub time_cases {
+    my $run = sub {
+        my ($name, $tz, @args) = @_;
+        $ENV{TZ} = $tz;
+        POSIX::tzset();
+        return gmtime($args[0]) if $name eq 'gmtime';
+        return localtime($args[0]) if $name eq 'localtime';
+        return scalar localtime($args[0]) if $name eq 'text';
+        return Time::Local::timegm(@args) if $name eq 'timegm';
+        return Time::Local::timelocal(@args) if $name eq 'timelocal';
+        return POSIX::strftime(shift(@args), @args);
+    };
+    my @zones = ('America/New_York', 'Europe/London', 'Asia/Kolkata', 'Australia/Lord_Howe', 'America/St_Johns', 'UTC',
+        'America/Sao_Paulo', 'Asia/Kathmandu', 'EST5EDT,M3.2.0,M11.1.0', 'XYZ-3:30', '<+07>-7', 'NZST-12NZDT,M9.5.0,M4.1.0/3', '');
+    foreach my $t (0, 1.5, -1.5, -1, 2**31, 2**33, 1e12, 253402300799, 253402300800, -62135596800, -62167104000,
+        -62167104001, -62167219200, -62167219201, -1e11, -1e12, 1e15, -1e15, 67767976233316800, 67767976233316808, 1e17,
+        -1e17, -67768100567755208, 'abc', undef, 9**9**9, -9**9**9, -sin(9**9**9), '12abc', '1e9')
+    {
+        case($run, 'gmtime', '', $t);
+        case($run, $_, 'America/New_York', $t) foreach 'localtime', 'text';
+    }
+    my @day = (0, 0, 0, 1, 0);
+    # (what is done with a year above 75 depends on the current year)
+    foreach my $a ([@day, 1970], [@day, 70], [@day, 20], [@day, 0], [@day, 100], [@day, 999], [@day, 1000], [@day, -1],
+        [@day, 40000], [@day, 2**31], [@day, '9999999999'], [@day, '2000 '], [@day, '0000'],
+        [0, 0, 0, 29, 1, 2023], [0, 0, 0, 29, 1, 2024], [0, 0, 0, 29, 1, 2100], [0, 0, 0, 29, 1, 2000],
+        ['00', '00', '00', '00', '00', '0000'], [0, 0, 0, '00', 0, 2000], [0, 0, 0, 32, 0, 2000], [0, 0, 0, 31, 3, 2000],
+        [0, 0, 0, 1, -1, 2000], [0, 0, 0, 1, 12, 2000], [0, 0, 24, 1, 1, 2000], [0, 60, 0, 1, 1, 2000], [60, 0, 0, 1, 1, 2000],
+        [59.5, 0, 0, 1, 1, 2000], ['59.75', 0, 0, 1, 1, 2000], [-1, 0, 0, 1, 1, 2000], [0, 0, -1, 1, 1, 2000],
+        [0, 30, 2, 10, 2, 2024], [0, 30, 1, 3, 10, 2024], [0, 30, 2, 3, 10, 2024], [0, 0, 0, 6, 3, 2025], [0, 45, 1, 6, 9, 2024])
+    {
+        case($run, 'timegm', '', @$a);
+        case($run, 'timelocal', $_, @$a) foreach 'America/New_York', 'Australia/Lord_Howe', 'UTC';
+    }
+    my $all = '%Y-%m-%d %H:%M:%S %a %A %b %B %C %D %e %F %h %I %j %M %p %R %r %T %U %u %V %W %w %X %x %y %G %g %c %n%t%%|';
+    foreach my $a ([70, 70, 30, 40, 13, 100], [-1, -1, -1, 0, -1, 100], [60, 59, 23, 31, 11, 99], [61, 59, 23, 31, 11, 99],
+        [0, 0, 0, 29, 1, 101], [0, 0, 0, 29, 1, 100], [0, 0, 0, 31, 11, 100], [0, 0, 12, 1, 0, 100, 5, 5, 1],
+        [1.9, 0, 0, '1x', 0, 100], [0, 0], [0, 0, 0, 1, 0, 100, 0, 0, 0, 0])
+    {
+        case($run, 'strftime', 'UTC', $all, @$a);
+    }
+    case($run, 'strftime', 'UTC', $_, 0, 0, 0, 1, 0, 100) foreach '', "a\0b", 'x' x 100, '%A' x 40, '%%', 'abc';
+    for (my $i = 0; $i < $count; ++$i) {
+        my $tz = pick(@zones);
+        my $t = pick(int(rand(2**32)), int(rand(2**32)), int(rand(2**34)) - 2**33, int(rand 2**38) - 2**37, random_number());
+        case($run, pick('gmtime', 'localtime', 'localtime', 'text'), $tz, $t);
+        my @a = ((map { int rand 63 } 0 .. 2), int(rand 33), int(rand 13), pick(1900, 1950, 1970) + int(rand 90));
+        $a[2] = int rand 25;
+        case($run, pick('timegm', 'timelocal', 'timelocal', 'timelocal'), $tz, @a);
+        my @b = localtime($t);
+        if (@b and rand(2) < 1) {
+            case($run, 'strftime', $tz, "$all %z %Z", @b) if abs($t) < 2**31;
+        } else {
+            my @r = (200, 200, 100, 100, 40);
+            my @c = ((map { rand(3) < 2 ? $a[$_] : int(rand $r[$_]) - $r[$_] / 4 } 0 .. 4), $a[5] - 1900);
+            case($run, 'strftime', $tz, $all, @c);
+        }
     }
 }

@@ -132,3 +132,29 @@ fn unpack() {
         }
     });
 }
+
+#[test]
+fn time() {
+    use perl::time;
+    let list = |tm: Option<time::Tm>| {
+        // (Perl returns the year as a floating point number)
+        let to_sv = |(i, v)| if i == 5 { Sv::Num(v as f64) } else { Sv::Int(v) };
+        tm.map_or(vec![], |tm| tm.to_array().into_iter().enumerate().map(to_sv).collect())
+    };
+    let six = |a: &[Sv]| std::array::from_fn::<Sv, 6, _>(|i| a[i].clone());
+    // SAFETY: no other test uses the locale
+    unsafe { std::env::set_var("LC_ALL", "C") };
+    check("time", |a| {
+        let name = a[0].to_text();
+        time::set_tz(&a[1].to_text());
+        let a = &a[2..];
+        Ok(match &*name {
+            "gmtime" => list(time::gmtime_sv(a.first())),
+            "localtime" => list(time::localtime_sv(a.first())),
+            "text" => vec![time::localtime_sv(a.first()).map_or(Sv::Undef, |tm| tm.to_text().into())],
+            "timegm" => vec![time::timegm(six(a))?],
+            "timelocal" => vec![time::timelocal(six(a))?],
+            _ => vec![time::strftime_sv(a)?.into()],
+        })
+    });
+}

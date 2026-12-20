@@ -34,6 +34,19 @@ use std::rc::Rc;
 
 thread_local! {
     static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DIED: std::cell::RefCell<Option<PStr>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `die` in a function that is called from an expression by its Perl name. The function
+/// returns the result of this one, and the interpreter calls [`take_die`].
+pub fn die(msg: PStr) -> Sv {
+    DIED.set(Some(msg));
+    Sv::Undef
+}
+
+/// The message if the function that was just called has died.
+pub fn take_die() -> Option<PStr> {
+    DIED.take()
 }
 
 /// `warn($msg)`: print a message on standard error, or save it if warnings are being

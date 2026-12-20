@@ -1,7 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dates and times: `localtime`, `gmtime`, `Time::Local` and `POSIX::strftime`.
+//!
+//! The C library knows the rules of the time zones, and the names of days and months in the
+//! language of the user. The rest is done here, the way Perl does it.
 
-use super::PStr;
+use super::{die, num, warn, PStr, Sv};
+use crate::engine::registry::{SubDef, SubFn};
+use std::ffi::CString;
+
+/// Functions that can be called from an expression.
+pub static SUBS: &[SubDef] = &[
+    SubDef::new("Time::Local::timegm", SubFn::Val(|_, a| timegm(six(a)).unwrap_or_else(die))),
+    SubDef::new("Time::Local::timelocal", SubFn::Val(|_, a| timelocal(six(a)).unwrap_or_else(die))),
+    SubDef::new("Time::HiRes::time", SubFn::Val(|_, _| Sv::Num(now()))),
+    SubDef::new("POSIX::strftime", SubFn::Val(|_, a| strftime_sv(a).map_or_else(die, Sv::Str))),
+];
+
+/// The arguments of `timegm`. Missing ones are undefined.
+fn six(args: &[Sv]) -> [Sv; 6] {
+    std::array::from_fn(|i| args.get(i).cloned().unwrap_or_default())
+}
 
 /// Broken-down time, as returned by `localtime`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,43 +39,617 @@ pub struct Tm {
     pub isdst: bool,
 }
 
-/// `gmtime($time)`
+impl Tm {
+    /// The values in the order of the list that Perl returns.
+    pub fn to_array(self) -> [i64; 9] {
+        let isdst = i64::from(self.isdst);
+        [self.sec, self.min, self.hour, self.mday, self.mon, self.year, self.wday, self.yday, isdst]
+    }
+
+    /// What Perl returns in scalar context: "Thu Jan  1 00:00:00 1970".
+    pub fn to_text(self) -> String {
+        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        const MONTHS: [&str; 12] =
+            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let name = |names: &[&'static str], i: i64| usize::try_from(i).ok().and_then(|i| names.get(i).copied());
+        format!(
+            "{} {} {:2} {:02}:{:02}:{:02} {}",
+            name(&DAYS, self.wday).unwrap_or(""),
+            name(&MONTHS, self.mon).unwrap_or(""),
+            self.mday,
+            self.hour,
+            self.min,
+            self.sec,
+            self.year + 1900
+        )
+    }
+}
+
+const DAY: i64 = 86400;
+
+/// Times that Perl accepts: their year fits in 32 bits.
+const TIME_RANGE: std::ops::RangeInclusive<i64> = -67_768_100_567_755_200..=67_767_976_233_316_800;
+
+/// Perl uses the C library for times from here on (2 January of the year 0).
+const FIRST_SYSTEM_TIME: i64 = -62_167_104_000;
+
+/// `gmtime($time)`. If the time is out of range, for which Perl returns an empty list, all
+/// values are 0.
 pub fn gmtime(time: i64) -> Tm {
-    let _ = time;
-    Tm::default() // TODO(port)
+    checked_gmtime(time).unwrap_or_default()
 }
 
-/// `localtime($time)`
+/// `localtime($time)`. If the time is out of range, for which Perl returns an empty list, all
+/// values are 0.
 pub fn localtime(time: i64) -> Tm {
-    let _ = time;
-    Tm::default() // TODO(port)
+    checked_localtime(time).unwrap_or_default()
 }
 
-/// `Time::Local::timegm($sec, $min, $hour, $mday, $mon, $year)`: `None` if a value is out
-/// of range. The year may be given in full or less 1900, as for the Perl function.
-pub fn timegm(sec: i64, min: i64, hour: i64, mday: i64, mon: i64, year: i64) -> Option<i64> {
-    let _ = (sec, min, hour, mday, mon, year);
-    None // TODO(port)
+/// Same as [`gmtime`] for any value (or the current time), with the warnings that Perl gives
+/// and `None` if it is out of range.
+pub fn gmtime_sv(time: Option<&Sv>) -> Option<Tm> {
+    any_time(time, "gmtime", checked_gmtime)
 }
 
-/// `Time::Local::timelocal(...)`
-pub fn timelocal(sec: i64, min: i64, hour: i64, mday: i64, mon: i64, year: i64) -> Option<i64> {
-    let _ = (sec, min, hour, mday, mon, year);
-    None // TODO(port)
+/// Same as [`localtime`] for any value (or the current time), with the warnings that Perl
+/// gives and `None` if it is out of range.
+pub fn localtime_sv(time: Option<&Sv>) -> Option<Tm> {
+    any_time(time, "localtime", checked_localtime)
 }
 
-/// `POSIX::strftime($format, ...)`
-pub fn strftime(format: &[u8], tm: &Tm) -> PStr {
-    let _ = tm;
-    format.into() // TODO(port)
+fn any_time(time: Option<&Sv>, op: &str, f: fn(i64) -> Option<Tm>) -> Option<Tm> {
+    let time = time.map_or_else(|| now().floor(), |t| num::numify_warn(t, op).to_num());
+    let tm = Some(time.floor()).filter(|t| t.is_finite()).and_then(|t| f(t as i64));
+    if tm.is_none() {
+        let text = if time.is_finite() { num::fmt_f(time, 0, false) } else { num::fmt_num(time) };
+        warn(format!("{op}({text}) too {}\n", if time < 0.0 { "small" } else { "large" }));
+        warn(format!("{op}({text}) failed\n"));
+    }
+    tm
 }
 
-/// `$ENV{TZ} = $tz; tzset()`
+fn checked_gmtime(time: i64) -> Option<Tm> {
+    TIME_RANGE.contains(&time).then(|| {
+        let (days, secs) = (time.div_euclid(DAY), time.rem_euclid(DAY));
+        let (year, mon, mday) = date_of_day(days);
+        Tm {
+            sec: secs % 60,
+            min: secs / 60 % 60,
+            hour: secs / 3600,
+            mday,
+            mon,
+            // (Perl stores it in 32 bits)
+            year: i64::from((year - 1900) as i32),
+            wday: (days + 4).rem_euclid(7),
+            yday: days - first_day(year),
+            isdst: false,
+        }
+    })
+}
+
+fn checked_localtime(time: i64) -> Option<Tm> {
+    if !TIME_RANGE.contains(&time) {
+        return None;
+    }
+    if time >= FIRST_SYSTEM_TIME {
+        return sys::localtime(time);
+    }
+    let year = date_of_day(time.div_euclid(DAY)).0;
+    let safe = safe_year(year);
+    let mut tm = sys::localtime(time + (first_day(safe) - first_day(year)) * DAY)?;
+    tm.year = i64::from((tm.year + year - safe) as i32);
+    Some(tm)
+}
+
+/// The year whose rules Perl uses for early times: it is between 2010 and 2037 and has the
+/// same calendar (`S_safe_year` in Perl's `time64.c`).
+fn safe_year(year: i64) -> i64 {
+    // The calendar repeats every 28 years, except when a century has no leap year
+    let not_leap = |y: i64| y % 100 == 0 && y % 400 != 0;
+    let diff = year - if year > 2000 { 2001 } else { 2000 };
+    let mut cycle = year + 16 * (diff / 100 - diff / 400);
+    if not_leap(year) {
+        cycle += 11;
+    }
+    if not_leap(year - 1) {
+        cycle += 17;
+    }
+    2010 + (cycle + 6).rem_euclid(28)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Days from 1 January 1970 to 1 January of a year.
+fn first_day(year: i64) -> i64 {
+    let y = year - 1;
+    365 * (year - 1970) + (y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400)) - 477
+}
+
+/// Year, month (0-11) and day of the month, from the number of days since 1970.
+fn date_of_day(days: i64) -> (i64, i64, i64) {
+    // years start in March here, so that the leap day is the last one
+    let days = days + 719_468; // (since 1 March of the year 0)
+    let era = days.div_euclid(146_097); // (400 years)
+    let day = days.rem_euclid(146_097);
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let yday = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * yday + 2) / 153;
+    let mday = yday - (153 * month + 2) / 5 + 1;
+    let mon = (month + 2) % 12;
+    (era * 400 + year + i64::from(mon < 2), mon, mday)
+}
+
+// ---- Time::Local ---------------------------------------------------------------
+
+/// `Time::Local::timegm($sec, $min, $hour, $mday, $mon, $year)`. The error is the message for
+/// a value that is out of range.
+///
+/// Years from 1000 on are taken as they are. Years below 100 are in the 100 years around
+/// now, and others count from 1900.
+pub fn timegm<T: Into<Sv>>(time: [T; 6]) -> Result<Sv, PStr> {
+    let [sec, min, hour, mday, mon, year] = &time.map(Into::into);
+    let year = full_year(num::to_iv(year)) - 1900;
+    let check = |name: &str, v: &Sv, range: &str, ok: bool| match ok {
+        true => Ok(()),
+        false => Err(PStr::from(format!("{name} '{}' out of range {range}", v.to_text()))),
+    };
+    let month = num::to_iv(mon);
+    let days = match month {
+        1 => 28 + i64::from(is_leap_year(year + 1900)),
+        3 | 5 | 8 | 10 => 30,
+        _ => 31,
+    };
+    let within = |v: &Sv, min: i64, max: i64| (min as f64..=max as f64).contains(&v.to_num());
+    check("Month", mon, "0..11", within(mon, 0, 11))?;
+    check("Day", mday, &format!("1..{days}"), within(mday, 1, days))?;
+    check("Hour", hour, "0..23", within(hour, 0, 23))?;
+    check("Minute", min, "0..59", within(min, 0, 59))?;
+    // (a leap second is an error, but not a fraction after 59)
+    check("Second", sec, "0..59", (0.0..60.0).contains(&sec.to_num()))?;
+    let day = num::add(mday, &Sv::Int(days_before_month(month, year)));
+    let max = 365i64 << 31;
+    if day.to_num().abs() >= max as f64 {
+        let mut msg = String::new();
+        if day.to_num() > max as f64 {
+            msg = format!("Day too big - {} > {max}\n", day.to_text());
+        }
+        let list: Vec<String> = [sec, min, hour, mday, mon].iter().map(|v| v.to_text().to_string()).collect();
+        return Err(format!("{msg}Cannot handle date ({}, {})", list.join(", "), year + 1900).into());
+    }
+    Ok(total_seconds(sec, min, hour, &day))
+}
+
+/// Interpret a year with less than four digits, as `Time::Local` does.
+fn full_year(year: i64) -> i64 {
+    match year {
+        1000.. => year,
+        0..=99 => {
+            // the 50 years before now, and the following ones
+            let this_year = localtime(now() as i64).year;
+            let last = (this_year + 50) % 100;
+            let next_century = this_year - this_year % 100 + if last < 50 { 100 } else { 0 };
+            1900 + year + if year > last { next_century - 100 } else { next_century }
+        }
+        _ => year + 1900,
+    }
+}
+
+/// What has to be added to the day of the month to get the number of days since 1970. The
+/// year is relative to 1900.
+fn days_before_month(month: i64, year: i64) -> i64 {
+    let month = (month + 10) % 12; // (the year starts in March)
+    let year = year + 1900 - month / 10;
+    let first = 365 * year + year / 4 - year / 100 + year / 400;
+    first + (month * 306 + 5) / 10 - 719_469
+}
+
+fn total_seconds(sec: &Sv, min: &Sv, hour: &Sv, day: &Sv) -> Sv {
+    let mul = |v: &Sv, n: i64| num::mul(&Sv::Int(n), v);
+    let sum = num::add(sec, &mul(min, 60));
+    num::add(&num::add(&sum, &mul(hour, 3600)), &mul(day, DAY))
+}
+
+/// `Time::Local::timelocal($sec, $min, $hour, $mday, $mon, $year)`: the same as [`timegm`] for
+/// a local time.
+pub fn timelocal<T: Into<Sv>>(time: [T; 6]) -> Result<Sv, PStr> {
+    let time = time.map(Into::into);
+    // the local time at a given time, as if it was UTC
+    let local = |t: &Sv| {
+        let tm = localtime(num::to_iv(t));
+        let day = Sv::Int(tm.mday + days_before_month(tm.mon, tm.year));
+        total_seconds(&Sv::Int(tm.sec), &Sv::Int(tm.min), &Sv::Int(tm.hour), &day)
+    };
+    let hour = Sv::Int(3600);
+    let reference = timegm(time.clone())?;
+    let local_reference = local(&reference);
+    let zone_offset = num::sub(&local_reference, &reference);
+    if zone_offset.to_num() == 0.0 {
+        return Ok(local_reference);
+    }
+    // adjust for the time zone
+    let result = num::sub(&reference, &zone_offset);
+    // Are we close to a change of daylight saving time?
+    let dst_offset = num::sub(&reference, &local(&result));
+    // Is this the second hour after a change where the time moves backward?
+    if dst_offset.to_num() == 0.0 {
+        let earlier = num::sub(&result, &hour);
+        if num::sub(&num::sub(&reference, &hour), &local(&earlier)).to_num() < 0.0 {
+            return Ok(earlier);
+        }
+    }
+    let result = num::add(&result, &dst_offset);
+    if dst_offset.to_num() > 0.0 {
+        return Ok(result);
+    }
+    // If the time doesn't exist, because it was skipped in a forward change, the adjustment was
+    // wrong.
+    let tm = localtime(num::to_iv(&result));
+    if [tm.sec, tm.min, tm.hour].iter().zip(&time).any(|(&v, t)| v as f64 != t.to_num()) {
+        return Ok(num::sub(&result, &dst_offset));
+    }
+    Ok(result)
+}
+
+// ---- strftime ------------------------------------------------------------------
+
+/// `POSIX::strftime($format, $sec, $min, $hour, $mday, $mon, $year, $wday, $yday, $isdst)`.
+/// The last three may be missing.
+///
+/// What the formats do depends on the system, and the names of days and months on the
+/// locale. Values out of range are carried over to the next larger unit.
+pub fn strftime(format: &[u8], tm: &[i64]) -> PStr {
+    let mut t = [-1; 9];
+    for (to, &v) in t.iter_mut().zip(tm) {
+        *to = v as i32;
+    }
+    normalize(&mut t);
+    // (a string ends at the first null in C)
+    let format: Vec<u8> = format.iter().copied().take_while(|&b| b != 0).collect();
+    let Ok(format) = CString::new(format) else { return PStr::EMPTY };
+    let len = format.as_bytes().len();
+    if len == 0 {
+        return PStr::EMPTY;
+    }
+    let time = sys::Time::new(&t);
+    // The function returns 0 if the buffer is too small, but also if the result is empty. Perl
+    // gives up at some point.
+    let mut size = 64;
+    loop {
+        let mut buf = vec![0; size];
+        let n = time.strftime(&format, &mut buf);
+        if n > 0 && n < size {
+            buf.truncate(n);
+            return buf.into();
+        }
+        if size > 64 && size > 100 * len {
+            return PStr::EMPTY;
+        }
+        size = if size == 64 { 64 + len } else { 2 * size };
+    }
+}
+
+/// Call [`strftime`] with the arguments of the Perl function.
+pub fn strftime_sv(args: &[Sv]) -> Result<PStr, PStr> {
+    if !(7..=10).contains(&args.len()) {
+        return Err("Usage: POSIX::strftime(fmt, sec, min, hour, mday, mon, year, wday = -1, yday = -1, \
+                    isdst = -1)"
+            .into());
+    }
+    let tm: Vec<i64> = args[1..].iter().map(|v| num::to_iv(&num::numify_warn(v, "subroutine entry"))).collect();
+    Ok(strftime(&args[0].to_pstr(), &tm))
+}
+
+/// Bring the values of a broken-down time into their range, and calculate the day of the week
+/// and the day of the year (`mini_mktime` in Perl's `util.c`).
+fn normalize(t: &mut [i32; 9]) {
+    const DAYS_PER_YEAR: i64 = 365;
+    const DAYS_PER_4_YEARS: i64 = 4 * DAYS_PER_YEAR + 1;
+    const DAYS_PER_CENTURY: i64 = 25 * DAYS_PER_4_YEARS - 1;
+    const DAYS_PER_400_YEARS: i64 = 4 * DAYS_PER_CENTURY + 1;
+    // days before a month, if they are counted from March (which is month 4)
+    let month_to_days = |m: i64| m * 153 / 5;
+    let year_adjust = 4 * 153 / 5 + 1;
+    // the calculations are done with 32 bits
+    let wrap = |v: i64| i64::from(v as i32);
+
+    let [sec, min, hour, mday, mon, year, ..] = t.map(i64::from);
+    let mut year = wrap(1900 + year);
+    let mut month = mon + 2;
+    if mon < 2 {
+        month += 12;
+        year -= 1;
+    }
+    let mut yday = DAYS_PER_YEAR * year + year / 4 - year / 100 + year / 400;
+    yday = wrap(yday + month_to_days(month) + mday);
+    // allow a leap second, but nothing else that is out of range
+    let (mut sec, mut secs) = if (0..=60).contains(&sec) { (sec, 0) } else { (0, sec) };
+    secs = wrap(secs + 60 * min + 3600 * hour);
+    yday = wrap(yday + secs.div_euclid(DAY));
+    secs = secs.rem_euclid(DAY);
+    sec += secs % 60;
+
+    // Find the year. The number of days is too high by 428 here. To recognize 29 February, it
+    // is only reduced by 123.
+    let day = yday;
+    yday = wrap(yday - year_adjust);
+    year = yday / DAYS_PER_400_YEARS * 400;
+    yday %= DAYS_PER_400_YEARS;
+    let odd_century = yday / DAYS_PER_CENTURY;
+    year += odd_century * 100;
+    yday %= DAYS_PER_CENTURY;
+    year += yday / DAYS_PER_4_YEARS * 4;
+    yday %= DAYS_PER_4_YEARS;
+    let odd_year = yday / DAYS_PER_YEAR;
+    year += odd_year;
+    yday %= DAYS_PER_YEAR;
+    let mut mday;
+    if yday == 0 && (odd_century == 4 || odd_year == 4) {
+        month = 1; // 29 February
+        mday = 29;
+    } else {
+        mday = yday + year_adjust;
+        month = mday * 5 / 153;
+        mday -= month_to_days(month);
+        if month > 13 {
+            month -= 14;
+            year += 1;
+        } else {
+            month -= 2;
+        }
+    }
+    if mday == 0 {
+        mday = 31;
+        month -= 1;
+    }
+    let before = year - 1;
+    let first = before * DAYS_PER_YEAR + before / 4 - before / 100 + before / 400 + month_to_days(14) + 1;
+    let isdst = t[8];
+    *t = [sec, secs / 60 % 60, secs / 3600, mday, month, year - 1900, (day + 6) % 7, day - first, 0].map(|v| v as i32);
+    t[8] = isdst;
+}
+
+/// Set the time zone of this process (`$ENV{TZ} = $tz; POSIX::tzset()`).
 pub fn set_tz(tz: &str) {
-    let _ = tz; // TODO(port)
+    if let Ok(tz) = CString::new(tz) {
+        sys::set_tz(&tz);
+    }
 }
 
 /// `Time::HiRes::time()`: seconds since 1970.
 pub fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+}
+
+// ---- the C library -------------------------------------------------------------
+
+#[cfg(unix)]
+mod sys {
+    use super::Tm;
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::sync::OnceLock;
+
+    /// `localtime_r()`
+    pub fn localtime(time: i64) -> Option<Tm> {
+        let time = time as libc::time_t;
+        // SAFETY: both pointers are valid, and all fields of the structure may be zero.
+        let t = unsafe {
+            let mut t: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&raw const time, &raw mut t).is_null() {
+                return None;
+            }
+            t
+        };
+        Some(Tm {
+            sec: t.tm_sec.into(),
+            min: t.tm_min.into(),
+            hour: t.tm_hour.into(),
+            mday: t.tm_mday.into(),
+            mon: t.tm_mon.into(),
+            year: t.tm_year.into(),
+            wday: t.tm_wday.into(),
+            yday: t.tm_yday.into(),
+            isdst: t.tm_isdst > 0,
+        })
+    }
+
+    /// Broken-down time for the C library.
+    pub struct Time(libc::tm);
+
+    impl Time {
+        /// Set the values, and the time zone that is in effect at this time.
+        pub fn new(t: &[i32; 9]) -> Time {
+            let set = |tm: &mut libc::tm| {
+                [tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon] = [t[0], t[1], t[2], t[3], t[4]];
+                [tm.tm_year, tm.tm_wday, tm.tm_yday, tm.tm_isdst] = [t[5], t[6], t[7], t[8]];
+            };
+            let now = super::now() as libc::time_t;
+            // SAFETY: all fields of the structure may be zero, and the pointers are valid.
+            let mut tm = unsafe {
+                let mut tm: libc::tm = std::mem::zeroed();
+                // (the zone at the current time is left if mktime() fails)
+                libc::localtime_r(&raw const now, &raw mut tm);
+                set(&mut tm);
+                libc::mktime(&raw mut tm);
+                tm
+            };
+            // mktime() has changed all values, but only the time zone is wanted
+            set(&mut tm);
+            Time(tm)
+        }
+
+        /// `strftime()` in the locale of the user: returns the length of the result.
+        pub fn strftime(&self, format: &CStr, buf: &mut [u8]) -> usize {
+            let locale = user_locale();
+            let (out, size) = (buf.as_mut_ptr().cast(), buf.len());
+            // SAFETY: the function writes `size` bytes at most, and the other pointers are valid.
+            unsafe {
+                if locale.is_null() {
+                    libc::strftime(out, size, format.as_ptr(), &raw const self.0)
+                } else {
+                    libc::strftime_l(out, size, format.as_ptr(), &raw const self.0, locale)
+                }
+            }
+        }
+    }
+
+    /// Locale given by the environment variables LC_ALL, LC_TIME and LANG. Null if the system
+    /// doesn't know it.
+    fn user_locale() -> libc::locale_t {
+        struct Locale(libc::locale_t);
+        // SAFETY: the locale is never changed or freed.
+        unsafe impl Send for Locale {}
+        unsafe impl Sync for Locale {}
+        static LOCALE: OnceLock<Locale> = OnceLock::new();
+        let new = || {
+            let mask = libc::LC_TIME_MASK | libc::LC_CTYPE_MASK;
+            // SAFETY: the name is a valid string, and there is no base locale.
+            Locale(unsafe { libc::newlocale(mask, c"".as_ptr(), std::ptr::null_mut()) })
+        };
+        LOCALE.get_or_init(new).0
+    }
+
+    pub fn set_tz(tz: &CStr) {
+        // SAFETY: options aren't set while other threads use the environment.
+        unsafe {
+            std::env::set_var("TZ", OsStr::from_bytes(tz.to_bytes()));
+            libc::tzset();
+        }
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use super::Tm;
+    use std::ffi::{c_char, c_int, CStr};
+    use std::sync::Once;
+
+    /// `struct tm`
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Time([c_int; 9]);
+
+    type Handler = extern "C" fn(*const u16, *const u16, *const u16, u32, usize);
+
+    // Functions of the C runtime library, which is part of every program.
+    unsafe extern "C" {
+        fn _localtime64_s(tm: *mut Time, time: *const i64) -> c_int;
+        fn _tzset();
+        fn _putenv_s(name: *const c_char, value: *const c_char) -> c_int;
+        fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
+        fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const Time) -> usize;
+        fn _set_invalid_parameter_handler(handler: Option<Handler>) -> Option<Handler>;
+    }
+
+    /// `localtime_s()`
+    pub fn localtime(time: i64) -> Option<Tm> {
+        let mut tm = Time::default();
+        // SAFETY: both pointers are valid.
+        if unsafe { _localtime64_s(&raw mut tm, &raw const time) } != 0 {
+            return None;
+        }
+        let [sec, min, hour, mday, mon, year, wday, yday, isdst] = tm.0.map(i64::from);
+        Some(Tm { sec, min, hour, mday, mon, year, wday, yday, isdst: isdst > 0 })
+    }
+
+    impl Time {
+        pub fn new(t: &[i32; 9]) -> Time {
+            Time(*t)
+        }
+
+        /// `strftime()` in the locale of the user: returns the length of the result.
+        pub fn strftime(&self, format: &CStr, buf: &mut [u8]) -> usize {
+            extern "C" fn ignore(_: *const u16, _: *const u16, _: *const u16, _: u32, _: usize) {}
+            const LC_TIME: c_int = 5;
+            static LOCALE: Once = Once::new();
+            // SAFETY: the function writes `buf.len()` bytes at most, and the other pointers are
+            // valid. An unknown format would end the program without the handler.
+            unsafe {
+                LOCALE.call_once(|| {
+                    setlocale(LC_TIME, c"".as_ptr());
+                });
+                let old = _set_invalid_parameter_handler(Some(ignore));
+                let len = strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &raw const *self);
+                _set_invalid_parameter_handler(old);
+                len
+            }
+        }
+    }
+
+    pub fn set_tz(tz: &CStr) {
+        // SAFETY: options aren't set while other threads use the environment.
+        unsafe {
+            _putenv_s(c"TZ".as_ptr(), tz.as_ptr());
+            _tzset();
+        }
+    }
+}
+
+/// Systems without a C library: there is only UTC, and dates can't be formatted.
+#[cfg(not(any(unix, windows)))]
+mod sys {
+    use super::Tm;
+    use std::ffi::CStr;
+
+    pub struct Time;
+
+    pub fn localtime(time: i64) -> Option<Tm> {
+        super::checked_gmtime(time)
+    }
+
+    impl Time {
+        pub fn new(_: &[i32; 9]) -> Time {
+            Time
+        }
+
+        pub fn strftime(&self, format: &CStr, buf: &mut [u8]) -> usize {
+            let format = format.to_bytes();
+            buf.get_mut(..format.len()).map_or(0, |b| {
+                b.copy_from_slice(format);
+                b.len()
+            })
+        }
+    }
+
+    pub fn set_tz(_: &CStr) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gmtime_values() {
+        assert_eq!(gmtime(951_825_600).to_array(), [0, 0, 12, 29, 1, 100, 2, 59, 0]);
+        assert_eq!(gmtime(-1).to_text(), "Wed Dec 31 23:59:59 1969");
+        assert_eq!(gmtime(-62_135_596_801).to_text(), "Sun Dec 31 23:59:59 0");
+        assert_eq!(gmtime(i64::MAX), Tm::default());
+    }
+
+    #[test]
+    fn timegm_values() {
+        assert_eq!(timegm([0, 0, 12, 29, 1, 2000]).unwrap().to_int(), 951_825_600);
+        assert_eq!(timegm([0, 0, 0, 1, 0, 20]).unwrap().to_int(), 1_577_836_800); // 2020
+        assert_eq!(timegm([0, 0, 0, 1, 0, 70]).unwrap().to_int(), 3_155_760_000); // 2070
+        assert_eq!(timegm(["59.5", "59", "23", "31", "11", "1969"]).unwrap().to_num(), -0.5);
+        for (time, msg) in [
+            (["0", "0", "0", "00", "0", "2000"], "Day '00' out of range 1..31"),
+            (["0", "0", "0", "29", "1", "2023"], "Day '29' out of range 1..28"),
+            (["0", "0", "0", "1", "-1", "2000"], "Month '-1' out of range 0..11"),
+            (["60", "0", "0", "1", "1", "2000"], "Second '60' out of range 0..59"),
+        ] {
+            assert_eq!(timegm(time).unwrap_err(), *msg);
+        }
+    }
+
+    #[test]
+    fn strftime_normalizes() {
+        let f = b"%Y-%m-%d %H:%M:%S %j";
+        assert_eq!(strftime(f, &[70, 70, 30, 40, 13, 100]), "2001-03-13 07:11:10 072");
+        assert_eq!(strftime(f, &[-1, -1, -1, 0, -1, 100]), "1999-11-29 22:58:59 333");
+        assert_eq!(strftime(f, &[60, 59, 23, 31, 11, 99]), "1999-12-31 23:59:60 365");
+        assert_eq!(strftime(b"", &[0; 6]), "");
+    }
 }
