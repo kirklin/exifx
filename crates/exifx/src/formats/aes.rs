@@ -208,7 +208,7 @@ pub fn encrypt(data: &mut Vec<u8>, key: &[u8], iv: Option<Block>, no_pad: bool) 
 pub fn decrypt(data: &mut Vec<u8>, key: &[u8], no_pad: bool) -> Result<(), String> {
     let iv = data.first_chunk::<BLOCK>().copied().unwrap_or_default();
     let mut aes = Aes::new(key, iv)?;
-    if data.len() % BLOCK != 0 {
+    if !data.len().is_multiple_of(BLOCK) {
         return Err("Invalid AES ciphertext length".into());
     }
     data.drain(..BLOCK.min(data.len()));
