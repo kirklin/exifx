@@ -140,6 +140,27 @@ mod unix {
         assert_eq!(out.stderr, b"");
     }
 
+    /// The signal that a stopped process gets when it goes on ends a session through a pipe, as in
+    /// the script, where the interrupted `sysread` looks like the end of the pipe.
+    #[test]
+    fn signal_ends_a_session_through_a_pipe() {
+        let mut child = exifx(&["-stay_open", "True", "-@", "-"]).stdin(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        write!(input, "-ver\n-execute\n").unwrap();
+        assert_eq!(read_until(&mut output, "{ready}\n"), "13.69\n{ready}\n");
+        // (the program may not be waiting yet, so the signal is sent until it has ended)
+        for _ in 0..500 {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            send(&child, libc::SIGCONT);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let out = finish(child);
+        assert_eq!((out.status.code(), &out.stderr[..]), (Some(0), &b""[..]));
+    }
+
     #[test]
     fn signals_while_waiting_for_arguments() {
         let dir = Dir::new("signals");

@@ -450,6 +450,16 @@ pub(crate) fn standard_output() -> io::Result<File> {
     standard_stream(Mode::Write)
 }
 
+/// Does Perl use the standard input or output for this name? A space or colon after the minus
+/// is the start of the layers and other parts of a mode in `open`, and the rest is ignored.
+pub(crate) fn is_standard_stream(name: &[u8]) -> bool {
+    match name {
+        [b'-'] => true,
+        [b'-', c, ..] => matches!(c, b' ' | b'\t'..=b'\r' | b':'),
+        _ => false,
+    }
+}
+
 impl ExifTool {
     /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
     /// `CharsetFileName` option. (The options for wide characters and long paths of
@@ -482,12 +492,13 @@ impl ExifTool {
         path(&file)
     }
 
-    /// `$self->Open($file, $mode)`: open a file. "-" is the standard input or output.
+    /// `$self->Open($file, $mode)`: open a file. "-" is the standard input or output, see
+    /// [`is_standard_stream`].
     ///
     /// @perl Image::ExifTool::Open
     pub fn open(&mut self, name: &PStr, mode: Mode) -> io::Result<File> {
         self.delete("TRUST_PIPE");
-        if *name == "-" {
+        if is_standard_stream(name) {
             if matches!(mode, Mode::Write | Mode::Append) {
                 OutFile::stdout().flush(); // (what is written to the file comes afterwards)
             }
@@ -508,7 +519,7 @@ impl ExifTool {
     pub fn open_raf(&mut self, name: &PStr) -> io::Result<Raf> {
         let trusted = self.flag("TRUST_PIPE");
         self.delete("TRUST_PIPE");
-        if *name == "-" {
+        if is_standard_stream(name) {
             return Ok(Raf::stdin());
         }
         match name.strip_suffix(b"|") {

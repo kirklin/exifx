@@ -181,12 +181,17 @@ impl App {
         loop {
             // (this read may wait, which is good, if reading from a pipe)
             let result = match &mut self.stay_open.file {
-                Some(f) => f.read(&mut block),
+                Some(f) => signals::interruptible(|| f.read(&mut block)),
                 None => return false,
             };
             match result {
                 // the end of standard input means that the parent process closed its channel
                 Ok(0) if self.stay_open.is_pipe => {
+                    self.stay_open.close();
+                    return false;
+                }
+                // (a CONT signal while the program waits for a pipe has the same effect as its end)
+                Err(e) if e.kind() == ErrorKind::Interrupted && self.stay_open.is_pipe => {
                     self.stay_open.close();
                     return false;
                 }

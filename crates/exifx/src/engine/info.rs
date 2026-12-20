@@ -420,16 +420,17 @@ impl GroupSource<'_> {
             let family = to_iv(&families.into());
             // (these two are looked up by the text and not by the number)
             let is_other_text = matches!(family, 0 | 2) && families.len() > 1;
-            return (!is_other_text).then(|| self.numbered(family));
+            return (!is_other_text).then(|| self.numbered(family, true));
         }
         if numbers().next().is_none() {
             return self.get(0);
         }
         // create list of group names (without identical adjacent groups if simplifying)
         let simplify = families[0] != b':';
+        let has_id = numbers().count() > 1 || numbers().any(|n| to_iv(&n.into()) == 7);
         let mut names: Vec<PStr> = Vec::new();
         for f in numbers() {
-            let name = set_name(Some(&self.numbered(to_iv(&f.into()))));
+            let name = set_name(Some(&self.numbered(to_iv(&f.into()), has_id)));
             if simplify && (name.is_none() || name.as_ref() == names.last()) {
                 continue;
             }
@@ -443,12 +444,22 @@ impl GroupSource<'_> {
     }
 
     /// Item of the list with the names for all families. (Numbers that are too large for Perl
-    /// are negative as an index, and count from the end of the list.)
-    fn numbered(&self, family: i64) -> PStr {
+    /// are negative as an index, and count from the end of the list. The list is shorter if
+    /// it is made without the group for the tag ID.)
+    fn numbered(&self, family: i64, has_id: bool) -> PStr {
         if family >= 0 {
             return self.get(family).unwrap_or_default();
         }
-        let names = self.all(false);
+        let mut names = self.all(false);
+        if !has_id {
+            let last = self.extra.map_or(4, |x| match x {
+                x if x.g8.is_some() => 8,
+                x if x.g6.is_some() => 6,
+                x if x.g5.is_some() => 5,
+                _ => 4,
+            });
+            names.truncate(last + 1);
+        }
         let from_end = usize::try_from(family.unsigned_abs()).ok().and_then(|n| names.len().checked_sub(n));
         from_end.and_then(|i| names.get(i).cloned()).unwrap_or_default()
     }

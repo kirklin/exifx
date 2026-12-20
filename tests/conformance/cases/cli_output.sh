@@ -310,3 +310,20 @@ cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Canon.jpg a.jpg_original
 echo n | exiftool -delete_original . > j.txt 2>&1
 exiftool -comment=x a.jpg missing.jpg -execute -comment=y -o - a.jpg -execute -make a.jpg missing.jpg > k.txt 2>&1
 for i in ?.txt; do echo "--- $i"; grep -a -n '^Error\|^Warning\|^Make\|^File Name\|^====\|^Originals\|^{ready\|^ \|^one\|^two\|^three\|^four' $i; done
+
+### output-json-original-values
+exiftool -j -l -api SaveBin -make -exposuretime -usercomment -keywords -iso $IMAGES/Canon.jpg
+exiftool -j -l -api SaveBin -api SaveFormat -api LimitLongValues=20 -exif:all $IMAGES/Canon.jpg
+exiftool -j -l -api SaveBin -g -make -lensdata -model $IMAGES/Nikon.jpg
+exiftool -php -l -api SaveBin -exififd:all $IMAGES/Sony.jpg
+
+### output-group-families
+# (the families 0 and 2 have no name if there are more digits)
+for g in 00 02 000 01 04 09 1:00 :00 0:00:02 99999999999999999999 18446744073709551614 :99999999999999999999; do
+  echo "== $g"
+  exiftool -G$g -make -title $IMAGES/Canon.jpg $IMAGES/XMP.jpg
+  exiftool -g$g -make -title $IMAGES/XMP.jpg
+  exiftool -g$g -j -make -title $IMAGES/XMP.jpg
+  exiftool -G$g -csv -make -title $IMAGES/XMP.jpg
+  exiftool -G$g -X -make -title $IMAGES/XMP.jpg
+done

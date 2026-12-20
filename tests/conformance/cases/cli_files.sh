@@ -174,3 +174,21 @@ for t in 'SourceFile,Artist' 'a b,Artist' 'SourceFile,a b' '\0\0,Artist' '' ',' 
     echo "--- $t"; exiftool -csv=x.csv a.jpg; exiftool -csv=- a.jpg < x.csv; cat x.csv | exiftool -csv=- a.jpg
 done
 exiftool -csv=- a.jpg < $IMAGES/Writer.jpg
+
+### files-names-of-the-standard-streams
+# (Perl uses the standard input or output for a name that starts with a minus and a space or colon)
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg; cp b.jpg '- x.jpg'
+exiftool -o '- y.jpg' -title=1 a.jpg | exiftool -title -
+exiftool -o '-:y.jpg' -title=2 a.jpg | exiftool -title -
+exiftool -srcfile '- x.jpg' -make a.jpg < a.jpg
+exiftool -diff '- x.jpg' -make b.jpg < a.jpg
+exiftool -w '- %f.txt' -make a.jpg
+exiftool -W '- %f.txt' -make a.jpg
+echo -make | exiftool -@ '- x' a.jpg
+echo -make | exiftool -@ '-:x' a.jpg
+echo '[$make]' | exiftool -p '- x' a.jpg
+echo hi | exiftool '-comment<=- x' -o - a.jpg | exiftool -comment -
+printf 'SourceFile,Comment\na.jpg,x\n' | exiftool -csv='- x' a.jpg; exiftool -comment a.jpg
+exiftool -efile '- x' missing.jpg
+exiftool -list -w '- x' | head -n 1
+ls

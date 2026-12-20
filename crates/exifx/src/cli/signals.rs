@@ -40,7 +40,7 @@ pub fn remove_temporary_files() {
     }
 }
 
-pub use system::{ignore_during, install, leave_to_worker, wait, Critical};
+pub use system::{ignore_during, install, interruptible, leave_to_worker, wait, Critical};
 
 #[cfg(unix)]
 mod system {
@@ -86,6 +86,25 @@ mod system {
     ///
     /// @perl main::SigCont
     extern "C" fn on_continue(_: c_int) {}
+
+    /// Run a function whose calls of the system end with an error if a CONT signal is received.
+    /// Otherwise they go on, as if nothing had happened.
+    pub fn interruptible<R>(f: impl FnOnce() -> R) -> R {
+        let set = |flags: c_int| {
+            let mut action = MaybeUninit::<libc::sigaction>::zeroed();
+            // SAFETY: a structure of zeros is valid, and the handler has the right signature
+            unsafe {
+                let a = action.assume_init_mut();
+                a.sa_sigaction = on_continue as extern "C" fn(c_int) as libc::sighandler_t;
+                a.sa_flags = flags;
+                libc::sigaction(libc::SIGCONT, a, null_mut());
+            }
+        };
+        set(0);
+        let result = f();
+        set(libc::SA_RESTART);
+        result
+    }
 
     /// Don't receive this signal in the current thread any more, but only in the one that waits.
     pub fn leave_to_worker() {
@@ -212,6 +231,10 @@ mod system {
         result
     }
 
+    pub fn interruptible<R>(f: impl FnOnce() -> R) -> R {
+        f()
+    }
+
     pub fn leave_to_worker() {}
 
     pub fn wait(time: std::time::Duration) {
@@ -251,6 +274,10 @@ mod system {
     pub fn install() {}
 
     pub fn ignore_during<R>(f: impl FnOnce() -> R) -> R {
+        f()
+    }
+
+    pub fn interruptible<R>(f: impl FnOnce() -> R) -> R {
         f()
     }
 
