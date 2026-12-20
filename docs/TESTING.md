@@ -440,9 +440,11 @@ cargo xtask api                            # all scripts
 cargo xtask api --show 100 writing         # one script, with up to 100 lines that differ
 ```
 
-`documentation.pl` has all examples from the documentation of the library (`lib/Image/ExifTool.pod`), and
-`options.pl` sets every option to many values. The scripts don't print what is random or depends on the
-computer, such as addresses and the order of names that only differ in case.
+`documentation.pl` has all examples from the documentation of the library (`lib/Image/ExifTool.pod`).
+`options.pl` sets every option to many values, and `option_effects.pl` reads real files with each of them.
+`writing_files.pl` writes to files, open files and data in memory, together with new names and dates of the files.
+The scripts don't print what is random or depends on the computer, such as addresses and the order of names that
+only differ in case.
 
 ## Databases of cities: `geolocation`
 

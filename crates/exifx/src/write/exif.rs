@@ -57,7 +57,7 @@ pub fn convert_lens_info(val: &Sv) -> Sv {
     }
 }
 
-/// `GetCFAPattern($val)`: numbers for CFAPattern from "[Blue,Green][Green,Red]".
+/// `GetCFAPattern($val)`: numbers for CFAPattern from `[Blue,Green][Green,Red]`.
 ///
 /// @perl Image::ExifTool::Exif::GetCFAPattern
 pub fn get_cfa_pattern(val: &PStr) -> Option<PStr> {

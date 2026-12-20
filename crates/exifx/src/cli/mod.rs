@@ -41,6 +41,8 @@ mod terminal;
 mod windows;
 mod write;
 
+pub use config::load as load_config;
+
 use crate::engine::files::path_bytes;
 use crate::engine::out::{end_of_stdout, OutFile};
 use crate::engine::ExifTool;

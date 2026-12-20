@@ -10,6 +10,8 @@ use crate::engine::value::ValueType;
 use crate::engine::{EtHandle, ExifTool};
 use crate::pdata;
 use crate::perl::PStr;
+use std::fs::File;
+use std::path::Path;
 
 /// Options of [`ExifTool::set_new_value`].
 #[derive(Clone, Default)]
@@ -58,12 +60,65 @@ pub enum SetArg {
 
 /// Where [`ExifTool::write_info`] writes.
 pub enum Dest {
-    /// Replace the input file.
+    /// Replace the file that is read.
     Overwrite,
-    /// File name.
+    /// To a new file with this name ("-" for the standard output). It must not exist.
     Path(PStr),
-    /// Open file or memory.
+    /// To an open file or to memory.
     Out(OutFile),
+}
+
+impl From<&str> for SetArg {
+    fn from(tag: &str) -> SetArg {
+        SetArg::Tag(tag.into())
+    }
+}
+impl From<String> for SetArg {
+    fn from(tag: String) -> SetArg {
+        SetArg::Tag(tag.into())
+    }
+}
+impl From<PStr> for SetArg {
+    fn from(tag: PStr) -> SetArg {
+        SetArg::Tag(tag)
+    }
+}
+impl From<SetOpts> for SetArg {
+    fn from(opts: SetOpts) -> SetArg {
+        SetArg::Opts(opts)
+    }
+}
+
+/// A string or path is the name of a file.
+impl From<&str> for Dest {
+    fn from(name: &str) -> Dest {
+        Dest::Path(name.into())
+    }
+}
+impl From<String> for Dest {
+    fn from(name: String) -> Dest {
+        Dest::Path(name.into())
+    }
+}
+impl From<PStr> for Dest {
+    fn from(name: PStr) -> Dest {
+        Dest::Path(name)
+    }
+}
+impl From<&Path> for Dest {
+    fn from(path: &Path) -> Dest {
+        Dest::Path(path.as_os_str().as_encoded_bytes().into())
+    }
+}
+impl From<OutFile> for Dest {
+    fn from(out: OutFile) -> Dest {
+        Dest::Out(out)
+    }
+}
+impl From<File> for Dest {
+    fn from(file: File) -> Dest {
+        Dest::Out(OutFile::from_file(file))
+    }
 }
 
 impl ExifTool {

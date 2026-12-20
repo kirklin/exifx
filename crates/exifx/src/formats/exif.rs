@@ -518,7 +518,7 @@ pub fn decode_cfa_pattern(et: &mut ExifTool, val: &PStr) -> PStr {
     out.into()
 }
 
-/// `PrintCFAPattern($val)`: "[Red,Green][Green,Blue]"
+/// `PrintCFAPattern($val)`: `[Red,Green][Green,Blue]`
 ///
 /// @perl Image::ExifTool::Exif::PrintCFAPattern
 pub fn print_cfa_pattern(val: &Sv) -> Sv {

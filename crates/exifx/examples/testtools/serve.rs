@@ -617,13 +617,16 @@ impl Server {
         let source = self.source(args.get(1));
         match (args.get(1), &dest) {
             (Some(Arg::Open(file)), Dest::Overwrite) => {
-                return file.edit(et, ty.as_deref()).map(|n| vec![n.into()]).map_err(|e| e.to_string());
+                let result = match file.open() {
+                    Ok(mut file) => et.edit_file(&mut file, ty.as_deref()),
+                    Err(e) => return Err(e.to_string()),
+                };
+                return Ok(vec![result.into()]);
             }
             (Some(Arg::Value(Sv::Ref(data))), Dest::Overwrite) => {
-                let result = et.write_info(source, Dest::Out(memory.clone()), ty.as_deref());
-                if result == 1 {
-                    *data.borrow_mut() = Sv::Str(memory.take());
-                }
+                let mut contents = data.borrow().to_pstr().into_vec();
+                let result = et.edit_data(&mut contents, ty.as_deref());
+                *data.borrow_mut() = Sv::Str(contents.into());
                 return Ok(vec![result.into()]);
             }
             _ => {}
@@ -719,16 +722,6 @@ impl OpenFile {
         let mut file = File::options().read(true).write(self.write).open(&self.name)?;
         file.seek(SeekFrom::Start(self.pos))?;
         Ok(file)
-    }
-
-    /// Change the tags in the file. ExifTool makes the new contents in memory first as well.
-    fn edit(&self, et: &mut ExifTool, ty: Option<&str>) -> std::io::Result<i64> {
-        let memory = OutFile::mem();
-        let result = et.write_info(Some(Source::from(File::open(&self.name)?)), Dest::Out(memory.clone()), ty);
-        if result > 0 {
-            std::fs::write(&self.name, memory.take())?;
-        }
-        Ok(result)
     }
 }
 

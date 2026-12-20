@@ -7,7 +7,7 @@ use super::writer::Dest;
 use crate::data::Kind;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::extract::Source;
-use crate::engine::files::Mode;
+use crate::engine::files::{Mode, Target};
 use crate::engine::filetype;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
@@ -17,6 +17,8 @@ use crate::engine::ExifTool;
 use crate::pdata;
 use crate::perl::symtab::is_mac;
 use crate::perl::{PStr, Sv};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 
 /// Amount of data to read at once when copying a file.
 const BLOCK: i64 = 65536;
@@ -70,6 +72,42 @@ struct Output {
 /// file couldn't be written.
 pub const UNDEFINED: i64 = i64::MIN;
 
+/// Something that is changed in place: the new contents are written to memory first.
+enum InPlace<'a> {
+    Data(&'a mut Vec<u8>),
+    File(&'a mut File),
+}
+
+impl InPlace<'_> {
+    /// Replace the old contents. Returns false if that failed.
+    fn replace(&mut self, new: PStr) -> bool {
+        match self {
+            InPlace::Data(data) => {
+                **data = new.into_vec();
+                true
+            }
+            InPlace::File(file) => replace_contents(file, &new).is_ok(),
+        }
+    }
+
+    /// What Perl shows as the name.
+    fn name(&self) -> &'static str {
+        match self {
+            InPlace::Data(_) => "SCALAR(0x0)",
+            InPlace::File(_) => "GLOB(0x0)",
+        }
+    }
+}
+
+fn replace_contents(file: &mut File, new: &[u8]) -> io::Result<()> {
+    let size = file.seek(SeekFrom::End(0))?;
+    file.rewind()?;
+    file.write_all(new)?;
+    // shorten the file if necessary
+    let len = new.len() as u64;
+    if len < size { file.set_len(len) } else { Ok(()) }
+}
+
 /// How the writer of a format ended (`$rtnVal`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Written {
@@ -108,19 +146,94 @@ impl ExifTool {
     /// Without a source, a new file is created. `file_type` is its type if that can't be
     /// determined from the name.
     ///
-    /// The file is replaced if there is no destination. This isn't possible for data in memory
-    /// and files that are already open: write these to an [`OutFile`] in memory.
+    /// The file is replaced with [`Dest::Overwrite`]. Use [`ExifTool::edit_data`] and
+    /// [`ExifTool::edit_file`] for data in memory and files that are open.
+    ///
+    /// The messages are in the values of the tags Error and Warning.
+    ///
+    /// ```no_run
+    /// use exifx::{Dest, ExifTool, SetOpts};
+    ///
+    /// let mut et = ExifTool::new();
+    /// et.set_new_value("Artist", "Ada", &SetOpts::default());
+    /// // write to a new file
+    /// if et.write_info(Some("a.jpg".into()), "b.jpg".into(), None) == 0 {
+    ///     eprintln!("{}", et.get_value("Error", None));
+    /// }
+    /// // change the file itself (keep a copy of files that matter)
+    /// et.write_info(Some("a.jpg".into()), Dest::Overwrite, None);
+    /// // make a new file with only the new values
+    /// et.write_info(None, "a.xmp".into(), None);
+    /// ```
     ///
     /// @perl Image::ExifTool::WriteInfo, Image::ExifTool::Tell, Image::ExifTool::Write
     pub fn write_info(&mut self, src: Option<Source>, dst: Dest, file_type: Option<&str>) -> i64 {
+        self.write(src, dst, file_type, None)
+    }
+
+    /// `$self->WriteInfo(\$data, undef, $type)`: same as [`ExifTool::write_info`] for data in
+    /// memory, which is replaced. It stays the same if there is an error.
+    ///
+    /// ```
+    /// use exifx::{ExifTool, SetOpts};
+    ///
+    /// let mut et = ExifTool::new();
+    /// et.set_new_value("Comment", "just a test", &SetOpts::default());
+    /// let mut jpeg = b"\xff\xd8\xff\xda\0\x02\xff\xd9".to_vec();
+    /// assert_eq!(et.edit_data(&mut jpeg, None), 1);
+    /// assert_eq!(exifx::image_info(jpeg).text("Comment"), "just a test");
+    /// ```
+    ///
+    /// @perl Image::ExifTool::WriteInfo
+    pub fn edit_data(&mut self, data: &mut Vec<u8>, file_type: Option<&str>) -> i64 {
+        let original = PStr::from(std::mem::take(data));
+        let src = Source::Raf(Raf::from_data(original.clone()));
+        let result = self.write(Some(src), Dest::Overwrite, file_type, Some(InPlace::Data(data)));
+        // (the new contents are never empty)
+        if data.is_empty() {
+            *data = original.into_vec();
+        }
+        result
+    }
+
+    /// `$self->WriteInfo($fh, undef, $type)`: same as [`ExifTool::write_info`] for a file that is
+    /// open for reading and writing. Its contents are replaced, and stay the same if there is an
+    /// error. The result is 0 if the file can't be read.
+    ///
+    /// ```no_run
+    /// use exifx::{ExifTool, SetOpts};
+    ///
+    /// let mut et = ExifTool::new();
+    /// et.set_new_value("Artist", "Ada", &SetOpts::default());
+    /// let mut file = std::fs::File::options().read(true).write(true).open("a.jpg")?;
+    /// et.edit_file(&mut file, None);
+    /// # std::io::Result::Ok(())
+    /// ```
+    ///
+    /// @perl Image::ExifTool::WriteInfo
+    pub fn edit_file(&mut self, file: &mut File, file_type: Option<&str>) -> i64 {
+        let Ok(copy) = file.try_clone() else {
+            self.error("Error opening file");
+            return 0;
+        };
+        self.write(Some(copy.into()), Dest::Overwrite, file_type, Some(InPlace::File(file)))
+    }
+
+    fn write(&mut self, src: Option<Source>, dst: Dest, file_type: Option<&str>, in_place: Option<InPlace>) -> i64 {
         crate::engine::binary::init_order();
         let raf = self.raf.clone();
-        let result = self.rewrite(src, dst, file_type);
+        let result = self.rewrite(src, dst, file_type, in_place);
         self.raf = raf; // set things back to the way they were
         result
     }
 
-    fn rewrite(&mut self, mut src: Option<Source>, mut dst: Dest, file_type: Option<&str>) -> i64 {
+    fn rewrite(
+        &mut self,
+        mut src: Option<Source>,
+        mut dst: Dest,
+        file_type: Option<&str>,
+        mut in_place: Option<InPlace>,
+    ) -> i64 {
         // initialize member variables
         self.init();
         self.set("IsWriting", 1);
@@ -136,11 +249,14 @@ impl ExifTool {
             changes.test_name = name(self.new_value("TestName"));
             // do quick in-place change of file dir/name or date if that is all we are doing
             if only_pseudo {
-                return self.change_file(infile, &changes);
+                return self.change_file(infile, &changes, in_place.as_ref());
             }
             if let Some(name) = self.new_output_name(infile) {
                 dst = Dest::Path(name);
                 erase = matches!(infile, Source::File(_)); // delete original
+                in_place = None;
+            } else if in_place.is_some() {
+                dst = Dest::Out(OutFile::mem()); // write to memory first
             }
         }
         let tmp = match (&dst, &src) {
@@ -163,6 +279,12 @@ impl ExifTool {
                 self.write_contents(&input, &out, output.pos)
             };
             result = self.check_contents(&contents, &out, input.new_type.as_ref());
+            if let Some(target) = &mut in_place {
+                // rewrite original file in place if something changed
+                if result > 0 && self.w.changed > 0 && !target.replace(out.take()) {
+                    result = -1;
+                }
+            }
         }
 
         // close input file if we opened it
@@ -177,6 +299,9 @@ impl ExifTool {
                     self.warn("Error erasing original file");
                 }
             }
+        }
+        if let (1.., Some(InPlace::File(file))) = (result, &in_place) {
+            self.w.changed += i64::from(self.set_system_tags(&**file) > 0);
         }
         if output.created {
             result = self.close_output(&input, &mut output, tmp.is_some(), result);
@@ -240,12 +365,11 @@ impl ExifTool {
 
     /// Change the name, dates and attributes of a file without rewriting it. The return value
     /// is the same as for `write_info`.
-    fn change_file(&mut self, src: &mut Source, changes: &FileChanges) -> i64 {
-        let Source::File(file) = src else { return 2 };
+    fn change_file(&mut self, src: &mut Source, changes: &FileChanges, in_place: Option<&InPlace>) -> i64 {
         let mut changed = false;
-        let has_dir = self.new_value("Directory").is_some_and(|d| !d.to_pstr().is_empty());
-        if has_dir || self.new_value("FileName").is_some() {
-            match self.set_file_name(file, None, None, None) {
+        let mut name = PStr::EMPTY;
+        if let Source::File(file) = src {
+            match self.apply_new_name(file) {
                 1.. => {
                     *file = self.get("NewName").to_pstr(); // file name changed
                     changed = true;
@@ -253,23 +377,42 @@ impl ExifTool {
                 0 => {}
                 _ => return 0, // don't try to do anything else
             }
+            name = file.clone();
         }
-        if changes.modify_date {
-            changed |= self.set_file_modify_date(file, None, None, false) > 0;
+        let target = match (&*src, in_place) {
+            (Source::File(_), _) => Some(Target::Name(name.clone())),
+            (_, Some(InPlace::File(file))) => Some(Target::Open(file)),
+            _ => None,
+        };
+        if let Some(file) = target {
+            if changes.modify_date {
+                changed |= self.set_file_modify_date(file.clone(), None, None, false) > 0;
+            }
+            if changes.create_date {
+                changed |= self.set_file_modify_date(file.clone(), None, Some("FileCreateDate"), false) > 0;
+            }
+            changed |= self.set_system_tags(file) > 0;
         }
-        if changes.create_date {
-            changed |= self.set_file_modify_date(file, None, Some("FileCreateDate"), false) > 0;
+        if let Source::Raf(_) = src {
+            // (ExifTool tries to make links also if there is no name)
+            name = in_place.map_or("File::RandomAccess=HASH(0x0)", InPlace::name).into();
         }
-        changed |= self.set_system_tags(file) > 0;
         let links =
             [(&changes.hard_link, "HardLink"), (&changes.sym_link, "SymLink"), (&changes.test_name, "Test")];
-        for (name, option) in links {
-            if let Some(name) = name.as_ref().filter(|n| **n != "0") {
+        for (new, option) in links {
+            if let Some(new) = new.as_ref().filter(|n| **n != "0") {
                 // (an error counts as a change too)
-                changed |= self.set_file_name(file, Some(name), Some(option), None) != 0;
+                changed |= self.set_file_name(&name, Some(new), Some(option), None) != 0;
             }
         }
         if changed { 1 } else { 2 }
+    }
+
+    /// Rename a file if there is a new value of FileName or Directory. The return value is the same
+    /// as for `set_file_name`.
+    fn apply_new_name(&mut self, file: &PStr) -> i64 {
+        let has_dir = self.new_value("Directory").is_some_and(|d| !d.to_pstr().is_empty());
+        if has_dir || self.new_value("FileName").is_some() { self.set_file_name(file, None, None, None) } else { 0 }
     }
 
     /// Name of the output file from the new values of FileName and Directory. We can't simply

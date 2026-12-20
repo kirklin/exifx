@@ -292,7 +292,7 @@ struct Parsed {
 
 impl ExifTool {
     /// `$self->InverseDateTime($val, $tzFlag, $dateOnly)`: convert a date in about any format, or
-    /// in that of the `DateFormat` option, to "YYYY:mm:dd HH:MM:SS[.ss][+-HH:MM|Z]". Returns
+    /// in that of the `DateFormat` option, to `YYYY:mm:dd HH:MM:SS[.ss][+-HH:MM|Z]`. Returns
     /// undef after a warning if it isn't valid.
     ///
     /// `zone` adds the local time zone to a date without one if it is true, removes time zone and

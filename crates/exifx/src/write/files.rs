@@ -2,14 +2,14 @@
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
 use super::new_value::NvRef;
-use crate::engine::files::{self, split_file_name, standard_output, Mode};
+use crate::engine::files::{self, split_file_name, standard_output, Mode, Target};
 use crate::engine::table::{require, table};
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
 use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{time, PStr, Sv};
 use crate::{pcat, pdata, rx};
-use std::fs::FileTimes;
+use std::fs::{File, FileTimes};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -38,13 +38,14 @@ impl ExifTool {
     /// there was nothing to do, -1 if there was an error.
     ///
     /// @perl Image::ExifTool::SetFileModifyDate
-    pub fn set_file_modify_date(
+    pub fn set_file_modify_date<'a>(
         &mut self,
-        file: &PStr,
+        file: impl Into<Target<'a>>,
         original: Option<Sv>,
         tag: Option<&str>,
         is_unix_time: bool,
     ) -> i64 {
+        let file = file.into();
         let tag = tag.unwrap_or("FileModifyDate");
         let is_create_date = tag == "FileCreateDate";
         let (Some(mut val), Some(nv)) = self.new_file_value(tag) else { return 0 };
@@ -60,7 +61,7 @@ impl ExifTool {
                 Some(t) if is_unix_time => t,
                 Some(age) => (time::now() - age.to_num() * 86400.0 + 0.5).trunc().into(),
                 // use original time of this file if not specified
-                None => match self.get_file_time(file) {
+                None => match self.get_file_time(file.clone()) {
                     Some((_, _, ctime)) if is_create_date => ctime.into(),
                     Some((_, mtime, _)) => mtime.into(),
                     None => return 0,
@@ -263,11 +264,16 @@ impl ExifTool {
     /// Returns 1 if something was set, 0 if there was nothing to do, -1 if there was an error.
     ///
     /// @perl Image::ExifTool::SetSystemTags
-    pub fn set_system_tags(&mut self, file: &PStr) -> i64 {
+    pub fn set_system_tags<'a>(&mut self, file: impl Into<Target<'a>>) -> i64 {
+        let file = file.into();
         let mut result = 0;
-        let path = self.encode_file_name(file);
         if let Some(perm) = self.new_file_value("FilePermissions").0 {
-            if set_permissions(&path, perm.to_int() as u32 & 0o7777) {
+            let mode = perm.to_int() as u32 & 0o7777;
+            let is_set = match &file {
+                Target::Name(name) => set_permissions(&self.encode_file_name(name), mode),
+                Target::Open(file) => set_permissions_of(file, mode),
+            };
+            if is_set {
                 self.verbose_value("+ FilePermissions", &perm, "");
                 result = 1;
             } else {
@@ -279,7 +285,11 @@ impl ExifTool {
         let gid = self.new_file_value("FileGroupID").0;
         if uid.is_some() || gid.is_some() {
             let id = |v: &Option<Sv>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0);
-            if set_owner(&path, id(&uid), id(&gid)) {
+            let is_set = match &file {
+                Target::Name(name) => set_owner(&self.encode_file_name(name), id(&uid), id(&gid)),
+                Target::Open(file) => set_owner_of(file, id(&uid), id(&gid)),
+            };
+            if is_set {
                 for (tag, val) in [("+ FileUserID", uid), ("+ FileGroupID", gid)] {
                     if let Some(val) = val.filter(|v| v.to_num() >= 0.0) {
                         self.verbose_value(tag, &val, "");
@@ -299,9 +309,14 @@ impl ExifTool {
         require("Image::ExifTool::MacOS");
         if let Some(first) = tags.iter().position(|t| is_new(self, t)) {
             if is_mac() {
-                let res = mac_os::set_mac_os_tags(self, file, &tags);
-                if res == 1 || result == 0 {
-                    result = res;
+                match &file {
+                    Target::Name(name) => {
+                        let res = mac_os::set_mac_os_tags(self, name, &tags);
+                        if res == 1 || result == 0 {
+                            result = res;
+                        }
+                    }
+                    Target::Open(_) => _ = self.warn("Setting MDItem tags requires a file name"),
                 }
             } else if tags[first..].iter().any(|t| *t != "FileCreateDate" && is_new(self, t)) {
                 self.warn("Can only set MDItem tags on MacOS");
@@ -318,11 +333,15 @@ impl ExifTool {
     }
 
     /// The part of `SetSystemTags` that deletes the stream with the origin of a file.
-    fn delete_zone_identifier(&mut self, file: &PStr, has_value: bool) -> i64 {
+    fn delete_zone_identifier(&mut self, file: Target, has_value: bool) -> i64 {
         if !is_windows() {
             self.warn("ZoneIdentifer is a Windows-only tag");
             return -1;
         }
+        let Target::Name(file) = file else {
+            self.warn("Writing ZoneIdentifer requires a file name");
+            return -1;
+        };
         if has_value {
             self.warn("ZoneIndentifier may only be deleted");
             return -1;
@@ -348,26 +367,24 @@ impl ExifTool {
     /// can only be set on Windows. `no_warn` suppresses the last of the warnings.
     ///
     /// @perl Image::ExifTool::SetFileTime
-    pub fn set_file_time(
+    pub fn set_file_time<'a>(
         &mut self,
-        file: &PStr,
+        file: impl Into<Target<'a>>,
         atime: Option<f64>,
         mtime: Option<f64>,
         ctime: Option<f64>,
         no_warn: bool,
     ) -> bool {
-        let Ok(f) = self.open(file, Mode::Update) else {
-            let mut success = false;
-            if atime.is_some() || mtime.is_some() {
-                let (a, m) = self.get_file_time(file).map_or((None, None), |(a, m, _)| (Some(a), Some(m)));
-                if let (Some(a), Some(m)) = (atime.or(a), mtime.or(m)) {
-                    success = utime(&self.encode_file_name(file), a, m);
+        let opened;
+        let (f, name) = match file.into() {
+            Target::Open(f) => (f, None),
+            Target::Name(name) => match self.open(&name, Mode::Update) {
+                Ok(f) => {
+                    opened = f;
+                    (&opened, Some(name))
                 }
-            }
-            if !success {
-                self.warn("Error updating file time");
-            }
-            return success;
+                Err(_) => return self.set_time_by_name(&name, atime, mtime),
+            },
         };
         if cfg!(windows) {
             let set = f.set_times(file_times(atime, mtime, ctime));
@@ -380,10 +397,25 @@ impl ExifTool {
             return true; // (nothing to do)
         };
         // (this may fail on the first try if futimes is not implemented)
-        let success =
-            f.set_times(file_times(atime, mtime, None)).is_ok() || utime(&self.encode_file_name(file), a, m);
+        let success = f.set_times(file_times(atime, mtime, None)).is_ok()
+            || name.is_some_and(|name| utime(&self.encode_file_name(&name), a, m));
         if !success && !no_warn {
             self.warn("Error setting file time");
+        }
+        success
+    }
+
+    /// The part of `SetFileTime` for a file that can't be opened, such as a directory.
+    fn set_time_by_name(&mut self, file: &PStr, atime: Option<f64>, mtime: Option<f64>) -> bool {
+        let mut success = false;
+        if atime.is_some() || mtime.is_some() {
+            let (a, m) = self.get_file_time(file).map_or((None, None), |(a, m, _)| (Some(a), Some(m)));
+            if let (Some(a), Some(m)) = (atime.or(a), mtime.or(m)) {
+                success = utime(&self.encode_file_name(file), a, m);
+            }
+        }
+        if !success {
+            self.warn("Error updating file time");
         }
         success
     }
@@ -479,6 +511,18 @@ fn set_permissions(file: &Path, mode: u32) -> bool {
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).is_ok()
 }
 
+/// `chmod($mode, $fh)`
+#[cfg(unix)]
+fn set_permissions_of(file: &File, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(mode)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn set_permissions_of(_: &File, _: u32) -> bool {
+    false // (Perl has no fchmod there)
+}
+
 #[cfg(not(unix))]
 fn set_permissions(file: &Path, mode: u32) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
@@ -491,6 +535,17 @@ fn set_permissions(file: &Path, mode: u32) -> bool {
 #[cfg(unix)]
 fn set_owner(file: &Path, uid: Option<i64>, gid: Option<i64>) -> bool {
     std::os::unix::fs::chown(file, uid.map(|n| n as u32), gid.map(|n| n as u32)).is_ok()
+}
+
+/// `chown($uid, $gid, $fh)`
+#[cfg(unix)]
+fn set_owner_of(file: &File, uid: Option<i64>, gid: Option<i64>) -> bool {
+    std::os::unix::fs::fchown(file, uid.map(|n| n as u32), gid.map(|n| n as u32)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn set_owner_of(_: &File, _: Option<i64>, _: Option<i64>) -> bool {
+    false // (Perl has no fchown there)
 }
 
 #[cfg(not(unix))]
@@ -681,8 +736,8 @@ mod tests {
         assert!(et.set_file_time(&a, None, Some(5.0), None, false));
         assert_eq!(et.get_file_time(&a).unwrap().1, if cfg!(windows) { 5.0 } else { times.1 });
         // (directories can't be opened for writing)
-        assert!(et.set_file_time(&(&*tmp).into(), None, Some(1.2e9), None, false));
-        assert_eq!(et.get_file_time(&(&*tmp).into()).unwrap().1, 1.2e9);
+        assert!(et.set_file_time(&*tmp, None, Some(1.2e9), None, false));
+        assert_eq!(et.get_file_time(&*tmp).unwrap().1, 1.2e9);
         assert!(!et.set_file_time(&b, Some(1e9), Some(1e9), None, false));
         assert!(et.rename_file(&a, &b) && !et.exists(&a, false) && et.exists(&b, false));
         assert!(!et.rename_file(&a, &b));

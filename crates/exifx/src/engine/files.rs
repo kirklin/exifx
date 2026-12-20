@@ -550,6 +550,36 @@ pub(crate) fn is_standard_stream(name: &[u8]) -> bool {
     }
 }
 
+/// A file whose dates or attributes are changed. The functions for this accept a name and an open file.
+#[derive(Clone)]
+pub enum Target<'a> {
+    /// The name of the file
+    Name(PStr),
+    /// The file itself, which must be open for writing
+    Open(&'a File),
+}
+
+impl From<&PStr> for Target<'_> {
+    fn from(name: &PStr) -> Self {
+        Target::Name(name.clone())
+    }
+}
+impl From<&str> for Target<'_> {
+    fn from(name: &str) -> Self {
+        Target::Name(name.into())
+    }
+}
+impl From<&Path> for Target<'_> {
+    fn from(name: &Path) -> Self {
+        Target::Name(path_bytes(name))
+    }
+}
+impl<'a> From<&'a File> for Target<'a> {
+    fn from(file: &'a File) -> Target<'a> {
+        Target::Open(file)
+    }
+}
+
 impl ExifTool {
     /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
     /// `CharsetFileName` option. (The options for wide characters and long paths of
@@ -673,11 +703,15 @@ impl ExifTool {
     /// since 1970.
     ///
     /// @perl Image::ExifTool::GetFileTime
-    pub fn get_file_time(&mut self, file: &PStr) -> Option<(f64, f64, f64)> {
-        let meta = match self.open(file, Mode::Read) {
+    pub fn get_file_time<'a>(&mut self, file: impl Into<Target<'a>>) -> Option<(f64, f64, f64)> {
+        let file = match file.into() {
+            Target::Name(name) => name,
+            Target::Open(f) => return f.metadata().ok().map(|m| file_times(&m)),
+        };
+        let meta = match self.open(&file, Mode::Read) {
             Ok(f) => f.metadata(),
-            Err(e) if !self.is_directory(file) => Err(e),
-            Err(_) => std::fs::metadata(self.encode_file_name(file)),
+            Err(e) if !self.is_directory(&file) => Err(e),
+            Err(_) => std::fs::metadata(self.encode_file_name(&file)),
         };
         match meta {
             Ok(m) => Some(file_times(&m)),

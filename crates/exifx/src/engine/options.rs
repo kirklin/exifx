@@ -12,16 +12,41 @@ use crate::perl::{warn, HashRef, Hv, PStr, Sv};
 use std::rc::Rc;
 
 macro_rules! options {
-    ( $( $f:ident $n:literal $d:expr; )* ) => {
-        /// Current settings. Each field is named after its API option; see the
-        /// ExifTool documentation for their meaning.
+    ( $( $(#[$doc:meta])* $f:ident $n:literal $d:expr; )* ) => {
+        /// The settings of an [`ExifTool`] object. Each field is an option of ExifTool.
+        ///
+        /// [`ExifTool::set_option`] changes them by their names (these aren't case sensitive),
+        /// and the fields are the fastest way to read them. Most options are off if their value is
+        /// undefined or 0, and on if it is 1. [`available_options`] is a list of all options with
+        /// their default values.
+        ///
+        /// ```
+        /// let mut et = exifx::ExifTool::new();
+        /// et.set_option("Duplicates", 0);
+        /// et.set_option("dateformat", "%d.%m.%Y"); // returns the old value
+        /// et.set_option("DateFormat", exifx::Sv::Undef);
+        /// assert!(!et.options.duplicates.truthy());
+        /// ```
+        ///
+        /// Some settings aren't fields here:
+        ///
+        /// - `Group0`, `Group1` ... (or `Group` for family 0): only return tags of these groups,
+        ///   which are a name or a list of names. A "-" at the start leaves out a group. The names
+        ///   are case sensitive.
+        /// - `BlockExtract`: return some directories as a block of data (the documentation of the
+        ///   tags tells which ones); 2 doesn't read the tags in the block.
+        /// - `NoDups`: remove duplicate items of lists that are written.
+        /// - `GeoDir`: directory of another database of cities, `Geolocation.dat`. It is used by all
+        ///   objects, and must be set before the first use of the database.
         #[derive(Clone)]
         pub struct Options {
             $(
-                #[doc = concat!("`", $n, "`")]
+                #[doc = concat!("`", $n, "`:")]
+                $(#[$doc])*
                 pub $f: Sv,
             )*
-            /// `TextOut`: destination of verbose output.
+            /// `TextOut`: where the output of `Verbose` and `HtmlDump` goes, by default the standard
+            /// output. Set this field to an [`OutFile`], for example `OutFile::mem()`.
             pub text_out: OutFile,
             /// Are lists returned as such (true) or as text (false)? This is set by `ListJoin`.
             /// (In ExifTool, this and the next two are options that have been replaced by others.)
@@ -78,100 +103,308 @@ macro_rules! options {
 }
 
 options! {
+    /// Return the data of all binary tags, such as ThumbnailImage. Without this, large blocks are only read if
+    /// the tag is requested by its name; otherwise the value just tells the size. Off by default.
     binary "Binary" Sv::Undef;
+    /// Byte order of EXIF information that is created: "MM" or "II". Existing information keeps its order. If
+    /// this isn't set, the order of maker notes that are copied is used, or else "MM". The tag ExifByteOrder
+    /// does the same, but the option takes precedence.
     byte_order "ByteOrder" Sv::Undef;
+    /// Units of FileSize and other numbers of bytes: "SI" (1 kB is 1000 bytes, the default) or "Binary" (1 KiB
+    /// is 1024 bytes).
     byte_unit "ByteUnit" Sv::from("SI");
+    /// Character set of the values that are returned and set, "UTF8" by default. The others are "Latin",
+    /// "Latin2", "Cyrillic", "Greek", "Turkish", "Hebrew", "Arabic", "Baltic", "Vietnam", "Thai", "DOSLatinUS",
+    /// "DOSLatin1", "DOSCyrillic", "MacRoman", "MacLatin2", "MacCyrillic", "MacGreek", "MacTurkish",
+    /// "MacRomanian", "MacIceland" and "MacCroatian". Names of code pages like "cp1252" are possible, too. An
+    /// unknown name causes a warning, and the option doesn't change.
     charset "Charset" Sv::from("UTF8");
+    /// Character set of EXIF strings with the format "ASCII" in the file, such as "UTF8" (as the guidelines of
+    /// the Metadata Working Group recommend). Not set by default: the bytes aren't converted.
     charset_exif "CharsetEXIF" Sv::Undef;
+    /// Character set of the names of files that are passed to the functions. By default they are used as they
+    /// are, and on Windows they are UTF-8 if they are valid.
     charset_file_name "CharsetFileName" Sv::Undef;
+    /// Character set of ID3v1 strings in the file. The default is "Latin", as the specification says.
     charset_id3 "CharsetID3" Sv::from("Latin");
+    /// Character set of IPTC information that has no CodedCharacterSet tag, "Latin" by default. It is used when
+    /// a file is read or written, and also when values are set.
     charset_iptc "CharsetIPTC" Sv::from("Latin");
+    /// Character set of the names of Photoshop resources, "Latin" by default.
     charset_photoshop "CharsetPhotoshop" Sv::from("Latin");
+    /// Character set of QuickTime strings that don't specify one, "MacRoman" by default.
     charset_quick_time "CharsetQuickTime" Sv::from("MacRoman");
+    /// Character set of strings in RIFF files, such as AVI and WAV. The default of 0 means the one in the CSET
+    /// chunk, or "Latin" if there is none. With an undefined value the bytes aren't converted.
     charset_riff "CharsetRIFF" Sv::Int(0);
+    /// How to write XMP in less space: a list of settings, separated by commas. "NoPadding" leaves out the
+    /// empty space at the end of embedded XMP, "NoIndent" the spaces at the start of lines, and "NoNewline"
+    /// unnecessary ends of lines ("AllSpace" is all three). "Shorthand" writes simple properties as attributes,
+    /// and "OneDesc" puts everything into one rdf:Description ("AllFormat" is both). "All" is everything.
+    /// "OneDesc" isn't good for more than 64 KiB in a JPEG file, because large descriptions can't be moved to
+    /// extended XMP then.
     compact "Compact" Sv::hash(Hv::new());
+    /// Make Composite tags, which are calculated from other tags. On by default.
     composite "Composite" Sv::Int(1);
+    /// Compress new values where the format allows it: in PNG, JXL, HEIC and MIE files. If this is 0,
+    /// compressed information in JXL files is written uncompressed when it is changed. Not set by default.
     compress "Compress" Sv::Undef;
+    /// Format of GPS coordinates: a format of `printf` for degrees, minutes and seconds. Minutes and seconds
+    /// may be left out. The direction (N, S, E or W) follows the coordinate, unless the first format has a "+"
+    /// or "-" (such as `%+.6f`), which gives a number with a sign. The default is `%d deg %d' %.2f"` when
+    /// reading, and `%d %d %.8f` when copying, which is more exact.
     coord_format "CoordFormat" Sv::Undef;
+    /// Format of dates and times with the codes of `strftime`, for example "%Y-%m-%d %H:%M:%S". There are some
+    /// more codes: `%f` for the fraction of the second (`%3f` for three digits), `%s` for the seconds since
+    /// 1970, and `%z` and `%:z` for the time zone. A date that can't be converted is returned as it is, unless
+    /// `StrictDate` is set. New values have to be in this format, too. By default dates look like "2024:12:31
+    /// 23:59:59".
     date_format "DateFormat" Sv::Undef;
+    /// Print more messages for finding errors in the program. (Not documented by ExifTool.)
     debug "Debug" Sv::Undef;
+    /// Return all values of tags with the same name. The others have a key like "ModifyDate (1)". On by
+    /// default. If this is 0, only the most important value is returned.
     duplicates "Duplicates" Sv::Int(1);
+    /// Replace special characters in the values: "HTML" or "XML". New values are converted back. Not set by
+    /// default.
     escape "Escape" Sv::Undef;
+    /// Tags to leave out: a name or a list of names, which may have groups and wildcards. They are still read,
+    /// so other tags can be left out in the next call of [`ExifTool::get_info`]; `IgnoreTags` avoids reading
+    /// them. Tags that are requested by name are returned anyway.
     exclude "Exclude" Sv::Undef;
+    /// Which extended XMP in JPEG files to use: 0 for none, 1 for the one that belongs to the main XMP (the
+    /// default), 2 for all, or the GUID of the one to use.
     extended_xmp "ExtendedXMP" Sv::Int(1);
+    /// Also read documents inside of the file: in EPS, PDF, MPF and OOXML files, all frames of EXR images,
+    /// information that belongs to a time in videos (such as GPS tracks), and more. 2 also reads the H264
+    /// stream of videos until the first information is found, and 3 reads all of it. The tags have the groups
+    /// "Doc1", "Doc2" ... in family 3. Off by default.
     extract_embedded "ExtractEmbedded" Sv::Undef;
+    /// Read less to be faster. 1 doesn't look for information at the end of JPEG, GIF, RIFF and other files. 2
+    /// also skips maker notes, and stops at the image data of PNG and QuickTime files. 3 only returns the
+    /// FileType, from the header of the file, and what the file system knows. 4 takes the FileType from the
+    /// name, without reading the file. 5 doesn't make Composite tags either. Not set by default.
     fast_scan "FastScan" Sv::Undef;
+    /// Perl code that is applied to each value that is returned (unless `PrintConv` is off). It changes the
+    /// variable `$_`, for example `s/,/;/g`. `$self` is the ExifTool object. If `$_` is undefined afterwards,
+    /// the value doesn't change. Lists are filtered item by item.
     filter "Filter" Sv::Undef;
+    /// Perl code that is applied to new values before their conversion, like `Filter`. If `$_` is undefined
+    /// afterwards, the tag isn't written.
     filter_w "FilterW" Sv::Undef;
+    /// Correct the offsets in maker notes, which are wrong if a program has moved the maker notes. The number
+    /// is added to all offsets, and an empty string means that the best number is guessed. By default nothing
+    /// is corrected.
     fix_base "FixBase" Sv::Undef;
+    /// Make Geolocation tags: the nearest city for the position in the file, or the position of the city in the
+    /// file. The value 1 uses the tags of the file. A string like "44.56,-72.33" (which may be followed by
+    /// ",num=5" to get more than one city) or "Paris,France" is used for files without this information. It may
+    /// also contain names of tags like "$GPSLatitude,$GPSLongitude", and regular expressions such as "/^Par/".
+    /// Not set by default.
     geolocation "Geolocation" Sv::Undef;
+    /// Search in the other names of cities as well, if there is a database with these. On by default.
     geoloc_alt_names "GeolocAltNames" Sv::Int(1);
+    /// Kinds of places to search, separated by commas, for example "PPLC,PPLA". A "-" at the start leaves them
+    /// out instead. These are the feature codes of geonames.org. Not set by default.
     geoloc_feature "GeolocFeature" Sv::Undef;
+    /// Search only cities with at least this many inhabitants. Not set by default.
     geoloc_min_pop "GeolocMinPop" Sv::Undef;
+    /// Return no city if the nearest one is farther away than this, in km. Not set by default.
     geoloc_max_dist "GeolocMaxDist" Sv::Undef;
+    /// Longest time between two points of a track, in seconds, for calculating a position between them when
+    /// geotagging. If the time is longer, one of the points is used, as described at `GeoMaxExtSecs`. With 0 it
+    /// is always the nearest point. The default is 1800.
     geo_max_int_secs "GeoMaxIntSecs" Sv::Int(1800);
+    /// Longest time from the nearest point of a track, in seconds, for using its position. If it is longer,
+    /// geotagging fails. The default is 1800.
     geo_max_ext_secs "GeoMaxExtSecs" Sv::Int(1800);
+    /// Don't use points with a larger horizontal dilution of precision when geotagging. Not set by default.
     geo_max_hdop "GeoMaxHDOP" Sv::Undef;
+    /// Don't use points with a larger position dilution of precision when geotagging. Not set by default.
     geo_max_pdop "GeoMaxPDOP" Sv::Undef;
+    /// Don't use points with fewer satellites when geotagging. Not set by default.
     geo_min_sats "GeoMinSats" Sv::Undef;
+    /// Perl expression that calculates GPSHPositioningError when geotagging, for example "$GPSDOP * 4". Not set
+    /// by default.
     geo_h_pos_err "GeoHPosErr" Sv::Undef;
+    /// Unit of GPSSpeed when geotagging: "K" (or "km/h") or "M" (or "mph"). Everything else means knots, which
+    /// is the default.
     geo_speed_ref "GeoSpeedRef" Sv::Undef;
+    /// More tags to write when geotagging with a GPX or CSV file: "TAG=NAME", separated by commas. NAME is the
+    /// name of a property in the GPX file or of a column in the CSV file, and its value is taken from the
+    /// nearest point. Not set by default.
     geo_user_tag "GeoUserTag" Sv::Undef;
+    /// Shift all dates and times that are returned, for example "-1:30" for one and a half hours back, or
+    /// "0:0:1 0" for one day forward. For years and months the start should be given as a tag, because they
+    /// have different lengths: "createdate-1:0:0 0". Otherwise this is the first date that is shifted. Values
+    /// that aren't converted don't change. Not set by default.
     global_time_shift "GlobalTimeShift" Sv::Undef;
+    /// "NE", "NW", "SE" or "SW": where GPS positions are if the file doesn't say it. By default this is "NE",
+    /// with a warning.
     gps_quadrant "GPSQuadrant" Sv::Undef;
+    /// Use hexadecimal numbers for the IDs of tags in the groups of family 7. Off by default.
     hex_tag_ids "HexTagIDs" Sv::Int(0);
+    /// Write an HTML page that shows the structure of the file, to the destination `TextOut`. The larger the
+    /// number (0 to 3), the larger are the blocks that are shown completely. Not set (0) by default, which
+    /// writes nothing.
     html_dump "HtmlDump" Sv::Int(0);
+    /// Number that is subtracted from the offsets in the HTML page: 0 shows positions in the file. By default
+    /// they are relative to the start of the EXIF information.
     html_dump_base "HtmlDumpBase" Sv::Undef;
+    /// Groups that aren't read: names separated by commas, which may have the number of the family in front
+    /// ("1IFD1"). New groups are added to the ones that were set before; an undefined value removes all.
     ignore_groups "IgnoreGroups" Sv::Undef;
+    /// Continue after minor errors, which become warnings, and don't return minor warnings. The messages about
+    /// these start with `[minor]`, or with `[Minor]` if the option also changes how the file is read. Off by
+    /// default.
     ignore_minor_errors "IgnoreMinorErrors" Sv::Undef;
+    /// Tags that aren't read, which saves memory: names separated by commas, without groups and wildcards.
+    /// "All" leaves out everything except the tags of `RequestTags`. New names are added to the ones that were
+    /// set before; an undefined value removes all.
     ignore_tags "IgnoreTags" Sv::Undef;
+    /// Algorithm of the tag ImageDataHash: "MD5" (the default), "SHA256" or "SHA512".
     image_hash_type "ImageHashType" Sv::from("MD5");
+    /// Return times that are stored in UTC with the time zone "Z" instead of converting them to local time. Off
+    /// by default.
     keep_utc_time "KeepUTCTime" Sv::Undef;
+    /// Language of descriptions and converted values: "cs", "de", "en" (the default), "en_ca", "en_gb", "es",
+    /// "fi", "fr", "it", "ja", "ko", "nl", "pl", "ru", "sk", "sv", "tr", "zh_cn" or "zh_tw". The option doesn't
+    /// change if there is no such language.
     lang "Lang" Sv::from("en");
+    /// What to do with blocks that are larger than 2 GB: 1 reads them (the default), 2 also gives a warning,
+    /// and 0 stops there.
     large_file_support "LargeFileSupport" Sv::Int(1);
+    /// Longest value of some tags, most of them unknown. Longer values end with "[...]". A number below 5 means
+    /// that there is no limit. The default is 60.
     limit_long_values "LimitLongValues" Sv::Int(60);
+    /// Return only one item of each list: 0 is the first one, -1 the last one. Not set by default.
     list_item "ListItem" Sv::Undef;
+    /// Text between the items of a list, ", " by default. With an undefined value lists are returned as
+    /// [`Sv::Array`]. Values that aren't converted are always lists.
     list_join "ListJoin" Sv::from(", ");
+    /// Regular expression to split new values of tags that are lists, for example `,\s*`. Not set by default.
     list_split "ListSplit" Sv::Undef;
+    /// Also return maker notes, and other information that can be copied as a whole, as one block of data. 1
+    /// adds the parts of maker notes that are elsewhere in the file, and 2 returns them as they are. Not set by
+    /// default.
     maker_notes "MakerNotes" Sv::Undef;
+    /// Return the metadata of Spotlight on macOS (what the program `mdls` shows). Off by default.
     md_item_tags "MDItemTags" Sv::Undef;
+    /// Text for tags without a value in strings like "$Make $Model". If it isn't set, such a tag is an error,
+    /// or an empty string if `IgnoreMinorErrors` is set.
     missing_tag_value "MissingTagValue" Sv::Undef;
+    /// Don't add the tags that EXIF information must have according to the standard. Off by default.
     no_mandatory "NoMandatory" Sv::Undef;
+    /// Give an error if the EXIF information of a JPEG file is too large for one segment. By default it is
+    /// divided into several segments, which most programs can't read.
     no_multi_exif "NoMultiExif" Sv::Undef;
+    /// Don't split lists in PDF files into items. Off by default.
     no_pdf_list "NoPDFList" Sv::Undef;
+    /// Regular expression for warnings that aren't returned, for example "^Ignored". This has no other effect.
+    /// The name "NoWarning+" adds another expression. Not set by default.
     no_warning "NoWarning" Sv::Undef;
+    /// Password of PDF files that are encrypted.
     password "Password" Sv::Undef;
+    /// Settings for the plots of the program, separated by commas: "Type" ("Line", "Scatter" or "Histogram"),
+    /// "Style" ("Line", "Marker" or "Fill"), "NBins", "Size", "Margin", "Legend", "TxtPad", "LineSpacing",
+    /// "Stroke", "Title", "XLabel", "YLabel", "XMin", "XMax", "YMin", "YMax", "Multi", "Split", "Grid", "Text",
+    /// "Bkg", "Cols" and "Marks", each followed by "=" and a value. They are added to the ones that were set
+    /// before. This is for `-plot`; see the documentation of ExifTool.
     plot "Plot" Sv::Undef;
+    /// Write information about time directly to the standard output in CSV format instead of returning tags. At
+    /// the moment this is only possible for PDR data of General Motors. It sets `IgnoreTags` to "all" and
+    /// `ExtractEmbedded` to 1. Not set by default.
     print_csv "PrintCSV" Sv::Undef;
+    /// Return values that are easy to read, such as "1/60" or "Rotate 90 CW", and expect new values in this
+    /// form. On by default. With 0 all values are the ones for calculations.
     print_conv "PrintConv" Sv::Int(1);
+    /// Add a handler to a new Meta box when ItemList tags are added to a QuickTime file, because some programs
+    /// of Apple don't find the tags otherwise. On by default.
     quick_time_handler "QuickTimeHandler" Sv::Int(1);
+    /// Keep the size of atoms that become smaller by adding null bytes, as in CR3 files of Canon. Off by
+    /// default.
     quick_time_pad "QuickTimePad" Sv::Undef;
+    /// Write the language code "und" instead of 0 if there is no language, because some programs of Apple
+    /// expect this. Off by default.
     quick_time_und_lang "QuickTimeUndLang" Sv::Undef;
+    /// Dates and times in QuickTime files are UTC, as the specification says, and are converted to local time.
+    /// By default they aren't converted, because many cameras store the local time. (CR3 files are always UTC.)
     quick_time_utc "QuickTimeUTC" Sv::Undef;
+    /// Return tags that are normally only returned if they are requested by name. 2 and 3 are for more of them,
+    /// as described in the documentation of the tags. Not set by default.
     request_all "RequestAll" Sv::Undef;
+    /// More tags to request when a file is read: a list, or names in a string. Groups have a colon at the end
+    /// ("MacOS:"). New names are added to the ones that were set before; an undefined value removes all. This
+    /// matters for tags that are only read on request, and together with `IgnoreTags`.
     request_tags "RequestTags" Sv::Undef;
+    /// Keep the original bytes of the values, for [`ExifTool::get_value`] with the type
+    /// [`ValueType::Bin`](super::value::ValueType). Off by default.
     save_bin "SaveBin" Sv::Undef;
+    /// Remember the format of values in EXIF information, for the groups of family 6 ("int16u" etc.). Off by
+    /// default.
     save_format "SaveFormat" Sv::Undef;
+    /// Remember where tags are in the file, for the groups of family 5 ("JPEG-APP1-IFD0-ExifIFD"). Off by
+    /// default.
     save_path "SavePath" Sv::Undef;
+    /// Look for XMP in the whole file if there is none at the usual places, also in files of an unknown type.
+    /// Together with `FastScan` this is only done for unknown types. Off by default.
     scan_for_xmp "ScanForXMP" Sv::Undef;
+    /// Order of the tags that are returned: "Input" (in the order of the arguments, the default), "File" (as
+    /// they are in the file), "Tag" (by name), "Descr" (by description in the current language), or "Group0",
+    /// "Group1" etc. by the groups of these families, which may be several ("Group0:1").
     sort "Sort" Sv::from("Input");
+    /// Order of the tags in each group if `Sort` is by groups: "File" (the default), "Tag" or "Descr".
     sort2 "Sort2" Sv::from("File");
+    /// What to do with dates that don't match `DateFormat`: 0 returns or writes them unchanged, and 1 leaves
+    /// them out. This also affects the CreationTime of PNG files: with 1 it is written in the standard format,
+    /// and there is a warning about others. By default this is 0, but 1 for copying.
     strict_date "StrictDate" Sv::Undef;
+    /// Don't change XMP that is at unusual places in JPEG, PSD and TIFF files. On by default.
     strict_xmp "StrictXMP" Sv::Int(1);
+    /// How to return structures of XMP: 0 returns each field as a tag, 1 returns structures ([`Sv::Hash`]) and
+    /// 2 returns both. By default this is 0 for reading and 2 for copying. For writing both are always
+    /// possible.
     struct_ "Struct" Sv::Undef;
+    /// Format of structures in strings: "JSON", or "JSONQ" for JSON with quotes around numbers. By default this
+    /// is the format of ExifTool, like "{Name=x,Type=y}".
     struct_format "StructFormat" Sv::Undef;
+    /// Return more information of the file system: FileAttributes, FileDeviceNumber, FileInodeNumber,
+    /// FileHardLinks, FileUserID, FileGroupID, FileDeviceID, FileBlockSize and FileBlockCount. Off by default.
     system_tags "SystemTags" Sv::Undef;
+    /// Number of digits after the decimal point for times of the file system and some other times. A negative
+    /// number removes zeros at the end. The default is 0.
     system_time_res "SystemTimeRes" Sv::Int(0);
+    /// Time zone for local times, for example "America/New_York", "EST5EDT" or "+05:00" (which is west of UTC,
+    /// as in the variable TZ). By default it is the one of the system.
     time_zone "TimeZone" Sv::Undef;
+    /// Tags that don't exist are undefined in conditions, also if `IgnoreMinorErrors` or `MissingTagValue` is
+    /// set. Off by default.
     undef_tags "UndefTags" Sv::Undef;
+    /// Return tags whose meaning isn't known: 1 for those with an ID, 2 also for those in binary data. Off by
+    /// default.
     unknown "Unknown" Sv::Int(0);
+    /// Parameters that can be used like tags in expressions: "NAME=VALUE" sets one, "NAME=" removes it,
+    /// "NAME^=" makes it empty, and an undefined value removes all. If the name ends with "#", it is also
+    /// returned as a tag. [`ExifTool::user_param`] returns their values.
     user_param "UserParam" default_user_param();
+    /// Check the file more thoroughly, and give warnings about everything that isn't as it should be. Off by
+    /// default.
     validate "Validate" Sv::Undef;
+    /// Print messages about what is found in the file to the destination `TextOut`. The higher the number, the
+    /// more there are: 1 for names and values, 2 for details, 3 for the start of the data in hexadecimal, 4 for
+    /// all of it, and 5 also for the segments of JPEG files. 0 by default.
     verbose "Verbose" Sv::Int(0);
+    /// Allow long names of files on Windows. On by default there.
     windows_long_path "WindowsLongPath" Sv::Int(is_windows().into());
+    /// Use functions of Windows for all names of files, also for those without special characters. This isn't
+    /// necessary here, because it is always so.
     windows_wide_file "WindowsWideFile" Sv::Undef;
+    /// What may be written: "w" allows to change tags, "c" to create tags, and "g" to create groups. The
+    /// default is "wcg".
     write_mode "WriteMode" Sv::from("wcg");
+    /// Return the extended attributes of files on macOS. Off by default.
     x_attr_tags "XAttrTags" Sv::Undef;
+    /// Convert values of unknown XMP tags that look like numbers or dates. On by default.
     xmp_auto_conv "XMPAutoConv" Sv::Int(1);
 }
 

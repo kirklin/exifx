@@ -57,6 +57,18 @@ for (tag, val) in &info {
 }
 ```
 
+New values are set first, and then written to as many files as necessary:
+
+```rust,no_run
+use exifx::{Dest, ExifTool, SetOpts};
+
+let mut et = ExifTool::new();
+et.set_new_value("Artist", "Ada Lovelace", &SetOpts::default());
+et.write_info(Some("photo.jpg".into()), Dest::Overwrite, None);
+```
+
+There are [example programs](crates/exifx/examples) for groups, copying tags, renaming files, own tags and more.
+
 ## How it is tested
 
 Nearly all tests run ExifTool and exifx with the same arguments and compare the results byte by byte:
