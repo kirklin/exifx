@@ -582,7 +582,8 @@ impl ExifTool {
             if suppressed(&msg) {
                 return true;
             }
-            msg = format!("{} {msg}", if minor == 2 { "[Minor]" } else { "[minor]" }).into();
+            let level: &[u8] = if minor == 2 { b"[Minor] " } else { b"[minor] " };
+            msg = [level, &msg[..]].concat().into();
         }
         if !suppressed(&msg) {
             // add each warning only once but count number of occurrences
