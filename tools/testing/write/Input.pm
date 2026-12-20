@@ -18,7 +18,7 @@ sub file {
 }
 
 # Add a test. "FILE" is a new file made from src/exif.jpg, unless the first argument is a
-# reference to the name of another one. The tags are printed afterwards.
+# reference to the name of another one.
 sub test {
     my ($kind, $name, @args) = @_;
     my $from = ref $args[0] ? ${shift @args} : 'src/exif.jpg';
@@ -29,8 +29,7 @@ sub test {
     $setup .= ' out/b.jpg=images/Writer.jpg' if grep /out\/b\.jpg/, @args;
     $setup .= ' stdin=src/stdin.txt alone' if grep { $_ eq '-' or $_ =~ /=-$/ } @args;
     &$add($kind, uc $ext, "$kind: $name", 1, $setup, map({ my $a = $_; $a =~ s/\bFILE\b/$file/g; $a } @args),
-        grep(/^(-o|-execute)$/, @args) ? () : ('-overwrite_original', $file, '-execute', '-a', '-G1', '-s', '-n',
-            '--File:all', '--Composite:all', $file));
+        grep(/^(-o|-execute)$/, @args) ? () : ('-overwrite_original', $file));
 }
 
 sub make_all {
