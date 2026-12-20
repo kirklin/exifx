@@ -72,7 +72,8 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             Some(t) => t,
             None => add_attribute(et, table, tag),
         };
-        let format = pdata!("OpenEXR.pm/formatType").lookup(ty).map(|n| n.text());
+        // (the types that need more work have the number 1)
+        let format = pdata!("OpenEXR.pm/formatType").lookup(ty).map(|n| if n.text().is_empty() { "1" } else { n.text() });
         let is_dir = info.is_sub_dir();
         let mut data = PStr::EMPTY;
         let mut val;
