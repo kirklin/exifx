@@ -597,7 +597,7 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
     // - avoids adding mandatory tags unless some other IPTC is changed
     let is_main = table.name() == "Image::ExifTool::IPTC::Main";
     // standard IPTC tags in other locations should be edited too (eg. AFCP_IPTC)
-    if !et.w.edits_dir(dir.name()) && !(is_main && et.w.edits_dir("IPTC")) {
+    if !et.w.edits_any_dir(dir.name()) && !(is_main && et.w.edits_any_dir("IPTC")) {
         return None;
     }
     let (mut data, mut pos) = (dir.data(), dir.start());

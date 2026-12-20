@@ -151,8 +151,14 @@ impl WriteState {
         self.del_group.get(group.as_ref()).is_some_and(|n| *n != 0)
     }
 
-    /// `exists $$self{EDIT_DIRS}{$dirName}`: does this directory change?
+    /// `$$self{EDIT_DIRS}{$dirName}`: does this directory change? This is only true if it is inside
+    /// of another one in the map of this type of file.
     pub fn edits_dir(&self, name: impl AsRef<[u8]>) -> bool {
+        self.edit_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(PStr::truthy))
+    }
+
+    /// `exists $$self{EDIT_DIRS}{$dirName}`: does this directory change, wherever it is?
+    pub fn edits_any_dir(&self, name: impl AsRef<[u8]>) -> bool {
         self.edit_dirs.contains_key(name.as_ref())
     }
 

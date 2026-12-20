@@ -246,8 +246,7 @@ impl Writer {
             }
         }
         // edit/add/delete necessary metadata chunks (EXIF must come before XMP)
-        let edit = et.w.edit_dirs.get(&tag).is_some_and(|p| p.as_ref().is_some_and(PStr::truthy));
-        if edit || tag == b"XMP " && et.w.adds_dir("EXIF") {
+        if et.w.edits_dir(&tag) || tag == b"XMP " && et.w.adds_dir("EXIF") {
             return self.edit_chunk(et, &tag, len);
         }
         self.pos += padded_len; // set read position at end of chunk data

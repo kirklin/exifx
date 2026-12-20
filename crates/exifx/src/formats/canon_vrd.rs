@@ -730,7 +730,7 @@ pub fn process_canon_vrd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 
 /// Edit VRD data. Returns the data to be written, or `None` if there is an error.
 fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Option<PStr> {
     // exit quickly if writing and no CanonVRD tags are being edited
-    if !et.w.edits_dir("CanonVRD") {
+    if !et.w.edits_any_dir("CanonVRD") {
         et.vprint(0, format!("{}  [nothing changed in CanonVRD]\n", et.indent));
         return Some(data);
     }

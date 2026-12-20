@@ -947,7 +947,7 @@ impl Boxes {
         // only edit writable UUID, Exif and jp2h boxes
         if b.uuid.as_ref().is_some_and(PStr::truthy)
             || is_metadata
-            || id == "jp2h" && et.w.edit_dirs.contains_key(&b"jp2h"[..])
+            || id == "jp2h" && et.w.edits_dir("jp2h")
         {
             let compress = et.options.compress.clone();
             dir.parent = Some(b.real_id.clone());

@@ -213,7 +213,7 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
 fn edited_directory(et: &mut ExifTool, table: Table, tag: &PStr) -> Option<(TagRef, SubDir)> {
     let info = et.get_tag_info(table, tag)?;
     let sub = info.sub_dir()?;
-    et.w.edit_dirs.contains_key(&info.name()).then(|| (info, (*sub).clone()))
+    et.w.edits_dir(info.name()).then(|| (info, (*sub).clone()))
 }
 
 /// Write a chunk with new contents, or leave it out if it is empty. False if there was an

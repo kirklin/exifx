@@ -1310,7 +1310,7 @@ impl Atoms {
             self.create_keys = CreateKeys::No; // (Keys may have been written)
         }
         let creating = self.create_keys != CreateKeys::No;
-        if !self.can_create || !(creating || et.w.edits_dir(&self.dir_name)) {
+        if !self.can_create || !(creating || et.w.edits_any_dir(&self.dir_name)) {
             return;
         }
         // get a hash of tagInfo references to add to this directory

@@ -265,7 +265,7 @@ fn write_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
     // nothing to do if we aren't changing any PhaseOne tags
     let mut new_tags = et.get_new_tag_info_hash(&[tags]);
     let drop_tags = et.flag("DropTags");
-    if new_tags.is_empty() && !drop_tags && !et.w.edit_dirs.contains_key(&b"PhaseOne"[..]) {
+    if new_tags.is_empty() && !drop_tags && !et.w.edits_dir("PhaseOne") {
         return None;
     }
     let data = dir.data();

@@ -109,7 +109,7 @@ impl Segment {
 
 /// `$$editDirs{$dir}`: is there a new value for a directory in this segment?
 fn edits(et: &ExifTool, dir: &str) -> bool {
-    et.w.edit_dirs.get(dir.as_bytes()).is_some_and(|parent| parent.as_ref().is_some_and(PStr::truthy))
+    et.w.edits_dir(dir)
 }
 
 impl Writer {

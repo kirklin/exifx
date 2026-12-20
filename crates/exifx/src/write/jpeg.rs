@@ -344,7 +344,7 @@ impl Writer {
     fn finish_segment(&mut self, et: &mut ExifTool, mut seg: Segment) -> Flow {
         // rewrite this segment only if we are changing a tag which is contained in its
         // directory (or deleting '*', in which case we need to identify the segment type)
-        if et.w.edits_dir(&seg.name) || et.w.deletes("*") {
+        if et.w.edits_any_dir(&seg.name) || et.w.deletes("*") {
             if let Some(flow) = self.edit_segment(et, &mut seg) {
                 return flow;
             }

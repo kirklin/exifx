@@ -70,7 +70,8 @@ the directory are compared.
 files with EXIF data, from a list of their directories and entries. It is used for structures that
 aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTORY FORMAT` writes
 a set of small audio or video files in one format, with all kinds of streams and values that the
-test images don't have.
+test images don't have. `perl $TOOLS/timed.pl DIRECTORY PART` does the same for the timed metadata of
+dashcams, drones and action cameras.
 
 `perl $TOOLS/blocks.pl a.jpg 'jpeg(com("text"), app(1, EXIF, exif("MM", 0x10f => "Make")))'` makes
 JPEG, PNG and GIF files from Perl expressions for their segments, chunks and blocks. It is used for
