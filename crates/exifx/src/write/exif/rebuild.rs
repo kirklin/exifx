@@ -5,7 +5,7 @@ use crate::engine::binary::{byte_order, set_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
 use crate::engine::ExifTool;
-use crate::formats::maker_notes::locate_ifd;
+use crate::formats::maker_notes::{fixed_by, locate_ifd};
 use crate::perl::PStr;
 use crate::rx;
 use crate::write::fixup::{Fixup, FixupRef};
@@ -70,7 +70,7 @@ fn rebuild(et: &mut ExifTool, dir: &DirInfo, data: &PStr, table: Table) -> Optio
     let start = dir.pos() + dir.start();
     fixup.add_shift(start + dir.base() - sub_dir.base());
     // repair incorrect offsets if offsets were fixed
-    fixup.add_shift(sub_dir.get("FixedBy").to_int());
+    fixup.add_shift(fixed_by(&sub_dir));
     // fix up pointers to the specified offset
     fixup.apply(&mut new);
     // save fixup information unless offsets were relative

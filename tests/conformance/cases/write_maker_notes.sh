@@ -115,3 +115,10 @@ printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o a/ '-ThumbnailImage<=p.jpg' i/Canon.jpg i/Nikon.jpg i/Olympus.jpg i/OlympusE1.jpg i/Sony.jpg i/Casio2.jpg i/Pentax.jpg i/Minolta.jpg i/Panasonic.jpg i/FujiFilm.jpg i/Writer.jpg
 exiftool -o b/ -v2 -ThumbnailImage= i/Canon.jpg i/Nikon.jpg i/Olympus.jpg i/OlympusE1.jpg i/Sony.jpg i/Casio2.jpg i/Pentax.jpg i/Minolta.jpg i/Panasonic.jpg i/FujiFilm.jpg i/Writer.jpg
 rm i
+
+### fix-base
+# (the option also takes text, for which Perl gives warnings, and its number is used)
+for o in '' -12 7x abc; do for f in Canon Casio2 Pentax; do echo "== [$o] $f"
+exiftool "-F$o" -a -G1 -s -MakerNotes:all -Warning $IMAGES/$f.jpg | cksum
+exiftool "-F$o" -o a.jpg -artist=me $IMAGES/$f.jpg; echo $?; exiftool -a -G1 -s -MakerNotes:all -Warning a.jpg | cksum
+exiftool -api "FixBase=$o" -v2 -o b.jpg -makernotes:all= -tagsfromfile @ -makernotes $IMAGES/$f.jpg; echo $?; rm -f a.jpg b.jpg; done; done

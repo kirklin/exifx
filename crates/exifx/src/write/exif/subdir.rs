@@ -10,7 +10,7 @@ use crate::engine::convert::is_int;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{get_tag_table, Table};
 use crate::engine::tag::{Expr, SubDir, TagRef};
-use crate::formats::maker_notes::locate_ifd;
+use crate::formats::maker_notes::{fixed_by, locate_ifd};
 use crate::perl::eval::Vars;
 use crate::perl::{CodeRef, PStr, Sv};
 use crate::write::fixup::Fixup;
@@ -144,7 +144,7 @@ impl IfdWriter<'_> {
             let shift = self.maker_note_shift(&dir);
             fixup.add_start(start + loc);
             // permanently fix makernote offset errors
-            fixup.add_shift(shift + dir.get("FixedBy").to_int());
+            fixup.add_shift(shift + fixed_by(&dir));
             ifd.val_fixups.push(fixup);
             if let Some(preview) = self.et.w.preview_info.as_mut().filter(|p| !p.no_base_shift) {
                 preview.base_shift = shift;

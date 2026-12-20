@@ -24,6 +24,12 @@ fn shift_amount(fix: &Sv) -> i64 {
     numify_warn(fix, "addition (+)").to_int()
 }
 
+/// Amount by which [`fix_base`] has moved the base of a directory, for the offsets in the new one.
+pub fn fixed_by(dir: &DirInfo) -> i64 {
+    let fix = dir.get("FixedBy");
+    if fix.truthy() { shift_amount(&fix) } else { 0 }
+}
+
 /// Move the base of a directory. (The position of the data is relative to it.)
 fn shift_base(dir: &mut DirInfo, shift: i64) {
     dir.base = Some(dir.base() + shift);
