@@ -575,3 +575,62 @@ fn process_mac_os(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
     1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::testing::read;
+
+    /// The contents of a "._" file with these attributes.
+    fn sidecar(attributes: &[(&str, &[u8])]) -> Vec<u8> {
+        let entry_len = |name: &str| (11 + name.len() + 1).next_multiple_of(4);
+        let size = 70 + attributes.iter().map(|(name, _)| entry_len(name)).sum::<usize>();
+        let (mut entries, mut values) = (Vec::new(), Vec::new());
+        for (name, val) in attributes {
+            let mut entry = ((38 + size + values.len()) as u32).to_be_bytes().to_vec();
+            entry.extend((val.len() as u32).to_be_bytes());
+            entry.extend([0, 0, name.len() as u8 + 1]);
+            entry.extend(name.bytes());
+            entry.resize(entry_len(name), 0);
+            entries.extend(entry);
+            values.extend(*val);
+        }
+        let count = (attributes.len() as u32).to_be_bytes();
+        let block = [&[0; 34][..], b"ATTR", &[0; 28], &count, &entries, &values].concat();
+        let header = b"\0\x05\x16\x07\0\x02\0\0Mac OS X        \0\x01\0\0\0\x09\0\0\0\x26";
+        [header, &(block.len() as u32).to_be_bytes()[..], &block].concat()
+    }
+
+    #[test]
+    fn attributes() {
+        let list = b"bplist00\xa1\x01Sabc\x08\x0a\0\0\0\0\0\0\x01\x01\0\0\0\0\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x0e";
+        let mut data = sidecar(&[
+            ("com.apple.quarantine", b"0083;5f3b;Safari;A-B"),
+            ("com.apple.metadata:kMDItemWhereFroms", list),
+            ("com.apple.metadata:_kMDItemUserTags", b"x"),
+            ("com.apple.metadata:kMDLabel_ab12", b"1"),
+            ("my.attr_name:x", b"v\0"),
+            ("com.apple.metadata:com_apple_backup", b"z"),
+        ]);
+        let tags = [
+            "MacOS:XAttrQuarantine=0083;5f3b;Safari;A-B",
+            "MacOS:XAttrMDItemWhereFroms=[abc]",
+            "MacOS:XAttrMDItemUserTags=x",
+            "MacOS:XAttrMDLabel=1",
+            r"MacOS:XAttrMyAttrNameX=REF<v\x00>",
+            "MacOS:XAttrAppleBackup=z",
+        ];
+        assert_eq!(read(&mut ExifTool::new(), process_mac_os, data.clone()), tags);
+        data.pop();
+        assert_eq!(read(&mut ExifTool::new(), process_mac_os, data), ["ExifTool:Warning=Truncated record"]);
+    }
+
+    #[test]
+    fn hex_dump() {
+        // (a line of "xattr -lx" after the address)
+        assert_eq!(read_hex(b"  30 30 38 33 3B 7C 0a  |0083;|.|").as_deref(), Some(&b"0083;|\n"[..]));
+        assert_eq!(read_hex(b""), Some(Vec::new()));
+        assert_eq!(read_hex(b"  30 3"), None);
+        assert_eq!(read_hex(b"  30 3x"), None);
+    }
+}

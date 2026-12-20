@@ -348,6 +348,7 @@ fn xml_tag_name(tag: &PStr) -> PStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::testing::read;
 
     // (expected values are those of ExifTool)
     #[test]
@@ -396,5 +397,31 @@ mod tests {
         ] {
             assert_eq!(xml_tag_name(&tag.into()), name, "{tag}");
         }
+    }
+
+    #[test]
+    fn head() {
+        let html = "<!DOCTYPE html>\n<html><head><title>A &amp; <b>B</b>\n title</title>\n\
+            <meta name=\"Author\" content=\"Phil &eacute;\">\n\
+            <META NAME='dc.Creator' content='x'><meta name=keywords content=\"a, b\">\n\
+            <meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">\n\
+            <meta http-equiv=\"refresh\" content=\"5\">\n\
+            <meta name=\"My-Tag\" content=\"1\"><meta property=\"og:title\" content=\"og\">\n\
+            <!-- <meta name=\"hidden\" content=\"x\"> -->\n\
+            <xml><o:DocumentProperties><o:Author>Me</o:Author><o:LastAuthor>&lt;x&gt;</o:LastAuthor>\
+            </o:DocumentProperties></xml>\n</head><body><meta name=\"late\" content=\"y\"></body></html>\n";
+        let tags = [
+            "HTML:Title=A & <b>B</b> title",
+            r"HTML:Author (1)=Phil \xc3\xa9",
+            "HTML-dc:Creator=x",
+            "HTML:Keywords=a, b",
+            "HTTP-equiv:ContentType=text/html; charset=iso-8859-1",
+            "HTTP-equiv:Refresh=5",
+            "HTML:MyTag=1",
+            "HTML:Hidden=x",
+            "HTML-office:Author=Me",
+            "HTML-office:LastAuthor=<x>",
+        ];
+        assert_eq!(read(&mut ExifTool::new(), process_html, html), tags);
     }
 }

@@ -188,4 +188,49 @@ mod tests {
         assert_eq!(name("c2paFooBar"), ("C2PAFooBar".into(), "C2PA Foo Bar".into()));
         assert_eq!(name("dc:title"), ("Dc_title".into(), "Dc title".into()));
     }
+
+    use crate::formats::testing::read;
+
+    fn json(data: &str, structs: i64) -> Vec<String> {
+        let mut et = ExifTool::new();
+        et.set_option("Struct", structs);
+        read(&mut et, |et, dir| process_json(et, dir, Table::none()), data)
+    }
+
+    #[test]
+    fn files() {
+        let data = r#"{"adjustmentVersion":1,"XMP":{"title":"x"},"base64":"base64:AAEC"}"#;
+        assert_eq!(json(data, 0), ["JSON:AdjustmentVersion=1", "JSON:XMPTitle=x", r"JSON:Base64=\x00\x01\x02"]);
+        // (there is only one object without the name of a file)
+        assert_eq!(json(r#"[{"a":1},{"a":"\u00e9\n"}]"#, 0), [r"JSON:TagA=\xc3\xa9\x0a"]);
+    }
+
+    #[test]
+    fn structures() {
+        let data = r#"{"a":1,"b c":[1,2.5,"x"],"d":{"e":"f","g":{"h":null}},"i":[{"j":1},{"j":2}],
+                      "ON1Presets":{"x":true},"m":[],"n":{}}"#;
+        let plain = [
+            "JSON:TagA=1",
+            "JSON:Bc=[1,2.5,x]",
+            "JSON:DE=f",
+            "JSON:DGH=null",
+            "JSON:IJ=[1,2]",
+            "JSON:ON1PresetsX=true",
+        ];
+        assert_eq!(json(data, 0), plain);
+        let structs = [
+            "JSON:TagA=1",
+            "JSON:Bc=[1,2.5,x]",
+            "JSON:TagD={e=f,g={h=null}}",
+            "JSON:TagI=[{j=1},{j=2}]",
+            "JSON:ON1Presets={x=true}",
+            "JSON:TagN={}",
+        ];
+        assert_eq!(json(data, 1), structs);
+        let mut both = structs.to_vec();
+        both.splice(3..3, ["JSON:DE=f", "JSON:DG={h=null}", "JSON:DGH=null"]);
+        both.insert(7, "JSON:IJ=[1,2]");
+        both.insert(9, "JSON:ON1PresetsX=true");
+        assert_eq!(json(data, 2), both);
+    }
 }

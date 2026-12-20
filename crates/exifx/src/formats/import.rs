@@ -490,54 +490,76 @@ pub fn read_json(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, charset: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::testing::show;
 
     fn json(s: &str) -> String {
         read_json_object(&s.into()).map_or("undef".into(), |v| show(&v))
     }
 
-    /// Short notation for a structure.
-    fn show(v: &Sv) -> String {
-        match v {
-            Sv::Hash(h) => {
-                let h = h.borrow();
-                let keys = h[&b"_ordered_keys_"[..]].as_list().unwrap().clone();
-                let items: Vec<String> =
-                    keys.iter().map(|k| format!("{}={}", k.to_text(), show(&h[&k.to_pstr()]))).collect();
-                format!("{{{}}}", items.join(","))
-            }
-            Sv::Array(a) => format!("[{}]", a.borrow().iter().map(show).collect::<Vec<_>>().join(",")),
-            v => format!("{:?}", v.to_pstr())[1..].into(),
-        }
-    }
-
     #[test]
     fn json_objects() {
         CHARSET.set(None);
-        assert_eq!(json(r#"{"a":"\u00e9x"}"#), r#"{a="\x00\xe9x"}"#);
+        assert_eq!(json(r#"{"a":"\u00e9x"}"#), r"{a=\x00\xe9x}");
         CHARSET.set(Some("UTF8".into()));
-        assert_eq!(json(r#"{"a":"\u00e9x"}"#), r#"{a="\xc3\xa9x"}"#);
-        assert_eq!(json(r#"{"a":"\u0041\u0000b"}"#), r#"{a="Ab"}"#);
-        assert_eq!(json(r#"{"a":"\ud83d\ude00"}"#), r#"{a="\xed\xa0\xbd\xed\xb8\x80"}"#);
+        assert_eq!(json(r#"{"a":"\u00e9x"}"#), r"{a=\xc3\xa9x}");
+        assert_eq!(json(r#"{"a":"\u0041\u0000b"}"#), "{a=Ab}");
+        assert_eq!(json(r#"{"a":"\ud83d\ude00"}"#), r"{a=\xed\xa0\xbd\xed\xb8\x80}");
         assert_eq!(json(r#"{"a":1,"b":"#), "undef");
-        assert_eq!(json(r#"{"a":1,"b":"x""#), r#"{a="1",b="x"}"#);
+        assert_eq!(json(r#"{"a":1,"b":"x""#), "{a=1,b=x}");
         assert_eq!(json(r#"{"a":1,"b":2"#), "undef");
-        assert_eq!(json("[1,2,true,null ]"), r#"["1","2","true","null"]"#);
+        assert_eq!(json("[1,2,true,null ]"), "[1,2,true,null]");
         assert_eq!(json("[1 2]"), "undef");
         assert_eq!(json("[]"), "[]");
         assert_eq!(json(r#" { "a" : [ ] , "b" : { } } "#), "{a=[],b={}}");
-        assert_eq!(json(r#"{"a":"x\\"}"#), r#"{a="x\\"}"#);
-        assert_eq!(json(r#"{"a":"x\"y\n"}"#), r#"{a="x\"y\n"}"#);
-        assert_eq!(json(r#"{"a":"base64:aGVsbG8="}"#), r#"{a="hello"}"#);
-        assert_eq!(json(r#"{"a":"base64:aGVsbG8"}"#), r#"{a="base64:aGVsbG8"}"#);
-        assert_eq!(json(r#"{"a":"base64:aGVsbA=="}"#), r#"{a="hell"}"#);
-        assert_eq!(json(r#""abc""#), r#""abc""#);
+        assert_eq!(json(r#"{"a":"x\\"}"#), r"{a=x\x5c}");
+        assert_eq!(json(r#"{"a":"x\"y\n"}"#), r#"{a=x"y\x0a}"#);
+        assert_eq!(json(r#"{"a":"base64:aGVsbG8="}"#), "{a=hello}");
+        assert_eq!(json(r#"{"a":"base64:aGVsbG8"}"#), "{a=base64:aGVsbG8}");
+        assert_eq!(json(r#"{"a":"base64:aGVsbA=="}"#), "{a=hell}");
+        assert_eq!(json(r#""abc""#), "abc");
         assert_eq!(json("12.5"), "undef");
-        assert_eq!(json("12.5 "), r#""12.5""#);
+        assert_eq!(json("12.5 "), "12.5");
         assert_eq!(json(""), "undef");
-        assert_eq!(json("{a:1}"), r#"{a="1"}"#);
+        assert_eq!(json("{a:1}"), "{a=1}");
         assert_eq!(json(r#"{"a":1 "b":2}"#), "undef");
         assert_eq!(json(r#"{"a" 1}"#), "undef");
-        assert_eq!(json(r#"{"a":1,"a":2}"#), r#"{a="2",a="2"}"#);
+        assert_eq!(json(r#"{"a":1,"a":2}"#), "{a=2,a=2}");
         assert_eq!(json(&"[".repeat(100_000)), "undef");
+    }
+
+    #[test]
+    fn csv_files() {
+        let read = |data: &str, missing: Option<&[u8]>, delim: Option<&[u8]>| {
+            let mut db = Hv::default();
+            let result = read_csv(&Raf::from_data(data), &mut db, missing, delim);
+            let mut files: Vec<_> = db.iter().map(|(k, v)| format!("{k}:{}", show(v))).collect();
+            files.sort();
+            result.map(|()| files.join(" ")).map_err(|e| e.to_text().into_owned())
+        };
+        let ok = |s: &str| Ok(s.to_string());
+        assert_eq!(
+            read("SourceFile,Title,XMP:Subject\na.jpg,\"x, \"\"y\"\"\",1\nb.jpg,,\"2\n3\"\n", None, None),
+            ok(r#"a.jpg:{SourceFile=a.jpg,Title=x, "y",XMP:Subject=1} b.jpg:{SourceFile=b.jpg,XMP:Subject=2\x0a3}"#)
+        );
+        assert_eq!(
+            read("SourceFile;T\na;-\nb;c;d\n", Some(b"-"), Some(b";")),
+            ok("a:{SourceFile=a,T=undef} b:{SourceFile=b,T=c}")
+        );
+        assert_eq!(
+            read("\u{feff}SourceFile\tT\n./a//b.jpg\tx\n", None, Some(b"\t")),
+            ok("./a//b.jpg:{SourceFile=./a//b.jpg,T=x}")
+        );
+        assert_eq!(read("SourceFile,T\r\na,b\r\n", None, None), ok("a:{SourceFile=a,T=b}"));
+        assert_eq!(read("SourceFile,T\ra,b\rc,d", None, None), ok("a:{SourceFile=a,T=b} c:{SourceFile=c,T=d}"));
+        assert_eq!(read("SourceFile,\na,b\n", None, None), ok("a:{SourceFile=a}"));
+        for (data, error) in [
+            ("Source,T\na,b\n", "No SourceFile column in CSV file"),
+            ("", "No SourceFile column in CSV file"),
+            ("\n", "No tags found in CSV file"),
+            ("SourceFile,A b,-x\n", "Invalid tag name 'A b' in CSV file"),
+            ("SourceFile,\"T\na,b\n", "Invalid tag name 'T\na,b\n' in CSV file"),
+        ] {
+            assert_eq!(read(data, None, None), Err(error.to_string()));
+        }
     }
 }

@@ -298,3 +298,91 @@ fn google_item(
     et.handle_tag_with(tbl, tag, Sv::Ref(buff.clone()), parms);
     ItemResult::Next
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::testing::{read, tags};
+
+    /// Tags in a trailer after some other data.
+    fn trailer(et: &mut ExifTool, process: fn(&mut ExifTool, &mut DirInfo) -> i64, data: &[u8]) -> Vec<String> {
+        et.set("TrailerStart", 6);
+        et.set("FileEnd", data.len() as i64 + 6);
+        read(et, process, [b"before", data].concat())
+    }
+
+    fn vivo(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+        dir.set("ScanForTrailer", 1);
+        process_vivo(et, dir)
+    }
+
+    fn one_plus(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+        dir.set("ScanForTrailer", 1);
+        process_one_plus(et, dir)
+    }
+
+    #[test]
+    fn vivo_trailer() {
+        let read = |data: &[u8]| {
+            let end = b"\xff\xff\xff\xff\x1b*9HWfu\x84\x93\xa2\xb1";
+            trailer(&mut ExifTool::new(), vivo, &[data, end].concat())
+        };
+        assert_eq!(
+            read(b"streamdata\xff\xd8\xff123\xff\xd9streaminfo__vivo{\"a\":{\"b\":1}}\0.."),
+            [r"Vivo:HDRImage=\xff\xd8\xff123\xff\xd9", r#"Vivo:JSONInfo={"a":{"b":1}}"#]
+        );
+        assert_eq!(read(b"??vivo{\"a\":2}\0"), [r#"Vivo:JSONInfo={"a":2}"#]);
+    }
+
+    #[test]
+    fn one_plus_trailer() {
+        let json = r#"[{"name":"watermark.device","length":3,"offset":8,"version":1},{"name":"other","length":3,"offset":3}]"#;
+        let read = |json: &str| {
+            let len = json.len() as u32 + 9;
+            let data = [&b"dev\0\0xyz"[..], json.as_bytes(), b"\0jxrs", &len.to_le_bytes()].concat();
+            trailer(&mut ExifTool::new(), one_plus, &data)
+        };
+        assert_eq!(read(json), [&format!("OnePlus:JSONInfo={json}"), "OnePlus:Device=dev"]);
+        assert_eq!(read("[1]}{"), ["OnePlus:JSONInfo=[1]}{"]);
+    }
+
+    #[test]
+    fn google_trailer() {
+        const JPG: &[u8] = b"\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj";
+        const MP4: &[u8] = b"\0\0\0\x18ftypmp42mmmmmmmmmm";
+        let list = |items: &[&str]| Sv::list(items.iter().map(|&i| Sv::str(i)).collect());
+        // result, position, length and tags
+        let read = |data: &[&[u8]], tags_: &[&str], mimes: &[&str], lens: Sv, padding: Sv| {
+            let mut et = ExifTool::new();
+            for (tag, val) in [("Semantic", list(tags_)), ("Mime", list(mimes)), ("Length", lens), ("Padding", padding)] {
+                et.value.insert(format!("DirectoryItem{tag}").into(), val);
+            }
+            let data = [b"before", &data.concat()[..]].concat();
+            et.set("TrailerStart", 6);
+            et.set("FileEnd", data.len() as i64);
+            let mut dir = DirInfo::from_raf(&Raf::from_data(data));
+            dir.set("ScanForTrailer", 1);
+            let result = process_google(&mut et, &mut dir);
+            (result, dir.dir_len.unwrap_or(0), tags(&et).join("; "))
+        };
+        let nums = |n: &[i64]| Sv::list(n.iter().map(|&n| Sv::Int(n)).collect());
+        let (image, video) = ("image/jpeg", "video/mp4");
+        let mp4 = r"\x00\x00\x00\x18ftypmp42mmmmmmmmmm";
+        // (all values refer to the same data)
+        let names = ["Primary", "GainMap", "MotionPhoto"];
+        assert_eq!(
+            read(&[b"??", JPG, MP4], &names, &[image, image, video], nums(&[20, 22]), Sv::Undef),
+            (1, 44, format!("Google:GainMapImage=REF<{mp4}>; Google:MotionPhotoVideo=REF<{mp4}>"))
+        );
+        assert_eq!(
+            read(&[JPG, b"..", MP4], &["", "my-map", "b"], &[image, image, video], nums(&[0, 20, 22]), nums(&[0, 2])),
+            (1, 44, format!("Google:My-mapImage=REF<{mp4}>; Google:TagBVideo=REF<{mp4}>"))
+        );
+        assert_eq!(
+            read(&[JPG], &names, &[image, image, video], nums(&[0, 20, 22]), Sv::Undef).2,
+            r"Google:GainMapImage=REF<\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj>; ExifTool:Warning=[minor] Error reading MotionPhoto video/mp4 from trailer"
+        );
+        let error = "ExifTool:Warning=[minor] Error reading GainMap image/jpeg from trailer";
+        assert_eq!(read(&[JPG], &names, &[image, image], 21.into(), Sv::Undef), (0, 0, error.into()));
+    }
+}

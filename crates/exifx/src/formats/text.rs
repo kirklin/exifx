@@ -218,3 +218,52 @@ fn text_stats(et: &mut ExifTool, raf: &Raf, table: Table, encoding: &'static str
     et.handle_tag(table, "LineCount", lines);
     et.handle_tag(table, "WordCount", words);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::testing::read;
+
+    /// Values of the tags for a file with this extension, without the names.
+    fn text(data: &[u8], ext: &str, fast: i64) -> String {
+        let mut et = ExifTool::new();
+        et.set("FILE_TYPE", "TXT");
+        et.set("FILE_EXT", ext);
+        et.set_option("FastScan", fast);
+        let tags = read(&mut et, process_txt, data);
+        tags.iter().map(|t| t.split_once('=').map_or("", |t| t.1)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn encodings() {
+        // encoding, byte order mark (if there can be one), newline, lines, words
+        assert_eq!(text(b"abc def\nx", "TXT", 0), "us-ascii \\x0a 2 3");
+        assert_eq!(text(b"a\r\nb\r\n", "TXT", 0), "us-ascii \\x0d\\x0a 2 2");
+        assert_eq!(text(b"a\rb", "TXT", 0), "us-ascii \\x0d 2 2");
+        assert_eq!(text(b"no newline", "TXT", 0), "us-ascii  1 2");
+        assert_eq!(text(b"  spaces  and\ttabs \n words\n", "TXT", 0), "us-ascii \\x0a 2 4");
+        assert_eq!(text(b"a\x1b[0m\n", "TXT", 0), "us-ascii \\x0a 1 1");
+        assert_eq!(text(b"\xef\xbb\xbfa\n", "TXT", 0), "utf-8 1 \\x0a 1 1");
+        assert_eq!(text("\u{e9}t\u{e9}\n\n".as_bytes(), "TXT", 0), "utf-8 0 \\x0a 2 1");
+        assert_eq!(text(b"\xe9t\xe9\n", "TXT", 0), "iso-8859-1 \\x0a 1 1");
+        assert_eq!(text(b"\x93a\x94\n", "TXT", 0), "unknown-8bit \\x0a 1 1");
+        assert_eq!(text(b"\xff\xfea\0\r\0\n\0b\0 \0c\0", "TXT", 0), "utf-16le 1 \\x0d\\x0a");
+        assert_eq!(text(b"\xfe\xff\0a\0\n", "TXT", 0), "utf-16be 1 \\x0a");
+        assert_eq!(text(b"\xff\xfe\0\0a\0\0\0\n\0\0\0", "TXT", 0), "utf-32le 1 \\x0a");
+        assert_eq!(text(b"\0\0\xfe\xff\0\0\0a\0\0\0\r", "TXT", 0), "utf-32be 1 \\x0d");
+        assert!(guess_encoding(b"a\0b").is_none());
+        assert_eq!(text(b"\xef\xbb\xbfa\n", "TXT", 1), "utf-8 1 \\x0a");
+        assert_eq!(text(b"\xef\xbb\xbfa\n", "TXT", 3), "utf-8");
+    }
+
+    #[test]
+    fn csv() {
+        // encoding, newline, delimiter, quotes, columns, rows
+        assert_eq!(text(b"a,b;c\n\"x,y\",2;3\n", "CSV", 0), "us-ascii \\x0a ;  2 2");
+        assert_eq!(text(b"a\tb\n1\t2\n3\t4\n", "CSV", 0), "us-ascii \\x0a \\x09  2 3");
+        assert_eq!(text(b"'a','b'\n", "CSV", 0), "us-ascii \\x0a , ' 2 1");
+        assert_eq!(text(b"a;b\n", "CSV", 0), "us-ascii \\x0a ;  2 1");
+        assert_eq!(text(b"abc", "CSV", 0), "us-ascii    1 1");
+        assert_eq!(text(b"a;b\n", "CSV", 1), "us-ascii \\x0a");
+    }
+}

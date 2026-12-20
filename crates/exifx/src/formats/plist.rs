@@ -454,6 +454,7 @@ fn process_plist(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::formats::testing;
 
     fn read(data: &[u8]) -> Option<String> {
         let mut dir = DirInfo { data_pt: Some(data.into()), ..DirInfo::default() };
@@ -500,5 +501,23 @@ mod tests {
         assert_eq!(val.matches("{k=").count(), 500);
         // (ExifTool would never finish this)
         assert!(read(&plist(&[b"\xd2\x01\x01\x00\x00", b"Qk"])).is_some());
+    }
+
+    #[test]
+    fn xml_format() {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+            \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>a</key>\
+            <string>x&amp;y</string><key>list</key><array><integer>1</integer><real>2.5</real><true/></array>\n\
+            <key>d</key><dict><key>date</key><date>2020-01-02T03:04:05Z</date><key>bin</key><data>AAEC</data></dict>\
+            <key>arr</key><array><dict><key>k</key><string>1</string></dict><dict><key>k</key><string>2</string>\
+            </dict></array></dict></plist>";
+        let tags = [
+            "XML:TagA=x&y",
+            "XML:List=[1,2.5,True]",
+            "XML:DDate=2020:01:02 03:04:05Z",
+            r"XML:DBin=REF<\x00\x01\x02>",
+            "XML:ArrK=[1,2]",
+        ];
+        assert_eq!(testing::read(&mut ExifTool::new(), |et, dir| process_plist(et, dir, Table::none()), xml), tags);
     }
 }

@@ -145,6 +145,8 @@ pub mod sigma_raw;
 pub mod sony;
 pub mod sony_idc;
 pub mod tag_info_xml;
+#[cfg(test)]
+mod testing;
 pub mod text;
 pub mod tnef;
 pub mod torrent;

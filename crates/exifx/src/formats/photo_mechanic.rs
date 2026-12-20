@@ -79,3 +79,43 @@ fn process_photo_mechanic(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     };
     if out.write(data) { 1 } else { -1 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::out::OutFile;
+    use crate::engine::raf::Raf;
+    use crate::formats::testing::tags;
+
+    #[test]
+    fn trailer() {
+        let data = b"\x1c\x02\xd8\0\x011\x1c\x02\xd9\0\x05abc d";
+        let trailer = [&data[..], &(data.len() as u32).to_be_bytes(), b"cbipcbbl"].concat();
+        let raf = Raf::from_data([b"image", &trailer[..], b"zz"].concat());
+        let mut et = ExifTool::new();
+        let mut dir = DirInfo { offset: Some(2), ..DirInfo::from_raf(&raf) };
+        assert_eq!(process_photo_mechanic(&mut et, &mut dir), 1);
+        assert_eq!((dir.data_pos, dir.dir_len), (Some(5), Some(trailer.len() as i64)));
+        assert_eq!(tags(&et), ["PhotoMechanic:Rotation=1", "PhotoMechanic:CropLeft=abc d"]);
+        // delete it
+        let out = OutFile::mem();
+        dir.out_file = Some(out.clone());
+        et.w.del_group.insert("PhotoMechanic".into(), 1);
+        assert_eq!(process_photo_mechanic(&mut et, &mut dir), 1);
+        assert_eq!((out.data().len(), et.w.changed), (0, 1));
+    }
+
+    #[test]
+    fn errors() {
+        for (data, warning) in [
+            (&b"\0\0\0\x08cbipcbbl"[..], Some("ExifTool:Warning=Bad PhotoMechanic trailer")),
+            (b"\xff\0\0\x01cbipcbbl", Some("ExifTool:Warning=Bad PhotoMechanic trailer")),
+            (b"\0\0\0\x01cbipcbbm", None),
+            (b"cbipcbbl", None),
+        ] {
+            let mut et = ExifTool::new();
+            assert_eq!(process_photo_mechanic(&mut et, &mut DirInfo::from_raf(&Raf::from_data(data))), 0);
+            assert_eq!(tags(&et), Vec::from_iter(warning));
+        }
+    }
+}

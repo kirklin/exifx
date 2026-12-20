@@ -370,3 +370,68 @@ fn split_param(s: &[u8]) -> Option<(&[u8], &[u8])> {
     len += usize::from(s.get(len) == Some(&b','));
     Some(s.split_at(len))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::testing::read;
+
+    fn vcard(data: &str) -> Vec<String> {
+        read(&mut ExifTool::new(), process_vcard, data.replace('\n', "\r\n"))
+    }
+
+    #[test]
+    fn contacts() {
+        let data = "BEGIN:VCARD\nVERSION:4.0\nFN;CHARSET=UTF-8:Zo\u{eb} \\n x\\, y\n\
+                    N;LANGUAGE=fr:Nom;Pr\u{e9}nom;;;\nTEL;TYPE=work,voice;VALUE=uri:tel:+1-111\nTEL;WORK;FAX:123\n\
+                    item1.EMAIL;type=INTERNET:a@b.c\nitem1.X-ABLabel:Work\nPHOTO;ENCODING=b;TYPE=JPEG:AAEC\n AwQ=\n\
+                    LOGO:data:image/png;base64,iVBORw0KGgo=\nNOTE;ENCODING=QUOTED-PRINTABLE:caf=C3=A9=0A=\nnext\n\
+                    ADR;TYPE=home;LABEL=\"a\\nb\":;;Street 1;City\nCATEGORIES:a,b\\,c\nX-A-b;P=1:x\nEND:VCARD\n";
+        let tags = [
+            "VCard:VCardVersion=4.0",
+            "VCard:FormattedName=Zo\\xc3\\xab \\x0a x, y",
+            "VCard:Name-fr=Nom;Pr\\xc3\\xa9nom;;;",
+            "VCard:TelephoneWorkVoice=tel:+1-111",
+            "VCard:TelephoneWorkFax=123",
+            "Item1:EmailInternet=a@b.c",
+            "Item1:ABLabel=Work",
+            "VCard:PhotoJpeg=REF<\\x00\\x01\\x02\\x03\\x04>",
+            "VCard:LogoImagePng=REF<\\x89PNG\\x0d\\x0a\\x1a\\x0a>",
+            "VCard:Note=caf\\xc3\\xa9\\x0a=",
+            "ExifTool:Warning=Invalid line in vCard file",
+            "VCard:AddressHome=;;Street 1;City",
+            "VCard:AddressHomeLabel=a\\x0ab",
+            "VCard:Categories=[a,b,c]",
+            "VCard:A-b=x",
+        ];
+        assert_eq!(vcard(data), tags);
+        // continued lines, and a second card without end
+        let data = "BEGIN:VCARD\nFN:a\n  b\n\tc\nEND:VCARD\nBEGIN:VCARD\nFN:d";
+        let tags = ["VCard:FormattedName=a bc", "VCard:FormattedName (1)=d", "ExifTool:Warning=Missing vCard end"];
+        assert_eq!(vcard(data), tags);
+    }
+
+    #[test]
+    fn calendars_and_notes() {
+        let data = "BEGIN:VCALENDAR\nPRODID:P\nBEGIN:VTIMEZONE\nTZID:Z\nBEGIN:STANDARD\nTZNAME:EST\nEND:STANDARD\n\
+                    END:VTIMEZONE\nBEGIN:VEVENT\nDTSTART;TZID=Z:20190102T030405\nATTENDEE;CN=\"A B\";ROLE=CHAIR:mailto:a@b\n\
+                    BEGIN:VALARM\nTRIGGER;RELATED=START:-PT10M\nEND:VALARM\nEND:VEVENT\nBEGIN:VEVENT\nSUMMARY:Two\n\
+                    END:VEVENT\nBEGIN:X-Y\nA:1\nEND:X-Y\nEND:VCALENDAR\n";
+        let tags = [
+            "VCalendar:Software=P",
+            "Timezone1:TimezoneID=Z",
+            "Timezone1:StandardTimezoneName=EST",
+            "Event1:DateTimeStart=20190102T030405",
+            "Event1:DateTimeStartTimezoneID=Z",
+            "Event1:Attendee=mailto:a@b",
+            "Event1:Alarm1Trigger=-PT10M",
+            "Event2:Summary=Two",
+            "VCalendar:Begin=X-Y",
+            "VCalendar:TagA=1",
+            "VCalendar:End=X-Y",
+        ];
+        assert_eq!(vcard(data), tags);
+        let data = "BEGIN:VNOTE\nBODY;ENCODING=QUOTED-PRINTABLE:a=0D=0Ab\nDCREATED:20090203T040506\nEND:VNOTE\n";
+        assert_eq!(vcard(data), ["VNote:Body=a\\x0d\\x0ab", "VNote:CreateDate=20090203T040506"]);
+    }
+}

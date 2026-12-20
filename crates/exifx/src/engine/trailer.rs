@@ -438,4 +438,44 @@ mod tests {
         assert_eq!(lines[8], "|     00cc: cc cd ce cf d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 da db [................]");
         assert_eq!(dump(3, &data, Some(100), Some(192)).lines().count(), 13);
     }
+
+    #[test]
+    fn identify_trailers() {
+        let mie = b"~\0\x04\0zmie~\0\0\x06\0\0\x01\x02\x10\x04";
+        let canon = [&b"CANON OPTIONAL DATA\0"[..], &[1; 44]].concat();
+        for (data, name) in [
+            (&b"AXS!\n2345678"[..], Some("AFCP")),
+            (b"AXS*12345678", Some("AFCP")),
+            (b"AXS*123456", None),
+            (b"\xa1\xb2\xc3\xd4", Some("FotoStation")),
+            (b"cbipcbbl", Some("PhotoMechanic")),
+            (&canon, Some("CanonVRD")),
+            (mie, Some("MIE")),
+            (b"\0\0SEFT", Some("Samsung")),
+            (b"\0\0QDIOBS", Some("Samsung")),
+            (b"8db42d694ccc418790edff439fe026bf", Some("Insta360")),
+            (b"\0\0\0\0\0\0/NIKON APP", Some("NikonApp")),
+            (b"\xff\xff\xff\xff\x1b*9HWfu\x84\x93\xa2\xb1", Some("Vivo")),
+            (b"jxrs\n\n\n\0", Some("OnePlus")),
+            (b"", None),
+        ] {
+            let mut et = ExifTool::new();
+            let mut identify = |file: Vec<u8>, offset: i64| {
+                let raf = Raf::from_data(file);
+                raf.seek(1, 0);
+                let dir = et.identify_trailer(&raf, offset);
+                assert_eq!(raf.tell(), 1);
+                dir.and_then(|d| d.dir_name).map(|n| n.to_text().into_owned())
+            };
+            // (the name of CanonVRD must be at the start of the last 64 bytes)
+            let start = &[b'.'; 80][..];
+            assert_eq!(identify([start, data].concat(), 0).as_deref(), name);
+            assert_eq!(identify([start, data, b"12345"].concat(), 5).as_deref(), name);
+            assert_eq!(identify([start, data, b"123456"].concat(), 5), None);
+        }
+        let mut et = ExifTool::new();
+        et.set("ProcessGoogleTrailer", 1);
+        let dir = et.identify_trailer(&Raf::from_data("abc"), 0);
+        assert_eq!(dir.and_then(|d| d.dir_name), Some("Google".into()));
+    }
 }
