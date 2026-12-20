@@ -524,11 +524,24 @@ impl Table {
         t
     }
 
-    /// Table for a structure defined by a Perl hash.
-    pub fn struct_from_sv(v: &Sv) -> Table {
+    /// A new structure without fields.
+    pub fn empty_struct(name: &str) -> Table {
         let t = Table::leak(TagTable::new(true));
-        t.fill_from_sv(v);
+        t.set("STRUCT_NAME", name);
         t
+    }
+
+    /// Table for a structure defined by a Perl hash. Each hash is converted only once: a structure may
+    /// contain itself, and the tags that share a structure also share what is remembered for it.
+    pub fn struct_from_sv(v: &Sv) -> Table {
+        let Sv::Hash(def) = v else { return Table::leak(TagTable::new(true)) };
+        let known = globals::with(|g| g.user_structs.iter().find(|(h, _)| Rc::ptr_eq(h, def)).map(|(_, t)| *t));
+        known.unwrap_or_else(|| {
+            let t = Table::leak(TagTable::new(true));
+            globals::with(|g| g.user_structs.push((def.clone(), t)));
+            t.fill_from_sv(v);
+            t
+        })
     }
 
     fn is_key_special(self, key: &[u8]) -> bool {

@@ -493,7 +493,7 @@ fn top_level_tag(et: &mut ExifTool, table: Table, names: &[PStr], i: usize, fiel
 
 /// `{ STRUCT_NAME => 'XMP Unknown' }`: a structure without known fields.
 pub fn unknown_struct() -> Table {
-    Table::struct_from_sv(&Sv::hash(Hv::from([("STRUCT_NAME".into(), "XMP Unknown".into())])))
+    Table::empty_struct("XMP Unknown")
 }
 
 /// Family 0 and 1 groups from a namespace URI in an RDF/XML file that was written by ExifTool:

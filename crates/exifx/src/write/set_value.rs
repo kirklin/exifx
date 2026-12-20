@@ -1408,7 +1408,10 @@ fn related_tags(choice: &Choice) -> Vec<Related> {
     let Some(also) = also.as_hash() else { return Vec::new() };
     let is_all = choice.tag.write_group().is_some_and(|g| g == "All");
     let group = if is_all && choice.write_group.truthy() { pcat![choice.write_group, ":"] } else { PStr::EMPTY };
-    let related = |(key, expr): (&PStr, &Sv)| Related { key: key.clone(), name: pcat![group, key], expr: expr.to_pstr() };
+    let related = |(key, expr): (&PStr, &Sv)| {
+        let name = pcat![group, key];
+        Related { key: key.clone(), name, expr: expr.to_pstr() }
+    };
     let mut tags: Vec<Related> = also.iter().map(related).collect();
     tags.sort_by(|a, b| a.key.cmp(&b.key));
     tags

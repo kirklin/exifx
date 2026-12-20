@@ -16,6 +16,7 @@ use crate::perl::{symtab, HashRef, PStr, Sv};
 pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
     let inc = symtab::glob(b"main::INC").array();
     inc.borrow_mut().insert(0, ".".into()); // look in current directory first
+    share_definitions();
     let mut vars = Vars::new();
     vars.set("file", file);
     let require = eval::compile_cached(&"require $file".into());
@@ -39,6 +40,7 @@ pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
 /// exifx::engine::config::run(&mut et, "my.config", config).unwrap();
 /// ```
 pub fn run(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<(), PStr> {
+    share_definitions();
     let result = without_warnings(|| eval::run_file(et, name, src));
     use_definitions();
     result.map(|_| ())
@@ -61,6 +63,14 @@ pub fn package_scalar(name: &str) -> Sv {
 /// The elements of a package array (`@$name`), or an empty list if it doesn't exist.
 pub fn package_array(name: &str) -> Vec<Sv> {
     symtab::find(name.as_bytes()).map(|g| g.array().borrow().clone()).unwrap_or_default()
+}
+
+/// Make the definitions of tags available to the code of the configuration file itself. It may load
+/// modules, and the first one that has composite tags adds those of the user, too.
+fn share_definitions() {
+    if let Sv::Hash(tags) = symtab::glob(b"Image::ExifTool::UserDefined").hash() {
+        globals::with(|g| g.user_defined = Some(tags));
+    }
 }
 
 /// Take over the package variables of a configuration file.

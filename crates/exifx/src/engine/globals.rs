@@ -25,6 +25,8 @@ pub struct Globals {
     /// Tables that haven't been through `GetTagTable`.
     pub raw_tables: FxHashMap<PStr, Table>,
     pub struct_tables: FxHashMap<Node, Table>,
+    /// Structures defined by Perl code, with the hash that each one was made from.
+    pub user_structs: Vec<(HashRef, Table)>,
     pub shared_groups: FxHashMap<Node, GroupsRef>,
     pub shared_sub_dirs: FxHashMap<Node, Rc<SubDir>>,
     /// Modules loaded so far, by file name ("Canon.pm").
