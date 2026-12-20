@@ -4,6 +4,7 @@
 # Run the commands in a transcript of new values with ExifTool, and update their output.
 #
 # Usage: new_values.pl crates/exifx/tests/data/new_values.txt
+#        new_values.pl crates/exifx/tests/data/copied_values.txt
 #
 # The original ExifTool must be in the directory EXIFTOOL_DIR. The file has commands in lines that
 # start with "> ", each followed by its output. To add a test, write the commands and run this
@@ -23,11 +24,13 @@
 #   compare TAG VALUE [GROUP]               IsOverwriting for an existing value
 #   members                                 names of the groups to delete and other members
 #
-# All new values are listed at the end of each part, and by the command "list".
+# All new values are listed at the end of each part, and by the command "list". Long values are replaced
+# by their checksum.
 
 use strict;
 use warnings;
 use lib "$ENV{EXIFTOOL_DIR}/lib";
+use Digest::MD5 'md5_hex';
 use Image::ExifTool;
 
 $^W = 1;    # (as in the exiftool application)
@@ -38,7 +41,8 @@ my @lines = <$in>;
 close $in;
 
 my ($et, $text, $fh, @out);
-$SIG{__WARN__} = sub { push @out, "warning: " . quote($_[0]) . "\n" };
+# (the warnings of Perl about the code of ExifTool don't matter)
+$SIG{__WARN__} = sub { push @out, "warning: " . quote($_[0]) . "\n" unless $_[0] =~ /ExifTool\S* line \d+\.$/ };
 
 foreach (@lines) {
     if (/^## /) {
@@ -84,6 +88,7 @@ sub quote {
         return '{' . join(' ', map { "$_=" . quote($$v{$_}) } sort keys %$v) . '}' if ref $v eq 'HASH';
     }
     return $v if $v =~ m{^[\w.:/+*#-]+\z};
+    return '<' . length($v) . ' bytes, MD5 ' . md5_hex($v) . '>' if length $v > 400;
     $v =~ s/([\\"])/\\$1/g;
     $v =~ s/\n/\\n/g;
     $v =~ s/([^\x20-\x7e])/sprintf('\\x%.2x', ord $1)/ge;

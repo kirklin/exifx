@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Commands that set new values, with the output of ExifTool. The file is described in
+//! Commands that set and copy new values, with the output of ExifTool. The files are described in
 //! `tools/new_values.pl`, which writes the expected output.
 //!
-//! To run the commands in another file: `EXIFX_NEW_VALUES=FILE cargo test --test new_values`
+//! To run the commands in another file: `EXIFX_NEW_VALUES=FILE cargo test --test new_values new_values`.
+//! The output is written to `FILE.out`, which can be compared with the file.
 
 use exifx::engine::out::OutFile;
 use exifx::engine::table::table;
@@ -10,6 +11,7 @@ use exifx::perl::{Hv, PStr, Sv};
 use exifx::write::new_value::{chain, NvRef};
 use exifx::write::writer::{SetArg, SetOpts};
 use exifx::ExifTool;
+use md5::{Digest, Md5};
 
 /// Split a command into words. Those in double quotes may contain spaces and escapes.
 fn words(line: &str) -> Vec<PStr> {
@@ -63,6 +65,9 @@ fn quote(v: &Sv) -> String {
     let is_plain = |b: &u8| b.is_ascii_alphanumeric() || b"_.:/+*#-".contains(b);
     if !text.is_empty() && text.iter().all(is_plain) {
         return text.to_string();
+    }
+    if text.len() > 400 {
+        return format!("<{} bytes, MD5 {:x}>", text.len(), Md5::digest(&text[..]));
     }
     let escape = |&b: &u8| match b {
         b'\\' | b'"' => format!("\\{}", b as char),
@@ -187,9 +192,9 @@ impl Session {
                 let file = std::path::Path::new(&dir).join(&*args.remove(0).to_text());
                 let tags: Vec<SetArg> = args.into_iter().map(SetArg::Tag).collect();
                 let info = et.set_new_values_from_file(&*file.to_string_lossy(), &tags);
-                let mut lines: Vec<String> = info.iter().map(|(k, v)| format!("{k} = {}", quote(v))).collect();
-                lines.sort();
-                self.out.extend(lines);
+                let mut values: Vec<_> = info.iter().collect();
+                values.sort_by_key(|(k, _)| *k);
+                self.out.extend(values.into_iter().map(|(k, v)| format!("{k} = {}", quote(v))));
             }
             "dirs" => {
                 let args: Vec<String> = args.iter().map(PStr::to_string).collect();
@@ -251,10 +256,20 @@ impl Session {
 
 #[test]
 fn new_values() {
+    check(&std::env::var("EXIFX_NEW_VALUES").unwrap_or_else(|_| "tests/data/new_values.txt".into()));
+}
+
+#[test]
+fn copied_values() {
+    check("tests/data/copied_values.txt");
+}
+
+/// Run the commands in a file, and compare the output.
+fn check(file: &str) {
     let _ = table("Extra");
-    let file = std::env::var("EXIFX_NEW_VALUES").unwrap_or_else(|_| "tests/data/new_values.txt".into());
-    let text = std::fs::read_to_string(&file).expect("file with commands");
+    let text = std::fs::read_to_string(file).expect("file with commands");
     let (mut failed, mut skipped) = (0, 0);
+    let mut output = String::new();
     for part in text.split("\n\n").filter(|p| p.contains("\n> ")) {
         let mut session = Session::new();
         let mut last = "";
@@ -267,6 +282,8 @@ fn new_values() {
             let is_missing = |l: &String| l.contains("Not implemented: ") || l.contains("Undefined subroutine ");
             is_incomplete |= found.iter().any(is_missing);
             found.retain(|l| !l.contains("Not implemented: "));
+            let first = if command.is_empty() { format!("## {title}") } else { format!("> {command}") };
+            output += &[first].iter().chain(&found).map(|l| format!("{l}\n")).collect::<String>();
             if found == *expected {
             } else if is_incomplete {
                 skipped += 1;
@@ -293,6 +310,9 @@ fn new_values() {
         }
         session.list();
         check(&mut session, last, &mut expected);
+    }
+    if std::env::var_os("EXIFX_NEW_VALUES").is_some() {
+        let _ = std::fs::write(format!("{file}.out"), output);
     }
     println!("{skipped} commands skipped because functions are missing");
     assert_eq!(failed, 0, "commands with other output than ExifTool");

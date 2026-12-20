@@ -142,7 +142,10 @@ getters! {
     get32s get32s_rev i32, 4, SIGNED_ORDER;
     /// Values above `i64::MAX` are returned as negative numbers. Use [`get64u_sv`]
     /// for the value of a tag.
+    ///
+    /// @perl Image::ExifTool::Get64u
     get64u get64u_rev u64, 8, ORDER;
+    /// @perl Image::ExifTool::Get64s
     get64s get64s_rev i64, 8, ORDER;
 }
 

@@ -96,6 +96,9 @@ impl NewValue {
         }
     }
 
+    /// `GetWriteGroup($nvHash)`: the group in which the tag is written.
+    ///
+    /// @perl Image::ExifTool::GetWriteGroup
     pub fn write_group(&self) -> PStr {
         self.write_group.borrow().clone()
     }
@@ -373,7 +376,7 @@ impl ExifTool {
     /// groups of family 0 or 1. The case is significant. The list is empty if the tag is
     /// deleted, or if there is no new value.
     ///
-    /// @perl Image::ExifTool::GetNewValue
+    /// @perl Image::ExifTool::GetNewValue, Image::ExifTool::GetNewValues
     pub fn get_new_values(&mut self, tag: impl AsRef<[u8]>) -> Vec<Sv> {
         self.find_new_value(tag.as_ref()).map_or_else(Vec::new, |nv| self.get_new_value_list(&nv))
     }

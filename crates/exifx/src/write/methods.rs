@@ -112,14 +112,14 @@ fn write_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
         (_, Sv::Ref(data)) => {
             let (result, new) = write(et);
             let old = data.borrow().to_pstr();
-            *data.borrow_mut() = Sv::bin([&old[..], &new].concat());
+            *data.borrow_mut() = Sv::Str([&old[..], &new].concat().into());
             result
         }
         // the data is only replaced if something changed
         (Sv::Ref(data), Sv::Undef) => {
             let (result, new) = write(et);
             if result == 1 {
-                *data.borrow_mut() = Sv::bin(new);
+                *data.borrow_mut() = Sv::Str(new);
             }
             result
         }
@@ -197,7 +197,7 @@ crate::subs! { "Image::ExifTool" =>
         let tags = pairs(a.get(1..).unwrap_or_default());
         add_user_defined_tags(&arg(a, 0).to_pstr(), Rc::new(RefCell::new(tags))).into()
     };
-    Val IsWritable = |_, a| is_writable(&arg(a, 0).to_pstr()).map(Sv::bool).into();
+    Val IsWritable = |_, a| is_writable(&arg(a, 0).to_pstr()).map(i64::from).into();
     List GetAllTags = |_, a| list(lists::get_all_tags(opt_bytes(a, 0).as_deref()));
     List GetWritableTags = |_, a| list(lists::get_writable_tags(opt_bytes(a, 0).as_deref()));
     List GetAllGroups = get_all_groups;

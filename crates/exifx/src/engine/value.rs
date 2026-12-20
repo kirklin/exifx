@@ -113,7 +113,7 @@ impl ExifTool {
         let ty = self.value_type(ty);
         let tag = self.find_key(tag.into());
         if ty == ValueType::Both {
-            return self.get_both(&tag).map_or(Sv::Undef, |(v, p)| Sv::list(vec![v, p]));
+            return self.both_values(&tag).map_or(Sv::Undef, |(v, p)| Sv::list(vec![v, p]));
         }
         let v = self.value_as(&tag, ty);
         self.join_list(v, ty)
@@ -124,7 +124,7 @@ impl ExifTool {
         let ty = self.value_type(ty);
         let tag = self.find_key(tag.into());
         if ty == ValueType::Both {
-            return self.get_both(&tag).map_or_else(Vec::new, |(v, p)| vec![v, p]);
+            return self.both_values(&tag).map_or_else(Vec::new, |(v, p)| vec![v, p]);
         }
         match self.value_as(&tag, ty) {
             Sv::Undef => Vec::new(),
@@ -136,9 +136,16 @@ impl ExifTool {
         }
     }
 
+    /// The value for calculations and the one that is easy to read, or `None` if the tag doesn't
+    /// exist. The tag is given in the same way as for [`ExifTool::get_value`].
+    pub fn get_both(&mut self, tag: impl Into<PStr>) -> Option<(Sv, Sv)> {
+        let key = self.find_key(tag.into());
+        self.both_values(&key)
+    }
+
     /// `$self->GetValue($key, 'Both')`: the ValueConv and PrintConv values of a tag. These are
     /// saved, because they are often needed again for various Composite tags.
-    pub fn get_both(&mut self, key: &PStr) -> Option<(Sv, Sv)> {
+    pub(crate) fn both_values(&mut self, key: &PStr) -> Option<(Sv, Sv)> {
         let raw = self.value.get(key).filter(|v| v.is_defined()).cloned()?;
         let Some(info) = self.tag_info.get(key).cloned() else { return Some((raw.clone(), raw)) };
         if is_struct(&info) && raw.is_ref() {
@@ -492,7 +499,7 @@ impl ExifTool {
         };
         for (i, key) in keys {
             put(&mut vars.raw, i, self.value.get(&key).cloned().unwrap_or_default());
-            let (v, p) = self.get_both(&key).unwrap_or_default();
+            let (v, p) = self.both_values(&key).unwrap_or_default();
             let missing = v.is_undef();
             put(&mut vars.val, i, v);
             put(&mut vars.prt, i, p);

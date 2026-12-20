@@ -1383,8 +1383,9 @@ fn condition(nv: &NvRef, choice: &Choice, create_only: bool) -> String {
     let group = &choice.write_group;
     if nv.tag.is_composite() {
         // (composite tags don't technically exist in the file)
-        let related = related_tags(choice);
-        let tags: Vec<String> = related.iter().map(|(tag, _)| PStr::from(tag_name(tag)).to_string()).collect();
+        let also = choice.tag.get("WriteAlso");
+        let mut tags = also.as_hash().map_or_else(Vec::new, |a| a.keys().map(PStr::to_string).collect::<Vec<_>>());
+        tags.sort();
         return if tags.is_empty() { String::new() } else { format!(" (+{}):", tags.join(",+")) };
     }
     match nv.is_creating.get() {

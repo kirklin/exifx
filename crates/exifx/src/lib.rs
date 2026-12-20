@@ -68,7 +68,7 @@
 //! et.extract_file("photo.jpg", &[]);
 //! let time = et.get_value("ExposureTime", None); // "1/60"
 //! let seconds = et.get_value("ExposureTime", Some(ValueType::ValueConv)).to_num(); // 0.0166...
-//! let (print, value) = et.get_both(&"ExposureTime".into()).unwrap_or_default();
+//! let (seconds, time) = et.get_both("ExposureTime").unwrap_or_default();
 //! ```
 //!
 //! # Groups and duplicates

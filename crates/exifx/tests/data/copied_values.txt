@@ -1,0 +1,3021 @@
+# Copied tags with the output of ExifTool, in the format of new_values.txt
+
+## Groups and names
+> file t/images/ExifTool.jpg EXIF:Make IFD1:all Comment NoSuchTag
+Comment = "\xc2\xa9 PhotoStudio Unicode comment\x0d\n"
+Comment (1) = "a comment"
+Make (1) = FUJIFILM
+ResolutionUnit (1) = inches
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (1) = 72
+YResolution (1) = 72
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Sorry, IFD1:Compression is unsafe for writing
+| Sorry, IFD1:Compression is unsafe for writing
+| Writing IFD1:XResolution
+| Writing IFD1:YResolution
+| Writing IFD1:ResolutionUnit
+| Sorry, IFD1:ThumbnailOffset is protected for writing
+| Sorry, IFD1:ThumbnailOffset is protected for writing
+| Sorry, IFD1:ThumbnailOffset is protected for writing
+| Sorry, IFD1:ThumbnailLength is protected for writing
+| Sorry, IFD1:ThumbnailLength is protected for writing
+| Sorry, IFD1:ThumbnailLength is protected for writing
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+> file t/images/ExifTool.jpg GPS:all ICC_Profile
+ICC_Profile = &<560 bytes, MD5 33bc7f1c156fa0d72f8f717ae5886bd4>
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing GIF:ICC_Profile if tag exists
+| Writing ICC_Profile:ICC_Profile
+> file t/images/XMP.jpg xmp-dc:all
+Creator = ["Phil Harvey"]
+Description = "UTF-16 (big-endian) encoded XMP"
+Rights = "Copyright 2004 Phil Harvey"
+Subject = [ExifTool Test XMP]
+Title = "Test IPTC picture"
+| Writing XMP-dc:Creator
+| Writing XMP-dc:Description
+| Writing XMP-dc:Rights
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Title
+> file t/images/XMP.jpg XMP:Creator XMP-photoshop:all IPTC:all
+AuthorsPosition = "My Position"
+CaptionWriter = "I wrote it"
+Category = 1
+City = Kingston
+Country = Canada
+Creator = ["Phil Harvey"]
+Credit = "My Credit"
+DateCreated = 2004:02:26
+Headline = "No headline"
+Instructions = "What instructions"
+Source = "I'm the source"
+State = Ont
+SupplementalCategories = [amazing image utilities]
+TransmissionReference = "What is a transmission reference?"
+Urgency = "8 (least urgent)"
+Warning = "Improperly formed structure for XMP-iptcExt:Creator"
+| Writing XMP-dc:Creator
+| Improperly formed structure for XMP-iptcExt:Creator
+| Writing XMP-pdf:Creator if tag exists
+| Writing XMP-photoshop:AuthorsPosition
+| Writing XMP-photoshop:CaptionWriter
+| Writing XMP-photoshop:Category
+| Writing XMP-photoshop:City
+| Writing XMP-photoshop:Country
+| Writing XMP-photoshop:Credit
+| Writing XMP-photoshop:DateCreated
+| Writing XMP-photoshop:Headline
+| Writing XMP-photoshop:Instructions
+| Writing XMP-photoshop:Source
+| Writing XMP-photoshop:State
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:TransmissionReference
+| Writing XMP-photoshop:Urgency
+Exif::Main Make: WriteGroup=IFD0 WantGroup=exif Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Make: WriteGroup=IFD0 WantGroup=exif Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+Exif::Main XResolution: WriteGroup=IFD1 WantGroup=IFD1 Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main YResolution: WriteGroup=IFD1 WantGroup=IFD1 Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main ResolutionUnit: WriteGroup=IFD1 WantGroup=IFD1 Value=[2] IsCreating=1 CreateGroups=EXIF
+APP12::Ducky Comment: WriteGroup=Ducky Value=["\x00\x00\x00 \x00\xa9\x00 \x00P\x00h\x00o\x00t\x00o\x00S\x00t\x00u\x00d\x00i\x00o\x00 \x00U\x00n\x00i\x00c\x00o\x00d\x00e\x00 \x00c\x00o\x00m\x00m\x00e\x00n\x00t\x00\x0d\x00\n"]
+MIE::Doc Comment: WriteGroup=MIE-Doc Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+PNG::TextualData Comment: WriteGroup=PNG Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+QuickTime::Keys Comment: WriteGroup=Keys Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"]
+QuickTime::UserData Comment: WriteGroup=UserData Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"]
+QuickTime::ItemList Comment: WriteGroup=ItemList Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+Extra Comment: WriteGroup=Comment Value=["\xc2\xa9 PhotoStudio Unicode comment\x0d\n"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+GIF::Extensions ICC_Profile: WriteGroup=GIF Value=[<560 bytes, MD5 33bc7f1c156fa0d72f8f717ae5886bd4>]
+Extra ICC_Profile: WriteGroup=ICC_Profile Value=[<560 bytes, MD5 33bc7f1c156fa0d72f8f717ae5886bd4>] IsCreating=1 CreateGroups=ICC_Profile
+XMP::dc Description: WriteGroup=XMP WantGroup=xmp-dc Value=["UTF-16 (big-endian) encoded XMP"] IsCreating=1 CreateGroups=XMP
+XMP::dc Rights: WriteGroup=XMP WantGroup=xmp-dc Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=xmp-dc Value=[ExifTool Test XMP] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp-dc Value=["Test IPTC picture"] IsCreating=1 CreateGroups=XMP
+XMP::dc Creator: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Creator: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"]
+XMP::photoshop AuthorsPosition: WriteGroup=XMP WantGroup=xmp-photoshop Value=["My Position"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop CaptionWriter: WriteGroup=XMP WantGroup=xmp-photoshop Value=["I wrote it"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Category: WriteGroup=XMP WantGroup=xmp-photoshop Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::photoshop City: WriteGroup=XMP WantGroup=xmp-photoshop Value=[Kingston] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Country: WriteGroup=XMP WantGroup=xmp-photoshop Value=[Canada] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Credit: WriteGroup=XMP WantGroup=xmp-photoshop Value=["My Credit"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop DateCreated: WriteGroup=XMP WantGroup=xmp-photoshop Value=[2004-02-26] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Headline: WriteGroup=XMP WantGroup=xmp-photoshop Value=["No headline"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Instructions: WriteGroup=XMP WantGroup=xmp-photoshop Value=["What instructions"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Source: WriteGroup=XMP WantGroup=xmp-photoshop Value=["I'm the source"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop State: WriteGroup=XMP WantGroup=xmp-photoshop Value=[Ont] IsCreating=1 CreateGroups=XMP
+XMP::photoshop SupplementalCategories: WriteGroup=XMP WantGroup=xmp-photoshop Value=[amazing image utilities] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::photoshop TransmissionReference: WriteGroup=XMP WantGroup=xmp-photoshop Value=["What is a transmission reference?"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Urgency: WriteGroup=XMP WantGroup=xmp-photoshop Value=[8] IsCreating=1 CreateGroups=XMP
+
+## Wildcards
+> file t/images/ExifTool.jpg *Date* EXIF:*Resolution
+CreateDate = "2001:05:19 18:36:41"
+Date = "2013:09:01 20:12:19"
+DateCreated = 2004:02:26
+DateCreated (1) = 2004:02:26
+DateCreated (2) = 2005:12:23
+DateTimeOriginal = "1998:05:01 21:33:18"
+DateTimeOriginal (1) = "2001:05:19 18:36:41"
+DateTimeOriginal (2) = "1998:12:31 15:17:20"
+FocalPlaneXResolution = 3053
+FocalPlaneYResolution = 3053
+ModifyDate = "2004:02:26 09:36:46"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (1) = 72
+XResolution (3) = 72
+YResolution (1) = 72
+YResolution (3) = 72
+| Writing MIE-Doc:DateTimeOriginal
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing UserData:DateTimeOriginal
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal
+| Writing XMP-photoshop:DateCreated if tag exists
+| Writing IPTC:DateCreated
+| Writing MIE-Doc:DateTimeOriginal
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing UserData:DateTimeOriginal
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal
+| Writing XMP-photoshop:DateCreated if tag exists
+| Writing IPTC:DateCreated
+| Sorry, File:FileModifyDate is unsafe for writing
+| Sorry, FileAccessDate is not writable
+| Sorry, FileInodeChangeDate is not writable
+| Writing PDF:ModifyDate if tag exists
+| Writing MIE-Doc:ModifyDate
+| Writing PNG:ModifyDate
+| Writing PostScript:ModifyDate
+| Writing QuickTime:ModifyDate if tag exists
+| Writing XMP-dcterms:ModifyDate if tag exists
+| Writing XMP-xmp:ModifyDate if tag exists
+| Writing IFD0:ModifyDate
+| Writing PDF:CreateDate if tag exists
+| Writing MIE-Doc:CreateDate
+| Writing PNG:CreateDate
+| Writing PostScript:CreateDate
+| Writing QuickTime:CreateDate if tag exists
+| Writing XMP-dcterms:CreateDate if tag exists
+| Writing XMP-xmp:CreateDate if tag exists
+| Writing ExifIFD:CreateDate
+| Writing MIE-Doc:DateTimeOriginal
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing UserData:DateTimeOriginal
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal
+| Sorry, ProfileDateTime is not writable
+| Sorry, ExtensionCreateDate is not writable
+| Sorry, ExtensionModifyDate is not writable
+| Writing Pentax:Date if tag exists
+| Writing XMP-dc:Date
+| Writing XMP-photoshop:DateCreated if tag exists
+| Writing IPTC:DateCreated
+| Writing IFD0:XResolution
+| Writing IFD0:YResolution
+| Writing IFD0:XResolution
+| Writing IFD0:YResolution
+| Writing ExifIFD:FocalPlaneXResolution
+| Writing ExifIFD:FocalPlaneYResolution
+> file t/images/ExifTool.jpg ExifIFD:?ode IFD0:x*
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (3) = 72
+| Writing IFD0:XResolution
+> file t/images/ExifTool.jpg IFD?:Software *:Orientation XMP-*:Title
+Orientation = "Horizontal (normal)"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Sorry, CIFF:Orientation doesn't exist or isn't writable
+| Writing IFD0:Orientation
+| Writing IFD0:Orientation
+PDF::Info ModifyDate: WriteGroup=PDF Value=["2004:02:26 09:36:46"]
+MIE::Doc ModifyDate: WriteGroup=MIE-Doc Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+PNG::Main ModifyDate: WriteGroup=PNG Value=["\x07\xd4\x02\x1a\x09$."] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+PostScript::Main ModifyDate: WriteGroup=PostScript Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+QuickTime::MovieHeader ModifyDate: WriteGroup=QuickTime Value=[3160633006]
+XMP::dcterms ModifyDate: WriteGroup=XMP Value=[2004-02-26T09:36:46]
+XMP::xmp ModifyDate: WriteGroup=XMP Value=[2004-02-26T09:36:46]
+Exif::Main ModifyDate: WriteGroup=IFD0 Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+PDF::Info CreateDate: WriteGroup=PDF Value=["2001:05:19 18:36:41"]
+MIE::Doc CreateDate: WriteGroup=MIE-Doc Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+PNG::TextualData CreateDate: WriteGroup=PNG Value=[2001-05-19T18:36:41] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+PostScript::Main CreateDate: WriteGroup=PostScript Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+QuickTime::MovieHeader CreateDate: WriteGroup=QuickTime Value=[3073142201]
+XMP::dcterms CreateDate: WriteGroup=XMP Value=[2001-05-19T18:36:41]
+XMP::xmp CreateDate: WriteGroup=XMP Value=[2001-05-19T18:36:41]
+Exif::Main CreateDate: WriteGroup=ExifIFD Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,PostScript
+MIE::Doc DateTimeOriginal: WriteGroup=MIE-Doc Value=["1998:05:01 21:33:18"] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+QuickTime::Main DateTimeOriginal: WriteGroup=QuickTime Value=["1998-05-01 21:33:18-04:00"]
+QuickTime::UserData DateTimeOriginal: WriteGroup=UserData Value=[1998-05-01T21:33:18-0400] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+CanonRaw::TimeStamp DateTimeOriginal: WriteGroup=MakerNotes Value=[894058398]
+Kodak::Type9 DateTimeOriginal: WriteGroup=MakerNotes Value=["1998/05/01 21:33:18\x00"]
+Reconyx::HyperFire DateTimeOriginal: WriteGroup=MakerNotes Value=["18 33 21 05 01 1998"]
+Reconyx::HyperFire2 DateTimeOriginal: WriteGroup=MakerNotes Value=["18 33 21 01 05 1998"]
+Reconyx::HyperFire4K DateTimeOriginal: WriteGroup=MakerNotes Value=["\x12!\x15\x01\x05\xce\x07"]
+Reconyx::MicroFire DateTimeOriginal: WriteGroup=MakerNotes Value=["18 33 21 05 01 1998"]
+XMP::exif DateTimeOriginal: WriteGroup=XMP Value=[1998-05-01T21:33:18]
+Exif::Main DateTimeOriginal: WriteGroup=ExifIFD Value=["1998:05:01 21:33:18"] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+Pentax::Main Date: WriteGroup=MakerNotes Value=["\x07\xdd\x09\x01"]
+XMP::dc Date: WriteGroup=XMP Value=[2013-09-01T20:12:19] IsCreating=1 CreateGroups=XMP
+XMP::photoshop DateCreated: WriteGroup=XMP Value=[2004-02-26]
+IPTC::ApplicationRecord DateCreated: WriteGroup=IPTC Value=[20040226] IsCreating=1 CreateGroups=IPTC
+Exif::Main YResolution: WriteGroup=IFD0 WantGroup=exif Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalPlaneXResolution: WriteGroup=ExifIFD WantGroup=exif Value=[3053] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalPlaneYResolution: WriteGroup=ExifIFD WantGroup=exif Value=[3053] IsCreating=1 CreateGroups=EXIF
+Exif::Main XResolution: WriteGroup=IFD0 WantGroup=IFD0 Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main Orientation: WriteGroup=IFD0 WantGroup=IFD0 Value=[1] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Orientation: WriteGroup=IFD0 WantGroup=IFD0 Value=[1] IsCreating=1 CreateGroups=EXIF
+
+## Exclusions
+> file t/images/ExifTool.jpg EXIF:all -EXIF:Make -IFD1:all -MakerNotes:all -ExifIFD:*Date* -UserComment
+ApertureValue (1) = 3.5
+Artist = "Phil Harvey"
+BrightnessValue = 2
+ColorSpace (1) = sRGB
+Copyright (3) = "Copyright 2004 Phil Harvey"
+ExifImageHeight = 80
+ExifImageWidth = 100
+ExifVersion = 0210
+ExposureCompensation (1) = 0
+ExposureProgram = "Program AE"
+FNumber = 3.5
+FileSource = "Digital Camera"
+Flash = Fired
+FlashpixVersion = 0100
+FocalLength = "6.0 mm"
+FocalPlaneResolutionUnit = cm
+FocalPlaneXResolution = 3053
+FocalPlaneYResolution = 3053
+ISO = 100
+ImageDescription = "A witty caption"
+MakerNoteCanon = &"\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"
+MaxApertureValue = 3.5
+MeteringMode = Multi-segment
+Model (1) = FinePix2400Zoom
+ModifyDate = "2004:02:26 09:36:46"
+Orientation = "Horizontal (normal)"
+Orientation (1) = "Horizontal (normal)"
+ResolutionUnit (3) = inches
+SceneType = "Directly photographed"
+SensingMethod = "One-chip color area"
+ShutterSpeedValue (1) = 1/64
+Software = "Adobe Photoshop 7.0"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (3) = 72
+YResolution (3) = 72
+| Writing IFD0:Model
+| Writing IFD0:Model
+| Writing IFD0:XResolution
+| Writing IFD0:YResolution
+| Writing IFD0:ResolutionUnit
+| Writing IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+| Writing ExifIFD:ShutterSpeedValue
+| Writing ExifIFD:ApertureValue
+| Writing ExifIFD:ExposureCompensation
+| Writing ExifIFD:ColorSpace
+| Writing IFD0:Orientation
+| Writing IFD0:Orientation
+| Writing IFD0:ImageDescription
+| Writing IFD0:Orientation
+| Writing IFD0:Orientation
+| Writing IFD0:Software
+| Writing IFD0:ModifyDate
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Sorry, IFD0:YCbCrPositioning is unsafe for writing
+| Writing ExifIFD:FNumber
+| Writing ExifIFD:ExposureProgram
+| Writing ExifIFD:ISO
+| Writing IFD0:ISO
+| Writing IFD0:ISO
+| Writing ExifIFD:ExifVersion
+| Sorry, ExifIFD:ComponentsConfiguration is unsafe for writing
+| Sorry, ExifIFD:CompressedBitsPerPixel is unsafe for writing
+| Writing ExifIFD:BrightnessValue
+| Writing ExifIFD:MaxApertureValue
+| Writing ExifIFD:MeteringMode
+| Writing ExifIFD:Flash
+| Writing ExifIFD:FocalLength
+| Writing ExifIFD:FlashpixVersion
+| Writing ExifIFD:ExifImageWidth
+| Writing ExifIFD:ExifImageHeight
+| Writing ExifIFD:FocalPlaneXResolution
+| Writing ExifIFD:FocalPlaneYResolution
+| Writing ExifIFD:FocalPlaneResolutionUnit
+| Writing ExifIFD:SensingMethod
+| Writing ExifIFD:FileSource
+| Writing ExifIFD:SceneType
+| Writing ExifIFD:MakerNoteCanon
+> file t/images/XMP.jpg all:all -XMP-xmpMM:all -EXIF:all -ICC_Profile
+AuthorsPosition = "My Position"
+CaptionWriter = "I wrote it"
+Category = 1
+City = Kingston
+Country = Canada
+Creator = ["Phil Harvey"]
+Credit = "My Credit"
+DateCreated = 2004:02:26
+Description = "UTF-16 (big-endian) encoded XMP"
+ExifByteOrder = "Little-endian (Intel, II)"
+Headline = "No headline"
+Instructions = "What instructions"
+JobRef = [{Name="My Job"}]
+Marked = False
+ResolutionUnit (1) = inches
+Rights = "Copyright 2004 Phil Harvey"
+Source = "I'm the source"
+State = Ont
+Subject = [ExifTool Test XMP]
+SupplementalCategories = [amazing image utilities]
+Title = "Test IPTC picture"
+TransmissionReference = "What is a transmission reference?"
+Urgency = "8 (least urgent)"
+WebStatement = https://exiftool.org/
+XResolution (1) = 72
+YResolution (1) = 72
+| Writing JFIF:ResolutionUnit
+| Writing JFIF:XResolution
+| Writing JFIF:YResolution
+| Sorry, ExifTool:ExifToolVersion doesn't exist or isn't writable
+| Sorry, ExifTool:Now doesn't exist or isn't writable
+| Sorry, ExifTool:NewGUID doesn't exist or isn't writable
+| Sorry, ExifTool:NewUUID doesn't exist or isn't writable
+| Sorry, ExifTool:FileSequence doesn't exist or isn't writable
+| Sorry, File:FileName is unsafe for writing
+| Sorry, System:BaseName doesn't exist or isn't writable
+| Sorry, File:Directory is unsafe for writing
+| Sorry, System:FilePath doesn't exist or isn't writable
+| Sorry, System:FileSize doesn't exist or isn't writable
+| Sorry, File:FileModifyDate is unsafe for writing
+| Sorry, System:FileAccessDate doesn't exist or isn't writable
+| Sorry, System:FileInodeChangeDate doesn't exist or isn't writable
+| Sorry, File:FilePermissions is unsafe for writing
+| Sorry, System:FileAttributes doesn't exist or isn't writable
+| Sorry, System:FileDeviceNumber doesn't exist or isn't writable
+| Sorry, System:FileInodeNumber doesn't exist or isn't writable
+| Sorry, System:FileHardLinks doesn't exist or isn't writable
+| Sorry, File:FileUserID is unsafe for writing
+| Sorry, File:FileGroupID is unsafe for writing
+| Sorry, System:FileDeviceID doesn't exist or isn't writable
+| Sorry, System:FileBlockSize doesn't exist or isn't writable
+| Sorry, System:FileBlockCount doesn't exist or isn't writable
+| Sorry, File:FileType doesn't exist or isn't writable
+| Sorry, File:FileTypeExtension doesn't exist or isn't writable
+| Sorry, File:MIMEType doesn't exist or isn't writable
+| Sorry, JFIF:JFIFVersion doesn't exist or isn't writable
+| Writing File:ExifByteOrder
+| Sorry, XMP-x:XMPToolkit is unsafe for writing
+| Sorry, XMP-rdf:About is unsafe for writing
+| Writing XMP-dc:Creator
+| Writing XMP-dc:Description
+| Writing XMP-dc:Rights
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Title
+| Writing XMP-photoshop:AuthorsPosition
+| Writing XMP-photoshop:CaptionWriter
+| Writing XMP-photoshop:Category
+| Writing XMP-photoshop:City
+| Writing XMP-photoshop:Country
+| Writing XMP-photoshop:Credit
+| Writing XMP-photoshop:DateCreated
+| Writing XMP-photoshop:Headline
+| Writing XMP-photoshop:Instructions
+| Writing XMP-photoshop:Source
+| Writing XMP-photoshop:State
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:SupplementalCategories
+| Writing XMP-photoshop:TransmissionReference
+| Writing XMP-photoshop:Urgency
+| Writing XMP-xmpBJ:JobRef
+| Sorry, XMP-xmpBJ:JobRefName is unsafe for writing
+| Writing XMP-xmpRights:Marked
+| Writing XMP-xmpRights:WebStatement
+| Sorry, ICC-header:ProfileCMMType doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileVersion doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileClass doesn't exist or isn't writable
+| Sorry, ICC-header:ColorSpaceData doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileConnectionSpace doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileDateTime doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileFileSignature doesn't exist or isn't writable
+| Sorry, ICC-header:PrimaryPlatform doesn't exist or isn't writable
+| Sorry, ICC-header:CMMFlags doesn't exist or isn't writable
+| Sorry, ICC-header:DeviceManufacturer doesn't exist or isn't writable
+| Sorry, ICC-header:DeviceModel doesn't exist or isn't writable
+| Sorry, ICC-header:DeviceAttributes doesn't exist or isn't writable
+| Sorry, ICC-header:RenderingIntent doesn't exist or isn't writable
+| Sorry, ICC-header:ConnectionSpaceIlluminant doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileCreator doesn't exist or isn't writable
+| Sorry, ICC-header:ProfileID doesn't exist or isn't writable
+| Sorry, ICC_Profile:ProfileCopyright doesn't exist or isn't writable
+| Sorry, ICC_Profile:ProfileDescription doesn't exist or isn't writable
+| Sorry, ICC_Profile:MediaWhitePoint doesn't exist or isn't writable
+| Sorry, ICC_Profile:MediaBlackPoint doesn't exist or isn't writable
+| Sorry, ICC_Profile:RedMatrixColumn doesn't exist or isn't writable
+| Sorry, ICC_Profile:GreenMatrixColumn doesn't exist or isn't writable
+| Sorry, ICC_Profile:BlueMatrixColumn doesn't exist or isn't writable
+| Sorry, ICC_Profile:DeviceMfgDesc doesn't exist or isn't writable
+| Sorry, ICC_Profile:DeviceModelDesc doesn't exist or isn't writable
+| Sorry, ICC_Profile:ViewingCondDesc doesn't exist or isn't writable
+| Sorry, ICC-view:ViewingCondIlluminant doesn't exist or isn't writable
+| Sorry, ICC-view:ViewingCondSurround doesn't exist or isn't writable
+| Sorry, ICC-view:ViewingCondIlluminantType doesn't exist or isn't writable
+| Sorry, ICC_Profile:Luminance doesn't exist or isn't writable
+| Sorry, ICC-meas:MeasurementObserver doesn't exist or isn't writable
+| Sorry, ICC-meas:MeasurementBacking doesn't exist or isn't writable
+| Sorry, ICC-meas:MeasurementGeometry doesn't exist or isn't writable
+| Sorry, ICC-meas:MeasurementFlare doesn't exist or isn't writable
+| Sorry, ICC-meas:MeasurementIlluminant doesn't exist or isn't writable
+| Sorry, ICC_Profile:Technology doesn't exist or isn't writable
+| Sorry, ICC_Profile:RedTRC doesn't exist or isn't writable
+| Sorry, ICC_Profile:GreenTRC doesn't exist or isn't writable
+| Sorry, ICC_Profile:BlueTRC doesn't exist or isn't writable
+| Sorry, Adobe:DCTEncodeVersion doesn't exist or isn't writable
+| Sorry, Adobe:APP14Flags0 doesn't exist or isn't writable
+| Sorry, Adobe:APP14Flags1 doesn't exist or isn't writable
+| Sorry, Adobe:ColorTransform doesn't exist or isn't writable
+| Sorry, File:ImageWidth doesn't exist or isn't writable
+| Sorry, File:ImageHeight doesn't exist or isn't writable
+| Sorry, File:EncodingProcess doesn't exist or isn't writable
+| Sorry, File:BitsPerSample doesn't exist or isn't writable
+| Sorry, File:ColorComponents doesn't exist or isn't writable
+| Sorry, File:YCbCrSubSampling doesn't exist or isn't writable
+| Sorry, Composite:Aperture doesn't exist or isn't writable
+| Sorry, Composite:ShutterSpeed doesn't exist or isn't writable
+| Sorry, Composite:ImageSize doesn't exist or isn't writable
+| Sorry, Composite:LightValue doesn't exist or isn't writable
+| Sorry, Composite:Megapixels doesn't exist or isn't writable
+| Sorry, Composite:FocalLength35efl doesn't exist or isn't writable
+| Sorry, ExifTool:ProcessingTime doesn't exist or isn't writable
+> file t/images/XMP.jpg -all:all
+Exif::Main Model: WriteGroup=IFD0 WantGroup=exif Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Model: WriteGroup=IFD0 WantGroup=exif Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+Exif::Main XResolution: WriteGroup=IFD0 WantGroup=exif Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main YResolution: WriteGroup=IFD0 WantGroup=exif Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main ResolutionUnit: WriteGroup=IFD0 WantGroup=exif Value=[2] IsCreating=1 CreateGroups=EXIF
+Exif::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=["Copyright 2004 Phil Harvey"] IsCreating=0
+Exif::Main ShutterSpeedValue: WriteGroup=ExifIFD WantGroup=exif Value=[6] IsCreating=1 CreateGroups=EXIF
+Exif::Main ApertureValue: WriteGroup=ExifIFD WantGroup=exif Value=[3.61470984411521] IsCreating=1 CreateGroups=EXIF
+Exif::Main ExposureCompensation: WriteGroup=ExifIFD WantGroup=exif Value=[0] IsCreating=1 CreateGroups=EXIF
+Exif::Main ColorSpace: WriteGroup=ExifIFD WantGroup=exif Value=[1] IsCreating=1 CreateGroups=EXIF
+Exif::Main ImageDescription: WriteGroup=IFD0 WantGroup=exif Value=["A witty caption"] IsCreating=1 CreateGroups=EXIF
+Exif::Main Orientation: WriteGroup=IFD0 WantGroup=exif Value=[1] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Orientation: WriteGroup=IFD0 WantGroup=exif Value=[1] IsCreating=1 CreateGroups=EXIF
+Exif::Main Software: WriteGroup=IFD0 WantGroup=exif Value=["Adobe Photoshop 7.0"] IsCreating=1 CreateGroups=EXIF
+Exif::Main ModifyDate: WriteGroup=IFD0 WantGroup=exif Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=EXIF
+Exif::Main Artist: WriteGroup=IFD0 WantGroup=exif Value=["Phil Harvey"] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: WriteGroup=IFD0 WantGroup=exif Value=["Phil Harvey"] IsCreating=0
+Exif::Main FNumber: WriteGroup=ExifIFD WantGroup=exif Value=[3.5] IsCreating=1 CreateGroups=EXIF
+Exif::Main ExposureProgram: WriteGroup=ExifIFD WantGroup=exif Value=[2] IsCreating=1 CreateGroups=EXIF
+Exif::Main ISO: WriteGroup=ExifIFD WantGroup=exif Value=[100] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main ISO: WriteGroup=IFD0 WantGroup=exif Value=[100] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main ISO: WriteGroup=IFD0 WantGroup=exif Value=[100] IsCreating=1 CreateGroups=EXIF
+Exif::Main ExifVersion: WriteGroup=ExifIFD WantGroup=exif Value=[0210] IsCreating=1 CreateGroups=EXIF
+Exif::Main BrightnessValue: WriteGroup=ExifIFD WantGroup=exif Value=[2] IsCreating=1 CreateGroups=EXIF
+Exif::Main MaxApertureValue: WriteGroup=ExifIFD WantGroup=exif Value=[3.61470984411521] IsCreating=1 CreateGroups=EXIF
+Exif::Main MeteringMode: WriteGroup=ExifIFD WantGroup=exif Value=[5] IsCreating=1 CreateGroups=EXIF
+Exif::Main Flash: WriteGroup=ExifIFD WantGroup=exif Value=[1] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalLength: WriteGroup=ExifIFD WantGroup=exif Value=[6.0] IsCreating=1 CreateGroups=EXIF
+Exif::Main FlashpixVersion: WriteGroup=ExifIFD WantGroup=exif Value=[0100] IsCreating=1 CreateGroups=EXIF
+Exif::Main ExifImageWidth: WriteGroup=ExifIFD WantGroup=exif Value=[100] IsCreating=1 CreateGroups=EXIF
+Exif::Main ExifImageHeight: WriteGroup=ExifIFD WantGroup=exif Value=[80] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalPlaneXResolution: WriteGroup=ExifIFD WantGroup=exif Value=[3053] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalPlaneYResolution: WriteGroup=ExifIFD WantGroup=exif Value=[3053] IsCreating=1 CreateGroups=EXIF
+Exif::Main FocalPlaneResolutionUnit: WriteGroup=ExifIFD WantGroup=exif Value=[3] IsCreating=1 CreateGroups=EXIF
+Exif::Main SensingMethod: WriteGroup=ExifIFD WantGroup=exif Value=[2] IsCreating=1 CreateGroups=EXIF
+Exif::Main FileSource: WriteGroup=ExifIFD WantGroup=exif Value=["\x03"] IsCreating=1 CreateGroups=EXIF
+Exif::Main SceneType: WriteGroup=ExifIFD WantGroup=exif Value=["\x01"] IsCreating=1 CreateGroups=EXIF
+Exif::Main MakerNoteCanon: WriteGroup=ExifIFD WantGroup=exif Value=["\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"] IsCreating=1 CreateGroups=EXIF
+JFIF::Main ResolutionUnit: WriteGroup=JFIF WantGroup=JFIF Value=[1] IsCreating=1 CreateGroups=JFIF
+JFIF::Main XResolution: WriteGroup=JFIF WantGroup=JFIF Value=[72] IsCreating=1 CreateGroups=JFIF
+JFIF::Main YResolution: WriteGroup=JFIF WantGroup=JFIF Value=[72] IsCreating=1 CreateGroups=JFIF
+Extra ExifByteOrder: WriteGroup=File WantGroup=File Value=[II] IsCreating=1 CreateGroups=File
+XMP::dc Creator: WriteGroup=XMP WantGroup=XMP-dc Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::dc Description: WriteGroup=XMP WantGroup=XMP-dc Value=["UTF-16 (big-endian) encoded XMP"] IsCreating=1 CreateGroups=XMP
+XMP::dc Rights: WriteGroup=XMP WantGroup=XMP-dc Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=XMP-dc Value=[ExifTool Test XMP] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::dc Title: WriteGroup=XMP WantGroup=XMP-dc Value=["Test IPTC picture"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop AuthorsPosition: WriteGroup=XMP WantGroup=XMP-photoshop Value=["My Position"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop CaptionWriter: WriteGroup=XMP WantGroup=XMP-photoshop Value=["I wrote it"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Category: WriteGroup=XMP WantGroup=XMP-photoshop Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::photoshop City: WriteGroup=XMP WantGroup=XMP-photoshop Value=[Kingston] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Country: WriteGroup=XMP WantGroup=XMP-photoshop Value=[Canada] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Credit: WriteGroup=XMP WantGroup=XMP-photoshop Value=["My Credit"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop DateCreated: WriteGroup=XMP WantGroup=XMP-photoshop Value=[2004-02-26] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Headline: WriteGroup=XMP WantGroup=XMP-photoshop Value=["No headline"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Instructions: WriteGroup=XMP WantGroup=XMP-photoshop Value=["What instructions"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Source: WriteGroup=XMP WantGroup=XMP-photoshop Value=["I'm the source"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop State: WriteGroup=XMP WantGroup=XMP-photoshop Value=[Ont] IsCreating=1 CreateGroups=XMP
+XMP::photoshop SupplementalCategories: WriteGroup=XMP WantGroup=XMP-photoshop Value=[amazing image utilities] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::photoshop TransmissionReference: WriteGroup=XMP WantGroup=XMP-photoshop Value=["What is a transmission reference?"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Urgency: WriteGroup=XMP WantGroup=XMP-photoshop Value=[8] IsCreating=1 CreateGroups=XMP
+XMP::xmpBJ JobRef: WriteGroup=XMP WantGroup=XMP-xmpBJ Value=[{name="My Job"}] IsCreating=1 CreateGroups=XMP
+XMP::xmpRights Marked: WriteGroup=XMP WantGroup=XMP-xmpRights Value=[False] IsCreating=1 CreateGroups=XMP
+XMP::xmpRights WebStatement: WriteGroup=XMP WantGroup=XMP-xmpRights Value=[https://exiftool.org/] IsCreating=1 CreateGroups=XMP
+
+## Other tags
+> file t/images/ExifTool.jpg Artist<Make EXIF:Copyright<IFD0:Model XMP:all<EXIF:all
+ApertureValue (1) = 3.5
+Artist = "Phil Harvey"
+BrightnessValue = 2
+ColorSpace (1) = sRGB
+ComponentsConfiguration = "Y, Cb, Cr, -"
+CompressedBitsPerPixel = 1.6
+Compression (1) = "JPEG (old-style)"
+Copyright (3) = "Copyright 2004 Phil Harvey"
+CreateDate = "2001:05:19 18:36:41"
+DateTimeOriginal (1) = "2001:05:19 18:36:41"
+ExifImageHeight = 80
+ExifImageWidth = 100
+ExifVersion = 0210
+ExposureCompensation (1) = 0
+ExposureProgram = "Program AE"
+FNumber = 3.5
+FileSource = "Digital Camera"
+FlashpixVersion = 0100
+FocalLength = "6.0 mm"
+FocalPlaneResolutionUnit = cm
+FocalPlaneXResolution = 3053
+FocalPlaneYResolution = 3053
+ISO = 100
+ImageDescription = "A witty caption"
+Make = Canon
+Make (1) = FUJIFILM
+MaxApertureValue = 3.5
+MeteringMode = Multi-segment
+Model (1) = FinePix2400Zoom
+ModifyDate = "2004:02:26 09:36:46"
+Orientation = "Horizontal (normal)"
+Orientation (1) = "Horizontal (normal)"
+ResolutionUnit (1) = inches
+ResolutionUnit (3) = inches
+SceneType = "Directly photographed"
+SensingMethod = "One-chip color area"
+ShutterSpeedValue (1) = 1/64
+Software = "Adobe Photoshop 7.0"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (1) = 72
+XResolution (3) = 72
+YCbCrPositioning = Co-sited
+YResolution (1) = 72
+YResolution (3) = 72
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model
+| Writing XMP-tiff:XResolution
+| Writing XMP-tiff:YResolution
+| Writing XMP-tiff:ResolutionUnit
+| Writing XMP-crd:Copyright if tag exists
+| Writing XMP-crs:Copyright if tag exists
+| Writing XMP-pdf:Copyright if tag exists
+| Writing XMP-pur:Copyright if tag exists
+| Writing XMP-tiff:Copyright
+| Writing XMP-xmpDM:Copyright if tag exists
+| Writing XMP-exif:DateTimeOriginal
+| Writing XMP-exif:ShutterSpeedValue
+| Writing XMP-exif:ApertureValue
+| Writing XMP-MP1:ExposureCompensation if tag exists
+| Writing XMP-exif:ExposureCompensation
+| Writing XMP-exif:ColorSpace
+| Writing XMP-tiff:Compression
+| Writing XMP-tiff:XResolution
+| Writing XMP-tiff:YResolution
+| Writing XMP-tiff:ResolutionUnit
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Writing XMP-tiff:Orientation
+| Writing XMP-tiff:ImageDescription
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Writing XMP-tiff:Orientation
+| Writing XMP-GDepth:Software if tag exists
+| Writing XMP-tiff:Software
+| Writing XMP-dcterms:ModifyDate if tag exists
+| Writing XMP-xmp:ModifyDate
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing XMP-tiff:YCbCrPositioning
+| Writing XMP-exif:FNumber
+| Writing XMP-exif:ExposureProgram
+| Writing XMP-exif:ISO
+| Writing XMP-exif:ExifVersion
+| Writing XMP-dcterms:CreateDate if tag exists
+| Writing XMP-xmp:CreateDate
+| Writing XMP-exif:ComponentsConfiguration
+| Writing XMP-exif:CompressedBitsPerPixel
+| Writing XMP-exif:BrightnessValue
+| Writing XMP-exif:MaxApertureValue
+| Writing XMP-exif:MeteringMode
+| Improperly formed structure for XMP-exif:Flash
+| Writing XMP-exif:FocalLength
+| Writing XMP-exif:FlashpixVersion
+| Writing XMP-exif:ExifImageWidth
+| Writing XMP-exif:ExifImageHeight
+| Writing XMP-exif:FocalPlaneXResolution
+| Writing XMP-exif:FocalPlaneYResolution
+| Writing XMP-exif:FocalPlaneResolutionUnit
+| Writing XMP-exif:SensingMethod
+| Writing XMP-exif:FileSource
+| Writing XMP-exif:SceneType
+| Sorry, xmp:ThumbnailOffset doesn't exist or isn't writable
+| Sorry, xmp:ThumbnailLength doesn't exist or isn't writable
+| Sorry, xmp:MakerNoteCanon doesn't exist or isn't writable
+> file t/images/ExifTool.jpg Comment<NoSuchTag XMP:Title<GPS:all
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+> file t/images/ExifTool.jpg Make>XMP:Subject Model>XMP:Subject "XMP-dc:Creator < Artist"
+Artist = "Phil Harvey"
+Make = Canon
+Make (1) = FUJIFILM
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Creator
+> file t/images/ExifTool.jpg "IPTC:Keywords < EXIF:*Date*"
+CreateDate = "2001:05:19 18:36:41"
+DateTimeOriginal (1) = "2001:05:19 18:36:41"
+ModifyDate = "2004:02:26 09:36:46"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+> file t/images/ExifTool.jpg XMP-dc:*<EXIF:Make
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Sorry, xmp-dc:Make doesn't exist or isn't writable
+> file t/images/ExifTool.jpg XMP-tiff:*<EXIF:Ma* all<EXIF:Model
+Make (1) = FUJIFILM
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing XMP-tiff:Make
+| Sorry, xmp-tiff:MaxApertureValue doesn't exist or isn't writable
+| Sorry, xmp-tiff:MakerNoteCanon doesn't exist or isn't writable
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model if tag exists
+| Writing IFD0:Model
+| Writing IFD0:Model
+> file t/images/ExifTool.jpg IFD1:all<IFD0:all
+Artist = "Phil Harvey"
+Copyright (3) = "Copyright 2004 Phil Harvey"
+ImageDescription = "A witty caption"
+Make (1) = FUJIFILM
+Model (1) = FinePix2400Zoom
+ModifyDate = "2004:02:26 09:36:46"
+Orientation = "Horizontal (normal)"
+ResolutionUnit (3) = inches
+Software = "Adobe Photoshop 7.0"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (3) = 72
+YResolution (3) = 72
+| Writing IFD1:Make
+| Writing IFD1:Make
+| Writing IFD1:Model
+| Writing IFD1:Model
+| Writing IFD1:XResolution
+| Writing IFD1:YResolution
+| Writing IFD1:ResolutionUnit
+| Writing IFD1:Copyright
+| Writing IFD1:Copyright if tag exists
+| Writing IFD1:ImageDescription
+| Writing IFD1:Orientation
+| Writing IFD1:Orientation
+| Writing IFD1:Software
+| Writing IFD1:ModifyDate
+| Writing IFD1:Artist
+| Writing IFD1:Artist if tag exists
+| Sorry, IFD1:YCbCrPositioning is unsafe for writing
+PNG::TextualData Artist: WriteGroup=PNG Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[Canon]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[Canon]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[Canon]
+Exif::Main Artist: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[Canon] IsCreating=0
+Exif::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=[FinePix2400Zoom] IsCreating=0
+XMP::pmi Make: WriteGroup=XMP WantGroup=xmp Value=[FUJIFILM]
+XMP::crd Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"]
+XMP::crs Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"]
+XMP::pdf Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"]
+XMP::pur Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"]
+XMP::tiff Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::xmpDM Copyright: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"]
+XMP::exif DateTimeOriginal: WriteGroup=XMP WantGroup=xmp Value=[2001-05-19T18:36:41] IsCreating=1 CreateGroups=XMP
+XMP::exif ShutterSpeedValue: WriteGroup=XMP WantGroup=xmp Value=[6/1] IsCreating=1 CreateGroups=XMP
+XMP::exif ApertureValue: WriteGroup=XMP WantGroup=xmp Value=[5357/1482] IsCreating=1 CreateGroups=XMP
+Microsoft::MP1 ExposureCompensation: WriteGroup=XMP WantGroup=xmp Value=[0]
+XMP::exif ExposureCompensation: WriteGroup=XMP WantGroup=xmp Value=[0/1] IsCreating=1 CreateGroups=XMP
+XMP::exif ColorSpace: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::tiff Compression: WriteGroup=XMP WantGroup=xmp Value=[6] IsCreating=1 CreateGroups=XMP
+XMP::tiff XResolution: WriteGroup=XMP WantGroup=xmp Value=[72/1] IsCreating=1 CreateGroups=XMP
+XMP::tiff YResolution: WriteGroup=XMP WantGroup=xmp Value=[72/1] IsCreating=1 CreateGroups=XMP
+XMP::tiff ResolutionUnit: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::tiff ImageDescription: WriteGroup=XMP WantGroup=xmp Value=["A witty caption"] IsCreating=1 CreateGroups=XMP
+XMP::tiff Orientation: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+Google::GDepth Software: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop 7.0"]
+XMP::tiff Software: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop 7.0"] IsCreating=1 CreateGroups=XMP
+XMP::dcterms ModifyDate: WriteGroup=XMP WantGroup=xmp Value=[2004-02-26T09:36:46]
+XMP::xmp ModifyDate: WriteGroup=XMP WantGroup=xmp Value=[2004-02-26T09:36:46] IsCreating=1 CreateGroups=XMP
+XMP::tiff Artist: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::xmpDM Artist: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"]
+XMP::tiff YCbCrPositioning: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::exif FNumber: WriteGroup=XMP WantGroup=xmp Value=[7/2] IsCreating=1 CreateGroups=XMP
+XMP::exif ExposureProgram: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::exif ISO: WriteGroup=XMP WantGroup=xmp Value=[100] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifVersion: WriteGroup=XMP WantGroup=xmp Value=[0210] IsCreating=1 CreateGroups=XMP
+XMP::dcterms CreateDate: WriteGroup=XMP WantGroup=xmp Value=[2001-05-19T18:36:41]
+XMP::xmp CreateDate: WriteGroup=XMP WantGroup=xmp Value=[2001-05-19T18:36:41] IsCreating=1 CreateGroups=XMP
+XMP::exif ComponentsConfiguration: WriteGroup=XMP WantGroup=xmp Value=[1 2 3 0] IsCreating=1 CreateGroups=XMP
+XMP::exif CompressedBitsPerPixel: WriteGroup=XMP WantGroup=xmp Value=[8/5] IsCreating=1 CreateGroups=XMP
+XMP::exif BrightnessValue: WriteGroup=XMP WantGroup=xmp Value=[2/1] IsCreating=1 CreateGroups=XMP
+XMP::exif MaxApertureValue: WriteGroup=XMP WantGroup=xmp Value=[5357/1482] IsCreating=1 CreateGroups=XMP
+XMP::exif MeteringMode: WriteGroup=XMP WantGroup=xmp Value=[5] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalLength: WriteGroup=XMP WantGroup=xmp Value=[6/1] IsCreating=1 CreateGroups=XMP
+XMP::exif FlashpixVersion: WriteGroup=XMP WantGroup=xmp Value=[0100] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifImageWidth: WriteGroup=XMP WantGroup=xmp Value=[100] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifImageHeight: WriteGroup=XMP WantGroup=xmp Value=[80] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneXResolution: WriteGroup=XMP WantGroup=xmp Value=[3053/1] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneYResolution: WriteGroup=XMP WantGroup=xmp Value=[3053/1] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneResolutionUnit: WriteGroup=XMP WantGroup=xmp Value=[3] IsCreating=1 CreateGroups=XMP
+XMP::exif SensingMethod: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::exif FileSource: WriteGroup=XMP WantGroup=xmp Value=[3] IsCreating=1 CreateGroups=XMP
+XMP::exif SceneType: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Subject: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"]
+XMP::xmpMM Subject: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"]
+XMP::dc Creator: WriteGroup=XMP WantGroup=xmp-dc Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC WantGroup=iptc Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=IPTC
+XMP::tiff Make: WriteGroup=XMP WantGroup=xmp-tiff Value=[FUJIFILM] IsCreating=1 CreateGroups=XMP
+MIE::Camera Model: WriteGroup=MIE-Camera Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PNG::TextualData Model: WriteGroup=PNG Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+QuickTime::Keys Model: WriteGroup=Keys Value=[FinePix2400Zoom]
+QuickTime::UserData Model: WriteGroup=UserData Value=[FinePix2400Zoom]
+QuickTime::UserData Model: WriteGroup=UserData Value=[FinePix2400Zoom]
+QuickTime::UserData Model: WriteGroup=UserData Value=[FinePix2400Zoom]
+QuickTime::UserData Model: WriteGroup=UserData Value=[FinePix2400Zoom]
+QuickTime::UserData Model: WriteGroup=UserData Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+CanonRaw::MakeModel Model: WriteGroup=MakerNotes Value=[FinePix2400Zoom]
+Pentax::Main Model: WriteGroup=MakerNotes Value=[FinePix2400Zoom]
+Sigma::Main Model: WriteGroup=MakerNotes Value=[FinePix2400Zoom]
+Google::GDepth Model: WriteGroup=XMP Value=[FinePix2400Zoom]
+XMP::pmi Model: WriteGroup=XMP Value=[FinePix2400Zoom]
+XMP::tiff Model: WriteGroup=XMP Value=[FinePix2400Zoom]
+Exif::Main Model: WriteGroup=IFD0 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PanasonicRaw::Main Model: WriteGroup=IFD0 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+Exif::Main Make: WriteGroup=IFD1 WantGroup=IFD1 Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Make: WriteGroup=IFD1 WantGroup=IFD1 Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+Exif::Main Model: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Model: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+Exif::Main XResolution: WriteGroup=IFD1 WantGroup=IFD1 Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main YResolution: WriteGroup=IFD1 WantGroup=IFD1 Value=[72] IsCreating=1 CreateGroups=EXIF
+Exif::Main ResolutionUnit: WriteGroup=IFD1 WantGroup=IFD1 Value=[2] IsCreating=1 CreateGroups=EXIF
+Exif::Main Copyright: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Copyright: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=["Copyright 2004 Phil Harvey"] IsCreating=0
+Exif::Main ImageDescription: WriteGroup=IFD1 WantGroup=IFD1 Value=["A witty caption"] IsCreating=1 CreateGroups=EXIF
+Exif::Main Orientation: WriteGroup=IFD1 WantGroup=IFD1 Value=[1] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Orientation: WriteGroup=IFD1 WantGroup=IFD1 Value=[1] IsCreating=1 CreateGroups=EXIF
+Exif::Main Software: WriteGroup=IFD1 WantGroup=IFD1 Value=["Adobe Photoshop 7.0"] IsCreating=1 CreateGroups=EXIF
+Exif::Main ModifyDate: WriteGroup=IFD1 WantGroup=IFD1 Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=EXIF
+Exif::Main Artist: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=["Phil Harvey"] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: #2 WriteGroup=IFD1 WantGroup=IFD1 Value=["Phil Harvey"] IsCreating=0
+
+## Numbers, and adding values
+> file t/images/ExifTool.jpg Orientation#<Orientation XMP:Orientation<Orientation# XMP:Flash#
+Orientation = 1
+Orientation (1) = 1
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Not an integer for IFD0:Orientation"
+Warning (3) = "Not an integer for IFD0:Orientation"
+Warning (4) = "Can't convert XMP-pmi:Orientation (not in PrintConv)"
+Warning (5) = "Can't convert XMP-pmi:Orientation (not in PrintConv)"
+| Argument "Horizontal (normal)" isn't numeric in subtraction (-) in Mini:Orientation (ValueConvInv)
+| Writing XMP-pmi:Orientation if tag exists
+| Not an integer for XMP-tiff:Orientation
+| Not an integer for IFD0:Orientation
+| Not an integer for IFD0:Orientation
+| Argument "Horizontal (normal)" isn't numeric in subtraction (-) in Mini:Orientation (ValueConvInv)
+| Writing XMP-pmi:Orientation if tag exists
+| Not an integer for XMP-tiff:Orientation
+| Not an integer for IFD0:Orientation
+| Not an integer for IFD0:Orientation
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Writing XMP-tiff:Orientation
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Writing XMP-tiff:Orientation
+> file t/images/ExifTool.jpg +XMP:Subject<Make Subject+<Model -XMP:Subject-<Artist
+Make = Canon
+Make (1) = FUJIFILM
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Shift value for XMP-pdf:Subject is not a number"
+Warning (3) = "Shift value for XMP-pdf:Subject is not a number"
+Warning (4) = "Sorry, -xmp:Subject doesn't exist or isn't writable"
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Shift value for PDF:Subject is not a number
+| Shift value for PostScript:Subject is not a number
+| Adding XMP-dc:Subject
+| Shift value for XMP-pdf:Subject is not a number
+| Adding XMP-xmpMM:Subject if tag exists
+| Shift value for PDF:Subject is not a number
+| Shift value for PostScript:Subject is not a number
+| Adding XMP-dc:Subject
+| Shift value for XMP-pdf:Subject is not a number
+| Adding XMP-xmpMM:Subject if tag exists
+| Sorry, -xmp:Subject doesn't exist or isn't writable
+> file t/images/ExifTool.jpg +Keywords<Make +Keywords<Model +Keywords<Software
+Make = Canon
+Make (1) = FUJIFILM
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Software = "Adobe Photoshop 7.0"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+| Writing PDF:Keywords if tag exists
+| Writing MIE-Doc:Keywords
+| Writing PostScript:Keywords
+| Writing Keys:Keywords if tag exists
+| Writing XMP-acdsee:Keywords if tag exists
+| Writing XMP-pdf:Keywords if tag exists
+| Writing XMP-xmp:Keywords if tag exists
+| Writing IPTC:Keywords
+> file t/images/ExifTool.jpg -Keywords<Make Keywords-<Model Orientation+<Orientation
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Shift value for IFD0:Orientation is not a number"
+Warning (3) = "Shift value for IFD0:Orientation is not a number"
+| Warning = Invalid tag name '-keywords'
+| Deleting PDF:Keywords from list if value is 'FinePix2400Zoom'
+| Deleting MIE-Doc:Keywords from list if value is 'FinePix2400Zoom'
+| Deleting PostScript:Keywords if value is 'FinePix2400Zoom'
+| Deleting Keys:Keywords if value is 'FinePix2400Zoom'
+| Deleting XMP-acdsee:Keywords from list if value is 'FinePix2400Zoom'
+| Deleting XMP-pdf:Keywords if value is 'FinePix2400Zoom'
+| Deleting XMP-xmp:Keywords if value is 'FinePix2400Zoom'
+| Deleting IPTC:Keywords from list if value is 'FinePix2400Zoom'
+| Deleting PDF:Keywords from list if value is 'Canon PowerShot A5'
+| Deleting MIE-Doc:Keywords from list if value is 'Canon PowerShot A5'
+| Deleting PostScript:Keywords if value is 'Canon PowerShot A5'
+| Deleting Keys:Keywords if value is 'Canon PowerShot A5'
+| Deleting XMP-acdsee:Keywords from list if value is 'Canon PowerShot A5'
+| Deleting XMP-pdf:Keywords if value is 'Canon PowerShot A5'
+| Deleting XMP-xmp:Keywords if value is 'Canon PowerShot A5'
+| Deleting IPTC:Keywords from list if value is 'Canon PowerShot A5'
+| Shift value for Mini:Orientation is not a number
+| Shift value for XMP-pmi:Orientation is not a number
+| Shift value for XMP-tiff:Orientation is not a number
+| Shift value for IFD0:Orientation is not a number
+| Shift value for IFD0:Orientation is not a number
+| Shift value for Mini:Orientation is not a number
+| Shift value for XMP-pmi:Orientation is not a number
+| Shift value for XMP-tiff:Orientation is not a number
+| Shift value for IFD0:Orientation is not a number
+| Shift value for IFD0:Orientation is not a number
+> file t/images/ExifTool.jpg XMP:Title-=x XMP:Rating+=2 XMP:Rights=y Comment=
+Warning = "Improperly formed structure for XMP-iptcExt:Rating"
+comment = undef
+rating = 2
+rights = y
+title = x
+| Deleting XMP-dc:Title if value is 'x'
+| Deleting XMP-pdf:Title if value is 'x'
+| Deleting XMP-xmp:Title if value is 'x'
+| Shifting XMP-acdsee:Rating if tag exists
+| Shifting XMP-dex:Rating if tag exists
+| Improperly formed structure for XMP-iptcExt:Rating
+| Shifting XMP-prism:Rating if tag exists
+| Shifting XMP-xmp:Rating if tag exists
+| Writing XMP-dc:Rights
+| Deleting Ducky:Comment
+| Deleting MIE-Doc:Comment
+| Deleting PNG:Comment
+| Deleting Keys:Comment
+| Deleting UserData:Comment
+| Deleting ItemList:Comment
+| Deleting Comment:Comment
+XMP::pmi Orientation: WriteGroup=XMP Value=["Horizontal (normal)"]
+XMP::tiff Orientation: WriteGroup=XMP WantGroup=xmp Value=[3] IsCreating=1 CreateGroups=XMP
+XMP::pdf Subject: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::dc Subject: WriteGroup=XMP Value=["Canon PowerShot A5"] DelValue=[] IsCreating=1 CreateGroups=XMP
+XMP::xmpMM Subject: WriteGroup=XMP Value=["Canon PowerShot A5"] DelValue=[]
+PDF::Info Keywords: WriteGroup=PDF DelValue=["Canon PowerShot A5"]
+MIE::Doc Keywords: WriteGroup=MIE-Doc DelValue=["Canon PowerShot A5"]
+PostScript::Main Keywords: WriteGroup=PostScript DelValue=["Canon PowerShot A5"] IsCreating=0
+QuickTime::Keys Keywords: WriteGroup=Keys DelValue=["Canon PowerShot A5"] IsCreating=0
+XMP::acdsee Keywords: WriteGroup=XMP DelValue=["Canon PowerShot A5"]
+XMP::pdf Keywords: WriteGroup=XMP DelValue=["Canon PowerShot A5"] IsCreating=0
+XMP::xmp Keywords: WriteGroup=XMP DelValue=["Canon PowerShot A5"] IsCreating=0
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC DelValue=["Canon PowerShot A5"]
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp DelValue=[x] IsCreating=0
+XMP::pdf Title: WriteGroup=XMP WantGroup=xmp DelValue=[x] IsCreating=0
+XMP::xmp Title: WriteGroup=XMP WantGroup=xmp DelValue=[x] IsCreating=0
+XMP::acdsee Rating: WriteGroup=XMP WantGroup=xmp Value=[2] DelValue=[] Shift=2
+XMP::dex Rating: WriteGroup=XMP WantGroup=xmp Value=[2] DelValue=[] Shift=2
+XMP::prism Rating: WriteGroup=XMP WantGroup=xmp Value=[2] DelValue=[] Shift=2
+XMP::xmp Rating: WriteGroup=XMP WantGroup=xmp Value=[2] DelValue=[] Shift=2 IsCreating=0
+XMP::dc Rights: WriteGroup=XMP WantGroup=xmp Value=[y] IsCreating=1 CreateGroups=XMP
+APP12::Ducky Comment: WriteGroup=Ducky
+MIE::Doc Comment: WriteGroup=MIE-Doc
+PNG::TextualData Comment: WriteGroup=PNG
+QuickTime::Keys Comment: WriteGroup=Keys
+QuickTime::UserData Comment: WriteGroup=UserData
+QuickTime::ItemList Comment: WriteGroup=ItemList
+Extra Comment: WriteGroup=Comment
+
+## Assignments among the tags to copy
+> file t/images/ExifTool.jpg Artist=Someone Artist<Make XMP:Artist=
+Make = Canon
+Make (1) = FUJIFILM
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+artist = undef
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing PNG:Artist
+| Writing Keys:Artist if tag exists
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing Pentax:Artist if tag exists
+| Writing XMP-tiff:Artist if tag exists
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Deleting XMP-tiff:Artist
+| Deleting XMP-xmpDM:Artist
+> file t/images/ExifTool.jpg EXIF:Copyright= "XMP:Title=A title" XMP:Title<Model "Comment<=t/images/Unknown.trk"
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+copyright = undef
+title = "a title"
+| Warning = Invalid tag name '=t/images/unknown.trk'. Use '=' not '<' to assign a tag value
+| Deleting IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+| Writing XMP-dc:Title
+| Writing XMP-pdf:Title if tag exists
+| Writing XMP-xmp:Title if tag exists
+| Writing XMP-dc:Title
+| Writing XMP-pdf:Title if tag exists
+| Writing XMP-xmp:Title if tag exists
+| Writing XMP-dc:Title
+| Writing XMP-pdf:Title if tag exists
+| Writing XMP-xmp:Title if tag exists
+> file t/images/ExifTool.jpg NoSuchTag=x NoSuchTag<Make Make>NoSuchTag FileSize<Make
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Tag 'nosuchtag' is not defined"
+Warning (3) = "Tag 'nosuchtag' is not defined"
+Warning (4) = "Tag 'nosuchtag' is not defined"
+Warning (5) = "Tag 'nosuchtag' is not defined"
+Warning (6) = "Tag 'nosuchtag' is not defined"
+Warning (7) = "Sorry, filesize is not writable"
+Warning (8) = "Sorry, filesize is not writable"
+| Tag 'nosuchtag' is not defined
+| Tag 'nosuchtag' is not defined
+| Tag 'nosuchtag' is not defined
+| Tag 'nosuchtag' is not defined
+| Tag 'nosuchtag' is not defined
+| Sorry, filesize is not writable
+| Sorry, filesize is not writable
+> file t/images/ExifTool.jpg "Orientation=x" DateTimeOriginal<Make ISO<Model
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Can't convert IFD0:Orientation (not in PrintConv)"
+Warning (3) = "Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in ExifIFD:DateTimeOriginal (PrintConvInv)"
+Warning (4) = "Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in ExifIFD:DateTimeOriginal (PrintConvInv)"
+Warning (5) = "Not an integer for IFD0:ISO"
+Warning (6) = "Not an integer for IFD0:ISO"
+| Can't convert Mini:Orientation (not in PrintConv)
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Can't convert XMP-tiff:Orientation (not in PrintConv)
+| Can't convert IFD0:Orientation (not in PrintConv)
+| Can't convert IFD0:Orientation (not in PrintConv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in MIE-Doc:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in QuickTime:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in UserData:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in CanonRaw:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Kodak:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in XMP-exif:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in ExifIFD:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in MIE-Doc:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in QuickTime:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in UserData:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in CanonRaw:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Kodak:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in Reconyx:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in XMP-exif:DateTimeOriginal (PrintConvInv)
+| Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z]) in ExifIFD:DateTimeOriginal (PrintConvInv)
+| Not an integer for MIE-Camera:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| String too long for Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| String too long for Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Not an integer for Casio:ISO
+| Not an integer for Casio:ISO
+| Can't convert Casio:ISO (not in PrintConv)
+| Not an integer for Kodak:ISO
+| Not an integer for KodakIFD:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Kodak:ISO (ValueConvInv)
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Not enough values specified (2 required) for Nikon:ISO
+| Not an integer for Panasonic:ISO
+| Not an integer for Pentax:ISO
+| Can't convert Pentax:ISO (not in PrintConv)
+| Can't convert Pentax:ISO (not in PrintConv)
+| Writing PhaseOne:ISO if tag exists
+| Not an integer for Samsung:ISO
+| Not an integer for Sigma:ISO
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Not an integer for XMP-exif:ISO
+| Not an integer for ExifIFD:ISO
+| Not an integer for IFD0:ISO
+| Not an integer for IFD0:ISO
+| Not an integer for MIE-Camera:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| String too long for Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| String too long for Canon:ISO
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Can't take log of 0 in Canon:ISO (ValueConvInv)
+| Not an integer for Casio:ISO
+| Not an integer for Casio:ISO
+| Can't convert Casio:ISO (not in PrintConv)
+| Not an integer for Kodak:ISO
+| Not an integer for KodakIFD:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Kodak:ISO (ValueConvInv)
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Not an integer for Kodak:ISO
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Minolta:ISO (ValueConvInv)
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Too many values specified (2 required) for Nikon:ISO
+| Not an integer for Panasonic:ISO
+| Not an integer for Pentax:ISO
+| Can't convert Pentax:ISO (not in PrintConv)
+| Can't convert Pentax:ISO (not in PrintConv)
+| Writing PhaseOne:ISO if tag exists
+| Not an integer for Samsung:ISO
+| Not an integer for Sigma:ISO
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Can't take log of 0 in Sony:ISO (ValueConvInv)
+| Not an integer for XMP-exif:ISO
+| Not an integer for ExifIFD:ISO
+| Not an integer for IFD0:ISO
+| Not an integer for IFD0:ISO
+PNG::TextualData Artist: WriteGroup=PNG Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+QuickTime::Keys Artist: WriteGroup=Keys Value=[Canon]
+QuickTime::UserData Artist: WriteGroup=UserData Value=[Canon]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+Pentax::Main Artist: WriteGroup=MakerNotes Value=[Canon]
+Exif::Main Artist: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,PNG,QuickTime
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=[Canon] IsCreating=0
+XMP::tiff Artist: WriteGroup=XMP WantGroup=xmp
+XMP::xmpDM Artist: WriteGroup=XMP WantGroup=xmp
+Exif::Main Copyright: WriteGroup=IFD0 WantGroup=exif
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=[""] IsCreating=0
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Title: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"]
+XMP::xmp Title: WriteGroup=XMP WantGroup=xmp Value=["Canon PowerShot A5"]
+PhaseOne::Main ISO: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+
+## Text with tags
+> file t/images/ExifTool.jpg "Comment<$Make ${Model}, $EXIF:Orientation#" "XMP:Title<${IFD0:Software}: $$ $$x"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+comment = "Canon Canon PowerShot A5, 1"
+title = "Adobe Photoshop 7.0: $ $x"
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+| Writing XMP-dc:Title
+| Writing XMP-pdf:Title if tag exists
+| Writing XMP-xmp:Title if tag exists
+> file t/images/ExifTool.jpg "XMP:Description<$NoSuchTag $Make" "XMP:Rights<x"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "[minor] Tag 'NoSuchTag' not defined"
+> file t/images/ExifTool.jpg "XMP:Label<${Make;tr/a-z/A-Z/}" "XMP:Headline<${Model;$_=undef}" "XMP:Source<${Make;die 'no'}"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "[minor] Advanced formatting expression returned undef for 'Model'"
+Warning (3) = "no for 'Make'"
+label = CANON
+source = Canon
+| Writing XMP-xmp:Label
+| Writing XMP-dc:Source if tag exists
+| Writing XMP-dex:Source if tag exists
+| Writing XMP-photoshop:Source
+> file t/images/ExifTool.jpg "XMP:Subject<$Make@" "XMP:Subject<${Make@}" "${Make}x>XMP:Subject"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+subject = Canon
+| Warning = Invalid tag name '${make}x'. Use '=' not '<' to assign a tag value
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+> file t/images/ExifTool.jpg "XMP:Creator<A$/B" "XMP:Creator<$Make;$Model"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Improperly formed structure for XMP-iptcExt:Creator"
+Warning (3) = "Improperly formed structure for XMP-iptcExt:Creator"
+creator = "Canon;Canon PowerShot A5"
+| Writing XMP-dc:Creator
+| Improperly formed structure for XMP-iptcExt:Creator
+| Writing XMP-pdf:Creator if tag exists
+| Writing XMP-dc:Creator
+| Improperly formed structure for XMP-iptcExt:Creator
+| Writing XMP-pdf:Creator if tag exists
+APP12::Ducky Comment: WriteGroup=Ducky Value=["\x00\x00\x00\x1b\x00C\x00a\x00n\x00o\x00n\x00 \x00C\x00a\x00n\x00o\x00n\x00 \x00P\x00o\x00w\x00e\x00r\x00S\x00h\x00o\x00t\x00 \x00A\x005\x00,\x00 \x001"]
+MIE::Doc Comment: WriteGroup=MIE-Doc Value=["Canon Canon PowerShot A5, 1"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+PNG::TextualData Comment: WriteGroup=PNG Value=["Canon Canon PowerShot A5, 1"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+QuickTime::Keys Comment: WriteGroup=Keys Value=["Canon Canon PowerShot A5, 1"]
+QuickTime::UserData Comment: WriteGroup=UserData Value=["Canon Canon PowerShot A5, 1"]
+QuickTime::ItemList Comment: WriteGroup=ItemList Value=["Canon Canon PowerShot A5, 1"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+Extra Comment: WriteGroup=Comment Value=["Canon Canon PowerShot A5, 1"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop 7.0: $ $x"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Title: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop 7.0: $ $x"]
+XMP::xmp Title: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop 7.0: $ $x"]
+XMP::xmp Label: WriteGroup=XMP WantGroup=xmp Value=[CANON] IsCreating=1 CreateGroups=XMP
+XMP::dc Source: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::dex Source: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::photoshop Source: WriteGroup=XMP WantGroup=xmp Value=[Canon] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=xmp Value=[Canon] IsCreating=1 CreateGroups=XMP
+XMP::pdf Subject: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::xmpMM Subject: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::dc Creator: WriteGroup=XMP WantGroup=xmp Value=["Canon;Canon PowerShot A5"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Creator: WriteGroup=XMP WantGroup=xmp Value=["Canon;Canon PowerShot A5"]
+
+## Families of groups
+> file t/images/ExifTool.jpg 1XMP-dc:all 0EXIF:Make 1IFD0:Model 2Camera:ISO 2Time:all
+CreateDate = "2001:05:19 18:36:41"
+Creator = ["Phil Harvey"]
+Date = "2013:09:01 20:12:19"
+DateCreated = 2004:02:26
+DateCreated (1) = 2004:02:26
+DateCreated (2) = 2005:12:23
+DateTimeOriginal = "1998:05:01 21:33:18"
+DateTimeOriginal (1) = "2001:05:19 18:36:41"
+DateTimeOriginal (2) = "1998:12:31 15:17:20"
+Description = "UTF-16 (big-endian) encoded XMP"
+Make (1) = FUJIFILM
+Model (1) = FinePix2400Zoom
+ModifyDate = "2004:02:26 09:36:46"
+Rights = "Copyright 2004 Phil Harvey"
+Subject = [ExifTool Test XMP]
+TimeZoneCode = 0
+TimeZoneInfo = 0
+Title = "Test IPTC picture"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing XMP-dc:Creator
+| Writing XMP-dc:Description
+| Writing XMP-dc:Rights
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Subject
+| Writing XMP-dc:Title
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Writing IFD0:Model
+| Writing IFD0:Model
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing MIE-Doc:DateTimeOriginal
+| Writing UserData:DateTimeOriginal
+| Writing IPTC:DateCreated
+| Writing XMP-photoshop:DateCreated
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing MIE-Doc:DateTimeOriginal
+| Writing UserData:DateTimeOriginal
+| Writing IPTC:DateCreated
+| Writing XMP-photoshop:DateCreated
+| Sorry, 2time:Now doesn't exist or isn't writable
+| Sorry, File:FileModifyDate is unsafe for writing
+| Sorry, 2time:FileAccessDate doesn't exist or isn't writable
+| Sorry, 2time:FileInodeChangeDate doesn't exist or isn't writable
+| Writing IFD0:ModifyDate if tag exists
+| Writing PDF:ModifyDate if tag exists
+| Writing QuickTime:ModifyDate if tag exists
+| Writing XMP-dcterms:ModifyDate if tag exists
+| Writing XMP-xmp:ModifyDate if tag exists
+| Writing MIE-Doc:ModifyDate
+| Writing PNG:ModifyDate
+| Writing PostScript:ModifyDate
+| Writing ExifIFD:CreateDate if tag exists
+| Writing PDF:CreateDate if tag exists
+| Writing QuickTime:CreateDate if tag exists
+| Writing XMP-dcterms:CreateDate if tag exists
+| Writing XMP-xmp:CreateDate if tag exists
+| Writing MIE-Doc:CreateDate
+| Writing PNG:CreateDate
+| Writing PostScript:CreateDate
+| Writing CanonRaw:DateTimeOriginal if tag exists
+| Writing ExifIFD:DateTimeOriginal if tag exists
+| Writing Kodak:DateTimeOriginal if tag exists
+| Writing QuickTime:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Writing Reconyx:DateTimeOriginal if tag exists
+| Not enough values specified (7 required) for Reconyx:DateTimeOriginal
+| Writing XMP-exif:DateTimeOriginal if tag exists
+| Writing MIE-Doc:DateTimeOriginal
+| Writing UserData:DateTimeOriginal
+| Writing CanonRaw:TimeZoneCode if tag exists
+| Writing CanonRaw:TimeZoneInfo if tag exists
+| Sorry, 2time:ProfileDateTime doesn't exist or isn't writable
+| Sorry, 2time:ExtensionCreateDate doesn't exist or isn't writable
+| Sorry, 2time:ExtensionModifyDate doesn't exist or isn't writable
+| Writing Pentax:Date if tag exists
+| Writing XMP-dc:Date
+| Writing IPTC:DateCreated
+| Writing XMP-photoshop:DateCreated
+> file t/images/ExifTool.jpg 7ID-271:all Copy1:Make Doc1:all Main:Model 3Main:Software
+Make (1) = FUJIFILM
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "Sorry, copy1:Make doesn't exist or isn't writable"
+Warning (3) = "Sorry, main:Model doesn't exist or isn't writable"
+Warning (4) = "Sorry, main:Model doesn't exist or isn't writable"
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Sorry, copy1:Make doesn't exist or isn't writable
+| Sorry, doc1:JUMDType doesn't exist or isn't writable
+| Sorry, doc1:JUMDLabel doesn't exist or isn't writable
+| Sorry, main:Model doesn't exist or isn't writable
+| Sorry, main:Model doesn't exist or isn't writable
+> file t/images/ExifTool.jpg XMP:all<2Author:all EXIF:XMP:Make EXIF:IFD0:Artist IFD0:EXIF:Artist<Make
+Artist = "Phil Harvey"
+AuthorsPosition = "My Position"
+CaptionWriter = "I wrote it"
+Copyright = "\xc2\xa9 2006 Phil Harvey"
+Copyright (2) = "Copyright 2004 Phil Harvey"
+Copyright (3) = "Copyright 2004 Phil Harvey"
+Creator = ["Phil Harvey"]
+Credit = "My Credit"
+Credit (1) = "My Credit"
+Credit (2) = credit
+Make = Canon
+Make (1) = FUJIFILM
+Marked = False
+Rights = "Copyright 2004 Phil Harvey"
+Source = "I'm the source"
+Source (1) = "I'm the source"
+Source (2) = source
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+WebStatement = https://exiftool.org/
+| Writing XMP-crd:Copyright if tag exists
+| Writing XMP-crs:Copyright if tag exists
+| Writing XMP-pdf:Copyright if tag exists
+| Writing XMP-pur:Copyright if tag exists
+| Writing XMP-tiff:Copyright
+| Writing XMP-xmpDM:Copyright if tag exists
+| Writing XMP-photoshop:Credit
+| Writing XMP-dc:Source if tag exists
+| Writing XMP-dex:Source if tag exists
+| Writing XMP-photoshop:Source
+| Writing XMP-crd:Copyright if tag exists
+| Writing XMP-crs:Copyright if tag exists
+| Writing XMP-pdf:Copyright if tag exists
+| Writing XMP-pur:Copyright if tag exists
+| Writing XMP-tiff:Copyright
+| Writing XMP-xmpDM:Copyright if tag exists
+| Sorry, xmp:By-line doesn't exist or isn't writable
+| Sorry, xmp:By-lineTitle doesn't exist or isn't writable
+| Writing XMP-photoshop:Credit
+| Writing XMP-dc:Source if tag exists
+| Writing XMP-dex:Source if tag exists
+| Writing XMP-photoshop:Source
+| Sorry, xmp:CopyrightNotice doesn't exist or isn't writable
+| Sorry, xmp:Writer-Editor doesn't exist or isn't writable
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+| Writing XMP-dc:Creator
+| Improperly formed structure for XMP-iptcExt:Creator
+| Writing XMP-pdf:Creator if tag exists
+| Writing XMP-dc:Rights
+| Writing XMP-photoshop:AuthorsPosition
+| Writing XMP-photoshop:CaptionWriter
+| Writing XMP-pdf:Marked if tag exists
+| Writing XMP-xmpRights:Marked
+| Writing XMP-xmpRights:WebStatement
+| Sorry, xmp:Writer-Editor doesn't exist or isn't writable
+| Sorry, xmp:By-line doesn't exist or isn't writable
+| Sorry, xmp:By-lineTitle doesn't exist or isn't writable
+| Writing XMP-photoshop:Credit
+| Sorry, xmp:CopyrightNotice doesn't exist or isn't writable
+| Writing XMP-dc:Source if tag exists
+| Writing XMP-dex:Source if tag exists
+| Writing XMP-photoshop:Source
+| Sorry, xmp:CopyrightFlag doesn't exist or isn't writable
+| Improperly formed structure for XMP-prism:URL
+| Writing XMP-crd:Copyright if tag exists
+| Writing XMP-crs:Copyright if tag exists
+| Writing XMP-pdf:Copyright if tag exists
+| Writing XMP-pur:Copyright if tag exists
+| Writing XMP-tiff:Copyright
+| Writing XMP-xmpDM:Copyright if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+> file t/images/ExifTool.jpg "XMP-*:Make<Make" "1XMP-tiff:all<EXIF:Model"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Warning = Invalid tag name 'xmp-*:make'
+| Writing XMP-tiff:Model
+XMP::dc Description: WriteGroup=XMP WantGroup=1xmp-dc Value=["UTF-16 (big-endian) encoded XMP"] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=1xmp-dc Value=[ExifTool Test XMP] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::dc Title: WriteGroup=XMP WantGroup=1xmp-dc Value=["Test IPTC picture"] IsCreating=1 CreateGroups=XMP
+Exif::Main Model: WriteGroup=IFD0 WantGroup=1IFD0 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Model: WriteGroup=IFD0 WantGroup=1IFD0 Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=EXIF
+Exif::Main ModifyDate: WriteGroup=IFD0 WantGroup=2time Value=["2004:02:26 09:36:46"]
+PDF::Info ModifyDate: WriteGroup=PDF WantGroup=2time Value=["2004:02:26 09:36:46"]
+QuickTime::MovieHeader ModifyDate: WriteGroup=QuickTime WantGroup=2time Value=[3160633006]
+XMP::dcterms ModifyDate: WriteGroup=XMP WantGroup=2time Value=[2004-02-26T09:36:46]
+XMP::xmp ModifyDate: WriteGroup=XMP WantGroup=2time Value=[2004-02-26T09:36:46]
+MIE::Doc ModifyDate: WriteGroup=MIE-Doc WantGroup=2time Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+PNG::Main ModifyDate: WriteGroup=PNG WantGroup=2time Value=["\x07\xd4\x02\x1a\x09$."] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+PostScript::Main ModifyDate: WriteGroup=PostScript WantGroup=2time Value=["2004:02:26 09:36:46"] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+Exif::Main CreateDate: WriteGroup=ExifIFD WantGroup=2time Value=["2001:05:19 18:36:41"]
+PDF::Info CreateDate: WriteGroup=PDF WantGroup=2time Value=["2001:05:19 18:36:41"]
+QuickTime::MovieHeader CreateDate: WriteGroup=QuickTime WantGroup=2time Value=[3073142201]
+XMP::dcterms CreateDate: WriteGroup=XMP WantGroup=2time Value=[2001-05-19T18:36:41]
+XMP::xmp CreateDate: WriteGroup=XMP WantGroup=2time Value=[2001-05-19T18:36:41]
+MIE::Doc CreateDate: WriteGroup=MIE-Doc WantGroup=2time Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+PNG::TextualData CreateDate: WriteGroup=PNG WantGroup=2time Value=[2001-05-19T18:36:41] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+PostScript::Main CreateDate: WriteGroup=PostScript WantGroup=2time Value=["2001:05:19 18:36:41"] IsCreating=1 CreateGroups=MIE,PNG,PostScript
+CanonRaw::TimeStamp DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=[894058398]
+Exif::Main DateTimeOriginal: WriteGroup=ExifIFD WantGroup=2time Value=["1998:05:01 21:33:18"]
+Kodak::Type9 DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=["1998/05/01 21:33:18\x00"]
+QuickTime::Main DateTimeOriginal: WriteGroup=QuickTime WantGroup=2time Value=["1998-05-01 21:33:18-04:00"]
+Reconyx::HyperFire DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=["18 33 21 05 01 1998"]
+Reconyx::HyperFire2 DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=["18 33 21 01 05 1998"]
+Reconyx::HyperFire4K DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=["\x12!\x15\x01\x05\xce\x07"]
+Reconyx::MicroFire DateTimeOriginal: WriteGroup=MakerNotes WantGroup=2time Value=["18 33 21 05 01 1998"]
+XMP::exif DateTimeOriginal: WriteGroup=XMP WantGroup=2time Value=[1998-05-01T21:33:18]
+MIE::Doc DateTimeOriginal: WriteGroup=MIE-Doc WantGroup=2time Value=["1998:05:01 21:33:18"] IsCreating=1 CreateGroups=MIE,QuickTime
+QuickTime::UserData DateTimeOriginal: WriteGroup=UserData WantGroup=2time Value=[1998-05-01T21:33:18-0400] IsCreating=1 CreateGroups=MIE,QuickTime
+CanonRaw::TimeStamp TimeZoneCode: WriteGroup=MakerNotes WantGroup=2time Value=[0] IsCreating=0
+CanonRaw::TimeStamp TimeZoneInfo: WriteGroup=MakerNotes WantGroup=2time Value=[0] IsCreating=0
+Pentax::Main Date: WriteGroup=MakerNotes WantGroup=2time Value=["\x07\xdd\x09\x01"] IsCreating=0
+XMP::dc Date: WriteGroup=XMP WantGroup=2time Value=[2013-09-01T20:12:19] IsCreating=1 CreateGroups=XMP
+IPTC::ApplicationRecord DateCreated: WriteGroup=IPTC WantGroup=2time Value=[20040226] IsCreating=1 CreateGroups=IPTC,XMP
+XMP::photoshop DateCreated: WriteGroup=XMP WantGroup=2time Value=[2004-02-26] IsCreating=1 CreateGroups=IPTC,XMP
+Exif::Main Make: WriteGroup=IFD0 WantGroup=7id-271 Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Make: WriteGroup=IFD0 WantGroup=7id-271 Value=[FUJIFILM] IsCreating=1 CreateGroups=EXIF
+XMP::tiff Artist: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::xmpDM Artist: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"]
+XMP::dc Creator: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Creator: WriteGroup=XMP WantGroup=xmp Value=["Phil Harvey"]
+XMP::dc Rights: WriteGroup=XMP WantGroup=xmp Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop AuthorsPosition: WriteGroup=XMP WantGroup=xmp Value=["My Position"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop CaptionWriter: WriteGroup=XMP WantGroup=xmp Value=["I wrote it"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Marked: WriteGroup=XMP WantGroup=xmp Value=[False]
+XMP::xmpRights Marked: WriteGroup=XMP WantGroup=xmp Value=[False] IsCreating=1 CreateGroups=XMP
+XMP::xmpRights WebStatement: WriteGroup=XMP WantGroup=xmp Value=[https://exiftool.org/] IsCreating=1 CreateGroups=XMP
+XMP::photoshop Credit: WriteGroup=XMP WantGroup=xmp Value=["My Credit"] IsCreating=1 CreateGroups=XMP
+XMP::dc Source: WriteGroup=XMP WantGroup=xmp Value=["I'm the source"]
+XMP::dex Source: WriteGroup=XMP WantGroup=xmp Value=["I'm the source"]
+XMP::photoshop Source: WriteGroup=XMP WantGroup=xmp Value=["I'm the source"] IsCreating=1 CreateGroups=XMP
+XMP::crd Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"]
+XMP::crs Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"]
+XMP::pdf Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"]
+XMP::pur Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"]
+XMP::tiff Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::xmpDM Copyright: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 2006 Phil Harvey"]
+Exif::Main Artist: WriteGroup=IFD0 WantGroup=IFD0:exif Value=[Canon] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: WriteGroup=IFD0 WantGroup=IFD0:exif Value=[Canon] IsCreating=0
+XMP::tiff Model: WriteGroup=XMP WantGroup=1xmp-tiff Value=[FinePix2400Zoom] IsCreating=1 CreateGroups=XMP
+
+## Blocks
+> file t/images/ExifTool.jpg EXIF XMP IPTC ICC_Profile Photoshop
+EXIF = &<840 bytes, MD5 ceb59a6ca971b4adca4d7fb53a47980c>
+ICC_Profile = &<560 bytes, MD5 33bc7f1c156fa0d72f8f717ae5886bd4>
+IPTC = &"\x1c\x02\x00\x00\x02\x00\x02\x1c\x02x\x00\x0fA witty caption\x1c\x02z\x00\nI wrote it\x1c\x02i\x00\x0bNo headline\x1c\x02(\x00\x11What instructions\x1c\x02P\x00\x0bPhil Harvey\x1c\x02U\x00\x0bMy Position\x1c\x02n\x00\x09My Credit\x1c\x02\x05\x00\x11Test IPTC picture\x1c\x027\x00\x0820040226\x1c\x02Z\x00\x08Kingston\x1c\x02_\x00\x03Ont\x1c\x02e\x00\x06Canada\x1c\x02g\x00 What is a transmission reference\x1c\x02\x0f\x00\x011\x1c\x02\x14\x00\x07amazing\x1c\x02\x14\x00\x05image\x1c\x02\x14\x00\x09utilities\x1c\x02t\x00\x1aCopyright 2004 Phil Harvey\x1c\x02\n\x00\x018\x1c\x02s\x00\x0eI'm the source\x1c\x02\x19\x00\x09jambalaya"
+IPTC (1) = &"\x1c\x02\xdd\x00\x04\x00\x00\x00\x01\x1c\x02\xde\x00\x04\x00\x00\x00\x06\x1c\x02\xd8\x00\x04\x00\x00\x00\x02\x1c\x02\xd9\x00\x04\x00\x00\x01\xb6\x1c\x02\xda\x00\x04\x00\x00\x02j\x1c\x02\xdb\x00\x04\x00\x00\x03z\x1c\x02\xdc\x00\x04\x00\x00\x040"
+IPTC (2) = &"\x1c\x02\x00\x00\x02\x00\x02\x1c\x02\xb7\x00\x04CP_2"
+IPTC (3) = &"\x1c\x02\x00\x00\x02\x00\x02\x1c\x02\x0f\x00\x01p\x1c\x027\x00\x0820051223\x1c\x02\x05\x00\x0bobject name\x1c\x02\n\x00\x012\x1c\x02\x14\x00\x08supp cat\x1c\x02(\x00\x14special instructions\x1c\x02P\x00\x06byline\x1c\x02U\x00\x0cbyline title\x1c\x02Z\x00\x04city\x1c\x02e\x00\x0ccountry name\x1c\x02g\x00\x03otr\x1c\x02i\x00\x08headline\x1c\x02n\x00\x06credit\x1c\x02s\x00\x06source\x1c\x02t\x00\x0bcopy freely\x1c\x02x\x00\x12ExifTool AFCP test\x1c\x02z\x00\x0ecaption writer\x1c\x02_\x00\x05state\x1c\x02\x19\x00\x09jambalaya"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XMP = &<5982 bytes, MD5 e8cd2d57d4692a584c3119fbae2d63ef>
+| Writing EXIF:EXIF
+| Writing GIF:XMP if tag exists
+| Writing CanonVRD:XMP if tag exists
+| Writing XMP:XMP
+| Writing IPTC:IPTC
+| Writing IPTC:IPTC
+| Writing IPTC:IPTC
+| Writing IPTC:IPTC
+| Writing GIF:ICC_Profile if tag exists
+| Writing ICC_Profile:ICC_Profile
+> file t/images/ExifTool.jpg EXIF:EXIF MakerNotes ExifByteOrder CanonVRD ThumbnailImage PreviewImage
+CanonVRD = &<2296 bytes, MD5 b76d3e445c72aeb01e76f715b2559362>
+EXIF = &<840 bytes, MD5 ceb59a6ca971b4adca4d7fb53a47980c>
+ExifByteOrder = "Little-endian (Intel, II)"
+MakerNoteCanon = &"\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"
+PreviewImage = &<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>
+ThumbnailImage = &<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Writing EXIF:EXIF
+| Writing Canon:MakerNoteCanon if tag exists
+| Writing ExifIFD:MakerNoteCanon if tag exists
+| Writing ExifIFD:MakerNoteCanon
+| Writing File:ExifByteOrder
+| Writing CanonVRD:CanonVRD
+| Sorry, IFD1:ThumbnailLength is protected for writing
+| Sorry, IFD0:ThumbnailLength is protected for writing
+| Sorry, SubIFD:ThumbnailLength is protected for writing
+| Sorry, IFD1:ThumbnailOffset is protected for writing
+| Sorry, IFD0:ThumbnailOffset is protected for writing
+| Sorry, SubIFD:ThumbnailOffset is protected for writing
+| Writing All:ThumbnailImage (+ThumbnailLength,+ThumbnailOffset):
+| +Writing IFD1:ThumbnailLength
+| +Writing IFD0:ThumbnailLength if tag exists
+| +Writing SubIFD:ThumbnailLength if tag exists
+| +Writing IFD1:ThumbnailOffset
+| +Writing IFD0:ThumbnailOffset if tag exists
+| +Writing SubIFD:ThumbnailOffset if tag exists
+| Writing FotoStation:ThumbnailImage if tag exists
+| Writing MIE-Thumbnail:ThumbnailImage
+| Writing UserData:ThumbnailImage if tag exists
+| Writing ItemList:ThumbnailImage
+| Writing Canon:ThumbnailImage if tag exists
+| Writing CanonRaw:ThumbnailImage if tag exists
+| Writing Olympus:ThumbnailImage if tag exists
+| Writing XMP-xmp:ThumbnailImage if tag exists
+| Sorry, Canon:PreviewImageLength is protected for writing
+| Sorry, Casio:PreviewImageLength is protected for writing
+| Sorry, IFD0:PreviewImageLength is protected for writing
+| Sorry, All:PreviewImageLength is protected for writing
+| Sorry, IFD0:PreviewImageLength is protected for writing
+| Sorry, IFD0:PreviewImageLength is protected for writing
+| Sorry, Minolta:PreviewImageLength is protected for writing
+| Sorry, PreviewIFD:PreviewImageLength is protected for writing
+| Sorry, Olympus:PreviewImageLength is protected for writing
+| Sorry, Olympus:PreviewImageLength is protected for writing
+| Sorry, Pentax:PreviewImageLength is protected for writing
+| Sorry, Ricoh:PreviewImageLength is protected for writing
+| Sorry, Samsung:PreviewImageLength is protected for writing
+| Sorry, Sigma:PreviewImageLength is protected for writing
+| Sorry, Sigma:PreviewImageLength is protected for writing
+| Sorry, Sony:PreviewImageLength is protected for writing
+| Sorry, Canon:PreviewImageStart is protected for writing
+| Sorry, Casio:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, All:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, IFD0:PreviewImageStart is protected for writing
+| Sorry, Minolta:PreviewImageStart is protected for writing
+| Sorry, PreviewIFD:PreviewImageStart is protected for writing
+| Sorry, Olympus:PreviewImageStart is protected for writing
+| Sorry, Olympus:PreviewImageStart is protected for writing
+| Sorry, Pentax:PreviewImageStart is protected for writing
+| Sorry, Ricoh:PreviewImageStart is protected for writing
+| Sorry, Samsung:PreviewImageStart is protected for writing
+| Sorry, Sigma:PreviewImageStart is protected for writing
+| Sorry, Sigma:PreviewImageStart is protected for writing
+| Sorry, Sony:PreviewImageStart is protected for writing
+| Can't convert Olympus:PreviewImageValid (matches more than one PrintConv)
+| Writing All:PreviewImage (+PreviewImageLength,+PreviewImageStart,+PreviewImageValid):
+| +Writing Canon:PreviewImageLength if tag exists
+| +Writing Casio:PreviewImageLength if tag exists
+| +Writing IFD0:PreviewImageLength if tag exists
+| +Writing Minolta:PreviewImageLength if tag exists
+| +Writing PreviewIFD:PreviewImageLength if tag exists
+| +Writing Olympus:PreviewImageLength if tag exists
+| +Writing Olympus:PreviewImageLength if tag exists
+| +Writing Pentax:PreviewImageLength if tag exists
+| +Writing Ricoh:PreviewImageLength if tag exists
+| +Writing Samsung:PreviewImageLength if tag exists
+| +Writing Sigma:PreviewImageLength if tag exists
+| +Writing Sigma:PreviewImageLength if tag exists
+| +Writing Sony:PreviewImageLength if tag exists
+| +Writing IFD0:PreviewImageLength if tag exists
+| +Writing All:PreviewImageLength if tag exists
+| +Writing IFD0:PreviewImageLength if tag exists
+| +Writing Canon:PreviewImageStart if tag exists
+| +Writing Casio:PreviewImageStart if tag exists
+| +Writing IFD0:PreviewImageStart if tag exists
+| +Writing Minolta:PreviewImageStart if tag exists
+| +Writing PreviewIFD:PreviewImageStart if tag exists
+| +Writing Olympus:PreviewImageStart if tag exists
+| +Writing Olympus:PreviewImageStart if tag exists
+| +Writing Pentax:PreviewImageStart if tag exists
+| +Writing Ricoh:PreviewImageStart if tag exists
+| +Writing Samsung:PreviewImageStart if tag exists
+| +Writing Sigma:PreviewImageStart if tag exists
+| +Writing Sigma:PreviewImageStart if tag exists
+| +Writing Sony:PreviewImageStart if tag exists
+| +Writing IFD0:PreviewImageStart if tag exists
+| +Writing All:PreviewImageStart if tag exists
+| +Writing IFD0:PreviewImageStart if tag exists
+| +Writing Olympus:PreviewImageValid if tag exists
+| +Writing Olympus:PreviewImageValid if tag exists
+| Writing FotoStation:PreviewImage if tag exists
+| Writing MIE-Preview:PreviewImage
+| Writing UserData:PreviewImage if tag exists
+| Writing UserData:PreviewImage if tag exists
+| Writing ItemList:PreviewImage
+| Writing Casio:PreviewImage if tag exists
+| Writing Minolta:PreviewImage if tag exists
+| Writing Olympus:PreviewImage if tag exists
+| Writing Leica:PreviewImage if tag exists
+| Writing Sony:PreviewImage if tag exists
+| Writing All:PreviewImage
+> file t/images/XMP.jpg XMP XMP:XMP ICC_Profile:ICC_Profile
+ICC_Profile = &<3144 bytes, MD5 1d3fda2edb4a89ab60a23c5f7c7d81dd>
+XMP = &<5982 bytes, MD5 e8cd2d57d4692a584c3119fbae2d63ef>
+| Writing GIF:XMP if tag exists
+| Writing CanonVRD:XMP if tag exists
+| Writing XMP:XMP
+| Writing XMP:XMP
+| Writing ICC_Profile:ICC_Profile
+> file t/images/CanonVRD.vrd CanonVRD CanonVRD:all
+BlueCurveLimits = "255 0 255 0"
+BlueCurvePoints = "(0,0) (5,19) (10,32) (57,104) (104,156) (152,199) (200,233) (227,247) (255,255)"
+BrightnessAdj = 0
+CanonVRD = &<1768 bytes, MD5 86e4d8967a6cf96898919b703661b7ab>
+CheckMark = 3
+ColorToneAdj = 0
+ConstrainedCropHeight = 1.2
+ConstrainedCropWidth = 5.5
+ContrastAdj = 0
+CropActive = Yes
+CropAspectRatio = Free
+CropHeight = 123
+CropLeft = 1164
+CropTop = 608
+CropWidth = 564
+CustomColorTone = 4
+CustomContrast = 0
+CustomLinear = No
+CustomOutputHighlightPoint = 4095
+CustomOutputShadowPoint = 0
+CustomRawHighlightPoint = 4095
+CustomRawShadowPoint = 6
+CustomSaturation = 2
+CustomSharpness = 7
+DynamicRangeMax = 4095
+DynamicRangeMin = 0
+FaithfulOutputHighlightPoint = 4095
+FaithfulOutputShadowPoint = 0
+FaithfulRawColorTone = 4
+FaithfulRawContrast = 0
+FaithfulRawHighlightPoint = 4095
+FaithfulRawLinear = No
+FaithfulRawSaturation = 2
+FaithfulRawShadowPoint = 6
+FaithfulRawSharpness = 7
+GreenCurveLimits = "248 7 240 4"
+GreenCurvePoints = "(7,4) (11,23) (16,34) (59,100) (104,147) (149,187) (196,219) (221,232) (248,240)"
+IsCustomPictureStyle = No
+LandscapeOutputHighlightPoint = 4095
+LandscapeOutputShadowPoint = 0
+LandscapeRawColorTone = 4
+LandscapeRawContrast = 0
+LandscapeRawHighlightPoint = 4095
+LandscapeRawLinear = No
+LandscapeRawSaturation = 2
+LandscapeRawShadowPoint = 6
+LandscapeRawSharpness = 7
+LuminanceCurveLimits = "255 0 255 0"
+LuminanceCurvePoints = "(0,0) (255,255)"
+MonochromeContrast = 3
+MonochromeFilterEffect = Yellow
+MonochromeLinear = No
+MonochromeOutputHighlightPoint = 4095
+MonochromeOutputShadowPoint = 0
+MonochromeRawHighlightPoint = 4095
+MonochromeRawShadowPoint = 0
+MonochromeSharpness = 4
+MonochromeToningEffect = Purple
+NeutralOutputHighlightPoint = 4095
+NeutralOutputShadowPoint = 0
+NeutralRawColorTone = 4
+NeutralRawContrast = 0
+NeutralRawHighlightPoint = 4095
+NeutralRawLinear = No
+NeutralRawSaturation = 2
+NeutralRawShadowPoint = 6
+NeutralRawSharpness = 7
+PictureStyle = Standard
+PortraitOutputHighlightPoint = 4095
+PortraitOutputShadowPoint = 0
+PortraitRawColorTone = 4
+PortraitRawContrast = 0
+PortraitRawHighlightPoint = 4095
+PortraitRawLinear = No
+PortraitRawSaturation = 2
+PortraitRawShadowPoint = 6
+PortraitRawSharpness = 7
+RGBCurveLimits = "255 0 255 0"
+RGBCurvePoints = "(0,0) (255,255)"
+RawBrightnessAdj = -0.83
+RawColorAdj = "Shot Settings"
+RawCustomSaturation = 0
+RawCustomTone = 0
+RedCurveLimits = "255 0 255 0"
+RedCurvePoints = "(0,0) (5,16) (11,30) (58,101) (106,154) (154,198) (202,233) (228,246) (255,255)"
+Rotation = 0
+SaturationAdj = 119
+SharpnessAdj = 0
+StandardOutputHighlightPoint = 4095
+StandardOutputShadowPoint = 0
+StandardRawColorTone = -4
+StandardRawContrast = 0
+StandardRawHighlightPoint = 4095
+StandardRawLinear = No
+StandardRawSaturation = 0
+StandardRawShadowPoint = 0
+StandardRawSharpness = 1
+ToneCurveActive = Yes
+ToneCurveInterpolation = Curve
+ToneCurveMode = RGB
+ToneCurveProperty = "Shot Settings"
+WBAdjColorTemp = 5600
+WBAdjRGGBLevels = "1856 832 832 928"
+WBFineTuneActive = Yes
+WBFineTuneSaturation = 0
+WBFineTuneTone = 358
+WhiteBalanceAdj = "Manual (Click)"
+WorkColorSpace = "ColorMatch RGB"
+| Writing CanonVRD:CanonVRD
+| Sorry, canonvrd:VRDVersion doesn't exist or isn't writable
+| Writing CanonVRD:WBAdjRGGBLevels if tag exists
+| Writing CanonVRD:WBAdjRGGBLevels if tag exists
+| Writing CanonVRD:WhiteBalanceAdj if tag exists
+| Writing CanonVRD:WhiteBalanceAdj if tag exists
+| Writing CanonVRD:WBAdjColorTemp if tag exists
+| Writing CanonVRD:WBAdjColorTemp if tag exists
+| Writing CanonVRD:WBFineTuneActive if tag exists
+| Writing CanonVRD:WBFineTuneSaturation if tag exists
+| Writing CanonVRD:WBFineTuneTone if tag exists
+| Writing CanonVRD:RawColorAdj if tag exists
+| Writing CanonVRD:RawCustomSaturation if tag exists
+| Writing CanonVRD:RawCustomTone if tag exists
+| Writing CanonVRD:RawBrightnessAdj if tag exists
+| Writing CanonVRD:RawBrightnessAdj if tag exists
+| Writing CanonVRD:ToneCurveProperty if tag exists
+| Writing CanonVRD:DynamicRangeMin if tag exists
+| Writing CanonVRD:DynamicRangeMax if tag exists
+| Writing CanonVRD:ToneCurveActive if tag exists
+| Writing CanonVRD:ToneCurveMode if tag exists
+| Writing CanonVRD:BrightnessAdj if tag exists
+| Writing CanonVRD:ContrastAdj if tag exists
+| Writing CanonVRD:ContrastAdj if tag exists
+| Writing CanonVRD:SaturationAdj if tag exists
+| Writing CanonVRD:SaturationAdj if tag exists
+| Writing CanonVRD:ColorToneAdj if tag exists
+| Writing CanonVRD:ColorToneAdj if tag exists
+| Writing CanonVRD:LuminanceCurvePoints if tag exists
+| Writing CanonVRD:LuminanceCurveLimits if tag exists
+| Writing CanonVRD:ToneCurveInterpolation if tag exists
+| Writing CanonVRD:RedCurvePoints
+| Writing CanonVRD:RedCurvePoints if tag exists
+| Writing CanonVRD:RedCurveLimits if tag exists
+| Writing CanonVRD:GreenCurvePoints
+| Writing CanonVRD:GreenCurvePoints if tag exists
+| Writing CanonVRD:GreenCurveLimits if tag exists
+| Writing CanonVRD:BlueCurvePoints
+| Writing CanonVRD:BlueCurvePoints if tag exists
+| Writing CanonVRD:BlueCurveLimits if tag exists
+| Writing CanonVRD:RGBCurvePoints
+| Writing CanonVRD:RGBCurvePoints if tag exists
+| Writing CanonVRD:RGBCurveLimits if tag exists
+| Writing CanonVRD:CropActive
+| Writing CanonVRD:CropActive if tag exists
+| Writing CanonVRD:CropLeft if tag exists
+| Writing CanonVRD:CropTop if tag exists
+| Writing CanonVRD:CropWidth
+| Writing CanonVRD:CropWidth if tag exists
+| Writing CanonVRD:CropHeight
+| Writing CanonVRD:CropHeight if tag exists
+| Can't convert CanonVRD:SharpnessAdj (not in PrintConv)
+| Writing CanonVRD:SharpnessAdj if tag exists
+| Writing CanonVRD:CropAspectRatio if tag exists
+| Writing CanonVRD:CropAspectRatio if tag exists
+| Writing CanonVRD:ConstrainedCropWidth if tag exists
+| Writing CanonVRD:ConstrainedCropHeight if tag exists
+| Writing CanonVRD:CheckMark if tag exists
+| Writing CanonVRD:CheckMark if tag exists
+| Writing CanonVRD:Rotation if tag exists
+| Writing CanonVRD:Rotation if tag exists
+| Writing CanonVRD:WorkColorSpace if tag exists
+| Writing CanonVRD:WorkColorSpace if tag exists
+| Writing CanonVRD:PictureStyle if tag exists
+| Writing CanonVRD:PictureStyle if tag exists
+| Writing CanonVRD:IsCustomPictureStyle if tag exists
+| Writing CanonVRD:StandardRawColorTone if tag exists
+| Writing CanonVRD:StandardRawSaturation if tag exists
+| Writing CanonVRD:StandardRawContrast if tag exists
+| Writing CanonVRD:StandardRawLinear if tag exists
+| Writing CanonVRD:StandardRawSharpness if tag exists
+| Writing CanonVRD:StandardRawHighlightPoint if tag exists
+| Writing CanonVRD:StandardRawShadowPoint if tag exists
+| Writing CanonVRD:StandardOutputHighlightPoint if tag exists
+| Writing CanonVRD:StandardOutputShadowPoint if tag exists
+| Writing CanonVRD:PortraitRawColorTone if tag exists
+| Writing CanonVRD:PortraitRawSaturation if tag exists
+| Writing CanonVRD:PortraitRawContrast if tag exists
+| Writing CanonVRD:PortraitRawLinear if tag exists
+| Writing CanonVRD:PortraitRawSharpness if tag exists
+| Writing CanonVRD:PortraitRawHighlightPoint if tag exists
+| Writing CanonVRD:PortraitRawShadowPoint if tag exists
+| Writing CanonVRD:PortraitOutputHighlightPoint if tag exists
+| Writing CanonVRD:PortraitOutputShadowPoint if tag exists
+| Writing CanonVRD:LandscapeRawColorTone if tag exists
+| Writing CanonVRD:LandscapeRawSaturation if tag exists
+| Writing CanonVRD:LandscapeRawContrast if tag exists
+| Writing CanonVRD:LandscapeRawLinear if tag exists
+| Writing CanonVRD:LandscapeRawSharpness if tag exists
+| Writing CanonVRD:LandscapeRawHighlightPoint if tag exists
+| Writing CanonVRD:LandscapeRawShadowPoint if tag exists
+| Writing CanonVRD:LandscapeOutputHighlightPoint if tag exists
+| Writing CanonVRD:LandscapeOutputShadowPoint if tag exists
+| Writing CanonVRD:NeutralRawColorTone if tag exists
+| Writing CanonVRD:NeutralRawSaturation if tag exists
+| Writing CanonVRD:NeutralRawContrast if tag exists
+| Writing CanonVRD:NeutralRawLinear if tag exists
+| Writing CanonVRD:NeutralRawSharpness if tag exists
+| Writing CanonVRD:NeutralRawHighlightPoint if tag exists
+| Writing CanonVRD:NeutralRawShadowPoint if tag exists
+| Writing CanonVRD:NeutralOutputHighlightPoint if tag exists
+| Writing CanonVRD:NeutralOutputShadowPoint if tag exists
+| Writing CanonVRD:FaithfulRawColorTone if tag exists
+| Writing CanonVRD:FaithfulRawSaturation if tag exists
+| Writing CanonVRD:FaithfulRawContrast if tag exists
+| Writing CanonVRD:FaithfulRawLinear if tag exists
+| Writing CanonVRD:FaithfulRawSharpness if tag exists
+| Writing CanonVRD:FaithfulRawHighlightPoint if tag exists
+| Writing CanonVRD:FaithfulRawShadowPoint if tag exists
+| Writing CanonVRD:FaithfulOutputHighlightPoint if tag exists
+| Writing CanonVRD:FaithfulOutputShadowPoint if tag exists
+| Writing CanonVRD:MonochromeFilterEffect if tag exists
+| Writing CanonVRD:MonochromeFilterEffect if tag exists
+| Writing CanonVRD:MonochromeToningEffect if tag exists
+| Writing CanonVRD:MonochromeToningEffect if tag exists
+| Writing CanonVRD:MonochromeContrast if tag exists
+| Writing CanonVRD:MonochromeLinear if tag exists
+| Writing CanonVRD:MonochromeSharpness if tag exists
+| Writing CanonVRD:MonochromeRawHighlightPoint if tag exists
+| Writing CanonVRD:MonochromeRawShadowPoint if tag exists
+| Writing CanonVRD:MonochromeOutputHighlightPoint if tag exists
+| Writing CanonVRD:MonochromeOutputShadowPoint if tag exists
+| Writing CanonVRD:CustomColorTone if tag exists
+| Writing CanonVRD:CustomSaturation if tag exists
+| Writing CanonVRD:CustomContrast if tag exists
+| Writing CanonVRD:CustomLinear if tag exists
+| Writing CanonVRD:CustomSharpness if tag exists
+| Writing CanonVRD:CustomRawHighlightPoint if tag exists
+| Writing CanonVRD:CustomRawShadowPoint if tag exists
+| Writing CanonVRD:CustomOutputHighlightPoint if tag exists
+| Writing CanonVRD:CustomOutputShadowPoint if tag exists
+> file t/images/ExtendedXMP.jpg XMP
+XMP = &<416 bytes, MD5 409d735ede7ade99fdb5157800f36c74>
+XMP (1) = &<522 bytes, MD5 04b9e48040a30a6308713bd1e4223b41>
+| Writing GIF:XMP if tag exists
+| Writing CanonVRD:XMP if tag exists
+| Writing XMP:XMP
+| Writing GIF:XMP if tag exists
+| Writing CanonVRD:XMP if tag exists
+| Writing XMP:XMP
+Extra IPTC: WriteGroup=IPTC Value=["\x1c\x02\x00\x00\x02\x00\x02\x1c\x02x\x00\x0fA witty caption\x1c\x02z\x00\nI wrote it\x1c\x02i\x00\x0bNo headline\x1c\x02(\x00\x11What instructions\x1c\x02P\x00\x0bPhil Harvey\x1c\x02U\x00\x0bMy Position\x1c\x02n\x00\x09My Credit\x1c\x02\x05\x00\x11Test IPTC picture\x1c\x027\x00\x0820040226\x1c\x02Z\x00\x08Kingston\x1c\x02_\x00\x03Ont\x1c\x02e\x00\x06Canada\x1c\x02g\x00 What is a transmission reference\x1c\x02\x0f\x00\x011\x1c\x02\x14\x00\x07amazing\x1c\x02\x14\x00\x05image\x1c\x02\x14\x00\x09utilities\x1c\x02t\x00\x1aCopyright 2004 Phil Harvey\x1c\x02\n\x00\x018\x1c\x02s\x00\x0eI'm the source\x1c\x02\x19\x00\x09jambalaya"] IsCreating=1 CreateGroups=IPTC
+GIF::Extensions ICC_Profile: WriteGroup=GIF Value=[<560 bytes, MD5 33bc7f1c156fa0d72f8f717ae5886bd4>]
+Extra EXIF: WriteGroup=EXIF WantGroup=exif Value=[<840 bytes, MD5 ceb59a6ca971b4adca4d7fb53a47980c>] IsCreating=1 CreateGroups=EXIF
+Canon::uuid MakerNoteCanon: WriteGroup=MakerNotes Value=["\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"]
+DNG::AdobeData MakerNoteCanon: WriteGroup=ExifIFD Value=["\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"]
+Exif::Main MakerNoteCanon: WriteGroup=ExifIFD Value=["\x07\x00\x02\x00\x03\x00\x04\x00\x00\x00d\x00\x00\x00\x03\x00\x03\x00\x01\x00\x00\x00\x00\x00\x00\x00\x06\x00\x02\x00 \x00\x00\x00\x04\x00\x00\x00\x07\x00\x02\x00 \x00\x00\x00D\x00\x00\x00\x08\x00\x04\x00\x01\x00\x00\x00-\x00\x00\x00\x09\x00\x02\x00 \x00\x00\x00$\x00\x00\x00\x0c\x00\x04\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00AUT:Full automatic mode\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00Firmware Version 01.00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x05\x00\xc7\x00\x92\x00"] IsCreating=1 CreateGroups=EXIF
+Extra ExifByteOrder: WriteGroup=File Value=[II] IsCreating=1 CreateGroups=File
+Composite ThumbnailImage: WriteGroup=All Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+Exif::Main ThumbnailLength: WriteGroup=IFD1 Value=[4277010157] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+Exif::Main ThumbnailLength: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Exif::Main ThumbnailLength: WriteGroup=SubIFD Value=[4277010157] IsCreating=0
+Exif::Main ThumbnailOffset: WriteGroup=IFD1 Value=[4277010157] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+Exif::Main ThumbnailOffset: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Exif::Main ThumbnailOffset: WriteGroup=SubIFD Value=[4277010157] IsCreating=0
+FotoStation::Main ThumbnailImage: WriteGroup=FotoStation Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>]
+MIE::Thumbnail ThumbnailImage: WriteGroup=MIE-Thumbnail Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+QuickTime::UserData ThumbnailImage: WriteGroup=UserData Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>]
+QuickTime::ItemList ThumbnailImage: WriteGroup=ItemList Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>] IsCreating=1 CreateGroups=EXIF,MIE,QuickTime
+Canon::CNTH ThumbnailImage: WriteGroup=MakerNotes Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>]
+CanonRaw::Main ThumbnailImage: WriteGroup=MakerNotes Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>]
+Olympus::Main ThumbnailImage: WriteGroup=MakerNotes Value=[<1558 bytes, MD5 7ab63eeb8c0462464883374092af0871>]
+XMP::xmp ThumbnailImage: WriteGroup=XMP Value=[<2115 bytes, MD5 d0f6b2bf9b4bcb3caf4646192008a90d>]
+Composite PreviewImage: WriteGroup=All Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+Canon::PreviewImageInfo PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Casio::Type2 PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Exif::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Minolta::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Nikon::PreviewIFD PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Olympus::CameraSettings PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Olympus::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Pentax::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Ricoh::ImageInfo PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Samsung::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Sigma::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Sigma::Main PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Sony::Ericsson PreviewImageLength: WriteGroup=MakerNotes Value=[4277010157]
+Exif::Main PreviewImageLength: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Exif::Main PreviewImageLength: WriteGroup=All Value=[4277010157] IsCreating=0
+Exif::Main PreviewImageLength: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Canon::PreviewImageInfo PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Casio::Type2 PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Exif::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Minolta::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Nikon::PreviewIFD PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Olympus::CameraSettings PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Olympus::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Pentax::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Ricoh::ImageInfo PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Samsung::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Sigma::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Sigma::Main PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Sony::Ericsson PreviewImageStart: WriteGroup=MakerNotes Value=[4277010157]
+Exif::Main PreviewImageStart: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Exif::Main PreviewImageStart: WriteGroup=All Value=[4277010157] IsCreating=0
+Exif::Main PreviewImageStart: WriteGroup=IFD0 Value=[4277010157] IsCreating=0
+Olympus::CameraSettings PreviewImageValid: WriteGroup=MakerNotes Value=[1] IsCreating=0
+Olympus::Main PreviewImageValid: WriteGroup=MakerNotes Value=[1] IsCreating=0
+FotoStation::Main PreviewImage: WriteGroup=FotoStation Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+MIE::Preview PreviewImage: WriteGroup=MIE-Preview Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>] IsCreating=1 CreateGroups=File,MIE,QuickTime
+QuickTime::UserData PreviewImage: WriteGroup=UserData Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+QuickTime::UserData PreviewImage: WriteGroup=UserData Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+QuickTime::ItemList PreviewImage: WriteGroup=ItemList Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>] IsCreating=1 CreateGroups=File,MIE,QuickTime
+Casio::Type2 PreviewImage: WriteGroup=MakerNotes Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+Minolta::Main PreviewImage: WriteGroup=MakerNotes Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+Olympus::Main PreviewImage: WriteGroup=MakerNotes Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+Panasonic::Leica6 PreviewImage: WriteGroup=MakerNotes Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>]
+Sony::Main PreviewImage: WriteGroup=MakerNotes Value=[<5809 bytes, MD5 555b5e92cbc1bf8db18b4c272ed6eb56>]
+Extra PreviewImage: WriteGroup=All Value=[<5777 bytes, MD5 4eaad6575a3ecde2395c6e4fbae2dace>] IsCreating=1 CreateGroups=File,MIE,QuickTime
+Extra ICC_Profile: WriteGroup=ICC_Profile WantGroup=icc_profile Value=[<3144 bytes, MD5 1d3fda2edb4a89ab60a23c5f7c7d81dd>] IsCreating=1 CreateGroups=ICC_Profile
+Extra CanonVRD: WriteGroup=CanonVRD Value=[<1768 bytes, MD5 86e4d8967a6cf96898919b703661b7ab>] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::DR4 WBAdjRGGBLevels: WriteGroup=CanonVRD WantGroup=canonvrd Value=["14 1856 832 832 928"] IsCreating=0
+CanonVRD::Ver1 WBAdjRGGBLevels: WriteGroup=CanonVRD WantGroup=canonvrd Value=["1856 832 832 928"] IsCreating=0
+CanonVRD::DR4 WhiteBalanceAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[-1] IsCreating=0
+CanonVRD::Ver1 WhiteBalanceAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[30] IsCreating=0
+CanonVRD::DR4 WBAdjColorTemp: WriteGroup=CanonVRD WantGroup=canonvrd Value=[5600] IsCreating=0
+CanonVRD::Ver1 WBAdjColorTemp: WriteGroup=CanonVRD WantGroup=canonvrd Value=[5600] IsCreating=0
+CanonVRD::Ver1 WBFineTuneActive: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver1 WBFineTuneSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 WBFineTuneTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[358] IsCreating=0
+CanonVRD::Ver1 RawColorAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 RawCustomSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 RawCustomTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 RawBrightnessAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[-0.83] IsCreating=0
+CanonVRD::Ver1 RawBrightnessAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[-4980] IsCreating=0
+CanonVRD::Ver1 ToneCurveProperty: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 DynamicRangeMin: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 DynamicRangeMax: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver1 ToneCurveActive: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver1 ToneCurveMode: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 BrightnessAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 ContrastAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 ContrastAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 SaturationAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[119] IsCreating=0
+CanonVRD::Ver1 SaturationAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[119] IsCreating=0
+CanonVRD::DR4 ColorToneAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 ColorToneAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 LuminanceCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["2 0 0 255 255 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"] IsCreating=0
+CanonVRD::Ver1 LuminanceCurveLimits: WriteGroup=CanonVRD WantGroup=canonvrd Value=["255 0 255 0"] IsCreating=0
+CanonVRD::Ver1 ToneCurveInterpolation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::ToneCurve RedCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 0 0 5 16 11 30 58 101 106 154 154 198 202 233 228 246 255 255 0 0"] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 RedCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 0 0 5 16 11 30 58 101 106 154 154 198 202 233 228 246 255 255 0 0"] IsCreating=0
+CanonVRD::Ver1 RedCurveLimits: WriteGroup=CanonVRD WantGroup=canonvrd Value=["255 0 255 0"] IsCreating=0
+CanonVRD::ToneCurve GreenCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 7 4 11 23 16 34 59 100 104 147 149 187 196 219 221 232 248 240 0 0"] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 GreenCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 7 4 11 23 16 34 59 100 104 147 149 187 196 219 221 232 248 240 0 0"] IsCreating=0
+CanonVRD::Ver1 GreenCurveLimits: WriteGroup=CanonVRD WantGroup=canonvrd Value=["248 7 240 4"] IsCreating=0
+CanonVRD::ToneCurve BlueCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 0 0 5 19 10 32 57 104 104 156 152 199 200 233 227 247 255 255 0 0"] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 BlueCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["9 0 0 5 19 10 32 57 104 104 156 152 199 200 233 227 247 255 255 0 0"] IsCreating=0
+CanonVRD::Ver1 BlueCurveLimits: WriteGroup=CanonVRD WantGroup=canonvrd Value=["255 0 255 0"] IsCreating=0
+CanonVRD::ToneCurve RGBCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["2 0 0 255 255 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 RGBCurvePoints: WriteGroup=CanonVRD WantGroup=canonvrd Value=["2 0 0 255 255 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"] IsCreating=0
+CanonVRD::Ver1 RGBCurveLimits: WriteGroup=CanonVRD WantGroup=canonvrd Value=["255 0 255 0"] IsCreating=0
+CanonVRD::CropInfo CropActive: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 CropActive: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver1 CropLeft: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1164] IsCreating=0
+CanonVRD::Ver1 CropTop: WriteGroup=CanonVRD WantGroup=canonvrd Value=[608] IsCreating=0
+CanonVRD::CropInfo CropWidth: WriteGroup=CanonVRD WantGroup=canonvrd Value=[564] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 CropWidth: WriteGroup=CanonVRD WantGroup=canonvrd Value=[564] IsCreating=0
+CanonVRD::CropInfo CropHeight: WriteGroup=CanonVRD WantGroup=canonvrd Value=[123] IsCreating=1 CreateGroups=CanonVRD
+CanonVRD::Ver1 CropHeight: WriteGroup=CanonVRD WantGroup=canonvrd Value=[123] IsCreating=0
+CanonVRD::Ver1 SharpnessAdj: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 CropAspectRatio: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 CropAspectRatio: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 ConstrainedCropWidth: WriteGroup=CanonVRD WantGroup=canonvrd Value=[5.5] IsCreating=0
+CanonVRD::Ver1 ConstrainedCropHeight: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1.2] IsCreating=0
+CanonVRD::DR4 CheckMark: WriteGroup=CanonVRD WantGroup=canonvrd Value=[3] IsCreating=0
+CanonVRD::Ver1 CheckMark: WriteGroup=CanonVRD WantGroup=canonvrd Value=[3] IsCreating=0
+CanonVRD::DR4 Rotation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver1 Rotation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 WorkColorSpace: WriteGroup=CanonVRD WantGroup=canonvrd Value=[5] IsCreating=0
+CanonVRD::Ver1 WorkColorSpace: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::DR4 PictureStyle: WriteGroup=CanonVRD WantGroup=canonvrd Value=[129] IsCreating=0
+CanonVRD::Ver2 PictureStyle: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 IsCustomPictureStyle: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 StandardRawColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[-4] IsCreating=0
+CanonVRD::Ver2 StandardRawSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 StandardRawContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 StandardRawLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 StandardRawSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver2 StandardRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 StandardRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 StandardOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 StandardOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 PortraitRawColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 PortraitRawSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[2] IsCreating=0
+CanonVRD::Ver2 PortraitRawContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 PortraitRawLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 PortraitRawSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[7] IsCreating=0
+CanonVRD::Ver2 PortraitRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 PortraitRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[6] IsCreating=0
+CanonVRD::Ver2 PortraitOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 PortraitOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 LandscapeRawColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 LandscapeRawSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[2] IsCreating=0
+CanonVRD::Ver2 LandscapeRawContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 LandscapeRawLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 LandscapeRawSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[7] IsCreating=0
+CanonVRD::Ver2 LandscapeRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 LandscapeRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[6] IsCreating=0
+CanonVRD::Ver2 LandscapeOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 LandscapeOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 NeutralRawColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 NeutralRawSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[2] IsCreating=0
+CanonVRD::Ver2 NeutralRawContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 NeutralRawLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 NeutralRawSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[7] IsCreating=0
+CanonVRD::Ver2 NeutralRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 NeutralRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[6] IsCreating=0
+CanonVRD::Ver2 NeutralOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 NeutralOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 FaithfulRawColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 FaithfulRawSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[2] IsCreating=0
+CanonVRD::Ver2 FaithfulRawContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 FaithfulRawLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 FaithfulRawSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[7] IsCreating=0
+CanonVRD::Ver2 FaithfulRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 FaithfulRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[6] IsCreating=0
+CanonVRD::Ver2 FaithfulOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 FaithfulOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::DR4 MonochromeFilterEffect: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver2 MonochromeFilterEffect: WriteGroup=CanonVRD WantGroup=canonvrd Value=[-1] IsCreating=0
+CanonVRD::DR4 MonochromeToningEffect: WriteGroup=CanonVRD WantGroup=canonvrd Value=[3] IsCreating=0
+CanonVRD::Ver2 MonochromeToningEffect: WriteGroup=CanonVRD WantGroup=canonvrd Value=[1] IsCreating=0
+CanonVRD::Ver2 MonochromeContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[3] IsCreating=0
+CanonVRD::Ver2 MonochromeLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 MonochromeSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 MonochromeRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 MonochromeRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 MonochromeOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 MonochromeOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 CustomColorTone: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4] IsCreating=0
+CanonVRD::Ver2 CustomSaturation: WriteGroup=CanonVRD WantGroup=canonvrd Value=[2] IsCreating=0
+CanonVRD::Ver2 CustomContrast: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 CustomLinear: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+CanonVRD::Ver2 CustomSharpness: WriteGroup=CanonVRD WantGroup=canonvrd Value=[7] IsCreating=0
+CanonVRD::Ver2 CustomRawHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 CustomRawShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[6] IsCreating=0
+CanonVRD::Ver2 CustomOutputHighlightPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[4095] IsCreating=0
+CanonVRD::Ver2 CustomOutputShadowPoint: WriteGroup=CanonVRD WantGroup=canonvrd Value=[0] IsCreating=0
+GIF::Extensions XMP: WriteGroup=GIF Value=[<416 bytes, MD5 409d735ede7ade99fdb5157800f36c74>]
+CanonVRD::Main XMP: WriteGroup=CanonVRD Value=[<416 bytes, MD5 409d735ede7ade99fdb5157800f36c74>]
+Extra XMP: WriteGroup=XMP Value=[<416 bytes, MD5 409d735ede7ade99fdb5157800f36c74>] IsCreating=1 CreateGroups=XMP
+
+## Unsafe and protected tags
+> file t/images/Canon.jpg unsafe
+ComponentsConfiguration = "Y, Cb, Cr, -"
+CompressedBitsPerPixel = 9
+InteropIndex = "THM - DCF thumbnail file"
+InteropVersion = 0100
+RelatedImageHeight = 2048
+RelatedImageWidth = 3072
+YCbCrPositioning = Centered
+| Writing IFD0:YCbCrPositioning
+| Writing ExifIFD:ComponentsConfiguration
+| Writing ExifIFD:CompressedBitsPerPixel
+| Writing InteropIFD:InteropIndex
+| Writing InteropIFD:InteropVersion
+| Writing InteropIFD:RelatedImageWidth
+| Writing InteropIFD:RelatedImageHeight
+> file t/images/ExifTool.jpg EXIF:XResolution ExifImageWidth ImageWidth IFD0:YCbCrPositioning InteropIndex
+ExifImageWidth = 100
+ImageWidth = 8
+ImageWidth (1) = 3000
+ImageWidth (2) = 512
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+XResolution (1) = 72
+XResolution (3) = 72
+YCbCrPositioning = Co-sited
+| Writing IFD0:XResolution
+| Writing IFD0:XResolution
+| Writing XMP-exif:ExifImageWidth if tag exists
+| Writing ExifIFD:ExifImageWidth
+| Writing MinoltaRaw:ImageWidth if tag exists
+| Writing PhaseOne:ImageWidth if tag exists
+| Writing XMP-GDepth:ImageWidth if tag exists
+| Writing XMP-tiff:ImageWidth if tag exists
+| Writing IFD0:ImageWidth
+| Writing MinoltaRaw:ImageWidth if tag exists
+| Writing PhaseOne:ImageWidth if tag exists
+| Writing XMP-GDepth:ImageWidth if tag exists
+| Writing XMP-tiff:ImageWidth if tag exists
+| Writing IFD0:ImageWidth
+| Writing MinoltaRaw:ImageWidth if tag exists
+| Writing PhaseOne:ImageWidth if tag exists
+| Writing XMP-GDepth:ImageWidth if tag exists
+| Writing XMP-tiff:ImageWidth if tag exists
+| Writing IFD0:ImageWidth
+| Writing IFD0:YCbCrPositioning
+Exif::Main ComponentsConfiguration: WriteGroup=ExifIFD WantGroup=ExifIFD Value=["1 2 3 0"] IsCreating=1 CreateGroups=EXIF
+Exif::Main CompressedBitsPerPixel: WriteGroup=ExifIFD WantGroup=ExifIFD Value=[9] IsCreating=1 CreateGroups=EXIF
+Exif::Main InteropIndex: WriteGroup=InteropIFD WantGroup=InteropIFD Value=[THM] IsCreating=1 CreateGroups=EXIF
+Exif::Main InteropVersion: WriteGroup=InteropIFD WantGroup=InteropIFD Value=[0100] IsCreating=1 CreateGroups=EXIF
+Exif::Main RelatedImageWidth: WriteGroup=InteropIFD WantGroup=InteropIFD Value=[3072] IsCreating=1 CreateGroups=EXIF
+Exif::Main RelatedImageHeight: WriteGroup=InteropIFD WantGroup=InteropIFD Value=[2048] IsCreating=1 CreateGroups=EXIF
+Exif::Main XResolution: WriteGroup=IFD0 WantGroup=exif Value=[72] IsCreating=1 CreateGroups=EXIF
+XMP::exif ExifImageWidth: WriteGroup=XMP Value=[100]
+Exif::Main ExifImageWidth: WriteGroup=ExifIFD Value=[100] IsCreating=1 CreateGroups=EXIF
+MinoltaRaw::PRD ImageWidth: WriteGroup=MakerNotes Value=[8]
+PhaseOne::Main ImageWidth: WriteGroup=MakerNotes Value=[8]
+Google::GDepth ImageWidth: WriteGroup=XMP Value=[8]
+XMP::tiff ImageWidth: WriteGroup=XMP Value=[8]
+Exif::Main ImageWidth: WriteGroup=IFD0 Value=[8] IsCreating=1 CreateGroups=EXIF
+Exif::Main YCbCrPositioning: WriteGroup=IFD0 WantGroup=IFD0 Value=[2] IsCreating=1 CreateGroups=EXIF
+
+## Lists
+> option ListSep "; "
+> option ListSplit ";\s*"
+> file t/images/XMP.jpg XMP:Subject IPTC:Keywords<XMP:Subject Comment<XMP:Subject
+Subject = [ExifTool Test XMP]
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-pdf:Subject if tag exists
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+> file t/images/XMP.jpg "Comment<$XMP:Subject" "XMP:Subject<$XMP:Subject" "XMP:Creator<$Subject"
+Warning = "Improperly formed structure for XMP-iptcExt:Creator"
+comment = "ExifTool; Test; XMP"
+creator = "ExifTool; Test; XMP"
+subject = "ExifTool; Test; XMP"
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Creator
+| Improperly formed structure for XMP-iptcExt:Creator
+| Writing XMP-pdf:Creator if tag exists
+> option List 1
+> file t/images/XMP.jpg XMP:Subject IPTC:Keywords<XMP:Subject Comment<XMP:Subject
+Subject = [ExifTool Test XMP]
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-pdf:Subject if tag exists
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+| Writing IPTC:Keywords
+| Writing Ducky:Comment if tag exists
+| Writing MIE-Doc:Comment
+| Writing PNG:Comment
+| Writing Keys:Comment if tag exists
+| Writing UserData:Comment if tag exists
+| Writing ItemList:Comment
+| Writing Comment:Comment
+XMP::dc Creator: WriteGroup=XMP WantGroup=xmp Value=[ExifTool " Test" " XMP"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Creator: WriteGroup=XMP WantGroup=xmp Value=["ExifTool; Test; XMP"]
+XMP::dc Subject: WriteGroup=XMP WantGroup=xmp Value=[ExifTool Test XMP] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::xmpMM Subject: WriteGroup=XMP WantGroup=xmp Value=[ExifTool Test XMP] NoReplace=1
+XMP::pdf Subject: WriteGroup=XMP WantGroup=xmp Value=["ExifTool; Test; XMP"]
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC WantGroup=iptc Value=[ExifTool Test XMP] IsCreating=1 NoReplace=1 CreateGroups=IPTC
+APP12::Ducky Comment: WriteGroup=Ducky Value=["\x00\x00\x00\x13\x00E\x00x\x00i\x00f\x00T\x00o\x00o\x00l\x00;\x00 \x00T\x00e\x00s\x00t\x00;\x00 \x00X\x00M\x00P"]
+MIE::Doc Comment: WriteGroup=MIE-Doc Value=["ExifTool; Test; XMP"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+PNG::TextualData Comment: WriteGroup=PNG Value=["ExifTool; Test; XMP"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+QuickTime::Keys Comment: WriteGroup=Keys Value=["ExifTool; Test; XMP"]
+QuickTime::UserData Comment: WriteGroup=UserData Value=["ExifTool; Test; XMP"]
+QuickTime::ItemList Comment: WriteGroup=ItemList Value=["ExifTool; Test; XMP"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+Extra Comment: WriteGroup=Comment Value=["ExifTool; Test; XMP"] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+
+## Structures
+> file t/images/XMP.xmp XMP:all
+ApertureValue = 2.8
+BitsPerSample = [8 8 8]
+ColorMode = RGB
+ColorSpace = sRGB
+ComponentsConfiguration = [Y Cb Cr -]
+CompressedBitsPerPixel = 3
+CreateDate = "2005:11:21 17:07:14+01:00"
+CreatorTool = "Adobe Photoshop CS2 Windows"
+CustomRendered = Normal
+DateTimeDigitized = "2005:06:09 20:09:27+02:00"
+DateTimeOriginal = "2005:06:09 20:09:27+02:00"
+DerivedFrom = {DocumentID=adobe:docid:photoshop:f481cc67-d8f5-11d9-a31e-a1606d941d83 InstanceID=adobe:docid:photoshop:f481cc67-d8f5-11d9-a31e-a1606d941d83}
+DigitalZoomRatio = 1
+DocumentID = uuid:7A9636BAA85ADA11B611C7FA524F1F71
+ExifImageHeight = 852
+ExifImageWidth = 1136
+ExifVersion = 0.2.2.0
+ExposureCompensation = -1
+ExposureMode = Manual
+ExposureTime = 0.4
+FNumber = 2.8
+FileSource = "Digital Camera"
+Flash (1) = {Fired=False Function=False Mode=Off RedEyeMode=False Return="No return detection"}
+FlashpixVersion = 0.1.0.0
+FocalLength = "5.8 mm"
+FocalPlaneResolutionUnit = inches
+FocalPlaneXResolution = 10142.8571428571
+FocalPlaneYResolution = 10142.8571428571
+Format = image/jpeg
+History = ""
+ICCProfileName = "sRGB IEC61966-2.1"
+ImageHeight = 852
+ImageWidth = 1136
+InstanceID = uuid:7B9636BAA85ADA11B611C7FA524F1F71
+Make = Canon
+MaxApertureValue = 2.8
+MetadataDate = "2005:11:21 17:11:31+01:00"
+MeteringMode = Multi-segment
+Model = "Canon DIGITAL IXUS 40"
+ModifyDate = "2005:11:21 17:07:14+01:00"
+NativeDigest = <414 bytes, MD5 a060fbbf0018ff9e42a4e7cfa49faca5>
+NativeDigest (1) = "256,257,258,259,262,274,277,284,530,531,282,283,296,301,318,319,529,532,306,270,271,272,305,315,33432;D11E7FC551E751BE9E616260834B2A1D"
+Orientation = "Horizontal (normal)"
+Rating = 1
+ResolutionUnit = inches
+Rights = "\xc2\xa9 Copyright Phil Harvey"
+Rights-fr = "\xc2\xa9 Droit d'auteur Phil Harvey"
+SceneCaptureType = Standard
+SensingMethod = "One-chip color area"
+ShutterSpeedValue = 0.4
+Subject = [test1 "&-&amp;-&"]
+WhiteBalance = Auto
+XResolution = 180
+YCbCrPositioning = Centered
+YResolution = 180
+| Writing XMP-exif:NativeDigest
+| Writing XMP-tiff:NativeDigest if tag exists
+| Writing XMP-exif:Flash
+| Sorry, XMP-x:XMPToolkit is unsafe for writing
+| Writing XMP-exif:ExifVersion
+| Writing XMP-exif:FlashpixVersion
+| Writing XMP-exif:ColorSpace
+| Writing XMP-exif:CompressedBitsPerPixel
+| Writing XMP-exif:ExifImageWidth
+| Writing XMP-exif:ExifImageHeight
+| Writing XMP-exif:DateTimeOriginal
+| Writing XMP-exif:DateTimeDigitized
+| Writing XMP-exif:ExposureTime
+| Writing XMP-exif:FNumber
+| Writing XMP-exif:ShutterSpeedValue
+| Writing XMP-exif:ApertureValue
+| Writing XMP-MP1:ExposureCompensation if tag exists
+| Writing XMP-exif:ExposureCompensation
+| Writing XMP-exif:MaxApertureValue
+| Writing XMP-exif:MeteringMode
+| Writing XMP-exif:FocalLength
+| Writing XMP-exif:FocalPlaneXResolution
+| Writing XMP-exif:FocalPlaneYResolution
+| Writing XMP-exif:FocalPlaneResolutionUnit
+| Writing XMP-exif:SensingMethod
+| Writing XMP-exif:FileSource
+| Writing XMP-exif:CustomRendered
+| Writing XMP-exif:ExposureMode
+| Writing XMP-crd:WhiteBalance if tag exists
+| Writing XMP-crs:WhiteBalance if tag exists
+| Writing XMP-exif:WhiteBalance
+| Writing XMP-exif:DigitalZoomRatio
+| Writing XMP-exif:SceneCaptureType
+| Writing XMP-exif:NativeDigest
+| Writing XMP-tiff:NativeDigest if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model
+| Can't convert XMP-pmi:Orientation (not in PrintConv)
+| Writing XMP-tiff:Orientation
+| Writing XMP-tiff:XResolution
+| Writing XMP-tiff:YResolution
+| Writing XMP-tiff:ResolutionUnit
+| Writing XMP-tiff:YCbCrPositioning
+| Writing XMP-GDepth:ImageWidth if tag exists
+| Writing XMP-tiff:ImageWidth
+| Writing XMP-GDepth:ImageHeight if tag exists
+| Writing XMP-tiff:ImageHeight
+| Writing XMP-dcterms:CreateDate if tag exists
+| Writing XMP-xmp:CreateDate
+| Writing XMP-dcterms:ModifyDate if tag exists
+| Writing XMP-xmp:ModifyDate
+| Writing XMP-xmp:MetadataDate
+| Writing XMP-xmp:CreatorTool
+| Writing XMP-acdsee:Rating if tag exists
+| Writing XMP-dex:Rating if tag exists
+| Improperly formed structure for XMP-iptcExt:Rating
+| Writing XMP-prism:Rating if tag exists
+| Writing XMP-xmp:Rating
+| Writing XMP-xmpMM:DocumentID
+| Writing XMP-xmpMM:InstanceID
+| Can't convert XMP-GDepth:Format (not in PrintConv)
+| Writing XMP-dc:Format
+| Writing XMP-xmp:Format if tag exists
+| Writing XMP-photoshop:ColorMode
+| Writing XMP-photoshop:ICCProfileName
+| Writing XMP-photoshop:History
+| Writing XMP-xmpMM:History
+| Writing XMP-dc:Rights
+| Writing XMP-dc:Rights-fr
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-dc:Subject
+| Writing XMP-xmpMM:Subject if tag exists
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-exif:ComponentsConfiguration
+| Writing XMP-exif:ComponentsConfiguration
+| Writing XMP-exif:ComponentsConfiguration
+| Writing XMP-exif:ComponentsConfiguration
+| Sorry, XMP-exif:FlashFired is unsafe for writing
+| Sorry, XMP-exif:FlashReturn is unsafe for writing
+| Sorry, XMP-exif:FlashMode is unsafe for writing
+| Sorry, XMP-exif:FlashFunction is unsafe for writing
+| Sorry, XMP-exif:FlashRedEyeMode is unsafe for writing
+| Writing XMP-tiff:BitsPerSample
+| Writing XMP-tiff:BitsPerSample
+| Writing XMP-tiff:BitsPerSample
+| Writing XMP-xmpMM:DerivedFrom
+| Sorry, XMP-xmpMM:DerivedFromInstanceID is unsafe for writing
+| Sorry, XMP-xmpMM:DerivedFromDocumentID is unsafe for writing
+> file t/images/XMP5.xmp XMP-mwg-rs:all RegionInfo XMP:Subject<RegionName
+RegionInfo = {RegionList=[{Area={H=8 W=8 X=0 Y=0} Name="Region 1" SeeAlso=plus:Licensee Type=Face} {Extensions={XMP-exif:Flash={Mode=On Return="Return not detected"} XMP-iptcExt:ArtworkOrObject=[{AOTitle-de="verf\xc3\xa4nglich"}] XMP-myXMPns:BTestTag={Field1=["this is wild"]} XMP-xmpRights:UsageTerms-fr=libre}}]}
+RegionName = "Region 1"
+Warning = "'XMP-myXMPns:BTestTag' is not a writable XMP tag"
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Sorry, XMP-mwg-rs:RegionAreaH is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaW is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaX is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaY is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionName is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionType is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionSeeAlso is unsafe for writing
+| Tag 'xmp-mwg-rs:RegionExtensionsArtworkTitle-de' is not defined or has a bad language code
+| Tag 'xmp-mwg-rs:RegionExtensionsFlashMode' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsFlashReturn' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsBTestTagField1' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsUsageTerms-fr' is not defined or has a bad language code
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Writing XMP-dc:Subject
+| Writing XMP-pdf:Subject if tag exists
+| Writing XMP-xmpMM:Subject if tag exists
+> option Struct 1
+> file t/images/XMP5.xmp XMP-mwg-rs:all RegionInfo XMP:Subject<RegionName XMP-mwg-rs:RegionInfo<RegionInfo
+RegionInfo = {RegionList=[{Area={H=8 W=8 X=0 Y=0} Name="Region 1" SeeAlso=plus:Licensee Type=Face} {Extensions={XMP-exif:Flash={Mode=On Return="Return not detected"} XMP-iptcExt:ArtworkOrObject=[{AOTitle-de="verf\xc3\xa4nglich"}] XMP-myXMPns:BTestTag={Field1=["this is wild"]} XMP-xmpRights:UsageTerms-fr=libre}}]}
+Warning = "'XMP-myXMPns:BTestTag' is not a writable XMP tag"
+Warning (1) = "'XMP-myXMPns:BTestTag' is not a writable XMP tag"
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+> option Struct 2
+> file t/images/XMP5.xmp XMP-mwg-rs:all RegionInfo RegionName
+RegionInfo = {RegionList=[{Area={H=8 W=8 X=0 Y=0} Name="Region 1" SeeAlso=plus:Licensee Type=Face} {Extensions={XMP-exif:Flash={Mode=On Return="Return not detected"} XMP-iptcExt:ArtworkOrObject=[{AOTitle-de="verf\xc3\xa4nglich"}] XMP-myXMPns:BTestTag={Field1=["this is wild"]} XMP-xmpRights:UsageTerms-fr=libre}}]}
+RegionName = "Region 1"
+Warning = "'XMP-myXMPns:BTestTag' is not a writable XMP tag"
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Sorry, XMP-mwg-rs:RegionAreaH is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaW is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaX is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionAreaY is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionName is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionType is unsafe for writing
+| Sorry, XMP-mwg-rs:RegionSeeAlso is unsafe for writing
+| Tag 'xmp-mwg-rs:RegionExtensionsArtworkTitle-de' is not defined or has a bad language code
+| Tag 'xmp-mwg-rs:RegionExtensionsFlashMode' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsFlashReturn' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsBTestTagField1' is not defined
+| Tag 'xmp-mwg-rs:RegionExtensionsUsageTerms-fr' is not defined or has a bad language code
+| Writing XMP-mwg-rs:RegionInfo
+| 'XMP-myXMPns:BTestTag' is not a writable XMP tag
+| Writing XMP-mwg-rs:RegionName
+XMP::exif Flash: WriteGroup=XMP WantGroup=xmp Value=[{Fired=False Function=False Mode=2 RedEyeMode=False Return=0}] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifVersion: WriteGroup=XMP WantGroup=xmp Value=[0.2.2.0] IsCreating=1 CreateGroups=XMP
+XMP::exif FlashpixVersion: WriteGroup=XMP WantGroup=xmp Value=[0.1.0.0] IsCreating=1 CreateGroups=XMP
+XMP::exif ColorSpace: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::exif CompressedBitsPerPixel: WriteGroup=XMP WantGroup=xmp Value=[3/1] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifImageWidth: WriteGroup=XMP WantGroup=xmp Value=[1136] IsCreating=1 CreateGroups=XMP
+XMP::exif ExifImageHeight: WriteGroup=XMP WantGroup=xmp Value=[852] IsCreating=1 CreateGroups=XMP
+XMP::exif DateTimeOriginal: WriteGroup=XMP WantGroup=xmp Value=[2005-06-09T20:09:27+02:00] IsCreating=1 CreateGroups=XMP
+XMP::exif DateTimeDigitized: WriteGroup=XMP WantGroup=xmp Value=[2005-06-09T20:09:27+02:00] IsCreating=1 CreateGroups=XMP
+XMP::exif ExposureTime: WriteGroup=XMP WantGroup=xmp Value=[2/5] IsCreating=1 CreateGroups=XMP
+XMP::exif FNumber: WriteGroup=XMP WantGroup=xmp Value=[14/5] IsCreating=1 CreateGroups=XMP
+XMP::exif ShutterSpeedValue: WriteGroup=XMP WantGroup=xmp Value=[16729/12655] IsCreating=1 CreateGroups=XMP
+XMP::exif ApertureValue: WriteGroup=XMP WantGroup=xmp Value=[24361/8200] IsCreating=1 CreateGroups=XMP
+Microsoft::MP1 ExposureCompensation: WriteGroup=XMP WantGroup=xmp Value=[-1]
+XMP::exif ExposureCompensation: WriteGroup=XMP WantGroup=xmp Value=[-1/1] IsCreating=1 CreateGroups=XMP
+XMP::exif MaxApertureValue: WriteGroup=XMP WantGroup=xmp Value=[24361/8200] IsCreating=1 CreateGroups=XMP
+XMP::exif MeteringMode: WriteGroup=XMP WantGroup=xmp Value=[5] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalLength: WriteGroup=XMP WantGroup=xmp Value=[29/5] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneXResolution: WriteGroup=XMP WantGroup=xmp Value=[71000/7] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneYResolution: WriteGroup=XMP WantGroup=xmp Value=[71000/7] IsCreating=1 CreateGroups=XMP
+XMP::exif FocalPlaneResolutionUnit: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::exif SensingMethod: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::exif FileSource: WriteGroup=XMP WantGroup=xmp Value=[3] IsCreating=1 CreateGroups=XMP
+XMP::exif CustomRendered: WriteGroup=XMP WantGroup=xmp Value=[0] IsCreating=1 CreateGroups=XMP
+XMP::exif ExposureMode: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::crd WhiteBalance: WriteGroup=XMP WantGroup=xmp Value=[Auto]
+XMP::crs WhiteBalance: WriteGroup=XMP WantGroup=xmp Value=[Auto]
+XMP::exif WhiteBalance: WriteGroup=XMP WantGroup=xmp Value=[0] IsCreating=1 CreateGroups=XMP
+XMP::exif DigitalZoomRatio: WriteGroup=XMP WantGroup=xmp Value=[1/1] IsCreating=1 CreateGroups=XMP
+XMP::exif SceneCaptureType: WriteGroup=XMP WantGroup=xmp Value=[0] IsCreating=1 CreateGroups=XMP
+XMP::exif NativeDigest: WriteGroup=XMP WantGroup=xmp Value=[<414 bytes, MD5 a060fbbf0018ff9e42a4e7cfa49faca5>] IsCreating=1 CreateGroups=XMP
+XMP::tiff NativeDigest: WriteGroup=XMP WantGroup=xmp Value=[<414 bytes, MD5 a060fbbf0018ff9e42a4e7cfa49faca5>]
+XMP::pmi Make: WriteGroup=XMP WantGroup=xmp Value=[Canon]
+XMP::tiff Make: WriteGroup=XMP WantGroup=xmp Value=[Canon] IsCreating=1 CreateGroups=XMP
+Google::GDepth Model: WriteGroup=XMP WantGroup=xmp Value=["Canon DIGITAL IXUS 40"]
+XMP::pmi Model: WriteGroup=XMP WantGroup=xmp Value=["Canon DIGITAL IXUS 40"]
+XMP::tiff Model: WriteGroup=XMP WantGroup=xmp Value=["Canon DIGITAL IXUS 40"] IsCreating=1 CreateGroups=XMP
+XMP::tiff Orientation: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::tiff XResolution: WriteGroup=XMP WantGroup=xmp Value=[180/1] IsCreating=1 CreateGroups=XMP
+XMP::tiff YResolution: WriteGroup=XMP WantGroup=xmp Value=[180/1] IsCreating=1 CreateGroups=XMP
+XMP::tiff ResolutionUnit: WriteGroup=XMP WantGroup=xmp Value=[2] IsCreating=1 CreateGroups=XMP
+XMP::tiff YCbCrPositioning: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+Google::GDepth ImageWidth: WriteGroup=XMP WantGroup=xmp Value=[1136]
+XMP::tiff ImageWidth: WriteGroup=XMP WantGroup=xmp Value=[1136] IsCreating=1 CreateGroups=XMP
+Google::GDepth ImageHeight: WriteGroup=XMP WantGroup=xmp Value=[852]
+XMP::tiff ImageHeight: WriteGroup=XMP WantGroup=xmp Value=[852] IsCreating=1 CreateGroups=XMP
+XMP::dcterms CreateDate: WriteGroup=XMP WantGroup=xmp Value=[2005-11-21T17:07:14+01:00]
+XMP::xmp CreateDate: WriteGroup=XMP WantGroup=xmp Value=[2005-11-21T17:07:14+01:00] IsCreating=1 CreateGroups=XMP
+XMP::dcterms ModifyDate: WriteGroup=XMP WantGroup=xmp Value=[2005-11-21T17:07:14+01:00]
+XMP::xmp ModifyDate: WriteGroup=XMP WantGroup=xmp Value=[2005-11-21T17:07:14+01:00] IsCreating=1 CreateGroups=XMP
+XMP::xmp MetadataDate: WriteGroup=XMP WantGroup=xmp Value=[2005-11-21T17:11:31+01:00] IsCreating=1 CreateGroups=XMP
+XMP::xmp CreatorTool: WriteGroup=XMP WantGroup=xmp Value=["Adobe Photoshop CS2 Windows"] IsCreating=1 CreateGroups=XMP
+XMP::acdsee Rating: WriteGroup=XMP WantGroup=xmp Value=[1]
+XMP::dex Rating: WriteGroup=XMP WantGroup=xmp Value=[1]
+XMP::prism Rating: WriteGroup=XMP WantGroup=xmp Value=[1]
+XMP::xmp Rating: WriteGroup=XMP WantGroup=xmp Value=[1] IsCreating=1 CreateGroups=XMP
+XMP::xmpMM DocumentID: WriteGroup=XMP WantGroup=xmp Value=[uuid:7A9636BAA85ADA11B611C7FA524F1F71] IsCreating=1 CreateGroups=XMP
+XMP::xmpMM InstanceID: WriteGroup=XMP WantGroup=xmp Value=[uuid:7B9636BAA85ADA11B611C7FA524F1F71] IsCreating=1 CreateGroups=XMP
+XMP::dc Format: WriteGroup=XMP WantGroup=xmp Value=[image/jpeg] IsCreating=1 CreateGroups=XMP
+XMP::xmp Format: WriteGroup=XMP WantGroup=xmp Value=[image/jpeg]
+XMP::photoshop ColorMode: WriteGroup=XMP WantGroup=xmp Value=[3] IsCreating=1 CreateGroups=XMP
+XMP::photoshop ICCProfileName: WriteGroup=XMP WantGroup=xmp Value=["sRGB IEC61966-2.1"] IsCreating=1 CreateGroups=XMP
+XMP::photoshop History: WriteGroup=XMP WantGroup=xmp Value=[""] IsCreating=1 CreateGroups=XMP
+XMP::xmpMM History: WriteGroup=XMP WantGroup=xmp Value=[{}] IsCreating=1 CreateGroups=XMP
+XMP::dc Rights: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 Copyright Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::dc Rights-fr: WriteGroup=XMP WantGroup=xmp Value=["\xc2\xa9 Droit d'auteur Phil Harvey"] IsCreating=1 CreateGroups=XMP
+XMP::exif ComponentsConfiguration: WriteGroup=XMP WantGroup=xmp Value=[1 2 3 0] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::tiff BitsPerSample: WriteGroup=XMP WantGroup=xmp Value=[8 8 8] IsCreating=1 NoReplace=1 CreateGroups=XMP
+XMP::xmpMM DerivedFrom: WriteGroup=XMP WantGroup=xmp Value=[{documentID=adobe:docid:photoshop:f481cc67-d8f5-11d9-a31e-a1606d941d83 instanceID=adobe:docid:photoshop:f481cc67-d8f5-11d9-a31e-a1606d941d83}] IsCreating=1 CreateGroups=XMP
+XMP::dc Subject: WriteGroup=XMP WantGroup=xmp Value=["Region 1"] IsCreating=1 CreateGroups=XMP
+XMP::pdf Subject: WriteGroup=XMP WantGroup=xmp Value=["Region 1"]
+XMP::xmpMM Subject: WriteGroup=XMP WantGroup=xmp Value=["Region 1"]
+MWG::Regions RegionInfo: WriteGroup=XMP Value=[{RegionList=[{Area={h=8 w=8 x=0 y=0} Name="Region 1" Type=Face seeAlso=plus:Licensee} {Extensions={XMP-exif:Flash={Mode=1 Return=2} XMP-iptcExt:ArtworkOrObject=[{AOTitle-de="verf\xc3\xa4nglich"}] XMP-xmpRights:UsageTerms-fr=libre}}]}] IsCreating=1 CreateGroups=XMP
+MWG::Regions RegionName: WriteGroup=XMP Value=["Region 1"] IsCreating=1 CreateGroups=XMP
+
+## Options of the source
+> option Exclude all
+> option Duplicates 0
+> file t/images/ExifTool.jpg Make Model
+Make = Canon
+Make (1) = FUJIFILM
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "String too long for CanonRaw:Make"
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing UserData:Make
+| String too long for CanonRaw:Make
+| Writing DJI:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make if tag exists
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing UserData:Make
+| Writing CanonRaw:Make if tag exists
+| Writing DJI:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make if tag exists
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model if tag exists
+| Writing IFD0:Model
+| Writing IFD0:Model
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model if tag exists
+| Writing IFD0:Model
+| Writing IFD0:Model
+> option Verbose 0
+> option Binary 1
+> option Unknown 2
+> option DateFormat %Y
+> file t/images/ExifTool.jpg EXIF:CreateDate Comment<CreateDate XMP:Title<$DateTimeOriginal
+CreateDate = 2001
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+title = 1998
+> option CoordFormat %.3f
+> file t/images/GPS.jpg GPS:GPSLatitude XMP:GPSLatitude Comment<GPSLatitude
+GPSLatitude = "54.990 N"
+GPSLatitude (1) = 54.990
+> option PrintConv 0
+> file t/images/ExifTool.jpg Orientation XMP:Orientation Comment<$Orientation
+Orientation = 1
+Orientation (1) = 1
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+comment = 1
+MIE::Camera Make: WriteGroup=MIE-Camera Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PNG::TextualData Make: WriteGroup=PNG Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+QuickTime::Keys Make: WriteGroup=Keys Value=[Canon]
+QuickTime::UserData Make: WriteGroup=UserData Value=[Canon]
+QuickTime::UserData Make: WriteGroup=UserData Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+CanonRaw::MakeModel Make: WriteGroup=MakerNotes Value=["Canon\x00"]
+DJI::Main Make: WriteGroup=MakerNotes Value=[Canon]
+XMP::pmi Make: WriteGroup=XMP Value=[Canon]
+XMP::tiff Make: WriteGroup=XMP Value=[Canon]
+Exif::Main Make: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PanasonicRaw::Main Make: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+MIE::Camera Model: WriteGroup=MIE-Camera Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PNG::TextualData Model: WriteGroup=PNG Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+QuickTime::Keys Model: WriteGroup=Keys Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+CanonRaw::MakeModel Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+Pentax::Main Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+Sigma::Main Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+Google::GDepth Model: WriteGroup=XMP Value=["Canon PowerShot A5"]
+XMP::pmi Model: WriteGroup=XMP Value=["Canon PowerShot A5"]
+XMP::tiff Model: WriteGroup=XMP Value=["Canon PowerShot A5"]
+Exif::Main Model: WriteGroup=IFD0 Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PanasonicRaw::Main Model: WriteGroup=IFD0 Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+Exif::Main CreateDate: WriteGroup=ExifIFD WantGroup=exif Value=["2001:01:01 00:00:00"] IsCreating=1 CreateGroups=EXIF
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp Value=[1998] IsCreating=1 CreateGroups=XMP
+XMP::pdf Title: WriteGroup=XMP WantGroup=xmp Value=[1998]
+XMP::xmp Title: WriteGroup=XMP WantGroup=xmp Value=[1998]
+GPS::Main GPSLatitude: WriteGroup=GPS WantGroup=GPS Value=["54 59 24.0000000000073"] IsCreating=1 CreateGroups=EXIF
+Mini::Main Orientation: WriteGroup=Mini Value=[0]
+XMP::pmi Orientation: WriteGroup=XMP Value=[1]
+XMP::tiff Orientation: WriteGroup=XMP Value=[1]
+Exif::Main Orientation: WriteGroup=IFD0 Value=[1] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Orientation: WriteGroup=IFD0 Value=[1] IsCreating=1 CreateGroups=EXIF
+APP12::Ducky Comment: WriteGroup=Ducky Value=["\x00\x00\x00\x01\x001"]
+MIE::Doc Comment: WriteGroup=MIE-Doc Value=[1] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+PNG::TextualData Comment: WriteGroup=PNG Value=[1] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+QuickTime::Keys Comment: WriteGroup=Keys Value=[1]
+QuickTime::UserData Comment: WriteGroup=UserData Value=[1]
+QuickTime::ItemList Comment: WriteGroup=ItemList Value=[1] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+Extra Comment: WriteGroup=Comment Value=[1] IsCreating=1 CreateGroups=File,MIE,PNG,QuickTime
+
+## Files that can't be read
+> file t/images/NoSuchFile.jpg
+Error = "Error opening file"
+| Sorry, ExifToolVersion is not writable
+| Sorry, Now is not writable
+| Sorry, NewGUID is not writable
+| Sorry, NewUUID is not writable
+| Sorry, FileSequence is not writable
+| Sorry, File:FileName is unsafe for writing
+| Sorry, BaseName is not writable
+| Sorry, File:Directory is unsafe for writing
+| Sorry, FilePath is not writable
+| Sorry, ProcessingTime is not writable
+> file t/images/NoSuchFile.jpg Make
+Error = "Error opening file"
+> file t/images/Unknown.trk Make
+Error = "Error opening file"
+> file t/images/ExifTool.jpg "all.x<Make" "Make<" "<Make" ">" "a b<Make" "Make<a b"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+| Warning = Invalid tag name 'all.x'
+| Warning = Invalid tag name ''. Use '=' not '<' to assign a tag value
+| Warning = Invalid tag name 'a b'
+| Warning = Invalid tag name 'a b'. Use '=' not '<' to assign a tag value
+
+## Text with tags, ignoring minor errors
+> option IgnoreMinorErrors 1
+> file t/images/ExifTool.jpg "EXIF:Artist<$NoSuchTag $Make" "EXIF:Copyright<$NoSuchTag"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+artist = " Canon"
+copyright = ""
+| Writing IFD0:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Copyright
+| Writing IFD0:Copyright if tag exists
+Exif::Main Artist: WriteGroup=IFD0 WantGroup=exif Value=[" Canon"] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Artist: WriteGroup=IFD0 WantGroup=exif Value=[" Canon"] IsCreating=0
+Exif::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=[""] IsCreating=1 CreateGroups=EXIF
+PanasonicRaw::Main Copyright: WriteGroup=IFD0 WantGroup=exif Value=[""] IsCreating=0
+
+## All tags of a file, and only unknown types of values
+> option Verbose 0
+> file t/images/IPTC.jpg IPTC:all IPTC EXIF:all MakerNotes:all
+ApplicationRecordVersion = 2
+By-line = "Phil Harvey"
+By-lineTitle = "My Position"
+Caption-Abstract = "A witty caption"
+Category = 1
+City = Kingston
+CopyrightNotice = "Copyright 2004 Phil Harvey"
+Country-PrimaryLocationName = Canada
+Credit = "My Credit"
+DateCreated = 2004:02:26
+Headline = "No headline"
+IPTC = &"\x1c\x02\x00\x00\x02\x00\x02\x1c\x02x\x00\x0fA witty caption\x1c\x02z\x00\nI wrote it\x1c\x02i\x00\x0bNo headline\x1c\x02(\x00\x11What instructions\x1c\x02P\x00\x0bPhil Harvey\x1c\x02U\x00\x0bMy Position\x1c\x02n\x00\x09My Credit\x1c\x02\x05\x00\x11Test IPTC picture\x1c\x027\x00\x0820040226\x1c\x02Z\x00\x08Kingston\x1c\x02_\x00\x03Ont\x1c\x02e\x00\x06Canada\x1c\x02g\x00 What is a transmission reference\x1c\x02\x0f\x00\x011\x1c\x02\x14\x00\x07amazing\x1c\x02\x14\x00\x05image\x1c\x02\x14\x00\x09utilities\x1c\x02\x19\x00\x08ExifTool\x1c\x02\x19\x00\x04Test\x1c\x02t\x00\x1aCopyright 2004 Phil Harvey\x1c\x02\n\x00\x018\x1c\x02s\x00\x0eI'm the source\x1c\x02\x19\x00\x04IPTC"
+Keywords = [ExifTool Test IPTC]
+ObjectName = "Test IPTC picture"
+OriginalTransmissionReference = "What is a transmission reference"
+Province-State = Ont
+Source = "I'm the source"
+SpecialInstructions = "What instructions"
+SupplementalCategories = [amazing image utilities]
+Urgency = "8 (least urgent)"
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Writer-Editor = "I wrote it"
+IPTC::ApplicationRecord ApplicationRecordVersion: WriteGroup=IPTC WantGroup=iptc Value=[2] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Caption-Abstract: WriteGroup=IPTC WantGroup=iptc Value=["A witty caption"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Writer-Editor: WriteGroup=IPTC WantGroup=iptc Value=["I wrote it"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Headline: WriteGroup=IPTC WantGroup=iptc Value=["No headline"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord SpecialInstructions: WriteGroup=IPTC WantGroup=iptc Value=["What instructions"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord By-line: WriteGroup=IPTC WantGroup=iptc Value=["Phil Harvey"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord By-lineTitle: WriteGroup=IPTC WantGroup=iptc Value=["My Position"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Credit: WriteGroup=IPTC WantGroup=iptc Value=["My Credit"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord ObjectName: WriteGroup=IPTC WantGroup=iptc Value=["Test IPTC picture"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord DateCreated: WriteGroup=IPTC WantGroup=iptc Value=[20040226] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord City: WriteGroup=IPTC WantGroup=iptc Value=[Kingston] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Province-State: WriteGroup=IPTC WantGroup=iptc Value=[Ont] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Country-PrimaryLocationName: WriteGroup=IPTC WantGroup=iptc Value=[Canada] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord OriginalTransmissionReference: WriteGroup=IPTC WantGroup=iptc Value=["What is a transmission reference"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Category: WriteGroup=IPTC WantGroup=iptc Value=[1] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord SupplementalCategories: WriteGroup=IPTC WantGroup=iptc Value=[amazing image utilities] IsCreating=1 NoReplace=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Keywords: WriteGroup=IPTC WantGroup=iptc Value=[ExifTool Test IPTC] IsCreating=1 NoReplace=1 CreateGroups=IPTC
+IPTC::ApplicationRecord CopyrightNotice: WriteGroup=IPTC WantGroup=iptc Value=["Copyright 2004 Phil Harvey"] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Urgency: WriteGroup=IPTC WantGroup=iptc Value=[8] IsCreating=1 CreateGroups=IPTC
+IPTC::ApplicationRecord Source: WriteGroup=IPTC WantGroup=iptc Value=["I'm the source"] IsCreating=1 CreateGroups=IPTC
+Extra IPTC: WriteGroup=IPTC Value=["\x1c\x02\x00\x00\x02\x00\x02\x1c\x02x\x00\x0fA witty caption\x1c\x02z\x00\nI wrote it\x1c\x02i\x00\x0bNo headline\x1c\x02(\x00\x11What instructions\x1c\x02P\x00\x0bPhil Harvey\x1c\x02U\x00\x0bMy Position\x1c\x02n\x00\x09My Credit\x1c\x02\x05\x00\x11Test IPTC picture\x1c\x027\x00\x0820040226\x1c\x02Z\x00\x08Kingston\x1c\x02_\x00\x03Ont\x1c\x02e\x00\x06Canada\x1c\x02g\x00 What is a transmission reference\x1c\x02\x0f\x00\x011\x1c\x02\x14\x00\x07amazing\x1c\x02\x14\x00\x05image\x1c\x02\x14\x00\x09utilities\x1c\x02\x19\x00\x08ExifTool\x1c\x02\x19\x00\x04Test\x1c\x02t\x00\x1aCopyright 2004 Phil Harvey\x1c\x02\n\x00\x018\x1c\x02s\x00\x0eI'm the source\x1c\x02\x19\x00\x04IPTC"] IsCreating=1 CreateGroups=IPTC
+
+## Groups of the user
+> groups XMP EXIF
+> file t/images/ExifTool.jpg Make Model Artist
+Artist = "Phil Harvey"
+Make = Canon
+Make (1) = FUJIFILM
+Model = "Canon PowerShot A5"
+Model (1) = FinePix2400Zoom
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "String too long for CanonRaw:Make"
+| String too long for CanonRaw:Make
+| Writing DJI:Make if tag exists
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing UserData:Make
+| Writing IFD0:Make if tag exists
+| Writing IFD0:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make
+| Writing CanonRaw:Make if tag exists
+| Writing DJI:Make if tag exists
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing UserData:Make
+| Writing IFD0:Make if tag exists
+| Writing IFD0:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing UserData:Model
+| Writing IFD0:Model if tag exists
+| Writing IFD0:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model
+| Writing CanonRaw:Model if tag exists
+| Writing Pentax:Model if tag exists
+| Writing Keys:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing UserData:Model if tag exists
+| Writing Sigma:Model if tag exists
+| Writing MIE-Camera:Model
+| Writing PNG:Model
+| Writing UserData:Model
+| Writing IFD0:Model if tag exists
+| Writing IFD0:Model if tag exists
+| Writing XMP-GDepth:Model if tag exists
+| Writing XMP-pmi:Model if tag exists
+| Writing XMP-tiff:Model
+| Writing Pentax:Artist if tag exists
+| Writing Keys:Artist if tag exists
+| Writing PNG:Artist
+| Writing UserData:Artist if tag exists
+| Writing ItemList:Artist
+| Writing IFD0:Artist if tag exists
+| Writing IFD0:Artist if tag exists
+| Writing XMP-tiff:Artist
+| Writing XMP-xmpDM:Artist if tag exists
+> groups
+> file t/images/ExifTool.jpg Make
+Make = Canon
+Make (1) = FUJIFILM
+Warning = "IPTCDigest is not current. XMP may be out of sync"
+Warning (1) = "[minor] Error reading PreviewImage from file"
+Warning (2) = "String too long for CanonRaw:Make"
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing UserData:Make
+| String too long for CanonRaw:Make
+| Writing DJI:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make if tag exists
+| Writing IFD0:Make
+| Writing IFD0:Make
+| Writing MIE-Camera:Make
+| Writing PNG:Make
+| Writing Keys:Make if tag exists
+| Writing UserData:Make if tag exists
+| Writing UserData:Make
+| Writing CanonRaw:Make if tag exists
+| Writing DJI:Make if tag exists
+| Writing XMP-pmi:Make if tag exists
+| Writing XMP-tiff:Make if tag exists
+| Writing IFD0:Make
+| Writing IFD0:Make
+> file t/images/NoSuchFile.jpg "XMP:Title=x" "Comment<$Make"
+Error = "Error opening file"
+Warning = "[minor] Tag 'Make' not defined"
+title = x
+| Writing XMP-dc:Title
+| Writing XMP-pdf:Title if tag exists
+| Writing XMP-xmp:Title if tag exists
+> file t/images/NoSuchFile.jpg "XMP:Title<x y"
+| Warning = Invalid tag name 'x y'. Use '=' not '<' to assign a tag value
+CanonRaw::MakeModel Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+Pentax::Main Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+QuickTime::Keys Model: WriteGroup=Keys Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"]
+Sigma::Main Model: WriteGroup=MakerNotes Value=["Canon PowerShot A5"]
+MIE::Camera Model: WriteGroup=MIE-Camera Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+PNG::TextualData Model: WriteGroup=PNG Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+QuickTime::UserData Model: WriteGroup=UserData Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+Exif::Main Model: WriteGroup=IFD0 Value=["Canon PowerShot A5"]
+PanasonicRaw::Main Model: WriteGroup=IFD0 Value=["Canon PowerShot A5"]
+Google::GDepth Model: WriteGroup=XMP Value=["Canon PowerShot A5"]
+XMP::pmi Model: WriteGroup=XMP Value=["Canon PowerShot A5"]
+XMP::tiff Model: WriteGroup=XMP Value=["Canon PowerShot A5"] IsCreating=1 CreateGroups=MIE,PNG,QuickTime,XMP
+Pentax::Main Artist: WriteGroup=MakerNotes Value=["Phil Harvey"]
+QuickTime::Keys Artist: WriteGroup=Keys Value=["Phil Harvey"]
+PNG::TextualData Artist: WriteGroup=PNG Value=["Phil Harvey"] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+QuickTime::UserData Artist: WriteGroup=UserData Value=["Phil Harvey"]
+QuickTime::ItemList Artist: WriteGroup=ItemList Value=["Phil Harvey"] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+Exif::Main Artist: WriteGroup=IFD0 Value=["Phil Harvey"]
+PanasonicRaw::Main Artist: WriteGroup=IFD0 Value=["Phil Harvey"]
+XMP::tiff Artist: WriteGroup=XMP Value=["Phil Harvey"] IsCreating=1 CreateGroups=PNG,QuickTime,XMP
+XMP::xmpDM Artist: WriteGroup=XMP Value=["Phil Harvey"]
+MIE::Camera Make: WriteGroup=MIE-Camera Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PNG::TextualData Make: WriteGroup=PNG Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+QuickTime::Keys Make: WriteGroup=Keys Value=[Canon]
+QuickTime::UserData Make: WriteGroup=UserData Value=[Canon]
+QuickTime::UserData Make: WriteGroup=UserData Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+CanonRaw::MakeModel Make: WriteGroup=MakerNotes Value=["Canon\x00"]
+DJI::Main Make: WriteGroup=MakerNotes Value=[Canon]
+XMP::pmi Make: WriteGroup=XMP Value=[Canon]
+XMP::tiff Make: WriteGroup=XMP Value=[Canon]
+Exif::Main Make: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+PanasonicRaw::Main Make: WriteGroup=IFD0 Value=[Canon] IsCreating=1 CreateGroups=EXIF,MIE,PNG,QuickTime
+XMP::dc Title: WriteGroup=XMP WantGroup=xmp Value=[x] IsCreating=1 CreateGroups=XMP
+XMP::pdf Title: WriteGroup=XMP WantGroup=xmp Value=[x]
+XMP::xmp Title: WriteGroup=XMP WantGroup=xmp Value=[x]
