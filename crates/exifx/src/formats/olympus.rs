@@ -2,7 +2,6 @@
 //! Port of `Olympus.pm`.
 
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::perl::num::hex;
@@ -88,7 +87,7 @@ pub fn process_dss(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 ///
 /// @perl Image::ExifTool::Olympus::ProcessORF
 pub fn process_orf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
-    et.call_process(&find_code("Image::ExifTool::ProcessTIFF"), dir, table("Exif::Main"))
+    et.process_tiff(dir, None)
 }
 
 crate::subs! { "Image::ExifTool::Olympus" =>

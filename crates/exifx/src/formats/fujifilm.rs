@@ -5,7 +5,6 @@ use crate::engine::binary::{be16, be32, byte_order, get16u, get32u, get64u, put3
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::{pstr, PStr, Sv};
@@ -251,9 +250,8 @@ fn process_raf_directories(et: &mut ExifTool, raf: &Raf, base: i64, jpeg_pos: i6
                 // parse FujiIFD directory
                 et.set_group1 = Some(numbered("FujiIFD", ifd_num));
                 let mut d = DirInfo { base: Some(start), ..DirInfo::from_raf(raf) };
-                let code = find_code("Image::ExifTool::ProcessTIFF");
                 // this is TIFF-format data only for some models, so no warning if it fails
-                if et.call_process(&code, &mut d, table("FujiFilm::IFD")) == 0 {
+                if et.process_tiff(&mut d, Some(table("FujiFilm::IFD"))) == 0 {
                     // do hash of image data if necessary
                     if et.image_hash.is_some() && raf.seek(start, 0) {
                         et.image_data_hash(raf, Some(len), Some("raw"), false);

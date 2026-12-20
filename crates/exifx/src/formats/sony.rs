@@ -1,40 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Sony.pm`.
 
+use super::exif::ifd::process_exif;
+use super::exif::lens::get_lens_info;
 use super::minolta_raw::{process_mrw, write_mrw};
 use crate::data::Node;
-use crate::engine::binary::{get16u, get32u, get8u, put32, set_byte_order, toggle_byte_order};
+use crate::engine::binary::{
+    byte_order, get16u, get32u, get8u, put32, set16, set32, set_byte_order, toggle_byte_order,
+};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
+use crate::engine::out::OutFile;
 use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, table, Table};
 use crate::engine::tag::{SubDir, TagInfo};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::{num, pstr, Hv, PStr, Regex, Sv};
+use crate::write::exif::{validate_ifd, write_exif};
 use crate::write::fixup::Fixup;
+use crate::write::image_data::BlockRef;
 use crate::{groups, pdata, rx};
-
-fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    et.call_process(&find_code("Image::ExifTool::Exif::ProcessExif"), dir, table)
-}
-
-fn write_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    et.call_write(&find_code("Image::ExifTool::Exif::WriteExif"), dir, table)
-}
-
-// TODO(port): use those of the exif module
-fn get_lens_info(_: &[u8], _: bool) -> Option<[PStr; 4]> {
-    None
-}
-
-fn validate_ifd(_: &DirInfo, _: Option<i64>) -> bool {
-    true
-}
-
-fn write_binary_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    et.call_write(&find_code("Image::ExifTool::WriteBinaryData"), dir, table)
-}
 
 /// Start of the HiddenData block.
 const HIDDEN_DATA: &[u8] = b"\x55\x26\x11\x05\0";
@@ -904,12 +889,88 @@ fn write_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option
         et.w.changed += 1;
         et.warn_minor("Fixed double-enciphered Sony metadata", 1);
     }
-    let new = write_binary_data(et, &mut d, tags);
+    let new = et.write_binary_data(&mut d, tags);
     if changed == et.w.changed {
         // nothing changed, so recover original data
         return Some(enciphered(dir));
     }
     new.map(|d| decipher(&d, true)) // re-encipher
+}
+
+/// Finish writing an ARW image, given its new IFDs: patch necessary Sony quirks, and write
+/// the IFDs, the image data and the MRW block. (It turns out that all of this is for the
+/// A100 only.)
+///
+/// @perl Image::ExifTool::Sony::FinishARW
+pub fn finish_arw(
+    et: &mut ExifTool,
+    out: &OutFile,
+    data: PStr,
+    image_data: Option<&[BlockRef]>,
+) -> Result<(), &'static str> {
+    let mut data = data.into_vec();
+    // pre-scan IFD0 to get IFD entry offsets for each tag
+    let len = data.len() as i64;
+    let n = get16u(&data, 0);
+    if len < 2 || len < 2 + 12 * n {
+        return Err("Truncated IFD0");
+    }
+    let entries: Vec<(i64, i64)> = (0..n).map(|i| 2 + i * 12).map(|e| (get16u(&data, e), e)).collect();
+    // (the last one counts if there are duplicates)
+    let entry = |id: i64| entries.iter().rev().find(|e| e.0 == id).map(|e| e.1);
+    let mrw = et.get("MRWDirData").defined().map(|d| d.to_pstr()).filter(|d| !d.is_empty());
+    let mut trailer = None;
+    // fix up SR2Private offset and A100DataOffset (A100 only)
+    if let (Some(sr2), Some(mrw)) = (entry(0xc634), &mrw) {
+        if et.str("Model") != "DSLR-A100" {
+            return Err("Unexpected MRW block");
+        }
+        let offset = et.int("A100DataOffset");
+        let Some(raw) = entry(0x14a).filter(|_| offset != 0) else { return Err("Missing A100DataOffset") };
+        // account for total length of image data
+        let total = 8 + len + image_data.unwrap_or_default().iter().map(|b| b.total()).sum::<i64>();
+        // align MRW block on an even 4-byte boundary
+        let start = (total + 3) & !3;
+        // set offset for the MRW directory data
+        put32(start, &mut data, sr2 + 8);
+        // also pad MRWDirData data to an even 4 bytes (just to be safe)
+        let mut block = vec![0; (start - total) as usize];
+        block.extend_from_slice(mrw);
+        block.resize(block.len() + mrw.len().next_multiple_of(4) - mrw.len(), 0);
+        // fix up A100DataOffset
+        put32(total + block.len() as i64, &mut data, raw + 8);
+        trailer = Some((block, offset));
+    }
+    // patch double-referenced and incorrectly-sized A100 PreviewImage
+    let preview = (et.int("A100PreviewStart"), et.int("A100PreviewLength"));
+    if let (Some(start), Some(size), true) = (entry(0x201), entry(0x202), preview.0 != 0 && preview.1 != 0) {
+        put32(preview.0, &mut data, start + 8);
+        put32(preview.1, &mut data, size + 8);
+    }
+    // write TIFF IFD structure
+    let header = [byte_order().name().as_bytes(), &set16(0x2a), &set32(8)].concat();
+    if !out.write(header) || !out.write(&data) {
+        return Err("Error writing");
+    }
+    // copy over image data
+    if image_data.is_some_and(|d| !et.copy_image_data(d, out)) {
+        return Err("Error copying image data");
+    }
+    // write MRW data if necessary
+    if let Some(mrw) = mrw {
+        et.delete("MRWDirData");
+        match trailer {
+            Some((block, offset)) => {
+                out.write(block);
+                // set TIFF_END to copy over the MRW image data
+                et.set("TIFF_END", offset);
+            }
+            None => {
+                out.write(mrw);
+            }
+        }
+    }
+    Ok(())
 }
 
 crate::subs! { "Image::ExifTool::Sony" =>

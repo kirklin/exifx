@@ -6,7 +6,6 @@ use crate::engine::binary::{get16u, get32u, get8u, put32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
@@ -194,7 +193,7 @@ fn process_samsung_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64
 fn write_stmn(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
     // create a Fixup for the PreviewImage
     dir.fixup = Some(Fixup::new());
-    let val = et.call_write(&find_code("Image::ExifTool::WriteBinaryData"), dir, tags);
+    let val = et.write_binary_data(dir, tags);
     // force PreviewImage into the trailer even if it fits in EXIF segment
     if let Some(preview) = &mut et.w.preview_info {
         preview.is_trailer = true;
