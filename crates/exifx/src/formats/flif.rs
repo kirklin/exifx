@@ -10,7 +10,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::pdata;
 use crate::perl::eval::Vars;
-use crate::perl::zlib::{inflate, raw_deflate, Wrap};
+use crate::perl::zlib::{raw_deflate, raw_inflate};
 use crate::perl::{PStr, Sv};
 use crate::write::writer::copy_block;
 
@@ -114,7 +114,7 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             et.verbose_dump(&buff, DumpOpts { addr: Some(raf.tell() - size), ..DumpOpts::default() });
         }
         // inflate the compressed data
-        let Some(data) = inflate(&buff, Wrap::Raw).map(PStr::from) else {
+        let Some(data) = raw_inflate(&buff).map(PStr::from) else {
             et.warn(format!("Error inflating FLIF {tag} chunk"));
             continue;
         };
@@ -227,7 +227,7 @@ fn rewrite_chunk(
     mut buff: PStr,
 ) -> Result<bool, WriteError> {
     // (no need to inflate if creating from scratch)
-    let inflated = if buff.is_empty() { Some(Vec::new()) } else { inflate(&buff, Wrap::Raw) };
+    let inflated = if buff.is_empty() { Some(Vec::new()) } else { raw_inflate(&buff) };
     let Some(data) = inflated.map(PStr::from) else {
         et.error(format!("Error inflating FLIF {tag} chunk"));
         return Ok(false);

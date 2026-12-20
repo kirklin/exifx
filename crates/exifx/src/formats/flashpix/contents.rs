@@ -8,7 +8,7 @@ use crate::engine::filetype::set_file_description;
 use crate::engine::registry::find_code;
 use crate::engine::table::Table;
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::PStr;
 
 /// Position and type of an image in a vignette file.
 #[derive(Default)]
@@ -87,7 +87,7 @@ fn read_vignette(et: &mut ExifTool, data: &PStr, table: Table) {
     let size = le32(&rest, 13) as usize;
     rest = rest.slice(17..);
     if size != 0 && size < rest.len() {
-        et.found_tag("ICC_Profile", Sv::bin(rest.slice(..size)));
+        et.found_tag("ICC_Profile", rest.slice(..size));
         rest = rest.slice(size..);
     }
     let images = &mut et.state::<State>().images;

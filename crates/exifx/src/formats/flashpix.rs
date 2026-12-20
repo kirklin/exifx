@@ -117,7 +117,7 @@ fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             }
         }
         if let Some(preview) = et.state::<State>().preview.take() {
-            et.found_tag("PreviewImage", Sv::bin(preview));
+            et.found_tag("PreviewImage", preview);
         }
     }
     1
@@ -248,7 +248,7 @@ fn add_stream_data(et: &mut ExifTool, data: &PStr, dir: &DirInfo, table: Table) 
 /// Extract the information from a complete stream.
 fn handle_stream(et: &mut ExifTool, table: Table, name: &PStr, tag: Option<TagRef>, data: PStr) {
     let parms = Parms { data_pt: Some(data.clone()), tag_info: tag, ..Parms::default() };
-    et.handle_tag_with(table, name, Sv::bin(data), parms);
+    et.handle_tag_with(table, name, data, parms);
 }
 
 // ---- sectors ---------------------------------------------------------------------------------
@@ -600,7 +600,7 @@ impl Directory {
         match (tag, image_number(&entry.name)) {
             (Some(tag), Some(num)) => self.extract_image(et, tag, num, data),
             (Some(tag), None) => {
-                et.found_tag(tag, Sv::bin(data));
+                et.found_tag(tag, data);
             }
             (None, _) => self.extract_embedded(et, &data),
         }
@@ -611,7 +611,7 @@ impl Directory {
         // set document number for embedded images and their positions
         et.doc_count += 1;
         et.doc_num = et.doc_count.into();
-        et.found_tag(tag, Sv::bin(data));
+        et.found_tag(tag, data);
         if let Some(image) = et.state::<State>().images.remove(&num) {
             et.handle_tag(self.table, "IeImg_rect", image.rect);
             if let Some(class) = image.class.filter(PStr::truthy) {
@@ -628,7 +628,7 @@ impl Directory {
         let image = (19..=40).rev().map(|n| substr_from(data, n)).find(|d| d.starts_with(JPEG) || d.starts_with(PNG));
         if let Some(image) = image {
             let id = if image.starts_with(JPEG) { "_eeJPG" } else { "_eePNG" };
-            et.handle_tag(self.table, id, Sv::bin(image));
+            et.handle_tag(self.table, id, image);
         } else if data.starts_with(b"\0\x80\0\0\x01\0\0\0\x0e\0") && data.len() > 18 {
             let len = get8u(data, 17);
             if len + 18 <= data.len() as i64 {
@@ -671,7 +671,7 @@ fn print_entry(et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>, data: &PS
     let is_number = matches!(entry.name.len(), 1..=3) && entry.name.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     let parms = Parms {
         index: Some(entry.index),
-        value: Some(Sv::bin(data)),
+        value: Some(data.clone().into()),
         data_pt: Some(data.clone()),
         extra: Some(extra.into()),
         name: (tag.is_none() && is_number).then(|| [b"Unknown_0x", &entry.name[..]].concat().into()),

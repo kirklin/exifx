@@ -1179,6 +1179,28 @@ fn gzip_header(data: &[u8]) -> Result<usize, String> {
     Ok(pos)
 }
 
+/// `IO::Uncompress::RawInflate::rawinflate`: decompress data without header and checksum.
+///
+/// This gives the original data if it doesn't look like compressed data, which means that there
+/// is an error in the first part of it (this is the "transparent" mode of the module, on by
+/// default). `None` if damaged or missing data is found later.
+pub fn raw_inflate(data: &[u8]) -> Option<Vec<u8>> {
+    /// The first part ends when this many bytes were read, or the buffer for the result is full.
+    const FIRST_INPUT: usize = 16384;
+    /// Minimum size of this buffer.
+    const MIN_BUFFER: usize = 4096;
+    let mut inflate = Inflate::new(Wrap::Raw);
+    match inflate.inflate(data) {
+        (out, Status::StreamEnd) => Some(out),
+        (out, _) => {
+            // (the buffer had the compressed data before, with two more bytes at the end)
+            let buffer = (data.len().clamp(MIN_BUFFER, FIRST_INPUT) + 2).next_multiple_of(8) - 1;
+            let read = data.len() - inflate.unused().len();
+            (out.len() <= buffer && read <= FIRST_INPUT).then(|| data.to_vec())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,6 +1315,37 @@ mod tests {
         assert_eq!(changed(2, 7), "Header Error: Not Deflate (CM is 7)");
         assert_eq!(changed(3, 0x20), "Header Error: Use of Reserved Bits in FLG field.");
         assert_eq!(changed(10, 0xff), "Inflation Error: data error");
+    }
+
+    #[test]
+    fn raw_inflate_like_perl() {
+        // (expected results are from IO::Uncompress::RawInflate)
+        let same = |data: &[u8]| assert_eq!(raw_inflate(data).as_deref(), Some(data));
+        for data in [&b""[..], b"this is not compressed", &[0; 20], &[255; 20], b"\x01"] {
+            same(data);
+        }
+        assert_eq!(raw_inflate(b"\x01\x03\0\xfc\xffabc").as_deref(), Some(&b"abc"[..]));
+        same(b"\x01\x03\0\xfc\xfeabc"); // bad size
+        same(b"\x01\x05\0\xfa\xffabc"); // too short
+        let data = b"A".repeat(5000);
+        let z = raw_deflate(&data);
+        assert_eq!(raw_inflate(&z), Some(data.clone()));
+        assert_eq!(raw_inflate(&[&z[..], b"trailing data"].concat()), Some(data));
+        // a run of the letter A, and then an invalid block: size of the run and of all data
+        let run = |n: usize, size: usize| {
+            let codes: &[u8] = match n {
+                4103 => b"\xec\xc1\x81\0\0\0\0\xc3\x20\xb6\xf9\x4b\x1d\xe4\x55\x01\0\0\0\x27\x06\0\0\xff\xff",
+                4104 => b"\xec\xc1\x81\0\0\0\0\xc3\x20\xb6\xf9\x4b\x1d\xe4\x55\x01\0\0\0\x2f\x06\0\0\xff\xff",
+                _ => b"\xec\xc1\x31\x01\0\0\0\xc2\xa0\x6c\xeb\x5f\xca\x16\x5e\x40\x01\0\0\0\0\x2f\x03\0\0\xff\xff",
+            };
+            let mut z = [codes, &b"\x07"[..]].concat();
+            z.resize(size, 255);
+            z
+        };
+        same(&run(4103, 200));
+        assert_eq!(raw_inflate(&run(4104, 200)), None);
+        assert_eq!(raw_inflate(&run(5008, 5006)), None);
+        same(&run(5008, 5007));
     }
 
     #[test]

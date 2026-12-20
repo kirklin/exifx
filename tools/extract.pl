@@ -191,7 +191,8 @@ my %dropTable = map { $_ => 1 } qw(NOTES TABLE_DESC_NOTES);
 sub is_doc {
     my ($path, $key, $val) = @_;
     return 0 if ref $val;
-    return 1 if $key eq 'NOTES' and @$path == 1;
+    # (NOTES is also a key of %specialTags and %specialStruct, with a value of 1)
+    return 1 if $key eq 'NOTES' and @$path == 1 and $val ne '1';
     # (the Notes entry of a tag, but not one belonging to a PrintConv or tag table)
     return 1 if $key eq 'Notes' and @$path >= 2 and $$path[-1] !~ /Conv$/;
     return 0;

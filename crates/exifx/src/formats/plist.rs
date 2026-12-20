@@ -14,7 +14,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, table, Table};
 use crate::engine::tag::{same_tag, TagRef};
 use crate::engine::{addr, ExifTool};
-use crate::perl::zlib::{self, Wrap};
+use crate::perl::zlib::raw_inflate;
 use crate::perl::{Hv, PStr, Sv};
 use crate::{groups, pdata, taginfo};
 
@@ -112,7 +112,7 @@ pub fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _:
     }
     // handle compressed PLIST/JSON data
     if info.flag("CompressedPLIST") && val.is_scalar_ref() && !val.data().starts_with(b"bplist00") {
-        match zlib::inflate(&val.data(), Wrap::Raw) {
+        match raw_inflate(&val.data()) {
             Some(data) => val = Sv::bin(data),
             None => {
                 et.warn(format!("Error inflating PLIST::{}", info.name()));
