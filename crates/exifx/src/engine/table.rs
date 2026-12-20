@@ -269,12 +269,14 @@ impl TagTable {
 
     /// Names of all table attributes.
     pub fn attributes(&self) -> Vec<PStr> {
-        let names = ["TABLE_NAME", "SHORT_NAME", "GROUPS"];
+        let names = if self.is_struct { &["GROUPS"][..] } else { &["TABLE_NAME", "SHORT_NAME", "GROUPS"] };
         let typed = [
             "PROCESS_PROC", "WRITE_PROC", "CHECK_PROC", "LANG_INFO", "FORMAT", "PRIORITY", "FIRST_ENTRY", "TAG_PREFIX",
             "VARS",
         ];
-        let typed = names.into_iter().filter(|_| !self.is_struct).chain(typed.into_iter().filter(|k| self.has(k)));
+        let has_groups = (0..3).any(|i| self.groups().get(i).is_some());
+        let names = names.iter().copied().filter(|k| *k != "GROUPS" || has_groups);
+        let typed = names.chain(typed.into_iter().filter(|k| self.has(k)));
         let special = self.special.borrow();
         typed.map(PStr::from).chain(special.iter().map(|(k, _)| k.clone())).collect()
     }
@@ -478,6 +480,11 @@ impl Table {
     /// The definition for a tag ID, unless it is missing or a conditional list.
     pub fn info(self, id: impl Into<TagId>) -> Option<TagRef> {
         self.entry(id)?.single().cloned()
+    }
+
+    /// Does a tag have only a name instead of a definition? (This is known until the tag is used.)
+    pub fn is_only_name(self, id: &TagId) -> bool {
+        matches!(self.tags.borrow().get(id), Some(Slot::Raw(n)) if !matches!(n.kind(), Kind::Hash | Kind::List))
     }
 
     fn convert(self, id: &TagId, n: Node) -> Option<Entry> {
@@ -991,6 +998,11 @@ fn load_table(name: &str) -> Option<Table> {
         g.tables.insert(name.into(), t);
     });
     Some(t)
+}
+
+/// Has `GetTagTable` set up a table?
+pub fn is_set_up(name: &str) -> bool {
+    globals::with(|g| g.tables.contains_key(name.as_bytes()))
 }
 
 /// Add any user-defined tags to a table (except Composite tags, which are handled specially).

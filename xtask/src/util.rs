@@ -32,10 +32,12 @@ pub fn exiftool_version() -> String {
 /// Give a test file a fixed date.
 pub fn set_test_date(file: &Path) -> std::io::Result<()> {
     let epoch = std::time::UNIX_EPOCH;
-    // (with a later access time, which the system then leaves alone)
+    // (The system changes the access time when the file is read, but only if it is before the time of the
+    // last change. For Linux, it must also be less than a day ago: a time in the future is never changed.)
+    let accessed = if cfg!(target_os = "linux") { 2_208_988_800 } else { 1_577_966_400 };
     let times = std::fs::FileTimes::new()
         .set_modified(epoch + Duration::from_secs(1_577_880_000))
-        .set_accessed(epoch + Duration::from_secs(1_577_966_400));
+        .set_accessed(epoch + Duration::from_secs(accessed));
     std::fs::File::options().write(true).open(file)?.set_times(times)
 }
 

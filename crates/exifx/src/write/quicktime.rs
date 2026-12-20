@@ -25,7 +25,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
-use crate::engine::table::{get_tag_table, require, sub_dir_table, table, Entry, Table};
+use crate::engine::table::{get_tag_table, is_set_up, require, sub_dir_table, table, Entry, Table};
 use crate::engine::tag::{code_from_sv, SubDir, TagId, TagRef};
 use crate::engine::{ExifTool, FxIndexMap};
 use crate::formats::quicktime::convert::{get_lang_code, printable_tag_id, quicktime_format, unpack_lang};
@@ -77,6 +77,14 @@ const MAX_READ_LEN: i64 = 100_000_000;
 /// tag. Also, for now, set Writable to 0 for any tag with a RawConv and no RawConvInv.
 pub fn on_load() {
     let mut preferred = HashSet::new();
+    // (Tags that only have a name get a definition when their table is set up. This is done first, except
+    // when all tables are loaded for a list. Then the names of ItemList tags don't matter for them.)
+    let is_set_up = is_set_up("Image::ExifTool::QuickTime::UserData");
+    let user_data = table("QuickTime::UserData");
+    let only_names = user_data.keys().into_iter().filter(|id| !is_set_up && user_data.is_only_name(id));
+    for t in only_names.filter_map(|id| user_data.info(id)) {
+        t.set("Preferred", 1);
+    }
     let single_tags = |name| {
         let table = table(name);
         table.keys().into_iter().filter_map(move |id| table.entry(id)?.single().cloned())

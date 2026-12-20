@@ -14,6 +14,9 @@ on:
         description: Compare everything with ExifTool
         type: boolean
         default: false
+      only:
+        description: "For that: only files and commands with this name"
+        type: string
       macos:
         description: Test on macOS, too
         type: boolean
@@ -22,9 +25,9 @@ on:
 permissions:
   contents: read
 
-# (a new change doesn't stop the long tests)
+# (a new change stops the tests of the last one, but not those started by hand)
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -88,6 +91,11 @@ jobs:
       EXIFTOOL_DIR: ${{ github.workspace }}/exiftool
       EXIFX_CONFORM: ${{ github.workspace }}/conform
       EXIFX_JOBS: 4
+      ONLY: ${{ inputs.only }}
+    defaults:
+      run:
+        # (this is not the default: with it, a failure isn't hidden by "| tail")
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -106,8 +114,12 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
-      # the results of ExifTool take much longer than those of exifx
+      - name: Make a directory for the results
+        run: mkdir results
+      # The results of ExifTool take much longer than those of exifx. (Those of the commands can't be used
+      # again, since they have the time at which the images were copied.)
       - name: Restore the results of ExifTool
+        if: matrix.part != 'commands'
         id: results
         uses: actions/cache/restore@v6
         with:
@@ -125,7 +137,7 @@ jobs:
       - name: Conversions of all tags
         if: matrix.part == 'tables' && !cancelled()
         working-directory: exifx
-        run: cargo xtask tables --release
+        run: cargo xtask tables --release --max 500 --show 3 2>&1 | tee ../results/tables.txt | tail -n 100
       # (times and time zones depend on the C library of the system)
       - name: Functions of Perl on this system
         if: matrix.part == 'tables' && !cancelled()
@@ -137,29 +149,41 @@ jobs:
       - name: Output for the test images
         if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
-        run: cargo xtask conform --all --release
+        run: |
+          cargo xtask conform --all --release --show 5 ${ONLY:+-f "$ONLY"} 2>&1 | tee ../results/conform.txt | tail -n 150
       - name: Test scripts of ExifTool
         if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
-        run: cargo xtask upstream --release --show
+        run: cargo xtask upstream --release --show 2>&1 | tee ../results/upstream.txt | tail -n 100
       - name: Functions of the library
         if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
-        run: cargo xtask api --release
+        run: cargo xtask api --release 2>&1 | tee ../results/api.txt | tail -n 100
       - name: Databases of cities
         if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
-        run: cargo xtask geolocation --release
+        run: cargo xtask geolocation --release 2>&1 | tee ../results/geolocation.txt | tail -n 100
       - name: Generated files
         if: matrix.part == 'files' && !cancelled()
         working-directory: exifx
-        run: cargo xtask synth --release
+        run: |
+          cargo xtask synth --release --max 500 --show 3 ${ONLY:+-f "$ONLY"} 2>&1 |
+            tee ../results/synth.txt | tail -n 100
       - name: Damaged files
         if: matrix.part == 'files' && !cancelled()
         working-directory: exifx
-        run: cargo xtask damage --release
+        run: |
+          cargo xtask damage --release --max 500 --show 3 ${ONLY:+-f "$ONLY"} 2>&1 |
+            tee ../results/damage.txt | tail -n 100
+      - name: Keep the differences
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: differences-${{ matrix.part }}-${{ matrix.os }}
+          path: results
+          retention-days: 7
       - name: Save the results of ExifTool
-        if: always() && steps.results.outputs.cache-hit != 'true'
+        if: always() && matrix.part != 'commands' && steps.results.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: conform
@@ -173,17 +197,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Get ExifTool for Windows
-        shell: bash
         run: |
-          curl --silent --show-error --fail --location --retry 3 --output "$RUNNER_TEMP/exiftool.zip" \
+          curl.exe --silent --show-error --fail --location --retry 3 --output "$env:RUNNER_TEMP\exiftool.zip" `
             https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip
-          sha256sum "$RUNNER_TEMP/exiftool.zip"
-          unzip -q "$RUNNER_TEMP/exiftool.zip" -d "$RUNNER_TEMP"
-          mv "$RUNNER_TEMP/exiftool-13.69_64/exiftool(-k).exe" "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe"
+          $sum = (Get-FileHash "$env:RUNNER_TEMP\exiftool.zip" -Algorithm SHA256).Hash
+          if ($sum -ne "e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77") { throw "Another file: $sum" }
+          Expand-Archive "$env:RUNNER_TEMP\exiftool.zip" -DestinationPath "$env:RUNNER_TEMP"
+          Rename-Item "$env:RUNNER_TEMP\exiftool-13.69_64\exiftool(-k).exe" exiftool.exe
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Compare
         shell: bash
-        run: cargo xtask windows --release --exiftool "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe"
+        run: |
+          mkdir results
+          cargo xtask windows --release --show 40 --exiftool "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe" 2>&1 |
+            tee results/windows.txt | tail -n 300
+      - name: Keep the differences
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: differences-windows
+          path: |
+            results
+            target/windows
+          retention-days: 7

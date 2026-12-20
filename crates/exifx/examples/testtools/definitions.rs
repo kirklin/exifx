@@ -18,9 +18,9 @@ pub fn main(args: &[String]) {
     };
     require("Image::ExifTool");
     require("Image/ExifTool/Writer.pl");
-    let names: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix("table\t")).collect();
-    let tables: Vec<(&str, Option<Table>)> = names.into_iter().map(|n| (n, get_tag_table(n))).collect();
     load_all_tables();
+    let names = list.lines().filter_map(|l| l.strip_prefix("table\t"));
+    let tables: Vec<(&str, Option<Table>)> = names.map(|n| (n, get_tag_table(n))).collect();
     let mut out = BufWriter::new(std::io::stdout().lock());
     for (name, table) in tables {
         let Some(table) = table else { continue };
