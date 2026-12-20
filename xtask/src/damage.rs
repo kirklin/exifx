@@ -15,17 +15,25 @@ than 30 seconds or use more than 512 MB for any of them.
   -f, --file TEXT      only files whose name contains this (may be repeated)
       --images         only copies of the test images
       --synth          only copies of the generated files
-      --verbose        also compare the verbose output";
+      --verbose        also compare the verbose output
+      --write          change tags of these files, and compare the results";
 
 /// Number of copies of each test image and of each generated file.
 const COPIES: [(usize, &str); 2] = [(24, "images"), (3, "synth")];
 /// Changed when other copies are made, so that the files are made again.
 const VERSION: &str = "1";
 const SETS: [&str; 2] = ["default:", "unknown:Unknown=1,ExtractEmbedded=3,Struct=1"];
+/// Changes of the files
+const CHANGES: [&str; 3] = [
+    "write:Artist=An artist,XMP:Subject=a word,IPTC:City=A town,Comment=Some text,PDF:Title=A title",
+    "write-one:XMP:Title=A title",
+    "write-delete:all=",
+];
 
 pub fn main(args: &[String]) -> bool {
     let mut o = files::Opts::new();
-    let (mut names, mut kinds, mut verbose, mut ok) = (Vec::new(), Vec::new(), false, true);
+    let (mut names, mut kinds) = (Vec::new(), Vec::new());
+    let (mut verbose, mut write, mut ok) = (false, false, true);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -33,6 +41,7 @@ pub fn main(args: &[String]) -> bool {
             "--images" => kinds.push("images/"),
             "--synth" => kinds.push("synth/"),
             "--verbose" => verbose = true,
+            "--write" => write = true,
             _ => ok &= o.parse(a, &mut it),
         }
     }
@@ -49,6 +58,9 @@ pub fn main(args: &[String]) -> bool {
     found.retain(|n| kinds.is_empty() || kinds.iter().any(|k| n.starts_with(k)));
     found.retain(|n| names.is_empty() || names.iter().any(|t| n.contains(t.as_str())));
     let mut sets: Vec<String> = SETS.map(String::from).to_vec();
+    if write {
+        sets = CHANGES.map(String::from).to_vec();
+    }
     if verbose {
         sets.push(synth::VERBOSE.into());
     }

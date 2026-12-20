@@ -6,7 +6,7 @@
 //! are wrong, and it is much faster since one process reads many files.
 
 use crate::util;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,6 +27,14 @@ pub const OPTIONS: &str = "\
 /// Seconds that exifx may take for one file. (It needs much more memory than time when something
 /// is wrong, and the program `testtools` limits that, too.)
 const TIME_LIMIT: u32 = 30;
+
+/// Values for `PERL_HASH_SEED`. Files with differences are read by ExifTool a second time, with another
+/// order of the keys of its hashes.
+const SEEDS: [&str; 2] = ["0", "1"];
+
+/// Tags that ExifTool doesn't give in the same way each time, by file with options. Some depend on
+/// the order of a hash, others are made from the address of a list in memory.
+type Random = HashMap<String, HashSet<String>>;
 
 pub struct Opts {
     pub max: usize,
@@ -96,12 +104,14 @@ struct Tag<'a> {
 }
 
 /// What one of the programs found in one file with one set of options.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Found<'a> {
     keys: Vec<&'a str>,
     tags: Vec<Tag<'a>>,
     /// Checksums of the verbose output
     verbose: Vec<&'a str>,
+    /// Result of writing the file: returned value, size, checksum, and messages
+    written: Vec<&'a str>,
     /// The program died, for this reason
     error: Option<&'a str>,
 }
@@ -126,12 +136,16 @@ struct Report {
     files: u64,
     /// Files with the same tags for all sets of options
     same: u64,
+    /// Names of the others
+    differing: Vec<String>,
     tables: BTreeMap<String, Count>,
     /// By kind of difference and tag
     differences: HashMap<(&'static str, String), (u64, Vec<Example>)>,
     crashes: Vec<String>,
     /// Files that ExifTool can't read either
     dies: u64,
+    /// Tags that are left out because ExifTool doesn't give them in the same way each time
+    random: u64,
 }
 
 /// Read all files with both programs, and print a report. Returns false if there are
@@ -148,19 +162,39 @@ pub fn compare(o: &Opts, files: &Files) -> bool {
     clean(&cache);
     let scripts = util::root().join("tools/testing");
     let mut version = util::exiftool_version().into_bytes();
-    for f in ["dump.pl", "Gen.pm"] {
+    for f in ["dump.pl", "Gen.pm", "perl/ExifxTagOrder.pm"] {
         version.extend(std::fs::read(scripts.join(f)).unwrap_or_default());
     }
     let chunks: Vec<&[String]> = files.names.chunks(12).collect();
-    let reports = util::parallel(chunks.len(), o.jobs, |i, _| {
-        let key = cache.join(format!("{:016x}", key(&version, files, chunks[i])));
+    // (the names of the files are given to the programs in another file)
+    let with_list = |names: &[String], run: &dyn Fn(&Path, &Path) -> String| {
+        let key = cache.join(format!("{:016x}", key(&version, files, names)));
         let list = key.with_extension(format!("{}.list", std::process::id()));
-        let _ = std::fs::write(&list, chunks[i].join("\n"));
-        let want = expected(o, files, &key.with_extension("txt"), &list, &scripts.join("dump.pl"));
-        let got = tested(files, &program, &list, chunks[i], TIME_LIMIT);
+        let _ = std::fs::write(&list, names.join("\n"));
+        let text = run(&list, &key);
         let _ = std::fs::remove_file(&list);
+        text
+    };
+    let script = scripts.join("dump.pl");
+    let expected = |names: &[String], seed: &str| {
+        with_list(names, &|list, key| {
+            let name = if seed == SEEDS[0] { "txt".into() } else { format!("{seed}.txt") };
+            expected(o, files, &key.with_extension(name), list, &script, seed)
+        })
+    };
+    let reports = util::parallel(chunks.len(), o.jobs, |i, _| {
+        let want = expected(chunks[i], SEEDS[0]);
+        let got = with_list(chunks[i], &|list, _| tested(files, &program, list, chunks[i], TIME_LIMIT));
         let mut r = Report::default();
-        r.compare(o, chunks[i], &want, &got);
+        r.compare(o, chunks[i], &want, &got, &Random::new());
+        if r.differing.is_empty() {
+            return r;
+        }
+        let random = random_tags(&want, &expected(&r.differing, SEEDS[1]));
+        if !random.is_empty() {
+            r = Report::default();
+            r.compare(o, chunks[i], &want, &got, &random);
+        }
         r
     });
     let mut all = Report::default();
@@ -198,7 +232,7 @@ fn key(version: &[u8], files: &Files, names: &[String]) -> u64 {
 }
 
 /// Result of ExifTool, from the cache if it is there.
-fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path) -> String {
+fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path, seed: &str) -> String {
     if !o.refresh {
         // (there may be a replacement for a missing module now)
         if let Some(text) = std::fs::read_to_string(cached).ok().filter(|t| !util::needs_module(t.as_bytes())) {
@@ -207,7 +241,7 @@ fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path) 
     }
     let tmp = cached.with_extension(format!("{}.tmp", std::process::id()));
     let mut c = util::perl();
-    c.envs(util::perl_modules().iter().map(|(name, path)| (name, path)));
+    c.envs(util::perl_modules().iter().map(|(name, path)| (name, path))).env("PERL_HASH_SEED", seed);
     c.arg(script).arg(util::exiftool_dir()).arg(&files.root).arg(list).arg(&tmp).args(&files.sets);
     let ok = c.stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
@@ -279,6 +313,7 @@ fn parse(text: &str) -> HashMap<&str, BTreeMap<&str, Found<'_>>> {
                 found.tags.push(Tag { name, table: next(), id: next(), value: next(), print: next(), groups: next() });
             }
             "V" => found.verbose = rest.split('\t').collect(),
+            "W" => found.written = rest.split('\t').collect(),
             "X" => found.error = Some(rest),
             _ => {}
         }
@@ -286,8 +321,53 @@ fn parse(text: &str) -> HashMap<&str, BTreeMap<&str, Found<'_>>> {
     out
 }
 
+/// Find the tags that are different in two results of ExifTool.
+fn random_tags(first: &str, second: &str) -> Random {
+    let first = parse(first);
+    let mut random = Random::new();
+    for (file, sets) in parse(second) {
+        for (set, found) in sets {
+            let Some(first) = first.get(file).and_then(|f| f.get(set)) else { continue };
+            let (a, b) = (first.by_kind(), found.by_kind());
+            let differs = |kind: &&String| a.get(*kind) != b.get(*kind);
+            let kinds: HashSet<String> = a.keys().chain(b.keys()).filter(differs).cloned().collect();
+            if !kinds.is_empty() {
+                random.insert(place(file, set), kinds);
+            }
+        }
+    }
+    random
+}
+
+/// A file with a set of options, for the report.
+fn place(file: &str, set: &str) -> String {
+    format!("{file} ({set})")
+}
+
+impl<'a> Found<'a> {
+    fn by_kind(&self) -> HashMap<String, Vec<&'a str>> {
+        let mut kinds: HashMap<String, Vec<&str>> = HashMap::new();
+        for t in &self.tags {
+            kinds.entry(t.kind()).or_default().extend([t.id, t.value, t.print, t.groups]);
+        }
+        kinds
+    }
+
+    /// Leave out some kinds of tags. Returns their number.
+    fn without(&self, kinds: &HashSet<String>) -> (Found<'a>, u64) {
+        let mut found = Found { tags: Vec::new(), keys: Vec::new(), ..self.clone() };
+        for t in self.tags.iter().filter(|t| !kinds.contains(&t.kind())) {
+            found.tags.push(*t);
+            // (the numbers of the copies depend on the tags that were left out)
+            found.keys.push(t.name);
+        }
+        let n = self.tags.len() - found.tags.len();
+        (found, n as u64)
+    }
+}
+
 impl Report {
-    fn compare(&mut self, o: &Opts, names: &[String], want: &str, got: &str) {
+    fn compare(&mut self, o: &Opts, names: &[String], want: &str, got: &str, random: &Random) {
         let (want, got) = (parse(want), parse(got));
         let none = BTreeMap::new();
         for name in names {
@@ -300,18 +380,26 @@ impl Report {
             }
             let mut same = true;
             for (set, w) in want {
-                let place = format!("{name} ({set})");
+                let place = place(name, set);
                 let Some(g) = got.get(set) else { continue };
                 if let Some(e) = g.error {
                     self.crashes.push(format!("{place}: {e}"));
                     same = false;
                 } else if w.error.is_some() {
                     self.dies += 1;
+                } else if let Some(kinds) = random.get(&place) {
+                    let ((w, n), (g, _)) = (w.without(kinds), g.without(kinds));
+                    self.random += n;
+                    same &= self.compare_set(o, &place, &w, &g);
                 } else {
                     same &= self.compare_set(o, &place, w, g);
                 }
             }
-            self.same += u64::from(same);
+            if same {
+                self.same += 1;
+            } else {
+                self.differing.push(name.clone());
+            }
         }
     }
 
@@ -328,6 +416,20 @@ impl Report {
                 let lines = |f: &Found| format!("{} lines", f.verbose.first().unwrap_or(&"0"));
                 let place = format!("{place} after line {}", same * 50);
                 self.difference(o, "verbose", "(verbose output)".into(), &place, lines(want), lines(got));
+            }
+            return false;
+        }
+        if want.written != got.written {
+            // the result, the size and checksum of the file, and the messages
+            let part = |f: &Found| f.written.iter().take(3).copied().collect::<Vec<_>>().join(" ");
+            let messages = |f: &'a Found| f.written.get(3..).unwrap_or_default();
+            let (a, b) = (messages(want), messages(got));
+            if a != b {
+                let first = a.iter().find(|m| !b.contains(m)).or_else(|| b.iter().find(|m| !a.contains(m)));
+                let label = first.map_or("(order of the messages)".into(), |m| general(m));
+                self.difference(o, "message", label, place, a.join("; "), b.join("; "));
+            } else {
+                self.difference(o, "written", "(contents of the file)".into(), place, part(want), part(got));
             }
             return false;
         }
@@ -397,6 +499,7 @@ impl Report {
         self.files += other.files;
         self.same += other.same;
         self.dies += other.dies;
+        self.random += other.random;
         self.crashes.extend(other.crashes);
         for (k, c) in other.tables {
             self.tables.entry(k).or_default().add(c);
@@ -451,6 +554,9 @@ impl Report {
         if self.dies > 0 {
             println!("ExifTool dies or takes too long for {} of the results", self.dies);
         }
+        if self.random > 0 {
+            println!("{} tags are left out because ExifTool gives other values each time", self.random);
+        }
     }
 
     /// Save or compare the number of differences.
@@ -488,6 +594,11 @@ impl<'a> Tag<'a> {
     fn identity(&self) -> (&'a str, &'a str, &'a str) {
         // (a different message isn't the same one with a wrong value)
         (self.name, self.table, if self.is_message() { self.value } else { self.id })
+    }
+
+    /// Tags that are left out together if ExifTool gives other ones each time.
+    fn kind(&self) -> String {
+        if self.is_message() { self.label() } else { format!("{}::{}", self.table, self.name) }
     }
 
     /// Name for the report. All unknown tags of a table are together, and so are messages that
@@ -569,7 +680,7 @@ mod tests {
         let _ = std::fs::remove_file(&list);
 
         let mut report = Report::default();
-        report.compare(&Opts::new(), &names, "", &text);
+        report.compare(&Opts::new(), &names, "", &text, &Random::new());
         let errors: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("X\t")).collect();
         assert_eq!(text.lines().filter(|l| l.starts_with("F\t")).count(), names.len(), "{text}");
         assert_eq!(errors.len(), 4, "{text}");

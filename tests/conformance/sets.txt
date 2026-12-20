@@ -25,12 +25,12 @@ very-short: -s3 -a
 args: -args -a -G1
 json: -j -a -G1
 json-long: -j -l -D -a -u -G4
-json-struct: -j -struct -G -a -n
+struct-json: -j -struct -G -a -n
 json-binary: -j -b -a -U
 json-ee: -j -ee -G3 -a
 xml: -X -a
 xml-long: -X -l -t -D -a -U
-xml-struct: -X -struct -n -a
+struct-xml: -X -struct -n -a
 xml-binary: -X -b -a
 xml-hex: -X -H -u -a -ee
 php: -php -a -G1
@@ -91,7 +91,7 @@ no-composite: -e -a -s
 # (the order of tags with the same description is random if they are sorted by group first)
 sort: -sort -a
 sort-group: -g -sort -s
-max: -api LargeFileSupport=1 -api RequestAll=3 -a -ee3 -U -G3:1:4 -n -s -api Struct=1 --Now --NewGUID --NewUUID --ProcessingTime
+everything: -api LargeFileSupport=1 -api RequestAll=3 -a -ee3 -U -G3:1:4 -n -s -api Struct=1 --Now --NewGUID --NewUUID --ProcessingTime
 missing: -f -s -orientation -artist -xmp:rating -foo
 no-pdf-list [pdf]: -api NoPDFList -a -s
 password [pdf]: -password test -a -s

@@ -7,7 +7,8 @@
 # usage: dump.pl EXIFTOOL_DIR ROOT LIST OUTPUT SET...
 #
 # LIST is a file with the names of the files to read, relative to ROOT. A SET is a name for
-# some options and their values, such as "unknown:Unknown=1,ExtractEmbedded=3".
+# some options and their values, such as "unknown:Unknown=1,ExtractEmbedded=3". If the name starts
+# with "write", the rest are new values for tags: "write:EXIF:Artist=me,XMP:all=".
 #
 # Output, with tabs between the fields:
 #
@@ -17,6 +18,8 @@
 #                                   a tag: values before and after print conversion ("=" if it
 #                                   is the same), and groups of all families
 #   V N HASH...                     verbose output: number of lines, and a checksum for each 50
+#   W N SIZE HASH MESSAGE...        file that was written: returned value, size and checksum, and all
+#                                   warnings and errors
 #   X MESSAGE                       ExifTool died
 
 use strict;
@@ -24,7 +27,7 @@ use warnings;
 use File::Basename qw(dirname);
 BEGIN {
     # the order of hashes must be the same each time
-    unless (defined $ENV{PERL_HASH_SEED} and $ENV{PERL_HASH_SEED} eq '0') {
+    unless (defined $ENV{PERL_HASH_SEED}) {
         @ENV{qw(PERL_HASH_SEED PERL_PERTURB_KEYS)} = (0, 0);
         exec $^X, $0, @ARGV;
     }
@@ -39,6 +42,7 @@ $^W = 1;
 my ($dir, $root, $list, $out, @sets) = @ARGV;
 @sets or die "usage: dump.pl EXIFTOOL_DIR ROOT LIST OUTPUT SET...\n";
 unshift @INC, "$dir/lib";
+ExifxTagOrder::install() if defined &ExifxTagOrder::install;
 {
     no warnings 'once';
     $Image::ExifTool::configFile = '';      # no configuration file
@@ -70,6 +74,7 @@ sub read_file {
     my ($file, $set) = @_;
     my ($name, $options) = split /:/, $set, 2;
     my $et = Image::ExifTool->new;
+    return "S\t$name\n" . write_file($et, $file, split /,/, $options) if $name =~ /^write/;
     foreach (split /,/, $options || '') {
         my ($key, $val) = split /=/;
         $et->Options($key => $val);
@@ -103,6 +108,24 @@ sub read_file {
         }
     }
     return $text;
+}
+
+# Change some tags of a file
+sub write_file {
+    my ($et, $file, @tags) = @_;
+    foreach (@tags) {
+        my ($tag, $val) = split /=/, $_, 2;
+        $et->SetNewValue($tag => length $val ? $val : undef);
+    }
+    my ($out, $result) = ('');
+    unless (eval { local $SIG{ALRM} = sub { die "timeout\n" }; alarm 20; $result = $et->WriteInfo($file, \$out); alarm 0; 1 }) {
+        alarm 0;
+        return "X\t" . Gen::esc($@) . "\n";
+    }
+    my $order = $$et{FILE_ORDER};
+    my @messages = sort { $$order{$a} <=> $$order{$b} } grep /^(Warning|Error)\b/, keys %{$$et{VALUE}};
+    @messages = map { /^(\w+)/; "$1: " . Gen::esc($$et{VALUE}{$_}) } @messages;
+    return join("\t", 'W', $result, length $out, Gen::checksum($out), @messages) . "\n";
 }
 
 # Get everything about a tag, or nothing for those that depend on the file system or the version

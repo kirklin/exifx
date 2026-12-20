@@ -5288,7 +5288,7 @@ ImageSize=s25x24
 Megapixels=s0.000600
 ScaleFactor35efl=-
 CircleOfConfusion=-
-# Geotag.gpx 9071-5361 4ed-355e
+# Geotag.gpx 9a41-5e1 4ed-355e
 [File]
 FileType=sXML
 FileTypeExtension=sxml
@@ -5349,7 +5349,7 @@ LineCount=s24
 WordCount=s50
 [Composite]
 Duration=-
-# Geotag.kml 6ef8-d105 591-3c08
+# Geotag.kml 7b1e-4c1d 591-3c08
 [File]
 FileType=sXML
 FileTypeExtension=sxml
@@ -5395,7 +5395,7 @@ LineCount=s13
 WordCount=s13
 [Composite]
 Duration=-
-# Geotag.xml 6772-7a61 340-153d
+# Geotag.xml 69e0-e4c5 340-153d
 [File]
 FileType=sXML
 FileTypeExtension=sxml

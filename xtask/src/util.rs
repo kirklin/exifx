@@ -94,11 +94,12 @@ pub fn perl() -> Command {
 }
 
 /// Environment variables with which ExifTool finds the replacements for Perl modules that may not
-/// be installed (`tools/testing/perl`). exifx always has the functions of these modules.
+/// be installed (`tools/testing/perl`), since exifx always has the functions of these modules. One
+/// more module there makes the order of the fields in structures the same each time.
 pub fn perl_modules() -> &'static [(&'static str, PathBuf)] {
     static VARS: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
     VARS.get_or_init(|| {
-        let mut vars = vec![("PERL5LIB", root().join("tools/testing/perl"))];
+        let mut vars = vec![("PERL5LIB", root().join("tools/testing/perl")), ("PERL5OPT", "-MExifxTagOrder".into())];
         // (the program that does the work of the modules for compression)
         vars.extend(build(Some("testserver"), false).map(|p| ("EXIFX_CODEC", p)));
         // record which lines of ExifTool run

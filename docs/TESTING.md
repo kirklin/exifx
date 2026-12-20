@@ -24,6 +24,12 @@ of Perl have all of these modules. For the ones that don't come with Perl, there
 replacements in `tools/testing/perl`. They leave compression (Brotli and LZMA) to exifx, so this
 is only tested by comparing the results with the programs `brotli` and `xz`.
 
+Another module in this directory, `ExifxTagOrder`, changes ExifTool in one place while it runs. When it
+puts the fields of structures together again, it goes through all tags in the order of the keys of a
+hash, which is different each time. The order of the fields depends on it, and also the result if the
+parts of a structure contradict each other. With this module it is the order in which the
+tags were found, as in exifx.
+
 ## Perl and the functions of ExifTool
 
 Some tests of `cargo test` run a function with many arguments and compare the results, including
@@ -214,13 +220,17 @@ cargo xtask synth --images                 # the test images of ExifTool instead
 ```
 
 The report lists the tags with the most differences first, with the name of a file, the result of
-ExifTool (`-`) and that of exifx (`+`), and the groups in brackets. It ends with the directory of
-the files. The command line is tested with some of them by `cargo xtask conform --extra`.
+ExifTool (`-`) and that of exifx (`+`), and the groups in brackets. All unknown tags of a table are
+together (`Canon_0x*`), and so are messages that differ only in numbers and quoted values. It ends with
+the directory of the files. The command line is tested with some of them by
+`cargo xtask conform --extra`.
 
 `tools/testing/synth.pl` makes the files, with the functions in `Build.pm` (IFDs and maker notes),
 `Media.pm` and `Formats.pm` (other formats) for the structure of the data and those in `Gen.pm`
 for the values. With `--coverage` it lists the definitions that ExifTool finds in none of the
-files. The files are only made again if one of these scripts changes.
+files. The scripts `formats.pl`, `documents.pl`, `canon_nikon.pl`, `raw.pl` and `damaged.pl` add files
+for special cases (in directories whose names start with `more-`): other versions of a format, unusual
+structures, and typical errors. The files are only made again if one of these scripts changes.
 
 ## Damaged files: `damage`
 
@@ -286,7 +296,9 @@ cargo xtask upstream --keep Writer         # keep the files that the script has 
 cargo xtask upstream --perl                # with ExifTool itself
 ```
 
-A test that a script skips because a test before it has failed counts as failed.
+A test that a script skips because a test before it has failed counts as failed. Four tests of `PDF.t`
+call functions of the module that keep their state in it, which a script can't do with exifx. A unit test
+in `formats/pdf/crypt.rs` has the same data.
 
 ## Stored results: `cargo test`
 

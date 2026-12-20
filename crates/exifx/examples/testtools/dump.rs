@@ -12,7 +12,11 @@
 use crate::memory;
 use crate::progress::catch;
 use crate::tags::{read, Found};
-use crate::value::esc;
+use crate::value::{checksum, esc};
+use exifx::engine::extract::Source;
+use exifx::engine::out::OutFile;
+use exifx::write::writer::{Dest, SetOpts};
+use exifx::{ExifTool, Sv};
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::mpsc;
@@ -67,7 +71,7 @@ fn read_file(file: &str, set: &str) -> String {
         if let Some(problem) = file.strip_prefix("test:") {
             cause(problem);
         }
-        list_tags(file, options)
+        if name.starts_with("write") { write_file(file, options) } else { list_tags(file, options) }
     };
     match catch(run) {
         Ok(text) => head + &text,
@@ -84,6 +88,26 @@ fn cause(problem: &str) {
         "memory" => drop(std::hint::black_box(vec![1u8; 600 << 20])),
         _ => {}
     }
+}
+
+/// Change some tags of a file.
+fn write_file(file: &str, tags: &str) -> String {
+    let mut et = ExifTool::new();
+    for (tag, value) in tags.split(',').filter_map(|t| t.split_once('=')) {
+        let value = if value.is_empty() { Sv::Undef } else { value.into() };
+        let _ = et.set_new_value(tag, value, &SetOpts::default());
+    }
+    let out = OutFile::mem();
+    let result = et.write_info(Some(Source::from(file)), Dest::Out(out.clone()), None);
+    let out = out.take();
+    let mut text = format!("W\t{result}\t{}\t{}", out.len(), checksum(&out));
+    for key in et.all_keys() {
+        let name = key.split(|c| *c == b' ').next().unwrap_or_default();
+        if matches!(name, b"Warning" | b"Error") {
+            let _ = write!(text, "\t{}: {}", String::from_utf8_lossy(name), esc(&et.raw_value(&key).to_pstr()));
+        }
+    }
+    text + "\n"
 }
 
 fn list_tags(file: &str, options: &str) -> String {
