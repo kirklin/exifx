@@ -153,7 +153,7 @@ fn inv_convert_picture_number(val: &PStr) -> Sv {
     let text: Vec<u8> = val.iter().filter(|b| **b != b':').map(digit_or_space).collect();
     let vals: Vec<Sv> = split_words(&text).into_iter().map(Sv::from).collect();
     // (ExifTool also accepts "unknown", but the letters are gone at this point)
-    if vals.len() >= 4 { Sv::bin(pack("nNA8n", &vals)) } else { Sv::Undef }
+    if vals.len() >= 4 { Sv::str(pack("nNA8n", &vals)) } else { Sv::Undef }
 }
 
 // ---- formats -----------------------------------------------------------------------------
@@ -236,7 +236,7 @@ fn format_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv, set: &mut Option<
     if let Some(m) = rx!(r"^int(\d+)").captures(&format) {
         if !read {
             let number = num::to_uv(val);
-            *val = Sv::bin(match m.int(1) / 8 {
+            *val = Sv::str(match m.int(1) / 8 {
                 1 => vec![number as u8],
                 2 => (number as u16).to_be_bytes().to_vec(),
                 _ => (number as u32).to_be_bytes().to_vec(),
@@ -672,7 +672,7 @@ fn calculate_digests(et: &mut ExifTool, dir: &DirInfo, new_data: &mut Option<PSt
     values.extend(nv.del_value.borrow().iter().flatten().cloned());
     let [new, old] = ["new", "old"].map(|name| values.iter().any(|v| v.data() == *name));
     let old_data = dir.data().substr(dir.start(), dir.dir_len.unwrap_or(0));
-    let digest = |data: &PStr| Sv::bin(Md5::digest(data).to_vec());
+    let digest = |data: &PStr| Sv::str(Md5::digest(data).to_vec());
     if new {
         let mut data = new_data.clone().unwrap_or_else(|| old_data.clone());
         // set NewIPTCDigest data member unless IPTC is being deleted

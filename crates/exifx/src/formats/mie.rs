@@ -926,7 +926,7 @@ impl<'a> GroupWriter<'a> {
                 info,
                 writable: "undef".into(),
                 format,
-                value: Sv::bin(value),
+                value: Sv::str(value),
                 compress,
                 read_old: exists,
             });
@@ -961,7 +961,7 @@ impl<'a> GroupWriter<'a> {
         };
         // all other directories are 'undef' format
         let writable = "undef".into();
-        Ok(NewElement { info, writable, format: 0, value: Sv::bin(value), compress, read_old: exists })
+        Ok(NewElement { info, writable, format: 0, value: Sv::str(value), compress, read_old: exists })
     }
 
     /// Get the new value of a tag, and find out if it should be written now. If the tag
@@ -1008,7 +1008,7 @@ impl<'a> GroupWriter<'a> {
         if writable == "string" {
             let (format, text) = encode_text(&vals);
             writable = format.into();
-            value = Sv::bin(text);
+            value = Sv::str(text);
         }
         let Some(format) = format_code(&writable) else {
             self.msg = Some(format!("Bad format '{writable}' for {}", info.name()).into());

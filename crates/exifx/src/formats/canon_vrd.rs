@@ -378,7 +378,7 @@ fn dr4(et: &mut ExifTool, dir: &DirInfo, mut t: Table) -> Dr4 {
     let dir_end = pos + dir_len;
     // extract CanonDR4 block if copying tags, or if requested
     if wants_block(et, "canondr4") {
-        et.found_tag("CanonDR4", Sv::bin(data.substr(pos, dir_len)));
+        et.found_tag("CanonDR4", Sv::str(data.substr(pos, dir_len)));
     }
 
     // version 4 header is 32 bytes (int32u[8])
@@ -721,7 +721,7 @@ pub fn process_canon_vrd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 
     // extract CanonVRD block if copying tags, or if requested (and not DR4 info)
     if !blocks.is_dr4 && wants_block(et, "canonvrd") {
         // (ExifTool only returns the header if the data was in memory)
-        et.found_tag("CanonVRD", Sv::bin(if from_file { data } else { header }));
+        et.found_tag("CanonVRD", Sv::str(if from_file { data } else { header }));
     }
     1
 }
@@ -830,7 +830,7 @@ fn process_blocks(et: &mut ExifTool, dir: &DirInfo, data: PStr, mut dir_len: i64
             continue;
         };
         let Some(sub) = info.sub_dir() else {
-            et.handle_tag(t, block_type, Sv::bin(r.data.substr(pos, len)));
+            et.handle_tag(t, block_type, Sv::str(r.data.substr(pos, len)));
             pos += len;
             continue;
         };
@@ -912,7 +912,7 @@ crate::subs! { "Image::ExifTool::CanonVRD" =>
     Process ProcessVRD = process_vrd;
     Val ToneCurvePrint = |_, a| tone_curve_print(&a[0]);
     Val ToneCurvePrintInv = |_, a| tone_curve_print_inv(&a[0]);
-    Val WrapDR4 = |_, a| Sv::bin(wrap_dr4(&a[0].data()));
+    Val WrapDR4 = |_, a| Sv::str(wrap_dr4(&a[0].data()));
 }
 
 #[cfg(test)]

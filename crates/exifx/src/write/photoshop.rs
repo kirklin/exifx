@@ -122,7 +122,7 @@ impl Editor {
         let nv = et.get_new_value_hash(info, None)?;
         // check to see if we are overwriting this tag
         let is_digest = self.is_digest(info);
-        let mut is_overwriting = et.is_overwriting(&nv, Some(&Sv::bin(value.clone()))) != 0;
+        let mut is_overwriting = et.is_overwriting(&nv, Some(&Sv::str(value.clone()))) != 0;
         // handle special 'new' and 'old' values for IPTCDigest
         if !is_overwriting && is_digest {
             let deleted = nv.del_value.borrow();
@@ -135,7 +135,7 @@ impl Editor {
         if !is_overwriting {
             return Some(value);
         }
-        et.verbose_value(&format!("- Photoshop:{}", info.name()), &Sv::bin(value), "");
+        et.verbose_value(&format!("- Photoshop:{}", info.name()), &Sv::str(value), "");
         et.w.changed += 1;
         // handle IPTCDigest specially because we want to write it last
         // so the new IPTC digest will be known
@@ -146,7 +146,7 @@ impl Editor {
         let mut value = et.get_new_value(&nv)?.data();
         // set resource name if necessary
         set_resource_name(info, &mut old.name, &mut value);
-        et.verbose_value(&format!("+ Photoshop:{}", info.name()), &Sv::bin(value.clone()), "");
+        et.verbose_value(&format!("+ Photoshop:{}", info.name()), &Sv::str(value.clone()), "");
         Some(value)
     }
 
@@ -228,7 +228,7 @@ impl Editor {
             let (info, value) = if let Some(info) = self.new_tags.get(&id).cloned() {
                 let value = self.new_value(et, &info);
                 if let Some(value) = &value {
-                    et.verbose_value(&format!("+ Photoshop:{}", info.name()), &Sv::bin(value.clone()), "");
+                    et.verbose_value(&format!("+ Photoshop:{}", info.name()), &Sv::str(value.clone()), "");
                     et.w.changed += 1;
                 }
                 (info, value)
