@@ -246,6 +246,9 @@ pub fn main(args: &[String]) -> bool {
     let up = util::exiftool_dir();
     let corpus = work.join("corpus");
     prepare(&corpus);
+    let version = util::exiftool_version();
+    let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    restore_dates(&corpus.join("images"), &cache);
     let extra = if o.extra {
         let options = files::Opts { jobs: o.jobs, ..files::Opts::new() };
         let Some(dir) = synth::generate(&options) else { return false };
@@ -296,12 +299,8 @@ pub fn main(args: &[String]) -> bool {
     );
     let started = Instant::now();
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
-    let version = util::exiftool_version();
-    let cache = match &extra {
-        // (removed together with the files)
-        Some(dir) => dir.join(".cache"),
-        None => work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") }),
-    };
+    // (for generated files it is removed together with them)
+    let cache = extra.as_ref().map_or(cache, |dir| dir.join(".cache"));
     let differences = Difference::list();
     let servers: Vec<Mutex<Option<Server>>> = (0..o.jobs.max(1)).map(|_| Mutex::new(None)).collect();
     let results = util::parallel(tests.len(), o.jobs, |i, worker| {
@@ -441,6 +440,22 @@ pub fn prepare(corpus: &Path) {
         let _ = std::fs::write(corpus.join("complete"), "");
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Set the dates of the images again if a program has changed them, since they are in the results. This
+/// changes another date of the file, so the results of ExifTool for it are removed from the cache.
+fn restore_dates(images: &Path, cache: &Path) {
+    let changed = util::files_below(images).into_iter().filter(|file| !util::has_test_date(file));
+    for file in changed {
+        println!("The dates of {} have changed. Setting them again", file.display());
+        if let Err(e) = util::set_test_date(&file) {
+            eprintln!("{}: {e}", file.display());
+        }
+        let name = format!("images%{}", file.strip_prefix(images).unwrap_or(&file).to_string_lossy().replace('/', "%"));
+        for group in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_file(group.path().join(&name));
+        }
+    }
 }
 
 fn matches(list: &[String], name: &str) -> bool {

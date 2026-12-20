@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Directory of the workspace.
 pub fn root() -> PathBuf {
@@ -29,16 +29,26 @@ pub fn exiftool_version() -> String {
     version.map_or("unknown", |(v, _)| v).to_string()
 }
 
-/// Give a test file a fixed date.
-pub fn set_test_date(file: &Path) -> std::io::Result<()> {
-    let epoch = std::time::UNIX_EPOCH;
+/// The times of the last change and of the last access that all test files have.
+fn test_dates() -> (SystemTime, SystemTime) {
     // (The system changes the access time when the file is read, but only if it is before the time of the
     // last change. For Linux, it must also be less than a day ago: a time in the future is never changed.)
     let accessed = if cfg!(target_os = "linux") { 2_208_988_800 } else { 1_577_966_400 };
-    let times = std::fs::FileTimes::new()
-        .set_modified(epoch + Duration::from_secs(1_577_880_000))
-        .set_accessed(epoch + Duration::from_secs(accessed));
+    let time = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+    (time(1_577_880_000), time(accessed))
+}
+
+/// Give a test file a fixed date.
+pub fn set_test_date(file: &Path) -> std::io::Result<()> {
+    let (modified, accessed) = test_dates();
+    let times = std::fs::FileTimes::new().set_modified(modified).set_accessed(accessed);
     std::fs::File::options().write(true).open(file)?.set_times(times)
+}
+
+/// Does a test file still have the date of [`set_test_date`]?
+pub fn has_test_date(file: &Path) -> bool {
+    let dates = std::fs::metadata(file).and_then(|m| Ok((m.modified()?, m.accessed()?)));
+    dates.is_ok_and(|dates| dates == test_dates())
 }
 
 /// Split a line into words as a shell does, with single and double quotes.
