@@ -44,3 +44,6 @@ done
 
 ### charsets
 exiftool -config $TOOLS/functions/charsets.config -ver; echo $?
+
+### shift-times
+exiftool -config $TOOLS/functions/shift_times.config -ver; echo $?
