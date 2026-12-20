@@ -325,10 +325,12 @@ impl TagTable {
     }
 
     /// Attribute of the table that has the same name as a tag ID. (All tables that can get tags
-    /// with any name have notes, but these aren't part of our data.)
+    /// with any name have notes except the one for PostScript, but these aren't part of our data.)
     fn attribute(&self, id: &TagId) -> Option<Sv> {
         match id {
-            TagId::Str(s) if &s[..] == b"NOTES" => Some(Sv::Int(1)),
+            TagId::Str(s) if &s[..] == b"NOTES" => {
+                (self.name() != "Image::ExifTool::PostScript::Main").then_some(Sv::Int(1))
+            }
             TagId::Str(s) if is_special(s) => self.get(&s.to_text()).defined(),
             _ => None,
         }
