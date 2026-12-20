@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `IPTC.pm`: reading IPTC information. (Writing is in
 //! [`write::iptc`](crate::write::iptc).)
+// @perl Image::ExifTool::IPTC::AUTOLOAD (not needed)
 
 use crate::engine::binary::{be16, format_size};
 use crate::engine::dirinfo::{DirInfo, Parms};
