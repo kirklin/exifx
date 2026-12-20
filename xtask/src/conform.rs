@@ -259,7 +259,12 @@ pub fn main(args: &[String]) -> bool {
         },
         false => None,
     };
-    let reference = program(&work.join("bin-perl"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
+    let modules = work.join("perl");
+    add_modules(&modules);
+    let reference = program(
+        &work.join("bin-perl"),
+        &format!("/usr/bin/env PERL5LIB='{}' perl '{}'", modules.display(), up.join("exiftool").display()),
+    );
     let tested = program(&work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
     let started = Instant::now();
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
@@ -334,6 +339,18 @@ fn parse(args: &[String]) -> Option<Opts> {
         o.sets = EXTRA_SETS.map(String::from).to_vec();
     }
     Some(o)
+}
+
+/// Write the Perl modules that ExifTool uses if they are installed.
+fn add_modules(dir: &Path) {
+    let name = "Unicode/GCString.pm";
+    let Ok(text) = std::fs::read(util::root().join("tools/testing/perl").join(name)) else { return };
+    let file = dir.join(name);
+    if std::fs::read(&file).ok().as_ref() != Some(&text) {
+        let new = dir.join(std::process::id().to_string());
+        let _ = std::fs::create_dir_all(file.parent().unwrap_or(dir));
+        let _ = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, &file));
+    }
 }
 
 /// Directory with an `exiftool` command that runs the given program.

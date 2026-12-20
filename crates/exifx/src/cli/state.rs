@@ -451,7 +451,7 @@ pub struct Command {
     /// `$altEnc`: character set of the output if it isn't UTF-8.
     pub alt_charset: Option<PStr>,
     /// `$fixLen`: descriptions may have characters of more than one byte.
-    pub count_chars: bool,
+    pub count_columns: bool,
 
     // ---- messages and output -----------------------------------------------------
     /// `$quiet`: 1 for no messages, 2 for no warnings.
@@ -573,7 +573,7 @@ impl Default for Command {
             lang: None,
             charset: None,
             alt_charset: None,
-            count_chars: false,
+            count_columns: false,
             quiet: 0,
             verbose: None,
             vout: OutFile::stdout(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Converting values for printing, and comparing them.
 
+use super::width::columns;
 use crate::cli::args::load_module;
 use crate::cli::bytes::{cat, trim_end};
 use crate::cli::state::{Binary, Command, Html};
@@ -149,7 +150,7 @@ impl Command {
     ///
     /// @perl main::LengthUTF8
     pub fn text_width(&self, s: &[u8]) -> usize {
-        if self.count_chars { String::from_utf8_lossy(s).chars().count() } else { s.len() }
+        if self.count_columns { columns(&String::from_utf8_lossy(s)) } else { s.len() }
     }
 }
 

@@ -110,7 +110,7 @@ impl Command {
         // initialize alternate encoding flag
         let charset = et.options.charset.to_pstr();
         // set flag to fix description lengths if necessary
-        self.count_chars = charset == "UTF8" && !et.options.lang.str_eq("en");
+        self.count_columns = charset == "UTF8" && !et.options.lang.str_eq("en");
         self.alt_charset = Some(charset).filter(|c| *c != "UTF8");
         self.order_files(et);
         self.complete_database();

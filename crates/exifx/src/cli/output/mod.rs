@@ -5,6 +5,8 @@ mod csv;
 mod json;
 mod text;
 mod value;
+mod width;
+mod width_tables;
 mod xml;
 
 pub use value::{convert_binary, is_equal, is_true, join};

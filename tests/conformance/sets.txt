@@ -47,7 +47,9 @@ escape-html: -E -a -s
 escape-xml: -ex -a -s
 escape-c: -ec -a -s
 lang-de: -lang de -a -G1
-lang-ja: -lang ja -g2
+lang-japanese: -lang ja -g2
+lang-zh: -lang zh_cn
+lang-ko: -lang ko -a -G1
 lang-fr-xml: -lang fr -X -l
 date-format: -d '%A %d %B %Y, %I:%M:%S%p %z' -time:all -a -G1 -s
 date-shift: -globalTimeShift '-1:2:3 4:5:6' -time:all -a -s
