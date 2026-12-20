@@ -31,6 +31,8 @@ struct Source {
     size: i64,
     /// The size as it is in the file, which may have the format "float".
     exact_size: f64,
+    /// Is there a size? (If its format is wrong, it may also be a text, which is 0 as a number.)
+    has_size: bool,
     /// End of the block in the original file (without base).
     end: Option<i64>,
     /// Base for positions in the file, and position of our data relative to it.
@@ -300,7 +302,8 @@ impl IfdWriter<'_> {
         };
         let size = size_val.to_int();
         let offset = old_val(old_offsets).defined().map(|o| o.to_int() - data_pos);
-        let source = Source { offset, size, exact_size: size_val.to_num(), end, base, data_pos };
+        let has_size = size_val.truthy();
+        let source = Source { offset, size, exact_size: size_val.to_num(), has_size, end, base, data_pos };
         if source.offset.is_none() && size != DATA_PLACEHOLDER {
             self.et.error("Internal error (no offset)");
             return Err(FAIL);
@@ -547,7 +550,8 @@ impl IfdWriter<'_> {
     /// shouldn't be changed.
     fn hold_preview(&mut self, image: &Image, source: &Source, block: &mut Copied) -> bool {
         if self.et.file_type == "JPEG" && !image.tag.flag("MakerPreview") {
-            if block.size != 0 {
+            let is_new = source.size == DATA_PLACEHOLDER;
+            if (is_new && block.size != 0) || (!is_new && source.has_size) {
                 let data = block.data.clone().unwrap_or_default();
                 let info = self.et.w.preview_info.get_or_insert_with(|| PreviewInfo::new(data));
                 info.no_base_shift |= image.tag.str("IsOffset").is_some_and(|v| v == "2");

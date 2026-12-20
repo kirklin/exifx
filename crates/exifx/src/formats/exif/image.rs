@@ -219,13 +219,15 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
 fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv, used: &mut [bool; 2]) -> Option<PStr> {
     let (data, pos) = (et.patches.apply(et.exif_data.as_ref()?), et.exif_pos?);
     used[0] = true;
-    let start = num::numify_warn(offset, "numeric ge (>=)").to_int();
-    if start < pos {
+    // (these numbers may have a fraction)
+    let start = num::numify_warn(offset, "numeric ge (>=)").to_num();
+    if start < pos as f64 {
         return None;
     }
     used[1] = true;
-    let len = num::numify_warn(len, "addition (+)").to_int();
-    (start.saturating_add(len) <= pos + data.len() as i64).then(|| data.substr(start - pos, len))
+    let len = num::numify_warn(len, "addition (+)").to_num();
+    let is_inside = start + len <= (pos + data.len() as i64) as f64;
+    is_inside.then(|| data.substr((start - pos as f64) as i64, len as i64))
 }
 
 /// Patch for incorrect ThumbnailOffset in some Sony DSLR-A100 ARW images.

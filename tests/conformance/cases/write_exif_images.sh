@@ -1,7 +1,7 @@
 # Writing of image data, thumbnails and unusual tags in EXIF data.
 
 ### tags-without-format
-# Tags of a configuration file that can't be written, or have the format utf8.
+# Tags of a configuration file that can't be written, have the format utf8, or are used in the conditions of others.
 cat > c.txt <<'END'
 %Image::ExifTool::UserDefined = (
     'Image::ExifTool::Exif::Main' => {
@@ -13,23 +13,23 @@ cat > c.txt <<'END'
         0xd006 => { Name => 'Member1', Writable => 'int16u', Format => 'int8u', Count => -1, WriteGroup => 'IFD0', DataMember => 'Member1' },
         0xd007 => { Name => 'Member2', Writable => 'string', WriteGroup => 'IFD0', DataMember => 'Member2', RawConv => '$$self{Member2} = "<$val>"; $val' },
         0xd008 => { Name => 'Member3', Writable => 'int16u', WriteGroup => 'IFD0', DataMember => 'Member3', RawConv => sub { my ($val, $et) = @_; $$et{Member3} = "code $val"; return $val; } },
-        0xd009 => [ { Name => 'Uses1', Condition => '$$self{Member1} and $$self{Member1} eq "1 0 2 0"', Writable => 'string', WriteGroup => 'IFD0' },
-            { Name => 'Uses2', Condition => '$$self{Member2} and $$self{Member2} eq "<a>"', Writable => 'string', WriteGroup => 'IFD0' },
-            { Name => 'Uses3', Condition => '$$self{Member3} and $$self{Member3} eq "code 5"', Writable => 'string', WriteGroup => 'IFD0' },
-            { Name => 'UsesValue', Condition => '$$valPt =~ /^x/', Writable => 'string', WriteGroup => 'IFD0' },
-            { Name => 'UsesNone', Writable => 'string', WriteGroup => 'IFD0' } ],
+        0xd009 => { Name => 'Uses1', Condition => '$$self{Member1} and $$self{Member1} eq "1 0 2 0"', Writable => 'string', WriteGroup => 'IFD0' },
+        0xd00a => { Name => 'Uses2', Condition => '$$self{Member2} and $$self{Member2} eq "<a>"', Writable => 'string', WriteGroup => 'IFD0' },
+        0xd00b => { Name => 'Uses3', Condition => '$$self{Member3} and $$self{Member3} eq "code 5"', Writable => 'string', WriteGroup => 'IFD0' },
+        0xd00c => { Name => 'UsesValue', Condition => '$$valPt =~ /^x/', Writable => 'string', WriteGroup => 'IFD0' },
     },
 );
 1;
 END
-for f in $CORPUS/Writer.jpg $CORPUS/ExifTool.tif; do
-  n=1
+for f in $IMAGES/Writer.jpg $IMAGES/ExifTool.tif; do
+  n=1; e=${f##*.}
   while read -r args; do
-    echo "== $args"
-    n=$((n+1)); eval "exiftool -config c.txt $args -o $n.jpg $f"
-    exiftool -config c.txt -a -G1 -s -IFD0:all $n.jpg | grep -i 'format\|utf\|member\|uses\|other'
-    test -f $n.jpg && for a in '-Uses1=' '-Uses2=' '-Uses3=' '-UsesValue=' '-UsesNone=' '-Uses1=new' '-UsesNone=new' '-ExifIFD:UsesValue=new' '-wm w -UsesValue=y' '-Member2=b' '-Member3=6'; do
-      echo "-- $a"; exiftool -config c.txt $a -o - $n.jpg | exiftool -config c.txt -a -G1 -s -Uses* -Member* -
+    echo "== $e $args"
+    n=$((n+1)); eval "exiftool -config c.txt $args -o $n.$e $f"
+    test -f $n.$e || continue
+    exiftool -config c.txt -a -G1 -s -IFD0:all $n.$e | grep -i 'format\|utf\|member\|uses\|other'
+    for a in '-Uses1=' '-Uses2=' '-Uses3=' '-UsesValue=' '-Uses1=new' '-ExifIFD:UsesValue=new' '-wm w -UsesValue=y' '-Member2=b' '-Member3=6'; do
+      echo "-- $a"; exiftool -config c.txt $a -o - $n.$e | exiftool -config c.txt -a -G1 -s -Uses* -Member* -
     done
   done <<'END'
 -NoFormat=1
@@ -41,7 +41,7 @@ for f in $CORPUS/Writer.jpg $CORPUS/ExifTool.tif; do
 -Member2=a -Uses2=x2
 -Member3=5 -Uses3=text
 -UsesValue=xyz
--UsesNone=none
+-UsesValue=none
 END
 done
 
@@ -95,6 +95,26 @@ done <<'END'
 0x100 int16u 4;0x101 int16u 4;0x111 int32u @D @D;0x117 int32u 16
 0x100 int16u 4;0x101 int16u 4;0x111 int32u @D;0x117 int32u 16 16
 0x100 int16u 4;0x101 int16u 4;0x111 int32u 9000 @D;0x117 int32u 16 16
+END
+
+### image-data-sizes
+# Sizes that are wrong, and offsets with 16 bits.
+i=0
+while read -r t; do
+  i=$((i+1))
+  for o in $([ $((i % 2)) = 0 ] && echo II || echo MM); do
+    { echo $o; echo "ifd A"; echo "$t" | tr ';' '\n'; echo "hex D 00112233445566778899aabbccddeeff x8"; } > d.txt
+    perl $TOOLS/tiff.pl a.tif "$(cat d.txt)"; perl $TOOLS/tiff.pl a.jpg "$(sed '1a\
+jpeg' d.txt)"; cp a.tif a.arw; cp a.tif a.dng
+    for f in a.tif $(echo a.jpg a.arw a.dng | cut -d' ' -f$((i % 3 + 1))); do
+      echo "== $o $t $f"
+      exiftool -validate -a -G1 -s -Warning -Error -Validate $f; exiftool -s -ImageDataHash $f; exiftool -api requesttags=imagedatahash -s -v3 $f | grep -i 'hash\|image data'
+      exiftool -Artist=x -o b.tif $f; test -f b.tif && { od -An -tx1 b.tif; rm -f b.tif; }
+      exiftool '-ThumbnailImage<=a.jpg' -o b.tif $f; test -f b.tif && { exiftool -a -G1 -s -ThumbnailImage -Warning b.tif; rm -f b.tif; }
+      exiftool -XResolution=5 -ImageWidth=7 -o b.tif $f; test -f b.tif && rm -f b.tif
+    done
+  done
+done <<'END'
 0x100 int16u 4;0x101 int16u 4;0x102 int16u 8 8 8;0x115 int16u 3;0x111 int32u @D;0x117 int32u 48
 0x100 int16u 4;0x101 int16u 4;0x102 int16u 8 8 8;0x115 int16u 3;0x111 int32u @D;0x117 int32u 47
 0x100 int16u 4;0x101 int16u 4;0x111 int16u @D;0x117 int16u 16
@@ -102,6 +122,26 @@ done <<'END'
 0x100 int16u 4;0x101 int16u 4;0x111 int16u @D @D @D;0x117 int8u 16 8 4
 0x100 int16u 4;0x101 int16u 4;0x111 double @D;0x117 double 16
 0x100 int16u 4;0x101 int16u 4;0x111 double inf;0x117 double 16
+END
+
+### image-data-formats
+# Offsets and sizes with formats that are not allowed.
+i=0
+while read -r t; do
+  i=$((i+1))
+  for o in $([ $((i % 2)) = 0 ] && echo II || echo MM); do
+    { echo $o; echo "ifd A"; echo "$t" | tr ';' '\n'; echo "hex D 00112233445566778899aabbccddeeff x8"; } > d.txt
+    perl $TOOLS/tiff.pl a.tif "$(cat d.txt)"; perl $TOOLS/tiff.pl a.jpg "$(sed '1a\
+jpeg' d.txt)"; cp a.tif a.arw; cp a.tif a.dng
+    for f in a.tif $(echo a.jpg a.arw a.dng | cut -d' ' -f$((i % 3 + 1))); do
+      echo "== $o $t $f"
+      exiftool -validate -a -G1 -s -Warning -Error -Validate $f; exiftool -s -ImageDataHash $f; exiftool -api requesttags=imagedatahash -s -v3 $f | grep -i 'hash\|image data'
+      exiftool -Artist=x -o b.tif $f; test -f b.tif && { od -An -tx1 b.tif; rm -f b.tif; }
+      exiftool '-ThumbnailImage<=a.jpg' -o b.tif $f; test -f b.tif && { exiftool -a -G1 -s -ThumbnailImage -Warning b.tif; rm -f b.tif; }
+      exiftool -XResolution=5 -ImageWidth=7 -o b.tif $f; test -f b.tif && rm -f b.tif
+    done
+  done
+done <<'END'
 0x100 int16u 4;0x101 int16u 4;0x111 double nan @D;0x117 double 16 16
 0x100 int16u 4;0x101 int16u 4;0x111 rational64u @D/1;0x117 rational64u 16/1
 0x100 int16u 4;0x101 int16u 4;0x111 rational64u 1/0;0x117 rational64u 16/1
@@ -156,4 +196,139 @@ int32u,@P int32u,100
 int32u,@P int32u,0
 int32u,0 int32u,80
 int32u[0], int32u[0],
+END
+
+### mandatory-tags-without-format
+# A configuration file may replace a tag that must exist in a new directory.
+for t in 0x0128 0x011a 0x0213 0x9000 0xa001 0x9101 0xa000 0x0103 0x0000 0x0001; do
+  for d in "Name => 'Other'" "Name => 'Other', Writable => 'string'" "Name => 'Other', Writable => 'int8u', Format => 'int16u'" "Name => 'Other', Writable => 'int16u', Condition => 0" "Name => 'Other', Writable => 'float'"; do
+    cat > c.txt <<END
+%Image::ExifTool::UserDefined = ('Image::ExifTool::Exif::Main' => { $t => { $d } }, 'Image::ExifTool::GPS::Main' => { $t => { $d } });
+1;
+END
+    echo "== $t $d"
+    exiftool -config c.txt -Artist=x -ISO=5 -GPSAltitude=3 -InteropIndex=R98 -IFD1:Make=x -o a.exif; exiftool -a -G1 -s -H -EXIF:all a.exif; rm -f a.exif
+  done
+done
+
+### panasonic-raw-data
+# The raw data of Panasonic goes to the end of the file, and may have to stay at its place.
+while read -r o space t; do
+  perl $TOOLS/tiff.pl a.rw2 "$o
+magic 0x55
+header 88e774d8f8251d4d947a6e77822b5d6a
+ifd A
+0x1 int8u 48 51 48 48
+0x2 int16u 4
+$(echo "$t" | tr ';' '\n')
+0x10f string Panasonic
+0x110 string DC-GH6
+0x8769 int32u @E
+ifd E
+0x9000 undef 0230
+data F filler x20
+align $space
+hex D 00112233445566778899aabbccddeeff x80" 2>&1
+  echo "== $o $space $t"
+  exiftool -Artist=x -o b.rw2 a.rw2
+  exiftool -m -Artist=a_longer_text_that_needs_more_space -Copyright=another_text -XMP:Title=x -o c.rw2 a.rw2
+  exiftool -a -G1 -s -Strip* -Raw* -Warning -ImageDataHash -validate ?.rw2
+  for f in b c; do test -f $f.rw2 && cksum <$f.rw2; rm -f $f.rw2; done
+done <<'END'
+II 4096 0x118 int32u @D
+MM 4096 0x118 int32u @D
+II 64 0x118 int32u @D
+II 4096 0x118 int32u @D @D
+MM 4096 0x118 int32u @D;0x117 int32u 0
+II 4096 0x111 int32u 4294967295;0x117 int32u 0;0x118 int32u @D
+MM 64 0x111 int32u 4294967295;0x117 int32u 1280;0x118 int32u @D
+II 64 0x111 int32u @D;0x117 int32u 0;0x118 int32u @D
+MM 64 0x111 int32u @D;0x117 int32u 1280
+II 64 0x111 int32u 0;0x117 int32u 0;0x118 int32u @D
+II 64 0x111 int32u @D @D;0x117 int32u 0 0;0x118 int32u @D
+II 64 0x118 int32u 100000
+MM 64 0x118 int32u 0
+II 4096 0x118 int16u @D
+MM 64 0x111 int32u @D
+END
+
+### sizes-with-special-code
+# The writer uses 0xfeedfeed as the size of new data. A file may have this number too.
+while read -r t; do
+  for h in II MM,jpeg; do
+    perl $TOOLS/tiff.pl a.tif "$(echo $h | tr , '\n')
+ifd A next=B
+0x10f string Canon
+$(echo "$t" | tr ';' '\n')
+0x8769 int32u @E
+ifd E
+0x9000 undef 0230
+0x201 int32u @P
+0x202 int32u 80
+ifd B
+0x103 int16u 6
+$(echo "$t" | tr ';' '\n')
+hex P ffd8ffdb x20"
+    for x in -Artist=x '-ThumbnailImage<=a.tif' -ThumbnailImage= '-PreviewImage<=a.tif' '-OtherImage<=a.tif' '-JpgFromRaw<=a.tif'; do
+      echo "== $h $t $x"
+      cp a.tif a.cr2
+      for f in a.tif a.cr2; do exiftool $x -o b.tif $f; test -f b.tif && { exiftool -a -G1 -s -Warning -*Image* b.tif; rm -f b.tif; }; done
+    done
+  done
+done <<'END'
+0x201 int32u @P;0x202 int32u 4277010157
+0x201 int32u @P @P;0x202 int32u 4277010157 4277010157
+0x201 int32u @P;0x202 double 4277010157
+0x111 int32u @P;0x117 int32u 4277010157
+0x111 int32u @P @P;0x117 int32u 80 4277010157
+0x111 int32u @P;0x117 int32u 80;0x201 int32u @P;0x202 int32u 80
+END
+
+### preview-sizes-that-are-no-numbers
+# If the size of a preview is a text, it is 0 as a number, but the preview is still moved to the end
+# (so there must be other data after the maker notes).
+while read -r h size; do
+  perl $TOOLS/tiff.pl a.jpg "$(echo $h | tr , '\n')
+ifd A
+0x10f string CASIO
+0x110 string EX-Z750
+0x8769 int32u @E
+ifd E next=T
+0x9000 undef 0220
+0x927c !undef[#MH+#M] @MH
+0xa420 string 0123456789abcdef0123456789abcdef
+ifd T
+0x201 int32u @J
+0x202 int32u #J
+hex J ffd8ffdb x9
+hex MH 515643000000
+ifd M
+0x3 $size
+0x4 int32u @P
+hex P ffd8ffdb x10"
+  echo "== $h $size"
+  exiftool -Artist=x -o b.jpg a.jpg
+  exiftool '-PreviewImage<=a.jpg' -o c.jpg a.jpg
+  exiftool -PreviewImage= -o d.jpg a.jpg
+  exiftool -m -ISO=5 -o e.jpg a.jpg
+  exiftool -a -G1 -s -Warning -Preview* ?.jpg
+  for f in b c d e; do test -f $f.jpg && cksum <$f.jpg; rm -f $f.jpg; done
+done <<'END'
+II,jpeg undef hex:7b
+MM,jpeg undef hex:7b
+II undef hex:7b
+II,jpeg undef hex:30
+MM,jpeg undef hex:00
+II,jpeg undef hex:3430
+II,jpeg string text
+MM string text
+II,jpeg string 40
+MM,jpeg string[0]
+II,jpeg int8u 40
+MM,jpeg int16u 40
+II,jpeg int32u 40 40
+II,jpeg double 40
+MM,jpeg double 40.5
+II double 40.5
+MM,jpeg int32u 0
 END
