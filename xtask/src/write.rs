@@ -51,9 +51,10 @@ from the list of failures (\"#1a2b3c4d\").
       --reference      only get the results of ExifTool (and print them with --view)
       --refresh        run ExifTool again for the selected tests
       --list WHAT      only list the tests for which the result of ExifTool is \"unstable\" (not
-                       always the same), \"alone\" (depends on the commands before it) or \"module\"
-                       (a Perl module isn't installed), or the tags that are \"unwritten\" (not
-                       changed by any test) or \"missing\" (there is no file for them)
+                       always the same), \"alone\" (depends on the commands before it), \"module\"
+                       (a Perl module isn't installed) or \"died\" (Perl stops with an error), or
+                       the tags that are \"unwritten\" (not changed by any test) or \"missing\"
+                       (there is no file for them)
 
 The tests and the results of ExifTool are kept in the directory given by the environment
 variable EXIFX_CONFORM, or in target/conform.";
@@ -398,22 +399,32 @@ type Results = Vec<Option<(u64, u64, Option<String>)>>;
 
 fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, program: &Path) -> Results {
     let block = 50;
-    let command = || exifx(program);
+    let (command, reference) = (|| exifx(program), || run::exiftool(0));
     let runners: Vec<Mutex<Option<Runner>>> = (0..o.jobs).map(|_| Mutex::new(None)).collect();
     println!("Running {} tests", tests.len());
     let progress = Progress::new(tests.len());
     let results = util::parallel(tests.len().div_ceil(block), o.jobs, |b, worker| {
         let mut runner = runners[worker].lock().unwrap_or_else(|e| e.into_inner());
-        let runner = runner.get_or_insert_with(|| Runner::exifx(dirs.worker(&format!("exifx{worker}")), &command));
+        let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
         let range = b * block..((b + 1) * block).min(tests.len());
-        let run = |t: &Test| {
+        let mut perl = None;
+        let mut run = |t: &Test| {
             let k = known.get(&t.key).filter(|k| k.is_usable(t))?;
-            let r = runner.run(t, t.is_alone() || k.is_alone());
-            let (text, files) = r.hashes();
+            let alone = t.is_alone() || k.is_alone();
+            let r = runner.run(t, alone);
+            let (mut text, files) = r.hashes();
+            if text != k.text && r.hash_without_warnings() == k.text {
+                // this isn't a difference if ExifTool causes warnings of Perl, too
+                let dir = || dirs.worker(&format!("perl{worker}"));
+                let perl = perl.get_or_insert_with(|| Runner::new(dir(), &reference));
+                if perl.run(t, alone).is_warned {
+                    text = k.text;
+                }
+            }
             Some((text, files, r.end))
         };
         progress.add(range.len());
-        tests[range].iter().map(run).collect::<Vec<_>>()
+        tests[range].iter().map(&mut run).collect::<Vec<_>>()
     });
     results.into_iter().flatten().collect()
 }

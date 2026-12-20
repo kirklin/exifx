@@ -61,12 +61,15 @@ impl Report<'_> {
         let mut formats: BTreeMap<(&str, &str), Count> = BTreeMap::new();
         let mut types: BTreeMap<&str, Count> = BTreeMap::new();
         let (mut passed, mut sum, mut crashed) = (HashSet::new(), Count::default(), 0);
-        let (mut unstable, mut modules) = (0, 0);
+        let (mut unstable, mut modules, mut died) = (0, 0, 0);
         let (mut text_only, mut files_only) = (0, 0);
         for (i, t) in self.tests.iter().enumerate() {
             let Some(ok) = self.passes(i) else {
-                let needs_module = self.known.get(&t.key).is_some_and(Record::needs_module);
-                *if needs_module { &mut modules } else { &mut unstable } += 1;
+                match self.known.get(&t.key) {
+                    Some(k) if k.needs_module() => modules += 1,
+                    Some(k) if k.has_died() => died += 1,
+                    _ => unstable += 1,
+                }
                 continue;
             };
             let (Some(k), Some(Some((text, _, end)))) = (self.known.get(&t.key), self.results.get(i)) else { continue };
@@ -107,6 +110,9 @@ impl Report<'_> {
         }
         if modules > 0 {
             println!("{modules} tests aren't used because ExifTool needs a Perl module that isn't installed");
+        }
+        if died > 0 {
+            println!("{died} tests aren't used because ExifTool stops with an error of Perl");
         }
         self.save(&passed);
         self.baseline(&passed).unwrap_or(pass == total)
@@ -187,7 +193,7 @@ impl Report<'_> {
             let [perl, rust] = runner.get_or_insert_with(|| {
                 [
                     Runner::new(self.dirs.worker(&format!("perl{worker}")), &reference),
-                    Runner::exifx(self.dirs.worker(&format!("exifx{worker}")), &tested),
+                    Runner::new(self.dirs.worker(&format!("exifx{worker}")), &tested),
                 ]
             });
             let alone = t.is_alone() || self.known.get(&t.key).is_some_and(Record::is_alone);

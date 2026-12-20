@@ -140,20 +140,28 @@ pub struct Outcome {
     pub files: BTreeMap<String, (Vec<u8>, String)>,
     /// Why the program ended, if it wasn't supposed to
     pub end: Option<String>,
+    /// Perl printed warnings about the code of ExifTool, which were removed.
+    pub is_warned: bool,
 }
 
 impl Outcome {
     /// Checksums of what is printed, and of the files.
     pub fn hashes(&self) -> (u64, u64) {
-        let mut text = self.out.clone();
-        text.push(0);
-        text.extend(&self.err);
-        text.extend(self.end.iter().flat_map(|e| e.bytes()));
         let mut files = Vec::new();
         for (name, (content, attributes)) in &self.files {
             files.extend(format!("{name}\0{attributes}\0{:x}\n", util::hash(content)).as_bytes());
         }
-        (util::hash(&text), util::hash(&files))
+        (self.text_hash(&self.err), util::hash(&files))
+    }
+
+    /// Checksum of what is printed, without the warnings of exifx that are like those of Perl.
+    pub fn hash_without_warnings(&self) -> u64 {
+        self.text_hash(&crate::conform::without_perl_messages(&self.err, true))
+    }
+
+    fn text_hash(&self, err: &[u8]) -> u64 {
+        let end = self.end.as_deref().unwrap_or("");
+        util::hash(&[&self.out, &b"\0"[..], err, end.as_bytes()].concat())
     }
 
     /// Was a file written with changes?
@@ -174,18 +182,11 @@ pub struct Runner<'a> {
     /// Number of commands that were run in this session, and number of the session in the tests
     count: usize,
     number: usize,
-    /// Is this exifx, which prints the warnings of Perl without the place in the code?
-    is_exifx: bool,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { dir, command, session: None, count: 0, number: 0, is_exifx: false }
-    }
-
-    /// The same for exifx.
-    pub fn exifx(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { is_exifx: true, ..Runner::new(dir, command) }
+        Runner { dir, command, session: None, count: 0, number: 0 }
     }
 
     /// Run the commands of a test, each in its own process if `alone` is set.
@@ -276,7 +277,9 @@ impl<'a> Runner<'a> {
                 }
             }
         }
-        o.err = crate::conform::without_perl_messages(&o.err, self.is_exifx);
+        let err = crate::conform::without_perl_messages(&o.err, false);
+        o.is_warned = err.len() < o.err.len();
+        o.err = err;
         let uses = |option: &str| t.args.contains(option);
         let mut changing = Changing::now();
         changing.processing_time = uses("RequestAll") || uses("ProcessingTime");

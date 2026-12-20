@@ -27,6 +27,8 @@ const ALONE: u64 = 2;
 const WRITTEN: u64 = 4;
 /// A Perl module isn't installed that ExifTool needs for this.
 const MODULE: u64 = 8;
+/// Perl stopped with an error, such as "Can't take log of -0.01".
+const DIED: u64 = 16;
 
 impl Record {
     fn new(o: &Outcome, flags: u64) -> Record {
@@ -34,13 +36,14 @@ impl Record {
         let flag = |is_set, flag| if is_set { flag } else { 0 };
         // (there is no result if it took too long)
         let flags = flags | flag(o.end.is_some(), UNSTABLE);
-        Record { text, files, flags: flags | flag(o.is_written(), WRITTEN) | flag(needs_module(o), MODULE) }
+        let flags = flags | flag(o.is_written(), WRITTEN) | flag(needs_module(o), MODULE) | flag(has_died(o), DIED);
+        Record { text, files, flags }
     }
 
     /// Can this be compared? exifx has the functions of all optional modules, so it gives another
-    /// result where one is missing.
+    /// result where one is missing, and it goes on where Perl stops with an error.
     pub fn is_usable(&self, t: &Test) -> bool {
-        self.flags & (UNSTABLE | MODULE) == 0 && !t.is_unstable()
+        self.flags & (UNSTABLE | MODULE | DIED) == 0 && !t.is_unstable()
     }
 
     /// Is the result always the same?
@@ -58,10 +61,22 @@ impl Record {
         self.flags & MODULE != 0
     }
 
+    /// Did Perl stop with an error?
+    pub fn has_died(&self) -> bool {
+        self.flags & DIED != 0
+    }
+
     /// Was a file written?
     pub fn is_written(&self) -> bool {
         self.flags & WRITTEN != 0
     }
+}
+
+/// Did Perl stop with an error? (ExifTool itself returns 0, 1 or 2.)
+fn has_died(o: &Outcome) -> bool {
+    let err = String::from_utf8_lossy(&o.err);
+    let status = err.split("{status ").skip(1).filter_map(|s| s.split('}').next()?.parse::<i32>().ok());
+    status.max().is_some_and(|n| n > 2)
 }
 
 fn needs_module(o: &Outcome) -> bool {
@@ -232,11 +247,12 @@ pub fn summary(tests: &[Test], known: &HashMap<u64, Record>, missing: usize) {
         println!("{written} of {all} tags are written by at least one of them, {missing} others have no file");
     }
     println!(
-        "{} results depend on other commands of the same process, {} are different each time, and for {} ExifTool \
-         needs a Perl module that isn't installed",
+        "{} results depend on other commands of the same process, {} are different each time, for {} ExifTool \
+         needs a Perl module that isn't installed, and {} times it stops with an error of Perl",
         count(|r| r.is_alone() && r.is_stable()),
         count(|r| !r.is_stable()),
-        count(Record::needs_module)
+        count(Record::needs_module),
+        count(Record::has_died)
     );
 }
 
@@ -254,6 +270,7 @@ pub fn list(what: &str, tests: &[Test], known: &HashMap<u64, Record>) {
     let wanted = |r: &Record| match what {
         "unstable" => !r.is_stable(),
         "module" => r.needs_module(),
+        "died" => r.has_died(),
         _ => r.is_alone(),
     };
     for t in tests.iter().filter(|t| known.get(&t.key).is_none_or(wanted)) {
