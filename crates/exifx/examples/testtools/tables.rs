@@ -246,11 +246,11 @@ impl Runner {
                         let got = self.composite(&state, &tag, input);
                         compare(&tag, exp, &got)
                     }
-                    // TODO(port): call ConvInv
+                    ["P", _, ty, input, ref exp @ ..] => self.inverse(&state, &tag, ty, input, exp),
                     _ => Some(Difference {
-                        stage: "inverse",
-                        conversion: "(not implemented)".into(),
-                        expected: f[4..].join(" "),
+                        stage: "definition",
+                        conversion: "(unknown kind of test)".into(),
+                        expected: f[3..].join(" "),
                         got: String::new(),
                     }),
                 });
@@ -416,6 +416,36 @@ impl Runner {
         self.begin(state);
         let key = self.et.found_tag(tag, dec(raw));
         self.result(key, state, &[])
+    }
+
+    /// Convert a printed value (type "PrintConv") or an unprinted one to the raw value. The
+    /// results are this value, the error message, and the warnings.
+    fn inverse(
+        &mut self,
+        state: &State,
+        tag: &TagRef,
+        ty: &str,
+        input: &str,
+        expected: &[&str],
+    ) -> Option<Difference> {
+        self.begin(state);
+        let printed = ty == "PrintConv";
+        let ty = if printed { ValueType::PrintConv } else { ValueType::ValueConv };
+        let (raw, err) = self.et.conv_inv(dec(input), tag, &tag.name(), &"Grp".into(), Some(ty), None);
+        let mut others: Vec<(&PStr, &Sv)> = self.et.value.iter().collect();
+        others.sort_by_key(|(k, _)| *k);
+        let others = others.into_iter().map(|(k, v)| format!("{}={}", esc(k), out_value(v)));
+        let got = [out_value(&raw), out_value(&err.map_or(Sv::Undef, Sv::Str)), join(others)];
+        let i = (0..got.len()).find(|&i| expected.get(i).is_none_or(|e| *e != got[i]))?;
+        let print_conv = || tag.print_conv_inv().or_else(|| tag.print_conv()).or_else(|| tag.table()?.print_conv());
+        let value_conv = || tag.value_conv_inv().or_else(|| tag.value_conv());
+        let conversion = match printed.then(print_conv).flatten() {
+            Some(c) if value_conv().is_none() => describe(Some(&c)),
+            Some(c) => format!("{}, then {}", describe(Some(&c)), describe(value_conv().as_ref())),
+            None => describe(value_conv().as_ref()),
+        };
+        let stage = ["inverse", "inverse error", "inverse warning"][i];
+        Some(Difference { stage, conversion, expected: expected.get(i..)?.join(" "), got: got[i..].join(" ") })
     }
 
     fn composite(&mut self, state: &State, tag: &TagRef, input: &str) -> Fields {

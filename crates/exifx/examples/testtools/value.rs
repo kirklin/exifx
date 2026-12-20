@@ -159,6 +159,26 @@ fn accept(rest: &mut &str, c: char) -> bool {
     }
 }
 
+/// The number that Perl gets when it adds 0 to a string: an integer if it is exactly one.
+fn number(text: &str) -> Sv {
+    if let Ok(i) = text.parse() {
+        return Sv::Int(i);
+    }
+    if let Ok(u) = text.parse() {
+        return Sv::Uint(u);
+    }
+    let x: f64 = text.parse().unwrap_or(0.0);
+    if x.fract() != 0.0 {
+        Sv::Num(x)
+    } else if x.abs() < i64::MAX as f64 {
+        Sv::Int(x as i64)
+    } else if x > 0.0 && x < u64::MAX as f64 {
+        Sv::Uint(x as u64)
+    } else {
+        Sv::Num(x)
+    }
+}
+
 fn dec_next(rest: &mut &str) -> Sv {
     let Some(kind) = rest.chars().next() else { return Sv::Undef };
     *rest = &rest[kind.len_utf8()..];
@@ -187,7 +207,7 @@ fn dec_next(rest: &mut &str) -> Sv {
             let t = token(rest);
             t.parse().map(Sv::Int).or_else(|_| t.parse().map(Sv::Uint)).unwrap_or(Sv::Num(t.parse().unwrap_or(0.0)))
         }
-        'n' => Sv::Num(token(rest).parse().unwrap_or(0.0)),
+        'n' => number(token(rest)),
         _ => Sv::Undef,
     }
 }
