@@ -166,3 +166,11 @@ printf 'SourceFile,Title\ne/a.jpg,x\nd/l,y\nnofile,z\nnodir/a,z\nnodir/,z\nloop,
 exiftool -v2 -csv=x.csv g.jpg | sed "s|full path: '.*/\(d/\)*|full path: '\1|" | sort
 exiftool -title -s3 d/a.jpg
 exiftool -v3 -o new.mie nodir/ | grep Path
+
+### standard-input-csv-without-line-break
+cp $IMAGES/Canon.jpg a.jpg
+for t in 'SourceFile,Artist' 'a b,Artist' 'SourceFile,a b' '\0\0,Artist' '' ',' ; do
+    printf "$t" > x.csv
+    echo "--- $t"; exiftool -csv=x.csv a.jpg; exiftool -csv=- a.jpg < x.csv; cat x.csv | exiftool -csv=- a.jpg
+done
+exiftool -csv=- a.jpg < $IMAGES/Writer.jpg
