@@ -255,17 +255,25 @@ impl ExifTool {
         Ok(found)
     }
 
-    /// Translate the values of a lookup table, and the names of its bits.
+    /// Translate the values of a lookup table, and the names of its bits. As in ExifTool, the names of the bits stay
+    /// translated in the table of the tag until the program ends.
     fn translate_conv(&mut self, conv: &Hv, word: &dyn Fn(&Sv) -> Option<PStr>) -> Hv {
         let mut translate = |v: &Sv| match word(v) {
             Some(w) => self.decode(&w, "UTF8").into(),
             None => v.clone(),
         };
-        let bits = |v: &Sv, translate: &mut dyn FnMut(&Sv) -> Sv| match v {
-            Sv::Hash(h) => Sv::hash(h.borrow().iter().map(|(k, v)| (k.clone(), translate(v))).collect()),
-            v => translate(v),
-        };
-        conv.iter().map(|(k, v)| (k.clone(), if *k == "BITMASK" { bits(v, &mut translate) } else { translate(v) })).collect()
+        let mut out = Hv::new();
+        for (k, v) in conv {
+            let new = match v {
+                Sv::Hash(bits) if *k == "BITMASK" => {
+                    bits.borrow_mut().values_mut().for_each(|name| *name = translate(name));
+                    v.clone()
+                }
+                v => translate(v),
+            };
+            out.insert(k.clone(), new);
+        }
+        out
     }
 
     /// Split the raw value of a list if necessary, and do our value check.

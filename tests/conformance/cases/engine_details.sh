@@ -41,3 +41,44 @@ x e0.jpg 92 '[{Item={Mime=image/jpeg,Semantic=Primary}},{Item={Mime=video/mp4,Se
 x h0.jpg 5000 '[{Item={Mime=image/jpeg,Semantic=Primary,Padding=10}},{Item={Mime=image/jpeg,Semantic=GainMap,Length=100}},{Item={Mime=video/mp4,Semantic=MotionPhoto,Length=5000}}]'; perl $TOOLS/blocks.pl h.jpg 'file("h0.jpg"), bytes(110), file("m.mp4")'; exiftool -o i.jpg -mie:title=y h.jpg
 exiftool -a -G1 -s -ee -x System:all ?.jpg; exiftool -v3 ?.jpg | grep -av 'File[A-Za-z]*Date'; exiftool -validate -warning -a ?.jpg; for t in motionphotovideo gainmapimage embeddedvideo; do for f in ?.jpg; do exiftool -b -$t $f | cksum; done; done
 for a in -artist=x -trailer:all= -google:all= '-all= -trailer:all=' -xmp:all= -mie:all= '-all= --trailer:all'; do echo "== $a"; mkdir new; exiftool -v2 $a -o new/ ?.jpg | grep -av 'File[A-Za-z]*Date'; exiftool -a -G1 -s -x System:all new; cat new/* | cksum; rm -rf new; done
+
+### raw-files-with-other-types
+# (the raw data of the Sony A100 follow the last directory, and a file of a Nikon with another extension)
+perl $TOOLS/tiff.pl a.arw 'II
+ifd IFD0
+0xfe int32u 1
+0x103 int16u 6
+0x10f string "SONY "
+0x110 string DSLR-A100
+0x14a int32u @RawData
+0xc634 !int8u[4] @MRW
+hex MRW 004d524938000000 0050524418000000 3231383630303032 0004000600040006 0c0c590010000000 0057424710000000 02020202000100010001000100000000
+data padding 1234
+data RawData "raw image data"'
+exiftool -q -o t.mie -mie:title=t; cat a.arw t.mie > b.arw; for f in a.arw b.arw; do exiftool -htmldump $f | grep -v 'File.*Date'; exiftool -validate -warning -a -G1 $f; exiftool -mie:all -trailer:all -v2 $f | grep -v 'File.*Date'; done
+for f in Nikon.nef NikonD70.jpg CanonRaw.cr2 CanonRaw.cr3 PhaseOne.iiq Panasonic.rw2 DNG.dng ExifTool.tif FujiFilm.raf Minolta.mrw; do for e in nrw nef arw dng tif cr2 iiq jpg jxr btf raw; do cp $IMAGES/$f x.$e; exiftool -s3 -filetype -filetypeextension -mimetype -warning -error x.$e; exiftool -artist=x -v0 -o y.$e x.$e; cksum < y.$e; rm -f x.$e y.$e; done; done 2>&1 | grep -v 'y\..*No such file'
+
+### maker-notes-of-cr3
+cp $IMAGES/CanonRaw.cr3 a.cr3; i=0
+for t in -canon:ownername=me -canon:all= -makernotes:all= '-canon:ownername=me -exififd:iso=5 -gps:gpslatitude=5 -artist=x' '-ifd0:all=' '-exif:all=' '-gps:all=' '-exififd:all=' '-all=' '-tagsfromfile a.jpg -canon:all' '-tagsfromfile a.jpg -all:all' '-canon:serialnumber=5 -canon:firmwareversion=x' '-exifbyteorder=MM' '-exifbyteorder=MM -ifd0:all= -artist=y' '-canon:easymode=Night'; do
+  echo "== $t"; cp $IMAGES/Canon.jpg a.jpg; exiftool -v3 $t -o new.cr3 a.cr3 | grep -av 'File[A-Za-z]*Date'; exiftool -a -G1 -s -x System:all new.cr3; exiftool -validate -warning -a new.cr3; cksum < new.cr3; rm -f new.cr3
+done; exiftool -htmldump a.cr3 | cksum; exiftool -v4 a.cr3 | grep -av 'File[A-Za-z]*Date'
+
+### trailers-of-tiff-files
+tr() { f=$1; shift; perl $TOOLS/blocks.pl $f 'sub afcp { my ($pos, $fix, $bad) = @_; my $dir = "IPTC" . be32(length iptc(5 => "t"), $pos + 24 + $fix); return "AXS!\1\0" . be16($bad || 1) . be32(0) . $dir . iptc(5 => "t") . "AXS!" . be32($pos + $fix, 0) } $t = exif("II", 0x10f => "Make", 0x100 => "#5"); $n = length $t; ()' "$@"; }
+tr a.tif '$t, afcp($n, 0)'; tr b.tif '$t, afcp($n, 30)'; tr c.tif '$t, afcp($n, 0, 99)'; tr d.tif '$t, bytes(300), afcp($n + 300, 0)'; tr e.tif '$t, bytes(300), afcp($n + 300, 9), mie(el("0Type", 0x20, "x"))'; tr f.tif '$t, "\0" x 40, mie(el("0Type", 0x20, "x"))'; tr g.tif '$t, mie(el("0Type", 0x20, "x"), group("Meta", el("abc", 0x20, "x"))), afcp($n, 5000)'
+tr h.tif '$t, "~\x10\4\xfe0MIE~\0\0\6\0\0\xff\xff\2\4"'; tr i.tif '$t, bytes(100), "cbipcbbl"'; tr j.tif '$t, bytes(200), "0123456789abcdef", be32(5), "QDIOBS"'; tr k.tif '$t, bytes(100), "SEFT"'; tr l.tif '$t, bytes(5000)'; tr m.tif '$t, bytes(11)'
+exiftool -a -G1 -s -x System:all ?.tif; exiftool -v3 ?.tif | grep -av 'File[A-Za-z]*Date'; exiftool -validate -warning -a ?.tif
+for t in -artist=x -trailer:all= -all= '-m -artist=x' '-mie:title=t' '-afcp:all=' '-m -all= -trailer:all=' '-iptc:city=x'; do echo "== $t"; mkdir new; exiftool -v2 $t -o new/ ?.tif | grep -av 'File[A-Za-z]*Date'; exiftool -a -G1 -s -x System:all new; cat new/* | cksum; rm -rf new; done
+
+### names-of-bits-in-other-languages
+# (names that were translated for writing stay in the table of the tag for the next commands)
+cp $IMAGES/Canon.jpg a.jpg
+read() { printf '%s\n' -s -a -G1 -Canon:FlashBits -Canon:Categories -SubfileType -Canon:EasyMode "$@" -execute; }
+write() { out=$1; shift; printf '%s\n' "$@" -o $out a.jpg -execute; }
+for lang in de fr it es ja; do echo "== $lang"
+  { read a.jpg; write 1.jpg -lang $lang -Canon:FlashBits=1 '-Canon:Categories#=5' -SubfileType='Transparency mask' '-Canon:EasyMode=Manual'
+    read 1.jpg; read -lang $lang 1.jpg; read -lang nl 1.jpg; write 2.jpg -Canon:FlashBits=Manual -Canon:Categories=People,Scenery -SubfileType='TIFF/IT final page'
+    write 3.jpg -lang $lang -Canon:FlashBits='Manual, Built-in' -Canon:Categories=Events; read 2.jpg 3.jpg; write 4.jpg -lang $lang -Canon:FlashBits=Manuell -Canon:FlashBits=manuel -Canon:Categories=Menschen -Canon:Categories=Personnes; read 4.jpg
+    read -json 1.jpg; } > args; exiftool -@ args; rm -f ?.jpg; cp $IMAGES/Canon.jpg a.jpg
+done
