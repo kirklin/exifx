@@ -654,7 +654,6 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn windows_names() {
         let mut et = ExifTool::new();
         for (name, ok) in [("a?", false), ("con", false), ("x/COM1.txt", false), ("C:/a", true), ("ab:c", false)] {

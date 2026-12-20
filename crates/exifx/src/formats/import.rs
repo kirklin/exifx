@@ -511,7 +511,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn json_objects() {
         CHARSET.set(None);
         assert_eq!(json(r#"{"a":"\u00e9x"}"#), r#"{a="\x00\xe9x"}"#);

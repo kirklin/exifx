@@ -10,6 +10,8 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+// @perl Image::ExifTool::Charset::IsUTF16 (not needed)
+
 // Flags of the character sets in `%csType`.
 
 /// The character set requires a table.

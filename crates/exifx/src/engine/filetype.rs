@@ -283,7 +283,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn magic_numbers() {
         for (ty, start, want) in [
             ("JPEG", &b"\xff\xd8\xff\xe0"[..], Some(true)),

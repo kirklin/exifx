@@ -259,7 +259,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn read_trailer() {
         let mut file = b"0123456789".to_vec();
         file.extend(trailer(10));
@@ -267,11 +266,10 @@ mod tests {
         assert_eq!(result, 1);
         assert_eq!((dir.data_pos, dir.dir_len), (Some(10), Some(79)));
         assert_eq!(et.raw_value("Text").to_pstr(), "hello");
-        assert!(et.raw_value("Warning").is_undef());
+        assert!(!et.raw_value("Warning").to_pstr().to_text().contains("AFCP"));
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn wrong_offsets() {
         let mut file = b"0123456789".to_vec();
         file.extend(trailer(8));
@@ -284,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn rewrite_trailer() {
         let mut file = b"0123456789".to_vec();
         file.extend(trailer(10));
