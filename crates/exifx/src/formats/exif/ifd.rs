@@ -1177,7 +1177,7 @@ impl Ifd {
                 index: Some(e.index),
                 value: val.defined(),
                 // (no hex dump if the value could not be loaded)
-                data_pt: Some(e.data.clone()).filter(|_| !e.missing),
+                data_pt: (!e.missing).then(|| e.data.clone()),
                 data_pos: Some(e.data_pos + self.base),
                 size: Some(e.size),
                 start: Some(e.ptr),

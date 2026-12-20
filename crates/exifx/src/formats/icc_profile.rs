@@ -9,7 +9,7 @@ use crate::engine::ExifTool;
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
 use crate::perl::{PStr, Sv};
-use crate::{pdata, taginfo};
+use crate::{pdata, psprintf, taginfo};
 
 /// Convert an MD5 digest from a list of numbers to hex.
 ///
@@ -133,7 +133,7 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             if name.is_empty() {
                 continue;
             }
-            et.vprint(0, format!("{}[adding {tag}]\n", et.indent));
+            et.vprint(0, psprintf!("%s[adding %s]\n", &et.indent, &tag));
             add_tag_to_table(table, &id, TagInfo::new(name), false);
         }
         et.handle_tag(table, id, val);
@@ -381,7 +381,7 @@ impl Element {
         Parms {
             table: Some(self.tags),
             index: Some(self.index),
-            format: Some(format!("type '{}'", self.kind(data)).into()),
+            format: Some([b"type '", &self.kind(data)[..], b"'"].concat().into()),
             ..Parms::at(data, self.start, self.size)
         }
     }
