@@ -3,9 +3,9 @@
 
 use crate::engine::binary::{get16u, get32u, set_byte_order, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
+use crate::formats::exif::ifd::process_exif;
 use crate::perl::pstr::substr;
 use crate::perl::Sv;
 
@@ -71,7 +71,7 @@ fn process_exif_block(et: &mut ExifTool, dir: &DirInfo, start: i64, len: i64) {
         multi: Some(0),
         ..DirInfo::from_data(data)
     };
-    et.call_process(&find_code("Image::ExifTool::Exif::ProcessExif"), &mut exif, table("Exif::Main"));
+    process_exif(et, &mut exif, table("Exif::Main"));
     set_order(Order::Little);
 }
 

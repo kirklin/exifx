@@ -7,7 +7,6 @@
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::jpeg::XMP_HEADER;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo};
 use crate::engine::verbose::DumpOpts;
@@ -161,7 +160,7 @@ fn process_profile(et: &mut ExifTool, raf: &Raf, kind: &PStr, data: PStr) {
             // use the usual position for EXIF data: 12 bytes from start of file
             // (this may be wrong, but I can't see where the PNG stores this information)
             dir.base = Some(12); // this is the usual value
-            et.call_process(&find_code("Image::ExifTool::ProcessTIFF"), &mut dir, table("Exif::Main"))
+            et.process_tiff(&mut dir, None)
         }
         b"APP1" | b"exif" | b"xmp" if data.starts_with(XMP_HEADER) => {
             // APP1 XMP

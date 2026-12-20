@@ -348,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::reversed_empty_ranges)]
     fn slices_are_clipped() {
         let s = PStr::from("abcdef");
         assert_eq!(s.slice(2..4), "cd");
