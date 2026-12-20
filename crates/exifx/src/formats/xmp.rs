@@ -158,6 +158,13 @@ impl ExifTool {
     pub fn xmp(&mut self) -> &mut State {
         self.state::<State>()
     }
+
+    /// Are the properties only collected, because XMP is read in order to write it? (ExifTool
+    /// also does this for the next file after it couldn't write a file that isn't XMP, so nothing
+    /// is found there.)
+    fn is_capturing_xmp(&mut self) -> bool {
+        self.xmp().capture.is_some() || self.flag("XMP_CAPTURE")
+    }
 }
 
 // ---- namespaces ---------------------------------------------------------------------------

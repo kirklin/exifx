@@ -316,3 +316,13 @@ exiftool '-CreatorContactInfo-={CiAdrCity=a}' '-CreatorContactInfo-={CiAdrCtry=x
 # (the path of a structure field that was written before is used for a flattened tag that is created later)
 exiftool -q '-LocationShown={CountryName=b}' b.xmp -execute -LocationCreatedCountryName+=a a.xmp \
   -execute -LocationCreatedCountryName-=b a.xmp -execute -LocationCreatedCountryName-=a a.xmp -execute -s a.xmp -XMP:all; cat a.xmp
+
+### xmp-after-a-file-that-is-not-xmp
+# (after this, ExifTool doesn't find the XMP of the next file that is read)
+cp "$IMAGES/XMP.jpg" a.jpg; exiftool -o a.xmp a.jpg
+echo hello > text.xmp; printf '<svg></svg>' > svg.xmp; printf '<?xml version="1.0"?><foo>x</foo>' > xml.xmp
+for f in text svg xml; do
+  exiftool -if '$filename =~ /^(text|svg|xml)/ or $xmp:creator' -XMP:Title=x -overwrite_original $f.xmp a.jpg a.xmp; echo $?
+  exiftool -v -if 1 -XMP:Title=x -overwrite_original $f.xmp a.jpg a.xmp | grep -v 'File[A-Za-z]*Date'
+  exiftool -XMP:Title=y -p '$filename: $xmp:creator' -overwrite_original $f.xmp a.jpg a.xmp
+done

@@ -121,11 +121,12 @@ pub(super) fn parse_xmp(et: &mut ExifTool, table: Table, data: &PStr, range: Ran
 impl Level {
     fn new(et: &mut ExifTool, range: Range<usize>, node_id: Option<PStr>) -> Level {
         let is_validating = et.options.validate.truthy();
+        let is_writing = et.is_capturing_xmp();
         let state = et.xmp();
         Level {
             pos: range.start,
             end: range.end,
-            is_writing: state.capture.is_some(),
+            is_writing,
             is_svg: state.is_svg,
             opts: state.opts,
             xlat_ns: state.xlat_ns.clone(),

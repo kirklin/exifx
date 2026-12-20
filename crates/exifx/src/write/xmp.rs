@@ -590,6 +590,7 @@ fn rewrite(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Outcome {
     }
     // extract existing XMP information
     // (a list of properties also tells the XML parser that XMP is read in order to write it)
+    et.delete("XMP_CAPTURE");
     let state = et.xmp();
     state.capture = Some(Capture::new());
     state.used_ns = NsMap::default();
@@ -708,8 +709,11 @@ fn read_existing(et: &mut ExifTool, dir: &mut DirInfo, table: Table, changed: &m
             }
         } else if success != 0 || dir.raf.as_ref().is_none_or(|raf| !raf.seek(0, 2) || raf.tell() != 0) {
             // (allow empty XMP data so we can create something from nothing)
-            // no error message if not an XMP file
-            if error.is_none() || et.error_minor(msg, success != 0) {
+            if error.is_none() {
+                et.set("XMP_CAPTURE", 1); // (ExifTool doesn't reset this here)
+                return Err(Outcome::Invalid); // no error message if not an XMP file
+            }
+            if et.error_minor(msg, success != 0) {
                 return Err(Outcome::Invalid);
             }
         }

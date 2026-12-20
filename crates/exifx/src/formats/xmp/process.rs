@@ -101,7 +101,7 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         return 1;
     }
     let table = table.unwrap_or_else(|| table::table("XMP::Main"));
-    if et.options.verbose.truthy() && et.xmp().capture.is_none() {
+    if et.options.verbose.truthy() && !et.is_capturing_xmp() {
         let name = if src.is_svg { "SVG".into() } else { table.group(1) };
         et.verbose_dir(name, Some(0), Some(src.given_len.unwrap_or(src.len as i64)));
     }
@@ -216,7 +216,7 @@ fn check_path(et: &mut ExifTool, dir: &DirInfo, path: &PStr) -> bool {
     let is_strict = crate::formats::mwg::is_strict();
     let validate = et.options.validate.truthy();
     if !(is_strict || validate)
-        || et.xmp().capture.is_some()
+        || et.is_capturing_xmp()
         || et.doc_num.truthy()
         || (dir.name() != "XMP" && et.file_type != "XMP")
     {
@@ -355,7 +355,7 @@ fn from_file(et: &mut ExifTool, dir: &mut DirInfo, table: &mut Option<Table>) ->
         src.has_bom = !bom.is_empty();
         if is_xml {
             if is_utf8 && is_indesign(&text) {
-                if et.xmp().capture.is_some() {
+                if et.is_capturing_xmp() {
                     et.error("ExifTool does not yet support writing of INX files");
                     return Err(0);
                 }
@@ -392,7 +392,7 @@ fn from_file(et: &mut ExifTool, dir: &mut DirInfo, table: &mut Option<Table>) ->
             src.is_svg = true;
             src.is_xml = true;
         }
-        if src.is_svg && et.xmp().capture.is_some() {
+        if src.is_svg && et.is_capturing_xmp() {
             et.error("ExifTool does not yet support writing of SVG images");
             return Err(0);
         }
