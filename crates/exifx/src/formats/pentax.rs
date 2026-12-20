@@ -9,7 +9,7 @@ use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::{sprintf, Hv, PStr, Sv};
 use crate::write::values::reverse_lookup;
-use crate::{pdata, rx};
+use crate::{pcat, pdata, rx};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -35,9 +35,13 @@ fn is_set(s: &PStr) -> bool {
 /// @perl Image::ExifTool::Pentax::PrintFilter
 fn print_filter(val: &Sv, conv: &Sv) -> Sv {
     let vals = split_words(&val.to_pstr());
+    if vals.is_empty() {
+        warn_undef_var("$t", "hash element");
+        warn_undef_var("$t", "concatenation (.) or string");
+    }
     let id = vals.first().cloned().unwrap_or_default();
     let name = conv.get(&id.to_text());
-    let mut out = vec![if name.truthy() { name } else { format!("Unknown ({id})").into() }];
+    let mut out = vec![if name.truthy() { name } else { pcat!["Unknown (", id, ")"].into() }];
     for pair in vals.get(1..).unwrap_or_default().chunks(2) {
         let [id, val] = pair else { break };
         if !is_set(id) {
@@ -45,26 +49,26 @@ fn print_filter(val: &Sv, conv: &Sv) -> Sv {
         }
         let Some(setting) = filter_settings().lookup(id) else {
             out.push(if !UNNAMED.with_borrow(|ids| ids.contains(id)) {
-                format!("Unknown({id})={val}").into()
+                pcat!["Unknown(", id, ")=", val].into()
             } else if is_set(val) {
                 warn_undef_var("$c1", "sprintf");
                 num::warn_undef("concatenation (.) or string");
                 "=".into()
             } else {
                 num::warn_undef("concatenation (.) or string");
-                format!("={val}").into()
+                pcat!["=", val].into()
             });
             continue;
         };
         let format = setting.at(1);
         let val = match format {
             Some(names) if names.kind() == Kind::Hash => {
-                names.lookup(val).map_or_else(|| format!("Unknown({val})").into(), Node::to_pstr)
+                names.lookup(val).map_or_else(|| pcat!["Unknown(", val, ")"], Node::to_pstr)
             }
             Some(format) if is_set(val) => sprintf(format.bytes(), &[val.into()]),
             _ => val.clone(),
         };
-        out.push(format!("{}={val}", setting.at(0).map_or("", Node::text)).into());
+        out.push(pcat![setting.at(0).map_or("", Node::text), "=", val].into());
     }
     Sv::list(out)
 }
@@ -119,17 +123,29 @@ fn decode_af_points(val: &Sv, num: &Sv, bits: i64, mask: i64, value: i64) -> Sv 
     if words.is_empty() {
         return "(none)".into();
     }
-    if num.is_undef() {
-        warn_undef_var("$num", "numeric gt (>)");
+    let mut points = Vec::new();
+    let mut point = 1; // (starts at AF point number 1)
+    'bytes: for word in words {
+        let word = Sv::from(word);
+        numify_warn(&word, "right bitshift (>>)");
+        let mut byte = num::to_uv(&word);
+        for i in 1..=8 / bits.max(1) {
+            let field = (byte >> (8 - i * bits)) as i64 & mask;
+            if if value != 0 { field == value } else { field != 0 } {
+                points.push(point.to_string());
+            }
+            byte = num::to_uv_again(&word);
+            point += 1;
+            // (an undefined number causes a warning each time, and text only the first time)
+            if num.is_undef() || point == 2 {
+                numify_named(num, "$num", "numeric gt (>)");
+            }
+            if num::cmp(&point.into(), num).is_some_and(|o| o.is_gt()) {
+                break 'bytes;
+            }
+        }
     }
-    let num = num.to_int();
-    let per_byte = 8 / bits.max(1);
-    let fields = words.iter().map(|w| Sv::from(w).to_int()).flat_map(|b| {
-        (1..=per_byte).map(move |i| b >> (8 - i * bits) & mask)
-    });
-    // (starts at AF point number 1)
-    let points = (1..=num.max(1)).zip(fields).filter(|&(_, f)| if value != 0 { f == value } else { f != 0 });
-    points.map(|(i, _)| i.to_string()).collect::<Vec<_>>().join(",").into()
+    points.join(",").into()
 }
 
 /// Name of an AF point of the K-3III.

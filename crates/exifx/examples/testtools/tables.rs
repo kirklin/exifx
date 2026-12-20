@@ -211,6 +211,9 @@ impl Runner {
             self.et.clear_options();
         }
         self.et.init();
+        // (always defined while a file is read. An empty type would be undefined here)
+        self.et.file_type = " ".into();
+        self.et.filename = Some(PStr::EMPTY);
         set_byte_order("MM");
         for (name, v) in state.iter() {
             match name.strip_prefix('!') {
@@ -240,11 +243,11 @@ impl Runner {
                     ["C", _, format, count, data, index] => self.condition(&state, format, count, data, index),
                     ["V", _, raw, ref exp @ ..] => {
                         let got = self.convert(&state, &tag, raw);
-                        compare(&tag, exp, &got)
+                        compare(&tag, exp, &got, &state)
                     }
                     ["X", _, input, ref exp @ ..] => {
                         let got = self.composite(&state, &tag, input);
-                        compare(&tag, exp, &got)
+                        compare(&tag, exp, &got, &state)
                     }
                     ["P", _, ty, input, ref exp @ ..] => self.inverse(&state, &tag, ty, input, exp),
                     _ => Some(Difference {
@@ -524,7 +527,12 @@ impl Runner {
             let same = old.map_or(initial, |o| o == new);
             (!same && k.iter().any(u8::is_ascii_lowercase)).then(|| format!("{k}={new}"))
         });
-        f[4] = join(changed);
+        let is_member = |n: &str| !n.starts_with('!') && n.bytes().any(|b| b.is_ascii_lowercase());
+        let is_gone = |n: &&String| is_member(n) && self.et.get(n).is_undef();
+        let gone = state.iter().map(|(n, _)| n).filter(is_gone).map(|n| format!("{n}=u"));
+        let mut changed: Vec<String> = changed.chain(gone).collect();
+        changed.sort_unstable();
+        f[4] = join(changed.into_iter());
         f
     }
 }
@@ -571,7 +579,7 @@ fn compare_directory(tag: Option<&TagRef>, expected: &[&str], got: &[String; 5])
 }
 
 /// Find the first difference between the fields of two results.
-fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> {
+fn compare(tag: &TagRef, expected: &[&str], got: &Fields, state: &State) -> Option<Difference> {
     let mut exp: Vec<&str> = expected.to_vec();
     exp.resize(5, "-");
     // "=" means that a value is the same as before
@@ -580,8 +588,17 @@ fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> 
             exp[i] = exp[i - 1];
         }
     }
-    let is_same = |i: usize| {
-        exp[i] == got[i] || (i == 3 && tag.is_composite() && sort_warnings(exp[i]) == sort_warnings(&got[i]))
+    // (members that are undefined or empty lists don't exist in exifx, and ExifTool doesn't show deleted ones)
+    let is_known = |name: &str| state.iter().any(|(n, _)| n == name);
+    let was_set = |m: &&str| m.strip_suffix("=u").is_none_or(is_known) && !m.ends_with("={}");
+    let members = join(exp[4].split(',').filter(was_set).map(String::from));
+    let is_deleted = |m: &&str| m.ends_with("=u") && !members.split(',').any(|e| e == *m);
+    let got_members = join(got[4].split(',').filter(|m| !is_deleted(m) && !m.ends_with("={}")).map(String::from));
+    exp[4] = &members;
+    let is_same = |i: usize| match i {
+        3 if tag.is_composite() => sort_warnings(exp[3]) == sort_warnings(&got[3]),
+        4 => *exp[4] == got_members,
+        i => exp[i] == got[i],
     };
     let i = (0..5).find(|&i| !is_same(i))?;
     let print_conv = || tag.print_conv().or_else(|| tag.table()?.print_conv());

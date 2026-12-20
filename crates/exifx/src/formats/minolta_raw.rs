@@ -9,14 +9,15 @@ use crate::engine::table::{get_tag_table, table};
 use crate::engine::tag::TagRef;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::num::numify_warn;
+use crate::perl::num::{self, numify_warn};
 use crate::perl::{PStr, Sv};
 
 /// Print conversion for WBMode: a preset with an adjustment.
 ///
 /// @perl Image::ExifTool::MinoltaRaw::ConvertWBMode
-fn convert_wb_mode(val: i64) -> String {
-    let lo = val & 0x0f;
+fn convert_wb_mode(val: &Sv) -> String {
+    numify_warn(val, "bitwise and (&)");
+    let lo = num::to_uv(val) & 0x0f;
     let name = match lo {
         0 => "Auto",
         1 => "Daylight",
@@ -31,7 +32,7 @@ fn convert_wb_mode(val: i64) -> String {
         10 => "Temperature",
         _ => &format!("Unknown ({lo})"),
     };
-    match val as u64 >> 4 {
+    match num::to_uv_again(val) >> 4 {
         hi @ 6..=12 => format!("{name} ({})", hi as i64 - 8),
         _ => name.into(),
     }
@@ -186,7 +187,7 @@ fn process_segment(et: &mut ExifTool, tag: &TagRef, data: &PStr, pos: i64, writi
 crate::subs! { "Image::ExifTool::MinoltaRaw" =>
     Process ProcessMRW = |et, dir, _| process_mrw(et, dir);
     Write WriteMRW = |et, dir, _| write_mrw(et, dir);
-    Val ConvertWBMode = |_, a| convert_wb_mode(numify_warn(&a[0], "bitwise and (&)").to_int()).into();
+    Val ConvertWBMode = |_, a| convert_wb_mode(&a[0]).into();
 }
 
 #[cfg(test)]
@@ -195,9 +196,11 @@ mod tests {
 
     #[test]
     fn white_balance_modes() {
-        assert_eq!(convert_wb_mode(0), "Auto");
-        assert_eq!(convert_wb_mode(0x81), "Daylight (0)");
-        assert_eq!(convert_wb_mode(0x6b), "Unknown (11) (-2)");
-        assert_eq!(convert_wb_mode(0xda), "Temperature");
+        assert_eq!(convert_wb_mode(&0.into()), "Auto");
+        assert_eq!(convert_wb_mode(&0x81.into()), "Daylight (0)");
+        assert_eq!(convert_wb_mode(&0x6b.into()), "Unknown (11) (-2)");
+        assert_eq!(convert_wb_mode(&0xda.into()), "Temperature");
+        assert_eq!(convert_wb_mode(&"inf".into()), "Auto");
+        assert_eq!(convert_wb_mode(&"-1".into()), "Unknown (15)");
     }
 }

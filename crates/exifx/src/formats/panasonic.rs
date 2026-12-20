@@ -7,7 +7,8 @@ use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_orde
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{get_tag_table, Table};
 use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
+use crate::perl::num::{self, numify_warn};
+use crate::perl::{PStr, Sv};
 use crate::write::exif::rebuild_maker_notes;
 use crate::{pdata, rx};
 
@@ -45,7 +46,7 @@ fn white_balance_conv(val: &Sv, inverse: bool) -> Sv {
         let digits = rx!(r"(\d+)").captures(&val.to_pstr()).map(|m| Sv::from(m.pstr(1)));
         return digits.map_or(Sv::Undef, |n| num::add(&n, &KELVIN.into()));
     }
-    if val.to_num() > KELVIN as f64 {
+    if numify_warn(val, "numeric gt (>)").to_num() > KELVIN as f64 {
         return format!("{} Kelvin", num::sub(val, &KELVIN.into()).to_text()).into();
     }
     Sv::Undef

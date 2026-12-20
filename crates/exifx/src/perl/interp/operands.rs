@@ -39,7 +39,9 @@ impl Interp<'_> {
     /// Evaluate several expressions with the given function. `is_call` is set for the arguments of a
     /// subroutine, which can refer to elements that don't exist yet.
     pub(super) fn evaluate(&mut self, items: &[Expr], out: &mut Vec<Sv>, f: Evaluate, is_call: bool) -> R<()> {
-        let last = last_change(items);
+        // (a variable that is used as a number remembers that, and doesn't cause a warning again)
+        let changes = |e: &Expr| !has_no_effects(e) || is_calculation(e);
+        let last = if items.len() < 2 { 0 } else { items.iter().rposition(changes).unwrap_or(0) };
         let mut later = Vec::new();
         for (i, e) in items.iter().enumerate() {
             if i >= last {
@@ -99,6 +101,19 @@ impl Interp<'_> {
 /// The number of operands before the last one that can change others.
 pub(super) fn last_change(items: &[Expr]) -> usize {
     if items.len() < 2 { 0 } else { items.iter().rposition(|e| !has_no_effects(e)).unwrap_or(0) }
+}
+
+/// Does this expression use variables as numbers?
+fn is_calculation(e: &Expr) -> bool {
+    match e {
+        Expr::Binary(op, b) => op.is_numeric() || is_calculation(&b.0) || is_calculation(&b.1),
+        Expr::Unary(op, x) => matches!(op, UnOp::Neg) || is_calculation(x),
+        Expr::Func(f, l) => matches!(f, Func::Int | Func::Abs) || l.iter().any(is_calculation),
+        Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().any(is_calculation),
+        Expr::Cond(b) => is_calculation(&b.0) || is_calculation(&b.1) || is_calculation(&b.2),
+        Expr::Chain(..) => true,
+        _ => false,
+    }
 }
 
 /// Can this expression be evaluated again without changing anything?

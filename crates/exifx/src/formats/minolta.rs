@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Minolta.pm`.
 
+use crate::perl::num::{self, numify_warn};
 use crate::perl::Sv;
-use crate::{pdata, psprintf};
+use crate::{pcat, pdata, psprintf};
 
 /// Print conversion for the white balance.
 ///
@@ -12,15 +13,16 @@ fn convert_white_balance(val: &Sv) -> Sv {
     if let Some(name) = names.lookup(val.to_pstr()) {
         return name.to_sv();
     }
-    let v = val.to_int();
-    if v & 0xffff_0000 == 0 {
-        return format!("Unknown ({})", val.to_text()).into();
+    numify_warn(val, "bitwise and (&)");
+    if num::to_uv(val) & 0xffff_0000 == 0 {
+        return psprintf!(&pcat!["Unknown (", val.to_pstr(), ")"]).into();
     }
     // the A2 values can be shifted by +- 3 settings, where
     // each setting adds or subtracts 0x0010000 (ref 2)
-    let kind = (v & 0xff00_0000) + 0x80_0000;
+    let val = val.numify();
+    let kind = (num::to_uv(&val) & 0xff00_0000) as i64 + 0x80_0000;
     match names.lookup_int(kind) {
-        Some(name) => psprintf!("%s%+.8g", name.text(), (v - kind) as f64 / 65536.0).into(),
+        Some(name) => psprintf!("%s%+.8g", name.text(), num::sub(&val, &kind.into()).to_num() / 65536.0).into(),
         None => psprintf!("Unknown (0x%x)", val).into(),
     }
 }
@@ -44,6 +46,16 @@ mod tests {
             (6, "Unknown (6)"),
         ] {
             assert_eq!(convert_white_balance(&Sv::Int(val)).to_text(), want);
+        }
+        for (val, want) in [
+            ("8388608.5", "Auto+7.6293945e-06"),
+            ("16777216.75", "Daylight-127.99999"),
+            ("1e400", "Unknown (0xInf)"),
+            ("inf", "Unknown (inf)"),
+            ("100%d", "Unknown (1000)"),
+            ("", "Unknown ()"),
+        ] {
+            assert_eq!(convert_white_balance(&val.into()).to_text(), want);
         }
     }
 }

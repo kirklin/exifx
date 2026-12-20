@@ -315,7 +315,7 @@ pub fn atof(s: &[u8]) -> f64 {
             return if special.value.is_nan() { -special.value } else { special.value };
         }
     }
-    if matches!(rest, [b'0', b'x' | b'X' | b'b' | b'B', _, ..]) {
+    if matches!(rest, [b'0', b'x' | b'X' | b'b' | b'B', ..]) {
         return 0.0;
     }
     strtod(rest).map_or(0.0, |n| if neg { -n } else { n })
@@ -610,6 +610,26 @@ pub fn to_uv(v: &Sv) -> u64 {
     }
 }
 
+/// Same as [`to_uv`] for a value that has been used as a number before. The text "inf" is 0 the first
+/// time, but then Perl has stored the floating point number together with it.
+pub fn to_uv_again(v: &Sv) -> u64 {
+    match v {
+        Sv::Str(s) => special_text(s).map_or_else(|| to_uv(v), f64_to_uv),
+        _ => to_uv(v),
+    }
+}
+
+/// Infinity or NaN if a string is one of these, and nothing follows.
+pub fn special_text(s: &[u8]) -> Option<f64> {
+    if s.last().is_none_or(u8::is_ascii_digit) {
+        return None; // (nearly all numbers)
+    }
+    match grok_number(s) {
+        Some(Numeric::Special(n, false)) => Some(n),
+        _ => None,
+    }
+}
+
 /// Signed integer value as used by `%d` and `int` contexts.
 pub fn to_iv(v: &Sv) -> i64 {
     match v {
@@ -693,8 +713,8 @@ pub fn div(a: &Sv, b: &Sv) -> Option<Sv> {
         if x.mag >= y.mag && x.mag > 1 << 53 && x.mag % y.mag == 0 {
             return Some(Whole { neg: x.neg != y.neg, mag: x.mag / y.mag }.to_number());
         }
-        // (the text "-0" is the integer 0, but a double keeps its sign)
-        if x.mag == 0 && matches!(a, Sv::Str(_)) {
+        // (the text "-0" is the integer 0, but a double keeps its sign, also that of "-0e1")
+        if x.mag == 0 && matches!(a, Sv::Str(s) if matches!(grok_number(s), Some(Numeric::Integer(_)))) {
             return Some(Sv::Num(0.0 / b.to_num()));
         }
     }

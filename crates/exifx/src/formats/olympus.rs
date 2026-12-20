@@ -4,9 +4,10 @@
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
-use crate::perl::num::{hex, numify_warn};
+use crate::perl::num::{hex, numify_named};
+use crate::perl::pack::try_pack;
 use crate::perl::regex::split_words;
-use crate::perl::Sv;
+use crate::perl::{die, Sv};
 use crate::rx;
 
 /// `ExtenderStatus($extender, $lensType, $maxAperture)`: determine if the extender
@@ -36,7 +37,8 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
     let Some(m) = rx!(r" F(\d+(\.\d+)?)").captures(&lens) else { return 1 };
     // If the maximum aperture at the maximum focal length is greater than the
     // known max/max aperture of the lens, then the extender must be attached
-    if max_aperture.to_num() - Sv::from(m.pstr(1)).to_num() > 0.2 { 1 } else { 2 }
+    let aperture = numify_named(max_aperture, "$maxAperture", "subtraction (-)");
+    if aperture.to_num() - Sv::from(m.pstr(1)).to_num() > 0.2 { 1 } else { 2 }
 }
 
 /// Print AF points, which are given as a list of integers.
@@ -46,21 +48,24 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
 /// possible AF points, all centered in Y) - PH
 ///
 /// @perl Image::ExifTool::Olympus::PrintAFAreas
-fn print_af_areas(val: &Sv) -> String {
-    let points = split_words(&val.to_pstr());
-    let points = points.iter().map(Sv::from).filter(Sv::truthy).map(|p| {
-        let point = numify_warn(&p, "pack").to_int() as u32;
-        let name = match point {
-            0x3679_4285 => "Left ",
-            0x7979_8585 => "Center ",
-            0xbd79_c985 => "Right ",
+fn print_af_areas(val: &Sv) -> Sv {
+    let mut out = Vec::new();
+    for point in split_words(&val.to_pstr()).iter().filter(|p| p.truthy()) {
+        let name = match &point[..] {
+            b"913916549" => "Left ",
+            b"2038007173" => "Center ",
+            b"3178875269" => "Right ",
             _ => "",
         };
-        let [x1, y1, x2, y2] = point.to_be_bytes();
-        format!("{name}({x1},{y1})-({x2},{y2})")
-    });
-    let points: Vec<String> = points.collect();
-    if points.is_empty() { "none".into() } else { points.join(", ") }
+        let area = match try_pack("N", &[point.into()]) {
+            Ok(area) => area,
+            Err(e) => return die(e),
+        };
+        if let [x1, y1, x2, y2] = area[..] {
+            out.push(format!("{name}({x1},{y1})-({x2},{y2})"));
+        }
+    }
+    if out.is_empty() { "none".into() } else { out.join(", ").into() }
 }
 
 /// Extract information from a DSS/DS2 voice recorder audio file or ID3 XOLY frame.
@@ -95,7 +100,7 @@ crate::subs! { "Image::ExifTool::Olympus" =>
         [extender, lens_type, max_aperture, ..] => extender_status(extender, lens_type, max_aperture).into(),
         _ => Sv::Undef,
     };
-    Val PrintAFAreas = |_, a| print_af_areas(&a[0]).into();
+    Val PrintAFAreas = |_, a| print_af_areas(&a[0]);
     Process ProcessDSS = |et, dir, _| process_dss(et, dir);
     Process ProcessORF = |et, dir, _| process_orf(et, dir);
 }
@@ -111,7 +116,7 @@ mod tests {
             ("913916549 0 5", "Left (54,121)-(66,133), (0,0)-(0,5)"),
             ("2038007173 3178875269", "Center (121,121)-(133,133), Right (189,121)-(201,133)"),
         ] {
-            assert_eq!(print_af_areas(&val.into()), want);
+            assert_eq!(print_af_areas(&val.into()).to_text(), want);
         }
     }
 

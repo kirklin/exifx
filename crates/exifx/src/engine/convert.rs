@@ -134,7 +134,8 @@ pub fn decode_bits(val: &Sv, lookup: Option<&HashRef>, bits: i64) -> PStr {
     for word in split_words(&val.to_pstr()) {
         let word = Sv::from(word);
         num::numify_warn(&word, "bitwise and (&)");
-        let mask = num::to_uv(&word);
+        // (the first bit of "inf" isn't set, but all others are)
+        let mask = num::to_uv(&word) & 1 | num::to_uv_again(&word) & !1;
         for n in (0..bits.min(64)).filter(|i| mask >> i & 1 != 0).map(|i| i + start) {
             let position = PStr::from(n.to_string());
             set.push(match lookup {
