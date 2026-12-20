@@ -82,7 +82,8 @@ END {
     }
 }
 
-# (statements with a line number, and DB::postponed; no calls of DB::sub)
-BEGIN { $^P = 0x02 | 0x08; $DB::single = 1 }
+# (statements with a line number, also the first one of a block, which is optimized away otherwise,
+# and DB::postponed; no calls of DB::sub)
+BEGIN { $^P = 0x02 | 0x04 | 0x08; $DB::single = 1 }
 
 1; #end
