@@ -8,9 +8,7 @@
 //! where a value really is, and about what to do if it isn't there.
 
 use super::{format_bytes, format_name, format_number, is_int_format, next_offset_name, tag_name, BINARY_DATA_LIMIT};
-use crate::engine::binary::{
-    byte_order, get16u, get32u, put16, read_value, read_value_rat, set_order, Order,
-};
+use crate::engine::binary::{byte_order, get16u, get32u, put16, read_value, read_value_rat, set_order, Order};
 use crate::engine::convert::is_int;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
@@ -889,6 +887,9 @@ impl Ifd {
                 let old = raf.tell();
                 data = et.extract_binary(pos, e.size, Some("PreviewImage"));
                 raf.seek(old, 0);
+                if data.is_none() {
+                    e.ptr = 0; // (the offset is lost in this case)
+                }
             }
             (Some(_), Some(t)) if t.flag("LeicaTrailer") => {
                 if self.verbose > 0 {
