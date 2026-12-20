@@ -183,6 +183,7 @@ impl DirInfo {
         put("Multi", self.multi.into());
         put("DirID", self.dir_id.clone().unwrap_or_default());
         put("FixBase", self.fix_base.into());
+        put("IsWriting", self.is_writing.then_some(1).into());
         for (k, v) in &self.extra {
             put(k, v.clone());
         }
@@ -259,6 +260,7 @@ impl DirInfo {
                 b"Multi" => dir.multi = Some(v.to_int()),
                 b"DirID" => dir.dir_id = Some(v.clone()),
                 b"FixBase" => dir.fix_base = Some(v.to_int()),
+                b"IsWriting" => dir.is_writing = v.truthy(),
                 _ => dir.set(static_name(&k.to_text()), v.clone()),
             }
         }

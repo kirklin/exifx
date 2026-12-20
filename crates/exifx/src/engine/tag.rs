@@ -862,6 +862,14 @@ impl TagInfo {
         }
     }
 
+    /// The definition that Perl code has got from a table, or a new one from a hash.
+    pub fn ref_from_sv(v: &Sv) -> TagRef {
+        match v {
+            Sv::Tag(t) => t.clone(),
+            v => TagInfo::from_sv(v).into_ref(),
+        }
+    }
+
     /// Build a definition from a Perl hash (or a plain tag name).
     pub fn from_sv(v: &Sv) -> TagInfo {
         let t = TagInfo::default();

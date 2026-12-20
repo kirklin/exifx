@@ -46,6 +46,10 @@ crate::subs! { "Image::ExifTool::Canon" =>
 }
 ```
 
+Functions that only configuration files call can stay in Perl: those of ExifTool are in
+`perl/library.pl`, those of Perl's own modules in `perl/modules.pl`. `perl/undefined.rs` lists
+what the conversion functions do if a configuration file calls them with an undefined value.
+
 The arguments of functions called from expressions are those of the Perl call, so
 `Image::ExifTool::Foo::Bar($self, $val)` has the object as `a[0]` (`Sv::Et`; use the `et`
 parameter instead) and the value as `a[1]`. Missing arguments: use `a.get(1)`.
@@ -88,6 +92,7 @@ parameter instead) and the value as `a[1]`. Missing arguments: use `a.get(1)`.
 | `$val + 0`, `$val == 1`, `$val eq 'x'`, `if ($val)` | `num::add(..)`, `val.to_int() == 1`, `val.str_eq("x")`, `val.truthy()` |
 | `undef`, `defined $x` | `Sv::Undef` or `None`; `x.is_defined()` |
 | `eval { ... }` around code that may `die` | functions that can fail return `Result<_, PStr>` |
+| `eval { ... }` around code of the user | `perl::catch_death`; without it, an error in this code ends the program |
 | `local $$et{X} = ...` | save the old value and restore it |
 
 Things that are easy to get wrong:

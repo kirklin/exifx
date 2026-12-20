@@ -607,3 +607,66 @@ sub longmess
     }
     return $out;
 }
+
+package Data::Dumper;
+
+# all settings with their values for a new object
+sub _settings {
+    no strict 'refs';
+    map { lc $_ => ${"Data::Dumper::$_"} } qw(Indent Trailingcomma Purity Pad Varname Useqq Terse Freezer Toaster
+        Deepcopy Quotekeys Bless Maxdepth Pair Useperl Sortkeys Deparse Sparseseen);
+}
+sub new {
+    my ($class, $values, $names) = @_;
+    Carp::croak('Usage:  PACKAGE->new(ARRAYREF, [ARRAYREF])') unless defined $values and ref $values eq 'ARRAY';
+    my $self = bless { _settings(), todump => $values, names => $names || [] }, $class;
+    return $self;
+}
+sub Dump {
+    my $self = shift;
+    $self = $self->new(@_) unless ref $self;
+    my @text = _dump($self);
+    return wantarray ? @text : join('', @text);
+}
+sub Dumpxs { goto &Dump }
+sub Dumpperl { goto &Dump }
+sub DumperX { Data::Dumper->new([@_])->Dump }
+
+# get a setting, or change it and return the object
+sub _option {
+    my ($name, $self, @value) = @_;
+    return $$self{$name} unless @value;
+    $$self{$name} = $value[0];
+    return $self;
+}
+sub Indent { _option(indent => @_) }
+sub Trailingcomma { _option(trailingcomma => @_) }
+sub Pair { _option(pair => @_) }
+sub Pad { _option(pad => @_) }
+sub Varname { _option(varname => @_) }
+sub Purity { _option(purity => @_) }
+sub Useqq { _option(useqq => @_) }
+sub Terse { _option(terse => @_) }
+sub Freezer { _option(freezer => @_) }
+sub Toaster { _option(toaster => @_) }
+sub Deepcopy { _option(deepcopy => @_) }
+sub Quotekeys { _option(quotekeys => @_) }
+sub Bless { _option(bless => @_) }
+sub Maxdepth { _option(maxdepth => @_) }
+sub Useperl { _option(useperl => @_) }
+sub Sortkeys { _option(sortkeys => @_) }
+sub Deparse { _option(deparse => @_) }
+sub Values {
+    my ($self, $values) = @_;
+    return @{$$self{todump}} if @_ < 2;
+    $$self{todump} = $values || [];
+    return $self;
+}
+sub Names {
+    my ($self, $names) = @_;
+    return @{$$self{names}} if @_ < 2;
+    $$self{names} = $names || [];
+    return $self;
+}
+sub Reset { $_[0] }
+sub Seen { $_[0] }

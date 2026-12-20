@@ -88,6 +88,9 @@ dashcams, drones and action cameras.
 The configuration files in `$TOOLS/functions` call operators and functions with thousands of unusual values
 and print the results with all warnings, or define tables whose expressions don't work.
 
+Those in `$TOOLS/configs` are programs as people write them: maker notes of an unknown camera with an XMP
+namespace, new types of files, a report of all photos. The cases in `config_programs.sh` run them.
+
 `perl $TOOLS/blocks.pl a.jpg 'jpeg(com("text"), app(1, EXIF, exif("MM", 0x10f => "Make")))'` makes
 JPEG, PNG and GIF files from Perl expressions for their segments, chunks and blocks. It is used for
 unusual sequences of blocks, damaged blocks, and data after the end of the image.
@@ -360,6 +363,10 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   `$Image::ExifTool::noConfig` (now `configFile`).
 - **Code for old versions of Perl.** ExifTool has other ways to convert text with Perl 5.6 and 5.8. They give
   the same result, so there is only one here.
+- **The sign of a text.** If `$val` is a text that begins with a negative number, such as "-1 -1", the number that
+  Perl uses for `-$val` depends on the values that the same statement had before: `GPS::ToDMS` returns
+  "1 deg 0' 0.00" S" for the first of these texts, and "-1 deg 0' 0.00" S" for the same text after that. exifx
+  gives one of the two results, and always the same.
 - **Addresses.** For some structures and lists with unusual contents, ExifTool gives values such as
   `HASH(0x7f8a1b2c)`, with an address in the memory of Perl that is another one each time.
 - **Warnings of Perl in a library.** `exiftool` runs with `perl -w`, and exifx always gives the same warnings.

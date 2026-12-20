@@ -511,6 +511,8 @@ impl ExifTool {
         };
         for (i, key) in keys {
             put(&mut vars.raw, i, self.value.get(&key).cloned().unwrap_or_default());
+            // (a tag that wasn't found may still exist with a name in other case)
+            let key = self.find_key(key);
             let (v, p) = self.both_values(&key).unwrap_or_default();
             let missing = v.is_undef();
             put(&mut vars.val, i, v);

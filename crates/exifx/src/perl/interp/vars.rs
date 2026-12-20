@@ -3,7 +3,7 @@
 
 use super::ops::{is_plain, MAX_REPEAT};
 use super::{Interp, Link, Saved, R};
-use crate::engine::tag::{TagId, TagRef};
+use crate::engine::tag::TagId;
 use crate::engine::{EtHandle, ExifTool};
 use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
@@ -940,9 +940,10 @@ fn table_get(t: crate::engine::table::Table, k: &PStr) -> Sv {
         return t.get(&k.to_text());
     }
     use crate::engine::table::Entry;
-    match t.entry(TagId::new(k.clone())) {
+    let id = TagId::new(k.clone());
+    match t.entry(id.clone()) {
         Some(Entry::One(t)) => Sv::Tag(t),
-        Some(Entry::List(l)) => Sv::list(l.iter().cloned().map(Sv::Tag).collect()),
+        Some(Entry::List(l)) => t.shared_list(id, &l),
         None => Sv::Undef,
     }
 }
@@ -952,12 +953,7 @@ fn table_set(t: crate::engine::table::Table, k: PStr, v: Sv) {
         t.set(&k.to_text(), v);
         return;
     }
-    let info = |v: &Sv| -> TagRef {
-        match v {
-            Sv::Tag(t) => t.clone(),
-            v => crate::engine::tag::TagInfo::from_sv(v).into_ref(),
-        }
-    };
+    let info = crate::engine::tag::TagInfo::ref_from_sv;
     let id = TagId::new(k);
     match &v {
         Sv::Undef => t.remove(id),

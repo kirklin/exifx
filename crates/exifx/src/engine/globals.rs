@@ -23,6 +23,8 @@ pub struct Globals {
     /// `@tableOrder`: names in the order the tables were loaded.
     pub table_order: Vec<PStr>,
     /// Tables that haven't been through `GetTagTable`.
+    /// Lists of definitions that Perl code has got from tables.
+    pub shared_lists: Vec<super::table::SharedList>,
     pub raw_tables: FxHashMap<PStr, Table>,
     pub struct_tables: FxHashMap<Node, Table>,
     /// Structures defined by Perl code, with the hash that each one was made from.

@@ -119,6 +119,7 @@ fn use_definitions() {
     for lens in package_array("Image::ExifTool::UserDefined::Lenses") {
         add_user_lens(lens.to_pstr());
     }
+    table::use_changed_lists();
     // (a program that uses the library has probably created an object before)
     table::update_loaded_tables();
     let types = hash("Image::ExifTool::UserDefined::FileTypes");

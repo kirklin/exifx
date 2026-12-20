@@ -120,6 +120,12 @@ impl Glob {
         if let Some(a) = &*self.array.borrow() {
             return a.clone();
         }
+        if self.name == "Image::ExifTool::MakerNotes::Main" {
+            // (this is a part of another table)
+            let list = table::maker_notes();
+            *self.array.borrow_mut() = list.clone();
+            return list.unwrap_or_default();
+        }
         let a = match self.data(Sigil::Array).map(Node::to_sv) {
             Some(Sv::Array(a)) => a,
             _ => ArrayRef::new(RefCell::new(modules::initial_array(&self.name.to_text()).unwrap_or_default())),

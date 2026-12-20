@@ -13,7 +13,7 @@ use super::ExifTool;
 use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::{self, package_hash, Vars};
-use crate::perl::{symtab, CodeRef, HashRef, Hv, PStr, Sv};
+use crate::perl::{symtab, ArrayRef, CodeRef, HashRef, Hv, PStr, Sv};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::cell::{Cell, RefCell};
@@ -495,6 +495,23 @@ impl Table {
         })
     }
 
+    /// `$$table{$tagID}` for Perl code, if there are several definitions: the same array each time, because the
+    /// code can change it. [`use_changed_lists`] takes over the changes.
+    pub fn shared_list(self, id: TagId, tags: &Rc<Vec<TagRef>>) -> Sv {
+        let old = |g: &globals::Globals| g.shared_lists.iter().position(|l| l.table == self && l.id == id);
+        if let Some(i) = globals::with(|g| old(g)) {
+            let known = globals::with(|g| g.shared_lists[i].clone());
+            if Rc::ptr_eq(&known.tags, tags) {
+                return Sv::Array(known.array);
+            }
+            globals::with(|g| g.shared_lists.remove(i));
+        }
+        let array = Rc::new(RefCell::new(tags.iter().cloned().map(Sv::Tag).collect()));
+        let shared = SharedList { table: self, id, array, tags: tags.clone() };
+        globals::with(|g| g.shared_lists.push(shared.clone()));
+        Sv::Array(shared.array)
+    }
+
     /// `GetTagInfoList`: all definitions for a tag ID (empty if there is none).
     pub fn info_list(self, id: impl Into<TagId>) -> Vec<TagRef> {
         self.entry(id).map_or_else(Vec::new, |e| e.as_slice().to_vec())
@@ -640,6 +657,48 @@ impl Table {
             };
             self.insert_slot(id, slot);
         }
+    }
+}
+
+/// An array with the definitions of a tag that Perl code has got from a table.
+#[derive(Clone)]
+pub struct SharedList {
+    table: Table,
+    id: TagId,
+    array: ArrayRef,
+    /// The definitions in the table.
+    tags: Rc<Vec<TagRef>>,
+}
+
+/// Use the lists of definitions that Perl code has changed:
+/// `unshift @{$Image::ExifTool::Exif::Main{0x927c}}, { ... }`.
+pub fn use_changed_lists() {
+    for i in 0..globals::with(|g| g.shared_lists.len()) {
+        let list = globals::with(|g| g.shared_lists[i].clone());
+        let is_same = |(v, tag): (&Sv, &TagRef)| matches!(v, Sv::Tag(t) if Rc::ptr_eq(t, tag));
+        let items = list.array.borrow().clone();
+        if items.len() == list.tags.len() && items.iter().zip(list.tags.iter()).all(is_same) {
+            continue;
+        }
+        let tags: Vec<TagRef> = items.iter().map(TagInfo::ref_from_sv).collect();
+        *list.array.borrow_mut() = tags.iter().cloned().map(Sv::Tag).collect();
+        let tags = Rc::new(tags);
+        list.table.insert_slot(list.id.clone(), Slot::List(tags.clone()));
+        list.table.setup_entry(&list.id, &Entry::List(tags.clone()));
+        globals::with(|g| g.shared_lists[i].tags = tags);
+    }
+}
+
+/// `@Image::ExifTool::MakerNotes::Main`: the definitions for all maker notes.
+pub fn maker_notes() -> Option<ArrayRef> {
+    let table = raw_table("Image::ExifTool::Exif::Main")?;
+    let id = TagId::from(0x927c);
+    match table.entry(id.clone())? {
+        Entry::List(tags) => match table.shared_list(id, &tags) {
+            Sv::Array(a) => Some(a),
+            _ => None,
+        },
+        Entry::One(_) => None,
     }
 }
 

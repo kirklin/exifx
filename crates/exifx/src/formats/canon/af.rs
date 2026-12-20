@@ -64,14 +64,6 @@ pub fn print_af_points_1d(val: &Sv) -> PStr {
     format!("{focusing} ({})", points.join(",")).into()
 }
 
-/// Use little-endian byte order for the values of tracking records.
-///
-/// (ExifTool tries to restore the byte order afterwards, but uses the return value of
-/// `SetByteOrder` for this, which isn't the old byte order. So it doesn't change back.)
-fn set_little_endian() {
-    set_order(Order::Little);
-}
-
 /// Name of a tracked part.
 fn target(code: i64) -> String {
     match usize::try_from(code).ok().and_then(|i| TARGETS.get(i)) {
@@ -92,7 +84,7 @@ fn record_list(list: Vec<String>) -> Sv {
 pub fn tracking_history(data: &[u8]) -> Sv {
     const EYES: [&str; 4] = ["", "; Left eye", "; Right eye", "; Unresolved eye"];
     const PARTS: [&str; 5] = ["Head", "Body", "Face", "Eye", "Both Eyes"];
-    set_little_endian();
+    let old_order = set_order(Order::Little);
     let mut first = None;
     let mut list = Vec::new();
     for rec in data.as_chunks::<168>().0 {
@@ -140,6 +132,7 @@ pub fn tracking_history(data: &[u8]) -> Sv {
             (time - first) as f64 / 1000.0,
         ));
     }
+    set_order(old_order);
     record_list(list)
 }
 
@@ -151,7 +144,7 @@ pub fn tracking_history(data: &[u8]) -> Sv {
 ///
 /// @perl Image::ExifTool::Canon::AFTrackingHistory128
 pub fn tracking_history_128(data: &[u8], layout: i64) -> Sv {
-    set_little_endian();
+    let old_order = set_order(Order::Little);
     let mut first = None;
     let mut previous = None;
     let mut list = Vec::new();
@@ -194,6 +187,7 @@ pub fn tracking_history_128(data: &[u8], layout: i64) -> Sv {
             format!("{ms:+.1} ms: {target} {w}x{h} at ({x} {y}); raw centre {raw_x:+} {raw_y:+}")
         });
     }
+    set_order(old_order);
     record_list(list)
 }
 

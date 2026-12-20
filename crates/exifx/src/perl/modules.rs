@@ -566,7 +566,8 @@ library! {
     "Digest::SHA::sha512" Val |_, a| sha512(a).into();
     "Digest::SHA::sha512_hex" Val |_, a| hex_text(&sha512(a)).into();
 
-    "Data::Dumper::Dumper" Val |_, a| super::dumper::dump(a);
+    "Data::Dumper::Dumper" Val super::dumper::dump;
+    "Data::Dumper::_dump" List |et, a| super::dumper::dump_object(et, &arg(a, 0));
     "Carp::croak" Val |_, a| die(with_position(a));
     "Carp::confess" Val |_, a| die(with_position(a));
     "Carp::carp" Val |_, a| { super::warn(with_newline(with_position(a))); Sv::Int(1) };
