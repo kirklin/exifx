@@ -44,7 +44,7 @@ use crate::engine::options::Options;
 use crate::engine::ExifTool;
 use crate::perl::num::{f64_to_uv, parse_num};
 use crate::perl::symtab::{self, Glob};
-use crate::perl::{eval, warn, HashRef, PStr, Regex, Sv};
+use crate::perl::{eval, warn, EtPart, HashRef, PStr, Regex, Sv};
 use crate::{pdata, psprintf, rx};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -63,7 +63,7 @@ crate::subs! { "Image::ExifTool::Geolocation" =>
         Ok(n) => get_alt_names(n, arg(a, 1).truthy()).into(),
         Err(_) => "".into(),
     };
-    List Geolocate = |_, a| match geolocate(&arg(a, 0).to_pstr(), &SearchOptions::from_hash(&arg(a, 1))) {
+    List Geolocate = |et, a| match geolocate(&arg(a, 0).to_pstr(), &SearchOptions::from_hash(et, &arg(a, 1))) {
         Some(found) => found.into_list(),
         None => Vec::new(),
     };
@@ -828,8 +828,11 @@ impl From<&Options> for SearchOptions {
 }
 
 impl SearchOptions {
-    /// The options of ExifTool with these names in a hash.
-    fn from_hash(h: &Sv) -> Self {
+    /// The options of ExifTool with these names in a hash. This is usually `$$self{OPTIONS}`.
+    fn from_hash(et: &ExifTool, h: &Sv) -> Self {
+        if let Sv::EtPart(EtPart::Options) = h {
+            return SearchOptions::from(&et.options);
+        }
         SearchOptions {
             min_pop: h.get("GeolocMinPop"),
             max_dist: h.get("GeolocMaxDist"),
