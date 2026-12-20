@@ -186,14 +186,16 @@ pub(super) struct Interp<'e> {
     pub given: Vec<(Sigil, &'static str, Sv)>,
     /// Strings for which there was a warning because they aren't numbers.
     pub not_numbers: Vec<PStr>,
-    /// Items that don't exist, because an item after the end of the array was set: the array, and
-    /// index. Perl doesn't know where the undefined value of such an item is from.
-    pub holes: Vec<(Weak<RefCell<Vec<Sv>>>, usize)>,
     /// References to elements of arrays and hashes.
     pub links: Vec<Link>,
     /// The last undefined element whose subscript isn't a constant or variable: the address of
     /// the expression, and the subscript. It is needed for warnings.
     pub undefined: Option<(usize, Sv)>,
+    /// Elements of arrays that have never been assigned, because an element after them was, or because
+    /// the length was changed. To Perl they don't exist.
+    pub holes: Vec<(Weak<RefCell<Vec<Sv>>>, usize)>,
+    /// Don't give warnings, because an expression is evaluated once more to find the reason for one.
+    pub silent: bool,
     pub limit: Limit,
 }
 
@@ -223,9 +225,10 @@ impl<'e> Interp<'e> {
             globs: Vec::new(),
             given: Vec::new(),
             not_numbers: Vec::new(),
-            holes: Vec::new(),
             links: Vec::new(),
             undefined: None,
+            holes: Vec::new(),
+            silent: false,
             limit: Limit::new(),
         }
     }
@@ -400,7 +403,7 @@ impl<'e> Interp<'e> {
     fn foreach_items(&mut self, f: &Foreach) -> R<()> {
         // a range isn't expanded
         if let Expr::Range(b, _) = single(&f.list) {
-            match self.range(&b.0, &b.1)? {
+            match self.range(&b.0, &b.1, "foreach loop entry")? {
                 Bounds::Ints(a, b) => {
                     for i in a..=b {
                         if !self.foreach_body(f, Sv::Int(i), None)? {
@@ -561,8 +564,8 @@ impl<'e> Interp<'e> {
             Expr::Join(e) => {
                 let mut l = Vec::new();
                 self.list(e, &mut l)?;
-                let sep = symtab::glob(b"main::\"").get();
-                self.join(&sep, &l, "join or string", std::slice::from_ref(e))
+                let sep = symtab::glob(b"main::\"");
+                self.join(&sep.get(), &l, "join or string", Some(&Expr::Pkg(sep)), std::slice::from_ref(e))
             }
             Expr::My(s) => {
                 self.new_variable(*s, Sigil::Scalar);
@@ -675,6 +678,9 @@ impl<'e> Interp<'e> {
             Expr::Print(p) => self.print(p),
             Expr::FileTest(c, e) => {
                 let v = self.scalar(e)?;
+                if v.is_undef() {
+                    self.uninitialized(e, &format!("-{}", char::from(*c)), true)?;
+                }
                 self.file_test(*c, &v)
             }
             Expr::ReadLine(e) => {

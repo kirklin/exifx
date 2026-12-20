@@ -8,7 +8,10 @@ use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+
+/// Most missing elements of an array that are remembered.
+const MAX_HOLES: usize = 100;
 
 /// Where a value is stored.
 #[derive(Clone)]
@@ -99,8 +102,10 @@ impl Interp<'_> {
             Sv::Ref(c) if Rc::strong_count(c) == 1 => *c.borrow_mut() = Sv::Undef,
             Sv::Array(a) if Rc::strong_count(a) == 1 => {
                 a.borrow_mut().clear();
-                let a = Rc::downgrade(a);
-                self.forget_holes(&a);
+                if !self.holes.is_empty() {
+                    let a = a.clone();
+                    self.forget_holes(&a);
+                }
             }
             Sv::Hash(h) if Rc::strong_count(h) == 1 => h.borrow_mut().clear(),
             _ => self.set_pad(s, parser::new_variable(sigil)),
@@ -285,6 +290,34 @@ impl Interp<'_> {
             self.undefined = Some((std::ptr::from_ref(i) as usize, Sv::Int(n)));
         }
         Ok(v)
+    }
+
+    /// Index of an element of an array if it exists. A negative one counts from the end.
+    pub(super) fn existing_index(&self, a: &ArrayRef, i: i64) -> Option<usize> {
+        let n = a.borrow().len();
+        let i = if i >= 0 { usize::try_from(i).ok()? } else { n.checked_sub(usize::try_from(i.unsigned_abs()).ok()?)? };
+        (i < n && !self.holes.iter().any(|h| h.1 == i && is_array(&h.0, a))).then_some(i)
+    }
+
+    /// All elements of an array exist, because it has new contents.
+    pub(super) fn forget_holes(&mut self, a: &ArrayRef) {
+        self.holes.retain(|h| !is_array(&h.0, a));
+    }
+
+    /// The elements of an array have moved by a number of places, or some have been removed at its end.
+    pub(super) fn move_holes(&mut self, a: &ArrayRef, by: i64) {
+        if self.holes.is_empty() {
+            return;
+        }
+        let len = a.borrow().len();
+        self.holes.retain_mut(|(array, i)| {
+            if !is_array(array, a) {
+                return true;
+            }
+            let to = i64::try_from(*i).ok().and_then(|i| usize::try_from(i + by).ok()).filter(|n| *n < len);
+            *i = to.unwrap_or_default();
+            to.is_some()
+        });
     }
 
     /// The value of an array index.
@@ -549,22 +582,29 @@ impl Interp<'_> {
     pub(super) fn store(&mut self, p: &Place, v: Sv) -> R<()> {
         match p {
             Place::Cell(c) => *c.borrow_mut() = v,
-            Place::Index(a, i) => {
-                let mut items = a.borrow_mut();
-                match items.get_mut(*i) {
+            Place::Index(array, i) => {
+                let mut a = array.borrow_mut();
+                match a.get_mut(*i) {
                     Some(x) => {
-                        self.holes.retain(|(h, n)| h.as_ptr() != Rc::as_ptr(a) || n != i);
                         *x = v;
+                        if !self.holes.is_empty() {
+                            self.holes.retain(|h| h.1 != *i || !is_array(&h.0, array));
+                        }
                     }
                     None => {
-                        self.holes.extend((items.len()..*i).map(|i| (Rc::downgrade(a), i)));
-                        items.resize(*i, Sv::Undef);
-                        items.push(v);
+                        let n = a.len();
+                        a.resize(*i, Sv::Undef);
+                        a.push(v);
+                        self.holes.extend((n..*i).take(MAX_HOLES).map(|i| (Rc::downgrade(array), i)));
                     }
                 }
             }
             Place::Key(h, k) => self.hash_set(h, k.clone(), v),
-            Place::LastIndex(a) => a.borrow_mut().resize((v.to_int() + 1).max(0) as usize, Sv::Undef),
+            Place::LastIndex(a) => {
+                let (old, n) = (a.borrow().len(), (v.to_int() + 1).max(0) as usize);
+                a.borrow_mut().resize(n, Sv::Undef);
+                self.holes.extend((old..n).take(MAX_HOLES).map(|i| (Rc::downgrade(a), i)));
+            }
             Place::Substr(p, start, len) => {
                 let mut s = objects::text(&self.load(p)?).into_vec();
                 let Some((a, b)) = pstr::clip(s.len(), *start, *len) else {
@@ -733,6 +773,10 @@ impl Interp<'_> {
     pub(super) fn slot_name(&self, s: Slot) -> Option<PStr> {
         self.frame.body.as_ref()?.names.get(s as usize).cloned()
     }
+}
+
+fn is_array(w: &Weak<RefCell<Vec<Sv>>>, a: &ArrayRef) -> bool {
+    std::ptr::eq(w.as_ptr(), Rc::as_ptr(a))
 }
 
 /// `$a[$i]`: a negative index counts from the end.

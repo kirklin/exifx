@@ -361,12 +361,13 @@ impl Parser<'_> {
         let (mut left, mut right) = (scalar(left), scalar(right));
         if op == BinOp::Concat {
             // the parts of strings are evaluated in the same way
+            // (one that consists of a single variable is made first)
             let mut parts = match left {
-                Expr::Interp(p) => p,
+                Expr::Interp(p) if p.len() > 1 => p,
                 e => vec![e],
             };
             match right {
-                Expr::Interp(p) => parts.extend(p),
+                Expr::Interp(p) if p.len() > 1 => parts.extend(p),
                 e => parts.push(e),
             }
             if let [Expr::Const(a), Expr::Const(b)] = &parts[..] {

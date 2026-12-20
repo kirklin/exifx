@@ -7,7 +7,6 @@ use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::{num, objects, pack, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::Cell;
-use std::rc::Rc;
 
 /// Most bits that `vec` can access at once.
 const MAX_BITS: usize = 64;
@@ -34,10 +33,24 @@ impl Interp<'_> {
         Ok(v)
     }
 
+    /// Same for a function with several arguments, which are all given in `all`.
+    fn number_of(&mut self, e: &Expr, op: &str, all: &[Expr]) -> R<Sv> {
+        let v = self.scalar(e)?;
+        self.check_operand(&v, e, op, &all.iter().collect::<Vec<_>>())?;
+        Ok(v)
+    }
+
     /// Run something that may give warnings without a position, and issue them properly. The
-    /// arguments are needed to find the names of undefined variables, and strings that were used
-    /// as numbers before.
-    fn with_warnings<T>(&mut self, args: &[Expr], values: &[Sv], op: &str, f: impl FnOnce() -> T) -> R<T> {
+    /// arguments (and the one before them) are needed to find the names of undefined variables, and
+    /// strings that were used as numbers before.
+    fn with_warnings<T>(
+        &mut self,
+        first: Option<&Expr>,
+        args: &[Expr],
+        values: &[Sv],
+        op: &str,
+        f: impl FnOnce() -> T,
+    ) -> R<T> {
         let (r, warnings) = crate::perl::collect_warnings(f);
         let mut undefined = values.iter().enumerate().filter(|(_, v)| v.is_undef()).map(|(i, _)| i);
         let mut next = 0;
@@ -47,7 +60,7 @@ impl Interp<'_> {
             let text = w.strip_suffix(b"\n").unwrap_or(&w);
             if text.starts_with(b"Use of uninitialized value") {
                 match undefined.next() {
-                    Some(i) => self.uninitialized_item(args, i, op)?,
+                    Some(i) => self.uninitialized_item(first, args, i, op)?,
                     None => self.warn(text)?,
                 }
                 continue;
@@ -87,7 +100,7 @@ impl Interp<'_> {
     /// The variable that an item of a list comes from.
     fn place_of_item(&mut self, item: Item) -> Option<Place> {
         match item {
-            Item::Expr(e, _) if super::calls::is_variable(e) => self.place(e).ok(),
+            Item::Expr(e) if super::calls::is_variable(e) => self.place(e).ok(),
             Item::Index(a, i) => Some(Place::Index(self.array(a, false).ok()??, usize::try_from(i).ok()?)),
             _ => None,
         }
@@ -103,12 +116,12 @@ impl Interp<'_> {
                 Sv::Str(s) => s.len().into(),
                 v => objects::text(&v).len().into(),
             },
-            (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest),
+            (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest, args),
             (Func::Index | Func::Rindex, [text, what, rest @ ..]) => {
                 let text = self.string_arg(text, op, false)?;
                 let what = self.string_arg(what, op, false)?;
                 let from = match rest.first() {
-                    Some(e) => Some(self.number_arg(e, op)?.to_int()),
+                    Some(e) => Some(self.number_of(e, op, args)?.to_int()),
                     None => None,
                 };
                 let found = if f == Func::Index {
@@ -152,39 +165,40 @@ impl Interp<'_> {
             (Func::Join, [sep, list @ ..]) => {
                 let sep = self.scalar(sep)?;
                 let items = self.values(list)?;
-                if sep.is_undef() {
-                    self.uninitialized(&args[0], op, false)?;
+                // (the separator isn't used for a single item)
+                if sep.is_undef() && items.len() != 1 {
+                    self.uninitialized_operand(&args[0], op, &args.iter().collect::<Vec<_>>())?;
                 }
-                return self.join(&sep, &items, op, list);
+                return self.join(&sep, &items, op, args.first(), list);
             }
             (Func::Reverse, _) => {
                 if args.is_empty() {
                     return Ok(self.string_arg(&Expr::Topic, op, true)?.reversed().into());
                 }
                 let items = self.values(args)?;
-                self.join(&Sv::str(""), &items, op, args)?.to_pstr().reversed().into()
+                self.join(&Sv::str(""), &items, op, None, args)?.to_pstr().reversed().into()
             }
             (Func::Sprintf, [format, list @ ..]) => {
                 let format = self.string_arg(format, op, list.is_empty())?;
                 let items = self.values(list)?;
-                return self.sprintf(&format, &items, list);
+                return self.sprintf(&format, &items, args.first(), list);
             }
             (Func::Pack, [template, list @ ..]) => {
                 let template = self.string_arg(template, op, false)?;
                 let items = self.values(list)?;
-                let r = self.with_warnings(list, &items, op, || pack::try_pack(&template, &items))?;
+                let r = self.with_warnings(args.first(), list, &items, op, || pack::try_pack(&template, &items))?;
                 Sv::Str(r.map_err(|e| self.die(without_newline(&e)))?)
             }
             (Func::Unpack, [template, data @ ..]) => {
                 let template = self.string_arg(template, op, false)?;
                 let data = self.string_arg(data.first().unwrap_or(&Expr::Topic), op, false)?;
-                let r = self.with_warnings(&[], &[], op, || pack::try_unpack1(&template, &data))?;
+                let r = self.with_warnings(None, &[], &[], op, || pack::try_unpack1(&template, &data))?;
                 r.map_err(|e| self.die(without_newline(&e)))?
             }
             (Func::Vec, [e, index, bits]) => {
                 let s = self.string_arg(e, op, false)?;
-                let index = self.number_arg(index, op)?.to_int();
-                let bits = self.number_arg(bits, op)?.to_int();
+                let index = self.number_of(index, op, args)?.to_int();
+                let bits = self.number_of(bits, op, args)?.to_int();
                 self.check_bits(bits)?;
                 if index < 0 {
                     return Err(self.die("Negative offset to vec in lvalue context"));
@@ -193,7 +207,7 @@ impl Interp<'_> {
             }
             (Func::Hex | Func::Oct, [e]) => {
                 let s = self.string_arg(e, op, true)?;
-                self.with_warnings(&[], &[], op, || if f == Func::Hex { num::hex(&s) } else { num::oct(&s) })?
+                self.with_warnings(None, &[], &[], op, || if f == Func::Hex { num::hex(&s) } else { num::oct(&s) })?
             }
             (Func::Chomp | Func::Chop, _) => return self.chomp(f, args),
             (Func::Study, [e]) => {
@@ -222,8 +236,8 @@ impl Interp<'_> {
             (Func::Sin, [e]) => self.number_arg(e, op)?.to_num().sin().into(),
             (Func::Cos, [e]) => self.number_arg(e, op)?.to_num().cos().into(),
             (Func::Atan2, [y, x]) => {
-                let y = self.number_arg(y, op)?.to_num();
-                let x = self.number_arg(x, op)?.to_num();
+                let y = self.number_of(y, op, args)?.to_num();
+                let x = self.number_of(x, op, args)?.to_num();
                 y.atan2(x).into()
             }
             (Func::Rand, _) => {
@@ -278,22 +292,31 @@ impl Interp<'_> {
                 if let [e] = list {
                     if !is_list(e) {
                         let v = self.scalar(e)?;
-                        let mut array = array.borrow_mut();
-                        if f == Func::Push { array.push(v) } else { array.insert(0, v) }
-                        return Ok(array.len().into());
+                        if f == Func::Push {
+                            array.borrow_mut().push(v);
+                        } else {
+                            array.borrow_mut().insert(0, v);
+                            self.move_holes(&array, 1);
+                        }
+                        return Ok(array.borrow().len().into());
                     }
                 }
                 let items = self.values(list)?;
-                let mut array = array.borrow_mut();
                 if f == Func::Push {
-                    array.extend(items);
+                    array.borrow_mut().extend(items);
                 } else {
-                    array.splice(0..0, items);
+                    let n = items.len() as i64;
+                    array.borrow_mut().splice(0..0, items);
+                    self.move_holes(&array, n);
                 }
-                array.len().into()
+                array.borrow().len().into()
             }
             (Func::Pop, _) => match self.array_arg(args.first().unwrap_or(&self.default_array()))? {
-                Some(a) => a.borrow_mut().pop().unwrap_or_default(),
+                Some(a) => {
+                    let v = a.borrow_mut().pop().unwrap_or_default();
+                    self.move_holes(&a, 0);
+                    v
+                }
                 None => Sv::Undef,
             },
             (Func::Shift, _) => {
@@ -301,14 +324,15 @@ impl Interp<'_> {
                 let Some(a) = self.array_arg(first.unwrap_or(&self.default_array()))? else {
                     return Ok(Sv::Undef);
                 };
-                let mut a = a.borrow_mut();
-                if a.is_empty() {
+                if a.borrow().is_empty() {
                     return Ok(Sv::Undef);
                 }
                 if matches!(first, None | Some(Expr::Array(Array::Args))) {
                     self.frame.shifted += 1;
                 }
-                a.remove(0)
+                let v = a.borrow_mut().remove(0);
+                self.move_holes(&a, -1);
+                v
             }
             (Func::Delete, [e]) => {
                 let mut l = Vec::new();
@@ -341,7 +365,7 @@ impl Interp<'_> {
                 let err = symtab::eval_error().get();
                 let mut msg = match &items[..] {
                     [v] if v.is_ref() => objects::text(v).into_vec(),
-                    _ => self.join(&Sv::str(""), &items, op, args)?.to_pstr().into_vec(),
+                    _ => self.join(&Sv::str(""), &items, op, None, args)?.to_pstr().into_vec(),
                 };
                 if msg.is_empty() {
                     msg = match err.to_pstr() {
@@ -389,7 +413,7 @@ impl Interp<'_> {
             (Func::Unpack, [template, data @ ..]) => {
                 let template = self.string_arg(template, op, false)?;
                 let data = self.string_arg(data.first().unwrap_or(&Expr::Topic), op, false)?;
-                let r = self.with_warnings(&[], &[], op, || pack::try_unpack(&template, &data))?;
+                let r = self.with_warnings(None, &[], &[], op, || pack::try_unpack(&template, &data))?;
                 out.extend(r.map_err(|e| self.die(without_newline(&e)))?);
             }
             (Func::Split, _) => out.extend(self.split(args, None)?),
@@ -479,7 +503,7 @@ impl Interp<'_> {
     // ---- strings ---------------------------------------------------------------------------------
 
     /// `sprintf`, also for `printf`. `args` are the expressions for the values.
-    pub(super) fn sprintf(&mut self, format: &PStr, values: &[Sv], args: &[Expr]) -> R<Sv> {
+    pub(super) fn sprintf(&mut self, format: &PStr, values: &[Sv], first: Option<&Expr>, args: &[Expr]) -> R<Sv> {
         // (objects are rare, but their text includes their class)
         let texts: Vec<Sv>;
         let values = if values.iter().any(|v| v.is_ref() && objects::class_of(v).is_some()) {
@@ -488,15 +512,15 @@ impl Interp<'_> {
         } else {
             values
         };
-        let r = self.with_warnings(args, values, "sprintf", || sprintf::try_sprintf(format, values))?;
+        let r = self.with_warnings(first, args, values, "sprintf", || sprintf::try_sprintf(format, values))?;
         r.map(Sv::Str).map_err(|e| self.die(without_newline(&e)))
     }
 
-    fn substr(&mut self, e: &Expr, start: &Expr, rest: &[Expr]) -> R<Sv> {
+    fn substr(&mut self, e: &Expr, start: &Expr, rest: &[Expr], args: &[Expr]) -> R<Sv> {
         const OP: &str = "substr";
         if let [len, with] = rest {
             let place = self.place(e)?;
-            let start = self.number_arg(start, OP)?.to_int();
+            let start = self.number_of(start, OP, args)?.to_int();
             let len = self.scalar(len)?.defined().map(|v| v.to_int());
             let with = self.string_arg(with, OP, false)?;
             let old = self.load(&place)?;
@@ -512,10 +536,10 @@ impl Interp<'_> {
             return Ok(cut.into());
         }
         let text = self.scalar(e)?;
-        let from = self.number_arg(start, OP)?.to_int();
+        let from = self.number_of(start, OP, args)?.to_int();
         let len = match rest.first() {
             // (an undefined length means zero)
-            Some(e) => Some(self.number_arg(e, OP)?.to_int()),
+            Some(e) => Some(self.number_of(e, OP, args)?.to_int()),
             None => None,
         };
         let s = match text {
@@ -667,8 +691,7 @@ impl Interp<'_> {
             Expr::Index(b) => {
                 let Some(a) = self.array(&b.0, true)? else { return Ok(false) };
                 let i = self.index_value(&b.1)?;
-                let a = a.borrow();
-                super::vars::at(&a, i).is_some()
+                self.existing_index(&a, i).is_some()
             }
             Expr::CodeRef(g) => g.own_code().is_some(),
             Expr::CodeDeref(_) => self.is_defined(e)?,
@@ -732,11 +755,7 @@ impl Interp<'_> {
     /// The array that a function changes.
     fn array_arg(&mut self, e: &Expr) -> R<Option<ArrayRef>> {
         match e {
-            Expr::Array(a) => {
-                let array = self.array(a, true)?;
-                array.iter().for_each(|a| self.forget_holes(&Rc::downgrade(a)));
-                Ok(array)
-            }
+            Expr::Array(a) => self.array(a, true),
             Expr::List(l) if l.len() == 1 => self.array_arg(&l[0]),
             // `push(my @x, ...)`
             _ => {
@@ -782,6 +801,7 @@ impl Interp<'_> {
             Some(n) if n < 0 => (len + n).max(from),
             Some(n) => from.saturating_add(n).min(len),
         };
+        self.forget_holes(&array);
         let removed: Vec<Sv> = array.borrow_mut().splice(from as usize..to as usize, new).collect();
         out.extend(removed);
         Ok(())
@@ -819,7 +839,7 @@ impl Interp<'_> {
             Some(e) => Some(self.number_arg(e, f.desc())?.numify()),
             None => None,
         };
-        self.with_warnings(&[], &[], f.desc(), || {
+        self.with_warnings(None, &[], &[], f.desc(), || {
             if f == Func::Gmtime { time::gmtime_sv(v.as_ref()) } else { time::localtime_sv(v.as_ref()) }
         })
     }
@@ -831,7 +851,7 @@ impl Interp<'_> {
                 return Ok(Box::new(super::Ctl::Die(v.clone())));
             }
         }
-        let mut msg = self.join(&Sv::str(""), items, "die", args)?.to_pstr().into_vec();
+        let mut msg = self.join(&Sv::str(""), items, "die", None, args)?.to_pstr().into_vec();
         if msg.is_empty() {
             let err = symtab::eval_error().get();
             if err.is_ref() {
@@ -886,7 +906,7 @@ impl Interp<'_> {
             };
             // (only if there is one expression for each value it is known where they come from)
             let args = if p.args.len() == values.len() { &p.args[1..] } else { &[] };
-            let r = self.with_warnings(args, rest, "printf", || sprintf::try_sprintf(&format, rest))?;
+            let r = self.with_warnings(p.args.first(), args, rest, "printf", || sprintf::try_sprintf(&format, rest))?;
             data = r.map_err(|e| self.die(without_newline(&e)))?.into_vec();
         } else {
             let sep = symtab::glob(b"main::,").get();
@@ -898,7 +918,7 @@ impl Interp<'_> {
                 match v {
                     Sv::Undef => {
                         let op = if p.newline { "say" } else { "print" };
-                        self.uninitialized_item(&p.args, i, op)?;
+                        self.uninitialized_item(None, &p.args, i, op)?;
                     }
                     v if v.is_ref() => data.extend_from_slice(&objects::text(v)),
                     v => v.append_to(&mut data),

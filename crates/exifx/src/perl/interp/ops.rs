@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Operators.
 
+use super::messages::Culprit;
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
@@ -20,6 +21,14 @@ pub(super) enum Bounds {
 /// Is this a constant or a variable?
 pub(super) fn is_plain(e: &Expr) -> bool {
     matches!(e, Expr::Const(_) | Expr::Lex(_) | Expr::Topic | Expr::Pkg(_))
+}
+
+/// The variable if a string consists of nothing else.
+pub(super) fn single_part(e: &Expr) -> &Expr {
+    match e {
+        Expr::Interp(parts) if parts.len() == 1 => &parts[0],
+        e => e,
+    }
 }
 
 fn is_number(v: &Sv) -> bool {
@@ -50,17 +59,17 @@ impl Interp<'_> {
         }
         // (all parts are evaluated before they are used)
         if !undefined.is_empty() {
-            let sole = parts.iter().filter(|p| !matches!(p, Expr::Const(_))).count() == 1;
+            let all: Vec<&Expr> = parts.iter().collect();
             for p in undefined {
-                self.uninitialized(p, BinOp::Concat.desc(), sole)?;
+                self.uninitialized_operand(p, BinOp::Concat.desc(), &all)?;
             }
         }
         Ok(Sv::from(out))
     }
 
-    /// Join the items of a list. `e` is the expression for the list, and `op` describes the
-    /// operation in warnings.
-    pub(super) fn join(&mut self, sep: &Sv, items: &[Sv], op: &str, e: &[Expr]) -> R<Sv> {
+    /// Join the items of a list. `op` describes the operation in warnings, `first` is the expression
+    /// for the separator, and `e` the one for the list.
+    pub(super) fn join(&mut self, sep: &Sv, items: &[Sv], op: &str, first: Option<&Expr>, e: &[Expr]) -> R<Sv> {
         if let [Sv::Str(s)] = items {
             return Ok(Sv::Str(self.new_text(s.clone())));
         }
@@ -71,7 +80,7 @@ impl Interp<'_> {
                 out.extend_from_slice(&sep);
             }
             match v {
-                Sv::Undef => self.uninitialized_item(e, i, op)?,
+                Sv::Undef => self.uninitialized_item(first, e, i, op)?,
                 v if v.is_ref() => out.extend_from_slice(&objects::text(v)),
                 v => v.append_to(&mut out),
             }
@@ -117,10 +126,10 @@ impl Interp<'_> {
             _ => {}
         }
         if !is_number(y) {
-            self.check_operand(y, b, op.desc(), matches!(a, Expr::Const(_)))?;
+            self.check_operand(y, b, op.desc(), &[a, b])?;
         }
         if !is_number(x) && (strict || x.is_defined()) {
-            self.check_operand(x, a, op.desc(), matches!(b, Expr::Const(_)))?;
+            self.check_operand(x, a, op.desc(), &[a, b])?;
         }
         Ok(match op {
             Add => num::add(x, y),
@@ -145,19 +154,21 @@ impl Interp<'_> {
     /// Warn about undefined operands of an operator for strings.
     fn check_defined(&mut self, x: &Sv, y: &Sv, a: &Expr, b: &Expr, op: BinOp, strict: bool) -> R<()> {
         if x.is_undef() && strict {
-            self.uninitialized(a, op.desc(), matches!(b, Expr::Const(_)))?;
+            self.uninitialized_operand(a, op.desc(), &[a, b])?;
         }
         if y.is_undef() {
-            self.uninitialized(b, op.desc(), matches!(a, Expr::Const(_)))?;
+            self.uninitialized_operand(b, op.desc(), &[a, b])?;
         }
         Ok(())
     }
 
     /// `$x x $y`
     fn repeat(&mut self, x: &Sv, y: &Sv, a: &Expr, b: &Expr) -> R<Sv> {
-        let n = self.repeat_count(y, b)?;
+        let n = self.repeat_count(y, b, &[a, b])?;
         if x.is_undef() {
-            self.uninitialized(a, BinOp::Repeat.desc(), matches!(b, Expr::Const(_)))?;
+            // (Perl makes a copy of the string first)
+            let name = self.search_operands(&[a, b], &Culprit::New, true);
+            self.warn_undefined(name, BinOp::Repeat.desc())?;
         }
         let s = objects::text(x);
         if s.len().saturating_mul(n) > MAX_REPEAT {
@@ -166,8 +177,8 @@ impl Interp<'_> {
         Ok(Sv::from(s.repeat(n)))
     }
 
-    fn repeat_count(&mut self, v: &Sv, e: &Expr) -> R<usize> {
-        self.check_number(v, e, BinOp::Repeat.desc())?;
+    fn repeat_count(&mut self, v: &Sv, e: &Expr, all: &[&Expr]) -> R<usize> {
+        self.check_operand(v, e, BinOp::Repeat.desc(), all)?;
         if let Sv::Num(n) = v.numify() {
             if !n.is_finite() {
                 self.warn("Non-finite repeat count does nothing")?;
@@ -186,7 +197,7 @@ impl Interp<'_> {
         let start = out.len();
         self.list(list, out)?;
         let v = self.scalar(n)?;
-        let n = self.repeat_count(&v, n)?;
+        let n = self.repeat_count(&v, n, &[list, n])?;
         let items = out.split_off(start);
         if items.len().saturating_mul(n) > MAX_REPEAT / 16 {
             return Err(self.die("Out of memory in perl:repeat"));
@@ -217,6 +228,8 @@ impl Interp<'_> {
 
     /// `$x += ...`
     pub(super) fn update(&mut self, op: BinOp, target: &Expr, e: &Expr) -> R<Sv> {
+        // (a string that consists of one variable isn't made first)
+        let e = if op == BinOp::Concat { single_part(e) } else { e };
         let place = self.place(target)?;
         let y = self.scalar(e)?;
         if op == BinOp::Concat {
@@ -294,11 +307,10 @@ impl Interp<'_> {
 
     // ---- ranges --------------------------------------------------------------------------------
 
-    /// Evaluate the operands of `..`
-    pub(super) fn range(&mut self, a: &Expr, b: &Expr) -> R<Bounds> {
+    /// Evaluate the operands of `..`. `op` describes the operation in warnings.
+    pub(super) fn range(&mut self, a: &Expr, b: &Expr, op: &str) -> R<Bounds> {
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
-        const OP: &str = "range (or flop)";
         let number_like = |v: &Sv| match v {
             Sv::Str(s) => num::looks_like_number(s),
             _ => true,
@@ -309,8 +321,8 @@ impl Interp<'_> {
             || no_string(&y)
             || (x.is_undef() || number_like(&x) && !leading_zero) && number_like(&y);
         if numeric {
-            self.check_operand(&x, a, OP, matches!(b, Expr::Const(_)))?;
-            self.check_operand(&y, b, OP, matches!(a, Expr::Const(_)))?;
+            self.check_operand(&x, a, op, &[a, b])?;
+            self.check_operand(&y, b, op, &[a, b])?;
             let limits = i64::MIN as f64..=i64::MAX as f64;
             if [&x, &y].iter().any(|v| !limits.contains(&v.to_num())) {
                 return Err(self.die("Range iterator outside integer range"));
@@ -336,7 +348,7 @@ impl Interp<'_> {
     }
 
     pub(super) fn range_list(&mut self, a: &Expr, b: &Expr, out: &mut Vec<Sv>) -> R<()> {
-        match self.range(a, b)? {
+        match self.range(a, b, "range (or flop)")? {
             Bounds::Ints(a, b) => {
                 if b.saturating_sub(a) as i128 > (MAX_REPEAT / 16) as i128 {
                     return Err(self.die("Out of memory during list extend"));

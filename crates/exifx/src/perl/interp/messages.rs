@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Errors and warnings.
 
+use super::lists::Item;
 use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::{num, objects, PStr, Sv};
+use crate::perl::{num, objects, ArrayRef, PStr, Sv};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 thread_local! {
     /// Strings in variables that have been used as numbers although they aren't.
     static NOT_NUMBERS: RefCell<VecDeque<PStr>> = const { RefCell::new(VecDeque::new()) };
+}
+
+/// What gave an undefined value.
+pub(super) enum Culprit {
+    /// A variable, or an element that exists.
+    Place(Place),
+    /// `$1`
+    Group(usize),
+    /// A value of its own, such as the result of a subroutine.
+    New,
+    /// An element that doesn't exist, or the function `undef`. Perl has one value for all of these, and
+    /// can't tell where it came from if there is a choice.
+    Nothing,
 }
 
 impl Interp<'_> {
@@ -38,7 +53,7 @@ impl Interp<'_> {
     }
 
     pub(in crate::perl) fn warnings_enabled(&self) -> bool {
-        symtab::warnings_enabled() && self.frame.body.as_ref().is_none_or(|b| b.warn)
+        !self.silent && symtab::warnings_enabled() && self.frame.body.as_ref().is_none_or(|b| b.warn)
     }
 
     /// Print a warning, or pass it to the function that Perl code installed for this
@@ -111,14 +126,14 @@ impl Interp<'_> {
     /// Warn if the value of an operand isn't a number. `e` is the operand, and `op` describes the
     /// operator.
     pub(super) fn check_number(&mut self, v: &Sv, e: &Expr, op: &str) -> R<()> {
-        self.check_operand(v, e, op, true)
+        self.check_operand(v, e, op, &[e])
     }
 
-    /// Same, where `sole` says that no other operand could be undefined.
-    pub(super) fn check_operand(&mut self, v: &Sv, e: &Expr, op: &str, sole: bool) -> R<()> {
+    /// Same for an operator with several operands, which are all given in `all`.
+    pub(super) fn check_operand(&mut self, v: &Sv, e: &Expr, op: &str, all: &[&Expr]) -> R<()> {
         match v {
             Sv::Int(_) | Sv::Num(_) | Sv::Uint(_) => Ok(()),
-            Sv::Undef => self.uninitialized(e, op, sole),
+            Sv::Undef => self.uninitialized_operand(e, op, all),
             Sv::Str(s) if !num::looks_like_number(s) => {
                 // ($1 is a new value each time)
                 if !matches!(e, Expr::Group(_)) && self.used_as_number(s) {
@@ -183,73 +198,256 @@ impl Interp<'_> {
         }
     }
 
-    /// Warn that an undefined value is used.
+    /// Warn that an undefined value is used. `e` is the operand that gave it, and `sole` says that no
+    /// other operand could have.
     pub(super) fn uninitialized(&mut self, e: &Expr, op: &str, sole: bool) -> R<()> {
         if !self.warnings_enabled() {
             return Ok(());
         }
-        let name = self.name_of(e, sole).unwrap_or_default();
+        let culprit = self.culprit(e);
+        let name = self.find_undefined(e, &culprit, sole);
+        self.warn_undefined(name, op)
+    }
+
+    /// Same for an operator with several operands, which are all given in `all`.
+    pub(super) fn uninitialized_operand(&mut self, e: &Expr, op: &str, all: &[&Expr]) -> R<()> {
+        if !self.warnings_enabled() {
+            return Ok(());
+        }
+        let culprit = self.culprit(e);
+        let name = self.search_operands(all, &culprit, true);
+        self.warn_undefined(name, op)
+    }
+
+    pub(super) fn warn_undefined(&mut self, name: Option<PStr>, op: &str) -> R<()> {
+        let name = name.unwrap_or_default();
         let space: &[u8] = if name.is_empty() { b"" } else { b" " };
         self.warn([b"Use of uninitialized value", space, &name, b" in ", op.as_bytes()].concat())
     }
 
-    /// Name of the variable that gave an undefined value, if this is obvious. An element that
-    /// doesn't exist is only named if there is no other candidate (`sole`).
-    fn name_of(&mut self, e: &Expr, sole: bool) -> Option<PStr> {
+    /// What gave the undefined value of an expression that has just been evaluated.
+    fn culprit(&mut self, e: &Expr) -> Culprit {
         match e {
-            Expr::Lex(s) | Expr::My(s) => self.slot_name(*s),
-            Expr::Topic => Some("$_".into()),
-            Expr::Pkg(g) => Some(format!("${}", short_name(&g.name)).into()),
-            Expr::Group(n) => Some(format!("${n}").into()),
-            Expr::Special(Special::Match) => Some("$&".into()),
-            Expr::List(l) if l.len() == 1 => self.name_of(&l[0], sole),
-            Expr::Func(Func::Scalar | Func::Length, l) if l.len() == 1 => self.name_of(&l[0], sole),
-            Expr::Index(b) => {
-                let name = self.array_name(&b.0)?;
-                let array = self.array(&b.0, false).ok()??;
-                let simple = self.simple_value(&b.1);
-                let i = simple.clone().or_else(|| self.undefined_element(&b.1))?.to_int();
-                let exists = super::vars::at(&array.borrow(), i).is_some() && !self.is_hole(&b.0, i);
-                if exists || sole && simple.is_some() {
-                    return Some(format!("${name}[{i}]").into());
-                }
-                sole.then(|| format!("within @{name}").into())
+            Expr::Lex(_) | Expr::My(_) | Expr::Topic | Expr::Pkg(_) => {
+                self.scalar_place(e).map_or(Culprit::New, Culprit::Place)
             }
-            Expr::Key(b) => {
-                let name = self.hash_name(&b.0)?;
-                let hash = self.hash(&b.0, false).ok()??;
-                let simple = self.simple_value(&b.1);
-                let k = objects::text(&simple.clone().or_else(|| self.undefined_element(&b.1))?);
-                if self.hash_exists(&hash, &k) || sole && simple.is_some() {
-                    return Some([b"$", &name[..], b"{", &shown_text(&k), b"}"].concat().into());
-                }
-                sole.then(|| format!("within %{name}").into())
-            }
-            // the operand that gave the value
-            Expr::Cond(b) => {
-                let undefined = |p: &mut Self, e: &Expr| match e {
-                    Expr::Const(v) => v.is_undef(),
-                    e if super::ops::is_plain(e) => p.scalar(e).is_ok_and(|v| v.is_undef()),
-                    _ => true,
-                };
-                match (undefined(self, &b.1), undefined(self, &b.2)) {
-                    (true, false) => self.name_of(&b.1, false),
-                    (false, true) => self.name_of(&b.2, false),
-                    _ => None,
+            Expr::Group(n) => Culprit::Group(*n),
+            Expr::Index(b) if !matches!(b.0, Array::Deref(..)) => {
+                let i = self.simple_value(&b.1).or_else(|| self.undefined_element(&b.1));
+                match (self.array(&b.0, false), i) {
+                    (Ok(Some(a)), Some(i)) => self.element(a, i.to_int()),
+                    _ => Culprit::New,
                 }
             }
-            Expr::Logic(op, l) => {
-                if *op == Logic::And {
-                    for e in l {
-                        if super::ops::is_plain(e) && self.scalar(e).is_ok_and(|v| v.is_undef()) {
-                            return self.name_of(e, false);
-                        }
+            Expr::Key(b) if !matches!(b.0, Hash::Deref(..)) => {
+                let k = self.simple_value(&b.1).or_else(|| self.undefined_element(&b.1));
+                match (self.hash(&b.0, false), k) {
+                    (Ok(Some(h)), Some(k)) => self.entry(h, objects::text(&k)),
+                    _ => Culprit::New,
+                }
+            }
+            // (these elements have no names, but it matters whether they exist)
+            Expr::Index(b) => match self.again(e) {
+                Some(_) => match (self.array(&b.0, false), self.again(&b.1)) {
+                    (Ok(Some(a)), Some(i)) => self.element(a, i.to_int()),
+                    _ => Culprit::Nothing,
+                },
+                None => Culprit::New,
+            },
+            Expr::Key(b) => match self.again(e) {
+                Some(_) => match (self.hash(&b.0, false), self.again(&b.1)) {
+                    (Ok(Some(h)), Some(k)) => self.entry(h, objects::text(&k)),
+                    _ => Culprit::Nothing,
+                },
+                None => Culprit::New,
+            },
+            Expr::List(l) => l.last().map_or(Culprit::Nothing, |e| self.culprit(e)),
+            Expr::ListSlice(b) => {
+                let Some(i) = self.again(&b.1) else { return Culprit::New };
+                let list = std::slice::from_ref(&b.0);
+                match usize::try_from(i.to_int()).ok().and_then(|i| self.item(list, i)) {
+                    Some(item) => self.item_culprit(&item),
+                    None => Culprit::Nothing,
+                }
+            }
+            Expr::Cond(b) => match self.again(&b.0) {
+                Some(v) => self.culprit(if v.truthy() { &b.1 } else { &b.2 }),
+                None => {
+                    // (perhaps only one of the two is undefined)
+                    let mut undefined = |e| self.again(e).is_none_or(|v| v.is_undef());
+                    match (undefined(&b.1), undefined(&b.2)) {
+                        (true, false) => self.culprit(&b.1),
+                        (false, true) => self.culprit(&b.2),
+                        _ => Culprit::New,
                     }
                 }
-                self.name_of(l.last()?, false)
+            },
+            Expr::Logic(Logic::And, l) => {
+                // the first operand that is false
+                for e in l {
+                    match self.again(e) {
+                        Some(v) if v.truthy() => {}
+                        Some(_) => return self.culprit(e),
+                        None => return Culprit::New,
+                    }
+                }
+                Culprit::New
             }
+            Expr::Logic(_, l) => l.last().map_or(Culprit::New, |e| self.culprit(e)),
+            Expr::Assign(b) => self.culprit(&b.0),
+            Expr::Do(b) => single_statement(b).map_or(Culprit::New, |e| self.culprit(e)),
+            Expr::Func(Func::Shift | Func::Pop | Func::Delete, _) => Culprit::New,
+            Expr::Func(..) | Expr::Const(_) => Culprit::Nothing,
+            _ => Culprit::New,
+        }
+    }
+
+    /// Element of an array as the origin of an undefined value.
+    fn element(&self, a: ArrayRef, i: i64) -> Culprit {
+        match self.existing_index(&a, i) {
+            Some(i) => Culprit::Place(Place::Index(a, i)),
+            None => Culprit::Nothing,
+        }
+    }
+
+    fn entry(&mut self, h: Sv, k: PStr) -> Culprit {
+        if self.hash_exists(&h, &k) { Culprit::Place(Place::Key(h, k)) } else { Culprit::Nothing }
+    }
+
+    /// Item of a list as the origin of an undefined value.
+    pub(super) fn item_culprit(&mut self, item: &Item<'_>) -> Culprit {
+        match item {
+            Item::Expr(e) => self.culprit(e),
+            Item::Index(a, i) => match self.array(a, false) {
+                Ok(Some(a)) => self.element(a, *i),
+                _ => Culprit::Nothing,
+            },
+            Item::Key(h, k) => match self.hash(h, false) {
+                Ok(Some(h)) => self.entry(h, k.clone()),
+                _ => Culprit::Nothing,
+            },
+        }
+    }
+
+    fn scalar_place(&mut self, e: &Expr) -> Option<Place> {
+        match e {
+            Expr::Lex(s) | Expr::My(s) => Some(Place::Cell(self.cell(*s))),
+            Expr::Topic | Expr::Pkg(_) => self.place(e).ok(),
             _ => None,
         }
+    }
+
+    /// Search the operands of an operator for the variable that gave an undefined value, in the same
+    /// way as `find_uninit_var` in the source of Perl. If only one of them isn't constant it must be
+    /// that one.
+    pub(super) fn search_operands(&mut self, all: &[&Expr], culprit: &Culprit, sole: bool) -> Option<PStr> {
+        let mut variable = all.iter().filter(|e| !matches!(e, Expr::Const(v) if v.is_defined()));
+        if let (Some(e), None) = (variable.next(), variable.next()) {
+            return self.find_undefined(e, culprit, sole);
+        }
+        all.iter().find_map(|e| self.find_undefined(e, culprit, false))
+    }
+
+    /// Name of the variable in an expression that gave an undefined value. If `sole` isn't set it could
+    /// also be a variable somewhere else. An element that doesn't exist is always taken for the culprit
+    /// if its subscript is a variable, even if it had nothing to do with the value.
+    fn find_undefined(&mut self, e: &Expr, culprit: &Culprit, sole: bool) -> Option<PStr> {
+        if !sole && matches!(culprit, Culprit::Nothing) {
+            return None;
+        }
+        match e {
+            Expr::Lex(_) | Expr::My(_) | Expr::Topic | Expr::Pkg(_) => {
+                let known = |p: &Place| matches!(culprit, Culprit::Place(c) if c.is_same(p));
+                if !sole && !self.scalar_place(e).as_ref().is_some_and(known) {
+                    return None;
+                }
+                match e {
+                    Expr::Lex(s) | Expr::My(s) => self.slot_name(*s),
+                    Expr::Pkg(g) => Some(format!("${}", short_name(&g.name)).into()),
+                    _ => Some("$_".into()),
+                }
+            }
+            Expr::Group(n) => {
+                (sole || matches!(culprit, Culprit::Group(c) if c == n)).then(|| format!("${n}").into())
+            }
+            Expr::Special(Special::Match) => sole.then(|| "$&".into()),
+            Expr::Array(a) => self.find_in_array(a, None, culprit, sole),
+            Expr::Slice(b) => self.find_in_array(&b.0, None, culprit, sole && !is_list(&b.1)),
+            Expr::Hash(h) => self.find_in_hash(h, None, culprit, sole),
+            Expr::KeySlice(b) => self.find_in_hash(&b.0, None, culprit, sole && !is_list(&b.1)),
+            Expr::Index(b) => self.find_in_array(&b.0, Some(&b.1), culprit, sole),
+            Expr::Key(b) => self.find_in_hash(&b.0, Some(&b.1), culprit, sole),
+            // (Perl doesn't look into the arguments of subroutines)
+            Expr::Call(_) | Expr::Method(_) | Expr::Map(_) | Expr::Sort(_) => None,
+            Expr::Func(f, l) => {
+                let sole = sole && matches!(f, Func::Length | Func::Scalar | Func::Shift | Func::Pop | Func::Delete);
+                self.search_operands(&l.iter().collect::<Vec<_>>(), culprit, sole)
+            }
+            e => self.search_operands(&operands(e), culprit, sole),
+        }
+    }
+
+    /// Name of the element of an array that gave an undefined value, or that doesn't exist.
+    fn find_in_array(&mut self, a: &Array, i: Option<&Expr>, culprit: &Culprit, sole: bool) -> Option<PStr> {
+        let name = self.array_name(a)?;
+        let array = self.array(a, false).ok()??;
+        let found = match culprit {
+            Culprit::Place(Place::Index(c, i)) if Rc::ptr_eq(c, &array) => Some(*i as i64),
+            _ => None,
+        };
+        let shown = |i: i64| Some(format!("${name}[{i}]").into());
+        if let Some(n) = i.and_then(constant) {
+            let n = n.to_int();
+            let is_it = found.is_some_and(|i| self.existing_index(&array, n) == usize::try_from(i).ok());
+            return if sole || is_it { shown(n) } else { None };
+        }
+        if let Some(i) = found {
+            return shown(i);
+        }
+        if let Some(e) = i.filter(|e| super::ops::is_plain(e)) {
+            let n = self.scalar(e).ok()?.to_int();
+            if self.existing_index(&array, n).is_none() {
+                return shown(n);
+            }
+        }
+        sole.then(|| format!("within @{name}").into())
+    }
+
+    /// Same for a hash.
+    fn find_in_hash(&mut self, h: &Hash, k: Option<&Expr>, culprit: &Culprit, sole: bool) -> Option<PStr> {
+        let name = self.hash_name(h)?;
+        let hash = self.hash(h, false).ok()??;
+        let found = match culprit {
+            Culprit::Place(Place::Key(c, k)) if c.addr() == hash.addr() => Some(k.clone()),
+            _ => None,
+        };
+        let shown = |k: &PStr| Some([b"$", &name[..], b"{", &shown_text(k), b"}"].concat().into());
+        if let Some(k) = k.and_then(constant) {
+            let k = objects::text(&k);
+            return if sole || found.is_some_and(|f| f == k) { shown(&k) } else { None };
+        }
+        if let Some(k) = found {
+            return shown(&k);
+        }
+        if let Some(e) = k.filter(|e| super::ops::is_plain(e)) {
+            let k = objects::text(&self.scalar(e).ok()?);
+            if !self.hash_exists(&hash, &k) {
+                return shown(&k);
+            }
+        }
+        sole.then(|| format!("within %{name}").into())
+    }
+
+    /// The value of an expression that has been evaluated before, if this can be done again without
+    /// any effects.
+    fn again(&mut self, e: &Expr) -> Option<Sv> {
+        if !has_no_effects(e) {
+            return None;
+        }
+        let silent = std::mem::replace(&mut self.silent, true);
+        let r = self.scalar(e);
+        self.silent = silent;
+        r.ok()
     }
 
     /// Name of an array, without sigil.
@@ -292,6 +490,83 @@ impl Interp<'_> {
             Expr::Unary(UnOp::Neg, x) if matches!(**x, Expr::Const(_)) => self.scalar(e).ok(),
             _ => None,
         }
+    }
+}
+
+/// The operands of an expression in which Perl looks for undefined values.
+fn operands(e: &Expr) -> Vec<&Expr> {
+    match e {
+        Expr::List(l) | Expr::Interp(l) | Expr::Logic(_, l) => l.iter().collect(),
+        Expr::Binary(_, b) | Expr::Update(_, b) => vec![&b.0, &b.1],
+        Expr::Assign(b) | Expr::ListSlice(b) => vec![&b.1, &b.0],
+        Expr::Unary(_, x) | Expr::IncDec(_, x) | Expr::Join(x) => vec![x],
+        Expr::Cond(b) => vec![&b.0, &b.1, &b.2],
+        Expr::Match(m) => match_operands(m.target.as_ref(), &m.pattern),
+        Expr::Do(b) => single_statement(b).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The expression in a block that consists of nothing else.
+fn single_statement(b: &Block) -> Option<&Expr> {
+    match &b.stmts[..] {
+        [Stmt { op: StmtOp::Expr(e), .. }] => Some(e),
+        _ => None,
+    }
+}
+
+/// Is this a list with several items?
+fn is_list(e: &Expr) -> bool {
+    matches!(e, Expr::List(l) if l.len() > 1)
+}
+
+/// The operands of a match.
+pub(super) fn match_operands<'e>(target: Option<&'e Expr>, p: &'e Pattern) -> Vec<&'e Expr> {
+    let mut all = vec![target.unwrap_or(&Expr::Topic)];
+    if !p.constant {
+        all.push(&p.src);
+    }
+    all
+}
+
+/// The value of a constant subscript.
+fn constant(e: &Expr) -> Option<Sv> {
+    match e {
+        Expr::Const(v) => Some(v.clone()),
+        Expr::Unary(UnOp::Neg, x) => match &**x {
+            Expr::Const(v) => Some(num::neg(v)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Can this expression be evaluated again without changing anything?
+fn has_no_effects(e: &Expr) -> bool {
+    let array = |a: &Array| match a {
+        Array::Lex(_) | Array::Pkg(_) | Array::Args => true,
+        Array::Deref(e, _) => has_no_effects(e),
+        _ => false,
+    };
+    let hash = |h: &Hash| match h {
+        Hash::Lex(_) | Hash::Pkg(_) => true,
+        Hash::Deref(e, _) => has_no_effects(e),
+        _ => false,
+    };
+    match e {
+        Expr::Const(_) | Expr::Lex(_) | Expr::Topic | Expr::Pkg(_) | Expr::Group(_) | Expr::Special(_) => true,
+        Expr::Array(a) | Expr::LastIndex(a) => array(a),
+        Expr::Hash(h) => hash(h),
+        Expr::Index(b) => array(&b.0) && has_no_effects(&b.1),
+        Expr::Key(b) => hash(&b.0) && has_no_effects(&b.1),
+        Expr::List(l) | Expr::Interp(l) | Expr::Logic(_, l) => l.iter().all(has_no_effects),
+        Expr::Func(Func::Defined | Func::Exists | Func::Length | Func::Lc | Func::Uc | Func::Int, l) => {
+            l.iter().all(has_no_effects)
+        }
+        Expr::Binary(_, b) => has_no_effects(&b.0) && has_no_effects(&b.1),
+        Expr::Unary(_, x) => has_no_effects(x),
+        Expr::Cond(b) => has_no_effects(&b.0) && has_no_effects(&b.1) && has_no_effects(&b.2),
+        _ => false,
     }
 }
 
@@ -354,5 +629,111 @@ pub(super) fn jump_name(j: Jump) -> &'static str {
         Jump::Next => "next",
         Jump::Last => "last",
         Jump::Redo => "redo",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::perl::eval::{compile, run, Vars};
+    use crate::perl::collect_warnings;
+    use crate::ExifTool;
+
+    /// The variables that are named in warnings about undefined values, and the operation. The results
+    /// are those of Perl 5.34.
+    #[test]
+    fn names_of_undefined_variables() {
+        const START: &str = r#"
+            sub foo { return $_[0] }
+            my ($a, $b, $c) = ("k");
+            my %h = (1 => "L", u => undef);
+            my @h = (7, undef);
+            my ($i, $u, $o, $t) = (5, "u", 1, "abc");
+            my $s = { x => undef };
+            my @a = (1);
+            $a[3] = 2;
+            my ($x, @e);
+        "#;
+        let cases: &[(&str, &str, &[&str])] = &[
+            ("$h{$a} . $b", "concatenation (.) or string", &["", r#"$h{"k"}"#]),
+            (r#"$h{$a} . "x""#, "concatenation (.) or string", &[r#"$h{"k"}"#]),
+            ("$h{$a} . $i", "concatenation (.) or string", &[""]),
+            ("$b . $h{$a}", "concatenation (.) or string", &["$b", ""]),
+            ("$h{k} . $b", "concatenation (.) or string", &["", "$b"]),
+            ("$h{$u} . $b", "concatenation (.) or string", &[r#"$h{"u"}"#, "$b"]),
+            ("$h[$i] . $b", "concatenation (.) or string", &["", "$h[5]"]),
+            (r#"$h{$a.""} . $b"#, "concatenation (.) or string", &["", "$b"]),
+            (r#"$h{$a.""} . 1"#, "concatenation (.) or string", &["within %h"]),
+            ("$$s{$a} . $b", "concatenation (.) or string", &["", "$b"]),
+            ("($h{$a} || $i) . $b", "concatenation (.) or string", &[r#"$h{"k"}"#]),
+            ("($o ? $i : $h{$a}) . $b", "concatenation (.) or string", &[r#"$h{"k"}"#]),
+            ("($b ? 1 : $h{$a}) . $i", "concatenation (.) or string", &[""]),
+            ("(foo(1) ? $b : 1) . $i", "concatenation (.) or string", &["$b"]),
+            (r#"lc($h{$a} || "") . $b"#, "concatenation (.) or string", &[r#"$h{"k"}"#]),
+            ("foo($h{$a}) . $b", "concatenation (.) or string", &["", "$b"]),
+            ("foo($b) . $h{$a}", "concatenation (.) or string", &[r#"$h{"k"}"#, ""]),
+            ("($x = $b) . $i", "concatenation (.) or string", &["$x"]),
+            ("$h{$a} + $b", "addition (+)", &[r#"$h{"k"}"#, ""]),
+            ("$b + $h{$a}", "addition (+)", &["", "$b"]),
+            ("($h{$a} || 1) == $b", "numeric eq (==)", &[r#"$h{"k"}"#]),
+            ("$b x $i", "repeat (x)", &[""]),
+            ("$h{$a} x $i", "repeat (x)", &[r#"$h{"k"}"#]),
+            ("$x .= $h{$a}", "concatenation (.) or string", &[r#"$h{"k"}"#]),
+            (r#"$t .= "$b""#, "concatenation (.) or string", &["$b"]),
+            ("$x += $h{$a}", "addition (+)", &[""]),
+            (r#""$i $h{$a} $b""#, "concatenation (.) or string", &["", r#"$h{"k"}"#]),
+            (r#"sprintf("%d %d", $h{$a}, $i)"#, "sprintf", &[r#"$h{"k"}"#]),
+            (r#"sprintf("%d %d", $h{zz}, $i)"#, "sprintf", &[""]),
+            (r#"sprintf("%s %s", $i, $a[1])"#, "sprintf", &["$a[1]"]),
+            (r#"join(" ", $h{$a}, $b)"#, "join or string", &["", r#"$h{"k"}"#]),
+            (r#"join(" ", $h{$a}, $i)"#, "join or string", &[""]),
+            (r#"join(" ", @h, $b)"#, "join or string", &["$h[1]", "$b"]),
+            (r#"join(" ", @a)"#, "join or string", &["within @a", "within @a"]),
+            (r#"join(" ", @a, $i)"#, "join or string", &["", ""]),
+            (r#"join(" ", @h[0, 1, 5])"#, "join or string", &["$h[1]", ""]),
+            ("join($b, $i, 2)", "join or string", &["$b"]),
+            (r#""@a""#, "join or string", &["", ""]),
+            (r#""$a[1] $a[3]""#, "concatenation (.) or string", &[""]),
+            ("$a[1] . 1", "concatenation (.) or string", &["$a[1]"]),
+            ("$a[$o] . $b", "concatenation (.) or string", &["", "$a[1]"]),
+            ("$a[$o+0] . 1", "concatenation (.) or string", &["within @a"]),
+            (r#"$#a = 5; "$a[5] $a[3]""#, "concatenation (.) or string", &[""]),
+            (r#"$a[1] = undef; "$a[1] $a[3]""#, "concatenation (.) or string", &["$a[1]"]),
+            (r#"my @b = @a; "$b[1] $b[3]""#, "concatenation (.) or string", &["$b[1]"]),
+            ("length($b) + 1", "addition (+)", &["$b"]),
+            ("length($b) + $i", "addition (+)", &[""]),
+            ("shift(@e) . 1", "concatenation (.) or string", &["within @e"]),
+            ("(1, $b)[1] . 1", "concatenation (.) or string", &["$b"]),
+            ("($i, $h{$a})[$o] . $i", "concatenation (.) or string", &[""]),
+            ("$h{$a} =~ /x/", "pattern match (m//)", &[r#"$h{"k"}"#]),
+            ("$h{$a} =~ /$t/", "pattern match (m//)", &[""]),
+            ("$b =~ /$t/", "pattern match (m//)", &["$b"]),
+            ("$h{$a} =~ s/x/y/", "substitution (s///)", &[r#"$h{"k"}"#]),
+            ("$b =~ tr/x/y/", "transliteration (tr///)", &["$b"]),
+            ("$h{$u} =~ tr/x/y/", "transliteration (tr///)", &[""]),
+            ("$t =~ s/a/$b/", "substitution (s///)", &["$b"]),
+            ("$t =~ s/a/$h{$a}/", "substitution iterator", &[r#"$h{"k"}"#]),
+            ("$t =~ s/(b)|(x)/$2/", "substitution (s///)", &["$2"]),
+            ("$t =~ s/(b)/$h{$1} || $b/e", "substitution iterator", &["$b"]),
+            ("$t =~ /$i $h{$a} $b/", "regexp compilation", &["", r#"$h{"k"}"#]),
+            ("substr($t, $h{$a}, 1)", "substr", &[""]),
+            ("atan2($i, $h{$a})", "atan2", &[""]),
+            ("@h{$b, $c}", "hash slice", &["$b", "$c"]),
+        ];
+        for (code, op, names) in cases {
+            let (_, warnings) = collect_warnings(|| {
+                let prog = compile(format!("{START}{code}").as_bytes()).unwrap();
+                run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap()
+            });
+            let warnings: Vec<String> = warnings.iter().map(|w| w.to_text().into_owned()).collect();
+            let found: Vec<&str> = warnings
+                .iter()
+                .map(|w| {
+                    let end = format!(" in {op} at (eval ");
+                    let w = w.strip_prefix("Use of uninitialized value").unwrap_or_else(|| panic!("{code}: {w}"));
+                    w.split_once(&end).unwrap_or_else(|| panic!("{code}: {w}")).0.trim_start()
+                })
+                .collect();
+            assert_eq!(found, *names, "{code}");
+        }
     }
 }

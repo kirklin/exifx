@@ -477,7 +477,7 @@ impl Interp<'_> {
             }
             b"printf" => {
                 let Some((format, rest)) = args.split_first() else { return Ok(Some(Out::Void)) };
-                let text = self.sprintf(&format.to_pstr(), rest, &[])?;
+                let text = self.sprintf(&format.to_pstr(), rest, None, &[])?;
                 self.write_to(Some(object), &text.to_pstr(), "printf")?
             }
             b"close" => Sv::bool(h.is_some_and(|h| h.close())),

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pattern matching, substitution and transliteration.
 
+use super::messages::match_operands;
+use super::ops::{is_plain, single_part};
 use super::{Interp, Matched, Place, R};
 use crate::perl::ast::*;
 use crate::perl::regex::{self, Captures, Regex};
@@ -109,7 +111,7 @@ impl Interp<'_> {
                 for part in parts {
                     let v = self.scalar(part)?;
                     if v.is_undef() {
-                        self.uninitialized(part, "regexp compilation", false)?;
+                        self.uninitialized_operand(part, "regexp compilation", &parts.iter().collect::<Vec<_>>())?;
                     }
                     if v.is_ref() { out.extend_from_slice(&objects::text(&v)) } else { v.append_to(&mut out) }
                 }
@@ -167,20 +169,22 @@ impl Interp<'_> {
         self.matched = Some(Rc::new(Matched { text: text.clone(), spans, regex: Some(regex.clone()) }));
     }
 
-    /// The string to be matched, and the variable that has it.
-    fn target(&mut self, e: Option<&Expr>, global: bool, op: &str) -> R<(PStr, Option<Place>)> {
-        let e = e.unwrap_or(&Expr::Topic);
-        if !global {
+    /// The string to be matched, the variable that has it, and the regular expression.
+    fn target(&mut self, m: &Match) -> R<(PStr, Option<Place>, Arc<Regex>)> {
+        let e = m.target.as_ref().unwrap_or(&Expr::Topic);
+        if !m.global {
             let v = self.scalar(e)?;
+            let regex = self.match_regex(&m.pattern)?;
             if v.is_undef() {
-                self.uninitialized(e, op, true)?;
+                self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern))?;
             }
-            return Ok((objects::text(&v), None));
+            return Ok((objects::text(&v), None, regex));
         }
         let p = self.place(e)?;
         let v = self.load(&p)?;
+        let regex = self.match_regex(&m.pattern)?;
         if v.is_undef() {
-            self.uninitialized(e, op, true)?;
+            self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern))?;
         }
         let text = match v {
             Sv::Str(s) => s,
@@ -195,13 +199,12 @@ impl Interp<'_> {
                 s
             }
         };
-        Ok((text, Some(p)))
+        Ok((text, Some(p), regex))
     }
 
     /// `m//` in scalar context
     pub(super) fn match_scalar(&mut self, m: &Match) -> R<Sv> {
-        let (text, place) = self.target(m.target.as_ref(), m.global, MATCH)?;
-        let r = self.match_regex(&m.pattern)?;
+        let (text, place, r) = self.target(m)?;
         let Some(place) = place else {
             let Some(c) = r.captures(&text) else { return Ok(Sv::bool(false)) };
             self.set_matched(&text, &c, &r);
@@ -225,8 +228,7 @@ impl Interp<'_> {
 
     /// `m//` in list context
     pub(super) fn match_list(&mut self, m: &Match, out: &mut Vec<Sv>) -> R<()> {
-        let (text, place) = self.target(m.target.as_ref(), m.global, MATCH)?;
-        let r = self.match_regex(&m.pattern)?;
+        let (text, place, r) = self.target(m)?;
         let group = |text: &PStr, c: &Captures<'_>, i: usize| c.span(i).map_or(Sv::Undef, |s| Sv::Str(text.slice(s)));
         let Some(place) = place else {
             let Some(c) = r.captures(&text) else { return Ok(()) };
@@ -262,12 +264,12 @@ impl Interp<'_> {
         let target = s.target.as_ref().unwrap_or(&Expr::Topic);
         let place = if s.copy { Place::Temp(self.scalar(target)?) } else { self.place(target)? };
         let v = self.load(&place)?;
+        let r = self.match_regex(&s.pattern)?;
         if v.is_undef() {
             self.uninitialized(target, SUBST, true)?;
         }
         let text = objects::text(&v);
         drop(v);
-        let r = self.match_regex(&s.pattern)?;
         let mut out: Vec<u8> = Vec::new();
         let (mut pos, mut empty) = (0, false);
         let mut n = 0i64;
@@ -284,9 +286,13 @@ impl Interp<'_> {
                 with => {
                     self.set_matched(&text, &c, &r);
                     let matched = self.matched.clone();
+                    // (a string that consists of one variable isn't made first)
+                    let with = single_part(with);
                     let v = self.scalar(with)?;
                     if v.is_undef() {
-                        self.uninitialized(with, "substitution iterator", true)?;
+                        // the value of a variable is known before the first match
+                        let known = is_plain(with) || matches!(with, Expr::Group(_));
+                        self.uninitialized(with, if known { SUBST } else { "substitution iterator" }, true)?;
                     }
                     if v.is_ref() { out.extend_from_slice(&objects::text(&v)) } else { v.append_to(&mut out) }
                     self.matched = matched;
@@ -311,6 +317,11 @@ impl Interp<'_> {
         Ok(Sv::Int(n))
     }
 
+    /// Warn about an undefined operand of `tr///`. Elements aren't named here.
+    fn uninitialized_target(&mut self, e: &Expr, op: &str) -> R<()> {
+        if is_plain(e) { self.uninitialized(e, op, true) } else { self.warn_undefined(None, op) }
+    }
+
     /// `tr///`
     pub(super) fn transliterate(&mut self, t: &Trans) -> R<Sv> {
         const OP: &str = "transliteration (tr///)";
@@ -318,7 +329,7 @@ impl Interp<'_> {
         if t.count_only || t.copy {
             let v = self.scalar(target)?;
             if v.is_undef() {
-                self.uninitialized(target, OP, true)?;
+                self.uninitialized_target(target, OP)?;
             }
             let mut s = objects::text(&v).into_vec();
             let n = t.tr.apply(&mut s);
@@ -327,7 +338,7 @@ impl Interp<'_> {
         let place = self.place(target)?;
         let v = self.load(&place)?;
         if v.is_undef() {
-            self.uninitialized(target, OP, true)?;
+            self.uninitialized_target(target, OP)?;
             return Ok(Sv::Int(0));
         }
         let old = objects::text(&v);

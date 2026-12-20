@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lists, and the functions that work on them.
 
+use super::messages::Culprit;
 use super::ops::is_plain;
 use super::{same, Ctl, Interp, Out, Place, Saved, Want, R};
 use crate::perl::ast::*;
@@ -8,7 +9,7 @@ use crate::perl::symtab::{self, Glob};
 use crate::perl::{num, objects, CodeRef, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 impl Interp<'_> {
     /// Evaluate an expression in list context, adding the values to a list.
@@ -32,6 +33,7 @@ impl Interp<'_> {
             Expr::Slice(b) => {
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
+                self.check_subscripts(&index, &b.1, "array slice")?;
                 if let Some(a) = self.array(&b.0, false)? {
                     let a = a.borrow();
                     out.extend(index.iter().map(|i| super::vars::at(&a, i.to_int()).cloned().unwrap_or_default()));
@@ -42,6 +44,7 @@ impl Interp<'_> {
             Expr::KeySlice(b) => {
                 let mut keys = Vec::new();
                 self.list(&b.1, &mut keys)?;
+                self.check_subscripts(&keys, &b.1, "hash slice")?;
                 let h = self.hash(&b.0, false)?;
                 for k in keys {
                     let v = h.as_ref().map(|h| self.hash_get(h, &objects::text(&k)));
@@ -323,7 +326,7 @@ impl Interp<'_> {
             Order::Str | Order::StrRev => {
                 for (i, v) in items.iter().enumerate() {
                     if v.is_undef() && items.len() > 1 {
-                        self.uninitialized_item(std::slice::from_ref(&s.list), i, "sort")?;
+                        self.uninitialized_item(None, std::slice::from_ref(&s.list), i, "sort")?;
                     }
                 }
                 let mut keyed: Vec<(PStr, Sv)> = items.into_iter().map(|v| (objects::text(&v), v)).collect();
@@ -338,7 +341,7 @@ impl Interp<'_> {
                 for (i, v) in items.iter().enumerate() {
                     if items.len() > 1 && !matches!(v, Sv::Int(_) | Sv::Num(_) | Sv::Uint(_)) {
                         if v.is_undef() {
-                            self.uninitialized_item(std::slice::from_ref(&s.list), i, "sort")?;
+                            self.uninitialized_item(None, std::slice::from_ref(&s.list), i, "sort")?;
                         } else {
                             self.check_number(v, &s.list, "sort")?;
                         }
@@ -445,36 +448,36 @@ impl Interp<'_> {
         Ok(from)
     }
 
-    /// Warn about an undefined item of a list that was made by the given expressions.
-    pub(super) fn uninitialized_item(&mut self, list: &[Expr], i: usize, op: &str) -> R<()> {
+    /// Warn about an undefined item of a list that was made by the given expressions. `first` is an
+    /// operand before the list.
+    pub(super) fn uninitialized_item(&mut self, first: Option<&Expr>, list: &[Expr], i: usize, op: &str) -> R<()> {
         if !self.warnings_enabled() {
             return Ok(());
         }
-        let name = match self.item(list, i) {
-            Some(Item::Expr(e, sole)) => return self.uninitialized(e, op, sole),
-            Some(Item::Index(a, i)) if op == "join or string" && self.is_hole(a, i) => None,
-            Some(Item::Index(a, i)) => self.array_name(a).map(|n| format!(" ${n}[{i}]")),
-            Some(Item::Key(h, k)) => {
-                let k = super::messages::shown_text(&k);
-                self.hash_name(h).map(|n| format!(" ${n}{{{}}}", String::from_utf8_lossy(&k)))
-            }
-            None => None,
-        };
-        self.warn(format!("Use of uninitialized value{} in {op}", name.unwrap_or_default()))
-    }
-
-    /// Does the item of an array not exist?
-    pub(super) fn is_hole(&mut self, a: &Array, i: i64) -> bool {
-        if self.holes.is_empty() {
-            return false;
+        // (these functions could change their arguments, so that Perl creates elements for them)
+        let create = matches!(op, "sprintf" | "printf");
+        let holes = if create { std::mem::take(&mut self.holes) } else { Vec::new() };
+        let item = self.item(list, i);
+        let mut culprit = item.as_ref().map_or(Culprit::New, |item| self.item_culprit(item));
+        if create && matches!(culprit, Culprit::Nothing) && !matches!(item, Some(Item::Expr(Expr::Const(_)))) {
+            culprit = Culprit::New;
         }
-        let Ok(Some(a)) = self.array(a, false) else { return false };
-        self.holes.iter().any(|(h, n)| h.as_ptr() == Rc::as_ptr(&a) && *n as i64 == i)
+        let all: Vec<&Expr> = first.into_iter().chain(list).collect();
+        let name = self.search_operands(&all, &culprit, true);
+        if create {
+            self.holes = holes;
+        }
+        self.warn_undefined(name, op)
     }
 
-    /// All items of an array get new values or other places.
-    pub(super) fn forget_holes(&mut self, a: &Weak<RefCell<Vec<Sv>>>) {
-        self.holes.retain(|(h, _)| !h.ptr_eq(a));
+    /// Warn about undefined subscripts of a slice.
+    fn check_subscripts(&mut self, values: &[Sv], e: &Expr, op: &str) -> R<()> {
+        for (i, v) in values.iter().enumerate() {
+            if v.is_undef() {
+                self.uninitialized_item(None, std::slice::from_ref(e), i, op)?;
+            }
+        }
+        Ok(())
     }
 
     /// Where item `i` of a list comes from, if this is obvious.
@@ -507,7 +510,7 @@ impl Interp<'_> {
                 Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic | Expr::Index(_) | Expr::Key(_) | Expr::Const(_)
                 | Expr::Interp(_) | Expr::Group(_) | Expr::Binary(..) => {
                     if i == start {
-                        return Some(Item::Expr(e, list.len() == 1));
+                        return Some(Item::Expr(e));
                     }
                     1
                 }
@@ -537,8 +540,8 @@ impl Interp<'_> {
 
 /// Where an item of a list comes from.
 pub(super) enum Item<'e> {
-    /// An expression with one value. The flag says that it is the only one.
-    Expr(&'e Expr, bool),
+    /// An expression with one value.
+    Expr(&'e Expr),
     Index(&'e Array, i64),
     Key(&'e Hash, PStr),
 }
