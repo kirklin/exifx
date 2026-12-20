@@ -1110,6 +1110,15 @@ impl ExifTool {
         self.req_tag_lookup.contains(tag.to_ascii_lowercase().as_bytes())
     }
 
+    /// Should a directory be extracted as a block of data? This depends on the BlockExtract
+    /// option, and on whether the tag was requested by name or is to be copied to another file.
+    pub fn wants_block(&self, tag: &PStr) -> bool {
+        let tag = tag.to_ascii_lowercase();
+        self.option("BlockExtract").truthy()
+            || self.req_tag_lookup.contains(&tag[..])
+            || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&tag[..]))
+    }
+
     /// Value of a tag that was stored ([`Sv::Undef`] if it doesn't exist).
     pub fn raw_value(&self, key: impl AsRef<[u8]>) -> Sv {
         self.value.get(key.as_ref()).cloned().unwrap_or_default()

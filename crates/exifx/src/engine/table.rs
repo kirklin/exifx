@@ -640,8 +640,8 @@ fn calc_bit_shift(tag: &TagInfo) {
 ///
 /// @perl Image::ExifTool::MakeTagName
 pub fn make_tag_name(name: &[u8]) -> PStr {
-    let mut n: Vec<u8> =
-        name.iter().copied().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).collect();
+    let mut n = name.to_vec();
+    remove_illegal(&mut n);
     if let Some(c) = n.first_mut() {
         c.make_ascii_uppercase();
     }
@@ -649,6 +649,21 @@ pub fn make_tag_name(name: &[u8]) -> PStr {
         n.splice(0..0, *b"Tag");
     }
     n.into()
+}
+
+/// Change lower-case letters that follow something else than a letter to upper case:
+/// `$name =~ s/([^A-Za-z])([a-z])/$1\u$2/g`.
+pub fn capitalize_words(name: &mut [u8]) {
+    for i in 1..name.len() {
+        if !name[i - 1].is_ascii_alphabetic() {
+            name[i].make_ascii_uppercase();
+        }
+    }
+}
+
+/// Remove the characters that aren't allowed in tag names: `$name =~ tr/-_a-zA-Z0-9//dc`.
+pub fn remove_illegal(name: &mut Vec<u8>) {
+    name.retain(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
 }
 
 /// Make a description from a tag name: "ExifImageWidth" => "Exif Image Width".
@@ -985,8 +1000,8 @@ pub fn add_shared_tag(table: Table, id: impl Into<TagId>, tag: TagRef, no_prefix
     }
     let given = tag.name_opt();
     let src = given.clone().unwrap_or_else(|| id.to_pstr());
-    let mut name: Vec<u8> =
-        src.iter().copied().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).collect();
+    let mut name = src.to_vec();
+    remove_illegal(&mut name);
     if let Some(c) = name.first_mut() {
         c.make_ascii_uppercase();
     }

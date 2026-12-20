@@ -141,6 +141,14 @@ impl DirInfo {
         self
     }
 
+    /// `$$dirInfo{BlockInfo}`: definition of the tag for the whole directory as a block of data.
+    pub fn block_info(&self) -> Option<TagRef> {
+        match self.get("BlockInfo") {
+            Sv::Tag(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// Perl hash with the entries that have a Perl equivalent, for subroutines
     /// defined in configuration files.
     pub fn to_sv(&self) -> Sv {

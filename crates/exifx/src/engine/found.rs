@@ -3,7 +3,7 @@
 
 use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_order, toggle_byte_order};
 use super::dirinfo::{DirInfo, Parms};
-use super::table::{add_tag_to_table, get_tag_table, shared_groups, Table};
+use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, shared_groups, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{addr, globals, ExifTool};
 use crate::data::{Kind, Node};
@@ -751,12 +751,7 @@ fn made_up_name(id: &[u8]) -> PStr {
             i += 1;
         }
     }
-    // capitalize words: s/([^A-Za-z])([a-z])/$1\u$2/g
-    for i in 1..n.len() {
-        if n[i].is_ascii_lowercase() && !n[i - 1].is_ascii_alphabetic() {
-            n[i].make_ascii_uppercase();
-        }
-    }
+    capitalize_words(&mut n);
     // remove unnecessary underlines: s/([a-z])_([A-Z])/$1$2/g
     let mut i = 1;
     while i + 1 < n.len() {
@@ -765,14 +760,11 @@ fn made_up_name(id: &[u8]) -> PStr {
         }
         i += 1;
     }
-    n.retain(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    remove_illegal(&mut n);
     if n.len() < 2 || matches!(n[0], b'-' | b'0'..=b'9') {
         n.splice(0..0, *b"Tag");
     }
-    if let Some(c) = n.first_mut() {
-        c.make_ascii_uppercase();
-    }
-    n.into()
+    PStr::from(n).ucfirst()
 }
 
 #[cfg(test)]
