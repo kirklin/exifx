@@ -11,7 +11,7 @@
 use strict;
 use warnings;
 
-my $big;    # the current byte order
+our $big;    # the current byte order
 
 sub u16 { return pack $big ? 'n*' : 'v*', @_ }
 sub u32 { return pack $big ? 'N*' : 'V*', @_ }
@@ -65,9 +65,12 @@ sub ifd {
         $data .= "\0" if ($end + length $data) & 1;
         my $value = $$e{data};
         my $where = $end + length $data;
+        my $count = $$e{count};
         if ($$e{sub}) {
             # sub-directory: the offset is the value
-            $data .= $$e{sub}->($where);
+            my $sub = $$e{sub}->($where);
+            $count = length $sub unless defined $count;
+            $data .= $sub;
             $value = $offset->($where);
         } elsif (length $value > $field) {
             $data .= $value;
@@ -75,7 +78,7 @@ sub ifd {
         }
         $value = $offset->($$e{offset}) if defined $$e{offset};
         $value .= "\0" x ($field - length $value);
-        $ifd .= u16($$e{id}, $$e{format}) . $offset->($$e{count}) . $value;
+        $ifd .= u16($$e{id}, $$e{format}) . $offset->($count) . $value;
     }
     $ifd .= $offset->($next) if defined $next;
     return $ifd . $data;
@@ -85,6 +88,32 @@ sub ifd {
 sub sub_ifd {
     my ($id, $entries, %opts) = @_;
     return { id => $id, format => 4, count => 1, sub => sub { ifd($_[0], $entries, 0) }, %opts };
+}
+
+# Entry with maker notes
+# Inputs: 0) header, 1) list of entries, 2-N) options:
+#         own => true if offsets are relative to the start of the maker notes
+#         shift => error of all offsets, order => byte order if it isn't that of the file,
+#         footer => function that gets the position of the maker notes and returns more data
+sub maker_notes {
+    my ($header, $entries, %opts) = @_;
+    return { id => 0x927c, format => 7, sub => sub {
+        my $pos = shift;
+        local $big = $opts{order} eq 'MM' if $opts{order};
+        my $base = ($opts{own} ? 0 : $pos) + ($opts{shift} || 0);
+        my $footer = $opts{footer} ? $opts{footer}->($pos) : '';
+        $header = $header->() if ref $header;
+        return $header . ifd($base + length $header, $entries, 0) . $footer;
+    } };
+}
+
+# EXIF data of a camera with maker notes
+sub camera {
+    my ($make, $model, $notes) = @_;
+    return tiff([
+        entry(0x10f, 'string', "$make\0"), entry(0x110, 'string', "$model\0"),
+        sub_ifd(0x8769, [ $notes, entry(0x9286, 'undef', "ASCII\0\0\0A comment"), entry(0xa001, 'short', 1) ]),
+    ]);
 }
 
 sub header { return ($big ? 'MM' : 'II') . u16($_[0] || 42) . u32($_[1] || 8) }
@@ -384,6 +413,64 @@ my %files = (
         return $first =~ /^(\xff\xd8.*?)(\xff\xc0.*)$/s ? $1 . ($second =~ /^\xff\xd8(.*)$/s)[0] : '';
     },
 );
+
+# Maker notes: the positions of values are often wrong, because the notes were moved by
+# software, or because the camera counts them from another position
+my @values = (
+    entry(0x6, 'string', 'type of the image' . "\0" x 15), entry(0x7, 'string', "firmware version 1.0\0"),
+    entry(0x9, 'string', "owner of the camera\0"), entry(0xd0, 'long', [ 1 .. 8 ]), entry(0xd1, 'short', 5),
+);
+my %notes = (
+    # (offsets are relative to the TIFF header)
+    canon => [ 'Canon', 'Canon EOS 5D', '' ],
+    'canon-footer' => [ 'Canon', 'Canon EOS 5D', '', footer => sub { header(42, $_[0]) } ],
+    'canon-footer-moved' => [ 'Canon', 'Canon EOS 5D', '', footer => sub { header(42, $_[0] + 50) }, shift => 50 ],
+    olympus => [ 'OLYMPUS OPTICAL CO.,LTD', 'C2500L', "OLYMP\0\1\0" ],
+    'olympus-new' => [ 'OLYMPUS CORPORATION', 'E-M1', sub { "OLYMPUS\0" . ($big ? 'MM' : 'II') . "\3\0" }, own => 1 ],
+    'olympus-moved' => [ 'OLYMPUS CORPORATION', 'E-M1', sub { "OLYMPUS\0" . ($big ? 'MM' : 'II') . "\3\0" } ],
+    casio => [ 'CASIO COMPUTER CO.,LTD', 'EX-Z3', "QVC\0\0\0" ],
+    sony => [ 'SONY', 'DSC-F828', "SONY DSC \0\0\0" ],
+    'sony-other' => [ 'SONY', 'DSC-F828', '' ],
+    panasonic => [ 'Panasonic', 'DMC-FZ10', "Panasonic\0\0\0" ],
+    pentax => [ 'PENTAX Corporation', 'PENTAX *ist D', "AOC\0MM", order => 'MM' ],
+    'pentax-new' => [ 'PENTAX', 'PENTAX K-5', "PENTAX \0MM", order => 'MM', own => 1 ],
+    fujifilm => [ 'FUJIFILM', 'FinePix S2', "FUJIFILM\x0c\0\0\0", order => 'II', own => 1 ],
+    nikon => [ 'NIKON CORPORATION', 'NIKON D70', '' ],
+    'nikon-1' => [ 'NIKON', 'E950', "Nikon\0\1\0" ],
+    sanyo => [ 'SANYO Electric Co.,Ltd.', 'SR6', "SANYO\0\1\0" ],
+    ricoh => [ 'RICOH', 'Caplio RR30', "Ricoh\0\0\0" ],
+    minolta => [ 'Minolta Co., Ltd.', 'DiMAGE 7', '' ],
+    kyocera => [ 'KYOCERA', 'FC-S3', 'KYOCERA' . ' ' x 15 ],
+    unknown => [ 'Some Company', 'Camera', '' ],
+    'unknown-header' => [ 'Some Company', 'Camera', "SOMETHING\0" ],
+    'unknown-own' => [ 'Some Company', 'Camera', "SOMETHING\0", own => 1 ],
+);
+foreach my $type (keys %notes) {
+    my ($make, $model, $header, %opts) = @{$notes{$type}};
+    foreach my $shift (0, 10, -22, 5000) {
+        my $moved = ($opts{shift} || 0) + $shift;
+        my $name = "notes-$type" . ($shift ? sprintf('%+d', $shift) : '');
+        my $exif = sub { camera($make, $model, maker_notes($header, \@values, %opts, shift => $moved)) };
+        $files{"$name.jpg"} = sub { jpeg($exif->()) };
+        $files{"$name.tif"} = $exif if $type =~ /^(canon|olympus|unknown|panasonic)$/;
+    }
+}
+my $canon = sub { camera('Canon', 'Canon EOS 5D', maker_notes('', @_)) };
+$files{'notes-order.jpg'} = sub { jpeg($canon->(\@values, order => $big ? 'II' : 'MM')) };
+$files{'notes-cut.jpg'} = sub {
+    # (some values are after the end of the maker notes)
+    my $data = $canon->(\@values, shift => 0);
+    my $size = pack $big ? 'n n N' : 'v v V', 0x927c, 7, 0;
+    my $pos = index $data, substr $size, 0, 4;
+    substr($data, $pos + 4, 4) = u32(100);
+    return jpeg($data);
+};
+$files{'notes-text.jpg'} = sub { jpeg(camera('Some Company', 'Camera', entry(0x927c, 'undef', "Only some text\0"))) };
+$files{'notes-binary.jpg'} = sub { jpeg(camera('Some Company', 'Camera', entry(0x927c, 'undef', pack 'C*', map { $_ * 7 % 256 } 1 .. 300))) };
+$files{'notes-empty.jpg'} = sub { jpeg(camera('Canon', 'Canon EOS 5D', entry(0x927c, 'undef', "\0" x 40))) };
+$files{'notes-outside.jpg'} = sub { jpeg(camera('Canon', 'Canon EOS 5D', entry(0x927c, 'undef', 'x' x 40, offset => 5000))) };
+$files{'notes-one-bad.jpg'} = sub { jpeg($canon->([ @values[0 .. 2], entry(0xd0, 'long', [ 1 .. 8 ], offset => 60000), $values[4] ])) };
+$files{'notes-overlap.jpg'} = sub { jpeg($canon->([ @values[0 .. 2], entry(0xd0, 'long', [ 1 .. 8 ], offset => 150), $values[4] ])) };
 
 sub big_header { return ($big ? 'MM' : 'II') . u16(43, 8, 0) . u64(16) }
 sub big_tiff { my ($entries, $next) = @_; return big_header() . ifd(16, $entries, $next, 1) }
