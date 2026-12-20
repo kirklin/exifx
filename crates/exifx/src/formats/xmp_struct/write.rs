@@ -356,6 +356,9 @@ fn matching_structures(
     let mut deleted = Vec::new();
     let mut first: Option<PStr> = None;
     let Some(fields) = struct_table(&nv.tag) else { return (deleted, first) };
+    // (the paths of all previous fields are compared again if the structure isn't in a list,
+    // those of previous values too, as in ExifTool)
+    let mut candidates: Vec<PStr> = Vec::new();
     // all fields must match corresponding elements in the same
     // root structure for it to be deleted
     for val in values.iter().filter(|v| v.is_hash()) {
@@ -365,12 +368,11 @@ fn matching_structures(
             continue;
         }
         let mut num_matches: BTreeMap<PStr, usize> = BTreeMap::new();
-        let mut candidates: Vec<PStr> = Vec::new();
         for (p, (val, attrs)) in &wanted {
             if p.contains(&b' ') {
                 candidates = paths.iter().filter(|q| path::matches(q, p)).cloned().collect();
             } else {
-                candidates.push(p.clone()); // (previous fields are compared again, as in ExifTool)
+                candidates.push(p.clone());
             }
             for q in &candidates {
                 let Some(n) = path::match_start(q, path, path::Names::Same) else { continue };

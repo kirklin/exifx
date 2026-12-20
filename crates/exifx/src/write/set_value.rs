@@ -1203,21 +1203,17 @@ impl ExifTool {
             replace: job.req.opts.replace, // handle lists properly
             ..SetOpts::default()
         };
-        let mut value = val.clone();
+        // (this is the same variable for all expressions: Perl warns only once that it isn't a number)
+        let mut vars = Vars::val(val);
+        vars.set("tagInfo", &choice.tag);
         for Related { key, name, expr } in related {
-            let mut vars = Vars::val(value.clone());
-            vars.set("tagInfo", &choice.tag);
             vars.set_hash("opts", opts.to_hash());
             let result = self.eval_src(&expr, &mut vars);
             let mut warning = result.as_ref().err().cloned().or_else(globals::get_warning).filter(PStr::truthy);
-            if warning.as_ref().is_some_and(|w| rx!(r#"^Argument ".*" isn't numeric "#).is_match(w)) {
-                // (Perl warns only once about a value, and remembers its number)
-                value = value.map(|v| v.numify());
-            }
             if warning.is_none() {
                 // we wanted to do the eval in case there are side effect, but we
                 // don't want to write a value for a tag that is being deleted:
-                let val = result.unwrap_or_default().defined().filter(|_| val.is_some());
+                let val = result.unwrap_or_default().defined().filter(|_| !vars.get("val").is_undef());
                 let opts = vars.hash("opts").map_or_else(|| opts.clone(), |h| SetOpts::from_hash(&h.borrow()));
                 let req = Request {
                     opts,

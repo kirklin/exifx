@@ -299,3 +299,20 @@ exiftool -xmp-dc:source=x -xmp-dc:format= b.xmp; echo $?; cat b.xmp
 ### xmp-names-of-related-tags
 exiftool -v2 -tagsfromfile $IMAGES/XMP.xmp -Flash -o a.xmp | grep -v 'File[A-Za-z]*Date'; exiftool -s -XMP:all a.xmp
 exiftool -use MWG -v3 -tagsfromfile $IMAGES/IPTC.jpg -all:all -o b.xmp | grep 'WriteAlso\|^+'
+
+### xmp-related-tags-of-text
+# (Perl warns only once that a value isn't a number, so only the first of the related tags isn't written)
+exiftool -n -v3 -Flash=x a.xmp; echo $?; cat a.xmp
+exiftool -v3 -Composite:Flash-= a.xmp; echo $?
+exiftool -v2 '-Flash-={Mode=1.5}' a.xmp; echo $?; cat a.xmp
+
+### xmp-structures-by-several-values
+# (the fields of the previous values are compared with the following ones if the structure isn't in a list)
+exiftool -q -CreatorContactInfo='{CiAdrCity=x}' a.xmp
+exiftool '-CreatorContactInfo-={CiAdrCity=a}' '-CreatorContactInfo-={CiAdrCtry=b}' a.xmp; echo $?
+exiftool '-CreatorContactInfo-={CiAdrCity=a}' '-CreatorContactInfo-={CiAdrCtry=x}' a.xmp; echo $?; cat a.xmp
+
+### xmp-field-without-structure
+# (the path of a structure field that was written before is used for a flattened tag that is created later)
+exiftool -q '-LocationShown={CountryName=b}' b.xmp -execute -LocationCreatedCountryName+=a a.xmp \
+  -execute -LocationCreatedCountryName-=b a.xmp -execute -LocationCreatedCountryName-=a a.xmp -execute -s a.xmp -XMP:all; cat a.xmp

@@ -402,10 +402,8 @@ impl<'a> Changes<'a> {
                 self.skip_lists_with_language(tag, &found.langs, to);
             }
             // (match last index to put in same lang-alt list for Bag of lang-alt items)
-            let Some(at) = path::last_index(&to.path) else {
-                warn("Internal error: no list index!\n");
-                return Next::Done;
-            };
+            // (without an index, Perl executes the "next" in the arguments of "warn" before it warns)
+            let Some(at) = path::last_index(&to.path) else { return Next::Done };
             added = at;
         } else {
             // we are never overwriting, so we must be adding to a list
