@@ -935,3 +935,71 @@ fn free_entries(xref: &Xref) -> BTreeMap<i64, XrefEntry> {
     }
     free
 }
+
+/// (All expected values were made with ExifTool.)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::tag::TagInfo;
+
+    #[test]
+    fn values() {
+        let mut et = ExifTool::new();
+        let mut encode = |format: &str, val: &[u8]| {
+            let newline = PStr::from_static(b"\r\n");
+            let mut encoder = Encoder { crypt: None, newline: &newline, version: 1.1 };
+            encoder.value(&mut et, &val.into(), &format.into()).map(|v| v.to_string())
+        };
+        for (format, val, expected) in [
+            ("string", "abc", "(abc)"),
+            ("string", "a(b)\\c\td", "(a\\(b\\)\\\\c\td)"),
+            ("string", "a\nb", "<610a62>"),
+            ("string", "caf\u{e9}", "<feff00630061006600e9>"),
+            ("date", "2005:07:11 12:34:56.78-05:30", "(D:20050711123456-05'30')"),
+            ("date", "2005:07:11 12:34:56Z", "(D:20050711123456Z)"),
+            ("date", "2005:07:11", "(D:20050711)"),
+            ("date", "2005:07:11 12:34+01:00", "(D:200507111234+01'00')"),
+            ("integer", "12", "12"),
+            ("real", "1.5", "1.5"),
+        ] {
+            assert_eq!(encode(format, val.as_bytes()).as_deref(), Some(expected), "{format} {val}");
+        }
+        assert_eq!(encode("string", &[1; 41]), Some(format!("<{}\r\n01>", "01".repeat(40))));
+        assert_eq!(encode("name", b"a b"), None);
+        assert_eq!(encode("other", b"x"), None);
+    }
+
+    #[test]
+    fn checked_values() {
+        let mut et = ExifTool::new();
+        let mut check = |format: &str, val: &str| {
+            let info = TagInfo::new("Test");
+            info.set("Writable", format);
+            let mut val = Sv::from(val);
+            match check_pdf(&mut et, &info.into_ref(), &mut val) {
+                Some(e) => e.to_string(),
+                None => val.to_text(),
+            }
+        };
+        assert_eq!(check("string", "x\0"), "x\0");
+        assert_eq!(check("date", "2005"), "2005");
+        assert_eq!(check("date", "-3"), "Bad date format");
+        for val in ["2005", "-3", "+4\n"] {
+            assert_eq!(check("integer", val), val);
+            assert_eq!(check("real", val), val);
+        }
+        for val in ["x", ".", "-", "", "a\0"] {
+            assert_eq!(check("integer", val), "Not an integer");
+            assert_eq!(check("real", val), "Not a real number");
+        }
+        assert_eq!(check("integer", "1.5"), "Not an integer");
+        assert_eq!(check("real", ".5"), ".5");
+        assert_eq!(check("real", "1."), "1.");
+        for (val, expected) in [("-3", "true"), ("True", "true"), ("F", "false"), ("", "false"), ("0", "false")] {
+            assert_eq!(check("boolean", val), expected);
+        }
+        assert_eq!(check("name", "a b"), "a b");
+        assert_eq!(check("name", "a\0"), "Invalid PDF name");
+        assert_eq!(check("xx", "1"), "Invalid PDF format 'xx'");
+    }
+}
