@@ -221,11 +221,21 @@ mod sys {
         (seconds(usage.ru_utime), seconds(usage.ru_stime))
     }
 
+    #[cfg(not(target_os = "macos"))]
+    use libc::getgroups;
+
+    #[cfg(target_os = "macos")]
+    unsafe extern "C" {
+        /// All groups of the user. (The function with the usual name returns 16 at most.)
+        #[link_name = "getgroups$DARWIN_EXTSN"]
+        fn getgroups(size: libc::c_int, list: *mut libc::gid_t) -> libc::c_int;
+    }
+
     pub fn identity() -> [Sv; 4] {
         // SAFETY: these calls can't fail, and `getgroups` writes at most as many groups as the list can take
         let (user, effective, group, effective_group, groups) = unsafe {
-            let mut list = vec![0; usize::try_from(libc::getgroups(0, std::ptr::null_mut())).unwrap_or(0)];
-            let n = libc::getgroups(list.len() as libc::c_int, list.as_mut_ptr());
+            let mut list = vec![0; usize::try_from(getgroups(0, std::ptr::null_mut())).unwrap_or(0)];
+            let n = getgroups(list.len() as libc::c_int, list.as_mut_ptr());
             list.truncate(usize::try_from(n).unwrap_or(0));
             (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid(), list)
         };
