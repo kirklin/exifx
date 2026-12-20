@@ -321,8 +321,10 @@ impl<'a> Runner<'a> {
         o.err = err;
         let uses = |option: &str| t.args.contains(option);
         let mut changing = Changing::now();
-        changing.processing_time = uses("RequestAll") || uses("ProcessingTime");
-        if uses("RequestAll") || uses("SystemTags") || uses("Inode") {
+        // (a configuration file may set the options, too)
+        let all = uses("RequestAll") || uses("-config");
+        changing.processing_time = all || uses("ProcessingTime");
+        if all || uses("SystemTags") || uses("Inode") {
             changing.inodes = self.inodes();
         }
         changing.hide(&mut o.out);
