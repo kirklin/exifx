@@ -90,7 +90,8 @@ mod sys {
     }
 
     pub fn group(key: &UserKey) -> Option<Vec<Sv>> {
-        // SAFETY: see `user`. The list of members ends with a null pointer.
+        // SAFETY: see `user`. The list of members ends with a null pointer. (It isn't always aligned
+        // on macOS.)
         unsafe {
             let p = match key {
                 UserKey::Id(n) => libc::getgrgid(*n as libc::gid_t),
@@ -98,10 +99,14 @@ mod sys {
             };
             let p = p.as_ref()?;
             let mut members = Vec::new();
-            let mut m = p.gr_mem;
-            while !m.is_null() && !(*m).is_null() {
-                members.push(text(*m));
-                m = m.add(1);
+            let mut next = p.gr_mem;
+            while !next.is_null() {
+                let name = next.read_unaligned();
+                if name.is_null() {
+                    break;
+                }
+                members.push(text(name));
+                next = next.add(1);
             }
             let members = Sv::join(" ", &members);
             Some(vec![text(p.gr_name), text(p.gr_passwd), Sv::Int(p.gr_gid.into()), members.into()])
@@ -168,5 +173,19 @@ mod tests {
         assert_eq!(user(&UserKey::Name(b"root".to_vec()))[2].to_int(), 0);
         assert!(user(&UserKey::Name(b"no such user".to_vec())).is_empty());
         assert_eq!(group(&UserKey::Id(0))[2].to_int(), 0);
+    }
+
+    #[test]
+    fn groups_with_members() {
+        for id in 0..500 {
+            let g = group(&UserKey::Id(id));
+            if g.is_empty() {
+                continue;
+            }
+            assert_eq!((g.len(), g[2].to_int()), (4, id));
+            // (groups are found by name as well, unless there are several with the same name)
+            let same = group(&UserKey::Name(g[0].to_pstr().to_vec()));
+            assert!(same[2].to_int() != id || same[3].to_pstr() == g[3].to_pstr());
+        }
     }
 }
