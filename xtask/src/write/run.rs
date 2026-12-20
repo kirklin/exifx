@@ -21,6 +21,22 @@ pub const BLOCK: usize = 500;
 /// Name of the temporary directories, followed by the number of the process.
 const TEMPORARY: &str = "exifx-write-";
 
+/// Split tests into blocks of about `size`. If possible, the tests of a session stay together,
+/// because the result of a command may depend on those before it.
+pub fn blocks<T>(tests: &[T], size: usize, session: impl Fn(&T) -> usize) -> Vec<&[T]> {
+    let mut out = Vec::new();
+    let mut rest = tests;
+    while rest.len() > size {
+        let is_border = |n: &usize| session(&rest[*n - 1]) != session(&rest[*n]);
+        let end = (size..rest.len().min(2 * size)).find(is_border).unwrap_or(size);
+        let (block, more) = rest.split_at(end);
+        out.push(block);
+        rest = more;
+    }
+    out.push(rest);
+    out
+}
+
 /// Directories where the tests run.
 pub struct Dirs {
     /// Removed at the end
@@ -111,7 +127,7 @@ fn remove_abandoned() {
 pub fn exiftool(hash_seed: u32) -> Command {
     let mut c = Command::new(util::perl().get_program());
     c.arg(util::exiftool_dir().join("exiftool"));
-    c.env_clear().env("PERL_HASH_SEED", hash_seed.to_string()).env("PERL_PERTURB_KEYS", hash_seed.to_string());
+    c.env_clear().env("PERL_HASH_SEED", hash_seed.to_string()).env("PERL_PERTURB_KEYS", (hash_seed % 3).to_string());
     c.envs(util::perl_modules().iter().map(|(name, path)| (name, path)));
     c
 }
@@ -509,6 +525,15 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_blocks() {
+        // sessions of three tests, and a long one
+        let tests: Vec<usize> = (0..30).map(|i| if i < 15 { i / 3 } else { 9 }).collect();
+        let sizes: Vec<usize> = blocks(&tests, 4, |t| *t).iter().map(|b| b.len()).collect();
+        assert_eq!(sizes, [6, 6, 4, 4, 4, 4, 2]);
+        assert_eq!(blocks(&[1, 2], 4, |t| *t), [[1, 2]]);
+    }
 
     #[test]
     fn dates() {

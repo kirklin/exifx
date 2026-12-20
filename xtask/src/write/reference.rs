@@ -2,7 +2,7 @@
 //! The results of ExifTool. They are kept as checksums, so that those of hundreds of thousands
 //! of tests can be loaded in a moment.
 
-use super::run::{BLOCK, Dirs, Outcome, Progress, Runner, exiftool};
+use super::run::{BLOCK, Dirs, Outcome, Progress, Runner, blocks, exiftool};
 use super::{Opts, Test, command_line};
 use crate::util;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -152,7 +152,7 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Pro
     let texts = Mutex::new(HashMap::new());
     let run = |order: &[usize], pass: u32| {
         let command = move || exiftool(pass);
-        let blocks: Vec<&[usize]> = order.chunks(BLOCK / 4).collect();
+        let blocks = blocks(order, BLOCK / 4, |i| tests[*i].session);
         let runners: Vec<Mutex<Option<Runner>>> = (0..o.jobs).map(|_| Mutex::new(None)).collect();
         let results = util::parallel(blocks.len(), o.jobs, |b, worker| {
             let Ok(mut runner) = runners[worker].lock() else { return Vec::new() };

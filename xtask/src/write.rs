@@ -13,7 +13,7 @@ mod run;
 use crate::util;
 use reference::{Cache, Record, reference};
 use report::Report;
-use run::{Dirs, Progress, Runner, exifx};
+use run::{Dirs, Progress, Runner, blocks, exifx};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -175,11 +175,15 @@ pub fn main(args: &[String]) -> bool {
     };
     let started = Instant::now();
     let one = o.view && !o.numbers.is_empty();
-    let results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
+    let mut results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
+    let random = accept_random(&o, &tests, &known, &dirs, &program, &mut results);
     let time = started.elapsed();
     let r =
         Report { o: &o, tests: &tests, known: &known, results: &results, dirs: &dirs, program: &program, skipped };
     let ok = one || r.print(time);
+    if random > 0 {
+        println!("{random} of the results are random in ExifTool, and that of exifx is one of them");
+    }
     r.details();
     ok
 }
@@ -406,18 +410,22 @@ fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (V
 type Results = Vec<Option<(u64, u64, Option<String>)>>;
 
 fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, program: &Path) -> Results {
-    let block = 50;
+    let blocks = blocks(tests, 50, |t| t.session);
     let (command, reference) = (|| exifx(program), || run::exiftool(0));
     let runners: Vec<Mutex<Option<Runner>>> = (0..o.jobs).map(|_| Mutex::new(None)).collect();
     println!("Running {} tests", tests.len());
     let progress = Progress::new(tests.len());
-    let results = util::parallel(tests.len().div_ceil(block), o.jobs, |b, worker| {
+    let results = util::parallel(blocks.len(), o.jobs, |b, worker| {
         let mut runner = runners[worker].lock().unwrap_or_else(|e| e.into_inner());
         let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
-        let range = b * block..((b + 1) * block).min(tests.len());
         let mut perl = None;
         let mut run = |t: &Test| {
             let k = known.get(&t.key).filter(|k| k.is_usable(t))?;
+            // (ExifTool has also run this test together with the others, and those after it may
+            // depend on that)
+            if k.is_alone() && !t.is_alone() {
+                runner.run(t, false);
+            }
             let alone = t.is_alone() || k.is_alone();
             let r = runner.run(t, alone);
             let (mut text, files) = r.hashes();
@@ -431,10 +439,50 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
             }
             Some((text, files, r.end))
         };
-        progress.add(range.len());
-        tests[range].iter().map(&mut run).collect::<Vec<_>>()
+        progress.add(blocks[b].len());
+        blocks[b].iter().map(&mut run).collect::<Vec<_>>()
     });
     results.into_iter().flatten().collect()
+}
+
+/// Some results of ExifTool depend on the order of its hashes, which is different each time. Run the
+/// tests that have failed again with other orders, and accept the result of exifx if ExifTool
+/// can have the same one. Returns the number of these tests.
+fn accept_random(
+    o: &Opts,
+    tests: &[Test],
+    known: &HashMap<u64, Record>,
+    dirs: &Dirs,
+    program: &Path,
+    results: &mut Results,
+) -> usize {
+    /// This is slow, and pointless if something is wrong in general.
+    const MOST: usize = 300;
+    let is_wrong = |i: &usize| match (&results[*i], known.get(&tests[*i].key)) {
+        (Some((text, files, end)), Some(k)) => end.is_none() && (*text, *files) != (k.text, k.files),
+        _ => false,
+    };
+    let wrong: Vec<usize> = (0..results.len()).filter(is_wrong).collect();
+    if wrong.len() > MOST {
+        return 0;
+    }
+    let earlier: &Results = results;
+    let is_random = util::parallel(wrong.len(), o.jobs, |n, worker| {
+        let t = &tests[wrong[n]];
+        let dir = dirs.worker(&format!("random{worker}"));
+        let own = Runner::new(dir.clone(), &|| exifx(program)).run(t, true).hashes();
+        // (if the result isn't the same as together with other tests, something is wrong with exifx)
+        let is_same = earlier[wrong[n]].as_ref().is_some_and(|(text, files, _)| (*text, *files) == own);
+        is_same && (2..14).any(|seed| Runner::new(dir.clone(), &|| run::exiftool(seed)).run(t, true).hashes() == own)
+    });
+    let mut count = 0;
+    for (i, _) in wrong.iter().zip(is_random).filter(|(_, r)| *r) {
+        if let Some(k) = known.get(&tests[*i].key) {
+            results[*i] = Some((k.text, k.files, None));
+            count += 1;
+        }
+    }
+    count
 }
 
 /// The commands of a test, as they would be typed.
