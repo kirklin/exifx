@@ -34,6 +34,8 @@ pub struct Globals {
     /// `%static_vars`: options needed by functions that have no object.
     pub keep_utc_time: Sv,
     pub system_time_res: i64,
+    /// `$static_vars{OverrideFileDescription}`: descriptions by file extension.
+    pub file_descriptions: FxHashMap<PStr, &'static str>,
     /// `$evalWarning`
     pub eval_warning: Option<PStr>,
     /// `%Image::ExifTool::UserDefined`: table name => tag definitions.

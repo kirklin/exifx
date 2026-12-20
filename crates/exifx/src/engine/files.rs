@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Access to the file system.
+//!
+//! File names are byte strings in the encoding of the `CharsetFileName` option. Without
+//! this option they are passed to the system as they are, except on Windows, where they
+//! are UTF-8.
 
+use super::charset::TextOrder;
 use super::raf::Raf;
 use super::ExifTool;
 use crate::perl::PStr;
-use std::fs::File;
-use std::io;
-use std::path::PathBuf;
+use std::fs::{File, Metadata};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 
 /// How a file is opened.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -16,6 +22,13 @@ pub enum Mode {
     /// Read and write an existing file.
     Update,
     Append,
+}
+
+/// `IsPC()`: is this a system where a path may start with a drive or a network name?
+///
+/// @perl Image::ExifTool::IsPC
+pub const fn is_pc() -> bool {
+    cfg!(any(windows, target_os = "cygwin"))
 }
 
 /// Path for a file name, which can have any encoding.
@@ -32,7 +45,7 @@ pub fn path(name: &[u8]) -> PathBuf {
 }
 
 /// Name of a path as a byte string.
-pub fn path_bytes(p: &std::path::Path) -> PStr {
+pub fn path_bytes(p: &Path) -> PStr {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -59,15 +72,171 @@ pub fn errno_text(e: &io::Error) -> String {
 ///
 /// @perl Image::ExifTool::SplitFileName
 pub fn split_file_name(file: &PStr) -> (PStr, PStr) {
-    let _ = file;
-    (PStr::EMPTY, file.clone()) // TODO(port)
+    (dir_name(file, cfg!(windows)).into(), base_name(file, cfg!(windows)).into())
+}
+
+/// Is this a path separator? With `dos`, the rules of Windows are used.
+fn is_sep(b: u8, dos: bool) -> bool {
+    b == b'/' || (dos && b == b'\\')
+}
+
+/// `File::Basename::fileparse($path)`: directory with trailing separator, and name.
+fn file_parse(path: &[u8], dos: bool) -> (Vec<u8>, &[u8]) {
+    let end = path.iter().rposition(|&b| is_sep(b, dos) || (dos && b == b':')).map_or(0, |i| i + 1);
+    let mut dir = path[..end].to_vec();
+    if dos && !dir.last().is_some_and(|&b| is_sep(b, true)) {
+        dir.extend_from_slice(b".\\");
+    } else if dir.is_empty() {
+        dir.extend_from_slice(b"./");
+    }
+    (dir, &path[end..])
+}
+
+/// Remove trailing separators unless there is nothing else (or only a drive).
+fn strip_trailing_sep(path: &[u8], dos: bool) -> &[u8] {
+    let n = path.iter().rposition(|&b| !is_sep(b, dos)).map_or(0, |i| i + 1);
+    match path.get(n) {
+        // keep the first separator
+        Some(_) if n == 0 || (dos && path[n - 1] == b':') => &path[..n + 1],
+        _ => &path[..n],
+    }
+}
+
+/// `File::Basename::basename($path)`
+fn base_name(path: &[u8], dos: bool) -> Vec<u8> {
+    let (dir, name) = file_parse(strip_trailing_sep(path, dos), dos);
+    if name.is_empty() { dir } else { name.to_vec() }
+}
+
+/// `File::Basename::dirname($path)`
+fn dir_name(path: &[u8], dos: bool) -> Vec<u8> {
+    let (dir, name) = file_parse(path, dos);
+    let dir = strip_trailing_sep(&dir, dos);
+    if !name.is_empty() {
+        return dir.to_vec();
+    }
+    let (dir, _) = file_parse(dir, dos);
+    strip_trailing_sep(&dir, dos).to_vec()
+}
+
+/// Access, modification and creation times of a file in seconds since 1970. The last one
+/// is the time of the last change of the inode except on Windows.
+pub fn file_times(m: &Metadata) -> (f64, f64, f64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (m.atime() as f64, m.mtime() as f64, m.ctime() as f64)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILETIME is in 100 ns intervals since 0:00 UTC Jan 1, 1601
+        // (89 leap years between 1601 and 1970)
+        let unix = |t: u64| t as f64 * 1e-7 - ((1970 - 1601) * 365 + 89) as f64 * 24.0 * 3600.0;
+        (unix(m.last_access_time()), unix(m.last_write_time()), unix(m.creation_time()))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let unix = |t: io::Result<std::time::SystemTime>| {
+            t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs() as f64)
+        };
+        (unix(m.accessed()), unix(m.modified()), unix(m.created()))
+    }
+}
+
+/// Output of a command. The process is finished when this is dropped.
+struct Pipe(Child);
+
+impl Pipe {
+    fn open(command: &[u8]) -> io::Result<Pipe> {
+        let command = path(command);
+        #[cfg(not(windows))]
+        let mut c = Command::new("/bin/sh");
+        #[cfg(not(windows))]
+        c.arg("-c").arg(command);
+        #[cfg(windows)]
+        let mut c = Command::new("cmd");
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::raw_arg(c.arg("/x").arg("/d").arg("/c"), command);
+        c.stdout(Stdio::piped()).spawn().map(Pipe)
+    }
+}
+
+impl Read for Pipe {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.stdout.as_mut().map_or(Ok(0), |out| out.read(buf))
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        // (the command gets an error if it tries to write more)
+        drop(self.0.stdout.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// The standard input or output as a file.
+fn standard_stream(mode: Mode) -> io::Result<File> {
+    #[cfg(windows)]
+    use std::os::windows::io::AsHandle;
+    #[cfg(not(windows))]
+    use std::os::fd::AsFd;
+    macro_rules! dup {
+        ($s:expr) => {{
+            #[cfg(windows)]
+            let h = $s.as_handle().try_clone_to_owned()?;
+            #[cfg(not(windows))]
+            let h = $s.as_fd().try_clone_to_owned()?;
+            h.into()
+        }};
+    }
+    Ok(match mode {
+        Mode::Read => dup!(io::stdin()),
+        Mode::Write | Mode::Append => dup!(io::stdout()),
+        Mode::Update => return Err(io::ErrorKind::NotFound.into()),
+    })
 }
 
 impl ExifTool {
-    /// `$self->Open($file, $mode)`
+    /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
+    /// `CharsetFileName` option. (The options for wide characters and long paths of
+    /// Windows aren't needed: this always works.)
+    ///
+    /// @perl Image::ExifTool::EncodeFileName
+    /// @perl Image::ExifTool::WindowsLongPath
+    pub fn encode_file_name(&mut self, file: &PStr) -> PathBuf {
+        // (nothing after a null can be part of the name)
+        let file = file.split(|&b| b == 0).next().map(PStr::from).unwrap_or_default();
+        if file == "-" || file.is_ascii() {
+            return path(&file);
+        }
+        let charset = self.options.charset_file_name.clone();
+        if charset.truthy() {
+            // recode as UTF-8 if necessary
+            let name = self.decode_to(
+                &file,
+                Some(&charset.to_text()),
+                TextOrder::Current,
+                Some("UTF8"),
+                TextOrder::Current,
+            );
+            return path(&name);
+        }
+        if cfg!(windows) && charset.is_undef() && super::charset::is_utf8(&file, false) < 0 {
+            self.warn("FileName encoding must be specified");
+        }
+        path(&file)
+    }
+
+    /// `$self->Open($file, $mode)`: open a file. "-" is the standard input or output.
     ///
     /// @perl Image::ExifTool::Open
     pub fn open(&mut self, name: &PStr, mode: Mode) -> io::Result<File> {
+        self.delete("TRUST_PIPE");
+        if *name == "-" {
+            return standard_stream(mode);
+        }
         let mut o = File::options();
         match mode {
             Mode::Read => o.read(true),
@@ -75,34 +244,178 @@ impl ExifTool {
             Mode::Update => o.read(true).write(true),
             Mode::Append => o.append(true).create(true),
         };
-        o.open(path(name)) // TODO(port)
+        o.open(self.encode_file_name(name))
     }
 
-    /// Open a file for reading.
+    /// Open a file for reading. This may also be the output of a command ("cmd |") if the
+    /// `TRUST_PIPE` member is set.
     pub fn open_raf(&mut self, name: &PStr) -> io::Result<Raf> {
-        self.open(name, Mode::Read).map(Raf::from_file)
+        let trusted = self.flag("TRUST_PIPE");
+        self.delete("TRUST_PIPE");
+        if *name == "-" {
+            return Ok(Raf::stdin());
+        }
+        match name.strip_suffix(b"|") {
+            Some(command) if trusted => Ok(Raf::from_reader(Box::new(Pipe::open(command)?))),
+            _ => self.open(name, Mode::Read).map(Raf::from_file),
+        }
     }
 
-    /// `$self->Exists($file)`
+    /// `$self->Exists($file, $writing)`: does a file exist?
     ///
     /// @perl Image::ExifTool::Exists
-    pub fn exists(&mut self, name: &PStr) -> bool {
-        path(name).exists() // TODO(port)
+    pub fn exists(&mut self, name: &PStr, writing: bool) -> bool {
+        let p = self.encode_file_name(name);
+        if writing {
+            // (named pipes already exist, but we pretend that they don't
+            //  so we will be able to write them)
+            return (p.exists() || p.is_symlink()) && !is_fifo(&p);
+        }
+        p.exists()
     }
 
     /// `$self->IsDirectory($file)`
     ///
     /// @perl Image::ExifTool::IsDirectory
     pub fn is_directory(&mut self, name: &PStr) -> bool {
-        path(name).is_dir()
+        self.encode_file_name(name).is_dir()
     }
 
     /// `$self->CreateDirectory($file)`: create the directory for a file if necessary.
-    /// Returns true if a directory was created.
+    /// Returns true if a directory was created, or an error message.
     ///
     /// @perl Image::ExifTool::CreateDirectory
     pub fn create_directory(&mut self, file: &PStr) -> Result<bool, PStr> {
-        let _ = file;
-        Ok(false) // TODO(port)
+        let mut created = false;
+        let end = file.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1); // (without file name)
+        let dir = file.slice(..end);
+        if dir.is_empty() || self.is_directory(&dir) {
+            return Ok(false);
+        }
+        // create each directory of the path that doesn't exist
+        for (i, _) in dir.iter().enumerate().filter(|&(i, &b)| b == b'/' && i > 0 && dir[i - 1] != b'/') {
+            let part = dir.slice(..i);
+            // don't try to create a network drive root directory
+            let is_network_root = is_pc() && part.starts_with(b"//") && !part[2..].contains(&b'/');
+            if self.is_directory(&part) || is_network_root {
+                continue;
+            }
+            if std::fs::create_dir(self.encode_file_name(&part)).is_err() {
+                return Err([b"Error creating directory ", &part[..]].concat().into());
+            }
+            created = true;
+        }
+        Ok(created)
+    }
+
+    /// `$self->GetFileTime($file)`: access, modification and creation times, in seconds
+    /// since 1970.
+    ///
+    /// @perl Image::ExifTool::GetFileTime
+    pub fn get_file_time(&mut self, file: &PStr) -> Option<(f64, f64, f64)> {
+        let meta = match self.open(file, Mode::Read) {
+            Ok(f) => f.metadata(),
+            Err(e) if !self.is_directory(file) => Err(e),
+            Err(_) => std::fs::metadata(self.encode_file_name(file)),
+        };
+        match meta {
+            Ok(m) => Some(file_times(&m)),
+            Err(_) => {
+                self.warn([b"GetFileTime error for '", &file[..], b"'"].concat());
+                None
+            }
+        }
+    }
+}
+
+/// `-p $path`: is this a named pipe?
+fn is_fifo(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata(p).is_ok_and(|m| m.file_type().is_fifo())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = p;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_names() {
+        // path, dirname, basename; then the same for Windows
+        for (path, dir, name, dos_dir, dos_name) in [
+            ("", ".", "./", ".", ".\\"),
+            ("/", "/", "/", "/", "/"),
+            ("//", "/", "/", "/", "/"),
+            ("a", ".", "a", ".", "a"),
+            ("a//", ".", "a", ".", "a"),
+            ("/a", "/", "a", "/", "a"),
+            ("a//b//", "a", "b", "a", "b"),
+            ("./a", ".", "a", ".", "a"),
+            ("../", ".", "..", ".", ".."),
+            ("a/b/c.d", "a/b", "c.d", "a/b", "c.d"),
+            ("C:", ".", "C:", "C:.", "C:.\\"),
+            ("C:a", ".", "C:a", "C:.", "a"),
+            ("C:\\", ".", "C:\\", "C:\\", "C:\\"),
+            ("C:\\a", ".", "C:\\a", "C:\\", "a"),
+            ("C:\\a\\b.c", ".", "C:\\a\\b.c", "C:\\a", "b.c"),
+            ("C:/a/b", "C:/a", "b", "C:/a", "b"),
+            ("\\\\srv\\share\\x", ".", "\\\\srv\\share\\x", "\\\\srv\\share", "x"),
+            ("a/b\\", "a", "b\\", "a", "b"),
+            ("a\n/b\n", "a\n", "b\n", "a\n", "b\n"),
+        ] {
+            let split = |dos| (PStr::from(dir_name(path.as_bytes(), dos)), PStr::from(base_name(path.as_bytes(), dos)));
+            assert_eq!(split(false), (dir.into(), name.into()), "{path}");
+            assert_eq!(split(true), (dos_dir.into(), dos_name.into()), "{path}");
+        }
+    }
+
+    #[test]
+    fn files_and_directories() {
+        let mut et = ExifTool::new();
+        let tmp = std::env::temp_dir().join(format!("exifx_files_{}", std::process::id()));
+        let name = |n: &str| path_bytes(&tmp.join(n));
+        assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(true));
+        assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(false));
+        assert!(et.is_directory(&name("a/b")) && et.exists(&name("a/b"), false));
+        assert!(!et.exists(&name("a/b/c.txt"), true));
+        let mut f = et.open(&name("a/b/c.txt"), Mode::Write).unwrap();
+        io::Write::write_all(&mut f, b"text").unwrap();
+        drop(f);
+        assert!(et.exists(&name("a/b/c.txt"), true) && !et.is_directory(&name("a/b/c.txt")));
+        assert_eq!(et.open_raf(&name("a/b/c.txt")).unwrap().read(10), "text");
+        let (_, time, _) = et.get_file_time(&name("a/b/c.txt")).unwrap();
+        assert!(time > 1.7e9);
+        assert!(et.get_file_time(&name("a/b")).is_some());
+        let err = et.create_directory(&name("a/b/c.txt/d/e")).unwrap_err();
+        assert_eq!(err[..], [b"Error creating directory ", &name("a/b/c.txt")[..]].concat());
+        assert!(et.get_file_time(&name("x")).is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pipes() {
+        let mut et = ExifTool::new();
+        assert!(et.open_raf(&"echo hello |".into()).is_err());
+        et.set("TRUST_PIPE", 1);
+        let raf = et.open_raf(&"echo hello |".into()).unwrap();
+        assert_eq!(raf.read(100), "hello\n");
+        assert!(!et.flag("TRUST_PIPE"));
+        assert!(et.open_raf(&"echo hello |".into()).is_err());
+    }
+
+    #[test]
+    fn encoded_names() {
+        let mut et = ExifTool::new();
+        assert_eq!(et.encode_file_name(&"caf\u{e9}".into()), PathBuf::from("caf\u{e9}"));
+        et.options.charset_file_name = "Latin".into();
+        assert_eq!(et.encode_file_name(&PStr::from(&b"caf\xe9"[..])), PathBuf::from("caf\u{e9}"));
     }
 }
