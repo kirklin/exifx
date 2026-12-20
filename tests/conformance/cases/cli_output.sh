@@ -47,8 +47,8 @@ cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg
 exiftool -w csv -csv -make a.jpg b.jpg; echo $?
 
 ### w-verbose
-cp $IMAGES/Canon.jpg a.jpg; exiftool -w txt -v a.jpg; echo $?
-exiftool -w htm -htmldump a.jpg; echo $?
+cp $IMAGES/Canon.jpg a.jpg; exiftool -w txt -v a.jpg; echo $?; grep -v 'File.*Date' a.txt; rm a.txt
+exiftool -w htm -htmldump a.jpg; echo $?; grep -v 'File.*Date' a.htm | cksum; rm a.htm
 
 ### w-binary
 cp $IMAGES/Canon.jpg a.jpg; exiftool -b -thumbnailimage -w jpg a.jpg; echo $?

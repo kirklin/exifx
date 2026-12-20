@@ -292,3 +292,7 @@ exiftool -csv -artist=x a.jpg; echo $?
 
 ### execute-write-read
 cp $IMAGES/Writer.jpg a.jpg; exiftool -artist=x a.jpg -execute -s -artist a.jpg -execute -artist= a.jpg -execute -f -s -artist a.jpg; echo $?
+
+### out-types
+for o in x.insv x.mp4 x.arq x.avi x.wav x.zip x.exe x.3fr x.pdf x.nosuch x.xmp; do
+  exiftool -o $o -make=x $IMAGES/Canon.jpg; echo "$o $?"; done; ls

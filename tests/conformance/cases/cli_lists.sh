@@ -7,7 +7,9 @@ exiftool -listg2
 exiftool -listg3
 
 ### list-groups-others
-for i in 4 5 6 7 8 9; do echo "[$i]"; exiftool -listg$i; echo $?; done
+for i in 4 5 6 8 9; do echo "[$i]"; exiftool -listg$i; echo $?; done
+# (the order of names that are equal except for their case is random)
+exiftool -listg7 | tr ' ' '\n' | sort | cksum
 
 ### list-delete-groups
 exiftool -listd
@@ -46,7 +48,7 @@ exiftool -list -EXIF:Time:all | head -20
 exiftool -q -listd; exiftool -q -listg2
 
 ### list-group-option
-exiftool -list -g; exiftool -list -d; exiftool -list -f | head -2; exiftool -list -r | head -2; exiftool -list -wf | head -2
+for o in -g -f -r -wf -d -w; do echo "[$o]"; exiftool -list $o > out; echo $?; head -2 out; done; rm out
 
 ### list-and-files
 exiftool -listd -s -make $IMAGES/Canon.jpg; echo $?

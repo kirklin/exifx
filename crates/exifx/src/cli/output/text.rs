@@ -51,19 +51,19 @@ impl Printer<'_> {
             s
         };
         let line = if self.cmd.tab_format {
-            if format > 1 {
-                // all values of a file in one row
-                match &mut self.row {
-                    Some(row) => {
-                        row.push(b'\t');
-                        row.extend_from_slice(&val);
-                    }
-                    None => self.row = Some(val.to_vec()),
-                }
-                return;
+            let names = [group, id.as_ref()].into_iter().flatten();
+            let names: Vec<u8> = names.flat_map(|s| cat![s, "\t"]).collect();
+            if format <= 1 {
+                cat![names, desc, "\t", val, "\n"]
+            } else {
+                // all values of a file are printed in one row at the end
+                // (but the groups and IDs are printed immediately)
+                self.row = Some(match self.row.take() {
+                    Some(row) => cat![row, "\t", val],
+                    None => val.to_vec(),
+                });
+                names
             }
-            let columns = [group, id.as_ref(), Some(&desc), Some(&val)];
-            cat![columns.into_iter().flatten().cloned().collect::<Vec<PStr>>().join(&b'\t'), "\n"]
         } else if format < 0 {
             cat![start("[", "] "), desc, "\n      ", val, "\n"]
         } else if format <= 1 {

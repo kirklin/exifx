@@ -177,6 +177,12 @@ pub(crate) fn is_all(name: &[u8]) -> bool {
     name == b"*" || name.eq_ignore_ascii_case(b"all")
 }
 
+/// `/^[-\w]+$/` ("$" also matches before a newline at the end)
+fn is_name(tag: &[u8]) -> bool {
+    let name = tag.strip_suffix(b"\n").unwrap_or(tag);
+    !name.is_empty() && name.iter().all(|&b| is_name_char(b))
+}
+
 /// `[-\w]`: may this character be part of a tag or group name?
 fn is_name_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
@@ -1150,7 +1156,7 @@ impl ExifTool {
                 // (but be sure not to match temporary ValueConv entries like "Tag #")
                 let same = |k: &&PStr| match_key(k, true, |n| n.eq_ignore_ascii_case(&tag));
                 matches = keys.iter().filter(same).cloned().collect();
-            } else if !tag.is_empty() && tag.iter().all(|&b| is_name_char(b)) {
+            } else if is_name(&tag) {
                 // find first matching value
                 matches.extend(keys.iter().find(|k| k.eq_ignore_ascii_case(&tag)).cloned());
             } else {

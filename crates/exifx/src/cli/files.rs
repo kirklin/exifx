@@ -220,10 +220,9 @@ impl Command {
     ///
     /// @perl main::AcceptFile
     fn accept_file(&self, file: &[u8]) -> Accept {
-        let ext = match file.iter().rposition(|&b| b == b'.') {
-            Some(i) => file[i + 1..].to_ascii_uppercase(),
-            None => Vec::new(),
-        };
+        // /^.*\.(.+)$/ (so this is "b." for "a.b.")
+        let period = file.split_last().and_then(|(_, start)| start.iter().rposition(|&b| b == b'.'));
+        let ext = period.map(|i| file[i + 1..].to_ascii_uppercase()).unwrap_or_default();
         match self.filter_ext.get(&ext[..]).or_else(|| self.filter_ext.get(&b"*"[..])) {
             Some(true) => Accept::Specifically,
             Some(false) => Accept::No,
@@ -387,6 +386,7 @@ mod tests {
         assert_eq!(cmd.accept_file(b"a.jpg"), Accept::Specifically);
         assert_eq!(cmd.accept_file(b"a.png"), Accept::No);
         assert_eq!(cmd.accept_file(b"jpg"), Accept::No);
+        assert_eq!(cmd.accept_file(b"a.jpg."), Accept::No);
         cmd.filter_flag = 4;
         assert_eq!(cmd.accept_file(b"a.png"), Accept::ByDefault);
         cmd.filter_ext.insert("*".into(), false);

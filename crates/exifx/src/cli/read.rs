@@ -41,6 +41,16 @@ pub fn error_info(et: &mut ExifTool) -> Info {
 /// What was read from a file: the values, and all tag keys in the order they are printed.
 pub type Found = (Info, Vec<PStr>);
 
+/// The names of the file that is processed.
+struct Names {
+    /// File on the command line or in a directory.
+    orig: PStr,
+    /// File that is read, which may be another one (`-srcfile`).
+    file: PStr,
+    /// What is opened to read it: a command if it is compressed.
+    src: PStr,
+}
+
 impl Command {
     /// Read the information of a file and print it, or write the file.
     ///
@@ -58,8 +68,9 @@ impl Command {
         let Some(src) = self.source(et, &file) else { return };
 
         let mut found: Option<Found> = None;
+        let mut found_tags = Vec::new();
         if !self.conditions.is_empty() {
-            let src = self.source_or_stdin(&src, self.is_writing());
+            let src = self.infile(&src, self.is_writing());
             let Some(info) = self.check_conditions(et, src, &file) else {
                 if self.verbose() != 0 {
                     self.progress(&self.vout.clone(), cat!["-------- ", file, " (failed condition)"]);
@@ -68,6 +79,7 @@ impl Command {
                 self.count.failed += 1;
                 return;
             };
+            found_tags = info.1.clone();
             found = self.reusable_info(et, &file, info);
         } else if let Some(json) = file.strip_prefix(b"@JSON:") {
             // read JSON file from command line
@@ -113,7 +125,8 @@ impl Command {
             return;
         }
         self.print_file_name(&file);
-        let Some((info, tags)) = self.extract(et, &file, orig, &src, found) else { return };
+        let names = Names { orig: orig.clone(), file: file.clone(), src };
+        let Some((info, tags)) = self.extract(et, &names, found, found_tags) else { return };
         let mut line_count = 0;
         if let Some(t) = &text {
             // all done now if we already wrote output text file (eg. verbose option)
@@ -213,11 +226,6 @@ impl Command {
         Some(cat![program, " -dc \"", file, "\" |"].into())
     }
 
-    /// The standard input is read only once.
-    fn source_or_stdin(&mut self, src: &PStr, buffer_stdin: bool) -> Source {
-        self.infile(src, buffer_stdin)
-    }
-
     /// Decide if the information that was read for a condition can also be printed.
     fn reusable_info(&mut self, et: &mut ExifTool, file: &PStr, (info, tags): Found) -> Option<Found> {
         // can't make use of the information if verbose because we must reprocess
@@ -305,15 +313,15 @@ impl Command {
         }
     }
 
-    /// Extract the information, unless this was already done for a condition. `None` if the file
-    /// can't be compared with the other one (`-diff`).
+    /// Extract the information, unless this was already done for a condition. `found_tags` are
+    /// the tags that were found then. `None` if the file can't be compared with the other
+    /// one (`-diff`).
     fn extract(
         &mut self,
         et: &mut ExifTool,
-        file: &PStr,
-        orig: &PStr,
-        src: &PStr,
+        names: &Names,
         found: Option<Found>,
+        found_tags: Vec<PStr>,
     ) -> Option<Found> {
         if let Some(found) = found {
             if !self.tags.is_empty() && self.print_format.is_empty() {
@@ -323,7 +331,7 @@ impl Command {
         }
         // request specified tags unless using print format option
         let duplicates = et.option("Duplicates");
-        let mut tags = Vec::new();
+        let mut tags = found_tags;
         if self.print_format.is_empty() {
             tags = self.tags.clone();
         } else {
@@ -341,12 +349,12 @@ impl Command {
             }
         }
         if let Some(diff) = self.diff.clone() {
-            let file2 = filename_sprintf(&diff, orig, &TagParts::default());
-            if !self.read_other_file(et, file, &file2) {
+            let file2 = filename_sprintf(&diff, &names.orig, &TagParts::default());
+            if !self.read_other_file(et, &names.file, &file2) {
                 return None;
             }
         }
-        let src = self.source_or_stdin(src, false);
+        let src = self.infile(&names.src, false);
         let info = image_info(et, src, &mut tags, &[]);
         et.set_option("Duplicates", duplicates);
         Some((info, tags))

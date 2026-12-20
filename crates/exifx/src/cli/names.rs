@@ -108,7 +108,8 @@ pub fn filename_sprintf(fmt: &PStr, file: &PStr, extra: &TagParts) -> PStr {
     if !has_name_codes(fmt) {
         return fmt.clone();
     }
-    let p = split_name(file);
+    let file = clean_filename(file.clone()); // make sure we are using forward slashes
+    let p = split_name(&file);
     // (a "." at the end isn't an extension)
     let ext_only = p.ext.get(1..).unwrap_or(&[]);
     let mut out: Vec<u8> = Vec::new();

@@ -335,7 +335,7 @@ impl Command {
             match filetype::can_write(&out) {
                 Some(true) => {}
                 result => {
-                    if result == Some(false) && filetype::is_extension_only(&file_type) {
+                    if result == Some(false) {
                         file_type = filetype::get_file_extension(&out).unwrap_or(out.to_ascii_uppercase().into());
                     }
                     return self.stop(cat!["Can't write ", file_type, " files\n"]);
