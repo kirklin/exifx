@@ -168,6 +168,10 @@ pub(super) struct Caller {
     pub want: Want,
 }
 
+/// Most iterations of a loop in the code of a tag table. The one for ARDroneTelemetry doesn't end if the
+/// records have a length of 0. (The most that a real file needs is one for each frame of a video.)
+const MAX_ITERATIONS: u32 = 3_000_000;
+
 pub(super) struct Interp<'e> {
     pub et: &'e mut ExifTool,
     pub frame: Frame,
@@ -353,6 +357,11 @@ impl<'e> Interp<'e> {
         }
     }
 
+    /// Returns true for the code of tag tables: strings that are evaluated, and subroutines of ExifTool.
+    fn is_table_code(&self) -> bool {
+        self.frame.file.starts_with("(eval ") || self.frame.file.starts_with("Image/ExifTool/")
+    }
+
     fn loop_(&mut self, l: &Loop, out: &mut Out) -> R<()> {
         if let Some(e) = &l.init {
             self.void(e)?;
@@ -360,7 +369,12 @@ impl<'e> Interp<'e> {
         let line = self.line;
         let matched = self.matched.clone();
         let mut first = l.post;
+        // (loops of configuration files may take as long as they want)
+        let mut left = self.is_table_code().then_some(MAX_ITERATIONS);
         loop {
+            if let Some(n) = &mut left {
+                *n = n.checked_sub(1).ok_or_else(|| self.die("Endless loop"))?;
+            }
             if !first {
                 self.line = line;
                 if let Some(c) = &l.cond {

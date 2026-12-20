@@ -144,14 +144,16 @@ fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
 /// tags with the given name.
 fn read(data: Vec<u8>, tag: &'static str) -> (usize, Vec<String>) {
     let mut et = ExifTool::new();
-    for (name, value) in [("Unknown", 1), ("ExtractEmbedded", 3), ("Struct", 1), ("Duplicates", 1)] {
+    for (name, value) in [("Unknown", 1), ("ExtractEmbedded", 3), ("Struct", 1), ("Duplicates", 1), ("Binary", 1)] {
         et.set_option(name, value);
     }
     et.extract_file(Raf::from_data(data), &[]);
     let keys = et.all_keys();
     let is_wanted = |k: &&exifx::PStr| k.split(|c| *c == b' ').next() == Some(tag.as_bytes());
     let values = keys.iter().filter(is_wanted).map(|k| et.raw_value(k).to_pstr().to_text().into_owned());
-    (keys.len(), values.collect())
+    let values = values.collect();
+    et.get_info(); // (this converts all values)
+    (keys.len(), values)
 }
 
 /// Write two tags. Whether this is possible depends on the file.
@@ -236,6 +238,9 @@ fn quicktime_files() {
     };
     check("a million samples", track(1_000_000), "FileType", &["MP4"]);
     check("two billion samples", track(0x7fff_ffff), "FileType", &["MP4"]);
+    // the code for these records doesn't check their length
+    let telemetry = atom(b"prrt", &[0; 16]);
+    check("records without data", [movie(b""), telemetry].concat(), "ARDroneTelemetry", &["\0".repeat(16).as_str()]);
 }
 
 #[test]

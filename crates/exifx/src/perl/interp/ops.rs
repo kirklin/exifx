@@ -262,8 +262,10 @@ impl Interp<'_> {
                     self.uninitialized(e, op.desc(), true)?;
                 }
                 let old = std::mem::take(&mut *c.borrow_mut());
-                let mut s = objects::text(&old).into_vec();
-                drop(old);
+                let mut s = match old {
+                    Sv::Str(s) => s.into_vec(),
+                    old => objects::text(&old).into_vec(),
+                };
                 if y.is_ref() { s.extend_from_slice(&objects::text(&y)) } else { y.append_to(&mut s) }
                 let v = Sv::from(s);
                 *c.borrow_mut() = v.clone();

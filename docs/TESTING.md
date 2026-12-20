@@ -315,6 +315,8 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
   "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`. exifx
   gives the tags that it has found.
+- **Endless loops.** ExifTool never ends if the records of `ARDroneTelemetry` have a length of 0 (with `-b`).
+  exifx stops loops in the code of tag tables after 3 million rounds, with a warning.
 - **Endless nesting.** If directories, structures or lists contain themselves or are nested thousands
   of times, ExifTool goes on until there is no memory left. exifx gives a warning after 1000 levels (200 for
   some formats such as PDF, about 100 if it is used as a library with a small stack, and 100 for files in
