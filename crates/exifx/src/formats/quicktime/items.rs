@@ -282,7 +282,7 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
 }
 
 /// Parse item property association (ipma) box
-/// (ref https://github.com/gpac/gpac/blob/master/src/isomedia/iff.c).
+/// (ref <https://github.com/gpac/gpac/blob/master/src/isomedia/iff.c>).
 ///
 /// @perl Image::ExifTool::QuickTime::ParseItemPropAssoc
 pub fn parse_item_prop_assoc(et: &mut ExifTool, val: &PStr) -> Option<()> {

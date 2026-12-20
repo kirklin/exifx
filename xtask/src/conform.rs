@@ -372,15 +372,23 @@ fn program(dir: &Path, cmd: &str) -> PathBuf {
 
 /// Make a copy of the test images of ExifTool, with fixed dates.
 pub fn prepare(corpus: &Path) {
+    /// Directories of ExifTool, and their names here
+    const DIRS: [(&str, &str); 5] = [
+        ("t/images", "images"),
+        ("config_files", "config_files"),
+        ("fmt_files", "fmt_files"),
+        ("arg_files", "arg_files"),
+        ("t", "t"),
+    ];
     if corpus.join("complete").exists() {
         return;
     }
     let up = util::exiftool_dir();
     println!("Preparing the corpus in {}", corpus.display());
-    // (others may be doing the same, so rename the directory when it is complete)
+    // (others may be doing the same, so the directories are renamed when they are complete)
     let tmp = corpus.with_file_name(format!(".corpus-{}", std::process::id()));
     let mut ok = true;
-    for (from, to) in [("t/images", "images"), ("config_files", "config_files"), ("fmt_files", "fmt_files"), ("arg_files", "arg_files"), ("t", "t")] {
+    for (from, to) in DIRS {
         for f in util::files_below(&up.join(from)) {
             let Ok(rel) = f.strip_prefix(up.join(from)) else { continue };
             if from == "t" && rel.starts_with("images") {
@@ -394,8 +402,13 @@ pub fn prepare(corpus: &Path) {
             }
         }
     }
-    if ok && std::fs::write(tmp.join("complete"), "").is_ok() {
-        let _ = std::fs::rename(&tmp, corpus);
+    // (the corpus may exist already with the generated files of "synth")
+    let _ = std::fs::create_dir_all(corpus);
+    for (_, to) in DIRS {
+        ok &= std::fs::rename(tmp.join(to), corpus.join(to)).is_ok() || corpus.join(to).exists();
+    }
+    if ok {
+        let _ = std::fs::write(corpus.join("complete"), "");
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
