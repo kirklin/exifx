@@ -101,7 +101,8 @@ sub string {
 
 # Write the cross-reference table and the trailer of the file (or of an update)
 # Inputs: 0) self, 1) entries for the trailer dictionary, 2) options: free => list of
-#         objects, comment => after the position of the table, size
+#         objects, null => the same for entries of an unknown type, comment => after the
+#         position of the table, size
 # Returns: the file up to here
 sub finish {
     my ($self, $trailer, %opt) = @_;
@@ -110,6 +111,7 @@ sub finish {
     my $start = $self->pos;
     $$entries{0} = [ 0, 0, 65535 ];
     $$entries{$_} = [ 0, 0, 1 ] foreach @{$opt{free} || []};
+    $$entries{$_} = [ 9, 0, 0 ] foreach @{$opt{null} || []};
     if ($$self{stream}) {
         my $num = $$self{xref_number} || $self->reserve;
         $$entries{$num} = [ 1, $start, 0 ];

@@ -1,28 +1,29 @@
+#!/usr/bin/perl
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Small PDF, PostScript and InDesign files for the parts of the code that the sample files
-# of ExifTool don't reach: encryption, unusual ways to write the same thing, metadata in
-# other places, and damaged files.
-
-package Documents;
+# Write small PDF, PostScript and InDesign files for the parts of the code that the test
+# images of ExifTool don't reach: encryption, unusual ways to write the same thing, metadata
+# in other places, and damaged files.
+#
+# Usage: documents.pl EXIFTOOL_DIR OUTPUT_DIR [TEXT...]     (only files whose name contains a TEXT)
 
 use strict;
 use warnings;
 use Compress::Zlib qw(compress);
+use File::Basename qw(dirname);
+use lib dirname(__FILE__);
 use PdfFile;
+
+@ARGV >= 2 or die "Usage: documents.pl EXIFTOOL_DIR OUTPUT_DIR [TEXT...]\n";
+my ($exiftool, $out, @only) = @ARGV;
+unshift @INC, "$exiftool/lib";
+{ no warnings 'once'; $Image::ExifTool::configFile = '' }
+require Image::ExifTool;
+require Image::ExifTool::PDF;
+my $images = "$exiftool/t/images";
 
 *str = \&PdfFile::str;
 *hexstr = \&PdfFile::hexstr;
-
-# All files
-# Inputs: 0) directory with the sample files of ExifTool
-# Returns: list of [ name, extension, content ]
-sub files {
-    my $images = shift;
-    require Image::ExifTool;
-    require Image::ExifTool::PDF;
-    return (pdf_files($images), postscript_files($images), indesign_files($images));
-}
 
 sub slurp {
     my $path = shift;
@@ -138,7 +139,6 @@ sub predicted {
 }
 
 sub pdf_files {
-    my $images = shift;
     my @files;
     my $save = sub { my ($name, $data, $ext) = @_; push @files, [ $name, $ext || 'pdf', ref $data ? $$data{out} : $data ] };
 
@@ -167,8 +167,7 @@ sub pdf_files {
     &$save('pdf_indirect', pdf({ }, { objects => sub { my $pdf = shift;
         my $title = $pdf->add(str('Another title'));
         my $list = $pdf->add('[ ' . str('p') . ' ' . str('q') . ' ]');
-        my $ref = $pdf->add("$title 0 R");
-        return (info => "/Subject $title 0 R /AAPL:Keywords $list 0 R /Foo $ref 0 R /Missing 99 0 R /Producer $title 1 R") } }));
+        return (info => "/Subject $title 0 R /AAPL:Keywords $list 0 R /Missing 99 0 R /Producer $title 1 R") } }));
 
     # cross-reference streams and object streams
     foreach my $widths ([ 1, 4, 2 ], [ 1, 2, 1 ], [ 1, 3, 0 ]) {
@@ -187,6 +186,27 @@ sub pdf_files {
             "<< $info /Keywords " . str('a b') . " /Subject $nums[3] 0 R >>", str('In a stream'));
         $pdf->finish("/Root $nums[0] 0 R /Info $nums[2] 0 R");
         &$save('pdf_compressed' . ($encrypt ? "_V$$encrypt{V}" : ''), $pdf);
+    }
+
+    # references to objects that are free, null, or have another generation number
+    my $missing = sub { my $pdf = shift;
+        my @n = map { $pdf->reserve } 1..3;
+        my $xmp = $pdf->add($meta, xmp('Not found'));
+        return (root => "/Metadata $n[0] 0 R /MarkInfo $n[1] 0 R /AcroForm $xmp 3 R", pages => "/Kids2 $n[0] 1 R",
+            info => "/Subject $n[0] 1 R /Keywords $n[1] 0 R /Producer $n[2] 0 R /Creator $n[1] 0 R",
+            finish => { free => [ $n[0] ], null => [ $n[1] ] }) };
+    &$save('pdf_stream_missing', pdf({ version => '1.5', stream => 1 }, { objects => $missing }));
+    &$save('pdf_table_missing', pdf({ version => '1.5' }, { objects => $missing }));
+    # table and stream for the same version of the file
+    foreach my $free (0, 1) {
+        my $pdf = PdfFile->new(version => '1.5', stream => 1);
+        my @nums = map { $pdf->reserve } 1..2;
+        $pdf->add_compressed({ nums => \@nums }, '<< /Type /Pages /Count 0 /Kids [] >>', "<< $info >>");
+        $pdf->finish('');
+        my $start = delete $$pdf{prev};
+        $$pdf{stream} = 0;
+        my $root = $pdf->add("<< /Type /Catalog /Pages $nums[0] 0 R >>");
+        &$save('pdf_hybrid' . ($free ? '_free' : ''), $pdf->finish("/Root $root 0 R /Info $nums[1] 0 R /XRefStm $start", free => $free ? \@nums : []));
     }
 
     # encryption
@@ -281,6 +301,25 @@ sub pdf_files {
     &$save('pdf_prev_bad', $pdf->finish('/Root 3 0 R /Info 4 0 R'));
     $$pdf{prev} = 1000000;
     &$save('pdf_prev_after_end', $pdf->finish('/Root 3 0 R /Info 4 0 R'));
+    $$pdf{prev} = -20;
+    &$save('pdf_prev_negative', $pdf->finish('/Root 3 0 R /Info 4 0 R'));
+    # (the first table and its trailer are replaced)
+    my %bad = (array => "trailer\n[ 1 ]", string => 'trailer (x)', number => 'trailer 1', short => "xref\n0 9\n", other => "xref\nfoo");
+    foreach (sort keys %bad) {
+        $pdf = pdf();
+        (my $data = $$pdf{out}) =~ s/trailer.*?>>/$bad{$_}/s;
+        $data =~ s/xref\n.*/$bad{$_}\n/s if $bad{$_} =~ /^xref/;
+        $$pdf{out} = $data;
+        &$save("pdf_prev_$_", $pdf->finish('/Root 3 0 R /Info 4 0 R'));
+    }
+    foreach my $entry ('/W [ 1 4 ]', '/W2 [ 1 4 2 ]', '/Type /Other', '/Filter /FooDecode') {
+        $pdf = PdfFile->new(version => '1.5', stream => 1);
+        my $root = $pdf->add('<< /Type /Catalog >>');
+        $pdf->finish("/Root $root 0 R");
+        my ($key) = $entry =~ m{(\w+)};
+        $$pdf{out} =~ s{/$key\b *(\[.*?\]|\S+)}{$entry} or $$pdf{out} =~ s{/Root}{$entry /Root};
+        &$save('pdf_prev_stream_' . lc(join '', $entry =~ /(\w+)/g), $pdf->finish("/Root $root 0 R /Info " . $pdf->add("<< $info >>") . ' 0 R'));
+    }
 
     # damaged files
     my $simple = pdf({ }, { xmp => 'Damaged' })->{out};
@@ -316,13 +355,12 @@ sub pdf_files {
         &$save("pdf_linearized_$name", &$write($name eq 'yes' ? length &$write(100) : 999));
     }
 
-    push @files, pdf_embedded($images);
+    push @files, pdf_embedded();
     return @files;
 }
 
 # PDF files with other metadata and images
 sub pdf_embedded {
-    my $images = shift;
     my @files;
     my $save = sub { my ($name, $data, $ext) = @_; push @files, [ $name, $ext || 'pdf', ref $data ? $$data{out} : $data ] };
     my $jpg = slurp("$images/Writer.jpg");
@@ -381,11 +419,33 @@ sub pdf_embedded {
             my $n = $pdf->add('<< /Type /EmbeddedFile >>', $jumbf);
             return (root => "/AF [ << /Type /Filespec /AFRelationship $relation /EF << /F $n 0 R >> >> ]") } }));
     }
+    # arrays in place of dictionaries, and keys with a special meaning
+    &$save('pdf_arrays', pdf({ }, { objects => sub { my $pdf = shift;
+        my $pairs = $pdf->add('[ /Count 5 /Type /Page /Metadata ' . $pdf->add($meta, xmp('In an array')) . ' 0 R /Odd ]');
+        my $short = $pdf->add('[ /Count ]');
+        my $last = $pdf->add('<< /Count 7 >>');
+        my $list = $pdf->add("[ $pairs 0 R $short 0 R (x) ]");
+        return (page => "/Kids [ [ /Count 1 /Count 2 ] [ /Count ] $pairs 0 R $short 0 R 0 $last 0 R ]",
+            pages => "/Resources << /ColorSpace [ /ICCBased 1 0 R ] >> /MediaBox $list 0 R") } }));
+    &$save('pdf_special_keys', pdf({ }, { info => join(' ', map { "/$_ " . str("value of $_") } 0, 1, '00', '-', 'a', 'a_b-c', '_x', qw(NOTES GROUPS PROCESS_PROC WRITABLE EXTRACT_UNKNOWN
+        VARS TABLE_NAME Title2 _tags _stream _needCrypt Main Info Error Warning FileType), "caf\xc3\xa9", "\xe9", 'A#e9', 'a%41', '#', '##', "A\\b", 'x:y'),
+        root => '/0 1 /GROUPS << /0 1 >> /NOTES (x)' }));
+    # streams that take ExifTool too long to decrypt
+    foreach my $encrypt ({ V => 4, R => 4, bits => 128, method => 'AESV2' }, { V => 5, R => 5, bits => 256, method => 'AESV3' }) {
+        &$save("pdf_large_$$encrypt{method}", pdf({ version => '1.7', encrypt => $encrypt }, { objects => sub { my $pdf = shift;
+            my $profile = $pdf->add('<< /N 3 >>', $icc . "\0" x 12000) . ' 0 R';
+            my $large = $pdf->add($meta, xmp('Large', 2000)) . ' 0 R';
+            my $small = $pdf->add($meta, xmp('Small', 300)) . ' 0 R';
+            my $other = $pdf->add('<< /Subtype /XML >>', xmp('Without type', 300)) . ' 0 R';
+            my $image = $pdf->add('<< /Type /XObject /Subtype /Image /Filter /DCTDecode >>', $jpg . "\0" x 12000) . ' 0 R';
+            return (root => "/Metadata $large", page => "/Metadata $small /Resources << /ColorSpace << /CS0 [ /ICCBased $profile ] >> /XObject << /Im0 $image >> >>",
+                pages => "/Metadata $other") } }));
+    }
     # links that lead back, and deep nesting
     &$save('pdf_nested', pdf({ }, { page => '/Kids ' . '<< /Kids ' x 60 . '<< /Count 7 >>' . ' >>' x 60 }));
     &$save('pdf_next', pdf({ }, { objects => sub { my $pdf = shift;
         my @n = map { $pdf->reserve } 1..5;
-        foreach (0..4) { $pdf->add('<< /Title ' . str("Item $_") . ($_ < 4 ? " /Next $n[$_+1] 0 R" : " /Next $n[0] 0 R") . " /Prev $n[$_-1] 0 R /Foo [ 1 2 [ /a ] << /b 3 >> ] >>", undef, $n[$_]) }
+        foreach (0..4) { $pdf->add('<< /Title ' . str("Item $_") . ($_ < 4 ? " /Next $n[$_+1] 0 R" : " /Next $n[0] 0 R") . " /Prev $n[$_-1] 0 R /Foo [ 1 2 [ /a ] ] >>", undef, $n[$_]) }
         return (root => "/Outlines << /First $n[0] 0 R /Last $n[4] 0 R /Count 5 >>") } }));
     return @files;
 }
@@ -425,7 +485,6 @@ sub illustrator {
 }
 
 sub postscript_files {
-    my $images = shift;
     my @files;
     my $save = sub { my ($name, $data, $ext) = @_; push @files, [ $name, $ext || 'ps', $data ] };
     my $icc = slurp("$images/ICC_Profile.icc");
@@ -618,4 +677,15 @@ sub indesign_files {
     return @files;
 }
 
-1;  # end
+#------------------------------------------------------------------------------
+
+-d $out or mkdir $out or die "Can't create $out: $!\n";
+my %seen;
+foreach (pdf_files(), postscript_files(), indesign_files()) {
+    my ($name, $ext, $data) = @$_;
+    die "There are two files $name.$ext\n" if $seen{"$name.$ext"}++;
+    next if @only and not grep { index("$name.$ext", $_) >= 0 } @only;
+    open my $fh, '>:raw', "$out/$name.$ext" or die "Can't write $out/$name.$ext: $!\n";
+    print $fh $data or die;
+    close $fh or die;
+}
