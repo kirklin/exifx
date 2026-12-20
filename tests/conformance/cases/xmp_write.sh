@@ -326,3 +326,19 @@ for f in text svg xml; do
   exiftool -v -if 1 -XMP:Title=x -overwrite_original $f.xmp a.jpg a.xmp | grep -v 'File[A-Za-z]*Date'
   exiftool -XMP:Title=y -p '$filename: $xmp:creator' -overwrite_original $f.xmp a.jpg a.xmp
 done
+
+### tag-names-with-other-parts-of-expressions
+# (ExifTool only replaces the wildcards of a name and uses the rest as it is)
+for tag in 'N.*igest' 'native(digest)*' '\w*digest' 'n.?ivedigest' 'titl[e]*' 'nati{*' '*:N.*igest' 'XMP-*:t.tle*' 't.tle-de*'; do
+  exiftool -m "-$tag=x" -o a.xmp; exiftool -s -G1 -a -XMP:all a.xmp; rm -f a.xmp
+  exiftool -m -Title=1 -NativeDigest=2 -o b.xmp; exiftool -m -TagsFromFile b.xmp "-XMP:$tag" "-Source<$tag" -o a.xmp
+  exiftool -s -G1 -a -XMP:all a.xmp; exiftool -s -G1 -XMP:all "--$tag" b.xmp; exiftool -s "-$tag" b.xmp; rm -f a.xmp b.xmp
+done
+
+### xmp-fields-with-other-parts-of-expressions
+# (possible only for the names in JSON format)
+for name in 'Ci.*City' 'CiAdr(City|Ctry)' 'ciadrcity#' 'x|CiAdrCity' '^CiAdrCity' 'a{' '\\x43iAdrCity' 'é' '.*' 'ciadrcity#\n' 'stuff'; do
+  printf '[{"SourceFile":"*","CreatorContactInfo":{"%s":"x"},"RegionInfo":{"RegionList":[{"Name":"n","Extensions":{"%s":"y"}}]}}]' "$name" "$name" > a.json
+  exiftool -m -j=a.json -o a.xmp; exiftool -struct -j -XMP:all a.xmp; rm -f a.xmp
+  exiftool -m -api StructFormat=JSON "-CreatorContactInfo={\"$name\":\"z\"}" -o a.xmp; exiftool -struct -j -XMP:all a.xmp; rm -f a.xmp
+done

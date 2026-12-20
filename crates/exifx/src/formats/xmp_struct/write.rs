@@ -4,20 +4,29 @@
 use super::get_lang_code;
 use crate::engine::lookup::find_tags;
 use crate::engine::table::Table;
-use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::ExifTool;
 use crate::formats::xmp::{
     escape_xml, is_space, register_namespace, std_ns, struct_table, Attrs, Capture, NsMap,
 };
+use crate::pcat;
+use crate::perl::regex::Variable;
 use crate::perl::{self, warn, Hv, PStr, Sv};
 use crate::write::new_value::NvRef;
 use crate::write::xmp::{add_struct_type, check_xmp, conform_path, get_property_path, path};
 use std::collections::{btree_map::Entry, BTreeMap, HashMap};
+use std::thread::LocalKey;
 
 /// Name of the field which stands for an empty structure in XMP. (It starts with '~' so it will
 /// come after all valid structure fields, which is necessary when serializing the XMP later.)
 pub const DUMMY_FIELD: &str = "~dummy~";
+
+thread_local! {
+    /// The expressions with the names of fields in `CheckStruct`.
+    static FIELD: Variable = const { Variable::new() };
+    static TRANSLATED_FIELD: Variable = const { Variable::new() };
+}
 
 fn text(parts: &[&[u8]]) -> PStr {
     parts.concat().into()
@@ -81,9 +90,13 @@ fn check_field(
     // allow trailing '#' to disable print conversion on a per-field basis
     let (id, ty) = match key.strip_suffix(b"#") {
         Some(id) => (PStr::from(id), Some(ValueType::ValueConv)),
-        None => (key.clone(), None),
+        // (the end of the name may also be before a newline)
+        None => match key.strip_suffix(b"#\n") {
+            Some(id) => (pcat![id, "\n"], Some(ValueType::ValueConv)),
+            None => (key.clone(), None),
+        },
     };
-    let (id, field) = match find_field(fields, &id) {
+    let (id, field) = match find_field(fields, &id, &FIELD) {
         Some(found) => found,
         None => add_field(et, fields, &id, name)?,
     };
@@ -152,19 +165,28 @@ fn check_value(
     }
 }
 
-/// Find a field by its name. The case of the name is corrected if necessary.
-fn find_field(fields: Table, id: &PStr) -> Option<(PStr, TagRef)> {
+/// Find a field by its name. The case of the name is corrected if necessary, with the given expression.
+fn find_field(fields: Table, id: &PStr, pattern: &'static LocalKey<Variable>) -> Option<(PStr, TagRef)> {
     if let Some(field) = fields.info(id) {
         return Some((id.clone(), field));
     }
-    // (a dot, the only special character which is possible here, matches anything in ExifTool)
-    let is_same = |(a, b): (&u8, &u8)| *b == b'.' || a.eq_ignore_ascii_case(b);
-    let same = |k: &TagId| {
-        let k = k.to_pstr();
-        k.len() == id.len() && k.iter().zip(id.iter()).all(is_same)
+    // (ExifTool uses the name as a regular expression. Names in JSON format may have any characters.)
+    let is_plain = id.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b' '));
+    let expression = pcat!["^", id, "$"];
+    let re = match is_plain {
+        true => {
+            pattern.with(|p| p.replace(&expression));
+            None
+        }
+        false => Some(pattern.with(|p| p.compile(&expression, "i")).ok()?),
+    };
+    let is_same = |k: &PStr| match &re {
+        Some(re) => re.is_match(k),
+        None => k.eq_ignore_ascii_case(id),
     };
     // (sort in reverse to get lower case (not special) tags first)
-    let fixed = fields.keys().into_iter().filter(same).map(|k| k.to_pstr()).max()?;
+    let keys = fields.keys().into_iter().map(|k| k.to_pstr()).chain(fields.attributes());
+    let fixed = keys.filter(is_same).max()?;
     let field = fields.info(&fixed)?;
     Some((fixed, field))
 }
@@ -180,7 +202,7 @@ fn add_field(et: &mut ExifTool, fields: Table, id: &PStr, name: &PStr) -> Result
     // generate lang-alt fields on the fly (eg. Iptc4xmpExt:AOTitle)
     let (base, lang) = get_lang_code(id);
     if let Some(lang) = lang {
-        if let Some((base, src)) = find_field(fields, &base).filter(|(_, f)| is_lang_alt(f)) {
+        if let Some((base, src)) = find_field(fields, &base, &TRANSLATED_FIELD).filter(|(_, f)| is_lang_alt(f)) {
             let id = if lang.truthy() { text(&[&base, b"-", &lang]) } else { id.clone() };
             // create new structure field if necessary
             let field = fields.info(&id).unwrap_or_else(|| {

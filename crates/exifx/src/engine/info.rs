@@ -8,6 +8,7 @@ use super::value::{do_escape, ValueType};
 use super::{EtHandle, ExifTool, TagExtra};
 use crate::data::{Kind, Node};
 use crate::perl::num::to_uv;
+use crate::perl::regex::Variable;
 use crate::perl::{PStr, Regex, Sv};
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -217,6 +218,26 @@ pub(crate) fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
             None => false,
         },
     }
+}
+
+/// Regular expression for a tag name in which the wildcards `*` and `?` stand for characters that are
+/// allowed in names. (ExifTool doesn't quote anything else, so the name can also have other parts of
+/// expressions.)
+pub(crate) fn wildcard_expression(tag: &[u8]) -> Vec<u8> {
+    let mut re = Vec::with_capacity(tag.len() + 8);
+    for &b in tag {
+        match b {
+            b'*' => re.extend_from_slice(br"[-\w]*"),
+            b'?' => re.extend_from_slice(br"[-\w]"),
+            _ => re.push(b),
+        }
+    }
+    re
+}
+
+/// Has the tag only characters that are allowed in names, and wildcards?
+pub(crate) fn is_glob(tag: &[u8]) -> bool {
+    tag.iter().all(|&b| is_name_char(b) || matches!(b, b'*' | b'?'))
 }
 
 /// `IsSameID($id, $group)`: does the name of a family 7 group (without "ID-") match a
@@ -492,19 +513,12 @@ impl Exclusion {
             return keys.to_vec();
         }
         // allow wildcards in tag names
-        if self.tag.iter().all(|&b| is_name_char(b) || matches!(b, b'*' | b'?')) {
+        if is_glob(&self.tag) {
             return keys.iter().filter(|k| glob_match(&self.tag, &get_tag_name(k))).cloned().collect();
         }
-        let mut re = b"^".to_vec();
-        for &b in &self.tag {
-            match b {
-                b'*' => re.extend_from_slice(br"[-\w]*"),
-                b'?' => re.extend_from_slice(br"[-\w]"),
-                _ => re.push(b),
-            }
-        }
-        re.extend_from_slice(b"( |$)");
-        match Regex::cached(&re, "i") {
+        thread_local!(static PATTERN: Variable = const { Variable::new() });
+        let re = [b"^", &wildcard_expression(&self.tag)[..], b"( |$)"].concat();
+        match PATTERN.with(|p| p.compile(&re, "i")) {
             Ok(re) => keys.iter().filter(|k| re.is_match(k)).cloned().collect(),
             Err(_) => Vec::new(),
         }

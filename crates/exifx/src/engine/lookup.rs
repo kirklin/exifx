@@ -6,7 +6,7 @@
 //! plug-in modules are added when they become known.
 
 use super::globals;
-use super::info::glob_match;
+use super::info::{glob_match, is_glob, wildcard_expression};
 use super::registry::load_writer;
 use super::table::{add_shared_tag, get_tag_table, is_loaded, is_special, make_definitions, make_tag_name};
 use super::table::{raw_table, require, user_definitions, Table};
@@ -14,6 +14,7 @@ use super::tag::{TagId, TagRef};
 use crate::data::{Kind, Node};
 use crate::formats::xmp::{add_flattened_tags, struct_table};
 use crate::pdata;
+use crate::perl::regex::Variable;
 use crate::perl::{self, warn, HashRef, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -330,9 +331,23 @@ pub fn tag_exists(tag: impl AsRef<[u8]>) -> bool {
 
 /// Entries for all names that match a pattern, in the order of the names.
 fn matching_entries(pattern: &[u8]) -> Vec<BTreeMap<usize, Ids>> {
+    thread_local!(static PATTERN: Variable = const { Variable::new() });
+    let re = if is_glob(pattern) {
+        None
+    } else {
+        let re = [b"^", &wildcard_expression(pattern)[..], b"$"].concat();
+        match PATTERN.with(|p| p.compile(&re, "")) {
+            Ok(re) => Some(re),
+            Err(_) => return Vec::new(),
+        }
+    };
+    let matches = |name: &PStr| match &re {
+        Some(re) => re.is_match(name),
+        None => glob_match(pattern, name),
+    };
     let fixed = pdata!("TagLookup.pm/tagLookup").iter().map(|(name, _)| PStr::from_static(name));
-    let mut names: BTreeSet<PStr> = fixed.filter(|n| glob_match(pattern, n)).collect();
-    CHANGES.with_borrow(|c| names.extend(c.names.keys().filter(|n| glob_match(pattern, n)).cloned()));
+    let mut names: BTreeSet<PStr> = fixed.filter(|n| matches(n)).collect();
+    CHANGES.with_borrow(|c| names.extend(c.names.keys().filter(|n| matches(n)).cloned()));
     names.iter().filter_map(|n| entries(n)).collect()
 }
 

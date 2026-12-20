@@ -9,14 +9,14 @@
 use super::writer::{SetArg, SetOpts};
 use crate::engine::convert::valid_tag_name;
 use crate::engine::extract::Source;
-use crate::engine::info::{get_tag_name, is_same_id, Info};
+use crate::engine::info::{get_tag_name, is_same_id, wildcard_expression, Info};
 use crate::engine::insert::Missing;
 use crate::engine::value::ValueType;
 use crate::engine::{shortcuts, ExifTool, FxIndexMap};
+use crate::perl::regex::Variable;
 use crate::perl::{PStr, Regex, Sv};
 use crate::{pcat, rx};
 use rustc_hash::FxHashMap;
-use std::sync::Arc;
 
 /// Options that also apply to the file from which tags are copied. Others have a special value,
 /// see [`ExifTool::new_source`].
@@ -62,7 +62,7 @@ struct Selection {
     /// Name of the tag, or "*" for all tags
     name: PStr,
     /// Regular expression for a name with wildcards
-    pattern: Option<Arc<Regex>>,
+    pattern: Option<PStr>,
     /// Name and family (if this was given) of the groups that the tag must be in
     groups: Vec<(Option<i64>, PStr)>,
     /// Are these tags of an alternate file (`GROUP8`)?
@@ -747,16 +747,7 @@ fn select(
     }
     // allow wildcards in tag names (handle differently from all tags: '*')
     if tag != "*" && has_wildcards(&tag) {
-        let mut pattern = vec![b'^'];
-        for &b in tag.iter() {
-            match b {
-                b'*' => pattern.extend_from_slice(br"[-\w]*"),
-                b'?' => pattern.extend_from_slice(br"[-\w]"),
-                b => pattern.push(b),
-            }
-        }
-        pattern.push(b'$');
-        selection.pattern = Regex::cached(&pattern, "").ok();
+        selection.pattern = Some(pcat!["^", wildcard_expression(&tag), "$"]);
     }
     selection.name = tag.clone();
     (selection, groups, tag)
@@ -771,6 +762,7 @@ fn find_matches(
     tags: &[PStr],
     result: &mut Info,
 ) -> FxHashMap<usize, Vec<PStr>> {
+    thread_local!(static PATTERN: Variable = const { Variable::new() });
     let mut matches: FxHashMap<usize, Vec<PStr>> = FxHashMap::default();
     let mut is_alternate = false;
     for tag in tags {
@@ -793,9 +785,12 @@ fn find_matches(
                 continue;
             }
             // check first for matching tag
-            let is_name = selection.name == name || selection.name == "*";
-            if !is_name && !selection.pattern.as_ref().is_some_and(|re| re.is_match(&name)) {
-                continue;
+            if selection.name != name && selection.name != "*" {
+                // handle wildcards
+                let Some(pattern) = &selection.pattern else { continue };
+                if !PATTERN.with(|p| p.compile(pattern, "")).is_ok_and(|re| re.is_match(&name)) {
+                    continue;
+                }
             }
             // then check for matching group
             if !selection.groups.is_empty() {
