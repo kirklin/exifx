@@ -2298,7 +2298,7 @@ Exif::Main ImageWidth: WriteGroup=IFD0 Value=[8] IsCreating=1 CreateGroups=EXIF
 Exif::Main YCbCrPositioning: WriteGroup=IFD0 WantGroup=IFD0 Value=[2] IsCreating=1 CreateGroups=EXIF
 
 ## Lists
-> option ListSep "; "
+> option ListJoin "; "
 > option ListSplit ";\s*"
 > file t/images/XMP.jpg XMP:Subject IPTC:Keywords<XMP:Subject Comment<XMP:Subject
 Subject = [ExifTool Test XMP]
@@ -2337,7 +2337,7 @@ subject = "ExifTool; Test; XMP"
 | Writing XMP-dc:Creator
 | Improperly formed structure for XMP-iptcExt:Creator
 | Writing XMP-pdf:Creator if tag exists
-> option List 1
+> option ListJoin
 > file t/images/XMP.jpg XMP:Subject IPTC:Keywords<XMP:Subject Comment<XMP:Subject
 Subject = [ExifTool Test XMP]
 | Writing XMP-dc:Subject
