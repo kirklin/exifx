@@ -67,3 +67,15 @@ for n in 0 1 2 3 4 5 6 7 12 13 14 15 16 17 18 19 20 21; do
   exiftool -v2 -o a$n.psd -IPTC:Keywords=k $n.psd; echo $?
   exiftool -v2 -m -o b$n.psd -IPTC:Keywords-=de -IPTC:ApplicationRecordVersion=2 $n.psd; echo $?
 done
+
+### write-photoshop-documents
+# (also those with damaged resources, or with less data than there should be)
+perl $TOOLS/formats.pl $IMAGES/../.. d psd
+for f in d/*.ps[db]; do
+  exiftool -Title=x -IPTC:City=y -IPTCDigest=new -o a.psd "$f"; exiftool -a -G1 -s a.psd | grep -v 'File[A-Za-z]*Date'; rm -f a.psd
+done
+exiftool -m -URL=http://x.org/a -CopyrightFlag=0 -EXIF:Make=b -Photoshop:XResolution=99 -XMP:all= -o a.psd d/psd_resources.psd
+exiftool -a -G1 -s a.psd | grep -v 'File[A-Za-z]*Date'
+exiftool -IPTCDigest-=old -v3 -o b.psd d/psd_resources.psd; exiftool -Photoshop:all= -v2 -o c.psd d/psd_resources.psd
+exiftool -a -G1 -s -Photoshop:all b.psd c.psd
+rm -r d

@@ -1366,6 +1366,110 @@ sub any_jpeg {
         $jumb->(pack('H*', '40cb0c32'), 'c2pa.thumbnail.claim.jpeg', $box->('bfdb', "\0image/jpeg\0"), $box->('bidb', "\xff\xd8\xff\xdb1234"))));
 }
 
+# ---- Photoshop documents -------------------------------------------------------------------
+
+{
+    # Pascal string, padded to a multiple of some bytes
+    my $pascal = sub { my ($s, $n) = @_; $s = pack 'C/a*', $s; return $s . "\0" x (-length($s) % ($n || 1)) };
+    my $utf16 = sub { return Encode::encode('UTF-16BE', shift) };
+    # resource of a layer or of the document: name, data, and changes
+    my $res = sub {
+        my ($name, $data, %set) = @_;
+        my $size = defined $set{size} ? $set{size} : length $data;
+        my $head = ($set{type} || '8BIM') . $name . ($set{long} ? pack('Q>', $size) : pack('N', $size));
+        $head = join '', map { scalar reverse } unpack '(a4)*', $head if $set{little};
+        return $head . $data . "\0" x (-length($data) % 4);
+    };
+    my $layer = sub {
+        my ($name, $more, %set) = @_;
+        my $info = pack('N/a* N/a*', $set{mask} || '', $set{ranges} || '') . $pascal->($name, 4) . $more;
+        return pack('N4n', 1, 2, 30, 40, 2) . "\0" x ($set{big} ? 20 : 12) . ($set{type} || '8BIM') . 'mul ' .
+            "\xc0\0\x02\0" . pack('N/a*', $info);
+    };
+    my $layers = sub { my $n = shift; return pack('n', $n & 0xffff) . join '', @_ };
+    my $luni = sub { my $s = $utf16->(shift); return $res->('luni', pack('N', length($s) / 2) . $s) };
+    my @layers = (
+        $layer->('Background', $luni->("Hintergr\xfcnd") . $res->('lyid', pack 'N', 1)),
+        $layer->('two', $res->('lsct', pack 'N', 1) . $res->('Zzzz', '12345'), mask => 'mask', ranges => 'xx'),
+        $layer->('and a third', $res->('shmd', 'abcde') . $luni->('third') . $res->('lsct', pack 'N', 2), type => 'MIB8'),
+    );
+    # note: type, author, name, date, and text
+    my $note = sub {
+        my ($type, $author, $name, $date, $text, $size) = @_;
+        my $data = $type . pack('nn', 256, 1) . pack('N8', 1, -2 & 0xffffffff, 30, 40, 5, 6, 7, 8) . "\0" x 10;
+        $data .= $pascal->($_, 2) foreach $author, $name, $date;
+        $data .= pack('N', length($text) + 12) . 'txtC' . pack('N/a*', $text) if defined $text;
+        return pack('N', $size || length($data) + 4) . $data;
+    };
+    my @notes = (
+        $note->('txtA', 'Me', 'Note', "D:20240203040506-05'00'", "First line\rsecond"),
+        $note->('txtA', "\xc4nne", '', '', "\xfe\xff" . $utf16->("\x{fc}ber \x{1f600}")),
+        $note->('sndA', 'x', 'y', 'z'), $note->('abcd', '', '', '', ''),
+    );
+    my $anno = sub { my $n = shift; return $res->('Anno', pack('nnN', 2, 1, $n) . join '', @_) };
+    my $doc = sub {
+        my %set = @_;
+        my $size = $set{big} ? 'Q>' : 'N';
+        my $info = $set{layers};
+        my $data = '8BPS' . pack('nx6nNNnn', $set{big} ? 2 : 1, 3, 20, 30, 8, 3) . pack('N/a* N/a*', '', $set{res} || '');
+        return $data . pack($size, 0) . "\0\1" unless defined $info;
+        $info .= "\0" if length($info) & 1;
+        my $all = pack($size, defined $set{size} ? $set{size} : length $info) . $info . pack('N/a*', $set{mask} || '') . ($set{more} || '');
+        return $data . pack($size, length $all) . $all . "\0\1";
+    };
+    my $three = $layers->(3, @layers);
+    put('psd_layers.psd', $doc->(layers => $three, mask => 'mask', more => $res->('Patt', 'abcde') . $anno->(4, @notes)));
+    put('psd_layers_negative.psd', $doc->(layers => $layers->(-3, @layers), more => $anno->(2, @notes)));
+    put('psd_layers_missing.psd', $doc->(layers => $layers->(9, @layers), more => $anno->(9, @notes)));
+    put('psd_layers_big.psb', $doc->(big => 1, layers => $layers->(1, $layer->('big', $luni->('big'), big => 1)),
+        more => $res->('FXid', 'abc', long => 1) . $anno->(4, @notes)));
+    my $lr16 = sub { return $res->(shift, $three, @_) };
+    put('psd_lr16.psd', $doc->(layers => "\0\0", size => 0, more => $lr16->('Lr16')));
+    put('psd_mt16_lr16.psd', $doc->(layers => "\0\0", size => 0, more => $res->('Mt16', '') . $lr16->('Lr16')));
+    put('psd_mt16_lr32.psd', $doc->(layers => "\0\0", size => 0, more => $res->('Mt16', '') . $lr16->('Lr32') . $anno->(4, @notes)));
+    put('psd_lr32.psd', $doc->(layers => "\0\0", size => 0, more => $lr16->('Lr32')));
+    my $big = $layers->(1, $layer->('sixteen', '', big => 1));
+    put('psd_lr16.psb', $doc->(big => 1, layers => "\0\0", size => 0, more => $res->('Lr16', $big, long => 1)));
+    put('psd_mt16_lr16.psb', $doc->(big => 1, layers => "\0\0", size => 0, more => $res->('Mt16', '', long => 1) . $res->('Lr16', $big, long => 1)));
+    put('psd_size_huge.psb', $doc->(big => 1, layers => $big, size => ~0));
+    put('psd_little.psd', $doc->(layers => $three, more => $res->('Patt', 'abcd', little => 1) . $anno->(1, @notes)));
+    put('psd_bad_type.psd', $doc->(layers => $three, more => $res->('Patt', 'abcd', type => 'M6B8', little => 0)));
+    put('psd_bad_annotation.psd', $doc->(layers => $three, more => $anno->(2, $note->('txtA', 'me', '', '', 'text', 53), $notes[0])));
+    put('psd_bad_annotations.psd', $doc->(layers => $three, more => $res->('Anno', "\0\3\0\1\0\0\0\0")));
+    put('psd_cut_strings.psd', $doc->(layers => $three, more => $anno->(2, $note->('txtA', 'long name' x 9, 'x', 'y', 'z', 60), $notes[1])));
+    # image resources of all kinds
+    my $url = $utf16->('http://x.org/');
+    my $all = join '', map { photoshop(@$_) } [ 0x041b, pack('N', length($url) / 2) . $url ], [ 0x041b, 'ab' ], [ 0x041b, "\0\0\0\x09ab" ],
+        [ 0x041e, pack('N', 3) . join '', map { pack('NNN', 1, 2, length($url) / 2) . $url } 1, 2 ], [ 0x041e, 'x' ],
+        [ 0x0bb7, "\4clip" ], [ 0x07d0, "\0" x 26 . "\0\6" . "\0" x 24 ], [ 0x0404, iptc() ], [ 0x0425, "\1" x 16 ], [ 0x0424, xmp() ],
+        [ 0x0422, tiff('MM') ], [ 0x040a, "\1" ], [ 0x0421, pack('NCN', 1, 1, 2) . "\0a\0b" . pack('N', 2) . "\0c\0d" . pack('N', 1) ],
+        [ 0x0435, "\0\0\0\1" . "\2" x 13 ], [ 0x7fff, 'zz' ];
+    my $named = "8BIM\x03\xed" . $pascal->('name', 2) . pack('N/a*', pack 'NnnNnn', 72 << 16, 1, 1, 72 << 16, 1, 1);
+    my $others = join '', map { "$_\x04\x0a\0\0" . pack('N/a*', "\1") . "\0" } qw(PHUT DCSR AgHg MeSa);
+    put('psd_resources.psd', $doc->(res => $all . $named . $others, layers => $three));
+    put('psd_resources_bad_type.psd', $doc->(res => $all . "8B\x01-\0\1\0\0\0\0\0\0\0"));
+    put('psd_resources_bad_name.psd', $doc->(res => $named . "8BIM\4\4\xff\0\0\0\0\0\0"));
+    put('psd_resources_bad_size.psd', $doc->(res => $named . "8BIM\4\4\0\0\0\1\0\0\0"));
+    my $whole = $doc->(res => photoshop(0x0404, iptc()) . $named . photoshop(0x0424, xmp()), layers => $three);
+    put_cut('psd_whole.psd', $whole, 27, 32, 34, 44, 47, 52, 90, 105, 130, 150, 400);
+    # the same resources in a tag of a TIFF image
+    my %data = (
+        layers => 'Block', big => 'V0002', little => 'Block', bad_type => 'Block', cut => 'Block', short => 'V0002', long => 'Block', bad_head => 'Bloc',
+    );
+    my %more = (
+        layers => $res->('Layr', $three) . $res->('Patt', 'abc') . $res->('Lr16', $three) . $res->('Mt16', '') . $anno->(1, @notes),
+        big => $res->('Layr', $big, long => 1), little => $res->('Layr', $three, little => 1), bad_type => $res->('Patt', 'x', type => 'M6B8') . 'more',
+        cut => $res->('Layr', $three, size => 5000), short => '8BIMLayr' . "\0" x 5, bad_head => "\0" . $res->('Layr', $three),
+        long => $res->('Patt', 'abcd', type => '8B64', long => 1) . $res->('Layr', $three, type => '8B64', long => 1),
+    );
+    foreach (sort keys %data) {
+        put("tiff_photoshop_$_.tif", any_tiff('MM', 'x' x 100, [ image_tags(0x935c => [ 7, "Adobe Photoshop Document Data $data{$_}\0$more{$_}" ]) ]));
+    }
+    # (not where it should be)
+    put('photoshop_app1.jpg', any_jpeg([ 13, "Photoshop 3.0\0" . photoshop(0x0404, iptc()) ], [ 1, "Exif\0\0" .
+        any_tiff('MM', '', [ [ 0x8649, 1, photoshop(0x040a, "\1") . photoshop(0x0404, iptc()) ] ]) ]));
+}
+
 # ---- trailers of JPEG images ---------------------------------------------------------------
 
 {

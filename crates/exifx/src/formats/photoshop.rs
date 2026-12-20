@@ -12,7 +12,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::mwg;
 use crate::pdata;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::write::photoshop::write_photoshop;
 use crate::write::writer::copy_block;
 use std::collections::BTreeMap;
@@ -105,12 +105,14 @@ fn process_annotations(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
 /// A size of 8 bytes for PSB files, or 4 bytes for PSD files.
 fn get_size(data: &[u8], psb: bool) -> i64 {
     if psb {
-        // (limited so that it is safe to calculate with it)
-        (get64u(data, 0) as u64).min(1 << 60) as i64
+        (get64u(data, 0) as u64).min(MAX_SIZE as u64) as i64
     } else {
         get32u(data, 0)
     }
 }
+
+/// Larger sizes are limited to this, so that it is safe to calculate with them.
+const MAX_SIZE: i64 = 1 << 60;
 
 /// Read a Photoshop resource header at `pos`, which must be before `end`. Returns the tag
 /// name and data size, and updates the position to the start of the data.
@@ -118,21 +120,15 @@ fn get_size(data: &[u8], psb: bool) -> i64 {
 /// @perl Image::ExifTool::Photoshop::ReadResource
 fn read_resource(raf: &Raf, psb: bool, end: i64, pos: &mut i64) -> Result<(PStr, i64), &'static str> {
     let head = raf.read_exact(8).ok_or("Error reading resource")?;
-    let (sig, tag) = match &head[..] {
-        [b'8', b'B', b'I' | b'6', b'M' | b'4', ..] => {
-            set_order(Order::Big);
-            (head.slice(..4), head.slice(4..))
-        }
+    let (order, sig, tag) = match &head[..] {
+        [b'8', b'B', b'I', b'M', ..] | [b'8', b'B', b'6', b'4', ..] => (Order::Big, head.slice(..4), head.slice(4..)),
         // (little-endian resources)
-        &[a @ (b'M' | b'4'), b @ (b'I' | b'6'), c @ b'B', d @ b'8', e, f, g, h] => {
-            set_order(Order::Little);
-            ([d, c, b, a][..].into(), [h, g, f, e][..].into())
+        &[a, b, b'B', b'8', e, f, g, h] if matches!([a, b], [b'M', b'I'] | [b'4', b'6']) => {
+            (Order::Little, [b'8', b'B', b, a][..].into(), [h, g, f, e][..].into())
         }
         _ => return Err("Bad resource type"),
     };
-    if sig != "8BIM" && sig != "8B64" {
-        return Err("Bad resource type");
-    }
+    set_order(order);
     // an 8B64 signature indicates an 8-byte size (observed in PSB files
     // written by Photoshop 2026; not mentioned in the specification),
     // plus the following 8BIM tags use an 8-byte size in PSB files regardless
@@ -175,8 +171,8 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
         return Some(());
     }
     let end = raf.tell() - word - 2 + total;
-    let data = data.slice(word as usize..);
-    let mut len = get_size(&data, psb); // length of layer info section
+    let mut data = data.slice(word as usize..);
+    let len = get_size(&data, psb); // length of layer info section
     let num = get16s(&data, word);
     // remember where the global layer mask (then global tagged blocks) begins
     let global_pos = raf.tell() - 2 + len;
@@ -184,12 +180,12 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
     if len == 0 && num == 0 {
         let head = raf.read_exact(10)?;
         if head.ends_with(b"8BIMLr16") {
-            len = get_size(&raf.read_exact(word + 2)?, psb);
+            data = raf.read_exact(word + 2)?;
         } else if head.ends_with(b"8BIMMt16") {
             // (have seen Mt16 before Lr16, ref PH)
             raf.read_exact(word)?;
             if raf.read_exact(8)? == "8BIMLr16" {
-                len = get_size(&raf.read_exact(word + 2)?, psb);
+                data = raf.read_exact(word + 2)?;
             } else {
                 ok(raf.seek(-18 - word, 1))?;
             }
@@ -197,10 +193,11 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
             ok(raf.seek(-10, 1))?;
         }
     }
-    len += 2; // include layer count with layer info section
     ok(raf.seek(-2, 1))?;
     et.set("IsPSB", if psb { Sv::Int(1) } else { Sv::Undef }); // set PSB flag
-    process_layers(et, &mut DirInfo { dir_len: Some(len), ..DirInfo::from_raf(raf) }, table);
+    // include layer count with layer info section
+    let exact = if psb { Sv::uint(get64u(&data, 0) as u64) } else { get32u(&data, 0).into() };
+    read_layers(et, raf, table, get_size(&data, psb) + 2, &num::add(&exact, &2.into()));
 
     // scan the global tagged blocks (after the global layer mask) for
     // the 'Anno' block containing Photoshop Notes annotations
@@ -259,16 +256,23 @@ fn process_channel_options(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
 fn process_layers(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let len = dir.dir_len.unwrap_or(0);
+    read_layers(et, &raf, table, len, &len.into())
+}
+
+/// Process layers. The length of the section may be too large to calculate with it, so its exact value is
+/// also given.
+fn read_layers(et: &mut ExifTool, raf: &Raf, table: Table, len: i64, exact_len: &Sv) -> i64 {
     let base = raf.tell();
     let Some(data) = Some(2).filter(|n| len >= *n).and_then(|n| raf.read_exact(n)) else { return 0 };
     // number of layers (first channel is transparency data if negative)
     let num = get16s(&data, 0).abs();
-    et.verbose_dir("Layers", Some(num), Some(len));
+    et.verbose_dir_num("Layers", num, exact_len);
     let parms = Parms { base: Some(base), ..Parms::at(&data, 0, 2) };
     et.handle_tag_with(table, "_xcnt", num, parms); // LayerCount
     let old_indent = et.indent.clone();
     et.indent += "| ";
-    let mut layers = Layers { raf, table, len, base, psb: et.flag("IsPSB"), pos: 2, count: BTreeMap::new() };
+    let (raf, psb) = (raf.clone(), et.flag("IsPSB"));
+    let mut layers = Layers { raf, table, len, base, psb, pos: 2, count: BTreeMap::new() };
     for i in 0..num {
         // process each layer
         et.vprint(0, format!("{old_indent}+ [Layer {} of {num}]\n", i + 1));
@@ -436,8 +440,17 @@ fn process_document_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
     et.set("IsPSB", i64::from(psb)); // set PSB flag (needed when handling Layers directory)
     let mut pos = 36;
     while pos + 12 <= len {
-        match document_block(et, &raf, table, psb, len, pos) {
-            Ok(p) => pos = p,
+        let (tag, size) = match read_resource(&raf, psb, len, &mut pos) {
+            Ok(resource) => resource,
+            Err(e) => {
+                // (ExifTool gives this warning here and at the end)
+                et.warn(e);
+                et.warn(e);
+                break;
+            }
+        };
+        match document_block(et, &raf, table, &tag, size, len - pos) {
+            Ok(n) => pos += n, // step to start of next structure
             Err(e) => {
                 et.warn(e);
                 break;
@@ -447,20 +460,20 @@ fn process_document_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
     1
 }
 
-/// Process a block of Photoshop ImageSourceData. Returns the position of the next one.
+/// Process a block of Photoshop ImageSourceData, of which `left` bytes are left. Returns its size with
+/// the padding.
 fn document_block(
     et: &mut ExifTool,
     raf: &Raf,
     table: Table,
-    psb: bool,
-    len: i64,
-    mut pos: i64,
+    tag: &PStr,
+    size: i64,
+    left: i64,
 ) -> Result<i64, &'static str> {
     let check = |ok: bool, error| if ok { Ok(()) } else { Err(error) };
-    let (tag, size) = read_resource(raf, psb, len, &mut pos)?;
-    check(pos + size <= len, "Truncated photoshop resource")?;
+    check(size <= left, "Truncated photoshop resource")?;
     let padded = (size + 3) & !3;
-    let info = table.info(&tag);
+    let info = table.info(tag);
     if info.is_none() && !et.options.verbose.truthy() {
         check(raf.seek(padded, 1), "Seek error")?;
     } else if let Some(sub) = info.and_then(|t| t.sub_dir()) {
@@ -472,10 +485,10 @@ fn document_block(
     } else {
         let data_pos = Some(raf.tell());
         let data = raf.read_exact(size).ok_or("Error reading photoshop resource")?;
-        et.handle_tag_with(table, &tag, Sv::Undef, Parms { data_pos, ..Parms::at(&data, 0, size) });
+        et.handle_tag_with(table, tag, Sv::Undef, Parms { data_pos, ..Parms::at(&data, 0, size) });
         check(raf.seek(padded - size, 1), "Seek error")?;
     }
-    Ok(pos + padded) // step to start of next structure
+    Ok(padded)
 }
 
 /// Is this Photoshop information in a standard location? If not, it is ignored in strict MWG
@@ -615,6 +628,9 @@ fn process_psd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let ok = raf.seek(get32u(&head, 26), 1); // skip over color mode data
     // read image resource section
     let len = raf.read_exact(4);
+    if len.is_none() {
+        raf.warn_read_undef("$len");
+    }
     let data = len.and_then(|n| raf.read_exact(get32u(&n, 0)));
     let Some(data) = data.filter(|_| ok) else {
         et.warn("File format error");
@@ -652,6 +668,9 @@ fn write_psd(et: &mut ExifTool, raf: &Raf, out: &OutFile, head: &PStr) -> i64 {
     }
     // read image resource section
     let len = raf.read_exact(4);
+    if len.is_none() {
+        raf.warn_read_undef("$len");
+    }
     ok &= len.is_some();
     let len = len.map_or(0, |d| get32u(&d, 0));
     let data = raf.read(len);

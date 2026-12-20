@@ -517,6 +517,13 @@ impl ExifTool {
         let mask = || get(b"BITMASK").filter(Sv::truthy);
         let found = get(&val.to_pstr());
         let is_mask = found.is_none() && mask().is_some();
+        if val.is_undef() {
+            // (an item of a list which was too short for its format)
+            warn_undef_var("$val", "hash element");
+            if is_mask {
+                warn_undef_var("$vals", "split");
+            }
+        }
         let mut value = match found {
             Some(v) => v,
             None => match (mask(), get(b"OTHER")) {
@@ -691,6 +698,9 @@ pub(crate) fn split_str(s: &PStr, sep: &[u8]) -> Vec<PStr> {
 fn unknown_value(info: &TagRef, stage: Stage, val: &Sv) -> Sv {
     if stage == Stage::PrintConv && info.print_hex().unwrap_or(0) != 0 && val.is_defined() && is_int(&val.to_pstr()) {
         return format!("Unknown (0x{:x})", val.to_int()).into();
+    }
+    if val.is_undef() {
+        warn_undef_var("$val", "concatenation (.) or string");
     }
     [b"Unknown (", &val.to_pstr()[..], b")"].concat().into()
 }

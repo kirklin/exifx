@@ -104,8 +104,10 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         et.vprint(0, [b"FLIF ", &tag[..], format!(" ({text} bytes):\n").as_bytes()].concat());
         let is_known = table.contains(&tag);
         let has_size = size.is_some();
-        if !has_size {
-            warn_no_size(is_known, raf.is_mem() || raf.is_pipe());
+        match (has_size, is_known) {
+            (true, _) => {}
+            (false, true) => raf.warn_read_undef("$size"),
+            (false, false) => raf.warn_seek_undef(),
         }
         let size = size.map_or(0, |n| n as i64);
         if !is_known {
@@ -134,25 +136,6 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         et.handle_tag_with(table, &tag, &data, parms);
     }
     1
-}
-
-/// The messages of Perl if a chunk without a valid size is read or skipped.
-fn warn_no_size(is_read: bool, is_buffered: bool) {
-    let messages: &[(&str, &str)] = match (is_read, is_buffered) {
-        (true, false) => &[("$len", "bitwise and (&)"), ("$len", "read"), ("$size", "numeric eq (==)")],
-        (true, true) => &[
-            ("$len", "bitwise and (&)"),
-            ("$len", "addition (+)"),
-            ("$len", "numeric le (<=)"),
-            ("$rtnVal", "substr"),
-            ("$rtnVal", "addition (+)"),
-            ("$size", "numeric eq (==)"),
-            ("", "numeric eq (==)"),
-        ],
-        (false, false) => &[("$num", "seek")],
-        (false, true) => &[("$num", "addition (+)")],
-    };
-    messages.iter().for_each(|(name, op)| warn_undef_var(name, op));
 }
 
 /// Rewrite a FLIF image with the new metadata. Returns -1 if there was a write error.
@@ -205,7 +188,7 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
         match edited_directory(et, table, &tag) {
             Some((info, sub)) => {
                 if !has_size {
-                    warn_no_size(true, raf.is_mem() || raf.is_pipe());
+                    raf.warn_read_undef("$size");
                 }
                 let Some(buff) = raf.read_exact(size as i64) else {
                     et.error(format!("Truncated FLIF {tag} chunk"));

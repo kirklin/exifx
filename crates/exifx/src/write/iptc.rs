@@ -10,7 +10,7 @@ use crate::engine::table::{get_tag_table, require, table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::{addr, ExifTool};
 use crate::formats::iptc::{
-    big_endian, fix_swapped, handle_coded_charset, is_standard_iptc, translate_coded_string,
+    big_endian, fix_swapped, handle_coded_charset, is_standard_iptc, translate_coded_string, warn_outside,
 };
 use crate::perl::regex::split_words;
 use crate::perl::time::{gmtime, localtime, now, timelocal, Tm};
@@ -293,16 +293,27 @@ struct Dataset {
     start: i64,
     /// Position of the next dataset
     end: i64,
+    has_size: bool,
 }
 
 impl Dataset {
     /// Read the dataset at some position. `None` if there is none.
     fn read(data: &PStr, mut pos: i64, end: i64) -> Option<Dataset> {
-        let head = data.substr(pos, 5);
-        if pos + 5 > end || head.first() != Some(&0x1c) {
+        if pos + 5 > end {
             return None;
         }
         // (values may be missing if the data is shorter than it should be)
+        warn_outside(data, pos, "$buff", "unpack");
+        let head = data.substr(pos, 5);
+        if head.is_empty() {
+            num::warn_undef_var("$id", "numeric eq (==)");
+        }
+        if head.first() != Some(&0x1c) {
+            return None;
+        }
+        if head.len() == 1 {
+            num::warn_undef_var("$rec", "numeric lt (<)");
+        }
         let rec = head.get(1).copied().unwrap_or(0);
         let tag = head.get(2).map_or(-1, |b| i64::from(*b));
         let mut len = head.get(3..5).map_or(0, |b| u64::from(b[0]) << 8 | u64::from(b[1]));
@@ -321,7 +332,7 @@ impl Dataset {
         // make sure we don't go past the end of data
         // (this can only happen if original data is bad)
         let next = pos.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)).min(end);
-        Some(Dataset { rec: rec.into(), tag, start: pos, end: next })
+        Some(Dataset { rec: rec.into(), tag, start: pos, end: next, has_size: head.len() == 5 })
     }
 
     fn value(&self, data: &PStr) -> PStr {
@@ -490,7 +501,11 @@ impl Editor {
 
     /// Reset the flag if a non-mandatory tag is written.
     fn check_mandatory(&mut self, rec: i64, tag: i64) {
-        if !mandatory_tags(rec).is_some_and(|t| t.lookup_int(tag).is_some()) {
+        let tags = mandatory_tags(rec);
+        if tag < 0 && tags.is_some() && self.all_mandatory != 0 {
+            num::warn_undef_var("$tag", "hash element");
+        }
+        if !tags.is_some_and(|t| t.lookup_int(tag).is_some()) {
             self.all_mandatory = 0;
         }
     }
@@ -543,6 +558,9 @@ impl Editor {
     /// Decide what to do with a dataset of the old data. Returns false if it is deleted.
     fn keep(&mut self, et: &mut ExifTool, data: &PStr, entry: &Dataset, info: Option<&TagRef>) -> bool {
         let id = (entry.rec, entry.tag);
+        if entry.tag < 0 {
+            (0..3).for_each(|_| num::warn_undef_var("$tag", "hash element")); // (the data is incomplete)
+        }
         // set flag indicating we found this tag
         let state = self.found.entry(id).or_default();
         *state = (*state).max(EXISTED);
@@ -627,8 +645,9 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
     loop {
         // get next IPTC record from input directory
         let mut entry = Dataset::read(&data, pos, end);
-        if pos + 1 == data.len() as i64 && editor.rec <= 0 {
-            entry = None; // (just the first byte of a record, without its number)
+        let has_number = pos + 1 != data.len() as i64;
+        if !has_number && entry.is_some() && editor.rec > 0 {
+            num::warn_undef_var("$rec", "numeric eq (==)");
         }
         match entry.as_ref().map(|e| e.rec) {
             Some(0) if editor.rec > 0 => {
@@ -643,6 +662,13 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
                 }
             }
             _ => {}
+        }
+        if entry.as_ref().is_some_and(|e| !e.has_size) {
+            num::warn_undef_var("$len", "bitwise and (&)");
+            num::warn_undef_var("$len", "addition (+)");
+        }
+        if !has_number {
+            entry = None; // (just the first byte of a record)
         }
         let rec = entry.as_ref().map(|e| e.rec);
         let is_new_record = rec != Some(editor.rec);
@@ -662,6 +688,9 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
         pos = entry.end;
     }
     // make sure the rest of the data is zero
+    if pos < end {
+        warn_outside(&data, pos, "$pad", "pattern match (m//)");
+    }
     if data.substr(pos, end - pos).iter().any(|b| *b != 0)
         && et.warn_minor("Unrecognized data in IPTC padding", 2)
     {

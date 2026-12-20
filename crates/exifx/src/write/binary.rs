@@ -97,6 +97,9 @@ impl ExifTool {
         let var_offsets = self.read_data_members(dir, table);
         let start = dir.start();
         let max_len = data.len() as i64 - start;
+        if max_len < 0 {
+            warn("substr outside of string"); // (possible in damaged PSD files)
+        }
         let data = data.substr(start, dir.dir_len.filter(|n| *n <= max_len).unwrap_or(max_len));
         if !data.truthy() {
             return None;

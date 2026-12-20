@@ -9,7 +9,7 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::{addr, ExifTool};
 use crate::formats::mwg;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::{pdata, rx, taginfo};
 use md5::{Digest, Md5};
 use rustc_hash::FxHashSet;
@@ -120,12 +120,29 @@ fn check_location(et: &mut ExifTool, data: &[u8]) -> bool {
 /// The data in the right order if each group of 4 bytes is reversed, with a warning. `None`
 /// if it is not.
 pub(crate) fn fix_swapped(et: &mut ExifTool, data: &PStr, start: i64, len: i64) -> Option<PStr> {
-    if len < 4 || data.substr(start, 1) == "\x1c" || data.substr(start + 3, 1) != "\x1c" {
+    if len < 4 {
+        return None;
+    }
+    warn_outside(data, start, "", "string ne");
+    if data.substr(start, 1) == "\x1c" {
+        return None;
+    }
+    warn_outside(data, start + 3, "", "string eq");
+    if data.substr(start + 3, 1) != "\x1c" {
         return None;
     }
     et.warn("IPTC data was improperly byte-swapped");
     let padded = [&data.substr(start, len)[..], &[0; 3]].concat();
     Some(padded.as_chunks::<4>().0.iter().flat_map(|c| [c[3], c[2], c[1], c[0]]).collect::<Vec<u8>>().into())
+}
+
+/// The messages of Perl for a part of the data that starts after its end, and for the first use of its
+/// value. (Damaged PSD files can have less data than they should when they are written.)
+pub(crate) fn warn_outside(data: &PStr, pos: i64, name: &str, operation: &str) {
+    if pos > data.len() as i64 {
+        crate::perl::warn("substr outside of string");
+        num::warn_undef_var(name, operation);
+    }
 }
 
 /// A record: the numbers of its datasets are the tag IDs of a table.

@@ -193,6 +193,30 @@ impl Raf {
         self.read_exact(size.to_int()).filter(|_| size.to_num().fract() == 0.0)
     }
 
+    /// The messages of Perl for `$raf->Read($buff, $size) == $size` where the size isn't defined. (This is
+    /// successful, and nothing is read.) `size` is the name of the variable.
+    pub fn warn_read_undef(&self, size: &str) {
+        let messages: &[(&str, &str)] = if self.is_mem() || self.is_pipe() {
+            &[
+                ("$len", "bitwise and (&)"),
+                ("$len", "addition (+)"),
+                ("$len", "numeric le (<=)"),
+                ("$rtnVal", "substr"),
+                ("$rtnVal", "addition (+)"),
+                (size, "numeric eq (==)"),
+                ("", "numeric eq (==)"),
+            ]
+        } else {
+            &[("$len", "bitwise and (&)"), ("$len", "read"), (size, "numeric eq (==)")]
+        };
+        messages.iter().for_each(|(name, op)| num::warn_undef_var(name, op));
+    }
+
+    /// The messages of Perl for `$raf->Seek($num, 1)` where the number isn't defined.
+    pub fn warn_seek_undef(&self) {
+        num::warn_undef_var("$num", if self.is_mem() || self.is_pipe() { "addition (+)" } else { "seek" });
+    }
+
     /// Current position.
     ///
     /// @perl File::RandomAccess::Tell

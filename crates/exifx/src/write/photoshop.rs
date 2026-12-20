@@ -6,7 +6,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{get_tag_table, table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{self, num, PStr, Sv};
 use crate::rx;
 use crate::write::writer::TagsById;
 use std::rc::Rc;
@@ -49,9 +49,9 @@ struct Resource {
     tag: i64,
     /// Padded pascal string
     name: PStr,
-    /// Position and size of the value
+    /// Position and size of the value. (The size is missing if the data is shorter than it should be.)
     start: i64,
-    size: i64,
+    size: Option<i64>,
 }
 
 impl Resource {
@@ -61,6 +61,11 @@ impl Resource {
     //         3) Size, 4 bytes - N
     //         4) Data, N bytes
     fn read(data: &PStr, pos: i64, end: i64) -> Result<Resource, String> {
+        if pos > data.len() as i64 {
+            // (the data is shorter than it should be)
+            perl::warn("substr outside of string");
+            num::warn_undef_var("$type", "pattern match (m//)");
+        }
         let kind = data.substr(pos, 4);
         if !TYPES.contains(&&kind[..]) {
             return Err("Bad Photoshop IRB resource".into());
@@ -71,15 +76,27 @@ impl Resource {
         if start > end {
             return Err("Bad APP13 resource block".into());
         }
-        let size = get32u(data, pos + 6 + name_len);
-        if size + start > end {
+        let size = (start <= data.len() as i64).then(|| get32u(data, pos + 6 + name_len));
+        if let Some(size) = size.filter(|size| size + start > end) {
             return Err(format!("Bad APP13 resource data size {size}"));
+        }
+        if size.is_none() {
+            num::warn_undef_var("$size", "addition (+)");
         }
         Ok(Resource { kind, tag: get16u(data, pos + 4), name: data.substr(pos + 6, name_len), start, size })
     }
 
     fn is_8bim(&self) -> bool {
         self.kind == "8BIM"
+    }
+
+    /// The old value, with the messages of Perl if it is missing.
+    fn value(&self, data: &PStr) -> PStr {
+        if self.size.is_none() {
+            num::warn_undef_var("$size", "substr");
+            perl::warn("substr outside of string");
+        }
+        data.substr(self.start, self.size.unwrap_or(0))
     }
 }
 
@@ -181,37 +198,51 @@ impl Editor {
             // each entry must be on same even byte boundary as directory start
             pos += (pos ^ start) & 1;
             let mut old = Resource::read(data, pos, end)?;
-            pos = old.start + old.size;
-            let mut value = data.substr(old.start, old.size);
+            pos = old.start + old.size.unwrap_or(0);
             let new = if old.is_8bim() { self.new_tags.shift_remove(&TagId::Int(old.tag)) } else { None };
-            if let Some(new) = new {
-                let Some(val) = self.replace(et, &mut old, value, &new) else { continue };
-                value = val;
-                info = Some(new);
+            let value = if let Some(new) = new {
+                info = Some(new.clone());
+                let value = old.value(data);
+                self.replace(et, &mut old, value, &new)
             } else {
                 if old.is_8bim() {
                     info = self.sub_dir_info(et, old.tag);
                 }
+                let mut new = None;
                 if let Some(info) = info.as_ref().filter(|t| t.sub_dir().is_some()) {
                     self.add_dirs.shift_remove(&TagId::Int(old.tag));
                     let sub = DirInfo {
                         data_pt: Some(data.clone()),
                         dir_start: Some(old.start),
                         data_len: Some(len),
-                        dir_len: Some(old.size),
+                        dir_len: old.size,
                         ..DirInfo::default()
                     };
-                    if let Some(new) = self.write_sub_dir(et, sub, info) {
-                        if new.is_empty() {
-                            continue; // remove subdirectory entry
-                        }
-                        value = new;
-                        set_resource_name(info, &mut old.name, &mut value);
+                    new = self.write_sub_dir(et, sub, info);
+                    if let Some(new) = new.as_mut().filter(|v| !v.is_empty()) {
+                        set_resource_name(info, &mut old.name, new);
                     }
                 }
+                match new {
+                    Some(new) => Some(new).filter(|v| !v.is_empty()), // (or remove subdirectory entry)
+                    None => {
+                        let value = old.value(data);
+                        if old.size.is_none() {
+                            num::warn_undef_var("$_[1]", "pack");
+                            num::warn_undef_var("$value", "concatenation (.) or string");
+                            num::warn_undef_var("$newSize", "bitwise and (&)");
+                        }
+                        Some(value) // rewrite old directory
+                    }
+                }
+            };
+            if let Some(value) = value {
+                // write this directory entry
+                self.write(&old.kind, old.tag, &old.name, &value);
             }
-            // write this directory entry
-            self.write(&old.kind, old.tag, &old.name, &value);
+            if old.size.is_none() {
+                num::warn_undef_var("$size", "addition (+)");
+            }
         }
         Ok(())
     }
@@ -332,7 +363,7 @@ mod tests {
     fn resources() {
         let data = PStr::from(b"8BIM\x04\x04\x03abc\0\0\0\x02xy8BIM\x04\x05\0\0\0\0\0\x03xy");
         let read = |pos, end| Resource::read(&data, pos, end).map(|r| (r.tag, r.name, r.start, r.size));
-        assert_eq!(read(0, 32), Ok((0x0404, "\x03abc".into(), 14, 2)));
+        assert_eq!(read(0, 32), Ok((0x0404, "\x03abc".into(), 14, Some(2))));
         assert_eq!(read(16, 30), Err("Bad APP13 resource data size 3".into()));
         assert_eq!(read(16, 27), Err("Bad APP13 resource block".into()));
         assert_eq!(read(1, 32), Err("Bad Photoshop IRB resource".into()));

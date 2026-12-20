@@ -164,6 +164,10 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         // if DirName was 'XMP' we expect well-formed XMP, so set Warning since it wasn't
         // (but allow empty XMP as written by some PhaseOne cameras)
         let xmp = &src.data[src.start..src.start + src.len];
+        if dir.raf.is_none() && dir.start() > dir.data().len() as i64 {
+            warn("substr outside of string");
+            num::warn_undef_var("$xmp", "pattern match (m//)");
+        }
         let blank = xmp.iter().take_while(|b| **b == b' ').count();
         let null = xmp[blank..].iter().take_while(|b| **b == 0).count();
         if matches!(xmp[blank + null..], [] | [b'\n']) {
