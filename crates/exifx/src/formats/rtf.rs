@@ -58,6 +58,15 @@ fn character(et: &mut ExifTool, code: i64) -> PStr {
     recompose(Some(et), &[code as u32], None, None)
 }
 
+/// Warnings of Perl for a Unicode control without a number.
+fn warn_missing_code(et: &ExifTool) {
+    num::warn_undef_var("$2", "numeric lt (<)");
+    if !et.options.charset.str_eq("UTF8") {
+        num::warn_undef_var("$_", "numeric lt (<)");
+    }
+    num::warn_undef("pack");
+}
+
 /// Unescape RTF escape sequences. `charset` is the RTF character set (for hex characters).
 ///
 /// @perl Image::ExifTool::RTF::UnescapeRTF
@@ -103,6 +112,9 @@ fn unescape_rtf(et: &mut ExifTool, val: &PStr, charset: &str) -> PStr {
                 b"u" => {
                     // \uN
                     let code = c.int(2);
+                    if c.get(2).is_none() {
+                        warn_missing_code(et);
+                    }
                     if code < 0 {
                         et.warn("Invalid Unicode character(s) in text");
                         out.push(b'?');

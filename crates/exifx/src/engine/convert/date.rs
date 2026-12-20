@@ -475,6 +475,7 @@ impl ExifTool {
             return Ok(date);
         }
         if date.is_undef() {
+            warn_undef_var("$date", "substitution (s///)");
             warn_undef_var("$date", "pattern match (m//)");
             return Ok(date);
         }
@@ -566,7 +567,11 @@ impl ExifTool {
         let zone = rx!(r"([-+]\d{2}:\d{2}|Z)$").captures(&text);
         let text = zone.as_ref().map_or(&text[..], |m| m.before());
         let Some(mut t) = split_date(text) else {
-            return Ok(if self.options.strict_date.truthy() { Sv::Undef } else { text.into() });
+            return Ok(match &zone {
+                _ if self.options.strict_date.truthy() => Sv::Undef,
+                Some(_) => text.into(),
+                None => date.clone(), // (this may be a reference to binary data)
+            });
         };
         let mut format = format.clone();
         // parse our %f fractional seconds first (and round up seconds if necessary)
