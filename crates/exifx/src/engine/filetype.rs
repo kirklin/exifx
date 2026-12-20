@@ -352,17 +352,25 @@ fn extension_or_name(file: &[u8]) -> PStr {
 pub fn can_write(file: &[u8]) -> Option<bool> {
     let ty = get_file_types(file, false).into_iter().next()?;
     let ext = extension_or_name(file);
-    let has_ext = |n: Node| n.items().any(|e| ext == e.bytes());
-    let user = user_types().and_then(|u| u.no_write.get(&ty).map(|l| l.contains(&ext)));
-    let built_in = pdata!("Image::ExifTool::noWriteFile").lookup(&ty);
-    if built_in.is_some() || user.is_some() {
+    if let Some(is_disabled) = is_write_disabled(&ty, &ext) {
         // can't write TIFF files with certain extensions (various RAW formats)
-        return Some(!built_in.is_some_and(has_ext) && user != Some(true));
+        return Some(!is_disabled);
     }
     if let Some(l) = pdata!("ExifTool.pm/onlyWriteFile").lookup(&ty) {
-        return has_ext(l).then_some(true);
+        return l.items().any(|e| ext == e.bytes()).then_some(true);
     }
     pdata!("@ExifTool.pm/writeTypes").items().any(|t| ty == t.bytes()).then_some(true)
+}
+
+/// Is an extension in the list of those that prevent files of a type from being written
+/// (`%noWriteFile`)? `None` if there is no list for the type.
+pub fn is_write_disabled(file_type: &[u8], ext: &[u8]) -> Option<bool> {
+    let user = user_types().and_then(|u| u.no_write.get(file_type).map(|l| l.iter().any(|e| *e == *ext)));
+    let built_in = pdata!("Image::ExifTool::noWriteFile").lookup(file_type).map(|l| l.items().any(|e| e.bytes() == ext));
+    match (user, built_in) {
+        (None, None) => None,
+        (user, built_in) => Some(user == Some(true) || built_in == Some(true)),
+    }
 }
 
 /// `CanCreate($file)`: can a new file of this type be created? `None` if the type isn't

@@ -284,9 +284,16 @@ pub fn addr(t: &TagRef) -> usize {
 impl ExifTool {
     /// @perl Image::ExifTool::new
     pub fn new() -> ExifTool {
+        let et = ExifTool::without_tables();
         // make sure our main Exif tag table has been loaded
-        table::require("Image::ExifTool");
         table::get_tag_table("Image::ExifTool::Exif::Main");
+        et
+    }
+
+    /// An object for running a configuration file. This is done before the first table is loaded,
+    /// so that the file can change everything that happens then.
+    pub(crate) fn without_tables() -> ExifTool {
+        table::require("Image::ExifTool");
         let mut et = ExifTool {
             options: Options::default(),
             value: FxHashMap::default(),

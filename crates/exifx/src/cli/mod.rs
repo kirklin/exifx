@@ -41,7 +41,7 @@ mod write;
 use crate::engine::files::path_bytes;
 use crate::engine::out::OutFile;
 use crate::engine::ExifTool;
-use crate::perl::PStr;
+use crate::perl::{symtab, PStr, Sv};
 use messages::print_stderr;
 use state::{App, Command, Step};
 
@@ -76,7 +76,11 @@ pub fn start(args: Vec<PStr>) -> i32 {
 pub fn run(args: Vec<PStr>) -> i32 {
     let mut app = App { args: args.into(), ..App::default() };
     let config_files = config::config_args(&mut app.args);
-    config::load(&mut ExifTool::new(), config_files);
+    // (the configuration can read and change the arguments)
+    let argv = symtab::glob(b"main::ARGV").array();
+    argv.borrow_mut().extend(app.args.iter().cloned().map(Sv::Str));
+    config::load(&mut ExifTool::without_tables(), config_files);
+    app.args = argv.take().iter().map(Sv::to_pstr).collect();
     app.split_common_args();
     while app.run_command() {}
     app.stay_open.close();

@@ -20,7 +20,7 @@ use crate::formats::{maker_notes, mwg};
 use crate::formats::validate::{validate_exif, validate_offset_info};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
-use crate::perl::{num, warn, PStr, Sv};
+use crate::perl::{num, warn, HashRef, PStr, Sv};
 use crate::rx;
 use crate::write::exif::{add_image_data_hash, get_off_list, rebuild_maker_notes, validate_ifd};
 use crate::write::state::LeicaTrailer;
@@ -570,6 +570,9 @@ impl Ifd {
             return Err(Stop::Directory);
         }
         let mut e = self.start_entry(et, index)?;
+        if self.save_format {
+            save_format(et, e.file_format);
+        }
         self.fix_count(&mut e);
         if self.validate && !self.in_maker_notes {
             let lookup = match &e.tag {
@@ -1111,6 +1114,19 @@ impl Ifd {
             }
         }
     }
+}
+
+/// Remember which formats are used (`$$self{SaveFormat}{$format}`).
+fn save_format(et: &mut ExifTool, format: &str) {
+    let used = match et.get("SaveFormat") {
+        Sv::Hash(h) => h,
+        _ => {
+            let h = HashRef::default();
+            et.set("SaveFormat", Sv::Hash(h.clone()));
+            h
+        }
+    };
+    used.borrow_mut().insert(format.into(), Sv::Int(1));
 }
 
 /// Must a large value be loaded, or is it enough to know its size?

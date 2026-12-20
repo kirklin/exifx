@@ -18,7 +18,8 @@ pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
     inc.borrow_mut().insert(0, ".".into()); // look in current directory first
     let mut vars = Vars::new();
     vars.set("file", file);
-    let result = eval::compile_cached(&"require $file".into()).and_then(|code| eval::run(et, &code, &mut vars));
+    let require = eval::compile_cached(&"require $file".into());
+    let result = require.and_then(|code| without_warnings(|| eval::run(et, &code, &mut vars)));
     inc.borrow_mut().remove(0);
     use_definitions();
     // (the message ends with the position in the caller)
@@ -38,9 +39,18 @@ pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
 /// exifx::engine::config::run(&mut et, "my.config", config).unwrap();
 /// ```
 pub fn run(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<(), PStr> {
-    let result = eval::run_file(et, name, src);
+    let result = without_warnings(|| eval::run_file(et, name, src));
     use_definitions();
     result.map(|_| ())
+}
+
+/// Run code with `$^W = 0`. (The `exiftool` script sets this variable, but only after the module
+/// has read the configuration file.) Functions that are called later may still give warnings.
+fn without_warnings<R>(f: impl FnOnce() -> R) -> R {
+    let old = symtab::enable_warnings(false);
+    let result = f();
+    symtab::enable_warnings(old);
+    result
 }
 
 /// The value of a package variable (`$$name`), undef if it doesn't exist.
@@ -70,6 +80,7 @@ fn use_definitions() {
         g.user_options = options;
         g.user_lenses = lenses;
     });
+    // (a program that uses the library has probably created an object before)
     table::update_loaded_tables();
     if let Some(types) = hash("Image::ExifTool::UserDefined::FileTypes") {
         filetype::define_types(&types.borrow());
@@ -105,6 +116,48 @@ mod tests {
         let msg = run(&mut et, "test.config", b"@Image::ExifTool::UserDefined::Lenses = ('x'); die \"stop\\n\";");
         assert_eq!(msg.unwrap_err().to_text(), "stop\n");
         assert_eq!(globals::with(|g| g.user_lenses.len()), 1);
+    }
+
+    /// Tags are added to tables that exist already, which the main table for EXIF always does.
+    #[test]
+    fn tags_of_loaded_tables() {
+        let mut et = ExifTool::new();
+        let src = br#"
+            %Image::ExifTool::UserDefined = (
+                'Image::ExifTool::Exif::Main' => {
+                    0xd000 => { Name => 'NewEXIFTag', Writable => 'int16u', WriteGroup => 'IFD0' },
+                    0x10f => { Name => 'OtherMake', Writable => 'string' },
+                },
+            );
+        "#;
+        run(&mut et, "test.config", src).unwrap();
+        let main = table::get_tag_table("Image::ExifTool::Exif::Main").unwrap();
+        assert_eq!(main.info(0xd000).unwrap().name(), "NewEXIFTag");
+        assert_eq!(main.info(0x10f).unwrap().name(), "OtherMake");
+        assert_eq!(main.info(0x110).unwrap().name(), "Model");
+        assert_eq!(crate::engine::lookup::is_writable(&"NewEXIFTag".into()), Some(true));
+    }
+
+    /// The example in the documentation of `AddUserDefinedTags`, and tags with the same ID:
+    /// perl -MImage::ExifTool=:Public -e 'print AddUserDefinedTags("Image::ExifTool::PDF::Info", ...)'
+    #[test]
+    fn tags_added_at_run_time() {
+        let mut et = ExifTool::new();
+        let src = br#"
+            my %tags = (TestTagID1 => { Name => 'TestTagName1' }, TestTagID2 => { Name => 'TestTagName2' });
+            our $a = Image::ExifTool::AddUserDefinedTags('Image::ExifTool::PDF::Info', %tags);
+            our $b = Image::ExifTool::AddUserDefinedTags('Image::ExifTool::PDF::Info', Title => 'NewTitle', NOTES => 'x');
+            our $c = Image::ExifTool::AddUserDefinedTags('Image::ExifTool::Composite', Mine => { ValueConv => '1' });
+        "#;
+        run(&mut et, "test.config", src).unwrap();
+        let count = |name: &str| package_scalar(&format!("Image::ExifTool::{name}")).to_int();
+        assert_eq!([count("a"), count("b"), count("c")], [2, 1, 1]);
+        let info = table::get_tag_table("Image::ExifTool::PDF::Info").unwrap();
+        assert_eq!(info.info("TestTagID2").unwrap().name(), "TestTagName2");
+        assert_eq!(info.info("Title").unwrap().name(), "NewTitle");
+        let composite = table::get_tag_table("Image::ExifTool::Composite").unwrap();
+        assert!(composite.info("Mine").unwrap().is_composite());
+        assert!(crate::engine::lookup::tag_exists("TestTagName1"));
     }
 
     #[test]

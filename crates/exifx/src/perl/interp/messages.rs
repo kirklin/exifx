@@ -701,6 +701,7 @@ mod tests {
     #[test]
     fn names_of_undefined_variables() {
         const START: &str = r#"
+            no warnings 'redefine';
             sub foo { return $_[0] }
             my ($a, $b, $c) = ("k");
             my %h = (1 => "L", u => undef);

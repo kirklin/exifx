@@ -583,7 +583,7 @@ impl ExifTool {
             b"JPEG" | b"EXV" => self.write_jpeg(dir).into(),
             b"TIFF" => {
                 // disallow writing of some TIFF-based RAW images:
-                if not_writable_tiff(&input.tiff_type) {
+                if filetype::is_write_disabled(b"TIFF", &input.tiff_type) == Some(true) {
                     return Written::NotSupported;
                 }
                 if input.tiff_type == "FFF" {
@@ -689,12 +689,6 @@ fn copy_contents(raf: &Raf, out: &OutFile) -> Contents {
         }
     }
     Contents { written, file_type: None, is_empty: true }
-}
-
-/// Is this a type of file which has the structure of a TIFF file but can't be written?
-fn not_writable_tiff(tiff_type: &PStr) -> bool {
-    let list = pdata!("Image::ExifTool::noWriteFile").lookup("TIFF");
-    list.is_some_and(|l| l.items().any(|t| t.to_pstr() == *tiff_type))
 }
 
 /// Name of the subroutine that writes a type of file, after loading its module.
