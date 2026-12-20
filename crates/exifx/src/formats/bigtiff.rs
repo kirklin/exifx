@@ -12,7 +12,8 @@ use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
+use rustc_hash::FxHashMap;
 
 /// Currently supported maximum data offset and size.
 const MAX_OFFSET: u64 = 0x7fff_ffff;
@@ -20,6 +21,12 @@ const MAX_OFFSET: u64 = 0x7fff_ffff;
 /// Read an unsigned 64-bit number.
 fn get_big(data: &[u8], pos: i64) -> u64 {
     get64u(data, pos) as u64
+}
+
+/// Directories with offsets that aren't integers, by offset.
+#[derive(Default)]
+struct State {
+    offsets: FxHashMap<PStr, PStr>,
 }
 
 /// An IFD while it is being read.
@@ -59,13 +66,12 @@ struct Entry {
 pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let html = et.is_dump();
-    let mut start = dir.start() as u64;
     // (offsets of SubIFDs aren't always integers, and may be negative)
-    let mut is_valid = true;
-    if let Some(n) = dir.get("Offset").defined().map(|v| v.to_num()).filter(|n| *n < 0.0 || n.is_infinite()) {
-        is_valid = false;
-        start = if n < 0.0 { 0 } else { u64::MAX };
-    }
+    let (mut start, is_valid) = match dir.get("Offset") {
+        Sv::Num(n) => (n as u64, n.is_nan() || (0.0..f64::INFINITY).contains(&n)),
+        Sv::Int(..0) => (0, false),
+        _ => (dir.start() as u64, true),
+    };
     let mut ifd = BigIfd {
         table,
         raf: raf.clone(),
@@ -250,16 +256,33 @@ impl BigIfd {
             }
             let mut dir = DirInfo {
                 raf: Some(self.raf.clone()),
-                data_pos: Some(0),
-                dir_start: Some(offset.to_int()),
-                dir_name: Some(name),
                 parent: Some(self.name.clone()),
                 ..DirInfo::default()
             };
-            dir.set("OffsetName", off_name.clone());
+            let offset = num::numify_warn(&offset, "addition (+)");
+            if is_int(&offset.to_pstr()) {
+                dir.data_pos = Some(0);
+                dir.dir_start = Some(offset.to_int());
+            } else if !self.is_new_fraction(et, &offset, &name) {
+                continue;
+            }
             dir.set("Offset", offset);
+            dir.dir_name = Some(name);
+            dir.set("OffsetName", off_name.clone());
             et.process_directory_with(&mut dir, self.table, Some(&process));
         }
+    }
+
+    /// Remember an offset that isn't an integer. Returns false after a warning if there was a
+    /// directory with the same offset.
+    fn is_new_fraction(&self, et: &mut ExifTool, offset: &Sv, name: &PStr) -> bool {
+        let offsets = &mut et.state::<State>().offsets;
+        if let Some(other) = offsets.get(&offset.to_pstr()).cloned() {
+            et.warn(format!("{name} pointer references previous {other} directory"));
+            return false;
+        }
+        offsets.insert(offset.to_pstr(), name.clone());
+        true
     }
 
     /// Add an entry to the HTML dump. Returns the name for the offset of a SubIFD.

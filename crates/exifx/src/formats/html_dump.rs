@@ -306,10 +306,16 @@ const OFFSET_PAIRS: [(&str, &str); 13] = [
     ("SamsungRawPointersOffset", "SamsungRawPointersLength"),
 ];
 
-/// The numbers in a list (long lists may be SCALAR references).
+/// The numbers in a list (long lists may be SCALAR references). Offsets that are too large are
+/// limited, but stay after all others.
 fn integers(list: &Sv) -> Vec<i64> {
+    const MAX: i64 = 1 << 62;
     let text = if list.is_ref() { list.data() } else { list.to_pstr() };
-    text.split(|b| b.is_ascii_whitespace()).filter(|s| !s.is_empty()).map(|s| Sv::from(s).to_int()).collect()
+    let number = |s: &[u8]| {
+        let n = Sv::from(s).numify();
+        if n.to_num() > MAX as f64 { MAX } else { n.to_int() }
+    };
+    text.split(|b| b.is_ascii_whitespace()).filter(|s| !s.is_empty()).map(number).collect()
 }
 
 /// The file, of which a part may be in memory.
