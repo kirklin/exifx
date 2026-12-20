@@ -101,3 +101,72 @@ exiftool -o d.jpg -api geolocfeature=PPLC -geolocate=44,-72 a.jpg
 exiftool -o e.jpg -api geolocfeature=-PPL,PPLX -api geolocmaxdist=200 -xmp:geolocate='44,-72,both' a.jpg
 exiftool -o f.jpg -api geolocmulti -geolocate=London a.jpg
 exiftool -G1 -s -xmp:all -iptc:all -gps:all .
+
+### functions
+# Functions of the module that are called by code in the configuration file.
+cat > a.config <<'END'
+require Image::ExifTool::Geolocation;
+package Image::ExifTool::Geolocation;
+print "add: ", AddEntry('Sinemorets','Burgas','Obshtina Tsarevo','BG','Bulgaria','Europe/Sofia','',400,42.06115,27.97833), "\n";
+my @entry = ('My Town','My Region','My Sub','XX','My Country','My/Zone','XYZ my type',12345,-1.25,-2.5,'one,two', "three\n");
+print "add: ", AddEntry(@entry), "\n";
+print "add: ", AddEntry('My Town','My Region'), "\n";
+print "add: ", AddEntry('My Town','My Region','My Sub','XXX','My Country','My/Zone','XYZ my type',12345,-1.25,-2.5), "\n";
+foreach my $field ('Latitude', 'City', 'Country', 'Other', 'Country') {
+    print "sort $field: ", SortDatabase($field), "\n";
+    foreach my $n (0..3, 100, 25000, 1000000) {
+        my @entry = GetEntry($n, undef, 1);
+        print join('|', map { defined $_ ? $_ : 'undef' } @entry), "\n";
+        print join('|', map { defined $_ ? $_ : 'undef' } GetEntry($n, 'fr')), "\n";
+        my $alt = GetAltNames($n, 1);
+        print defined $alt ? length $alt : 'undef', "\n";
+    }
+}
+1;
+END
+exiftool -config a.config -api geolocation=42.06,27.97 -ver
+exiftool -config a.config -s -G1 -Geolocation'*' -api geolocation=-1.25,-2.5 -ver
+exiftool -config a.config -a -s -G1 -api geolocation='My Town' $IMAGES/Writer.jpg -Geolocation'*'
+exiftool -config a.config -a -s -G1 -api geolocation='two,both' -api geolocaltnames=1 $IMAGES/Writer.jpg -Geolocation'*'
+exiftool -config a.config -listgeo -lang fr | head -5
+
+### geodir-incomplete
+# The sections of the database end too early, or there are no alternate names.
+mkdir db db/GeoLang
+printf 'Geolocation1.03\0117\n# Test database, cities with > 1000 people\nO\325\027\353\206\000e`\000\000\000\000\000Sydney\n\231\230\202Id\001Y@\001\000\000\001\001Kingston\n\273\224j\210\345\002b0\002\000\001\002\001Rome\n\276\347\221I\235\003Q0\003\000\002\003\002Kingston\n\300\225\271J+\003a\000\003\000\003\003\001Ottawa\n\300\271LK\253\003a\200\004\000\004\003\003Montr\303\251al\n\305{\011\201\253\004b\020\005\000\005\004\001Paris\n\000\000\000\000\001\nAUAustralia\nJMJamaica\nITItaly\nCACanada\nFRFrance\n\000\000\000\000\002\nNew South Wales\nKingston\nLazio\nOntario\nQuebec\n\303\216le-de-France\n\000\000\000\000\003\n\nCitt\303\240 metropolitana di Roma Capitale\nFrontenac County\nOttawa\nMontr\303\251al\nParis\n\000\000\000\000\004\nAustralia/Sydney\nAmerica/Jamaica\nEurope/Rome\nAmerica/Toronto\nEurope/Paris\n\000\000\000\000\005\nPPLA Seat of a First-order Administrative Division\nPPLC Capital of a Political Entity\nPPL Populated Place\nPPLA2 Seat of a Second-order Administrative Division\n\000\000\000\000\000\n' > db/Geolocation.dat
+cp db/Geolocation.dat all.dat
+for n in 5 60 100 250 300 330 380 460 600 640 700 790 820 850; do
+  head -c $n all.dat > db/Geolocation.dat
+  echo "== $n"
+  exiftool -api geodir=db -api geolocation='44,-76' -s3 -geolocationcity -geolocationregion $IMAGES/Writer.jpg
+done
+cp all.dat db/Geolocation.dat
+printf '%%Image::ExifTool::GeoLang::de::Translate = (\n  "CAOntario,Kingston" => "K\303\266nigsstadt",\n  "CA," => "Kanada", Rome => "Rom", "ITLazio," => "Latium", PPLC => "Hauptstadt",\n  ",Paris" => "Paris!", "Ottawa" => "Ottawa*", "CAQuebec,Montr\303\251al," => "Insel",\n);\n1;\n' > db/GeoLang/de.pm
+cat > a.config <<'END'
+$Image::ExifTool::Geolocation::geoDir = 'db';
+$Image::ExifTool::Geolocation::altDir = 'nosuch';
+%Image::ExifTool::Geolocation::geoLang = (
+    de => { 'Ottawa' => 'Hauptstadt', 'CA,' => 'KANADA' }, es => { 'Rome' => 'Roma', }, it => 'no hash', nl => { },
+);
+1;
+END
+for i in de es it nl fr en xx; do
+  echo "== $i"
+  exiftool -config a.config -lang $i -api geolocation='Ottawa' -api geolocaltnames -geolocation'*' $IMAGES/Writer.jpg
+  exiftool -config a.config -lang $i -api geolocation='41,12' -geolocation'*' $IMAGES/Writer.jpg
+done
+
+### geodir-many-time-zones
+# The number of the time zone has 9 bits, which are stored in another place in old databases.
+mkdir db
+printf 'Geolocation1.02\0117\n# Test database, cities with > 1000 people\nO\325\027\353\206\000e`\000\000\000\000\002Sydney\n\231\230\202Id\001Y@\001\000\000\001\007Kingston\n\273\224j\210\345\002b0\002\000\001\002\007Rome\n\276\347\221I\235\003Q0\003\000\002\003\001Kingston\n\300\225\271J+\003a\000\003\000\003\003\007Ottawa\n\300\271LK\253\003a\200\004\000\004\003\003Montr\303\251al\n\305{\011\201\253\004b\020\005\000\005\004\007Paris\n\000\000\000\000\001\nAUAustralia\nJMJamaica\nITItaly\nCACanada\nFRFrance\n\000\000\000\000\002\nNew South Wales\nKingston\nLazio\nOntario\nQuebec\n\303\216le-de-France\n\000\000\000\000\003\n\nCitt\303\240 metropolitana di Roma Capitale\nFrontenac County\nOttawa\nMontr\303\251al\nParis\n\000\000\000\000\004\nAustralia/Sydney\nAmerica/Jamaica\nEurope/Rome\nAmerica/Toronto\nEurope/Paris\n\000\000\000\000\000\n' > db/Geolocation.dat
+cat > a.config <<'END'
+@Image::ExifTool::UserDefined::Geolocation = map { ["City$_", "Region$_", "Sub$_", 'AU', '', "Zone/$_", 'PPL', $_, $_ / 10, $_ / 5] } 1..520;
+$Image::ExifTool::Geolocation::geoDir = 'db';
+1;
+END
+exiftool -config a.config -listgeo | tail -n 15
+exiftool -config a.config -api geolocation='City300' -geolocation'*' $IMAGES/Writer.jpg
+printf 'Geolocation1.03\0117\n# Test database, cities with > 1000 people\nO\325\027\353\206\000e`\000\000\000\000\000Sydney\n\231\230\202Id\001Y@\001\000\000\001\001Kingston\n\273\224j\210\345\002b0\002\000\001\002\001Rome\n\276\347\221I\235\003Q0\003\000\002\003\002Kingston\n\300\225\271J+\003a\000\003\000\003\003\001Ottawa\n\300\271LK\253\003a\200\004\000\004\003\003Montr\303\251al\n\305{\011\201\253\004b\020\005\000\005\004\001Paris\n\000\000\000\000\001\nAUAustralia\nJMJamaica\nITItaly\nCACanada\nFRFrance\n\000\000\000\000\002\nNew South Wales\nKingston\nLazio\nOntario\nQuebec\n\303\216le-de-France\n\000\000\000\000\003\n\nCitt\303\240 metropolitana di Roma Capitale\nFrontenac County\nOttawa\nMontr\303\251al\nParis\n\000\000\000\000\004\nAustralia/Sydney\nAmerica/Jamaica\nEurope/Rome\nAmerica/Toronto\nEurope/Paris\n\000\000\000\000\005\nPPLA Seat of a First-order Administrative Division\nPPLC Capital of a Political Entity\nPPL Populated Place\nPPLA2 Seat of a Second-order Administrative Division\n\000\000\000\000\000\n' > db/Geolocation.dat
+exiftool -config a.config -listgeo | tail -n 15
+exiftool -config a.config -api geolocation='30,60' -geolocation'*' $IMAGES/Writer.jpg

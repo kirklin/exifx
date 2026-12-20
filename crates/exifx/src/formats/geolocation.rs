@@ -494,7 +494,12 @@ pub fn sort_database(field: &[u8]) -> bool {
         b"Latitude" => Order::Latitude,
         b"City" => Order::City,
         b"Country" => Order::Country,
-        _ => return false,
+        b"" if with(|db| db.sorted_by == Order::Unknown) => return true,
+        _ => {
+            // (the cities aren't sorted any more, although the database says so)
+            with(|db| db.sort_order.clear());
+            return false;
+        }
     };
     with(|db| db.sort(order));
     true

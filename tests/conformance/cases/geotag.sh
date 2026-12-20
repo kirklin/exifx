@@ -720,3 +720,160 @@ t -geolocate=geotag; t -api geolocation=geotag; t -xmp-iptcext:geolocate=geotag;
 t -xmp:geolocate='Paris,TX'; t -geolocate=nosuch
 cp $IMAGES/Writer.jpg a.jpg; exiftool -geolocate=44,-76 a.jpg; exiftool -s -G1 -gps:all -iptc:all -xmp:all a.jpg; exiftool -geolocate= a.jpg; exiftool -s -G1 -gps:all -iptc:all -xmp:all a.jpg
 cp $IMAGES/GPS.jpg b.jpg; exiftool '-iptc:geolocate<gpsposition' b.jpg; exiftool -s -G1 -iptc:all -xmp:all b.jpg
+
+### interpolation
+# Interpolated and copied values for special positions in a track.
+t() {
+  echo "== $*"; exiftool -v3 "$@" a.xmp; exiftool -s -G1 -xmp:all a.xmp; rm -f a.xmp
+}
+cat > a.csv <<'END'
+Date,Time,Latitude,Longitude,Altitude,Heading,Speed (km/h),Pitch,Roll,Other
+26/10/2011,12:00:00.5,51.5,-0.12,35.5,350,50,1,-2,x
+26/10/2011,12:00:10,"51,6",-0.13,36.5,10,55,170,-170,y
+26/10/2011,12:00:20,51.6,"-0.14",37.5,20,60,-170,"17"0""
+26/10/2011,12:00:30,51.7,"-0.15",38.5,30,65,-160,"abc
+END
+for i in K k M m km/h mph N m/s x ''; do
+    t -api geospeedref=$i -geotag a.csv -geotime='2011:10:26 12:00:05Z'
+    t -api geospeedref=$i -geotag a.csv -geotime='2011:10:26 11:59:55Z'
+done
+t -geotag a.csv -geotime='2011:10:26 12:00:15Z'
+t -geotag a.csv -geotime='2011:10:26 12:00:25Z'
+# fixes without a position
+cat > a.log <<'END'
+$GPZDA,092200.000,21,12,2000,,*58
+$GPGLL,4250.5589,S,14718.5084,E,092200.999,A*2D
+$GPZDA,092211.000,21,12,2000,,*58
+$GPZDA,092222.000,21,12,2000,,*58
+$GPGLL,4251.5589,S,14719.5084,E,092222.500,A*2D
+$GPZDA,092233.000,21,12,2000,,*58
+END
+for i in 09:22:05 09:22:12 09:22:21 09:22:30 09:22:40; do t -geotag a.log -geotime="2000:12:21 ${i}Z"; done
+# an altitude that is only found with the larger limit
+cat > a.gpx <<'END'
+<gpx><trk><trkseg>
+<trkpt lat="51.0" lon="-0.10"><ele>10</ele><time>2011-10-26T12:00:00Z</time></trkpt>
+<trkpt lat="51.1" lon="-0.11"><time>2011-10-26T12:00:20Z</time></trkpt>
+<trkpt lat="51.2" lon="-0.12"><time>2011-10-26T12:00:30Z</time></trkpt>
+<trkpt lat="51.3" lon="-0.13"><ele>40</ele><time>2011-10-26T12:00:55Z</time></trkpt>
+</trkseg></trk></gpx>
+END
+for i in 21 24 26 29; do t -api geomaxintsecs=15 -geotag a.gpx -geotime="2011:10:26 12:00:${i}Z"; done
+t -api geomaxintsecs=15 -api geomaxextsecs=15 -geotag a.gpx -geotime='2011:10:26 12:00:24Z'
+t -api geomaxintsecs=5 -geotag a.gpx -geotime='2011:10:26 12:00:24Z'
+
+### errors
+echo 'some text' > a.txt
+exiftool -v3 -geotag a.txt -geotime='2011:10:26 12:00:05Z' -o a.xmp
+printf '\001\002\nabc\003\004\005' > a.bin
+exiftool -v3 -geotag a.bin -geotime='2011:10:26 12:00:05Z' -o a.xmp
+exiftool -v3 -geotime='2011:10:26 12:00:05Z' -o a.xmp
+exiftool -v3 -geotag= -geotime='2011:10:26 12:00:05Z' -o a.xmp
+exiftool -v3 -geotag DATETIMEONLY -geotime='2011:10:26 12:00:05Z' -o b.xmp
+exiftool -v3 -geotag DATETIMEONLY -geotime='12:00:05' -o c.xmp
+exiftool -v3 -geotag DATETIMEONLY -geotime='x' -o c.xmp
+exiftool -v3 -geotag a.txt -geotag DATETIMEONLY -geotime='2011:10:26 12:00:05.25+01:30' -o c.xmp
+exiftool -a -s -G1 -XMP:all b.xmp c.xmp
+
+### dilution-of-precision
+t() {
+  echo "== $*"; exiftool -v3 "$@" a.xmp; exiftool -s -G1 -xmp:all a.xmp; rm -f a.xmp
+}
+for i in '<hdop>1.5</hdop>' '<hdop>1.5</hdop><vdop>2</vdop>' '<vdop>2</vdop>' '<pdop>3</pdop><hdop>1.5</hdop>' \
+    '<hdop>x</hdop><vdop>y</vdop>' '<pdop>z</pdop>' '<pdop>0</pdop>' '<hdop/>' '<hdop>1.5</hdop><sat>4</sat>'; do
+cat > a.gpx <<END
+<gpx><trk><trkseg>
+<trkpt lat="51.0" lon="-0.10"><ele>10</ele><time>2011-10-26T12:00:00Z</time>$i</trkpt>
+<trkpt lat="51.1" lon="-0.11">$i<time>2011-10-26T12:00:20Z</time></trkpt>
+<trkpt lat="51.2" lon="-0.12"><hdop>4</hdop><vdop>5</vdop><pdop>6</pdop><sat>7</sat><time>2011-10-26T12:00:30Z</time></trkpt>
+</trkseg></trk></gpx>
+END
+t -geotag a.gpx -geotime='2011:10:26 12:00:05Z'
+t -geotag a.gpx -geotime='2011:10:26 12:00:25Z'
+t -geotag a.gpx -geotime='2011:10:26 11:59:00Z' -api geohposerr='$gpsdop*2'
+t -geotag a.gpx -geotime='2011:10:26 12:00:15Z' -api geomaxpdop=5
+t -geotag a.gpx -geotime='2011:10:26 12:00:15Z' -api geomaxhdop=2 -api geomaxpdop=2
+t -geotag a.gpx -geotime='2011:10:26 12:00:15Z' -api geominsats=5
+done
+for i in 'GPSDOP * 5' '$gpsdop+1' 'gpsdop+' '$GPSDOP / 0' '"a"' '"a"+1' 'undef' '""' 'die "x\n"' '0' '-1' '$GPSDOP ** 2' '($GPSDOP > 2) ? 3 : 4'; do
+t -api geohposerr="$i" -geotag a.gpx -geotime='2011:10:26 12:00:40Z'
+done
+
+### xml-attributes-and-text
+t() {
+  echo "== $*"; exiftool -v3 "$@" a.xmp; exiftool -s -G1 -xmp:all a.xmp; rm -f a.xmp
+}
+cat > a.gpx <<'END'
+<?xml version="1.0"?><gpx><trk><trkseg>
+<trkpt lat="51.0" lon="-0.10" ele="10" atemp="20.5" speed="3" accuracy_horizontal="7" course="33" time="2011-10-26T12:00:00Z"/>
+<trkpt lat="51.1" lon="-0.11" ele="abc" atemp="21.5" speed="4" accuracy_horizontal="8" course="34" pitch="1" roll="2" track="5" hdop="1.5" time="2011-10-26T12:00:10Z"></trkpt>
+<trkpt lat="51.2" x:lon='-0.12' ele="0"><time>2011-10-26T12:00:20Z</time></trkpt>
+</trkseg></trk></gpx>
+END
+for i in 11:59:58 12:00:03 12:00:12 12:00:18 12:00:25; do t -geotag a.gpx -geotime="2011:10:26 ${i}Z"; done
+# the track is given as the value of the tag
+t -Geotag='<gpx><trkpt lat="1" lon="2"><time>2011-10-26T12:00:00Z</time></trkpt></gpx>' -geotime='2011:10:26 12:00:00Z'
+t -Geotag='<?xml version="1.0"?><gpx><trkpt lat="1" lon="2"><time>2011-10-26T12:00:00Z</time></trkpt></gpx>' -geotime='2011:10:26 12:00:00Z'
+t -Geotag='$GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F
+$GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25' -geotime='2000:12:21 09:22:05Z'
+t -Geotag='abc
+def' -geotime='2000:12:21 09:22:05Z'
+# several positions in one place
+cat > a.kml <<'END'
+<?xml version="1.0"?><kml><Document><Placemark><when>2011-10-26T12:00:00Z</when><when>2011-10-26T12:00:10Z</when><when>2011-10-26T12:00:20Z</when>
+<Point><coordinates>1,2,3</coordinates><coordinates>4,5,6</coordinates><coordinates>7,8,9</coordinates></Point></Placemark>
+<Placemark><when>2011-10-26T12:01:00Z</when><Point><coordinates>10,20</coordinates><coordinates>40,50,60</coordinates></Point></Placemark></Document></kml>
+END
+for i in 12:00:00 12:00:05 12:00:15 12:00:59; do t -geotag a.kml -geotime="2011:10:26 ${i}Z"; done
+
+cat > b.kml <<'END'
+<?xml version="1.0"?><kml><Document><Placemark><Point><coordinates>1,2,3</coordinates><coordinates>4,5,6</coordinates><coordinates>7,8,9</coordinates></Point>
+<TimeSpan><begin>2011-10-26T12:00:00Z</begin><end>2011-10-26T12:00:20Z</end></TimeSpan></Placemark>
+<Placemark><Point><coordinates>10,20</coordinates><coordinates>40,50,60</coordinates></Point>
+<TimeSpan><begin>2011-10-26T12:00:20Z</begin><end>2011-10-26T12:01:00Z</end></TimeSpan></Placemark>
+<Placemark><Point><coordinates>11,21</coordinates></Point>
+<TimeSpan><begin>2011-10-26T12:02:00Z</begin><end>2011-10-26T12:01:00Z</end></TimeSpan></Placemark></Document></kml>
+END
+for i in 12:00:00 12:00:05 12:00:15 12:00:22 12:00:45 12:01:10; do t -geotag b.kml -geotime="2011:10:26 ${i}Z"; done
+
+### nmea-without-date
+t() {
+  echo "== $*"; exiftool -v3 "$@" a.xmp; exiftool -s -G1 -xmp:all a.xmp; rm -f a.xmp
+}
+# the first sentence has no time
+cat > a.log <<'END'
+$PTNTHPR,85.9,N,-0.9,N,0.8,N*HH
+$GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D
+$PTNTHPR,86.9,N,-1.9,N,1.8,N*HH
+$GPGLL,4250.6589,S,14718.6084,E,092207.999,A*2D
+END
+t -geotag a.log -geotime='2000:12:21 09:22:07Z'
+t -geotag a.log -geotime='09:22:07'
+t -geotag a.log -geotime='09:22:07Z'
+# fixes with and without a date
+cat > b.log <<'END'
+$GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F
+$GPGGA,092214.999,4250.6589,S,14718.6084,E,1,04,24.4,20.7,M,,,,0000*1F
+$GPGGA,102204.999,4250.7589,S,14718.7084,E,1,04,24.4,21.7,M,,,,0000*1F
+$GPRMC,102204.999,A,4250.7589,S,14718.7084,E,0.00,89.68,211200,,*25
+$GPGGA,102214.999,4250.8589,S,14718.8084,E,1,04,24.4,22.7,M,,,,0000*1F
+$GPGGA,112214.999,4250.9589,S,14718.9084,E,1,04,24.4,23.7,M,,,,0000*1F
+END
+for i in 09:22:10 10:22:10 10:22:14 11:22:10; do t -geotag b.log -geotime="2000:12:21 ${i}Z"; t -geotag b.log -geotime="2010:12:21 ${i}Z"; t -geotag b.log -geotime="${i}Z"; done
+# a new day begins in a fix
+cat > c.log <<'END'
+$GPGGA,235959.500,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F
+$GPRMC,000000.500,A,4250.7589,S,14718.7084,E,0.00,89.68,221200,,*25
+$GPGGA,000001.500,4250.6589,S,14718.6084,E,1,04,24.4,20.7,M,,,,0000*1F
+END
+for i in '2000:12:21 23:59:59Z' '2000:12:22 00:00:00Z' '2000:12:22 00:00:01Z'; do t -geotag c.log -geotime="$i"; done
+
+### video-same-time
+# Several positions of a video have the same time.
+perl $TOOLS/timed.pl d gopro
+perl -pe 's/2101(11|12)120000/210110120000/g' d/mdat.mp4 > a.mp4
+exiftool -ee -G3 -a -s -GPSDateTime -GPSLatitude a.mp4
+exiftool -v3 -geotag a.mp4 -geotime='2021:01:10 12:00:00Z' b.xmp
+exiftool -v3 -geotag d/mdat.mp4 -geotime='2021:01:10 18:00:00Z' -api geomaxintsecs=90000 c.xmp
+exiftool -s -G1 -xmp:all b.xmp c.xmp
+rm -r d

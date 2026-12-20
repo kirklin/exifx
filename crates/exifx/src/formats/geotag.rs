@@ -937,15 +937,17 @@ pub fn convert_geosync(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
 }
 
 /// Seconds for a time difference like "1 02:30:15.5".
-fn time_difference(val: &[u8]) -> Option<f64> {
+fn time_difference(val: &[u8]) -> Option<Sv> {
     // (allow decimal values too)
     let numbers = rx!(r"(?=\d|\.\d)\d*(?:\.\d*)?").captures_iter(val);
-    let vals: Vec<f64> = numbers.map(|m| Sv::from(m.pstr(0)).to_num()).collect();
+    let vals: Vec<Sv> = numbers.map(|m| m.pstr(0).into()).collect();
     if vals.is_empty() {
         return None;
     }
-    let secs: f64 = vals.iter().rev().zip([1.0, 60.0, 3600.0, SECS_PER_DAY]).map(|(v, f)| v * f).sum();
-    Some(if rx!(r"^\s*-").is_match(val) { 0.0 - secs } else { secs })
+    // (large numbers without a fraction are exact)
+    let parts = vals.iter().rev().zip([1.0, 60.0, 3600.0, SECS_PER_DAY]);
+    let secs = parts.fold(Sv::Int(0), |secs, (v, f)| num::add(&secs, &num::mul(&f.into(), v)));
+    Some(if rx!(r"^\s*-").is_match(val) { num::neg(&secs) } else { secs })
 }
 
 /// Get the time of the GPS (unless it is given) and of the camera from a file. Returns `None`
