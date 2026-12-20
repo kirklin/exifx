@@ -22,6 +22,8 @@ pub const OPTIONS: &str = "\
   -j, --jobs N         number of processes (default: EXIFX_JOBS, or two thirds of the
                        number of processors)
       --refresh        make the files and run ExifTool again
+      --set SET        read the files with these options instead, such as \"all:Unknown=2,FastScan=1\";
+                       the part before the colon is a name for it (may be repeated)
   TEXT                 count only tags whose TABLE::NAME contains this";
 
 /// Seconds that exifx may take for one file. (It needs much more memory than time when something
@@ -48,6 +50,7 @@ pub struct Opts {
     pub release: bool,
     pub jobs: usize,
     pub refresh: bool,
+    pub sets: Vec<String>,
     pub text: Option<String>,
 }
 
@@ -62,6 +65,7 @@ impl Opts {
             release: false,
             jobs: util::jobs(),
             refresh: false,
+            sets: Vec::new(),
             text: None,
         }
     }
@@ -78,6 +82,7 @@ impl Opts {
             "--baseline" => return it.next().map(|f| self.baseline = Some(f.into())).is_some(),
             "--release" => self.release = true,
             "--refresh" => self.refresh = true,
+            "--set" => return it.next().filter(|s| s.contains(':')).map(|s| self.sets.push(s.clone())).is_some(),
             s if s.starts_with('-') || self.text.is_some() => return false,
             s => self.text = Some(s.to_lowercase()),
         }
@@ -163,6 +168,8 @@ pub fn compare(o: &Opts, files: &Files) -> bool {
         eprintln!("There are no such files");
         return false;
     }
+    let sets = if o.sets.is_empty() { &files.sets } else { &o.sets };
+    let files = &Files { root: files.root.clone(), names: files.names.clone(), sets: sets.clone() };
     let started = Instant::now();
     let cache = util::work_dir().join("dump");
     let _ = std::fs::create_dir_all(&cache);

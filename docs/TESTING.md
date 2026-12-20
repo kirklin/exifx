@@ -243,6 +243,7 @@ cargo xtask synth -p QuickTime -p XMP      # two of them
 cargo xtask synth ShotInfo --show 3        # tags whose TABLE::NAME contains a text
 cargo xtask synth -f Canon/12 --verbose    # some files, with the output of -v3
 cargo xtask synth --images                 # the test images of ExifTool instead
+cargo xtask synth -p Nikon3 --set all:Unknown=2    # other options than the usual ones
 ```
 
 The report lists the tags with the most differences first, with the name of a file, the result of
