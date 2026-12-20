@@ -54,6 +54,7 @@ crate::subs! { "Image::ExifTool::XMP" =>
     Val PrintLensID = print_lens_id;
     Val ConvertXMPDate = |_, a| convert_xmp_date(&arg(a, 0), a.get(1).is_some_and(Sv::truthy)).0.into();
     Val ConvertRationalList = |_, a| convert_rational_list(&arg(a, 0)).into();
+    Val RegisterNamespace = |_, a| a.first().map_or(Sv::Undef, register_namespace_of);
 }
 
 /// An argument of a subroutine as a string.
@@ -256,14 +257,37 @@ fn ns_table(ns: &PStr) -> Option<Table> {
 ///
 /// @perl Image::ExifTool::XMP::RegisterNamespace
 pub fn register_namespace(table: Table) -> PStr {
-    let ns = match table.get("NAMESPACE") {
+    let ns = table.get("NAMESPACE");
+    let Some(prefix) = add_namespaces(&ns) else { return ns.to_pstr() };
+    table.set("NAMESPACE", &prefix);
+    prefix
+}
+
+/// The same for a table in Perl code. In a configuration file this is still a normal hash.
+fn register_namespace_of(table: &Sv) -> Sv {
+    match table {
+        Sv::Table(t) => register_namespace(*t).into(),
+        Sv::Hash(h) => {
+            let ns = table.get("NAMESPACE");
+            let Some(prefix) = add_namespaces(&ns) else { return ns };
+            h.borrow_mut().insert("NAMESPACE".into(), prefix.clone().into());
+            prefix.into()
+        }
+        _ => Sv::Undef,
+    }
+}
+
+/// Add the namespaces that are given with their URIs, and return the prefix (the first one if
+/// there are several). The result is `None` if this is only a prefix.
+fn add_namespaces(ns: &Sv) -> Option<PStr> {
+    match ns {
         // recognize as either a list or hash
         Sv::Array(l) => {
             let l = l.borrow();
             let item = |i: usize| l.get(i).map(Sv::to_pstr).unwrap_or_default();
             let (ns, uri) = (item(0), item(1));
             add_namespace(&ns, &uri);
-            ns
+            Some(ns)
         }
         Sv::Hash(h) => {
             // allow multiple namespace definitions
@@ -275,12 +299,10 @@ pub fn register_namespace(table: Table) -> PStr {
                 }
                 add_namespace(ns, uri);
             }
-            list.first().map(|(ns, _)| ns.clone()).unwrap_or_default()
+            Some(list.first().map(|(ns, _)| ns.clone()).unwrap_or_default())
         }
-        other => return other.to_pstr(),
-    };
-    table.set("NAMESPACE", &ns);
-    ns
+        _ => None,
+    }
 }
 
 fn add_namespace(ns: &PStr, uri: &PStr) {
