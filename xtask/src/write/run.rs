@@ -347,7 +347,7 @@ impl<'a> Runner<'a> {
             if std::str::from_utf8(&content).is_ok() {
                 changing.hide(&mut content);
             }
-            o.files.insert(rel.to_string_lossy().into_owned(), (content, attributes(&f)));
+            o.files.insert(rel.to_string_lossy().into_owned(), (content, attributes(&f, &dir)));
             let _ = std::fs::remove_file(f);
         }
         if std::fs::read_dir(&dir).is_ok_and(|mut d| d.next().is_some()) {
@@ -382,8 +382,9 @@ fn without_identity(mut out: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// Attributes of a file that can be set: the date unless it is the current date, and permissions.
-fn attributes(f: &Path) -> String {
+/// Attributes of a file that can be set: the date unless it is the current date, permissions, and the target
+/// of a link. `dir` is the directory of the program.
+fn attributes(f: &Path, dir: &Path) -> String {
     use std::os::unix::fs::PermissionsExt;
     let Ok(m) = std::fs::symlink_metadata(f) else { return String::new() };
     let mut s = String::new();
@@ -399,7 +400,12 @@ fn attributes(f: &Path) -> String {
         s += &format!("mode {mode:o} ");
     }
     if m.file_type().is_symlink() {
-        s += &format!("link to {}", std::fs::read_link(f).unwrap_or_default().display());
+        let to = std::fs::read_link(f).unwrap_or_default();
+        let inside = dir.canonicalize().ok().and_then(|d| to.strip_prefix(d).ok());
+        s += &match inside {
+            Some(file) => format!("link to {} (absolute path)", file.display()),
+            None => format!("link to {}", to.display()),
+        };
     }
     s
 }

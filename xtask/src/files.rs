@@ -32,6 +32,9 @@ const TIME_LIMIT: u32 = 30;
 /// order of the keys of its hashes.
 const SEEDS: [&str; 2] = ["0", "1"];
 
+/// Reason for a missing result of exifx: ExifTool has none either.
+const LEFT_OUT: &str = "left out";
+
 /// Tags that ExifTool doesn't give in the same way each time, by file with options. Some depend on
 /// the order of a hash, others are made from the address of a list in memory.
 type Random = HashMap<String, HashSet<String>>;
@@ -186,7 +189,10 @@ pub fn compare(o: &Opts, files: &Files) -> bool {
     };
     let reports = util::parallel(chunks.len(), o.jobs, |i, _| {
         let want = expected(chunks[i], SEEDS[0]);
-        let got = with_list(chunks[i], &|list, _| tested(files, &program, list, chunks[i], TIME_LIMIT));
+        let read = |files: &Files, names: &[String]| {
+            with_list(names, &|list, _| tested(files, &program, list, names, TIME_LIMIT))
+        };
+        let got = without_endless(files, &want, read(files, chunks[i]), &read);
         let mut r = Report::default();
         r.compare(o, files, chunks[i], &want, &got, &Random::new());
         if r.differing.is_empty() {
@@ -295,6 +301,45 @@ fn tested(files: &Files, program: &Path, list: &Path, names: &[String], limit: u
     text
 }
 
+/// The verbose output of some damaged files is endless, since they have directories that contain
+/// themselves. ExifTool is stopped then, and exifx needs too much memory for all of it. Read
+/// such files once more, with those sets of options that ExifTool has results for.
+fn without_endless(files: &Files, want: &str, got: String, read: &dyn Fn(&Files, &[String]) -> String) -> String {
+    let (expected, found) = (parse(want), parse(&got));
+    let mut text = String::new();
+    for (file, sets) in &found {
+        let has_failed = |s: &&String| {
+            let name = s.split(':').next().unwrap_or_default();
+            expected.get(file).and_then(|f| f.get(name)).is_some_and(|f| f.error.is_some())
+        };
+        let (failed, others): (Vec<&String>, Vec<&String>) = files.sets.iter().partition(has_failed);
+        if failed.is_empty() || sets.get("").is_none_or(|f| f.error.is_none()) {
+            continue;
+        }
+        let names = [file.to_string()];
+        let sets = others.into_iter().cloned().collect();
+        text += &read(&Files { root: files.root.clone(), names: names.to_vec(), sets }, &names);
+        for name in failed.iter().filter_map(|s| s.split(':').next()) {
+            text += &format!("S\t{name}\nX\t{LEFT_OUT}\n");
+        }
+    }
+    drop((expected, found));
+    if text.is_empty() { got } else { replace(&got, &text) }
+}
+
+/// Replace the results of some files with new ones.
+fn replace(old: &str, new: &str) -> String {
+    let again: HashSet<&str> = new.lines().filter_map(|l| l.strip_prefix("F\t")).collect();
+    let mut is_old = false;
+    let kept = old.split_inclusive('\n').filter(|l| {
+        if let Some(file) = l.strip_prefix("F\t") {
+            is_old = again.contains(file.trim_end());
+        }
+        !is_old
+    });
+    kept.collect::<String>() + new
+}
+
 /// Split the output into files and sets of options.
 fn parse(text: &str) -> HashMap<&str, BTreeMap<&str, Found<'_>>> {
     let mut out: HashMap<&str, BTreeMap<&str, Found>> = HashMap::new();
@@ -394,7 +439,7 @@ impl Report {
             for (set, w) in want {
                 let place = place(name, set);
                 let Some(g) = got.get(set) else { continue };
-                if let Some(e) = g.error {
+                if let Some(e) = g.error.filter(|e| *e != LEFT_OUT) {
                     self.crashes.push(format!("{place}: {e}"));
                     same = false;
                 } else if w.error.is_some() {
@@ -706,5 +751,25 @@ mod tests {
         assert!(errors[1].contains("signal"), "{text}");
         assert!(errors[2].contains("signal"), "{text}");
         assert_eq!(errors[3], "takes too long", "{text}");
+    }
+
+    /// If exifx fails for a file that ExifTool can't read with one of the sets of options either, the
+    /// other sets must still be compared.
+    #[test]
+    fn endless_output() {
+        let names = ["a", "b"].map(String::from);
+        let sets = ["default:", "verbose:Verbose=5"].map(String::from).to_vec();
+        let files = Files { root: "".into(), names: names.to_vec(), sets };
+        let tag = "T\tMake\tExif::Main\t271\tX\t=\tEXIF";
+        let want = format!("F\ta\nS\tdefault\n{tag}\nS\tverbose\nX\ttimeout\nF\tb\nS\tdefault\nS\tverbose\nV\t1\t1\n");
+        let got = "F\ta\nX\tsignal: 6\nF\tb\nS\tdefault\nS\tverbose\nV\t1\t1\n";
+        let read = |files: &Files, names: &[String]| {
+            assert_eq!((files.sets.concat(), names.concat()), ("default:".into(), "a".into()));
+            format!("F\ta\nS\tdefault\n{tag}\n")
+        };
+        let got = without_endless(&files, &want, got.into(), &read);
+        let mut report = Report::default();
+        report.compare(&Opts::new(), &files, &names, &want, &got, &Random::new());
+        assert_eq!((report.files, report.same, report.dies, report.crashes.len()), (2, 2, 1, 0), "{got}");
     }
 }
