@@ -432,7 +432,7 @@ impl ExifTool {
                 if new.is_defined() {
                     if let Err(e) = crate::perl::Regex::new(&new.to_pstr(), "") {
                         let e = globals::clean_warning(Some(&e)).unwrap_or_default();
-                        warn(format!("NoWarning: {e}\n"));
+                        warn(pcat!["NoWarning: ", e, "\n"]);
                         return old;
                     }
                 }
