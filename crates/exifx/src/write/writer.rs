@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Writer.pl`: setting new values and rewriting files.
 
+use super::new_value::NvRef;
+use crate::engine::binary::{byte_order, Order};
+use crate::engine::dirinfo::DirInfo;
 use crate::engine::extract::Source;
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
+use crate::engine::raf::Raf;
+use crate::engine::table::Table;
+use crate::engine::tag::{TagId, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::engine::{ExifTool, FxIndexMap};
+use crate::perl::{CodeRef, Hv, PStr, Sv};
 
 /// Options of [`ExifTool::set_new_value`].
 #[derive(Clone, Default)]
@@ -152,6 +158,157 @@ impl ExifTool {
     pub fn get_new_groups(&self) -> Vec<PStr> {
         Vec::new() // TODO(port)
     }
+}
+
+/// Tag definitions by their ID.
+pub type TagsById = FxIndexMap<TagId, TagRef>;
+
+/// What the functions that write a format need to know about the new values.
+impl ExifTool {
+    /// `$self->GetNewTagInfoList($table)`: definitions of all tags that have a new value,
+    /// in the order they were set. Only those of one table if it is given.
+    ///
+    /// @perl Image::ExifTool::GetNewTagInfoList
+    pub fn get_new_tag_info_list(&self, table: Option<Table>) -> Vec<TagRef> {
+        let _ = table;
+        Vec::new() // TODO(port)
+    }
+
+    /// `$self->GetNewTagInfoHash(@tables)`: the same by tag ID, for one or more tables.
+    ///
+    /// @perl Image::ExifTool::GetNewTagInfoHash
+    pub fn get_new_tag_info_hash(&self, tables: &[Table]) -> TagsById {
+        let _ = tables;
+        TagsById::default() // TODO(port)
+    }
+
+    /// `$self->GetAddDirHash($table, $parent)`: the tags of a table with a sub-directory
+    /// that must be created, and those with one that must be edited (which includes the
+    /// former). The default for the name of the parent directory is group 0 of the table.
+    ///
+    /// @perl Image::ExifTool::GetAddDirHash
+    pub fn get_add_dir_hash(&mut self, table: Table, parent: Option<&PStr>) -> (TagsById, TagsById) {
+        let _ = (table, parent);
+        (TagsById::default(), TagsById::default()) // TODO(port)
+    }
+
+    /// `$self->GetNewValueHash($tagInfo, $writeGroup)`: the new value of a tag for a write
+    /// group, or the first one if no group is given.
+    ///
+    /// @perl Image::ExifTool::GetNewValueHash
+    pub fn get_new_value_hash(&self, tag: &TagRef, write_group: Option<&PStr>) -> Option<NvRef> {
+        let _ = (tag, write_group);
+        None // TODO(port)
+    }
+
+    /// `$self->IsOverwriting($nvHash, $val)`: 1 if the existing value of a tag should be
+    /// replaced (or deleted), 0 if not, and -1 if that depends on the value, which wasn't
+    /// given. A new value that is a shift is applied to the old value.
+    ///
+    /// @perl Image::ExifTool::IsOverwriting
+    pub fn is_overwriting(&mut self, nv: &NvRef, val: Option<&Sv>) -> i64 {
+        let _ = (nv, val);
+        0 // TODO(port)
+    }
+
+    /// `$self->GetNewValue($nvHash)` in scalar context: the raw value to write, or `None`
+    /// to delete the tag. Call it after [`ExifTool::is_overwriting`].
+    pub fn get_new_value(&mut self, nv: &NvRef) -> Option<Sv> {
+        self.get_new_value_list(nv).into_iter().next() // TODO(port)
+    }
+
+    /// `$self->GetNewValue($nvHash)` in list context: all raw values to write.
+    pub fn get_new_value_list(&mut self, nv: &NvRef) -> Vec<Sv> {
+        let _ = nv;
+        Vec::new() // TODO(port)
+    }
+
+    /// `$self->InitWriteDirs($fileType, $preferredGroup, $altGroup)`: find out which
+    /// directories must be edited or created in a type of file.
+    pub fn init_write_dirs(&mut self, file_type: &str, preferred: Option<&str>, alt: Option<&str>) {
+        let _ = (file_type, preferred, alt); // TODO(port)
+    }
+
+    /// Same as [`ExifTool::init_write_dirs`] with the parent of each directory: a name, a
+    /// list of names, or undef.
+    ///
+    /// @perl Image::ExifTool::InitWriteDirs
+    pub fn init_write_dirs_map(&mut self, dirs: &Hv, preferred: Option<&str>, alt: Option<&str>) {
+        let _ = (dirs, preferred, alt); // TODO(port)
+    }
+
+    /// `$self->WriteDirectory($dirInfo, $table)`: the new data of a directory. It is empty
+    /// if the directory is deleted or wasn't created, and `None` if it stays as it is.
+    pub fn write_directory(&mut self, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+        self.write_directory_with(dir, table, None)
+    }
+
+    /// Same as [`ExifTool::write_directory`] with a specific function to write it.
+    ///
+    /// @perl Image::ExifTool::WriteDirectory
+    pub fn write_directory_with(&mut self, dir: &mut DirInfo, table: Table, proc: Option<&CodeRef>) -> Option<PStr> {
+        let _ = (dir, table, proc);
+        None // TODO(port)
+    }
+
+    /// `$self->SetPreferredByteOrder($default)`: set the byte order for new information, and
+    /// return it.
+    ///
+    /// @perl Image::ExifTool::SetPreferredByteOrder
+    pub fn set_preferred_byte_order(&mut self, default: Option<Order>) -> Order {
+        let _ = default;
+        byte_order() // TODO(port)
+    }
+
+    /// `$self->IsRawType()`: 1 if the file being written is a RAW image, 2 for CR3 files, 0
+    /// for others.
+    ///
+    /// @perl Image::ExifTool::IsRawType
+    pub fn is_raw_type(&self) -> i64 {
+        0 // TODO(port)
+    }
+
+    /// `$self->WriteTrailerBuffer($trailInfo, $outfile)`: write the trailers which
+    /// `process_trailers` has collected. False if there was a write error.
+    ///
+    /// @perl Image::ExifTool::WriteTrailerBuffer
+    pub fn write_trailer_buffer(&mut self, trailer: &DirInfo, out: &OutFile) -> bool {
+        let _ = (trailer, out);
+        true // TODO(port)
+    }
+
+    /// `$self->AddNewTrailers($trailPt, @types)`: add trailers that are written as a block to
+    /// some data ("CanonVRD", "CanonDR4"; all if no types are given). `None` if there is
+    /// nothing to write.
+    ///
+    /// @perl Image::ExifTool::AddNewTrailers
+    pub fn add_new_trailers(&mut self, data: Option<PStr>, types: &[&str]) -> Option<PStr> {
+        let _ = types;
+        data // TODO(port)
+    }
+}
+
+/// Which side of [`copy_block`] failed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CopyError {
+    Read,
+    Write,
+}
+
+/// `CopyBlock($raf, $outfile, $size)`: copy data from the current position of a file.
+///
+/// @perl Image::ExifTool::CopyBlock
+pub fn copy_block(raf: &Raf, out: &OutFile, size: i64) -> Result<(), CopyError> {
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(65536);
+        let data = raf.read_exact(n).ok_or(CopyError::Read)?;
+        if !out.write(&data) {
+            return Err(CopyError::Write);
+        }
+        left -= n;
+    }
+    Ok(())
 }
 
 crate::subs! { "Image::ExifTool" =>

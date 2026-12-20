@@ -882,6 +882,27 @@ pub fn add_tag_to_table(table: Table, id: impl Into<TagId>, info: TagInfo, no_pr
     tag
 }
 
+/// `GetLangInfo($tagInfo, $langCode)`: definition of a tag for another language, which is
+/// added to the table if it doesn't exist. `LangCode` is set in it, and `SrcTagInfo`
+/// refers to the original. (Used by MIE, XMP, PNG and QuickTime.)
+///
+/// @perl Image::ExifTool::GetLangInfo
+pub fn get_lang_info(tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+    let table = tag.table()?;
+    let id: PStr = [&tag.id().to_pstr()[..], b"-", lang].concat().into();
+    if let Some(t) = table.info(&id) {
+        return Some(t);
+    }
+    // make a new entry for this locale
+    let t = TagInfo::clone(tag);
+    let name = tag.name();
+    t.set_name([&name[..], b"-", lang].concat());
+    t.set_description([&make_description(&name, None)[..], b" (", lang, b")"].concat());
+    t.set_lang_code(lang);
+    t.set("SrcTagInfo", tag); // save reference to original definition
+    Some(add_tag_to_table(table, id, t, false))
+}
+
 /// `Purge`: forget temporary tags, and set the flag for keeping track of them.
 ///
 /// @perl Image::ExifTool::Purge
@@ -1031,6 +1052,18 @@ mod tests {
             assert_eq!(make_description(n.as_bytes(), None), d);
         }
         assert_eq!(make_description(b"Canon", Some(b"0x0001")), "Canon 0x0001");
+    }
+
+    #[test]
+    fn languages() {
+        let t = table("MIE::Doc").info("Title").unwrap();
+        let de = get_lang_info(&t, b"de_DE").unwrap();
+        assert_eq!(de.name(), "Title-de_DE");
+        assert_eq!(de.description().unwrap(), "Title (de_DE)");
+        assert_eq!(de.id().to_pstr(), "Title-de_DE");
+        assert_eq!(de.lang_code().unwrap(), "de_DE");
+        assert!(t.lang_code().is_none());
+        assert!(crate::engine::tag::same_tag(&de, &get_lang_info(&t, b"de_DE").unwrap()));
     }
 
     #[test]
