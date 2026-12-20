@@ -9,6 +9,7 @@
 use strict;
 use warnings;
 use Encode ();
+use MIME::Base64 ();
 
 @ARGV >= 2 or die "Usage: formats.pl EXIFTOOL_DIR OUTPUT_DIR [TEXT...]\n";
 my ($exiftool, $out, @only) = @ARGV;
@@ -1199,6 +1200,264 @@ sub any_jpeg {
     put('XISF_cut.xisf', $xisf->(sprintf($header, '1:2:3'), 5000));
     put('XISF_empty.xisf', $xisf->('', 0));
     put('XISF_no_xml.xisf', $xisf->('not XML'));
+}
+
+# ---- HTML ----------------------------------------------------------------------------------
+
+{
+    my $meta = sub { join '', map { qq(<meta name="$$_[0]" content="$$_[1]">\n) } @_ };
+    my $office = "<!--[if gte mso 9]><xml>\n <o:DocumentProperties>\n" . join('', map { "  <o:$$_[0]>$$_[1]</o:$$_[0]>\n" }
+        [ Author => 'Ann &lt;x&gt;' ], [ Revision => 3 ], [ TotalTime => 12 ], [ Created => '2009-01-02T03:04:05Z' ], [ LastSaved => '2009-01-02T03:04:05' ],
+        [ Version => '11.5606' ], [ my_x0020_own_x00e9_tag => 'z' ], [ wide_x3000_space_x0131_ => 'w' ], [ 'a.b' => 1 ], [ Company => "\n y " ], [ Company => 'x' ]) .
+        "  <o:Bad>a</o:Worse>\n </o:DocumentProperties>\n <x:Other><x:Item>5</x:Item></x:Other>\n</xml><![endif]-->\n";
+    put('HTML_names.html', qq(<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01//EN">\n<html>\n<head lang="en"><!-- comment -->\n) .
+        "<title>First\n   title &amp; more &eacute;&#x20ac;&#1078;&unknown;\n</title>\n" . qq(<META NAME="keywords" content="one, two &quot;three&quot;">\n) .
+        qq(<meta name=author content=Someone>\n<meta name="description" content='A "quoted"\n      text'>\n) .
+        qq(<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\n<meta http-equiv="x-my-own" content="abc">\n<meta http-equiv="refresh" content="5"/>\n) .
+        $meta->([ 'DC.Title', 'dublin' ], [ 'dc:creator', 'c' ], [ 'dc.unknown-one', "caf\xe9" ], [ 'foo.bar', 'in unknown group' ], [ 'foo.bar', 'again' ], [ 'my-name.with.dots', 1 ],
+            [ 0, 'zero' ], [ 'empty', '' ], [ 't:t', 1 ], [ 'dc.', 2 ], [ '.dc', 3 ], [ 'http-equiv.expires', 4 ], [ 'ncc:totalTime', '1:23' ], [ 'ncc:sourceDate', '2001-02-03' ],
+            [ 'prod.producer', 'me' ], [ 'VW96.objecttype', 't' ]) .
+        qq(<meta content="no name">\n<meta name="nocontent">\n<meta name="closed">text</meta>\n<meta name="both" content="b" />c</meta>\n) .
+        qq(<link rel="stylesheet" href="x.css">\n<base href="y"/>\n<o.p>x</oxp>\n<style>a { b: c }</style>\n$office</head>\n<body><title>not this</title></body></html>\n));
+    # character sets and newlines
+    put('HTML_charsets.html', (qq(<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml">\n<head><title>One line</title>\n<title>Two \n\n   lines\n x</title>\n) .
+        join('', map { qq(<meta http-equiv="content-type" content="text/html; charset=$_" />\n<meta name="Generator" content="\xe2\x82\xac"/>\n) } qw(windows-1252 koi8-r utf-8)) .
+        "</head>\n") =~ s/\n/\r\n/gr);
+    put('HTML_cr.html', "<html>\r<HEAD>\r<TITLE>cr\r  only</TITLE>\r<META NAME=Copyright CONTENT=\"(c)\">\r</HEAD>\r<BODY>");
+    put('HTML_one_line.html', '<html><head><title>no line breaks</title></head></html>');
+    put('HTML_no_head.html', "<html>\n<body>no head</body>\n</html>\n");
+    put('HTML_open.html', "\xef\xbb\xbf  \n<html><head>\n<title>bom</title>\n<title/>\n<title >attr</title><meta name=\"x\" content=\"y\"\n/>\n<header>\n<title>open\n<meta name=\"last\" content=z>");
+    put('HTML_xml.html', "<?XML version=\"1.0\"?>\n<other>\n<head><title>q</title></head></other>\n");
+    put('HTML_only_xml.html', "<?xml version=\"1.0\"?>\n<other>\n</other>\n");
+}
+
+# ---- vCard, iCalendar and vNote ------------------------------------------------------------
+
+{
+    my $lines = sub { join '', map "$_\r\n", @_ };
+    put('VCard_all.vcf', $lines->('BEGIN:VCARD', 'VERSION:4.0', "FN;CHARSET=UTF-8:Zo\xc3\xab \\n \"x\"\\, y", 'N:Last;First;Mid;Dr.;Jr.', "N;LANGUAGE=fr:Nom;Pr\xc3\xa9nom;;;",
+        'ORG:Comp\, Inc.;Unit', 'TEL;TYPE=work,voice;VALUE=uri:tel:+1-111', 'TEL;TYPE="cell,home":555', 'TEL;WORK;FAX:123', 'item1.EMAIL;type=INTERNET;type=pref:a@b.c',
+        'item1.X-ABLabel:_$!<Work>!$_', 'item2.URL:http\://x.y', 'item2.X-ABLabel:My label', 'PHOTO;ENCODING=b;TYPE=JPEG:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwd',
+        ' Hh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7', 'LOGO:data:image/png;base64,iVBORw0KGgo=', 'KEY;MEDIATYPE=application/pgp-keys:http://k',
+        'NOTE;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:caf=C3=A9 =', 'next=0Aline', 'NOTE:folded', '  line', "\tmore", 'BDAY:19700203', 'BDAY;VALUE=date-and-or-time:--0203',
+        'ANNIVERSARY:20090808T1430-0500', 'REV:2008-04-24T19:52:43Z', 'GEO:geo:37.386013,-122.082932', 'GEO:37.386013;-122.082932', 'TZ:-0500',
+        'X-SOCIALPROFILE;type=twitter;x-user=me:http://t/me', 'X-UNKNOWN-Thing;PARAM=1:abc', 'ADR;TYPE=home;LABEL="a\nb":;;Street 1;City;St;99999;Country',
+        'IMPP;X-SERVICE-TYPE=Skype;type=HOME:skype:abc', 'CATEGORIES:a,b\,c,d', 'badline', 'END:VCARD', 'BEGIN:VCARD', 'VERSION:3.0', 'FN:Second', 'END:VCARD'));
+    put('VCard_open.vcf', "BEGIN:VCARD\r\nFN:a\r\nEND:VCARD\r\nBEGIN:VCARD\r\nN;LANGUAGE=en-us:b\r\n!!\r\nNOTE:c");
+    put('VCard_all.ics', $lines->('BEGIN:VCALENDAR', 'PRODID:-//A//B 1.0//EN', 'VERSION:2.0', 'METHOD:PUBLISH', 'X-WR-CALNAME:Test', 'BEGIN:VTIMEZONE', 'TZID:America/New_York', 'BEGIN:STANDARD',
+        'DTSTART:19701101T020000', 'TZOFFSETFROM:-0400', 'RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU', 'TZNAME:EST', 'END:STANDARD', 'END:VTIMEZONE', 'BEGIN:VEVENT',
+        'DTSTART;TZID=America/New_York:20190102T030405', 'DTEND:20190102T040405Z', 'DTSTART;VALUE=DATE:20190102', 'UID:abc@x', 'SUMMARY:Event\, one', 'DESCRIPTION;LANGUAGE=en:D\nE\;F',
+        'ATTENDEE;CN="A B";ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:a@b', 'DURATION:PT1H30M', 'GEO:1.5;2.5', 'CREATED:20190101T010101Z', 'SEQUENCE:2', 'STATUS:CONFIRMED', 'BEGIN:VALARM',
+        'TRIGGER;RELATED=START:-PT10M', 'TRIGGER;VALUE=DATE-TIME:19970317T133000Z', 'END:VALARM', 'BEGIN:VALARM', 'ACTION:AUDIO', 'END:VALARM', 'END:VEVENT', 'BEGIN:VEVENT', 'SUMMARY:Two',
+        'END:VEVENT', 'BEGIN:VTODO', 'DUE:20200101', 'END:VTODO', 'BEGIN:X-MY', 'A:1', 'END:X-MY', 'END:VCALENDAR'));
+    put('VCard_all.vnt', $lines->('BEGIN:VNOTE', 'VERSION:1.1', 'BODY;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:a=0D=0Ab', 'DCREATED:20090203T040506', 'X-IRMC-LUID:0001', 'END:VNOTE'));
+    put('VCard_newline.vcf', "BEGIN:VCARD\nFN:not recognized\nEND:VCARD\n");
+}
+
+# ---- text ----------------------------------------------------------------------------------
+
+{
+    my $text = "Hello w\x{f6}rld\nsecond line \x{20ac}\n\nlast";
+    my %encoding = (utf8 => 'UTF-8', '1252' => 'cp1252', utf16le => 'UTF-16LE', utf16be => 'UTF-16BE', utf32le => 'UTF-32LE', utf32be => 'UTF-32BE');
+    foreach (sort keys %encoding) {
+        put("Text_$_.txt", Encode::encode($encoding{$_}, $text));
+        put("Text_${_}_bom.txt", Encode::encode($encoding{$_}, "\x{feff}$text")) if /utf/;
+    }
+    my %other = (cr => "a b\rc d e\r", crlf => "a b\r\nc d e\r\n\r\n", mixed => "a\r\nb\nc\rd", latin => "caf\xe9\n", escape => "abc\e[0m\n", control => "abc\1\2", null => "abc\0def",
+        one => 'x', empty => '', spaces => "  a \t b\n\x0b c\n", long => 'word ' x 30000, late => "a b\n" x 20000 . "\0\1", late_utf8 => "a b\n" x 20000 . "\xc3\xa9\n");
+    put("Text_$_.txt", $other{$_}) foreach sort keys %other;
+    my %csv = (quotes => "SourceFile,A,B C,\"D \"\"q\"\"\"\n*,1,\"two, 2\",\"x\ny\"\n", semicolon => "a;b;c\n1;2;3\n4;5;6\n", tab => "a\tb\n1\t2\n", bar => "a|b\r\n1|2\r\n3|4\r\n",
+        one => "one column\n1\n2\n", single => "'a','b'\n'1','2'\n", open => "\"a\",\"b\"\n\"1\",\"2", uneven => "a,b\n1,2\n3\n4,5,6\n");
+    put("Text_$_.csv", $csv{$_}) foreach sort keys %csv;
+}
+
+# ---- JSON ----------------------------------------------------------------------------------
+
+{
+    my %json = (
+        all => '{"a":1,"b":[1,2,{"c":"d","e":[]}],"Nested-Name one":{"X y":true,"z":null,"n":-1.5e3},"\u00e9k":"\u20ac\n","":"empty","date":"2020-01-02T03:04:05Z","long":"' . 'x' x 300 .
+            '","o":{},"arr":[],"big":12345678901234567890123,"t":[[1,2],[3]],"bin":"base64:AAEC"}',
+        list => '[{"a":1},{"a":2,"b":"\"q\"\\\\"}]', numbers => '[1,2,3]', string => '"text"', empty => '{}', trailing => '{"a":1} trailing {"b":2}', bom => "\xef\xbb\xbf{\"a\":1}",
+        on1 => "  {\n \"ON1_SettingsData\": \"eyJhIjoxfQ==\", \"ON1Presets\":{\"x\":{\"y\":\"z\"}}}\n", open => '{"a":1', open_string => '{"a":"unterminated}', no_quotes => q({a:1, 'b':2}),
+        surrogates => '{"a":"\ud83d\ude00","b":"\u0041\u0000c","c":"\/\b\f\t\r\x"}',
+    );
+    put("JSON_$_.json", $json{$_}) foreach sort keys %json;
+}
+
+# ---- property lists ------------------------------------------------------------------------
+
+{
+    # Binary format.  An object is its bytes, or a function that gets the numbers of the objects.
+    my $binary = sub {
+        my ($size, @objects) = @_;
+        my ($data, @offset) = ('bplist00');
+        foreach (@objects) { push @offset, length $data; $data .= $_ }
+        my $table = length $data;
+        return $data . pack($size == 1 ? 'C*' : 'n*', @offset) . "\0" x 6 . pack('CCx4Nx4Nx4N', $size, 1, scalar @objects, 0, $table);
+    };
+    my $long = 'long text ' x 30;
+    my @objects = ("\xdc" . pack('C*', 1 .. 12, 13 .. 24), map({ pack('C', 0x50 + length) . $_ } qw(int neg real float date data text wide list dict true uid)), "\x11\x01\x02", "\x13" . "\xff" x 8,
+        "\x23" . pack('d>', 2.5), "\x22" . pack('f>', -0.5), "\x33" . pack('d>', 123456789.25), "\x43abc", "\x5f\x11" . pack('n', length $long) . $long, "\x62\0\xe9\x20\xac", "\xa3\x0d\x13\x1a",
+        "\xd2\x01\x07\x0d\x19", "\x09", "\x81\1\2", "\x5f\x10\x14" . 'a string of 20 bytes', "\xa1\x0d");
+    put('PLIST_all.plist', $binary->(2, @objects));
+    put('PLIST_list.plist', $binary->(1, "\xa3\1\2\3", "\x51a", "\x10\5", "\x08"));
+    put('PLIST_string.plist', $binary->(1, "\x54only"));
+    put('PLIST_itself.plist', $binary->(1, "\xd1\1\0", "\x51a"));
+    put('PLIST_bad_key.plist', $binary->(1, "\xd2\1\2\3\3", "\x10\1", "\x51b", "\x52cd"));
+    put_cut('PLIST_small.plist', $binary->(1, "\xd1\1\2", "\x51a", "\x51b"), 8, 20, 40);
+    # XML
+    my $xml = sub { qq(<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n) .
+        "<plist version=\"1.0\">$_[0]</plist>\n" };
+    put('PLIST_xml.plist', $xml->('<dict><key>a b</key><string>x&amp;y</string><key>list</key><array><integer>1</integer><real>2.5</real><true/><false/></array><key>d</key><dict><key>date</key>' .
+        '<date>2020-01-02T03:04:05Z</date><key>bin</key><data>AAEC</data></dict><key>dicts</key><array><dict><key>k</key><string>1</string></dict><dict><key>k</key><string>2</string></dict></array>' .
+        '<key>empty</key><string/><key>no value</key></dict>'));
+    put('PLIST_xml_list.plist', $xml->('<array><string>a</string><integer>2</integer></array>'));
+    put('PLIST_xml_binary.plist', $xml->('<dict><key>nested</key><data>' . MIME::Base64::encode_base64($binary->(1, "\xd1\1\2", "\x51a", "\x51b")) . '</data></dict>'));
+}
+
+# ---- CBOR in JUMBF boxes -------------------------------------------------------------------
+
+{
+    my $head = sub {
+        my ($major, $n) = @_;
+        return $n < 24 ? pack('C', $major << 5 | $n) : $n < 0x100 ? pack('CC', $major << 5 | 24, $n) : $n < 0x10000 ? pack('Cn', $major << 5 | 25, $n) :
+            $n < 2 ** 32 ? pack('CN', $major << 5 | 26, $n) : pack('CQ>', $major << 5 | 27, $n);
+    };
+    my $text = sub { my $s = shift; utf8::encode($s) if utf8::is_utf8($s); $head->(3, length $s) . $s };
+    my $bytes = sub { $head->(2, length $_[0]) . $_[0] };
+    my $list = sub { $head->(4, scalar @_) . join '', @_ };
+    my $map = sub { $head->(5, @_ / 2) . join '', map { $_ & 1 ? $_[$_] : $text->($_[$_]) } 0 .. $#_ };
+    my $int = sub { $_[0] < 0 ? $head->(1, -1 - $_[0]) : $head->(0, $_[0]) };
+    my $tag = sub { $head->(6, $_[0]) . $_[1] };
+    my $box = sub { pack('N', 8 + length $_[1]) . $_[0] . $_[1] };
+    my $jumb = sub {
+        my ($type, $label, @data) = @_;
+        return $box->('jumb', $box->('jumd', $type . pack('H*', '00110010800000aa00389b71') . "\3$label\0") . join '', @data);
+    };
+    my @doc = (
+        $map->('dc:title', $text->('My title'), 'dc:format', $text->('image/jpeg'), 'thumbnail', $map->('url', $text->('self#jumbf=c2pa.assertions'), 'hash', $bytes->(pack 'C*', 0 .. 31)),
+            'assertions', $list->($map->('url', $text->('a'), 'hash', $bytes->("\1\2\3")), $map->('url', $text->('b'), 'alg', $text->('sha256'), 'hash', $bytes->(''))), 'authorName', $text->('Phil'),
+            'actions', $list->($map->('action', $text->('c2pa.created'), 'when', $tag->(0, $text->('2024-05-06T07:08:09Z'))), $map->('action', $text->('c2pa.edited')))),
+        $map->('ints', $list->(map $int->($_), 0, 23, 24, 255, 256, 65535, 65536, 4294967295, 4294967296, 9223372036854775807), 'uint', "\x1b" . "\xff" x 8, 'negative', $list->(map $int->($_), -1, -24, -25,
+            -256, -65537, -4294967297), 'negative64', "\x3b" . "\xff" x 8, 'floats', $list->(map({ "\xfb" . pack('d>', $_) } 1.5, -0.0, 1e300, 3.14159265358979), map({ "\xfa" . pack('f>', $_) } 1.1, -2.5),
+            map { "\xf9" . pack('n', $_) } 0x3c00, 0xc000, 1, 0x8001, 0x7c00, 0xfc00, 0x7e00, 0x3555), 'simple', $list->("\xf6", "\xf5", "\xf4", "\xf7", "\xe5", "\xf0", "\xf8\x20")),
+        $map->('date', $tag->(0, $text->('2013-03-21T20:04:00.123+01:00')), 'bad date', $tag->(0, $text->('yesterday')), 'epoch', $tag->(1, $int->(1363896240)), 'epoch text', $tag->(1, $text->('text')),
+            'big', $tag->(2, $bytes->(pack 'C*', 1 .. 9)), 'negative big', $tag->(3, $bytes->("\1" . "\0" x 8)), 'decimal', $tag->(4, $list->($int->(-2), $int->(27315))),
+            'big float', $tag->(5, $list->($int->(-1), $int->(3))), 'decimal 3', $tag->(4, $list->(map $int->($_), 1 .. 3)), 'uri', $tag->(32, $text->('http://x.y/z')),
+            'self', $tag->(55799, $map->('a', $int->(1))), 'nested', $tag->(1, $tag->(0, $text->('2020-01-02'))), 'unknown', $tag->(999, $list->($int->(1), $int->(2)))),
+        $map->('text parts', "\x7f" . $text->('strea') . $text->('ming') . "\xff", 'byte parts', "\x5f" . $bytes->('ab') . $bytes->('cd') . "\xff", 'open list', "\x9f\1" . $list->("\2", "\3") . "\x9f\4\5\xff\xff",
+            'open map', "\xbf" . $text->('a') . "\1" . $text->('b') . $list->("\2") . "\xff", 'empty', $list->($map->(), $list->(), $text->(''), $bytes->('')),
+            'levels', $map->('level one', $map->('Level-Two', $list->($text->('x'), $map->('y', "\1")))), 'unicode', $text->("caf\x{e9} \x{20ac} \x{1f600}"), 'html', $text->('<a & "b">')),
+        # keys that aren't text, and the name that ExifTool uses for the order of the keys
+        "\xa4" . "\5" . $text->('integer key') . "\x20" . $text->('negative key') . "\xf5" . $text->('simple key') . $tag->(1, $int->(86400)) . $text->('date key'),
+        $map->('k', $list->($text->('x'), $map->('a', "\1", '_ordered_keys_', $list->($text->('a'), $text->('id'), $text->('gone')))), 'k2', $map->('a', "\1", '_ordered_keys_', $list->($text->('a'), $text->('gone')))),
+        # numbers of elements that are too big, and dates that are out of range
+        $map->('early', $tag->(1, "\x3b" . "\xff" x 8), 'late', $tag->(1, "\xfb" . pack('d>', 1e300)), 'half', $tag->(1, "\xfb" . pack('d>', 0.5))) . "\xbb\x80" . "\0" x 7 . $text->('a') . "\1" . $text->('b') . "\2",
+    );
+    my $json = $jumb->('json', 'stds.info', $box->('json', '{"@context":"http://schema.org","x":[1,2,{"y":"z"}]}'));
+    foreach my $i (0 .. $#doc) {
+        put("CBOR_$i.c2pa", $jumb->('c2pa', 'c2pa', $jumb->('c2ma', "urn:uuid:$i", $jumb->('cbor', 'c2pa.claim', $box->('cbor', $doc[$i])), $json, $jumb->('cbor', 'c2pa.actions__2', $box->('cbor', $doc[$i - 1])))));
+    }
+    # several values in a box, padding, incomplete and unexpected data
+    my @parts = ($list->($text->('a'), "\1", $map->('k', $list->("\1", "\2"))), "\5" . $text->('text') . $map->('z', "\1"), $map->('p', "\1") . "\0" x 20, $bytes->('bytes') . "\xf6\xff" . $map->('q', "\2"),
+        $text->(''), "\xff", "\x9f\1", "\x1c", "\x5f\1\xff" . $map->('r', "\1"), "\xbf\x61a\xff", "\xf8\1", "\xff\xff\xff", "\x1b\1\2", "\x78", "\x65abc", "\x85\1", "\xc1");
+    put('CBOR_parts.c2pa', $jumb->('c2pa', 'c2pa', map { $jumb->('cbor', "part$_", $box->('cbor', $parts[$_])) } 0 .. $#parts));
+    put('CBOR_signature.c2pa', $jumb->('c2pa', 'c2pa', $jumb->('c2cs', 'c2pa.signature', $box->('cbor', $tag->(18, $list->($bytes->("\xa1\1\x26"), $map->(), "\xf6", $bytes->("\0" x 64))))),
+        $jumb->(pack('H*', '40cb0c32'), 'c2pa.thumbnail.claim.jpeg', $box->('bfdb', "\0image/jpeg\0"), $box->('bidb', "\xff\xd8\xff\xdb1234"))));
+}
+
+# ---- trailers of JPEG images ---------------------------------------------------------------
+
+{
+    my $image = any_jpeg();
+    my $vivo_end = "\xff\xff\xff\xff\x1b*9HWfu\x84\x93\xa2\xb1";
+    put('Trailer_vivo.jpg', $image . "streamdata\xff\xd8\xff123\xff\xd9streaminfo__vivo{\"a\":{\"b\":1}}\0.." . $vivo_end);
+    put('Trailer_vivo_json.jpg', $image . '??vivo{"a":2}' . "\0$vivo_end");
+    put('Trailer_vivo_open.jpg', $image . 'streamdata' . "\xff\xd8\xff123vivo{\"a\":2}$vivo_end");
+    my $one_plus = sub {
+        my ($json, @data) = @_;
+        my $size = 0;
+        my @list = map { $size += length $$_[1]; sprintf '{"name":"%s","length":%d,"offset":%d,"version":1}', $$_[0], length $$_[1], $size } reverse @data;
+        $json = '[' . join(',', reverse @list) . ']' unless defined $json;
+        return join('', map $$_[1], @data) . "$json\0jxrs" . pack 'V', 9 + length $json;
+    };
+    my @items = ([ 'watermark.device', '{"text":"OnePlus 12"}' ], [ 'private.emptyspace', "\0" x 10 ], [ 'other', 'xyz' ]);
+    put('Trailer_oneplus.jpg', $image . $one_plus->(undef, @items));
+    put('Trailer_oneplus_bad.jpg', $image . $one_plus->('{"a":'));
+    put('Trailer_oneplus_object.jpg', $image . $one_plus->('{"name":"x"}'));
+    put('Trailer_both.jpg', $image . $one_plus->(undef, @items) . '...' . '??vivo{"a":2}' . "\0$vivo_end");
+    # items of Google cameras are described in XMP, in one of two ways
+    my $google = sub {
+        my ($name, $trailer, @items) = @_;
+        my $uri = $name =~ /device/;
+        my $ns = 'http://ns.google.com/photos/' . ($uri ? 'dd/' : '') . '1.0';
+        my ($start, $end) = $uri ? ("<Device:Container rdf:parseType='Resource'>", '</Device:Container>') : ('', '');
+        my $xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' " .
+            "xmlns:Device='$ns/device/' xmlns:Container='$ns/container/' xmlns:Item='$ns/" . ($uri ? '' : 'container/') . "item/'>$start<Container:Directory><rdf:Seq>" .
+            join('', map { "<rdf:li rdf:parseType='Resource'><Container:Item " . join(' ', map "Item:$$_[0]='$$_[1]'", @$_) . '/></rdf:li>' } @items) .
+            "</rdf:Seq></Container:Directory>$end</rdf:Description></rdf:RDF></x:xmpmeta>";
+        $xmp =~ s/Item:Semantic/Item:DataURI/g if $uri;
+        put("Trailer_google_$name.jpg", any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0$xmp" ]) . $trailer);
+    };
+    my ($jpg, $mp4) = ("\xff\xd8\xff\xdb" . 'j' x 40, "\0\0\0\x18ftypmp42" . 'm' x 50);
+    my $item = sub { my @i = ([ Semantic => $_[0] ], [ Mime => $_[1] ]); push @i, [ Length => $_[2] ] if defined $_[2]; push @i, [ Padding => $_[3] ] if defined $_[3]; return \@i };
+    my @map = ('GainMap', 'image/jpeg', length $jpg);
+    my @video = ('MotionPhoto', 'video/mp4', length $mp4);
+    my @first = ('Primary', 'image/jpeg');
+    $google->('items', $jpg . $mp4, $item->(@first), $item->(@map), $item->(@video));
+    $google->('device', $jpg . $mp4, $item->(@first), $item->(@map), $item->(@video));
+    $google->('padding', "$jpg..$mp4", $item->(@first, 0, 0), $item->(@map, 2), $item->(@video, 0));
+    $google->('unknown_start', "????$jpg$mp4", $item->(@first), $item->(@map), $item->('my-video', @video[1, 2]));
+    $google->('unknown_type', $jpg . $mp4, $item->(@first), $item->(@map), $item->('Other', 'image/x', 10));
+    $google->('short', $jpg . substr($mp4, 0, 30), $item->(@first), $item->(@map), $item->(@video));
+    $google->('no_length', $jpg . $mp4, $item->(@first), $item->(@map[0, 1]), $item->(@video[0, 1]));
+    $google->('vivo', $jpg . $mp4 . 'vivo{"a":2}' . "\0$vivo_end", $item->(@first), $item->(@map), $item->(@video));
+    # AFCP and others after each other
+    my $afcp = image('AFCP.jpg');
+    put('Trailer_unknown.jpg', $image . 'unknown data');
+    put('Trailer_zeros.jpg', $image . "\0" x 100);
+    put('Trailer_afcp_moved.jpg', $image . substr($afcp, index($afcp, "\xff\xd9") + 2));
+    put('Trailer_afcp_cut.jpg', substr($afcp, 0, -10) . substr($afcp, -5));
+    my $mechanic = image('PhotoMechanic.jpg') =~ /\xff\xd9(.*)$/s ? $1 : '';
+    my $station = image('FotoStation.jpg') =~ /\xff\xd9(.*)$/s ? $1 : '';
+    put('Trailer_many.jpg', $image . $mechanic . $station . substr($afcp, index($afcp, "\xff\xd9") + 2) . $one_plus->(undef, @items));
+    put('Trailer_many_unknown.jpg', $image . $mechanic . 'unknown' . $station . "\0\0");
+    put('Trailer_mechanic_size.jpg', $image . pack('N', 5000) . 'cbipcbbl');
+    put('Trailer_station_size.jpg', $image . pack('nNN', 2, 5000, 0xa1b2c3d4));
+}
+
+# ---- attributes of macOS -------------------------------------------------------------------
+
+{
+    my $attributes = sub {
+        my @items = @_;
+        my $size = 70;
+        $size += (11 + length($$_[0]) + 1 + 3) & ~3 foreach @items;
+        my ($entries, $values) = ('', '');
+        foreach (@items) {
+            my $entry = pack('NNnCa*x', 38 + $size + length $values, length $$_[1], 0, 1 + length $$_[0], $$_[0]);
+            $entries .= $entry . "\0" x (-length($entry) & 3);
+            $values .= $$_[1];
+        }
+        return "\0" x 34 . 'ATTR' . "\0" x 28 . pack('N', scalar @items) . $entries . $values;
+    };
+    my $sidecar = sub {
+        my ($version, @records) = @_;
+        my $pos = 26 + 12 * @records;
+        my $head = "\0\5\x16\7\0" . pack('Cna16n', $version, 0, 'Mac OS X        ', scalar @records);
+        foreach (@records) { $head .= pack 'NNN', $$_[0], $pos, length $$_[1]; $pos += length $$_[1] }
+        return $head . join '', map $$_[1], @records;
+    };
+    my $list = 'bplist00' . "\xa2\1\2" . "\x53abc" . "\x52de" . pack('C*', 8, 11, 15) . "\0" x 6 . pack('CCx4Nx4Nx4N', 1, 1, 3, 0, 18);
+    my $block = $attributes->([ 'com.apple.quarantine', '0083;5f3b1234;Safari;A-B' ], [ 'com.apple.metadata:kMDItemWhereFroms', $list ], [ 'com.apple.metadata:_kMDItemUserTags', $list ],
+        [ 'com.apple.metadata:kMDLabel_ab12', 'x' ], [ 'com.apple.lastuseddate#PS', pack 'VVVV', 1600000000, 0, 5, 0 ], [ 'com.apple.FinderInfo', "\0" x 9 . "\x0c" . "\0" x 22 ], [ 'my.attr_name:x', "v\0" ],
+        [ 'com.apple.metadata:com_apple_backup_excludeItem', 'com.apple.backupd' ], [ 'long', 'y' x 300 ], [ 'com.apple.metadata:kMDItemDownloadedDate', 'bplist00bad' ], [ 'empty', '' ]);
+    put_cut('MacOS_all.macos', $sidecar->(2, [ 9, $block ], [ 2, 'resource fork' ], [ 77, 'unknown' ]), 20, 30, 100, 200);
+    put('MacOS_version.macos', $sidecar->(3, [ 9, $block ]));
+    put('MacOS_attr_header.macos', $sidecar->(2, [ 9, "\0" x 80 ]));
+    put('MacOS_attr_cut.macos', $sidecar->(2, [ 9, substr($block, 0, 300) ]));
+    put('MacOS_attr_offset.macos', $sidecar->(2, [ 9, substr($block, 0, 70) . "\xff\xff" . substr($block, 72) ]));
+    put('MacOS_size.macos', "\0\5\x16\7\0\2\0\0Mac OS X        " . pack('nNNN', 1, 9, 38, 200000000));
 }
 
 # ---- validation ----------------------------------------------------------------------------
