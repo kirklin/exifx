@@ -65,8 +65,10 @@ pub fn generate(o: &files::Opts) -> Option<PathBuf> {
     let script = scripts.join("synth.pl");
     // (it uses all of the modules, and these scripts)
     let mut files = util::files_below(&scripts);
-    files.retain(|f| f.parent() == Some(&scripts) && f.extension().is_some_and(|e| e == "pm"));
-    let others = ["cameras.pl", "canon_nikon.pl", "damaged.pl", "documents.pl", "formats.pl", "raw.pl"];
+    let folders = [scripts.clone(), scripts.join("archives")];
+    files.retain(|f| folders.iter().any(|d| f.parent() == Some(d)) && f.extension().is_some_and(|e| e == "pm"));
+    let others =
+        ["archives.pl", "cameras.pl", "canon_nikon.pl", "damaged.pl", "documents.pl", "formats.pl", "raw.pl"];
     files.extend(others.iter().map(|f| scripts.join(f)).chain([script.clone()]));
     let depends: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     util::generated("corpus/extra", &depends, o.refresh, |dir| {

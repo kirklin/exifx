@@ -229,9 +229,10 @@ the directory of the files. The command line is tested with some of them by
 `tools/testing/synth.pl` makes the files, with the functions in `Build.pm` (IFDs and maker notes),
 `Media.pm` and `Formats.pm` (other formats) for the structure of the data and those in `Gen.pm`
 for the values. With `--coverage` it lists the definitions that ExifTool finds in none of the
-files. The scripts `formats.pl`, `documents.pl`, `canon_nikon.pl`, `raw.pl` and `damaged.pl` add files
-for special cases (in directories whose names start with `more-`): other versions of a format, unusual
-structures, and typical errors. The files are only made again if one of these scripts changes.
+files. The scripts `formats.pl`, `documents.pl`, `archives.pl` (with a module for each kind of file in
+`archives/`), `canon_nikon.pl`, `raw.pl`, `cameras.pl` and `damaged.pl` add files for special cases (in
+directories whose names start with `more-`): other versions of a format, unusual structures, and
+typical errors. The files are only made again if one of these scripts changes.
 
 ## Damaged files: `damage`
 

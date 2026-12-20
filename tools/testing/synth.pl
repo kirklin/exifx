@@ -451,6 +451,7 @@ my @formats = (
     # the files that were written for certain parts of the code
     [ 'more-formats', sub { from_script('formats.pl', $dir) } ],
     [ 'more-documents', sub { from_script('documents.pl', $dir) } ],
+    [ 'more-archives', sub { from_script('archives.pl', $dir) } ],
     [ 'more-canon-nikon', sub { from_script('canon_nikon.pl', $dir) } ],
     [ 'more-cameras', sub { from_script('cameras.pl', $dir) } ],
     [ 'more-raw', sub { from_script('raw.pl', "$dir/t/images") } ],
