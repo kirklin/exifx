@@ -184,10 +184,14 @@ impl Raf {
     }
 
     /// Read a line ending with the given separator, or the rest of the file if the
-    /// separator is empty (`undef $/`).
+    /// separator is empty (`undef $/`). In this case, nothing can be read from memory or a pipe
+    /// (but from the standard input if it is a file).
     ///
     /// @perl File::RandomAccess::ReadLine
     pub fn read_line_sep(&self, sep: &[u8]) -> Option<PStr> {
+        if sep.is_empty() && !self.metadata().is_some_and(|m| m.is_file()) {
+            return None;
+        }
         let mut s = self.0.borrow_mut();
         let mut size = 512;
         loop {

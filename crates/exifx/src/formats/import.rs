@@ -53,9 +53,7 @@ pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Opt
         }
     }
     raf.seek(0, 0);
-    // (there are no lines without a newline if this isn't a real file)
-    let is_file = !raf.is_mem() && raf.metadata().is_none_or(|m| m.is_file());
-    let read_line = || if newline.is_empty() && !is_file { None } else { raf.read_line_sep(newline) };
+    let read_line = || raf.read_line_sep(newline);
 
     let mut tags: Vec<PStr> = Vec::new();
     let mut found = false;

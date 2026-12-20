@@ -75,3 +75,13 @@ perl -e '
     }
 '
 exiftool -s -G1 -EXE:all -FileType -Warning *.o
+
+### font-metrics-from-pipe
+# without a line feed in the first 256 bytes, ExifTool finds no lines if the data comes from a pipe
+printf 'StartFontMetrics 2.0' > one.afm
+printf 'StartFontMetrics 2.0\nFontName Test\nVersion 1' > lines.afm
+printf 'StartFontMetrics 2.0 %0300d\nFontName Test\n' 0 > long.afm
+for f in one lines long; do
+    exiftool -G1 -s --System:all $f.afm
+    cat $f.afm | exiftool -G1 -s --System:all -
+done
