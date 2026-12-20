@@ -13,7 +13,7 @@ use crate::formats::xmp::{
 use crate::perl::{warn, Hv, PStr, Sv};
 use crate::write::new_value::NvRef;
 use crate::write::xmp::{add_struct_type, check_xmp, conform_path, get_property_path, path};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{btree_map::Entry, BTreeMap, HashMap};
 
 /// Name of the field which stands for an empty structure in XMP. (It starts with '~' so it will
 /// come after all valid structure fields, which is necessary when serializing the XMP later.)
@@ -512,12 +512,12 @@ pub fn add_new_struct(
     let kind = fields.get("TYPE").to_pstr();
     if kind.truthy() && changed != 0 {
         let path = text(&[base, b"/", &conform_path(used, &"rdf:type".into())]);
-        if !capture.contains_key(&path) {
+        if let Entry::Vacant(entry) = capture.entry(path) {
             if let Some(et) = et.filter(|et| et.verbose() > 1) {
-                et.verbose_value([b"+ ", &printable_path(&path)[..]].concat(), &(&kind).into(), "");
+                et.verbose_value([b"+ ", &printable_path(entry.key())[..]].concat(), &(&kind).into(), "");
             }
             let attrs = Attrs::from_iter([("rdf:resource".into(), kind)]);
-            capture.insert(path, (PStr::EMPTY, attrs));
+            entry.insert((PStr::EMPTY, attrs));
         }
     }
     changed

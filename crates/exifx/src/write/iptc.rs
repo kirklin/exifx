@@ -474,7 +474,7 @@ impl Editor {
                     continue;
                 };
                 let mut value = value.to_sv();
-                et.verbose_value(&format!("+ IPTC:{}", info.name()), &value, " (mandatory)");
+                et.verbose_value(format!("+ IPTC:{}", info.name()), &value, " (mandatory)");
                 // apply necessary format conversions
                 format_iptc(et, &info, &mut value, &mut self.charset, rec, false);
                 // (don't mark as changed if just mandatory tags changed)
@@ -518,7 +518,7 @@ impl Editor {
         }
         // write tags for each value in list
         for mut value in values {
-            et.verbose_value(&format!("+ {}:{}", self.dir_name, info.name()), &value, "");
+            et.verbose_value(format!("+ {}:{}", self.dir_name, info.name()), &value, "");
             self.check_mandatory(rec, tag);
             // apply necessary format conversions
             format_iptc(et, info, &mut value, &mut self.charset, rec, false);
@@ -563,7 +563,7 @@ impl Editor {
             return true;
         }
         self.charset = old_charset; // don't change translation (not writing this value)
-        et.verbose_value(&format!("- {}:{}", self.dir_name, info.name()), &value, "");
+        et.verbose_value(format!("- {}:{}", self.dir_name, info.name()), &value, "");
         et.w.changed += 1;
         // set deleted flag to indicate we found and deleted this tag
         let state = self.found.entry(id).or_default();

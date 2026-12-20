@@ -29,6 +29,7 @@ use crate::write::values::rationalize;
 use crate::{pdata, rx};
 use change::Changes;
 use serialize::Serializer;
+use std::collections::btree_map::Entry;
 
 crate::subs! { "Image::ExifTool::XMP" =>
     Both WriteXMP = (write_xmp_file, write_xmp);
@@ -466,11 +467,11 @@ pub fn capture_xmp(et: &mut ExifTool, props: &mut Vec<PStr>, val: &PStr, attrs: 
     // save information about this property
     let path = path::join(&props[3..]);
     let state = et.xmp();
-    let capture = state.capture.get_or_insert_default();
-    if capture.contains_key(&path) {
-        state.error = Some([b"Duplicate XMP property: ", &path[..]].concat().into());
-    } else {
-        capture.insert(path, (val.clone(), attrs));
+    match state.capture.get_or_insert_default().entry(path) {
+        Entry::Occupied(entry) => {
+            state.error = Some([b"Duplicate XMP property: ", &entry.key()[..]].concat().into());
+        }
+        Entry::Vacant(entry) => _ = entry.insert((val.clone(), attrs)),
     }
 }
 
