@@ -9,12 +9,9 @@ use crate::engine::table::Table;
 use crate::engine::ExifTool;
 use crate::perl::PStr;
 
-/// `EscapeXML($str)`
-///
-/// @perl Image::ExifTool::XMP::EscapeXML
-pub fn escape_xml(s: &PStr) -> PStr {
-    s.clone() // TODO(port)
-}
+#[allow(dead_code)] // (used by the functions that read XMP)
+mod xml;
+pub use xml::{encode_base64, escape_xml, full_escape_xml};
 
 /// `RegisterNamespace($table)`: add the namespace of a table to the lookups, and make
 /// the `NAMESPACE` of the table a string.

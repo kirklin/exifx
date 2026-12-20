@@ -40,6 +40,7 @@ pub mod info;
 pub mod insert;
 pub mod jpeg;
 pub mod lists;
+pub mod lookup;
 pub mod options;
 pub mod out;
 pub mod raf;

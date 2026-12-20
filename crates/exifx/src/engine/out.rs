@@ -4,7 +4,7 @@
 use crate::perl::PStr;
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, IsTerminal, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
 /// Destination for output. Clones refer to the same destination.
@@ -17,9 +17,28 @@ pub struct OutFile(Rc<RefCell<Inner>>);
 enum Inner {
     File { f: BufWriter<File>, pos: i64 },
     Mem(Vec<u8>),
-    Stdout { f: BufWriter<io::Stdout>, pos: i64 },
+    Stdout { f: BufWriter<io::Stdout>, pos: i64, flush: Flush },
     Stderr,
     Null,
+}
+
+/// When the standard output is flushed.
+#[derive(Clone, Copy, PartialEq)]
+enum Flush {
+    /// When the buffer is full, and at the end of the program.
+    Full,
+    /// After each line, if somebody is watching.
+    Line,
+    /// After everything that is written.
+    Always,
+}
+
+thread_local! {
+    static STDOUT: OutFile = OutFile::make(Inner::Stdout {
+        f: BufWriter::with_capacity(0x10000, io::stdout()),
+        pos: 0,
+        flush: if io::stdout().is_terminal() { Flush::Line } else { Flush::Full },
+    });
 }
 
 impl OutFile {
@@ -36,8 +55,10 @@ impl OutFile {
         OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0 })
     }
 
+    /// The standard output. It has only one buffer, which must be flushed before the program
+    /// ends.
     pub fn stdout() -> OutFile {
-        OutFile::make(Inner::Stdout { f: BufWriter::with_capacity(0x10000, io::stdout()), pos: 0 })
+        STDOUT.with(OutFile::clone)
     }
 
     pub fn stderr() -> OutFile {
@@ -57,9 +78,10 @@ impl OutFile {
                 *pos += d.len() as i64;
                 f.write_all(d).is_ok()
             }
-            Inner::Stdout { f, pos } => {
+            Inner::Stdout { f, pos, flush } => {
                 *pos += d.len() as i64;
-                f.write_all(d).is_ok()
+                let now = *flush == Flush::Always || (*flush == Flush::Line && d.contains(&b'\n'));
+                f.write_all(d).is_ok() && (!now || f.flush().is_ok())
             }
             Inner::Mem(v) => {
                 v.extend_from_slice(d);
@@ -98,6 +120,19 @@ impl OutFile {
             }
             _ => false,
         }
+    }
+
+    /// Write everything to the standard output immediately (`STDOUT->autoflush(1)`).
+    pub fn set_autoflush(&self) {
+        if let Inner::Stdout { f, flush, .. } = &mut *self.0.borrow_mut() {
+            *flush = Flush::Always;
+            let _ = f.flush();
+        }
+    }
+
+    /// Is this the standard error?
+    pub fn is_stderr(&self) -> bool {
+        matches!(&*self.0.borrow(), Inner::Stderr)
     }
 
     pub fn is_mem(&self) -> bool {

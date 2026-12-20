@@ -1,7 +1,208 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The command-line application (the `exiftool` script).
+//!
+//! The arguments are those of ExifTool, and so are the output, the messages and the exit
+//! status. One run of the program may carry out many commands: they are separated by
+//! `-execute`, and more of them can be read from a file with `-stay_open`. The modules, in the
+//! order they are used for a command:
+//!
+//! - [`argfile`] and [`args`]: read the arguments, and set the fields of [`state::Command`] and
+//!   the options of the ExifTool object.
+//! - [`help`]: lists, version and usage.
+//! - [`setup`]: check the combination of options and set what depends on more than one.
+//! - [`files`]: go through the files and directories.
+//! - [`read`], [`condition`], [`diff`], [`output`] and [`print_format`]: read a file and print
+//!   its information; [`write`] and [`database`]: write a file.
+//! - [`summary`]: the messages at the end.
+
+mod argfile;
+mod args;
+mod bytes;
+pub(crate) mod condition;
+mod config;
+mod database;
+mod diff;
+mod files;
+mod glob;
+mod help;
+mod messages;
+mod names;
+mod output;
+mod panics;
+mod print_format;
+mod read;
+mod setup;
+mod signals;
+mod state;
+mod summary;
+mod write;
+
+use crate::engine::files::path_bytes;
+use crate::engine::out::OutFile;
+use crate::engine::ExifTool;
+use crate::perl::PStr;
+use messages::print_stderr;
+use state::{App, Command, Step};
+use std::io::BufRead;
+
+/// Stack size of the thread that does all the work. (Structures in files may be nested deeply.)
+const STACK_SIZE: usize = 256 << 20;
 
 /// Run the application with the arguments of the process. Returns the exit status.
 pub fn main() -> i32 {
-    0 // TODO(port)
+    signals::install();
+    let args = || std::env::args_os().skip(1).map(|a| path_bytes(a.as_ref())).collect();
+    let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(move || run(args()));
+    match thread {
+        // (the reason for a panic outside of the processing of a file has been printed)
+        Ok(thread) => thread.join().unwrap_or(1),
+        Err(_) => run(args()),
+    }
+}
+
+/// Run the application with these arguments. Returns the exit status.
+pub fn run(args: Vec<PStr>) -> i32 {
+    let mut app = App { args: args.into(), ..App::default() };
+    let config_files = config::config_args(&mut app.args);
+    config::load(&mut ExifTool::new(), config_files);
+    app.split_common_args();
+    while app.run_command() {}
+    app.stay_open.close();
+    app.exit()
+}
+
+impl App {
+    /// Isolate the arguments that are common to all commands.
+    fn split_common_args(&mut self) {
+        let is_option = |a: &PStr| a.eq_ignore_ascii_case(b"-common_args");
+        let end = self.args.iter().position(|a| *a == "--").unwrap_or(self.args.len());
+        if let Some(i) = self.args.iter().position(is_option).filter(|&i| i < end) {
+            self.common_args = self.args.drain(i..).filter(|a| !is_option(a)).collect();
+        }
+    }
+
+    /// Carry out one command. Returns false if this was the last one.
+    fn run_command(&mut self) -> bool {
+        let mut cmd = Command::default();
+        // (the reason why a command can't be completed has been printed)
+        let _ = self.execute(&mut cmd);
+        cmd.print_echo();
+        // save our previous return codes
+        self.prev_status = cmd.status;
+        if cmd.status != 0 {
+            self.exit_status = cmd.status;
+        }
+        // exit now if we are all done processing commands
+        if self.args.is_empty() && !self.stay_open.is_open() && self.common_args.is_empty() {
+            return false;
+        }
+        // print "{ready}" message if -stay_open is in effect
+        if self.stay_open.is_open() && (cmd.quiet == 0 || cmd.execute_id.is_some()) {
+            let id = cmd.execute_id.unwrap_or_default();
+            OutFile::stdout().write(format!("{{ready{id}}}\n"));
+        }
+        OutFile::stdout().flush();
+        true
+    }
+
+    fn execute(&mut self, cmd: &mut Command) -> Step {
+        condition::reset();
+        let mut et = ExifTool::new();
+        let et = &mut et;
+        // don't extract duplicates by default unless set by UserDefined::Options
+        if !config::user_option("Duplicates") {
+            et.set_option("Duplicates", 0);
+        }
+        // default is to join lists if the List option was set to zero in the config file
+        cmd.join_lists = et.option("List").defined().is_some_and(|v| !v.truthy());
+        // add user-defined command-line arguments
+        for arg in config::user_arguments().into_iter().rev() {
+            self.args.push_front(arg);
+        }
+        let parsed = args::Parser::new(self, cmd, et).parse()?;
+        cmd.set_up(self, et, parsed)?;
+        // process all specified files
+        cmd.process_files(et, None);
+        cmd.finish(et);
+        cmd.clean_up(et);
+        Ok(())
+    }
+
+    /// The end of the program. Waits for a key if the `-k` option was used.
+    ///
+    /// @perl main::Exit
+    fn exit(&self) -> i32 {
+        OutFile::stdout().flush();
+        if self.pause {
+            print_stderr("-- press RETURN --\n");
+            let _ = std::io::stdin().lock().read_line(&mut String::new());
+        }
+        self.exit_status
+    }
+}
+
+impl Command {
+    /// Print the texts of the `-echo3` and `-echo4` options.
+    fn print_echo(&self) {
+        let text = |lines: &[PStr]| {
+            let text = [lines.join(&b'\n'), b"\n".to_vec()].concat();
+            replace_status(&text, self.status)
+        };
+        if !self.echo_out.is_empty() {
+            OutFile::stdout().write(text(&self.echo_out));
+        }
+        if !self.echo_err.is_empty() {
+            print_stderr(text(&self.echo_err));
+        }
+    }
+
+    /// Clean up after each command.
+    ///
+    /// @perl main::Cleanup, main::PreserveTime
+    fn clean_up(&mut self, et: &mut ExifTool) {
+        signals::remove_temporary_files();
+        for (file, [accessed, modified, created]) in std::mem::take(&mut self.w.times) {
+            et.set_file_time(&file, accessed, modified, created, false);
+        }
+        messages::set_window_title(b"");
+    }
+}
+
+/// Replace "${status}", in upper or lower case.
+fn replace_status(text: &[u8], status: i32) -> Vec<u8> {
+    const NAME: &str = "${status}";
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(&b) = rest.first() {
+        if let Some(r) = bytes::strip_prefix_nocase(rest, NAME) {
+            out.extend(status.to_string().bytes());
+            rest = r;
+        } else {
+            out.push(b);
+            rest = &rest[1..];
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_args() {
+        let split = |args: &[&str]| {
+            let mut app = App { args: args.iter().map(|a| PStr::from(*a)).collect(), ..App::default() };
+            app.split_common_args();
+            let text = |l: &mut dyn Iterator<Item = &PStr>| l.map(|a| a.to_text()).collect::<Vec<_>>().join(" ");
+            (text(&mut app.args.iter()), text(&mut app.common_args.iter()))
+        };
+        assert_eq!(split(&["-a", "x", "-Common_args", "-b", "--", "y"]), ("-a x".into(), "-b -- y".into()));
+        assert_eq!(split(&["-a", "--", "-common_args", "-b"]), ("-a -- -common_args -b".into(), "".into()));
+    }
+
+    #[test]
+    fn status() {
+        assert_eq!(replace_status(b"a ${status}/${STATUS} $status", 2), b"a 2/2 $status");
+    }
 }
