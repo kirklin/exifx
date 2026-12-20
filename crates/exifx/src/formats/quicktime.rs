@@ -27,6 +27,7 @@ use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::eval::Vars;
+use crate::perl::num::numify_warn;
 use crate::perl::{sprintf, tr, CodeRef, PStr, Sv};
 use crate::{pdata, psprintf, rx, taginfo};
 use convert::{get_lang_code, get_lang_info_qt, printable_tag_id, quicktime_format, unpack_lang};
@@ -48,7 +49,9 @@ crate::subs! { "Image::ExifTool::QuickTime" =>
     Val ParseItemInfoEntry = |et, a| { items::parse_item_info_entry(et, &arg(a, 0).to_pstr()); Sv::Undef };
     Val ParseItemPropAssoc = |et, a| { items::parse_item_prop_assoc(et, &arg(a, 0).to_pstr()); Sv::Undef };
     Val ParseAlternatives = |et, a| { items::parse_alternatives(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    Val GetRotationMatrix = |_, a| convert::get_rotation_matrix(arg(a, 0).to_num()).into();
+    // (because of the warning, the matrix isn't written if the angle is missing or isn't a number)
+    Val GetRotationMatrix =
+        |_, a| convert::get_rotation_matrix(numify_warn(&arg(a, 0), "multiplication (*)").to_num()).into();
     Val CalcRotation = |et, _| convert::calc_rotation(et).map_or(Sv::Undef, Sv::Num);
     Val GetMatrixStructure = |et, a| convert::get_matrix_structure(et, &arg(a, 0).to_pstr()).into();
     Val CalcSampleRate = |et, a| convert::calc_sample_rate(et, &arg(a, 1).data());

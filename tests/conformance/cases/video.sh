@@ -123,3 +123,7 @@ exiftool -j --system:all a.mp4 -execute -a -G1 --system:all b.mp4
 exiftool -X --system:all a.mp4 -execute -a -G1 --system:all b.mp4
 exiftool -s --system:all a.mp4 -execute -a -G1 --system:all b.mp4
 exiftool -csv --system:all a.mp4 -execute -a -G1 --system:all b.mp4
+
+### rotation
+# The matrix isn't changed if the angle is missing or isn't a number
+for v in 90 '' abc 90x; do cp $IMAGES/QuickTime.mov a.mov; exiftool -v3 "-Rotation=$v" a.mov 2>&1 | grep -v '^  File\|^Rewriting' | grep 'Rotation\|Matrix\|image files'; exiftool -G1 -s -Rotation -MatrixStructure -a a.mov; done

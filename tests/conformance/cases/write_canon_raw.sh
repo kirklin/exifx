@@ -76,7 +76,8 @@ exiftool -a -G1 -s a.cr2 | grep -v 'System\|ExifTool'
 cp $IMAGES/CanonRaw.cr2 a.cr2
 exiftool -v2 -Keywords='CR2 test' -XMP:Title=t -GPSLatitude=5 -GPSLatitudeRef=S a.cr2; echo $?
 exiftool -a -G1 -s -IPTC:all -XMP:all -GPS:all a.cr2
-exiftool -v2 -Keywords= -XMP:all= -GPS:all= a.cr2; echo $?
+# (the tags that are removed from the list of new values come in a random order)
+exiftool -v2 -Keywords= -XMP:all= -GPS:all= a.cr2 >b.txt; echo $?; sort b.txt; rm b.txt
 exiftool -a -G1 -s -IPTC:all -XMP:all -GPS:all -Warning a.cr2
 
 ### cr2-delete
