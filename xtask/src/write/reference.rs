@@ -272,24 +272,16 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Pro
 }
 
 /// Get the results of ExifTool in a new process for tests that fail, and keep them instead of the recorded
-/// ones, which may depend on the modules that other tests have loaded. (This isn't noticed when they are
-/// recorded if it is the same both times.)
-pub fn check(
-    o: &Opts,
-    failed: &[&Test],
-    known: &HashMap<u64, Record>,
-    cache: &Cache,
-    dirs: &Dirs,
-) -> Vec<(u64, Record)> {
-    let is_alone = |t: &Test| t.is_alone() || known.get(&t.key).is_some_and(Record::is_alone);
-    let unsure: Vec<&Test> = failed.iter().filter(|t| !is_alone(t)).copied().collect();
-    if unsure.is_empty() {
+/// ones. They may depend on the modules that other tests have loaded (this isn't noticed when they are
+/// recorded if it is the same both times), or on an older state of the test tools.
+pub fn check(o: &Opts, failed: &[&Test], cache: &Cache, dirs: &Dirs) -> Vec<(u64, Record)> {
+    if failed.is_empty() {
         return Vec::new();
     }
-    println!("Checking the results of ExifTool for {} tests (this is only done once)", unsure.len());
-    let new = util::parallel(unsure.len(), o.jobs, |n, worker| {
+    println!("Checking the results of ExifTool for {} tests", failed.len());
+    let new = util::parallel(failed.len(), o.jobs, |n, worker| {
         let mut runner = Runner::new(dirs.worker(&format!("perl{worker}")), &|| exiftool(0));
-        (unsure[n].key, Record::new(&runner.run(unsure[n], true), ALONE))
+        (failed[n].key, Record::new(&runner.run(failed[n], true), ALONE))
     });
     cache.add(&new);
     new

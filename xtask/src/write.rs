@@ -178,7 +178,7 @@ pub fn main(args: &[String]) -> bool {
     let one = o.view && !o.numbers.is_empty();
     let mut results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
     let failed = failed(&tests, &known, &results);
-    known.extend(reference::check(&o, &failed, &known, &cache, &dirs));
+    known.extend(reference::check(&o, &failed, &cache, &dirs));
     let random = accept_random(&o, &tests, &known, &cache, &dirs, &mut results);
     let time = started.elapsed();
     let r =
