@@ -423,6 +423,11 @@ impl From<String> for Sv {
         Sv::Str(v.into())
     }
 }
+impl From<&String> for Sv {
+    fn from(s: &String) -> Sv {
+        Sv::Str(s.into())
+    }
+}
 impl From<&str> for Sv {
     fn from(v: &str) -> Sv {
         Sv::Str(v.into())

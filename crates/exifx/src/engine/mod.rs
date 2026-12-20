@@ -257,6 +257,8 @@ pub struct ExifTool {
     pub files_written: i64,
     /// Everything used only when writing.
     pub w: WriteState,
+    /// Everything used only for QuickTime files.
+    pub qt: crate::formats::quicktime::State,
     /// All other members.
     pub members: FxHashMap<PStr, Sv>,
     /// State of format modules: see [`ExifTool::state`].
@@ -326,6 +328,7 @@ impl ExifTool {
             file_sequence: 0,
             files_written: 0,
             w: WriteState::default(),
+            qt: Default::default(),
             members: FxHashMap::default(),
             state: FxHashMap::default(),
         };
@@ -372,6 +375,7 @@ impl ExifTool {
         self.dupl_tag.clear();
         self.was_warned.clear();
         self.w.init();
+        self.qt = Default::default();
         self.found_dir.clear();
         self.comp_keys.clear();
         self.path.clear();
