@@ -332,3 +332,80 @@ MM,jpeg double 40.5
 II double 40.5
 MM,jpeg int32u 0
 END
+
+### dng-data-out-of-order
+# Tags with a condition on the value can only be deleted after the value has been read, if the entries are not in
+# order, or if there are several with the same ID.
+n=0
+while read -r o where t; do
+  n=$((n+1)); mkdir $n; cd $n
+  a=""; e=""; body="$(echo "$t" | tr ';' '\n')"
+  if [ $where = IFD0 ]; then a="$body"; else e="$body"; fi
+  perl $TOOLS/tiff.pl a.dng "$o
+ifd A
+0x10f string X
+$a
+0x8769 int32u @E
+0xc612 int8u 1 4 0 0
+ifd E
+0x9000 undef 0220
+$e
+0xa001 int16u 1"
+  echo "== $o $where $t"
+  exiftool -DNGAdobeData= -o b.dng a.dng
+  exiftool -DNGPrivateData= -Artist=x -o c.dng a.dng
+  exiftool -DNGPrivateData= -DNGAdobeData= -o d.dng a.dng
+  exiftool -MakerNotes:all= -o e.dng a.dng
+  exiftool -a -G1 -s -u -Warning -DNG* -Artist ?.dng
+  cd ..
+done <<'END'
+II IFD0 0xc634 undef hex:41646f62650000000000
+MM IFD0 0xc634 undef hex:41646f62650000000000;0xc634 undef hex:41646f62650000000000
+II IFD0 0xc640 undef abcdefgh;0xc634 undef hex:41646f62650000000000
+MM IFD0 0xc634 undef abcdefgh;0xc634 undef hex:41646f62650000000000
+II IFD0 0xc634 undef hex:41646f62650000000000;0xc634 undef abcdefgh
+MM ExifIFD 0xc634 undef hex:41646f62650000000000
+II ExifIFD 0xc640 undef abcdefgh;0xc634 undef hex:41646f62650000000000
+MM ExifIFD 0xc634 undef hex:41646f62650000000000;0xc634 undef abcdefgh
+END
+
+### previews-with-several-offsets
+# The offset of a preview in maker notes of Pentax is relative to the EXIF data, and it may have several values.
+n=0
+while read -r h start size; do
+  n=$((n+1)); mkdir $n; cd $n
+  perl $TOOLS/tiff.pl a.jpg "$h
+jpeg
+ifd A
+0x10f string PENTAX
+0x110 string K10D
+0x8769 int32u @E
+ifd E next=T
+0x9000 undef 0220
+0x927c !undef[#MH+#M] @MH
+0xa420 string 0123456789abcdef0123456789abcdef
+ifd T
+0x201 int32u @J
+0x202 int32u #J
+hex J ffd8ffdb x9
+hex MH 414f43004d4d
+ifd M order=MM
+0x2 int16u 640 480
+0x3 $(echo $size | tr _ ' ')
+0x4 $(echo $start | tr _ ' ')
+hex P ffd8ffdb x10"
+  echo "== $h $start $size"
+  exiftool -Artist=x -o b.jpg a.jpg
+  exiftool '-PreviewImage<=a.jpg' -o c.jpg a.jpg
+  exiftool -PreviewImage= -o d.jpg a.jpg
+  exiftool -m -Copyright=a_longer_text_than_before -o e.jpg a.jpg
+  exiftool -a -G1 -s -Warning -Preview* -Copyright ?.jpg
+  cd ..
+done <<'END'
+II int32u_@P int32u_40
+MM int32u_@P int32u_40
+MM int32u_@P_@P int32u_20_20
+II int32u_@P_@P int32u_40
+MM int32u_@P int32u_20_20
+MM undef_data:P int32u_40
+END
