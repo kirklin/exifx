@@ -5,6 +5,7 @@
 //! A CIFF file is a block of data with a directory at its end. The last 4 bytes of the block
 //! are the position of the directory. Some of its entries are blocks with other directories.
 //! All positions are relative to the start of the block that contains the directory.
+// @perl Image::ExifTool::CanonRaw::AUTOLOAD (not needed)
 
 use crate::engine::binary::{get16u, get32u, read_value, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
