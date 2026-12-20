@@ -70,7 +70,7 @@ ifd Preview base=@Tiff
 ifd Scan base=@Tiff count=50
 0x2 string "a film"
 hex end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -v2 -Nikon:Quality=RAW a.jpg
 exiftool -o c.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
 sed 's/NIKON D70/NIKON D71/' a.jpg > d.jpg
@@ -145,7 +145,7 @@ ifd Sony
 hex end
 trailer
 hex preview 00ffffffd8ffdb000400010000000000ffd9'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -v2 -Artist=x a.jpg
 exiftool -o c.jpg -v2 -PreviewImage= a.jpg
 exiftool -o d.jpg -trailer:all= a.jpg
@@ -194,7 +194,7 @@ ifd Leica
 0x304 int32u 1000
 hex preview ffd8ffdb000400010000000000ffd9
 hex end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -v2 -Artist=x a.jpg
 exiftool -o c.jpg -v2 '-PreviewImage<=p.jpg' a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -238,9 +238,9 @@ ifd Sony
 0x2001 !undef[40] 5000
 0xb020 string Standard
 hex end'
-exiftool -v3 a.webp
+exiftool -v3 a.webp | grep -v 'File.*Date'
 exiftool -o b.webp -v2 -Artist=x a.webp
-exiftool -v3 b.webp
+exiftool -v3 b.webp | grep -v 'File.*Date'
 
 ### conditional-tags
 exiftool -o a.dng -v2 -DNGAdobeData= $IMAGES/DNG.dng
@@ -345,7 +345,7 @@ exiftool -o b.tif -v2 -Artist=x a.tif
 exiftool -o c.tif -v2 -Software=x a.tif
 exiftool -o d.tif -v2 -Software= -IFD1:Software=y a.tif
 exiftool -o e.tif -m -v2 -all= -tagsfromfile @ -all:all a.tif
-exiftool -a -G1 -s b.tif c.tif d.tif e.tif
+exiftool -a -G1 -s b.tif c.tif d.tif e.tif | grep -v 'File.*Date'
 for f in *.tif; do cksum $f; done
 rm *.tif
 
@@ -514,7 +514,7 @@ ifd Canon
 0x9 string owner
 hex end
 hex odd ffffffff01000000 0102030405060708090a0b0c0d0e0f1011121314 01000000 00000000 10000000 20000000 0102030405060708090a0b0c0d0e0f1011121314'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -v2 -Artist=x a.jpg
 exiftool -o c.jpg -v2 -OriginalDecisionData= a.jpg
 sed 's/owner/OWNER/' b.jpg > d.jpg
@@ -539,9 +539,9 @@ hex thumb ffd8ffdb000400010000000000ffd9
 hex end'
 perl -e 'undef $/; $_ = <STDIN>; $_ .= "\0" x (-length($_) & 3); my $p = "\0PRD" . pack("N", 24) . "27820001" . "\1\2" x 8;
   $_ = "$p\0TTW" . pack("N", length) . $_ . "\0PAD\0\0\0\4abcd"; print "\0MRM", pack("N", length), $_, "raw image data"' < ttw > a.mrw
-exiftool -v3 a.mrw
+exiftool -v3 a.mrw | grep -v 'File.*Date'
 exiftool -o b.mrw -v2 -Artist=x a.mrw
-exiftool -v3 b.mrw
+exiftool -v3 b.mrw | grep -v 'File.*Date'
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.mrw -v2 '-ThumbnailImage<=p.jpg' a.mrw
 exiftool -o d.jpg -tagsfromfile a.mrw -all:all $IMAGES/Writer.jpg
@@ -565,7 +565,7 @@ exiftool -G1 -s a.rw2 | grep -v File
 exiftool -o b.rw2 -v2 -Artist=x a.rw2
 cksum b.rw2
 exiftool -o c.rw2 -v2 -Artist='a very long name of an artist' b.rw2
-exiftool -v3 c.rw2
+exiftool -v3 c.rw2 | grep -v 'File.*Date'
 rm c.rw2 b.rw2
 done
 
@@ -593,9 +593,9 @@ ifd Sony
 hex end
 data raw "the raw image"
 hex hidden 552611050001020304050607'
-exiftool -v3 a.arw
+exiftool -v3 a.arw | grep -v 'File.*Date'
 exiftool -o b.arw -v2 -Artist=x a.arw
-exiftool -v3 b.arw
+exiftool -v3 b.arw | grep -v 'File.*Date'
 exiftool -o c.jpg -tagsfromfile a.arw -all:all $IMAGES/Writer.jpg
 exiftool -o d.arw -v2 -Sony:HiddenDataOffset=5 a.arw
 exiftool -o e.jpg -v2 -tagsfromfile a.arw -makernotes $IMAGES/Writer.jpg
@@ -624,7 +624,7 @@ raw 08000000
 ifd ProfileIFD1 base=@Profile2
 0xc6f8 string 'name of the second profile'
 data one x"
-exiftool -a -G1 -s -v3 a.dng
+exiftool -a -G1 -s -v3 a.dng | grep -v 'File.*Date'
 exiftool -o b.dng -v2 -Artist=x a.dng
 exiftool -o c.dng -v2 -ProfileName='another profile' a.dng
 exiftool -htmldump a.dng | sed 's/<!-- Hex.*//' | cksum

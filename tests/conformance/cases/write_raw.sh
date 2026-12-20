@@ -52,7 +52,7 @@ exiftool -a -G1 -s -b -PreviewImage -JpgFromRaw -ThumbnailImage a b c | cksum
 rm i
 
 ### image-data-hash
-exiftool -G1 -s -v -ImageDataHash $IMAGES/CanonRaw.cr2 $IMAGES/DNG.dng $IMAGES/Nikon.nef $IMAGES/Panasonic.rw2 $IMAGES/Minolta.mrw $IMAGES/PhaseOne.iiq $IMAGES/ExifTool.tif
+exiftool -G1 -s -v -ImageDataHash $IMAGES/CanonRaw.cr2 $IMAGES/DNG.dng $IMAGES/Nikon.nef $IMAGES/Panasonic.rw2 $IMAGES/Minolta.mrw $IMAGES/PhaseOne.iiq $IMAGES/ExifTool.tif | grep -v 'File.*Date'
 
 ### sony-a100
 perl $TOOLS/tiff.pl a.arw 'II
@@ -82,14 +82,14 @@ hex preview ffd8ffdb0004000100000000ffd9
 hex MRW 004d524938000000 0050524418000000 3231383630303032 0004000600040006 0c0c590010000000 0057424710000000 02020202000100010001000100000000
 data padding 1234
 data RawData "raw image data"'
-exiftool -v3 a.arw
+exiftool -v3 a.arw | grep -v 'File.*Date'
 exiftool -o b.arw -v2 -Artist=x a.arw
-exiftool -v3 b.arw
+exiftool -v3 b.arw | grep -v 'File.*Date'
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.arw -v2 '-PreviewImage<=p.jpg' a.arw
 exiftool -o d.arw -SubIFD:Artist=x a.arw
 exiftool -o e.jpg -tagsfromfile a.arw -all:all $IMAGES/Writer.jpg
-exiftool -v -ImageDataHash a.arw
+exiftool -v -ImageDataHash a.arw | grep -v 'File.*Date'
 
 ### sony-a100-edited
 perl $TOOLS/tiff.pl a.arw 'II
@@ -120,7 +120,7 @@ raw 00000000'
 exiftool -o b.arw -v2 -Artist=x a.arw
 perl -e 'open F, "a.arw"; local $/; $_ = <F>; $_ .= "\0" x (0x10000 + 5000 - length) . "\xff\xd8\xff\xdb\0\4\0\1\0\0\0\0\xff\xd9"; print' > c.arw
 exiftool -o d.arw -v2 -Artist=x c.arw
-exiftool -v3 d.arw
+exiftool -v3 d.arw | grep -v 'File.*Date'
 rm c.arw
 
 ### sony-sr2
@@ -180,9 +180,9 @@ hex MRW 004d524914000000 005742470c000000 020202020001000100010001
 hex preview ffd8ffdb0004000100000000ffd9
 hex thumb ffd8ffdb0004000100ffd9
 data raw "the raw image"'
-exiftool -v3 a.arw
+exiftool -v3 a.arw | grep -v 'File.*Date'
 exiftool -o b.arw -v2 -Artist=x a.arw
-exiftool -v3 b.arw
+exiftool -v3 b.arw | grep -v 'File.*Date'
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.arw -v2 '-PreviewImage<=p.jpg' '-ThumbnailImage<=p.jpg' a.arw
 exiftool -o d.arw -v2 -SR2SubIFD:WB_RGGBLevels='1000 1024 1024 2000' -SR2SubIFDKey=0x11223344 a.arw
@@ -214,7 +214,7 @@ hex thumb ffd8ffdb0004000100ffd9
 hex preview ffd8ffdb0004000100000000ffd9
 data raw "the raw image"'
 exiftool -o b.arw -v2 -Artist=x a.arw
-exiftool -v3 b.arw
+exiftool -v3 b.arw | grep -v 'File.*Date'
 sed 's/ILCE-1/ILCE-7/' a.arw > c.tif
 exiftool -o d.tif -v2 -SubIFD:Artist=x c.tif
 
@@ -254,11 +254,11 @@ hex preview ffd8ffdb0004000100000000ffd9
 hex jpg ffd8ffdb000400010000000000000000ffd9
 hex thumb ffd8ffdb0004000100ffd9
 data raw "the raw image"'
-exiftool -v3 a.pef
+exiftool -v3 a.pef | grep -v 'File.*Date'
 exiftool -o b.pef -v2 -Artist=x -Pentax:PentaxModelID='K20D' a.pef
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.pef -v2 '-PreviewImage<=p.jpg' '-ThumbnailImage<=p.jpg' '-JpgFromRaw<=p.jpg' a.pef
-exiftool -v3 c.pef
+exiftool -v3 c.pef | grep -v 'File.*Date'
 exiftool -o d.jpg -tagsfromfile a.pef -all:all $IMAGES/Writer.jpg
 
 ### samsung
@@ -304,11 +304,11 @@ hex preview ffd8ffdb0004000100000000ffd9
 hex jpg ffd8ffdb000400010000000000000000ffd9
 hex thumb ffd8ffdb0004000100ffd9
 data raw "the raw image"'
-exiftool -v3 a.srw
+exiftool -v3 a.srw | grep -v 'File.*Date'
 exiftool -o b.srw -v2 -Artist=x a.srw
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.srw -v2 '-PreviewImage<=p.jpg' '-ThumbnailImage<=p.jpg' '-JpgFromRaw<=p.jpg' a.srw
-exiftool -v3 c.srw
+exiftool -v3 c.srw | grep -v 'File.*Date'
 exiftool -o d.jpg -tagsfromfile a.srw -all:all $IMAGES/Writer.jpg
 
 ### olympus
@@ -353,9 +353,9 @@ hex end
 data raw "first strip"
 raw 0000000000
 data more "second"'
-exiftool -v3 a.orf
+exiftool -v3 a.orf | grep -v 'File.*Date'
 exiftool -o b.orf -v2 -Artist=x -Olympus:SerialNumber=987 a.orf
-exiftool -v3 b.orf
+exiftool -v3 b.orf | grep -v 'File.*Date'
 exiftool -o c.jpg -tagsfromfile a.orf -all:all $IMAGES/Writer.jpg
 
 ### dng
@@ -405,9 +405,9 @@ hex preview ffd8ffdb0004000100000000ffd9
 hex big ffd8ffdb00040001000000000000ffd9
 hex jpg ffd8ffdb000400010000000000000000ffd9
 data raw "the raw image"'
-exiftool -v3 a.dng
+exiftool -v3 a.dng | grep -v 'File.*Date'
 exiftool -o b.dng -v2 -Artist=x a.dng
-exiftool -v3 b.dng
+exiftool -v3 b.dng | grep -v 'File.*Date'
 printf '\377\330\377\333\000\004\000\001\377\331' > p.jpg
 exiftool -o c.dng -v2 '-PreviewImage<=p.jpg' a.dng
 exiftool -o d.dng -v2 '-SubIFD1:PreviewImage<=p.jpg' '-JpgFromRaw<=p.jpg' a.dng

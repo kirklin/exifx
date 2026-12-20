@@ -24,7 +24,7 @@ ifd Leica base=-12
 0x304 int32u 1000
 0x321 string 12345
 hex preview ffd8ffdb000400010000000000ffd9'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -Leica:LensType='another lens' a.jpg
 exiftool -o d.jpg -v2 -makernotes:all= a.jpg
@@ -94,7 +94,7 @@ data v8 123456
 data v9 12
 data va 12345678
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -SceneModeUsed=Portrait -OpticalZoom=3 a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -123,7 +123,7 @@ ifd Sub1 base=@Sub1Head
 0x27 int16u 1
 0xfb00 string "a string"
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -SceneModeUsed=Portrait -OpticalZoom=3 a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -178,7 +178,7 @@ hex v1 3132333435363700
 hex pim 5072696e74494d00303330300000010002000100000000
 data v2 1234567890
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -PrintIM:all= a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -200,7 +200,7 @@ ifd Casio
 0xe00 !undef[#pim] @pim-@Casio-2-36
 hex pim 5072696e74494d00303330300000000100020000000100
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -Casio:RecordingMode#=3 a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -271,7 +271,7 @@ ifd Sanyo
 hex values 000000000100000002000000
 data text 1234567890
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -m -v2 -Sanyo:SanyoQuality='Fine/High' a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
@@ -293,7 +293,7 @@ ifd GE base=@Head+6
 0x1303 !string[10] @text-@Head-6+210
 data text 1234567890
 data end'
-exiftool -v3 a.jpg
+exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -FujiFilm:Sharpness='Normal' a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg

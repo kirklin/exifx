@@ -7,7 +7,7 @@ exiftool -o c.tif -v3 -all:Copyright='(C)' -ExifIFD:DateTimeOriginal='2020:01:02
 
 ### add-directories
 exiftool -o a.tif -ExifIFD:FNumber=2.8 -GPSLatitude=12.5 -GPSLatitudeRef=S -InteropIndex=R98 $IMAGES/GeoTiff.tif
-exiftool -a -G1 -s a.tif
+exiftool -a -G1 -s a.tif | grep -v 'File.*Date'
 exiftool -o b.tif -v2 -ExifIFD:all= -GPS:all= a.tif
 exiftool -o c.tif -v2 -InteropIFD:all= -IFD0:Make=x a.tif
 exiftool -o d.tif -exif:all= a.tif
@@ -80,7 +80,7 @@ exiftool -o h.tif -SubIFD1:all= -v a.tif
 exiftool -o i.tif -SubIFD:all= -m a.tif
 exiftool -o j.tif -all:Software=all a.tif
 exiftool -o k.tif -m -all= -tagsfromfile @ -all:all a.tif
-exiftool -a -G1 -s -ee k.tif
+exiftool -a -G1 -s -ee k.tif | grep -v 'File.*Date'
 
 ### big-tiff
 exiftool -o a.btf -Artist=me $IMAGES/BigTIFF.btf

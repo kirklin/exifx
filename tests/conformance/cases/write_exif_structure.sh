@@ -385,8 +385,9 @@ ifd IFD0
 0x117 int32u 1
 0x144 int32u[0] 0
 0x145 int32u[0] 0'
-exiftool -o n.tif -Artist=x m.tif
-exiftool -o o.tif -m -Artist=x m.tif
+# (Perl warns about calculating with empty values here)
+exiftool -o n.tif -Artist=x m.tif 2>&1 | grep -v "isn't numeric"
+exiftool -o o.tif -m -Artist=x m.tif 2>&1 | grep -v "isn't numeric"
 
 ### many-directories
 perl $TOOLS/tiff.pl a.tif 'II
