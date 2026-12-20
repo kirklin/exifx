@@ -309,7 +309,8 @@ fn extract_mach_tags(et: &mut ExifTool, data: &[u8], get_object_type: bool) -> b
     if get_object_type {
         let object_type = get32u(data, 12);
         et.handle_tag(table, 5, object_type);
-        et.handle_tag(table, 6, get32u(data, 24));
+        // (a file may end before the flags, and there is a warning if they are undefined)
+        et.handle_tag(table, 6, if data.len() < 28 { Sv::Undef } else { get32u(data, 24).into() });
         // override file type if this is an object file or library
         mach_override(et, object_type, "");
     } else {
