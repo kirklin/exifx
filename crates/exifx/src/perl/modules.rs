@@ -7,7 +7,7 @@
 
 use super::symtab::{self, Sigil};
 use super::eval::PerlSub;
-use super::{die, library, num, objects, system, time, CodeRef, Hv, PStr, Sv};
+use super::{die, glob, library, num, objects, system, time, CodeRef, Hv, PStr, Sv};
 use crate::engine::binary::Order;
 use crate::engine::registry::{SubDef, SubFn};
 use crate::engine::{charset, table, ExifTool};
@@ -45,6 +45,7 @@ static MODULES: &[Module] = &[
     module("Time::Local", "timegm timelocal", "timegm_nocheck timelocal_nocheck timegm_modern timelocal_modern timegm_posix timelocal_posix"),
     module("Time::HiRes", "", "time sleep usleep gettimeofday tv_interval"),
     module("File::Basename", "basename dirname fileparse", ""),
+    module("File::Glob", "", "bsd_glob"),
     module("File::RandomAccess", "", ""),
     module("File::Spec", "", ""),
     module("File::Spec::Functions", "canonpath curdir rootdir updir no_upwards file_name_is_absolute path catdir catfile", "devnull tmpdir splitpath splitdir catpath abs2rel rel2abs"),
@@ -503,6 +504,7 @@ library! {
     "File::Basename::basename" Val |_, a| basename(a);
     "File::Basename::dirname" Val |_, a| dirname(&text(a, 0)).into();
     "File::Basename::fileparse" List |_, a| file_parse(a);
+    "File::Glob::bsd_glob" List |_, a| glob::bsd_glob(&text(a, 0)).into_iter().map(Sv::Str).collect();
     "File::Spec::catfile" Val |_, a| join_path(&a[1.min(a.len())..]);
     "File::Spec::catdir" Val |_, a| join_path(&a[1.min(a.len())..]);
     "File::Spec::canonpath" Val |_, a| canonical(&text(a, 1)).into();

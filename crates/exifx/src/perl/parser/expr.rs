@@ -848,7 +848,7 @@ impl Parser<'_> {
         let name = q.text.strip_prefix(b"$").unwrap_or(&q.text);
         if !name.iter().all(|&c| is_word(c) || c == b':') {
             let pattern = self.interpolate(q)?;
-            return Ok(Expr::Func(Func::Glob, vec![pattern]));
+            return Ok(glob_call(vec![pattern]));
         }
         let handle = if name.is_empty() {
             Expr::Glob(symtab::glob(b"main::ARGV"))
@@ -2061,7 +2061,7 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        Ok(Expr::Func(f, args))
+        Ok(if f == Func::Glob { glob_call(args) } else { Expr::Func(f, args) })
     }
 
     /// The argument of `defined` and `exists`: a subroutine isn't called.
@@ -2367,6 +2367,17 @@ fn errno_number(e: Expr) -> Expr {
         Expr::Special(Special::Errno) => Expr::Special(Special::ErrnoNumber),
         e => e,
     }
+}
+
+/// A call of `glob`, with a number that tells it apart from others: in scalar context each one goes through its own
+/// list of names.
+fn glob_call(mut args: Vec<Expr>) -> Expr {
+    thread_local! {
+        static LAST: Cell<i64> = const { Cell::new(0) };
+    }
+    LAST.set(LAST.get() + 1);
+    args.push(Expr::Const(Sv::Int(LAST.get())));
+    Expr::Func(Func::Glob, args)
 }
 
 /// `\...`

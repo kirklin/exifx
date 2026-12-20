@@ -9,7 +9,7 @@ use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob};
 use crate::perl::system::{self, Access, UserKey};
 use crate::perl::num::to_iv;
-use crate::perl::{modules, objects, PStr, Sv};
+use crate::perl::{glob, modules, objects, PStr, Sv};
 use crate::pcat;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -300,18 +300,18 @@ impl Interp<'_> {
             Func::Glob => {
                 let p = self.string_arg(&args[0], op, true)?;
                 // each call returns the next name
-                let addr = args.as_ptr() as usize;
-                let list = match self.globs.iter_mut().find(|g| g.0 == addr) {
+                let id = to_iv(&self.number_arg(&args[1], op)?);
+                let list = match self.globs.iter_mut().find(|g| g.0 == id) {
                     Some(g) => &mut g.1,
                     None => {
-                        self.globs.push((addr, io::glob_files(&p).into()));
+                        self.globs.push((id, glob::glob(&p).into()));
                         &mut self.globs.last_mut().ok_or_else(|| Box::new(super::Ctl::Die(Sv::Undef)))?.1
                     }
                 };
                 match list.pop_front() {
                     Some(name) => name.into(),
                     None => {
-                        self.globs.retain(|g| g.0 != addr);
+                        self.globs.retain(|g| g.0 != id);
                         Sv::Undef
                     }
                 }
@@ -405,7 +405,7 @@ impl Interp<'_> {
             Func::Stat | Func::Lstat => self.stat(f, args, out)?,
             Func::Glob => {
                 let p = self.string_arg(&args[0], f.desc(), true)?;
-                out.extend(io::glob_files(&p).into_iter().map(Sv::Str));
+                out.extend(glob::glob(&p).into_iter().map(Sv::Str));
             }
             Func::Backtick => {
                 let c = self.string_arg(&args[0], f.desc(), true)?;

@@ -213,8 +213,8 @@ pub(super) struct Interp<'e> {
     same_args: bool,
     /// State of `each`: address of the array or hash, and index of the last item.
     pub iterators: Vec<(usize, usize)>,
-    /// State of `glob` in scalar context: address of the expression, and the names that are left.
-    pub globs: Vec<(usize, VecDeque<PStr>)>,
+    /// State of `glob` in scalar context: number of the expression, and the names that are left.
+    pub globs: Vec<(i64, VecDeque<PStr>)>,
     /// Variables provided by the native code that evaluates an expression, for strings that are
     /// evaluated by it.
     pub given: Vec<(Sigil, &'static str, Sv)>,

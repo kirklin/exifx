@@ -3,7 +3,7 @@
 //! second does what depends on them, like loading files and printing lists.
 
 use super::bytes::{cat, find, is_word, number, replace, split_digits, strip_prefix_nocase};
-use super::glob::{find_file_windows, glob};
+use super::glob::find_file_windows;
 use super::names::{clean_filename, has_name_codes, has_tag_codes, has_wildcards, is_module_name};
 use super::print_format::requested_tags;
 use super::state::*;
@@ -13,6 +13,7 @@ use crate::engine::raf::Raf;
 use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
 use crate::perl::eval::{self, Vars};
+use crate::perl::glob::bsd_glob;
 use crate::perl::symtab::is_windows;
 use crate::perl::{catch_warnings, PStr, Sv};
 use crate::rx;
@@ -232,7 +233,7 @@ impl<'a> Parser<'a> {
     /// Names of the files that match a pattern.
     fn find_files(&mut self, pattern: &PStr) -> Vec<PStr> {
         if !is_windows() {
-            return glob(pattern);
+            return bsd_glob(pattern);
         }
         let mut pattern = pattern.clone();
         let charset = self.et.option("CharsetFileName");

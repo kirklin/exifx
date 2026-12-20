@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Names of files that match a pattern. (They are in the directory of the test.)
+----
+glob("{a,b}c")
+----
+glob("{*.exe,nosuch,b*}")
+----
+glob("a\*")
+----
+glob("\~")
+----
+glob("[!a]*")
+----
+glob("[^a]*")
+----
+glob("[]a]*")
+----
+glob("[a")
+----
+glob("{}")
+----
+glob("{}x")
+----
+glob("{a")
+----
+glob("a}")
+----
+glob("{a,{b,c}d}e")
+----
+glob("{[,]x,y}")
+----
+glob("**")
+----
+glob("*/")
+----
+glob("./*.exe")
+----
+glob("dir//a*")
+----
+glob("//usr/bi*")
+----
+glob("~nosuchuser/x")
+----
+glob("~/nosuch")
+----
+glob("*.txt a*")
+----
+glob("")
+----
+glob(" ")
+----
+glob(q{'a b*' "c d"})
+----
+glob("a\ b")
+----
+glob("[[:alpha:]]*")
+----
+glob("[a-")
+----
+glob("nosuch/*")
+----
+glob(".")
+----
+glob(".*")
+----
+glob(".[a-z]*")
+----
+glob("d?r")
+----
+glob("DIR")
+----
+glob("d*/")
+----
+require File::Glob; File::Glob::bsd_glob("a b")
+----
+require File::Glob; File::Glob::bsd_glob("*.exe nosuch")
+----
+require File::Glob; File::Glob::bsd_glob("{x y,z}")
+----
+glob("{x\,y,z}")
+----
+glob("\{a,b\}")
+----
+glob("[\]]")
+----
+glob("*{.exe,.jpg}")
+----
+glob("a{,b}")
+----
+glob("a{b}")
+----
+glob("a{b,}{c,d}")
+----
+$x = () = glob('{a')
+----
+$x = () = glob('')
+----
+$x = () = glob(' ')
+----
+$x = () = glob('x{')
+----
+glob('x{a,b')
+----
+glob('a\\*')
+----
+glob('\\~')
+----
+glob('a\\ b')
+----
+glob('{x\\,y,z}')
+----
+glob('\\{a,b\\}')
+----
+glob('a\\')
+----
+glob('[\\]]*')
+----
+glob('x\\[1\\]')
+----
+glob('x[[]1]')
+----
+glob('x\\[*')
+----
+glob('[a-c\\]*')
+----
+glob('[c-a]*')
+----
+glob('[!]*')
+----
+glob('[!]a]*')
+----
+glob('[]*')
+----
+glob('[a-]*')
+----
+glob('[-a]*')
+----
+glob('[a-a-b]*')
+----
+glob('.h*n')
+----
+glob('?hidden')
+----
+glob('[.]h*')
+----
+glob('*/*')
+----
+glob('*/*/*')
+----
+glob('dir/../*.exe')
+----
+glob('./d*/')
+----
+glob('"*.exe"')
+----
+glob("'*.exe' b.txt")
+----
+glob("'*.exe")
+----
+glob("a.e'x'e")
+----
+glob('"a b"*')
+----
+glob("*.exe\n*.txt")
+----
+glob('{a.exe,a.exe}')
+----
+glob('{*.exe,a*}')
+----
+glob('~/{a,b}')
+----
+glob('{~,x}')
+----
+glob('~~')
+----
+glob('dir/{a,b}.txt')
+----
+glob('d{i,}r/a*')
+----
+glob('*a*b*')
+----
+glob('*[xX]*')
+----
+glob('a???')
+----
+glob('dir/a.txt/')
+----
+glob('dir/')
+----
+glob('dir//')
+----
+glob('sub/')
+----
+glob('nosuch/')
+----
+glob('*.exe/')
+----
+glob('/')
+----
+glob('//')
+----
+glob('/u*r')
+----
+glob('{a,b')
+----
+glob('a{b,c')
+----
+glob('{{a,b},c}')
+----
+glob('{a,{b,c}')
+----
+glob('{a}}')
+----
+glob('{},b')
+----
+glob('a{}b{1,2}')
+----
+glob('[{a,b}]*')
+----
+glob('{[a-c]x,b}*')
+----
+glob("b\t*.exe 'x")
+----
+glob("' *.exe")
+----
+glob('[!d/]*')
+----
+glob('[d/]*')
+----
+<*.exe>
+----
+<dir/*>
+----
+<a* b*>
+----
+my $p = 'a*'; <${p}>
+----
+my $p = '*.exe'; <$p *.txt>
+----
+my @l; while (my $f = glob('*.*')) { push @l, $f } @l
+----
+my @l; while (<a*>) { push @l, $_ } @l
+----
+my @l; for (1 .. 3) { my $f = glob('*.exe *.txt'); push @l, $f } @l
+----
+my @l; for my $p ('a*', 'b*') { my $f = glob $p; push @l, $f } @l
+----
+$_ = '*.exe'; glob
+----
+require File::Glob; File::Glob::bsd_glob('a b')
+----
+require File::Glob; File::Glob::bsd_glob('* *')
+----
+use File::Glob 'bsd_glob'; bsd_glob('{a b,*.exe}')
+----
+use File::Glob ':bsd_glob'; bsd_glob('*.exe')

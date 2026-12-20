@@ -12,6 +12,7 @@ pub mod brotli;
 pub mod bunzip2;
 mod dumper;
 pub mod eval;
+pub(crate) mod glob;
 mod interp;
 pub(crate) mod io;
 mod library;
