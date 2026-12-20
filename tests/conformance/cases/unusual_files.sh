@@ -75,18 +75,14 @@ done
 
 ### types-of-tiff-files
 # (the number after the byte order is another one than 42)
-tiff() { perl $TOOLS/blocks.pl "$1" "exif('$2', 0x10f => 'Make', 0x110 => 'Model', 0x100 => '#16', 0x101 => '#8')"; perl -0777 -pi -e "substr(\$_, 2, 2) = pack('H*', '$3')" "$1"; }
+tiff() { perl $TOOLS/blocks.pl "$1" "\$t = exif('$2', 0x10f => 'Make', 0x110 => 'Model', 0x100 => '#16', 0x101 => '#8'); substr(\$t, 2, 2) = pack('H*', '$3'); \$t"; }
 for id in 2a00 2b00 524f 5253 4352 bc00 bc01 bc02 5500 5400 0000 4d4d; do
-  for ext in tif orf wdp dcp raw rwl dat; do
-    tiff a.$ext II $id; exiftool -G1 -s -a -x System:all -x ExifTool:ExifToolVersion a.$ext; exiftool -v0 -o new.$ext -artist=me a.$ext && exiftool -G1 -s -x System:all new.$ext
-    rm -f new.$ext
-  done
+  tiff a.tif II $id; for ext in orf wdp dcp raw rwl dat; do cp a.tif a.$ext; done; echo "== II $id"
+  exiftool -G1 -s -a -x System:all -x ExifTool:ExifToolVersion a.*; mkdir new; exiftool -v0 -o new/ -artist=me a.*; exiftool -G1 -s -x System:all new; rm -rf new
 done
 for id in 002a 002b 4f52 5352 4352 bc00 0055; do
-  for ext in tif orf wdp raw; do
-    tiff b.$ext MM $id; exiftool -G1 -s -a -x System:all -x ExifTool:ExifToolVersion b.$ext; exiftool -v0 -o new.$ext -artist=me b.$ext && exiftool -G1 -s -x System:all new.$ext
-    rm -f new.$ext
-  done
+  tiff b.tif MM $id; for ext in orf wdp raw; do cp b.tif b.$ext; done; echo "== MM $id"
+  exiftool -G1 -s -a -x System:all -x ExifTool:ExifToolVersion b.*; mkdir new; exiftool -v0 -o new/ -artist=me b.*; exiftool -G1 -s -x System:all new; rm -rf new
 done
 
 ### large-exif-file
