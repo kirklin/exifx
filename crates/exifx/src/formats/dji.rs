@@ -1,6 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (being ported by "makernotes")
 //! Port of `DJI.pm`.
 
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::table::Table;
+use crate::engine::ExifTool;
+use crate::perl::{PStr, Sv};
+use crate::rx;
+
+/// Process DJI beauty settings.
+///
+/// @perl Image::ExifTool::DJI::ProcessSettings
+fn process_settings(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+    let data = dir.data();
+    et.verbose_dir(&dir.name()[..], None, Some(data.len() as i64));
+    for setting in data.split(|c| *c == b';') {
+        let mut parts = setting.split(|c| *c == b'=');
+        if let (Some(id), Some(val)) = (parts.next(), parts.next()) {
+            et.handle_tag_with(tags, PStr::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
+        }
+    }
+    1
+}
+
+/// Process DJI info: names and values in square brackets.
+///
+/// @perl Image::ExifTool::DJI::ProcessDJIInfo
+fn process_dji_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+    let mut data = dir.data();
+    let start = dir.start();
+    if start != 0 {
+        let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
+        data = data.substr(start, len);
+    }
+    et.verbose_dir("DJIInfo", None, Some(data.len() as i64));
+    for m in rx!(r"\G\[(.*?)\](?=(\[|$))"; "s").captures_iter(&data) {
+        let mut parts = m[1].splitn(2, |c| *c == b':');
+        let (Some(id), Some(val)) = (parts.next(), parts.next()) else { continue };
+        let val = match rx!(r"^([\x20-\x7e]+)\0*$").captures(val) {
+            Some(m) => Sv::from(m.pstr(1)),
+            None => Sv::bin(val),
+        };
+        et.handle_tag_with(tags, PStr::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
+    }
+    1
+}
+
 crate::subs! { "Image::ExifTool::DJI" =>
+    Process ProcessSettings = process_settings;
+    Process ProcessDJIInfo = process_dji_info;
 }
