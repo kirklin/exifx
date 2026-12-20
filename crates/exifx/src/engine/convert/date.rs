@@ -3,7 +3,7 @@
 
 use crate::engine::value::ValueType;
 use crate::engine::{globals, ExifTool};
-use crate::perl::num::{self, numify_named, warn_undef, warn_undef_var};
+use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
 use crate::perl::strptime::strptime;
 use crate::perl::time::{self, Tm};
 use crate::perl::{die, utf8, warn, HashRef, PStr, Regex, Sv};
@@ -97,14 +97,16 @@ pub(super) fn get_time_zone_sub(local: &Sv, utc: &Sv) -> Sv {
 /// @perl Image::ExifTool::TimeZoneString
 pub fn time_zone_string(minutes: impl Into<Sv>) -> String {
     let val = minutes.into();
-    let mut minutes = numify_named(&val, "$min", "numeric lt (<)");
+    let number = numify_named(&val, "$min", "numeric lt (<)");
     if val.is_undef() {
         warn_undef_var("$min", "addition (+)");
     }
-    let mut sign = "+";
-    if minutes.to_num() < 0.0 {
-        (sign, minutes) = ("-", num::neg(&minutes));
-    }
+    let (sign, mut minutes) = if number.to_num() < 0.0 {
+        // (this changes the sign of the text if it isn't a number)
+        ("-", numify_warn(&num::neg(&val), "addition (+)"))
+    } else {
+        ("+", number)
+    };
     minutes = num::int(&num::add(&minutes, &0.5.into())); // round off to nearest minute
     let hours = take_units(&mut minutes, 60);
     psprintf!("%s%.2d:%.2d", sign, hours, minutes).to_text().into_owned()

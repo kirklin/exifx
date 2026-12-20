@@ -405,6 +405,17 @@ pub fn to_num_warn(v: &Sv, op: &str) -> f64 {
     v.to_num()
 }
 
+/// Use the value of a variable as a number in a place where a warning wouldn't be caught. Later uses in
+/// expressions don't cause a warning either, because Perl only warns the first time.
+pub fn use_as_number(v: &Sv) -> f64 {
+    if let Sv::Str(s) = v {
+        if !looks_like_number(s) {
+            super::interp::remember_numeric(s.clone());
+        }
+    }
+    v.to_num()
+}
+
 /// Infinity or NaN if the value is one of these, for the functions that treat them in a
 /// special way (`sprintf`, `pack`). Strings must start with it.
 pub fn special(v: &Sv) -> Option<f64> {

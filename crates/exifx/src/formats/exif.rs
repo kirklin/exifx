@@ -149,7 +149,16 @@ pub fn calculate_lv(a: &mut [Sv]) -> Sv {
         *v = n; // (without any other garbage)
     }
     let n = |i: usize| a[i].to_num();
-    Sv::from((n(0) * n(0) * 100.0 / (n(1) * n(2))).ln() / 2f64.ln())
+    let (light, divisor) = (n(0) * n(0) * 100.0, n(1) * n(2));
+    // (products of very small numbers are 0)
+    if divisor == 0.0 {
+        return die("Illegal division by zero".into());
+    }
+    let ratio = light / divisor;
+    if ratio == 0.0 {
+        return die("Can't take log of 0".into());
+    }
+    Sv::from(ratio.ln() / 2f64.ln())
 }
 
 /// Scale factor for the 35mm equivalent focal length, or undef if it can't be

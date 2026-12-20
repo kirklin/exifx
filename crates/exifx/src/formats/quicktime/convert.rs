@@ -189,11 +189,15 @@ pub fn print_gps_coordinates(et: &mut ExifTool, val: &PStr) -> PStr {
     let mut dms = |i: usize, hemisphere: &str| {
         let angle = Sv::from(v.get(i).cloned());
         let args = &mut [Sv::Et, angle, Sv::Int(1), Sv::from(hemisphere)];
-        et.call_code(&to_dms, args).unwrap_or_default().to_pstr()
+        let dms = et.call_code(&to_dms, args).unwrap_or_default();
+        if dms.is_undef() {
+            num::warn_undef("concatenation (.) or string");
+        }
+        dms.to_pstr()
     };
     let mut s = [&dms(0, "N")[..], b", ", &dms(1, "E")].concat();
     if let Some(alt) = v.get(2).map(Sv::from) {
-        let below = alt.to_num() < 0.0;
+        let below = num::to_num_warn(&alt, "numeric lt (<)") < 0.0;
         let alt = if below { num::neg(&alt) } else { alt };
         s.extend_from_slice(b", ");
         s.extend_from_slice(&alt.to_pstr());
@@ -386,6 +390,7 @@ pub fn quicktime_format(flags: i64, len: i64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
 
     // (all expected values are from ExifTool 13.69)
 
@@ -417,6 +422,21 @@ mod tests {
         assert!(get_matrix_structure(&et, &"0 0 0".into()).is_none());
         et.set("ImageSizeLookahead", "0 0 0 0 0 0 0 0 0 0 0 0 0 0");
         assert!(get_matrix_structure(&et, &"1 0 0 0 1 0 0 0 1".into()).is_none());
+    }
+
+    /// Coordinates that can't be converted are left out, with a warning.
+    #[test]
+    fn missing_coordinates() {
+        let et = &mut ExifTool::new();
+        let mut print = |val: &str| {
+            let (text, warnings) = collect_warnings(|| print_gps_coordinates(et, &val.into()));
+            (text.to_text().into_owned(), warnings.iter().map(|w| w.to_text().into_owned()).collect::<String>())
+        };
+        let undefined = "Use of uninitialized value in concatenation (.) or string\n";
+        let complete = "12 deg 30' 0.00\" N, 7 deg 15' 0.00\" W, 3 m Below Sea Level";
+        assert_eq!(print("12.5 -7.25 -3"), (complete.into(), String::new()));
+        assert_eq!(print("12.5"), ("12 deg 30' 0.00\" N, ".into(), undefined.into()));
+        assert_eq!(print(""), (", ".into(), undefined.repeat(2)));
     }
 
     #[test]

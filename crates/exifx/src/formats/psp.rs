@@ -113,7 +113,7 @@ fn process_psp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
             et.warn(format!("Truncated main block ID={id} len={len}"));
             break;
         };
-        let parms = Parms { data_pos: Some(pos - len), ..Parms::at(&data, 0, len) };
+        let parms = Parms { data_pos: Some(pos - len), ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(main, id, data, parms);
     }
     1

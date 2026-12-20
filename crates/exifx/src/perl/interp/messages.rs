@@ -7,13 +7,51 @@ use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::{num, objects, ArrayRef, PStr, Sv};
+use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+/// Perl doesn't look for an undefined element in hashes with more elements, and in arrays whose last index
+/// is higher (`FUV_MAX_SEARCH_SIZE`).
+const MAX_SEARCH: usize = 1000;
+
+/// Most strings that are remembered by [`remember_numeric`].
+const MAX_STRINGS: usize = 10_000;
+
 thread_local! {
-    /// Strings in variables that have been used as numbers although they aren't.
-    static NOT_NUMBERS: RefCell<VecDeque<PStr>> = const { RefCell::new(VecDeque::new()) };
+    static NOT_NUMBERS: RefCell<Strings> = RefCell::default();
+}
+
+/// A number of strings that are recognized by their address.
+#[derive(Default)]
+struct Strings {
+    /// The strings, so that the addresses aren't used for others.
+    list: VecDeque<PStr>,
+    addresses: FxHashSet<(*const u8, usize)>,
+}
+
+fn address(s: &PStr) -> (*const u8, usize) {
+    (s.as_ptr(), s.len())
+}
+
+/// Remember that a string has been used as a number although it isn't one. Perl keeps the numeric value
+/// together with the string and all its later copies, and doesn't warn again.
+pub(in crate::perl) fn remember_numeric(s: PStr) {
+    if s.is_empty() {
+        // (empty strings have no address of their own)
+        return;
+    }
+    NOT_NUMBERS.with_borrow_mut(|l| {
+        if l.list.len() >= MAX_STRINGS {
+            if let Some(old) = l.list.pop_front() {
+                l.addresses.remove(&address(&old));
+            }
+        }
+        if l.addresses.insert(address(&s)) {
+            l.list.push_back(s);
+        }
+    });
 }
 
 /// What gave an undefined value.
@@ -145,12 +183,13 @@ impl Interp<'_> {
         }
     }
 
-    /// Has this string been used as a number before? Perl keeps the numeric value together with
-    /// the string and all its later copies, and doesn't warn again.
+    /// Has this string been used as a number before (see [`remember_numeric`])?
     pub(super) fn used_as_number(&self, s: &PStr) -> bool {
         let is_it = |o: &PStr| o.as_ptr() == s.as_ptr() && o.len() == s.len();
         // (the result of a comparison is an empty string with the value 0)
-        Sv::is_false_string(s) || self.not_numbers.iter().any(is_it) || NOT_NUMBERS.with_borrow(|l| l.iter().any(is_it))
+        Sv::is_false_string(s)
+            || self.not_numbers.iter().any(is_it)
+            || NOT_NUMBERS.with_borrow(|l| l.addresses.contains(&address(s)))
     }
 
     /// A string that Perl makes anew, although it is the same as an existing one. It causes a
@@ -184,12 +223,7 @@ impl Interp<'_> {
             // (empty strings have no address of their own)
             let own = if s.is_empty() { Sv::bool(false).to_pstr() } else { PStr::copy_from(s) };
             if current && self.store(&p, Sv::Str(own.clone())).is_ok() && !s.is_empty() {
-                NOT_NUMBERS.with_borrow_mut(|l| {
-                    if l.len() >= 200 {
-                        l.pop_front();
-                    }
-                    l.push_back(own);
-                });
+                remember_numeric(own);
                 return;
             }
         }
@@ -401,7 +435,7 @@ impl Interp<'_> {
             let is_it = found.is_some_and(|i| self.existing_index(&array, n) == usize::try_from(i).ok());
             return if sole || is_it { shown(n) } else { None };
         }
-        if let Some(i) = found {
+        if let Some(i) = found.filter(|_| array.borrow().len() <= MAX_SEARCH + 1) {
             return shown(i);
         }
         if let Some(e) = i.filter(|e| super::ops::is_plain(e)) {
@@ -426,7 +460,7 @@ impl Interp<'_> {
             let k = objects::text(&k);
             return if sole || found.is_some_and(|f| f == k) { shown(&k) } else { None };
         }
-        if let Some(k) = found {
+        if let Some(k) = found.filter(|_| self.hash_len(&hash) <= MAX_SEARCH) {
             return shown(&k);
         }
         if let Some(e) = k.filter(|e| super::ops::is_plain(e)) {
@@ -684,6 +718,9 @@ mod tests {
             (r#"sprintf("%d %d", $h{$a}, $i)"#, "sprintf", &[r#"$h{"k"}"#]),
             (r#"sprintf("%d %d", $h{zz}, $i)"#, "sprintf", &[""]),
             (r#"sprintf("%s %s", $i, $a[1])"#, "sprintf", &["$a[1]"]),
+            (r#"sprintf("%s %s", @h[0, 1])"#, "sprintf", &["$h[1]"]),
+            (r#"sprintf("%s %s %s", @a[0, 9], $i)"#, "sprintf", &["$a[9]"]),
+            (r#"sprintf("%s %s %s", @h{1, "z"}, $i)"#, "sprintf", &[r#"$h{"z"}"#]),
             (r#"join(" ", $h{$a}, $b)"#, "join or string", &["", r#"$h{"k"}"#]),
             (r#"join(" ", $h{$a}, $i)"#, "join or string", &[""]),
             (r#"join(" ", @h, $b)"#, "join or string", &["$h[1]", "$b"]),
@@ -699,6 +736,10 @@ mod tests {
             (r#"$#a = 5; "$a[5] $a[3]""#, "concatenation (.) or string", &[""]),
             (r#"$a[1] = undef; "$a[1] $a[3]""#, "concatenation (.) or string", &["$a[1]"]),
             (r#"my @b = @a; "$b[1] $b[3]""#, "concatenation (.) or string", &["$b[1]"]),
+            // (Perl doesn't search in long arrays)
+            (r#"$a[1000] = 1; $a[$o] = undef; "$a[$o] $i""#, "concatenation (.) or string", &["$a[1]"]),
+            (r#"$a[1001] = 1; $a[$o] = undef; "$a[$o] $i""#, "concatenation (.) or string", &[""]),
+            (r#"$a[1001] = 1; $a[$o] = undef; $a[$o] . "x""#, "concatenation (.) or string", &["within @a"]),
             ("length($b) + 1", "addition (+)", &["$b"]),
             ("length($b) + $i", "addition (+)", &[""]),
             ("shift(@e) . 1", "concatenation (.) or string", &["within @e"]),

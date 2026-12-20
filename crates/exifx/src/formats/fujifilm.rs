@@ -99,7 +99,7 @@ fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             // treat other unknown values as binary data
             None => Sv::bin(data.clone()),
         };
-        let p = Parms { index: Some(index), data_pos: Some(pos), tag_info: tag, ..Parms::at(&data, 0, len) };
+        let p = Parms { index: Some(index), data_pos: Some(pos), tag_info: tag, ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(tags, id, val, p);
         pos += len;
     }

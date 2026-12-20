@@ -424,7 +424,6 @@ mod tests {
 
     /// Compared with the same table and data in Perl.
     #[test]
-    #[ignore = "GetNewValue isn't there yet"]
     fn values_at_fixed_positions() {
         let t = test_table();
         let data = b"\x01\xab\x01\0\x09abc\0\x07\x08\x01\x02\x03\x04\x05\x06\x63";

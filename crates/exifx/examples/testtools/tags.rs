@@ -85,11 +85,23 @@ fn describe(et: &mut ExifTool, key: &PStr) -> Option<Tag> {
         }
     }
     Some(Tag {
-        key: esc(key),
+        key: hide_address(esc(key)),
         table,
-        id: id.map_or(String::new(), |i| esc(&i.to_pstr())),
+        id: id.map_or(String::new(), |i| hide_address(esc(&i.to_pstr()))),
         print: if print == value { "=".into() } else { print },
         value,
-        groups: groups.iter().map(|g| esc(g)).collect::<Vec<_>>().join(":"),
+        groups: hide_address(groups.iter().map(|g| esc(g)).collect::<Vec<_>>().join(":")),
     })
+}
+
+/// Binary data as the key of a CBOR map gives a tag with an address in its name.
+fn hide_address(mut text: String) -> String {
+    let Some(at) = text.find("SCALAR").map(|p| p + "SCALAR".len()) else { return text };
+    let rest = &text[at..];
+    let hex = rest.trim_start_matches('(').trim_start_matches("28");
+    if let Some(digits) = hex.strip_prefix("0x") {
+        let end = digits.trim_start_matches(|c: char| c.is_ascii_hexdigit()).trim_start_matches(')');
+        text.replace_range(at..text.len() - end.len(), "");
+    }
+    text
 }

@@ -55,7 +55,14 @@ crate::subs! { "Image::ExifTool::QuickTime" =>
     Val FixWrongFormat = |_, a| convert::fix_wrong_format(&arg(a, 0));
     Val ConvertISO6709 = |_, a| convert::convert_iso6709(&arg(a, 0).to_pstr()).into();
     Val ConvertChapterList = |_, a| convert::convert_chapter_list(&arg(a, 0).to_pstr());
-    Val PrintChapter = |_, a| convert::print_chapter(&arg(a, 0).to_pstr()).into();
+    Val PrintChapter = |_, a| match arg(a, 0) {
+        // (the first item of an empty list)
+        Sv::Undef => {
+            crate::perl::num::warn_undef_var("$val", "pattern match (m//)");
+            Sv::Undef
+        }
+        v => convert::print_chapter(&v.to_pstr()).into(),
+    };
     Val PrintGPSCoordinates = |et, a| convert::print_gps_coordinates(et, &arg(a, 0).to_pstr()).into();
     Val UnpackLang = |_, a| unpack_lang(arg(a, 0).to_int(), arg(a, 1).truthy()).into();
     Val EEWarn = |et, _| { ee_warn(et); Sv::Undef };

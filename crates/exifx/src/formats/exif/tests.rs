@@ -86,13 +86,19 @@ fn exposure() {
 }
 
 #[test]
-#[ignore = "needs to_float"]
 fn light_value() {
     let lv = |a: &[&str]| text(calculate_lv(&mut list(a)));
     assert_eq!(lv(&["2.8", "0.01", "100"]), "9.61470984411521");
     assert_eq!(lv(&["f/8", "0.008 s", "200"]), "11.9657842846621");
     assert_eq!(lv(&["5.6", "0.5", "400"]), "3.97085365434048");
     assert_eq!((&lv(&["0", "1", "1"])[..], &lv(&["undef", "1", "100"])[..]), ("undef", "undef"));
+    // products that are too small
+    for (a, message) in [
+        (["1e-200", "1", "1"], "Can't take log of 0"),
+        (["1", "1e-200", "1e-200"], "Illegal division by zero"),
+    ] {
+        assert_eq!((&lv(&a)[..], take_die()), ("undef", Some(message.into())));
+    }
 }
 
 #[test]
@@ -332,7 +338,6 @@ fn values_that_are_no_numbers() {
 }
 
 #[test]
-#[ignore = "needs to_float"]
 fn negative_zero() {
     check(print_exposure_time, &[("-0", "-0"), ("-0.0", "-0")]);
     check(print_f_number, &[("-0", "-0")]);

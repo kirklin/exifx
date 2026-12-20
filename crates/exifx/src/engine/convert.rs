@@ -6,7 +6,7 @@ pub mod date;
 
 use super::info::get_tag_name;
 use super::ExifTool;
-use crate::perl::num::{self, fmt_f, numify_named, warn_undef_var};
+use crate::perl::num::{self, fmt_f, numify_named, warn_undef, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::time::Tm;
 use crate::perl::{die, HashRef, PStr, Sv};
@@ -385,9 +385,13 @@ fn text_arg(args: &[Sv], i: usize, name: &str) -> PStr {
 /// `$self->ValidateImage(\$val, $tag)`, which returns the reference if the image is valid.
 fn validate_image_sub(et: &mut ExifTool, args: &[Sv]) -> Sv {
     let image = arg(args, 1);
-    let Some(valid) = et.validate_image(image.data(), &arg(args, 2).to_text()) else { return Sv::Undef };
-    if let Sv::Ref(r) = &image {
-        // (it may have been repaired)
+    if matches!(&image, Sv::Ref(r) if r.borrow().is_undef()) {
+        ["string eq", "pattern match (m//)", "substitution (s///)"].into_iter().for_each(warn_undef);
+    }
+    let old = image.data();
+    let Some(valid) = et.validate_image(old.clone(), &arg(args, 2).to_text()) else { return Sv::Undef };
+    if let (Sv::Ref(r), true) = (&image, valid != old) {
+        // (it has been repaired)
         *r.borrow_mut() = valid.into();
     }
     image
@@ -463,6 +467,7 @@ crate::subs! { "Image::ExifTool" =>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
 
     /// Compared with Perl.
     #[test]
@@ -479,5 +484,37 @@ mod tests {
             assert!(is_float(&mut val));
             assert_eq!(val.to_text(), expected);
         }
+    }
+
+    /// Compared with Perl. (The second warning about a value that isn't a number is caused by the change of
+    /// its sign.)
+    #[test]
+    fn time_zones() {
+        let zone = |v: &Sv| {
+            let (zone, warnings) = collect_warnings(|| time_zone_string(v.clone()));
+            let warnings: Vec<_> = warnings.iter().map(|w| w.to_text().trim_end().to_string()).collect();
+            (zone, warnings.join("; "))
+        };
+        for (v, expected) in [("-300", "-05:00"), ("90.6", "+01:31"), ("-1e2", "-01:40"), ("0", "+00:00")] {
+            assert_eq!(zone(&v.into()), (expected.into(), String::new()), "{v}");
+        }
+        let number = |v: &str, op: &str| format!("Argument \"{v}\" isn't numeric in {op}");
+        assert_eq!(zone(&"x".into()), ("+00:00".into(), number("x", "numeric lt (<)")));
+        let twice = [number("-0.03 10", "numeric lt (<)"), number("+0.03 10", "addition (+)")].join("; ");
+        assert_eq!(zone(&"-0.03 10".into()), ("-00:00".into(), twice));
+        let undefined = |op: &str| format!("Use of uninitialized value $min in {op}");
+        let twice = [undefined("numeric lt (<)"), undefined("addition (+)")].join("; ");
+        assert_eq!(zone(&Sv::Undef), ("+00:00".into(), twice));
+    }
+
+    /// References to preview images that don't point to anything stay as they are.
+    #[test]
+    fn missing_image() {
+        let image = Sv::new_ref(Sv::Undef);
+        let (r, warnings) = collect_warnings(|| {
+            validate_image_sub(&mut ExifTool::new(), &[Sv::Et, image.clone(), "Preview".into()])
+        });
+        assert!(matches!(&r, Sv::Ref(r) if r.borrow().is_undef()));
+        assert_eq!(warnings.last().unwrap().to_text(), "Use of uninitialized value in substitution (s///)\n");
     }
 }

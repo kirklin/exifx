@@ -51,7 +51,7 @@ impl BaseType {
     /// Is this the value for invalid data?
     fn is_invalid(&self, val: &Sv) -> bool {
         // (the string representation of NaN depends on the system, so use a numerical test)
-        if self.invalid.str_eq("NaN") { val.to_num().is_nan() } else { val.str_eq(self.invalid.to_pstr()) }
+        if self.invalid.str_eq("NaN") { num::use_as_number(val).is_nan() } else { val.str_eq(self.invalid.to_pstr()) }
     }
 
     /// Format for verbose messages.

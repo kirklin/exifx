@@ -187,7 +187,11 @@ impl Interp<'_> {
                 if let Some(a) = self.array(&b.0, true)? {
                     for i in index {
                         let p = self.item_place(&a, i.to_int())?;
-                        out.push((self.load(&p)?, Some(p)));
+                        let v = self.load(&p)?;
+                        if v.is_undef() {
+                            self.store(&p, Sv::Undef)?; // (slices create missing elements here)
+                        }
+                        out.push((v, Some(p)));
                     }
                 }
             }
@@ -197,7 +201,11 @@ impl Interp<'_> {
                 if let Some(h) = self.hash(&b.0, true)? {
                     for k in keys {
                         let k = objects::text(&k);
-                        out.push((self.hash_get(&h, &k), Some(Place::Key(h.clone(), k))));
+                        let (v, p) = (self.hash_get(&h, &k), Place::Key(h.clone(), k));
+                        if v.is_undef() {
+                            self.store(&p, Sv::Undef)?;
+                        }
+                        out.push((v, Some(p)));
                     }
                 }
             }
@@ -520,6 +528,19 @@ impl Interp<'_> {
             start += n;
         }
         None
+    }
+
+    /// Create the missing elements of slices in the arguments of `sprintf`, which could change them.
+    pub(super) fn create_items(&mut self, args: &[Expr]) -> R<()> {
+        for e in args {
+            match e {
+                Expr::List(l) => self.create_items(l)?,
+                Expr::Slice(b) if self.simple_list(&b.1).is_some() => self.aliases(e, &mut Vec::new())?,
+                Expr::KeySlice(b) if self.simple_list(&b.1).is_some() => self.aliases(e, &mut Vec::new())?,
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Evaluate a list of arguments.

@@ -268,7 +268,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn conversions() {
         let lens = |v: &str| lens_type_conv_inv(&v.into()).to_text();
         assert_eq!(lens("6 0"), "24");

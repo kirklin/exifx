@@ -148,7 +148,7 @@ fn read_entries(et: &mut ExifTool, raf: &Raf, header: &Header, entries: &PStr) {
         let parms = Parms {
             index: Some(index as i64),
             data_pos: Some(offset + header.fix),
-            ..Parms::at(&data, 0, size)
+            ..Parms::first(&data, Some(size))
         };
         et.handle_tag_with(tbl, tag, data, parms);
     }

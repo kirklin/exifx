@@ -20,7 +20,7 @@ use super::table::{self, Table};
 use super::tag::{TagId, TagInfo, TagRef};
 use super::value::{self, ValueType};
 use super::{filetype, globals, lists, shortcuts, EtHandle, ExifTool};
-use crate::perl::{die, symtab, warn, PStr, Sv};
+use crate::perl::{die, num, pstr, symtab, warn, PStr, Sv};
 use std::rc::Rc;
 
 /// An argument (undef if it is missing).
@@ -51,7 +51,7 @@ fn unpacked<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T)
     }
 }
 
-/// `Get16s($dataPt, $pos)`, written with `substr` in Perl: a negative position counts from the
+/// `Get64u($dataPt, $pos)`, written with `substr` in Perl: a negative position counts from the
 /// end, and outside of the data the result is undefined.
 fn from_substr<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T) -> Sv {
     let data = arg(a, 0).data();
@@ -65,6 +65,27 @@ fn from_substr<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) ->
             Sv::Undef
         }
     }
+}
+
+/// `Get16s($dataPt, $pos)` and others that read the bytes one by one if the byte order isn't that of the
+/// computer, with a warning for each one that is outside of the data.
+fn by_bytes<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T) -> Sv {
+    if (byte_order() == Order::Little) == cfg!(target_endian = "little") {
+        return from_substr(a, size, get);
+    }
+    let (data, pos) = (arg(a, 0).data(), arg(a, 1).to_int());
+    let mut bytes = Vec::with_capacity(size);
+    for i in (0..size as i64).rev() {
+        match pstr::clip(data.len(), pos.saturating_add(i), Some(1)) {
+            Some((a, b)) => bytes.extend_from_slice(&data[a..b]),
+            None => {
+                warn("substr outside of string");
+                num::warn_undef("concatenation (.) or string");
+            }
+        }
+    }
+    bytes.reverse();
+    if bytes.len() < size { Sv::Undef } else { get(&bytes, 0).into() }
 }
 
 /// `ReadValue($dataPt, $offset, $format, $count, $size, $ratPt)`
@@ -431,13 +452,13 @@ crate::subs! { "Image::ExifTool" =>
     Val ToggleByteOrder = |_, _| change_byte_order(&byte_order().reversed().name().into());
     Val Get8s = |_, a| unpacked(a, 1, get8s);
     Val Get8u = |_, a| unpacked(a, 1, get8u);
-    Val Get16s = |_, a| from_substr(a, 2, get16s);
+    Val Get16s = |_, a| by_bytes(a, 2, get16s);
     Val Get16u = |_, a| unpacked(a, 2, get16u);
-    Val Get32s = |_, a| from_substr(a, 4, get32s);
+    Val Get32s = |_, a| by_bytes(a, 4, get32s);
     Val Get32u = |_, a| unpacked(a, 4, get32u);
     Val Get64s = |_, a| from_substr(a, 8, get64s);
     Val Get64u = |_, a| from_substr(a, 8, get64u_sv);
-    Val GetFloat = |_, a| from_substr(a, 4, get_float);
+    Val GetFloat = |_, a| by_bytes(a, 4, get_float);
     Val GetDouble = |_, a| from_substr(a, 8, get_double);
     Val GetExtended = |_, a| from_substr(a, 10, get_extended);
     Val Get16uRev = |_, a| unpacked(a, 2, get16u_rev);
@@ -631,6 +652,7 @@ crate::subs! { "Image::ExifTool" =>
 mod tests {
     use super::*;
     use crate::engine::registry::find_code;
+    use crate::perl::collect_warnings;
 
     fn call(et: &mut ExifTool, name: &str, args: &[Sv]) -> Vec<Sv> {
         et.call_code_list(&find_code(&format!("Image::ExifTool::{name}")), &mut args.to_vec()).unwrap()
@@ -653,6 +675,23 @@ mod tests {
         assert_eq!((&get("GetRational64u", 0)[..], &get("GetFixed16s", 2)[..]), ("43690", "-0.008"));
         // after the end
         assert_eq!((&get("Get16u", 11)[..], &get("Get32s", 20)[..]), ("undef", "undef"));
+        // signed numbers are read in another way: with a position from the end, and with warnings about each
+        // byte if the order must be changed
+        let mut warnings = |order: Order, name: &str, pos: i64| {
+            set_order(order);
+            let (v, warnings) = collect_warnings(|| text(et, name, &[Sv::bin(b"abc".to_vec()), pos.into()]));
+            (v, warnings.len())
+        };
+        let (native, other) = match cfg!(target_endian = "little") {
+            true => (Order::Little, Order::Big),
+            false => (Order::Big, Order::Little),
+        };
+        for (pos, first, second) in [(1, 0, 0), (2, 0, 0), (3, 0, 2), (4, 1, 4), (-5, 1, 2)] {
+            assert_eq!(warnings(native, "Get16s", pos).1, first, "{pos}");
+            assert_eq!(warnings(other, "Get16s", pos).1, second, "{pos}");
+        }
+        assert_eq!((warnings(other, "Get16s", -1).0, warnings(native, "Get16s", -1).0), ("25441".into(), "undef".into()));
+        set_order(Order::Big);
         // lists, and the byte order
         assert_eq!(text(et, "SetByteOrder", &["LittleEndian".into()]), "MM");
         assert_eq!(text(et, "SetByteOrder", &["XX".into()]), "0");

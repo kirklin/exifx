@@ -102,7 +102,7 @@ fn process_xcf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             continue;
         }
         let Some(buff) = raf.read_exact(size) else { break };
-        let parms = Parms { data_pos: Some(raf.tell() - size), ..Parms::at(&buff, 0, size) };
+        let parms = Parms { data_pos: Some(raf.tell() - size), ..Parms::first(&buff, Some(size)) };
         et.handle_tag_with(table, tag, Sv::Undef, parms);
     }
     1

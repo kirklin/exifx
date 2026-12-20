@@ -181,6 +181,9 @@ impl Interp<'_> {
             (Func::Sprintf, [format, list @ ..]) => {
                 let format = self.string_arg(format, op, list.is_empty())?;
                 let items = self.values(list)?;
+                if items.iter().any(Sv::is_undef) {
+                    self.create_items(list)?;
+                }
                 return self.sprintf(&format, &items, args.first(), list);
             }
             (Func::Pack, [template, list @ ..]) => {

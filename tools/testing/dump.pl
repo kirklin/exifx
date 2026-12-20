@@ -43,10 +43,8 @@ unshift @INC, "$dir/lib";
     no warnings 'once';
     $Image::ExifTool::configFile = '';      # no configuration file
 }
+# (no other modules: some tags have different values if one is loaded that ExifTool doesn't load)
 require Image::ExifTool;
-# (these are needed for nearly all files)
-require Image::ExifTool::Exif;
-require Image::ExifTool::XMP;
 
 my @files = do { open my $fh, '<', $list or die "$list: $!\n"; map { chomp; $_ } <$fh> };
 open STDOUT, '>', $out or die "$out: $!\n";
@@ -114,12 +112,12 @@ sub describe {
     return '' if $groups[1] and $groups[1] eq 'System' or $key eq 'ExifToolVersion';
     my ($val, $prt) = $et->GetValue($key, 'Both');
     $_ = defined $_ ? Gen::out($_) : '-' foreach $val, $prt;
-    my $info = $$et{TAG_INFO}{$key};
-    my $id = $$info{TagID};
-    my $table = $$info{Table} && $$info{Table}{TABLE_NAME} || '';
-    $table =~ s/^Image::ExifTool:://;
+    my $id = $et->GetTagID($key);
+    (my $table = $et->GetTableName($key)) =~ s/^Image::ExifTool:://;
     # (the number of the copy only shows how many messages came before)
     $groups[4] = '' if $table eq 'Extra' and $key =~ /^(Warning|Error)\b/;
-    return join("\t", 'T', Gen::esc($key), $table, defined $id ? Gen::esc($id) : '', $val, $prt eq $val ? '=' : $prt,
-        join(':', map { defined $_ ? Gen::esc($_) : '' } @groups)) . "\n";
+    my $groups = join ':', map { defined $_ ? Gen::esc($_) : '' } @groups;
+    # (binary data as the key of a CBOR map gives a tag with an address in its name)
+    s/SCALAR(\(|28)?0x[0-9a-f]+\)?/SCALAR/ foreach $key, $id, $groups;
+    return join("\t", 'T', Gen::esc($key), $table, Gen::esc($id), $val, $prt eq $val ? '=' : $prt, $groups) . "\n";
 }

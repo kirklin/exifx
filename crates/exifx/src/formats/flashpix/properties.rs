@@ -522,7 +522,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "ConvertUnixTime isn't implemented yet"]
     #[rustfmt::skip]
     fn read_values() {
         const TRUNCATED: Option<&str> = Some("Truncated FPX VT_VARIANT value");

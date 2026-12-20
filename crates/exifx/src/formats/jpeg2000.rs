@@ -1132,7 +1132,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn names_from_labels() {
         // (values from Perl)
         for (label, name) in [
