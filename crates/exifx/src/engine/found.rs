@@ -349,7 +349,7 @@ impl ExifTool {
                 || parms.make_tag_info != 0 && (has_verbose || self.options.unknown.truthy()) =>
             {
                 if has_verbose && parms.make_tag_info == 1 {
-                    self.vprint(0, format!("{}[adding {id}]\n", self.indent));
+                    self.vprint(0, pcat![self.indent, "[adding ", id.to_pstr(), "]\n"]);
                 }
                 let t = TagInfo::new(made_up_name(&id.to_pstr()));
                 if parms.make_tag_info != 1 {
@@ -362,7 +362,7 @@ impl ExifTool {
                     return None;
                 }
                 no_info = true;
-                TagInfo::new(format!("tag {id}")).into_ref() // create temporary definition
+                TagInfo::new(pcat!["tag ", id.to_pstr()]).into_ref() // create temporary definition
             }
         };
         let subdir = if no_info { None } else { info.sub_dir() };
@@ -582,8 +582,7 @@ impl ExifTool {
             if suppressed(&msg) {
                 return true;
             }
-            let level: &[u8] = if minor == 2 { b"[Minor] " } else { b"[minor] " };
-            msg = [level, &msg[..]].concat().into();
+            msg = pcat![if minor == 2 { "[Minor] " } else { "[minor] " }, msg];
         }
         if !suppressed(&msg) {
             // add each warning only once but count number of occurrences
@@ -787,6 +786,16 @@ mod tests {
         assert!(et.warn_minor("x", 1));
         et.set_option("IgnoreMinorErrors", 1);
         assert!(!et.warn_minor("y", 1));
+    }
+
+    #[test]
+    fn messages_that_are_not_text() {
+        let mut et = ExifTool::new();
+        et.init();
+        et.warn_minor(&b"a \xff\xe4"[..], 2);
+        et.error_minor(&b"b \xff"[..], true);
+        assert_eq!(et.value[&PStr::from("Warning")].to_pstr(), b"[Minor] a \xff\xe4"[..]);
+        assert_eq!(et.value[&PStr::from("Error")].to_pstr(), b"[minor] b \xff"[..]);
     }
 
     #[test]

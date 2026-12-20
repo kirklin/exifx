@@ -12,7 +12,7 @@ use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::num::warn_undef_var;
 use crate::perl::{PStr, Sv};
-use crate::{pdata, rx};
+use crate::{pcat, pdata, rx};
 use rustc_hash::FxHashMap;
 
 crate::subs! { "Image::ExifTool::VCard" =>
@@ -266,7 +266,7 @@ impl Reader {
                 tag = prop.slice(i + 1..);
                 Some(title_case(&prop[..i]))
             }
-            None => self.component.as_ref().map(|c| format!("{c}{}", self.comp_num.get(c).unwrap_or(&0)).into()),
+            None => self.component.as_ref().map(|c| pcat![c, self.comp_num.get(c).unwrap_or(&0).to_string()]),
         };
         // preserve mixed case in name if it exists
         let has_lower = tag.iter().any(u8::is_ascii_lowercase);

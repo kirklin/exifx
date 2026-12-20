@@ -8,7 +8,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::{pstr, PStr, Sv};
-use crate::{pdata, rx};
+use crate::{pcat, pdata, rx};
 
 // ---- maker notes -----------------------------------------------------------------
 
@@ -123,7 +123,7 @@ fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         et.warn("Bad M-RAW header");
         return 0;
     }
-    et.verbose_dir(format!("M-RAW {}", data.substr(16, 4)), None, Some(data_len));
+    et.verbose_dir(pcat!["M-RAW ", data.substr(16, 4)], None, Some(data_len));
     set_byte_order("MM");
     let size = get16u(&data, 40); // (these are just a guess - PH)
     let entries = get16u(&data, 42);

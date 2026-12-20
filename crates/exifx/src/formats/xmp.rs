@@ -36,7 +36,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{self, add_tag_to_table, get_tag_table, raw_table, Table};
 use crate::engine::tag::{Conv, Groups, TagId, TagInfo, TagRef};
 use crate::engine::{ExifTool, FxIndexMap};
-use crate::pdata;
+use crate::{pcat, pdata};
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, Hv, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -760,7 +760,7 @@ fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
         }
         let conv = if mk == "Nikon" { nikon_lenses(lenses, &mut id) } else { lenses.to_sv() };
         let known = conv.as_hash().and_then(|h| h.get(&id).cloned()).filter(Sv::truthy);
-        let text = known.unwrap_or_else(|| format!("Unknown ({id})").into());
+        let text = known.unwrap_or_else(|| pcat!["Unknown (", id, ")"].into());
         let [sf, lf, sa, _] = lens;
         let args = [Sv::Et, text, conv, Sv::Undef, id.into(), focal, sa, max_av, sf, lf, model];
         return match et.call_code(
@@ -774,7 +774,7 @@ fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
             }
         };
     }
-    format!("Unknown ({id})").into()
+    pcat!["Unknown (", id, ")"].into()
 }
 
 /// All lenses of Nikon whose ID begins with the given number. (Nikon is a special case because
