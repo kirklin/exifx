@@ -961,6 +961,15 @@ sub image_tags {
     return map { [ $_, @{$tag{$_}} ] } sort { $a <=> $b } grep { $tag{$_} } keys %tag;
 }
 
+# Data that is compressed without a header
+sub raw_deflate {
+    my ($data) = @_;
+    my $d = Compress::Zlib::deflateInit(-WindowBits => -Compress::Zlib::MAX_WBITS());
+    my ($out) = $d->deflate($data);
+    my ($end) = $d->flush();
+    return $out . $end;
+}
+
 # A JPEG file with the given APP segments: [ number, data ]
 sub any_jpeg {
     my $data = "\xff\xd8" . join '', map { pack('CCn', 0xff, 0xe0 + $$_[0], length($$_[1]) + 2) . $$_[1] } @_;
@@ -1232,6 +1241,9 @@ sub any_jpeg {
     put('HTML_no_head.html', "<html>\n<body>no head</body>\n</html>\n");
     put('HTML_open.html', "\xef\xbb\xbf  \n<html><head>\n<title>bom</title>\n<title/>\n<title >attr</title><meta name=\"x\" content=\"y\"\n/>\n<header>\n<title>open\n<meta name=\"last\" content=z>");
     put('HTML_xml.html', "<?XML version=\"1.0\"?>\n<other>\n<head><title>q</title></head></other>\n");
+    # (elements without an end, a name or a value)
+    put('HTML_meta.html', "<html><head>\n<meta charset=\"utf-8\">\n<meta content=\"x\">\n<meta name=\"none\">\n<meta name=\"\" content=\"y\">\n<meta name='foo.a.b' content='c'>\n" .
+        "<meta name=foo:d content='>'>\n<meta http-equiv='foo' content=5>\n<meta property='og:title' content='z'>\n<meta name='foo.a.b' content=''>\n<meta name='-.-' content='q'>\n<title>t</title>\n</head></html>\n");
     put('HTML_only_xml.html', "<?xml version=\"1.0\"?>\n<other>\n</other>\n");
 }
 
@@ -1255,6 +1267,7 @@ sub any_jpeg {
         'TRIGGER;RELATED=START:-PT10M', 'TRIGGER;VALUE=DATE-TIME:19970317T133000Z', 'END:VALARM', 'BEGIN:VALARM', 'ACTION:AUDIO', 'END:VALARM', 'END:VEVENT', 'BEGIN:VEVENT', 'SUMMARY:Two',
         'END:VEVENT', 'BEGIN:VTODO', 'DUE:20200101', 'END:VTODO', 'BEGIN:X-MY', 'A:1', 'END:X-MY', 'END:VCALENDAR'));
     put('VCard_all.vnt', $lines->('BEGIN:VNOTE', 'VERSION:1.1', 'BODY;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:a=0D=0Ab', 'DCREATED:20090203T040506', 'X-IRMC-LUID:0001', 'END:VNOTE'));
+    put('VCard_parameters.vcf', $lines->('BEGIN:VCARD', 'N;LANGUAGE=:b', 'NOTE;X=;Y="";Z=a\\nb:c', 'NOTE;=v:d', 'NOTE;;:e', 'NOTE;TYPE=;W:f', 'TEL;TYPE="a";TYPE=b,c,:g', 'TEL;A B:h', 'TEL;A="b:i', 'TEL;A=b"c:j', 'END:VCARD'));
     put('VCard_newline.vcf', "BEGIN:VCARD\nFN:not recognized\nEND:VCARD\n");
 }
 
@@ -1269,9 +1282,13 @@ sub any_jpeg {
     }
     my %other = (cr => "a b\rc d e\r", crlf => "a b\r\nc d e\r\n\r\n", mixed => "a\r\nb\nc\rd", latin => "caf\xe9\n", escape => "abc\e[0m\n", control => "abc\1\2", null => "abc\0def",
         one => 'x', empty => '', spaces => "  a \t b\n\x0b c\n", long => 'word ' x 30000, late => "a b\n" x 20000 . "\0\1", late_utf8 => "a b\n" x 20000 . "\xc3\xa9\n");
+    # (the encoding and the newlines may only be known after the first 64 kB)
+    my $start = "a b\n" x 20000;
+    %other = (%other, late_latin => "${start}caf\xe9\n", late_control => "${start}caf\xe9\n\x85\n", latin_late => "caf\xe9\n$start\x85\n", latin_late_utf8 => "caf\xe9\n$start\xc3\xa9\n",
+        utf8_late => "\xc3\xa9\n${start}caf\xe9\n", (map { +"long_$_" => 'word ' x 14000 . { lf => "\n", cr => "\r", crlf => "\r\n" }->{$_} . "a b\n" } qw(lf cr crlf)));
     put("Text_$_.txt", $other{$_}) foreach sort keys %other;
     my %csv = (quotes => "SourceFile,A,B C,\"D \"\"q\"\"\"\n*,1,\"two, 2\",\"x\ny\"\n", semicolon => "a;b;c\n1;2;3\n4;5;6\n", tab => "a\tb\n1\t2\n", bar => "a|b\r\n1|2\r\n3|4\r\n",
-        one => "one column\n1\n2\n", single => "'a','b'\n'1','2'\n", open => "\"a\",\"b\"\n\"1\",\"2", uneven => "a,b\n1,2\n3\n4,5,6\n");
+        many => "a,b\n" x 1001, 999 => "a,b\n" x 999, 1000 => "'a',b\n" x 1000, one => "one column\n1\n2\n", single => "'a','b'\n'1','2'\n", open => "\"a\",\"b\"\n\"1\",\"2", uneven => "a,b\n1,2\n3\n4,5,6\n");
     put("Text_$_.csv", $csv{$_}) foreach sort keys %csv;
 }
 
@@ -1286,6 +1303,8 @@ sub any_jpeg {
         surrogates => '{"a":"\ud83d\ude00","b":"\u0041\u0000c","c":"\/\b\f\t\r\x"}',
     );
     put("JSON_$_.json", $json{$_}) foreach sort keys %json;
+    my $id = '1a2b3c4d-1234-abcd-ef01-123456789abc';
+    put('JSON_on1_settings.onp', qq({"settings${id}Data":"eyJhIjoxfQ==","settings${id}MetadataName":"n","settings${id}MetadataOther":[1,{"a":2}],"settings$id":1,"settings${id}data":2}));
 }
 
 # ---- property lists ------------------------------------------------------------------------
@@ -1309,14 +1328,52 @@ sub any_jpeg {
     put('PLIST_itself.plist', $binary->(1, "\xd1\1\0", "\x51a"));
     put('PLIST_bad_key.plist', $binary->(1, "\xd2\1\2\3\3", "\x10\1", "\x51b", "\x52cd"));
     put_cut('PLIST_small.plist', $binary->(1, "\xd1\1\2", "\x51a", "\x51b"), 8, 20, 40);
+    # identifiers of all sizes, and data that isn't read because it is too long
+    put('PLIST_sizes.plist', $binary->(1, "\xaa" . pack('C*', 1 .. 10), (map { pack('C', 0x7f + $_) . join '', map chr, 0xf0 .. 0xef + $_ } 1 .. 5, 8, 15, 16), "\x14" . "\1" x 16, "\x24" . "\1" x 16));
+    put('PLIST_sizes2.plist', $binary->(1, "\xd8" . pack('C*', 1 .. 8, 9 .. 16), map({ "\x51$_" } 'a' .. 'h'), (map { pack('C', 0x7f + $_) . join '', map chr, 0xf0 .. 0xef + $_ } 1 .. 5, 8, 15, 16)));
+    put('PLIST_large_data.plist', $binary->(1, "\xd2\1\2\3\4", "\x51a", "\x51b", "\x4f\x12" . pack('N', 1000000), "\x4f\x12" . pack('N', 999999)));
+    put('PLIST_old.plist', "\xfe\xff\0<\0p\0l");
+    put('PLIST_old_with_xmp.plist', "\xfe\xff\0<\0p\0l\0>" . xmp());
+    # (offsets of three bytes)
+    my $three = "bplist00\xd1\1\2\x51a\x51b";
+    put('PLIST_offsets.plist', $three . pack('(xn)*', 8, 11, 13) . "\0" x 6 . pack('CCx4Nx4Nx4N', 3, 1, 3, 0, length $three));
     # XML
     my $xml = sub { qq(<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n) .
         "<plist version=\"1.0\">$_[0]</plist>\n" };
     put('PLIST_xml.plist', $xml->('<dict><key>a b</key><string>x&amp;y</string><key>list</key><array><integer>1</integer><real>2.5</real><true/><false/></array><key>d</key><dict><key>date</key>' .
         '<date>2020-01-02T03:04:05Z</date><key>bin</key><data>AAEC</data></dict><key>dicts</key><array><dict><key>k</key><string>1</string></dict><dict><key>k</key><string>2</string></dict></array>' .
         '<key>empty</key><string/><key>no value</key></dict>'));
+put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Name</key><data>0001ff</data><key>odd</key><data>abc</data><key>upper</key><data>ABCD</data></dict></array></dict>'));
+    # (the data of adjustments may be compressed)
+    put("PLIST_adjustment_$$_[0].aae", $xml->('<dict><key>adjustmentBaseVersion</key><integer>0</integer><key>adjustmentData</key><data>' . MIME::Base64::encode_base64($$_[1]) .
+        '</data><key>adjustmentFormatIdentifier</key><string>com.apple.photo</string></dict>')) foreach
+        [ deflated => raw_deflate($binary->(1, "\xd1\1\2", "\x51a", "\x51b")) ], [ json => raw_deflate('{"a":{"b":[1,2]}}') ], [ plain => 'not compressed' ], [ binary => $binary->(1, "\xd1\1\2", "\x51a", "\x51b") ],
+        [ cut => substr raw_deflate('{"a":{"b":[1,2]}}' x 10), 0, 9 ], [ empty => '' ];
     put('PLIST_xml_list.plist', $xml->('<array><string>a</string><integer>2</integer></array>'));
     put('PLIST_xml_binary.plist', $xml->('<dict><key>nested</key><data>' . MIME::Base64::encode_base64($binary->(1, "\xd1\1\2", "\x51a", "\x51b")) . '</data></dict>'));
+}
+
+# ---- RTF -----------------------------------------------------------------------------------
+
+{
+    my $info = '{\\info{\\title A \\{title\\} caf\\\'e9 \\u8364? \\emdash x\\par y}{\\author me}{\\*\\copyright (c)}{\\creatim\\yr2020\\mo1\\dy2\\hr3\\min4\\sec5\\x6}{\\revtim\\yr2021}' .
+        '{\\version5}{\\nofpages{\\b 7}}{\\myown val}{\\*\\other}{\\keywords a{b}c}}';
+    my $props = "{\\*\\userprops {\\propname my own name}\\proptype30{\\staticval v1}{\\linkval l}{\\propname 1}\\proptype3{\\staticval 5}{\\propname ?!}{\\staticval no name}\n{{\\propname in group}\\proptype30{\\staticval v2}}}";
+    my $text = '\\pard Hello \\b world\\b0 .';
+    my %start = (latin => '\\rtf1\\ansi\\ansicpg1252\\deff0', ansi => '\\rtf1\\ansi\\deff0', mac => '\\rtf1\\mac ', pc => '\\rtf1\\pc ', pca => '\\rtf1\\pca ', none => '\\rtf1 ', unknown => '\\rtf1\\ansi\\ansicpg99999 ',
+        utf8 => '\\rtf1\\ansi\\ansicpg65001 ', no_number => '\\rtf1\\ansicpg ', japanese => '\\rtf1\\ansi\\ansicpg932 ');
+    put("RTF_$_.rtf", "{$start{$_}\n$info\n$props$text}") foreach sort keys %start;
+    my $begin = "\r\n{\r\n$start{latin}";
+    put('RTF_open_info.rtf', $begin . substr($info, 0, -1));
+    put('RTF_open_info_tag.rtf', $begin . substr($info, 0, 60));
+    put('RTF_open_props.rtf', $begin . $info . substr($props, 0, -3));
+    put('RTF_only_props.rtf', "$begin$props}");
+    # information that starts, continues or ends in the next 64 kB
+    foreach (65500, 65536 - length($begin) - 3, 65536 - length($begin) - 8, 65536 - length($begin) - 20, 65536 * 2 - 100) {
+        put("RTF_info_at_$_.rtf", $begin . 'x' x $_ . $info . $props . '}');
+    }
+    put("RTF_long_info_$_.rtf", $begin . '{\\info{\\title ' . 'y' x (65536 - length($begin) - 14 - $_) . '\\\\\\} end}{\\author z}}' . $props . '}') foreach 0 .. 3;
+    put('RTF_escaped.rtf', "$begin\\{\\info{\\title no}} \\\\$info}");
 }
 
 # ---- CBOR in JUMBF boxes -------------------------------------------------------------------
