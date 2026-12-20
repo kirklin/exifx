@@ -14,6 +14,7 @@ use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, table,
 use crate::engine::tag::{SubDir, TagInfo};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::perl::pack::pack;
 use crate::perl::regex::split_words;
 use crate::perl::{num, pstr, Hv, PStr, Regex, Sv};
 use crate::write::exif::{validate_ifd, write_exif};
@@ -65,21 +66,17 @@ fn conv_lens_spec(val: &Sv) -> Sv {
 /// @perl Image::ExifTool::Sony::ConvInvLensSpec
 fn conv_inv_lens_spec(val: &Sv) -> Sv {
     let words = split_words(&val.to_pstr());
-    let [f1, sf, lf, sa, la, f2] = &words[..] else { return val.clone() };
-    let aperture = |a: &PStr| -> PStr {
+    let Ok(mut words) = <[PStr; 6]>::try_from(words) else { return val.clone() };
+    for aperture in &mut words[3..5] {
         // f-numbers are multiplied by 10
-        let a = num::mul(&Sv::from(a), &Sv::Int(10)).to_pstr();
-        match &a[..] {
+        let tenths = num::numify_warn(&Sv::from(&*aperture), "multiplication (*)");
+        let tenths = num::mul(&tenths, &Sv::Int(10)).to_pstr();
+        *aperture = match &tenths[..] {
             [d1 @ b'0'..=b'9', d2 @ b'0'..=b'9', b'0'] => format!("{:x}0", (d1 - b'0') * 10 + (d2 - b'0')).into(),
-            _ => a,
-        }
-    };
-    let hex = |s: &PStr| num::hex(s).to_int();
-    let mut out = vec![hex(f1) as u8];
-    out.extend_from_slice(&(hex(sf) as u16).to_be_bytes());
-    out.extend_from_slice(&(hex(lf) as u16).to_be_bytes());
-    out.extend([hex(&aperture(sa)) as u8, hex(&aperture(la)) as u8, hex(f2) as u8]);
-    out.into()
+            _ => tenths,
+        };
+    }
+    pack("CnnCCC", &words.map(|n| num::hex(&n))).into()
 }
 
 /// A group of lens features in the order they are added to the LensSpec string:

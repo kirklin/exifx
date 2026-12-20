@@ -206,7 +206,8 @@ pub fn pentax_ev(val: f64) -> f64 {
 /// Convert number to Pentax hex-based EV (modulo 8).
 ///
 /// @perl Image::ExifTool::Pentax::PentaxEvInv
-fn pentax_ev_inv(num: f64) -> i64 {
+fn pentax_ev_inv(num: &Sv) -> Sv {
+    let num = numify_warn(num, "multiplication (*)").to_num();
     let mut val = num * 8.0;
     // extra fudging makes sure 0.3 and 0.33333 both round up to 3, etc
     let sign = if num < 0.0 { -1.0 } else { 1.0 };
@@ -216,7 +217,7 @@ fn pentax_ev_inv(num: f64) -> i64 {
     } else if frac > 0.6 && frac < 0.71 {
         val -= sign / 3.0;
     }
-    (val + 0.5 * sign) as i64
+    num::int(&Sv::Num(val + 0.5 * sign))
 }
 
 /// Encrypt or decrypt Pentax ShutterCount (symmetrical encryption) - PH
@@ -248,7 +249,7 @@ crate::subs! { "Image::ExifTool::Pentax" =>
     Val AFPointValuesK3III = |_, a| af_point_values_k3iii(&a[0]);
     Val AFAreasK3III = |_, a| af_areas_k3iii(&a[0]);
     Val PentaxEv = |_, a| pentax_ev(numify_warn(&a[0], "bitwise and (&)").to_num()).into();
-    Val PentaxEvInv = |_, a| pentax_ev_inv(a[0].to_num()).into();
+    Val PentaxEvInv = |_, a| pentax_ev_inv(&a[0]);
     Val CryptShutterCount = |et, a| crypt_shutter_count(et, &a[0]);
 }
 
@@ -339,7 +340,7 @@ mod tests {
             assert_eq!(Sv::Num(pentax_ev(val)).to_text(), want);
         }
         let nums = [-1.3, -0.33333, -0.5, 0.0, 0.3, 0.33333, 0.5, 0.7, 0.66666, 1.0, 2.62];
-        assert_eq!(nums.map(pentax_ev_inv), [-11, -3, -4, 0, 3, 3, 4, 5, 5, 8, 21]);
+        assert_eq!(nums.map(|n| pentax_ev_inv(&Sv::Num(n)).to_int()), [-11, -3, -4, 0, 3, 3, 4, 5, 5, 8, 21]);
     }
 
     #[test]
