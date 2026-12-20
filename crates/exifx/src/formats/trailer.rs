@@ -12,7 +12,7 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, make_tag_name, table};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Regex, Sv};
+use crate::perl::{PStr, Regex, ScalarRef, Sv};
 use crate::{groups, rx, taginfo};
 
 /// Process Vivo trailer. Returns 1 on success, 0 on failure, -1 if we must scan for the
@@ -174,7 +174,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
     // sometimes DirectoryItemLength is missing the Primary entry
     // (this also changes the value of the tag)
-    let lens = if let Sv::Array(a) = &lens { a.clone() } else { Default::default() };
+    let Sv::Array(lens) = (if lens.is_array() { lens } else { Sv::list(vec![lens]) }) else { return 0 };
     let num = mimes.as_list().map_or(0, |m| m.len());
     let missing = num.saturating_sub(lens.borrow().len());
     lens.borrow_mut().splice(0..0, std::iter::repeat_n(Sv::Int(0), missing));
@@ -184,6 +184,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         return 0;
     }
     let end = et.int("FileEnd"); // (ignore Offset for now because some entries may run into other trailers)
+    let buff = ScalarRef::default();
     let mut pos = 0;
     let mut i = 1; // (ignore first entry: "Primary" or "primary_image")
     while mimes.at(i).is_defined() {
@@ -196,8 +197,8 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             break;
         }
         if item.len != 0 && tags.at(i).is_defined() {
-            match google_item(et, &raf, &item, start, pos, end) {
-                ItemResult::Next(next) => pos = next + padding.at(i).to_int(),
+            match google_item(et, &raf, &item, &buff, start, &mut pos, end) {
+                ItemResult::Next => pos += item.len + padding.at(i).to_int(),
                 ItemResult::Skip => {}
                 ItemResult::Stop => break,
             }
@@ -224,21 +225,38 @@ struct GoogleItem {
 }
 
 enum ItemResult {
-    /// Position of the next item.
-    Next(i64),
+    /// The item was extracted.
+    Next,
     Skip,
     Stop,
 }
 
-/// Extract an item of a Google trailer at a position after the start of the trailer.
-fn google_item(et: &mut ExifTool, raf: &Raf, item: &GoogleItem, start: i64, mut pos: i64, end: i64) -> ItemResult {
+/// Extract an item of a Google trailer. `pos` is its position after the start of the trailer. If
+/// there is something unknown before the first item, it is changed to the real position.
+///
+/// In ExifTool the values of all items are references to the same buffer, so when the next item
+/// is read they become the data of that one. `buff` is used in the same way.
+fn google_item(
+    et: &mut ExifTool,
+    raf: &Raf,
+    item: &GoogleItem,
+    buff: &ScalarRef,
+    start: i64,
+    pos: &mut i64,
+    end: i64,
+) -> ItemResult {
     let GoogleItem { tag, mime, len } = item;
-    let more = end - start - pos;
-    if *len > more || !raf.seek(start + pos, 0) {
+    let more = end - start - *pos;
+    if *len > more || !raf.seek(start + *pos, 0) {
         return ItemResult::Stop;
     }
-    let Some(buff) = raf.read_exact(16) else { return ItemResult::Stop };
-    raf.seek(start + pos, 0);
+    let read = |size: i64| {
+        let data = raf.read(size);
+        *buff.borrow_mut() = data.clone().into();
+        (data.len() as i64 == size).then_some(data)
+    };
+    let Some(head) = read(16) else { return ItemResult::Stop };
+    raf.seek(start + *pos, 0);
     let is_image = *mime == "image/jpeg";
     let re: &Regex = if is_image {
         rx!(r"\xff\xd8\xff[\xdb\xe0\xe1]"; "s")
@@ -248,14 +266,14 @@ fn google_item(et: &mut ExifTool, raf: &Raf, item: &GoogleItem, start: i64, mut 
         et.warn(format!("Google trailer {tag} {mime} not handled"));
         return ItemResult::Skip;
     };
-    let data = if re.captures(&buff).is_some_and(|c| c.start() == 0) {
-        raf.read_exact(*len)
-    } else if pos != 0 {
+    let data = if re.captures(&head).is_some_and(|c| c.start() == 0) {
+        read(*len)
+    } else if *pos != 0 {
         None // don't skip unknown information again
     } else {
-        raf.read_exact(more).and_then(|data| {
-            pos = re.captures(&data)?.start() as i64;
-            (*len <= more - pos).then(|| data.substr(pos, *len))
+        read(more).and_then(|data| {
+            *pos = re.captures(&data)?.start() as i64;
+            (*len <= more - *pos).then(|| data.substr(*pos, *len))
         })
     };
     let Some(data) = data else { return ItemResult::Stop };
@@ -270,12 +288,13 @@ fn google_item(et: &mut ExifTool, raf: &Raf, item: &GoogleItem, start: i64, mut 
     if et.verbose() != 0 || et.is_dump() {
         et.dump_trailer(&DirInfo {
             dir_name: Some(tag.clone()),
-            data_pos: Some(start + pos),
+            data_pos: Some(start + *pos),
             dir_len: Some(*len),
             ..DirInfo::from_raf(raf)
         });
     }
-    let parms = Parms { data_pos: Some(start + pos), data_pt: Some(data.clone()), ..Parms::default() };
-    et.handle_tag_with(tbl, tag, Sv::bin(data), parms);
-    ItemResult::Next(pos + len)
+    *buff.borrow_mut() = data.clone().into();
+    let parms = Parms { data_pos: Some(start + *pos), data_pt: Some(data), ..Parms::default() };
+    et.handle_tag_with(tbl, tag, Sv::Ref(buff.clone()), parms);
+    ItemResult::Next
 }
