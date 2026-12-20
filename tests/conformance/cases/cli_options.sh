@@ -526,3 +526,20 @@ d=09 i='ZIP.zip'; e -W out_%o -b -all --system:all ZIP.zip
 d=10 i='Canon.jpg'; e -W %f_%t%c.%s -ee -b -thumbnailimage Canon.jpg Canon.jpg
 d=11 i='Canon.jpg'; e -W %f_%t.%s -b --wext jpg -thumbnailimage -make Canon.jpg
 d=12 i='Canon.jpg'; e -W %f_%t.%s -b -wext jpg -thumbnailimage -make Canon.jpg
+
+### options-conditions-warnings
+# (a condition fails if there was a warning of Perl since the last file)
+e() { exiftool -s -filename "$@"; echo $?; }
+e -if '$FileType' -api IgnoreTags=XMP:all -validate $IMAGES/DNG.dng
+e -if '$FileType' -if '$FileType' -api IgnoreTags=XMP:all -validate $IMAGES/DNG.dng
+e -if '$FileType' -api IgnoreTags=XMP:all -validate $IMAGES/DNG.dng $IMAGES/Canon.jpg
+e -if 'warn "x\n"; 1' $IMAGES/Canon.jpg
+e -if 'die "x\n"' $IMAGES/Canon.jpg $IMAGES/Writer.jpg
+e -if '$make eq' $IMAGES/Canon.jpg $IMAGES/Writer.jpg
+
+### options-execute-modules
+# The modules that ExifTool loaded for a file change the order of the Composite tags of the next ones.
+m='${filename;$_=join " ",sort map /ExifTool.(\w+)\.pm/ && $1 !~ m(^(Charset|BZZ|Protobuf|Fixup|TagLookup|Shortcuts)$) ? $1 : (),keys %INC}'
+for i in Font.afm Real.ram VCard.vcf DjVu.djvu Geotag.log EXE.elf OpenDoc.ods InDesign.indd PICT.pict M2TS.mts JXL2.jxl; do
+  exiftool -q -q -ee $IMAGES/$i -execute -p "\$filename $m" $IMAGES/$i -execute -G1 -a -composite:all $IMAGES/ExifTool.jpg
+done

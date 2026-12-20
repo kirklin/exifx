@@ -6,7 +6,7 @@ use crate::data::Node;
 use crate::engine::charset::fix_utf8;
 use crate::engine::convert::{is_hex, is_int, time_zone_string};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{get_tag_table, require, table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::{addr, ExifTool};
 use crate::formats::iptc::{
@@ -270,6 +270,7 @@ fn format_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv, set: &mut Option<
             text = text.substr(0, max);
             // make sure UTF-8 is still valid
             if set.clone().unwrap_or_else(|| et.options.charset.to_pstr()) == "UTF8" {
+                require("Image::ExifTool::XMP");
                 fix_utf8(&mut text, Some(b"."));
             }
         }

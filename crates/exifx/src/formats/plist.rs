@@ -11,7 +11,7 @@ use crate::engine::binary::{be16, be32, get64u, get64u_sv, get8u, get_double, ge
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, table, Table};
+use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, require, table, Table};
 use crate::engine::tag::{same_tag, TagRef};
 use crate::engine::{addr, ExifTool};
 use crate::perl::zlib::raw_inflate;
@@ -211,7 +211,10 @@ impl Objects {
             8 => {
                 let buff = self.raf.read_exact(size + 1)?;
                 Some(read_int(&buff, 0, size + 1).unwrap_or_else(|| match size + 1 {
-                    16 => super::asf::get_guid(&buff).into(),
+                    16 => {
+                        require("Image::ExifTool::ASF");
+                        super::asf::get_guid(&buff).into()
+                    }
                     _ => buff.iter().fold("0x".to_owned(), |s, b| s + &format!("{b:02x}")).into(),
                 }))
             }

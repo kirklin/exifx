@@ -10,7 +10,7 @@ use crate::engine::charset::TextOrder;
 use crate::engine::convert::{convert_unix_time, get_unix_time, local_time_zone};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::files::unix_time;
-use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
+use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::pstr::clip;
@@ -359,6 +359,7 @@ fn read_x_attr_value(et: &mut ExifTool, table: Table, tag: &PStr, val: PStr) -> 
     }
     if val.starts_with(b"bplist0") {
         let mut dir = DirInfo { data_pt: Some(val), ..DirInfo::default() };
+        require("Image::ExifTool::PLIST");
         if process_binary_plist(et, &mut dir, Some(table)) {
             let val = dir.get("Value");
             return (!val.is_hash()).then(|| if is_binary(&val) { Sv::bin(val.to_pstr()) } else { val });

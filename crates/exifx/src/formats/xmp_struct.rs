@@ -10,7 +10,7 @@ pub(crate) use write::{add_new_struct, check_struct, delete_struct};
 
 use super::xmp::{decode_base64, encode_base64, is_space, std_ns, unknown_struct};
 use crate::engine::charset;
-use crate::engine::table::add_tag_to_table;
+use crate::engine::table::{add_tag_to_table, require};
 use crate::engine::tag::{Groups, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::{addr, ExifTool, FxIndexMap};
@@ -23,6 +23,9 @@ crate::subs! { "Image::ExifTool::XMP" =>
     Val SerializeStruct = |et, a| serialize_struct(et, a.get(1).unwrap_or(&Sv::Undef)).into();
 }
 
+/// Everything else in ExifTool loads this file before it calls one of its functions.
+const FILE: &str = "Image/ExifTool/XMPStruct.pl";
+
 /// Structures can't have more levels than this, because they could use up the stack.
 const MAX_LEVELS: usize = 1000;
 
@@ -31,6 +34,7 @@ const MAX_LEVELS: usize = 1000;
 ///
 /// @perl Image::ExifTool::XMP::SerializeStruct
 pub fn serialize_struct(et: &ExifTool, obj: &Sv) -> PStr {
+    require(FILE);
     let format = et.options.struct_format.to_pstr();
     let mut out = Vec::new();
     let quote = format.truthy().then(|| format == "JSONQ");
@@ -104,6 +108,7 @@ fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) 
 ///
 /// @perl Image::ExifTool::XMP::InflateStruct
 pub fn inflate_struct(et: &ExifTool, text: &mut PStr) -> (Sv, Option<PStr>) {
+    require(FILE);
     let is_json = et.options.struct_format.truthy();
     inflate(text, is_json, None, 0)
 }
@@ -372,6 +377,7 @@ fn list_index(index: &[u8]) -> usize {
 ///
 /// @perl Image::ExifTool::XMP::RestoreStruct
 pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
+    require(FILE);
     let in_struct = et.tag_extra.iter().filter(|(_, x)| x.struct_props.is_some());
     let mut keys: Vec<PStr> = in_struct.map(|(k, _)| k.clone()).collect();
     let order = |et: &ExifTool, key: &PStr| et.file_order.get(key).copied().unwrap_or(0.0);
@@ -686,6 +692,7 @@ impl Builder {
 ///
 /// @perl Image::ExifTool::XMP::ConvertStruct
 pub fn convert_struct(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueType) -> Sv {
+    require(FILE);
     convert_fields(et, info, value, ty, None)
 }
 

@@ -7,6 +7,7 @@ crate::subs! { "Image::ExifTool::Import" =>
 use super::xmp::decode_base64;
 use crate::engine::charset::{recompose, TextOrder};
 use crate::engine::raf::Raf;
+use crate::engine::table::require;
 use crate::perl::{Hv, PStr, Sv};
 use crate::rx;
 use std::cell::RefCell;
@@ -433,6 +434,7 @@ fn unescape_string(s: &[u8]) -> PStr {
         && val.len() % 4 == 3
         && rx!(r"^base64:[A-Za-z0-9+/]*={0,2}$").is_match(&val)
     {
+        require("Image::ExifTool::XMP");
         return decode_base64(&val[7..]);
     }
     val.into()

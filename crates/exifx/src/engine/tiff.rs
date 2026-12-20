@@ -5,7 +5,7 @@ use super::binary::{get16u, get32u, get8u, put16, put32, set32, set_byte_order, 
 use super::dirinfo::DirInfo;
 use super::out::OutFile;
 use super::raf::Raf;
-use super::table::{get_tag_table, table, Table};
+use super::table::{get_tag_table, require, table, Table};
 use super::ExifTool;
 use crate::data::Kind;
 use crate::formats::sony::finish_arw;
@@ -202,6 +202,7 @@ impl ExifTool {
             // write Canon CR2 specially because it has a header we want to preserve,
             // and possibly trailers added by the Canon utilities and/or PhotoMechanic
             ifd.out_file = Some(out.clone());
+            require("Image::ExifTool::CanonRaw");
             ok &= write_cr2(self, &mut ifd, table) != 0;
         } else {
             ok = self.write_tiff_data(header, &mut ifd, table, &out, ok);
@@ -260,6 +261,7 @@ impl ExifTool {
                 if self.tiff_type == "ARW" && ok {
                     // write any required ARW trailer and patch other ARW quirks
                     // (this copies the image data as well)
+                    require("Image::ExifTool::Sony");
                     let image_data = std::mem::take(&mut ifd.image_data);
                     if let Err(problem) = finish_arw(self, out, data, image_data.blocks()) {
                         self.error(problem);

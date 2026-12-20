@@ -7,7 +7,7 @@
 use crate::engine::binary::{be32, get64u_sv, get_double};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
-use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
+use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
 use crate::engine::tag::{Conv, TagInfo};
 use crate::engine::ExifTool;
 use crate::formats::quicktime::convert::printable_tag_id;
@@ -174,6 +174,7 @@ pub fn process_mrld(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i
     let marl = table("GM::marl");
 
     et.verbose_dir("mrld", None, Some(data.len() as i64));
+    require("Image/ExifTool/XMPStruct.pl");
     add_flattened_tags(tag_table, None, false, true);
     let mut titles = et.option("PrintCSV").truthy().then(FxHashMap::default);
 

@@ -5,7 +5,7 @@ use crate::engine::binary::{get16u, get32u, get8u, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
-use crate::engine::table::{table, Table};
+use crate::engine::table::{require, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Sv};
@@ -140,6 +140,7 @@ fn process_resource(et: &mut ExifTool, dir: &mut DirInfo, res: &Resource) {
                 return;
             }
             dir.base = Some(res.offset + 4);
+            require("Image::ExifTool::Font");
             if et.call_process(&find_code("Image::ExifTool::Font::ProcessOTF"), dir, table) == 0 {
                 et.warn("Unrecognized sfnt resource format");
             }

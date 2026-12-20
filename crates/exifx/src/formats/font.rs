@@ -7,7 +7,7 @@ mod woff;
 use crate::engine::binary::{get16u, get32u, le32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_lang_info, table, Table};
+use crate::engine::table::{get_lang_info, require, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::postscript::{get_input_record_separator, process_ps};
@@ -253,6 +253,7 @@ fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
 ///
 /// @perl Image::ExifTool::Font::ProcessAFM
 fn process_afm(et: &mut ExifTool, raf: &Raf) -> i64 {
+    require("Image::ExifTool::PostScript");
     // (everything is one line if there are no line breaks at the beginning)
     let separator = get_input_record_separator(raf).unwrap_or_default();
     let line = raf.read_line_sep(separator).unwrap_or_default();
@@ -355,6 +356,7 @@ fn process_font(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         if c.get(1).is_some() && raf.seek(6, 0) {
             et.set_file_type_to(Some("PFB"), None, None);
         }
+        require("Image::ExifTool::PostScript");
         process_ps(et, dir, Table::none())
     } else if matches!(head[..], [0, 1 | 2, ..]) {
         process_pfm(et, &raf, &head) // PFM

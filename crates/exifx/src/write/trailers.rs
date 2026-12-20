@@ -55,6 +55,7 @@ impl ExifTool {
                 if self.flag("DidCanonVRD") {
                     continue; // (only allow one VRD trailer)
                 }
+                crate::engine::table::require("Image::ExifTool::CanonVRD");
                 val = wrap_dr4(&val);
                 self.set("DidCanonVRD", 1);
             }

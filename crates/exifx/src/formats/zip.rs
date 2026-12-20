@@ -12,7 +12,7 @@ use super::{capture_one, iwork, ooxml};
 use crate::engine::binary::{get16u, get32u, get8u, le32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::table::{add_tag_to_table, require, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::{num, Hv, PStr, Sv};
@@ -334,11 +334,13 @@ fn process_archive(et: &mut ExifTool, zip: &mut Zip) -> i64 {
     }
     // check for docProps if we couldn't find a MIME type
     if mime.is_some() || !zip.members_matching(rx!(r"^docProps/.*\.(xml|XML)$")).is_empty() {
+        require("Image::ExifTool::OOXML");
         ooxml::process_docx(et, zip, mime);
         return 0;
     }
     // check for an EIP file
     if !zip.members_matching(rx!(r"^CaptureOne/.*\.(cos|COS)$")).is_empty() {
+        require("Image::ExifTool::CaptureOne");
         capture_one::process_eip(et, zip);
         return 0;
     }
@@ -346,6 +348,7 @@ fn process_archive(et: &mut ExifTool, zip: &mut Zip) -> i64 {
     let iwork_files =
         rx!(r"(?i)^(index\.(xml|apxl)|QuickLook/Thumbnail\.jpg|[^/]+\.(pages|numbers|key)/Index.(zip|xml|apxl))$");
     if !zip.members_matching(iwork_files).is_empty() {
+        require("Image::ExifTool::iWork");
         iwork::process_iwork(et, zip);
         return 0;
     }

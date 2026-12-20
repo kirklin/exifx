@@ -7,7 +7,7 @@ use super::{
 };
 use crate::engine::binary::{be16, be32, get8u, get_double, get_float, le16, le32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{add_tag_to_table, Table};
+use crate::engine::table::{add_tag_to_table, require, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
@@ -456,6 +456,7 @@ fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) 
         return fix;
     }
     // decode base64 strings
+    require("Image::ExifTool::XMP");
     let (lat, lon) = (decode_base64(&lat), decode_base64(&lon));
     // try various keys to decrypt lat/lon
     let other_keys = (b'a'..=b's').map(|c| format!("customer {0}{0} gps", char::from(c)));

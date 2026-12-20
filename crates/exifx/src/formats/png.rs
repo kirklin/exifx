@@ -903,6 +903,7 @@ fn process_png(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         // (have only seen SEFT type)
         if rx!(r"\0\0(QDIOBS|SEFT)$").is_match(&end) {
             let mut dir = DirInfo { dir_name: Some("Samsung".into()), ..DirInfo::from_raf(&png.raf) };
+            table::require("Image::ExifTool::Samsung");
             crate::formats::samsung::process_samsung(et, &mut dir);
         }
     }

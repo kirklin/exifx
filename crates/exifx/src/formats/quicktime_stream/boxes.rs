@@ -10,7 +10,7 @@ use crate::engine::binary::{
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{table as tag_table, Table};
+use crate::engine::table::{require, table as tag_table, Table};
 use crate::engine::ExifTool;
 use crate::formats::import::read_json;
 use crate::formats::xmp::decode_base64;
@@ -134,6 +134,7 @@ pub fn process_gdat(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.warn_minor("Use the ExtractEmbedded option to extract timed GPSData", 3);
         return 0;
     }
+    require("Image::ExifTool::XMP");
     let mut database = Hv::new();
     // (there is no record if the text isn't valid)
     let _ = read_json(&Raf::from_data(decode_base64(&dir.data())), &mut database, None, None);

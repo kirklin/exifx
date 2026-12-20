@@ -5,7 +5,7 @@ use crate::engine::binary::{get16u, get32u, get64u, set16, set32, set_byte_order
 use crate::engine::convert::{convert_unix_time, get_unix_time, is_int};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, Table};
+use crate::engine::table::{add_tag_to_table, require, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::{pack, unpack, unpack1, PStr, Sv};
@@ -96,6 +96,7 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (
         // (empirical)
         (65, 5..) => {
             // read entry as a VT_VARIANT (use FlashPix module for this)
+            require("Image::ExifTool::FlashPix");
             let code = find_code("Image::ExifTool::FlashPix::ReadFPXValue");
             let mut args = [Sv::Et, Sv::bin(val), 0.into(), VT_VARIANT.into(), len.into(), 1.into()];
             (et.call_code(&code, &mut args).unwrap_or_default(), "variant")

@@ -13,7 +13,7 @@ use super::mpeg::{parse_mpeg_audio, parse_mpeg_audio_video};
 use crate::engine::binary::{be32, get16u, get32u, get8u, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::table::{table, Table};
+use crate::engine::table::{require, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::num::fmt_num;
@@ -74,13 +74,20 @@ fn parse_stream(et: &mut ExifTool, pid: i64, kind: Option<i64>, name: &str, data
     }
     Some(match kind {
         // MPEG-1/MPEG-2 Video
-        0x01 | 0x02 => !parse_mpeg_audio_video(et, data),
+        0x01 | 0x02 => {
+            require("Image::ExifTool::MPEG");
+            !parse_mpeg_audio_video(et, data)
+        }
         // MPEG-1/MPEG-2 Audio
-        0x03 | 0x04 => !parse_mpeg_audio(et, data, false),
+        0x03 | 0x04 => {
+            require("Image::ExifTool::MPEG");
+            !parse_mpeg_audio(et, data, false)
+        }
         // LIGOGPSINFO etc.
         0x06 if pid == 0x0300 => gps::parse_private_data(et, data),
         // H.264 Video
         0x1b => {
+            require("Image::ExifTool::H264");
             let more = parse_h264_video(et, data);
             // force parsing additional H264 frames with ExtractEmbedded option
             if et.options.extract_embedded.truthy() {

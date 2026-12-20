@@ -9,7 +9,7 @@ use super::xmp::convert_xmp_date;
 use crate::engine::binary::{get64u_sv, get8u, get_double, get_float, read_value, set_order, Order};
 use crate::engine::convert::{convert_unix_time, is_float, is_int};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::Table;
+use crate::engine::table::{require, Table};
 use crate::engine::verbose::{hex_dump, DumpOpts};
 use crate::engine::ExifTool;
 use crate::pdata;
@@ -250,7 +250,10 @@ fn to_hash(list: Vec<Sv>) -> Sv {
 fn convert_tagged(tag: i64, mut val: Sv) -> Sv {
     match tag {
         // date/time string
-        0 if !val.is_ref() => convert_xmp_date(&val.to_pstr(), false).0.into(),
+        0 if !val.is_ref() => {
+            require("Image::ExifTool::XMP");
+            convert_xmp_date(&val.to_pstr(), false).0.into()
+        }
         // epoch-based date/time
         1 if !val.is_ref() => {
             if is_float(&mut val) {

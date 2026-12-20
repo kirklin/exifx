@@ -12,7 +12,7 @@ use super::tag::{code_from_sv, Conv, Groups, GroupsRef, SubDir, TagId, TagInfo, 
 use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::package_hash;
-use crate::perl::{CodeRef, HashRef, Hv, PStr, Sv};
+use crate::perl::{symtab, CodeRef, HashRef, Hv, PStr, Sv};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::cell::{Cell, RefCell};
@@ -756,6 +756,11 @@ pub fn require(module: &str) {
     let file = module_file(module);
     if !globals::with(|g| g.loaded.insert(file.clone())) {
         return;
+    }
+    // (there is no other path since the modules are a part of this program)
+    let path = if file.starts_with("Image/") { file.clone() } else { format!("Image/ExifTool/{file}") };
+    if let Sv::Hash(inc) = symtab::glob(b"main::INC").hash() {
+        inc.borrow_mut().insert(path.as_str().into(), Sv::Str(path.into()));
     }
     if let Some(deps) = pdata!("module/deps").lookup(&file) {
         for d in deps.items() {

@@ -7,7 +7,7 @@
 use super::xmp::decode_base64;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
+use crate::engine::table::{add_tag_to_table, get_lang_info, require, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Sv};
@@ -80,7 +80,10 @@ fn get_vcard_tag(
 fn decode_vcard_text(et: &mut ExifTool, val: &PStr, enc: Option<&PStr>) -> Sv {
     let mut val = val.clone();
     match &enc.map(|e| e.to_ascii_lowercase()).unwrap_or_default()[..] {
-        b"b" | b"base64" => return Sv::bin(decode_base64(&val)),
+        b"b" | b"base64" => {
+            require("Image::ExifTool::XMP");
+            return Sv::bin(decode_base64(&val));
+        }
         b"quoted-printable" => {
             // convert "=HH" hex codes to characters
             let hex = |s: &[u8]| s.iter().fold(0, |n, &b| n << 4 | (b as char).to_digit(16).unwrap_or(0) as u8);

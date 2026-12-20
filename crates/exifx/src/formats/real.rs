@@ -6,7 +6,7 @@ use crate::engine::binary::{be16, be32, format_size, get8u, read_value, set_byte
 use crate::engine::convert::decode_bits;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
+use crate::engine::table::{add_tag_to_table, get_tag_table, require, table, Table};
 use crate::engine::tag::{Conv, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::formats::postscript::get_input_record_separator;
@@ -233,6 +233,7 @@ fn process_real(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 fn process_metafile(et: &mut ExifTool, raf: &Raf) -> i64 {
     let table = table("Real::Metafile");
     let mut file_type = Some(if et.file_ext.as_ref().is_some_and(|ext| *ext == "RPM") { "RPM" } else { "RAM" });
+    require("Image::ExifTool::PostScript");
     let separator = get_input_record_separator(raf).unwrap_or(b"\n");
     raf.seek(0, 0);
     while let Some(line) = raf.read_line_sep(separator).filter(|line| line.len() <= 256) {

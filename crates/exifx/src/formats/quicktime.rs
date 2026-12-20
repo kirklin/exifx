@@ -1297,6 +1297,7 @@ impl Atoms {
             0x7fff => Some("un".into()),
             _ => {
                 // use Font.pm to look up language string
+                require("Image::ExifTool::Font");
                 let langs = pdata!("Image::ExifTool::Font::ttLang").lookup("Macintosh");
                 langs.and_then(|l| l.lookup_int(lang)).map(|l| l.to_pstr())
             }

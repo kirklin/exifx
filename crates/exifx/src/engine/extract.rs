@@ -10,7 +10,7 @@ use super::insert::Missing;
 use super::options::{split_tag_arg, to_list};
 use super::raf::Raf;
 use super::registry::find_code;
-use super::table::{get_tag_table, Table};
+use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use std::fs::{File, Metadata};
@@ -678,6 +678,7 @@ impl ExifTool {
         } else if self.options.scan_for_xmp.truthy() && (!known || (fast == 0 && !self.flag("FoundXMP"))) {
             // scan for XMP
             raf.seek(pos, 0);
+            require("Image::ExifTool::XMP");
             if crate::formats::xmp::scan_for_xmp(self, raf) {
                 known = true;
             }
@@ -761,8 +762,13 @@ impl ExifTool {
                     return Ok(true);
                 }
                 Some(Module::Core) => format!("Image::ExifTool::Process{ty}"),
-                Some(Module::Named(m)) => format!("Image::ExifTool::{m}::Process{ty}"),
-                None => format!("Image::ExifTool::{ty}::Process{ty}"),
+                other => {
+                    let module = if let Some(Module::Named(m)) = other { m } else { &*ty };
+                    // load module if necessary (even if it doesn't recognize the file, its Composite
+                    // tags are available from now on)
+                    require(&format!("Image/ExifTool/{module}.pm"));
+                    format!("Image::ExifTool::{module}::Process{ty}")
+                }
             };
             let mut dir = DirInfo::from_raf(raf).with("TestBuff", Sv::bin(id.start.clone()));
             dir.base = Some(start);
