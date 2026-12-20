@@ -16,6 +16,7 @@ use super::signals::{set_temporary, Temp};
 use super::state::{Binary, Command, Html, IdFormat};
 use crate::engine::info::{get_tag_name, Info};
 use crate::engine::ExifTool;
+use crate::perl::num::to_uv;
 use crate::perl::{PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -62,7 +63,7 @@ struct Tag<'t> {
 
 /// `sprintf("0x%.4x", $id)`
 fn hex_id(id: &[u8]) -> PStr {
-    format!("0x{:04x}", super::bytes::number(id)).into()
+    format!("0x{:04x}", to_uv(&PStr::from(id).into())).into()
 }
 
 /// The key of the tag that takes priority over a duplicate: "Make" for "Make (1)".

@@ -7,6 +7,7 @@ use super::tag::{Groups, GroupsRef, TagId, TagRef};
 use super::value::{do_escape, ValueType};
 use super::{EtHandle, ExifTool, TagExtra};
 use crate::data::{Kind, Node};
+use crate::perl::num::to_uv;
 use crate::perl::{PStr, Regex, Sv};
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -366,7 +367,7 @@ impl GroupSource<'_> {
             other => {
                 let id = other.to_pstr();
                 if self.hex_ids && !id.is_empty() && id.iter().all(u8::is_ascii_digit) {
-                    return format!("0x{:x}", Sv::Str(id).to_int()).into_bytes();
+                    return format!("0x{:x}", to_uv(&id.into())).into_bytes();
                 }
                 id_group_name(&id)
             }
