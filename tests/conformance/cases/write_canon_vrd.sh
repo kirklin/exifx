@@ -112,3 +112,44 @@ head -c 3000 $IMAGES/CanonVRD.dr4 > a.dr4; exiftool -CropX=3 a.dr4; echo $?
 exiftool -s -G1 a.dr4 | grep -v 'System\|ExifTool'
 (head -c 100 $IMAGES/CanonVRD.vrd; printf '\377\377\377\377'; tail -c 1664 $IMAGES/CanonVRD.vrd) > b.vrd; exiftool -v2 -CanonVRD:Rotation=90 b.vrd; echo $?
 exiftool -s -G1 b.vrd | grep -v 'System\|ExifTool'
+
+### dr4-in-cr3
+exiftool -b -CanonVRD $IMAGES/ExifTool.jpg > t.vrd
+exiftool -v2 "-CanonDR4<=$IMAGES/CanonVRD.dr4" -o a.cr3 $IMAGES/CanonRaw.cr3; echo $?
+exiftool -s -G1 -CanonVRD:all a.cr3
+exiftool -v2 -CanonDR4:CropX=5 -o b.cr3 a.cr3; echo $?
+exiftool -v2 '-CanonVRD<=t.vrd' -o c.cr3 a.cr3; echo $?
+for i in CanonVRD:all CanonVRD CanonDR4 Trailer:all all; do echo "== $i"; exiftool -v2 -$i= -o d_${i%:*}.cr3 a.cr3; echo $?; done
+for i in b c d_*; do echo "== $i"; exiftool -a -s -G1 -VRDVersion -VRDOffset -CropX -Warning ${i%.cr3}.cr3; done
+
+### vrd-in-cr3
+exiftool -b -CanonVRD $IMAGES/ExifTool.jpg > t.vrd
+for i in -CanonVRD\<=t.vrd -CanonVRD:Rotation=90 -CanonDR4:CropX=5 -CanonVRD:all= -CanonDR4\<=t.vrd; do echo "== $i"; exiftool -v2 $i -o a.cr3 $IMAGES/CanonRaw.cr3; echo $?; exiftool -a -s -G1 -CanonVRD:all -Warning a.cr3; rm -f a.cr3; done
+
+### vrd-in-mie
+exiftool -b -CanonVRD $IMAGES/ExifTool.jpg > t.vrd; cp $IMAGES/CanonVRD.vrd t2.vrd; cp $IMAGES/CanonVRD.dr4 t.dr4
+exiftool -v2 '-CanonVRD<=t.vrd' -o a.mie $IMAGES/MIE.mie; echo $?
+exiftool -s -G1 -CanonVRD:all a.mie
+n=0
+edit() { n=$((n+1)); echo "== $*"; exiftool -v2 "$@" -o a$n.mie a.mie; echo $?; exiftool -a -s -G1 -VRDVersion -VRDOffset -CropX -Rotation -Warning a$n.mie; }
+edit -CanonVRD:Rotation=90
+edit -CanonVRD:all=
+edit -MIE-Canon:all=
+edit -CanonVRD=
+edit '-CanonDR4<=t.dr4'
+edit '-CanonVRD-<=t.vrd'
+edit '-CanonVRD-<=t2.vrd'
+edit '-CanonVRD-<=t.vrd' '-CanonVRD<=t2.vrd'
+edit '-CanonVRD-<=t2.vrd' '-CanonVRD<=t2.vrd'
+edit -CanonVRD-=
+edit -CanonVRD:Rotation=90 '-CanonVRD<=t2.vrd'
+
+### vrd-replace-if
+exiftool -b -CanonVRD $IMAGES/ExifTool.jpg > t.vrd; cp $IMAGES/CanonVRD.vrd t2.vrd; cp $IMAGES/CanonVRD.dr4 t.dr4
+exiftool '-CanonDR4<=t.dr4' -o a.cr3 $IMAGES/CanonRaw.cr3
+exiftool '-CanonDR4<=t.dr4' -o b.jpg $IMAGES/Writer.jpg
+cp $IMAGES/ExifTool.jpg c.jpg; cp $IMAGES/CanonVRD.vrd d.vrd; cp $IMAGES/CanonVRD.dr4 e.dr4
+for f in a.cr3 b.jpg c.jpg d.vrd e.dr4; do for o in CanonVRD-\<=t.vrd CanonVRD-\<=t2.vrd CanonDR4-\<=t.dr4 CanonVRD-= CanonDR4-=; do
+echo "== $f $o"; exiftool -v2 "-$o" -o n.${f#*.} $f; echo $?; exiftool -a -s -G1 -VRDVersion -VRDOffset -CropX -Warning n.${f#*.}; rm -f n.${f#*.}
+exiftool -v2 "-$o" '-CanonVRD<=t2.vrd' '-CanonDR4<=t.dr4' -o n.${f#*.} $f; echo $?; exiftool -a -s -G1 -VRDVersion -VRDOffset -CropX -Warning n.${f#*.}; rm -f n.${f#*.}
+done; done

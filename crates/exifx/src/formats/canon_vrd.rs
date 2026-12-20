@@ -762,6 +762,8 @@ fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Op
             et.w.changed += 1;
         } else {
             et.error("Can't delete all CanonVRD information from a VRD file");
+            // (ExifTool has already copied the data if the output is in memory)
+            return dir.out_file.as_ref().is_some_and(|out| out.is_mem() && out.tell() == 0).then_some(data);
         }
         return new;
     }

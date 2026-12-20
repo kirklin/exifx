@@ -2,7 +2,9 @@
 //! Tests of the functions of the library with the test images. The expected results are those of the methods
 //! of Image::ExifTool with the same arguments.
 
-use exifx::{ExifTool, Info, PStr};
+use exifx::engine::out::OutFile;
+use exifx::write::writer::{Dest, SetOpts};
+use exifx::{ExifTool, Info, PStr, Raf, Sv};
 
 /// Path of a test image.
 fn image(name: &str) -> String {
@@ -58,4 +60,25 @@ fn group_options_replace_others() {
                     RelatedImageWidth=3072";
     assert_eq!(show(&info), expected);
     assert_eq!(et.get_info().len(), 88);
+}
+
+#[test]
+fn recipe_in_memory() {
+    let data = std::fs::read(image("CanonVRD.vrd")).expect("a test image");
+    let write = |tag: &str, value: Sv| {
+        let mut et = ExifTool::new();
+        et.set_new_value(tag, value, &SetOpts::default());
+        let out = OutFile::mem();
+        let result = et.write_info(Some(Raf::from_data(data.clone()).into()), Dest::Out(out.clone()), None);
+        let error = et.value.get(&b"Error"[..]).map(|e| e.to_pstr().to_string());
+        (result, out.take(), error.unwrap_or_default())
+    };
+    // there is an error, but the data is returned
+    for tag in ["CanonVRD:*", "all"] {
+        let error = "Can't delete all CanonVRD information from a VRD file";
+        assert_eq!(write(tag, Sv::Undef), (0, data.clone().into(), error.to_string()), "{tag}");
+    }
+    let (result, new, error) = write("CanonVRD:Rotation", 90.into());
+    assert_eq!((result, new.len(), &error[..]), (1, data.len(), ""));
+    assert_ne!(new[..], data[..]);
 }
