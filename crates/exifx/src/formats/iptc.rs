@@ -116,6 +116,17 @@ fn check_location(et: &mut ExifTool, data: &[u8]) -> bool {
     true
 }
 
+/// The data in the right order if each group of 4 bytes is reversed, with a warning. `None`
+/// if it is not.
+pub(crate) fn fix_swapped(et: &mut ExifTool, data: &PStr, start: i64, len: i64) -> Option<PStr> {
+    if len < 4 || data.substr(start, 1) == "\x1c" || data.substr(start + 3, 1) != "\x1c" {
+        return None;
+    }
+    et.warn("IPTC data was improperly byte-swapped");
+    let padded = [&data.substr(start, len)[..], &[0; 3]].concat();
+    Some(padded.as_chunks::<4>().0.iter().flat_map(|c| [c[3], c[2], c[1], c[0]]).collect::<Vec<u8>>().into())
+}
+
 /// A record: the numbers of its datasets are the tag IDs of a table.
 struct Record {
     number: u8,
@@ -142,11 +153,8 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut set = Some(et.options.charset_iptc.to_pstr()).filter(|s| *s != et.options.charset.to_pstr());
 
     // quick check for improperly byte-swapped IPTC
-    if dir_len >= 4 && data.substr(pos, 1) != "\x1c" && data.substr(pos + 3, 1) == "\x1c" {
-        et.warn("IPTC data was improperly byte-swapped");
-        let padded = [&data.substr(pos, dir_len)[..], &[0; 3]].concat();
-        data = padded.as_chunks::<4>().0.iter().flat_map(|c| [c[3], c[2], c[1], c[0]]).collect::<Vec<u8>>().into();
-        (pos, end) = (0, dir_len);
+    if let Some(swapped) = fix_swapped(et, &data, pos, dir_len) {
+        (data, pos, end) = (swapped, 0, dir_len);
         // NOTE: MUST NOT access data and start of dir after this!
     }
     // extract IPTC as a block if specified
@@ -245,7 +253,7 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Integer of up to 8 bytes.
-fn big_endian(data: &[u8]) -> u64 {
+pub(crate) fn big_endian(data: &[u8]) -> u64 {
     data.iter().fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
