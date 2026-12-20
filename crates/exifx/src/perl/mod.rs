@@ -89,12 +89,9 @@ pub const OS_NAME: &str = if cfg!(windows) {
 /// caught by [`catch_warnings`].
 pub fn warn(msg: impl AsRef<[u8]>) {
     let msg = msg.as_ref();
-    if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_some() {
-        return;
-    }
     if CATCHING.get() > 0 {
         crate::engine::globals::set_warning(Some(msg.into()));
-    } else {
+    } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_none() {
         print_warning(msg);
     }
 }
@@ -120,11 +117,13 @@ pub fn catch_warnings<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Run something, and return its warnings instead of printing or saving them.
+/// Run something, and return its warnings instead of printing or saving them. (Warnings that are
+/// caught within `f` aren't part of them.)
 pub fn collect_warnings<R>(f: impl FnOnce() -> R) -> (R, Vec<PStr>) {
-    let old = COLLECTED.replace(Some(Vec::new()));
+    let old = (COLLECTED.replace(Some(Vec::new())), CATCHING.replace(0));
     let r = f();
-    (r, COLLECTED.replace(old).unwrap_or_default())
+    CATCHING.set(old.1);
+    (r, COLLECTED.replace(old.0).unwrap_or_default())
 }
 
 /// A Perl code reference.
@@ -173,5 +172,28 @@ impl PartialEq for CodeRef {
 impl std::fmt::Debug for CodeRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "\\&{}", self.name())
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use super::*;
+    use crate::engine::globals::{get_warning, set_warning};
+
+    #[test]
+    fn innermost_handler_gets_warnings() {
+        set_warning(None);
+        let (_, warnings) = collect_warnings(|| {
+            warn("a");
+            catch_warnings(|| {
+                warn("b");
+                assert_eq!(collect_warnings(|| warn("c")).1, ["c"]);
+                assert_eq!(get_warning(), Some("b".into()));
+            });
+            warn("d");
+        });
+        assert_eq!(warnings, ["a", "d"]);
+        assert_eq!(get_warning(), Some("b".into()));
+        set_warning(None);
     }
 }

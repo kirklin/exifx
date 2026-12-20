@@ -95,6 +95,20 @@ cargo xtask definitions                    # everything, about a second
 cargo xtask definitions -n 50 XMP::crd     # one table, with more of the differences
 ```
 
+## Track logs, places and plots: `cargo test --test geo`
+
+`crates/exifx/tests/data/geo.txt` has track logs in all formats, searches in the geolocation
+database, and plots. The lines after each command are the results of ExifTool, written into the
+file by `tools/geo_cases.pl`. This program can also make random cases from the file, such as damaged
+track logs:
+
+```sh
+export EXIFTOOL_DIR=target/exiftool
+perl tools/geo_cases.pl --random 1000 7 < crates/exifx/tests/data/geo.txt > target/geo.txt
+perl tools/geo_cases.pl target/geo.txt
+EXIFX_GEO_CASES=$PWD/target/geo.txt cargo test --test geo
+```
+
 ## Written files and combinations of options: `write`
 
 Written files must be the same as those of ExifTool, byte by byte, and so must the messages. The

@@ -227,9 +227,10 @@ impl Plot {
                 }
                 val
             } else {
-                let Some(next) = tags.pop_front() else { break };
+                let Some(next) = tags.pop_front().filter(PStr::truthy) else { break };
                 tag = next;
-                name = tag.slice(..tag.iter().position(u8::is_ascii_whitespace).unwrap_or(tag.len())); // remove index number
+                // remove index number
+                name = tag.slice(..tag.iter().position(u8::is_ascii_whitespace).unwrap_or(tag.len()));
                 match lists.get(&tag).or_else(|| info.get(&tag)).cloned().unwrap_or_default() {
                     Sv::Array(list) => {
                         let i = index.map_or(0, |i| i + 1);
@@ -605,9 +606,9 @@ impl Drawing<'_> {
         let mut margin = plot.list("margin");
         margin.resize(4, Sv::Undef);
         let line_spacing = plot.num("linespacing");
-        for (i, text, size) in [(1, &labels.title, line_spacing * 1.5), (3, &labels.x, line_spacing), (0, &labels.y, line_spacing)] {
+        for (i, text, lines) in [(1, &labels.title, 1.5), (3, &labels.x, 1.0), (0, &labels.y, 1.0)] {
             if text.truthy() {
-                margin[i] = Sv::Num(margin[i].to_num() + size);
+                margin[i] = Sv::Num(margin[i].to_num() + line_spacing * lines);
             }
         }
         // calculate optimal number of X/Y grid lines
@@ -768,7 +769,8 @@ impl Drawing<'_> {
         put!(svg, "\n<!-- Definitions -->\n<defs>\n<clipPath id='plot-area'>");
         let border = 6.0 * l.stroke;
         put!(svg, "<rect x='", n(l.margin(0) - border), "' y='", n(l.margin(1) - border));
-        put!(svg, "' width='", n(l.width + 12.0 * l.stroke), "' height='", n(l.height + 12.0 * l.stroke), "'/></clipPath>");
+        put!(svg, "' width='", n(l.width + 12.0 * l.stroke), "' height='", n(l.height + 12.0 * l.stroke));
+        put!(svg, "'/></clipPath>");
         let mut ids = vec![None; names.len()];
         // 'm' for 'marker' or 'p' for 'point' (undocumented)
         if rx!(r"\b[mp]").is_match(&self.style) {
@@ -899,7 +901,15 @@ impl Drawing<'_> {
     }
 
     /// Write the frame of the plot and the legend.
-    fn legend(&mut self, plot: &Plot, l: &Layout, labels: &Labels, names: &[PStr], colors: &[PStr], ids: &[Option<String>]) {
+    fn legend(
+        &mut self,
+        plot: &Plot,
+        l: &Layout,
+        labels: &Labels,
+        names: &[PStr],
+        colors: &[PStr],
+        ids: &[Option<String>],
+    ) {
         let svg = &mut *self.svg;
         put!(svg, "\n</g>\n<!-- Plot box and legend -->\n<g dominant-baseline='middle' text-anchor='start'>");
         let (width, height) = (n(l.width), n(l.height));

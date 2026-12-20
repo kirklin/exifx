@@ -1,0 +1,828 @@
+# Test cases for track logs, geotagging, the geolocation database and plots. The results are from
+# ExifTool: see tools/geo_cases.pl.
+
+# ---- track logs in all formats ----
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="x"><trk><name>a</name><trkseg>\n<trkpt lat="51.5" lon="-0.12"><ele>35.5</ele><time>2011-10-26T12:00:00Z</time><fix>3d</fix><sat>7</sat><hdop>1.2</hdop><vdop>2</vdop><pdop>2.5</pdop></trkpt>\n<trkpt lat = "51.6" lon = '-0.10'><ele>40</ele><time>2011-10-26T12:00:10.5Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:atemp>21.5</gpxtpx:atemp></gpxtpx:TrackPointExtension></extensions></trkpt>\n<trkpt lat="51.7" lon="-0.08"><ele>abc</ele><time>2011-10-26T12:00:20+01:00</time><course>271.2</course><speed>5.5</speed><accuracy_horizontal>3</accuracy_horizontal></trkpt>\n<trkpt lat="x" lon="-0.08"><time>2011-10-26T12:00:30Z</time></trkpt>\n<trkpt lat="51.8" lon="-0.08"><time>bad</time></trkpt>\n<trkpt lat="51.9" lon="-0.07"><ele>0</ele><time>2011-10-26 13:00:30</time><pitch>-3</pitch><roll>4</roll></trkpt>\n</trkseg></trk>\n<wpt lat="10" lon="20"><time>2011-10-26T14:00:00Z</time></wpt>\n<rtept lat="11" lon="21"><time>2011-10-26T14:00:00.25-05:30</time></rtept></gpx>\n
+  1319626820 alt=abc dir=271.2 err=3 lat=51.7 lon=-0.08 speed=5.5 time=2011-10-26T12:00:20+01:00
+  1319630400 alt=35.5 first=1 fixtype=3d hdop=1.2 lat=51.5 lon=-0.12 nsats=7 pdop=2.5 time=2011-10-26T12:00:00Z vdop=2
+  1319630410.5 alt=40 atemp=21.5 lat=51.6 lon=-0.10 time=2011-10-26T12:00:10.5Z
+  1319637600 lat=10 lon=20 time=2011-10-26T14:00:00Z
+  1319657400.25 lat=11 lon=21 time=2011-10-26T14:00:00.25-05:30
+  has alt atemp dop err orient pos track
+  flags IsDate
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="x"><trk><name>a</name><trkseg>\n<trkpt lat="51.5" lon="-0.12"><ele>35.5</ele><time>2011-10-26T12:00:00Z</time><fix>3d</fix><sat>7</sat><hdop>1.2</hdop><vdop>2</vdop><pdop>2.5</pdop></trkpt>\n<trkpt lat = "51.6" lon = '-0.10'><ele>40</ele><time>2011-10-26T12:00:10.5Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:atemp>21.5</gpxtpx:atemp></gpxtpx:TrackPointExtension></extensions></trkpt>\n<trkpt lat="51.7" lon="-0.08"><ele>abc</ele><time>2011-10-26T12:00:20+01:00</time><course>271.2</course><speed>5.5</speed><accuracy_horizontal>3</accuracy_horizontal></trkpt>\n<trkpt lat="x" lon="-0.08"><time>2011-10-26T12:00:30Z</time></trkpt>\n<trkpt lat="51.8" lon="-0.08"><time>bad</time></trkpt>\n<trkpt lat="51.9" lon="-0.07"><ele>0</ele><time>2011-10-26 13:00:30</time><pitch>-3</pitch><roll>4</roll></trkpt>\n<trkpt lat="51.8" lon="-0.08"><time>2011-13-26T12:00:30Z</time></trkpt></trkseg></trk>\n<wpt lat="10" lon="20"><time>2011-10-26T14:00:00Z</time></wpt>\n<rtept lat="11" lon="21"><time>2011-10-26T14:00:00.25-05:30</time></rtept></gpx>\n
+  error: Month '12' out of range 0..11
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://earth.google.com/kml/2.2"><Document>\n<Placemark><TimeStamp><when>2009-04-03T06:11:10Z</when></TimeStamp><Point><coordinates>-76.5,44.25,100.5</coordinates></Point></Placemark>\n<Placemark><TimeSpan><begin>2009-04-03T06:12:00Z</begin><end>2009-04-03T06:13:00Z</end></TimeSpan><LineString><coordinates>-76.6,44.26,101</coordinates></LineString></Placemark>\n<Placemark><TimeSpan><begin>2009-04-03T06:14:00Z</begin><end>2009-04-03T06:15:00Z</end></TimeSpan><LineString><coordinates>\n-76.6,44.26,101 -76.7,44.27,102\n-76.8,44.28,103</coordinates></LineString></Placemark>\n<Placemark><TimeSpan><begin>2009-04-03T06:17:00Z</begin><end>2009-04-03T06:16:00Z</end></TimeSpan><Point><coordinates>-76.6,44.26</coordinates></Point></Placemark>\n</Document></kml>\n
+  1238739070 alt=100.5 first=1 lat=44.25 lon=-76.5 time=2009-04-03T06:11:10Z
+  1238739120 alt=101 lat=44.26 lon=-76.6 span=1
+  1238739180 alt=101 lat=44.26 lon=-76.6 span=1 time=2009-04-03T06:13:00Z
+  1238739360 lat=44.26 lon=-76.6 time=2009-04-03T06:16:00Z
+  has alt pos
+  flags IsDate
+new
+track <?xml version='1.0' encoding='UTF-8'?>\n<kml xmlns='http://www.opengis.net/kml/2.2' xmlns:gx='http://www.google.com/kml/ext/2.2'>\n<Document><Placemark><open>1</open><gx:Track><altitudeMode>clampToGround</altitudeMode>\n<when>2013-11-13T09:04:31Z</when>\n<gx:coord>-76.5 44.25 100</gx:coord>\n<when>2013-11-13T09:05:31Z</when>\n<gx:coord>-76.6 44.26 0</gx:coord>\n</gx:Track></Placemark></Document></kml>\n
+  1384333471 alt=100 first=1 lat=44.25 lon=-76.5 time=2013-11-13T09:04:31Z
+  1384333531 alt=0 lat=44.26 lon=-76.6 time=2013-11-13T09:05:31Z
+  has alt pos
+  flags IsDate
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2"><Document><Placemark><gx:Track>\n<when>2018-01-01T10:00:00Z</when>\n<when>2018-01-01T10:01:00Z</when>\n<when>2018-01-01T10:02:00Z</when>\n<gx:coord>-80.1 43.1 1000</gx:coord>\n<gx:coord>-80.2 43.2 2000</gx:coord>\n<gx:coord>-80.3 43.3 3000</gx:coord>\n</gx:Track></Placemark></Document></kml>\n
+  1514800800 alt=1000 first=1 lat=43.1 lon=-80.1 time=2018-01-01T10:00:00Z
+  1514800860 alt=2000 lat=43.2 lon=-80.2 time=2018-01-01T10:01:00Z
+  1514800920 alt=3000 lat=43.3 lon=-80.3 time=2018-01-01T10:02:00Z
+  has alt pos
+  flags IsDate
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<kml><Document><Placemark><name>1</name><description><table><tr><td>Time:</td><td>2010-02-03 04:05:06.5</td></tr></table></description>\n<Point><coordinates>7.5,46.5,1000</coordinates></Point></Placemark></Document></kml>\n
+  No track points found in GPS data
+new
+track <?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n<TrainingCenterDatabase><Activities><Activity Sport="Running"><Lap><Track>\n<Trackpoint><Time>2012-03-04T05:06:07Z</Time><Position><LatitudeDegrees>45.1</LatitudeDegrees><LongitudeDegrees>7.6</LongitudeDegrees></Position><AltitudeMeters>239.2</AltitudeMeters><DistanceMeters>0</DistanceMeters></Trackpoint>\n<Trackpoint><Time>2012-03-04T05:06:17Z</Time><Position><LatitudeDegrees>45.2</LatitudeDegrees><LongitudeDegrees>7.7</LongitudeDegrees></Position><AltitudeMeters>240</AltitudeMeters></Trackpoint>\n</Track></Lap></Activity></Activities></TrainingCenterDatabase>\n
+  1330837567 alt=239.2 first=1 lat=45.1 lon=7.6 time=2012-03-04T05:06:07Z
+  1330837577 alt=240 lat=45.2 lon=7.7 time=2012-03-04T05:06:17Z
+  has alt pos
+  flags IsDate
+new
+track <?xml version="1.0" encoding="UTF-8"?>\n<History><Run><Track><Trackpoint><Position><Latitude>42.5</Latitude><Longitude>-71.25</Longitude><Altitude>54.5</Altitude></Position><Time>2005-01-02T03:04:05Z</Time></Trackpoint></Track></Run></History>\n
+  1104635045 alt=54.5 first=1 lat=42.5 lon=-71.25 time=2005-01-02T03:04:05Z
+  has alt pos
+  flags IsDate
+new
+track $GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F\n$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39\n$GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25\n$GPGGA,092205.999,4250.5600,S,14718.5100,E,1,05,1.4,20.7,M,,,,0000*1F\n$GPRMC,092205.999,A,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$PTNTHPR,85.9,N,-0.9,N,0.8,N*HH\n$GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D\n$GPZDA,092207.000,21,12,2000,,*58\n$GPVTG,,,,,,,,*00\n$GNRMC,092230.000,V,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$GNRMC,092231.000,,4250.5700,N,14718.5200,W,,,320170,,*25\n$GNRMC,092232.000,,4250.5700,N,14718.5200,W,,,310170,,*25\n
+  2625752 isDate=1 lat=42.8428333333333 lon=-147.308666666667
+  977390524.999 alt=19.7 first=1 fixtype=3d hdop=24.4 isDate=1 lat=-42.8426483333333 lon=147.308473333333 nsats=04 pdop=2.5 sats=04,05,,09,12,,,24,,,, speed=0.00 track=89.68 vdop=2.1
+  977390525.999 alt=20.7 dir=85.9 hdop=1.4 isDate=1 lat=-42.8426666666667 lon=147.3085 nsats=05 pitch=-0.9 roll=0.8 speed=3.50 track=90.68
+  has alt orient pos track
+  flags IsDate
+new
+track $GPGGA,235958.000,4250.5589,N,14718.5084,W,1,04,24.4,19.7,M,,,,0000*1F\n$GPGGA,235959.500,4250.5600,N,14718.5000,W,1,04,2.4,19.7,M,,,,0000*1F\n$GPGGA,000001.000,4250.5700,N,14718.4900,W,1,,,,M,,,,0000*1F\n$GPGGA,000012.000,.5700,N,8.4900,W,1,3,.5,-19.7,M,,,,0000*1F\n
+  1 lat=42.8428333333333 lon=-147.308166666667
+  86398 alt=19.7 first=1 hdop=24.4 lat=42.8426483333333 lon=-147.308473333333 nsats=04
+  86399.5 alt=19.7 hdop=2.4 lat=42.8426666666667 lon=-147.308333333333 nsats=04
+  has alt pos
+  flags NoDate
+new
+track garbage line\n$PMGNTRK,4415.026,N,07631.091,W,00092,M,185031.06,A,,020409*65\n$PMGNTRK,4415.036,S,07631.191,E,00092,F,185041.06,A,name,020409*65\n$PMGNTRK,4415.046,S,07631.291,E,-10.5,F,185051.06,A,*65\n$PMGNTRK,4415.046,S,07631.291,E,-10.5,F,185151.06,A,*65\n$PMGNTRK,4415.046,S,07631.291,E,-10.5,F,185152.06,A,x,320409*65\n
+  67851.06 alt=-3.2004 lat=-44.2507666666667 lon=76.5215166666667
+  67911.06 alt=-3.2004 lat=-44.2507666666667 lon=76.5215166666667
+  1238698231.06 alt=00092 first=1 isDate=1 lat=44.2504333333333 lon=-76.5181833333333
+  1238698241.06 alt=28.0416 isDate=1 lat=-44.2506 lon=76.51985
+  has alt pos
+  flags IsDate NoDate
+new
+track xx$GPRMC,235958.000,A,4250.5589,N,14718.5084,W,0.00,89.68,311299,,*25\nxx$GPGGA,235958.000,4250.5589,N,14718.5084,W,1,04,24.4,19.7,M,,,,0000*1F\nxx$GPGGA,235959.000,4250.5589,N,14718.5084,W,1,04,24.4,19.7,M,,,,0000*1F\nxx$GPGGA,000000.000,4250.5589,N,14718.5084,W,1,04,24.4,19.7,M,,,,0000*1F\nxx$GPGGA,000030.000,4250.5589,N,14718.5084,W,1,04,24.4,19.7,M,,,,0000*1F\nxx$GPRMC,000040.000,A,4250.5589,N,14718.5084,W,0.00,89.68,010100,,*25\nxx$PTNTHPR,-85.9,N,-0.9,L,0.8,N*HH\nxx$PTNTHPR,85.9,M,1.9,O,0.8,N*HH\n
+  30 alt=19.7 hdop=24.4 lat=42.8426483333333 lon=-147.308473333333 nsats=04
+  946684798 alt=19.7 first=1 hdop=24.4 isDate=1 lat=42.8426483333333 lon=-147.308473333333 nsats=04 speed=0.00 track=89.68
+  946684840 dir=85.9 isDate=1 lat=42.8426483333333 lon=-147.308473333333 pitch=1.9 roll=0.8 speed=0.00 track=89.68
+  has alt orient pos track
+  flags IsDate NoDate
+new
+track $GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D\n$GPRMC,092207.000,A,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$GPGLL,4250.5589,S,14718.5084,E,092216.999,A*2D\n$GPZDA,092217.000,21,12,2000,,*58\n$GPGLL,4250.5589,S,14718.5084,E,235959.0,A*2D\n$GPZDA,000001.000,22,12,2000,,*58\n
+  977390526.999 first=1 isDate=1 lat=-42.8426483333333 lon=147.308473333333 speed=3.50 track=90.68
+  977390536.999 isDate=1 lat=-42.8426483333333 lon=147.308473333333
+  977443199 isDate=1 lat=-42.8426483333333 lon=147.308473333333
+  has pos track
+  flags IsDate
+new
+track AFLA001Flight\nHFDTE020912\nHFPLTPILOT:x\nB2359564531208N00557021EA007670089100207\nB2359594531208S00557021WV007670089100207\nB0000014531208S00557021WA00767-089100207\nB0000024531208S00557021WA007670000000207\n
+  1346630396 alt=00891 first=1 isDate=1 lat=45.5201333333333 lon=5.95035
+  1346630399 isDate=1 lat=-45.5201333333333 lon=-5.95035
+  1346630402 alt=00000 isDate=1 lat=-45.5201333333333 lon=-5.95035
+  has alt pos
+  flags IsDate
+new
+track AXSY001\nHFDTEDATE:020972,01\nB1000004531208N00557021EA007670089100207\nB0959594531218N00557021EA007670089200207\nB0959574531228N00557021EA007670089300207\n
+  84275997 alt=00893 isDate=1 lat=45.5204666666667 lon=5.95035
+  84275999 alt=00892 isDate=1 lat=45.5203 lon=5.95035
+  84276000 alt=00891 first=1 isDate=1 lat=45.5201333333333 lon=5.95035
+  has alt pos
+  flags IsDate
+new
+track AFIL\nB1000004531208N00557021EA007670089100207\nB1000054531218N00557021EA007670089200207\n
+  36000 alt=00891 first=1 lat=45.5201333333333 lon=5.95035
+  36005 alt=00892 lat=45.5203 lon=5.95035
+  has alt pos
+  flags NoDate
+new
+track Winplus header\nTP,D, 44.933666667, -93.186555556, 10/26/2011, 19:07:28, 0\nTP,D, +44.9, -93.2, 10/26/2011, 19:08:28, 0\nTP,A, 44.9, -93.2, 10/26/2011, 19:08:28, 0\nTP,D,44.8,-93.3,1/2/2012,1:2:3, 0\n
+  1319656048 first=1 lat=44.933666667 lon=-93.186555556
+  1319656108 lat=+44.9 lon=-93.2
+  1325466123 lat=44.8 lon=-93.3
+  has pos
+  flags IsDate
+new
+track TP,D, 44.933666667, -93.186555556, 26/10/2011, 19:07:28, 0\n
+  error: Month '25' out of range 0..11
+new
+track   1 0015   18.723675   50.672752  149 169.31 22/04/2015 07:06:55 169.31    8.88   28.07 ypr\n  2 0016   18.723775   50.672852  150 169.41 22/04/2015 07:06:56.5 169.41    8.98   28.17 ypr\n  3 0016   18.723775   50.672852  150 169.41 22/04/2015 07:06 169.41    8.98   28.17 ypr\n  4 0016   18.723775   50.672852  150 169.41 22/04/2015 07:06:57 169.41    8.98   ypr\n
+  1429686415 alt=149 dir=169.31 first=1 lat=18.723675 lon=50.672752 pitch=8.88 roll=28.07 track=169.31
+  1429686416.5 alt=150 dir=169.41 lat=18.723775 lon=50.672852 pitch=8.98 roll=28.17 track=169.41
+  has alt orient pos track
+  flags IsDate
+new
+track $V02\n1763366400,A,45.123456,-75.654321,27110,1500,0,0,0\n1763366401.5,A,45.123556,-75.654421,27120,1600,0,0,0\n1763366402,V,45.123556,-75.654421,27120,1600,0,0,0\n17633664,A,45.123556,-75.654421,27120,1600,0,0,0\n
+  1763366400 first=1 lat=45.123456 lon=-75.654321 speed=54 track=271.1
+  1763366401.5 lat=45.123556 lon=-75.654421 speed=57.6 track=271.2
+  has pos track
+  flags IsDate
+new
+track Date,Time,Latitude,Longitude,Altitude,Heading,Pitch,Roll,Speed (km/h),Other\n26/10/2011,12:00:00.5,51.5,-0.12,35.5,180,1,-2,50,x\n26/10/2011,12:00:10,51.6,-0.13,36.5,190,,-3,55,y\n2011-10-26,12:00:20+02:00,"51 deg 30' 10.5"" N",0 deg 7' 12" W,37.5,,,,,\n2011.10.26,12:00:30-0530,51.6,-0.13\n111026,120040,51.7,-0.14,1\nbad,12:00:50,51.7,-0.14,1\n26/10/2011,bad,51.7,-0.14,1\n
+  1319623220 alt=37.5 lat=51.5029166666667 lon=-0.12
+  1319630400.5 alt=35.5 first=1 lat=51.5 lon=-0.12 pitch=1 roll=-2 speed=26.9978401727862 track=180
+  1319630410 alt=36.5 lat=51.6 lon=-0.13 track=190
+  1319630440 alt=1 lat=51.7 lon=-0.14
+  1319650230 lat=51.6 lon=-0.13
+  has alt orient pitch pos roll speed track
+  flags IsDate
+new
+track INDEX,TAG,DATE,TIME,LATITUDE N/S,LONGITUDE E/W,HEIGHT,SPEED,HEADING,VOX\n1,T,110622,151515,43.123456N,079.123456W,100,36,180,\n2,T,110622,151520,43.123556N,079.123556W,101,72,181,\n
+  1308755715 alt=100 first=1 lat=43.123456 lon=-79.123456 speed=19.438444924406 track=180
+  1308755720 alt=101 lat=43.123556 lon=-79.123556 speed=38.8768898488121 track=181
+  has alt pos speed track
+  flags IsDate
+new
+track Date\tTime\tLat\tLon\tSpeed (m/s)\n26/10/2011\t12:00:00\t51.5\t-0.12\t10\n
+  No track points found in GPS data
+new
+track \xef\xbb\xbfDate,Time,Lat,Lon,Speed (mph)\r\n26/10/2011,12:00:00,51.5,-0.12,10\r\n26/10/2011,12:00:10,51.6,-0.13,20\r\n
+  1319630400 first=1 lat=51.5 lon=-0.12 speed=8.68976241918425
+  1319630410 lat=51.6 lon=-0.13 speed=17.3795248383685
+  has pos speed
+  flags IsDate
+new
+track Time(seconds),Time(text),Latitude,Longitude,FlightMode,Altitude(m),Speed(m/s),Heading,Pitch,Roll\n0,0m 0s,42.1,-71.1,P-GPS,1.5,0,10,1,2\n0.1,0m 0.1s,42.2,-71.2,P-GPS,2.5,1,20,2,3\n0.2,0m 0.2s,42.3,-71.3,P-GPS,3.5,0,30,3,4\n
+  Error getting start time from file name for DJI CSV track file
+new
+track {\n  "timelineObjects": [{\n    "activitySegment": {\n      "startLocation": { "latitudeE7": 451234567, "longitudeE7": -756543210 },\n      "waypointPath": { "waypoints": [{\n          "latE7": 451234567,\n          "lngE7": -756543210\n        }] },\n      "simplifiedRawPath": { "points": [{\n          "latE7": 451244567,\n          "lngE7": -756553210,\n          "accuracyMeters": 20,\n          "timestamp": "2022-11-07T18:00:20.123Z"\n        }, {\n          "latE7": 451254567,\n          "lngE7": -756563210,\n          "accuracyMeters": 20,\n          "timestamp": "2022-11-07T18:00:10Z"\n        }] }\n    }\n  }]\n}\n
+  1667844010 first=1 lat=45.1254567 lon=-75.656321
+  1667844020.123 lat=45.1244567 lon=-75.655321
+  has pos
+  flags IsDate
+  warning: Argument "451234567, "longitudeE7": -756543210 }" isn't numeric in multiplication (*)
+new
+track {\n  "locations": [{\n    "latitudeE7": 451234567,\n    "longitudeE7": -756543210,\n    "accuracy": 20,\n    "timestamp": "2022-11-07T18:00:20.123Z"\n  }, {\n    "latitudeE7": 451234667,\n    "longitudeE7": -756543310,\n    "timestamp": "2022-11-07T18:01:20"\n  }, {\n    "latitudeE7": 0,\n    "longitudeE7": -756543310,\n    "timestamp": "2022-11-07T18:02:20Z"\n  }]\n}\n
+  1667844020.123 first=1 lat=45.1234567 lon=-75.654321
+  1667844080 lat=45.1234667 lon=-75.654331
+  has pos
+  flags IsDate
+new
+track [\n  {\n    "endTime" : "2024-10-30T10:00:00.000-04:00",\n    "startTime" : "2024-10-30T08:00:00.000-04:00",\n    "timelinePath" : [\n      {\n        "point" : "geo:45.123456,-75.654321",\n        "durationMinutesOffsetFromStartTime" : "5"\n      },\n      {\n        "point" : "geo:45.123556,-75.654421",\n        "durationMinutesOffsetFromStartTime" : "10"\n      }\n    ]\n  }\n]\n
+  1730289900 first=1 lat=45.123456 lon=-75.654321
+  1730290200 lat=45.123556 lon=-75.654421
+  has pos
+  flags IsDate
+new
+track {\n  "semanticSegments": [\n    {\n      "startTime": "2024-10-30T08:00:00.000-04:00",\n      "endTime": "2024-10-30T10:00:00.000-04:00",\n      "timelinePath": [\n        {\n          "point": "45.123456\xc2\xb0, -75.654321\xc2\xb0",\n          "time": "2024-10-30T08:05:00.000-04:00"\n        },\n        {\n          "point": "45.123556\xc2\xb0, -75.654421\xc2\xb0",\n          "time": "2024-10-30T08:15:00.000-04:00"\n        }\n      ]\n    }\n  ]\n}\n
+  1730289900 first=1 lat=45.123456 lon=-75.654321
+  1730290500 lat=45.123556 lon=-75.654421
+  has pos
+  flags IsDate
+new
+track line 1\nline 2\n
+  No track points found in GPS data
+new
+track line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\nline 21\nline 22\nline 23\nline 24\nline 25\nline 26\nline 27\nline 28\nline 29\nline 30\nline 31\nline 32\nline 33\nline 34\nline 35\nline 36\nline 37\nline 38\nline 39\nline 40\nline 41\nline 42\nline 43\nline 44\nline 45\nline 46\nline 47\nline 48\nline 49\nline 50\nline 51\nline 52\nline 53\nline 54\nline 55\nline 56\nline 57\nline 58\nline 59\n$GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F\n$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39\n$GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25\n$GPGGA,092205.999,4250.5600,S,14718.5100,E,1,05,1.4,20.7,M,,,,0000*1F\n$GPRMC,092205.999,A,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$PTNTHPR,85.9,N,-0.9,N,0.8,N*HH\n$GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D\n$GPZDA,092207.000,21,12,2000,,*58\n$GPVTG,,,,,,,,*00\n$GNRMC,092230.000,V,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$GNRMC,092231.000,,4250.5700,N,14718.5200,W,,,320170,,*25\n$GNRMC,092232.000,,4250.5700,N,14718.5200,W,,,310170,,*25\n
+  No track points found in GPS data
+new
+track \xff\xfe<\x00?\x00x\x00m\x00l\x00\n\x00
+  ExifTool doesn't yet read UTF16-format track logs
+new
+opt CSVDelim ;
+track Date;Time;Latitude;Longitude;Pitch\n26/10/2011;12:00:00;51.5;-0.12;1\n26/10/2011;12:00:10;51.6;-0.13;2\n
+  1319630400 first=1 lat=51.5 lon=-0.12 pitch=1
+  1319630410 lat=51.6 lon=-0.13 pitch=2
+  has orient pitch pos
+  flags IsDate
+new
+opt GeoUserTag XMP:Title=foo, Label=baz,Keywords=bar,Title=time
+track <?xml version="1.0"?>\n<gpx><trk><trkseg>\n<trkpt lat="51.5" lon="-0.12" foo="1"><time>2011-10-26T12:00:00Z</time><bar>two</bar><x:Baz>3</x:Baz></trkpt>\n<trkpt lat="51.6" lon="-0.13" foo="2"><time>2011-10-26T12:00:10Z</time><bar>four</bar><x:Baz>5</x:Baz></trkpt>\n</trkseg></trk></gpx>\n
+  1319630400 _Keywords=two _Label=3 _XMP:Title=1 first=1 lat=51.5 lon=-0.12 time=2011-10-26T12:00:00Z
+  1319630410 _Keywords=four _Label=5 _XMP:Title=2 lat=51.6 lon=-0.13 time=2011-10-26T12:00:10Z
+  has pos
+  flags IsDate
+new
+opt GeoMaxHDOP 2
+track $GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F\n$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39\n$GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25\n$GPGGA,092205.999,4250.5600,S,14718.5100,E,1,05,1.4,20.7,M,,,,0000*1F\n$GPRMC,092205.999,A,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$PTNTHPR,85.9,N,-0.9,N,0.8,N*HH\n$GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D\n$GPZDA,092207.000,21,12,2000,,*58\n$GPVTG,,,,,,,,*00\n$GNRMC,092230.000,V,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$GNRMC,092231.000,,4250.5700,N,14718.5200,W,,,320170,,*25\n$GNRMC,092232.000,,4250.5700,N,14718.5200,W,,,310170,,*25\n
+  2625752 isDate=1 lat=42.8428333333333 lon=-147.308666666667
+  977390525.999 alt=20.7 dir=85.9 first=1 hdop=1.4 isDate=1 lat=-42.8426666666667 lon=147.3085 nsats=05 pitch=-0.9 roll=0.8 speed=3.50 track=90.68
+  has alt orient pos track
+  flags IsDate
+opt GeoMaxHDOP
+opt GeoMinSats 9
+track $GPGGA,092204.999,4250.5589,S,14718.5084,E,1,04,24.4,19.7,M,,,,0000*1F\n$GPGSA,A,3,04,05,,09,12,,,24,,,,,2.5,1.3,2.1*39\n$GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25\n$GPGGA,092205.999,4250.5600,S,14718.5100,E,1,05,1.4,20.7,M,,,,0000*1F\n$GPRMC,092205.999,A,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$PTNTHPR,85.9,N,-0.9,N,0.8,N*HH\n$GPGLL,4250.5589,S,14718.5084,E,092206.999,A*2D\n$GPZDA,092207.000,21,12,2000,,*58\n$GPVTG,,,,,,,,*00\n$GNRMC,092230.000,V,4250.5600,S,14718.5100,E,3.50,90.68,211200,,*25\n$GNRMC,092231.000,,4250.5700,N,14718.5200,W,,,320170,,*25\n$GNRMC,092232.000,,4250.5700,N,14718.5200,W,,,310170,,*25\n
+  2625752 first=1 isDate=1 lat=42.8428333333333 lon=-147.308666666667
+  has alt orient pos track
+  flags IsDate
+track DATETIMEONLY
+  has pos
+  flags DateTimeOnly IsDate
+track nosuch
+  Error opening GPS file 'nosuch'
+
+# ---- time synchronization ----
+new
+sync 0
+  0
+sync 5
+  5
+sync -5
+  -5
+sync 1:30
+  90
+sync -1:02:03.5
+  -3723.5
+sync -2 03:04:05
+  -183845
+sync .5
+  0.5
+sync 5.
+  5
+sync abc
+  undef
+  warning: Invalid value (please refer to geotag documentation)
+sync 1 2 3 4 5
+  183845
+sync x@y
+  undef
+  warning: Invalid image time 'y'
+sync @12:00:00
+  43200
+sync 12:00:00@
+  undef
+  warning: Invalid image time ''
+
+# ---- searches in the geolocation database ----
+new
+entry 0
+  Puerto Williams|Region of Magallanes|Provincia Ant\xc3\xa1rtica Chilena|CL|Chile|America/Santiago|PPLA2|2000|-54.9335|-67.6095|Seat of a Second-order Administrative Division
+entry 119189 en
+  Longyearbyen|Svalbard|Spitsbergen|SJ|Svalbard and Jan Mayen|Arctic/Longyearbyen|PPLC|2400|78.2233|15.6469|Capital of a Political Entity
+entry 119190
+  none
+entry 100 fr
+  Waitangi|Chatham Islands||NZ|New Zealand|Pacific/Chatham|PPLA|140|-43.9536|-176.5596|Seat of a First-order Administrative Division
+entry 4711 de
+  Clear Island Waters|Queensland|Gold Coast|AU|Australia|Australia/Brisbane|PPLX|4100|-28.0531|153.3980|Section of Populated Place
+geo 0,0
+  16833
+  575.36/338
+geo 90,0
+  119189
+  1309.49/127
+geo -90,180
+  0
+  3899.22/106
+geo 89.9999,-179.9999
+  119189
+  1309.52/307
+geo 44.05,-79.46
+  79327
+  0.49/270
+geo 44.05 N 79.46 W
+  79327
+  0.49/270
+geo 44.05 North 79.46 West
+  79327
+  0.49/270
+geo -44.05 S -79.46 E
+  185
+  481.81/82
+geo 44.05,-79.46,num=5
+  79327 79190 79445 79495 79193
+  0.49/270 5.58/187 5.92/23 11.29/302 12.77/109
+geo 44.05,-79.46,12.5
+  79327
+  0.49/270
+geo .5,.5
+  none
+  warning: No such city in Geolocation database
+geo 
+  none
+  warning: Insufficient information to determine geolocation
+geo both
+  none
+  warning: Insufficient information to determine geolocation
+geo num=2
+  none
+  warning: Insufficient information to determine geolocation
+geo nosuchcity
+  none
+  warning: No such city in Geolocation database
+geo 44.05-79.46
+  none
+  warning: No such city in Geolocation database
+geo Kingston
+  34401 79755 73638 71639 73811 4921 190 72350 75952 57656 1553 82103 93091 65972
+geo KINGSTON,ca,Ontario
+  79755
+geo Kingston,Ontario,both
+  79755
+geo Kingston,Ontario,45.4,-75.7,both
+  83890
+  0.89/68
+geo Kingston,Ontario,45.4,-75.7
+  83890
+  0.89/68
+geo Kingston,/ont/i
+  79755
+  warning: Use of uninitialized value $2 in hash element
+geo Kingston,-re/ont/i
+  34401 73638 71639 73811 4921 190 72350 75952 57656 1553 82103 93091 65972
+geo ci/^Kingston$/
+  34401 79755 73638 71639 73811 4921 190 72350 75952 57656 1553 82103 93091 65972
+geo co/^Can/,-ci/ing/,ci/^Kin/
+  105803 79635 112189 106884
+geo -sr/^F/,re/^Ontario$/,ci/^K/
+  77409 83410 74071 78285 79816 78080 78394 100371 83507 78226 78081 79007 99354 94529 79109 79635 109498 77472
+geo xx/foo/,Kingston
+  34401 79755 73638 71639 73811 4921 190 72350 75952 57656 1553 82103 93091 65972
+geo /foo/x
+  none
+  warning: No such city in Geolocation database
+geo /(/
+  none
+  warning: Unmatched ( in regex; marked by <-- HERE in m/( <-- HERE /
+geo -/a/,-/e/,-/i/,-/o/
+  45428 45618
+  warning: Use of uninitialized value $2 in hash element
+  warning: Use of uninitialized value $2 in hash element
+  warning: Use of uninitialized value $2 in hash element
+  warning: Use of uninitialized value $2 in hash element
+geo Paris,TX
+  none
+  warning: No such city in Geolocation database
+geo M\xc3\xbcnchen
+  none
+  warning: No such city in Geolocation database
+geo Qu\xc3\xa9bec
+  89305
+geo San Jose,CR,num=3
+  none
+  warning: No such city in Geolocation database
+geo 10.0,-84.0,San Jose,both
+  34731
+  1035.88/331
+geo /^Springfield$/,both,40,-90,num=12
+  66332 60277 58780 74577 61297 79785 60722 51379 48571 69467 74072 76949
+  37.55/119 421.85/230 473.89/138 475.01/63 487.19/115 624.72/311 1130.81/261 1150.92/130 1165.05/156 1328.77/84 1475.85/79 1497.91/75
+  warning: Use of uninitialized value $2 in hash element
+geo 40,-90,num=3
+  66332 60277 58780
+  37.55/119 421.85/230 473.89/138
+geo 55 37,Moscow,both
+  115152
+  92.29/39
+opt GeolocMinPop 1e6
+geo 44,-76
+  115152
+  7301.94/50
+geo Kingston
+  none
+  warning: No such city in Geolocation database
+geo 0,0,num=3
+  17628 18434 17370
+  618.19/358 694.83/11 742.91/323
+opt GeolocMinPop
+opt GeolocMaxDist 10
+geo 44,-76
+  79138
+  7.67/106
+geo 0,0
+  none
+  warning: No suitable location in Geolocation database
+geo 45.4,-75.7,num=4
+  83890 83930 83827 83949
+  0.89/68 1.25/9 1.32/122 1.74/13
+opt GeolocMaxDist
+opt GeolocFeature PPLC, ppla
+geo 44,-76
+  83930
+  158.70/12
+geo Ottawa
+  83930
+opt GeolocFeature -PPL,PPLX
+geo 44,-76
+  79138
+  7.67/106
+geo Toronto,num=2
+  78079 78562
+  0.00/0 12.68/352
+opt GeolocFeature NOSUCH
+geo 44,-76
+  none
+  warning: No suitable location in Geolocation database
+opt GeolocFeature
+opt GeolocAltNames 1
+geo Moscou
+  none
+  warning: No such city in Geolocation database
+geo Ville de Qu\xc3\xa9bec
+  none
+  warning: No such city in Geolocation database
+geo Lutetia
+  none
+  warning: No such city in Geolocation database
+sort City
+  1
+entry 0 en 1
+  'A'ala|Hawaii|Honolulu County|US|United States|Pacific/Honolulu|PPLX|4300|21.3154|-157.8629|Section of Populated Place
+geo San Jose,CR,num=4
+  none
+  warning: No such city in Geolocation database
+sort Country
+  1
+entry 119189 en 1
+  Zvishavane|Masvingo Province||ZW|Zimbabwe|Africa/Harare|PPL|60000|-20.3268|30.0665|Populated Place
+sort Other
+  0
+sort Latitude
+  1
+entry 0 en 1
+  Puerto Williams|Region of Magallanes|Provincia Ant\xc3\xa1rtica Chilena|CL|Chile|America/Santiago|PPLA2|2000|-54.9335|-67.6095|Seat of a Second-order Administrative Division
+geo 44,-76
+  79138
+  7.67/106
+add Test City|Test Region|Test Sub|CA|Canada|America/Toronto|PPLX section|1234567|44.5|-76.5|Alt One,Alt Two
+  1
+add X|r|s|CAN|Canada|z|PPL|1|2|3
+  0
+  warning: Country code 'CAN' is not 2 characters
+add X|r|s|CA
+  0
+  warning: Too few arguments in X definition (check for updated format)
+add Newland City|New Region|New Sub|ZZ|Newland|Newland/Zone|NEWF brand new|99.6|0|0|One,Two|Three
+  1
+entry 119190
+  Test City|Test Region|Test Sub|CA|Canada|America/Toronto|PPLX|1200000|44.5000|-76.4999|section
+entry 119191
+  Newland City|New Region|New Sub|ZZ|Newland|Newland/Zone|NEWF|100|0.0000|0.0000|brand new
+entry 119192
+  none
+geo test city
+  119190
+geo 44.5,-76.5
+  119190
+  0.00/0
+geo Three
+  119191
+geo 0,0
+  119191
+  0.00/0
+
+# ---- plots ----
+new
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+new
+plot type=scatter
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3610 c1eb31fb4d8f9ff2bb2af9c65eaa9f0c
+new
+plot type=hist
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3597 44c4306990c26cc94ef91885ef44d1a0
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot type=hist,multi
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  9768 4b1a9fdf0daf0f218c038e9f60926f8f
+new
+plot multi=2
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  5320 4e3dc4735640dcd3404d09c162d39195
+new
+plot type=scatter,multi=2-1
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3667 38c60ae8aea87f4e5fd4edf86c190599
+new
+plot multi=1-2,style=marker
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  6643 bc06c6655c5e31fb12cbbbfd0f57e5bd
+new
+plot style=line+marker
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4345 8e431d66e468160bfdc9992a81b87340
+new
+plot style=point
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4357 3297bbba48a0d401436daa003c27dd5b
+new
+plot style=marker+fill
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4441 db2c9819f59f1c9f7e65e7a2a8e01d2f
+new
+plot style=fill,type=hist
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3599 eb0d36e502c076b1ea6c6f3a91a1fec9
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot style=line+fill,type=hist
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3597 44c4306990c26cc94ef91885ef44d1a0
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot size=400x300
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  2180 64c7f4a0623de73aa27f5ff35612cff2
+new
+plot size=50x50
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  322 e34ca94f2349081e458569050894c96a
+  Error: Invalid plot size
+new
+plot margin=10 20 30 40,legend=-100x20,txtpad=0x5,linespacing=12
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3643 073188bcd2e1cfa15edf5bd1b5152d51
+new
+plot cols=blue/none/#ff0000,style=m
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4372 5caddb0ab91f4b83d8eedbd836679dd5
+new
+plot marks=s-f/t--red/c-f-green-80,style=l+m
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4397 ddbce443af098942a80f5f86ace378ae
+new
+plot marks=foo,style=m
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  4363 4c65ec553c8585d6fa2b799a30b000ba
+  Warn: Invalid marker name
+new
+plot stroke=2,grid=none,text=blue,bkg=white
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3669 4dafead6dc73a84e3fae843da241ae52
+new
+plot title=a & b <c>,xlabel=&#65;&lt;,ylabel=
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3738 e1cefb192df0bd4b40d1f0eb92808257
+new
+plot nbins=5,type=h
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  2518 c1e8598e92db2ed7dd3576b65c4a614a
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot nbins=0,type=h
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  326 aa708e5f35d5866abe88cbf9a6d3b5f1
+  Error: Invalid number of histogram bins
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot xmin=0,xmax=2,ymin=-10,ymax=20
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3272 4e3eec4653d7cc0dedf89c38396cee9c
+new
+plot type=s,xmin=2,xmax=2
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3177 e2d6ff5f5a29879e75c2a7fa4fff2524
+new
+plot ymin=5,ymax=5
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3563 e166dd0477d437dec4d7877c1c47e505
+new
+plot type=h,xmin=1,xmax=3
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3602 f88a19e31e373940221d56de4b72ea1f
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot split
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+new
+plot foo=bar
+points A=1\tB=2\tC=3.5
+points A=2\tB=4\tC=1.5
+points A=3\tB=8\tC=-2.5
+points A=5\tB=16\tC=0
+draw
+  3624 c62d4471ddb03c6b81fa8c7b9a8cc823
+new
+points A=1,2,x,4\tB=[3|4|5
+points A=7
+points B=1.5e3 mm\tA=5\tC=-1e-9
+draw
+  3900 37ea71e08347470bcabefc09d55b9d96
+new
+points A=abc
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+points A=1e10
+points A=1e10
+draw
+  2860 2b9e41a9fbde0581b01c3353c66a2a65
+new
+plot type=s
+points A=1,2,x,4\tB=[3|4|5
+points A=7
+points B=1.5e3 mm\tA=5\tC=-1e-9
+draw
+  3468 2d7f2a8a535827391efef22b2731200e
+new
+plot type=s
+points A=abc
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+plot type=s
+points A=1e10
+points A=1e10
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+plot type=h
+points A=1,2,x,4\tB=[3|4|5
+points A=7
+points B=1.5e3 mm\tA=5\tC=-1e-9
+draw
+  3051 62d24e39b66165d967253075608d625d
+  Warn: Use the Multi setting to make a separate histogram for each dataset
+new
+plot type=h
+points A=abc
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+plot type=h
+points A=1e10
+points A=1e10
+draw
+  3270 8a4c19a2ce56fd52dc0e55b6ce5a4bee
+new
+plot split
+points A=1,2,x,4\tB=[3|4|5
+points A=7
+points B=1.5e3 mm\tA=5\tC=-1e-9
+draw
+  3841 e22f14bdc2f8c66762b3731efaa911bc
+new
+plot split
+points A=abc
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+plot split
+points A=1e10
+points A=1e10
+draw
+  2860 2b9e41a9fbde0581b01c3353c66a2a65
+new
+plot split=2,type=s
+points A=1,2,x,4\tB=[3|4|5
+points A=7
+points B=1.5e3 mm\tA=5\tC=-1e-9
+draw
+  3548 a52f2739a4992195b83b3f9b2f63539e
+new
+plot split=2,type=s
+points A=abc
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+plot split=2,type=s
+points A=1e10
+points A=1e10
+draw
+  0 d41d8cd98f00b204e9800998ecf8427e
+  Error: Nothing to plot
+new
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+draw
+  5723 f2fe1cad4a95f1470d9af9c6bac2ffbd
+  Warn: Too many variables to plot all of them
+new
+plot type=s,style=m
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+draw
+  11072 8b4f8a660454ae7504f3e212945f994a
+  Warn: Too many variables to plot all of them
+new
+plot type=h,multi=4
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+draw
+  35673 5f0bff7fea3f7a383240d2093ec65c9a
+  Warn: Too many variables to plot all of them
+new
+plot cols=red blue,marks=s c t
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+points T1=1\tT2=4\tT3=9\tT4=16\tT5=8\tT6=2\tT7=15\tT8=13\tT9=13\tT10=15\tT11=2\tT12=8\tT13=16\tT14=9\tT15=4\tT16=1\tT17=0\tT18=1\tT19=4\tT20=9\tT21=16\tT22=8\tT23=2\tT24=15\tT25=13
+draw
+  5721 b81227292743bc2c69d7f47d01f17ff2
+  Warn: Too many variables to plot all of them

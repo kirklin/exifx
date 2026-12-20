@@ -175,7 +175,7 @@ type Fields<'a> = [&'a [u8]; 6];
 /// The arguments of the functions of `Time::Local`.
 fn local_args(f: Fields) -> [Sv; 6] {
     let mut args = f.map(Sv::from);
-    args[4] = num::sub(&args[4], &Sv::Int(1));
+    args[4] = num::sub(&num::numify_warn(&args[4], "subtraction (-)"), &Sv::Int(1));
     args
 }
 
