@@ -28,7 +28,8 @@ Usage: cargo xtask conform [OPTIONS]
       --baseline FILE  fail if a test in this list doesn't pass any more, instead of on any failure
       --bin FILE       program to test (built from the workspace by default)
       --release        test the release build
-  -j, --jobs N         number of tests to run at the same time
+  -j, --jobs N         number of tests to run at the same time (default: EXIFX_JOBS,
+                       or the number of processors)
       --list           list the option sets and cases
       --refresh        run ExifTool again for the selected tests
 
@@ -159,7 +160,7 @@ fn parse(args: &[String]) -> Option<Opts> {
         baseline: None,
         bin: None,
         release: false,
-        jobs: std::thread::available_parallelism().map_or(4, |n| n.get()),
+        jobs: util::jobs(),
         list: false,
         refresh: false,
     };

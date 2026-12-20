@@ -52,3 +52,9 @@ pub fn files_below(dir: &Path) -> Vec<PathBuf> {
     out.sort();
     out
 }
+
+/// Number of processes to run at the same time: `EXIFX_JOBS`, or the number of processors.
+pub fn jobs() -> usize {
+    let n = std::env::var("EXIFX_JOBS").ok().and_then(|s| s.parse().ok());
+    n.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+}
