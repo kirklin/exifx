@@ -145,7 +145,8 @@ my $icc = image('ICC_Profile.icc');
     my $path = "C:\\Profil\xe9 1.icc\0\0";
     put('BMP_v5_link.bmp', $v5->('KNIL', 1, 188, length $path, $path));
     put('BMP_v5_mbed.bmp', $v5->('DEBM', 2, 188, length $icc, $icc));
-    put('BMP_v5_mbed_cut.bmp', $v5->('DEBM', 3, 188, length $icc, substr $icc, 0, 500));
+    put('BMP_v5_mbed_cut.bmp', $v5->('DEBM', 3, 188, length $icc, substr $icc, 0, 300));
+    put('BMP_v5_link_cut.bmp', $v5->('KNIL', 1, 188, 99, $path));
     put('BMP_v5_zero.bmp', $v5->('DEBM', 2, 188, 0, ''));
     put_cut('BMP_cut.bmp', $bmp->($v3->(40, 20, 10, 0, 16, 0, 0)), 17, 30, 54);
     put('BMP_bad.bmp', $bmp->($v3->(39, 20, 10, 0, 16, 0, 0)));
@@ -648,6 +649,9 @@ END
         "LONG    = 'first part &'", "CONTINUE  'second part &' / comment", "CONTINUE  'third'",
         "LONG2   = 'not continued&'", "LONG3   = 'x&'", "CONTINUE  5", "CONTINUE  'end&'", "END", "AFTER   = 1"));
     put('FITS_continue.fits', $fits->("CONTINUE  'x'", "A       = 'b&'", "COMMENT c", "B       = 'x&'"));
+    put('FITS_continue2.fits', $fits->("LONG    = 'first &' / comment", "CONTINUE  'second ''quoted'' &' / comment", "CONTINUE  'end  ' / comment", "A       = 'a&'",
+        "CONTINUE  no quote", "CONTINUE  'b'", "C       = 'c&'", "CONTINUE", "D       = 'd&'", "CONTINUE  ''", "E       = '&'", "CONTINUE  '&'",
+        "CONTINUE  'e&f'", "CONTINUE  'g'", "F       = 'f&'", "CONTINUE  no quote", "END"));
     put('FITS_format.fits', $fits->("lower   = 1", "B       = 2"));
     put('FITS_cut.fits', substr $fits->("NAXIS   = 1", "B       = 2"), 0, 200);
     put('FITS_false.fits', pack 'A80', 'SIMPLE  =                    F');
@@ -1185,6 +1189,10 @@ sub any_jpeg {
     put('Valid_order.jpg', any_jpeg($exif->('MM', '', [ [ 0x110, 2, "Model\0" ], [ 0x10f, 2, "Maker\0" ], [ 0x10f, 2, "Again\0" ], [ 0x8769, 'ifd', [ @ok[4, 3, 2, 1, 0] ] ] ])));
     put('Valid_unknown.jpg', any_jpeg($dirs->([ [ 0x10f, 2, "Maker\0" ], [ 0x9999, 3, 1 ], [ 0xfe00, 3, 1 ] ], [ @ok, [ 0xc000, 3, 5 ], [ 0xfde8, 2, "text\0" ] ],
         [ [ 0, 1, "\2\3\0\0" ], [ 0x55, 3, 1 ] ])));
+    # tags of other directories
+    my @other = ([ 0xfe, 4, 0 ], [ 0x107, 3, 1 ], [ 0x11e, 5, 1, 1 ], [ 0x120, 4, 1 ], [ 0x140, 3, 1, 2, 3 ], [ 0x828e, 1, "\1\2\0\1" ], [ 0x830e, 12, 1, 2, 3 ],
+        [ 0x9c9b, 1, "a\0\0\0" ], [ 0xc615, 2, "Camera\0" ], [ 0xc640, 3, 1 ], [ 0xcd49, 11, 1.5 ]);
+    put('Valid_other_ifd.jpg', any_jpeg($dirs->([ [ 0x10f, 2, "Maker\0" ], [ 0x829a, 5, 1, 100 ], [ 0x1001, 3, 16 ], [ 0xa002, 3, 16 ] ], [ sort { $$a[0] <=> $$b[0] } @ok, @other ])));
     put('Valid_undef.jpg', any_jpeg($dirs->([ [ 0x11a, 5, 0, 0 ], [ 0x11b, 5, 1, 0 ] ], [ [ 0x829a, 5, 0, 0 ], @ok ], [ [ 0, 1, "\2\3\0\0" ], [ 6, 5, 0, 0 ] ])));
     my $n = 0;
     foreach ([ 0, 50 ], [ 8, 0 ], [ 5000, 50 ], [ 0xffffffff, 1 ], [ 100, 5000 ], [ 8, 50 ]) {
@@ -1206,6 +1214,7 @@ sub any_jpeg {
         { 0x106 => [ 3, 3 ] }, { 0x106 => [ 3, 3 ], 0x140 => [ 3, (1) x 768 ] }, { 0x106 => [ 3, 3 ], 0x140 => [ 3, (1) x 48 ], 0x102 => [ 3, 4 ] }, { 0x140 => [ 3, (1) x 768 ] },
         { 0x201 => [ 4, 8 ], 0x202 => [ 4, 50 ] }, { 0x128 => [ 3, 5 ] }, { 0x116 => 0 }, { 0x142 => [ 3, 16 ], 0x143 => [ 3, 16 ], 0x144 => [ 4, 8 ], 0x145 => [ 4, 100 ], 0x111 => 0, 0x117 => 0 },
         { 0x8769 => [ 'ifd', [ [ 0x9000, 7, '0230' ], [ 0x9101, 7, "\1\2\3\0" ], [ 0xa002, 4, 10 ] ] ] }, { 0xc612 => [ 1, "\1\4\0\0" ], 0xc614 => [ 2, "Camera\0" ], 0xc640 => [ 3, 1 ], 0xc621 => [ 5, 1, 1 ] },
+        { 0xa102 => [ 3, 1 ], 0xa101 => [ 3, 2 ] }, { 0x106 => [ 3, 3 ], 0x140 => [ 3, (1) x 30 ] }, { 0x1001 => [ 3, 5 ], 0xa003 => [ 3, 9 ], 0x9000 => [ 7, '0230' ] },
         { 0x14a => [ 'ifd', [ image_tags(0x111 => [ 4, 9000 ]) ], [ image_tags() ] ] }, { 0x8825 => [ 'ifd', [ [ 0, 1, "\2\3\0\0" ] ] ], 0x9c9b => [ 1, "a\0b\0\0\0" ], 0x2bc => [ 7, xmp() ] })
     {
         put('Valid_tiff' . $n++ . '.tif', $tiff->(%$_));
