@@ -413,3 +413,15 @@ exiftool -o c.dng -v2 '-PreviewImage<=p.jpg' a.dng
 exiftool -o d.dng -v2 '-SubIFD1:PreviewImage<=p.jpg' '-JpgFromRaw<=p.jpg' a.dng
 exiftool -o e.jpg -tagsfromfile a.dng -all:all -unsafe $IMAGES/Writer.jpg
 exiftool -a -G1 -s e.jpg | grep -v File
+
+### mrw-verbose
+# Segments that don't change are written in another way with -v3, because of a mistake
+exiftool -o a.mrw -Artist=x $IMAGES/Minolta.mrw
+exiftool -v2 -o b.mrw -Artist=x $IMAGES/Minolta.mrw
+exiftool -v3 -o c.mrw -Artist=x $IMAGES/Minolta.mrw
+
+### pentax-shutter-count
+cp $IMAGES/Pentax.jpg a.jpg
+exiftool -o b.jpg -ShutterCount= a.jpg
+exiftool -o c.jpg -ShutterCount=1234 a.jpg
+exiftool -ShutterCount b.jpg c.jpg

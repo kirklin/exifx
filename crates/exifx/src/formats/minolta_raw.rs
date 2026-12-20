@@ -111,7 +111,7 @@ fn read_segments(et: &mut ExifTool, raf: &Raf, end: i64, mut out: Option<&mut Ve
     let main = table("MinoltaRaw::Main");
     let mut pos = raf.tell();
     while pos < end {
-        let header = raf.read_exact(8)?;
+        let mut header = raf.read_exact(8)?;
         pos += 8;
         let id = header.slice(..4);
         let len = get32u(&header, 4);
@@ -122,6 +122,8 @@ fn read_segments(et: &mut ExifTool, raf: &Raf, end: i64, mut out: Option<&mut Ve
                 let data = raf.read_exact(len)?;
                 raf.seek(pos, 0);
                 et.verbose_dump(&data, DumpOpts::default());
+                // (because of a mistake, this replaces the header of segments that don't change)
+                header = data;
             }
         }
         let tag = et.get_tag_info(main, &id).filter(|t| t.sub_dir().is_some());

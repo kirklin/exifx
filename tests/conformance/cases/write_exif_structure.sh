@@ -501,3 +501,35 @@ exiftool -o l.jpg -Artist=x k.jpg
 exiftool -o m.jpg -m -Artist=x k.jpg
 exiftool -o n.jpg -v2 -ThumbnailImage= k.jpg
 exiftool -o o.jpg -v2 '-ThumbnailImage<=p.jpg' k.jpg
+
+### maker-note-count
+# A wrong number of entries is corrected in the data, so the EXIF block and copies are correct
+perl $TOOLS/tiff.pl a.jpg 'II
+jpeg
+ifd IFD0
+0x10f string Canon
+0x110 string "Canon EOS 10D"
+0x8769 int32u @ExifIFD
+ifd ExifIFD
+0x927c !undef[38] @maker
+ifd maker next=none count=40
+0x10 int32u 0x80000001
+0x15 int32u 0x90000000
+0xc int32u 1234567'
+exiftool -a -G1 -s -b -MakerNotes a.jpg | od -An -tx1
+exiftool -exif -b a.jpg | od -An -tx1
+exiftool -a -G1 -s -warning -MakerNotes:all a.jpg
+exiftool -o b.jpg -tagsFromFile a.jpg -MakerNotes -Make -Model $IMAGES/Writer.jpg
+exiftool -htmlDump a.jpg
+
+### short-values
+# Values that are too short or too small for their conversions
+perl $TOOLS/tiff.pl a.tif 'II
+ifd IFD0
+0x829a rational64u 1/300
+0x829d double 1e-300
+0x8827 int16u 100
+0x8649 undef hex:3842494d040900000000001000000001000000020000000300000004'
+exiftool -a -G1 -s -Photoshop:all -Composite:all -warning a.tif
+exiftool -v2 a.tif | grep -v 'File.*Date = '
+exiftool -b -PhotoshopBGRThumbnail a.tif

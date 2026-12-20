@@ -107,3 +107,7 @@ exiftool -a -G1 -s --system:all d/*
 exiftool -n -s -j --system:all d/*
 exiftool -fast3 -s -filetype -mimetype d/*
 rm -r d
+
+### empty-chapter-list
+perl -e 'print pack("N", 16), "ftypmp42\0\0\0\0", pack("N", 33), "moov", pack("N", 25), "udta", pack("N", 17), "chpl\1", "\0" x 8' > a.mp4
+exiftool -a -G1 -s -UserData:all -warning a.mp4
