@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Encryption of PDF files: the standard security handler with RC4 and AES in revisions 2
+//! to 6.
+
+use super::object::{DictRef, Obj};
+use super::Pdf;
+use crate::engine::binary::Order;
+use crate::engine::table::table;
+use crate::engine::ExifTool;
+use crate::formats::aes::{self, Aes};
+use crate::perl::PStr;
+use md5::{Digest, Md5};
+use sha2::{Sha256, Sha384, Sha512};
+
+/// Used in place of missing characters of a password
+const PAD: [u8; 32] = *b"\x28\xBF\x4E\x5E\x4E\x75\x8A\x41\x64\x00\x4E\x56\xFF\xFA\x01\x08\
+                         \x2E\x2E\x00\xB6\xD0\x68\x3E\x80\x2F\x0C\xA9\xFE\x64\x53\x69\x7A";
+
+/// Encryption algorithm for strings and streams.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Method {
+    #[default]
+    Rc4,
+    /// `_aesv2`: AES-128
+    AesV2,
+    /// `_aesv3`: AES-256
+    AesV3,
+}
+
+/// How a file is encrypted.
+#[derive(Default)]
+pub struct Encryption {
+    /// `_key`: the file-level encryption key. Nothing is encrypted or decrypted without it
+    /// (`$cryptInfo` isn't defined).
+    key: Option<PStr>,
+    pub method: Method,
+    /// `_meta`: metadata streams are encrypted as well.
+    metadata: bool,
+    /// `$cryptString`: strings are encrypted.
+    pub strings: bool,
+    /// `$cryptStream`: streams are encrypted.
+    pub streams: bool,
+    /// `_error`: message of the last error.
+    pub error: Option<PStr>,
+}
+
+/// The key extension for encrypting or decrypting some data.
+#[derive(Clone, Copy)]
+pub enum KeyExt<'a> {
+    /// The object that contains the data ("12 0 R").
+    Object(&'a PStr),
+    /// Use the encryption key without an extension.
+    None,
+}
+
+impl Encryption {
+    /// Is the encryption key known?
+    pub fn is_active(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// Decrypt or encrypt some data.
+    ///
+    /// @perl Image::ExifTool::PDF::Crypt
+    pub fn crypt(&mut self, data: PStr, key_ext: KeyExt, encrypt: bool) -> PStr {
+        let Some(key) = &self.key else { return data };
+        let mut key = key.to_vec();
+        // apply the necessary crypt key extension
+        if self.method != Method::AesV3 {
+            if let KeyExt::Object(obj) = key_ext {
+                // extend crypt key using object and generation number
+                let Some((num, generation)) = object_numbers(obj) else {
+                    self.error = Some("Invalid object reference for encryption".into());
+                    return data;
+                };
+                key.extend_from_slice(&num.to_le_bytes()[..3]);
+                key.extend_from_slice(&generation.to_le_bytes()[..2]);
+            }
+            // add AES-128 salt if necessary (this little gem is conveniently
+            // omitted from the Adobe PDF 1.6 documentation, but it appears in ISO32000)
+            if self.method == Method::AesV2 {
+                key.extend_from_slice(b"sAlT");
+            }
+            let len = key.len().min(16);
+            key = Md5::digest(&key)[..len].to_vec(); // get MD5 digest, and trim if necessary
+        }
+        let mut data = data.into_vec();
+        // perform the decryption/encryption
+        if self.method == Method::Rc4 {
+            Rc4::new(&key).apply(&mut data);
+        } else {
+            let r = if encrypt { aes::encrypt(&mut data, &key, None, false) } else { aes::decrypt(&mut data, &key, false) };
+            if let Err(e) = r {
+                self.error = Some(e.into());
+            }
+        }
+        data.into()
+    }
+
+    /// Decrypt the stream of a dictionary, or encrypt it again if it has been decrypted.
+    ///
+    /// @perl Image::ExifTool::PDF::CryptStream
+    pub fn crypt_stream(&mut self, dict: &DictRef, key_ext: Option<&PStr>) {
+        if !self.streams {
+            return;
+        }
+        let kind = dict.get("Type");
+        let decrypted = dict.borrow().decrypted == Some(true);
+        // XRef streams are not encrypted (ref 3, page 50),
+        // and Metadata may or may not be encrypted
+        let toggled = if self.is_active() && !kind.is("/XRef") && (self.metadata || !kind.is("/Metadata")) {
+            let data = dict.borrow().stream.clone();
+            // (do not decrypt if the key extension object is undefined)
+            if let (Some(data), Some(obj)) = (data, key_ext) {
+                dict.set_stream(self.crypt(data, KeyExt::Object(obj), decrypted));
+            }
+            (!decrypted).then_some(true) // toggle _decrypted flag
+        } else {
+            Some(false) // stream should never be encrypted
+        };
+        dict.borrow_mut().decrypted = toggled;
+    }
+}
+
+/// Object and generation number of a reference (`/^(I\d+ )?(\d+) (\d+)/`).
+fn object_numbers(obj: &[u8]) -> Option<(u32, u32)> {
+    let mut words = obj.split(|b| *b == b' ');
+    let mut num = words.next()?;
+    if let Some(index) = num.strip_prefix(b"I") {
+        number(index)?;
+        num = words.next()?;
+    }
+    let generation = words.next()?;
+    let digits = generation.iter().take_while(|b| b.is_ascii_digit()).count();
+    Some((number(num)?, number(&generation[..digits])?))
+}
+
+fn number(d: &[u8]) -> Option<u32> {
+    let all_digits = !d.is_empty() && d.iter().all(u8::is_ascii_digit);
+    all_digits.then(|| crate::perl::Sv::from(d).to_int() as u32)
+}
+
+/// RC4 stream cipher. Encryption is the same as decryption.
+struct Rc4 {
+    state: [u8; 256],
+    x: u8,
+    y: u8,
+}
+
+impl Rc4 {
+    /// @perl Image::ExifTool::PDF::RC4Init
+    fn new(key: &[u8]) -> Rc4 {
+        let mut state: [u8; 256] = std::array::from_fn(|i| i as u8);
+        let mut j = 0u8;
+        for (i, k) in (0..256).zip(key.iter().cycle()) {
+            j = j.wrapping_add(state[i]).wrapping_add(*k);
+            state.swap(i, j.into());
+        }
+        Rc4 { state, x: 0, y: 0 }
+    }
+
+    /// @perl Image::ExifTool::PDF::RC4Crypt
+    fn apply(&mut self, data: &mut [u8]) {
+        let Rc4 { state: s, x, y } = self;
+        for b in data {
+            *x = x.wrapping_add(1);
+            *y = y.wrapping_add(s[usize::from(*x)]);
+            s.swap((*x).into(), (*y).into());
+            *b ^= s[usize::from(s[usize::from(*x)].wrapping_add(s[usize::from(*y)]))];
+        }
+    }
+}
+
+/// Hash of a password with a salt and an additional vector for encryption version 5.
+///
+/// @perl Image::ExifTool::PDF::GetHash
+/// @perl Image::ExifTool::PDF::CipherUpdate
+fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: i64) -> [u8; 32] {
+    let mut hash = Sha256::digest([password, salt, vector].concat()).to_vec();
+    // (rev 5 only uses SHA-256, rev 6 a "hardened hash")
+    let mut round = 0;
+    let mut last = 0;
+    while rev != 5 && (round < 64 || round < i64::from(last) + 32) {
+        let mut data = [password, &hash, vector].concat().repeat(64);
+        let iv = std::array::from_fn(|i| hash[16 + i]);
+        if let Ok(mut aes) = Aes::new(&hash[..16], iv) {
+            aes.encrypt(&mut data);
+        }
+        last = data.last().copied().unwrap_or(0);
+        let sum: u32 = data.iter().take(16).map(|b| u32::from(*b)).sum();
+        hash = match sum % 3 {
+            0 => Sha256::digest(&data).to_vec(),
+            1 => Sha384::digest(&data).to_vec(),
+            _ => Sha512::digest(&data).to_vec(),
+        };
+        round += 1;
+    }
+    std::array::from_fn(|i| hash[i])
+}
+
+/// The entries of the Encrypt dictionary which are needed to find the encryption key.
+struct Params {
+    version: i64,
+    revision: i64,
+    /// `Length`: number of bits of the key
+    length: Option<i64>,
+    /// `O` and `U`: hashes of the owner and user passwords
+    owner: PStr,
+    user: PStr,
+    /// `OE` and `UE`: the encryption key, encrypted with each of the passwords
+    owner_key: PStr,
+    user_key: PStr,
+    permissions: i64,
+    metadata: bool,
+    id: PStr,
+}
+
+impl Params {
+    /// The key for a password (which has been converted to the necessary character set), or
+    /// `None` if it isn't the right one.
+    fn find_key(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+        if self.version < 5 { self.find_key_md5(password) } else { self.find_key_sha(password) }
+    }
+
+    fn find_key_md5(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+        // truncate or pad the password to exactly 32 bytes
+        let password: Vec<u8> = password.iter().chain(&PAD).take(32).copied().collect();
+        let mut key = [&password, &self.owner[..], &(self.permissions as u32).to_le_bytes(), &self.id].concat();
+        let mut rep = 1;
+        if matches!(self.revision, 3 | 4) {
+            // must add this if metadata not encrypted
+            if !self.metadata {
+                key.extend_from_slice(b"\xff\xff\xff\xff");
+            }
+            rep += 50; // repeat MD5 50 more times if revision is 3 or greater
+        }
+        let mut len = 5;
+        if self.version != 1 {
+            let bits = self.length.unwrap_or(40);
+            if bits < 40 {
+                return Err("Bad Encrypt Length".into());
+            }
+            len = usize::try_from(bits / 8).unwrap_or(16).min(16);
+        }
+        for _ in 0..rep {
+            key = Md5::digest(&key)[..len].to_vec();
+        }
+        // decrypt U to see if a user password is required
+        let mut dat;
+        if self.revision >= 3 {
+            dat = Md5::digest([&PAD, &self.id[..]].concat()).to_vec();
+            for i in 0..=19 {
+                let k: Vec<u8> = key.iter().map(|b| b ^ i).collect();
+                Rc4::new(&k).apply(&mut dat);
+            }
+            dat.extend_from_slice(&self.user.slice(16..));
+        } else {
+            dat = PAD.to_vec();
+            Rc4::new(&key).apply(&mut dat);
+        }
+        Ok((self.user == dat[..]).then(|| key.into())) // all done if this was the correct key
+    }
+
+    fn find_key_sha(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+        let (o, u) = (&self.owner, &self.user);
+        if o.len() < 48 || u.len() < 48 {
+            return Err("Invalid O or U Encrypt entries".into());
+        }
+        // test for the owner password, then for the user password
+        for (hash, vector, key) in [(o, u.slice(..48), &self.owner_key), (u, PStr::EMPTY, &self.user_key)] {
+            let test = |salt| password_hash(password, &hash.slice(salt), &vector, self.revision);
+            if test(32..40)[..] == hash[..32] {
+                // decrypt with no padding
+                let mut dat = [&[0; 16], &key[..]].concat();
+                aes::decrypt(&mut dat, &test(40..48), true)?;
+                return Ok(Some(dat.into())); // use this as the file decryption key
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl Pdf {
+    /// Prepare to decrypt a file: find the key for no password, or the one that was given
+    /// as an option. `id` is the first item of the ID in the main dictionary.
+    ///
+    /// @perl Image::ExifTool::PDF::DecryptInit
+    pub(super) fn decrypt_init(&mut self, et: &mut ExifTool, encrypt: &Obj, id: Option<PStr>) -> Result<(), PStr> {
+        self.crypt.key = None;
+        let Obj::Dict(encrypt) = encrypt else {
+            return Err("Error loading Encrypt object".into());
+        };
+        let filter = encrypt.get("Filter").if_true().map(|f| f.text());
+        let Some(filter) = filter.as_ref().and_then(|f| f.strip_prefix(b"/")).map(PStr::from) else {
+            return Err("Encrypt dictionary has no Filter!".into());
+        };
+        // extract some interesting tags
+        let or_zero = |key| encrypt.get(key).if_true().unwrap_or_else(|| Obj::plain("0"));
+        let (ver, rev) = (or_zero("V"), or_zero("R"));
+        let standard = filter == "Standard";
+        let mut enc = [&filter[..], b" V", &ver.text()].concat();
+        if standard {
+            enc.extend_from_slice(&[b".", &rev.text()[..]].concat());
+        }
+        if let Some(sub) = encrypt.get("SubFilter").text().strip_prefix(b"/") {
+            let line = sub.split(|b| *b == b'\n').next().unwrap_or(sub);
+            enc.extend_from_slice(&[b" (", line, b")"].concat());
+        }
+        let length = encrypt.get("Length").if_true();
+        if standard {
+            let bits = length.as_ref().map_or_else(|| "40".into(), Obj::text);
+            enc.extend_from_slice(&[b" (", &bits[..], b"-bit)"].concat());
+        }
+        let tags = table("PDF::Encrypt");
+        et.handle_tag(tags, "Filter", enc);
+        if !standard {
+            return Err([b"Encryption filter ", &filter[..], b" currently not supported"].concat().into());
+        }
+        if encrypt.get("R").is_undef() {
+            return Err("Standard security handler missing revision".into());
+        }
+        if !(encrypt.flag("O") && encrypt.flag("P") && encrypt.flag("U")) {
+            return Err("Incomplete Encrypt specification".into());
+        }
+        if Obj::plain([&ver.text()[..], b".", &rev.text()].concat()).to_sv().to_num() >= 5.6 {
+            // (ExifTool has an AES implementation in Perl)
+            et.warn_minor("Decryption is very slow for encryption V5.6 or higher", 3);
+        }
+        et.handle_tag(tags, "P", encrypt.get("P").to_sv());
+
+        let (version, revision) = (ver.int(), rev.int());
+        let (mut owner_key, mut user_key) = (PStr::EMPTY, PStr::EMPTY);
+        match version {
+            1 | 2 => {
+                self.crypt.strings = true;
+                self.crypt.streams = true;
+            }
+            4 | 5 => {
+                self.crypt.strings = standard_filter(encrypt, "StrF")?;
+                self.crypt.streams = standard_filter(encrypt, "StmF")?;
+                if self.crypt.strings || self.crypt.streams {
+                    self.crypt.method = crypt_method(encrypt)?;
+                }
+                if version == 5 {
+                    owner_key = self.encrypted_key(encrypt, "OE")?;
+                    user_key = self.encrypted_key(encrypt, "UE")?;
+                }
+            }
+            _ => return Err([b"Encryption version ", &ver.text()[..], b" currently not supported"].concat().into()),
+        }
+        let Some(id) = id.filter(|id| !matches!(&id[..], b"" | b"0")) else {
+            return Err("Can't decrypt (no document ID)".into());
+        };
+        // set flag indicating whether metadata is encrypted
+        // (in version 4 and higher, metadata streams may not be encrypted)
+        let meta = encrypt.get("EncryptMetadata").text().to_ascii_lowercase();
+        self.crypt.metadata = version < 4 || !meta.windows(5).any(|w| w == b"false");
+        let params = Params {
+            version,
+            revision,
+            length: length.map(|l| l.int()),
+            owner: self.read_value(&encrypt.get("O")).text(),
+            user: self.read_value(&encrypt.get("U")).text(),
+            owner_key,
+            user_key,
+            permissions: encrypt.get("P").int(),
+            metadata: self.crypt.metadata,
+            id,
+        };
+        // try no password first, then try provided password if available
+        if let Some(key) = params.find_key(b"")? {
+            self.crypt.key = Some(key);
+            return Ok(());
+        }
+        let Some(password) = et.option("Password").defined() else {
+            return Err("Document is password protected (use Password option)".into());
+        };
+        let mut password = password.to_pstr();
+        if !password.is_empty() {
+            // Note: this should be good for passwords containing reasonable characters,
+            // but to be bullet-proof we need to apply the SASLprep (IETF RFC 4013) profile
+            // of stringprep (IETF RFC 3454) to the password before encoding in UTF-8
+            let set = if version < 5 { "PDFDoc" } else { "UTF8" };
+            password = et.encode(&password, set, None::<Order>).slice(..127);
+        }
+        self.crypt.key = params.find_key(&password)?;
+        if self.crypt.key.is_none() {
+            return Err("Incorrect password".into());
+        }
+        Ok(())
+    }
+
+    /// Entry of the Encrypt dictionary with an encrypted key (AES-256).
+    fn encrypted_key(&mut self, encrypt: &DictRef, key: &str) -> Result<PStr, PStr> {
+        if !encrypt.flag(key) {
+            return Err(format!("Missing Encrypt {key} entry").into());
+        }
+        let val = self.read_value(&encrypt.get(key)).text();
+        if val.len() == 32 { Ok(val) } else { Err(format!("Invalid Encrypt {key} entry").into()) }
+    }
+}
+
+/// Are strings ("StrF") or streams ("StmF") encrypted with the standard crypt filter?
+fn standard_filter(encrypt: &DictRef, key: &str) -> Result<bool, PStr> {
+    match encrypt.get(key).if_true() {
+        None => Ok(false),
+        Some(f) if f.is("/Identity") => Ok(false),
+        Some(f) if f.is("/StdCF") => Ok(true),
+        Some(f) => Err([b"Unsupported ", key.as_bytes(), b" encryption ", &f.text()].concat().into()),
+    }
+}
+
+/// Encryption method of the standard crypt filter.
+fn crypt_method(encrypt: &DictRef) -> Result<Method, PStr> {
+    let sub = |d: &DictRef, key: &str| d.get(key).as_dict().cloned();
+    let method = sub(encrypt, "CF").and_then(|cf| sub(&cf, "StdCF")).and_then(|cf| cf.get("CFM").if_true());
+    let method = method.ok_or("Missing or invalid Encrypt StdCF entry")?.text();
+    match &method[..] {
+        b"/V2" => Ok(Method::Rc4),
+        b"/AESV2" => Ok(Method::AesV2),
+        b"/AESV3" => Ok(Method::AesV3),
+        _ => Err([b"Unsupported encryption method ", &method[..]].concat().into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(d: &[u8]) -> String {
+        d.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// (All expected values were made with ExifTool.)
+    #[test]
+    fn hashes() {
+        let h = |pwd: &str, salt: &str, vector: &str, rev| {
+            hex(&password_hash(pwd.as_bytes(), salt.as_bytes(), vector.as_bytes(), rev))
+        };
+        assert_eq!(h("", "12345678", "", 5), "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f");
+        assert_eq!(h("user", "12345678", "", 5), "8a35e0ef6b995a3af7a084c7b39f3f9aa96f4ce6b961d27d5ee084a779b93ec3");
+        assert_eq!(h("", "12345678", "", 6), "eace262798d0f7325982b486540ff1c118871e1515e59ad3ae35f093a26a54a6");
+        assert_eq!(
+            h("password", "abcdefgh", &"x".repeat(48), 6),
+            "d81b4b422b84ad866d7d6e3ecdeacfc12b39778728ba370fc621eaa9865ce3f0"
+        );
+        assert_eq!(
+            h(&"p".repeat(127), "abcdefgh", &"y".repeat(48), 6),
+            "43b1cb596ee53485afd2f27a4c42d2611a97b9fa4838a564f084237f75890ff1"
+        );
+    }
+
+    #[test]
+    fn rc4() {
+        let mut data = b"Plaintext".to_vec();
+        Rc4::new(b"Key").apply(&mut data);
+        assert_eq!(hex(&data), "bbf316e8d940af0ad3");
+    }
+
+    #[test]
+    fn references() {
+        let r = |s: &str| object_numbers(s.as_bytes());
+        assert_eq!(r("12 0 R"), Some((12, 0)));
+        assert_eq!(r("12 3 obj"), Some((12, 3)));
+        assert_eq!(r("I5 12 65535"), Some((12, 65535)));
+        assert_eq!(r("I 12 0"), None);
+        assert_eq!(r("none"), None);
+        assert_eq!(r("12"), None);
+        assert_eq!(r("12 R"), None);
+    }
+}
