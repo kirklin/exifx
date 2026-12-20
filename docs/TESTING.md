@@ -353,28 +353,3 @@ them are right.
 UPDATE_FAILING=1 cargo test --test images  # write the list again
 cargo xtask images                         # get the images and results from ExifTool again
 ```
-
-## Expected differences
-
-These results can't be the same, or aren't on purpose. Everything else that differs is an error in
-exifx, including what looks like a mistake of ExifTool. The lists of failing tests that some tests
-have (such as `tests/conformance/expected.txt`) are only for work in progress.
-
-| Difference | Reason |
-|---|---|
-| Values that contain an address in Perl's memory, such as `HASH(0x7f8a1b2c)`, for some structures and lists with unusual contents | The address is another one each time. |
-| Results that depend on the order of the keys of a hash | Perl uses another order each time. exifx takes one that ExifTool can have, usually the order in the file. |
-| Messages of Perl with the file and line in a module of ExifTool, and "Deep recursion on subroutine" | They describe the program and not the file. Perl prints them only to standard error. |
-| Files for which ExifTool itself stops with an error of Perl, such as "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u` | exifx gives the tags that it has found. |
-| Directories, structures and lists that contain themselves or are nested more than 1000 times (200 for some formats such as PDF, and about 100 if exifx is used as a library with a small stack), and more than 100 files in each other | ExifTool continues until there is no memory left. exifx gives a warning and ignores the rest. When writing it is an error, so nothing gets lost. |
-| Size of the data that can't be read after an error in compressed data, in rare cases | Perl on macOS uses zlib of Apple, which takes one byte more than the original. |
-| Formats for which ExifTool needs a Perl module that isn't installed | exifx has the functions of all optional modules, so it never asks for one. |
-
-ExifTool has some code only for old versions of Perl and for scripts that were written for old versions
-of ExifTool. This has no counterpart in exifx:
-
-| Left out | Reason |
-|---|---|
-| Effect of the option `EncodeHangs` | It avoids an error in the module `Encode` of old versions of Perl. The option exists, but changes nothing. |
-| The variable `$noConfig` | It is deprecated. An empty name of the configuration file has the same effect. |
-| Everything for versions of Perl before 5.10 | exifx does what ExifTool does with the current version. |

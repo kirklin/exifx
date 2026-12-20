@@ -47,7 +47,7 @@ fn read_uint_base128(raf: &Raf) -> Option<i64> {
 ///
 /// @perl Image::ExifTool::Font::Uncompress
 fn uncompress(et: &mut ExifTool, data: &[u8]) -> Option<PStr> {
-    let (data, status) = Inflate::new(Wrap::Zlib).inflate(data);
+    let (data, status) = Inflate::new(Wrap::Zlib).inflate_all(data);
     if status != Status::StreamEnd {
         et.warn("Error uncompressing metadata");
         return None;

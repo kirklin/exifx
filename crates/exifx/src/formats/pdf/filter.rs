@@ -5,7 +5,7 @@ use super::crypt::KeyExt;
 use super::object::{is_space, DictRef, Obj};
 use super::Pdf;
 use crate::engine::ExifTool;
-use crate::perl::zlib::{Inflate, Status, Wrap};
+use crate::perl::zlib::inflate_or_rest;
 use crate::perl::PStr;
 
 /// Filters that are supported. Images aren't decoded.
@@ -132,14 +132,14 @@ fn inflate(et: &mut ExifTool, dict: &DictRef, data: &[u8], parms: Option<&DictRe
         et.warn([b"FlateDecode Predictor ", &p.text()[..], b" currently not supported"].concat());
         return None;
     }
-    let mut z = Inflate::new(Wrap::Zlib);
-    let (out, status) = z.inflate(data);
-    if status != Status::StreamEnd {
-        // (Compress::Zlib removes what it has used: everything if the data isn't complete)
-        dict.set_stream(if status == Status::Ok { &[] } else { z.unused() });
-        et.warn("Error inflating stream");
-        return None;
-    }
+    let out = match inflate_or_rest(data) {
+        Ok(out) => out,
+        Err(rest) => {
+            dict.set_stream(rest);
+            et.warn("Error inflating stream");
+            return None;
+        }
+    };
     if !predictor.is_some_and(|p| p.is("12")) {
         return Some(out);
     }

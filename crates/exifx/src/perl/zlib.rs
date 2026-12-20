@@ -913,6 +913,18 @@ impl Inflate {
     /// `($out, $status) = $inflate->inflate($data)`: decompress the next part of the data.
     pub fn inflate(&mut self, data: &[u8]) -> (Vec<u8>, Status) {
         let from = self.out.len();
+        let status = self.run(data);
+        (self.out[from..].to_vec(), status)
+    }
+
+    /// Decompress data in one step. (There is only one copy of the result, which may be large.)
+    pub fn inflate_all(mut self, data: &[u8]) -> (Vec<u8>, Status) {
+        let status = self.run(data);
+        (self.out, status)
+    }
+
+    /// Decompress the next part of the data. The result is added to `out`.
+    fn run(&mut self, data: &[u8]) -> Status {
         self.input.extend_from_slice(data);
         let input = std::mem::take(&mut self.input);
         let mut r = BitReader { data: &input, pos: self.pos };
@@ -939,7 +951,7 @@ impl Inflate {
         self.pos = if status == Status::DataError { 0 } else { r.pos - used * 8 };
         self.input = input;
         self.input.drain(..used);
-        (self.out[from..].to_vec(), status)
+        status
     }
 
     /// Input after the end of the compressed data, or after an error.
@@ -1141,7 +1153,7 @@ fn copy_symbol(r: &mut BitReader<'_>, lit: &Decoder, dist: &Decoder, out: &mut V
 
 /// Decompress complete data. `None` if it is damaged or incomplete.
 pub fn inflate(data: &[u8], wrap: Wrap) -> Option<Vec<u8>> {
-    match Inflate::new(wrap).inflate(data) {
+    match Inflate::new(wrap).inflate_all(data) {
         (out, Status::StreamEnd) => Some(out),
         _ => None,
     }
@@ -1151,12 +1163,12 @@ pub fn inflate(data: &[u8], wrap: Wrap) -> Option<Vec<u8>> {
 /// what it has read, so the error is the rest of the data (nothing if it is incomplete).
 pub fn inflate_or_rest(data: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
     let mut stream = Inflate::new(Wrap::Zlib);
-    match stream.inflate(data) {
-        (out, Status::StreamEnd) => Ok(out),
-        (_, Status::Ok) => Err(Vec::new()),
+    match stream.run(data) {
+        Status::StreamEnd => Ok(stream.out),
+        Status::Ok => Err(Vec::new()),
         // (it doesn't change the data if a preset dictionary is needed)
-        _ if needs_dictionary(data) => Err(data.to_vec()),
-        _ => Err(stream.unused().to_vec()),
+        Status::DataError if needs_dictionary(data) => Err(data.to_vec()),
+        Status::DataError => Err(stream.input),
     }
 }
 
@@ -1174,7 +1186,7 @@ pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
         return Ok(data.into());
     }
     let start = gzip_header(data).map_err(|e| format!("Header Error: {e}"))?;
-    match Inflate::new(Wrap::Raw).inflate(&data[start..]) {
+    match Inflate::new(Wrap::Raw).inflate_all(&data[start..]) {
         (out, Status::StreamEnd) => Ok(out),
         (_, Status::Ok) => Err("unexpected end of file".into()),
         (_, Status::DataError) => Err("Inflation Error: data error".into()),

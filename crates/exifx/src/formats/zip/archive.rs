@@ -512,7 +512,7 @@ impl Member {
             self.crc32 = crc32(&data, self.crc32 as u32).into();
             return complete.map(|()| data);
         }
-        match Inflate::new(Wrap::Raw).inflate(&data) {
+        match Inflate::new(Wrap::Raw).inflate_all(&data) {
             (out, Status::StreamEnd) => Ok(out.into()),
             // (it isn't an error if the end of the compressed data is missing)
             (out, Status::Ok) => complete.map(|()| out.into()),
