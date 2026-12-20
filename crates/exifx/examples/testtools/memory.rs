@@ -12,6 +12,12 @@ const LIMIT: usize = 512 << 20;
 static USED: AtomicUsize = AtomicUsize::new(0);
 static ALLOWED: AtomicUsize = AtomicUsize::new(usize::MAX);
 
+/// Count the memory of a new allocation. Returns false if this is too much.
+fn allowed(size: usize) -> bool {
+    let used = USED.fetch_add(size, Ordering::Relaxed);
+    used.saturating_add(size) <= ALLOWED.load(Ordering::Relaxed)
+}
+
 /// The allocator of the system, with a limit.
 pub struct Limited;
 
@@ -19,14 +25,14 @@ pub struct Limited;
 // way to report that there is no memory; the program then ends with a message.
 unsafe impl GlobalAlloc for Limited {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if USED.fetch_add(layout.size(), Ordering::Relaxed) > ALLOWED.load(Ordering::Relaxed) {
+        if !allowed(layout.size()) {
             return std::ptr::null_mut();
         }
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if USED.fetch_add(layout.size(), Ordering::Relaxed) > ALLOWED.load(Ordering::Relaxed) {
+        if !allowed(layout.size()) {
             return std::ptr::null_mut();
         }
         unsafe { System.alloc_zeroed(layout) }
