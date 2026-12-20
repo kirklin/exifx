@@ -8,7 +8,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_tag_table, make_tag_name, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{PStr, ScalarRef, Sv};
 use crate::{pdata, rx};
 
 crate::subs! { "Image::ExifTool::Kandao" =>
@@ -41,11 +41,12 @@ pub fn process_kandao(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
         }
     }
     set_order(Order::Little);
-    let Some(head) = raf.read_exact(4) else { return 0 };
+    let input = Input { raf, buff: ScalarRef::default() };
+    let Ok(head) = input.read(4) else { return 0 };
     let count = get32u(&head, 0);
     et.verbose_dir(&dir_name, Some(count), None);
     for index in 0..count {
-        if let Err(msg) = kandao_value(et, &raf, index, &dir_name, data_pos, table) {
+        if let Err(msg) = kandao_value(et, &input, index, &dir_name, data_pos, table) {
             et.warn(msg.unwrap_or_else(|| [b"Truncated ", &dir_name[..], b" record"].concat()));
             break;
         }
@@ -53,16 +54,33 @@ pub fn process_kandao(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
     1
 }
 
+/// The input file, and the data that was read last. The values of some tags are references to this
+/// buffer, and there is only one of them. So all of them have the same value in the end, but this is
+/// what ExifTool does.
+struct Input {
+    raf: Raf,
+    buff: ScalarRef,
+}
+
+impl Input {
+    /// Read exactly this number of bytes into the buffer.
+    fn read(&self, len: i64) -> Result<PStr, Option<Vec<u8>>> {
+        let data = self.raf.read(len);
+        *self.buff.borrow_mut() = data.clone().into();
+        if data.len() as i64 == len { Ok(data) } else { Err(None) }
+    }
+}
+
 /// Read one value. The error is a message, or `None` if there isn't enough data.
 fn kandao_value(
     et: &mut ExifTool,
-    raf: &Raf,
+    input: &Input,
     index: i64,
     dir_name: &PStr,
     data_pos: i64,
     table: Table,
 ) -> Result<(), Option<Vec<u8>>> {
-    let head = raf.read_exact(HEADER_LEN).ok_or(None)?;
+    let head = input.read(HEADER_LEN)?;
     let id = head.slice(..0x20).trim_nulls();
     let code = head.slice(0x20..0x28).trim_nulls();
     let Some(format) = pdata!("Kandao.pm/format").lookup(&code).map(|f| f.text()) else {
@@ -70,8 +88,8 @@ fn kandao_value(
     };
     let count = get32u(&head, 0x28);
     let size = count * format_size(format);
-    let pos = data_pos + raf.tell();
-    let data = raf.read_exact(size).ok_or(None)?;
+    let pos = data_pos + input.raf.tell();
+    let data = input.read(size)?;
     let mut parms = Parms {
         data_pt: Some(data.clone()),
         data_pos: Some(pos),
@@ -93,7 +111,7 @@ fn kandao_value(
     }
     let new_format = tag.format();
     let val = if code == "U8" && count > 1 && new_format.is_none() {
-        Sv::bin(data)
+        Sv::Ref(input.buff.clone())
     } else if let Some(new_format) = new_format {
         // override format if necessary
         parms.format = Some([format.as_bytes(), b" read as ", &new_format[..]].concat().into());
