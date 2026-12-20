@@ -100,7 +100,7 @@ fn read_imapb(data: &[u8], pos: i64, len: i64, min: f64, max: f64) -> Sv {
         0xe8 => return "-inf".into(),
         0xd0..=0xd7 => return "NaN".into(), // Quiet/Signaling NaN
         0xf0..=0xf7 => return "undef".into(),
-        0xc8.. => return "<reserved>".into(),
+        0xc9.. => return "<reserved>".into(),
         _ => {}
     }
     let raw = (pos..pos + len).fold(0u64, |v, p| v << 8 | get8u(data, p) as u64);
