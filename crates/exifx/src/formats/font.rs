@@ -10,7 +10,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{get_lang_info, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::formats::postscript::get_input_record_separator;
+use crate::formats::postscript::{get_input_record_separator, process_ps};
 use crate::perl::{tr, PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
@@ -355,7 +355,7 @@ fn process_font(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         if c.get(1).is_some() && raf.seek(6, 0) {
             et.set_file_type_to(Some("PFB"), None, None);
         }
-        et.call_process_sub("Image::ExifTool::PostScript::ProcessPS", dir)
+        process_ps(et, dir, Table::none())
     } else if matches!(head[..], [0, 1 | 2, ..]) {
         process_pfm(et, &raf, &head) // PFM
     } else {

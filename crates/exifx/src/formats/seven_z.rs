@@ -61,14 +61,14 @@ impl<'a> Reader<'a> {
         if len == 8 {
             return self.real_uint64(); // read real uint64
         }
-        let low = u64::from_le_bytes(self.array(len as usize));
+        let low = u64::from_le_bytes(self.array(len as usize)); // (may be incomplete)
         let high = u64::from(first) & (0x7f >> len);
         low + (high << (len * 8))
     }
 
     /// @perl Image::ExifTool::7Z::ReadRealUInt64
     fn real_uint64(&self) -> u64 {
-        u64::from_le_bytes(self.array(8))
+        self.raf.read(8)[..].try_into().map_or(0, u64::from_le_bytes)
     }
 
     /// Read a number of items.
