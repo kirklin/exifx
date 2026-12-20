@@ -298,6 +298,31 @@ impl Parser<'_> {
         self.operator().map(|(_, _, len)| len)
     }
 
+    /// A comparison, or several in a chain: `a < b < c`. This isn't possible with `<=>` and `cmp`.
+    fn comparison(&mut self, op: BinOp, left: Expr, right: Expr, level: u8) -> Result<Expr> {
+        let mut rest = vec![(op, right)];
+        loop {
+            self.skip();
+            let Some((Op::Bin(next), next_level, len)) = self.operator() else { break };
+            if next_level != level {
+                break;
+            }
+            if [op, next].iter().any(|o| matches!(o, BinOp::NumCmp | BinOp::StrCmp)) {
+                return Err(self.syntax_error());
+            }
+            self.mark();
+            self.pos += len;
+            rest.push((next, self.binary(level + 1)?));
+        }
+        if rest.len() == 1 {
+            let right = rest.remove(0).1;
+            return Ok(self.make_binary(op, left, right));
+        }
+        let left = self.in_scalar(left);
+        let rest = rest.into_iter().map(|(op, e)| (op, self.in_scalar(e))).collect();
+        Ok(Expr::Chain(Box::new((left, rest))))
+    }
+
     /// Warn about `$x =- 5`, which may be meant as `$x -= 5`. The position is after the "=".
     fn check_reversed(&mut self) {
         let c = self.peek();
@@ -337,7 +362,11 @@ impl Parser<'_> {
                 }
                 Op::Bin(b) => {
                     let right = self.binary(level + 1)?;
-                    self.make_binary(b, left, right)
+                    if matches!(level, prec::LESS | prec::EQUAL) {
+                        self.comparison(b, left, right, level)?
+                    } else {
+                        self.make_binary(b, left, right)
+                    }
                 }
                 Op::Logic(l) => {
                     let right = self.binary(level + 1)?;
@@ -2139,7 +2168,7 @@ fn is_single(e: &Expr) -> bool {
         Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Lex(_) | Expr::My(_) | Expr::Pkg(_)
         | Expr::Topic | Expr::Group(_) | Expr::Special(_) | Expr::Deref(..) | Expr::LastIndex(_) | Expr::Index(_) | Expr::Key(_)
         | Expr::CodeRef(_) | Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_) | Expr::Binary(..)
-        | Expr::Unary(..) => true,
+        | Expr::Chain(_) | Expr::Unary(..) => true,
         Expr::Ref(e) => !matches!(**e, Expr::List(_)),
         _ => false,
     }

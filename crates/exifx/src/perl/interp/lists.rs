@@ -517,7 +517,7 @@ impl Interp<'_> {
                     keys.len()
                 }
                 Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic | Expr::Index(_) | Expr::Key(_) | Expr::Const(_)
-                | Expr::Interp(_) | Expr::Concat(_) | Expr::Group(_) | Expr::Binary(..) => {
+                | Expr::Interp(_) | Expr::Concat(_) | Expr::Group(_) | Expr::Binary(..) | Expr::Chain(_) => {
                     if i == start {
                         return Some(Item::Expr(e));
                     }

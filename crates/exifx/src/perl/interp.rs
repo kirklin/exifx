@@ -528,6 +528,7 @@ impl<'e> Interp<'e> {
             Expr::Pkg(g) => Ok(g.get()),
             Expr::Interp(parts) | Expr::Concat(parts) => self.interpolate(parts),
             Expr::Binary(op, b) => self.binary(*op, &b.0, &b.1),
+            Expr::Chain(b) => self.chain(&b.0, &b.1),
             Expr::Logic(op, l) => {
                 let Some((last, others)) = l.split_last() else { return Ok(Sv::Undef) };
                 for x in others {

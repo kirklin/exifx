@@ -315,7 +315,7 @@ e -api missingtagvalue=NONE -f -foo -make $IMAGES/Canon.jpg
 e -api coordformat=%.3f -gps:all $IMAGES/GPS.jpg
 e -api dateformat=%Y -time:all $IMAGES/Canon.jpg
 e -api listsplit=, -keywords $IMAGES/IPTC.jpg
-e -api listsep=/ -keywords $IMAGES/IPTC.jpg
+e -api listjoin=/ -keywords $IMAGES/IPTC.jpg
 e -api listitem=1 -keywords $IMAGES/IPTC.jpg
 e -listitem -1 -keywords $IMAGES/IPTC.jpg
 e -listitem 0 -keywords -j $IMAGES/IPTC.jpg
@@ -577,3 +577,14 @@ exiftool -if '/a/' -make b.jpg a.jpg
 exiftool -if '-e' -make a.jpg
 exiftool -if '-s > 2000' -make a.jpg
 exiftool -if '-e' -make a.jpg missing.jpg
+
+### options-conditions-with-chains
+# (100 < $iso < 500 compares two times)
+for c in '50 < $iso < 500' '100 < $iso < 500' '100 <= $iso <= 400' '500 > $iso > 50 != 0' '$iso == 100 == 1' '$iso == 100 == 100' '"a" lt $make lt "z"' \
+         '"A" lt $make lt "z" lt "y"' '1 < 2 == 1 < 5' '1 < $foo < 3' '-1 < $foo < 3' '$foo < 1 < 3' '1 < (2,$make) < 3' '(1 < 2) < 3' 'not 1 < 2 < 1' \
+         '1 < 2 < 1 or 1' '1 <=> 2 <=> 3' '1 == 1 <=> 3' '1 cmp 2 cmp 3' '1 < 2 < ' '1 < 2 < < 3' '"2003" le $createdate le "2004"'; do
+    echo "--- $c"; exiftool -v0 -if "$c" -make $IMAGES/Canon.jpg
+done
+for c in '1 < 5 < 2' '1 < 2 < 3 < 4' '2 == 2 == 2' 'my $i = 0; my $r = $i++ < $i++ < $i++; "$r|$i"' 'my $i = 0; my $r = $i++ > $i++ > $i++; "$r|$i"'; do
+    exiftool -p "\${make;\$_ = do { $c }}" $IMAGES/Canon.jpg
+done

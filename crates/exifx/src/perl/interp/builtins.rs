@@ -955,6 +955,7 @@ fn is_list(e: &Expr) -> bool {
             | Expr::AnonArray(_)
             | Expr::AnonHash(_)
             | Expr::Binary(..)
+            | Expr::Chain(_)
     )
 }
 

@@ -351,6 +351,8 @@ pub enum Expr {
 
     // ---- operators
     Binary(BinOp, Box<(Expr, Expr)>),
+    /// `a < b < c`: the next comparison is made if all before are true.
+    Chain(Box<(Expr, Vec<(BinOp, Expr)>)>),
     /// `(...) x n`
     RepeatList(Box<(Expr, Expr)>),
     /// `a && b && c`

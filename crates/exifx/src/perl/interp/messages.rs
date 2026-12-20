@@ -556,6 +556,7 @@ fn operands(e: &Expr) -> Vec<&Expr> {
     match e {
         Expr::List(l) | Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().collect(),
         Expr::Binary(_, b) | Expr::Update(_, b) => vec![&b.0, &b.1],
+        Expr::Chain(b) => std::iter::once(&b.0).chain(b.1.iter().map(|(_, e)| e)).collect(),
         Expr::Assign(b) | Expr::ListSlice(b) => vec![&b.1, &b.0],
         Expr::Unary(_, x) | Expr::IncDec(_, x) | Expr::Join(x) => vec![x],
         Expr::Cond(b) => vec![&b.0, &b.1, &b.2],
@@ -622,6 +623,7 @@ fn has_no_effects(e: &Expr) -> bool {
             l.iter().all(has_no_effects)
         }
         Expr::Binary(_, b) => has_no_effects(&b.0) && has_no_effects(&b.1),
+        Expr::Chain(b) => has_no_effects(&b.0) && b.1.iter().all(|(_, e)| has_no_effects(e)),
         Expr::Unary(_, x) => has_no_effects(x),
         Expr::Cond(b) => has_no_effects(&b.0) && has_no_effects(&b.1) && has_no_effects(&b.2),
         _ => false,

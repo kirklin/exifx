@@ -118,7 +118,9 @@ impl Interp<'_> {
                 Expr::Hash(h) => (self.hash(h, false)?.map_or(0, |h| self.hash_len(&h) * 2), None),
                 e if is_variable(e) => (1, Some(e)),
                 // (nothing can be said about the number of values of other lists)
-                Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Ref(_) => (1, None),
+                Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Chain(_) | Expr::Ref(_) => {
+                    (1, None)
+                }
                 _ => return Ok(()),
             };
             if let (Some(e), Some((_, v))) = (place, changed.iter().find(|(i, _)| *i == start)) {

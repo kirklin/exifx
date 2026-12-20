@@ -100,6 +100,21 @@ impl Interp<'_> {
         self.apply(op, &x, &y, a, b, true)
     }
 
+    /// `a < b < c`: each operand is evaluated once, unless a comparison before it is false.
+    pub(super) fn chain(&mut self, first: &Expr, rest: &[(BinOp, Expr)]) -> R<Sv> {
+        let (mut a, mut x) = (first, self.scalar(first)?);
+        let mut result = Sv::Undef;
+        for (op, b) in rest {
+            let y = self.scalar(b)?;
+            result = self.apply(*op, &x, &y, a, b, true)?;
+            if !result.truthy() {
+                break;
+            }
+            (a, x) = (b, y);
+        }
+        Ok(result)
+    }
+
     /// Apply an operator to the values of two operands. The expressions are only used in
     /// warnings. An undefined first operand is allowed if `strict` is false.
     pub(super) fn apply(&mut self, op: BinOp, x: &Sv, y: &Sv, a: &Expr, b: &Expr, strict: bool) -> R<Sv> {
