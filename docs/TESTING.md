@@ -19,6 +19,10 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 
 `cargo xtask TASK --help` lists the options of a task.
 
+On GitHub, `cargo test` runs on Linux for each change. The tests on macOS and Windows and the comparison with
+ExifTool take much longer. They run for tags with a new version (`v*`), and with "Run workflow" on the page
+of the workflow.
+
 exifx always has the functions of the optional Perl modules that ExifTool uses, but few installations
 of Perl have all of these modules. For the ones that don't come with Perl, there are small
 replacements in `tools/testing/perl`. They leave compression (Brotli and LZMA) to exifx, so this
