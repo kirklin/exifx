@@ -12,14 +12,17 @@ use crate::{psprintf, rx};
 /// @perl Image::ExifTool::GPS::ConvertTimeStamp
 pub fn convert_time_stamp(val: &Sv) -> PStr {
     let parts = split_words(&val.to_pstr());
-    let part = |i: usize| parts.get(i).map_or(0.0, |v| Sv::from(v).to_num());
-    let mut left = (part(0) * 60.0 + part(1)) * 60.0 + part(2);
+    let part = |i: usize, op| {
+        parts.get(i).map(Sv::from).filter(Sv::truthy).map_or(0.0, |v| num::numify_warn(&v, op).to_num())
+    };
+    let mut left = part(0, "multiplication (*)") * 60.0;
+    left = (left + part(1, "addition (+)")) * 60.0 + part(2, "addition (+)");
     let mut h = (left / 3600.0).trunc();
     left -= h * 3600.0;
     let mut m = (left / 60.0).trunc();
     left -= m * 60.0;
     let mut s = psprintf!("%012.9f", left);
-    if Sv::from(&s).to_num() >= 60.0 {
+    if num::numify_warn(&(&s).into(), "numeric ge (>=)").to_num() >= 60.0 {
         s = "00".into();
         m += 1.0;
         if m >= 60.0 {
@@ -77,7 +80,9 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
         // avoid hiding existing tag when extracting, and avoid writing empty value
         return if format == DmsFormat::CoordFormat { val.clone() } else { Sv::Undef };
     }
-    let negative = val.to_num() < 0.0;
+    // (Perl warns about text where it is used as a number for the first time)
+    let op = if reference.is_some() || format == DmsFormat::Signed { "numeric lt (<)" } else { "abs" };
+    let negative = num::numify_warn(val, op).to_num() < 0.0;
     let val = if negative || reference.is_none() { num::abs(val) } else { val.clone() };
     // the letter for the direction, and the sign for formats that show it
     let mut dir = String::new();

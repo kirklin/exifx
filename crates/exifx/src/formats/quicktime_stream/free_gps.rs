@@ -81,10 +81,12 @@ pub fn process_free_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
     if data.len() < 82 {
         return 0;
     }
-    set_order(Order::Little);
+    let old_order = set_order(Order::Little);
     et.set("FoundEmbedded", 1);
+    let fix = decode(et, dir, &data, table);
+    set_order(old_order);
     // (the functions return nothing if they stored all tags already, or if there aren't any)
-    let Some(fix) = decode(et, dir, &data, table) else { return et.doc_num.truthy().into() };
+    let Some(fix) = fix else { return et.doc_num.truthy().into() };
     fix.store(et, dir, table)
 }
 
