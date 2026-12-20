@@ -45,11 +45,13 @@ pub(super) fn hyperlinks(et: &mut ExifTool, data: &PStr) -> Sv {
     }
     // filter values to extract only the links
     let links = vals.chunks(6).map(|link| {
-        let part = |i| link.get(i).cloned().unwrap_or_default(); // address and subaddress
-        let (address, sub) = (part(4), part(5));
-        if sub.is_empty() { address } else { [&address[..], b"#", &sub].concat().into() }
+        // address and subaddress
+        match (link.get(4), link.get(5).filter(|s| !s.is_empty())) {
+            (Some(address), Some(sub)) => Sv::Str([&address[..], b"#", sub].concat().into()),
+            (address, _) => address.cloned().into(),
+        }
     });
-    Sv::list(links.map(Sv::Str).collect())
+    Sv::list(links.collect())
 }
 
 /// Values of a property.

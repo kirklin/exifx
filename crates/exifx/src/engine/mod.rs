@@ -279,6 +279,7 @@ pub struct ExifTool {
     pub members: FxHashMap<PStr, Sv>,
     /// State of format modules: see [`ExifTool::state`].
     state: FxHashMap<TypeId, Box<dyn Any>>,
+    kept_state: FxHashMap<TypeId, Box<dyn Any>>,
 }
 
 /// Address identifying a tag definition.
@@ -358,6 +359,7 @@ impl ExifTool {
             qt: Default::default(),
             members: FxHashMap::default(),
             state: FxHashMap::default(),
+            kept_state: FxHashMap::default(),
         };
         et.clear_options(); // create default options
         // initialize our new groups for writing
@@ -531,6 +533,13 @@ impl ExifTool {
     /// out with [`std::mem::take`] while the object is needed for something else.
     pub fn state<T: Default + 'static>(&mut self) -> &mut T {
         let v = self.state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
+        v.downcast_mut().expect("the key is the type of the value")
+    }
+
+    /// Like [`state`](Self::state), but it stays for the next files. This is for the members with
+    /// upper case names, which ExifTool doesn't delete before it reads another file.
+    pub fn kept_state<T: Default + 'static>(&mut self) -> &mut T {
+        let v = self.kept_state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
         v.downcast_mut().expect("the key is the type of the value")
     }
 

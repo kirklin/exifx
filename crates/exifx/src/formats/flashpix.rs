@@ -29,7 +29,6 @@ use crate::perl::{PStr, Sv};
 use contents::ImagePosition;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
-use std::rc::Rc;
 
 crate::subs! { "Image::ExifTool::FlashPix" =>
     Process ProcessFPX = process_fpx;
@@ -43,10 +42,13 @@ crate::subs! { "Image::ExifTool::FlashPix" =>
     Val ConvertDTTM = |_, a| a.first().map(|v| word::convert_dttm(v.to_int())).into();
 }
 
+/// `FPXR`: the list of all streams in FPXR segments. It stays for the next file if the last
+/// segment is damaged.
+#[derive(Default)]
+struct Streams(Option<Vec<FpxrStream>>);
+
 #[derive(Default)]
 struct State {
-    /// `FPXR`: the list of all streams in FPXR segments
-    streams: Option<Vec<FpxrStream>>,
     /// `FujiPreview`: preview image from FPXR segments that aren't in this list
     preview: Option<Vec<u8>>,
     /// `IeImg_lkup` and `IeImg_class`: positions of the images in a vignette file by number
@@ -88,12 +90,12 @@ fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             if version != 0 {
                 et.warn(format!("Untested FPXR version {version}"));
             }
-            if et.state::<State>().streams.take().is_some() {
+            if et.kept_state::<Streams>().0.take().is_some() {
                 et.warn("Multiple FPXR contents lists");
             }
             // (must do this last so we don't save list on error)
             match read_contents_list(et, &data, dir.len(), table) {
-                Ok(list) => et.state::<State>().streams = Some(list),
+                Ok(list) => et.kept_state::<Streams>().0 = Some(list),
                 Err(msg) => {
                     et.warn(msg);
                     return 0;
@@ -110,7 +112,7 @@ fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     }
     // clean up if this was the last FPXR segment
     if dir.flag("LastFPXR") {
-        for stream in et.state::<State>().streams.take().unwrap_or_default() {
+        for stream in et.kept_state::<Streams>().0.take().unwrap_or_default() {
             if let Some(data) = stream.data.filter(|d| !d.is_empty()) {
                 // parse it even though it isn't the proper length
                 handle_stream(et, table, &stream.name, stream.tag, data.into());
@@ -180,10 +182,16 @@ fn stream_path(data: &PStr, pos: usize) -> Option<PStr> {
 fn find_instance(et: &mut ExifTool, table: Table, name: &PStr, file: bool) -> Option<TagRef> {
     let digits = u8::is_ascii_digit;
     let hex = |c: &u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
+    let name = without_newline(name);
     let id = strip_instance(table, name, b' ', 6, digits)
         .or_else(|| strip_instance(table, name, b'_', 16, hex))
         .or_else(|| strip_instance(table, name, b'_', 4, digits).filter(|_| file))?;
     et.get_tag_info(table, id)
+}
+
+/// A name without a newline at its end, which may follow the number of an instance.
+fn without_newline(name: &[u8]) -> &[u8] {
+    name.strip_suffix(b"\n").unwrap_or(name)
 }
 
 /// Remove a separator and a number of digits from the end of a name, if the rest is a known tag.
@@ -198,9 +206,9 @@ fn add_stream_data(et: &mut ExifTool, data: &PStr, dir: &DirInfo, table: Table) 
     // get the contents list index and stream data offset
     let (index, offset) = (be16(data, 7), be32(data, 9));
     let (start, len) = (dir.start(), dir.len());
-    let state = et.state::<State>();
-    let stream = state.streams.as_mut().and_then(|l| l.get_mut(index as usize));
-    let Some(stream) = stream else {
+    let streams = et.kept_state::<Streams>().0.as_mut();
+    let Some(stream) = streams.and_then(|l| l.get_mut(index as usize)) else {
+        let state = et.state::<State>();
         // hack for improperly stored FujiFilm PreviewImage (stored with no contents list)
         let image = substr_from(data, start + 60);
         if index == 512 && len > 60 && (state.preview.is_some() || len > 64 && image.starts_with(b"\xff\xd8\xff\xdb")) {
@@ -641,7 +649,7 @@ impl Directory {
 
 /// Number of an embedded image: `/^IeImg_0*(\d+)$/`
 fn image_number(name: &[u8]) -> Option<i64> {
-    let digits = name.strip_prefix(b"IeImg_")?;
+    let digits = without_newline(name).strip_prefix(b"IeImg_")?;
     if !digits.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -668,7 +676,8 @@ fn print_entry(et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>, data: &PS
         // (this isn't given as Size so we can see the rest of the stream if larger)
         extra += &format!(" Size={}", entry.size);
     }
-    let is_number = matches!(entry.name.len(), 1..=3) && entry.name.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    let number = without_newline(&entry.name);
+    let is_number = matches!(number.len(), 1..=3) && number.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     let parms = Parms {
         index: Some(entry.index),
         value: Some(data.clone().into()),
@@ -748,7 +757,8 @@ fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     et.indent = indent;
     // try to better identify the file type
     if et.str("FileType") == "FPX" {
-        if let Some(t) = file_type(&et.get("CompObjUserType").or(et.get("Software")).to_pstr()) {
+        let program = [et.get("CompObjUserType"), et.get("Software")].into_iter().find(Sv::truthy);
+        if let Some(t) = program.and_then(|p| file_type(&p.to_pstr())) {
             et.override_file_type(t, None, None);
         }
     }
@@ -782,88 +792,123 @@ fn file_type(program: &PStr) -> Option<&'static str> {
 struct Node {
     /// Left and right sibling, first child
     links: [Option<i64>; 3],
-    /// `DocNum`: number of the document it belongs to, which is empty for the main document
-    doc: Option<Rc<[i64]>>,
+    /// `DocNum`: the document it belongs to. `None` if it isn't in the hierarchy
+    doc: Option<Doc>,
+}
+
+/// Index of a document in [`Documents`], or `None` for the main document.
+type Doc = Option<usize>;
+
+/// Document numbers: a list of numbers for each document. Only the last one is stored, together
+/// with the document that has the others, since a damaged directory may have many levels.
+#[derive(Default)]
+struct Documents(Vec<Document>);
+
+struct Document {
+    parent: Doc,
+    number: i64,
+    /// How many numbers there are before this one
+    level: usize,
+}
+
+impl Documents {
+    fn add(&mut self, parent: Doc, number: i64) -> Doc {
+        self.0.push(Document { parent, number, level: self.level(parent) });
+        Some(self.0.len() - 1)
+    }
+
+    /// The document that has all but the last number.
+    fn parent(&self, doc: Doc) -> Doc {
+        self.0.get(doc?)?.parent
+    }
+
+    /// How many numbers a document has.
+    fn level(&self, doc: Doc) -> usize {
+        doc.and_then(|i| self.0.get(i)).map_or(0, |d| d.level + 1)
+    }
+
+    /// All numbers of a document, for the group name.
+    fn name(&self, doc: Doc) -> String {
+        let all = std::iter::successors(doc, |&i| self.parent(Some(i)));
+        let mut numbers: Vec<String> = all.filter_map(|i| Some(self.0.get(i)?.number.to_string())).collect();
+        numbers.reverse();
+        numbers.join("-")
+    }
 }
 
 /// Position in the hierarchy while document numbers are set.
+#[derive(Clone, Copy)]
 struct Level {
     index: i64,
-    doc: Rc<[i64]>,
+    doc: Doc,
     /// The list of document numbers used at each level
     used: Option<usize>,
     /// Set for metadata levels
     meta: bool,
 }
 
-/// More levels of embedded documents than this aren't numbered.
-const MAX_LEVELS: usize = 100;
-
 /// Set document number for objects, beginning at the root.
 ///
 /// (This isn't recursive since a damaged directory may have more levels than fit on the stack.)
 ///
 /// @perl Image::ExifTool::FlashPix::SetDocNum
-fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) {
+fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
     enum Step {
         Object(Level),
         Child(Level),
     }
+    let mut docs = Documents::default();
     let mut used: Vec<Vec<i64>> = Vec::new();
-    let mut steps = vec![Step::Object(Level { index: 0, doc: Rc::new([]), used: None, meta: false })];
+    let mut steps = vec![Step::Object(Level { index: 0, doc: None, used: None, meta: false })];
     while let Some(step) = steps.pop() {
         match step {
             Step::Object(level) => {
                 let Some(node) = tree.get_mut(&level.index).filter(|n| n.doc.is_none()) else { continue };
-                node.doc = Some(level.doc.clone());
+                node.doc = Some(level.doc);
                 let [left, right, child] = node.links;
                 // the last step is done first: left, then right, then the child
-                let sibling = |index: i64| Step::Object(Level { index, doc: level.doc.clone(), ..level });
-                let siblings = [right, left].map(|n| n.filter(|&n| n != 0).map(sibling));
-                steps.extend(child.map(|index| Step::Child(Level { index, doc: level.doc.clone(), ..level })));
-                steps.extend(siblings.into_iter().flatten());
+                let siblings = [right, left].map(|n| n.filter(|&n| n != 0));
+                steps.extend(child.map(|index| Step::Child(Level { index, ..level })));
+                steps.extend(siblings.into_iter().flatten().map(|index| Step::Object(Level { index, ..level })));
             }
-            Step::Child(Level { index, doc, used: list, meta }) => {
+            Step::Child(Level { index, mut doc, used: list, meta }) => {
                 let list = list.unwrap_or_else(|| {
                     used.push(Vec::new());
                     used.len() - 1
                 });
-                let mut doc = doc.to_vec();
                 // we must dive down 2 levels for each sub-document, so use the
                 // meta flag to add a sub-document level only for every 2nd generation
-                let level = if meta { doc.len() } else { doc.len().saturating_sub(1) };
-                if level > MAX_LEVELS {
-                    continue;
-                }
+                let parent = if meta { doc } else { docs.parent(doc) };
+                let level = docs.level(parent);
                 let numbers = &mut used[list];
                 if numbers.len() <= level {
                     numbers.resize(level + 1, 0);
                 }
                 if meta {
-                    doc.push(numbers[level]);
-                } else if let Some(last) = doc.last_mut() {
+                    doc = docs.add(parent, numbers[level]);
+                } else if doc.is_some() {
                     numbers[level] += 1;
-                    *last = numbers[level];
+                    doc = docs.add(parent, numbers[level]);
                 }
-                steps.push(Step::Object(Level { index, doc: doc.into(), used: Some(list), meta: !meta }));
+                steps.push(Step::Object(Level { index, doc, used: Some(list), meta: !meta }));
             }
         }
     }
+    docs
 }
 
 /// Set family 3 group name for all tags in embedded documents.
 fn set_doc_groups(et: &mut ExifTool, tree: &mut FxHashMap<i64, Node>, sources: &FxHashMap<i64, i64>) {
-    set_doc_numbers(tree);
+    let docs = set_doc_numbers(tree);
     let mut priority = Vec::new();
     for (key, num) in &et.file_order {
         // (the numbers of tags which were inserted later aren't integers)
         let source = sources.get(&(*num as i64)).filter(|_| num.fract() == 0.0);
-        let Some(doc) = source.filter(|&&i| i != 0).and_then(|i| tree.get(i)?.doc.as_ref()) else { continue };
-        if doc.is_empty() {
+        let doc = source.filter(|&&i| i != 0).and_then(|i| tree.get(i)?.doc.flatten());
+        if doc.is_none() {
             continue;
         }
-        let doc: Vec<String> = doc.iter().map(i64::to_string).collect();
-        et.tag_extra.entry(key.clone()).or_default().g3 = Some(doc.join("-").into());
+        et.tag_extra.entry(key.clone()).or_default().g3 = Some(docs.name(doc).into());
         if !key.contains(&b' ') {
             priority.push(key.clone()); // save keys for priority sub-doc tags
         }
@@ -929,16 +974,16 @@ mod tests {
         let link = |n: i64| Some(n).filter(|&n| n >= 0);
         let node = |links: [i64; 3]| Node { links: links.map(link), doc: None };
         let mut tree: FxHashMap<i64, Node> = entries.iter().map(|e| (e.0, node(e.1))).collect();
-        set_doc_numbers(&mut tree);
+        let docs = set_doc_numbers(&mut tree);
         for (index, _, expected) in entries {
-            let doc = tree[index].doc.as_ref();
-            let doc = doc.map(|d| d.iter().map(i64::to_string).collect::<Vec<_>>().join("-"));
+            let doc = tree[index].doc.map(|d| docs.name(d));
             assert_eq!(doc.as_deref(), Some(*expected), "{index}");
         }
         // many levels
         let mut tree: FxHashMap<i64, Node> = (0..100_000).map(|i| (i, node([-1, -1, i + 1]))).collect();
-        set_doc_numbers(&mut tree);
-        assert_eq!(tree[&5].doc.as_deref(), Some(&[1, 1][..]));
+        let docs = set_doc_numbers(&mut tree);
+        assert_eq!(tree[&5].doc.map(|d| docs.name(d)), Some("1-1".into()));
+        assert_eq!(tree[&99_999].doc.map(|d| docs.level(d)), Some(49_999));
     }
 
     #[test]

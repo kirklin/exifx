@@ -39,6 +39,11 @@ pub(super) fn process_contents(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
         dir.dir_start = Some(start);
         if let Some(end) = end {
             dir.dir_len = Some(end - start);
+            if start < 0 {
+                // (big-endian text without its first null: a negative position is from the end)
+                dir.data_pt = Some(data.slice(data.len() - 1..));
+                dir.dir_start = Some(0);
+            }
             et.call_process(&find_code("Image::ExifTool::XMP::ProcessXMP"), dir, table);
             // override format if not already FLA but XMP-dc:Format indicates it is
             let format = et.value.get(&b"Format"[..]);
