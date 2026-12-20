@@ -7,6 +7,7 @@
 //! sub-directory its data without copying.
 
 use bytes::Bytes;
+use memchr::memmem;
 use std::borrow::{Borrow, Cow};
 use std::fmt;
 use std::ops::{Bound, Deref, RangeBounds};
@@ -90,6 +91,16 @@ impl PStr {
         self.slice(..self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len()))
     }
 
+    /// `lc($s)`. In byte strings only ASCII characters are letters.
+    pub fn lc(&self) -> PStr {
+        if self.iter().any(u8::is_ascii_uppercase) { self.to_ascii_lowercase().into() } else { self.clone() }
+    }
+
+    /// `uc($s)`
+    pub fn uc(&self) -> PStr {
+        if self.iter().any(u8::is_ascii_lowercase) { self.to_ascii_uppercase().into() } else { self.clone() }
+    }
+
     /// `ucfirst($s)`
     pub fn ucfirst(&self) -> PStr {
         self.change_first(u8::is_ascii_lowercase, u8::make_ascii_uppercase)
@@ -109,6 +120,11 @@ impl PStr {
             }
             _ => self.clone(),
         }
+    }
+
+    /// `scalar reverse $s`: the bytes in the opposite order.
+    pub fn reversed(&self) -> PStr {
+        self.iter().rev().copied().collect::<Vec<u8>>().into()
     }
 
     /// Text for messages: UTF-8 with replacement characters where invalid.
@@ -168,11 +184,13 @@ pub fn substr_from(data: &[u8], start: i64) -> &[u8] {
 /// Perl `index($data, $what, $from)`: position of the first occurrence of a string at or
 /// after a position.
 pub fn index(data: &[u8], what: &[u8], from: usize) -> Option<usize> {
-    let rest = data.get(from..)?;
-    if what.is_empty() {
-        return Some(from);
-    }
-    rest.windows(what.len()).position(|w| w == what).map(|i| from + i)
+    memmem::find(data.get(from..)?, what).map(|i| from + i)
+}
+
+/// Perl `rindex($data, $what, $from)`: position of the last occurrence of a string that starts
+/// at or before a position (`usize::MAX` for anywhere).
+pub fn rindex(data: &[u8], what: &[u8], from: usize) -> Option<usize> {
+    memmem::rfind(&data[..from.saturating_add(what.len()).min(data.len())], what)
 }
 
 /// Is this a whitespace character (`\s` in a pattern)?
@@ -331,7 +349,43 @@ mod tests {
         assert_eq!(s(b"ab").before_null(), "ab");
     }
 
-    /// Results of `substr($s, $start, $len) = $new` in Perl.
+    /// Results of `lc`, `uc`, `ucfirst`, `lcfirst` and `scalar reverse` in Perl.
+    #[test]
+    fn letters() {
+        for (text, results) in [
+            (&b""[..], [&b""[..]; 5]),
+            (b"aBc", [b"abc", b"ABC", b"ABc", b"aBc", b"cBa"]),
+            (b"Z\0y", [b"z\0y", b"Z\0Y", b"Z\0y", b"z\0y", b"y\0Z"]),
+            (b"1a", [b"1a", b"1A", b"1a", b"1a", b"a1"]),
+            (b"\xc9t\xe9 X", [b"\xc9t\xe9 x", b"\xc9T\xe9 X", b"\xc9t\xe9 X", b"\xc9t\xe9 X", b"X \xe9t\xc9"]),
+        ] {
+            let s = PStr::from(text);
+            assert_eq!([s.lc(), s.uc(), s.ucfirst(), s.lcfirst(), s.reversed()], results.map(PStr::from));
+        }
+    }
+
+    /// Results of `index` and `rindex` in Perl.
+    #[test]
+    fn find_strings() {
+        for (text, what, from, first, last) in [
+            ("abcabc", "bc", None, Some(1), Some(4)),
+            ("abcabc", "bc", Some(2), Some(4), Some(1)),
+            ("abcabc", "bc", Some(5), None, Some(4)),
+            ("abcabc", "", None, Some(0), Some(6)),
+            ("abcabc", "", Some(3), Some(3), Some(3)),
+            ("abc", "abcd", None, None, None),
+            ("", "", None, Some(0), Some(0)),
+            ("abcabc", "x", None, None, None),
+            ("a\0b\0\0c", "\0\0", None, Some(3), Some(3)),
+            ("aaa", "aa", Some(1), Some(1), Some(1)),
+            ("aaa", "aa", Some(2), None, Some(1)),
+        ] {
+            let (text, what) = (text.as_bytes(), what.as_bytes());
+            assert_eq!(index(text, what, from.unwrap_or(0)), first, "{text:?} {what:?} {from:?}");
+            assert_eq!(rindex(text, what, from.unwrap_or(usize::MAX)), last, "{text:?} {what:?} {from:?}");
+        }
+    }
+
     #[test]
     fn whitespace() {
         assert_eq!(trim_space(b" \t\n\x0b\x0c\r a b\x0b "), b"a b");
@@ -340,6 +394,7 @@ mod tests {
         assert_eq!(trim_space(b""), b"");
     }
 
+    /// Results of `substr($s, $start, $len) = $new` in Perl.
     #[test]
     fn splice() {
         let s = PStr::from_static(b"abcdefgh");

@@ -125,7 +125,7 @@ impl Search {
             start: if matches!(from, From::BeforePos(_)) { Start::Once } else { start },
             literal: literals.best,
             min_len: if accept { 0 } else { width(root).0 },
-            run: if special { None } else { leading_run(root, &references) },
+            run: if special { None } else { leading_run(root, &references, false) },
             whole: is_string(root),
             from,
             verbs,
@@ -155,13 +155,15 @@ fn anchor(node: &Node) -> Option<Start> {
     }
 }
 
-/// The bytes of an unlimited loop at the start of the expression.
-fn leading_run(node: &Node, references: &[u16]) -> Option<Scan> {
+/// The bytes of an unlimited loop at the start of the expression, if everything that can
+/// follow it was tried when there is no match.
+fn leading_run(node: &Node, references: &[u16], atomic: bool) -> Option<Scan> {
     match node {
-        Node::Group(n, inner) if !references.contains(n) => leading_run(inner, references),
-        Node::Atomic(n) => leading_run(n, references),
-        Node::Cat(list) => list.first().and_then(|n| leading_run(n, references)),
-        Node::Repeat { node, max: INFINITE, .. } => byte_set(node).map(Scan::new),
+        Node::Group(n, inner) if !references.contains(n) => leading_run(inner, references, atomic),
+        Node::Atomic(n) => leading_run(n, references, true),
+        Node::Cat(list) => list.first().and_then(|n| leading_run(n, references, atomic)),
+        // (a lazy loop in an atomic group ends where the next start would be)
+        Node::Repeat { node, max: INFINITE, lazy, .. } if !(*lazy && atomic) => byte_set(node).map(Scan::new),
         _ => None,
     }
 }

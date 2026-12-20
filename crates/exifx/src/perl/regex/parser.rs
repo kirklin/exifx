@@ -266,6 +266,12 @@ impl Parser<'_> {
         Err(Stop::Error(self.located(msg, pos)))
     }
 
+    /// An error whose message contains a part that isn't always the same. Perl cuts these off
+    /// if the expression is very long.
+    fn error_with<T>(&self, msg: impl AsRef<str>, pos: usize) -> Result<T, Stop> {
+        Err(Stop::Error(self.located(msg.as_ref(), pos).slice(..511)))
+    }
+
     /// An error without a position.
     fn plain_error<T>(&self, msg: &str) -> Result<T, Stop> {
         Err(Stop::Error(plain_message(msg, self.src)))
@@ -457,7 +463,7 @@ impl Parser<'_> {
         }
         if max == INFINITE && self.src[start..].starts_with(b"\\K") {
             let msg = format!("{} is forbidden - matches null string many times", self.text(start, self.pos));
-            return self.error(&msg);
+            return self.error_with(msg, self.pos);
         }
         if max == INFINITE && !has_width(&atom) {
             let msg = format!("{} matches null string many times", self.text(start, self.pos));
@@ -503,7 +509,7 @@ impl Parser<'_> {
         let Some(b) = parse_braces(self.src, self.pos) else { return Ok(None) };
         for (n, end) in [(b.min, b.min_end), (b.max.unwrap_or(0), b.max_end)] {
             if n > MAX_COUNT {
-                return self.error_at(&format!("Quantifier in {{,}} bigger than {MAX_COUNT}"), end);
+                return self.error_with(format!("Quantifier in {{,}} bigger than {MAX_COUNT}"), end);
             }
         }
         self.pos = b.close;
@@ -598,7 +604,7 @@ impl Parser<'_> {
                 let c = if self.peek() == Some(b'?') { "?..." } else { "*VERB..." };
                 self.pos += 1;
                 let msg = format!("In '({c})', the '(' and '{}' must be adjacent", &c[..1]);
-                return self.error(&msg);
+                return self.error_with(msg, self.pos);
             }
         } else {
             self.skip_ignored()?;
@@ -717,12 +723,12 @@ impl Parser<'_> {
                         self.pos += 1;
                     }
                     let msg = format!("Sequence ({}...) not recognized", self.text(open, self.pos));
-                    self.error(&msg)
+                    self.error_with(msg, self.pos)
                 }
             },
             b'$' | b'@' => {
                 let msg = format!("Sequence (?{}...) not implemented", b as char);
-                self.error(&msg)
+                self.error_with(msg, self.pos)
             }
             b'0' | b'R' => {
                 if self.peek() != Some(b')') {
@@ -747,7 +753,7 @@ impl Parser<'_> {
                         self.pos += 1;
                     }
                     let msg = format!("Sequence ({}...) not recognized", self.text(open, self.pos));
-                    return self.error(&msg);
+                    return self.error_with(msg, self.pos);
                 }
                 self.plain_error("Eval-group not allowed at runtime, use re 'eval'")
             }
@@ -773,7 +779,7 @@ impl Parser<'_> {
         let unknown = |p: &mut Self| {
             p.pos += 1;
             let msg = format!("Sequence ({}...) not recognized", p.text(open, p.pos));
-            p.error(&msg)
+            p.error_with(msg, p.pos)
         };
         let caret = self.peek() == Some(b'^');
         if caret {
@@ -803,7 +809,7 @@ impl Parser<'_> {
                     let here = self.pos + 1;
                     if !on {
                         let msg = format!("Regexp modifier \"{}\" may not appear after the \"-\"", b as char);
-                        return self.error_at(&msg, here);
+                        return self.error_with(msg, here);
                     }
                     flags.charset = match (charset, b) {
                         (None, b'a') => Charset::Ascii,
@@ -857,7 +863,7 @@ impl Parser<'_> {
         } else {
             format!("Regexp modifiers \"{a}\" and \"{b}\" are mutually exclusive")
         };
-        self.error_at(&msg, pos)
+        self.error_with(msg, pos)
     }
 
     /// The name of a group. An error if it doesn't start with a letter.
@@ -954,12 +960,12 @@ impl Parser<'_> {
                 let name = self.name()?;
                 if name.is_empty() || self.at_end() {
                     let msg = format!("Sequence (?({}... not terminated", quote as char);
-                    return self.error(&msg);
+                    return self.error_with(msg, self.pos);
                 }
                 let groups = self.named(&name)?;
                 if self.peek() != Some(close) {
                     let msg = format!("Sequence (?({}... not terminated", quote as char);
-                    return self.error(&msg);
+                    return self.error_with(msg, self.pos);
                 }
                 self.pos += 1;
                 self.close_condition()?;
@@ -1108,7 +1114,7 @@ impl Parser<'_> {
                 _ => {
                     self.pos = end;
                     let msg = format!("Verb pattern '{}' has a mandatory argument", String::from_utf8_lossy(verb));
-                    return self.error(&msg);
+                    return self.error_with(msg, self.pos);
                 }
             },
             _ => {
@@ -1119,7 +1125,7 @@ impl Parser<'_> {
                 } else {
                     format!("Unknown verb pattern '{name}'")
                 };
-                return self.error(&msg);
+                return self.error_with(msg, self.pos);
             }
         };
         self.pos = end;
@@ -1303,7 +1309,7 @@ impl Parser<'_> {
         }
         if name.is_empty() || self.peek() != Some(close) {
             let msg = format!("Sequence {}... not terminated", self.text(start, start + 3));
-            return self.error(&msg);
+            return self.error_with(msg, self.pos);
         }
         let groups = self.named(&name)?;
         self.pos += 1;
@@ -1321,7 +1327,7 @@ impl Parser<'_> {
         let name = self.src[start..end].trim_ascii();
         if !matches!(name, b"gcb" | b"g" | b"lb" | b"sb" | b"wb") {
             let msg = format!("'{}' is an unknown bound type", String::from_utf8_lossy(name));
-            return self.error_at(&msg, end);
+            return self.error_with(msg, end);
         }
         self.pos = end + 1;
         Ok(())
@@ -1389,7 +1395,7 @@ impl Parser<'_> {
         let name = self.src[start..end].trim_ascii();
         let Some(hex) = name.strip_prefix(b"U+") else {
             let msg = format!("Unknown charname '{}'", String::from_utf8_lossy(name));
-            return self.error_at(&msg, end);
+            return self.error_with(msg, end);
         };
         self.pos = end + 1;
         // ("U+41.42" is a sequence of characters, of which a class takes the first)
@@ -1503,7 +1509,7 @@ impl Parser<'_> {
         }
         let Some(set) = super::property::lookup(name, self.flags.fold) else {
             let msg = format!("Can't find Unicode property definition \"{}\"", String::from_utf8_lossy(name));
-            return self.error(&msg);
+            return self.error_with(msg, self.pos);
         };
         self.require_unicode()?;
         Ok(Item::Set(if negate { set.not() } else { set }))
@@ -1571,7 +1577,7 @@ impl Parser<'_> {
                         let (a, z) = (code(&low), code(&high));
                         if a > z {
                             let msg = format!("Invalid [] range \"{}\"", self.text(item_start, end));
-                            return self.error_at(&msg, end);
+                            return self.error_with(msg, end);
                         }
                         if z > 0xff {
                             self.require_unicode()?;
@@ -1705,7 +1711,7 @@ impl Parser<'_> {
         if kind != b':' {
             let c = kind as char;
             let msg = format!("POSIX syntax [{c} {c}] is reserved for future extensions");
-            return self.error_at(&msg, end);
+            return self.error_with(msg, end);
         }
         let (negate, bare) = match name.strip_prefix(b"^") {
             Some(rest) => (true, rest),
@@ -1713,7 +1719,7 @@ impl Parser<'_> {
         };
         let Some(set) = class::posix(bare, self.flags.unicode(), self.flags.fold) else {
             let msg = format!("POSIX class [:{}:] unknown", String::from_utf8_lossy(name));
-            return self.error_at(&msg, end);
+            return self.error_with(msg, end);
         };
         self.pos = end;
         Ok(Some(Item::Set(if negate { set.not() } else { set })))

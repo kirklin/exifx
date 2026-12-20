@@ -27,6 +27,9 @@ binmode STDIN;
 my ($mode, @args) = @ARGV;
 $mode ||= '';
 
+# another pattern that must give the same results
+my $same_re;
+
 sub encode {
     my $s = shift;
     return '~' unless defined $s;
@@ -67,39 +70,45 @@ sub pattern {
     return $re;
 }
 
+# the result of one kind of test, undef if there is none
+sub try {
+    my ($re, $s, $kind, $arg) = @_;
+    no warnings;
+    my $r = 'no';
+    my $ok = eval {
+        if ($kind eq 'm') {
+            $r = result() if $s =~ $re;
+        } elsif ($kind eq 'p') {
+            return 0 if $arg > length $s;
+            pos($s) = $arg;
+            $r = result() if $s =~ /$re/g;
+        } elsif ($kind eq 'g') {
+            my @all;
+            while ($s =~ /$re/g) {
+                push @all, "$-[0]-$+[0]";
+                last if @all >= 50;
+            }
+            $r = "@all";
+        } elsif ($kind eq 'r') {
+            $r = encode($s) if $s =~ s/$re/<$&>/g;
+        } elsif ($kind eq 's') {
+            $r = join ',', map { encode($_) } split($re, $s, $arg);
+        }
+        1;
+    };
+    return $r if $ok;
+    return $@ =~ /^Infinite recursion/ ? 'endless' : undef;
+}
+
 # print the results of a pattern for a text. The kinds are the letters above
 sub text {
     my ($re, $text, @kinds) = @_;
-    no warnings;
     foreach (@kinds) {
         my ($kind, $arg) = /^(\w)(.*)/;
-        my $r = 'no';
-        my $s = $text;
-        my $ok = eval {
-            if ($kind eq 'm') {
-                $r = result() if $s =~ $re;
-            } elsif ($kind eq 'p') {
-                next if $arg > length $s;
-                pos($s) = $arg;
-                $r = result() if $s =~ /$re/g;
-            } elsif ($kind eq 'g') {
-                my @all;
-                while ($s =~ /$re/g) {
-                    push @all, "$-[0]-$+[0]";
-                    last if @all >= 50;
-                }
-                $r = "@all";
-            } elsif ($kind eq 'r') {
-                $r = encode($s) if $s =~ s/$re/<$&>/g;
-            } elsif ($kind eq 's') {
-                $r = join ',', map { encode($_) } split($re, $s, $arg);
-            }
-            1;
-        };
-        if (not $ok) {
-            next unless $@ =~ /^Infinite recursion/;
-            $r = 'endless';
-        }
+        my $r = try($re, $text, $kind, $arg);
+        next unless defined $r;
+        # (see random_cases)
+        next if $same_re and $r ne (try($same_re, $text, $kind, $arg) // '');
         print join("\t", $kind, encode($text), length $arg ? $arg : '-', $r), "\n";
     }
 }
@@ -118,7 +127,7 @@ sub random_atom {
     return pick('a', 'b', 'c') if $r < 0.45 or $depth <= 0;
     return pick('.', '[ab]', '[^a]', '\w', '\W', '\d', '\s', '\S', '[a-c]', '[^\n]', '\N', '[\w-]') if $r < 0.6;
     if ($r < 0.65) {
-        return pick('^', '$', '\b', '\B', '\A', '\z', '\Z', '\G', '^', '$', '\b') if $kind ne 'simple';
+        return pick('^', '$', '\b', '\B', '\A', '\z', '\Z', '^', '$', '\b') if $kind ne 'simple';
         return pick('^', '$', '\b', '\B');
     }
     return pick('\n', '\R', '\h', '\v', '\x{e9}', '\xe9', '[\xe9\0]', '\0', 'A', '_', ' ') if $r < 0.68;
@@ -180,21 +189,57 @@ sub random_text {
 sub random_cases {
     my ($seed, $count, $which) = @_;
     srand $seed;
+    my @all;
     for my $i (1 .. $count) {
         $kind = $which || pick('simple', 'full', 'full');
         ($groups, $in_look) = (0, 0);
         my $src = random_alternatives(3);
+        # (elsewhere it depends on the optimizer where Perl starts, and whether //g ends)
+        $src = pick('', '', 'a', '.', 'ab') . '\G' . $src if $kind ne 'simple' and rand() < 0.03 and $src !~ /\|/;
         my $flags = join '', grep { rand() < 0.08 } 'm', 's', 'i';
         # (Perl 5.34 ignores the limit of a loop over \R)
         next if $src =~ /\\R\)*(?:[?{]|[*+]\?)/;
-        my $re = pattern($src, $flags) or next;
+        my @tests;
         foreach (1 .. 6) {
             my $text = random_text();
-            my @kinds = ('m');
-            push @kinds, pick('g', 'r', 's0', 's-1', 's3', 'p' . int(rand(length($text) + 1)));
-            text($re, $text, @kinds);
+            push @tests, [$text, 'm', pick('g', 'r', 's0', 's-1', 's3', 'p' . int(rand(length($text) + 1)))];
+        }
+        push @all, [$src, $flags, @tests];
+    }
+    while (my @some = splice @all, 0, 200) {
+        next if in_time(20, sub { random_tests($_) foreach @some });
+        # leave out the patterns that take too long
+        foreach my $case (@some) {
+            in_time(2, sub { random_tests($case) });
         }
     }
+}
+
+sub random_tests {
+    my ($src, $flags, @tests) = @{$_[0]};
+    my $re = pattern($src, $flags) or return;
+    # The optimizer of Perl 5.34 has errors: "aab" =~ /^{2,}+b/ matches, and "bac" =~ /(?=b*)\w(?<=a)/
+    # doesn't. It can't do much with an additional alternative, so leave out the texts for
+    # which this makes a difference.
+    $same_re = eval { no warnings; eval "qr/(?:\$src|(?s:.)(*FAIL))/$flags" };
+    text($re, @$_) foreach @tests;
+}
+
+# print what a function prints, unless it takes more than some seconds
+sub in_time {
+    my ($seconds, $code) = @_;
+    my $pid = open(my $in, '-|') // die "Can't fork: $!\n";
+    if (not $pid) {
+        # (this ends the process, also in the middle of a match)
+        alarm $seconds;
+        $code->();
+        exit 0;
+    }
+    binmode $in;
+    my $out = do { local $/; <$in> };
+    close $in or return 0;
+    print $out if defined $out;
+    return 1;
 }
 
 #------------------------------------------------------------------------------

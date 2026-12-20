@@ -353,6 +353,21 @@ impl Regex {
         })
     }
 
+    /// The matches that are replaced by `s/re/.../g`. These are the same as for /g, unless the
+    /// expression contains `\K` or `\G`: a match that starts before the end of the last one
+    /// ends the search, and only the text between the start and the end counts to find out
+    /// if a match is empty.
+    pub fn replaced_iter<'r, 'a>(&'r self, text: &'a [u8]) -> impl Iterator<Item = Captures<'a>> + use<'r, 'a> {
+        let mut pos = 0;
+        let mut empty = false;
+        std::iter::from_fn(move || {
+            let m = self.next_match(text, pos, empty).filter(|m| m.start() >= pos)?;
+            pos = m.end();
+            empty = m.start() == m.end();
+            Some(m)
+        })
+    }
+
     /// `s/re/.../`: replace the first match. `None` if there is no match.
     pub fn replace(&self, text: &[u8], f: impl FnOnce(&Captures<'_>) -> PStr) -> Option<PStr> {
         let m = self.captures(text)?;
@@ -364,13 +379,10 @@ impl Regex {
     pub fn replace_all(&self, text: &[u8], mut f: impl FnMut(&Captures<'_>) -> PStr) -> Option<PStr> {
         let mut out = Vec::new();
         let mut pos = 0;
-        let mut empty = false;
         let mut found = false;
-        // (a match can't start before the end of the last one, which \K and \G would allow)
-        while let Some(m) = self.next_match(text, pos, empty).filter(|m| m.start() >= pos) {
+        for m in self.replaced_iter(text) {
             out.extend_from_slice(&text[pos..m.start()]);
             out.extend_from_slice(&f(&m));
-            empty = m.start() == m.end();
             pos = m.end();
             found = true;
         }

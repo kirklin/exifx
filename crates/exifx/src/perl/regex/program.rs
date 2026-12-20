@@ -194,7 +194,8 @@ pub(super) struct Curly {
     pub at_last: bool,
 }
 
-/// A loop over an expression with a fixed length and no groups inside.
+/// A loop over an expression with a fixed length and no groups inside, except for some in
+/// other loops.
 #[derive(Debug)]
 pub(super) struct Block {
     pub min: u32,
@@ -311,7 +312,7 @@ pub(super) struct First {
 pub(super) enum Traces {
     /// Nowhere, because all groups are reset afterwards.
     Ignore,
-    /// In look-arounds only: they never restore groups.
+    /// After look-arounds and atomic groups only: these never restore groups.
     Look,
     /// In a loop, where the groups may have been set by an earlier iteration, or inside of
     /// a look-around.
@@ -342,7 +343,11 @@ impl First {
     pub fn new(node: &Node, follow: First, traces: Traces) -> First {
         let visible = match traces {
             Traces::Ignore => false,
-            Traces::Look => matches!(node, Node::Look { .. }) && count_groups(node) > 0,
+            Traces::Look => match node {
+                Node::Look { .. } => count_groups(node) > 0,
+                Node::Atomic(n) => width(n).0 == 0 && count_groups(n) > 0,
+                _ => false,
+            },
             Traces::Loop => width(node).0 == 0 && count_groups(node) > 0,
         };
         if visible {
@@ -419,6 +424,14 @@ impl Literal {
                 Node::Keep => Literal::Next,
                 Node::Group(_, n) if **n == Node::Empty => Literal::Next,
                 Node::Group(_, n) => Literal::new(n),
+                Node::Repeat { node: n, .. } if matches!(FixedLoop::new(n), Some(FixedLoop { group: 1.., .. })) => {
+                    Literal::None
+                }
+                // (a common first letter of several strings is compared before the rest)
+                Node::Alt(list) => match strings_start(list) {
+                    Some(b) => Literal::Found(ByteSet::single(b)),
+                    None => Literal::None,
+                },
                 Node::Atomic(n)
                 | Node::Look { behind: false, negative: false, node: n }
                 | Node::Repeat { node: n, min: 1.., .. } => match Literal::new(n) {
@@ -464,6 +477,21 @@ fn string_kind(node: &Node) -> Option<StringKind> {
 fn is_trie(list: &[Node]) -> bool {
     let kind = list.first().and_then(string_kind);
     kind.is_some() && list.iter().map(string_kind).all(|k| k == kind || k == Some(StringKind::Empty))
+}
+
+/// The byte that all of these strings start with.
+fn strings_start(list: &[Node]) -> Option<u8> {
+    let start = |n: &Node| match n {
+        Node::Byte(b, _) => Some(*b),
+        Node::Cat(list) => match list.first() {
+            Some(Node::Byte(b, _)) => Some(*b),
+            _ => None,
+        },
+        _ => None,
+    };
+    let first = start(list.first()?)?;
+    let same = list.iter().all(|n| string_kind(n) == Some(StringKind::Exact) && start(n) == Some(first));
+    same.then_some(first)
 }
 
 /// The set of bytes that a node matches, if it always matches exactly one byte.
@@ -546,8 +574,109 @@ fn is_double_s(list: &[Node]) -> bool {
 /// The length of the text a node matches, if it is always the same.
 fn fixed_width(node: &Node) -> Option<usize> {
     let (min, max) = width(node);
-    let variable = min != max || contains(node, |n| matches!(n, Node::Cat(list) if is_double_s(list)));
+    let variable = min != max || contains(node, |n| match n {
+        Node::Cat(list) => is_double_s(list),
+        // (Perl doesn't know that this is empty)
+        Node::Repeat { node, max: 0, .. } => width(node).1 == usize::MAX,
+        _ => false,
+    });
     (!variable).then_some(min)
+}
+
+/// The body of a loop that has a fixed length. Perl has a special kind of loop for these, unless
+/// there are groups in it.
+struct FixedLoop<'a> {
+    /// The expression without the group around all of it.
+    body: &'a Node,
+    /// The number of this group, or 0.
+    group: u16,
+    len: usize,
+}
+
+impl FixedLoop<'_> {
+    fn new(node: &Node) -> Option<FixedLoop<'_>> {
+        let (body, group) = match node {
+            Node::Group(n, inner) => (&**inner, *n),
+            node => (node, 0),
+        };
+        if loop_groups(node) == LoopGroups::Other {
+            return None;
+        }
+        let len = fixed_width(body).filter(|&n| n > 0)?;
+        Some(FixedLoop { body, group, len })
+    }
+}
+
+/// The groups that Perl sees in the body of a loop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LoopGroups {
+    None,
+    /// A single one that contains all of it.
+    Single,
+    Other,
+}
+
+/// Find out which groups there are in the body of a loop.
+///
+/// Perl keeps this in flags of the part of the expression that it examines. The flags aren't
+/// reset after an inner loop, so the groups in it only count if another loop follows, or
+/// if they aren't just a single one.
+fn loop_groups(node: &Node) -> LoopGroups {
+    fn add(node: &Node, count: &mut usize, flags: &mut LoopGroups) {
+        let any = |n: &Node| usize::from(loop_groups(n) != LoopGroups::None);
+        match node {
+            Node::Group(_, n) => {
+                *count += 1;
+                add(n, count, flags);
+            }
+            Node::Atomic(n) => add(n, count, flags),
+            Node::Cat(list) => list.iter().for_each(|n| add(n, count, flags)),
+            Node::Repeat { node, .. } => {
+                *count += usize::from(*flags != LoopGroups::None);
+                *flags = loop_groups(node);
+            }
+            Node::Look { node, .. } => *count += any(node),
+            Node::Alt(list) => *count += list.iter().map(any).sum::<usize>(),
+            Node::Cond { test, yes, no } => {
+                if let Test::Look(n) = test {
+                    add(n, count, flags);
+                }
+                *count += any(yes) + any(no);
+            }
+            _ => {}
+        }
+    }
+    let (mut count, mut flags) = (0, LoopGroups::None);
+    add(node, &mut count, &mut flags);
+    match count {
+        0 => flags,
+        1 if matches!(node, Node::Group(..)) => LoopGroups::Single,
+        _ => LoopGroups::Other,
+    }
+}
+
+/// Is there a reference to a group before its end? It can see what the group contained when
+/// a longer part of the text was tried.
+fn refers_ahead(node: &Node, closed: &mut Vec<u16>) -> bool {
+    match node {
+        Node::Ref { groups, .. } => groups.iter().any(|n| !closed.contains(n)),
+        Node::Group(n, inner) => {
+            let found = refers_ahead(inner, closed);
+            closed.push(*n);
+            found
+        }
+        Node::Atomic(n) | Node::Look { node: n, .. } | Node::Repeat { node: n, .. } => refers_ahead(n, closed),
+        Node::Cat(list) | Node::Alt(list) => list.iter().any(|n| refers_ahead(n, closed)),
+        Node::Cond { test, yes, no } => {
+            let test = match test {
+                Test::Look(n) => refers_ahead(n, closed),
+                Test::Groups(groups) => groups.iter().any(|n| !closed.contains(n)),
+                _ => false,
+            };
+            test || refers_ahead(yes, closed) || refers_ahead(no, closed)
+        }
+        _ => false,
+    }
 }
 
 struct Compiler<'a> {
@@ -569,7 +698,9 @@ struct Compiler<'a> {
     /// The innermost alternation, for `(*THEN)`.
     alt: Option<u32>,
     traces: Traces,
-    in_look: bool,
+    /// It can be seen which groups are set by something that fails afterwards, because this
+    /// is in a look-around or because of the kind of references.
+    watched: bool,
     /// The character that follows the current node, even if groups are closed or opened
     /// before it. Perl doesn't try to leave a loop where it isn't found, so these groups
     /// stay unchanged.
@@ -603,18 +734,7 @@ pub(super) fn compile(root: &Node, groups: u16) -> Program {
         groups,
         search: Search::new(root),
     };
-    // a group that refers to itself sees its last position
-    let mut traces = Traces::Look;
-    walk(root, &mut |n| {
-        if let Node::Group(i, inner) = n {
-            if contains(inner, |n| match n {
-                Node::Ref { groups, .. } | Node::Cond { test: Test::Groups(groups), .. } => groups.contains(i),
-                _ => false,
-            }) {
-                traces = Traces::Loop;
-            }
-        }
-    });
+    let watched = refers_ahead(root, &mut Vec::new());
     let mut c = Compiler {
         prog,
         root,
@@ -625,8 +745,8 @@ pub(super) fn compile(root: &Node, groups: u16) -> Program {
         open: Vec::new(),
         end: Inst::Match,
         alt: None,
-        traces,
-        in_look: false,
+        traces: if watched { Traces::Loop } else { Traces::Look },
+        watched,
         literal: None,
         text: Vec::new(),
         independent: !verbs && !contains(root, |n| {
@@ -723,7 +843,7 @@ impl Compiler<'_> {
             }
             Node::Cat(list) => self.emit_list(list, follow, &text),
             Node::Alt(list) => match byte_set(node) {
-                Some(set) if !self.in_look || is_trie(list) => self.emit_set(set),
+                Some(set) if !self.watched || is_trie(list) => self.emit_set(set),
                 _ => self.emit_alt(list, follow),
             },
             Node::Repeat { node, min, max, lazy } => {
@@ -884,7 +1004,7 @@ impl Compiler<'_> {
         let index = self.prog.alts.len() as u32;
         let strings = !self.recursive && is_trie(list);
         // (groups that are set after the alternatives are only visible outside of a look-around)
-        let keep = self.verbs || (self.in_look && !strings) || list.iter().any(|n| count_groups(n) > 0);
+        let keep = self.verbs || (self.watched && !strings) || list.iter().any(|n| count_groups(n) > 0);
         self.prog.alts.push(Alt { table, end, targets: Vec::new(), keep, strings });
         self.push(Inst::Alt(index));
         let outer = self.alt.replace(index);
@@ -942,7 +1062,7 @@ impl Compiler<'_> {
         let end = std::mem::replace(&mut self.end, Inst::LookEnd);
         let alt = self.alt.take();
         let literal = self.literal.take();
-        let in_look = std::mem::replace(&mut self.in_look, true);
+        let watched = std::mem::replace(&mut self.watched, true);
         let traces = std::mem::replace(&mut self.traces, Traces::Loop);
         // (a look-behind has to end at the right position)
         let independent = self.independent;
@@ -950,7 +1070,7 @@ impl Compiler<'_> {
         self.emit(node, First::ANY);
         self.independent = independent;
         self.traces = traces;
-        self.in_look = in_look;
+        self.watched = watched;
         self.literal = literal;
         self.alt = alt;
         self.end = end;
@@ -1031,9 +1151,9 @@ impl Compiler<'_> {
             min: limit(min),
             max: limit(max),
             lazy,
-            possessive: !lazy && (min == max || disjoint) && group == 0 && !(other && self.in_look),
+            possessive: !lazy && (min == max || disjoint) && group == 0 && !(other && self.watched),
             group,
-            unwind: group != 0 || (other && self.in_look),
+            unwind: group != 0 || (other && self.watched),
             next: Next::new(follow),
             until: (until && follow == precise).then(|| Box::new(Finder::new(&text).into_owned())),
             exit: 0,
@@ -1065,6 +1185,8 @@ impl Compiler<'_> {
         if max == 0 {
             return;
         }
+        // (Perl doesn't repeat something that is always empty)
+        let (min, max) = if width(node) == (0, 0) { (min.min(1), max.min(1)) } else { (min, max) };
         let groups = count_groups(node);
         let looks_ahead = follow.is_any() && self.literal.is_some();
         if groups == 0 && min == max && !looks_ahead {
@@ -1083,15 +1205,8 @@ impl Compiler<'_> {
         if let Some(curly) = self.simple_loop(node, min, max, lazy, follow) {
             return self.push_curly(curly);
         }
-        let (inner, group) = match node {
-            Node::Group(n, inner) if groups == 1 => (&**inner, *n),
-            node => (node, 0),
-        };
-        let special = |n: &Node| matches!(n, Node::Recurse(_) | Node::Verb(_) | Node::Ref { .. });
-        if (groups == 0 || group != 0) && !contains(node, special) {
-            if let Some(len) = fixed_width(inner).filter(|&n| n > 0) {
-                return self.emit_block(inner, group, len, min, max, lazy, follow);
-            }
+        if let Some(fixed) = FixedLoop::new(node) {
+            return self.emit_block(&fixed, min, max, lazy, follow);
         }
         let floor = self.last_close;
         let save = (self.prog.groups > floor).then_some(floor);
@@ -1184,8 +1299,8 @@ impl Compiler<'_> {
         self.prog.splits[index].exit = self.here();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn emit_block(&mut self, node: &Node, group: u16, len: usize, min: u32, max: u32, lazy: bool, follow: First) {
+    fn emit_block(&mut self, fixed: &FixedLoop<'_>, min: u32, max: u32, lazy: bool, follow: First) {
+        let FixedLoop { body: node, group, len } = *fixed;
         let index = self.prog.blocks.len();
         let body = self.here() + 1;
         let next = Next::new(self.after_loop(follow, true, group));

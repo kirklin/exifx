@@ -114,27 +114,14 @@ impl Interp<'_> {
                     let from = from.unwrap_or(0).clamp(0, text.len() as i64) as usize;
                     pstr::index(&text, &what, from)
                 } else {
-                    let from = from.unwrap_or(i64::MAX);
-                    rindex(&text, &what, from.max(0) as usize)
+                    pstr::rindex(&text, &what, from.map_or(usize::MAX, |n| n.max(0) as usize))
                 };
                 found.map_or(Sv::Int(-1), Sv::from)
             }
-            (Func::Lc | Func::Fc, [e]) => {
-                let s = self.string_arg(e, op, true)?;
-                if s.iter().any(u8::is_ascii_uppercase) { s.to_ascii_lowercase().into() } else { Sv::Str(s) }
-            }
-            (Func::Uc, [e]) => {
-                let s = self.string_arg(e, op, true)?;
-                if s.iter().any(u8::is_ascii_lowercase) { s.to_ascii_uppercase().into() } else { Sv::Str(s) }
-            }
+            (Func::Lc | Func::Fc, [e]) => self.string_arg(e, op, true)?.lc().into(),
+            (Func::Uc, [e]) => self.string_arg(e, op, true)?.uc().into(),
             (Func::Ucfirst, [e]) => self.string_arg(e, op, true)?.ucfirst().into(),
-            (Func::Lcfirst, [e]) => {
-                let mut s = self.string_arg(e, op, true)?.into_vec();
-                if let Some(c) = s.first_mut() {
-                    c.make_ascii_lowercase();
-                }
-                s.into()
-            }
+            (Func::Lcfirst, [e]) => self.string_arg(e, op, true)?.lcfirst().into(),
             (Func::Quotemeta, [e]) => {
                 let s = self.string_arg(e, op, true)?;
                 let mut out = Vec::with_capacity(s.len() + 8);
@@ -171,13 +158,10 @@ impl Interp<'_> {
             }
             (Func::Reverse, _) => {
                 if args.is_empty() {
-                    let s = self.string_arg(&Expr::Topic, op, true)?;
-                    return Ok(s.iter().rev().copied().collect::<Vec<u8>>().into());
+                    return Ok(self.string_arg(&Expr::Topic, op, true)?.reversed().into());
                 }
                 let items = self.values(args)?;
-                let mut s = self.join(&Sv::str(""), &items, op, args)?.to_pstr().into_vec();
-                s.reverse();
-                s.into()
+                self.join(&Sv::str(""), &items, op, args)?.to_pstr().reversed().into()
             }
             (Func::Sprintf, [format, list @ ..]) => {
                 let format = self.string_arg(format, op, list.is_empty())?;
@@ -946,12 +930,6 @@ fn without_newline(e: &PStr) -> &[u8] {
     e.strip_suffix(b"\n").unwrap_or(e)
 }
 
-/// Position of the last occurrence that starts at or before `from`.
-fn rindex(text: &[u8], what: &[u8], from: usize) -> Option<usize> {
-    let last = text.len().checked_sub(what.len())?.min(from);
-    (0..=last).rev().find(|&i| text[i..].starts_with(what))
-}
-
 /// `delete $a[$i]`: the array gets shorter if it is the last item.
 fn delete_item(a: &ArrayRef, i: i64) -> Sv {
     let mut a = a.borrow_mut();
@@ -1035,13 +1013,6 @@ mod tests {
         assert_eq!(s, [0, 0x50]);
         vec_set(&mut s, 0, 16, 0x1234);
         assert_eq!(s, [0x12, 0x34]);
-    }
-
-    #[test]
-    fn last_index() {
-        assert_eq!(rindex(b"abcabc", b"b", 3), Some(1));
-        assert_eq!(rindex(b"abcabc", b"", usize::MAX), Some(6));
-        assert_eq!(rindex(b"a", b"ab", 5), None);
     }
 
     /// perl -e 'srand(42); print rand(), "\n"'
