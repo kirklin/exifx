@@ -288,13 +288,18 @@ impl Sv {
         }
     }
 
-    /// `length($$val)` as text: empty if there is a reference to nothing, which is the value of
-    /// binary data that couldn't be read.
+    /// Is this a reference to nothing? That's the value of binary data that couldn't be read.
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, Sv::Ref(r) if r.borrow().is_undef())
+    }
+
+    /// `length($$val)` as part of a text: empty, with a warning, if the data couldn't be read.
     pub fn data_len(&self) -> String {
-        match self {
-            Sv::Ref(r) if !r.borrow().is_defined() => String::new(),
-            v => v.data().len().to_string(),
+        if self.is_unreadable() {
+            super::num::warn_undef("concatenation (.) or string");
+            return String::new();
         }
+        self.data().len().to_string()
     }
 
     /// Borrow the items of an array reference.

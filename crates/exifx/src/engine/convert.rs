@@ -278,7 +278,7 @@ impl ExifTool {
         let text = match val {
             Sv::Undef => return "(undef)".into(),
             Sv::Ref(r) if !r.borrow().is_ref() => {
-                return format!("(Binary data {} bytes)", r.borrow().to_pstr().len()).into();
+                return format!("(Binary data {} bytes)", val.data_len()).into();
             }
             _ => val.to_pstr(),
         };
@@ -385,7 +385,7 @@ fn text_arg(args: &[Sv], i: usize, name: &str) -> PStr {
 /// `$self->ValidateImage(\$val, $tag)`, which returns the reference if the image is valid.
 fn validate_image_sub(et: &mut ExifTool, args: &[Sv]) -> Sv {
     let image = arg(args, 1);
-    if matches!(&image, Sv::Ref(r) if r.borrow().is_undef()) {
+    if image.is_unreadable() {
         ["string eq", "pattern match (m//)", "substitution (s///)"].into_iter().for_each(warn_undef);
     }
     let old = image.data();

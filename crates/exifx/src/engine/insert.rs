@@ -6,6 +6,7 @@ use super::info::{copy_number, get_tag_name, split_group};
 use super::value::ValueType;
 use super::{globals, shortcuts, EtHandle, ExifTool};
 use crate::perl::eval::{self, Vars};
+use crate::perl::num::{warn_undef, warn_undef_var};
 use crate::perl::{catch_warnings, die, warn, Hv, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -555,7 +556,13 @@ impl ExifTool {
             }
             v @ Sv::Ref(_) => {
                 let data = v.data();
-                list.push(if self.options.binary.truthy() || data.starts_with(b"Binary data") {
+                let is_binary = self.options.binary.truthy();
+                if !is_binary && v.is_unreadable() {
+                    warn_undef("pattern match (m//)");
+                }
+                list.push(if is_binary && v.is_unreadable() {
+                    Sv::Undef
+                } else if is_binary || data.starts_with(b"Binary data") {
                     Sv::Str(data)
                 } else {
                     format!("Binary data {} bytes", v.data_len()).into()
@@ -566,6 +573,9 @@ impl ExifTool {
     }
 
     fn join_values(&self, list: &[Sv]) -> PStr {
+        for (i, _) in list.iter().enumerate().filter(|(_, v)| v.is_undef()) {
+            warn_undef_var(&format!("$val[{i}]"), "join or string");
+        }
         let list: Vec<PStr> = list.iter().map(Sv::to_pstr).collect();
         list.join(&self.options.list_sep.to_pstr()[..]).into()
     }

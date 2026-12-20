@@ -8,6 +8,7 @@ use crate::cli::state::{Binary, Command, Html};
 use crate::engine::charset::is_utf8;
 use crate::engine::ExifTool;
 use crate::formats::xmp::encode_base64;
+use crate::perl::num::warn_undef;
 use crate::perl::{Hv, PStr, Sv};
 
 /// Is this string true in Perl?
@@ -64,6 +65,9 @@ pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
 /// Text that is printed instead of binary data.
 fn describe_binary(cmd: &Command, val: &Sv) -> PStr {
     let data = val.data();
+    if val.is_unreadable() {
+        warn_undef("pattern match (m//)");
+    }
     // (-b is not valid for HTML output)
     let option = if cmd.html == Html::No { ", use -b option to extract" } else { "" };
     let is_description = data
