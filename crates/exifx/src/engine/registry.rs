@@ -140,6 +140,7 @@ pub(crate) fn call_init_table(c: &CodeRef, t: Table) {
 /// Code that Perl modules run when they are loaded, other than defining tables.
 pub(crate) fn on_load(file: &str) {
     match file {
+        "Geolocation.pm" => crate::formats::geolocation::on_load(),
         "Validate.pm" => crate::formats::validate::on_load(),
         "WriteQuickTime.pl" => crate::write::quicktime::on_load(),
         _ => {}

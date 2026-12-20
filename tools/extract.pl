@@ -101,6 +101,10 @@ my (@pm, @pl);
 }
 @added == 1 or die "unexpected number of tags added when loading modules: " . @added;
 
+# these depend on how and from where the modules were loaded
+undef $Image::ExifTool::Geolocation::geoDir;
+undef ${$LEX{'Image/ExifTool/Geolocation.pm'}{'$defaultDir'}};
+
 #------------------------------------------------------------------------------
 # name every variable
 
