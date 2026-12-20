@@ -187,7 +187,7 @@ impl Report<'_> {
             let [perl, rust] = runner.get_or_insert_with(|| {
                 [
                     Runner::new(self.dirs.worker(&format!("perl{worker}")), &reference),
-                    Runner::new(self.dirs.worker(&format!("exifx{worker}")), &tested),
+                    Runner::exifx(self.dirs.worker(&format!("exifx{worker}")), &tested),
                 ]
             });
             let alone = t.is_alone() || self.known.get(&t.key).is_some_and(Record::is_alone);

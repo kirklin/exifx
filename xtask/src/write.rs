@@ -404,7 +404,7 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
     let progress = Progress::new(tests.len());
     let results = util::parallel(tests.len().div_ceil(block), o.jobs, |b, worker| {
         let mut runner = runners[worker].lock().unwrap_or_else(|e| e.into_inner());
-        let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
+        let runner = runner.get_or_insert_with(|| Runner::exifx(dirs.worker(&format!("exifx{worker}")), &command));
         let range = b * block..((b + 1) * block).min(tests.len());
         let run = |t: &Test| {
             let k = known.get(&t.key).filter(|k| k.is_usable(t))?;

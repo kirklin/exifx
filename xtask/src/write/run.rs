@@ -174,11 +174,18 @@ pub struct Runner<'a> {
     /// Number of commands that were run in this session, and number of the session in the tests
     count: usize,
     number: usize,
+    /// Is this exifx, which prints the warnings of Perl without the place in the code?
+    is_exifx: bool,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { dir, command, session: None, count: 0, number: 0 }
+        Runner { dir, command, session: None, count: 0, number: 0, is_exifx: false }
+    }
+
+    /// The same for exifx.
+    pub fn exifx(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
+        Runner { is_exifx: true, ..Runner::new(dir, command) }
     }
 
     /// Run the commands of a test, each in its own process if `alone` is set.
@@ -269,7 +276,7 @@ impl<'a> Runner<'a> {
                 }
             }
         }
-        o.err = crate::conform::without_perl_messages(&o.err, false);
+        o.err = crate::conform::without_perl_messages(&o.err, self.is_exifx);
         let uses = |option: &str| t.args.contains(option);
         let mut changing = Changing::now();
         changing.processing_time = uses("RequestAll") || uses("ProcessingTime");
