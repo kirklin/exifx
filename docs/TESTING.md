@@ -151,7 +151,7 @@ tests are made from the tag tables by `tools/testing/write.pl`, in four kinds:
 | Kind | Tests |
 |---|---|
 | `tags` | Every writable tag of every table, in files that have it or can hold it. The values are entries of its lookup, zero, small and large, negative and fractional numbers, the wrong number of items, dates with and without time zone, special characters, an empty value, and values that aren't valid, with and without `-n`. Items are added to lists and removed, dates and numbers are shifted. |
-| `types` | Every type of file with every kind of change: new tags in each metadata format, deleting each group or everything, copying from other files, shifting dates, options and API options that change writing, `-o` with other types, several changes after each other, trailers, and damaged files. |
+| `types` | Every type of file with every kind of change: new tags in each metadata format, deleting each group or everything, copying from other files, shifting dates, options and API options that change writing, `-o` with other types, several changes after each other, trailers, and damaged files. Documents with an unusual structure from `cargo xtask synth` (encrypted, compressed, repaired, updated) are changed, changed again, and reverted. |
 | `options` | Each option for reading, and all pairs of them (about 3000 commands). |
 | `input` | Values from CSV, JSON, argument files, track logs, other files with `-tagsFromFile`, and formats for `-p`. |
 | `photos` | Common changes of the photos in the directory `EXIFX_PHOTOS`, and their output in several formats. These tests only run if this kind is given. |

@@ -308,6 +308,36 @@ my @in_place = (
         [ '-PDF-update:all=', '-overwrite_original', 'FILE' ] ],
 );
 
+# Changes of documents and images with an unusual structure (see documents.pl and formats.pl): new
+# files, each with the number of the file that is changed (0 = original) and the new values
+my @pdf_changes = (
+    [ 0, '-PDF:Title=New title', '-PDF:Author=Me' ],
+    [ 1, '-XMP:Title=x', '-PDF:Title=again', '-PDF:Trapped=True', '-PDF:CreateDate=2001:02:03 04:05:06+01:00' ],
+    [ 2, '-PDF:all=', '-XMP:Title=longer than before' ],
+    [ 3, '-PDF-update:all=' ],
+    [ 0, '-all=' ],
+    [ 5, "-PDF:Subject=(a) \\ Zo\xc3\xab \xe6\x97\xa5", '-PDF:Keywords=a', '-PDF:Keywords=b' ],
+    [ 0, '-XMP:all=', '-PDF:Author=' ],
+    [ 0, '-PDF-update:all=' ],
+);
+my @ps_changes = (
+    [ 0, '-XMP:Title=x' ],
+    [ 0, '-PostScript:Title=new (title)', '-PostScript:For=me', '-EXIF:Artist=me', '-IPTC:Keywords=k' ],
+    [ 2, '-XMP:Title=y', '-PostScript:Title=', '-EXIF:Artist=other', '-ICC_Profile<=images/ICC_Profile.icc' ],
+    [ 3, '-all=' ],
+    [ 0, '-all=' ],
+    [ 0, '-XMP:all=', '-PostScript:all=' ],
+);
+my @other_changes = (
+    [ 0, '-XMP:Title=x', '-EXIF:Artist=me', '-IPTC:Keywords=k', '-Comment=c' ],
+    [ 1, '-XMP:Title=longer than before', '-EXIF:Artist=', '-Comment=', '-ICC_Profile<=images/ICC_Profile.icc' ],
+    [ 2, '-all=' ],
+    [ 0, '-all=' ],
+    [ 0, '-XMP:all=', '-EXIF:all=', '-XMP:Title=y' ],
+);
+my %changes = (pdf => \@pdf_changes, ai => [ @pdf_changes, map [ $$_[0] ? $$_[0] + @pdf_changes : 0,
+    @$_[1..$#$_] ], @ps_changes ], map { $_ => \@ps_changes } qw(eps epsf ps));
+
 # New files of another type
 my @create = (
     (map { my $e = $_; [ "to $e", '-o', "out/x.$e", 'SOURCE' ] } qw(xmp mie exif exv icc vrd dr4 jpg tif png)),
@@ -431,6 +461,14 @@ my @composite = (
         [ 'all', '-MWG:all=' ]),
 );
 
+# Does the content of a file match a regular expression?
+sub contains {
+    my ($file, $regex) = @_;
+    open my $fh, '<:raw', $file or return 0;
+    local $/;
+    return <$fh> =~ $regex;
+}
+
 sub ext { my $file = shift; return $file =~ /\.(\w+)$/ ? lc $1 : '' }
 
 # Make all tests (see Tags::make_all for the argument)
@@ -496,6 +534,37 @@ sub make_all {
             &$test('deleted', 2, "out/x.$ext", '-MakerNotes:all=', $file);
             &$test('rebuilt', 2, "out/x.$ext", '-EXIF:all=', '-tagsFromFile', '@', '-all:all', '-unsafe', $file);
         }
+    }
+    foreach my $file (grep m{^extra/(more-documents|more-formats|PNG|Photoshop)/}, @files) {
+        next unless Image::ExifTool::CanWrite($file);
+        my $ext = ext($file);
+        my @args;
+        if ($ext eq 'pdf' and contains($file, qr{/CFM */AESV})) {
+            # (the bytes are different each time because the encryption uses random numbers, so read the
+            # new values, and revert the changes)
+            my @new = ([ '-PDF:Title=New title', '-PDF:Author=Me', '-XMP:Title=x' ],
+                [ '-PDF:Title=', '-PDF:Subject=y' ], [ '-all=' ]);
+            # (ExifTool needs several seconds for each command with these)
+            @new = $new[0] if $file =~ /R6|_large/;
+            foreach (@new) {
+                push @args, '-execute' if @args;
+                push @args, '-password', 'test', '-overwrite_original', @$_, "out/x.$ext", '-execute',
+                    '-password', 'test', '-a', '-G1', '-s', '-XMP:all', "out/x.$ext";
+                # (strings are encrypted even if the file says that they aren't)
+                push @args, '-PDF:all' unless $file =~ /plain_strings/;
+            }
+            push @args, '-execute', '-overwrite_original', '-PDF-update:all=', "out/x.$ext";
+            &$add('structure', uc $ext, 'structure, encrypted with AES', 1, "out/x.$ext=$file", @args);
+            next;
+        }
+        my $n = 0;
+        foreach (@{$changes{$ext} || \@other_changes}) {
+            my ($source, @new) = @$_;
+            push @args, '-execute' if @args;
+            push @args, '-password', 'test' if $file =~ /user_test|_V2\.pdf$/;
+            push @args, '-o', 'out/' . ++$n . ".$ext", @new, $source ? "out/$source.$ext" : $file;
+        }
+        &$add('structure', uc $ext, 'structure', 1, '-', @args);
     }
     foreach my $file ('src/exif.jpg', 'src/rich.jpg', 'src/rich.xmp', 'src/exif.tif', 'images/CanonRaw.cr2',
         'src/rich.mov') {

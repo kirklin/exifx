@@ -25,6 +25,12 @@ my $images = "$exiftool/t/images";
 *str = \&PdfFile::str;
 *hexstr = \&PdfFile::hexstr;
 
+# Is a file wanted? (used to skip files that take long to write)
+sub wanted {
+    my $name = shift;
+    return !@only || grep { index($name, $_) >= 0 } @only;
+}
+
 sub slurp {
     my $path = shift;
     open my $fh, '<', $path or die "Can't read $path: $!\n";
@@ -221,6 +227,7 @@ sub pdf_files {
         my $name = join '_', "pdf_encrypted_V$$encrypt{V}R$$encrypt{R}", map { !$$encrypt{$_} ? () : $_ eq 'bits' ? $$encrypt{bits} : $_ eq 'method' ? $$encrypt{method} : $_ }
             qw(bits method user plain_metadata plain_strings plain_streams direct);
         $name .= "_$$encrypt{user}" if $$encrypt{user};
+        next unless wanted("$name.pdf");
         &$save($name, pdf({ version => '1.6', encrypt => $encrypt }, { xmp => 'Encrypted', info => '/Subject ' . hexstr("caf\xe9") }));
     }
     foreach my $encrypt ({ V => 4, R => 4, bits => 128, method => 'AESV2' }, { V => 4, R => 4, bits => 128, method => 'V2', plain_streams => 1 }, { V => 5, R => 5, bits => 256, method => 'AESV3' }) {
@@ -327,6 +334,7 @@ sub pdf_files {
         no_eof => sub { s/%%EOF\n//g }, no_startxref => sub { s/startxref/startxxxx/ }, bad_startxref => sub { s/startxref\n\d+/startxref\n12/ },
         far_startxref => sub { s/startxref\n\d+/startxref\n999999/ }, bad_xref => sub { s/ 00000 n/ 00000 x/ }, short_xref => sub { s/xref\n0 \d+\n/xref\n0 99\n/ },
         no_trailer => sub { s/trailer/trayler/ }, no_root => sub { s{/Root}{/Ruut} }, no_size => sub { s{/Size}{/Sice} }, small_size => sub { s{/Size \d+}{/Size 2} },
+        text_size => sub { s{/Size (\d+)}{/Size $1x} }, text_size_no_info => sub { s{/Size (\d+)}{/Size $1x}; s{/Info \d+ 0 R}{} },
         bad_offset => sub { s/(\n00000000)(\d\d)( 00000 n)/$1 . sprintf('%.2d', ($2 + 7) % 100) . $3/ge }, bad_object => sub { s/5 0 obj/7 0 obj/ },
         spaces => sub { s/5 0 obj/5\n0\r\nobj/ }, comment => sub { s/5 0 obj\n/5 0 obj % comment\n\n% (more\n/ }, no_end => sub { s/Some.*?>>//s },
         in_dict => sub { s{/Author}{/Author /Foo % /Bar >>\n} }, truncated => sub { $_ = substr($_, 0, 300) }, tail => sub { $_ .= "\0" x 500 },
@@ -432,6 +440,7 @@ sub pdf_embedded {
         root => '/0 1 /GROUPS << /0 1 >> /NOTES (x)' }));
     # streams that take ExifTool too long to decrypt
     foreach my $encrypt ({ V => 4, R => 4, bits => 128, method => 'AESV2' }, { V => 5, R => 5, bits => 256, method => 'AESV3' }) {
+        next unless wanted("pdf_large_$$encrypt{method}.pdf");
         &$save("pdf_large_$$encrypt{method}", pdf({ version => '1.7', encrypt => $encrypt }, { objects => sub { my $pdf = shift;
             my $profile = $pdf->add('<< /N 3 >>', $icc . "\0" x 12000) . ' 0 R';
             my $large = $pdf->add($meta, xmp('Large', 2000)) . ' 0 R';
@@ -684,7 +693,7 @@ my %seen;
 foreach (pdf_files(), postscript_files(), indesign_files()) {
     my ($name, $ext, $data) = @$_;
     die "There are two files $name.$ext\n" if $seen{"$name.$ext"}++;
-    next if @only and not grep { index("$name.$ext", $_) >= 0 } @only;
+    next unless wanted("$name.$ext");
     open my $fh, '>:raw', "$out/$name.$ext" or die "Can't write $out/$name.$ext: $!\n";
     print $fh $data or die;
     close $fh or die;
