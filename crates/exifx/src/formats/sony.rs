@@ -220,7 +220,8 @@ fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
 // ---- encryption -------------------------------------------------------------------
 
 /// `Decrypt($dataPt, $start, $len, $key)`: decrypt or encrypt data in place (ref 1).
-/// The length should be a multiple of 4.
+/// The length should be a multiple of 4. (A word that is cut at the end of the data is dropped,
+/// and words that are missing are taken as zero.)
 ///
 /// @perl Image::ExifTool::Sony::Decrypt
 pub fn decrypt(data: &mut Vec<u8>, start: i64, len: i64, key: i64) {
@@ -241,7 +242,8 @@ pub fn decrypt(data: &mut Vec<u8>, start: i64, len: i64, key: i64) {
     }
     let end = start + len / 4 * 4;
     if data.len() < end {
-        data.resize(end, 0); // (words outside the data are taken as zero)
+        data.truncate(data.len() - (data.len() - start) % 4);
+        data.resize(end, 0);
     }
     for (j, word) in data[start..end].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let i = 0x7f + j;
@@ -1033,6 +1035,9 @@ crate::subs! { "Image::ExifTool::Sony" =>
         if let Some(Sv::Ref(r)) = a.first() {
             let number = |i: usize| a.get(i).map_or(0, Sv::to_int);
             let mut data = r.borrow().data().into_vec();
+            if number(1) > data.len() as i64 {
+                return crate::perl::die("'x' outside of string in unpack".into());
+            }
             decrypt(&mut data, number(1), number(2), number(3));
             *r.borrow_mut() = data.into();
         }
@@ -1111,6 +1116,18 @@ mod tests {
         let mut data = vec![0; 700];
         decrypt(&mut data, 0, 700, 0xfedc_ba98);
         assert_eq!(hex(&data[600..612]), "bf407f0efb6262e9c9316dd8");
+        // the data ends in the middle of a word, or before the last word
+        for (text, start, len, result) in [
+            ("abcdefgh", 0, 8, "27735a8ac823ebe1"),
+            ("abcdefg", 0, 6, "27735a8a656667"),
+            ("abcdefg", 0, 8, "27735a8aad458c89"),
+            ("abcdefg", 0, 12, "27735a8aad458c895d1fee82"),
+            ("abcdefgh", 3, 8, "61626322745f89ad458c89"),
+        ] {
+            let mut data = text.as_bytes().to_vec();
+            decrypt(&mut data, start, len, 12345);
+            assert_eq!(hex(&data), result, "{text} {start} {len}");
+        }
     }
 
     #[test]

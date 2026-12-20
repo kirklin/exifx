@@ -123,3 +123,12 @@ for i in 'a.arw DSLR-A100 @T-65536' 'b.arw DSLR-A100 @T' 'c.arw DSLR-A200 @T-655
   exiftool -v2 -Artist=x -o x$f $f; exiftool -a -G1 -s -IFD1:all -Warning x$f; exiftool -b -ThumbnailImage x$f | cksum
   exiftool -validate -warning -a $f
 done
+
+### decryption-of-cut-data
+# A word that is cut at the end of the data is dropped, and a start after the data is an error.
+for v in abcdefgh abcdefg abcdef abcde abcd abc a ''; do
+  for a in 0,8 0,12 1,8 2,4 0,6 0,3 3,8 8,4; do
+    echo "$v $a: \${Make;my \$x='$v'; Image::ExifTool::Sony::Decrypt(\\\$x,$a,12345); \$_=unpack('H*',\$x)}"
+  done
+done > fmt.txt
+exiftool -p fmt.txt $IMAGES/Sony.jpg
