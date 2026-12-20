@@ -11,7 +11,7 @@ use crate::engine::tag::TagRef;
 use crate::formats::exif::{format_bytes, format_name};
 use crate::formats::sony;
 use crate::perl::eval::Vars;
-use crate::perl::{warn, PStr, Sv};
+use crate::perl::{num, warn, PStr, Sv};
 use crate::rx;
 use crate::write::fixup::{Fixup, FixupRef};
 use crate::write::image_data::{ImageBlock, ImageData};
@@ -29,6 +29,8 @@ struct Source {
     /// Position in our data (`None` if this is new data).
     offset: Option<i64>,
     size: i64,
+    /// The size as it is in the file, which may have the format "float".
+    exact_size: f64,
     /// End of the block in the original file (without base).
     end: Option<i64>,
     /// Base for positions in the file, and position of our data relative to it.
@@ -49,7 +51,12 @@ impl Source {
 
     /// Is all of the block in our data?
     fn is_contained(&self, data_len: i64) -> bool {
-        self.start() >= 0 && self.start() + self.size <= data_len
+        self.start() >= 0 && self.start() as f64 + self.exact_size <= data_len as f64
+    }
+
+    /// Can this block be read from a file? (Not if the size isn't a whole number.)
+    fn is_readable(&self) -> bool {
+        self.exact_size.fract() == 0.0
     }
 }
 
@@ -272,24 +279,26 @@ impl IfdWriter<'_> {
         data_pos: i64,
     ) -> Res {
         let (old_offsets, old_sizes) = (&image.pair.offsets.old, &image.pair.sizes.old);
-        let old = |list: &[Sv]| list.get(n as usize).filter(|v| v.is_defined()).map(Sv::to_int);
+        let old_val = |list: &[Sv]| list.get(n as usize).cloned().unwrap_or_default();
         let mut end = None;
         if !old_offsets.is_empty() && !old_sizes.is_empty() {
             // calculate end offset of this block
-            let e = old(old_offsets).unwrap_or(0) + old(old_sizes).unwrap_or(0);
+            let e = num::add(&old_val(old_offsets), &old_val(old_sizes));
             // update TIFF_END as if we read this data from file
-            self.update_tiff_end(e + base);
-            end = Some(e);
+            self.update_tiff_end(num::add(&e, &base.into()));
+            end = Some(e.to_int());
         }
-        let size = if image.tag.flag("PanasonicHack") {
+        let size_val = if image.tag.flag("PanasonicHack") {
             // use actual raw data length (may be different than StripByteCounts!)
-            old(old_sizes).unwrap_or(0)
+            old_val(old_sizes)
         } else {
             // use size of new data
             let format = format_name(image.pair.sizes.format).unwrap_or("");
-            read_value(&self.out, image.size_pos(n), format, Some(1), Some(4)).to_int()
+            read_value(&self.out, image.size_pos(n), format, Some(1), Some(4))
         };
-        let source = Source { offset: old(old_offsets).map(|o| o - data_pos), size, end, base, data_pos };
+        let size = size_val.to_int();
+        let offset = old_val(old_offsets).defined().map(|o| o.to_int() - data_pos);
+        let source = Source { offset, size, exact_size: size_val.to_num(), end, base, data_pos };
         if source.offset.is_none() && size != DATA_PLACEHOLDER {
             self.et.error("Internal error (no offset)");
             return Err(FAIL);
@@ -389,7 +398,11 @@ impl IfdWriter<'_> {
             }
         }
         // copy data later
-        let block = ImageBlock::new(source.file_pos(), source.size, pad);
+        let block = if source.is_readable() || source.exact_size.is_nan() {
+            ImageBlock::new(source.file_pos(), source.size, pad)
+        } else {
+            ImageBlock::unreadable(source.file_pos(), source.size, pad)
+        };
         offset += writer.block_size; // data comes after other deferred data
         // create fixup for SubIFD ImageData
         if matches!(self.image_flag, ImageData::SubIfd) && image.fixup.is_none() {
@@ -418,7 +431,7 @@ impl IfdWriter<'_> {
             let ttw_len = *writer.ttw_len.get_or_insert(len + size);
             offset = source.start() + source.data_pos + ttw_len - self.data_len;
             vec![0; size as usize].into()
-        } else if let Some(data) = self.read_file(source.file_pos(), size) {
+        } else if let Some(data) = self.read_file(source.file_pos(), size).filter(|_| source.is_readable()) {
             // (data was read OK)
             self.fix_a100_thumbnail(data, &name, source.file_pos(), size)
         } else if name == "ThumbnailOffset" && (0..self.data_len).contains(&source.start()) {
@@ -519,7 +532,7 @@ impl IfdWriter<'_> {
         let pos = raf.tell();
         // read and validate
         let is_there = raf.seek(source.start() + self.base + self.data_pos, 0);
-        let data = is_there.then(|| raf.read_exact(source.size)).flatten();
+        let data = is_there.then(|| raf.read_exact(source.size)).flatten().filter(|_| source.is_readable());
         let data = data.filter(|d| rx!(r"^.\xd8\xff[\xc4\xdb\xe0-\xef]"; "s").is_match(d));
         if !raf.seek(pos, 0) {
             self.et.error("Seek error");

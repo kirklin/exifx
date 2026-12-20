@@ -208,11 +208,11 @@ impl ExifTool {
             ok = self.write_tiff_data(header, &mut ifd, table, &out, ok);
         }
         // make local copy of this now (it may be reset when processing trailers)
-        let end = self.get("TIFF_END").to_int();
+        let end = self.get("TIFF_END");
         self.delete("TIFF_END");
         // rewrite trailers if they exist
-        if let Some(raf) = header.raf.as_ref().filter(|_| ok && end != 0) {
-            ok = self.rewrite_tiff_trailers(raf, &out, end);
+        if let Some(raf) = header.raf.as_ref().filter(|_| ok && end.truthy()) {
+            ok = self.rewrite_tiff_trailers(raf, &out, end.to_num());
         }
         self.check_dng_version();
         if ok { 1 } else { -1 }
@@ -279,43 +279,44 @@ impl ExifTool {
     }
 
     /// Copy or rewrite everything after the end of the TIFF data. Returns false if there was an
-    /// error.
-    fn rewrite_tiff_trailers(&mut self, raf: &Raf, out: &OutFile, mut end: i64) -> bool {
+    /// error. (The end isn't a whole number if the size of the image data isn't one.)
+    fn rewrite_tiff_trailers(&mut self, raf: &Raf, out: &OutFile, end: f64) -> bool {
         let mut ok = raf.seek(0, 2);
-        let mut extra = raf.tell() - end;
+        let mut extra = raf.tell() as f64 - end;
+        let mut end_pos = end as i64;
         let mut trailer = None;
         // check for trailer and process if possible
-        if extra > 12 {
-            raf.seek(end, 0); // seek back to end of image
+        if extra > 12.0 {
+            raf.seek(end_pos, 0); // seek back to end of image
             trailer = self.identify_trailer(raf, 0);
         }
         if let Some(t) = &mut trailer {
             t.out_file = Some(OutFile::mem()); // rewrite trailer(s)
             t.set("ScanForTrailer", 1); // scan for AFCP if necessary
-            self.set("TrailerStart", end);
+            self.set("TrailerStart", Sv::Num(end));
             // rewrite all trailers to buffer
             if self.process_trailers(t) != 0 {
                 // calculate unused bytes before trailer
-                extra = t.pos() - end;
+                extra = t.pos() as f64 - end;
             } else {
                 trailer = None;
                 ok = false;
             }
         }
         // ignore a single zero byte if used for padding
-        if extra > 0 && end & 1 != 0 {
-            ok &= raf.seek(end, 0);
+        if extra > 0.0 && end_pos & 1 != 0 {
+            ok &= raf.seek(end_pos, 0);
             match raf.read_exact(1) {
                 Some(b) if b == b"\0"[..] => {
-                    extra -= 1;
-                    end += 1;
+                    extra -= 1.0;
+                    end_pos += 1;
                 }
                 Some(_) => {}
                 None => ok = false,
             }
         }
-        if extra > 0 {
-            ok &= self.copy_unknown_trailer(raf, out, end, extra);
+        if extra > 0.0 {
+            ok &= self.copy_unknown_trailer(raf, out, end_pos, extra);
         }
         // write trailer buffer if necessary
         if let Some(t) = &trailer {
@@ -330,17 +331,21 @@ impl ExifTool {
 
     /// Copy the data between the end of the image and the known trailers, unless the trailers
     /// are deleted or the data is blank. Returns false if there was an error.
-    fn copy_unknown_trailer(&mut self, raf: &Raf, out: &OutFile, start: i64, size: i64) -> bool {
+    fn copy_unknown_trailer(&mut self, raf: &Raf, out: &OutFile, start: i64, exact_size: f64) -> bool {
         let known = self.get("KnownTrailer");
+        // (a part of a byte can't be copied)
+        let size = exact_size.ceil() as i64;
+        let is_whole = exact_size.fract() == 0.0;
+        let bytes = Sv::Num(exact_size);
         if self.w.deletes("Trailer") && !known.truthy() {
-            self.vprint(0, format!("  Deleting unknown trailer ({size} bytes)\n"));
+            self.vprint(0, format!("  Deleting unknown trailer ({bytes} bytes)\n"));
             self.w.changed += 1;
             return true;
         }
         if known.truthy() {
-            self.vprint(0, format!("  Copying {} ({size} bytes)\n", known.get("Name").to_text()));
+            self.vprint(0, format!("  Copying {} ({bytes} bytes)\n", known.get("Name").to_text()));
             let found = raf.seek(start, 0);
-            return copy_block(raf, out, size).is_ok() && found;
+            return copy_block(raf, out, size).is_ok() && found && is_whole;
         }
         let found = raf.seek(start, 0);
         // preserve unknown trailer only if it contains non-null data
@@ -348,16 +353,16 @@ impl ExifTool {
         let mut left = size;
         while left > 0 {
             let n = left.min(65536);
-            let Some(data) = raf.read_exact(n) else { return false };
+            let Some(data) = raf.read_exact(n).filter(|_| is_whole || left > n) else { return false };
             if data.iter().any(|b| *b != 0) {
-                self.vprint(0, format!("  Preserving unknown trailer ({size} bytes)\n"));
+                self.vprint(0, format!("  Preserving unknown trailer ({bytes} bytes)\n"));
                 // copy the trailer since it contains non-null data
                 let written = (left == size || out.write(vec![0; (size - left) as usize])) && out.write(&data);
-                return written && copy_block(raf, out, left - n).is_ok() && found;
+                return written && copy_block(raf, out, left - n).is_ok() && found && is_whole;
             }
             left -= n;
         }
-        self.vprint(0, format!("  Deleting blank trailer ({size} bytes)\n"));
+        self.vprint(0, format!("  Deleting blank trailer ({bytes} bytes)\n"));
         found
     }
 

@@ -370,6 +370,9 @@ impl IfdWriter<'_> {
             }
             return Err(FAIL);
         };
+        if let Some(sorted) = dir.get("SortedData").defined() {
+            self.data = sorted.data();
+        }
         // add back original header if necessary (eg. Ricoh GR)
         if header_len > 0 && start <= self.data_len {
             data = [self.data.substr(start - header_len, header_len), data].concat().into();

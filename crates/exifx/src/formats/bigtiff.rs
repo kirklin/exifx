@@ -304,7 +304,7 @@ impl BigIfd {
         let next = sub.map(|_| next_offset_name(et, self.off_name.as_deref()));
         let class = next.as_ref().map(|n| n.class.clone()).or_else(|| self.off_name.clone());
         let comment = format!("{}-{:02} {column}", self.name, e.index);
-        et.hdump_bytes(20 * e.index + self.pos, 20, &comment, Some(&tip), 1, class.as_deref());
+        et.hdump_bytes(20 * e.index + self.pos, 20, comment.as_bytes(), Some(&tip), 1, class.as_deref());
         if e.size > 8 {
             // add value data block
             let maker = e.tag.as_ref().is_some_and(|t| t.is_sub_dir() && t.flag("MakerNotes"));

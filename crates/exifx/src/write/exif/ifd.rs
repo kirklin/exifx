@@ -460,9 +460,10 @@ impl<'a> IfdWriter<'a> {
     /// `UpdateTiffEnd($self, $end)`: remember where the known data of a TIFF file ends.
     ///
     /// @perl Image::ExifTool::Exif::UpdateTiffEnd
-    pub fn update_tiff_end(&mut self, end: i64) {
+    pub fn update_tiff_end(&mut self, end: impl Into<Sv>) {
+        let end = end.into();
         let old = self.et.get("TIFF_END");
-        if old.is_defined() && old.to_int() < end {
+        if old.is_defined() && old.to_num() < end.to_num() {
             self.et.set("TIFF_END", end);
         }
     }
@@ -554,6 +555,10 @@ impl<'a> IfdWriter<'a> {
             let mut data = std::mem::take(&mut self.data).into_vec();
             sort_ifd(&mut data, self.dir_start, ifd.num_entries, allow_zero);
             self.data = data.into();
+            if self.copy.is_none() {
+                // (the caller must use the sorted data as well if it writes the original again)
+                self.orig.set("SortedData", &self.data);
+            }
             let msg = format!("Entries in {} were out of sequence. Fixed.", self.name);
             self.et.warn_minor(msg, 1);
             ifd.unsorted = false;

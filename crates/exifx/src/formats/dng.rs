@@ -170,12 +170,14 @@ fn adobe_data(et: &mut ExifTool, dir: &DirInfo, t: Table, writing: bool) -> Vec<
         let entry = t.entry(&id);
         let info = entry.as_ref().and_then(|e| e.single()).cloned();
         if et.is_dump() {
-            let name = format!("Adobe{}", tag.to_text().replace(' ', ""));
+            let mut name = b"Adobe".to_vec();
+            name.extend(tag.iter().filter(|b| **b != b' '));
             let tip = format!("Data Size: {size} bytes");
-            et.hdump(data_pos + pos - 8, 8, &format!("{name} header"), Some(&tip), 0, None);
+            let header = [&name[..], b" header"].concat();
+            et.hdump_bytes(data_pos + pos - 8, 8, &header, Some(tip.as_bytes()), 0, None);
             // dump non-EXIF format data
             if tag != "MakN" && tag != "SR2 " {
-                et.hdump(data_pos + pos, size, &format!("{name} data"), None, 0, None);
+                et.hdump_bytes(data_pos + pos, size, &[&name[..], b" data"].concat(), None, 0, None);
             }
         }
         if et.verbose() > 0 && !writing {

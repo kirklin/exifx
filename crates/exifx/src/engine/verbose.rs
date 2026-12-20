@@ -307,15 +307,15 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::HDump
     pub fn hdump(&mut self, pos: i64, len: i64, comment: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
-        self.hdump_bytes(pos, len, comment, tip.map(str::as_bytes), flags, ifd);
+        self.hdump_bytes(pos, len, comment.as_bytes(), tip.map(str::as_bytes), flags, ifd);
     }
 
-    /// Like [`hdump`](Self::hdump), for a tip that may contain any bytes.
+    /// Like [`hdump`](Self::hdump), for a comment and a tip that may contain any bytes.
     pub fn hdump_bytes(
         &mut self,
         pos: i64,
         len: i64,
-        comment: &str,
+        comment: &[u8],
         tip: Option<&[u8]>,
         flags: i64,
         ifd: Option<&str>,

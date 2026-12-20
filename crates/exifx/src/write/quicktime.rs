@@ -209,6 +209,8 @@ fn problem(msg: impl Into<PStr>) -> Stop {
 enum Edited {
     /// Copy it
     Keep,
+    /// Copy it with this data, which was changed by the function for the directory
+    KeepSorted(PStr),
     /// Don't write it
     Drop,
     /// Replace its data. The offsets in it are relative to its start.
@@ -847,6 +849,7 @@ impl Atoms {
             };
             match edited {
                 Edited::Keep => {}
+                Edited::KeepSorted(data) => atom.data = data,
                 Edited::Drop => return Ok(()),
                 Edited::New(data, offsets) => return self.write_new(et, info, atom, data, offsets),
             }
@@ -992,7 +995,9 @@ impl Atoms {
             et.w.add_dirs.shift_remove(&name);
         }
         self.did_dir.insert(self.tag.clone()); // (note: keyed by tag ID)
-        let Some(mut new) = new else { return Edited::Keep };
+        let Some(mut new) = new else {
+            return dir.get("SortedData").defined().map_or(Edited::Keep, |d| Edited::KeepSorted(d.data()));
+        };
         let mut offsets = chunk_offsets.take();
         // add back header if necessary
         if start != 0 && (!new.is_empty() || permanent == Some(false)) {

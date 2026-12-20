@@ -42,7 +42,7 @@ const DESCRIPTION: usize = 3;
 struct Block {
     size: i64,
     /// Description. The block is shown in the color of unused data if it begins with "[".
-    msg: String,
+    msg: PStr,
     /// Text of the tool tip in HTML. It is empty if another block has already added it.
     tip: Vec<u8>,
     flags: i64,
@@ -72,15 +72,15 @@ impl HtmlDump {
     ///
     /// @perl Image::ExifTool::HtmlDump::Add
     pub fn add(&mut self, start: i64, size: i64, msg: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
-        self.add_bytes(start, size, msg, tip.map(str::as_bytes), flags, ifd);
+        self.add_bytes(start, size, msg.as_bytes(), tip.map(str::as_bytes), flags, ifd);
     }
 
-    /// Like [`add`](Self::add), for a tip that may contain any bytes.
+    /// Like [`add`](Self::add), for a message and a tip that may contain any bytes.
     pub fn add_bytes(
         &mut self,
         start: i64,
         size: i64,
-        msg: &str,
+        msg: &[u8],
         tip: Option<&[u8]>,
         flags: i64,
         ifd: Option<&str>,
@@ -88,9 +88,9 @@ impl HtmlDump {
         let mut html = Vec::new();
         if tip != Some(b"SAME") {
             // use message as first line of tip, and make bold unless in brackets
-            match msg.starts_with(['[', '(']) {
-                true => html.extend_from_slice(msg.as_bytes()),
-                false => html.extend_from_slice(format!("<b>{msg}</b>").as_bytes()),
+            match msg.first() {
+                Some(b'[' | b'(') => html.extend_from_slice(msg),
+                _ => html.extend_from_slice(&[b"<b>", msg, b"</b>"].concat()),
             }
             if let Some(tip) = tip {
                 html.extend_from_slice(b"<br>");
@@ -109,7 +109,7 @@ impl HtmlDump {
         }
         self.blocks.entry(start).or_default().push(Block {
             size,
-            msg: msg.to_string(),
+            msg: msg.into(),
             tip: html,
             flags,
             tip_num: Some(self.tip_num),
@@ -172,7 +172,7 @@ impl HtmlDump {
         html.extend_from_slice(b"</body></html>\n");
         out.write(&html);
         match page.failed.filter(|msg| !msg.is_empty()) {
-            Some(msg) => Err(msg.replace(['(', ')'], "").into()),
+            Some(msg) => Err(msg.iter().copied().filter(|b| !matches!(b, b'(' | b')')).collect::<Vec<u8>>().into()),
             None => Ok(done),
         }
     }
@@ -502,7 +502,7 @@ struct Page {
     /// `Msg`: this line already has a description.
     has_msg: bool,
     /// Description of the last block that couldn't be read.
-    failed: Option<String>,
+    failed: Option<PStr>,
 }
 
 impl Page {
@@ -532,7 +532,7 @@ impl Page {
                 // avoid re-dumping unused bytes if we get a read error
                 was_unused = Some(end.is_none());
                 let len = end.map_or(len, |end| end - pos);
-                let msg = if len > 1 { format!("[unused {len} bytes]") } else { "[pad byte]".into() };
+                let msg = if len > 1 { format!("[unused {len} bytes]").into() } else { "[pad byte]".into() };
                 let flags = CONTINUE | LIMIT;
                 let unused = Block { size: len, msg, tip: Vec::new(), flags, tip_num: None, ifd: None };
                 let following = list.get(next);
@@ -692,8 +692,8 @@ impl Page {
     }
 
     /// Add text to a column.
-    fn put(&mut self, column: usize, text: &str) {
-        self.columns[column].html.extend_from_slice(text.as_bytes());
+    fn put(&mut self, column: usize, text: impl AsRef<[u8]>) {
+        self.columns[column].html.extend_from_slice(text.as_ref());
     }
 
     fn new_line(&mut self) {
@@ -725,7 +725,10 @@ impl Page {
             None => format!("<a name=t{} class={id}>", part.index),
         };
         let mut name = anchor(id);
-        let mut msg = if part.msg.is_empty() { String::new() } else { format!("{name}{}</a>", part.msg) };
+        let mut msg = match part.msg {
+            b"" => Vec::new(),
+            msg => [name.as_bytes(), msg, b"</a>"].concat(),
+        };
         // use base-relative offsets from now on
         let mut cols = 0;
         let mut p = pos;
@@ -735,13 +738,13 @@ impl Page {
         } else {
             self.columns[ADDRESS].set(Element::Foreground, color);
             self.columns[DESCRIPTION].set(Element::Foreground, "");
-            self.put(ADDRESS, &address(pos));
+            self.put(ADDRESS, address(pos));
             if flags & LINE_START == 0 && pos & 0x0f != 0 {
                 self.set(Element::Background, ""); // don't underline white space
                 cols = pos & 0x0f;
                 let width = 3 * cols + i64::from(cols > 7);
-                self.put(HEX, &" ".repeat(width as usize));
-                self.put(TEXT, &" ".repeat(cols as usize));
+                self.put(HEX, " ".repeat(width as usize));
+                self.put(TEXT, " ".repeat(cols as usize));
             }
         }
         let mut skipped = 0;
@@ -789,7 +792,7 @@ impl Page {
                 continue; // put it all on one line
             }
             if !self.has_msg {
-                self.put(DESCRIPTION, &std::mem::take(&mut msg));
+                self.put(DESCRIPTION, std::mem::take(&mut msg));
             }
             self.new_line();
             self.has_msg = false;
@@ -800,7 +803,7 @@ impl Page {
                 p += lines * 16;
                 skipped += len - part.data.len() as i64;
             }
-            self.put(ADDRESS, &address(p));
+            self.put(ADDRESS, address(p));
             cols = 0;
         }
         if !msg.is_empty() {
@@ -821,8 +824,8 @@ impl Page {
 
     /// Class of the anchors for a block: "U" for unused data, otherwise two colors alternate
     /// ("V" and "X" for data that was already dumped, "W" and "Y" for others).
-    fn block_class(&mut self, msg: &str, double: bool) -> char {
-        if msg.starts_with('[') {
+    fn block_class(&mut self, msg: &[u8], double: bool) -> char {
+        if msg.starts_with(b"[") {
             return 'U';
         }
         self.alternate = !self.alternate;
@@ -869,7 +872,7 @@ impl Page {
         let indent = (48usize.saturating_sub(note.len())) / 2;
         let note = format!("{}{note}", " ".repeat(indent));
         self.put(ADDRESS, "  ...\n");
-        self.put(HEX, &format!("{note:<48}\n"));
+        self.put(HEX, format!("{note:<48}\n"));
         self.put(TEXT, "     [snip]     \n");
         self.put(DESCRIPTION, "\n");
     }
@@ -904,7 +907,7 @@ struct Part<'a> {
     /// Position relative to the data in memory.
     pos: i64,
     data: &'a [u8],
-    msg: &'a str,
+    msg: &'a [u8],
     /// Index of the tool tip.
     index: usize,
     flags: i64,

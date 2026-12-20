@@ -1272,7 +1272,7 @@ impl Ifd {
             sub_class = Some(n.id);
         }
         let comment = format!("{}-{:02} {column}", self.label, e.index);
-        et.hdump_bytes(e.pos + self.data_pos + self.base, 12, &comment, Some(&tip), 1, class.as_deref());
+        et.hdump_bytes(e.pos + self.data_pos + self.base, 12, comment.as_bytes(), Some(&tip), 1, class.as_deref());
         if e.data_len < 0 {
             return Err(Stop::Entry); // don't process bad pointer entry
         }

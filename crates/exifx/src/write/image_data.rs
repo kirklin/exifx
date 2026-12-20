@@ -18,6 +18,8 @@ pub struct ImageBlock {
     pub size: i64,
     /// Number of null bytes to add at the end.
     pub pad: i64,
+    /// The data can't be read because its size isn't a whole number.
+    pub is_unreadable: bool,
     /// Position of the directory entry in the new data if the block is the value of a tag.
     pub entry: Cell<Option<i64>>,
     /// Offsets of this block (and those that follow) in a sub-IFD.
@@ -32,6 +34,11 @@ pub type BlockRef = Rc<ImageBlock>;
 impl ImageBlock {
     pub fn new(pos: i64, size: i64, pad: i64) -> BlockRef {
         Rc::new(ImageBlock { pos, size, pad, ..ImageBlock::default() })
+    }
+
+    /// A block with an impossible size, which gives an error when it is copied.
+    pub fn unreadable(pos: i64, size: i64, pad: i64) -> BlockRef {
+        Rc::new(ImageBlock { pos, size, pad, is_unreadable: true, ..ImageBlock::default() })
     }
 
     /// Size in the new file.
@@ -84,7 +91,8 @@ impl ExifTool {
                 return Some("read");
             }
             // (null bytes are added even if there was an error)
-            let copied = copy_block(&raf, out, b.size);
+            let is_readable = !b.is_unreadable || b.size <= 0;
+            let copied = if is_readable { copy_block(&raf, out, b.size) } else { Err(CopyError::Read) };
             if b.pad > 0 && !out.write(vec![0; b.pad as usize]) {
                 return Some("writ");
             }

@@ -353,12 +353,12 @@ fn write_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
             let order = byte_order().name().as_bytes();
             Some([order, &set16(tiff_ifd_magic(dir)), &set32(8), &new[..]].concat().into())
         }
-        Err(msg) => {
-            if let Some(m) = msg {
-                et.error(m);
-            }
+        Err(Some(msg)) => {
+            et.error(msg);
             None
         }
+        // (the result of the original if there is no header is 0, which is written like that)
+        Err(None) => Some(PStr::from_static(b"0")),
     }
 }
 

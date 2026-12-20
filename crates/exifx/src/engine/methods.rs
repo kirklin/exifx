@@ -766,8 +766,9 @@ crate::subs! { "Image::ExifTool" =>
         1
     };
     Val HDump = |et, a| {
-        let (comment, tip, ifd) = (arg(a, 3).to_text().to_string(), opt_text(a, 4), opt_text(a, 6));
-        et.hdump(arg(a, 1).to_int(), arg(a, 2).to_int(), &comment, tip.as_deref(), arg(a, 5).to_int(), ifd.as_deref());
+        let (pos, len, comment) = (arg(a, 1).to_int(), arg(a, 2).to_int(), arg(a, 3).to_pstr());
+        let (tip, ifd) = (arg(a, 4).defined().map(|v| v.to_pstr()), opt_text(a, 6));
+        et.hdump_bytes(pos, len, &comment, tip.as_deref(), arg(a, 5).to_int(), ifd.as_deref());
         Sv::Undef
     };
 }
