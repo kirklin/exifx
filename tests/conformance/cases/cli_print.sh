@@ -139,3 +139,21 @@ cp $IMAGES/Nikon.jpg a.jpg; cp $IMAGES/Canon.jpg b.jpg; cp $IMAGES/Sony.jpg c.jp
 exiftool -p '${model;exit if /DIG/}' a.jpg b.jpg c.jpg; echo "status $?"
 exiftool -p '${model;print "x\n"; exit 5 if /DIG/}' -w txt a.jpg b.jpg c.jpg; echo "status $?"; ls
 exiftool -make a.jpg -execute -if 'exit 3' b.jpg -execute -model b.jpg; echo "status $?"
+
+### print-format-references-like-sed
+# (Perl knows \1 in replacements, but warns about it)
+for e in 's/(\w+) (\w+)/\2 \1/' 's/(\w+) (\w+)/\U\2\E \1 \3/' 's/(a)/\10/' 's/(a)/\18/' 's/(a)/\9x/' 's/(a)/\\1/' "s'(a)'\\1'" 's/(a)/\1[0]/' 's/(a)/\1_x/' \
+         's/(a)/length "\1"/e' 's/(a)/ref \1/e' 's,a,b,' 's,(a),\1\1,g;s;b;c;' 'tr,a,b,' 'y;a;b;' '$_=q,a,' '$_=join "|",qw;a b;' 'my %h=(s=>5,y=>6);$_=$h{s}.$h{y}'; do
+    exiftool -p "\${model;$e}" $IMAGES/Canon.jpg
+done
+
+### print-format-escapes
+for e in 's/a/\d/' '$_="\y\_\-"' '$_=length "\xg\x1 \x"' '$_="\x{4g}1"' '$_="a\Eb"' '$_="\Ua\E\E"' 'tr/\d\s//d' 'tr/a\-n/b_x/' '$_.="\8\9"' 's/\Ea/x/'; do
+    exiftool -p "\${model;$e}" -if "\$_ = '$e'; 1" $IMAGES/Canon.jpg
+done
+exiftool -v0 -if '$make eq "\Canon"' -make $IMAGES/Canon.jpg; exiftool -v0 -if '$make eq "Ca\non"' -make $IMAGES/Canon.jpg; exiftool -v0 -if '"$make\d"' -make $IMAGES/Canon.jpg
+
+### print-format-date-without-argument
+for e in DateFmt 'DateFmt()' '$_=5;DateFmt()' 'DateFmt("%Y",5)' 'DateFmt "%Y"' 'DateFmt "%Y"."-%m"' 'DateFmt("")' 'DateFmt undef' 'DateFmt "%Y";s/^/in /'; do
+    exiftool -p "\${createdate;$e}" $IMAGES/Canon.jpg
+done

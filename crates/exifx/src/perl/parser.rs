@@ -201,6 +201,8 @@ pub struct Parser<'a> {
     is_scalar: bool,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
+    /// Is this the code of a replacement (`s/x/code/e`)?
+    in_replacement: bool,
     /// The current string contains a subscript or a block.
     has_brackets: bool,
     evals: bool,
@@ -244,6 +246,7 @@ impl<'a> Source<'a> {
             in_file: false,
             is_scalar: false,
             within: strings::Within::Code,
+            in_replacement: false,
             has_brackets: false,
             evals: false,
             run_early: self.run_early,

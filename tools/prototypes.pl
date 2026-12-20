@@ -9,7 +9,8 @@
 # The output has a line with the name of each package, followed by one for each prototype: a tab,
 # the prototype, and the names of all functions that have it, separated by blanks. Functions that
 # are defined in a file which is loaded when they are called for the first time are left out,
-# because Perl doesn't know their prototypes before.
+# because Perl doesn't know their prototypes before. (An exception is DateFmt: the expressions of -p,
+# for which it was made, are evaluated by a function in the same file.)
 use strict;
 use warnings;
 no strict 'refs';
@@ -46,7 +47,9 @@ sub search {
 
 search('Image::ExifTool', 1);
 search($_) foreach @modules;
+require 'Image/ExifTool/Writer.pl';
+push @{$found{'Image::ExifTool'}{prototype \&Image::ExifTool::DateFmt}}, 'DateFmt';
 foreach my $package (sort keys %found) {
     print "$package\n";
-    print "\t$_\t@{$found{$package}{$_}}\n" foreach sort keys %{$found{$package}};
+    print "\t$_\t@{[sort @{$found{$package}{$_}}]}\n" foreach sort keys %{$found{$package}};
 }

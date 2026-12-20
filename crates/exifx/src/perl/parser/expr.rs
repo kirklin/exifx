@@ -619,6 +619,10 @@ impl Parser<'_> {
             }
             b'\\' => {
                 self.pos += 1;
+                if self.in_replacement && next.is_ascii_digit() {
+                    let n = char::from(next);
+                    self.warning(format!("Can't use \\{n} to mean ${n} in expression"));
+                }
                 let e = self.binary(prec::UNARY)?;
                 Ok(reference(e))
             }
@@ -1346,7 +1350,7 @@ impl Parser<'_> {
             return Err(self.fatal(msg));
         }
         // (a comment can't be a delimiter)
-        if c == b'#' && self.pos > start || is_word(c) && self.pos == start || c == b',' || c == b';' {
+        if c == b'#' && self.pos > start || is_word(c) && self.pos == start {
             self.pos = start;
             return Ok(None);
         }
@@ -1443,14 +1447,16 @@ impl Parser<'_> {
         let pattern = self.pattern(pattern, &flags)?;
         let with = match flags.matches('e').count() {
             0 if with.open == b'\'' => Expr::Const(Sv::Str(with.text)),
-            0 => self.interpolate(with)?,
+            0 => self.replacement(with)?,
             n => {
                 // the replacement is code
                 let outer = self.enter(with.text, with.line);
                 let within = std::mem::replace(&mut self.within, Within::Code);
+                let in_replacement = std::mem::replace(&mut self.in_replacement, true);
                 self.open_block();
                 let block = self.statements(true)?;
                 self.close_block();
+                self.in_replacement = in_replacement;
                 self.within = within;
                 self.leave(outer);
                 let mut e = block_expr(block);
@@ -1473,6 +1479,8 @@ impl Parser<'_> {
         let from = self.quoted(Escapes::Drop, "Transliteration pattern")?;
         let to = self.second_part(from.open, Escapes::Drop, "Transliteration replacement")?;
         let flags = self.modifiers("cdsr")?;
+        self.check_escapes(&from)?;
+        self.check_escapes(&to)?;
         let count_only = to.text.is_empty() && !flags.contains('d') || to.text == from.text;
         let tr = match Tr::new(&from.text, &to.text, &flags) {
             Ok(tr) => tr,
@@ -2188,9 +2196,9 @@ pub(super) fn scalar(e: Expr) -> Expr {
 fn is_single(e: &Expr) -> bool {
     match e {
         Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Lex(_) | Expr::My(_) | Expr::Pkg(_)
-        | Expr::Topic | Expr::Group(_) | Expr::Special(_) | Expr::Deref(..) | Expr::LastIndex(_) | Expr::Index(_) | Expr::Key(_)
-        | Expr::CodeRef(_) | Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_) | Expr::Binary(..)
-        | Expr::Chain(_) | Expr::Unary(..) => true,
+        | Expr::Topic | Expr::Group(_) | Expr::Special(_) | Expr::Deref(..) | Expr::LastIndex(_) | Expr::Index(_)
+        | Expr::Key(_) | Expr::CodeRef(_) | Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_)
+        | Expr::Binary(..) | Expr::Chain(_) | Expr::Unary(..) => true,
         Expr::Ref(e) => !matches!(**e, Expr::List(_)),
         _ => false,
     }

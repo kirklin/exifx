@@ -13,7 +13,18 @@ use std::cell::{OnceCell, RefCell};
 pub(super) enum Within {
     Code,
     String,
+    /// The second part of `s///`: a string that can have references such as `\1`.
+    Replacement,
     Pattern,
+}
+
+/// A character as it is in messages.
+fn shown(c: u8) -> String {
+    match c {
+        b'\\' => "\\\\".into(),
+        b' ' | b'!'..=b'~' => char::from(c).into(),
+        _ => format!("\\x{{{c:02x}}}"),
+    }
 }
 
 /// Part of a string to which a function such as `\U` applies.
@@ -62,6 +73,11 @@ impl Parser<'_> {
             return Ok(Expr::Const(Sv::Str(q.text)));
         }
         self.sections(q, Within::String, false)
+    }
+
+    /// Replace variables and escapes in the replacement of a substitution.
+    pub(super) fn replacement(&mut self, q: Quoted) -> Result<Expr> {
+        self.sections(q, Within::Replacement, false)
     }
 
     /// Make a pattern from its source and all of its modifiers.
@@ -187,12 +203,22 @@ impl Parser<'_> {
         }
         if c == b'E' {
             self.pos += 2;
-            while let Some(f) = last(stack).func {
+            let mut is_used = false;
+            while let (false, Some(f)) = (is_used, last(stack).func) {
                 close_section(stack);
-                if !matches!(f, Func::Lcfirst | Func::Ucfirst) {
-                    break;
-                }
+                is_used = !matches!(f, Func::Lcfirst | Func::Ucfirst);
             }
+            if !is_used {
+                self.warning("Useless use of \\E");
+            }
+            return Ok(());
+        }
+        if within == Within::Replacement && matches!(c, b'1'..=b'9') && !self.peek_at(2).is_ascii_digit() {
+            // `\1` is another way to write `$1`
+            let n = char::from(c);
+            self.warning(format!("\\{n} better written as ${n}"));
+            let var = self.dollar()?;
+            last(stack).push(var);
             return Ok(());
         }
         let text = &mut last(stack).text;
@@ -212,6 +238,23 @@ impl Parser<'_> {
         }
         let n = self.escaped_char()?;
         last(stack).text.push(n);
+        Ok(())
+    }
+
+    /// Give the warnings about escapes in a list of characters for `tr///`.
+    pub(super) fn check_escapes(&mut self, q: &Quoted) -> Result<()> {
+        if q.open == b'\'' {
+            return Ok(());
+        }
+        let outer = self.enter(q.text.clone(), q.line);
+        while !self.eof() {
+            let is_escape = self.peek() == b'\\';
+            self.pos += 1;
+            if is_escape && !self.eof() {
+                self.escaped_char()?;
+            }
+        }
+        self.leave(outer);
         Ok(())
     }
 
@@ -240,18 +283,41 @@ impl Parser<'_> {
                 u32::from(k ^ 64)
             }
             b'N' if self.rest().starts_with(b"{U+") => self.braced_code(16, 3)?,
-            c => u32::from(c),
+            c => {
+                if c.is_ascii_alphanumeric() {
+                    self.warning(format!("Unrecognized escape \\{} passed through", char::from(c)));
+                }
+                u32::from(c)
+            }
         })
     }
 
+    /// A number without braces, such as `\101` or `\x41`.
     fn digits(&mut self, radix: u32, max: usize) -> u32 {
-        let mut n = 0;
-        for _ in 0..max {
+        let (start, mut n) = (self.pos, 0);
+        while self.pos < start + max {
             let Some(d) = (self.peek() as char).to_digit(radix) else { break };
             n = n * radix + d;
             self.pos += 1;
         }
+        let is_short = self.pos < start + max && !self.eof();
+        if is_short && (radix == 16 || self.peek().is_ascii_digit()) {
+            let bad = shown(self.peek());
+            let digits = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
+            let (kind, sign) = if radix == 16 { ("hex", 'x') } else { ("octal", '0') };
+            self.ends_early(kind, sign, &format!("{digits:0>2}{bad}"));
+        }
         n
+    }
+
+    /// Warn about the character at the current position, which ends a number.
+    fn ends_early(&mut self, kind: &str, sign: char, meaning: &str) {
+        let c = self.peek();
+        let quote = if c == b' ' || c.is_ascii_graphic() { "'" } else { "" };
+        let c = shown(c);
+        self.warning(format!(
+            "Non-{kind} character {quote}{c}{quote} terminates \\{sign} early.  Resolved as \"\\{sign}{meaning}\""
+        ));
     }
 
     /// `{263a}`: the number starts after the given number of characters.
@@ -260,15 +326,25 @@ impl Parser<'_> {
             let kind = if radix == 16 { "Missing right brace on \\x{}" } else { "Missing right brace on \\o{}" };
             return Err(self.fatal(kind));
         };
+        let end = self.pos + n + 1;
+        self.pos += start;
         let mut code = 0u32;
-        for &c in self.rest().get(start..n).unwrap_or(&[]) {
-            if c == b'_' || c == b' ' {
-                continue;
+        let mut digits = String::new();
+        while self.pos + 1 < end {
+            let c = char::from(self.peek());
+            if let Some(d) = c.to_digit(radix) {
+                code = code.wrapping_mul(radix).wrapping_add(d);
+                digits.push(c);
+            } else if c != '_' && c != ' ' {
+                match radix {
+                    16 => self.ends_early("hex", 'x', &format!("{{{digits:0>2}}}")),
+                    _ => self.ends_early("octal", 'o', &format!("{{{digits:0>3}}}")),
+                }
+                break;
             }
-            let Some(d) = (c as char).to_digit(radix) else { break };
-            code = code.wrapping_mul(radix).wrapping_add(d);
+            self.pos += 1;
         }
-        self.pos += n + 1;
+        self.pos = end;
         Ok(code)
     }
 
@@ -303,7 +379,7 @@ impl Parser<'_> {
     pub(super) fn is_subscript(&mut self) -> bool {
         match self.within {
             Within::Code => true,
-            Within::String => true,
+            Within::String | Within::Replacement => true,
             Within::Pattern if self.peek() == b'{' => !is_quantifier(self.rest()),
             Within::Pattern => self.is_index_in_pattern(),
         }
@@ -436,4 +512,63 @@ pub(super) fn pattern_flags(modifiers: &str) -> &'static str {
     ];
     let bit = |c, n| if modifiers.contains(c) { n } else { 0 };
     ALL[bit('i', 1) | bit('m', 2) | bit('s', 4) | bit('x', 8) | bit('n', 16)]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::ExifTool;
+    use crate::perl::collect_warnings;
+    use crate::perl::eval::{compile_cached, run, Vars};
+
+    /// The result of code with `$_ = "ab8"`, and all warnings without the position.
+    fn eval(code: &str) -> (String, Vec<String>) {
+        let (value, warnings) = collect_warnings(|| {
+            let prog = compile_cached(&format!("no warnings 'uninitialized'; $_ = 'ab8'; {code}").as_str().into());
+            run(&mut ExifTool::new(), &prog.unwrap(), &mut Vars::new()).unwrap()
+        });
+        let text = |w: &crate::perl::PStr| w.to_text().split(" at (eval ").next().unwrap_or_default().to_string();
+        (value.to_pstr().to_text().into_owned(), warnings.iter().map(text).collect())
+    }
+
+    #[test]
+    fn unusual_escapes() {
+        // code, its result and the warnings of Perl
+        let cases: &[(&str, &str, &[&str])] = &[
+            (r#""\_\-\.""#, "_-.", &[]),
+            (r#""\d\y""#, "dy", &[r"Unrecognized escape \d passed through", r"Unrecognized escape \y passed through"]),
+            (r#""\89""#, "89", &[r"Unrecognized escape \8 passed through"]),
+            (r#""\18""#, "\x018", &[r#"Non-octal character '8' terminates \0 early.  Resolved as "\0018""#]),
+            (r#""\1789""#, "\x0f89", &[r#"Non-octal character '8' terminates \0 early.  Resolved as "\0178""#]),
+            (r#""\1238\1a""#, "S8\x01a", &[]),
+            (r#""\x1g""#, "\x01g", &[r#"Non-hex character 'g' terminates \x early.  Resolved as "\x01g""#]),
+            (r#""\x \x""#, "\0 \0", &[r#"Non-hex character ' ' terminates \x early.  Resolved as "\x00 ""#]),
+            (r#""\x{1g}""#, "\x01", &[r#"Non-hex character 'g' terminates \x early.  Resolved as "\x{01}""#]),
+            (r#""\o{18}""#, "\x01", &[r#"Non-octal character '8' terminates \o early.  Resolved as "\o{001}""#]),
+            (r#""\x{4_1 }""#, "A", &[]),
+            (r#""\Ua\Eb\E""#, "Ab", &[r"Useless use of \E"]),
+            (r#""\u\La\Eb\ua\E""#, "AbA", &[r"Useless use of \E"]),
+            (r"s/a/\y/; $_", "yb8", &[r"Unrecognized escape \y passed through"]),
+            (r"tr/b\-\d//d; $_", "a8", &[r"Unrecognized escape \d passed through"]),
+        ];
+        for (code, value, warnings) in cases {
+            assert_eq!(eval(code), (value.to_string(), warnings.iter().map(|w| w.to_string()).collect()), "{code}");
+        }
+    }
+
+    #[test]
+    fn references_in_replacements() {
+        let cases: &[(&str, &str, &[&str])] = &[
+            (r"s/(a)(b)/\2\1/; $_", "ba8", &[r"\2 better written as $2", r"\1 better written as $1"]),
+            (r"s/(a)/\1_\u\1/; $_", "a_Ab8", &[r"\1 better written as $1", r"\1 better written as $1"]),
+            (r"s/(a)/\10/; $_", "\x08b8", &[]),
+            (r"s/(a)/\\1/; $_", "\\1b8", &[]),
+            (r"s'(a)'\1'; $_", "\\1b8", &[]),
+            (r#"s/(a)/"\1"/e; $_"#, "\x01b8", &[]),
+            (r"s/(a)/ref \1/e; $_", "SCALARb8", &[r"Can't use \1 to mean $1 in expression"]),
+            (r"s,(a),\1\1,; s;b;c;; $_", "aac8", &[r"\1 better written as $1", r"\1 better written as $1"]),
+        ];
+        for (code, value, warnings) in cases {
+            assert_eq!(eval(code), (value.to_string(), warnings.iter().map(|w| w.to_string()).collect()), "{code}");
+        }
+    }
 }

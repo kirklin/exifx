@@ -64,6 +64,7 @@ mod tests {
         assert_eq!(find("Image::ExifTool::ConvertDuration"), Some("$"));
         assert_eq!(find("Image::ExifTool::Options"), Some("$$;@"));
         assert_eq!(find("Image::ExifTool::GetByteOrder"), Some(""));
+        assert_eq!(find("Image::ExifTool::DateFmt"), Some("$"));
         assert_eq!(find("Image::ExifTool::NoSuch"), None);
         assert_eq!(find("none"), None);
     }
