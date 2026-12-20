@@ -46,7 +46,10 @@ while (@ARGV) {
         while (<$fh>) { chomp; push @code, $_ }
     } else { die "Unknown option $opt\n" }
 }
-binmode STDOUT;
+# (code that is evaluated may print something as well)
+open my $out, '>&', \*STDOUT or die;
+binmode $out;
+open STDOUT, '>', '/dev/null' or die;
 srand($seed);
 
 # the test must give the same results everywhere
@@ -365,72 +368,73 @@ my $error;
 package Image::ExifTool;
 
 sub main::evaluate {
-    my ($kind, $code, $self, $args) = @_;
-    my $result;
+    # (names that the code doesn't use, because it can see these variables)
+    my ($KIND, $CODE, $self, $ARGS) = @_;
+    my $RESULT;
     local $SIG{'__WARN__'} = sub { push @warnings, $_[0] };
-    if ($kind eq 'conv') {
-        my ($val, $tag, $tagInfo, $wantGroup) = @$args;
+    if ($KIND eq 'conv') {
+        my ($val, $tag, $tagInfo, $wantGroup) = @$ARGS;
         #### eval PrintConv/ValueConv ($val, $self)
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-        $$args[0] = $val;
-    } elsif ($kind eq 'composite') {
-        my ($v, $p, $r, $tag) = @$args;
+        $$ARGS[0] = $val;
+    } elsif ($KIND eq 'composite') {
+        my ($v, $p, $r, $tag) = @$ARGS;
         my @val = @$v;
         my @prt = @$p;
         my @raw = @$r;
         my $val = $val[0];
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'raw') {
-        my ($val, $tag, $tagInfo, $priority) = @$args;
+    } elsif ($KIND eq 'raw') {
+        my ($val, $tag, $tagInfo, $priority) = @$ARGS;
         my @grps;
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-        $$args[3] = $priority;
-        $$args[4] = \@grps;
-    } elsif ($kind eq 'condition') {
-        my ($valPt, $format, $count, $tagID) = @$args;
-        $result = eval $code;
+        $$ARGS[3] = $priority;
+        $$ARGS[4] = \@grps;
+    } elsif ($KIND eq 'condition') {
+        my ($valPt, $format, $count, $tagID) = @$ARGS;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'format') {
-        my ($values, $size, $varSize) = @$args;
+    } elsif ($KIND eq 'format') {
+        my ($values, $size, $varSize) = @$ARGS;
         my %val = map { $_ => $$values[$_] } 0 .. $#$values;
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'hook') {
-        my ($format, $varSize, $size, $dataPt, $pos) = @$args;
-        $result = eval $code;
+    } elsif ($KIND eq 'hook') {
+        my ($format, $varSize, $size, $dataPt, $pos) = @$ARGS;
+        $RESULT = eval $CODE;
         $error = $@;
-        @$args[0, 1] = ($format, $varSize);
-    } elsif ($kind eq 'offset') {
-        my ($val) = @$args;
+        @$ARGS[0, 1] = ($format, $varSize);
+    } elsif ($KIND eq 'offset') {
+        my ($val) = @$ARGS;
         my $et = $self;
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'also') {
-        my ($val) = @$args;
+    } elsif ($KIND eq 'also') {
+        my ($val) = @$ARGS;
         my %opts;
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'start') {
-        my ($val, $dirStart) = @$args;
+    } elsif ($KIND eq 'start') {
+        my ($val, $dirStart) = @$ARGS;
         my $valuePtr = $val;
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'base') {
-        my ($start, $base) = @$args;
-        $result = eval $code;
+    } elsif ($KIND eq 'base') {
+        my ($start, $base) = @$ARGS;
+        $RESULT = eval $CODE;
         $error = $@;
-    } elsif ($kind eq 'validate') {
-        my ($data, $subdirStart, $size, $tag) = @$args;
+    } elsif ($KIND eq 'validate') {
+        my ($data, $subdirStart, $size, $tag) = @$ARGS;
         my $val = $data;
         my $dirData = \$data;
         my %subdirInfo = (DataPt => \$data, DirStart => $subdirStart, DirLen => $size);
-        $result = eval $code;
+        $RESULT = eval $CODE;
         $error = $@;
     }
-    return $result;
+    return $RESULT;
 }
 
 package main;
@@ -518,24 +522,81 @@ sub arguments {
     die "Unknown kind $kind";
 }
 
+# a copy of a value with other addresses
+sub clone {
+    my $v = shift;
+    my $type = reftype $v;
+    return $v if not defined $type or blessed $v;
+    if ($type eq 'SCALAR' or $type eq 'REF') { my $new = clone($$v); return \$new }
+    return [ map clone($_), @$v ] if $type eq 'ARRAY';
+    return { map { $_ => clone($$v{$_}) } keys %$v } if $type eq 'HASH';
+    return $v;
+}
+
+# evaluate an expression or function, and return the lines for the output
+sub run_case {
+    my ($item, $setup, $set, $args) = @_;
+    my ($kind, $code, $sub) = @$item{qw(kind code sub)};
+    my $before = join '|', map encode($_, 1), @$args[0 .. ($kind eq 'raw' ? 3 : $#$args)];
+    my $self = Image::ExifTool->new;
+    # (otherwise ExtractInfo may guess a file type from the value)
+    $$self{FILENAME} = '';
+    Image::ExifTool::SetByteOrder('MM');
+    if (length $setup) {
+        package Image::ExifTool;
+        eval $setup;
+        die "$setup: $@" if $@;
+    }
+    my $state = state_of($self, $set);
+    my $changed = join '|', map encode($_), @$args;
+    @warnings = ();
+    $@ = $_ = '';
+    $error = '';
+    my $result;
+    {
+        local $SIG{ALRM} = sub { die "too slow\n" };
+        alarm 5;
+        if ($sub) {
+            local $SIG{'__WARN__'} = sub { push @warnings, $_[0] };
+            my @a = $kind eq 'other' ? ($$args[0], $$args[-1], {}) : ($$args[0], $self);
+            $result = eval { $sub->(@a) };
+            $error = $@;
+        } else {
+            $result = evaluate($kind, $code, $self, $args);
+        }
+        alarm 0;
+    }
+    $error = '' unless defined $error;
+    my $r = length $error && !defined $result ? '!' . message($error) : '=' . encode($result);
+    my $text = join("\t", 'c', text($setup), $before, $r) . "\n";
+    $text .= join("\t", 'w', map message($_), @warnings) . "\n" if @warnings;
+    my $state2 = state_of($self, $set);
+    my $changed2 = join '|', map encode($_), @$args;
+    if ($state2 ne $state or $changed2 ne $changed) {
+        $state2 .= " ARGS=$changed2" if $changed2 ne $changed;
+        $text .= join("\t", 's', $state2) . "\n";
+    }
+    return $text;
+}
+
 sub run_cases {
     my ($item) = @_;
-    my ($kind, $code, $sub) = @$item{qw(kind code sub)};
-    my $source = $code;
+    my ($kind, $source, $sub) = @$item{qw(kind code sub)};
     $source = $$item{source} || '' if $sub;
     my @special = special_values($source);
     my %used;
-    $used{$1} = 1 while $source =~ /\$\$(?:self|et)\{\s*['"]?(\w+)['"]?\s*\}|\$(?:self|et)->\{\s*['"]?(\w+)['"]?\s*\}/g and defined $1;
-    $used{$1} = 1 while $source =~ /\$(?:self|et)->\{\s*['"]?(\w+)['"]?\s*\}/g;
+    $used{$1} = 1 while $source =~ /\$(?:\$(?:self|et)|(?:self|et)->)\{\s*['"]?(\w+)['"]?\s*\}/g;
     my @used = sort keys %used;
     # (these have a structure)
     my %fixed = map { $_ => 1 } qw(OPTIONS VALUE TAG_INFO PATH TAG_EXTRA REQ_TAG_LOOKUP EXCL_XMP_LOOKUP FILE_ORDER GROUP0
         RAF DUPL_TAG NEW_VALUE IsWriting PROCESSED BOTH VALUE_CONV);
     my @set = grep { not $fixed{$_} } @used;
-    print join("\t", 'm', map(text($_), @set)), "\n" if @set;
+    print $out join("\t", 'm', map(text($_), @set)), "\n" if @set;
     my @values = (@special, @common);
     # (all special values first, and then a selection of the others)
     my $total = $count;
+    # (code from the command line may not depend on the value)
+    $total = 1 if @code and $source !~ /\$(?:val|tag|self)\b/;
     for my $i (0 .. $total - 1) {
         my $setup = $setups[$i % @setups];
         foreach (@set) {
@@ -552,58 +613,23 @@ sub run_cases {
         }
         my $n = $i < @special && $total > @common / 2 ? $i : @special + int rand @common;
         $n = $i if $total >= @values;
-        my @args = arguments($kind, \@values, $n, $source);
-        my $before = join '|', map encode($_, 1), @args[0 .. ($kind eq 'raw' ? 3 : $#args)];
-        my $self = Image::ExifTool->new;
-        Image::ExifTool::SetByteOrder('MM');
-        $error = '';
-        if (length $setup) {
-            package Image::ExifTool;
-            eval $setup;
-            die "$setup: $@" if $@;
-        }
-        my $state = state_of($self, \@set);
-        my $changed = join '|', map encode($_), @args;
-        @warnings = ();
-        $@ = $_ = '';
-        $error = '';
-        my $result;
-        {
-            local $SIG{ALRM} = sub { die "too slow\n" };
-            alarm 5;
-            if ($sub) {
-                local $SIG{'__WARN__'} = sub { push @warnings, $_[0] };
-                my @a = $kind eq 'other' ? ($args[0], pick(undef, 1), {}) : ($args[0], $self);
-                $before .= '|' . encode($a[1]) if $kind eq 'other';
-                $result = eval { $sub->(@a) };
-                $error = $@;
-            } else {
-                $result = evaluate($kind, $code, $self, \@args);
-            }
-            alarm 0;
-        }
-        $error = '' unless defined $error;
-        my $r = length $error && !defined $result ? '!' . message($error) : '=' . encode($result);
-        $r =~ s/0x[0-9a-f]{6,}/0xADDR/g;
-        print join("\t", 'c', text($setup), $before, $r), "\n";
-        print join("\t", 'w', map message($_), @warnings), "\n" if @warnings;
-        my $state2 = state_of($self, \@set);
-        my $changed2 = join '|', map encode($_), @args;
-        if ($state2 ne $state or $changed2 ne $changed) {
-            $state2 .= " ARGS=$changed2" if $changed2 ne $changed;
-            $state2 =~ s/0x[0-9a-f]{6,}/0xADDR/g;
-            print join("\t", 's', $state2), "\n";
-        }
+        my @args = map clone($_), arguments($kind, \@values, $n, $source);
+        # (the second argument of these functions says if the conversion is inverse)
+        push @args, pick(undef, 1) if $kind eq 'other';
+        my @copy = map clone($_), @args;
+        my $text = run_case($item, $setup, \@set, \@args);
+        # leave out results that are different each time, such as addresses of references
+        print $out $text if run_case($item, $setup, \@set, \@copy) eq $text;
     }
 }
 
 foreach my $kind (@kinds) {
-    print join("\t", 'k', @$kind), "\n";
+    print $out join("\t", 'k', @$kind), "\n";
 }
 foreach my $item (@exprs) {
     my @places = @{$$item{places}};
     splice @places, 3 if @places > 3;
-    print join("\t", 'x', $$item{kind}, text($$item{code}), join(' ', @places)), "\n";
+    print $out join("\t", 'x', $$item{kind}, text($$item{code}), join(' ', @places)), "\n";
     run_cases($item);
 }
 my %sources;
@@ -620,6 +646,6 @@ foreach my $item (@funcs) {
         }
         $$item{source} = $src;
     }
-    print join("\t", 'f', $$item{kind}, $$item{place}), "\n";
+    print $out join("\t", 'f', $$item{kind}, $$item{place}), "\n";
     run_cases($item);
 }

@@ -21,14 +21,10 @@ impl Parser<'_> {
                 if to_end {
                     break;
                 }
-                return Err(self.fatal("Missing right curly or square bracket"));
+                return Err(self.missing_brace());
             }
             match self.peek() {
-                b'}' if to_end => {
-                    self.mark();
-                    self.pos += 1;
-                    return Err(self.error("Unmatched right curly bracket"));
-                }
+                b'}' if to_end => return Err(self.syntax_error()),
                 b'}' => break,
                 b';' => {
                     self.pos += 1;
@@ -40,20 +36,41 @@ impl Parser<'_> {
                 self.pos = self.src.len();
                 break;
             }
-            let line = self.line();
-            let op = self.statement()?;
+            self.forget_line();
+            let is_our = self.word() == b"our";
+            let stmt = self.statement()?;
             self.introduce();
-            if !matches!(op, StmtOp::Nop) {
-                stmts.push(Stmt { line, op });
+            if !matches!(stmt.op, StmtOp::Nop) {
+                stmts.push((stmt, is_our));
             }
         }
         self.introduce();
-        Ok(Block { stmts })
+        for (s, is_our) in stmts.split_last().map_or(&[][..], |(_, others)| others) {
+            // (a declaration has an effect, although this can't be seen in the tree)
+            if !is_our {
+                self.check_unused(s);
+            }
+        }
+        Ok(Block { stmts: stmts.into_iter().map(|(s, _)| s).collect() })
     }
 
     /// `{ ... }`
     pub(super) fn block(&mut self) -> Result<Block> {
         self.expect(b'{')?;
+        self.rest_of_block()
+    }
+
+    /// The same as the first argument of a function, where the brace could be the start of a
+    /// hash as well. This makes a difference for the line of the statement.
+    pub(super) fn argument_block(&mut self) -> Result<Block> {
+        self.expect(b'{')?;
+        self.skip();
+        self.rest_of_block()
+    }
+
+    fn rest_of_block(&mut self) -> Result<Block> {
+        let line = self.line();
+        self.forget_line();
         let within = std::mem::replace(&mut self.within, Within::Code);
         let (strict, warn, package) = (self.strict, self.warn, self.package.clone());
         self.open_block();
@@ -62,13 +79,16 @@ impl Parser<'_> {
         (self.strict, self.warn, self.package) = (strict, warn, package);
         self.within = within;
         self.expect(b'}')?;
+        self.forget_line();
+        self.note(line);
         Ok(b)
     }
 
-    fn statement(&mut self) -> Result<StmtOp> {
+    fn statement(&mut self) -> Result<Stmt> {
         self.mark();
+        let line = self.line();
         if self.peek() == b'{' && !self.is_anon_hash() {
-            return self.bare_block(None);
+            return Ok(Stmt { line, op: self.bare_block(None)? });
         }
         let word = self.word().to_vec();
         let end = self.pos + word.len();
@@ -89,10 +109,10 @@ impl Parser<'_> {
             }
             if !self.arrow_follows(end) && !self.src[end..].starts_with(b"::") {
                 if let Some(op) = self.compound(&word, None)? {
-                    return Ok(op);
+                    return Ok(Stmt { line, op });
                 }
                 if let Some(op) = self.declaration_statement(&word)? {
-                    return Ok(op);
+                    return Ok(Stmt { line, op });
                 }
             }
         }
@@ -100,16 +120,17 @@ impl Parser<'_> {
     }
 
     /// The statement after a label.
-    fn labeled(&mut self, label: Option<PStr>) -> Result<StmtOp> {
+    fn labeled(&mut self, label: Option<PStr>) -> Result<Stmt> {
+        let line = self.line();
         if self.peek() == b'{' {
-            return self.bare_block(label);
+            return Ok(Stmt { line, op: self.bare_block(label)? });
         }
         let word = self.word().to_vec();
         if let Some(op) = self.compound(&word, label)? {
-            return Ok(op);
+            return Ok(Stmt { line, op });
         }
         if matches!(self.peek(), b';' | b'}') || self.eof() {
-            return Ok(StmtOp::Nop);
+            return Ok(Stmt { line, op: StmtOp::Nop });
         }
         self.statement()
     }
@@ -130,51 +151,57 @@ impl Parser<'_> {
     }
 
     /// An expression with an optional modifier.
-    fn simple_statement(&mut self) -> Result<StmtOp> {
-        let mut e = self.full_expr()?;
+    fn simple_statement(&mut self) -> Result<Stmt> {
+        let e = self.full_expr()?;
         self.skip();
         let word = self.word().to_vec();
-        let op = match &word[..] {
-            b"if" | b"unless" => {
+        let cond = match &word[..] {
+            b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach" => {
                 self.modifier(&word);
                 let cond = self.full_expr()?;
-                self.condition(&cond);
-                e = Expr::Logic(if word == b"if" { Logic::And } else { Logic::Or }, vec![scalar(cond), e]);
-                StmtOp::Expr(e)
+                if matches!(&word[..], b"if" | b"unless") {
+                    self.condition(&cond);
+                }
+                Some(cond)
             }
-            b"while" | b"until" => {
-                self.modifier(&word);
-                let post = matches!(e, Expr::Do(_));
-                let cond = self.full_expr()?;
-                let cond = loop_condition(cond, word == b"until");
-                let body = Block { stmts: vec![Stmt { line: self.line(), op: StmtOp::Expr(e) }] };
-                StmtOp::Loop(Box::new(Loop {
-                    label: None,
-                    init: None,
-                    cond: Some(cond),
-                    step: None,
-                    body,
-                    cont: None,
-                    post,
-                }))
-            }
-            b"for" | b"foreach" => {
-                self.modifier(&word);
-                let list = self.full_expr()?;
-                let body = Block { stmts: vec![Stmt { line: self.line(), op: StmtOp::Expr(e) }] };
-                let var = LoopVar::Pkg(symtab::topic());
-                StmtOp::Foreach(Box::new(Foreach { label: None, var, list, body, cont: None }))
-            }
-            _ => StmtOp::Expr(e),
+            _ => None,
         };
         self.skip();
         match self.peek() {
-            b';' => self.pos += 1,
+            b';' => self.note_line(),
             b'}' => {}
             _ if self.eof() => {}
             _ => return Err(self.syntax_error()),
         }
-        Ok(op)
+        let line = self.take_line();
+        self.place_barewords(line);
+        self.eat(b";");
+        let Some(cond) = cond else { return Ok(Stmt { line, op: StmtOp::Expr(e) }) };
+        let op = match &word[..] {
+            b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![scalar(cond), e])),
+            b"unless" => StmtOp::Expr(Expr::Logic(Logic::Or, vec![scalar(cond), e])),
+            b"while" | b"until" => {
+                let post = matches!(e, Expr::Do(_));
+                let cond = loop_condition(cond, word == b"until");
+                let body = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+                self.check_last(&body);
+                StmtOp::Loop(Box::new(Loop { label: None, init: None, cond: Some(cond), step: None, body, cont: None, post }))
+            }
+            _ => {
+                let body = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+                self.check_last(&body);
+                let var = LoopVar::Pkg(symtab::topic());
+                StmtOp::Foreach(Box::new(Foreach { label: None, var, list: cond, body, cont: None }))
+            }
+        };
+        Ok(Stmt { line, op })
+    }
+
+    /// The words without a meaning that were found belong to a statement at the given line.
+    fn place_barewords(&mut self, line: u32) {
+        for b in self.barewords.iter_mut().rev().take_while(|b| b.1 == 0) {
+            b.1 = line;
+        }
     }
 
     fn modifier(&mut self, word: &[u8]) {
@@ -193,9 +220,11 @@ impl Parser<'_> {
                 self.skip();
                 let cond = if self.peek() == b')' { None } else { Some(self.full_expr()?) };
                 self.expect(b')')?;
+                self.place_barewords(self.line());
                 self.introduce();
                 let cond = cond.map(|c| loop_condition(c, word == b"until"));
                 let body = self.block()?;
+                self.check_last(&body);
                 let cont = self.continue_block()?;
                 self.close_block();
                 Ok(Some(StmtOp::Loop(Box::new(Loop { label, init: None, cond, step: None, body, cont, post: false }))))
@@ -210,6 +239,7 @@ impl Parser<'_> {
         let mut other = None;
         let mut negate = unless;
         let mut blocks = 0;
+        let mut line = self.line();
         self.pos += if unless { 6 } else { 2 };
         loop {
             self.expect(b'(')?;
@@ -218,15 +248,17 @@ impl Parser<'_> {
             let cond = self.full_expr()?;
             self.condition(&cond);
             self.expect(b')')?;
+            self.place_barewords(line);
             self.introduce();
             let cond = scalar(cond);
             let cond = if negate { Expr::Unary(UnOp::Not, Box::new(cond)) } else { cond };
             negate = false;
-            arms.push((cond, self.block()?));
+            arms.push((line, cond, self.block()?));
             self.skip();
             match self.word() {
                 b"elsif" => {
                     self.mark();
+                    line = self.line();
                     self.pos += 5;
                 }
                 b"else" => {
@@ -251,6 +283,17 @@ impl Parser<'_> {
         self.open_block();
         let mut var = LoopVar::Pkg(symtab::topic());
         let how = self.word();
+        if !how.is_empty() {
+            // (a type may follow after `my`)
+            let mut i = self.pos;
+            if matches!(how, b"my" | b"our" | b"state") {
+                i = self.after_space(i + how.len());
+            }
+            i = self.after_space(name_end(&self.src, i, true));
+            if self.src.get(i) != Some(&b'$') {
+                return Err(self.fatal("Missing $ on loop variable"));
+            }
+        }
         if matches!(how, b"my" | b"our" | b"state") {
             let our = how == b"our";
             self.pos += how.len();
@@ -309,7 +352,9 @@ impl Parser<'_> {
     }
 
     fn foreach_body(&mut self, label: Option<PStr>, var: LoopVar, list: Expr) -> Result<StmtOp> {
+        self.place_barewords(self.line());
         let body = self.block()?;
+        self.check_last(&body);
         let cont = self.continue_block()?;
         self.close_block();
         Ok(StmtOp::Foreach(Box::new(Foreach { label, var, list, body, cont })))
@@ -325,7 +370,9 @@ impl Parser<'_> {
         self.skip();
         let step = if self.peek() == b')' { None } else { Some(self.full_expr()?) };
         self.expect(b')')?;
+        self.place_barewords(self.line());
         let body = self.block()?;
+        self.check_last(&body);
         self.close_block();
         Ok(StmtOp::Loop(Box::new(Loop { label, init, cond, step, body, cont: None, post: false })))
     }
@@ -476,7 +523,7 @@ impl Parser<'_> {
                 text.extend_from_slice(
                     format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line()).as_bytes(),
                 );
-                Err(Box::new(super::ParseError(text)))
+                Err(super::ParseError::fatal(text))
             }
         }
     }
@@ -548,7 +595,7 @@ impl Parser<'_> {
             text.extend_from_slice(
                 format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line()).as_bytes(),
             );
-            return Err(Box::new(super::ParseError(text)));
+            return Err(super::ParseError::fatal(text));
         }
         Ok(StmtOp::Nop)
     }

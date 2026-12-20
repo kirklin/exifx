@@ -345,8 +345,8 @@ library! {
     "List::Util::minstr" Val |_, a| extreme(a, |v, best| v.to_pstr() < best.to_pstr());
     "List::Util::maxstr" Val |_, a| extreme(a, |v, best| v.to_pstr() > best.to_pstr());
     "List::Util::shuffle" List |_, a| shuffle(a);
-    "List::Util::uniq" List |_, a| unique(a, |v| objects::text(v));
-    "List::Util::uniqstr" List |_, a| unique(a, |v| objects::text(v));
+    "List::Util::uniq" List |_, a| unique(a, objects::text);
+    "List::Util::uniqstr" List |_, a| unique(a, objects::text);
     "List::Util::uniqnum" List |_, a| unique(a, |v| v.numify().to_pstr());
     "List::Util::uniqint" List |_, a| unique(a, |v| Sv::Int(v.to_int()).to_pstr());
     "List::Util::pairs" List |_, a| a.chunks(2).map(|p| Sv::list(vec![p[0].clone(), arg(p, 1)])).collect();

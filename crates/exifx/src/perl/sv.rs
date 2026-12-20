@@ -65,6 +65,9 @@ pub enum Sv {
     Glob(Rc<Glob>),
 }
 
+/// The address of these bytes identifies the result of comparisons that are false.
+static FALSE: [u8; 6] = *b"\0false";
+
 impl Sv {
     // ---- constructors -------------------------------------------------------
 
@@ -100,7 +103,13 @@ impl Sv {
 
     /// Perl boolean result: 1 for true, the empty string for false.
     pub fn bool(b: bool) -> Sv {
-        if b { Sv::Int(1) } else { Sv::Str(PStr::EMPTY) }
+        if b { Sv::Int(1) } else { Sv::Str(PStr::from_static(&FALSE[..0])) }
+    }
+
+    /// Is this the empty string that stands for false? Unlike others, it can be used as a number
+    /// without a warning.
+    pub fn is_false_string(s: &PStr) -> bool {
+        s.is_empty() && s.as_ptr() == FALSE.as_ptr()
     }
 
     // ---- predicates ---------------------------------------------------------

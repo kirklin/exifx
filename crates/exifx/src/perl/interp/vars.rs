@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Access to variables, elements and references.
 
-use super::{Interp, Saved, R};
+use super::ops::is_plain;
+use super::{Interp, Link, Saved, R};
 use crate::engine::tag::{TagId, TagRef};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob, Sigil};
@@ -29,6 +30,18 @@ pub(in crate::perl) enum Place {
     Errno,
     /// A value that isn't a variable.
     Temp(Sv),
+}
+
+impl Place {
+    /// Is this the same variable or element?
+    pub(super) fn is_same(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::Cell(a), Place::Cell(b)) => Rc::ptr_eq(a, b),
+            (Place::Index(a, i), Place::Index(b, j)) => Rc::ptr_eq(a, b) && i == j,
+            (Place::Key(a, k), Place::Key(b, l)) => a.addr() == b.addr() && k == l,
+            _ => false,
+        }
+    }
 }
 
 impl Interp<'_> {
@@ -221,7 +234,7 @@ impl Interp<'_> {
     }
 
     /// The code reference for a value that is called.
-    pub(super) fn code_of(&mut self, v: &Sv) -> R<CodeRef> {
+    pub(super) fn code_of(&mut self, v: &Sv, strict: bool) -> R<CodeRef> {
         Ok(match v {
             Sv::Code(c) => c.clone(),
             Sv::Glob(g) => g.code(),
@@ -229,7 +242,7 @@ impl Interp<'_> {
             v if v.is_ref() => return Err(self.die("Not a CODE reference")),
             v => {
                 let name = v.to_pstr();
-                if self.is_strict() {
+                if strict {
                     return Err(self.strict_refs(v, "a subroutine"));
                 }
                 symtab::glob(&self.full_name(&name)).code()
@@ -237,11 +250,7 @@ impl Interp<'_> {
         })
     }
 
-    fn is_strict(&self) -> bool {
-        self.frame.body.as_ref().is_some_and(|b| b.strict)
-    }
-
-    fn strict_refs(&mut self, v: &Sv, what: &str) -> Box<super::Ctl> {
+    pub(super) fn strict_refs(&mut self, v: &Sv, what: &str) -> Box<super::Ctl> {
         let s = v.to_pstr();
         let (text, dots) = if s.len() > 32 { (s.slice(..32), "...") } else { (s, "") };
         self.die(format!("Can't use string (\"{text}\"{dots}) as {what} ref while \"strict refs\" in use"))
@@ -266,9 +275,12 @@ impl Interp<'_> {
     /// `$x[i]`
     pub(super) fn index(&mut self, a: &Array, i: &Expr) -> R<Sv> {
         let Some(a) = self.array(a, true)? else { return Ok(Sv::Undef) };
-        let i = self.index_value(i)?;
-        let a = a.borrow();
-        Ok(at(&a, i).cloned().unwrap_or_default())
+        let n = self.index_value(i)?;
+        let v = at(&a.borrow(), n).cloned().unwrap_or_default();
+        if v.is_undef() && !is_plain(i) {
+            self.undefined = Some((std::ptr::from_ref(i) as usize, Sv::Int(n)));
+        }
+        Ok(v)
     }
 
     /// The value of an array index.
@@ -276,7 +288,8 @@ impl Interp<'_> {
         match self.scalar(e)? {
             Sv::Int(i) => Ok(i),
             v => {
-                self.check_number(&v, e, "array element")?;
+                let simple = v.is_defined() && matches!(e, Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic);
+                self.check_number(&v, e, if simple { "array or hash lookup" } else { "array element" })?;
                 Ok(v.to_int())
             }
         }
@@ -288,8 +301,12 @@ impl Interp<'_> {
         if let Expr::Const(Sv::Str(k)) = k {
             return Ok(self.hash_get(&h, k));
         }
-        let k = self.key_value(k)?;
-        Ok(self.hash_get(&h, &k))
+        let name = self.key_value(k)?;
+        let v = self.hash_get(&h, &name);
+        if v.is_undef() && !is_plain(k) {
+            self.undefined = Some((std::ptr::from_ref(k) as usize, Sv::Str(name)));
+        }
+        Ok(v)
     }
 
     /// The value of a hash key.
@@ -471,7 +488,7 @@ impl Interp<'_> {
                 self.place(x)?
             }
             Expr::Glob(g) => Place::Glob(g.clone()),
-            Expr::GlobDeref(_) => match self.scalar(e)? {
+            Expr::GlobDeref(..) => match self.scalar(e)? {
                 Sv::Glob(g) => Place::Glob(g),
                 v => Place::Temp(v),
             },
@@ -564,7 +581,10 @@ impl Interp<'_> {
     /// `*x = ...`
     fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) {
         match v {
-            Sv::Ref(c) => drop(g.swap_scalar(Some(c.clone()))),
+            Sv::Ref(c) => match &*c.borrow() {
+                Sv::Glob(o) => g.alias(o),
+                _ => drop(g.swap_scalar(Some(c.clone()))),
+            },
             Sv::Array(a) => drop(g.swap_array(Some(a.clone()))),
             Sv::Hash(_) | Sv::Table(_) => drop(g.swap_hash(Some(v.clone()))),
             Sv::Code(c) => g.set_code(Some(c.clone())),
@@ -596,14 +616,55 @@ impl Interp<'_> {
                 self.make_ref(x)?
             }
             Expr::Func(Func::Substr | Func::Pos, _) => Sv::new_ref(self.scalar(e)?),
-            Expr::Glob(g) => Sv::Glob(g.clone()),
+            Expr::Glob(g) => Sv::new_ref(Sv::Glob(g.clone())),
             _ => match self.place(e)? {
                 Place::Cell(c) => Sv::Ref(c),
-                Place::Glob(g) => Sv::Glob(g),
-                // elements are copied: they aren't variables of their own
+                Place::Glob(g) => Sv::new_ref(Sv::Glob(g)),
+                p @ (Place::Index(..) | Place::Key(..)) => self.link(p)?,
                 p => Sv::new_ref(self.load(&p)?),
             },
         })
+    }
+
+    /// A reference to an element.
+    fn link(&mut self, place: Place) -> R<Sv> {
+        let value = self.load(&place)?;
+        let same_place = |l: &&Link| match (&l.place, &place) {
+            (Place::Index(a, i), Place::Index(b, j)) => i == j && Rc::ptr_eq(a, b),
+            (Place::Key(a, k), Place::Key(b, l)) => k == l && super::same(a, b),
+            _ => false,
+        };
+        if let Some(l) = self.links.iter().find(same_place) {
+            return Ok(Sv::Ref(l.cell.clone()));
+        }
+        let cell = Rc::new(RefCell::new(value.clone()));
+        self.links.push(Link { cell: cell.clone(), place, value });
+        Ok(Sv::Ref(cell))
+    }
+
+    /// Give elements the values that were assigned through references to them, and the other way
+    /// round.
+    pub(super) fn update_links(&mut self) -> R<()> {
+        if self.links.is_empty() {
+            return Ok(());
+        }
+        let mut links = std::mem::take(&mut self.links);
+        for l in &mut links {
+            let now = l.cell.borrow().clone();
+            if !super::same(&now, &l.value) {
+                self.store(&l.place, now.clone())?;
+                l.value = now;
+                continue;
+            }
+            let item = self.load(&l.place)?;
+            if !super::same(&item, &l.value) {
+                *l.cell.borrow_mut() = item.clone();
+                l.value = item;
+            }
+        }
+        links.retain(|l| Rc::strong_count(&l.cell) > 1);
+        self.links.splice(0..0, links);
+        Ok(())
     }
 
     // ---- local -------------------------------------------------------------------------

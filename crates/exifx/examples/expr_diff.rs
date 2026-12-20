@@ -226,7 +226,7 @@ fn run_case(item: &Item, subject: &Subject, names: &[&'static str], case: &Case)
     let mut et = ExifTool::new();
     let mut vars = Vars::new();
     let setup = PStr::from(unescape(case.setup));
-    let start = PStr::from([b"SetByteOrder('MM'); ", &setup[..]].concat());
+    let start = PStr::from([b"$$self{FILENAME} = ''; SetByteOrder('MM'); ", &setup[..]].concat());
     let r = eval::compile_cached(&start).and_then(|p| eval::run(&mut et, &p, &mut vars));
     if let Err(e) = r {
         return Outcome { result: format!("SETUP {}", e.to_text()), warnings: Vec::new(), state: None };
@@ -302,8 +302,7 @@ fn run_case(item: &Item, subject: &Subject, names: &[&'static str], case: &Case)
     });
     let result = match result {
         Ok(v) => {
-            let v = encode(&v, 0);
-            format!("={}", String::from_utf8_lossy(&replace(v.as_bytes(), br"0x[0-9a-f]{6,}", b"0xADDR")))
+            format!("={}", encode(&v, 0))
         }
         Err(e) => format!("!{}", message(&e)),
     };
@@ -314,9 +313,21 @@ fn run_case(item: &Item, subject: &Subject, names: &[&'static str], case: &Case)
         if changed {
             state.push_str(&format!(" ARGS={}", new.join("|")));
         }
-        String::from_utf8_lossy(&replace(state.as_bytes(), br"0x[0-9a-f]{6,}", b"0xADDR")).into_owned()
+        state
     });
     Outcome { result, warnings: warnings.iter().map(|w| message(w)).collect(), state }
+}
+
+/// Are these results the same? Errors in ExifTool's own functions have no position in exifx.
+fn same_result(got: &str, want: &str) -> bool {
+    let text = |s: &str| s[..s.rfind(" at ").unwrap_or(s.len())].trim_end_matches("%0a").to_string();
+    got == want || want.starts_with('!') && !want.contains("%28eval%29") && text(got) == text(want)
+}
+
+/// Members without those that are undefined: exifx doesn't distinguish them from missing ones.
+fn defined_members(state: Option<&str>) -> Option<String> {
+    let known = |s: &&str| !s.ends_with("=u") && !s.starts_with("ORDER=");
+    state.map(|s| s.split(' ').filter(known).collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty())
 }
 
 /// (a panic is a bug that shouldn't hide the others)
@@ -403,6 +414,8 @@ fn main() {
     };
     std::panic::set_hook(Box::new(|p| eprintln!("PANIC at {:?}", p.location().map(|l| l.to_string()))));
     let (kinds, items) = parse(&text);
+    // (Composite tags are only known when the module that defines them is loaded)
+    exifx::engine::lists::load_all_tables();
     let (mut same, mut different, mut skipped, mut good, mut bad) = (0, 0, 0, 0, 0);
     let mut missing: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for item in &items {
@@ -428,7 +441,8 @@ fn main() {
                 continue;
             }
             let got = catch_warnings(|| run_case(item, &subject, names, case));
-            if got.result != case.result {
+            let same_value = same_result(&got.result, case.result);
+            if !same_value {
                 // (an error may be caught by the expression, and be seen in a warning)
                 let texts = std::iter::once(&got.result).chain(&got.warnings);
                 if let Some(n) = texts.filter_map(|t| missing_function(t)).next() {
@@ -438,9 +452,17 @@ fn main() {
                 }
             }
             let of_expr = |w: &&str| all_warnings || w.contains("%28eval%29");
+            // (arguments like those of substr are evaluated by the function that uses them)
+            let in_function = |w: &&str| {
+                let text = w.split(" at ").next().unwrap_or("");
+                text.starts_with("substr outside") && case.warnings.iter().any(|o| !of_expr(o) && o.starts_with(text))
+            };
             let want: Vec<&str> = case.warnings.iter().copied().filter(of_expr).collect();
-            let warnings: Vec<&str> = got.warnings.iter().map(|w| &w[..]).filter(of_expr).collect();
-            let ok = [got.result == case.result, want == warnings, got.state.as_deref() == case.state];
+            let warnings: Vec<&str> =
+                got.warnings.iter().map(|w| &w[..]).filter(of_expr).filter(|w| !in_function(w)).collect();
+            let state = got.state.as_deref();
+            let same_state = state == case.state || defined_members(state) == defined_members(case.state);
+            let ok = [same_value, want == warnings, same_state];
             if ok == [true; 3] {
                 same += 1;
                 continue;

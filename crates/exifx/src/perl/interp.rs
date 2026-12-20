@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use ops::Bounds;
 pub(super) use builtins::random;
-pub(super) use messages::error_text;
+pub(super) use messages::{error_text, shown_text};
 pub(super) use vars::Place;
 
 /// Context in which code is evaluated.
@@ -125,6 +125,15 @@ pub(super) enum Saved {
     Slot(Slot, Sv),
 }
 
+/// An element of an array or hash, and the variable that a reference to it points to. Elements
+/// aren't variables of their own, so these two must be kept the same.
+pub(super) struct Link {
+    pub cell: ScalarRef,
+    pub place: Place,
+    /// The value when they were last compared.
+    pub value: Sv,
+}
+
 /// A caller of the current subroutine, for `caller`.
 pub(super) struct Caller {
     pub package: Rc<str>,
@@ -154,6 +163,11 @@ pub(super) struct Interp<'e> {
     pub given: Vec<(Sigil, &'static str, Sv)>,
     /// Strings for which there was a warning because they aren't numbers.
     pub not_numbers: Vec<PStr>,
+    /// References to elements of arrays and hashes.
+    pub links: Vec<Link>,
+    /// The last undefined element whose subscript isn't a constant or variable: the address of
+    /// the expression, and the subscript. It is needed for warnings.
+    pub undefined: Option<(usize, Sv)>,
     pub limit: Limit,
 }
 
@@ -182,6 +196,8 @@ impl<'e> Interp<'e> {
             globs: Vec::new(),
             given: Vec::new(),
             not_numbers: Vec::new(),
+            links: Vec::new(),
+            undefined: None,
             limit: Limit::new(),
         }
     }
@@ -232,16 +248,19 @@ impl<'e> Interp<'e> {
         for s in others {
             self.line = s.line;
             self.statement(&s.op, &mut Out::Void)?;
+            self.update_links()?;
         }
         self.line = last.line;
-        self.statement(&last.op, out)
+        self.statement(&last.op, out)?;
+        self.update_links()
     }
 
     fn statement(&mut self, op: &StmtOp, out: &mut Out) -> R<()> {
         match op {
             StmtOp::Expr(e) => self.eval_to(e, out),
             StmtOp::If(i) => {
-                for (cond, block) in &i.arms {
+                for (line, cond, block) in &i.arms {
+                    self.line = *line;
                     let v = self.scalar(cond)?;
                     if v.truthy() {
                         return self.block(block, out);
@@ -563,10 +582,14 @@ impl<'e> Interp<'e> {
                 Ok(l.pop().unwrap_or_default())
             }
             Expr::Glob(g) => Ok(Sv::Glob(g.clone())),
-            Expr::GlobDeref(e) => {
+            Expr::GlobDeref(e, strict) => {
                 let v = self.scalar(e)?;
                 match v {
                     Sv::Glob(_) => Ok(v),
+                    Sv::Ref(c) if matches!(&*c.borrow(), Sv::Glob(_)) => Ok(c.borrow().clone()),
+                    Sv::Undef => Err(self.die("Can't use an undefined value as a symbol reference")),
+                    v if v.is_ref() => Err(self.die("Not a GLOB reference")),
+                    v if *strict => Err(self.strict_refs(&v, "a symbol")),
                     v => Ok(Sv::Glob(symtab::glob(&self.full_name(&v.to_pstr())))),
                 }
             }
@@ -574,7 +597,7 @@ impl<'e> Interp<'e> {
             Expr::CodeRef(g) => Ok(Sv::Code(g.code())),
             Expr::CodeDeref(e) => {
                 let v = self.scalar(e)?;
-                Ok(Sv::Code(self.code_of(&v)?))
+                Ok(Sv::Code(self.code_of(&v, false)?))
             }
             Expr::AnonArray(l) => {
                 let mut v = Vec::new();
@@ -613,7 +636,7 @@ impl<'e> Interp<'e> {
                 Ok(Sv::Regex(r))
             }
             Expr::Sort(_) => {
-                self.list(e, &mut Vec::new())?;
+                self.warn("Useless use of sort in scalar context")?;
                 Ok(Sv::Undef)
             }
             Expr::Map(m) => {
@@ -645,7 +668,7 @@ impl<'e> Interp<'e> {
             Expr::Jump(j, label) => Err(Box::new(Ctl::Jump(*j, label.clone()))),
             Expr::WantArray => Ok(match self.frame.want {
                 Want::List => Sv::Int(1),
-                Want::Scalar => Sv::Int(0),
+                Want::Scalar => Sv::bool(false),
                 Want::Void => Sv::Undef,
             }),
             // all others are handled by `scalar`

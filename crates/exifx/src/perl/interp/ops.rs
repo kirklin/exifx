@@ -17,6 +17,11 @@ pub(super) enum Bounds {
     Strings(Vec<Sv>),
 }
 
+/// Is this a constant or a variable?
+pub(super) fn is_plain(e: &Expr) -> bool {
+    matches!(e, Expr::Const(_) | Expr::Lex(_) | Expr::Topic | Expr::Pkg(_))
+}
+
 fn is_number(v: &Sv) -> bool {
     matches!(v, Sv::Int(_) | Sv::Num(_) | Sv::Uint(_))
 }
@@ -29,20 +34,25 @@ impl Interp<'_> {
             if v.is_undef() {
                 self.uninitialized(part, "string", true)?;
             }
-            return Ok(Sv::Str(objects::text(&v)));
+            return Ok(Sv::Str(self.new_text(objects::text(&v))));
         }
         let mut out = Vec::with_capacity(32);
+        let mut undefined = Vec::new();
         for p in parts {
             match p {
                 Expr::Const(Sv::Str(s)) => out.extend_from_slice(s),
                 p => match self.scalar(p)? {
-                    Sv::Undef => {
-                        let sole = parts.iter().filter(|p| !matches!(p, Expr::Const(_))).count() == 1;
-                        self.uninitialized(p, BinOp::Concat.desc(), sole)?;
-                    }
+                    Sv::Undef => undefined.push(p),
                     v if v.is_ref() => out.extend_from_slice(&objects::text(&v)),
                     v => v.append_to(&mut out),
                 },
+            }
+        }
+        // (all parts are evaluated before they are used)
+        if !undefined.is_empty() {
+            let sole = parts.iter().filter(|p| !matches!(p, Expr::Const(_))).count() == 1;
+            for p in undefined {
+                self.uninitialized(p, BinOp::Concat.desc(), sole)?;
             }
         }
         Ok(Sv::from(out))
@@ -52,7 +62,7 @@ impl Interp<'_> {
     /// operation in warnings.
     pub(super) fn join(&mut self, sep: &Sv, items: &[Sv], op: &str, e: &[Expr]) -> R<Sv> {
         if let [Sv::Str(s)] = items {
-            return Ok(Sv::Str(s.clone()));
+            return Ok(Sv::Str(self.new_text(s.clone())));
         }
         let sep = objects::text(sep);
         let mut out = Vec::new();
@@ -70,6 +80,12 @@ impl Interp<'_> {
     }
 
     pub(super) fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr) -> R<Sv> {
+        if is_plain(a) && !is_plain(b) {
+            // (a variable has the value that it gets while the other operand is evaluated)
+            let y = self.scalar(b)?;
+            let x = self.scalar(a)?;
+            return self.apply(op, &x, &y, a, b, true);
+        }
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
         self.apply(op, &x, &y, a, b, true)
@@ -243,7 +259,7 @@ impl Interp<'_> {
         }
         let place = self.place(e)?;
         let old = self.load(&place)?;
-        let new = if delta > 0 { num::inc(&old) } else { num::dec(&old) };
+        let new = if delta > 0 { self.incremented(&old, e)? } else { num::dec(&old) };
         self.store(&place, new.clone())?;
         if !wanted {
             return Ok(Sv::Undef);
@@ -253,6 +269,27 @@ impl Interp<'_> {
             IncDec::PostInc => old.or(0),
             IncDec::PostDec => old,
         })
+    }
+
+    /// `++`, with the warnings of Perl for strings that are neither numbers nor names.
+    fn incremented(&mut self, old: &Sv, e: &Expr) -> R<Sv> {
+        let Sv::Str(s) = old else { return Ok(num::inc(old)) };
+        let used = self.used_as_number(s);
+        let digits = s.iter().position(|c| !c.is_ascii_alphabetic()).unwrap_or(s.len());
+        if !used && s[digits..].iter().all(u8::is_ascii_digit) || num::looks_like_number(s) {
+            return Ok(num::inc(old));
+        }
+        if !used && s.first() != Some(&0) {
+            match number_start(s) {
+                NumberStart::Nothing => {
+                    let msg = [b"Argument \"", &num::displayed(s)[..], b"\" treated as 0 in increment (++)"].concat();
+                    self.warn(msg)?;
+                }
+                NumberStart::Infinite => {}
+                NumberStart::Other => self.not_a_number(s, Some(e), "preincrement (++)")?,
+            }
+        }
+        Ok(num::add(&old.numify(), &Sv::Int(1)))
     }
 
     // ---- ranges --------------------------------------------------------------------------------
@@ -400,4 +437,37 @@ fn compare_result(op: BinOp, c: Option<Ordering>) -> Sv {
         NumLe | StrLe => c.is_le(),
         _ => c.is_ge(),
     })
+}
+
+/// What a string that isn't a number starts with.
+enum NumberStart {
+    /// White space, a sign or a decimal point without digits.
+    Nothing,
+    Infinite,
+    /// Digits or other characters.
+    Other,
+}
+
+fn number_start(s: &[u8]) -> NumberStart {
+    let s = s.trim_ascii_start();
+    let s = s.strip_prefix(b"-").or_else(|| s.strip_prefix(b"+")).unwrap_or(s);
+    let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+    let whole = digits(s);
+    let mut end = whole;
+    if s.get(end) == Some(&b'.') {
+        let n = digits(&s[end + 1..]);
+        if whole + n == 0 {
+            return NumberStart::Nothing;
+        }
+        end += 1 + n;
+    }
+    let rest = &s[end..];
+    if s.is_empty() {
+        return NumberStart::Nothing;
+    }
+    if rest.len() > 2 && b"inqs#".contains(&rest[0].to_ascii_lowercase()) {
+        let is_infinite = num::parse_num(s).to_num().is_infinite();
+        return if is_infinite { NumberStart::Infinite } else { NumberStart::Nothing };
+    }
+    NumberStart::Other
 }

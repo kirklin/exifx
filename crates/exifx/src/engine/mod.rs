@@ -33,7 +33,6 @@ pub mod extract;
 pub mod files;
 pub mod filetype;
 pub mod found;
-pub mod functions;
 pub mod generate;
 pub(crate) mod geolocate;
 pub mod globals;
@@ -414,7 +413,8 @@ impl ExifTool {
             let opt = |v: &Option<PStr>| Sv::from(v.clone());
             match name {
                 b"FILENAME" => return opt(&self.filename),
-                b"FILE_TYPE" => return self.file_type.clone().into(),
+                // (not defined until it is known)
+                b"FILE_TYPE" => return Some(self.file_type.clone()).filter(|t| !t.is_empty()).into(),
                 b"FILE_EXT" => return opt(&self.file_ext),
                 b"TIFF_TYPE" => return self.tiff_type.clone().into(),
                 b"BASE" => return self.base.into(),

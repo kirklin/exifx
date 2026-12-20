@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Built-in functions.
 
+use super::lists::Item;
 use super::{Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
@@ -33,10 +34,14 @@ impl Interp<'_> {
     }
 
     /// Run something that may give warnings without a position, and issue them properly. The
-    /// arguments are only needed to find the names of undefined variables.
+    /// arguments are needed to find the names of undefined variables, and strings that were used
+    /// as numbers before.
     fn with_warnings<T>(&mut self, args: &[Expr], values: &[Sv], op: &str, f: impl FnOnce() -> T) -> R<T> {
         let (r, warnings) = crate::perl::collect_warnings(f);
         let mut undefined = values.iter().enumerate().filter(|(_, v)| v.is_undef()).map(|(i, _)| i);
+        let mut next = 0;
+        // variables that have been used before in the same list
+        let mut seen: Vec<Place> = Vec::new();
         for w in warnings {
             let text = w.strip_suffix(b"\n").unwrap_or(&w);
             if text.starts_with(b"Use of uninitialized value") {
@@ -44,11 +49,47 @@ impl Interp<'_> {
                     Some(i) => self.uninitialized_item(args, i, op)?,
                     None => self.warn(text)?,
                 }
-            } else {
-                self.warn(text)?;
+                continue;
             }
+            if let Some(shown) = text.strip_prefix(b"Argument \"") {
+                let is_it = |v: &Sv| match v {
+                    Sv::Str(s) => {
+                        let end = shown.strip_prefix(&num::displayed(s)[..]);
+                        end.is_some_and(|e| e.starts_with(b"\" isn't numeric")) && !num::looks_like_number(s)
+                    }
+                    _ => false,
+                };
+                if let Some(i) = values.iter().skip(next).position(is_it) {
+                    let i = i + next;
+                    next = i + 1;
+                    if let Sv::Str(s) = &values[i] {
+                        if !self.used_as_number(s) {
+                            let place = self.item(args, i).and_then(|item| self.place_of_item(item));
+                            if let Some(p) = &place {
+                                if seen.iter().any(|old| old.is_same(p)) {
+                                    continue;
+                                }
+                                seen.push(p.clone());
+                            }
+                            self.remember_number(s, place);
+                            self.warn(text)?;
+                        }
+                        continue;
+                    }
+                }
+            }
+            self.warn(text)?;
         }
         Ok(r)
+    }
+
+    /// The variable that an item of a list comes from.
+    fn place_of_item(&mut self, item: Item) -> Option<Place> {
+        match item {
+            Item::Expr(e, _) if super::calls::is_variable(e) => self.place(e).ok(),
+            Item::Index(a, i) => Some(Place::Index(self.array(a, false).ok()??, usize::try_from(i).ok()?)),
+            _ => None,
+        }
     }
 
     /// Call a built-in function in scalar context.
@@ -312,7 +353,7 @@ impl Interp<'_> {
             }
             (Func::Warn, _) => {
                 let items = self.values(args)?;
-                let err = symtab::glob(b"main::@").get();
+                let err = symtab::eval_error().get();
                 let mut msg = match &items[..] {
                     [v] if v.is_ref() => objects::text(v).into_vec(),
                     _ => self.join(&Sv::str(""), &items, op, args)?.to_pstr().into_vec(),
@@ -502,7 +543,7 @@ impl Interp<'_> {
             }
         };
         match pstr::clip(s.len(), from, len) {
-            Some((a, b)) => Ok(Sv::Str(s.slice(a..b))),
+            Some((a, b)) => Ok(Sv::Str(self.new_text(s.slice(a..b)))),
             None => {
                 self.warn("substr outside of string")?;
                 Ok(Sv::Undef)
@@ -644,7 +685,8 @@ impl Interp<'_> {
                 let a = a.borrow();
                 super::vars::at(&a, i).is_some()
             }
-            Expr::CodeRef(_) | Expr::CodeDeref(_) => self.is_defined(e)?,
+            Expr::CodeRef(g) => g.own_code().is_some(),
+            Expr::CodeDeref(_) => self.is_defined(e)?,
             _ => return Err(self.die("exists argument is not a HASH or ARRAY element or a subroutine")),
         })
     }
@@ -802,7 +844,7 @@ impl Interp<'_> {
         }
         let mut msg = self.join(&Sv::str(""), items, "die", args)?.to_pstr().into_vec();
         if msg.is_empty() {
-            let err = symtab::glob(b"main::@").get();
+            let err = symtab::eval_error().get();
             if err.is_ref() {
                 return Ok(Box::new(super::Ctl::Die(err)));
             }

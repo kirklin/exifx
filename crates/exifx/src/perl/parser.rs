@@ -6,13 +6,15 @@
 //! tokenizer: this is a recursive descent parser that works directly on the source.
 //!
 //! The parts are `lex` (white space, names, quotes, numbers), `strings` (variables in
-//! strings and patterns), `expr` (expressions) and `stmt` (statements and declarations).
+//! strings and patterns), `expr` (expressions), `stmt` (statements and declarations) and
+//! `void` (warnings about values that aren't used).
 //! This file has the state of the parser and the rules for finding variables.
 
 mod expr;
 mod lex;
 mod stmt;
 mod strings;
+mod void;
 
 use super::ast::{Array, Block, Body, Expr, Hash, Slot, Special};
 use super::eval::PerlSub;
@@ -34,18 +36,45 @@ impl Strict {
     pub const ALL: Strict = Strict { refs: true, vars: true, subs: true };
 }
 
-/// Error message, complete with position and line feed.
+/// An error that ends the parsing.
 #[derive(Debug)]
-pub struct ParseError(Vec<u8>);
+struct ParseError {
+    /// The message, complete with position and line feed.
+    text: Vec<u8>,
+    /// Perl gives up at once, and forgets the errors that it has found before.
+    fatal: bool,
+}
+
+impl ParseError {
+    fn new(text: impl Into<Vec<u8>>) -> Box<ParseError> {
+        Box::new(ParseError { text: text.into(), fatal: false })
+    }
+
+    fn fatal(text: impl Into<Vec<u8>>) -> Box<ParseError> {
+        Box::new(ParseError { text: text.into(), fatal: true })
+    }
+}
 
 type Result<T> = std::result::Result<T, Box<ParseError>>;
+
+/// What Perl has to say about code when it compiles it. All of it is repeated when the same code
+/// is evaluated again.
+pub enum Note {
+    /// The code can't be run.
+    Error(PStr),
+    Warning(PStr),
+    /// The use of a variable that isn't declared by the code itself, by its index in
+    /// [`Parsed::free`]. This is an error if the caller doesn't know it either.
+    Unknown { var: usize, line: u32 },
+    /// An array in a string that may be meant as an e-mail address if the caller doesn't know it.
+    Unintended { name: PStr, line: u32 },
+}
 
 /// A variable that isn't declared by the code itself.
 pub struct FreeVar {
     pub sigil: Sigil,
     pub name: PStr,
     pub slot: Slot,
-    pub line: u32,
 }
 
 /// Runs code while the source is being parsed (`BEGIN` blocks and `use`), and returns its list.
@@ -102,12 +131,29 @@ impl Unit {
 
 /// The result of parsing.
 pub struct Parsed {
+    /// The code (empty if it has errors).
     pub body: Rc<Body>,
     pub free: Vec<FreeVar>,
     /// The code uses `eval` with a string, which may refer to any variable.
     pub evals: bool,
-    /// Warnings that are issued whenever the code is evaluated.
-    pub warnings: Vec<PStr>,
+    pub notes: Vec<Note>,
+}
+
+impl Parsed {
+    /// The code, for callers that have no use for warnings.
+    pub fn into_body(self) -> std::result::Result<Rc<Body>, PStr> {
+        match errors(&self.notes) {
+            Some(e) => Err(e),
+            None => Ok(self.body),
+        }
+    }
+}
+
+/// The errors in the code, without those that depend on the caller.
+pub fn errors(notes: &[Note]) -> Option<PStr> {
+    let mut texts = notes.iter().filter_map(|n| if let Note::Error(e) = n { Some(&e[..]) } else { None }).peekable();
+    texts.peek()?;
+    Some(texts.collect::<Vec<_>>().concat().into())
 }
 
 pub struct Parser<'a> {
@@ -115,12 +161,14 @@ pub struct Parser<'a> {
     pos: usize,
     /// A position with known line number.
     line_at: Cell<(usize, u32)>,
+    /// See [`Parser::note_line`].
+    statement_line: u32,
     file: Rc<str>,
     package: Rc<str>,
     strict: Strict,
     /// False after `no warnings`.
     warn: bool,
-    warnings: Vec<PStr>,
+    notes: Vec<Note>,
     scope: Scope,
     units: Vec<Unit>,
     /// The unit of the source itself. Units before it belong to code that is running.
@@ -130,14 +178,20 @@ pub struct Parser<'a> {
     heredocs: Vec<(usize, usize)>,
     /// Start of the previous and the current token, for messages.
     tokens: [usize; 2],
+    /// Number of open square and curly brackets.
+    brackets: i32,
+    /// Position after an operand, where only an operator is possible.
+    operator_at: usize,
+    /// First and last line of the last quoted text, and its delimiters.
+    last_quoted: (u32, u32, u8, u8),
     /// The source is the contents of a string or pattern.
     in_string: bool,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
     evals: bool,
     run_early: Option<&'a mut RunEarly<'a>>,
-    /// Messages of errors after which parsing continued.
-    errors: Vec<u8>,
+    /// Words without a meaning, and the lines of their statements (0 if it isn't complete).
+    barewords: Vec<(PStr, u32)>,
     limit: super::stack::Limit,
 }
 
@@ -156,50 +210,49 @@ impl<'a> Source<'a> {
             src: self.src,
             pos: 0,
             line_at: Cell::new((0, 1)),
+            statement_line: u32::MAX,
             file: self.file,
             package: self.package,
             strict: self.strict,
             warn: true,
-            warnings: Vec::new(),
+            notes: Vec::new(),
             scope,
             units: vec![Unit { blocks: vec![0], ..Unit::default() }],
             base: 0,
             heredocs: Vec::new(),
-            tokens: [0, 0],
+            tokens: lex::NO_TOKENS,
+            brackets: 0,
+            operator_at: usize::MAX,
+            last_quoted: (0, 0, 0, 0),
             in_string: false,
             within: strings::Within::Code,
             evals: false,
             run_early: self.run_early,
-            errors: Vec::new(),
+            barewords: Vec::new(),
             limit: super::stack::Limit::new(),
         }
     }
 
     /// Parse an expression whose variables are provided by the caller.
-    pub fn parse_expression(self) -> std::result::Result<Parsed, PStr> {
+    pub fn parse_expression(self) -> Parsed {
         self.parser(Scope::Caller(Vec::new())).program()
     }
 
     /// Parse a file.
-    pub fn parse_file(self) -> std::result::Result<Parsed, PStr> {
+    pub fn parse_file(self) -> Parsed {
         self.parser(Scope::Package).program()
     }
 
     /// Parse the code of an anonymous subroutine in an ExifTool module, which has the given name
     /// in the static data ("Canon.pm").
-    pub fn parse_module_sub(self, module: &str) -> std::result::Result<Parsed, PStr> {
+    pub fn parse_module_sub(self, module: &str) -> Parsed {
         self.parser(Scope::Module(module.to_string())).program()
     }
 
     /// Parse a string for `eval`. The lexical variables of the running code are taken from the
     /// given slots of its pad. Others are looked up in the package, or by the caller if
     /// `outer` is set.
-    pub fn parse_nested(
-        self,
-        names: &[(PStr, Slot)],
-        pad: &[Sv],
-        outer: bool,
-    ) -> std::result::Result<Parsed, PStr> {
+    pub fn parse_nested(self, names: &[(PStr, Slot)], pad: &[Sv], outer: bool) -> Parsed {
         let mut p = self.parser(if outer { Scope::Caller(Vec::new()) } else { Scope::Package });
         let unit = Unit {
             names: names.iter().map(|(n, s)| Name { name: n.clone(), var: Var::Slot(*s) }).collect(),
@@ -217,22 +270,39 @@ impl<'a> Source<'a> {
 }
 
 impl Parser<'_> {
-    fn program(mut self) -> std::result::Result<Parsed, PStr> {
-        let r = self.statements(true);
-        let block = match r {
-            Ok(b) if self.errors.is_empty() => b,
-            Ok(_) => return Err(std::mem::take(&mut self.errors).into()),
-            Err(e) => {
-                self.errors.extend_from_slice(&e.0);
-                return Err(std::mem::take(&mut self.errors).into());
+    fn program(mut self) -> Parsed {
+        let mut block = Block::default();
+        match self.statements(true) {
+            Ok(b) => {
+                block = b;
+                for (name, line) in std::mem::take(&mut self.barewords) {
+                    let msg = format!(
+                        "Bareword \"{name}\" not allowed while \"strict subs\" in use at {} line {line}.\n",
+                        self.file
+                    );
+                    self.notes.push(Note::Error(msg.into()));
+                }
             }
-        };
+            Err(e) => {
+                let mut fatal = e.fatal.then(|| e.text.clone());
+                if fatal.is_none() {
+                    self.notes.push(Note::Error(e.text.into()));
+                    fatal = self.read_on().err().filter(|e| e.fatal).map(|e| e.text);
+                }
+                if let Some(text) = fatal {
+                    self.notes.retain(|n| matches!(n, Note::Warning(_)));
+                    self.notes.push(Note::Error(text.into()));
+                }
+            }
+        }
+        // (variables of subroutines that haven't been completed belong to nobody)
+        self.units.truncate(self.base + 1);
         let body = self.finish_unit(block, PStr::EMPTY, None);
         let free = match &mut self.scope {
             Scope::Caller(f) => std::mem::take(f),
             _ => Vec::new(),
         };
-        Ok(Parsed { body: Rc::new(body), free, evals: self.evals, warnings: std::mem::take(&mut self.warnings) })
+        Parsed { body: Rc::new(body), free, evals: self.evals, notes: std::mem::take(&mut self.notes) }
     }
 
     /// Make the code of the innermost unit.
@@ -249,7 +319,6 @@ impl Parser<'_> {
             package: self.package.clone(),
             name,
             proto,
-            strict: self.strict.refs,
             warn: self.warn,
         }
     }
@@ -353,6 +422,27 @@ impl Parser<'_> {
         v
     }
 
+    /// Warn about an array in a string that isn't known: it may be an e-mail address.
+    fn check_intended(&mut self, name: &[u8]) {
+        if qualified(name).is_some() || name == b"_" {
+            return;
+        }
+        let full = with_sigil(Sigil::Array, name);
+        let is_known = self.units.iter().any(|u| u.names.iter().any(|n| n.name == full))
+            || symtab::find(&self.qualify(name)).is_some_and(|g| g.is_declared(Sigil::Array));
+        if is_known {
+            return;
+        }
+        match self.scope {
+            // (the caller may know it)
+            Scope::Caller(_) if self.warn => {
+                self.notes.push(Note::Unintended { name: name.into(), line: self.line() });
+            }
+            Scope::Caller(_) => {}
+            _ => self.warning(unintended_message(name)),
+        }
+    }
+
     /// Find a variable by its name without sigil.
     fn variable(&mut self, sigil: Sigil, name: &[u8]) -> Var {
         if let Some(full) = qualified(name) {
@@ -372,15 +462,16 @@ impl Parser<'_> {
         let sort_var = sigil == Sigil::Scalar && matches!(name, b"a" | b"b");
         match &mut self.scope {
             _ if sort_var => {}
+            // (names that callers don't use are looked up in the package if that is allowed)
+            Scope::Caller(_) if !self.strict.vars && !super::eval::is_caller_variable(name) => {}
             Scope::Caller(free) => {
-                let slot = match free.iter().find(|f| f.sigil == sigil && f.name == name) {
-                    Some(f) => f.slot,
-                    None => {
-                        let slot = self.units[self.base].new_slot(full);
-                        free.push(FreeVar { sigil, name: name.into(), slot, line });
-                        slot
-                    }
-                };
+                let var = free.iter().position(|f| f.sigil == sigil && f.name == name).unwrap_or_else(|| {
+                    let slot = self.units[self.base].new_slot(full);
+                    free.push(FreeVar { sigil, name: name.into(), slot });
+                    free.len() - 1
+                });
+                let slot = free[var].slot;
+                self.notes.push(Note::Unknown { var, line });
                 return Var::Slot(self.capture(self.base, slot));
             }
             Scope::Module(file) => {
@@ -403,7 +494,7 @@ impl Parser<'_> {
     }
 
     fn undeclared(&mut self, sigil: Sigil, name: &[u8], line: u32) {
-        self.errors.extend(undeclared_message(sigil, name, &self.file, line).as_bytes());
+        self.notes.push(Note::Error(undeclared_message(sigil, name, &self.file, line).into()));
     }
 
     /// Full name of a variable or subroutine in the current package.
@@ -493,6 +584,10 @@ pub fn new_variable(sigil: Sigil) -> Sv {
         Sigil::Array => Sv::list(Vec::new()),
         Sigil::Hash => Sv::hash(super::Hv::new()),
     }
+}
+
+pub fn unintended_message(name: &[u8]) -> String {
+    format!("Possible unintended interpolation of @{} in string", String::from_utf8_lossy(name))
 }
 
 /// Does an expression denote an array or hash as a whole?

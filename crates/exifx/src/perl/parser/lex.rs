@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The lowest level of the parser: white space, names, quotes, numbers and messages.
 
-use super::{ParseError, Parser, Result};
+use super::{Note, ParseError, Parser, Result};
+use crate::perl::ast::Func;
+use crate::perl::symtab::Sigil;
 use crate::perl::{num, PStr, Sv};
 
 pub(super) fn is_word(c: u8) -> bool {
@@ -77,8 +79,12 @@ pub(super) struct Outer {
     line_at: (usize, u32),
     heredocs: Vec<(usize, usize)>,
     tokens: [usize; 2],
+    brackets: i32,
     in_string: bool,
 }
+
+/// No token has been read.
+pub(super) const NO_TOKENS: [usize; 2] = [usize::MAX; 2];
 
 impl Parser<'_> {
     /// The next character (0 at the end).
@@ -162,6 +168,36 @@ impl Parser<'_> {
     pub(super) fn mark(&mut self) {
         if self.tokens[1] != self.pos {
             self.tokens = [self.tokens[1], self.pos];
+            match self.peek() {
+                b'[' | b'{' => self.brackets += 1,
+                b']' | b'}' => self.brackets -= 1,
+                _ => {}
+            }
+        }
+    }
+
+    // Perl doesn't give a statement the line where it starts, but that of the first token of
+    // certain kinds (`CLINE` in toke.c): variables, literals, list operators, names and closing
+    // brackets. An opening brace makes it forget the line.
+
+    /// A token that determines the line of the statement.
+    pub(super) fn note_line(&mut self) {
+        self.note(self.line());
+    }
+
+    pub(super) fn note(&mut self, line: u32) {
+        self.statement_line = self.statement_line.min(line);
+    }
+
+    pub(super) fn forget_line(&mut self) {
+        self.statement_line = u32::MAX;
+    }
+
+    /// The line of the statement that ends here.
+    pub(super) fn take_line(&mut self) -> u32 {
+        match std::mem::replace(&mut self.statement_line, u32::MAX) {
+            u32::MAX => self.line(),
+            n => n,
         }
     }
 
@@ -179,10 +215,14 @@ impl Parser<'_> {
     /// Consume a character that must come next.
     pub(super) fn expect(&mut self, c: u8) -> Result<()> {
         if self.eat(&[c]) {
+            if c == b')' {
+                self.operator_at = self.after_space(self.pos);
+            }
             return Ok(());
         }
-        if self.eof() && !self.in_string && matches!(c, b'}' | b']') {
-            return Err(self.fatal("Missing right curly or square bracket"));
+        // (the semicolon that Perl adds to the source is allowed before a brace)
+        if c == b'}' && self.eof() {
+            return Err(self.missing_brace());
         }
         Err(self.syntax_error())
     }
@@ -211,12 +251,17 @@ impl Parser<'_> {
         }
     }
 
-    /// Next character that isn't white space at or after a position.
-    pub(super) fn next_char(&self, mut i: usize) -> u8 {
+    /// The first position after white space.
+    pub(super) fn after_space(&self, mut i: usize) -> usize {
         while self.src.get(i).is_some_and(|&c| is_space(c)) {
             i += 1;
         }
-        self.src.get(i).copied().unwrap_or(0)
+        i
+    }
+
+    /// Next character that isn't white space at or after a position.
+    pub(super) fn next_char(&self, i: usize) -> u8 {
+        self.src.get(self.after_space(i)).copied().unwrap_or(0)
     }
 
     /// Read text between delimiters. The position is at the first one.
@@ -241,6 +286,8 @@ impl Parser<'_> {
                 let msg = if what.is_empty() {
                     let q = if close == b'"' { '\'' } else { '"' };
                     format!("Can't find string terminator {q}{}{q} anywhere before EOF", close as char)
+                } else if close == b'>' && what == "<>" {
+                    "Unterminated <> operator".to_string()
                 } else {
                     format!("{what} not terminated")
                 };
@@ -271,6 +318,7 @@ impl Parser<'_> {
             i += 1;
         }
         self.pos = i + 1;
+        self.last_quoted = (line, self.line(), open, close);
         let text = text.map_or_else(|| self.src.slice(start..i), PStr::from);
         Ok(Quoted { text, line, open })
     }
@@ -279,10 +327,11 @@ impl Parser<'_> {
     pub(super) fn enter(&mut self, text: PStr, line: u32) -> Outer {
         Outer {
             src: std::mem::replace(&mut self.src, text),
-            pos: std::mem::replace(&mut self.pos, 0),
+            pos: std::mem::take(&mut self.pos),
             line_at: self.line_at.replace((0, line)),
             heredocs: std::mem::take(&mut self.heredocs),
-            tokens: std::mem::replace(&mut self.tokens, [0, 0]),
+            tokens: std::mem::replace(&mut self.tokens, NO_TOKENS),
+            brackets: std::mem::take(&mut self.brackets),
             in_string: std::mem::replace(&mut self.in_string, true),
         }
     }
@@ -293,6 +342,7 @@ impl Parser<'_> {
         self.line_at.set(outer.line_at);
         self.heredocs = outer.heredocs;
         self.tokens = outer.tokens;
+        self.brackets = outer.brackets;
         self.in_string = outer.in_string;
     }
 
@@ -373,7 +423,7 @@ impl Parser<'_> {
             let max = 1 << shift;
             if let Some(&bad) = text.iter().find(|c| (**c as char).to_digit(16).is_none_or(|d| d >= max)) {
                 let kind = if shift == 1 { "binary" } else { "octal" };
-                return Err(self.error(&format!("Illegal {kind} digit '{}'", bad as char)));
+                return Err(self.error_at_line_end(&format!("Illegal {kind} digit '{}'", bad as char)));
             }
             let mut n: Sv = Sv::Int(0);
             for c in text {
@@ -437,9 +487,13 @@ impl Parser<'_> {
     /// A warning that is issued when the code is evaluated.
     pub(super) fn warning(&mut self, msg: impl AsRef<str>) {
         if self.warn {
-            let text = format!("{} at {} line {}.\n", msg.as_ref(), self.file, self.line());
-            self.warnings.push(text.into());
+            self.note_warning(format!("{} at {} line {}.\n", msg.as_ref(), self.file, self.line()));
         }
+    }
+
+    /// Same for a complete text.
+    pub(super) fn note_warning(&mut self, text: impl Into<PStr>) {
+        self.notes.push(Note::Warning(text.into()));
     }
 
     /// An error after which Perl doesn't go on.
@@ -448,67 +502,266 @@ impl Parser<'_> {
     }
 
     pub(super) fn fatal_at(&self, msg: &str, line: u32) -> Box<ParseError> {
-        Box::new(ParseError(format!("{msg} at {} line {line}.\n", self.file).into_bytes()))
+        ParseError::fatal(format!("{msg} at {} line {line}.\n", self.file))
     }
 
+    /// The token at the current position can't be used here.
     pub(super) fn syntax_error(&mut self) -> Box<ParseError> {
-        // the text shown starts with the previous token and ends with the one that is wrong
         self.skip();
         self.mark();
-        if let Some(e) = self.unterminated() {
+        if self.eof() || self.peek() == b';' {
+            return self.unexpected_end();
+        }
+        let mut text = Vec::new();
+        if self.brackets < 0 {
+            let kind = match self.peek() {
+                b']' => "square",
+                _ => "curly",
+            };
+            text = self.error_at_line_end(&format!("Unmatched right {kind} bracket")).text;
+        }
+        let start = self.pos;
+        let r = if self.operator_at == start { self.misplaced_operand() } else { self.skip_token() };
+        if let Err(e) = r {
             return e;
         }
-        self.pos = self.token_end();
-        self.error("syntax error")
+        // Perl skips the white space after some tokens before it looks at them
+        if self.takes_space(start) {
+            self.pos = self.after_space(self.pos);
+        }
+        text.extend(self.error("syntax error").text);
+        ParseError::new(text)
     }
 
-    /// The error for a pattern without an end at the current position (`$val m`). Perl reads
-    /// all of a token before it finds out that it is in the wrong place.
-    fn unterminated(&mut self) -> Option<Box<ParseError>> {
+    /// The source or statement ends within an expression.
+    fn unexpected_end(&mut self) -> Box<ParseError> {
+        if self.in_string && self.brackets > 0 {
+            return self.missing_brace();
+        }
+        let line = self.line();
+        let mut text = format!("syntax error at {} line {line}, at EOF\n", self.file);
+        // (Perl goes on to the end)
+        let closed = self.rest().iter().filter(|c| matches!(c, b']' | b'}')).count();
+        if self.brackets > closed as i32 {
+            text += &self.missing_bracket();
+        }
+        ParseError::new(text)
+    }
+
+    fn missing_bracket(&self) -> String {
+        let place = if self.in_string { "within string" } else { "at end of line" };
+        let line = self.line_of(self.src.len());
+        format!("Missing right curly or square bracket at {} line {line}, {place}\n", self.file)
+    }
+
+    /// The source ends within a block or the subscript of a hash.
+    pub(super) fn missing_brace(&self) -> Box<ParseError> {
+        let line = self.line_of(self.src.len());
+        let text = self.missing_bracket() + &format!("syntax error at {} line {line}, at EOF\n", self.file);
+        ParseError::new(text)
+    }
+
+    /// Read the rest of the source after a syntax error. Perl still finds variables that aren't
+    /// declared, and quotes without an end.
+    pub(super) fn read_on(&mut self) -> Result<()> {
+        loop {
+            self.skip();
+            let start = self.pos;
+            let next = self.peek_at(1);
+            match self.peek() {
+                _ if self.eof() => return Ok(()),
+                c @ (b'$' | b'@') if is_word_start(next) => {
+                    self.pos = name_end(&self.src, start + 1, true);
+                    let name = normal_name(&self.src[start + 1..self.pos]);
+                    let sigil = match self.peek() {
+                        b'[' => Sigil::Array,
+                        b'{' => Sigil::Hash,
+                        _ if c == b'$' => Sigil::Scalar,
+                        _ => Sigil::Array,
+                    };
+                    if name != "_" {
+                        self.variable(sigil, &name);
+                    }
+                }
+                // (the end of the source, or a special variable)
+                b'$' => self.pos = (start + 2).min(self.src.len()),
+                // (words in curly brackets are strings)
+                b'{' if self.next_char(name_end(&self.src, start + 1, false)) == b'}' => {
+                    self.pos = name_end(&self.src, start + 1, false);
+                }
+                c if is_word_start(c) && self.arrow_follows(name_end(&self.src, start, true)) => {
+                    self.pos = name_end(&self.src, start, true);
+                }
+                _ => self.skip_token()?,
+            }
+            self.pos = self.pos.max(start + 1);
+        }
+    }
+
+    /// Is the token that starts at `start` of a kind after which Perl skips white space at once?
+    fn takes_space(&self, start: usize) -> bool {
+        let at = |i: usize| self.src.get(i).copied().unwrap_or(0);
+        match at(start) {
+            b'$' | b'@' | b')' | b'{' => true,
+            b'-' => at(start + 1) == b'>' && is_word_start(self.next_char(start + 2)),
+            c if is_word_start(c) => {
+                let word = &self.src[start..name_end(&self.src, start, false)];
+                !is_quote_word(word) && !is_operator_word(word) && Func::find(word).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// Move behind the token at the current position.
+    fn skip_token(&mut self) -> Result<()> {
+        let at = |i: usize| self.src.get(i).copied().unwrap_or(0);
+        let i = self.pos;
+        match self.peek() {
+            b'"' | b'`' => drop(self.quoted(Escapes::Drop, "")?),
+            b'\'' => drop(self.quoted(Escapes::Single, "")?),
+            b'0'..=b'9' => drop(self.number()?),
+            b'$' | b'@' | b'%' | b'&' if is_word_start(at(i + 1)) => self.pos = name_end(&self.src, i + 1, true),
+            b'-' if at(i + 1) == b'>' => {
+                self.pos += 2;
+                let next = self.after_space(self.pos);
+                if is_word_start(at(next)) {
+                    self.pos = name_end(&self.src, next, true);
+                }
+            }
+            c if is_word_start(c) => {
+                let word = self.word().to_vec();
+                self.pos += word.len();
+                if self.quote_like(&word)?.is_none() {
+                    self.pos = name_end(&self.src, i, true);
+                }
+            }
+            _ => self.pos += self.operator_len().unwrap_or(1),
+        }
+        Ok(())
+    }
+
+    /// Move behind an operand where an operator is expected, and warn like Perl.
+    fn misplaced_operand(&mut self) -> Result<()> {
         let start = self.pos;
-        let end = self.token_end();
-        let what = match self.src.get(start..end)? {
-            b"m" => "Search pattern",
-            b"s" => "Substitution pattern",
-            b"y" | b"tr" => "Transliteration pattern",
-            _ => return None,
+        let what = match self.peek() {
+            c @ (b'"' | b'`' | b'\'') => {
+                let what = if c == b'`' { "Backticks" } else { "String" };
+                let line = self.line();
+                if let Err(e) = self.skip_token() {
+                    if c != b'\'' && self.warn {
+                        let text = format!("{what} found where operator expected at {} line {line}, at end of line\n", self.file);
+                        self.note_warning(text);
+                        self.note_warning("\t(Missing semicolon on previous line?)\n");
+                    }
+                    return Err(e);
+                }
+                what
+            }
+            b'0'..=b'9' => "Number",
+            b'$' => "Scalar",
+            b'@' => "Array",
+            b'\\' => "Backslash",
+            c if is_word_start(c) => {
+                let word = &self.src[start..name_end(&self.src, start, false)];
+                if is_quote_word(word) || is_operator_word(word) || Func::find(word).is_some() || self.is_keyword(word) {
+                    return self.skip_token();
+                }
+                "Bareword"
+            }
+            _ => return self.skip_token(),
         };
-        self.pos = end;
-        self.skip();
-        let result = if self.rest().starts_with(b"=>") { None } else { self.quoted(Escapes::Keep, what).err() };
-        self.pos = start;
-        result
+        if self.pos == start {
+            self.skip_token()?;
+        }
+        if !self.warn {
+            return Ok(());
+        }
+        // the space before this token, unless it has been skipped with the previous one
+        let previous = self.tokens[0].min(start);
+        let mut from = start;
+        while !self.takes_space(previous) && from > 0 && is_space(self.src[from - 1]) {
+            from -= 1;
+        }
+        let line_start = from == 0 || self.src[from - 1] == b'\n';
+        if what == "Bareword" && line_start {
+            let line = self.line_of(from).saturating_sub(1);
+            self.note_warning(format!("Semicolon seems to be missing at {} line {line}.\n", self.file));
+        } else {
+            let text = self.error(&format!("{what} found where operator expected")).text;
+            self.note_warning(text);
+            let word_end = name_end(&self.src, previous, true);
+            if line_start {
+                self.note_warning("\t(Missing semicolon on previous line?)\n");
+            } else if !is_word_start(self.src[previous]) {
+                let text = [b"\t(Missing operator before ", &self.src[from..self.pos], b"?)\n"].concat();
+                self.note_warning(text);
+            } else if self.src.get(word_end).is_some_and(|&c| is_space(c)) {
+                let text = [b"\t(Do you need to predeclare ", &self.src[previous..word_end], b"?)\n"].concat();
+                self.note_warning(text);
+            }
+        }
+        // two words in a row look like a method call
+        let next = self.after_space(self.pos);
+        if what == "Bareword" && self.src.get(next).is_some_and(|&c| is_word_start(c)) {
+            let end = name_end(&self.src, next, true);
+            if !is_operator_word(&self.src[next..end]) {
+                self.pos = end;
+            }
+        }
+        Ok(())
     }
 
-    /// An error with the source near the current position.
-    pub(super) fn error(&self, msg: &str) -> Box<ParseError> {
-        let mut text = format!("{msg} at {} line {}, ", self.file, self.line_of(self.tokens[1])).into_bytes();
-        let start = self.tokens.iter().copied().find(|&t| t < self.pos && self.pos - t < 200);
-        match start {
-            _ if self.tokens[1] >= self.src.len() => {
+    /// An error with the source from the previous token to the current position.
+    pub(super) fn error(&mut self, msg: &str) -> Box<ParseError> {
+        let line = self.line_of(self.pos);
+        let mut text = format!("{msg} at {} line {line}, ", self.file).into_bytes();
+        let from = |start: &usize| *start < self.pos && self.pos - *start < 200;
+        match self.tokens.iter().copied().find(from) {
+            _ if self.tokens[1] >= self.src.len() || self.src[self.tokens[1]] == b';' => {
                 text.extend_from_slice(if self.in_string { b"within string\n" } else { b"at EOF\n" });
             }
             Some(start) => {
                 text.extend_from_slice(b"near \"");
                 text.extend_from_slice(&self.src[start..self.pos.min(self.src.len())]);
+                if self.pos >= self.src.len() && self.takes_space(self.tokens[1]) && !self.in_string {
+                    // (Perl adds a line feed and a semicolon)
+                    text.push(b'\n');
+                }
                 text.extend_from_slice(b"\"\n");
             }
-            None => text.extend_from_slice(b"at EOF\n"),
+            None => text.extend_from_slice(b"next token ???\n"),
         }
-        Box::new(ParseError(text))
+        let (first, last, open, close) = self.last_quoted;
+        if first < last && line.wrapping_sub(last) <= 1 {
+            let quotes = [open, close].map(char::from);
+            let hint = format!(
+                "  (Might be a runaway multi-line {}{} string starting on line {first})\n",
+                quotes[0], quotes[1]
+            );
+            text.extend_from_slice(hint.as_bytes());
+            self.last_quoted = (0, 0, 0, 0);
+        }
+        ParseError::new(text)
     }
 
-    /// End of the token at the current position.
-    fn token_end(&self) -> usize {
-        let s = &self.src;
-        let at = |i: usize| s.get(i).copied().unwrap_or(0);
-        let i = self.pos;
-        match at(i) {
-            c if is_word(c) => name_end(s, i, true),
-            b'$' | b'@' | b'%' | b'&' if is_word_start(at(i + 1)) => name_end(s, i + 1, true),
-            _ => (i + 1).min(s.len()),
-        }
+    /// An error in a token that hasn't been read completely.
+    pub(super) fn error_at_line_end(&self, msg: &str) -> Box<ParseError> {
+        ParseError::new(format!("{msg} at {} line {}, at end of line\n", self.file, self.line()))
     }
+}
+
+/// Does this word start a quote?
+pub(super) fn is_quote_word(w: &[u8]) -> bool {
+    matches!(w, b"q" | b"qq" | b"qw" | b"qr" | b"qx" | b"m" | b"s" | b"tr" | b"y")
+}
+
+/// Words that are operators between operands, or that follow an expression.
+pub(super) fn is_operator_word(w: &[u8]) -> bool {
+    matches!(
+        w,
+        b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor" | b"if"
+            | b"unless" | b"while" | b"until" | b"for" | b"foreach"
+    )
 }
 
 /// Characters as a byte string. Codes above 255 can't be represented, so if there are any the

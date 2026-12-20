@@ -251,6 +251,7 @@ fn is_table(name: &str) -> bool {
 struct SymTab {
     globs: RefCell<FxHashMap<PStr, Rc<Glob>>>,
     topic: Rc<Glob>,
+    eval_error: Rc<Glob>,
     /// `$^W`: are warnings enabled?
     warnings: Cell<bool>,
 }
@@ -275,7 +276,8 @@ impl SymTab {
         add("main::0").set("exiftool");
         add("main::$").set(i64::from(std::process::id()));
         add("main::|").set(0);
-        add("main::@").set("");
+        let eval_error = add("main::@");
+        eval_error.set("");
         add("main::^O").set(os_name());
         add("main::^T").set(super::time::now() as i64);
         add("main::]").set("5.034001");
@@ -284,7 +286,7 @@ impl SymTab {
             (PStr::from(k.as_encoded_bytes()), Sv::from(v.as_encoded_bytes()))
         });
         *add("main::ENV").hash.borrow_mut() = Some(Sv::hash(env.collect()));
-        SymTab { globs: RefCell::new(globs), topic, warnings: Cell::new(true) }
+        SymTab { globs: RefCell::new(globs), topic, eval_error, warnings: Cell::new(true) }
     }
 }
 
@@ -322,6 +324,11 @@ pub fn anonymous() -> Rc<Glob> {
 /// Entry for `$_`.
 pub fn topic() -> Rc<Glob> {
     SYMTAB.with(|s| s.topic.clone())
+}
+
+/// Entry for `$@`, the error of the last `eval`.
+pub fn eval_error() -> Rc<Glob> {
+    SYMTAB.with(|s| s.eval_error.clone())
 }
 
 /// Value of `$^W`: are warnings enabled that aren't on by default? The `exiftool` script

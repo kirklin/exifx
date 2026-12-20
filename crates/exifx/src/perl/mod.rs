@@ -47,7 +47,6 @@ use std::rc::Rc;
 thread_local! {
     static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DIED: std::cell::RefCell<Option<PStr>> = const { std::cell::RefCell::new(None) };
-    static WANTS_LIST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COLLECTED: std::cell::RefCell<Option<Vec<PStr>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -61,19 +60,6 @@ pub fn die(msg: PStr) -> Sv {
 /// The message if the function that was just called has died.
 pub fn take_die() -> Option<PStr> {
     DIED.take()
-}
-
-/// `wantarray` in a function that is called by its Perl name: is a list wanted?
-pub fn wants_list() -> bool {
-    WANTS_LIST.get()
-}
-
-/// Call a native function in list or scalar context.
-pub(crate) fn in_context<R>(list: bool, f: impl FnOnce() -> R) -> R {
-    let old = WANTS_LIST.replace(list);
-    let r = f();
-    WANTS_LIST.set(old);
-    r
 }
 
 /// `$^O`: name of the operating system.

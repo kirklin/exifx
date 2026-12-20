@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Parsing of expressions.
 
-use super::lex::{is_space, is_word, is_word_start, name_end, normal_name, Escapes, Quoted};
+use super::lex::{
+    is_operator_word, is_quote_word, is_space, is_word, is_word_start, name_end, normal_name, Escapes, Quoted,
+};
 use super::strings::Within;
 use super::{Parser, Result};
 use crate::perl::ast::*;
@@ -116,7 +118,7 @@ impl Parser<'_> {
         } else if self.at_term() {
             self.comma_expr()?
         } else {
-            Expr::Const(Sv::Undef)
+            return Err(self.syntax_error());
         };
         Ok(Expr::Unary(UnOp::Not, Box::new(scalar(e))))
     }
@@ -169,6 +171,17 @@ impl Parser<'_> {
     /// Arguments in parentheses. The position is at the opening one.
     pub(super) fn paren_arguments(&mut self) -> Result<Vec<Expr>> {
         self.expect(b'(')?;
+        self.rest_of_arguments()
+    }
+
+    /// Same for a built-in function, whose name is one token with the parenthesis in messages.
+    fn function_arguments(&mut self) -> Result<Vec<Expr>> {
+        self.expect(b'(')?;
+        self.tokens[1] = self.tokens[0];
+        self.rest_of_arguments()
+    }
+
+    fn rest_of_arguments(&mut self) -> Result<Vec<Expr>> {
         let outer = std::mem::replace(&mut self.within, Within::Code);
         self.skip();
         let list = if self.peek() == b')' {
@@ -180,6 +193,7 @@ impl Parser<'_> {
             }
         };
         self.expect(b')')?;
+        self.note_line();
         self.within = outer;
         Ok(list)
     }
@@ -261,13 +275,21 @@ impl Parser<'_> {
         }
     }
 
+    /// Length of the operator at the current position.
+    pub(super) fn operator_len(&self) -> Option<usize> {
+        self.operator().map(|(_, _, len)| len)
+    }
+
     /// An expression with operators of at least the given precedence.
     fn binary(&mut self, min: u8) -> Result<Expr> {
         self.check_depth()?;
         let mut left = self.unary()?;
         for n in 0.. {
             self.skip();
-            let Some((op, level, len)) = self.operator() else { break };
+            let Some((op, level, len)) = self.operator() else {
+                self.operator_at = self.pos;
+                break;
+            };
             if level < min {
                 break;
             }
@@ -334,6 +356,8 @@ impl Parser<'_> {
         if op == BinOp::Repeat && matches!(left, Expr::List(_)) {
             return Expr::RepeatList(Box::new((left, scalar(right))));
         }
+        self.check_list(&left);
+        self.check_list(&right);
         let (mut left, mut right) = (scalar(left), scalar(right));
         if op == BinOp::Concat {
             // the parts of strings are evaluated in the same way
@@ -383,6 +407,7 @@ impl Parser<'_> {
             return Ok(Expr::State(slot, done, Some(Box::new(scalar(right)))));
         }
         self.check_lvalue(&left, "scalar assignment")?;
+        self.check_list(&right);
         Ok(Expr::Assign(Box::new((left, scalar(right)))))
     }
 
@@ -486,12 +511,7 @@ impl Parser<'_> {
             b'!' => next != b'=' && next != b'~',
             c if is_word_start(c) => {
                 let w = self.word();
-                let is_operator = matches!(
-                    w,
-                    b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor" | b"if"
-                        | b"unless" | b"while" | b"until" | b"for" | b"foreach"
-                );
-                !is_operator || self.arrow_follows(self.pos + w.len())
+                !is_operator_word(w) || self.arrow_follows(self.pos + w.len())
             }
             _ => true,
         }
@@ -570,7 +590,9 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                return Ok(Expr::FileTest(c, Box::new(arg.map_or(Expr::Topic, scalar))));
+                let mut arg = arg.map_or(Expr::Topic, scalar);
+                self.handle_name(&mut arg);
+                return Ok(Expr::FileTest(c, Box::new(arg)));
             }
         } else if is_word_start(c) {
             let end = name_end(&self.src, self.pos, true);
@@ -589,7 +611,7 @@ impl Parser<'_> {
     }
 
     /// Words that aren't names of functions but can start an expression.
-    fn is_keyword(&self, w: &[u8]) -> bool {
+    pub(super) fn is_keyword(&self, w: &[u8]) -> bool {
         matches!(
             w,
             b"my" | b"our" | b"local" | b"state" | b"do" | b"eval" | b"sub" | b"return" | b"not" | b"qw" | b"q"
@@ -605,6 +627,9 @@ impl Parser<'_> {
         self.mark();
         if self.eof() {
             return Err(self.syntax_error());
+        }
+        if matches!(self.peek(), b'$' | b'%' | b'&' | b'"' | b'\'' | b'`' | b'/' | b'<' | b'0'..=b'9') {
+            self.note_line();
         }
         let e = match self.peek() {
             b'$' => {
@@ -667,6 +692,9 @@ impl Parser<'_> {
         };
         self.within = outer;
         self.expect(close)?;
+        if close == b']' {
+            self.note_line();
+        }
         Ok(list)
     }
 
@@ -700,7 +728,7 @@ impl Parser<'_> {
                 Ok(Expr::Const(Sv::Str(text)))
             };
         }
-        let q = self.quoted(Escapes::Drop, "Glob")?;
+        let q = self.quoted(Escapes::Drop, "<>")?;
         let name = q.text.strip_prefix(b"$").unwrap_or(&q.text);
         if !name.iter().all(|&c| is_word(c) || c == b':') {
             let pattern = self.interpolate(q)?;
@@ -814,13 +842,18 @@ impl Parser<'_> {
                 _ => {}
             }
         }
+        self.mark();
         self.pos = start + 1;
+        self.skip();
+        let line = self.line();
+        self.forget_line();
         let outer = std::mem::replace(&mut self.within, Within::Code);
         self.open_block();
         let block = self.statements(false)?;
         self.close_block();
         self.within = outer;
         self.expect(b'}')?;
+        self.note(line);
         Ok(Ident::Code(block_expr(block)))
     }
 
@@ -860,6 +893,7 @@ impl Parser<'_> {
                 Sigil::Hash => Expr::IndexPairs(Box::new((array, Expr::List(index)))),
             });
         }
+        self.forget_line();
         let hash = self.hash_ident(id);
         Ok(match sigil {
             Sigil::Scalar => Expr::Key(Box::new((hash, self.key(true)?))),
@@ -959,15 +993,14 @@ impl Parser<'_> {
             self.pos -= 1;
             return Err(self.syntax_error());
         };
-        if let Ident::Name(n) = &id {
-            if self.within != Within::Code {
-                let n = n.clone();
-                self.warn_unintended(Sigil::Array, &n);
-            }
+        if let (Ident::Name(n), true) = (&id, self.within != Within::Code) {
+            self.check_intended(n);
         }
         let start = self.pos;
         if self.within == Within::Code {
+            // (the token includes the white space after it)
             self.skip();
+            self.note_line();
         }
         if !matches!(id, Ident::Closed(_) | Ident::Element(_))
             && matches!(self.peek(), b'[' | b'{')
@@ -999,19 +1032,20 @@ impl Parser<'_> {
     fn ampersand(&mut self) -> Result<Expr> {
         self.pos += 1;
         self.skip();
+        let refs = self.strict.refs;
         let code = match self.peek() {
             b'$' => {
                 self.pos += 1;
                 match self.ident(Sigil::Scalar)? {
-                    Some(Ident::Name(n) | Ident::Closed(n)) => Callee::Expr(self.scalar(&n)),
-                    Some(Ident::Code(e)) => Callee::Expr(Expr::Deref(Box::new(e), self.strict.refs)),
-                    Some(Ident::Element(e)) => Callee::Expr(e),
+                    Some(Ident::Name(n) | Ident::Closed(n)) => Callee::Expr(self.scalar(&n), refs),
+                    Some(Ident::Code(e)) => Callee::Expr(Expr::Deref(Box::new(e), refs), refs),
+                    Some(Ident::Element(e)) => Callee::Expr(e, refs),
                     None => return Err(self.syntax_error()),
                 }
             }
             b'{' => match self.braced_ident(Sigil::Scalar)? {
                 Ident::Name(n) | Ident::Closed(n) => Callee::Named(symtab::glob(&self.qualify(&n))),
-                Ident::Code(e) | Ident::Element(e) => Callee::Expr(e),
+                Ident::Code(e) | Ident::Element(e) => Callee::Expr(e, refs),
             },
             c if is_word_start(c) || c == b':' => {
                 let end = name_end(&self.src, self.pos, true);
@@ -1032,7 +1066,7 @@ impl Parser<'_> {
         self.pos += 1;
         Ok(match self.ident(Sigil::Scalar)? {
             Some(Ident::Name(n) | Ident::Closed(n)) => Expr::Glob(self.handle(&n)),
-            Some(Ident::Code(e) | Ident::Element(e)) => Expr::GlobDeref(Box::new(e)),
+            Some(Ident::Code(e) | Ident::Element(e)) => Expr::GlobDeref(Box::new(e), self.strict.refs),
             None => return Err(self.syntax_error()),
         })
     }
@@ -1050,6 +1084,9 @@ impl Parser<'_> {
             }
             let arrow = self.peek() == b'-' && self.peek_at(1) == b'>';
             if arrow {
+                if code {
+                    self.mark();
+                }
                 self.pos += 2;
                 if code {
                     self.skip();
@@ -1067,7 +1104,7 @@ impl Parser<'_> {
                 }
                 b'(' if (arrow || after) && code => {
                     let args = self.paren_arguments()?;
-                    e = Expr::Call(Box::new(Call { code: Callee::Expr(e), args, same_args: false }));
+                    e = Expr::Call(Box::new(Call { code: Callee::Expr(e, refs), args, same_args: false }));
                     after = true;
                 }
                 b'@' if arrow && code => {
@@ -1102,13 +1139,13 @@ impl Parser<'_> {
                     after = false;
                 }
                 c if arrow && code && is_word_start(c) => {
-                    self.mark();
                     let end = name_end(&self.src, self.pos, true);
                     let name = MethodName::Named(normal_name(&self.src[self.pos..end]));
                     self.pos = end;
                     e = self.method(e, name)?;
                     after = false;
                 }
+                _ if arrow && code => return Err(self.syntax_error()),
                 _ => {
                     self.pos = start;
                     return Ok(e);
@@ -1144,7 +1181,9 @@ impl Parser<'_> {
         }
         self.pos = simple_end;
         // quotes can be followed by any delimiter
+        let line = self.line();
         if let Some(e) = self.quote_like(&word)? {
+            self.note(line);
             return Ok(e);
         }
         if full_end > simple_end {
@@ -1169,8 +1208,8 @@ impl Parser<'_> {
     }
 
     /// `q`, `qq`, `qw`, `m`, `s`...
-    fn quote_like(&mut self, word: &[u8]) -> Result<Option<Expr>> {
-        if !matches!(word, b"q" | b"qq" | b"qw" | b"qr" | b"qx" | b"m" | b"s" | b"tr" | b"y") {
+    pub(super) fn quote_like(&mut self, word: &[u8]) -> Result<Option<Expr>> {
+        if !is_quote_word(word) {
             return Ok(None);
         }
         let start = self.pos;
@@ -1178,8 +1217,18 @@ impl Parser<'_> {
             self.pos += 1;
         }
         let c = self.peek();
+        if self.eof() {
+            let msg = match word {
+                b"m" | b"qr" => "Search pattern not terminated",
+                b"s" => "Substitution pattern not terminated",
+                b"tr" | b"y" => "Transliteration pattern not terminated",
+                // (Perl adds a semicolon to the source)
+                _ => "Can't find string terminator \";\" anywhere before EOF",
+            };
+            return Err(self.fatal(msg));
+        }
         // (a comment can't be a delimiter)
-        if self.eof() || c == b'#' && self.pos > start || is_word(c) && self.pos == start || c == b',' || c == b';' {
+        if c == b'#' && self.pos > start || is_word(c) && self.pos == start || c == b',' || c == b';' {
             self.pos = start;
             return Ok(None);
         }
@@ -1225,12 +1274,24 @@ impl Parser<'_> {
                 if matches!(w, b"and" | b"or" | b"if" | b"unless" | b"x" | b"eq" | b"ne" | b"for" | b"foreach") {
                     break;
                 }
-                return Err(self.error(&format!("Unknown regexp modifier \"/{c}\"")));
+                return Err(self.unknown_modifier(c));
             }
             m.push(c);
             self.pos += 1;
         }
         Ok(m)
+    }
+
+    fn unknown_modifier(&mut self, c: char) -> Box<super::ParseError> {
+        let msg = format!("Unknown regexp modifier \"/{c}\"");
+        let start = self.tokens[1];
+        // (the message shows what comes before the pattern if it starts with a letter after a space)
+        let is_word = self.src.get(start).is_some_and(|&c| is_word_start(c));
+        if is_word && start > 0 && is_space(self.src[start - 1]) && self.tokens[0] < start {
+            self.pos = start;
+            return self.error(&msg);
+        }
+        self.error_at_line_end(&msg)
     }
 
     /// `m/.../`: the position is after the pattern.
@@ -1315,6 +1376,9 @@ impl Parser<'_> {
 
     /// Keywords with their own syntax. The position is after the word.
     fn keyword(&mut self, word: &[u8]) -> Result<Option<Expr>> {
+        if matches!(word, b"map" | b"grep" | b"sort" | b"print" | b"printf" | b"say") {
+            self.note_line();
+        }
         Ok(Some(match word {
             b"my" | b"our" | b"state" => self.declaration(word)?,
             b"local" => {
@@ -1447,6 +1511,10 @@ impl Parser<'_> {
         }
         let name = normal_name(&self.src[self.pos..end]);
         self.pos = end;
+        if sigil == Sigil::Array {
+            self.skip();
+        }
+        self.note_line();
         if how == b"our" {
             let g = self.declare_our(sigil, &name);
             return Ok(match sigil {
@@ -1482,7 +1550,7 @@ impl Parser<'_> {
         let paren = self.eat(b"(");
         self.skip();
         let body = if self.peek() == b'{' && !self.is_anon_hash() {
-            let b = self.block()?;
+            let b = self.argument_block()?;
             // (a comma isn't allowed here, but Perl doesn't complain in all cases)
             self.eat(b",");
             MapBody::Block(b)
@@ -1521,7 +1589,7 @@ impl Parser<'_> {
                 self.pos = end;
                 self.skip();
                 if self.operator().is_none() {
-                    order = Order::Sub(Callee::Expr(self.scalar(&name)));
+                    order = Order::Sub(Callee::Expr(self.scalar(&name), self.strict.refs));
                 } else {
                     self.pos = start;
                 }
@@ -1546,7 +1614,7 @@ impl Parser<'_> {
 
     /// The block of a sort. The usual comparisons are recognized.
     fn sort_block(&mut self, vars: &[Rc<symtab::Glob>; 2]) -> Result<Order> {
-        let block = self.block()?;
+        let block = self.argument_block()?;
         if let [Stmt { op: StmtOp::Expr(Expr::Binary(op, args)), .. }] = &block.stmts[..] {
             if let (Expr::Pkg(x), Expr::Pkg(y)) = (&args.0, &args.1) {
                 let same = |g: &Rc<symtab::Glob>, i: usize| Rc::ptr_eq(g, &vars[i]);
@@ -1598,7 +1666,7 @@ impl Parser<'_> {
     fn print_handle(&mut self) -> Result<Option<Expr>> {
         let c = self.peek();
         if c == b'{' {
-            let b = self.block()?;
+            let b = self.argument_block()?;
             return Ok(Some(scalar(block_expr(b))));
         }
         if is_word_start(c) {
@@ -1634,11 +1702,7 @@ impl Parser<'_> {
                 b'<' => next == b'<' && !is_space(at(2)) && at(2) != b'=',
                 c if is_word_start(c) => {
                     let w = &self.src[i..name_end(&self.src, i, false)];
-                    !matches!(
-                        w,
-                        b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor"
-                            | b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach"
-                    )
+                    !is_operator_word(w)
                 }
                 _ => false,
             };
@@ -1653,13 +1717,17 @@ impl Parser<'_> {
 
     /// A built-in function: the position is after its name.
     fn function(&mut self, f: Func) -> Result<Expr> {
+        if f.kind() == FuncKind::List {
+            self.note_line();
+        }
         self.skip();
+        let paren = self.peek() == b'(';
         let mut args = match f.kind() {
-            _ if self.peek() == b'(' => {
+            _ if paren => {
                 if f == Func::Defined || f == Func::Exists {
                     self.sub_argument(true)?
                 } else {
-                    self.paren_arguments()?
+                    self.function_arguments()?
                 }
             }
             FuncKind::None => Vec::new(),
@@ -1684,9 +1752,11 @@ impl Parser<'_> {
         if args.len() < min || args.len() > max {
             let kind = if args.len() < min { "Not enough" } else { "Too many" };
             self.skip();
-            self.mark();
-            if !self.eof() {
-                self.pos += 1;
+            if !paren {
+                self.mark();
+                if !self.eof() {
+                    self.pos += 1;
+                }
             }
             return Err(self.error(&format!("{kind} arguments for {}", f.desc())));
         }
@@ -1694,6 +1764,13 @@ impl Parser<'_> {
             args.push(Expr::Topic);
         }
         match f {
+            Func::Open | Func::Close | Func::Opendir | Func::Readdir | Func::Closedir | Func::Binmode | Func::Eof
+            | Func::Fileno | Func::Seek | Func::Tell | Func::Read | Func::Readline | Func::Truncate
+            | Func::Select | Func::Stat | Func::Lstat => {
+                if let Some(a) = args.first_mut() {
+                    self.handle_name(a);
+                }
+            }
             Func::Split => self.split_arguments(&mut args),
             Func::Push | Func::Unshift | Func::Splice | Func::Pop | Func::Shift => {
                 if let Some(a) = args.first() {
@@ -1724,7 +1801,7 @@ impl Parser<'_> {
                 let a = match args.remove(0) {
                     Expr::Call(c) => match c.code {
                         Callee::Named(g) => Expr::CodeRef(g),
-                        Callee::Expr(e) => Expr::CodeDeref(Box::new(e)),
+                        Callee::Expr(e, _) => Expr::CodeDeref(Box::new(e)),
                     },
                     e => e,
                 };
@@ -1767,6 +1844,7 @@ impl Parser<'_> {
 
     /// A name that isn't a keyword: a subroutine, a class or a string.
     fn name(&mut self, name: PStr) -> Result<Expr> {
+        self.note_line();
         let end = self.pos;
         // `Class::->method`
         if let Some(class) = name.strip_suffix(b"::") {
@@ -1788,33 +1866,73 @@ impl Parser<'_> {
         if known {
             return self.call_without_parens(Callee::Named(g));
         }
-        // `new Class(...)`
-        if is_word_start(self.peek()) && !self.at_operator_word() {
-            let class_end = name_end(&self.src, self.pos, true);
-            let class = normal_name(&self.src[self.pos..class_end]);
-            let is_class = name == "new" || class.windows(2).any(|w| w == b"::");
-            if is_class && Func::find(&class).is_none() && !self.is_keyword(&class) {
-                self.pos = class_end;
-                return self.method(Expr::Const(Sv::Str(class)), MethodName::Named(name));
-            }
-        }
         if matches!(&name[..], b"STDIN" | b"STDOUT" | b"STDERR" | b"DATA" | b"ARGV") {
             return Ok(Expr::Glob(self.handle(&name)));
         }
-        // file handles and names of packages are the only words without a meaning that are common
+        if name.starts_with(b"Image::ExifTool::") && self.at_term() {
+            // a function of ExifTool that doesn't exist here
+            return self.call_without_parens(Callee::Named(g));
+        }
+        if let Some(object) = self.indirect_object()? {
+            let args = if self.peek() == b'(' { self.paren_arguments()? } else { self.arguments()? };
+            let package = self.package.clone();
+            return Ok(Expr::Method(Box::new(Method { object, name: MethodName::Named(name), args, package })));
+        }
         self.pos = end;
-        if self.strict.subs && !name.windows(2).any(|w| w == b"::") {
+        if self.strict.subs {
+            // (this is an error unless it turns out to be a file handle)
+            self.barewords.push((name.clone(), 0));
             return Ok(Expr::Func(Func::Stringify, vec![Expr::Const(Sv::Str(name))]));
         }
         Ok(Expr::Const(Sv::Str(name)))
     }
 
-    fn at_operator_word(&self) -> bool {
-        matches!(
-            self.word(),
-            b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor" | b"if"
-                | b"unless" | b"while" | b"until" | b"for" | b"foreach"
-        )
+    /// The object of a method call after the name of the method: `new Class(...)`, `foo $object`.
+    /// Perl takes any unknown word for a method if a variable, a block or another word follows.
+    fn indirect_object(&mut self) -> Result<Option<Expr>> {
+        let c = self.peek();
+        let object = if c == b'$' && is_word_start(self.peek_at(1)) {
+            self.mark();
+            let end = name_end(&self.src, self.pos + 1, true);
+            let name = normal_name(&self.src[self.pos + 1..end]);
+            self.pos = end;
+            self.scalar(&name)
+        } else if c == b'{' {
+            block_expr(self.block()?)
+        } else if is_word_start(c) {
+            let end = name_end(&self.src, self.pos, true);
+            let class = normal_name(&self.src[self.pos..end]);
+            let is_known = is_operator_word(&class)
+                || Func::find(&class).is_some()
+                || self.is_keyword(&class)
+                || is_quote_word(&class)
+                || self.known_sub(&class);
+            if is_known || self.arrow_follows(end) {
+                return Ok(None);
+            }
+            self.mark();
+            self.pos = end;
+            Expr::Const(Sv::Str(class))
+        } else {
+            return Ok(None);
+        };
+        self.skip();
+        Ok(Some(scalar(object)))
+    }
+
+    /// A word that is an argument of a function for files is the name of a file handle.
+    fn handle_name(&mut self, e: &mut Expr) {
+        let name = match e {
+            Expr::Func(Func::Stringify, l) => match &l[..] {
+                [Expr::Const(Sv::Str(name))] => name.clone(),
+                _ => return,
+            },
+            _ => return,
+        };
+        if let Some(i) = self.barewords.iter().rposition(|b| b.0 == name) {
+            self.barewords.remove(i);
+        }
+        *e = Expr::Glob(self.handle(&name));
     }
 
     /// The prototype of a subroutine that has been defined.
@@ -1824,7 +1942,7 @@ impl Parser<'_> {
                 CodeRef::Perl(s) => s.prototype(),
                 _ => None,
             },
-            Callee::Expr(_) => None,
+            Callee::Expr(..) => None,
         }
     }
 
@@ -1925,7 +2043,7 @@ fn reference(e: Expr) -> Expr {
     match e {
         Expr::Call(c) if c.same_args => match c.code {
             Callee::Named(g) => Expr::CodeRef(g),
-            Callee::Expr(e) => Expr::CodeDeref(Box::new(e)),
+            Callee::Expr(e, _) => Expr::CodeDeref(Box::new(e)),
         },
         // the reference is distributed over the list
         Expr::List(l) if !(l.len() == 1 && matches!(l[0], Expr::Array(_))) => {

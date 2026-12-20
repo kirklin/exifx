@@ -259,7 +259,7 @@ impl ExifTool {
     pub fn call_code(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
         match c {
             CodeRef::Native(d) => {
-                let v = crate::perl::in_context(false, || match d.f {
+                let v = match d.f {
                     SubFn::Val(f) | SubFn::Ctx((f, _)) => Ok(f(self, args)),
                     SubFn::Mut(f) => Ok(f(self, args)),
                     SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
@@ -267,7 +267,7 @@ impl ExifTool {
                     SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
                     SubFn::Check(f) => Ok(self.check_args(f, args).into()),
                     _ => Err(PStr::from(format!("Can't call {} from an expression", d.name))),
-                })?;
+                }?;
                 crate::perl::take_die().map_or(Ok(v), Err)
             }
             CodeRef::Perl(s) => crate::perl::eval::call_sub(self, s, args),
@@ -279,7 +279,7 @@ impl ExifTool {
     pub fn call_code_list(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
         match c {
             CodeRef::Native(SubDef { f: SubFn::List(f) | SubFn::Ctx((_, f)), .. }) => {
-                let list = crate::perl::in_context(true, || f(self, args));
+                let list = f(self, args);
                 crate::perl::take_die().map_or(Ok(list), Err)
             }
             CodeRef::Perl(s) => crate::perl::eval::call_sub_list(self, s, args),
@@ -297,5 +297,16 @@ impl ExifTool {
                 Sv::Undef
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn functions_are_registered_once() {
+        let mut names: Vec<_> = crate::all_subs().flat_map(|l| l.iter()).map(|d| d.name).collect();
+        names.sort_unstable();
+        let twice: Vec<_> = names.windows(2).filter(|n| n[0] == n[1]).map(|n| n[0]).collect();
+        assert_eq!(twice, [""; 0]);
     }
 }

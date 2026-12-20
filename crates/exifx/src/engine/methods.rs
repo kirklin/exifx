@@ -4,8 +4,8 @@
 //! The expressions in tag tables and in configuration files use the interface of the Perl
 //! version: `$self->GetValue("Make")`, `Get16u(\$val, 0)`. This module translates the
 //! arguments and results; the functions themselves are in other modules of the engine.
-//! Conversions and dates are registered in [`super::convert`], and functions about new
-//! values in [`crate::write`].
+//! Conversions, dates and identifiers are registered in [`super::convert`], and functions that
+//! encode values or set new ones in [`crate::write`].
 //!
 //! The first argument of a method is the object.
 
@@ -19,8 +19,8 @@ use super::raf::Raf;
 use super::table::{self, Table};
 use super::tag::{TagId, TagInfo, TagRef};
 use super::value::{self, ValueType};
-use super::{filetype, EtHandle, ExifTool};
-use crate::perl::{die, warn, PStr, Sv};
+use super::{filetype, globals, lists, shortcuts, EtHandle, ExifTool};
+use crate::perl::{die, symtab, warn, PStr, Sv};
 use std::rc::Rc;
 
 /// An argument (undef if it is missing).
@@ -39,23 +39,32 @@ fn list(items: impl IntoIterator<Item = impl Into<Sv>>) -> Vec<Sv> {
 
 // ---- numbers in binary data -------------------------------------------------------------
 
-/// Read a number from the data of the first argument. The result is undefined if the data is
-/// too short.
-fn get<T: Into<Sv>>(a: &[Sv], size: i64, read: fn(&[u8], i64) -> T) -> Sv {
-    let (data, pos) = (arg(a, 0).data(), arg(a, 1).to_int());
-    if pos < 0 || pos.saturating_add(size) > data.len() as i64 {
-        return Sv::Undef;
+/// `Get16u($dataPt, $pos)`, written with `unpack` in Perl: a position after the end is an error.
+fn unpacked<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T) -> Sv {
+    let data = arg(a, 0).data();
+    let pos = arg(a, 1).to_int();
+    match usize::try_from(pos) {
+        Err(_) => die("Invalid type '-' in unpack".into()),
+        Ok(p) if p > data.len() => die("'x' outside of string in unpack".into()),
+        Ok(p) if p + size > data.len() => Sv::Undef,
+        Ok(p) => get(&data, p).into(),
     }
-    read(&data, pos).into()
 }
 
-/// Same as [`get`] for numbers that are read by `unpack`, where it is an error if the position
-/// is outside of the data.
-fn unpack<T: Into<Sv>>(a: &[Sv], size: i64, read: fn(&[u8], i64) -> T) -> Sv {
-    if arg(a, 1).to_int() > arg(a, 0).data().len() as i64 {
-        return die("'x' outside of string in unpack".into());
+/// `Get16s($dataPt, $pos)`, written with `substr` in Perl: a negative position counts from the
+/// end, and outside of the data the result is undefined.
+fn from_substr<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T) -> Sv {
+    let data = arg(a, 0).data();
+    let pos = arg(a, 1).to_int();
+    let pos = if pos < 0 { pos + data.len() as i64 } else { pos };
+    match usize::try_from(pos) {
+        Ok(p) if p + size <= data.len() => get(&data, p).into(),
+        Ok(p) if p <= data.len() => Sv::Undef,
+        _ => {
+            warn("substr outside of string");
+            Sv::Undef
+        }
     }
-    get(a, size, read)
 }
 
 /// `ReadValue($dataPt, $offset, $format, $count, $size, $ratPt)`
@@ -108,6 +117,17 @@ fn decode(et: &mut ExifTool, a: &[Sv]) -> Sv {
 
 // ---- reading files ----------------------------------------------------------------------
 
+/// The data in a file that has been opened by Perl code, from the current position.
+fn rest_of_file(g: &symtab::Glob) -> PStr {
+    let mut data = Vec::new();
+    if let Some(f) = g.io() {
+        while let Some(part) = f.read(1 << 20).filter(|p| !p.is_empty()) {
+            data.extend_from_slice(&part);
+        }
+    }
+    data.into()
+}
+
 /// Arguments of `ImageInfo`, `ExtractInfo` and `GetInfo`: a file, the names of tags,
 /// references to lists of names, and hashes with options, in any order.
 #[derive(Default)]
@@ -132,7 +152,11 @@ impl InfoArgs {
                 Sv::Hash(h) => p.options.extend(h.borrow().iter().map(|(k, v)| (k.clone(), v.clone()))),
                 Sv::Ref(r) if p.source.is_none() => {
                     has_file = false;
-                    p.source = Some(Source::Raf(Raf::from_data(r.borrow().to_pstr())));
+                    let data = match &*r.borrow() {
+                        Sv::Glob(g) => rest_of_file(g),
+                        data => data.to_pstr(),
+                    };
+                    p.source = Some(Source::Raf(Raf::from_data(data)));
                 }
                 Sv::Ref(_) => {}
                 v if v.is_ref() => warn([b"Don't understand ImageInfo argument ", &v.to_pstr()[..], b"\n"].concat()),
@@ -180,7 +204,8 @@ impl InfoArgs {
 /// `$self->ImageInfo($file, @args)`, or without an object
 fn image_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if !matches!(a.first(), Some(Sv::Et | Sv::EtObj(_))) {
-        let args: Vec<Sv> = [Sv::Et].into_iter().chain(a.iter().cloned()).collect();
+        let is_class = a.first().is_some_and(|v| v.str_eq("Image::ExifTool"));
+        let args: Vec<Sv> = [Sv::Et].into_iter().chain(a.iter().skip(is_class.into()).cloned()).collect();
         return image_info(&mut ExifTool::new(), &args);
     }
     let mut args = InfoArgs::parse(&a[1..], true);
@@ -403,28 +428,28 @@ crate::subs! { "Image::ExifTool" =>
     Val GetByteOrder = |_, _| byte_order().name().into();
     Val SetByteOrder = |_, a| change_byte_order(&arg(a, 0));
     Val ToggleByteOrder = |_, _| change_byte_order(&byte_order().reversed().name().into());
-    Val Get8s = |_, a| unpack(a, 1, get8s);
-    Val Get8u = |_, a| unpack(a, 1, get8u);
-    Val Get16s = |_, a| get(a, 2, get16s);
-    Val Get16u = |_, a| unpack(a, 2, get16u);
-    Val Get16uRev = |_, a| unpack(a, 2, get16u_rev);
-    Val Get32s = |_, a| get(a, 4, get32s);
-    Val Get32u = |_, a| unpack(a, 4, get32u);
-    Val Get32uRev = |_, a| unpack(a, 4, get32u_rev);
-    Val Get64s = |_, a| get(a, 8, get64s);
-    Val Get64u = |_, a| get(a, 8, get64u_sv);
-    Val GetFloat = |_, a| get(a, 4, get_float);
-    Val GetDouble = |_, a| get(a, 8, get_double);
-    Val GetExtended = |_, a| get(a, 10, get_extended);
-    Val GetFixed16s = |_, a| get(a, 2, get_fixed16s);
-    Val GetFixed16u = |_, a| get(a, 2, get_fixed16u);
-    Val GetFixed32s = |_, a| get(a, 4, get_fixed32s);
-    Val GetFixed32u = |_, a| get(a, 4, get_fixed32u);
-    Val GetFixed64s = |_, a| get(a, 8, get_fixed64s);
-    Val GetRational32s = |_, a| get(a, 4, get_rational32s);
-    Val GetRational32u = |_, a| get(a, 4, get_rational32u);
-    Val GetRational64s = |_, a| get(a, 8, get_rational64s);
-    Val GetRational64u = |_, a| get(a, 8, get_rational64u);
+    Val Get8s = |_, a| unpacked(a, 1, get8s);
+    Val Get8u = |_, a| unpacked(a, 1, get8u);
+    Val Get16s = |_, a| from_substr(a, 2, get16s);
+    Val Get16u = |_, a| unpacked(a, 2, get16u);
+    Val Get32s = |_, a| from_substr(a, 4, get32s);
+    Val Get32u = |_, a| unpacked(a, 4, get32u);
+    Val Get64s = |_, a| from_substr(a, 8, get64s);
+    Val Get64u = |_, a| from_substr(a, 8, get64u_sv);
+    Val GetFloat = |_, a| from_substr(a, 4, get_float);
+    Val GetDouble = |_, a| from_substr(a, 8, get_double);
+    Val GetExtended = |_, a| from_substr(a, 10, get_extended);
+    Val Get16uRev = |_, a| unpacked(a, 2, get16u_rev);
+    Val Get32uRev = |_, a| unpacked(a, 4, get32u_rev);
+    Val GetRational32s = |_, a| from_substr(a, 4, get_rational32s);
+    Val GetRational32u = |_, a| unpacked(a, 4, get_rational32u);
+    Val GetRational64s = |_, a| from_substr(a, 8, get_rational64s);
+    Val GetRational64u = |_, a| unpacked(a, 8, get_rational64u);
+    Val GetFixed16s = |_, a| from_substr(a, 2, get_fixed16s);
+    Val GetFixed16u = |_, a| unpacked(a, 2, get_fixed16u);
+    Val GetFixed32s = |_, a| from_substr(a, 4, get_fixed32s);
+    Val GetFixed32u = |_, a| unpacked(a, 4, get_fixed32u);
+    Val GetFixed64s = |_, a| from_substr(a, 8, get_fixed64s);
     Val RoundFloat = |_, a| round_float(arg(a, 0).to_num(), arg(a, 1).to_int().max(0) as usize).into();
     Val FormatSize = |_, a| Some(format_size(arg(a, 0).to_pstr())).filter(|n| *n != 0).into();
     Ctx ReadValue = (|_, a| read(a), |_, a| read_list(a));
@@ -443,6 +468,18 @@ crate::subs! { "Image::ExifTool" =>
         table::make_description(&arg(a, 0).to_pstr(), id.as_deref()).into()
     };
     List OrderedKeys = |_, a| arg(a, 0).as_hash().map(|h| list(value::ordered_keys(&h))).unwrap_or_default();
+
+    // ---- messages
+    Val WarnOnce = |et, a| Sv::bool(et.warn_minor(arg(a, 1).to_pstr(), arg(a, 2).to_int()));
+    Val SetWarning = |_, a| {
+        globals::set_warning(arg(a, 0).defined().map(|v| v.to_pstr()));
+        Sv::Undef
+    };
+    Val GetWarning = |_, _| globals::get_warning().into();
+    Val CleanWarning = |_, a| {
+        let text = arg(a, 0).defined().map(|v| v.to_pstr());
+        globals::clean_warning(text.as_deref()).into()
+    };
 
     // ---- options and files
     Val new = |_, _| Sv::EtObj(EtHandle::new(ExifTool::new()));
@@ -469,6 +506,8 @@ crate::subs! { "Image::ExifTool" =>
             FileTypes::List(l) => list(l),
         }
     );
+    Val CanWrite = |_, a| filetype::can_write(&arg(a, 0).to_pstr()).map(Sv::bool).into();
+    Val CanCreate = |_, a| filetype::can_create(&arg(a, 0).to_pstr()).map(Sv::bool).into();
     Val GetFileExtension = |_, a| filetype::get_file_extension(&arg(a, 0).to_pstr()).into();
     Val IsPC = |_, _| Sv::bool(false);
 
@@ -540,7 +579,29 @@ crate::subs! { "Image::ExifTool" =>
     };
     Val Filter = filter;
 
+    // ---- advanced formatting expressions, which work on $_
+    Val DateFmt = |et, a| {
+        let v = et.date_fmt(&symtab::topic().get(), &arg(a, 0));
+        symtab::topic().set(v.clone());
+        v
+    };
+    Val NoDups = |et, a| {
+        let v = et.no_dups(&symtab::topic().get(), arg(a, 0).truthy());
+        symtab::topic().set(v.clone());
+        v
+    };
+    Val SetTags = |et, a| {
+        let (image, result) = et.set_tags(&symtab::topic().get(), a);
+        symtab::topic().set(image);
+        result.into()
+    };
+
     // ---- tables and directories
+    Val LoadAllTables = |_, _| {
+        lists::load_all_tables();
+        Sv::Undef
+    };
+    List GetShortcuts = |_, _| list(shortcuts::names());
     Val GetTagTable = |_, a| table::get_tag_table(arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Table);
     Val AddTagToTable = |_, a| add_tag_to_table(a);
     Val ProcessDirectory = process_directory;

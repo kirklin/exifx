@@ -37,8 +37,6 @@ pub struct Body {
     pub name: PStr,
     /// Prototype of the subroutine.
     pub proto: Option<PStr>,
-    /// `use strict 'refs'` is in effect.
-    pub strict: bool,
     /// False if there is `no warnings`.
     pub warn: bool,
 }
@@ -57,7 +55,6 @@ impl Body {
             package,
             name: PStr::EMPTY,
             proto: None,
-            strict: false,
             warn: true,
         }
     }
@@ -86,8 +83,8 @@ pub enum StmtOp {
 }
 
 pub struct If {
-    /// Conditions and blocks of `if` and `elsif`.
-    pub arms: Vec<(Expr, Block)>,
+    /// Line, condition and block of `if` and of each `elsif`.
+    pub arms: Vec<(u32, Expr, Block)>,
     pub other: Option<Block>,
 }
 
@@ -328,8 +325,8 @@ pub enum Expr {
     ListSlice(Box<(Expr, Expr)>),
     /// `*x`
     Glob(Rc<Glob>),
-    /// `*$x`
-    GlobDeref(Box<Expr>),
+    /// `*$x`. The flag is set for `use strict 'refs'`.
+    GlobDeref(Box<Expr>, bool),
 
     // ---- references
     /// `\x`
@@ -458,7 +455,8 @@ pub struct Trans {
 
 pub enum Callee {
     Named(Rc<Glob>),
-    Expr(Expr),
+    /// `&$x(...)` or `$x->(...)`. The flag is set for `use strict 'refs'`.
+    Expr(Expr, bool),
 }
 
 pub struct Call {

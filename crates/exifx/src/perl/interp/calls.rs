@@ -8,7 +8,7 @@ use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::{objects, ArrayRef, CodeRef, PStr, ScalarRef, Sv};
+use crate::perl::{objects, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,25 +31,16 @@ impl Interp<'_> {
         }
         let args = self.arguments(&c.args)?;
         let code = self.callee(&c.code)?;
-        let elements = referenced_elements(&args, &c.args);
-        let out = self.call_aliased(&code, args, &c.args, want)?;
-        // (a reference to an element of an array or hash refers to a copy)
-        for (copy, element) in elements {
-            let val = copy.borrow().clone();
-            if !super::same(&self.scalar(element)?, &val) {
-                self.assign(element, val)?;
-            }
-        }
-        Ok(out)
+        self.call_aliased(&code, args, &c.args, want)
     }
 
     /// The code of a call.
     pub(super) fn callee(&mut self, c: &Callee) -> R<CodeRef> {
         match c {
             Callee::Named(g) => Ok(g.code()),
-            Callee::Expr(e) => {
+            Callee::Expr(e, strict) => {
                 let v = self.scalar(e)?;
-                self.code_of(&v)
+                self.code_of(&v, *strict)
             }
         }
     }
@@ -121,7 +112,11 @@ impl Interp<'_> {
     /// from its start as well, or `None` if they have been replaced.
     pub(in crate::perl) fn call_with(&mut self, code: &CodeRef, args: ArrayRef, want: Want) -> R<(Out, Option<usize>)> {
         match code {
-            CodeRef::Native(d) => self.call_native(d, &args, want).map(|o| (o, Some(0))),
+            CodeRef::Native(d) => {
+                let out = self.call_native(d, &args, want)?;
+                self.update_links()?;
+                Ok((out, Some(0)))
+            }
             CodeRef::Perl(s) => self.call_perl(s, args, want),
             CodeRef::Missing(name) => {
                 // it may have been defined since the reference was made
@@ -268,7 +263,7 @@ impl Interp<'_> {
             MethodName::Expr(e) => {
                 let v = self.scalar(e)?;
                 if v.is_code() {
-                    let code = self.code_of(&v)?;
+                    let code = self.code_of(&v, false)?;
                     let mut args = vec![object];
                     for a in &m.args {
                         self.list(a, &mut args)?;
@@ -283,17 +278,19 @@ impl Interp<'_> {
         for a in &m.args {
             self.list(a, &mut args)?;
         }
+        // (messages contain only the last part of the name)
+        let short = name.windows(2).rposition(|w| w == b"::").map_or(name.clone(), |i| name.slice(i + 2..));
         let mut class = match objects::class_of(&object) {
             Some(c) => c,
             None if object.is_undef() => {
-                return Err(self.die(format!("Can't call method \"{name}\" on an undefined value")));
+                return Err(self.die(format!("Can't call method \"{short}\" on an undefined value")));
             }
             None => {
                 if let Some(out) = self.handle_method(&object, &name, &args[1..])? {
                     return Ok(out);
                 }
                 if object.is_ref() {
-                    return Err(self.die(format!("Can't call method \"{name}\" on unblessed reference")));
+                    return Err(self.die(format!("Can't call method \"{short}\" on unblessed reference")));
                 }
                 let class = object.to_pstr();
                 if class.is_empty() || !class.iter().all(|&c| c.is_ascii_alphanumeric() || b"_:'".contains(&c)) {
@@ -303,7 +300,7 @@ impl Interp<'_> {
                              to load \"{class}\"?)"
                         )));
                     };
-                    return Err(self.die(format!("Can't call method \"{name}\" {how}")));
+                    return Err(self.die(format!("Can't call method \"{short}\" {how}")));
                 }
                 class
             }
@@ -395,13 +392,14 @@ impl Interp<'_> {
         let mut out = Out::new(want);
         let mark = self.saved.len();
         let frames = self.callers.len();
+        symtab::eval_error().set("");
         let r = self.block(b, &mut out);
         self.after_eval(r.map(|()| out), want, mark, frames)
     }
 
     /// Set `$@`, and turn an error into an undefined value.
     fn after_eval(&mut self, r: R<Out>, want: Want, mark: usize, callers: usize) -> R<Out> {
-        let err = symtab::glob(b"main::@");
+        let err = symtab::eval_error();
         match r {
             Ok(out) => {
                 err.set("");
@@ -428,6 +426,7 @@ impl Interp<'_> {
         let src = objects::text(&src);
         let mark = self.saved.len();
         let callers = self.callers.len();
+        symtab::eval_error().set("");
         let r = self.run_string(src, e, want);
         self.after_eval(r, want, mark, callers)
     }
@@ -446,12 +445,6 @@ impl Interp<'_> {
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
         let source = Source { src, file: file.clone(), package: e.package.clone(), strict: e.strict, run_early: Some(&mut run) };
         let parsed = source.parse_nested(&e.scope, &pad, outer);
-        let parsed = parsed.map_err(|m| Box::new(Ctl::Die(Sv::Str(m))))?;
-        for w in &parsed.warnings {
-            if self.warnings_enabled() {
-                self.issue_warning(w.clone())?;
-            }
-        }
         let body = parsed.body;
         let mut new = vec![Sv::Undef; body.slots];
         for (outer, inner) in &body.captures {
@@ -459,15 +452,16 @@ impl Interp<'_> {
                 *p = self.pad(*outer).clone();
             }
         }
-        for f in &parsed.free {
+        let mut missing = Vec::new();
+        for (i, f) in parsed.free.iter().enumerate() {
             let v = self.given.iter().find(|(s, n, _)| *s == f.sigil && n.as_bytes() == &f.name[..]);
             let v = match v {
                 Some((_, _, v)) => v.clone(),
                 None => match crate::perl::eval::known_variable(f.sigil, &f.name) {
                     Some(v) => v,
                     None => {
-                        let msg = parser::undeclared_message(f.sigil, &f.name, &file, f.line);
-                        return Err(Box::new(Ctl::Die(msg.into())));
+                        missing.push(i);
+                        continue;
                     }
                 },
             };
@@ -496,7 +490,7 @@ impl Interp<'_> {
         let old = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
         let matched = self.matched.clone();
-        let r = self.run_body(&body);
+        let r = self.read_notes(&parsed.notes, &parsed.free, &missing).and_then(|()| self.run_body(&body));
         self.matched = matched;
         self.line = line;
         self.frame = old;
@@ -519,12 +513,7 @@ impl Interp<'_> {
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
         let source =
             Source { src, file: file.clone(), package, strict: Strict::default(), run_early: Some(&mut run) };
-        let parsed = source.parse_file().map_err(|m| Box::new(Ctl::Die(Sv::Str(m))))?;
-        for w in &parsed.warnings {
-            if self.warnings_enabled() {
-                self.issue_warning(w.clone())?;
-            }
-        }
+        let parsed = source.parse_file();
         let body = parsed.body;
         let frame = Frame {
             pad: vec![Sv::Undef; body.slots],
@@ -545,7 +534,7 @@ impl Interp<'_> {
         });
         let old = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
-        let r = self.run_body(&body);
+        let r = self.read_notes(&parsed.notes, &[], &[]).and_then(|()| self.run_body(&body));
         self.line = line;
         self.frame = old;
         self.callers.pop();
@@ -568,23 +557,9 @@ fn has_autoload(package: &[u8]) -> bool {
     }
 }
 
-/// The arguments that are references to an element, such as `\$_[0]`, with the element.
-fn referenced_elements<'a>(args: &[Sv], exprs: &'a [Expr]) -> Vec<(ScalarRef, &'a Expr)> {
-    if args.len() != exprs.len() {
-        return Vec::new(); // (some of the expressions are lists)
-    }
-    let pairs = args.iter().zip(exprs).filter_map(|(a, e)| match (a, e) {
-        (Sv::Ref(copy), Expr::Ref(x)) if matches!(**x, Expr::Index(_) | Expr::Key(_)) && is_variable(x) => {
-            Some((copy.clone(), &**x))
-        }
-        _ => None,
-    });
-    pairs.collect()
-}
-
 /// Can the expression be evaluated a second time to assign a value to it? This is needed if a
 /// subroutine changes its arguments.
-fn is_variable(e: &Expr) -> bool {
+pub(super) fn is_variable(e: &Expr) -> bool {
     fn simple(e: &Expr) -> bool {
         match e {
             Expr::Const(_) | Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic => true,

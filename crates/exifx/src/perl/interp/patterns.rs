@@ -227,14 +227,15 @@ impl Interp<'_> {
     pub(super) fn match_list(&mut self, m: &Match, out: &mut Vec<Sv>) -> R<()> {
         let (text, place) = self.target(m.target.as_ref(), m.global, MATCH)?;
         let r = self.match_regex(&m.pattern)?;
-        let group = |c: &Captures<'_>, i: usize| c.span(i).map_or(Sv::Undef, |s| Sv::Str(text.slice(s)));
+        let group = |text: &PStr, c: &Captures<'_>, i: usize| c.span(i).map_or(Sv::Undef, |s| Sv::Str(text.slice(s)));
         let Some(place) = place else {
             let Some(c) = r.captures(&text) else { return Ok(()) };
             self.set_matched(&text, &c, &r);
             if c.len() == 1 {
                 out.push(Sv::Int(1));
             } else {
-                out.extend((1..c.len()).map(|i| group(&c, i)));
+                let text = self.new_text(text.clone());
+                out.extend((1..c.len()).map(|i| group(&text, &c, i)));
             }
             return Ok(());
         };
@@ -242,9 +243,9 @@ impl Interp<'_> {
         let mut last = None;
         while let Some(c) = r.next_match(&text, pos, empty) {
             if c.len() == 1 {
-                out.push(group(&c, 0));
+                out.push(group(&text, &c, 0));
             } else {
-                out.extend((1..c.len()).map(|i| group(&c, i)));
+                out.extend((1..c.len()).map(|i| group(&text, &c, i)));
             }
             (pos, empty) = (c.end(), c.zero_length());
             last = Some(c);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lists, and the functions that work on them.
 
+use super::ops::is_plain;
 use super::{same, Ctl, Interp, Out, Place, Saved, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob};
@@ -449,35 +450,58 @@ impl Interp<'_> {
         if !self.warnings_enabled() {
             return Ok(());
         }
+        let name = match self.item(list, i) {
+            Some(Item::Expr(e, sole)) => return self.uninitialized(e, op, sole),
+            Some(Item::Index(a, i)) => self.array_name(a).map(|n| format!(" ${n}[{i}]")),
+            Some(Item::Key(h, k)) => {
+                let k = super::messages::shown_text(&k);
+                self.hash_name(h).map(|n| format!(" ${n}{{{}}}", String::from_utf8_lossy(&k)))
+            }
+            None => None,
+        };
+        self.warn(format!("Use of uninitialized value{} in {op}", name.unwrap_or_default()))
+    }
+
+    /// Where item `i` of a list comes from, if this is obvious.
+    pub(super) fn item<'e>(&mut self, list: &'e [Expr], i: usize) -> Option<Item<'e>> {
         let mut start = 0;
         for e in list {
-            let (n, name) = match e {
-                Expr::List(l) if list.len() == 1 => return self.uninitialized_item(l, i, op),
+            let n = match e {
+                Expr::List(l) if list.len() == 1 => return self.item(l, i),
                 Expr::Array(a) => {
-                    let n = self.array(a, false)?.map_or(0, |a| a.borrow().len());
+                    let n = self.array(a, false).ok()?.map_or(0, |a| a.borrow().len());
                     if (start..start + n).contains(&i) {
-                        let name = match a {
-                            Array::Lex(s) => self.slot_name(*s).map(|n| n.slice(1..)),
-                            Array::Pkg(g) => Some(super::messages::short_name(&g.name)),
-                            Array::Args => Some("_".into()),
-                            _ => None,
-                        };
-                        let name = name.map(|n| format!(" ${n}[{}]", i - start)).unwrap_or_default();
-                        return self.warn(format!("Use of uninitialized value{name} in {op}"));
+                        return Some(Item::Index(a, (i - start) as i64));
                     }
-                    (n, None)
+                    n
+                }
+                Expr::Slice(b) => {
+                    let indexes = self.simple_list(&b.1)?;
+                    if let Some(v) = i.checked_sub(start).and_then(|i| indexes.get(i)) {
+                        return Some(Item::Index(&b.0, v.to_int()));
+                    }
+                    indexes.len()
+                }
+                Expr::KeySlice(b) => {
+                    let keys = self.simple_list(&b.1)?;
+                    if let Some(v) = i.checked_sub(start).and_then(|i| keys.get(i)) {
+                        return Some(Item::Key(&b.0, objects::text(v)));
+                    }
+                    keys.len()
                 }
                 Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic | Expr::Index(_) | Expr::Key(_) | Expr::Const(_)
-                | Expr::Interp(_) | Expr::Group(_) | Expr::Binary(..) => (1, Some(e)),
+                | Expr::Interp(_) | Expr::Group(_) | Expr::Binary(..) => {
+                    if i == start {
+                        return Some(Item::Expr(e, list.len() == 1));
+                    }
+                    1
+                }
                 // (the number of values isn't known)
-                _ => break,
+                _ => return None,
             };
-            if let Some(e) = name.filter(|_| i == start) {
-                return self.uninitialized(e, op, list.len() == 1);
-            }
             start += n;
         }
-        self.warn(format!("Use of uninitialized value in {op}"))
+        None
     }
 
     /// Evaluate a list of arguments.
@@ -486,8 +510,22 @@ impl Interp<'_> {
         for a in args {
             self.list(a, &mut v)?;
         }
+        // (variables have the values that they get while other arguments are evaluated)
+        for (i, a) in args.iter().enumerate().take_while(|(_, a)| is_plain(a)) {
+            if !matches!(a, Expr::Const(_)) && args[i + 1..].iter().any(|a| !is_plain(a)) {
+                v[i] = self.scalar(a)?;
+            }
+        }
         Ok(v)
     }
+}
+
+/// Where an item of a list comes from.
+pub(super) enum Item<'e> {
+    /// An expression with one value. The flag says that it is the only one.
+    Expr(&'e Expr, bool),
+    Index(&'e Array, i64),
+    Key(&'e Hash, PStr),
 }
 
 /// What the result of a list assignment consists of: declarations must not be evaluated again.

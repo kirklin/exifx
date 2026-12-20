@@ -4,7 +4,7 @@
 use super::lex::{char_string, is_word, is_word_start, name_end, Quoted};
 use super::{Parser, Result};
 use crate::perl::ast::{Expr, Func, Pattern};
-use crate::perl::symtab::{self, Sigil};
+use crate::perl::symtab;
 use crate::perl::{PStr, Sv};
 use std::cell::{OnceCell, RefCell};
 
@@ -389,14 +389,6 @@ impl Parser<'_> {
             i += 1;
         }
         weight < 0
-    }
-
-    /// The source of an array in a string must be declared, as Perl reports e-mail addresses.
-    pub(super) fn warn_unintended(&mut self, sigil: Sigil, name: &[u8]) {
-        if self.within != Within::Code && sigil == Sigil::Array {
-            let name = String::from_utf8_lossy(name).into_owned();
-            self.warning(format!("Possible unintended interpolation of @{name} in string"));
-        }
     }
 }
 

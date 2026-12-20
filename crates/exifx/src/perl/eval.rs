@@ -7,7 +7,7 @@
 
 use super::ast::{Body, Expr, Stmt, StmtOp};
 use super::interp::{error_text, Interp, Out, Want};
-use super::parser::{self, FreeVar, Source, Strict};
+use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
 use super::{CodeRef, HashRef, Hv, PStr, Sv};
 use crate::engine::ExifTool;
@@ -24,8 +24,8 @@ pub struct Program {
     free: Vec<FreeVar>,
     /// The code evaluates strings, which may use any variable.
     evals: bool,
-    /// Warnings about the code, which Perl gives each time it is evaluated.
-    warnings: Vec<PStr>,
+    /// Warnings and errors that Perl gives each time the code is evaluated.
+    notes: Vec<Note>,
     /// The variables of the last run, to avoid allocating them each time.
     pad: Cell<Vec<Sv>>,
 }
@@ -148,8 +148,8 @@ fn compile_module_sub(src: &'static [u8]) -> Result<Rc<Body>, PStr> {
         strict: Strict::ALL,
         run_early: None,
     };
-    let parsed = source.parse_module_sub(&module)?;
-    match &parsed.body.block.stmts[..] {
+    let body = source.parse_module_sub(&module).into_body()?;
+    match &body.block.stmts[..] {
         [Stmt { op: StmtOp::Expr(Expr::AnonSub(b)), .. }] => Ok(b.clone()),
         _ => Err("This isn't a subroutine\n".into()),
     }
@@ -297,7 +297,8 @@ pub(super) fn next_eval() -> u32 {
     COUNT.get()
 }
 
-/// Compile the source of an expression.
+/// Compile the source of an expression. If it has an error, but Perl also gives warnings or
+/// misses variables, then the error is returned when the code is run.
 pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
     // (code that has to run at once is rare in expressions)
     let mut run = |s: &Rc<PerlSub>| {
@@ -311,13 +312,17 @@ pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
         strict: Strict::ALL,
         run_early: Some(&mut run),
     };
-    let parsed = source.parse_expression()?;
+    let parsed = source.parse_expression();
+    match parser::errors(&parsed.notes) {
+        Some(e) if parsed.notes.iter().all(|n| matches!(n, Note::Error(_))) => return Err(e),
+        _ => {}
+    }
     Ok(Rc::new(Program {
         src: src.into(),
         body: parsed.body,
         free: parsed.free,
         evals: parsed.evals,
-        warnings: parsed.warnings,
+        notes: parsed.notes,
         pad: Cell::default(),
     }))
 }
@@ -357,6 +362,18 @@ const DECLARED: &[(Sigil, &str)] = &[
         jpegMarker specialTags fileTypeLookup static_vars"),
 ];
 
+/// The names of variables that the callers of expressions may provide.
+const CALLER_NAMES: &[&str] = &[
+    "val", "prt", "raw", "self", "et", "tag", "tagInfo", "type", "conv", "convType", "valueConv", "valPt", "format",
+    "count", "priority", "grps", "valuePtr", "size", "varSize", "dataPt", "pos", "start", "base", "dirStart", "dirInfo",
+    "wantGroup", "opts", "advFmtSelf", "info",
+];
+
+/// May the caller of an expression provide a variable with this name?
+pub(super) fn is_caller_variable(name: &[u8]) -> bool {
+    CALLER_NAMES.iter().any(|n| n.as_bytes() == name)
+}
+
 /// A variable that expressions can use although nobody has set it: those of ExifTool.pm.
 pub(super) fn known_variable(sigil: Sigil, name: &[u8]) -> Option<Sv> {
     let text = std::str::from_utf8(name).ok()?;
@@ -388,11 +405,13 @@ fn take_value(v: &Sv) -> Sv {
 }
 
 fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> Result<Out, PStr> {
+    symtab::eval_error().set("");
     let mut pad = prog.pad.take();
     pad.resize(prog.body.slots, Sv::Undef);
     // give the variables their values
     let mut origins = Vec::with_capacity(prog.free.len());
-    for f in &prog.free {
+    let mut missing = Vec::new();
+    for (i, f) in prog.free.iter().enumerate() {
         let slot = f.slot as usize;
         let (v, origin) = match vars.take(f.sigil, &f.name) {
             Some((Sv::Undef, origin @ Origin::Scalar(_))) => (parser::new_variable(Sigil::Scalar), origin),
@@ -412,8 +431,8 @@ fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> R
             None => match known_variable(f.sigil, &f.name) {
                 Some(v) => (v, Origin::None),
                 None => {
-                    vars.put_back(prog, &pad, &origins);
-                    return Err(parser::undeclared_message(f.sigil, &f.name, &prog.body.file, f.line).into());
+                    missing.push(i);
+                    (Sv::Undef, Origin::None)
                 }
             },
         };
@@ -432,13 +451,7 @@ fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> R
     if prog.evals {
         p.given = vars.all(prog, &p.frame.pad);
     }
-    let mut r = Ok(());
-    for w in &prog.warnings {
-        if r.is_ok() && p.warnings_enabled() {
-            r = p.issue_warning(w.clone());
-        }
-    }
-    let r = r.and_then(|()| p.run_body(&prog.body));
+    let r = p.read_notes(&prog.notes, &prog.free, &missing).and_then(|()| p.run_body(&prog.body));
     let r = r.map_err(|c| {
         let c = p.died(c);
         error_text(*c)
