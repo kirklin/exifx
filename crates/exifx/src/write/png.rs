@@ -4,7 +4,7 @@
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::registry::find_code;
-use crate::engine::table::table;
+use crate::engine::table::{require, table};
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
 use crate::perl::sv::ScalarRef;
@@ -132,6 +132,7 @@ pub fn add_iccp(et: &mut ExifTool, out: &OutFile) {
 ///
 /// @perl Image::ExifTool::PNG::DoneDir
 pub fn done_dir(et: &mut ExifTool, dir: impl AsRef<[u8]>, out: &ScalarRef, non_standard: bool) {
+    require("Image/ExifTool/WritePNG.pl");
     let name = dir.as_ref();
     let dir = if name == b"IFD0" { b"EXIF" } else { name };
     // don't add this directory again unless this is in a non-standard location
@@ -210,6 +211,7 @@ pub fn build_text_chunk(et: &mut ExifTool, tag: &PStr, info: &TagRef, val: &PStr
 ///
 /// @perl Image::ExifTool::PNG::AddChunks
 pub fn add_chunks(et: &mut ExifTool, out: &OutFile, dir: Option<&str>) -> bool {
+    require("Image/ExifTool/WritePNG.pl");
     let mut ok = true;
     let dirs = match dir {
         Some(dir) => vec![PStr::from(dir)], // don't add any PNG tags

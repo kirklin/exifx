@@ -640,19 +640,24 @@ impl Interp<'_> {
         Ok(match e {
             Expr::Array(a) => self.array(a, false)?.is_some_and(|a| !a.borrow().is_empty()),
             Expr::Hash(h) => self.hash(h, false)?.is_some_and(|h| self.hash_len(&h) > 0),
-            Expr::CodeRef(g) => !matches!(g.code(), CodeRef::Missing(_)),
+            Expr::CodeRef(g) => g.is_sub_defined(),
             Expr::CodeDeref(e) => {
                 let v = self.scalar(e)?;
-                match &v {
-                    Sv::Code(c) => !matches!(c, CodeRef::Missing(_)),
-                    Sv::Undef => false,
-                    v if v.is_ref() => false,
-                    v => !matches!(symtab::glob(&self.full_name(&v.to_pstr())).code(), CodeRef::Missing(_)),
-                }
+                self.is_code_known(&v, symtab::Glob::is_sub_defined)
             }
             Expr::Deref(e, strict) => self.deref_scalar(e, *strict, true)?.borrow().is_defined(),
             e => self.scalar(e)?.is_defined(),
         })
+    }
+
+    /// `defined &$sub` and `exists &$sub`: is this the name of such a subroutine, or a reference to one?
+    fn is_code_known(&self, sub: &Sv, test: fn(&symtab::Glob) -> bool) -> bool {
+        match sub {
+            Sv::Code(c) => !matches!(c, CodeRef::Missing(_)),
+            Sv::Undef => false,
+            v if v.is_ref() => false,
+            v => test(&symtab::glob(&self.full_name(&v.to_pstr()))),
+        }
     }
 
     fn undefine(&mut self, e: &Expr) -> R<()> {
@@ -700,8 +705,11 @@ impl Interp<'_> {
                 let i = self.index_value(&b.1)?;
                 self.existing_index(&a, i).is_some()
             }
-            Expr::CodeRef(g) => g.own_code().is_some(),
-            Expr::CodeDeref(_) => self.is_defined(e)?,
+            Expr::CodeRef(g) => g.is_sub_declared(),
+            Expr::CodeDeref(e) => {
+                let v = self.scalar(e)?;
+                self.is_code_known(&v, symtab::Glob::is_sub_declared)
+            }
             _ => return Err(self.die("exists argument is not a HASH or ARRAY element or a subroutine")),
         })
     }

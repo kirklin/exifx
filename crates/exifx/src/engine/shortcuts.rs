@@ -16,6 +16,7 @@ fn shortcuts() -> Rc<Shortcuts> {
     if let Some(s) = globals::with(|g| g.shortcuts.clone()) {
         return s;
     }
+    super::table::require("Image::ExifTool::Shortcuts");
     let mut all: Shortcuts = pdata!("Image::ExifTool::Shortcuts::Main")
         .iter()
         .map(|(name, tags)| (PStr::from_static(name), tags.items().map(Node::to_pstr).collect()))

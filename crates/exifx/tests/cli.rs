@@ -82,6 +82,19 @@ fn session_through_a_pipe() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
+/// Code that a configuration file runs at the end can change the status.
+#[test]
+fn end_blocks() {
+    let dir = Dir::new("end");
+    let config = dir.file("a.config", "END { print \"last $?\\n\"; $? = 5 }\nEND { print \"first\\n\" }\nprint \"start\\n\";\n1;\n");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_exifx")).args(["-config", &config]).args(args).output().unwrap();
+        (String::from_utf8(out.stdout).unwrap(), out.status.code())
+    };
+    assert_eq!(run(&["-ver"]), ("start\n13.69\nfirst\nlast 0\n".into(), Some(5)));
+    assert_eq!(run(&["/no/such/file.jpg"]), ("start\nfirst\nlast 1\n".into(), Some(5)));
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;

@@ -336,3 +336,72 @@ exiftool -config c.config -s -G1 -Weekday -Weekday2 -AspectRatio -Number -Cached
 exiftool -config c.config -p '${filename;$_ = Weekday("2020:02:29")} ${filename;$_ = $self->MyMethod($_)}' $IMAGES/Canon.jpg
 exiftool -config c.config -if 'Weekday($datetimeoriginal) eq "Mon"' -filename $IMAGES/*.jpg
 exiftool -config c.config '-comment<${datetimeoriginal;$_ = Weekday($_)} $number' -o a.jpg $IMAGES/Canon.jpg; exiftool -comment a.jpg
+
+### end-blocks
+cat > a.config <<'END'
+END { print "1: $?\n"; $? = 5 }
+END { print "2: $?\n" }
+print "loading\n";
+sub END { print "3\n" }
+%Image::ExifTool::UserDefined = ('Image::ExifTool::Composite' => { Number => { Require => 'Make', ValueConv => '++$main::count' } });
+END { print "count=$main::count\n" }
+1;
+END
+cat > die.config <<'END'
+END { print "end\n" }
+die "not good\n";
+END
+cat > exit.config <<'END'
+END { print "end $?\n" }
+exit 3;
+END
+cat > end-die.config <<'END'
+END { print "last\n" }
+END { print "die now\n"; die "in end\n" }
+END { print "first\n" }
+1;
+END
+cat > end-exit.config <<'END'
+END { print "last $?\n" }
+END { print "first\n"; exit 7 }
+1;
+END
+I=$IMAGES/Canon.jpg
+exiftool -config a.config -number -make $I $I $IMAGES/Nikon.jpg; echo $?
+exiftool -config a.config -ver; echo $?
+exiftool -config a.config -nosuch $I; echo $?
+exiftool -config a.config -if 0 $I; echo $?
+exiftool -config a.config nofile.jpg; echo $?
+exiftool -config a.config -s3 -make -execute -number $I; echo $?
+exiftool -config a.config -p '${make;exit 4}' $I; echo $?
+exiftool -config die.config -ver; echo $?
+exiftool -config exit.config -ver; echo $?
+exiftool -config end-die.config -ver
+exiftool -config end-exit.config -ver; echo $?
+
+### loaded-files
+cat > c.config <<'END'
+END { print join(' ', sort map { s{^Image/ExifTool/}{}; $_ } grep m{^Image/ExifTool/}, keys %INC), "\n" }
+1;
+END
+t() { echo "== $*"; exiftool -config c.config "$@"; }
+t -ver
+t -s -make $IMAGES/Canon.jpg
+t -s -make $IMAGES/PDF.pdf
+t -s -make $IMAGES/PNG.png
+t -s -comment $IMAGES/GIF.gif
+t -s -title $IMAGES/DjVu.djvu
+t -s -lang de -make $IMAGES/Nikon.jpg
+t -s -common $IMAGES/XMP.jpg
+t -s -charset latin -artist $IMAGES/ExifTool.jpg
+t -s -ee -make $IMAGES/QuickTime.mov
+t -listd
+t -listf
+t -comment=x -o a.gif $IMAGES/GIF.gif
+t -exif:make=x -o a.png $IMAGES/PNG.png
+t -title=x -o a.pdf $IMAGES/PDF.pdf
+t -iptc:city=x -o a.jpg $IMAGES/Canon.jpg
+t -canon:ownername=x -o b.jpg $IMAGES/Canon.jpg
+t -xmp:title=x -o c.jpg $IMAGES/Canon.jpg
+t -all= -o d.jpg $IMAGES/Canon.jpg
+t -tagsfromfile $IMAGES/Nikon.jpg -make -o e.jpg $IMAGES/Canon.jpg

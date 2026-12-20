@@ -294,12 +294,6 @@ impl Printer<'_> {
     }
 }
 
-/// ID of a tag in the details, as a hexadecimal number.
-#[allow(dead_code)]
-fn detail_id(id: &[u8]) -> PStr {
-    hex_id(id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

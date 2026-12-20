@@ -478,7 +478,10 @@ fn shift_time_sub(a: &mut [Sv]) -> Sv {
         topic.set(std::mem::take(&mut args[0]));
         return error;
     }
-    let [val, shift, rest @ ..] = a else { return Sv::Undef };
+    let [val, shift, rest @ ..] = a else {
+        // (without arguments, both are undefined)
+        return shift_time_sub(&mut [Sv::Undef, Sv::Undef]);
+    };
     let dir = rest.first().map_or(0, Sv::to_int);
     let offset = match rest.get(1) {
         Some(Sv::Hash(h)) => Some(h),

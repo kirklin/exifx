@@ -327,6 +327,7 @@ impl ExifTool {
                 } else if pdata!("@Image::ExifTool::langs").items().any(|l| l.text() == lang) {
                     // make sure the language is available
                     if let Some(t) = crate::data::Node::root(&format!("Image::ExifTool::Lang::{lang}::Translate")) {
+                        require(&format!("Image::ExifTool::Lang::{lang}"));
                         self.cur_lang = Some(t);
                         self.options.lang = Sv::from(lang);
                     }
@@ -522,7 +523,10 @@ impl ExifTool {
                         self.both.clear();
                     }
                     "GlobalTimeShift" => self.global_time_offset = None, // reset our calculated offset
-                    "TimeZone" if !new.to_pstr().is_empty() => crate::perl::time::set_tz(&new.to_text()),
+                    "TimeZone" if !new.to_pstr().is_empty() => {
+                        crate::perl::modules::load("POSIX");
+                        crate::perl::time::set_tz(&new.to_text());
+                    }
                     // load Validate module if Validate option enabled
                     "Validate" if new.truthy() => require("Image::ExifTool::Validate"),
                     _ => {}

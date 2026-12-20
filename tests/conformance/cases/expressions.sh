@@ -228,3 +228,38 @@ exiftool -p '$basename ${filename;my @w = /([A-Z][a-z]*)/g; $_ = "@w[0..$#w] ".@
 exiftool -api 'filter=$_ = uc if defined' -s -make -model -iso $IMAGES/Canon.jpg
 exiftool -api 'filter=s/(\d)/<$1>/g' -s -make -imagesize -createdate $IMAGES/Canon.jpg
 exiftool -api 'filter=$_ = $tag . ":" . $_' -s -make $IMAGES/Canon.jpg; exiftool -api 'filter=s/(/' -make -model $IMAGES/Canon.jpg
+
+### functions-of-modules
+# (each command is another process, as it matters what has been loaded before)
+t() { echo "== $1"; exiftool -s3 -p '${make;'"$1"'}' $IMAGES/Canon.jpg; }
+t '$_=POSIX::floor(2.5)'
+t '$_=POSIX::floor 2.5'
+t 'use POSIX; $_=floor 2.5'
+t 'use POSIX qw(floor); $_=floor(2.5)'
+t 'require POSIX; $_=POSIX::ceil(2.5)'
+t '$_=Time::Local::timegm(0,0,0,1,0,100)'
+t 'require Time::Local; $_=Time::Local::timegm(0,0,0,1,0,100)'
+t '$_=Digest::MD5::md5_hex("a")'
+t '$_=MIME::Base64::encode_base64("a")'
+t '$_=Data::Dumper::Dumper(1)'
+t '$_=List::Util::max(1,2)'
+t '$_=List::Util::max 1,2'
+t '$_=Scalar::Util::reftype([])'
+t '$_=File::Basename::basename("a/b")'
+t '$_=defined &POSIX::floor ? 1 : 0'
+t '$_=defined &List::Util::max ? 1 : 0'
+t '$_=join ",", map { exists &$_ ? 1 : 0, defined &$_ ? 1 : 0 } qw(ShiftTime SetNewValue DaysInMonth IsInt NoDups)'
+t '$_=DaysInMonth(1,2000)'
+t '$_="2020:01:01"; ShiftTime()'
+t '$_="2020:01:01 10:00:00"; ShiftTime "1"'
+t '$_="2020:01:01 10:00:00"; ShiftTime undef'
+t '$_="2020:01:01 10:00:00"; ShiftTime("")'
+t 'ShiftTime(1,2,3,4,5)'
+t '$_=NoDups()'
+t '$_=NoDups "a a"'
+t '$_=DateFmt "%Y"'
+t '$_=IsInt "5"'
+t '$_=Image::ExifTool::IsInt "5"'
+t '$_=Image::ExifTool::GPS::ToDMS(5)'
+t '$_=Image::ExifTool::Canon::CanonEv(5)'
+t 'SetTags "a"=>1'

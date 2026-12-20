@@ -6,7 +6,7 @@ use crate::engine::{globals, ExifTool};
 use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
 use crate::perl::strptime::strptime;
 use crate::perl::time::{self, Tm};
-use crate::perl::{die, utf8, warn, HashRef, PStr, Regex, Sv};
+use crate::perl::{die, modules, utf8, warn, HashRef, PStr, Regex, Sv};
 use crate::write::shift::{days_in_month, shift_time};
 use crate::{psprintf, rx};
 use std::cell::Cell;
@@ -212,6 +212,7 @@ pub fn try_get_unix_time(date: &[u8], is_local: i64) -> Result<Option<Sv>, PStr>
     let Some(m) = rx!(r"^(\d+)[-:](\d+)[-:](\d+)\s+(\d+):(\d+):(\d+)(.*)").captures(date) else {
         return Ok(None);
     };
+    modules::load("Time::Local");
     let field = |i| Sv::Str(m.pstr(i));
     let zone = &m[7];
     let mut local = is_local != 0;
@@ -486,6 +487,7 @@ impl ExifTool {
     /// Apply the `GlobalTimeShift` option. The same offset is used for all dates of a file: it
     /// is what the shift changes in the first one, or in the tag given in the option.
     fn shift_global(&mut self, date: Sv, shift: &PStr) -> Result<Sv, PStr> {
+        crate::engine::registry::load_file_of("Image::ExifTool::ShiftTime");
         let (mut shift, mut dir) = (shift.clone(), 0);
         let mut reference = None;
         if let Some(m) = rx!(r"^((\d?[A-Z][-\w]*\w:)*)([A-Z][-\w]*\w)([-+])"; "i").captures(&shift.clone()) {
@@ -574,6 +576,7 @@ impl ExifTool {
                 None => date.clone(), // (this may be a reference to binary data)
             });
         };
+        modules::load("POSIX");
         let mut format = format.clone();
         // parse our %f fractional seconds first (and round up seconds if necessary)
         // - if there are multiple %f codes, they all get the same number of digits as the first
@@ -591,6 +594,7 @@ impl ExifTool {
             let zone = match zone {
                 Some(m) => m.pstr(1),
                 None => {
+                    modules::load("Time::Local");
                     let tm = Tm { min: t[1].to_int(), hour: t[2].to_int(), mday: t[3].to_int(), ..Tm::default() };
                     time_zone_of(&tm, &time_local(t.clone())?).into()
                 }
@@ -601,6 +605,7 @@ impl ExifTool {
             let zone: Vec<u8> = zone.iter().copied().filter(|&b| b != b':').collect();
             format = replace_code(rx!(r"(^|[^%])((%%)*)%z"), &format, &zone); // convert '%z' format codes
             if rx!("%s").is_match(&format) {
+                modules::load("Time::Local");
                 // calculate seconds since the Epoch, UTC
                 let zone = Sv::from(zone).to_int();
                 let time = num::sub(&time::timegm(t.clone())?, &(60 * (zone - zone / 100 * 40)).into());

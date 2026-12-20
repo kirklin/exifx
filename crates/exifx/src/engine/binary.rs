@@ -79,6 +79,10 @@ pub fn set_order(o: Order) -> Order {
 /// else.) Loading the code for writing (`Writer.pl`) sets the byte order too, so the functions
 /// from there that are used before or while a file is read call this.
 pub fn init_order() {
+    thread_local!(static IS_LOADED: Cell<bool> = const { Cell::new(false) });
+    if !IS_LOADED.replace(true) {
+        super::table::require("Image/ExifTool/Writer.pl");
+    }
     set_order(byte_order());
 }
 

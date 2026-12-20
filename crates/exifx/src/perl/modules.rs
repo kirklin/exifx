@@ -11,6 +11,7 @@ use crate::engine::binary::Order;
 use crate::engine::registry::{SubDef, SubFn};
 use crate::engine::{charset, table, ExifTool};
 use crate::pdata;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// A module, the functions that it exports by default, and those that it exports on request.
@@ -88,7 +89,49 @@ pub fn is_known(name: &str) -> bool {
         return true;
     }
     let name = base.replace('/', "::");
-    MODULES.iter().any(|m| m.name == name) || PRAGMAS.contains(&&name[..])
+    if let Some(m) = MODULES.iter().find(|m| m.name == name) {
+        load(m.name);
+        return true;
+    }
+    PRAGMAS.contains(&&name[..])
+}
+
+thread_local! {
+    /// Modules of the library that have been loaded.
+    static LOADED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Modules that ExifTool always loads before it evaluates expressions.
+const ALWAYS_LOADED: [&str; 4] = ["Exporter", "File::Basename", "List::Util", "Scalar::Util"];
+
+/// `require Module`: from now on, code can use the functions of this module of Perl's library.
+/// ExifTool loads some of them when it needs them.
+pub fn load(name: &'static str) {
+    if ALWAYS_LOADED.contains(&name) || LOADED.with_borrow(|l| l.contains(&name)) {
+        return;
+    }
+    LOADED.with_borrow_mut(|l| l.push(name));
+    let path = name.replace("::", "/") + ".pm";
+    if let Sv::Hash(inc) = symtab::glob(b"main::INC").hash() {
+        inc.borrow_mut().entry(path.as_str().into()).or_insert_with(|| path.into());
+    }
+    let others: &[&str] = match name {
+        "POSIX" => &["Carp", "Fcntl"],
+        "Encode" => &["Carp", "Fcntl", "Storable"],
+        "Time::Local" | "Data::Dumper" => &["Carp"],
+        "Digest::SHA" => &["Fcntl"],
+        "FileHandle" => &["IO::File"],
+        "IO::File" => &["Carp", "Fcntl", "IO::Handle", "Symbol"],
+        _ => &[],
+    };
+    others.iter().for_each(|m| load(m));
+}
+
+/// Has this module of the library been loaded? (Other packages count as loaded.)
+pub fn is_loaded(package: &str) -> bool {
+    ALWAYS_LOADED.contains(&package)
+        || LOADED.with_borrow(|l| l.contains(&package))
+        || !MODULES.iter().any(|m| m.name == package)
 }
 
 const PRAGMAS: &[&str] =

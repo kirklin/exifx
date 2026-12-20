@@ -171,8 +171,17 @@ impl Glob {
         match self.own_code() {
             Some(CodeRef::Perl(s)) => !s.is_forward(),
             Some(CodeRef::Missing(_)) => false,
-            Some(CodeRef::Native(_)) => true,
-            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| table::is_sub_loaded(d.name)),
+            Some(CodeRef::Native(d)) => registry::is_defined(d.name),
+            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| registry::is_defined(d.name)),
+        }
+    }
+
+    /// Is there a subroutine, or at least a declaration of one (`exists &x`)?
+    pub fn is_sub_declared(&self) -> bool {
+        match self.own_code() {
+            Some(CodeRef::Native(d)) => registry::is_declared(d.name),
+            Some(_) => true,
+            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| registry::is_declared(d.name)),
         }
     }
 

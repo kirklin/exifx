@@ -3,7 +3,7 @@
 
 use super::messages::jump_name;
 use super::{Caller, Ctl, Frame, Interp, Out, Place, Want, R};
-use crate::engine::registry::{SubDef, SubFn};
+use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
@@ -158,8 +158,7 @@ impl Interp<'_> {
                     return self.call_with(&auto, args, want);
                 }
                 if has_autoload(package) {
-                    let msg = format!("Undefined subroutine {name} called at Image/ExifTool.pm line 5615\n");
-                    return Err(Box::new(Ctl::Die(msg.into())));
+                    return Err(not_autoloaded(&name.to_text()));
                 }
                 Err(self.die(format!("Undefined subroutine &{name} called")))
             }
@@ -169,6 +168,9 @@ impl Interp<'_> {
     fn call_native(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
         if !crate::engine::table::is_sub_loaded(d.name) {
             return Err(self.die(format!("Undefined subroutine &{} called", d.name)));
+        }
+        if !registry::load_file_of(d.name) {
+            return Err(not_autoloaded(d.name));
         }
         let mut a = args.borrow().clone();
         let code = CodeRef::Native(d);
@@ -570,6 +572,11 @@ impl Interp<'_> {
         self.callers.pop();
         r
     }
+}
+
+/// The error for a subroutine that ExifTool's `AUTOLOAD` doesn't find.
+fn not_autoloaded(name: &str) -> Box<Ctl> {
+    Box::new(Ctl::Die(format!("Undefined subroutine {name} called at Image/ExifTool.pm line 5615\n").into()))
 }
 
 /// Packages of ExifTool that load functions for writing when they are called the first time. They

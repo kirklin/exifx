@@ -186,6 +186,7 @@ fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 ///
 /// @perl Image::ExifTool::DjVu::ProcessBZZ
 fn process_bzz(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    crate::engine::table::require("Image::ExifTool::BZZ");
     let Some(data) = bzz::decode(&dir.data()) else {
         et.warn(format!("Error decoding {}", dir.name()));
         return 0;

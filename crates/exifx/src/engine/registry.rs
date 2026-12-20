@@ -101,6 +101,90 @@ pub fn find_sub(name: &str) -> Option<&'static SubDef> {
     index().get(name).copied()
 }
 
+/// Subroutines in files that are loaded when one of them is called: file, package, names. The
+/// second list has those that aren't declared in the module. Until the file is loaded, they have no
+/// prototype and can't be called without parentheses.
+///
+/// @perl Image::ExifTool::DoAutoLoad, Image::ExifTool::AUTOLOAD
+static AUTOLOADED: &[(&str, &str, &str, &str)] = &[
+    (
+        "Writer.pl",
+        "",
+        "AddUserDefinedTags CheckBinaryData CopyFileAttrs CountNewValues EncodeBits Get64s Get64u GetAllGroups \
+         GetAllTags GetDeleteGroups GetExtended GetFixed64s GetGeolocateTags GetNewFileName GetNewGroups GetNewValue \
+         GetWritableTags InsertTagValues InverseDateTime IsWritable LoadAllTables MakeTiffHeader NewGUID NewUUID \
+         PackUTF8 Rationalize Rename RestoreNewValues SaveNewValues Set64s Set64u SetAlternateFile SetFileModifyDate \
+         SetFileName SetFileTime SetNewValue SetNewValuesFromFile SetSystemTags TimeNow Unlink UnpackUTF8 \
+         WriteBinaryData WriteInfo WriteTIFF WriteValue",
+        "CheckImage CheckValue DateFmt NoDups ReverseLookup Set16s Set32s SetDouble SetFixed16s SetFixed16u \
+         SetFixed32s SetFixed32u SetFloat SetRational32s SetRational32u SetRational64s SetRational64u SetTags WriteJPEG",
+    ),
+    ("Shift.pl", "", "", "CheckShift DaysInMonth ShiftTime"),
+    ("WriteCanonRaw.pl", "CanonRaw", "CheckCanonRaw WriteCRW WriteCanonRaw", "WriteCR2"),
+    (
+        "WriteExif.pl",
+        "Exif",
+        "CheckExif ConvertLensInfo EncodeExifText InverseOffsetTime ProcessTiffIFD WriteExif",
+        "GetCFAPattern",
+    ),
+    (
+        "WriteIPTC.pl",
+        "IPTC",
+        "CheckIPTC PrintInvCodedCharset WriteIPTC",
+        "ConvertPictureNumber InvConvertPictureNumber InverseDateOrTime IptcDate IptcTime",
+    ),
+    ("WritePDF.pl", "PDF", "CheckPDF", "WritePDF WritePDFValue"),
+    ("WritePNG.pl", "PNG", "CalculateCRC", ""),
+    ("WritePhotoshop.pl", "Photoshop", "WritePhotoshop", ""),
+    ("WritePostScript.pl", "PostScript", "WritePS", ""),
+    (
+        "WriteQuickTime.pl",
+        "QuickTime",
+        "CheckQTValue ConvInvISO6709 GetLangInfo PrintInvGPSCoordinates WriteKeys WriteMOV WriteNextbase \
+         WriteQuickTime",
+        "",
+    ),
+    ("WriteRIFF.pl", "RIFF", "WriteRIFF", ""),
+    ("WriteXMP.pl", "XMP", "CheckXMP EncodeBase64 FormatXMPDate WriteGSpherical WriteXMP", "ProcessGSpherical"),
+];
+
+/// The file that has to be loaded for a subroutine, and whether it is declared before.
+fn autoloaded(name: &str) -> Option<(&'static str, bool)> {
+    let name = name.strip_prefix("Image::ExifTool::")?;
+    let (package, name) = name.rsplit_once("::").unwrap_or(("", name));
+    AUTOLOADED.iter().filter(|(_, p, ..)| *p == package).find_map(|(file, _, declared, others)| {
+        let has = |list: &str| list.split(' ').any(|n| n == name);
+        if has(declared) { Some((*file, true)) } else { has(others).then_some((*file, false)) }
+    })
+}
+
+/// Load the file with a subroutine before it is called. False if ExifTool doesn't find it.
+pub fn load_file_of(name: &str) -> bool {
+    let Some((file, _)) = autoloaded(name) else { return true };
+    // (ExifTool expects only one subroutine in this file)
+    let is_found = file != "Shift.pl"
+        || name == "Image::ExifTool::ShiftTime"
+        || super::table::is_loaded("Image/ExifTool/Shift.pl");
+    super::table::require(&format!("Image/ExifTool/{}", if is_found { file } else { "Writer.pl" }));
+    is_found
+}
+
+/// Is a subroutine declared, or defined in a file that has been loaded? Only then can it be called
+/// without parentheses.
+pub fn is_declared(name: &str) -> bool {
+    super::table::is_sub_loaded(name)
+        && match autoloaded(name) {
+            Some((file, false)) => super::table::is_loaded(&format!("Image/ExifTool/{file}")),
+            _ => true,
+        }
+}
+
+/// Is a subroutine defined in a file that has been loaded (`defined &x`)?
+pub fn is_defined(name: &str) -> bool {
+    super::table::is_sub_loaded(name)
+        && autoloaded(name).is_none_or(|(file, _)| super::table::is_loaded(&format!("Image/ExifTool/{file}")))
+}
+
 /// Code reference for a subroutine by its full Perl name. Subroutines defined in
 /// configuration files are found as well.
 pub fn find_code(name: &str) -> CodeRef {
@@ -196,7 +280,10 @@ impl ExifTool {
     /// Call a `WRITE_PROC`.
     pub fn call_write(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> Option<PStr> {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::Write(f) | SubFn::Both((_, f)), .. }) => f(self, dir, table),
+            CodeRef::Native(SubDef { name, f: SubFn::Write(f) | SubFn::Both((_, f)) }) => {
+                load_file_of(name);
+                f(self, dir, table)
+            }
             CodeRef::Perl(s) => {
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
                 self.call_perl(s, &args).defined().map(|v| v.to_pstr())
@@ -211,7 +298,10 @@ impl ExifTool {
     /// Call a `CHECK_PROC`.
     pub fn call_check(&mut self, c: &CodeRef, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::Check(f), .. }) => f(self, tag, val),
+            CodeRef::Native(SubDef { name, f: SubFn::Check(f) }) => {
+                load_file_of(name);
+                f(self, tag, val)
+            }
             CodeRef::Perl(s) => {
                 let r = Sv::new_ref(val.clone());
                 let rtn = self.call_perl(s, &[Sv::Et, Sv::Tag(tag.clone()), r.clone()]);

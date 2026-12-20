@@ -7,7 +7,7 @@ use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::{utf8, PStr};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 // @perl Image::ExifTool::Charset::IsUTF16 (not needed)
@@ -119,6 +119,8 @@ fn load_charset(charset: &str) -> Option<Rc<Table>> {
         return Some(t);
     }
     let to_unicode = entries(Node::root(&format!("Image::ExifTool::Charset::{charset}"))?);
+    super::table::require("Image::ExifTool::Charset");
+    super::table::require(&format!("Image::ExifTool::Charset::{charset}"));
     let inverse = |(k, e): (&u32, &Entry)| if let Entry::Char(u) = e { Some((*u, *k)) } else { None };
     let from_unicode = to_unicode.iter().filter_map(inverse).collect();
     let table = Rc::new(Table { to_unicode, from_unicode });
@@ -630,11 +632,20 @@ pub fn convert(
     recompose(None, &decompose(None, val, from, from_order), Some(to), to_order)
 }
 
+/// `require Image::ExifTool::Charset`
+fn mark_loaded() {
+    thread_local!(static IS_LOADED: Cell<bool> = const { Cell::new(false) });
+    if !IS_LOADED.replace(true) {
+        super::table::require("Image::ExifTool::Charset");
+    }
+}
+
 /// Can and must the text be converted?
 fn needs_conversion(val: &[u8], from: Option<i64>, to: Option<i64>) -> bool {
     match (from, to) {
         // treat as straight ASCII if no character will need remapping
         (Some(cs1), Some(cs2)) if cs2 & DECODE_ONLY == 0 => {
+            mark_loaded();
             !val.is_empty() && ((cs1 | cs2) & (REMAPS_ASCII | TWO_BYTES | FOUR_BYTES) != 0 || !val.is_ascii())
         }
         _ => false,

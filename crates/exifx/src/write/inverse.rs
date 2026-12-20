@@ -351,6 +351,7 @@ pub fn encode_bits(
     width: i64,
     total: i64,
 ) -> Result<PStr, Option<PStr>> {
+    crate::engine::binary::init_order();
     let width = if width == 0 { 32 } else { width };
     let total = if total == 0 { width } else { total };
     let mut words = vec![0u64; ((total + width - 1) / width).max(0) as usize];

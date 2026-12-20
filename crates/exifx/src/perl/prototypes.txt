@@ -20,37 +20,41 @@ Encode
 	$;$	decode_utf8 find_encoding find_mime_encoding is_utf8
 Image::ExifTool
 		AvailableOptions GetByteOrder GetDeleteGroups GetShortcuts GetWarning IsPC LoadAllTables NewGUID NewUUID ToggleByteOrder
-	$	AddCleanup BuildCompositeTags CanCreate CanWrite ClearOptions ConvertBitrate ConvertDuration CountNewValues DateFmt DoneExtract ExpandFlags FormatSize GetCompositeTagInfo GetFileExtension GetNewGroups GetRequestedTags GetTagName GetTagTable Init IsFloat IsHex IsInt IsRational IsRawType IsWritable JpegMarkerName MakeTagName MetadataPath OrderedKeys PrintHex RestoreNewValues SaveNewValues SetByteOrder SetFoundTags SetPriorityDir SetWarning SetupTagTable SplitFileName SwapWords TagTableKeys Tell UnpackUTF8 ValidTagName
-	$$	AddTagsToLookup ConvertDateTime ConvertFileName CreateDirectory DeleteTag DoEscape DumpTrailer DumpUnknownTrailer Get16s Get16u Get16uRev Get32s Get32u Get32uRev Get64s Get64u Get8s Get8u GetDescription GetDescriptions GetDouble GetExtended GetFileTime GetFixed16s GetFixed16u GetFixed32s GetFixed32u GetFixed64s GetFloat GetLangInfo GetNewFileName GetRational32s GetRational32u GetRational64s GetRational64u GetTableName GetTagID GetTagIndex GetTagInfoList GetTimeZone InverseFileName IsDirectory IsSameID LimitLongValues NextTagKey ProcessEXV ProcessTrailers RoundFloat SetSystemTags SwapBytes WindowsLongPath
-	$$$	CheckBinaryData CopyAltInfo CopyBlock CopyFileAttrs Filter FindValue GroupMatches IsSameFile ProcessBinaryData Rename SetAlternateFile ValidateImage WriteBinaryData WriteTIFF WriteTrailerBuffer
-	$$$$;$	RemoveTagsFromList
+	$	AddCleanup BuildCompositeTags CanCreate CanWrite ClearOptions ConvertBitrate ConvertDuration CountNewValues DateFmt DoneExtract ExpandFlags FindTagInfo FormatSize GetCompositeTagInfo GetFileExtension GetNewGroups GetRequestedTags GetTagName GetTagTable GetWriteGroup Init IsFloat IsHex IsInt IsRational IsRawType IsWritable JpegMarkerName LastInList MakeTagName MetadataPath OrderedKeys PrintHex RestoreNewValues SaveNewValues SetByteOrder SetFoundTags SetPriorityDir SetWarning SetupTagTable SplitFileName SwapWords TagExists TagTableKeys Tell UnpackUTF8 ValidTagName
+	$$	AddTagsToLookup CheckImage CheckShift ConvertDateTime ConvertFileName CreateDirectory DaysInMonth DeleteTag DoEscape DumpTrailer DumpUnknownTrailer Get16s Get16u Get16uRev Get32s Get32u Get32uRev Get64s Get64u Get8s Get8u GetDescription GetDescriptions GetDouble GetExtended GetFileTime GetFixed16s GetFixed16u GetFixed32s GetFixed32u GetFixed64s GetFloat GetLangInfo GetNewFileName GetRational32s GetRational32u GetRational64s GetRational64u GetTableName GetTagID GetTagIndex GetTagInfoList GetTimeZone GetWriteGroup1 InverseFileName IsDirectory IsSameID LimitLongValues NextFreeTagKey NextTagKey ProcessEXV ProcessTrailers RemoveNewValuesForGroup ReverseLookup RoundFloat Sanitize SetSystemTags SwapBytes WindowsLongPath
+	$$$	CheckBinaryData CopyAltInfo CopyBlock CopyFileAttrs CopyImageData Filter FindValue GroupMatches IsSameFile ProcessBinaryData RemoveNewValueHash Rename SetAlternateFile ValidateImage WriteBinaryData WriteTIFF WriteTrailerBuffer
+	$$$$$	WriteMultiXMP
+	$$$$$;$	ShiftComponents
+	$$$$$;$$	ConvInv
+	$$$$;$	ApplyShift RemoveTagsFromList WriteMultiSegment
 	$$$$;$$	MakeTiffHeader
 	$$$$;$$$	HDump
 	$$$$;%	HandleTag
 	$$$%	VerboseInfo
-	$$$;$	ExtractBinary ProcessDirectory SetGroup VerboseValue WriteDirectory
+	$$$;$	ExtractBinary ProcessDirectory PushValue SetGroup ShiftNumber VerboseValue WriteDirectory
 	$$$;$$	ImageDataHash
 	$$$;$$$	Decode GetTagInfo ReadValue
 	$$$;@	FoundTag
-	$$;$	DecodeBits DirStart DoProcessTIFF EncodeFileName Error Exists GetGeolocateTags GetGroup GetNewValue GetNewValues GetValue IdentifyTrailer ProcessEXIF ProcessJPEG ProcessSubTIFF ProcessTIFF Warn
-	$$;$$	AddTagToTable Encode EncodeBits InverseDateTime OverrideFileType WriteInfo
+	$$;	WriteJPEG
+	$$;$	CheckValue DecodeBits DirStart DoProcessTIFF EncodeFileName Error Exists GetAddDirHash GetGeolocateTags GetGroup GetNewValue GetNewValues GetValue IdentifyTrailer IsOverwriting ProcessEXIF ProcessJPEG ProcessSubTIFF ProcessTIFF SplitTime Warn
+	$$;$$	AddTagToTable Encode EncodeBits InitWriteDirs InverseDateTime OverrideFileType WriteInfo
 	$$;$$$	SetFileModifyDate SetFileName VerboseDir
-	$$;$$$$	InsertTagValues SetFileTime WriteValue
+	$$;$$$$	GetNewValueHash InsertTagValues SetFileTime WriteValue
 	$$;%	VerboseDump
 	$$;@	Options SetNewValuesFromFile
-	$$@	VPrint
+	$$@	AssembleRational VPrint
 	$%	AddUserDefinedTags
 	$*$;$	Open
 	$;$	AddCompositeTags ConvertFileSize ConvertTimeSpan ExpandShortcuts GetAllGroups GetNewTagInfoList GetUnixTime IsUTF8 MakeDescription ModifyMimeType Printable Rationalize SetPreferredByteOrder TimeZoneString
 	$;$$	ConvertUnixTime GetFoundTags GetGroups
-	$;$$$	GetTagList SetFileType
+	$;$$$	GetTagList SetFileType ShiftTime
 	$;$$%	SetNewValue
 	$;$%	HexDump
 	$;@	AddNewTrailers CombineInfo ExtractInfo GetInfo ImageInfo ParseArguments SetNewGroups
 	$@	GetNewTagInfoHash Unlink Write
 	;$	CleanWarning GetAllTags GetWritableTags Purge
 	;$$	GetFileType TimeNow
-	@	DoAutoLoad DoPackRev DoPackStd DoUnpack DoUnpackDbl DoUnpackRev DoUnpackStd PackUTF8 Set16u Set16uRev Set32u Set64s Set64u Set8s Set8u TimeLocal ToFloat
+	@	DoAutoLoad DoPackRev DoPackStd DoUnpack DoUnpackDbl DoUnpackRev DoUnpackStd PackUTF8 Set16s Set16u Set16uRev Set32s Set32u Set64s Set64u Set8s Set8u SetDouble SetFixed16s SetFixed16u SetFixed32s SetFixed32u SetFloat SetRational32s SetRational32u SetRational64s SetRational64u SetTags TimeLocal ToFloat
 Image::ExifTool::7Z
 		GetByteOrder ToggleByteOrder
 	$	GetTagTable SetByteOrder TagTableKeys Tell
@@ -228,7 +232,7 @@ Image::ExifTool::CanonRaw
 		GetByteOrder ToggleByteOrder
 	$	GetTagTable InitMakerNotes SaveMakerNotes SetByteOrder TagTableKeys Tell
 	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessCRW WriteCRW
-	$$$	CheckCanonRaw ProcessCanonRaw WriteCanonRaw
+	$$$	CheckCanonRaw ProcessCanonRaw WriteCR2 WriteCanonRaw
 	$$$$$$	BuildMakerNotes
 	$$$;$$$	ReadValue
 	$$;$$	AddTagToTable
@@ -358,12 +362,12 @@ Image::ExifTool::EXE
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::Exif
 		GetByteOrder ToggleByteOrder
-	$	ConvertFraction ConvertLensInfo ConvertParameter ExifDate ExifTime GetTagTable PrintCFAPattern PrintExposureTime PrintFNumber PrintFraction PrintLensInfo PrintSFR SetByteOrder TagTableKeys Tell
-	$$	DecodeCFAPattern EncodeExifText GenerateTIFF Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList IdentifyRawFile InverseOffsetTime MatchLensModel
-	$$$	AddImageDataHash CalculateLV CheckExif PrintOpcode PrintParameter ProcessExif ProcessTiffIFD RebuildMakerNotes WriteExif
+	$	ConvertFraction ConvertLensInfo ConvertParameter ExifDate ExifTime GetCFAPattern GetTagTable PrintCFAPattern PrintExposureTime PrintFNumber PrintFraction PrintLensInfo PrintSFR SetByteOrder TagTableKeys Tell
+	$$	DecodeCFAPattern EncodeExifText GenerateTIFF Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList IdentifyRawFile InverseOffsetTime MatchLensModel UpdateTiffEnd
+	$$$	AddImageDataHash CalculateLV CheckExif ExifErr PrintOpcode PrintParameter ProcessExif ProcessTiffIFD RebuildMakerNotes WriteExif
 	$$$$	ExtractImage
 	$$$$$	GetOffList
-	$$$;$	ValidateImageData
+	$$$;$	SortIFD ValidateImageData
 	$$$;$$$	ReadValue
 	$$;$$	AddTagToTable ConvertExifText
 	$$;$$$$	WriteValue
@@ -674,10 +678,11 @@ Image::ExifTool::ID3
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::IPTC
 		GetByteOrder ToggleByteOrder
-	$	GetTagTable IsStandardIPTC PrintCodedCharset PrintInvCodedCharset SetByteOrder TagTableKeys Tell
-	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList HandleCodedCharset
-	$$$	CheckIPTC ProcessIPTC WriteIPTC
+	$	ConvertPictureNumber GetTagTable InvConvertPictureNumber IptcDate IptcTime IsStandardIPTC PrintCodedCharset PrintInvCodedCharset SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList HandleCodedCharset InverseDateOrTime
+	$$$	CheckIPTC DoWriteIPTC ProcessIPTC WriteIPTC
 	$$$$	TranslateCodedString
+	$$$$$;$	FormatIPTC
 	$$$;$$$	ReadValue
 	$$;$$	AddTagToTable
 	$$;$$$$	WriteValue
@@ -1184,9 +1189,9 @@ Image::ExifTool::PCX
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::PDF
 		GetByteOrder ToggleByteOrder
-	$	CipherUpdate ConvertPDFDate DecodeLZW ExpandArray GetTagTable RC4Init ReadPDFValue SetByteOrder TagTableKeys Tell
-	$$	CryptStream DecodeStream Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList LocateAnyObject LocateObject NewPDFTag ProcessPDF RC4Crypt ReadPDF
-	$$$	CheckPDF DecryptInit
+	$	CipherUpdate ConvertPDFDate CryptObject DecodeLZW EncodeString ExpandArray GetFreeEntries GetTagTable RC4Init ReadPDFValue SetByteOrder TagTableKeys Tell
+	$$	CryptStream DecodeStream Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList LocateAnyObject LocateObject NewPDFTag ProcessPDF RC4Crypt ReadPDF WriteObject WritePDF
+	$$$	CheckPDF DecryptInit WritePDFValue
 	$$$$	CheckObject FetchObject GetHash
 	$$$$;$$	ProcessAF ProcessAcroForm ProcessDict
 	$$$;$$$	ReadValue
@@ -1239,7 +1244,7 @@ Image::ExifTool::PNG
 	$$$	ProcessPNG_Compressed ProcessPNG_eXIf ProcessPNG_iTXt ProcessPNG_tEXt ProcessProfile
 	$$$$$	BuildTextChunk
 	$$$$;$$$$	FoundPNG
-	$$$;$	DoneDir
+	$$$;$	DoneDir WriteProfile
 	$$$;$$$	ReadValue
 	$$;$$	AddTagToTable
 	$$;$$$$	WriteValue
@@ -1359,7 +1364,7 @@ Image::ExifTool::Photoshop
 		GetByteOrder ToggleByteOrder
 	$	GetTagTable SetByteOrder TagTableKeys Tell
 	$$	ConvertPascalString Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPSD
-	$$$	ProcessAnnotations ProcessChannelOptions ProcessDocumentData ProcessLayers ProcessLayersAndMask ProcessPhotoshop WritePhotoshop
+	$$$	ProcessAnnotations ProcessChannelOptions ProcessDocumentData ProcessLayers ProcessLayersAndMask ProcessPhotoshop SetResourceName WritePhotoshop
 	$$$$	ReadResource
 	$$$;$$$	ReadValue
 	$$;$$	AddTagToTable
@@ -1374,12 +1379,15 @@ Image::ExifTool::Plot
 Image::ExifTool::PostScript
 		GetByteOrder ToggleByteOrder
 	$	GetInputRecordSeparator GetTagTable SetByteOrder TagTableKeys Tell UnescapePostScript
-	$$	CheckPSEnd Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetNextLine GetTagInfoList ImageSize PSErr ProcessEPS SplitLine WritePS
+	$$	CheckPSEnd EncodeTag Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetNextLine GetTagInfoList ImageSize PSErr ProcessEPS SplitLine WritePS
+	$$$	WriteNewTags
+	$$$$$	WritePSDirectory
 	$$$;$	DecodeComment
 	$$$;$$$	ReadValue
 	$$;$	ProcessPS
 	$$;$$	AddTagToTable
 	$$;$$$$	WriteValue
+	$$@	WriteXMPDir
 	$;$%	HexDump
 	$@	Write
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
@@ -1415,16 +1423,17 @@ Image::ExifTool::Qualcomm
 	$@	Write
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::QuickTime
-		GetByteOrder ToggleByteOrder
-	$	CalcRotation ConvInvISO6709 ConvertChapterList ConvertISO6709 EEWarn FixWrongFormat GetRotationAngle GetRotationMatrix GetTagTable HandleItemInfo IdentifyTrailers PrintChapter PrintGPSCoordinates PrintInvGPSCoordinates SetByteOrder TagTableKeys Tell
-	$$	CalcSampleRate Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetMatrixStructure GetString GetTagInfoList ParseAlternatives ParseContentDescribes ParseItemInfoEntry ParseItemLocation ParseItemPropAssoc ProcessQTIF QuickTimeFormat WriteMOV
-	$$$	CheckQTValue GetLangInfoQT ProcessEncodingParams ProcessGPSLog ProcessGarminGPS ProcessHybrid ProcessKenwood ProcessKeys ProcessMetaData ProcessMetaKeys ProcessNMEA ProcessNextbase ProcessRIFFTrailer ProcessRights ProcessSampleDesc ProcessTTAD Process_3gf Process_gdat Process_gps0 Process_gsen Process_mebx Process_mrld Process_mrlh Process_mrlv Process_nbmt SaveMetaKeys WriteKeys WriteNextbase WriteQuickTime
-	$$$;$	GetVarInt
+		GetByteOrder SignedInt32 ToggleByteOrder
+	$	CalcRotation ConvInvISO6709 ConvertChapterList ConvertISO6709 EEWarn FixWrongFormat GetRotationAngle GetRotationMatrix GetTagTable HandleItemInfo IdentifyTrailers PrintChapter PrintGPSCoordinates PrintInvGPSCoordinates ProcessSamples ScanMediaData SetByteOrder TagTableKeys Tell
+	$$	CalcSampleRate ConvertLatLon DecryptLucky Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetMatrixStructure GetString GetTagInfoList GroupIDs ParseAlternatives ParseContentDescribes ParseItemInfoEntry ParseItemLocation ParseItemPropAssoc ProcessQTIF QuickTimeFormat SetVarInt WriteMOV
+	$$$	CheckQTValue GetLangInfoQT HandleTextTags ParseTag Process360Fly ProcessCAMM ProcessEncodingParams ProcessFMAS ProcessFreeGPS ProcessGPSLog ProcessGarminGPS ProcessHybrid ProcessKenwood ProcessKenwoodTrailer ProcessKeys ProcessMetaData ProcessMetaKeys ProcessNMEA ProcessNextbase ProcessRIFFTrailer ProcessRights ProcessSampleDesc ProcessTTAD ProcessWolfbox Process_3gf Process_gdat Process_gps0 Process_gsen Process_mebx Process_mrld Process_mrlh Process_mrlv Process_nbmt Process_tx3g SaveMetaKeys WriteItemInfo WriteKeys WriteNextbase WriteQuickTime
+	$$$$	HandleNewTime Handle_iloc
+	$$$;$	GetVarInt OrderCipherDigits Process_text SetGPSDateTime
 	$$$;$$$	ReadValue
 	$$;$	ProcessMOV
-	$$;$$	AddTagToTable
+	$$;$$	AddTagToTable FormatQTValue FoundSomething
 	$$;$$$$	WriteValue
-	$;$	PrintableTagID UnpackLang
+	$;$	PrintableTagID ProcessInsta360 UnpackLang
 	$;$$	GetLangCode
 	$;$%	HexDump
 	$@	Write
@@ -1730,19 +1739,26 @@ Image::ExifTool::XISF
 	$@	Write
 	@	Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::XMP
-	$	ConvertRational ConvertRationalList DecodeBase64 EscapeXML FormatXMPDate FullEscapeXML FullUnescapeXML GetTagTable RegisterNamespace StandardLangCase TagTableKeys
-	$$	GetLangInfo GetTagInfoList ScanForXMP
-	$$$	WriteGSpherical
-	$$$$;$	FoundXMP
-	$$$;$	CheckXMP ProcessBlankInfo SaveBlankInfo
+		GetByteOrder ToggleByteOrder
+	$	ConvertRational ConvertRationalList DecodeBase64 EscapeXML FormatXMPDate FullEscapeXML FullUnescapeXML GetLangCode GetPropertyPath GetTagTable Init_crd RegisterNamespace SetByteOrder StandardLangCase TagTableKeys Tell XMPOpen
+	$$	ConformPathToNamespace Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetTagInfoList ScanForXMP
+	$$$	CheckStruct ProcessGSpherical WriteGSpherical
+	$$$$	CloseProperty
+	$$$$$	DeleteStruct
+	$$$$$$	AddNewStruct AddNewTag LimitXMPSize
+	$$$$;$	AddStructType ConvertStruct FoundSEAL FoundXMP
+	$$$;$	CaptureXMP CheckXMP ProcessBlankInfo SaveBlankInfo
+	$$$;$$$	ReadValue
 	$$$;$$$$	ParseXMPElement
-	$$;$	ProcessXMP UnescapeChar ValidateProperty WriteXMP
+	$$;$	InflateStruct ProcessSEAL ProcessXMP SerializeStruct UnescapeChar ValidateProperty WriteXMP
 	$$;$$	AddTagToTable
-	$;$	ConvertXMPDate EncodeBase64 FixUTF8 ValidateXMP
+	$$;$$$$	SetPropertyPath WriteValue
+	$;$	ConvertXMPDate DumpStruct EncodeBase64 EscapeJSON FixUTF8 RestoreStruct ValidateXMP
 	$;$$	GetXMPTagID UnescapeXML
 	$;$$$	AddFlattenedTags
 	$;$%	HexDump
-	@	PrintLensID
+	$@	Write
+	@	PrintLensID Set16u Set32u Set64s Set64u Set8s Set8u
 Image::ExifTool::ZIP
 		GetByteOrder ToggleByteOrder
 	$	GetTagTable ReadULEB SetByteOrder TagTableKeys Tell WarnProc

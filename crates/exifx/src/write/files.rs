@@ -3,7 +3,7 @@
 
 use super::new_value::NvRef;
 use crate::engine::files::{split_file_name, standard_output, Mode};
-use crate::engine::table::table;
+use crate::engine::table::{require, table};
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
 use crate::perl::{time, PStr, Sv};
@@ -290,6 +290,8 @@ impl ExifTool {
         }
         let is_new = |et: &mut ExifTool, tag: &str| et.new_file_value(tag).1.is_some();
         let tags = mac_os::writable_tags();
+        // (looking up the tags loads their module)
+        require("Image::ExifTool::MacOS");
         if let Some(first) = tags.iter().position(|t| is_new(self, t)) {
             if cfg!(target_os = "macos") {
                 let res = mac_os::set_mac_os_tags(self, file, &tags);

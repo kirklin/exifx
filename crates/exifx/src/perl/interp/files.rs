@@ -63,7 +63,7 @@ impl Interp<'_> {
         Ok(match f {
             Func::Open => self.open(args)?,
             Func::Close | Func::Closedir => {
-                let h = self.handle_arg(args.first())?;
+                let h = if args.is_empty() { Some(selected()) } else { self.handle_arg(args.first())? };
                 Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.close()))
             }
             Func::Binmode | Func::Alarm => {

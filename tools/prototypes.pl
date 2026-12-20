@@ -7,10 +7,9 @@
 # Usage: prototypes.pl EXIFTOOL_DIR > crates/exifx/src/perl/prototypes.txt
 #
 # The output has a line with the name of each package, followed by one for each prototype: a tab,
-# the prototype, and the names of all functions that have it, separated by blanks. Functions that
-# are defined in a file which is loaded when they are called for the first time are left out,
-# because Perl doesn't know their prototypes before. (An exception is DateFmt: the expressions of -p,
-# for which it was made, are evaluated by a function in the same file.)
+# the prototype, and the names of all functions that have it, separated by blanks. This includes
+# functions in files which are loaded when one of them is called for the first time. Perl doesn't
+# know the prototypes of some of them before (see AUTOLOADED in engine/registry.rs).
 use strict;
 use warnings;
 no strict 'refs';
@@ -21,8 +20,8 @@ defined $dir and -d "$dir/lib/Image" or die "Usage: prototypes.pl EXIFTOOL_DIR\n
 unshift @INC, "$dir/lib";
 $Image::ExifTool::configFile = '';
 require Image::ExifTool;
-foreach (sort glob "$dir/lib/Image/ExifTool/*.pm") {
-    m{([^/]+)\.pm$} and eval "require Image::ExifTool::$1";
+foreach (sort glob("$dir/lib/Image/ExifTool/*.pm"), sort glob "$dir/lib/Image/ExifTool/*.pl") {
+    m{([^/]+)$} and eval { require "Image/ExifTool/$1" };
 }
 my @modules = qw(
     POSIX List::Util Scalar::Util Time::Local Time::HiRes File::Basename Cwd Encode MIME::Base64
@@ -47,8 +46,6 @@ sub search {
 
 search('Image::ExifTool', 1);
 search($_) foreach @modules;
-require 'Image/ExifTool/Writer.pl';
-push @{$found{'Image::ExifTool'}{prototype \&Image::ExifTool::DateFmt}}, 'DateFmt';
 foreach my $package (sort keys %found) {
     print "$package\n";
     print "\t$_\t@{[sort @{$found{$package}{$_}}]}\n" foreach sort keys %{$found{$package}};

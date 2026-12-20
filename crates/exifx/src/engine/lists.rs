@@ -66,18 +66,19 @@ pub fn load_all_tables() {
 /// (done by a dummy call of the `WRITE_PROC` in Perl).
 fn load_writer(table: Table) {
     if let Some(CodeRef::Native(sub)) = table.write_proc() {
-        if let Some((module, _)) = sub.name.rsplit_once("::") {
-            require(&write_module(module));
+        if let Some(file) = sub.name.rsplit_once("::").and_then(|(module, _)| write_module(module)) {
+            require(&format!("Image/ExifTool/{file}"));
         }
     }
 }
 
-/// `Image::ExifTool::Exif` => `Image/ExifTool/WriteExif.pl`
-fn write_module(module: &str) -> String {
-    match module.strip_prefix("Image::ExifTool::") {
-        Some(name) => format!("Image/ExifTool/Write{name}.pl"),
-        None => "Image/ExifTool/Writer.pl".into(),
-    }
+/// The file for a module: `Image::ExifTool::Exif` => `WriteExif.pl`, if there is one.
+fn write_module(module: &str) -> Option<String> {
+    let file = match module.strip_prefix("Image::ExifTool::") {
+        Some(name) => format!("Write{name}.pl"),
+        None => "Writer.pl".into(),
+    };
+    pdata!("module/package").contains(&file).then_some(file)
 }
 
 /// All tables that are loaded.
@@ -242,6 +243,7 @@ fn id_group(tag: &TagRef, hex_ids: bool) -> PStr {
 ///
 /// @perl Image::ExifTool::GetDeleteGroups
 pub fn get_delete_groups() -> Vec<PStr> {
+    super::binary::init_order();
     let lists = [pdata!("@Writer.pl/delGroups"), pdata!("@Writer.pl/delGroup2")];
     let mut groups: Vec<PStr> = lists.iter().flat_map(|l| l.items()).map(Node::to_pstr).collect();
     groups.sort_by_cached_key(|g| g.to_ascii_lowercase());

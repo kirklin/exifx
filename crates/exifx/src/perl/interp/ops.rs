@@ -194,10 +194,12 @@ impl Interp<'_> {
             self.warn_undefined(name, BinOp::Repeat.desc())?;
         }
         let s = objects::text(x);
-        if s.len().saturating_mul(n) > MAX_REPEAT {
+        let mut text = Vec::new();
+        if s.len().checked_mul(n).is_none_or(|size| text.try_reserve_exact(size).is_err()) {
             return Err(self.die("Out of memory in perl:repeat"));
         }
-        Ok(Sv::from(s.repeat(n)))
+        (0..n).for_each(|_| text.extend_from_slice(&s));
+        Ok(Sv::from(text))
     }
 
     fn repeat_count(&mut self, v: &Sv, e: &Expr, all: &[&Expr]) -> R<usize> {

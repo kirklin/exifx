@@ -617,6 +617,32 @@ pub fn run_file(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<Sv, PStr> {
     }
 }
 
+thread_local! {
+    /// `END` blocks in the order they were defined.
+    static END_BLOCKS: RefCell<Vec<Rc<PerlSub>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `END { ... }`: run this code when the program ends.
+pub fn add_end_block(sub: Rc<PerlSub>) {
+    END_BLOCKS.with_borrow_mut(|b| b.push(sub));
+}
+
+/// Run the `END` blocks, the last one first. The exit status is in `$?`, where they can change it.
+/// Returns the new one.
+pub fn run_end_blocks(status: i32) -> i32 {
+    let exit_status = symtab::glob(b"main::?");
+    exit_status.set(i64::from(status));
+    // (a block may end the program itself, which runs the others)
+    while let Some(block) = END_BLOCKS.with_borrow_mut(Vec::pop) {
+        if let Err(message) = call(&mut ExifTool::without_tables(), &block, &mut [], Want::Void) {
+            super::warn([&message[..], b"END failed--call queue aborted.\n"].concat());
+            // (the number of the last error of a system call, which is this one for most commands)
+            exit_status.set(22);
+        }
+    }
+    exit_status.get().to_int() as i32
+}
+
 /// A package hash assigned by Perl code, by its full name.
 pub fn package_hash(name: &str) -> Option<Sv> {
     let h = symtab::find(name.as_bytes())?.used_hash()?;

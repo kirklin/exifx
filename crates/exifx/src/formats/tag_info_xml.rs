@@ -121,6 +121,7 @@ impl Languages {
 ///
 /// @perl Image::ExifTool::TagInfoXML::LoadLangModules
 fn load_languages(lang: Option<&PStr>) -> Languages {
+    crate::engine::table::require("Image::ExifTool::TagInfoXML");
     let mut found: Vec<(&'static str, Node)> = Vec::new();
     let default = pdata!("$Image::ExifTool::defaultLang").text();
     let all = pdata!("@Image::ExifTool::langs");
@@ -144,7 +145,9 @@ fn load_languages(lang: Option<&PStr>) -> Languages {
 }
 
 fn translations(lang: &'static str) -> Option<(&'static str, Node)> {
-    Node::root(&format!("Image::ExifTool::Lang::{lang}::Translate")).map(|t| (lang, t))
+    let table = Node::root(&format!("Image::ExifTool::Lang::{lang}::Translate"))?;
+    crate::engine::table::require(&format!("Image::ExifTool::Lang::{lang}"));
+    Some((lang, table))
 }
 
 /// Text of a translation, unless it is missing or empty.

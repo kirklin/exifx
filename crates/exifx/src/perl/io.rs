@@ -407,6 +407,7 @@ pub fn exit(status: i32) -> ! {
     if let Some(f) = AT_EXIT.get() {
         f();
     }
+    let status = super::eval::run_end_blocks(status);
     OutFile::stdout().flush();
     std::process::exit(status)
 }

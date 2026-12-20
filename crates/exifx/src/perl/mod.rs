@@ -44,7 +44,7 @@ pub use regex::{Captures, Regex};
 pub use sprintf::sprintf;
 pub use sv::{ArrayRef, HashRef, Hv, ScalarRef, Sv};
 
-use crate::engine::registry::SubDef;
+use crate::engine::registry::{self, SubDef};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -169,7 +169,7 @@ impl CodeRef {
     fn prototype(&self) -> Option<PStr> {
         match self {
             CodeRef::Perl(s) => s.prototype(),
-            CodeRef::Native(d) if crate::engine::table::is_sub_loaded(d.name) => {
+            CodeRef::Native(d) if registry::is_declared(d.name) => {
                 prototypes::find(d.name).map(PStr::from)
             }
             _ => None,
