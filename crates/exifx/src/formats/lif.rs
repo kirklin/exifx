@@ -5,19 +5,15 @@ use super::zisraw::{shorten, Substitution};
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::charset::TextOrder;
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
-use crate::perl::Sv;
+use crate::perl::PStr;
 
 crate::subs! { "Image::ExifTool::LIF" =>
-    Val ShortenTagNames = |_, a| shorten(&a[0].to_pstr(), SUBSTITUTIONS).into();
     Process ProcessLIF = process_lif;
 }
 
 /// Substitutions to shorten the very long tag names, in this order.
-///
-/// @perl Image::ExifTool::LIF::ShortenTagNames
 const SUBSTITUTIONS: &[Substitution] = &[
     ("DescriptionDimensionsDimensionDescription", "Dimensions", false),
     ("DescriptionChannelsChannelDescription", "Channel", false),
@@ -52,6 +48,13 @@ const SUBSTITUTIONS: &[Substitution] = &[
     ("LaserLineSettingArrayLaserLineSetting", "LaserLineSetting", false),
 ];
 
+/// Shorten the very long tag names.
+///
+/// @perl Image::ExifTool::LIF::ShortenTagNames
+fn shorten_tag_names(name: &PStr) -> PStr {
+    shorten(name, SUBSTITUTIONS)
+}
+
 /// Extract metadata from a LIF image.
 ///
 /// @perl Image::ExifTool::LIF::ProcessLIF
@@ -80,11 +83,11 @@ fn process_lif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     // convert from UTF16 to UTF8
     let xml = et.decode_to(&data, Some("UTF16"), Order::Little, Some("UTF8"), TextOrder::Current);
 
-    let ignore = ["LMSDataContainerHeader", "Element", "Children", "Data", "Image", "Attachment"];
-    et.set("XmpIgnoreProps", Sv::list(ignore.map(Sv::from).to_vec()));
-    et.set("ShortenXmpTags", Sv::Code(find_code("Image::ExifTool::LIF::ShortenTagNames")));
+    let xmp = et.xmp();
+    xmp.ignore_props =
+        ["LMSDataContainerHeader", "Element", "Children", "Data", "Image", "Attachment"].map(PStr::from).to_vec();
+    xmp.shorten_tags = Some(shorten_tag_names);
 
-    let mut xmp = DirInfo { data_pt: Some(xml), ..DirInfo::default() };
-    et.process_directory(&mut xmp, table("LIF::Main"));
+    et.process_directory(&mut DirInfo { data_pt: Some(xml), ..DirInfo::default() }, table("LIF::Main"));
     1
 }

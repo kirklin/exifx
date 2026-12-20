@@ -3,14 +3,12 @@
 
 use crate::engine::binary::{get32u, get64u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::regex::Regex;
-use crate::perl::{PStr, Sv};
+use crate::perl::PStr;
 
 crate::subs! { "Image::ExifTool::ZISRAW" =>
-    Val ShortenTagNames = |_, a| shorten(&a[0].to_pstr(), SUBSTITUTIONS).into();
     Process ProcessCZI = process_czi;
 }
 
@@ -19,8 +17,6 @@ crate::subs! { "Image::ExifTool::ZISRAW" =>
 pub(super) type Substitution = (&'static str, &'static str, bool);
 
 /// Substitutions to shorten the very long tag names, in this order.
-///
-/// @perl Image::ExifTool::ZISRAW::ShortenTagNames
 const SUBSTITUTIONS: &[Substitution] = &[
     ("^HardwareSetting", "", false),
     ("^DevicesDevice", "Device", false),
@@ -145,6 +141,13 @@ pub(super) fn shorten(name: &PStr, substitutions: &[Substitution]) -> PStr {
     name
 }
 
+/// Shorten the very long tag names.
+///
+/// @perl Image::ExifTool::ZISRAW::ShortenTagNames
+fn shorten_tag_names(name: &PStr) -> PStr {
+    shorten(name, SUBSTITUTIONS)
+}
+
 /// Extract metadata from a ZISRAW (CZI) image.
 ///
 /// @perl Image::ExifTool::ZISRAW::ProcessCZI
@@ -182,8 +185,9 @@ fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     }
     et.found_tag("XML", &xml); // extract as a block
     // shorten tag names somewhat by removing 'ImageDocumentMetadata' prefix from all
-    et.set("XmpIgnoreProps", Sv::list(["ImageDocument", "Metadata", "Information"].map(Sv::from).to_vec()));
-    et.set("ShortenXmpTags", Sv::Code(find_code("Image::ExifTool::ZISRAW::ShortenTagNames")));
+    let xmp = et.xmp();
+    xmp.ignore_props = ["ImageDocument", "Metadata", "Information"].map(PStr::from).to_vec();
+    xmp.shorten_tags = Some(shorten_tag_names);
     et.process_directory(&mut DirInfo::from_data(xml), table("XMP::XML"));
     1
 }
