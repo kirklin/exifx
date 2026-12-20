@@ -82,9 +82,8 @@ fn use_definitions() {
     });
     // (a program that uses the library has probably created an object before)
     table::update_loaded_tables();
-    if let Some(types) = hash("Image::ExifTool::UserDefined::FileTypes") {
-        filetype::define_types(&types.borrow());
-    }
+    let types = hash("Image::ExifTool::UserDefined::FileTypes");
+    filetype::define_types(&types.map(|t| t.borrow().clone()).unwrap_or_default());
     // (they are loaded again when they are needed)
     shortcuts::load_user_defined();
 }
@@ -136,6 +135,40 @@ mod tests {
         assert_eq!(main.info(0x10f).unwrap().name(), "OtherMake");
         assert_eq!(main.info(0x110).unwrap().name(), "Model");
         assert_eq!(crate::engine::lookup::is_writable(&"NewEXIFTag".into()), Some(true));
+    }
+
+    /// Code can also change the tables and hashes of ExifTool themselves.
+    #[test]
+    fn changed_tables() {
+        // (like the program, which reads the file first)
+        let mut et = ExifTool::without_tables();
+        let src = br#"
+            require Image::ExifTool::Exif;
+            my $main = \%Image::ExifTool::Exif::Main;
+            $Image::ExifTool::Exif::Main{0x829a}{Name} = 'Seconds';
+            $$main{0x10f} = { Name => 'Maker' };
+            delete $$main{0x110};
+            Image::ExifTool::AddCompositeTags({ Own => { Require => 'Maker', ValueConv => '$val' } });
+            $Image::ExifTool::fileTypeLookup{FOO} = ['JPEG', 'Foo picture'];
+            $Image::ExifTool::mimeType{FOO} = 'image/foo';
+            $Image::ExifTool::noWriteFile{JPEG} = ['FOO'];
+            $Image::ExifTool::magicNumber{JPEG} = 'GIF';
+        "#;
+        run(&mut et, "test.config", src).unwrap();
+        let main = table::get_tag_table("Image::ExifTool::Exif::Main").unwrap();
+        assert_eq!(main.info(0x829a).unwrap().name(), "Seconds");
+        assert!(!main.contains(0x110));
+        let maker = main.info(0x10f).unwrap();
+        assert_eq!((maker.name(), maker.table().unwrap().groups().name(0)), ("Maker".into(), "EXIF".into()));
+        let composite = table::get_tag_table("Image::ExifTool::Composite").unwrap();
+        assert!(composite.contains("UserDefined-Own"));
+        assert_eq!(filetype::get_file_type(b"a.foo").unwrap(), "JPEG");
+        assert_eq!(filetype::get_file_description(b"a.foo"), "Foo picture");
+        assert_eq!(filetype::mime_type("FOO").unwrap(), "image/foo");
+        assert_eq!((filetype::can_write(b"a.foo"), filetype::can_write(b"a.jpg")), (Some(false), Some(true)));
+        assert_eq!(filetype::matches_magic("JPEG", b"GIF89a"), Some(true));
+        assert_eq!(filetype::matches_magic("JPEG", b"\xff\xd8\xff"), Some(false));
+        assert_eq!(filetype::matches_magic("GIF", b"GIF89a"), Some(true));
     }
 
     /// The example in the documentation of `AddUserDefinedTags`, and tags with the same ID:

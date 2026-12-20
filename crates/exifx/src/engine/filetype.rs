@@ -6,7 +6,7 @@
 use super::globals;
 use crate::data::{Kind, Node};
 use crate::pdata;
-use crate::perl::{Hv, PStr, Regex, Sv};
+use crate::perl::{symtab, Hv, PStr, Regex, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -100,6 +100,20 @@ impl UserTypes {
         self.lookup.get(ext).cloned().or_else(|| Entry::built_in(ext))
     }
 
+    /// Take over what Perl code has added to the hashes of ExifTool.pm, or changed there.
+    fn take_changes(&mut self) {
+        let lookup = changed_entries("Image::ExifTool::fileTypeLookup");
+        self.lookup.extend(lookup.into_iter().map(|(ext, v)| (ext, Entry::from_sv(&v))));
+        let mime = changed_entries("Image::ExifTool::mimeType");
+        self.mime.extend(mime.into_iter().map(|(ty, v)| (ty, v.to_pstr())));
+        let magic = changed_entries("Image::ExifTool::magicNumber");
+        self.magic.extend(magic.into_iter().map(|(ty, v)| (ty, magic_regex(&v.to_pstr()))));
+        for (ty, list) in changed_entries("Image::ExifTool::noWriteFile") {
+            let Some(list) = list.as_list() else { continue };
+            self.no_write.entry(ty).or_default().extend(list.iter().map(Sv::to_pstr));
+        }
+    }
+
     /// Add one of the types.
     fn define(&mut self, file_type: PStr, def: &Sv) {
         let Some(info) = def.as_hash() else {
@@ -129,8 +143,7 @@ impl UserTypes {
             self.lookup.insert(file_type.clone(), entry);
             self.unsupported.insert(file_type.clone());
             if let Some(magic) = text("Magic") {
-                let re = Regex::new(&[b"^", &magic[..]].concat(), "s").ok();
-                self.magic.push((file_type.clone(), re));
+                self.magic.push((file_type.clone(), magic_regex(&magic)));
             }
         }
         if let Some(mime) = info.get(&b"MIMEType"[..]).filter(|m| m.is_defined()) {
@@ -143,10 +156,36 @@ fn user_types() -> Option<Rc<UserTypes>> {
     globals::with(|g| g.user_types.clone())
 }
 
+/// The regular expression for a magic number at the start of a file.
+fn magic_regex(magic: &[u8]) -> Option<Regex> {
+    Regex::new(&[b"^", magic].concat(), "s").ok()
+}
+
+/// The entries of one of ExifTool's hashes that Perl code has added or changed.
+fn changed_entries(name: &str) -> Vec<(PStr, Sv)> {
+    fn is_same(old: Node, new: &Sv) -> bool {
+        match new.as_list() {
+            Some(l) => {
+                old.kind() == Kind::List
+                    && old.items().count() == l.len()
+                    && old.items().zip(l.iter()).all(|(o, n)| is_same(o, n))
+            }
+            None => old.kind() != Kind::List && old.to_pstr() == new.to_pstr(),
+        }
+    }
+    let Some(used) = symtab::find(name.as_bytes()).and_then(|g| g.used_hash()) else { return Vec::new() };
+    let Some(hash) = used.as_hash() else { return Vec::new() };
+    let old = Node::root(name);
+    let is_new = |(k, v): &(&PStr, &Sv)| !old.and_then(|o| o.lookup(k)).is_some_and(|o| is_same(o, v));
+    hash.iter().filter(is_new).map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
 /// Add the file types defined in a configuration file. Each one has a hash with `BaseType`,
-/// `Description`, `Magic`, `MIMEType` and `Writable`.
+/// `Description`, `Magic`, `MIMEType` and `Writable`. (The file may also have changed the hashes
+/// of ExifTool.)
 pub fn define_types(defs: &Hv) {
     let mut user = UserTypes::default();
+    user.take_changes();
     let mut names: Vec<&PStr> = defs.keys().collect();
     names.sort();
     for name in names {
@@ -195,7 +234,10 @@ pub fn module(file_type: impl AsRef<[u8]>) -> Option<Module> {
 /// signatures are at the end of the list.
 pub fn tested_types() -> impl Iterator<Item = PStr> {
     let built_in = pdata!("@Image::ExifTool::fileTypes");
-    let user = user_types().map(|u| u.magic.iter().map(|(t, _)| t.clone()).collect::<Vec<PStr>>());
+    let user = user_types().map(|u| {
+        let types = u.magic.iter().map(|(t, _)| t);
+        types.filter(|t| u.unsupported.contains(*t)).cloned().collect::<Vec<PStr>>()
+    });
     let user = user.into_iter().flatten().filter(move |t| !built_in.items().any(|b| *t == b.bytes()));
     built_in.items().map(Node::to_pstr).chain(user)
 }

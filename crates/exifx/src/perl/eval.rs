@@ -275,14 +275,14 @@ impl Vars {
         }
     }
 
-    /// All variables, for strings that are evaluated by the code.
+    /// All variables except `$_`, for strings that are evaluated by the code.
     fn all(&mut self, prog: &Program, pad: &[Sv]) -> Vec<(Sigil, &'static str, Sv)> {
         let slot = |sigil, name: &str| {
             let f = prog.free.iter().find(|f| f.sigil == sigil && f.name == *name)?;
             pad.get(f.slot as usize).cloned()
         };
         let mut list = Vec::new();
-        for (k, v) in &mut self.scalars {
+        for (k, v) in self.scalars.iter_mut().filter(|(k, _)| *k != "_") {
             let v = slot(Sigil::Scalar, k).unwrap_or_else(|| Sv::new_ref(std::mem::take(v)));
             list.push((Sigil::Scalar, *k, v));
         }

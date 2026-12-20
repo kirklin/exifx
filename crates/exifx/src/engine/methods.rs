@@ -16,7 +16,7 @@ use super::extract::Source;
 use super::found::TagArg;
 use super::info::{GroupOf, Info};
 use super::raf::Raf;
-use super::table::{self, Table};
+use super::table::{self, CompositeSource, Table};
 use super::tag::{TagId, TagInfo, TagRef};
 use super::value::{self, ValueType};
 use super::{filetype, globals, lists, shortcuts, EtHandle, ExifTool};
@@ -626,6 +626,14 @@ crate::subs! { "Image::ExifTool" =>
     List GetShortcuts = |_, _| list(shortcuts::names());
     Val GetTagTable = |_, a| table::get_tag_table(arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Table);
     Val AddTagToTable = |_, a| add_tag_to_table(a);
+    Val AddCompositeTags = |_, a| {
+        let replace = arg(a, 1).truthy();
+        match arg(a, 0) {
+            tags if tags.is_ref() => table::add_composite_tags(CompositeSource::User(&tags), replace),
+            module => table::add_composite_tags(CompositeSource::Module(&module.to_text()), replace),
+        }
+        Sv::Undef
+    };
     Val ProcessDirectory = process_directory;
     Val MetadataPath = |et, _| et.metadata_path().into();
     Val ExtractBinary = |et, a| {

@@ -7,7 +7,7 @@ use super::value::ValueType;
 use super::{globals, shortcuts, EtHandle, ExifTool};
 use crate::perl::eval::{self, Vars};
 use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{catch_warnings, die, warn, Hv, PStr, Sv};
+use crate::perl::{catch_warnings, die, symtab, warn, Hv, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What [`ExifTool::insert_tag_values`] does with tags that don't exist.
@@ -591,6 +591,9 @@ impl ExifTool {
         vars.set("tag", key);
         vars.set("val", &val);
         vars.set_list("val", list.clone());
+        // (functions of a configuration file may use this)
+        let current = symtab::glob(b"Image::ExifTool::advFmtSelf");
+        current.set(Sv::Et);
         let mut run = |et: &mut ExifTool, v: Sv| {
             vars.set("_", v);
             let result = eval::compile_cached(expr).and_then(|p| catch_warnings(|| eval::run(et, &p, &mut vars)));
@@ -601,10 +604,13 @@ impl ExifTool {
         };
         if as_list {
             let list: Vec<Sv> = list.into_iter().map(|v| run(self, v)).filter(Sv::is_defined).collect();
+            current.set(Sv::Undef);
             // join back together if any values are still defined
             return (!list.is_empty()).then(|| self.join_values(&list));
         }
-        match run(self, Sv::Str(val)) {
+        let val = run(self, Sv::Str(val));
+        current.set(Sv::Undef);
+        match val {
             Sv::Undef => None,
             Sv::Array(a) => Some(self.join_values(&a.borrow())),
             v => Some(v.to_pstr()),
@@ -759,6 +765,25 @@ mod tests {
             let val = et.insert_tag_values(&s.into(), Some(&[]), Missing::Empty, None, None);
             assert_eq!(val.unwrap_or_default(), expected, "{s}");
         }
+    }
+
+    /// Results of ExifTool for these expressions. Evaluated strings use the same `$_`, and functions
+    /// of a configuration file find the current object in `$advFmtSelf`.
+    #[test]
+    fn code_in_expressions() {
+        let mut et = ExifTool::new();
+        let src = b"sub Own { my $et = $Image::ExifTool::advFmtSelf; return ref($et) . '-' . $et->Options('Lang') } 1;";
+        crate::engine::config::run(&mut et, "test.config", src).unwrap();
+        for (expr, expected) in [
+            (r#"$_ = eval "lc \$_""#, "abc"),
+            (r#"$_ = eval { "$_$_" }"#, "ABCABC"),
+            (r#"eval q($_ = "x$_")"#, "xABC"),
+            ("$_ = Own()", "Image::ExifTool-en"),
+        ] {
+            let val = et.format_value(&expr.into(), "ABC".into(), vec!["ABC".into()], &"Make".into(), false);
+            assert_eq!(val.unwrap_or_default(), expected, "{expr}");
+        }
+        assert!(!symtab::glob(b"Image::ExifTool::advFmtSelf").get().is_defined());
     }
 
     #[test]

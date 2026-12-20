@@ -477,16 +477,17 @@ impl Table {
         Some(e)
     }
 
-    /// `SetupTagTable` for the tags that were added by `INIT_TABLE`. (The others are set up when
-    /// they are used for the first time.)
+    /// `SetupTagTable` for the tags that were added by `INIT_TABLE` or Perl code. (The others are
+    /// set up when they are used for the first time.)
     fn setup_added(self) {
-        for id in self.keys() {
-            let slot = self.tags.borrow().get(&id).cloned();
-            match slot {
-                Some(Slot::One(t)) => self.setup_entry(&id, &Entry::One(t)),
-                Some(Slot::List(l)) => self.setup_entry(&id, &Entry::List(l)),
-                _ => {}
-            }
+        let entry = |(id, slot): (&TagId, &Slot)| match slot {
+            Slot::One(t) => Some((id.clone(), Entry::One(t.clone()))),
+            Slot::List(l) => Some((id.clone(), Entry::List(l.clone()))),
+            _ => None,
+        };
+        let added: Vec<(TagId, Entry)> = self.tags.borrow().iter().filter_map(entry).collect();
+        for (id, entry) in added {
+            self.setup_entry(&id, &entry);
         }
     }
 
@@ -914,8 +915,8 @@ fn load_table(name: &str) -> Option<Table> {
     };
     if let Sv::Code(c) = t.get("INIT_TABLE") {
         super::registry::call_init_table(&c, t);
-        t.setup_added();
     }
+    t.setup_added();
     *t.0.name.borrow_mut() = name.into();
     *t.0.short_name.borrow_mut() = name.strip_prefix("Image::ExifTool::").unwrap_or(name).into();
     // set default group 0 and 1 from module name unless already specified

@@ -6,12 +6,11 @@
 
 use super::io::FileHandle;
 use super::{ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
-use crate::data::Node;
+use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 /// The variables, the subroutine and the file handle with one name (Perl calls this a
 /// "typeglob").
@@ -268,14 +267,18 @@ impl Glob {
     }
 }
 
-/// Is this the name of one of ExifTool's tag tables?
+/// Is this the name of one of ExifTool's tag tables? They have at least one of these entries, unlike
+/// other hashes. (Structures and default values for tables also have some of them.)
 fn is_table(name: &str) -> bool {
-    static TABLES: OnceLock<FxHashSet<&'static str>> = OnceLock::new();
-    let tables = TABLES.get_or_init(|| {
-        let all = crate::pdata!("module/tables");
-        all.iter().flat_map(|(_, l)| l.items().map(Node::text)).collect()
-    });
-    tables.contains(name)
+    const KEYS: [&str; 8] =
+        ["GROUPS", "PROCESS_PROC", "WRITE_PROC", "CHECK_PROC", "FORMAT", "FIRST_ENTRY", "NOTES", "WRITABLE"];
+    let is_other = name.ends_with("Defaults")
+        || name == "Image::ExifTool::specialTags"
+        || name.ends_with("::Composite") && name != "Image::ExifTool::Composite";
+    !is_other
+        && Node::root(name).is_some_and(|n| {
+            n.kind() == Kind::Hash && !n.contains("STRUCT_NAME") && KEYS.iter().any(|k| n.contains(k))
+        })
 }
 
 struct SymTab {
