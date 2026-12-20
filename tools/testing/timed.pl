@@ -594,7 +594,8 @@ sub samples {
     save("tables_$$_[0].mp4", movie(tracks => [ { %camm, @$_[1..$#$_] } ])) foreach
         [ 'chunks', chunk => 4 ], [ 'one_chunk', chunk => 20 ], [ 'same', sizes => 'same' ], [ '8bit', sizes => 8, chunk => 2 ], [ '16bit', sizes => 16 ], [ '4bit', sizes => 4, samples => [ map { substr $_, 0, 15 } @one ] ],
         [ 'co64', co64 => 1 ], [ 'times', delta => [ 2, 500, 3, 250, 1, 0 ], scale => 100 ], [ 'no_times', stbl => { stts => '' } ], [ 'zero_time', delta => [ 1, 5, 0, 7, 8, 100 ] ], [ 'scale', scale => 1 ],
-        [ 'no_stsc', stbl => { stsc => '' } ], [ 'no_stsz', stbl => { stsz => '' } ], [ 'no_stco', stbl => { stco => '' } ], [ 'empty_stsc', stbl => { stsc => full('stsc', 0, 0, pack('N', 0)) } ],
+        [ 'no_stsc', stbl => { stsc => '' } ], [ 'no_stsz', stbl => { stsz => '' } ], [ 'empty_stsz', stbl => { stsz => full('stsz', 0, 0, pack('NN', 0, 5)) } ], [ 'empty_stz2', stbl => { stsz => full('stz2', 0, 0, pack('NN', 4, 5)) } ],
+        [ 'no_stco', stbl => { stco => '' } ], [ 'empty_stsc', stbl => { stsc => full('stsc', 0, 0, pack('N', 0)) } ],
         [ 'few_sizes', stbl => { stsz => full('stsz', 0, 0, pack('NNN*', 0, 3, 16, 16, 16)) } ], [ 'many_sizes', stbl => { stsz => full('stsz', 0, 0, pack('NNN*', 0, 11, (16) x 11)) } ],
         [ 'too_many', stbl => { stsz => full('stsz', 0, 0, pack('NN', 16, 100000001)) } ], [ 'bad_stsc', stbl => { stsc => full('stsc', 0, 0, pack('N*', 5, 1, 1, 1)) } ], [ 'bad_stts', stbl => { stts => full('stts', 0, 0, pack('N*', 5, 1, 1)) } ],
         [ 'large_chunks', stbl => { stsc => full('stsc', 0, 0, pack('N*', 1, 1, 2, 1)) } ], [ 'outside', offset => 1000000 ], [ 'end', offset => 800 ], [ 'short_table', stbl => { stsz => full('stsz', 0, 0, pack('NNN*', 0, 9, 16, 16)) } ];
@@ -608,6 +609,13 @@ sub samples {
 sub boxes {
     my @top = map { movie(before => $_) } ();
     my $top = sub { my ($name, @atoms) = @_; save("$name.mp4", movie(before => join '', @atoms)) };
+    # places at and near zero (small negative numbers must become 0 and not -0)
+    my $loci = sub { my $n = 0; return map { atom('loci', pack('Nn', 0, 0x55c4), 'Place' . ++$n, "\0", pack('Cl>3', $n % 4, @$_), "Earth\0note\0") } @_ };
+    &$top('places', atom('moov', atom('udta', &$loci([ 0, 0, 0 ], [ -1, 1, -2 ], [ -0x8000, 0x8000, -0x10000 ]))));
+    # Ricoh: records without data, and more records than there are
+    my $ricoh = sub { my ($type, $count, $len, $data, $order) = @_; return atom($type, pack('Nnna2', $count, 0, $len, $order || "\x01\x23"), "\0" x 6, $data) };
+    save('ricoh_empty.mov', atom('ftyp', "qt  \0\0\0\0qt  "), atom('moov', mvhd(20000), atom('udta', &$ricoh('RDTA', 3, 0, 'x' x 40), &$ricoh('RDTB', 9, 16, pack('n*', 1..16)),
+        &$ricoh('RDTG', 2, 8, pack('v*', 1..8), "\x23\x01"))));
     # DuDuBell, VSYS
     my $gps0 = sub { my ($lat, $lon, $alt, $spd, $trk, @date) = @_; return double($lat, $lon) . pack('l<vC6CC3', $alt, $spd, @date, $trk, 1, 1, 0) };
     my @gps0 = (&$gps0(4530.123, -7615.456, 123, 45, 60, 23, 11, 28, 12, 34, 56), &$gps0(-4530.123, 7615.456, -12, 45, 60, 23, 11, 28, 12, 34, 57), &$gps0(9001, 0, 0, 0, 0, (0) x 6), &$gps0(4530, 7615, 0, 0, 0, (0) x 6));
