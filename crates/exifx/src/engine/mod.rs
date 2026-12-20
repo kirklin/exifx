@@ -14,6 +14,7 @@
 //! | [`info`], [`value`], [`composite`] | returning tags and their values |
 //! | [`convert`] | conversions shared by many formats |
 //! | [`filetype`] | file type identification |
+//! | [`jpeg`] | JPEG files |
 //! | [`insert`] | tag values in strings (`-p`) |
 //! | [`lists`] | lists of all tags and groups |
 //! | [`image_hash`] | hash of the image data |
@@ -33,6 +34,7 @@ pub mod globals;
 pub mod image_hash;
 pub mod info;
 pub mod insert;
+pub mod jpeg;
 pub mod lists;
 pub mod options;
 pub mod out;

@@ -61,6 +61,21 @@ impl PStr {
         }
     }
 
+    /// `s/\0+$//`: remove null bytes from the end.
+    pub fn trim_nulls(&self) -> PStr {
+        let end = |d: &[u8]| d.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        match self.0.strip_suffix(b"\n") {
+            // ("$" also matches in front of a newline at the end)
+            Some(d) if d.last() == Some(&0) => [&d[..end(d)], b"\n"].concat().into(),
+            _ => self.slice(..end(&self.0)),
+        }
+    }
+
+    /// `s/\0.*//s`: remove everything from the first null byte on.
+    pub fn before_null(&self) -> PStr {
+        self.slice(..self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len()))
+    }
+
     /// Text for messages: UTF-8 with replacement characters where invalid.
     pub fn to_text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.0)
@@ -230,5 +245,22 @@ impl fmt::Display for PStr {
 impl fmt::Debug for PStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "b\"{}\"", self.0.escape_ascii())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_bytes() {
+        let s = |t: &'static [u8]| PStr::from_static(t);
+        assert_eq!(s(b"a\0b\0\0").trim_nulls(), "a\0b");
+        assert_eq!(s(b"a\0\0\n").trim_nulls(), "a\n");
+        assert_eq!(s(b"a\0\n\0").trim_nulls(), "a\0\n");
+        assert_eq!(s(b"\0\0").trim_nulls(), "");
+        assert_eq!(s(b"a\n").trim_nulls(), "a\n");
+        assert_eq!(s(b"a\0b\0").before_null(), "a");
+        assert_eq!(s(b"ab").before_null(), "ab");
     }
 }

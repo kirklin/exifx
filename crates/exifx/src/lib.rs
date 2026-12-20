@@ -26,6 +26,6 @@ pub const EXIFTOOL_VERSION: &str = "13.69";
 
 /// Tables of all functions that can be called by their Perl name.
 pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::registry::SubDef]> {
-    const ENGINE: &[&[engine::registry::SubDef]] = &[engine::convert::SUBS];
+    const ENGINE: &[&[engine::registry::SubDef]] = &[engine::convert::SUBS, engine::jpeg::SUBS];
     [formats::SUBS, write::SUBS, ENGINE].into_iter().flatten()
 }
