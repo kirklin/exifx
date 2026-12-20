@@ -65,6 +65,10 @@ struct Output {
     pos: i64,
 }
 
+/// Result of the writer of a format that returns `undef` in ExifTool. It means the same as if this type of
+/// file couldn't be written.
+pub const UNDEFINED: i64 = i64::MIN;
+
 /// How the writer of a format ended (`$rtnVal`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Written {
@@ -82,6 +86,7 @@ impl From<i64> for Written {
         match result {
             0 => Written::WrongFormat,
             1.. => Written::Ok,
+            UNDEFINED => Written::NotSupported,
             _ => Written::WriteError,
         }
     }

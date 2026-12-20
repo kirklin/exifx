@@ -16,6 +16,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::{unpack1, PStr, Sv};
+use crate::write::info;
 use crate::write::values::write_value;
 use crate::{pdata, rx, taginfo};
 
@@ -308,14 +309,14 @@ enum Dr4 {
 }
 
 /// Read DPP version 4 edit data from memory, or read or write a DR4 file. Returns 1 if the
-/// data is valid, 0 if not, or -1 on write error.
+/// data is valid, 0 or [`info::UNDEFINED`] if not, or -1 on write error.
 ///
 /// @perl Image::ExifTool::CanonVRD::ProcessDR4
 pub fn process_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     match dr4(et, dir, t) {
         Dr4::Status(n) => n,
         Dr4::Data(_) => 1,
-        Dr4::Undef => 0,
+        Dr4::Undef => info::UNDEFINED,
     }
 }
 
