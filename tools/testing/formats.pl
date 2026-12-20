@@ -5,6 +5,8 @@
 # doesn't reach all of the code: other versions, all kinds of values, and damaged files.
 #
 # Usage: formats.pl EXIFTOOL_DIR OUTPUT_DIR [TEXT...]     (only files whose name contains a TEXT)
+#
+# Test cases use the directory of the corpus instead of the first one. Then there are no PICT files.
 
 use strict;
 use warnings;
@@ -15,7 +17,8 @@ use MIME::Base64 ();
 my ($exiftool, $out, @only) = @ARGV;
 unshift @INC, "$exiftool/lib";
 { no warnings 'once'; $Image::ExifTool::configFile = '' }
-require Image::ExifTool;
+my $has_library = -d "$exiftool/lib";
+my ($images) = grep { -d $_ } "$exiftool/t/images", "$exiftool/images";
 $ENV{TZ} = 'America/Toronto';
 -d $out or mkdir $out or die "Can't create $out: $!\n";
 
@@ -39,7 +42,7 @@ sub put_cut {
 # Contents of a test image of ExifTool
 sub image {
     my $name = shift;
-    open my $fh, '<:raw', "$exiftool/t/images/$name" or die "Can't read $name: $!\n";
+    open my $fh, '<:raw', "$images/$name" or die "Can't read $name: $!\n";
     local $/;
     return scalar <$fh>;
 }
@@ -228,8 +231,9 @@ my $icc = image('ICC_Profile.icc');
 
 # ---- PICT ----------------------------------------------------------------------------------
 
-{
+if ($has_library) {
     # get the definitions from the module
+    require Image::ExifTool;
     require Image::ExifTool::PICT;
     open my $fh, '<', "$exiftool/lib/Image/ExifTool/PICT.pm" or die;
     my $code = do { local $/; <$fh> };
@@ -1423,14 +1427,15 @@ sub any_jpeg {
     put('psd_layers_missing.psd', $doc->(layers => $layers->(9, @layers), more => $anno->(9, @notes)));
     put('psd_layers_big.psb', $doc->(big => 1, layers => $layers->(1, $layer->('big', $luni->('big'), big => 1)),
         more => $res->('FXid', 'abc', long => 1) . $anno->(4, @notes)));
+    # (the layers are in a resource if there are none where they should be)
     my $lr16 = sub { return $res->(shift, $three, @_) };
-    put('psd_lr16.psd', $doc->(layers => "\0\0", size => 0, more => $lr16->('Lr16')));
-    put('psd_mt16_lr16.psd', $doc->(layers => "\0\0", size => 0, more => $res->('Mt16', '') . $lr16->('Lr16')));
-    put('psd_mt16_lr32.psd', $doc->(layers => "\0\0", size => 0, more => $res->('Mt16', '') . $lr16->('Lr32') . $anno->(4, @notes)));
-    put('psd_lr32.psd', $doc->(layers => "\0\0", size => 0, more => $lr16->('Lr32')));
+    put('psd_lr16.psd', $doc->(layers => '', more => $lr16->('Lr16')));
+    put('psd_mt16_lr16.psd', $doc->(layers => '', more => $res->('Mt16', '') . $lr16->('Lr16')));
+    put('psd_mt16_lr32.psd', $doc->(layers => '', more => $res->('Mt16', '') . $lr16->('Lr32') . $anno->(4, @notes)));
+    put('psd_lr32.psd', $doc->(layers => '', more => $lr16->('Lr32')));
     my $big = $layers->(1, $layer->('sixteen', '', big => 1));
-    put('psd_lr16.psb', $doc->(big => 1, layers => "\0\0", size => 0, more => $res->('Lr16', $big, long => 1)));
-    put('psd_mt16_lr16.psb', $doc->(big => 1, layers => "\0\0", size => 0, more => $res->('Mt16', '', long => 1) . $res->('Lr16', $big, long => 1)));
+    put('psd_lr16.psb', $doc->(big => 1, layers => '', more => $res->('Lr16', $big, long => 1)));
+    put('psd_mt16_lr16.psb', $doc->(big => 1, layers => '', more => $res->('Mt16', '', long => 1) . $res->('Lr16', $big, long => 1)));
     put('psd_size_huge.psb', $doc->(big => 1, layers => $big, size => ~0));
     put('psd_little.psd', $doc->(layers => $three, more => $res->('Patt', 'abcd', little => 1) . $anno->(1, @notes)));
     put('psd_bad_type.psd', $doc->(layers => $three, more => $res->('Patt', 'abcd', type => 'M6B8', little => 0)));
@@ -1440,13 +1445,14 @@ sub any_jpeg {
     # image resources of all kinds
     my $url = $utf16->('http://x.org/');
     my $all = join '', map { photoshop(@$_) } [ 0x041b, pack('N', length($url) / 2) . $url ], [ 0x041b, 'ab' ], [ 0x041b, "\0\0\0\x09ab" ],
-        [ 0x041e, pack('N', 3) . join '', map { pack('NNN', 1, 2, length($url) / 2) . $url } 1, 2 ], [ 0x041e, 'x' ],
+        [ 0x041e, pack('N', 3) . join '', map { pack('NNN', 1, 2, length($url) / 2) . $url } 1, 2 ],
         [ 0x0bb7, "\4clip" ], [ 0x07d0, "\0" x 26 . "\0\6" . "\0" x 24 ], [ 0x0404, iptc() ], [ 0x0425, "\1" x 16 ], [ 0x0424, xmp() ],
         [ 0x0422, tiff('MM') ], [ 0x040a, "\1" ], [ 0x0421, pack('NCN', 1, 1, 2) . "\0a\0b" . pack('N', 2) . "\0c\0d" . pack('N', 1) ],
-        [ 0x0435, "\0\0\0\1" . "\2" x 13 ], [ 0x7fff, 'zz' ];
+        [ 0x0435, "\0\0\0\1" . "\2" x 13 ], [ 0x03ee, "\5Alpha\5Beta" ], [ 0x03ee, "\5\xc4lpha\4Beta" ], [ 0x7fff, 'zz' ];
     my $named = "8BIM\x03\xed" . $pascal->('name', 2) . pack('N/a*', pack 'NnnNnn', 72 << 16, 1, 1, 72 << 16, 1, 1);
     my $others = join '', map { "$_\x04\x0a\0\0" . pack('N/a*', "\1") . "\0" } qw(PHUT DCSR AgHg MeSa);
     put('psd_resources.psd', $doc->(res => $all . $named . $others, layers => $three));
+    put('psd_resources_short.psd', $doc->(res => join '', map { photoshop($_, 'x') } 0x041b, 0x041e, 0x03ed, 0x0404, 0x0424, 0x0422, 0x0421, 0x0425));
     put('psd_resources_bad_type.psd', $doc->(res => $all . "8B\x01-\0\1\0\0\0\0\0\0\0"));
     put('psd_resources_bad_name.psd', $doc->(res => $named . "8BIM\4\4\xff\0\0\0\0\0\0"));
     put('psd_resources_bad_size.psd', $doc->(res => $named . "8BIM\4\4\0\0\0\1\0\0\0"));
@@ -1463,7 +1469,10 @@ sub any_jpeg {
         long => $res->('Patt', 'abcd', type => '8B64', long => 1) . $res->('Layr', $three, type => '8B64', long => 1),
     );
     foreach (sort keys %data) {
-        put("tiff_photoshop_$_.tif", any_tiff('MM', 'x' x 100, [ image_tags(0x935c => [ 7, "Adobe Photoshop Document Data $data{$_}\0$more{$_}" ]) ]));
+        my @tag = (0x935c => [ 7, "Adobe Photoshop Document Data $data{$_}\0$more{$_}" ]);
+        put("tiff_photoshop_$_.tif", any_tiff('MM', 'x' x 100, [ image_tags(@tag) ]));
+        # (from memory)
+        put("exif_photoshop_$_.jpg", any_jpeg([ 1, "Exif\0\0" . any_tiff('MM', '', [ [ $tag[0], @{$tag[1]} ] ]) ])) if /^[lb]/;
     }
     # (not where it should be)
     put('photoshop_app1.jpg', any_jpeg([ 13, "Photoshop 3.0\0" . photoshop(0x0404, iptc()) ], [ 1, "Exif\0\0" .

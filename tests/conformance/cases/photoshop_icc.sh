@@ -70,7 +70,7 @@ done
 
 ### write-photoshop-documents
 # (also those with damaged resources, or with less data than there should be)
-perl $TOOLS/formats.pl $IMAGES/../.. d psd
+perl $TOOLS/formats.pl $CORPUS d psd
 for f in d/*.ps[db]; do
   exiftool -Title=x -IPTC:City=y -IPTCDigest=new -o a.psd "$f"; exiftool -a -G1 -s a.psd | grep -v 'File[A-Za-z]*Date'; rm -f a.psd
 done
