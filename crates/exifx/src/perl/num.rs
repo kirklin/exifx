@@ -242,7 +242,7 @@ pub fn parse_num(s: &[u8]) -> Sv {
         return Sv::Num(v);
     }
     if sc.end == 0 {
-        return Sv::Int(0);
+        return signed_twice(&s[sc.start..]);
     }
     let text = std::str::from_utf8(&s[sc.start..sc.end]).unwrap_or("0");
     if !sc.float {
@@ -261,6 +261,18 @@ pub fn parse_num(s: &[u8]) -> Sv {
         }
     }
     Sv::Num(text.trim_start_matches('+').parse().unwrap_or(0.0))
+}
+
+/// Value of a string that isn't a number for Perl itself. Perl removes the sign before it
+/// calls `strtod()`, which allows white space and another sign: "- 5" is -5, "--5" is 5.
+fn signed_twice(s: &[u8]) -> Sv {
+    let (Some(b'-' | b'+'), Some(rest)) = (s.first(), s.get(1..)) else { return Sv::Int(0) };
+    let sc = scan(rest);
+    if sc.end == 0 {
+        return Sv::Int(0);
+    }
+    let n = parse_num(rest).to_num();
+    Sv::Num(if s[0] == b'-' { -n } else { n })
 }
 
 /// Would Perl accept the whole string as a number (`looks_like_number`)?
@@ -812,9 +824,89 @@ mod tests {
             ("9223372036854775808", "9223372036854775808"),
             ("18446744073709551616", "1.84467440737096e+19"),
             ("-9223372036854775809", "-9.22337203685478e+18"),
+            ("1_000", "1"),
+            ("+7", "7"),
+            ("1e+", "1"),
+            ("\n12", "12"),
+            ("1e309", "Inf"),
+            ("4.9e-324", "4.94065645841247e-324"),
+            ("1e-400", "0"),
+            ("12345678901234567890", "12345678901234567890"),
+            ("-12345678901234567890", "-1.23456789012346e+19"),
+            ("--5", "5"),
+            ("- 5", "-5"),
+            ("+-5", "-5"),
+            ("- -5", "5"),
+            ("--", "0"),
+            ("--inf", "Inf"),
+            ("-  .5e1x", "-5"),
         ] {
             assert_eq!(s(parse_num(t.as_bytes())), want, "{t}");
         }
+        assert_eq!(s(inc(&Sv::from("--5"))), "6");
+        assert!(!looks_like_number(b"--5") && !looks_like_number(b"- 5"));
+    }
+
+    /// Results of the operators in Perl 5.34.
+    #[test]
+    fn operators() {
+        let i = Sv::Int;
+        let n = Sv::Num;
+        let t = |s: &str| Sv::from(s);
+        assert_eq!(s(add(&i(i64::MAX), &i(1))), "9223372036854775808");
+        assert_eq!(s(add(&Sv::Uint(u64::MAX), &i(1))), "1.84467440737096e+19");
+        assert_eq!(s(add(&t("9223372036854775807"), &i(1))), "9223372036854775808");
+        assert_eq!(s(add(&t("0.5"), &t("0.5"))), "1");
+        assert_eq!(s(sub(&i(i64::MIN), &i(1))), "-9.22337203685478e+18");
+        assert_eq!(s(sub(&n(1e15), &i(1))), "999999999999999");
+        assert_eq!(s(sub(&n(1e16), &i(1))), "1e+16");
+        assert_eq!(s(mul(&n(1e15), &i(10))), "10000000000000000");
+        assert_eq!(s(mul(&n(1.5e9), &i(4))), "6000000000");
+        assert_eq!(s(mul(&i(0xffffffff), &i(0xffffffff))), "18446744065119617025");
+        assert_eq!(s(mul(&i(1 << 32), &i(1 << 32))), "1.84467440737096e+19");
+        assert_eq!(s(mul(&t("--5"), &i(1))), "5");
+        assert_eq!(s(div(&n(1e15), &i(1)).unwrap()), "1e+15");
+        assert_eq!(s(div(&i(-7), &i(2)).unwrap()), "-3.5");
+        assert_eq!(s(div(&i(10), &i(3)).unwrap()), "3.33333333333333");
+        assert_eq!(s(rem(&i(-1), &i(256)).unwrap()), "255");
+        assert_eq!(s(rem(&n(5.7), &i(3)).unwrap()), "2");
+        assert_eq!(s(rem(&n(-5.7), &i(3)).unwrap()), "1");
+        assert_eq!(s(rem(&i(5), &n(-3.2)).unwrap()), "-1");
+        for (a, b, want) in [
+            (2.0, 10.0, "1024"),
+            (2.0, 62.0, "4.61168601842739e+18"),
+            (2.0, 64.0, "1.84467440737096e+19"),
+            (-2.0, 63.0, "-9.22337203685478e+18"),
+            (3.0, 20.0, "3486784401"),
+            (3.0, 40.0, "1.21576654590569e+19"),
+            (10.0, 16.0, "10000000000000000"),
+            (7.0, 22.0, "3.90982104858299e+18"),
+            (2.0, -1.0, "0.5"),
+            (0.0, 0.0, "1"),
+            (1.5, 2.0, "2.25"),
+            (2.0, 0.5, "1.4142135623731"),
+        ] {
+            assert_eq!(s(pow(&n(a), &n(b))), want, "{a}**{b}");
+        }
+        assert_eq!(s(shl(&i(1), &i(63))), "9223372036854775808");
+        assert_eq!(s(shl(&i(1), &i(-1))), "0");
+        assert_eq!(s(shr(&i(8), &i(-1))), "16");
+        assert_eq!(s(shr(&i(-8), &i(1))), "9223372036854775804");
+        assert_eq!(s(shl(&n(3.9), &i(1))), "6");
+        assert_eq!(s(bitnot(&i(5))), "18446744073709551610");
+        assert_eq!(s(abs(&i(i64::MIN))), "9223372036854775808");
+        assert_eq!(s(neg(&i(i64::MIN))), "9223372036854775808");
+        assert_eq!(s(neg(&t("--5"))), "+-5");
+        assert_eq!(s(int(&n(1e19))), "10000000000000000000");
+        assert_eq!(s(int(&n(-1e19))), "-1e+19");
+        assert_eq!(s(int(&n(-3.5))), "-3");
+        assert_eq!(s(int(&t("12.7abc"))), "12");
+        assert_eq!(s(int(&t("--5"))), "5");
+        assert_eq!(cmp(&t("abc"), &i(0)), Some(Ordering::Equal));
+        assert_eq!(cmp(&t("nan"), &i(0)), None);
+        assert_eq!(cmp(&t("10"), &t("9")), Some(Ordering::Greater));
+        assert_eq!(cmp(&Sv::Uint(u64::MAX), &i(-1)), Some(Ordering::Greater));
+        assert_eq!(cmp(&i(9007199254740993), &n(9007199254740992.0)), Some(Ordering::Equal));
     }
 
     #[test]

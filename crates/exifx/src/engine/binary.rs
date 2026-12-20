@@ -185,7 +185,7 @@ pub fn get_extended(d: &[u8], pos: impl Pos) -> f64 {
     };
     let sign = if exp & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = (exp & 0x7fff) - 16383 - 63; // (fractional part is 63 bits)
-    sign * (sig as u64 as f64) * 2f64.powi(exp as i32)
+    sign * (sig as u64 as f64) * 2f64.powf(exp as f64)
 }
 
 /// `RoundFloat`: a number rounded to a number of significant digits, as text.
@@ -304,40 +304,94 @@ pub fn format_size(format: impl AsRef<[u8]>) -> i64 {
     }
 }
 
-/// Read one number of the given format. `None` for formats that aren't numbers.
-/// Also gives the original fraction of a rational number.
-fn read_one(d: &[u8], p: usize, format: &[u8]) -> Option<(Sv, Option<PStr>)> {
-    let q = p.saturating_add(4);
-    let ratio = |n, d, sig| {
-        let (v, r) = rational(n, d, sig);
-        (v, Some(r))
-    };
-    let v = match format {
-        b"int8u" => Sv::Int(get8u(d, p)),
-        b"int8s" => Sv::Int(get8s(d, p)),
-        b"int16u" => Sv::Int(get16u(d, p)),
-        b"int16s" => Sv::Int(get16s(d, p)),
-        b"int16uRev" => Sv::Int(get16u_rev(d, p)),
-        b"int32u" | b"ifd" => Sv::Int(get32u(d, p)),
-        b"int32s" => Sv::Int(get32s(d, p)),
-        b"int32uRev" => Sv::Int(get32u_rev(d, p)),
-        b"int64u" | b"ifd64" => get64u_sv(d, p),
-        b"int64s" => Sv::Int(get64s(d, p)),
-        b"rational64u" => return Some(ratio(get32u(d, p), get32u(d, q), 10)),
-        b"rational64s" => return Some(ratio(get32s(d, p), get32s(d, q), 10)),
-        b"rational32u" => return Some(ratio(get16u(d, p), get16u(d, p + 2), 7)),
-        b"rational32s" => return Some(ratio(get16s(d, p), get16s(d, p + 2), 7)),
-        b"fixed16u" => Sv::Num(get_fixed16u(d, p)),
-        b"fixed16s" => Sv::Num(get_fixed16s(d, p)),
-        b"fixed32u" => Sv::Num(get_fixed32u(d, p)),
-        b"fixed32s" => Sv::Num(get_fixed32s(d, p)),
-        b"fixed64s" => Sv::Num(get_fixed64s(d, p)),
-        b"float" => Sv::Num(get_float(d, p)),
-        b"double" => Sv::Num(get_double(d, p)),
-        b"extended" => Sv::Num(get_extended(d, p)),
-        _ => return None,
-    };
-    Some((v, None))
+/// Formats of numbers (`%readValueProc`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumFormat {
+    Int8u,
+    Int8s,
+    Int16u,
+    Int16s,
+    Int16uRev,
+    Int32u,
+    Int32s,
+    Int32uRev,
+    Int64u,
+    Int64s,
+    Rational32u,
+    Rational32s,
+    Rational64u,
+    Rational64s,
+    Fixed16u,
+    Fixed16s,
+    Fixed32u,
+    Fixed32s,
+    Fixed64s,
+    Float,
+    Double,
+    Extended,
+}
+
+impl NumFormat {
+    fn new(format: &[u8]) -> Option<NumFormat> {
+        Some(match format {
+            b"int8u" => NumFormat::Int8u,
+            b"int8s" => NumFormat::Int8s,
+            b"int16u" => NumFormat::Int16u,
+            b"int16s" => NumFormat::Int16s,
+            b"int16uRev" => NumFormat::Int16uRev,
+            b"int32u" | b"ifd" => NumFormat::Int32u,
+            b"int32s" => NumFormat::Int32s,
+            b"int32uRev" => NumFormat::Int32uRev,
+            b"int64u" | b"ifd64" => NumFormat::Int64u,
+            b"int64s" => NumFormat::Int64s,
+            b"rational32u" => NumFormat::Rational32u,
+            b"rational32s" => NumFormat::Rational32s,
+            b"rational64u" => NumFormat::Rational64u,
+            b"rational64s" => NumFormat::Rational64s,
+            b"fixed16u" => NumFormat::Fixed16u,
+            b"fixed16s" => NumFormat::Fixed16s,
+            b"fixed32u" => NumFormat::Fixed32u,
+            b"fixed32s" => NumFormat::Fixed32s,
+            b"fixed64s" => NumFormat::Fixed64s,
+            b"float" => NumFormat::Float,
+            b"double" => NumFormat::Double,
+            b"extended" => NumFormat::Extended,
+            _ => return None,
+        })
+    }
+
+    /// Read one number. For a rational number, its fraction is also returned.
+    fn read(self, d: &[u8], p: usize) -> (Sv, Option<PStr>) {
+        let ratio = |get: fn(&[u8], usize) -> i64, size, sig| {
+            let (v, r) = rational(get(d, p), get(d, p.saturating_add(size)), sig);
+            (v, Some(r))
+        };
+        let v = match self {
+            NumFormat::Int8u => Sv::Int(get8u(d, p)),
+            NumFormat::Int8s => Sv::Int(get8s(d, p)),
+            NumFormat::Int16u => Sv::Int(get16u(d, p)),
+            NumFormat::Int16s => Sv::Int(get16s(d, p)),
+            NumFormat::Int16uRev => Sv::Int(get16u_rev(d, p)),
+            NumFormat::Int32u => Sv::Int(get32u(d, p)),
+            NumFormat::Int32s => Sv::Int(get32s(d, p)),
+            NumFormat::Int32uRev => Sv::Int(get32u_rev(d, p)),
+            NumFormat::Int64u => get64u_sv(d, p),
+            NumFormat::Int64s => Sv::Int(get64s(d, p)),
+            NumFormat::Rational32u => return ratio(get16u, 2, 7),
+            NumFormat::Rational32s => return ratio(get16s, 2, 7),
+            NumFormat::Rational64u => return ratio(get32u, 4, 10),
+            NumFormat::Rational64s => return ratio(get32s, 4, 10),
+            NumFormat::Fixed16u => Sv::Num(get_fixed16u(d, p)),
+            NumFormat::Fixed16s => Sv::Num(get_fixed16s(d, p)),
+            NumFormat::Fixed32u => Sv::Num(get_fixed32u(d, p)),
+            NumFormat::Fixed32s => Sv::Num(get_fixed32s(d, p)),
+            NumFormat::Fixed64s => Sv::Num(get_fixed64s(d, p)),
+            NumFormat::Float => Sv::Num(get_float(d, p)),
+            NumFormat::Double => Sv::Num(get_double(d, p)),
+            NumFormat::Extended => Sv::Num(get_extended(d, p)),
+        };
+        (v, None)
+    }
 }
 
 /// Result of [`read_value_rat`]: the value and the fractions it was made from.
@@ -354,8 +408,6 @@ pub fn read_value(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option
 }
 
 /// Same as [`read_value`], and also returns rational numbers as "1/2 3/4".
-///
-/// @perl Image::ExifTool::ReadValue
 pub fn read_value_rat(
     d: &[u8],
     offset: i64,
@@ -363,84 +415,132 @@ pub fn read_value_rat(
     count: Option<i64>,
     size: Option<i64>,
 ) -> ValueRat {
-    let format = format.as_ref();
-    let (len, mut count) = match value_count(d, offset, format, count, size) {
+    read_value_count(d, offset, format.as_ref(), count.map(|n| n as f64), size)
+}
+
+/// Same as [`read_value_rat`] for a count that may have a fraction, which is the result of
+/// expressions such as "$size/2" in some tag tables. An incomplete item is read as well if
+/// the data continues after `size`.
+///
+/// @perl Image::ExifTool::ReadValue
+pub(crate) fn read_value_count(
+    d: &[u8],
+    offset: i64,
+    format: &[u8],
+    count: Option<f64>,
+    size: Option<i64>,
+) -> ValueRat {
+    let items = match items(d, offset, format, count, size) {
         Ok(x) => x,
         Err(v) => return (v, None),
     };
-    let mut p = offset.max(0) as usize;
-    let Some((first, mut rat)) = read_one(d, p, format) else {
-        // handle undef/binary/string (also unsupported unicode/complex)
-        let mut v = substr(d, offset, count.saturating_mul(len));
-        // truncate string at null terminator if necessary
-        if format == b"string" {
-            if let Some(i) = v.iter().position(|&b| b == 0) {
-                v = &v[..i];
-            }
-        }
-        return (Sv::from(v), None);
+    let mut nums = match items {
+        Items::Numbers(n) => n,
+        Items::Bytes(b) => return (Sv::from(b), None),
     };
-    if count <= 1 {
-        return (first, rat);
-    }
-    let mut out = first.to_pstr().into_vec();
-    let mut rats = rat.take().map(PStr::into_vec);
-    while count > 1 {
-        count -= 1;
-        p += len as usize;
-        let Some((v, r)) = read_one(d, p, format) else { break };
+    let Some((first, mut rats)) = nums.next() else { return (Sv::Undef, None) };
+    let Some(second) = nums.next() else { return (first, rats) };
+    // join several numbers with spaces
+    let mut out = Vec::with_capacity(4 * nums.left.max(4));
+    first.append_to(&mut out);
+    let mut all = rats.take().map(PStr::into_vec);
+    for (v, r) in std::iter::once(second).chain(nums) {
         out.push(b' ');
-        out.extend_from_slice(&v.to_pstr());
-        if let (Some(all), Some(r)) = (&mut rats, r) {
+        v.append_to(&mut out);
+        if let (Some(all), Some(r)) = (&mut all, r) {
             all.push(b' ');
             all.extend_from_slice(&r);
         }
     }
-    (Sv::from(out), rats.map(PStr::from))
+    (Sv::from(out), all.map(PStr::from))
 }
 
 /// `ReadValue` in list context.
 pub fn read_values(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Vec<Sv> {
-    let format = format.as_ref();
-    let (len, count) = match value_count(d, offset, format, count, size) {
-        Ok(x) => x,
-        Err(v) => return vec![v],
-    };
-    if read_one(d, 0, format).is_none() {
-        return vec![read_value(d, offset, format, Some(count), size)];
+    match items(d, offset, format.as_ref(), count.map(|n| n as f64), size) {
+        Ok(Items::Numbers(n)) => n.map(|x| x.0).collect(),
+        Ok(Items::Bytes(b)) => vec![Sv::from(b)],
+        Err(v) => vec![v],
     }
-    let p = offset.max(0) as usize;
-    (0..count as usize).filter_map(|i| read_one(d, p + i * len as usize, format)).map(|x| x.0).collect()
 }
 
-/// Size of one item and number of items; or the value to return if there are none.
-fn value_count(
-    d: &[u8],
+/// What there is to read for `ReadValue`.
+enum Items<'a> {
+    Numbers(Numbers<'a>),
+    Bytes(&'a [u8]),
+}
+
+/// Iterator over the numbers in binary data.
+struct Numbers<'a> {
+    data: &'a [u8],
+    pos: usize,
+    len: usize,
+    left: usize,
+    format: NumFormat,
+}
+
+impl Iterator for Numbers<'_> {
+    type Item = (Sv, Option<PStr>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let end = self.pos.checked_add(self.len)?;
+        if self.left == 0 || end > self.data.len() {
+            return None;
+        }
+        let v = self.format.read(self.data, self.pos);
+        self.left -= 1;
+        self.pos = end;
+        Some(v)
+    }
+}
+
+/// Find the data for `ReadValue`, or the value to return if there isn't any.
+fn items<'a>(
+    d: &'a [u8],
     offset: i64,
     format: &[u8],
-    count: Option<i64>,
+    count: Option<f64>,
     size: Option<i64>,
-) -> Result<(i64, i64), Sv> {
+) -> Result<Items<'a>, Sv> {
     let mut len = format_size(format);
     if len == 0 {
         warn(format!("Unknown format {}", String::from_utf8_lossy(format)));
         len = 1;
     }
-    let size = size.unwrap_or(d.len() as i64 - offset);
+    let size = size.unwrap_or_else(|| (d.len() as i64).saturating_sub(offset));
     let mut count = match count {
-        Some(0) => return Err(Sv::Str(PStr::EMPTY)),
+        Some(n) if n == 0.0 => return Err(Sv::Str(PStr::EMPTY)),
         None if size < len => return Err(Sv::Str(PStr::EMPTY)),
-        None => size / len,
+        None => (size / len) as f64,
         Some(n) => n,
     };
     // make sure entry is inside data
-    if len.saturating_mul(count) > size {
-        count = size / len; // shorten count if necessary
-        if count < 1 {
+    if len as f64 * count > size as f64 {
+        if size < len {
             return Err(Sv::Undef); // return undefined if no data
         }
+        count = (size / len) as f64; // shorten count if necessary
     }
-    Ok((len, count))
+    Ok(match NumFormat::new(format) {
+        Some(format) => Items::Numbers(Numbers {
+            data: d,
+            pos: offset.at(),
+            len: len as usize,
+            left: count.max(1.0).ceil() as usize, // (one is read even if count is negative)
+            format,
+        }),
+        None => {
+            // handle undef/binary/string (also unsupported unicode/complex)
+            let mut v = substr(d, offset, (count * len as f64) as i64);
+            // truncate string at null terminator if necessary
+            if format == b"string" {
+                if let Some(i) = v.iter().position(|&b| b == 0) {
+                    v = &v[..i];
+                }
+            }
+            Items::Bytes(v)
+        }
+    })
 }
 
 #[cfg(test)]
@@ -476,5 +576,77 @@ mod tests {
         assert_eq!(read_values(&d, 0, "int32u", None, None).len(), 4);
         assert_eq!(round_float(0.000123456789, 3), "0.000123");
         assert_eq!(round_float(1.0 / 65536.0, 7), "1.525879e-05");
+    }
+
+    /// Results of `ReadValue` in Perl for unusual sizes and counts ("-" is undef).
+    #[test]
+    fn counts_and_sizes() {
+        set_order(Order::Big);
+        let d = [1, 2, 3, 4, 5];
+        let read = |f: &str, count: Option<f64>, size: Option<i64>| {
+            let v = read_value_count(&d, 0, f.as_bytes(), count, size).0;
+            if v.is_undef() { "-".to_string() } else { v.to_text() }
+        };
+        for (f, count, size, want) in [
+            // one more number is read if the count has a fraction, unless the data ends there
+            ("int16u", Some(2.5), Some(5), "258 772"),
+            ("int16u", Some(1.5), Some(5), "258 772"),
+            ("int16u", Some(0.5), Some(5), "258"),
+            ("int16s", Some(2.5), Some(5), "258 772"),
+            ("int16u", Some(-1.0), Some(5), "258"),
+            ("int16u", Some(-1.0), Some(1), "258"),
+            ("undef", Some(2.5), Some(5), "\x01\x02"),
+            ("undef", Some(-1.0), Some(5), "\x01\x02\x03\x04"),
+            ("string", Some(-2.0), Some(5), "\x01\x02\x03"),
+            ("unicode", Some(2.5), Some(5), "\x01\x02\x03\x04\x05"),
+            ("int32u", None, Some(3), ""),
+            ("int32u", None, None, "16909060"),
+            ("int32u", Some(2.0), Some(100), "16909060"),
+            ("int32u", Some(2.0), Some(3), "-"),
+            ("double", Some(1.0), Some(100), "-"),
+            ("int16u", Some(0.0), Some(5), ""),
+            ("int16u", Some(9.0), Some(4), "258 772"),
+        ] {
+            assert_eq!(read(f, count, size), want, "{f} {count:?} {size:?}");
+        }
+        assert_eq!(read_value(b"ab\0cd", 0, "utf8", None, None).to_text(), "ab\0cd");
+        assert_eq!(read_values(&d, 0, "int16u", Some(9), None).len(), 2);
+        assert_eq!(read_values(&d, 0, "undef", None, None).len(), 1);
+        assert!(read_value(&d, i64::MAX, "int8u", Some(1), Some(1)).is_undef());
+    }
+
+    /// Results of `ReadValue` in Perl for all formats.
+    #[test]
+    fn number_formats() {
+        set_order(Order::Big);
+        let ext = |hi: u16, sig: u64| [&hi.to_be_bytes()[..], &sig.to_be_bytes()].concat();
+        let one = 1u64 << 63;
+        for (f, d, want) in [
+            ("int16uRev", vec![b'a', b'b', 0, b'c'], "25185 25344"),
+            ("int32uRev", vec![b'a', b'b', 0, b'c'], "1660969569"),
+            ("int64u", vec![255; 8], "18446744073709551615"),
+            ("int64s", vec![255, 255, 255, 255, 255, 255, 255, 254], "-2"),
+            ("fixed64s", vec![255, 255, 255, 255, 255, 255, 255, 254], "-5e-10"),
+            ("fixed64s", vec![0; 8], "0"),
+            ("float", vec![0x7f, 0xc0, 0, 0, 0xff, 0x80, 0, 0, 0x80, 0, 0, 0], "NaN -Inf 0"),
+            ("float", vec![0, 0, 0, 1, 0x40, 0x49, 0x0f, 0xdb], "1.40129846432482e-45 3.14159274101257"),
+            ("double", vec![0x40, 0x49, 0x0f, 0xdb, 0, 0, 0, 0], "50.1238708496094"),
+            ("extended", ext(0x3fff, one), "1"),
+            ("extended", ext(0xbfff, 3 << 62), "-1.5"),
+            ("extended", ext(1, one), "0"),
+            ("extended", ext(0x7fff, one), "Inf"),
+            ("extended", ext(0x3c0e, one), "1.8227805048891e-304"),
+            ("extended", ext(0x43fe, u64::MAX), "Inf"),
+            ("fixed16s", vec![255, 255], "-0.004"),
+            ("fixed32s", vec![255; 4], "-2e-05"),
+            ("fixed32s", vec![0; 4], "0"),
+            ("fixed32u", vec![0, 1, 0x80, 0], "1.5"),
+            ("rational32s", vec![0, 2, 0, 3, 255, 255, 255, 254, 0, 0, 0, 3], "0.6666667 0.5 0"),
+            ("rational32u", vec![0, 2, 0, 3, 255, 255, 255, 254, 0, 0, 0, 3], "0.6666667 1.000015 0"),
+        ] {
+            assert_eq!(read_value(&d, 0, f, None, None).to_text(), want, "{f} {d:?}");
+        }
+        let (v, r) = read_value_rat(&[0, 0, 0, 2, 0, 0, 0, 3, 255, 255, 255, 254, 0, 0, 0, 3], 0, "rational64s", None, None);
+        assert_eq!((v.to_text(), r.unwrap()), ("0.6666666667 -0.6666666667".into(), "2/3 -2/3".into()));
     }
 }

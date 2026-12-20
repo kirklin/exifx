@@ -3,14 +3,13 @@
 
 use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_order, toggle_byte_order};
 use super::dirinfo::{DirInfo, Parms};
-use super::table::{add_tag_to_table, get_tag_table, Table};
-use super::tag::{Conv, Groups, TagId, TagInfo, TagRef};
+use super::table::{add_tag_to_table, get_tag_table, shared_groups, Table};
+use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{addr, globals, ExifTool};
 use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::Vars;
 use crate::perl::{warn, PStr, Sv};
-use std::rc::Rc;
 
 /// What [`ExifTool::found_tag`] accepts: a definition, or the name of a tag.
 pub enum TagArg<'a> {
@@ -61,7 +60,7 @@ impl ExifTool {
         let (info, mut tag, table) = match tag.into() {
             TagArg::Info(t) => {
                 let name = t.name();
-                if name.is_empty() {
+                if !name.truthy() {
                     warn("No tag name\n");
                     return None;
                 }
@@ -74,7 +73,7 @@ impl ExifTool {
                     // make temporary definition if tag doesn't exist in Extra
                     // (not advised to do this since the tag won't show in list)
                     let t = TagInfo::new(&name);
-                    t.set_groups(Rc::new(Groups::from_sv(&pdata!("ExifTool.pm/allGroupsExifTool").to_sv())));
+                    t.set_groups(shared_groups(pdata!("ExifTool.pm/allGroupsExifTool")));
                     t.into_ref()
                 });
                 if self.verbose() != 0 {
@@ -91,7 +90,7 @@ impl ExifTool {
                 priority = Some(0);
             }
         }
-        let set = |g: Option<PStr>| g.filter(|g| !g.is_empty() && *g != "0");
+        let set = |g: Option<PStr>| g.filter(PStr::truthy);
         let mut grps = [
             set(g0).or_else(|| self.set_group0.clone()),
             set(g1).or_else(|| self.set_group1.clone()),
@@ -172,7 +171,7 @@ impl ExifTool {
             // add to list if there is an active list for this tag
             if let Some(key) = self.list_tags.get(&id).cloned() {
                 tag = key; // use key from previous list tag
-                if self.no_list {
+                if self.no_list.is_some() {
                     // accumulate list in TAG_EXTRA "NoList" element
                     let old = self.value.get(&tag).cloned().unwrap_or_default();
                     let extra = self.tag_extra.entry(tag.clone()).or_default();
@@ -262,7 +261,7 @@ impl ExifTool {
         }
         // remember this definition if we will be accumulating values in a list
         // (but don't override earlier list if this may be deleted by NoListDel flag)
-        if info.is_list() && !self.no_list && !no_list_del {
+        if info.is_list() && self.no_list != Some(true) && !no_list_del {
             self.list_tags.insert(id, tag.clone());
         }
         // validate tag if requested (but only for simple values, because this could
@@ -382,7 +381,7 @@ impl ExifTool {
                 return None;
             }
             let d = data_pt.clone().unwrap_or_default();
-            let set = |f: Option<PStr>| f.filter(|f| !f.is_empty());
+            let set = |f: Option<PStr>| f.filter(PStr::truthy);
             format = set(info.format()).or_else(|| set(table.format()));
             if format.is_none() {
                 format = pfmt.clone().filter(|f| super::binary::format_size(f) != 0);
@@ -391,7 +390,7 @@ impl ExifTool {
                 None => val = Sv::Str(d.substr(start, size)),
                 Some(f) => {
                     let old = byte_order();
-                    if let Some(o) = info.str("ByteOrder") {
+                    if let Some(o) = set(info.str("ByteOrder")) {
                         set_byte_order(&o);
                     }
                     (val, rational) = read_value_rat(&d, start, f, info.count(), Some(size));
@@ -439,12 +438,12 @@ impl ExifTool {
                 vars.set("valuePtr", 0);
                 let off = self.eval_int(e, &mut vars);
                 start += off;
-                len = len.map(|n| n - off);
+                len = Some(len.unwrap_or(0) - off);
             }
             // process subdirectory information
             let data = data_pt.unwrap_or_default();
             let mut dir = DirInfo {
-                dir_name: sub.dir_name.clone().or_else(|| info.name_opt()),
+                dir_name: sub.dir_name.clone().filter(PStr::truthy).or_else(|| info.name_opt()),
                 data_len: Some(data.len() as i64),
                 data_pt: Some(data.clone()),
                 data_pos: parms.data_pos,

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Processing directories: finding tag definitions and reading binary tables.
+//! Processing directories and finding tag definitions.
 
-use super::binary::{byte_order, format_size, get16u, get32u, get8u, read_value_rat, set_order};
-use super::dirinfo::{DirInfo, Parms};
-use super::table::{add_tag_to_table, get_tag_table, make_description, Table};
+use super::binary::{byte_order, set_order};
+use super::dirinfo::DirInfo;
+use super::table::{add_tag_to_table, is_special, make_description, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{globals, registry, ExifTool};
 use crate::perl::eval::Vars;
 use crate::perl::{warn, CodeRef, PStr, Sv};
-use rustc_hash::FxHashMap;
 
 /// Result of looking up a tag that may have a `Condition`.
 #[derive(Clone)]
@@ -45,7 +44,7 @@ impl ExifTool {
             .or_else(|| table.process_proc())
             .unwrap_or_else(|| registry::find_code("Image::ExifTool::Exif::ProcessExif"));
         // set directory name from default group0 name if not done already
-        let name = match dir.dir_name.clone().filter(|n| !n.is_empty()) {
+        let name = match dir.dir_name.clone().filter(PStr::truthy) {
             Some(n) => n,
             None => {
                 let g0 = table.group(0);
@@ -59,7 +58,7 @@ impl ExifTool {
         // guard against cyclical recursion into the same directory
         // (directories don't overlap if the length is zero)
         if let (Some(start), Some(pos), true) = (dir.dir_start, dir.data_pos, dir.dir_len != Some(0)) {
-            let addr = start + pos + dir.base() + self.base;
+            let addr = [pos, dir.base(), self.base].iter().fold(start, |a, b| a.wrapping_add(*b));
             if let Some(prev) = self.processed.get(&addr).cloned() {
                 if !dir.flag("NotDup") {
                     self.warn(format!("{name} pointer references previous {prev} directory"));
@@ -123,7 +122,7 @@ impl ExifTool {
         let entry = table.entry(id);
         for info in entry.iter().flat_map(|e| e.iter()) {
             if let Some(cond) = info.condition() {
-                if val.is_none() && uses_value(&cond.src) {
+                if val.is_none() && cond.uses_value() {
                     return TagLookup::NeedValue;
                 }
                 let mut vars = Vars::new();
@@ -156,503 +155,88 @@ impl ExifTool {
             }
             return TagLookup::Found(info.clone());
         }
+        if entry.is_none() && matches!(id, TagId::Str(s) if is_special(s)) {
+            // (hopefully this won't happen)
+            warn(format!("Tag {id} conflicts with internal ExifTool variable in {}\n", table.name()));
+        }
         // generate information for unknown tags (numerical only) if required
-        // (Note: nothing is generated if there is a definition with a false condition,
-        //  since $tagInfo is still set to the last one in that case)
-        let known = entry.is_some_and(|e| !e.as_slice().is_empty());
-        if let (false, TagId::Int(n @ 0..), false) = (known, id, self.no_unknown) {
-            if self.options.unknown.truthy() || self.options.verbose.truthy() || self.html_dump.is_some() {
-                let conv = table.print_conv().or_else(|| {
-                    // limit length of printout (can be very long)
-                    Some(Conv::Code(registry::find_code("Image::ExifTool::LimitLongValues")))
-                });
-                let hex = format!("0x{n:04x}");
-                let prefix = table.tag_prefix();
-                let t = TagInfo::new(format!("{prefix}_{hex}"));
-                t.set_description(make_description(&prefix, Some(hex.as_bytes())));
-                t.set_unknown(1);
-                t.set_writable("0"); // can't write unknown tags
-                t.set_print_conv(conv);
-                t.set_added_unknown(1);
-                // add tag information to table
-                return TagLookup::Found(add_tag_to_table(table, id, t, false));
-            }
+        // (also if there are definitions, but none with a true condition)
+        if !self.no_unknown
+            && id.is_digits()
+            && (self.options.unknown.truthy() || self.options.verbose.truthy() || self.html_dump.is_some())
+        {
+            return TagLookup::Found(unknown_tag(table, id));
         }
         TagLookup::None
     }
-
-    /// Read a table of values at fixed positions.
-    ///
-    /// @perl Image::ExifTool::ProcessBinaryData
-    pub fn process_binary_data(&mut self, dir: &mut DirInfo, table: Table) -> i64 {
-        let data = dir.data();
-        let data_len = data.len() as i64;
-        let dir_start = dir.start();
-        let max_len = data_len - dir_start;
-        let base = dir.base();
-        let data_pos = dir.pos();
-        let mut verbose = self.verbose();
-        let unknown = self.unknown();
-        let size = dir.dir_len.filter(|&s| s <= max_len).unwrap_or(max_len);
-        // get default format ('int8u' unless specified)
-        let mut default_format = table.format().filter(|f| !f.is_empty()).unwrap_or(PStr::from_static(b"int8u"));
-        let mut increment = format_size(&default_format);
-        if increment == 0 {
-            warn(format!("Unknown format {default_format}\n"));
-            default_format = PStr::from_static(b"int8u");
-            increment = 1;
-        }
-        // prepare list of tag numbers to extract
-        let mut top_index = 0;
-        let tags: Vec<TagId> = if let (true, Some(first)) = (unknown > 1, table.first_entry()) {
-            // scan through entire binary table
-            // (but don't create a stupid number of tags if data is huge)
-            top_index = size.min(65536) / increment;
-            let mut tags: Vec<TagId> = (first..top_index).map(TagId::Int).collect();
-            // add in floating point tag ID's if they exist
-            let frac: Vec<TagId> = table.keys().into_iter().filter(|k| k.to_pstr().contains(&b'.')).collect();
-            if !frac.is_empty() {
-                tags.extend(frac);
-                tags.sort_by(|a, b| a.num().total_cmp(&b.num()));
-            }
-            tags
-        } else if let Some(l) = dir.get("DataMember").as_list() {
-            verbose = 0; // no verbose output of extracted values when writing
-            l.iter().map(TagId::from).collect()
-        } else if dir.flag("MixedTags") {
-            // process sorted integer-ID tags only
-            table.sorted_keys().into_iter().filter(|k| matches!(k, TagId::Int(0..))).collect()
-        } else {
-            // extract known tags in numerical order
-            let mut tags = table.keys();
-            let order = |k: &TagId| if k.num() < 0.0 { k.num() + 1e9 } else { k.num() };
-            tags.sort_by(|a, b| order(a).total_cmp(&order(b)));
-            tags
-        };
-        if verbose != 0 {
-            self.verbose_dir_order("BinaryData", None, Some(size));
-        }
-        // avoid creating unknown tags for tags that fail condition if Unknown is 1
-        self.no_unknown = unknown < 2;
-        let mut vals: FxHashMap<TagId, Sv> = FxHashMap::default();
-        let mut next_index = 0f64;
-        let mut var_size = 0i64;
-        let want_var = dir.get("VarFormatData");
-        let save_bin = self.options.save_bin.truthy();
-        for id in tags {
-            let index = id.num();
-            let mut save_next = None;
-            let mut was_var = false;
-            let mut rational = None;
-            let mut bin_val = None;
-            let mut val = Sv::Undef;
-            let info = if table.contains(&id) {
-                let info = match self.find_tag_info(table, &id, None, None, None) {
-                    TagLookup::Found(t) => t,
-                    TagLookup::None => continue,
-                    TagLookup::NeedValue => {
-                        // offset of value relative to directory start (or ignore if negative)
-                        let mut entry = index.trunc() as i64 * increment + var_size;
-                        if entry < 0 {
-                            entry += size;
-                        }
-                        if entry < 0 || entry >= size {
-                            continue;
-                        }
-                        let v = Sv::Str(data.substr(entry + dir_start, (size - entry).min(128)));
-                        match self.find_tag_info(table, &id, Some(&v), None, None).found() {
-                            Some(t) => t,
-                            None => continue,
-                        }
-                    }
-                };
-                if info.unknown() != 0 && (info.unknown() > unknown || index < next_index) {
-                    continue;
-                }
-                info
-            } else if let (true, TagId::Int(i)) = (top_index != 0, &id) {
-                // (tags at negative indices are relative to the end)
-                let i = *i;
-                if table.contains(i - top_index) {
-                    match self.get_tag_info(table, i - top_index) {
-                        Some(t) => t,
-                        None => continue,
-                    }
-                } else {
-                    // don't generate unknown tags in binary tables unless Unknown > 1
-                    if unknown <= 1 || index < next_index {
-                        continue; // (skip if data already used)
-                    }
-                    match self.get_tag_info(table, i) {
-                        Some(t) => {
-                            t.set_unknown(2); // set unknown to 2 for binary unknowns
-                            t
-                        }
-                        None => continue,
-                    }
-                }
-            } else {
-                continue;
-            };
-            // get relative offset of this entry
-            let mut entry = index.trunc() as i64 * increment + var_size;
-            // allow negative indices to represent bytes relative to end
-            if entry < 0 {
-                entry += size;
-                if entry < 0 {
-                    continue;
-                }
-            }
-            let mut more = size - entry;
-            if more <= 0 {
-                break; // all done if we have reached the end of data
-            }
-            let mut count = 1i64;
-            let mut format = match info.format().filter(|f| !f.is_empty()) {
-                None => default_format.clone(),
-                Some(f) if f == "string" => {
-                    // string with no specified count runs to end of block
-                    count = more;
-                    f
-                }
-                Some(f) if f == "pstring" => {
-                    count = get8u(&data, entry + dir_start);
-                    entry += 1;
-                    more -= 1;
-                    "string".into()
-                }
-                Some(f) => f,
-            };
-            if format_size(&format) == 0 {
-                if let Some((f, expr)) = split_count(&format) {
-                    // handle format count field
-                    let expr = PStr::from(expr);
-                    let mut vars = Vars::new();
-                    vars.set_hash("val", vals.iter().map(|(k, v)| (k.to_pstr(), v.clone())).collect());
-                    vars.set("size", size);
-                    vars.set("varSize", var_size);
-                    format = PStr::from(f);
-                    match self.eval_src(&expr, &mut vars) {
-                        Ok(v) => count = v.to_int(),
-                        Err(e) => {
-                            warn(format!("Format {}: {e}", info.name()));
-                            continue;
-                        }
-                    }
-                    if count < 0 {
-                        continue;
-                    }
-                    // allow a variable-length value of any format
-                    // (note: the next incremental index points to data immediately after
-                    //  this value, regardless of the size of this value, even if it is zero)
-                    if let Some(f) = format.strip_prefix(b"var_") {
-                        format = PStr::from(f);
-                        var_size += count * format_size(&format).max(1) - increment;
-                        was_var = true;
-                        // save variable size data if required for writing
-                        save_var(&want_var, &id, var_size, &format, false);
-                        // don't extract value if large and we wanted it just to get
-                        // the variable-format information when writing
-                        if info.flag("LargeTag") && want_var.is_array() {
-                            continue;
-                        }
-                    }
-                } else if let Some(f) = format.clone().strip_prefix(b"var_") {
-                    // handle variable-length string formats
-                    format = PStr::from(f);
-                    let mut n: Option<i64> = None;
-                    let at = |e: i64| data.get((e + dir_start).max(0) as usize..).unwrap_or(&[]);
-                    match f {
-                        b"ustring" => {
-                            n = at(entry).as_chunks::<2>().0.iter().position(|c| *c == [0, 0]).map(|i| i as i64 * 2 + 2);
-                            var_size -= 2; // (count includes base size of 2 bytes)
-                        }
-                        b"pstring" => {
-                            n = Some(get8u(&data, entry + dir_start));
-                            entry += 1;
-                            more -= 1;
-                        }
-                        b"pstr32" | b"ustr32" => {
-                            if more < 4 {
-                                break;
-                            }
-                            let c = get32u(&data, entry + dir_start);
-                            n = Some(if f == b"ustr32" { c * 2 } else { c });
-                            entry += 4;
-                            more -= 4;
-                            next_index += 4.0 / increment as f64; // (increment next index for int32u)
-                        }
-                        b"int16u" => {
-                            // int16u size of binary data to follow
-                            if more < 2 {
-                                break;
-                            }
-                            n = Some(get16u(&data, entry + dir_start) + 2);
-                            var_size -= 2; // (count includes size word)
-                            format = "undef".into();
-                        }
-                        b"ue7" => {
-                            let (v, c) = crate::formats::bpg::get_ue7(&data, entry + dir_start);
-                            if v.is_undef() {
-                                break;
-                            }
-                            val = v;
-                            n = Some(c);
-                            var_size -= 1; // (count includes base size of 1 byte)
-                        }
-                        _ => {
-                            if let Some(i) = at(entry).iter().position(|&b| b == 0) {
-                                n = Some(i as i64 + 1);
-                                var_size -= 1; // (count includes base size of 1 byte)
-                            }
-                        }
-                    }
-                    count = n.filter(|&n| n <= more).unwrap_or(more);
-                    var_size += count; // shift subsequent indices
-                    if val.is_undef() {
-                        let mut v = data.substr(entry + dir_start, count);
-                        if f == b"ustring" || f == b"ustr32" {
-                            v = self.decode(&v, "UTF16");
-                        }
-                        if format != "undef" {
-                            // truncate at null
-                            let n = v.iter().position(|&b| b == 0).unwrap_or(v.len());
-                            v = v.slice(..n);
-                        }
-                        val = Sv::Str(v);
-                    }
-                    if save_bin {
-                        bin_val = Some(data.substr(entry + dir_start, count));
-                    }
-                    was_var = true;
-                    // save variable size data if required for writing
-                    save_var(&want_var, &id, var_size, &format, false);
-                }
-            }
-            // hook to allow format, etc to be set dynamically
-            let mut off_adj = None;
-            if let Some(hook) = info.str("Hook") {
-                let old_var = var_size;
-                let mut vars = Vars::new();
-                vars.set("format", &format);
-                vars.set("varSize", var_size);
-                vars.set("size", size);
-                vars.set_ref("dataPt", Sv::Str(data.clone()));
-                vars.set("pos", entry + dir_start);
-                let _ = self.eval_src(&hook, &mut vars);
-                format = vars.get("format").to_pstr();
-                var_size = vars.get("varSize").to_int();
-                // save variable size data if required for writing (in case changed by Hook)
-                if want_var.is_array() {
-                    save_var(&want_var, &id, var_size, &format, was_var); // (removes previous entry)
-                } else if var_size != old_var && verbose > 2 {
-                    let sign = if var_size < 0 { '-' } else { '+' };
-                    off_adj = Some(format!(
-                        "{}[offsets adjusted by {sign}0x{:04x} after 0x{:04x} {}]\n",
-                        self.indent,
-                        var_size.abs(),
-                        index as i64,
-                        info.name()
-                    ));
-                }
-            }
-            if unknown > 1 && !info.flag("LookAhead") {
-                // calculate next valid index for unknown tag
-                let mut ni = index.trunc();
-                if !was_var {
-                    ni += (format_size(&format).max(1) * count) as f64 / increment as f64;
-                }
-                save_next = Some(next_index);
-                if next_index <= ni {
-                    next_index = ni;
-                }
-            }
-            // allow large tags to be excluded from extraction
-            // (provides a work-around for some tight memory situations)
-            if info.flag("LargeTag") && self.excl_tag_lookup.contains(&info.name().to_ascii_lowercase()[..]) {
-                continue;
-            }
-            // read value now if necessary
-            let subdir = info.sub_dir();
-            let mut mask = 0;
-            if val.is_undef() || subdir.is_some() {
-                (val, rational) = read_value_rat(&data, entry + dir_start, &format, Some(count), Some(more));
-                if val.is_undef() {
-                    continue;
-                }
-                mask = info.mask().unwrap_or(0);
-                if mask != 0 {
-                    val = Sv::Int((val.to_int() & mask) >> info.bit_shift().unwrap_or(0));
-                }
-            }
-            if verbose != 0 && info.hidden().unwrap_or(0) == 0 {
-                let len = if subdir.is_none() || info.format().is_some() {
-                    (count * format_size(&format).max(1)).min(more)
-                } else {
-                    more
-                };
-                let mut extra = if mask != 0 { format!(", mask 0x{mask:02x}") } else { String::new() };
-                if index != entry as f64 {
-                    extra += &format!(", offset 0x{entry:04x}");
-                }
-                let p = Parms {
-                    table: Some(table),
-                    value: Some(val.clone()),
-                    data_pt: Some(data.clone()),
-                    size: Some(len),
-                    start: entry + dir_start,
-                    addr: Some(entry + dir_start + base + data_pos),
-                    format: Some(format.clone()),
-                    count: Some(count),
-                    extra: Some(extra.into()),
-                    ..Parms::default()
-                };
-                self.verbose_info(Some(&id), Some(&info), &p);
-            }
-            if let Some(m) = off_adj {
-                self.vprint(2, m);
-            }
-            // parse nested BinaryData directories
-            if let Some(sub) = subdir {
-                let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { continue };
-                let mut len;
-                // use specified subdirectory length if given
-                if info.format().is_some() && format_size(&format) != 0 {
-                    len = (count * format_size(&format)).min(more);
-                } else {
-                    len = more; // directory size is all of remaining data
-                    if sub_table.process_proc().is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData")) {
-                        // the rest of the data will be printed in the subdirectory
-                        next_index = size as f64 / increment as f64;
-                    }
-                }
-                let mut sub_base = base;
-                if let Some(e) = &sub.base {
-                    let mut vars = Vars::new();
-                    vars.set("start", entry + dir_start + data_pos);
-                    vars.set("base", base);
-                    sub_base = self.eval_int(e, &mut vars) + base;
-                }
-                let mut start;
-                let mut not_dup = false;
-                match &sub.start {
-                    Some(e) if e.src.contains(&b'$') => {
-                        // ignore directories with a zero offset (ie. missing Nikon ShotInfo entries)
-                        if !val.truthy() {
-                            continue;
-                        }
-                        let mut vars = Vars::new();
-                        vars.set("val", val.clone());
-                        vars.set("dirStart", dir_start);
-                        start = self.eval_int(e, &mut vars);
-                        if start < dir_start || start > data_len {
-                            continue;
-                        }
-                        len = sub.get("DirLen").to_int();
-                        if len == 0 || len > data_len - start {
-                            len = data_len - start;
-                        }
-                    }
-                    e => {
-                        start = e.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
-                        start += dir_start + entry;
-                        not_dup = true;
-                    }
-                }
-                let mut d = DirInfo {
-                    data_pt: Some(data.clone()),
-                    data_pos: Some(data_pos),
-                    data_len: Some(data_len),
-                    dir_start: Some(start),
-                    dir_len: Some(len),
-                    base: Some(sub_base),
-                    ..DirInfo::default()
-                };
-                if not_dup {
-                    d.set("NotDup", 1);
-                }
-                self.no_unknown = false;
-                self.process_directory_with(&mut d, sub_table, sub.process_proc.as_ref());
-                self.no_unknown = unknown < 2;
-                continue;
-            }
-            if let Some(e) = info.str("IsOffset").filter(|e| *e != "3" && *e != "0") {
-                let mut vars = Vars::new();
-                vars.set("val", val.clone());
-                vars.set("et", Sv::Et);
-                if self.eval_src(&e, &mut vars).is_ok_and(|r| r.truthy()) {
-                    val = crate::perl::num::add(&val, &Sv::Int(base + self.base));
-                }
-            }
-            vals.insert(id.clone(), val.clone());
-            let old_base = self.base;
-            if info.flag("SetBase") {
-                self.base += base;
-            }
-            let key = self.found_tag(&info, val);
-            self.base = old_base;
-            match key {
-                Some(k) => {
-                    if rational.is_some() || bin_val.is_some() {
-                        let x = self.tag_extra.entry(k).or_default();
-                        if rational.is_some() {
-                            x.rational = rational;
-                        }
-                        if bin_val.is_some() {
-                            x.bin_val = bin_val;
-                        }
-                    }
-                }
-                // don't increment nextIndex if we didn't extract a tag
-                None => next_index = save_next.unwrap_or(next_index),
-            }
-        }
-        self.no_unknown = false;
-        1
-    }
 }
 
-/// `$condition =~ /\$(valPt|format|count)\b/`
-fn uses_value(src: &[u8]) -> bool {
-    src.iter().enumerate().filter(|(_, b)| **b == b'$').any(|(i, _)| {
-        ["valPt", "format", "count"].iter().any(|n| {
-            src[i + 1..]
-                .strip_prefix(n.as_bytes())
-                .is_some_and(|r| !r.first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'))
-        })
-    })
-}
-
-/// Split "int8u[$val{3}]" into the format and count expression.
-pub(crate) fn split_count(format: &[u8]) -> Option<(&[u8], &[u8])> {
-    let end = format.iter().rposition(|&b| b == b']')?;
-    let start = format[..end].iter().rposition(|&b| b == b'[')?;
-    Some((&format[..start], &format[start + 1..end]))
-}
-
-/// Add an entry to the `VarFormatData` list of `$dirInfo`, optionally replacing the
-/// last one.
-fn save_var(list: &Sv, id: &TagId, size: i64, format: &PStr, replace: bool) {
-    if let Sv::Array(a) = list {
-        let mut a = a.borrow_mut();
-        if replace {
-            a.pop();
-        }
-        a.push(Sv::list(vec![id.to_sv(), Sv::Int(size), Sv::Str(format.clone())]));
-    }
+/// Definition for a tag that isn't in the table.
+fn unknown_tag(table: Table, id: &TagId) -> TagRef {
+    let conv = table.print_conv().unwrap_or_else(|| {
+        // limit length of printout (can be very long)
+        Conv::Code(registry::find_code("Image::ExifTool::LimitLongValues"))
+    });
+    let hex = id.to_hex();
+    let prefix = table.tag_prefix();
+    let t = TagInfo::new(format!("{prefix}_{hex}"));
+    t.set_description(make_description(&prefix, Some(hex.as_bytes())));
+    t.set_unknown(1);
+    t.set_writable("0"); // can't write unknown tags
+    t.set_print_conv(Some(conv));
+    t.set_added_unknown(1);
+    // add tag information to table
+    add_tag_to_table(table, id, t, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::taginfo;
+
+    /// Unknown tags are generated even if there is a definition for the ID, unless one of its
+    /// conditions is true.
+    #[test]
+    fn unknown_tags() {
+        let t = Table::new("Image::ExifTool::Test::Dirs");
+        t.set("TAG_PREFIX", "Dirs");
+        let tag = taginfo! { "Name" => "Conditional", "Condition" => "0" };
+        t.insert(5, tag.into_ref());
+        t.insert(6, taginfo! { "Name" => "Unknown6", "Unknown" => 1 }.into_ref());
+        let mut et = ExifTool::new();
+        for id in ["5", "6", "7", "012"] {
+            assert!(et.get_tag_info(t, id).is_none(), "{id}");
+        }
+        et.options.unknown = Sv::Int(1);
+        let names = [("5", "Dirs_0x0005"), ("6", "Unknown6"), ("7", "Dirs_0x0007"), ("012", "Dirs_0x000c")];
+        for (id, name) in names {
+            assert_eq!(et.get_tag_info(t, id).unwrap().name(), name);
+        }
+        for id in ["-1", "1.5", "x", ""] {
+            assert!(et.get_tag_info(t, id).is_none(), "{id}");
+        }
+        // the definition with a condition is still there, the others were added
+        assert_eq!(t.info(5).unwrap().name(), "Conditional");
+        assert_eq!(t.info(7).unwrap().description().unwrap(), "Dirs 0x0007");
+        et.no_unknown = true;
+        assert!(et.get_tag_info(t, 8).is_none());
+        assert!(et.get_tag_info(t, 7).is_some());
+    }
 
     #[test]
-    fn condition_variables() {
-        assert!(uses_value(b"$$valPt =~ /^x/"));
-        assert!(uses_value(b"$count == 3"));
-        assert!(!uses_value(b"$$self{Model} =~ /x/ and $counter"));
-        assert_eq!(split_count(b"int8u[$val{3}]"), Some((&b"int8u"[..], &b"$val{3}"[..])));
-        assert_eq!(split_count(b"string[$size-4]"), Some((&b"string"[..], &b"$size-4"[..])));
-        assert_eq!(split_count(b"int16u"), None);
+    fn directories_are_processed_once() {
+        let t = Table::new("Image::ExifTool::Test::Dirs2");
+        t.set("GROUPS", crate::groups!(0 => "APP2", 1 => "Special", 2 => "Other"));
+        t.set("PROCESS_PROC", "Image::ExifTool::ProcessBinaryData");
+        let mut et = ExifTool::new();
+        et.init();
+        let dir = |len| DirInfo { data_pos: Some(100), dir_len: len, ..DirInfo::from_data(b"abcd") };
+        assert_eq!(et.process_directory(&mut dir(None), t), 1);
+        assert_eq!(et.process_directory(&mut dir(None), t), 0);
+        assert_eq!(et.value[&b"Warning"[..]].to_text(), "Special pointer references previous Special directory");
+        // (empty directories may overlap others)
+        assert_eq!(et.process_directory(&mut dir(Some(0)), t), 1);
+        assert_eq!(et.process_directory(&mut dir(Some(2)).with("NotDup", 1), t), 1);
+        assert!(et.path.is_empty() && et.dir_name.is_none());
     }
 }

@@ -555,10 +555,10 @@ impl GroupReader {
             // (there is no possibility of double-processing a MIE directory)
             et.processed.clear();
             et.set_group1 = None;
-            et.no_list = false;
+            et.no_list = None;
             et.process_directory_with(&mut dir, sub_table, sub.process_proc.as_ref());
             et.set_group1 = Some(self.grp1.as_str().into());
-            et.no_list = true;
+            et.no_list = Some(true);
             return;
         }
         let is_text = format.starts_with("utf") || format.starts_with("string");
@@ -1257,7 +1257,7 @@ pub fn process_mie(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     }
     let result = process_documents(et, &raf, dir.out_file.as_ref(), is_trailer);
     if let Ok(()) | Err(-1) = result {
-        et.no_list = false;
+        et.no_list = None;
         et.delete("MIE_COUNT");
         et.set_group1 = None;
     }
@@ -1353,7 +1353,7 @@ fn process_documents(et: &mut ExifTool, raf: &Raf, out: Option<&OutFile>, is_tra
         if num_docs == 0 {
             // this is a valid MIE file (unless a trailer on another file)
             et.set_file_type();
-            et.no_list = true; // handle lists ourself
+            et.no_list = Some(true); // handle lists ourself
             et.set("MIE_COUNT", Sv::hash(Hv::new()));
         }
         num_docs += 1;

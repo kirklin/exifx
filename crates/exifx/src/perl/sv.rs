@@ -147,10 +147,8 @@ impl Sv {
     pub fn ref_type(&self) -> &'static str {
         match self {
             Sv::Undef | Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) | Sv::Str(_) => "",
-            Sv::Ref(r) => match &*r.borrow() {
-                Sv::Ref(_) => "REF",
-                _ => "SCALAR",
-            },
+            Sv::Ref(r) if r.borrow().is_ref() => "REF",
+            Sv::Ref(_) => "SCALAR",
             Sv::Array(_) => "ARRAY",
             Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) => "HASH",
             Sv::Code(_) => "CODE",
@@ -169,8 +167,35 @@ impl Sv {
             Sv::Int(i) => PStr::from(num::fmt_int(*i)),
             Sv::Uint(u) => PStr::from(u.to_string()),
             Sv::Num(n) => PStr::from(num::fmt_num(*n)),
+            Sv::Regex(r) => r.to_pstr(),
+            Sv::Et | Sv::EtObj(_) => PStr::from(format!("Image::ExifTool=HASH(0x{:x})", self.addr())),
             other => PStr::from(format!("{}(0x{:x})", other.ref_type(), other.addr())),
         }
+    }
+
+    /// Append the string value to a buffer: `$buff .= $val`.
+    pub fn append_to(&self, out: &mut Vec<u8>) {
+        use std::io::Write;
+        // (writing to a vector can't fail)
+        let _ = match self {
+            Sv::Undef => Ok(()),
+            Sv::Str(s) => out.write_all(s),
+            Sv::Int(i) => write!(out, "{i}"),
+            Sv::Uint(u) => write!(out, "{u}"),
+            other => out.write_all(&other.to_pstr()),
+        };
+    }
+
+    /// `join($sep, @$items)`
+    pub fn join<'a>(sep: impl AsRef<[u8]>, items: impl IntoIterator<Item = &'a Sv>) -> PStr {
+        let mut out = Vec::new();
+        for (i, v) in items.into_iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(sep.as_ref());
+            }
+            v.append_to(&mut out);
+        }
+        out.into()
     }
 
     /// Stringification as lossy UTF-8 text, for messages and names.
@@ -416,5 +441,40 @@ impl From<Vec<Sv>> for Sv {
 impl<T: Into<Sv>> From<Option<T>> for Sv {
     fn from(v: Option<T>) -> Sv {
         v.map_or(Sv::Undef, Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn types_and_strings() {
+        assert_eq!(Sv::bin("x").ref_type(), "SCALAR");
+        assert_eq!(Sv::new_ref(Sv::Undef).ref_type(), "SCALAR");
+        assert_eq!(Sv::new_ref(Sv::list(vec![])).ref_type(), "REF");
+        assert_eq!(Sv::new_ref(Sv::bin("x")).ref_type(), "REF");
+        assert!(Sv::list(vec![]).to_text().starts_with("ARRAY(0x"));
+        assert!(Sv::Et.to_text().starts_with("Image::ExifTool=HASH(0x"));
+        for (v, truth) in [
+            (Sv::Undef, false),
+            (Sv::from(""), false),
+            (Sv::from("0"), false),
+            (Sv::from("0.0"), true),
+            (Sv::from("00"), true),
+            (Sv::from(" "), true),
+            (Sv::Num(-0.0), false),
+            (Sv::Num(f64::NAN), true),
+            (Sv::bin(""), true),
+        ] {
+            assert_eq!(v.truthy(), truth, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn joining() {
+        let l = [Sv::Int(-1), Sv::Uint(u64::MAX), Sv::Num(0.1), Sv::Undef, Sv::from("x")];
+        assert_eq!(Sv::join(" ", &l), "-1 18446744073709551615 0.1  x");
+        assert_eq!(Sv::join(", ", &[]), "");
     }
 }

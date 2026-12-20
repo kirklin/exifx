@@ -9,7 +9,7 @@
 //! | [`options`] | API options |
 //! | [`binary`], [`charset`] | numbers and text in binary data |
 //! | [`raf`], [`out`], [`files`] | reading and writing files |
-//! | [`dirs`], [`found`] | processing directories and storing tags |
+//! | [`dirs`], [`binary_data`], [`found`] | processing directories and storing tags |
 //! | [`extract`] | reading a file from start to end |
 //! | [`info`], [`value`], [`composite`] | returning tags and their values |
 //! | [`convert`] | conversions shared by many formats |
@@ -22,6 +22,7 @@
 //! | [`verbose`] | verbose output and hex dumps |
 
 pub mod binary;
+pub mod binary_data;
 pub mod charset;
 pub mod composite;
 pub mod convert;
@@ -197,8 +198,9 @@ pub struct ExifTool {
     pub num_found: i64,
     /// `LIST_TAGS`: tag keys of active lists by [address](addr) of their definition.
     pub list_tags: FxHashMap<usize, PStr>,
-    /// `NO_LIST`
-    pub no_list: bool,
+    /// `NO_LIST`: if this is set (even to false), further items of a list are collected in
+    /// [`TagExtra::no_list`] instead of the value. If it is true, no new list is started.
+    pub no_list: Option<bool>,
     /// `DUPL_TAG`: last index used for duplicates.
     pub dupl_tag: FxHashMap<PStr, i64>,
     /// `COMP_KEYS`: references to a tag key from the values of Composite tags.
@@ -295,7 +297,7 @@ impl ExifTool {
             set_group1: None,
             num_found: 0,
             list_tags: FxHashMap::default(),
-            no_list: false,
+            no_list: None,
             dupl_tag: FxHashMap::default(),
             comp_keys: FxHashMap::default(),
             processed: FxHashMap::default(),

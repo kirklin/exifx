@@ -56,6 +56,19 @@ impl TagId {
         matches!(self, TagId::Int(_))
     }
 
+    /// `$tagID =~ /^\d+$/`: definitions are generated only for such IDs if they are unknown.
+    pub fn is_digits(&self) -> bool {
+        match self {
+            TagId::Int(i) => *i >= 0,
+            TagId::Str(s) => !s.is_empty() && s.iter().all(u8::is_ascii_digit),
+        }
+    }
+
+    /// `sprintf("0x%.4x", $tagID)`
+    pub fn to_hex(&self) -> String {
+        format!("0x{:04x}", crate::perl::num::to_uv(&self.to_sv()))
+    }
+
     pub fn to_pstr(&self) -> PStr {
         match self {
             TagId::Int(i) => PStr::from(i.to_string()),
@@ -241,11 +254,25 @@ macro_rules! groups {
 pub struct Expr {
     pub src: PStr,
     pub(crate) prog: OnceCell<Rc<Program>>,
+    uses_value: OnceCell<bool>,
 }
 
 impl Expr {
     pub fn new(src: impl Into<PStr>) -> Rc<Expr> {
-        Rc::new(Expr { src: src.into(), prog: OnceCell::new() })
+        Rc::new(Expr { src: src.into(), prog: OnceCell::new(), uses_value: OnceCell::new() })
+    }
+
+    /// Does a `Condition` depend on the value: `$condition =~ /\$(valPt|format|count)\b/`
+    pub fn uses_value(&self) -> bool {
+        *self.uses_value.get_or_init(|| {
+            let src = &self.src;
+            src.iter().enumerate().filter(|(_, b)| **b == b'$').any(|(i, _)| {
+                ["valPt", "format", "count"].iter().any(|n| {
+                    let rest = src[i + 1..].strip_prefix(n.as_bytes());
+                    rest.is_some_and(|r| !r.first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'))
+                })
+            })
+        })
     }
 
     /// The compiled expression.
@@ -885,6 +912,21 @@ mod tests {
         }
         assert_eq!(TagId::from("0"), TagId::Int(0));
         assert_eq!(TagId::from("586.1").num(), 586.1);
+    }
+
+    #[test]
+    fn hex_ids() {
+        assert_eq!(TagId::from(254).to_hex(), "0x00fe");
+        assert_eq!(TagId::from("012").to_hex(), "0x000c");
+        assert!(TagId::from("012").is_digits() && TagId::from(0).is_digits());
+        assert!(!TagId::from(-1).is_digits() && !TagId::from("1.0").is_digits() && !TagId::from("").is_digits());
+    }
+
+    #[test]
+    fn condition_variables() {
+        assert!(Expr::new("$$valPt =~ /^x/").uses_value());
+        assert!(Expr::new("$count == 3").uses_value());
+        assert!(!Expr::new("$$self{Model} =~ /x/ and $counter").uses_value());
     }
 
     #[test]

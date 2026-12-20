@@ -33,6 +33,11 @@ impl PStr {
         &self.0
     }
 
+    /// Is the string true in Perl: anything but "" and "0".
+    pub fn truthy(&self) -> bool {
+        !(self.0.is_empty() || &self.0[..] == b"0")
+    }
+
     /// Sub-string sharing this string's buffer. Bounds are clipped, never panicking.
     pub fn slice(&self, range: impl RangeBounds<usize>) -> PStr {
         let len = self.0.len();
@@ -95,13 +100,13 @@ impl PStr {
 /// when the start is outside the string.
 pub fn clip(total: usize, start: i64, len: Option<i64>) -> Option<(usize, usize)> {
     let total = total as i64;
-    let mut a = if start < 0 { total + start } else { start };
+    let mut a = if start < 0 { total.saturating_add(start) } else { start };
     if a > total {
         return None;
     }
     let mut b = match len {
         None => total,
-        Some(n) if n < 0 => total + n,
+        Some(n) if n < 0 => total.saturating_add(n),
         Some(n) => a.saturating_add(n),
     };
     if a < 0 {
@@ -272,5 +277,55 @@ mod tests {
         assert_eq!(s(b"a\n").trim_nulls(), "a\n");
         assert_eq!(s(b"a\0b\0").before_null(), "a");
         assert_eq!(s(b"ab").before_null(), "ab");
+    }
+
+    /// Results of `substr($s, $start, $len)` in Perl.
+    #[test]
+    fn substr_bounds() {
+        let d = b"abcdefgh";
+        let get = |a, n| clip(d.len(), a, n).map(|(x, y)| std::str::from_utf8(&d[x..y]).unwrap());
+        for (start, len, want) in [
+            (0, Some(3), Some("abc")),
+            (2, None, Some("cdefgh")),
+            (-3, Some(2), Some("fg")),
+            (-3, None, Some("fgh")),
+            (8, Some(1), Some("")),
+            (9, Some(1), None),
+            (-9, Some(2), Some("a")),
+            (-9, Some(1), Some("")),
+            (-10, Some(1), None),
+            (-10, Some(3), Some("a")),
+            (2, Some(-3), Some("cde")),
+            (2, Some(-6), Some("")),
+            (2, Some(-7), Some("")),
+            (-3, Some(-1), Some("fg")),
+            (-3, Some(-4), Some("")),
+            (-9, Some(-1), Some("abcdefg")),
+            (8, Some(-1), Some("")),
+            (0, Some(-9), Some("")),
+            (0, Some(100), Some("abcdefgh")),
+            (0, Some(i64::MAX), Some("abcdefgh")),
+            (-100, Some(100), Some("abcdefgh")),
+            (-100, Some(5), None),
+            (-100, Some(-1), Some("abcdefg")),
+        ] {
+            assert_eq!(get(start, len), want, "substr({start}, {len:?})");
+        }
+        assert_eq!(clip(8, i64::MIN, Some(i64::MIN)), None);
+        assert_eq!(clip(8, i64::MAX, Some(i64::MAX)), None);
+    }
+
+    #[test]
+    fn slices_are_clipped() {
+        let s = PStr::from("abcdef");
+        assert_eq!(s.slice(2..4), "cd");
+        assert_eq!(s.slice(4..100), "ef");
+        assert_eq!(s.slice(5..2), "");
+        assert_eq!(s.slice(..=1), "ab");
+        assert_eq!(s.slice(..=usize::MAX), "abcdef");
+        assert_eq!(s.substr(-2, 1), "e");
+        assert_eq!(s.substr(7, 1), "");
+        assert_eq!(substr_from(&s, -2), b"ef");
+        assert_eq!(format!("{:>8}", PStr::from("ab")), "      ab");
     }
 }

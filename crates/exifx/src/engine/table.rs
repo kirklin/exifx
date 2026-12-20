@@ -36,6 +36,8 @@ pub struct TagTable {
     /// All other special keys.
     special: RefCell<Vec<(PStr, Sv)>>,
     tags: RefCell<TagMap>,
+    /// Result of [`TagTable::binary_order`], until a tag is added or removed.
+    binary_order: RefCell<Option<Rc<[TagId]>>>,
     /// Tags belong to this table: `Table`, `TagID`, etc. are set in them.
     /// (Structure fields don't have these.)
     is_struct: bool,
@@ -137,6 +139,7 @@ impl TagTable {
             vars: RefCell::default(),
             special: RefCell::default(),
             tags: RefCell::default(),
+            binary_order: RefCell::default(),
             is_struct,
         }
     }
@@ -301,6 +304,16 @@ impl TagTable {
         self.tags.borrow().contains_key(&id.into())
     }
 
+    /// `if ($$table{$tagID})`: unlike [`TagTable::contains`], false for a tag which is defined
+    /// as 0 or an empty string.
+    pub fn is_true(&self, id: &TagId) -> bool {
+        match self.tags.borrow().get(id) {
+            Some(Slot::Raw(n)) => matches!(n.kind(), Kind::Hash | Kind::List) || n.to_sv().truthy(),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// `TagTableKeys`: IDs of all tags in the table.
     pub fn keys(&self) -> Vec<TagId> {
         self.tags.borrow().keys().cloned().collect()
@@ -313,23 +326,48 @@ impl TagTable {
         k
     }
 
+    /// IDs in the order in which `ProcessBinaryData` reads the values: numerically, with
+    /// negative IDs (relative to the end of the data) last.
+    pub fn binary_order(&self) -> Rc<[TagId]> {
+        if let Some(l) = &*self.binary_order.borrow() {
+            return l.clone();
+        }
+        let mut l: Vec<(f64, TagId)> = self
+            .keys()
+            .into_iter()
+            .map(|k| (if k.num() < 0.0 { k.num() + 1e9 } else { k.num() }, k))
+            .collect();
+        l.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let l: Rc<[TagId]> = l.into_iter().map(|x| x.1).collect();
+        *self.binary_order.borrow_mut() = Some(l.clone());
+        l
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tags.borrow().is_empty()
     }
 
     /// `delete $$table{$tagID}`
     pub fn remove(&self, id: impl Into<TagId>) {
-        self.tags.borrow_mut().shift_remove(&id.into());
+        if self.tags.borrow_mut().shift_remove(&id.into()).is_some() {
+            *self.binary_order.borrow_mut() = None;
+        }
     }
 
     /// `$$table{$tagID} = $tagInfo`
     pub fn insert(&self, id: impl Into<TagId>, tag: TagRef) {
-        self.tags.borrow_mut().insert(id.into(), Slot::One(tag));
+        self.insert_slot(id.into(), Slot::One(tag));
     }
 
     /// `$$table{$tagID} = [ $tagInfo1, $tagInfo2 ... ]`
     pub fn insert_list(&self, id: impl Into<TagId>, tags: Vec<TagRef>) {
-        self.tags.borrow_mut().insert(id.into(), Slot::List(Rc::new(tags)));
+        self.insert_slot(id.into(), Slot::List(Rc::new(tags)));
+    }
+
+    fn insert_slot(&self, id: TagId, slot: Slot) {
+        if self.tags.borrow_mut().insert(id, slot).is_none() {
+            *self.binary_order.borrow_mut() = None;
+        }
     }
 }
 
@@ -461,7 +499,7 @@ impl Table {
                     self.set(key, v.to_sv());
                 }
             } else {
-                self.tags.borrow_mut().insert(TagId::new(PStr::from_static(k)), Slot::Raw(v));
+                self.insert_slot(TagId::new(PStr::from_static(k)), Slot::Raw(v));
             }
         }
     }
@@ -490,7 +528,7 @@ impl Table {
                 Entry::One(t) => Slot::One(t),
                 Entry::List(l) => Slot::List(l),
             };
-            self.tags.borrow_mut().insert(id, slot);
+            self.insert_slot(id, slot);
         }
     }
 }
