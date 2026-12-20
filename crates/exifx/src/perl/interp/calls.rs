@@ -144,6 +144,9 @@ impl Interp<'_> {
     }
 
     fn call_native(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
+        if !crate::engine::table::is_sub_loaded(d.name) {
+            return Err(self.die(format!("Undefined subroutine &{} called", d.name)));
+        }
         let mut a = args.borrow().clone();
         let code = CodeRef::Native(d);
         // another ExifTool object takes the place of the current one

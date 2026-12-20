@@ -774,6 +774,15 @@ pub fn is_loaded(module: &str) -> bool {
     globals::with(|g| g.loaded.contains(&module_file(module)))
 }
 
+/// Has the module that defines this subroutine been loaded? A call from an expression fails
+/// otherwise. (Expressions in the tables of `Kandao.pm` use functions of `GPS.pm`, but it doesn't
+/// load this module.)
+pub fn is_sub_loaded(name: &str) -> bool {
+    let Some((package, _)) = name.rsplit_once("::") else { return true };
+    let file = module_file(package);
+    globals::with(|g| g.loaded.contains(&file)) || !pdata!("module/package").contains(&file)
+}
+
 /// `%$name`: is this table defined by a module that has been loaded?
 pub fn is_defined(name: &str) -> bool {
     let in_file = |f: &str| defined_in(name, f);
