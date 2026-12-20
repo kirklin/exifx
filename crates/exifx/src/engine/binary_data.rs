@@ -6,6 +6,7 @@ use super::dirinfo::{DirInfo, Parms};
 use super::table::{get_tag_table, Table};
 use super::tag::{TagId, TagRef};
 use super::{dirs::TagLookup, ExifTool};
+use crate::pcat;
 use crate::perl::eval::Vars;
 use crate::perl::{warn, Hv, PStr, Sv};
 use std::rc::Rc;
@@ -477,6 +478,11 @@ impl ExifTool {
             extra += &format!(", offset 0x{:04x}", item.entry);
         }
         let start = item.entry + b.start;
+        // (the count is a fraction if the size doesn't fit a format such as "int32u[$size/4]")
+        let (format, count) = match item.count {
+            Some(n) if n.fract() != 0.0 => (pcat![item.format, "[", Sv::Num(n).to_pstr(), "]"], None),
+            n => (item.format.clone(), n.map(|n| n as i64)),
+        };
         let parms = Parms {
             table: Some(b.table),
             value: Some(item.val.clone()),
@@ -484,8 +490,8 @@ impl ExifTool {
             size: Some(size),
             start: Some(start),
             addr: Some(start + b.base + b.data_pos),
-            format: Some(item.format.clone()),
-            count: item.count.map(|n| n as i64),
+            format: Some(format),
+            count,
             extra: Some(extra.into()),
             ..Parms::default()
         };
@@ -603,6 +609,29 @@ mod tests {
             t.insert(id, tag.into_ref());
         }
         t
+    }
+
+    /// The count of a format such as "int32u[$size/4]" may be a fraction. (Expected output from
+    /// ExifTool.)
+    #[test]
+    fn fractional_count() {
+        let mut et = ExifTool::new();
+        et.init();
+        et.options.verbose = 2.into();
+        et.options.unknown = 1.into();
+        et.options.text_out = crate::engine::out::OutFile::mem();
+        et.indent.clear();
+        set_order(Order::Big);
+        let table = crate::engine::table::table("Pentax::FaceInfoK3III");
+        et.process_directory(&mut DirInfo::from_data(&b"\0\0\0\x03\0\0\0\0\0\x62"[..]), table);
+        let expected = "\
++ [BinaryData directory, 10 bytes]
+| FaceImageSize = 3 0
+| - Tag 0x0000 (8 bytes, int32u[2])
+| FaceInfoK3III = 3 0
+| - Tag '0.1', offset 0x0000 (10 bytes, int32u[2.5])
+";
+        assert_eq!(et.options.text_out.take().to_text(), expected);
     }
 
     /// Compared with the same table and data in Perl.
