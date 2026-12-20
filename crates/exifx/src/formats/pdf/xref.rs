@@ -70,9 +70,9 @@ impl Xref {
         self.offsets.get(&num).copied()
     }
 
-    /// Does the file have cross-reference streams?
-    pub fn has_streams(&self) -> bool {
-        !self.streams.is_empty()
+    /// The cross-reference stream of the newest version.
+    pub fn newest_stream(&self) -> Option<&DictRef> {
+        self.streams.first()
     }
 
     /// Scan our cross-reference streams for an object, and add what is found to the other
