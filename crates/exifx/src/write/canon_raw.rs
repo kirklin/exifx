@@ -452,29 +452,41 @@ impl Writer {
         size: i64,
     ) -> Option<()> {
         let sub_table = get_tag_table(sub.tag_table.as_ref()?)?;
-        let name = info.name();
-        let start = sub.start.as_ref().map_or(0, |e| et.eval_int(e, &mut Vars::new()));
+        let dir = DirInfo { raf: Some(self.raf.clone()), parent: self.name.clone(), ..DirInfo::default() };
+        let mut dir = dir.with("Nesting", self.nesting + 1);
         let data = value.clone().unwrap_or_default();
-        if !is_valid(et, sub, &data, start, size) {
-            et.warn(format!("Invalid {name} data"));
-            return Some(());
-        }
-        let dir = DirInfo {
-            data_pt: Some(data.clone()),
-            data_len: Some(size),
-            dir_start: Some(start),
-            dir_len: Some(size - start),
-            raf: Some(self.raf.clone()),
-            parent: self.name.clone(),
-            ..DirInfo::default()
-        };
-        let mut dir = dir.with("Name", name).with("Nesting", self.nesting + 1);
-        if let Some(new) = et.write_directory(&mut dir, sub_table).filter(|d| !d.is_empty()) {
-            // add header before data directory
-            *value = Some(if start != 0 { [&data.substr(0, start)[..], &new].concat().into() } else { new });
+        if let Some(new) = edit_directory(et, info, sub, sub_table, &data, size, &mut dir) {
+            *value = Some(new);
         }
         Some(())
     }
+}
+
+/// Edit a value that is a directory in another format. `dir` says where it is from, the rest
+/// is added to it. Returns the new value, or `None` if the old one must be used.
+pub(crate) fn edit_directory(
+    et: &mut ExifTool,
+    info: &TagRef,
+    sub: &SubDir,
+    sub_table: Table,
+    value: &PStr,
+    size: i64,
+    dir: &mut DirInfo,
+) -> Option<PStr> {
+    let name = info.name();
+    let start = sub.start.as_ref().map_or(0, |e| et.eval_int(e, &mut Vars::new()));
+    if !is_valid(et, sub, value, start, size) {
+        et.warn(format!("Invalid {name} data"));
+        return None;
+    }
+    dir.set("Name", name);
+    dir.data_pt = Some(value.clone());
+    dir.data_len = Some(size);
+    dir.dir_start = Some(start);
+    dir.dir_len = Some(size - start);
+    let new = et.write_directory(dir, sub_table).filter(|d| !d.is_empty())?;
+    // add header before data directory
+    Some(if start != 0 { [&value.substr(0, start)[..], &new].concat().into() } else { new })
 }
 
 /// Change the value of a tag if there is a new value for it.

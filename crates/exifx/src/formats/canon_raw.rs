@@ -12,6 +12,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{get_tag_table, table, Table};
 use crate::engine::tag::{Conv, SubDir, TagId, TagRef};
 use crate::engine::ExifTool;
+use crate::formats::exif::{format_bytes, format_number};
 use crate::perl::eval::Vars;
 use crate::perl::{warn, PStr, Sv};
 use crate::write::canon_raw::{build_maker_notes, init_maker_notes, save_maker_notes, MakerNoteInfo};
@@ -37,11 +38,10 @@ pub(crate) fn type_format(tag_type: i64) -> Option<PStr> {
     pdata!("Image::ExifTool::CanonRaw::crwTagFormat").lookup_int(tag_type).map(|n| n.text().into())
 }
 
-/// `$formatNumber{$format}` and the size of a value from `@formatSize`.
+/// Number of an EXIF format, and the size of a value.
 pub(crate) fn exif_format(format: &PStr) -> (i64, i64) {
-    let number = pdata!("Image::ExifTool::Exif::formatNumber").lookup(format).map_or(0, |n| n.to_int());
-    let size = pdata!("@Image::ExifTool::Exif::formatSize").at(number as usize).map_or(1, |n| n.to_int());
-    (number, size.max(1))
+    let number = format_number(format).unwrap_or(0);
+    (number, format_bytes(number).max(1))
 }
 
 /// The directory of a block.
