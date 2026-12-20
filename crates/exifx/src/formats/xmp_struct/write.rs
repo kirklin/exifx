@@ -690,7 +690,7 @@ mod tests {
             add_new_struct(None, &NsMap::default(), &mut history, &path, &value(s), fields);
         }
         assert_eq!(history.len(), 7);
-        let some = |values: &[&str]| Some(values.to_vec());
+        let some = |values: &[&'static str]| Some(values.to_vec());
         // (values to delete; indexes of what is left; deleted, added; number; index for the new structure)
         for (values, left, flags, num, index) in [
             (None, vec![], (true, false), 7, "10"),
