@@ -258,9 +258,12 @@ impl<'a> Runner<'a> {
     /// Get the files that were written, and remove them.
     fn collect(&self, o: &mut Outcome) {
         let dir = self.dir.join("out");
+        let root = self.dir.parent().unwrap_or(&self.dir);
         for v in [&mut o.out, &mut o.err] {
             if v.windows(TEMPORARY.len()).any(|w| w == TEMPORARY.as_bytes()) {
-                *v = crate::conform::replace(v, self.dir.as_os_str().as_encoded_bytes(), b"DIR");
+                for (path, name) in [(self.dir.as_path(), "DIR"), (root, "ROOT")] {
+                    *v = crate::conform::replace(v, path.as_os_str().as_encoded_bytes(), name.as_bytes());
+                }
             }
         }
         o.err = without_perl_warnings(&o.err);

@@ -440,8 +440,8 @@ sub more_values {
 # tests
 
 # Do these arguments change the results of the commands after them in the same process?
-# (They load own definitions or the MWG module, or set user parameters.)
-sub keeps_state { return scalar grep /^-(use|config|srcfile\d*|userparam)$|MWG:/i, @_ }
+# (They load own definitions or the MWG module, or set user parameters or the time zone.)
+sub keeps_state { return scalar grep /^-(use|config|srcfile\d*|userparam)$|MWG:|^TimeZone=/i, @_ }
 
 # Make all tests
 # Inputs: 0) function that is called for each test: kind of metadata, file type, name, level,
