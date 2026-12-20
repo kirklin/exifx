@@ -129,7 +129,7 @@ pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
             },
         };
         // extract JPEG as PreviewImage (should only be QuickLook/Thumbnail.jpg)
-        if file.ends_with(b".jpg") {
+        if rx!(r"\.jpg$").is_match(&file) {
             let tag = match rx!(r"preview-(\w+)").captures(&file) {
                 Some(c) if &c[1] == b"web" => "OtherImage",
                 Some(_) => "ThumbnailImage",

@@ -64,7 +64,7 @@ fn found_cos(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _: Opt
 /// Extract information from a COS file. Returns 0 if this isn't a valid XML file.
 ///
 /// @perl Image::ExifTool::CaptureOne::ProcessCOS
-pub fn process_cos(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+fn process_cos(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     // process using XMP module, but override handling of attributes and tags
     dir.xmp_opts = Some(ParseOpts { attr_proc: Some(handle_cos_attrs), found_proc: Some(found_cos) });
     et.process_directory(dir, table("CaptureOne::Main"))
@@ -130,7 +130,7 @@ pub fn process_eip(et: &mut ExifTool, zip: &mut Zip) {
         };
         if rx!(r"\.cos$"; "i").is_match(&file) {
             // process Capture One Settings files
-            process_cos(et, &mut DirInfo { dir_start: None, ..DirInfo::from_data(data) });
+            process_cos(et, &mut DirInfo { dir_start: None, ..DirInfo::from_data(data) }, Table::none());
         } else {
             // TODO(port): set HtmlDump error ("Sorry, can't dump images embedded in ZIP files")
             // because it doesn't work with embedded files
@@ -142,4 +142,5 @@ pub fn process_eip(et: &mut ExifTool, zip: &mut Zip) {
 }
 
 crate::subs! { "Image::ExifTool::CaptureOne" =>
+    Process ProcessCOS = process_cos;
 }
