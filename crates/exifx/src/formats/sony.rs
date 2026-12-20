@@ -316,7 +316,8 @@ fn process_sony_pic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         et.handle_tag(tags, &name[..], &val);
         // extract interesting tags separately (might want to speed this up)
         let mut ids: Vec<PStr> = tags.keys().iter().map(|k| k.to_pstr()).filter(|k| k.ends_with(b":")).collect();
-        ids.sort_by_key(|k| k.to_ascii_lowercase());
+        // ('barcode:' and 'BarCode:' are equal in the original, so their order is random there)
+        ids.sort_by_key(|k| (k.to_ascii_lowercase(), std::cmp::Reverse(k.clone())));
         for id in ids {
             let re = [br"\b", &id[..], br"\s*([^\s;,:]+)"].concat();
             if let Some(v) = Regex::cached(&re, "").ok().and_then(|r| Some(r.captures(&val)?.pstr(1))) {

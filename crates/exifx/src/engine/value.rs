@@ -379,7 +379,8 @@ impl ExifTool {
                 Sv::Ref(r) => out.push(Sv::new_ref(r.borrow().clone())),
                 v => out.push(v),
             }
-            if let Some(l) = &list {
+            // (the original leaves the loop before this after the last value)
+            if let Some(l) = list.as_ref().filter(|_| i + 1 < n) {
                 match l.get(i + 1).cloned().flatten() {
                     Some(c) if c.src().is_some_and(|s| *s == "REPEAT") => list = None,
                     next => conv = next,

@@ -167,13 +167,14 @@ fn split_degrees(val: &Sv, formats: Option<&[PStr]>) -> Vec<Sv> {
         return vec![val.clone()];
     }
     let mut c = vec![num::int(val)];
-    let (v, degrees) = (val.to_num(), c[0].to_num());
-    let minutes = Sv::Num((v - degrees) * 60.0);
+    // (a product of integers is never a negative zero in Perl)
+    let rest = num::sub(val, &c[0]);
+    let minutes = num::mul(&rest, &Sv::Int(60));
     if count > 2 {
         let minutes = num::int(&minutes);
-        let seconds = (v - degrees - minutes.to_num() / 60.0) * 3600.0;
+        let part = Sv::Num(minutes.to_num() / 60.0);
         c.push(minutes);
-        c.push(Sv::Num(seconds));
+        c.push(num::mul(&num::sub(&rest, &part), &Sv::Int(3600)));
     } else {
         c.push(minutes);
     }
