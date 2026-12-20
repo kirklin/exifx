@@ -543,3 +543,37 @@ m='${filename;$_=join " ",sort map /ExifTool.(\w+)\.pm/ && $1 !~ m(^(Charset|BZZ
 for i in Font.afm Real.ram VCard.vcf DjVu.djvu Geotag.log EXE.elf OpenDoc.ods InDesign.indd PICT.pict M2TS.mts JXL2.jxl; do
   exiftool -q -q -ee $IMAGES/$i -execute -p "\$filename $m" $IMAGES/$i -execute -G1 -a -composite:all $IMAGES/ExifTool.jpg
 done
+
+### options-conditions-with-lists
+# (Perl warns if only the last item of a list is used, and then the condition isn't true)
+for c in '$iso=>50' '$iso => 5000' '$make, 5' '1, 5' '(4, 5)' '$make and $iso=>50' 'not ($iso=>50)' '$make ? ($make, 5) : 6' \
+         'if ($make) { $make, 5 }' 'do { $make, 5 }' '($make, 3) && 1' '1 if ($make, 3)' 'my $x = ($make, 5)' 'return ($make, 5)' \
+         '$make eq "Canon", $iso' '$make; 5' '1 xor ($make, 0)' '{a=>1}, 5' '($iso, 5)[1]'; do
+    echo "--- $c"; exiftool -if "$c" -make $IMAGES/Canon.jpg; exiftool -v0 -if "$c" -make $IMAGES/Canon.jpg 2>&1 | sed 's/HASH(0x[0-9a-f]*)/HASH/'
+done
+
+### options-conditions-like-options
+# (words after a minus sign are strings, but for the names of file tests)
+for c in -j -n -a -csv -ver -e -s -x -d -v3 -make '-make:all' '- abc eq "-abc"' '- e eq "-e"' '-e $directory' '- 5' '$x=- 5' '$x =-5' '$x=* 5'; do
+    echo "--- $c"; exiftool -if "$c" -make $IMAGES/Canon.jpg; exiftool -v0 -if "$c" -make $IMAGES/Canon.jpg
+done
+exiftool -p '${make;$_=v65.66}' -p '${make;$_ = v65}' -p '${make;$_=-j}' -p '${make;$_={v65=>5}->{v65}}' -p '${make;$_=v65_66}' $IMAGES/Canon.jpg
+exiftool -p '${make;$_=- 5}' $IMAGES/Canon.jpg
+
+### options-conditions-default-variable
+# ($_ is the last argument, but isn't defined for the files of a directory)
+mkdir d; cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg; cp $IMAGES/Canon.jpg d/c.jpg; printf '%s\n' -make a.jpg -n >x.args
+w='die "[" . (split /\0/)[0] . "]"'
+exiftool -v0 -if "$w" a.jpg
+exiftool -v0 -if "$w" -make a.jpg b.jpg
+exiftool -v0 a.jpg -if "$w" -make -n
+exiftool -v0 a.jpg -if "$w" -p '$make'
+exiftool -v0 -if "$w" -@ x.args
+exiftool -v0 -if "$w" a.jpg d b.jpg
+exiftool -v0 -if "$w" a.jpg -execute -v0 -if "$w" b.jpg -common_args -make
+exiftool -v0 -if 's/a/x/' -if "$w" a.jpg
+exiftool -if '/jpg$/' -make a.jpg b.jpg
+exiftool -if '/a/' -make b.jpg a.jpg
+exiftool -if '-e' -make a.jpg
+exiftool -if '-s > 2000' -make a.jpg
+exiftool -if '-e' -make a.jpg missing.jpg

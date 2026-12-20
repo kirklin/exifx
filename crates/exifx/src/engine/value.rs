@@ -75,7 +75,7 @@ impl ExifTool {
     /// Same as [`ExifTool::eval_expr`] for an expression that isn't a tag attribute.
     pub fn eval_src(&mut self, src: &PStr, vars: &mut Vars) -> Result<Sv, PStr> {
         globals::set_warning(None);
-        let prog = eval::compile_cached(src)?;
+        let prog = eval::compile_scalar(src)?;
         crate::perl::catch_warnings(|| eval::run(self, &prog, vars))
     }
 

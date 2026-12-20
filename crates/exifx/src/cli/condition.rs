@@ -85,7 +85,7 @@ impl Command {
         for condition in &self.conditions {
             let (result, more) = collect_warnings(|| {
                 let expr = et.insert_tag_values(condition, Some(&tags), Missing::Info(&mut values), None, None);
-                evaluate(et, &expr.unwrap_or_default(), &values)
+                self.evaluate(et, &expr.unwrap_or_default(), &values)
             });
             warnings.extend(more);
             match (result, warnings.pop()) {
@@ -105,14 +105,17 @@ impl Command {
         }
         Some((info, tags))
     }
-}
 
-/// Evaluate an expression with the tag values in `%info`.
-fn evaluate(et: &mut ExifTool, expr: &PStr, info: &Hv) -> Result<Sv, PStr> {
-    let mut vars = Vars::new();
-    vars.set("self", Sv::Et);
-    vars.set_hash("info", info.clone());
-    eval::run(et, &*eval::compile_cached(expr)?, &mut vars)
+    /// Evaluate an expression with the tag values in `%info`.
+    fn evaluate(&self, et: &mut ExifTool, expr: &PStr, info: &Hv) -> Result<Sv, PStr> {
+        let mut vars = Vars::new();
+        vars.set("self", Sv::Et);
+        vars.set("_", self.topic.take());
+        vars.set_hash("info", info.clone());
+        let result = eval::compile_scalar(expr).and_then(|p| eval::run(et, &p, &mut vars));
+        self.topic.replace(vars.get("_"));
+        result
+    }
 }
 
 /// A warning or error without the place in the expression where it happened.

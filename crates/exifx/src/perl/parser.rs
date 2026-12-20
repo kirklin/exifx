@@ -197,6 +197,8 @@ pub struct Parser<'a> {
     in_string: bool,
     /// The source is a file, which Perl reads line by line.
     in_file: bool,
+    /// The value of the last statement is used in scalar context.
+    is_scalar: bool,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
     /// The current string contains a subscript or a block.
@@ -240,6 +242,7 @@ impl<'a> Source<'a> {
             last_quoted: (0, 0, 0, 0),
             in_string: false,
             in_file: false,
+            is_scalar: false,
             within: strings::Within::Code,
             has_brackets: false,
             evals: false,
@@ -249,9 +252,12 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Parse an expression whose variables are provided by the caller.
-    pub fn parse_expression(self) -> Parsed {
-        self.parser(Scope::Caller(Vec::new())).program()
+    /// Parse an expression whose variables are provided by the caller. `scalar` is set if its
+    /// value is used in scalar context.
+    pub fn parse_expression(self, scalar: bool) -> Parsed {
+        let mut parser = self.parser(Scope::Caller(Vec::new()));
+        parser.is_scalar = scalar;
+        parser.program()
     }
 
     /// Parse a file.
@@ -295,6 +301,9 @@ impl Parser<'_> {
         let mut block = Block::default();
         match self.statements(true) {
             Ok(b) => {
+                if self.is_scalar {
+                    self.check_scalar_block(&b);
+                }
                 block = b;
                 for (name, line) in std::mem::take(&mut self.barewords) {
                     let msg = format!(

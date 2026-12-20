@@ -98,9 +98,9 @@ impl Parser<'_> {
             self.pos += len;
             let right = self.low_expr(level + 1)?;
             left = if is_xor {
-                Expr::Binary(BinOp::Xor, Box::new((scalar(left), scalar(right))))
+                Expr::Binary(BinOp::Xor, Box::new((self.in_scalar(left), self.in_scalar(right))))
             } else {
-                logic(if is_and { Logic::And } else { Logic::Or }, left, right)
+                self.logic(if is_and { Logic::And } else { Logic::Or }, left, right)
             };
         }
     }
@@ -120,7 +120,7 @@ impl Parser<'_> {
         } else {
             return Err(self.syntax_error());
         };
-        Ok(Expr::Unary(UnOp::Not, Box::new(scalar(e))))
+        Ok(Expr::Unary(UnOp::Not, Box::new(self.in_scalar(e))))
     }
 
     /// Expressions separated by commas. A single one is returned as it is.
@@ -298,6 +298,14 @@ impl Parser<'_> {
         self.operator().map(|(_, _, len)| len)
     }
 
+    /// Warn about `$x =- 5`, which may be meant as `$x -= 5`. The position is after the "=".
+    fn check_reversed(&mut self) {
+        let c = self.peek();
+        if b"%&*+-./<^|".contains(&c) && is_space(self.peek_at(1)) {
+            self.warning(format!("Reversed {}= operator", c as char));
+        }
+    }
+
     /// An expression with operators of at least the given precedence.
     fn binary(&mut self, min: u8) -> Result<Expr> {
         self.check_depth()?;
@@ -319,6 +327,9 @@ impl Parser<'_> {
             if len == 1 {
                 self.check_infix_sigil();
             }
+            if matches!(op, Op::Assign) {
+                self.check_reversed();
+            }
             left = match op {
                 Op::Bin(BinOp::Pow) => {
                     let right = self.binary(prec::POW)?;
@@ -330,7 +341,7 @@ impl Parser<'_> {
                 }
                 Op::Logic(l) => {
                     let right = self.binary(level + 1)?;
-                    logic(l, left, right)
+                    self.logic(l, left, right)
                 }
                 Op::Range => {
                     let right = self.binary(level + 1)?;
@@ -341,7 +352,7 @@ impl Parser<'_> {
                     self.expect(b':')?;
                     let no = self.binary(prec::COND)?;
                     self.condition(&left);
-                    Expr::Cond(Box::new((scalar(left), yes, no)))
+                    Expr::Cond(Box::new((self.in_scalar(left), yes, no)))
                 }
                 Op::Assign => {
                     let right = self.assign_expr()?;
@@ -377,9 +388,7 @@ impl Parser<'_> {
         if op == BinOp::Repeat && matches!(left, Expr::List(_)) {
             return Expr::RepeatList(Box::new((left, scalar(right))));
         }
-        self.check_list(&left);
-        self.check_list(&right);
-        let (mut left, mut right) = (scalar(left), scalar(right));
+        let (mut left, mut right) = (self.in_scalar(left), self.in_scalar(right));
         if op == BinOp::Concat {
             // (Perl does the operations of a chain at once, but not those of the strings in it)
             let mut parts = match left {
@@ -425,8 +434,21 @@ impl Parser<'_> {
             return Ok(Expr::State(slot, done, Some(Box::new(scalar(right)))));
         }
         self.check_lvalue(&left, "scalar assignment")?;
-        self.check_list(&right);
-        Ok(Expr::Assign(Box::new((left, scalar(right)))))
+        Ok(Expr::Assign(Box::new((left, self.in_scalar(right)))))
+    }
+
+    /// `left and right`. A chain of the same operator has all operands in one list.
+    fn logic(&mut self, op: Logic, left: Expr, right: Expr) -> Expr {
+        match left {
+            Expr::Logic(o, mut l) if o == op => {
+                // (this is the first operand of the next operator)
+                let last = l.pop().map(|e| self.in_scalar(e));
+                l.extend(last);
+                l.push(right);
+                Expr::Logic(op, l)
+            }
+            e => Expr::Logic(op, vec![self.in_scalar(e), right]),
+        }
     }
 
     /// Warn about conditions that are probably wrong.
@@ -544,12 +566,12 @@ impl Parser<'_> {
             b'!' => {
                 self.pos += 1;
                 let e = self.binary(prec::UNARY)?;
-                Ok(Expr::Unary(UnOp::Not, Box::new(scalar(e))))
+                Ok(Expr::Unary(UnOp::Not, Box::new(self.in_scalar(e))))
             }
             b'~' => {
                 self.pos += 1;
                 let e = self.binary(prec::UNARY)?;
-                Ok(Expr::Unary(UnOp::BitNot, Box::new(scalar(e))))
+                Ok(Expr::Unary(UnOp::BitNot, Box::new(self.in_scalar(e))))
             }
             b'\\' => {
                 self.pos += 1;
@@ -597,33 +619,35 @@ impl Parser<'_> {
     /// An operand that starts with a minus sign: a negative number, a file test or a string.
     fn minus(&mut self) -> Result<Expr> {
         self.pos += 1;
-        let c = self.peek();
-        if c.is_ascii_alphabetic() && !is_word(self.peek_at(1)) && !self.arrow_follows(self.pos + 1) {
-            if b"erwxoRWXOzsfdlpSugkbctTBAMC".contains(&c) {
-                self.pos += 1;
-                let arg = if self.next_char(self.pos) == b'(' {
-                    let mut a = self.paren_arguments()?;
-                    a.pop()
-                } else if self.at_term() {
-                    Some(self.binary(prec::SHIFT)?)
-                } else {
-                    None
-                };
-                let mut arg = arg.map_or(Expr::Topic, scalar);
-                self.handle_name(&mut arg);
-                return Ok(Expr::FileTest(c, Box::new(arg)));
-            }
-        } else if is_word_start(c) {
+        let is_test = |c| b"erwxoRWXOzsfdlpSugkbctTBAMC".contains(&c);
+        if is_test(self.peek()) && !is_word(self.peek_at(1)) && !self.arrow_follows(self.pos + 1) {
+            let c = self.peek();
+            self.pos += 1;
+            let arg = if self.next_char(self.pos) == b'(' {
+                let mut a = self.paren_arguments()?;
+                a.pop()
+            } else if self.at_term() {
+                Some(self.binary(prec::SHIFT)?)
+            } else {
+                None
+            };
+            let mut arg = arg.map_or(Expr::Topic, scalar);
+            self.handle_name(&mut arg);
+            return Ok(Expr::FileTest(c, Box::new(arg)));
+        }
+        self.skip();
+        if is_word_start(self.peek()) {
             let end = name_end(&self.src, self.pos, true);
             let word = self.src.slice(self.pos..end);
             let is_call = self.next_char(end) == b'(' || Func::find(&word).is_some() || self.known_sub(&word);
+            let is_call = is_call || self.is_version_string(&word);
             if !is_call && !self.is_keyword(&word) || self.arrow_follows(end) {
                 self.pos = end;
                 return Ok(Expr::Const(Sv::Str([b"-", &word[..]].concat().into())));
             }
         }
-        let e = scalar(self.binary(prec::UNARY)?);
-        Ok(match e {
+        let e = self.binary(prec::UNARY)?;
+        Ok(match self.in_scalar(e) {
             Expr::Const(v @ (Sv::Int(_) | Sv::Num(_))) => Expr::Const(num::neg(&v)),
             e => Expr::Unary(UnOp::Neg, Box::new(e)),
         })
@@ -1208,6 +1232,14 @@ impl Parser<'_> {
         !matches!(symtab::find(&self.qualify(name)).map(|g| g.code()), None | Some(CodeRef::Missing(_)))
     }
 
+    /// Is the word at the position the start of a string like v65.66?
+    fn is_version_string(&self, word: &[u8]) -> bool {
+        let digits = word.strip_prefix(b"v").unwrap_or_default();
+        digits.first().is_some_and(u8::is_ascii_digit)
+            && digits.iter().all(|&c| c.is_ascii_digit() || c == b'_')
+            && (self.peek_at(word.len()) == b'.' || !self.known_sub(word))
+    }
+
     /// An operand that starts with a letter: a function, a keyword or a string.
     fn word_term(&mut self) -> Result<Expr> {
         let start = self.pos;
@@ -1217,6 +1249,9 @@ impl Parser<'_> {
         if self.arrow_follows(full_end) && !self.src[start..full_end].contains(&b'\'') {
             self.pos = full_end;
             return Ok(Expr::Const(Sv::Str(normal_name(&self.src[start..full_end]))));
+        }
+        if self.is_version_string(&word) {
+            return Ok(Expr::Const(self.version_string()));
         }
         self.pos = simple_end;
         // quotes can be followed by any delimiter
@@ -1483,7 +1518,7 @@ impl Parser<'_> {
                 if self.next_char(self.pos + 3) == b'(' {
                     self.pos += 3;
                     let arg = Expr::List(self.paren_arguments()?);
-                    return Ok(Some(Expr::Unary(UnOp::Not, Box::new(scalar(arg)))));
+                    return Ok(Some(Expr::Unary(UnOp::Not, Box::new(self.in_scalar(arg)))));
                 }
                 self.not()?
             }
@@ -2134,16 +2169,6 @@ fn reference(e: Expr) -> Expr {
 }
 
 /// `a && b`: operands of the same operator are collected in one list.
-fn logic(op: Logic, left: Expr, right: Expr) -> Expr {
-    match left {
-        Expr::Logic(o, mut l) if o == op => {
-            l.push(right);
-            Expr::Logic(op, l)
-        }
-        e => Expr::Logic(op, vec![scalar(e), right]),
-    }
-}
-
 /// Is something assigned to this in list context?
 pub(super) fn is_list(e: &Expr) -> bool {
     match e {

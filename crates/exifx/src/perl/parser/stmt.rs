@@ -180,8 +180,8 @@ impl Parser<'_> {
         let line = Line { number: line, warnings: self.warnings };
         let Some(cond) = cond else { return Ok(Stmt { line, op: StmtOp::Expr(e) }) };
         let op = match &word[..] {
-            b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![scalar(cond), e])),
-            b"unless" => StmtOp::Expr(Expr::Logic(Logic::Or, vec![scalar(cond), e])),
+            b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![self.in_scalar(cond), e])),
+            b"unless" => StmtOp::Expr(Expr::Logic(Logic::Or, vec![self.in_scalar(cond), e])),
             b"while" | b"until" => {
                 let post = matches!(e, Expr::Do(_));
                 let cond = loop_condition(cond, word == b"until");
@@ -252,7 +252,7 @@ impl Parser<'_> {
             self.expect(b')')?;
             self.place_barewords(line);
             self.introduce();
-            let cond = Test { expr: scalar(cond), negate };
+            let cond = Test { expr: self.in_scalar(cond), negate };
             negate = false;
             arms.push((line, cond, self.block()?));
             self.skip();

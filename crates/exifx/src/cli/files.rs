@@ -83,7 +83,9 @@ impl Command {
         if !self.list_dir && et.is_directory(file) {
             self.multi_file = true;
             self.valid_file = true;
+            let topic = self.topic.take(); // (local $_)
             self.scan_dir(et, file, list);
+            self.topic.replace(topic);
         } else if self.filter_flag != 0 && self.accept_file(file) == Accept::No {
             if et.exists(file, false) {
                 self.filtered = true;

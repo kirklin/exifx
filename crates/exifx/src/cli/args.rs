@@ -202,6 +202,7 @@ impl<'a> Parser<'a> {
                     Some(rest) => cat!["-", rest].into(), // translate double-dash too
                     None => arg.slice(arg.len() - opt.len()..),
                 };
+                self.cmd.topic.replace(Sv::from(&opt));
                 if opt == "-" {
                     self.defer(&["--"]);
                     self.end_of_options = true;
@@ -210,6 +211,7 @@ impl<'a> Parser<'a> {
                 return self.option(opt);
             }
         }
+        self.cmd.topic.replace(Sv::from(&arg));
         if self.pass == 0 {
             // defer to next pass so the filename charset is available
             self.next_pass.push(arg);

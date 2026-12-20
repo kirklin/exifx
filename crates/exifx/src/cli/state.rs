@@ -9,9 +9,10 @@ use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::ExifTool;
 use crate::formats::plot::Plot;
-use crate::perl::{Hv, PStr};
+use crate::perl::{Hv, PStr, Sv};
 use crate::write::writer::{SetArg, SetOpts};
 use indexmap::{IndexMap, IndexSet};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 
@@ -376,6 +377,9 @@ pub struct Command {
     pub request_tags: Vec<PStr>,
     /// `@condition`
     pub conditions: Vec<PStr>,
+    /// `$_` when conditions are evaluated: the last argument, or undef for the files of a
+    /// directory. Conditions can change it.
+    pub topic: RefCell<Sv>,
     /// `$fastCondition`: level of `-fast` when evaluating conditions.
     pub fast_condition: Option<i64>,
     /// `$failCondition`: the condition is known to be false.
@@ -535,6 +539,7 @@ impl Default for Command {
             db_exclude: Vec::new(),
             request_tags: Vec::new(),
             conditions: Vec::new(),
+            topic: RefCell::default(),
             fast_condition: None,
             fail_condition: false,
             src_formats: Vec::new(),

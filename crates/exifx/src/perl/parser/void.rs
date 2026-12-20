@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Warnings about expressions whose value isn't used, although they have no other effect.
 
+use super::expr::scalar;
 use super::Parser;
 use crate::perl::ast::*;
 use crate::perl::interp::shown_text;
@@ -32,13 +33,47 @@ impl Parser<'_> {
         }
     }
 
-    /// Only the last item of a list is used in scalar context.
-    pub(super) fn check_list(&mut self, e: &Expr) {
-        if let Expr::List(l) = e {
-            let line = self.line();
-            for x in l.split_last().map_or(&[][..], |(_, others)| others) {
-                self.unused(x, line);
+    /// The value of an expression for a scalar context. Only the last item of a list is used.
+    pub(super) fn in_scalar(&mut self, e: Expr) -> Expr {
+        self.check_scalar(&e, self.line());
+        scalar(e)
+    }
+
+    /// Check an expression that is evaluated in scalar context.
+    fn check_scalar(&mut self, e: &Expr, line: u32) {
+        match e {
+            Expr::List(l) => {
+                if let Some((last, others)) = l.split_last() {
+                    others.iter().for_each(|x| self.unused(x, line));
+                    self.check_scalar(last, line);
+                }
             }
+            // (the first operand has been checked)
+            Expr::Logic(_, l) => l.iter().skip(1).for_each(|x| self.check_scalar(x, line)),
+            Expr::Cond(b) => {
+                self.check_scalar(&b.1, line);
+                self.check_scalar(&b.2, line);
+            }
+            Expr::Do(b) | Expr::Eval(b) => self.check_scalar_block(b),
+            _ => {}
+        }
+    }
+
+    /// Check the last statement of a block that is evaluated in scalar context.
+    pub(super) fn check_scalar_block(&mut self, b: &Block) {
+        let Some(s) = b.stmts.last() else { return };
+        match &s.op {
+            StmtOp::Expr(e) => self.check_scalar(e, s.line.number),
+            StmtOp::If(i) => {
+                for (_, _, b) in &i.arms {
+                    self.check_scalar_block(b);
+                }
+                if let Some(b) = &i.other {
+                    self.check_scalar_block(b);
+                }
+            }
+            StmtOp::Block(b) => self.check_scalar_block(&b.body),
+            StmtOp::Loop(_) | StmtOp::Foreach(_) | StmtOp::Nop => {}
         }
     }
 
@@ -126,4 +161,48 @@ fn without_effect(e: &Expr) -> Option<&'static str> {
         ) => f.desc(),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::ExifTool;
+    use crate::perl::collect_warnings;
+    use crate::perl::eval::{compile_cached, compile_scalar, run, Vars};
+
+    #[test]
+    fn unused_values() {
+        // code, and the values that aren't used according to Perl if the result is used in scalar and list context
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("our $x; $x, 5", &["a variable"], &[]),
+            ("our $x; $x => 5", &["a variable"], &[]),
+            ("our $x; $x; 5", &["a variable"], &["a variable"]),
+            ("0, 1, 5", &[], &[]),
+            ("(4, 5)", &["a constant (4)"], &[]),
+            ("not (4, 5)", &["a constant (4)"], &["a constant (4)"]),
+            ("our %x; $x{a} && ($x{b}, 5)", &["hash element"], &[]),
+            ("our %x; ($x{a}, 4) && 5", &["hash element"], &["hash element"]),
+            ("our @x; $x[0] ? ($x[1], 5) : (length($x[2]), 6)", &["array element", "length"], &[]),
+            ("our $x; if ($x) { 1 } else { $x, 5 }", &["a variable"], &[]),
+            ("our $x; do { $x, 5 }", &["a variable"], &[]),
+            ("our $x; eval { $x, 5 }", &["a variable"], &[]),
+            ("return (4, 5)", &[], &[]),
+        ];
+        for (code, scalar, list) in cases {
+            for (compile, names) in [(compile_scalar as fn(&_) -> _, scalar), (compile_cached, list)] {
+                let (_, warnings) = collect_warnings(|| {
+                    let prog = compile(&format!("no warnings 'uninitialized'; {code}").as_str().into()).unwrap();
+                    run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap()
+                });
+                let warnings: Vec<String> = warnings.iter().map(|w| w.to_text().into_owned()).collect();
+                let found: Vec<&str> = warnings
+                    .iter()
+                    .map(|w| {
+                        let rest = w.strip_prefix("Useless use of ").unwrap_or_else(|| panic!("{code}: {w}"));
+                        rest.split_once(" in void context at (eval ").unwrap_or_else(|| panic!("{code}: {w}")).0
+                    })
+                    .collect();
+                assert_eq!(found, *names, "{code}");
+            }
+        }
+    }
 }

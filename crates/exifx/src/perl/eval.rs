@@ -351,6 +351,11 @@ pub(super) fn next_eval() -> u32 {
 /// Compile the source of an expression. If it has an error, but Perl also gives warnings or
 /// misses variables, then the error is returned when the code is run.
 pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
+    compile_for(src, false)
+}
+
+/// Compile the source of an expression. `scalar` is set if its value is used in scalar context.
+fn compile_for(src: &[u8], scalar: bool) -> Result<Rc<Program>, PStr> {
     // (code that has to run at once is rare in expressions)
     let mut run = |s: &Rc<PerlSub>| {
         let mut et = ExifTool::new();
@@ -364,7 +369,7 @@ pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
         warnings: Warnings::default(),
         run_early: Some(&mut run),
     };
-    let parsed = source.parse_expression();
+    let parsed = source.parse_expression(scalar);
     match parser::errors(&parsed.notes) {
         Some(e) if parsed.notes.iter().all(|n| matches!(n, Note::Error(_))) => return Err(e),
         _ => {}
@@ -381,20 +386,32 @@ pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
 
 /// Same as [`compile`], keeping compiled code for later calls.
 pub fn compile_cached(src: &PStr) -> Result<Rc<Program>, PStr> {
+    cached(src, false)
+}
+
+/// Same as [`compile_cached`] for `$value = eval $src`: Perl warns if only the last item of a
+/// list is used, for example in `$iso => 50`.
+pub fn compile_scalar(src: &PStr) -> Result<Rc<Program>, PStr> {
+    cached(src, true)
+}
+
+fn cached(src: &PStr, scalar: bool) -> Result<Rc<Program>, PStr> {
     type Cache = FxHashMap<PStr, Result<Rc<Program>, PStr>>;
-    thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
-    if let Some(p) = CACHE.with_borrow(|c| c.get(src).cloned()) {
-        return p;
-    }
-    let p = compile(src);
-    CACHE.with_borrow_mut(|c| {
-        // (users may generate expressions)
-        if c.len() > 20_000 {
-            c.clear();
+    thread_local!(static CACHE: [RefCell<Cache>; 2] = Default::default());
+    CACHE.with(|c| {
+        let cache = &c[usize::from(scalar)];
+        if let Some(p) = cache.borrow().get(src) {
+            return p.clone();
         }
-        c.insert(src.clone(), p.clone());
-    });
-    p
+        let p = compile_for(src, scalar);
+        let mut cache = cache.borrow_mut();
+        // (users may generate expressions)
+        if cache.len() > 20_000 {
+            cache.clear();
+        }
+        cache.insert(src.clone(), p.clone());
+        p
+    })
 }
 
 /// Where the value of a variable came from.

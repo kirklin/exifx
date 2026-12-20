@@ -291,7 +291,7 @@ impl Expr {
         if let Some(p) = self.prog.get() {
             return Ok(p.clone());
         }
-        let p = crate::perl::eval::compile_cached(&self.src)?;
+        let p = crate::perl::eval::compile_scalar(&self.src)?;
         Ok(self.prog.get_or_init(|| p).clone())
     }
 }
