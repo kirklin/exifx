@@ -421,7 +421,7 @@ impl ExifTool {
                 return None;
             }
         }
-        if self.is_overwriting(&nv, Some(&Sv::bin(old_data.cloned().unwrap_or_default()))) == 0 {
+        if self.is_overwriting(&nv, Some(&Sv::str(old_data.cloned().unwrap_or_default()))) == 0 {
             return None;
         }
         let new = self.get_new_value(&nv).map(|v| v.data()).filter(|v| !v.is_empty());
