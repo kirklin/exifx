@@ -380,6 +380,8 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
 - **Options for a single call.** Where the methods of the Perl library have options in their arguments, there is
   `ExifTool::with_options`, which sets them before the call. `ExtractInfo` reads its arguments after it has looked
   at `FastScan`, `RequestAll` and `HtmlDump`, so they only work there if they are set before.
+- **Text of the last match.** If an expression such as `${filename;$_ = $1}` uses `$1` or `$&` without a match of its
+  own, ExifTool gives a text that its own code has found, here `$_ = $1`. In exifx these variables have no value then.
 - **Messages about the program.** Perl prints some messages with the file and line in a module of
   ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
   only go to standard error.
