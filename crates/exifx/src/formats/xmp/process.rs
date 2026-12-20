@@ -11,6 +11,9 @@ struct Source {
     /// Position and length of the XMP in the data.
     start: usize,
     len: usize,
+    /// Length given by the caller, if there is less data (as for the XML of Office documents).
+    /// It is only printed.
+    given_len: Option<i64>,
     /// Format of the characters if they have more than one byte (`n`, `v`, `N` or `V`, as in the
     /// `unpack` function of Perl).
     format: Option<char>,
@@ -100,7 +103,7 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let table = table.unwrap_or_else(|| table::table("XMP::Main"));
     if et.options.verbose.truthy() && et.xmp().capture.is_none() {
         let name = if src.is_svg { "SVG".into() } else { table.group(1) };
-        et.verbose_dir(name, Some(0), Some(src.len as i64));
+        et.verbose_dir(name, Some(0), Some(src.given_len.unwrap_or(src.len as i64)));
     }
     find_encoding(et, &mut src);
     // warn if standard XMP is missing xpacket wrapper
@@ -244,7 +247,9 @@ fn from_directory(dir: &DirInfo) -> Source {
     let data = dir.data();
     let start = usize::try_from(dir.start()).unwrap_or(0).min(data.len());
     let len = dir.dir_len.filter(|n| *n != 0).map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(0));
-    let mut src = Source { start, len: len.min(data.len() - start), ..Source::default() };
+    let rest = data.len() - start;
+    let given_len = dir.dir_len.filter(|n| *n > rest as i64);
+    let mut src = Source { start, len: len.min(rest), given_len, ..Source::default() };
     // check leading BOM (may indicate double-encoded UTF)
     if let Some(bom) = byte_order_mark(&data[start..]) {
         let text = &data[start + bom.len()..];
@@ -563,6 +568,7 @@ fn decode_double(et: &mut ExifTool, src: &mut Source, bom: &PStr, is_file: bool)
     };
     src.start = 0;
     src.len = src.data.len();
+    src.given_len = None;
 }
 
 /// Extract XMP/XML as a block if specified. Returns true if nothing else should be extracted.
