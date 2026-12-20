@@ -466,8 +466,11 @@ impl Parser {
     /// Handle properties inside element attributes (RDF shorthand format):
     /// attributes take the form `a:b='c'` or `a:b="c"`.
     fn shorthand(&mut self, et: &mut ExifTool, level: &mut Level, e: &mut Element, names: &[PStr]) {
+        // (used attributes are removed together in the end, because there may be very many)
+        let mut is_used = vec![false; e.attrs.len()];
         for short in names {
-            let Some(val) = e.attrs.get(short).cloned() else { continue };
+            let Some((i, _, val)) = e.attrs.get_full(short).filter(|(i, ..)| !is_used[*i]) else { continue };
+            let val = val.clone();
             let (ns, name, prop) = match split_prefix(short) {
                 Some((ns, name)) => (ns, name, short.clone()), // specified namespace
                 None => match e.prop.iter().position(|&b| b == b':') {
@@ -493,7 +496,7 @@ impl Parser {
                     if uri_ns(&val).is_none_or(|n| n != "x" && n != "iX") {
                         et.xmp().used_ns.entry(name).or_insert(val);
                     }
-                    e.attrs.shift_remove(short); // (handled by namespace logic)
+                    is_used[i] = true; // (handled by namespace logic)
                     continue;
                 } else if pdata!("XMP.pm/recognizedAttrs").contains(&prop) {
                     continue;
@@ -509,7 +512,7 @@ impl Parser {
                 e.ignored = Some(prop);
                 continue;
             }
-            e.attrs.shift_remove(short); // don't re-use this attribute
+            is_used[i] = true; // don't re-use this attribute
             self.props.push(prop);
             // save this shorthand XMP property
             if e.node_id.is_some() {
@@ -523,6 +526,8 @@ impl Parser {
             self.props.pop();
             e.is_shorthand = true;
         }
+        let mut is_used = is_used.into_iter();
+        e.attrs.retain(|_, _| is_used.next() != Some(true));
     }
 
     /// Store the value of the current element of a level, unless there are other elements in it.

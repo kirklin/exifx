@@ -2,7 +2,7 @@
 //! Escaping of text in XML, and base64.
 
 use crate::engine::charset;
-use crate::perl::PStr;
+use crate::perl::{utf8, PStr};
 
 /// Finds the number of a character by the name used in a character reference.
 pub type EntityLookup<'a> = &'a dyn Fn(&[u8]) -> Option<u32>;
@@ -96,28 +96,29 @@ pub fn unescape_with(s: &PStr, conv: EntityLookup<'_>, enc: Option<&str>) -> PSt
 /// @perl Image::ExifTool::XMP::UnescapeChar
 fn push_char(out: &mut Vec<u8>, ch: &[u8], conv: EntityLookup<'_>, enc: Option<&str>) {
     let number = |digits: &[u8], radix: u32| {
-        digits.iter().try_fold(0u32, |n, &b| {
-            Some(n.saturating_mul(radix).saturating_add((b as char).to_digit(radix)?))
+        digits.iter().try_fold(0u64, |n, &b| {
+            Some(n.saturating_mul(radix.into()).saturating_add((b as char).to_digit(radix)?.into()))
         })
     };
-    let val = conv(ch).or_else(|| match ch {
+    let val = conv(ch).map(u64::from).or_else(|| match ch {
         [b'#', b'x', hex @ ..] if !hex.is_empty() => number(hex, 16),
         [b'#', dec @ ..] if !dec.is_empty() => number(dec, 10),
         _ => None,
     });
-    match (val, enc) {
+    // (Perl terminates the program if a number is larger)
+    match (val.filter(|c| *c <= utf8::MAX_CHAR), enc) {
         (None, _) => {
             out.push(b'&');
             out.extend_from_slice(ch);
             out.push(b';');
         }
         (Some(c), Some(enc)) if c >= 0x80 && enc != "UTF8" => {
-            let mut utf8 = Vec::new();
-            charset::push_utf8(&mut utf8, c);
+            let mut text = Vec::new();
+            utf8::push_char(&mut text, c);
             let order = charset::TextOrder::Current;
-            out.extend_from_slice(&charset::convert(&utf8.into(), "UTF8", order, enc, order));
+            out.extend_from_slice(&charset::convert(&text.into(), "UTF8", order, enc, order));
         }
-        (Some(c), _) => charset::push_utf8(out, c),
+        (Some(c), _) => utf8::push_char(out, c),
     }
 }
 
@@ -259,7 +260,13 @@ mod tests {
             assert_eq!(unescape_xml(&s.into()), want, "{s}");
         }
         assert_eq!(unescape_with(&"&#xe9;&#x41;".into(), &char_num, Some("Latin")), b"\xe9A");
-        assert_eq!(unescape_xml(&"&#xd800;".into()), b"\xed\xa0\x80");
+        for (s, want) in [
+            ("&#xd800;", &b"\xed\xa0\x80"[..]),
+            ("&#x7fffffff;", b"\xfd\xbf\xbf\xbf\xbf\xbf"),
+            ("&#99999999999;", b"\xff\x80\x80\x80\x80\x80\x81\x9d\x88\x9d\xae\x9f\xbf"),
+        ] {
+            assert_eq!(unescape_xml(&s.into()), want, "{s}");
+        }
     }
 
     #[test]
