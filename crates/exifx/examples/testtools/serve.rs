@@ -408,6 +408,8 @@ impl Server {
         let text = |i: usize| value(i).to_pstr();
         let optional = |i: usize| value(i).defined().map(|v| v.to_text());
         let names = |v: Vec<PStr>| v.into_iter().map(Sv::Str).collect::<Vec<Sv>>();
+        // (an array in scalar context is the number of its elements)
+        let tags = |v: Vec<PStr>| if list { names(v) } else { vec![Sv::from(v.len() as i64)] };
         Ok(match name {
             "ImageInfo" => return self.image_info(et, args, 1),
             "ExtractInfo" => {
@@ -485,13 +487,13 @@ impl Server {
                     // (the order may be the first argument)
                     v => {
                         let sort = optional(2).or(v.defined().map(|v| v.to_text()));
-                        return Ok(names(et.get_found_tags(sort.as_deref(), optional(3).as_deref())));
+                        return Ok(tags(et.get_found_tags(sort.as_deref(), optional(3).as_deref())));
                     }
                 };
-                names(et.get_tag_list(keys, optional(2).as_deref(), optional(3).as_deref()))
+                tags(et.get_tag_list(keys, optional(2).as_deref(), optional(3).as_deref()))
             }
-            "GetFoundTags" => names(et.get_found_tags(optional(1).as_deref(), optional(2).as_deref())),
-            "GetRequestedTags" => names(et.get_requested_tags().to_vec()),
+            "GetFoundTags" => tags(et.get_found_tags(optional(1).as_deref(), optional(2).as_deref())),
+            "GetRequestedTags" => tags(et.get_requested_tags().to_vec()),
             "GetDescription" => vec![et.get_description(&text(1)).into()],
             "GetTagID" => {
                 let (id, lang) = et.get_tag_id(&text(1));

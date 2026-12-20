@@ -139,7 +139,7 @@ done
 
 ### image-data
 # (0xff between the parts of the image data, and stand-alone markers)
-perl $TOOLS/blocks.pl a.jpg 'jpeg(), "x"' && perl -0pi -e 's/\xff\xd0/\xff\xff\xff\xd0\x12\xff\xd1/' a.jpg
+perl $TOOLS/blocks.pl a.jpg 'jpeg(), "x"' && perl -0777 -pi -e 's/\xff\xd0/\xff\xff\xff\xd0\x12\xff\xd1/' a.jpg
 perl $TOOLS/blocks.pl b.jpg '"\xff\xd8", com("x"), "\xff\x01", com("y"), "\xff\xd0", image()'
 for i in a b; do
   exiftool -api ImageHashType=SHA256 -api RequestAll=3 -ImageDataHash -JPEGImageLength -JPEGDigest $i.jpg

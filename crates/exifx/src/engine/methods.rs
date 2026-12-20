@@ -505,6 +505,26 @@ fn filter(et: &mut ExifTool, a: &[Sv]) -> Sv {
     Sv::bool(ok)
 }
 
+/// An array in scalar context: the number of its elements.
+fn count<T>(list: impl AsRef<[T]>) -> Sv {
+    (list.as_ref().len() as i64).into()
+}
+
+/// `$self->GetFoundTags($sort, $sort2)`
+fn found_tags(et: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
+    list(et.get_found_tags(opt_text(a, 1).as_deref(), opt_text(a, 2).as_deref()))
+}
+
+/// `$self->GetTagList($info, $sort, $sort2)`
+fn tag_list(et: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
+    let tags = match arg(a, 1) {
+        Sv::Hash(h) => h.borrow().keys().cloned().collect(),
+        Sv::Array(l) => l.borrow().iter().map(Sv::to_pstr).collect(),
+        _ => et.get_found_tags(Some("Input"), None),
+    };
+    list(et.get_tag_list(tags, opt_text(a, 2).as_deref(), opt_text(a, 3).as_deref()))
+}
+
 crate::subs! { "Image::ExifTool" =>
     // ---- numbers in binary data
     Val GetByteOrder = |_, _| byte_order().name().into();
@@ -605,16 +625,9 @@ crate::subs! { "Image::ExifTool" =>
         let family = opt_text(a, if has_info { 2 } else { 1 }).unwrap_or_else(|| "0".into());
         list(et.get_groups(keys.as_deref(), &family))
     };
-    List GetFoundTags = |et, a| list(et.get_found_tags(opt_text(a, 1).as_deref(), opt_text(a, 2).as_deref()));
-    List GetRequestedTags = |et, _| list(et.get_requested_tags().iter().cloned());
-    List GetTagList = |et, a| {
-        let tags = match arg(a, 1) {
-            Sv::Hash(h) => h.borrow().keys().cloned().collect(),
-            Sv::Array(l) => l.borrow().iter().map(Sv::to_pstr).collect(),
-            _ => et.get_found_tags(Some("Input"), None),
-        };
-        list(et.get_tag_list(tags, opt_text(a, 2).as_deref(), opt_text(a, 3).as_deref()))
-    };
+    Ctx GetFoundTags = (|et, a| count(found_tags(et, a)), |et, a| found_tags(et, a));
+    Ctx GetRequestedTags = (|et, _| count(et.get_requested_tags()), |et, _| list(et.get_requested_tags().iter().cloned()));
+    Ctx GetTagList = (|et, a| count(tag_list(et, a)), |et, a| tag_list(et, a));
     Ctx GetTagID = (
         |et, a| et.get_tag_id(&arg(a, 1).to_pstr()).0.map_or("".into(), |id| id.to_pstr().into()),
         |et, a| match et.get_tag_id(&arg(a, 1).to_pstr()) {

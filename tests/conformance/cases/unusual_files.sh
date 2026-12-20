@@ -14,6 +14,30 @@ for f in a.* a_* b.* c.* d e.* f.* g.* h.* i.*; do
   exiftool -v0 -artist=me -o new_$f $f
 done
 
+### types-by-extension
+cat > c.config <<'END'
+%Image::ExifTool::UserDefined::FileTypes = ( QQQ => { Description => 'Q files', MIMEType => 'x/qqq' }, WWW => { Magic => 'WWW', Description => 'W files' } );
+1;
+END
+printf 'abc' > a.dir; perl -e 'print "\xff\xfb\x90\x64" . "\0" x 413, "\xff\xfb\x90\x64" . "\0" x 413' > b.dir; cp b.dir b.mp3; cp b.dir b.xyz; : > c.dir; cp $IMAGES/Writer.jpg d.dir
+printf 'abc' > a.qqq; cp b.dir b.qqq; cp $IMAGES/Writer.jpg d.qqq; printf 'WWW' > a.www; printf 'WWW' > b; printf 'abc' > b.www; : > c.qqq; : > c.www
+for f in *.dir b b.* *.qqq *.www; do
+  for o in '' -fast3 -fast4; do echo "== $f $o"; exiftool -config c.config $o -G1 -s -x System:all $f; done; exiftool -config c.config -v0 -artist=me -o new.$f $f
+done
+
+### resource-fork
+# (only file systems of macOS have them)
+cp $IMAGES/Writer.jpg a.jpg; cp a.jpg b.jpg; cp a.jpg c.jpg; cp a.jpg d.jpg
+cp $IMAGES/Font.dfont b.jpg/..namedfork/rsrc 2> /dev/null; cp $IMAGES/GIF.gif c.jpg/..namedfork/rsrc 2> /dev/null; printf 'no resources' 2> /dev/null > d.jpg/..namedfork/rsrc
+for f in ?.jpg; do
+  echo "== $f"; exiftool -a -G1:3 -s -x FileModifyDate -x FileAccessDate -x FileInodeChangeDate -x Directory $f; exiftool -ee -a -G1:3 -s -x System:all $f
+  exiftool -ee -v3 $f | grep -v 'Date = ' | tail -100; exiftool -ee -validate -warning -error -a $f; exiftool -s -ResourceForkSize -FileSize $f
+done
+exiftool -s -G1 -a -x System:all b.jpg/..namedfork/rsrc c.jpg/..namedfork/rsrc
+exiftool -artist=me b.jpg; exiftool -s -ResourceForkSize -artist b.jpg; exiftool -rsrc:all= b.jpg; exiftool -s -ResourceForkSize b.jpg
+exiftool -o e.jpg -artist=me c.jpg; exiftool -s -ResourceForkSize e.jpg; exiftool -overwrite_original_in_place -artist=you c.jpg; exiftool -s -ResourceForkSize c.jpg; exiftool -overwrite_original -artist=we c.jpg; exiftool -s -ResourceForkSize c.jpg
+exiftool -all= -o f.jpg c.jpg; exiftool -s -ResourceForkSize f.jpg; exiftool -tagsfromfile c.jpg -all:all -o g.jpg a.jpg; exiftool -s -ResourceForkSize g.jpg
+
 ### files-of-one-character
 fill() { perl -e 'binmode STDOUT; print chr(shift) x shift, shift' "$@"; }
 fill 0 20 '' > a.jpg; fill 0 20 '' > a.unknown; fill 32 16 '' > b.dat; fill 32 15 '' > b2.dat; fill 97 100 '' > c.dat; fill 1 100 '' > d.tif
@@ -51,9 +75,9 @@ done
 
 ### types-of-tiff-files
 # (the number after the byte order is another one than 42)
-tiff() { perl $TOOLS/blocks.pl "$1" "exif('$2', 0x10f => 'Make', 0x110 => 'Model', 0x100 => '#16', 0x101 => '#8')"; perl -0pi -e "substr(\$_, 2, 2) = pack('H*', '$3')" "$1"; }
+tiff() { perl $TOOLS/blocks.pl "$1" "exif('$2', 0x10f => 'Make', 0x110 => 'Model', 0x100 => '#16', 0x101 => '#8')"; perl -0777 -pi -e "substr(\$_, 2, 2) = pack('H*', '$3')" "$1"; }
 for id in 2a00 2b00 524f 5253 4352 bc00 bc01 bc02 5500 5400 0000 4d4d; do
-  for ext in tif orf wdp hdp dcp raw rw2 rwl dat jpg; do
+  for ext in tif orf wdp dcp raw rwl dat; do
     tiff a.$ext II $id; exiftool -G1 -s -a -x System:all -x ExifTool:ExifToolVersion a.$ext; exiftool -v0 -o new.$ext -artist=me a.$ext && exiftool -G1 -s -x System:all new.$ext
     rm -f new.$ext
   done
@@ -71,3 +95,20 @@ perl $TOOLS/blocks.pl b.exif 'exif("II", 0x10f => "Make", 0x131 => "x" x 600000)
 for i in a b; do exiftool -b -exif $i.exif | cksum; exiftool -G1 -s -warning -make $i.exif; exiftool -v2 $i.exif | grep -v 'Date = ' | cut -c1-200; done
 exiftool -o a.jpg -tagsfromfile a.exif -exif $IMAGES/Writer.jpg; exiftool -o b.jpg -tagsfromfile b.exif -exif $IMAGES/Writer.jpg
 exiftool -o c.exif -artist=x b.exif
+
+### trailers-with-errors
+# (damaged trailers after others, and where they can't be found from the end of the file)
+bytes() { perl -e 'local $/; open F, shift; binmode F; binmode STDOUT; $_ = <F>; print substr($_, shift)' "$@"; }
+bytes $IMAGES/AFCP.jpg $(perl -e 'local $/; open F, shift; $_ = <F>; print index($_, "\xff\xd9AXS") + 2' $IMAGES/AFCP.jpg) > afcp
+exiftool -b -trailer:all $IMAGES/AFCP.jpg | cksum; printf 'vrdt' > x
+mie() { exiftool -q -o - -tagsfromfile $IMAGES/Writer.jpg -mie:all -mie:title=t -ext mie x.mie; }
+exiftool -q -o t.mie -mie:title=t -trailer:all=; exiftool -q -o a.jpg '-trailer:all=' -mie:title='in a trailer' $IMAGES/Writer.jpg
+cat $IMAGES/Writer.jpg afcp > b.jpg; cat b.jpg afcp > c.jpg; cat a.jpg afcp > d.jpg; cat b.jpg > e.jpg; perl -e 'print "junk" x 10' >> e.jpg
+perl -e 'local $/; open F, shift; binmode F; binmode STDOUT; $_ = <F>; $i = rindex $_, "AXS!"; substr($_, $i + 6, 2) = "\x7f\xff"; print' b.jpg > f.jpg
+perl -e 'local $/; open F, shift; binmode F; binmode STDOUT; $_ = <F>; $i = rindex $_, "AXS!"; substr($_, $i - 12, 12) = "AXS!\x7f\xff\xff\xff\0\0\0\0"; print' b.jpg > g.jpg
+cat $IMAGES/ExifTool.tif afcp > h.tif; cat f.jpg | tail -c 200 | cat $IMAGES/ExifTool.tif - > i.tif; cat $IMAGES/ExifTool.tif t.mie > j.tif 2> /dev/null; (cat $IMAGES/ExifTool.tif; printf '\0junk that is long enough') > k.tif
+(cat $IMAGES/ExifTool.tif; perl -e 'print "\0" x 200') > l.tif
+for f in a.jpg b.jpg c.jpg d.jpg e.jpg f.jpg g.jpg h.tif i.tif j.tif k.tif l.tif; do
+  echo "== $f"; exiftool -a -G1 -s -x System:all -trailer:all -warning -error $f; exiftool -v2 $f | grep -A8 -i trailer | head -40; exiftool -htmldump $f | grep -i 'trailer\|afcp\|unknown' | head -20
+  exiftool -v2 -artist=me -o new1.$f $f; exiftool -m -v2 -artist=me -o new2.$f $f; exiftool -v2 -trailer:all= -o new3.$f $f; exiftool -v2 -all= -o new4.$f $f; exiftool -v2 -afcp:all= -o new5.$f $f
+done

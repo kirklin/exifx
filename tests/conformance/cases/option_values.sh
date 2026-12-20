@@ -62,6 +62,7 @@ for i in 'x' 'Warning' 'unknown' '.' 'IFD0|IFD1' '^\[minor\]' '[' '(' ''; do
   exiftool -api "NoWarning=$i" -validate -warning -a $IMAGES/Canon.jpg; exiftool -api NoWarning=x -api "NoWarning=+$i" -validate -warning -a $IMAGES/Canon.jpg
   exiftool -api "NoWarning+=$i" -validate -warning -a $IMAGES/Canon.jpg; exiftool -api "NoWarning=$i" -v0 -o b.jpg -ISO=x -Model=y $IMAGES/Canon.jpg; rm -f b.jpg
 done
+exiftool -api NoWarning=Rating -api NoWarning+=ISO -api NoWarning+= -Rating=x -ISO=y -Make+=z -o d.jpg $IMAGES/Writer.jpg; exiftool -api NoWarning=xyz -api 'NoWarning+=[' -Rating=x -o e.jpg $IMAGES/Writer.jpg
 exiftool -api NoWarning=+Rating -api NoWarning=+ISO -api NoWarning=+ -Rating=x -ISO=y -o c.jpg $IMAGES/Writer.jpg
 
 ### shortcuts-with-groups
@@ -79,6 +80,9 @@ for t in -Mine -XMP:Mine -EXIF:Mine '-Mine#' '-EXIF:Mine#' --Mine --EXIF:Mine -O
   echo "== $t"; exiftool -config c.config -a -G1 -s "$t" $IMAGES/Canon.jpg; exiftool -config c.config -a -G1 -s -EXIF:all "$t" $IMAGES/Canon.jpg | cksum
 done
 cp $IMAGES/Writer.jpg a.jpg
+for t in '-x XMP:Mine' '-x EXIF:Mine' '-x Mine' '-x *:ISO' '-x all:Make' '-x EXIF:all' '-x IFD0:M*' '-x b=d:ISO' '-x only' '-x *:mine'; do
+  echo "== $t"; exiftool -config c.config -a -G1 -s -exif:all $t $IMAGES/Canon.jpg; exiftool -config c.config -a -G1 -s -mine -iso -model $t $IMAGES/Canon.jpg
+done
 for t in '-One<Make' '-XMP-dc:Title<One' '-Mine<Make' '-Make>Mine' '-Make>XMP:Mine' '-Make>One#' '-Make>Only' '-Mine>One' '-Mine<$Make' '-One<$Make' '-XMP:Mine>EXIF:Mine' '-Only<Make' '-Empty<Make' '-Make>Empty' '-One+<Make' '-Make+>One' '-Make->One' \
   '-EXIF:One<XMP:Mine#' '-Mine' '-XMP:Mine' '--Mine' '-One#<ISO'; do
   echo "== $t"; exiftool -config c.config -v2 -o - -tagsfromfile $IMAGES/Canon.jpg "$t" a.jpg | head -c 600 | strings | grep -v '^\*' | head -30
@@ -86,4 +90,11 @@ for t in '-One<Make' '-XMP-dc:Title<One' '-Mine<Make' '-Make>Mine' '-Make>XMP:Mi
 done
 for t in -Mine=1 -One=x -XMP:One=x -Only=5 -Empty= '-EXIF:Mine=2' '-One+=y' '-Mine#=3'; do
   echo "== $t"; exiftool -config c.config -o b.jpg "$t" a.jpg; exiftool -a -G1 -s -exif:all -xmp:all b.jpg; rm -f b.jpg
+done
+
+### purge
+for o in -purge -purge1 -purge2 -purge0 -PURGE3; do
+  exiftool $o -u -a -G1 -s -maker*:all $IMAGES/Canon.jpg $IMAGES/Nikon.jpg | cksum; exiftool $o -U -a -G1 -s -x System:all $IMAGES/Canon.jpg $IMAGES/Canon.jpg $IMAGES/PNG.png $IMAGES/GoPro.jpg | cksum
+  exiftool $o -u -ID3:all -a -G1 -s $IMAGES/MP3.mp3 -execute -u -a -G1 -s -x System:all $IMAGES/Matroska.mkv | cksum; exiftool $o -u -a -artist=me -o - $IMAGES/Writer.jpg | cksum
+  echo "== $o"; exiftool $o -s -make -iso $IMAGES/Canon.jpg
 done

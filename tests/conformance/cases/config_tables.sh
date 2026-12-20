@@ -78,6 +78,52 @@ for t in -One=5 '-Two=1 2' -Two=1 -HighBits=Four -HighBits=9 -HighBits=5 -LowBit
   echo "== $t"; exiftool -config c.config -o new.tif "$t" a.tif; exiftool -config c.config -a -s -fix:all new.tif; rm -f new.tif
 done
 
+### binary-data-with-members
+cat > c.config <<'END'
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Exif::Main' => {
+        0xd000 => { Name => 'VarData', Writable => 'undef', SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::Var' } },
+        0xd001 => { Name => 'Based', Writable => 'undef', SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::Outer' } },
+    },
+);
+my %rw = ( PROCESS_PROC => \&Image::ExifTool::ProcessBinaryData, WRITE_PROC => \&Image::ExifTool::WriteBinaryData, CHECK_PROC => \&Image::ExifTool::CheckBinaryData, WRITABLE => 1 );
+%Image::ExifTool::UserDefined::Var = ( %rw,
+    DATAMEMBER => [ 0, 1, 2, 3, 4, 5, 6 ],
+    0 => { Name => 'First', DataMember => 'FirstOne', RawConv => '$$self{FirstOne} = $val' },
+    1 => { Name => 'VarString', Format => 'var_string' },
+    2 => { Name => 'VarArray', Format => 'var_int16u[2]' },
+    3 => { Name => 'VarLarge', Format => 'var_undef[3]', LargeTag => 1, Binary => 1 },
+    4 => { Name => 'VarPString', Format => 'var_pstring' },
+    5 => { Name => 'Hooked', Hook => '$varSize += 1; $format = "int16u"' },
+    6 => { Name => 'VarInt16u', Format => 'var_int16u' },
+    7 => { Name => 'After', Format => 'int16u' },
+    9 => { Name => 'AfterThat', Format => 'string[4]', Condition => '$$self{FirstOne} > 2' },
+    -3 => { Name => 'NearEnd', Condition => '$$valPt =~ /^y/', Writable => 0 },
+    -300 => { Name => 'TooFar', Condition => '1', Writable => 0 },
+    13 => [ { Name => 'IfA', Condition => '$$self{FirstOne} == 1' }, { Name => 'IfB', Condition => '$$self{FirstOne} == 3' } ],
+);
+%Image::ExifTool::UserDefined::Outer = ( %rw,
+    0 => { Name => 'Inner', Format => 'undef[6]', SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::Inner', Base => '$start + 2' } },
+    6 => { Name => 'Fixed', Format => 'fixed16u' },
+    8 => { Name => 'FixedSigned', Format => 'fixed16s' },
+    10 => { Name => 'Fixed32', Format => 'fixed32u' },
+    14 => { Name => 'Fixed32s', Format => 'fixed32s' },
+    18 => { Name => 'Extended', Format => 'extended' },
+);
+%Image::ExifTool::UserDefined::Inner = ( %rw, 0 => { Name => 'PreviewStart', Format => 'int32u', IsOffset => 1 }, 4 => { Name => 'Ratio', Format => 'rational32u', SetBase => 1 }, 5 => 'Outside' );
+1;
+END
+perl $TOOLS/blocks.pl a.tif 'exif("II", 0x10f => "Make", 0xd000 => \("\x03text\0" . pack("v2", 5, 6) . "ABC" . "\x02pq" . "\x07\x08\x09" . "\x02\0ZZ" . pack("v", 99) . "last" . "more" . "xyz"),
+  0xd001 => \(pack("V", 100) . "\1\2" . pack("v", 640) . pack("v", 65000) . pack("VV", 98304, 4294868992) . "\x40\x02\xc8\0\0\0\0\0\0\0"))'
+perl $TOOLS/blocks.pl b.tif 'exif("MM", 0x10f => "Make", 0xd000 => \("\x01no end of this"), 0xd001 => \(pack("N", 100) . "\1\2\3\4\5"))'
+for f in a.tif b.tif; do
+  for o in '' -U -v3 '-x VarLarge' '-n -G0:1:4' -htmlDump; do echo "== $f $o"; exiftool -config c.config -a -G1 -s -x System:all $o $f | grep -v 'Date = '; done
+  for t in -First=9 -VarString=longer -VarString=ab '-VarArray=1 2' -VarLarge=xyz -VarPString=x -Hooked=2 -Hooked=300 -VarInt16u=q -After=1 -AfterThat=abc -AfterThat=abcd -IfA=1 -IfB=2 -Fixed=1.5 -FixedSigned=-2.25 -Fixed32=3.125 -Fixed32s=-1.5 -Extended=4 \
+    -PreviewStart=5 -Ratio=1/3 '-First=1 -IfA=5 -After=3 -Fixed=300 -AfterThat=zzz'; do
+    echo "== $f $t"; exiftool -config c.config -v2 -o new.tif $t $f; exiftool -config c.config -a -s -var:all -outer:all -inner:all new.tif; rm -f new.tif
+  done
+done
+
 ### tables-without-entries
 cat > c.config <<'END'
 package My::Module;
