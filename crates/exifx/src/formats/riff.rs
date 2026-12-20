@@ -504,8 +504,22 @@ fn read_header(raf: &Raf) -> Option<(Sv, PStr, i64)> {
     raf.seek(end - 4, 0).then_some((ty, buff, end - 16))
 }
 
-/// Limit for the length of a chunk, much more than the size of any file.
-const MAX_LEN: i64 = 1 << 60;
+/// A length or position as a Perl number: it is a floating point number if it doesn't fit into
+/// an unsigned integer. (Only the size of the 'data' chunk may be that large.)
+fn number(n: i128) -> Sv {
+    u64::try_from(n).map_or_else(|_| i64::try_from(n).map_or(Sv::Num(n as f64), Sv::Int), Sv::uint)
+}
+
+/// The largest possible file position instead of a larger number.
+fn limited(n: i128) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Offset for seeking, as Perl converts it: large numbers become negative, so seeking goes
+/// backwards.
+fn offset(n: i128) -> i64 {
+    u64::try_from(n).map_or(-1, |n| n as i64)
+}
 
 /// What to do after reading a chunk.
 enum Next {
@@ -524,11 +538,13 @@ struct Reader {
     file_type: Sv,
     /// Position of the RIFF header, added to the positions of all data.
     base: i64,
-    pos: i64,
+    pos: i128,
     /// End of the RIFF data according to the header.
-    riff_end: i64,
+    riff_end: i128,
     /// End of the movie data while its chunks are being read.
     movie_end: Option<i64>,
+    /// Set after going back in the file because of an invalid length.
+    went_back: bool,
 }
 
 impl Reader {
@@ -555,7 +571,7 @@ impl Reader {
         if !ok {
             return Some(true);
         }
-        self.pos = end;
+        self.pos = end.into();
         et.warn("Possibly corrupt LIST_movi data");
         None
     }
@@ -564,7 +580,7 @@ impl Reader {
     fn read_chunk(&mut self, et: &mut ExifTool) -> Next {
         let validate = et.options.validate.truthy();
         let embedded = et.options.extract_embedded.truthy();
-        if let Some(end) = self.movie_end {
+        if let Some(end) = self.movie_end.map(i128::from) {
             if self.pos > end {
                 return Next::Error; // error if we parsed past the end of the movie data
             }
@@ -578,14 +594,13 @@ impl Reader {
                 return Next::Error;
             }
             if validate && self.pos != self.riff_end {
-                et.warn(format!("Incorrect RIFF chunk size {} vs. {}", self.pos, self.riff_end));
+                et.warn(format!("Incorrect RIFF chunk size {} vs. {}", number(self.pos), number(self.riff_end)));
             }
             return Next::Stop(!head.is_empty());
         }
         self.pos += 8;
         let mut tag = head.slice(..4);
-        let mut len = le32(&head, 4);
-        let mut size = Sv::Int(len); // (the same, but exact)
+        let mut len = i128::from(le32(&head, 4));
         // tweak WEBP type if this is an extended WebP
         if tag == b"VP8X" && self.file_type.str_eq("WEBP") {
             et.override_file_type("Extended WEBP", None, Some("webp"));
@@ -596,17 +611,15 @@ impl Reader {
             self.pos += 4;
             tag = [b"LIST_", &ty[..]].concat().into();
             len -= 4; // already read 4 bytes (the LIST type)
-            size = Sv::Int(len);
         } else if tag == b"data" {
             let size64 = et.get("DataSize64");
             if len == 0xffffffff && size64.truthy() {
-                size = size64;
-                len = (size.to_num() as i64).min(MAX_LEN);
+                len = i128::from(size64.to_int() as u64);
             }
-            let total = num::add(&et.get("RIFFDataLen"), &size);
+            let total = num::add(&et.get("RIFFDataLen"), &number(len));
             et.set("RIFFDataLen", total);
         }
-        et.vprint(0, [b"RIFF '", &tag[..], format!("' chunk ({size} bytes of data):\n").as_bytes()].concat());
+        et.vprint(0, [b"RIFF '", &tag[..], format!("' chunk ({len} bytes of data):\n").as_bytes()].concat());
         if len <= 0 {
             if self.movie_end.is_some() {
                 return Next::Error;
@@ -643,7 +656,7 @@ impl Reader {
         }
         let known = self.table.is_true(&TagId::from(&tag));
         if known || (et.options.verbose.truthy() || et.options.unknown.truthy()) && !is_data(&tag) {
-            if !self.process_chunk(et, &tag, len, padded_len, known) {
+            if !self.process_chunk(et, &tag, limited(len), limited(padded_len), known) {
                 return Next::Error;
             }
         } else if tag == b"RIFF" {
@@ -665,14 +678,15 @@ impl Reader {
             let hash = et.image_hash.is_some() && is_image_data(&tag);
             if hash {
                 let what = [b"'", &tag[..], b"' chunk"].concat();
-                et.image_data_hash(&self.raf, Some(padded_len), Some(&String::from_utf8_lossy(&what)), false);
+                let what = String::from_utf8_lossy(&what);
+                et.image_data_hash(&self.raf, Some(limited(padded_len)), Some(&what), false);
             }
             if is_movie && embedded {
                 if hash && !self.raf.seek(start, 0) {
                     return Next::Error;
                 }
                 // save end-of-movie offset so we can seek there if we get errors parsing the movie data
-                self.movie_end = Some(self.raf.tell() + padded_len);
+                self.movie_end = Some(self.raf.tell() + limited(padded_len));
                 return Next::Chunk; // parse into movi chunk
             }
             if !hash {
@@ -712,7 +726,8 @@ impl Reader {
             et.set_group0 = group.clone();
             et.set_group1 = group.clone();
         }
-        let p = Parms { data_pos: Some(0), base: Some(self.pos + self.base), ..Parms::at(&buff, 0, len) };
+        let base = limited(self.pos).saturating_add(self.base);
+        let p = Parms { data_pos: Some(0), base: Some(base), ..Parms::at(&buff, 0, len) };
         et.handle_tag_with(self.table, tag, Sv::Str(buff), p);
         if group.is_some() {
             et.set_group0 = None;
@@ -725,7 +740,7 @@ impl Reader {
     }
 
     /// Skip the data of a chunk. Returns what to do if this isn't possible.
-    fn skip_chunk(&mut self, et: &mut ExifTool, tag: &PStr, len: i64, padded_len: i64) -> Option<Next> {
+    fn skip_chunk(&mut self, et: &mut ExifTool, tag: &PStr, len: i128, padded_len: i128) -> Option<Next> {
         if len > 0x7fffffff {
             if !et.options.large_file_support.truthy() {
                 let mut name = String::new();
@@ -742,11 +757,15 @@ impl Reader {
                 et.warn("Processing large chunk (LargeFileSupport is 2)");
             }
         }
+        if offset(padded_len) < 0 && std::mem::replace(&mut self.went_back, true) {
+            return Some(Next::Error); // (ExifTool may read the same chunks again and again)
+        }
         let ok = if et.options.validate.truthy() {
             // (must actually try to read something after seeking to detect error)
-            self.raf.seek(padded_len - 1, 1) && self.raf.read(1).len() == 1
+            let last = if padded_len > u64::MAX.into() { padded_len } else { padded_len - 1 };
+            self.raf.seek(offset(last), 1) && self.raf.read(1).len() == 1
         } else {
-            self.raf.seek(padded_len, 1)
+            self.raf.seek(offset(padded_len), 1)
         };
         (!ok).then_some(Next::Error)
     }
@@ -796,8 +815,9 @@ pub fn process_riff(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         file_type,
         base,
         pos: 12,
-        riff_end: riff_end + (riff_end & 1), // (account for padding)
+        riff_end: (riff_end + (riff_end & 1)).into(), // (account for padding)
         movie_end: None,
+        went_back: false,
     };
     // Read chunks in RIFF image
     let err = loop {
