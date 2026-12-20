@@ -34,7 +34,8 @@ impl Interp<'_> {
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
                 self.check_subscripts(&index, &b.1, "array slice")?;
-                if let Some(a) = self.array(&b.0, false)? {
+                // (unlike the whole array, items of one that doesn't exist create it)
+                if let Some(a) = self.array(&b.0, true)? {
                     let a = a.borrow();
                     out.extend(index.iter().map(|i| super::vars::at(&a, i.to_int()).cloned().unwrap_or_default()));
                 } else {
@@ -45,7 +46,7 @@ impl Interp<'_> {
                 let mut keys = Vec::new();
                 self.list(&b.1, &mut keys)?;
                 self.check_subscripts(&keys, &b.1, "hash slice")?;
-                let h = self.hash(&b.0, false)?;
+                let h = self.hash(&b.0, true)?;
                 for k in keys {
                     let v = h.as_ref().map(|h| self.hash_get(h, &objects::text(&k)));
                     out.push(v.unwrap_or_default());
@@ -54,7 +55,7 @@ impl Interp<'_> {
             Expr::IndexPairs(b) => {
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
-                let a = self.array(&b.0, false)?;
+                let a = self.array(&b.0, true)?;
                 for i in index {
                     let v = a.as_ref().and_then(|a| super::vars::at(&a.borrow(), i.to_int()).cloned());
                     out.push(i);
@@ -64,7 +65,7 @@ impl Interp<'_> {
             Expr::KeyPairs(b) => {
                 let mut keys = Vec::new();
                 self.list(&b.1, &mut keys)?;
-                let h = self.hash(&b.0, false)?;
+                let h = self.hash(&b.0, true)?;
                 for k in keys {
                     let v = h.as_ref().map(|h| self.hash_get(h, &objects::text(&k)));
                     out.push(k);
@@ -211,7 +212,7 @@ impl Interp<'_> {
             }
             Expr::Func(Func::Values, args) => {
                 if let Some(Expr::Hash(h)) = args.first() {
-                    if let Some(h) = self.hash(h, false)? {
+                    if let Some(h) = self.hash(h, true)? {
                         for k in self.hash_keys(&h) {
                             out.push((self.hash_get(&h, &k), Some(Place::Key(h.clone(), k))));
                         }
@@ -516,7 +517,7 @@ impl Interp<'_> {
                     keys.len()
                 }
                 Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic | Expr::Index(_) | Expr::Key(_) | Expr::Const(_)
-                | Expr::Interp(_) | Expr::Group(_) | Expr::Binary(..) => {
+                | Expr::Interp(_) | Expr::Concat(_) | Expr::Group(_) | Expr::Binary(..) => {
                     if i == start {
                         return Some(Item::Expr(e));
                     }

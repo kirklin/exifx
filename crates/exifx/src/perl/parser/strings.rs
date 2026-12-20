@@ -2,7 +2,7 @@
 //! Variables and escapes in strings and regular expressions.
 
 use super::lex::{char_string, is_word, is_word_start, name_end, Quoted};
-use super::{Parser, Result};
+use super::{Note, Parser, Result};
 use crate::perl::ast::{Expr, Func, Pattern};
 use crate::perl::symtab;
 use crate::perl::{PStr, Sv};
@@ -85,7 +85,16 @@ impl Parser<'_> {
     fn sections(&mut self, q: Quoted, within: Within, extended: bool) -> Result<Expr> {
         let outer = self.enter(q.text, q.line);
         let old = std::mem::replace(&mut self.within, within);
+        let had_brackets = std::mem::take(&mut self.has_brackets);
+        let since = self.notes.len();
+        let statement_line = self.statement_line;
         let r = self.string_parts(within, extended);
+        self.statement_line = statement_line;
+        let is_error = |n: &Note| matches!(n, Note::Error(_) | Note::Unknown { .. });
+        if self.has_brackets && self.notes[since..].iter().any(is_error) {
+            self.notes.push(Note::GiveUp { since });
+        }
+        self.has_brackets = had_brackets;
         self.within = old;
         self.leave(outer);
         r

@@ -106,7 +106,7 @@ impl Interp<'_> {
                 }
                 v
             }
-            Expr::Interp(parts) => {
+            Expr::Interp(parts) | Expr::Concat(parts) => {
                 let mut out = Vec::new();
                 for part in parts {
                     let v = self.scalar(part)?;
@@ -271,7 +271,8 @@ impl Interp<'_> {
             self.uninitialized(target, SUBST, true)?;
         }
         let text = objects::text(&v);
-        drop(v);
+        // (this keeps its type if nothing is replaced)
+        let copied = s.copy.then_some(v);
         let mut out: Vec<u8> = Vec::new();
         let (mut pos, mut empty) = (0, false);
         let mut n = 0i64;
@@ -316,7 +317,7 @@ impl Interp<'_> {
             }
         }
         if n == 0 {
-            return Ok(if s.copy { Sv::Str(text) } else { Sv::bool(false) });
+            return Ok(copied.unwrap_or(Sv::bool(false)));
         }
         out.extend_from_slice(text.get(pos..).unwrap_or(&[]));
         if s.copy {
@@ -378,7 +379,7 @@ impl Interp<'_> {
                 // an expression that gives a single space means the same as a constant
                 match &p.src {
                     Expr::Const(_) => Some(self.regex(p)?),
-                    e if !matches!(e, Expr::Interp(_)) || p.flags.is_empty() => {
+                    e if !matches!(e, Expr::Interp(_) | Expr::Concat(_)) || p.flags.is_empty() => {
                         let v = self.scalar(e)?;
                         let is_space = v.as_pstr().is_some_and(|s| *s == " ") && !p.from_slashes;
                         if is_space { None } else { Some(self.regex(p)?) }

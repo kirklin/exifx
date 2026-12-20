@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Which warnings are enabled at some place in Perl code: `use warnings`, `no warnings`, `$^W`.
+//!
+//! Without one of these pragmas, the variable `$^W` decides at the time when the code runs. The
+//! `exiftool` script sets it after ExifTool has been loaded, so there are no warnings while a
+//! configuration file is read, but there are some when a function that it defines is called.
+
+use super::{symtab, PStr, Sv};
+
+/// Line of a statement, and the warnings that are enabled there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Line {
+    pub number: u32,
+    pub warnings: Warnings,
+}
+
+/// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Warnings(u32);
+
+/// One of the pragmas is in effect.
+const SET: u32 = 1 << 31;
+/// Warnings are errors.
+const FATAL: u32 = 1 << 30;
+const ALL: u32 = FATAL - 1;
+
+pub const UNINITIALIZED: u32 = 1;
+pub const NUMERIC: u32 = 1 << 1;
+pub const AMBIGUOUS: u32 = 1 << 2;
+pub const MISC: u32 = 1 << 3;
+const VOID: u32 = 1 << 4;
+const SHADOW: u32 = 1 << 5;
+const REDEFINE: u32 = 1 << 6;
+const SUBSTR: u32 = 1 << 7;
+const MISSING: u32 = 1 << 8;
+const REDUNDANT: u32 = 1 << 9;
+const UTF8: u32 = 1 << 10;
+const PORTABLE: u32 = 1 << 11;
+const OVERFLOW: u32 = 1 << 12;
+const CLOSED: u32 = 1 << 13;
+const UNOPENED: u32 = 1 << 14;
+const OTHER_IO: u32 = 1 << 15;
+const RECURSION: u32 = 1 << 16;
+const EXITING: u32 = 1 << 17;
+const REGEXP: u32 = 1 << 18;
+const PACK: u32 = 1 << 19;
+const UNPACK: u32 = 1 << 20;
+const DIGIT: u32 = 1 << 21;
+const PRINTF: u32 = 1 << 22;
+const RESERVED: u32 = 1 << 23;
+const SEMICOLON: u32 = 1 << 24;
+const PARENTHESIS: u32 = 1 << 25;
+const OTHER_SYNTAX: u32 = 1 << 26;
+const IO: u32 = CLOSED | UNOPENED | OTHER_IO;
+const SYNTAX: u32 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | OTHER_SYNTAX;
+
+/// Names of categories. (Those with 0 are for warnings that don't exist here.)
+#[rustfmt::skip]
+const CATEGORIES: &[(&str, u32)] = &[
+    ("all", ALL), ("ambiguous", AMBIGUOUS), ("bareword", 0), ("closed", CLOSED), ("closure", 0), ("debugging", 0),
+    ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", 0), ("glob", 0),
+    ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
+    ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", 0), ("non_unicode", 0), ("nonchar", 0),
+    ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("parenthesis", PARENTHESIS),
+    ("pipe", 0), ("portable", PORTABLE), ("precedence", 0), ("printf", PRINTF), ("prototype", 0), ("qw", 0),
+    ("recursion", RECURSION), ("redefine", REDEFINE), ("redundant", REDUNDANT), ("regexp", REGEXP),
+    ("reserved", RESERVED), ("semicolon", SEMICOLON), ("severe", 0), ("shadow", SHADOW), ("signal", 0),
+    ("substr", SUBSTR), ("surrogate", 0), ("syntax", SYNTAX), ("syscalls", 0), ("taint", 0), ("threads", 0),
+    ("uninitialized", UNINITIALIZED), ("unopened", UNOPENED), ("unpack", UNPACK), ("untie", 0), ("utf8", UTF8),
+    ("void", VOID),
+];
+
+/// Parts of messages that tell the category.
+const MESSAGES: &[(&str, u32)] = &[
+    ("Use of uninitialized value", UNINITIALIZED),
+    ("isn't numeric in", NUMERIC),
+    ("repeat count does nothing", NUMERIC),
+    ("masks earlier declaration", SHADOW),
+    (" redeclared", SHADOW),
+    ("Useless use of", VOID),
+    (" redefined", REDEFINE),
+    ("substr outside of string", SUBSTR),
+    ("Possible unintended interpolation", AMBIGUOUS),
+    ("Ambiguous use of", AMBIGUOUS),
+    ("is ambiguous", AMBIGUOUS),
+    ("Missing argument in", MISSING),
+    ("Redundant argument in", REDUNDANT),
+    ("Invalid conversion", PRINTF),
+    ("Invalid negative number", UTF8),
+    ("Wide character in", UTF8),
+    ("digit '", DIGIT),
+    ("non-portable", PORTABLE),
+    ("Integer overflow in", OVERFLOW),
+    (" on closed ", CLOSED),
+    (" on unopened ", UNOPENED),
+    (" opened only for ", OTHER_IO),
+    ("Deep recursion on", RECURSION),
+    ("Exiting ", EXITING),
+    ("in regex; marked by", REGEXP),
+    ("in pack", PACK),
+    ("in unpack", UNPACK),
+    ("may clash with future reserved word", RESERVED),
+    ("Semicolon seems to be missing", SEMICOLON),
+    ("Parentheses missing around", PARENTHESIS),
+    ("interpreted as function", OTHER_SYNTAX),
+    ("better written as", OTHER_SYNTAX),
+    ("Found = in conditional", OTHER_SYNTAX),
+    ("found where operator expected", OTHER_SYNTAX),
+    ("\t(", OTHER_SYNTAX),
+    ("Old package separator", OTHER_SYNTAX),
+    (" operator", OTHER_SYNTAX),
+];
+
+/// Category of a warning by its text.
+fn category(text: &[u8]) -> u32 {
+    let contains = |part: &str| memchr::memmem::find(text, part.as_bytes()).is_some();
+    MESSAGES.iter().find(|(part, _)| contains(part)).map_or(MISC, |(_, c)| *c)
+}
+
+impl Warnings {
+    /// `use warnings LIST` if `on` is set, otherwise `no warnings LIST`. The error is the name of
+    /// a category that doesn't exist.
+    pub fn change(&mut self, on: bool, list: &[Sv]) -> Result<(), PStr> {
+        let mut bits = self.0;
+        if bits & SET == 0 {
+            bits = SET | if symtab::warnings_enabled() { ALL } else { 0 };
+        }
+        let mut categories = 0;
+        let mut only_flags = true;
+        for name in list.iter().map(Sv::to_pstr) {
+            match &name[..] {
+                b"FATAL" => bits |= FATAL,
+                b"NONFATAL" => bits &= !FATAL,
+                _ if name.starts_with(b"experimental::") => only_flags = false,
+                _ => {
+                    only_flags = false;
+                    let known = CATEGORIES.iter().find(|(n, _)| n.as_bytes() == &name[..]);
+                    categories |= known.ok_or_else(|| name.clone())?.1;
+                }
+            }
+        }
+        if only_flags {
+            categories = ALL;
+        }
+        self.0 = match (on, categories) {
+            (true, _) => bits | categories,
+            (false, ALL) => SET,
+            (false, _) => bits & !categories,
+        };
+        Ok(())
+    }
+
+    /// Are the warnings in a category enabled at this moment?
+    pub fn allow(self, category: u32) -> bool {
+        self.fixed(category).unwrap_or_else(symtab::warnings_enabled)
+    }
+
+    /// Is a warning with this text enabled at this moment?
+    pub fn allow_text(self, text: &[u8]) -> bool {
+        self.allow(category(text))
+    }
+
+    /// Is a warning with this text enabled? `None` if `$^W` decides when the code runs.
+    pub fn fixed_for_text(self, text: &[u8]) -> Option<bool> {
+        self.fixed(category(text))
+    }
+
+    fn fixed(self, category: u32) -> Option<bool> {
+        (self.0 & SET != 0).then_some(self.0 & category != 0)
+    }
+
+    /// Are warnings errors (`use warnings FATAL => 'all'`)?
+    pub fn are_fatal(self) -> bool {
+        self.0 & FATAL != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn after(changes: &[(bool, &[&str])]) -> Warnings {
+        let mut w = Warnings::default();
+        for (on, list) in changes {
+            w.change(*on, &list.iter().map(|n| Sv::str(*n)).collect::<Vec<_>>()).unwrap();
+        }
+        w
+    }
+
+    /// Tested in Perl with code like this, for both values of `$^W`:
+    /// perl -e '$^W = 0; eval q{no warnings "once"; my $u; my $s = "a$u"; $s = "abc" + 1}'
+    #[test]
+    fn pragmas() {
+        let show = |w: Warnings| [w.allow(UNINITIALIZED), w.allow(NUMERIC), w.allow(VOID)];
+        for (global, once) in [(false, [false; 3]), (true, [true; 3])] {
+            let old = symtab::enable_warnings(global);
+            assert_eq!(show(Warnings::default()), [global; 3]);
+            assert_eq!(show(after(&[(true, &[])])), [true; 3]);
+            assert_eq!(show(after(&[(false, &[])])), [false; 3]);
+            assert_eq!(show(after(&[(false, &["once"])])), once);
+            assert_eq!(show(after(&[(true, &["numeric"])])), [global, true, global]);
+            assert_eq!(show(after(&[(true, &[]), (false, &["uninitialized", "void"])])), [false, true, false]);
+            symtab::enable_warnings(old);
+        }
+        // the variable has no influence after one of them
+        let old = symtab::enable_warnings(true);
+        let w = after(&[(false, &["once"])]);
+        symtab::enable_warnings(false);
+        assert_eq!(show(w), [true; 3]);
+        symtab::enable_warnings(old);
+        assert!(after(&[(true, &["FATAL", "all"])]).are_fatal());
+        assert!(!after(&[(true, &["FATAL", "all"]), (false, &[])]).are_fatal());
+        assert_eq!(Warnings::default().change(true, &[Sv::str("nosuch")]), Err("nosuch".into()));
+    }
+
+    #[test]
+    fn categories() {
+        assert_eq!(category(b"Argument \"a\" isn't numeric in addition (+)"), NUMERIC);
+        assert_eq!(category(b"Negative repeat count does nothing"), NUMERIC);
+        assert_eq!(category(b"Illegal hexadecimal digit 'y' ignored"), DIGIT);
+        assert_eq!(category(b"Odd number of elements in hash assignment"), MISC);
+        assert_eq!(category(b"Scalar value @x[0] better written as $x[0]"), OTHER_SYNTAX);
+        assert!(after(&[(true, &[]), (false, &["syntax"])]).allow_text(b"Useless use of a constant (5) in void context"));
+        assert!(!after(&[(true, &[]), (false, &["syntax"])]).allow_text(b"Ambiguous use of -x resolved as -&x()"));
+    }
+}

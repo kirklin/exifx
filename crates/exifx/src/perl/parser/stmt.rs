@@ -8,6 +8,7 @@ use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::PerlSub;
 use crate::perl::symtab::{self, Sigil};
+use crate::perl::warnings::Line;
 use crate::perl::{CodeRef, PStr, Sv};
 use std::rc::Rc;
 
@@ -72,11 +73,11 @@ impl Parser<'_> {
         let line = self.line();
         self.forget_line();
         let within = std::mem::replace(&mut self.within, Within::Code);
-        let (strict, warn, package) = (self.strict, self.warn, self.package.clone());
+        let (strict, warnings, package) = (self.strict, self.warnings, self.package.clone());
         self.open_block();
         let b = self.statements(false)?;
         self.close_block();
-        (self.strict, self.warn, self.package) = (strict, warn, package);
+        (self.strict, self.warnings, self.package) = (strict, warnings, package);
         self.within = within;
         self.expect(b'}')?;
         self.forget_line();
@@ -86,7 +87,7 @@ impl Parser<'_> {
 
     fn statement(&mut self) -> Result<Stmt> {
         self.mark();
-        let line = self.line();
+        let line = self.here();
         if self.peek() == b'{' && !self.is_anon_hash() {
             return Ok(Stmt { line, op: self.bare_block(None)? });
         }
@@ -121,7 +122,7 @@ impl Parser<'_> {
 
     /// The statement after a label.
     fn labeled(&mut self, label: Option<PStr>) -> Result<Stmt> {
-        let line = self.line();
+        let line = self.here();
         if self.peek() == b'{' {
             return Ok(Stmt { line, op: self.bare_block(label)? });
         }
@@ -176,6 +177,7 @@ impl Parser<'_> {
         let line = self.take_line();
         self.place_barewords(line);
         self.eat(b";");
+        let line = Line { number: line, warnings: self.warnings };
         let Some(cond) = cond else { return Ok(Stmt { line, op: StmtOp::Expr(e) }) };
         let op = match &word[..] {
             b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![scalar(cond), e])),
@@ -250,8 +252,7 @@ impl Parser<'_> {
             self.expect(b')')?;
             self.place_barewords(line);
             self.introduce();
-            let cond = scalar(cond);
-            let cond = if negate { Expr::Unary(UnOp::Not, Box::new(cond)) } else { cond };
+            let cond = Test { expr: scalar(cond), negate };
             negate = false;
             arms.push((line, cond, self.block()?));
             self.skip();
@@ -374,6 +375,7 @@ impl Parser<'_> {
         let body = self.block()?;
         self.check_last(&body);
         self.close_block();
+        let cond = cond.map(|expr| Test { expr, negate: false });
         Ok(StmtOp::Loop(Box::new(Loop { label, init, cond, step, body, cont: None, post: false })))
     }
 
@@ -454,11 +456,17 @@ impl Parser<'_> {
             return Ok(());
         }
         self.pos = start;
+        let line = self.line();
+        let is_defined = g.is_sub_defined();
         // (the subroutine may call itself)
         if g.own_code().is_none() {
             g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
         }
         let sub = self.sub_code(g.name.clone())?;
+        if is_defined {
+            let name = String::from_utf8_lossy(name);
+            self.note_warning(format!("Subroutine {name} redefined at {} line {line}.\n", self.file));
+        }
         g.set_code(Some(CodeRef::Perl(sub)));
         Ok(())
     }
@@ -530,7 +538,7 @@ impl Parser<'_> {
 
     /// The value of an expression that is needed while parsing.
     fn early_list(&mut self) -> Result<Vec<Sv>> {
-        let line = self.line();
+        let line = self.here();
         self.units.push(Unit { blocks: vec![0], ..Unit::default() });
         let e = self.full_expr()?;
         let mut values = Vec::new();
@@ -581,8 +589,10 @@ impl Parser<'_> {
             "strict" | "warnings" | "vars" | "lib" | "parent" | "base" | "overload" | "utf8" | "bytes" | "integer"
             | "feature" | "diagnostics" | "locale" | "subs" | "bigint" | "bignum" | "open" | "sort" | "less"
             | "if" | "mro" | "re" | "encoding" | "experimental" | "charnames" | "fields" => {
-                self.pragma(&module, no, list.as_deref());
-                return Ok(StmtOp::Nop);
+                return match self.pragma(&module, no, list.as_deref()) {
+                    Ok(()) => Ok(StmtOp::Nop),
+                    Err(msg) => Err(self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())),
+                };
             }
             _ => {}
         }
@@ -591,13 +601,15 @@ impl Parser<'_> {
         }
         let file = module.replace("::", "/") + ".pm";
         if let Err(e) = self.load_module(&module, &file, list.as_deref()) {
-            let mut text = e.to_vec();
-            text.extend_from_slice(
-                format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line()).as_bytes(),
-            );
-            return Err(super::ParseError::fatal(text));
+            return Err(self.failed_import(&e));
         }
         Ok(StmtOp::Nop)
+    }
+
+    /// The error if a module can't be used.
+    fn failed_import(&self, msg: &[u8]) -> Box<super::ParseError> {
+        let end = format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line());
+        super::ParseError::fatal([msg, end.as_bytes()].concat())
     }
 
     /// Load a module and import its functions.
@@ -606,7 +618,7 @@ impl Parser<'_> {
         if !crate::perl::modules::is_known(module) {
             // it may be a file written in Perl
             let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(file))]);
-            let line = self.line();
+            let line = self.here();
             let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(require) }] };
             let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
             let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
@@ -635,7 +647,7 @@ impl Parser<'_> {
     }
 
     /// Modules that change how code is parsed.
-    fn pragma(&mut self, module: &str, no: bool, list: Option<&[Sv]>) {
+    fn pragma(&mut self, module: &str, no: bool, list: Option<&[Sv]>) -> std::result::Result<(), PStr> {
         let all = list.is_none();
         let list = list.unwrap_or(&[]);
         match module {
@@ -651,7 +663,10 @@ impl Parser<'_> {
                     self.strict.subs = !no;
                 }
             }
-            "warnings" => self.warn = !no,
+            "warnings" => {
+                let result = self.warnings.change(!no, list);
+                result.map_err(|name| PStr::from(format!("Unknown warnings category '{name}'")))?;
+            }
             "vars" => {
                 for v in list {
                     let v = v.to_pstr();
@@ -675,6 +690,7 @@ impl Parser<'_> {
             }
             _ => {}
         }
+        Ok(())
     }
 }
 
@@ -697,8 +713,8 @@ fn constant(e: &Expr, out: &mut Vec<Sv>) -> bool {
 }
 
 /// `while (...)`: reading a line or a directory entry is true as long as there is one.
-fn loop_condition(e: Expr, until: bool) -> Expr {
-    let e = match scalar(e) {
+fn loop_condition(e: Expr, until: bool) -> Test {
+    let expr = match scalar(e) {
         e @ (Expr::ReadLine(_) | Expr::Func(Func::Readdir | Func::Each | Func::Shift | Func::Glob, _))
             if !matches!(e, Expr::Func(Func::Shift | Func::Each, _)) =>
         {
@@ -709,7 +725,7 @@ fn loop_condition(e: Expr, until: bool) -> Expr {
         }
         e => e,
     };
-    if until { Expr::Unary(UnOp::Not, Box::new(e)) } else { e }
+    Test { expr, negate: until }
 }
 
 fn defined(e: Expr) -> Expr {

@@ -8,18 +8,43 @@ use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
+use crate::perl::warnings::Warnings;
 use crate::perl::{objects, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 impl Interp<'_> {
-    /// Evaluate the arguments of a call.
-    fn arguments(&mut self, args: &[Expr]) -> R<Vec<Sv>> {
-        let mut v = Vec::with_capacity(args.len());
+    /// Evaluate the arguments of a call. Arrays and hashes that don't exist are created, because
+    /// the subroutine could change them.
+    fn arguments(&mut self, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
         for a in args {
-            self.list(a, &mut v)?;
+            match a {
+                Expr::List(l) => self.arguments(l, out)?,
+                Expr::Array(a @ Array::Deref(..)) => {
+                    if let Some(a) = self.array(a, true)? {
+                        out.extend_from_slice(&a.borrow());
+                    }
+                }
+                Expr::Hash(h @ Hash::Deref(..)) => {
+                    if let Some(h) = self.hash(h, true)? {
+                        self.hash_items(&h, out);
+                    }
+                }
+                // (the elements are created as well)
+                Expr::Slice(_) | Expr::KeySlice(_) => {
+                    let mut items = Vec::new();
+                    self.aliases(a, &mut items)?;
+                    for (v, place) in items {
+                        if let Some(p) = place.filter(|_| v.is_undef()) {
+                            self.store(&p, Sv::Undef)?;
+                        }
+                        out.push(v);
+                    }
+                }
+                a => self.list(a, out)?,
+            }
         }
-        Ok(v)
+        Ok(())
     }
 
     pub(super) fn call(&mut self, c: &Call, want: Want) -> R<Out> {
@@ -29,7 +54,8 @@ impl Interp<'_> {
             let args = self.frame.args.get_or_insert_default().clone();
             return self.call_with(&code, args, want).map(|(out, _)| out);
         }
-        let args = self.arguments(&c.args)?;
+        let mut args = Vec::with_capacity(c.args.len());
+        self.arguments(&c.args, &mut args)?;
         let code = self.callee(&c.code)?;
         self.call_aliased(&code, args, &c.args, want)
     }
@@ -92,7 +118,7 @@ impl Interp<'_> {
                 Expr::Hash(h) => (self.hash(h, false)?.map_or(0, |h| self.hash_len(&h) * 2), None),
                 e if is_variable(e) => (1, Some(e)),
                 // (nothing can be said about the number of values of other lists)
-                Expr::Const(_) | Expr::Interp(_) | Expr::Binary(..) | Expr::Ref(_) => (1, None),
+                Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Ref(_) => (1, None),
                 _ => return Ok(()),
             };
             if let (Some(e), Some((_, v))) = (place, changed.iter().find(|(i, _)| *i == start)) {
@@ -222,7 +248,7 @@ impl Interp<'_> {
         self.callers.push(Caller {
             package: self.package().into(),
             file: self.frame.file.clone(),
-            line: self.line,
+            line: self.line.number,
             sub: s.name().into(),
             want,
         });
@@ -269,9 +295,7 @@ impl Interp<'_> {
                 if v.is_code() {
                     let code = self.code_of(&v, false)?;
                     let mut args = vec![object];
-                    for a in &m.args {
-                        self.list(a, &mut args)?;
-                    }
+                    self.arguments(&m.args, &mut args)?;
                     return self.call_code(&code, args, want);
                 }
                 v.to_pstr()
@@ -279,9 +303,7 @@ impl Interp<'_> {
         };
         let mut args = Vec::with_capacity(m.args.len() + 1);
         args.push(object.clone());
-        for a in &m.args {
-            self.list(a, &mut args)?;
-        }
+        self.arguments(&m.args, &mut args)?;
         // (messages contain only the last part of the name)
         let short = name.windows(2).rposition(|w| w == b"::").map_or(name.clone(), |i| name.slice(i + 2..));
         let mut class = match objects::class_of(&object) {
@@ -436,6 +458,8 @@ impl Interp<'_> {
     }
 
     fn run_string(&mut self, src: PStr, e: &EvalStr, want: Want) -> R<Out> {
+        // (the constants in it are parts of the string: they are new ones each time)
+        let src = PStr::copy_from(&src);
         // make sure that all variables exist, because the string may refer to them
         for (name, slot) in &e.scope {
             if self.pad(*slot).is_undef() {
@@ -447,8 +471,8 @@ impl Interp<'_> {
         let pad = self.frame.pad.clone();
         let outer = !self.given.is_empty();
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
-        let source = Source { src, file: file.clone(), package: e.package.clone(), strict: e.strict, run_early: Some(&mut run) };
-        let parsed = source.parse_nested(&e.scope, &pad, outer);
+        let source = Source { src, file: file.clone(), package: e.package.clone(), strict: e.strict, warnings: e.warnings, run_early: Some(&mut run) };
+        let parsed = source.parse_nested(e, &pad, outer);
         let body = parsed.body;
         let mut new = vec![Sv::Undef; body.slots];
         for (outer, inner) in &body.captures {
@@ -487,7 +511,7 @@ impl Interp<'_> {
         self.callers.push(Caller {
             package: self.package().into(),
             file: self.frame.file.clone(),
-            line: self.line,
+            line: self.line.number,
             sub: "(eval)".into(),
             want,
         });
@@ -516,7 +540,7 @@ impl Interp<'_> {
         let package: Rc<str> = self.package().into();
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
         let source =
-            Source { src, file: file.clone(), package, strict: Strict::default(), run_early: Some(&mut run) };
+            Source { src, file: file.clone(), package, strict: Strict::default(), warnings: Warnings::default(), run_early: Some(&mut run) };
         let parsed = source.parse_file();
         let body = parsed.body;
         let frame = Frame {
@@ -532,7 +556,7 @@ impl Interp<'_> {
         self.callers.push(Caller {
             package: self.package().into(),
             file: self.frame.file.clone(),
-            line: self.line,
+            line: self.line.number,
             sub: "(eval)".into(),
             want,
         });
@@ -570,7 +594,7 @@ pub(super) fn is_variable(e: &Expr) -> bool {
             Expr::Index(b) => array(&b.0) && simple(&b.1),
             Expr::Key(b) => hash(&b.0) && simple(&b.1),
             Expr::Deref(e, _) => simple(e),
-            Expr::Interp(l) => l.iter().all(simple),
+            Expr::Interp(l) | Expr::Concat(l) => l.iter().all(simple),
             _ => false,
         }
     }
@@ -589,7 +613,7 @@ pub(super) fn is_variable(e: &Expr) -> bool {
         }
     }
     match e {
-        Expr::Const(_) | Expr::Interp(_) => false,
+        Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) => false,
         Expr::Array(a) => array(a),
         e => simple(e),
     }

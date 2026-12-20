@@ -619,7 +619,7 @@ impl Interp<'_> {
                 self.store(p, s.into())?;
             }
             Place::Pos(p) => self.set_position(p, &v)?,
-            Place::Glob(g) => self.assign_glob(g, &v),
+            Place::Glob(g) => self.assign_glob(g, &v)?,
             Place::Errno => crate::perl::io::set_errno(v.to_int() as i32),
             Place::Temp(_) => return Err(self.die("Modification of a read-only value attempted")),
         }
@@ -627,7 +627,7 @@ impl Interp<'_> {
     }
 
     /// `*x = ...`
-    fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) {
+    fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) -> R<()> {
         match v {
             Sv::Ref(c) => match &*c.borrow() {
                 Sv::Glob(o) => g.alias(o),
@@ -635,10 +635,16 @@ impl Interp<'_> {
             },
             Sv::Array(a) => drop(g.swap_array(Some(a.clone()))),
             Sv::Hash(_) | Sv::Table(_) => drop(g.swap_hash(Some(v.clone()))),
-            Sv::Code(c) => g.set_code(Some(c.clone())),
+            Sv::Code(c) => {
+                if g.is_sub_defined() && g.code() != *c {
+                    self.warn(format!("Subroutine {} redefined", g.name))?;
+                }
+                g.set_code(Some(c.clone()));
+            }
             Sv::Glob(o) => g.alias(o),
             v => g.alias(&symtab::glob(&self.full_name(&v.to_pstr()))),
         }
+        Ok(())
     }
 
     // ---- references --------------------------------------------------------------------

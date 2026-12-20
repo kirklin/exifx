@@ -123,7 +123,9 @@ To see both outputs for something that isn't in the tests, run `exiftool` and
 ## Moving to a new version of ExifTool
 
 1. Get the new version, and run `cargo xtask extract`. This updates all tables. Run
-   `tools/manual.pl DIR` for the manual, and copy `arg_files`, `config_files` and `fmt_files`.
+   `tools/manual.pl DIR` for the manual, `tools/prototypes.pl DIR` for the prototypes of the
+   functions (`crates/exifx/src/perl/prototypes.txt`), and copy `arg_files`, `config_files` and
+   `fmt_files`.
 2. Compare the subroutines of the two versions (`git diff 13.68 13.69 -- lib exiftool` in the
    ExifTool repository) and port the changes.
 3. Update `EXIFTOOL_VERSION` in `crates/exifx/src/lib.rs`.

@@ -51,7 +51,10 @@ impl Interp<'_> {
         op: &str,
         f: impl FnOnce() -> T,
     ) -> R<T> {
+        // (the pragmas for this statement decide which of them are issued)
+        let old = symtab::enable_warnings(true);
         let (r, warnings) = crate::perl::collect_warnings(f);
+        symtab::enable_warnings(old);
         let mut undefined = values.iter().enumerate().filter(|(_, v)| v.is_undef()).map(|(i, _)| i);
         let mut next = 0;
         // variables that have been used before in the same list
@@ -343,8 +346,8 @@ impl Interp<'_> {
                 l.pop().unwrap_or_default()
             }
             (Func::Keys | Func::Values, [e]) => match e {
-                Expr::Array(a) => self.array(a, false)?.map_or(0, |a| a.borrow().len()).into(),
-                Expr::Hash(h) => match self.hash(h, false)? {
+                Expr::Array(a) => self.array(a, true)?.map_or(0, |a| a.borrow().len()).into(),
+                Expr::Hash(h) => match self.hash(h, true)? {
                     Some(h) => {
                         self.reset_iterator(h.addr());
                         self.hash_len(&h).into()
@@ -429,11 +432,11 @@ impl Interp<'_> {
             }
             (Func::Keys, [e]) => match e {
                 Expr::Array(a) => {
-                    let n = self.array(a, false)?.map_or(0, |a| a.borrow().len());
+                    let n = self.array(a, true)?.map_or(0, |a| a.borrow().len());
                     out.extend((0..n).map(Sv::from));
                 }
                 Expr::Hash(h) => {
-                    if let Some(h) = self.hash(h, false)? {
+                    if let Some(h) = self.hash(h, true)? {
                         self.reset_iterator(h.addr());
                         out.extend(self.hash_keys(&h).into_iter().map(Sv::Str));
                     }
@@ -443,7 +446,7 @@ impl Interp<'_> {
             (Func::Values, [e]) => match e {
                 Expr::Array(_) => self.list(e, out)?,
                 Expr::Hash(h) => {
-                    if let Some(h) = self.hash(h, false)? {
+                    if let Some(h) = self.hash(h, true)? {
                         self.reset_iterator(h.addr());
                         if let Sv::Hash(h) = &h {
                             out.extend(h.borrow().values().cloned());
@@ -458,7 +461,7 @@ impl Interp<'_> {
             },
             (Func::Each, [e]) => match e {
                 Expr::Array(a) => {
-                    if let Some(a) = self.array(a, false)? {
+                    if let Some(a) = self.array(a, true)? {
                         let i = self.next_item(std::rc::Rc::as_ptr(&a) as *const u8 as usize, a.borrow().len());
                         if let Some(i) = i {
                             out.push(i.into());
@@ -467,7 +470,7 @@ impl Interp<'_> {
                     }
                 }
                 Expr::Hash(h) => {
-                    if let Some(h) = self.hash(h, false)? {
+                    if let Some(h) = self.hash(h, true)? {
                         let n = self.hash_len(&h);
                         if let Some(i) = self.next_item(h.addr(), n) {
                             let key = match &h {
@@ -647,6 +650,7 @@ impl Interp<'_> {
                     v => !matches!(symtab::glob(&self.full_name(&v.to_pstr())).code(), CodeRef::Missing(_)),
                 }
             }
+            Expr::Deref(e, strict) => self.deref_scalar(e, *strict, true)?.borrow().is_defined(),
             e => self.scalar(e)?.is_defined(),
         })
     }
@@ -942,6 +946,7 @@ fn is_list(e: &Expr) -> bool {
         e,
         Expr::Const(_)
             | Expr::Interp(_)
+            | Expr::Concat(_)
             | Expr::Lex(_)
             | Expr::Topic
             | Expr::Pkg(_)

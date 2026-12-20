@@ -5,11 +5,12 @@ use super::lex::{
     is_operator_word, is_quote_word, is_space, is_word, is_word_start, name_end, normal_name, Escapes, Quoted,
 };
 use super::strings::Within;
-use super::{Parser, Result};
+use super::{Note, ParseError, Parser, Result};
+use crate::engine::table::is_sub_loaded;
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
-use crate::perl::{num, CodeRef, PStr, Sv};
+use crate::perl::{num, prototypes, CodeRef, PStr, Sv};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -360,20 +361,16 @@ impl Parser<'_> {
         self.check_list(&right);
         let (mut left, mut right) = (scalar(left), scalar(right));
         if op == BinOp::Concat {
-            // the parts of strings are evaluated in the same way
-            // (one that consists of a single variable is made first)
+            // (Perl does the operations of a chain at once, but not those of the strings in it)
             let mut parts = match left {
-                Expr::Interp(p) if p.len() > 1 => p,
+                Expr::Concat(p) => p,
                 e => vec![e],
             };
-            match right {
-                Expr::Interp(p) if p.len() > 1 => parts.extend(p),
-                e => parts.push(e),
-            }
+            parts.push(right);
             if let [Expr::Const(a), Expr::Const(b)] = &parts[..] {
                 return Expr::Const(Sv::Str([&a.to_pstr()[..], &b.to_pstr()].concat().into()));
             }
-            return Expr::Interp(parts);
+            return Expr::Concat(parts);
         }
         if let (Expr::Const(a), Expr::Const(b)) = (&left, &right) {
             let is_num = |v: &Sv| matches!(v, Sv::Int(_) | Sv::Uint(_) | Sv::Num(_));
@@ -437,8 +434,9 @@ impl Parser<'_> {
                 return self.check_lvalue(&b.2, what);
             }
             Expr::Const(Sv::Undef) => "undef operator".to_string(),
-            Expr::Const(_) | Expr::Interp(_) if matches!(e, Expr::Const(_)) => "constant item".to_string(),
+            Expr::Const(_) => "constant item".to_string(),
             Expr::Interp(_) => "string".to_string(),
+            Expr::Concat(_) => BinOp::Concat.desc().to_string(),
             Expr::Binary(op, _) => op.desc().to_string(),
             Expr::Unary(UnOp::Not, _) => "not".to_string(),
             Expr::Unary(UnOp::Neg, _) => "negation (-)".to_string(),
@@ -775,10 +773,12 @@ impl Parser<'_> {
             });
         }
         if is_word_start(c) || c == b':' && next == b':' && is_word_start(self.peek_at(2)) {
-            let end = name_end(&self.src, self.pos, true);
-            let name = normal_name(&self.src[self.pos..end]);
-            self.pos = end;
-            return Ok(Some(Ident::Name(name)));
+            let start = self.pos;
+            self.pos = name_end(&self.src, start, true);
+            if self.within != Within::Code {
+                self.check_separator(start);
+            }
+            return Ok(Some(Ident::Name(normal_name(&self.src[start..self.pos]))));
         }
         if c.is_ascii_digit() {
             let start = self.pos;
@@ -801,6 +801,18 @@ impl Parser<'_> {
             return Ok(Some(Ident::Name(PStr::copy_from(&[c]))));
         }
         Ok(None)
+    }
+
+    /// Warn about names in strings like `$name's`, where the apostrophe separates a package from the
+    /// name of the variable. The name ends at the current position.
+    fn check_separator(&mut self, start: usize) {
+        if !self.src[start..self.pos].contains(&b'\'') {
+            return;
+        }
+        let sigils = if self.src[..start].ends_with(b"$#") { 2 } else { 1 };
+        let var = String::from_utf8_lossy(&self.src[start - sigils..self.pos]).replace('\'', "\\'");
+        self.warning("Old package separator used in string");
+        self.note_warning(format!("\t(Did you mean \"{var}\" instead?)\n"));
     }
 
     /// `{name}` or `{ code }` after a sigil
@@ -848,6 +860,7 @@ impl Parser<'_> {
         self.skip();
         let line = self.line();
         self.forget_line();
+        self.has_brackets |= self.within != Within::Code;
         let outer = std::mem::replace(&mut self.within, Within::Code);
         self.open_block();
         let block = self.statements(false)?;
@@ -955,7 +968,7 @@ impl Parser<'_> {
         // $#x, $#$x and $#{x}
         if self.peek() == b'#' {
             let next = self.peek_at(1);
-            if is_word_start(next) || matches!(next, b'{' | b'$') || next == b':' {
+            if is_word_start(next) || matches!(next, b'{' | b'$' | b':' | b'+' | b'-') {
                 self.pos += 1;
                 if let Some(id) = self.ident(Sigil::Array)? {
                     return Ok(Expr::LastIndex(self.array_ident(id)));
@@ -973,6 +986,7 @@ impl Parser<'_> {
         }
         let can_have_subscript = !matches!(id, Ident::Closed(_) | Ident::Element(_));
         if can_have_subscript && matches!(self.peek(), b'[' | b'{') && self.is_subscript() {
+            self.has_brackets |= self.within != Within::Code;
             let e = self.element(Sigil::Scalar, id)?;
             return self.subscripts(e, true);
         }
@@ -1007,6 +1021,7 @@ impl Parser<'_> {
             && matches!(self.peek(), b'[' | b'{')
             && self.is_subscript()
         {
+            self.has_brackets |= self.within != Within::Code;
             return self.element(Sigil::Array, id);
         }
         self.pos = start;
@@ -1366,12 +1381,14 @@ impl Parser<'_> {
     /// `eval $string`
     pub(super) fn eval_string(&mut self, src: Expr) -> Expr {
         self.evals = true;
-        let scope = self.visible();
+        let (scope, ours) = self.visible();
         Expr::EvalStr(Box::new(EvalStr {
             src: scalar(src),
             scope,
+            ours,
             package: self.package.clone(),
             strict: self.strict,
+            warnings: self.warnings,
         }))
     }
 
@@ -1598,7 +1615,7 @@ impl Parser<'_> {
         } else if is_word_start(self.peek())
             && Func::find(word).is_none()
             && !self.is_keyword(word)
-            && matches!(self.next_char(self.pos + word.len()), b'@' | b'$' | b'%' | b'a'..=b'z' | b'A'..=b'Z')
+            && self.is_sort_order(self.pos + word.len())
         {
             let name = normal_name(word);
             self.pos += word.len();
@@ -1611,6 +1628,16 @@ impl Parser<'_> {
         }
         let [a, b] = vars;
         Ok(Expr::Sort(Box::new(Sort { order, list, vars: (a, b) })))
+    }
+
+    /// Is a word after `sort` the name of a subroutine that compares? It is if a list follows.
+    fn is_sort_order(&self, end: usize) -> bool {
+        let next = self.after_space(end);
+        match self.src.get(next).copied().unwrap_or(0) {
+            b'@' | b'$' | b'%' | b'"' | b'\'' | b'(' | b'[' | b'\\' | b'0'..=b'9' => true,
+            c if is_word_start(c) => !is_operator_word(&self.src[next..name_end(&self.src, next, false)]),
+            _ => false,
+        }
     }
 
     /// The block of a sort. The usual comparisons are recognized.
@@ -1751,15 +1778,7 @@ impl Parser<'_> {
         };
         let (min, max) = f.arity();
         if args.len() < min || args.len() > max {
-            let kind = if args.len() < min { "Not enough" } else { "Too many" };
-            self.skip();
-            if !paren {
-                self.mark();
-                if !self.eof() {
-                    self.pos += 1;
-                }
-            }
-            return Err(self.error(&format!("{kind} arguments for {}", f.desc())));
+            return Err(self.wrong_number(args.len() < min, f.desc(), paren));
         }
         if args.is_empty() && f.kind() == FuncKind::Topic {
             args.push(Expr::Topic);
@@ -1856,7 +1875,7 @@ impl Parser<'_> {
         if next == b'(' {
             let code = Callee::Named(g);
             let args = self.paren_arguments()?;
-            let args = self.apply_prototype(&code, args);
+            let args = self.apply_prototype(&code, args, true);
             return Ok(Expr::Call(Box::new(Call { code, args, same_args: false })));
         }
         self.skip();
@@ -1938,12 +1957,11 @@ impl Parser<'_> {
 
     /// The prototype of a subroutine that has been defined.
     fn prototype(&self, code: &Callee) -> Option<PStr> {
-        match code {
-            Callee::Named(g) => match g.own_code()? {
-                CodeRef::Perl(s) => s.prototype(),
-                _ => None,
-            },
-            Callee::Expr(..) => None,
+        let Callee::Named(g) = code else { return None };
+        match g.code() {
+            CodeRef::Perl(s) => s.prototype(),
+            CodeRef::Native(d) if is_sub_loaded(d.name) => prototypes::find(d.name).map(PStr::from),
+            _ => None,
         }
     }
 
@@ -1963,17 +1981,24 @@ impl Parser<'_> {
             }
             _ => self.arguments()?,
         };
-        let args = self.apply_prototype(&code, args);
+        let args = self.apply_prototype(&code, args, false);
         Ok(Expr::Call(Box::new(Call { code, args, same_args: false })))
     }
 
-    /// Give the arguments the context that is required by the prototype.
-    fn apply_prototype(&mut self, code: &Callee, mut args: Vec<Expr>) -> Vec<Expr> {
+    /// Give the arguments the context that is required by the prototype. A wrong number of them is
+    /// an error.
+    fn apply_prototype(&mut self, code: &Callee, mut args: Vec<Expr>, paren: bool) -> Vec<Expr> {
         let Some(proto) = self.prototype(code) else { return args };
+        let (min, max) = prototypes::arity(&proto);
+        if let (Callee::Named(g), true) = (code, args.len() < min || args.len() > max) {
+            let e = self.wrong_number(args.len() < min, g.code().name(), paren);
+            self.notes.push(Note::Error(e.text.into()));
+            return args;
+        }
         let mut p = proto.iter().copied().filter(|c| !matches!(c, b';' | b' ')).peekable();
         for a in &mut args {
             match p.next() {
-                Some(b'$' | b'_') => {
+                Some(b'$' | b'_') if !is_single(a) => {
                     let e = std::mem::replace(a, Expr::List(Vec::new()));
                     *a = Expr::Func(Func::Scalar, vec![scalar(e)]);
                 }
@@ -1985,11 +2010,27 @@ impl Parser<'_> {
                     let e = std::mem::replace(a, Expr::List(Vec::new()));
                     *a = reference(e);
                 }
-                Some(b'&' | b'+' | b'*') => {}
+                Some(b'$' | b'_' | b'&' | b'+' | b'*') => {}
                 _ => break,
             }
         }
         args
+    }
+
+    /// The error for a call with the wrong number of arguments. The position is after them.
+    fn wrong_number(&mut self, too_few: bool, name: &str, paren: bool) -> Box<ParseError> {
+        let kind = if too_few { "Not enough" } else { "Too many" };
+        self.skip();
+        let end = self.pos;
+        if !paren {
+            self.mark();
+            if !self.eof() {
+                self.pos += 1;
+            }
+        }
+        let e = self.error(&format!("{kind} arguments for {name}"));
+        self.pos = end;
+        e
     }
 
     /// Is the `{` at the current position the start of an anonymous hash rather than of a
@@ -2028,6 +2069,18 @@ pub(super) fn scalar(e: Expr) -> Expr {
     match e {
         Expr::List(mut l) if l.len() == 1 => scalar(l.remove(0)),
         e => e,
+    }
+}
+
+/// Does an expression have the same single value in list and scalar context?
+fn is_single(e: &Expr) -> bool {
+    match e {
+        Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Lex(_) | Expr::My(_) | Expr::Pkg(_)
+        | Expr::Topic | Expr::Group(_) | Expr::Special(_) | Expr::Deref(..) | Expr::LastIndex(_) | Expr::Index(_) | Expr::Key(_)
+        | Expr::CodeRef(_) | Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_) | Expr::Binary(..)
+        | Expr::Unary(..) => true,
+        Expr::Ref(e) => !matches!(**e, Expr::List(_)),
+        _ => false,
     }
 }
 

@@ -4,6 +4,7 @@
 use super::{Note, ParseError, Parser, Result};
 use crate::perl::ast::Func;
 use crate::perl::symtab::Sigil;
+use crate::perl::warnings::Line;
 use crate::perl::{num, PStr, Sv};
 
 pub(super) fn is_word(c: u8) -> bool {
@@ -430,9 +431,18 @@ impl Parser<'_> {
                 let d = i64::from((c as char).to_digit(16).unwrap_or(0));
                 n = num::add(&num::mul(&n, &Sv::Int(i64::from(max))), &Sv::Int(d));
             }
+            if n.to_num() > f64::from(u32::MAX) {
+                let (kind, largest) = match shift {
+                    4 => ("Hexadecimal", "0xffffffff"),
+                    3 => ("Octal", "037777777777"),
+                    _ => ("Binary", "0b11111111111111111111111111111111"),
+                };
+                self.warning(format!("{kind} number > {largest} non-portable"));
+            }
             return Ok(n);
         }
         let mut text = digits(self, |c| c.is_ascii_digit());
+        let whole = text.len();
         if self.peek() == b'.' && self.peek_at(1) != b'.' {
             // three numbers with two dots are a string of characters
             let mut end = self.pos + 1;
@@ -456,7 +466,9 @@ impl Parser<'_> {
                 text.extend(digits(self, |c| c.is_ascii_digit()));
             }
         }
-        Ok(num::parse_num(&text))
+        let n = num::parse_num(&text);
+        // (1e15 is a floating point number, which makes a difference when it is printed)
+        Ok(if text.len() > whole && n.to_num().abs() >= 1e15 { Sv::Num(n.to_num()) } else { n })
     }
 
     /// `v1.2.3` or `1.2.3`: a string of characters with these codes.
@@ -482,18 +494,25 @@ impl Parser<'_> {
         Sv::Str(char_string(&chars))
     }
 
+    /// The current line for a statement.
+    pub(super) fn here(&self) -> Line {
+        Line { number: self.line(), warnings: self.warnings }
+    }
+
     // ---- messages ------------------------------------------------------------------
 
     /// A warning that is issued when the code is evaluated.
     pub(super) fn warning(&mut self, msg: impl AsRef<str>) {
-        if self.warn {
-            self.note_warning(format!("{} at {} line {}.\n", msg.as_ref(), self.file, self.line()));
-        }
+        self.note_warning(format!("{} at {} line {}.\n", msg.as_ref(), self.file, self.line()));
     }
 
     /// Same for a complete text.
     pub(super) fn note_warning(&mut self, text: impl Into<PStr>) {
-        self.notes.push(Note::Warning(text.into()));
+        let text = text.into();
+        let enabled = self.warnings.fixed_for_text(&text);
+        if enabled != Some(false) {
+            self.notes.push(Note::Warning { text, global: enabled.is_none() });
+        }
     }
 
     /// An error after which Perl doesn't go on.
@@ -648,7 +667,7 @@ impl Parser<'_> {
                 let what = if c == b'`' { "Backticks" } else { "String" };
                 let line = self.line();
                 if let Err(e) = self.skip_token() {
-                    if c != b'\'' && self.warn {
+                    if c != b'\'' {
                         let text = format!("{what} found where operator expected at {} line {line}, at end of line\n", self.file);
                         self.note_warning(text);
                         self.note_warning("\t(Missing semicolon on previous line?)\n");
@@ -672,9 +691,6 @@ impl Parser<'_> {
         };
         if self.pos == start {
             self.skip_token()?;
-        }
-        if !self.warn {
-            return Ok(());
         }
         // the space before this token, unless it has been skipped with the previous one
         let previous = self.tokens[0].min(start);

@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The value of the last statement of a function, or of evaluated code.
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $n=0; do { ++$n } while $n < 3 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { while ($zero) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { until (!$zero) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $n=0; while (++$n < 5) { next } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $n=0; while (++$n < 5) { last if $n == 2 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $n=0; while ($n < 5) { } continue { ++$n } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { foreach (@e) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { foreach (@l) { next } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { foreach (@l) { last } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { for (my $i=0; $i<2; ++$i) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { for (my $i=0; ; ++$i) { last if $i > 2 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { for (;;) { last } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { while () { last } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a=(1,2); while (@a) { shift @a } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a=(1,2); while (my $x = shift @a) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $s="aab"; while ($s =~ /a/g) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $x=3; $x-- while $x }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $x=0; $x++ until $x > 2 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { $_ foreach @l }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { print "" foreach @e }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my %h=(a=>1); while (my ($k,$v) = each %h) { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { L: while (1) { while (1) { last L } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { if (1) { foreach (@l) { 5 } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { if ($zero) { 5 } else { while ($zero) { 5 } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { { foreach (@l) { 5 } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { do { foreach (@l) { 5 } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @r = do { foreach (@l) { 5 } }; @r }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $r = do { while ($zero) { 5 } }; $r }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { eval { foreach (@l) { 5 } } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { unless ($zero) { 7 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { unless (!$zero) { 7 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { unless (1) { 7 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { if ("") { 5 } else { } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { if (3) { } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { { ; } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a = (4,5); if (@a) { } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a = (4,5); unless (@a) { 1 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; { 5 } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; { last } }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; ; }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; package main; }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; my $x }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; our $x }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 4; local $_ }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my ($a, $b); ($a, $b) = (1, 2) }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $x = "a"; $x =~ s/a/b/ }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a = (1,2); push @a, 3 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { return }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { return () }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { return (1,2) }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { return wantarray }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { (1,2,3) }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a=(7,8); @a }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my %h=(a=>1); %h }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my @a=(7,8,9); @a[0,1] }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { (7,8,9)[1,2] }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { () }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $x = 5; ($x) }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 5 if $zero }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 5 unless 1 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { $zero && 5 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 1 && () }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { $zero || () }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { 1 ? () : 2 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { grep { $_ > 1 } @l }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { map { $_, 1 } @l }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { reverse @l }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { reverse "ab", "cd" }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { split /,/, "a,b,c" }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { my $s = "abab"; $s =~ /a/g }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { "ab" =~ /(a)(b)/ }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { "ab" =~ /ab/ }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { "x" =~ /(a)/ }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { delete $h{x} }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { splice(@{[1,2,3]}, 0, 2) }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { unpack("C*", "abc") }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { caller }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { localtime(0) ? 1 : 0 }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $f = sub { wantarray ? "list" : defined(wantarray) ? "scalar" : "void" }; $f->()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); do { 5 } while $zero
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); do { 5 } until !$zero
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $n=0; do { ++$n } while $n < 3
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); while ($zero) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); until (!$zero) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $n=0; while (++$n < 5) { next }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $n=0; while (++$n < 5) { last if $n == 2 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $n=0; while ($n < 5) { } continue { ++$n }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); foreach (@e) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); foreach (@l) { next }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); foreach (@l) { last }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); for (my $i=0; $i<2; ++$i) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); for (my $i=0; ; ++$i) { last if $i > 2 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); for (;;) { last }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); while () { last }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a=(1,2); while (@a) { shift @a }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a=(1,2); while (my $x = shift @a) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $s="aab"; while ($s =~ /a/g) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $x=3; $x-- while $x
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $x=0; $x++ until $x > 2
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); print "" foreach @e
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my %h=(a=>1); while (my ($k,$v) = each %h) { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); L: while (1) { while (1) { last L } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); if (1) { foreach (@l) { 5 } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); if ($zero) { 5 } else { while ($zero) { 5 } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); { foreach (@l) { 5 } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); do { foreach (@l) { 5 } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @r = do { foreach (@l) { 5 } }; @r
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $r = do { while ($zero) { 5 } }; $r
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); eval { foreach (@l) { 5 } }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); unless ($zero) { 7 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); unless (!$zero) { 7 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); unless (1) { 7 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); if ("") { 5 } else { }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); if (3) { }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); { ; }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a = (4,5); if (@a) { }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a = (4,5); unless (@a) { 1 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; { 5 }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; { last }
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; ;
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; package main;
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; my $x
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; our $x
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 4; local $_
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my ($a, $b); ($a, $b) = (1, 2)
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $x = "a"; $x =~ s/a/b/
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a = (1,2); push @a, 3
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); return
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); return ()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); return (1,2)
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); return wantarray
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a=(7,8); @a
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my %h=(a=>1); %h
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my @a=(7,8,9); @a[0,1]
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); (7,8,9)[1,2]
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); ()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $x = 5; ($x)
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 5 if $zero
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 5 unless 1
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); $zero && 5
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 1 && ()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); $zero || ()
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); 1 ? () : 2
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); grep { $_ > 1 } @l
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); map { $_, 1 } @l
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); sort { $b <=> $a } @l
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); reverse @l
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); reverse "ab", "cd"
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); split /,/, "a,b,c"
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); my $s = "abab"; $s =~ /a/g
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); "ab" =~ /(a)(b)/
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); "ab" =~ /ab/
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); "x" =~ /(a)/
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); delete $h{x}
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); splice(@{[1,2,3]}, 0, 2)
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); unpack("C*", "abc")
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); caller
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); localtime(0) ? 1 : 0
+----
+our ($zero, $n, @e) = (0); our @l = (1,2,3); wantarray ? "list" : defined(wantarray) ? "scalar" : "void"

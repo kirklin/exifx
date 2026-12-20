@@ -66,6 +66,17 @@ aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTO
 a set of small audio or video files in one format, with all kinds of streams and values that the
 test images don't have.
 
+The cases in `perl_code.sh` are for the interpreter of configuration files. They evaluate the
+snippets of code in `tools/testing/snippets`, which are separated by lines with `----`, in list and
+in scalar context, and print the values, the warnings and the errors. To test other code, put it
+into a file, and compare the output of both programs:
+
+```sh
+export SNIPPETS=/tmp/code.txt
+exiftool -config tools/testing/snippets/run.config -ver
+target/debug/exifx -config tools/testing/snippets/run.config -ver
+```
+
 ## Conversions of all tags: `tables`
 
 Most of what ExifTool knows is in its tag tables, and there are no sample files for most camera

@@ -6,7 +6,7 @@ use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::{num, objects, ArrayRef, PStr, Sv};
+use crate::perl::{num, objects, warnings, ArrayRef, PStr, Sv};
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -70,7 +70,7 @@ pub(super) enum Culprit {
 impl Interp<'_> {
     /// Position of the current statement, for messages: " at (eval 1) line 1.\n".
     pub(super) fn at_line(&self) -> Vec<u8> {
-        let mut text = format!(" at {} line {}", self.frame.file, self.line).into_bytes();
+        let mut text = format!(" at {} line {}", self.frame.file, self.line.number).into_bytes();
         text.extend(crate::perl::io::last_line_read());
         text.extend_from_slice(b".\n");
         text
@@ -81,17 +81,21 @@ impl Interp<'_> {
         Box::new(Ctl::Die(Sv::from([msg.as_ref(), &self.at_line()].concat())))
     }
 
-    /// Issue a warning with the current position, unless warnings are disabled.
+    /// Issue a warning with the current position, unless warnings of this kind are disabled.
     pub(super) fn warn(&mut self, msg: impl AsRef<[u8]>) -> R<()> {
-        if !self.warnings_enabled() {
+        let msg = msg.as_ref();
+        if self.silent || !self.line.warnings.allow_text(msg) {
             return Ok(());
         }
-        let text = [msg.as_ref(), &self.at_line()].concat();
-        self.issue_warning(text.into())
+        if self.line.warnings.are_fatal() {
+            return Err(self.die(msg));
+        }
+        self.issue_warning([msg, &self.at_line()].concat().into())
     }
 
+    /// Are warnings about undefined values enabled?
     pub(in crate::perl) fn warnings_enabled(&self) -> bool {
-        !self.silent && symtab::warnings_enabled() && self.frame.body.as_ref().is_none_or(|b| b.warn)
+        !self.silent && self.line.warnings.allow(warnings::UNINITIALIZED)
     }
 
     /// Print a warning, or pass it to the function that Perl code installed for this
@@ -120,11 +124,15 @@ impl Interp<'_> {
     pub(in crate::perl) fn read_notes(&mut self, notes: &[Note], free: &[FreeVar], missing: &[usize]) -> R<()> {
         let file = self.frame.file.clone();
         let mut failed = Vec::new();
-        for n in notes {
+        let mut last_error = None;
+        for (i, n) in notes.iter().enumerate() {
+            let before = failed.len();
             match n {
-                Note::Warning(w) => {
-                    if symtab::warnings_enabled() {
-                        self.issue_warning(w.clone())?;
+                Note::Warning { text, global } => {
+                    // (Perl doesn't look at the use of values after an error)
+                    let is_obsolete = !failed.is_empty() && text.starts_with(b"Useless use of ");
+                    if !is_obsolete && (!global || symtab::warnings_enabled()) {
+                        self.issue_warning(text.clone())?;
                     }
                 }
                 Note::Unintended { name, line } => {
@@ -134,12 +142,28 @@ impl Interp<'_> {
                         self.issue_warning(format!("{msg} at {file} line {line}.\n").into())?;
                     }
                 }
+                // (Perl doesn't check what is changed after an error)
+                Note::Error(e) if !failed.is_empty() && e.starts_with(b"Can't modify ") => {}
                 Note::Error(e) => failed.extend_from_slice(e),
-                Note::Unknown { var, line } => {
+                Note::Unknown { var, line, quiet } => {
                     if let Some(f) = free.get(*var).filter(|_| missing.contains(var)) {
+                        if let Some(g) = symtab::find(&self.full_name(&f.name)).filter(|_| !quiet) {
+                            for text in parser::not_imported(&g, f.sigil, &f.name, &file, *line) {
+                                self.issue_warning(text)?;
+                            }
+                        }
                         failed.extend_from_slice(parser::undeclared_message(f.sigil, &f.name, &file, *line).as_bytes());
                     }
                 }
+                Note::GiveUp { since } => {
+                    if last_error.is_some_and(|i| i >= *since) {
+                        failed.extend_from_slice(parser::given_up_message(&file).as_bytes());
+                        break;
+                    }
+                }
+            }
+            if failed.len() > before {
+                last_error = Some(i);
             }
         }
         if failed.is_empty() { Ok(()) } else { Err(Box::new(Ctl::Die(Sv::from(failed)))) }
@@ -206,7 +230,7 @@ impl Interp<'_> {
 
     /// Warn about a string that is used as a number. `e` is where the string comes from.
     pub(super) fn not_a_number(&mut self, s: &PStr, e: Option<&Expr>, op: &str) -> R<()> {
-        if !self.warnings_enabled() {
+        if !self.line.warnings.allow(warnings::NUMERIC) {
             return Ok(());
         }
         let place = e.filter(|e| super::calls::is_variable(e)).and_then(|e| self.place(e).ok());
@@ -530,7 +554,7 @@ impl Interp<'_> {
 /// The operands of an expression in which Perl looks for undefined values.
 fn operands(e: &Expr) -> Vec<&Expr> {
     match e {
-        Expr::List(l) | Expr::Interp(l) | Expr::Logic(_, l) => l.iter().collect(),
+        Expr::List(l) | Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().collect(),
         Expr::Binary(_, b) | Expr::Update(_, b) => vec![&b.0, &b.1],
         Expr::Assign(b) | Expr::ListSlice(b) => vec![&b.1, &b.0],
         Expr::Unary(_, x) | Expr::IncDec(_, x) | Expr::Join(x) => vec![x],
@@ -593,7 +617,7 @@ fn has_no_effects(e: &Expr) -> bool {
         Expr::Hash(h) => hash(h),
         Expr::Index(b) => array(&b.0) && has_no_effects(&b.1),
         Expr::Key(b) => hash(&b.0) && has_no_effects(&b.1),
-        Expr::List(l) | Expr::Interp(l) | Expr::Logic(_, l) => l.iter().all(has_no_effects),
+        Expr::List(l) | Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().all(has_no_effects),
         Expr::Func(Func::Defined | Func::Exists | Func::Length | Func::Lc | Func::Uc | Func::Int, l) => {
             l.iter().all(has_no_effects)
         }

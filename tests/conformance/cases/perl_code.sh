@@ -1,0 +1,26 @@
+# Snippets of Perl code, evaluated like code in configuration files: values, warnings and errors.
+# Each file in tools/testing/snippets says what it is about.
+
+### values
+export SNIPPETS=$TOOLS/snippets/values.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### containers
+export SNIPPETS=$TOOLS/snippets/containers.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### numbers
+export SNIPPETS=$TOOLS/snippets/numbers.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### language
+export SNIPPETS=$TOOLS/snippets/language.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### warnings
+export SNIPPETS=$TOOLS/snippets/warnings.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### errors
+export SNIPPETS=$TOOLS/snippets/errors.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?

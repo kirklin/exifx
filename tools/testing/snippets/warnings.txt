@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Warnings, and the pragmas and variables that enable them.
+----
+my $u; my $s = "a$u";
+----
+use warnings; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+no warnings; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+use warnings; no warnings "uninitialized"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+no warnings "uninitialized"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+use warnings "numeric"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+no warnings "once"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+use warnings; { no warnings; my $u; my $s = "a$u"; } my $u; my $s = "b$u"
+----
+use warnings; my $u; my $n = 0; while ($n + "1x" < 3) { no warnings; ++$n; my $s = "b$u"; }
+----
+my $u; { local $^W = 0; my $s = "a$u"; } my $s = "b$u"; $^W
+----
+my $u; { local $^W = 1; my $s = "a$u"; } my $s = "b$u"; $^W
+----
+use warnings; my $u; eval q{my $s = "a$u"}; { no warnings; eval q{my $s = "b$u"}; }
+----
+my $x; my $x; 5; 1
+----
+use warnings; my $x; my $x; 5; 1
+----
+no warnings; my $x; my $x; 5; 1
+----
+use warnings; no warnings "void"; my $x; my $x; 5; 1
+----
+use warnings; no warnings qw(void misc); my $x; my $x; 5; my %h = (1); 1
+----
+use warnings; no warnings "shadow"; my $x; my $x; 1
+----
+use warnings FATAL => "all"; my $u; my $s = "a$u"; "not reached"
+----
+use warnings; no warnings "nosuch"; 1
+----
+use warnings "nosuch"; 1
+----
+use warnings; no warnings "substr"; my $x = substr("a", 5); my $y = hex("xyz"); $y = "a" x -1; $y = sprintf("%d"); $y = sprintf("%d", 1, 2); $y = chr(-1); 1
+----
+use warnings; no warnings qw(digit numeric missing redundant utf8); my $x = substr("a", 5); my $y = hex("xyz"); $y = "a" x -1; $y = sprintf("%d"); $y = sprintf("%d", 1, 2); $y = chr(-1); 1
+----
+use warnings; no warnings "misc"; my $y = "a" x -1; my %h = (1); my $z = {1}; $y = join; 1
+----
+use warnings; no warnings "numeric"; my $y = "a" x -1; my $z = "1a" * 1; 1
+----
+$^W = 0; my $u; my $s = "a$u"; $^W
+----
+local $^W = 0; my $u; my $s = "a$u";
+----
+local $^W = 0; use warnings; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; no warnings; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; use warnings; no warnings "uninitialized"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; no warnings "uninitialized"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; use warnings "numeric"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; no warnings "once"; my $u; my $s = "a$u"; $s = "abc" + 1;
+----
+local $^W = 0; use warnings; { no warnings; my $u; my $s = "a$u"; } my $u; my $s = "b$u"
+----
+local $^W = 0; use warnings; my $u; my $n = 0; while ($n + "1x" < 3) { no warnings; ++$n; my $s = "b$u"; }
+----
+local $^W = 0; use warnings; my $u; eval q{my $s = "a$u"}; { no warnings; eval q{my $s = "b$u"}; }
+----
+local $^W = 0; my $x; my $x; 5; 1
+----
+local $^W = 0; use warnings; my $x; my $x; 5; 1
+----
+local $^W = 0; no warnings; my $x; my $x; 5; 1
+----
+local $^W = 0; use warnings; no warnings "void"; my $x; my $x; 5; 1
+----
+local $^W = 0; use warnings; no warnings qw(void misc); my $x; my $x; 5; my %h = (1); 1
+----
+local $^W = 0; use warnings; no warnings "shadow"; my $x; my $x; 1
+----
+local $^W = 0; use warnings FATAL => "all"; my $u; my $s = "a$u"; "not reached"
+----
+local $^W = 0; use warnings; no warnings "nosuch"; 1
+----
+local $^W = 0; use warnings "nosuch"; 1
+----
+local $^W = 0; use warnings; no warnings "substr"; my $x = substr("a", 5); my $y = hex("xyz"); $y = "a" x -1; $y = sprintf("%d"); $y = sprintf("%d", 1, 2); $y = chr(-1); 1
+----
+local $^W = 0; use warnings; no warnings qw(digit numeric missing redundant utf8); my $x = substr("a", 5); my $y = hex("xyz"); $y = "a" x -1; $y = sprintf("%d"); $y = sprintf("%d", 1, 2); $y = chr(-1); 1
+----
+local $^W = 0; use warnings; no warnings "misc"; my $y = "a" x -1; my %h = (1); my $z = {1}; $y = join; 1
+----
+local $^W = 0; use warnings; no warnings "numeric"; my $y = "a" x -1; my $z = "1a" * 1; 1
+----
+"$$self{NoSuch}x"
+----
+"$$self{NoSuch}"
+----
+"$$self{NoSuch}x" . "y"
+----
+"a" . "$$self{NoSuch}x"
+----
+"@{[1+1]}" . "$$self{NoSuch}x"
+----
+"${val}x" . "$$self{NoSuch}x"
+----
+"${val}x" . "@{[1+1]}" . "$$self{NoSuch}x"
+----
+"@{[1+1]}" . $$self{NoSuch}
+----
+"@{[1+1]}" . $$self{NoSuch} . "x"
+----
+"@{[1+1]}$$self{NoSuch}"
+----
+$$self{NoSuch} . "x"
+----
+$$self{NoSuch} . 5
+----
+5 . $$self{NoSuch}
+----
+"@{[1+1]}" . "$$self[0]"
+----
+"@{[1+1]}" . "$val[7]"
+----
+"@{[1+1]}" . "$val[7]x"
+----
+"@{[1+1]}" . "$x"
+----
+"x" . "${$self}{NoSuch}" . "x"
+----
+"x$$self{NoSuch}x$$self{Other}x"
+----
+"x$$self{NoSuch}x$$self{Other}"
+----
+'a' . "$$self{NoSuch}" . 'b'

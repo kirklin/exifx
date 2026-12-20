@@ -30,6 +30,9 @@ pub struct Glob {
     declared: Cell<u8>,
 }
 
+/// Bit in [`Glob::declared`] for names that were used by `our`.
+const MENTIONED: u8 = 8;
+
 /// Kind of a variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sigil {
@@ -164,6 +167,16 @@ impl Glob {
         CodeRef::Missing(self.name.clone())
     }
 
+    /// Is there a subroutine with code? (It may only be declared, or its module isn't loaded.)
+    pub fn is_sub_defined(&self) -> bool {
+        match self.own_code() {
+            Some(CodeRef::Perl(s)) => !s.is_forward(),
+            Some(CodeRef::Missing(_)) => false,
+            Some(CodeRef::Native(_)) => true,
+            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| table::is_sub_loaded(d.name)),
+        }
+    }
+
     /// The subroutine, if it was defined by Perl code.
     pub fn own_code(&self) -> Option<CodeRef> {
         self.code.borrow().clone()
@@ -232,6 +245,23 @@ impl Glob {
         self.declared.set(self.declared.get() | sigil as u8);
     }
 
+    /// Remember that there is something with this name (`our`).
+    pub fn mention(&self) {
+        self.declared.set(self.declared.get() | MENTIONED);
+    }
+
+    /// Is there anything with this name?
+    pub fn is_known(&self) -> bool {
+        self.declared.get() != 0
+            || self.scalar.borrow().is_some()
+            || self.array.borrow().is_some()
+            || self.hash.borrow().is_some()
+            || self.code.borrow().is_some()
+            || self.io.borrow().is_some()
+            || self.is_sub_defined()
+            || [Sigil::Scalar, Sigil::Array, Sigil::Hash].into_iter().any(|s| self.data(s).is_some())
+    }
+
     /// May the variable be used without a package name if `use strict` is in effect?
     pub fn is_declared(&self, sigil: Sigil) -> bool {
         self.declared.get() & sigil as u8 != 0 || self.data(sigil).is_some()
@@ -253,7 +283,7 @@ struct SymTab {
     topic: Rc<Glob>,
     eval_error: Rc<Glob>,
     /// `$^W`: are warnings enabled?
-    warnings: Cell<bool>,
+    warnings: Rc<Glob>,
 }
 
 thread_local! {
@@ -282,11 +312,13 @@ impl SymTab {
         add("main::^T").set(super::time::now() as i64);
         add("main::]").set("5.034001");
         add("main::^X").set("perl");
+        let warnings = add("main::^W");
+        warnings.set(1);
         let env = std::env::vars_os().map(|(k, v)| {
             (PStr::from(k.as_encoded_bytes()), Sv::from(v.as_encoded_bytes()))
         });
         *add("main::ENV").hash.borrow_mut() = Some(Sv::hash(env.collect()));
-        SymTab { globs: RefCell::new(globs), topic, eval_error, warnings: Cell::new(true) }
+        SymTab { globs: RefCell::new(globs), topic, eval_error, warnings }
     }
 }
 
@@ -334,12 +366,14 @@ pub fn eval_error() -> Rc<Glob> {
 /// Value of `$^W`: are warnings enabled that aren't on by default? The `exiftool` script
 /// enables them, and this has an effect on conditions and conversions, so this is the default.
 pub fn warnings_enabled() -> bool {
-    SYMTAB.with(|s| s.warnings.get())
+    SYMTAB.with(|s| s.warnings.get().truthy())
 }
 
 /// `$^W = $on`. Returns the old value.
 pub fn enable_warnings(on: bool) -> bool {
-    SYMTAB.with(|s| s.warnings.replace(on))
+    let old = warnings_enabled();
+    SYMTAB.with(|s| s.warnings.set(i64::from(on)));
+    old
 }
 
 /// Names of the variables and subroutines in a package.

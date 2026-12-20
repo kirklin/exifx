@@ -21,6 +21,7 @@ pub mod num;
 mod objects;
 pub mod pack;
 pub mod parser;
+mod prototypes;
 pub mod pstr;
 pub mod regex;
 pub mod sprintf;
@@ -32,6 +33,7 @@ mod system;
 pub mod time;
 pub mod tr;
 pub mod utf8;
+pub mod warnings;
 pub mod zlib;
 
 pub use pack::{pack, unpack, unpack1};

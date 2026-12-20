@@ -8,6 +8,7 @@
 use super::regex::Regex;
 use super::symtab::Glob;
 use super::tr::Tr;
+use super::warnings::{Line, Warnings};
 use super::{PStr, Sv};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -37,8 +38,6 @@ pub struct Body {
     pub name: PStr,
     /// Prototype of the subroutine.
     pub proto: Option<PStr>,
-    /// False if there is `no warnings`.
-    pub warn: bool,
 }
 
 impl Body {
@@ -55,7 +54,6 @@ impl Body {
             package,
             name: PStr::EMPTY,
             proto: None,
-            warn: true,
         }
     }
 }
@@ -67,7 +65,7 @@ pub struct Block {
 }
 
 pub struct Stmt {
-    pub line: u32,
+    pub line: Line,
     pub op: StmtOp,
 }
 
@@ -82,9 +80,16 @@ pub enum StmtOp {
     Nop,
 }
 
+/// Condition of a statement.
+pub struct Test {
+    pub expr: Expr,
+    /// The condition is met if the expression is false (`unless`, `until`).
+    pub negate: bool,
+}
+
 pub struct If {
     /// Line, condition and block of `if` and of each `elsif`.
-    pub arms: Vec<(u32, Expr, Block)>,
+    pub arms: Vec<(u32, Test, Block)>,
     pub other: Option<Block>,
 }
 
@@ -93,7 +98,7 @@ pub struct Loop {
     pub label: Option<PStr>,
     pub init: Option<Expr>,
     /// `None` is always true.
-    pub cond: Option<Expr>,
+    pub cond: Option<Test>,
     pub step: Option<Expr>,
     pub body: Block,
     pub cont: Option<Block>,
@@ -284,6 +289,8 @@ pub enum Expr {
     List(Vec<Expr>),
     /// A string with variables: the parts are joined.
     Interp(Vec<Expr>),
+    /// Values that are joined by operators (`$a . $b . "c"`).
+    Concat(Vec<Expr>),
     /// An array in a string, joined with `$"`.
     Join(Box<Expr>),
 
@@ -528,8 +535,11 @@ pub struct EvalStr {
     pub src: Expr,
     /// Lexical variables that can be used by the string.
     pub scope: Vec<(PStr, Slot)>,
+    /// Same for variables declared with `our`.
+    pub ours: Vec<(PStr, Rc<Glob>)>,
     pub package: Rc<str>,
     pub strict: super::parser::Strict,
+    pub warnings: Warnings,
 }
 
 macro_rules! funcs {

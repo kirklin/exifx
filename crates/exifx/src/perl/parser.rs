@@ -16,9 +16,10 @@ mod stmt;
 mod strings;
 mod void;
 
-use super::ast::{Array, Block, Body, Expr, Hash, Slot, Special};
+use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special};
 use super::eval::PerlSub;
 use super::symtab::{self, Glob, Sigil};
+use super::warnings::{self, Warnings};
 use super::{PStr, Sv};
 use crate::data::Node;
 use std::cell::{Cell, RefCell};
@@ -62,12 +63,17 @@ type Result<T> = std::result::Result<T, Box<ParseError>>;
 pub enum Note {
     /// The code can't be run.
     Error(PStr),
-    Warning(PStr),
+    /// `global` warnings are issued only if `$^W` is set.
+    Warning { text: PStr, global: bool },
     /// The use of a variable that isn't declared by the code itself, by its index in
-    /// [`Parsed::free`]. This is an error if the caller doesn't know it either.
-    Unknown { var: usize, line: u32 },
+    /// [`Parsed::free`]. This is an error if the caller doesn't know it either. Nothing is said
+    /// about other things with the same name if it is `quiet`.
+    Unknown { var: usize, line: u32, quiet: bool },
     /// An array in a string that may be meant as an e-mail address if the caller doesn't know it.
     Unintended { name: PStr, line: u32 },
+    /// Perl gives up at the end of a string with subscripts if any note since the given one is an
+    /// error.
+    GiveUp { since: usize },
 }
 
 /// A variable that isn't declared by the code itself.
@@ -151,9 +157,13 @@ impl Parsed {
 
 /// The errors in the code, without those that depend on the caller.
 pub fn errors(notes: &[Note]) -> Option<PStr> {
-    let mut texts = notes.iter().filter_map(|n| if let Note::Error(e) = n { Some(&e[..]) } else { None }).peekable();
-    texts.peek()?;
-    Some(texts.collect::<Vec<_>>().concat().into())
+    let texts: Vec<&[u8]> = notes.iter().filter_map(|n| if let Note::Error(e) = n { Some(&e[..]) } else { None }).collect();
+    (!texts.is_empty()).then(|| texts.concat().into())
+}
+
+/// The message if Perl doesn't look at the rest of the code after an error.
+pub fn given_up_message(file: &str) -> String {
+    format!("Execution of {file} aborted due to compilation errors.\n")
 }
 
 pub struct Parser<'a> {
@@ -166,8 +176,7 @@ pub struct Parser<'a> {
     file: Rc<str>,
     package: Rc<str>,
     strict: Strict,
-    /// False after `no warnings`.
-    warn: bool,
+    warnings: Warnings,
     notes: Vec<Note>,
     scope: Scope,
     units: Vec<Unit>,
@@ -188,6 +197,8 @@ pub struct Parser<'a> {
     in_string: bool,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
+    /// The current string contains a subscript or a block.
+    has_brackets: bool,
     evals: bool,
     run_early: Option<&'a mut RunEarly<'a>>,
     /// Words without a meaning, and the lines of their statements (0 if it isn't complete).
@@ -201,6 +212,7 @@ pub struct Source<'a> {
     pub file: Rc<str>,
     pub package: Rc<str>,
     pub strict: Strict,
+    pub warnings: Warnings,
     pub run_early: Option<&'a mut RunEarly<'a>>,
 }
 
@@ -214,7 +226,7 @@ impl<'a> Source<'a> {
             file: self.file,
             package: self.package,
             strict: self.strict,
-            warn: true,
+            warnings: self.warnings,
             notes: Vec::new(),
             scope,
             units: vec![Unit { blocks: vec![0], ..Unit::default() }],
@@ -226,6 +238,7 @@ impl<'a> Source<'a> {
             last_quoted: (0, 0, 0, 0),
             in_string: false,
             within: strings::Within::Code,
+            has_brackets: false,
             evals: false,
             run_early: self.run_early,
             barewords: Vec::new(),
@@ -252,10 +265,13 @@ impl<'a> Source<'a> {
     /// Parse a string for `eval`. The lexical variables of the running code are taken from the
     /// given slots of its pad. Others are looked up in the package, or by the caller if
     /// `outer` is set.
-    pub fn parse_nested(self, names: &[(PStr, Slot)], pad: &[Sv], outer: bool) -> Parsed {
+    pub fn parse_nested(self, eval: &EvalStr, pad: &[Sv], outer: bool) -> Parsed {
         let mut p = self.parser(if outer { Scope::Caller(Vec::new()) } else { Scope::Package });
+        let names = &eval.scope;
+        let lexical = names.iter().map(|(n, s)| Name { name: n.clone(), var: Var::Slot(*s) });
+        let ours = eval.ours.iter().map(|(n, g)| Name { name: n.clone(), var: Var::Pkg(g.clone()) });
         let unit = Unit {
-            names: names.iter().map(|(n, s)| Name { name: n.clone(), var: Var::Slot(*s) }).collect(),
+            names: lexical.chain(ours).collect(),
             early: names.iter().map(|(_, s)| (*s, pad.get(*s as usize).cloned().unwrap_or_default())).collect(),
             slots: pad.len() as Slot,
             slot_names: (0..pad.len() as Slot)
@@ -290,7 +306,7 @@ impl Parser<'_> {
                     fatal = self.read_on().err().filter(|e| e.fatal).map(|e| e.text);
                 }
                 if let Some(text) = fatal {
-                    self.notes.retain(|n| matches!(n, Note::Warning(_)));
+                    self.notes.retain(|n| matches!(n, Note::Warning { .. }));
                     self.notes.push(Note::Error(text.into()));
                 }
             }
@@ -319,7 +335,6 @@ impl Parser<'_> {
             package: self.package.clone(),
             name,
             proto,
-            warn: self.warn,
         }
     }
 
@@ -342,12 +357,12 @@ impl Parser<'_> {
 
     /// Warn if a variable hides another one in the same scope.
     fn check_masked(&mut self, full: &PStr, how: &str) {
+        let hides = |n: &&Name| n.name == *full && (how != "our" || matches!(n.var, Var::Slot(_)));
         let unit = self.unit();
         let start = unit.blocks.last().copied().unwrap_or(0);
-        let old = unit.names.get(start..).unwrap_or(&[]).iter().rev().find(|n| n.name == *full);
-        let place = if unit.pending.iter().any(|n| n.name == *full) {
+        let place = if unit.pending.iter().any(|n| hides(&n)) {
             "statement"
-        } else if old.is_some_and(|n| matches!(n.var, Var::Slot(_)) || how == "my") {
+        } else if unit.names.get(start..).is_some_and(|l| l.iter().any(|n| hides(&n))) {
             "scope"
         } else {
             return;
@@ -355,10 +370,28 @@ impl Parser<'_> {
         self.warning(format!("\"{how}\" variable {full} masks earlier declaration in same {place}"));
     }
 
+    /// Warn if `our` is used again for a variable that it has made visible before.
+    fn check_redeclared(&mut self, full: &PStr, g: &Rc<Glob>) {
+        let same = |n: &Name| n.name == *full && matches!(&n.var, Var::Pkg(o) if Rc::ptr_eq(o, g));
+        let unit = self.unit();
+        let start = unit.blocks.last().copied().unwrap_or(0);
+        let here = unit.pending.iter().any(same) || unit.names.get(start..).is_some_and(|l| l.iter().any(same));
+        if here || unit.names.iter().any(same) {
+            self.warning(format!("\"our\" variable {full} redeclared"));
+            if !here {
+                self.note_warning("\t(Did you mean \"local\" instead of \"our\"?)\n");
+            }
+        }
+    }
+
     /// Make a package variable visible by its short name (`our`).
     fn declare_our(&mut self, sigil: Sigil, name: &[u8]) -> Rc<Glob> {
         let g = symtab::glob(&self.qualify(name));
-        self.unit().pending.push(Name { name: with_sigil(sigil, name), var: Var::Pkg(g.clone()) });
+        g.mention();
+        let full = with_sigil(sigil, name);
+        self.check_masked(&full, "our");
+        self.check_redeclared(&full, &g);
+        self.unit().pending.push(Name { name: full, var: Var::Pkg(g.clone()) });
         g
     }
 
@@ -435,7 +468,7 @@ impl Parser<'_> {
         }
         match self.scope {
             // (the caller may know it)
-            Scope::Caller(_) if self.warn => {
+            Scope::Caller(_) if self.warnings.allow(warnings::AMBIGUOUS) => {
                 self.notes.push(Note::Unintended { name: name.into(), line: self.line() });
             }
             Scope::Caller(_) => {}
@@ -457,7 +490,7 @@ impl Parser<'_> {
                 };
             }
         }
-        let line = self.line();
+        let line = self.line_after_name(sigil);
         // sort uses the variables of the package
         let sort_var = sigil == Sigil::Scalar && matches!(name, b"a" | b"b");
         match &mut self.scope {
@@ -471,7 +504,8 @@ impl Parser<'_> {
                     free.len() - 1
                 });
                 let slot = free[var].slot;
-                self.notes.push(Note::Unknown { var, line });
+                let quiet = !self.warnings.allow(warnings::MISC);
+                self.notes.push(Note::Unknown { var, line, quiet });
                 return Var::Slot(self.capture(self.base, slot));
             }
             Scope::Module(file) => {
@@ -488,9 +522,27 @@ impl Parser<'_> {
         }
         let g = symtab::glob(&self.qualify(name));
         if self.strict.vars && !sort_var && !g.is_declared(sigil) {
+            if self.warnings.allow(warnings::MISC) {
+                let found = not_imported(&g, sigil, name, &self.file, line);
+                // (these don't depend on `$^W`)
+                self.notes.extend(found.into_iter().map(|text| Note::Warning { text, global: false }));
+            }
             self.undeclared(sigil, name, line);
         }
         Var::Pkg(g)
+    }
+
+    /// The line where Perl finds out that a variable isn't declared: it has skipped the space after
+    /// the name before. The position is after the name, or after the bracket of a subscript.
+    fn line_after_name(&mut self, sigil: Sigil) -> u32 {
+        let start = self.pos;
+        let is_element = start > 0 && matches!(self.src.get(start - 1), Some(b'[' | b'{'));
+        if self.within == strings::Within::Code && sigil != Sigil::Hash && !is_element {
+            self.skip();
+        }
+        let line = self.line();
+        self.pos = start;
+        line
     }
 
     fn undeclared(&mut self, sigil: Sigil, name: &[u8], line: u32) {
@@ -553,18 +605,22 @@ impl Parser<'_> {
     }
 
     /// All lexical variables that are visible at this place, for `eval` with a string.
-    fn visible(&mut self) -> Vec<(PStr, Slot)> {
-        let mut found: Vec<(PStr, usize, Slot)> = Vec::new();
+    fn visible(&mut self) -> (Vec<(PStr, Slot)>, Vec<(PStr, Rc<Glob>)>) {
+        let mut lexical: Vec<(PStr, usize, Slot)> = Vec::new();
+        let mut ours: Vec<(PStr, Rc<Glob>)> = Vec::new();
         for (i, unit) in self.units.iter().enumerate().rev() {
             for n in unit.names.iter().rev() {
-                if let Var::Slot(s) = n.var {
-                    if !found.iter().any(|(k, ..)| *k == n.name) {
-                        found.push((n.name.clone(), i, s));
-                    }
+                // (the last declaration counts)
+                if lexical.iter().any(|(k, ..)| *k == n.name) || ours.iter().any(|(k, _)| *k == n.name) {
+                    continue;
+                }
+                match &n.var {
+                    Var::Slot(s) => lexical.push((n.name.clone(), i, *s)),
+                    Var::Pkg(g) => ours.push((n.name.clone(), g.clone())),
                 }
             }
         }
-        found.into_iter().map(|(n, i, s)| (n, self.capture(i, s))).collect()
+        (lexical.into_iter().map(|(n, i, s)| (n, self.capture(i, s))).collect(), ours)
     }
 }
 
@@ -575,6 +631,18 @@ pub fn undeclared_message(sigil: Sigil, name: &[u8], file: &str, line: u32) -> S
         "Global symbol \"{var}\" requires explicit package name (did you forget to declare \"my {var}\"?) at \
          {file} line {line}.\n"
     )
+}
+
+/// Warnings for such a variable if there is something else with the same name.
+pub fn not_imported(g: &Glob, sigil: Sigil, name: &[u8], file: &str, line: u32) -> Vec<PStr> {
+    // (the variables of `sort` exist everywhere)
+    if !g.is_known() && !matches!(name, b"a" | b"b") {
+        return Vec::new();
+    }
+    let name = String::from_utf8_lossy(name);
+    let var = format!("Variable \"{}{name}\" is not imported at {file} line {line}.\n", sigil.char());
+    let sub = g.is_sub_defined().then(|| format!("\t(Did you mean &{name} instead?)\n"));
+    std::iter::once(var).chain(sub).map(PStr::from).collect()
 }
 
 /// A new, empty variable, as it is stored in a pad.

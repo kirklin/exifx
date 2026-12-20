@@ -1,0 +1,1815 @@
+Carp
+		CALLER_OVERRIDE_CHECK_OK LAST_FH UTF8_REGEXP_PROBLEM
+	$	is_safe_printable_codepoint
+Data::Dumper
+		IS_PRE_516_PERL _bad_vsmg
+	$	_vstring
+	$;$$	Dumpxs
+Digest::SHA
+		O_RDONLY O_RDWR
+	$	DESTROY _getstate algorithm b64digest clone digest hashsize hexdigest sharewind
+	$$	_addfilebin _addfileuniv _putstate newSHA shainit
+	$$$	shawrite
+	$;@	add
+	;@	hmac_sha1 hmac_sha1_base64 hmac_sha1_hex hmac_sha224 hmac_sha224_base64 hmac_sha224_hex hmac_sha256 hmac_sha256_base64 hmac_sha256_hex hmac_sha384 hmac_sha384_base64 hmac_sha384_hex hmac_sha512 hmac_sha512224 hmac_sha512224_base64 hmac_sha512224_hex hmac_sha512256 hmac_sha512256_base64 hmac_sha512256_hex hmac_sha512_base64 hmac_sha512_hex sha1 sha1_base64 sha1_hex sha224 sha224_base64 sha224_hex sha256 sha256_base64 sha256_hex sha384 sha384_base64 sha384_hex sha512 sha512224 sha512224_base64 sha512224_hex sha512256 sha512256_base64 sha512256_hex sha512_base64 sha512_hex
+Encode
+		DEBUG DIE_ON_ERR FB_CROAK FB_DEFAULT FB_HTMLCREF FB_PERLQQ FB_QUIET FB_WARN FB_XMLCREF HTMLCREF LEAVE_SRC ONLY_PRAGMA_WARNINGS PERLQQ RETURN_ON_ERR STOP_AT_PARTIAL WARN_ON_ERR XMLCREF onBOOT
+	$	_utf8_off _utf8_on clone_encoding encode_utf8 resolve_alias
+	$$$;$	from_to
+	$$;$	bytes2str decode encode str2bytes
+	$;$	decode_utf8 find_encoding find_mime_encoding is_utf8
+Image::ExifTool
+		AvailableOptions GetByteOrder GetDeleteGroups GetShortcuts GetWarning IsPC LoadAllTables NewGUID NewUUID ToggleByteOrder
+	$	AddCleanup BuildCompositeTags CanCreate CanWrite ClearOptions ConvertBitrate ConvertDuration CountNewValues DoneExtract ExpandFlags FormatSize GetCompositeTagInfo GetFileExtension GetNewGroups GetRequestedTags GetTagName GetTagTable Init IsFloat IsHex IsInt IsRational IsRawType IsWritable JpegMarkerName MakeTagName MetadataPath OrderedKeys PrintHex RestoreNewValues SaveNewValues SetByteOrder SetFoundTags SetPriorityDir SetWarning SetupTagTable SplitFileName SwapWords TagTableKeys Tell UnpackUTF8 ValidTagName
+	$$	AddTagsToLookup ConvertDateTime ConvertFileName CreateDirectory DeleteTag DoEscape DumpTrailer DumpUnknownTrailer Get16s Get16u Get16uRev Get32s Get32u Get32uRev Get64s Get64u Get8s Get8u GetDescription GetDescriptions GetDouble GetExtended GetFileTime GetFixed16s GetFixed16u GetFixed32s GetFixed32u GetFixed64s GetFloat GetLangInfo GetNewFileName GetRational32s GetRational32u GetRational64s GetRational64u GetTableName GetTagID GetTagIndex GetTagInfoList GetTimeZone InverseFileName IsDirectory IsSameID LimitLongValues NextTagKey ProcessEXV ProcessTrailers RoundFloat SetSystemTags SwapBytes WindowsLongPath
+	$$$	CheckBinaryData CopyAltInfo CopyBlock CopyFileAttrs Filter FindValue GroupMatches IsSameFile ProcessBinaryData Rename SetAlternateFile ValidateImage WriteBinaryData WriteTIFF WriteTrailerBuffer
+	$$$$;$	RemoveTagsFromList
+	$$$$;$$	MakeTiffHeader
+	$$$$;$$$	HDump
+	$$$$;%	HandleTag
+	$$$%	VerboseInfo
+	$$$;$	ExtractBinary ProcessDirectory SetGroup VerboseValue WriteDirectory
+	$$$;$$	ImageDataHash
+	$$$;$$$	Decode GetTagInfo ReadValue
+	$$$;@	FoundTag
+	$$;$	DecodeBits DirStart DoProcessTIFF EncodeFileName Error Exists GetGeolocateTags GetGroup GetNewValue GetNewValues GetValue IdentifyTrailer ProcessEXIF ProcessJPEG ProcessSubTIFF ProcessTIFF Warn
+	$$;$$	AddTagToTable Encode EncodeBits InverseDateTime OverrideFileType WriteInfo
+	$$;$$$	SetFileModifyDate SetFileName VerboseDir
+	$$;$$$$	InsertTagValues SetFileTime WriteValue
+	$$;%	VerboseDump
+	$$;@	Options SetNewValuesFromFile
+	$$@	VPrint
+	$%	AddUserDefinedTags
+	$*$;$	Open
+	$;$	AddCompositeTags ConvertFileSize ConvertTimeSpan ExpandShortcuts GetAllGroups GetNewTagInfoList GetUnixTime IsUTF8 MakeDescription ModifyMimeType Printable Rationalize SetPreferredByteOrder TimeZoneString
+	$;$$	ConvertUnixTime GetFoundTags GetGroups
+	$;$$$	GetTagList SetFileType
+	$;$$%	SetNewValue
+	$;$%	HexDump
+	$;@	AddNewTrailers CombineInfo ExtractInfo GetInfo ImageInfo ParseArguments SetNewGroups
+	$@	GetNewTagInfoHash Unlink Write
+	;$	CleanWarning GetAllTags GetWritableTags Purge
+	;$$	GetFileType TimeNow
+	@	DoAutoLoad DoPackRev DoPackStd DoUnpack DoUnpackDbl DoUnpackRev DoUnpackStd PackUTF8 Set16u Set16uRev Set32u Set64s Set64u Set8s Set8u TimeLocal ToFloat
+Image::ExifTool::7Z
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList Process7Z
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::AAC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessAAC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::AES
+		InvMixColumns InvShiftRows InvSubBytes MixColumns ShiftRows SubBytes
+	$	AddRoundKey Cipher InvCipher KeyExpansion xtime
+	$$	Mult
+	$$;$$	Crypt
+Image::ExifTool::AFCP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessAFCP
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::AIFF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessAIFF
+	$$$	ProcessComment
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::APE
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList MakeTag ProcessAPE
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::APP12
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessAPP12 ProcessDucky WriteDucky
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ASF
+		GetByteOrder ToggleByteOrder
+	$	GetGUID GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessCodecList ProcessContentBranding ProcessContentDescription ProcessExtendedContentDescription ProcessMetadata ProcessPicture
+	$$$$$	ReadASF
+	$$$;$$$	ReadValue
+	$$;$	ProcessASF
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Apple
+	$$	ConvertPLIST
+Image::ExifTool::Audible
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessAA
+	$$$	ProcessAudible_cvrx ProcessAudible_meta
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::BMP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessBMP
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::BPG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessBPG
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	Get_ue7
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::BZZ
+	$$	Init decoder
+	$$;$	decode_sub
+	$;$	Decode
+Image::ExifTool::BigTIFF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessBTF
+	$$$	ProcessBigIFD
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::BuildTagLookup
+	$	CloseHtmlFiles Doc2Html GetTagTable PodMask SortedTagTableKeys SortedTagTablekeys TagTableKeys
+	$$	GetTagInfoList NumbersFirst TweakOrder WriteTagLookup WriteTagNames
+	$$;$$	AddTagToTable
+	$;$	EscapeHTML
+	$;$$	OpenHtmlFile
+	$;$%	HexDump
+	$;@	Doc2Pod
+	@	GetTableOrder
+Image::ExifTool::CBOR
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessCBOR
+	$$$$	ReadCBORValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Canon
+		GetByteOrder ToggleByteOrder
+	$	AFTrackingHistory CalcSensorDiag CanonEv CanonEvInv GetTagTable PrintAFPoints1D SetByteOrder SwapWords TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList LensWithTC ReadODD
+	$$$	ProcessCMT3 ProcessCTMD ProcessExifInfo ProcessFilters ProcessSerialData ProcessVignettingCorr SetupVignettingCorr ValidateAFInfo WriteCanon WriteVignettingCorr
+	$$$;$$$	ReadValue
+	$$;$	FindFirmVer
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$$@	Validate
+	$;$	AFTrackingHistory128 CameraISO
+	$;$%	HexDump
+	$@	Write
+	@	PrintFocalRange PrintLensID Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::CanonCustom
+		GetByteOrder ToggleByteOrder
+	$	ConvertPFn ConvertPFnInv ConvertPfn ConvertPfnInv SetByteOrder Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat
+	$$$	CheckCanonCustom ProcessCanonCustom ProcessCanonCustom2 WriteCanonCustom WriteCanonCustom2
+	$$$;$$$	ReadValue
+	$$;$$$$	WriteValue
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::CanonRaw
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable InitMakerNotes SaveMakerNotes SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessCRW WriteCRW
+	$$$	CheckCanonRaw ProcessCanonRaw WriteCanonRaw
+	$$$$$$	BuildMakerNotes
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::CanonVRD
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell ToneCurvePrint ToneCurvePrintInv WrapDR4
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessVRD SortDR4
+	$$$	ProcessEditData ProcessIHL ProcessIHLExif
+	$$$;$$$	ReadValue
+	$$;$	ProcessCanonVRD ProcessDR4 WriteCanonDR4 WriteCanonVRD
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::CaptureOne
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessCOS ProcessEIP
+	$$$$	HandleCOSAttrs
+	$$$$;$	FoundCOS
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Charset
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable IsUTF16 LoadCharset SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$	Decompose
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable Recompose
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DICOM
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessDICOM
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DJI
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessDJIInfo ProcessSettings
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DNG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessAdobeCRW ProcessAdobeData ProcessAdobeIFD ProcessAdobeMRW ProcessAdobeMakN ProcessAdobeRAF ProcessAdobeSR2 ProcessOriginalRaw WriteAdobeStuff
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DPX
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessDPX
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DSF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessDSF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DV
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessDV
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::DjVu
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ParseAnt SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessAnt ProcessBZZ ProcessMeta
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::EXE
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFileOffset GetFixed32s GetFloat GetTagInfoList ProcessCHM ProcessEXE ProcessPEDict ProcessPEResources ProcessPEVersion
+	$$$;$	ReadUnicodeStr
+	$$$;$$$	ReadValue
+	$$;$	ExtractMachTags MachOverride
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Exif
+		GetByteOrder ToggleByteOrder
+	$	ConvertFraction ConvertLensInfo ConvertParameter ExifDate ExifTime GetTagTable PrintCFAPattern PrintExposureTime PrintFNumber PrintFraction PrintLensInfo PrintSFR SetByteOrder TagTableKeys Tell
+	$$	DecodeCFAPattern EncodeExifText GenerateTIFF Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList IdentifyRawFile InverseOffsetTime MatchLensModel
+	$$$	AddImageDataHash CalculateLV CheckExif PrintOpcode PrintParameter ProcessExif ProcessTiffIFD RebuildMakerNotes WriteExif
+	$$$$	ExtractImage
+	$$$$$	GetOffList
+	$$$;$	ValidateImageData
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable ConvertExifText
+	$$;$$$$	WriteValue
+	$$@	PrintLensID
+	$;$	GetLensInfo NextOffsetName TagName ValidateIFD
+	$;$%	HexDump
+	$;@	RebuildTIFF
+	$@	RedBlueBalance Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FITS
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFITS
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FLAC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFLAC
+	$$$	ProcessBitStream
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FLIF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ReadFLIFHeader SetByteOrder SetVarInt TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFLIF WriteFLIF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	GetVarInt
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FLIR
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell UnescapeFLIR
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFPF
+	$$$	GetImageType ProcessFLIRText ProcessMeasInfo
+	$$$;$$$	ReadValue
+	$$;$	ProcessFLIR
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Fixup
+		GetByteOrder
+	$	Clone IsEmpty SetByteOrder
+	$$	ApplyFixup Get16s Get16u Get32s Get32u HasMarker
+	$$$$;$	SetMarkerPointers
+	$$$;$	GetMarkerPointers
+	$$;$$	AddFixup
+	$;$	Dump
+	@	Set16u Set32u
+Image::ExifTool::Flash
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFLV ProcessSWF
+	$$$	FoundFlashTag
+	$$$$	ReadCompressed
+	$$$;$	ProcessMeta
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FlashPix
+		DIF_SECT END_OF_CHAIN FAT_SECT FREE_SECT GetByteOrder HDR_SIZE ToggleByteOrder VT_ARRAY VT_BYREF VT_LPSTR VT_RESERVED VT_VARIANT VT_VECTOR
+	$	ConvertDTTM GetTagTable ProcessDocumentTable SetByteOrder TagTableKeys Tell
+	$$	CheckBOM Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFPX ProcessHyperlinks
+	$$$	ProcessCommentBy ProcessContents ProcessFPXR ProcessLastSavedBy ProcessProperties ProcessWordDocument
+	$$$$$	LoadChain
+	$$$$$;$$	ReadFPXValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$	SetDocNum
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Font
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable Read255UInt16 ReadUIntBase128 SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessAFM ProcessFont ProcessOTF ProcessTTC ProcessWOFF Unbrotli Uncompress
+	$$$$;$$	ProcessTableEntry
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FotoStation
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessFotoStation
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::FujiFilm
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessRAF WriteRAF
+	$$$	ProcessFaceRec ProcessFujiDir ProcessMRAW
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GE
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessGE2
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GIF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessGIF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GIMP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessXCF
+	$$$	ProcessParasites
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GM
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	Process_marl Process_mrld Process_mrlv
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	PrintCSV
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GPS
+	$	ConvertTimeStamp PrintTimeStamp
+	$$;$$	ToDMS
+	$;$$	ToDegrees
+Image::ExifTool::Garmin
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	CRC Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessFIT
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::GeoTiff
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ProcessGeoTiff SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Geolocation
+		ClearLastMatches ReadAltNames
+	$	ReadDatabase SortDatabase
+	$;$	Geolocate GetAltNames
+	$;$$	GetEntry
+	@	AddEntry
+Image::ExifTool::Geotag
+		AvailableOptions GetDeleteGroups GetShortcuts JITTER
+	$	CanCreate CanWrite GetTagName GetTime InitUserTags OrderedKeys PrintFixTime
+	$$	ApplySyncCorr ConvertGeosync SplitCSV
+	$$$$$$	ScanOutwards
+	$$$$$$$	FindFix
+	$$;$	LoadTrackLog SetGeoValues
+	$%	AddUserDefinedTags
+	$;$	GetAllGroups
+	$;@	ImageInfo
+	$@	PrintFix
+	;$	GetAllTags GetWritableTags
+	;$$	GetFileType
+Image::ExifTool::GoPro
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	ConvertSystemTime Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessGP6 ScaleValues
+	$$$	AddUnits ProcessGoPro ProcessString
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Google
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessHDRPMakerNote
+	$$$	ProcessHDRP
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::H264
+		GetByteOrder ToggleByteOrder
+	$	BitsLeft DecodeScalingMatrices GetGolomb GetGolombS GetTagTable NewBitStream ReadNextWord SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetIntN GetTagInfoList ParseH264Video ParsePictureTiming ProcessSEI
+	$$$	ParseSeqParamSet
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::HP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessHP ProcessTDHD
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::HTML
+		GetByteOrder ToggleByteOrder
+	$	EscapeChar EscapeXML GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessHTML SetHTMLCharset
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	EscapeHTML UnescapeHTML
+	$;$$	UnescapeXML
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::HtmlDump
+	$$$	FinishTiffDump
+	$$$$;$$	Add
+	$$$;$$$$$$	DumpTable
+	$$$;@	Open
+	$$;$$$$$	Print
+	$;$	EscapeHTML
+	$@	Write
+Image::ExifTool::ICC_Profile
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable HexID SetByteOrder TagTableKeys Tell ValidateICC
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessICC WriteICC
+	$$$	FormatICCTag ProcessICC_Profile ProcessMetadata
+	$$$;$$$	ReadValue
+	$$;$	WriteICC_Profile
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ICO
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessICO
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ID3
+		GetByteOrder ToggleByteOrder
+	$	ConvertTimeStamp GetGenreID GetTagTable MakeTagName PrintGenre SetByteOrder TagTableKeys Tell UnSyncSafe
+	$$	ConvertID3v1Text Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessID3 ProcessMP3
+	$$$	ProcessGEOB ProcessID3Dir ProcessID3v2 ProcessPrivate ProcessSynText
+	$$$;$$$	ReadValue
+	$$;$	DecodeString
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::IPTC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable IsStandardIPTC PrintCodedCharset PrintInvCodedCharset SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList HandleCodedCharset
+	$$$	CheckIPTC ProcessIPTC WriteIPTC
+	$$$$	TranslateCodedString
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ISO
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessISO
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ITC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessITC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Import
+	$	ToUTF8
+	$$;$$	ReadCSV ReadJSON
+	$;$	ReadJSONObject
+Image::ExifTool::InDesign
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessIND
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::JPEG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessJPEG_HDR ProcessOcad
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::JPEGDigest
+	$	EstimateQuality
+	$$$	Calculate
+Image::ExifTool::JSON
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$$%	FoundTag ProcessTag
+	$$$;$$$	ReadValue
+	$$;$	ProcessJSON
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::JVC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessJVCText
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::JXL
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Finish_jbrd Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetBits GetDouble GetFixed32s GetFloat GetTagInfoList ProcessJXL SkipBits
+	$$$	BrotliCompress Process_jbrd SetBits WriteMetaBoxes Write_jbrd
+	$$$;$	BrotliUncompress
+	$$$;$$$	ReadValue
+	$$;$	ProcessJXLCodestream
+	$$;$$	AddTagToTable CopyBits
+	$$;$$$$	WriteValue
+	$$;@	SetSel4
+	$;$%	HexDump
+	$;@	GetSel4
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Jpeg2000
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	CreateColorSpec CreateNewBoxes Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessJP2 ProcessJUMBF
+	$$$	ProcessBrotli ProcessJUMB ProcessJUMD ProcessJpeg2000Box
+	$$$;$$$	ReadValue
+	$$;$	BrotliWarn
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Kandao
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessKVAR
+	$$$	ProcessKandao
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Kodak
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessKodakIFD ProcessKodakText ProcessPose WriteKodakIFD
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	CalculateRGBLevels Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::KyoceraRaw
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ReverseString SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessRAW
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::LIF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder ShortenTagNames TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessLIF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::LNK
+		GetByteOrder ToggleByteOrder
+	$	DOSTime GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessINI ProcessLNK
+	$$$	ProcessItemID ProcessLinkInfo ProcessURI
+	$$$;$$$	ReadValue
+	$$;$	GetString
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Leaf
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessLeaf
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::LigoGPS
+	$	CleanupCipher DecryptLigoGPS
+	$$$	ProcessLigoJSON UnfuzzLigoGPS
+	$$$;$	DecipherLigoGPS OrderCipherDigits ParseLigoGPS ProcessGKU ProcessLigoGPS
+Image::ExifTool::Lytro
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessLFP
+	$$$	ExtractTags
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::M2TS
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ParseAC3Audio ParseAC3Descriptor ProcessM2TS
+	$$$$$	ParsePID
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MIE
+		GetByteOrder ToggleByteOrder UpdateMieMap
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetTagInfoList HasZlib ProcessMIE
+	$$$	CheckMIE ProcessMIEGroup WriteMIEGroup
+	$$$$$;$	ReadMIEValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	;$	MIEGroupFormat
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MIFF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessMIFF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MISB
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetFloat16 GetTagInfoList
+	$$$	ProcessKLV
+	$$$$$	ReadIMAPB
+	$$$;$	ParseMISB ReadBEROID
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MNG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MOI
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessMOI
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MPC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessMPC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MPEG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ParseMPEGAudioVideo ProcessMPEG ProcessMPEGVideo
+	$$$;$$$	ReadValue
+	$$;$	ParseMPEGAudio
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$$@	ProcessFrameHeader
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MPF
+		GetByteOrder ToggleByteOrder
+	$	ExtractMPImages GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessMPImageList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MRC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessMRC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MWG
+		GetByteOrder Load ToggleByteOrder
+	$	GetTagTable ListToString ReconcileIPTCDigest SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList StringToList
+	$$$	RecoverTruncatedIPTC
+	$$$$	OverwriteStringList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MXF
+		GetByteOrder ToggleByteOrder
+	$	ConvLatLon GetTagTable SetByteOrder TagTableKeys Tell UL
+	$$	ConvertDurations Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessMXF
+	$$$	ProcessLocalSet ProcessPrimer ReadMXFValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable SetGroups
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MacOS
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable MDItemLocalTime SetByteOrder TagTableKeys Tell
+	$$	ExtractMDItemTags ExtractXAttrTags Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFileCreateDate GetFixed32s GetFloat GetTagInfoList ProcessMacOS
+	$$$	ProcessATTR SetMacOSTags
+	$$$$	ReadXAttrValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MakerNotes
+		GetByteOrder ToggleByteOrder
+	$	GetMakerNoteOffset SetByteOrder Tell
+	$$	FixBase Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat LocateIFD
+	$$$	ProcessCanon ProcessGE2 ProcessKodakPatch ProcessUnknown ProcessUnknownOrPreview WriteUnknownOrPreview
+	$$$;$$$	ReadValue
+	$$;$	FixLeicaBase GetValueBlocks
+	$$;$$$$	WriteValue
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Matroska
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList GetVInt ProcessMKV
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	HandleStruct WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Microsoft
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ReadXtraValue
+	$$$	AddNewValues CheckXtra ProcessXtra WriteXtra WriteXtraValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Mini
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Deflate Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList Inflate
+	$$$	Process_mini Write_mini
+	$$$;$$$	ReadValue
+	$$;$	GetBits SetBits
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Minolta
+		GetByteOrder ToggleByteOrder
+	$	ConvertWhiteBalance GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::MinoltaRaw
+		GetByteOrder ToggleByteOrder
+	$	ConvertWBMode GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$	ProcessMRW WriteMRW
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Nikon
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	FormatString Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList InitEncryptedSubdir PrintAFPoints PrintAFPointsGrid PrintAFPointsInv PrintAFPointsLeftRight PrintAFPointsUpDown ProcessNKA SerialKey
+	$$$	LensIDConv PrescanExif PrintAFPointsGridInv ProcessNikon ProcessNikonAVI ProcessNikonCaptureEditVersions ProcessNikonCaptureOffsets ProcessNikonEncrypted ProcessNikonMOV
+	$$$$$	PrepareNikonOffsets
+	$$$;$$$	ReadValue
+	$$;$	GetAFPointGrid GetTagEnd
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	PrintPCInv ProcessNikonApp
+	$;$$$	PrintPC
+	$;$$$$	Decrypt
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::NikonCapture
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessNikonCapture ProcessNikonCaptureEditVersions WriteNikonCapture
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::NikonSettings
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessNikonSettings
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::OOXML
+		GetByteOrder ToggleByteOrder
+	$	GetTagID GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessDOCX
+	$$$$;$	FoundTag
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Ogg
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessOGG ProcessPacket
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Olympus
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable PrintAFAreas SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessORF
+	$$$	ExtenderStatus PrintLensInfo
+	$$$;$$$	ReadValue
+	$$;$	ProcessDSS
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::OpenEXR
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessEXR
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Other
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPFM2
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PCAP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPCAP
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PCX
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPCX
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PDF
+		GetByteOrder ToggleByteOrder
+	$	CipherUpdate ConvertPDFDate DecodeLZW ExpandArray GetTagTable RC4Init ReadPDFValue SetByteOrder TagTableKeys Tell
+	$$	CryptStream DecodeStream Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList LocateAnyObject LocateObject NewPDFTag ProcessPDF RC4Crypt ReadPDF
+	$$$	CheckPDF DecryptInit
+	$$$$	CheckObject FetchObject GetHash
+	$$$$;$$	ProcessAF ProcessAcroForm ProcessDict
+	$$$;$$$	ReadValue
+	$$;$	Crypt
+	$$;$$	AddTagToTable ExtractObject
+	$$;$$$$	WriteValue
+	$;$	ReadToNested
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PGF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPGF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PICT
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetPixData GetTagInfoList ProcessPICT
+	$$$;$	ReadPictValue
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PLIST
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get24u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$$;$	FoundTag
+	$$$;$$$	ReadValue
+	$$;$	ExtractObject ProcessBinaryPLIST ProcessPLIST
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PLUS
+	$	ValidateMediaSummary
+Image::ExifTool::PNG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable HexEncode SetByteOrder StandardLangCase TagTableKeys Tell
+	$$	Add_iCCP ConvertPNGDate Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetTagInfoList InversePNGDate ProcessPNG
+	$$$	ProcessPNG_Compressed ProcessPNG_eXIf ProcessPNG_iTXt ProcessPNG_tEXt ProcessProfile
+	$$$$$	BuildTextChunk
+	$$$$;$$$$	FoundPNG
+	$$$;$	DoneDir
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$$;@	AddChunks
+	$;$$$	CalculateCRC
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PPM
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPPM
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PSP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPSP
+	$$$	ProcessExtData
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Palm
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPDB
+	$$$	ProcessEXTH
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Panasonic
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable LensTypeConvInv SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessLeicaLEIC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	ProcessLeicaTrailer
+	$;$$	WhiteBalanceConv
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PanasonicRaw
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	PatchRawDataOffset ProcessDistortionInfo ProcessJpgFromRaw WriteDistortionInfo WriteJpgFromRaw
+	$$$$	Checksum
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Parrot
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	Process_mett
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Pentax
+	$	PentaxEv PentaxEvInv
+	$$	AFAreasK3III AFPointValuesK3III CryptShutterCount
+	$$$	PrintFilter
+	$$$$;$	DecodeAFPoints
+	$$;$	AFPointNamesK3III
+Image::ExifTool::PhaseOne
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessPhaseOne WritePhaseOne
+	$$$$$$%	HtmlDump
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PhotoCD
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPCD
+	$$$	ProcessExtData
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PhotoMechanic
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPhotoMechanic
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Photoshop
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	ConvertPascalString Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPSD
+	$$$	ProcessAnnotations ProcessChannelOptions ProcessDocumentData ProcessLayers ProcessLayersAndMask ProcessPhotoshop WritePhotoshop
+	$$$$	ReadResource
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Plot
+	$$	Draw GetRange Settings
+	$$$	AddPoints
+	$;$	GetGridSpacing
+Image::ExifTool::PostScript
+		GetByteOrder ToggleByteOrder
+	$	GetInputRecordSeparator GetTagTable SetByteOrder TagTableKeys Tell UnescapePostScript
+	$$	CheckPSEnd Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetNextLine GetTagInfoList ImageSize PSErr ProcessEPS SplitLine WritePS
+	$$$;$	DecodeComment
+	$$$;$$$	ReadValue
+	$$;$	ProcessPS
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::PrintIM
+		GetByteOrder ToggleByteOrder
+	$	SetByteOrder Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat
+	$$$	ProcessPrintIM
+	$$$;$$$	ReadValue
+	$$;$$$$	WriteValue
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Protobuf
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable IsProtobuf ReadRecord SetByteOrder TagTableKeys Tell VarInt
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetBytes GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$	ProcessProtobuf
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Qualcomm
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList MakeNameAndDesc
+	$$$	ProcessDualCamera ProcessQualcomm
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::QuickTime
+		GetByteOrder ToggleByteOrder
+	$	CalcRotation ConvInvISO6709 ConvertChapterList ConvertISO6709 EEWarn FixWrongFormat GetRotationAngle GetRotationMatrix GetTagTable HandleItemInfo IdentifyTrailers PrintChapter PrintGPSCoordinates PrintInvGPSCoordinates SetByteOrder TagTableKeys Tell
+	$$	CalcSampleRate Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetLangInfo GetMatrixStructure GetString GetTagInfoList ParseAlternatives ParseContentDescribes ParseItemInfoEntry ParseItemLocation ParseItemPropAssoc ProcessQTIF QuickTimeFormat WriteMOV
+	$$$	CheckQTValue GetLangInfoQT ProcessEncodingParams ProcessGPSLog ProcessGarminGPS ProcessHybrid ProcessKenwood ProcessKeys ProcessMetaData ProcessMetaKeys ProcessNMEA ProcessNextbase ProcessRIFFTrailer ProcessRights ProcessSampleDesc ProcessTTAD Process_3gf Process_gdat Process_gps0 Process_gsen Process_mebx Process_mrld Process_mrlh Process_mrlv Process_nbmt SaveMetaKeys WriteKeys WriteNextbase WriteQuickTime
+	$$$;$	GetVarInt
+	$$$;$$$	ReadValue
+	$$;$	ProcessMOV
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	PrintableTagID UnpackLang
+	$;$$	GetLangCode
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::RIFF
+		GetByteOrder ToggleByteOrder
+	$	ConvertRIFFDate ConvertTimecode GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList MakeTagInfo ProcessRIFF WriteRIFF
+	$$$	ProcessChunks ProcessLucas ProcessSGLT ProcessSLLT ProcessStreamData
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	CalcDuration Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::RSRC
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessRSRC
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::RTF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessRTF
+	$$$	ProcessUserProps UnescapeRTF
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	ReadToNested
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Radiance
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessHDR
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Rawzor
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessRWZ
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Real
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessReal
+	$$$	ProcessRealMeta ProcessRealProperties
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Red
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessR3D
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Ricoh
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessRicohRDT ProcessRicohRMETA ProcessRicohText
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Samsung
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessINFO ProcessSamsungIFD ProcessSamsungMeta WriteSTMN
+	$$$;$$$	ReadValue
+	$$$@	Crypt
+	$$;$	ProcessSamsung
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Sanyo
+	$$$$;$	FixOffsets
+Image::ExifTool::Scalado
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessScalado
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Shortcuts
+	$	LoadShortcuts
+Image::ExifTool::SigmaRaw
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessX3F WriteX3F
+	$$$	ExtractUnicodeString ProcessX3FDirectory ProcessX3FHeader ProcessX3FProperties
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Sony
+		GetByteOrder ToggleByteOrder
+	$	ConvInvLensSpec ConvLensSpec ConvMeter1 ConvMeter2 GetTagTable PrintLensSpec SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessPMP SetARW
+	$$$	ProcessEnciphered ProcessMoreInfo ProcessSR2 ProcessSRF ProcessSonyPIC Process_rtmd ReadHiddenData WriteEnciphered WriteSR2
+	$$$$	Decrypt FinishARW
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$	Decipher
+	$;$$	PrintInvLensSpec
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::SonyIDC
+		GetByteOrder ToggleByteOrder
+	$	ExtractPreviews GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::TNEF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	DecompressRTF Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessTNEF
+	$$$	ProcessProps
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::TagInfoXML
+	$	GetTagTable TagTableKeys
+	$$	GetTagInfoList
+	$$;$	WriteLangModule
+	$$;$$	AddTagToTable
+	$;$	BuildLangModules LoadLangModules
+	$;$%	HexDump
+	;$$%	Write
+Image::ExifTool::TagLookup
+	$	FindTagInfo GetTagTable TagExists TagTableKeys
+	$$	AddTags GetTagInfoList
+	$$$$$$;$$	AddFields
+	$$;$$	AddTagToTable
+	$;$%	HexDump
+Image::ExifTool::Text
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessTXT
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Theora
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Torrent
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessTorrent ReadMore
+	$$$	ReadBencode
+	$$$;$$$	ReadValue
+	$$$;$$@	ExtractTags
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Trailer
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessGoogle ProcessOnePlus ProcessVivo
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::VCard
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessVCard
+	$$$$;$$	GetVCardTag
+	$$$;$$$	ReadValue
+	$$;$	DecodeVCardText
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Validate
+	$	GetTagTable TagTableKeys ValidateExifDate ValidateXMPDate
+	$$	FinishValidate GetTagInfoList
+	$$$	ValidateRaw
+	$$$$$$$$	ValidateExif
+	$$$;$	ValidateOffsetInfo
+	$$;$$	AddTagToTable
+	$;$%	HexDump
+Image::ExifTool::Vivo
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::Vorbis
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList
+	$$$	ProcessComments
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::WPG
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ReadVarInt SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessWPG
+	$$$	PrintRecord
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::WTV
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessWTV
+	$$$	ProcessMetadata
+	$$$$	ReadSectors
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::WavPack
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessWV
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::XISF
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessXISF
+	$$$$	HandleXISFAttrs
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::XMP
+	$	ConvertRational ConvertRationalList DecodeBase64 EscapeXML FormatXMPDate FullEscapeXML FullUnescapeXML GetTagTable RegisterNamespace StandardLangCase TagTableKeys
+	$$	GetLangInfo GetTagInfoList ScanForXMP
+	$$$	WriteGSpherical
+	$$$$;$	FoundXMP
+	$$$;$	CheckXMP ProcessBlankInfo SaveBlankInfo
+	$$$;$$$$	ParseXMPElement
+	$$;$	ProcessXMP UnescapeChar ValidateProperty WriteXMP
+	$$;$$	AddTagToTable
+	$;$	ConvertXMPDate EncodeBase64 FixUTF8 ValidateXMP
+	$;$$	GetXMPTagID UnescapeXML
+	$;$$$	AddFlattenedTags
+	$;$%	HexDump
+	@	PrintLensID
+Image::ExifTool::ZIP
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable ReadULEB SetByteOrder TagTableKeys Tell WarnProc
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessGZIP ProcessRAR ProcessZIP
+	$$$	ExtractFile
+	$$$;$$$	ReadValue
+	$$;$	HandleMember
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::ZISRAW
+		GetByteOrder ToggleByteOrder
+	$	GetTagTable SetByteOrder ShortenTagNames TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList ProcessCZI
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+Image::ExifTool::iWork
+		GetByteOrder ToggleByteOrder
+	$	GetTagID GetTagTable SetByteOrder TagTableKeys Tell
+	$$	Get16s Get16u Get32s Get32u Get64s Get64u Get8s Get8u GetDouble GetFixed32s GetFloat GetTagInfoList Process_iWork
+	$$$$;$	FoundTag
+	$$$;$$$	ReadValue
+	$$;$$	AddTagToTable
+	$$;$$$$	WriteValue
+	$;$%	HexDump
+	$@	Write
+	@	Set16u Set32u Set64s Set64u Set8s Set8u
+List::Util
+	$@	head sample tail
+	&@	all any first none notall pairfirst pairgrep pairmap reduce reductions
+	@	max maxstr min minstr pairkeys pairs pairvalues product shuffle sum sum0 uniq uniqint uniqnum uniqstr unpairs
+MIME::Base64
+	$	decode decode_base64 decoded_base64_length
+	$;$	encode encode_base64 encoded_base64_length
+Math::Trig
+		_DG _DR _GD _GR _RD _RG i pi pi2 pi4 pip2 pip4
+	$	deg2deg grad2grad rad2rad
+	$$	_remt
+	$;$	deg2grad deg2rad grad2deg grad2rad rad2deg rad2grad
+POSIX
+		ARG_MAX B0 B110 B1200 B134 B150 B1800 B19200 B200 B2400 B300 B38400 B4800 B50 B600 B75 B9600 BRKINT BUFSIZ BUS_ADRALN BUS_ADRERR BUS_OBJERR CHAR_BIT CHAR_MAX CHAR_MIN CHILD_MAX CLD_CONTINUED CLD_DUMPED CLD_EXITED CLD_KILLED CLD_STOPPED CLD_TRAPPED CLK_TCK CLOCAL CLOCKS_PER_SEC CREAD CS5 CS6 CS7 CS8 CSIZE CSTOPB DBL_DIG DBL_EPSILON DBL_MANT_DIG DBL_MAX DBL_MAX_10_EXP DBL_MAX_EXP DBL_MIN DBL_MIN_10_EXP DBL_MIN_EXP E2BIG EACCES EADDRINUSE EADDRNOTAVAIL EAFNOSUPPORT EAGAIN EAI_AGAIN EAI_BADFLAGS EAI_FAIL EAI_FAMILY EAI_MEMORY EAI_NONAME EAI_OVERFLOW EAI_SERVICE EAI_SOCKTYPE EAI_SYSTEM EALREADY EBADF EBADMSG EBUSY ECANCELED ECHILD ECHO ECHOE ECHOK ECHONL ECONNABORTED ECONNREFUSED ECONNRESET EDEADLK EDESTADDRREQ EDOM EDQUOT EEXIST EFAULT EFBIG EHOSTDOWN EHOSTUNREACH EIDRM EILSEQ EINPROGRESS EINTR EINVAL EIO EISCONN EISDIR ELOOP EMFILE EMLINK EMSGSIZE ENAMETOOLONG ENETDOWN ENETRESET ENETUNREACH ENFILE ENOBUFS ENODATA ENODEV ENOENT ENOEXEC ENOLCK ENOLINK ENOMEM ENOMSG ENOPROTOOPT ENOSPC ENOSR ENOSTR ENOSYS ENOTBLK ENOTCONN ENOTDIR ENOTEMPTY ENOTRECOVERABLE ENOTSOCK ENOTSUP ENOTTY ENXIO EOF EOPNOTSUPP EOTHER EOVERFLOW EOWNERDEAD EPERM EPFNOSUPPORT EPIPE EPROCLIM EPROTO EPROTONOSUPPORT EPROTOTYPE ERANGE EREMOTE ERESTART EROFS ESHUTDOWN ESOCKTNOSUPPORT ESPIPE ESRCH ESTALE ETIME ETIMEDOUT ETOOMANYREFS ETXTBSY EUSERS EWOULDBLOCK EXDEV EXIT_FAILURE EXIT_SUCCESS FD_CLOEXEC FE_DOWNWARD FE_TONEAREST FE_TOWARDZERO FE_UPWARD FILENAME_MAX FLT_DIG FLT_EPSILON FLT_MANT_DIG FLT_MAX FLT_MAX_10_EXP FLT_MAX_EXP FLT_MIN FLT_MIN_10_EXP FLT_MIN_EXP FLT_RADIX FLT_ROUNDS FPE_FLTDIV FPE_FLTINV FPE_FLTOVF FPE_FLTRES FPE_FLTSUB FPE_FLTUND FPE_INTDIV FPE_INTOVF FP_ILOGB0 FP_ILOGBNAN FP_INFINITE FP_NAN FP_NORMAL FP_SUBNORMAL FP_ZERO F_DUPFD F_GETFD F_GETFL F_GETLK F_OK F_RDLCK F_SETFD F_SETFL F_SETLK F_SETLKW F_UNLCK F_WRLCK HUGE_VAL HUPCL ICANON ICRNL IEXTEN IGNBRK IGNCR IGNPAR ILL_BADSTK ILL_COPROC ILL_ILLADR ILL_ILLOPC ILL_ILLOPN ILL_ILLTRP ILL_PRVOPC ILL_PRVREG INFINITY INLCR INPCK INT_MAX INT_MIN ISIG ISTRIP IXOFF IXON Inf LC_ADDRESS LC_ALL LC_COLLATE LC_CTYPE LC_IDENTIFICATION LC_MEASUREMENT LC_MESSAGES LC_MONETARY LC_NUMERIC LC_PAPER LC_TELEPHONE LC_TIME LDBL_DIG LDBL_EPSILON LDBL_MANT_DIG LDBL_MAX LDBL_MAX_10_EXP LDBL_MAX_EXP LDBL_MIN LDBL_MIN_10_EXP LDBL_MIN_EXP LINK_MAX LONG_MAX LONG_MIN L_ctermid L_cuserid MAX_CANON MAX_INPUT MB_CUR_MAX MB_LEN_MAX MSG_CTRUNC MSG_DONTROUTE MSG_EOR MSG_OOB MSG_PEEK MSG_TRUNC MSG_WAITALL M_1_PI M_2_PI M_2_SQRTPI M_E M_LN10 M_LN2 M_LOG10E M_LOG2E M_PI M_PI_2 M_PI_4 M_SQRT1_2 M_SQRT2 NAME_MAX NAN NCCS NGROUPS_MAX NOFLSH NULL NaN OPEN_MAX OPOST O_ACCMODE O_APPEND O_CREAT O_EXCL O_NOCTTY O_NONBLOCK O_RDONLY O_RDWR O_TRUNC O_WRONLY PARENB PARMRK PARODD PATH_MAX PIPE_BUF POLL_ERR POLL_HUP POLL_IN POLL_MSG POLL_OUT POLL_PRI PRIO_PGRP PRIO_PROCESS PRIO_USER RAND_MAX R_OK SA_NOCLDSTOP SA_NOCLDWAIT SA_NODEFER SA_ONSTACK SA_RESETHAND SA_RESTART SA_SIGINFO SCHAR_MAX SCHAR_MIN SEEK_CUR SEEK_END SEEK_SET SEGV_ACCERR SEGV_MAPERR SHRT_MAX SHRT_MIN SIGABRT SIGALRM SIGBUS SIGCHLD SIGCONT SIGFPE SIGHUP SIGILL SIGINT SIGKILL SIGPIPE SIGPOLL SIGPROF SIGQUIT SIGRTMAX SIGRTMIN SIGSEGV SIGSTOP SIGSYS SIGTERM SIGTRAP SIGTSTP SIGTTIN SIGTTOU SIGURG SIGUSR1 SIGUSR2 SIGVTALRM SIGXCPU SIGXFSZ SIG_BLOCK SIG_DFL SIG_ERR SIG_IGN SIG_SETMASK SIG_UNBLOCK SI_ASYNCIO SI_MESGQ SI_QUEUE SI_TIMER SI_USER SSIZE_MAX STDERR_FILENO STDIN_FILENO STDOUT_FILENO STREAM_MAX S_IRGRP S_IROTH S_IRUSR S_IRWXG S_IRWXO S_IRWXU S_ISGID S_ISUID S_IWGRP S_IWOTH S_IWUSR S_IXGRP S_IXOTH S_IXUSR TCIFLUSH TCIOFF TCIOFLUSH TCION TCOFLUSH TCOOFF TCOON TCSADRAIN TCSAFLUSH TCSANOW TMP_MAX TOSTOP TRAP_BRKPT TRAP_TRACE TZNAME_MAX UCHAR_MAX UINT_MAX ULONG_MAX USHRT_MAX VEOF VEOL VERASE VINTR VKILL VMIN VQUIT VSTART VSTOP VSUSP VTIME WNOHANG WUNTRACED W_OK X_OK _PC_CHOWN_RESTRICTED _PC_LINK_MAX _PC_MAX_CANON _PC_MAX_INPUT _PC_NAME_MAX _PC_NO_TRUNC _PC_PATH_MAX _PC_PIPE_BUF _PC_VDISABLE _POSIX_ARG_MAX _POSIX_CHILD_MAX _POSIX_CHOWN_RESTRICTED _POSIX_JOB_CONTROL _POSIX_LINK_MAX _POSIX_MAX_CANON _POSIX_MAX_INPUT _POSIX_NAME_MAX _POSIX_NGROUPS_MAX _POSIX_NO_TRUNC _POSIX_OPEN_MAX _POSIX_PATH_MAX _POSIX_PIPE_BUF _POSIX_SAVED_IDS _POSIX_SSIZE_MAX _POSIX_STREAM_MAX _POSIX_TZNAME_MAX _POSIX_VDISABLE _POSIX_VERSION _SC_ARG_MAX _SC_CHILD_MAX _SC_CLK_TCK _SC_JOB_CONTROL _SC_NGROUPS_MAX _SC_OPEN_MAX _SC_PAGESIZE _SC_SAVED_IDS _SC_STREAM_MAX _SC_TZNAME_MAX _SC_VERSION
+Scalar::Util
+	$	blessed isdual isvstring isweak looks_like_number openhandle readonly refaddr reftype tainted unweaken weaken
+	$$	dualvar
+	&$	set_prototype
+Storable
+		BIN_MAJOR BIN_MINOR BIN_WRITE_MINOR BLESS_OK CAN_FLOCK FLAGS_COMPAT LOCK_EX LOCK_NB LOCK_SH LOCK_UN TIE_OK init_perinterp is_retrieving is_storing last_op_in_netorder stack_depth stack_depth_hash
+	$	dclone mstore net_mstore
+	$$	net_pstore pstore
+	$;$	mretrieve pretrieve
+Symbol
+		geniosym gensym
+	$	delete_package ungensym
+	$;$	qualify qualify_to_ref
+Time::HiRes
+		clock gettimeofday time
+	$	constant getitimer nanosleep usleep
+	$$;$	clock_nanosleep setitimer
+	$$@	utime
+	$;$	alarm ualarm
+	;$	clock_getres clock_gettime lstat stat
+	;@	sleep
+Time::Local
+		SECS_PER_DAY SECS_PER_HOUR SECS_PER_MINUTE

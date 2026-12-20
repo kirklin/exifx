@@ -18,6 +18,7 @@ use super::ast::*;
 use super::regex::Regex;
 use super::stack::Limit;
 use super::symtab::{self, Glob, Sigil};
+use super::warnings::{Line, Warnings};
 use super::{ArrayRef, CodeRef, PStr, ScalarRef, Sv};
 use crate::engine::ExifTool;
 use std::cell::RefCell;
@@ -170,8 +171,8 @@ pub(super) struct Caller {
 pub(super) struct Interp<'e> {
     pub et: &'e mut ExifTool,
     pub frame: Frame,
-    /// Line of the current statement.
-    pub line: u32,
+    /// Line of the current statement, and the warnings that are enabled there.
+    pub line: Line,
     pub matched: Option<Rc<Matched>>,
     pub saved: Vec<Saved>,
     /// `pos`: position of the last match with the modifier `g` for each variable.
@@ -216,7 +217,7 @@ impl<'e> Interp<'e> {
                 file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
                 early: Vec::new(),
             },
-            line: 1,
+            line: Line { number: 1, warnings: Warnings::default() },
             matched,
             saved: Vec::new(),
             positions: Vec::new(),
@@ -291,13 +292,11 @@ impl<'e> Interp<'e> {
             StmtOp::Expr(e) => self.eval_to(e, out),
             StmtOp::If(i) => {
                 for (line, cond, block) in &i.arms {
-                    self.line = *line;
-                    let v = self.scalar(cond)?;
-                    if v.truthy() {
-                        return self.block(block, out);
-                    }
-                    if i.other.is_none() {
-                        out.set(vec![v]);
+                    self.line.number = *line;
+                    match self.failed(cond)? {
+                        None => return self.block(block, out),
+                        Some(v) if i.other.is_none() => out.set(vec![v]),
+                        Some(_) => {}
                     }
                 }
                 match &i.other {
@@ -305,8 +304,8 @@ impl<'e> Interp<'e> {
                     None => Ok(()),
                 }
             }
-            StmtOp::Loop(l) => self.loop_(l),
-            StmtOp::Foreach(f) => self.foreach(f),
+            StmtOp::Loop(l) => self.loop_(l, out),
+            StmtOp::Foreach(f) => self.foreach(f, out),
             StmtOp::Block(b) => {
                 loop {
                     match self.block(&b.body, out) {
@@ -330,6 +329,13 @@ impl<'e> Interp<'e> {
         }
     }
 
+    /// Test a condition. If it isn't met, the result is its value, which is also the value of the
+    /// statement.
+    fn failed(&mut self, test: &Test) -> R<Option<Sv>> {
+        let v = self.scalar(&test.expr)?;
+        Ok((v.truthy() == test.negate).then_some(v))
+    }
+
     /// Run the body of a loop. Returns false if the loop ends.
     fn loop_body(&mut self, body: &Block, label: &Option<PStr>) -> R<bool> {
         loop {
@@ -347,7 +353,7 @@ impl<'e> Interp<'e> {
         }
     }
 
-    fn loop_(&mut self, l: &Loop) -> R<()> {
+    fn loop_(&mut self, l: &Loop, out: &mut Out) -> R<()> {
         if let Some(e) = &l.init {
             self.void(e)?;
         }
@@ -358,7 +364,8 @@ impl<'e> Interp<'e> {
             if !first {
                 self.line = line;
                 if let Some(c) = &l.cond {
-                    if !self.scalar(c)?.truthy() {
+                    if let Some(v) = self.failed(c)? {
+                        out.set(vec![v]);
                         break;
                     }
                 }
@@ -380,7 +387,7 @@ impl<'e> Interp<'e> {
         Ok(())
     }
 
-    fn foreach(&mut self, f: &Foreach) -> R<()> {
+    fn foreach(&mut self, f: &Foreach, out: &mut Out) -> R<()> {
         let mark = self.saved.len();
         match &f.var {
             LoopVar::Lex(slot) => {
@@ -397,38 +404,42 @@ impl<'e> Interp<'e> {
         let r = self.foreach_items(f);
         self.restore(mark);
         self.matched = matched;
-        r
+        if r? {
+            out.set(vec![Sv::bool(false)]);
+        }
+        Ok(())
     }
 
-    fn foreach_items(&mut self, f: &Foreach) -> R<()> {
+    /// Run the body for each item. Returns false if something ended the loop before.
+    fn foreach_items(&mut self, f: &Foreach) -> R<bool> {
         // a range isn't expanded
         if let Expr::Range(b, _) = single(&f.list) {
             match self.range(&b.0, &b.1, "foreach loop entry")? {
                 Bounds::Ints(a, b) => {
                     for i in a..=b {
                         if !self.foreach_body(f, Sv::Int(i), None)? {
-                            break;
+                            return Ok(false);
                         }
                     }
                 }
                 Bounds::Strings(items) => {
                     for v in items {
                         if !self.foreach_body(f, v, None)? {
-                            break;
+                            return Ok(false);
                         }
                     }
                 }
             }
-            return Ok(());
+            return Ok(true);
         }
         let mut items = Vec::new();
         self.aliases(&f.list, &mut items)?;
         for (v, place) in items {
             if !self.foreach_body(f, v, place)? {
-                break;
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn foreach_body(&mut self, f: &Foreach, v: Sv, place: Option<Place>) -> R<bool> {
@@ -515,7 +526,7 @@ impl<'e> Interp<'e> {
             }),
             Expr::Topic => Ok(symtab::topic().get()),
             Expr::Pkg(g) => Ok(g.get()),
-            Expr::Interp(parts) => self.interpolate(parts),
+            Expr::Interp(parts) | Expr::Concat(parts) => self.interpolate(parts),
             Expr::Binary(op, b) => self.binary(*op, &b.0, &b.1),
             Expr::Logic(op, l) => {
                 let Some((last, others)) = l.split_last() else { return Ok(Sv::Undef) };
@@ -599,7 +610,7 @@ impl<'e> Interp<'e> {
                 None => Ok(Sv::Int(0)),
             },
             Expr::LastIndex(a) => {
-                let n = self.array(a, false)?.map_or(0, |a| a.borrow().len());
+                let n = self.array(a, true)?.map_or(0, |a| a.borrow().len());
                 Ok(Sv::Int(n as i64 - 1))
             }
             Expr::Slice(_)

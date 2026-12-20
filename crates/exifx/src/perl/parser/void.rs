@@ -10,7 +10,7 @@ impl Parser<'_> {
     /// Check a statement that isn't the last one of its block.
     pub(super) fn check_unused(&mut self, s: &Stmt) {
         match &s.op {
-            StmtOp::Expr(e) => self.unused(e, s.line),
+            StmtOp::Expr(e) => self.unused(e, s.line.number),
             StmtOp::If(i) => {
                 for (_, _, b) in &i.arms {
                     self.check_last(b);
@@ -67,9 +67,7 @@ impl Parser<'_> {
                 None => return,
             },
         };
-        if self.warn {
-            self.note_warning(format!("Useless use of {what} in void context at {} line {line}.\n", self.file));
-        }
+        self.note_warning(format!("Useless use of {what} in void context at {} line {line}.\n", self.file));
     }
 }
 
@@ -90,8 +88,16 @@ fn without_effect(e: &Expr) -> Option<&'static str> {
         Expr::KeyPairs(_) => "key/value hash slice",
         Expr::ListSlice(_) => "list slice",
         Expr::LastIndex(_) => "array length",
-        Expr::Interp(_) => BinOp::Concat.desc(),
+        // (Perl leaves out the conversion if a function returns the string)
+        Expr::Interp(l) => match &l[..] {
+            [e @ (Expr::Join(_) | Expr::Func(Func::Uc | Func::Lc | Func::Ucfirst | Func::Lcfirst, _))] => {
+                return without_effect(e);
+            }
+            [Expr::Func(Func::Quotemeta, _)] => "quotemeta",
+            _ => "string",
+        },
         Expr::Join(_) => "join or string",
+        Expr::Concat(_) => BinOp::Concat.desc(),
         Expr::Binary(op, _) => op.desc(),
         Expr::Unary(UnOp::Neg, _) => "negation (-)",
         Expr::Unary(UnOp::BitNot, _) => "1's complement (~)",

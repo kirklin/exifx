@@ -10,6 +10,7 @@ use super::interp::{error_text, Interp, Out, Want};
 pub use super::interp::OuterMatch;
 use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
+use super::warnings::Warnings;
 use super::{CodeRef, HashRef, Hv, PStr, Sv};
 use crate::engine::ExifTool;
 use crate::pdata;
@@ -85,6 +86,11 @@ impl PerlSub {
         PerlSub::with_state(name.to_text().into_owned(), State::Forward(proto))
     }
 
+    /// Has the subroutine only been declared?
+    pub(super) fn is_forward(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Forward(_))
+    }
+
     /// A constant.
     pub(super) fn constant(name: PStr, values: Vec<Sv>) -> Rc<PerlSub> {
         PerlSub::with_state(name.to_text().into_owned(), State::Constant(values))
@@ -147,6 +153,7 @@ fn compile_module_sub(src: &'static [u8]) -> Result<Rc<Body>, PStr> {
         file: format!("Image/ExifTool/{module}").into(),
         package: package.into(),
         strict: Strict::ALL,
+        warnings: Warnings::default(),
         run_early: None,
     };
     let body = source.parse_module_sub(&module).into_body()?;
@@ -311,6 +318,7 @@ pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
         file: format!("(eval {})", next_eval()).into(),
         package: "Image::ExifTool".into(),
         strict: Strict::ALL,
+        warnings: Warnings::default(),
         run_early: Some(&mut run),
     };
     let parsed = source.parse_expression();
@@ -559,7 +567,7 @@ pub fn package_hash(name: &str) -> Option<Sv> {
 /// A named subroutine defined by Perl code, by its full name.
 pub fn find_perl_sub(name: &str) -> Option<Rc<PerlSub>> {
     match symtab::find(name.as_bytes())?.own_code()? {
-        CodeRef::Perl(s) if !matches!(&*s.state.borrow(), State::Forward(_)) => Some(s.clone()),
+        CodeRef::Perl(s) if !s.is_forward() => Some(s.clone()),
         _ => None,
     }
 }
