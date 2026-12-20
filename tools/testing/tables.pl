@@ -43,6 +43,9 @@ use lib $FindBin::Bin;
 use Gen;
 use POSIX ();
 
+# show the warnings of the modules too, as the exiftool application does
+$^W = 1;
+
 # start again with a fixed order of hash keys
 unless (defined $ENV{PERL_HASH_SEED} and $ENV{PERL_HASH_SEED} eq '0') {
     @ENV{'PERL_HASH_SEED', 'PERL_PERTURB_KEYS'} = (0, 0);
