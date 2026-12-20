@@ -20,7 +20,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::sv::ScalarRef;
-use crate::perl::zlib::{self, Wrap};
+use crate::perl::zlib;
 use crate::perl::{pack, warn, PStr, Sv};
 use crate::write::png::{add_chunks, add_iccp, build_text_chunk, chunk_crc, done_dir, hex_encode, profile_name, PngState};
 use crate::write::writer::copy_block;
@@ -218,7 +218,7 @@ fn found_png(et: &mut ExifTool, table: Table, tag: &PStr, val: Option<PStr>, cod
             // delete all TextualData tags if deleting the PNG group
             *out.borrow_mut() = PStr::EMPTY.into();
             et.w.changed += 1;
-            et.verbose_value(&format!("- PNG:{tag}"), &e.val.into(), "");
+            et.verbose_value(format!("- PNG:{tag}"), &e.val.into(), "");
         }
         return 1;
     }
@@ -244,13 +244,16 @@ impl Entry {
     fn decompress(&mut self, et: &mut ExifTool, info: Option<&TagRef>, is_writing: bool) {
         if self.compressed == 2 {
             // Inflate/Deflate compression
-            match zlib::inflate(&self.val, Wrap::Zlib) {
-                Some(data) => {
+            match zlib::inflate_or_rest(&self.val) {
+                Ok(data) => {
                     self.val = data.into();
                     self.compressed = 0;
                     self.was_compressed = true;
                 }
-                None => self.deflate_err = Some(psprintf!("Error inflating %s", &self.tag)),
+                Err(rest) => {
+                    self.val = rest.into(); // (inflate has removed what it has read)
+                    self.deflate_err = Some(psprintf!("Error inflating %s", &self.tag));
+                }
             }
         } else {
             self.compressed -= 2;
@@ -407,9 +410,9 @@ impl Entry {
             *out.borrow_mut() = new.clone().unwrap_or_else(|| PStr::EMPTY.into());
             et.w.changed += 1;
             let name = info.name();
-            et.verbose_value(&format!("- PNG:{name}"), &val, "");
+            et.verbose_value(format!("- PNG:{name}"), &val, "");
             if let Some(new) = new {
-                et.verbose_value(&format!("+ PNG:{name}"), &new, "");
+                et.verbose_value(format!("+ PNG:{name}"), &new, "");
             }
         }
     }
@@ -671,12 +674,12 @@ fn process_compressed(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
     // set compressed to 2 + compression method to decompress the data
     let method = val.slice(..val.len().min(1));
     let compressed = 2 + method.first().map_or(0, |m| *m as i64);
-    let val = val.slice(method.len()..); // remove compression method byte
+    let val = (!val.is_empty()).then(|| val.slice(1..)); // remove compression method byte
     let out = out_buff(dir);
     // use the PNG chunk tag instead of the embedded tag name for iCCP chunks
     if !dir.tag_info.as_ref().is_some_and(|t| t.name() == "ICC_Profile") {
         let coding = Coding { compressed, charset: Some("Latin"), lang: None };
-        return found_png(et, tags, &tag, Some(val), coding, out.as_ref());
+        return found_png(et, tags, &tag, val, coding, out.as_ref());
     }
     et.verbose_dir("iCCP", None, None);
     let main = table("PNG::Main");
@@ -684,7 +687,7 @@ fn process_compressed(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
         found_png(et, main, &"iCCP-name".into(), Some(tag.clone()), Coding::default(), None);
     }
     let coding = Coding { compressed, ..Coding::default() };
-    let success = found_png(et, main, &"iCCP".into(), Some(val), coding, out.as_ref());
+    let success = found_png(et, main, &"iCCP".into(), val, coding, out.as_ref());
     if let Some(out) = out {
         let data = out.borrow().to_pstr();
         if data.truthy() {
@@ -1250,5 +1253,75 @@ impl Png {
         }
         let len = (data.len() as u32).to_be_bytes();
         self.write(&[&len, &name, &data, &chunk_crc(&[&name, &data])]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::perl::collect_warnings;
+
+    /// Results of ConvertPNGDate in Perl.
+    #[test]
+    fn dates() {
+        let mut et = ExifTool::new();
+        for (val, expected) in [
+            ("Mon, 1 Jan 2018 12:10:22 EST", "2018:01:01 12:10:22-05:00"),
+            ("1 Jan 18 1:10", "2018:01:01 01:10:00"),
+            ("11 dec 71 11:10:22 +0530", "1971:12:11 11:10:22+05:30"),
+            ("2018-01-01", "2018-01-01"),
+            ("3Feb2001 1:02:03 X9", "3Feb2001 1:02:03 X9"),
+            ("31 Dec 1999 23:59:59 -5:00", "1999:12:31 23:59:59-5:00"),
+            ("1 Jan 99999999999999999999 1:02 z", "-0001:01:01 01:02:00+00:00"),
+            ("x 1 JAN 2018 12:10:22 gmt and more", "2018:01:01 12:10:22+00:00"),
+            ("1 Jan 2018 12:10:22 -10:3", "1 Jan 2018 12:10:22 -10:3"),
+            ("1 May 5 1:00:00", "2005:05:01 01:00:00"),
+        ] {
+            assert_eq!(convert_png_date(&mut et, &val.into()).to_text(), expected, "{val}");
+        }
+        assert!(et.raw_value("Warning").is_undef());
+        et.options.strict_date = Sv::Int(1);
+        convert_png_date(&mut et, &"junk".into());
+        assert_eq!(et.raw_value("Warning").to_text(), "[minor] Non standard PNG date/time format");
+    }
+
+    /// Results of InversePNGDate in Perl with the option StrictDate.
+    #[test]
+    fn inverse_dates() {
+        let mut et = ExifTool::new();
+        assert_eq!(inverse_png_date(&mut et, &"2018:13:02 03:04:05".into()).unwrap(), "2018:13:02 03:04:05");
+        et.options.strict_date = Sv::Int(1);
+        for (val, expected) in [
+            ("2018:01:02 03:04:05", Some("02 Jan 2018 03:04:05")),
+            ("2018:01:02 03:04:05.123+05:30", Some("02 Jan 2018 03:04:05 +0530")),
+            ("2018:01:02 03:04Z", Some("02 Jan 2018 03:04 Z")),
+            ("2018:13:02 03:04:05", None),
+            ("2018:01:02 03:04:05 EST", None),
+            ("junk", Some("junk")),
+            ("2018:01:02 03:04:05-0500 x", Some("02 Jan 2018 03:04:05 -0500")),
+            ("2018:02:30 03:04:05Zulu", Some("30 Feb 2018 03:04:05 Zulu")),
+        ] {
+            let (date, warnings) = collect_warnings(|| inverse_png_date(&mut et, &val.into()));
+            assert_eq!(date.map(|d| d.to_text().into_owned()).as_deref(), expected, "{val}");
+            assert_eq!(warnings.len(), usize::from(expected.is_none()), "{val}");
+        }
+    }
+
+    /// Results of StandardLangCase in Perl.
+    #[test]
+    fn language_codes() {
+        for (code, expected) in [
+            ("en", "en"),
+            ("EN-us", "en-US"),
+            ("en-US-x", "en-US-x"),
+            ("x-default", "x-default"),
+            ("I-klingon", "i-klingon"),
+            ("de_DE", "de_de"),
+            ("zh-hans-cn", "zh-hans-cn"),
+            ("EN-GB-oxendict", "en-GB-oxendict"),
+            ("x-ab-CD", "x-AB-cd"),
+        ] {
+            assert_eq!(standard_lang_case(&code.into()), expected, "{code}");
+        }
     }
 }

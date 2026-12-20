@@ -224,7 +224,7 @@ impl Gif {
                 self.done.insert(name.clone(), 1); // (we wrote this as a block instead)
                 let nv = et.get_new_value_hash(&info, None);
                 let val = nv.and_then(|nv| et.get_new_value(&nv));
-                et.verbose_value(&format!("+ GIF:{name}"), &val.clone().unwrap_or_default(), "");
+                et.verbose_value(format!("+ GIF:{name}"), &val.clone().unwrap_or_default(), "");
                 val.map(|v| v.data())
             } else if et.w.add_dirs.contains_key(&name) && !self.done.contains_key(&name) {
                 self.done.insert(name.clone(), 1);
@@ -516,9 +516,9 @@ impl Gif {
         }
         et.w.changed += 1;
         let val = et.get_new_value(&nv);
-        et.verbose_value(&format!("- GIF:{name}"), &old, "");
+        et.verbose_value(format!("- GIF:{name}"), &old, "");
         let val = val.map(|v| v.data()).filter(|v| !v.is_empty())?;
-        et.verbose_value(&format!("+ GIF:{name}"), &Sv::from(&val), "");
+        et.verbose_value(format!("+ GIF:{name}"), &Sv::from(&val), "");
         self.done.insert(name, 1); // (possibly wrote dir as a block)
         Some(val)
     }

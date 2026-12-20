@@ -472,11 +472,11 @@ impl Writer {
             return Action::Write(data.into());
         }
         let name = info.name();
-        et.verbose_value(&format!("- PostScript:{name}"), &val, "");
+        et.verbose_value(format!("- PostScript:{name}"), &val, "");
         let new = et.get_new_value(&nv);
         et.w.changed += 1;
         let Some(new) = new else { return Action::Drop }; // tag is being deleted
-        et.verbose_value(&format!("+ PostScript:{name}"), &new, "");
+        et.verbose_value(format!("+ PostScript:{name}"), &new, "");
         Action::Write(encode_tag(tag, &new.to_pstr(), &self.lines.newline))
     }
 
@@ -490,7 +490,7 @@ impl Writer {
         for (tag, info) in tags {
             let Some(nv) = et.get_new_value_hash(&info, None).filter(|nv| nv.is_creating()) else { continue };
             let val = et.get_new_value(&nv).unwrap_or_default();
-            et.verbose_value(&format!("+ PostScript:{}", info.name()), &val, "");
+            et.verbose_value(format!("+ PostScript:{}", info.name()), &val, "");
             self.write(&encode_tag(&tag, &val.to_pstr(), &self.lines.newline));
             et.w.changed += 1;
         }

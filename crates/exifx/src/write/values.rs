@@ -79,8 +79,9 @@ pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
     }
 }
 
-/// Split a fraction like "-1/3".
+/// Split a fraction like "-1/3". A line end after it is ignored.
 fn fraction(s: &[u8]) -> Option<(&[u8], &[u8])> {
+    let s = s.strip_suffix(b"\n").unwrap_or(s);
     let slash = s.iter().position(|&b| b == b'/')?;
     let (n, d) = (&s[..slash], &s[slash + 1..]);
     let digits = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
@@ -341,8 +342,8 @@ fn check_number(mut v: Sv, all: &mut Sv, format: &str, is_single: bool) -> Resul
                 if text == "inf" || text == "undef" {
                     return Ok(());
                 }
-                if let Some((n, _)) = fraction(text.strip_prefix(b"+").unwrap_or(&text)) {
-                    if format.ends_with('u') && num::parse_num(n).to_num() < 0.0 {
+                if is_rational(&text) {
+                    if format.ends_with('u') && num::parse_num(&text).to_num() < 0.0 {
                         return Err("Must be an unsigned rational".into());
                     }
                     return Ok(());
@@ -452,8 +453,17 @@ impl ExifTool {
         let format = String::from_utf8_lossy(format);
         // can't evaluate a count that depends on $size now because we don't know the size yet
         // (-1 = any count allowed)
-        let any = rx!(r"\$size").is_match(count);
-        check_value(val, &format, Some(if any { -1 } else { num::to_iv(&num::parse_num(count)) }))
+        if rx!(r"\$size").is_match(count) {
+            return check_value(val, &format, Some(-1));
+        }
+        let n = num::to_iv(&num::parse_num(count));
+        if n == 0 && count.starts_with(b"$") && format != "string" && format != "undef" {
+            // (a count that depends on another value isn't evaluated)
+            let is_empty = split_words(&val.to_pstr()).is_empty();
+            let count = String::from_utf8_lossy(count);
+            return (!is_empty).then(|| format!("Too many values specified ({count} required)").into());
+        }
+        check_value(val, &format, Some(n))
     }
 
     /// `$self->CheckImage(\$val)`: error message if a value isn't a JPEG image (or empty).
@@ -702,6 +712,12 @@ mod tests {
             ("+5", "int8u", None, "", "+5"), ("1 2", "int16u", Some(1), "Not an integer", "1 2"),
             ("", "int8u", None, "Not an integer", ""),
             ("1 2 -3", "rational64u", Some(3), "Must be a positive number", "1 2 -3"),
+            ("+-1/3", "rational64s", None, "Not a floating point number", "+-1/3"),
+            ("1/3\n", "rational64u", None, "", "1/3\n"),
+            ("-1/3\n", "rational64u", None, "Must be an unsigned rational", "-1/3\n"),
+            ("1/3\n\n", "rational64u", None, "Not a floating point number", "1/3\n\n"),
+            ("inf\n", "rational64u", None, "Not a floating point number", "inf\n"),
+            ("1.5\n", "int8u", None, "", "2"), ("0x1f\n", "int8u", None, "", "31"), ("1e3", "int16u", None, "", "483"),
         ];
         for (val, format, count, error, expected) in tests {
             let mut val2 = Sv::from(val);

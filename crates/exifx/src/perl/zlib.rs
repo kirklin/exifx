@@ -749,14 +749,16 @@ struct Decoder {
     symbols: Vec<u16>,
     /// Symbol and length for each possible value of the next 9 bits (length 0 if longer)
     fast: Vec<(u16, u8)>,
+    /// Some codes have no symbol.
+    is_incomplete: bool,
 }
 
 const FAST_BITS: usize = 9;
 
 impl Decoder {
-    /// `None` if the lengths aren't valid. An incomplete code is only allowed if it has a
-    /// single symbol.
-    fn new(lengths: &[u8]) -> Option<Decoder> {
+    /// `None` if the lengths aren't valid. Incomplete codes are allowed only if they consist of
+    /// a single bit (not for the lengths of other codes), or if there are no codes at all.
+    fn new(lengths: &[u8], is_for_lengths: bool) -> Option<Decoder> {
         let mut count = [0u16; MAX_BITS + 1];
         for &l in lengths {
             count[usize::from(l)] += 1;
@@ -769,8 +771,8 @@ impl Decoder {
                 return None;
             }
         }
-        let used: u16 = count.iter().sum();
-        if left > 0 && used > 1 {
+        let max = count.iter().rposition(|&n| n != 0);
+        if left > 0 && max.is_some_and(|n| n > 1 || is_for_lengths) {
             return None;
         }
         let mut symbols: Vec<u16> = (0..lengths.len() as u16).filter(|&s| lengths[usize::from(s)] != 0).collect();
@@ -784,7 +786,7 @@ impl Decoder {
                 }
             }
         }
-        Some(Decoder { count, symbols, fast })
+        Some(Decoder { count, symbols, fast, is_incomplete: left > 0 })
     }
 }
 
@@ -834,6 +836,10 @@ impl BitReader<'_> {
             }
             self.pos += usize::from(l);
             return Ok(usize::from(s));
+        }
+        if d.is_incomplete {
+            self.bits(1)?;
+            return Err(Stop::Error);
         }
         let v = self.peek(MAX_BITS);
         let (mut code, mut first, mut index) = (0usize, 0usize, 0usize);
@@ -928,14 +934,15 @@ impl Inflate {
                 }
             }
         };
-        let used = (r.pos >> 3).min(input.len());
-        self.pos = r.pos - used * 8;
+        // (after an error, all bytes that have been looked at are used)
+        let used = if status == Status::DataError { r.pos.div_ceil(8) } else { r.pos >> 3 }.min(input.len());
+        self.pos = if status == Status::DataError { 0 } else { r.pos - used * 8 };
         self.input = input;
         self.input.drain(..used);
         (self.out[from..].to_vec(), status)
     }
 
-    /// Input after the end of the compressed data.
+    /// Input after the end of the compressed data, or after an error.
     pub fn unused(&self) -> &[u8] {
         &self.input
     }
@@ -964,8 +971,8 @@ impl Inflate {
                         State::Stored(n)
                     }
                     1 => {
-                        let lit = Decoder::new(&fixed_lengths()).ok_or(Stop::Error)?;
-                        let dist = Decoder::new(&[5; 32]).ok_or(Stop::Error)?;
+                        let lit = Decoder::new(&fixed_lengths(), false).ok_or(Stop::Error)?;
+                        let dist = Decoder::new(&[5; 32], false).ok_or(Stop::Error)?;
                         State::Codes(Box::new((lit, dist)))
                     }
                     2 => State::Codes(Box::new(dynamic_codes(r)?)),
@@ -991,10 +998,11 @@ impl Inflate {
                     match copy_symbol(r, lit, dist, &mut self.out) {
                         Ok(true) => {}
                         Ok(false) => break,
-                        Err(e) => {
+                        Err(Stop::Input) => {
                             r.pos = start;
-                            return Err(e);
+                            return Err(Stop::Input);
                         }
+                        Err(e) => return Err(e),
                     }
                     if self.out.len() > self.limit {
                         return Err(Stop::Error);
@@ -1074,12 +1082,22 @@ fn dynamic_codes(r: &mut BitReader<'_>) -> Result<(Decoder, Decoder), Stop> {
     for &i in &BL_ORDER[..ncode] {
         l[i] = r.bits(3)? as u8;
     }
-    let d = Decoder::new(&l).ok_or(Stop::Error)?;
+    let d = Decoder::new(&l, true).ok_or(Stop::Error)?;
+    if d.is_incomplete {
+        // (without any codes, each bit stands for a length of 0, but there must be an end)
+        for _ in 0..nlen + ndist {
+            r.bits(1)?;
+        }
+        return Err(Stop::Error);
+    }
     let mut lengths: Vec<u8> = Vec::with_capacity(nlen + ndist);
     while lengths.len() < nlen + ndist {
         let (v, n) = match r.symbol(&d)? {
             s @ 0..16 => (s as u8, 1),
-            16 => (*lengths.last().ok_or(Stop::Error)?, r.bits(2)? + 3),
+            16 => {
+                let n = r.bits(2)? + 3;
+                (*lengths.last().ok_or(Stop::Error)?, n)
+            }
             17 => (0, r.bits(3)? + 3),
             _ => (0, r.bits(7)? + 11),
         };
@@ -1088,8 +1106,8 @@ fn dynamic_codes(r: &mut BitReader<'_>) -> Result<(Decoder, Decoder), Stop> {
     if lengths.len() > nlen + ndist || lengths[END_BLOCK] == 0 {
         return Err(Stop::Error);
     }
-    let lit = Decoder::new(&lengths[..nlen]).ok_or(Stop::Error)?;
-    let dist = Decoder::new(&lengths[nlen..]).ok_or(Stop::Error)?;
+    let lit = Decoder::new(&lengths[..nlen], false).ok_or(Stop::Error)?;
+    let dist = Decoder::new(&lengths[nlen..], false).ok_or(Stop::Error)?;
     Ok((lit, dist))
 }
 
@@ -1127,6 +1145,25 @@ pub fn inflate(data: &[u8], wrap: Wrap) -> Option<Vec<u8>> {
         (out, Status::StreamEnd) => Some(out),
         _ => None,
     }
+}
+
+/// `inflateInit()->inflate($data)` where `$data` is used after an error: `Compress::Zlib` removes
+/// what it has read, so the error is the rest of the data (nothing if it is incomplete).
+pub fn inflate_or_rest(data: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+    let mut stream = Inflate::new(Wrap::Zlib);
+    match stream.inflate(data) {
+        (out, Status::StreamEnd) => Ok(out),
+        (_, Status::Ok) => Err(Vec::new()),
+        // (it doesn't change the data if a preset dictionary is needed)
+        _ if needs_dictionary(data) => Err(data.to_vec()),
+        _ => Err(stream.unused().to_vec()),
+    }
+}
+
+/// Is this zlib data with a preset dictionary?
+fn needs_dictionary(data: &[u8]) -> bool {
+    let [cmf, flags, _, _, _, _, ..] = data else { return false };
+    cmf & 0x0f == 8 && cmf >> 4 < 8 && flags & 0x20 != 0 && u16::from_be_bytes([*cmf, *flags]) % 31 == 0
 }
 
 /// `IO::Uncompress::Gunzip::gunzip(\$data, \$out)`: decompress the first file in gzip data.
@@ -1353,5 +1390,51 @@ mod tests {
         assert_eq!(crc32(b"123456789", 0), 0xcbf4_3926);
         assert_eq!(crc32(b"6789", crc32(b"12345", 0)), 0xcbf4_3926);
         assert_eq!(adler32(b"Wikipedia"), 0x11e6_0398);
+    }
+
+    #[test]
+    fn rest_after_errors() {
+        // (message of zlib, damaged data in hexadecimal, and the number of bytes left in the input)
+        let cases = [
+            ("incorrect header check", "67617262616765", 5),
+            ("unknown compression method", "1b9c030000000001", 6),
+            ("invalid window size", "881c31323334", 4),
+            ("need dictionary", "78bb3132333435363738", 10),
+            ("invalid block type", "789c07", 0),
+            ("invalid block type", "789c0600", 1),
+            ("invalid stored block lengths", "789cd1955b17f1", 0),
+            ("too many length or distance symbols", "789cfdea07", 0),
+            ("invalid code lengths set", "789cad27048f", 0),
+            (
+                "invalid bit length repeat",
+                "789c058f21004000001000bc2b48f14a98e7a348116ce380d98d030b1fd5b90045da82c4fb9e9210963a4511461f4e31\
+                 bb96420595c44fa45a08b4a31800",
+                16,
+            ),
+            (
+                "invalid code -- missing end-of-block",
+                "789c1d3c01000000000000642ffd6d6e6ab5d5cf1442e1d2041d35b73ee962ed1124514a36b80e1f7fa5b6bdbe53ad1c\
+                 fe94e9212270ebac9d090bf2f801",
+                16,
+            ),
+            (
+                "invalid literal/lengths set",
+                "789c15b801000000058000b0188026e93b0d759edaf4d37f466ec9708183e6806adee2f1d8356a8923e19e8299092d78\
+                 019bbf3ff9c3c7c6a34ca3853303",
+                0,
+            ),
+            ("invalid literal/length code", "789cda3fe6", 0),
+            ("invalid distance code", "789c0aa5ed0b2a", 1),
+            ("invalid distance too far back", "789c1b45b2", 1),
+            ("incorrect data check", "78010300000000c5", 0),
+            ("incomplete", "789c4b", 0),
+            ("empty", "", 0),
+        ];
+        for (message, hex, rest) in cases {
+            let digits: Vec<u8> = hex.bytes().filter_map(|c| char::from(c).to_digit(16)).map(|d| d as u8).collect();
+            let data: Vec<u8> = digits.chunks(2).map(|d| d[0] << 4 | d[1]).collect();
+            assert_eq!(inflate_or_rest(&data), Err(data[data.len() - rest..].to_vec()), "{message}");
+        }
+        assert_eq!(inflate_or_rest(b"\x78\x9c\x03\0\0\0\0\x01rest"), Ok(Vec::new()));
     }
 }

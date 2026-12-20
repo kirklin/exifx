@@ -268,7 +268,7 @@ fn add_tag(et: &mut ExifTool, out: &OutFile, tag: &PStr, info: &TagRef) -> bool 
     } else {
         write_chunk(out, &[tag, &data])
     };
-    et.verbose_value(&format!("+ PNG:{}", info.name()), &val, "");
+    et.verbose_value(format!("+ PNG:{}", info.name()), &val, "");
     et.w.changed += 1;
     written
 }

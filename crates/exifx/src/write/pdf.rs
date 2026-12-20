@@ -502,7 +502,7 @@ impl Update {
                 for val in items {
                     if et.is_overwriting(&nv, Some(&val)) > 0 {
                         deleted = true;
-                        et.verbose_value(&format!("- PDF:{name}"), &val, "");
+                        et.verbose_value(format!("- PDF:{name}"), &val, "");
                         changed += 1;
                     } else {
                         vals.push(val);
@@ -525,7 +525,7 @@ impl Update {
             if !new.is_empty() {
                 changed += 1;
                 for val in &new {
-                    et.verbose_value(&format!("+ PDF:{name}"), val, "");
+                    et.verbose_value(format!("+ PDF:{name}"), val, "");
                 }
                 vals.extend(new);
             }

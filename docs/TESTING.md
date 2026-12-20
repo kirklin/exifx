@@ -66,6 +66,10 @@ aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTO
 a set of small audio or video files in one format, with all kinds of streams and values that the
 test images don't have.
 
+`perl $TOOLS/blocks.pl a.jpg 'jpeg(com("text"), app(1, EXIF, exif("MM", 0x10f => "Make")))'` makes
+JPEG, PNG and GIF files from Perl expressions for their segments, chunks and blocks. It is used for
+unusual sequences of blocks, damaged blocks, and data after the end of the image.
+
 The cases in `perl_code.sh` are for the interpreter of configuration files. They evaluate the
 snippets of code in `tools/testing/snippets`, which are separated by lines with `----`, in list and
 in scalar context, and print the values, the warnings and the errors. To test other code, put it
