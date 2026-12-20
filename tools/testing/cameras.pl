@@ -494,7 +494,7 @@ sub protobuf {
     put_cut('Fuji_all.raf', $raf->(0x54 => $jpg, 0x5c => $dir->(@tags), 0x64 => $fuji_ifd->(),
         0x78 => $dir->(@tags[0 .. 3]), 0x80 => $fuji_ifd->()), 0x6f, 0x70, 0x90, 0x200, 0x300);
     put('Fuji_raw.raf', $raf->(0x54 => $jpg, 0x5c => $dir->(@tags), 0x64 => $raw));
-    put('Fuji_no_jpeg.raf', $raf->(0x5c => $dir->(@tags), 0x64 => $raw));
+    put_cut('Fuji_no_jpeg.raf', $raf->(0x5c => $dir->(@tags), 0x64 => $raw), 0x74, 0x7c);
     put('Fuji_bad_jpeg.raf', $raf->(0x54 => 'not a JPEG', 0x5c => $dir->(@tags)));
     put('Fuji_jpeg_offset.raf', $raf->(0x54 => $jpg, 'pos84' => 0x8094));
     put('Fuji_jpeg_length.raf', $raf->(0x54 => $jpg, 'len84' => 50000));
@@ -531,6 +531,45 @@ sub protobuf {
     put('Fuji_mraw_bad.raf', $m_file->(2, head => 'FUJIFILMX'));
     put('Fuji_mraw_short.raf', $raf->(0x48 => $mraw->(1, cut => 40), 0x54 => $jpg));
     put('Fuji_mraw_long.raf', $raf->(0x48 => $mraw->(1), 'len72' => 90000, 0x54 => $jpg));
+    # Files whose header is changed when the preview is replaced: the header of the images must have 284 bytes.
+    # Inputs: hash of 4-byte numbers to change at some positions, and "layout" => length of the header of the images,
+    #         padding => bytes after the preview, cut => length of the file
+    my $m_write = sub {
+        my (%set) = @_;
+        my $entries = join '', map { pack('nn', $$_[0], length $$_[1]) . $$_[1] } [ 0x2000, pack 'n4', 1, 2, 3, 4 ],
+            [ 0x2f00, pack 'N*', 1, 500, 600, 700, 800 ], [ 0x9200, pack 'n*', 5 .. 8 ], [ 0x9650, pack 'n2', 10, 100 ],
+            [ 0x9999, 'abcd' ];
+        my $single = $raf->(0x54 => $jpg, 0x5c => $dir->(@tags[0 .. 5]), 0x64 => $raw);
+        my $len = length $single;
+        my $preview = $jpg . (defined $set{padding} ? $set{padding} : "\0" x (4 - length($jpg) % 4));
+        my $dir_data = $dir->(@tags);
+        my $end = 0x94 + 0x11c + length($preview) + length $dir_data;
+        my $head = pack('a16 a4 a8 a32 a4', 'FUJIFILMCCD-RAW ', '0201', 'FF383501', 'X-T1', '0100') . "\0" x 8 .
+            pack('N6', 0x94, 0x11c, 0, 0x94 + 0x11c, length $jpg, $end - length $dir_data) . pack('N', length $dir_data);
+        $head .= "\0" x (0x94 - length $head) . pack('a16 a4', 'FUJIFILMM-RAW  ', '0100') . "\0" x 20 . pack('nn', 64, 5) .
+            join '', map { pack('N4', 0, $_ ? $end + $_ * $len : 0, 0, $_ ? $len : $end + $len) . $entries } 0 .. 2;
+        my $data = $head . $preview . $dir_data . $single x 3;
+        substr($data, $_, 4) = pack('N', $set{$_}) foreach grep /^\d/, sort keys %set;
+        return defined $set{cut} ? substr $data, 0, $set{cut} : $data;
+    };
+    put('Fuji_write.raf', $m_write->());
+    put('Fuji_write_length.raf', $m_write->(0x4c => 0x200));
+    put('Fuji_write_short.raf', $m_write->(0x4c => 0x100));
+    put('Fuji_write_layout.raf', $m_write->(0xc4 => 5));
+    put('Fuji_write_layout2.raf', $m_write->(0x114 => 5));
+    put('Fuji_write_cut.raf', $m_write->(0x54 => 0x94, 0x58 => 100, cut => 0x94 + 200));
+    put('Fuji_write_padding.raf', $m_write->(padding => "\0\0x"));
+    put('Fuji_write_no_padding.raf', $m_write->(padding => ''));
+    put('Fuji_write_long_padding.raf', $m_write->(padding => "\0" x 1001));
+    put('Fuji_write_pointer.raf', $m_write->(0x5c => 0x100));
+    put('Fuji_write_far.raf', $m_write->(0x5c => 5_000_000));
+    put('Fuji_write_end.raf', $m_write->(0x5c => 500_000, cut => 0x94 + 0x11c + length $jpg));
+    put('Fuji_write_high.raf', $m_write->(0x64 => 0xfffffffc));
+    put('Fuji_write_low.raf', $m_write->(0x64 => 4));
+    # (the numbers after 0xc8 have 64 bits, and the first two must be the same)
+    put('Fuji_write_high64.raf', $m_write->(0xcc => 0xfffffffc, 0x114 => 0xfffffffc, 0x160 => 1, 0x164 => 0xfffffff0));
+    put('Fuji_write_low64.raf', $m_write->(0xc8 => 1, 0xcc => 4, 0x110 => 1, 0x114 => 4, 0x160 => 2, 0x164 => 4));
+    put('Fuji_write_negative.raf', $m_write->(0xcc => 4, 0x114 => 4));
     # atoms of movies
     put('Fuji_video.mov', mp4('qt  ', atom('moov', atom('udta',
         atom('MVTG', "FUJIFILM\0" . "\0" x 7 . pack('N3', 0x01000000, 0, 0) . pack('n', 2) .
@@ -824,7 +863,9 @@ sub protobuf {
     put('Flir_version.fff', $fff->('II', 'FFF', 300, @frame));
     put('Flir_bad_record.fff', $fff->('II', 'FFF', 100, [ 0x20, 'abc', 5000 ]));
     put('Flir_second_bad.seq', $fff->('II', 'AFF', 100, @frame) . $fff->('II', 'AFF', 100, [ 0x20, 'abc', 5000 ]));
-    foreach ([ png => "\x89PNG\r\n\x1a\n" . 'x' x 20 ], [ wrong => 'x' x 23 ], [ exact => 'xy' x 12 ]) {
+    foreach ([ png => "\x89PNG\r\n\x1a\n" . 'x' x 20 ], [ jpg => "\xff\xd8\xff" . 'x' x 20 ], [ wrong => 'x' x 23 ],
+        [ exact => 'xy' x 12 ])
+    {
         put("Flir_raw_$$_[0].fff", $fff->('II', 'FFF', 100, [ 1, $raw_data->('II', 4, 3, $$_[1]) ]));
         put("Flir_raw_be_$$_[0].fff", $fff->('MM', 'FFF', 100, [ 1, $raw_data->('MM', 4, 3, $$_[1]) ]));
     }

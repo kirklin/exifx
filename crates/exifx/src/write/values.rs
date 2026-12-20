@@ -440,7 +440,8 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
 fn unknown_value(val: &[u8]) -> Option<Sv> {
     let val = rx!(r"^Unknown\s*\((.*)\)$"; "i").captures(val)?.pstr(1);
     Some(match rx!(r"^0x([\da-fA-F]+)$").captures(&val) {
-        Some(hex) => crate::perl::catch_warnings(|| num::hex(&hex[1])),
+        // (without the warning "Hexadecimal number > 0xffffffff non-portable")
+        Some(hex) => crate::perl::collect_warnings(|| num::hex(&hex[1])).0,
         None => val.into(),
     })
 }

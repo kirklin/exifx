@@ -3671,3 +3671,60 @@ Pentax::Main Time: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x19=="] IsCre
 = 0 "Can't take log of 0 in Canon:AutoISO (ValueConvInv)"
 | Can't take log of 0 in Canon:AutoISO (ValueConvInv)
 > list
+
+## Bits with very large and negative numbers
+> set Pentax:AFPointsInFocus "Unknown (0xffffffffffffffff)"
+= 0 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value above int8u maximum for Pentax:AFPointsInFocus
+| Value above int32u maximum for Pentax:AFPointsInFocus
+| Value above int16u maximum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus "Unknown (0x8000000000000000)"
+= 0 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value above int8u maximum for Pentax:AFPointsInFocus
+| Value above int32u maximum for Pentax:AFPointsInFocus
+| Value above int16u maximum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus "Unknown (0x7fffffffffffffff)"
+= 0 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value above int8u maximum for Pentax:AFPointsInFocus
+| Value above int32u maximum for Pentax:AFPointsInFocus
+| Value above int16u maximum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus "Unknown (99999999999999999999)"
+= 0 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value above int8u maximum for Pentax:AFPointsInFocus
+| Value above int32u maximum for Pentax:AFPointsInFocus
+| Value above int16u maximum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus "Unknown (-1)"
+= 1 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value below int8u minimum for Pentax:AFPointsInFocus
+| Writing Pentax:AFPointsInFocus if tag exists
+| Value below int16u minimum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus "Unknown (-32)"
+= 1 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Value below int8u minimum for Pentax:AFPointsInFocus
+| Writing Pentax:AFPointsInFocus if tag exists
+| Value below int16u minimum for Pentax:AFPointsInFocus
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus [31]
+= 1 "Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)"
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Writing Pentax:AFPointsInFocus if tag exists
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Can't convert value for Pentax:AFPointsInFocus (no ValueConvInv)
+> set Pentax:AFPointsInFocus [32]
+= 0 "Can't encode Pentax:AFPointsInFocus (bit number too high)"
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Can't encode Pentax:AFPointsInFocus (bit number too high)
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Can't encode Pentax:AFPointsInFocus (bit number too high)
+> set Pentax:AFPointsInFocus "[0], [-16], [5]"
+= 0 "Can't encode Pentax:AFPointsInFocus (no match for '[-16]')"
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Can't encode Pentax:AFPointsInFocus (no match for '[-16]')
+| Can't convert Pentax:AFPointsInFocus (not in PrintConv)
+| Can't encode Pentax:AFPointsInFocus (no match for '[-16]')
+Pentax::Main AFPointsInFocus: WriteGroup=MakerNotes WantGroup=Pentax Value=[2147483648] IsCreating=0

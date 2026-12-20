@@ -11,6 +11,7 @@ use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, HashRef, Hv, PStr, Regex, Sv};
 use crate::{pcat, rx};
+use std::cmp::Ordering;
 
 /// The tag for which a value is converted.
 struct Target<'a> {
@@ -377,13 +378,15 @@ pub fn encode_bits(
         if !is_int(&bit) {
             return Err(Some("not an integer".into()));
         }
-        let bit = Sv::from(bit).to_int();
-        if bit >= total {
+        let bit = Sv::from(bit);
+        if num::cmp(&bit, &Sv::Int(total)) != Some(Ordering::Less) {
             return Err(Some("bit number too high".into()));
         }
-        // (a negative number doesn't set any bit)
-        if let Some(word) = usize::try_from(bit / width).ok().and_then(|i| words.get_mut(i)).filter(|_| bit >= 0) {
-            *word |= 1u64.checked_shl((bit % width) as u32).unwrap_or(0);
+        let bit = bit.to_int();
+        // (negative numbers count the words from the end, but only multiples of the width set a bit)
+        let word = bit / width + if bit <= -width { words.len() as i64 } else { 0 };
+        if let (Some(word), Ok(shift)) = (words.get_mut(word as usize), u32::try_from(bit % width)) {
+            *word |= 1u64.checked_shl(shift).unwrap_or(0);
         }
     }
     let words: Vec<String> = words.iter().map(u64::to_string).collect();
