@@ -463,6 +463,19 @@ impl Table {
         Some(e)
     }
 
+    /// `SetupTagTable` for the tags that were added by `INIT_TABLE`. (The others are set up when
+    /// they are used for the first time.)
+    fn setup_added(self) {
+        for id in self.keys() {
+            let slot = self.tags.borrow().get(&id).cloned();
+            match slot {
+                Some(Slot::One(t)) => self.setup_entry(&id, &Entry::One(t)),
+                Some(Slot::List(l)) => self.setup_entry(&id, &Entry::List(l)),
+                _ => {}
+            }
+        }
+    }
+
     /// The part of `SetupTagTable` that applies to one tag ID.
     fn setup_entry(self, id: &TagId, e: &Entry) {
         let avoid = self.get("AVOID").defined();
@@ -837,6 +850,7 @@ fn load_table(name: &str) -> Option<Table> {
     };
     if let Sv::Code(c) = t.get("INIT_TABLE") {
         super::registry::call_init_table(&c, t);
+        t.setup_added();
     }
     *t.0.name.borrow_mut() = name.into();
     *t.0.short_name.borrow_mut() = name.strip_prefix("Image::ExifTool::").unwrap_or(name).into();
