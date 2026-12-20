@@ -81,19 +81,22 @@ impl Xref {
         let entry = self.streams.iter().find_map(|dict| stream_entry(dict, num))?;
         // by default, use "o g R" as the reference
         // (o = object number, g = generation number)
-        let (reference, location) = match entry {
+        // (it is empty if it is missing because of an invalid width)
+        let [kind, value, last] = entry.map(Option::unwrap_or_default);
+        let generation = entry[2].map_or(String::new(), |n| n.to_string());
+        let (reference, location) = match [kind, value, last] {
             // normal object: offset of object from start, generation number
-            [1, offset, generation] => (format!("{num} {generation} R"), Some(Location::File(offset))),
+            [1, offset, _] => (format!("{num} {generation} R"), Some(Location::File(offset))),
             // compressed object: stream object number, index of object in stream
             [2, stream, index] => {
                 (format!("{num} 0 R"), Some(Location::Stream(index, format!("{stream} 0 R").into())))
             }
             // free object: next free object in linked list, generation number
-            [0, _, generation] => (format!("{num} {generation} R"), Some(Location::File(0))),
+            [0, ..] => (format!("{num} {generation} R"), Some(Location::File(0))),
             // treat as a null object
-            [_, _, generation] => (format!("{num} {generation} R"), None),
+            _ => (format!("{num} {generation} R"), None),
         };
-        self.offsets.insert(num, entry[1]); // remember offsets by object number too
+        self.offsets.insert(num, value); // remember offsets by object number too
         let reference = PStr::from(reference);
         self.refs.insert(reference.clone(), location);
         Some(reference)
@@ -101,7 +104,7 @@ impl Xref {
 }
 
 /// The three values for an object in a cross-reference stream.
-fn stream_entry(dict: &DictRef, num: i64) -> Option<[i64; 3]> {
+fn stream_entry(dict: &DictRef, num: i64) -> Option<[Option<i64>; 3]> {
     // quick check to see if the object is in the range for this xref stream
     if num >= dict.get("Size").int() {
         return None;
@@ -124,8 +127,9 @@ fn stream_entry(dict: &DictRef, num: i64) -> Option<[i64; 3]> {
     None
 }
 
-/// The values at a position in the table of a cross-reference stream.
-fn table_entry(dict: &DictRef, pos: i64) -> Option<[i64; 3]> {
+/// The values at a position in the table of a cross-reference stream. (They are undefined if
+/// there are less bytes than values, because of widths that aren't numbers.)
+fn table_entry(dict: &DictRef, pos: i64) -> Option<[Option<i64>; 3]> {
     let data = dict.borrow().stream.clone()?;
     let size = usize::try_from(dict.borrow().entry_size).ok()?;
     let start = size.checked_mul(usize::try_from(pos).ok()?)?;
@@ -135,12 +139,16 @@ fn table_entry(dict: &DictRef, pos: i64) -> Option<[i64; 3]> {
     let widths = dict.get("W").items()?;
     Some(std::array::from_fn(|i| match widths.get(i) {
         Some(w) if w.truthy() => {
-            let n = usize::try_from(w.int()).unwrap_or(1).max(1);
-            bytes.by_ref().take(n).fold(0i64, |v, b| v.saturating_mul(256).saturating_add((*b).into()))
+            let mut val = bytes.next().map(|b| i64::from(*b));
+            for _ in 1..w.int().min(size as i64 + 8) {
+                let next = bytes.next().map_or(0, |b| i64::from(*b));
+                val = Some(val.unwrap_or(0).saturating_mul(256).saturating_add(next));
+            }
+            val
         }
         // use default value if W entry is 0 (as per spec)
         // - 0th element defaults to 1, others default to 0
-        _ => i64::from(i == 0),
+        _ => Some(i64::from(i == 0)),
     }))
 }
 
@@ -371,5 +379,15 @@ mod tests {
         assert_eq!(xref.offset(5), None);
         assert_eq!(xref.offset(20), None);
         assert_eq!(xref.locate_any(&"x".into()), None);
+        // (without a number for the last width, there is no generation number)
+        let dict = DictRef::new();
+        dict.set("Size", Obj::plain("2"));
+        dict.set("Index", ints(&[0, 2]));
+        dict.set("W", Obj::array(vec![Obj::plain("1"), Obj::plain("1"), Obj::plain("x")]));
+        dict.borrow_mut().entry_size = 2;
+        dict.set_stream(b"\x00\x00\x01\x05".as_slice());
+        let mut xref = Xref { streams: vec![dict], ..Xref::default() };
+        assert_eq!(xref.locate_any(&"1 0 R".into()), Some(Location::File(0)));
+        assert_eq!(xref.offset(1), Some(5));
     }
 }

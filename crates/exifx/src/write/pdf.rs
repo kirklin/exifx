@@ -230,6 +230,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         base,
         previous: previous.filter(|n| *n != 0),
         next_object: 0,
+        size: None,
         meta_ref: None,
         main,
         root,
@@ -291,6 +292,9 @@ struct Update {
     meta_ref: Option<PStr>,
     /// `$nextObject`: number for the next object that is added.
     next_object: i64,
+    /// This number as it was in the file, until an object is added. (If it isn't a number, it
+    /// is written again, but there is an error when it is used for a reference.)
+    size: Option<PStr>,
     /// `$keyExt`: number of the current object, which is a part of the encryption key.
     key: PStr,
     /// `%newObj`: objects to write by their reference, or `None` to free them.
@@ -317,7 +321,7 @@ impl Update {
         }
         self.add_free_entries(free);
         // prepare our main dictionary for writing
-        self.main.set("Size", number(self.next_object)); // update number of objects
+        self.main.set("Size", Obj::Plain(self.next_number())); // update number of objects
         self.change_id();
         // remember position of xref table in file (we will write this next)
         let start = self.tell() + self.newline_len();
@@ -402,14 +406,38 @@ impl Update {
             let prev = prev.ok_or(Stop::Error("Can't locate trailer dictionary prior to last edit"))?;
             // start from previous size so the xref table doesn't continue
             // to grow if we repeatedly add and delete the Metadata object
-            self.next_object = prev.get("Size").int();
+            self.set_size(&prev.get("Size"));
             // don't re-use Meta reference if object was added in a previous update
             meta_ref = meta_ref.filter(|r| object_id(r).is_none_or(|(num, _)| num < self.next_object));
         } else {
-            self.next_object = self.main.get("Size").int();
+            self.set_size(&self.main.get("Size"));
         }
         self.meta_ref = meta_ref;
         Ok(())
+    }
+
+    /// Start with the number of objects from a trailer dictionary.
+    fn set_size(&mut self, size: &Obj) {
+        self.next_object = size.int();
+        self.size = match size {
+            Obj::Plain(s) => Some(s.clone()),
+            _ => None,
+        };
+    }
+
+    /// The number of the next object as text.
+    fn next_number(&self) -> PStr {
+        self.size.clone().unwrap_or_else(|| self.next_object.to_string().into())
+    }
+
+    /// Reference of the next object, if its generation number is 0.
+    fn next_reference(&self) -> PStr {
+        [&self.next_number()[..], b" 0 R"].concat().into()
+    }
+
+    fn count_object(&mut self) {
+        self.next_object += 1;
+        self.size = None;
     }
 
     /// Change the Info dictionary. The parameters are the information in the file, this
@@ -441,7 +469,7 @@ impl Update {
         // must pre-determine Info reference to be used in encryption
         let is_new = old_ref.is_none();
         let info_ref = match old_ref {
-            None => format!("{} 0 R", self.next_object).into(),
+            None => self.next_reference(),
             Some(Obj::Ref(r)) => r,
             Some(_) => return Err(Stop::Error("Info dictionary is not an indirect object")),
         };
@@ -464,7 +492,7 @@ impl Update {
                 self.objects.insert(info_ref.clone(), Some(dict)); // save to write later
                 self.main.set("Info", Obj::Ref(info_ref)); // add reference to trailer dictionary
                 if is_new {
-                    self.next_object += 1;
+                    self.count_object();
                 }
             } else {
                 // remove Info from Main (trailer) dictionary
@@ -635,8 +663,8 @@ impl Update {
         if new.truthy() {
             let reference = self.meta_ref.clone().unwrap_or_else(|| {
                 // allocate new PDF object
-                let reference = PStr::from(format!("{} 0 R", self.next_object));
-                self.next_object += 1;
+                let reference = self.next_reference();
+                self.count_object();
                 self.root.set("Metadata", Obj::Ref(reference.clone()));
                 self.root_changed();
                 reference
@@ -836,7 +864,7 @@ impl Update {
     fn write_xref_stream(&mut self) {
         // create entry for the xref stream object itself
         let id = self.next_object;
-        self.next_object += 1;
+        self.count_object();
         let offset = self.tell() + self.newline_len();
         self.xref.insert(id, XrefEntry { offset, generation: 0, free: false });
         self.main.set("Size", number(self.next_object));
