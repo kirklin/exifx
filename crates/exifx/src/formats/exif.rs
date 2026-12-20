@@ -369,15 +369,16 @@ pub fn red_blue_balance(blue: bool, a: &[Sv]) -> Sv {
 
 /// `ConvertExifText($self, $val, $asciiFlex, $tag)`: convert text with an 8-byte
 /// character code to the current character set, without trailing spaces. With
-/// `ascii_flex`, the `CharsetEXIF` option applies to ASCII text. The tag name is used in
-/// warnings.
+/// `ascii_flex`, the `CharsetEXIF` option applies to ASCII text. The name of the tag is
+/// used in the warning for an unknown character code, and with `ascii_flex` also in the
+/// others.
 ///
 /// @perl Image::ExifTool::Exif::ConvertExifText
 pub fn convert_exif_text(et: &mut ExifTool, val: &PStr, ascii_flex: bool, tag: Option<&str>) -> PStr {
     let (Some(id), Some(rest)) = (val.get(..8), val.get(8..)) else { return val.clone() };
     let mut text = PStr::from(rest);
     let mut kind = "";
-    let for_tag = |s: &str| tag.map_or(String::new(), |t| format!("{s}{t}"));
+    let for_tag = |s: &str| tag.filter(|_| ascii_flex).map_or(String::new(), |t| format!("{s}{t}"));
 
     et.delete("WrongByteOrder");
     let validate = et.options.validate.truthy();
@@ -414,7 +415,7 @@ pub fn convert_exif_text(et: &mut ExifTool, val: &PStr, ascii_flex: bool, tag: O
         kind = "JIS";
         text = et.decode_order(&text, "JIS", TextOrder::Unknown);
     } else {
-        et.warn(format!("Invalid EXIF text encoding{}", for_tag(" for ")));
+        et.warn(format!("Invalid EXIF text encoding{}", tag.map_or(String::new(), |t| format!(" for {t}"))));
         text = val.clone();
     }
     if validate && et.flag("WrongByteOrder") {
@@ -617,9 +618,10 @@ crate::subs! { "Image::ExifTool::Exif" =>
     Val PrintFraction = |_, a| print_fraction(arg(a, 0));
     Val ConvertFraction = |_, a| convert_fraction(arg(a, 0));
     Val ConvertExifText = |et, a| {
-        // (the third argument may be 1 for "ascii flex", or the name of the tag)
+        // (the third argument is 1 for "ascii flex" with the name of the tag in the fourth,
+        // or the name itself)
         let flex = arg(a, 2).str_eq("1");
-        let tag = if flex { arg(a, 3) } else if arg(a, 3).truthy() { arg(a, 3) } else { arg(a, 2) };
+        let tag = if flex { arg(a, 3) } else { arg(a, 2) };
         let tag = tag.truthy().then(|| tag.to_text());
         convert_exif_text(et, &arg(a, 1).to_pstr(), flex, tag.as_deref()).into()
     };

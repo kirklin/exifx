@@ -243,8 +243,8 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
     // get LensSpec information if available (Sony)
     let spec = v.text(2);
     let spec_info = if arg(a, 2).truthy() { get_lens_info(&spec, false) } else { None };
-    // (make sure aperture isn't zero)
-    let spec_info = spec_info.filter(|s| Sv::from(&s[2]).truthy());
+    // (make sure that focal length and aperture aren't zero)
+    let spec_info = spec_info.filter(|s| Sv::from(&s[0]).truthy() && Sv::from(&s[2]).truthy());
     // use MaxApertureValue if MaxAperture is not available
     let max_aperture = v.number(5).or_else(|| v.number(6));
     let focal_length = v.number(4);
