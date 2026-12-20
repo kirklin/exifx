@@ -32,6 +32,9 @@
 #   HEIC  heic(TYPE => DATA...)     image with these items: "Exif", "mime" (XMP) and others
 #         box(TYPE, DATA...)        box with its size
 #   J2C   j2c(BLOCK...)             codestream of JPEG 2000 with these segments
+#   MIE   mie(ELEMENT...)           file or trailer, in the other byte order with mie2
+#         el(NAME, FORMAT, DATA)    element; the code for the length and its additional bytes can follow
+#         group(NAME, ELEMENT...)   group, compressed with elz
 #   Data  exif(ORDER, ID => VALUE...)    TIFF header and an IFD with text, numbers ("#5") or data (\"\1\2")
 #         ifd(ORDER, START, ID => VALUE...)    only the IFD, for this position
 #         xmp(XML)                  XMP packet with these properties of "dc" and "xmpNote"
@@ -159,6 +162,20 @@ sub heic {
 
 # (SIZ: capabilities, size, offset, tile size and offset, one component with 8 bits)
 sub j2c { return join '', "\xff\x4f", seg(0x51, be16(0), be32(16, 8, 0, 0, 16, 8, 0, 0), be16(1), "\x07\x01\x01"), @_, "\xff\x93", bytes(20), "\xff\xd9" }
+
+#------------------------------------------------------------------------------
+# MIE
+
+sub el {
+    my ($name, $format, $data, $code, @size) = @_;
+    my $size = length $data;
+    ($code, @size) = $size < 253 ? ($size) : $size < 65536 ? (255, be16($size)) : (254, be32($size)) unless defined $code;
+    return join '', '~', chr $format, chr length $name, chr $code, $name, @size, $data;
+}
+sub group { my ($name, @elements) = @_; return join '', el($name, 0x10, ''), @elements, "~\0\0\0" }
+sub elz { my ($name, @elements) = @_; return el($name, 0x14, zip(join '', @elements, "~\0\0\0")) }
+sub mie { my $data = join '', "~\x10\x04\xfe0MIE", be32(0), @_, "~\0\0\x06"; return $data . be32(6 + length $data) . "\x10\x04" }
+sub mie2 { my $data = join '', "~\x18\x04\xfe0MIE", be32(0), @_, "~\0\0\x06"; return $data . le32(6 + length $data) . "\x18\x04" }
 
 #------------------------------------------------------------------------------
 # metadata
