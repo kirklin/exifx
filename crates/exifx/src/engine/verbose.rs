@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Verbose output, hex dumps, and the calls that build the HTML dump.
 
-use super::binary::{byte_order, Order};
+use super::binary::{byte_order, init_order, Order};
 use super::dirinfo::{DirInfo, Parms};
 use super::out::OutFile;
 use super::tag::{TagId, TagRef};
@@ -147,6 +147,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::VerboseInfo
     pub fn verbose_info(&mut self, id: Option<&TagId>, info: Option<&TagRef>, parms: &Parms) {
+        init_order();
         let verbose = self.verbose();
         let out = self.options.text_out.clone();
         // generate hex number if tagID is numerical

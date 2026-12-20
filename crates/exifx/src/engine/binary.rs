@@ -22,6 +22,9 @@ pub enum Order {
 }
 
 impl Order {
+    /// Byte order of this machine.
+    const NATIVE: Order = if cfg!(target_endian = "big") { Order::Big } else { Order::Little };
+
     /// "MM" or "II"
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +56,8 @@ impl Order {
 
 thread_local! {
     static ORDER: Cell<Order> = const { Cell::new(Order::Big) };
+    /// Byte order of signed integers and floating point numbers, see [`init_order`].
+    static SIGNED_ORDER: Cell<Order> = const { Cell::new(Order::NATIVE) };
 }
 
 /// `GetByteOrder()`
@@ -62,7 +67,19 @@ pub fn byte_order() -> Order {
 
 /// Set the byte order, returning the previous one.
 pub fn set_order(o: Order) -> Order {
+    SIGNED_ORDER.set(o);
     ORDER.replace(o)
+}
+
+/// Read signed integers and floating point numbers in the current byte order too.
+///
+/// Until ExifTool sets the byte order for the first time, it reads them in the byte order of
+/// the machine, although it is big-endian for unsigned integers. (This makes a difference for
+/// `RVA2` in ID3 information, if this is read before anything else.) Loading the code for
+/// writing (`Writer.pl`) sets the byte order too, so the functions from there that are
+/// commonly used when reading call this.
+pub fn init_order() {
+    set_order(byte_order());
 }
 
 /// `SetByteOrder($order)`: false if the order isn't recognized.
@@ -71,7 +88,7 @@ pub fn set_order(o: Order) -> Order {
 pub fn set_byte_order(s: impl AsRef<[u8]>) -> bool {
     match Order::parse(s) {
         Some(o) => {
-            ORDER.set(o);
+            set_order(o);
             true
         }
         None => false,
@@ -80,7 +97,7 @@ pub fn set_byte_order(s: impl AsRef<[u8]>) -> bool {
 
 /// `ToggleByteOrder()`
 pub fn toggle_byte_order() {
-    ORDER.set(ORDER.get().reversed());
+    set_order(byte_order().reversed());
 }
 
 /// Position in data. Any integer type can be used.
@@ -104,29 +121,29 @@ fn bytes<const N: usize>(d: &[u8], pos: impl Pos) -> [u8; N] {
 }
 
 macro_rules! getters {
-    ($($(#[$m:meta])* $name:ident $rev:ident $t:ty, $n:literal;)*) => { $(
+    ($($(#[$m:meta])* $name:ident $rev:ident $t:ty, $n:literal, $order:ident;)*) => { $(
         $(#[$m])*
         pub fn $name(d: &[u8], pos: impl Pos) -> i64 {
             let b = bytes::<$n>(d, pos);
-            (if byte_order() == Order::Big { <$t>::from_be_bytes(b) } else { <$t>::from_le_bytes(b) }) as i64
+            (if $order.get() == Order::Big { <$t>::from_be_bytes(b) } else { <$t>::from_le_bytes(b) }) as i64
         }
         #[doc = concat!("Same as [`", stringify!($name), "`] with the opposite byte order.")]
         pub fn $rev(d: &[u8], pos: impl Pos) -> i64 {
             let b = bytes::<$n>(d, pos);
-            (if byte_order() == Order::Big { <$t>::from_le_bytes(b) } else { <$t>::from_be_bytes(b) }) as i64
+            (if $order.get() == Order::Big { <$t>::from_le_bytes(b) } else { <$t>::from_be_bytes(b) }) as i64
         }
     )* };
 }
 
 getters! {
-    get16u get16u_rev u16, 2;
-    get16s get16s_rev i16, 2;
-    get32u get32u_rev u32, 4;
-    get32s get32s_rev i32, 4;
+    get16u get16u_rev u16, 2, ORDER;
+    get16s get16s_rev i16, 2, SIGNED_ORDER;
+    get32u get32u_rev u32, 4, ORDER;
+    get32s get32s_rev i32, 4, SIGNED_ORDER;
     /// Values above `i64::MAX` are returned as negative numbers. Use [`get64u_sv`]
     /// for the value of a tag.
-    get64u get64u_rev u64, 8;
-    get64s get64s_rev i64, 8;
+    get64u get64u_rev u64, 8, ORDER;
+    get64s get64s_rev i64, 8, ORDER;
 }
 
 /// `unpack("x${pos}n", $data)`: numbers whose byte order doesn't depend on the current one.
@@ -164,12 +181,12 @@ pub fn get64u_sv(d: &[u8], pos: impl Pos) -> Sv {
 
 pub fn get_float(d: &[u8], pos: impl Pos) -> f64 {
     let b = bytes::<4>(d, pos);
-    f64::from(if byte_order() == Order::Big { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) })
+    f64::from(if SIGNED_ORDER.get() == Order::Big { f32::from_be_bytes(b) } else { f32::from_le_bytes(b) })
 }
 
 pub fn get_double(d: &[u8], pos: impl Pos) -> f64 {
     let b = bytes::<8>(d, pos);
-    if byte_order() == Order::Big { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) }
+    if SIGNED_ORDER.get() == Order::Big { f64::from_be_bytes(b) } else { f64::from_le_bytes(b) }
 }
 
 /// `GetExtended`: 80-bit floating point number.
@@ -560,6 +577,19 @@ mod tests {
         assert_eq!(set32(1), [1, 0, 0, 0]);
         assert!(!set_byte_order("xx"));
         set_order(Order::Big);
+    }
+
+    /// Until the byte order is set, only unsigned numbers are big-endian.
+    #[test]
+    fn initial_order() {
+        let read = || {
+            let d = [1, 2];
+            let before = (get16u(&d, 0), get16s(&d, 0));
+            init_order();
+            (before, get16s(&d, 0))
+        };
+        let native = i16::from_ne_bytes([1, 2]).into();
+        assert_eq!(std::thread::spawn(read).join().unwrap(), ((0x102, native), 0x102));
     }
 
     #[test]

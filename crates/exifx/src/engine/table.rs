@@ -6,6 +6,7 @@
 //! from the static data when they are first used, so loading a table with
 //! thousands of tags is cheap.
 
+use super::binary::init_order;
 use super::globals;
 use super::tag::{code_from_sv, Conv, Groups, GroupsRef, SubDir, TagId, TagInfo, TagRef};
 use crate::data::{Kind, Node};
@@ -1050,6 +1051,7 @@ pub fn add_shared_tag(table: Table, id: impl Into<TagId>, tag: TagRef, no_prefix
 ///
 /// @perl Image::ExifTool::GetLangInfo
 pub fn get_lang_info(tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+    init_order();
     let table = tag.table()?;
     let id: PStr = [&tag.id().to_pstr()[..], b"-", lang].concat().into();
     if let Some(t) = table.info(&id) {

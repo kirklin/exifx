@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tag values in a string: `$make $model`, `${createdate;DateFmt("%Y")}` (from `Writer.pl`).
 
+use super::binary::init_order;
 use super::info::{copy_number, get_tag_name, split_group};
 use super::value::ValueType;
 use super::{globals, shortcuts, EtHandle, ExifTool};
@@ -235,6 +236,7 @@ impl ExifTool {
         doc_group: Option<&str>,
         cache: Option<&mut KeyCache>,
     ) -> Option<PStr> {
+        init_order();
         let all_found;
         let found = match found {
             Some(f) => f,
