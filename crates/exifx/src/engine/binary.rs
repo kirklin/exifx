@@ -472,7 +472,9 @@ pub(crate) fn read_value_count(
     let Some((first, mut rats)) = nums.next() else { return (Sv::Undef, None) };
     let Some(second) = nums.next() else { return (first, rats) };
     // join several numbers with spaces
-    let mut out = Vec::with_capacity(4 * nums.left.max(4));
+    // (the count may be far too large in a damaged file, so don't reserve memory for all of them)
+    let left = nums.left.min(d.len() / nums.len.max(1));
+    let mut out = Vec::with_capacity(4 * left.max(4));
     first.append_to(&mut out);
     let mut all = rats.take().map(PStr::into_vec);
     for (v, r) in std::iter::once(second).chain(nums) {

@@ -9,14 +9,15 @@ use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::rx;
 
 /// Get DOS date/time. The input is an integer value with the date in the low word, and the
 /// result a string in EXIF format.
 ///
 /// @perl Image::ExifTool::LNK::DOSTime
-fn dos_time(val: i64) -> PStr {
+fn dos_time(val: &Sv) -> PStr {
+    let val = num::numify_named(val, "$val", "right bitshift (>>)").to_int();
     format!(
         "{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
         ((val >> 9) & 0x7f) + 1980, // year
@@ -43,11 +44,14 @@ fn get_string(data: &[u8], pos: i64, unicode: bool) -> Option<PStr> {
     Some(PStr::copy_from(end.map_or(rest, |n| &rest[..n])))
 }
 
-/// Make sure that there is a definition for an item ID.
-fn define_item(table: Table, tag: i64) {
-    if table.contains(tag) {
-        return;
+/// Make sure that there is a definition for an item ID, and return its key in the table.
+/// (If the data ends in front of the ID, it is an empty string.)
+fn define_item(table: Table, tag: Option<i64>) -> TagId {
+    let id = tag.map_or_else(|| TagId::from(""), TagId::from);
+    if table.contains(id.clone()) {
+        return id;
     }
+    let tag = tag.unwrap_or(0);
     // 0x20-0x2f, 0x30-0x3f and 0x40-0x4f are ID ranges for the same tags
     // (keep bit 0 of MyComputer ID)
     let source = match (tag & 0x71, tag & 0x70) {
@@ -61,12 +65,13 @@ fn define_item(table: Table, tag: i64) {
         // make a clone of the existing tag definition
         let clone = TagInfo::clone(&info);
         clone.set("TagID", tag);
-        table.insert(tag, clone.into_ref());
-        return;
+        table.insert(id.clone(), clone.into_ref());
+        return id;
     }
     let info = TagInfo::new(format!("Item_{tag:02x}"));
     info.set_sub_dir(Some(SubDir::table("Image::ExifTool::LNK::UnknownData")));
-    add_tag_to_table(table, tag, info, false);
+    add_tag_to_table(table, id.clone(), info, false);
+    id
 }
 
 /// Process item ID data (ref 4).
@@ -94,16 +99,17 @@ fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             et.warn("Invalid item ID entry size");
             break;
         }
-        let tag = get8u(&data, pos + 2); // get item ID
+        let id = (pos + 2 < len).then(|| get8u(&data, pos + 2)); // get item ID
+        let tag = id.unwrap_or(0);
         if pos + size > len {
             et.warn(format!("Truncated item with ID 0x{tag:02x}"));
             size = len - pos;
         }
-        define_item(table, tag);
+        let id = define_item(table, id);
         let item = Item { data: &data, data_pos: dir.data_pos, pos, end: pos + size, tag };
         let ext = find_extension(et, &item);
         let end = ext.unwrap_or(item.end);
-        et.handle_tag_with(table, tag, Sv::Undef, item.parms(pos, end - pos));
+        et.handle_tag_with(table, id, Sv::Undef, item.parms(pos, end - pos));
         if let Some(ext) = ext {
             process_extensions(et, &item, ext, table);
         }
@@ -540,7 +546,7 @@ crate::subs! { "Image::ExifTool::LNK" =>
     Process ProcessItemID = process_item_id;
     Process ProcessURI = process_uri;
     Process ProcessLinkInfo = process_link_info;
-    Val DOSTime = |_, a| dos_time(a.first().map_or(0, Sv::to_int)).into();
+    Val DOSTime = |_, a| dos_time(a.first().unwrap_or(&Sv::Undef)).into();
 }
 
 #[cfg(test)]
@@ -559,6 +565,7 @@ mod tests {
     #[test]
     fn dates() {
         // perl -MImage::ExifTool::LNK -e 'print Image::ExifTool::LNK::DOSTime(0x5b2d3a6f)'
-        assert_eq!(dos_time(0x5b2d_3a6f), "2009:03:15 11:25:26");
+        assert_eq!(dos_time(&0x5b2d_3a6f.into()), "2009:03:15 11:25:26");
+        assert_eq!(dos_time(&"abc".into()), "1980:00:00 00:00:00");
     }
 }

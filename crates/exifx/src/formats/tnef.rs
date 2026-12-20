@@ -4,7 +4,7 @@
 //! which consist of properties in a format of their own.
 
 use super::asf::get_guid;
-use crate::engine::binary::{get16u, get32u, le16, le32, read_value, set_order, Order};
+use crate::engine::binary::{get16u, get32u, le16, le32, read_value, set_order, Order, Pos};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
@@ -25,6 +25,10 @@ const RTF_DICTIONARY: &[u8] = b"{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}
 /// Values with no data are extracted at most this many times. (ExifTool has no limit, but it
 /// can't finish such files.)
 const MAX_NULLS: i64 = 100_000;
+
+/// ExifTool has empty values for numbers behind the end of the data. If there are more of them, they
+/// are left out. (Their number may be up to 4 billion, for which ExifTool takes hours.)
+const MAX_MISSING: i64 = 1_000_000;
 
 /// Decompress RTF text (ref <https://metacpan.org/pod/Mail::Exchange::Message>). Returns an
 /// empty string on error.
@@ -207,7 +211,7 @@ impl Properties<'_> {
     /// they are extracted as binary data. ExifTool has code to convert them to text, but it
     /// isn't reached.)
     fn read_numbers(&self, kind: &PropType, size: i64) -> Sv {
-        let val = read_value(self.data, self.pos, &kind.format, Some(kind.count), Some(size));
+        let val = self.read_list(kind, size);
         let convert: fn(&Sv) -> Sv = match kind.code {
             // currency
             0x06 => |v| num::div(v, &10000.into()).unwrap_or_default(),
@@ -229,6 +233,35 @@ impl Properties<'_> {
         } else {
             list.pop().unwrap_or_default()
         }
+    }
+
+    /// `ReadValue` for a list that may be longer than the data. ExifTool has empty values for the
+    /// numbers behind the end, except for the first one: this is left out, or if it has 64 bits,
+    /// the missing bytes count as zero. (ExifTool dies if there are more of these.)
+    fn read_list(&self, kind: &PropType, size: i64) -> Sv {
+        let val = read_value(self.data, self.pos, &kind.format, Some(kind.count), Some(size));
+        if self.pos + size <= self.len {
+            return val;
+        }
+        let mut text = val.to_pstr().into_vec();
+        let item = (size / kind.count).max(1);
+        let complete = (self.len - self.pos).max(0) / item;
+        let missing = kind.count - complete;
+        match kind.code {
+            0x06 | 0x14 | 0x40 => {
+                if complete > 0 {
+                    text.push(b' ');
+                }
+                text.extend_from_slice(get32u(self.data, self.pos + complete * item).to_string().as_bytes());
+            }
+            0x02 | 0x03 | 0x0a if complete + missing > 2 && missing <= MAX_MISSING => {
+                // (there is a space between two values)
+                let spaces = if complete == 0 { missing - 2 } else { missing - 1 };
+                text.resize(text.len() + spaces.at(), b' ');
+            }
+            _ => return val,
+        }
+        PStr::from(text).into()
     }
 }
 

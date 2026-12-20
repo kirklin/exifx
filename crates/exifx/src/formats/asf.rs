@@ -11,7 +11,13 @@ use crate::engine::ExifTool;
 use crate::perl::{num, PStr, Sv};
 
 crate::subs! { "Image::ExifTool::ASF" =>
-    Val GetGUID = |_, a| a.first().map(|v| get_guid(&v.to_pstr())).into();
+    Val GetGUID = |_, a| {
+        if a.first().is_some_and(Sv::is_defined) {
+            return a.first().map(|v| get_guid(&v.to_pstr())).into();
+        }
+        num::warn_undef_var("$val", "numeric eq (==)");
+        Sv::Undef
+    };
     Process ProcessContentDescription = |et, dir, table| process_content_description(et, dir, table).is_some().into();
     Process ProcessContentBranding = |et, dir, table| process_content_branding(et, dir, table).is_some().into();
     Process ProcessExtendedContentDescription = |et, dir, table| {

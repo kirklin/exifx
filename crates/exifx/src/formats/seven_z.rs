@@ -402,7 +402,7 @@ fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
         }
         let size = i64::try_from(r.uint64()).unwrap_or(i64::MAX);
         if property == 25 {
-            // dummy
+            // dummy (ExifTool goes back if the size is very large, and never ends)
             r.raf.seek(size, 1);
             continue;
         }
@@ -504,7 +504,10 @@ fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let next = |i: usize| u64::from_le_bytes(std::array::from_fn(|n| head[i + n]));
     let (offset, size) = (next(0), next(8));
     et.vprint(0, format!("NextHeaderOffset: {offset}, NextHeaderSize: {size}\n"));
-    raf.seek(i64::try_from(offset).unwrap_or(i64::MAX), 1); // going to next header offset
+    // going to next header offset (the system takes it as a number with a sign, so very large ones
+    // go backwards, but not in a buffer)
+    let buffered = raf.is_mem() || raf.is_pipe();
+    raf.seek(if buffered { i64::try_from(offset).unwrap_or(i64::MAX) } else { offset as i64 }, 1);
 
     let files = match Reader::new(&raf).byte() {
         // normal header
