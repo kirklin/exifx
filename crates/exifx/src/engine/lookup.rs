@@ -8,8 +8,8 @@
 use super::globals;
 use super::info::glob_match;
 use super::registry::load_writer;
-use super::table::{get_tag_table, is_loaded, is_special, make_tag_name, raw_table, require};
-use super::table::{user_definitions, Table};
+use super::table::{add_shared_tag, get_tag_table, is_loaded, is_special, make_definitions, make_tag_name};
+use super::table::{raw_table, require, user_definitions, Table};
 use super::tag::{TagId, TagRef};
 use crate::data::{Kind, Node};
 use crate::formats::xmp::{add_flattened_tags, struct_table};
@@ -292,6 +292,30 @@ pub fn add_tags(defs: Defs, table: &PStr) {
             }
         }
     }
+}
+
+/// `AddUserDefinedTags($table, %tags)`: add tags to a table at run time. The keys are the tag IDs, and
+/// the values are the definitions or names of the tags. Existing tags with these IDs are replaced.
+/// Returns the number of tags that were added.
+///
+/// @perl Image::ExifTool::AddUserDefinedTags
+pub fn add_user_defined_tags(table_name: &PStr, tags: HashRef) -> i64 {
+    let Some(table) = get_tag_table(table_name) else { return 0 };
+    make_definitions(&mut tags.borrow_mut());
+    // add tags to writer lookup
+    update();
+    add_tags(Defs::Hash(tags.clone()), table_name);
+    let mut count = 0;
+    for (id, tag) in tags.borrow().iter() {
+        let Sv::Tag(tag) = tag else { continue };
+        table.remove(id); // delete old entry if it existed
+        add_shared_tag(table, id, tag.clone(), true);
+        if *table_name == "Image::ExifTool::Composite" {
+            tag.set("IsComposite", 1);
+        }
+        count += 1;
+    }
+    count
 }
 
 /// `TagExists($tag)`: is there a tag with this name (writable or not)?

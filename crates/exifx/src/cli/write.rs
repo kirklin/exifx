@@ -108,7 +108,7 @@ impl Command {
             need_save = result?;
             // exclude specified tags
             for tag in &self.exclude {
-                et.set_new_value(tag, Sv::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
+                et.set_new_value_or_warn(tag, Sv::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
                 need_save = true;
             }
             if !self.is_writing() && self.w.out.is_none() && self.tags.is_empty() {
@@ -535,7 +535,7 @@ impl Command {
                         // remove this tag if we couldn't set it properly
                         let opts =
                             SetOpts { replace: Some(2), protect_saved: opts.protect_saved, ..SetOpts::default() };
-                        et.set_new_value(&tag, Sv::Undef, &opts);
+                        et.set_new_value_or_warn(&tag, Sv::Undef, &opts);
                     }
                 }
                 Dynamic::Database => {

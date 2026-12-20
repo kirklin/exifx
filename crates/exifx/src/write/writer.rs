@@ -142,6 +142,3 @@ pub fn copy_block(raf: &Raf, out: &OutFile, size: i64) -> Result<(), CopyError> 
     }
     Ok(())
 }
-
-crate::subs! { "Image::ExifTool" =>
-}

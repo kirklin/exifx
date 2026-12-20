@@ -17,6 +17,7 @@ pub mod info;
 pub mod inverse;
 pub mod iptc;
 pub mod jpeg;
+pub(crate) mod methods;
 pub mod new_value;
 pub mod pdf;
 pub mod photoshop;
@@ -41,6 +42,7 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     files::SUBS,
     iptc::SUBS,
     jpeg::SUBS,
+    methods::SUBS,
     pdf::SUBS,
     photoshop::SUBS,
     postscript::SUBS,
@@ -50,6 +52,5 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     shift::SUBS,
     tiff::SUBS,
     values::SUBS,
-    writer::SUBS,
     xmp::SUBS,
 ];

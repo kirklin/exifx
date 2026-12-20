@@ -148,6 +148,10 @@ impl Interp<'_> {
         if let Some(Sv::EtObj(o)) = a.first() {
             let o = o.clone();
             if let Ok(mut et) = o.0.try_borrow_mut() {
+                // (the only method with the current object as an argument)
+                if d.name == "Image::ExifTool::SetNewValuesFromFile" && matches!(a.get(1), Some(Sv::Et)) {
+                    return Ok(Out::Scalar(crate::write::methods::copy_from_current(self.et, &mut et, &a)));
+                }
                 a[0] = Sv::Et;
                 return match want {
                     Want::List => et.call_code_list(&code, &mut a).map(Out::List),

@@ -965,7 +965,13 @@ fn load_table(name: &str) -> Option<Table> {
 pub fn user_definitions(name: &[u8]) -> Option<HashRef> {
     let user = globals::with(|g| g.user_defined.clone())?;
     let Some(Sv::Hash(defs)) = user.borrow().get(name).cloned() else { return None };
-    for (_, def) in defs.borrow_mut().iter_mut().filter(|(id, _)| !is_special(id)) {
+    make_definitions(&mut defs.borrow_mut());
+    Some(defs)
+}
+
+/// Convert the hashes and names of tags in Perl code to tag definitions.
+pub(super) fn make_definitions(defs: &mut Hv) {
+    for (_, def) in defs.iter_mut().filter(|(id, _)| !is_special(id)) {
         let tag = match def {
             Sv::Tag(_) => continue,
             Sv::Hash(_) => TagInfo::from_sv(def),
@@ -974,7 +980,6 @@ pub fn user_definitions(name: &[u8]) -> Option<HashRef> {
         };
         *def = Sv::Tag(tag.into_ref());
     }
-    Some(defs)
 }
 
 /// Is a table defined in this file? This is known for the files in `module/tables`: `.pl` files,
