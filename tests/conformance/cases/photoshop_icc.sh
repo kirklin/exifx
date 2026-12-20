@@ -51,3 +51,19 @@ exiftool '-icc_profile-<=b.icc' '-iptc-<=x.bin' a.tif; echo $?
 exiftool '-icc_profile-<=a.icc' '-icc_profile<=b.icc' '-iptc-<=a.iptc' a.tif; echo $?; exiftool -G1 -s -ICC_Profile:all -IPTC:all a.tif
 exiftool -v2 '-xmp-<=x.bin' -xmp:title=new a.xmp | grep -v value; exiftool -G1 -s -XMP:all a.xmp
 rm a.icc b.icc a.iptc x.bin
+
+### iptc-cut-in-a-header
+# the file ends inside the header of an IPTC record, or right in front of it
+perl -e '
+    my $iptc = "\x1c\x02\x05\0\3abc\x1c\x02\x19\0\2de" . "\x1c\x02\x19\0\x01f";
+    my $all = "8BIM\x04\x04\0\0" . pack("N", 500) . $iptc;
+    my $head = pack("a4nx6nNNnnNN", "8BPS", 1, 3, 1, 1, 8, 3, 0, 512);
+    foreach (0 .. 7, 12 .. 21) {
+        open my $fh, ">:raw", "$_.psd" or die;
+        print $fh $head . substr($all, 0, 12 + $_);
+    }
+'
+for n in 0 1 2 3 4 5 6 7 12 13 14 15 16 17 18 19 20 21; do
+  exiftool -v2 -o a$n.psd -IPTC:Keywords=k $n.psd; echo $?
+  exiftool -v2 -m -o b$n.psd -IPTC:Keywords-=de -IPTC:ApplicationRecordVersion=2 $n.psd; echo $?
+done

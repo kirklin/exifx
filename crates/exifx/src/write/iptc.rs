@@ -299,11 +299,13 @@ impl Dataset {
     /// Read the dataset at some position. `None` if there is none.
     fn read(data: &PStr, mut pos: i64, end: i64) -> Option<Dataset> {
         let head = data.substr(pos, 5);
-        let &[0x1c, rec, tag, a, b] = &head[..] else { return None };
-        if pos + 5 > end {
+        if pos + 5 > end || head.first() != Some(&0x1c) {
             return None;
         }
-        let mut len = u64::from(u16::from_be_bytes([a, b]));
+        // (values may be missing if the data is shorter than it should be)
+        let rec = head.get(1).copied().unwrap_or(0);
+        let tag = head.get(2).map_or(-1, |b| i64::from(*b));
+        let mut len = head.get(3..5).map_or(0, |b| u64::from(b[0]) << 8 | u64::from(b[1]));
         pos += 5; // step to after field header
         // handle extended IPTC entry if necessary
         if len & 0x8000 != 0 {
@@ -319,7 +321,7 @@ impl Dataset {
         // make sure we don't go past the end of data
         // (this can only happen if original data is bad)
         let next = pos.saturating_add(i64::try_from(len).unwrap_or(i64::MAX)).min(end);
-        Some(Dataset { rec: rec.into(), tag: tag.into(), start: pos, end: next })
+        Some(Dataset { rec: rec.into(), tag, start: pos, end: next })
     }
 
     fn value(&self, data: &PStr) -> PStr {
@@ -558,8 +560,12 @@ impl Editor {
         let is_string = info.format().is_some_and(|f| f.starts_with(b"string"));
         let mut value = Sv::from(if is_string { value.trim_nulls() } else { value });
         let old_charset = self.charset.clone();
-        format_iptc(et, info, &mut value, &mut self.charset, entry.rec, true);
-        if et.is_overwriting(&nv, Some(&value)) == 0 {
+        if entry.start > data.len() as i64 {
+            value = Sv::Undef; // (the data is shorter than it should be)
+        } else {
+            format_iptc(et, info, &mut value, &mut self.charset, entry.rec, true);
+        }
+        if et.is_overwriting(&nv, Some(&value).filter(|v| v.is_defined())) == 0 {
             return true;
         }
         self.charset = old_charset; // don't change translation (not writing this value)
@@ -621,6 +627,9 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
     loop {
         // get next IPTC record from input directory
         let mut entry = Dataset::read(&data, pos, end);
+        if pos + 1 == data.len() as i64 && editor.rec <= 0 {
+            entry = None; // (just the first byte of a record, without its number)
+        }
         match entry.as_ref().map(|e| e.rec) {
             Some(0) if editor.rec > 0 => {
                 if et.warn_minor("IPTC record 0 encountered, subsequent records ignored", 2) {
