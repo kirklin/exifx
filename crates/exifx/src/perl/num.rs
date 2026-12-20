@@ -692,6 +692,79 @@ fn magic_inc(s: &[u8]) -> Vec<u8> {
     v
 }
 
+// ---- hex and oct -----------------------------------------------------------
+
+/// `hex($s)`
+pub fn hex(s: &[u8]) -> Sv {
+    let digits = match s {
+        [b'0', b'x' | b'X', rest @ ..] | [b'x' | b'X', rest @ ..] => rest,
+        _ => s,
+    };
+    HEXADECIMAL.parse(digits)
+}
+
+/// `oct($s)`: an octal number, or a hexadecimal or binary one if it starts with "0x" or
+/// "0b".
+pub fn oct(s: &[u8]) -> Sv {
+    let s = &s[s.iter().take_while(|&&b| is_space(b)).count()..];
+    let digits = s.strip_prefix(b"0").unwrap_or(s);
+    match digits {
+        [b'x' | b'X', rest @ ..] => HEXADECIMAL.parse(rest),
+        [b'b' | b'B', rest @ ..] => BINARY.parse(rest),
+        [b'o' | b'O', rest @ ..] => OCTAL.parse(rest),
+        _ => OCTAL.parse(digits),
+    }
+}
+
+/// A notation for integers with a power of two as the base.
+struct Notation {
+    name: &'static str,
+    base: u32,
+    /// The largest number that fits in 32 bits.
+    portable: &'static str,
+}
+
+const HEXADECIMAL: Notation = Notation { name: "hexadecimal", base: 16, portable: "0xffffffff" };
+const OCTAL: Notation = Notation { name: "octal", base: 8, portable: "037777777777" };
+const BINARY: Notation = Notation { name: "binary", base: 2, portable: "0b11111111111111111111111111111111" };
+
+impl Notation {
+    /// The number at the start of a string. Each digit may have an underscore before it.
+    fn parse(&self, s: &[u8]) -> Sv {
+        let digit = |i: usize| s.get(i).and_then(|&b| char::from(b).to_digit(self.base));
+        let mut val = 0u64;
+        let mut big = None; // (doubles are used once the value has more than 64 bits)
+        let mut i = 0;
+        while let Some(&b) = s.get(i) {
+            let Some(d) = digit(i) else {
+                if b == b'_' && digit(i + 1).is_some() {
+                    i += 1;
+                    continue;
+                }
+                if b != 0 && (self.base != 8 || b.is_ascii_digit()) {
+                    super::warn(format!("Illegal {} digit '{}' ignored\n", self.name, char::from(b)));
+                }
+                break;
+            };
+            big = match big {
+                None if val.leading_zeros() < self.base.trailing_zeros() => {
+                    super::warn(format!("Integer overflow in {} number\n", self.name));
+                    Some(val as f64 * f64::from(self.base) + f64::from(d))
+                }
+                Some(n) => Some(n * f64::from(self.base) + f64::from(d)),
+                None => None,
+            };
+            val = val.wrapping_mul(u64::from(self.base)).wrapping_add(u64::from(d));
+            i += 1;
+        }
+        if big.is_some() || val > u64::from(u32::MAX) {
+            let name = format!("{}{}", self.name[..1].to_uppercase(), &self.name[1..]);
+            super::warn(format!("{name} number > {} non-portable\n", self.portable));
+        }
+        big.map_or_else(|| Sv::uint(val), Sv::Num)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,5 +857,40 @@ mod tests {
         assert_eq!(s(neg(&st("foo"))), "-foo");
         assert_eq!(s(neg(&st("-foo"))), "+foo");
         assert_eq!(s(neg(&st("10"))), "-10");
+    }
+
+    #[test]
+    fn hex_and_oct() {
+        let show = |f: fn(&[u8]) -> Sv, t: &str| super::super::catch_warnings(|| f(t.as_bytes()).to_text());
+        for (t, want) in [
+            ("", "0"),
+            ("0X1F", "31"),
+            ("x1f", "31"),
+            ("00x1f", "0"),
+            (" 1f", "0"),
+            ("1f ", "31"),
+            ("_1_f", "31"),
+            ("1__f", "1"),
+            ("0x_1", "1"),
+            ("1\0", "1"),
+            ("ffffffffffffffff", "18446744073709551615"),
+            ("10000000000000000", "1.84467440737096e+19"),
+            ("123456789abcdef01234", "8.5968058283707e+22"),
+        ] {
+            assert_eq!(show(hex, t), want, "{t}");
+        }
+        for (t, want) in [
+            ("017", "15"),
+            (" 0o17", "15"),
+            ("18", "1"),
+            ("x1f", "31"),
+            ("0b101", "5"),
+            ("0B12", "1"),
+            ("-1", "0"),
+            ("1777777777777777777777", "18446744073709551615"),
+            ("2000000000000000000000", "1.84467440737096e+19"),
+        ] {
+            assert_eq!(show(oct, t), want, "{t}");
+        }
     }
 }

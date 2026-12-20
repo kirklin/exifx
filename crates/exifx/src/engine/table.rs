@@ -697,6 +697,17 @@ pub fn raw_table(name: &str) -> Option<Table> {
     Some(t)
 }
 
+/// Create an empty table that [`get_tag_table`] finds by its full name
+/// (`%$tableName = ( ... )`), replacing any table of that name.
+pub fn define_table(name: &str) -> Table {
+    let t = Table::leak(TagTable::new(false));
+    globals::with(|g| {
+        g.raw_tables.insert(name.into(), t);
+        g.tables.remove(name.as_bytes());
+    });
+    t
+}
+
 /// A table of ExifTool by its name without the "Image::ExifTool::" prefix:
 /// `table("Canon::Main")`. Its module is loaded if necessary.
 ///
