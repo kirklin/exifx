@@ -181,6 +181,9 @@ and `--list unstable` show these tests). Values that are always different are re
 was needed to read a file, and what the programs print about themselves. `--list unwritten` shows tags that no test changes, and
 `--list missing` those for which there is no file.
 
+Some of these results depend on the modules that other tests have loaded, and are the same both times. So
+if a test fails, ExifTool runs it once more in a new process, and this result replaces the stored one.
+
 Some results of ExifTool are random because they depend on the order of its hashes: if a photo has
 two entries with maker notes, for example, it isn't predictable which of them is copied. For a
 test that fails, ExifTool therefore runs again with twelve other orders. If they give different

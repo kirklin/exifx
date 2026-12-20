@@ -163,7 +163,7 @@ pub fn main(args: &[String]) -> bool {
     }
     let dirs = Dirs::new(&input);
     let cache = Cache::load(&work.join("write"));
-    let known = reference(&o, &tests, &cache, &dirs);
+    let mut known = reference(&o, &tests, &cache, &dirs);
     let Some(program) = program else {
         match &o.list {
             Some(what) => reference::list(what, &tests, &known),
@@ -177,6 +177,8 @@ pub fn main(args: &[String]) -> bool {
     let started = Instant::now();
     let one = o.view && !o.numbers.is_empty();
     let mut results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
+    let failed = failed(&tests, &known, &results);
+    known.extend(reference::check(&o, &failed, &known, &cache, &dirs));
     let random = accept_random(&o, &tests, &known, &cache, &dirs, &mut results);
     let time = started.elapsed();
     let r =
@@ -449,6 +451,15 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
         blocks[b].iter().map(&mut run).collect::<Vec<_>>()
     });
     results.into_iter().flatten().collect()
+}
+
+/// The tests with a result that isn't the known one of ExifTool. (Those that ended early aren't among them.)
+fn failed<'a, 't>(tests: &'a [Test<'t>], known: &HashMap<u64, Record>, results: &Results) -> Vec<&'a Test<'t>> {
+    let is_wrong = |t: &Test, r: &Option<(u64, u64, Option<String>)>| match (r, known.get(&t.key)) {
+        (Some((text, files, None)), Some(k)) => (*text, *files) != (k.text, k.files),
+        _ => false,
+    };
+    tests.iter().zip(results).filter(|(t, r)| is_wrong(t, r)).map(|(t, _)| t).collect()
 }
 
 /// Accept results that are different from those of ExifTool, but that ExifTool has if its hashes have

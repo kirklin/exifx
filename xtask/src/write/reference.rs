@@ -257,6 +257,30 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Pro
     results.into_iter().map(|(i, r)| (tests[i].key, r)).collect()
 }
 
+/// Get the results of ExifTool in a new process for tests that fail, and keep them instead of the recorded
+/// ones, which may depend on the modules that other tests have loaded. (This isn't noticed when they are
+/// recorded if it is the same both times.)
+pub fn check(
+    o: &Opts,
+    failed: &[&Test],
+    known: &HashMap<u64, Record>,
+    cache: &Cache,
+    dirs: &Dirs,
+) -> Vec<(u64, Record)> {
+    let is_alone = |t: &Test| t.is_alone() || known.get(&t.key).is_some_and(Record::is_alone);
+    let unsure: Vec<&Test> = failed.iter().filter(|t| !is_alone(t)).copied().collect();
+    if unsure.is_empty() {
+        return Vec::new();
+    }
+    println!("Checking the results of ExifTool for {} tests (this is only done once)", unsure.len());
+    let new = util::parallel(unsure.len(), o.jobs, |n, worker| {
+        let mut runner = Runner::new(dirs.worker(&format!("perl{worker}")), &|| exiftool(0));
+        (unsure[n].key, Record::new(&runner.run(unsure[n], true), ALONE))
+    });
+    cache.add(&new);
+    new
+}
+
 /// Is a result one of several that are possible? If they are all the same, ExifTool doesn't give a
 /// random result. It depends on the commands before it if the known one is different.
 pub fn is_random(mut possible: impl Iterator<Item = u64> + Clone, own: u64) -> bool {
