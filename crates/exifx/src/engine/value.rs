@@ -7,7 +7,7 @@ use super::tag::{Conv, Expr, TagRef};
 use super::{globals, Escape, ExifTool};
 use crate::data::{Kind, Node};
 use crate::perl::eval::{self, Vars};
-use crate::perl::num::warn_undef_var;
+use crate::perl::num::{warn_undef, warn_undef_var};
 use crate::perl::{CodeRef, HashRef, Hv, PStr, Sv};
 
 /// Which form of a value [`ExifTool::get_value`] returns.
@@ -306,6 +306,7 @@ impl ExifTool {
             drop(items);
             return v;
         }
+        items.iter().filter(|i| i.is_undef()).for_each(|_| warn_undef("join or string"));
         let items: Vec<PStr> = items.iter().map(Sv::to_pstr).collect();
         items.join(&self.options.list_sep[..]).into()
     }

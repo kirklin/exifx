@@ -2,13 +2,13 @@
 //! Encryption of PDF files: the standard security handler with RC4 and AES in revisions 2
 //! to 6.
 
-use super::object::{DictRef, Obj};
+use super::object::{DictRef, Number, Obj};
 use super::Pdf;
 use crate::engine::binary::Order;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::aes::{self, Aes};
-use crate::perl::PStr;
+use crate::perl::{num, PStr};
 use md5::{Digest, Md5};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -201,16 +201,17 @@ fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: f64) -> [u8; 
 /// The entries of the Encrypt dictionary which are needed to find the encryption key.
 struct Params {
     version: f64,
-    revision: f64,
+    revision: Number,
     /// `Length`: number of bits of the key
-    length: Option<i64>,
+    length: Option<Number>,
     /// `O` and `U`: hashes of the owner and user passwords
     owner: PStr,
     user: PStr,
     /// `OE` and `UE`: the encryption key, encrypted with each of the passwords
     owner_key: PStr,
     user_key: PStr,
-    permissions: i64,
+    /// `P`: permissions
+    permissions: Number,
     metadata: bool,
     id: PStr,
 }
@@ -225,9 +226,11 @@ impl Params {
     fn find_key_md5(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
         // truncate or pad the password to exactly 32 bytes
         let password: Vec<u8> = password.iter().chain(&PAD).take(32).copied().collect();
-        let mut key = [&password, &self.owner[..], &(self.permissions as u32).to_le_bytes(), &self.id].concat();
+        let permissions = self.permissions.get("pack") as i64 as u32;
+        let mut key = [&password, &self.owner[..], &permissions.to_le_bytes(), &self.id].concat();
         let mut rep = 1;
-        if self.revision == 3.0 || self.revision == 4.0 {
+        let revision = self.revision.get("numeric eq (==)");
+        if revision == 3.0 || revision == 4.0 {
             // must add this if metadata not encrypted
             if !self.metadata {
                 key.extend_from_slice(b"\xff\xff\xff\xff");
@@ -236,24 +239,28 @@ impl Params {
         }
         let mut len = 5;
         if self.version != 1.0 {
-            let bits = self.length.unwrap_or(40);
-            if bits < 40 {
+            let bits = self.length.clone().map_or(40.0, |l| l.get("numeric ge (>=)"));
+            if bits.is_nan() || bits < 40.0 {
                 return Err("Bad Encrypt Length".into());
             }
-            len = usize::try_from(bits / 8).unwrap_or(16).min(16);
+            len = ((bits / 8.0) as usize).min(16);
         }
         for _ in 0..rep {
             key = Md5::digest(&key)[..len].to_vec();
         }
         // decrypt U to see if a user password is required
         let mut dat;
-        if self.revision >= 3.0 {
+        if revision >= 3.0 {
             dat = Md5::digest([&PAD, &self.id[..]].concat()).to_vec();
             for i in 0..=19 {
                 let k: Vec<u8> = key.iter().map(|b| b ^ i).collect();
                 Rc4::new(&k).apply(&mut dat);
             }
-            dat.extend_from_slice(&self.user.slice(16..));
+            let end = self.user.try_substr(16, None).unwrap_or_else(|| {
+                num::warn_undef("concatenation (.) or string");
+                PStr::EMPTY
+            });
+            dat.extend_from_slice(&end);
         } else {
             dat = PAD.to_vec();
             Rc4::new(&key).apply(&mut dat);
@@ -268,7 +275,8 @@ impl Params {
         }
         // test for the owner password, then for the user password
         for (hash, vector, key) in [(o, u.slice(..48), &self.owner_key), (u, PStr::EMPTY, &self.user_key)] {
-            let test = |salt| password_hash(password, &hash.slice(salt), &vector, self.revision);
+            let revision = || self.revision.clone().get("numeric eq (==)");
+            let test = |salt| password_hash(password, &hash.slice(salt), &vector, revision());
             if test(32..40)[..] == hash[..32] {
                 // decrypt with no padding
                 let mut dat = [&[0; 16], &key[..]].concat();
@@ -322,13 +330,13 @@ impl Pdf {
         if !(encrypt.flag("O") && encrypt.flag("P") && encrypt.flag("U")) {
             return Err("Incomplete Encrypt specification".into());
         }
-        if Obj::plain([&ver.text()[..], b".", &rev.text()].concat()).to_sv().to_num() >= 5.6 {
+        if Obj::plain([&ver.text()[..], b".", &rev.text()].concat()).num("numeric ge (>=)") >= 5.6 {
             // (ExifTool has an AES implementation in Perl)
             et.warn_minor("Decryption is very slow for encryption V5.6 or higher", 3);
         }
         et.handle_tag(tags, "P", encrypt.get("P").to_sv());
 
-        let (version, revision) = (ver.to_sv().to_num(), rev.to_sv().to_num());
+        let version = ver.num("numeric eq (==)");
         let (mut owner_key, mut user_key) = (PStr::EMPTY, PStr::EMPTY);
         if version == 1.0 || version == 2.0 {
             self.crypt.strings = true;
@@ -355,13 +363,13 @@ impl Pdf {
         self.crypt.metadata = version < 4.0 || !meta.windows(5).any(|w| w == b"false");
         let params = Params {
             version,
-            revision,
-            length: length.map(|l| l.int()),
+            revision: Number::new(rev.to_sv()),
+            length: length.map(|l| Number::new(l.to_sv())),
             owner: self.read_value(&encrypt.get("O")).text(),
             user: self.read_value(&encrypt.get("U")).text(),
             owner_key,
             user_key,
-            permissions: encrypt.get("P").int(),
+            permissions: Number::new(encrypt.get("P").to_sv()),
             metadata: self.crypt.metadata,
             id,
         };

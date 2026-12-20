@@ -2,9 +2,9 @@
 //! The objects of a PDF file, and the part of `PDF.pm` that parses them.
 
 use crate::engine::{ExifTool, FxIndexMap};
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{num, Hv, PStr, Sv};
 use rustc_hash::FxHashMap;
-use std::cell::{Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -48,9 +48,39 @@ pub struct Dict {
     /// "*" stands for all other entries.
     pub need_crypt: Option<FxHashMap<PStr, bool>>,
     /// `_entry_size`: size of an entry in a cross-reference stream.
-    pub entry_size: i64,
+    pub entry_size: f64,
+    /// `Index` of a cross-reference stream: the first number and the count of each group of objects.
+    pub index: Vec<Number>,
     /// `_table`: numbers and offsets of the objects in an object stream.
-    pub table: Vec<Sv>,
+    pub table: Vec<Number>,
+    /// Entries that have been used as numbers, see [`DictRef::num`].
+    numbers: Vec<&'static str>,
+}
+
+/// Text of the file that is used as a number. Perl gives a warning if it isn't one, but only when it is
+/// used for the first time. (Copies that were made before give another one.)
+#[derive(Clone)]
+pub struct Number {
+    text: Sv,
+    is_used: Cell<bool>,
+}
+
+impl Number {
+    pub fn new(text: impl Into<Sv>) -> Number {
+        Number { text: text.into(), is_used: Cell::new(false) }
+    }
+
+    /// The number. `op` is the operation in the warning ("addition (+)").
+    pub fn get(&self, op: &str) -> f64 {
+        if !self.is_used.replace(true) {
+            num::numify_warn(&self.text, op);
+        }
+        self.text.to_num()
+    }
+
+    pub fn truthy(&self) -> bool {
+        self.text.truthy()
+    }
 }
 
 /// A shared dictionary.
@@ -112,6 +142,11 @@ impl Obj {
         self.to_sv().to_int()
     }
 
+    /// The object as a number, with the warning of Perl if it isn't one.
+    pub fn num(&self, op: &str) -> f64 {
+        num::numify_warn(&self.to_sv(), op).to_num()
+    }
+
     pub fn as_dict(&self) -> Option<&DictRef> {
         match self {
             Obj::Dict(d) => Some(d),
@@ -144,6 +179,18 @@ impl DictRef {
     /// `$$dict{$key}`
     pub fn get(&self, key: impl AsRef<[u8]>) -> Obj {
         self.0.borrow().entries.get(key.as_ref()).cloned().unwrap_or_default()
+    }
+
+    /// An entry as a number. Perl gives a warning if it isn't one, but only when it is used for the
+    /// first time. `op` is the operation in this warning ("addition (+)").
+    pub fn num(&self, key: &'static str, op: &str) -> f64 {
+        let val = self.get(key);
+        let numbers = &mut self.borrow_mut().numbers;
+        if numbers.contains(&key) {
+            return val.to_sv().to_num();
+        }
+        numbers.push(key);
+        val.num(op)
     }
 
     /// `if ($$dict{$key})`

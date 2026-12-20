@@ -67,6 +67,16 @@ impl PStr {
         }
     }
 
+    /// Same as [`PStr::substr`], with the warning that Perl gives if the start is outside of the string. The
+    /// result is undefined then.
+    pub fn try_substr(&self, start: i64, len: Option<i64>) -> Option<PStr> {
+        let part = clip(self.0.len(), start, len);
+        if part.is_none() && super::symtab::warnings_enabled() {
+            super::warn("substr outside of string\n");
+        }
+        part.map(|(a, b)| PStr(self.0.slice(a..b)))
+    }
+
     /// `substr($s, $start, $len) = $new`: a copy with a part replaced. The part is clipped to
     /// the string.
     pub fn splice(&self, start: i64, len: i64, new: impl AsRef<[u8]>) -> PStr {

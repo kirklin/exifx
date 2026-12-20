@@ -5,8 +5,9 @@ use super::crypt::KeyExt;
 use super::object::{is_space, DictRef, Obj};
 use super::Pdf;
 use crate::engine::ExifTool;
+use crate::perl::symtab::warnings_enabled;
 use crate::perl::zlib::inflate_or_rest;
-use crate::perl::PStr;
+use crate::perl::{num, warn, PStr};
 
 /// Filters that are supported. Images aren't decoded.
 const SUPPORTED: [&str; 8] = [
@@ -100,8 +101,10 @@ impl Pdf {
             return Ok(None);
         }
         // assume Identity filter (the default) if DecodeParms are missing
-        let name = parms.map(|p| p.get("Name")).unwrap_or_default();
+        let Some(parms) = parms else { return Ok(None) };
+        let name = parms.get("Name");
         if name.is_undef() {
+            num::warn_undef_var("$name", "string eq");
             return Ok(None);
         }
         // (names start with a slash here, so this is always the case)
@@ -150,9 +153,24 @@ fn inflate(et: &mut ExifTool, dict: &DictRef, data: &[u8], parms: Option<&DictRe
         et.warn("No Columns for decoding stream");
         return None;
     };
-    let decoded = undo_prediction(&out, cols.int());
+    let decoded = undo_prediction(&out, repeat_count(cols.num("repeat (x)")));
     dict.set_stream(out);
     decoded.map_err(|e| et.warn(e)).ok()
+}
+
+/// The number of repetitions of a list, with the warnings that Perl gives if it isn't possible.
+fn repeat_count(n: f64) -> i64 {
+    let problem = if !n.is_finite() {
+        "Non-finite"
+    } else if n <= -1.0 {
+        "Negative"
+    } else {
+        return n as i64;
+    };
+    if warnings_enabled() {
+        warn(format!("{problem} repeat count does nothing\n"));
+    }
+    0
 }
 
 /// Undo the "up" prediction of PNG images: each row contains the differences to the

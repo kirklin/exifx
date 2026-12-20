@@ -24,6 +24,7 @@ use crate::perl::num;
 use crate::perl::sv::Hv;
 use crate::perl::{PStr, Sv};
 use crate::rx;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 crate::subs! { "Image::ExifTool::PDF" =>
@@ -306,7 +307,7 @@ struct Update {
     /// `%newObj`: objects to write by their reference, or `None` to free them.
     objects: BTreeMap<PStr, Option<DictRef>>,
     /// `%newXRef`: new entries of the cross-reference table by object number.
-    xref: BTreeMap<i64, XrefEntry>,
+    xref: BTreeMap<Id, XrefEntry>,
     /// There was a write error.
     failed: bool,
 }
@@ -722,19 +723,19 @@ impl Update {
                     generation += 1;
                 }
                 // write free entry in xref table
-                self.xref.insert(id, XrefEntry { offset: 0, generation, free: true });
+                self.xref.insert(id.into(), XrefEntry { offset: 0, generation, free: true });
                 continue;
             };
             let offset = self.tell() + self.newline_len();
-            self.xref.insert(id, XrefEntry { offset, generation, free: false });
+            self.xref.insert(id.into(), XrefEntry { offset, generation, free: false });
             self.write_object(format!("{id} {generation} obj"), &dict);
         }
         // add xref entry for head of free-object list
-        self.xref.insert(0, XrefEntry { offset: 0, generation: 65535, free: true });
+        self.xref.insert(0.into(), XrefEntry { offset: 0, generation: 65535, free: true });
     }
 
     /// Write an object with the given text at its start.
-    fn write_object(&mut self, start: String, dict: &DictRef) {
+    fn write_object(&mut self, start: impl Into<PStr>, dict: &DictRef) {
         self.key = start.into(); // (must set for stream encryption)
         let mut text = [&self.pdf.newline[..], &self.key].concat();
         self.format_object(&Obj::Dict(dict.clone()), &mut text);
@@ -766,7 +767,12 @@ impl Update {
                 out.extend_from_slice(s);
                 return;
             }
-            Obj::Undef | Obj::BadRef => return out.push(b' '),
+            Obj::Undef => {
+                // (an item of a list that is an empty dictionary)
+                num::warn_undef_var("$_[1]", "print");
+                return out.push(b' ');
+            }
+            Obj::BadRef => return out.push(b' '),
         };
         out.extend_from_slice(&newline);
         out.extend_from_slice(b"<<");
@@ -824,18 +830,18 @@ impl Update {
             let is_stream = self.main.get("Type").is("/XRef");
             let old = if is_stream { free_entries(&self.pdf.xref) } else { free };
             for (id, entry) in old {
-                self.xref.entry(id).or_insert(entry);
+                self.xref.entry(id.into()).or_insert(entry);
             }
         }
         // no need to add free entry for objects added by us
         // in previous edits then freed again
         let size = self.next_object.to_sv().to_num();
-        self.xref.retain(|id, entry| !entry.free || (*id as f64) < size);
+        self.xref.retain(|id, entry| !entry.free || id.num < size);
         // connect linked list of free object in our xref table
         let mut prev_free = 0;
         for (id, entry) in self.xref.iter_mut().rev().filter(|(_, entry)| entry.free) {
             entry.offset = prev_free;
-            prev_free = *id;
+            prev_free = id.num as i64;
         }
     }
 
@@ -867,7 +873,7 @@ impl Update {
     /// Write the xref table as a stream.
     fn write_xref_stream(&mut self) {
         // create entry for the xref stream object itself
-        let (id, num) = (self.next_object.int(), self.next_object.text());
+        let id = Id::new(&self.next_object.to_sv());
         self.count_object();
         let offset = self.tell() + self.newline_len();
         self.xref.insert(id, XrefEntry { offset, generation: 0, free: false });
@@ -882,25 +888,24 @@ impl Update {
             stream.extend_from_slice(if is_large { &offset } else { &offset[4..] });
             stream.extend_from_slice(&(e.generation as u16).to_be_bytes());
         }
-        let index = self.sections().into_iter().flat_map(|s| [number(s[0]), number(s.len() as i64)]);
+        let index = self.sections().into_iter().flat_map(|s| [Obj::Plain(s[0].text.clone()), number(s.len() as i64)]);
         self.main.set("Index", Obj::array(index.collect()));
         self.main.set("W", Obj::array(widths.map(number).to_vec()));
         self.main.set_stream(stream);
         // write the xref stream object (it should NOT be encrypted)
         // (ExifTool uses the last number in the table, even if this is another object)
-        let last = self.xref.keys().next_back().filter(|last| **last != id);
-        let num = last.map_or(num, |last| last.to_string().into());
+        let last = self.xref.keys().next_back().map_or(PStr::EMPTY, |last| last.text.clone());
         let main = self.main.clone();
-        self.write_object(format!("{num} 0 obj"), &main);
+        self.write_object([&last[..], b" 0 obj"].concat(), &main);
     }
 
     /// Numbers of the objects in the xref table, in groups of contiguous numbers.
-    fn sections(&self) -> Vec<Vec<i64>> {
-        let mut sections: Vec<Vec<i64>> = Vec::new();
+    fn sections(&self) -> Vec<Vec<&Id>> {
+        let mut sections: Vec<Vec<&Id>> = Vec::new();
         for id in self.xref.keys() {
             match sections.last_mut() {
-                Some(s) if s.last() == Some(&(id - 1)) => s.push(*id),
-                _ => sections.push(vec![*id]),
+                Some(s) if s.last().is_some_and(|last| last.num + 1.0 == id.num) => s.push(id),
+                _ => sections.push(vec![id]),
             }
         }
         sections
@@ -914,8 +919,8 @@ impl Update {
         let pad = if newline.len() == 1 { " " } else { "" };
         for section in self.sections() {
             // write this (contiguous-numbered object) section of the xref table
-            text += &format!("{} {}{newline}", section[0], section.len());
-            for entry in section.iter().filter_map(|id| self.xref.get(id)) {
+            text += &format!("{} {}{newline}", section[0].text, section.len());
+            for entry in section.into_iter().filter_map(|id| self.xref.get(id)) {
                 let kind = if entry.free { 'f' } else { 'n' };
                 text += &format!("{:010} {:05} {kind}{pad}{newline}", entry.offset, entry.generation);
             }
@@ -931,6 +936,45 @@ impl Update {
 fn number(n: i64) -> Obj {
     Obj::plain(n.to_string())
 }
+
+/// Number of an object in the new cross-reference table. For the table itself this is the old `Size`,
+/// which may be something like "1e3" in a file that isn't valid.
+struct Id {
+    num: f64,
+    text: PStr,
+}
+
+impl Id {
+    fn new(n: &Sv) -> Id {
+        Id { num: n.to_num(), text: n.to_pstr() }
+    }
+}
+
+impl From<i64> for Id {
+    fn from(n: i64) -> Id {
+        Id { num: n as f64, text: n.to_string().into() }
+    }
+}
+
+impl Ord for Id {
+    fn cmp(&self, other: &Id) -> Ordering {
+        self.num.total_cmp(&other.num).then_with(|| self.text.cmp(&other.text))
+    }
+}
+
+impl PartialOrd for Id {
+    fn partial_cmp(&self, other: &Id) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Id {
+    fn eq(&self, other: &Id) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Id {}
 
 /// Object and generation number at the start of a reference.
 fn object_id(reference: &PStr) -> Option<(i64, i64)> {

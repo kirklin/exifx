@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cross-reference tables of PDF files: where the objects are.
 
-use super::object::{is_space, DictRef, Obj};
+use super::object::{is_space, DictRef, Number, Obj};
 use super::{Failure, Pdf};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::pack::unpack;
+use crate::perl::{num, PStr, Sv};
 use crate::rx;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
@@ -83,6 +84,14 @@ impl Xref {
         // (o = object number, g = generation number)
         // (it is empty if it is missing because of an invalid width)
         let [kind, value, last] = entry.map(Option::unwrap_or_default);
+        let warn = |i: usize, op: &str| {
+            if entry[i].is_none() {
+                num::warn_undef_var(&format!("$t[{i}]"), op);
+            }
+        };
+        warn(2, "concatenation (.) or string");
+        // (it is compared with 1, 2 and 0)
+        (0..3).for_each(|_| warn(0, "numeric eq (==)"));
         let generation = entry[2].map_or(String::new(), |n| n.to_string());
         let (reference, location) = match [kind, value, last] {
             // normal object: offset of object from start, generation number
@@ -103,46 +112,76 @@ impl Xref {
     }
 }
 
+const PLUS: &str = "addition (+)";
+const LESS: &str = "numeric lt (<)";
+
+/// Limit for the bytes of a value in a cross-reference stream. (Its entries can't be larger than the
+/// stream, but the numbers in the file may be anything if one of them is negative.)
+const MAX_WIDTH: i32 = 100_000;
+
 /// The three values for an object in a cross-reference stream.
 fn stream_entry(dict: &DictRef, num: i64) -> Option<[Option<i64>; 3]> {
     // quick check to see if the object is in the range for this xref stream
-    if num >= dict.get("Size").int() {
+    if num as f64 >= dict.num("Size", "numeric ge (>=)") {
         return None;
     }
-    let index = dict.get("Index").items()?;
-    let int = |i: usize| index.get(i).map_or(0, Obj::int);
+    let d = dict.borrow();
+    match d.index.first() {
+        Some(start) if (num as f64) < start.get(LESS) => return None,
+        Some(_) => {}
+        None => num::warn_undef(LESS),
+    }
     // scan the tables for the specified object
-    let mut total = 0i64;
-    for i in (0..index.len()).step_by(2) {
-        let (start, count) = (int(i), int(i + 1));
+    let mut total = 0.0;
+    for pair in d.index.chunks(2) {
+        // (these are copies: Perl warns each time if they aren't numbers)
+        let (start, count) = (pair.first()?.clone(), pair.get(1).cloned());
         // table is in ascending order, so quit if we have passed the object
-        if num < start {
+        if (num as f64) < start.get(LESS) {
             break;
         }
-        if num < start.saturating_add(count) {
-            return table_entry(dict, (num - start).saturating_add(total));
+        let number = |op: &str| {
+            count.as_ref().map_or_else(|| num::numify_named(&Sv::Undef, "$count", op).to_num(), |c| c.get(op))
+        };
+        if (num as f64) < start.get(PLUS) + number(PLUS) {
+            return table_entry(dict, num as f64 - start.get(PLUS) + total);
         }
-        total = total.saturating_add(count);
+        total += number(PLUS);
     }
     None
 }
 
 /// The values at a position in the table of a cross-reference stream. (They are undefined if
 /// there are less bytes than values, because of widths that aren't numbers.)
-fn table_entry(dict: &DictRef, pos: i64) -> Option<[Option<i64>; 3]> {
+fn table_entry(dict: &DictRef, pos: f64) -> Option<[Option<i64>; 3]> {
     let data = dict.borrow().stream.clone()?;
-    let size = usize::try_from(dict.borrow().entry_size).ok()?;
-    let start = size.checked_mul(usize::try_from(pos).ok()?)?;
-    let mut bytes = data.get(start..start.checked_add(size)?)?.iter();
+    let size = dict.borrow().entry_size;
+    let start = size * pos;
+    if start + size > data.len() as f64 {
+        return None;
+    }
+    // (if one of these numbers is a fraction, its "." adds the position to the bytes)
+    let [start, size] = [start, size].map(|n| Sv::from(n).to_pstr());
+    let mut bytes = unpack(format!("x{start} C{size}"), &data).into_iter().map(|b| b.to_int());
     // extract values from this table entry
     // (can be 1, 2, 3, 4, etc.. bytes per value)
     let widths = dict.get("W").items()?;
     Some(std::array::from_fn(|i| match widths.get(i) {
         Some(w) if w.truthy() => {
-            let mut val = bytes.next().map(|b| i64::from(*b));
-            for _ in 1..w.int().min(size as i64 + 8) {
-                let next = bytes.next().map_or(0, |b| i64::from(*b));
-                val = Some(val.unwrap_or(0).saturating_mul(256).saturating_add(next));
+            let mut val = bytes.next();
+            let width = w.to_sv().to_num();
+            let mut k = 1;
+            while f64::from(k) < width && k <= MAX_WIDTH {
+                let high = val.unwrap_or_else(|| {
+                    num::warn_undef_var(&format!("$t[{i}]"), "multiplication (*)");
+                    0
+                });
+                let low = bytes.next().unwrap_or_else(|| {
+                    num::warn_undef(PLUS);
+                    0
+                });
+                val = Some(high.saturating_mul(256).saturating_add(low));
+                k += 1;
             }
             val
         }
@@ -196,18 +235,19 @@ impl Pdf {
         et: &mut ExifTool,
         start: PStr,
     ) -> Result<(Trailers, Obj, Option<PStr>), Failure> {
-        // offsets as text and as numbers
-        let mut offsets = VecDeque::from([(start.clone(), Sv::Str(start).to_int(), "Main")]);
+        let mut offsets = VecDeque::from([(Obj::Plain(start), "Main")]);
         let mut loaded: FxHashSet<PStr> = FxHashSet::default();
         let mut trailers = Trailers::new();
         let (mut encrypt, mut id) = (Obj::Undef, None);
         // (free objects are saved for the last xref table only)
         let mut save_free = true;
         let (mut xref_size, mut dict_size) = (0, Sv::from(0));
-        while let Some((offset, pos, kind)) = offsets.pop_front() {
+        while let Some((pos, kind)) = offsets.pop_front() {
+            let offset = pos.text();
             if loaded.contains(&offset) {
                 continue; // avoid infinite recursion
             }
+            let pos = pos.num(PLUS) as i64;
             // problems with other tables than the newest one are not fatal
             let main = loaded.is_empty();
             let problem = |et: &mut ExifTool, failure: Failure, msg: &str| {
@@ -245,7 +285,7 @@ impl Pdf {
             };
             // keep track of total trailer dictionary Size
             let size = dict.get("Size").to_sv();
-            if size.truthy() && size.to_num() > dict_size.to_num() {
+            if size.truthy() && dict.num("Size", "numeric gt (>)") > dict_size.to_num() {
                 dict_size = size;
             }
             if is_stream && !self.add_xref_stream(et, &dict) {
@@ -254,7 +294,7 @@ impl Pdf {
             loaded.insert(offset);
             // load XRef stream in hybrid file if it exists
             if let Some(pos) = dict.get("XRefStm").if_true() {
-                offsets.push_back((pos.text(), pos.int(), "XRefStm"));
+                offsets.push_back((pos, "XRefStm"));
             }
             if let Some(e) = dict.get("Encrypt").if_true() {
                 encrypt = if e.is("null") { Obj::Undef } else { e }; // (have seen "null")
@@ -264,7 +304,7 @@ impl Pdf {
             }
             // load previous xref table if it exists
             if let Some(pos) = dict.get("Prev").if_true() {
-                offsets.push_back((pos.text(), pos.int(), "Prev"));
+                offsets.push_back((pos, "Prev"));
             }
             trailers.push((dict, kind));
         }
@@ -328,15 +368,21 @@ impl Pdf {
     /// because a PDF 1.4 consumer would also make this same mistake.
     fn add_xref_stream(&mut self, et: &mut ExifTool, dict: &DictRef) -> bool {
         let widths = dict.get("W").items().unwrap_or_default();
-        let size = dict.get("Size");
-        if !(dict.get("Type").is("/XRef") && widths.len() > 2 && size.truthy() && self.decode_stream(et, dict)) {
+        let (kind, size) = (dict.get("Type"), dict.get("Size"));
+        if kind.is_undef() {
+            num::warn_undef("string eq");
+        }
+        if !(kind.is("/XRef") && widths.len() > 2 && size.truthy() && self.decode_stream(et, dict)) {
             return false;
         }
         // create Index entry if it doesn't exist
         if !dict.flag("Index") {
             dict.set("Index", Obj::array(vec![Obj::plain("0"), size]));
         }
-        dict.borrow_mut().entry_size = widths.iter().fold(0, |sum, w| w.int().saturating_add(sum));
+        let index = dict.get("Index").items().unwrap_or_default();
+        dict.borrow_mut().index = index.iter().map(|n| Number::new(n.to_sv())).collect();
+        let sum = widths.iter().map(|w| w.num(PLUS)).sum();
+        dict.borrow_mut().entry_size = sum;
         // save this stream dictionary to use later if required
         self.xref.streams.push(dict.clone());
         true
@@ -366,9 +412,10 @@ mod tests {
         let dict = DictRef::new();
         let ints = |v: &[i64]| Obj::array(v.iter().map(|n| Obj::plain(n.to_string())).collect());
         dict.set("Size", Obj::plain("20"));
-        dict.set("Index", ints(&[0, 2, 10, 3]));
+        let numbers = |v: &[i64]| v.iter().map(|n| Number::new(*n)).collect();
+        dict.borrow_mut().index = numbers(&[0, 2, 10, 3]);
         dict.set("W", ints(&[1, 2, 1]));
-        dict.borrow_mut().entry_size = 4;
+        dict.borrow_mut().entry_size = 4.0;
         dict.set_stream(b"\x00\x00\x05\xff\x01\x01\x02\x03\x02\x00\x07\x09\x03\x00\x01\x00\x01\x00".as_slice());
         let mut xref = Xref { streams: vec![dict], ..Xref::default() };
         assert_eq!(xref.locate_any(&"0 255 R".into()), Some(Location::File(0)));
@@ -386,9 +433,9 @@ mod tests {
         // (without a number for the last width, there is no generation number)
         let dict = DictRef::new();
         dict.set("Size", Obj::plain("2"));
-        dict.set("Index", ints(&[0, 2]));
+        dict.borrow_mut().index = numbers(&[0, 2]);
         dict.set("W", Obj::array(vec![Obj::plain("1"), Obj::plain("1"), Obj::plain("x")]));
-        dict.borrow_mut().entry_size = 2;
+        dict.borrow_mut().entry_size = 2.0;
         dict.set_stream(b"\x00\x00\x01\x05".as_slice());
         let mut xref = Xref { streams: vec![dict], ..Xref::default() };
         assert_eq!(xref.locate_any(&"1 0 R".into()), Some(Location::File(0)));

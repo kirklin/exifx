@@ -388,6 +388,22 @@ sub pdf_values {
         $data =~ s{/N 3}{/N $n} or die;
         &$save("count_$_", $data);
     }
+    # cross-reference streams with other widths and groups of objects
+    my $stream = PdfFile->new(version => '1.5', stream => 1);
+    my $pages = $stream->add('<< /Type /Pages /Count 0 /Kids [ ] >>');
+    my $xref = $stream->finish('/Root ' . $stream->add("<< /Type /Catalog /Pages $pages 0 R /Lang (de) >>") . ' 0 R /Info ' . $stream->add("<< $info >>") . ' 0 R');
+    my $n = 0;
+    foreach my $w ('1 4 -1', '1 4 0 2', '1 4 x', '(a) 4 1', '0 4 2', '1 2.5 2', '1 4 1.5', '-1 -1 8', '1 4 1e0', '.5 .5 5', '8 8 8', '(x) (y) (z)', '1 5 0', '1 9 1', 'null 5 1') {
+        (my $data = $xref) =~ s{/W \[.*?\]}{/W [ $w ]} or die;
+        &$save('width' . $n++, $data);
+    }
+    $n = 0;
+    foreach my $index ('0 2 x 4', '0 x 2 4', '0', '(a) 6', '0 (b) 0 6', '1 5', '0 .5 .5 6', '3 3 0 3', '0 1e1', '0 -1 0 6', '0 1 () 5', '', '0 1 1 1 2 1 3 1 4 1 5 1') {
+        (my $data = $xref) =~ s{(/W \[)}{/Index [ $index ] $1} or die;
+        &$save('index' . $n, $data);
+        $data =~ s{/Size \S+}{'/Size ' . (qw(3 4.5 1e1 99 +5))[$n % 5]}e;
+        &$save('index_size' . $n++, $data);
+    }
     my $encrypted = pdf({ encrypt => { V => 2, R => 3, bits => 128 } }, { xmp => 'x' });
     &$save('encrypted_V1.5', &$changed($encrypted, qr{/V 2}, '/V 1.5'));
     &$save('encrypted_R3.5', &$changed($encrypted, qr{/R 3}, '/R 3.5'));
@@ -397,7 +413,7 @@ sub pdf_values {
         &$save("root_version$name", pdf({ }, { root => "/Version $version", xmp => 'x' }));
     }
     # strings that continue on the next line, and other escape sequences
-    my $n = 0;
+    $n = 0;
     foreach my $string ("(a\\\r\nb)", "(a\\\rb\\\n\rc)", "(a\\)", "(\\8\\12\\1234)", "<414 2>", "<41zz42>", "<FEFF0041>", "(\xff\xfea\0b\0)", "(\\376\\377\\000a)", "(\xfe\xff\0a\0)", "(\x18\x1f\x7f\x9f\xad)") {
         &$save('string' . $n++, pdf({ }, { info => "/Subject $string /Keywords $string /AAPL:Keywords [ $string $string ]" }));
     }

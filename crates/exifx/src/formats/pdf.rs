@@ -16,11 +16,11 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::regex::{split_words, split_words_limit};
-use crate::perl::{pstr, PStr, Sv};
+use crate::perl::{num, pstr, PStr, Sv};
 use crate::rx;
 pub use crypt::{Encryption, KeyExt};
 pub use object::{DictRef, Obj};
-use object::{is_space, parse_object};
+use object::{is_space, parse_object, Number};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use xref::{Location, Xref, XrefEntry};
@@ -211,7 +211,7 @@ impl Pdf {
                 let Some(dict) = self.object_stream(et, &stream, tag, depth) else { return Obj::Undef };
                 // use the original object number
                 let num = split_words(reference).first().cloned().map_or(Sv::Undef, Sv::from);
-                let Some(mut data) = stream_object(&dict, index, &num) else {
+                let Some(data) = stream_object(&dict, index, &num) else {
                     et.warn([b"Bad index for stream object ", &tag[..]].concat());
                     return Obj::Undef;
                 };
@@ -219,6 +219,11 @@ impl Pdf {
                 if self.crypt.streams {
                     self.last_fetched = None;
                 }
+                let Some(mut data) = data else {
+                    num::warn_undef("pattern match (m//)");
+                    num::warn_undef("substitution (s///)");
+                    return Obj::Undef;
+                };
                 parse_object(et, &mut data, &mut || None)
             }
         }
@@ -237,13 +242,12 @@ impl Pdf {
         let obj = self.fetch_nested(et, reference, tag, depth + 1);
         // make sure it contains everything we need
         let dict = obj.as_dict()?;
-        let (first, count) = (dict.get("First").if_true()?.int(), dict.get("N").if_true()?.to_sv());
-        if !self.decode_stream(et, dict) {
+        if !(dict.flag("First") && dict.flag("N") && self.decode_stream(et, dict)) {
             return None;
         }
         // read the list of object number/offset pairs from the stream header
         let data = dict.borrow().stream.clone()?;
-        let count = count.to_num() * 2.0;
+        let count = dict.num("N", "multiplication (*)") * 2.0;
         let mut words = split_words_limit(&data, count as i64);
         if words.len() as f64 != count {
             return None;
@@ -255,9 +259,10 @@ impl Pdf {
                 *last = last.slice(..digits);
             }
         }
-        dict.borrow_mut().table = words.into_iter().map(Sv::from).collect();
+        dict.borrow_mut().table = words.into_iter().map(Number::new).collect();
         // remove everything before first object in stream
-        dict.set_stream(pstr::substr_from(&data, first));
+        let first = dict.num("First", "substr") as i64;
+        dict.borrow_mut().stream = data.try_substr(first, None);
         // save the object stream so we don't have to re-load it later
         self.object_streams.insert(reference.clone(), Some(dict.clone()));
         Some(dict.clone())
@@ -278,7 +283,7 @@ impl Pdf {
         // dictionary must specify stream Length
         let length = match dict.get("Length") {
             Obj::Ref(r) => self.stream_length(et, &r),
-            n @ Obj::Plain(_) if n.truthy() => Some(n.int()),
+            n @ Obj::Plain(_) if n.truthy() => Some(n),
             _ => None,
         };
         let Some(length) = length else { return };
@@ -298,6 +303,7 @@ impl Pdf {
         if let Some(end) = rx!(r"^\s*stream(\x0a|\x0d\x0a)").captures(data).map(|m| m.end()) {
             *data = data.slice(end..);
         }
+        let length = length.num("subtraction (-)") as i64;
         let more = length.saturating_sub(data.len() as i64);
         if more > 0 {
             let start = std::mem::take(data);
@@ -314,7 +320,7 @@ impl Pdf {
     }
 
     /// Read the length of a stream from another object.
-    fn stream_length(&mut self, et: &mut ExifTool, reference: &PStr) -> Option<i64> {
+    fn stream_length(&mut self, et: &mut ExifTool, reference: &PStr) -> Option<Obj> {
         let old_pos = self.raf.tell();
         // get the location of the object specifying the length
         // (compressed objects are not allowed)
@@ -327,7 +333,7 @@ impl Pdf {
             return None;
         }
         self.raf.seek(old_pos, 0); // restore position to start of stream
-        Some(Sv::Str(data.slice(start..start + digits)).to_int())
+        Some(Obj::Plain(data.slice(start..start + digits)))
     }
 
     /// Convert a PDF value to something readable: decode strings and names, and decrypt
@@ -395,24 +401,41 @@ fn find_object_id(data: &[u8], object: &[u8]) -> Option<(usize, usize)> {
     })
 }
 
-/// The data of an object in a stream that contains objects.
-fn stream_object(dict: &DictRef, index: i64, num: &Sv) -> Option<PStr> {
-    let count = dict.get("N").to_sv().to_num();
-    let d = dict.borrow();
+/// The data of an object in a stream that contains objects (undefined if it is outside of the stream).
+/// `None` if there is another object at this index.
+fn stream_object(dict: &DictRef, index: i64, num: &Sv) -> Option<Option<PStr>> {
+    const MINUS: &str = "subtraction (-)";
     let i = usize::try_from(index).ok()?.checked_mul(2)?;
-    let entry = |i: usize| d.table.get(i).cloned().unwrap_or_default();
+    let number = |n: Option<&Number>, name: &str, op: &str| match n {
+        Some(n) => n.get(op),
+        None => {
+            num::warn_undef_var(name, op);
+            0.0
+        }
+    };
+    let count = dict.num("N", "numeric lt (<)");
+    let d = dict.borrow();
     // verify that we have the specified object
-    if index as f64 >= count || entry(i).to_num() != num.to_num() {
+    if index as f64 >= count || number(d.table.get(i), "", "numeric eq (==)") != num.to_num() {
         return None;
     }
     // extract the object at the specified index in the stream
     // (offsets in table are in sequential order, so we can subtract from
     //  the next offset to get the object length)
-    let data = d.stream.clone().unwrap_or_default();
-    let offset = entry(i + 1).to_num();
-    let end = entry(i + 3);
-    let end = if end.truthy() { end.to_num() } else { data.len() as f64 };
-    Some(data.substr(offset as i64, (end - offset) as i64))
+    let offset = d.table.get(i + 1);
+    let start = number(offset, "$offset", MINUS);
+    let end = match (d.table.get(i + 3).filter(|n| n.truthy()), &d.stream) {
+        (None, Some(data)) => data.len() as f64,
+        (next, _) => number(next, "", MINUS),
+    };
+    if offset.is_none() {
+        num::warn_undef_var("$offset", "substr");
+    }
+    let data = d.stream.clone().unwrap_or_else(|| {
+        num::warn_undef("substr");
+        PStr::EMPTY
+    });
+    Some(data.try_substr(start as i64, Some((end - start) as i64)))
 }
 
 /// Decode a literal string.
