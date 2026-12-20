@@ -54,6 +54,9 @@ macro_rules! options {
             pub fn get(&self, name: &str) -> Option<Sv> {
                 match name {
                     $( $n => Some(self.$f.clone()), )*
+                    // (they can't be set, but a tag of QuickTime and configuration files read them)
+                    "List" => self.list.map(|l| Sv::Int(l.into())),
+                    "ListSep" => Some(self.list_sep.clone().into()),
                     _ => self.extra.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()),
                 }
             }
@@ -763,8 +766,12 @@ mod tests {
         assert_eq!(text(&et.options.compact), "{Compact=undef Shorthand=1}");
         check(&mut et, &[("Compact", s("NoIndent"), "undef", "NoIndent")]);
         assert_eq!(text(&et.options.compact), "{Compact=NoIndent NoIndent=1 Shorthand=1}");
-        let lists = |et: &ExifTool| (et.options.list, et.options.list_sep.to_text().into_owned());
+        let lists = |et: &ExifTool| {
+            assert_eq!(text(&et.option("ListSep")), et.options.list_sep.to_text());
+            (et.options.list, et.options.list_sep.to_text().into_owned())
+        };
         assert_eq!(lists(&et), (None, ", ".into()));
+        check(&mut et, &[("ListSep", s(" ignored "), ", ", ", ")]);
         check(&mut et, &[("ListJoin", s(" - "), ", ", " - ")]);
         assert_eq!(lists(&et), (Some(false), " - ".into()));
         check(&mut et, &[("ListJoin", Sv::Undef, " - ", "undef")]);

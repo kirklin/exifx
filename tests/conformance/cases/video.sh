@@ -112,6 +112,19 @@ rm -r d
 perl -e 'print pack("N", 16), "ftypmp42\0\0\0\0", pack("N", 33), "moov", pack("N", 25), "udta", pack("N", 17), "chpl\1", "\0" x 8' > a.mp4
 exiftool -a -G1 -s -UserData:all -warning a.mp4
 
+### keywords-in-user-data
+# (one string with zeros between the words, as an iPhone writes it, and the format of the specification)
+perl -e 'sub atom { my $d = join "", @_[1..$#_]; pack("N", 8 + length $d) . $_[0] . $d }
+my $words = join "", map pack("C/a", $_), qw(one two), "a b";
+foreach (["a.mp4", "one\0two\0\0three"], ["b.mp4", pack("NnC", 0, 0x15c7, 3) . $words]) {
+    open my $fh, ">:raw", $$_[0] or die;
+    print $fh atom("ftyp", "mp42\0\0\0\0"), atom("moov", atom("udta", atom("kywd", $$_[1]))) }'
+exiftool -s -G1 -UserData:all a.mp4 b.mp4
+exiftool -s -G1 -UserData:all -sep " | " a.mp4 b.mp4
+exiftool -s -G1 -UserData:all -api ListJoin=/ a.mp4 b.mp4
+exiftool -p '$Keywords ${Keywords;$_ = join "+", $self->Options("ListSep"), $$self{OPTIONS}{ListSep}}' -sep "; " a.mp4 b.mp4
+exiftool -j -UserData:all a.mp4 b.mp4
+
 ### user-data-of-tracks
 # (the descriptions of these tags depend on whether the ones of a file were made before)
 perl -e 'sub atom { my $d = join "", @_[1..$#_]; pack("N", 8 + length $d) . $_[0] . $d }
