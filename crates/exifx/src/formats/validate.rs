@@ -16,7 +16,7 @@ use crate::engine::{globals, ExifTool};
 use crate::formats::exif::ifd::OffsetInfo;
 use crate::pcat;
 use crate::perl::eval::Vars;
-use crate::perl::num::warn_undef;
+use crate::perl::num::{warn_undef, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::{Hv, PStr, Regex, Sv};
 use crate::write::exif::validate_image_data;
@@ -58,7 +58,9 @@ pub fn validate_raw(et: &mut ExifTool, key: &PStr, val: &Sv) {
             problem = Some("Unknown value for");
         }
     }
-    if val.str_eq("undef") {
+    if val.is_undef() {
+        warn_undef_var("$val", "string eq");
+    } else if val.str_eq("undef") {
         problem = Some("Undefined value for");
     }
     if let Some(p) = problem {

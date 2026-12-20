@@ -188,6 +188,30 @@ exiftool -o c.arw -v2 '-PreviewImage<=p.jpg' '-ThumbnailImage<=p.jpg' a.arw
 exiftool -o d.arw -v2 -SR2SubIFD:WB_RGGBLevels='1000 1024 1024 2000' -SR2SubIFDKey=0x11223344 a.arw
 exiftool -o e.jpg -tagsfromfile a.arw -all:all $IMAGES/Writer.jpg
 
+### sony-missing-previews
+# IDC previews that are outside of the file
+perl $TOOLS/tiff.pl a.arw 'II
+ifd IFD0
+0x103 int16u 6
+0x10f string SONY
+0x110 string DSLR-A900
+0xc634 int32u @SR2
+ifd SR2
+0x7240 int32u @IDC
+ifd IDC
+0x201 int32u @idc
+0x202 int32u #idc
+0x8000 string x
+0xd001 int32u @Version0
+ifd Version0 base=@Version0
+0x201 int32u 100000
+0x202 int32u 100
+0x8000 string "version 0"
+hex idc ffd8ffdb000400010000ffd9'
+exiftool -a -G1 -s -IDC* -Warning a.arw
+exiftool -a -G1 -s -IDC* -Warning -validate a.arw
+exiftool -b -IDCPreviewImage a.arw > preview.jpg
+
 ### sony-tiles
 perl $TOOLS/tiff.pl a.arw 'II
 ifd IFD0 next=IFD1
