@@ -51,8 +51,9 @@ const RESERVED: u32 = 1 << 23;
 const SEMICOLON: u32 = 1 << 24;
 const PARENTHESIS: u32 = 1 << 25;
 const OTHER_SYNTAX: u32 = 1 << 26;
+const PROTOTYPE: u32 = 1 << 27;
 const IO: u32 = CLOSED | UNOPENED | OTHER_IO;
-const SYNTAX: u32 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | OTHER_SYNTAX;
+const SYNTAX: u32 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
 
 /// Names of categories. (Those with 0 are for warnings that don't exist here.)
 #[rustfmt::skip]
@@ -62,7 +63,7 @@ const CATEGORIES: &[(&str, u32)] = &[
     ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
     ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", 0), ("non_unicode", 0), ("nonchar", 0),
     ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("parenthesis", PARENTHESIS),
-    ("pipe", 0), ("portable", PORTABLE), ("precedence", 0), ("printf", PRINTF), ("prototype", 0), ("qw", 0),
+    ("pipe", 0), ("portable", PORTABLE), ("precedence", 0), ("printf", PRINTF), ("prototype", PROTOTYPE), ("qw", 0),
     ("recursion", RECURSION), ("redefine", REDEFINE), ("redundant", REDUNDANT), ("regexp", REGEXP),
     ("reserved", RESERVED), ("semicolon", SEMICOLON), ("severe", 0), ("shadow", SHADOW), ("signal", 0),
     ("substr", SUBSTR), ("surrogate", 0), ("syntax", SYNTAX), ("syscalls", 0), ("taint", 0), ("threads", 0),
@@ -79,10 +80,12 @@ const MESSAGES: &[(&str, u32)] = &[
     (" redeclared", SHADOW),
     ("Useless use of", VOID),
     (" redefined", REDEFINE),
+    ("Prototype mismatch", PROTOTYPE),
     ("substr outside of string", SUBSTR),
     ("Possible unintended interpolation", AMBIGUOUS),
     ("Ambiguous use of", AMBIGUOUS),
     ("is ambiguous", AMBIGUOUS),
+    ("Operator or semicolon missing", AMBIGUOUS),
     ("Missing argument in", MISSING),
     ("Redundant argument in", REDUNDANT),
     ("Invalid conversion", PRINTF),
@@ -111,10 +114,27 @@ const MESSAGES: &[(&str, u32)] = &[
     (" operator", OTHER_SYNTAX),
 ];
 
+/// Parts of messages that Perl gives even if warnings haven't been enabled.
+const SEVERE: &[&str] = &[
+    "Wide character in",
+    "Integer overflow in",
+    "Prototype mismatch",
+    "Constant subroutine",
+    "found where operator expected",
+    "Semicolon seems to be missing",
+    "Operator or semicolon missing before",
+    "resolved as operator",
+    "\t(",
+];
+
+/// Does the text contain one of these parts?
+fn contains_any(text: &[u8], parts: &[&str]) -> bool {
+    parts.iter().any(|part| memchr::memmem::find(text, part.as_bytes()).is_some())
+}
+
 /// Category of a warning by its text.
 fn category(text: &[u8]) -> u32 {
-    let contains = |part: &str| memchr::memmem::find(text, part.as_bytes()).is_some();
-    MESSAGES.iter().find(|(part, _)| contains(part)).map_or(MISC, |(_, c)| *c)
+    MESSAGES.iter().find(|(part, _)| contains_any(text, &[part])).map_or(MISC, |(_, c)| *c)
 }
 
 impl Warnings {
@@ -157,12 +177,16 @@ impl Warnings {
 
     /// Is a warning with this text enabled at this moment?
     pub fn allow_text(self, text: &[u8]) -> bool {
-        self.allow(category(text))
+        self.fixed_for_text(text).unwrap_or_else(symtab::warnings_enabled)
     }
 
     /// Is a warning with this text enabled? `None` if `$^W` decides when the code runs.
     pub fn fixed_for_text(self, text: &[u8]) -> Option<bool> {
-        self.fixed(category(text))
+        // (Perl doesn't look at the pragma here)
+        if text.starts_with(b"Semicolon seems to be missing") {
+            return Some(true);
+        }
+        self.fixed(category(text)).or_else(|| contains_any(text, SEVERE).then_some(true))
     }
 
     fn fixed(self, category: u32) -> Option<bool> {

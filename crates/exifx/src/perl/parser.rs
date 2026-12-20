@@ -195,6 +195,8 @@ pub struct Parser<'a> {
     last_quoted: (u32, u32, u8, u8),
     /// The source is the contents of a string or pattern.
     in_string: bool,
+    /// The source is a file, which Perl reads line by line.
+    in_file: bool,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
     /// The current string contains a subscript or a block.
@@ -237,6 +239,7 @@ impl<'a> Source<'a> {
             operator_at: usize::MAX,
             last_quoted: (0, 0, 0, 0),
             in_string: false,
+            in_file: false,
             within: strings::Within::Code,
             has_brackets: false,
             evals: false,
@@ -253,7 +256,9 @@ impl<'a> Source<'a> {
 
     /// Parse a file.
     pub fn parse_file(self) -> Parsed {
-        self.parser(Scope::Package).program()
+        let mut parser = self.parser(Scope::Package);
+        parser.in_file = true;
+        parser.program()
     }
 
     /// Parse the code of an anonymous subroutine in an ExifTool module, which has the given name

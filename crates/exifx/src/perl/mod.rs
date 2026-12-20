@@ -130,6 +130,17 @@ pub enum CodeRef {
 }
 
 impl CodeRef {
+    /// The prototype of a subroutine that has been defined.
+    fn prototype(&self) -> Option<PStr> {
+        match self {
+            CodeRef::Perl(s) => s.prototype(),
+            CodeRef::Native(d) if crate::engine::table::is_sub_loaded(d.name) => {
+                prototypes::find(d.name).map(PStr::from)
+            }
+            _ => None,
+        }
+    }
+
     pub fn addr(&self) -> usize {
         match self {
             CodeRef::Native(d) => *d as *const SubDef as usize,

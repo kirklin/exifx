@@ -1,0 +1,211 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Configuration files with mistakes, separated by lines with "----". Perl reads files line by line,
+# so its messages show less of the source than those for evaluated strings. This file has the
+# mistakes that people make most often (missing commas, semicolons, quotes and brackets), calls
+# before a declaration, and warnings that are given without "use warnings".
+----
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Exif::Main' => {
+        0xd000 => {
+            Name => 'NewTag'
+            Writable => 'int16u',
+        },
+    },
+);
+1;
+----
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Exif::Main' => {
+        0xd000 => {
+            Name => 'NewTag',
+            Writable => 'int16u',
+        }
+        0xd001 => {
+            Name => 'OtherTag',
+        },
+    },
+);
+1;
+----
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Composite' => {
+        Own => {
+            Require => {
+                0 => 'Make'
+                1 => 'Model',
+            },
+            ValueConv => '"$val[0] $val[1]"',
+        },
+    },
+);
+1;
+----
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Composite' => {
+        Own => {
+            Require => 'Make',
+            ValueConv => q{ $val },
+        }
+        Other => { Require => 'Model', ValueConv => '$val' },
+    },
+);
+1;
+----
+%Image::ExifTool::UserDefined::Options = (
+    CoordFormat => '%.6f'
+    Duplicates => 1,
+);
+1;
+----
+%Image::ExifTool::UserDefined::Options = (
+    CoordFormat => '%.6f',
+    Duplicates => 1,
+)
+1;
+----
+%Image::ExifTool::UserDefined::Options = (
+    CoordFormat => '%.6f',
+    Duplicates => 1,
+)
+
+%Image::ExifTool::UserDefined::Shortcuts = (
+    MyShortcut => ['exif:createdate','exposuretime','aperture'],
+);
+1;
+----
+%Image::ExifTool::UserDefined::Shortcuts = (
+    MyShortcut => ['exif:createdate' 'exposuretime','aperture'],
+);
+1;
+----
+%Image::ExifTool::UserDefined::Shortcuts = (
+    MyShortcut => ['exif:createdate', exposuretime 'aperture'],
+);
+1;
+----
+%Image::ExifTool::UserDefined::Options = (
+    => 'x',
+);
+1;
+----
+my $x = 1
+2;
+----
+my $x = 1
+
+    2;
+----
+my $x = 'a'
+$y;
+----
+my $x = 'a'
+foo;
+----
+my $x = 'a'
+  foo;
+----
+my $x = 'a'
+"b";
+----
+my $x = foo(1)
+print "x\n";
+----
+my %h = (A => 0 WRITABLE => 'XMP'); 1;
+----
+my $x = [ 'a' foo ]; 1;
+----
+my $x = [ foo 'a' ]; 1;
+----
+my $x = { A => 'b' 'c' }; 1;
+----
+my @a = (1, 2); my $x = $a[]; 1;
+----
+sub foo {
+    my ($val, $et)) = @_;
+}
+1;
+----
+if ($Image::ExifTool::VERSION > 10)
+    print "yes\n";
+1;
+----
+elsif (1) { }
+1;
+----
+my $s = "abc;
+1;
+----
+my $s = 'abc;
+1;
+----
+sub foo($) { 1 }
+sub foo {
+  2
+}
+1;
+----
+sub foo($); sub foo { 1 } 1;
+----
+sub foo { 1 } sub foo($$) { 1 } 1;
+----
+sub foo($) { 1 }
+*foo = sub { 2 };
+*foo = sub { 3 };
+1;
+----
+use warnings; sub foo($) { 1 } sub foo { 2 } 1;
+----
+no warnings 'prototype'; sub foo($) { 1 } sub foo { 2 } 1;
+----
+sub PI() { 3 }
+
+sub PI() {
+  4
+}
+1;
+----
+sub PI() { 3 } *PI = sub() { 5 }; 1;
+----
+sub PI() { 3 } sub PI($) { 4 } sub PI() { 3 } 1;
+----
+use warnings; sub PI() { 3 } sub PI() { 3 } 1;
+----
+no strict; sub Image::ExifTool::ConvertDuration($$) { 1 } 1;
+----
+no warnings; my $x = 'a'
+foo;
+----
+my $x = 5 %foo; 1;
+----
+my $x = 5 % foo; 1;
+----
+my $x = 5 *foo; 1;
+----
+my $x = 5 &foo; 1;
+----
+sub foo { 5 } my $x = 7 %foo; print "$x\n"; 1;
+----
+my $x = 5 %time; 1;
+----
+no warnings; my $x = 5 %foo; 1;
+----
+my %a = (1,2)
+%b = (3,4);
+1;
+----
+my @a = (1,2)
+@b = (3,4);
+1;
+----
+my @a = (1,2)
+&foo;
+1;
+----
+my $x = 5 *foo::bar; 1;
+----
+my $x = $y{a} *foo; 1;
+----
+my $x = 5 &&foo; 1;
+----
+my $x = 5 **foo; 1;

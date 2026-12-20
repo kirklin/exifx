@@ -6,7 +6,6 @@ use super::lex::{
 };
 use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
-use crate::engine::table::is_sub_loaded;
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
@@ -276,6 +275,24 @@ impl Parser<'_> {
         }
     }
 
+    /// Warn about something like `%name` where an operator is expected: probably the end of the
+    /// previous statement is missing. The position is after the operator.
+    fn check_infix_sigil(&mut self) {
+        let sigil = self.src[self.pos - 1];
+        if !matches!(sigil, b'%' | b'&' | b'*') || !is_word_start(self.peek()) {
+            return;
+        }
+        let end = name_end(&self.src, self.pos, true);
+        let word = self.src.slice(self.pos..end);
+        let is_known = is_quote_word(&word) || self.is_keyword(&word) || Func::find(&word).is_some();
+        if is_known || self.next_char(end) == b'(' || self.known_sub(&word) {
+            return;
+        }
+        let sigil = char::from(sigil);
+        self.warning(format!("Operator or semicolon missing before {sigil}{word}"));
+        self.warning(format!("Ambiguous use of {sigil} resolved as operator {sigil}"));
+    }
+
     /// Length of the operator at the current position.
     pub(super) fn operator_len(&self) -> Option<usize> {
         self.operator().map(|(_, _, len)| len)
@@ -299,6 +316,9 @@ impl Parser<'_> {
             }
             self.mark();
             self.pos += len;
+            if len == 1 {
+                self.check_infix_sigil();
+            }
             left = match op {
                 Op::Bin(BinOp::Pow) => {
                     let right = self.binary(prec::POW)?;
@@ -892,6 +912,9 @@ impl Parser<'_> {
         let bracket = self.peek();
         self.pos += 1;
         if bracket == b'[' {
+            if self.next_char(self.pos) == b']' {
+                return Err(self.syntax_error());
+            }
             let array = self.array_ident(id);
             let index = self.bracketed(b']')?;
             return Ok(match sigil {
@@ -1499,16 +1522,21 @@ impl Parser<'_> {
         if self.peek() != b'(' {
             return self.declared_variable(how);
         }
+        self.mark();
         self.pos += 1;
         let mut list = Vec::new();
         loop {
             self.skip();
             match self.peek() {
                 b')' => {
+                    self.mark();
                     self.pos += 1;
                     return Ok(Expr::List(list));
                 }
-                b',' => self.pos += 1,
+                b',' => {
+                    self.mark();
+                    self.pos += 1;
+                }
                 _ if self.word() == b"undef" => {
                     self.pos += 5;
                     list.push(Expr::Const(Sv::Undef));
@@ -1957,10 +1985,8 @@ impl Parser<'_> {
 
     /// The prototype of a subroutine that has been defined.
     fn prototype(&self, code: &Callee) -> Option<PStr> {
-        let Callee::Named(g) = code else { return None };
-        match g.code() {
-            CodeRef::Perl(s) => s.prototype(),
-            CodeRef::Native(d) if is_sub_loaded(d.name) => prototypes::find(d.name).map(PStr::from),
+        match code {
+            Callee::Named(g) => g.code().prototype(),
             _ => None,
         }
     }

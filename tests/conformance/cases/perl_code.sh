@@ -24,3 +24,7 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 ### errors
 export SNIPPETS=$TOOLS/snippets/errors.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### files
+awk -v RS='----\n' '{ printf "%s", $0 > sprintf("%03d.config", NR) }' $TOOLS/snippets/files.txt
+for c in *.config; do echo "== $c"; exiftool -config $c -ver; done

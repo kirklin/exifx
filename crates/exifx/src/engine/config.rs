@@ -22,10 +22,10 @@ pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
     let result = require.and_then(|code| without_warnings(|| eval::run(et, &code, &mut vars)));
     inc.borrow_mut().remove(0);
     use_definitions();
-    // (the message ends with the position in the caller)
+    // (the message ends with the position in ExifTool.pm)
     const FALSE: &str = " did not return a true value";
     result.map(|_| ()).map_err(|msg| match msg.to_text().split_once(FALSE) {
-        Some((name, _)) => format!("{name}{FALSE}\n").into(),
+        Some((name, _)) => format!("{name}{FALSE} at Image/ExifTool.pm line 10298.\n").into(),
         None => msg,
     })
 }
@@ -207,7 +207,7 @@ mod tests {
         let first = file("first.config", &format!("require '{second}'; 0;"));
         // the value of the last statement counts
         let msg = load(&mut et, &first).unwrap_err();
-        assert_eq!(msg.to_text(), format!("{first} did not return a true value\n"));
+        assert_eq!(msg.to_text(), format!("{first} did not return a true value at Image/ExifTool.pm line 10298.\n"));
         assert_eq!(globals::with(|g| g.user_lenses.len()), 3);
         assert_eq!(package_array("main::INC").len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();

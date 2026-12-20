@@ -509,9 +509,13 @@ impl Parser<'_> {
     /// Same for a complete text.
     pub(super) fn note_warning(&mut self, text: impl Into<PStr>) {
         let text = text.into();
-        let enabled = self.warnings.fixed_for_text(&text);
+        self.note_if(self.warnings.fixed_for_text(&text), text);
+    }
+
+    /// Same for a warning that may be enabled. (`None` if `$^W` decides later.)
+    pub(super) fn note_if(&mut self, enabled: Option<bool>, text: impl Into<PStr>) {
         if enabled != Some(false) {
-            self.notes.push(Note::Warning { text, global: enabled.is_none() });
+            self.notes.push(Note::Warning { text: text.into(), global: enabled.is_none() });
         }
     }
 
@@ -528,7 +532,7 @@ impl Parser<'_> {
     pub(super) fn syntax_error(&mut self) -> Box<ParseError> {
         self.skip();
         self.mark();
-        if self.eof() || self.peek() == b';' {
+        if self.eof() || self.peek() == b';' && !self.reads_lines() {
             return self.unexpected_end();
         }
         let mut text = Vec::new();
@@ -557,7 +561,7 @@ impl Parser<'_> {
         if self.in_string && self.brackets > 0 {
             return self.missing_brace();
         }
-        let line = self.line();
+        let line = if self.eof() { self.last_line() } else { self.line() };
         let mut text = format!("syntax error at {} line {line}, at EOF\n", self.file);
         // (Perl goes on to the end)
         let closed = self.rest().iter().filter(|c| matches!(c, b']' | b'}')).count();
@@ -569,15 +573,24 @@ impl Parser<'_> {
 
     fn missing_bracket(&self) -> String {
         let place = if self.in_string { "within string" } else { "at end of line" };
-        let line = self.line_of(self.src.len());
-        format!("Missing right curly or square bracket at {} line {line}, {place}\n", self.file)
+        format!("Missing right curly or square bracket at {} line {}, {place}\n", self.file, self.last_line())
+    }
+
+    /// The line of the end of the source. A file ends with its last line feed.
+    fn last_line(&self) -> u32 {
+        let ends_with_line = self.reads_lines() && self.src.last() == Some(&b'\n');
+        self.line_of(self.src.len() - usize::from(ends_with_line))
+    }
+
+    /// Does Perl read the source line by line? (It has all of an evaluated string from the start.)
+    fn reads_lines(&self) -> bool {
+        self.in_file && !self.in_string
     }
 
     /// The source ends within a block or the subscript of a hash.
     pub(super) fn missing_brace(&self) -> Box<ParseError> {
-        let line = self.line_of(self.src.len());
-        let text = self.missing_bracket() + &format!("syntax error at {} line {line}, at EOF\n", self.file);
-        ParseError::new(text)
+        let end = format!("syntax error at {} line {}, at EOF\n", self.file, self.last_line());
+        ParseError::new(self.missing_bracket() + &end)
     }
 
     /// Read the rest of the source after a syntax error. Perl still finds variables that aren't
@@ -621,14 +634,38 @@ impl Parser<'_> {
     fn takes_space(&self, start: usize) -> bool {
         let at = |i: usize| self.src.get(i).copied().unwrap_or(0);
         match at(start) {
-            b'$' | b'@' | b')' | b'{' => true,
+            b'$' | b'@' | b'(' | b')' => true,
+            b'{' => self.may_be_block(start),
             b'-' => at(start + 1) == b'>' && is_word_start(self.next_char(start + 2)),
             c if is_word_start(c) => {
-                let word = &self.src[start..name_end(&self.src, start, false)];
-                !is_quote_word(word) && !is_operator_word(word) && Func::find(word).is_none()
+                let end = name_end(&self.src, start, false);
+                let word = &self.src[start..end];
+                let is_name = || !is_quote_word(word) && !is_operator_word(word) && Func::find(word).is_none();
+                match word {
+                    b"for" | b"foreach" | b"my" | b"our" | b"sub" | b"do" => true,
+                    b"if" | b"elsif" | b"else" | b"unless" | b"while" | b"until" | b"return" | b"local" | b"print"
+                    | b"map" | b"grep" => false,
+                    _ => is_name() && !self.is_key(end),
+                }
             }
             _ => false,
         }
+    }
+
+    /// Is the word that ends here followed by `=>`? (Perl looks only at the same line of a file.)
+    fn is_key(&self, end: usize) -> bool {
+        let rest = &self.src[end..];
+        let space = rest.iter().take_while(|&&c| is_space(c) && !(c == b'\n' && self.reads_lines())).count();
+        rest[space..].starts_with(b"=>")
+    }
+
+    /// Does Perl have to find out whether this brace starts a block or a hash? It doesn't after most
+    /// operators, where a hash is expected, and after `)` or words like `else`.
+    fn may_be_block(&self, start: usize) -> bool {
+        let before = self.src[..start].trim_ascii_end();
+        let word = before.iter().rposition(|&c| !is_word(c)).map_or(before, |i| &before[i + 1..]);
+        let is_start = matches!(before.last(), None | Some(b';' | b'{' | b'}'));
+        is_start || matches!(word, b"map" | b"grep" | b"sort" | b"print")
     }
 
     /// Move behind the token at the current position.
@@ -654,6 +691,7 @@ impl Parser<'_> {
                     self.pos = name_end(&self.src, i, true);
                 }
             }
+            b'=' if at(i + 1) == b'>' => self.pos += 2,
             _ => self.pos += self.operator_len().unwrap_or(1),
         }
         Ok(())
@@ -681,8 +719,10 @@ impl Parser<'_> {
             b'@' => "Array",
             b'\\' => "Backslash",
             c if is_word_start(c) => {
-                let word = &self.src[start..name_end(&self.src, start, false)];
-                if is_quote_word(word) || is_operator_word(word) || Func::find(word).is_some() || self.is_keyword(word) {
+                let end = name_end(&self.src, start, false);
+                let word = &self.src[start..end];
+                let is_known = is_quote_word(word) || is_operator_word(word) || Func::find(word).is_some();
+                if is_known || self.is_keyword(word) || self.is_key(end) {
                     return self.skip_token();
                 }
                 "Bareword"
@@ -694,12 +734,17 @@ impl Parser<'_> {
         }
         // the space before this token, unless it has been skipped with the previous one
         let previous = self.tokens[0].min(start);
+        let in_file = self.reads_lines();
         let mut from = start;
         while !self.takes_space(previous) && from > 0 && is_space(self.src[from - 1]) {
+            if in_file && self.src[from - 1] == b'\n' {
+                break;
+            }
             from -= 1;
         }
-        let line_start = from == 0 || self.src[from - 1] == b'\n';
-        if what == "Bareword" && line_start {
+        let at_line_start = |i: usize| i == 0 || self.src[i - 1] == b'\n';
+        let line_start = at_line_start(from);
+        if what == "Bareword" && line_start && at_line_start(start) {
             let line = self.line_of(from).saturating_sub(1);
             self.note_warning(format!("Semicolon seems to be missing at {} line {line}.\n", self.file));
         } else {
@@ -709,6 +754,7 @@ impl Parser<'_> {
             if line_start {
                 self.note_warning("\t(Missing semicolon on previous line?)\n");
             } else if !is_word_start(self.src[previous]) {
+                let from = if what == "Bareword" { start } else { from };
                 let text = [b"\t(Missing operator before ", &self.src[from..self.pos], b"?)\n"].concat();
                 self.note_warning(text);
             } else if self.src.get(word_end).is_some_and(|&c| is_space(c)) {
@@ -727,13 +773,22 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// The previous token if it is still in Perl's buffer, and the current one. A line of a file
+    /// replaces the previous one, unless Perl skips the white space after a token at once.
+    fn known_tokens(&self) -> impl Iterator<Item = usize> {
+        let [previous, current] = self.tokens;
+        let between = self.src.get(previous..current).unwrap_or_default();
+        let is_gone = self.reads_lines() && between.contains(&b'\n') && !self.takes_space(previous);
+        [previous, current].into_iter().skip(is_gone.into())
+    }
+
     /// An error with the source from the previous token to the current position.
     pub(super) fn error(&mut self, msg: &str) -> Box<ParseError> {
         let line = self.line_of(self.pos);
         let mut text = format!("{msg} at {} line {line}, ", self.file).into_bytes();
         let from = |start: &usize| *start < self.pos && self.pos - *start < 200;
-        match self.tokens.iter().copied().find(from) {
-            _ if self.tokens[1] >= self.src.len() || self.src[self.tokens[1]] == b';' => {
+        match self.known_tokens().find(from) {
+            _ if self.tokens[1] >= self.src.len() || self.src[self.tokens[1]] == b';' && !self.reads_lines() => {
                 text.extend_from_slice(if self.in_string { b"within string\n" } else { b"at EOF\n" });
             }
             Some(start) => {

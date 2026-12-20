@@ -6,7 +6,7 @@ use super::lex::{is_space, is_word_start, name_end, normal_name};
 use super::strings::Within;
 use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
-use crate::perl::eval::PerlSub;
+use crate::perl::eval::{PerlSub, Redefinition};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Line;
 use crate::perl::{CodeRef, PStr, Sv};
@@ -458,16 +458,23 @@ impl Parser<'_> {
         self.pos = start;
         let line = self.line();
         let is_defined = g.is_sub_defined();
+        let old = g.code();
         // (the subroutine may call itself)
         if g.own_code().is_none() {
             g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
         }
-        let sub = self.sub_code(g.name.clone())?;
-        if is_defined {
-            let name = String::from_utf8_lossy(name);
-            self.note_warning(format!("Subroutine {name} redefined at {} line {line}.\n", self.file));
+        let sub = CodeRef::Perl(self.sub_code(g.name.clone())?);
+        let change = Redefinition::new(&old, &sub, &g.name, &String::from_utf8_lossy(name));
+        // (a declaration without a prototype isn't compared)
+        if let Some(text) = change.mismatch.filter(|_| is_defined || old.prototype().is_some()) {
+            self.warning(text);
         }
-        g.set_code(Some(CodeRef::Perl(sub)));
+        if is_defined {
+            let text = format!("{} at {} line {line}.\n", change.redefined, self.file);
+            let kind = if change.is_other_constant { text.as_bytes() } else { b" redefined" };
+            self.note_if(self.warnings.fixed_for_text(kind), text);
+        }
+        g.set_code(Some(sub));
         Ok(())
     }
 

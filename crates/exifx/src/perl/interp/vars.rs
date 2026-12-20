@@ -6,6 +6,7 @@ use super::{Interp, Link, Saved, R};
 use crate::engine::tag::{TagId, TagRef};
 use crate::pcat;
 use crate::perl::ast::*;
+use crate::perl::eval::Redefinition;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
@@ -638,7 +639,13 @@ impl Interp<'_> {
             Sv::Hash(_) | Sv::Table(_) => drop(g.swap_hash(Some(v.clone()))),
             Sv::Code(c) => {
                 if g.is_sub_defined() && g.code() != *c {
-                    self.warn(format!("Subroutine {} redefined", g.name))?;
+                    let change = Redefinition::new(&g.code(), c, &g.name, &g.name.to_text());
+                    if let Some(text) = change.mismatch {
+                        self.warn(text)?;
+                    }
+                    if change.is_other_constant || self.line.warnings.allow_text(b" redefined") {
+                        self.warn(change.redefined)?;
+                    }
                 }
                 g.set_code(Some(c.clone()));
             }

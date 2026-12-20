@@ -134,12 +134,55 @@ impl PerlSub {
         }
     }
 
+    /// The value of a constant (`sub PI() { 3.14 }`).
+    fn constant_value(&self) -> Option<Vec<Sv>> {
+        match &*self.state.borrow() {
+            State::Constant(l) => Some(l.clone()),
+            State::Body(b, _) if b.proto.as_ref().is_some_and(|p| p.is_empty()) => match &b.block.stmts[..] {
+                [Stmt { op: StmtOp::Expr(Expr::Const(v)), .. }] => Some(vec![v.clone()]),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The package in which the subroutine was defined.
     pub(super) fn package(&self) -> Rc<str> {
         match self.code() {
             Ok(SubCode::Body(b, _)) => b.package.clone(),
             _ => "main".into(),
         }
+    }
+}
+
+/// What Perl says if a subroutine replaces another one.
+pub(super) struct Redefinition {
+    /// The message about different prototypes.
+    pub mismatch: Option<String>,
+    /// The message about the new definition.
+    pub redefined: String,
+    /// The value of a constant changes. Otherwise Perl gives the second message only if warnings are enabled.
+    pub is_other_constant: bool,
+}
+
+impl Redefinition {
+    /// The new subroutine has the given full name. `name` is the one for the second message.
+    pub fn new(old: &CodeRef, new: &CodeRef, full: &PStr, name: &str) -> Redefinition {
+        let (old_proto, proto) = (old.prototype(), new.prototype());
+        let mismatch = (old_proto != proto).then(|| {
+            let old = old_proto.map_or(": none".into(), |p| format!(" ({p})"));
+            let new = proto.map_or("none".into(), |p| format!("({p})"));
+            format!("Prototype mismatch: sub {full}{old} vs {new}")
+        });
+        let value = |c: &CodeRef| match c {
+            CodeRef::Perl(s) => s.constant_value(),
+            _ => None,
+        };
+        let text = |l: Vec<Sv>| Sv::join("\0", &l);
+        let (old, new) = (value(old).map(text), value(new).map(text));
+        let kind = if old.is_some() { "Constant subroutine" } else { "Subroutine" };
+        let is_other_constant = old.is_some() && old != new;
+        Redefinition { mismatch, redefined: format!("{kind} {name} redefined"), is_other_constant }
     }
 }
 

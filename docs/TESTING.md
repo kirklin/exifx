@@ -78,8 +78,9 @@ unusual sequences of blocks, damaged blocks, and data after the end of the image
 
 The cases in `perl_code.sh` are for the interpreter of configuration files. They evaluate the
 snippets of code in `tools/testing/snippets`, which are separated by lines with `----`, in list and
-in scalar context, and print the values, the warnings and the errors. To test other code, put it
-into a file, and compare the output of both programs:
+in scalar context, and print the values, the warnings and the errors. (Those in `files.txt` are
+whole configuration files with mistakes.) To test other code, put it into a file, and compare the
+output of both programs:
 
 ```sh
 export SNIPPETS=/tmp/code.txt
