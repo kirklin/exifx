@@ -5,12 +5,11 @@ use super::binary::{byte_order, init_order, Order};
 use super::{globals, ExifTool};
 use crate::data::{Kind, Node};
 use crate::pdata;
-use crate::perl::{utf8, PStr};
+use crate::perl::symtab;
+use crate::perl::{utf8, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-// @perl Image::ExifTool::Charset::IsUTF16 (not needed)
 
 // Flags of the character sets in `%csType`.
 
@@ -384,6 +383,72 @@ pub fn recompose(
         }
     }
     out.into()
+}
+
+/// `IsUTF16(\@chars)`: 0 if these numbers aren't valid UTF-16, 1 if they are, and 2 if there are pairs of
+/// surrogates.
+///
+/// @perl Image::ExifTool::Charset::IsUTF16
+fn is_utf16(chars: impl IntoIterator<Item = i64>) -> i64 {
+    // (none so far, or: is this the first one of a pair?)
+    let mut surrogate = None;
+    for c in chars {
+        let first = match (c & 0xfc00, surrogate) {
+            // check for invalid values in UTF-16
+            (0xfc00, _) if matches!(c, 0xfffe | 0xffff | 0xfdd0..=0xfdef) => return 0,
+            (0xfc00, _) => continue,
+            (0xdc00, Some(true)) => false,
+            (_, Some(true)) | (0xdc00, _) => return 0,
+            (0xd800, _) => true,
+            _ => continue,
+        };
+        surrogate = Some(first);
+    }
+    match surrogate {
+        None => 1,
+        Some(false) => 2,
+        Some(true) => 0,
+    }
+}
+
+/// Byte order in the arguments of a Perl function.
+fn text_order(v: Option<&Sv>) -> TextOrder {
+    match v.filter(|v| v.truthy()).map(Sv::to_pstr) {
+        None => TextOrder::Current,
+        Some(s) if s == "Unknown" => TextOrder::Unknown,
+        Some(s) if s == "MM" => TextOrder::Fixed(Order::Big),
+        Some(_) => TextOrder::Fixed(Order::Little),
+    }
+}
+
+/// The numbers in an array of Perl.
+fn numbers(v: Option<&Sv>) -> Vec<i64> {
+    match v {
+        Some(Sv::Array(a)) => a.borrow().iter().map(Sv::to_int).collect(),
+        _ => Vec::new(),
+    }
+}
+
+crate::subs! { "Image::ExifTool::Charset" =>
+    Val LoadCharset = |_, a| {
+        let name = a.first().map(Sv::to_text).unwrap_or_default();
+        load_charset(&name).map_or(Sv::Undef, |_| {
+            symtab::glob(format!("Image::ExifTool::Charset::{name}").as_bytes()).hash()
+        })
+    };
+    Val IsUTF16 = |_, a| is_utf16(numbers(a.first())).into();
+    Val Decompose = |et, a| {
+        let et = a.first().is_some_and(Sv::truthy).then_some(et);
+        let text = a.get(1).map(Sv::to_pstr).unwrap_or_default();
+        let charset = a.get(2).map(Sv::to_text).unwrap_or_default();
+        Sv::list(decompose(et, &text, &charset, text_order(a.get(3))).into_iter().map(|c| i64::from(c).into()).collect())
+    };
+    Val Recompose = |et, a| {
+        let et = a.first().is_some_and(Sv::truthy).then_some(et);
+        let chars: Vec<u32> = numbers(a.get(1)).into_iter().map(|c| c as u32).collect();
+        let charset = a.get(2).filter(|c| c.truthy()).map(Sv::to_text);
+        recompose(et, &chars, charset.as_deref(), text_order(a.get(3))).into()
+    };
 }
 
 /// Number of bytes for a character that starts with this byte in the UTF-8 of Perl, which
@@ -867,6 +932,32 @@ mod tests {
         assert_eq!(unpack_utf8(&hex("e08080")), [0]);
         assert_eq!(recompose(None, &[0x41, 0, 0x42], None, None), "A");
         assert_eq!(recompose(None, &[0x41, 0, 0x42], Some("UCS2"), Order::Little), hex("410000004200"));
+    }
+
+    /// (expected values are from ExifTool)
+    #[test]
+    fn numbers_that_are_utf16() {
+        let check = |chars: &[i64]| is_utf16(chars.iter().copied());
+        for chars in [&[][..], &[0x41, 0xe9], &[0xfdf0]] {
+            assert_eq!(check(chars), 1, "{chars:x?}");
+        }
+        for chars in [&[0xd83d, 0xde00][..], &[0xd83d, 0xde00, 0x41, 0xd83d, 0xde00]] {
+            assert_eq!(check(chars), 2, "{chars:x?}");
+        }
+        let wrong: [&[i64]; 9] = [
+            &[0xd83d],
+            &[0xde00],
+            &[0xd83d, 0x41],
+            &[0xd83d, 0xde00, 0xde00],
+            &[0xd83d, 0xd83d, 0xde00],
+            &[0xfffe],
+            &[0xffff],
+            &[0xfdd0],
+            &[0xd83d, 0xde00, 0x41, 0xde00],
+        ];
+        for chars in wrong {
+            assert_eq!(check(chars), 0, "{chars:x?}");
+        }
     }
 
     #[test]

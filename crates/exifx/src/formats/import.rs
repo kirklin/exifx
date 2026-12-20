@@ -2,12 +2,25 @@
 //! Import CSV and JSON database files (`Import.pm`).
 
 crate::subs! { "Image::ExifTool::Import" =>
+    Val ReadCSV = |et, a| import(et, a, "CSV", read_csv);
+    Val ReadJSON = |et, a| import(et, a, "JSON", |raf, database, missing, charset| {
+        read_json(raf, database, missing, charset.map(String::from_utf8_lossy).as_deref())
+    });
+    Val ReadJSONObject = |_, a| {
+        let raf = a.first().and_then(raf::from_perl);
+        let data = a.get(1).filter(|v| v.is_ref()).map(Sv::data).unwrap_or_default();
+        Json { raf: raf.as_ref(), data, pos: None }.read_object(0).unwrap_or_default()
+    };
+    Val ToUTF8 = |_, a| to_utf8(a.first().map_or(0, Sv::to_int) as u32).into();
 }
 
 use super::xmp::decode_base64;
 use crate::engine::charset::{recompose, TextOrder};
-use crate::engine::raf::Raf;
+use crate::engine::files::Mode;
+use crate::engine::raf::{self, Raf};
 use crate::engine::table::require;
+use crate::engine::ExifTool;
+use crate::perl::objects::handle_of;
 use crate::perl::{self, Hv, PStr, Sv};
 use crate::rx;
 use std::cell::RefCell;
@@ -22,6 +35,44 @@ const MAX_DEPTH: usize = 1000;
 
 /// Amount of data to read from a file at a time.
 const CHUNK: i64 = 65536;
+
+/// `ReadCSV` and `ReadJSON` for Perl code: the file is a name, a file handle, an object of
+/// File::RandomAccess or, for JSON, a reference to the data. Returns undef, or a message with the
+/// name of the file.
+fn import(
+    et: &mut ExifTool,
+    a: &[Sv],
+    kind: &str,
+    read: impl Fn(&Raf, &mut Hv, Option<&[u8]>, Option<&[u8]>) -> Result<(), PStr>,
+) -> Sv {
+    let file = a.first().cloned().unwrap_or_default();
+    let usual_name = format!("{kind} file");
+    let is_open = matches!(file, Sv::Raf(_)) || file.is_ref() && handle_of(&file).is_some();
+    let (raf, name) = if is_open {
+        (raf::from_perl(&file), usual_name.as_str().into())
+    } else if file.is_ref() && kind == "JSON" {
+        (raf::from_perl(&file), "JSON in memory".into())
+    } else {
+        let name = file.to_pstr();
+        (et.open(&name, Mode::Read).ok().map(Raf::from_file), name)
+    };
+    let Some(raf) = raf else {
+        return Sv::from([b"Error opening ", kind.as_bytes(), b" file '", &name[..], b"'"].concat());
+    };
+    let arg = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_pstr);
+    let (missing, option) = (arg(2), arg(3));
+    let mut unused = Hv::new();
+    let result = match a.get(1) {
+        Some(Sv::Hash(database)) => read(&raf, &mut database.borrow_mut(), missing.as_deref(), option.as_deref()),
+        _ => read(&raf, &mut unused, missing.as_deref(), option.as_deref()),
+    };
+    let Err(message) = result else { return Sv::Undef };
+    // the functions use the usual name
+    match message.windows(usual_name.len()).rposition(|w| w == usual_name.as_bytes()) {
+        Some(i) => Sv::from([&message[..i], &name, &message[i + usual_name.len()..]].concat()),
+        None => message.into(),
+    }
+}
 
 /// `ReadCSV($file, \%database, $missingValue, $delim)`: read a CSV file into a database
 /// with a hash of tags for each `SourceFile`, which has the names of the tags in the order

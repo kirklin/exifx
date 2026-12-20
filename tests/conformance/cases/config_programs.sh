@@ -14,6 +14,10 @@ exiftool -config internal_files.config -ver; echo $?
 cp $TOOLS/configs/show.pl $TOOLS/configs/internal_write.config $IMAGES/Canon.jpg .
 exiftool -config internal_write.config -ver; echo $?
 
+### reading-csv-and-json-files
+cp $TOOLS/configs/show.pl $TOOLS/configs/csv_json.config .
+exiftool -config csv_json.config -ver; echo $?
+
 ### random-access
 cp $TOOLS/configs/show.pl $TOOLS/configs/random_access.config $IMAGES/Canon.jpg .
 exiftool -config random_access.config -ver; echo $?

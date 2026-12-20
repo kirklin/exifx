@@ -41,3 +41,6 @@ for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
     $read -v3 "-Check$n=$value" -o /dev/null "$IMAGES/Writer.jpg" 2>&1 | grep Check
   done
 done
+
+### charsets
+exiftool -config $TOOLS/functions/charsets.config -ver; echo $?
