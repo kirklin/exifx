@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Runs the program, for what can't be tested by comparing its output with that of ExifTool:
+//! signals, broken pipes and sessions where the next command depends on the previous answer.
+//! (All other tests of the command line are in `tests/conformance/cases`.)
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+
+/// The program with these arguments, without a configuration file of the user.
+fn exifx(args: &[&str]) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_exifx"));
+    cmd.args(["-config", ""]).args(args);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd
+}
+
+fn run(args: &[&str]) -> Output {
+    exifx(args).output().unwrap()
+}
+
+/// A new directory that is deleted at the end of the test.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("exifx-cli-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn file(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().into()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Read the output up to the line `end`.
+fn read_until(out: &mut impl BufRead, end: &str) -> String {
+    let mut text = String::new();
+    while !text.ends_with(end) && out.read_line(&mut text).unwrap() > 0 {}
+    text
+}
+
+#[test]
+fn version_and_status() {
+    let out = run(&["-ver"]);
+    assert_eq!(out.stdout, b"13.69\n");
+    assert_eq!(out.status.code(), Some(0));
+    let out = run(&["/no/such/file.jpg"]);
+    assert_eq!(out.stdout, b"");
+    assert_eq!(out.stderr, b"Error: File not found - /no/such/file.jpg\n");
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn session_through_a_pipe() {
+    let dir = Dir::new("session");
+    let file = dir.file("a.txt", "one line\n");
+    let mut child = exifx(&["-stay_open", "True", "-@", "-"]).stdin(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    // the answer must arrive before the next command is sent
+    for number in ["", "17"] {
+        write!(input, "-s3\n-FileType\n-LineCount\n{file}\n-execute{number}\n").unwrap();
+        let ready = format!("{{ready{number}}}\n");
+        assert_eq!(read_until(&mut output, &ready), format!("TXT\n1\n{ready}"));
+    }
+    write!(input, "-stay_open\nFalse\n").unwrap();
+    let mut rest = String::new();
+    output.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "");
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    fn send(child: &Child, signal: libc::c_int) {
+        // SAFETY: this is a process that was started here and hasn't been waited for
+        assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, signal) }, 0);
+    }
+
+    /// Wait for the end of a process. (It is stopped if this takes too long.)
+    fn finish(mut child: Child) -> Output {
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                let _ = child.kill();
+                panic!("the program goes on");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn broken_pipe_ends_the_program_silently() {
+        let mut child = exifx(&["-listx"]).spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut [0; 10]).unwrap();
+        drop(out);
+        let out = finish(child);
+        assert_eq!(out.status.signal(), Some(libc::SIGPIPE));
+        assert_eq!(out.stderr, b"");
+    }
+
+    #[test]
+    fn signals_while_waiting_for_arguments() {
+        let dir = Dir::new("signals");
+        let args = dir.file("args", "-ver\n-execute\n");
+        let mut child = exifx(&["-stay_open", "1", "-@", &args]).spawn().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        assert_eq!(read_until(&mut output, "{ready}\n"), "13.69\n{ready}\n");
+        // this signal only ends the pause between two attempts to read more arguments
+        for _ in 0..3 {
+            send(&child, libc::SIGCONT);
+        }
+        let mut file = std::fs::OpenOptions::new().append(true).open(&args).unwrap();
+        write!(file, "-ver\n-execute2\n").unwrap();
+        send(&child, libc::SIGCONT);
+        assert_eq!(read_until(&mut output, "{ready2}\n"), "13.69\n{ready2}\n");
+        send(&child, libc::SIGINT);
+        let out = finish(child);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(out.stderr, b"");
+    }
+}

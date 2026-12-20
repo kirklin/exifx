@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Everything the program tells about itself: usage, version, and lists of tags, groups, file
+//! Everything the program tells about itself: manual, version, and lists of tags, groups, file
 //! types and options.
 
 use super::args::Parser;
 use super::bytes::cat;
+use super::signals;
 use super::state::Command;
 use crate::data::Node;
 use crate::engine::out::OutFile;
@@ -42,14 +43,12 @@ fn page(text: &str) -> bool {
         };
         shell.args([if cfg!(windows) { "/C" } else { "-c" }, &pager]);
         let Ok(mut child) = shell.stdin(process::Stdio::piped()).stderr(process::Stdio::null()).spawn() else { continue };
-        // the pager may end before it has read everything
-        #[cfg(unix)]
-        unsafe {
-            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        }
-        let _ = child.stdin.take().map(|mut pipe| pipe.write_all(text.as_bytes()));
+        let status = signals::ignore_during(|| {
+            let _ = child.stdin.take().map(|mut pipe| pipe.write_all(text.as_bytes()));
+            child.wait()
+        });
         // (the shell returns 127 if it doesn't find the command)
-        if child.wait().is_ok_and(|status| !matches!(status.code(), Some(127 | 9009))) {
+        if status.is_ok_and(|status| !matches!(status.code(), Some(127 | 9009))) {
             return true;
         }
     }

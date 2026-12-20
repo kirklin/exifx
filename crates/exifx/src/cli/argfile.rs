@@ -5,6 +5,7 @@
 use super::args::unescape;
 use super::bytes::{is_space, is_word, split_digits, trim_newline};
 use super::messages::print_stderr;
+use super::signals;
 use super::state::{App, StayOpen, StayOpenState};
 use crate::perl::PStr;
 use std::fs::File;
@@ -188,7 +189,7 @@ impl App {
                     return false;
                 }
                 // read() didn't wait (when reading from a file), so try again after a short time
-                Ok(0) => std::thread::sleep(Duration::from_millis(10)),
+                Ok(0) => signals::wait(Duration::from_millis(10)),
                 Ok(n) => {
                     self.stay_open.buf.extend_from_slice(&block[..n]);
                     return true;

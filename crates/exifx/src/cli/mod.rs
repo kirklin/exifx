@@ -8,7 +8,7 @@
 //!
 //! - [`argfile`] and [`args`]: read the arguments, and set the fields of [`state::Command`] and
 //!   the options of the ExifTool object.
-//! - [`help`]: lists, version and usage.
+//! - [`help`]: manual, version and lists.
 //! - [`setup`]: check the combination of options and set what depends on more than one.
 //! - [`files`]: go through the files and directories.
 //! - [`read`], [`condition`], [`diff`], [`output`] and [`print_format`]: read a file and print
@@ -35,6 +35,7 @@ mod setup;
 mod signals;
 mod state;
 mod summary;
+mod terminal;
 mod write;
 
 use crate::engine::files::path_bytes;
@@ -43,7 +44,6 @@ use crate::engine::ExifTool;
 use crate::perl::PStr;
 use messages::print_stderr;
 use state::{App, Command, Step};
-use std::io::BufRead;
 
 /// Stack size of the thread that does all the work. (Structures in files may be nested deeply.)
 const STACK_SIZE: usize = 256 << 20;
@@ -60,8 +60,11 @@ pub fn start(args: Vec<PStr>) -> i32 {
     let args: Vec<Vec<u8>> = args.into_iter().map(|a| a.to_vec()).collect();
     let run_all = move || run(args.into_iter().map(PStr::from).collect());
     match std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run_all) {
-        // (the reason for a panic outside of the processing of a file has been printed)
-        Ok(thread) => thread.join().unwrap_or(1),
+        Ok(thread) => {
+            signals::leave_to_worker();
+            // (the reason for a panic outside of the processing of a file has been printed)
+            thread.join().unwrap_or(1)
+        }
         Err(e) => {
             print_stderr(format!("Error starting: {e}\n"));
             1
@@ -143,8 +146,7 @@ impl App {
     fn exit(&self) -> i32 {
         OutFile::stdout().flush();
         if self.pause {
-            print_stderr("-- press RETURN --\n");
-            let _ = std::io::stdin().lock().read_line(&mut String::new());
+            terminal::wait_for_key();
         }
         self.exit_status
     }

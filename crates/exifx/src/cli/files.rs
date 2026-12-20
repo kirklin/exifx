@@ -5,11 +5,12 @@ use super::bytes::cat;
 use super::condition;
 use super::names::{self, clean_filename, filename_sprintf, parent_dir, TagParts};
 use super::state::{Binary, Command, Writable};
+use crate::engine::charset::is_utf8;
 use crate::engine::files::{path, path_bytes, split_file_name, Mode};
 use crate::engine::filetype::{can_write, get_file_type};
 use crate::engine::out::OutFile;
 use crate::engine::{table, ExifTool};
-use crate::perl::PStr;
+use crate::perl::{PStr, Sv};
 use std::io::Read;
 
 /// What happened to a file, for the lists of the `-efile` option.
@@ -138,13 +139,18 @@ impl Command {
         let charset = et.option("CharsetFileName");
         let mut dir = dir.clone();
         // recode as UTF-8 if necessary
-        let is_utf8 = charset.truthy();
+        let mut is_utf8 = charset.truthy();
         if is_utf8 && !charset.str_eq("UTF8") {
             dir = et.decode_to(&dir, Some(&charset.to_text()), None, Some("UTF8"), None);
             et.set_option("CharsetFileName", "UTF8"); // now using UTF8
         }
         if self.ignore.contains(&dir) {
             return;
+        }
+        if cfg!(windows) && self.check_utf8(&dir, &charset) {
+            // (file names are always Unicode on Windows)
+            et.set_option("CharsetFileName", "UTF8");
+            is_utf8 = true;
         }
         let Some(files) = read_dir(&dir) else {
             self.warn(cat!["Error opening directory ", dir, "\n"]);
@@ -192,6 +198,19 @@ impl Command {
         }
         self.count.dirs += 1;
         et.set_option("CharsetFileName", charset); // restore original setting
+    }
+
+    /// Is this file name valid UTF-8? Prints a warning if it isn't.
+    ///
+    /// @perl main::CheckUTF8
+    fn check_utf8(&mut self, file: &PStr, charset: &Sv) -> bool {
+        let is_valid = is_utf8(file, false) >= 0;
+        if !is_valid && charset.truthy() {
+            self.warn(cat!["Invalid filename encoding for ", file, "\n"]);
+        } else if !is_valid && charset.is_undef() {
+            self.warn_once("FileName encoding not specified.  Use \"-charset FileName=CHARSET\"\n");
+        }
+        is_valid
     }
 
     fn is_ignored_dir(&self, name: &PStr, full: &PStr) -> bool {

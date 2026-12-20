@@ -40,14 +40,16 @@ pub fn remove_temporary_files() {
     }
 }
 
-pub use unix::{install, Critical};
+pub use unix::{ignore_during, install, leave_to_worker, wait, Critical};
 
 #[cfg(unix)]
 mod unix {
     use crate::perl::PStr;
     use std::ffi::{c_char, c_int, CString};
+    use std::mem::MaybeUninit;
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::SeqCst};
+    use std::time::Duration;
 
     /// Names of the temporary files as C strings for the signal handler.
     static NAMES: [AtomicPtr<c_char>; 2] = [AtomicPtr::new(null_mut()), AtomicPtr::new(null_mut())];
@@ -59,11 +61,48 @@ mod unix {
     /// Set up the signals as in the script: a broken pipe ends the program silently, and
     /// Ctrl-C removes temporary files first.
     pub fn install() {
-        // SAFETY: SIG_DFL and a function with the right signature are valid handlers
+        // SAFETY: SIG_DFL and functions with the right signature are valid handlers
         unsafe {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
             libc::signal(libc::SIGINT, on_interrupt as extern "C" fn(c_int) as libc::sighandler_t);
+            libc::signal(libc::SIGCONT, on_continue as extern "C" fn(c_int) as libc::sighandler_t);
         }
+    }
+
+    /// Write to another program that has been started, and wait for its end. Meanwhile, Ctrl-C is
+    /// only for the other program, and it isn't fatal if it doesn't read everything.
+    pub fn ignore_during<R>(f: impl FnOnce() -> R) -> R {
+        // SAFETY: SIG_IGN is a valid handler
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
+        let result = f();
+        install();
+        result
+    }
+
+    /// A signal without effect, except that it ends a call of [`wait`].
+    ///
+    /// @perl main::SigCont
+    extern "C" fn on_continue(_: c_int) {}
+
+    /// Don't receive this signal in the current thread any more, but only in the one that waits.
+    pub fn leave_to_worker() {
+        let mut set = MaybeUninit::uninit();
+        // SAFETY: sigemptyset initializes the set
+        unsafe {
+            libc::sigemptyset(set.as_mut_ptr());
+            libc::sigaddset(set.as_mut_ptr(), libc::SIGCONT);
+            libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), null_mut());
+        }
+    }
+
+    /// Wait for a short time. This ends early if a CONT signal is received.
+    pub fn wait(time: Duration) {
+        let time = libc::timespec { tv_sec: 0, tv_nsec: time.subsec_nanos() as _ };
+        // SAFETY: the pointer is valid. (thread::sleep would go on after a signal.)
+        unsafe { libc::nanosleep(&time, null_mut()) };
     }
 
     /// Only functions that are safe in a signal handler may be called here.
@@ -119,6 +158,16 @@ mod unix {
     use crate::perl::PStr;
 
     pub fn install() {}
+
+    pub fn ignore_during<R>(f: impl FnOnce() -> R) -> R {
+        f()
+    }
+
+    pub fn leave_to_worker() {}
+
+    pub fn wait(time: std::time::Duration) {
+        std::thread::sleep(time);
+    }
 
     pub fn set_name(_: usize, _: Option<&PStr>) {}
 

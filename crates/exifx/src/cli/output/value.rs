@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Converting values for printing, and comparing them.
 
+use crate::cli::args::load_module;
 use crate::cli::bytes::{cat, trim_end};
 use crate::cli::state::{Binary, Command, Html};
 use crate::engine::charset::is_utf8;
@@ -132,7 +133,10 @@ impl Command {
     /// @perl main::Printable
     pub fn printable(&self, et: &mut ExifTool, val: &Sv) -> PStr {
         let text = match val {
-            v if v.is_ref() && self.structured => crate::formats::xmp_struct::serialize_struct(et, v),
+            v if v.is_ref() && self.structured => {
+                load_module("XMP");
+                crate::formats::xmp_struct::serialize_struct(et, v)
+            }
             Sv::Array(l) => join(&self.list_sep, &l.borrow()),
             Sv::Ref(_) => format!("(Binary data {} bytes)", val.data_len()).into(),
             v => v.to_pstr(),

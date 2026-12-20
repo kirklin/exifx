@@ -2,7 +2,7 @@
 //! What follows the arguments: check the combination of options, and set everything that depends
 //! on more than one of them.
 
-use super::args::Parsed;
+use super::args::{load_module, Parsed};
 use super::bytes::cat;
 use super::names::{abs_path, clean_filename};
 use super::read::image_info;
@@ -170,6 +170,9 @@ impl Command {
                 self.warn("The -csv option has no effect when -p is used\n");
                 self.csv = None;
             }
+            if self.charset.is_some() {
+                load_module("XMP");
+            }
         }
         if self.plot.is_some() {
             if let Some(format) = self.text_out.format.take() {
@@ -228,6 +231,7 @@ impl Command {
             et.set_option("List", 1);
             plot.settings(&et.option("Plot"));
         } else if self.xml {
+            load_module("XMP"); // for EscapeXML()
             // switch to UTF-8 if we don't have a standard encoding name
             let charset = et.options.charset.to_text();
             let known = XML_CHARSETS.iter().find(|(name, _)| *name == charset);

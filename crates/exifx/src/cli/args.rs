@@ -3,7 +3,7 @@
 //! second does what depends on them, like loading files and printing lists.
 
 use super::bytes::{cat, find, is_word, number, replace, split_digits, strip_prefix_nocase};
-use super::glob::glob;
+use super::glob::{find_file_windows, glob};
 use super::names::{clean_filename, has_name_codes, has_tag_codes, has_wildcards, is_module_name};
 use super::print_format::requested_tags;
 use super::state::*;
@@ -11,6 +11,7 @@ use crate::engine::files::Mode;
 use crate::engine::out::OutFile;
 use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
+use crate::perl::eval::{self, Vars};
 use crate::perl::{catch_warnings, PStr, Sv};
 use crate::rx;
 use crate::write::writer::{SetArg, SetOpts};
@@ -208,13 +209,33 @@ impl<'a> Parser<'a> {
             self.next_pass.push(arg);
         } else if cfg!(windows) && has_wildcards(&arg) {
             // (the shell doesn't replace wildcards on Windows)
-            self.cmd.files.extend(glob(&arg));
+            let files = self.find_files(&arg);
+            self.cmd.files.extend(files);
             self.cmd.used_wildcards = true;
         } else {
             self.cmd.src_stdin |= arg == "-";
             self.cmd.files.push(arg);
         }
         Ok(())
+    }
+
+    /// Names of the files that match a pattern.
+    fn find_files(&mut self, pattern: &PStr) -> Vec<PStr> {
+        if !cfg!(windows) {
+            return glob(pattern);
+        }
+        let mut pattern = pattern.clone();
+        let charset = self.et.option("CharsetFileName");
+        if charset.truthy() && !charset.str_eq("UTF8") {
+            pattern = self.et.decode_to(&pattern, Some(&charset.to_text()), None, Some("UTF8"), None);
+        }
+        let pattern = clean_filename(pattern); // use forward slashes
+        let Some(files) = find_file_windows(&pattern) else {
+            self.cmd.warn("Wildcards don't work in the directory specification\n");
+            return Vec::new();
+        };
+        self.cmd.utf8_names.extend(files.iter().cloned());
+        files
     }
 
     /// Process an argument again in the second pass. Returns true if this is the first pass.
@@ -323,6 +344,7 @@ impl<'a> Parser<'a> {
                     self.cmd.csv = Some(Database::Csv);
                 } else {
                     self.structured(Some(Json::Json), false);
+                    load_module("XMP"); // for FixUTF8()
                 }
             }
             ("csv" | "j" | "J" | "json", "", _) if rest.starts_with(b"=") || rest.starts_with(b"+=") => {
@@ -345,7 +367,10 @@ impl<'a> Parser<'a> {
             ("list_dir", "", b"") => self.cmd.list_dir = true,
             ("e" | "-composite", "", b"") => self.set("Composite", 0),
             ("-e" | "composite", "", b"") => self.set("Composite", 1),
-            ("E" | "escapehtml" | "eh", "", b"") => self.cmd.escape_html = true,
+            ("E" | "escapehtml" | "eh", "", b"") => {
+                load_module("HTML");
+                self.cmd.escape_html = true;
+            }
             ("ec" | "escapec", "", b"") => self.cmd.escape_c = true,
             ("ex" | "escapexml", "", b"") => self.cmd.escape_xml = true,
             ("echo", _, b"") if num.len() <= 1 => self.echo(value(1)),
@@ -391,6 +416,7 @@ impl<'a> Parser<'a> {
             }
             ("geotag", "", b"") => return self.geotag(),
             ("h" | "htmlformat", "", b"") => {
+                load_module("HTML");
                 self.structured(None, false);
                 self.cmd.html = Html::Table;
                 self.cmd.escape_html = true;
@@ -433,7 +459,10 @@ impl<'a> Parser<'a> {
             }
             ("overwrite_original", "", b"") => self.cmd.w.overwrite = Overwrite::Replace,
             ("overwrite_original_in_place", "", b"") => self.cmd.w.overwrite = Overwrite::InPlace,
-            ("plot", "", b"") => self.cmd.plot = Some(Box::default()),
+            ("plot", "", b"") => {
+                load_module("Plot");
+                self.cmd.plot = Some(Box::default());
+            }
             ("p" | "printformat", "", b"" | b"-") => {
                 let fmt = self.next_arg();
                 if self.pass == 0 {
@@ -671,6 +700,7 @@ impl<'a> Parser<'a> {
         if self.cmd.verbose() != 0 {
             self.cmd.say(cat!["Reading ", db.name(), " file ", file, "\n"]);
         }
+        load_module("Import");
         let missing = self.cmd.force_print.clone();
         let result = match self.et.open_raf(&file) {
             Ok(raf) => match db {
@@ -753,7 +783,7 @@ impl<'a> Parser<'a> {
         };
         // allow wildcards in file name
         if has_wildcards(&file) {
-            let mut files = glob(&file);
+            let mut files = self.find_files(&file);
             let Some(last) = files.pop() else {
                 return self.fail("No matching file found for -geotag option\n");
             };
@@ -914,13 +944,16 @@ impl<'a> Parser<'a> {
         if !is_module_name(&module) {
             return self.fail(cat!["Invalid module name: ", module, "\n"]);
         }
-        let name = module.to_text();
-        let name = name.strip_prefix("Image::ExifTool::").unwrap_or(&name);
-        // (all modules are built in)
-        if !crate::pdata!("module/package").contains(format!("{name}.pm")) {
+        let et = &mut *self.et;
+        let names = [cat!["Image::ExifTool::", module], module.to_vec(), cat!["'", module, "'"]];
+        let mut load = |name: &Vec<u8>| {
+            let code = PStr::from(cat!["require ", name]);
+            let result = eval::compile_cached(&code).and_then(|p| eval::run(et, &p, &mut Vars::new()));
+            result.is_ok_and(|v| v.truthy())
+        };
+        if !catch_warnings(|| names.iter().any(&mut load)) {
             return self.fail(cat!["Error using module ", module, "\n"]);
         }
-        table::require(&format!("Image::ExifTool::{name}"));
         Ok(())
     }
 
@@ -1108,6 +1141,12 @@ impl<'a> Parser<'a> {
         self.print_tags(name, group.as_ref());
         Ok(())
     }
+}
+
+/// Load a module where the script does. (The order of Composite tags depends on the modules that
+/// have been loaded.)
+pub fn load_module(name: &str) {
+    table::require(&format!("Image::ExifTool::{name}"));
 }
 
 /// Split "TAG=VALUE" or "TAG<=FILE". Returns the value or file name, and whether it is a file
