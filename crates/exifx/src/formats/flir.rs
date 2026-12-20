@@ -136,17 +136,17 @@ fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             let info = TagInfo::new(id(name));
             let first = tags.entry(format!("Meas1{name}").as_str());
             info.set_print_conv(first.as_ref().and_then(|e| e.single()).and_then(|t| t.print_conv()));
-            add_tag_to_table(tags, &id(name), info, false);
+            add_tag_to_table(tags, id(name), info, false);
         }
         let at = |start: i64, size: i64| Parms { data_pos: dir.data_pos, ..Parms::at(&data, start, size) };
         // extract measurement tool type
-        et.handle_tag_with(tags, &id("Type"), Sv::Undef, at(pos + 0x0a, 2));
+        et.handle_tag_with(tags, id("Type"), Sv::Undef, at(pos + 0x0a, 2));
         let label = pos + 0x24 + coord_len;
         if label > end {
             break;
         }
         // extract measurement parameters
-        et.handle_tag_with(tags, &id("Params"), Sv::Undef, at(pos + 0x24, coord_len));
+        et.handle_tag_with(tags, id("Params"), Sv::Undef, at(pos + 0x24, coord_len));
         // extract label (sometimes-null-terminated Unicode)
         // FLIR Tools v2.0 for Mac doesn't properly null-terminate these strings,
         // so end the string at any funny character
@@ -154,7 +154,7 @@ fn process_meas_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         let chars: Vec<u32> = chars.take_while(|c| (0x20..=0x7f).contains(c)).collect();
         // convert to the ExifTool character set
         let val = recompose(Some(et), &chars, None, TextOrder::Current);
-        et.handle_tag_with(tags, &id("Label"), val, at(label, 2 * chars.len() as i64));
+        et.handle_tag_with(tags, id("Label"), val, at(label, 2 * chars.len() as i64));
         pos += len; // step to next record
     }
     1

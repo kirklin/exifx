@@ -1,18 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// (being ported by "makernotes")
 //! Port of `Panasonic.pm`.
 
+use super::exif::ifd::process_exif;
 use super::maker_notes::get_value_blocks;
-use crate::engine::binary::{byte_order, get16u, set_order, toggle_byte_order};
+use crate::engine::binary::{byte_order, get16u, get32u, put16, set_byte_order, set_order, toggle_byte_order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::get_tag_table;
+use crate::engine::table::{get_tag_table, Table};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::perl::{num, PStr, Sv};
 use crate::write::exif::rebuild_maker_notes;
+use crate::{pdata, rx};
 
 /// Size of the header of Leica maker notes ("LEICA\0" and two bytes).
 const LEICA_HEADER: i64 = 8;
+
+// ---- conversions -----------------------------------------------------------------------
+
+/// Inverse conversion for Leica M9 lens codes. The result is undef if the value isn't valid.
+///
+/// @perl Image::ExifTool::Panasonic::LensTypeConvInv
+fn lens_type_conv_inv(val: &Sv) -> Sv {
+    let text = val.to_pstr();
+    let two = Sv::from(2);
+    if let Some(m) = rx!(r"^(\d+) (\d+)$").captures(&text) {
+        let bits = num::bitop(b'&', &m.pstr(2).into(), &3.into());
+        return num::add(&num::shl(&m.pstr(1).into(), &two), &bits);
+    }
+    if !rx!(r"^\d+$").is_match(&text) {
+        return Sv::Undef;
+    }
+    match pdata!("Panasonic.pm/frameSelectorBits").lookup(&text) {
+        Some(bits) => num::bitop(b'|', &num::shl(&text.into(), &two), &bits.to_int().into()),
+        None => Sv::Undef,
+    }
+}
+
+/// Convert Leica Kelvin white balance, or do the inverse conversion. The result is undef if
+/// the value isn't valid.
+///
+/// @perl Image::ExifTool::Panasonic::WhiteBalanceConv
+fn white_balance_conv(val: &Sv, inverse: bool) -> Sv {
+    const KELVIN: i64 = 0x8000;
+    if inverse {
+        let digits = rx!(r"(\d+)").captures(&val.to_pstr()).map(|m| Sv::from(m.pstr(1)));
+        return digits.map_or(Sv::Undef, |n| num::add(&n, &KELVIN.into()));
+    }
+    if val.to_num() > KELVIN as f64 {
+        return format!("{} Kelvin", num::sub(val, &KELVIN.into()).to_text()).into();
+    }
+    Sv::Undef
+}
+
+// ---- directories ----------------------------------------------------------------------------
+
+/// Process Leica makernotes in LEIC atom of MP4 videos (Leica T and X Vario).
+///
+/// @perl Image::ExifTool::Panasonic::ProcessLeicaLEIC
+fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+    let mut data = dir.data();
+    let start = dir.start();
+    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
+    if len < 6 {
+        return 0;
+    }
+    set_byte_order("II");
+    let entries = get16u(&data, start);
+    let size = get32u(&data, start + 2);
+    if !(1..=255).contains(&entries) || size < entries * 12 || size + 6 > len {
+        return 0;
+    }
+    // the Leica programmers want to make things difficult, so they store
+    // the entry count before the directory size, making it impossible to
+    // process as a standard TIFF IFD without a bit of reorganization...
+    let mut bytes = data.into_vec();
+    put16(entries, &mut bytes, start + 4);
+    data = bytes.into();
+    let mut d = DirInfo {
+        data_pt: Some(data),
+        dir_start: Some(start + 4),
+        dir_len: Some(size - 4),
+        data_pos: Some(dir.data_pos.unwrap_or(0) - start),
+        base: Some(dir.base.unwrap_or(0) + start),
+        ..dir.clone()
+    };
+    process_exif(et, &mut d, tags)
+}
+
+// ---- trailer ----------------------------------------------------------------------------------
 
 /// Process MakerNote trailer written by Leica S2 (and M Typ 240). The trailer is described by
 /// `leica_trailer` of the writing state. This may be called twice for a file: first with
@@ -133,7 +207,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
             if val.is_none() && len > 4 {
                 et.warn("Error rebuilding maker notes (may be corrupt)");
             }
-            let key = et.found_tag(&tag, Sv::bin(val.unwrap_or(data)));
+            let key = et.found_tag(&tag, val.unwrap_or(data));
             let fixup = et.w.maker_note_fixup.take();
             if let Some(key) = key {
                 et.set_group(&key, "ExifIFD");
@@ -187,4 +261,28 @@ fn leica_base(et: &mut ExifTool, data: &PStr, pos: i64, dir_start: i64, start: i
 }
 
 crate::subs! { "Image::ExifTool::Panasonic" =>
+    Val LensTypeConvInv = |_, a| lens_type_conv_inv(&a[0]);
+    Val WhiteBalanceConv = |_, a| white_balance_conv(&a[0], a.get(1).is_some_and(Sv::truthy));
+    Process ProcessLeicaLEIC = process_leica_leic;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "regular expressions aren't implemented yet"]
+    fn conversions() {
+        let lens = |v: &str| lens_type_conv_inv(&v.into()).to_text();
+        assert_eq!(lens("6 0"), "24");
+        assert_eq!(lens("51 7"), "207");
+        assert_eq!(lens("5"), "23");
+        assert!(lens_type_conv_inv(&"12345".into()).is_undef());
+        assert!(lens_type_conv_inv(&"5 x".into()).is_undef());
+        let balance = |v: &str, inverse| white_balance_conv(&v.into(), inverse).to_text();
+        assert_eq!(balance("38368", false), "5600 Kelvin");
+        assert_eq!(balance("5600 Kelvin", true), "38368");
+        assert!(white_balance_conv(&"32768".into(), false).is_undef());
+        assert!(white_balance_conv(&"Auto".into(), true).is_undef());
+    }
 }
