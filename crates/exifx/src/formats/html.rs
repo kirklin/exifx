@@ -12,3 +12,10 @@ use crate::perl::PStr;
 pub fn escape_html(s: &PStr) -> PStr {
     s.clone() // TODO(port)
 }
+
+/// `UnescapeHTML($str)`: convert character entities to UTF-8.
+///
+/// @perl Image::ExifTool::HTML::UnescapeHTML
+pub fn unescape_html(s: &PStr) -> PStr {
+    s.clone() // TODO(port)
+}
