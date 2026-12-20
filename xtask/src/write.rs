@@ -176,7 +176,7 @@ pub fn main(args: &[String]) -> bool {
     let started = Instant::now();
     let one = o.view && !o.numbers.is_empty();
     let mut results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
-    let random = accept_random(&o, &tests, &known, &dirs, &program, &mut results);
+    let random = accept_random(&o, &tests, &known, &dirs, &mut results);
     let time = started.elapsed();
     let r =
         Report { o: &o, tests: &tests, known: &known, results: &results, dirs: &dirs, program: &program, skipped };
@@ -453,7 +453,6 @@ fn accept_random(
     tests: &[Test],
     known: &HashMap<u64, Record>,
     dirs: &Dirs,
-    program: &Path,
     results: &mut Results,
 ) -> usize {
     /// This is slow, and pointless if something is wrong in general.
@@ -469,11 +468,13 @@ fn accept_random(
     let earlier: &Results = results;
     let is_random = util::parallel(wrong.len(), o.jobs, |n, worker| {
         let t = &tests[wrong[n]];
+        let (Some((text, files, _)), Some(k)) = (&earlier[wrong[n]], known.get(&t.key)) else { return false };
         let dir = dirs.worker(&format!("random{worker}"));
-        let own = Runner::new(dir.clone(), &|| exifx(program)).run(t, true).hashes();
-        // (if the result isn't the same as together with other tests, something is wrong with exifx)
-        let is_same = earlier[wrong[n]].as_ref().is_some_and(|(text, files, _)| (*text, *files) == own);
-        is_same && (2..14).any(|seed| Runner::new(dir.clone(), &|| run::exiftool(seed)).run(t, true).hashes() == own)
+        // (what is printed may also depend on the commands before it, as in the known result)
+        (2..14).any(|seed| {
+            let r = Runner::new(dir.clone(), &|| run::exiftool(seed)).run(t, true).hashes();
+            [k.text, r.0].contains(text) && [k.files, r.1].contains(files)
+        })
     });
     let mut count = 0;
     for (i, _) in wrong.iter().zip(is_random).filter(|(_, r)| *r) {
