@@ -256,3 +256,23 @@ exiftool -diff nosuch.jpg a.jpg; echo $?
 exiftool -diff a.jpg a.jpg; echo $?
 exiftool -diff a.jpg nosuch.jpg; echo $?
 exiftool -diff %d%f.jpg_original a.jpg; echo $?
+
+### output-json-line-break
+# (true and false are boolean values, even if there is a line break after them)
+for i in true FALSE 'true ' 'true&#xa;' 'False&#xa;' '&#xa;true' 'true&#xa;&#xa;' '12&#xa;'; do
+  exiftool -q -E "-Comment=$i" -o "$i.jpg" $IMAGES/Writer.jpg
+  exiftool -j -Comment "$i.jpg"
+  exiftool -php -Comment "$i.jpg"
+done
+
+### output-json-in-html
+# (the script doesn't set the separators if there is an option for HTML, too)
+e() { exiftool -make -orientation -exposuretime "$@" $IMAGES/Canon.jpg; }
+e -h -j
+e -h -php -G
+e -h -j -g
+e -h -j -l -D
+e -h -j -api structformat=jsonq
+e -h -X
+exiftool -h -j -struct -subject -regioninfo $IMAGES/XMP5.xmp $IMAGES/XMP.xmp
+e -htmldump -j | tail -4

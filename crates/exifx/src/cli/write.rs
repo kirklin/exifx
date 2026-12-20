@@ -460,7 +460,8 @@ impl Command {
         }
         if can_create(&out_type) != Some(true) {
             let what = if src_type.is_some() { "other types" } else { "scratch" };
-            self.warn_once(cat!["Error: Can't create ", out_type, " files from ", what, "\n"]);
+            // (the script wants to print this only once, but doesn't remember that it did)
+            self.warn(cat!["Error: Can't create ", out_type, " files from ", what, "\n"]);
             return Err(self.fail_create(et, &job.infile));
         }
         if job.file.is_empty() {

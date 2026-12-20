@@ -166,15 +166,24 @@ impl Excluded {
     }
 
     fn matches(&self, tag: &[u8]) -> bool {
+        if self.groups.is_empty() {
+            // no group specified, so match by tag name only (but the wildcards also match a part
+            // of the name with groups: "e*" is the same as "exif:all")
+            return without_groups(tag).any(|t| wildcard_match(&self.name, t));
+        }
         let groups: Vec<&[u8]> = tag.split(|&b| b == b':').collect();
         let Some((name, groups)) = groups.split_last() else { return false };
-        if self.groups.is_empty() {
-            // no group specified, so match by tag name only
-            return wildcard_match(&self.name, name);
-        }
         // tag name must match, and each specified group name must match a group of the entry
         wildcard_match(&self.name, name) && self.groups.iter().all(|e| groups.iter().any(|g| wildcard_match(e, g)))
     }
+}
+
+/// A tag with all of its groups, without the first one, without the first two, and so on.
+fn without_groups(tag: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::successors(Some(tag), |tag| {
+        let i = tag.iter().position(|&b| b == b':').filter(|&i| i > 0)?;
+        tag[..i].iter().all(|&b| is_word(b) || b == b'-').then(|| &tag[i + 1..])
+    })
 }
 
 /// Does a name match a pattern with the wildcards "?" and "*"? The case is ignored.
@@ -203,6 +212,10 @@ mod tests {
         assert!(!excluded("exif:all", "Make"));
         assert!(!excluded("xmp:exif:make", "EXIF:Make"));
         assert!(!excluded("mak", "Make"));
+        assert!(excluded("e*", "EXIF:Make"));
+        assert!(excluded("i*e", "EXIF:IFD0:Make"));
+        assert!(excluded("exif?make", "EXIF:Make"));
+        assert!(!excluded("xmp*", "EXIF:Make"));
         assert!(is_file_tag(b"System:Filename"));
         assert!(!is_file_tag(b"FileName2"));
     }

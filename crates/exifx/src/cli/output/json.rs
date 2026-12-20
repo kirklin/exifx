@@ -3,7 +3,7 @@
 
 use super::{hex_id, is_equal, is_true, join, Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
-use crate::cli::state::{Binary, Command, IdFormat, Json};
+use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
@@ -49,8 +49,9 @@ impl Command {
     pub(super) fn escape_json(&self, val: &[u8], quote: Quoting) -> Vec<u8> {
         let is_php = self.json == Some(Json::Php);
         if !quote.numbers {
-            // JSON boolean (true or false)
-            if !is_php && (val.eq_ignore_ascii_case(b"true") || val.eq_ignore_ascii_case(b"false")) {
+            // JSON boolean (true or false), also with a newline at the end
+            let word = val.strip_suffix(b"\n").unwrap_or(val);
+            if !is_php && (word.eq_ignore_ascii_case(b"true") || word.eq_ignore_ascii_case(b"false")) {
                 return val.to_ascii_lowercase();
             }
             // JSON/PHP number
@@ -173,13 +174,19 @@ fn is_decimal(s: &[u8]) -> bool {
 }
 
 impl Printer<'_> {
-    /// `$ind`: indentation of the tags.
-    fn json_indent(&self) -> &'static str {
-        if self.cmd.show_group.is_some() && !self.cmd.group_for_all() { "    " } else { "  " }
+    /// `$ind` and `$sep`: indentation of the tags, and separator after their names. (The script
+    /// doesn't set them, and `$quote`, if there is also an option for an HTML page.)
+    fn json_layout(&self) -> (&'static str, &'static str) {
+        let indent = if self.cmd.show_group.is_some() && !self.cmd.group_for_all() { "    " } else { "  " };
+        if self.is_html() { ("", "") } else { (indent, self.cmd.json_syntax().separator) }
     }
 
     fn json_quoting(&self, is_binary: bool) -> Quoting {
-        Quoting { numbers: self.et.options.struct_format.str_eq("JSONQ"), is_binary }
+        Quoting { numbers: !self.is_html() && self.et.options.struct_format.str_eq("JSONQ"), is_binary }
+    }
+
+    fn is_html(&self) -> bool {
+        self.cmd.html != Html::No
     }
 
     pub(super) fn start_json(&mut self) {
@@ -224,9 +231,9 @@ impl Printer<'_> {
         } else {
             tag.val.clone()
         };
-        let indent = self.json_indent();
+        let (indent, separator) = self.json_layout();
         let comma = if self.cmd.comma { "," } else { "" };
-        let mut out = cat![comma, "\n", indent, "\"", name, "\"", self.cmd.json_syntax().separator, " "];
+        let mut out = cat![comma, "\n", indent, "\"", name, "\"", separator, " "];
         self.cmd.format_json(&mut out, &val, indent, self.json_quoting(tag.is_binary));
         self.print(out);
         self.cmd.comma = true;
@@ -311,6 +318,8 @@ mod tests {
             ("1.", "\"1.\""),
             ("1234567890123456", "\"1234567890123456\""),
             ("True", "true"),
+            ("FALSE\n", "false\n"),
+            ("true\n\n", "\"true\\n\\n\""),
             ("a\"b\\\t\u{1}\0\u{7f}", "\"a\\\"b\\\\\\t\\u0001\\u007F\""),
             ("$x", "\"$x\""),
         ] {

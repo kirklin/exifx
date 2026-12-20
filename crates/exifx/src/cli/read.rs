@@ -82,10 +82,11 @@ impl Command {
             found_tags = info.1.clone();
             found = self.reusable_info(et, &file, info);
         } else if let Some(json) = file.strip_prefix(b"@JSON:") {
-            // read JSON file from command line
+            // read JSON file from command line (only the first line, the others stay in the file name)
+            let (json, rest) = json.split_at(json.iter().position(|&b| b == b'\n').unwrap_or(json.len()));
             let mut tags = Vec::new();
             let mut info = image_info(et, Raf::from_data(json).into(), &mut tags, &[]);
-            file = file.slice(..6);
+            file = cat!["@JSON:", rest].into();
             if self.geo_only {
                 info.retain(|k, _| k.starts_with(b"Geolocation"));
                 file = " ".into();
