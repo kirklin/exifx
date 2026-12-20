@@ -148,7 +148,16 @@ pub fn without_crlf(mut s: Vec<u8>) -> Vec<u8> {
 }
 
 impl Stdout {
+    /// Without an own buffer: a program that uses this library may print something itself with `println!`, and
+    /// doesn't know that the buffer must be written before it ends.
     fn new() -> Stdout {
+        let out = io::stdout();
+        let out: Box<dyn Write> = if out.is_terminal() { Box::new(Screen::new(out)) } else { Box::new(out) };
+        Stdout { out: Buffered::new(out), pos: 0, flush: Flush::Always, crlf: None, error: None }
+    }
+
+    /// With a buffer like in Perl.
+    fn buffered() -> Stdout {
         let is_terminal = io::stdout().is_terminal();
         // (the standard library has a buffer of its own, which always writes complete lines)
         let file = if is_terminal { None } else { standard_output().ok() };
@@ -214,10 +223,15 @@ impl OutFile {
         OutFile::make(Inner::File { f: Buffered::new(f), pos: 0, crlf: is_windows() })
     }
 
-    /// The standard output. It has only one buffer, which must be flushed before the program
-    /// ends.
+    /// The standard output.
     pub fn stdout() -> OutFile {
         STDOUT.with(OutFile::clone)
+    }
+
+    /// Let the standard output of this thread have a buffer, which is written at the same times as in Perl. It
+    /// must be flushed before the program ends.
+    pub fn buffer_stdout() {
+        STDOUT.with(|out| *out.0.borrow_mut() = Inner::Stdout(Stdout::buffered()));
     }
 
     pub fn stderr() -> OutFile {

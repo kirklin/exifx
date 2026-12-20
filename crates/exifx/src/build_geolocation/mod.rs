@@ -210,6 +210,7 @@ pub fn main() -> i32 {
 
 /// Run the program with these arguments. `program` is its path. Returns the exit status.
 pub fn run(args: Vec<PStr>, program: &PStr) -> i32 {
+    OutFile::buffer_stdout();
     let result = build(args, program);
     OutFile::stdout().flush();
     match result {
