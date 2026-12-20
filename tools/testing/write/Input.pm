@@ -25,7 +25,7 @@ sub test {
     (my $ext = $from) =~ s/.*\.//;
     my $file = "out/a.$ext";
     my $setup = "$file=$from";
-    $setup .= ' alone' if grep /^-(config|use)$/, @args;
+    $setup .= ' alone' if Tags::keeps_state(@args);
     $setup .= ' out/b.jpg=images/Writer.jpg' if grep /out\/b\.jpg/, @args;
     $setup .= ' stdin=src/stdin.txt alone' if grep { $_ eq '-' or $_ =~ /=-$/ } @args;
     &$add($kind, uc $ext, "$kind: $name", 1, $setup, map({ my $a = $_; $a =~ s/\bFILE\b/$file/g; $a } @args),
@@ -249,8 +249,9 @@ sub formats {
     my $f = sub {
         my ($name, $content, @args) = @_;
         my $file = file("format-" . ++$n . ".fmt", $content);
-        &$add('formats', 'JPG', "formats: $name", 1, '-', @args, '-p', $file, 'src/rich.jpg');
-        &$add('formats', 'JPG', "formats: $name, several files", 1, '-', @args, '-p', $file, 'src/rich.jpg', 'images/Writer.jpg', 'images/Canon.jpg');
+        my $setup = Tags::keeps_state(@args) ? 'alone' : '-';
+        &$add('formats', 'JPG', "formats: $name", 1, $setup, @args, '-p', $file, 'src/rich.jpg');
+        &$add('formats', 'JPG', "formats: $name, several files", 1, $setup, @args, '-p', $file, 'src/rich.jpg', 'images/Writer.jpg', 'images/Canon.jpg');
     };
     &$f('simple', "Name: \$FileName\nMake: \$Make\n");
     &$f('sections', "#[HEAD]start\n#[SECT]section \$directory\n#[ENDS]end of section\n#[BODY]\$FileName: \$Artist\n#[TAIL]end\n# comment\n#[other]x\n");
@@ -347,7 +348,7 @@ END
     &$c('missing file', 'src/none.config', '-Artist=x');
     &$c('empty name', '', '-Artist=x');
     foreach (qw(acdsee age bibble convert_regions cuepointlist depthmap example fotoware frameCount gps2utm guano local_time nksc novelty onone photoshop_paths picasa_faces pix4d rotate_regions tiff_version time_zone)) {
-        &$add('configuration', 'JPG', "configuration: $_.config", 1, 'alone', '-config', "config_files/$_.config", '-a', '-G1', '-s', 'src/rich.jpg');
+        &$add('configuration', 'JPG', "configuration: $_.config", 1, 'alone', '-config', "config_files/$_.config", '-a', '-G1', '-s', '--ExifTool:all', 'src/rich.jpg');
         &$add('configuration', 'JPG', "configuration: $_.config, writing", 1, 'alone', '-config', "config_files/$_.config", '-Artist=x', '-XMP:Title=y', '-o', 'out/x.jpg', 'src/rich.jpg');
     }
 }

@@ -320,7 +320,7 @@ sub make_all {
         my $new = sub {
             my ($kind, $name, @args) = @_;
             return if ++$n % $rest;
-            my $setup = grep(/^-(use|config)$/, @args) ? 'alone' : '-';
+            my $setup = Tags::keeps_state(@args) ? 'alone' : '-';
             &$add($kind, $type, "$kind $name", $rest, $setup, '-o', "out/x.$ext", @args, $file);
         };
         &$new('set', @$_) foreach @set;
@@ -349,12 +349,13 @@ sub make_all {
         my $ext = ext($file);
         foreach (@composite) {
             my ($name, @args) = @$_;
-            &$add('composite', uc $ext, "composite $name", 1, grep(/^-use$/, @args) ? 'alone' : '-', '-o', "out/x.$ext", @args, $file);
+            &$add('composite', uc $ext, "composite $name", 1, Tags::keeps_state(@args) ? 'alone' : '-', '-o', "out/x.$ext", @args, $file);
         }
     }
     foreach (@system) {
         my ($name, @args) = @$_;
         my $setup = 'out/exif.jpg=src/exif.jpg out/z.jpg=images/Writer.jpg';
+        $setup .= ' alone' if Tags::keeps_state(@args);
         $setup .= ' out/exif.jpg_original=src/rich.jpg out/sub/a.jpg=src/exif.jpg' if $name =~ /director|recursive/;
         &$add('system', 'JPG', "system $name", 1, $setup, map { $_ eq 'FILE' ? 'out/exif.jpg' : $_ } @args);
     }

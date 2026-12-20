@@ -32,7 +32,8 @@ from the list of failures (\"#1a2b3c4d\").
                        otherwise)
       --seed N         make another selection of values
   -n, --max N          number of failures to list (default 20)
-      --show [N]       show the first N lines that differ for each of them (default 10)
+      --show [N]       show the first N lines that differ for each of them (default 10). This also
+                       shows what differs if ExifTool is run again
       --view           show everything about the first test that fails, or about the test with
                        the given number: the commands, the messages, the first byte that
                        differs, and the differences of the files as shown by exiftool -v3
@@ -146,6 +147,16 @@ pub fn main(args: &[String]) -> bool {
         match &o.list {
             Some(what) => list(what, &tests, &known),
             None => summary_of_reference(&tests, &known),
+        }
+        if o.view {
+            let command = || exiftool(0);
+            for t in tests.iter().step_by((tests.len() / o.max.max(1)).max(1)) {
+                let alone = t.alone() || known.get(&t.key).is_some_and(|r| r.flags & ALONE != 0);
+                let r = Runner::new(dirs.worker("perl"), &command).run(t, alone);
+                println!("\n#{:08x} {} ({}): {}", t.key >> 32, t.name, t.file_type, command_line(t));
+                print!("{}{}", String::from_utf8_lossy(&r.out), String::from_utf8_lossy(&r.err));
+                r.files.iter().for_each(|(name, (d, a))| println!("{name}: {} bytes {a}", d.len()));
+            }
         }
         return true;
     };
@@ -565,6 +576,8 @@ impl<'a> Runner<'a> {
             }
         }
         o.err = without_perl_warnings(&o.err);
+        hide_current_time(&mut o.out);
+        hide_current_time(&mut o.err);
         let files = util::files_below(&dir);
         for f in &files {
             let Ok(rel) = f.strip_prefix(&dir) else { continue };
@@ -623,6 +636,51 @@ fn edit(d: &mut Vec<u8>, change: &str) {
         }
         _ => {}
     }
+}
+
+/// Replace dates of today, such as "2026:12:22 14:10:15-05:00", since files that are written
+/// have the current date.
+fn hide_current_time(text: &mut Vec<u8>) {
+    let days = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
+    // (it may be another day in other time zones)
+    let near: Vec<[u8; 10]> = (days.saturating_sub(1)..=days + 1).map(date).collect();
+    let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit() || matches!(c, b':' | b'.')).count();
+    let mut i = 0;
+    while let Some(k) = text[i..].windows(10).position(|w| near.iter().any(|d| d == w)) {
+        let start = i + k;
+        let mut end = start + 10;
+        if matches!(text.get(end), Some(b' ' | b'T')) {
+            end += 1 + digits(&text[end + 1..]);
+            match text.get(end) {
+                Some(b'Z') => end += 1,
+                Some(b'+' | b'-') => end += 1 + digits(&text[end + 1..]),
+                _ => {}
+            }
+        }
+        text.splice(start..end, *b"NOW");
+        i = start + 3;
+    }
+}
+
+/// Date for a number of days since 1970, such as "2026:12:22".
+fn date(days: u64) -> [u8; 10] {
+    let leap = |y: u64| y % 4 == 0 && y % 100 != 0 || y % 400 == 0;
+    let (mut year, mut left) = (1970, days);
+    while left >= if leap(year) { 366 } else { 365 } {
+        left -= if leap(year) { 366 } else { 365 };
+        year += 1;
+    }
+    let mut month = 1;
+    for n in [31, if leap(year) { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30] {
+        if left < n {
+            break;
+        }
+        left -= n;
+        month += 1;
+    }
+    let mut out = [b':'; 10];
+    out.iter_mut().zip(format!("{year:04}:{month:02}:{:02}", left + 1).bytes()).for_each(|(a, b)| *a = b);
+    out
 }
 
 /// Remove warnings of Perl about the code of ExifTool, which aren't part of its messages
@@ -719,6 +777,7 @@ fn reference(o: &Opts, tests: &[Test], cache: &Cache, dirs: &Dirs) -> HashMap<u6
 /// Run ExifTool twice, in different order, to see if the results are reproducible.
 fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs) -> Vec<(u64, Record)> {
     let progress = Progress::new(which.len() * 2);
+    let texts = Mutex::new(HashMap::new());
     let run = |order: &[usize], seed: u32| {
         let command = move || exiftool(seed);
         let blocks: Vec<&[usize]> = order.chunks(BLOCK / 4).collect();
@@ -730,6 +789,9 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs) -> Vec<(u64, R
             for &i in blocks[b] {
                 let result = runner.run(&tests[i], tests[i].alone());
                 let (text, files) = result.hashes();
+                if o.show > 0 {
+                    texts.lock().unwrap().insert((seed, i), [&result.out[..], &result.err].concat());
+                }
                 out.push((i, Record { text, files, flags: if is_written(&result) { WRITTEN } else { 0 } }));
             }
             progress.add(blocks[b].len());
@@ -743,10 +805,16 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs) -> Vec<(u64, R
     let reverse: Vec<usize> = which.iter().rev().copied().collect();
     let second = run(&reverse, 1);
     let differs: Vec<usize> = which.iter().copied().filter(|i| first.get(i) != second.get(i)).collect();
-    if std::env::var_os("WRITE_DEBUG").is_some() {
-        println!("{} differ", differs.len());
-        for &i in differs.iter().step_by((differs.len() / 20).max(1)) {
-            println!("{}\n  {:?}\n  {:?}", command_line(&tests[i]), first.get(&i), second.get(&i));
+    if o.show > 0 {
+        println!("{} results aren't the same when ExifTool runs again in another order", differs.len());
+        for i in differs.iter().step_by((differs.len() / o.max.max(1)).max(1)) {
+            println!("{}", command_line(&tests[*i]));
+            let texts = texts.lock().unwrap();
+            if let (Some(a), Some(b)) = (texts.get(&(0, *i)), texts.get(&(1, *i))) {
+                for (c, line) in crate::conform::diff_lines(a, b).iter().take(o.show) {
+                    println!("    {c} {}", String::from_utf8_lossy(line));
+                }
+            }
         }
     }
     // does the result depend on other tests, or on something else?
@@ -774,7 +842,9 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs) -> Vec<(u64, R
 
 /// Has ExifTool written a file with changes?
 fn is_written(o: &Outcome) -> bool {
-    let text = String::from_utf8_lossy(&o.out);
+    // (messages are printed to standard error for some options)
+    let text = [&o.out[..], &o.err].concat();
+    let text = String::from_utf8_lossy(&text);
     !o.files.is_empty() && (text.contains(" updated") && !text.contains("    0 image files updated") || text.contains(" created"))
 }
 

@@ -96,7 +96,7 @@ sub make_all {
     my $k = 0;
     my $test = sub {
         my ($name, $level, $args, @files) = @_;
-        my $setup = grep(/^-use$/, @$args) ? 'alone' : '-';
+        my $setup = Tags::keeps_state(@$args) ? 'alone' : '-';
         my $type = @files ? uc $files[0] : '-';
         $type =~ s/.*\.//;
         &$add($name, $type, "$name: " . join(' ', @$args), $level, $setup, @$args, @files);
