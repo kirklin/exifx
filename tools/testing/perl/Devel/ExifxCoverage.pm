@@ -24,6 +24,12 @@ sub DB
         return if ${^GLOBAL_PHASE} eq 'START';  # (in a BEGIN block, so the script isn't complete)
         $DB::single = 0;
         Arm(substr($_, 2)) foreach grep /^_</, keys %main::;
+        # (dump.pl reads each file in a process that ends with this function, without END blocks)
+        if (defined &POSIX::_exit) {
+            my $exit = \&POSIX::_exit;
+            local $^W = 0;
+            *POSIX::_exit = sub { Save(); $exit->(@_) };
+        }
     }
     return unless $all{$file};
     ${"main::_<$file"}{$line} = 0;
@@ -69,7 +75,9 @@ sub Ranges
     return join ',', map { $$_[0] == $$_[1] ? $$_[0] : "$$_[0]-$$_[1]" } @out;
 }
 
-END {
+# Add the lines of this process to a file
+sub Save
+{
     $DB::single = $^P = $^W = 0;
     my $out = '';
     foreach my $file (sort keys %all) {
@@ -81,6 +89,8 @@ END {
         syswrite $fh, $out;
     }
 }
+
+END { Save() }
 
 # (statements with a line number, also the first one of a block, which is optimized away otherwise,
 # and DB::postponed; no calls of DB::sub)
