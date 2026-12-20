@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// (being ported by "quicktime")
 //! Port of `WriteQuickTime.pl`.
 
 crate::subs! { "Image::ExifTool::QuickTime" =>
