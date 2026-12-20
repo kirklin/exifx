@@ -511,13 +511,14 @@ impl Whole {
     }
 }
 
-/// Integer value of an operand if Perl would use integer arithmetic for it.
+/// Integer value of an operand if Perl would use integer arithmetic for it. (It uses floating
+/// point numbers if an operand is undefined.)
 fn whole(v: &Sv) -> Option<Whole> {
     match v {
         Sv::Int(i) => Some(Whole::from_i64(*i)),
         Sv::Uint(u) => Some(Whole { neg: false, mag: *u }),
         Sv::Num(n) => whole_f64(*n),
-        Sv::Undef => Some(Whole { neg: false, mag: 0 }),
+        Sv::Undef => None,
         Sv::Str(s) => match parse_num(s) {
             Sv::Int(i) => Some(Whole::from_i64(i)),
             Sv::Uint(u) => Some(Whole { neg: false, mag: u }),
@@ -759,6 +760,7 @@ pub fn neg(a: &Sv) -> Sv {
             Some(c) if c.is_ascii_alphabetic() || *c == b'_' => prefixed(b'-', s),
             _ => neg_num(&a.numify()),
         },
+        Sv::Undef => Sv::Num(-0.0),
         _ => neg_num(&a.numify()),
     }
 }
@@ -874,6 +876,7 @@ fn shift(v: u64, n: i64) -> Sv {
 /// by "b0", and "09" by "10").
 pub fn inc(a: &Sv) -> Sv {
     match a {
+        Sv::Undef => Sv::Int(1),
         Sv::Str(s) if s.is_empty() => Sv::Int(1),
         Sv::Str(s) if skip_digits(s, skip(s, 0, u8::is_ascii_alphabetic)) == s.len() => magic_inc(s).into(),
         _ => match (whole(a), a) {
@@ -1174,10 +1177,26 @@ mod tests {
             (text("0"), i(-100), "-0", "0"),
             (n(-0.0), i(100), "-0", "0"),
             (i(0), i(-100), "-0", "0"),
+            (Sv::Undef, i(-5), "-0", "-0"),
         ] {
             assert_eq!(print(div(&a, &b).unwrap()), quotient, "{a:?} / {b:?}");
             assert_eq!(print(mul(&a, &b)), product, "{a:?} * {b:?}");
         }
+        assert_eq!(print(neg(&Sv::Undef)), "-0");
+        assert_eq!(print(neg(&i(0))), "0");
+    }
+
+    /// Large numbers show whether an operator calculates with integers.
+    #[test]
+    fn undefined_operands() {
+        let large = Sv::Int(1 << 56);
+        assert_eq!(s(add(&large, &Sv::Undef)), "7.20575940379279e+16");
+        assert_eq!(s(add(&Sv::Undef, &large)), "7.20575940379279e+16");
+        assert_eq!(s(sub(&large, &Sv::Undef)), "7.20575940379279e+16");
+        assert_eq!(s(add(&large, &Sv::Int(0))), "72057594037927936");
+        assert_eq!(s(inc(&Sv::Undef)), "1");
+        assert_eq!(s(rem(&Sv::Undef, &Sv::Int(5)).unwrap()), "0");
+        assert!(rem(&Sv::Int(5), &Sv::Undef).is_none());
     }
 
     #[test]

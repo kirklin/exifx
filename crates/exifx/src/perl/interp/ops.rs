@@ -152,6 +152,8 @@ impl Interp<'_> {
         if !is_number(x) && (strict || x.is_defined()) {
             self.check_operand(x, a, op.desc(), &[a, b])?;
         }
+        // (`+=` and `-=` start with an integer, but other operators don't)
+        let x = if x.is_undef() && !strict { &Sv::Int(0) } else { x };
         Ok(match op {
             Add => num::add(x, y),
             Sub => num::sub(x, y),
