@@ -134,4 +134,19 @@ impl WriteState {
         self.leica_trailer = None;
         self.hidden_data = None;
     }
+
+    /// `$$self{DEL_GROUP}{$group}`: is this group deleted?
+    pub fn deletes(&self, group: impl AsRef<[u8]>) -> bool {
+        self.del_group.get(group.as_ref()).is_some_and(|n| *n != 0)
+    }
+
+    /// `exists $$self{EDIT_DIRS}{$dirName}`: does this directory change?
+    pub fn edits_dir(&self, name: impl AsRef<[u8]>) -> bool {
+        self.edit_dirs.contains_key(name.as_ref())
+    }
+
+    /// `$$self{ADD_DIRS}{$dirName}`: is this directory created if it doesn't exist?
+    pub fn adds_dir(&self, name: impl AsRef<[u8]>) -> bool {
+        self.add_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(PStr::truthy))
+    }
 }

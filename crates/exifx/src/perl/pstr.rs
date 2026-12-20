@@ -66,6 +66,15 @@ impl PStr {
         }
     }
 
+    /// `substr($s, $start, $len) = $new`: a copy with a part replaced. The part is clipped to
+    /// the string.
+    pub fn splice(&self, start: i64, len: i64, new: impl AsRef<[u8]>) -> PStr {
+        match clip(self.0.len(), start, Some(len)) {
+            Some((a, b)) => [&self.0[..a], new.as_ref(), &self.0[b..]].concat().into(),
+            None => self.clone(),
+        }
+    }
+
     /// `s/\0+$//`: remove null bytes from the end.
     pub fn trim_nulls(&self) -> PStr {
         let end = |d: &[u8]| d.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
@@ -289,6 +298,17 @@ mod tests {
         assert_eq!(s(b"a\n").trim_nulls(), "a\n");
         assert_eq!(s(b"a\0b\0").before_null(), "a");
         assert_eq!(s(b"ab").before_null(), "ab");
+    }
+
+    /// Results of `substr($s, $start, $len) = $new` in Perl.
+    #[test]
+    fn splice() {
+        let s = PStr::from_static(b"abcdefgh");
+        assert_eq!(s.splice(2, 3, b"XY"), "abXYfgh");
+        assert_eq!(s.splice(-2, 1, b""), "abcdefh");
+        assert_eq!(s.splice(8, 0, b"i"), "abcdefghi");
+        assert_eq!(s.splice(6, 9, b"-"), "abcdef-");
+        assert_eq!(s.splice(-3, 0, b"+"), "abcde+fgh");
     }
 
     /// Results of `substr($s, $start, $len)` in Perl.

@@ -9,10 +9,10 @@ use crate::engine::extract::Source;
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::Table;
+use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::{EtHandle, ExifTool, FxIndexMap};
+use crate::engine::{addr, EtHandle, ExifTool, FxIndexMap};
 use crate::data::Node;
 use crate::pdata;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
@@ -256,6 +256,24 @@ impl ExifTool {
     pub fn get_new_value_list(&mut self, nv: &NvRef) -> Vec<Sv> {
         let _ = nv;
         Vec::new() // TODO(port)
+    }
+
+    /// `$self->GetNewValue('Name', \$nvHash)` for a tag of the Extra table, such as
+    /// "CanonVRD": the raw value to write, and the entry it comes from.
+    pub fn get_new_extra(&mut self, name: &str) -> (Option<Sv>, Option<NvRef>) {
+        let tag = table("Extra").info(name);
+        let nv = tag.and_then(|t| self.get_new_value_hash(&t, None));
+        (nv.as_ref().and_then(|nv| self.get_new_value(nv)), nv)
+    }
+
+    /// `$$self{NEW_VALUE}{$tagInfo}`: is there a new value for a tag (or is it deleted)?
+    pub fn has_new_value(&self, tag: &TagRef) -> bool {
+        self.w.new_value.contains_key(&addr(tag))
+    }
+
+    /// Same as [`ExifTool::has_new_value`] for a tag of the Extra table.
+    pub fn has_new_extra(&self, name: &str) -> bool {
+        table("Extra").info(name).is_some_and(|t| self.has_new_value(&t))
     }
 
     /// `$self->InitWriteDirs($fileType, $preferredGroup, $altGroup)`: find out which
