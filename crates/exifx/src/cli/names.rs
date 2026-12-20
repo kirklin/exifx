@@ -2,7 +2,7 @@
 //! Names of output files: format codes like "%d%f.txt" (see the `-w` option), numbers to
 //! make names unique, and file extensions for extracted data.
 
-use super::bytes::{is_word, number, split_digits};
+use super::bytes::{cat, is_word, number, split_digits};
 use super::state::{Binary, Command};
 use crate::engine::files::{path, path_bytes};
 use crate::engine::ExifTool;
@@ -91,25 +91,32 @@ struct Parts<'a> {
     ext: &'a [u8],
 }
 
-/// `/^(.*?)([^\/]*?)(\.[^.\/]*)?$/`
-fn split_name(file: &[u8]) -> Parts<'_> {
+/// `/^(.*?)([^\/]*?)(\.[^.\/]*)?$/`: this doesn't match if there is a newline in the name of the
+/// directory.
+fn split_name(file: &[u8]) -> Option<Parts<'_>> {
     let n = file.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
     let (dir, file) = file.split_at(n);
+    if dir.contains(&b'\n') {
+        return None;
+    }
     let e = file.iter().rposition(|&b| b == b'.').unwrap_or(file.len());
     let (name, ext) = file.split_at(e);
-    Parts { dir, name, ext }
+    // (without extension, a newline at the end is ignored)
+    let name = if ext.is_empty() { name.strip_suffix(b"\n").unwrap_or(name) } else { name };
+    Some(Parts { dir, name, ext })
 }
 
-/// Replace the format codes in a file name by parts of the name of a source file.
+/// Replace the format codes in a file name by parts of the name of a source file. `None` if this
+/// name can't be split into its parts.
 ///
 /// @perl main::FilenameSPrintf
-pub fn filename_sprintf(fmt: &PStr, file: &PStr, extra: &TagParts) -> PStr {
+pub fn filename_sprintf(fmt: &PStr, file: &PStr, extra: &TagParts) -> Option<PStr> {
     // return the format string right away if there are no codes
     if !has_name_codes(fmt) {
-        return fmt.clone();
+        return Some(fmt.clone());
     }
     let file = clean_filename(file.clone()); // make sure we are using forward slashes
-    let p = split_name(&file);
+    let p = split_name(&file)?;
     // (a "." at the end isn't an extension)
     let ext_only = p.ext.get(1..).unwrap_or(&[]);
     let mut out: Vec<u8> = Vec::new();
@@ -175,7 +182,7 @@ pub fn filename_sprintf(fmt: &PStr, file: &PStr, extra: &TagParts) -> PStr {
         out.extend_from_slice(&part);
     }
     out.extend_from_slice(&fmt[pos..]); // add rest of file name
-    remove_double_slashes(out)
+    Some(remove_double_slashes(out))
 }
 
 /// `split '/', $dir`: trailing empty levels are dropped.
@@ -258,6 +265,22 @@ pub fn abs_path(file: &PStr) -> Option<PStr> {
 }
 
 impl Command {
+    /// Make a file name from a format and the name of the source file. `None`, after a warning, if
+    /// this isn't possible.
+    pub fn format_name(&self, fmt: &PStr, file: &PStr, extra: &TagParts) -> Option<PStr> {
+        let name = filename_sprintf(fmt, file, extra);
+        if name.is_none() {
+            self.warn(cat!["Error: Bad pattern match for file ", file, "\n"]);
+        }
+        name
+    }
+
+    /// Same as [`Command::format_name`] for a format without codes for tags. An empty name if this
+    /// isn't possible.
+    pub fn name_for(&self, fmt: &PStr, file: &PStr) -> PStr {
+        self.format_name(fmt, file, &TagParts::default()).unwrap_or_default()
+    }
+
     /// Replace the codes %c and %C by a number so that the file doesn't exist yet. A name
     /// equal to `ok_file` can be used even if the file exists.
     ///
@@ -474,7 +497,7 @@ mod tests {
             ext: "jpg".into(),
             original: "raw/DSC_1.NEF".into(),
         };
-        filename_sprintf(&fmt.into(), &file.into(), &extra).to_text().into_owned()
+        filename_sprintf(&fmt.into(), &file.into(), &extra).map_or("undef".into(), |n| n.to_text().into_owned())
     }
 
     #[test]
@@ -502,6 +525,10 @@ mod tests {
         assert_eq!(format("%o", f), "DSC_1.NEF");
         assert_eq!(format("%%f %q", f), "%Test.File %q");
         assert_eq!(format("%c%f", f), "%cTest.File");
+        assert_eq!(format("%f.txt", "a\n"), "a.txt");
+        assert_eq!(format("%F.txt", "a/b\nc.d\n"), "b\nc.d\n.txt");
+        assert_eq!(format("%f.txt", "a\n/b.c"), "undef");
+        assert_eq!(format("x.txt", "a\n/b.c"), "x.txt");
         // (the Perl version dies if there is more than one group)
         assert_eq!(format("%t_%g_%g1_%g2.%s", f), "ThumbnailImage_EXIF_IFD1_Preview.jpg");
     }

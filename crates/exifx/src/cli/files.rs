@@ -3,7 +3,7 @@
 
 use super::bytes::cat;
 use super::condition;
-use super::names::{self, clean_filename, filename_sprintf, parent_dir, TagParts};
+use super::names::{self, clean_filename, parent_dir, TagParts};
 use super::state::{Binary, Command, Writable};
 use crate::engine::charset::is_utf8;
 use crate::engine::files::{path, path_bytes, split_file_name, Mode};
@@ -293,7 +293,7 @@ impl Command {
         let mut name = clean_filename(file.clone());
         if names::has_codes(&format) || self.text_out.per_tag.is_some() {
             // make the file name from the format
-            name = filename_sprintf(&format, &name, extra);
+            name = self.format_name(&format, &name, extra)?;
             name = self.next_unused_filename(name, None);
             self.create_directory(et, &name); // create directory if necessary
         } else {

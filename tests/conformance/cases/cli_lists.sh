@@ -7,8 +7,10 @@ exiftool -listg2
 exiftool -listg3
 
 ### list-groups-others
-for i in 4 5 6 8 9; do echo "[$i]"; exiftool -listg$i; echo $?; done
-# (the order of names that are equal except for their case is random)
+for i in 4 5 8 9 00 01 03; do echo "[$i]"; exiftool -listg$i; echo $?; done
+# (the order of "undef" and "binary" is random, as is that of names that are equal except for
+# their case)
+exiftool -listg6 | tr ' ' '\n' | sort
 exiftool -listg7 | tr ' ' '\n' | sort | cksum
 
 ### list-delete-groups

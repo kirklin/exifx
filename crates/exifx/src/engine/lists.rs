@@ -173,7 +173,10 @@ fn group_patterns(groups: &[u8]) -> Vec<GroupPattern> {
 /// (the `HexTagIDs` option), the numeric IDs in the names of family 7 are hexadecimal.
 ///
 /// @perl Image::ExifTool::GetAllGroups
-pub fn get_all_groups(family: i64, hex_ids: bool) -> Vec<PStr> {
+pub fn get_all_groups(family: &str, hex_ids: bool) -> Vec<PStr> {
+    // (tables have groups only for the usual form of the number, not for "00")
+    let family_index = family.parse().ok().filter(|n: &usize| n.to_string() == family).unwrap_or(usize::MAX);
+    let family = family.parse().unwrap_or(i64::MAX);
     let fixed: &[&str] = match family {
         3 => &["Doc#", "Main"],
         4 => &["Copy#"],
@@ -190,7 +193,6 @@ pub fn get_all_groups(family: i64, hex_ids: bool) -> Vec<PStr> {
     if family == 1 {
         groups.extend(OTHER_GROUPS.map(PStr::from));
     }
-    let family_index = usize::try_from(family).unwrap_or(usize::MAX);
     // loop through all tag tables and get all group names
     for table in all_tables() {
         groups.extend(table.groups().get(family_index).filter(PStr::truthy));
@@ -208,11 +210,12 @@ pub fn get_all_groups(family: i64, hex_ids: bool) -> Vec<PStr> {
     groups
 }
 
-/// Names of the EXIF formats in the order of their numbers.
+/// Names of the EXIF formats in the order of their numbers. ("binary" has the same number as
+/// "undef", which comes first in the table. The order of these two is random in Perl.)
 fn format_names() -> Vec<PStr> {
     let mut formats: Vec<(i64, PStr)> =
         pdata!("Image::ExifTool::Exif::formatNumber").iter().map(|(name, n)| (n.to_int(), name.into())).collect();
-    formats.sort();
+    formats.sort_by_key(|(n, name)| (*n, *name == "binary"));
     formats.into_iter().map(|(_, name)| name).collect()
 }
 

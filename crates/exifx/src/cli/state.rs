@@ -332,6 +332,14 @@ pub struct Writing {
     pub used_names: HashMap<PStr, bool>,
 }
 
+impl Writing {
+    /// Was an output file or directory specified? (An empty name and "0" are false in Perl, and
+    /// only used when a file is written.)
+    pub fn has_output(&self) -> bool {
+        self.out.as_ref().is_some_and(PStr::truthy)
+    }
+}
+
 /// Information collected for CSV output.
 #[derive(Default)]
 pub struct Csv {

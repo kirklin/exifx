@@ -299,7 +299,7 @@ impl Server {
             "GetShortcuts" => names(shortcuts::names()),
             "GetAllTags" => names(lists::get_all_tags(group(0).as_deref())),
             "GetWritableTags" => names(lists::get_writable_tags(group(0).as_deref())),
-            "GetAllGroups" => names(lists::get_all_groups(value(0).to_int(), false)),
+            "GetAllGroups" => names(lists::get_all_groups(&value(0).to_text(), false)),
             "GetDeleteGroups" => names(lists::get_delete_groups()),
             "CanWrite" => vec![filetype::can_write(&text(0)).map_or(Sv::Undef, |b| i64::from(b).into())],
             "CanCreate" => vec![filetype::can_create(&text(0)).map_or(Sv::Undef, |b| i64::from(b).into())],

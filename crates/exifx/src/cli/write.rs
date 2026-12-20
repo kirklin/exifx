@@ -5,7 +5,7 @@ use super::args::{all_to_star, Parsed};
 use super::bytes::{cat, find, is_word};
 use super::files::{Outcome, TextFile};
 use super::messages::is_suppressed;
-use super::names::{filename_sprintf, has_name_codes, TagParts};
+use super::names::{has_name_codes, TagParts};
 use super::output::is_true;
 use super::read::error_info;
 use super::signals::{self, set_temporary, temporary, Temp};
@@ -111,7 +111,7 @@ impl Command {
                 et.set_new_value_or_warn(tag, Sv::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
                 need_save = true;
             }
-            if !self.is_writing() && self.w.out.is_none() && self.tags.is_empty() {
+            if !self.is_writing() && !self.w.has_output() && self.tags.is_empty() {
                 return self.stop("Nothing to do.\n");
             }
         } else if self.exclude.iter().any(|t| *t == "*" || *t == "*:*") {
@@ -124,7 +124,7 @@ impl Command {
             if self.plot.is_some() {
                 return self.stop("Can't use -plot option when writing tags\n");
             }
-            if self.w.out.is_none() && self.csv.is_none() {
+            if !self.w.has_output() && self.csv.is_none() {
                 match &self.tags[..] {
                     [] => {}
                     [tag] => self.warn(cat!["Ignored superfluous tag name or invalid option: -", tag, "\n"]),
@@ -134,7 +134,7 @@ impl Command {
         }
         // save current state of new values if setting values from target file
         // or if we may be translating to a different format
-        if self.w.out.is_some() || (!self.w.dynamic.is_empty() && need_save) {
+        if self.w.has_output() || (!self.w.dynamic.is_empty() && need_save) {
             et.save_new_values();
         }
         Ok(())
@@ -415,7 +415,7 @@ impl Command {
             out = "-".into();
             job.is_stdout = true;
         } else {
-            out = filename_sprintf(&format, &job.orig, &TagParts::default());
+            out = self.name_for(&format, &job.orig);
             if out.is_empty() {
                 self.warn(cat!["Error: Can't create file with zero-length name from ", job.orig, "\n"]);
                 return Err(self.fail_create(et, &job.infile));
@@ -506,9 +506,14 @@ impl Command {
             match value {
                 Dynamic::TagsFromFile(format) => {
                     let is_src = format == "@";
-                    let file = match is_src {
-                        true => job.orig.clone(),
-                        false => filename_sprintf(&format, &job.orig, &TagParts::default()),
+                    let file = if is_src {
+                        job.orig.clone()
+                    } else {
+                        let Some(file) = self.format_name(&format, &job.orig, &TagParts::default()) else {
+                            self.fail_write(et, &job.infile);
+                            return Err(Done(false));
+                        };
+                        file
                     };
                     let from_src = job.tags_from_src.as_ref().filter(|_| is_src);
                     let tags = self.tags_to_copy(&format, &mut used, from_src);
@@ -519,9 +524,9 @@ impl Command {
                 }
                 Dynamic::ValueFromFile { tag, format, opts } => {
                     // a dynamic file containing a simple tag value
-                    let file = filename_sprintf(&format, &job.orig, &TagParts::default());
+                    let file = self.format_name(&format, &job.orig, &TagParts::default());
                     let mut count = 0;
-                    if let Some(data) = self.slurp_file(et, &file) {
+                    if let Some((file, data)) = file.and_then(|f| self.slurp_file(et, &f).map(|data| (f, data))) {
                         if self.verbose() != 0 {
                             self.say(cat!["Reading ", tag, " from ", file, "\n"]);
                         }
@@ -555,10 +560,9 @@ impl Command {
             self.binary_stdout = true;
             return Ok(());
         }
-        let extra = TagParts::default();
         let mut new = |tag: &str| et.get_new_values(tag).first().map(Sv::to_pstr);
         // get names of links if we are creating any
-        let name = |fmt: Option<PStr>| fmt.map(|f| filename_sprintf(&f, &job.orig, &extra));
+        let name = |fmt: Option<PStr>| fmt.and_then(|f| self.format_name(&f, &job.orig, &TagParts::default()));
         job.links = Links { hard: name(new("HardLink")), symbolic: name(new("SymLink")), test: new("TestName") };
         // determine what our output file name should be
         let mut new_name = new("FileName");
@@ -577,7 +581,7 @@ impl Command {
             if !err.is_empty() {
                 return Err(self.reject(et, cat!["Error: ", err, " - ", job.infile, "\n"], &job.infile));
             }
-            let mut test = filename_sprintf(test, &job.orig, &extra);
+            let mut test = self.name_for(test, &job.orig);
             if !job.file.is_empty() {
                 test = get_new_file_name(&job.file, &test);
             }
@@ -623,9 +627,8 @@ impl Command {
         new_name: Option<PStr>,
         new_dir: Option<PStr>,
     ) -> Result<(), Done> {
-        let extra = TagParts::default();
         if let Some(name) = new_name.filter(|n| is_true(n)) {
-            let name = filename_sprintf(&name, &job.orig, &extra);
+            let name = self.name_for(&name, &job.orig);
             if let Some(mut out) = job.out.take() {
                 if !job.file.is_empty() {
                     out = get_new_file_name(&job.file, &out);
@@ -636,7 +639,7 @@ impl Command {
             }
         }
         if let Some(dir) = new_dir.filter(|d| is_true(d)) {
-            let dir = filename_sprintf(&dir, &job.orig, &extra);
+            let dir = self.name_for(&dir, &job.orig);
             job.out = Some(get_new_file_name(job.out.as_ref().unwrap_or(&job.file), &dir));
         }
         let out = self.next_unused_filename(job.out.take().unwrap_or_default(), Some(&job.infile));

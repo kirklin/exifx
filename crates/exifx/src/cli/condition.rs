@@ -6,9 +6,9 @@ use super::read::Found;
 use super::state::Command;
 use crate::engine::extract::Source;
 use crate::engine::insert::Missing;
-use crate::engine::{globals, ExifTool};
+use crate::engine::ExifTool;
 use crate::perl::eval::{self, Vars};
-use crate::perl::{catch_warnings, Hv, PStr, Sv};
+use crate::perl::{collect_warnings, Hv, PStr, Sv};
 use std::cell::Cell;
 
 thread_local! {
@@ -79,17 +79,22 @@ impl Command {
         if let Some(fast) = self.fast_condition {
             opts.push(("FastScan", fast.into()));
         }
-        let info = super::read::image_info(et, src, &mut tags, &opts);
+        // (a warning of the program itself while the file is read also makes the first condition fail)
+        let (info, mut warnings) = collect_warnings(|| super::read::image_info(et, src, &mut tags, &opts));
         let mut values = Hv::new();
         for condition in &self.conditions {
-            let expr = et.insert_tag_values(condition, Some(&tags), Missing::Info(&mut values), None, None);
-            match evaluate(et, &expr.unwrap_or_default(), &values) {
-                Ok(result) if result.truthy() => {}
-                Ok(_) => return None,
-                Err(msg) => {
+            let (result, more) = collect_warnings(|| {
+                let expr = et.insert_tag_values(condition, Some(&tags), Missing::Info(&mut values), None, None);
+                evaluate(et, &expr.unwrap_or_default(), &values)
+            });
+            warnings.extend(more);
+            match (result, warnings.pop()) {
+                (Ok(result), None) if result.truthy() => {}
+                (Ok(_), None) => return None,
+                (Err(msg), _) | (Ok(_), Some(msg)) => {
                     // the condition fails if a warning is issued
                     if self.verbose() != 0 {
-                        self.warn(cat!["Condition: ", msg, " - ", file, "\n"]);
+                        self.warn(cat!["Condition: ", message(&msg), " - ", file, "\n"]);
                     }
                     return None;
                 }
@@ -102,18 +107,16 @@ impl Command {
     }
 }
 
-/// Evaluate an expression with the tag values in `%info`. A warning is an error, too.
+/// Evaluate an expression with the tag values in `%info`.
 fn evaluate(et: &mut ExifTool, expr: &PStr, info: &Hv) -> Result<Sv, PStr> {
     let mut vars = Vars::new();
     vars.set("self", Sv::Et);
     vars.set_hash("info", info.clone());
-    globals::set_warning(None);
-    let result = eval::compile_cached(expr).and_then(|prog| catch_warnings(|| eval::run(et, &prog, &mut vars)));
-    match (result, globals::get_warning()) {
-        (Ok(v), None) => Ok(v),
-        (Err(msg), _) | (Ok(_), Some(msg)) => {
-            let msg = trim_newline(&msg);
-            Err(msg[..find(msg, b" at (eval ").unwrap_or(msg.len())].into())
-        }
-    }
+    eval::run(et, &*eval::compile_cached(expr)?, &mut vars)
+}
+
+/// A warning or error without the place in the expression where it happened.
+fn message(msg: &[u8]) -> &[u8] {
+    let msg = trim_newline(msg);
+    &msg[..find(msg, b" at (eval ").unwrap_or(msg.len())]
 }

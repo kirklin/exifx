@@ -58,7 +58,7 @@ impl Command {
     pub fn get_image_info(&mut self, et: &mut ExifTool, orig: &PStr) {
         // set window title for this file if necessary
         self.progress_title(orig);
-        if orig.is_empty() && self.w.out.is_none() {
+        if orig.is_empty() && !self.w.has_output() {
             self.warn("Error: Zero-length file name - \"\"\n");
             self.count.bad += 1;
             return;
@@ -150,7 +150,7 @@ impl Command {
         }
         if let Some(diff) = &self.diff {
             // print differences if requested
-            let file2 = filename_sprintf(diff, orig, &TagParts::default());
+            let file2 = filename_sprintf(diff, orig, &TagParts::default()).unwrap_or_default();
             if let Some(t) = text {
                 self.print_differences(et, &t, &file, &file2, &tags);
             }
@@ -182,7 +182,7 @@ impl Command {
         let mut first = None;
         let mut file = None;
         for fmt in &self.src_formats {
-            let name = if *fmt == "@" { orig.clone() } else { filename_sprintf(fmt, orig, &TagParts::default()) };
+            let name = if *fmt == "@" { orig.clone() } else { self.name_for(fmt, orig) };
             // use this file if it exists
             if et.exists(&name, false) {
                 file = Some(name);
@@ -203,13 +203,13 @@ impl Command {
     fn set_alternate_files(&mut self, et: &mut ExifTool, orig: &PStr) {
         for (group, fmt) in &self.alt_files {
             let name = if *fmt == "@" {
-                orig.clone()
+                Some(orig.clone())
             } else {
                 // must double any '$' symbols in the original file name because
                 // they are used for tag names in a -fileNUM argument
-                filename_sprintf(fmt, &super::args::quote_dollars(orig), &TagParts::default())
+                self.format_name(fmt, &super::args::quote_dollars(orig), &TagParts::default())
             };
-            et.set_alternate_file(&group.to_text(), Some(&name));
+            et.set_alternate_file(&group.to_text(), name.as_ref());
         }
     }
 
@@ -349,7 +349,7 @@ impl Command {
             }
         }
         if let Some(diff) = self.diff.clone() {
-            let file2 = filename_sprintf(&diff, &names.orig, &TagParts::default());
+            let file2 = self.name_for(&diff, &names.orig);
             if !self.read_other_file(et, &names.file, &file2) {
                 return None;
             }

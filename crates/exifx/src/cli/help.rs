@@ -14,6 +14,7 @@ use crate::formats::html::escape_html;
 use crate::formats::tag_info_xml;
 use crate::pdata;
 use crate::perl::{PStr, Sv};
+use crate::rx;
 use std::io::{IsTerminal, Write};
 use std::process;
 
@@ -126,7 +127,7 @@ impl Parser<'_> {
     }
 
     /// The options for other lists: `-listf`, `-listg1`...
-    pub fn list_other(&mut self, option: &str, num: i64) {
+    pub fn list_other(&mut self, option: &str, num: &str) {
         let cmd = &*self.cmd;
         match option {
             "listwf" => {
@@ -139,8 +140,9 @@ impl Parser<'_> {
             "listd" => cmd.print_list("Deletable groups", &lists::get_delete_groups()),
             "listgeo" => self.list_cities(),
             _ => {
-                let groups = lists::get_all_groups(num, self.et.options.hex_tag_ids.truthy());
-                cmd.print_list(format!("Groups in family {num}"), &groups);
+                let family = if num.is_empty() { "0" } else { num };
+                let groups = lists::get_all_groups(family, self.et.options.hex_tag_ids.truthy());
+                cmd.print_list(format!("Groups in family {family}"), &groups);
             }
         }
     }
@@ -158,7 +160,8 @@ impl Parser<'_> {
             geolocation::sort_database(b"City");
         }
         let min_population = self.et.option("GeolocMinPop").defined().filter(Sv::truthy).map(|n| n.to_num());
-        let features = FeatureFilter::new(&self.et.option("GeolocFeature").to_pstr());
+        let features = self.et.option("GeolocFeature").defined().filter(Sv::truthy).map(|f| f.to_pstr());
+        let features = FeatureFilter::new(&features.unwrap_or_default());
         let lang = self.cmd.lang.clone().unwrap_or_default();
         for i in 0.. {
             let Some(city) = geolocation::get_entry(i, &lang, true) else { break };
@@ -211,8 +214,7 @@ struct FeatureFilter {
 impl FeatureFilter {
     fn new(option: &[u8]) -> FeatureFilter {
         let (codes, exclude) = option.strip_prefix(b"-").map_or((option, false), |c| (c, true));
-        let codes = codes.split(|&b| b == b',').map(|c| c.trim_ascii().into()).filter(|c: &PStr| !c.is_empty());
-        FeatureFilter { codes: codes.collect(), exclude }
+        FeatureFilter { codes: rx!(r"\s*,\s*").split(codes, 0), exclude }
     }
 
     fn accept(&self, code: &[u8]) -> bool {

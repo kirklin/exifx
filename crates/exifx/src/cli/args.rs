@@ -23,6 +23,10 @@ const FUNNY_DASH: &[u8] = b"\xe2\x88\x92";
 /// Tag that sets the time for geotagging unless another one is given.
 const GEOTIME: &str = "Geotime<${DateTimeOriginal#;$_=$self->GetValue('SubSecDateTimeOriginal','ValueConv') || $_}";
 
+/// Stands for a missing argument in the list for the second pass, so that the option doesn't use
+/// one of the common arguments that may follow.
+const MISSING: &[u8] = b"\0missing\0";
+
 /// Remove the dash of an option.
 pub fn strip_dash(arg: &[u8]) -> Option<&[u8]> {
     arg.strip_prefix(b"-").or(arg.strip_prefix(FUNNY_DASH))
@@ -174,7 +178,9 @@ impl<'a> Parser<'a> {
         }
         // load the MWG module if it is used in any argument
         // (this doesn't cover the -p option because these tags are parsed in the second pass)
-        self.use_mwg |= self.cmd.tags.iter().chain(&self.cmd.request_tags).any(|t| is_mwg_tag(t));
+        // (this pattern has a range from "-" to "_", unlike the others)
+        let is_mwg = |t: &PStr| rx!(r"^([--_0-9A-Z]+:)*1?mwg:"; "i").is_match(t);
+        self.use_mwg |= self.cmd.tags.iter().chain(&self.cmd.request_tags).any(is_mwg);
         if self.use_mwg {
             mwg::load();
         }
@@ -248,7 +254,13 @@ impl<'a> Parser<'a> {
 
     /// The next argument, which belongs to the current option.
     fn next_arg(&mut self) -> Option<PStr> {
-        self.app.args.pop_front()
+        self.app.args.pop_front().filter(|a| a[..] != *MISSING)
+    }
+
+    /// Process an option with an argument again in the second pass.
+    fn defer_with_arg(&mut self, option: impl Into<PStr>, arg: Option<PStr>) {
+        self.next_pass.push(option.into());
+        self.next_pass.push(arg.unwrap_or_else(|| MISSING.into()));
     }
 
     /// The next argument, or an error if there is none.
@@ -301,7 +313,7 @@ impl<'a> Parser<'a> {
             ("listf" | "listr" | "listwf" | "listd" | "listgeo", "", b"") | ("listg", _, b"") => {
                 if !self.defer(&[&format!("-{name}{num}")]) {
                     self.app.helped = true;
-                    self.list_other(&name, value(0));
+                    self.list_other(&name, num);
                 }
             }
             ("ver", "", b"") => {
@@ -467,8 +479,7 @@ impl<'a> Parser<'a> {
                 let fmt = self.next_arg();
                 if self.pass == 0 {
                     // defer to next pass so the filename charset is available
-                    self.next_pass.push(cat!["-", arg].into());
-                    self.next_pass.extend(fmt);
+                    self.defer_with_arg(cat!["-", arg], fmt);
                 } else {
                     let no_newline = !rest.is_empty() || self.cmd.binary == Binary::Raw;
                     self.cmd.load_print_format(self.et, fmt, no_newline);
@@ -644,12 +655,10 @@ impl<'a> Parser<'a> {
             return;
         };
         let (ty, charset) = match charset.iter().position(|&b| !is_word(b)) {
-            Some(i) if i > 0 && charset[i] == b'=' => {
-                (charset[..i].to_ascii_lowercase(), charset.slice(i + 1..))
-            }
-            _ => (b"exiftool".to_vec(), charset),
+            Some(i) if i > 0 && charset[i] == b'=' => (charset.slice(..i), charset.slice(i + 1..)),
+            _ => ("ExifTool".into(), charset),
         };
-        let ty = match &ty[..] {
+        let ty = match &ty.to_ascii_lowercase()[..] {
             b"exiftool" => {
                 globals::set_warning(None);
                 catch_warnings(|| self.et.set_option("Charset", charset));
@@ -666,7 +675,7 @@ impl<'a> Parser<'a> {
             b"photoshop" => "Photoshop",
             b"quicktime" => "QuickTime",
             b"riff" => "RIFF",
-            ty => return self.cmd.warn(cat!["Unknown type for -charset option: ", ty, "\n"]),
+            _ => return self.cmd.warn(cat!["Unknown type for -charset option: ", ty, "\n"]),
         };
         self.set(&format!("Charset{ty}"), charset);
     }
@@ -774,8 +783,7 @@ impl<'a> Parser<'a> {
         let file = self.next_arg();
         if self.pass == 0 {
             // defer to next pass so the filename charset is available
-            self.next_pass.push("-geotag".into());
-            self.next_pass.extend(file);
+            self.defer_with_arg("-geotag", file);
             return Ok(());
         }
         let Some(mut file) = file.filter(|f| Sv::from(f).truthy()) else {
@@ -805,11 +813,8 @@ impl<'a> Parser<'a> {
             self.cmd.fast_condition = fast;
         }
         // avoid processing files unnecessarily for the simple case of a failed '$ok' or 'not $ok'
-        let words = expr.trim_ascii().to_ascii_lowercase();
-        if let Some(rest) = words.strip_prefix(b"not") {
-            if rest.trim_ascii_start() == b"$ok" && self.app.prev_status == 0 {
-                self.cmd.fail_condition = true;
-            }
+        if self.app.prev_status == 0 && rx!(r"^\s*not\s*\$ok\s*$"; "i").is_match(&expr) {
+            self.cmd.fail_condition = true;
         }
         // add to list of requested tags
         self.cmd.request_tags.extend(requested_tags(&expr));
@@ -1137,7 +1142,7 @@ impl<'a> Parser<'a> {
             self.cmd.warn("Can't list tags for specific IFD\n");
             return Ok(());
         }
-        let group = group.filter(|g| *g != "all" && *g != "*");
+        let group = group.filter(|g| *g != "all" && *g != "*" && g.truthy());
         self.print_tags(name, group.as_ref());
         Ok(())
     }

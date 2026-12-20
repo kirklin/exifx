@@ -550,11 +550,13 @@ fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
 ///
 /// @perl Image::ExifTool::GetNewFileName
 pub fn get_new_file_name(file: &PStr, new: &PStr) -> PStr {
-    let (dir, name) = file.split_at(file.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1));
-    if new.ends_with(b"/") {
-        [&new[..], name].concat().into() // change dir only
+    // (as in Perl, only one line of the name is used if it contains newlines)
+    let parts = rx!(r"(.*/)(.*)").captures(file);
+    let (dir, name) = parts.map_or((PStr::EMPTY, file.clone()), |m| (m.pstr(1), m.pstr(2)));
+    if rx!(r"/$").is_match(new) {
+        [&new[..], &name].concat().into() // change dir only
     } else if !new.contains(&b'/') {
-        [dir, &new[..]].concat().into() // change name only if newname doesn't specify dir
+        [&dir[..], new].concat().into() // change name only if newname doesn't specify dir
     } else {
         new.clone() // else change dir and name
     }
@@ -623,6 +625,8 @@ mod tests {
             ("a/b.jpg", "d/e.jpg", "d/e.jpg"),
             ("b.jpg", "c.jpg", "c.jpg"),
             ("b.jpg", "/x/y/", "/x/y/b.jpg"),
+            ("a/b\nc.jpg", "d/", "d/b"),
+            ("a\nb/c.jpg", "d", "b/d"),
         ] {
             assert_eq!(get_new_file_name(&file.into(), &new.into()), want);
         }

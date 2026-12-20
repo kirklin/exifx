@@ -47,7 +47,7 @@ impl Command {
             et.set_option("CharsetEXIF", "UTF8");
         }
         // allow geolocation without input file if set to a position
-        if self.files.is_empty() && self.w.out.is_none() && self.w.new_values.is_empty() {
+        if self.files.is_empty() && !self.w.has_output() && self.w.new_values.is_empty() {
             let place = et.option("Geolocation");
             if place.truthy() && !place.str_eq("1") {
                 // use undocumented feature to input JSON file directly from command line
@@ -56,12 +56,12 @@ impl Command {
             }
         }
         // print help
-        let has_tags = !self.tags.is_empty() && self.w.out.is_none();
+        let has_tags = !self.tags.is_empty() && !self.w.has_output();
         if !has_tags && self.files.is_empty() && self.w.new_values.is_empty() && !self.geo_only {
             if self.used_wildcards {
                 return self.stop("No matching files\n");
             }
-            if self.w.out.is_some() {
+            if self.w.has_output() {
                 return self.stop("Nothing to write\n");
             }
             if !app.helped {
@@ -81,7 +81,7 @@ impl Command {
         }
         // can't do anything if no file specified
         if self.files.is_empty() {
-            if self.w.out.is_none() {
+            if !self.w.has_output() {
                 return self.stop(if self.used_wildcards { "No matching files\n" } else { "No file specified\n" });
             }
             self.files.push(PStr::EMPTY); // create file from nothing
@@ -140,7 +140,7 @@ impl Command {
                 return self.stop("It makes no sense to use -restore_original when writing\n");
             }
         }
-        if self.w.overwrite == Overwrite::InPlace && self.w.out.is_some() {
+        if self.w.overwrite == Overwrite::InPlace && self.w.has_output() {
             return self.stop("Can't overwrite in place when -o option is used\n");
         }
         let is_special = self.csv.is_some()
@@ -333,13 +333,12 @@ impl Command {
 
     /// Determine if we should scan for only writable files.
     fn set_writable_types(&mut self) -> Step {
-        let Some(out) = self.w.out.clone() else {
+        let Some(out) = self.w.out.clone().filter(PStr::truthy) else {
             if self.is_writing() || self.originals.is_some() {
                 self.scan_writable = Some(Writable::Any);
             }
             return Ok(());
         };
-        self.scan_writable = Some(Writable::Any);
         if let Some(mut file_type) = filetype::get_file_type(&out) {
             // (must test original file name because we can write .webp but not other RIFF types)
             match filetype::can_write(&out) {
@@ -351,9 +350,12 @@ impl Command {
                     return self.stop(cat!["Can't write ", file_type, " files\n"]);
                 }
             }
+            // (metadata of any supported file may be written to a new file of this type)
             if filetype::can_create(&file_type) != Some(true) {
                 self.scan_writable = Some(Writable::Type(file_type));
             }
+        } else {
+            self.scan_writable = Some(Writable::Any);
         }
         self.w.active = self.w.active.max(1); // set writing flag
         Ok(())
