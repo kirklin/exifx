@@ -18,7 +18,7 @@ mod options;
 mod output;
 
 use crate::engine::files::{path, path_bytes};
-use crate::engine::out::OutFile;
+use crate::engine::out::{from_text, OutFile};
 use crate::pcat;
 use crate::perl::PStr;
 use options::{Database, Settings};
@@ -351,7 +351,7 @@ impl Lines {
         self.line.clear();
         let n = self.file.read_until(b'\n', &mut self.line).ok().filter(|n| *n > 0)?;
         self.position += n as u64;
-        Some(PStr::copy_from(&self.line))
+        Some(from_text(self.line.clone()).into())
     }
 }
 

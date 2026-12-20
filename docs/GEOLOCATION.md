@@ -1,6 +1,6 @@
 # Making a database of cities
 
-exifx knows the names and positions of about 100,000 cities. With `-api geolocation` it shows the city for the
+exifx knows the names and positions of about 120,000 cities and other places. With `-api geolocation` it shows the city for the
 position in a file, and `-geolocate` writes it (see the [description](https://exiftool.org/geolocation.html)
 of ExifTool). The database has all cities with at least 2000 people.
 
