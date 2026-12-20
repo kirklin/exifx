@@ -60,6 +60,7 @@ my %tests = (
     strptime => \&strptime_cases,
     inverse => \&inverse_cases,
     values  => \&values_cases,
+    makers  => \&makers_cases,
 );
 
 my $dir_of_exiftool = $ENV{EXIFTOOL_DIR};
@@ -827,6 +828,67 @@ sub values_cases {
                 [undef, 64], [undef, 0, 40] ;
         }
         call($_, {}, $v, \%lookup) foreach 'ReverseLookup', '@ReverseLookup';
+    }
+}
+
+# functions for the maker notes of Canon, Nikon and Sony
+sub makers_cases {
+    require Image::ExifTool::Canon;
+    require Image::ExifTool::CanonCustom;
+    require Image::ExifTool::CanonVRD;
+    require Image::ExifTool::Nikon;
+    require Image::ExifTool::Sony;
+    # those with one argument
+    my @conversions = qw(Canon::CanonEv Canon::CanonEvInv Canon::CameraISO Canon::SwapWords Canon::PrintAFPoints1D
+        CanonCustom::ConvertPfn CanonCustom::ConvertPfnInv CanonVRD::ToneCurvePrint CanonVRD::ToneCurvePrintInv
+        Nikon::PrintPC Nikon::PrintPCInv Sony::ConvInvLensSpec Sony::PrintLensSpec Sony::PrintInvLensSpec
+        Sony::ConvLensSpec);
+    my @values = ('-1 -2 -3', '-1 2', '1 2', '-118.25 W', '-0.67 EV', '-2 1/3', '+2 stops', '0x10', 0x0c, 0x14, 0x2c,
+        0x4000, 0x4064, 0x7fff, 'Auto', 'auto high', 'n/a', '1.0.4', 'On', 'Off (0)', 'Disable; 1', 127, 128, -127,
+        -128,
+        '01 55 0a 0b 0c 02', '1 2 3 4 5 6', '30 55 10 3.5 5.6 11', '11 100 200 abc 4 5', 'a b c d e f',
+        '10 18x 55y 3.5z 5.6a 02', '10 18 9 3.5 5.6 02', '10 18 55 3.5 2 02', '00 inf nan 1 2 00', '1 2 3 4 5 6 7',
+        '10 5e1 50.0 2 2.0 1', "00 5\xe9 0 2 0 1", 'DT 18-55mm F3.5-5.6 SAM', 'E 30mm F3.5 Macro', '100mm',
+        '18-55mm f/3.5-5.6 G ZA OSS', 'FE 50mm F1.4 GM', '18-18mm F2-2', 'Unknown (5 6 7)', '(0,0) (255,255)',
+        '(1,2)', '(0,0)(1,1)(2,2)', '2 0 0 255 255' . ' 0' x 16, '2x 0 0 255 255' . ' 0' x 16, '11 0 0' . ' 7' x 18,
+        "\x10\x00\x18\x00\x55\x35\x56\x02", "\xab\x0a\xb8\xcd\x55\xb5\xf0\xff", "\0" x 8, '1234567');
+    foreach my $name (@conversions) {
+        # (floating point numbers with 16 digits become integers if they are used as one)
+        my $is_large = sub { is_number($_) and abs($_) == 1e15 };
+        call($name, {}, $_) foreach grep { !&$is_large() } undef, @values, @odd_strings, @odd_numbers;
+        call($name, {}, $_) foreach grep { !&$is_large() } map random_scalar(), 1 .. $count / 10;
+    }
+    my @few = (undef, '', '0', '0.0', 5, '18 mm', 'abc', -3.7, 1e20, 9007199254740993, 'inf', 'nan', '-1 2', "\xff");
+    my @grid = ('A1', 'a1', 'B12', 'J15', 'K1', 'A0', 'j99999999999999999999', "A1\n", 'A1,B2,C3', 'Z9 A5 (none)');
+    my @bits = ('ff 00 01', '01 80 00 00 03 10 07', 'zz', '0x01', 'f', '1 2 3', "\xe9\xff", '00', ' ', '80', undef);
+    my %points = map { $_ => ('A' .. 'E')[$_ / 10] . $_ % 10 } 1 .. 49;
+    for (my $i = 0; $i < $count; ++$i) {
+        my $any = sub { int(rand 2) ? pick(@few) : random_scalar() };
+        # (the sign of zero would depend on how the string "0.0" was used before)
+        my $scale = abs random_number();
+        call('Canon::PrintFocalRange', {}, &$any(), &$any(), pick(undef, 0, 1.6, 'abc', '2x', $scale));
+        call('Canon::CameraISO', {}, pick(&$any(), 'Auto', 'auto high', 100, 'n/a'), 1);
+        call('Canon::Validate', { ByteOrder => 'II' }, \"\5\0\x12\0", int(rand 4), map &$any(), 0 .. rand 3);
+        call('Nikon::PrintPC', {}, &$any(), pick(undef, 'None'), pick(undef, '%.2f', '%+d'), pick(undef, 4, &$any()));
+        call('Nikon::PrintPCInv', {}, pick(@few, 'Normal', '+0.25', 'User', &$any()), pick(undef, 4, &$any()));
+        # (letters after "Z" would be characters that aren't bytes)
+        my $point = pick(undef, '', '0', '18 mm', 'abc', rand 100, int(rand 150));
+        call('Nikon::GetAFPointGrid', {}, $point, pick(7, 15, 21));
+        call('Nikon::GetAFPointGrid', {}, pick(@grid, &$any()), pick(7, 15, 21), 1);
+        call($_, {}, pick(int(rand 30), &$any()), pick(7, 15, 29)) foreach 'Nikon::PrintAFPointsLeftRight',
+            'Nikon::PrintAFPointsUpDown';
+        call('Nikon::PrintAFPointsGrid', {}, pick(@bits), pick(7, 15, 21));
+        call('Nikon::PrintAFPointsGridInv', {}, pick(@grid, &$any()), pick(7, 15, 21), pick(0, 1, 7, 20));
+        call('Nikon::PrintAFPoints', {}, pick(@bits), pick(\%points, [ @grid, undef ]));
+        call('Nikon::PrintAFPointsInv', {}, pick(@grid), pick(\%points, [ @grid, undef ]));
+        my $data = random_bytes(rand 40);
+        my @keys = map { pick(int(rand 1e6), int(rand 1e10), '12x', 'abc', '', -5, -1.5, 1e20, '0x10') } 0, 1;
+        call('Nikon::Decrypt', {}, \"$data", pick(0, 1, 2, 7), pick(undef, int(rand 40), '5y'), @keys);
+    }
+    foreach my $v ('NORMAL', 'AF-S', 'VR-ON   x', 'RAW+FINE', 'JPG', 'ABC DEF ', "\xe9A B", 'AF', 'ACTIVE D-LIGHTING',
+        '  OFF  ', "A\nB\n", 'AEAF', 'SINGLE  ', "ON\0\0", 'aEIOU BCDF', undef)
+    {
+        call('Nikon::FormatString', {}, $v, '$et');
     }
 }
 

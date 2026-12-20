@@ -31,6 +31,10 @@ fn convert_pfn(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::CanonCustom::ConvertPfnInv
 fn convert_pfn_inv(val: &Sv) -> Sv {
+    if val.is_undef() {
+        (0..3).for_each(|_| num::warn_undef_var("$val", "pattern match (m//)"));
+        return Sv::Undef;
+    }
     let val = val.to_pstr();
     if let Some(m) = rx!(r"(\d+)").captures(&val) {
         return Sv::Str(m.pstr(1));

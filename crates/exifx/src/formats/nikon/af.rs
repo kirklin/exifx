@@ -3,10 +3,15 @@
 
 use crate::perl::utf8::push_char;
 use crate::perl::{num, pack, PStr, Sv};
-use crate::rx;
+use crate::{psprintf, rx};
+use std::cmp::Ordering;
 
 /// Numbers of the bits that are set in a string of hex bytes.
 fn active_bits(val: &Sv) -> Vec<usize> {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "transliteration (tr///)");
+        num::warn_undef_var("$val", "pack");
+    }
     // remove spaces from hex string
     let hex: Vec<u8> = val.to_pstr().iter().copied().filter(|&b| b != b' ').collect();
     let data = pack("H*", &[hex.into()]);
@@ -30,6 +35,9 @@ fn hex_with_bits(size: usize, bits: impl Iterator<Item = i64>) -> PStr {
 
 /// Names of AF points ("C6") in a string.
 fn point_names(val: &Sv) -> Vec<PStr> {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "pattern match (m//)");
+    }
     rx!(r"[A-Za-z]\d+").captures_iter(&val.to_pstr()).map(|c| c.pstr(0)).collect()
 }
 
@@ -61,6 +69,7 @@ pub fn print_af_points(val: &Sv, names: &Sv) -> PStr {
 ///
 /// @perl Image::ExifTool::Nikon::PrintAFPointsInv
 pub fn print_af_points_inv(val: &Sv, names: &Sv) -> PStr {
+    let points = point_names(val);
     let (count, bit): (usize, Box<dyn Fn(&[u8]) -> Option<i64>>) = match names {
         Sv::Hash(h) => {
             let h = h.borrow();
@@ -68,20 +77,31 @@ pub fn print_af_points_inv(val: &Sv, names: &Sv) -> PStr {
             (h.len(), Box::new(move |name| lookup.iter().find(|(n, _)| **n == *name).map(|(_, i)| *i)))
         }
         _ => {
-            let list: Vec<PStr> = names.as_list().map(|l| l.iter().map(Sv::to_pstr).collect()).unwrap_or_default();
+            let name = |v: &Sv| {
+                if v.is_undef() && !points.is_empty() {
+                    num::warn_undef("hash element");
+                }
+                v.to_pstr()
+            };
+            let list: Vec<PStr> = names.as_list().map(|l| l.iter().map(name).collect()).unwrap_or_default();
             (list.len(), Box::new(move |name| list.iter().rposition(|n| **n == *name).map(|i| i as i64)))
         }
     };
-    let points = point_names(val);
-    hex_with_bits(count.div_ceil(8), points.iter().filter_map(|p| bit(&p.to_ascii_uppercase())))
+    let bits = points.iter().filter_map(|p| bit(&p.to_ascii_uppercase()));
+    hex_with_bits(count.div_ceil(8), bits.filter(|&n| n >= 0))
 }
 
 /// `GetAFPointGrid($val, $ncol)`: name of a point in a grid ("B12") by its number.
 ///
 /// @perl Image::ExifTool::Nikon::GetAFPointGrid
 pub fn af_point_name(val: &Sv, columns: i64) -> PStr {
-    let row = ((num::numify_warn(val, "addition (+)").to_num() + 0.5) / columns as f64) as i64 & 0xff;
-    let col = num::sub(val, &Sv::Int(columns * row - 1));
+    num::check_number(val, "$val", "addition (+)");
+    let row = num::int(&Sv::Num((val.to_num() + 0.5) / columns as f64));
+    let row = num::bitop(b'&', &row, &Sv::Int(0xff)).to_int();
+    if val.is_undef() {
+        num::warn_undef_var("$val", "subtraction (-)");
+    }
+    let col = num::add(&num::sub(val, &Sv::Int(columns * row)), &Sv::Int(1));
     let mut name = Vec::new();
     match u8::try_from(65 + row) {
         Ok(letter) => name.push(letter),
@@ -91,10 +111,15 @@ pub fn af_point_name(val: &Sv, columns: i64) -> PStr {
     name.into()
 }
 
-/// The inverse of [`af_point_name`]: number of a point by its name (undef if it is invalid).
-pub fn af_point_number(name: &[u8], columns: i64) -> Option<i64> {
-    let c = rx!(r"^([A-J])(\d+)$"; "i").captures(name)?;
-    Some(i64::from(c[1][0].to_ascii_uppercase() - b'A') * columns + c.int(2) - 1)
+/// The inverse of [`af_point_name`]: number of a point by its name (`None` if it is invalid).
+pub fn af_point_number(name: &Sv, columns: i64) -> Option<Sv> {
+    if name.is_undef() {
+        num::warn_undef_var("$val", "pattern match (m//)");
+    }
+    let name = name.to_pstr();
+    let c = rx!(r"^([A-J])(\d+)$"; "i").captures(&name)?;
+    let row = i64::from(c[1][0].to_ascii_uppercase() - b'A');
+    Some(num::sub(&num::add(&Sv::Int(row * columns), &c.pstr(2).into()), &Sv::Int(1)))
 }
 
 /// `PrintAFPointsGrid($val, $ncol)`: names of the active points in a grid, from a string of
@@ -113,26 +138,28 @@ pub fn print_af_points_grid(val: &Sv, columns: i64) -> PStr {
 /// @perl Image::ExifTool::Nikon::PrintAFPointsGridInv
 pub fn print_af_points_grid_inv(val: &Sv, columns: i64, size: i64) -> PStr {
     let points = point_names(val);
-    let numbers = points.iter().filter_map(|p| af_point_number(p, columns)).filter(|&n| n >= 0);
+    // (the number is large if there are many digits, and "A0" has a negative one)
+    let numbers = points.iter().filter_map(|p| af_point_number(&p.into(), columns)).map(|n| n.to_int()).filter(|&n| n >= 0);
     hex_with_bits(size.max(0) as usize, numbers)
 }
 
 /// `PrintAFPointsLeftRight($col, $ncol)`, `PrintAFPointsUpDown($row, $nrow)`: position of a
-/// point relative to the center ("2L of Center"). `sides` is the text after the number for
-/// points before and after the center.
+/// point relative to the center ("2L of Center"). `name` is the name of the first argument in the
+/// original, and `sides` is the text after the number for points before and after the center.
 ///
 /// @perl Image::ExifTool::Nikon::PrintAFPointsLeftRight, Image::ExifTool::Nikon::PrintAFPointsUpDown
-pub fn print_relative_af_point(pos: &Sv, count: &Sv, sides: [&str; 2]) -> PStr {
-    let pos = pos.to_num();
-    let center = (count.to_num() + 1.0) / 2.0;
-    if pos == 0.0 {
-        "n/a".into() // out of focus
-    } else if pos == center {
-        "C".into()
-    } else if pos < center {
-        format!("{}{}", (center - pos) as i64, sides[0]).into()
-    } else {
-        format!("{}{}", (pos - center) as i64, sides[1]).into()
+pub fn print_relative_af_point(pos: &Sv, name: &str, count: &Sv, sides: [&str; 2]) -> Sv {
+    num::check_number(pos, name, "numeric eq (==)");
+    let center = num::div(&num::add(count, &Sv::Int(1)), &Sv::Int(2)).unwrap_or_default();
+    let distance = |a: &Sv, b: &Sv, side: &str| psprintf!("%d%s", num::sub(a, b), side).into();
+    if pos.num_eq(&Sv::Int(0)) {
+        return "n/a".into(); // out of focus
+    }
+    match num::cmp(pos, &center) {
+        Some(Ordering::Equal) => "C".into(),
+        Some(Ordering::Less) => distance(&center, pos, sides[0]),
+        Some(Ordering::Greater) => distance(pos, &center, sides[1]),
+        None => Sv::bool(false),
     }
 }
 
@@ -165,10 +192,17 @@ mod tests {
             [0.0, 14.0, 15.0, 149.0, 7.5, -1.0, 300.0].map(name),
             ["A1", "A15", "B1", "J15", "A8.5", "A0", "U1"]
         );
-        assert_eq!(af_point_number(b"B12", 15), Some(26));
-        assert_eq!(af_point_number(b"a1", 21), Some(0));
-        assert_eq!(af_point_number(b"A0", 15), Some(-1));
-        assert_eq!([&b"K1"[..], b"J15x"].map(|n| af_point_number(n, 15)), [None, None]);
+        let number = |name: &str, columns: i64| af_point_number(&name.into(), columns).map(|n| n.to_text());
+        for (name, columns, n) in [
+            ("B12", 15, Some("26")),
+            ("a1", 21, Some("0")),
+            ("A0", 15, Some("-1")),
+            ("a99999999999999999999", 15, Some("1e+20")),
+            ("K1", 15, None),
+            ("J15x", 15, None),
+        ] {
+            assert_eq!(number(name, columns).as_deref(), n, "{name}");
+        }
         let print = |v: &str, columns: i64| print_af_points_grid(&v.into(), columns);
         assert_eq!(print("01 00 80 00", 15), "A1,B9");
         assert_eq!(print("00 00", 21), "(none)");
@@ -183,7 +217,7 @@ mod tests {
     #[test]
     fn points_relative_to_the_center() {
         let print = |pos: i64, count: i64| {
-            print_relative_af_point(&pos.into(), &count.into(), ["L of Center", "R of Center"])
+            print_relative_af_point(&pos.into(), "$col", &count.into(), ["L of Center", "R of Center"]).to_text()
         };
         assert_eq!(
             [(0, 29), (15, 29), (1, 29), (29, 29), (3, 8)].map(|(p, n)| print(p, n)),

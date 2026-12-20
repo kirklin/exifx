@@ -425,6 +425,11 @@ fn inverse() {
 }
 
 #[test]
+fn makers() {
+    check_functions("makers");
+}
+
+#[test]
 fn values() {
     check_functions("values");
 }

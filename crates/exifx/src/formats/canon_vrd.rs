@@ -15,7 +15,7 @@ use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{unpack1, PStr, Sv};
+use crate::perl::{num, unpack1, PStr, Sv};
 use crate::write::info;
 use crate::write::values::write_value;
 use crate::{pdata, rx, taginfo};
@@ -54,12 +54,16 @@ fn set_length(data: &PStr, len: i64) -> PStr {
 ///
 /// @perl Image::ExifTool::CanonVRD::ToneCurvePrint
 fn tone_curve_print(val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "split");
+    }
     let vals = split_words(&val.to_pstr());
     let Some((n, points)) = vals.split_first().filter(|_| vals.len() == 21) else { return val.clone() };
-    let n = Sv::Str(n.clone()).to_num();
+    let n = num::numify_warn(&n.into(), "numeric ge (>=)").to_num();
     if !(2.0..=10.0).contains(&n) {
         return val.clone();
     }
+    // (the original never ends if this isn't an integer, but the values in files are)
     let points: Vec<_> = points.chunks(2).take(n.ceil() as usize).map(|p| format!("({})", join(p))).collect();
     points.join(" ").into()
 }
@@ -72,6 +76,9 @@ fn join(vals: &[PStr]) -> String {
 ///
 /// @perl Image::ExifTool::CanonVRD::ToneCurvePrintInv
 fn tone_curve_print_inv(val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "pattern match (m//)");
+    }
     let text = val.to_pstr();
     let points: Vec<_> = rx!(r"\((\d+),(\d+)\)").captures_iter(&text).map(|m| (m.pstr(1), m.pstr(2))).collect();
     if !(2..=10).contains(&points.len()) {

@@ -21,6 +21,7 @@ use crate::write::exif::{validate_ifd, write_exif};
 use crate::write::fixup::Fixup;
 use crate::write::image_data::BlockRef;
 use crate::{groups, pdata, rx};
+use std::cmp::Ordering;
 
 /// Start of the HiddenData block.
 const HIDDEN_DATA: &[u8] = b"\x55\x26\x11\x05\0";
@@ -34,12 +35,20 @@ const HIDDEN_DATA: &[u8] = b"\x55\x26\x11\x05\0";
 fn conv_meter(val: &Sv, n: usize) -> Sv {
     let data = val.to_pstr();
     if data.len() != n * 10 {
-        return Sv::new_ref(val.clone());
+        return invalid_length(val);
     }
     let int = |b: &[u8]| b.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b)).to_string();
     let vals: Vec<String> =
         data.chunks(10).flat_map(|r| [int(&r[..2]), int(&r[2..6]), int(&r[6..])]).collect();
     vals.join(" ").into()
+}
+
+/// The value of a tag that hasn't the expected length is shown as binary data.
+fn invalid_length(val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "numeric eq (==)");
+    }
+    Sv::new_ref(val.clone())
 }
 
 /// `ConvLensSpec($val)`: unpack a lens specification to a format compatible with
@@ -48,7 +57,7 @@ fn conv_meter(val: &Sv, n: usize) -> Sv {
 /// @perl Image::ExifTool::Sony::ConvLensSpec
 fn conv_lens_spec(val: &Sv) -> Sv {
     let data = val.to_pstr();
-    let &[f1, s1, s2, l1, l2, sa, la, f2] = &data[..] else { return Sv::new_ref(val.clone()) };
+    let &[f1, s1, s2, l1, l2, sa, la, f2] = &data[..] else { return invalid_length(val) };
     // remove leading zeros from focal lengths
     let focal = |a: u8, b: u8| num::numify_warn(&format!("{a:02x}{b:02x}").into(), "addition (+)").to_text();
     // convert the first hex digit to decimal (ie. "b0" = f11), and divide f-numbers by 10
@@ -65,6 +74,9 @@ fn conv_lens_spec(val: &Sv) -> Sv {
 
 /// @perl Image::ExifTool::Sony::ConvInvLensSpec
 fn conv_inv_lens_spec(val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "split");
+    }
     let words = split_words(&val.to_pstr());
     let Ok(mut words) = <[PStr; 6]>::try_from(words) else { return val.clone() };
     for aperture in &mut words[3..5] {
@@ -105,36 +117,24 @@ fn lens_features() -> impl Iterator<Item = Feature> {
 ///
 /// @perl Image::ExifTool::Sony::PrintLensSpec
 fn print_lens_spec(val: &Sv) -> Sv {
-    let text = val.to_pstr();
+    let warn_undef = |op: &str| {
+        if val.is_undef() {
+            num::warn_undef_var("$val", op);
+        }
+    };
+    warn_undef("split");
     // 0=flags1, 1=short focal, 2=long focal, 3=max aperture at short focal,
     // 4=max aperture at long focal, 5=flags2
-    let a = split_words(&text);
-    let (f1, f2, mut spec) = match &a[..] {
-        [f1, f2] => (f1, f2, Some(String::new())), // LensSpecFeatures patch
-        [f1, sf, lf, sa, la, f2, ..] => {
-            let n = |s: &PStr| Sv::from(s).to_num();
-            // crude validation of focal length and aperture values
-            let ok = n(sf) != 0.0
-                && n(sa) != 0.0
-                && (n(lf) == 0.0 || n(lf) >= n(sf))
-                && (n(la) == 0.0 || n(la) >= n(sa));
-            let spec = ok.then(|| {
-                // use focal and aperture range if this is a zoom lens
-                let mut s = sf.to_string();
-                if n(lf) != n(sf) && n(lf) != 0.0 {
-                    s += &format!("-{lf}");
-                }
-                s += &format!("mm F{sa}"); // heart of LensSpec is a LensInfo string
-                if n(sa) != n(la) && n(la) != 0.0 {
-                    s += &format!("-{la}");
-                }
-                s
-            });
-            (f1, f2, spec)
-        }
-        _ => return format!("Unknown ({text})").into(),
+    let a = split_words(&val.to_pstr());
+    let found = match &a[..] {
+        [f1, f2] => Some((f1, f2, Vec::new())), // LensSpecFeatures patch
+        [f1, sf, lf, sa, la, f2, ..] => lens_range(sf, lf, sa, la).map(|range| (f1, f2, range)),
+        _ => None,
     };
-    let Some(spec) = &mut spec else { return format!("Unknown ({text})").into() };
+    let Some((f1, f2, mut spec)) = found else {
+        warn_undef("concatenation (.) or string");
+        return [b"Unknown (", &val.to_pstr()[..], b")"].concat().into();
+    };
     let flags = num::hex(&[&f1[..], f2].concat()).to_int();
     for f in lens_features() {
         let bits = f.mask & flags;
@@ -143,14 +143,37 @@ fn print_lens_spec(val: &Sv) -> Sv {
             continue;
         }
         // add feature name as a prefix or suffix to the LensSpec
-        let name = name.map_or_else(|| format!("Unknown({bits:04x})"), |n| n.text().to_string());
-        *spec = match (spec.is_empty(), f.prefix) {
+        let name = name.map_or_else(|| format!("Unknown({bits:04x})"), |n| n.text().to_string()).into_bytes();
+        spec = match (spec.is_empty(), f.prefix) {
             (true, _) => name,
-            (_, true) => format!("{name} {spec}"),
-            (_, false) => format!("{spec} {name}"),
+            (_, true) => [name, spec].join(&b' '),
+            (_, false) => [spec, name].join(&b' '),
         };
     }
-    std::mem::take(spec).into()
+    spec.into()
+}
+
+/// Focal lengths and apertures of a lens in the style of LensInfo ("18-55mm F3.5-5.6"), or `None` if
+/// they aren't valid.
+fn lens_range(sf: &PStr, lf: &PStr, sa: &PStr, la: &PStr) -> Option<Vec<u8>> {
+    let is_zero = |n: &Sv| n.num_eq(&Sv::Int(0));
+    // (each value is only used if the ones before are valid, which matters for the warnings)
+    let nonzero = |s: &PStr| Some(num::numify_warn(&s.into(), "numeric ne (!=)")).filter(|n| !is_zero(n));
+    let upper = |s: &PStr, lower: &Sv| {
+        let n = num::numify_warn(&s.into(), "numeric eq (==)");
+        let is_valid = is_zero(&n) || num::cmp(&n, lower).is_some_and(Ordering::is_ge);
+        is_valid.then_some(n)
+    };
+    // crude validation of focal length and aperture values
+    let (short, wide) = (nonzero(sf)?, nonzero(sa)?);
+    let (long, tele) = (upper(lf, &short)?, upper(la, &wide)?);
+    // use focal and aperture range if this is a zoom lens
+    let range = |a: &PStr, x: &Sv, b: &PStr, y: &Sv| match x.num_eq(y) || is_zero(y) {
+        true => a.to_vec(),
+        false => [&a[..], b].join(&b'-'),
+    };
+    // heart of LensSpec is a LensInfo string
+    Some([range(sf, &short, lf, &long), range(sa, &wide, la, &tele)].join(&b"mm F"[..]))
 }
 
 /// Inverse of [`print_lens_spec`]. With `features`, the focal length and aperture are
@@ -158,10 +181,18 @@ fn print_lens_spec(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::Sony::PrintInvLensSpec
 fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
+    let is_undef = val.is_undef();
+    let warn_undef = |name: &str| {
+        if is_undef {
+            num::warn_undef_var(name, "pattern match (m//)");
+        }
+    };
+    warn_undef("$val");
     let val = val.to_pstr();
     if let Some(m) = rx!(r"Unknown \((.*)\)"; "i").captures(&val) {
         return m.pstr(1).into();
     }
+    warn_undef("$lens");
     let info = get_lens_info(&val, false);
     let lens = if features {
         String::new()
@@ -176,6 +207,7 @@ fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
     for f in lens_features() {
         for (bits, name) in f.names.iter() {
             // set corresponding flag bits for each feature name found
+            warn_undef("$val");
             let re = format!(r"\b{}\b", name.text());
             if Regex::cached(re.as_bytes(), "i").is_ok_and(|r| r.is_match(&val)) {
                 flags |= Sv::from(bits).to_int();
@@ -454,7 +486,8 @@ pub fn set_arw(et: &mut ExifTool, val: &[u8]) -> bool {
     // an original image, or a SubIFD offset if the image was edited by Sony IDC,
     // so assume it points to the raw data if it isn't a valid IFD (this assumption
     // will be checked later when we try to parse the SR2Private directory)
-    let dir = DirInfo { base: Some(0), raf: et.raf.clone(), ..DirInfo::default() }.with("AllowOutOfOrderTags", 1); // doh!
+    let dir = DirInfo { base: Some(0), raf: et.raf.clone(), ..DirInfo::default() }
+        .with("AllowOutOfOrderTags", 1); // doh!
     validate_ifd(&dir, Some(get32u(val, 0)))
 }
 

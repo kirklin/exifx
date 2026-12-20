@@ -2,7 +2,7 @@
 //! Conversions of autofocus information.
 
 use crate::engine::binary::{get16s, get16u, get32s, get32u, get8u, set_order, Order};
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 
 /// Names of the tracked parts in tracking records.
 const TARGETS: [&str; 6] = ["n/a", "None", "Head", "Body", "Face", "Eye"];
@@ -20,7 +20,7 @@ const TARGETS: [&str; 6] = ["n/a", "None", "Head", "Body", "Face", "Eye"];
 /// ```
 ///
 /// @perl Image::ExifTool::Canon::PrintAFPoints1D
-pub fn print_af_points_1d(val: &[u8]) -> PStr {
+pub fn print_af_points_1d(val: &Sv) -> PStr {
     // focus point values for decoding the first byte of the 8-byte record.
     // they are the x/y positions of each bit in the AF point mask
     // (y is upper 3 bits / x is lower 5 bits)
@@ -34,7 +34,11 @@ pub fn print_af_points_1d(val: &[u8]) -> PStr {
         0x84, 0x86, 0x88, 0x8a, 0x8c, 0x8e, 0x90, 0, 0, 0, 0, 0,
     ];
     const ROWS: &[u8; 56] = b"  AAAAAAA  BBBBBBBBBBCCCCCCCCCCCDDDDDDDDDD  EEEEEEE     ";
-    let &[focus, ref mask @ ..] = val else { return "Unknown".into() };
+    if val.is_undef() {
+        num::warn_undef_var("$val", "numeric eq (==)");
+    }
+    let val = val.to_pstr();
+    let &[focus, ref mask @ ..] = &val[..] else { return "Unknown".into() };
     if mask.len() != 7 {
         return "Unknown".into();
     }
@@ -210,9 +214,9 @@ mod tests {
             ([4, 0, 0, 0, 1, 0, 0, 0], "A1 (C4)"),
             ([5, 0, 2, 0, 0, 0x40, 0, 0x80], "Unknown (0x05) ( 1,D7, 5)"),
         ] {
-            assert_eq!(print_af_points_1d(&val), want);
+            assert_eq!(print_af_points_1d(&Sv::from(val.to_vec())), want);
         }
-        assert_eq!(print_af_points_1d(b"\0"), "Unknown");
+        assert_eq!(print_af_points_1d(&"\0".into()), "Unknown");
     }
 
     /// A record with byte `i` of record `n` = `i * 7 + n * 13`, except for the given changes.

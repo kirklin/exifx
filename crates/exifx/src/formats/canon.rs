@@ -27,6 +27,9 @@ use crate::perl::regex::split_words;
 use crate::perl::{num, warn, PStr, Sv};
 use crate::write::values::reverse_lookup;
 use crate::{psprintf, rx};
+use std::cell::Cell;
+use std::cmp::Ordering;
+use std::thread::LocalKey;
 
 crate::subs! { "Image::ExifTool::Canon" =>
     Process ProcessSerialData = process_serial_data;
@@ -39,21 +42,22 @@ crate::subs! { "Image::ExifTool::Canon" =>
     Write WriteCanon = write_canon;
     Val FindFirmVer = |et, a| find_firm_ver(et, &arg(a, 1).data(), arg(a, 2));
     Val SwapWords = |_, a| swap_words(arg(a, 0)).into();
-    Val Validate = |_, a| {
-        let ok = validate(&arg(a, 0).data(), arg(a, 1).to_int(), a.get(2..).unwrap_or_default());
-        if ok { Sv::Int(1) } else { Sv::Undef }
-    };
+    Val Validate = |_, a| validate(&arg(a, 0).data(), arg(a, 1).to_int(), a.get(2..).unwrap_or_default());
     Val ValidateAFInfo = |_, a| {
-        i64::from(validate_af_info(&arg(a, 0).data(), arg(a, 1).to_int(), arg(a, 2).to_int())).into()
+        let size = num::numify_named(arg(a, 2), "$size", "numeric lt (<)").to_int();
+        i64::from(validate_af_info(&arg(a, 0).data(), arg(a, 1).to_int(), size)).into()
     };
     Val ReadODD = |et, a| read_odd(et, arg(a, 1)).map_or(Sv::Undef, Sv::bin);
     Val CameraISO = |et, a| camera_iso(et, arg(a, 0), arg(a, 1).truthy());
     Val PrintFocalRange = |_, a| print_focal_range(arg(a, 0), arg(a, 1), arg(a, 2)).into();
-    Val PrintAFPoints1D = |_, a| af::print_af_points_1d(&arg(a, 0).to_pstr()).into();
+    Val PrintAFPoints1D = |_, a| af::print_af_points_1d(arg(a, 0)).into();
     Val CanonEv = |_, a| canon_ev(arg(a, 0));
     Val CanonEvInv = |_, a| canon_ev_inv(arg(a, 0));
     Val AFTrackingHistory = |_, a| af::tracking_history(&arg(a, 0).data());
-    Val AFTrackingHistory128 = |_, a| af::tracking_history_128(&arg(a, 0).data(), arg(a, 1).to_int());
+    Val AFTrackingHistory128 = |_, a| {
+        let layout = Some(arg(a, 1)).filter(|v| v.truthy()).map(|v| num::numify_warn(v, "numeric eq (==)").to_int());
+        af::tracking_history_128(&arg(a, 0).data(), layout.unwrap_or(0))
+    };
 }
 
 // ---- value conversions ----------------------------------------------------------
@@ -86,20 +90,35 @@ fn find_firm_ver(et: &mut ExifTool, data: &PStr, lookup: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::Canon::SwapWords
 fn swap_words(val: &Sv) -> PStr {
-    let swap = |n: u64| (n >> 16 | n << 16) & 0xffff_ffff;
-    let words = split_words(&val.to_pstr());
-    let number = |w: &PStr| num::to_uv(&num::numify_warn(&w.into(), "right bitshift (>>)"));
-    let swapped: Vec<String> = words.iter().map(|w| swap(number(w)).to_string()).collect();
-    swapped.join(" ").into()
+    if val.is_undef() {
+        num::warn_undef("split");
+    }
+    let swap = |w: &PStr| {
+        let word = Sv::from(w);
+        num::check_number(&word, "$_", "right bitshift (>>)");
+        let first = num::to_uv(&word);
+        // (the first use of "inf" as an integer is different)
+        let second = num::special(&word).map_or(first, num::f64_to_uv);
+        let swapped = first >> 16 | second << 16;
+        (swapped & 0xffff_ffff).to_string()
+    };
+    split_words(&val.to_pstr()).iter().map(swap).collect::<Vec<_>>().join(" ").into()
 }
 
 /// `Validate($dataPt, $offset, @vals)`: is the first 16-bit value of the data one of these?
-/// (It is the length of the data in bytes.)
+/// (It is the length of the data in bytes.) Returns 1 or undef.
 ///
 /// @perl Image::ExifTool::Canon::Validate
-pub fn validate(data: &[u8], offset: i64, vals: &[Sv]) -> bool {
-    let val = get16u(data, offset);
-    vals.iter().any(|v| v.num_eq(&Sv::Int(val)))
+fn validate(data: &[u8], offset: i64, vals: &[Sv]) -> Sv {
+    let Some(data) = usize::try_from(offset).ok().and_then(|p| data.get(p..)) else {
+        return crate::perl::die("'x' outside of string in unpack".into());
+    };
+    let length = if data.len() < 2 { Sv::Undef } else { Sv::Int(get16u(data, 0)) };
+    let is_length = |v: &Sv| {
+        num::check_operands((v, "$val"), (&length, "$dataVal"), "numeric eq (==)");
+        v.num_eq(&length)
+    };
+    if vals.iter().any(is_length) { Sv::Int(1) } else { Sv::Undef }
 }
 
 /// `ValidateAFInfo($dataPt, $offset, $size)`: does the CanonAFInfo data look valid?
@@ -111,6 +130,10 @@ fn validate_af_info(data: &[u8], offset: i64, size: i64) -> bool {
     }
     let get = |pos: i64| get16u(data, offset + pos);
     // check NumAFPoints
+    if data.len() as i64 - 1 <= offset {
+        num::warn_undef_var("$af", "pattern match (m//)");
+        return false;
+    }
     if !matches!(get(0), 1 | 5 | 7 | 9 | 15 | 45 | 53) {
         return false;
     }
@@ -150,6 +173,10 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
         (20, "800"),
     ];
     if inverse {
+        if val.is_undef() {
+            num::warn_undef_var("$_[0]", "pattern match (m//)");
+            return Sv::Undef;
+        }
         let names = NAMES.iter().map(|&(k, v)| (k.to_string().into(), v.into())).collect();
         let found = reverse_lookup(et, val, &Sv::hash(names));
         return match found {
@@ -157,18 +184,26 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
             v => v,
         };
     }
-    let number = num::numify_warn(val, "numeric ne (!=)");
-    let n = num::to_uv(&number);
+    let number = num::numify_named(val, "$val", "numeric ne (!=)");
     if number.num_eq(&Sv::Int(0x7fff)) {
-        Sv::Undef
-    } else if n & 0x4000 != 0 {
-        Sv::uint(n & 0x3fff)
-    } else {
-        match NAMES.iter().find(|(k, _)| val.str_eq(k.to_string())) {
-            Some((_, name)) => Sv::from(*name),
-            None => format!("Unknown ({})", val.to_pstr()).into(),
-        }
+        return Sv::Undef;
     }
+    let warn_undef = |op: &str| {
+        if val.is_undef() {
+            num::warn_undef_var("$val", op);
+        }
+    };
+    warn_undef("bitwise and (&)");
+    let n = num::to_uv(&number);
+    if n & 0x4000 != 0 {
+        return Sv::uint(n & 0x3fff);
+    }
+    warn_undef("hash element");
+    if let Some((_, name)) = NAMES.iter().find(|(k, _)| val.str_eq(k.to_string())) {
+        return Sv::from(*name);
+    }
+    warn_undef("concatenation (.) or string");
+    [b"Unknown (", &val.to_pstr()[..], b")"].concat().into()
 }
 
 /// `PrintFocalRange($short, $long, $scale)`: range of focal lengths, with an optional
@@ -177,12 +212,18 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
 /// @perl Image::ExifTool::Canon::PrintFocalRange
 fn print_focal_range(short: &Sv, long: &Sv, scale: &Sv) -> PStr {
     let scale = if scale.truthy() { scale } else { &Sv::Int(1) };
-    let long = &num::numify_warn(long, "numeric eq (==)");
-    let short = &num::numify_warn(short, "numeric eq (==)");
-    if short.to_num() == long.to_num() {
-        psprintf!("%.1f mm", num::mul(short, scale))
+    num::check_operands((short, "$short"), (long, "$long"), "numeric eq (==)");
+    num::check_number(scale, "$scale", "multiplication (*)");
+    let scaled = |v: &Sv, name: &str| {
+        if v.is_undef() {
+            num::warn_undef_var(name, "multiplication (*)");
+        }
+        num::mul(v, scale)
+    };
+    if short.num_eq(long) {
+        psprintf!("%.1f mm", scaled(short, "$short"))
     } else {
-        psprintf!("%.1f - %.1f mm", num::mul(short, scale), num::mul(long, scale))
+        psprintf!("%.1f - %.1f mm", scaled(short, "$short"), scaled(long, "$long"))
     }
 }
 
@@ -191,39 +232,87 @@ fn print_focal_range(short: &Sv, long: &Sv, scale: &Sv) -> PStr {
 ///
 /// @perl Image::ExifTool::Canon::CanonEv
 pub fn canon_ev(val: &Sv) -> Sv {
-    let (sign, val) = split_sign(val, "bitwise and (&)");
-    let code = num::f64_to_uv(val) & 0x1f;
+    let (sign, val) = split_sign(val, "$val", "bitwise and (&)", &NEGATED_VAL);
+    let code = num::bitop(b'&', &val, &Sv::Int(0x1f));
+    let whole = num::sub(&val, &code);
     // convert 1/3 and 2/3 codes
-    let frac = match code {
-        0x0c => 32.0 / 3.0,
-        0x14 => 64.0 / 3.0,
-        _ => code as f64,
+    let frac = match code.to_int() {
+        0x0c => Sv::Num(32.0 / 3.0),
+        0x14 => Sv::Num(64.0 / 3.0),
+        // (the subtraction made it a floating point number if the other one is)
+        _ if matches!(whole, Sv::Num(_)) => Sv::Num(code.to_num()),
+        _ => code,
     };
-    Sv::Num(sign * (val - code as f64 + frac) / 32.0)
+    let ev = num::mul(&Sv::Int(sign), &num::add(&whole, &frac));
+    num::div(&ev, &Sv::Int(0x20)).unwrap_or_default()
 }
 
 /// `CanonEvInv($num)`: convert a number to a hexadecimal EV of Canon.
 ///
 /// @perl Image::ExifTool::Canon::CanonEvInv
 pub fn canon_ev_inv(num: &Sv) -> Sv {
-    let (sign, num) = split_sign(num, "int");
-    let val = num.trunc();
-    let frac = num - val;
+    let (sign, num) = split_sign(num, "$num", "int", &NEGATED_NUM);
+    if num.is_undef() {
+        num::warn_undef_var("$num", "subtraction (-)");
+    }
+    let val = num::int(&num);
+    let frac = num::sub(&num, &val).to_num();
     let code = if (frac - 0.33).abs() < 0.05 {
-        12.0
+        Sv::Int(0x0c)
     } else if (frac - 0.67).abs() < 0.05 {
-        20.0
+        Sv::Int(0x14)
     } else {
-        (frac * 32.0 + 0.5).trunc()
+        num::int(&Sv::Num(frac * 32.0 + 0.5))
     };
-    Sv::Num(sign * (val * 32.0 + code))
+    num::mul(&Sv::Int(sign), &num::add(&num::mul(&val, &Sv::Int(0x20)), &code))
 }
 
-/// Temporarily make a number positive. `op` is the operation that uses the result, for the
-/// warning about a string like "-1 2", which is "+1 2" with the other sign.
-fn split_sign(val: &Sv, op: &str) -> (f64, f64) {
-    let num = num::numify_warn(val, "numeric lt (<)").to_num();
-    if num < 0.0 { (-1.0, num::numify_warn(&num::neg(val), op).to_num()) } else { (1.0, num) }
+thread_local! {
+    /// Sizes of the buffers that Perl keeps for the results of `-$val` and `-$num` in these two
+    /// functions.
+    static NEGATED_VAL: Cell<usize> = const { Cell::new(0) };
+    static NEGATED_NUM: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Make the number in a variable positive. Returns its sign and the new value. `op` is the operation that
+/// uses the result, for its warnings: a string like "-1 -2 -3" becomes "+1 -2 -3", which isn't a number
+/// either.
+///
+/// If Perl copies such a string for the result of `-$val`, it also copies the number that it had in the
+/// comparison, and then only changes the sign in the string. It does that for short strings, and for all
+/// that fit into the buffer which the operator has from earlier calls. Otherwise the buffer of the string
+/// is shared at first, and the number is lost when the string is changed.
+fn split_sign(val: &Sv, name: &str, op: &str, buffer: &'static LocalKey<Cell<usize>>) -> (i64, Sv) {
+    /// Buffers with more than half of their bytes unused aren't shared, and the smallest one has 10.
+    const MAX_COPIED: usize = 5;
+    const MIN_BUFFER: usize = 10;
+
+    num::check_number(val, name, "numeric lt (<)");
+    if num::cmp(val, &Sv::Int(0)) != Some(Ordering::Less) {
+        if val.is_undef() {
+            num::warn_undef_var(name, op);
+        }
+        return (1, val.clone());
+    }
+    if let Some(n) = num::special(val) {
+        // (the string isn't used any more)
+        return (-1, Sv::Num(-n));
+    }
+    if let Sv::Str(s) = val {
+        // (other strings become a number)
+        if s.first() == Some(&b'-') && !num::looks_like_number(s) {
+            let keeps_number = s.len() <= MAX_COPIED || s.len() < buffer.get();
+            if s.len() >= buffer.get() {
+                buffer.set((s.len() + 2).max(MIN_BUFFER));
+            }
+            if keeps_number {
+                return (-1, val.clone());
+            }
+        }
+    }
+    let negated = num::neg(val);
+    num::check_number(&negated, name, op);
+    (-1, negated)
 }
 
 // ---- original decision data -----------------------------------------------------
@@ -876,7 +965,7 @@ mod tests {
         };
         let iso = |v: &Sv| camera_iso(&mut ExifTool::new(), v, false);
         let swap = |v: &Sv| swap_words(v).into();
-        let tests: [(&dyn Fn(&Sv) -> Sv, &str, &str); 16] = [
+        let tests: [(&dyn Fn(&Sv) -> Sv, &str, &str); 18] = [
             (&canon_ev, "abc", "0 | Argument \"abc\" isn't numeric in numeric lt (<)"),
             (&canon_ev, "1 2 3", "0.03125 | Argument \"1 2 3\" isn't numeric in numeric lt (<)"),
             (
@@ -885,6 +974,9 @@ mod tests {
                 "-0.03125 | Argument \"-1 -2 -3\" isn't numeric in numeric lt (<); \
                  Argument \"+1 -2 -3\" isn't numeric in bitwise and (&)",
             ),
+            // (Perl keeps the number of short strings, and of longer ones from the second time on)
+            (&canon_ev, "-1 -2 -3", "0.03125 | Argument \"-1 -2 -3\" isn't numeric in numeric lt (<)"),
+            (&canon_ev, "-1 2", "0.03125 | Argument \"-1 2\" isn't numeric in numeric lt (<)"),
             (&canon_ev, " -1 2", "-0.03125 | Argument \" -1 2\" isn't numeric in numeric lt (<)"),
             (&canon_ev, "inf", "Inf | "),
             (&canon_ev, "-inf", "-Inf | "),

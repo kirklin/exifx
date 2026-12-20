@@ -19,7 +19,7 @@ use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::regex::Captures;
-use crate::perl::{num, sprintf, PStr, Regex, Sv};
+use crate::perl::{self, num, sprintf, PStr, Regex, Sv};
 use crate::rx;
 
 crate::subs! { "Image::ExifTool::Nikon" =>
@@ -36,7 +36,7 @@ crate::subs! { "Image::ExifTool::Nikon" =>
     Val GetAFPointGrid = |_, a| {
         let columns = arg(a, 1).to_int();
         if arg(a, 2).truthy() {
-            af::af_point_number(&arg(a, 0).to_pstr(), columns).into()
+            af::af_point_number(arg(a, 0), columns).unwrap_or_default()
         } else {
             af::af_point_name(arg(a, 0), columns).into()
         }
@@ -46,15 +46,15 @@ crate::subs! { "Image::ExifTool::Nikon" =>
         af::print_af_points_grid_inv(arg(a, 0), arg(a, 1).to_int(), arg(a, 2).to_int()).into()
     };
     Val PrintAFPointsLeftRight = |_, a| {
-        af::print_relative_af_point(arg(a, 0), arg(a, 1), ["L of Center", "R of Center"]).into()
+        af::print_relative_af_point(arg(a, 0), "$col", arg(a, 1), ["L of Center", "R of Center"])
     };
     Val PrintAFPointsUpDown = |_, a| {
-        af::print_relative_af_point(arg(a, 0), arg(a, 1), ["U from Center", "D from Center"]).into()
+        af::print_relative_af_point(arg(a, 0), "$row", arg(a, 1), ["U from Center", "D from Center"])
     };
-    Val PrintPC = |_, a| print_pc(arg(a, 0), arg(a, 1), arg(a, 2), arg(a, 3)).into();
+    Val PrintPC = |_, a| print_pc(arg(a, 0), arg(a, 1), arg(a, 2), arg(a, 3));
     Val PrintPCInv = |_, a| print_pc_inv(arg(a, 0), arg(a, 1));
     Val LensIDConv = |_, a| lens_id_conv(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), arg(a, 2)).into();
-    Val FormatString = |et, a| format_string(et, &arg(a, 0).to_pstr()).into();
+    Val FormatString = |et, a| format_string(et, arg(a, 0));
     Val Decrypt = |_, a| encrypted::decrypted(a);
 }
 
@@ -67,8 +67,9 @@ crate::subs! { "Image::ExifTool::Nikon" =>
 /// numbers ("%+d" by default), and the divisor for version 2.
 ///
 /// @perl Image::ExifTool::Nikon::PrintPC
-fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> PStr {
-    let or = |v: &Sv, default: &str| if v.truthy() { v.to_pstr() } else { default.into() };
+fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> Sv {
+    let or = |v: &Sv, default: &str| if v.truthy() { v.clone() } else { default.into() };
+    num::check_number(val, "$val", "numeric eq (==)");
     let n = val.to_num();
     if n == 0.0 {
         or(normal, "Normal")
@@ -79,8 +80,12 @@ fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> PStr {
     } else if n == -127.0 {
         "User".into() // custom curve created in Camera Control Pro (show as "User" by D3)
     } else {
-        let div = if div.truthy() { div.clone() } else { Sv::Int(1) };
-        sprintf(&or(format, "%+d"), &[num::div(val, &div).unwrap_or_default()])
+        let div = if div.truthy() { div } else { &Sv::Int(1) };
+        num::check_number(div, "$div", "division (/)");
+        match num::div(val, div) {
+            Some(n) => sprintf(&or(format, "%+d").to_pstr(), &[n]).into(),
+            None => perl::die("Illegal division by zero".into()),
+        }
     }
 }
 
@@ -89,9 +94,15 @@ fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> PStr {
 ///
 /// @perl Image::ExifTool::Nikon::PrintPCInv
 fn print_pc_inv(val: &Sv, div: &Sv) -> Sv {
+    if val.is_undef() {
+        (0..4).for_each(|_| num::warn_undef_var("$val", "pattern match (m//)"));
+        return Sv::Int(0);
+    }
     let text = val.to_pstr();
     if rx!(r"^[-+]?\d+(\.\d+)?$").is_match(&text) {
-        return num::mul(val, if div.truthy() { div } else { &Sv::Int(1) });
+        let div = if div.truthy() { div } else { &Sv::Int(1) };
+        num::check_number(div, "$div", "multiplication (*)");
+        return num::mul(val, div);
     }
     let lower = text.to_ascii_lowercase();
     let contains = |s: &[u8]| lower.windows(s.len()).any(|w| w == s);
@@ -115,7 +126,10 @@ fn lens_id_conv(val: &PStr, inverse: bool, names: &Sv) -> Option<PStr> {
         return None;
     }
     // multiple lenses with the same LensID are distinguished by decimal values
-    let numbered = |i: i32| names.get(format!("{val}.{i}").as_bytes()).filter(|v| v.truthy()).map(Sv::to_pstr);
+    let numbered = |i: i32| {
+        let id = [&val[..], format!(".{i}").as_bytes()].concat();
+        names.get(&id[..]).filter(|v| v.truthy()).map(Sv::to_pstr)
+    };
     let lenses: Vec<PStr> = (1..).map_while(numbered).collect();
     if !lenses.is_empty() {
         let (user, others): (Vec<PStr>, Vec<PStr>) = lenses.into_iter().partition(is_user_lens);
@@ -141,7 +155,7 @@ fn lens_id_conv(val: &PStr, inverse: bool, names: &Sv) -> Option<PStr> {
     let name = find(any(val, id_number, ".."))
         // older cameras may not set bits 4-7 of LensType
         .or_else(|| find(any(val, type_bits, ".1")))?;
-    Some(format!("Unknown ({val}) {name} ?").into())
+    Some([b"Unknown (", &val[..], b") ", &name, b" ?"].concat().into())
 }
 
 /// Does an ID fit a pattern in which "." stands for any character?
@@ -153,17 +167,24 @@ fn fits(id: &[u8], pattern: &[u8]) -> bool {
 /// and change the case to something more sensible.
 ///
 /// @perl Image::ExifTool::Nikon::FormatString
-fn format_string(et: &ExifTool, val: &PStr) -> PStr {
+fn format_string(et: &ExifTool, val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef("numeric gt (>)");
+        num::warn_undef_var("$str", "substitution (s///)");
+        num::warn_undef_var("$str", "pattern match (m//)");
+        return Sv::Undef;
+    }
+    let val = val.to_pstr();
     // limit string length (can be very long for some unknown tags)
     let limit = et.options.limit_long_values.to_int();
     if val.len() as i64 > limit && limit >= 5 {
         return [&val.substr(0, limit - 5)[..], b"[...]"].concat().into();
     }
     // remove trailing white space
-    let mut s = replace_first(val.clone(), rx!(r"\s+$"), "");
+    let mut s = replace_first(val, rx!(r"\s+$"), "");
     // Don't change case of non-words (no vowels)
     if !rx!(r"[AEIOUY]").is_match(&s) {
-        return s;
+        return s.into();
     }
     // change all letters but the first to lower case,
     // but only in words containing a vowel
@@ -177,7 +198,7 @@ fn format_string(et: &ExifTool, val: &PStr) -> PStr {
     if let Some(new) = rx!(r"\b([A-Z])([A-Z]*[AEIOUY][A-Z]*)").replace_all(&s, lower) {
         s = replace_first(new, rx!(r"\bRaw\b"), "RAW"); // patch for "RAW"
     }
-    s
+    s.into()
 }
 
 /// Replace the first match of an expression, if there is one.
@@ -529,7 +550,7 @@ mod tests {
 
     #[test]
     fn picture_control_values() {
-        let print = |v: i64, normal: Sv, format: Sv, div: Sv| print_pc(&v.into(), &normal, &format, &div);
+        let print = |v: i64, normal: Sv, format: Sv, div: Sv| print_pc(&v.into(), &normal, &format, &div).to_text();
         let u = || Sv::Undef;
         assert_eq!(
             [0, 127, -128, -127, 3, -3].map(|v| print(v, u(), u(), u())),
@@ -564,9 +585,9 @@ mod tests {
             ("AE LOCK AF LOCK", "Ae Lock AF Lock"),
             ("NIKON D70\n", "Nikon D70"),
         ] {
-            assert_eq!(format_string(&et, &val.into()), want, "{val}");
+            assert_eq!(format_string(&et, &val.into()).to_text(), want, "{val}");
         }
-        assert_eq!(format_string(&et, &"x".repeat(100).into()), format!("{}[...]", "x".repeat(55)));
+        assert_eq!(format_string(&et, &"x".repeat(100).into()).to_text(), format!("{}[...]", "x".repeat(55)));
     }
 
     #[test]

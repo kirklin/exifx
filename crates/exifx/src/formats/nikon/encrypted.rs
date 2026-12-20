@@ -63,14 +63,18 @@ impl Cipher {
 /// some data, and return all of it. Without the keys, this continues with those of the last call.
 pub(super) fn decrypted(a: &[Sv]) -> Sv {
     thread_local!(static LAST: RefCell<Option<Cipher>> = const { RefCell::new(None) });
-    let given = |i: usize| a.get(i).filter(|v| v.is_defined());
+    let given = |i: usize, op: &str| a.get(i).filter(|v| v.is_defined()).map(|v| num::numify_warn(v, op));
     let mut data = arg(a, 0).data().into_vec();
+    let start = given(1, "subtraction (-)").map_or(0, |n| n.to_int());
+    let len = given(2, "numeric gt (>)").map(|n| n.to_int());
+    let has_keys = [3, 4].iter().all(|&i| arg(a, i).is_defined());
     LAST.with_borrow_mut(|last| {
-        if let (Some(serial), Some(count)) = (given(3), given(4)) {
-            *last = Some(Cipher::new(serial, count));
+        if has_keys {
+            let count = given(4, "right bitshift (>>)").unwrap_or_default();
+            *last = Some(Cipher::new(&given(3, "bitwise and (&)").unwrap_or_default(), &count));
         }
         if let Some(cipher) = last {
-            cipher.apply(&mut data, given(1).map_or(0, Sv::to_int), given(2).map(Sv::to_int));
+            cipher.apply(&mut data, start, len);
         }
     });
     data.into()
