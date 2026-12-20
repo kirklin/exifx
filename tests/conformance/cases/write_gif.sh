@@ -82,6 +82,40 @@ for f in a none; do
 done
 exiftool -config config -a -G1 -s -GIF:all *.gif
 
+### length-bytes-and-duplicates
+# an extension may include the length bytes in its value (1: null padding, 2: a landing zone)
+cat > config <<'X'
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::GIF::Extensions' => {
+        'PADDING1/1.0' => { Name => 'PaddedOne', Writable => 1, IncludeLengthBytes => 1 },
+        'LANDING2/1.0' => { Name => 'LandingZone', Writable => 1, IncludeLengthBytes => 2, Terminator => 'END' },
+        'ENDINGS1/1.0' => { Name => 'WithEnd', Writable => 1, IncludeLengthBytes => 1, Terminator => 'END' },
+    },
+);
+1;
+X
+perl $TOOLS/blocks.pl none.gif 'gif()'
+perl $TOOLS/blocks.pl old.gif 'gif(ext(0xff, "PADDING11.0", "some\0data"), ext(0xff, "LANDING21.0", "dataENDmore\0"), ext(0xff, "ENDINGS11.0", "no end\0x"))'
+i=0
+for text in '\004abcd' '\004abcdef' '\001a\002bc' '\377short' 'END' '\003ENDx' ''; do
+  i=$((i + 1))
+  printf "$text" > value
+  for f in none old; do
+    for tag in PaddedOne LandingZone WithEnd; do
+      exiftool -config config -v2 -o $f$i$tag.gif "-$tag<=value" $f.gif; echo $?
+    done
+  done
+done
+exiftool -config config -a -G1 -s -b -GIF:all none1*.gif old*.gif | od -c | head -60
+# blocks that are found again after they were added in front of the first image
+perl $TOOLS/blocks.pl late.gif 'gif_header(), frame(), "!\xff\x0bXMP DataXMP", xmp("<dc:format>x</dc:format>"), "\x01", join("", map chr, reverse 0 .. 255), "\0", ext(0xff, "ICCRGBG1012", icc(200)), ";"'
+perl $TOOLS/blocks.pl new.icc 'icc(300)'
+exiftool -v2 -o late1.gif -XMP:Title=x late.gif; echo $?
+exiftool -v2 -o late2.gif '-ICC_Profile<=new.icc' late.gif; echo $?
+exiftool -v2 -o late3.gif -XMP:Title=x '-ICC_Profile<=new.icc' late.gif; echo $?
+exiftool -v2 -o late4.gif -XMP:all= -XMP:Title=x -ICC_Profile:all= late.gif; echo $?
+exiftool -a -G1 -s -XMP:all -ICC_Profile:ProfileCMMType -Warning late*.gif
+
 ### samples
 exiftool -v2 -o a.gif -XMP:Creator=z -Comment=x $IMAGES/GIF.gif
 exiftool -v3 -o b.gif -all= $IMAGES/GIF.gif
