@@ -119,7 +119,7 @@ pub fn main(args: &[String]) -> bool {
     let work = util::work_dir();
     let up = util::exiftool_dir();
     let corpus = work.join("corpus");
-    prepare(&up, &corpus);
+    prepare(&corpus);
     let tests = collect(&o, &corpus);
     if o.list {
         let mut last = "";
@@ -236,10 +236,11 @@ fn program(dir: &Path, cmd: &str) -> PathBuf {
 }
 
 /// Make a copy of the test images of ExifTool, with fixed dates.
-fn prepare(up: &Path, corpus: &Path) {
+pub fn prepare(corpus: &Path) {
     if corpus.join("complete").exists() {
         return;
     }
+    let up = util::exiftool_dir();
     println!("Preparing the corpus in {}", corpus.display());
     // (others may be doing the same, so rename the directory when it is complete)
     let tmp = corpus.with_file_name(format!(".corpus-{}", std::process::id()));
@@ -480,7 +481,8 @@ fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
     Outcome { parts }
 }
 
-fn replace(d: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+/// Replace a byte string everywhere.
+pub fn replace(d: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(d.len());
     let mut i = 0;
     while i < d.len() {
@@ -496,7 +498,7 @@ fn replace(d: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 /// Run a command, with a time limit. Returns the exit status and what was printed.
-fn output(mut c: Command, limit: Duration) -> Option<(String, Vec<u8>, Vec<u8>)> {
+pub fn output(mut c: Command, limit: Duration) -> Option<(String, Vec<u8>, Vec<u8>)> {
     fn reader(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
         std::thread::spawn(move || {
             let mut v = Vec::new();
@@ -542,13 +544,7 @@ fn difference(want: &Outcome, got: &Outcome, max: usize) -> String {
             continue;
         };
         if k.starts_with("file ") {
-            let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-            s += &format!("    {k}: differs at {i:#x} (size {} and {})\n", a.len(), b.len());
-            for (c, d) in [('-', a), ('+', b)] {
-                let part = &d[i.saturating_sub(8).min(d.len())..(i + 24).min(d.len())];
-                let hex: Vec<String> = part.iter().map(|x| format!("{x:02x}")).collect();
-                s += &format!("    {c} {}  {}\n", hex.join(" "), part.escape_ascii());
-            }
+            s += &format!("    {k}: {}", first_byte(a, b));
             continue;
         }
         s += &format!("    {k}:\n");
@@ -566,8 +562,20 @@ fn difference(want: &Outcome, got: &Outcome, max: usize) -> String {
     s
 }
 
+/// Show the first byte that is different, and those around it.
+pub fn first_byte(a: &[u8], b: &[u8]) -> String {
+    let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+    let mut s = format!("differs at {i:#x} (size {} and {})\n", a.len(), b.len());
+    for (c, d) in [('-', a), ('+', b)] {
+        let part = &d[i.saturating_sub(8).min(d.len())..(i + 24).min(d.len())];
+        let hex: Vec<String> = part.iter().map(|x| format!("{x:02x}")).collect();
+        s += &format!("    {c} {}  {}\n", hex.join(" "), part.escape_ascii());
+    }
+    s
+}
+
 /// Lines that are only in one of two texts. (Looks for the next line in common.)
-fn diff_lines<'a>(a: &'a [u8], b: &'a [u8]) -> Vec<(char, &'a [u8])> {
+pub fn diff_lines<'a>(a: &'a [u8], b: &'a [u8]) -> Vec<(char, &'a [u8])> {
     let a: Vec<&[u8]> = a.split(|&c| c == b'\n').collect();
     let b: Vec<&[u8]> = b.split(|&c| c == b'\n').collect();
     let (mut i, mut j) = (0, 0);
@@ -671,7 +679,8 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
     good == total
 }
 
-fn quote(w: &str) -> String {
+/// Quote a word for the shell if necessary.
+pub fn quote(w: &str) -> String {
     if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=,@%+".contains(&b)) {
         w.into()
     } else {

@@ -4,8 +4,10 @@
 mod conform;
 mod definitions;
 mod ledger;
+mod session;
 mod tables;
 mod util;
+mod write;
 
 const USAGE: &str = "\
 Usage: cargo xtask TASK [OPTIONS]
@@ -15,6 +17,7 @@ Tasks:
   tables    compare the conversions of all tags with those of ExifTool
   definitions
             compare the definitions of all tags with those of ExifTool
+  write     compare written files, and the output for combinations of options
   ledger    show which subroutines of ExifTool have been ported
   extract   regenerate the data in crates/exifx/data from ExifTool
 
@@ -29,6 +32,7 @@ fn main() {
         "conform" => conform::main(&args),
         "tables" => tables::main(&args),
         "definitions" => definitions::main(&args),
+        "write" => write::main(&args),
         "ledger" => ledger::main(&args),
         "extract" => extract(),
         _ => {
