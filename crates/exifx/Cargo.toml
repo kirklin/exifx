@@ -20,6 +20,7 @@ name = "exifx"
 path = "src/main.rs"
 
 [dependencies]
+brotli.workspace = true
 bytes.workspace = true
 indexmap.workspace = true
 md-5.workspace = true

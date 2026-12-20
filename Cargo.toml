@@ -12,6 +12,7 @@ repository = "https://github.com/kirklin/exifx"
 authors = ["Kirk Lin"]
 
 [workspace.dependencies]
+brotli = "8"
 bytes = "1"
 indexmap = "2"
 libc = "0.2"

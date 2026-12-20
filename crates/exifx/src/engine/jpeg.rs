@@ -20,9 +20,10 @@ use super::value::ValueType;
 use super::verbose::{hex_dump, DumpOpts};
 use super::ExifTool;
 use crate::formats::{jpeg_digest, panasonic};
-use crate::outf;
+use crate::{outf, pdata};
 use crate::perl::num::fmt_num;
 use crate::perl::{unpack, PStr, Sv};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -54,42 +55,61 @@ pub const COM: u8 = 0xfe;
 ///
 /// @perl Image::ExifTool::JpegMarkerName
 pub fn jpeg_marker_name(marker: u8) -> PStr {
-    static NAMES: OnceLock<Vec<PStr>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| (0..=255).map(|m| PStr::from(marker_name(m))).collect());
-    names.get(marker as usize).cloned().unwrap_or_default()
+    /// Names of all markers without and with those of JPEG 2000 codestreams
+    static NAMES: OnceLock<[Vec<PStr>; 2]> = OnceLock::new();
+    let names = NAMES.get_or_init(|| [false, true].map(|j2c| (0..=255).map(|m| marker_name(m, j2c).into()).collect()));
+    names[usize::from(J2C_MARKERS.get())].get(marker as usize).cloned().unwrap_or_default()
 }
 
-fn marker_name(marker: u8) -> String {
-    let known = |m: u8| {
-        Some(match m {
-            0x00 => "NULL",
-            0x01 => "TEM",
-            0xc0 => "SOF0", // to SOF15, with a few exceptions below
-            0xc4 => "DHT",
-            0xc8 => "JPGA",
-            0xcc => "DAC",
-            0xd0 => "RST0", // to RST7
-            0xd8 => "SOI",
-            EOI => "EOI",
-            SOS => "SOS",
-            DQT => "DQT",
-            0xdc => "DNL",
-            0xdd => "DRI",
-            0xde => "DHP",
-            0xdf => "EXP",
-            0xe0 => "APP0", // to APP15
-            0xf0 => "JPG0",
-            COM => "COM",
-            _ => return None,
-        })
-    };
-    if let Some(n) = known(marker) {
+fn marker_name(marker: u8, j2c: bool) -> String {
+    if let Some(n) = known_marker(marker, j2c) {
         return n.to_string();
     }
-    match known(marker & 0xf0).and_then(|n| n.strip_suffix('0')) {
+    match known_marker(marker & 0xf0, j2c).and_then(|n| n.strip_suffix('0')) {
         Some(n) => format!("{n}{}", marker & 0x0f),
         None => format!("marker 0x{marker:02x}"),
     }
+}
+
+thread_local! {
+    /// Were the markers of JPEG 2000 codestreams added to the others?
+    static J2C_MARKERS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Add the markers of JPEG 2000 codestreams to `%jpegMarker`. This is done when the first of
+/// these files is read, and they stay there.
+pub fn add_j2c_markers() {
+    J2C_MARKERS.set(true);
+}
+
+/// `$jpegMarker{$marker}`
+pub fn jpeg_marker(marker: u8) -> Option<&'static str> {
+    known_marker(marker, J2C_MARKERS.get())
+}
+
+fn known_marker(marker: u8, j2c: bool) -> Option<&'static str> {
+    Some(match marker {
+        0x00 => "NULL",
+        0x01 => "TEM",
+        0xc0 => "SOF0", // to SOF15, with a few exceptions below
+        0xc4 => "DHT",
+        0xc8 => "JPGA",
+        0xcc => "DAC",
+        0xd0 => "RST0", // to RST7
+        0xd8 => "SOI",
+        EOI => "EOI",
+        SOS => "SOS",
+        DQT => "DQT",
+        0xdc => "DNL",
+        0xdd => "DRI",
+        0xde => "DHP",
+        0xdf => "EXP",
+        0xe0 => "APP0", // to APP15
+        0xf0 => "JPG0",
+        COM => "COM",
+        _ if j2c => pdata!("Jpeg2000.pm/j2cMarker").lookup_int(marker.into())?.text(),
+        _ => return None,
+    })
 }
 
 /// Size of the length word after a marker (`%markerLenBytes`): 0 for markers without
