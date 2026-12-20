@@ -650,8 +650,9 @@ fn write_psd(et: &mut ExifTool, raf: &Raf, out: &OutFile, head: &PStr) -> i64 {
         et.init_write_dirs_map(&map, None, None);
     }
     // read image resource section
-    let len = raf.read(4);
-    let len = if len.len() == 4 { get32u(&len, 0) } else { 0 };
+    let len = raf.read_exact(4);
+    ok &= len.is_some();
+    let len = len.map_or(0, |d| get32u(&d, 0));
     let data = raf.read(len);
     ok &= data.len() as i64 == len;
     // rewrite IRB resources
