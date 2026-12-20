@@ -11,6 +11,7 @@ use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::lzma::decode_raw;
 use crate::perl::{num, PStr, Sv};
+use crate::psprintf;
 
 /// The compressed header is read in blocks of this size.
 const BLOCK_SIZE: i64 = 32768;
@@ -354,7 +355,8 @@ fn decompress(et: &mut ExifTool, raf: &Raf, folder: &Folder, size: u64) -> Resul
         data.extend_from_slice(&block);
         left -= len;
     }
-    let data = decode_raw(&data, unpacked as usize);
+    // (this may be more than expected)
+    let data = decode_raw(&data, MAX_HEADER as usize);
     // (more than one coder doesn't work)
     if folder.coders.len() != 1 || (data.len() as i64) < unpacked { Err(Corrupted) } else { Ok(data) }
 }
@@ -494,7 +496,7 @@ fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     }
     et.set_file_type();
     let version = raf.read(2);
-    let version = format!("7z v{}.{:02}", get8s(&version, 0), get8s(&version, 1));
+    let version = psprintf!("7z v%d.%.2d", get8s(&version, 0), get8s(&version, 1));
     et.handle_tag(table("ZIP::RAR5"), "FileVersion", version);
     raf.seek(4, 1); // skip Start Header CRC
 
