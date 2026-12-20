@@ -385,12 +385,34 @@ pub fn numify_warn(v: &Sv, op: &str) -> Sv {
 /// Same as [`numify_warn`] for a variable: its name ("$val") is part of the warning if it is
 /// undefined.
 pub fn numify_named(v: &Sv, name: &str, op: &str) -> Sv {
+    check_number(v, name, op);
+    v.numify()
+}
+
+/// Give the warnings of [`numify_named`] without converting the value. This is useful before
+/// calculations with a string that starts with a number, because Perl uses floating point numbers for
+/// these even if the number is an integer.
+pub fn check_number(v: &Sv, name: &str, op: &str) {
     match v {
         Sv::Undef => warn_undef_var(name, op),
         Sv::Str(s) if !looks_like_number(s) => warn_not_numeric(s, op),
         _ => {}
     }
-    v.numify()
+}
+
+/// Give the warnings of an operator for the values of two variables. (Perl looks at the right one first. If
+/// that isn't an integer, it doesn't mind if there is something after "inf" or "nan" in the other one.)
+pub fn check_operands((left, left_name): (&Sv, &str), (right, right_name): (&Sv, &str), op: &str) {
+    check_number(right, right_name, op);
+    if is_integer(right) || !matches!(left, Sv::Str(s) if looks_like_float(s)) {
+        check_number(left, left_name, op);
+    }
+}
+
+/// Same as [`looks_like_number`] for functions that need a floating point number. For these it doesn't
+/// matter if there is something after "inf" or "nan".
+pub fn looks_like_float(s: &[u8]) -> bool {
+    grok_number(s).is_some()
 }
 
 /// Same as [`Sv::to_num`], with the warnings that Perl gives if a function needs a floating
@@ -398,8 +420,7 @@ pub fn numify_named(v: &Sv, name: &str, op: &str) -> Sv {
 pub fn to_num_warn(v: &Sv, op: &str) -> f64 {
     match v {
         Sv::Undef => warn_undef(op),
-        // (unlike in calculations, it doesn't matter if there is something after "inf")
-        Sv::Str(s) if grok_number(s).is_none() => warn_not_numeric(s, op),
+        Sv::Str(s) if !looks_like_float(s) => warn_not_numeric(s, op),
         _ => {}
     }
     v.to_num()
@@ -527,6 +548,11 @@ fn whole(v: &Sv) -> Option<Whole> {
         },
         other => Some(Whole::from_i64(other.addr() as i64)),
     }
+}
+
+/// Is this an integer for which Perl uses integer arithmetic?
+pub fn is_integer(v: &Sv) -> bool {
+    whole(v).is_some()
 }
 
 fn whole_f64(n: f64) -> Option<Whole> {
@@ -717,7 +743,8 @@ pub fn rem(a: &Sv, b: &Sv) -> Option<Sv> {
 /// `a ** b`: an integer if both operands are integers and the result is certain to fit.
 /// (Powers of 2 aren't: Perl prints `2 ** 50` as 1.12589990684262e+15.)
 pub fn pow(a: &Sv, b: &Sv) -> Sv {
-    if let Some((x, y)) = whole(a).zip(whole(b)).filter(|(_, y)| !y.neg) {
+    let whole = whole(a).zip(whole(b));
+    if let Some((x, y)) = whole.filter(|(_, y)| !y.neg) {
         if x.mag & x.mag.wrapping_sub(1) == 0 {
             return Sv::Num(power_of_two(x.to_f64(), y.mag));
         }
@@ -735,7 +762,9 @@ pub fn pow(a: &Sv, b: &Sv) -> Sv {
             return Whole { neg: x.neg && y.mag & 1 == 1, mag }.to_number();
         }
     }
-    Sv::Num(a.to_num().powf(b.to_num()))
+    // (the text "-0" is the integer 0, but a double keeps its sign)
+    let base = if whole.is_some_and(|(x, _)| x.mag == 0) && matches!(a, Sv::Str(_)) { 0.0 } else { a.to_num() };
+    Sv::Num(base.powf(b.to_num()))
 }
 
 /// Power of a power of 2 (or of 0), which is exact in a double.

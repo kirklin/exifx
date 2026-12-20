@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Calls of subroutines and methods, and `eval`.
 
-use super::messages::jump_name;
+use super::messages::{jump_name, signal_handler};
 use super::{Caller, Ctl, Frame, Interp, Out, Place, Want, R};
 use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
@@ -9,7 +9,7 @@ use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Warnings;
-use crate::perl::{library, objects, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{collect_warnings, library, objects, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -175,6 +175,18 @@ impl Interp<'_> {
         if !registry::load_file_of(d.name) {
             return Err(not_autoloaded(d.name));
         }
+        // (a function that Perl code installed for warnings gets those of this one as well)
+        if signal_handler("__WARN__").is_none() {
+            return self.run_native(d, args, want);
+        }
+        let (r, warnings) = collect_warnings(|| self.run_native(d, args, want));
+        for w in warnings {
+            self.issue_warning(w)?;
+        }
+        r
+    }
+
+    fn run_native(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
         let mut a = args.borrow().clone();
         let code = CodeRef::Native(d);
         // another ExifTool object takes the place of the current one

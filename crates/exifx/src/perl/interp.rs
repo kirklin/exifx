@@ -433,7 +433,7 @@ impl<'e> Interp<'e> {
     fn foreach_items(&mut self, f: &Foreach) -> R<bool> {
         // a range isn't expanded
         if let Expr::Range(b, _) = single(&f.list) {
-            match self.range(&b.0, &b.1, "foreach loop entry")? {
+            match self.range(&b.0, &b.1, true)? {
                 Bounds::Ints(a, b) => {
                     for i in a..=b {
                         if !self.foreach_body(f, Sv::Int(i), None)? {

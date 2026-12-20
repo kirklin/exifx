@@ -8,8 +8,9 @@ use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::{num, objects, warnings, ArrayRef, PStr, Sv};
-use rustc_hash::FxHashSet;
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -29,7 +30,8 @@ thread_local! {
 struct Strings {
     /// The strings, so that the addresses aren't used for others.
     list: VecDeque<PStr>,
-    addresses: FxHashSet<(*const u8, usize)>,
+    /// The addresses, with the number if it isn't the one at the start of the string.
+    addresses: FxHashMap<(*const u8, usize), Option<Sv>>,
 }
 
 fn address(s: &PStr) -> (*const u8, usize) {
@@ -39,6 +41,15 @@ fn address(s: &PStr) -> (*const u8, usize) {
 /// Remember that a string has been used as a number although it isn't one. Perl keeps the numeric value
 /// together with the string and all its later copies, and doesn't warn again.
 pub(in crate::perl) fn remember_numeric(s: PStr) {
+    remember(s, None);
+}
+
+/// Same for a string whose number is a different one than the text says.
+pub(super) fn remember_number_of(s: PStr, number: Sv) {
+    remember(s, Some(number));
+}
+
+fn remember(s: PStr, number: Option<Sv>) {
     if s.is_empty() {
         // (empty strings have no address of their own)
         return;
@@ -49,7 +60,8 @@ pub(in crate::perl) fn remember_numeric(s: PStr) {
                 l.addresses.remove(&address(&old));
             }
         }
-        if l.addresses.insert(address(&s)) {
+        if let Entry::Vacant(e) = l.addresses.entry(address(&s)) {
+            e.insert(number);
             l.list.push_back(s);
         }
     });
@@ -221,7 +233,13 @@ impl Interp<'_> {
         // (the result of a comparison is an empty string with the value 0)
         Sv::is_false_string(s)
             || self.not_numbers.iter().any(is_it)
-            || NOT_NUMBERS.with_borrow(|l| l.addresses.contains(&address(s)))
+            || NOT_NUMBERS.with_borrow(|l| l.addresses.contains_key(&address(s)))
+    }
+
+    /// The number of a string that isn't the one at the start of its text (see [`remember_number_of`]).
+    pub(super) fn number_of_text(&self, v: &Sv) -> Option<Sv> {
+        let Sv::Str(s) = v else { return None };
+        NOT_NUMBERS.with_borrow(|l| l.addresses.get(&address(s)).cloned().flatten())
     }
 
     /// A string that Perl makes anew, although it is the same as an existing one. It causes a
@@ -620,7 +638,7 @@ pub(super) fn short_name(name: &PStr) -> PStr {
 }
 
 /// The function that Perl code installed for warnings or errors.
-fn signal_handler(name: &str) -> Option<Sv> {
+pub(super) fn signal_handler(name: &str) -> Option<Sv> {
     let sig = symtab::find(b"main::SIG")?.used_hash()?;
     let v = sig.get(name);
     (v.is_code() || v.as_pstr().is_some_and(|s| !s.is_empty() && *s != "DEFAULT" && *s != "IGNORE")).then_some(v)

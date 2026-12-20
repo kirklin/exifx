@@ -286,7 +286,7 @@ fn check(test: &str, file: &str) {
         return;
     }
     let _ = table("Extra");
-    let text = std::fs::read_to_string(file).expect("file with commands");
+    let text = String::from_utf8_lossy(&std::fs::read(file).expect("file with commands")).into_owned();
     let (mut failed, mut skipped) = (0, 0);
     let mut output = String::new();
     for part in text.split("\n\n").filter(|p| p.contains("\n> ")) {

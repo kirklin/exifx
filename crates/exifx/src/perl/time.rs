@@ -112,7 +112,7 @@ pub fn localtime_sv(time: Option<&Sv>) -> Option<Tm> {
 }
 
 fn any_time(time: Option<&Sv>, op: &str, f: fn(i64) -> Option<Tm>) -> Option<Tm> {
-    let time = time.map_or_else(|| now().floor(), |t| num::numify_warn(t, op).to_num());
+    let time = time.map_or_else(|| now().floor(), |t| num::to_num_warn(t, op));
     let tm = Some(time.floor()).filter(|t| t.is_finite()).and_then(|t| f(t as i64));
     if tm.is_none() {
         let text = if time.is_finite() { num::fmt_f(time, 0, false) } else { num::fmt_num(time) };

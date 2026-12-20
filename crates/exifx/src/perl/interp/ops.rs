@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Operators.
 
-use super::messages::Culprit;
+use super::messages::{remember_number_of, Culprit};
 use super::operands::{has_no_effects, last_change};
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
-use crate::perl::{io, num, objects, Sv};
+use crate::perl::{io, num, objects, PStr, Sv};
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -34,6 +34,16 @@ pub(super) fn single_part(e: &Expr) -> &Expr {
 
 fn is_number(v: &Sv) -> bool {
     matches!(v, Sv::Int(_) | Sv::Num(_) | Sv::Uint(_))
+}
+
+/// Does Perl look for an integer in the left operand? It only does that if the right one is an integer, and
+/// otherwise doesn't mind if there is something after "inf" or "nan" in the left one.
+fn needs_integer(op: BinOp, right: &Sv) -> bool {
+    match op {
+        BinOp::Shl | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
+        BinOp::Mod => num::is_integer(right) || right.to_num().abs() < 2f64.powi(64),
+        _ => num::is_integer(right),
+    }
 }
 
 impl Interp<'_> {
@@ -161,11 +171,19 @@ impl Interp<'_> {
             }
             _ => {}
         }
+        let (left, right);
+        let (mut x, mut y) = (x, y);
         if !is_number(y) {
             self.check_operand(y, b, op.desc(), &[a, b])?;
+            right = self.number_of_text(y);
+            y = right.as_ref().unwrap_or(y);
         }
         if !is_number(x) && (strict || x.is_defined()) {
-            self.check_operand(x, a, op.desc(), &[a, b])?;
+            if needs_integer(op, y) || !matches!(x, Sv::Str(s) if num::looks_like_float(s)) {
+                self.check_operand(x, a, op.desc(), &[a, b])?;
+            }
+            left = self.number_of_text(x);
+            x = left.as_ref().unwrap_or(x);
         }
         // (`+=` and `-=` start with an integer, but other operators don't)
         let x = if x.is_undef() && !strict { &Sv::Int(0) } else { x };
@@ -254,7 +272,9 @@ impl Interp<'_> {
             UnOp::Not => return Ok(Sv::bool(!v.truthy())),
             UnOp::Neg => match &v {
                 // (a sign or letter at the start is treated as a string)
-                Sv::Str(s) if s.first().is_some_and(|c| c.is_ascii_alphabetic() || b"_-+".contains(c)) => {}
+                Sv::Str(s) if s.first().is_some_and(|c| c.is_ascii_alphabetic() || b"_-+".contains(c)) => {
+                    return Ok(self.negated_text(s));
+                }
                 v => self.check_number(v, e, "negation (-)")?,
             },
             UnOp::BitNot => {
@@ -264,6 +284,29 @@ impl Interp<'_> {
             }
         }
         Ok(if op == UnOp::Neg { num::neg(&v) } else { num::bitnot(&v) })
+    }
+
+    /// `-$text`: the sign of a string is changed, and a word gets one.
+    fn negated_text(&self, s: &PStr) -> Sv {
+        /// Perl copies strings that aren't longer than this together with the number that they had
+        /// before, and only changes the sign in the string: after `$_ > 0`, the value of `-$_ * 1`
+        /// is -1 for the string "-1 m".
+        const MAX_COPIED: usize = 5;
+
+        let text = Sv::Str(s.clone());
+        if self.used_as_number(s) {
+            if let Some(n) = num::special(&text) {
+                // (the string isn't used any more)
+                return Sv::Num(-n);
+            }
+        }
+        let negated = num::neg(&text);
+        if let Sv::Str(negated_text) = &negated {
+            if negated_text.len() == s.len() && s.len() <= MAX_COPIED && self.used_as_number(s) {
+                remember_number_of(negated_text.clone(), text.numify());
+            }
+        }
+        negated
     }
 
     /// `$x += ...`
@@ -314,7 +357,14 @@ impl Interp<'_> {
         }
         let place = self.place(e)?;
         let old = self.load(&place)?;
-        let new = if delta > 0 { self.incremented(&old, e)? } else { num::dec(&old) };
+        // (Perl does `++$x` instead of `$x++` if the old value isn't used)
+        let desc = match op {
+            IncDec::PostInc if !wanted => IncDec::PreInc,
+            IncDec::PostDec if !wanted => IncDec::PreDec,
+            op => op,
+        };
+        let desc = desc.desc();
+        let new = if delta > 0 { self.incremented(&old, Some(e), desc)? } else { self.decremented(&old, e, desc)? };
         self.store(&place, new.clone())?;
         if !wanted {
             return Ok(Sv::Undef);
@@ -326,8 +376,9 @@ impl Interp<'_> {
         })
     }
 
-    /// `++`, with the warnings of Perl for strings that are neither numbers nor names.
-    fn incremented(&mut self, old: &Sv, e: &Expr) -> R<Sv> {
+    /// `++`, with the warnings of Perl for strings that are neither numbers nor names. `op`
+    /// describes the operator.
+    fn incremented(&mut self, old: &Sv, e: Option<&Expr>, op: &str) -> R<Sv> {
         let Sv::Str(s) = old else { return Ok(num::inc(old)) };
         let used = self.used_as_number(s);
         let digits = s.iter().position(|c| !c.is_ascii_alphabetic()).unwrap_or(s.len());
@@ -341,16 +392,31 @@ impl Interp<'_> {
                     self.warn(msg)?;
                 }
                 NumberStart::Infinite => {}
-                NumberStart::Other => self.not_a_number(s, Some(e), "preincrement (++)")?,
+                NumberStart::Other => self.not_a_number(s, e, op)?,
             }
         }
         Ok(num::add(&old.numify(), &Sv::Int(1)))
     }
 
+    /// `--`. There are no warnings for strings, except for "nan" with something after it.
+    fn decremented(&mut self, old: &Sv, e: &Expr, op: &str) -> R<Sv> {
+        if let Sv::Str(s) = old {
+            if num::special(old).is_some_and(f64::is_nan) && !num::looks_like_number(s) && !self.used_as_number(s) {
+                self.not_a_number(s, Some(e), op)?;
+            }
+        }
+        Ok(num::dec(old))
+    }
+
     // ---- ranges --------------------------------------------------------------------------------
 
-    /// Evaluate the operands of `..`. `op` describes the operation in warnings.
-    pub(super) fn range(&mut self, a: &Expr, b: &Expr, op: &str) -> R<Bounds> {
+    /// Evaluate the operands of `..`, which may be the list of a `foreach` loop.
+    pub(super) fn range(&mut self, a: &Expr, b: &Expr, is_loop: bool) -> R<Bounds> {
+        // (descriptions for warnings: the operation, and the step to the next string)
+        let (op, next) = match is_loop {
+            true => ("foreach loop entry", "foreach loop iterator"),
+            false => ("range (or flop)", "range (or flop)"),
+        };
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
         let number_like = |v: &Sv| match v {
@@ -358,10 +424,12 @@ impl Interp<'_> {
             _ => true,
         };
         let no_string = |v: &Sv| v.is_defined() && !matches!(v, Sv::Str(_));
-        let leading_zero = matches!(&x, Sv::Str(s) if s.len() > 1 && s.first() == Some(&b'0'));
-        let numeric = no_string(&x)
-            || no_string(&y)
-            || (x.is_undef() || number_like(&x) && !leading_zero) && number_like(&y);
+        let numeric = match (&x, &y) {
+            (Sv::Undef, Sv::Undef) => false,
+            _ if no_string(&x) || no_string(&y) => true,
+            (Sv::Str(s), _) if s.len() > 1 && s.first() == Some(&b'0') => false,
+            _ => number_like(&x) && number_like(&y),
+        };
         if numeric {
             self.check_operand(&x, a, op, &[a, b])?;
             self.check_operand(&y, b, op, &[a, b])?;
@@ -371,26 +439,38 @@ impl Interp<'_> {
             }
             return Ok(Bounds::Ints(x.to_int(), y.to_int()));
         }
+        if x.is_undef() {
+            if is_loop {
+                // (a loop makes a copy of the string first)
+                let name = self.search_operands(&[a, b], &Culprit::New, true);
+                self.warn_undefined(name, op)?;
+            } else {
+                self.uninitialized_operand(a, op, &[a, b], true)?;
+            }
+        }
+        if y.is_undef() {
+            self.uninitialized_operand(b, op, &[a, b], true)?;
+        }
         // strings are incremented until the last one is reached, or they get longer
         let last = y.to_pstr();
-        let mut v = Sv::Str(x.to_pstr());
+        let mut s = PStr::copy_from(&x.to_pstr());
         let mut items = Vec::new();
-        while let Sv::Str(s) = &v {
-            if s.len() > last.len() || items.len() > MAX_REPEAT / 16 {
-                break;
-            }
-            let done = *s == last;
-            let next = num::inc(&v);
-            items.push(std::mem::replace(&mut v, next));
+        while s.len() <= last.len() && items.len() <= MAX_REPEAT / 16 {
+            let done = s == last;
+            items.push(Sv::Str(s.clone()));
             if done {
                 break;
+            }
+            match self.incremented(&Sv::Str(s), None, next)? {
+                Sv::Str(next) => s = next,
+                _ => break,
             }
         }
         Ok(Bounds::Strings(items))
     }
 
     pub(super) fn range_list(&mut self, a: &Expr, b: &Expr, out: &mut Vec<Sv>) -> R<()> {
-        match self.range(a, b, "range (or flop)")? {
+        match self.range(a, b, false)? {
             Bounds::Ints(a, b) => {
                 if b.saturating_sub(a) as i128 > (MAX_REPEAT / 16) as i128 {
                     return Err(self.die("Out of memory during list extend"));
@@ -520,8 +600,61 @@ fn number_start(s: &[u8]) -> NumberStart {
         return NumberStart::Nothing;
     }
     if rest.len() > 2 && b"inqs#".contains(&rest[0].to_ascii_lowercase()) {
-        let is_infinite = num::parse_num(s).to_num().is_infinite();
-        return if is_infinite { NumberStart::Infinite } else { NumberStart::Nothing };
+        return match num::parse_num(s).to_num() {
+            n if n.is_infinite() => NumberStart::Infinite,
+            n if n.is_nan() => NumberStart::Other,
+            _ => NumberStart::Nothing,
+        };
     }
     NumberStart::Other
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::perl::eval::{compile, run, Vars};
+    use crate::ExifTool;
+
+    /// The results and the warnings are those of Perl.
+    #[test]
+    fn unusual_operands() {
+        for (code, expected) in [
+            // (the left operand has to be an integer only if the right one is)
+            (r#""inf m" * 1.8"#, "Inf"),
+            (r#""inf m" * 2"#, "Inf | Argument \"inf m\" isn't numeric in multiplication (*)"),
+            (r#""inf m" == "inf m""#, "1 | Argument \"inf m\" isn't numeric in numeric eq (==)"),
+            (r#""nan x" % 99999999999999999999"#, "NaN"),
+            (r#""-0" ** -3"#, "Inf"),
+            (r#"my $x = "3 x"; my $y = $x++; $x"#, "4 | Argument \"3 x\" isn't numeric in postincrement (++)"),
+            (r#"my $x = "3 x"; $x++; $x"#, "4 | Argument \"3 x\" isn't numeric in preincrement (++)"),
+            (r#"my $x = "nan x"; --$x"#, "NaN | Argument \"nan x\" isn't numeric in predecrement (--)"),
+            // (the string is changed, but not its number)
+            (
+                r#"my $x = join " ", -1, 2; $x > 0 and $x -= 5; -$x * 10"#,
+                "-10 | Argument \"-1 2\" isn't numeric in numeric gt (>)",
+            ),
+            (
+                r#"my $x = "inf m"; $x < 0 and $x -= 5; -$x"#,
+                "-Inf | Argument \"inf m\" isn't numeric in numeric lt (<)",
+            ),
+            (r#"my $u; join ",", $u .. """#, " | Use of uninitialized value $u in range (or flop)"),
+            (r#"join ",", "1 x" .. "2 y""#, "1 x | Argument \"1 x\" isn't numeric in range (or flop)"),
+            (r#"my $n = 0; $n++ foreach "0" .. "1 "; $n"#, "2"),
+            (
+                r#"atan2("a", "b")"#,
+                "0 | Argument \"b\" isn't numeric in atan2 | Argument \"a\" isn't numeric in atan2",
+            ),
+            // a function that isn't Perl code
+            (
+                r#"require Image::ExifTool::Canon; Image::ExifTool::Canon::CanonEv("4 x")"#,
+                "0.125 | Argument \"4 x\" isn't numeric in numeric lt (<)",
+            ),
+        ] {
+            let code = format!(
+                "my @w; local $SIG{{__WARN__}} = sub {{ my $w = shift; $w =~ s/( at .*)?\\n?$//s; push @w, $w }}; \
+                 join ' | ', do {{ {code} }}, @w"
+            );
+            let prog = compile(code.as_bytes()).unwrap();
+            assert_eq!(run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap().to_text(), expected, "{code}");
+        }
+    }
 }

@@ -30,7 +30,7 @@ impl Interp<'_> {
     pub(super) fn number_arg(&mut self, e: &Expr, op: &str) -> R<Sv> {
         let v = self.scalar(e)?;
         self.check_number(&v, e, op)?;
-        Ok(v)
+        Ok(self.number_of_text(&v).unwrap_or(v))
     }
 
     /// Same for a function with several arguments, which are all given in `all`.
@@ -38,6 +38,21 @@ impl Interp<'_> {
         let v = self.scalar(e)?;
         self.check_operand(&v, e, op, &all.iter().collect::<Vec<_>>())?;
         Ok(v)
+    }
+
+    /// Same for a function that needs a floating point number.
+    fn float_of(&mut self, e: &Expr, op: &str, all: &[Expr]) -> R<f64> {
+        let v = self.scalar(e)?;
+        self.check_float(&v, e, op, all)?;
+        Ok(v.to_num())
+    }
+
+    /// Warn if the value of an argument isn't a floating point number.
+    fn check_float(&mut self, v: &Sv, e: &Expr, op: &str, all: &[Expr]) -> R<()> {
+        if matches!(v, Sv::Str(s) if num::looks_like_float(s)) {
+            return Ok(());
+        }
+        self.check_operand(v, e, op, &all.iter().collect::<Vec<_>>())
     }
 
     /// Run something that may give warnings without a position, and issue them properly. The
@@ -153,7 +168,11 @@ impl Interp<'_> {
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
             (Func::Ord, [e]) => Sv::Int(self.string_arg(e, op, true)?.first().copied().unwrap_or(0).into()),
             (Func::Chr, [e]) => {
-                let v = self.number_arg(e, op)?;
+                let v = self.scalar(e)?;
+                if let Some(n) = num::special(&v) {
+                    return Err(self.die(format!("Cannot chr {}", num::fmt_num(n))));
+                }
+                self.check_number(&v, e, op)?;
                 let mut out = Vec::new();
                 match v.to_int() {
                     n @ 0..=0xff => out.push(n as u8),
@@ -225,30 +244,32 @@ impl Interp<'_> {
             (Func::Int, [e]) => num::int(&self.number_arg(e, op)?),
             (Func::Abs, [e]) => num::abs(&self.number_arg(e, op)?),
             (Func::Sqrt, [e]) => {
-                let n = self.number_arg(e, op)?.to_num();
+                let n = self.float_of(e, op, args)?;
                 if n < 0.0 {
                     return Err(self.die(format!("Can't take sqrt of {}", num::fmt_g(n, 6, false, false))));
                 }
                 n.sqrt().into()
             }
             (Func::Log, [e]) => {
-                let n = self.number_arg(e, op)?.to_num();
+                let n = self.float_of(e, op, args)?;
                 if n <= 0.0 {
                     return Err(self.die(format!("Can't take log of {}", num::fmt_g(n, 6, false, false))));
                 }
                 n.ln().into()
             }
-            (Func::Exp, [e]) => self.number_arg(e, op)?.to_num().exp().into(),
-            (Func::Sin, [e]) => self.number_arg(e, op)?.to_num().sin().into(),
-            (Func::Cos, [e]) => self.number_arg(e, op)?.to_num().cos().into(),
+            (Func::Exp, [e]) => self.float_of(e, op, args)?.exp().into(),
+            (Func::Sin, [e]) => self.float_of(e, op, args)?.sin().into(),
+            (Func::Cos, [e]) => self.float_of(e, op, args)?.cos().into(),
             (Func::Atan2, [y, x]) => {
-                let y = self.number_of(y, op, args)?.to_num();
-                let x = self.number_of(x, op, args)?.to_num();
+                let (y_value, x_value) = (self.scalar(y)?, self.scalar(x)?);
+                self.check_float(&x_value, x, op, args)?;
+                self.check_float(&y_value, y, op, args)?;
+                let (y, x) = (y_value.to_num(), x_value.to_num());
                 y.atan2(x).into()
             }
             (Func::Rand, _) => {
                 let max = match args.first() {
-                    Some(e) => self.number_arg(e, op)?.to_num(),
+                    Some(e) => self.float_of(e, op, args)?,
                     None => 1.0,
                 };
                 (random() * if max == 0.0 { 1.0 } else { max }).into()
@@ -851,7 +872,7 @@ impl Interp<'_> {
 
     fn broken_down(&mut self, f: Func, args: &[Expr]) -> R<Option<time::Tm>> {
         let v = match args.first() {
-            Some(e) => Some(self.number_arg(e, f.desc())?.numify()),
+            Some(e) => Some(Sv::Num(self.float_of(e, f.desc(), args)?)),
             None => None,
         };
         self.with_warnings(None, &[], &[], f.desc(), || {
