@@ -3,23 +3,23 @@
 
 use super::plist::process_binary_plist;
 use super::xmp_struct::serialize_struct;
-use crate::engine::binary::{byte_order, set_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::ExifTool;
 use crate::perl::Sv;
 
-/// Convert from binary PLIST format to a tag value we can use.
+/// Convert from binary PLIST format to a tag value we can use. The byte order is that of the
+/// property list afterwards. (ExifTool tries to restore it with `$et->SetByteOrder($oldOrder)`,
+/// but this isn't a method, so it does nothing. This only matters for little-endian maker notes
+/// if a value is converted while they are written.)
 ///
 /// @perl Image::ExifTool::Apple::ConvertPLIST
 fn convert_plist(et: &mut ExifTool, val: &Sv) -> Sv {
-    let order = byte_order();
     let mut dir = DirInfo { data_pt: Some(val.to_pstr()), ..DirInfo::default() }.with("NoVerboseDir", 1);
     process_binary_plist(et, &mut dir, None);
     let mut val = dir.get("Value");
     if val.as_hash().is_some() && !et.options.struct_.truthy() {
         val = serialize_struct(et, &val).into();
     }
-    set_order(order);
     val
 }
 

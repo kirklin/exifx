@@ -267,6 +267,10 @@ pub fn print_fraction(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::Exif::ConvertFraction
 pub fn convert_fraction(val: &Sv) -> Sv {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "pattern match (m//)");
+        return Sv::Undef;
+    }
     let text = val.to_pstr();
     let Some(c) = rx!(r"([-+]?\d+)/(\d+)").captures(&text) else { return val.clone() };
     let (n, d) = (Sv::from(c.pstr(1)), Sv::from(c.pstr(2)));

@@ -3107,6 +3107,13 @@ PanasonicRaw::DistortionInfo DistortionScale: WriteGroup=PanasonicRaw WantGroup=
 > set Pentax:FlashExposureCompSet 1e20
 = 0 "Value above int8s maximum for Pentax:FlashExposureCompSet"
 | Value above int8s maximum for Pentax:FlashExposureCompSet
+> set Pentax:AutoBracketing ""
+= 0 "Use of uninitialized value $v[0] in join or string in Pentax:AutoBracketing (PrintConvInv)"
+| Use of uninitialized value $v[0] in join or string in Pentax:AutoBracketing (PrintConvInv)
+> set Pentax:FlashExposureComp ""
+= 0 "Use of uninitialized value $val in pattern match (m//) in Pentax:FlashExposureComp (PrintConvInv)"
+| Argument "" isn't numeric in multiplication (*) in Pentax:FlashExposureComp (ValueConvInv)
+| Use of uninitialized value $val in pattern match (m//) in Pentax:FlashExposureComp (PrintConvInv)
 > set Pentax:FlashExposureCompSet -0.7
 = 1
 | Writing Pentax:FlashExposureCompSet if tag exists

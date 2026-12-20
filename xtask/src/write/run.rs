@@ -4,7 +4,7 @@
 use super::Test;
 use crate::session::{Printed, Session};
 use crate::util;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -198,11 +198,13 @@ pub struct Runner<'a> {
     /// Number of commands that were run in this session, and number of the session in the tests
     count: usize,
     number: usize,
+    /// Files with or without OLE data
+    ole: HashMap<String, bool>,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { dir, command, session: None, count: 0, number: 0 }
+        Runner { dir, command, session: None, count: 0, number: 0, ole: HashMap::new() }
     }
 
     /// Run the commands of a test, each in its own process if `alone` is set.
@@ -223,7 +225,28 @@ impl<'a> Runner<'a> {
             }
         }
         self.collect(&mut o, t);
+        if self.reads_ole_data(t) {
+            self.session = None;
+        }
         o
+    }
+
+    /// Does the test read a file with OLE data? ExifTool then loads the table for a preview image in
+    /// such files, and previews in maker notes are lost if they are copied by a later command of the
+    /// same process.
+    fn reads_ole_data(&mut self, t: &Test) -> bool {
+        let copied = t.setup.split(' ').filter_map(|s| s.split_once('=')?.1.split('~').next());
+        let names = t.args.split('\t').chain(copied).filter(|a| a.contains('/') && !a.starts_with(['-', '/']));
+        names.fold(false, |found, name| {
+            if let Some(known) = self.ole.get(name) {
+                return found || *known;
+            }
+            let data = std::fs::read(self.dir.join(name)).unwrap_or_default();
+            let has = |s: &[u8]| data.windows(s.len()).any(|w| w == s);
+            let is_ole = data.starts_with(b"\xd0\xcf\x11\xe0") || has(b"FPXR\0") || has(b"cpIp");
+            self.ole.insert(name.into(), is_ole);
+            found || is_ole
+        })
     }
 
     /// Make the files that are changed by a test.
