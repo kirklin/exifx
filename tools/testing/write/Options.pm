@@ -30,14 +30,16 @@ my @factors = (
     [ '-sep |', '-sep \n', '-api ListItem=0', '-api ListItem=-1', '-api ListJoin=+' ],
     [ '-lang de', '-lang ja', '-lang fr', '-lang xx' ],
     [ '-charset Latin', '-charset UTF8', '-charset Latin2', '-charset exif=Latin -charset iptc=UTF8', '-charset photoshop=UTF8 -charset quicktime=UTF8', '-charset cp1251', '-charset xx' ],
-    [ '-d %Y/%m/%d', '-d %A,%e.%b.%y_%I:%M:%S_%p', '-d %s', '-dateFormat %H%M%S.%f%z', '-d %Y%m%d%%-c', '-api StrictDate -d %y' ],
+    # (files that were just made have the current date)
+    [ map "$_ -x FileInodeChangeDate", '-d %Y/%m/%d', '-d %A,%e.%b.%y_%I:%M:%S_%p', '-d %s', '-dateFormat %H%M%S.%f%z', '-d %Y%m%d%%-c', '-api StrictDate -d %y' ],
     [ '-c %.6f', '-c %+.4f', '-c %d_%d_%.2f', '-coordFormat %.3f' ],
     [ '-D', '-H' ],
     [ '-f', '-api MissingTagValue=none', '-f -api MissingTagValue=0' ],
     [ '-m', '-api NoWarning=.', '-q', '-q -q', '-api IgnoreMinorErrors' ],
     [ '-E', '-ex', '-ec', '-escapeHTML' ],
     [ '-if $ISO', '-if $Artist=~/Some/', '-if $FileType!~/JPEG/', '-if0 $FileType', '-if $NoSuchTag', '-if not$Artist' ],
-    [ '-api RequestAll=1', '-api RequestAll=2', '-api RequestAll=3', '-api SystemTags', '-api RequestTags=FilePath,BaseName' ],
+    # (tags that are different each time are left out)
+    [ '-api RequestAll=1', '-api RequestAll=2', '-api RequestAll=3 -x NewGUID -x NewUUID -x ProcessingTime -x Now', '-api SystemTags', '-api RequestTags=FilePath,BaseName' ],
     [ '-api LimitLongValues=20', '-api LimitLongValues=0', '-api ByteUnit=Binary', '-api HexTagIDs', '-api SaveFormat', '-api SavePath' ],
     [ '-api Filter=tr/a-z/A-Z/', '-api Filter=s/e/E/g', '-api Filter=$_=length' ],
     [ '-api IgnoreTags=Make', '-api IgnoreTags=XMP:all', '-api IgnoreGroups=EXIF', '-api ExcludeXX=1', '-api IgnoreGroups=1XMP-dc' ],

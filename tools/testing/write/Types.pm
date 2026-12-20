@@ -309,6 +309,9 @@ sub make_all {
     my %main = map { $_ => 1 } @main;
     -e or warn "$_ is missing\n" foreach @main;
     my @others = grep { not $main{$_} and Image::ExifTool::CanWrite($_) and not /\/(xmp-|Geotag|exif-|with-)/ } @files;
+    # one of each type is enough for each kind of maker notes
+    my %seen;
+    @others = grep { not m{^(extra/.*)/.*(\.\w+)$} or not $seen{$1,$2}++ } @others;
     foreach my $file (@main, @others) {
         next unless -e $file and Image::ExifTool::CanWrite($file);
         Gen::seed('types', $file);

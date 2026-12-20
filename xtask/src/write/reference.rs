@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The results of ExifTool. They are kept as checksums, so that those of hundreds of thousands
+//! of tests can be loaded in a moment.
+
+use super::run::{BLOCK, Dirs, Outcome, Runner, exiftool};
+use super::{Opts, Test, command_line};
+use crate::util;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// Checksums of the result of a test.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Record {
+    pub text: u64,
+    pub files: u64,
+    flags: u64,
+}
+
+/// ExifTool doesn't always give the same result.
+const UNSTABLE: u64 = 1;
+/// The result depends on what was done before, so a process is started just for this test.
+const ALONE: u64 = 2;
+/// A file was written that isn't just a copy.
+const WRITTEN: u64 = 4;
+
+impl Record {
+    fn new(o: &Outcome, flags: u64) -> Record {
+        let (text, files) = o.hashes();
+        Record { text, files, flags: flags | if o.is_written() { WRITTEN } else { 0 } }
+    }
+
+    /// Is the result always the same?
+    pub fn is_stable(&self) -> bool {
+        self.flags & UNSTABLE == 0
+    }
+
+    /// Does the result depend on the commands before it?
+    pub fn is_alone(&self) -> bool {
+        self.flags & ALONE != 0
+    }
+
+    /// Was a file written?
+    pub fn is_written(&self) -> bool {
+        self.flags & WRITTEN != 0
+    }
+}
+
+/// Results of ExifTool by the key of the test. The file is only extended, so that several
+/// processes can use it.
+pub struct Cache {
+    path: PathBuf,
+    records: HashMap<u64, Record>,
+}
+
+impl Cache {
+    pub fn load(dir: &Path) -> Cache {
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(format!("results-{}", util::exiftool_version()));
+        let data = std::fs::read(&path).unwrap_or_default();
+        let mut records = HashMap::with_capacity(data.len() / 32);
+        for r in data.as_chunks::<32>().0 {
+            let n = r.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect::<Vec<_>>();
+            if let [key, text, files, flags] = n[..] {
+                records.insert(key, Record { text, files, flags });
+            }
+        }
+        Cache { path, records }
+    }
+
+    fn add(&self, new: &[(u64, Record)]) {
+        let mut data = Vec::with_capacity(new.len() * 32);
+        for (key, r) in new {
+            for n in [*key, r.text, r.files, r.flags] {
+                data.extend(n.to_le_bytes());
+            }
+        }
+        // (one call, so that records aren't mixed with those of others)
+        let file = std::fs::File::options().create(true).append(true).open(&self.path);
+        if let Err(e) = file.and_then(|mut f| f.write_all(&data)) {
+            eprintln!("{}: {e}", self.path.display());
+        }
+    }
+}
+
+/// Get the results of ExifTool for all tests, from the cache or by running it.
+pub fn reference(o: &Opts, tests: &[Test], cache: &Cache, dirs: &Dirs) -> HashMap<u64, Record> {
+    let mut known = HashMap::with_capacity(tests.len());
+    let mut missing = Vec::new();
+    for (i, t) in tests.iter().enumerate() {
+        match cache.records.get(&t.key) {
+            Some(r) if !o.refresh => drop(known.insert(t.key, *r)),
+            _ => missing.push(i),
+        }
+    }
+    if missing.is_empty() {
+        return known;
+    }
+    println!("Getting the results of ExifTool for {} tests (this is only done once)", missing.len());
+    let progress = Progress::new(missing.len() * 2);
+    // (in parts, so that not everything is lost if this is interrupted)
+    for part in missing.chunks(20_000) {
+        let new = record(o, tests, part, dirs, &progress);
+        cache.add(&new);
+        known.extend(new);
+    }
+    println!("  done after {:.0} s", progress.started.elapsed().as_secs_f64());
+    known
+}
+
+/// Run ExifTool twice to see if the results are reproducible and don't depend on other tests.
+/// The second time, the order of the tests is reversed and Perl uses another order for hashes.
+fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Progress) -> Vec<(u64, Record)> {
+    let texts = Mutex::new(HashMap::new());
+    let run = |order: &[usize], pass: u32| {
+        let command = move || exiftool(pass);
+        let blocks: Vec<&[usize]> = order.chunks(BLOCK / 4).collect();
+        let runners: Vec<Mutex<Option<Runner>>> = (0..o.jobs).map(|_| Mutex::new(None)).collect();
+        let results = util::parallel(blocks.len(), o.jobs, |b, worker| {
+            let Ok(mut runner) = runners[worker].lock() else { return Vec::new() };
+            let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("perl{worker}")), &command));
+            let mut out = Vec::new();
+            for &i in blocks[b] {
+                let t = &tests[i];
+                // Tags that are read often depend on the modules that are loaded. In that case the
+                // order doesn't help, but the result of a new process is different.
+                let reads = matches!(t.kind, "options" | "input");
+                let result = runner.run(t, t.is_alone() || pass == 1 && reads);
+                if o.show > 0 {
+                    let text = [&result.out[..], &result.err].concat();
+                    let _ = texts.lock().map(|mut m| m.insert((pass, i), text));
+                }
+                out.push((i, Record::new(&result, 0)));
+            }
+            progress.add(blocks[b].len());
+            out
+        });
+        results.into_iter().flatten().collect::<HashMap<usize, Record>>()
+    };
+    let mut results = run(which, 0);
+    // (a result that contains the current time is different in the next second)
+    std::thread::sleep(Duration::from_millis(1100));
+    let reverse: Vec<usize> = which.iter().rev().copied().collect();
+    let second = run(&reverse, 1);
+    let differs: Vec<usize> = which.iter().copied().filter(|i| results.get(i) != second.get(i)).collect();
+    if differs.is_empty() {
+        return results.into_iter().map(|(i, r)| (tests[i].key, r)).collect();
+    }
+    if let Ok(texts) = texts.lock() {
+        show_changes(o, tests, &differs, &texts);
+    }
+    // does the result depend on other tests, or on something else?
+    let run_alone = |pass: u32| {
+        util::parallel(differs.len(), o.jobs, |n, worker| {
+            let command = move || exiftool(pass);
+            let mut runner = Runner::new(dirs.worker(&format!("perl{worker}")), &command);
+            Record::new(&runner.run(&tests[differs[n]], true), ALONE)
+        })
+    };
+    let first = run_alone(0);
+    std::thread::sleep(Duration::from_millis(1100));
+    for ((i, mut a), b) in differs.iter().zip(first).zip(run_alone(1)) {
+        if a != b {
+            a.flags |= UNSTABLE;
+        }
+        results.insert(*i, a);
+    }
+    results.into_iter().map(|(i, r)| (tests[i].key, r)).collect()
+}
+
+/// Print what is different when ExifTool runs again (with `--show`).
+fn show_changes(o: &Opts, tests: &[Test], differs: &[usize], texts: &HashMap<(u32, usize), Vec<u8>>) {
+    if o.show == 0 {
+        return;
+    }
+    println!("{} results aren't the same when ExifTool runs again in another order", differs.len());
+    for i in differs.iter().step_by((differs.len() / o.max.max(1)).max(1)) {
+        println!("{}", command_line(&tests[*i]));
+        if let (Some(a), Some(b)) = (texts.get(&(0, *i)), texts.get(&(1, *i))) {
+            for (c, line) in crate::conform::diff_lines(a, b).iter().take(o.show) {
+                println!("    {c} {}", String::from_utf8_lossy(line));
+            }
+        }
+    }
+}
+
+/// Shows how much is done.
+struct Progress {
+    total: usize,
+    done: AtomicUsize,
+    started: Instant,
+    last: Mutex<Instant>,
+}
+
+impl Progress {
+    fn new(total: usize) -> Progress {
+        Progress { total, done: AtomicUsize::new(0), started: Instant::now(), last: Mutex::new(Instant::now()) }
+    }
+
+    fn add(&self, n: usize) {
+        let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
+        let Ok(mut last) = self.last.lock() else { return };
+        if last.elapsed() > Duration::from_secs(10) {
+            *last = Instant::now();
+            println!("  {}% after {} s", done * 100 / self.total.max(1), self.started.elapsed().as_secs());
+        }
+    }
+}
+
+/// Print how many tests there are, and how many of them change a file.
+pub fn summary(tests: &[Test], known: &HashMap<u64, Record>, missing: usize) {
+    let count = |f: fn(&Record) -> bool| tests.iter().filter(|t| known.get(&t.key).is_some_and(f)).count();
+    let mut formats: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
+    let mut names: HashMap<&str, bool> = HashMap::new();
+    for t in tests {
+        let written = known.get(&t.key).is_some_and(Record::is_written);
+        let f = formats.entry((t.kind, t.format)).or_default();
+        f.0 += 1;
+        f.1 += usize::from(written);
+        if t.kind == "tags" {
+            *names.entry(t.name).or_default() |= written;
+        }
+    }
+    println!("{:32} {:>8} {:>8}", "Tests", "total", "written");
+    for ((kind, format), (n, written)) in &formats {
+        println!("{:32} {n:8} {written:8}", format!("{kind} {format}"));
+    }
+    println!("\n{} tests", tests.len());
+    if !names.is_empty() {
+        let written = names.values().filter(|w| **w).count();
+        println!("{written} of {} tags are written by at least one of them, {missing} others have no file", names.len());
+    }
+    println!(
+        "{} results depend on other commands of the same process, {} are different each time",
+        count(|r| r.is_alone() && r.is_stable()),
+        count(|r| !r.is_stable())
+    );
+}
+
+/// List tests with some property.
+pub fn list(what: &str, tests: &[Test], known: &HashMap<u64, Record>) {
+    let written = |t: &Test| known.get(&t.key).is_some_and(Record::is_written);
+    if what == "unwritten" {
+        let done: HashSet<&str> = tests.iter().filter(|t| written(t)).map(|t| t.name).collect();
+        let mut seen = HashSet::new();
+        for t in tests.iter().filter(|t| t.kind == "tags" && !done.contains(t.name) && seen.insert(t.name)) {
+            println!("{} ({}): {}", t.name, t.format, command_line(t));
+        }
+        return;
+    }
+    let wanted = |r: &Record| if what == "unstable" { !r.is_stable() } else { r.is_alone() };
+    for t in tests.iter().filter(|t| known.get(&t.key).is_none_or(wanted)) {
+        println!("#{:08x} {} ({}): {}", t.key >> 32, t.name, t.file_type, command_line(t));
+    }
+}

@@ -4,11 +4,12 @@
 # Make the tests for "cargo xtask write": commands that write files, or that read files with
 # many combinations of options.
 #
-# Usage: write.pl EXIFTOOL_DIR CORPUS OUT_DIR JOBS
+# Usage: write.pl EXIFTOOL_DIR CORPUS EXTRA OUT_DIR
 #
-# This makes files that are used by the tests in OUT_DIR/src, and tests in OUT_DIR/parts,
-# with the kind of the tests at the start of the file name. Each line has fields separated by
-# tabs:
+# CORPUS has copies of files that come with ExifTool, and EXTRA has files with the tags of all tag
+# tables (see synth.pl). This makes more files in OUT_DIR/src, and tests in OUT_DIR/parts, with
+# the kind of the tests at the start of the file name. Tags for which there is no file are listed
+# in OUT_DIR/missing.txt. Each line of a test file has fields separated by tabs:
 #
 #   F FORMAT TYPE          metadata format and file type of the following tests
 #   S                      start a new process
@@ -31,8 +32,8 @@ use Sources;
 use Tags;
 use Types;
 
-my ($up, $corpus, $out, $jobs) = @ARGV;
-defined $jobs or die "Usage: write.pl EXIFTOOL_DIR CORPUS OUT_DIR JOBS\n";
+my ($up, $corpus, $extra, $out) = @ARGV;
+defined $out or die "Usage: write.pl EXIFTOOL_DIR CORPUS EXTRA OUT_DIR\n";
 
 Gen::load($up);
 mkdir $out;
@@ -42,9 +43,9 @@ chdir $corpus or die "$corpus: $!\n";
 Tags::find_tags();
 Sources::make_all("$out/src", $up);
 
-# work in the output directory, with a link to the test images
-my @links = grep { -d "$corpus/$_" } qw(images extra arg_files fmt_files config_files);
-symlink "$corpus/$_", "$out/$_" foreach @links;
+# work in the output directory, with links to the other files
+my %links = (extra => $extra, map { $_ => "$corpus/$_" } qw(images arg_files fmt_files config_files));
+symlink $links{$_}, "$out/$_" foreach sort keys %links;
 chdir $out or die "$out: $!\n";
 my @files = (files('images'), files('src'), files('extra'));
 Tags::scan(@files);
@@ -57,7 +58,7 @@ part('tags', sub {
 part('types', sub { Types::make_all(shift, @files) });
 part('options', \&Options::make_all);
 part('input', \&Input::make_all);
-unlink @links;
+unlink sort keys %links;
 
 # All files below a directory
 sub files {
