@@ -181,6 +181,8 @@ sub begin {
     Gen::set_state($et, $state);
     $last = $state;
     $$et{RAF} = File::RandomAccess->new($file || \$data);
+    # (without a name, ExtractInfo gets a list of all types from GetFileType)
+    $$et{FILENAME} = '';
 }
 
 # Run some code, but not for longer than a few seconds
@@ -573,7 +575,8 @@ sub directory {
         my $place = $$et{FILE_ORDER};
         my @keys = sort { $$place{$a} <=> $$place{$b} } keys %{$$et{VALUE}};
         foreach my $key (grep !/^(Warning|Error)/, @keys) {
-            my @r = result($key, $et->GetValue($key, 'Both'), {});
+            my ($val, $prt) = $et->GetValue($key, 'Both');
+            my @r = result($key, $val, $prt, {});
             my $extra = $$et{TAG_EXTRA}{$key} || { };
             my @groups = map "$_=" . Gen::esc($$extra{$_}), grep { defined $$extra{$_} } qw(G0 G1 G3);
             push @found, join '|', Gen::esc($key), @r[0..2], @groups ? join(',', @groups) : '-';
