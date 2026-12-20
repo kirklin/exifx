@@ -1023,7 +1023,7 @@ impl ExifTool {
             // create empty new value hash entry to delete this tag
             self.delete_new_value(tag, &choice.write_group, None);
             if let Some(nv) = self.create_new_value(tag, &choice.write_group, None, false) {
-                *nv.want_group.borrow_mut() = job.want.text.clone();
+                *nv.want_group.borrow_mut() = Some(job.want.text.clone());
             }
             self.vprint(1, format!("{}Deleting {id}\n", self.w.indent2));
         }
@@ -1072,7 +1072,7 @@ impl ExifTool {
         if tag.is_list() && opts.replace.is_none_or(|n| n == 0) {
             nv.no_replace.set(true);
         }
-        *nv.want_group.borrow_mut() = job.want.text.clone();
+        *nv.want_group.borrow_mut() = Some(job.want.text.clone());
         if job.mode.edit_only {
             nv.edit_only.set(true);
         }

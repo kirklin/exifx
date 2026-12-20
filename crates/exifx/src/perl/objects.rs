@@ -5,7 +5,7 @@
 //! only occur in configuration files. Their classes are kept in a table here.
 
 use super::symtab::{self, Glob};
-use super::{CodeRef, HashRef, PStr, Sv};
+use super::{library, CodeRef, HashRef, PStr, Sv};
 use crate::engine::registry;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
@@ -64,6 +64,7 @@ pub fn class_of(v: &Sv) -> Option<PStr> {
     match v {
         Sv::Et | Sv::EtObj(_) => return Some("Image::ExifTool".into()),
         Sv::Regex(_) => return Some("Regexp".into()),
+        Sv::Raf(_) => return Some("File::RandomAccess".into()),
         _ => {}
     }
     if !ANY.get() || !v.is_ref() {
@@ -82,7 +83,7 @@ pub fn text(v: &Sv) -> PStr {
     match v {
         Sv::Str(s) => s.clone(),
         v if ANY.get() && v.is_ref() => match class_of(v) {
-            Some(class) if !matches!(v, Sv::Regex(_) | Sv::Et | Sv::EtObj(_)) => {
+            Some(class) if !matches!(v, Sv::Regex(_) | Sv::Et | Sv::EtObj(_) | Sv::Raf(_)) => {
                 format!("{class}={}", v.to_text()).into()
             }
             _ => v.to_pstr(),
@@ -117,8 +118,10 @@ fn find_in(class: &[u8], name: &[u8], seen: &mut Vec<PStr>) -> Option<CodeRef> {
     if let Some(c) = own.filter(|c| !matches!(c, CodeRef::Missing(_))) {
         return Some(c);
     }
-    if let Some(d) = std::str::from_utf8(&full).ok().and_then(registry::find_sub) {
-        return Some(CodeRef::Native(d));
+    if let Ok(name) = std::str::from_utf8(&full) {
+        if let Some(code) = registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name)) {
+            return Some(code);
+        }
     }
     let parents = symtab::find(&[class, b"::ISA"].concat())?.array();
     let parents: Vec<PStr> = parents.borrow().iter().map(Sv::to_pstr).collect();
@@ -136,6 +139,34 @@ pub fn is_a(class: &[u8], base: &[u8]) -> bool {
         parents.iter().any(|p| check(p, base, depth + 1))
     }
     check(class, base, 0)
+}
+
+/// The type of what a reference refers to, even if that is an object.
+fn base_type(v: &Sv) -> &'static str {
+    match v {
+        Sv::Et | Sv::EtObj(_) | Sv::Raf(_) => "HASH",
+        v => v.ref_type(),
+    }
+}
+
+/// `UNIVERSAL::isa($v, $name)`: is this an object of a class or a reference of this type, or the name
+/// of a class that inherits from another one?
+pub fn isa(v: &Sv, name: &[u8]) -> Sv {
+    if !v.is_ref() && v.to_pstr().is_empty() {
+        return Sv::Undef;
+    }
+    let is_type = v.is_ref() && base_type(v).as_bytes() == name;
+    let class = if v.is_ref() { class_of(v) } else { Some(v.to_pstr()) };
+    Sv::bool(is_type || class.is_some_and(|class| is_a(&class, name)))
+}
+
+/// `UNIVERSAL::can($v, $name)`: the method of an object or a class.
+pub fn can(v: &Sv, name: &[u8]) -> Sv {
+    let class = if v.is_ref() { class_of(v) } else { Some(v.to_pstr()).filter(|c| !c.is_empty()) };
+    let Some(class) = class else { return Sv::Undef };
+    let universal = || find_method(b"UNIVERSAL", name).filter(|_| package_exists(&class.to_text()));
+    let found = find_method(&class, name).or_else(universal);
+    found.map_or(Sv::Undef, Sv::Code)
 }
 
 /// Has anything been defined in a package?

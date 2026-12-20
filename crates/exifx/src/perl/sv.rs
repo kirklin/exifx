@@ -12,6 +12,7 @@ use super::members::EtPart;
 use super::num;
 use super::pstr::PStr;
 use super::symtab::Glob;
+use crate::engine::raf::Raf;
 use crate::engine::table::Table;
 use crate::engine::tag::TagRef;
 use crate::engine::EtHandle;
@@ -54,6 +55,8 @@ pub enum Sv {
     Et,
     /// Another ExifTool object (an alternate file, or one created by a script).
     EtObj(EtHandle),
+    /// A file that is being read (an object of `File::RandomAccess`).
+    Raf(Raf),
     /// `$tagInfo` reference.
     Tag(TagRef),
     /// `$tagTablePtr` reference.
@@ -61,6 +64,8 @@ pub enum Sv {
     /// A hash or array that belongs to the ExifTool object, but isn't stored as one here
     /// (`$$self{TAG_INFO}`).
     EtPart(EtPart),
+    /// The same of another object: `$$et{VALUE}`.
+    EtObjPart(Rc<(EtHandle, EtPart)>),
     /// An entry of the symbol table (`*FH`), which stands for a file handle.
     Glob(Rc<Glob>),
 }
@@ -167,10 +172,11 @@ impl Sv {
             Sv::Ref(r) if r.borrow().is_ref() => "REF",
             Sv::Ref(_) => "SCALAR",
             Sv::Array(_) => "ARRAY",
-            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) | Sv::EtPart(_) => "HASH",
+            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) | Sv::EtPart(_) | Sv::EtObjPart(_) => "HASH",
             Sv::Code(_) => "CODE",
             Sv::Regex(_) => "Regexp",
             Sv::Et | Sv::EtObj(_) => "Image::ExifTool",
+            Sv::Raf(_) => "File::RandomAccess",
         }
     }
 
@@ -186,7 +192,7 @@ impl Sv {
             Sv::Num(n) => PStr::from(num::fmt_num(*n)),
             Sv::Regex(r) => r.to_pstr(),
             Sv::Glob(g) => PStr::from([b"*", &g.name[..]].concat()),
-            Sv::Et | Sv::EtObj(_) => PStr::from(format!("Image::ExifTool=HASH(0x{:x})", self.addr())),
+            Sv::Et | Sv::EtObj(_) | Sv::Raf(_) => PStr::from(format!("{}=HASH(0x{:x})", self.ref_type(), self.addr())),
             other => PStr::from(format!("{}(0x{:x})", other.ref_type(), other.addr())),
         }
     }
@@ -262,6 +268,8 @@ impl Sv {
             Sv::Code(c) => c.addr(),
             Sv::Regex(r) => std::sync::Arc::as_ptr(r) as *const u8 as usize,
             Sv::EtObj(h) => h.addr(),
+            Sv::EtObjPart(p) => Rc::as_ptr(p) as *const u8 as usize,
+            Sv::Raf(r) => r.addr(),
             Sv::Tag(t) => crate::engine::addr(t),
             Sv::Table(t) => t.addr(),
             Sv::Glob(g) => Rc::as_ptr(g) as *const u8 as usize,

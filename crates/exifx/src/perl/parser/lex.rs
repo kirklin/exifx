@@ -3,7 +3,7 @@
 
 use super::{Note, ParseError, Parser, Result};
 use crate::perl::ast::Func;
-use crate::perl::symtab::Sigil;
+use crate::perl::symtab::{Package, Sigil};
 use crate::perl::utf8::{push_char, MAX_CHAR};
 use crate::perl::warnings::Line;
 use crate::perl::{num, PStr, Sv};
@@ -579,14 +579,18 @@ impl Parser<'_> {
 
     /// The current line for a statement.
     pub(super) fn here(&self) -> Line {
-        Line { number: self.line(), warnings: self.warnings }
+        Line { number: self.line(), warnings: self.warnings, package: Package::new(&self.package) }
     }
 
     // ---- messages ------------------------------------------------------------------
 
     /// A warning that is issued when the code is evaluated.
     pub(super) fn warning(&mut self, msg: impl AsRef<str>) {
-        self.note_warning(format!("{} at {} line {}.\n", msg.as_ref(), self.file, self.line()));
+        self.warning_at(self.line(), msg);
+    }
+
+    pub(super) fn warning_at(&mut self, line: u32, msg: impl AsRef<str>) {
+        self.note_warning(format!("{} at {} line {line}.\n", msg.as_ref(), self.file));
     }
 
     /// Same for a complete text.

@@ -132,6 +132,7 @@ pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::regi
         engine::geolocate::SUBS,
         engine::jpeg::SUBS,
         engine::methods::SUBS,
+        engine::raf::SUBS,
         engine::tiff::SUBS,
         perl::modules::SUBS,
         perl::time::SUBS,

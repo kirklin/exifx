@@ -8,6 +8,7 @@ use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
 use crate::engine::registry;
 use crate::perl::ast::*;
+use crate::perl::interp::shown_text;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
 use crate::perl::{num, prototypes, CodeRef, PStr, Sv};
@@ -399,6 +400,7 @@ impl Parser<'_> {
                     Expr::Cond(Box::new((self.in_scalar(left), yes, no)))
                 }
                 Op::Assign => {
+                    self.forget_slice(&left);
                     let right = self.assign_expr()?;
                     self.make_assign(left, right)?
                 }
@@ -998,6 +1000,8 @@ impl Parser<'_> {
         self.mark();
         let bracket = self.peek();
         self.pos += 1;
+        let is_single =
+            sigil == Sigil::Array && self.warnings.allow_text(b"Scalar value ") && self.is_single_subscript();
         if bracket == b'[' {
             if self.next_char(self.pos) == b']' {
                 return Err(self.syntax_error());
@@ -1007,10 +1011,8 @@ impl Parser<'_> {
             return Ok(match sigil {
                 Sigil::Scalar => Expr::Index(Box::new((array, scalar(Expr::List(index))))),
                 Sigil::Array => {
-                    if let [Expr::Const(Sv::Int(i))] = index[..] {
-                        if let Some(name) = self.name_of_array(&array) {
-                            self.warning(format!("Scalar value @{name}[{i}] better written as ${name}[{i}]"));
-                        }
+                    if let (true, Some(name), [i]) = (is_single, self.name_of_array(&array), &index[..]) {
+                        self.note_slice(&name, i, "[", "]");
                     }
                     Expr::Slice(Box::new((array, Expr::List(index))))
                 }
@@ -1021,20 +1023,86 @@ impl Parser<'_> {
         let hash = self.hash_ident(id);
         Ok(match sigil {
             Sigil::Scalar => Expr::Key(Box::new((hash, self.key(true)?))),
-            Sigil::Array => Expr::KeySlice(Box::new((hash, self.key(false)?))),
+            Sigil::Array => {
+                let key = self.key(false)?;
+                if let (true, Some(name)) = (is_single, self.name_of_hash(&hash)) {
+                    self.note_slice(&name, &key, "{", "}");
+                }
+                Expr::KeySlice(Box::new((hash, key)))
+            }
             Sigil::Hash => Expr::KeyPairs(Box::new((hash, self.key(false)?))),
         })
+    }
+
+    /// Does a subscript look like a single one? The position is after the bracket.
+    /// (`S_check_scalar_slice` in the source of Perl)
+    fn is_single_subscript(&self) -> bool {
+        let text = &self.src[self.pos..];
+        let text = &text[text.iter().take_while(|&&c| c == b' ' || c == b'\t').count()..];
+        if text.first() == Some(&b'q') && !text.get(1).is_some_and(|&c| is_word(c)) {
+            return false;
+        }
+        let end = text.iter().find(|&&c| !is_word(c) && !b" \t$#+-'\"".contains(&c));
+        matches!(end, Some(b'}' | b']'))
+    }
+
+    /// Remember a slice with one element, where an element was probably meant.
+    fn note_slice(&mut self, name: &str, key: &Expr, open: &str, close: &str) {
+        let key = match key {
+            Expr::List(l) if l.len() == 1 => &l[0],
+            e => e,
+        };
+        match key {
+            Expr::Call(_) | Expr::Method(_) | Expr::Array(_) | Expr::List(_) => return,
+            Expr::Func(f, _) if returns_list(*f) => return,
+            _ => {}
+        }
+        let what = format!("{name}{open}{}{close}", shown_key(key));
+        if let Some(u) = self.units.last_mut() {
+            u.slices.push((format!("Scalar value @{what} better written as ${what}"), 0));
+        }
+    }
+
+    /// Warn about `%h{'a'}` and `%a[0]` where one value is expected.
+    pub(super) fn check_pairs(&mut self, e: &Expr, line: u32) {
+        let what = match e {
+            Expr::KeyPairs(b) => self.name_of_hash(&b.0).map(|n| format!("{n}{{{}}}", shown_key(&b.1))),
+            Expr::IndexPairs(b) => self.name_of_array(&b.0).map(|n| format!("{n}[{}]", shown_key(&b.1))),
+            _ => return,
+        };
+        if let Some(what) = what {
+            self.warning_at(line, format!("%{what} in scalar context better written as ${what}"));
+        }
+    }
+
+    /// Perl doesn't warn about a slice to which something is assigned.
+    pub(super) fn forget_slice(&mut self, e: &Expr) {
+        if let (Expr::Slice(_) | Expr::KeySlice(_), Some(u)) = (e, self.units.last_mut()) {
+            u.slices.pop_if(|s| s.1 == 0);
+        }
+    }
+
+    /// Name of the variable in a slot, without its sigil.
+    fn name_of_slot(&self, slot: Slot) -> Option<String> {
+        // (this also has the variables of the enclosing code)
+        let name = self.units.last()?.slot_names.get(slot as usize)?;
+        (name.len() > 1).then(|| name.slice(1..).to_text().into_owned())
     }
 
     /// Name of a lexical or package array, for messages.
     fn name_of_array(&self, a: &Array) -> Option<String> {
         match a {
-            Array::Lex(s) => {
-                let unit = self.units.last()?;
-                let n = unit.names.iter().rev().find(|n| matches!(n.var, super::Var::Slot(x) if x == *s))?;
-                Some(n.name.slice(1..).to_text().into_owned())
-            }
+            Array::Lex(s) => self.name_of_slot(*s),
             Array::Pkg(g) => Some(g.name.to_text().into_owned()),
+            _ => None,
+        }
+    }
+
+    /// Name of a lexical or package hash, for messages.
+    fn name_of_hash(&self, h: &Hash) -> Option<String> {
+        match h {
+            Hash::Lex(s) => self.name_of_slot(*s),
+            Hash::Pkg(g) => Some(g.name.to_text().into_owned()),
             _ => None,
         }
     }
@@ -1124,7 +1192,8 @@ impl Parser<'_> {
             return Err(self.syntax_error());
         };
         if let (Ident::Name(n), true) = (&id, self.within != Within::Code) {
-            self.check_intended(n);
+            let is_hash = self.src.get(self.pos) == Some(&b'{');
+            self.check_intended(if is_hash { Sigil::Hash } else { Sigil::Array }, n);
         }
         let start = self.pos;
         if self.within == Within::Code {
@@ -1543,6 +1612,7 @@ impl Parser<'_> {
             b"my" | b"our" | b"state" => self.declaration(word)?,
             b"local" => {
                 let e = self.binary(prec::UNARY)?;
+                self.forget_slice(&e);
                 Expr::Local(Box::new(e))
             }
             b"sub" => self.anonymous_sub()?,
@@ -2224,6 +2294,26 @@ pub(super) fn scalar(e: Expr) -> Expr {
 }
 
 /// Is this a comparison of numbers without parentheses? (Perl replaces those of constants.)
+/// A subscript in messages.
+fn shown_key(e: &Expr) -> String {
+    match e {
+        Expr::Const(Sv::Str(s)) => String::from_utf8_lossy(&shown_text(s)).into_owned(),
+        Expr::Const(v) => v.to_text(),
+        Expr::List(l) if l.len() == 1 => shown_key(&l[0]),
+        _ => "...".to_string(),
+    }
+}
+
+/// Can this function return more than one value?
+fn returns_list(f: Func) -> bool {
+    use Func::*;
+    matches!(
+        f,
+        Backtick | Caller | Each | Exec | Glob | Gmtime | Keys | Localtime | Lstat | Readdir | Reverse | Split | Stat
+            | System | Times | Values
+    )
+}
+
 fn is_comparison(e: &Expr) -> bool {
     use BinOp::{NumCmp, NumEq, NumGe, NumGt, NumLe, NumLt, NumNe};
     let Expr::Binary(op, b) = e else { return false };

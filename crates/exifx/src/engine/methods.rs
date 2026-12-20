@@ -12,14 +12,15 @@
 use super::binary::*;
 use super::charset::{self, TextOrder};
 use super::dirinfo::{DirInfo, Parms};
+use super::dirs::TagLookup;
 use super::extract::Source;
 use super::found::TagArg;
 use super::info::{GroupOf, Info};
-use super::raf::Raf;
+use super::out::OutFile;
 use super::table::{self, CompositeSource, Table};
 use super::tag::{TagId, TagInfo, TagRef};
 use super::value::{self, ValueType};
-use super::{filetype, globals, lists, shortcuts, EtHandle, ExifTool};
+use super::{composite, filetype, globals, lists, raf, shortcuts, EtHandle, ExifTool};
 use crate::perl::{die, num, pstr, symtab, warn, PStr, Sv};
 use std::rc::Rc;
 
@@ -139,17 +140,6 @@ fn decode(et: &mut ExifTool, a: &[Sv]) -> Sv {
 
 // ---- reading files ----------------------------------------------------------------------
 
-/// The data in a file that has been opened by Perl code, from the current position.
-fn rest_of_file(g: &symtab::Glob) -> PStr {
-    let mut data = Vec::new();
-    if let Some(f) = g.io() {
-        while let Some(part) = f.read(1 << 20).filter(|p| !p.is_empty()) {
-            data.extend_from_slice(&part);
-        }
-    }
-    data.into()
-}
-
 /// Arguments of `ImageInfo`, `ExtractInfo` and `GetInfo`: a file, the names of tags,
 /// references to lists of names, and hashes with options, in any order.
 #[derive(Default)]
@@ -172,15 +162,11 @@ impl InfoArgs {
                     p.found = Some(v.clone());
                 }
                 Sv::Hash(h) => p.options.extend(h.borrow().iter().map(|(k, v)| (k.clone(), v.clone()))),
-                Sv::Ref(r) if p.source.is_none() => {
+                Sv::Ref(_) | Sv::Raf(_) if p.source.is_none() => {
                     has_file = false;
-                    let data = match &*r.borrow() {
-                        Sv::Glob(g) => rest_of_file(g),
-                        data => data.to_pstr(),
-                    };
-                    p.source = Some(Source::Raf(Raf::from_data(data)));
+                    p.source = raf::from_perl(v).map(Source::Raf);
                 }
-                Sv::Ref(_) => {}
+                Sv::Ref(_) | Sv::Raf(_) => {}
                 v if v.is_ref() => warn([b"Don't understand ImageInfo argument ", &v.to_pstr()[..], b"\n"].concat()),
                 v if has_file => {
                     has_file = false;
@@ -391,11 +377,10 @@ fn table_of(v: &Sv) -> Option<Table> {
     }
 }
 
-/// `$self->HandleTag($table, $id, $val, %parms)`
-fn handle_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
-    let Some(table) = table_of(&arg(a, 1)) else { return Sv::Undef };
+/// Named parameters of `HandleTag` and `VerboseInfo`.
+fn parms(a: &[Sv]) -> Parms {
     let mut parms = Parms::default();
-    for pair in a.get(4..).unwrap_or_default().chunks(2) {
+    for pair in a.chunks(2) {
         let v = arg(pair, 1);
         let (int, text) = (v.clone().defined().map(|n| n.to_int()), v.clone().defined().map(|t| t.to_pstr()));
         match pair[0].to_pstr().as_bytes() {
@@ -412,17 +397,71 @@ fn handle_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
                     parms.process_proc = Some(c);
                 }
             }
+            b"RAF" => {
+                if let Sv::Raf(r) = v {
+                    parms.raf = Some(r);
+                }
+            }
             b"Format" => parms.format = text,
             b"Count" => parms.count = int,
             b"MakeTagInfo" => parms.make_tag_info = v.to_int(),
             b"Table" => parms.table = table_of(&v),
+            b"Value" => parms.value = v.defined(),
             b"Extra" => parms.extra = text,
             b"Name" => parms.name = text,
+            b"Prefix" => parms.prefix = text,
             b"MaxLen" => parms.max_len = int,
+            b"Addr" => parms.addr = int,
+            b"Out" => parms.out = OutFile::from_perl(&v),
             _ => {}
         }
     }
+    parms
+}
+
+/// `$self->HandleTag($table, $id, $val, %parms)`
+fn handle_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Some(table) = table_of(&arg(a, 1)) else { return Sv::Undef };
+    let parms = parms(a.get(4..).unwrap_or_default());
     et.handle_tag_with(table, TagId::from(&arg(a, 2).to_pstr()), arg(a, 3), parms).into()
+}
+
+/// `$self->GetTagInfo($table, $id, $valPt, $format, $count)`: the definition of a tag, or an empty
+/// string if a condition depends on the value, which isn't given.
+fn get_tag_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Some(table) = table_of(&arg(a, 1)) else { return Sv::Undef };
+    let val = arg(a, 3).defined().map(|v| Sv::Str(v.data()));
+    let (format, count) = (arg(a, 4).defined().map(|f| f.to_pstr()), arg(a, 5).defined().map(|n| n.to_int()));
+    match et.find_tag_info(table, &TagId::from(&arg(a, 2).to_pstr()), val.as_ref(), format.as_ref(), count) {
+        TagLookup::Found(t) => Sv::Tag(t),
+        TagLookup::NeedValue => Sv::str(""),
+        TagLookup::None => Sv::Undef,
+    }
+}
+
+/// `$self->SetFoundTags()`: the keys of the requested tags, and the indices of those that were
+/// requested by value, and with a wildcard.
+fn set_found_tags(et: &mut ExifTool) -> Vec<Sv> {
+    let found = et.set_found_tags();
+    let indices = |l: Vec<usize>| Sv::list(l.into_iter().map(Sv::from).collect());
+    et.found_tags = Some(found.keys.clone());
+    vec![Sv::list(list(found.keys)), indices(found.by_value), indices(found.wild)]
+}
+
+/// `ExpandShortcuts(\@tags, $removeSuffix)`
+fn expand_shortcuts(a: &[Sv]) {
+    if let Sv::Array(l) = arg(a, 0) {
+        let mut tags: Vec<PStr> = l.borrow().iter().map(Sv::to_pstr).collect();
+        shortcuts::expand(&mut tags, arg(a, 1).truthy());
+        *l.borrow_mut() = list(tags);
+    }
+}
+
+/// `$self->ImageDataHash($raf, $size, $type, $noMsg)`
+fn image_data_hash(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Sv::Raf(raf) = arg(a, 1) else { return Sv::Int(0) };
+    let size = arg(a, 2).defined().map(|n| n.to_int());
+    et.image_data_hash(&raf, size, opt_text(a, 3).as_deref(), arg(a, 4).truthy()).into()
 }
 
 /// `$self->ProcessDirectory($dirInfo, $table, $proc)`
@@ -433,7 +472,9 @@ fn process_directory(et: &mut ExifTool, a: &[Sv]) -> Sv {
         Sv::Code(c) => Some(c),
         _ => None,
     };
-    et.process_directory_with(&mut dir, table, proc.as_ref()).into()
+    let result = et.process_directory_with(&mut dir, table, proc.as_ref());
+    dir.write_back(&arg(a, 1));
+    result.into()
 }
 
 /// `AddTagToTable($table, $id, $tagInfo, $noPrefix)`
@@ -643,6 +684,22 @@ crate::subs! { "Image::ExifTool" =>
     List GetShortcuts = |_, _| list(shortcuts::names());
     Val GetTagTable = |_, a| table::get_tag_table(arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Table);
     Val AddTagToTable = |_, a| add_tag_to_table(a);
+    Val GetTagInfo = get_tag_info;
+    Val GetCompositeTagInfo = |_, a| composite::get_composite_tag_info(&arg(a, 0).to_text()).into();
+    Val AddTagsToLookup = |_, a| {
+        if let Some(t) = table_of(&arg(a, 0)) {
+            table::add_tags_to_lookup(&t.name().to_text(), &arg(a, 1).to_text());
+        }
+        Sv::Undef
+    };
+    Val ExpandShortcuts = |_, a| {
+        expand_shortcuts(a);
+        Sv::Undef
+    };
+    Val Purge = |_, a| {
+        table::purge(arg(a, 0).to_int());
+        Sv::Undef
+    };
     Val AddCompositeTags = |_, a| {
         let replace = arg(a, 1).truthy();
         match arg(a, 0) {
@@ -653,6 +710,30 @@ crate::subs! { "Image::ExifTool" =>
     };
     Val ProcessDirectory = process_directory;
     Val MetadataPath = |et, _| et.metadata_path().into();
+    Val IdentifyTrailer = |et, a| match arg(a, 1) {
+        Sv::Raf(raf) => et.identify_trailer(&raf, arg(a, 2).to_int()).map(|dir| dir.to_sv()).into(),
+        _ => Sv::Undef,
+    };
+    Process ProcessTrailers = |et, dir, _| et.process_trailers(dir);
+    Val JpegMarkerName = |_, a| super::jpeg::jpeg_marker_name(arg(a, 0).to_int() as u8).into();
+    Val ImageDataHash = image_data_hash;
+    Val Init = |et, _| {
+        et.init();
+        Sv::Undef
+    };
+    Val ParseArguments = |et, a| {
+        InfoArgs::parse(a.get(1..).unwrap_or_default(), true).apply(et);
+        Sv::Undef
+    };
+    Val BuildCompositeTags = |et, a| {
+        et.build_composite_tags(arg(a, 1).truthy());
+        Sv::Undef
+    };
+    Val DoneExtract = |et, _| {
+        et.done_extract();
+        Sv::Undef
+    };
+    Ctx SetFoundTags = (|et, _| set_found_tags(et).swap_remove(0), |et, _| set_found_tags(et));
     Val ExtractBinary = |et, a| {
         et.extract_binary(arg(a, 1).to_int(), arg(a, 2).to_int(), opt_text(a, 3).as_deref()).into()
     };
@@ -665,6 +746,24 @@ crate::subs! { "Image::ExifTool" =>
     Val VerboseDir = |et, a| {
         et.verbose_dir_num(arg(a, 1).to_pstr(), arg(a, 2), &arg(a, 3));
         Sv::Undef
+    };
+    Val VerboseInfo = |et, a| {
+        let id = arg(a, 1).defined().map(|id| TagId::from(&id.to_pstr()));
+        let parms = parms(a.get(3..).unwrap_or_default());
+        et.verbose_info(id.as_ref(), tag_ref(&arg(a, 2)).as_ref(), &parms);
+        Sv::Undef
+    };
+    Val VerboseValue = |et, a| {
+        et.verbose_value(arg(a, 1).to_pstr(), &arg(a, 2), &arg(a, 3).to_text());
+        Sv::Undef
+    };
+    Process DumpTrailer = |et, dir, _| {
+        et.dump_trailer(dir);
+        1
+    };
+    Process DumpUnknownTrailer = |et, dir, _| {
+        et.dump_unknown_trailer(dir.clone());
+        1
     };
     Val HDump = |et, a| {
         let (comment, tip, ifd) = (arg(a, 3).to_text().to_string(), opt_text(a, 4), opt_text(a, 6));

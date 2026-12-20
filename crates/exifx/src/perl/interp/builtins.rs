@@ -279,7 +279,7 @@ impl Interp<'_> {
                 let v = self.scalar(e)?;
                 let class = match rest.first() {
                     Some(e) => self.scalar(e)?.to_pstr(),
-                    None => self.package().into(),
+                    None => PStr::from(&*self.package()),
                 };
                 if !objects::bless(&v, class) {
                     return Err(self.die("Can't bless non-reference value"));

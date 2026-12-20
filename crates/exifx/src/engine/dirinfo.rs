@@ -7,6 +7,7 @@ use super::raf::Raf;
 use super::table::Table;
 use super::tag::TagRef;
 use crate::formats::xmp::ParseOpts;
+use crate::perl::members::static_name;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
 use crate::write::image_data::ImageData;
@@ -166,6 +167,8 @@ impl DirInfo {
         put("Base", self.base.into());
         put("DirName", self.dir_name.clone().into());
         put("Parent", self.parent.clone().into());
+        put("RAF", self.raf.clone().map_or(Sv::Undef, Sv::Raf));
+        put("OutFile", self.out_file.as_ref().map_or(Sv::Undef, OutFile::to_perl));
         put("TagInfo", self.tag_info.clone().into());
         put("Offset", self.offset.into());
         put("Multi", self.multi.into());
@@ -174,6 +177,47 @@ impl DirInfo {
             put(k, v.clone());
         }
         Sv::hash(h)
+    }
+
+    /// Take over what a subroutine in a configuration file has changed in the hash that
+    /// [`DirInfo::to_sv`] made for it.
+    pub fn read_back(&mut self, v: &Sv) {
+        let new = DirInfo::from_sv(v);
+        let old = std::mem::take(self);
+        *self = DirInfo {
+            // (the hash doesn't have these)
+            fixup: old.fixup,
+            fix_base: old.fix_base,
+            is_writing: old.is_writing,
+            xmp_opts: old.xmp_opts,
+            header: old.header,
+            image_data: old.image_data,
+            chunk_offsets: old.chunk_offsets,
+            // (the old one may be used by others)
+            out_file: if new.out_file.is_some() { old.out_file } else { None },
+            ..new
+        };
+    }
+
+    /// Change the hash given to one of our functions by a configuration file, like the function
+    /// would have done it in Perl.
+    pub fn write_back(&self, v: &Sv) {
+        let (Sv::Hash(old), Sv::Hash(new)) = (v, self.to_sv()) else { return };
+        let mut old = old.borrow_mut();
+        let new = new.borrow();
+        const OURS: [&str; 6] = ["DataPos", "DataLen", "DirStart", "DirLen", "Base", "Offset"];
+        old.retain(|k, _| new.contains_key(k) || !OURS.iter().any(|n| *k == *n));
+        for (k, v) in new.iter() {
+            let is_same = match old.get(k) {
+                // (these are other references to the same thing)
+                Some(o) if *k == "DataPt" => o.data() == v.data(),
+                Some(_) => *k == "OutFile",
+                None => false,
+            };
+            if !is_same {
+                old.insert(k.clone(), v.clone());
+            }
+        }
     }
 
     /// The reverse of [`DirInfo::to_sv`], for expressions and subroutines in configuration
@@ -196,29 +240,20 @@ impl DirInfo {
                         dir.tag_info = Some(t.clone());
                     }
                 }
+                b"RAF" => {
+                    if let Sv::Raf(r) = v {
+                        dir.raf = Some(r.clone());
+                    }
+                }
+                b"OutFile" => dir.out_file = OutFile::from_perl(v),
                 b"Offset" => dir.offset = Some(v.to_int()),
                 b"Multi" => dir.multi = Some(v.to_int()),
                 b"DirID" => dir.dir_id = Some(v.clone()),
-                _ => dir.set(entry_name(&k.to_text()), v.clone()),
+                _ => dir.set(static_name(&k.to_text()), v.clone()),
             }
         }
         dir
     }
-}
-
-/// Name of an entry for [`DirInfo::extra`]. New names are kept until the program ends, but
-/// there are only as many as configuration files use.
-fn entry_name(name: &str) -> &'static str {
-    thread_local! {
-        static NAMES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
-    }
-    NAMES.with_borrow_mut(|names| match names.iter().find(|n| **n == name) {
-        Some(n) => n,
-        None => {
-            names.push(name.to_string().leak());
-            names[names.len() - 1]
-        }
-    })
 }
 
 /// Named parameters of `HandleTag` and `VerboseInfo`.

@@ -46,10 +46,20 @@ pub enum EtPart {
     LowPriorityDir,
     /// `$$self{ALT_EXIFTOOL}`
     AltExifTool,
+    /// `$$self{ADD_DIRS}`
+    AddDirs,
+    /// `$$self{EDIT_DIRS}`
+    EditDirs,
+    /// `$$self{DEL_GROUP}`
+    DelGroup,
+    /// `$$self{FORCE_WRITE}`
+    ForceWrite,
+    /// `$$self{WRITTEN}`
+    Written,
 }
 
 /// All of them, by name.
-const PARTS: [(&str, EtPart); 16] = [
+const PARTS: [(&str, EtPart); 21] = [
     ("VALUE", EtPart::Value),
     ("TAG_INFO", EtPart::TagInfo),
     ("TAG_EXTRA", EtPart::TagExtra),
@@ -66,6 +76,11 @@ const PARTS: [(&str, EtPart); 16] = [
     ("PROCESSED", EtPart::Processed),
     ("LOW_PRIORITY_DIR", EtPart::LowPriorityDir),
     ("ALT_EXIFTOOL", EtPart::AltExifTool),
+    ("ADD_DIRS", EtPart::AddDirs),
+    ("EDIT_DIRS", EtPart::EditDirs),
+    ("DEL_GROUP", EtPart::DelGroup),
+    ("FORCE_WRITE", EtPart::ForceWrite),
+    ("WRITTEN", EtPart::Written),
 ];
 
 /// Members with a field that [`ExifTool::get`] knows, for `keys %$self`.
@@ -93,6 +108,7 @@ pub fn get(et: &mut ExifTool, name: &PStr) -> Sv {
         b"NO_LIST" => et.no_list.map(i64::from).into(),
         b"NO_UNKNOWN" => i64::from(et.no_unknown).into(),
         b"GLOBAL_TIME_OFFSET" => et.global_time_offset.clone().unwrap_or_default(),
+        b"RAF" => et.raf.clone().map_or(Sv::Undef, Sv::Raf),
         _ => et.get(name),
     }
 }
@@ -123,6 +139,12 @@ pub fn set(et: &mut ExifTool, name: PStr, v: Sv) {
         b"FILE_SEQUENCE" => et.file_sequence = v.to_int(),
         b"FILES_WRITTEN" => et.files_written = v.to_int(),
         b"GLOBAL_TIME_OFFSET" => et.global_time_offset = v.defined(),
+        b"RAF" => {
+            et.raf = match v {
+                Sv::Raf(r) => Some(r),
+                _ => None,
+            }
+        }
         _ => et.set(name, v),
     }
 }
@@ -168,6 +190,11 @@ pub fn part_get(et: &mut ExifTool, p: &EtPart, k: &PStr) -> Sv {
         EtPart::Processed => et.processed.get(&Sv::from(k).to_int()).cloned().into(),
         EtPart::LowPriorityDir => flag(et.low_priority_dir.contains(k)),
         EtPart::AltExifTool => et.alt_exiftool.get(k).cloned().map_or(Sv::Undef, Sv::EtObj),
+        EtPart::AddDirs => et.w.add_dirs.get(k).cloned().flatten().into(),
+        EtPart::EditDirs => et.w.edit_dirs.get(k).cloned().flatten().into(),
+        EtPart::DelGroup => et.w.del_group.get(k).copied().into(),
+        EtPart::ForceWrite => flag(et.w.force_write.contains(k)),
+        EtPart::Written => et.w.written.get(k).copied().into(),
     }
 }
 
@@ -233,6 +260,19 @@ pub fn part_set(et: &mut ExifTool, p: &EtPart, k: PStr, v: Sv) {
                 et.alt_exiftool.insert(k, o);
             }
         }
+        EtPart::AddDirs => {
+            et.w.add_dirs.insert(k, v.defined().map(|v| v.to_pstr()));
+        }
+        EtPart::EditDirs => {
+            et.w.edit_dirs.insert(k, v.defined().map(|v| v.to_pstr()));
+        }
+        EtPart::DelGroup => {
+            et.w.del_group.insert(k, v.to_int());
+        }
+        EtPart::ForceWrite => set_in(&mut et.w.force_write, k, &v),
+        EtPart::Written => {
+            et.w.written.insert(k, v.to_int());
+        }
     }
 }
 
@@ -258,6 +298,10 @@ pub fn part_delete(et: &mut ExifTool, p: &EtPart, k: &PStr) -> Sv {
         EtPart::DirCount => drop(et.dir_count.remove(k)),
         EtPart::Processed => drop(et.processed.remove(&Sv::from(k).to_int())),
         EtPart::AltExifTool => drop(et.alt_exiftool.shift_remove(k)),
+        EtPart::AddDirs => drop(et.w.add_dirs.shift_remove(k)),
+        EtPart::EditDirs => drop(et.w.edit_dirs.shift_remove(k)),
+        EtPart::DelGroup => drop(et.w.del_group.shift_remove(k)),
+        EtPart::Written => drop(et.w.written.remove(k)),
         // setting these to undef removes them
         p => part_set(et, p, k.clone(), Sv::Undef),
     }
@@ -269,6 +313,9 @@ pub fn part_exists(et: &mut ExifTool, p: &EtPart, k: &PStr) -> bool {
     match p {
         EtPart::Value => et.value.contains_key(k),
         EtPart::TagExtra => et.tag_extra.contains_key(k),
+        // (the parent of the topmost directory is undefined)
+        EtPart::AddDirs => et.w.add_dirs.contains_key(k),
+        EtPart::EditDirs => et.w.edit_dirs.contains_key(k),
         EtPart::Options => Options::NAMES.contains(&&*k.to_text()) || et.option(&k.to_text()).is_defined(),
         p => part_get(et, p, k).is_defined(),
     }
@@ -295,6 +342,11 @@ pub fn part_keys(et: &ExifTool, p: &EtPart) -> Vec<PStr> {
         EtPart::Processed => et.processed.keys().map(|k| PStr::from(k.to_string())).collect(),
         EtPart::LowPriorityDir => et.low_priority_dir.iter().cloned().collect(),
         EtPart::AltExifTool => et.alt_exiftool.keys().cloned().collect(),
+        EtPart::AddDirs => et.w.add_dirs.keys().cloned().collect(),
+        EtPart::EditDirs => et.w.edit_dirs.keys().cloned().collect(),
+        EtPart::DelGroup => et.w.del_group.keys().cloned().collect(),
+        EtPart::ForceWrite => et.w.force_write.iter().cloned().collect(),
+        EtPart::Written => et.w.written.keys().cloned().collect(),
     }
 }
 
@@ -371,7 +423,7 @@ fn extra_keys(x: &TagExtra) -> Vec<PStr> {
 }
 
 /// A name that lives as long as the program. Each one is only stored once.
-fn static_name(name: &str) -> &'static str {
+pub fn static_name(name: &str) -> &'static str {
     use std::cell::RefCell;
     thread_local! {
         static NAMES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };

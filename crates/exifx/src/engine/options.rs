@@ -243,6 +243,9 @@ impl ExifTool {
     /// sensitive. Known options are faster to read directly: `et.options.unknown`.
     pub fn option(&self, name: &str) -> Sv {
         let key = self.fix_option_name(name).0;
+        if key == "TextOut" {
+            return self.options.text_out.to_perl();
+        }
         let v = self.options.get(&key).unwrap_or_default();
         match (&v, &key[..]) {
             // (the setting is kept in the hash)
@@ -355,6 +358,10 @@ impl ExifTool {
                 }
             }
             "UserParam" => return self.set_user_param(new, old),
+            "TextOut" => {
+                old = self.options.text_out.to_perl();
+                self.options.text_out = OutFile::from_perl(&new).unwrap_or_else(OutFile::stdout);
+            }
             "RequestTags" => {
                 if new.is_undef() {
                     self.options.request_tags = Sv::Undef; // clear the list

@@ -2,6 +2,7 @@
 //! Errors and warnings.
 
 use super::lists::Item;
+use super::operands::has_no_effects;
 use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
@@ -141,8 +142,10 @@ impl Interp<'_> {
                     }
                 }
                 Note::Unintended { name, line } => {
-                    let is_it = |i: &usize| free.get(*i).is_some_and(|f| f.sigil == Sigil::Array && f.name == *name);
-                    if symtab::warnings_enabled() && missing.iter().any(is_it) {
+                    let sigil = Sigil::of(name.first().copied());
+                    let is_it = |f: &FreeVar| Some(f.sigil) == sigil && f.name[..] == name[1..];
+                    let is_missing = missing.iter().filter_map(|i| free.get(*i)).any(is_it);
+                    if symtab::warnings_enabled() && is_missing {
                         let msg = parser::unintended_message(name);
                         self.issue_warning(format!("{msg} at {file} line {line}.\n").into())?;
                     }
@@ -603,37 +606,6 @@ fn constant(e: &Expr) -> Option<Sv> {
             _ => None,
         },
         _ => None,
-    }
-}
-
-/// Can this expression be evaluated again without changing anything?
-fn has_no_effects(e: &Expr) -> bool {
-    let array = |a: &Array| match a {
-        Array::Lex(_) | Array::Pkg(_) | Array::Args => true,
-        Array::Deref(e, _) => has_no_effects(e),
-        _ => false,
-    };
-    let hash = |h: &Hash| match h {
-        Hash::Lex(_) | Hash::Pkg(_) => true,
-        Hash::Deref(e, _) => has_no_effects(e),
-        _ => false,
-    };
-    match e {
-        Expr::Const(_) | Expr::Lex(_) | Expr::Topic | Expr::Pkg(_) | Expr::Group(_) | Expr::Special(_) => true,
-        Expr::Array(a) | Expr::LastIndex(a) => array(a),
-        Expr::Hash(h) => hash(h),
-        Expr::Index(b) => array(&b.0) && has_no_effects(&b.1),
-        Expr::Key(b) => hash(&b.0) && has_no_effects(&b.1),
-        Expr::List(l) | Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().all(has_no_effects),
-        Expr::Func(f, l) => {
-            matches!(f, Func::Defined | Func::Exists | Func::Length | Func::Lc | Func::Uc | Func::Int | Func::Ref)
-                && l.iter().all(has_no_effects)
-        }
-        Expr::Binary(_, b) => has_no_effects(&b.0) && has_no_effects(&b.1),
-        Expr::Chain(b) => has_no_effects(&b.0) && b.1.iter().all(|(_, e)| has_no_effects(e)),
-        Expr::Unary(_, x) => has_no_effects(x),
-        Expr::Cond(b) => has_no_effects(&b.0) && has_no_effects(&b.1) && has_no_effects(&b.2),
-        _ => false,
     }
 }
 

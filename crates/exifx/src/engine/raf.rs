@@ -11,7 +11,9 @@
 // @perl File::RandomAccess::BinMode (not needed)
 // @perl File::RandomAccess::Debug (not needed)
 
-use crate::perl::{PStr, Sv};
+use crate::perl::io::FileHandle;
+use crate::perl::members::static_name;
+use crate::perl::{symtab, PStr, Sv};
 use std::cell::RefCell;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -91,6 +93,14 @@ impl Raf {
 
     fn from_stream(from: Box<dyn Read>, meta: Option<Metadata>) -> Raf {
         Raf::make(Source::Pipe { from, eof: false, meta: meta.map(Box::new) })
+    }
+
+    /// Read from a file that has been opened by Perl code, starting at its current position.
+    pub fn from_handle(h: &Rc<FileHandle>) -> Raf {
+        match h.reopen() {
+            Some(f) => Raf::from_file(f),
+            None => Raf::from_reader(Box::new(HandleReader(h.clone()))),
+        }
     }
 
     /// Read from the standard input. (This is buffered even if it is redirected from a file.)
@@ -316,6 +326,147 @@ impl Raf {
     pub fn same(&self, other: &Raf) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+
+    /// Address that identifies the object.
+    pub fn addr(&self) -> usize {
+        Rc::as_ptr(&self.0) as *const u8 as usize
+    }
+
+    // ---- members as Perl code sees them ------------------------------------------------------------
+
+    /// `$$raf{$name}`
+    pub fn member(&self, name: &[u8]) -> Sv {
+        let is_buffered = self.is_mem() || self.is_pipe();
+        match name {
+            b"TESTED" => Sv::Int(if is_buffered { -1 } else { 1 }),
+            b"BASE" => Sv::Int(0),
+            b"POS" if is_buffered => self.tell().into(),
+            b"LEN" if self.is_mem() => self.len().into(),
+            b"POS" | b"LEN" => Sv::Int(0),
+            b"BUFF_PT" => Sv::bin(self.mem_data().unwrap_or_default()),
+            b"NoBuffer" => if self.0.borrow().no_buffer { Sv::Int(1) } else { Sv::Undef },
+            b"ERROR" => self.error().into(),
+            name => std::str::from_utf8(name).map_or(Sv::Undef, |n| self.get(n)),
+        }
+    }
+
+    /// `$$raf{$name} = $val`
+    pub fn set_member(&self, name: &[u8], v: Sv) {
+        match name {
+            b"NoBuffer" => self.set_no_buffer(v.truthy()),
+            b"ERROR" => self.0.borrow_mut().error = v.defined().map(|e| e.to_text()),
+            b"POS" => drop(self.seek(v.to_int(), 0)),
+            b"TESTED" | b"BASE" | b"LEN" | b"BUFF_PT" => {}
+            name => self.set(static_name(&String::from_utf8_lossy(name)), v),
+        }
+    }
+
+    /// `keys %$raf`
+    pub fn member_names(&self) -> Vec<PStr> {
+        let mut names: Vec<PStr> = ["BUFF_PT", "BASE", "POS", "LEN", "TESTED"].map(PStr::from).into();
+        let others = ["NoBuffer", "ERROR"].iter().filter(|n| self.member(n.as_bytes()).is_defined());
+        names.extend(others.map(|n| (*n).into()));
+        names.extend(self.0.borrow().extra.iter().map(|(n, _)| PStr::from(*n)));
+        names
+    }
+}
+
+/// Reads from a file handle of Perl code that can't be used in another way (a pipe, for example).
+struct HandleReader(Rc<FileHandle>);
+
+impl Read for HandleReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let data = self.0.read(buf.len()).unwrap_or_default();
+        buf[..data.len()].copy_from_slice(&data);
+        Ok(data.len())
+    }
+}
+
+/// The object in the arguments of a method.
+fn object(a: &[Sv]) -> Option<&Raf> {
+    match a.first() {
+        Some(Sv::Raf(r)) => Some(r),
+        _ => None,
+    }
+}
+
+impl Raf {
+    /// A file that isn't open: `File::RandomAccess->new($fh)` after `open` has failed.
+    fn closed() -> Raf {
+        let raf = Raf::from_data(PStr::EMPTY);
+        raf.close();
+        raf
+    }
+}
+
+/// `File::RandomAccess->new($file)`: the argument is a file handle, or a reference to data.
+pub fn from_perl(v: &Sv) -> Option<Raf> {
+    if let Sv::Raf(r) = v {
+        return Some(r.clone());
+    }
+    if let Some(h) = crate::perl::objects::handle_of(v).and_then(|g| crate::perl::io::stream(&g)) {
+        return Some(Raf::from_handle(&h));
+    }
+    match v {
+        Sv::Ref(r) => Some(Raf::from_data(r.borrow().to_pstr())),
+        _ => None,
+    }
+}
+
+/// `$raf->ReadLine($buff)`: the number of bytes that were read.
+fn read_line(a: &mut [Sv]) -> Sv {
+    let [Sv::Raf(raf), line, ..] = a else { return Sv::Int(0) };
+    let new = match symtab::glob(b"main::/").get() {
+        // (only Perl itself knows these special cases, which is used for normal files)
+        sep @ (Sv::Undef | Sv::Ref(_)) if !raf.is_mem() && !raf.is_pipe() => {
+            let max = sep.is_ref().then(|| Sv::Str(sep.data()).to_int());
+            let mut data = PStr::EMPTY;
+            (raf.read_buf(&mut data, max.unwrap_or(i64::MAX)) > 0).then_some(data)
+        }
+        sep => raf.read_line_sep(&sep.to_pstr()),
+    };
+    let len = new.as_ref().map_or(0, |l| l.len());
+    match new {
+        // (nothing is changed at the end of a pipe)
+        None if raf.is_pipe() => {}
+        None if raf.is_mem() => *line = Sv::str(""),
+        new => *line = new.into(),
+    }
+    len.into()
+}
+
+crate::subs! { "File::RandomAccess" =>
+    Val new = |_, a| Sv::Raf(from_perl(&a.get(1).cloned().unwrap_or_default()).unwrap_or_else(Raf::closed));
+    Val Debug = |_, _| Sv::Undef;
+    Val SeekTest = |_, a| object(a).map(|r| i64::from(!r.is_mem() && !r.is_pipe())).into();
+    Val Tell = |_, a| object(a).map(Raf::tell).into();
+    Val Seek = |_, a| {
+        let number = |i: usize| a.get(i).map_or(0, Sv::to_int);
+        match object(a) {
+            Some(r) if r.seek(number(1), number(2) as i32) => Sv::Int(1),
+            Some(r) if !r.is_mem() && !r.is_pipe() => Sv::bool(false),
+            _ => Sv::Undef,
+        }
+    };
+    Mut Read = |_, a| {
+        let [Sv::Raf(raf), buff, len, ..] = a else { return Sv::Int(0) };
+        let mut data = buff.to_pstr();
+        let n = raf.read_buf(&mut data, len.to_int());
+        if len.to_int() >= 0 {
+            *buff = data.into();
+        }
+        n.into()
+    };
+    Mut ReadLine = |_, a| read_line(a);
+    Val Slurp = |_, _| Sv::Undef;
+    Val Purge = |_, _| Sv::Int(1);
+    Val BinMode = |_, _| Sv::Int(1);
+    Val Close = |_, a| {
+        if let Some(r) = object(a) {
+            r.close();
+        }
+        Sv::Undef
+    };
 }
 
 impl Inner {

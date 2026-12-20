@@ -2,7 +2,6 @@
 //! Lists, and the functions that work on them.
 
 use super::messages::Culprit;
-use super::ops::is_plain;
 use super::{same, Ctl, Interp, Out, Place, Saved, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob};
@@ -15,11 +14,7 @@ impl Interp<'_> {
     /// Evaluate an expression in list context, adding the values to a list.
     pub(super) fn list(&mut self, e: &Expr, out: &mut Vec<Sv>) -> R<()> {
         match e {
-            Expr::List(l) => {
-                for x in l {
-                    self.list(x, out)?;
-                }
-            }
+            Expr::List(l) => self.items(l, out)?,
             Expr::Array(a) => {
                 if let Some(a) = self.array(a, false)? {
                     out.extend_from_slice(&a.borrow());
@@ -542,6 +537,15 @@ impl Interp<'_> {
                     }
                     keys.len()
                 }
+                Expr::Func(Func::Values, args) if matches!(args[..], [Expr::Hash(Hash::Lex(_) | Hash::Pkg(_))]) => {
+                    let Expr::Hash(h) = &args[0] else { return None };
+                    let hash = self.hash(h, false).ok()??;
+                    let keys = self.hash_keys(&hash);
+                    if let Some(k) = i.checked_sub(start).and_then(|i| keys.get(i)) {
+                        return Some(Item::Key(h, k.clone()));
+                    }
+                    keys.len()
+                }
                 Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic | Expr::Index(_) | Expr::Key(_) | Expr::Const(_)
                 | Expr::Interp(_) | Expr::Concat(_) | Expr::Group(_) | Expr::Binary(..) | Expr::Chain(_) => {
                     if i == start {
@@ -573,15 +577,7 @@ impl Interp<'_> {
     /// Evaluate a list of arguments.
     pub(super) fn values(&mut self, args: &[Expr]) -> R<Vec<Sv>> {
         let mut v = Vec::with_capacity(args.len());
-        for a in args {
-            self.list(a, &mut v)?;
-        }
-        // (variables have the values that they get while other arguments are evaluated)
-        for (i, a) in args.iter().enumerate().take_while(|(_, a)| is_plain(a)) {
-            if !matches!(a, Expr::Const(_)) && args[i + 1..].iter().any(|a| !is_plain(a)) {
-                v[i] = self.scalar(a)?;
-            }
-        }
+        self.items(args, &mut v)?;
         Ok(v)
     }
 }

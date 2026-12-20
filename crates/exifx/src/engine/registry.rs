@@ -110,14 +110,20 @@ static AUTOLOADED: &[(&str, &str, &str, &str)] = &[
     (
         "Writer.pl",
         "",
-        "AddUserDefinedTags CheckBinaryData CopyFileAttrs CountNewValues EncodeBits Get64s Get64u GetAllGroups \
-         GetAllTags GetDeleteGroups GetExtended GetFixed64s GetGeolocateTags GetNewFileName GetNewGroups GetNewValue \
-         GetWritableTags InsertTagValues InverseDateTime IsWritable LoadAllTables MakeTiffHeader NewGUID NewUUID \
-         PackUTF8 Rationalize Rename RestoreNewValues SaveNewValues Set64s Set64u SetAlternateFile SetFileModifyDate \
-         SetFileName SetFileTime SetNewValue SetNewValuesFromFile SetSystemTags TimeNow Unlink UnpackUTF8 \
-         WriteBinaryData WriteInfo WriteTIFF WriteValue",
-        "CheckImage CheckValue DateFmt NoDups ReverseLookup Set16s Set32s SetDouble SetFixed16s SetFixed16u \
-         SetFixed32s SetFixed32u SetFloat SetRational32s SetRational32u SetRational64s SetRational64u SetTags WriteJPEG",
+        "AddNewTrailers AddUserDefinedTags CheckBinaryData CopyBlock CopyFileAttrs CountNewValues DumpTrailer \
+         DumpUnknownTrailer EncodeBits Get64s Get64u GetAllGroups GetAllTags GetDeleteGroups GetExtended \
+         GetFixed64s GetGeolocateTags GetLangInfo GetNewFileName GetNewGroups GetNewTagInfoHash GetNewTagInfoList \
+         GetNewValue GetNewValues GetWritableTags HexDump ImageDataHash InsertTagValues InverseDateTime IsRawType \
+         IsSameFile IsWritable LoadAllTables MakeTiffHeader NewGUID NewUUID PackUTF8 Rationalize Rename \
+         RestoreNewValues SaveNewValues Set64s Set64u SetAlternateFile SetFileModifyDate SetFileName SetFileTime \
+         SetNewValue SetNewValuesFromFile SetPreferredByteOrder SetSystemTags Tell TimeNow Unlink UnpackUTF8 \
+         VerboseInfo VerboseValue Write WriteBinaryData WriteDirectory WriteInfo WriteTIFF WriteTrailerBuffer \
+         WriteValue",
+        "AssembleRational CheckImage CheckValue ConvInv CopyImageData DateFmt GetAddDirHash GetNewValueHash \
+         GetWriteGroup GetWriteGroup1 InitWriteDirs IsOverwriting LastInList NextFreeTagKey NoDups PushValue \
+         RemoveNewValueHash RemoveNewValuesForGroup ReverseLookup Sanitize Set16s Set32s SetDouble SetFixed16s \
+         SetFixed16u SetFixed32s SetFixed32u SetFloat SetRational32s SetRational32u SetRational64s SetRational64u \
+         SetTags WriteJPEG WriteMultiSegment WriteMultiXMP",
     ),
     ("Shift.pl", "", "", "CheckShift DaysInMonth ShiftTime"),
     ("WriteCanonRaw.pl", "CanonRaw", "CheckCanonRaw WriteCRW WriteCanonRaw", "WriteCR2"),
@@ -197,10 +203,16 @@ pub fn find_code(name: &str) -> CodeRef {
     }
 }
 
-/// The directory in the arguments of a `PROCESS_PROC` that is called from an expression:
-/// `ProcessGPSLog($self, { DataPt => \$val }, $tagTablePtr)`
-fn dir_arg(args: &[Sv]) -> DirInfo {
-    args.get(1).map(DirInfo::from_sv).unwrap_or_default()
+/// Call a function with the directory in the arguments of a `PROCESS_PROC` or `WRITE_PROC` that is
+/// called from an expression: `ProcessGPSLog($self, { DataPt => \$val }, $tagTablePtr)`
+fn with_dir<R>(args: &[Sv], f: impl FnOnce(&mut DirInfo, Table) -> R) -> R {
+    let hash = args.get(1);
+    let mut dir = hash.map(DirInfo::from_sv).unwrap_or_default();
+    let result = f(&mut dir, table_arg(args));
+    if let Some(v) = hash {
+        dir.write_back(v);
+    }
+    result
 }
 
 /// The table in these arguments, which may be missing.
@@ -262,7 +274,9 @@ impl ExifTool {
             CodeRef::Native(SubDef { f: SubFn::Process(f) | SubFn::Both((f, _)), .. }) => f(self, dir, table),
             CodeRef::Perl(s) => {
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
-                self.call_perl(s, &args).to_int()
+                let result = self.call_perl(s, &args).to_int();
+                dir.read_back(&args[1]);
+                result
             }
             _ => {
                 self.missing(c);
@@ -286,7 +300,9 @@ impl ExifTool {
             }
             CodeRef::Perl(s) => {
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
-                self.call_perl(s, &args).defined().map(|v| v.to_pstr())
+                let result = self.call_perl(s, &args).defined().map(|v| v.to_pstr());
+                dir.read_back(&args[1]);
+                result
             }
             _ => {
                 self.missing(c);
@@ -353,8 +369,10 @@ impl ExifTool {
                     SubFn::Val(f) | SubFn::Ctx((f, _)) => Ok(f(self, args)),
                     SubFn::Mut(f) => Ok(f(self, args)),
                     SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
-                    SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
-                    SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
+                    SubFn::Process(f) | SubFn::Both((f, _)) => {
+                        Ok(with_dir(args, |dir, table| f(self, dir, table)).into())
+                    }
+                    SubFn::Write(f) => Ok(with_dir(args, |dir, table| f(self, dir, table)).into()),
                     SubFn::Check(f) => Ok(self.check_args(f, args).into()),
                     _ => Err(PStr::from(format!("Can't call {} from an expression", d.name))),
                 }?;

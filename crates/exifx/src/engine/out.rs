@@ -2,7 +2,8 @@
 //! Output: files being written, data built in memory, and text output.
 
 use super::files::standard_output;
-use crate::perl::PStr;
+use crate::perl::io::{self as perl_io, FileHandle};
+use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
@@ -22,6 +23,10 @@ enum Inner {
     Mem(Vec<u8>),
     Stdout(Stdout),
     Stderr,
+    /// A file that has been opened by Perl code.
+    Handle(Rc<FileHandle>),
+    /// A variable of Perl code.
+    Scalar(ScalarRef),
     Null,
 }
 
@@ -184,6 +189,31 @@ impl OutFile {
         OutFile::make(Inner::Null)
     }
 
+    /// The destination that Perl code means with a file handle or a reference to a scalar.
+    pub fn from_perl(v: &Sv) -> Option<OutFile> {
+        if let Some(g) = objects::handle_of(v) {
+            let handle = perl_io::stream(&g)?;
+            return Some(handle.out().unwrap_or_else(|| OutFile::make(Inner::Handle(handle))));
+        }
+        match v {
+            Sv::Ref(r) => Some(OutFile::make(Inner::Scalar(r.clone()))),
+            _ => None,
+        }
+    }
+
+    /// The same for Perl code: a file handle, or a reference to a scalar.
+    pub fn to_perl(&self) -> Sv {
+        match &*self.0.borrow() {
+            Inner::Scalar(r) => return Sv::Ref(r.clone()),
+            Inner::Stdout(_) => return Sv::new_ref(Sv::Glob(symtab::glob(b"main::STDOUT"))),
+            Inner::Stderr => return Sv::new_ref(Sv::Glob(symtab::glob(b"main::STDERR"))),
+            _ => {}
+        }
+        let g = symtab::anonymous("main::__ANONIO__".into());
+        g.set_io(Some(FileHandle::from_out(self)));
+        Sv::new_ref(Sv::Glob(g))
+    }
+
     /// Write data. Returns false if there was an error.
     pub fn write(&self, data: impl AsRef<[u8]>) -> bool {
         let d = data.as_ref();
@@ -198,6 +228,13 @@ impl OutFile {
                 true
             }
             Inner::Stderr => write_stderr(d),
+            Inner::Handle(h) => h.write(d),
+            Inner::Scalar(r) => {
+                let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
+                v.extend_from_slice(d);
+                *r.borrow_mut() = v.into();
+                true
+            }
             Inner::Null => true,
         }
     }
@@ -207,6 +244,8 @@ impl OutFile {
         match &*self.0.borrow() {
             Inner::File { pos, .. } | Inner::Stdout(Stdout { pos, .. }) => *pos,
             Inner::Mem(v) => v.len() as i64,
+            Inner::Handle(h) => h.tell(),
+            Inner::Scalar(r) => r.borrow().to_pstr().len() as i64,
             _ => 0,
         }
     }
@@ -262,13 +301,14 @@ impl OutFile {
     }
 
     pub fn is_mem(&self) -> bool {
-        matches!(&*self.0.borrow(), Inner::Mem(_))
+        matches!(&*self.0.borrow(), Inner::Mem(_) | Inner::Scalar(_))
     }
 
     /// Copy of the data written to memory.
     pub fn data(&self) -> PStr {
         match &*self.0.borrow() {
             Inner::Mem(v) => PStr::from(v),
+            Inner::Scalar(r) => r.borrow().to_pstr(),
             _ => PStr::EMPTY,
         }
     }
@@ -277,6 +317,7 @@ impl OutFile {
     pub fn take(&self) -> PStr {
         match &mut *self.0.borrow_mut() {
             Inner::Mem(v) => PStr::from(std::mem::take(v)),
+            Inner::Scalar(r) => r.replace(Sv::str("")).to_pstr(),
             _ => PStr::EMPTY,
         }
     }
@@ -285,6 +326,12 @@ impl OutFile {
     pub fn with_mem<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> Option<R> {
         match &mut *self.0.borrow_mut() {
             Inner::Mem(v) => Some(f(v)),
+            Inner::Scalar(r) => {
+                let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
+                let result = f(&mut v);
+                *r.borrow_mut() = v.into();
+                Some(result)
+            }
             _ => None,
         }
     }

@@ -432,7 +432,21 @@ impl ExifTool {
         for f in std::mem::take(&mut self.cleanup) {
             f(self);
         }
+        self.clean_up_perl();
         known && !self.value.contains_key(&b"Error"[..])
+    }
+
+    /// Call the subroutines that Perl code has given to `AddCleanup`.
+    fn clean_up_perl(&mut self) {
+        let subs = self.delete("Cleanup");
+        let subs: Vec<Sv> = subs.as_list().map(|l| l.clone()).unwrap_or_default();
+        for sub in subs {
+            if let Sv::Code(code) = sub {
+                if let Err(e) = self.call_code(&code, &mut [Sv::Et]) {
+                    crate::perl::warn(e);
+                }
+            }
+        }
     }
 
     /// `$self->ExtractInfo($raf, { ReEntry => 1 })`: process an embedded file with the

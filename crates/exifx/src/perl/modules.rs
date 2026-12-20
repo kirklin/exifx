@@ -44,6 +44,7 @@ static MODULES: &[Module] = &[
     module("Time::Local", "timegm timelocal", "timegm_nocheck timelocal_nocheck timegm_modern timelocal_modern timegm_posix timelocal_posix"),
     module("Time::HiRes", "", "time sleep usleep gettimeofday tv_interval"),
     module("File::Basename", "basename dirname fileparse", ""),
+    module("File::RandomAccess", "", ""),
     module("File::Spec", "", ""),
     module("File::Spec::Functions", "canonpath curdir rootdir updir no_upwards file_name_is_absolute path catdir catfile", "devnull tmpdir splitpath splitdir catpath abs2rel rel2abs"),
     module("Cwd", "cwd getcwd", "abs_path realpath"),
@@ -319,6 +320,11 @@ fn whole(n: f64) -> Sv {
 }
 
 library! {
+    // ---- methods of all classes, which can also be called as functions
+    "UNIVERSAL::isa" Val |_, a| objects::isa(&arg(a, 0), &text(a, 1));
+    "UNIVERSAL::can" Val |_, a| objects::can(&arg(a, 0), &text(a, 1));
+
+    // ---- POSIX
     "POSIX::floor" Val math!(f64::floor);
     "POSIX::ceil" Val math!(f64::ceil);
     "POSIX::round" Val math!(f64::round);

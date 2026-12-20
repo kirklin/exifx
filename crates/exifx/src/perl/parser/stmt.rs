@@ -177,7 +177,7 @@ impl Parser<'_> {
         let line = self.take_line();
         self.place_barewords(line);
         self.eat(b";");
-        let line = Line { number: line, warnings: self.warnings };
+        let line = Line { number: line, ..self.here() };
         let Some(cond) = cond else { return Ok(Stmt { line, op: StmtOp::Expr(e) }) };
         let op = match &word[..] {
             b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![self.in_scalar(cond), e])),
@@ -203,6 +203,10 @@ impl Parser<'_> {
     fn place_barewords(&mut self, line: u32) {
         for b in self.barewords.iter_mut().rev().take_while(|b| b.1 == 0) {
             b.1 = line;
+        }
+        let slices = self.units.last_mut().map(|u| &mut u.slices);
+        for s in slices.into_iter().flat_map(|l| l.iter_mut().rev()).take_while(|s| s.1 == 0) {
+            s.1 = line;
         }
     }
 

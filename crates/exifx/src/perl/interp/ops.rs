@@ -2,6 +2,7 @@
 //! Operators.
 
 use super::messages::Culprit;
+use super::operands::{has_no_effects, last_change};
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
@@ -53,14 +54,18 @@ impl Interp<'_> {
     pub(super) fn concat(&mut self, parts: &[Expr], sole: bool) -> R<Sv> {
         let mut out = Vec::with_capacity(32);
         let mut undefined = Vec::new();
-        for p in parts {
-            match p {
-                Expr::Const(Sv::Str(s)) => out.extend_from_slice(s),
-                p => match self.scalar(p)? {
-                    Sv::Undef => undefined.push(p),
-                    v if v.is_ref() => out.extend_from_slice(&objects::text(&v)),
-                    v => v.append_to(&mut out),
-                },
+        let mut add = |p, v: Sv| match v {
+            Sv::Undef => undefined.push(p),
+            v if v.is_ref() => out.extend_from_slice(&objects::text(&v)),
+            v => v.append_to(&mut out),
+        };
+        if last_change(parts) > 0 {
+            for (p, v) in parts.iter().zip(self.operands(parts)?) {
+                add(p, v);
+            }
+        } else {
+            for p in parts {
+                add(p, self.scalar(p)?);
             }
         }
         // (all parts are evaluated before they are used)
@@ -100,6 +105,16 @@ impl Interp<'_> {
             let y = self.scalar(b)?;
             let x = self.scalar(a)?;
             return self.apply(op, &x, &y, a, b, true);
+        }
+        let is_element = matches!(a, Expr::Index(_) | Expr::Key(_) | Expr::Deref(..));
+        let is_changed = matches!(a, Expr::Assign(_) | Expr::Update(..) | Expr::IncDec(..));
+        if (is_element || is_changed) && !has_no_effects(b) {
+            // (this is true for elements as well)
+            if let Some(place) = self.variable(a, false)? {
+                let y = self.scalar(b)?;
+                let x = self.load(&place)?;
+                return self.apply(op, &x, &y, a, b, true);
+            }
         }
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;

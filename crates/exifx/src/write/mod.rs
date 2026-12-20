@@ -14,6 +14,7 @@ pub mod files;
 pub mod fixup;
 pub mod image_data;
 pub mod info;
+mod internal;
 pub mod inverse;
 pub mod iptc;
 pub mod jpeg;
@@ -40,6 +41,7 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     canon_raw::SUBS,
     exif::SUBS,
     files::SUBS,
+    internal::SUBS,
     iptc::SUBS,
     jpeg::SUBS,
     methods::SUBS,

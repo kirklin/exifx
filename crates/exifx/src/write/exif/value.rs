@@ -256,7 +256,7 @@ impl IfdWriter<'_> {
         // (Note: don't call GetValue() here because it shouldn't be called
         //  if IsOverwriting returns < 0 -- eg. when shifting)
         let is_wrong = |g: &PStr| g.eq_ignore_ascii_case(wrong_dir);
-        if !nv.has_value() && nv.want_group.borrow().as_ref().is_some_and(is_wrong) {
+        if !nv.has_value() && nv.want_group().as_ref().is_some_and(is_wrong) {
             return false;
         }
         // remove this tag if found in this IFD

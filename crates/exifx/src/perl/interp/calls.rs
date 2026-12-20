@@ -9,40 +9,43 @@ use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Warnings;
-use crate::perl::{objects, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{library, objects, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 impl Interp<'_> {
-    /// Evaluate the arguments of a call. Arrays and hashes that don't exist are created, because
-    /// the subroutine could change them.
+    /// Evaluate the arguments of a call.
     fn arguments(&mut self, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
-        for a in args {
-            match a {
-                Expr::List(l) => self.arguments(l, out)?,
-                Expr::Array(a @ Array::Deref(..)) => {
-                    if let Some(a) = self.array(a, true)? {
-                        out.extend_from_slice(&a.borrow());
-                    }
+        self.evaluate(args, out, |it, a, out| it.argument(a, out), true)
+    }
+
+    /// Evaluate an argument of a call. Arrays and hashes that don't exist are created, because the
+    /// subroutine could change them.
+    fn argument(&mut self, a: &Expr, out: &mut Vec<Sv>) -> R<()> {
+        match a {
+            Expr::List(l) => self.arguments(l, out)?,
+            Expr::Array(a @ Array::Deref(..)) => {
+                if let Some(a) = self.array(a, true)? {
+                    out.extend_from_slice(&a.borrow());
                 }
-                Expr::Hash(h @ Hash::Deref(..)) => {
-                    if let Some(h) = self.hash(h, true)? {
-                        self.hash_items(&h, out);
-                    }
-                }
-                // (the elements are created as well)
-                Expr::Slice(_) | Expr::KeySlice(_) => {
-                    let mut items = Vec::new();
-                    self.aliases(a, &mut items)?;
-                    for (v, place) in items {
-                        if let Some(p) = place.filter(|_| v.is_undef()) {
-                            self.store(&p, Sv::Undef)?;
-                        }
-                        out.push(v);
-                    }
-                }
-                a => self.list(a, out)?,
             }
+            Expr::Hash(h @ Hash::Deref(..)) => {
+                if let Some(h) = self.hash(h, true)? {
+                    self.hash_items(&h, out);
+                }
+            }
+            // (the elements are created as well)
+            Expr::Slice(_) | Expr::KeySlice(_) => {
+                let mut items = Vec::new();
+                self.aliases(a, &mut items)?;
+                for (v, place) in items {
+                    if let Some(p) = place.filter(|_| v.is_undef()) {
+                        self.store(&p, Sv::Undef)?;
+                    }
+                    out.push(v);
+                }
+            }
+            a => self.list(a, out)?,
         }
         Ok(())
     }
@@ -233,6 +236,9 @@ impl Interp<'_> {
             }
             SubCode::Body(b, c) => (b, c),
         };
+        if library::is_own(&body.file) {
+            registry::load_file_of(s.name());
+        }
         let mut pad = vec![Sv::Undef; body.slots];
         for ((_, slot), v) in body.captures.iter().zip(captured.iter()) {
             if let Some(p) = pad.get_mut(*slot as usize) {
@@ -250,7 +256,7 @@ impl Interp<'_> {
             body: Some(body.clone()),
         };
         self.callers.push(Caller {
-            package: self.package().into(),
+            package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
             sub: s.name().into(),
@@ -359,11 +365,8 @@ impl Interp<'_> {
         // methods that all classes have
         let text = |v: Option<&Sv>| v.map(Sv::to_pstr).unwrap_or_default();
         match &name[..] {
-            b"isa" => return Ok(Out::Scalar(Sv::bool(objects::is_a(&class, &text(args.get(1)))))),
-            b"can" => {
-                let found = objects::find_method(&class, &text(args.get(1)));
-                return Ok(Out::Scalar(found.map_or(Sv::bool(false), Sv::Code)));
-            }
+            b"isa" => return Ok(Out::Scalar(objects::isa(&args[0], &text(args.get(1))))),
+            b"can" => return Ok(Out::Scalar(objects::can(&args[0], &text(args.get(1))))),
             b"VERSION" => {
                 return Ok(Out::Scalar(symtab::glob(&[&class[..], b"::VERSION"].concat()).get()));
             }
@@ -513,7 +516,7 @@ impl Interp<'_> {
             body: Some(body.clone()),
         };
         self.callers.push(Caller {
-            package: self.package().into(),
+            package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
             sub: "(eval)".into(),
@@ -541,7 +544,7 @@ impl Interp<'_> {
     /// Read and run a file (`require` and `do`). Its code is compiled in the current package.
     pub(in crate::perl) fn run_source(&mut self, src: PStr, file: &str, want: Want) -> R<Out> {
         let file: Rc<str> = file.into();
-        let package: Rc<str> = self.package().into();
+        let package = self.package();
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
         let source =
             Source { src, file: file.clone(), package, strict: Strict::default(), warnings: Warnings::default(), run_early: Some(&mut run) };
@@ -558,7 +561,7 @@ impl Interp<'_> {
             body: Some(body.clone()),
         };
         self.callers.push(Caller {
-            package: self.package().into(),
+            package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
             sub: "(eval)".into(),

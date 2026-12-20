@@ -755,7 +755,7 @@ impl Track<'_> {
         if !rx!(r"\bgeotag\b"; "i").is_match(&geoloc) {
             return;
         }
-        let group = nv.and_then(|nv| nv.want_group.borrow().clone()).filter(PStr::truthy);
+        let group = nv.and_then(|nv| nv.want_group()).filter(PStr::truthy);
         let tag = group.map_or_else(|| "Geolocate".into(), |g| join!(g, ":Geolocate"));
         // pass along any regular expressions to qualify geolocation search
         let parms: Vec<PStr> =

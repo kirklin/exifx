@@ -634,6 +634,7 @@ fn write_tiff(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr
 crate::subs! { "Image::ExifTool" =>
     Process ProcessTIFF = |et, dir, table| et.process_tiff(dir, optional(table));
     Process ProcessEXIF = |et, dir, table| et.process_tiff(dir, optional(table));
+    Process DoProcessTIFF = |et, dir, table| et.do_process_tiff(dir, optional(table));
     Process ProcessSubTIFF = |et, dir, table| et.process_sub_tiff(dir, optional(table));
     Write WriteTIFF = write_tiff;
 }

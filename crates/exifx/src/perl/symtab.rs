@@ -5,7 +5,7 @@
 //! values come from the static data. Changes last as long as the thread.
 
 use super::io::FileHandle;
-use super::{ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use super::{library, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
@@ -154,13 +154,13 @@ impl Glob {
             return c.clone();
         }
         let name = self.name.to_text();
-        if let Some(d) = registry::find_sub(&name) {
-            return CodeRef::Native(d);
+        let known = |name: &str| registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name));
+        if let Some(code) = known(&name) {
+            return code;
         }
         if let Some(i) = name.rfind("::").filter(|_| name.starts_with("Image::ExifTool::")) {
-            let imported = format!("Image::ExifTool{}", &name[i..]);
-            if let Some(d) = registry::find_sub(&imported) {
-                return CodeRef::Native(d);
+            if let Some(code) = known(&format!("Image::ExifTool{}", &name[i..])) {
+                return code;
             }
         }
         CodeRef::Missing(self.name.clone())
@@ -169,20 +169,28 @@ impl Glob {
     /// Is there a subroutine with code? (It may only be declared, or its module isn't loaded.)
     pub fn is_sub_defined(&self) -> bool {
         match self.own_code() {
+            Some(CodeRef::Perl(s)) if s.is_in_library() => registry::is_defined(s.name()),
             Some(CodeRef::Perl(s)) => !s.is_forward(),
             Some(CodeRef::Missing(_)) => false,
             Some(CodeRef::Native(d)) => registry::is_defined(d.name),
-            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| registry::is_defined(d.name)),
+            None => self.is_known_sub(registry::is_defined),
         }
     }
 
     /// Is there a subroutine, or at least a declaration of one (`exists &x`)?
     pub fn is_sub_declared(&self) -> bool {
         match self.own_code() {
+            Some(CodeRef::Perl(s)) if s.is_in_library() => registry::is_declared(s.name()),
             Some(CodeRef::Native(d)) => registry::is_declared(d.name),
             Some(_) => true,
-            None => registry::find_sub(&self.name.to_text()).is_some_and(|d| registry::is_declared(d.name)),
+            None => self.is_known_sub(registry::is_declared),
         }
+    }
+
+    /// Is this a subroutine of ExifTool or Perl's library that passes a test?
+    fn is_known_sub(&self, test: fn(&str) -> bool) -> bool {
+        let name = self.name.to_text();
+        (registry::find_sub(&name).is_some() || library::contains(&name)) && test(&name)
     }
 
     /// The subroutine, if it was defined by Perl code.
@@ -417,3 +425,28 @@ pub fn package_symbols(package: &str) -> Vec<PStr> {
         names.filter(|n| !n.windows(2).any(|w| w == b"::")).map(PStr::from).collect()
     })
 }
+/// A package by its number, which is small enough to be kept with every statement.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Package(u32);
+
+thread_local! {
+    /// The names of all packages for which code has been compiled. There are only a few.
+    static PACKAGES: RefCell<Vec<Rc<str>>> = RefCell::new(vec!["main".into()]);
+}
+
+impl Package {
+    pub fn new(name: &Rc<str>) -> Package {
+        PACKAGES.with_borrow_mut(|all| {
+            let known = all.iter().position(|p| Rc::ptr_eq(p, name) || p == name);
+            Package(known.unwrap_or_else(|| {
+                all.push(name.clone());
+                all.len() - 1
+            }) as u32)
+        })
+    }
+
+    pub fn name(self) -> Rc<str> {
+        PACKAGES.with_borrow(|all| all.get(self.0 as usize).cloned().unwrap_or_else(|| "main".into()))
+    }
+}
+

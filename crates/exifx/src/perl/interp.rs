@@ -10,6 +10,7 @@ mod calls;
 mod files;
 mod lists;
 mod messages;
+mod operands;
 mod ops;
 mod patterns;
 mod vars;
@@ -17,7 +18,7 @@ mod vars;
 use super::ast::*;
 use super::regex::Regex;
 use super::stack::Limit;
-use super::symtab::{self, Glob, Sigil};
+use super::symtab::{self, Glob, Package, Sigil};
 use super::warnings::{Line, Warnings};
 use super::{ArrayRef, CodeRef, PStr, ScalarRef, Sv};
 use crate::engine::ExifTool;
@@ -209,6 +210,7 @@ impl<'e> Interp<'e> {
     pub(super) fn new(et: &'e mut ExifTool, body: Option<&Rc<Body>>, want: Want) -> Interp<'e> {
         thread_local!(static NATIVE: Rc<str> = "exifx".into());
         let matched = et.outer_match.0.clone();
+        let package = body.map(|b| Package::new(&b.package)).unwrap_or_default();
         Interp {
             et,
             frame: Frame {
@@ -221,7 +223,7 @@ impl<'e> Interp<'e> {
                 file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
                 early: Vec::new(),
             },
-            line: Line { number: 1, warnings: Warnings::default() },
+            line: Line { number: 1, warnings: Warnings::default(), package },
             matched,
             saved: Vec::new(),
             positions: Vec::new(),
@@ -666,16 +668,12 @@ impl<'e> Interp<'e> {
             }
             Expr::AnonArray(l) => {
                 let mut v = Vec::new();
-                for x in l {
-                    self.list(x, &mut v)?;
-                }
+                self.items(l, &mut v)?;
                 Ok(Sv::list(v))
             }
             Expr::AnonHash(l) => {
                 let mut v = Vec::new();
-                for x in l {
-                    self.list(x, &mut v)?;
-                }
+                self.items(l, &mut v)?;
                 if v.len() % 2 == 1 {
                     self.warn("Odd number of elements in anonymous hash")?;
                 }

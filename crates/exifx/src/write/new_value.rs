@@ -39,8 +39,8 @@ pub struct NewValue {
     pub tag: TagRef,
     /// `WriteGroup`: group where the information is written (correct case).
     pub write_group: RefCell<PStr>,
-    /// `WantGroup`: group as it was specified.
-    pub want_group: RefCell<Option<PStr>>,
+    /// `WantGroup`: group as it was specified. (The key doesn't exist until `SetNewValue` has set it.)
+    pub want_group: RefCell<Option<Option<PStr>>>,
     /// `Value`: raw values to add. `None` if deleting the tag.
     pub value: RefCell<Option<Vec<Sv>>>,
     /// `DelValue`: raw values to delete. The list is empty if values are only added to the
@@ -101,6 +101,11 @@ impl NewValue {
     /// @perl Image::ExifTool::GetWriteGroup
     pub fn write_group(&self) -> PStr {
         self.write_group.borrow().clone()
+    }
+
+    /// The group that was specified for `SetNewValue` (`$$nvHash{WantGroup}`).
+    pub fn want_group(&self) -> Option<PStr> {
+        self.want_group.borrow().clone().flatten()
     }
 
     /// Is there a value to write (`$$nvHash{Value}`)?

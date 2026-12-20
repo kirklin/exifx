@@ -42,6 +42,7 @@ impl Parser<'_> {
     /// Check an expression that is evaluated in scalar context.
     fn check_scalar(&mut self, e: &Expr, line: u32) {
         match e {
+            Expr::KeyPairs(_) | Expr::IndexPairs(_) => self.check_pairs(e, line),
             Expr::List(l) => {
                 if let Some((last, others)) = l.split_last() {
                     others.iter().for_each(|x| self.unused(x, line));

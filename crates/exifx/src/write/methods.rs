@@ -5,14 +5,14 @@
 //! configuration files can do everything with them that is possible with ExifTool itself. The methods
 //! for reading are in [`crate::engine::methods`].
 
+use super::internal::{find_new_value, store_new_value};
 use super::writer::{Dest, SetArg, SetOpts};
 use crate::engine::extract::Source;
 use crate::engine::info::Info;
 use crate::engine::insert::Missing;
 use crate::engine::lookup::{add_user_defined_tags, is_writable};
 use crate::engine::out::OutFile;
-use crate::engine::raf::Raf;
-use crate::engine::{lists, ExifTool};
+use crate::engine::{lists, raf, ExifTool};
 use crate::perl::{Hv, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -69,7 +69,10 @@ fn set_new_values_from_file(et: &mut ExifTool, a: &[Sv]) -> Sv {
             Ok(mut source) => et.set_new_values_from(&mut source, &tags),
             Err(_) => Info::new(),
         },
-        Sv::Ref(data) => et.set_new_values_from_file(Raf::from_data(data.borrow().to_pstr()), &tags),
+        ref file @ (Sv::Ref(_) | Sv::Raf(_)) => match raf::from_perl(file) {
+            Some(raf) => et.set_new_values_from_file(raf, &tags),
+            None => Info::new(),
+        },
         file => et.set_new_values_from_file(Source::File(file.to_pstr()), &tags),
     };
     Sv::hash(info.into_iter().collect())
@@ -83,7 +86,12 @@ pub(crate) fn copy_from_current(et: &mut ExifTool, other: &mut ExifTool, a: &[Sv
 /// `$self->GetNewValue($tag)` in list context
 fn get_new_value(et: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
     match arg(a, 1) {
-        Sv::Tag(tag) => et.get_new_value_hash(&tag, None).map_or_else(Vec::new, |nv| et.get_new_value_list(&nv)),
+        Sv::Tag(tag) => {
+            let nv = et.get_new_value_hash(&tag, None);
+            store_new_value(&arg(a, 2), nv.as_ref());
+            nv.map_or_else(Vec::new, |nv| et.get_new_value_list(&nv))
+        }
+        nv @ Sv::Hash(_) => find_new_value(et, &nv).map_or_else(Vec::new, |nv| et.get_new_value_list(&nv)),
         Sv::Undef => Vec::new(),
         tag => et.get_new_values(tag.to_pstr()),
     }
@@ -98,7 +106,7 @@ fn write_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     let (infile, outfile) = (arg(a, 1), arg(a, 2));
     let source = match &infile {
         Sv::Undef => None,
-        Sv::Ref(data) => Some(Source::Raf(Raf::from_data(data.borrow().to_pstr()))),
+        Sv::Ref(_) | Sv::Raf(_) => raf::from_perl(&infile).map(Source::Raf),
         name => Some(Source::File(name.to_pstr())),
     };
     let new_type = opt_bytes(a, 3).map(|t| t.to_text().to_string());

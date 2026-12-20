@@ -4,6 +4,7 @@
 use super::ops::{is_plain, MAX_REPEAT};
 use super::{Interp, Link, Saved, R};
 use crate::engine::tag::{TagId, TagRef};
+use crate::engine::{EtHandle, ExifTool};
 use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
@@ -193,7 +194,8 @@ impl Interp<'_> {
     /// The hash for a value that is used as a reference to one.
     pub(super) fn as_hash(&mut self, v: Sv, strict: bool, create: bool) -> R<Option<Sv>> {
         Ok(Some(match v {
-            Sv::Hash(_) | Sv::Et | Sv::EtObj(_) | Sv::EtPart(_) | Sv::Tag(_) | Sv::Table(_) => v,
+            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) => v,
+            Sv::Et | Sv::EtObj(_) | Sv::EtPart(_) | Sv::EtObjPart(_) | Sv::Raf(_) => v,
             Sv::Glob(g) => g.hash(),
             Sv::Undef if !create && !strict => return Ok(None),
             Sv::Undef => return Err(self.die("Can't use an undefined value as a HASH reference")),
@@ -280,8 +282,9 @@ impl Interp<'_> {
         [self.package().as_bytes(), b"::", name].concat().into()
     }
 
-    pub(super) fn package(&self) -> &str {
-        self.frame.body.as_ref().map_or("main", |b| &b.package)
+    /// The package of the current statement.
+    pub(super) fn package(&self) -> Rc<str> {
+        self.line.package.name()
     }
 
     // ---- elements ----------------------------------------------------------------------
@@ -364,16 +367,23 @@ impl Interp<'_> {
         }
     }
 
+    /// Do something with another ExifTool object (or the current one, if this is a reference to it).
+    fn with_object<T>(&mut self, o: &EtHandle, f: impl FnOnce(&mut ExifTool) -> T) -> T {
+        match o.0.try_borrow_mut() {
+            Ok(mut et) => f(&mut et),
+            Err(_) => f(self.et),
+        }
+    }
+
     /// `$$h{key}` for everything that looks like a hash.
     pub(super) fn hash_get(&mut self, h: &Sv, k: &PStr) -> Sv {
         match h {
             Sv::Hash(h) => h.borrow().get(k).cloned().unwrap_or_default(),
             Sv::Et => members::get(self.et, k),
             Sv::EtPart(p) => members::part_get(self.et, p, k),
-            Sv::EtObj(o) => match o.0.try_borrow_mut() {
-                Ok(mut et) => members::get(&mut et, k),
-                Err(_) => members::get(self.et, k),
-            },
+            Sv::EtObj(o) => part_of(o, self.with_object(o, |et| members::get(et, k))),
+            Sv::EtObjPart(p) => part_of(&p.0, self.with_object(&p.0, |et| members::part_get(et, &p.1, k))),
+            Sv::Raf(r) => r.member(k),
             Sv::Tag(t) => t.get(&k.to_text()),
             Sv::Table(t) => table_get(*t, k),
             _ => Sv::Undef,
@@ -390,10 +400,9 @@ impl Interp<'_> {
             }
             Sv::Et => members::set(self.et, k, v),
             Sv::EtPart(p) => members::part_set(self.et, p, k, v),
-            Sv::EtObj(o) => match o.0.try_borrow_mut() {
-                Ok(mut et) => members::set(&mut et, k, v),
-                Err(_) => members::set(self.et, k, v),
-            },
+            Sv::EtObj(o) => self.with_object(o, |et| members::set(et, k, v)),
+            Sv::EtObjPart(p) => self.with_object(&p.0, |et| members::part_set(et, &p.1, k, v)),
+            Sv::Raf(r) => r.set_member(&k, v),
             Sv::Tag(t) => t.set(&k.to_text(), v),
             Sv::Table(t) => table_set(*t, k, v),
             _ => {}
@@ -405,10 +414,13 @@ impl Interp<'_> {
             Sv::Hash(h) => h.borrow_mut().shift_remove(k).unwrap_or_default(),
             Sv::Et => members::delete(self.et, k),
             Sv::EtPart(p) => members::part_delete(self.et, p, k),
-            Sv::EtObj(o) => match o.0.try_borrow_mut() {
-                Ok(mut et) => members::delete(&mut et, k),
-                Err(_) => members::delete(self.et, k),
-            },
+            Sv::EtObj(o) => self.with_object(o, |et| members::delete(et, k)),
+            Sv::EtObjPart(p) => self.with_object(&p.0, |et| members::part_delete(et, &p.1, k)),
+            Sv::Raf(r) => {
+                let old = r.member(k);
+                r.set_member(k, Sv::Undef);
+                old
+            }
             Sv::Tag(t) => {
                 let old = t.get(&k.to_text());
                 t.set(&k.to_text(), Sv::Undef);
@@ -432,6 +444,8 @@ impl Interp<'_> {
             Sv::Hash(h) => h.borrow().contains_key(k),
             Sv::Et => members::exists(self.et, k),
             Sv::EtPart(p) => members::part_exists(self.et, p, k),
+            Sv::EtObj(o) => self.with_object(o, |et| members::exists(et, k)),
+            Sv::EtObjPart(p) => self.with_object(&p.0, |et| members::part_exists(et, &p.1, k)),
             _ => self.hash_get(h, k).is_defined(),
         }
     }
@@ -442,10 +456,9 @@ impl Interp<'_> {
             Sv::Hash(h) => h.borrow().keys().cloned().collect(),
             Sv::Et => members::keys(self.et),
             Sv::EtPart(p) => members::part_keys(self.et, p),
-            Sv::EtObj(o) => match o.0.try_borrow() {
-                Ok(et) => members::keys(&et),
-                Err(_) => members::keys(self.et),
-            },
+            Sv::EtObj(o) => self.with_object(o, |et| members::keys(et)),
+            Sv::EtObjPart(p) => self.with_object(&p.0, |et| members::part_keys(et, &p.1)),
+            Sv::Raf(r) => r.member_names(),
             Sv::Tag(t) => t.keys(),
             Sv::Table(t) => {
                 let special = t.keys().iter().map(TagId::to_pstr).collect::<Vec<_>>();
@@ -552,6 +565,12 @@ impl Interp<'_> {
             Expr::Func(Func::Pos, args) => Place::Pos(Box::new(self.place(&args[0])?)),
             Expr::Const(v) => Place::Const(v.clone()),
             Expr::Logic(op, l) => return self.deciding_operand(*op, l),
+            // (a slice in scalar context is its last element)
+            Expr::Slice(_) | Expr::KeySlice(_) => {
+                let mut items = Vec::new();
+                self.aliases(e, &mut items)?;
+                items.pop().map_or(Place::Temp(Sv::Undef), |(v, place)| place.unwrap_or(Place::Temp(v)))
+            }
             _ => Place::Temp(self.scalar(e)?),
         })
     }
@@ -828,6 +847,14 @@ fn is_array(w: &Weak<RefCell<Vec<Sv>>>, a: &ArrayRef) -> bool {
 /// `$a[$i]`: a negative index counts from the end.
 pub(super) fn at(a: &[Sv], i: i64) -> Option<&Sv> {
     if i >= 0 { a.get(i as usize) } else { a.len().checked_sub(i.unsigned_abs() as usize).and_then(|i| a.get(i)) }
+}
+
+/// Let a part of another ExifTool object (`$$et{VALUE}`) refer to this object.
+fn part_of(o: &EtHandle, v: Sv) -> Sv {
+    match v {
+        Sv::EtPart(p) => Sv::EtObjPart(Rc::new((o.clone(), p))),
+        v => v,
+    }
 }
 
 /// `$$table{$key}`: an attribute, or the definition(s) of a tag.

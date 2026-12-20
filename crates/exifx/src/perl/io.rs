@@ -28,6 +28,8 @@ enum Stream {
     MemWrite(ScalarRef),
     PipeFrom(Child, BufReader<ChildStdout>),
     PipeTo(Child, Option<ChildStdin>),
+    /// A file that ExifTool is writing.
+    Out(OutFile),
     Dir { names: Vec<PStr>, pos: usize },
 }
 
@@ -88,9 +90,25 @@ fn succeeded<T>(r: io::Result<T>) -> Option<T> {
 
 impl FileHandle {
     fn new(stream: Stream) -> Rc<FileHandle> {
-        let is_memory = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_));
-        let crlf = Cell::new(cfg!(windows) && !is_memory);
+        // (ExifTool's own files know this themselves)
+        let is_plain = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_) | Stream::Out(_));
+        let crlf = Cell::new(cfg!(windows) && !is_plain);
         Rc::new(FileHandle { stream: RefCell::new(stream), line: Cell::new(0), eof: Cell::new(false), crlf })
+    }
+
+    /// A handle for a file that ExifTool is writing.
+    pub fn from_out(out: &OutFile) -> Rc<FileHandle> {
+        FileHandle::new(Stream::Out(out.clone()))
+    }
+
+    /// The destination of the handle if it is one of ExifTool's.
+    pub fn out(&self) -> Option<OutFile> {
+        match &*self.stream.borrow() {
+            Stream::Stdout => Some(OutFile::stdout()),
+            Stream::Stderr => Some(OutFile::stderr()),
+            Stream::Out(out) => Some(out.clone()),
+            _ => None,
+        }
     }
 
     /// `opendir`
@@ -129,8 +147,10 @@ impl FileHandle {
 
     fn set_crlf(&self, crlf: bool) {
         self.crlf.set(crlf);
-        if matches!(&*self.stream.borrow(), Stream::Stdout) {
-            OutFile::stdout().set_crlf(crlf);
+        match &*self.stream.borrow() {
+            Stream::Stdout => OutFile::stdout().set_crlf(crlf),
+            Stream::Out(out) => out.set_crlf(crlf),
+            _ => {}
         }
     }
 
@@ -184,6 +204,19 @@ impl FileHandle {
         Some(FileHandle::new(stream))
     }
 
+    /// The same file for another reader, at the current position. `None` if this isn't a file that
+    /// is read.
+    pub fn reopen(&self) -> Option<File> {
+        match &mut *self.stream.borrow_mut() {
+            Stream::Reader(r) => {
+                // (the system doesn't know the position in the buffer)
+                r.stream_position().ok()?;
+                r.get_ref().try_clone().ok()
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         !matches!(&*self.stream.borrow(), Stream::Closed)
     }
@@ -213,8 +246,8 @@ impl FileHandle {
 
     /// `print`
     pub fn write(&self, data: &[u8]) -> bool {
-        let is_stdout = matches!(&*self.stream.borrow(), Stream::Stdout);
-        let data = &if self.crlf.get() && !is_stdout { with_crlf(data) } else { data.into() };
+        let is_own = matches!(&*self.stream.borrow(), Stream::Stdout | Stream::Out(_));
+        let data = &if self.crlf.get() && !is_own { with_crlf(data) } else { data.into() };
         let r = match &mut *self.stream.borrow_mut() {
             Stream::Writer(f) => f.write_all(data),
             Stream::Reader(r) => {
@@ -223,6 +256,7 @@ impl FileHandle {
                 at.and_then(|p| r.seek(SeekFrom::Start(p))).and_then(|_| r.get_mut().write_all(data))
             }
             Stream::Stdout => return OutFile::stdout().write(data),
+            Stream::Out(out) => return out.write(data),
             Stream::Stderr => write_to_stderr(data),
             Stream::MemWrite(r) => {
                 let old = std::mem::take(&mut *r.borrow_mut()).to_pstr();
@@ -347,6 +381,7 @@ impl FileHandle {
             Stream::Writer(f) => succeeded(f.stream_position()).map_or(-1, |p| p as i64),
             Stream::MemRead { pos, .. } => *pos as i64,
             Stream::MemWrite(r) => r.borrow().to_pstr().len() as i64,
+            Stream::Out(out) => out.tell(),
             Stream::Closed => -1,
             _ => 0,
         }

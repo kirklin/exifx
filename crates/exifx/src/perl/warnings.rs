@@ -5,13 +5,15 @@
 //! `exiftool` script sets it after ExifTool has been loaded, so there are no warnings while a
 //! configuration file is read, but there are some when a function that it defines is called.
 
+use super::symtab::Package;
 use super::{symtab, PStr, Sv};
 
-/// Line of a statement, and the warnings that are enabled there.
+/// Line of a statement, and the package and the warnings that are in effect there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Line {
     pub number: u32,
     pub warnings: Warnings,
+    pub package: Package,
 }
 
 /// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides.

@@ -11,8 +11,8 @@ pub use super::interp::OuterMatch;
 use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
 use super::warnings::Warnings;
-use super::{CodeRef, HashRef, Hv, PStr, Sv};
-use crate::engine::ExifTool;
+use super::{library, CodeRef, HashRef, Hv, PStr, Sv};
+use crate::engine::{registry, ExifTool};
 use crate::pdata;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
@@ -124,9 +124,16 @@ impl PerlSub {
         }
     }
 
+    /// Is this one of the functions of ExifTool that are written in Perl?
+    pub(super) fn is_in_library(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Body(b, _) if library::is_own(&b.file))
+    }
+
     /// The prototype, which has an effect on how calls are parsed.
     pub(super) fn prototype(&self) -> Option<PStr> {
         match &*self.state.borrow() {
+            // (Perl hasn't seen this one before it loads the file)
+            State::Body(..) if self.is_in_library() && !registry::is_declared(&self.name) => None,
             State::Body(b, _) => b.proto.clone(),
             State::Forward(p) => p.clone(),
             State::Constant(_) => Some(PStr::EMPTY),

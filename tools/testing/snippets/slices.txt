@@ -1,0 +1,154 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Slices with one element, where Perl thinks that an element was meant, and changes to slices.
+----
+my %h = (a => 1); @h{'b'}
+----
+my %h = (a => 1); @h{"b c"}
+----
+my %h = (a => 1); @h{b}
+----
+my %h = (a => 1); my $k = 'a'; @h{$k}
+----
+my %h = (a => 1); my $k = 'a'; @h{"$k"}
+----
+my %h = (a => 1); @h{'a', 'b'}
+----
+my %h = (a => 1); @h{qw(a)}
+----
+my %h = (a => 1); @h{ 'a' }
+----
+my @a = (1, 2); my $i = 1; @a[$i]
+----
+my @a = (1, 2); @a[-1]
+----
+my @a = (1, 2); my $i = 1; @a[$i-1]
+----
+my @a = (1, 2); my $i = 1; @a[$#a]
+----
+my @a = (1, 2); my @i = (1); @a[@i]
+----
+my @a = (1, 2); @a['1']
+----
+my @a = (1, 2); @a[1.5]
+----
+my $r = {a => 1}; @$r{'a'}
+----
+my $r = {a => 1}; @{$r}{'a'}
+----
+my $r = [1, 2]; @$r[1]
+----
+my $r = {a => 1}; $r->@{'a'}
+----
+my %h = (a => 1); my ($x) = @h{'a'}; $x
+----
+my %h = (a => 1); @h{'b'} = 5; $h{b}
+----
+my %h = (a => 1); delete @h{'a'}
+----
+my %h = (a => 1); "@h{'a'}"
+----
+our %ph = (a => 1); @ph{'a'}
+----
+our @pa = (1); @pa[0]
+----
+my %h = (1 => 2); @h{1}
+----
+my %h = (1 => 2); @h{+1}
+----
+my %h = (a => 2); my %k = (x => 'a'); @h{$k{x}}
+----
+my @a = (1..3); my @b = (1); @a[$b[0]]
+----
+my @a = (1..3); @a[1 + 1]
+----
+my @a = (1..3); my $i = 0; @a[$i + 1]
+----
+my @a = (1, 2); @a[1] = 5; $a[1]
+----
+my @a = (1, 2); my $i = 0; @a[$i] = 5; $a[0]
+----
+my @a = (1, 2); @a[1] .= 5; $a[1]
+----
+my %h = (a => 1); (@h{'a'}, my $y) = (3, 4); $h{a}
+----
+my %h = (a => 1); my @l; foreach my $x (@h{'a'}) { push @l, $x } @l
+----
+my %h = (a => 1); my $r = \@h{'a'}; $$r
+----
+my %h = (a => 1); my $f = sub { $_[0] }; $f->(@h{'a'})
+----
+my %h = (a => 1); my $f = sub { @h{'a'} }; $f->()
+----
+my %h = (a => 1); local @ENV{'EXIFX_A'} = 1; $ENV{EXIFX_A}
+----
+my %h = (a => 1); my @x = map { @h{$_} } 'a'; @x
+----
+my %h = (a => 1); exists $h{a} ? @h{'a'} : 2
+----
+my %h = (a => 1); if (@h{'a'}) { 5 } else { 6 }
+----
+my %h = (a => 1); my $x = @h{'a'}; $x
+----
+my %h = (a => 1); my $x = "v: @h{a}"; $x
+----
+my %h = (a => 1); my $x = "v: @h{a,b}"; $x
+----
+my @a = (1); my $x = "v: @a[0]"; $x
+----
+my @a = (1); my $x = "v: @a[0,1]"; $x
+----
+my @a = (1); my $i = 0; "v: @a[$i]"
+----
+my %h = (a => 1); my $x = %h{'a'}; $x
+----
+my %h = (a => 1); my $k = 'a'; my $x = %h{$k}; $x
+----
+my %h = (a => 1); my @x = %h{$_ = 'a'}; @x
+----
+my %h = (a => 1); my $x = %h{'a', 'b'}; $x
+----
+my @a = (1, 2); my $i = 1; my $x = %a[$i]; $x
+----
+my @a = (1, 2); my $x = %a[0, 1]; $x
+----
+my %h = (a => 1); @h{'a'}; 1
+----
+my @a = (1); @a[0]; 1
+----
+my %h = (a => 1); %h{'a'}; 1
+----
+my %h = (a => 1); my $f = 'a'; @h{$f, 'b'}; 1
+----
+my %h; @h{lc('A')}; 1
+----
+my %h; "@h{'a'} @h{'b'}"
+----
+"@nosuch{'a'}"
+----
+"@nosuch[1]"
+----
+our %nosuch2; "@nosuch2{'a'}"
+----
+"x@nosuch"
+----
+my %h = ("a\n" => 1); @h{"a\n"}
+----
+my %h = ('a"b' => 1); @h{'a"b'}
+----
+my %h; @h{'aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeee'}
+----
+my %h; @h{"\xe9\x01"}
+----
+my %h; @h{-1}
+----
+my %h; @h{-foo}
+----
+my %h; @h{undef}
+----
+my %h; @h{time}
+----
+my %h; my @k = ('a'); @h{$#k}
+----
+no warnings; my %h; @h{'a'}
+----
+no warnings 'syntax'; my %h; @h{'a'}

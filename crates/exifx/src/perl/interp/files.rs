@@ -425,7 +425,7 @@ impl Interp<'_> {
             Expr::Key(h) => element(self.hash_name(&h.0), "{...}"),
             _ => None,
         };
-        pcat![self.package(), "::", name.unwrap_or_else(|| "__ANONIO__".into())]
+        pcat![self.package().as_bytes(), "::", name.unwrap_or_else(|| "__ANONIO__".into())]
     }
 
     fn open(&mut self, args: &[Expr]) -> R<Sv> {

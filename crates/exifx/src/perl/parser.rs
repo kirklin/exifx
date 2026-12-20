@@ -124,6 +124,9 @@ struct Unit {
     captures: Vec<(Slot, Slot)>,
     early: Vec<(Slot, Sv)>,
     statics: Vec<(Slot, Sv)>,
+    /// Slices with only one element: the text of the warning, and the line of the statement (0 until it
+    /// is known).
+    slices: Vec<(String, u32)>,
 }
 
 impl Unit {
@@ -344,6 +347,11 @@ impl Parser<'_> {
     /// Make the code of the innermost unit.
     fn finish_unit(&mut self, block: Block, name: PStr, proto: Option<PStr>) -> Body {
         let unit = self.units.pop().unwrap_or_default();
+        if errors(&self.notes).is_none() {
+            for (text, line) in &unit.slices {
+                self.note_warning(format!("{text} at {} line {line}.\n", self.file));
+            }
+        }
         Body {
             block,
             slots: unit.slots as usize,
@@ -475,24 +483,25 @@ impl Parser<'_> {
         v
     }
 
-    /// Warn about an array in a string that isn't known: it may be an e-mail address.
-    fn check_intended(&mut self, name: &[u8]) {
+    /// Warn about an array in a string that isn't known: it may be an e-mail address. This can also be the
+    /// hash of a slice.
+    fn check_intended(&mut self, sigil: Sigil, name: &[u8]) {
         if qualified(name).is_some() || name == b"_" {
             return;
         }
-        let full = with_sigil(Sigil::Array, name);
+        let full = with_sigil(sigil, name);
         let is_known = self.units.iter().any(|u| u.names.iter().any(|n| n.name == full))
-            || symtab::find(&self.qualify(name)).is_some_and(|g| g.is_declared(Sigil::Array));
+            || symtab::find(&self.qualify(name)).is_some_and(|g| g.is_declared(sigil));
         if is_known {
             return;
         }
         match self.scope {
             // (the caller may know it)
             Scope::Caller(_) if self.warnings.allow(warnings::AMBIGUOUS) => {
-                self.notes.push(Note::Unintended { name: name.into(), line: self.line() });
+                self.notes.push(Note::Unintended { name: full, line: self.line() });
             }
             Scope::Caller(_) => {}
-            _ => self.warning(unintended_message(name)),
+            _ => self.warning(unintended_message(&full)),
         }
     }
 
@@ -675,7 +684,7 @@ pub fn new_variable(sigil: Sigil) -> Sv {
 }
 
 pub fn unintended_message(name: &[u8]) -> String {
-    format!("Possible unintended interpolation of @{} in string", String::from_utf8_lossy(name))
+    format!("Possible unintended interpolation of {} in string", String::from_utf8_lossy(name))
 }
 
 /// Does an expression denote an array or hash as a whole?
