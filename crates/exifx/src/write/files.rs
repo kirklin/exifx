@@ -1,17 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
+use super::new_value::NvRef;
 use crate::engine::files::Mode;
+use crate::engine::table::table;
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::formats::mac_os;
+use crate::perl::{time, PStr, Sv};
+use crate::{outf, pdata, rx};
 use std::fs::FileTimes;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
 impl ExifTool {
+    /// `$self->GetNewValue($tag, \$nvHash)` for a tag that describes the file itself, like
+    /// FileName or MDItemUserTags: its new value, and what else is known about it.
+    pub(crate) fn new_file_value(&mut self, tag: &str) -> (Option<Sv>, Option<NvRef>) {
+        if self.w.new_value.is_empty() {
+            return (None, None);
+        }
+        let info = table("Extra").info(tag).filter(|t| t.is_writable()).or_else(|| {
+            let attr = pdata!("MacOS.pm/delXAttr").lookup(tag);
+            match attr {
+                Some(id) => table("MacOS::XAttr").info(id.to_pstr()),
+                None => table("MacOS::MDItem").info(tag),
+            }
+        });
+        let nv = info.and_then(|t| self.get_new_value_hash(&t, None));
+        (nv.as_ref().and_then(|nv| self.get_new_value(nv)), nv)
+    }
+
     /// `$self->SetFileModifyDate($file, $originalTime, $tag, $isUnixTime)`: set the date of
-    /// a file from the new value of FileModifyDate (or `tag`). Returns 1 if it was changed,
-    /// 0 if there was nothing to do, -1 if there was an error.
+    /// a file from the new value of FileModifyDate (or `tag`). `original` is the date that is
+    /// shifted, in seconds since 1970 if `is_unix_time` is set and otherwise as the age in
+    /// days; by default it is the date of the file. Returns 1 if the date was changed, 0 if
+    /// there was nothing to do, -1 if there was an error.
     ///
     /// @perl Image::ExifTool::SetFileModifyDate
     pub fn set_file_modify_date(
@@ -21,27 +44,292 @@ impl ExifTool {
         tag: Option<&str>,
         is_unix_time: bool,
     ) -> i64 {
-        let _ = (file, original, tag, is_unix_time);
-        0 // TODO(port)
+        let tag = tag.unwrap_or("FileModifyDate");
+        let is_create_date = tag == "FileCreateDate";
+        let (Some(mut val), Some(nv)) = self.new_file_value(tag) else { return 0 };
+        let overwriting = self.is_overwriting(&nv, None);
+        // can currently only set creation date on Windows systems
+        // (and Mac now too, but that is handled with the MacOS tags)
+        if overwriting == 0 || is_create_date && !cfg!(windows) {
+            return 0;
+        }
+        if overwriting < 0 {
+            // are we shifting time?
+            let original = match original.filter(Sv::is_defined) {
+                Some(t) if is_unix_time => t,
+                Some(age) => (time::now() - age.to_num() * 86400.0 + 0.5).trunc().into(),
+                // use original time of this file if not specified
+                None => match self.get_file_time(file) {
+                    Some((_, _, ctime)) if is_create_date => ctime.into(),
+                    Some((_, mtime, _)) => mtime.into(),
+                    None => return 0,
+                },
+            };
+            if self.is_overwriting(&nv, Some(&original)) == 0 {
+                return 0;
+            }
+            // get shifted value
+            val = nv.value.borrow().as_ref().and_then(|v| v.first().cloned()).unwrap_or_default();
+        }
+        let new = Some(val.to_num());
+        let (time, ctime) = if is_create_date { (None, new) } else { (new, None) };
+        if !self.set_file_time(file, time, time, ctime, true) {
+            self.warn(format!("Error setting {tag}"));
+            return -1;
+        }
+        self.w.changed += 1;
+        self.w.written.insert(tag.into(), val.to_int()); // remember that we wrote this tag
+        self.verbose_value(&format!("+ {tag}"), &val, "");
+        1
     }
 
     /// `$self->SetFileName($file, $newName, $option, $usedFlag)`: rename a file. The new
-    /// name is made from the new values of FileName and Directory if it isn't given.
-    /// `option` is "HardLink", "SymLink" or "Test". Returns 1 if the name was changed, 0 if
-    /// not, -1 if there was an error.
+    /// name is made from the new values of FileName and Directory if it isn't given. An
+    /// existing file isn't replaced, and directories are created as necessary.
+    ///
+    /// `option` is "HardLink" or "SymLink" to create a link instead of renaming, or "Test"
+    /// to only print the new name; then `used` is false if a file with the new name will no
+    /// longer exist. Returns 1 if the name was changed, 0 if not, -1 if there was an error.
     ///
     /// @perl Image::ExifTool::SetFileName
     pub fn set_file_name(&mut self, file: &PStr, new: Option<&PStr>, option: Option<&str>, used: Option<bool>) -> i64 {
-        let _ = (file, new, option, used);
-        0 // TODO(port)
+        let option = option.unwrap_or("");
+        let is_link = option.ends_with("Link");
+        let Some(mut new) = new.cloned().or_else(|| self.new_name(file, option)) else {
+            return 0; // nothing to do
+        };
+        if cfg!(windows) {
+            if !self.check_windows_name(&new) {
+                return -1;
+            }
+        } else if new.contains(&0) {
+            // make sure name doesn't contain nulls
+            new = new.iter().copied().filter(|&b| b != 0).collect::<Vec<u8>>().into();
+        }
+        // protect against empty file name
+        if new.is_empty() {
+            self.warn("New file name is empty");
+            return -1;
+        }
+        // don't replace existing file
+        if self.exists(&new, true) && used != Some(false) {
+            if *file == new && !is_link {
+                self.warn("File name is unchanged");
+                return 0;
+            }
+            // allow for case-insensitive filesystem
+            if is_link || !self.is_same_file(file, &new) {
+                self.warn([b"File '", &new[..], b"' already exists"].concat());
+                return -1;
+            }
+        }
+        if option == "Test" {
+            outf!(self.options.text_out, "'{}' --> '{}'\n", file, new);
+            return 1;
+        }
+        // create directory for new file if necessary
+        match self.create_directory(&new) {
+            Ok(false) => {}
+            Ok(true) => self.vprint(0, [b"Created directory for '", &new[..], b"'\n"].concat()),
+            Err(e) => {
+                if !e.starts_with(b"Error creating") {
+                    self.warn(e);
+                }
+                self.warn([b"Error creating directory for '", &new[..], b"'"].concat());
+                return -1;
+            }
+        }
+        let tag = match option {
+            "HardLink" | "Link" => {
+                if !hard_link(file, &new) {
+                    self.warn([b"Error creating hard link '", &new[..], b"'"].concat());
+                    return -1;
+                }
+                "+ HardLink"
+            }
+            "SymLink" => {
+                new = new.strip_prefix(b"./").map_or(new.clone(), PStr::from); // remove leading "./"
+                if let Err(e) = sym_link(file, &new) {
+                    self.warn(e);
+                    return -1;
+                }
+                "+ SymLink"
+            }
+            _ => {
+                if !self.rename_file(file, &new) && !self.move_file(file, &new) {
+                    return -1;
+                }
+                self.set("NewName", &new); // remember new file name
+                "+ FileName"
+            }
+        };
+        self.w.changed += 1;
+        self.verbose_value(tag, &new.into(), "");
+        1
     }
 
-    /// `$self->SetSystemTags($file)`: set permissions, owner and macOS attributes.
+    /// New name of a file from the new values of its tags.
+    fn new_name(&mut self, file: &PStr, option: &str) -> Option<PStr> {
+        let tag = match option {
+            "" => {
+                let mut value = |tag: &str| {
+                    let (val, nv) = self.new_file_value(tag);
+                    let is_new = val.is_some() && self.is_overwriting(&nv?, Some(&file.into())) != 0;
+                    val.filter(|_| is_new).map(|v| v.to_pstr())
+                };
+                let (name, dir) = (value("FileName"), value("Directory"));
+                let new = name.map(|n| get_new_file_name(file, &n));
+                return match dir {
+                    Some(d) => Some(get_new_file_name(new.as_ref().unwrap_or(file), &d)),
+                    None => new,
+                };
+            }
+            "HardLink" | "Link" => "HardLink",
+            "SymLink" => "SymLink",
+            "Test" => "TestName",
+            _ => return None,
+        };
+        self.new_file_value(tag).0.map(|v| v.to_pstr())
+    }
+
+    /// Validate a new file name in Windows. Returns false if it isn't allowed.
+    fn check_windows_name(&mut self, name: &PStr) -> bool {
+        let found = |re: &crate::perl::Regex| re.is_match(name);
+        let bad = if found(rx!(r#"[\0-\x1f<>"|*]"#)) {
+            Some("contains reserved characters")
+        } else if name.contains(&b':') && !found(rx!(r"^[A-Z]:[^:]*$"; "i")) {
+            Some("contains ':'")
+        } else if name.contains(&b'?') && !found(rx!(r"^[\\/]{2}\?[\\/][^?]*$")) {
+            Some("contains '?'")
+        } else if found(rx!(r"(^|[\\/])(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.[^.]*)?$"; "i")) {
+            Some("reserved device name")
+        } else {
+            None
+        };
+        if let Some(bad) = bad {
+            self.warn(format!("New file name not allowed in Windows ({bad})"));
+            return false;
+        }
+        let mut allow = |problem: String| {
+            !self.warn_minor(format!("New file name not recommended for Windows ({problem})"), 2)
+        };
+        if let Some(c) = rx!(r"([. ])$").captures(name) {
+            if !allow(format!("ends with '{}'", c.text(1))) {
+                return false;
+            }
+        }
+        name.len() <= 259 || name.contains(&b'?') || allow("exceeds 260 chars".into())
+    }
+
+    /// Move a file that can't be renamed: copy it, and remove the original.
+    fn move_file(&mut self, file: &PStr, new: &PStr) -> bool {
+        let message = |s: &str, name: &PStr| [s.as_bytes(), b" '", name, b"'"].concat();
+        let Ok(mut input) = self.open(file, Mode::Read) else {
+            self.error(message("Error opening", file));
+            return false;
+        };
+        let Ok(mut output) = self.open(new, Mode::Write) else {
+            self.error(message("Error creating", new));
+            return false;
+        };
+        let result = std::io::copy(&mut input, &mut output);
+        drop((input, output));
+        if result.is_err() {
+            self.unlink(std::slice::from_ref(new)); // erase bad output file
+            self.error(message("Error writing", new));
+            return false;
+        }
+        // preserve modification time
+        if let Some((atime, mtime, ctime)) = self.get_file_time(file) {
+            self.set_file_time(new, Some(atime), Some(mtime), Some(ctime), false);
+        }
+        // remove the original file
+        if self.unlink(std::slice::from_ref(file)) == 0 {
+            self.warn("Error removing old file");
+        }
+        true
+    }
+
+    /// `$self->SetSystemTags($file)`: set permissions, owner and macOS attributes of a file.
+    /// Returns 1 if something was set, 0 if there was nothing to do, -1 if there was an error.
     ///
     /// @perl Image::ExifTool::SetSystemTags
     pub fn set_system_tags(&mut self, file: &PStr) -> i64 {
-        let _ = file;
-        0 // TODO(port)
+        let mut result = 0;
+        let path = self.encode_file_name(file);
+        if let Some(perm) = self.new_file_value("FilePermissions").0 {
+            if set_permissions(&path, perm.to_int() as u32 & 0o7777) {
+                self.verbose_value("+ FilePermissions", &perm, "");
+                result = 1;
+            } else {
+                self.warn("Error setting FilePermissions");
+                result = -1;
+            }
+        }
+        let uid = self.new_file_value("FileUserID").0;
+        let gid = self.new_file_value("FileGroupID").0;
+        if uid.is_some() || gid.is_some() {
+            let id = |v: &Option<Sv>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0);
+            if set_owner(&path, id(&uid), id(&gid)) {
+                for (tag, val) in [("+ FileUserID", uid), ("+ FileGroupID", gid)] {
+                    if let Some(val) = val.filter(|v| v.to_num() >= 0.0) {
+                        self.verbose_value(tag, &val, "");
+                    }
+                }
+                result = 1;
+            } else {
+                self.warn("Error setting FileGroup/UserID");
+                if result == 0 {
+                    result = -1;
+                }
+            }
+        }
+        let is_new = |et: &mut ExifTool, tag: &str| et.new_file_value(tag).1.is_some();
+        let tags = mac_os::writable_tags();
+        if let Some(first) = tags.iter().position(|t| is_new(self, t)) {
+            if cfg!(target_os = "macos") {
+                let res = mac_os::set_mac_os_tags(self, file, &tags);
+                if res == 1 || result == 0 {
+                    result = res;
+                }
+            } else if tags[first..].iter().any(|t| *t != "FileCreateDate" && is_new(self, t)) {
+                self.warn("Can only set MDItem tags on MacOS");
+            }
+        }
+        // delete Windows Zone.Identifier if specified
+        if let (val, Some(_)) = self.new_file_value("ZoneIdentifier") {
+            let res = self.delete_zone_identifier(file, val.is_some());
+            if res == 1 || result == 0 {
+                result = res;
+            }
+        }
+        result
+    }
+
+    /// The part of `SetSystemTags` that deletes the stream with the origin of a file.
+    fn delete_zone_identifier(&mut self, file: &PStr, has_value: bool) -> i64 {
+        if !cfg!(windows) {
+            self.warn("ZoneIdentifer is a Windows-only tag");
+            return -1;
+        }
+        if has_value {
+            self.warn("ZoneIndentifier may only be deleted");
+            return -1;
+        }
+        let stream = self.encode_file_name(&[&file[..], b":Zone.Identifier"].concat().into());
+        let Ok(meta) = std::fs::metadata(&stream) else {
+            return 0; // file doesn't exist, nothing to do
+        };
+        if meta.permissions().readonly() {
+            self.warn("Zone.Identifier stream is read-only");
+            return -1;
+        }
+        if std::fs::remove_file(&stream).is_err() {
+            self.warn("Error deleting Zone.Identifier stream");
+            return -1;
+        }
+        self.vprint(0, "  Deleting Zone.Identifier stream\n");
+        1
     }
 
     /// `$self->SetFileTime($file, $atime, $mtime, $ctime, $noWarn)`: set the times of a
@@ -157,6 +445,67 @@ impl ExifTool {
     }
 }
 
+/// `chmod($mode, $file)`
+#[cfg(unix)]
+fn set_permissions(file: &Path, mode: u32) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn set_permissions(file: &Path, mode: u32) -> bool {
+    let Ok(meta) = std::fs::metadata(file) else { return false };
+    let mut perm = meta.permissions();
+    perm.set_readonly(mode & 0o200 == 0);
+    std::fs::set_permissions(file, perm).is_ok()
+}
+
+/// `chown($uid, $gid, $file)`
+#[cfg(unix)]
+fn set_owner(file: &Path, uid: Option<i64>, gid: Option<i64>) -> bool {
+    std::os::unix::fs::chown(file, uid.map(|n| n as u32), gid.map(|n| n as u32)).is_ok()
+}
+
+#[cfg(not(unix))]
+fn set_owner(_: &Path, _: Option<i64>, _: Option<i64>) -> bool {
+    true // (does nothing)
+}
+
+/// `link($file, $new)`: this follows symbolic links or not, depending on the system.
+#[cfg(unix)]
+fn hard_link(file: &PStr, new: &PStr) -> bool {
+    let name = |s: &PStr| std::ffi::CString::new(s.to_vec());
+    let (Ok(file), Ok(new)) = (name(file), name(new)) else { return false };
+    // SAFETY: both names are valid C strings
+    unsafe { libc::link(file.as_ptr(), new.as_ptr()) == 0 }
+}
+
+#[cfg(not(unix))]
+fn hard_link(file: &PStr, new: &PStr) -> bool {
+    use crate::engine::files::path;
+    std::fs::hard_link(path(file), path(new)).is_ok()
+}
+
+/// `symlink($file, $new)`. The error is a warning.
+#[cfg(unix)]
+fn sym_link(file: &PStr, new: &PStr) -> Result<(), PStr> {
+    use crate::engine::files::path;
+    // path to linked file must be relative to the directory of the link, but this one is
+    // relative to the current directory, so convert it to an absolute path
+    // if using a relative directory and the link isn't in the current directory
+    let mut target = path(file);
+    if !file.starts_with(b"/") && new.contains(&b'/') {
+        target = target.canonicalize().map_err(|_| "Error in Cwd::abs_path when creating symlink")?;
+    }
+    std::os::unix::fs::symlink(target, path(new))
+        .map_err(|_| [b"Error creating symbolic link '", &new[..], b"'"].concat().into())
+}
+
+#[cfg(not(unix))]
+fn sym_link(_: &PStr, _: &PStr) -> Result<(), PStr> {
+    Err("SymLink not supported in Windows".into())
+}
+
 /// Times to be set for a file, given in seconds since 1970.
 fn file_times(atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) -> FileTimes {
     let time = |t: f64| {
@@ -254,5 +603,62 @@ mod tests {
         assert!(!et.is_same_file(&a, &b) && et.is_same_file(&b, &b));
         assert_eq!(et.unlink(&[a, b]), 1);
         std::fs::remove_dir(&tmp).unwrap();
+    }
+
+    #[test]
+    fn names_and_links() {
+        use crate::engine::out::OutFile;
+        let mut et = ExifTool::new();
+        et.init();
+        et.options.text_out = OutFile::mem();
+        let tmp = std::env::temp_dir().join(format!("exifx_file_names_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let name = |n: &str| path_bytes(&tmp.join(n));
+        let warning = |et: &mut ExifTool| {
+            let w = et.raw_value("Warning").to_text().replace(tmp.to_str().unwrap(), "");
+            et.delete_tag(&"Warning".into());
+            et.was_warned.clear();
+            w
+        };
+        let (a, b, c) = (name("a"), name("b"), name("d/e/c"));
+        std::fs::write(tmp.join("a"), "text").unwrap();
+        std::fs::write(tmp.join("b"), "").unwrap();
+        // existing files aren't replaced
+        assert_eq!(et.set_file_name(&a, Some(&b), None, None), -1);
+        assert_eq!(warning(&mut et), "File '/b' already exists");
+        assert_eq!(et.set_file_name(&a, Some(&a), None, None), 0);
+        assert_eq!(warning(&mut et), "File name is unchanged");
+        assert_eq!(et.set_file_name(&a, Some(&PStr::EMPTY), None, None), -1);
+        assert_eq!(warning(&mut et), "New file name is empty");
+        // "Test" only prints the name (even of an existing file if that will be renamed)
+        assert_eq!(et.set_file_name(&"a".into(), Some(&"b".into()), Some("Test"), None), 1);
+        assert_eq!(et.set_file_name(&a, Some(&b), Some("Test"), None), -1);
+        assert_eq!(warning(&mut et), "File '/b' already exists");
+        assert_eq!(et.set_file_name(&a, Some(&b), Some("Test"), Some(false)), 1);
+        let text = et.options.text_out.take().to_text().replace(tmp.to_str().unwrap(), "");
+        assert_eq!(text, "'a' --> 'b'\n'/a' --> '/b'\n");
+        // rename a file and link to it
+        assert_eq!(et.set_file_name(&a, Some(&c), None, None), 1);
+        assert_eq!(et.get("NewName").to_pstr(), c);
+        assert!(!et.exists(&a, false) && et.exists(&c, false));
+        assert_eq!(et.set_file_name(&c, Some(&a), Some("HardLink"), None), 1);
+        std::fs::write(tmp.join("a"), "new").unwrap();
+        assert_eq!(std::fs::read(tmp.join("d/e/c")).unwrap(), b"new");
+        assert_eq!(et.set_file_name(&c, Some(&a), Some("Link"), None), -1);
+        assert_eq!(warning(&mut et), "File '/a' already exists");
+        if cfg!(unix) {
+            assert_eq!(et.set_file_name(&c, Some(&name("l")), Some("SymLink"), None), 1);
+            assert_eq!(std::fs::read_link(tmp.join("l")).unwrap(), tmp.join("d/e/c"));
+        }
+        assert_eq!(et.w.changed, 3);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+    #[test]
+    #[ignore = "regular expressions aren't implemented yet"]
+    fn windows_names() {
+        let mut et = ExifTool::new();
+        for (name, ok) in [("a?", false), ("con", false), ("x/COM1.txt", false), ("C:/a", true), ("ab:c", false)] {
+            assert_eq!(et.check_windows_name(&name.into()), ok, "{name}");
+        }
     }
 }

@@ -13,6 +13,7 @@ use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How a file is opened.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +120,14 @@ fn dir_name(path: &[u8], dos: bool) -> Vec<u8> {
     strip_trailing_sep(&dir, dos).to_vec()
 }
 
+/// Seconds since 1970.
+pub fn unix_time(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs_f64().ceil() as i64),
+    }
+}
+
 /// Access, modification and creation times of a file in seconds since 1970. The last one
 /// is the time of the last change of the inode except on Windows.
 pub fn file_times(m: &Metadata) -> (f64, f64, f64) {
@@ -137,9 +146,7 @@ pub fn file_times(m: &Metadata) -> (f64, f64, f64) {
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let unix = |t: io::Result<std::time::SystemTime>| {
-            t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs() as f64)
-        };
+        let unix = |t: io::Result<SystemTime>| t.map_or(0.0, |t| unix_time(t) as f64);
         (unix(m.accessed()), unix(m.modified()), unix(m.created()))
     }
 }
