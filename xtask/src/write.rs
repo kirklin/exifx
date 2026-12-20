@@ -12,17 +12,17 @@ mod run;
 use crate::util;
 use reference::{Cache, Record, reference};
 use report::Report;
-use run::{Dirs, Runner, exifx};
+use run::{Dirs, Progress, Runner, exifx};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
 const USAGE: &str = "\
-Usage: cargo xtask write [OPTIONS] [TEXT]
+Usage: cargo xtask write [OPTIONS] [TEXT]...
 
 Writes files with ExifTool and exifx, and compares the files and what is printed. With TEXT,
-only tests are run whose name contains it (\"Canon::ShotInfo\"), or the test with this number
+only tests are run whose name contains it (\"Canon::ShotInfo\"), or the tests with these numbers
 from the list of failures (\"#1a2b3c4d\").
 
   -k, --kind NAME      only this kind of test (may be repeated):
@@ -63,7 +63,10 @@ const SELECTED: u64 = 20;
 
 #[derive(Default)]
 struct Opts {
-    text: Option<String>,
+    /// Parts of names
+    texts: Vec<String>,
+    /// Numbers of tests
+    numbers: Vec<u64>,
     kinds: Vec<String>,
     files: Vec<String>,
     all: bool,
@@ -109,8 +112,11 @@ fn parse(args: &[String]) -> Option<Opts> {
             "--reference" => o.reference = true,
             "--refresh" => o.refresh = true,
             "--list" => o.list = Some(it.next()?.clone()),
-            s if s.starts_with('-') || o.text.is_some() => return None,
-            s => o.text = Some(s.into()),
+            s if s.starts_with('-') => return None,
+            s => match s.strip_prefix('#') {
+                Some(n) => o.numbers.push(u64::from_str_radix(n, 16).ok()?),
+                None => o.texts.push(s.into()),
+            },
         }
     }
     Some(o)
@@ -159,7 +165,7 @@ pub fn main(args: &[String]) -> bool {
         return true;
     };
     let started = Instant::now();
-    let one = o.view && o.text.as_deref().is_some_and(|t| t.starts_with('#'));
+    let one = o.view && !o.numbers.is_empty();
     let results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
     let time = started.elapsed();
     let r =
@@ -324,7 +330,6 @@ fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (V
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let (mut skipped, mut session) = (0, 0);
-    let number = o.text.as_deref().and_then(|t| u64::from_str_radix(t.strip_prefix('#')?, 16).ok());
     for (kind, text) in texts {
         if !o.kinds.is_empty() && !o.kinds.contains(kind) {
             continue;
@@ -344,21 +349,19 @@ fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (V
             }
             let (name, setup) = (a, b);
             let Some(args) = line.get(what.len() + name.len() + setup.len() + 3..) else { continue };
-            if number.is_none() {
-                if o.text.as_deref().is_some_and(|t| !name.contains(t)) {
-                    continue;
-                }
-                let uses = |f: &String| setup.contains(f.as_str()) || args.contains(f.as_str());
-                if !o.files.is_empty() && !o.files.iter().any(uses) {
-                    continue;
-                }
+            let uses = |f: &String| setup.contains(f.as_str()) || args.contains(f.as_str());
+            let wanted = (o.texts.is_empty() || o.texts.iter().any(|t| name.contains(t.as_str())))
+                && (o.files.is_empty() || o.files.iter().any(uses));
+            if o.numbers.is_empty() && !wanted {
+                continue;
             }
             let key = sources.key(setup, args);
-            if number.is_some_and(|n| n != key >> 32) || !seen.insert(key) {
+            let chosen = o.numbers.contains(&(key >> 32));
+            if !o.numbers.is_empty() && !chosen || !seen.insert(key) {
                 continue;
             }
             let random = (key ^ o.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15)).wrapping_mul(0xff51_afd7_ed55_8ccd) >> 48;
-            let selected = o.all || what == "T" || number.is_some() || random < SELECTED * 0x10000 / 100;
+            let selected = o.all || what == "T" || chosen || random < SELECTED * 0x10000 / 100;
             if selected {
                 out.push(Test { kind, format, file_type, name, setup, args, key, session });
             } else {
@@ -380,6 +383,8 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
     let block = 50;
     let command = || exifx(program);
     let runners: Vec<Mutex<Option<Runner>>> = (0..o.jobs).map(|_| Mutex::new(None)).collect();
+    println!("Running {} tests", tests.len());
+    let progress = Progress::new(tests.len());
     let results = util::parallel(tests.len().div_ceil(block), o.jobs, |b, worker| {
         let mut runner = runners[worker].lock().unwrap_or_else(|e| e.into_inner());
         let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
@@ -390,6 +395,7 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
             let (text, files) = r.hashes();
             Some((text, files, r.end))
         };
+        progress.add(range.len());
         tests[range].iter().map(run).collect::<Vec<_>>()
     });
     results.into_iter().flatten().collect()

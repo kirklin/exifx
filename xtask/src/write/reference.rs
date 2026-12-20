@@ -2,15 +2,14 @@
 //! The results of ExifTool. They are kept as checksums, so that those of hundreds of thousands
 //! of tests can be loaded in a moment.
 
-use super::run::{BLOCK, Dirs, Outcome, Runner, exiftool};
+use super::run::{BLOCK, Dirs, Outcome, Progress, Runner, exiftool};
 use super::{Opts, Test, command_line};
 use crate::util;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Checksums of the result of a test.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -107,7 +106,7 @@ pub fn reference(o: &Opts, tests: &[Test], cache: &Cache, dirs: &Dirs) -> HashMa
         cache.add(&new);
         known.extend(new);
     }
-    println!("  done after {:.0} s", progress.started.elapsed().as_secs_f64());
+    println!("  done after {:.0} s", progress.seconds());
     known
 }
 
@@ -183,29 +182,6 @@ fn show_changes(o: &Opts, tests: &[Test], differs: &[usize], texts: &HashMap<(u3
             for (c, line) in crate::conform::diff_lines(a, b).iter().take(o.show) {
                 println!("    {c} {}", String::from_utf8_lossy(line));
             }
-        }
-    }
-}
-
-/// Shows how much is done.
-struct Progress {
-    total: usize,
-    done: AtomicUsize,
-    started: Instant,
-    last: Mutex<Instant>,
-}
-
-impl Progress {
-    fn new(total: usize) -> Progress {
-        Progress { total, done: AtomicUsize::new(0), started: Instant::now(), last: Mutex::new(Instant::now()) }
-    }
-
-    fn add(&self, n: usize) {
-        let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
-        let Ok(mut last) = self.last.lock() else { return };
-        if last.elapsed() > Duration::from_secs(10) {
-            *last = Instant::now();
-            println!("  {}% after {} s", done * 100 / self.total.max(1), self.started.elapsed().as_secs());
         }
     }
 }

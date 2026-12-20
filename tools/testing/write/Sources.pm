@@ -501,6 +501,7 @@ sub more_types {
     (my $rw2 = load('images/Panasonic.rw2')) =~ s/Panasonic/LEICA\0\0\0\0/;
     save("$dir/raw.rwl", $rw2);
     save("$dir/raw.crm", load('images/CanonRaw.cr3'));
+    save("$dir/raw.ciff", load('images/CanonRaw.crw'));
     # JPEG
     save("$dir/exif.$_", load("$dir/exif.jpg")) foreach qw(jpe jpeg thm insp);
     save("$dir/two.mpo", load("$dir/exif.jpg") . load('images/Writer.jpg'));
@@ -549,7 +550,7 @@ sub more_types {
     save("$dir/photomechanic.jpg", $jpg . $photomechanic) if defined $photomechanic;
     save("$dir/mie.jpg", $jpg . load("$dir/rich.mie"));
     my $record = sub { my ($tag, $data) = @_; return $data . pack 'nNN', $tag, 10 + length $data, 0xa1b2c3d4 };
-    save("$dir/fotostation.jpg", load('images/Writer.jpg') . &$record(3, load("$dir/thumb.jpg"))
+    save("$dir/fotostation-previews.jpg", load('images/Writer.jpg') . &$record(3, load("$dir/thumb.jpg"))
         . &$record(4, load("$dir/preview.jpg")));
     save("$dir/trailers.jpg", $jpg . load("$dir/rich.mie") . load('images/CanonVRD.vrd')
         . (defined $photomechanic ? $photomechanic : ''));

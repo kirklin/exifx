@@ -7,7 +7,9 @@ use crate::util;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Time limit for one command.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -411,6 +413,35 @@ fn without_perl_warnings(err: &[u8]) -> Vec<u8> {
         return err.to_vec();
     }
     err.split_inclusive(|&c| c == b'\n').filter(|l| !is_warning(l)).flatten().copied().collect()
+}
+
+/// Shows how much is done.
+pub struct Progress {
+    total: usize,
+    done: AtomicUsize,
+    started: Instant,
+    last: Mutex<Instant>,
+}
+
+impl Progress {
+    pub fn new(total: usize) -> Progress {
+        Progress { total, done: AtomicUsize::new(0), started: Instant::now(), last: Mutex::new(Instant::now()) }
+    }
+
+    /// Time since the start.
+    pub fn seconds(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// Some more tests are done.
+    pub fn add(&self, n: usize) {
+        let done = self.done.fetch_add(n, Ordering::Relaxed) + n;
+        let Ok(mut last) = self.last.lock() else { return };
+        if last.elapsed() > Duration::from_secs(10) {
+            *last = Instant::now();
+            println!("  {}% after {} s", done * 100 / self.total.max(1), self.started.elapsed().as_secs());
+        }
+    }
 }
 
 #[cfg(test)]
