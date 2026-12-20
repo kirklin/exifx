@@ -233,7 +233,11 @@ impl Command {
         // shift values if possible instead of adding/deleting
         let mut opts = SetOpts { shift: Some(0), ..SetOpts::default() };
         // allow writing of 'Unsafe' tags unless specified by wildcard
-        opts.protected = i64::from(!tag.iter().any(|b| b"?*".contains(b)));
+        let has_wildcard = tag.iter().any(|b| b"?*".contains(b));
+        opts.protected = i64::from(!has_wildcard);
+        if has_wildcard {
+            et.outer_match = OuterMatch::new(&[]); // (from the test for wildcards)
+        }
 
         if let Some(i) = tag.iter().position(|&b| b == b'<') {
             tag = cat![&tag[..i], &tag[i + 1..]].into();

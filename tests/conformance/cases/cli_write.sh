@@ -314,3 +314,9 @@ exiftool -r -fileorder directory -fileorder filename -G1 -s -filename -artist -m
 # (because of a mistake in the script, a file with this name gets the tags of another one)
 cp $IMAGES/Writer.jpg lc; cp $IMAGES/Writer.jpg LC2; printf 'SourceFile,Artist\nb.jpg,me\n' > x.csv
 exiftool -csv=x.csv -overwrite_original lc LC2; echo $?; exiftool -s -artist lc LC2
+
+### wildcards-and-groups
+# (some conversions use a group of the last match if the value doesn't fit)
+exiftool -v3 -o a.jpg '-*rReduction=' $IMAGES/Writer.jpg
+exiftool -v3 -o b.jpg '-Flicker?eduction^=' $IMAGES/Writer.jpg
+exiftool -v3 -o c.jpg -FlickerReduction= '-FujiFilm:*rReduction=' $IMAGES/Writer.jpg
