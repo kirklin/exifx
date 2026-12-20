@@ -631,7 +631,7 @@ crate::subs! { "Image::ExifTool" =>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::files::path_bytes;
+    use crate::engine::files::temporary;
 
     #[test]
     fn new_names() {
@@ -651,22 +651,22 @@ mod tests {
     #[test]
     fn times_and_names() {
         let mut et = ExifTool::new();
-        let tmp = std::env::temp_dir().join(format!("exifx_write_files_{}", std::process::id()));
+        let tmp = temporary("times");
         std::fs::create_dir_all(&tmp).unwrap();
-        let name = |n: &str| path_bytes(&tmp.join(n));
+        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
         let (a, b) = (name("a"), name("b"));
-        std::fs::write(tmp.join("a"), "text").unwrap();
+        std::fs::write(format!("{tmp}/a"), "text").unwrap();
         assert!(et.set_file_time(&a, Some(1e9), Some(1.1e9 + 0.5), None, false));
         let times = et.get_file_time(&a).unwrap();
         if cfg!(not(windows)) {
             assert_eq!((times.0, times.1), (1e9, 1.1e9));
         }
-        // nothing changes unless both are given
+        // nothing changes unless both are given (on Windows, the other one stays the same)
         assert!(et.set_file_time(&a, None, Some(5.0), None, false));
-        assert_eq!(et.get_file_time(&a).unwrap().1, times.1);
+        assert_eq!(et.get_file_time(&a).unwrap().1, if cfg!(windows) { 5.0 } else { times.1 });
         // (directories can't be opened for writing)
-        assert!(et.set_file_time(&path_bytes(&tmp), None, Some(1.2e9), None, false));
-        assert_eq!(et.get_file_time(&path_bytes(&tmp)).unwrap().1, 1.2e9);
+        assert!(et.set_file_time(&(&*tmp).into(), None, Some(1.2e9), None, false));
+        assert_eq!(et.get_file_time(&(&*tmp).into()).unwrap().1, 1.2e9);
         assert!(!et.set_file_time(&b, Some(1e9), Some(1e9), None, false));
         assert!(et.rename_file(&a, &b) && !et.exists(&a, false) && et.exists(&b, false));
         assert!(!et.rename_file(&a, &b));
@@ -681,18 +681,18 @@ mod tests {
         let mut et = ExifTool::new();
         et.init();
         et.options.text_out = OutFile::mem();
-        let tmp = std::env::temp_dir().join(format!("exifx_file_names_{}", std::process::id()));
+        let tmp = temporary("names");
         std::fs::create_dir_all(&tmp).unwrap();
-        let name = |n: &str| path_bytes(&tmp.join(n));
+        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
         let warning = |et: &mut ExifTool| {
-            let w = et.raw_value("Warning").to_text().replace(tmp.to_str().unwrap(), "");
+            let w = et.raw_value("Warning").to_text().replace(&tmp, "");
             et.delete_tag(&"Warning".into());
             et.was_warned.clear();
             w
         };
         let (a, b, c) = (name("a"), name("b"), name("d/e/c"));
-        std::fs::write(tmp.join("a"), "text").unwrap();
-        std::fs::write(tmp.join("b"), "").unwrap();
+        std::fs::write(format!("{tmp}/a"), "text").unwrap();
+        std::fs::write(format!("{tmp}/b"), "").unwrap();
         // existing files aren't replaced
         assert_eq!(et.set_file_name(&a, Some(&b), None, None), -1);
         assert_eq!(warning(&mut et), "File '/b' already exists");
@@ -705,20 +705,20 @@ mod tests {
         assert_eq!(et.set_file_name(&a, Some(&b), Some("Test"), None), -1);
         assert_eq!(warning(&mut et), "File '/b' already exists");
         assert_eq!(et.set_file_name(&a, Some(&b), Some("Test"), Some(false)), 1);
-        let text = et.options.text_out.take().to_text().replace(tmp.to_str().unwrap(), "");
+        let text = et.options.text_out.take().to_text().replace(&tmp, "");
         assert_eq!(text, "'a' --> 'b'\n'/a' --> '/b'\n");
         // rename a file and link to it
         assert_eq!(et.set_file_name(&a, Some(&c), None, None), 1);
         assert_eq!(et.get("NewName").to_pstr(), c);
         assert!(!et.exists(&a, false) && et.exists(&c, false));
         assert_eq!(et.set_file_name(&c, Some(&a), Some("HardLink"), None), 1);
-        std::fs::write(tmp.join("a"), "new").unwrap();
-        assert_eq!(std::fs::read(tmp.join("d/e/c")).unwrap(), b"new");
+        std::fs::write(format!("{tmp}/a"), "new").unwrap();
+        assert_eq!(std::fs::read(format!("{tmp}/d/e/c")).unwrap(), b"new");
         assert_eq!(et.set_file_name(&c, Some(&a), Some("Link"), None), -1);
         assert_eq!(warning(&mut et), "File '/a' already exists");
         if cfg!(unix) {
             assert_eq!(et.set_file_name(&c, Some(&name("l")), Some("SymLink"), None), 1);
-            assert_eq!(std::fs::read_link(tmp.join("l")).unwrap(), tmp.join("d/e/c"));
+            assert_eq!(std::fs::read_link(format!("{tmp}/l")).unwrap().to_str(), Some(&*format!("{tmp}/d/e/c")));
         }
         assert_eq!(et.w.changed, 3);
         std::fs::remove_dir_all(&tmp).unwrap();

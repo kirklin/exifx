@@ -57,6 +57,15 @@ pub fn check_name(name: &[u8], op: &str) {
     warn(pcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end]);
 }
 
+/// Name of a temporary directory for a test. The parts are separated by "/" on Windows, too, as in all names
+/// that the program uses.
+#[cfg(test)]
+pub fn temporary(name: &str) -> String {
+    let dir = std::env::temp_dir().display().to_string();
+    let dir = if is_pc() { dir.replace('\\', "/") } else { dir };
+    format!("{}/exifx-{}-{name}", dir.trim_end_matches('/'), std::process::id())
+}
+
 /// Name of a path as a byte string.
 pub fn path_bytes(p: &Path) -> PStr {
     #[cfg(unix)]
@@ -502,8 +511,8 @@ mod tests {
     #[test]
     fn files_and_directories() {
         let mut et = ExifTool::new();
-        let tmp = std::env::temp_dir().join(format!("exifx_files_{}", std::process::id()));
-        let name = |n: &str| path_bytes(&tmp.join(n));
+        let tmp = temporary("files");
+        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
         assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(true));
         assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(false));
         assert!(et.is_directory(&name("a/b")) && et.exists(&name("a/b"), false));
