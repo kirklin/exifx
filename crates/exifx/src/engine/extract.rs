@@ -639,7 +639,7 @@ impl ExifTool {
         self.found_tag(if is_windows() { "FileCreateDate" } else { "FileInodeChangeDate" }, created);
         if cfg!(target_os = "linux") {
             let created = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            if let Some(t) = created.map(|t| t.as_secs()).filter(|t| *t != 0) {
+            if let Some(t) = created.map(|t| t.as_secs_f64()).filter(|t| *t != 0.0) {
                 self.found_tag("FileCreateDate", t);
             }
         }
