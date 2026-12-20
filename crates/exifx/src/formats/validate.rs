@@ -14,6 +14,7 @@ use crate::engine::tag::{Conv, TagId, TagInfo, TagRef};
 use crate::engine::value::ValueType;
 use crate::engine::{globals, ExifTool};
 use crate::formats::exif::ifd::OffsetInfo;
+use crate::pcat;
 use crate::perl::eval::Vars;
 use crate::perl::num::warn_undef;
 use crate::perl::regex::split_words;
@@ -489,7 +490,7 @@ fn validate_extension(et: &mut ExifTool, file_type: &PStr) {
     let entry = pdata!("Image::ExifTool::fileTypeLookup").lookup(&ext);
     if entry.is_none_or(|e| e.kind() == Kind::List || normal != e.bytes()) {
         let ext = PStr::from(ext);
-        et.warn(format!("File has wrong extension (should be {normal}, not {ext})"));
+        et.warn(pcat!["File has wrong extension (should be ", normal, ", not ", ext, ")"]);
     }
 }
 

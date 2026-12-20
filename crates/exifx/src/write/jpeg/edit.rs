@@ -13,6 +13,7 @@ use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
+use crate::pcat;
 use crate::perl::pstr::substr_from;
 use crate::perl::{PStr, Sv};
 use crate::rx;
@@ -560,11 +561,11 @@ impl Writer {
         for (guid, xmp) in &self.xmp.extended {
             let non = if *guid == good_guid { "" } else { "non-" };
             if *guid != read_guid && read_guid != "2" {
-                et.warn(format!("Ignored {non}standard extended XMP (GUID {guid})"));
+                et.warn(pcat!["Ignored ", non, "standard extended XMP (GUID ", guid, ")"]);
                 continue;
             }
             if *guid != good_guid {
-                et.warn(format!("Reading non-standard extended XMP (GUID {guid})"));
+                et.warn(pcat!["Reading non-standard extended XMP (GUID ", guid, ")"]);
             }
             let parts: Vec<_> = xmp.in_order().take_while(|(offset, _)| *offset < xmp.size).collect();
             let end = parts.last().map_or(0, |(offset, part)| offset + part.len() as i64);
@@ -572,7 +573,7 @@ impl Writer {
                 // add all XMP to super-segment
                 parts.iter().for_each(|(_, part)| all.extend_from_slice(part));
             } else {
-                et.error_minor(format!("Incomplete extended XMP (GUID {guid})"), true);
+                et.error_minor(pcat!["Incomplete extended XMP (GUID ", guid, ")"], true);
             }
         }
         if let Some(error) = self.xmp.error {

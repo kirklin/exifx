@@ -9,6 +9,7 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, make_description, ta
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::pcat;
 use crate::perl::{PStr, Sv};
 use crate::write::writer::copy_block;
 
@@ -140,7 +141,7 @@ fn read_subsections(et: &mut ExifTool, dir: &DirInfo, tags: Table) -> Result<(),
         let (offset, len, id) = (le32(entry, 0), le32(entry, 4), PStr::from(&entry[8..]));
         let tag = et.get_tag_info(tags, &id);
         if verbose > 0 {
-            et.vprint(0, format!("{}{index}) {id} Subsection ({len} bytes):\n", et.indent));
+            et.vprint(0, pcat![et.indent, format!("{index}) "), id, format!(" Subsection ({len} bytes):\n")]);
             if verbose > 2 {
                 if !raf.seek(offset, 0) {
                     return Err("Error seeking".into());

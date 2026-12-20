@@ -7,7 +7,7 @@ use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
 use crate::perl::{time, PStr, Sv};
-use crate::{outf, pdata, rx};
+use crate::{pcat, pdata, rx};
 use std::fs::FileTimes;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
@@ -124,7 +124,7 @@ impl ExifTool {
             }
         }
         if option == "Test" {
-            outf!(self.options.text_out, "'{}' --> '{}'\n", file, new);
+            self.options.text_out.write(pcat!["'", file, "' --> '", new, "'\n"]);
             return 1;
         }
         // create directory for new file if necessary

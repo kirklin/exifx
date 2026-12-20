@@ -17,6 +17,7 @@ use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, get_tag_table, is_special, table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::{table as tables, ExifTool};
+use crate::pcat;
 use crate::perl::zlib::{deflate, inflate, Wrap};
 use crate::perl::{warn, Hv, PStr, Regex, Sv};
 use crate::write::values::{check_value, write_value};
@@ -145,7 +146,7 @@ fn read_header(et: &mut ExifTool, raf: &Raf, head: &[u8], last_tag: &[u8], verb:
         el.tag = el.full_tag.clone();
         el.header.extend_from_slice(&el.full_tag);
         if el.full_tag[..] < *last_tag {
-            et.warn(format!("MIE tag '{}' out of sequence", el.full_tag));
+            et.warn(pcat!["MIE tag '", el.full_tag, "' out of sequence"]);
         }
         // separate units from tag name if they exist
         if let Some(m) = rx!(r"\((.*)\)$").captures(&el.full_tag) {
@@ -420,9 +421,9 @@ impl GroupReader {
         if info.is_some() || (el.is_group() && el.is_compressed()) {
             value = self.raf.read_exact(el.val_len).ok_or(UNEXPECTED_END)?;
             if el.is_compressed() {
-                et.vprint(0, format!("{}[Tag '{}' {} bytes compressed]\n", et.indent, el.tag, el.val_len));
+                et.vprint(0, pcat![et.indent, "[Tag '", el.tag, format!("' {} bytes compressed]\n", el.val_len)]);
                 let Some(data) = inflate(&value, Wrap::Zlib) else {
-                    et.warn(format!("Error inflating {}", el.tag));
+                    et.warn(pcat!["Error inflating ", el.tag]);
                     return Ok(());
                 };
                 value = data.into();
@@ -511,7 +512,7 @@ impl GroupReader {
         let format = format_name(el.format);
         let (mut val, rational) = read_mie_value(&value, format);
         if val.is_undef() {
-            et.warn(format!("Error reading {} value", el.tag));
+            et.warn(pcat!["Error reading ", el.tag, " value"]);
             val = "<err>".into();
         }
         // save type or mime type
@@ -804,7 +805,8 @@ impl<'a> GroupWriter<'a> {
             return false;
         }
         let free = if el.format == FREE { " free" } else { "" };
-        self.et.vprint(1, format!("    - {}:{} ({}{free} bytes)\n", self.grp1, el.tag, el.val_len));
+        let size = format!(" ({}{free} bytes)\n", el.val_len);
+        self.et.vprint(1, pcat!["    - ", self.grp1, ":", el.tag, size]);
         if self.delete {
             self.et.w.changed += 1;
         }
@@ -824,7 +826,7 @@ impl<'a> GroupWriter<'a> {
     /// Decompress the value of an existing element.
     fn inflate_old(&mut self, data: &[u8], el: &mut Element) -> Result<PStr, Exit> {
         let Some(data) = inflate(data, Wrap::Zlib) else {
-            self.msg = Some(format!("Error inflating {}", el.tag).into());
+            self.msg = Some(pcat!["Error inflating ", el.tag]);
             return Err(Exit::Stop);
         };
         el.val_len = data.len() as i64;

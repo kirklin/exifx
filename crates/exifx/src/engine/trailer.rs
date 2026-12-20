@@ -233,14 +233,11 @@ impl ExifTool {
             return 0;
         }
         self.vprint(0, format!("Copying {name} trailer ({dir_len} bytes)\n"));
-        let data = if raf.seek(data_pos, 0) { raf.read_exact(dir_len) } else { None };
-        match (data, &dir.out_file) {
-            (Some(d), Some(out)) => {
-                out.write(d);
-                1
-            }
-            _ => 0,
-        }
+        let Some(out) = dir.out_file.as_ref().filter(|_| raf.seek(data_pos, 0)) else { return 0 };
+        let data = raf.read(dir_len);
+        // (this replaces what the procedure has written before it failed)
+        out.with_mem(|o| *o = data.to_vec());
+        i64::from(data.len() as i64 == dir_len)
     }
 
     /// `$self->DumpTrailer($dirInfo)`: show a trailer in verbose output or in the HTML

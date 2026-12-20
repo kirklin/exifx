@@ -4,6 +4,7 @@
 use super::ops::is_plain;
 use super::{Interp, Link, Saved, R};
 use crate::engine::tag::{TagId, TagRef};
+use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
@@ -262,7 +263,7 @@ impl Interp<'_> {
     pub(super) fn strict_refs(&mut self, v: &Sv, what: &str) -> Box<super::Ctl> {
         let s = v.to_pstr();
         let (text, dots) = if s.len() > 32 { (s.slice(..32), "...") } else { (s, "") };
-        self.die(format!("Can't use string (\"{text}\"{dots}) as {what} ref while \"strict refs\" in use"))
+        self.die(pcat!["Can't use string (\"", text, "\"", dots, ") as ", what, " ref while \"strict refs\" in use"])
     }
 
     /// Full name of a variable that is given by a string.

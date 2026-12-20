@@ -367,7 +367,7 @@ pub fn encode_bits(
                 Sv::Undef => match rx!(r"\[(\d+)\]").captures(name) {
                     Some(m) => m.pstr(1), // numerical bit specification
                     // don't return error string unless more than one value
-                    None if names.len() > 1 => return Err(Some(format!("no match for '{name}'").into())),
+                    None if names.len() > 1 => return Err(Some(pcat!["no match for '", name, "'"])),
                     None => return Err(None),
                 },
                 bit => bit.to_pstr(),

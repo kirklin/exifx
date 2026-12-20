@@ -9,6 +9,7 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Sv};
 use crate::{groups, pdata, rx, taginfo};
+use crate::pcat;
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
@@ -304,7 +305,7 @@ fn process_xml(et: &mut ExifTool, xml: &PStr) {
         let tag = m.pstr(2);
         if !table.contains(&tag) {
             let name = xml_tag_name(&tag.ucfirst());
-            et.vprint(0, format!("  [adding {} '{}']\n", tag.to_text(), name.to_text()));
+            et.vprint(0, pcat!["  [adding ", tag, " '", name, "']\n"]);
             add_tag_to_table(table, &tag, taginfo! { "Name" => name }, false);
         }
         let val = decode(et, &m.pstr(4));

@@ -6,6 +6,7 @@ use super::table::{add_tag_to_table, get_tag_table, require};
 use super::tag::TagInfo;
 use super::{globals, ExifTool};
 use crate::data::Node;
+use crate::pcat;
 use crate::pdata;
 use crate::perl::{warn, HashRef, Hv, PStr, Sv};
 use std::rc::Rc;
@@ -331,7 +332,7 @@ impl ExifTool {
                                 self.options.charset_iptc = c.into();
                             }
                         }
-                        None => warn(format!("Invalid Charset {name}\n")),
+                        None => warn(pcat!["Invalid Charset ", name, "\n"]),
                     }
                 } else if matches!(param, "CharsetEXIF" | "CharsetFileName" | "CharsetRIFF") {
                     self.options.put(param, new); // only these may be set to a false value
@@ -423,7 +424,7 @@ impl ExifTool {
                         };
                         for w in words(&val.to_pstr(), b"") {
                             let Some(set) = opt.lookup(w.to_ascii_lowercase()) else {
-                                warn(format!("Invalid {p} setting '{w}'\n"));
+                                warn(pcat!["Invalid ", p, " setting '", w, "'\n"]);
                                 return old;
                             };
                             if set.kind() == crate::data::Kind::List {
@@ -452,7 +453,7 @@ impl ExifTool {
                 }
                 // add to existing expression if specified
                 if plus && old.is_defined() {
-                    new = if new.is_defined() { format!("{}|{}", old.to_text(), new.to_text()).into() } else { old.clone() };
+                    new = if new.is_defined() { pcat![old.to_pstr(), "|", new.to_pstr()].into() } else { old.clone() };
                 }
                 self.options.no_warning = new;
             }
@@ -463,14 +464,14 @@ impl ExifTool {
                 } else if matches!(&v[..], "MD5" | "SHA256" | "SHA512") {
                     self.options.image_hash_type = Sv::from(v);
                 } else {
-                    warn(format!("Invalid {param} setting '{}'\n", new.to_text()));
+                    warn(pcat!["Invalid ", param, " setting '", new.to_pstr(), "'\n"]);
                 }
             }
             "StructFormat" => {
                 if new.is_defined() {
                     let v = new.to_text().to_ascii_uppercase();
                     if !matches!(&v[..], "JSON" | "JSONQ") {
-                        warn(format!("Invalid {param} setting '{}'\n", new.to_text()));
+                        warn(pcat!["Invalid ", param, " setting '", new.to_pstr(), "'\n"]);
                         return old;
                     }
                     new = Sv::from(v);
@@ -489,7 +490,7 @@ impl ExifTool {
                 } else if v.starts_with('I') || v.contains('B') {
                     Sv::from("Binary")
                 } else {
-                    warn(format!("Invalid {param} setting '{}'\n", new.to_text()));
+                    warn(pcat!["Invalid ", param, " setting '", new.to_pstr(), "'\n"]);
                     return old;
                 };
             }

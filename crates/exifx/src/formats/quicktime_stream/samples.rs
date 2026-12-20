@@ -15,6 +15,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::h264::parse_h264_video;
 use crate::formats::quicktime::convert::printable_tag_id;
+use crate::pcat;
 use crate::perl::{PStr, Sv};
 use crate::rx;
 use rustc_hash::FxHashMap;
@@ -678,12 +679,12 @@ fn video_sample(et: &mut ExifTool, config: &[u8], data: &PStr) -> Next {
 fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, data: &PStr) -> Next {
     let kind = &track.kind;
     if et.verbose() > 1 {
-        let kind = kind.to_text();
         let header = match &et.set_group1 {
-            Some(group) => format!("{} Type='{kind}' Format='{}'", group.to_text(), track.format.to_text()),
-            None => format!("Type='{kind}'"),
+            Some(group) => pcat![group, " Type='", kind, "' Format='", track.format, "'"],
+            None => pcat!["Type='", kind, "'"],
         };
-        et.vprint(1, format!("{header}, Sample {} of {} ({} bytes)\n", i + 1, track.count, sample.size));
+        let position = format!(", Sample {} of {} ({} bytes)\n", i + 1, track.count, sample.size);
+        et.vprint(1, pcat![header, position]);
         et.verbose_dump(data, DumpOpts { addr: Some(sample.start), ..DumpOpts::default() });
     }
     if *kind == "text"
@@ -796,7 +797,7 @@ fn meta_sample(et: &mut ExifTool, track: &Track, sample: &Sample, data: &PStr) {
     let (table, format) = (track.table, &track.format);
     if !table.contains(format) {
         if et.verbose() != 0 {
-            et.vprint(0, format!("Unknown {} format ({})", track.kind.to_text(), format.to_text()));
+            et.vprint(0, pcat!["Unknown ", track.kind, " format (", format, ")"]);
         }
         return;
     }

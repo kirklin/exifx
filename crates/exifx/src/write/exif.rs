@@ -20,6 +20,7 @@ use crate::engine::ExifTool;
 use crate::formats::exif::ifd::{process_exif, OffsetInfo};
 use crate::formats::exif::lens::get_lens_info;
 use crate::formats::exif::{arg, format_bytes};
+use crate::pcat;
 use ifd::IfdWriter;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, PStr, Sv};
@@ -82,7 +83,7 @@ pub fn get_cfa_pattern(val: &PStr) -> Option<PStr> {
             // remove remaining brackets and any spaces
             let name: Vec<u8> = col.iter().copied().filter(|b| !matches!(b, b' ' | b'[' | b']')).collect();
             let Some(i) = COLORS.iter().position(|c| name.eq_ignore_ascii_case(c.as_bytes())) else {
-                warn(format!("Unknown color '{}'\n", String::from_utf8_lossy(&name)));
+                warn(pcat!["Unknown color '", name, "'\n"]);
                 return None;
             };
             out.push_str(&format!(" {i}"));

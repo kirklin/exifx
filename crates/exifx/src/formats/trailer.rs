@@ -14,6 +14,7 @@ use crate::engine::table::{add_tag_to_table, make_tag_name, table};
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Regex, ScalarRef, Sv};
 use crate::{groups, rx, taginfo};
+use crate::pcat;
 
 /// Process Vivo trailer. Returns 1 on success, 0 on failure, -1 if we must scan for the
 /// start of the trailer to set the `TrailerStart` member, or when writing. Takes `offset`
@@ -207,7 +208,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
     if tags.at(i).is_defined() && mimes.at(i).is_defined() {
         let (tag, mime) = (tags.at(i).to_pstr(), mimes.at(i).to_pstr());
-        et.warn_minor(format!("Error reading {tag} {mime} from trailer"), 1);
+        et.warn_minor(pcat!["Error reading ", tag, " ", mime, " from trailer"], 1);
     }
     if pos == 0 {
         return 0;
@@ -263,7 +264,7 @@ fn google_item(
     } else if *mime == "video/mp4" {
         rx!(r"\0\0\0.ftyp(mp42|isom)"; "s")
     } else {
-        et.warn(format!("Google trailer {tag} {mime} not handled"));
+        et.warn(pcat!["Google trailer ", tag, " ", mime, " not handled"]);
         return ItemResult::Skip;
     };
     let data = if re.captures(&head).is_some_and(|c| c.start() == 0) {

@@ -24,6 +24,7 @@ use crate::perl::num::fmt_num;
 use crate::perl::pstr::is_space;
 use crate::perl::{unpack, PStr, Sv};
 use crate::{outf, pdata};
+use crate::pcat;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -1024,7 +1025,7 @@ impl Reader {
                 }
             }
             if data.len() as i64 != xmp.size {
-                et.warn(format!("Incomplete extended XMP (GUID {guid})"));
+                et.warn(pcat!["Incomplete extended XMP (GUID ", guid, ")"]);
                 self.extended_xmp.insert(guid, xmp);
                 continue;
             }
@@ -1040,10 +1041,10 @@ impl Reader {
                 et.process_directory(&mut dir, table("XMP::Main"));
                 et.path.pop();
                 if !other.is_empty() {
-                    et.warn(format!("Reading {other}standard extended XMP (GUID {guid})"));
+                    et.warn(pcat!["Reading ", other, "standard extended XMP (GUID ", guid, ")"]);
                 }
             } else {
-                et.warn(format!("Ignored {other}standard extended XMP (GUID {guid})"));
+                et.warn(pcat!["Ignored ", other, "standard extended XMP (GUID ", guid, ")"]);
             }
         }
     }
