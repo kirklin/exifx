@@ -197,7 +197,8 @@ fn process_private(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 /// @perl Image::ExifTool::ID3::PrintGenre
 pub fn print_genre(val: &PStr) -> PStr {
     let genres = pdata!("ID3.pm/genre").to_sv();
-    let name = |id: &[u8]| genres.as_hash().and_then(|h| h.get(id).cloned()).unwrap_or_default().to_pstr();
+    let find = |id: &[u8]| genres.as_hash().and_then(|h| h.get(id).cloned()).unwrap_or_default();
+    let name = |id: &[u8]| find(id).to_pstr();
     // make sure that %genre has an entry for all numbers we are interested in
     // (genre numbers are in brackets for ID3v2.2 and v2.3. They are separated by nulls in
     //  ID3v2.4, but nulls are converted to '/' by DecodeString())
@@ -212,7 +213,13 @@ pub fn print_genre(val: &PStr) -> PStr {
     if let Some(v) = rx!(r"\((\d+)\)").replace_all(&val, |m| [b"(", &name(&m[1])[..], b")"].concat().into()) {
         val = v;
     }
-    if let Some(v) = rx!(r"(^|\/)(\d+)(?=\/|$)").replace_all(&val, |m| [&m[1], &name(&m[2])[..]].concat().into()) {
+    if let Some(v) = rx!(r"(^|\/)(\d+)(?=\/|$)").replace_all(&val, |m| {
+        let genre = find(&m[2]);
+        if genre.is_undef() {
+            num::warn_undef("concatenation (.) or string"); // (every second unknown number has no entry)
+        }
+        [&m[1], &genre.to_pstr()[..]].concat().into()
+    }) {
         val = v;
     }
     // clean up by removing brackets and duplicates
