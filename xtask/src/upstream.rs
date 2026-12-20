@@ -25,6 +25,10 @@ Canon or Canon.t.
 /// Time limit for a script.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// Tests of functions that exifx only has in another form, so that a script can't call them. The unit test
+/// `decryption` in formats/pdf/crypt.rs has the same data.
+const UNIT_TESTS: [(&str, usize); 4] = [("PDF", 3), ("PDF", 24), ("PDF", 25), ("PDF", 26)];
+
 struct Opts {
     names: Vec<String>,
     show: bool,
@@ -163,7 +167,10 @@ fn run(name: &str, dir: &Path, lib: &Path, program: &Path) -> Script {
 
 impl Script {
     fn failed(&self) -> Vec<usize> {
-        let done = |n: &usize| self.passed.contains(n) || self.skipped.iter().any(|s| s.0 == *n);
+        let done = |n: &usize| {
+            let elsewhere = UNIT_TESTS.contains(&(self.name.as_str(), *n));
+            elsewhere || self.passed.contains(n) || self.skipped.iter().any(|s| s.0 == *n)
+        };
         (1..=self.planned).filter(|n| !done(n)).collect()
     }
 }
@@ -188,6 +195,9 @@ fn report(o: &Opts, results: &[Script], time: Duration) {
     for s in results {
         for (n, why) in &s.skipped {
             println!("  skipped: {} {n} ({why})", s.name);
+        }
+        for (_, n) in UNIT_TESTS.iter().filter(|(name, n)| *name == s.name && !s.passed.contains(n)) {
+            println!("  replaced by a unit test: {} {n}", s.name);
         }
     }
 }

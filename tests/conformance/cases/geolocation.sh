@@ -92,3 +92,12 @@ done
 for i in '0,0' '90,0' '-90,180' '35.68 N 139.69 E' '-33.9S 151.2' '51.5,-0.12,num=4' 'Paris,TX' 'Paris,both,48,2' 'sr/^Front/,ci/^K/' '-sr/^F/,re/^Ontario$/,ci/^K/' 'co/^Vat/i,//' 'Qu\303\251bec' '/^Springfield$/,both,40,-90,num=5' 'x,num=2' '-/a/,-/e/,-/i/,-/o/'; do
   echo "== $i"; exiftool -api geolocation="$(printf '%b' "$i")" -geolocation* -warning -a -G3 -s $IMAGES/Writer.jpg
 done
+
+### write-options
+cp $IMAGES/Writer.jpg a.jpg
+exiftool -o b.jpg -api geolocminpop=1000000 -geolocate=44,-72 -iptc:geolocate='48.338, 2.074' a.jpg
+exiftool -o c.jpg -api geolocmaxdist=1 -geolocate=44,-72 a.jpg
+exiftool -o d.jpg -api geolocfeature=PPLC -geolocate=44,-72 a.jpg
+exiftool -o e.jpg -api geolocfeature=-PPL,PPLX -api geolocmaxdist=200 -xmp:geolocate='44,-72,both' a.jpg
+exiftool -o f.jpg -api geolocmulti -geolocate=London a.jpg
+exiftool -G1 -s -xmp:all -iptc:all -gps:all .

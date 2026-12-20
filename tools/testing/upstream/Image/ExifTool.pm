@@ -15,7 +15,9 @@
 #   [ N VALUE... list
 #   { N (LENGTH KEY VALUE)...     hash
 #   O N          ExifTool object number N
-#   F N BYTES    contents of a file that is open for reading
+#   P W POS N NAME                file that is open for reading: true if it can be written too (1
+#                byte), position (8 bytes), and name
+#   F N BYTES    contents of a file that is open for reading, if its name isn't known
 #   W N          file that is open for writing: number N
 #
 # Requests are lists: name of the function, true if a list is wanted, and the arguments.
@@ -68,9 +70,13 @@ sub _encode {
 sub _encode_file {
     my $fh = shift;
     no strict 'refs';
-    my $flags = fcntl($fh, Fcntl::F_GETFL(), 0) || 0;
-    if (($flags & Fcntl::O_ACCMODE()) == Fcntl::O_RDONLY()) {
-        my $pos = tell $fh;
+    my $access = (fcntl($fh, Fcntl::F_GETFL(), 0) || 0) & Fcntl::O_ACCMODE();
+    my $pos = tell $fh;
+    if ($access != Fcntl::O_WRONLY()) {
+        my $name = _file_name($fh);
+        return 'P' . pack('CQ>N/a*', $access == Fcntl::O_RDWR(), $pos, $name) if defined $name;
+    }
+    if ($access == Fcntl::O_RDONLY()) {
         local $/;
         my $data = <$fh>;
         seek $fh, $pos, 0;
@@ -79,6 +85,24 @@ sub _encode_file {
     my $n = fileno $fh;
     $files{$n} = $fh;
     return 'W' . pack('N', $n);
+}
+
+# Get the name of an open file, or undef if there is no way to find it
+sub _file_name {
+    my $fh = shift;
+    my $name;
+    if ($^O eq 'darwin') {
+        $name = "\0" x 1024;
+        fcntl($fh, 50, $name) or return undef;  # F_GETPATH
+        $name =~ s/\0.*//s;
+    } else {
+        $name = readlink '/proc/self/fd/' . fileno $fh;
+        return undef unless defined $name;
+    }
+    # (it may have been renamed or replaced)
+    my ($dev, $inode) = stat $name or return undef;
+    my @open = stat $fh;
+    return $dev == $open[0] && $inode == $open[1] ? $name : undef;
 }
 
 sub _decode {
@@ -218,6 +242,9 @@ sub _send_config {
 # Definitions of tags are only read by the scripts, so they are fetched when they are needed
 sub TIEHASH { my ($class, $table) = @_; return bless { Table => $table }, $class }
 sub FETCH { my ($self, $id) = @_; return _call('definition', $$self{Table}, $id) }
+
+# These functions keep their state in the module. exifx has unit tests with the same data instead.
+sub Image::ExifTool::PDF::DecryptInit { return 'DecryptInit is only tested by a unit test' }
 
 # Replace all other modules
 unshift @INC, sub {

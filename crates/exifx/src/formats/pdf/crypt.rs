@@ -440,6 +440,7 @@ fn crypt_method(encrypt: &DictRef) -> Result<Method, PStr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::raf::Raf;
 
     fn hex(d: &[u8]) -> String {
         d.iter().map(|b| format!("{b:02x}")).collect()
@@ -462,6 +463,72 @@ mod tests {
             h(&"p".repeat(127), "abcdefgh", &"y".repeat(48), 6),
             "43b1cb596ee53485afd2f27a4c42d2611a97b9fa4838a564f084237f75890ff1"
         );
+    }
+
+    /// The examples of t/PDF.t: ID of the file, dictionary, encrypted and decrypted text (in hexadecimal
+    /// digits).
+    #[test]
+    fn decryption() {
+        let bytes = |hex: &str| -> PStr {
+            let digit = |b: u8| char::from(b).to_digit(16).unwrap() as u8;
+            hex.as_bytes().chunks(2).map(|c| digit(c[0]) << 4 | digit(c[1])).collect::<Vec<u8>>().into()
+        };
+        const TEXT: &str = "546869732077617320612074657374"; // "This was a test"
+        for (id, password, dict, encrypted, text) in [
+            (
+                "12116a1a124ae4cd8179e8978f6ac88b",
+                "",
+                "/Filter /Standard /P -60 /V 1 /R 0
+                /O <2055c756c72e1ad702608e8196acad447ad32d17cff583235f6dd15fed7dab67>
+                /U <7150bd1da9d292af3627fca6a8dde1d696e25312041aed09059f9daee04353ae>",
+                "34a290d3",
+                "5924d335",
+            ),
+            (
+                "d0a736f05faf64c6b52dea82a2ad53e0",
+                "",
+                "/Filter /Standard /V 4 /R 4 /P -1340 /Length 128 /StmF /StdCF /StrF /StdCF
+                /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >> /EncryptMetadata false
+                /O <181ee8e93a99fa1c2a534dd68a5ab07c54268cfe8fbf28c468316b6f732674c1>
+                /U <a3525aef4143f4419c78b109317f0e5200000000000000000000000000000000>",
+                "a86b5e00d9c7e4455cf5d8cedf195c2060e1467ea6d698876a77e9a66cb7867c",
+                TEXT,
+            ),
+            (
+                "618cb5be1d82fceea9a501b62d408296",
+                "",
+                "/Filter /Standard /V 5 /R 5 /P -1028 /Length 256 /StmF /StdCF /StrF /StdCF
+                /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >>
+                /Perms <014ee28fe2b91e2198a593b7c3b22f50>
+                /O <83e5edfcdecbe2ebe6d519dbafe80fd453028dda119eb76d0216e1344392320d60e1467ea6d698876a77e9a66cb7867c>
+                /U <e5e7ade8aebdc9413a0fd176efc4081bdbad3b16a67ece7a01fadb24010a003ea86b5e00d9c7e4455cf5d8cedf195c20>
+                /OE <a29f37f1f085b575d9016daad05ca466dd073ba5d067cc7ffa8ef7d1605e460e>
+                /UE <47ea891b25af77aaceccf8f2fdeff0c09e9d0f67275f059dbfabbb18fcbf848d>",
+                "e90756e8fd60fb7390c34d931e3e3d61898cd133e613e8cf86cd40f7b207a62d",
+                TEXT,
+            ),
+            (
+                "b5f9d17b07152a45bc0a939727c389ad",
+                "ExifTool",
+                "/Filter /Standard /V 5 /R 5 /P -1028 /Length 256 /StmF /StdCF /StrF /StdCF
+                /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >>
+                /Perms <014ee28fe2b91e2198a593b7c3b22f50>
+                /O <31eefe924a298d8bf19eafc9be6abdfa65a97478f94e907dccff5ac000b83fa521167b86cf70bf77d4a054bc9a59573d>
+                /U <6525a788c2ebf27baa45f526bcdb9d2f96c3c67ae1c62324135cac0b823451ba9ad8edb68d167d2d8370d799c41d17d7>
+                /OE <ea58e3c731999cdc0f8a395c7391836c2b2db0b4ac86439b3fe5692ddc71671a>
+                /UE <f6818f43e176dfe8912f62717032169cf48854f540f7b7641be363ef50371f07>",
+                "8bb3565d8c4b9df8cc350954d9f91a46aa47e40eeb5a0cff559acd5ec3e94244",
+                TEXT,
+            ),
+        ] {
+            let mut et = ExifTool::new();
+            et.set_option("Password", password);
+            let mut pdf = Pdf::new(Raf::from_data(PStr::EMPTY), false);
+            let encrypt = pdf.extract_object(&mut et, &mut format!("<< {dict} >>").into());
+            pdf.decrypt_init(&mut et, &encrypt, Some(bytes(id))).unwrap();
+            let decrypted = pdf.crypt.crypt(bytes(encrypted), KeyExt::Object(&"4 0 R".into()), false);
+            assert_eq!((hex(&decrypted), &pdf.crypt.error), (text.to_string(), &None));
+        }
     }
 
     #[test]

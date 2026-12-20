@@ -12,13 +12,15 @@ use exifx::engine::out::OutFile;
 use exifx::engine::table::{get_tag_table, require};
 use exifx::engine::tag::{TagId, TagRef};
 use exifx::engine::value::{ordered_keys, ValueType};
-use exifx::engine::{filetype, info, lists, registry, shortcuts};
+use exifx::engine::{config, filetype, info, lists, registry, shortcuts};
 use exifx::formats::{aes, geolocation, mwg, sony};
 use exifx::perl::Hv;
 use exifx::write::writer::{Dest, SetArg, SetOpts};
 use exifx::{ExifTool, Info, PStr, Sv};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::PathBuf;
 
 /// Levels of nested values that are sent.
 const MAX_LEVEL: usize = 20;
@@ -33,10 +35,20 @@ enum Arg {
     Object(u32),
     /// Contents of a file that is open for reading
     Contents(PStr),
+    /// File that is open for reading, and perhaps for writing
+    Open(OpenFile),
     /// Number of a file that is open for writing
     Output(u32),
     /// Hash with other arguments in it, such as options with a file
     Options(Vec<(PStr, Arg)>),
+}
+
+/// A file that is open in the script. It is opened again here.
+#[derive(Clone)]
+struct OpenFile {
+    name: PathBuf,
+    pos: u64,
+    write: bool,
 }
 
 /// Why a call failed. Perl gets this as the message of `die`.
@@ -96,6 +108,12 @@ impl Reader<'_> {
         Ok(match self.bytes(1)?[0] {
             b'O' => Arg::Object(self.number()?),
             b'F' => Arg::Contents(self.string()?),
+            b'P' => {
+                let write = self.bytes(1)?[0] != 0;
+                let pos = self.bytes(8)?.iter().fold(0, |n, &b| n << 8 | u64::from(b));
+                let name = PathBuf::from(self.string()?.to_text().into_owned());
+                Arg::Open(OpenFile { name, pos, write })
+            }
             b'W' => Arg::Output(self.number()?),
             b'u' => Arg::Value(Sv::Undef),
             b's' => Arg::Value(Sv::Str(self.string()?)),
@@ -277,8 +295,7 @@ impl Server {
                 Vec::new()
             }
             "config" => {
-                let mut et = ExifTool::new();
-                exifx::perl::eval::run_file(&mut et, "config", &text(0)).map_err(|e| e.to_string())?;
+                config::run(&mut ExifTool::new(), "config", &text(0)).map_err(|e| e.to_string())?;
                 Vec::new()
             }
             "variables" => {
@@ -523,6 +540,9 @@ impl Server {
             _ => (Dest::Overwrite, None),
         };
         let source = self.source(args.get(1));
+        if let (Some(Arg::Open(file)), Dest::Overwrite) = (args.get(1), &dest) {
+            return file.edit(et, ty.as_deref()).map(|n| vec![n.into()]).map_err(|e| e.to_string());
+        }
         let result = et.write_info(source, dest, ty.as_deref());
         if let Some(r) = returned {
             *r.borrow_mut() = Sv::Str(memory.take());
@@ -534,6 +554,7 @@ impl Server {
     fn source(&self, arg: Option<&Arg>) -> Option<Source> {
         match arg? {
             Arg::Contents(d) => Some(Source::from(d.to_vec())),
+            Arg::Open(f) => Some(Source::from(f.open().ok()?)),
             Arg::Value(Sv::Ref(r)) => Some(Source::from(r.borrow().to_pstr().to_vec())),
             Arg::Value(v) if v.is_defined() => Some(Source::File(v.to_pstr())),
             _ => None,
@@ -560,7 +581,7 @@ impl Server {
                     r.list = Some(i);
                     r.tags.extend(a.borrow().iter().map(Sv::to_pstr));
                 }
-                Arg::Value(Sv::Ref(_)) | Arg::Contents(_) if file => {
+                Arg::Value(Sv::Ref(_)) | Arg::Contents(_) | Arg::Open(_) if file => {
                     r.source = r.source.or_else(|| self.source(Some(a)));
                 }
                 Arg::Value(v) if file && r.source.is_none() => r.source = Some(Source::File(v.to_pstr())),
@@ -599,6 +620,24 @@ impl Server {
             };
         }
         Ok(vec![old])
+    }
+}
+
+impl OpenFile {
+    fn open(&self) -> std::io::Result<File> {
+        let mut file = File::options().read(true).write(self.write).open(&self.name)?;
+        file.seek(SeekFrom::Start(self.pos))?;
+        Ok(file)
+    }
+
+    /// Change the tags in the file. ExifTool makes the new contents in memory first as well.
+    fn edit(&self, et: &mut ExifTool, ty: Option<&str>) -> std::io::Result<i64> {
+        let memory = OutFile::mem();
+        let result = et.write_info(Some(Source::from(File::open(&self.name)?)), Dest::Out(memory.clone()), ty);
+        if result > 0 {
+            std::fs::write(&self.name, memory.take())?;
+        }
+        Ok(result)
     }
 }
 
