@@ -41,6 +41,7 @@ pub use sprintf::sprintf;
 pub use sv::{ArrayRef, HashRef, Hv, ScalarRef, Sv};
 
 use crate::engine::registry::SubDef;
+use std::io::Write;
 use std::rc::Rc;
 
 thread_local! {
@@ -94,11 +95,15 @@ pub fn warn(msg: impl AsRef<[u8]>) {
     if CATCHING.get() > 0 {
         crate::engine::globals::set_warning(Some(msg.into()));
     } else {
-        use std::io::Write;
-        // (Perl adds the position in the script and a line break if there is none)
-        let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
-        let _ = std::io::stderr().write_all(&[msg, end].concat());
+        print_warning(msg);
     }
+}
+
+/// Print a warning, even if warnings are being caught.
+pub fn print_warning(msg: &[u8]) {
+    // (Perl adds the position in the script and a line break if there is none)
+    let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
+    let _ = std::io::stderr().write_all(&[msg, end].concat());
 }
 
 /// Run something with warnings saved for [`get_warning`](crate::engine::globals::get_warning)

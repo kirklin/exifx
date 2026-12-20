@@ -5,8 +5,7 @@ use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_orde
 use super::dirinfo::{DirInfo, Parms};
 use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, shared_groups, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
-use super::{addr, globals, ExifTool};
-use crate::data::{Kind, Node};
+use super::{addr, filetype, globals, ExifTool};
 use crate::pdata;
 use crate::perl::eval::Vars;
 use crate::perl::{warn, PStr, Sv};
@@ -651,23 +650,21 @@ impl ExifTool {
         let mut ft = file_type.filter(|t| !t.is_empty()).map_or_else(|| base.clone(), str::to_string);
         // handle sub-types which are identified by extension
         if let (Some(e), true) = (&self.file_ext, main) {
-            let lookup = pdata!("Image::ExifTool::fileTypeLookup");
             // (types that are in a list are never the same)
-            let root = |t: &[u8]| lookup.lookup(t)?.at(0).filter(|n| n.kind() == Kind::Str).map(Node::bytes);
+            let root = filetype::root_type;
             if let (Some(a), Some(b)) = (root(ft.as_bytes()), root(e)) {
                 // make sure this was a root type and not another sub-type
-                if *e != ft && a == b && (a == ft.as_bytes() || !lookup.contains(a)) {
+                if *e != ft && a == b && (a == ft || !filetype::is_known(&a)) {
                     ft = e.to_text().into_owned();
                 }
             }
         }
-        let types = pdata!("Image::ExifTool::mimeType");
-        let mut mime = mime.filter(|m| !m.is_empty()).or_else(|| types.lookup(&ft).map(|n| n.text()));
+        let mut mime = mime.filter(|m| !m.is_empty()).map(PStr::from).or_else(|| filetype::mime_type(&ft));
         // use base file type if necessary (except if 'TIFF', which is a special case)
         if mime.is_none() && base != "TIFF" {
-            mime = types.lookup(&base).map(|n| n.text());
+            mime = filetype::mime_type(&base);
         }
-        let mime = mime.unwrap_or("application/unknown").to_string();
+        let mime = mime.unwrap_or_else(|| "application/unknown".into());
         let ext = ext.map_or_else(|| normal_extension(&ft), str::to_string);
         if main {
             self.set("FileType", &ft[..]);
@@ -689,10 +686,8 @@ impl ExifTool {
         self.value.insert("FileType".into(), file_type.into());
         let ext = ext.map_or_else(|| normal_extension(file_type), str::to_string).to_ascii_uppercase();
         self.value.insert("FileTypeExtension".into(), Sv::str(&ext));
-        let mime = mime
-            .filter(|m| !m.is_empty())
-            .or_else(|| pdata!("Image::ExifTool::mimeType").lookup(file_type).map(|n| n.text()));
-        if let Some(m) = mime {
+        let mime = mime.filter(|m| !m.is_empty()).map(PStr::from).or_else(|| filetype::mime_type(file_type));
+        if let Some(m) = &mime {
             self.value.insert("MIMEType".into(), m.into());
         }
         if self.verbose() != 0 {
@@ -700,7 +695,7 @@ impl ExifTool {
             self.vprint(0, format!("{i}FileType [override] = {file_type}\n"));
             self.vprint(0, format!("{i}FileTypeExtension [override] = {ext}\n"));
             if let Some(m) = mime {
-                self.vprint(0, format!("{i}MIMEType [override] = {m}\n"));
+                self.vprint(0, format!("{i}MIMEType [override] = {}\n", m.to_text()));
             }
         }
     }
@@ -710,14 +705,9 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ModifyMimeType
     pub fn modify_mime_type(&mut self, mime: &str) {
-        let mime = if mime.contains('/') {
-            mime
-        } else {
-            match pdata!("Image::ExifTool::mimeType").lookup(mime) {
-                Some(m) => m.text(),
-                None => return,
-            }
-        };
+        let mime = if mime.contains('/') { Some(mime.into()) } else { filetype::mime_type(mime) };
+        let Some(mime) = mime else { return };
+        let mime = &*mime.to_text();
         let old = self.value.get(&b"MIMEType"[..]).cloned().unwrap_or_default();
         if old.is_undef() {
             self.found_tag("MIMEType", mime);

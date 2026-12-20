@@ -128,3 +128,96 @@ exiftool -config a.config -a -G1 -s -xmp:all a.jpg; exiftool -a -G1 -s -xmp:all 
 ### config-file-type
 printf '%%Image::ExifTool::UserDefined::FileTypes = ( XXX => { BaseType => "JPEG", MIMEType => "image/xxx", Description => "Xxx file" } );\n1;\n' > a.config
 cp $IMAGES/Canon.jpg a.xxx; exiftool -config a.config -s -filetype -mimetype -make a.xxx .; echo $?
+
+### config-file-type-magic
+cat > a.config << 'END'
+%Image::ExifTool::UserDefined::FileTypes = (
+    XXX => { BaseType => 'JPG', MIMEType => 'image/xxx', Writable => 0 },
+    YYY => { Magic => 'YYY\d', Description => 'Y file', MIMEType => 'image/yyy' },
+    ZZZ => 'YYY',
+);
+1;
+END
+cp $IMAGES/Canon.jpg a.xxx; echo YYY1 > a.yyy; echo YYYY > b.yyy; cp a.yyy a.zzz; cp a.yyy other
+for f in a.xxx a.yyy b.yyy a.zzz other; do exiftool -config a.config -s -filetype -mimetype -filetypeextension $f; echo $?; done
+exiftool -config a.config -o b.xxx a.xxx; echo $?
+exiftool -config a.config -s -filename -ext xxx -ext+ yyy .
+exiftool -config a.config -listr | grep -n 'XXX\|YYY\|ZZZ'; exiftool -config a.config -listf | grep -n 'XXX\|YYY\|ZZZ'
+exiftool -config a.config -listwf | grep -c 'XXX\|YYY\|ZZZ'
+
+### config-geolocation
+cat > a.config << 'END'
+@Image::ExifTool::UserDefined::Geolocation = (
+    # city, region, subregion, country code, country, timezone, feature code, population, lat, lon
+    ['Sinemorets','burgas','Obshtina Tsarevo','BG','','Europe/Sofia','',400,42.06115,27.97833],
+    ['Nowhere','Middle','','XX','Testland','Etc/UTC','PPLX',12,-80,100],
+    ['Few', 'arguments'],
+);
+1;
+END
+exiftool -config a.config -api geolocation=42.06,27.98 -s '-geolocation*' $IMAGES/Canon.jpg; echo $?
+exiftool -config a.config -api geolocation=nowhere,xx -s '-geolocation*' $IMAGES/Canon.jpg; echo $?
+exiftool -config a.config -listgeo -api geolocminpop=1 | grep -n 'Sinemorets\|Nowhere'
+
+### config-lenses
+cat > a.config << 'END'
+@Image::ExifTool::UserDefined::Lenses = ('My Canon Lens 18-55mm', 'Sigma 18-55mm');
+1;
+END
+exiftool -config a.config -s -lensid -lens -lenstype $IMAGES/Canon.jpg $IMAGES/CanonRaw.cr2 $IMAGES/CanonRaw.crw; echo $?
+
+### config-several
+echo '%Image::ExifTool::UserDefined::Options = ( PrintConv => 0 ); 1;' > a.config
+echo '%Image::ExifTool::UserDefined::Shortcuts = ( mine => ["orientation"] ); 1;' > b.config
+exiftool -config a.config -config b.config -s -mine $IMAGES/Canon.jpg; echo $?
+exiftool -config a.config -config '' -config b.config -s -mine -orientation $IMAGES/Canon.jpg; echo $?
+
+### config-in-home
+echo '%Image::ExifTool::UserDefined::Options = ( PrintConv => 0 ); 1;' > .ExifTool_config
+HOME=$PWD exiftool -s -orientation $IMAGES/Canon.jpg; echo $?
+HOME=/nosuch EXIFTOOL_HOME=$PWD exiftool -s -orientation $IMAGES/Canon.jpg; echo $?
+HOME=$PWD exiftool -config '' -s -orientation $IMAGES/Canon.jpg; echo $?
+
+### config-stdin
+echo '%Image::ExifTool::UserDefined::Options = ( PrintConv => 0 ); 1;' | exiftool -config - -s -orientation $IMAGES/Canon.jpg; echo $?
+
+### config-die
+echo '%Image::ExifTool::UserDefined::Options = ( PrintConv => 0 ); die "Something is wrong\n"; 1;' > a.config
+exiftool -config a.config -s -orientation $IMAGES/Canon.jpg; echo $?
+echo 'warn "Take care\n"; 1;' > b.config; exiftool -config b.config -s -orientation $IMAGES/Canon.jpg; echo $?
+
+### config-subroutine
+cat > a.config << 'END'
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Composite' => {
+        MyDate => {
+            Require => { 0 => 'DateTimeOriginal', 1 => 'FileName' },
+            RawConv => 'defined $val[1] ? $val : undef',
+            ValueConv => \&MyConvert,
+            PrintConv => '$self->ConvertDateTime($val)',
+        },
+        MyPart => { Require => 'Composite:MyDate', ValueConv => 'substr($val[0], 0, 7)' },
+    },
+    'Image::ExifTool::Exif::Main' => {
+        0xd000 => { Name => 'NewEXIFTag', Writable => 'int16u', WriteGroup => 'IFD0' },
+    },
+);
+sub MyConvert {
+    my ($val, $et) = @_;
+    my ($date, $name) = @$val;
+    $name =~ s/\..*//;
+    return $date . ' ' . lc $name;
+}
+%Image::ExifTool::UserDefined::Options = ( DateFormat => '%Y%m%d' );
+1;
+END
+exiftool -config a.config -s -mydate -mydate# -mypart $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+exiftool -config a.config -s -listw -exif:all | grep -c NewEXIFTag
+exiftool -config a.config -list -composite:all | grep -o 'MyDate\|MyPart'
+
+### config-distribution
+for c in $CORPUS/config_files/*; do
+  case $c in */age.config) continue;; esac  # (depends on the current time)
+  echo "[$(basename $c)]"
+  exiftool -config $c -a -G1 -s -composite:all $IMAGES/Canon.jpg $IMAGES/GPS.jpg $IMAGES/XMP.jpg
+done

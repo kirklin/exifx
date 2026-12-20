@@ -45,6 +45,10 @@ impl Interp<'_> {
                 self.hash_set(&sig, "__WARN__".into(), handler);
                 return r.map(drop);
             }
+        } else if self.hash_exists(&symtab::glob(b"main::SIG").hash(), &"__WARN__".into()) {
+            // (`local $SIG{__WARN__} = undef` stops ExifTool from catching the warning)
+            crate::perl::print_warning(&text);
+            return Ok(());
         }
         crate::perl::warn(text);
         Ok(())

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! File types: identification by extension and contents.
+//!
+//! The types are defined in static tables; a configuration file may add more ([`UserTypes`]).
 
 use super::globals;
 use crate::data::{Kind, Node};
 use crate::pdata;
-use crate::perl::{PStr, Regex};
+use crate::perl::{Hv, PStr, Regex, Sv};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 /// `$testLen`: number of bytes at the start of a file that are tested for magic numbers.
@@ -22,9 +26,163 @@ pub enum Module {
     Unsupported,
 }
 
+/// Limit for following aliases: types in a configuration file could refer to each other.
+const MAX_ALIASES: usize = 100;
+
+/// Entry of `%fileTypeLookup`.
+#[derive(Clone)]
+enum Entry {
+    /// The same as this extension.
+    Alias(PStr),
+    /// Several types if the type of the file has to be determined from its contents.
+    Types { types: Vec<PStr>, is_list: bool, description: PStr },
+}
+
+impl Entry {
+    fn from_node(n: Node) -> Entry {
+        if n.kind() != Kind::List {
+            return Entry::Alias(n.to_pstr());
+        }
+        let types = n.at(0);
+        let is_list = types.is_some_and(|t| t.kind() == Kind::List);
+        let types = match types {
+            Some(t) if is_list => t.items().map(Node::to_pstr).collect(),
+            t => t.map(Node::to_pstr).into_iter().collect(),
+        };
+        Entry::Types { types, is_list, description: n.at(1).map(Node::to_pstr).unwrap_or_default() }
+    }
+
+    fn from_sv(v: &Sv) -> Entry {
+        let Some(list) = v.as_list() else { return Entry::Alias(v.to_pstr()) };
+        let types = list.first().cloned().unwrap_or_default();
+        let description = list.get(1).map(Sv::to_pstr).unwrap_or_default();
+        match types.as_list() {
+            Some(l) => Entry::Types { types: l.iter().map(Sv::to_pstr).collect(), is_list: true, description },
+            None => Entry::Types { types: vec![types.to_pstr()], is_list: false, description },
+        }
+    }
+
+    fn built_in(ext: &[u8]) -> Option<Entry> {
+        pdata!("Image::ExifTool::fileTypeLookup").lookup(ext).map(Entry::from_node)
+    }
+
+    /// `$fileTypeLookup{$ext}`
+    fn lookup(ext: &[u8]) -> Option<Entry> {
+        user_types().map_or_else(|| Entry::built_in(ext), |u| u.lookup(ext))
+    }
+
+    /// The entry with types for an extension.
+    fn resolve(ext: &[u8]) -> Option<Entry> {
+        let mut entry = Entry::lookup(ext)?;
+        for _ in 0..MAX_ALIASES {
+            let Entry::Alias(ext) = &entry else { return Some(entry) };
+            entry = Entry::lookup(ext)?;
+        }
+        None
+    }
+}
+
+/// File types added by a configuration file (`%Image::ExifTool::UserDefined::FileTypes`).
+#[derive(Default)]
+pub struct UserTypes {
+    lookup: FxHashMap<PStr, Entry>,
+    /// Types that aren't based on another one, so they are recognized but not supported.
+    unsupported: FxHashSet<PStr>,
+    /// Magic numbers of these types (`None` if the regular expression is invalid).
+    magic: Vec<(PStr, Option<Regex>)>,
+    /// Extensions of files that can't be written, by their type.
+    no_write: FxHashMap<PStr, Vec<PStr>>,
+    mime: FxHashMap<PStr, PStr>,
+}
+
+impl UserTypes {
+    fn lookup(&self, ext: &[u8]) -> Option<Entry> {
+        self.lookup.get(ext).cloned().or_else(|| Entry::built_in(ext))
+    }
+
+    /// Add one of the types.
+    fn define(&mut self, file_type: PStr, def: &Sv) {
+        let Some(info) = def.as_hash() else {
+            self.lookup.insert(file_type, Entry::from_sv(def));
+            return;
+        };
+        let text = |key: &str| info.get(key.as_bytes()).filter(|v| v.truthy()).map(Sv::to_pstr);
+        let description = text("Description");
+        if let Some(mut base) = text("BaseType") {
+            let entry = match description {
+                Some(description) => Entry::Types { types: vec![base.clone()], is_list: false, description },
+                None => Entry::Alias(base.clone()),
+            };
+            self.lookup.insert(file_type.clone(), entry);
+            if info.get(&b"Writable"[..]).is_some_and(|w| w.is_defined() && !w.truthy()) {
+                // first make sure we are using an actual base type and not a derived type
+                for _ in 0..MAX_ALIASES {
+                    let Some(Entry::Alias(next)) = self.lookup(&base) else { break };
+                    base = next;
+                }
+                // mark this type as not writable
+                self.no_write.entry(base).or_default().push(file_type.clone());
+            }
+        } else {
+            let description = description.unwrap_or_else(|| file_type.clone());
+            let entry = Entry::Types { types: vec![file_type.clone()], is_list: false, description };
+            self.lookup.insert(file_type.clone(), entry);
+            self.unsupported.insert(file_type.clone());
+            if let Some(magic) = text("Magic") {
+                let re = Regex::new(&[b"^", &magic[..]].concat(), "s").ok();
+                self.magic.push((file_type.clone(), re));
+            }
+        }
+        if let Some(mime) = info.get(&b"MIMEType"[..]).filter(|m| m.is_defined()) {
+            self.mime.insert(file_type, mime.to_pstr());
+        }
+    }
+}
+
+fn user_types() -> Option<Rc<UserTypes>> {
+    globals::with(|g| g.user_types.clone())
+}
+
+/// Add the file types defined in a configuration file. Each one has a hash with `BaseType`,
+/// `Description`, `Magic`, `MIMEType` and `Writable`.
+pub fn define_types(defs: &Hv) {
+    let mut user = UserTypes::default();
+    let mut names: Vec<&PStr> = defs.keys().collect();
+    names.sort();
+    for name in names {
+        user.define(name.to_ascii_uppercase().into(), &defs[name]);
+    }
+    globals::with(|g| g.user_types = Some(Rc::new(user)));
+}
+
+/// `$mimeType{$type}`: MIME type for a file type.
+pub fn mime_type(file_type: impl AsRef<[u8]>) -> Option<PStr> {
+    let file_type = file_type.as_ref();
+    let user = user_types().and_then(|u| u.mime.get(file_type).cloned());
+    user.or_else(|| pdata!("Image::ExifTool::mimeType").lookup(file_type).map(Node::to_pstr))
+}
+
+/// `$fileTypeLookup{$ext}[0]`: the type that an extension belongs to. `None` if it isn't known,
+/// is another name of an extension, or may belong to several types.
+pub fn root_type(ext: &[u8]) -> Option<PStr> {
+    match Entry::lookup(ext)? {
+        Entry::Types { types, is_list: false, .. } => types.into_iter().next(),
+        _ => None,
+    }
+}
+
+/// Is this a known type or extension (in upper case)?
+pub fn is_known(ext: &[u8]) -> bool {
+    Entry::lookup(ext).is_some()
+}
+
 /// `$moduleName{$type}`: the module for a file type, or `None` if it has the same name
 /// as the type.
 pub fn module(file_type: impl AsRef<[u8]>) -> Option<Module> {
+    let file_type = file_type.as_ref();
+    if user_types().is_some_and(|u| u.unsupported.contains(file_type)) {
+        return Some(Module::Unsupported);
+    }
     let n = pdata!("ExifTool.pm/moduleName").lookup(file_type)?;
     Some(match (n.kind(), n.text()) {
         (Kind::Int, _) => Module::Unsupported,
@@ -35,8 +193,11 @@ pub fn module(file_type: impl AsRef<[u8]>) -> Option<Module> {
 
 /// `@fileTypes`: all file types that are tested, in this order. Types with weak
 /// signatures are at the end of the list.
-pub fn tested_types() -> impl ExactSizeIterator<Item = PStr> {
-    pdata!("@Image::ExifTool::fileTypes").items().map(Node::to_pstr)
+pub fn tested_types() -> impl Iterator<Item = PStr> {
+    let built_in = pdata!("@Image::ExifTool::fileTypes");
+    let user = user_types().map(|u| u.magic.iter().map(|(t, _)| t.clone()).collect::<Vec<PStr>>());
+    let user = user.into_iter().flatten().filter(move |t| !built_in.items().any(|b| *t == b.bytes()));
+    built_in.items().map(Node::to_pstr).chain(user)
 }
 
 /// `$weakMagic{$type}`: does the type have a magic number that isn't reliable?
@@ -56,6 +217,7 @@ pub fn is_extension_only(ext: impl AsRef<[u8]>) -> bool {
     let ext = ext.as_ref();
     matches!(module(ext), Some(Module::Core | Module::Unsupported))
         && !pdata!("Image::ExifTool::magicNumber").contains(ext)
+        && !user_types().is_some_and(|u| u.magic.iter().any(|(t, _)| *t == *ext))
 }
 
 /// `GetFileExtension($name)`: upper case extension of a file name.
@@ -77,8 +239,8 @@ pub fn get_file_extension(name: &[u8]) -> Option<PStr> {
 struct Known {
     /// Standard extension, or the whole name in upper case if it has none.
     ext: PStr,
-    /// Entry of `%fileTypeLookup`: the type (or list of types) and a description.
-    entry: Option<Node>,
+    /// The type (or list of types) and a description.
+    entry: Option<Entry>,
     /// The name without sub-type.
     name: PStr,
     /// Text in brackets at the end: "foo" in "PNG (foo)".
@@ -98,20 +260,17 @@ impl Known {
             });
             ext.unwrap_or_else(|| name.to_ascii_uppercase().into())
         });
-        let lookup = pdata!("Image::ExifTool::fileTypeLookup");
         // look up the file type
-        let mut entry = lookup.lookup(&ext);
-        while let Some(alias) = entry.filter(|e| e.kind() != Kind::List) {
-            entry = lookup.lookup(alias.bytes());
-        }
+        let entry = Entry::resolve(&ext);
         Known { ext, entry, name, sub_type }
     }
 
-    /// The type or list of types, if they are supported (unless `any` is set).
-    fn types(&self, any: bool) -> Option<Node> {
-        let t = self.entry?.at(0)?;
+    /// The types if they are supported (unless `any` is set), and whether it is a list.
+    fn types(&self, any: bool) -> Option<(&[PStr], bool)> {
+        let Some(Entry::Types { types, is_list, .. }) = &self.entry else { return None };
         // return only supported file types
-        (any || module(t.bytes()) != Some(Module::Unsupported)).then_some(t)
+        let supported = *is_list || types.first().is_some_and(|t| module(t) != Some(Module::Unsupported));
+        (any || supported).then_some((types, *is_list))
     }
 }
 
@@ -128,19 +287,15 @@ fn split_sub_type(file: &[u8]) -> Option<(&[u8], &[u8])> {
 ///
 /// @perl Image::ExifTool::GetFileType
 pub fn get_file_types(file: &[u8], any: bool) -> Vec<PStr> {
-    match Known::new(file).types(any) {
-        Some(t) if t.kind() == Kind::List => t.items().map(Node::to_pstr).collect(),
-        Some(t) => vec![t.to_pstr()],
-        None => Vec::new(),
-    }
+    Known::new(file).types(any).map(|(types, _)| types.to_vec()).unwrap_or_default()
 }
 
 /// `GetFileType($file)` in scalar context: the type of a file with this name. This is the
 /// extension if it may have several types ("DOCX").
 pub fn get_file_type(file: &[u8]) -> Option<PStr> {
     let known = Known::new(file);
-    let t = known.types(false)?;
-    Some(if t.kind() == Kind::List { known.ext } else { t.to_pstr() })
+    let (types, is_list) = known.types(false)?;
+    if is_list { Some(known.ext) } else { types.first().cloned() }
 }
 
 /// `GetFileType($file, 1)`: description of the type of a file. This is the name itself if
@@ -148,11 +303,11 @@ pub fn get_file_type(file: &[u8]) -> Option<PStr> {
 pub fn get_file_description(file: &[u8]) -> PStr {
     let known = Known::new(file);
     let desc = match known.entry {
-        Some(e) => {
+        Some(Entry::Types { description, .. }) => {
             let new = globals::with(|g| g.file_descriptions.get(&known.ext).copied());
-            new.map_or_else(|| e.at(1).map(Node::to_pstr).unwrap_or_default(), PStr::from)
+            new.map_or(description, PStr::from)
         }
-        None => pdata!("ExifTool.pm/fileDescription").lookup(&known.name).map_or(known.name, Node::to_pstr),
+        _ => pdata!("ExifTool.pm/fileDescription").lookup(&known.name).map_or(known.name, Node::to_pstr),
     };
     match known.sub_type.filter(|s| !s.is_empty() && *s != "0") {
         Some(s) => [&desc[..], b", ", &s].concat().into(),
@@ -169,14 +324,18 @@ pub fn set_file_description(ext: &str, desc: &'static str) {
 /// `GetFileType()`: extensions of all supported file types, sorted. With `any`, also of
 /// types which are only recognized (`GetFileType(undef, 0)`).
 pub fn supported_extensions(any: bool) -> Vec<PStr> {
-    let mut v: Vec<PStr> = pdata!("Image::ExifTool::fileTypeLookup")
-        .iter()
-        .filter(|(ext, entry)| {
-            any || module(ext).or_else(|| module(entry.bytes())) != Some(Module::Unsupported)
-        })
-        .map(|(ext, _)| PStr::from_static(ext))
-        .collect();
+    let is_supported = |ext: &PStr| {
+        let module = module(ext).or_else(|| match Entry::lookup(ext)? {
+            Entry::Alias(file_type) => module(file_type),
+            Entry::Types { .. } => None,
+        });
+        module != Some(Module::Unsupported)
+    };
+    let user: Vec<PStr> = user_types().map(|u| u.lookup.keys().cloned().collect()).unwrap_or_default();
+    let built_in = pdata!("Image::ExifTool::fileTypeLookup").iter().map(|(ext, _)| PStr::from_static(ext));
+    let mut v: Vec<PStr> = built_in.chain(user).filter(|ext| any || is_supported(ext)).collect();
     v.sort_unstable();
+    v.dedup();
     v
 }
 
@@ -194,9 +353,11 @@ pub fn can_write(file: &[u8]) -> Option<bool> {
     let ty = get_file_types(file, false).into_iter().next()?;
     let ext = extension_or_name(file);
     let has_ext = |n: Node| n.items().any(|e| ext == e.bytes());
-    if let Some(l) = pdata!("Image::ExifTool::noWriteFile").lookup(&ty) {
+    let user = user_types().and_then(|u| u.no_write.get(&ty).map(|l| l.contains(&ext)));
+    let built_in = pdata!("Image::ExifTool::noWriteFile").lookup(&ty);
+    if built_in.is_some() || user.is_some() {
         // can't write TIFF files with certain extensions (various RAW formats)
-        return Some(!has_ext(l));
+        return Some(!built_in.is_some_and(has_ext) && user != Some(true));
     }
     if let Some(l) = pdata!("ExifTool.pm/onlyWriteFile").lookup(&ty) {
         return has_ext(l).then_some(true);
@@ -221,7 +382,13 @@ pub fn matches_magic(file_type: impl AsRef<[u8]>, start: &[u8]) -> Option<bool> 
     let magic = MAGIC.get_or_init(|| {
         pdata!("Image::ExifTool::magicNumber").iter().map(|(k, n)| (k, (n, OnceLock::new()))).collect()
     });
-    let (src, re) = magic.get(file_type.as_ref())?;
+    let file_type = file_type.as_ref();
+    if let Some(user) = user_types() {
+        if let Some((_, re)) = user.magic.iter().find(|(t, _)| *t == *file_type) {
+            return Some(re.as_ref().is_some_and(|re| re.is_match(start)));
+        }
+    }
+    let (src, re) = magic.get(file_type)?;
     let re = re.get_or_init(|| Regex::new(&[b"^", src.bytes()].concat(), "s").ok());
     Some(re.as_ref().is_some_and(|re| re.is_match(start)))
 }
@@ -268,6 +435,30 @@ mod tests {
     }
 
     #[test]
+    fn user_types() {
+        let info = |list: &[(&str, Sv)]| Sv::hash(list.iter().map(|(k, v)| (PStr::from(*k), v.clone())).collect());
+        let mut defs = Hv::new();
+        let xxx = [("BaseType", "JPG".into()), ("Writable", Sv::Int(0)), ("MIMEType", "image/xxx".into())];
+        defs.insert("xxx".into(), info(&xxx));
+        defs.insert("YYY".into(), info(&[("Magic", "\\x02y".into()), ("Description", "Y file".into())]));
+        defs.insert("zzz".into(), "yyy".into());
+        define_types(&defs);
+        // (results of the functions in ExifTool with these types in a configuration file)
+        assert_eq!(get_file_type(b"a.xxx").unwrap(), "JPEG");
+        assert_eq!((can_write(b"a.xxx"), can_write(b"a.jpg")), (Some(false), Some(true)));
+        assert_eq!(get_file_type(b"a.yyy"), None);
+        assert_eq!(join(&get_file_types(b"a.yyy", true)), "YYY");
+        assert_eq!(get_file_description(b"a.yyy"), "Y file");
+        assert_eq!(get_file_description(b"a.xxx"), "Joint Photographic Experts Group");
+        assert_eq!(module("YYY"), Some(Module::Unsupported));
+        assert_eq!(matches_magic("YYY", b"\x02yz"), Some(true));
+        assert_eq!(tested_types().last().unwrap(), "YYY");
+        assert_eq!((mime_type("XXX"), mime_type("YYY")), (Some("image/xxx".into()), None));
+        assert_eq!((supported_extensions(false).len(), supported_extensions(true).len()), (336, 355));
+        globals::with(|g| g.user_types = None);
+    }
+
+    #[test]
     fn modules() {
         assert_eq!(module("PNG"), None);
         assert_eq!(module("JPEG"), Some(Module::Core));
@@ -278,7 +469,7 @@ mod tests {
         assert!(!is_extension_only("PNG"));
         assert!(has_weak_magic("MP3") && !has_weak_magic("ZIP"));
         assert!(is_typed_by_process("XMP") && !is_typed_by_process("PNG"));
-        assert_eq!(tested_types().len(), 113);
+        assert_eq!(tested_types().count(), 113);
         assert_eq!(TEST_LEN, pdata!("$Image::ExifTool::testLen").to_int());
     }
 

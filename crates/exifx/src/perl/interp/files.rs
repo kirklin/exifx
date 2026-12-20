@@ -395,7 +395,7 @@ impl Interp<'_> {
         let h = FileHandle::open(&base, &rest);
         let ok = h.is_some();
         g.set_io(h);
-        Ok(Sv::bool(ok))
+        Ok(if ok { Sv::Int(1) } else { Sv::Undef })
     }
 
     /// `read($fh, $buff, $len, $offset)`

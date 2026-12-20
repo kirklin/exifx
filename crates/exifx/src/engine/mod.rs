@@ -6,7 +6,7 @@
 //! |---|---|
 //! | [`tag`], [`table`] | tag definitions and tables |
 //! | [`registry`], [`methods`] | functions by their Perl name |
-//! | [`options`] | API options |
+//! | [`options`], [`config`] | API options, configuration files |
 //! | [`binary`], [`charset`] | numbers and text in binary data |
 //! | [`raf`], [`out`], [`files`] | reading and writing files |
 //! | [`dirs`], [`binary_data`], [`found`] | processing directories and storing tags |
@@ -25,6 +25,7 @@ pub mod binary;
 pub mod binary_data;
 pub mod charset;
 pub mod composite;
+pub mod config;
 pub mod convert;
 pub mod dirinfo;
 pub mod dirs;

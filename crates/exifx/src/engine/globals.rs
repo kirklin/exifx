@@ -42,6 +42,8 @@ pub struct Globals {
     pub eval_warning: Option<PStr>,
     /// `%Image::ExifTool::UserDefined`: table name => tag definitions.
     pub user_defined: Option<HashRef>,
+    /// `%Image::ExifTool::UserDefined::FileTypes`
+    pub user_types: Option<Rc<super::filetype::UserTypes>>,
     /// `@Image::ExifTool::UserDefined::Lenses`
     pub user_lenses: Vec<PStr>,
     /// `$Image::ExifTool::MWG::strict`

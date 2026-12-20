@@ -3,11 +3,11 @@
 //! before all others.
 
 use super::args::next_arg_if;
-use super::bytes::cat;
+use super::bytes::{cat, find};
 use super::messages::print_stderr;
 use crate::engine::files::{path, path_bytes};
-use crate::engine::{globals, ExifTool};
-use crate::perl::{PStr, Sv};
+use crate::engine::{config, globals, ExifTool};
+use crate::perl::{symtab, PStr, Sv};
 use std::collections::VecDeque;
 use std::io::Read;
 
@@ -32,6 +32,7 @@ pub fn config_args(args: &mut VecDeque<PStr>) -> Vec<PStr> {
 /// Load configuration files, or the default one if none are given. An empty name disables the
 /// default file.
 pub fn load(et: &mut ExifTool, files: Vec<PStr>) {
+    set_include_path();
     if files.is_empty() {
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
         // look for the config file in 1) the home directory, 2) the program directory
@@ -52,6 +53,15 @@ pub fn load(et: &mut ExifTool, files: Vec<PStr>) {
     }
 }
 
+/// Set the directories where modules of the user are looked for (`@INC`).
+fn set_include_path() {
+    let mut dirs: Vec<Sv> = vec![PStr::from(cat![program_dir(), "/lib"]).into()];
+    if let Some(list) = std::env::var_os("PERL5LIB") {
+        dirs.extend(std::env::split_paths(&list).map(|dir| Sv::from(path_bytes(&dir))));
+    }
+    *symtab::glob(b"main::INC").array().borrow_mut() = dirs;
+}
+
 /// Is a default value for an option set in a configuration file?
 pub fn user_option(name: &str) -> bool {
     let options = globals::with(|g| g.user_options.clone());
@@ -60,30 +70,35 @@ pub fn user_option(name: &str) -> bool {
 
 /// `@Image::ExifTool::UserDefined::Arguments`: arguments that are added to every command.
 pub fn user_arguments() -> Vec<PStr> {
-    Vec::new() // TODO(port)
+    config::package_array("Image::ExifTool::UserDefined::Arguments").iter().map(Sv::to_pstr).collect()
 }
 
 /// Load one file. Returns false if it doesn't exist.
 fn load_file(et: &mut ExifTool, file: &PStr, name: impl AsRef<[u8]>, required: bool) -> bool {
-    let mut src = Vec::new();
-    if *file == "-" {
+    let result = if *file == "-" {
+        let mut src = Vec::new();
         let _ = std::io::stdin().read_to_end(&mut src);
+        config::run(et, "(eval 1)", &src)
     } else {
         // also check program directory unless path is absolute
         let name = name.as_ref();
-        let mut f = std::fs::File::open(path(file));
-        if f.is_err() && !name.starts_with(b"/") {
-            f = std::fs::File::open(path(&cat![program_dir(), "/", name]));
+        let is_readable = |file: &PStr| std::fs::File::open(path(file)).is_ok();
+        let mut file = file.clone();
+        if !is_readable(&file) && !name.starts_with(b"/") {
+            file = cat![program_dir(), "/", name].into();
         }
-        if f.and_then(|mut f| f.read_to_end(&mut src)).is_err() {
+        if !is_readable(&file) {
             if required {
                 print_stderr("Config file not found\n");
             }
             return false;
         }
-    }
-    if let Err(msg) = crate::perl::eval::run_file(et, &file.to_text(), &src) {
-        print_stderr(msg);
+        config::load(et, &file)
+    };
+    if let Err(msg) = result {
+        // (the message continues with "Compilation failed in require at ...")
+        let end = find(&msg, b"Compilation failed").unwrap_or(msg.len());
+        print_stderr(&msg[..end]);
     }
     true
 }
