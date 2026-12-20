@@ -20,11 +20,13 @@ sub new {
 
 # Decompress data
 # Inputs: 0) decoder, 1) compressed data (is empty afterwards), 2) variable for the result
+# (what this variable had before is only kept with the option AppendOutput, like in the other
+#  modules of Compress::Raw. So ExifTool never gets to the end of data with more than one filter.)
 sub code {
     my $self = shift;
-    my $result = ExifxCodec::run($_[0], 'lzma');
+    my $result = length $_[0] ? ExifxCodec::run($_[0], 'lzma') : '';
     $_[0] = '';
-    $_[1] .= defined $result ? $result : '';
+    $_[1] = ($$self{AppendOutput} && defined $_[1] ? $_[1] : '') . (defined $result ? $result : '');
     return 0;
 }
 
