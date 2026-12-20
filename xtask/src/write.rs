@@ -9,6 +9,7 @@ mod photos;
 mod reference;
 mod report;
 mod run;
+mod sessions;
 
 use crate::util;
 use reference::{Cache, Record, reference};
@@ -51,6 +52,8 @@ from the list of failures (\"#1a2b3c4d\").
       --release        test the release build
   -j, --jobs N         number of processes (default: EXIFX_JOBS, or two thirds of the
                        processors)
+      --sessions       compare both programs while each runs 500 commands in one process, and find
+                       out which earlier command is the reason for a difference
       --reference      only get the results of ExifTool (and print them with --view)
       --refresh        run ExifTool again for the selected tests
       --list WHAT      only list the tests for which the result of ExifTool is \"unstable\" (not
@@ -84,6 +87,7 @@ struct Opts {
     bin: Option<PathBuf>,
     release: bool,
     jobs: usize,
+    sessions: bool,
     reference: bool,
     refresh: bool,
     list: Option<String>,
@@ -113,6 +117,7 @@ fn parse(args: &[String]) -> Option<Opts> {
             "--bin" => o.bin = Some(it.next()?.into()),
             "--release" => o.release = true,
             "-j" | "--jobs" => o.jobs = it.next()?.parse().ok()?,
+            "--sessions" => o.sessions = true,
             "--reference" => o.reference = true,
             "--refresh" => o.refresh = true,
             "--list" => o.list = Some(it.next()?.clone()),
@@ -162,6 +167,9 @@ pub fn main(args: &[String]) -> bool {
         return false;
     }
     let dirs = Dirs::new(&input);
+    if let (true, Some(program)) = (o.sessions, &program) {
+        return sessions::compare(&o, &tests, &dirs, program);
+    }
     let cache = Cache::load(&work.join("write"));
     let mut known = reference(&o, &tests, &cache, &dirs);
     let Some(program) = program else {

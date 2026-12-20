@@ -167,6 +167,7 @@ cargo xtask write -k types -f .png         # one kind of test, for some files
 cargo xtask write 'Canon::ShotInfo' --show # tests whose name contains a text, with differences
 cargo xtask write --group -n 50            # the most common differences, with an example for each
 cargo xtask write --view '#1a2b3c4d'       # everything about one test
+cargo xtask write --sessions               # what earlier commands of the same process change
 ```
 
 The number of a test is in the list of failures. `--view` runs its commands with both programs,
@@ -187,6 +188,11 @@ was needed to read a file, and what the programs print about themselves. `--list
 
 Some of these results depend on the modules that other tests have loaded, and are the same both times. So
 if a test fails, ExifTool runs it once more in a new process, and this result replaces the stored one.
+
+exifx has to do the same after the same commands, though, because programs such as Lightroom plugins run one
+process for thousands of files. With `--sessions`, both programs run all tests in processes with 500 commands,
+and each result is compared. For the first difference of a process, it finds out which of the earlier
+commands are the reason. (Results that change with the order of hashes are left out.)
 
 Some results of ExifTool are random because they depend on the order of its hashes: if a photo has
 two entries with maker notes, for example, it isn't predictable which of them is copied. For a

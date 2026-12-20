@@ -73,13 +73,13 @@ impl Record {
 }
 
 /// Did Perl stop with an error? (ExifTool itself returns 0, 1 or 2.)
-fn has_died(o: &Outcome) -> bool {
+pub fn has_died(o: &Outcome) -> bool {
     let err = String::from_utf8_lossy(&o.err);
     let status = err.split("{status ").skip(1).filter_map(|s| s.split('}').next()?.parse::<i32>().ok());
     status.max().is_some_and(|n| n > 2)
 }
 
-fn needs_module(o: &Outcome) -> bool {
+pub fn needs_module(o: &Outcome) -> bool {
     [&o.out, &o.err].iter().any(|text| util::needs_module(text))
 }
 

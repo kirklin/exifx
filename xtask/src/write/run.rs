@@ -204,17 +204,19 @@ pub struct Runner<'a> {
     number: usize,
     /// Files with or without OLE data
     ole: HashMap<String, bool>,
+    /// Run everything in the same process.
+    pub keep: bool,
 }
 
 impl<'a> Runner<'a> {
     pub fn new(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { dir, command, session: None, count: 0, number: 0, ole: HashMap::new() }
+        Runner { dir, command, session: None, count: 0, number: 0, ole: HashMap::new(), keep: false }
     }
 
     /// Run the commands of a test, each in its own process if `alone` is set.
     pub fn run(&mut self, t: &Test, alone: bool) -> Outcome {
         self.prepare(t);
-        if self.number != t.session || self.count >= BLOCK {
+        if !self.keep && (self.number != t.session || self.count >= BLOCK) {
             self.session = None;
             self.number = t.session;
         }
@@ -229,7 +231,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.collect(&mut o, t);
-        if self.reads_ole_data(t) {
+        if !self.keep && self.reads_ole_data(t) {
             self.session = None;
         }
         o
