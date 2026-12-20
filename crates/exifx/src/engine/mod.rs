@@ -58,6 +58,7 @@ use indexmap::{IndexMap, IndexSet};
 use options::Options;
 use raf::Raf;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::rc::Rc;
 use tag::TagRef;
@@ -252,6 +253,8 @@ pub struct ExifTool {
     pub w: WriteState,
     /// All other members.
     pub members: FxHashMap<PStr, Sv>,
+    /// State of format modules: see [`ExifTool::state`].
+    state: FxHashMap<TypeId, Box<dyn Any>>,
 }
 
 /// Address identifying a tag definition.
@@ -318,6 +321,7 @@ impl ExifTool {
             files_written: 0,
             w: WriteState::default(),
             members: FxHashMap::default(),
+            state: FxHashMap::default(),
         };
         et.clear_options(); // create default options
         // initialize our new groups for writing
@@ -331,6 +335,7 @@ impl ExifTool {
     pub fn init(&mut self) {
         // delete all DataMember variables (lower-case names)
         self.members.retain(|k, _| !k.iter().any(u8::is_ascii_lowercase));
+        self.state.clear();
         // reset static variables
         let utc = self.options.keep_utc_time.clone();
         let res = self.options.system_time_res.to_int();
@@ -468,6 +473,14 @@ impl ExifTool {
         let old = self.get(name.as_ref());
         self.set(name, Sv::Undef);
         old
+    }
+
+    /// What a format module has to remember while reading a file, if tag tables and other
+    /// modules don't use it: one value of each type, created when it is first used. Take it
+    /// out with [`std::mem::take`] while the object is needed for something else.
+    pub fn state<T: Default + 'static>(&mut self) -> &mut T {
+        let v = self.state.entry(TypeId::of::<T>()).or_insert_with(|| Box::<T>::default());
+        v.downcast_mut().expect("the key is the type of the value")
     }
 
     // ---- frequently used settings -------------------------------------------------

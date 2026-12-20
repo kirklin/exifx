@@ -8,6 +8,7 @@ use super::table::Table;
 use super::tag::TagRef;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// `$dirInfo`: where a directory is and how to process it.
@@ -154,6 +155,50 @@ impl DirInfo {
         }
         Sv::hash(h)
     }
+
+    /// The reverse of [`DirInfo::to_sv`], for expressions and subroutines in configuration
+    /// files that call one of our functions with a hash (`{ DataPt => \$val }`).
+    pub fn from_sv(v: &Sv) -> DirInfo {
+        let mut dir = DirInfo::default();
+        let Some(h) = v.as_hash() else { return dir };
+        for (k, v) in h.iter().filter(|(_, v)| v.is_defined()) {
+            match k.as_bytes() {
+                b"DataPt" => dir.data_pt = Some(v.data()),
+                b"DataPos" => dir.data_pos = Some(v.to_int()),
+                b"DataLen" => dir.data_len = Some(v.to_int()),
+                b"DirStart" => dir.dir_start = Some(v.to_int()),
+                b"DirLen" => dir.dir_len = Some(v.to_int()),
+                b"Base" => dir.base = Some(v.to_int()),
+                b"DirName" => dir.dir_name = Some(v.to_pstr()),
+                b"Parent" => dir.parent = Some(v.to_pstr()),
+                b"TagInfo" => {
+                    if let Sv::Tag(t) = v {
+                        dir.tag_info = Some(t.clone());
+                    }
+                }
+                b"Offset" => dir.offset = Some(v.to_int()),
+                b"Multi" => dir.multi = Some(v.to_int()),
+                b"DirID" => dir.dir_id = Some(v.clone()),
+                _ => dir.set(entry_name(&k.to_text()), v.clone()),
+            }
+        }
+        dir
+    }
+}
+
+/// Name of an entry for [`DirInfo::extra`]. New names are kept until the program ends, but
+/// there are only as many as configuration files use.
+fn entry_name(name: &str) -> &'static str {
+    thread_local! {
+        static NAMES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    NAMES.with_borrow_mut(|names| match names.iter().find(|n| **n == name) {
+        Some(n) => n,
+        None => {
+            names.push(name.to_string().leak());
+            names[names.len() - 1]
+        }
+    })
 }
 
 /// Named parameters of `HandleTag` and `VerboseInfo`.
@@ -204,4 +249,20 @@ impl Parms {
 
 /// Shared mutable directory description, for the few places where Perl code keeps
 /// a reference to `%dirInfo`.
-pub type DirRef = Rc<std::cell::RefCell<DirInfo>>;
+pub type DirRef = Rc<RefCell<DirInfo>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_perl_hash() {
+        let dir = DirInfo { dir_name: Some("abc".into()), base: Some(12), ..DirInfo::from_data("data") };
+        let dir = DirInfo::from_sv(&dir.with("SampleTime", 1.5).to_sv());
+        assert_eq!(dir.data(), "data");
+        assert_eq!((dir.base, dir.dir_len, dir.data_pos), (Some(12), Some(4), None));
+        assert_eq!(dir.name(), "abc");
+        assert_eq!(dir.get("SampleTime").to_num(), 1.5);
+        assert!(DirInfo::from_sv(&Sv::Undef).data_pt.is_none());
+    }
+}

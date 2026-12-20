@@ -110,6 +110,20 @@ pub fn find_code(name: &str) -> CodeRef {
     }
 }
 
+/// The directory in the arguments of a `PROCESS_PROC` that is called from an expression:
+/// `ProcessGPSLog($self, { DataPt => \$val }, $tagTablePtr)`
+fn dir_arg(args: &[Sv]) -> DirInfo {
+    args.get(1).map(DirInfo::from_sv).unwrap_or_default()
+}
+
+/// The table in these arguments. Functions that are called without one don't use it.
+fn table_arg(args: &[Sv]) -> Table {
+    match args.get(2) {
+        Some(Sv::Table(t)) => *t,
+        _ => super::table::table("Extra"),
+    }
+}
+
 /// Names of all native subroutines.
 pub fn sub_names() -> Vec<&'static str> {
     let mut v: Vec<_> = index().keys().copied().collect();
@@ -215,6 +229,8 @@ impl ExifTool {
                 SubFn::Val(f) => Ok(f(self, args)),
                 SubFn::Mut(f) => Ok(f(self, args)),
                 SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
+                SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
+                SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
                 _ => Err(format!("Can't call {} from an expression", d.name).into()),
             },
             CodeRef::Perl(s) => crate::perl::eval::call_sub(self, s, args),
