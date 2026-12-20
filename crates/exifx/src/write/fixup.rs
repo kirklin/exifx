@@ -9,7 +9,7 @@
 //!    shifts the pointers by the same amount).
 //! 5. Call [`Fixup::apply`] to change all pointers.
 
-use crate::engine::binary::{byte_order, get16s, get16u, get32s, get32u, put16, put32, set_order, Order};
+use crate::engine::binary::{byte_order, get16s, get16u, get32s, get32u, put16, put32, set16, set32, set_order, Order};
 use crate::perl::PStr;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
@@ -98,10 +98,11 @@ impl Fixup {
     }
 
     /// Change all pointers in the data. Contained fixups are merged into this one,
-    /// and `start` and `shift` are reset to zero.
+    /// and `start` and `shift` are reset to zero. A pointer that isn't completely in the data
+    /// makes it longer.
     ///
     /// @perl Image::ExifTool::Fixup::ApplyFixup
-    pub fn apply(&self, data: &mut [u8]) {
+    pub fn apply(&self, data: &mut Vec<u8>) {
         let start = self.start.get();
         let shift = self.shift.get() + start; // make shift relative to start
         if start != 0 || shift != 0 {
@@ -115,9 +116,9 @@ impl Fixup {
                     }
                     // (must get as signed integer in case it was negative before)
                     if kind.short {
-                        put16(get16s(data, *p) + shift, data, *p);
+                        put(&set16(get16s(data, *p) + shift), data, *p);
                     } else {
-                        put32(get32s(data, *p) + shift, data, *p);
+                        put(&set32(get32s(data, *p) + shift), data, *p);
                     }
                 }
             }
@@ -230,6 +231,13 @@ impl std::fmt::Debug for Fixup {
 }
 
 /// `/_$marker$/`: the marker may also be the last part of a longer name.
+/// Overwrite bytes like an assignment to `substr` in Perl: the data can end in or before them.
+fn put(bytes: &[u8], data: &mut Vec<u8>, pos: i64) {
+    let Some(start) = usize::try_from(pos).ok().filter(|p| *p <= data.len()) else { return };
+    let end = data.len().min(start + bytes.len());
+    data.splice(start..end, bytes.iter().copied());
+}
+
 fn is_marker(k: &Kind, marker: &str) -> bool {
     k.marker.as_ref().is_some_and(|m| {
         m.strip_suffix(marker.as_bytes()).is_some_and(|rest| rest.is_empty() || rest.ends_with(b"_"))
@@ -266,6 +274,26 @@ mod tests {
     }
 
     /// `HasMarker` returns 0 for a fixup without pointers of its own.
+    /// Maker notes of Sony cameras can have such pointers, because ExifTool expects two numbers in
+    /// `HiddenInfo`: one number is stored in the entry of the directory.
+    #[test]
+    fn pointers_at_the_end_of_the_data() {
+        set_order(Order::Little);
+        for (pointer, expected) in [
+            (4, &[1, 2, 3, 4, 9, 0, 0, 0][..]),
+            (2, &[1, 2, 9, 0, 0, 0]),
+            (0, &[10, 2, 3, 4]),
+            (5, &[1, 2, 3, 4]),
+        ] {
+            let f = Fixup::new();
+            f.add(pointer);
+            f.add_shift(9);
+            let mut data = vec![1, 2, 3, 4];
+            f.apply(&mut data);
+            assert_eq!(data, expected, "pointer at {pointer}");
+        }
+    }
+
     #[test]
     fn markers_of_contained_fixups() {
         set_order(Order::Little);
@@ -274,7 +302,7 @@ mod tests {
         f.add_fixup(&sub);
         assert!(sub.has_marker("Image") && sub.has_marker("Some_Image") && !sub.has_marker("mage"));
         assert!(!f.has_marker("Image") && !f.deep_clone().has_marker("Image"));
-        f.apply(&mut [0; 4]);
+        f.apply(&mut vec![0; 4]);
         assert!(f.has_marker("Image") && f.deep_clone().has_marker("Image") && !sub.has_marker("Image"));
     }
 }
