@@ -627,6 +627,14 @@ impl Command {
         self.w.active != 0
     }
 
+    /// Write binary data to the standard output (`binmode`). This also writes its buffer.
+    pub fn set_binary_stdout(&mut self) {
+        if !self.binary_stdout {
+            OutFile::stdout().flush();
+            self.binary_stdout = true;
+        }
+    }
+
     /// Is the group printed for each tag?
     pub fn group_for_all(&self) -> bool {
         self.all_group == Some(true)

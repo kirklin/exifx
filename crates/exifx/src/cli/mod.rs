@@ -113,12 +113,14 @@ impl App {
         if self.args.is_empty() && !self.stay_open.is_open() && self.common_args.is_empty() {
             return false;
         }
-        // print "{ready}" message if -stay_open is in effect
-        if self.stay_open.is_open() && (cmd.quiet == 0 || cmd.execute_id.is_some()) {
-            let id = cmd.execute_id.unwrap_or_default();
-            OutFile::stdout().write(format!("{{ready{id}}}\n"));
+        // write everything and print "{ready}" message if -stay_open is in effect
+        if self.stay_open.is_open() {
+            if cmd.quiet == 0 || cmd.execute_id.is_some() {
+                let id = cmd.execute_id.unwrap_or_default();
+                OutFile::stdout().write(format!("{{ready{id}}}\n"));
+            }
+            OutFile::stdout().flush();
         }
-        OutFile::stdout().flush();
         true
     }
 

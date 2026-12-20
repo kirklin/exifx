@@ -120,7 +120,7 @@ impl Command {
             // verify deletion unless "-delete_original!" was specified
             if what == (Originals::Delete { ask: true }) {
                 out.write(format!("{total:5} originals will be deleted!  Are you sure [y/n]? "));
-                out.flush();
+                out.show_question();
                 let mut answer = String::new();
                 let _ = std::io::stdin().lock().read_line(&mut answer);
                 if !matches!(&answer.trim_end().to_ascii_lowercase()[..], "y" | "yes") {

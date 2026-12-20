@@ -562,7 +562,7 @@ impl Command {
     /// the file doesn't change, then everything is done here.
     fn choose_file_name(&mut self, et: &mut ExifTool, job: &mut Job) -> Result<(), Done> {
         if job.is_stdout {
-            self.binary_stdout = true;
+            self.set_binary_stdout();
             return Ok(());
         }
         let mut new = |tag: &str| et.get_new_values(tag).first().map(Sv::to_pstr);

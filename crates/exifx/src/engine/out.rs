@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Output: files being written, data built in memory, and text output.
 
+use super::files::standard_output;
 use crate::perl::PStr;
 use std::cell::RefCell;
 use std::fs::File;
@@ -17,7 +18,7 @@ pub struct OutFile(Rc<RefCell<Inner>>);
 enum Inner {
     File { f: BufWriter<File>, pos: i64 },
     Mem(Vec<u8>),
-    Stdout { f: BufWriter<io::Stdout>, pos: i64, flush: Flush },
+    Stdout(Stdout),
     Stderr,
     Null,
 }
@@ -33,12 +34,69 @@ enum Flush {
     Always,
 }
 
+/// The standard output. The buffer has the same size as in Perl, and is written at the same
+/// times: so messages appear at the same places if both outputs go to the same file.
+struct Stdout {
+    out: Box<dyn Write>,
+    buf: Vec<u8>,
+    pos: i64,
+    flush: Flush,
+}
+
+/// Size of the buffer of the standard output.
+const STDOUT_SIZE: usize = 0x2000;
+
+impl Stdout {
+    fn new() -> Stdout {
+        let is_terminal = io::stdout().is_terminal();
+        // (the standard library has a buffer of its own, which always writes complete lines)
+        let file = if is_terminal { None } else { standard_output().ok() };
+        Stdout {
+            out: file.map_or_else(|| Box::new(io::stdout()) as Box<dyn Write>, |f| Box::new(f)),
+            buf: Vec::with_capacity(STDOUT_SIZE),
+            pos: 0,
+            flush: if is_terminal { Flush::Line } else { Flush::Full },
+        }
+    }
+
+    fn write(&mut self, d: &[u8]) -> bool {
+        self.pos += d.len() as i64;
+        let is_line = |b: &u8| *b == b'\n' && self.flush == Flush::Line;
+        let (lines, rest) = d.split_at(d.iter().rposition(is_line).map_or(0, |i| i + 1));
+        let mut ok = lines.is_empty() || (self.fill(lines) && self.empty());
+        ok &= self.fill(rest);
+        ok && (self.flush != Flush::Always || self.empty())
+    }
+
+    /// Add data to the buffer, which is written each time when it's full.
+    fn fill(&mut self, mut d: &[u8]) -> bool {
+        let mut ok = true;
+        while self.buf.len() + d.len() >= STDOUT_SIZE {
+            if self.buf.is_empty() {
+                let (now, rest) = d.split_at(d.len() - d.len() % STDOUT_SIZE);
+                ok &= self.out.write_all(now).is_ok();
+                d = rest;
+            } else {
+                let (now, rest) = d.split_at(STDOUT_SIZE - self.buf.len());
+                self.buf.extend_from_slice(now);
+                ok &= self.empty();
+                d = rest;
+            }
+        }
+        self.buf.extend_from_slice(d);
+        ok
+    }
+
+    /// Write what is in the buffer.
+    fn empty(&mut self) -> bool {
+        let ok = self.out.write_all(&self.buf).is_ok() && self.out.flush().is_ok();
+        self.buf.clear();
+        ok
+    }
+}
+
 thread_local! {
-    static STDOUT: OutFile = OutFile::make(Inner::Stdout {
-        f: BufWriter::with_capacity(0x10000, io::stdout()),
-        pos: 0,
-        flush: if io::stdout().is_terminal() { Flush::Line } else { Flush::Full },
-    });
+    static STDOUT: OutFile = OutFile::make(Inner::Stdout(Stdout::new()));
 }
 
 impl OutFile {
@@ -78,11 +136,7 @@ impl OutFile {
                 *pos += d.len() as i64;
                 f.write_all(d).is_ok()
             }
-            Inner::Stdout { f, pos, flush } => {
-                *pos += d.len() as i64;
-                let now = *flush == Flush::Always || (*flush == Flush::Line && d.contains(&b'\n'));
-                f.write_all(d).is_ok() && (!now || f.flush().is_ok())
-            }
+            Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
                 v.extend_from_slice(d);
                 true
@@ -95,7 +149,7 @@ impl OutFile {
     /// Current position (`Tell($outfile)`): the length of data in memory.
     pub fn tell(&self) -> i64 {
         match &*self.0.borrow() {
-            Inner::File { pos, .. } | Inner::Stdout { pos, .. } => *pos,
+            Inner::File { pos, .. } | Inner::Stdout(Stdout { pos, .. }) => *pos,
             Inner::Mem(v) => v.len() as i64,
             _ => 0,
         }
@@ -124,9 +178,16 @@ impl OutFile {
 
     /// Write everything to the standard output immediately (`STDOUT->autoflush(1)`).
     pub fn set_autoflush(&self) {
-        if let Inner::Stdout { f, flush, .. } = &mut *self.0.borrow_mut() {
-            *flush = Flush::Always;
-            let _ = f.flush();
+        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
+            out.flush = Flush::Always;
+            out.empty();
+        }
+    }
+
+    /// Show an incomplete line on a terminal before the user is asked for an answer.
+    pub fn show_question(&self) {
+        if let Inner::Stdout(out @ Stdout { flush: Flush::Line, .. }) = &mut *self.0.borrow_mut() {
+            out.empty();
         }
     }
 
@@ -167,7 +228,7 @@ impl OutFile {
     pub fn flush(&self) -> bool {
         match &mut *self.0.borrow_mut() {
             Inner::File { f, .. } => f.flush().is_ok(),
-            Inner::Stdout { f, .. } => f.flush().is_ok(),
+            Inner::Stdout(out) => out.empty(),
             _ => true,
         }
     }

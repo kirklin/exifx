@@ -366,7 +366,9 @@ impl Printer<'_> {
     fn close_tag_file(&mut self, tag: &Tag<'_>) {
         let Some(text) = self.text.take() else { return };
         self.cmd.count_text_file(&text);
-        text.out.flush();
+        if text.name.is_some() {
+            text.out.flush();
+        }
         set_temporary(Temp::Text, None);
         if self.cmd.verbose() != 0 {
             self.cmd.say(cat!["Wrote ", tag.name, " to ", text.name.unwrap_or_default(), "\n"]);

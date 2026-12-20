@@ -293,3 +293,20 @@ exiftool -exif -v3 $IMAGES/Canon.jpg | grep -A 3 'EXIF ='
 mkdir d; cp $IMAGES/Canon.jpg d/a.jpg; cp $IMAGES/Nikon.jpg d/b.jpg
 exiftool -file2 $IMAGES/GPS.jpg -a -api geolocation -exif:all d
 exiftool -file2 missing.jpg -a -api geolocation -exif:all -geolocationcity d
+
+### output-order-of-messages
+# (both outputs in one file: the standard output has a buffer of 8 KB, and messages are written at once)
+exiftool -make $IMAGES/Canon.jpg missing.jpg $IMAGES/Nikon.jpg > a.txt 2>&1
+exiftool -a $IMAGES/Canon.jpg missing1.jpg $IMAGES/Nikon.jpg missing2.jpg $IMAGES/Sony.jpg missing3.jpg $IMAGES/Casio.jpg missing4.jpg > b.txt 2>&1
+exiftool -v3 $IMAGES/Canon.jpg missing1.jpg $IMAGES/Nikon.jpg missing2.jpg $IMAGES/Sony.jpg missing3.jpg > c.txt 2>&1
+exiftool -v0 -make $IMAGES/Canon.jpg missing.jpg $IMAGES/Nikon.jpg missing.jpg > d.txt 2>&1
+exiftool -make $IMAGES/Canon.jpg -execute missing1.jpg -execute -b -model $IMAGES/Nikon.jpg missing2.jpg -execute -make $IMAGES/Sony.jpg missing3.jpg > e.txt 2>&1
+exiftool -echo one -echo2 two -echo3 three -echo4 four -make $IMAGES/Canon.jpg missing.jpg > f.txt 2>&1
+printf '%s\n' -make $IMAGES/Canon.jpg missing.jpg -execute -echo2 abc -make $IMAGES/Nikon.jpg missing.jpg -execute5 -q -execute -stay_open 0 |
+  exiftool -stay_open 1 -@ - > g.txt 2>&1
+exiftool -make "cat $IMAGES/Canon.jpg |" missing.jpg $IMAGES/Nikon.jpg "cat $IMAGES/Nikon.jpg |" missing.jpg > h.txt 2>&1
+exiftool -efile - -make $IMAGES/Canon.jpg missing.jpg $IMAGES/Nikon.jpg > i.txt 2>&1
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Canon.jpg a.jpg_original
+echo n | exiftool -delete_original . > j.txt 2>&1
+exiftool -comment=x a.jpg missing.jpg -execute -comment=y -o - a.jpg -execute -make a.jpg missing.jpg > k.txt 2>&1
+for i in ?.txt; do echo "--- $i"; grep -a -n '^Error\|^Warning\|^Make\|^File Name\|^====\|^Originals\|^{ready\|^ \|^one\|^two\|^three\|^four' $i; done

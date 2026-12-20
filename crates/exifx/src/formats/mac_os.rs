@@ -10,6 +10,7 @@ use crate::engine::charset::TextOrder;
 use crate::engine::convert::{convert_unix_time, get_unix_time, local_time_zone};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::files::unix_time;
+use crate::engine::out::OutFile;
 use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
@@ -59,6 +60,7 @@ fn argument(s: &[u8]) -> OsString {
 
 /// Output of a program, and whether it succeeded. Its error messages are ignored.
 fn output(program: &str, args: &[&str], file: &PStr) -> (Vec<u8>, bool) {
+    OutFile::stdout().flush();
     match Command::new(program).args(args).arg(argument(file)).stderr(Stdio::null()).output() {
         Ok(out) => (out.stdout, out.status.success()),
         Err(_) => (Vec::new(), false),
@@ -72,6 +74,7 @@ fn output(program: &str, args: &[&str], file: &PStr) -> (Vec<u8>, bool) {
 fn system(args: &[PStr]) -> i64 {
     let Some((program, args)) = args.split_first() else { return -1 };
     let args = args.iter().map(|a| argument(a));
+    OutFile::stdout().flush();
     match Command::new(argument(program)).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status() {
         Ok(status) => {
             #[cfg(unix)]

@@ -6,6 +6,7 @@
 //! are UTF-8.
 
 use super::charset::TextOrder;
+use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
 use crate::perl::PStr;
@@ -223,6 +224,7 @@ struct Pipe(Child);
 
 impl Pipe {
     fn open(command: &[u8]) -> io::Result<Pipe> {
+        OutFile::stdout().flush();
         let command = path(command);
         #[cfg(not(windows))]
         let mut c = Command::new("/bin/sh");
@@ -319,6 +321,9 @@ impl ExifTool {
     pub fn open(&mut self, name: &PStr, mode: Mode) -> io::Result<File> {
         self.delete("TRUST_PIPE");
         if *name == "-" {
+            if matches!(mode, Mode::Write | Mode::Append) {
+                OutFile::stdout().flush(); // (what is written to the file comes afterwards)
+            }
             return standard_stream(mode);
         }
         let mut o = File::options();

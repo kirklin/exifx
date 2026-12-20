@@ -281,9 +281,9 @@ impl Command {
 
     /// Delete an incomplete text output file.
     pub fn discard_text(&mut self, et: &mut ExifTool, text: &TextFile) {
-        text.out.flush();
         set_temporary(Temp::Text, None);
         if let Some(name) = &text.name {
+            text.out.flush();
             et.unlink(std::slice::from_ref(name));
         }
     }

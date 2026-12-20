@@ -323,7 +323,7 @@ impl Command {
         self.format = 99; // shortest possible output format
         et.set_option("PrintConv", 0);
         if self.text_out.format.is_none() && !self.binary_stdout {
-            self.binary_stdout = true;
+            self.set_binary_stdout();
             self.vout = OutFile::stderr();
             et.options.text_out = self.vout.clone();
         }
