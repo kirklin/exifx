@@ -504,6 +504,9 @@ fn read_header(raf: &Raf) -> Option<(Sv, PStr, i64)> {
     raf.seek(end - 4, 0).then_some((ty, buff, end - 16))
 }
 
+/// Limit for the length of a chunk, much more than the size of any file.
+const MAX_LEN: i64 = 1 << 60;
+
 /// What to do after reading a chunk.
 enum Next {
     /// Go on with the next chunk.
@@ -582,6 +585,7 @@ impl Reader {
         self.pos += 8;
         let mut tag = head.slice(..4);
         let mut len = le32(&head, 4);
+        let mut size = Sv::Int(len); // (the same, but exact)
         // tweak WEBP type if this is an extended WebP
         if tag == b"VP8X" && self.file_type.str_eq("WEBP") {
             et.override_file_type("Extended WEBP", None, Some("webp"));
@@ -592,15 +596,17 @@ impl Reader {
             self.pos += 4;
             tag = [b"LIST_", &ty[..]].concat().into();
             len -= 4; // already read 4 bytes (the LIST type)
+            size = Sv::Int(len);
         } else if tag == b"data" {
-            let size = et.get("DataSize64");
-            if len == 0xffffffff && size.truthy() {
-                len = size.to_int();
+            let size64 = et.get("DataSize64");
+            if len == 0xffffffff && size64.truthy() {
+                size = size64;
+                len = (size.to_num() as i64).min(MAX_LEN);
             }
-            let total = num::add(&et.get("RIFFDataLen"), &Sv::Int(len));
+            let total = num::add(&et.get("RIFFDataLen"), &size);
             et.set("RIFFDataLen", total);
         }
-        et.vprint(0, [b"RIFF '", &tag[..], format!("' chunk ({len} bytes of data):\n").as_bytes()].concat());
+        et.vprint(0, [b"RIFF '", &tag[..], format!("' chunk ({size} bytes of data):\n").as_bytes()].concat());
         if len <= 0 {
             if self.movie_end.is_some() {
                 return Next::Error;
@@ -810,4 +816,33 @@ pub fn process_riff(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         et.warn("Error reading RIFF file (corrupted?)");
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        let conv = |s: &str| convert_riff_date(&s.into()).to_text().into_owned();
+        assert_eq!(conv("Mon Mar 10 15:04:43 2003"), "2003:03:10 15:04:43");
+        assert_eq!(conv("MON mAR 1 1:2:3 99\n\0"), "0099:03:01 1:2:3");
+        assert_eq!(conv("2001/ 1/27  1:42PM"), "2001:01:27 13:42:00");
+        assert_eq!(conv("2005/11/28/ 09:19"), "2005:11:28 09:19:00");
+        assert_eq!(conv("2002-12-16  15:35:01\0\0"), "2002:12:16 15:35:01");
+        assert_eq!(conv("2002/12/16 15:35:01"), "2002:12:16 15:35:00");
+        assert_eq!(conv("Mon Foo 10 15:04:43 2003"), "Mon Foo 10 15:04:43 2003");
+        assert_eq!(conv(""), "");
+    }
+
+    #[test]
+    fn times() {
+        let conv = |v: f64| convert_timecode(&Sv::Num(v)).to_text().into_owned();
+        assert_eq!(conv(0.0), "0:00:00.00");
+        assert_eq!(conv(3661.5), "1:01:01.50");
+        assert_eq!(conv(59.999), "0:01:00.00");
+        assert_eq!(conv(3599.996), "1:00:00.00");
+        assert_eq!(conv(7199.995), "1:59:59.99");
+        assert_eq!(conv(172800.0), "48:00:00.00");
+    }
 }

@@ -2,7 +2,7 @@
 //! Port of `APE.pm`: Monkey's Audio files, and APE tags in other audio files.
 
 use super::vorbis::comment_name;
-use crate::engine::binary::{get16u, get32u, set_byte_order};
+use crate::engine::binary::{get16u, get32u, le32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, is_special, require, table, Table};
 use crate::engine::tag::TagInfo;
@@ -83,10 +83,9 @@ pub fn process_ape(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         }
     };
     // read the APE data (we have just read the APE header or footer)
-    let le32 = |i: usize| i64::from(u32::from_le_bytes([buff[i], buff[i + 1], buff[i + 2], buff[i + 3]]));
-    let version = num::div(&Sv::Int(le32(8)), &Sv::Int(1000)).unwrap_or_default().to_text();
-    let size = le32(12) - 32; // get size of data only
-    let count = le32(16);
+    let version = num::div(&Sv::Int(le32(&buff, 8)), &Sv::Int(1000)).unwrap_or_default().to_text();
+    let size = le32(&buff, 12) - 32; // get size of data only
+    let count = le32(&buff, 16);
     let data = if size & 0x8000_0000 == 0 && (has_header || raf.seek(-size - 32, 1)) {
         raf.read_exact(size)
     } else {

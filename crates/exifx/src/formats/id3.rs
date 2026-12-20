@@ -873,9 +873,10 @@ fn read_lyrics3(et: &mut ExifTool, raf: &Raf, trailer_size: i64) {
     let Some(m) = rx!(r"^(.{6})LYRICS(END|200)$").captures(&buff) else { return };
     // Lyrics3 version ('END' for version 1)
     let v1 = &m[2] == b"END";
-    let max_len = if v1 { 5100 } else { m.int(1) + 15 };
-    let len = max_len.min(raf.tell());
-    let data = if raf.seek(-len, 1) { raf.read_exact(len) } else { None };
+    let max_len = if v1 { 5100.0 } else { Sv::Str(m.pstr(1)).to_num() + 15.0 };
+    let num = max_len.min(raf.tell() as f64);
+    let len = num as i64;
+    let data = if num.fract() == 0.0 && raf.seek(-len, 1) { raf.read_exact(len) } else { None };
     let Some((data, start)) = data.and_then(|d| index(&d, b"LYRICSBEGIN", 0).map(|n| (d, n as i64))) else {
         et.warn("Error reading Lyrics3 trailer");
         return;
@@ -1134,6 +1135,65 @@ mod tests {
         // terminator at an odd position: the first byte is left over for the next string
         assert_eq!(list(b"\x02\0ab\0\0\0c"), "a\u{6200}");
         assert_eq!(list(b"\x02a\0\0b\0\0c\0\0d"), "\u{6100}b||\u{6364}");
+    }
+
+    #[test]
+    fn time_stamps() {
+        let conv = |s: &str| convert_time_stamp(&s.into()).to_text().into_owned();
+        assert_eq!(conv("[84.030]Da do"), "[01:24.03]Da do");
+        assert_eq!(conv("[3599.999]x"), "[100:00.00]x"); // (as ExifTool does it)
+        assert_eq!(conv("[7199.996]y"), "[200:00.00]y");
+        assert_eq!(conv("[59.996]z"), "[01:00.00]z");
+        assert_eq!(conv("[3600.5]"), "[1:00:00.50]");
+        assert_eq!(conv("[12]a"), "[12]a");
+        assert_eq!(conv("[4294967.295]q"), "[1193:02:47.29]q");
+    }
+
+    #[test]
+    fn genres() {
+        let print = |s: &str| print_genre(&s.into()).to_text().into_owned();
+        assert_eq!(print("(4)"), "Disco");
+        assert_eq!(print("(4)Eurodisco"), "(Disco)Eurodisco");
+        assert_eq!(print("(4)Disco"), "Disco");
+        assert_eq!(print("17"), "Rock");
+        assert_eq!(print("4/200/201/202"), "Disco//Unknown (201)/");
+        assert_eq!(print("(300)"), "(Unknown (300))");
+        assert_eq!(print("(RX)"), "RX");
+        assert_eq!(print("RX"), "RX");
+        assert_eq!(print("(4)(5)"), "(Disco)(Funk)");
+        assert_eq!(print("4/5"), "Disco/Funk");
+        assert_eq!(print("(4)4"), "(Disco)4");
+        assert_eq!(print("4\n"), "Disco\n");
+    }
+
+    #[test]
+    fn names_of_user_tags() {
+        let name = |s: &str| make_tag_name(&s.into()).to_text().into_owned();
+        assert_eq!(name("MusicBrainz Album Id"), "MusicBrainzAlbumId");
+        assert_eq!(name("ALBUMARTISTSORT"), "AlbumArtistSort");
+        assert_eq!(name("FOO BAR"), "FooBar");
+        assert_eq!(name("foo_bar_baz"), "FooBarBaz");
+        assert_eq!(name("a_b_c"), "AB_c");
+        assert_eq!(name("x"), "TagX");
+        assert_eq!(name("1"), "Tag1");
+        assert_eq!(name(""), "Tag");
+        assert_eq!(name("ASIN"), "ASIN");
+    }
+
+    #[test]
+    fn volume() {
+        let v3 = |d: &[u8]| relative_volume(d).map(|v| v.to_text().into_owned());
+        assert_eq!(v3(b"\x03\x10\x80\0\x40\0\xff\xff\xff\xff").as_deref(), Some("+50.0% Right, +25.0% Left"));
+        assert_eq!(
+            v3(b"\0\x08\x10\x20\x30\x40\x50\x60\x70\x80\x90\xa0\xb0\xc0").as_deref(),
+            Some("-6.3% Right, -12.5% Left, -31.4% Back-right, -37.6% Back-left, -56.5% Center, -69.0% Bass")
+        );
+        assert_eq!(v3(b"\0\0"), None);
+        set_byte_order("MM");
+        let v4 = |d: &[u8]| relative_volume2(&d.into()).to_text().into_owned();
+        assert_eq!(v4(b"album\0\x01\xff\x00\0\x02\x01\0\x10\0\0"), "-5.6% Master, +5.9% Front-right (album)");
+        assert_eq!(v4(b"0\0\x01\0\0\0"), "+0.0% Master");
+        assert_eq!(v4(b""), "");
     }
 
     #[test]

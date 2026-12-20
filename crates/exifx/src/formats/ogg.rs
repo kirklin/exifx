@@ -159,6 +159,9 @@ pub fn process_ogg(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
                 break;
             }
         }
+        if raf.is_none() {
+            continue; // (ExifTool dies here if there is more than one stream)
+        }
         // continue processing the current page
         let page_num = get32u(&buff, 18); // page sequence number
         let nseg = get8u(&buff, 26); // number of segments
