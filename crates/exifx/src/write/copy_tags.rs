@@ -101,6 +101,23 @@ impl SetOpts {
                 old.clone_from(new);
             }
         }
+        for name in &other.unset {
+            match *name {
+                "Type" => self.ty = None,
+                "AddValue" => self.add_value = 0,
+                "DelValue" => self.del_value = 0,
+                "Group" => self.group = None,
+                "Replace" => self.replace = None,
+                "Protected" => self.protected = 0,
+                "EditOnly" => self.edit_only = false,
+                "EditGroup" => self.edit_group = false,
+                "Shift" => self.shift = None,
+                "NoFlat" => self.no_flat = false,
+                "NoShortcut" => self.no_shortcut = false,
+                "ProtectSaved" => self.protect_saved = None,
+                _ => self.ignore_permanent = false,
+            }
+        }
         set(&mut self.ty, &other.ty);
         set(&mut self.group, &other.group);
         set(&mut self.replace, &other.replace);

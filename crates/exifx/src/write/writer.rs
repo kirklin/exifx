@@ -43,6 +43,8 @@ pub struct SetOpts {
     pub ignore_permanent: bool,
     /// `Fixup`: pointers in maker notes that are set as a block.
     pub fixup: Option<FixupRef>,
+    /// Names of options that Perl code gives with a false value. They replace earlier options.
+    pub unset: Vec<&'static str>,
 }
 
 /// Argument of [`ExifTool::set_new_values_from_file`].

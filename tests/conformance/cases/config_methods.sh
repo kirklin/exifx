@@ -161,3 +161,37 @@ cp $IMAGES/Writer.jpg a.jpg
 for t in Set SaveAndRestore FromFile Groups InMemory Files Text Lists NewTags Alternate; do
 exiftool -config a.config -$t a.jpg; done
 exiftool -a -G1 -s -Artist -Copyright b.jpg d.xmp
+
+### config-options-for-copied-tags
+# Options for the tags that follow replace earlier ones, even if they are false
+cat > a.config <<'END'
+sub main::values_of { my $info = shift; return map { "$_=$$info{$_}" } sort keys %$info }
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::Composite' => {
+        Options => {
+            Require => 'FileName',
+            RawConv => q{
+                return undef if $main::busy;
+                local $main::busy = 1;
+                my $jpg = "\xff\xd8\xff\xfe\0\x05abc\xff\xd9";
+                my @r;
+                foreach my $opts ([{AddValue=>1},{AddValue=>0}], [{AddValue=>1},{AddValue=>undef}], [{AddValue=>1},{}],
+                    [{DelValue=>1},{DelValue=>0}], [{Protected=>1},{Protected=>0}], [{EditOnly=>1},{EditOnly=>0}],
+                    [{EditGroup=>1},{EditGroup=>0}], [{Type=>'ValueConv'},{Type=>undef}], [{Group=>'XMP'},{Group=>undef}],
+                    [{Replace=>0},{Replace=>undef}], [{ProtectSaved=>0},{ProtectSaved=>undef}], [{Shift=>0},{Shift=>undef}])
+                {
+                    my $et = Image::ExifTool->new;
+                    $et->SetNewValuesFromFile(\$jpg, 'XMP:Subject<Comment');
+                    my @i = main::values_of($et->SetNewValuesFromFile(\$jpg, $$opts[0], 'XMP:Subject<${Comment}1', $$opts[1],
+                        'XMP:Subject<${Comment}2', 'XMP:Title<Comment', 'ThumbnailOffset<${Comment;$_=5}', 'Comment', 'Orientation<${Comment;$_=3}'));
+                    my @v = $et->GetNewValue('XMP:Subject');
+                    push @r, join(',', map({ "$_=" . ($$opts[1]{$_} // 'undef') } keys %{$$opts[1]}), @i, 'Subject:', @v, scalar($et->CountNewValues()));
+                }
+                return join "\n", @r;
+            },
+        },
+    },
+);
+1;
+END
+exiftool -config a.config -b -Options $IMAGES/Writer.jpg

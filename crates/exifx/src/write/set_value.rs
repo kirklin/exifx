@@ -1418,6 +1418,12 @@ fn related_tags(choice: &Choice) -> Vec<Related> {
 }
 
 impl SetOpts {
+    /// Names of the options in Perl.
+    const NAMES: [&str; 13] = [
+        "Type", "AddValue", "DelValue", "Group", "Replace", "Protected", "EditOnly", "EditGroup", "Shift",
+        "NoFlat", "NoShortcut", "ProtectSaved", "IgnorePermanent",
+    ];
+
     /// The options as they are in Perl, for expressions that change them.
     fn to_hash(&self) -> Hv {
         let ty = match self.ty {
@@ -1443,6 +1449,7 @@ impl SetOpts {
         let get = |name: &str| opts.get(name.as_bytes()).cloned().and_then(Sv::defined);
         let flag = |name: &str| get(name).is_some_and(|v| v.truthy());
         let int = |name: &str| get(name).map(|v| v.to_int());
+        let is_unset = |name: &&str| opts.get(name.as_bytes()).is_some_and(|v| !v.truthy());
         SetOpts {
             ty: get("Type").filter(Sv::truthy).map(|ty| match &ty.to_pstr()[..] {
                 b"PrintConv" => ValueType::PrintConv,
@@ -1462,6 +1469,7 @@ impl SetOpts {
             protect_saved: int("ProtectSaved"),
             ignore_permanent: flag("IgnorePermanent"),
             fixup: None,
+            unset: SetOpts::NAMES.iter().copied().filter(is_unset).collect(),
         }
     }
 }
