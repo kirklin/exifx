@@ -10,6 +10,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_lang_info, require, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
+use crate::perl::num::warn_undef_var;
 use crate::perl::{PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
@@ -284,6 +285,12 @@ impl Reader {
             // use containing object name as tag prefix
             // (this is the innermost object for the first level)
             let object = &self.levels[i.checked_sub(1).unwrap_or(self.levels.len() - 1)].object;
+            if i == 1 {
+                // (the outermost level isn't an object)
+                for operation in ["hash element", "concatenation (.) or string", "concatenation (.) or string"] {
+                    warn_undef_var("$pre", operation);
+                }
+            }
             // add index for object number
             let n = self.levels[i].count.get(object).map(i64::to_string).unwrap_or_default();
             tag = [&object[..], n.as_bytes(), &tag].concat().into();

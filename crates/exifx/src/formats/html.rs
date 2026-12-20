@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Information in the header of HTML files, and escaping of text for HTML (`HTML.pm`).
 
+use super::postscript::get_input_record_separator;
 use super::xmp::{escape_xml, unescape_with, unescape_xml};
 use crate::engine::charset::{push_utf8, unpack_utf8};
 use crate::engine::dirinfo::DirInfo;
@@ -121,22 +122,6 @@ fn read_header(raf: &Raf, newline: &[u8]) -> Option<Vec<u8>> {
         }
     }
     doc
-}
-
-/// `GetInputRecordSeparator($raf)`: how the first line of a file ends, or `None` if there are no
-/// line breaks in the next 256 bytes.
-// TODO(port): use the function of postscript.rs when that exists
-fn get_input_record_separator(raf: &Raf) -> Option<&'static [u8]> {
-    let pos = raf.tell();
-    let data = raf.read(256);
-    raf.seek(pos, 0);
-    let first = data.iter().position(|b| matches!(b, b'\r' | b'\n'))?;
-    Some(match (data[first], data.get(first + 1)) {
-        (b'\r', Some(b'\n')) => b"\r\n",
-        (b'\n', Some(b'\r')) => b"\n\r",
-        (b'\r', _) => b"\r",
-        _ => b"\n",
-    })
 }
 
 /// Extract information from a HTML file.
