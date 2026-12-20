@@ -17,6 +17,8 @@ pub struct DumpOpts {
     pub len: Option<i64>,
     /// Address shown for the first byte (`start + data_pos + base` by default).
     pub addr: Option<i64>,
+    /// Fraction to add to `addr`, for an address that was calculated with floating point numbers.
+    pub fraction: f64,
     pub data_pos: i64,
     pub base: i64,
     /// Bytes per line (16 by default).
@@ -51,7 +53,12 @@ pub fn hex_dump(data: &[u8], opts: &DumpOpts, out: &OutFile) {
     }
     let line = data.get(start.max(0) as usize..(start + len).max(0) as usize).unwrap_or(&[]);
     for (i, d) in line.chunks(width).enumerate() {
-        let a = addr + (i * width) as i64;
+        let offset = (i * width) as i64;
+        let a = if opts.fraction == 0.0 {
+            addr + offset
+        } else {
+            (addr as f64 + opts.fraction + offset as f64) as i64
+        };
         let hex: Vec<String> = d.iter().map(|b| format!("{b:02x}")).collect();
         let text: String = d.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
         // (negative addresses are shown as 64-bit numbers)
@@ -260,7 +267,6 @@ impl ExifTool {
                 addr: parms.addr,
                 data_pos: parms.data_pos.unwrap_or(0),
                 base: parms.base.unwrap_or(0),
-                width: 16,
                 prefix: indent,
                 // limit dump length if Verbose < 5
                 max_len: match verbose {
@@ -268,6 +274,7 @@ impl ExifTool {
                     4 => 2048,
                     _ => parms.max_len.unwrap_or(0),
                 },
+                ..DumpOpts::default()
             };
             hex_dump(d, &o, &out);
         }

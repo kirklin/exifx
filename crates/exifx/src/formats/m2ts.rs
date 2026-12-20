@@ -461,8 +461,14 @@ impl Parser<'_> {
         // (not an integer if the file doesn't begin with the start of a packet)
         let number = self.file_pos() as f64 / self.packet_len as f64 - 1.0;
         self.print(format!("Transport packet {}:\n", fmt_num(number)));
-        let addr = (number * self.packet_len as f64) as i64;
-        let opts = DumpOpts { start: pos, len: Some(self.packet_len), addr: Some(addr), ..DumpOpts::default() };
+        let addr = number * self.packet_len as f64;
+        let opts = DumpOpts {
+            start: pos,
+            len: Some(self.packet_len),
+            addr: Some(addr as i64),
+            fraction: addr.fract(),
+            ..DumpOpts::default()
+        };
         self.et.verbose_dump(&self.buff, opts);
         if self.timecode_len != 0 {
             self.print(format!("  Timecode:   0x{:04x}\n", get32u(&self.buff, pos)));
