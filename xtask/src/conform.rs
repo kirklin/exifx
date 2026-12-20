@@ -96,12 +96,16 @@ impl Outcome {
         Outcome { parts }
     }
 
-    /// Leave out what Perl itself writes about the code of ExifTool.
-    fn without_perl_messages(mut self) -> Outcome {
-        if let Some(err) = self.parts.get_mut("stderr") {
-            *err = without_perl_messages(err);
+    /// Leave out what Perl itself writes about the code of ExifTool. If there is something, then
+    /// exifx may write such warnings too.
+    fn remove_perl_messages(&mut self, got: &mut Outcome) {
+        let Some(err) = self.parts.get_mut("stderr") else { return };
+        let len = err.len();
+        *err = without_perl_messages(err, false);
+        let found = err.len() < len;
+        if let Some(err) = got.parts.get_mut("stderr") {
+            *err = without_perl_messages(err, found);
         }
-        self
     }
 
     /// Was nothing printed or written?
@@ -143,12 +147,14 @@ const PERL_WARNINGS: [&str; 14] = [
 ];
 
 /// Remove these warnings from the standard error, and the place in the code that Perl adds to
-/// other messages.
-fn without_perl_messages(err: &[u8]) -> Vec<u8> {
+/// other messages. Warnings without a place are only removed if `all` is set.
+fn without_perl_messages(err: &[u8], all: bool) -> Vec<u8> {
+    let is_warning = |d: &[u8]| PERL_WARNINGS.iter().any(|w| d.starts_with(w.as_bytes()));
     let mut out = Vec::with_capacity(err.len());
     for line in err.split_inclusive(|b| *b == b'\n') {
         match without_place(line) {
-            Some(msg) if PERL_WARNINGS.iter().any(|w| msg.starts_with(w.as_bytes())) => {}
+            Some(msg) if is_warning(msg) => {}
+            None if all && is_warning(line) => {}
             Some(msg) => out.extend_from_slice(&[msg, b"\n"].concat()),
             None => out.extend_from_slice(line),
         }
@@ -265,15 +271,15 @@ pub fn main(args: &[String]) -> bool {
         let t = &tests[i];
         let tmp = tmp.join(worker.to_string());
         let cache = cache.join(&t.group).join(t.name.replace('/', "%"));
-        let want = expected(t, &cache, &reference, &corpus, &tmp, o.refresh);
-        let got = match (&t.kind, &server) {
+        let mut want = expected(t, &cache, &reference, &corpus, &tmp, o.refresh);
+        let mut got = match (&t.kind, &server) {
             (Kind::Read(args), Some(bin)) => {
                 let mut s = servers[worker].lock().unwrap();
                 Server::run(&mut s, bin, args, |c| environment(c, &tested, &corpus, &tmp))
             }
             _ => run(t, &tested, &corpus, &tmp),
         };
-        let (want, got) = (want.without_perl_messages(), got.without_perl_messages());
+        want.remove_perl_messages(&mut got);
         let ok = want == got;
         let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
         let excuse = differences.iter().find(|d| !ok && d.is_for(t)).map(|d| d.reason.clone());
@@ -821,7 +827,7 @@ mod tests {
 
     #[test]
     fn perl_messages() {
-        let clean = |s: &str| String::from_utf8(without_perl_messages(s.as_bytes())).unwrap();
+        let clean = |s: &str| String::from_utf8(without_perl_messages(s.as_bytes(), false)).unwrap();
         let file = "/x/lib/Image/ExifTool.pm";
         assert_eq!(clean(&format!("Unknown format GUID at {file} line 6312.\n")), "Unknown format GUID\n");
         assert_eq!(clean(&format!("Use of uninitialized value $x in division (/) at {file} line 5, <F> line 2.\n")), "");
@@ -829,6 +835,10 @@ mod tests {
         for line in ["Error: File not found - at a.jpg line 5.\n", "Warning: Bad IFD0 - a at b.pm line 5\n", ".", "\n"] {
             assert_eq!(clean(line), line);
         }
+        // ours have no place, and are only left out if Perl warns too
+        let line = "Use of uninitialized value in sprintf\n";
+        assert_eq!(clean(line), line);
+        assert_eq!(without_perl_messages(line.as_bytes(), true), b"");
     }
 
     #[test]
