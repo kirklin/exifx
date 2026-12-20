@@ -1,6 +1,292 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `CanonCustom.pm`.
-// (being ported by "raw")
+//! Port of `CanonCustom.pm`: custom functions of Canon cameras, which are in the maker notes
+//! and in CRW files.
+
+use crate::engine::binary::{get16u, get32u, read_value, set16};
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::table::Table;
+use crate::engine::tag::{TagId, TagRef};
+use crate::engine::ExifTool;
+use crate::perl::{PStr, Sv};
+use crate::rx;
+use crate::write::values::{check_value, write_value};
+use crate::write::writer::TagsById;
+
+// ---- conversions --------------------------------------------------------------------
+
+/// Print conversion for the personal functions of the 1D.
+///
+/// @perl Image::ExifTool::CanonCustom::ConvertPfn
+fn convert_pfn(val: &Sv) -> Sv {
+    if !val.truthy() {
+        "Off".into()
+    } else if val.to_num() == 1.0 {
+        "On".into()
+    } else {
+        format!("On ({})", val.to_text()).into()
+    }
+}
+
+/// Inverse print conversion for the personal functions.
+///
+/// @perl Image::ExifTool::CanonCustom::ConvertPfnInv
+fn convert_pfn_inv(val: &Sv) -> Sv {
+    let val = val.to_pstr();
+    if let Some(m) = rx!(r"(\d+)").captures(&val) {
+        return Sv::Str(m.pstr(1));
+    }
+    let contains = |word: &[u8]| val.windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
+    if contains(b"on") {
+        1.into()
+    } else if contains(b"off") {
+        0.into()
+    } else {
+        Sv::Undef
+    }
+}
+
+// ---- custom functions 2 -------------------------------------------------------------
+
+/// Process the custom functions of newer cameras (since the 1D Mark III). Returns 1 on
+/// success.
+///
+/// @perl Image::ExifTool::CanonCustom::ProcessCanonCustom2
+fn process_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+    let mut data = dir.data();
+    custom2(et, &mut data, dir.start(), dir.len(), t, false).into()
+}
+
+/// Write the custom functions of newer cameras. Returns the new data.
+///
+/// @perl Image::ExifTool::CanonCustom::WriteCanonCustom2
+fn write_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+    // edit a copy of the custom function 2 data
+    let mut data = dir.data().substr(dir.start(), dir.len());
+    custom2(et, &mut data, 0, dir.len(), t, true).then_some(data)
+}
+
+/// Read or edit the custom functions of newer cameras. Returns false if they are damaged.
+fn custom2(et: &mut ExifTool, data: &mut PStr, offset: i64, size: i64, t: Table, write: bool) -> bool {
+    if size < 2 {
+        return false;
+    }
+    // first entry in array must be the size
+    let len = get16u(data, offset);
+    if len != size || len < 8 {
+        et.warn("Invalid CanonCustom2 data");
+        return false;
+    }
+    // get group count
+    let count = get32u(data, offset + 4);
+    let mut new_tags = None;
+    if write {
+        new_tags = Some(et.get_new_tag_info_hash(&[t]));
+        et.vprint(0, "  Rewriting CanonCustom2\n");
+    } else {
+        et.verbose_dir("CanonCustom2", Some(count), Some(len));
+    }
+    let mut pos = offset + 8;
+    let end = offset + size;
+    // loop through group records
+    while pos + 12 <= end {
+        let group = get32u(data, pos);
+        let len = get32u(data, pos + 4);
+        let count = get32u(data, pos + 8);
+        if len < 8 {
+            break; // must be at least 8 bytes for the group number and the length
+        }
+        pos += 12;
+        let group_end = pos + len - 8;
+        if group_end > end {
+            et.warn(format!("Corrupted CanonCustom2 group {group}"));
+            return false;
+        }
+        if !write {
+            et.verbose_dir(format!("CanonCustom2 group {group}"), Some(count), Some(len));
+        }
+        let found = custom2_group(et, data, pos, group_end, t, new_tags.as_ref());
+        if found != count {
+            let missing = count - found;
+            et.warn_minor(format!("Missing {missing} entries in CanonCustom2 group {group} directory"), 1);
+        }
+        pos = group_end;
+    }
+    if pos != end {
+        // Note: a firmware bug in the EOS M5 and M6 stores an incorrect size for the 2nd
+        // CanonCustom2 record, so this message is expected for these models...
+        et.warn("Possibly corrupted CanonCustom2 data");
+        return false;
+    }
+    true
+}
+
+/// Read or edit a group of functions. Returns the number of entries.
+fn custom2_group(
+    et: &mut ExifTool,
+    data: &mut PStr,
+    mut pos: i64,
+    end: i64,
+    t: Table,
+    new_tags: Option<&TagsById>,
+) -> i64 {
+    let mut index = 0;
+    while pos + 8 < end {
+        let tag = get32u(data, pos);
+        let mut count = get32u(data, pos + 4);
+        let next = pos + 8 + count * 4;
+        if next > end {
+            break;
+        }
+        // patch for EOS-1DXmkIII firmware 1.0.0 bug:
+        if tag == 0x70c && count == 0x66 && next + 8 < end && get32u(data, next + 4) == 0x70f {
+            et.warn_minor("Fixed incorrect CanonCustom tag 0x70c size", 1);
+            count += 1; // (count should be one greater)
+        }
+        pos += 8;
+        let val = read_value(data, pos, "int32s", Some(count), Some(count * 4));
+        match new_tags {
+            Some(new_tags) => edit_custom2(et, data, pos, t, tag, count, &val, new_tags),
+            None => {
+                let parms = Parms {
+                    index: Some(index),
+                    format: Some("int32u".into()),
+                    count: Some(count),
+                    size: Some(count * 4),
+                    ..Parms::default()
+                };
+                extract_custom2(et, t, tag, val, parms);
+            }
+        }
+        index += 1;
+        pos += 4 * count;
+    }
+    index
+}
+
+/// Save extracted tag
+fn extract_custom2(et: &mut ExifTool, t: Table, tag: i64, val: Sv, parms: Parms) {
+    let id = TagId::Int(tag);
+    let is_known = t.contains(&id);
+    et.handle_tag_with(t, tag, val, parms);
+    // generate properly formatted description if we just added the tag
+    if let Some(info) = t.info(tag).filter(|_| !is_known) {
+        let name = info.name().to_text().replace('_', " ");
+        info.set("Description", name.replacen("CanonCustom Functions", "Canon Custom Functions ", 1));
+    }
+}
+
+/// Write new value
+#[allow(clippy::too_many_arguments)]
+fn edit_custom2(
+    et: &mut ExifTool,
+    data: &mut PStr,
+    pos: i64,
+    t: Table,
+    tag: i64,
+    count: i64,
+    val: &Sv,
+    new_tags: &TagsById,
+) {
+    let id = TagId::Int(tag);
+    if !new_tags.contains_key(&id) {
+        return;
+    }
+    let Some(info) = et.find_tag_info(t, &id, Some(val), None, Some(count)).found() else { return };
+    let Some(new) = new_value(et, &info, val) else { return };
+    if let Some(bytes) = write_value(&new, "int32s", Some(count)) {
+        *data = data.splice(pos, bytes.len() as i64, &bytes);
+    }
+    report_change(et, "CanonCustom", &info, val, &new);
+}
+
+/// The value that replaces the existing one. (Tags can't be deleted from a custom table.)
+fn new_value(et: &mut ExifTool, info: &TagRef, old: &Sv) -> Option<Sv> {
+    let nv = et.get_new_value_hash(info, None)?;
+    (et.is_overwriting(&nv, Some(old)) != 0).then(|| et.get_new_value(&nv)).flatten()
+}
+
+fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Sv, new: &Sv) {
+    et.verbose_value(&format!("- {group}:{}", info.name()), old, "");
+    et.verbose_value(&format!("+ {group}:{}", info.name()), new, "");
+    et.w.changed += 1;
+}
+
+// ---- custom functions ---------------------------------------------------------------
+
+/// Is the size in the first entry right?
+fn is_valid(et: &mut ExifTool, data: &PStr, offset: i64, size: i64) -> bool {
+    let len = get16u(data, offset);
+    let valid = len == size || (len + 2 == size && rx!(r"\bD60\b").is_match(&et.str("Model")));
+    if !valid {
+        et.warn("Invalid CanonCustom data");
+    }
+    valid
+}
+
+/// Process Canon custom directory. Returns 1 on success.
+///
+/// @perl Image::ExifTool::CanonCustom::ProcessCanonCustom
+fn process_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+    let data = dir.data();
+    let (offset, size) = (dir.start(), dir.len());
+    if !is_valid(et, &data, offset, size) {
+        return 0;
+    }
+    et.verbose_dir_num("CanonCustom", size as f64 / 2.0 - 1.0, &Sv::Undef);
+    // (this is the position within custom directory)
+    for pos in (2..size).step_by(2) {
+        let val = get16u(&data, offset + pos);
+        let parms = Parms {
+            index: Some(pos / 2 - 1),
+            format: Some("int8u".into()),
+            count: Some(1),
+            size: Some(1),
+            ..Parms::default()
+        };
+        et.handle_tag_with(t, val >> 8, val & 0xff, parms);
+    }
+    1
+}
+
+/// Check new value for Canon custom data block.
+///
+/// @perl Image::ExifTool::CanonCustom::CheckCanonCustom
+fn check_canon_custom(_: &mut ExifTool, _: &TagRef, val: &mut Sv) -> Option<PStr> {
+    check_value(val, "int8u", None)
+}
+
+/// Write Canon custom data. Returns the new data.
+///
+/// @perl Image::ExifTool::CanonCustom::WriteCanonCustom
+fn write_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+    let data = dir.data();
+    let start = dir.start();
+    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
+    let mut data = data.substr(start, len);
+    if !data.truthy() || !is_valid(et, &data, 0, len) {
+        return None;
+    }
+    let name = dir.name();
+    let group = name.to_text();
+    let new_tags = et.get_new_tag_info_hash(&[t]);
+    for pos in (2..len).step_by(2) {
+        let val = get16u(&data, pos);
+        let tag = val >> 8;
+        let Some(info) = new_tags.get(&TagId::Int(tag)) else { continue };
+        let old = Sv::Int(val & 0xff);
+        let Some(new) = new_value(et, info, &old) else { continue };
+        data = data.splice(pos, 2, set16((new.to_int() & 0xff) + (tag << 8)));
+        report_change(et, &group, info, &old, &new);
+    }
+    Some(data)
+}
 
 crate::subs! { "Image::ExifTool::CanonCustom" =>
+    Val ConvertPfn = |_, a| convert_pfn(&a[0]);
+    Val ConvertPfnInv = |_, a| convert_pfn_inv(&a[0]);
+    Process ProcessCanonCustom2 = process_canon_custom2;
+    Write WriteCanonCustom2 = write_canon_custom2;
+    Process ProcessCanonCustom = process_canon_custom;
+    Check CheckCanonCustom = check_canon_custom;
+    Write WriteCanonCustom = write_canon_custom;
 }
