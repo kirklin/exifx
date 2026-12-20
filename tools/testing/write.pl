@@ -85,6 +85,7 @@ sub part {
 
 sub escape {
     my $s = shift;
-    $s =~ s/([\\\t\n]|[^\x20-\x7e])/$1 eq '\\' ? '\\\\' : $1 eq "\t" ? '\t' : $1 eq "\n" ? '\n' : sprintf '\x%.2x', ord $1/eg;
+    my %short = ("\\" => '\\\\', "\t" => '\t', "\n" => '\n');
+    $s =~ s/([\\\t\n]|[^\x20-\x7e])/$short{$1} || sprintf '\x%.2x', ord $1/eg;
     return $s;
 }

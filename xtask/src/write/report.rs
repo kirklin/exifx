@@ -88,7 +88,8 @@ impl Report<'_> {
             types.iter().for_each(|(t, c)| c.row(t));
         }
         let [pass, total] = sum.all;
-        println!("\n{pass} of {total} tests pass, {} of {} that write a file ({:.1} s)", sum.written[0], sum.written[1], time.as_secs_f64());
+        let [written, all] = sum.written;
+        println!("\n{pass} of {total} tests pass, {written} of {all} that write a file ({:.1} s)", time.as_secs_f64());
         if pass < total {
             println!(
                 "{} fail: only the messages differ in {text_only}, only the files in {files_only}; \
@@ -208,7 +209,8 @@ impl Report<'_> {
             let Some(&i) = tests.iter().min_by_key(|i| some[**i].args.len()) else { continue };
             let formats: BTreeSet<&str> = tests.iter().map(|i| some[*i].format).collect();
             let formats: Vec<&str> = formats.into_iter().take(6).collect();
-            println!("\n{} times ({}): {kind}\n  {}\n{}", tests.len(), formats.join(", "), describe(some[i]), kinds[i].1);
+            println!("\n{} times ({}): {kind}", tests.len(), formats.join(", "));
+            println!("  {}\n{}", describe(some[i]), kinds[i].1);
         }
         if list.len() > self.o.max {
             println!("... and {} other groups (use -n to see more)", list.len() - self.o.max);
@@ -311,8 +313,9 @@ fn without_values(line: &str) -> String {
         }
         s.push(c);
     }
-    // "Error converting value for IFD0:Artist (PrintConvInv)", "[minor] ..."
-    let words: Vec<&str> = s.split(' ').map(|w| if w.contains(':') && w.len() > 5 { "TAG" } else { w }).collect();
+    // "Can't convert value for IFD0:Artist"
+    let is_tag = |w: &str| w.split_once(':').is_some_and(|(a, b)| a.len() > 1 && b.len() > 1);
+    let words: Vec<&str> = s.split(' ').map(|w| if is_tag(w) { "TAG" } else { w }).collect();
     words.join(" ")
 }
 
@@ -360,5 +363,32 @@ pub fn view_reference(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, di
         println!("\n{}", describe(t));
         print!("{}{}", String::from_utf8_lossy(&r.out), String::from_utf8_lossy(&r.err));
         r.files.iter().for_each(|(name, (d, a))| println!("{name}: {} bytes {a}", d.len()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_without_values() {
+        let check = |line: &str, want: &str| assert_eq!(without_values(line), want);
+        check("Warning: Can't convert IFD0:Artist (not in PrintConv)", "Warning: Can't convert TAG (not in PrintConv)");
+        check("Warning: Tag 'xyz' is not defined", "Warning: Tag '' is not defined");
+        check("    12 image files updated", "    N image files updated");
+        check("Error: File not found - out/a10.jpg", "Error: File not found - out/aN.jpg");
+    }
+
+    #[test]
+    fn kinds_of_differences() {
+        let file = |s: &str| {
+            let files = [("a".to_string(), (s.into(), String::new()))].into();
+            Outcome { files, ..Outcome::default() }
+        };
+        assert_eq!(kind_of_difference(&file("abc"), &file("abd")), "different content, same size");
+        assert_eq!(kind_of_difference(&file("abc"), &file("ab")), "different content, -1 bytes");
+        assert_eq!(kind_of_difference(&file("abc"), &Outcome::default()), "file missing");
+        let text = |s: &str| Outcome { err: s.into(), ..Outcome::default() };
+        assert_eq!(kind_of_difference(&text("a 1\nb\n"), &text("a 2\nb\n")), "\n  - a N\n  + a N");
     }
 }

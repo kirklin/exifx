@@ -11,6 +11,7 @@ use Gen;
 
 our @all;           # all writable tags, each a hash with table, info, group...
 my (%found, %tables, %value, %size);
+our %notes;         # files for each kind of maker notes
 my $et;
 
 #------------------------------------------------------------------------------
@@ -40,9 +41,12 @@ sub find_tags {
             # (only EXIF tags are written to other groups than they are read from)
             $group = $g[1] unless $g[0] eq 'EXIF' and $group and $group ne 'All';
             $group = 'Track1' if $group eq 'Track#';
+            # (these directories are only made if the group isn't given)
+            $group = 'MIE' if $group =~ /^MIE-(GPS|UTM)$/;
             my ($format, $count) = Gen::format_of($info, $table);
             push @all, {
-                table => $table, name => $name, info => $info, id => $id, index => $index, g0 => $g[0], g1 => $g[1], group => $group,
+                table => $table, name => $name, info => $info, id => $id, index => $index, g0 => $g[0], g1 => $g[1],
+                    group => $group,
                 tag => $$info{Name}, writable => $w, format => $format, count => $count,
             };
         }
@@ -57,6 +61,7 @@ sub scan {
     local $SIG{__WARN__} = sub { };
     foreach my $file (sort { -s $a <=> -s $b or $a cmp $b } @_) {
         next unless Image::ExifTool::CanWrite($file);
+        push @{$notes{$1}}, $file if $file =~ m{^extra/(\w+)/};
         $size{$file} = -s $file;
         $et->ImageInfo($file);
         next if $$et{VALUE}{Error};
@@ -163,7 +168,8 @@ sub conversion {
     my $conv = shift;
     return '' unless defined $conv;
     return $conv unless ref $conv;
-    if (ref $conv eq 'HASH') { return join ' ', 'HASH', map { $$conv{$_} ? conversion_key($_, $$conv{$_}) : () } qw(OTHER BITMASK) }
+    if (ref $conv eq 'HASH') { return join ' ', 'HASH', map { $$conv{$_} ? conversion_key($_, $$conv{$_})
+        : () } qw(OTHER BITMASK) }
     return 'ARRAY ' . join ' ', map conversion($_), @$conv if ref $conv eq 'ARRAY';
     return conversion_key('', $conv);
 }
@@ -178,16 +184,21 @@ sub conversion_key {
 }
 
 my @string = (
-    'abc', 'A longer text with numbers 12345 and "quotes"', "Zo\xc3\xab & <b>'s</b> \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x98\x80", ' x ', "line 1\nline 2",
+    'abc', 'A longer text with numbers 12345 and "quotes"',
+        "Zo\xc3\xab & <b>'s</b> \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x98\x80", ' x ', "line 1\nline 2",
     "\xe9\xff", 'x' x 300, '0', '-1', '12:34', "a\tb", "tr\xc3\xa8s ", '1,2;3|4', '$x @y %d \\n',
 );
 my @date = (
-    '2024:02:29 12:34:56', '2024:02:29 12:34:56.789', '2024:02:29 12:34:56-05:00', '2024:02:29 12:34:56.5Z', '2024:02:29', '2024-02-29T12:34:56+0530',
-    '12:34:56', '20240229123456', '2024:02', '2024', '1960:01:01 00:00:00', '0000:00:00 00:00:00', '2024:13:45 25:61:61', '2024:02:29 12:34',
+    '2024:02:29 12:34:56', '2024:02:29 12:34:56.789', '2024:02:29 12:34:56-05:00', '2024:02:29 12:34:56.5Z',
+        '2024:02:29', '2024-02-29T12:34:56+0530',
+    '12:34:56', '20240229123456', '2024:02', '2024', '1960:01:01 00:00:00', '0000:00:00 00:00:00',
+        '2024:13:45 25:61:61', '2024:02:29 12:34',
     'Feb 29, 2024', '2050:12:31 23:59:59+14:00', 'x', '    :  :     :  :  ',
 );
-my @shift = ([ '+', '1:2:3 4:5:6' ], [ '-', '1' ], [ '+', '0:0:1 0' ], [ '-', '1:30' ], [ '+', '10000:0:0 0:0:0' ], [ '+', 'x' ], [ '+', '1.5' ]);
-my %range = (int8u => [ 0, 255 ], int8s => [ -128, 127 ], int16u => [ 0, 65535 ], int16s => [ -32768, 32767 ], int32u => [ 0, 4294967295 ],
+my @shift = ([ '+', '1:2:3 4:5:6' ], [ '-', '1' ], [ '+', '0:0:1 0' ], [ '-', '1:30' ], [ '+', '10000:0:0 0:0:0' ],
+    [ '+', 'x' ], [ '+', '1.5' ]);
+my %range = (int8u => [ 0, 255 ], int8s => [ -128, 127 ], int16u => [ 0, 65535 ], int16s => [ -32768, 32767 ],
+    int32u => [ 0, 4294967295 ],
     int32s => [ -2147483648, 2147483647 ]);
 
 # Raw values for a format: [ valid ones ], [ special ones and errors ]
@@ -201,7 +212,8 @@ sub raw_samples {
         @other = ($$r[0], $$r[1] + 1, $$r[0] - 1, '1.5', '2.4', '0x1f', '+3', 'abc', '1 2 3', '007', '1e3', ' 4 ');
     } elsif ($format =~ /^rational/) {
         @good = ((10 + Gen::rnd(100)) / 10, 2.8, 1, 0, 0.004);
-        @other = ('1/3', '-1/3', -2.5, 1e10, 3.14159265358979, 'inf', 'undef', '1e-9', 'abc', '1 2', 4294967296, '10/', '7/0');
+        @other = ('1/3', '-1/3', -2.5, 1e10, 3.14159265358979, 'inf', 'undef', '1e-9', 'abc', '1 2', 4294967296,
+            '10/', '7/0');
     } elsif ($format =~ /^(float|double|extended|real|fixed)/) {
         @good = (1.5, 100, -2.25, 0, 0.001);
         @other = (3.14159265358979, 1e10, -1e-7, '1/3', 'inf', 'abc', '1 2', '1e400');
@@ -219,15 +231,18 @@ sub raw_samples {
         @other = @string[2..$#string];
     }
     if ($count > 1 and $format !~ /^(string|undef|binary|date|boolean|digits)/) {
-        my $n = $count > 40 ? 40 : $count;
+        my $n = $count > 1024 ? 40 : $count;
         my @list = @good;
         my $row = sub { my ($k, $n) = @_; return join ' ', map $list[($_ + $k) % @list], 0..$n-1 };
         @good = (&$row(0, $n), &$row(1, $n), &$row(2, $n));
-        @other = (&$row(0, $n - 1), &$row(0, $n + 1), '1', join(' ', (0) x $n), join(',', (1) x $n), join(' ', (1) x ($n - 1), 'x'), join('  ', (2) x $n));
+        @other = (&$row(0, $n - 1), &$row(0, $n + 1), '1', join(' ', (0) x $n), join(',', (1) x $n),
+            join(' ', (1) x ($n - 1), 'x'), join('  ', (2) x $n));
     } elsif ($count > 1 and $format =~ /^(string|undef)/) {
         # as long as possible, and longer
         push @good, 'y' x ($count - 1);
         push @other, 'y' x $count, 'y' x ($count + 1), 'z' x (2 * $count);
+        # (some binary data must have the right size)
+        unshift @good, pop @good, shift @other if $format =~ /^undef/ and $count > 8;
     }
     return (\@good, \@other);
 }
@@ -236,7 +251,8 @@ sub raw_samples {
 sub entries {
     my $conv = shift;
     return () unless ref $conv eq 'HASH';
-    my @keys = Gen::sort_ids(grep !/^(OTHER|BITMASK|Notes|PrintHex|PrintString|PrintInt|PrintSort|SeparateTable)$/, keys %$conv);
+    my @keys = Gen::sort_ids(grep !/^(OTHER|BITMASK|Notes|PrintHex|PrintString|PrintInt|PrintSort|SeparateTable)$/,
+        keys %$conv);
     return map [ $_, $$conv{$_} ], grep { defined $$conv{$_} and not ref $$conv{$_} } @keys;
 }
 
@@ -252,9 +268,12 @@ sub values_for {
     return struct_values($t) if $xmp and $$info{Struct};
     my (@good, @raw, @other, @rawother);
     my $print = $$info{PrintConv};
-    my $converts = defined $print || defined $$info{ValueConv} || defined $$info{PrintConvInv} || defined $$info{ValueConvInv};
-    if ($$info{Binary} and $$t{tag} =~ /(Image|Thumbnail|Preview|Art)/ or $$t{tag} =~ /^(ThumbnailImage|PreviewImage|CoverArt|JpgFromRaw|OtherImage)/) {
-        return ([ 1, '<=', 'src/thumb.jpg' ], [ 1, '=', '' ], [ 2, '<=', 'src/preview.jpg' ], [ 2, '=', 'abc' ], [ 2, '<=', 'src/empty.txt' ], [ 2, '<=', 'src/none.jpg' ],
+    my $converts = defined $print || defined $$info{ValueConv} || defined $$info{PrintConvInv}
+        || defined $$info{ValueConvInv};
+    if ($$info{Binary} and $$t{tag} =~ /(Image|Thumbnail|Preview|Art)/
+        or $$t{tag} =~ /^(ThumbnailImage|PreviewImage|CoverArt|JpgFromRaw|OtherImage)/) {
+        return ([ 1, '<=', 'src/thumb.jpg' ], [ 1, '=', '' ], [ 2, '<=', 'src/preview.jpg' ], [ 2, '=', 'abc' ],
+            [ 2, '<=', 'src/empty.txt' ], [ 2, '<=', 'src/none.jpg' ],
             [ 2, '<=', 'src/preview.jpg', '-m' ], [ 2, '=', 'abc', '-m' ]);
     }
     # lookups
@@ -263,7 +282,8 @@ sub values_for {
         my @pick = map $entries[Gen::rnd(scalar @entries)], 1..4;
         push @good, map $$_[1], @pick;
         push @raw, map { my $v = printed($info, $$_[0], 'Raw'); $$_[0] } @pick[2, 3, 0];
-        push @other, lc($pick[0][1]), substr($pick[1][1], 0, 1 + length($pick[1][1]) / 2), 'Unknown (3)', 'Unknown (0x1f)', $pick[0][0], 'none of these', "$pick[2][1] ";
+        push @other, lc($pick[0][1]), substr($pick[1][1], 0, 1 + length($pick[1][1]) / 2), 'Unknown (3)',
+            'Unknown (0x1f)', $pick[0][0], 'none of these', "$pick[2][1] ";
         push @rawother, 77, 'abc', -1;
     }
     if (ref $print eq 'HASH' and my $bits = $$print{BITMASK}) {
@@ -302,7 +322,12 @@ sub values_for {
     }
     if ($$info{Name} =~ /(Latitude|Longitude)$/) {
         unshift @good, '43.5 N', '118.25 W' if $xmp;
-        push @other, '43 deg 30\' 12.00" N', '-33.456', '33.5 S', 'W 118 30 15.5', '43 30 12.5', '43,30.5N', '91', '0', '-180.5';
+        push @other, '43 deg 30\' 12.00" N', '-33.456', '33.5 S', 'W 118 30 15.5', '43 30 12.5', '43,30.5N', '91',
+            '0', '-180.5';
+    }
+    if ($$info{Name} =~ /GPSCoordinates$/) {
+        unshift @good, '43.5 N, 118.25 W, 120 m', '-12.5, 34.25';
+        push @other, '43.5 -118.25 -20', '12.5', '43 deg 30\' 12.00" N, 118 deg 15\' W', '91, 181, x';
     }
     push @good, sample_text($t) unless @good > 1;
     # remove those that would be a problem for others, and duplicates
@@ -327,7 +352,8 @@ sub values_for {
         # as for other tags, one of these must always be used
         $_->[0] = 1 foreach grep { $$_[1] eq '+=' and $$_[2] eq '0:0:1 0' } @out;
     } else {
-        push @out, [ 2, '+=', $format =~ /^(string|undef|lang|1)/ ? 'abc' : 1 ], [ 2, '-=', $format =~ /^(string|undef|lang|1)/ ? 'abc' : 1 ];
+        push @out, [ 2, '+=', $format =~ /^(string|undef|lang|1)/ ? 'abc' : 1 ],
+            [ 2, '-=', $format =~ /^(string|undef|lang|1)/ ? 'abc' : 1 ];
         push @out, [ 2, '+=', -1.5 ] if $format !~ /^(string|undef|lang|1)/;
     }
     if (my ($v) = sort @seen) { push @out, [ 2, '-=', $v ], [ 2, '=', $v ] if length $v }
@@ -376,7 +402,8 @@ sub serialize {
 sub struct_sample {
     my ($struct, $level, $k) = @_;
     my %val;
-    my @fields = grep { ref $$struct{$_} eq 'HASH' and not /^(NAMESPACE|TYPE|STRUCT_NAME|NOTES|GROUPS|SORT_ORDER)$/ } sort keys %$struct;
+    my $special = qr/^(NAMESPACE|TYPE|STRUCT_NAME|NOTES|GROUPS|SORT_ORDER)$/;
+    my @fields = grep { ref $$struct{$_} eq 'HASH' and not $_ =~ $special } sort keys %$struct;
     return { Name => 'x' } unless @fields;
     my $max = $level > 1 ? 2 : $level ? 3 : 5;
     if (@fields > $max) {
@@ -404,9 +431,12 @@ sub struct_values {
     my ($a, $b, $c) = map serialize($info, $_), 1..3;
     my ($field) = $a =~ /^\{([-\w]+)=/;
     $field = 'x' unless defined $field;
-    my @out = ([ 1, '=', $a ], [ 1, '=', '' ], [ 2, '=', $b ], [ 2, '=', '{}' ], [ 2, '=', substr $a, 0, -1 ], [ 2, '=', '{NoSuchField=1}' ],
-        [ 2, '=', "{NoSuchField=1,$field=x}" ], [ 2, '=', 'abc' ], [ 2, '=', "{$field=}" ], [ 2, '=', "[$a]" ], [ 2, '+=', $b ], [ 2, '-=', $a ], [ 2, '-=', '{}' ],
-        [ 2, '-=', "{$field=x}" ], [ 2, '#=', $c ], [ 2, '=', "{" . lc($field) . "=abc}" ], [ 2, '=', "{ $field = a|,b|}c , }" ]);
+    my @out = ([ 1, '=', $a ], [ 1, '=', '' ], [ 2, '=', $b ], [ 2, '=', '{}' ], [ 2, '=', substr $a, 0, -1 ],
+        [ 2, '=', '{NoSuchField=1}' ],
+        [ 2, '=', "{NoSuchField=1,$field=x}" ], [ 2, '=', 'abc' ], [ 2, '=', "{$field=}" ], [ 2, '=', "[$a]" ],
+            [ 2, '+=', $b ], [ 2, '-=', $a ], [ 2, '-=', '{}' ],
+        [ 2, '-=', "{$field=x}" ], [ 2, '#=', $c ], [ 2, '=', "{" . lc($field) . "=abc}" ],
+            [ 2, '=', "{ $field = a|,b|}c , }" ]);
     push @out, [ 1, '=', "[$a,$b]" ], [ 2, '=', "$a,$c" ], [ 2, '=', "$a,x" ] if $$info{List};
     return @out;
 }
@@ -418,19 +448,24 @@ sub more_values {
     my $info = $$t{info};
     return () if $$info{Struct};
     my @out;
-    my ($a, $b, $c) = $$t{g0} eq 'XMP' ? xmp_samples($info, 3) : map $$_[2], grep { $$_[1] eq '=' and length $$_[2] } values_for($t);
+    my ($a, $b, $c) = $$t{g0} eq 'XMP' ? xmp_samples($info, 3) : map $$_[2],
+        grep { $$_[1] eq '=' and length $$_[2] } values_for($t);
     return () unless defined $a;
     $b = $a unless defined $b;
     $c = $b unless defined $c;
     if ($$info{List}) {
-        push @out, [ 1, "TAG=$a", "TAG=$b" ], [ 2, "TAG+=$a", "TAG+=$c" ], [ 2, "TAG-=$a", "TAG+=$b" ], [ 2, '-sep', ', ', "TAG=$a, $b, $c" ],
-            [ 2, '-sep', '+', "TAG+=$a+$b" ], [ 2, "TAG=$a", "TAG=", "TAG=$b" ], [ 2, "TAG-=$b" ], [ 2, "TAG=", "TAG+=$c" ], [ 2, '-wm', 'c', "TAG=$a" ];
+        push @out, [ 1, "TAG=$a", "TAG=$b" ], [ 2, "TAG+=$a", "TAG+=$c" ], [ 2, "TAG-=$a", "TAG+=$b" ],
+            [ 2, '-sep', ', ', "TAG=$a, $b, $c" ],
+            [ 2, '-sep', '+', "TAG+=$a+$b" ], [ 2, "TAG=$a", "TAG=", "TAG=$b" ], [ 2, "TAG-=$b" ],
+                [ 2, "TAG=", "TAG+=$c" ], [ 2, '-wm', 'c', "TAG=$a" ];
         push @out, [ 2, "TAG=$a", "TAG=$a", "TAG=$b", "TAG=$a" ], [ 2, '-api', 'NoDups', "TAG=$a", "TAG=$a", "TAG=$b" ];
     }
-    push @out, [ 2, "TAG=$a", "TAG=$b" ], [ 2, '-n', "TAG=$a" ], [ 2, '-wm', 'w', "TAG=$a" ], [ 2, '-wm', 'cg', "TAG=$b" ], [ 2, "TAG-=", "TAG=$a" ], [ 2, "TAG-=$a", "TAG=$b" ],
+    push @out, [ 2, "TAG=$a", "TAG=$b" ], [ 2, '-n', "TAG=$a" ], [ 2, '-wm', 'w', "TAG=$a" ],
+        [ 2, '-wm', 'cg', "TAG=$b" ], [ 2, "TAG-=", "TAG=$a" ], [ 2, "TAG-=$a", "TAG=$b" ],
         [ 2, '-E', "TAG=&lt;$a&#233;" ], [ 2, '-q', "TAG=$b" ], [ 2, '-v2', "TAG=$a" ];
     if (($$info{Writable} || '') eq 'lang-alt') {
-        push @out, [ 1, "TAG-de=Text" ], [ 2, "TAG-x-default=$a" ], [ 2, "TAG-fr-CA=$a", "TAG=$b" ], [ 2, "TAG-de=" ], [ 2, "TAG-de-DE=a", "TAG-de=b" ], [ 2, "TAG-=$a", "TAG-en=$b" ],
+        push @out, [ 1, "TAG-de=Text" ], [ 2, "TAG-x-default=$a" ], [ 2, "TAG-fr-CA=$a", "TAG=$b" ], [ 2, "TAG-de=" ],
+            [ 2, "TAG-de-DE=a", "TAG-de=b" ], [ 2, "TAG-=$a", "TAG-en=$b" ],
             [ 2, "TAG-de+=x" ], [ 2, "TAG-de-=x" ], [ 2, "TAG-123=x" ];
     }
     return @out;
@@ -452,17 +487,32 @@ sub make_all {
     my $table = '';
     foreach my $t (@all) {
         my $info = $$t{info};
-        next if $$t{g0} eq 'File' or $$t{g0} eq 'Trailer' or $$t{g0} eq '*' or $$t{g0} eq 'Composite';     # (see Types.pm)
+        next if $$t{g0} eq 'File' or $$t{g0} eq 'Trailer' or $$t{g0} eq '*'
+            or $$t{g0} eq 'Composite';     # (see Types.pm)
         my $name = "$$t{name}:$$t{tag}";
         Gen::seed('write', $$t{name}, $$t{id}, $$t{index});
         # (structures and flattened tags of XMP tables can depend on those that were used before)
         &$add() if $$t{g0} eq 'XMP' and $table ne $$t{table};
         $table = $$t{table};
         my @files = files_for($t);
-        unless (@files) { push @missing, $name; next }
+        unless (@files) {
+            # (directories aren't in the list of tags that were found)
+            push @missing, $name unless $$info{SubDirectory};
+            next;
+        }
+        # blocks of maker notes are copied from a file that has them
+        if ($$t{tag} =~ /^MakerNote(\w+)/ and my ($from) = grep /\.jpg$/, @{$notes{$1} || []}) {
+            foreach (@files) {
+                my $ext = ext($$_[0]);
+                &$add('EXIF', uc $ext, $name, 1, '-', '-o', "out/x.$ext", '-tagsFromFile', $from,
+                    "-$$t{group}:$$t{tag}", $$_[0]);
+            }
+        }
         my $kind = $$t{g0} eq 'MakerNotes' ? 'MakerNotes ' . ($$t{name} =~ /^(\w+)::/ ? $1 : $$t{g1}) : $$t{g0};
-        my $class = join '|', $$t{g0}, $$t{format}, $$t{count} > 1 ? 'n' : 1, $$info{List} || '', ref $$info{Struct}, $$info{Protected} || 0,
-            map conversion($_), @$info{qw(PrintConv PrintConvInv ValueConv ValueConvInv WriteCheck DelCheck RawConvInv)};
+        my $class = join '|', $$t{g0}, $$t{format}, $$t{count} > 1 ? 'n' : 1, $$info{List} || '', ref $$info{Struct},
+            $$info{Protected} || 0,
+            map conversion($_), @$info{qw(PrintConv PrintConvInv ValueConv ValueConvInv WriteCheck DelCheck
+                RawConvInv)};
         my $first = $classes{$class}++ < 2;
         my @values = values_for($t);
         # (these tags are the same as those of XMP::crs)

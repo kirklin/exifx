@@ -231,7 +231,8 @@ pub fn summary(tests: &[Test], known: &HashMap<u64, Record>, missing: usize) {
     println!("\n{} tests", tests.len());
     if !names.is_empty() {
         let written = names.values().filter(|w| **w).count();
-        println!("{written} of {} tags are written by at least one of them, {missing} others have no file", names.len());
+        let all = names.len();
+        println!("{written} of {all} tags are written by at least one of them, {missing} others have no file");
     }
     println!(
         "{} results depend on other commands of the same process, {} are different each time",

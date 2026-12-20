@@ -442,6 +442,12 @@ mod tests {
     }
 
     #[test]
+    fn warnings_of_perl_are_removed() {
+        let text = b"Use of uninitialized value $x at /lib/Image/ExifTool/Exif.pm line 123.\nWarning: a line 5\n";
+        assert_eq!(without_perl_warnings(text), b"Warning: a line 5\n");
+    }
+
+    #[test]
     fn edits() {
         let check = |change: &str, want: &[u8]| {
             let mut d = b"abcdef".to_vec();
