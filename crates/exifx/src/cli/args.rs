@@ -9,6 +9,7 @@ use super::print_format::requested_tags;
 use super::state::*;
 use crate::engine::files::Mode;
 use crate::engine::out::OutFile;
+use crate::engine::raf::Raf;
 use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
 use crate::perl::eval::{self, Vars};
@@ -713,7 +714,9 @@ impl<'a> Parser<'a> {
         }
         load_module("Import");
         let missing = self.cmd.force_print.clone();
-        let result = match self.et.open_raf(&file) {
+        // (the standard input isn't always buffered here, so a file is a real file)
+        let raf = if file == "-" { Ok(Raf::stdin_again()) } else { self.et.open_raf(&file) };
+        let result = match raf {
             Ok(raf) => match db {
                 Database::Csv => {
                     let delim = &self.cmd.csv_out.delim;
