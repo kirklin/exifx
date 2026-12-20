@@ -301,22 +301,20 @@ my $icc = image('ICC_Profile.icc');
     put('PICT_odd_polygon.pict', $v2 . join('', map { $op->(2, 0x70, polySize => $_) . 'x' } 10, 11, 12, 13) . pack('n', 0xff));
     # the preview image, which is in compressed QuickTime data
     my $qt = sub {
-        my ($compressor, $data, $matte, $mask) = @_;
+        my ($compressor, $data, $mask) = @_;
         my $descr = pack('Na4NnnNa4NNnnNNNnCa31nn', 86, 'jpeg', 0, 0, 1, 0, 'appl', 512, 512, 100, 50, 72 << 16, 72 << 16,
             length $data, 1, length $compressor, $compressor, 24, 0xffff);
-        my $body = pack('nN9N', 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000, length $matte) . $rect . pack('n', 0x40) .
-            $rect . pack('NN', 0x200, length $mask);
-        $body .= pack('N', 4) . 'desc' . $matte if length $matte;
-        $body .= $mask . $descr . $data;
+        # (without a matte, because ExifTool prints a warning of Perl for it)
+        my $body = pack('nN9N', 0, 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000, 0) . $rect . pack('n', 0x40) .
+            $rect . pack('NN', 0x200, length $mask) . $mask . $descr . $data;
         return pack('nN', 0x8200, length $body) . $body . (length($body) & 1 ? "\0" : '');
     };
     my $small = substr($jpeg, 0, 700) . "\xff\xd9";
-    put('PICT_qt.pict', $v2 . $qt->('Photo - JPEG', $jpeg, '', '') . pack('n', 0xff));
-    put('PICT_qt_mask.pict', $v2 . $qt->('Photo - JPEG', $small, '', 'mask') . pack('n', 0xff));
-    put('PICT_qt_matte.pict', $v2 . $qt->('Photo - JPEG', $small, 'matte!', 'mask') . pack('n', 0xff));
-    put('PICT_qt_other.pict', $v2 . $qt->('Video', $small, '', '') . pack('n', 0xff));
-    put('PICT_qt_invalid.pict', $v2 . $qt->('Photo - JPEG', 'not a JPEG image', '', '') . pack('n', 0xff));
-    put('PICT_qt_cut.pict', $v2 . substr($qt->('Photo - JPEG', $small, '', ''), 0, 300));
+    put('PICT_qt.pict', $v2 . $qt->('Photo - JPEG', $jpeg, '') . pack('n', 0xff));
+    put('PICT_qt_mask.pict', $v2 . $qt->('Photo - JPEG', $small, 'mask') . pack('n', 0xff));
+    put('PICT_qt_other.pict', $v2 . $qt->('Video', $small, '') . pack('n', 0xff));
+    put('PICT_qt_invalid.pict', $v2 . $qt->('Photo - JPEG', 'not a JPEG image', '') . pack('n', 0xff));
+    put('PICT_qt_cut.pict', $v2 . substr($qt->('Photo - JPEG', $small, ''), 0, 300));
 }
 
 # ---- DPX -----------------------------------------------------------------------------------

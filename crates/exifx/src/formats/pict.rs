@@ -321,3 +321,30 @@ fn get_pix_data(pix_map: &Sv, raf: &Raf) -> Option<PStr> {
     }
     Some(data.into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The formula for the size of the image data has a wrong name for the size of the matte
+    /// (`mattSize`), so the matte isn't subtracted. This isn't a conformance test because
+    /// ExifTool also prints a warning of Perl. (The values are from ExifTool.)
+    #[test]
+    fn image_data_after_matte() {
+        let mut data = b"\0\0\0\xaf".to_vec(); // size
+        data.extend([0; 2 + 9 * 4]); // version and matrix
+        data.extend(b"\0\0\0\x03"); // matteSize
+        data.extend([0; 8 + 2 + 8 + 4]); // matteRect, mode, srcRect and accuracy
+        data.extend(b"\0\0\0\x02"); // maskSize
+        data.extend(b"\0\0\0\x04descabcXY"); // matteDescr, matteData and maskRgn
+        data.extend(b"\0\0\0\x56jpeg"); // imageDescr
+        data.extend([0; 78]);
+        data.extend(1..=20);
+        let mut et = ExifTool::new();
+        let mut reader = Reader { et: &mut et, raf: Raf::from_data(data), verbose: 0 };
+        let val = reader.read_value("CompressedQuickTime", "CompressedQuickTime", &Sv::Int(1), 0).unwrap();
+        assert_eq!(val.get("matteData").to_pstr(), "97 98 99");
+        assert_eq!(val.get("maskRgn").to_pstr(), "88 89");
+        assert_eq!(val.get("imageData").data(), (1..=15).collect::<Vec<u8>>()[..]);
+    }
+}
