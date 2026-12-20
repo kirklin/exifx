@@ -2,6 +2,7 @@
 //! Development tasks: `cargo xtask TASK`.
 
 mod conform;
+mod damage;
 mod definitions;
 mod files;
 mod ledger;
@@ -21,6 +22,7 @@ Tasks:
             compare the definitions of all tags with those of ExifTool
   write     compare written files, and the output for combinations of options
   synth     compare the tags found in files that are generated from the tag tables
+  damage    compare the tags found in damaged files, and look for crashes
   ledger    show which subroutines of ExifTool have been ported
   extract   regenerate the data in crates/exifx/data from ExifTool
 
@@ -37,6 +39,7 @@ fn main() {
         "definitions" => definitions::main(&args),
         "write" => write::main(&args),
         "synth" => synth::main(&args),
+        "damage" => damage::main(&args),
         "ledger" => ledger::main(&args),
         "extract" => extract(),
         _ => {

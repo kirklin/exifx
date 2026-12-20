@@ -11,6 +11,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask synth` | all tags found in files that are generated from the tag tables |
+| `cargo xtask damage` | all tags found in damaged files; also finds crashes, hangs and excessive use of memory |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 
@@ -189,3 +190,16 @@ the files. The command line is tested with some of them by `cargo xtask conform 
 `Media.pm` and `Formats.pm` (other formats) for the structure of the data and those in `Gen.pm`
 for the values. With `--coverage` it lists the definitions that ExifTool finds in none of the
 files. The files are only made again if one of these scripts changes.
+
+## Damaged files: `damage`
+
+This test makes copies of the test images and of the generated files with errors that are always
+the same: cut off, single bytes or numbers changed, blocks removed, repeated or overwritten.
+Both programs have to find the same tags and warnings in them. A file for which exifx crashes,
+takes more than 30 seconds or uses more than 512 MB is listed at the end of the report.
+
+```sh
+cargo xtask damage                         # everything
+cargo xtask damage --images -f Canon       # copies of some of the test images
+cargo xtask damage -f PNG.png/03 -n 50     # one copy
+```
