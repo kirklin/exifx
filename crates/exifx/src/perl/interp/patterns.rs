@@ -17,12 +17,26 @@ const SUBST: &str = "substitution (s///)";
 pub(super) struct Position {
     /// Identifies the variable.
     owner: (usize, PStr),
+    /// The variable itself, so that its address isn't used for another one.
+    place: Place,
     /// The string that was matched. The position isn't valid any more if the variable has
     /// another value.
     text: PStr,
     pos: usize,
     /// The last match was empty, so the next one can't be empty at the same position.
     empty: bool,
+}
+
+impl Position {
+    /// Does anything else still refer to the variable?
+    fn is_used(&self) -> bool {
+        match &self.place {
+            Place::Cell(c) => Rc::strong_count(c) > 1,
+            Place::Index(a, _) => Rc::strong_count(a) > 1,
+            Place::Key(Sv::Hash(h), _) => Rc::strong_count(h) > 1,
+            _ => true,
+        }
+    }
 }
 
 /// The variable at a place.
@@ -53,11 +67,35 @@ impl Interp<'_> {
         self.positions.get_mut(i)
     }
 
+    /// A variable gets another value, so it has no position any more.
+    pub(super) fn forget_position(&mut self, p: &Place) {
+        if !self.positions.is_empty() {
+            self.save_position(p, &PStr::EMPTY, None);
+        }
+    }
+
+    /// Where the next match of `m//g` starts, and whether the last one was empty.
+    fn next_position(&mut self, m: &Match, p: &Place, text: &PStr) -> (usize, bool) {
+        let known = match p {
+            Place::Const(_) => m.constant.borrow().as_ref().filter(|(old, _)| old == text).map(|(_, pos)| *pos),
+            _ => self.find_position(p, text).map(|x| (x.pos, x.empty)),
+        };
+        known.unwrap_or_default()
+    }
+
+    /// Remember where the next match starts.
+    fn keep_position(&mut self, m: &Match, p: &Place, text: &PStr, new: Option<(usize, bool)>) {
+        match p {
+            Place::Const(_) => *m.constant.borrow_mut() = new.map(|pos| (text.clone(), pos)),
+            _ => self.save_position(p, text, new),
+        }
+    }
+
     fn save_position(&mut self, p: &Place, text: &PStr, new: Option<(usize, bool)>) {
         let Some(owner) = owner(p) else { return };
-        self.positions.retain(|x| x.owner != owner);
+        self.positions.retain(|x| x.owner != owner && x.is_used());
         if let Some((pos, empty)) = new {
-            self.positions.push(Position { owner, text: text.clone(), pos, empty });
+            self.positions.push(Position { owner, place: p.clone(), text: text.clone(), pos, empty });
         }
     }
 
@@ -210,16 +248,16 @@ impl Interp<'_> {
             self.set_matched(&text, &c, &r);
             return Ok(Sv::bool(true));
         };
-        let (pos, empty) = self.find_position(&place, &text).map_or((0, false), |p| (p.pos, p.empty));
+        let (pos, empty) = self.next_position(m, &place, &text);
         match r.next_match(&text, pos, empty) {
             Some(c) => {
-                self.save_position(&place, &text, Some((c.end(), c.zero_length())));
+                self.keep_position(m, &place, &text, Some((c.end(), c.zero_length())));
                 self.set_matched(&text, &c, &r);
                 Ok(Sv::bool(true))
             }
             None => {
                 if !m.keep_pos {
-                    self.save_position(&place, &text, None);
+                    self.keep_position(m, &place, &text, None);
                 }
                 Ok(Sv::bool(false))
             }
@@ -241,7 +279,7 @@ impl Interp<'_> {
             }
             return Ok(());
         };
-        let (mut pos, mut empty) = self.find_position(&place, &text).map_or((0, false), |p| (p.pos, p.empty));
+        let (mut pos, mut empty) = self.next_position(m, &place, &text);
         let mut last = None;
         while let Some(c) = r.next_match(&text, pos, empty) {
             if c.len() == 1 {
@@ -255,7 +293,7 @@ impl Interp<'_> {
         if let Some(c) = &last {
             self.set_matched(&text, c, &r);
         }
-        self.save_position(&place, &text, if m.keep_pos { last.map(|_| (pos, empty)) } else { None });
+        self.keep_position(m, &place, &text, if m.keep_pos { last.map(|_| (pos, empty)) } else { None });
         Ok(())
     }
 

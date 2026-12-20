@@ -35,6 +35,8 @@ pub(in crate::perl) enum Place {
     Errno,
     /// A value that isn't a variable.
     Temp(Sv),
+    /// A constant. (It has a position for `m//g` like a variable.)
+    Const(Sv),
 }
 
 impl Place {
@@ -548,9 +550,31 @@ impl Interp<'_> {
                 Place::Vec(Box::new(p), index.max(0) as usize, bits.max(1) as usize)
             }
             Expr::Func(Func::Pos, args) => Place::Pos(Box::new(self.place(&args[0])?)),
-            Expr::Group(_) | Expr::Special(_) | Expr::Const(_) => Place::Temp(self.scalar(e)?),
+            Expr::Const(v) => Place::Const(v.clone()),
+            Expr::Logic(op, l) => return self.deciding_operand(*op, l),
             _ => Place::Temp(self.scalar(e)?),
         })
+    }
+
+    /// The operand that is the result of `a || b || c` etc.
+    fn deciding_operand(&mut self, op: Logic, operands: &[Expr]) -> R<Place> {
+        let mut place = Place::Temp(Sv::Undef);
+        for (i, e) in operands.iter().enumerate() {
+            place = self.place(e)?;
+            if i + 1 == operands.len() {
+                break;
+            }
+            let v = self.load(&place)?;
+            let decides = match op {
+                Logic::And => !v.truthy(),
+                Logic::Or => v.truthy(),
+                Logic::Defined => v.is_defined(),
+            };
+            if decides {
+                break;
+            }
+        }
+        Ok(place)
     }
 
     /// The value at a place.
@@ -577,12 +601,13 @@ impl Interp<'_> {
             Place::Pos(p) => self.position(p)?.into(),
             Place::Glob(g) => Sv::Glob(g.clone()),
             Place::Errno => crate::perl::io::errno(),
-            Place::Temp(v) => v.clone(),
+            Place::Temp(v) | Place::Const(v) => v.clone(),
         })
     }
 
     /// Assign a value to a place.
     pub(super) fn store(&mut self, p: &Place, v: Sv) -> R<()> {
+        self.forget_position(p);
         match p {
             Place::Cell(c) => *c.borrow_mut() = v,
             Place::Index(array, i) => {
@@ -630,7 +655,7 @@ impl Interp<'_> {
             Place::Pos(p) => self.set_position(p, &v)?,
             Place::Glob(g) => self.assign_glob(g, &v)?,
             Place::Errno => crate::perl::io::set_errno(v.to_int() as i32),
-            Place::Temp(_) => return Err(self.die("Modification of a read-only value attempted")),
+            Place::Temp(_) | Place::Const(..) => return Err(self.die("Modification of a read-only value attempted")),
         }
         Ok(())
     }

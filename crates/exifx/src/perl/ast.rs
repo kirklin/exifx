@@ -454,6 +454,8 @@ pub struct Match {
     pub global: bool,
     /// Modifier `c`: keep the position after a match that failed.
     pub keep_pos: bool,
+    /// The target if it is a constant, and where the next match starts in it.
+    pub constant: RefCell<Option<(PStr, (usize, bool))>>,
 }
 
 pub struct Subst {

@@ -10,7 +10,7 @@ impl Interp<'_> {
     /// `$x = $v`
     pub(super) fn assign(&mut self, target: &Expr, v: Sv) -> R<()> {
         match target {
-            Expr::Lex(s) => {
+            Expr::Lex(s) if self.positions.is_empty() => {
                 if let Sv::Ref(c) = self.pad(*s) {
                     // (the old value is dropped after the variable has the new one)
                     let old = std::mem::replace(&mut *c.borrow_mut(), v);

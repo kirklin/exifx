@@ -10,7 +10,7 @@ use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
 use crate::perl::{num, prototypes, CodeRef, PStr, Sv};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Precedence of operators, from low to high.
@@ -573,7 +573,8 @@ impl Parser<'_> {
             // the pattern is the value of an expression
             other => {
                 let pattern = Pattern::from_value(scalar(other));
-                Expr::Match(Box::new(Match { target: Some(target), pattern, global: false, keep_pos: false }))
+                let constant = RefCell::default();
+                Expr::Match(Box::new(Match { target: Some(target), pattern, global: false, keep_pos: false, constant }))
             }
         })
     }
@@ -1420,6 +1421,7 @@ impl Parser<'_> {
             pattern,
             global: flags.contains('g'),
             keep_pos: flags.contains('c'),
+            constant: RefCell::default(),
         })))
     }
 

@@ -351,7 +351,7 @@ impl Interp<'_> {
             return Ok(g);
         }
         let g = symtab::anonymous();
-        if !matches!(place, Place::Temp(_)) {
+        if !matches!(place, Place::Temp(_) | Place::Const(..)) {
             self.store(&place, Sv::new_ref(Sv::Glob(g.clone())))?;
         }
         Ok(g)
