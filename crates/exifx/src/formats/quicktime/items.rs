@@ -15,7 +15,7 @@ use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::zlib::{inflate, Wrap};
-use crate::perl::{warn, CodeRef, PStr, Sv};
+use crate::perl::{num, warn, CodeRef, PStr, Sv};
 use crate::{pdata, psprintf, rx};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -266,6 +266,13 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
         let primary = if primary != 0 && primary == id { " (PrimaryItem)" } else { "" };
         let start = format!("{}  Item {}: Type=", et.indent, id_text(id));
         et.vprint(1, psprintf!("%s%s Name=%s ContentType=%s%s\n", start, kind, name, mime, primary));
+    }
+    // (entries of an unknown version have no ID, and the messages of Perl about this are shown)
+    if !et.get("LastItemID").is_defined() {
+        num::warn_undef_var("$$et{\"LastItemID\"}", "numeric gt (>)");
+    }
+    if id == NO_ID {
+        num::warn_undef_var("$id", "numeric gt (>)");
     }
     if id.max(0) <= et.int("LastItemID") {
         et.warn("Item info entries are out of order");

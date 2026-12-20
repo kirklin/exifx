@@ -779,7 +779,7 @@ fn write_jpeg(
             out_file: Some(new_jpeg.clone()),
             ..DirInfo::from_raf(&Raf::from_data(jpeg))
         };
-        let ok = et.call_process_sub("Image::ExifTool::WriteJPEG", &mut dir) == 1;
+        let ok = et.write_jpeg(&mut dir) == 1;
         et.vprint(0, "----------------------------\n");
         if changed != et.w.changed {
             // generate new jbrd from this JPEG and write jbrd/Exif/xml boxes
