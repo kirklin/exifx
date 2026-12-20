@@ -1152,9 +1152,11 @@ mod tests {
                 for (i, _) in text.match_indices("table(\"") {
                     let before = text[..i].chars().next_back().unwrap_or(' ');
                     let name = text[i + 7..].split('"').next().unwrap();
-                    if !before.is_alphanumeric() && before != '_' && text[i + 7 + name.len()..].starts_with("\")") {
-                        table(name);
+                    if before.is_alphanumeric() || before == '_' || !text[i + 7 + name.len()..].starts_with("\")") {
+                        continue;
                     }
+                    // (the full name is used for sub-directories: SubDir::table)
+                    table(name.strip_prefix("Image::ExifTool::").filter(|_| before == ':').unwrap_or(name));
                 }
             }
         }
