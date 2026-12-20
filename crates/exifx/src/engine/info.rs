@@ -741,9 +741,10 @@ impl ExifTool {
         order(a).total_cmp(&order(b)).then_with(|| a.cmp(b))
     }
 
-    /// Keys of all tags that have a value, in the order they were found (`keys %{$$self{VALUE}}`).
+    /// Keys of all tags in the order they were found (`keys %{$$self{VALUE}}`), including the
+    /// few that were found without a value.
     pub fn all_keys(&self) -> Vec<PStr> {
-        let mut keys: Vec<PStr> = self.value.iter().filter(|(_, v)| v.is_defined()).map(|(k, _)| k.clone()).collect();
+        let mut keys: Vec<PStr> = self.value.keys().cloned().collect();
         keys.sort_by(|a, b| self.cmp_file_order(a, b));
         keys
     }
@@ -1137,7 +1138,12 @@ impl ExifTool {
             let has_group = group.is_some() || all_groups;
             let mut wild = false;
             let mut matches: Vec<PStr> = Vec::new();
-            if !dups && keys.contains(&req) {
+            let is_defined = |values: &FxHashMap<PStr, Sv>| values.get(&req).is_some_and(Sv::is_defined);
+            let exists = match &alt {
+                Some(h) => is_defined(&h.0.borrow().value),
+                None => is_defined(&self.value),
+            };
+            if !dups && exists {
                 matches.push(tag.clone());
             } else if is_all(&tag) {
                 // tag name of '*' or 'all' matches all tags
