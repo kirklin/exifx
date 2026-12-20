@@ -241,3 +241,36 @@ cat > a.xmp <<EOF
 </rdf:RDF></x:xmpmeta>
 EOF
 exiftool -validate -warning -a -XMP:all a.xmp; echo $?
+
+### xmp-prefix-like-a-table-key
+# (the table of all namespaces also has a key with this name, which isn't a namespace)
+cat > a.xmp <<'EOF'
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:GROUPS='http://foo.org/' GROUPS:Format='a'>
+ <GROUPS:List><rdf:Bag><rdf:li>a</rdf:li><rdf:li>b</rdf:li></rdf:Bag></GROUPS:List>
+ <GROUPS:Struct rdf:parseType='Resource'><GROUPS:Field>1</GROUPS:Field></GROUPS:Struct>
+</rdf:Description></rdf:RDF></x:xmpmeta>
+EOF
+exiftool -a -G1 -s -XMP:all a.xmp
+exiftool -struct -j -XMP:all a.xmp
+exiftool -if 1 -XMP:all a.xmp; echo $?
+
+### xmp-validate-boolean-values
+# (binary values are validated, too)
+n=0
+while read -r type value; do
+  n=$((n+1)); cat > $n.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:xmpRights='http://ns.adobe.com/xap/1.0/rights/'>
+<xmpRights:Marked rdf:datatype='$type'>$value</xmpRights:Marked></rdf:Description></rdf:RDF></x:xmpmeta>
+EOF
+  exiftool -validate -warning -a -Marked $n.xmp
+done <<'EOF'
+base64 VHJ1ZQ==
+base64 AAEC
+base64 dHJ1ZQ==
+text True
+text true
+text xFalse
+text yes
+EOF

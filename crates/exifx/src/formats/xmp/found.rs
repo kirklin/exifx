@@ -119,10 +119,12 @@ impl Property<'_> {
     fn find_table(&mut self, et: &mut ExifTool) -> bool {
         let has_ns = self.ns.truthy();
         let mut name = None;
-        if let Some(info) = self.table.entry(&self.ns) {
-            name = info.single().and_then(|t| t.sub_dir()?.tag_table.clone());
+        // (the groups of the table are found, too, if a namespace has this name)
+        let info = self.table.entry(&self.ns);
+        if info.is_some() || self.ns == "GROUPS" {
+            name = info.and_then(|i| i.single()?.sub_dir()?.tag_table.clone());
             if name.is_none() {
-                warn(format!("Missing TagTable for {}!\n", self.tag));
+                warn([b"Missing TagTable for ", &self.tag[..], b"!\n"].concat());
             }
         } else if self.props.first().is_some_and(|p| *p == "svg:svg") {
             if !has_ns {
@@ -354,7 +356,8 @@ impl Property<'_> {
         let mut val = val;
         let mut rational = None;
         let is_format = |f: &str| format.as_ref().is_some_and(|x| *x == f);
-        if let (Sv::Str(s), true) = (&raw, format.is_some() || auto) {
+        let has_format = format.is_some() || auto;
+        if let (Sv::Str(s), true) = (&raw, has_format) {
             let number = if auto || is_format("rational") { convert_rational(s) } else { None };
             if let Some(n) = number {
                 val = n;
@@ -370,6 +373,9 @@ impl Property<'_> {
                     info.set_print_conv(Some(Conv::expr("$self->ConvertDateTime($val)")));
                 }
             }
+        }
+        if has_format {
+            // (this includes the references to binary values)
             if is_format("boolean") && et.xmp().validate.is_some() {
                 self.validate_boolean(et, info, &val.to_pstr());
             }

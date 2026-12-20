@@ -183,10 +183,19 @@ pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
     let zone = match (to_local, keep_utc) {
         (false, _) => String::new(),
         (true, true) => "Z".into(),
-        (true, false) => time_zone_of(&tm.unwrap_or_default(), &seconds),
+        (true, false) => {
+            let zone = time_zone_of(&tm.unwrap_or_default(), &seconds);
+            if tm.is_none() {
+                let ops = ["multiplication (*)", "addition (+)", "multiplication (*)", "addition (+)"];
+                ops.into_iter().chain(["numeric ne (!=)"; 2]).for_each(warn_undef);
+            }
+            zone
+        }
     };
     if tm.is_none() {
-        warn_undef("sprintf");
+        // (the time is out of range, so all fields are undefined)
+        ["$tm[5]", "$tm[4]"].into_iter().for_each(|v| warn_undef_var(v, "addition (+)"));
+        (0..4).for_each(|_| warn_undef("sprintf"));
     }
     let mut date = exif_date(&tm.unwrap_or_default()).into_bytes();
     date.extend_from_slice(decimals);

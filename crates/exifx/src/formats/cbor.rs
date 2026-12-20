@@ -14,6 +14,8 @@ use crate::engine::verbose::{hex_dump, DumpOpts};
 use crate::engine::ExifTool;
 use crate::pdata;
 use crate::perl::{self, num, Hv, PStr, Sv};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 crate::subs! { "Image::ExifTool::CBOR" =>
     Process ProcessCBOR = process_cbor;
@@ -150,7 +152,7 @@ impl Reader<'_> {
                 et.indent += "  ";
                 self.dump(et, start, pos, "", 0);
                 let list;
-                (list, pos) = self.read_list(et, pos, num.to_num(), kind == 5)?;
+                (list, pos) = self.read_list(et, pos, num, kind == 5)?;
                 dump_start = pos;
                 et.indent = indent;
                 if kind == 5 {
@@ -208,45 +210,53 @@ impl Reader<'_> {
         Ok((Some(text.into()), pos)) // return concatenated byte/text string
     }
 
-    /// Read `count` values, or up to the terminator if it is negative.
+    /// Read `num` values or pairs of them, or up to the terminator if it is negative.
     fn read_list(
         &mut self,
         et: &mut ExifTool,
         mut pos: i64,
-        count: f64,
+        mut num: Sv,
         is_hash: bool,
     ) -> Result<(Vec<Sv>, i64), String> {
         let mut list = Vec::new();
-        let count = if is_hash { count * 2.0 } else { count };
-        while count < 0.0 || (list.len() as f64) < count {
-            let index = if is_hash { list.len() / 2 } else { list.len() };
+        let mut index = 0;
+        if is_hash {
+            num = num::mul(&num, &Sv::Int(2));
+        }
+        while num.truthy() {
             let mut pre = format!("{index}) ");
-            if is_hash && list.len() % 2 != 0 {
+            // (a huge number of values is odd, and doesn't get smaller)
+            if !is_hash {
+                index += 1;
+            } else if matches!(num, Sv::Num(_)) || num.to_int() & 1 != 0 {
                 pre = " ".repeat(pre.len()); // (value of a pair)
+                index += 1;
             }
             et.state::<State>().pre = Some(pre);
             let val;
             (val, pos) = self.read(et, pos)?;
             match val {
                 Some(v) => list.push(v),
-                None if count < 0.0 => break,
+                None if num.to_num() < 0.0 => break,
                 None => return Err("Unexpected list terminator".into()),
             }
+            num = num::dec(&num);
         }
         Ok((list, pos))
     }
 }
 
-/// Make a hash from a list of keys and values. The order of the keys is saved in it.
+/// Make a hash from a list of keys and values. The order of the keys is saved in it, unless one of
+/// them has the same name.
 fn to_hash(list: Vec<Sv>) -> Sv {
     let mut hash = Hv::new();
-    let mut keys = Vec::new();
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    hash.insert("_ordered_keys_".into(), Sv::Array(keys.clone()));
     let mut items = list.into_iter();
     while let (Some(key), Some(val)) = (items.next(), items.next()) {
         hash.insert(key.to_pstr(), val);
-        keys.push(key);
+        keys.borrow_mut().push(key);
     }
-    hash.insert("_ordered_keys_".into(), Sv::list(keys));
     Sv::hash(hash)
 }
 

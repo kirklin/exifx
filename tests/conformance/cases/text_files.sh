@@ -57,3 +57,46 @@ for data in '\xa2\x61a\xf9\x3c\0\x61b\xf9\0\1' '\xa2\x61a\xe3\x61b\1' '\xff\xa1\
   exiftool -v2 $n.c2pa | grep CBOR -A9
   exiftool -if 1 -filetype $n.c2pa; echo $?
 done
+
+### cbor-names-of-fields
+# (the file has its own list of the names, and one of them doesn't exist; keys can also be numbers)
+cat > box.pl <<'EOF'
+sub box { pack("N", 8 + length $_[1]) . $_[0] . $_[1] }
+my $id = pack("H*", "00110010800000aa00389b71");
+my $data = eval qq("$ARGV[0]");
+print box("jumb", box("jumd", "c2pa$id\3c2pa\0") . box("jumb", box("jumd", "cbor$id\3part\0") . box("cbor", $data)));
+EOF
+fields='\xa2\x61a\1\x6e_ordered_keys_\x83\x61a\x62id\x64gone'
+perl box.pl '\xa1\x61k\x82\x61x'"$fields" > 1.c2pa
+perl box.pl '\xa1\x61k'"$fields" > 2.c2pa
+perl box.pl '\xa4\5\x61a\x20\x61b\xf5\x61c\xc1\1\x61d' > 3.c2pa
+perl box.pl '\xbb\x80\0\0\0\0\0\0\0\x61a\1\x61b\2' > 4.c2pa
+for f in 1 2 3 4; do
+  for o in -s -j -php -X '-X -E' '-X -L' '-j -b' '-php -b' '-j -H' '-j -api StructFormat=JSONQ' -E -h -csv -v2; do
+    echo "== $o"; exiftool -struct -a $o -CBOR:all -warning $f.c2pa | grep -v 'File[A-Za-z]*Date' | sed 's/(0x[0-9a-f]*)/(address)/'
+  done
+  exiftool -if 1 -struct -j -CBOR:all $f.c2pa; echo $?
+done
+
+### dates-out-of-range
+# (Perl gives several warnings for them)
+cat > a.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>a</key><date>x</date></dict></plist>
+EOF
+perl -e 'print "bplist00\xd2\1\2\3\4\x51a\x51b\x33", pack("d>", 1e300), "\x33", pack("d>", -1e300), "\x08\x0d\x0f\x11\x1a", "\0" x 6,
+  pack("CCx4Nx4Nx4N", 1, 1, 5, 0, 35)' > b.plist
+exiftool -a -s -PLIST:all -warning a.plist b.plist
+exiftool -a -s -n -PLIST:all -api KeepUTCTime b.plist
+exiftool -p '${filesize#;$_=ConvertUnixTime(1e300)}|${filesize#;$_=ConvertUnixTime(1e300,1)}|${filesize#;$_=ConvertUnixTime(-1e300,1,3)}' b.plist
+
+### flif-cut-in-a-size
+printf 'FLIF31\x0f\x0feXmp\x82' > 1.flif; printf 'FLIF31\x0f\x0fiabc\x82' > 2.flif; printf 'FLIF31\x0f\x0fiCCP' > 3.flif
+for f in 1 2 3; do
+  exiftool -a -G1 -s -FLIF:all -warning $f.flif
+  exiftool -v3 $f.flif | grep -v 'File[A-Za-z]*Date'
+  exiftool -a -G1 -s -FLIF:all -warning - < $f.flif
+  cat $f.flif | exiftool -v3 - | grep -v 'File[A-Za-z]*Date'
+  exiftool -xmp:title=x -o $f.out.flif $f.flif; echo $?
+done

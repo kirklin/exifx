@@ -3,12 +3,12 @@
 
 use super::postscript::get_input_record_separator;
 use super::xmp::{escape_xml, unescape_with, unescape_xml};
-use crate::engine::charset::{push_utf8, unpack_utf8};
+use crate::engine::charset::{self, push_utf8, unpack_utf8, TextOrder};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{self, PStr, Sv};
 use crate::{groups, pdata, rx, taginfo};
 use crate::pcat;
 use rustc_hash::FxHashMap;
@@ -17,11 +17,18 @@ use std::sync::OnceLock;
 crate::subs! { "Image::ExifTool::HTML" =>
     Process ProcessHTML = |et, dir, _| process_html(et, dir);
     Val SetHTMLCharset = set_html_charset;
-    Val EscapeHTML = |_, a| escape_html(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
-    Val UnescapeHTML = |_, a| {
-        let enc = a.get(1).filter(|e| e.truthy()).map(|e| e.to_pstr().to_text().into_owned());
-        unescape_html_as(&a.first().map(Sv::to_pstr).unwrap_or_default(), enc.as_deref()).into()
-    };
+    Val EscapeHTML = |_, a| escape_html_as(&text(a), charset(a).as_deref()).into();
+    Val UnescapeHTML = |_, a| unescape_html_as(&text(a), charset(a).as_deref()).into();
+}
+
+/// First argument of a function: the text.
+fn text(args: &[Sv]) -> PStr {
+    args.first().map(Sv::to_pstr).unwrap_or_default()
+}
+
+/// Second argument of a function: the character set of the text, if it is given.
+fn charset(args: &[Sv]) -> Option<String> {
+    args.get(1).filter(|e| e.truthy()).map(|e| e.to_pstr().to_text().into_owned())
 }
 
 /// Set HTMLCharset member based on content type. Returns the original string.
@@ -50,18 +57,34 @@ fn entity_name(num: u32) -> Option<&'static str> {
 
 /// `EscapeHTML($str)`: escape any special characters for HTML, which includes everything that
 /// isn't ASCII.
+pub fn escape_html(s: &PStr) -> PStr {
+    escape_html_as(s, None)
+}
+
+/// `EscapeHTML($str, $enc)`: escape a string in the given character set (UTF-8 by default).
 ///
 /// @perl Image::ExifTool::HTML::EscapeHTML
-/// @perl Image::ExifTool::HTML::EscapeChar
-pub fn escape_html(s: &PStr) -> PStr {
+pub fn escape_html_as(s: &PStr, enc: Option<&str>) -> PStr {
     // escape XML characters
     let s = escape_xml(s);
     if s.is_ascii() {
         return s;
     }
-    // escape any non-ascii characters for HTML
+    let Some(enc) = enc.filter(|e| *e != "UTF8") else { return escape_wide(&s) };
+    let order = TextOrder::Current;
+    let convert = || {
+        let utf8 = charset::convert(&s, enc, order, "UTF8", order);
+        charset::convert(&escape_wide(&utf8), "UTF8", order, enc, order)
+    };
+    perl::collect_warnings(convert).0
+}
+
+/// Escape any non-ASCII characters for HTML.
+///
+/// @perl Image::ExifTool::HTML::EscapeChar
+fn escape_wide(s: &[u8]) -> PStr {
     let mut out = Vec::with_capacity(s.len() + 16);
-    let mut rest = &s[..];
+    let mut rest = s;
     while let Some((&b, next)) = rest.split_first() {
         // (only the first character is used if there are too many continuation bytes)
         let extra = next.iter().take_while(|b| matches!(b, 0x80..=0xbf)).count();

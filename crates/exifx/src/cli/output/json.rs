@@ -7,6 +7,7 @@ use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
+use crate::perl::num::{warn_undef, warn_undef_var};
 use crate::perl::{self, Hv, PStr, Sv};
 
 /// Delimiters of the two formats.
@@ -126,19 +127,53 @@ impl Command {
                     let name = self.escape_json(key, Quoting { numbers: true, ..quote });
                     out.extend(cat!["\n", indent, "  ", name, s.separator, " "]);
                     let v = h.get(key).unwrap_or(&Sv::Undef);
-                    // hack to force decimal id's to be printed as strings with -H
-                    if self.show_id == Some(IdFormat::Hex) && *key == "id" && is_decimal(&v.to_pstr()) {
-                        out.extend(cat!["\"", v.to_pstr(), "\""]);
-                    } else {
-                        self.format_json(out, v, &format!("{indent}  "), quote);
+                    if self.show_id == Some(IdFormat::Hex) && *key == "id" {
+                        if v.is_undef() {
+                            warn_undef("pattern match (m//)");
+                        }
+                        // hack to force decimal id's to be printed as strings with -H
+                        if is_decimal(&v.to_pstr()) {
+                            out.extend(cat!["\"", v.to_pstr(), "\""]);
+                            continue;
+                        }
                     }
+                    self.format_json(out, v, &format!("{indent}  "), quote);
                 }
                 out.extend(cat!["\n", indent, s.close]);
             }
             // (note: binary data should have already been converted)
             v if v.is_ref() => out.extend(b"\"<err>\""),
-            v => out.extend(self.escape_json(&v.to_pstr(), quote)),
+            v => {
+                if v.is_undef() {
+                    self.warn_undefined(quote);
+                }
+                out.extend(self.escape_json(&v.to_pstr(), quote));
+            }
         }
+    }
+
+    /// The messages of Perl if an undefined value is escaped. (The list of the keys of a structure
+    /// can contain names that don't exist.)
+    fn warn_undefined(&self, quote: Quoting) {
+        let is_php = self.json == Some(Json::Php);
+        let mut ops = Vec::new();
+        if !quote.numbers {
+            ops.extend(["$str|pattern match (m//)"; 2]);
+        }
+        if !is_php && self.binary != Binary::Off {
+            ops.extend(["|scalar assignment", "|pattern match (m//)"]);
+        }
+        ops.push("$str|substitution (s///)");
+        if is_php {
+            ops.extend((0..if quote.is_binary { 2 } else { 3 }).map(|_| "$str|substitution (s///)"));
+        } else {
+            ops.extend(["$str|transliteration (tr///)", "$str|substitution (s///)"]);
+            if self.alt_charset.is_none() {
+                ops.extend(["|scalar assignment", "|pattern match (m//)"]);
+            }
+        }
+        ops.push("$str|concatenation (.) or string");
+        ops.iter().filter_map(|op| op.split_once('|')).for_each(|(name, op)| warn_undef_var(name, op));
     }
 }
 

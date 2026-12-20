@@ -4,10 +4,11 @@
 use super::{is_equal, is_true, Printer, Tag};
 use crate::cli::bytes::cat;
 use crate::cli::state::Command;
-use crate::engine::charset::{self, fix_utf8, is_utf8, TextOrder};
+use crate::engine::charset::{fix_utf8, is_utf8};
 use crate::engine::value::{ordered_keys, ValueType};
-use crate::formats::html::escape_html;
+use crate::formats::html::escape_html_as;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
+use crate::perl::num::{warn_undef, warn_undef_var};
 use crate::perl::{self, PStr, Sv};
 use indexmap::IndexMap;
 
@@ -45,10 +46,7 @@ impl Command {
 
     /// Escape characters for HTML, in the character set of the output.
     fn escape_html(&self, s: &PStr) -> PStr {
-        let Some(set) = &self.alt_charset else { return escape_html(s) };
-        let set = set.to_text();
-        let utf8 = charset::convert(s, &set, TextOrder::Current, "UTF8", TextOrder::Current);
-        charset::convert(&escape_html(&utf8), "UTF8", TextOrder::Current, &set, TextOrder::Current)
+        escape_html_as(s, self.alt_charset.as_ref().map(PStr::to_text).as_deref())
     }
 
     /// Encode a string for XML. Binary data is encoded as base64. Returns the URI of the
@@ -101,6 +99,19 @@ impl Command {
                 }
                 out.extend(cat!["\n", indent]);
                 out
+            }
+            Sv::Undef => {
+                // (the list of the keys of a structure can contain names that don't exist)
+                warn_undef("pattern match (m//)");
+                if self.alt_charset.is_none() {
+                    ["scalar assignment", "pattern match (m//)"].into_iter().for_each(warn_undef);
+                }
+                warn_undef_var("$str", "substitution (s///)");
+                if self.escape_html {
+                    warn_undef_var("$str", "pattern match (m//)");
+                }
+                warn_undef_var("$val", "concatenation (.) or string");
+                b">".to_vec()
             }
             // (note: binary data should have already been converted)
             v => match self.encode_xml(&v.to_pstr()) {

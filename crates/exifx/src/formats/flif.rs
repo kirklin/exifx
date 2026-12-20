@@ -10,6 +10,7 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::pdata;
 use crate::perl::eval::Vars;
+use crate::perl::num::warn_undef_var;
 use crate::perl::zlib::{raw_deflate, raw_inflate};
 use crate::perl::{PStr, Sv};
 use crate::write::writer::copy_block;
@@ -97,9 +98,17 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         }
         let size = get_var_int(&raf);
         let text = size.map_or(String::new(), |n| n.to_string());
+        if size.is_none() && et.options.verbose.truthy() {
+            warn_undef_var("$size", "concatenation (.) or string");
+        }
         et.vprint(0, [b"FLIF ", &tag[..], format!(" ({text} bytes):\n").as_bytes()].concat());
+        let is_known = table.contains(&tag);
+        let has_size = size.is_some();
+        if !has_size {
+            warn_no_size(is_known, raf.is_mem() || raf.is_pipe());
+        }
         let size = size.map_or(0, |n| n as i64);
-        if !table.contains(&tag) {
+        if !is_known {
             if !raf.seek(size, 1) {
                 et.warn("Seek error");
                 break;
@@ -111,6 +120,9 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             break;
         };
         if et.verbose() > 2 {
+            if !has_size {
+                warn_undef_var("$size", "subtraction (-)");
+            }
             et.verbose_dump(&buff, DumpOpts { addr: Some(raf.tell() - size), ..DumpOpts::default() });
         }
         // inflate the compressed data
@@ -122,6 +134,25 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         et.handle_tag_with(table, &tag, &data, parms);
     }
     1
+}
+
+/// The messages of Perl if a chunk without a valid size is read or skipped.
+fn warn_no_size(is_read: bool, is_buffered: bool) {
+    let messages: &[(&str, &str)] = match (is_read, is_buffered) {
+        (true, false) => &[("$len", "bitwise and (&)"), ("$len", "read"), ("$size", "numeric eq (==)")],
+        (true, true) => &[
+            ("$len", "bitwise and (&)"),
+            ("$len", "addition (+)"),
+            ("$len", "numeric le (<=)"),
+            ("$rtnVal", "substr"),
+            ("$rtnVal", "addition (+)"),
+            ("$size", "numeric eq (==)"),
+            ("", "numeric eq (==)"),
+        ],
+        (false, false) => &[("$num", "seek")],
+        (false, true) => &[("$num", "addition (+)")],
+    };
+    messages.iter().for_each(|(name, op)| warn_undef_var(name, op));
 }
 
 /// Rewrite a FLIF image with the new metadata. Returns -1 if there was a write error.
@@ -168,9 +199,14 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
         if tag[0] < b' ' {
             break tag;
         }
-        let size = get_var_int(raf).unwrap_or(0); // read the data size
+        let size = get_var_int(raf); // read the data size
+        let has_size = size.is_some();
+        let size = size.unwrap_or(0);
         match edited_directory(et, table, &tag) {
             Some((info, sub)) => {
+                if !has_size {
+                    warn_no_size(true, raf.is_mem() || raf.is_pipe());
+                }
                 let Some(buff) = raf.read_exact(size as i64) else {
                     et.error(format!("Truncated FLIF {tag} chunk"));
                     return Ok(());
@@ -181,6 +217,10 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
                 done.push(tag); // prevent adding this back again later
             }
             None => {
+                if !has_size {
+                    ["bitwise and (&)", "right bitshift (>>)"].into_iter().for_each(|op| warn_undef_var("$val", op));
+                    warn_undef_var("$size", "numeric gt (>)");
+                }
                 put(out, &[&tag[..], &set_var_int(size)].concat())?;
                 copy_block(raf, out, size as i64).map_err(|_| WriteError)?;
             }

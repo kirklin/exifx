@@ -7,6 +7,7 @@ use super::tag::{Conv, Expr, TagRef};
 use super::{globals, Escape, ExifTool};
 use crate::data::{Kind, Node};
 use crate::perl::eval::{self, Vars};
+use crate::perl::num::warn_undef_var;
 use crate::perl::{CodeRef, HashRef, Hv, PStr, Sv};
 
 /// Which form of a value [`ExifTool::get_value`] returns.
@@ -186,7 +187,7 @@ impl ExifTool {
             ValueType::ValueConv => &[Stage::ValueConv],
             _ => &[Stage::ValueConv, Stage::PrintConv],
         };
-        let v = self.convert(&tag.name(), tag, raw, stages).map_or(Sv::Undef, |b| b.1);
+        let Some((_, v)) = self.convert(&tag.name(), tag, raw, stages) else { return Sv::Undef };
         let v = self.escape_and_filter(v, ty);
         self.join_list(v, ty)
     }
@@ -256,13 +257,10 @@ impl ExifTool {
             (ValueType::ValueConv, None) => self.convert(key, &info, raw, &[Stage::ValueConv]).map(|b| b.1),
             (_, None) => self.convert(key, &info, raw, &[Stage::ValueConv, Stage::PrintConv]).map(|b| b.1),
         };
-        self.escape_and_filter(v.unwrap_or_default(), ty)
+        v.map_or(Sv::Undef, |v| self.escape_and_filter(v, ty))
     }
 
     fn escape_and_filter(&mut self, mut v: Sv, ty: ValueType) -> Sv {
-        if v.is_undef() {
-            return v;
-        }
         // escape value if necessary
         if let Some(e) = self.escape_proc {
             do_escape(&mut v, e);
@@ -711,6 +709,12 @@ pub fn do_escape(val: &mut Sv, how: Escape) {
         Sv::Str(s) => *s = escape(s, how),
         Sv::Array(a) => a.borrow_mut().iter_mut().for_each(|v| do_escape(v, how)),
         Sv::Hash(h) => h.borrow_mut().values_mut().for_each(|v| do_escape(v, how)),
+        Sv::Undef => {
+            warn_undef_var("$str", "substitution (s///)");
+            if matches!(how, Escape::Html) {
+                warn_undef_var("$str", "pattern match (m//)");
+            }
+        }
         _ => {} // (numbers don't have any characters to escape)
     }
 }
