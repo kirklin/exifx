@@ -137,7 +137,7 @@ pub fn full_escape_xml(s: &PStr) -> PStr {
     if out.iter().any(|&b| b < 0x20) || charset::is_utf8(&out, false) < 0 {
         let mut esc = Vec::with_capacity(out.len() + 16);
         for b in out {
-            if b < 0x20 || b > 0x7e {
+            if !(0x20..=0x7e).contains(&b) {
                 esc.extend_from_slice(format!("\\x{b:02x}").as_bytes());
             } else {
                 esc.push(b);
@@ -280,5 +280,10 @@ mod tests {
         assert_eq!(decode_base64(b"YWJjA"), "abc");
         assert_eq!(decode_base64(b"Z"), "");
         assert_eq!(decode_base64(b"YWJjZGU"), "abcde");
+        assert_eq!(decode_base64(b"aGVs\nbG8 h\0abc"), "hello!");
+        assert_eq!(decode_base64(b"=="), "");
+        assert_eq!(decode_base64(&[b'/'; 61]), [0xff; 45][..]);
+        assert_eq!(decode_base64(b"////D"), b"\xff\xff\xff\0\0\0");
+        assert_eq!(decode_base64(b"////A"), b"\xff\xff\xff");
     }
 }

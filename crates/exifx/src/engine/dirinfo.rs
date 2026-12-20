@@ -6,6 +6,7 @@ use super::out::OutFile;
 use super::raf::Raf;
 use super::table::Table;
 use super::tag::TagRef;
+use crate::formats::xmp::ParseOpts;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
 use crate::write::image_data::ImageData;
@@ -53,6 +54,8 @@ pub struct DirInfo {
     pub fix_base: Option<i64>,
     /// `IsWriting`
     pub is_writing: bool,
+    /// `XMPParseOpts`: functions that replace parts of the XMP parser.
+    pub xmp_opts: Option<ParseOpts>,
     /// `HeaderPtr`: header of the new file. Values that must come first are added to it.
     pub header: Option<Rc<RefCell<Vec<u8>>>>,
     /// `ImageData`: whether image data may be copied later, or the blocks to copy.

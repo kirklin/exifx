@@ -99,6 +99,8 @@ pub struct TagExtra {
     /// Items of a list when the NoList option of `ListItem` etc. is in effect.
     pub no_list: Option<Vec<Sv>>,
     pub no_list_del: bool,
+    /// `Struct`: names and list indices of the XMP properties that contain the value.
+    pub struct_props: Option<Vec<Vec<PStr>>>,
     /// `Fixup`: pointers in maker notes that were extracted as a block.
     pub fixup: Option<FixupRef>,
     /// Everything else, by Perl name.
