@@ -606,7 +606,8 @@ fn environment(c: &mut Command, program: &Path, corpus: &Path, tmp: &Path) {
         .env("LC_ALL", "C")
         .env("CORPUS", corpus)
         .env("IMAGES", corpus.join("images"))
-        .env("TOOLS", util::root().join("tools/testing"));
+        .env("TOOLS", util::root().join("tools/testing"))
+        .env("EXIFTOOL_DIR", util::exiftool_dir());
     if c.get_current_dir().is_none() {
         c.current_dir(corpus);
     }

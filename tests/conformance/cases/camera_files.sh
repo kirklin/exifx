@@ -1,0 +1,83 @@
+# Files of cameras that tools/testing/cameras.pl makes, with options that `cargo xtask synth` doesn't use
+
+### firmware versions with other characters
+# (the version of Reconyx cameras ends with a character of 16 bits)
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Reconyx_
+for options in "-a -G1 -s" -E -h -j -X -php -csv "-csv -charset Latin" "-csv -b -charset UTF8" -T "-t -G -D" "-l -lang de" -args -L; do
+  echo "== $options"
+  exiftool $options -Reconyx:all d/*
+done
+exiftool -p 'é$FirmwareVersion é' -p '${FirmwareVersion;$_=length} $WifiFirmwareVersion' d/*
+for tag in Comment XMP-dc:Title IPTC:Keywords EXIF:UserComment; do
+  exiftool -o "$tag/" -tagsFromFile d/%f.jpg "-$tag<FirmwareVersion" d/*_MF_*
+  exiftool -j "-$tag" "$tag"
+done
+exiftool -overwrite_original '-XMP-dc:Description<é$FirmwareVersion é' -FirmwareVersion=5.6B d/*
+exiftool -s -G1 -FirmwareVersion -XMP:all -Warning d
+rm -r d
+
+### raw files of Fujifilm with unusual headers
+# (the positions in the header change when a longer preview image is written)
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Fuji_write
+for option in "-Artist=me" "-UserComment=$(printf '%5000d' 1)" "-ThumbnailImage=" "-all="; do
+  echo "== $option" | cut -c1-30
+  exiftool -o out/ "$option" d/*
+  exiftool -a -G1 -s -ee --File:all out/* | grep -v 'RAF.*Date'
+  cksum out/*
+  rm -r out
+done
+rm -r d
+
+### encrypted positions of dash cams
+perl $TOOLS/timed.pl d ligo
+exiftool -a -G1 -s -Warning -GPS:all -LIGO:all --System:all d/*
+for options in -api\ LigoGPSScale=2 -api\ LigoGPSScale=1.5 -api\ GPSQuadrant=nw -api\ GPSQuadrant=SE -api\ GPSQuadrant=N; do
+  echo "== $options"
+  exiftool $options -ee -G3 -s -p '$gpslatitude# $gpslongitude#' -Warning d/* 2>&1
+  exiftool $options -ee -a -G3 -s -Warning -GPSLatitude -GPSLongitude d/*
+done
+rm -r d
+
+### infrared images
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Flir_
+exiftool -a -G3:1 -s -ee --System:all d/*
+exiftool -a -G1 -s -b -RawThermalImage -EmbeddedImage -PaletteFile d/*.fff d/*.jpg | cksum
+exiftool -v3 -ee d/*.seq d/*.fpf | grep -av 'File[A-Za-z]*Date ='
+exiftool -validate -warning -error -a d/*
+rm -r d
+
+### images of MPF
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d MPF_
+exiftool -a -G3:1 -s -ee --System:all d/*
+exiftool -a -G3:1 -s -ee3 -MPImage:all -PreviewImage d/*
+for tag in MPImage2 MPImage3 PreviewImage MPImage; do
+  echo "== $tag"
+  exiftool -b "-$tag" d/* | cksum
+  exiftool -b -a -ee "-$tag" d/* | cksum
+done
+exiftool -v3 d/*nested* | grep -av 'File[A-Za-z]*Date ='
+exiftool -o out/ -Artist=me d/*
+exiftool -a -G1 -s -MPF:all -Composite:all -Warning out
+exiftool -overwrite_original -MPF:all= out
+exiftool -a -G1 -s -MPF:all -Warning -FileSize# out
+rm -r d out
+
+### maker notes of Leica in a trailer
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Leica_
+for options in -F -F100 "-F -v2" -htmldump; do
+  echo "== $options"
+  exiftool $options -x System:all d/*.jpg | grep -av "File[A-Za-z]*Date ="
+done
+exiftool -b -MakerNotes d/*.jpg | cksum
+exiftool -o out/ -Artist=me -Copyright=x d/*.jpg
+exiftool -a -G1 -s --System:all -Warning -Error out
+exiftool -v3 out/*S2* | grep -av 'File[A-Za-z]*Date ='
+rm -r d out
+
+### maker notes of Phase One
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Phase_
+exiftool -htmldump d/*
+exiftool -a -b -G1 -s -MakerNotes:all d/* | cksum
+exiftool -o out/ -Artist=me -Phase:SerialNumber=12 -FocalLength=33 d/*
+exiftool -a -u -G1 -s --System:all out
+rm -r d out

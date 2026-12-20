@@ -1682,3 +1682,18 @@ sub protobuf {
         put("Phase_one_tag_$order.iiq", $iiq->($phase->($order, 0, $tags[0])));
     }
 }
+
+# ---- Reconyx -------------------------------------------------------------------------------
+
+# The last part of the firmware version is a character of 16 bits
+foreach my $letter (0, 10, 0x41, 0xe9, 0x100, 0x3000, 0xd800, 0xffff) {
+    my $h2 = "RECONYXH2\0" . "\1" x 190;
+    substr($h2, 0x2a, 6) = pack 'v3', 1, 2, $letter;
+    my $mf = "RECONYXMF\0" . "\1" x 190;
+    substr($mf, $_, 6) = pack 'v3', 3, 4, $letter foreach 0x2a, 0x34, 0x3c;
+    my %data = (H2 => $h2, MF => $mf);
+    foreach my $model (sort keys %data) {
+        put(sprintf('Reconyx_%s_%.4x.jpg', $model, $letter), exif_jpeg('II', [ [ 0x10f, 2, "RECONYX\0" ] ],
+            [ @date, [ 0x927c, 7, $data{$model} ] ]));
+    }
+}
