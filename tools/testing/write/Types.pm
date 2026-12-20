@@ -469,7 +469,9 @@ sub make_all {
                 push @args, '-execute' if @args;
                 push @args, map { my $a = $_; $a =~ s/^FILE/out\/x.$ext/; $a } @$c;
             }
-            &$add('in place', $type, "in place $name", $rest, "out/x.$ext=$file", @args);
+            my $setup = "out/x.$ext=$file";
+            $setup .= ' stdin=src/stdin.txt' if grep { $_ eq '-delete_original' } @args; # (it asks for confirmation)
+            &$add('in place', $type, "in place $name", $rest, $setup, @args);
         }
         foreach (@create) {
             my ($name, @args) = @$_;
