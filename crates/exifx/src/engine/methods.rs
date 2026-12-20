@@ -238,8 +238,15 @@ fn extract_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if args.has_option("ReEntry") {
         // The name of a file isn't known while it is written. ExifTool then tries all types that a
         // name can stand for, and stops at the first one, because it has no module. (The caller
-        // doesn't get a value from the `RawConv` of an embedded image because of that.)
+        // doesn't get a value from the `RawConv` of an embedded image because of that, and what has
+        // been set for the embedded file stays.)
         if et.filename.is_none() {
+            if let Some(Source::Raf(raf)) = args.source {
+                et.raf = Some(raf);
+            }
+            et.processed.clear();
+            (et.exif_data, et.exif_pos) = (None, None);
+            et.file_type = "360".into();
             return crate::perl::die("Can't locate Image/ExifTool/360.pm in @INC".into());
         }
         if matches!(arg(a, 1), Sv::Ref(r) if r.borrow().is_undef()) {

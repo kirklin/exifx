@@ -1697,3 +1697,14 @@ foreach my $letter (0, 10, 0x41, 0xe9, 0x100, 0x3000, 0xd800, 0xffff) {
             [ @date, [ 0x927c, 7, $data{$model} ] ]));
     }
 }
+
+# ---- Canon ---------------------------------------------------------------------------------
+
+# A thumbnail before or after EXIF data with another one, which is shorter than it should be
+foreach my $order ('first', 'last') {
+    my $exif = tiff('II', $thumb, [ [ 0x10f, 2, "Canon\0" ], [ 0x110, 2, "Canon EOS R\0" ], [ 0x201, 4, 8 ], [ 0x202, 4, 5000 ] ]);
+    my @parts = (atom('CNTH', atom('CNDA', $thumb)), atom('CMT1', $exif));
+    @parts = reverse @parts if $order eq 'last';
+    put("Canon_thumbnail_$order.cr3", atom('ftyp', "crx \0\0\0\1crx isom") .
+        atom('moov', atom('uuid', pack('H*', '85c0b687820f11e08111f4ce462b6a48'), @parts)) . atom('mdat', 'x' x 40));
+}

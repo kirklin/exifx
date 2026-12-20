@@ -115,3 +115,26 @@ rm d/Google_padding2.jpg # (the verbose output isn't the same for a length with 
 exiftool -v3 d/*.jpg | grep -av 'File[A-Za-z]*Date ='
 exiftool -validate -warning -error -a d/*
 rm -r d
+
+### status of the extender of olympus cameras
+for extender in "0 04 00" "0 08 00" "0 10 00" "0 00 00" "1 04 00" "0 04"; do
+  for aperture in 2.8 3 3.01 4; do
+    exiftool -q -o a.jpg -n "-Olympus:Extender=$extender" "-MaxApertureValue=$aperture" "$IMAGES/OlympusE1.jpg"
+    exiftool -s -G1 -Extender -MaxApertureValue -ExtenderStatus "-ExtenderStatus#" a.jpg
+    rm -f a.jpg
+  done
+done
+exiftool -o a.jpg -n "-Olympus:Extender=0 04 00" "-Olympus:LensType=0 99 99" -MaxApertureValue=9 "$IMAGES/OlympusE1.jpg"
+exiftool -s -G1 -LensType -Extender -MaxApertureValue -ExtenderStatus a.jpg
+
+### thumbnail of canon before other exif data
+# (its embedded information can't be read while a file is written, which has an effect on what follows)
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Canon_thumbnail
+exiftool -a -G1 -s --System:all d/*
+for mode in wcg cg; do
+  exiftool -v3 -o out/ -wm $mode "-Canon:ThumbnailImage<=$IMAGES/Writer.jpg" -Artist=me d/*
+  exiftool -a -G1 -s --System:all out/*
+  cksum out/*
+  rm -r out
+done
+rm -r d

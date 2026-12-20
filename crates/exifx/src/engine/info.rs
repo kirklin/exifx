@@ -740,6 +740,8 @@ impl ExifTool {
             .flag("InExtract")
             .then(|| (self.requested_tags.clone(), self.req_tag_lookup.clone()));
         let options = self.options.clone();
+        // (this has an effect on files in values that are read while writing)
+        self.filename.get_or_insert(PStr::EMPTY);
         self.parse_tag_args(tags);
         let info = self.get_info_list();
         self.options = options;
