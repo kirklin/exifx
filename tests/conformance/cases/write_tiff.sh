@@ -86,3 +86,30 @@ exiftool -a -G1 -s -ee k.tif | grep -v 'File.*Date'
 exiftool -o a.btf -Artist=me $IMAGES/BigTIFF.btf
 exiftool -o b.btf -all= $IMAGES/BigTIFF.btf
 exiftool -o a.tif -tagsfromfile $IMAGES/BigTIFF.btf -all:all $IMAGES/GeoTiff.tif
+
+### big-tiff-odd-values
+# a huge number of entries, offsets that are negative or not a number, and texts with any bytes
+perl $TOOLS/tiff.pl a.btf 'MM
+big
+ifd IFD0 count=0x8000000000000000
+0x10f string Make'
+exiftool -v -a -G1 -s -Make -Warning a.btf | grep -v 'File.*Date'
+perl $TOOLS/tiff.pl b.btf 'II
+big
+ifd IFD0 next=IFD1
+0x100 int64u 4
+0x10e unicode 0x4d 0xfc
+0x10f utf8 hex:4dc3bc6cc3bc00
+0x110 utf8 hex:4dfc6cff206c6f6e676572207468616e2065696768742062797465732100
+0x8769 rational64u 330/0
+0x8825 int64s -1
+ifd IFD1
+0x131 string "a software with a long name"
+0x14a ifd64 @Sub
+ifd Sub
+0x10f string "in a SubIFD"'
+exiftool -a -G1 -s b.btf | grep -v 'File.*Date'
+exiftool -v3 -U b.btf | grep -v 'File.*Date'
+exiftool -htmlDump b.btf
+exiftool -v3 -api LargeFileSupport=0 b.btf | grep -v 'File.*Date'
+exiftool -o c.btf -Artist=me -GPSLatitude=12 b.btf

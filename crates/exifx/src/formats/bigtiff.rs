@@ -60,6 +60,12 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
     let Some(raf) = dir.raf.clone() else { return 0 };
     let html = et.is_dump();
     let mut start = dir.start() as u64;
+    // (offsets of SubIFDs aren't always integers, and may be negative)
+    let mut is_valid = true;
+    if let Some(n) = dir.get("Offset").defined().map(|v| v.to_num()).filter(|n| *n < 0.0 || n.is_infinite()) {
+        is_valid = false;
+        start = if n < 0.0 { 0 } else { u64::MAX };
+    }
     let mut ifd = BigIfd {
         table,
         raf: raf.clone(),
@@ -78,7 +84,7 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
             et.warn("Huge offsets not supported (LargeFileSupport not set)");
             break;
         }
-        if !raf.seek(start as i64, 0) {
+        if !is_valid || !raf.seek(start as i64, 0) {
             et.warn(format!("Bad {} offset", ifd.name));
             return 0;
         }
@@ -88,7 +94,7 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         };
         let count = get_big(&count, 0);
         if ifd.verbose {
-            et.verbose_dir(&ifd.name, Some(count as i64), None);
+            et.verbose_dir_num(&ifd.name, count, &Sv::Undef);
         }
         let size = count.saturating_mul(20);
         if size > MAX_OFFSET {
@@ -237,7 +243,7 @@ impl BigIfd {
             et.verbose_info(Some(&TagId::Int(entry.id)), Some(tag), &parms);
         }
         let process = find_code("Image::ExifTool::BigTIFF::ProcessBigIFD");
-        for (i, offset) in split_words(&entry.val.to_pstr()).into_iter().enumerate() {
+        for (i, offset) in split_words(&entry.val.to_pstr()).into_iter().map(Sv::from).enumerate() {
             let mut name = tag.name();
             if i > 0 {
                 name = format!("{name}{i}").into();
@@ -245,12 +251,13 @@ impl BigIfd {
             let mut dir = DirInfo {
                 raf: Some(self.raf.clone()),
                 data_pos: Some(0),
-                dir_start: Some(Sv::from(offset).to_int()),
+                dir_start: Some(offset.to_int()),
                 dir_name: Some(name),
                 parent: Some(self.name.clone()),
                 ..DirInfo::default()
             };
             dir.set("OffsetName", off_name.clone());
+            dir.set("Offset", offset);
             et.process_directory_with(&mut dir, self.table, Some(&process));
         }
     }
@@ -292,12 +299,12 @@ impl BigIfd {
                 val = format!("0x{n:x}").into_bytes();
             }
         }
-        tip += &format!("Value: {}", String::from_utf8_lossy(&val));
+        let tip = [tip.as_bytes(), b"Value: ", &val].concat();
         let sub = e.tag.as_ref().filter(|t| t.flag("SubIFD"));
         let next = sub.map(|_| next_offset_name(et, self.off_name.as_deref()));
         let class = next.as_ref().map(|n| n.class.clone()).or_else(|| self.off_name.clone());
         let comment = format!("{}-{:02} {column}", self.name, e.index);
-        et.hdump(20 * e.index + self.pos, 20, &comment, Some(&tip), 1, class.as_deref());
+        et.hdump_bytes(20 * e.index + self.pos, 20, &comment, Some(&tip), 1, class.as_deref());
         if e.size > 8 {
             // add value data block
             let maker = e.tag.as_ref().is_some_and(|t| t.is_sub_dir() && t.flag("MakerNotes"));

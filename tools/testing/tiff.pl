@@ -9,7 +9,8 @@
 # Each line of the description is one of these ("#" starts a comment):
 #
 #   MM | II               byte order (II by default)
-#   magic NUMBER|TEXT     identifier after the byte order (42 by default)
+#   big                   make a BigTIFF file: numbers of entries, counts and offsets have 64 bits
+#   magic NUMBER|TEXT     identifier after the byte order (42 by default, 43 for BigTIFF)
 #   header HEX            data between the TIFF header and the first IFD
 #   jpeg                  make a JPEG file with the TIFF data in the EXIF segment
 #   webp                  make a WebP file with the TIFF data in the EXIF chunk
@@ -35,25 +36,26 @@
 #   #NAME      its size
 #   @A-@B+4    sum of offsets, sizes and numbers
 #
-# The values with more than 4 bytes come after their IFD. An entry with a format like
+# The values with more than 4 bytes (8 in BigTIFF files) come after their IFD. An entry with a format like
 # "!int16u[100]" has the value itself as an offset: this one is for 100 numbers that are
 # somewhere else. The count may also be a sum. A format may be a number.
 
 use strict;
 use warnings;
+no warnings 'portable';     # (hexadecimal numbers with more than 32 bits)
 
 my %format = (
     int8u => 1, string => 2, int16u => 3, int32u => 4, rational64u => 5, int8s => 6,
     undef => 7, int16s => 8, int32s => 9, rational64s => 10, float => 11, double => 12,
-    ifd => 13, unicode => 14, complex => 15, int64u => 16, utf8 => 129,
+    ifd => 13, unicode => 14, complex => 15, int64u => 16, int64s => 17, ifd64 => 18, utf8 => 129,
 );
 my %size = (1 => 1, 2 => 1, 3 => 2, 4 => 4, 5 => 8, 6 => 1, 7 => 1, 8 => 2, 9 => 4, 10 => 8,
-            11 => 4, 12 => 8, 13 => 4, 14 => 2, 15 => 8, 16 => 8, 129 => 1);
+            11 => 4, 12 => 8, 13 => 4, 14 => 2, 15 => 8, 16 => 8, 17 => 8, 18 => 8, 129 => 1);
 
 my $out = shift or die "Usage: tiff.pl OUTFILE [DESCRIPTION]\n";
 my @lines = @ARGV ? map(split(/\n/, $_), @ARGV) : <STDIN>;
 our $order = 'II';
-my ($magic, $header, $container) = (42, '', '');
+my ($magic, $header, $container, $big) = (undef, '', '');
 my @parts;      # IFDs and blocks in the order of the file
 my %part;
 foreach (@lines) {
@@ -64,6 +66,8 @@ foreach (@lines) {
     $rest = '' unless defined $rest;
     if ($word =~ /^(II|MM)$/) {
         $order = $word;
+    } elsif ($word eq 'big') {
+        $big = 1;
     } elsif ($word eq 'magic') {
         $magic = $rest =~ /^0x/ ? hex($rest) : $rest;
     } elsif ($word eq 'header') {
@@ -95,6 +99,8 @@ foreach (@lines) {
 
 sub u16 { return pack $order eq 'II' ? 'v' : 'n', $_[0] & 0xffff }
 sub u32 { return pack $order eq 'II' ? 'V' : 'N', $_[0] & 0xffffffff }
+sub u64 { return $order eq 'II' ? u32($_[0]) . u32($_[0] >> 32) : u32($_[0] >> 32) . u32($_[0]) }
+sub offset { return $big ? u64($_[0]) : u32($_[0]) }
 sub swapped { return $order eq 'II' ? $_[0] : scalar reverse $_[0] }
 
 # Number for a value that may refer to other parts
@@ -129,9 +135,8 @@ sub value {
             $data .= u32($n) . u32(defined $d ? $d : 1);
         } elsif ($format == 11 or $format == 12) {
             $data .= swapped(pack $format == 11 ? 'f' : 'd', $_);
-        } elsif ($format == 16) {
-            my $n = number($_);
-            $data .= $order eq 'II' ? u32($n) . u32($n / 4294967296) : u32($n / 4294967296) . u32($n);
+        } elsif ($format >= 16 and $format <= 18) {
+            $data .= u64(number($_));
         } else {
             my $n = number($_);
             $data .= $size{$format} == 1 ? pack('C', $n & 0xff) : $size{$format} == 2 ? u16($n) : u32($n);
@@ -146,7 +151,8 @@ sub ifd {
     my $entries = $$p{ifd};
     my $next = $$p{next} || '';
     local $order = $$p{order} || $order;
-    my $pos = $$p{pos} + 2 + 12 * @$entries + ($next eq 'none' ? 0 : 4);
+    my ($max, $len) = $big ? (8, 8 + 20 * @$entries) : (4, 2 + 12 * @$entries);
+    my $pos = $$p{pos} + $len + ($next eq 'none' ? 0 : $max);
     $pos = number("\@$$p{values}") if $$p{values};
     $pos -= number($$p{base}) if $$p{base};
     my ($dir, $values) = ('', '');
@@ -157,24 +163,24 @@ sub ifd {
         my $format = $format{$name};
         $format = $name unless defined $format;
         my $size = $size{$format} || 1;
-        my $data = $is_offset ? u32(number($val)) : value($size{$format} ? $format : 4, $val);
+        my $data = $is_offset ? offset(number($val)) : value($size{$format} ? $format : 4, $val);
         $count = int(length($data) / $size) unless defined $count;
-        $dir .= u16($id) . u16($format) . u32($count);
-        if (length $data > 4) {
-            $dir .= u32($pos + length $values);
+        $dir .= u16($id) . u16($format) . offset($count);
+        if (length $data > $max) {
+            $dir .= offset($pos + length $values);
             $values .= $data;
             $values .= "\0" if length($data) & 1;
         } else {
-            $dir .= $data . "\0" x (4 - length $data);
+            $dir .= $data . "\0" x ($max - length $data);
         }
     }
-    my $n = defined $$p{count} ? $$p{count} : @$entries;
-    $next = $next eq 'none' ? '' : u32($next ? number("\@$next") : 0);
+    my $n = defined $$p{count} ? number($$p{count}) : @$entries;
+    $next = $next eq 'none' ? '' : offset($next ? number("\@$next") : 0);
     if ($$p{values}) {
         $part{$$p{values}}{data} = $values;
         $values = '';
     }
-    my $data = u16($n) . $dir . $next . $values;
+    my $data = ($big ? u64($n) : u16($n)) . $dir . $next . $values;
     if ($$p{key}) {
         $data .= "\0" while length($data) % 4;
         encrypt(\$data, number($$p{key}));
@@ -206,10 +212,13 @@ sub encrypt {
 
 # (the first times only to find out the positions)
 my ($file, $end);
+$magic = $big ? 43 : 42 unless defined $magic;
 my $image = "\xff\xdb\0\x04\0\x01\xff\xda\0\x04\0\x01abc\xff\xd9";
 for (1 .. 3) {
     undef $end;
-    $file = $order . ($magic =~ /^\d/ ? u16($magic) : $magic) . u32(8 + length $header) . $header;
+    $file = $order . ($magic =~ /^\d/ ? u16($magic) : $magic);
+    $file .= $big ? u16(8) . u16(0) . u64(16 + length $header) : u32(8 + length $header);
+    $file .= $header;
     foreach (@parts) {
         $$_{pos} = length $file;
         if ($$_{align}) {
