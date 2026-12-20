@@ -7,7 +7,7 @@
 //! (`%Image::ExifTool::UserDefined::Shortcuts`, `@Image::ExifTool::UserDefined::Geolocation`,
 //! `%Image::ExifTool::UserDefined::xmpStruct`) are looked up when they are needed.
 
-use super::{filetype, globals, shortcuts, ExifTool};
+use super::{filetype, globals, shortcuts, table, ExifTool};
 use crate::perl::eval::{self, package_hash, Vars};
 use crate::perl::{symtab, HashRef, PStr, Sv};
 
@@ -70,6 +70,7 @@ fn use_definitions() {
         g.user_options = options;
         g.user_lenses = lenses;
     });
+    table::update_loaded_tables();
     if let Some(types) = hash("Image::ExifTool::UserDefined::FileTypes") {
         filetype::define_types(&types.borrow());
     }
@@ -88,12 +89,18 @@ mod tests {
             %Image::ExifTool::UserDefined::Options = (CoordFormat => '%.6f', Duplicates => 1);
             @Image::ExifTool::UserDefined::Lenses = ('Lens A', 'Lens B');
             %Image::ExifTool::UserDefined::FileTypes = (XXX => { BaseType => 'JPEG' });
+            %Image::ExifTool::UserDefined = (
+                'Image::ExifTool::Exif::Main' => { 0xd000 => { Name => 'OwnTag', Writable => 'string' } },
+            );
             1;
         "#;
         run(&mut et, "test.config", src).unwrap();
         assert_eq!(globals::with(|g| g.user_lenses.len()), 2);
         assert_eq!(filetype::get_file_type(b"a.xxx").unwrap(), "JPEG");
         assert_eq!(ExifTool::new().option("CoordFormat").to_text(), "%.6f");
+        // (this table was loaded before)
+        assert_eq!(crate::engine::lookup::is_writable(&"EXIF:OwnTag".into()), Some(true));
+        assert!(table::table("Exif::Main").keys().iter().any(|id| id.to_pstr() == "53248"));
         // definitions before an error are used
         let msg = run(&mut et, "test.config", b"@Image::ExifTool::UserDefined::Lenses = ('x'); die \"stop\\n\";");
         assert_eq!(msg.unwrap_err().to_text(), "stop\n");

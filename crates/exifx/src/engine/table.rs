@@ -942,22 +942,35 @@ fn load_table(name: &str) -> Option<Table> {
         *t.0.tag_prefix.borrow_mut() = Some(default_prefix(name).into());
     }
     // (SetupTagTable is done for each tag as it is used)
-    // add any user-defined tags (except Composite tags, which are handled specially)
-    if name != "Image::ExifTool::Composite" {
-        if let Some(defs) = user_definitions(name.as_bytes()) {
-            for (id, def) in defs.borrow().iter() {
-                if let Sv::Tag(tag) = def {
-                    t.remove(id);
-                    add_shared_tag(t, id, tag.clone(), true);
-                }
-            }
-        }
-    }
+    add_user_tags(t, name);
     globals::with(|g| {
         g.table_order.push(name.into());
         g.tables.insert(name.into(), t);
     });
     Some(t)
+}
+
+/// Add any user-defined tags to a table (except Composite tags, which are handled specially).
+fn add_user_tags(table: Table, name: &str) {
+    if name == "Image::ExifTool::Composite" {
+        return;
+    }
+    let Some(defs) = user_definitions(name.as_bytes()) else { return };
+    for (id, def) in defs.borrow().iter() {
+        if let Sv::Tag(tag) = def {
+            table.remove(id);
+            add_shared_tag(table, id, tag.clone(), true);
+        }
+    }
+}
+
+/// Add the user-defined tags to the tables that were loaded before the configuration file. (Perl
+/// loads this file first, but the main table for EXIF is needed to make an ExifTool object.)
+pub fn update_loaded_tables() {
+    let tables: Vec<(PStr, Table)> = globals::with(|g| g.tables.iter().map(|(name, t)| (name.clone(), *t)).collect());
+    for (name, table) in tables {
+        add_user_tags(table, &name.to_text());
+    }
 }
 
 /// Definitions of tags for a table in the configuration file (`$UserDefined{$tableName}`). They
