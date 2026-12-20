@@ -5,22 +5,31 @@
 //! doesn't allow, with sequences of up to 13 bytes. ExifTool doesn't check for them, so
 //! they can appear in its output.
 
+use super::warn;
+
 /// The largest character that Perl accepts.
 pub const MAX_CHAR: u64 = i64::MAX as u64;
 
+/// Number of bytes needed for a character.
+fn encoded_len(c: u64) -> usize {
+    match c {
+        0..=0x7f => 1,
+        0x80..=0x7ff => 2,
+        0x800..=0xffff => 3,
+        0x1_0000..=0x1f_ffff => 4,
+        0x20_0000..=0x3ff_ffff => 5,
+        0x400_0000..=0x7fff_ffff => 6,
+        0x8000_0000..=0xf_ffff_ffff => 7,
+        _ => 13,
+    }
+}
+
 /// Append a character. Numbers up to 0x10ffff give standard UTF-8.
 pub fn push_char(out: &mut Vec<u8>, c: u64) {
-    // number of bytes after the first
-    let more = match c {
-        0..=0x7f => return out.push(c as u8),
-        0x80..=0x7ff => 1,
-        0x800..=0xffff => 2,
-        0x1_0000..=0x1f_ffff => 3,
-        0x20_0000..=0x3ff_ffff => 4,
-        0x400_0000..=0x7fff_ffff => 5,
-        0x8000_0000..=0xf_ffff_ffff => 6,
-        _ => 12,
-    };
+    if c < 0x80 {
+        return out.push(c as u8);
+    }
+    let more = encoded_len(c) - 1;
     out.push(match more {
         6 => 0xfe,
         12 => 0xff,
@@ -45,92 +54,123 @@ pub fn char_len(first: u8) -> usize {
     }
 }
 
-/// What is wrong with a sequence of bytes that isn't a character.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Malformed {
-    /// It starts with a continuation byte.
-    Continuation,
-    /// The data ends before the character does.
-    Short,
-    /// Another character starts before this one is complete.
-    Incomplete,
-    /// The number of the character is too large.
-    Overflow,
-    /// The character could be encoded with fewer bytes.
-    Overlong,
+/// Number of bytes that belong to the character at the start of (non-empty) data: fewer than
+/// its length if it isn't complete.
+fn bytes_present(d: &[u8]) -> usize {
+    let want = char_len(d[0]);
+    1 + d[1..].iter().take(want - 1).take_while(|&&b| is_continuation(b)).count()
 }
 
-/// Decode the character at the start of (non-empty) data. Returns its length as well: if
-/// the character is malformed, this is the number of bytes to skip.
-pub fn decode_char(d: &[u8]) -> (Result<u64, Malformed>, usize) {
-    let Some(&first) = d.first() else { return (Err(Malformed::Short), 0) };
+/// Number of the character encoded by these bytes, even if they are malformed.
+fn char_value(d: &[u8]) -> u128 {
+    let want = char_len(d[0]);
+    let start = if want >= 7 { 0 } else { u128::from(d[0] & (0x7f >> want)) };
+    d[1..].iter().fold(start, |v, &b| v << 6 | u128::from(b & 0x3f))
+}
+
+/// Decode the character at the start of (non-empty) data. The result is `None` if it is
+/// malformed. Also returns its length, or the number of bytes to skip.
+pub fn decode_char(d: &[u8]) -> (Option<u64>, usize) {
+    let Some(&first) = d.first() else { return (None, 0) };
     if first < 0x80 {
-        return (Ok(u64::from(first)), 1);
+        return (Some(u64::from(first)), 1);
     }
     if is_continuation(first) {
-        return (Err(Malformed::Continuation), 1);
+        return (None, 1);
     }
-    let want = char_len(first);
-    let got = 1 + d[1..].iter().take(want - 1).take_while(|&&b| is_continuation(b)).count();
-    let start = if want >= 7 { 0 } else { u128::from(first & (0x7f >> want)) };
-    let val = d[1..got].iter().fold(start, |v, &b| v << 6 | u128::from(b & 0x3f));
-    let problem = if got < want {
-        // (a sequence can be recognized as too large before it is complete)
-        let rest = 6 * (want - got);
-        if want == 13 && val << rest > u128::from(MAX_CHAR) {
-            Malformed::Overflow
-        } else if got == d.len() {
-            Malformed::Short
-        } else {
-            Malformed::Incomplete
-        }
-    } else if val > u128::from(MAX_CHAR) {
-        Malformed::Overflow
-    } else {
-        let mut shortest = Vec::with_capacity(13);
-        push_char(&mut shortest, val as u64);
-        if shortest.len() == want {
-            return (Ok(val as u64), want);
-        }
-        Malformed::Overlong
-    };
-    (Err(problem), got)
+    let got = bytes_present(d);
+    let val = u64::try_from(char_value(&d[..got])).ok().filter(|&v| {
+        got == char_len(first) && v <= MAX_CHAR && got == encoded_len(v)
+    });
+    (val, got)
 }
 
-/// Text of the warning that Perl gives for a malformed character at the start of `d`.
-pub fn malformed_message(d: &[u8], problem: Malformed, len: usize) -> String {
+/// Texts of the warnings that Perl gives for a malformed character at the start of
+/// (non-empty) data. There can be more than one thing wrong with it.
+pub fn malformed_messages(d: &[u8]) -> Vec<String> {
     let dump = |b: &[u8]| b.iter().map(|b| format!("\\x{b:02x}")).collect::<String>();
-    let want = d.first().map_or(1, |&b| char_len(b));
-    let plural = |n: usize| if n == 1 { "" } else { "s" };
-    let what = match problem {
-        Malformed::Continuation => format!(
-            "{} (unexpected continuation byte 0x{:02x}, with no preceding start byte)",
-            dump(&d[..1]),
-            d[0]
-        ),
-        Malformed::Short => {
-            format!("{} (too short; {len} byte{} available, need {want})", dump(&d[..len]), plural(len))
+    let first = d[0];
+    let mut problems = Vec::new();
+    if is_continuation(first) {
+        let bytes = dump(&d[..1]);
+        problems.push(format!("{bytes} (unexpected continuation byte 0x{first:02x}, with no preceding start byte)"));
+    } else {
+        let want = char_len(first);
+        let got = bytes_present(d);
+        let val = char_value(&d[..got]);
+        let present = &d[..want.min(d.len())];
+        // (this can be known before the character is complete)
+        let overflow = want == 13 && val << (6 * (want - got)) > u128::from(MAX_CHAR);
+        if overflow {
+            problems.push(format!("{} (overflows)", dump(&d[..got])));
         }
-        Malformed::Incomplete => {
-            let after = if len == 1 { "immediately".to_string() } else { format!("{len} bytes") };
-            format!(
-                "{} (unexpected non-continuation byte 0x{:02x}, {after} after start byte 0x{:02x}; need {want} bytes, \
-                 got {len})",
-                dump(&d[..want.min(d.len())]),
-                d[len],
-                d[0]
-            )
+        if d.len() < want {
+            let n = d.len();
+            let s = if n == 1 { "" } else { "s" };
+            problems.push(format!("{} (too short; {n} byte{s} available, need {want})", dump(present)));
         }
-        Malformed::Overflow => format!("{} (overflows)", dump(&d[..len])),
-        Malformed::Overlong => {
-            let val = d[1..len].iter().fold(0u64, |v, &b| v << 6 | u64::from(b & 0x3f));
-            let val = if want >= 7 { val } else { val | u64::from(d[0] & (0x7f >> want)) << (6 * (want - 1)) };
+        if got < present.len() {
+            let after = if got == 1 { "immediately".to_string() } else { format!("{got} bytes") };
+            // (Perl shows nothing after a null)
+            let end = present[got..].iter().position(|&b| b == 0).map_or(present.len(), |i| got + i + 1);
+            problems.push(format!(
+                "{} (unexpected non-continuation byte 0x{:02x}, {after} after start byte 0x{first:02x}; need {want} \
+                 bytes, got {got})",
+                dump(&present[..end]),
+                d[got]
+            ));
+        }
+        if got == want && !overflow {
             let mut shortest = Vec::new();
-            push_char(&mut shortest, val);
-            format!("{} (overlong; instead use {} to represent U+{val:02X})", dump(&d[..len]), dump(&shortest))
+            push_char(&mut shortest, val as u64);
+            let prefix = if val > 0x10_ffff { "0x" } else { "U+" };
+            problems.push(format!(
+                "{} (overlong; instead use {} to represent {prefix}{val:02X})",
+                dump(present),
+                dump(&shortest)
+            ));
+        } else if !overflow && is_overlong_start(&d[..got]) {
+            problems.push(format!(
+                "{} (any UTF-8 sequence that starts with \"{}\" is overlong which can and should be represented with \
+                 a different, shorter sequence)",
+                dump(present),
+                dump(&d[..got])
+            ));
         }
-    };
-    format!("Malformed UTF-8 character: {what}")
+    }
+    problems.iter().map(|p| format!("Malformed UTF-8 character: {p}")).collect()
+}
+
+/// Does an incomplete character start with bytes that are only possible if it could be
+/// encoded with fewer?
+fn is_overlong_start(d: &[u8]) -> bool {
+    match (d[0], d.get(1)) {
+        (0xc0 | 0xc1, _) => true,
+        (0xe0, Some(..0xa0)) | (0xf0, Some(..0x90)) | (0xf8, Some(..0x88)) => true,
+        (0xfc, Some(..0x84)) | (0xfe, Some(..0x82)) => true,
+        _ => d.starts_with(b"\xff\x80\x80\x80\x80\x80\x80"),
+    }
+}
+
+/// Give the warnings for a malformed character at the start of `d`, found by an operation
+/// like "unpack".
+pub fn warn_malformed(d: &[u8], op: &str) {
+    for m in malformed_messages(d) {
+        warn(format!("{m} in {op}\n"));
+    }
+}
+
+/// Position of the first malformed character.
+pub fn find_malformed(d: &[u8]) -> Option<usize> {
+    let mut i = 0;
+    while i < d.len() {
+        let (c, n) = decode_char(&d[i..]);
+        if c.is_none() {
+            return Some(i);
+        }
+        i += n;
+    }
+    None
 }
 
 /// Convert bytes to UTF-8, each being the character with the same number (`utf8::upgrade`).
@@ -148,7 +188,7 @@ pub fn downgrade(d: &[u8]) -> Option<Vec<u8>> {
     let mut i = 0;
     while i < d.len() {
         let (c, n) = decode_char(&d[i..]);
-        out.push(u8::try_from(c.ok()?).ok()?);
+        out.push(u8::try_from(c?).ok()?);
         i += n;
     }
     Some(out)
@@ -174,28 +214,37 @@ mod tests {
             let mut out = Vec::new();
             push_char(&mut out, c);
             assert_eq!(out, want, "{c:x}");
-            assert_eq!(decode_char(want), (Ok(c), want.len()));
+            assert_eq!(decode_char(want), (Some(c), want.len()));
         }
     }
 
     #[test]
     fn malformed() {
-        use Malformed::*;
-        for (d, problem, len, msg) in [
-            (&b"\xe9"[..], Short, 1, "\\xe9 (too short; 1 byte available, need 3)"),
-            (b"\xe2\x98", Short, 2, "\\xe2\\x98 (too short; 2 bytes available, need 3)"),
+        for (d, len, messages) in [
+            (&b"\xe9"[..], 1, &["\\xe9 (too short; 1 byte available, need 3)"][..]),
+            (b"\xe2\x98", 2, &["\\xe2\\x98 (too short; 2 bytes available, need 3)"]),
             (
                 b"\xe9abc",
-                Incomplete,
                 1,
-                "\\xe9\\x61\\x62 (unexpected non-continuation byte 0x61, immediately after start byte 0xe9; need 3 \
-                 bytes, got 1)",
+                &["\\xe9\\x61\\x62 (unexpected non-continuation byte 0x61, immediately after start byte 0xe9; need 3 \
+                   bytes, got 1)"],
             ),
-            (b"\x80a", Continuation, 1, "\\x80 (unexpected continuation byte 0x80, with no preceding start byte)"),
-            (b"\xc1\xbfa", Overlong, 2, "\\xc1\\xbf (overlong; instead use \\x7f to represent U+7F)"),
+            (b"\x80a", 1, &["\\x80 (unexpected continuation byte 0x80, with no preceding start byte)"]),
+            (b"\xc1\xbfa", 2, &["\\xc1\\xbf (overlong; instead use \\x7f to represent U+7F)"]),
+            (
+                b"\xff\x81a",
+                2,
+                &[
+                    "\\xff\\x81 (overflows)",
+                    "\\xff\\x81\\x61 (too short; 3 bytes available, need 13)",
+                    "\\xff\\x81\\x61 (unexpected non-continuation byte 0x61, 2 bytes after start byte 0xff; need 13 \
+                     bytes, got 2)",
+                ],
+            ),
         ] {
-            assert_eq!(decode_char(d), (Err(problem), len));
-            assert_eq!(malformed_message(d, problem, len), format!("Malformed UTF-8 character: {msg}"));
+            assert_eq!(decode_char(d), (None, len));
+            let messages: Vec<String> = messages.iter().map(|m| format!("Malformed UTF-8 character: {m}")).collect();
+            assert_eq!(malformed_messages(d), messages);
         }
     }
 }

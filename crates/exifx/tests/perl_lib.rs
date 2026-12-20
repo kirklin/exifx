@@ -112,3 +112,23 @@ fn sprintf() {
         perl::sprintf::try_sprintf(&format.to_pstr(), args).map(|s| vec![Sv::Str(s)])
     });
 }
+
+#[test]
+fn pack() {
+    check("pack", |a| {
+        let (template, args) = a.split_first().expect("template");
+        perl::pack::try_pack(template.to_pstr(), args).map(|s| vec![Sv::Str(s)])
+    });
+}
+
+#[test]
+fn unpack() {
+    check("unpack", |a| {
+        let (template, data) = (a[0].to_pstr(), a[1].to_pstr());
+        if a.get(2).is_some_and(Sv::truthy) {
+            perl::pack::try_unpack1(template, &data).map(|v| vec![v])
+        } else {
+            perl::pack::try_unpack(template, &data)
+        }
+    });
+}

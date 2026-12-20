@@ -34,6 +34,8 @@ srand(defined $seed ? $seed : 1);
 
 my %tests = (
     sprintf => \&sprintf_cases,
+    pack    => \&pack_cases,
+    unpack  => \&unpack_cases,
 );
 
 my ($fh, $warning);
@@ -173,5 +175,86 @@ sub sprintf_cases {
             foreach (@args) { my $n = $_; $_ = int(rand 100) - 50 if abs($n || 0) > 50 }
         }
         case($run, $f, @args);
+    }
+}
+
+#------------------------------------------------------------------------------
+
+my @templates = ('', 'a', 'a*', 'a5', 'a0', 'A5', 'A*', 'Z*', 'Z3', 'Z5', 'Z', 'Z0', 'a2 a2', 'b8', 'B8', 'b*', 'B*', 'b3', 'B12',
+    'b0', 'H*', 'h*', 'H', 'H2', 'H3', 'h5', 'H8', 'H0', 'c*', 'C*', 'C3', 'C0C*', 'W*', 'U*', 'C0U*', 'U0U*', 'U0C*', 'a U a',
+    'a U0 U a', 'U C0 a*', 'U n', 'U C0 n', 'W n', 'a W a', 'n*', 'N*', 'v*', 'V*', 's*', 'S*', 'l*', 'L*', 'q*', 'Q*', 'j*', 'J*',
+    'i*', 'I*', 'l!*', 'L!*', 'i!', 's!', 's>l>', '(sl)>', '(s l<)>', '(s)<', 's<>', 'n<', 'a!', 'n!*', 'v!*', 'N!*', 'V!*',
+    's!!', 'w*', 'w', 'w2', 'f*', 'd*', 'f>*', 'd>*', 'F*', 'x', 'x3', 'x0', 'x*', 'a x2 a', 'a X a', 'X', 'a2 X3', 'a x!4 a',
+    'a5 X!4 a', 'x!', 'a x!0', 'a4 X!0', 'X0', 'X*', '@5', 'a @5 a', 'a5 @2 a', 'a5 @0', '@', '@*', 'a(a@3)2', 'a (a .)2',
+    'a5 .', 'a (a5 .2)', 'a (a5 .*)', 'a (a5 .0)', 'a5 .0', '(a2)*', '(a N)*', '(a)3', '(a)0', '(a)', '((a)2 n)2', '(X a)2',
+    'n/a*', 'n/a5', 'n/Z*', 'n/A*', 'C/a', 'C/Z', 'n/N*', 'n/N2', 'n/N5', 'n/N', 'n/(a n)*', 'n/(a2)3', 'a/a*', 'A5/a*', 'w/a',
+    'n/', 'n/a* a', 'n/a* n/a*', '/a', 'n/x3', 'n/C0', 'n/a0', 'n/@3', 'u/a*', 'n/a3', 'u', 'u*', 'u3', 'u4', 'u100', 'u63', 'u64',
+    '%8C', '%32C*', '%C*', '%64N*', '%128N*', '%3b*', '%8a*', '%16n* a', '%32d*', '%16A', '%8w', '%8H*', '%8u', '%3x', '%32W*',
+    '%32U*', '%32c*', '%33c*', '%65c*', '%8C/a', 'y', 'N,n', 'N,,n', 'a[2]a', 'a[N]a', 'x[N n]a', 'x[N', '(a', 'a)', 'a[2x]',
+    'a[x!8]a', 'x[U]a', 'x[w]a', 'x[@2]a', 'x[a*]a', 'x[C2(n)2]a', 'x[u]', 'x[X]', 'x[N X2]a', '(2)', '(a)(2)', 'a-1',
+    'a999999999999999999', 'a9999999999999999999', "a#comment\na", 'a#comment', ' a a ', 'C / a', "C#x\n/ a", 'C2/a', '(C/a)2',
+    'C/@', 'C/x a', 'C/(a2)', 'C/(a2)*', 'c/a', 'x/a', '@1/a', 'C/a C/a', '(a2 x)*', 'a* a', '.', 'a2 .', 'a2 .*', 'x(a .)2 .',
+    'x(a .2)2', 'x(a @0 a)2', 'x(a @3 a)2', '.!', '@!2 a', 'x!4 a', 'a3 X!2 a', 'a3 x0 a', 'a@a', 'b3a', 'H3a', 'H2' x 5, 'nCC',
+    'VVvaa8aa8a', 'x5Nn', 'H8H4H4H4H12', 'NCnNnN', 'Na4Nnn', 'x4vx4v', 'C6c', 'nnn*', 'v2C*', 'QQx', 'a4CCn', 'C[*]', '(C)[x2]');
+
+# Is this a template where a large number in the data could give an endless loop?
+sub is_endless {
+    my $t = shift;
+    return ($t =~ m{/\s*[(.]} and ($t =~ tr{/}{} > 1 or $t !~ m{[cC]\S?\s*/}));
+}
+
+sub random_template {
+    my $level = shift;
+    my $t = '';
+    foreach (1 .. 1 + rand 4) {
+        if ($level < 3 and rand(10) < 1) {
+            $t .= '(' . random_template($level + 1) . ')' . pick('', '', '<', '>');
+        } else {
+            $t .= pick(split //, 'aAZbBhHcCWUsSlLqQjJiInNvVfdFwuxX@.');
+            $t .= pick('', '', '', '', '', '', '<', '>', '!');
+        }
+        $t .= pick('', '', '', '', '*', '*', 0, 1, 1 + int(rand 3), 1 + int(rand 9), '[2]', '[N]', '[a3n]');
+        $t .= '/' if rand(20) < 1;
+        $t .= ' ' if rand(4) < 1;
+    }
+    return $t;
+}
+
+sub pack_cases {
+    my $run = sub { my $t = shift; pack($t, @_) };
+    foreach my $t (@templates) {
+        next if $t =~ /9999/;
+        case($run, $t, @$_) foreach [], ['abc', 2, 'def'], [1, 2, 3, 4, 5, 6], [65, 200, 300, -1], ["\xe9", 300, "\xe8"], ['01110110011'];
+    }
+    foreach my $t (qw(c C n N v V s S l L q Q j J i I w f d F U C0U W a A5 H* b*)) {
+        case($run, $t, $_) foreach @odd_numbers, @odd_strings, undef, '123456789012345678901234567890', '1' x 40;
+    }
+    for (my $i = 0; $i < $count; ++$i) {
+        my $t = random_template(0);
+        # (numbers used as an offset must be small)
+        case($run, $t, map { my $v = random_scalar(); $t =~ /\./ ? int(rand 20) - 4 : $v } 1 .. rand(7));
+    }
+}
+
+sub unpack_cases {
+    my $run = sub { my ($t, $data, $scalar) = @_; $scalar ? scalar(unpack($t, $data)) : unpack($t, $data) };
+    my @data = ('', 'a', 'abcdefghijklmnop', "\1\2\3\4\5\6\7\x08\x09\x0a\x0b", "\xff" x 17, "3abcdef \0 \n", "\3ab \0\2\xe9\xc3\xa9",
+        "\0\0\x80?\0\0\0\0\0\0\xf0?", "\x81\0\x7f\x81", "\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f\1", "#86)C\n#9&5F\n!9P``\n",
+        "\xc3\xa9\xe2\x98\xba\xe9abc\xc0\x80\xed\xa0\x80\xe2\x98");
+    foreach my $t (@templates) {
+        case($run, $t, pick(@data), $_) foreach 0, 0, 0, 0, 1;
+    }
+    # malformed UTF-8
+    case($run, 'C0U*', $_) foreach "\xc3\xa9", "\xe9", "\xe9abc", "\xe2\x98", "\xe2\x98a", "\x80\x80a", "\xc0\x80a", "\xe0\x80\x80a",
+        "\xed\xa0\x80a", "\xf4\x90\x80\x80a", "\xf8\x88\x80\x80\x80a", "\xfe\x80\x80\x80\x80\x80\x80a", "\xfe\x82\x80\x80\x80\x80\x80a",
+        "\xff" . "\x80" x 12 . 'a', "\xff\x80\x81" . "\x80" x 10, "\xff\x81" . "\x80" x 11, "\xff\x90" . "\x80" x 11, "\xef\xbf\xbfa",
+        "\xc1\xbfa", "\xf0\x8f\xbf\xbfa", "\xf0\x90", "\xfe\x83", "\xe2\x98\xe2\x98\xbax", "\xff" x 20;
+    for (my $i = 0; $i < $count; ++$i) {
+        my $t = random_template(0);
+        next if is_endless($t);
+        my $data = pick(random_bytes(rand 40), random_bytes(rand 40), join('', map { chr rand 4 } 1 .. rand 40), 'some text  ', "text\0 \n \0",
+            pack('C0U*', map { pick(65, 0xe9, 0x263a, 0x1f600) } 1 .. rand 10));
+        utf8::downgrade($data); # ("U*" without arguments is like "U0")
+        case($run, $t, $data, pick(1, 0, 0));
     }
 }
