@@ -1318,6 +1318,13 @@ sub protobuf {
         [ 'Clip', 'video/mp4', 9.5 ]));
     put("Google_length_$_.jpg", $google->("data$small1", [ @first ], [ 'GainMap', 'image/jpeg', $_ ]))
         foreach -5, 'abc', '1e2', '0x10', 'inf', '0', '00';
+    # (padding that isn't a number, is a fraction, or is only there for some items)
+    my @pads = ([ 0, '7x', 0 ], [ 0, 'abc', 1 ], [ 0, 7.9, 0 ], [ 0, -1, 'x' ], [ 0, 7 ], [ undef, 0 ]);
+    foreach my $n (0 .. $#pads) {
+        my ($first, $second, $third) = @{$pads[$n]};
+        put("Google_padding$n.jpg", $google->("${small1}1234567$clip", [ @first, 0, $first ],
+            [ 'GainMap', 'image/jpeg', $n1, $second ], [ 'Clip', 'video/mp4', $n2, $third ]));
+    }
     put('Google_one.jpg', $google->($small1, [ @first ]));
     put('Google_none.jpg', $google->('', [ @first ], [ 'GainMap', 'image/jpeg', $n1 ]));
     put('Google_exif.jpg', exif_jpeg('II', [ [ 0x10f, 2, "Google\0" ], [ 0x110, 2, "Pixel 8\0" ] ], [ @date ],

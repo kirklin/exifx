@@ -113,12 +113,14 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// `bunzip2(\$data => \$out)`: decompress the first bzip2 stream in some data. `None` if it is
-/// damaged or incomplete, or if the result is larger than the limit.
+/// `bunzip2(\$data => \$out)`: decompress the first bzip2 stream in some data. Data without the
+/// signature of bzip2 isn't compressed, and is returned as it is. `None` if the stream is damaged or
+/// incomplete, or if the result is larger than the limit.
 pub fn bunzip2(data: &[u8], limit: usize) -> Option<Vec<u8>> {
     let level = match data {
         [b'B', b'Z', b'h', n @ b'1'..=b'9', ..] => usize::from(n - b'0'),
-        _ => return None,
+        [b'B', b'Z', b'h', b'0', ..] => return None,
+        _ => return (data.len() <= limit).then(|| data.to_vec()),
     };
     let mut r = BitReader { data, pos: 4, bits: 0, count: 0 };
     let mut out = Vec::new();
@@ -319,11 +321,21 @@ mod tests {
         assert_eq!(bunzip2(&[&text[..], b"garbage"].concat(), 100).unwrap().len(), 29);
         assert_eq!(bunzip2(&hex("425a683917724538509000000000"), 100).unwrap(), b"");
         // (the last bits are padding)
-        for i in 0..text.len() - 1 {
+        for i in 4..text.len() - 1 {
             let mut damaged = text.clone();
             damaged[i] ^= 0x10;
             assert_eq!(bunzip2(&damaged, 100), None, "{i}");
         }
+    }
+
+    /// Data that isn't compressed. (Expected results from IO::Uncompress::Bunzip2.)
+    #[test]
+    fn plain_data() {
+        for data in ["", "BZ", "BZh", "BZhx and more", "plain text"] {
+            assert_eq!(bunzip2(data.as_bytes(), 100).unwrap(), data.as_bytes());
+        }
+        assert_eq!(bunzip2(b"BZh9", 100), None);
+        assert_eq!(bunzip2(b"BZh0 and more", 100), None);
     }
 
     #[test]

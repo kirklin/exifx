@@ -988,7 +988,7 @@ impl ExifTool {
                 // return description in proper Charset
                 return self.decode(&desc.to_pstr(), "UTF8");
             }
-            if let Some(d) = info.description().filter(|d| !d.is_empty()) {
+            if let Some(d) = info.description().filter(PStr::truthy) {
                 return d;
             }
         }

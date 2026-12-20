@@ -20,6 +20,7 @@ use crate::engine::files::Mode;
 use crate::engine::raf::{self, Raf};
 use crate::engine::table::require;
 use crate::engine::ExifTool;
+use crate::perl::num::warn_undef_var;
 use crate::perl::objects::handle_of;
 use crate::perl::{self, Hv, PStr, Sv};
 use crate::rx;
@@ -248,11 +249,21 @@ fn is_space(b: u8) -> bool {
 ///
 /// @perl Image::ExifTool::Import::ToUTF8
 fn to_utf8(c: u32) -> PStr {
-    CHARSET.with_borrow(|charset| {
-        // (it is two bytes if no JSON file was read before)
-        let charset = charset.as_deref().unwrap_or("UCS2");
-        recompose(None, &[c], Some(charset), TextOrder::Current)
-    })
+    let charset = CHARSET.with_borrow(Option::clone).unwrap_or_else(|| {
+        // (this is JSON in another kind of file, and no JSON file was read before: the result is two bytes)
+        for (name, op) in [
+            ("$charset", "hash element"),
+            ("$csType", "numeric eq (==)"),
+            ("$csType", "bitwise and (&)"),
+            ("$csType", "bitwise and (&)"),
+            ("$charset", "string eq"),
+            ("$csType", "bitwise and (&)"),
+        ] {
+            warn_undef_var(name, op);
+        }
+        "UCS2".into()
+    });
+    recompose(None, &[c], Some(&charset), TextOrder::Current)
 }
 
 /// Object or array that is being read.

@@ -13,7 +13,7 @@ use crate::rx;
 /// @perl Image::ExifTool::JVC::ProcessJVCText
 fn process_jvc_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
-    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(dir.data_len.unwrap_or(0) - start);
+    let len = dir.len_or_rest("$dataLen");
     let data = dir.data().substr(start, len);
     // validate text maker notes
     if !data.starts_with(b"VER:") {

@@ -38,7 +38,7 @@ enum BadIfd {
 /// Check the header, and set the byte order.
 fn read_header(dir: &DirInfo, tags: Table) -> Result<Ifd, BadIfd> {
     let start = dir.start();
-    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(dir.data_len.unwrap_or(0) - start);
+    let len = dir.len_or_rest("");
     if len < 12 {
         return Err(BadIfd::Unknown);
     }

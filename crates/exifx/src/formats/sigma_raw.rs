@@ -9,6 +9,7 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, make_description, ta
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::perl::num::warn_undef_var;
 use crate::perl::{PStr, Sv};
 use crate::write::writer::copy_block;
 use crate::{pcat, rx};
@@ -39,6 +40,10 @@ fn process_x3f_header(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
     et.process_binary_data(dir, tags);
 
     // process extended data if available
+    if dir.dir_len.is_none() {
+        // (version 2.0 has none, and no length is set for it)
+        warn_undef_var("$hdrLen", "subtraction (-)");
+    }
     if data.len() as i64 - header_len >= 160 {
         if et.verbose() > 0 {
             et.verbose_dir("X3F HeaderExt", Some(32), None);

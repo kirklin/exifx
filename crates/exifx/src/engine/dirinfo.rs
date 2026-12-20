@@ -8,6 +8,7 @@ use super::table::Table;
 use super::tag::TagRef;
 use crate::formats::xmp::ParseOpts;
 use crate::perl::members::static_name;
+use crate::perl::num::warn_undef_var;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
 use crate::write::image_data::ImageData;
@@ -99,6 +100,19 @@ impl DirInfo {
 
     pub fn is_empty(&self) -> bool {
         self.len() <= 0
+    }
+
+    /// `$$dirInfo{DirLen} || $$dirInfo{DataLen} - $dirStart`. An empty directory often comes without
+    /// `DataLen`, which gives a warning of Perl. `name` is the variable with this length in the original
+    /// ("$dataLen"), or empty if there is none.
+    pub fn len_or_rest(&self, name: &str) -> i64 {
+        if let Some(n) = self.dir_len.filter(|n| *n != 0) {
+            return n;
+        }
+        if self.data_len.is_none() {
+            warn_undef_var(name, "subtraction (-)");
+        }
+        self.data_len.unwrap_or(0) - self.start()
     }
 
     /// `$$dirInfo{DataPos} || 0`

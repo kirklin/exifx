@@ -195,20 +195,22 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
     let end = et.int("FileEnd"); // (ignore Offset for now because some entries may run into other trailers)
     let buff = ScalarRef::default();
-    let mut pos = 0;
+    let mut pos = 0.0; // (lengths may be fractions)
     let mut i = 1; // (ignore first entry: "Primary" or "primary_image")
     while mimes.at(i).is_defined() {
         let len = lens.borrow().get(i).cloned().unwrap_or_default();
-        let mut item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len: 0.0 };
-        if end - start - pos < 16 {
+        if (end - start) as f64 - pos < 16.0 {
             break;
         }
         if len.truthy() && tags.at(i).is_defined() {
-            item.len = num::use_as_number(&len, "", "numeric gt (>)");
+            let len = num::numify_warn(&len, "numeric gt (>)").to_num();
+            let item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len };
             match google_item(et, &raf, &item, &buff, start, &mut pos, end) {
+                // (no file with padding is known, but this is probably how it works)
                 ItemResult::Next => {
-                    let padding = Some(padding.at(i)).filter(Sv::truthy).unwrap_or(Sv::Int(0));
-                    pos += item.len as i64 + num::numify_warn(&padding, "addition (+)").to_int();
+                    let padding = padding.at(i);
+                    let used = padding.truthy();
+                    pos += len + if used { num::numify_warn(&padding, "addition (+)").to_num() } else { 0.0 };
                 }
                 ItemResult::Skip => {}
                 ItemResult::Stop => break,
@@ -220,11 +222,11 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         let (tag, mime) = (tags.at(i).to_pstr(), mimes.at(i).to_pstr());
         et.warn_minor(pcat!["Error reading ", tag, " ", mime, " from trailer"], 1);
     }
-    if pos == 0 {
+    if pos == 0.0 {
         return 0;
     }
     dir.data_pos = Some(start);
-    dir.dir_len = Some(pos);
+    dir.dir_len = Some(pos as i64);
     1
 }
 
@@ -253,12 +255,13 @@ fn google_item(
     item: &GoogleItem,
     buff: &ScalarRef,
     start: i64,
-    pos: &mut i64,
+    pos: &mut f64,
     end: i64,
 ) -> ItemResult {
     let GoogleItem { tag, mime, len } = item;
-    let more = end - start - *pos;
-    if *len > more as f64 || !raf.seek(start + *pos, 0) {
+    let more = (end - start) as f64 - *pos;
+    let addr = (start as f64 + *pos) as i64;
+    if *len > more || !raf.seek(addr, 0) {
         return ItemResult::Stop;
     }
     let read = |size: f64| {
@@ -270,7 +273,7 @@ fn google_item(
         (data.len() as f64 == size).then_some(data)
     };
     let Some(head) = read(16.0) else { return ItemResult::Stop };
-    raf.seek(start + *pos, 0);
+    raf.seek(addr, 0);
     let is_image = *mime == "image/jpeg";
     let re: &Regex = if is_image {
         rx!(r"\xff\xd8\xff[\xdb\xe0\xe1]"; "s")
@@ -282,12 +285,13 @@ fn google_item(
     };
     let data = if re.captures(&head).is_some_and(|c| c.start() == 0) {
         read(*len)
-    } else if *pos != 0 {
+    } else if *pos != 0.0 {
         None // don't skip unknown information again
     } else {
-        read(more as f64).and_then(|data| {
-            *pos = re.captures(&data)?.start() as i64;
-            (*len <= (more - *pos) as f64).then(|| data.substr(*pos, *len as i64))
+        read(more).and_then(|data| {
+            let start = re.captures(&data)?.start() as i64;
+            *pos = start as f64;
+            (*len <= more - *pos).then(|| data.substr(start, *len as i64))
         })
     };
     let Some(data) = data else { return ItemResult::Stop };
@@ -299,7 +303,7 @@ fn google_item(
         let info = taginfo! { "Name" => format!("{name}{kind}"), "Groups" => groups!(2 => group) };
         add_tag_to_table(tbl, tag, info, false);
     }
-    let addr = start + *pos;
+    let addr = (start as f64 + *pos) as i64;
     if *len as i64 == 0 {
         // (a length like "abc" isn't a missing one)
         if !et.is_dump() {

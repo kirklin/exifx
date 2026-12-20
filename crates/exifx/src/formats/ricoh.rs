@@ -68,7 +68,7 @@ fn process_ricoh_rdt(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 /// @perl Image::ExifTool::Ricoh::ProcessRicohText
 fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
-    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(dir.data_len.unwrap_or(0) - start);
+    let len = dir.len_or_rest("$dataLen");
     let data = dir.data().substr(start, len);
     if data.starts_with(b"\0") {
         return 1; // blank Ricoh maker notes

@@ -42,8 +42,7 @@ fn unknown_tag(id: &PStr, val: &PStr, is_main: bool, unknown: bool) -> Option<Ta
 fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
-    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(dir.data_len.unwrap_or(0) - pos);
-    let end = pos + len;
+    let end = pos + dir.len_or_rest("");
     let is_main = tags == table("Leaf::Main");
     let mut success = 0;
     if et.verbose() > 0 {

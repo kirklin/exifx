@@ -7,7 +7,7 @@ use crate::engine::table::{add_tag_to_table, is_special, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Sv};
-use crate::{pdata, rx};
+use crate::{pdata, psprintf, rx};
 
 /// Generate tag name and description from a Qualcomm tag ID.
 ///
@@ -21,7 +21,7 @@ fn make_name_and_desc(id: &PStr) -> Option<(PStr, PStr)> {
     // capitalize first letter of each word
     name = rx!(r"_([a-z])").replace_all(&name, |m| [b"_", &upper(&m[1])[..]].concat().into()).unwrap_or(name);
     // use 2-digit subscripts (and remove brackets)
-    name = rx!(r"\[(\d+)\]$").replace(&name, |m| format!("_{:02}", m.int(1)).into()).unwrap_or(name);
+    name = rx!(r"\[(\d+)\]$").replace(&name, |m| psprintf!("_%.2d", m.pstr(1))).unwrap_or(name);
     // delete invalid characters
     let valid = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-';
     name = name.iter().copied().filter(valid).collect::<Vec<u8>>().into();

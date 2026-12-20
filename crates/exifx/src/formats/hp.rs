@@ -67,7 +67,7 @@ fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 /// @perl Image::ExifTool::HP::ProcessHP
 fn process_hp(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
-    let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(dir.data_len.unwrap_or(0) - start);
+    let len = dir.len_or_rest("$dataLen");
     let mut data = dir.data().substr(start, len);
     // brute-force scan for PreviewImage
     if let Some(first) = index(&data, b"\xff\xd8\xff\xdb", 0).filter(|_| tags.contains("PreviewImage")) {

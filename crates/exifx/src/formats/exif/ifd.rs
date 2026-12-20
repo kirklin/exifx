@@ -282,7 +282,7 @@ impl Ifd {
             data_pos: dir.pos(),
             data_len,
             start,
-            len: dir.dir_len.filter(|n| *n != 0).unwrap_or(data_len - start),
+            len: dir.len_or_rest("$dataLen"),
             end: 0,
             entries: 0,
             bytes_from_end: 0,

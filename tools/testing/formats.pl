@@ -877,6 +877,7 @@ END
         my $packed;
         IO::Compress::Bzip2::bzip2(\$meta, \$packed, BlockSize100K => $set{block} || 1) or die;
         $packed = $set{packed} if defined $set{packed};
+        $packed = $meta if $set{plain};
         # (old versions of bzip2 set this bit in the first block, and changed the byte at 617)
         substr($packed, 14, 1) |= "\x80" if $set{random};
         my $header = pack('Q<4x4VV', $end0, $pos1, $end1, $pos2, defined $set{size} ? $set{size} : length $meta, length $packed);
@@ -898,6 +899,8 @@ END
     put('RWZ_sizes.rwz', $rwz->($tif, size => 77));
     put('RWZ_bad.rwz', $rwz->($tif, packed => 'BZh91AY&SY' . 'x' x 100));
     put('RWZ_not_bzip2.rwz', $rwz->($tif, packed => 'x' x 100));
+    # (data that isn't compressed is used as it is)
+    put('RWZ_plain.rwz', $rwz->($tif, plain => 1));
     put('RWZ_cut.rwz', substr $rwz->($tif), 0, 150);
 }
 
