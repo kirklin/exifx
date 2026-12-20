@@ -496,6 +496,7 @@ impl ExifTool {
         let start = item.entry + b.start;
         // (the count is a fraction if the size doesn't fit a format such as "int32u[$size/4]")
         let (format, count) = match (&item.count_text, item.count) {
+            (Some(text), _) if text.is_empty() || *text == "0" => (item.format.clone(), None),
             (Some(text), _) => (pcat![item.format, "[", text, "]"], None),
             (None, Some(n)) if n.fract() != 0.0 => (pcat![item.format, "[", Sv::Num(n).to_pstr(), "]"], None),
             (None, n) => (item.format.clone(), n.map(|n| n as i64)),
