@@ -493,8 +493,8 @@ impl ExifTool {
                 if self.verbose() != 0 && self.indent.len() > 2 && !writing {
                     self.verbose_dir("TIFF", None, None);
                 }
-                // (create from scratch if there is no data)
-                (len > 0 || !writing).then(|| data.substr(start, len))
+                // (create from scratch if there is no data, or if it starts after the end)
+                ((len > 0 || !writing) && start <= data.len() as i64).then(|| data.substr(start, len))
             }
             None => (!writing).then_some(PStr::EMPTY),
         };
