@@ -1095,8 +1095,8 @@ impl Reader {
     }
 }
 
-fn process_jpeg_sub(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
-    et.process_jpeg(dir, None)
+fn process_jpeg_sub(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    et.process_jpeg(dir, Some(table).filter(|t| !t.is_none()))
 }
 
 crate::subs! { "Image::ExifTool" =>
