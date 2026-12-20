@@ -21,7 +21,7 @@ fn extract_previews(et: &mut ExifTool) -> Option<PStr> {
     let mut copies: Vec<String> = Vec::new();
     for i in 1.. {
         let number = format!(" ({i})");
-        if !et.raw_value(&start_key(&number)).is_defined() {
+        if !et.raw_value(start_key(&number)).is_defined() {
             break;
         }
         copies.push(number);

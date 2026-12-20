@@ -262,7 +262,7 @@ impl Editor {
             };
         }
         // don't add this tag unless specified
-        Some(value).filter(|_| nv.is_creating())
+        nv.is_creating().then_some(value)
     }
 
     /// Write the sub-directory of a tag.
