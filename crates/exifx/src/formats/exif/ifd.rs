@@ -152,6 +152,8 @@ struct Entry {
     ptr: i64,
     /// The value couldn't be read.
     bad: bool,
+    /// There is no data at all for the value.
+    missing: bool,
     /// The value isn't an integer, but should be.
     wrong_format: bool,
     val: Sv,
@@ -668,6 +670,7 @@ impl Ifd {
             data_len: self.data_len,
             ptr: pos + 8,
             bad: false,
+            missing: false,
             wrong_format: false,
             val: Sv::Undef,
             rational: None,
@@ -916,6 +919,7 @@ impl Ifd {
         e.data_pos = e.ptr + self.data_pos;
         e.data_len = if data.is_some() { e.size } else { 0 };
         e.bad = data.is_none();
+        e.missing = e.bad;
         e.data = data.unwrap_or_default();
         e.ptr = 0;
     }
@@ -1173,7 +1177,7 @@ impl Ifd {
                 index: Some(e.index),
                 value: val.defined(),
                 // (no hex dump if the value could not be loaded)
-                data_pt: Some(e.data.clone()).filter(|_| !e.bad),
+                data_pt: Some(e.data.clone()).filter(|_| !e.missing),
                 data_pos: Some(e.data_pos + self.base),
                 size: Some(e.size),
                 start: Some(e.ptr),
