@@ -45,6 +45,9 @@ from the list of failures (\"#1a2b3c4d\").
                        processors)
       --reference      only get the results of ExifTool
       --refresh        run ExifTool again for the selected tests
+      --list WHAT      only list the tests for which the result of ExifTool is \"unstable\" (not
+                       always the same) or \"alone\" (depends on the commands before it), or the
+                       tags that are \"unwritten\" (not changed by any test)
 
 The tests and the results of ExifTool are kept in the directory given by the environment
 variable EXIFX_CONFORM, or in target/conform.";
@@ -76,6 +79,7 @@ struct Opts {
     jobs: usize,
     reference: bool,
     refresh: bool,
+    list: Option<String>,
 }
 
 fn parse(args: &[String]) -> Option<Opts> {
@@ -103,6 +107,7 @@ fn parse(args: &[String]) -> Option<Opts> {
             "-j" | "--jobs" => o.jobs = it.next()?.parse().ok()?,
             "--reference" => o.reference = true,
             "--refresh" => o.refresh = true,
+            "--list" => o.list = Some(it.next()?.clone()),
             s if s.starts_with('-') || o.text.is_some() => return None,
             s => o.text = Some(s.into()),
         }
@@ -118,7 +123,7 @@ pub fn main(args: &[String]) -> bool {
     let work = util::work_dir();
     crate::conform::prepare(&work.join("corpus"));
     let program = match &o.bin {
-        _ if o.reference => None,
+        _ if o.reference || o.list.is_some() => None,
         Some(b) => Some(b.canonicalize().unwrap_or_else(|_| b.clone())),
         None => match util::build(None, o.release) {
             Some(b) => Some(b),
@@ -138,7 +143,10 @@ pub fn main(args: &[String]) -> bool {
     let cache = Cache::load(&work.join("write"));
     let known = reference(&o, &tests, &cache, &dirs);
     let Some(program) = program else {
-        summary_of_reference(&tests, &known);
+        match &o.list {
+            Some(what) => list(what, &tests, &known),
+            None => summary_of_reference(&tests, &known),
+        }
         return true;
     };
     let mut results = Vec::new();
@@ -202,6 +210,8 @@ struct Test<'a> {
     /// Arguments, separated by tabs
     args: &'a str,
     key: u64,
+    /// A new process is started when this number changes
+    session: usize,
 }
 
 impl Test<'_> {
@@ -291,14 +301,19 @@ impl Sources {
 fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (Vec<Test<'a>>, usize) {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let mut skipped = 0;
+    let (mut skipped, mut session) = (0, 0);
     let number = o.text.as_deref().and_then(|t| u64::from_str_radix(t.strip_prefix('#')?, 16).ok());
     for (kind, text) in texts {
         if !o.kinds.is_empty() && !o.kinds.contains(kind) {
             continue;
         }
         let (mut format, mut file_type) = ("", "");
+        session += 1;
         for line in text.lines() {
+            if line == "S" {
+                session += 1;
+                continue;
+            }
             let mut f = line.splitn(5, '\t');
             let (Some(what), Some(a), Some(b)) = (f.next(), f.next(), f.next()) else { continue };
             if what == "F" {
@@ -324,7 +339,7 @@ fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (V
                     < SELECTED * 0x10000 / 100
             };
             if selected {
-                out.push(Test { kind, format, file_type, name, setup, args, key });
+                out.push(Test { kind, format, file_type, name, setup, args, key, session });
             } else {
                 skipped += 1;
             }
@@ -456,16 +471,22 @@ struct Runner<'a> {
     dir: PathBuf,
     command: &'a (dyn Fn() -> Command + Sync),
     session: Option<Session>,
+    /// Number of commands that were run in this session, and number of the session in the tests
     count: usize,
+    number: usize,
 }
 
 impl<'a> Runner<'a> {
     fn new(dir: PathBuf, command: &'a (dyn Fn() -> Command + Sync)) -> Runner<'a> {
-        Runner { dir, command, session: None, count: 0 }
+        Runner { dir, command, session: None, count: 0, number: 0 }
     }
 
     fn run(&mut self, t: &Test, alone: bool) -> Outcome {
         self.prepare(t);
+        if self.number != t.session || self.count >= BLOCK {
+            self.session = None;
+            self.number = t.session;
+        }
         let mut o = Outcome::default();
         for args in t.commands() {
             let p = if alone { self.run_alone(&args) } else { self.run_open(&args) };
@@ -498,9 +519,6 @@ impl<'a> Runner<'a> {
     }
 
     fn run_open(&mut self, args: &[Vec<u8>]) -> crate::session::Printed {
-        if self.count >= BLOCK {
-            self.session = None;
-        }
         if self.session.is_none() {
             self.count = 0;
             let mut c = (self.command)();
@@ -526,7 +544,7 @@ impl<'a> Runner<'a> {
         let mut c = (self.command)();
         environment(&mut c, &self.dir);
         c.args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
-        c.stdin(Stdio::null());
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         match crate::conform::output(c, LIMIT) {
             Some((status, out, err)) => {
                 let end = (!status.starts_with("exit status")).then(|| format!("the program ended ({status})"));
@@ -625,7 +643,7 @@ fn without_perl_warnings(err: &[u8]) -> Vec<u8> {
 // results of ExifTool
 
 /// Checksums of the result of a test.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Record {
     text: u64,
     files: u64,
@@ -725,26 +743,32 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs) -> Vec<(u64, R
     let reverse: Vec<usize> = which.iter().rev().copied().collect();
     let second = run(&reverse, 1);
     let differs: Vec<usize> = which.iter().copied().filter(|i| first.get(i) != second.get(i)).collect();
+    if std::env::var_os("WRITE_DEBUG").is_some() {
+        println!("{} differ", differs.len());
+        for &i in differs.iter().step_by((differs.len() / 20).max(1)) {
+            println!("{}\n  {:?}\n  {:?}", command_line(&tests[i]), first.get(&i), second.get(&i));
+        }
+    }
     // does the result depend on other tests, or on something else?
-    let alone = util::parallel(differs.len(), o.jobs, |n, worker| {
-        let t = &tests[differs[n]];
-        let mut r = Vec::new();
-        for seed in 0..3 {
+    let run_alone = |seed: u32| {
+        util::parallel(differs.len(), o.jobs, |n, worker| {
             let command = move || exiftool(seed);
-            let result = Runner::new(dirs.worker(&format!("perl{worker}")), &command).run(t, true);
+            let result = Runner::new(dirs.worker(&format!("perl{worker}")), &command).run(&tests[differs[n]], true);
             let (text, files) = result.hashes();
-            r.push(Record { text, files, flags: ALONE | if is_written(&result) { WRITTEN } else { 0 } });
-            std::thread::sleep(Duration::from_millis(550));
-        }
-        let stable = r[0] == r[1] && r[1] == r[2];
-        if !stable {
-            r[0].flags |= UNSTABLE;
-        }
-        (differs[n], r[0])
-    });
-    progress.end();
+            Record { text, files, flags: ALONE | if is_written(&result) { WRITTEN } else { 0 } }
+        })
+    };
     let mut results = first;
-    results.extend(alone);
+    if !differs.is_empty() {
+        let first = run_alone(0);
+        std::thread::sleep(Duration::from_millis(1100));
+        for ((i, mut a), b) in differs.iter().zip(first).zip(run_alone(1)) {
+            if a != b {
+                a.flags |= UNSTABLE;
+            }
+            results.insert(*i, a);
+        }
+    }
     results.into_iter().map(|(i, r)| (tests[i].key, r)).collect()
 }
 
@@ -775,8 +799,6 @@ impl Progress {
             println!("  {}% after {} s", done * 100 / self.total.max(1), self.started.elapsed().as_secs());
         }
     }
-
-    fn end(&self) {}
 }
 
 fn summary_of_reference(tests: &[Test], known: &HashMap<u64, Record>) {
@@ -802,6 +824,23 @@ fn summary_of_reference(tests: &[Test], known: &HashMap<u64, Record>) {
         count(ALONE) - count(UNSTABLE),
         count(UNSTABLE)
     );
+}
+
+/// List tests with some property.
+fn list(what: &str, tests: &[Test], known: &HashMap<u64, Record>) {
+    let flags = |t: &Test| known.get(&t.key).map_or(UNSTABLE, |r| r.flags);
+    if what == "unwritten" {
+        let written: HashSet<&str> = tests.iter().filter(|t| flags(t) & WRITTEN != 0).map(|t| t.name).collect();
+        let mut seen = HashSet::new();
+        for t in tests.iter().filter(|t| !written.contains(t.name) && seen.insert(t.name)) {
+            println!("{} ({}): {}", t.name, t.format, command_line(t));
+        }
+        return;
+    }
+    let flag = if what == "unstable" { UNSTABLE } else { ALONE };
+    for t in tests.iter().filter(|t| flags(t) & flag != 0) {
+        println!("#{:08x} {} ({}): {}", t.key >> 32, t.name, t.file_type, command_line(t));
+    }
 }
 
 //------------------------------------------------------------------------------
