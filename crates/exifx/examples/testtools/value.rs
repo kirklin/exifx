@@ -88,7 +88,7 @@ fn hide_addresses(text: &[u8]) -> Vec<u8> {
 }
 
 /// Sum of all bytes, and sum of all partial sums.
-fn checksum(text: &[u8]) -> String {
+pub fn checksum(text: &[u8]) -> String {
     let (mut a, mut b) = (1u64, 0u64);
     for &c in text {
         a += u64::from(c);

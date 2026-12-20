@@ -40,13 +40,7 @@ impl Progress {
                 }
             }
         });
-        // keep the message instead of printing it
-        std::panic::set_hook(Box::new(|info| {
-            let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string());
-            let msg = msg.or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
-            let place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
-            PANIC.with(|p| *p.borrow_mut() = msg + &place);
-        }));
+        keep_panics();
         Ok(Progress { file })
     }
 
@@ -56,6 +50,16 @@ impl Progress {
         // (errors don't matter: the number is only needed after a crash)
         let _ = self.file.seek(SeekFrom::Start(0)).and_then(|_| self.file.write_all(&number.to_le_bytes()));
     }
+}
+
+/// Keep the messages of panics for [`catch`] instead of printing them.
+pub fn keep_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string());
+        let msg = msg.or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let place = info.location().map_or(String::new(), |l| format!(" at {}:{}", l.file(), l.line()));
+        PANIC.with(|p| *p.borrow_mut() = msg + &place);
+    }));
 }
 
 /// Run something and return the message if it panics.

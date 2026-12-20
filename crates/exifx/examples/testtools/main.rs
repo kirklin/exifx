@@ -3,9 +3,15 @@
 //! in `xtask` (see docs/TESTING.md) and isn't meant to be used directly.
 
 mod definitions;
+mod dump;
+mod memory;
 mod progress;
 mod tables;
+mod tags;
 mod value;
+
+#[global_allocator]
+static MEMORY: memory::Limited = memory::Limited;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -13,6 +19,7 @@ fn main() {
     let args: Vec<String> = args.collect();
     let run: fn(&[String]) = match task.as_str() {
         "definitions" => definitions::main,
+        "dump" => dump::main,
         "tables" => tables::main,
         _ => {
             eprintln!("Use `cargo xtask` to run the test tools.");

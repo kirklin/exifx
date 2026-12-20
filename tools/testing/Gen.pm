@@ -259,7 +259,7 @@ sub re_parse {
             next;
         } elsif ($$s =~ s/^\.//) {
             $atom = [ 'a'..'z', '0'..'9' ];
-        } elsif ($$s =~ s/^(\\(?:x[0-9a-fA-F]{2}|0|.)|.)//s) {
+        } elsif ($$s =~ s/^(\\(?:x[0-9a-fA-F]{2}|[0-7]{1,3}|.)|.)//s) {
             $atom = re_class($1, '');
         }
         my ($min, $max) = (1, 1);
@@ -280,6 +280,8 @@ sub re_class {
     my ($c, $not) = @_;
     my %set;
     my $prev;
+    # (numbers are octal)
+    $c =~ s/\\([0-7]{1,3})/sprintf('\x%.2x', oct $1)/eg;
     while ($c =~ /\G(?:\\x([0-9a-fA-F]{2})|\\(.)|(.))/sg) {
         my ($hex, $esc, $chr) = ($1, $2, $3);
         my $ch;
@@ -332,7 +334,7 @@ sub re_samples {
     my ($re, $flags, $max, $prefix) = @_;
     (my $f = $flags || '') =~ tr/imsx//dc;
     return () if $re =~ /[\$\@][\w\{]/;       # (contains a variable)
-    my $qr = eval "no warnings; qr/(?$f:$re)/" or return ();
+    my $qr = eval { no warnings; qr/(?$f:$re)/ } or return ();
     my $src = $re;
     my $alts = re_parse(\$src, $f);
     my (@out, %seen);
@@ -340,12 +342,11 @@ sub re_samples {
         my $num = $i;
         my $s = re_string($alts, \$num);
         if (defined $prefix) {
-            foreach my $end ('', ' X') {
-                my $t = "$prefix$s$end";
-                next unless $t =~ $qr;
-                $s = $t;
-                last;
-            }
+            # (don't repeat words: "Canon EOS " and "EOS 5D")
+            my $p = $prefix;
+            $p =~ s/\S+\s*$// while $p =~ /(\S+)\s*$/ and $s =~ /\Q$1/i;
+            my ($t) = grep { $_ =~ $qr } map { ("$_$s", "$_$s X") } $p, $prefix;
+            $s = $t if defined $t;
         }
         $s = " $s" if $s !~ $qr;
         next if $s !~ $qr or $seen{$s}++;
@@ -359,7 +360,7 @@ sub re_samples {
 
 my $member = qr/\$(?:\$self|self->|\$et|et->)\{'?(\w+)'?\}/;
 my $value = qr/\$(?:val|\$valPt|\$val|_|v|a)\b(?:\[\d+\])?/;
-my $regex = qr{m\{(.*?)\}([a-z]*)|m?/((?:[^/\\]|\\.)*)/([a-z]*)}s;
+my $regex = qr{m\{((?:[^{}\\]|\\.|\{[^{}]*\})*)\}([a-z]*)|m?/((?:[^/\\]|\\.)*)/([a-z]*)}s;
 my $number = qr/-?(?:0x[0-9a-fA-F]+|\d+(?:\.\d+)?)/;
 
 # options that change conversions, with some values
@@ -427,6 +428,7 @@ sub deparse {
 #         for a regular expression, 3-N) source of the expressions
 # The hash gets a list of values for each member of the ExifTool object. Options have
 # names like "!DateFormat"; other names are "$val", "$format", "$count" and "!order".
+# "<NAME" has only values of a member for which comparisons with lt, gt, le and ge differ.
 sub facts {
     my ($facts, $module, $max, @src) = @_;
     my %maker = @maker;
@@ -444,11 +446,16 @@ sub facts {
             my $n = number($3);
             add_value($facts, defined $1 ? $1 : '$count', $n, $n + 1, $n - 1);
         }
-        while ($src =~ /(?:$member|(\$format)|$value)\s*(?:eq|ne|[lg][te])\s*(?:"([^"]*)"|'([^']*)')/g) {
-            my ($name, $s) = (defined $1 ? $1 : $2 || '$val', defined $3 ? $3 : $4);
+        while ($src =~ /(?:$member|(\$format)|$value)\s*(eq|ne|[lg][te])\s*(?:"([^"]*)"|'([^']*)')/g) {
+            my ($name, $op, $s) = (defined $1 ? $1 : $2 || '$val', $3, defined $4 ? $4 : $5);
             next if $s =~ /[\$\@]/;
             $s =~ s/\\(?:0|000)/\0/g;
             add_value($facts, $name, $s);
+            # (something before and after it)
+            next unless $op =~ /^[lg]/ and $s =~ /[1-8]/;
+            my $before = $s =~ s/([1-9])/$1 - 1/er;
+            add_value($facts, $name, $before, $s =~ s/([1-8])/$1 + 1/er);
+            add_value($facts, "<$name", $before, $s);
         }
         while ($src =~ /$member(?!\s*=[^=~])/g) {
             my $name = $1;
@@ -478,7 +485,7 @@ sub facts {
 # Returns: list of hash references. The first one is empty.
 sub states {
     my ($facts, $max) = @_;
-    my @names = sort grep !/^\$/, keys %$facts;
+    my @names = sort grep !/^[\$<]/, keys %$facts;
     my @out = ({});
     return @out unless @names;
     foreach my $name (@names) {
@@ -637,9 +644,10 @@ sub lookup_keys {
 
 # Make data for a table that is processed by ProcessBinaryData: noise, with possible values
 # of the tags at their offsets
-# Inputs: 0) table, 1) length, 2) byte order
+# Inputs: 0) table, 1) length, 2) byte order, 3) optional ExifTool object with the members
+#         that conditions depend on
 sub binary_data {
-    my ($table, $len, $order) = @_;
+    my ($table, $len, $order, $et) = @_;
     my $data = noise($len);
     my $old = Image::ExifTool::GetByteOrder();
     Image::ExifTool::SetByteOrder($order);
@@ -650,7 +658,13 @@ sub binary_data {
         my ($id, $i, $info, $n) = @$_;
         next unless $id =~ /^\d+(\.\d+)?$/ and ref $info eq 'HASH' and not $$info{SubDirectory};
         # use one of several definitions, and leave some of the noise
-        next if $n > 1 and rnd($n) or rnd(5) == 0;
+        my $use = 0;
+        if ($et and $n > 1) {
+            local $SIG{__WARN__} = sub { };
+            $use = eval { $et->GetTagInfo($table, $id) } || 0;
+            next if $use and $use != $info;
+        }
+        next if $n > 1 and not $use and rnd($n) or rnd(5) == 0;
         my $pos = int($id) * $inc;
         next if $pos >= $len;
         my ($fmt, $count) = format_of($info, $table);

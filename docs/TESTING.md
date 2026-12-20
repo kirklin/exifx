@@ -10,6 +10,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo test` | unit tests; needs neither Perl nor ExifTool |
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
+| `cargo xtask synth` | all tags found in files that are generated from the tag tables |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 
@@ -159,3 +160,32 @@ EXIFTOOL_DIR=target/exiftool perl tools/new_values.pl crates/exifx/tests/data/ne
 ```
 
 The commands are described in `tools/new_values.pl`.
+
+## Files with all tags: `synth`
+
+This test generates files with EXIF data and maker notes of each type and manufacturer, with
+several camera models (those that the conditions in the tables name) and entries for all known
+tags. The values fit the formats and lookups of the tags, and if a table depends on the version
+of the firmware there are files for each range of versions. There are also files with all tags of
+XMP, IPTC, Photoshop, ICC profiles, GeoTiff, JPEG segments, QuickTime and HEIC (with timed
+metadata), JPEG 2000, RIFF, ASF, ID3, Matroska, MXF, PNG, DICOM, MIE, CRW, RW2, Canon VRD, FLIR,
+GoPro and Garmin FIT. All tags that the two programs find in a file are compared, one by one:
+value, value after print conversion, groups and order.
+
+```sh
+cargo xtask synth                          # everything
+cargo xtask synth -p Nikon3 -n 50          # one directory of files
+cargo xtask synth -p QuickTime -p XMP      # two of them
+cargo xtask synth ShotInfo --show 3        # tags whose TABLE::NAME contains a text
+cargo xtask synth -f Canon/12 --verbose    # some files, with the output of -v3
+cargo xtask synth --images                 # the test images of ExifTool instead
+```
+
+The report lists the tags with the most differences first, with the name of a file, the result of
+ExifTool (`-`) and that of exifx (`+`), and the groups in brackets. It ends with the directory of
+the files. The command line is tested with some of them by `cargo xtask conform --extra`.
+
+`tools/testing/synth.pl` makes the files, with the functions in `Build.pm` (IFDs and maker notes),
+`Media.pm` and `Formats.pm` (other formats) for the structure of the data and those in `Gen.pm`
+for the values. With `--coverage` it lists the definitions that ExifTool finds in none of the
+files. The files are only made again if one of these scripts changes.

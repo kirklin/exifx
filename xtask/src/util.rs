@@ -158,7 +158,12 @@ pub fn hash(b: &[u8]) -> u64 {
 pub fn generated(kind: &str, depends: &[&Path], refresh: bool, make: impl FnOnce(&Path) -> bool) -> Option<PathBuf> {
     let mut data = std::fs::read(exiftool_dir().join("lib/Image/ExifTool.pm")).unwrap_or_default();
     data.extend(depends.iter().flat_map(|p| std::fs::read(p).unwrap_or_default()));
-    let key = hash(&data);
+    generated_from(kind, &data, refresh, make)
+}
+
+/// The same for files that depend on something else, given by `key`.
+pub fn generated_from(kind: &str, key: &[u8], refresh: bool, make: impl FnOnce(&Path) -> bool) -> Option<PathBuf> {
+    let key = hash(key);
     let parent = work_dir().join(kind);
     let dir = parent.join(format!("{key:016x}"));
     if dir.join("complete").exists() {
@@ -167,11 +172,16 @@ pub fn generated(kind: &str, depends: &[&Path], refresh: bool, make: impl FnOnce
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-    // remove those of old versions of the script
+    // remove those of old versions of the script (others may have directories here, too)
     let day = Duration::from_secs(24 * 3600);
     for e in std::fs::read_dir(&parent).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let generated = match name.strip_prefix('.') {
+            Some(pid) => pid.parse::<u32>().is_ok(),
+            None => name.len() == 16 && name.bytes().all(|b| b.is_ascii_hexdigit()),
+        };
         let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-        if age.is_some_and(|a| a > day) {
+        if generated && age.is_some_and(|a| a > day) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }

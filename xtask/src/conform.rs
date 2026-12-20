@@ -9,7 +9,7 @@
 //!
 //! Tests that differ on purpose are listed in `tests/conformance/expected.txt`.
 
-use crate::util;
+use crate::{files, synth, util};
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -24,8 +24,9 @@ Usage: cargo xtask conform [OPTIONS]
   -f, --file TEXT      only files (or cases) whose name contains this (may be repeated)
   -c, --cases          run the cases instead of the option sets
       --all            run both
-  -x, --extra          read the files made by `cargo xtask synth` instead of the images,
-                       with a few option sets unless others are given
+  -x, --extra          read files made by `cargo xtask synth` instead of the images (a part
+                       of them unless -f is used), with a few option sets unless others
+                       are given
       --show [N]       show the first N lines that differ for each failure (default 10)
       --save FILE      save the list of tests that pass (only those that have some output)
       --baseline FILE  fail if a test in this list doesn't pass any more, instead of on any failure
@@ -39,8 +40,10 @@ Usage: cargo xtask conform [OPTIONS]
 The corpus and the results of ExifTool are kept in the directory given by the environment
 variable EXIFX_CONFORM, or in target/conform.";
 
-/// Option sets for generated files. There are too many files to use all.
+/// Option sets for generated files. There are too many files to use all, and only one of
+/// `EXTRA_STEP` files is used. (`cargo xtask synth` compares the tags in all of them.)
 const EXTRA_SETS: [&str; 3] = ["unknown2", "numeric", "verbose3"];
+const EXTRA_STEP: usize = 5;
 
 struct Opts {
     sets: Vec<String>,
@@ -232,7 +235,14 @@ pub fn main(args: &[String]) -> bool {
     let up = util::exiftool_dir();
     let corpus = work.join("corpus");
     prepare(&corpus);
-    let tests = collect(&o, &corpus);
+    let extra = if o.extra {
+        let options = files::Opts { jobs: o.jobs, ..files::Opts::new() };
+        let Some(dir) = synth::generate(&options) else { return false };
+        Some(dir)
+    } else {
+        None
+    };
+    let tests = collect(&o, &corpus, extra.as_deref());
     if o.list {
         let mut last = "";
         for t in &tests {
@@ -270,7 +280,11 @@ pub fn main(args: &[String]) -> bool {
     let started = Instant::now();
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
     let version = util::exiftool_version();
-    let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    let cache = match &extra {
+        // (removed together with the files)
+        Some(dir) => dir.join(".cache"),
+        None => work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") }),
+    };
     let differences = Difference::list();
     let servers: Vec<Mutex<Option<Server>>> = (0..o.jobs.max(1)).map(|_| Mutex::new(None)).collect();
     let results = util::parallel(tests.len(), o.jobs, |i, worker| {
@@ -405,15 +419,22 @@ fn matches(list: &[String], name: &str) -> bool {
         })
 }
 
-fn collect(o: &Opts, corpus: &Path) -> Vec<Test> {
+/// The tests that were selected. `extra` is the directory with generated files if these are
+/// used instead of the images.
+fn collect(o: &Opts, corpus: &Path, extra: Option<&Path>) -> Vec<Test> {
     let mut out = Vec::new();
     let dir = util::root().join("tests/conformance");
     let wanted = |name: &str| o.files.is_empty() || o.files.iter().any(|f| name.contains(f.as_str()));
     if o.run_sets {
-        let files: Vec<String> = util::files_below(&corpus.join(if o.extra { "extra" } else { "images" }))
+        let images = corpus.join("images");
+        let mut files: Vec<String> = util::files_below(extra.unwrap_or(&images))
             .into_iter()
+            .filter(|f| extra.is_none_or(|dir| synth::is_test_file(dir, f)))
             .filter_map(|f| Some(f.strip_prefix(corpus).ok()?.to_string_lossy().into_owned()))
             .collect();
+        if extra.is_some() && o.files.is_empty() {
+            files = files.into_iter().step_by(EXTRA_STEP).collect();
+        }
         let text = std::fs::read_to_string(dir.join("sets.txt")).unwrap_or_default();
         for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
             let Some((head, args)) = line.split_once(':') else { continue };
@@ -462,11 +483,6 @@ fn collect(o: &Opts, corpus: &Path) -> Vec<Test> {
 /// The result of ExifTool, from the cache if it is there.
 fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, refresh: bool) -> Outcome {
     let key = match &t.kind {
-        // (generated files may change)
-        Kind::Read(a) if t.name.starts_with("extra") => {
-            let content = std::fs::read(corpus.join(&t.name)).unwrap_or_default();
-            format!("{}\0{:x}", a.join("\0"), util::hash(&content))
-        }
         Kind::Read(a) => a.join("\0"),
         Kind::Case(s) => s.clone() + &tools_used(s),
     };
