@@ -770,9 +770,14 @@ fn setup_vignetting_corr(et: &mut ExifTool, dir: &DirInfo, table: Table) {
         let next = tag(i + 1);
         if let Some((offset, count)) = layout.get(i).copied().flatten() {
             let id = ids.get(i + 1).and_then(TagId::as_int);
-            this.set("Hook", format!("$varSize = {}", (offset - id.unwrap_or(0)) * 2));
             // (an ID is missing for the last curve of the EOS R6 in one of the tables. Perl uses an
             // empty ID, and adds a tag without name to the table)
+            if id.is_none() {
+                num::warn_undef("subtraction (-)");
+                num::warn_undef("hash element");
+                num::warn_undef("hash element");
+            }
+            this.set("Hook", format!("$varSize = {}", (offset - id.unwrap_or(0)) * 2));
             let next = next.or_else(|| table.info("")).unwrap_or_else(|| {
                 let unnamed: TagRef = TagInfo::new("").into();
                 table.insert("", unnamed.clone());
