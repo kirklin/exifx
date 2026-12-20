@@ -83,41 +83,89 @@ fn needs_module(o: &Outcome) -> bool {
     [&o.out, &o.err].iter().any(|text| util::needs_module(text))
 }
 
-/// Results of ExifTool by the key of the test. The file is only extended, so that several
-/// processes can use it.
-pub struct Cache {
+/// A file with records of `N` numbers. The first one is the key of a test. Records are only added,
+/// so that several processes can use the file, and later ones replace earlier ones.
+struct Store<const N: usize> {
     path: PathBuf,
-    records: HashMap<u64, Record>,
 }
 
-impl Cache {
-    pub fn load(dir: &Path) -> Cache {
+impl<const N: usize> Store<N> {
+    fn new(dir: &Path, name: &str) -> Store<N> {
         let _ = std::fs::create_dir_all(dir);
-        let path = dir.join(format!("results-{}", util::exiftool_version()));
-        let data = std::fs::read(&path).unwrap_or_default();
-        let mut records = HashMap::with_capacity(data.len() / 32);
-        for r in data.as_chunks::<32>().0 {
-            let n = r.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b)).collect::<Vec<_>>();
-            if let [key, text, files, flags] = n[..] {
-                records.insert(key, Record { text, files, flags });
-            }
-        }
-        Cache { path, records }
+        Store { path: dir.join(format!("{name}-{}", util::exiftool_version())) }
     }
 
-    fn add(&self, new: &[(u64, Record)]) {
-        let mut data = Vec::with_capacity(new.len() * 32);
-        for (key, r) in new {
-            for n in [*key, r.text, r.files, r.flags] {
-                data.extend(n.to_le_bytes());
-            }
-        }
+    fn load(&self) -> Vec<[u64; N]> {
+        let data = std::fs::read(&self.path).unwrap_or_default();
+        let number = |r: &[u8], i: usize| r[i * 8..].first_chunk().map_or(0, |b| u64::from_le_bytes(*b));
+        data.chunks_exact(N * 8).map(|r| std::array::from_fn(|i| number(r, i))).collect()
+    }
+
+    fn add(&self, new: impl Iterator<Item = [u64; N]>) {
+        let data: Vec<u8> = new.flatten().flat_map(u64::to_le_bytes).collect();
         // (one call, so that records aren't mixed with those of others)
         let file = std::fs::File::options().create(true).append(true).open(&self.path);
         if let Err(e) = file.and_then(|mut f| f.write_all(&data)) {
             eprintln!("{}: {e}", self.path.display());
         }
     }
+}
+
+/// Results of ExifTool by the key of the test.
+pub struct Cache {
+    store: Store<4>,
+    records: HashMap<u64, Record>,
+    others: Store<{ 1 + 2 * ORDERS }>,
+}
+
+impl Cache {
+    pub fn load(dir: &Path) -> Cache {
+        let store = Store::new(dir, "results");
+        let record = |[key, text, files, flags]: [u64; 4]| (key, Record { text, files, flags });
+        let records = store.load().into_iter().map(record).collect();
+        Cache { store, records, others: Store::new(dir, "random") }
+    }
+
+    fn add(&self, new: &[(u64, Record)]) {
+        self.store.add(new.iter().map(|(key, r)| [*key, r.text, r.files, r.flags]));
+    }
+}
+
+/// How many other orders of hashes are tried for a test.
+const ORDERS: usize = 12;
+
+/// Checksums of messages and files.
+type Hashes = (u64, u64);
+
+/// Some results of ExifTool depend on the order of its hashes, which is different each time. Run
+/// some tests again with other orders, and return which results are possible.
+pub fn other_results(o: &Opts, tests: &[&Test], cache: &Cache, dirs: &Dirs) -> HashMap<u64, Vec<Hashes>> {
+    let pairs = |r: &[u64]| r.as_chunks::<2>().0.iter().map(|[text, files]| (*text, *files)).collect();
+    let wanted: HashSet<u64> = tests.iter().map(|t| t.key).collect();
+    let mut known: HashMap<u64, Vec<Hashes>> = HashMap::new();
+    if !o.refresh {
+        let stored = cache.others.load().into_iter().filter(|r| wanted.contains(&r[0]));
+        known.extend(stored.map(|r| (r[0], pairs(&r[1..]))));
+    }
+    let missing: Vec<&Test> = tests.iter().filter(|t| !known.contains_key(&t.key)).copied().collect();
+    if missing.is_empty() {
+        return known;
+    }
+    println!("Trying other orders of hashes for {} tests (this is only done once)", missing.len());
+    // (each test has its own process, because the order also depends on what was done before)
+    let new = util::parallel(missing.len(), o.jobs, |n, worker| {
+        let mut record = [missing[n].key; 1 + 2 * ORDERS];
+        for (pass, out) in record[1..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let command = || exiftool(2 + pass as u32);
+            let mut runner = Runner::new(dirs.worker(&format!("random{worker}")), &command);
+            let (text, files) = runner.run(missing[n], true).hashes();
+            *out = [text, files];
+        }
+        record
+    });
+    cache.others.add(new.iter().copied());
+    known.extend(new.iter().map(|r| (r[0], pairs(&r[1..]))));
+    known
 }
 
 /// Get the results of ExifTool for all tests, from the cache or by running it.
@@ -206,6 +254,12 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Pro
     results.into_iter().map(|(i, r)| (tests[i].key, r)).collect()
 }
 
+/// Is a result one of several that are possible? If they are all the same, ExifTool doesn't give a
+/// random result. It depends on the commands before it if the known one is different.
+pub fn is_random(mut possible: impl Iterator<Item = u64> + Clone, own: u64) -> bool {
+    possible.clone().any(|r| r == own) && possible.any(|r| r != own)
+}
+
 /// Print what is different when ExifTool runs again (with `--show`).
 fn show_changes(o: &Opts, tests: &[Test], differs: &[usize], texts: &HashMap<(u32, usize), Vec<u8>>) {
     if o.show == 0 {
@@ -275,5 +329,30 @@ pub fn list(what: &str, tests: &[Test], known: &HashMap<u64, Record>) {
     };
     for t in tests.iter().filter(|t| known.get(&t.key).is_none_or(wanted)) {
         println!("#{:08x} {} ({}): {}", t.key >> 32, t.name, t.file_type, command_line(t));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_random() {
+        let is_random = |possible: &[u64], own| super::is_random(possible.iter().copied(), own);
+        assert!(is_random(&[1, 2, 2], 1));
+        assert!(is_random(&[1, 2, 2], 2));
+        assert!(!is_random(&[1, 2, 2], 3), "never a result of ExifTool");
+        assert!(!is_random(&[1, 1, 1], 1), "always the same");
+    }
+
+    #[test]
+    fn test_store() {
+        let dir = std::env::temp_dir().join(format!("exifx-store-{}", std::process::id()));
+        let store = Store::<3>::new(&dir, "test");
+        assert!(store.load().is_empty());
+        store.add([[1, 2, 3], [u64::MAX, 0, 5]].into_iter());
+        store.add(std::iter::once([1, 7, 8]));
+        assert_eq!(store.load(), [[1, 2, 3], [u64::MAX, 0, 5], [1, 7, 8]]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

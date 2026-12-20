@@ -170,9 +170,10 @@ was needed to read a file, and what the programs print about themselves. `--list
 `--list missing` those for which there is no file.
 
 Some results of ExifTool are random because they depend on the order of its hashes: if a photo has
-two entries with maker notes, for example, it isn't predictable which of them is copied. A test
-that fails is therefore run again with twelve other orders, and passes if ExifTool gives the same result as
-exifx for one of them. The report says how many tests this applies to.
+two entries with maker notes, for example, it isn't predictable which of them is copied. For a
+test that fails, ExifTool therefore runs again with twelve other orders. If they give different
+results and that of exifx is one of them, the test passes. The report says how many tests this
+applies to, and `--show` lists them.
 
 ## New values: `cargo test --test new_values`
 

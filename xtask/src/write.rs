@@ -162,7 +162,8 @@ pub fn main(args: &[String]) -> bool {
         return false;
     }
     let dirs = Dirs::new(&input);
-    let known = reference(&o, &tests, &Cache::load(&work.join("write")), &dirs);
+    let cache = Cache::load(&work.join("write"));
+    let known = reference(&o, &tests, &cache, &dirs);
     let Some(program) = program else {
         match &o.list {
             Some(what) => reference::list(what, &tests, &known),
@@ -176,7 +177,7 @@ pub fn main(args: &[String]) -> bool {
     let started = Instant::now();
     let one = o.view && !o.numbers.is_empty();
     let mut results = if one { Vec::new() } else { run_all(&o, &tests, &known, &dirs, &program) };
-    let random = accept_random(&o, &tests, &known, &dirs, &mut results);
+    let random = accept_random(&o, &tests, &known, &cache, &dirs, &mut results);
     let time = started.elapsed();
     let r =
         Report { o: &o, tests: &tests, known: &known, results: &results, dirs: &dirs, program: &program, skipped };
@@ -445,41 +446,42 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
     results.into_iter().flatten().collect()
 }
 
-/// Some results of ExifTool depend on the order of its hashes, which is different each time. Run the
-/// tests that have failed again with other orders, and accept the result of exifx if ExifTool
-/// can have the same one. Returns the number of these tests.
+/// Accept results that are different from those of ExifTool, but that ExifTool has if its hashes have
+/// another order. Returns the number of these tests.
 fn accept_random(
     o: &Opts,
     tests: &[Test],
     known: &HashMap<u64, Record>,
+    cache: &Cache,
     dirs: &Dirs,
     results: &mut Results,
 ) -> usize {
-    /// This is slow, and pointless if something is wrong in general.
-    const MOST: usize = 300;
-    let is_wrong = |i: &usize| match (&results[*i], known.get(&tests[*i].key)) {
-        (Some((text, files, end)), Some(k)) => end.is_none() && (*text, *files) != (k.text, k.files),
-        _ => false,
-    };
-    let wrong: Vec<usize> = (0..results.len()).filter(is_wrong).collect();
+    /// Trying other orders is slow, and pointless if something is wrong in general.
+    const MOST: usize = 500;
+    let mut wrong = Vec::new();
+    for (t, r) in tests.iter().zip(results) {
+        if let (Some((text, files, None)), Some(k)) = (r, known.get(&t.key))
+            && (*text, *files) != (k.text, k.files)
+        {
+            wrong.push((t, k, text, files));
+        }
+    }
     if wrong.len() > MOST {
         return 0;
     }
-    let earlier: &Results = results;
-    let is_random = util::parallel(wrong.len(), o.jobs, |n, worker| {
-        let t = &tests[wrong[n]];
-        let (Some((text, files, _)), Some(k)) = (&earlier[wrong[n]], known.get(&t.key)) else { return false };
-        let dir = dirs.worker(&format!("random{worker}"));
-        // (what is printed may also depend on the commands before it, as in the known result)
-        (2..14).any(|seed| {
-            let r = Runner::new(dir.clone(), &|| run::exiftool(seed)).run(t, true).hashes();
-            [k.text, r.0].contains(text) && [k.files, r.1].contains(files)
-        })
-    });
+    let others = reference::other_results(o, &wrong.iter().map(|w| w.0).collect::<Vec<_>>(), cache, dirs);
     let mut count = 0;
-    for (i, _) in wrong.iter().zip(is_random).filter(|(_, r)| *r) {
-        if let Some(k) = known.get(&tests[*i].key) {
-            results[*i] = Some((k.text, k.files, None));
+    for (t, k, text, files) in wrong {
+        let Some(others) = others.get(&t.key) else { continue };
+        let is_ok = |own: u64, known: u64, get: fn(&(u64, u64)) -> u64| {
+            own == known || reference::is_random(others.iter().map(get), own)
+        };
+        if is_ok(*text, k.text, |r| r.0) && is_ok(*files, k.files, |r| r.1) {
+            if o.show > 0 {
+                let what = if *files == k.files { "messages" } else { "files" };
+                println!("Random {what} #{:08x} {}, {}: {}", t.key >> 32, t.name, t.kind, command_line(t));
+            }
+            (*text, *files) = (k.text, k.files);
             count += 1;
         }
     }
