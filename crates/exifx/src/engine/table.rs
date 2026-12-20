@@ -115,7 +115,9 @@ impl std::fmt::Debug for Table {
 
 /// `$specialTags{$key}`: is this key a table attribute rather than a tag ID?
 pub fn is_special(key: &[u8]) -> bool {
-    key.first().is_some_and(u8::is_ascii_uppercase) && pdata!("Image::ExifTool::specialTags").contains(key)
+    // (the notes aren't in the extracted data, and neither is their name)
+    key.first().is_some_and(u8::is_ascii_uppercase)
+        && (pdata!("Image::ExifTool::specialTags").contains(key) || key == b"NOTES")
 }
 
 /// Attributes of structures that aren't fields.
