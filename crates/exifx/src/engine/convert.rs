@@ -519,6 +519,8 @@ mod tests {
         assert_eq!(zone(&"x".into()), ("+00:00".into(), number("x", "numeric lt (<)")));
         let twice = [number("-0.03 10", "numeric lt (<)"), number("+0.03 10", "addition (+)")].join("; ");
         assert_eq!(zone(&"-0.03 10".into()), ("-00:00".into(), twice));
+        // (the result of the second time is caused by an error in Perl)
+        assert_eq!(zone(&"-90 10".into()), ("--01:-29".into(), number("-90 10", "numeric lt (<)")));
         let undefined = |op: &str| format!("Use of uninitialized value $min in {op}");
         let twice = [undefined("numeric lt (<)"), undefined("addition (+)")].join("; ");
         assert_eq!(zone(&Sv::Undef), ("+00:00".into(), twice));

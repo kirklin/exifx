@@ -9,6 +9,7 @@ use crate::perl::time::{self, Tm};
 use crate::perl::{die, utf8, warn, HashRef, PStr, Regex, Sv};
 use crate::write::shift::{days_in_month, shift_time};
 use crate::{psprintf, rx};
+use std::cell::Cell;
 
 use super::is_float;
 
@@ -102,8 +103,15 @@ pub fn time_zone_string(minutes: impl Into<Sv>) -> String {
         warn_undef_var("$min", "addition (+)");
     }
     let (sign, mut minutes) = if number.to_num() < 0.0 {
-        // (this changes the sign of the text if it isn't a number)
-        ("-", numify_warn(&num::neg(&val), "addition (+)"))
+        // This changes the sign of the text if it isn't a number. But Perl reuses the variable for the
+        // result: from the second time on, it still has the negative number, which is used then.
+        thread_local!(static NEGATED: Cell<bool> = const { Cell::new(false) });
+        let negated = num::neg(&val);
+        if matches!(negated, Sv::Str(_)) && NEGATED.replace(true) {
+            ("-", number)
+        } else {
+            ("-", numify_warn(&negated, "addition (+)"))
+        }
     } else {
         ("+", number)
     };
