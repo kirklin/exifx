@@ -94,7 +94,9 @@ pub fn warn(msg: impl AsRef<[u8]>) {
         crate::engine::globals::set_warning(Some(msg.into()));
     } else {
         use std::io::Write;
-        let _ = std::io::stderr().write_all(msg);
+        // (Perl adds the position in the script and a line break if there is none)
+        let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
+        let _ = std::io::stderr().write_all(&[msg, end].concat());
     }
 }
 
