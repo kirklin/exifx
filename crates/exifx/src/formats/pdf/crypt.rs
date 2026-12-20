@@ -368,26 +368,40 @@ impl Pdf {
             id,
         };
         // try no password first, then try provided password if available
-        if let Some(key) = params.find_key(b"")? {
-            self.crypt.key = Some(key);
-            return Ok(());
+        let mut key = params.find_key(b"")?;
+        if key.is_none() {
+            let Some(password) = et.option("Password").defined() else {
+                return Err("Document is password protected (use Password option)".into());
+            };
+            let mut password = password.to_pstr();
+            if !password.is_empty() {
+                // Note: this should be good for passwords containing reasonable characters,
+                // but to be bullet-proof we need to apply the SASLprep (IETF RFC 4013) profile
+                // of stringprep (IETF RFC 3454) to the password before encoding in UTF-8
+                let set = if version < 5 { "PDFDoc" } else { "UTF8" };
+                password = et.encode(&password, set, None::<Order>).slice(..127);
+            }
+            key = params.find_key(&password)?;
         }
-        let Some(password) = et.option("Password").defined() else {
-            return Err("Document is password protected (use Password option)".into());
-        };
-        let mut password = password.to_pstr();
-        if !password.is_empty() {
-            // Note: this should be good for passwords containing reasonable characters,
-            // but to be bullet-proof we need to apply the SASLprep (IETF RFC 4013) profile
-            // of stringprep (IETF RFC 3454) to the password before encoding in UTF-8
-            let set = if version < 5 { "PDFDoc" } else { "UTF8" };
-            password = et.encode(&password, set, None::<Order>).slice(..127);
-        }
-        self.crypt.key = params.find_key(&password)?;
-        if self.crypt.key.is_none() {
-            return Err("Incorrect password".into());
-        }
+        let Some(key) = key else { return Err("Incorrect password".into()) };
+        self.remember_state(encrypt, &key);
+        self.crypt.key = Some(key);
         Ok(())
+    }
+
+    /// Store the state in the dictionary as ExifTool does. This is visible in one case: if the
+    /// Encrypt dictionary is part of the trailer, then these entries are written with it.
+    fn remember_state(&self, encrypt: &DictRef, key: &PStr) {
+        let flag = || Obj::plain("1");
+        match self.crypt.method {
+            Method::Rc4 => {}
+            Method::AesV2 => encrypt.set("_aesv2", flag()),
+            Method::AesV3 => encrypt.set("_aesv3", flag()),
+        }
+        if self.crypt.metadata {
+            encrypt.set("_meta", flag());
+        }
+        encrypt.set("_key", Obj::Plain(key.clone()));
     }
 
     /// Entry of the Encrypt dictionary with an encrypted key (AES-256).
