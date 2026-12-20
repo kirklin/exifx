@@ -349,6 +349,17 @@ impl Table {
         Table::leak(t)
     }
 
+    /// Placeholder passed to functions of type [`ProcessFn`](super::registry::ProcessFn) which
+    /// are called without a table, because they process a whole file.
+    pub fn none() -> Table {
+        globals::with(|g| *g.no_table.get_or_insert_with(|| Table::new("")))
+    }
+
+    /// Is this the placeholder for a missing table?
+    pub fn is_none(self) -> bool {
+        self.name().is_empty()
+    }
+
     /// `$$table{$tagID}`: the definition(s) for a tag ID.
     pub fn entry(self, id: impl Into<TagId>) -> Option<Entry> {
         let id = id.into();

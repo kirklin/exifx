@@ -36,6 +36,8 @@ pub struct WriteState {
     pub del_group: FxIndexMap<PStr, i64>,
     /// `WRITE_PRIORITY`: priority of each (lower case) group for new tags.
     pub write_priority: FxHashMap<PStr, i64>,
+    /// `WRITE_GROUPS`: these groups in the order of their priority.
+    pub write_groups: Vec<PStr>,
     /// `EDIT_DIRS`, `ADD_DIRS`: parent of each directory to change or create.
     pub edit_dirs: FxIndexMap<PStr, Option<PStr>>,
     pub add_dirs: FxIndexMap<PStr, Option<PStr>>,

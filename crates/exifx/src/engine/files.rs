@@ -198,6 +198,11 @@ fn standard_stream(mode: Mode) -> io::Result<File> {
     })
 }
 
+/// The standard input as a file, for information about it.
+pub(crate) fn standard_input() -> io::Result<File> {
+    standard_stream(Mode::Read)
+}
+
 impl ExifTool {
     /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
     /// `CharsetFileName` option. (The options for wide characters and long paths of

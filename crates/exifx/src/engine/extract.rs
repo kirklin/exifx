@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reading a file: from the arguments of `ImageInfo` to the finished set of tags.
 
-use super::info::Info;
+use super::binary::{byte_order, set_order};
+use super::dirinfo::DirInfo;
+use super::filetype::{self, Module};
+use super::info::{get_tag_name, Info};
+use super::insert::Missing;
+use super::options::{split_tag_arg, to_list};
 use super::raf::Raf;
-use super::{EtHandle, ExifTool};
-use crate::perl::{PStr, Sv};
+use super::registry::find_code;
+use super::table::{get_tag_table, Table};
+use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
+use crate::perl::{CodeRef, Hv, PStr, Sv};
+use std::fs::Metadata;
+use std::time::Instant;
 
 /// Source of the information to extract.
 #[derive(Clone)]
@@ -40,6 +49,118 @@ pub fn image_info(src: impl Into<Source>) -> Info {
     ExifTool::new().image_info(src, &[])
 }
 
+const SEEK_ERROR: &str = "Error seeking in file";
+
+/// How reading a file ended.
+enum Outcome {
+    /// It is a directory.
+    Directory,
+    /// The file type is known (but there may have been an error).
+    Known,
+    Unknown,
+}
+
+/// What is known about the current file from the file system.
+#[derive(Default)]
+struct Input {
+    /// Process an embedded file with the state of the main file.
+    reentry: bool,
+    /// File name that determines the possible types. This isn't the same as the
+    /// file name when reading from a pipe.
+    realname: PStr,
+    is_dir: bool,
+    /// Size of the resource fork (macOS).
+    resource_size: u64,
+    /// Does it have a Zone.Identifier stream (Windows)?
+    has_zone: bool,
+}
+
+/// What is needed to identify a file.
+struct Identify {
+    /// Upper case extension of the file name.
+    ext: Option<PStr>,
+    /// Types that this extension may have.
+    types: Vec<PStr>,
+    /// Data at the start of the file, and its position.
+    start: PStr,
+    pos: i64,
+    fast: i64,
+}
+
+/// Results of `stat` that are only returned on request.
+struct FileInfo {
+    mode: i64,
+    dev: i64,
+    ino: i64,
+    nlink: i64,
+    uid: i64,
+    gid: i64,
+    rdev: i64,
+    block_size: i64,
+    blocks: i64,
+    /// Attributes of a Windows file.
+    attributes: Option<u32>,
+}
+
+impl FileInfo {
+    #[cfg(unix)]
+    fn new(m: &Metadata) -> FileInfo {
+        use std::os::unix::fs::MetadataExt;
+        FileInfo {
+            mode: m.mode().into(),
+            dev: m.dev() as i64,
+            ino: m.ino() as i64,
+            nlink: m.nlink() as i64,
+            uid: m.uid().into(),
+            gid: m.gid().into(),
+            rdev: m.rdev() as i64,
+            block_size: m.blksize() as i64,
+            blocks: m.blocks() as i64,
+            attributes: None,
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn new(m: &Metadata) -> FileInfo {
+        // (the mode bits that Perl makes up on Windows)
+        let mode = if m.is_dir() { 0o40777 } else { 0o100_666 };
+        let mode = if m.permissions().readonly() { mode & !0o222 } else { mode };
+        #[cfg(windows)]
+        let attributes = Some(std::os::windows::fs::MetadataExt::file_attributes(m));
+        #[cfg(not(windows))]
+        let attributes = None;
+        FileInfo { mode, dev: 0, ino: 0, nlink: 1, uid: 0, gid: 0, rdev: 0, block_size: 0, blocks: 0, attributes }
+    }
+}
+
+/// Name of the resource fork of a file on macOS.
+fn resource_fork(filename: &PStr) -> PStr {
+    [&filename[..], b"/..namedfork/rsrc"].concat().into()
+}
+
+/// Find a JPEG or TIFF header in data. Returns its position and the file type.
+fn find_image(d: &[u8]) -> Option<(i64, &'static str)> {
+    (0..d.len()).find_map(|i| match &d[i..] {
+        [0xff, 0xd8, 0xff, ..] => Some((i as i64, "JPEG")),
+        [b'M', b'M', 0, 0x2a, ..] | [b'I', b'I', 0x2a, 0, ..] => Some((i as i64, "TIFF")),
+        _ => None,
+    })
+}
+
+/// `[-\w]`
+fn is_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
+}
+
+/// Find the name of an XMP tag with its group in an argument (`/(xmp-.*:[-\w]+)#?/i`).
+fn xmp_tag(s: &[u8]) -> Option<&[u8]> {
+    let start = s.windows(4).position(|w| w.eq_ignore_ascii_case(b"xmp-"))?;
+    let s = &s[start..];
+    let colon = (4..s.len().saturating_sub(1)).rev().find(|&i| s[i] == b':' && is_name_char(s[i + 1]))?;
+    let n = s[colon + 1..].iter().take_while(|&&b| is_name_char(b)).count();
+    Some(&s[..colon + 1 + n])
+}
+
 impl ExifTool {
     /// `$self->ImageInfo($file, @tags)`: read a file and return the values of the
     /// requested tags (all if none are given). Tags may have groups, wildcards, a
@@ -70,7 +191,75 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ParseArguments
     pub fn parse_tag_args<T: AsRef<[u8]>>(&mut self, tags: &[T]) {
-        let _ = tags; // TODO(port)
+        self.requested_tags.clear();
+        if !self.flag("ReqTagAlreadySet") {
+            self.req_tag_lookup.clear();
+        }
+        self.excl_tag_lookup.clear();
+        self.excl_xmp_lookup = None;
+        let mut exclude: Vec<PStr> = Vec::new();
+        for t in tags.iter().map(AsRef::as_ref) {
+            match t.strip_prefix(b"-") {
+                Some(t) => exclude.push(t.into()),
+                None => self.requested_tags.push(t.into()),
+            }
+        }
+        // add additional requested tags to lookup
+        if self.options.request_tags.truthy() {
+            self.req_tag_lookup.extend(to_list(&self.options.request_tags));
+        }
+        // expand shortcuts in tag arguments if provided
+        shortcuts::expand(&mut self.requested_tags, false);
+        // initialize lookup for requested tags
+        for t in &self.requested_tags {
+            let Some((groups, tag)) = split_tag_arg(t, true) else { continue };
+            if !tag.is_empty() && tag != b"0" {
+                self.req_tag_lookup.insert(tag.to_ascii_lowercase().into());
+            }
+            for g in groups.split(|&b| b == b':').filter(|_| !groups.is_empty()) {
+                self.req_tag_lookup.insert([&g.to_ascii_lowercase()[..], b":"].concat().into());
+            }
+        }
+        if !exclude.is_empty() {
+            // must add existing excluded tags
+            if self.options.exclude.truthy() {
+                exclude.extend(to_list(&self.options.exclude));
+            }
+            // expand shortcuts in new exclude list
+            shortcuts::expand(&mut exclude, true); // (also remove '#' suffix)
+            self.options.exclude = Sv::list(exclude.into_iter().map(Sv::Str).collect());
+        }
+        // generate lookup for excluded tags
+        if self.options.exclude.truthy() {
+            for t in to_list(&self.options.exclude) {
+                let name = t.strip_suffix(b"#").unwrap_or(&t);
+                let n = name.iter().rev().take_while(|&&b| is_name_char(b)).count();
+                if n > 0 {
+                    self.excl_tag_lookup.insert(name[name.len() - n..].to_ascii_lowercase().into());
+                }
+                if let Some(t) = xmp_tag(&t) {
+                    self.excl_xmp_lookup.get_or_insert_default().insert(t.to_ascii_lowercase().into());
+                }
+            }
+            // exclude list is used only for the lookup when TAGS_FROM_FILE is set
+            if self.flag("TAGS_FROM_FILE") {
+                self.options.exclude = Sv::Undef;
+            }
+        }
+    }
+
+    /// `$self->ExtractInfo($file, @tags)`: extract information from a file, which can
+    /// then be read with [`ExifTool::get_info`] and [`ExifTool::get_value`]. The options
+    /// are not changed. Returns false if the file couldn't be read or wasn't recognized.
+    ///
+    /// In contrast to [`ExifTool::image_info`], this doesn't convert the values.
+    pub fn extract_file(&mut self, src: impl Into<Source>, tags: &[&str]) -> bool {
+        let saved = self.options.clone();
+        self.set_source(src.into());
+        self.parse_tag_args(tags);
+        let ok = self.extract_info();
+        self.options = saved;
+        ok
     }
 
     /// `$self->ExtractInfo()`: extract information from the current file. Returns
@@ -78,34 +267,734 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ExtractInfo
     pub fn extract_info(&mut self) -> bool {
-        false // TODO(port)
+        let validate = self.is_requested("validate");
+        let saved = (self.options.html_dump.truthy() || validate).then(|| self.options.clone());
+        // require duplicates for html dump
+        if self.options.html_dump.truthy() {
+            self.set_option("Duplicates", 1);
+        }
+        // enable Validate option if Validate tag is requested
+        if validate {
+            self.set_option("Validate", 1);
+        }
+        // ignore all tags and set ExtractEmbedded if outputting CSV directly
+        if self.options.print_csv.truthy() {
+            let mut all = Hv::new();
+            all.insert("all".into(), Sv::Int(1));
+            self.options.ignore_tags = Sv::hash(all);
+            self.set_option("ExtractEmbedded", 1);
+        }
+        let ok = self.extract_main();
+        // restore original options
+        if let Some(o) = saved {
+            self.options = o;
+        }
+        self.delete("InExtract");
+        ok
+    }
+
+    /// Extract information from the current file, and finish with the tags that aren't in
+    /// the file.
+    fn extract_main(&mut self) -> bool {
+        // initialize ExifTool object members
+        self.init();
+        self.set("InExtract", 1); // set flag indicating we are inside ExtractInfo
+        self.w.maker_note_fixup = None;
+        self.w.maker_note_byte_order = None;
+        let start = Instant::now();
+        self.generated_tags();
+        let known = match self.process_source(false) {
+            Outcome::Directory => return true,
+            Outcome::Unknown => false,
+            Outcome::Known => true,
+        };
+        // Note: This should be the only tag generated after build_composite_tags(),
+        // and as such it can't be used in user-defined Composite tags
+        if self.is_requested("processingtime") || self.options.request_all.truthy() {
+            self.found_tag("ProcessingTime", start.elapsed().as_secs_f64());
+        }
+        self.count_warnings();
+        // call cleanup routines if necessary
+        for f in std::mem::take(&mut self.cleanup) {
+            f(self);
+        }
+        known && !self.value.contains_key(&b"Error"[..])
     }
 
     /// `$self->ExtractInfo($raf, { ReEntry => 1 })`: process an embedded file with the
     /// state of the current one.
     pub fn extract_embedded(&mut self, raf: Raf) -> bool {
-        let _ = raf;
-        false // TODO(port)
+        // save necessary members for restoring later
+        let saved_raf = self.raf.replace(raf);
+        let processed = std::mem::take(&mut self.processed);
+        let (exif_data, exif_pos) = (self.exif_data.take(), self.exif_pos.take());
+        let file_type = self.file_type.clone();
+        let order = byte_order();
+        let result = self.process_source(true);
+        if !matches!(result, Outcome::Directory) {
+            self.count_warnings();
+        }
+        self.raf = saved_raf;
+        self.processed = processed;
+        self.exif_data = exif_data;
+        self.exif_pos = exif_pos;
+        self.file_type = file_type;
+        set_order(order);
+        // (the type may be unknown without an Error when processing sub-documents)
+        match result {
+            Outcome::Directory => true,
+            Outcome::Known => !self.value.contains_key(&b"Error"[..]),
+            Outcome::Unknown => false,
+        }
     }
+
+    /// Tags that have nothing to do with the contents of the file.
+    fn generated_tags(&mut self) {
+        let all = self.options.request_all.truthy();
+        let want = |et: &ExifTool, tag: &str| all || et.is_requested(tag);
+        // return our version number
+        self.found_tag("ExifToolVersion", crate::EXIFTOOL_VERSION);
+        if want(self, "now") {
+            let now = self.time_now(true);
+            self.found_tag("Now", now);
+        }
+        if want(self, "newguid") {
+            self.found_tag("NewGUID", generate::new_guid());
+        }
+        if want(self, "newuuid") {
+            self.found_tag("NewUUID", generate::new_uuid());
+        }
+        // generate sequence number if necessary
+        if want(self, "filesequence") {
+            self.found_tag("FileSequence", self.file_sequence);
+        }
+        // create hash object if ImageDataHash is requested
+        if self.is_requested("imagedatahash") {
+            self.image_hash = Some(image_hash::ImageHash::new(&self.options.image_hash_type.to_text()));
+        }
+        self.file_sequence += 1; // count files read
+    }
+
+    /// Open the current file if necessary, and process it.
+    fn process_source(&mut self, reentry: bool) -> Outcome {
+        // name of the file, if we have to open it (or already did for the main document)
+        let filename = self.filename.clone().filter(|f| !f.is_empty());
+        let mut input = Input { reentry, realname: filename.clone().unwrap_or_default(), ..Input::default() };
+        if self.raf.is_none() {
+            let Some(name) = &filename else {
+                self.error("No file specified");
+                return Outcome::Unknown;
+            };
+            if *name != "-" {
+                self.file_name_tags(name, &mut input);
+            }
+            match self.open_raf(name) {
+                Ok(raf) => self.raf = Some(raf),
+                Err(_) if self.is_directory(name) => input.is_dir = true,
+                Err(_) => {
+                    self.error("Error opening file");
+                    // continue to process alt files if necessary
+                    self.done_extract();
+                    return Outcome::Unknown;
+                }
+            }
+        }
+        let raf = self.raf.clone();
+        if !reentry {
+            self.file_system_tags(raf.as_ref(), filename.as_ref(), &mut input);
+        }
+        // do whatever else we can with directories, then return
+        let Some(raf) = raf.filter(|_| !input.is_dir) else {
+            self.found_tag("FileType", "DIR");
+            self.found_tag("FileTypeExtension", "");
+            self.done_extract();
+            if let Some(raf) = &self.raf {
+                raf.close();
+            }
+            return Outcome::Directory;
+        };
+        let known = self.process_file(&raf, &input);
+        if known { Outcome::Known } else { Outcome::Unknown }
+    }
+
+    // ---- file system information ------------------------------------------------------------
+
+    /// Tags for the name of the file.
+    fn file_name_tags(&mut self, filename: &PStr, input: &mut Input) {
+        let want = |et: &ExifTool, tag: &str| {
+            let all = et.options.request_all.truthy() && !et.excl_tag_lookup.contains(tag.as_bytes());
+            all || et.is_requested(tag)
+        };
+        // extract file name from pipe if necessary
+        if filename.ends_with(b"|") {
+            let mut quoted = filename.split(|&b| b == b'"').skip(1);
+            if let (Some(name), Some(_)) = (quoted.next(), quoted.next()) {
+                input.realname = name.into();
+            }
+        }
+        let (dir, name) = files::split_file_name(&input.realname);
+        self.found_tag("FileName", &name);
+        if want(self, "basename") {
+            let end = name.iter().rposition(|&b| b == b'.').unwrap_or(name.len());
+            self.found_tag("BaseName", name.slice(..end));
+        }
+        if !dir.is_empty() {
+            self.found_tag("Directory", dir);
+        }
+        if want(self, "filepath") {
+            match self.absolute_path(filename) {
+                Some(p) => {
+                    self.found_tag("FilePath", p);
+                }
+                None if self.is_requested("filepath") => {
+                    self.warn("The Perl Cwd module must be installed to use FilePath");
+                }
+                None => {}
+            }
+        }
+        if cfg!(target_os = "macos") && !self.flag("IN_RESOURCE") {
+            // get size of resource fork on Mac OS
+            let path = self.encode_file_name(&resource_fork(filename));
+            input.resource_size = std::fs::metadata(path).map_or(0, |m| m.len());
+        }
+        if cfg!(windows) {
+            // check to see if Zone.Identifier file exists in Windows
+            let zone = [&filename[..], b":Zone.Identifier"].concat().into();
+            input.has_zone = self.encode_file_name(&zone).exists();
+        }
+    }
+
+    /// `Cwd::abs_path($file)`: path without symbolic links. The file itself doesn't have to
+    /// exist.
+    fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
+        let path = self.encode_file_name(file);
+        let full = std::fs::canonicalize(&path).ok().or_else(|| {
+            let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(".".as_ref());
+            Some(std::fs::canonicalize(dir).ok()?.join(path.file_name()?))
+        })?;
+        let name = files::path_bytes(&full);
+        // return forward slashes
+        if cfg!(windows) {
+            return Some(name.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect::<Vec<u8>>().into());
+        }
+        Some(name)
+    }
+
+    /// Tags with file system information.
+    fn file_system_tags(&mut self, raf: Option<&Raf>, filename: Option<&PStr>, input: &mut Input) {
+        let (meta, size) = match raf {
+            None => (filename.and_then(|f| std::fs::metadata(self.encode_file_name(f)).ok()), None),
+            // get file size from image in memory
+            Some(r) if r.is_mem() => (None, r.len()),
+            Some(r) => (r.metadata(), None),
+        };
+        // (pipe buffer size isn't useful)
+        let file_size = meta.as_ref().filter(|_| !raf.is_some_and(Raf::is_fifo)).map(|m| m.len() as i64);
+        if let Some(n) = size.or(file_size) {
+            self.found_tag("FileSize", n);
+        }
+        if input.resource_size > 0 {
+            self.found_tag("ResourceForkSize", input.resource_size);
+        }
+        if input.has_zone {
+            self.found_tag("ZoneIdentifier", "Exists");
+        }
+        let Some(meta) = meta else { return };
+        input.is_dir |= meta.is_dir();
+        let (accessed, modified, created) = files::file_times(&meta);
+        self.found_tag("FileModifyDate", modified);
+        self.found_tag("FileAccessDate", accessed);
+        self.found_tag(if cfg!(windows) { "FileCreateDate" } else { "FileInodeChangeDate" }, created);
+        if cfg!(target_os = "linux") {
+            let created = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            if let Some(t) = created.map(|t| t.as_secs()).filter(|t| *t != 0) {
+                self.found_tag("FileCreateDate", t);
+            }
+        }
+        self.system_tags(&FileInfo::new(&meta));
+        // extract MDItem tags if requested (only on plain files)
+        if let (true, Some(name), Some(_)) = (cfg!(target_os = "macos"), filename, file_size) {
+            self.mac_os_tags(name, raf.is_some() && meta.is_file());
+        }
+    }
+
+    /// Permissions, and more system info if the `SystemTags` option is set.
+    fn system_tags(&mut self, info: &FileInfo) {
+        self.found_tag("FilePermissions", info.mode);
+        let sys = self.options.system_tags.truthy()
+            || (self.options.request_all.truthy() && self.options.system_tags.is_undef());
+        if sys || self.is_requested("FileAttributes") {
+            let mut attr = format!("{} {}", info.mode & 0xf000, info.mode & 0x0e00);
+            // add Windows file attributes if available
+            if let Some(a) = info.attributes {
+                attr = format!("{attr} {a}");
+            }
+            self.found_tag("FileAttributes", attr);
+        }
+        for (tag, val) in [
+            ("FileDeviceNumber", info.dev),
+            ("FileInodeNumber", info.ino),
+            ("FileHardLinks", info.nlink),
+            ("FileUserID", info.uid),
+            ("FileGroupID", info.gid),
+            ("FileDeviceID", info.rdev),
+            ("FileBlockSize", info.block_size),
+            ("FileBlockCount", info.blocks),
+        ] {
+            if sys || self.is_requested(tag) {
+                self.found_tag(tag, val);
+            }
+        }
+    }
+
+    /// Tags stored by macOS, if they are requested.
+    fn mac_os_tags(&mut self, filename: &PStr, plain_file: bool) {
+        use crate::formats::mac_os;
+        let all = self.options.request_all.to_int() > 1 || self.is_requested("macos:");
+        let any = |et: &ExifTool, start: &[u8]| et.req_tag_lookup.iter().any(|t| t.starts_with(start));
+        if all || self.is_requested("filecreatedate") {
+            mac_os::get_file_create_date(self, filename);
+        }
+        let md_item = all || self.options.md_item_tags.truthy() || any(self, b"mditem");
+        let x_attr = all || self.options.x_attr_tags.truthy() || any(self, b"xattr");
+        if md_item && plain_file {
+            mac_os::extract_md_item_tags(self, filename);
+        }
+        if x_attr {
+            mac_os::extract_x_attr_tags(self, filename);
+        }
+    }
+
+    // ---- processing the file -----------------------------------------------------------------
+
+    /// Identify and process a file, then finish extracting. Returns false if its type
+    /// isn't known.
+    fn process_file(&mut self, raf: &Raf, input: &Input) -> bool {
+        let fast = self.options.fast_scan.to_int();
+        let ext = filetype::get_file_extension(&input.realname);
+        self.file_ext = ext.clone();
+        let types = filetype::get_file_types(&input.realname, false);
+        if fast >= 4 {
+            // don't read the file
+            let known = match types.first() {
+                Some(t) => {
+                    self.file_type = t.clone();
+                    self.set_file_type_to(Some(&t.to_text()), None, None);
+                    true
+                }
+                None => {
+                    self.error("Unknown file type");
+                    false
+                }
+            };
+            self.done_extract();
+            return known;
+        }
+        let pos = raf.tell(); // get file position so we can rewind
+        // read start of file for testing
+        let start = raf.read(filetype::TEST_LEN);
+        let mut err = match start.is_empty() {
+            true => raf.error().map(PStr::from),
+            false => (!raf.seek(pos, 0)).then(|| SEEK_ERROR.into()),
+        };
+        let mut known = false;
+        if err.is_none() {
+            let id = Identify { ext, types, start: start.clone(), pos, fast };
+            match self.process_types(raf, id) {
+                Ok(k) => known = k,
+                Err(e) => (known, err) = (true, Some(e.into())),
+            }
+        }
+        if err.is_none() && !known && !self.doc_num.truthy() {
+            err = Some(self.unknown_file_error(raf, &input.realname, &start));
+        }
+        if let Some(e) = err {
+            self.error(e);
+        } else if self.options.scan_for_xmp.truthy() && (!known || (fast == 0 && !self.flag("FoundXMP"))) {
+            // scan for XMP
+            raf.seek(pos, 0);
+            if crate::formats::xmp::scan_for_xmp(self, raf) {
+                known = true;
+            }
+        }
+        self.exif_block();
+        if !input.reentry {
+            self.path.clear(); // reset PATH
+            self.done_extract();
+            // do our HTML dump if requested
+            self.finish_html_dump(raf);
+        }
+        if let Some(name) = self.filename.clone().filter(|n| !n.is_empty()) {
+            raf.close(); // close the file if we opened it
+            // process the resource fork as an embedded file on Mac filesystems
+            if input.resource_size > 0 && self.options.extract_embedded.truthy() {
+                self.process_resource_fork(&name);
+            }
+        }
+        known
+    }
+
+    /// Try all file types that are possible until one of them can be processed. Returns
+    /// false if there is none.
+    fn process_types(&mut self, raf: &Raf, id: Identify) -> Result<bool, &'static str> {
+        // set if this file type is recognized by extension only
+        let recognized_ext = id.ext.clone().filter(|e| filetype::is_extension_only(e));
+        let tiff_type: PStr =
+            if id.types.is_empty() { "TIFF".into() } else { id.ext.clone().unwrap_or_default() };
+        // don't do magic number test on MXF or DV files
+        let no_magic = |t: &PStr| !id.types.is_empty() && id.fast != 3 && (*t == "MXF" || *t == "DV");
+        // add remaining types to end of list so we test them all
+        let others = filetype::tested_types().filter(|t| !id.types.contains(t));
+        // loop through list of file types to test (with an empty type as end of list marker)
+        for file_type in id.types.iter().cloned().chain(others).chain([PStr::EMPTY]) {
+            let mut file_type = file_type;
+            let mut start = id.pos;
+            let mut has_magic = false;
+            let is_last = file_type.is_empty();
+            if !is_last {
+                // do quick test for this file type to avoid loading module unnecessarily
+                match filetype::matches_magic(&file_type, &id.start) {
+                    Some(false) if !no_magic(&file_type) => continue,
+                    Some(m) => has_magic = m,
+                    // keep checking for other types if we recognize this file only by extension
+                    None if filetype::is_extension_only(&file_type) => continue,
+                    None if id.fast > 2 => continue, // keep checking if we aren't processing the file
+                    None => {}
+                }
+                if filetype::has_weak_magic(&file_type) && recognized_ext.is_some() {
+                    continue;
+                }
+            } else if let Some(ext) = &recognized_ext {
+                file_type = ext.clone(); // set type from recognized file extension only
+            } else {
+                // last ditch effort to scan past unknown header for JPEG/TIFF
+                let Some((skip, t)) = find_image(&id.start) else { return Ok(false) };
+                file_type = t.into();
+                start += skip;
+                if !raf.seek(start, 0) {
+                    return Err(SEEK_ERROR);
+                }
+                self.warn(format!("Processing {t}-like data after unknown {skip}-byte header"));
+            }
+            // save file type in member variable
+            self.file_type = file_type.clone();
+            let parent = if file_type == "TIFF" { tiff_type.clone() } else { file_type.clone() };
+            // don't process the file when FastScan > 2
+            if id.fast > 2 && !filetype::is_typed_by_process(&file_type) {
+                if !filetype::has_weak_magic(&file_type) || id.ext.as_ref() == Some(&file_type) {
+                    self.set_file_type_to(Some(&parent.to_text()), None, None);
+                }
+                return Ok(true);
+            }
+            let ty = file_type.to_text();
+            let func = match filetype::module(&file_type) {
+                Some(Module::Unsupported) => {
+                    self.set_file_type();
+                    self.warn("Unsupported file type");
+                    return Ok(true);
+                }
+                Some(Module::Core) => format!("Image::ExifTool::Process{ty}"),
+                Some(Module::Named(m)) => format!("Image::ExifTool::{m}::Process{ty}"),
+                None => format!("Image::ExifTool::{ty}::Process{ty}"),
+            };
+            let mut dir = DirInfo::from_raf(raf).with("TestBuff", Sv::bin(id.start.clone()));
+            dir.base = Some(start);
+            dir.parent = Some(parent);
+            self.path.push(file_type.clone()); // save file type in metadata PATH
+            // process the file
+            let ok = match find_code(&func) {
+                CodeRef::Missing(_) => self.without_contents(&file_type, has_magic, &id),
+                code => self.call_process(&code, &mut dir, Table::none()) != 0,
+            };
+            self.path.pop();
+            if ok {
+                // all done if successful
+                if start != id.pos && !self.doc_num.truthy() {
+                    for tag in ["FileType", "FileTypeExtension", "MIMEType"] {
+                        self.delete_tag(&tag.into());
+                    }
+                    self.vprint(0, "Reset file type due to unknown header\n");
+                }
+                return Ok(true);
+            }
+            // seek back to try again from the same position in the file
+            if !raf.seek(id.pos, 0) {
+                return Err(SEEK_ERROR);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Accept a file type for which there is no code, unless the file might have a
+    /// different type.
+    fn without_contents(&mut self, file_type: &PStr, has_magic: bool, id: &Identify) -> bool {
+        let is_sure = has_magic && !filetype::has_weak_magic(file_type);
+        if !is_sure && !id.types.contains(file_type) {
+            return false;
+        }
+        self.set_file_type();
+        true
+    }
+
+    /// The error for a file of unknown type.
+    fn unknown_file_error(&mut self, raf: &Raf, name: &PStr, start: &PStr) -> PStr {
+        // if we were given a single image with a known type there
+        // must be a format error since we couldn't read it, otherwise
+        // it is likely we don't support images of this type
+        let Some(&ch) = start.first() else { return "File is empty".into() };
+        if start.len() < 16 || start.iter().any(|&b| b != ch) {
+            return match filetype::get_file_type(name) {
+                Some(t) if t == "RAW" => "Unsupported RAW file type",
+                Some(t) if !t.is_empty() => "File format error",
+                _ => "Unknown file type",
+            }
+            .into();
+        }
+        // provide some insight into the content of some corrupted files
+        let what = if self.options.fast_scan.truthy() {
+            "File header is all".to_string()
+        } else {
+            match self.count_leading(raf, ch) {
+                Some(n) => format!("First {n} of file is"),
+                None => "Entire file is".to_string(),
+            }
+        };
+        match ch {
+            0 => format!("{what} binary zeros"),
+            b' ' => format!("{what} ASCII spaces"),
+            c if c.is_ascii_alphanumeric() => format!("{what} ASCII '{}' characters", char::from(c)),
+            c => format!("{what} binary 0x{c:02x}'s"),
+        }
+        .into()
+    }
+
+    /// Size of the part at the start of a file that consists of only one character, or
+    /// `None` if this is the whole file.
+    fn count_leading(&mut self, raf: &Raf, ch: u8) -> Option<PStr> {
+        let mut n = 0;
+        loop {
+            let d = raf.read(65536);
+            if d.is_empty() {
+                return None;
+            }
+            match d.iter().position(|&b| b != ch) {
+                Some(i) => {
+                    n += i;
+                    break;
+                }
+                None => n += d.len(),
+            }
+        }
+        // (the ByteUnit option doesn't apply here)
+        let unit = std::mem::replace(&mut self.options.byte_unit, "SI".into());
+        let size = self.convert_file_size(&n.into()).to_pstr();
+        self.options.byte_unit = unit;
+        (n > 0).then_some(size)
+    }
+
+    /// Extract binary EXIF data block only if requested.
+    fn exif_block(&mut self) {
+        let Some(data) = self.exif_data.clone().filter(|d| d.len() > 16) else { return };
+        if self.is_requested("exif")
+            // (not extracted normally, so check TAGS_FROM_FILE)
+            || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&b"exif"[..]))
+        {
+            self.found_tag("EXIF", Sv::bin(data));
+        }
+    }
+
+    /// Write the HTML dump of the file if requested.
+    fn finish_html_dump(&mut self, raf: &Raf) {
+        let Some(mut dump) = self.html_dump.take() else { return };
+        raf.seek(0, 2); // seek to end of file
+        dump.finish_tiff_dump(self, raf.tell());
+        let pos = match self.options.html_dump_base.clone().defined() {
+            Some(p) => p.to_int(),
+            None => self.first_exif_pos.unwrap_or(0),
+        };
+        let same_pos = self.exif_pos.is_none_or(|p| p == pos);
+        // can't use EXIF block if not contiguous
+        let data = self.exif_data.clone().filter(|_| same_pos && !self.flag("ExtendedEXIF"));
+        let title: PStr = match self.filename.as_ref().filter(|f| !f.is_empty()) {
+            Some(f) => [b"HTML Dump (", &f[..], b")"].concat().into(),
+            None => "HTML Dump".into(),
+        };
+        let out = self.options.text_out.clone();
+        let level = self.options.html_dump.to_int();
+        if let Err(what) = dump.print(raf, data, pos, &out, level, &title) {
+            self.warn([b"Error reading ", &what[..]].concat());
+        }
+        self.html_dump = Some(dump);
+    }
+
+    /// Process the resource fork of a file as an embedded document.
+    fn process_resource_fork(&mut self, filename: &PStr) {
+        match self.open_raf(&resource_fork(filename)) {
+            Ok(raf) => {
+                self.doc_num = Sv::Int(self.doc_count + 1);
+                self.set("IN_RESOURCE", 1);
+                self.extract_embedded(raf);
+                self.delete("IN_RESOURCE");
+            }
+            Err(_) => {
+                self.warn("Error opening resource fork");
+            }
+        }
+    }
+
+    /// Add numbers to warnings with multiple occurrences.
+    fn count_warnings(&mut self) {
+        if self.was_warned.is_empty() {
+            return;
+        }
+        let mut key = PStr::from("Warning");
+        for i in 1.. {
+            let Some(v) = self.value.get_mut(&key).filter(|v| v.truthy()) else { break };
+            let msg = v.to_pstr();
+            if let Some(n) = self.was_warned.get(&msg).filter(|n| **n > 1) {
+                *v = [&msg[..], format!(" [x{n}]").as_bytes()].concat().into();
+            }
+            key = format!("Warning ({i})").into();
+        }
+    }
+
+    // ---- after reading ------------------------------------------------------------------------
 
     /// `$self->DoneExtract()`: finish after reading: Composite tags, alternate files.
     ///
+    /// The sequencing here is a bit tricky because tags from the main file may be used in
+    /// the names of alternate files, so we finish generating all main file tags first
+    /// (including all Composite tags which don't rely on alternate files) before
+    /// extracting tags from alternate files, then we finish by generating the remaining
+    /// Composite tags.
+    ///
     /// @perl Image::ExifTool::DoneExtract
     pub fn done_extract(&mut self) {
-        // TODO(port)
+        // generate ImageDataHash if requested
+        // (don't store empty digest)
+        if let Some(digest) = self.image_hash.take().and_then(image_hash::ImageHash::hex_digest) {
+            self.found_tag("ImageDataHash", digest);
+        }
+        // generate Validate tag if requested
+        if self.options.validate.truthy() {
+            let requested = self.is_requested("validate");
+            crate::formats::validate::finish_validate(self, requested);
+        }
+        // generate geolocation tags if requested
+        if self.options.geolocation.truthy() {
+            self.geolocation_tags();
+        }
+        // generate tags for user-defined parameters that ended with '#'
+        self.user_param_tags();
+        if self.options.composite.truthy() && self.options.fast_scan.to_int() < 5 {
+            // build all composite tags except those requiring tags from alternate files
+            self.build_composite_tags(false);
+        }
+        let mut names: Vec<PStr> = self.alt_exiftool.keys().cloned().collect();
+        names.sort();
+        for g8 in names {
+            self.extract_alt_file(&g8);
+        }
+        // if necessary, build composite tags that rely on tags from alternate files
+        if self.flag("DoAltComposite") {
+            self.build_composite_tags(true);
+        }
+    }
+
+    /// Generate tags for user-defined parameters that ended with '#'.
+    fn user_param_tags(&mut self) {
+        let params = self.options.user_param.clone();
+        let Some(params) = params.as_hash() else { return };
+        let mut names: Vec<&PStr> = params.keys().filter(|k| k.ends_with(b"#")).collect();
+        if names.is_empty() {
+            return;
+        }
+        let Some(table) = get_tag_table("Image::ExifTool::UserParam") else { return };
+        names.sort();
+        self.vprint(0, "UserParam tags:\n");
+        for name in names {
+            // normalize case of user param to match existing tag
+            if let Some(info) = table.info(name) {
+                let same = |k: &PStr| k.eq_ignore_ascii_case(&info.name());
+                if let Some(k) = self.all_keys().into_iter().find(same) {
+                    info.set("Name", k);
+                }
+            }
+            self.handle_tag(table, name, params[name].clone());
+        }
+    }
+
+    /// Extract tags from the alternate file of a family 8 group ("File1").
+    fn extract_alt_file(&mut self, g8: &PStr) {
+        let Some(handle) = self.alt(&g8.to_text()) else { return };
+        let mut alt = handle.0.borrow_mut();
+        if alt.flag("DID_EXTRACT") {
+            return; // avoid extracting twice
+        }
+        alt.options = self.options.clone();
+        alt.global_time_offset = self.global_time_offset.clone();
+        alt.req_tag_lookup = self.req_tag_lookup.clone();
+        alt.set("ReqTagAlreadySet", 1);
+        let mut file = alt.str("ALT_FILE");
+        // allow tags from the main file to be used in the alternate file names
+        // (eg. -file1 '$originalfilename')
+        if file.contains(&b'$') {
+            let mut tags = self.all_keys();
+            tags.sort_by(|a, b| b.cmp(a));
+            match self.insert_tag_values(&file, Some(&tags), Missing::Warn, None, None) {
+                Some(f) => file = f,
+                None => return,
+            }
+        }
+        alt.extract_file(&file, &[]);
+        let err = alt.raw_value("Error");
+        if err.truthy() {
+            self.warn([&err.to_pstr()[..], b" \"", &file, b"\""].concat());
+        }
+        // set family 8 group name for all tags
+        for key in alt.all_keys() {
+            alt.set_group_family(&key, g8, 8);
+        }
+        // prepare our sorted list of found tags
+        alt.set_found_tags();
+        alt.set("DID_EXTRACT", 1);
     }
 
     /// `$self->CopyAltInfo($group8, $tags)`: copy tags from an alternate file. The keys
     /// are changed to those used in this object.
     ///
     /// @perl Image::ExifTool::CopyAltInfo
-    pub fn copy_alt_info(&mut self, g8: &PStr, tags: &mut Vec<PStr>) {
-        let _ = (g8, tags); // TODO(port)
+    pub fn copy_alt_info(&mut self, g8: &PStr, tags: &mut [PStr]) {
+        let digits: Vec<u8> = g8.iter().copied().filter(u8::is_ascii_digit).collect();
+        let Some(handle) = self.alt_exiftool.get(g8).cloned().filter(|_| !digits.is_empty()) else { return };
+        let alt = handle.0.borrow();
+        // increment file order
+        let alt_order = (Sv::from(digits).to_num() + 1.0) * 100_000.0;
+        for tag in tags {
+            // (key is like "Make #[File1]", or "Make #[File1](1)" for a duplicate)
+            let name = get_tag_name(tag);
+            let number = tag.get(name.len() + 1..).unwrap_or(&[]);
+            let key: PStr = [&name[..], b" #[", g8, b"]", number].concat().into();
+            if !self.value.get(&key).is_some_and(Sv::is_defined) {
+                if let Some(v) = alt.value.get(tag) {
+                    self.value.insert(key.clone(), v.clone());
+                }
+                if let Some(t) = alt.tag_info.get(tag) {
+                    self.tag_info.insert(key.clone(), t.clone());
+                }
+                self.tag_extra.insert(key.clone(), alt.tag_extra.get(tag).cloned().unwrap_or_default());
+                let order = alt.file_order.get(tag).copied().unwrap_or(0.0);
+                self.file_order.insert(key.clone(), order + alt_order);
+            }
+            *tag = key;
+        }
     }
 
     /// `$self->AddCleanup($sub)`: function to call before returning from ExtractInfo.
+    ///
+    /// @perl Image::ExifTool::AddCleanup
     pub fn add_cleanup(&mut self, f: fn(&mut ExifTool)) {
-        let _ = f; // TODO(port)
+        self.cleanup.push(f);
     }
 
     /// `$self->ExtractBinary($offset, $length, $tag)`: read binary data from the file,

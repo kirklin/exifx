@@ -18,6 +18,7 @@
 //! | [`insert`] | tag values in strings (`-p`) |
 //! | [`lists`] | lists of all tags and groups |
 //! | [`image_hash`] | hash of the image data |
+//! | [`generate`] | generated values: current time, unique IDs |
 //! | [`verbose`] | verbose output and hex dumps |
 
 pub mod binary;
@@ -30,6 +31,8 @@ pub mod extract;
 pub mod files;
 pub mod filetype;
 pub mod found;
+pub mod generate;
+mod geolocate;
 pub mod globals;
 pub mod image_hash;
 pub mod info;
@@ -240,6 +243,8 @@ pub struct ExifTool {
     pub global_time_offset: Option<Sv>,
     /// `ALT_EXIFTOOL`: objects for alternate files by group ("File1").
     pub alt_exiftool: FxIndexMap<PStr, EtHandle>,
+    /// `Cleanup`: functions to call after reading a file.
+    pub cleanup: Vec<fn(&mut ExifTool)>,
     /// `FILE_SEQUENCE`, `FILES_WRITTEN`
     pub file_sequence: i64,
     pub files_written: i64,
@@ -308,6 +313,7 @@ impl ExifTool {
             escape_proc: None,
             global_time_offset: None,
             alt_exiftool: FxIndexMap::default(),
+            cleanup: Vec::new(),
             file_sequence: 0,
             files_written: 0,
             w: WriteState::default(),

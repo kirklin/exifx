@@ -19,7 +19,8 @@ pub type ValFn = fn(&mut ExifTool, &[Sv]) -> Sv;
 pub type ListFn = fn(&mut ExifTool, &[Sv]) -> Vec<Sv>;
 /// Function that changes its arguments (elements of `@_` are aliases in Perl).
 pub type MutFn = fn(&mut ExifTool, &mut [Sv]) -> Sv;
-/// `PROCESS_PROC`: returns 1 on success, 0 on failure.
+/// `PROCESS_PROC`: returns 1 on success, 0 on failure. The table is [`Table::none`] when the
+/// function is called to process a file (the file is in `raf` of the [`DirInfo`]).
 pub type ProcessFn = fn(&mut ExifTool, &mut DirInfo, Table) -> i64;
 /// `WRITE_PROC`: returns the new directory data, or `None` for no change.
 pub type WriteFn = fn(&mut ExifTool, &mut DirInfo, Table) -> Option<PStr>;

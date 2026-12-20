@@ -11,7 +11,9 @@ use crate::engine::raf::Raf;
 use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::{ExifTool, FxIndexMap};
+use crate::engine::{EtHandle, ExifTool, FxIndexMap};
+use crate::data::Node;
+use crate::pdata;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 
 /// Options of [`ExifTool::set_new_value`].
@@ -126,12 +128,31 @@ impl ExifTool {
     }
 
     /// `$self->SetAlternateFile($group, $file)`: file for the tags of a family 8 group
-    /// ("File1"). False if the group name isn't valid.
+    /// ("File1"). The name may contain tag names with a leading "$". Without a name, the
+    /// file is no longer used. False if the group name isn't valid.
     ///
     /// @perl Image::ExifTool::SetAlternateFile
     pub fn set_alternate_file(&mut self, g8: &str, file: Option<&PStr>) -> bool {
-        let _ = (g8, file);
-        false // TODO(port)
+        let digits = match g8.get(..4) {
+            Some(s) if s.eq_ignore_ascii_case("file") => &g8[4..],
+            _ => return false,
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        let g8 = PStr::from(format!("File{digits}"));
+        let Some(file) = file else {
+            self.alt_exiftool.shift_remove(&g8);
+            return true;
+        };
+        // keep the same file if already initialized (possibly has metadata extracted)
+        let same = |h: &EtHandle| !file.contains(&b'$') && h.0.borrow().str("ALT_FILE") == *file;
+        if !self.alt_exiftool.get(&g8).is_some_and(same) {
+            let mut alt = ExifTool::new();
+            alt.set("ALT_FILE", file);
+            self.alt_exiftool.insert(g8, EtHandle::new(alt));
+        }
+        true
     }
 
     /// `$self->WriteInfo($infile, $outfile, $type)`: write the new values to a file.
@@ -149,14 +170,25 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::SetNewGroups
     pub fn set_new_groups(&mut self, groups: &[&str]) {
-        let _ = groups; // TODO(port)
+        let groups: Vec<PStr> = if groups.is_empty() {
+            pdata!("@ExifTool.pm/defaultWriteGroups").items().map(Node::to_pstr).collect()
+        } else {
+            groups.iter().map(|g| PStr::from(*g)).collect()
+        };
+        let n = groups.len() as i64;
+        // set write priority (higher # is higher priority)
+        let lc = |g: &PStr| PStr::from(g.to_ascii_lowercase());
+        self.w.write_priority = groups.iter().zip(0..).map(|(g, i)| (lc(g), (n - i) * 10)).collect();
+        self.w.write_priority.insert("file".into(), 500); // 'File' group is always written (Comment)
+        self.w.write_priority.insert("composite".into(), 500); // 'Composite' group is always written
+        self.w.write_groups = groups;
     }
 
     /// `$self->GetNewGroups()`
     ///
     /// @perl Image::ExifTool::GetNewGroups
     pub fn get_new_groups(&self) -> Vec<PStr> {
-        Vec::new() // TODO(port)
+        self.w.write_groups.clone()
     }
 }
 

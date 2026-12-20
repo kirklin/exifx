@@ -44,6 +44,10 @@ pub struct Globals {
     pub user_options: Option<HashRef>,
     /// `$$compTable{VARS}{LOADED_USERDEFINED}`
     pub loaded_user_composite: bool,
+    /// Shortcut tags, once they are loaded.
+    pub shortcuts: Option<Rc<super::shortcuts::Shortcuts>>,
+    /// See [`Table::none`].
+    pub no_table: Option<Table>,
 }
 
 thread_local! {

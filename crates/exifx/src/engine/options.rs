@@ -597,7 +597,7 @@ fn list_or_words(v: &Sv, others: &[u8]) -> Vec<PStr> {
 }
 
 /// Split "Group:Tag#" into groups (without trailing colon) and tag name.
-fn split_tag_arg(s: &[u8], allow_empty: bool) -> Option<(&[u8], &[u8])> {
+pub(crate) fn split_tag_arg(s: &[u8], allow_empty: bool) -> Option<(&[u8], &[u8])> {
     let s = s.strip_suffix(b"\n").unwrap_or(s);
     let (g, t) = match s.iter().rposition(|&b| b == b':') {
         Some(i) => (&s[..i], &s[i + 1..]),

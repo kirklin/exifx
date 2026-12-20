@@ -8,7 +8,7 @@
 
 use crate::perl::{PStr, Sv};
 use std::cell::RefCell;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
@@ -25,7 +25,7 @@ enum Source {
     Mem(PStr),
     File(File),
     /// A stream that can't seek: everything read so far is kept.
-    Pipe { from: Box<dyn Read>, eof: bool },
+    Pipe { from: Box<dyn Read>, eof: bool, meta: Option<Box<Metadata>> },
     Closed,
 }
 
@@ -70,17 +70,24 @@ impl Raf {
             r.0.borrow_mut().pos = pos;
             r
         } else {
-            Raf::from_reader(Box::new(f))
+            let meta = f.metadata().ok();
+            Raf::from_stream(Box::new(f), meta)
         }
     }
 
     /// Read from a stream, keeping its data in memory to allow seeking.
     pub fn from_reader(r: Box<dyn Read>) -> Raf {
-        Raf::make(Source::Pipe { from: r, eof: false })
+        Raf::from_stream(r, None)
     }
 
+    fn from_stream(from: Box<dyn Read>, meta: Option<Metadata>) -> Raf {
+        Raf::make(Source::Pipe { from, eof: false, meta: meta.map(Box::new) })
+    }
+
+    /// Read from the standard input. (This is buffered even if it is redirected from a file.)
     pub fn stdin() -> Raf {
-        Raf::from_reader(Box::new(io::stdin()))
+        let meta = crate::engine::files::standard_input().and_then(|f| f.metadata()).ok();
+        Raf::from_stream(Box::new(io::stdin()), meta)
     }
 
     /// Read up to `n` bytes. The result is shorter at the end of the file, and
@@ -201,11 +208,25 @@ impl Raf {
         }
     }
 
-    /// File system information about an open file.
-    pub fn metadata(&self) -> Option<std::fs::Metadata> {
+    /// File system information about an open file, or the device or pipe that is read.
+    pub fn metadata(&self) -> Option<Metadata> {
         match &self.0.borrow().src {
             Source::File(f) => f.metadata().ok(),
+            Source::Pipe { meta, .. } => meta.as_deref().cloned(),
             _ => None,
+        }
+    }
+
+    /// Reading from a pipe (`-p $fh`)? This isn't the case for other devices.
+    pub fn is_fifo(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            self.metadata().is_some_and(|m| m.file_type().is_fifo())
+        }
+        #[cfg(not(unix))]
+        {
+            self.is_pipe()
         }
     }
 
@@ -309,7 +330,7 @@ impl Inner {
 
     /// Read from the pipe until the buffer extends to `end`.
     fn fill_pipe(&mut self, end: i64) {
-        let Source::Pipe { from, eof } = &mut self.src else { return };
+        let Source::Pipe { from, eof, .. } = &mut self.src else { return };
         while !*eof && self.win_pos + (self.pipe_buf.len() as i64) < end {
             let old = self.pipe_buf.len();
             self.pipe_buf.resize(old + CHUNK, 0);

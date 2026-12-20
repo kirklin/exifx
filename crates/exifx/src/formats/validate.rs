@@ -19,3 +19,11 @@ pub fn on_load() {
 pub fn validate_raw(et: &mut ExifTool, tag: &PStr, val: &Sv) {
     let _ = (et, tag, val); // TODO(port)
 }
+
+/// `FinishValidate($self, $mkTag)`: check for missing tags, and generate the Validate tag if
+/// requested.
+///
+/// @perl Image::ExifTool::Validate::FinishValidate
+pub fn finish_validate(et: &mut ExifTool, make_tag: bool) {
+    let _ = (et, make_tag); // TODO(port)
+}
