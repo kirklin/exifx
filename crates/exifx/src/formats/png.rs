@@ -231,7 +231,7 @@ impl Entry {
     fn find_tag(&self, et: &mut ExifTool) -> Option<TagRef> {
         // (some software forgets to capitalize first letter)
         let find = |et: &mut ExifTool, id: &PStr| {
-            et.get_tag_info(self.table, id).or_else(|| et.get_tag_info(self.table, &ucfirst(id)))
+            et.get_tag_info(self.table, id).or_else(|| et.get_tag_info(self.table, ucfirst(id)))
         };
         find(et, &self.id).or_else(|| {
             // create alternate language tag if necessary
@@ -313,7 +313,7 @@ impl Entry {
             // don't indent next directory (since it is really the same data)
             unindent(et);
         }
-        let table = sub.tag_table.as_ref().and_then(|t| get_tag_table(t))?;
+        let table = sub.tag_table.as_ref().and_then(get_tag_table)?;
         if let Some(out) = out.filter(|_| table.write_proc().is_none()) {
             // nothing more to do if writing and subdirectory is not writable
             if et.w.deletes(dir_name) {
