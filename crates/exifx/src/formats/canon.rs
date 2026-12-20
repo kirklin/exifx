@@ -9,8 +9,10 @@ mod af;
 mod lens;
 
 pub use lens::{calc_sensor_diag, print_lens_id, Lens};
+use lens::{lens_with_tc, print_lens_id_args};
 
 use super::exif::arg;
+use super::exif::lens::TagNumber;
 use crate::engine::binary::{
     byte_order, format_size, get16u, get32u, read_value, set16, set32, set_byte_order, set_order, toggle_byte_order,
 };
@@ -49,6 +51,9 @@ crate::subs! { "Image::ExifTool::Canon" =>
     };
     Val ReadODD = |et, a| read_odd(et, arg(a, 1)).map_or(Sv::Undef, Sv::bin);
     Val CameraISO = |et, a| camera_iso(et, arg(a, 0), arg(a, 1).truthy());
+    Val PrintLensID = |_, a| print_lens_id_args(a).into();
+    Val LensWithTC = |_, a| lens_with_tc(&arg(a, 0).to_pstr(), &TagNumber::new(arg(a, 1))).into();
+    Val CalcSensorDiag = |et, _| calc_sensor_diag(et).map_or(Sv::Undef, Sv::Num);
     Val PrintFocalRange = |_, a| print_focal_range(arg(a, 0), arg(a, 1), arg(a, 2)).into();
     Val PrintAFPoints1D = |_, a| af::print_af_points_1d(arg(a, 0)).into();
     Val CanonEv = |_, a| canon_ev(arg(a, 0));

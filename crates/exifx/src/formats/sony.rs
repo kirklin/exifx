@@ -1029,6 +1029,15 @@ crate::subs! { "Image::ExifTool::Sony" =>
     Val ConvInvLensSpec = |_, a| conv_inv_lens_spec(&a[0]);
     Val PrintLensSpec = |_, a| print_lens_spec(&a[0]);
     Val PrintInvLensSpec = |_, a| print_inv_lens_spec(&a[0], a.get(2).is_some_and(Sv::truthy));
+    Val Decrypt = |_, a| {
+        if let Some(Sv::Ref(r)) = a.first() {
+            let number = |i: usize| a.get(i).map_or(0, Sv::to_int);
+            let mut data = r.borrow().data().into_vec();
+            decrypt(&mut data, number(1), number(2), number(3));
+            *r.borrow_mut() = data.into();
+        }
+        Sv::Undef
+    };
     Val Decipher = |_, a| {
         if let Sv::Ref(r) = &a[0] {
             let d = decipher(&r.borrow().to_pstr(), a.get(1).is_some_and(Sv::truthy));

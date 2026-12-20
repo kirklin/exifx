@@ -56,6 +56,7 @@ crate::subs! { "Image::ExifTool::Nikon" =>
     Val LensIDConv = |_, a| lens_id_conv(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), arg(a, 2)).into();
     Val FormatString = |et, a| format_string(et, arg(a, 0));
     Val Decrypt = |_, a| encrypted::decrypted(a);
+    Val SerialKey = |et, a| serial_key(et, arg(a, 1).clone());
 }
 
 // ---- value conversions ------------------------------------------------------------

@@ -4,7 +4,7 @@
 use crate::engine::config::is_user_lens;
 use crate::engine::ExifTool;
 use crate::formats::exif::lens::{join_or, match_lens_model, LensNames, TagNumber};
-use crate::perl::{warn, PStr, Regex, Sv};
+use crate::perl::{warn, HashRef, PStr, Regex, Sv};
 use crate::{psprintf, rx};
 
 /// A teleconverter: its factor as text and as a number.
@@ -23,7 +23,7 @@ fn converter(factor: &[u8]) -> Converter {
 /// length shows that there is one.
 ///
 /// @perl Image::ExifTool::Canon::LensWithTC
-fn lens_with_tc(lens: &PStr, short_focal: &TagNumber) -> PStr {
+pub fn lens_with_tc(lens: &PStr, short_focal: &TagNumber) -> PStr {
     // add teleconverter multiplication factor if applicable
     // (and if the LensType doesn't already include one)
     if rx!(r"x$").is_match(lens) {
@@ -254,11 +254,29 @@ impl Lens<'_> {
         found.likely.push(name.clone());
         // (not 100% sure that TC affects MaxAperture, but it should!)
         // (RF 24-105mm F4L IS USM shows a MaxAperture of 4.177)
+        // (a lens is kept if the value is "nan")
         let max_aperture = self.max_aperture.as_ref().map(|n| n.get("numeric lt (<)"));
-        if max_aperture.is_none_or(|max| max >= sa * tc - 0.18 && max <= la * tc + 0.18) {
+        if !max_aperture.is_some_and(|max| max < sa * tc - 0.18 || max > la * tc + 0.18) {
             found.matches.push(name);
         }
     }
+}
+
+/// The same as [`print_lens_id`] for Perl code, with the arguments in the order given there.
+pub fn print_lens_id_args(a: &[Sv]) -> PStr {
+    let get = |i: usize| a.get(i).unwrap_or(&Sv::Undef);
+    let names = match get(0) {
+        Sv::Hash(h) => LensNames::Conv(h.clone()),
+        _ => LensNames::Conv(HashRef::default()),
+    };
+    let lens = Lens {
+        lens_type: get(1).to_pstr(),
+        short_focal: TagNumber::new(get(2)),
+        long_focal: TagNumber::new(get(3)),
+        max_aperture: TagNumber::if_true(get(4)),
+        model: get(5),
+    };
+    print_lens_id(&names, &lens)
 }
 
 /// Is this one of the user's lenses, or one of them with a teleconverter?

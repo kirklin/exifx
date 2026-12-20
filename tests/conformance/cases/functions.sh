@@ -10,6 +10,14 @@ exiftool -config $TOOLS/functions/maker_notes.config -ver; echo $?
 ### cameras
 exiftool -config $TOOLS/functions/cameras.config -ver; echo $?
 
+### directories
+exiftool -config $TOOLS/functions/directories.config -b -Composite:Directories $IMAGES/Writer.jpg; echo $?
+
+### lenses
+# (this has more than ninety thousand lines)
+exiftool -config $TOOLS/functions/lenses.config -b -Composite:Lenses $IMAGES/Writer.jpg > a.txt; echo $?
+cksum < a.txt; awk 'NR % 40 == 0' a.txt; rm a.txt
+
 ### tables
 read="exiftool -config $TOOLS/functions/tables.config"
 write="exiftool -config $TOOLS/functions/tables_data.config"

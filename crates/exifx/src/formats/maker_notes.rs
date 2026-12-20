@@ -12,7 +12,7 @@ use crate::engine::ExifTool;
 use crate::outf;
 use crate::perl::eval::Vars;
 use crate::perl::pstr;
-use crate::perl::{PStr, Sv};
+use crate::perl::{Hv, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
 use std::collections::BTreeMap;
@@ -733,7 +733,48 @@ fn process_unknown(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     process_exif(et, dir, table)
 }
 
+// ---- functions for Perl code ------------------------------------------------------
+
+/// `LocateIFD($et, $dirInfo)`: the offset of the IFD, or undef.
+fn locate_ifd_in(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let hash = a.get(1).unwrap_or(&Sv::Undef);
+    let mut dir = DirInfo::from_sv(hash);
+    let found = locate_ifd(et, &mut dir);
+    dir.write_back(hash);
+    found.map_or(Sv::Undef, Sv::Int)
+}
+
+/// `GetValueBlocks($dataPt, $dirStart, $tagPtr)`: the two lookups. The last one is the result in
+/// scalar context.
+fn value_blocks(_: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
+    let data = a.first().map(Sv::data).unwrap_or_default();
+    let blocks = get_value_blocks(&data, a.get(1).map_or(0, Sv::to_int));
+    if let Some(Sv::Hash(tags)) = a.get(2) {
+        tags.borrow_mut().extend(blocks.tags.iter().map(|(id, pos)| (id.to_string().into(), Sv::Int(*pos))));
+    }
+    let lookup = |sizes: &BTreeMap<i64, i64>| -> Hv {
+        sizes.iter().map(|(pos, size)| (pos.to_string().into(), Sv::Int(*size))).collect()
+    };
+    let mut adjusted = lookup(&blocks.adjusted);
+    if let Some(min) = blocks.min {
+        adjusted.extend([("MIN".into(), Sv::Int(min)), ("MAX".into(), Sv::Int(blocks.max))]);
+    }
+    vec![Sv::hash(lookup(&blocks.sizes)), Sv::hash(adjusted)]
+}
+
 crate::subs! { "Image::ExifTool::MakerNotes" =>
+    Process FixBase = |et, dir, _| fix_base(et, dir);
+    Val LocateIFD = locate_ifd_in;
+    Ctx GetMakerNoteOffset = (
+        // (it ends with an array, which gives the number of its elements in scalar context)
+        |et, _| Sv::Int(get_maker_note_offset(et).1.len() as i64),
+        |et, _| {
+            let (relative, offsets) = get_maker_note_offset(et);
+            let relative = relative.map_or(Sv::Undef, Sv::Int);
+            std::iter::once(relative).chain(offsets.into_iter().map(Sv::Int)).collect()
+        },
+    );
+    Ctx GetValueBlocks = (|et, a| value_blocks(et, a).pop().unwrap_or_default(), value_blocks);
     Process FixLeicaBase = fix_leica_base;
     Process ProcessCanon = process_canon;
     Process ProcessGE2 = process_ge2;
