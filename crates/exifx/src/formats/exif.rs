@@ -687,6 +687,40 @@ crate::subs! { "Image::ExifTool::Exif" =>
     Val PrintCFAPattern = |_, a| print_cfa_pattern(arg(a, 0));
     Val PrintOpcode = |_, a| print_opcode(arg(a, 0), arg(a, 1).truthy(), arg(a, 2));
     Val PrintLensInfo = |_, a| lens::print_lens_info(arg(a, 0));
+    List GetLensInfo = |_, a| {
+        let info = lens::get_lens_info(&arg(a, 0).to_pstr(), arg(a, 1).truthy());
+        info.map_or_else(Vec::new, |i| i.map(Sv::from).into())
+    };
+    Val MatchLensModel = |_, a| {
+        if let Sv::Array(lenses) = arg(a, 0) {
+            let mut names: Vec<PStr> = lenses.borrow().iter().map(Sv::to_pstr).collect();
+            lens::match_lens_model(&mut names, &arg(a, 1).to_pstr());
+            *lenses.borrow_mut() = names.into_iter().map(Sv::from).collect();
+        }
+        Sv::Undef
+    };
+    Val TagName = |_, a| {
+        let id = tag_name(arg(a, 0).to_int(), None);
+        match arg(a, 1).as_hash() {
+            Some(tag) => {
+                let name = tag.get(&PStr::from("Name")).map(Sv::to_pstr).unwrap_or_default();
+                PStr::from([id.as_bytes(), b" ", &name[..]].concat()).into()
+            }
+            None => id.into(),
+        }
+    };
+    List NextOffsetName = |et, a| {
+        let class = arg(a, 1).is_defined().then(|| arg(a, 1).to_text());
+        let next = next_offset_name(et, class.as_deref());
+        vec![next.name.into(), next.class.into(), next.id.into()]
+    };
+    Val GenerateTIFF = |_, a| {
+        let (Some(entries), Sv::Ref(image)) = (arg(a, 0).as_hash(), arg(a, 1)) else { return Sv::Undef };
+        let mut entries: Vec<_> = entries.iter().map(|(k, v)| (Sv::from(k).to_int(), v.clone())).collect();
+        entries.sort_by_key(|(id, _)| *id);
+        image::generate_tiff(&entries, &image.borrow().to_pstr()).into()
+    };
+    Val BINARY_DATA_LIMIT = |_, _| Sv::Int(BINARY_DATA_LIMIT);
     Val PrintLensID = |et, a| lens::print_lens_id(et, a.get(1..).unwrap_or_default());
     Val ExifDate = |_, a| exif_date(&arg(a, 0).to_pstr()).into();
     Val ExifTime = |_, a| exif_time(&arg(a, 0).to_pstr()).into();

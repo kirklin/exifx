@@ -59,6 +59,13 @@ crate::subs! { "Image::ExifTool::Geotag" =>
     Val LoadTrackLog = |et, a| load_track_log(et, &arg(a, 1).unwrap_or_default()).unwrap_or_else(die);
     Val SetGeoValues = |et, a| set_geo_values(et, arg(a, 1), arg(a, 2).as_ref()).map_or_else(die, Sv::from);
     Val ConvertGeosync = |et, a| convert_geosync(et, &arg(a, 1).unwrap_or_default()).unwrap_or_else(die);
+    Val GetTime = |_, a| track_log::get_time(&arg(a, 0).unwrap_or_default()).map_or_else(die, Sv::from);
+    Val PrintFixTime = |_, a| print_fix_time(a.first().unwrap_or(&Sv::Undef)).into();
+    List SplitCSV = |_, a| {
+        let vals = track_log::split_csv(&arg(a, 0).unwrap_or_default(), &arg(a, 1).unwrap_or_default());
+        vals.into_iter().map(Sv::from).collect()
+    };
+    Val JITTER = |_, _| Sv::Int(track_log::JITTER as i64);
 }
 
 fn arg(args: &[Sv], i: usize) -> Option<PStr> {

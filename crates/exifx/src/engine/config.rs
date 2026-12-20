@@ -62,6 +62,24 @@ pub fn package_array(name: &str) -> Vec<Sv> {
     symtab::find(name.as_bytes()).map(|g| g.array().borrow().clone()).unwrap_or_default()
 }
 
+/// `%Image::ExifTool::userLens`
+const USER_LENSES: &[u8] = b"Image::ExifTool::userLens";
+
+/// Add the name of a lens to those of the user.
+pub fn add_user_lens(name: PStr) {
+    if let Sv::Hash(lenses) = symtab::glob(USER_LENSES).hash() {
+        lenses.borrow_mut().insert(name, Sv::Int(1));
+    }
+}
+
+/// `$Image::ExifTool::userLens{$lens}`: is this one of the user's lenses?
+pub fn is_user_lens(name: &PStr) -> bool {
+    match symtab::find(USER_LENSES).and_then(|g| g.used_hash()) {
+        Some(Sv::Hash(lenses)) => lenses.borrow().get(name).is_some_and(Sv::truthy),
+        _ => false,
+    }
+}
+
 /// Make the definitions of tags available to the code of the configuration file itself. It may load
 /// modules, and the first one that has composite tags adds those of the user, too.
 fn share_definitions() {
@@ -80,13 +98,13 @@ fn use_definitions() {
     };
     let tags = hash("Image::ExifTool::UserDefined");
     let options = hash("Image::ExifTool::UserDefined::Options");
-    // user-defined lenses (these are names, or parts of them)
-    let lenses = package_array("Image::ExifTool::UserDefined::Lenses").iter().map(Sv::to_pstr).collect();
     globals::with(|g| {
         g.user_defined = tags;
         g.user_options = options;
-        g.user_lenses = lenses;
     });
+    for lens in package_array("Image::ExifTool::UserDefined::Lenses") {
+        add_user_lens(lens.to_pstr());
+    }
     // (a program that uses the library has probably created an object before)
     table::update_loaded_tables();
     let types = hash("Image::ExifTool::UserDefined::FileTypes");
@@ -112,7 +130,7 @@ mod tests {
             1;
         "#;
         run(&mut et, "test.config", src).unwrap();
-        assert_eq!(globals::with(|g| g.user_lenses.len()), 2);
+        assert!(is_user_lens(&"Lens A".into()) && is_user_lens(&"Lens B".into()) && !is_user_lens(&"x".into()));
         assert_eq!(filetype::get_file_type(b"a.xxx").unwrap(), "JPEG");
         assert_eq!(ExifTool::new().option("CoordFormat").to_text(), "%.6f");
         // (this table was loaded before)
@@ -121,7 +139,7 @@ mod tests {
         // definitions before an error are used
         let msg = run(&mut et, "test.config", b"@Image::ExifTool::UserDefined::Lenses = ('x'); die \"stop\\n\";");
         assert_eq!(msg.unwrap_err().to_text(), "stop\n");
-        assert_eq!(globals::with(|g| g.user_lenses.len()), 1);
+        assert!(is_user_lens(&"x".into()));
     }
 
     /// Tags are added to tables that exist already, which the main table for EXIF always does.
@@ -215,7 +233,7 @@ mod tests {
         // the value of the last statement counts
         let msg = load(&mut et, &first).unwrap_err();
         assert_eq!(msg.to_text(), format!("{first} did not return a true value at Image/ExifTool.pm line 10298.\n"));
-        assert_eq!(globals::with(|g| g.user_lenses.len()), 3);
+        assert!(is_user_lens(&"c".into()));
         assert_eq!(package_array("main::INC").len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

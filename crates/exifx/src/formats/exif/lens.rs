@@ -3,10 +3,11 @@
 
 use super::{arg, number};
 use crate::data::Node;
+use crate::engine::config::is_user_lens;
 use crate::engine::convert::is_float;
 use crate::engine::table::require;
 use crate::engine::tag::{Conv, TagRef};
-use crate::engine::{globals, ExifTool};
+use crate::engine::ExifTool;
 use crate::formats::canon;
 use crate::perl::regex::split_words;
 use crate::perl::{num, HashRef, PStr, Regex, Sv};
@@ -155,11 +156,6 @@ fn before_or(name: &PStr) -> PStr {
         Some(i) => name.slice(..i),
         None => name.clone(),
     }
-}
-
-/// `$Image::ExifTool::userLens{$lens}`: is this one of the user's lenses?
-pub fn is_user_lens(lens: &PStr) -> bool {
-    globals::with(|g| g.user_lenses.contains(lens))
 }
 
 /// Names of Sony E-mount lenses for LensType 65535, numbered in the order of their

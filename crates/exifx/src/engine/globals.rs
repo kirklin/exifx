@@ -45,8 +45,6 @@ pub struct Globals {
     pub user_defined: Option<HashRef>,
     /// `%Image::ExifTool::UserDefined::FileTypes`
     pub user_types: Option<Rc<super::filetype::UserTypes>>,
-    /// `@Image::ExifTool::UserDefined::Lenses`
-    pub user_lenses: Vec<PStr>,
     /// `@Image::ExifTool::pluginTags`: names of tables with writable tags that aren't in the
     /// lookup of `TagLookup.pm`, each with the name of the table that the tags were added to.
     pub plugin_tags: Vec<(PStr, PStr)>,

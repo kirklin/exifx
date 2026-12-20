@@ -11,6 +11,10 @@ use std::cell::Cell;
 
 crate::subs! { "Image::ExifTool::MWG" =>
     Val Load = |_, _| { load(); Sv::Undef };
+    Val ListToString = |_, a| match &a[0] {
+        Sv::Array(vals) => list_to_string(&vals.borrow()).into(),
+        _ => Sv::Undef,
+    };
     Val StringToList = |et, a| string_to_list(et, &a[0].to_pstr());
     Val RecoverTruncatedIPTC = |_, a| recover_truncated_iptc(&a[0], &a[1], a[2].to_int());
     Val ReconcileIPTCDigest = |et, _| reconcile_iptc_digest(et);

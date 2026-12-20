@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 
 /// Maximum time jitter in seconds.
 /// @perl Image::ExifTool::Geotag::JITTER
-const JITTER: f64 = 2.0;
+pub(super) const JITTER: f64 = 2.0;
 
 /// Format of a track log.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,7 @@ fn split_delim(line: &[u8], delim: &[u8]) -> Vec<PStr> {
 /// `SplitCSV($line, $delim)`: split a line of CSV.
 ///
 /// @perl Image::ExifTool::Geotag::SplitCSV
-fn split_csv(line: &[u8], delim: &[u8]) -> Vec<PStr> {
+pub(super) fn split_csv(line: &[u8], delim: &[u8]) -> Vec<PStr> {
     let mut toks = split_delim(line, delim).into_iter();
     let mut vals = Vec::new();
     while let Some(tok) = toks.next() {
@@ -138,7 +138,7 @@ fn is_decimal(val: &Sv) -> bool {
 /// wrong.
 ///
 /// @perl Image::ExifTool::Geotag::GetTime
-fn get_time(s: &[u8]) -> Result<Option<f64>, PStr> {
+pub(super) fn get_time(s: &[u8]) -> Result<Option<f64>, PStr> {
     let Some(m) = rx!(r"^(\d{4})-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?(.*)").captures(s) else { return Ok(None) };
     let mut time = time_gm([&m[6], &m[5], &m[4], &m[3], &m[2], &m[1]])?;
     time += Sv::from(&m[7]).to_num(); // add fractional seconds

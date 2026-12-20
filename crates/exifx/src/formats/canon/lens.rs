@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Identification of lenses and sensor sizes.
 
+use crate::engine::config::is_user_lens;
 use crate::engine::ExifTool;
-use crate::formats::exif::lens::{is_user_lens, join_or, match_lens_model, LensNames, TagNumber};
+use crate::formats::exif::lens::{join_or, match_lens_model, LensNames, TagNumber};
 use crate::perl::{warn, PStr, Regex, Sv};
 use crate::{psprintf, rx};
 
@@ -276,7 +277,7 @@ fn keep_if_any(lenses: &mut Vec<PStr>, fits: impl Fn(&PStr) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::globals;
+    use crate::engine::config::add_user_lens;
     use crate::pdata;
 
     /// Name of a lens from its LensType, focal lengths, maximum aperture and LensModel.
@@ -337,10 +338,10 @@ mod tests {
     #[test]
     fn user_defined_lenses() {
         let sigma = "Sigma 50mm f/2.8 EX";
-        globals::with(|g| g.user_lenses = vec![sigma.into()]);
+        add_user_lens(sigma.into());
         assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
         assert_eq!(name(10, 99, 99, 2.8, "".into()), sigma);
-        globals::with(|g| g.user_lenses.push("Canon EF 50mm f/2.5 Macro".into()));
+        add_user_lens("Canon EF 50mm f/2.5 Macro".into());
         assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
         assert_eq!(name(10, 50, 50, 2.5, "".into()), "Canon EF 50mm f/2.5 Macro");
     }

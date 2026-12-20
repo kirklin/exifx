@@ -10,9 +10,9 @@ mod af;
 mod encrypted;
 
 use super::exif::ifd::process_exif;
-use super::exif::lens::is_user_lens;
 use super::exif::{arg, format_bytes, format_name};
 use crate::engine::binary::{get16u, get32u, read_value, read_value_rat, set_byte_order};
+use crate::engine::config::is_user_lens;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
