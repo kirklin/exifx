@@ -16,7 +16,11 @@ use crate::perl::regex::split_words;
 use crate::perl::{num, PStr, Sv};
 use crate::{pdata, psprintf, rx};
 
+// @perl Image::ExifTool::Exif::AUTOLOAD (not needed)
+
 /// Size limit for loading a block of binary data into memory.
+///
+/// @perl Image::ExifTool::Exif::BINARY_DATA_LIMIT
 pub const BINARY_DATA_LIMIT: i64 = 10 * 1024 * 1024;
 
 /// Name and size in bytes of the TIFF formats, by number. (The structure of "unicode"
