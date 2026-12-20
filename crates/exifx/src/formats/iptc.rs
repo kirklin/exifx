@@ -219,10 +219,13 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
         let mut info = et.get_tag_info(record.table, id);
         if validate {
-            // (when validating, the definition of unknown tags is empty)
-            let info = info.get_or_insert_with(|| TagInfo::default().into_ref());
-            if !info.is_list() && info.unknown() == 0 && !seen.insert(addr(info)) {
-                et.warn(format!("Multiple IPTC {} tags", info.name()));
+            match &info {
+                Some(t) if !t.is_list() && t.unknown() == 0 && !seen.insert(addr(t)) => {
+                    et.warn(format!("Multiple IPTC {} tags", t.name()));
+                }
+                Some(_) => {}
+                // (when validating, unknown tags get an empty definition of their own)
+                None => info = Some(TagInfo::default().into_ref()),
             }
         }
         let mut val = Sv::Str(data.substr(pos, len));
