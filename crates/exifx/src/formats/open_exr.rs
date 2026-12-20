@@ -83,7 +83,8 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             success = data.len() as i64 == size;
             if is_dir {
                 let pos = Some(raf.tell() - data.len() as i64);
-                let parms = Parms { data_pos: pos, ..Parms::at(&data, 0, data.len() as i64) };
+                // (no size is given, so the last 4 bytes of the EXIF block are lost)
+                let parms = Parms { data_pt: Some(data.clone()), data_pos: pos, ..Parms::default() };
                 et.handle_tag_with(table, tag, Sv::Undef, parms);
                 if success {
                     continue;
