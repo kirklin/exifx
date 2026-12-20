@@ -265,7 +265,7 @@ fn leica_base(et: &mut ExifTool, data: &PStr, pos: i64, dir_start: i64, start: i
     };
     let fix = if option.to_pstr().is_empty() { fix } else { option };
     et.warn_minor(format!("Adjusted MakerNotes base by {}", fix.to_text()), 1);
-    fix.to_int()
+    numify_named(&fix, "", "subtraction (-)").to_int()
 }
 
 crate::subs! { "Image::ExifTool::Panasonic" =>

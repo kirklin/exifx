@@ -182,6 +182,7 @@ impl DirInfo {
         put("Offset", self.offset.into());
         put("Multi", self.multi.into());
         put("DirID", self.dir_id.clone().unwrap_or_default());
+        put("FixBase", self.fix_base.into());
         for (k, v) in &self.extra {
             put(k, v.clone());
         }
@@ -196,7 +197,6 @@ impl DirInfo {
         *self = DirInfo {
             // (the hash doesn't have these)
             fixup: old.fixup,
-            fix_base: old.fix_base,
             is_writing: old.is_writing,
             xmp_opts: old.xmp_opts,
             header: old.header,
@@ -214,7 +214,7 @@ impl DirInfo {
         let (Sv::Hash(old), Sv::Hash(new)) = (v, self.to_sv()) else { return };
         let mut old = old.borrow_mut();
         let new = new.borrow();
-        const OURS: [&str; 6] = ["DataPos", "DataLen", "DirStart", "DirLen", "Base", "Offset"];
+        const OURS: [&str; 7] = ["DataPos", "DataLen", "DirStart", "DirLen", "Base", "Offset", "FixBase"];
         old.retain(|k, _| new.contains_key(k) || !OURS.iter().any(|n| *k == *n));
         for (k, v) in new.iter() {
             let is_same = match old.get(k) {
@@ -258,6 +258,7 @@ impl DirInfo {
                 b"Offset" => dir.offset = Some(v.to_int()),
                 b"Multi" => dir.multi = Some(v.to_int()),
                 b"DirID" => dir.dir_id = Some(v.clone()),
+                b"FixBase" => dir.fix_base = Some(v.to_int()),
                 _ => dir.set(static_name(&k.to_text()), v.clone()),
             }
         }

@@ -11,11 +11,18 @@ use crate::engine::tag::SubDir;
 use crate::engine::ExifTool;
 use crate::outf;
 use crate::perl::eval::Vars;
+use crate::perl::num::numify_warn;
 use crate::perl::pstr;
 use crate::perl::{Hv, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
 use std::collections::BTreeMap;
+
+/// Amount of a shift that may be the text of the FixBase option, with the warning that Perl gives if that
+/// isn't a number.
+fn shift_amount(fix: &Sv) -> i64 {
+    numify_warn(fix, "addition (+)").to_int()
+}
 
 /// Move the base of a directory. (The position of the data is relative to it.)
 fn shift_base(dir: &mut DirInfo, shift: i64) {
@@ -286,7 +293,7 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
                 }
             };
             et.warn_minor([b"Adjusted ", &name[..], b" base by ", &fix.to_pstr()].concat(), 1);
-            let shift = fix.to_int();
+            let shift = shift_amount(&fix);
             dir.set("FixedBy", fix);
             shift_base(dir, shift);
             return shift;
@@ -374,12 +381,12 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             dir.set("Relative", relative.unwrap_or(1));
         }
         if let Some(v) = set_base {
-            fix += v.to_int();
+            fix += shift_amount(&v);
             fixed_by = Some(v);
         }
     } else if option.is_some() {
         if let Some(v) = &set_base {
-            fix = v.to_int();
+            fix = shift_amount(v);
         }
         fixed_by = Some(set_base.unwrap_or_else(|| fix.into()));
     } else {
