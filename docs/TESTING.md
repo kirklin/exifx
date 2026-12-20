@@ -11,6 +11,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
+| `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 
 `cargo xtask TASK --help` lists the options of a task.
 
@@ -68,3 +69,38 @@ loaded. This test loads all tables in both programs and compares each attribute 
 cargo xtask definitions                    # everything, about a second
 cargo xtask definitions -n 50 XMP::crd     # one table, with more of the differences
 ```
+
+## Written files and combinations of options: `write`
+
+Written files must be the same as those of ExifTool, byte by byte, and so must the messages. The
+tests are made from the tag tables by `tools/testing/write.pl`, in four kinds:
+
+| Kind | Tests |
+|---|---|
+| `tags` | Every writable tag of every table, in files that have it or can hold it. The values are entries of its lookup, zero, small and large, negative and fractional numbers, the wrong number of items, dates with and without time zone, special characters, an empty value, and values that aren't valid, with and without `-n`. Items are added to lists and removed, dates and numbers are shifted. |
+| `types` | Every type of file with every kind of change: new tags in each metadata format, deleting each group or everything, copying from other files, shifting dates, options and API options that change writing, `-o` with other types, several changes after each other, trailers, and damaged files. |
+| `options` | Each option for reading, and all pairs of them (about 3000 commands). |
+| `input` | Values from CSV, JSON, argument files, track logs, other files with `-tagsFromFile`, and formats for `-p`. |
+
+```sh
+cargo xtask write                          # the normal run
+cargo xtask write --all                    # with all values
+cargo xtask write -k types -f .png         # one kind of test, for some files
+cargo xtask write 'Canon::ShotInfo' --show # tests whose name contains a text, with differences
+cargo xtask write --group -n 50            # the most common differences, with an example for each
+cargo xtask write --view '#1a2b3c4d'       # everything about one test
+```
+
+The number of a test is in the list of failures. `--view` runs its commands with both programs,
+keeps the files in `target/write`, and compares what `exiftool -v3` shows for them.
+
+There are several hundred thousand tests, so the first tags of each kind of conversion get all
+values, and for the other tags some of the values are selected by `--seed`. `--all` uses all of
+them. The programs run with `-stay_open`, and only checksums of the results of ExifTool are kept
+(`$EXIFX_CONFORM/write`), so the first run is slow and the others are fast.
+
+A result must not depend on the commands before it in the same process. ExifTool therefore runs
+each test twice, in a different order and with another order of its hashes. If the results aren't
+the same, the test gets a process of its own, and if they still aren't, it isn't used (`--list alone`
+and `--list unstable` show these tests). `--list unwritten` shows tags that no test changes, and
+`--list missing` those for which there is no file.
