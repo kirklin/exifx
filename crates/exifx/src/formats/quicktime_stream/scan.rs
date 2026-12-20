@@ -5,8 +5,10 @@ use super::{process_free_gps, stream_table};
 use crate::engine::binary::be32;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
+use crate::engine::table::require;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::formats::gopro::process_gp6;
 use crate::perl::{pstr, PStr, Sv};
 use crate::rx;
 
@@ -98,7 +100,8 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
             et.vprint(0, format!("Unreferenced GoPro record at 0x{file_pos:x}\n"));
             let mut dir = DirInfo::from_raf(raf);
             dir.dir_len = Some(data_len - (start - data_pos));
-            let len = et.call_process_sub("Image::ExifTool::GoPro::ProcessGP6", &mut dir);
+            require("Image::ExifTool::GoPro");
+            let len = process_gp6(et, &dir);
             if len != 0 {
                 if found == Found::MaybeGoPro {
                     // scan entire file if we found a valid GoPro record
