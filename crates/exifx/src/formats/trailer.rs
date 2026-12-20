@@ -1,5 +1,281 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `Trailer.pm`.
+//! Trailers of JPEG images written by phones of Vivo, OnePlus and Google (`Trailer.pm`).
 
 crate::subs! { "Image::ExifTool::Trailer" =>
+    Process ProcessVivo = |et, dir, _| process_vivo(et, dir);
+    Process ProcessOnePlus = |et, dir, _| process_one_plus(et, dir);
+    Process ProcessGoogle = |et, dir, _| process_google(et, dir);
+}
+
+use super::import::read_json_object;
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::raf::Raf;
+use crate::engine::table::{add_tag_to_table, make_tag_name, table};
+use crate::engine::ExifTool;
+use crate::perl::{PStr, Regex, Sv};
+use crate::{groups, rx, taginfo};
+
+/// Process Vivo trailer. Returns 1 on success, 0 on failure, -1 if we must scan for the
+/// start of the trailer to set the `TrailerStart` member, or when writing. Takes `offset`
+/// from the end of the trailer to the end of the file, and sets `data_pos` and `dir_len`.
+///
+/// @perl Image::ExifTool::Trailer::ProcessVivo
+fn process_vivo(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+    // return now unless we are at a position to scan for the trailer
+    // (must scan because the trailer footer doesn't indicate the trailer length)
+    if !dir.flag("ScanForTrailer") {
+        return -1;
+    }
+    let Some(raf) = dir.raf.clone() else { return 0 };
+    let mut pos = et.int("TrailerStart");
+    let mut len = et.int("FileEnd") - pos - dir.offset.unwrap_or(0);
+    if pos == 0 || !raf.seek(pos, 0) || len <= 0 || len >= 10_000_000 {
+        return 0;
+    }
+    let Some(mut buff) = raf.read_exact(len) else { return 0 };
+    // validate footer
+    if !rx!(r"\xff{4}\x1b\*9HWfu\x84\x93\xa2\xb1$").is_match(&buff) {
+        return 0;
+    }
+    // find start
+    let Some(start) = rx!(r#"(streamdata|vivo\{")"#).captures(&buff).map(|c| c.start()) else { return 0 };
+    pos += start as i64;
+    len -= start as i64;
+    buff = buff.slice(start..);
+    // set trailer position and length
+    dir.data_pos = Some(pos);
+    dir.dir_len = Some(len);
+
+    // let ProcessTrailers copy or delete this trailer
+    if dir.out_file.is_some() {
+        return -1;
+    }
+    if et.verbose() != 0 || et.is_dump() {
+        et.dump_trailer(dir);
+    }
+    let tbl = table("Trailer::Vivo");
+    let mut next = 0; // start search at the beginning of the buffer
+    if buff.starts_with(b"streamdata\xff\xd8\xff") {
+        if let Some(c) = rx!(r"\xff\xd9stream(info|coun)").captures(&buff) {
+            next = c.end();
+            et.handle_tag(tbl, "HDRImage", buff.slice(10..next - 10));
+        }
+    }
+    // continue looking for Vivo JSON data
+    if let Some(c) = rx!(r#"vivo\{""#).captures_at(&buff, next) {
+        let start = c.end() - 2;
+        if let Some(c) = rx!(r"\}\0").captures_at(&buff, c.end()) {
+            et.handle_tag(tbl, "JSONInfo", buff.slice(start..c.end() - 1));
+        }
+    }
+    1
+}
+
+/// Process OnePlus trailer. See [`process_vivo`] for the parameters and the result.
+///
+/// @perl Image::ExifTool::Trailer::ProcessOnePlus
+fn process_one_plus(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+    // return now unless we are at a position to scan for the trailer
+    // (must scan because the trailer footer doesn't indicate the entire trailer length)
+    // return -1 to let ProcessTrailers copy or delete the entire trailer
+    if !dir.flag("ScanForTrailer") || dir.out_file.is_some() {
+        return -1;
+    }
+    let Some(raf) = dir.raf.clone() else { return 0 };
+    let start = et.int("TrailerStart");
+    if start == 0 || !raf.seek(-8 - dir.offset.unwrap_or(0), 2) {
+        return 0;
+    }
+    let Some(footer) = raf.read_exact(8) else { return 0 };
+    let end = raf.tell(); // (same as FileEnd - Offset)
+
+    let mut trail_len = 0;
+    if rx!(r"^jxrs...\0$").is_match(&footer) {
+        let json_len = i64::from(u32::from_le_bytes([footer[4], footer[5], footer[6], footer[7]]));
+        if json_len < end - start && json_len > 8 && raf.seek(end - json_len, 0) {
+            if let Some(json) = raf.read_exact(json_len - 8) {
+                trail_len = one_plus_items(et, &raf, &json, end, json_len);
+            }
+        }
+    }
+    dir.data_pos = Some(end - trail_len);
+    dir.dir_len = Some(trail_len);
+    1
+}
+
+/// Extract the JSON information of a OnePlus trailer, and the items that it lists. The JSON
+/// is `json_len` bytes before the end of the trailer. Returns the length of the trailer.
+fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len: i64) -> i64 {
+    let tbl = table("Trailer::OnePlus");
+    let json = rx!(r"\0+$").replace(json, |_| PStr::EMPTY).unwrap_or_else(|| json.clone()); // remove trailing null(s)
+    let list = match read_json_object(&json) {
+        Some(Sv::Array(a)) => a.borrow().clone(),
+        _ => {
+            et.handle_tag(tbl, "JSONInfo", json);
+            et.warn("Error parsing OnePlus JSON information");
+            return 0;
+        }
+    };
+    let trail_len = list.iter().map(|item| item.get("offset").to_int()).fold(0, i64::max) + json_len;
+    if et.verbose() != 0 || et.is_dump() {
+        et.dump_trailer(&DirInfo {
+            dir_name: Some("OnePlus".into()),
+            data_pos: Some(end - trail_len),
+            dir_len: Some(trail_len),
+            ..DirInfo::from_raf(raf)
+        });
+    }
+    et.handle_tag(tbl, "JSONInfo", json);
+    for item in &list {
+        let (offset, name, len) = (item.get("offset"), item.get("name"), item.get("length"));
+        if !offset.truthy() || !name.truthy() || !len.truthy() {
+            continue;
+        }
+        let pos = end - json_len - offset.to_int();
+        if !raf.seek(pos, 0) {
+            continue;
+        }
+        if let Some(data) = raf.read_exact(len.to_int()) {
+            let parms = Parms { data_pos: Some(pos), data_pt: Some(data.clone()), ..Parms::default() };
+            et.handle_tag_with(tbl, name.to_pstr(), data, parms);
+        }
+    }
+    trail_len
+}
+
+/// Process Google trailer. See [`process_vivo`] for the parameters and the result. This
+/// trailer won't be identified when writing because XMP isn't extracted then.
+///
+/// @perl Image::ExifTool::Trailer::ProcessGoogle
+fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+    let Some(raf) = dir.raf.clone() else { return 0 };
+    let value = |et: &ExifTool, tag: &str| et.raw_value(tag);
+    let mut tags = value(et, "DirectoryItemSemantic");
+    let mut mimes = value(et, "DirectoryItemMime");
+    let mut lens = value(et, "DirectoryItemLength");
+    let mut padding = value(et, "DirectoryItemPadding");
+    if !tags.is_array() || !mimes.is_array() {
+        padding = Sv::Undef;
+        tags = value(et, "ContainerDirectoryItemDataURI");
+        mimes = value(et, "ContainerDirectoryItemMime");
+        lens = value(et, "ContainerDirectoryItemLength");
+        if !tags.is_array() || !mimes.is_array() {
+            et.delete("ProcessGoogleTrailer");
+            return 0;
+        }
+    }
+    // we need to know TrailerStart to be able to read/write this trailer
+    if !dir.flag("ScanForTrailer") {
+        return -1;
+    }
+    et.delete("ProcessGoogleTrailer"); // reset flag to process the Google trailer
+    if dir.out_file.is_some() {
+        return -1; // let caller handle the writing
+    }
+    // sometimes DirectoryItemLength is missing the Primary entry
+    // (this also changes the value of the tag)
+    let lens = if let Sv::Array(a) = &lens { a.clone() } else { Default::default() };
+    let num = mimes.as_list().map_or(0, |m| m.len());
+    let missing = num.saturating_sub(lens.borrow().len());
+    lens.borrow_mut().splice(0..0, std::iter::repeat_n(Sv::Int(0), missing));
+
+    let start = et.int("TrailerStart");
+    if start == 0 {
+        return 0;
+    }
+    let end = et.int("FileEnd"); // (ignore Offset for now because some entries may run into other trailers)
+    let mut pos = 0;
+    let mut i = 1; // (ignore first entry: "Primary" or "primary_image")
+    while mimes.at(i).is_defined() {
+        let item = GoogleItem {
+            tag: tags.at(i).to_pstr(),
+            mime: mimes.at(i).to_pstr(),
+            len: lens.borrow().get(i).map_or(0, Sv::to_int),
+        };
+        if end - start - pos < 16 {
+            break;
+        }
+        if item.len != 0 && tags.at(i).is_defined() {
+            match google_item(et, &raf, &item, start, pos, end) {
+                ItemResult::Next(next) => pos = next + padding.at(i).to_int(),
+                ItemResult::Skip => {}
+                ItemResult::Stop => break,
+            }
+        }
+        i += 1;
+    }
+    if tags.at(i).is_defined() && mimes.at(i).is_defined() {
+        let (tag, mime) = (tags.at(i).to_pstr(), mimes.at(i).to_pstr());
+        et.warn_minor(format!("Error reading {tag} {mime} from trailer"), 1);
+    }
+    if pos == 0 {
+        return 0;
+    }
+    dir.data_pos = Some(start);
+    dir.dir_len = Some(pos);
+    1
+}
+
+/// An entry of the directory of a Google trailer.
+struct GoogleItem {
+    tag: PStr,
+    mime: PStr,
+    len: i64,
+}
+
+enum ItemResult {
+    /// Position of the next item.
+    Next(i64),
+    Skip,
+    Stop,
+}
+
+/// Extract an item of a Google trailer at a position after the start of the trailer.
+fn google_item(et: &mut ExifTool, raf: &Raf, item: &GoogleItem, start: i64, mut pos: i64, end: i64) -> ItemResult {
+    let GoogleItem { tag, mime, len } = item;
+    let more = end - start - pos;
+    if *len > more || !raf.seek(start + pos, 0) {
+        return ItemResult::Stop;
+    }
+    let Some(buff) = raf.read_exact(16) else { return ItemResult::Stop };
+    raf.seek(start + pos, 0);
+    let is_image = *mime == "image/jpeg";
+    let re: &Regex = if is_image {
+        rx!(r"\xff\xd8\xff[\xdb\xe0\xe1]"; "s")
+    } else if *mime == "video/mp4" {
+        rx!(r"\0\0\0.ftyp(mp42|isom)"; "s")
+    } else {
+        et.warn(format!("Google trailer {tag} {mime} not handled"));
+        return ItemResult::Skip;
+    };
+    let data = if re.captures(&buff).is_some_and(|c| c.start() == 0) {
+        raf.read_exact(*len)
+    } else if pos != 0 {
+        None // don't skip unknown information again
+    } else {
+        raf.read_exact(more).and_then(|data| {
+            pos = re.captures(&data)?.start() as i64;
+            (*len <= more - pos).then(|| data.substr(pos, *len))
+        })
+    };
+    let Some(data) = data else { return ItemResult::Stop };
+    let tbl = table("Trailer::Google");
+    if !tbl.contains(tag) {
+        let name = make_tag_name(tag);
+        let (kind, group) = if is_image { ("Image", "Preview") } else { ("Video", "Video") };
+        et.vprint(0, format!("{}[adding Google:{name}]\n", et.indent));
+        let info = taginfo! { "Name" => format!("{name}{kind}"), "Groups" => groups!(2 => group) };
+        add_tag_to_table(tbl, tag, info, false);
+    }
+    if et.verbose() != 0 || et.is_dump() {
+        et.dump_trailer(&DirInfo {
+            dir_name: Some(tag.clone()),
+            data_pos: Some(start + pos),
+            dir_len: Some(*len),
+            ..DirInfo::from_raf(raf)
+        });
+    }
+    let parms = Parms { data_pos: Some(start + pos), data_pt: Some(data.clone()), ..Parms::default() };
+    et.handle_tag_with(tbl, tag, Sv::bin(data), parms);
+    ItemResult::Next(pos + len)
 }
