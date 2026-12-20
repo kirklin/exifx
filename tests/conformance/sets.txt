@@ -86,7 +86,8 @@ ignore: -api IgnoreTags=all -s -a -filesize -make
 ignore-groups: -api IgnoreGroups=exif,xmp-dc -a -G1 -s
 limit: -api LimitLongValues=20 -a -s -G1
 no-composite: -e -a -s
-sort: -sort -a -G1
+# (the order of tags with the same description is random if they are sorted by group first)
+sort: -sort -a
 sort-group: -g -sort -s
 max: -api LargeFileSupport=1 -api RequestAll=3 -a -ee3 -U -G3:1:4 -n -s -api Struct=1 --Now --NewGUID --NewUUID --ProcessingTime
 missing: -f -s -orientation -artist -xmp:rating -foo

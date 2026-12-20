@@ -154,7 +154,7 @@ sub test_table {
         ref $info eq 'HASH' or next;
         print $fh join("\t", 'G', Gen::esc($id), $i, Gen::esc($$info{Name})), "\n";
         conditions($id) if $i == 0;
-        my @src = Gen::sources(@$info{qw(RawConv ValueConv PrintConv)});
+        my @src = Gen::sources(map $$info{$_}, qw(RawConv ValueConv PrintConv));
         next if grep /$varies/, @src;
         my $printed = $$info{IsComposite} ? composite($info, @src) : forward($info, @src);
         inverse($info, $printed);
@@ -386,7 +386,7 @@ sub composite {
             my ($name, $id, $n, $def) = @$src;
             my $t = Image::ExifTool::GetTagTable($name);
             # (take values that the tag accepts)
-            my $f = Gen::facts({ }, $module, 6, Gen::sources(@$def{qw(RawConv ValueConv PrintConv)}));
+            my $f = Gen::facts({ }, $module, 6, Gen::sources(map $$def{$_}, qw(RawConv ValueConv PrintConv)));
             my @raw = grep { not ref $_ or $$def{List} } Gen::raw_values($def, $t, 1, $$f{'$val'});
             @raw = map { $raw[@raw * $_ / 30] } 0..29 if @raw > 30;
             push @{$sources[$i]}, [ candidate($name, $id, $n), $def, \@raw ];
@@ -467,7 +467,7 @@ sub inverse {
     my @conv = map $$info{$_}, qw(PrintConv PrintConvInv ValueConv ValueConvInv WriteCheck);
     my @src = Gen::sources(@conv[1,3,4]);
     return if grep /$varies/, @src;
-    my $sig = signature(@conv, Gen::format_of($info, $table), $w, @$info{qw(List Struct RawConvInv)});
+    my $sig = signature(@conv, Gen::format_of($info, $table), $w, map $$info{$_}, qw(List Struct RawConvInv));
     my $all = not $seen{"inverse $sig"}++;
     my $facts = Gen::facts({ }, $module, 8, @src);
     my @states = Gen::states($facts, $all ? 8 : 2);
