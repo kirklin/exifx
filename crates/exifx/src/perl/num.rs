@@ -665,6 +665,10 @@ pub fn div(a: &Sv, b: &Sv) -> Option<Sv> {
         if x.mag >= y.mag && x.mag > 1 << 53 && x.mag % y.mag == 0 {
             return Some(Whole { neg: x.neg != y.neg, mag: x.mag / y.mag }.to_number());
         }
+        // (the text "-0" is the integer 0, but a double keeps its sign)
+        if x.mag == 0 && matches!(a, Sv::Str(_)) {
+            return Some(Sv::Num(0.0 / b.to_num()));
+        }
     }
     let d = b.to_num();
     if d == 0.0 { None } else { Some(Sv::Num(a.to_num() / d)) }
@@ -1153,6 +1157,27 @@ mod tests {
         assert_eq!(s(int(&n(9.5e15))), "9500000000000000");
         assert_eq!(s(int(&n(-0.5))), "0");
         assert_eq!(s(int(&n(1e20))), "1e+20");
+    }
+
+    /// The sign of zero is visible in messages, and in numbers that are printed by `sprintf`.
+    #[test]
+    fn negative_zero() {
+        let print = |v: Sv| crate::perl::sprintf::sprintf(b"%g", &[v]).to_string();
+        let (i, n, text) = (Sv::Int, Sv::Num, |t: &str| Sv::from(t));
+        for (a, b, quotient, product) in [
+            (text("-0"), i(100), "0", "0"),
+            (text(" -0"), i(100), "0", "0"),
+            (text("-00"), i(100), "0", "0"),
+            (text("-0"), n(1.5), "-0", "-0"),
+            (text("-0.0"), i(100), "-0", "-0"),
+            (text("-0 x"), i(100), "-0", "-0"),
+            (text("0"), i(-100), "-0", "0"),
+            (n(-0.0), i(100), "-0", "0"),
+            (i(0), i(-100), "-0", "0"),
+        ] {
+            assert_eq!(print(div(&a, &b).unwrap()), quotient, "{a:?} / {b:?}");
+            assert_eq!(print(mul(&a, &b)), product, "{a:?} * {b:?}");
+        }
     }
 
     #[test]
