@@ -30,6 +30,10 @@ is run in an empty directory, where `exiftool` is the program to test, and `$COR
 `$IMAGES` are the directories with the test files. What is printed and the files that are left in
 the directory are compared.
 
+`$TOOLS` is `tools/testing`. `perl $TOOLS/tiff.pl a.tif 'DESCRIPTION'` makes TIFF files, or JPEG
+files with EXIF data, from a list of their directories and entries. It is used for structures that
+aren't in any of the images, and for damaged ones.
+
 ## Conversions of all tags: `tables`
 
 Most of what ExifTool knows is in its tag tables, and there are no sample files for most camera

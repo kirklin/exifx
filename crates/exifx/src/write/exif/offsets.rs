@@ -317,7 +317,8 @@ pub fn patch_raw_data_offset(offsets: &mut Offsets, raf: Option<&Raf>, ifd: usiz
             // the DC-GH6 and DC-GH5M2 write RawDataOffset with no Strip tags, so we need
             // to create fake StripByteCounts information for copying the data
             if let Some(raw) = offsets.get_mut(&0x118) {
-                // set flag so the offset will be fixed (GH6 hack, see https://exiftool.org/forum/index.php?topic=13861.0)
+                // set flag so the offset will be fixed
+                // (GH6 hack, see https://exiftool.org/forum/index.php?topic=13861.0)
                 // (of course, fixing up the offset is now unnecessary, but continue to do this even
                 // though the fixup adjustment will be 0 because this allows us to delete the following
                 // line to remove the fix-offset restriction if Panasonic ever sees the light, but note

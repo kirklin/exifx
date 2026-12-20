@@ -336,7 +336,7 @@ fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, r
             format!("{}\0{:x}", a.join("\0"), util::hash(&content))
         }
         Kind::Read(a) => a.join("\0"),
-        Kind::Case(s) => s.clone(),
+        Kind::Case(s) => s.clone() + &tools_used(s),
     };
     let head = format!("exifx-conform 1 {:x}\n", util::hash(key.as_bytes()));
     if !refresh {
@@ -357,6 +357,14 @@ fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, r
         let _ = std::fs::rename(&part, cache);
     }
     o
+}
+
+/// Get the content of the scripts that a case uses, since its results depend on them as well.
+fn tools_used(script: &str) -> String {
+    let mut names: Vec<_> = script.split("$TOOLS/").skip(1).filter_map(|s| s.split_whitespace().next()).collect();
+    names.sort();
+    names.dedup();
+    names.iter().filter_map(|n| std::fs::read_to_string(util::root().join("tools/testing").join(n)).ok()).collect()
 }
 
 fn unpack(mut d: &[u8]) -> Option<Outcome> {
@@ -382,7 +390,8 @@ fn environment(c: &mut Command, program: &Path, corpus: &Path, tmp: &Path) {
         .env("TZ", util::TIME_ZONE)
         .env("LC_ALL", "C")
         .env("CORPUS", corpus)
-        .env("IMAGES", corpus.join("images"));
+        .env("IMAGES", corpus.join("images"))
+        .env("TOOLS", util::root().join("tools/testing"));
     if c.get_current_dir().is_none() {
         c.current_dir(corpus);
     }
