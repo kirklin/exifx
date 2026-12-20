@@ -287,12 +287,13 @@ fn unpack() {
     });
 }
 
-/// Only one test at a time can use the time zone.
+/// Only one test at a time can use the time zone. At first it is UTC, as for the results of Perl.
 fn lock_time_zone() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: no other test uses the environment
     unsafe { std::env::set_var("LC_ALL", "C") };
+    perl::time::set_tz("UTC");
     guard
 }
 
