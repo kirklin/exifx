@@ -7,6 +7,7 @@ use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::{num, objects, pack, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::Cell;
+use std::rc::Rc;
 
 /// Most bits that `vec` can access at once.
 const MAX_BITS: usize = 64;
@@ -731,7 +732,11 @@ impl Interp<'_> {
     /// The array that a function changes.
     fn array_arg(&mut self, e: &Expr) -> R<Option<ArrayRef>> {
         match e {
-            Expr::Array(a) => self.array(a, true),
+            Expr::Array(a) => {
+                let array = self.array(a, true)?;
+                array.iter().for_each(|a| self.forget_holes(&Rc::downgrade(a)));
+                Ok(array)
+            }
             Expr::List(l) if l.len() == 1 => self.array_arg(&l[0]),
             // `push(my @x, ...)`
             _ => {

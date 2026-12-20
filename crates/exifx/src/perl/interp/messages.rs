@@ -209,7 +209,7 @@ impl Interp<'_> {
                 let array = self.array(&b.0, false).ok()??;
                 let simple = self.simple_value(&b.1);
                 let i = simple.clone().or_else(|| self.undefined_element(&b.1))?.to_int();
-                let exists = super::vars::at(&array.borrow(), i).is_some();
+                let exists = super::vars::at(&array.borrow(), i).is_some() && !self.is_hole(&b.0, i);
                 if exists || sole && simple.is_some() {
                     return Some(format!("${name}[{i}]").into());
                 }

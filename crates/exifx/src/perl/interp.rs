@@ -20,8 +20,9 @@ use super::stack::Limit;
 use super::symtab::{self, Glob, Sigil};
 use super::{ArrayRef, CodeRef, PStr, ScalarRef, Sv};
 use crate::engine::ExifTool;
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use ops::Bounds;
@@ -93,7 +94,29 @@ pub(super) struct Matched {
     pub text: PStr,
     /// Range of the match and of each group.
     pub spans: Vec<Option<(usize, usize)>>,
-    pub regex: Arc<Regex>,
+    /// `None` for a match of native code
+    pub regex: Option<Arc<Regex>>,
+}
+
+/// The groups `$1`... of the native code that evaluates an expression. In Perl, the expression
+/// sees them until one of its own matches succeeds: `$val=~/(\d+)/; $1 || 0` returns the group of
+/// the caller if there is no number.
+#[derive(Clone, Default)]
+pub struct OuterMatch(Option<Rc<Matched>>);
+
+impl OuterMatch {
+    /// The groups of a successful match.
+    pub fn new(groups: &[&[u8]]) -> OuterMatch {
+        let text = PStr::from(groups.concat());
+        let mut start = 0;
+        let mut spans = vec![Some((0, text.len()))];
+        spans.extend(groups.iter().map(|g| {
+            let span = (start, start + g.len());
+            start = span.1;
+            Some(span)
+        }));
+        OuterMatch(Some(Rc::new(Matched { text, spans, regex: None })))
+    }
 }
 
 /// State of the subroutine that is running.
@@ -163,6 +186,9 @@ pub(super) struct Interp<'e> {
     pub given: Vec<(Sigil, &'static str, Sv)>,
     /// Strings for which there was a warning because they aren't numbers.
     pub not_numbers: Vec<PStr>,
+    /// Items that don't exist, because an item after the end of the array was set: the array, and
+    /// index. Perl doesn't know where the undefined value of such an item is from.
+    pub holes: Vec<(Weak<RefCell<Vec<Sv>>>, usize)>,
     /// References to elements of arrays and hashes.
     pub links: Vec<Link>,
     /// The last undefined element whose subscript isn't a constant or variable: the address of
@@ -175,6 +201,7 @@ impl<'e> Interp<'e> {
     /// An interpreter for the given code. Without code it can be used to call subroutines.
     pub(super) fn new(et: &'e mut ExifTool, body: Option<&Rc<Body>>, want: Want) -> Interp<'e> {
         thread_local!(static NATIVE: Rc<str> = "exifx".into());
+        let matched = et.outer_match.0.clone();
         Interp {
             et,
             frame: Frame {
@@ -188,7 +215,7 @@ impl<'e> Interp<'e> {
                 early: Vec::new(),
             },
             line: 1,
-            matched: None,
+            matched,
             saved: Vec::new(),
             positions: Vec::new(),
             callers: Vec::new(),
@@ -196,6 +223,7 @@ impl<'e> Interp<'e> {
             globs: Vec::new(),
             given: Vec::new(),
             not_numbers: Vec::new(),
+            holes: Vec::new(),
             links: Vec::new(),
             undefined: None,
             limit: Limit::new(),

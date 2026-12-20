@@ -20,7 +20,7 @@ use crate::engine::tag::TagRef;
 use crate::engine::value::ValueType;
 use crate::engine::{addr, convert, globals, ExifTool};
 use crate::formats::xmp_struct::serialize_struct;
-use crate::perl::eval::Vars;
+use crate::perl::eval::{OuterMatch, Vars};
 use crate::perl::{catch_warnings, num, warn, Hv, PStr, Regex, Sv};
 use crate::{pcat, pdata, rx};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -369,7 +369,14 @@ impl ExifTool {
         self.w.del_group.clear();
     }
 
-    fn set_value(&mut self, mut tag: PStr, value: Sv, mut req: Request) -> Outcome {
+    fn set_value(&mut self, tag: PStr, value: Sv, req: Request) -> Outcome {
+        let outer = self.outer_match.clone();
+        let result = self.find_and_set(tag, value, req);
+        self.outer_match = outer;
+        result
+    }
+
+    fn find_and_set(&mut self, mut tag: PStr, value: Sv, mut req: Request) -> Outcome {
         let mut start = Outcome::default();
         // allow value to be scalar or list reference
         let mut value = match value {
@@ -396,6 +403,7 @@ impl ExifTool {
         }
         // set group name in options if specified
         if let Some(m) = rx!(r"(.*):(.+)").captures(&tag) {
+            self.outer_match = OuterMatch::new(&[&m[1], &m[2]]);
             req.opts.group = Some(m.pstr(1));
             tag = m.pstr(2);
         }
@@ -403,6 +411,7 @@ impl ExifTool {
         if let Some(name) = tag.strip_suffix(b"#") {
             req.opts.ty = Some(ValueType::ValueConv);
             tag = name.into();
+            self.outer_match = OuterMatch::new(&[]);
         }
         let default = if self.options.print_conv.truthy() { ValueType::PrintConv } else { ValueType::ValueConv };
         let ty = req.opts.ty.unwrap_or(default);
@@ -412,8 +421,10 @@ impl ExifTool {
         }
         let Some(mut want) = Wanted::new(req.opts.group.as_ref()) else { return Outcome::default() };
         // convert from tag key to tag name if necessary
-        let end = tag.iter().position(|&b| b == b' ').unwrap_or(tag.len());
-        tag = tag.slice(..end);
+        if let Some(end) = tag.iter().position(|&b| b == b' ') {
+            tag = tag.slice(..end);
+            self.outer_match = OuterMatch::new(&[]);
+        }
         if tag.eq_ignore_ascii_case(b"all") {
             tag = "*".into(); // use '*' instead of 'all'
         }

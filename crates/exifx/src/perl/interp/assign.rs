@@ -5,6 +5,7 @@ use super::{pairs, Interp, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::Sigil;
 use crate::perl::Sv;
+use std::rc::Rc;
 
 impl Interp<'_> {
     /// `$x = $v`
@@ -60,6 +61,7 @@ impl Interp<'_> {
                     if matches!(a, Array::Args) {
                         self.frame.args_replaced = true;
                     }
+                    self.forget_holes(&Rc::downgrade(&array));
                     *array.borrow_mut() = values.collect();
                 }
             }

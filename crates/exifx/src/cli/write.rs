@@ -16,6 +16,7 @@ use crate::engine::info::Info;
 use crate::engine::lookup::is_writable;
 use crate::engine::out::OutFile;
 use crate::engine::ExifTool;
+use crate::perl::eval::OuterMatch;
 use crate::perl::{PStr, Sv};
 use crate::write::files::get_new_file_name;
 use crate::write::writer::{Dest, SetArg, SetOpts};
@@ -102,7 +103,9 @@ impl Command {
                     self.say(cat!["Using default \"-", arg, "\"\n"]);
                 }
             }
-            need_save = self.assign_values(et)?;
+            let result = self.assign_values(et);
+            et.outer_match = OuterMatch::default();
+            need_save = result?;
             // exclude specified tags
             for tag in &self.exclude {
                 et.set_new_value(tag, Sv::Undef, &SetOpts { replace: Some(2), ..SetOpts::default() });
@@ -161,9 +164,15 @@ impl Command {
             let Some(i) = arg.iter().position(|&b| b == b'=') else { continue };
             let mut tag = all_to_star(&arg.slice(..i));
             let mut val = Some(arg.slice(i + 1..));
+            // (the last match with groups, unless the name was changed by a match without groups)
+            et.outer_match = OuterMatch::new(&[&arg[..i], &arg[i + 1..]]);
+            if *tag != arg[..i] {
+                et.outer_match = OuterMatch::new(&[]);
+            }
             // an empty value deletes the tag, except with "^="
             let signs = tag.iter().rposition(|b| !b"-+".contains(b)).map_or(0, |i| i + 1);
             if signs > 0 && tag[signs - 1] == b'^' {
+                et.outer_match = OuterMatch::new(&[&tag[signs..]]);
                 tag = cat![&tag[..signs - 1], &tag[signs..]].into();
             } else {
                 val.take_if(|v| v.is_empty());
@@ -228,6 +237,7 @@ impl Command {
 
         if let Some(i) = tag.iter().position(|&b| b == b'<') {
             tag = cat![&tag[..i], &tag[i + 1..]].into();
+            et.outer_match = OuterMatch::new(&[]);
             if let Some(file) = &val {
                 if has_name_codes(file) {
                     self.add_dynamic_value(tag, file.clone(), opts);
@@ -239,7 +249,11 @@ impl Command {
                 }
             }
         }
+        let with_sign = tag.clone();
         let del = take_sign(&mut tag, &mut opts);
+        if del.is_some() {
+            et.outer_match = OuterMatch::new(&[&with_sign[tag.len()..]]);
+        }
         if del == Some(b'-') {
             val.get_or_insert_default(); // deleting nothing
         }

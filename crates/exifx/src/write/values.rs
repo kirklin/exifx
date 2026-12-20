@@ -8,7 +8,9 @@ use crate::engine::convert::{is_float, is_hex, is_int, is_rational};
 use crate::engine::globals;
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
+use crate::perl::eval::OuterMatch;
 use crate::perl::pack::try_pack;
+use crate::perl::pstr::is_space;
 use crate::perl::regex::split_words;
 use crate::perl::{die, num, warn, PStr, Sv};
 use crate::rx;
@@ -287,11 +289,11 @@ pub fn check_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PSt
         }
         return None;
     }
-    let vals = if count == 0 || count == 1 {
+    let vals: Vec<Sv> = if count == 0 || count == 1 {
         count = 1;
-        vec![val.to_pstr()]
+        vec![val.clone()]
     } else {
-        split_words(&val.to_pstr())
+        split_words(&val.to_pstr()).into_iter().map(Sv::from).collect()
     };
     if count < 0 {
         count = vals.len() as i64;
@@ -305,8 +307,9 @@ pub fn check_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PSt
 
 /// Check one number. `all` is the complete value, which is replaced if the number has to be
 /// converted.
-fn check_number(text: PStr, all: &mut Sv, format: &str, is_single: bool) -> Result<(), String> {
-    let mut v = Sv::Str(text.clone());
+fn check_number(mut v: Sv, all: &mut Sv, format: &str, is_single: bool) -> Result<(), String> {
+    // (a number may be above the limit even if its text isn't: "2147483647" for 2147483647.0000008)
+    let text = v.to_pstr();
     if format.starts_with("int") {
         // make sure the value is integer
         if !is_int(&text) {
@@ -385,7 +388,7 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
         }
     }
     entries.sort();
-    let find = text.trim_ascii_end();
+    let find = &text[..text.iter().rposition(|&b| !is_space(b)).map_or(0, |i| i + 1)];
     let same = |v: &[u8]| v.eq_ignore_ascii_case(find);
     let tests: [(bool, &dyn Fn(&[u8]) -> bool); 4] = [
         (true, &|v| v == find),
@@ -412,7 +415,13 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
         Some(Sv::Code(code)) => {
             globals::set_warning(None);
             let args = &mut [val.clone(), Sv::Int(1), conv.clone()];
-            crate::perl::catch_warnings(|| et.call_code(&code, args)).unwrap_or_default()
+            let outer = et.outer_match.clone();
+            if find.len() < text.len() {
+                et.outer_match = OuterMatch::new(&[]); // (the space was removed by a match)
+            }
+            let val = crate::perl::catch_warnings(|| et.call_code(&code, args)).unwrap_or_default();
+            et.outer_match = outer;
+            val
         }
         _ => Sv::Undef,
     };

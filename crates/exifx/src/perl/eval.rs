@@ -7,6 +7,7 @@
 
 use super::ast::{Body, Expr, Stmt, StmtOp};
 use super::interp::{error_text, Interp, Out, Want};
+pub use super::interp::OuterMatch;
 use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
 use super::{CodeRef, HashRef, Hv, PStr, Sv};

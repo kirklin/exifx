@@ -97,7 +97,11 @@ impl Interp<'_> {
         // (the old variable can be used again if nothing refers to it)
         match self.pad(s) {
             Sv::Ref(c) if Rc::strong_count(c) == 1 => *c.borrow_mut() = Sv::Undef,
-            Sv::Array(a) if Rc::strong_count(a) == 1 => a.borrow_mut().clear(),
+            Sv::Array(a) if Rc::strong_count(a) == 1 => {
+                a.borrow_mut().clear();
+                let a = Rc::downgrade(a);
+                self.forget_holes(&a);
+            }
             Sv::Hash(h) if Rc::strong_count(h) == 1 => h.borrow_mut().clear(),
             _ => self.set_pad(s, parser::new_variable(sigil)),
         }
@@ -164,7 +168,7 @@ impl Interp<'_> {
             Hash::Groups => {
                 let mut h = Hv::new();
                 if let Some(m) = &self.matched {
-                    for (name, groups) in m.regex.names() {
+                    for (name, groups) in m.regex.iter().flat_map(|r| r.names()) {
                         // (only groups that took part in the match)
                         let span = groups.iter().find_map(|&i| m.spans.get(usize::from(i)).copied().flatten());
                         if let Some((a, b)) = span {
@@ -546,12 +550,16 @@ impl Interp<'_> {
         match p {
             Place::Cell(c) => *c.borrow_mut() = v,
             Place::Index(a, i) => {
-                let mut a = a.borrow_mut();
-                match a.get_mut(*i) {
-                    Some(x) => *x = v,
+                let mut items = a.borrow_mut();
+                match items.get_mut(*i) {
+                    Some(x) => {
+                        self.holes.retain(|(h, n)| h.as_ptr() != Rc::as_ptr(a) || n != i);
+                        *x = v;
+                    }
                     None => {
-                        a.resize(*i, Sv::Undef);
-                        a.push(v);
+                        self.holes.extend((items.len()..*i).map(|i| (Rc::downgrade(a), i)));
+                        items.resize(*i, Sv::Undef);
+                        items.push(v);
                     }
                 }
             }

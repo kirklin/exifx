@@ -3019,3 +3019,99 @@ Panasonic::Main City: WriteGroup=MakerNotes Value=[d]
 XMP::photoshop City: WriteGroup=XMP Value=[d]
 MIE::Geo City: WriteGroup=MIE-Geo Value=[d] IsCreating=1 CreateGroups=IPTC,MIE
 IPTC::ApplicationRecord City: WriteGroup=IPTC Value=[d] IsCreating=1 CreateGroups=IPTC,MIE
+
+## Expressions that use $1 of the caller if they don't match
+> set Nikon:FlashFocalLength abc
+= 0 "Not an integer for Nikon:FlashFocalLength"
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+> set Nikon:FlashFocalLength 24mm
+= 6
+| Writing Nikon:FlashFocalLength if tag exists
+| Writing Nikon:FlashFocalLength if tag exists
+| Writing Nikon:FlashFocalLength if tag exists
+| Writing Nikon:FlashFocalLength if tag exists
+| Writing Nikon:FlashFocalLength if tag exists
+| Writing Nikon:FlashFocalLength if tag exists
+> set MakerNotes:FlashFocalLength# x
+= 0 "Not an integer for Nikon:FlashFocalLength"
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+> set 1Nikon:FlashFocalLength ""
+= 0 "Not an integer for Nikon:FlashFocalLength"
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+| Not an integer for Nikon:FlashFocalLength
+> set FujiFilm:FlickerReduction unknown
+= 0 "Illegal hexadecimal digit 'u' ignored in FujiFilm:FlickerReduction (PrintConvInv)"
+| Illegal hexadecimal digit 'u' ignored in FujiFilm:FlickerReduction (PrintConvInv)
+Nikon::FlashInfo0100 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+Nikon::FlashInfo0102 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+Nikon::FlashInfo0103 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+Nikon::FlashInfo0106 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+Nikon::FlashInfo0107 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+Nikon::FlashInfo0300 FlashFocalLength: WriteGroup=MakerNotes WantGroup=Nikon Value=[24] IsCreating=0
+
+## Limits of values that aren't rounded yet
+> set Kodak:FocalLength "42949672.95 mm"
+= 0 "Value above int32u maximum for Kodak:FocalLength"
+| Value above int32u maximum for Kodak:FocalLength
+> set Kodak:ExposureCompensation +32.767
+= 0 "Value above int16s maximum for Kodak:ExposureCompensation"
+| Value above int16s maximum for Kodak:ExposureCompensation
+> set PanasonicRaw:DistortionScale 0.500007629510948
+= 0 "Value above int16s maximum for PanasonicRaw:DistortionScale"
+| Value above int16s maximum for PanasonicRaw:DistortionScale
+> set PanasonicRaw:DistortionScale 0.500007629627369
+= 1
+| Writing PanasonicRaw:DistortionScale
+> set CanonRaw:TimeZoneCode -596523.235555556
+= 0 "Value below int32s minimum for CanonRaw:TimeZoneCode"
+| Value below int32s minimum for CanonRaw:TimeZoneCode
+PanasonicRaw::DistortionInfo DistortionScale: WriteGroup=PanasonicRaw WantGroup=PanasonicRaw Value=[32767] IsCreating=1 CreateGroups=PanasonicRaw
+
+## Values that don't fit
+> set Sony:LensSpec "DT 300-1800mm F3.5-5.6"
+= 4
+| Writing Sony:LensSpec if tag exists
+| Writing Sony:LensSpec if tag exists
+| Writing Sony:LensSpec if tag exists
+| Writing Sony:LensSpec if tag exists
+> set Sony:LensSpec# "1ff 18 55 3.5 5.6 80"
+= 0 "Character in 'C' format wrapped in pack in Sony:LensSpec (ValueConvInv)"
+| Character in 'C' format wrapped in pack in Sony:LensSpec (ValueConvInv)
+| Character in 'C' format wrapped in pack in Sony:LensSpec (ValueConvInv)
+| Character in 'C' format wrapped in pack in Sony:LensSpec (ValueConvInv)
+| Character in 'C' format wrapped in pack in Sony:LensSpec (ValueConvInv)
+> set Nikon:LensFStops "\xe9\xff"
+= 0 "Argument \"M-iM-^?\" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)"
+| Argument "M-iM-^?" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)
+| Argument "M-iM-^?" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)
+| Argument "M-iM-^?" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)
+| Argument "M-iM-^?" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)
+| Argument "M-iM-^?" isn't numeric in multiplication (*) in Nikon:LensFStops (ValueConvInv)
+> set Pentax:FlashExposureCompSet abc
+= 0 "Argument \"abc\" isn't numeric in multiplication (*) in Pentax:FlashExposureCompSet (ValueConvInv)"
+| Argument "abc" isn't numeric in multiplication (*) in Pentax:FlashExposureCompSet (ValueConvInv)
+> set Pentax:FlashExposureCompSet 1e20
+= 0 "Value above int8s maximum for Pentax:FlashExposureCompSet"
+| Value above int8s maximum for Pentax:FlashExposureCompSet
+> set Pentax:FlashExposureCompSet -0.7
+= 1
+| Writing Pentax:FlashExposureCompSet if tag exists
+Sony::CameraInfo LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x03\x01\x18\x005\x00\x00V"] IsCreating=0
+Sony::CameraInfo2 LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x03\x00\x18\x005V\x00"] IsCreating=0
+Sony::CameraInfo3 LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x03\x00\x18\x005V\x00"] IsCreating=0
+Sony::Main LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x03\x00\x18\x005V\x00"] IsCreating=0
+Pentax::AEInfo FlashExposureCompSet: WriteGroup=MakerNotes WantGroup=Pentax Value=[-5] IsCreating=0

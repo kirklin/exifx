@@ -57,6 +57,7 @@ pub mod verbose;
 
 use crate::data::Node;
 use crate::formats::html_dump::HtmlDump;
+use crate::perl::eval::OuterMatch;
 use crate::perl::{HashRef, PStr, Sv};
 use crate::write::fixup::FixupRef;
 use crate::write::state::WriteState;
@@ -255,6 +256,8 @@ pub struct ExifTool {
     pub global_time_offset: Option<Sv>,
     /// `ALT_EXIFTOOL`: objects for alternate files by group ("File1").
     pub alt_exiftool: FxIndexMap<PStr, EtHandle>,
+    /// `$1` etc. in expressions that don't match anything themselves.
+    pub outer_match: OuterMatch,
     /// `Cleanup`: functions to call after reading a file.
     pub cleanup: Vec<fn(&mut ExifTool)>,
     /// `FILE_SEQUENCE`, `FILES_WRITTEN`
@@ -328,6 +331,7 @@ impl ExifTool {
             cur_lang: None,
             escape_proc: None,
             global_time_offset: None,
+            outer_match: OuterMatch::default(),
             alt_exiftool: FxIndexMap::default(),
             cleanup: Vec::new(),
             file_sequence: 0,

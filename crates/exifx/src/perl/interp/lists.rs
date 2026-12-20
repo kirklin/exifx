@@ -8,7 +8,7 @@ use crate::perl::symtab::{self, Glob};
 use crate::perl::{num, objects, CodeRef, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 impl Interp<'_> {
     /// Evaluate an expression in list context, adding the values to a list.
@@ -452,6 +452,7 @@ impl Interp<'_> {
         }
         let name = match self.item(list, i) {
             Some(Item::Expr(e, sole)) => return self.uninitialized(e, op, sole),
+            Some(Item::Index(a, i)) if op == "join or string" && self.is_hole(a, i) => None,
             Some(Item::Index(a, i)) => self.array_name(a).map(|n| format!(" ${n}[{i}]")),
             Some(Item::Key(h, k)) => {
                 let k = super::messages::shown_text(&k);
@@ -460,6 +461,20 @@ impl Interp<'_> {
             None => None,
         };
         self.warn(format!("Use of uninitialized value{} in {op}", name.unwrap_or_default()))
+    }
+
+    /// Does the item of an array not exist?
+    pub(super) fn is_hole(&mut self, a: &Array, i: i64) -> bool {
+        if self.holes.is_empty() {
+            return false;
+        }
+        let Ok(Some(a)) = self.array(a, false) else { return false };
+        self.holes.iter().any(|(h, n)| h.as_ptr() == Rc::as_ptr(&a) && *n as i64 == i)
+    }
+
+    /// All items of an array get new values or other places.
+    pub(super) fn forget_holes(&mut self, a: &Weak<RefCell<Vec<Sv>>>) {
+        self.holes.retain(|(h, _)| !h.ptr_eq(a));
     }
 
     /// Where item `i` of a list comes from, if this is obvious.
@@ -551,5 +566,22 @@ mod tests {
         assert_eq!(eval("my @a = (1 .. 5); $_ *= 2 foreach @a[1,-1]; join ' ', @a"), "1 4 3 4 10");
         assert_eq!(eval("my %h = (a => 1, b => 2); $_++ foreach @h{'a','b'}; join ' ', @h{'a','b'}"), "2 3");
         assert_eq!(eval("my @a = (1); $_ .= 'x' foreach @a[0,2]; $a[2] . scalar @a"), "x3");
+    }
+
+    /// The messages are those of Perl.
+    #[test]
+    fn names_of_undefined_items() {
+        for (code, name) in [
+            // (Perl has no name for items that were never set)
+            ("my @a = (1); $a[2] = 3; \"@a\"", ""),
+            ("my @a = (1); $a[2] = 3; $a[1] = undef; \"@a\"", " $a[1]"),
+            ("my @a = (1); $a[3] = 3; $a[1] = 2; \"@a\"", ""),
+            ("my @a = (1, undef, 3); \"@a\"", " $a[1]"),
+            ("my @a = (1); $a[2] = 3; my $s = $a[0] . $a[1]", ""),
+            ("my @a = (1); $a[2] = 3; my $s = 'x' . $a[1]", " $a[1]"),
+        ] {
+            let warned = eval(&format!("my $w; local $SIG{{__WARN__}} = sub {{ $w .= $_[0] }}; {code}; $w"));
+            assert!(warned.starts_with(&format!("Use of uninitialized value{name} in ")), "{code}: {warned}");
+        }
     }
 }

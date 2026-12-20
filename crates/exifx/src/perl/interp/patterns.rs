@@ -154,8 +154,8 @@ impl Interp<'_> {
     fn match_regex(&mut self, p: &Pattern) -> R<Arc<Regex>> {
         let r = self.regex(p)?;
         if r.source().is_empty() {
-            if let Some(m) = &self.matched {
-                return Ok(m.regex.clone());
+            if let Some(last) = self.matched.as_ref().and_then(|m| m.regex.clone()) {
+                return Ok(last);
             }
         }
         Ok(r)
@@ -164,7 +164,7 @@ impl Interp<'_> {
     /// Set the variables `$1` etc.
     fn set_matched(&mut self, text: &PStr, c: &Captures<'_>, regex: &Arc<Regex>) {
         let spans = (0..c.len()).map(|i| c.span(i).map(|s| (s.start, s.end))).collect();
-        self.matched = Some(Rc::new(Matched { text: text.clone(), spans, regex: regex.clone() }));
+        self.matched = Some(Rc::new(Matched { text: text.clone(), spans, regex: Some(regex.clone()) }));
     }
 
     /// The string to be matched, and the variable that has it.
