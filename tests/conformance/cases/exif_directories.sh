@@ -255,3 +255,35 @@ ifd B
   exiftool -a -G1 -s -Warning a.jpg a.jpg; exiftool -p '$EXIF:all $filename' a.jpg a.jpg; exiftool -p '$pentax:all $filename' a.jpg a.jpg
   exiftool -if '$EXIF:all' -Warning -a a.jpg a.jpg; exiftool -api makernotes=1 -if '$EXIF:Make' -Warning -a a.jpg a.jpg; exiftool -api makernotes=1 -a -G1 -Warning a.jpg a.jpg
 done
+
+### maker-notes-at-start-of-file
+# If maker notes can't be read completely, the number of entries is corrected in memory. This changes other data
+# only if it was read together with the maker notes.
+while read -r o n; do
+  for f in a.tif a.jpg; do
+    perl $TOOLS/tiff.pl $f "$o
+$(test $f = a.jpg && echo jpeg)
+ifd A
+0x10f string SONY
+0x110 string DSLR-A100
+0x8769 int32u @E
+ifd E
+0x9000 undef 0220
+0x927c !undef[$n] 0
+0xa001 int16u 1"
+  done
+  cp a.tif a.exif
+  echo "== $o $n"
+  exiftool -a -G1 -s -u -EXIF:all -MakerNotes:all -Warning a.tif a.jpg a.exif
+  for f in a.tif a.jpg a.exif; do
+    exiftool -htmlDump -U $f; exiftool -b -EXIF -MakerNotes $f | od -An -tx1
+    exiftool -Artist=x -o b.tif $f; rm -f b.tif
+  done
+done <<'END'
+II 10
+MM 13
+II 14
+MM 26
+II 38
+MM 60
+END

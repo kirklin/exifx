@@ -471,7 +471,8 @@ impl ExifTool {
         // extract full EXIF block (for block copy) from EXIF file
         let is_exif = dir.parent() == "EXIF";
         let amount = if is_exif { 65536 * 8 } else { 8 };
-        let mut data = raf.read(amount);
+        // (this must be a copy: if a value is read from the same place and changed, that isn't seen here)
+        let mut data = PStr::from(raf.read(amount).to_vec());
         let n = data.len() as i64;
         if n < 8 {
             if n != 0 || dir.out_file.is_none() || !is_exif {
