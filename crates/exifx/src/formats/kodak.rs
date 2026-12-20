@@ -8,7 +8,7 @@ use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{die, PStr, Sv};
+use crate::perl::{die, num, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
 
@@ -69,20 +69,23 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
         return Sv::Undef;
     }
     let balance = balance as usize;
-    let numbers = |v: PStr| split_words(&v).into_iter().map(|w| Sv::from(w).to_num()).collect::<Vec<f64>>();
-    let mul = numbers(arg(balance + 1).to_pstr());
-    let coefs = numbers(arg(balance + 5).data()); // (binary data)
-    let temp100 = Some(arg(9).to_num()).filter(|t| *t != 0.0).unwrap_or(6500.0) / 100.0;
+    let mul = split_words(&arg(balance + 1).to_pstr());
+    let coefs = split_words(&arg(balance + 5).data()); // (binary data)
+    let temp = Some(arg(9)).filter(|t| t.truthy()).cloned().unwrap_or(6500.into());
+    let temp100 = num::div(&temp, &100.into()).unwrap_or_default();
     if mul.len() < 3 || coefs.len() < 12 {
         return Sv::Undef;
     }
     let mut levels = Vec::new();
     for (coefs, mul) in coefs.as_chunks::<4>().0.iter().zip(&mul[..3]) {
-        let num: f64 = coefs.iter().zip(0u8..).map(|(c, i)| c * temp100.powf(i.into())).sum();
-        if num * mul == 0.0 {
-            return die("Illegal division by zero".into());
+        let mut sum = Sv::Int(0);
+        for (c, i) in coefs.iter().zip(0..) {
+            sum = num::add(&sum, &num::mul(&c.into(), &num::pow(&temp100, &Sv::Int(i))));
         }
-        levels.push(Sv::Num(2048.0 / (num * mul)).to_pstr());
+        let Some(level) = num::div(&2048.into(), &num::mul(&sum, &mul.into())) else {
+            return die("Illegal division by zero".into());
+        };
+        levels.push(level.to_pstr());
     }
     levels.join(&b' ').into()
 }

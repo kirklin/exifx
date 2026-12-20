@@ -44,7 +44,7 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
     if vals.len() <= usize::from(salts.len() > 1) {
         return val_list(&vals);
     }
-    let Some(key) = key.as_list().map(|k| k.iter().map(Sv::to_int).collect::<Vec<i64>>()) else {
+    let Some(key) = key.as_list().map(|k| k.to_vec()) else {
         return die(format!("Can't use string (\"{}\") as an ARRAY ref while \"strict refs\" in use", key.to_text()).into());
     };
     if key.is_empty() {
@@ -66,8 +66,8 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
                 new_salt = num::add(&new_salt, &numify_warn(&vals[0], "addition (+)"));
             }
         }
-        let k = key[(salt + index - start).rem_euclid(key.len() as i64) as usize];
-        let mut n = num::add(&numify_warn(&vals[i], "addition (+)"), &(sign * k).into());
+        let k = &key[(salt + index - start).rem_euclid(key.len() as i64) as usize];
+        let mut n = num::add(&numify_warn(&vals[i], "addition (+)"), &num::mul(&Sv::Int(sign), k));
         // handle integer wrap-around
         if sign > 0 && n.to_num() > max as f64 {
             n = num::sub(&n, &(max - min + 1).into());

@@ -189,17 +189,14 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut pos = 0;
     let mut i = 1; // (ignore first entry: "Primary" or "primary_image")
     while mimes.at(i).is_defined() {
-        let item = GoogleItem {
-            tag: tags.at(i).to_pstr(),
-            mime: mimes.at(i).to_pstr(),
-            len: lens.borrow().get(i).map_or(0, Sv::to_int),
-        };
+        let len = lens.borrow().get(i).cloned().unwrap_or_default();
+        let item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len: len.to_num() };
         if end - start - pos < 16 {
             break;
         }
-        if item.len != 0 && tags.at(i).is_defined() {
+        if len.truthy() && tags.at(i).is_defined() {
             match google_item(et, &raf, &item, &buff, start, &mut pos, end) {
-                ItemResult::Next => pos += item.len + padding.at(i).to_int(),
+                ItemResult::Next => pos += item.len as i64 + padding.at(i).to_int(),
                 ItemResult::Skip => {}
                 ItemResult::Stop => break,
             }
@@ -222,7 +219,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 struct GoogleItem {
     tag: PStr,
     mime: PStr,
-    len: i64,
+    len: f64,
 }
 
 enum ItemResult {
@@ -248,15 +245,18 @@ fn google_item(
 ) -> ItemResult {
     let GoogleItem { tag, mime, len } = item;
     let more = end - start - *pos;
-    if *len > more || !raf.seek(start + *pos, 0) {
+    if *len > more as f64 || !raf.seek(start + *pos, 0) {
         return ItemResult::Stop;
     }
-    let read = |size: i64| {
-        let data = raf.read(size);
+    let read = |size: f64| {
+        if size < 0.0 {
+            return None; // (the buffer doesn't change)
+        }
+        let data = raf.read(size as i64);
         *buff.borrow_mut() = data.clone().into();
-        (data.len() as i64 == size).then_some(data)
+        (data.len() as f64 == size).then_some(data)
     };
-    let Some(head) = read(16) else { return ItemResult::Stop };
+    let Some(head) = read(16.0) else { return ItemResult::Stop };
     raf.seek(start + *pos, 0);
     let is_image = *mime == "image/jpeg";
     let re: &Regex = if is_image {
@@ -272,9 +272,9 @@ fn google_item(
     } else if *pos != 0 {
         None // don't skip unknown information again
     } else {
-        read(more).and_then(|data| {
+        read(more as f64).and_then(|data| {
             *pos = re.captures(&data)?.start() as i64;
-            (*len <= more - *pos).then(|| data.substr(*pos, *len))
+            (*len <= (more - *pos) as f64).then(|| data.substr(*pos, *len as i64))
         })
     };
     let Some(data) = data else { return ItemResult::Stop };
@@ -286,16 +286,22 @@ fn google_item(
         let info = taginfo! { "Name" => format!("{name}{kind}"), "Groups" => groups!(2 => group) };
         add_tag_to_table(tbl, tag, info, false);
     }
-    if et.verbose() != 0 || et.is_dump() {
+    let addr = start + *pos;
+    if *len as i64 == 0 {
+        // (a length like "abc" isn't a missing one)
+        if !et.is_dump() {
+            et.vprint(0, pcat![et.indent, tag, format!(" trailer (0 bytes at offset 0x{addr:04x}):\n")]);
+        }
+    } else if et.verbose() != 0 || et.is_dump() {
         et.dump_trailer(&DirInfo {
             dir_name: Some(tag.clone()),
-            data_pos: Some(start + *pos),
-            dir_len: Some(*len),
+            data_pos: Some(addr),
+            dir_len: Some(*len as i64),
             ..DirInfo::from_raf(raf)
         });
     }
     *buff.borrow_mut() = data.clone().into();
-    let parms = Parms { data_pos: Some(start + *pos), data_pt: Some(data), ..Parms::default() };
+    let parms = Parms { data_pos: Some(addr), data_pt: Some(data), ..Parms::default() };
     et.handle_tag_with(tbl, tag, Sv::Ref(buff.clone()), parms);
     ItemResult::Next
 }
@@ -383,6 +389,18 @@ mod tests {
             read(&[JPG], &names, &[image, image, video], nums(&[0, 20, 22]), Sv::Undef).2,
             r"Google:GainMapImage=REF<\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj>; ExifTool:Warning=[minor] Error reading MotionPhoto video/mp4 from trailer"
         );
+        // unusual lengths
+        let names = ["Primary", "GainMap", "Clip"];
+        let read_odd = |first: &str, second: &str| {
+            read(&[JPG, MP4], &names, &[image, image, video], list(&["0", first, second]), Sv::Undef)
+        };
+        let cut = r"\x00\x00\x00\x18ftypmp42mmmmm";
+        assert_eq!(
+            read_odd("abc", "-5"),
+            (1, 15, format!("Google:GainMapImage=REF<{cut}>; Google:ClipVideo=REF<{cut}>"))
+        );
+        assert!(read_odd("20", "-3").2.starts_with(r"Google:GainMapImage=REF<\x00\x00\x00\x18ftypmp42mmmm>; ExifTool:W"));
+        assert_eq!(read_odd("inf", "4").0, 0);
         let error = "ExifTool:Warning=[minor] Error reading GainMap image/jpeg from trailer";
         assert_eq!(read(&[JPG], &names, &[image, image], 21.into(), Sv::Undef), (0, 0, error.into()));
     }

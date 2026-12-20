@@ -275,7 +275,7 @@ fn format_value(record: &Record, data: &PStr, bit0: bool, tag: &TagRef) -> (Sv, 
 
 /// Signed value of a number with the sign in the lowest bit.
 fn zigzag(val: &Sv, negative: bool) -> Sv {
-    if val.to_num() >= 18446744073709551616.0 {
+    if num::cmp(val, &Sv::Uint(u64::MAX)).is_some_and(|o| o.is_gt()) {
         // use double math (15 decimal digits precision)
         let half = val.to_num() / 2.0;
         return Sv::Num(if negative { -half.trunc() - 1.0 } else { half });
@@ -413,6 +413,22 @@ mod tests {
         assert_eq!(value("0d00000080"), "0x00000080 (int32u 2147483648, int32s -2147483648, float 0)");
         assert_eq!(value("0d0000803f"), "0x0000803f (int32u 1065353216, float 1)");
         assert_eq!(value("0b"), "");
+    }
+
+    #[test]
+    fn signed_values() {
+        let value = |hex: &str| {
+            let data = from_hex(hex);
+            let mut reader = Reader::new(&data);
+            let val = reader.var_int().unwrap();
+            zigzag(&val, reader.bit0).to_text()
+        };
+        assert_eq!(value("05"), "-3");
+        assert_eq!(value("06"), "3");
+        assert_eq!(value("ffffffffffffffffff01"), "-9223372036854775808");
+        assert_eq!(value("feffffffffffffffff01"), "9223372036854775807");
+        assert_eq!(value("ffffffffffffffffff02"), "-1.38350580552822e+19");
+        assert_eq!(value("feffffffffffffffff02"), "1.38350580552822e+19");
     }
 
     #[test]
