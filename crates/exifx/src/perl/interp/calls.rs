@@ -8,7 +8,7 @@ use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::{objects, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{objects, ArrayRef, CodeRef, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,7 +31,16 @@ impl Interp<'_> {
         }
         let args = self.arguments(&c.args)?;
         let code = self.callee(&c.code)?;
-        self.call_aliased(&code, args, &c.args, want)
+        let elements = referenced_elements(&args, &c.args);
+        let out = self.call_aliased(&code, args, &c.args, want)?;
+        // (a reference to an element of an array or hash refers to a copy)
+        for (copy, element) in elements {
+            let val = copy.borrow().clone();
+            if !super::same(&self.scalar(element)?, &val) {
+                self.assign(element, val)?;
+            }
+        }
+        Ok(out)
     }
 
     /// The code of a call.
@@ -554,6 +563,20 @@ fn has_autoload(package: &[u8]) -> bool {
         Some(rest) => MODULES.iter().any(|m| rest.strip_prefix(b"::") == Some(m.as_bytes())),
         None => false,
     }
+}
+
+/// The arguments that are references to an element, such as `\$_[0]`, with the element.
+fn referenced_elements<'a>(args: &[Sv], exprs: &'a [Expr]) -> Vec<(ScalarRef, &'a Expr)> {
+    if args.len() != exprs.len() {
+        return Vec::new(); // (some of the expressions are lists)
+    }
+    let pairs = args.iter().zip(exprs).filter_map(|(a, e)| match (a, e) {
+        (Sv::Ref(copy), Expr::Ref(x)) if matches!(**x, Expr::Index(_) | Expr::Key(_)) && is_variable(x) => {
+            Some((copy.clone(), &**x))
+        }
+        _ => None,
+    });
+    pairs.collect()
 }
 
 /// Can the expression be evaluated a second time to assign a value to it? This is needed if a
