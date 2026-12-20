@@ -8,7 +8,7 @@ use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
+use crate::perl::{die, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
 
@@ -80,7 +80,7 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     for (coefs, mul) in coefs.as_chunks::<4>().0.iter().zip(&mul[..3]) {
         let num: f64 = coefs.iter().zip(0u8..).map(|(c, i)| c * temp100.powf(i.into())).sum();
         if num * mul == 0.0 {
-            return Sv::Undef;
+            return die("Illegal division by zero".into());
         }
         levels.push(Sv::Num(2048.0 / (num * mul)).to_pstr());
     }

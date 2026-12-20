@@ -11,7 +11,7 @@ use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::pstr::index;
 use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
+use crate::perl::{die, PStr, Sv};
 use crate::rx;
 use crate::write::fixup::Fixup;
 use std::cell::RefCell;
@@ -28,7 +28,9 @@ use std::rc::Rc;
 /// @perl Image::ExifTool::Samsung::Crypt
 fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
     let key = et.get("EncryptionKey");
-    let key: Vec<i64> = key.as_list().map(|k| k.iter().map(Sv::to_int).collect()).unwrap_or_default();
+    if !key.truthy() {
+        return Sv::Undef;
+    }
     let format = Some(tag.get("Writable")).filter(Sv::truthy).unwrap_or_else(|| tag.get("Format"));
     let (min, max) = match &format.to_pstr()[..] {
         b"int16u" => (0, 65535),
@@ -37,10 +39,16 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
         b"int32s" => (-2147483648, 2147483647),
         _ => return Sv::Undef,
     };
-    if key.is_empty() {
-        return Sv::Undef;
-    }
     let mut vals: Vec<Sv> = split_words(&val.to_pstr()).into_iter().map(Sv::from).collect();
+    if vals.len() <= usize::from(salts.len() > 1) {
+        return val_list(&vals);
+    }
+    let Some(key) = key.as_list().map(|k| k.iter().map(Sv::to_int).collect::<Vec<i64>>()) else {
+        return die(format!("Can't use string (\"{}\") as an ARRAY ref while \"strict refs\" in use", key.to_text()).into());
+    };
+    if key.is_empty() {
+        return die("Illegal modulus zero".into());
+    }
     let count = vals.first().map_or(0, Sv::to_int);
     let mut salts = salts.iter();
     // (skip length entry if this is an array)
@@ -66,6 +74,11 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
         }
         *v = n.into();
     }
+    val_list(&vals)
+}
+
+/// Values separated by spaces.
+fn val_list(vals: &[Sv]) -> Sv {
     let vals: Vec<PStr> = vals.iter().map(Sv::to_pstr).collect();
     vals.join(&b' ').into()
 }

@@ -9,6 +9,7 @@ use crate::engine::table::{get_tag_table, table};
 use crate::engine::tag::TagRef;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::perl::num::numify_warn;
 use crate::perl::{PStr, Sv};
 
 /// Print conversion for WBMode: a preset with an adjustment.
@@ -183,7 +184,7 @@ fn process_segment(et: &mut ExifTool, tag: &TagRef, data: &PStr, pos: i64, writi
 crate::subs! { "Image::ExifTool::MinoltaRaw" =>
     Process ProcessMRW = |et, dir, _| process_mrw(et, dir);
     Write WriteMRW = |et, dir, _| write_mrw(et, dir);
-    Val ConvertWBMode = |_, a| convert_wb_mode(a[0].to_int()).into();
+    Val ConvertWBMode = |_, a| convert_wb_mode(numify_warn(&a[0], "bitwise and (&)").to_int()).into();
 }
 
 #[cfg(test)]

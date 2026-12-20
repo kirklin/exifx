@@ -49,7 +49,7 @@ fn conv_lens_spec(val: &Sv) -> Sv {
     let data = val.to_pstr();
     let &[f1, s1, s2, l1, l2, sa, la, f2] = &data[..] else { return Sv::new_ref(val.clone()) };
     // remove leading zeros from focal lengths
-    let focal = |a: u8, b: u8| num::add(&Sv::from(format!("{a:02x}{b:02x}")), &Sv::Int(0)).to_text();
+    let focal = |a: u8, b: u8| num::numify_warn(&format!("{a:02x}{b:02x}").into(), "addition (+)").to_text();
     // convert the first hex digit to decimal (ie. "b0" = f11), and divide f-numbers by 10
     let aperture = |a: u8| {
         let hex = format!("{a:02x}");
@@ -57,7 +57,7 @@ fn conv_lens_spec(val: &Sv) -> Sv {
             Some((i, c)) => format!("{}{}{}", &hex[..i], c.to_digit(16).unwrap_or(0), &hex[i + 1..]),
             None => hex,
         };
-        Sv::Num(Sv::from(dec).to_num() / 10.0).to_text()
+        Sv::Num(num::numify_warn(&dec.into(), "division (/)").to_num() / 10.0).to_text()
     };
     format!("{f1:02x} {} {} {} {} {f2:02x}", focal(s1, s2), focal(l1, l2), aperture(sa), aperture(la)).into()
 }

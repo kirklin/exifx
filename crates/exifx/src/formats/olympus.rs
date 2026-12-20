@@ -4,7 +4,7 @@
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
-use crate::perl::num::hex;
+use crate::perl::num::{hex, numify_warn};
 use crate::perl::regex::split_words;
 use crate::perl::Sv;
 use crate::rx;
@@ -49,7 +49,7 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
 fn print_af_areas(val: &Sv) -> String {
     let points = split_words(&val.to_pstr());
     let points = points.iter().map(Sv::from).filter(Sv::truthy).map(|p| {
-        let point = p.to_int() as u32;
+        let point = numify_warn(&p, "pack").to_int() as u32;
         let name = match point {
             0x3679_4285 => "Left ",
             0x7979_8585 => "Center ",

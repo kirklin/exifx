@@ -287,6 +287,7 @@ pub fn looks_like_number(s: &[u8]) -> bool {
 /// "multiplication (*)").
 pub fn numify_warn(v: &Sv, op: &str) -> Sv {
     match v {
+        _ if !super::symtab::warnings_enabled() => {}
         Sv::Undef => warn_undef(op),
         Sv::Str(s) if !looks_like_number(s) => {
             let mut msg = b"Argument \"".to_vec();
@@ -301,7 +302,15 @@ pub fn numify_warn(v: &Sv, op: &str) -> Sv {
 
 /// The warning for the use of an undefined value.
 pub fn warn_undef(op: &str) {
-    super::warn(format!("Use of uninitialized value in {op}\n"));
+    warn_undef_var("", op);
+}
+
+/// The warning for the use of an undefined variable. `name` is its name in the original ("$w").
+pub fn warn_undef_var(name: &str, op: &str) {
+    if super::symtab::warnings_enabled() {
+        let space = if name.is_empty() { "" } else { " " };
+        super::warn(format!("Use of uninitialized value{space}{name} in {op}\n"));
+    }
 }
 
 /// A string as it is shown in a warning: control characters are replaced, and it is

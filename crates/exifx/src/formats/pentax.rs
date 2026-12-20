@@ -5,6 +5,7 @@ use crate::data::{Kind, Node};
 use crate::engine::binary::be32;
 use crate::engine::convert::is_int;
 use crate::engine::ExifTool;
+use crate::perl::num::{numify_warn, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::{sprintf, PStr, Sv};
 use crate::write::values::reverse_lookup;
@@ -91,11 +92,15 @@ fn parse_filter(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Option<Sv> {
 /// `value`, any bit may be set.
 ///
 /// @perl Image::ExifTool::Pentax::DecodeAFPoints
-fn decode_af_points(val: &Sv, num: i64, bits: i64, mask: i64, value: i64) -> Sv {
+fn decode_af_points(val: &Sv, num: &Sv, bits: i64, mask: i64, value: i64) -> Sv {
     let words = split_words(&val.to_pstr());
     if words.is_empty() {
         return "(none)".into();
     }
+    if num.is_undef() {
+        warn_undef_var("$num", "numeric gt (>)");
+    }
+    let num = num.to_int();
     let per_byte = 8 / bits.max(1);
     let fields = words.iter().map(|w| Sv::from(w).to_int()).flat_map(|b| {
         (1..=per_byte).map(move |i| b >> (8 - i * bits) & mask)
@@ -111,12 +116,12 @@ fn k3iii_point(i: usize) -> Option<&'static str> {
 }
 
 /// Sort strings and join them with commas.
-fn sorted(mut names: Vec<String>) -> Sv {
+fn sorted(mut names: Vec<Vec<u8>>) -> Sv {
     if names.is_empty() {
         return "(none)".into();
     }
     names.sort();
-    names.join(",").into()
+    names.join(&b',').into()
 }
 
 /// `AFPointNamesK3III($val, $self, $match)`: names of the AF points that have a value, or a
@@ -129,7 +134,7 @@ fn af_point_names_k3iii(val: &Sv, value: i64) -> Sv {
         0 => is_set(v),
         _ => Sv::from(*v).to_int() == value,
     });
-    sorted(points.map(|(i, _)| k3iii_point(i).map_or_else(|| format!("Unknown({i})"), String::from)).collect())
+    sorted(points.map(|(i, _)| k3iii_point(i).map_or_else(|| format!("Unknown({i})"), String::from).into()).collect())
 }
 
 /// Print K-3III AF point values (ref PH). This is experimental and not well understood.
@@ -148,11 +153,13 @@ fn af_point_values_k3iii(val: &Sv) -> Sv {
             continue;
         }
         let mut s = match k3iii_point(i) {
-            Some(name) => format!("{name}={}", vals[i]),
-            None => format!("{}=/{}", i.checked_sub(SECOND).and_then(k3iii_point).unwrap_or(""), vals[i]),
+            Some(name) => format!("{name}=").into_bytes(),
+            None => format!("{}=/", i.checked_sub(SECOND).and_then(k3iii_point).unwrap_or("")).into_bytes(),
         };
+        s.extend_from_slice(&vals[i]);
         if let Some(second) = vals.get_mut(i + SECOND).filter(|v| is_set(v)) {
-            s += &format!("/{second}");
+            s.push(b'/');
+            s.extend_from_slice(second);
             *second = PStr::EMPTY;
         }
         out.push(s);
@@ -235,11 +242,11 @@ crate::subs! { "Image::ExifTool::Pentax" =>
         let conv = a.get(2).cloned().unwrap_or_default();
         if int(a, 1) != 0 { parse_filter(et, &a[0], &conv).unwrap_or_default() } else { print_filter(&a[0], &conv) }
     };
-    Val DecodeAFPoints = |_, a| decode_af_points(&a[0], int(a, 1), int(a, 2), int(a, 3), int(a, 4));
+    Val DecodeAFPoints = |_, a| decode_af_points(&a[0], &a[1], int(a, 2), int(a, 3), int(a, 4));
     Val AFPointNamesK3III = |_, a| af_point_names_k3iii(&a[0], int(a, 2));
     Val AFPointValuesK3III = |_, a| af_point_values_k3iii(&a[0]);
     Val AFAreasK3III = |_, a| af_areas_k3iii(&a[0]);
-    Val PentaxEv = |_, a| pentax_ev(a[0].to_num()).into();
+    Val PentaxEv = |_, a| pentax_ev(numify_warn(&a[0], "bitwise and (&)").to_num()).into();
     Val PentaxEvInv = |_, a| pentax_ev_inv(a[0].to_num()).into();
     Val CryptShutterCount = |et, a| crypt_shutter_count(et, &a[0]);
 }
@@ -285,7 +292,7 @@ mod tests {
             ("64", 0, 3, 0, "1"),
             ("27 228", 27, 1, 0, "2,4,5,7"),
         ] {
-            assert_eq!(text(decode_af_points(&val.into(), num, 2, mask, value)), want);
+            assert_eq!(text(decode_af_points(&val.into(), &Sv::from(num), 2, mask, value)), want);
         }
     }
 

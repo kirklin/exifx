@@ -9,8 +9,7 @@ use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::num;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::rx;
 use crate::write::tiff::make_tiff_header;
 
@@ -21,7 +20,7 @@ use crate::write::tiff::make_tiff_header;
 ///
 /// @perl Image::ExifTool::FLIR::GetImageType
 fn get_image_type(et: &mut ExifTool, val: &Sv, tag: &str) -> Sv {
-    let (width, height) = (et.int(format!("{tag}Width")), et.int(format!("{tag}Height")));
+    let (width, height) = (et.get(format!("{tag}Width")), et.get(format!("{tag}Height")));
     let mut data = val.to_pstr();
     let mut image_type = "DAT";
     // add TIFF header only if this looks like 16-bit raw data
@@ -31,10 +30,10 @@ fn get_image_type(et: &mut ExifTool, val: &Sv, tag: &str) -> Sv {
         image_type = "PNG";
     } else if data.starts_with(b"\xff\xd8\xff") {
         image_type = "JPG"; // (haven't seen this, but just in case - PH)
-    } else if data.len() as i64 != width * height * 2 {
+    } else if data.len() as i64 != image_area(&width, &height) * 2 {
         et.warn(format!("Unrecognized FLIR {tag} data format"));
     } else if byte_order() == Order::Little {
-        data = [&make_tiff_header(width, height, 1, 16, None, None)[..], &data].concat().into();
+        data = [&make_tiff_header(width.to_int(), height.to_int(), 1, 16, None, None)[..], &data].concat().into();
         image_type = "TIFF";
     } else {
         et.warn(format!("Don't yet support big-endian TIFF {tag}"));
@@ -42,6 +41,16 @@ fn get_image_type(et: &mut ExifTool, val: &Sv, tag: &str) -> Sv {
     // save image data
     et.set(tag, data);
     image_type.into()
+}
+
+/// `$w * $h`
+fn image_area(width: &Sv, height: &Sv) -> i64 {
+    for (val, name) in [(height, "$h"), (width, "$w")] {
+        if val.is_undef() {
+            num::warn_undef_var(name, "multiplication (*)");
+        }
+    }
+    width.to_int().saturating_mul(height.to_int())
 }
 
 /// Unescape a FLIR Unicode character: the text after a backslash.

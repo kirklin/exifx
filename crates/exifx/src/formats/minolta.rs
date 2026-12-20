@@ -21,7 +21,7 @@ fn convert_white_balance(val: &Sv) -> Sv {
     let kind = (v & 0xff00_0000) + 0x80_0000;
     match names.lookup_int(kind) {
         Some(name) => psprintf!("%s%+.8g", name.text(), (v - kind) as f64 / 65536.0).into(),
-        None => format!("Unknown (0x{v:x})").into(),
+        None => psprintf!("Unknown (0x%x)", val).into(),
     }
 }
 
