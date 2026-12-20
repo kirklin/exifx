@@ -407,6 +407,16 @@ impl Interp<'_> {
 
     // ---- places ------------------------------------------------------------------------
 
+    /// The place of an item of an array, which is made longer when the item is stored.
+    pub(super) fn item_place(&mut self, a: &ArrayRef, index: i64) -> R<Place> {
+        let len = a.borrow().len() as i64;
+        if index < 0 && index + len < 0 {
+            let msg = format!("Modification of non-creatable array value attempted, subscript {index}");
+            return Err(self.die(msg));
+        }
+        Ok(Place::Index(a.clone(), if index < 0 { index + len } else { index } as usize))
+    }
+
     /// The place denoted by an expression to which something can be assigned.
     pub(super) fn place(&mut self, e: &Expr) -> R<Place> {
         Ok(match e {
@@ -426,12 +436,7 @@ impl Interp<'_> {
             Expr::Index(b) => {
                 let Some(a) = self.array(&b.0, true)? else { return Ok(Place::Temp(Sv::Undef)) };
                 let i = self.index_value(&b.1)?;
-                let len = a.borrow().len() as i64;
-                if i < 0 && i + len < 0 {
-                    let msg = format!("Modification of non-creatable array value attempted, subscript {i}");
-                    return Err(self.die(msg));
-                }
-                Place::Index(a, if i < 0 { i + len } else { i } as usize)
+                self.item_place(&a, i)?
             }
             Expr::Key(b) => {
                 let Some(h) = self.hash(&b.0, true)? else { return Ok(Place::Temp(Sv::Undef)) };

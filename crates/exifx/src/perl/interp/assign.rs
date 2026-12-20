@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Assignment.
 
-use super::{pairs, Interp, Place, R};
+use super::{pairs, Interp, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::Sigil;
 use crate::perl::Sv;
@@ -82,17 +82,8 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
                     for i in index {
-                        let len = a.borrow().len() as i64;
-                        let i = i.to_int();
-                        let i = if i < 0 { i + len } else { i };
-                        if i < 0 {
-                            let msg = format!(
-                                "Modification of non-creatable array value attempted, subscript {}",
-                                i - len
-                            );
-                            return Err(self.die(msg));
-                        }
-                        self.store(&Place::Index(a.clone(), i as usize), values.next().unwrap_or_default())?;
+                        let p = self.item_place(&a, i.to_int())?;
+                        self.store(&p, values.next().unwrap_or_default())?;
                     }
                 }
             }

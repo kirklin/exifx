@@ -177,6 +177,16 @@ impl Interp<'_> {
                 let p = self.place(e)?;
                 out.push((self.load(&p)?, Some(p)));
             }
+            Expr::Slice(b) => {
+                let mut index = Vec::new();
+                self.list(&b.1, &mut index)?;
+                if let Some(a) = self.array(&b.0, true)? {
+                    for i in index {
+                        let p = self.item_place(&a, i.to_int())?;
+                        out.push((self.load(&p)?, Some(p)));
+                    }
+                }
+            }
             Expr::KeySlice(b) => {
                 let mut keys = Vec::new();
                 self.list(&b.1, &mut keys)?;
@@ -485,5 +495,23 @@ fn assigned(e: &Expr) -> &Expr {
     match e {
         Expr::Local(x) => x,
         e => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::perl::eval::{compile, run, Vars};
+    use crate::ExifTool;
+
+    fn eval(code: &str) -> String {
+        let prog = compile(code.as_bytes()).unwrap();
+        run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap().to_text()
+    }
+
+    #[test]
+    fn foreach_changes_the_items() {
+        assert_eq!(eval("my @a = (1 .. 5); $_ *= 2 foreach @a[1,-1]; join ' ', @a"), "1 4 3 4 10");
+        assert_eq!(eval("my %h = (a => 1, b => 2); $_++ foreach @h{'a','b'}; join ' ', @h{'a','b'}"), "2 3");
+        assert_eq!(eval("my @a = (1); $_ .= 'x' foreach @a[0,2]; $a[2] . scalar @a"), "x3");
     }
 }
