@@ -46,6 +46,20 @@ impl Tm {
         [self.sec, self.min, self.hour, self.mday, self.mon, self.year, self.wday, self.yday, isdst]
     }
 
+    /// From a reference to such a list. Missing values are 0.
+    pub fn from_sv(list: &Sv) -> Tm {
+        let [sec, min, hour, mday, mon, year, wday, yday, isdst] = std::array::from_fn(|i| list.at(i).to_int());
+        Tm { sec, min, hour, mday, mon, year, wday, yday, isdst: isdst != 0 }
+    }
+
+    /// Bring all values into their range, and calculate the day of the week and of the year.
+    pub fn normalize(self) -> Tm {
+        let mut t = self.to_array().map(|v| v as i32);
+        normalize(&mut t);
+        let [sec, min, hour, mday, mon, year, wday, yday, _] = t.map(i64::from);
+        Tm { sec, min, hour, mday, mon, year, wday, yday, isdst: self.isdst }
+    }
+
     /// What Perl returns in scalar context: "Thu Jan  1 00:00:00 1970".
     pub fn to_text(self) -> String {
         const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];

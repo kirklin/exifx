@@ -2,6 +2,7 @@
 //! Reading a file: from the arguments of `ImageInfo` to the finished set of tags.
 
 use super::binary::{byte_order, set_order};
+use super::convert::convert_file_size;
 use super::dirinfo::DirInfo;
 use super::filetype::{self, Module};
 use super::info::{get_tag_name, Info};
@@ -852,10 +853,7 @@ impl ExifTool {
             }
         }
         // (the ByteUnit option doesn't apply here)
-        let unit = std::mem::replace(&mut self.options.byte_unit, "SI".into());
-        let size = self.convert_file_size(&n.into()).to_pstr();
-        self.options.byte_unit = unit;
-        (n > 0).then_some(size)
+        (n > 0).then(|| convert_file_size(&n.into(), false))
     }
 
     /// Extract binary EXIF data block only if requested.

@@ -25,6 +25,7 @@ pub mod pstr;
 pub mod regex;
 pub mod sprintf;
 mod stack;
+pub mod strptime;
 pub mod sv;
 pub mod symtab;
 mod system;

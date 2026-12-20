@@ -436,6 +436,8 @@ crate::subs! { "Image::ExifTool" =>
         v => et.encode(&v.to_pstr(), &opt_text(a, 2).unwrap_or_default(), text_order(&arg(a, 3))).into(),
     };
     Val IsUTF8 = |_, a| charset::is_utf8(&arg(a, 0).data(), arg(a, 1).truthy()).into();
+    Val PackUTF8 = |_, a| charset::pack_utf8(&a.iter().map(|c| c.to_int() as u32).collect::<Vec<_>>()).into();
+    List UnpackUTF8 = |_, a| list(charset::unpack_utf8(&arg(a, 0).to_pstr()).into_iter().map(i64::from));
     Val MakeDescription = |_, a| {
         let id = arg(a, 1).defined().map(|i| i.to_pstr());
         table::make_description(&arg(a, 0).to_pstr(), id.as_deref()).into()

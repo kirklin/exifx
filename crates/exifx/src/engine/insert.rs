@@ -6,7 +6,7 @@ use super::info::{copy_number, get_tag_name, split_group};
 use super::value::ValueType;
 use super::{globals, shortcuts, EtHandle, ExifTool};
 use crate::perl::eval::{self, Vars};
-use crate::perl::{catch_warnings, warn, Hv, PStr, Sv};
+use crate::perl::{catch_warnings, die, warn, Hv, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What [`ExifTool::insert_tag_values`] does with tags that don't exist.
@@ -616,7 +616,10 @@ impl ExifTool {
             et.options.global_time_shift = shift.clone();
             et.global_time_offset = self.global_time_offset.clone();
         }
-        let val = et.convert_date_time(date);
+        let val = match et.convert_date_time(date) {
+            Ok(v) => v,
+            Err(e) => return die(e),
+        };
         if val.is_undef() {
             warn("Error converting date/time\n");
         }

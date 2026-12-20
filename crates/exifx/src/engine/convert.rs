@@ -1,51 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Conversions shared by many formats: dates, times, sizes and names.
+//! Conversions shared by many formats: numbers, bit masks, sizes, names and
+//! [dates and times](date).
 
+pub mod date;
+
+use super::info::get_tag_name;
 use super::ExifTool;
-use crate::perl::time::{gmtime, localtime};
-use crate::perl::{HashRef, PStr, Sv};
+use crate::perl::num::{self, fmt_f, numify_named, warn_undef_var};
+use crate::perl::regex::split_words;
+use crate::perl::time::Tm;
+use crate::perl::{die, HashRef, PStr, Sv};
+use crate::psprintf;
 
 pub use super::table::{make_description, make_tag_name};
+pub use date::*;
+
+// ---- numbers ---------------------------------------------------------------------------
+
+/// Length of the number at the start of a string, or 0 if there is none:
+/// `/^[+-]?(?=\d|\.\d)\d*(\.\d*)?([Ee][+-]?\d+)?/`, with any character as decimal point.
+fn number_len(s: &[u8], point: u8) -> usize {
+    let digits = |i: usize| s.iter().skip(i).take_while(|b| b.is_ascii_digit()).count();
+    let sign = |i: usize| usize::from(matches!(s.get(i), Some(b'+' | b'-')));
+    let mut end = sign(0);
+    let mut n = digits(end);
+    end += n;
+    if s.get(end) == Some(&point) {
+        let decimals = digits(end + 1);
+        n += decimals;
+        end += 1 + decimals;
+    }
+    if n == 0 {
+        return 0;
+    }
+    if let Some(b'e' | b'E') = s.get(end) {
+        let start = end + 1 + sign(end + 1);
+        let n = digits(start);
+        if n > 0 {
+            end = start + n;
+        }
+    }
+    end
+}
 
 /// `IsFloat($val)`. A comma used as decimal point is changed to a period.
 ///
 /// @perl Image::ExifTool::IsFloat
 pub fn is_float(val: &mut Sv) -> bool {
-    if matches!(val, Sv::Int(_) | Sv::Uint(_)) {
-        return true;
+    match val {
+        Sv::Int(_) | Sv::Uint(_) => return true,
+        Sv::Undef => warn_undef_var("$_[0]", "pattern match (m//)"),
+        _ => {}
     }
     let text = val.to_pstr();
-    if is_decimal(&text, b'.') {
+    let line = text.strip_suffix(b"\n").unwrap_or(&text);
+    if line.is_empty() {
+        return false;
+    }
+    if number_len(line, b'.') == line.len() {
         return true;
     }
     // allow comma separators (for other locales), but translate ',' to '.'
-    let is_float = is_decimal(&text, b',');
+    let is_float = number_len(line, b',') == line.len();
     if is_float {
         *val = text.iter().map(|&b| if b == b',' { b'.' } else { b }).collect::<Vec<u8>>().into();
     }
     is_float
-}
-
-/// `/^[+-]?(?=\d|\.\d)\d*(\.\d*)?([Ee]([+-]?\d+))?$/` with a different decimal point.
-fn is_decimal(s: &[u8], point: u8) -> bool {
-    let digits = |s: &[u8]| s.iter().take_while(|b| b.is_ascii_digit()).count();
-    let unsigned = |s| <[u8]>::strip_prefix(s, b"+").or(s.strip_prefix(b"-")).unwrap_or(s);
-    let mut s = unsigned(s.strip_suffix(b"\n").unwrap_or(s));
-    let n = digits(s);
-    s = &s[n..];
-    if let Some(rest) = s.strip_prefix(&[point]) {
-        let decimals = digits(rest);
-        if n == 0 && decimals == 0 {
-            return false;
-        }
-        s = &rest[decimals..];
-    } else if n == 0 {
-        return false;
-    }
-    match s.strip_prefix(b"e").or(s.strip_prefix(b"E")).map(unsigned) {
-        Some(exponent) => !exponent.is_empty() && digits(exponent) == exponent.len(),
-        None => s.is_empty(),
-    }
 }
 
 /// `IsInt($val)`: `/^[+-]?\d+$/`
@@ -70,10 +90,11 @@ pub fn is_hex(val: &[u8]) -> bool {
 ///
 /// @perl Image::ExifTool::IsRational
 pub fn is_rational(val: &[u8]) -> bool {
+    let val = val.strip_suffix(b"\n").unwrap_or(val);
     match val.iter().position(|&b| b == b'/') {
         Some(i) => {
-            let d = val[i + 1..].strip_suffix(b"\n").unwrap_or(&val[i + 1..]);
-            is_int(&val[..i]) && !d.is_empty() && d.iter().all(u8::is_ascii_digit)
+            let (n, d) = (&val[..i], &val[i + 1..]);
+            n.last().is_some_and(u8::is_ascii_digit) && is_int(n) && !d.is_empty() && d.iter().all(u8::is_ascii_digit)
         }
         None => false,
     }
@@ -83,161 +104,360 @@ pub fn is_rational(val: &[u8]) -> bool {
 ///
 /// @perl Image::ExifTool::ToFloat
 pub fn to_float(val: &Sv) -> Sv {
-    val.clone() // TODO(port)
+    if let Sv::Undef | Sv::Int(_) | Sv::Uint(_) = val {
+        return val.clone();
+    }
+    let text = val.to_pstr();
+    let number = (0..text.len()).map(|i| &text[i..]).find_map(|s| match number_len(s, b'.') {
+        0 => None,
+        // (add 0 to convert "0.0" to "0" for tests)
+        n => Some(num::add(&s[..n].into(), &Sv::Int(0))),
+    });
+    number.unwrap_or_default()
 }
 
-/// `DecodeBits($val, $lookup, $bits)`: names of the bits that are set.
+/// `DecodeBits($val, $lookup, $bits)`: names of the bits that are set in a list of numbers
+/// with `bits` bits (0 for 32), or their positions if there is no lookup.
 ///
 /// @perl Image::ExifTool::DecodeBits
 pub fn decode_bits(val: &Sv, lookup: Option<&HashRef>, bits: i64) -> PStr {
-    let _ = (lookup, bits);
-    val.to_pstr() // TODO(port)
-}
-
-/// `ValidTagName($name)`
-///
-/// @perl Image::ExifTool::ValidTagName
-pub fn valid_tag_name(name: &[u8]) -> bool {
-    let _ = name;
-    true // TODO(port)
-}
-
-/// `ConvertTimeSpan($val, $mult)`: "1 days 2:03:04"
-///
-/// @perl Image::ExifTool::ConvertTimeSpan
-pub fn convert_time_span(val: &Sv, mult: Option<f64>) -> Sv {
-    let _ = mult;
-    val.clone() // TODO(port)
-}
-
-/// `GetTimeZone(\@localtime, \@gmtime)`: difference between local time and UTC in minutes at a
-/// Unix time.
-///
-/// @perl Image::ExifTool::GetTimeZone
-pub fn get_time_zone(time: i64) -> i64 {
-    let (local, utc) = (localtime(time), gmtime(time));
-    let minutes = local.hour * 60 + local.min - (utc.hour * 60 + utc.min);
-    // adjust for the one day difference
-    // (accounting for the case where one date wraps to the first of the next month)
-    let days = match local.mday - utc.mday {
-        diff @ -1..=1 => diff,
-        _ if local.mday == 1 => 1,
-        _ => -1,
-    };
-    minutes + days * 24 * 60
-}
-
-/// `TimeZoneString($minutes)`: "+HH:MM"
-///
-/// @perl Image::ExifTool::TimeZoneString
-pub fn time_zone_string(minutes: i64) -> String {
-    let _ = minutes;
-    String::new() // TODO(port)
-}
-
-/// `TimeZoneString(\@localtime, $time)`: time zone in effect at a Unix time.
-pub fn local_time_zone(time: i64) -> String {
-    let _ = time;
-    String::new() // TODO(port)
-}
-
-/// `ConvertUnixTime($time, $toLocal, $dec)`: EXIF date and time for a Unix time. `dec`
-/// is the number of decimals for the seconds, negative to remove trailing zeros, or
-/// `None` for the `SystemTimeRes` option.
-///
-/// @perl Image::ExifTool::ConvertUnixTime
-pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
-    let _ = (time, to_local, dec);
-    PStr::EMPTY // TODO(port)
-}
-
-/// `GetUnixTime($str, $isLocal)`: Unix time of an EXIF date and time. `is_local` is 1
-/// if it has no time zone and is a local time, 2 if it is UTC.
-///
-/// @perl Image::ExifTool::GetUnixTime
-pub fn get_unix_time(s: &[u8], is_local: i64) -> Option<Sv> {
-    let _ = (s, is_local);
-    None // TODO(port)
-}
-
-/// `ConvertDuration($seconds)`: "0.5 s" or "1:02:03"
-///
-/// @perl Image::ExifTool::ConvertDuration
-pub fn convert_duration(time: &Sv) -> Sv {
-    time.clone() // TODO(port)
-}
-
-/// `ConvertBitrate($bitrate)`: "128 kbps"
-///
-/// @perl Image::ExifTool::ConvertBitrate
-pub fn convert_bitrate(val: &Sv) -> Sv {
-    val.clone() // TODO(port)
+    if val.is_undef() {
+        warn_undef_var("$vals", "split");
+    }
+    let bits = if bits == 0 { 32 } else { bits };
+    let mut set: Vec<PStr> = Vec::new();
+    let mut start = 0;
+    for word in split_words(&val.to_pstr()) {
+        let word = Sv::from(word);
+        num::numify_warn(&word, "bitwise and (&)");
+        let mask = num::to_uv(&word);
+        for n in (0..bits.min(64)).filter(|i| mask >> i & 1 != 0).map(|i| i + start) {
+            let position = PStr::from(n.to_string());
+            set.push(match lookup {
+                None => position,
+                Some(l) => match l.borrow().get(&position).filter(|v| v.truthy()) {
+                    Some(name) => name.to_pstr(),
+                    None => format!("[{n}]").into(),
+                },
+            });
+        }
+        start += bits;
+    }
+    if set.is_empty() {
+        return "(none)".into();
+    }
+    set.join(if lookup.is_some() { &b", "[..] } else { b"," }).into()
 }
 
 /// `PrintHex($data)`: "01 02 ff"
+///
+/// @perl Image::ExifTool::PrintHex
 pub fn print_hex(d: &[u8]) -> PStr {
     d.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ").into()
 }
 
+// ---- sizes and durations ---------------------------------------------------------------
+
+/// `ConvertFileSize($size)`: "12 kB", or "12 KiB" if `binary`. Use
+/// [`ExifTool::convert_file_size`] to get the units selected by the `ByteUnit` option.
+///
+/// @perl Image::ExifTool::ConvertFileSize
+pub fn convert_file_size(size: &Sv, binary: bool) -> PStr {
+    let units = match binary {
+        true => [("KiB", 1024.0), ("MiB", 1_048_576.0), ("GiB", 1_073_741_824.0)],
+        false => [("kB", 1e3), ("MB", 1e6), ("GB", 1e9)],
+    };
+    let val = numify_named(size, "$val", "numeric lt (<)").to_num();
+    if val < 2.0 * units[0].1 {
+        if size.is_undef() {
+            warn_undef_var("$val", "concatenation (.) or string");
+        }
+        return [&size.to_pstr()[..], b" bytes"].concat().into();
+    }
+    let mut next = units.iter().skip(1);
+    for (name, unit) in units {
+        // (a unit is used up to 2000 of it)
+        let is_last = next.next().is_none_or(|(_, larger)| val < 2.0 * larger);
+        if val < 10.0 * unit {
+            return format!("{} {name}", fmt_f(val / unit, 1, false)).into();
+        }
+        if is_last {
+            return format!("{} {name}", fmt_f(val / unit, 0, false)).into();
+        }
+    }
+    PStr::EMPTY
+}
+
+/// `ConvertDuration($seconds)`: "0.50 s", "1:02:03" or "2 days 1:02:03". Other values than
+/// numbers don't change.
+///
+/// @perl Image::ExifTool::ConvertDuration
+pub fn convert_duration(time: &Sv) -> Sv {
+    let mut time = time.clone();
+    if !is_float(&mut time) {
+        return time;
+    }
+    if time.to_num() == 0.0 {
+        return "0 s".into();
+    }
+    let mut sign = "";
+    if time.to_num() < 0.0 {
+        (sign, time) = ("-", num::neg(&time));
+    }
+    if time.to_num() < 30.0 {
+        return format!("{sign}{} s", fmt_f(time.to_num(), 2, false)).into();
+    }
+    time = num::add(&time, &0.5.into()); // to round off to nearest second
+    let mut hours = date::take_units(&mut time, 3600);
+    let minutes = date::take_units(&mut time, 60);
+    let mut days = PStr::EMPTY;
+    if hours.to_num() > 24.0 {
+        days = psprintf!("%s days ", date::take_units(&mut hours, 24));
+    }
+    psprintf!("%s%s%d:%.2d:%.2d", sign, days, hours, minutes, num::int(&time)).into()
+}
+
+/// `ConvertBitrate($bitrate)`: "128 kbps". Other values than numbers don't change.
+///
+/// @perl Image::ExifTool::ConvertBitrate
+pub fn convert_bitrate(val: &Sv) -> Sv {
+    let mut val = val.clone();
+    if !is_float(&mut val) {
+        return val;
+    }
+    let mut rate = val.to_num();
+    let mut units = ["bps", "kbps", "Mbps", "Gbps"].into_iter().peekable();
+    while let Some(unit) = units.next() {
+        if rate >= 1000.0 && units.peek().is_some() {
+            rate /= 1000.0;
+            continue;
+        }
+        let text = if rate < 100.0 { num::fmt_g(rate, 3, false, false) } else { fmt_f(rate, 0, false) };
+        return format!("{text} {unit}").into();
+    }
+    val
+}
+
+// ---- names -----------------------------------------------------------------------------
+
+/// `ValidTagName($name)`: is this a valid argument for the name of a tag?
+///
+/// - a tag name may contain `[-_A-Za-z0-9]`, but may not start with `[-0-9]`
+/// - tag names may contain wildcards `[?*]`, and end with a hash `[#]`
+/// - may have group name prefixes (which may have family number prefix), separated by colons
+/// - a group name may be zero or more characters
+///
+/// @perl Image::ExifTool::ValidTagName
+pub fn valid_tag_name(name: &[u8]) -> bool {
+    let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let is_group = |g: &[u8]| {
+        let digits = g.strip_suffix(b"*").is_some_and(|d| d.iter().all(u8::is_ascii_digit));
+        digits || g.iter().all(|b| is_word(b) || *b == b'-')
+    };
+    let name = name.strip_suffix(b"\n").unwrap_or(name);
+    let mut parts = name.rsplit(|&b| b == b':');
+    let tag = parts.next().unwrap_or_default();
+    let tag = tag.strip_suffix(b"#").unwrap_or(tag);
+    let is_wild = |b: &u8| matches!(b, b'?' | b'*');
+    let starts_well = tag.first().is_some_and(|b| !b.is_ascii_digit() && (is_word(b) || is_wild(b)));
+    starts_well && tag.iter().all(|b| is_word(b) || is_wild(b) || *b == b'-') && parts.all(is_group)
+}
+
 impl ExifTool {
+    /// `ConvertFileSize($size, $self)`: "12 kB", or "12 KiB" if the `ByteUnit` option is
+    /// `Binary`.
+    pub fn convert_file_size(&mut self, size: &Sv) -> Sv {
+        convert_file_size(size, self.options.byte_unit.str_eq("Binary")).into()
+    }
+
     /// `$self->Printable($val, $maxLen)`: value for a message, without control
     /// characters. The default limit is 60 characters; 0 for no limit.
     ///
     /// @perl Image::ExifTool::Printable
     pub fn printable(&mut self, val: &Sv, max_len: Option<i64>) -> PStr {
-        let _ = max_len;
-        val.data() // TODO(port)
-    }
-
-    /// `$self->ConvertDateTime($date)`: apply the `DateFormat` and `GlobalTimeShift`
-    /// options.
-    ///
-    /// @perl Image::ExifTool::ConvertDateTime
-    pub fn convert_date_time(&mut self, date: &Sv) -> Sv {
-        date.clone() // TODO(port)
-    }
-
-    /// `ConvertFileSize($size, $self)`: "12 kB"
-    ///
-    /// @perl Image::ExifTool::ConvertFileSize
-    pub fn convert_file_size(&mut self, val: &Sv) -> Sv {
-        val.clone() // TODO(port)
-    }
-
-    /// `$self->ConvertFileName($name)`
-    ///
-    /// @perl Image::ExifTool::ConvertFileName
-    pub fn convert_file_name(&mut self, name: &PStr) -> PStr {
-        name.clone() // TODO(port)
-    }
-
-    /// `$self->InverseFileName($name)`
-    ///
-    /// @perl Image::ExifTool::InverseFileName
-    pub fn inverse_file_name(&mut self, name: &PStr) -> PStr {
-        name.clone() // TODO(port)
+        let text = match val {
+            Sv::Undef => return "(undef)".into(),
+            Sv::Ref(r) if !r.borrow().is_ref() => {
+                return format!("(Binary data {} bytes)", r.borrow().to_pstr().len()).into();
+            }
+            _ => val.to_pstr(),
+        };
+        let dots = |&b: &u8| if (b' '..=b'~').contains(&b) { b } else { b'.' };
+        let mut text: Vec<u8> = text.iter().filter(|&&b| b != 0).map(dots).collect();
+        let verbose = self.options.verbose.to_num();
+        let limit = match max_len {
+            // limit to 2048 characters if verbose < 5
+            _ if verbose >= 5.0 => text.len(),
+            _ if verbose >= 4.0 => 2048,
+            Some(0) => text.len(),
+            Some(n) => usize::try_from(n).unwrap_or(0).max(20), // minimum length is 20
+            None => 60,
+        };
+        // limit length if necessary
+        if text.len() > limit {
+            text.truncate(limit - 6);
+            text.extend_from_slice(b"[snip]");
+        }
+        text.into()
     }
 
     /// `LimitLongValues($str, $self)`: apply the `LimitLongValues` option.
     ///
     /// @perl Image::ExifTool::LimitLongValues
     pub fn limit_long_values(&mut self, val: &Sv) -> Sv {
-        val.clone() // TODO(port)
+        let limit = self.options.limit_long_values.to_num();
+        if val.is_undef() {
+            num::warn_undef("numeric gt (>)");
+            return Sv::Undef;
+        }
+        let text = val.to_pstr();
+        if text.len() as f64 > limit && limit >= 5.0 {
+            return [&text[..limit as usize - 5], b"[...]"].concat().into();
+        }
+        val.clone()
+    }
+
+    /// `$self->ConvertFileName($name)`: change a file name from the character set of the
+    /// `CharsetFileName` option to the external one.
+    ///
+    /// @perl Image::ExifTool::ConvertFileName
+    pub fn convert_file_name(&mut self, name: &PStr) -> PStr {
+        let charset = self.options.charset_file_name.clone();
+        if charset.truthy() { self.decode(name, &charset.to_text()) } else { name.clone() }
+    }
+
+    /// `$self->InverseFileName($name)`: change a file name to the character set of the
+    /// `CharsetFileName` option, and backslashes to slashes.
+    ///
+    /// @perl Image::ExifTool::InverseFileName
+    pub fn inverse_file_name(&mut self, name: &PStr) -> PStr {
+        let charset = self.options.charset_file_name.clone();
+        let name = match charset.truthy() {
+            true => self.encode(name, &charset.to_text(), super::charset::TextOrder::Current),
+            false => name.clone(),
+        };
+        // make sure we are using forward slashes
+        name.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect::<Vec<u8>>().into()
     }
 
     /// `$self->ValidateImage($imagePt, $tag)`: the image, repaired if necessary, or
-    /// `None` if it isn't valid.
+    /// `None` if it isn't valid. This should be called from a RawConv, not a ValueConv.
     ///
     /// @perl Image::ExifTool::ValidateImage
     pub fn validate_image(&mut self, image: PStr, tag: &str) -> Option<PStr> {
-        let _ = tag;
-        Some(image) // TODO(port)
+        if image == "none" {
+            return None;
+        }
+        if image.starts_with(b"Binary data") || image.starts_with(b"\xff\xd8\xff") {
+            return Some(image);
+        }
+        // the first byte of the preview of some Minolta cameras is wrong,
+        // so check for this and set it back to 0xff if necessary
+        if image.get(1..4) == Some(b"\xd8\xff\xdb") {
+            let mut image = image.to_vec();
+            image[0] = 0xff;
+            return Some(image.into());
+        }
+        // issue warning only if the tag was specifically requested
+        let name = get_tag_name(&tag.into()).to_ascii_lowercase();
+        if !self.options.ignore_minor_errors.truthy() && self.req_tag_lookup.contains(&name[..]) {
+            self.warn_minor(format!("{tag} is not a valid JPEG image"), 1);
+            return None;
+        }
+        Some(image)
     }
+}
+
+/// Argument of a function that is called from an expression.
+fn arg(args: &[Sv], i: usize) -> Sv {
+    args.get(i).cloned().unwrap_or_default()
+}
+
+/// Text argument for a pattern match, with a warning if it is undefined.
+fn text_arg(args: &[Sv], i: usize, name: &str) -> PStr {
+    let val = arg(args, i);
+    if val.is_undef() {
+        warn_undef_var(name, "pattern match (m//)");
+    }
+    val.to_pstr()
+}
+
+/// `$self->ValidateImage(\$val, $tag)`, which returns the reference if the image is valid.
+fn validate_image_sub(et: &mut ExifTool, args: &[Sv]) -> Sv {
+    let image = arg(args, 1);
+    let Some(valid) = et.validate_image(image.data(), &arg(args, 2).to_text()) else { return Sv::Undef };
+    if let Sv::Ref(r) = &image {
+        // (it may have been repaired)
+        *r.borrow_mut() = valid.into();
+    }
+    image
+}
+
+/// `ToFloat(@vals)` changes all values and returns the last one.
+fn to_float_sub(args: &mut [Sv]) -> Sv {
+    for val in args.iter_mut() {
+        *val = to_float(val);
+    }
+    args.last().cloned().unwrap_or_default()
 }
 
 crate::subs! { "Image::ExifTool" =>
     Process ProcessBinaryData = |et, dir, table| et.process_binary_data(dir, table);
-    Val LimitLongValues = |et, a| et.limit_long_values(&a[0]);
+    Mut IsFloat = |_, a| Sv::from(i64::from(a.first_mut().is_some_and(is_float)));
+    Val IsInt = |_, a| Sv::bool(is_int(&text_arg(a, 0, "$_[0]")));
+    Val IsHex = |_, a| Sv::bool(is_hex(&text_arg(a, 0, "$_[0]")));
+    Val IsRational = |_, a| Sv::bool(is_rational(&text_arg(a, 0, "$_[0]")));
+    Mut ToFloat = |_, a| to_float_sub(a);
+    Val DecodeBits = |_, a| {
+        let lookup = match a.get(1) {
+            Some(Sv::Hash(h)) => Some(h),
+            _ => None,
+        };
+        decode_bits(&arg(a, 0), lookup, arg(a, 2).to_int()).into()
+    };
+    Val PrintHex = |_, a| {
+        if arg(a, 0).is_undef() {
+            warn_undef_var("$val", "unpack");
+        }
+        print_hex(&arg(a, 0).to_pstr()).into()
+    };
+    Val ConvertFileSize = |et, a| match arg(a, 1).truthy() {
+        true => et.convert_file_size(&arg(a, 0)),
+        false => convert_file_size(&arg(a, 0), false).into(),
+    };
+    Val ConvertDuration = |_, a| convert_duration(&arg(a, 0));
+    Val ConvertBitrate = |_, a| convert_bitrate(&arg(a, 0));
+    Val ConvertTimeSpan = |_, a| convert_time_span(&arg(a, 0), arg(a, 1).defined().map(|m| m.to_num()));
+    Val ValidTagName = |_, a| Sv::bool(valid_tag_name(&text_arg(a, 0, "$tag")));
+    Val MakeTagName = |_, a| make_tag_name(&arg(a, 0).to_pstr()).into();
+    Val GetTagName = |_, a| get_tag_name(&arg(a, 0).to_pstr()).into();
+    Val Printable = |et, a| et.printable(&arg(a, 1), arg(a, 2).defined().map(|n| n.to_int())).into();
+    Val LimitLongValues = |et, a| et.limit_long_values(&arg(a, 0));
+    Val ConvertFileName = |et, a| et.convert_file_name(&arg(a, 1).to_pstr()).into();
+    Val InverseFileName = |et, a| et.inverse_file_name(&arg(a, 1).to_pstr()).into();
+    Val ValidateImage = validate_image_sub;
+    Val ConvertDateTime = |et, a| et.convert_date_time(&arg(a, 1)).unwrap_or_else(die);
+    Val InverseDateTime = |et, a| {
+        let zone = arg(a, 2).defined().map(|z| z.truthy());
+        et.inverse_date_time(&arg(a, 1), zone, arg(a, 3).truthy()).unwrap_or_else(die)
+    };
+    // (the first argument, the object, is optional)
+    Val TimeNow = |et, a| {
+        let zone = arg(a, usize::from(matches!(a.first(), Some(Sv::Et)))).defined();
+        et.time_now(zone.is_none_or(|z| z.truthy())).into()
+    };
+    Val NewGUID = |_, _| super::generate::new_guid().into();
+    Val NewUUID = |_, _| super::generate::new_uuid().into();
+    Val ConvertUnixTime = |_, a| {
+        convert_unix_time(&arg(a, 0), arg(a, 1).truthy(), arg(a, 2).defined().map(|n| n.to_int())).into()
+    };
+    Val GetUnixTime = |_, a| get_unix_time_sub(a);
+    Val TimeLocal = |_, a| time_local(std::array::from_fn(|i| arg(a, i))).unwrap_or_else(die);
+    Val GetTimeZone = |_, a| get_time_zone_sub(&arg(a, 0), &arg(a, 1));
+    Val TimeZoneString = |_, a| match arg(a, 0) {
+        tm @ Sv::Array(_) => time_zone_of(&Tm::from_sv(&tm), &arg(a, 1)).into(),
+        minutes => time_zone_string(minutes).into(),
+    };
 }
 
 #[cfg(test)]
