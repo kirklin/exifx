@@ -515,13 +515,30 @@ impl Iterator for Numbers<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let end = self.pos.checked_add(self.len)?;
-        if self.left == 0 || end > self.data.len() {
+        if self.left == 0 || end > self.data.len() && !self.is_calculated() {
             return None;
         }
         let v = self.format.read(self.data, self.pos);
         self.left -= 1;
         self.pos = end;
         Some(v)
+    }
+}
+
+impl Numbers<'_> {
+    /// Is there a value for a number with missing bytes? Perl has none for those that are read
+    /// with `unpack`, but it uses 0 for undefined parts of values that are calculated. (It stops
+    /// with an error if an unsigned part starts after the end of the data.)
+    fn is_calculated(&self) -> bool {
+        // (not all callers check the size)
+        let is_long = self.left > 0x10000;
+        match self.format {
+            NumFormat::Rational32s | NumFormat::Rational64s => !is_long,
+            NumFormat::Fixed16s | NumFormat::Fixed32s => !is_long,
+            NumFormat::Rational32u | NumFormat::Rational64u => self.pos + self.len / 2 <= self.data.len(),
+            NumFormat::Fixed16u | NumFormat::Fixed32u => self.pos <= self.data.len(),
+            _ => false,
+        }
     }
 }
 
@@ -655,6 +672,22 @@ mod tests {
             ("int16u", Some(9.0), Some(4), "258 772"),
         ] {
             assert_eq!(read(f, count, size), want, "{f} {count:?} {size:?}");
+        }
+        // incomplete numbers
+        for (f, count, want) in [
+            ("int16u", 3, "258 772"),
+            ("int16s", 4, "258 772"),
+            ("int8s", 6, "1 2 3 4 5"),
+            ("float", 2, "2.38793926059066e-38"),
+            ("rational32s", 1, "0.3341969"),
+            ("rational32s", 3, "0.3341969 undef undef"),
+            ("rational64u", 1, "inf"),
+            ("rational64s", 1, "inf"),
+            ("fixed32s", 2, "258.01178 0"),
+            ("fixed16s", 3, "1.008 3.016 0"),
+            ("fixed16u", 3, "1.008 3.016 0"),
+        ] {
+            assert_eq!(read(f, Some(count as f64), Some(100)), want, "{f} {count}");
         }
         assert_eq!(read_value(b"ab\0cd", 0, "utf8", None, None).to_text(), "ab\0cd");
         assert_eq!(read_values(&d, 0, "int16u", Some(9), None).len(), 2);

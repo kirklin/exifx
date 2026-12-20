@@ -20,7 +20,7 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
 use crate::engine::table::{get_tag_table, table, Table};
-use crate::engine::tag::{TagId, TagRef};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::{hex_dump, DumpOpts};
 use crate::engine::ExifTool;
 use crate::perl::eval::Vars;
@@ -682,13 +682,17 @@ fn setup_vignetting_corr(et: &mut ExifTool, dir: &DirInfo, table: Table) {
         let Some(this) = tag(i) else { continue };
         let next = tag(i + 1);
         if let Some((offset, count)) = layout.get(i).copied().flatten() {
-            // (an ID is missing for the last curve of the EOS R6 in one of the tables, and counts as 0)
-            let id = ids.get(i + 1).and_then(TagId::as_int).unwrap_or(0);
-            this.set("Hook", format!("$varSize = {}", (offset - id) * 2));
-            if let Some(next) = next {
-                next.set("Format", format!("int16s[{count}]"));
-                next.delete("RawConv");
-            }
+            let id = ids.get(i + 1).and_then(TagId::as_int);
+            this.set("Hook", format!("$varSize = {}", (offset - id.unwrap_or(0)) * 2));
+            // (an ID is missing for the last curve of the EOS R6 in one of the tables. Perl uses an
+            // empty ID, and adds a tag without name to the table)
+            let next = next.or_else(|| table.info("")).unwrap_or_else(|| {
+                let unnamed: TagRef = TagInfo::new("").into();
+                table.insert("", unnamed.clone());
+                unnamed
+            });
+            next.set("Format", format!("int16s[{count}]"));
+            next.delete("RawConv");
             continue;
         }
         this.set("Hook", "$varSize += 0");
