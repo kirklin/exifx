@@ -262,7 +262,7 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
         || (et.flag("TAGS_FROM_FILE") && !et.excl_tag_lookup.contains(&b"icc_profile"[..])))
         && (name.is_empty() || name == "ICC_Profile")
     {
-        et.found_tag("ICC_Profile", Sv::bin(data.substr(start, dir_len)));
+        et.found_tag("ICC_Profile", data.substr(start, dir_len));
     }
     set_order(Order::Big); // ICC_Profile is always big-endian
 

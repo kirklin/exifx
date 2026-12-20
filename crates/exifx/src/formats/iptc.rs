@@ -95,7 +95,7 @@ fn check_location(et: &mut ExifTool, data: &[u8]) -> bool {
         et.dir_count.insert("STD_IPTC".into(), 1);
         // calculate MD5 (truly standard IPTC only)
         if standard == Some(true) {
-            et.found_tag("CurrentIPTCDigest", Sv::bin(Md5::digest(data).to_vec()));
+            et.found_tag("CurrentIPTCDigest", Md5::digest(data).to_vec());
         }
         return true;
     }
@@ -151,7 +151,7 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     }
     // extract IPTC as a block if specified
     if et.is_requested("iptc") || (et.flag("TAGS_FROM_FILE") && !et.excl_tag_lookup.contains(&b"iptc"[..])) {
-        et.found_tag("IPTC", Sv::bin(data.substr(pos, end - pos)));
+        et.found_tag("IPTC", data.substr(pos, end - pos));
     }
     while pos + 5 <= end {
         let head = data.substr(pos, 5);

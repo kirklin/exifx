@@ -553,7 +553,7 @@ pub fn process_photoshop(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
         // append resource name to value if requested (braced by "/#...#/")
         let mut val = Sv::Undef;
         if info.as_ref().and_then(|t| t.str("SetResourceName")).is_some_and(|v| v == "1") && !has_marker(&name) {
-            val = Sv::bin([&data.substr(pos, size)[..], b"/#", &name, b"#/"].concat());
+            val = Sv::from([&data.substr(pos, size)[..], b"/#", &name, b"#/"].concat());
         }
         let parms = Parms {
             tag_info: info,
