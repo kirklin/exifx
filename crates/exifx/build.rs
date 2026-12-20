@@ -18,11 +18,14 @@ const CODE: u32 = 6;
 const SUB: u32 = 7;
 const SCALAR: u32 = 8;
 const GLOB: u32 = 9;
+const UINT: u32 = 10;
 
 /// Perl data as read from the text files.
 enum Data {
     Undef,
     Int(i64),
+    /// Integer above `i64::MAX`
+    Uint(u64),
     Num(f64),
     Str(Vec<u8>),
     List(Vec<Data>),
@@ -109,9 +112,10 @@ fn data(v: &Value) -> Data {
     match v {
         Value::Null => Data::Undef,
         Value::Bool(_) => panic!("unexpected boolean"),
-        Value::Number(n) => match n.as_i64() {
-            Some(i) => Data::Int(i),
-            None => Data::Num(n.as_f64().unwrap()),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => Data::Int(i),
+            (_, Some(u)) => Data::Uint(u),
+            _ => Data::Num(n.as_f64().unwrap()),
         },
         Value::String(s) => Data::Str(s.clone().into_bytes()),
         Value::Array(a) => Data::List(a.iter().map(data).collect()),
@@ -222,6 +226,7 @@ impl<'a> Writer<'a> {
         match d {
             Data::Undef => self.scalar(UNDEF, 0, 0),
             Data::Int(i) => self.scalar(INT, *i as u64, 2),
+            Data::Uint(u) => self.scalar(UINT, *u, 2),
             Data::Num(n) => self.scalar(NUM, n.to_bits(), 2),
             Data::Str(s) => self.named(STR, s),
             Data::Code(s) => self.named(CODE, s.as_bytes()),

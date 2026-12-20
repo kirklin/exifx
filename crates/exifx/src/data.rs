@@ -14,8 +14,8 @@
 //! ```
 
 use crate::perl::{CodeRef, Hv, PStr, Sv};
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 /// (aligned so that the words can be read efficiently)
 #[repr(align(8))]
@@ -44,6 +44,8 @@ fn string(at: u32) -> &'static [u8] {
 pub enum Kind {
     Undef,
     Int,
+    /// Integer above `i64::MAX`.
+    Uint,
     Num,
     Str,
     List,
@@ -106,6 +108,7 @@ impl Node {
             7 => Kind::Sub,
             8 => Kind::Scalar,
             9 => Kind::Glob,
+            10 => Kind::Uint,
             _ => Kind::Undef,
         }
     }
@@ -135,16 +138,21 @@ impl Node {
         std::str::from_utf8(self.bytes()).unwrap_or("")
     }
 
+    /// The bits of a number.
+    fn bits(self) -> u64 {
+        u64::from(self.arg(0)) | u64::from(self.arg(1)) << 32
+    }
+
     pub fn to_int(self) -> i64 {
         match self.kind() {
-            Kind::Int => (u64::from(self.arg(0)) | u64::from(self.arg(1)) << 32) as i64,
+            Kind::Int => self.bits() as i64,
             _ => self.to_sv().to_int(),
         }
     }
 
     pub fn to_num(self) -> f64 {
         match self.kind() {
-            Kind::Num => f64::from_bits(u64::from(self.arg(0)) | u64::from(self.arg(1)) << 32),
+            Kind::Num => f64::from_bits(self.bits()),
             _ => self.to_sv().to_num(),
         }
     }
@@ -205,10 +213,11 @@ impl Node {
     /// Convert to a Perl value. Lists and hashes that are the same reference in
     /// the Perl modules are the same reference here.
     pub fn to_sv(self) -> Sv {
-        thread_local!(static SHARED: RefCell<HashMap<Node, Sv>> = RefCell::default());
+        thread_local!(static SHARED: RefCell<FxHashMap<Node, Sv>> = RefCell::default());
         match self.kind() {
             Kind::Undef => Sv::Undef,
             Kind::Int => Sv::Int(self.to_int()),
+            Kind::Uint => Sv::Uint(self.bits()),
             Kind::Num => Sv::Num(self.to_num()),
             Kind::Str => Sv::Str(PStr::from_static(self.bytes())),
             Kind::Code => Sv::Code(crate::engine::registry::find_code(self.text())),
@@ -247,6 +256,7 @@ impl std::fmt::Debug for Node {
         match self.kind() {
             Kind::Undef => f.write_str("undef"),
             Kind::Int => write!(f, "{}", self.to_int()),
+            Kind::Uint => write!(f, "{}", self.bits()),
             Kind::Num => write!(f, "{}", self.to_num()),
             Kind::Str => write!(f, "{:?}", String::from_utf8_lossy(self.bytes())),
             Kind::List => f.debug_list().entries(self.items()).finish(),
@@ -268,4 +278,18 @@ macro_rules! pdata {
             $crate::data::Node::root($name).unwrap_or_else(|| panic!(concat!("no static data named ", $name)))
         })
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers() {
+        let limits = |t| pdata!("Writer.pl/intRange").lookup(t).unwrap();
+        assert_eq!(limits("int64s").at(0).unwrap().to_sv().to_text(), "-9223372036854775808");
+        assert_eq!(limits("int64u").at(1).unwrap().to_sv().to_text(), "18446744073709551615");
+        assert_eq!(limits("int64u").at(1).unwrap().kind(), Kind::Uint);
+        assert_eq!(pdata!("$Protobuf.pm/int64sMin").to_sv().to_text(), "18446744069414584320");
+    }
 }
