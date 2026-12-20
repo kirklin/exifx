@@ -12,7 +12,7 @@ use crate::engine::ExifTool;
 use crate::perl::num::{self, numify_warn};
 use crate::perl::pstr::index;
 use crate::perl::regex::split_words;
-use crate::perl::{die, PStr, Sv};
+use crate::perl::{die, not_a_reference, PStr, Sv};
 use crate::rx;
 use crate::write::fixup::Fixup;
 use std::cell::RefCell;
@@ -45,7 +45,7 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
         return val_list(&vals);
     }
     let Some(key) = key.as_list().map(|k| k.to_vec()) else {
-        return die(format!("Can't use string (\"{}\") as an ARRAY ref while \"strict refs\" in use", key.to_text()).into());
+        return die(not_a_reference(&key, "an ARRAY"));
     };
     if key.is_empty() {
         return die("Illegal modulus zero".into());

@@ -63,6 +63,20 @@ pub fn die(msg: PStr) -> Sv {
     Sv::Undef
 }
 
+/// The error for a value that is used as a reference with "use strict", but isn't one. `what` is
+/// the type with its article, such as "a SCALAR".
+pub fn not_a_reference(v: &Sv, what: &str) -> PStr {
+    match v {
+        Sv::Undef => format!("Can't use an undefined value as {what} reference").into(),
+        v if v.is_ref() => format!("Not {what} reference").into(),
+        v => {
+            let s = v.to_pstr();
+            let (text, dots) = if s.len() > 32 { (s.slice(..32), "...") } else { (s, "") };
+            crate::pcat!["Can't use string (\"", text, "\"", dots, ") as ", what, " ref while \"strict refs\" in use"]
+        }
+    }
+}
+
 /// The message if the function that was just called has died.
 pub fn take_die() -> Option<PStr> {
     DIED.take()

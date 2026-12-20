@@ -7,8 +7,9 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
+use crate::perl::num::{self, numify_warn};
 use crate::perl::regex::split_words;
-use crate::perl::{die, num, PStr, Sv};
+use crate::perl::{die, not_a_reference, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
 
@@ -64,22 +65,19 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     if arg(10).truthy() {
         return Sv::Undef; // use existing software levels if they exist
     }
-    let balance = arg(0).to_num();
+    let balance = numify_warn(arg(0), "numeric lt (<)").to_num();
     if !(0.0..=3.0).contains(&balance) {
         return Sv::Undef;
     }
     let balance = balance as usize;
     let mul = split_words(&arg(balance + 1).to_pstr());
-    let coefs = match arg(balance + 5) {
-        Sv::Undef => return die("Can't use an undefined value as a SCALAR reference".into()),
-        Sv::Str(s) => {
-            let text = String::from_utf8_lossy(s);
-            return die(format!("Can't use string (\"{text}\") as a SCALAR ref while \"strict refs\" in use").into());
-        }
-        coefs => split_words(&coefs.data()), // (binary data)
-    };
+    let coefs = arg(balance + 5);
+    if !matches!(coefs, Sv::Ref(_)) {
+        return die(not_a_reference(coefs, "a SCALAR"));
+    }
+    let coefs = split_words(&coefs.data()); // (binary data)
     let temp = Some(arg(9)).filter(|t| t.truthy()).cloned().unwrap_or(6500.into());
-    let temp100 = num::div(&temp, &100.into()).unwrap_or_default();
+    let temp100 = num::div(&numify_warn(&temp, "division (/)"), &100.into()).unwrap_or_default();
     if mul.len() < 3 || coefs.len() < 12 {
         return Sv::Undef;
     }
@@ -87,9 +85,11 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     for (coefs, mul) in coefs.as_chunks::<4>().0.iter().zip(&mul[..3]) {
         let mut sum = Sv::Int(0);
         for (c, i) in coefs.iter().zip(0..) {
-            sum = num::add(&sum, &num::mul(&c.into(), &num::pow(&temp100, &Sv::Int(i))));
+            let factor = num::pow(&temp100, &Sv::Int(i));
+            sum = num::add(&sum, &num::mul(&numify_warn(&c.into(), "multiplication (*)"), &factor));
         }
-        let Some(level) = num::div(&2048.into(), &num::mul(&sum, &mul.into())) else {
+        let mul = numify_warn(&mul.into(), "multiplication (*)");
+        let Some(level) = num::div(&2048.into(), &num::mul(&sum, &mul)) else {
             return die("Illegal division by zero".into());
         };
         levels.push(level.to_pstr());

@@ -638,6 +638,19 @@ sub protobuf {
     put('Sigma_bad_preview.x3f', $x3f->(0x20003, $extra, [ IMAG => 'short' ]));
     put('Sigma_bad_dir.x3f', $x3f->(0x20003, $extra, @sections[0, 1]) . pack('V', 50));
     put('Sigma_no_dir.x3f', $x3f->(0x20003, $extra, @sections[0, 1]) . pack('V', 5_000_000));
+    # directories that are damaged: too many entries, positions after the end of the file, and the same position twice
+    my $start = sub { return unpack 'V', substr $_[0], -4 };
+    my $good = $x3f->(0x20003, $extra, @sections);
+    my $dir = $start->($good);
+    my $change = sub { my ($name, $code) = @_; my $data = $good; $code->() for $data; put("Sigma_$name.x3f", $data) };
+    $change->(many => sub { substr($_, $dir + 8, 4) = pack 'V', 15 });
+    $change->(few => sub { substr($_, $dir + 8, 4) = pack 'V', 2 });
+    $change->(too_many => sub { substr($_, $dir + 8, 4) = pack 'V', 20 });
+    $change->(far => sub { substr($_, $dir + 12, 4) = pack 'V', 0x7f000000 });
+    $change->(all_far => sub { my $data = \$_; substr($$data, $dir + 12 * $_, 4) = pack('V', 0x7f000000 + $_) for 1 .. 5 });
+    $change->(double => sub { substr($_, $dir + 24, 4) = substr $_, $dir + 12, 4 });
+    $change->(empty => sub { substr($_, $dir + 28, 4) = "\0" x 4 });
+    $change->(section => sub { substr($_, $dir, 4) = 'SECx' });
 }
 
 # ---- Samsung -------------------------------------------------------------------------------
@@ -689,6 +702,20 @@ sub protobuf {
     put('Samsung_bad_size.jpg', $jpg . $t =~ s/(SEFH.{8}\0\0..)(........)/$1\xff\xff\0\0\xff\xff\0\0/sr);
     put('Samsung_name_length.jpg', $jpg . $t =~ s/^(....)..../$1\xff\xff\0\0/sr);
     put('Samsung_only_sound.jpg', $jpg . $before);
+    # information about the depth of field: a list of names and values
+    my $dofs = sub {
+        my ($name, $version, $count, $more, @tags) = @_;
+        my $data = join '', map { pack('CC', 1, length $$_[0]) . $$_[0] . pack('v', length $$_[1]) . $$_[1] } @tags;
+        $data = 'DOFS' . pack('V3v', $version, 5, 18 + length($data) + $more, $count) . $data;
+        put("Samsung_dofs_$name.jpg", $jpg . $trailer->(blocks => [ [ 0x0b40, 'SingleShot_Meta_Data', $data ] ]));
+    };
+    my @meta = ([ inputWidth => pack 'V', 4000 ], [ 'new tag-x' => 'abc' ], [ isArtBokeh => pack 'V', 1 ]);
+    $dofs->(all => 3, 3, 0, @meta);
+    $dofs->(version => 4, 3, 0, @meta);
+    $dofs->(length => 3, 3, 1, @meta);
+    $dofs->(count => 3, 9, 0, @meta);
+    $dofs->(none => 3, 0, 0);
+    put('Samsung_dofs_other.jpg', $jpg . $trailer->(blocks => [ [ 0x0b40, 'SingleShot_Meta_Data', 'BOKEH_INFO' ] ]));
     # as an atom of a video
     put('Samsung_video.mp4', mp4('mp42', atom('sefd', $trailer->(blocks => [ @more[0, 2, 8] ]))));
     # user data of videos
@@ -771,8 +798,19 @@ sub protobuf {
                 "<x:WB_RGBCoeffs$c rdf:datatype='http://www.w3.org/2001/XMLSchema#base64Binary'>$data</x:WB_RGBCoeffs$c>" } 0 .. 3;
         $xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>" .
             "<rdf:Description rdf:about='' xmlns:x='http://example.com/x/'>$xmp</rdf:Description></rdf:RDF></x:xmpmeta>";
-        put("Kodak_levels_$i.dcr", $dcr->('dcr', [ 700, 1, $xmp ], [ 0x8290, 'ifd', [ [ 0x0903, 3, $i ],
+        put("Kodak_levels_$i.dcr", $dcr->('dcr', [ 700, 7, $xmp ], [ 0x8290, 'ifd', [ [ 0x03fc, 3, $i ],
             $i == 1 ? [ 0x0846, 3, 5000 ] : () ] ]));
+        next if $i;
+        # (values that aren't numbers, and coefficients that aren't binary data)
+        put('Kodak_levels_balance.dcr', $dcr->('dcr', [ 700, 7, $xmp ], [ 0x8290, 'ifd', [ [ 0x03fc, 2, "0 x\0" ] ] ]));
+        put('Kodak_levels_kelvin.dcr', $dcr->('dcr', [ 700, 7, $xmp ], [ 0x8290, 'ifd', [ [ 0x03fc, 3, 0 ],
+            [ 0x0846, 2, "5000K\0" ] ] ]));
+        put('Kodak_levels_text.dcr', $dcr->('dcr', [ 700, 7, $xmp =~ s/ rdf:datatype='[^']*'//gr ],
+            [ 0x8290, 'ifd', [ [ 0x03fc, 3, 0 ] ] ]));
+        put('Kodak_levels_zero.dcr', $dcr->('dcr', [ 700, 7, $xmp =~ s/(WB_RGBMul0>)[^<]*/${1}1 0 1/r ],
+            [ 0x8290, 'ifd', [ [ 0x03fc, 3, 0 ] ] ]));
+        put('Kodak_levels_few.dcr', $dcr->('dcr', [ 700, 7, $xmp =~ s/(WB_RGBMul0>)[^<]*/${1}1 2/r ],
+            [ 0x8290, 'ifd', [ [ 0x03fc, 3, 0 ] ] ]));
     }
     # maker notes with directories that start with the byte order
     my $kodak8 = sub { return exif_jpeg('II', [ [ 0x10f, 2, "EASTMAN KODAK COMPANY\0" ],
@@ -787,7 +825,8 @@ sub protobuf {
             [ 0xfcff, 4, 8 ],
             [ 0x9000, 3, 1 ] ])));
     }
-    put('Kodak_no_text.dcr', $dcr->('dcr', [ 0xfe00, 'ifd', [ [ 0x03f1, 2, "nothing here\0" ] ] ]));
+    put('Kodak_no_text.dcr', $dcr->('dcr', [ 0x8290, 'ifd', [ [ 0x03f1, 2, "nothing here\0" ] ] ]));
+    put('Kodak_kdc_text.dcr', $dcr->('dcr', [ 0xfe00, 'ifd', [ [ 0x03f1, 2, "nothing here\0" ] ] ]));
     put('Kodak_kdc.kdc', $dcr->('kdc', [ 0xfe00, 'ifd', [ [ 0xfa00, 2, "ABC123\0" ], [ 0xfa0d, 3, 1 ],
         [ 0xfa13, 3, 5 ], [ 0xfa19, 2, "DC50\0" ], [ 0xfa25, 4, 1000, 1024, 1500 ] ] ]));
     # APP3
@@ -968,11 +1007,11 @@ sub protobuf {
 {
     # what ExifTool decrypts: gzip data that has been changed with a sequence of keys
     my $encrypt = sub {
-        my ($version, $data) = @_;
+        my ($version, $data, $damage) = (@_, sub { });
         require IO::Compress::Gzip;
         my $zip;
         IO::Compress::Gzip::gzip(\$data, \$zip, -Minimal => 1);
-        my $n = length $zip;
+        $damage->() for $zip;
         $zip .= "\0" while length($zip) % 8;
         my $key = (0x2515606b << 32 | 0x4a7791cd);
         my @words = unpack 'Q<*', $zip;
@@ -992,7 +1031,10 @@ sub protobuf {
         record(20, 2, [ [ 1, 0, 5 ], [ 2, 2, 'unknown' ] ]) . record(21, 5, "\1\2\3\4");
     my @google = ([ 0x10f, 2, "Google\0" ], [ 0x110, 2, "Pixel 4\0" ]);
     foreach ([ text => $encrypt->(2, $text) ], [ proto => $encrypt->(3, $proto) ], [ bad => 'HDRP' . "\2" . 'x' x 32 ],
-        [ short => "HDRP\3" ]) {
+        [ short => "HDRP\3" ], [ damaged => $encrypt->(2, $text, sub { substr($_, 20, 30) = "\xff" x 30 }) ],
+        [ cut => $encrypt->(2, $text, sub { $_ = substr $_, 0, 64 }) ],
+        [ checksum => $encrypt->(2, $text, sub { substr($_, -8) = 'x' x 8 }) ],
+        [ header => $encrypt->(3, $proto, sub { substr($_, 2, 1) = "\1" }) ]) {
         put("Google_$$_[0].jpg", exif_jpeg('II', \@google, [ @date, [ 0x927c, 7, $$_[1] ] ]));
         my $base64 = pack 'u', $$_[1];
         $base64 =~ s/^.//mg;
@@ -1102,15 +1144,23 @@ sub protobuf {
             [ @date, [ 0x927c, 7, $notes ] ]));
     }
 
-    # Leica maker notes in videos
-    my $leic = sub { my ($count, $size, $dir) = @_; return atom('LEIC', pack('vV', $count, $size) . substr $dir, 2) };
-    foreach my $add (0, 100, -100) {
-        my $dir = ifd('II', 2, [ [ 0x303, 2, "Lens name that is long\0" ], [ 0x304, 3, 1 ],
-            [ 0x311, 2, "text value\0" ] ]);
-        put("Leica_video_$add.mp4", mp4('mp42', atom('moov', atom('udta', $leic->(3, length($dir) - 2 + $add, $dir)))));
-    }
-    put('Leica_video_count.mp4', mp4('mp42', atom('moov', atom('udta', $leic->(256, 5000, "\0" x 5010)))));
-    put('Leica_video_short.mp4', mp4('mp42', atom('moov', atom('udta', atom('LEIC', 'abcde')))));
+    # Leica maker notes in videos: the number of entries is in front of the size of the directory
+    my $leica_tags = [ [ 0x303, 2, "Lens name that is long\0" ], [ 0x305, 4, 1234567 ], [ 0x407, 2, "L1000001.JPG\0" ],
+        [ 0x412, 2, "STD\0" ] ];
+    my $leic = sub {
+        my ($name, $count, $more, $make) = @_;
+        my $dir = substr ifd('II', 4, $leica_tags), 2;
+        put("Leica_video_$name.mp4", mp4('mp42', atom('moov', atom('udta', atom('LEIC', pack('a22 a30 a10 a18 vV',
+            $make || 'LEICA', 'LEICA T (Typ 701)', '1.0', '1.1', $count, length($dir) + $more) . $dir)))));
+    };
+    $leic->(all => 4, 0);
+    $leic->(less => 3, -20);
+    $leic->(long => 4, 1);
+    $leic->(small => 100, 0);
+    $leic->(none => 0, 0);
+    $leic->(count => 256, 0);
+    $leic->(other => 4, 0, 'Panasonic');
+    put('Leica_video_short.mp4', mp4('mp42', atom('moov', atom('udta', atom('LEIC', pack 'a80 a5', 'LEICA', 'abcde')))));
 
     # Multi-Picture Format: the images are in the trailer, and their offsets relative to the TIFF header at position 10
     my $mpf = sub {
@@ -1165,7 +1215,9 @@ sub protobuf {
         [ 'my clip', 'video/mp4', $n2, 0 ]));
     put('Google_second_gap.jpg', $google->("${small1}1234567$clip", [ @first ], [ 'GainMap', 'image/jpeg', $n1 ],
         [ 'MotionPhoto', 'video/mp4', $n2 ]));
-    put('Google_other.jpg', $google->($small1 . $clip, [ @first ], [ 'Audio', 'audio/mp4', 10 ],
+    put('Google_other.jpg', $google->($small1 . $clip, [ @first, 0 ], [ 'Audio', 'audio/mp4', 10 ],
+        [ 'Depth', 'image/jpeg', $n1 ], [ 'More', 'x', $n2 ], [ 'Clip', 'video/mp4', $n2 ], [ 'End', 'y', 99 ]));
+    put('Google_no_length.jpg', $google->($small1 . $clip, [ @first ], [ 'Audio', 'audio/mp4', 10 ],
         [ 'Depth', 'image/jpeg', $n1 ],
         [ 'NoLength', 'image/jpeg' ], [ 'Clip', 'video/mp4', $n2 ]));
     put('Google_long.jpg', $google->($small1, [ @first ], [ 'GainMap', 'image/jpeg', $n1 + 1 ]));
@@ -1262,6 +1314,58 @@ sub protobuf {
         my $data = $notes->($len - 12 + $shift);
         put("Leica_$name.jpg", $build->($len - 12 + ($name eq 'S2_lost' ? $shift : 0), length $data) . $data);
     }
+    # The same with a preview image. The offset of this one is relative to the start of the notes, and all others are
+    # positions in the file. Inputs: name, model, byte order, data between directory and values, data in front, text of lens
+    my $trailer = sub {
+        my ($name, $model, $order, $gap, $junk, $lens, %set) = @_;
+        my $l = $order eq 'II' ? 'V' : 'N';
+        my $build = sub {
+            my ($at, $len) = @_;
+            my $exif = exif_jpeg('II', [ [ 0x10f, 2, "Leica Camera AG\0" ], [ 0x110, 2, "$model\0" ] ],
+                [ @date, [ 0x927c, 7, "\0" x 8 ] ]);
+            $exif =~ s/(\x7c\x92\x07\0)......../$1 . pack('VV', $len, $at)/se;
+            return $exif;
+        };
+        my $pos = length $build->(0, 0);
+        my $size = 0;
+        my $notes = sub {
+            my $start = $pos + length($junk) + 8;
+            # (the values start after a directory of four entries)
+            my $gap_size = length $gap;
+            my $dir = ifd($order, $start + $gap_size, [ [ 0x300, 7, $thumb ], [ 0x303, 2, "$lens\0" ], [ 0x304, 4, 1500 ],
+                [ 0x311, 10, -3, 2 ] ]);
+            my $at = 8 + 2 + 48 + 4 + $gap_size;
+            my $id = $order eq 'II' ? "\0\3\7\0" : "\3\0\0\7";
+            $dir =~ s/(\Q$id\E....)..../$1 . pack($l, $set{preview} || $at)/se;
+            substr($dir, 54, 0) = $gap;
+            return $junk . "LEICA\0\x02\xff" . $dir;
+        };
+        my $data = $set{data} // $notes->();
+        put("Leica_trailer_$name.jpg", $build->($pos - 12 + ($set{lost} || 0), length($data) + ($set{more} || 0)) . $data .
+            ($set{end} || ''));
+    };
+    my $long = 'SUMMARIT-S 1:2.5/70mm ASPH. CS and a lot of other text';
+    my $zeros = "\0" x 282;
+    foreach my $order ('II', 'MM') {
+        $trailer->("S2_$order", 'S2', $order, $zeros, '', $long);
+        $trailer->("S2_rewritten_$order", 'S2', $order, '', '', $long);
+        $trailer->("M_$order", 'LEICA M (Typ 240)', $order, "\1" x 114, '', $long);
+        $trailer->("S_$order", 'LEICA S (Typ 006)', $order, "\1" x 114, '', $long);
+        $trailer->("S2_junk_$order", 'S2', $order, $zeros, 'junk' x 20, $long);
+    }
+    $trailer->('M_short', 'LEICA M (Typ 240)', 'II', "\1" x 114, '', 'Lens');
+    $trailer->('S2_all_zero', 'S2', 'II', $zeros, '', "\0" x 80, preview => 5000);
+    $trailer->('S2_garbage', 'S2', 'II', '', '', '', data => 'something else' x 9);
+    $trailer->('S2_far_junk', 'S2', 'II', $zeros, 'x' x 300, $long);
+    $trailer->('S2_missing', 'S2', 'II', '', '', '', data => '', more => 500);
+    $trailer->('S2_lost', 'S2', 'II', $zeros, '', $long, lost => 77);
+    $trailer->('S2_long', 'S2', 'II', $zeros, '', $long, more => 5000);
+    $trailer->('S2_no_preview', 'S2', 'II', $zeros, '', $long, preview => 90000);
+    # (the trailer of PhotoMechanic says that it starts before the end of the image)
+    my $large = pack('C2Cn N', 0x1c, 2, 209, 4, 1) . pack('N', 300) . 'cbipcbbl';
+    $trailer->('S2_negative', 'S2', 'II', '', '', '', data => '', more => 500, end => $large);
+    $trailer->('S2_photo_mechanic', 'S2', 'II', $zeros, '', $long, end => pack('C2Cn N', 0x1c, 2, 209, 4, 1) .
+        pack('N', 9) . 'cbipcbbl');
 
     # tags of the Windows Explorer in videos
     my $wide = sub { return join('', map { pack 'v', ord } split //, $_[0]) . "\0\0" };
@@ -1462,8 +1566,13 @@ sub protobuf {
             [ 0x8769, 'ifd', [ @date, [ 0x927c, 7, $_[0] ] ] ] ]) };
         my $all = $phase->($order, 0, @tags);
         put("Phase_$order.iiq", $iiq->($all));
-        put("Phase_offset_$order.iiq", $iiq->($phase->($order, 0,
-            @tags[0 .. 3]) =~ s/(.*\x01\x07.{8}|.*\x07\x01.{10})..../$1\xff\xff\xff\xff/sr));
+        # (a tag that is stored elsewhere has a wrong position or size)
+        my $entry = quotemeta pack $order eq 'II' ? 'V' : 'N', 0x106;
+        my $some = $phase->($order, 0, @tags[0 .. 4]);
+        put("Phase_offset_$order.iiq", $iiq->($some =~ s/($entry.{8})..../$1\x7f\xff\xff\x7f/sr));
+        put("Phase_size_$order.iiq", $iiq->($some =~ s/($entry.{4})..../$1\xff\xff\xff\xff/sr));
+        put("Phase_large_$order.iiq", $iiq->($phase->($order, 0, @tags[0 .. 4], [ 0x10f, 1, 'raw data' x 13_000 ],
+            [ 0x997, 1, 'abcd' x 25_001 ], [ 0x996, 4, pack "l$end*", (7) x 100_001 ])));
         put("Phase_cut_$order.iiq", $iiq->(substr $all, 0, length($all) - 20));
         put("Phase_calibration_$order.iiq", $iiq->($phase->($order, 0, $tags[0],
             [ 0x110, 1, $order x 2 . "\0\0\0\5" . 'x' x 50 ])));
