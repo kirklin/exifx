@@ -1436,6 +1436,11 @@ sub any_jpeg {
         null => "\1\2$begin\0" . $packet->($text), nulls => "\1\2$begin\0<x>$end" . $packet->($text), none => "\1\2$begin", bad => "\1\2$begin\0$end more");
     put("xmp_in_unknown_$_.zzz", $unknown{$_}) foreach sort keys %unknown;
     put('xmp_in_unknown', $unknown{0});
+    # packets after the end of other files (which are only found with -scanForXMP)
+    my $bmp = 'BM' . pack('V v2 V3 V v2 V6', 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0) . "\0" x 4;
+    put("xmp_after_bmp_$_.bmp", $bmp . $unknown{$_}) foreach sort keys %unknown;
+    put('xmp_after_jpeg.jpg', any_jpeg() . $unknown{nulls});
+    put('xmp_after_jpeg_with_xmp.jpg', any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0" . $packet->($desc->('<dc:format>f</dc:format>')) ]) . $unknown{0});
     # namespaces: other prefixes, URIs with a mistake or another version, and prefixes that are used twice
     my @name = (
         $desc->($alt->('x') =~ s/dc:/a:/gr, "xmlns:a='$ns{dc}'"), $desc->("<b:Make>m</b:Make>", "b:Model='before' xmlns:b='$ns{tiff}' b:Artist='after'"),

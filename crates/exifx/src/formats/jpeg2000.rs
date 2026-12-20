@@ -1002,7 +1002,10 @@ impl Boxes {
             match &b.real_id[..] {
                 b"xml " => add_dirs.shift_remove(&b"XMP"[..]),
                 b"Exif" => add_dirs.shift_remove(&b"EXIF"[..]),
-                _ => None,
+                _ => {
+                    crate::perl::num::warn_undef("delete");
+                    None
+                }
             };
         } else {
             add_dirs.shift_remove(&b.tag.name()); // (eg. 'EXIF' or 'XMP')

@@ -95,3 +95,52 @@ exiftool -config my.config '-Part={Name=a,Size=1.5,More=[{A=[b,c],B=d},{B-de=e}]
 exiftool -config my.config -struct -s -G1 -XMP:all a.xmp; exiftool -config my.config -a -s -G1 -XMP:all a.xmp; exiftool -a -s -G1 -XMP:all a.xmp
 exiftool -config my.config -PartMoreB-de=x '-PartsMoreA+=y' -PartsSize=2 -XMP-crs:Contrast=5 a.xmp; echo $?; exiftool -config my.config -struct -args -G1 -XMP:all a.xmp
 exiftool -config my.config -listw -XMP-my:all; exiftool -config my.config -listx -XMP-my:all | grep "id="
+
+### types-structures-and-languages-of-the-user
+# (unknown types and namespaces, structures with a type, and lists of texts in several languages)
+cat > f.config <<'EOF'
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::XMP::xmp' => { One => { Writable => 1 }, Foo => { Writable => 'foo' } },
+    'Image::ExifTool::XMP::Main' => {
+        nons => { SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::nons' } },
+        unk => { SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::unk' } },
+        st => { SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::st' } },
+    },
+);
+%Image::ExifTool::UserDefined::nons = (GROUPS => { 0 => 'XMP', 1 => 'XMP-nons', 2 => 'Image' }, WRITABLE => 'string', None => { });
+%Image::ExifTool::UserDefined::unk = (GROUPS => { 0 => 'XMP', 1 => 'XMP-unk', 2 => 'Image' }, NAMESPACE => 'unk', WRITABLE => 'string', Unk => { }, UnkList => { List => 'Bag' });
+%Image::ExifTool::UserDefined::st = (GROUPS => { 0 => 'XMP', 1 => 'XMP-st', 2 => 'Image' }, NAMESPACE => { st => 'http://st.org/' }, WRITABLE => 'string',
+    Typed => { Struct => { TYPE => 'http://st.org/type', NAMESPACE => { st2 => 'http://st2.org/' }, A => { }, B => { Struct => { TYPE => 'http://st.org/inner', NAMESPACE => 'st2', C => { }, L => { Writable => 'lang-alt' } } } } },
+    TypedList => { List => 'Seq', Struct => { TYPE => 'http://st.org/type', NAMESPACE => { st2 => 'http://st2.org/' }, A => { List => 'Bag' }, L => { Writable => 'lang-alt' }, LL => { Writable => 'lang-alt', List => 'Seq' } } },
+    LangLists => { Writable => 'lang-alt', List => 'Bag' },
+    Any => { List => 'Bag', Struct => { NAMESPACE => undef, STRUCT_NAME => 'any', TYPE => 'http://st.org/any' } },
+);
+1;
+EOF
+w() { exiftool -config f.config "$@"; echo $?; }
+w -XMP-xmp:One=1 -XMP-xmp:Foo=2 -o a.xmp
+w -XMP-nons:None=1 -XMP-dc:Format=f -o a.xmp
+rm -f a.xmp
+w -XMP-unk:Unk=1 -XMP-unk:UnkList=2 -XMP-dc:Format=f -o a.xmp
+w -XMP-unk:UnkList+=3 -XMP-dc:Format=g a.xmp
+w -v3 -XMP-st:TypedA=1 -XMP-st:TypedBC=2 -XMP-st:TypedBL=3 -XMP-st:TypedBL-de=4 -o b.xmp
+w -v3 -XMP-st:TypedListA=1 -XMP-st:TypedListA=2 -XMP-st:TypedListL=3 -XMP-st:TypedListL-de=4 -XMP-st:TypedListLL=5 -o c.xmp
+w -v3 -XMP-st:Any='[{XMP-st:TypedListA=x,dc:Title=t,dc:Title-de=u},{XMP-st:TypedBC=5}]' -o d.xmp
+w -v2 -XMP-st:TypedList+='{A=[x,y],L=l,L-fr=m,LL=[n,o]}' -XMP-st:TypedList+='{A=z}' -XMP-st:Typed='{A=5,B={C=6,L-de=7}}' c.xmp
+cp c.xmp e.xmp
+w -v2 -XMP-st:TypedList-='{L-fr=m}' e.xmp
+cp c.xmp e.xmp
+w -v2 -XMP-st:TypedList-='{L-de=m}' -XMP-st:TypedList-='{L=l}' e.xmp
+w -a -G1 -struct -XMP:all e.xmp
+w -a -G1 -XMP:all c.xmp
+w -q -XMP-dc:Format=f -o l0.xmp
+n=0
+for i in "-XMP-st:LangLists=a" "-XMP-st:LangLists=a -XMP-st:LangLists=b -XMP-st:LangLists-de=c -XMP-st:LangLists-de=d -XMP-st:LangLists-fr=e" "-XMP-st:LangLists+=x -XMP-st:LangLists-de+=y" \
+    "-XMP-st:LangLists-=b -XMP-st:LangLists+=q" "-XMP-st:LangLists-de-=c -XMP-st:LangLists-de+=r" "-XMP-st:LangLists-de=" "-XMP-st:LangLists-fr=s" "-XMP-st:LangLists-x-default=t" "-XMP-st:LangLists-=zz -XMP-st:LangLists=u" \
+    "-XMP-st:LangLists-it+=v" "-XMP-st:LangLists-it+=v2 -XMP-st:LangLists-it+=v3 -XMP-st:LangLists-it+=v4" "-XMP-st:LangLists-it-=v3 -XMP-st:LangLists-it=v5" "-XMP-st:LangLists-x-default-=t -XMP-st:LangLists-x-default+=new" "-XMP-st:LangLists="; do
+    m=$((n + 1))
+    exiftool -config f.config -q $i -o l$m.xmp l$n.xmp
+    echo "$i $?"
+    grep -A60 LangLists l$m.xmp
+    n=$m
+done

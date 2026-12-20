@@ -351,3 +351,78 @@ exiftool -a -G1 -s -XMP:all -ext '*' o
 exiftool -XMP-xmp:Rating=1 -XMP-dc:all= -api Compact=All,NoPadding -ext xmp -ext jpg -ext nxd -o p/ d
 exiftool -api Struct=1 -a -G1 -s -XMP:all p
 rm -r d
+
+### xmp-structures-in-json-format
+# (escaped quotes, base64, numbers, true and false, null, and mistakes)
+j() { exiftool -api StructFormat=JSON "$@" -o j.xmp; echo $?; exiftool -struct -a -G1 -s -XMP:all j.xmp; rm -f j.xmp; }
+j -XMP:RegionInfo='{"AppliedToDimensions":{"W":4000,"H":1.5e3,"Unit":"pi\"x\\\"el"},"RegionList":[{"Name":"base64:TsOkbWU=","Area":{"X":.5,"Y":-0.25}},{"Name":true,"Type":false,"Description":null}]}'
+j -XMP:RegionInfo='{"RegionList":[{"Name":"a\nb\tc\u00e4\/d","Type":none,"Area":5}]}'
+j -XMP:RegionInfo='{"RegionList":[{"Name":"no end'
+j -XMP:RegionInfo='{"RegionList":{"Name":"one"}}'
+j -XMP:RegionInfo='{"RegionList":[["Name"],"x"]}'
+j -XMP:RegionInfo='{"RegionList":["", " ", {}]}'
+j -XMP:RegionInfo='{"RegionList":[""], "AppliedToDimensions":"5"}'
+j -XMP:RegionInfo='{"regionlist":[{"NAME":"a","name":"b"}]}'
+j -XMP:RegionInfo='{"RegionList":"","AppliedToDimensions":[{"W":1}]}'
+j -XMP:RegionInfo='{"RegionList":[[{"Name":"a"}]]}'
+j -XMP:RegionInfo='{Name=1'
+j -XMP:RegionInfo='{"a b":1,,}'
+j -XMP:RegionInfo='{=}'
+j -XMP:RegionInfo='{W=5
+,}'
+# types of values
+j -XMP-exif:ExifImageWidth=0x10 -XMP-exif:ExifImageHeight=+7 -XMP-tiff:Orientation=1.5
+j -n -XMP-xmpRights:Marked=true -XMP-xmpDM:good=yes -XMP-photoshop:Urgency=0x
+j -XMP-xmpRights:Marked=0 -XMP-xmpDM:good=FALSE -XMP-crs:HasCrop=no
+
+### xmp-of-spherical-videos
+# (metadata of spherical videos, which is XMP without a packet)
+cp $IMAGES/QuickTime.mov a.mov
+exiftool -XMP-GSpherical:Spherical=true -XMP-GSpherical:Stitched=true -XMP-GSpherical:StitchingSoftware="A & B" a.mov
+exiftool -a -G1 -s -XMP-GSpherical:all a.mov
+exiftool -b -SphericalVideoXML a.mov
+exiftool -XMP-GSpherical:Stitched=false -XMP-GSpherical:SourceCount=3 -XMP-GSpherical:StitchingSoftware= a.mov
+exiftool -b -SphericalVideoXML a.mov
+exiftool -v3 -XMP-GSpherical:SourceCount=4 a.mov | grep -v 'File[A-Za-z]*Date'
+exiftool -a -G1 -s -XMP:all -SphericalVideoXML a.mov
+exiftool -XMP-GSpherical:all= a.mov
+exiftool -a -G1 -s -XMP:all -SphericalVideoXML a.mov
+
+### xmp-too-long-for-a-segment
+# (XMP that is too long for one segment)
+for c in Shorthand AllSpace OneDesc NoNewline NoIndent All Shorthand,NoPadding,OneDesc NoSuch; do
+    cp $IMAGES/Writer.jpg b.jpg
+    exiftool -api Compact=$c -XMP-dc:Title="$(printf '%040000d' 1)" -XMP-dc:Description="$(printf '%040000d' 2)" -XMP-xmp:Rating=3 -XMP-dc:Format=f -XMP-dc:Subject=a -XMP-dc:Subject=b b.jpg
+    exiftool -v3 -XMP:all b.jpg | grep -A3 'APP1.*XMP\|HasExt' | cut -c1-120
+    exiftool -b -XMP b.jpg | sed 's/0\{99,\}/ZEROS/g'
+done
+
+### xmp-values-where-structures-should-be
+# (values where a structure or list should be, and duplicates)
+x() { printf '%s' "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:xmpMM='http://ns.adobe.com/xap/1.0/mm/' xmlns:stRef='http://ns.adobe.com/xap/1.0/sType/ResourceRef#' xmlns:stEvt='http://ns.adobe.com/xap/1.0/sType/ResourceEvent#' xmlns:Iptc4xmpExt='http://iptc.org/std/Iptc4xmpExt/2008-02-29/'>$1</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>" > $2; }
+r() { exiftool "$@" -o y.xmp x.xmp; echo $?; cat y.xmp; echo; rm -f y.xmp; }
+x '<xmpMM:DerivedFrom>text</xmpMM:DerivedFrom><xmpMM:History>text</xmpMM:History><xmpMM:Ingredients><rdf:Bag><rdf:li>text</rdf:li></rdf:Bag></xmpMM:Ingredients><dc:subject>one</dc:subject><dc:title>t</dc:title>' x.xmp
+r -XMP-xmpMM:DerivedFromDocumentID=1
+r -m -XMP-xmpMM:DerivedFromDocumentID=1
+r -XMP-xmpMM:DerivedFrom='{DocumentID=1}'
+r -XMP-xmpMM:History+='{Action=a}'
+r -m -XMP-xmpMM:History+='{Action=a}'
+r -XMP-xmpMM:Ingredients+='{DocumentID=a}'
+r -m -XMP-xmpMM:Ingredients+='{DocumentID=a}'
+r -XMP-xmpMM:HistoryAction=a
+r -XMP-xmpMM:IngredientsDocumentID=5
+r -XMP-xmpMM:Ingredients-='{DocumentID=a}'
+r -XMP-dc:Subject+=two -XMP-dc:Title-de=u
+x '<xmpMM:DerivedFrom/><xmpMM:History><rdf:Seq><rdf:li/><rdf:li rdf:parseType="Resource"><stEvt:action>a</stEvt:action><stEvt:when>2020</stEvt:when></rdf:li></rdf:Seq></xmpMM:History><Iptc4xmpExt:ArtworkOrObject><rdf:Bag><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:AOTitle><rdf:Alt><rdf:li xml:lang="x-default">a</rdf:li><rdf:li xml:lang="de">b</rdf:li></rdf:Alt></Iptc4xmpExt:AOTitle><Iptc4xmpExt:AOCreator><rdf:Seq><rdf:li>c</rdf:li><rdf:li>d</rdf:li></rdf:Seq></Iptc4xmpExt:AOCreator></rdf:li><rdf:li rdf:parseType="Resource"><Iptc4xmpExt:AOTitle><rdf:Alt><rdf:li xml:lang="x-default">a</rdf:li></rdf:Alt></Iptc4xmpExt:AOTitle></rdf:li></rdf:Bag></Iptc4xmpExt:ArtworkOrObject>' x.xmp
+r -XMP-xmpMM:DerivedFromDocumentID=1
+r -XMP-xmpMM:History+='{Action=b}' -XMP-xmpMM:History-='{Action=a}'
+r -XMP-xmpMM:HistoryAction=c -XMP-xmpMM:HistoryAction=d -XMP-xmpMM:HistoryAction=e
+r -XMP-xmpMM:HistoryAction-=a -XMP-xmpMM:HistoryAction+=f
+r -XMP-xmpMM:HistoryAction+=f -XMP-xmpMM:HistoryAction+=g
+r -v3 -XMP-iptcExt:ArtworkOrObject-='{AOTitle-de=b}'
+r -XMP-iptcExt:ArtworkOrObject-='{AOTitle-de=a}'
+r -XMP-iptcExt:ArtworkOrObject-='{AOTitle=a}' -XMP-iptcExt:ArtworkOrObject='{AOTitle-fr=g}'
+r -XMP-iptcExt:ArtworkOrObject-='{AOTitle=a,AOCreator=[d,c]}'
+r -XMP-iptcExt:ArtworkOrObject-='{AOTitle=a,AOCreator=[e,c]}'
+r -XMP-iptcExt:ArtworkTitle=n -XMP-iptcExt:ArtworkCreator=o
+r -XMP-iptcExt:ArtworkTitle-de=n -XMP-iptcExt:ArtworkCreator-=c
