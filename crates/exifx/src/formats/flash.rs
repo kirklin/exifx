@@ -239,7 +239,7 @@ impl Amf<'_> {
             if kind == Some(0x09) {
                 return Some(()); // (end of object)
             }
-            if !sub_table.contains(&tag) && rx!(r"^\w+$").is_match(&tag) {
+            if !sub_table.is_true(&(&tag).into()) && rx!(r"^\w+$").is_match(&tag) {
                 add_tag_to_table(sub_table, &tag, TagInfo::new(tag.ucfirst()), false);
                 self.et.vprint(1, [b"  | (adding ", &tag[..], b")\n"].concat());
             }

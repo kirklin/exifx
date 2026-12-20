@@ -142,6 +142,8 @@ fn read_mxf_value(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
         }
         b"VersionType" => return val.iter().map(u8::to_string).collect::<Vec<_>>().join(".").into(),
         b"Timestamp" => return read_timestamp(val).into(),
+        // (the lower half of an incomplete value counts as 0)
+        b"Position" | b"Length" if len < 8 => return (be32(val, 0) << 32).into(),
         b"Position" | b"Length" => return get64u_sv(val, 0),
         b"Boolean" => return if *val == "\0" { "False" } else { "True" }.into(),
         b"Alt" | b"Lat" | b"Lon" if len == 4 => {

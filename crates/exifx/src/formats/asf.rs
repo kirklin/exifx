@@ -26,6 +26,9 @@ crate::subs! { "Image::ExifTool::ASF" =>
 /// GUID of the object at the start of all ASF files.
 const HEADER_GUID: &str = "75B22630-668E-11CF-A6D9-00AA0062CE6C";
 
+/// Size of an object above which ExifTool calls it invalid.
+const MAX_SIZE: i64 = 0x7fff_ffff << 32;
+
 /// GUID as text from 16 bytes of binary data. Other data is returned unchanged.
 ///
 /// @perl Image::ExifTool::ASF::GetGUID
@@ -254,12 +257,7 @@ fn read_objects(et: &mut ExifTool, raf: &Raf, first: PStr) -> Result<(), &'stati
         pos += 24;
         let id = get_guid(&h.slice(..16));
         let size = num::sub(&get64u_sv(&h, 16), &24.into());
-        let bytes = size.to_num();
-        // (0x7fffffff * 4294967296)
-        if !(0.0..=9223372032559808512.0).contains(&bytes) {
-            return Err("Invalid ASF object size");
-        }
-        let size = size.to_int();
+        let Sv::Int(size @ 0..=MAX_SIZE) = size else { return Err("Invalid ASF object size") };
         if size > 0x7fffffff {
             skip_large_object(et, raf, size)?;
             pos = pos.saturating_add(size);

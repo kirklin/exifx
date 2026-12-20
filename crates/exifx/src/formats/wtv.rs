@@ -69,7 +69,7 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         let Some(dat) = data.get(pos..pos + len).map(PStr::from) else { break };
         let tag = tag_id(et, &data.slice(start..name_end));
         // add tag if not already there
-        if !table.contains(&tag) {
+        if !table.is_true(&(&tag).into()) {
             let name = rx!(r"^(WTV_Metadata_)?WM/(WMRV)?").replace(&tag, |_| PStr::EMPTY);
             let name = name.unwrap_or_else(|| tag.clone());
             let info = if name.truthy() { TagInfo::new(name.clone()) } else { TagInfo::default() };
@@ -139,7 +139,7 @@ fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             let sector = if sector < 0 { sector.to_string() } else { format!("0x{sector:x}") };
             et.vprint(1, [b"- Tag '", &tag[..], format!("' (sector={sector}, flag={flag})").as_bytes()].concat());
         }
-        if !table.contains(&tag) || !matches!(flag, 0 | 1) {
+        if !table.is_true(&(&tag).into()) || !matches!(flag, 0 | 1) {
             continue;
         }
         let Some(mut data) = read_sectors(&raf, &entry[ptr..ptr + 4], 0, sector_size) else { break };
