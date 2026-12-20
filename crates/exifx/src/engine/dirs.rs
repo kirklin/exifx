@@ -6,6 +6,7 @@ use super::dirinfo::DirInfo;
 use super::table::{add_tag_to_table, is_special, make_description, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{globals, registry, ExifTool};
+use crate::pcat;
 use crate::perl::eval::Vars;
 use crate::perl::{warn, CodeRef, PStr, Sv};
 
@@ -138,7 +139,7 @@ impl ExifTool {
                 });
                 if !r.truthy() {
                     if let Some(w) = globals::clean_warning(None) {
-                        self.warn(format!("Condition {}: {w}", info.name()));
+                        self.warn(pcat!["Condition ", info.name(), ": ", w]);
                     }
                     continue;
                 }

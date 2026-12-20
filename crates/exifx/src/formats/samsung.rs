@@ -9,6 +9,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::ExifTool;
+use crate::perl::num::{self, numify_warn};
 use crate::perl::pstr::index;
 use crate::perl::regex::split_words;
 use crate::perl::{die, PStr, Sv};
@@ -32,7 +33,7 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
         return Sv::Undef;
     }
     let format = Some(tag.get("Writable")).filter(Sv::truthy).unwrap_or_else(|| tag.get("Format"));
-    let (min, max) = match &format.to_pstr()[..] {
+    let (min, max): (i64, i64) = match &format.to_pstr()[..] {
         b"int16u" => (0, 65535),
         b"int32u" => (0, 4294967295),
         b"int16s" => (-32768, 32767),
@@ -49,30 +50,31 @@ fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
     if key.is_empty() {
         return die("Illegal modulus zero".into());
     }
-    let count = vals.first().map_or(0, Sv::to_int);
     let mut salts = salts.iter();
     // (skip length entry if this is an array)
-    let mut new_salt = i64::from(salts.len() > 1);
+    let first = usize::from(salts.len() > 1);
+    let mut new_salt = Sv::from(first as i64);
     let (mut start, mut salt, mut sign) = (0, 0, 1);
-    for (i, v) in (0..).zip(&mut vals).skip(new_salt as usize) {
-        if i == new_salt {
-            start = i;
+    for i in first..vals.len() {
+        let index = i as i64;
+        if num::cmp(&index.into(), &new_salt).is_some_and(|o| o.is_eq()) {
+            start = index;
             let s = salts.next().map(Sv::to_pstr).unwrap_or_default();
             sign = if s.starts_with(b"-") { -1 } else { 1 };
             salt = Sv::from(s).to_int().abs();
             if !salts.as_slice().is_empty() {
-                new_salt += count;
+                new_salt = num::add(&new_salt, &numify_warn(&vals[0], "addition (+)"));
             }
         }
-        let k = key[(salt + i - start).rem_euclid(key.len() as i64) as usize];
-        let mut n = v.to_int() + sign * k;
+        let k = key[(salt + index - start).rem_euclid(key.len() as i64) as usize];
+        let mut n = num::add(&numify_warn(&vals[i], "addition (+)"), &(sign * k).into());
         // handle integer wrap-around
-        if sign > 0 && n > max {
-            n -= max - min + 1;
-        } else if sign < 0 && n < min {
-            n += max - min + 1;
+        if sign > 0 && n.to_num() > max as f64 {
+            n = num::sub(&n, &(max - min + 1).into());
+        } else if sign < 0 && n.to_num() < min as f64 {
+            n = num::add(&n, &(max - min + 1).into());
         }
-        *v = n.into();
+        vals[i] = n;
     }
     val_list(&vals)
 }

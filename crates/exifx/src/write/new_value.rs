@@ -12,7 +12,7 @@ use crate::engine::lookup::find_tags;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::{Conv, TagId, TagRef};
 use crate::engine::{addr, convert, globals, ExifTool, FxIndexMap};
-use crate::pdata;
+use crate::{pcat, pdata};
 use crate::perl::eval::Vars;
 use crate::perl::pstr::index;
 use crate::perl::{PStr, Sv};
@@ -466,7 +466,7 @@ impl ExifTool {
                 let err = self.call_check(check, &nv.tag, val).filter(PStr::truthy);
                 if err.is_some() || val.is_undef() {
                     let err = err.unwrap_or_else(|| "Error generating raw value".into());
-                    self.warn(format!("{err} for {}", nv.tag.name()));
+                    self.warn(pcat![err, " for ", nv.tag.name()]);
                     return Vec::new();
                 }
             }
@@ -478,7 +478,7 @@ impl ExifTool {
                     // an empty warning ("\n") ignores tag with no error
                     if err != "\n" {
                         let err = globals::clean_warning(Some(&err)).unwrap_or_default();
-                        self.warn(format!("{err} in {} (RawConvInv)", nv.tag.name()));
+                        self.warn(pcat![err, " in ", nv.tag.name(), " (RawConvInv)"]);
                     }
                     return Vec::new();
                 }
@@ -585,7 +585,7 @@ impl ExifTool {
                 val = match self.value_conv_old_value(&nv.tag, val) {
                     Ok(v) => v,
                     Err(warning) => {
-                        self.warn(format!("ValueConv {name}: {warning}"));
+                        self.warn(pcat!["ValueConv ", name, ": ", warning]);
                         return false;
                     }
                 };
@@ -597,7 +597,7 @@ impl ExifTool {
         }
         if let Err(err) = self.apply_shift(kind, shift, &val, nv) {
             if err.truthy() {
-                self.warn(format!("{err} when shifting {name}"));
+                self.warn(pcat![err, " when shifting ", name]);
                 return false;
             }
         }

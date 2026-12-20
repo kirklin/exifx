@@ -5,7 +5,7 @@ use crate::data::{Kind, Node};
 use crate::engine::binary::be32;
 use crate::engine::convert::is_int;
 use crate::engine::ExifTool;
-use crate::perl::num::{numify_warn, warn_undef_var};
+use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::{sprintf, PStr, Sv};
 use crate::write::values::reverse_lookup;
@@ -229,7 +229,8 @@ fn crypt_shutter_count(et: &ExifTool, val: &Sv) -> Sv {
         return Sv::Undef;
     }
     // get Date and Time as integers (after padding Time with a null byte)
-    Sv::Int(val.to_int() ^ be32(&date, 0) ^ (0xffff_ffff - be32(&[&time[..], b"\0"].concat(), 0)))
+    let key = be32(&date, 0) ^ (0xffff_ffff - be32(&[&time[..], b"\0"].concat(), 0));
+    Sv::uint(num::to_uv(&numify_named(val, "$val", "bitwise xor (^)")) ^ key as u64)
 }
 
 /// An argument as an integer (0 if it is missing).

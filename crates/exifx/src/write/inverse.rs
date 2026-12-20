@@ -10,7 +10,7 @@ use crate::formats::{html, xmp};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, HashRef, Hv, PStr, Regex, Sv};
-use crate::rx;
+use crate::{pcat, rx};
 
 /// The tag for which a value is converted.
 struct Target<'a> {
@@ -196,7 +196,7 @@ impl ExifTool {
             (Some(warning), _) if warning == "\n" => Err(PStr::EMPTY),
             (Some(warning), _) => {
                 let warning = globals::clean_warning(Some(&warning)).unwrap_or_default();
-                Err(self.conversion_error(format!("{warning} in {group}:{name} ({inv})")))
+                Err(self.conversion_error(pcat![warning, " in ", group, ":", name, " (", inv, ")"]))
             }
             (None, Sv::Undef) => {
                 Err(self.conversion_error(format!("Error converting value for {group}:{name} ({inv})")))
@@ -231,7 +231,7 @@ impl ExifTool {
                     Err(None) => reverse_lookup_all(self, &val, &table),
                     Err(Some(err)) => match reverse_lookup_all(self, &val, &table) {
                         (Sv::Undef, _) => {
-                            return Err(self.conversion_error(format!("Can't encode {group}:{name} ({err})")));
+                            return Err(self.conversion_error(pcat!["Can't encode ", group, ":", name, " (", err, ")"]));
                         }
                         found => found, // ok, the text of a value in the table
                     },
@@ -246,10 +246,10 @@ impl ExifTool {
                 None if is_ambiguous => format!("matches more than one {kind}").into(),
                 None => format!("not in {kind}").into(),
             };
-            return Err(self.conversion_error(format!("Can't convert {group}:{name} ({problem})")));
+            return Err(self.conversion_error(pcat!["Can't convert ", group, ":", name, " (", problem, ")"]));
         }
         if let Some(warning) = warning {
-            self.vprint(2, format!("{warning} for {group}:{name}"));
+            self.vprint(2, pcat![warning, " for ", group, ":", name]);
         }
         Ok(found)
     }
@@ -304,7 +304,7 @@ impl ExifTool {
         match err {
             Some(err) if err.truthy() => {
                 // value was invalid
-                (Sv::Undef, Some(self.conversion_error(format!("{err} for {}:{}", to.group, to.name))))
+                (Sv::Undef, Some(self.conversion_error(pcat![err, " for ", to.group, ":", to.name])))
             }
             err => (val, err), // empty error (quietly don't write tag)
         }

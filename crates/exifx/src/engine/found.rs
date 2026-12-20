@@ -6,7 +6,7 @@ use super::dirinfo::{DirInfo, Parms};
 use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, shared_groups, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{addr, filetype, globals, ExifTool};
-use crate::pdata;
+use crate::{pcat, pdata};
 use crate::perl::eval::Vars;
 use crate::perl::{warn, PStr, Sv};
 
@@ -146,7 +146,7 @@ impl ExifTool {
                 }
             };
             if let Some(w) = globals::clean_warning(None) {
-                self.warn(format!("RawConv {tag}: {w}"));
+                self.warn(pcat!["RawConv ", tag, ": ", w]);
             }
             if value.is_undef() {
                 return None;
@@ -518,7 +518,7 @@ impl ExifTool {
             Sv::Undef
         });
         if let Some(w) = globals::clean_warning(None) {
-            self.warn(format!("RawConv {tag}: {w}"));
+            self.warn(pcat!["RawConv ", tag, ": ", w]);
         }
         v.defined()
     }
