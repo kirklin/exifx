@@ -264,7 +264,7 @@ my @options = (
             'ByteOrder=II', 'StrictXMP=0', 'FilterW=tr/a-z/A-Z/',
         'Filter=tr/a-z/A-Z/', 'LargeFileSupport=0', 'LargeFileSupport=2', 'IgnoreTags=EXIF:all', 'IgnoreTags=Title',
             'IgnoreGroups=XMP', 'WriteMode=cg', 'NoWarning=.*',
-        'FixBase=0', 'XMPShorthand', 'KeepUTCTime', 'TimeZone=+09:00', 'NoSuchOption=1', 'IgnoreMinorErrors',
+        'FixBase=0', 'KeepUTCTime', 'TimeZone=+09:00', 'NoSuchOption=1', 'IgnoreMinorErrors',
             'Validate', 'MakerNotes=0', 'Unknown=2'),
     [ '-sep', '-sep', ', ', '-Keywords=a, b, c', '-XMP:Subject+=d, e', '-Creator=x' ],
     [ '-if true', '-if', '1', @some ],

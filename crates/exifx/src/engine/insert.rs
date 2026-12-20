@@ -577,7 +577,7 @@ impl ExifTool {
             warn_undef_var(&format!("$val[{i}]"), "join or string");
         }
         let list: Vec<PStr> = list.iter().map(Sv::to_pstr).collect();
-        list.join(&self.options.list_sep.to_pstr()[..]).into()
+        list.join(&self.options.list_sep[..]).into()
     }
 
     /// Evaluate an advanced formatting expression, which changes `$_`. It is evaluated for
@@ -651,7 +651,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::NoDups
     pub fn no_dups(&mut self, val: &Sv, only_changes: bool) -> Sv {
-        let sep = self.options.list_sep.to_pstr();
+        let sep = self.options.list_sep.clone();
         let text = val.to_pstr();
         let mut seen: FxHashSet<PStr> = FxHashSet::default();
         let items: Vec<PStr> =

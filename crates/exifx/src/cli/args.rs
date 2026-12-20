@@ -567,7 +567,7 @@ impl<'a> Parser<'a> {
             ("z" | "Z" | "zip", "", b"") => {
                 self.cmd.unzip = true;
                 self.set("Compress", 1);
-                self.set("XMPShorthand", 1);
+                self.et.use_xmp_shorthand();
                 if !self.et.option("Compact").truthy() {
                     self.set("Compact", 1);
                 }
@@ -904,7 +904,7 @@ impl<'a> Parser<'a> {
         } else {
             self.cmd.bin_term = Some(text);
         }
-        self.set("ListSep", &sep);
+        self.et.options.list_sep = sep.clone();
         self.cmd.join_lists = true;
         // also split when writing values
         let split = split_pattern(&sep);

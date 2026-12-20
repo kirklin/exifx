@@ -69,7 +69,7 @@ impl Values {
     fn join(self, et: &ExifTool) -> Option<Sv> {
         let sep = match self {
             Values::Numbers(_) => " ".into(),
-            Values::Other(_) => et.options.list_sep.to_pstr(),
+            Values::Other(_) => et.options.list_sep.clone(),
         };
         let mut vals = self.into_vec();
         if vals.len() > 1 { Some(Sv::join(&sep, &vals).into()) } else { vals.pop() }

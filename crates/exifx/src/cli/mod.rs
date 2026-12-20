@@ -130,8 +130,8 @@ impl App {
         if !config::user_option("Duplicates") {
             et.set_option("Duplicates", 0);
         }
-        // default is to join lists if the List option was set to zero in the config file
-        cmd.join_lists = et.option("List").defined().is_some_and(|v| !v.truthy());
+        // default is to join lists if the ListJoin option was set in the config file
+        cmd.join_lists = et.options.list == Some(false);
         // add user-defined command-line arguments
         for arg in config::user_arguments().into_iter().rev() {
             self.args.push_front(arg);

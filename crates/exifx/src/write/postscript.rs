@@ -465,7 +465,7 @@ impl Writer {
         // decode comment string (reading continuation lines if necessary)
         let mut data = line.to_vec();
         let val = decode_comment(val, &mut self.lines, Some(&mut data));
-        let joined = val.as_list().map(|items| Sv::join(et.option("ListSep").to_pstr(), items.iter()));
+        let joined = val.as_list().map(|items| Sv::join(et.options.list_sep.clone(), items.iter()));
         let val = joined.map_or(val, Sv::from);
         let Some(nv) = et.get_new_value_hash(&info, None) else { return Action::Write(data.into()) };
         if et.is_overwriting(&nv, Some(&val)) == 0 {

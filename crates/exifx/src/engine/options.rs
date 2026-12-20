@@ -5,7 +5,6 @@ use super::out::OutFile;
 use super::table::{add_tag_to_table, get_tag_table, require};
 use super::tag::TagInfo;
 use super::{globals, ExifTool};
-use crate::data::Node;
 use crate::pcat;
 use crate::pdata;
 use crate::perl::{warn, HashRef, Hv, PStr, Sv};
@@ -23,6 +22,13 @@ macro_rules! options {
             )*
             /// `TextOut`: destination of verbose output.
             pub text_out: OutFile,
+            /// Are lists returned as such (true) or as text (false)? This is set by `ListJoin`.
+            /// (In ExifTool, this and the next two are options that have been replaced by others.)
+            pub list: Option<bool>,
+            /// The last separator for lists that was set, also after `ListJoin` has been cleared.
+            pub list_sep: PStr,
+            /// XMP is always written in shorthand format, see [`ExifTool::use_xmp_shorthand`].
+            xmp_shorthand: bool,
             /// Settings that aren't in the list of options, such as "Group1".
             extra: Vec<(PStr, Sv)>,
         }
@@ -32,6 +38,9 @@ macro_rules! options {
                 Options {
                     $( $f: $d, )*
                     text_out: OutFile::stdout(),
+                    list: None,
+                    list_sep: ", ".into(),
+                    xmp_shorthand: false,
                     extra: Vec::new(),
                 }
             }
@@ -83,7 +92,6 @@ options! {
     date_format "DateFormat" Sv::Undef;
     debug "Debug" Sv::Undef;
     duplicates "Duplicates" Sv::Int(1);
-    encode_hangs "EncodeHangs" Sv::Undef;
     escape "Escape" Sv::Undef;
     exclude "Exclude" Sv::Undef;
     extended_xmp "ExtendedXMP" Sv::Int(1);
@@ -118,10 +126,8 @@ options! {
     lang "Lang" Sv::from("en");
     large_file_support "LargeFileSupport" Sv::Int(1);
     limit_long_values "LimitLongValues" Sv::Int(60);
-    list "List" Sv::Undef;
     list_item "ListItem" Sv::Undef;
     list_join "ListJoin" Sv::from(", ");
-    list_sep "ListSep" Sv::from(", ");
     list_split "ListSplit" Sv::Undef;
     maker_notes "MakerNotes" Sv::Undef;
     md_item_tags "MDItemTags" Sv::Undef;
@@ -163,7 +169,6 @@ options! {
     write_mode "WriteMode" Sv::from("wcg");
     x_attr_tags "XAttrTags" Sv::Undef;
     xmp_auto_conv "XMPAutoConv" Sv::Int(1);
-    xmp_shorthand "XMPShorthand" Sv::Int(0);
 }
 
 /// Default value of `UserParam`. ExifTool changes this hash in place, so parameters stay
@@ -176,14 +181,6 @@ impl Options {
     /// `exists $$options{$name}`
     fn exists(&self, name: &str) -> bool {
         self.get(name).is_some() || matches!(name, "Group#" | "TextOut")
-    }
-
-    /// `AvailableOptions()`: name, default value and description of all options. (The fourth
-    /// item is true for those that aren't listed by `exiftool -api`.)
-    ///
-    /// @perl Image::ExifTool::AvailableOptions
-    pub fn available() -> Node {
-        pdata!("@ExifTool.pm/availableOptions")
     }
 
     /// All settings that aren't API options ("Group1" etc.).
@@ -202,7 +199,9 @@ pub struct OptionInfo {
     pub undocumented: bool,
 }
 
-/// `AvailableOptions()`: all options for [`ExifTool::set_option`] with their default values.
+/// `AvailableOptions()`: all options for [`ExifTool::set_option`] with their default values. Options
+/// of ExifTool that are deprecated or that work around errors in old modules of Perl don't
+/// exist here (see docs/TESTING.md).
 ///
 /// ```
 /// let option = exifx::engine::options::available_options().find(|o| o.name == "ByteUnit").unwrap();
@@ -212,7 +211,9 @@ pub struct OptionInfo {
 ///
 /// @perl Image::ExifTool::AvailableOptions
 pub fn available_options() -> impl Iterator<Item = OptionInfo> {
-    pdata!("@ExifTool.pm/availableOptions").items().map(|o| OptionInfo {
+    let exists = |name: &str| Options::NAMES.contains(&name) || name == "TextOut";
+    let known = pdata!("@ExifTool.pm/availableOptions").items().filter(move |o| exists(o.at(0).map_or("", |n| n.text())));
+    known.map(|o| OptionInfo {
         name: o.at(0).map_or("", |n| n.text()),
         default: o.at(1).map(|v| v.to_sv()).unwrap_or_default(),
         description: o.at(2).map_or("", |d| d.text()),
@@ -235,8 +236,8 @@ impl ExifTool {
         let key = self.fix_option_name(name).0;
         let v = self.options.get(&key).unwrap_or_default();
         match (&v, &key[..]) {
-            // get previous Compact/XMPShorthand setting
-            (Sv::Hash(_), "Compact" | "XMPShorthand") => v.get(&key),
+            // (the setting is kept in the hash)
+            (Sv::Hash(_), "Compact") => v.get(&key),
             _ => v,
         }
     }
@@ -262,6 +263,13 @@ impl ExifTool {
         let result = f(self);
         self.options = saved;
         result
+    }
+
+    /// Write XMP in shorthand format in addition to what the option `Compact` says, now and when it is
+    /// changed later (the option `-z`).
+    pub fn use_xmp_shorthand(&mut self) {
+        self.options.xmp_shorthand = true;
+        self.set_option("Compact", self.option("Compact"));
     }
 
     /// Correct the case of an option name, and tell if it ended with "+".
@@ -297,7 +305,7 @@ impl ExifTool {
         let (param, plus) = self.fix_option_name(name);
         let param = &param[..];
         let mut old = self.options.get(param).unwrap_or_default();
-        if old.is_hash() && matches!(param, "Compact" | "XMPShorthand") {
+        if old.is_hash() && param == "Compact" {
             old = old.get(param);
         }
         match param {
@@ -320,18 +328,12 @@ impl ExifTool {
                 super::shortcuts::expand(&mut l, true); // (also remove '#' suffix)
                 self.options.exclude = str_list(l);
             }
-            p if p.starts_with("Charset") || p == "IPTCCharset" => {
+            p if p.starts_with("Charset") => {
                 // only allow valid character sets to be set
                 if new.truthy() {
                     let name = new.to_pstr();
                     match super::charset::charset_name(&name) {
-                        Some(c) => {
-                            self.options.put(param, c.clone());
-                            // maintain backward-compatibility with old IPTCCharset option
-                            if param == "IPTCCharset" {
-                                self.options.charset_iptc = c.into();
-                            }
-                        }
+                        Some(c) => self.options.put(param, c),
                         None => warn(pcat!["Invalid Charset ", name, "\n"]),
                     }
                 } else if matches!(param, "CharsetEXIF" | "CharsetFileName" | "CharsetRIFF") {
@@ -392,39 +394,21 @@ impl ExifTool {
                 self.options.put(param, cur);
             }
             "ListJoin" => {
-                self.options.list_join = new.clone();
-                // set the old List and ListSep options for backward compatibility
+                self.options.list = Some(new.is_undef());
                 if new.is_defined() {
-                    self.options.list = Sv::Int(0);
-                    self.options.list_sep = new;
-                } else {
-                    self.options.list = Sv::Int(1);
+                    self.options.list_sep = new.to_pstr();
                 }
+                self.options.list_join = new;
             }
-            "List" => {
-                // set the new ListJoin option for forward compatibility
-                self.options.list_join = if new.truthy() { Sv::Undef } else { self.options.list_sep.clone() };
-                self.options.list = new;
-            }
-            "Compact" | "XMPShorthand" => {
-                // set Compact and XMPShorthand options, preserving backward compatibility
+            "Compact" => {
                 let mut compact = Hv::new();
-                for p in ["Compact", "XMPShorthand"] {
-                    // (allow setting from a hash (undocumented))
-                    if let Some(h) = new.as_hash() {
-                        compact = h.clone();
-                        continue;
-                    }
-                    let val = if param == p { new.clone() } else { self.options.compact.get(p) };
-                    if val.is_defined() {
-                        let opt = if p == "Compact" {
-                            pdata!("ExifTool.pm/compactOpt")
-                        } else {
-                            pdata!("ExifTool.pm/xmpShorthandOpt")
-                        };
-                        for w in words(&val.to_pstr(), b"") {
-                            let Some(set) = opt.lookup(w.to_ascii_lowercase()) else {
-                                warn(pcat!["Invalid ", p, " setting '", w, "'\n"]);
+                if let Some(h) = new.as_hash() {
+                    compact = h.clone(); // (undocumented)
+                } else {
+                    if new.is_defined() {
+                        for w in words(&new.to_pstr(), b"") {
+                            let Some(set) = pdata!("ExifTool.pm/compactOpt").lookup(w.to_ascii_lowercase()) else {
+                                warn(pcat!["Invalid ", param, " setting '", w, "'\n"]);
                                 return old;
                             };
                             if set.kind() == crate::data::Kind::List {
@@ -436,11 +420,12 @@ impl ExifTool {
                             }
                         }
                     }
-                    compact.insert(p.into(), val); // preserve most recent setting
+                    if self.options.xmp_shorthand {
+                        compact.insert("Shorthand".into(), Sv::Int(1));
+                    }
+                    compact.insert(param.into(), new); // preserve most recent setting
                 }
-                let h = Sv::hash(compact);
-                self.options.compact = h.clone();
-                self.options.xmp_shorthand = h;
+                self.options.compact = Sv::hash(compact);
             }
             "NoWarning" => {
                 // validate regular expression
@@ -743,7 +728,7 @@ mod tests {
                 ("CharsetID3", s("cp1251"), "Latin", "Cyrillic"),
                 ("CharsetID3", s(""), "Cyrillic", "Latin"),
                 ("CharsetQuickTime", s(""), "MacRoman", "MacRoman"),
-                ("IPTCCharset", s("cp1250"), "undef", "Latin2"),
+                ("CharsetIPTC", s("cp1250"), "Latin", "Latin2"),
                 ("CharsetIPTC", s("latin"), "Latin2", "Latin"),
                 ("Lang", s("de"), "en", "de"),
                 ("Lang", s("xx"), "de", "de"),
@@ -764,10 +749,8 @@ mod tests {
         let mut et = ExifTool::new();
         let s = |s: &str| Sv::from(s);
         check(&mut et, &[("Compact", s("NoPadding NoNewline shorthand"), "undef", "NoPadding NoNewline shorthand")]);
-        let compact = "{Compact=NoPadding NoNewline shorthand NoNewline=1 NoPadding=1 Shorthand=1 XMPShorthand=undef}";
+        let compact = "{Compact=NoPadding NoNewline shorthand NoNewline=1 NoPadding=1 Shorthand=1}";
         assert_eq!(text(&et.options.compact), compact);
-        check(&mut et, &[("XMPShorthand", s("1"), "undef", "1")]);
-        assert_eq!(text(&et.options.compact), compact.replace("undef", "1"));
         check(
             &mut et,
             &[
@@ -775,15 +758,17 @@ mod tests {
                 ("Compact", Sv::Undef, "NoPadding NoNewline shorthand", "undef"),
             ],
         );
-        assert_eq!(text(&et.options.compact), "{Compact=undef Shorthand=1 XMPShorthand=1}");
-        check(&mut et, &[("ListSep", s("|"), ", ", "|"), ("List", s("0"), "undef", "0")]);
-        assert_eq!(text(&et.options.list_join), "|");
-        check(&mut et, &[("List", s("1"), "0", "1")]);
-        assert_eq!(text(&et.options.list_join), "undef");
-        check(&mut et, &[("ListJoin", s(" - "), "undef", " - ")]);
-        assert_eq!((text(&et.options.list), text(&et.options.list_sep)), ("0".into(), " - ".into()));
+        assert_eq!(text(&et.options.compact), "{Compact=undef}");
+        et.use_xmp_shorthand();
+        assert_eq!(text(&et.options.compact), "{Compact=undef Shorthand=1}");
+        check(&mut et, &[("Compact", s("NoIndent"), "undef", "NoIndent")]);
+        assert_eq!(text(&et.options.compact), "{Compact=NoIndent NoIndent=1 Shorthand=1}");
+        let lists = |et: &ExifTool| (et.options.list, et.options.list_sep.to_text().into_owned());
+        assert_eq!(lists(&et), (None, ", ".into()));
+        check(&mut et, &[("ListJoin", s(" - "), ", ", " - ")]);
+        assert_eq!(lists(&et), (Some(false), " - ".into()));
         check(&mut et, &[("ListJoin", Sv::Undef, " - ", "undef")]);
-        assert_eq!((text(&et.options.list), text(&et.options.list_sep)), ("1".into(), " - ".into()));
+        assert_eq!(lists(&et), (Some(true), " - ".into()));
     }
 
     #[test]

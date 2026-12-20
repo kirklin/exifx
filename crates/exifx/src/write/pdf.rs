@@ -178,7 +178,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 
     // create a new ExifTool object and use it to read PDF and XMP information
     let mut reader = ExifTool::new();
-    reader.set_option("List", 1);
+    reader.set_option("ListJoin", Sv::Undef);
     reader.set_option("Password", et.option("Password"));
     reader.set_option("NoPDFList", et.option("NoPDFList"));
     reader.set("PDF_CAPTURE", 1);
@@ -550,7 +550,7 @@ impl Update {
     /// Format value(s) of a tag for writing to PDF file.
     fn info_value(&mut self, et: &mut ExifTool, tag: &TagRef, list: &Sv, vals: &[Sv]) -> Option<Obj> {
         let format = writable(tag).unwrap_or_default();
-        let sep = et.option("ListSep").to_pstr();
+        let sep = et.options.list_sep.clone();
         let mut encoder = self.encoder();
         let vals: Vec<PStr> = vals.iter().map(Sv::to_pstr).collect();
         Some(if !list.truthy() {

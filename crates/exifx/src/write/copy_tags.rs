@@ -23,12 +23,12 @@ use std::sync::Arc;
 #[rustfmt::skip]
 const SOURCE_OPTIONS: &[&str] = &[
     "ByteUnit", "Charset", "CharsetEXIF", "CharsetFileName", "CharsetID3", "CharsetIPTC",
-    "CharsetPhotoshop", "Composite", "DateFormat", "Debug", "EncodeHangs", "Escape",
+    "CharsetPhotoshop", "Composite", "DateFormat", "Debug", "Escape",
     "ExtendedXMP", "ExtractEmbedded", "FastScan", "Filter", "FixBase", "Geolocation",
     "GeolocAltNames", "GeolocFeature", "GeolocMinPop", "GeolocMaxDist",
     "GlobalTimeShift", "GPSQuadrant", "HexTagIDs", "IgnoreGroups", "IgnoreMinorErrors",
     "IgnoreTags", "ImageHashType", "KeepUTCTime", "Lang", "LargeFileSupport",
-    "LigoGPSScale", "ListItem", "ListSep", "MDItemTags", "MissingTagValue", "NoPDFList",
+    "LigoGPSScale", "ListItem", "MDItemTags", "MissingTagValue", "NoPDFList",
     "NoWarning", "Password", "PrintConv", "QuickTimeUTC", "RequestTags", "SaveFormat",
     "SavePath", "ScanForXMP", "StructFormat", "SystemTags", "SystemTimeRes", "TimeZone",
     "Unknown", "UserParam", "Validate", "WindowsLongPath", "WindowsWideFile", "XAttrTags",
@@ -244,6 +244,7 @@ impl ExifTool {
         for name in SOURCE_OPTIONS {
             source.set_option(name, self.options.get(name).unwrap_or_default());
         }
+        source.options.list_sep = self.options.list_sep.clone();
         let or = |v: &Sv, default: Sv| if v.truthy() { v.clone() } else { default };
         let is_fast = self.options.fast_scan.to_num() > 1.0;
         for (name, value) in [
@@ -253,7 +254,7 @@ impl ExifTool {
             ("Duplicates", Sv::Int(1)),
             // (Exclude is set below)
             ("LimitLongValues", Sv::Int(10_000_000)), // (10 MB)
-            ("List", Sv::Int(1)),
+            ("ListJoin", Sv::Undef),
             ("MakerNotes", if is_fast { Sv::Undef } else { Sv::Int(1) }),
             // (must request all because the requested tags don't cover wildcards)
             ("RequestAll", or(&self.options.request_all, Sv::Int(1))),

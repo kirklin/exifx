@@ -168,7 +168,6 @@ crate::subs! { "Image::ExifTool" =>
     });
     Val SetNewValuesFromFile = set_new_values_from_file;
     Ctx GetNewValue = (|et, a| first(get_new_value(et, a)), get_new_value);
-    Ctx GetNewValues = (|et, a| first(get_new_value(et, a)), get_new_value); // (backward compatibility)
     Ctx CountNewValues = (|et, _| et.count_new_values().0.into(), |et, _| {
         let (count, pseudo) = et.count_new_values();
         vec![count.into(), pseudo.into()]

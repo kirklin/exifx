@@ -231,7 +231,7 @@ impl Command {
     fn set_structured_format(&mut self, et: &mut ExifTool) {
         if let Some(plot) = &mut self.plot {
             self.join_lists = false;
-            et.set_option("List", 1);
+            et.set_option("ListJoin", Sv::Undef);
             plot.settings(&et.option("Plot"));
         } else if self.xml {
             load_module("XMP"); // for EscapeXML()
@@ -254,7 +254,7 @@ impl Command {
                 self.join_lists = true;
             }
             if !self.join_lists {
-                et.set_option("List", 1);
+                et.set_option("ListJoin", Sv::Undef);
             }
             self.show_group = Some("1".into()); // always show group 1
             self.all_group = Some(true);
@@ -274,11 +274,11 @@ impl Command {
                 self.binary = Binary::Encoded;
             }
             if !self.join_lists {
-                et.set_option("List", 1);
+                et.set_option("ListJoin", Sv::Undef);
             }
             self.set_table_format();
         } else if self.structured {
-            et.set_option("List", 1);
+            et.set_option("ListJoin", Sv::Undef);
         } else {
             self.join_lists = true; // join lists for all other unstructured output formats
         }

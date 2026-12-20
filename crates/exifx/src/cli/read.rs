@@ -343,7 +343,7 @@ impl Command {
                 et.set("TAGS_FROM_FILE", 1);
                 et.set_option("MakerNotes", 1);
                 et.set_option("Struct", 2);
-                et.set_option("List", 1);
+                et.set_option("ListJoin", Sv::Undef);
                 if !et.option("CoordFormat").truthy() {
                     et.set_option("CoordFormat", "%d %d %.8f");
                 }

@@ -513,7 +513,7 @@ impl ExifTool {
         // and now set only non-list tags
         req.opts.replace = replace;
         req.list_only = Some(false);
-        Some(Sv::join(self.options.list_sep.to_pstr(), items).into())
+        Some(Sv::join(self.options.list_sep.clone(), items).into())
     }
 
     /// Delete all tags in a group (or in all groups), or exclude a group when deleting all.

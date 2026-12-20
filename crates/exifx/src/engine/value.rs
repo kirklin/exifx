@@ -291,12 +291,12 @@ impl ExifTool {
         }
         // join PrintConv values in delimited string if List option not used
         // and list contains simple scalars (otherwise return the list)
-        if ty != ValueType::PrintConv || self.options.list.truthy() || items.iter().any(Sv::is_ref) {
+        if ty != ValueType::PrintConv || self.options.list == Some(true) || items.iter().any(Sv::is_ref) {
             drop(items);
             return v;
         }
         let items: Vec<PStr> = items.iter().map(Sv::to_pstr).collect();
-        items.join(&self.options.list_sep.to_pstr()[..]).into()
+        items.join(&self.options.list_sep[..]).into()
     }
 
     // ---- conversions --------------------------------------------------------------------------

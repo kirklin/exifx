@@ -408,7 +408,7 @@ enum Origin {
 /// (`use vars`).
 const DECLARED: &[(Sigil, &str)] = &[
     (Sigil::Scalar, "VERSION RELEASE AUTOLOAD exifAPP1hdr xmpAPP1hdr xmpExtAPP1hdr psAPP13hdr psAPP13old evalWarning \
-        defaultLang swapBytes swapWords currentByteOrder testLen exeDir advFmtSelf configFile noConfig"),
+        defaultLang swapBytes swapWords currentByteOrder testLen exeDir advFmtSelf configFile"),
     (Sigil::Array, "ISA EXPORT_OK fileTypes tableOrder loadAllTables langs configFiles"),
     (Sigil::Hash, "EXPORT_TAGS allTables UserDefined noWriteFile magicNumber langName charsetName mimeType unpackStd \
         jpegMarker specialTags fileTypeLookup static_vars"),

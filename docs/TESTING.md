@@ -268,6 +268,27 @@ Without `--all`, a fifth of the changes is selected by `--seed`. The changes are
 or to those of another photo from the same manufacturer, deleted groups, metadata that is rebuilt or
 copied to other formats, and so on.
 
+## Expected differences
+
+exifx does what ExifTool does with all optional Perl modules installed. These differences are intended:
+
+- **Random results.** Where the result of ExifTool depends on the order of a hash, it is different from
+  one run to the next. exifx always gives one of the possible results, and always the same.
+- **Options for old programs.** These options are deprecated in ExifTool, or work around errors in old
+  modules of Perl. exifx ignores them, like all unknown options:
+
+  | Option | Use instead |
+  |---|---|
+  | `List`, `ListSep` | `ListJoin`, `ListSplit` |
+  | `XMPShorthand` | `Compact=Shorthand` |
+  | `IPTCCharset` | `CharsetIPTC` |
+  | `EncodeHangs` | (not needed) |
+
+  Configuration files can't use the function `GetNewValues` (now `GetNewValue`) and the variable
+  `$Image::ExifTool::noConfig` (now `configFile`).
+- **Code for old versions of Perl.** ExifTool has other ways to convert text with Perl 5.6 and 5.8. They give
+  the same result, so there is only one here.
+
 ## Lines of ExifTool that are tested: `coverage`
 
 A difference can only be found where some test goes. This shows which lines of ExifTool have run
