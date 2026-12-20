@@ -314,6 +314,13 @@ sub protobuf {
     put('Sony_odd_length.sr2', $sr2->($private->($key, { more => -3 }, \@sub_tags)));
     put('Sony_data_ifd.sr2', $sr2->($private->($key, {}, [ @sub_tags, [ 0x74c0, 4, 8 ] ])));
     put('Sony_empty.sr2', $sr2->($private->($key, {}, [])));
+    # (these numbers must have four bytes when the file is written)
+    foreach ([ offset => 0x7200 ], [ length => 0x7201 ]) {
+        my ($name, $id) = @$_;
+        my ($data, $long, $short) = ($sr2->($private->($key, {}, \@sub_tags)), map { pack 'v2', $id, $_ } 4, 3);
+        $data =~ s/\Q$long\E/$short/;
+        put("Sony_short_$name.sr2", $data);
+    }
     # the same as ARW
     (my $arw = $sr2->($private->($key, {}, \@sub_tags))) =~ s/DSC-R1/DSLR-A/;
     put('Sony_one.arw', $arw);
@@ -347,6 +354,12 @@ sub protobuf {
     put('Sony_a100_no_offset.arw', $a100->(0, $block));
     put('Sony_a100_after_end.arw', $a100->(5000, $block));
     put('Sony_a100_cut.arw', $a100->(1, substr $block, 0, 60));
+    # the offset with a normal directory, and the MRW data in the file of another model
+    put('Sony_a100_directory.arw', $a100->(1, ifd('II', 0, [ [ 0x7221, 4, 5 ] ])));
+    foreach my $offset (0, 1) {
+        (my $other = $a100->($offset, $block)) =~ s/DSLR-A100/DSLR-A200/;
+        put("Sony_a200_mrw_$offset.arw", $other);
+    }
 
     # MRW files
     my $ttw = tiff('MM', '', [ [ 0x10f, 2, "Minolta Co., Ltd.\0" ], [ 0x110, 2, "DiMAGE A2\0" ],
@@ -439,6 +452,44 @@ sub protobuf {
             [ @date, [ 0x927c, 7, "SONY PIC\0\0\0\0$$_[1]" ] ]));
     }
 
+    # Enciphered data. Its table depends on the model, and some tags on the mount of the lens or the number of faces.
+    foreach ([ 0x2010, '2010b', 'SLT-A77V' ], [ 0x2010, '2010d', 'DSC-HX20V' ], [ 0x2010, '2010e', 'ILCE-3000' ],
+        [ 0x2010, '2010e', 'DSC-RX100' ], [ 0x2010, '2010f', 'DSC-RX100M2' ], [ 0x2010, '2010g', 'ILCE-7' ],
+        [ 0x2010, '2010g', 'DSC-RX10' ], [ 0x2010, '2010h', 'ILCE-6500' ], [ 0x2010, '2010i', 'ILCE-7M3' ],
+        [ 0x940e, '940e', 'ILCE-7M3' ], [ 0x940e, '940e', 'ILCE-9' ], [ 0x9416, '9416', 'ILCE-7M5' ],
+        [ 0x9416, '9416', 'ILCE-1' ])
+    {
+        my ($id, $name, $model) = @$_;
+        my $table = Image::ExifTool::GetTagTable("Image::ExifTool::Sony::Tag$name");
+        my ($last) = sort { $b <=> $a } grep /^\d+$/, keys %$table;
+        foreach my $mount (1, 2) {
+            my $data = bytes($last + 2700, $id + $mount);
+            my %set = (LensMount => chr $mount, FacesDetected => pack 'v', 7 + $mount);
+            foreach my $at (sort { $a <=> $b } grep /^\d+$/, keys %$table) {
+                foreach my $info (ref $$table{$at} eq 'ARRAY' ? @{$$table{$at}} : $$table{$at}) {
+                    my $val = $set{$$info{Name}};
+                    substr($data, $at, length $val) = $val if defined $val;
+                }
+            }
+            Image::ExifTool::Sony::Decipher(\$data, 1);
+            put("Sony_enciphered_${name}_${model}_$mount.jpg", exif_jpeg('II', [ [ 0x10f, 2, "SONY\0" ],
+                [ 0x110, 2, "$model\0" ], [ 0x131, 2, "$model v$mount.0\0" ] ], [ @date, [ 0x927c, 7, sub {
+                return "SONY DSC \0\0\0" . ifd('II', $_[0] + 12, [ [ $id, 7, $data ] ]) } ] ]));
+        }
+    }
+
+    # positions of faces: they have 32 or 37 bytes each
+    foreach ([ 0x48, 0x20 ], [ 0x5e, 0x25 ]) {
+        my ($at, $len) = @$_;
+        foreach my $n (1, 5, 8) {
+            my $data = 'II' . pack('v', $at) . bytes(0x2c, $at + $n) . pack('v2', $n, $len) . "DC7303320222000\0" .
+                bytes(0x200, $n);
+            put("Sony_faces_${len}_$n.jpg", exif_jpeg('II', [ [ 0x10f, 2, "SONY\0" ], [ 0x110, 2, "DSC-HX7V\0" ] ],
+                [ @date, [ 0x927c, 7, sub { return "SONY DSC \0\0\0" . ifd('II', $_[0] + 12, [ [ 0x3000, 7, $data ] ]) }
+                ] ]));
+        }
+    }
+
     # hidden data after the image: right and wrong offset, damaged
     my $hidden = "\x55\x26\x11\x05\0" . 'hidden data' x 5;
     foreach ([ ok => 0 ], [ moved => 20 ], [ lost => 5000 ], [ far => 100, "\1" x 5000 ]) {
@@ -454,6 +505,36 @@ sub protobuf {
         $before = '' unless defined $before;
         put("Sony_hidden_$name.jpg", $build->($len + length($before) - 12 + ($name eq 'ok' ? 0 : $shift)) . $before .
             $hidden);
+    }
+
+    # MoreInfo: number of blocks and size of everything, then the ID and the offset of each block. Some blocks
+    # aren't known, and the size, the offsets or the number may be wrong.
+    my $more_info = sub {
+        my ($add, @blocks) = @_;
+        my ($dir, $data, $start) = ('', '', 4 + 4 * @blocks);
+        foreach (@blocks) {
+            my ($id, $size, $shift) = @$_;
+            $dir .= pack 'v2', $id, $start + length($data) + ($shift || 0);
+            $data .= bytes($size, $id);
+        }
+        return pack('v2', scalar @blocks, $start + length($data) + $add) . $dir . $data;
+    };
+    my @known = ([ 1, 256 ], [ 0x101, 20 ], [ 2, 256 ], [ 0x106, 0 ], [ 0x201, 368 ], [ 0x401, 160 ], [ 0x306, 30 ],
+        [ 0xffff, 10 ]);
+    my %more_info = (
+        ok => $more_info->(0, @known), long => $more_info->(100, @known), short => $more_info->(-300, @known),
+        reverse => $more_info->(0, reverse @known), many => $more_info->(0, map { [ $_, 2 ] } 1 .. 51),
+        moved => $more_info->(0, map { [ @$_[0, 1], $$_[0] == 2 ? 5000 : $$_[0] == 0x401 ? -160 : 0 ] } @known),
+        cut => substr($more_info->(0, @known), 0, 30), tiny => "\1\0\1", empty => $more_info->(0),
+    );
+    foreach my $name (sort keys %more_info) {
+        foreach my $model ('DSLR-A500', 'NEX-5') {
+            put("Sony_more_${name}_$model.jpg", exif_jpeg('II', [ [ 0x10f, 2, "SONY\0" ], [ 0x110, 2, "$model\0" ] ],
+                [ @date, [ 0x927c, 7, sub {
+                    return "SONY DSC \0\0\0" . ifd('II', $_[0] + 12, [ [ 0x20, 7, $more_info{$name} ],
+                        [ 0xb020, 2, "Standard\0" ] ]);
+                } ] ]));
+        }
     }
 }
 
@@ -1472,6 +1553,13 @@ sub protobuf {
     put('Sony_rtmd.mp4', timed('mp42', 'rtmd', '', $rtmd->(@sony[0 .. 10]),
         $rtmd->(pack('nn', 0x8300, 100) . join '', @sony), $rtmd->(@sony[4, 5], "\0\0\0\0", $sony[6]),
         $rtmd->(substr $sony[7], 0, 10), "\0"));
+    # (tags that aren't known well)
+    my %rest = (0x3210 => 1, 0x3219 => 1, 0x321a => 1, 0x8001 => 2, 0x8004 => 2, 0x8005 => 2, 0x800a => 2, 0x800b => 2,
+        0x8100 => 1, 0x8101 => 1, 0x8104 => 2, 0x8105 => 2, 0x8106 => 8, 0x810c => 2, 0x810d => 1, 0x8115 => 2,
+        0x8509 => 2, 0x851d => 11, 0xe000 => 16, 0xe300 => 1, 0xe301 => 4, 0xe302 => 1, 0xe435 => 4, 0xe437 => 4,
+        0xe445 => 4);
+    put('Sony_rtmd_rest.mp4', timed('mp42', 'rtmd', '', map { my $seed = $_; $rtmd->(map { $tag->($_,
+        $_ == 0x8509 ? "V\0" : $_ == 0x851d ? "2024:05:0$seed\0" : bytes($rest{$_}, $_ + $seed)) } sort keys %rest) } 1 .. 4));
 
     # drones of Parrot, and phones
     my $mett = sub { my ($type, @samples) = @_; return timed('mp42', 'mett', "\0$type\0", @samples) };

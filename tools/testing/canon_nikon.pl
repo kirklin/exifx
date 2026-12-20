@@ -53,11 +53,13 @@ sub order {
     return $order;
 }
 
+my $small;    # half of the random bytes are less than this, if there is a value
+
 # Bytes that are often zero
 sub bytes {
     my ($n, $zeros) = @_;
     $zeros = 0.3 unless defined $zeros;
-    return join '', map { rand() < $zeros ? "\0" : chr int rand 256 } 1 .. $n;
+    return join '', map { rand() < $zeros ? "\0" : chr int rand($small && rand() < 0.5 ? $small : 256) } 1 .. $n;
 }
 
 # Bytes with few bits
@@ -306,6 +308,41 @@ foreach my $order ('MM', 'II') {
     put_cameras("nikon_encrypted_\L$order\E", $order, @cameras);
 }
 
+# more of them for tables where the value of a tag decides whether there is another one, which needs small numbers
+{
+    order('MM');
+    my ($serial, $count) = (3001234, 5678);
+    my @offsets = ([ 1, 'undef', '0211' ], [ 0x1d, 'string', "$serial\0" ], [ 0xa7, 'long', $count ]);
+    $small = 4;
+    my @cameras;
+    foreach my $variant (nikon_variants()) {
+        my ($tag, $info, $table, $version, $firmware, $model) = @$variant;
+        my ($name) = $$info{SubDirectory}{TagTable} =~ /::ShotInfo(D4S|D700|D7000|D800|Z6III|Z9)$/ or next;
+        foreach (1 .. 3) {
+            my $data = nikon_info($info, $table, $version, 0, $name eq 'D4S' ? '1.10' : $firmware);
+            my ($last) = sort { $b <=> $a } grep /^\d+$/, keys %$table;
+            $data .= bytes($last + 40 - length $data) if $last + 40 > length $data;
+            push @cameras, [ 'NIKON CORPORATION', $model || "NIKON $name", nikon_note('MM', @offsets,
+                [ $tag, 'undef', encrypt($data, $$info{SubDirectory}{DecryptStart} || 0, $serial, $count) ]) ];
+        }
+    }
+    undef $small;
+    put_cameras('nikon_values', 'MM', @cameras);
+
+    # versions without a table of their own
+    @cameras = map { [ 'NIKON CORPORATION', 'NIKON D50', nikon_note('MM', @offsets,
+        [ 0x91, 'undef', encrypt($_ . bytes(800), 4, $serial, $count) ]) ] } qw(0204 0205 0207 0211 0299);
+    # groups of flashes, whose mode decides what the next number means
+    foreach my $version (qw(0100 0101 0102 0103 0104 0105 0106 0107 0108 0300)) {
+        my @modes = (0x07, 0x16, 0x61, 0x66, 0x72, 0x77);
+        push @cameras, map { [ 'NIKON CORPORATION', 'NIKON D300', nikon_note('MM', @offsets,
+            [ 0xa8, 'undef', $version . join '', map { chr $modes[rand @modes] } 1 .. 60 ]) ] } 1 .. 3;
+    }
+    push @cameras, map { [ 'NIKON CORPORATION', 'NIKON D300S', nikon_note('MM', @offsets,
+        [ 0xb7, 'undef', '0101' . pack('C4', 0, $_, 1, 0) . bits(0x60) ]) ] } 8, 9, 13;
+    put('nikon_modes.tif', cameras('MM', @cameras));
+}
+
 # missing and invalid keys, and data that is too short
 {
     order('MM');
@@ -427,9 +464,13 @@ foreach my $version (qw(0100 0101 0200 0201 0300 0301 0400 0401 0402)) {
     push @entries, [ 0x12345678, bytes($_) ] foreach 0, 1, 2, 3, 4, 9;
     my @blocks = ($capture->(@entries), $capture->(@entries[0 .. 5]), $capture->());
     my $history = pack('V', scalar @blocks) . join '', map { pack('V', length $_) . $_ } @blocks;
+    # (the size may be wrong by its own four bytes)
+    my $longer = $blocks[1] . 'abcd';
+    substr($longer, 18, 4) = pack 'V', length($longer) - 18;
     my @data = (
         [ 0xe01, 'undef', $blocks[0] ], [ 0xe01, 'undef', $blocks[1] . 'some more data' ],
         [ 0xe01, 'undef', substr($blocks[1], 0, -3) ], [ 0xe01, 'undef', 'x' x 20 ], [ 0xe01, 'undef', 'x' x 60 ],
+        [ 0xe01, 'undef', $longer ], [ 0xe01, 'undef', $longer . 'more' ],
         [ 0xe13, 'undef', $history ], [ 0xe13, 'undef', substr($history, 0, -10) ],
         [ 0xe13, 'undef', pack 'V', 1 ], [ 0xe13, 'undef', pack 'V3', 2, 1, 0 ],
     );
@@ -1044,6 +1085,41 @@ foreach my $order ('II', 'MM') {
         $data = $box->('moov', $data) if $type eq 'udta';
         put("canon_video_$name.mov", $box->('ftyp', "qt  \0\0\0\0qt  ") . $data);
     }
+}
+
+# information that depends on the lens, on the version of the data or on its size
+{
+    order('II');
+    my $settings = sub { my ($n, $lens) = @_; my @val = map { int rand 6 } 1 .. $n; $val[21] = $lens; sized(@val) };
+    my @cameras;
+    # (the lens MP-E 65mm, which has a magnification)
+    foreach my $model ('EOS 5D', 'EOS 5D Mark II', 'EOS-1D Mark III', 'EOS 40D', 'EOS 450D', 'EOS 1000D', 'EOS 7D') {
+        push @cameras, [ 'Canon', "Canon $model", canon_note([ 1, 'undef', $settings->(50, 124) ],
+            [ 0x0d, 'undef', bytes(1536) ], [ 0x93, 'undef', sized(map { int rand 100 } 1 .. 36) ]) ];
+    }
+    push @cameras, [ 'Canon', 'Canon EOS R5m2', canon_note([ 1, 'undef', $settings->(80, 61182) ]) ];
+    # (four versions have their own positions)
+    foreach ([ 4, 692 ], [ 5, 702 ], [ 6, 1227 ], [ 7, 1250 ], [ 9, 1346 ], [ 10, 1312 ], [ 10, 1506 ], [ 11, 1312 ],
+        [ 11, 1506 ], [ 1, 653 ], [ 1, 796 ])
+    {
+        my ($version, $n) = @$_;
+        push @cameras, [ 'Canon', 'Canon EOS 60D', canon_note([ 0x4001, 'short', $version,
+            map { rand() < 0.2 ? 0 : int rand 65536 } 2 .. $n ]) ];
+    }
+    # sizes of the camera information of compact cameras, and firmware versions in it
+    push @cameras, map { my $n = $_; [ 'Canon', 'Canon PowerShot A5', canon_note([ 0x0d, 'long', map { int rand 300 }
+        1 .. $n ]) ] } 71, 72, 85, 86, 93, 94, 96, 104, 138, 148, 156, 162, 167, 171, 264, 420;
+    push @cameras, map { [ 'Canon', "Canon $_", canon_note([ 0x0d, 'undef', at(bytes(1700), 0x5c1, "1.0.3\0") ]) ] }
+        'EOS 5DS', 'EOS 5DS R', 'EOS 9000D';
+    push @cameras, [ 'Canon', 'Canon PowerShot G7', canon_note([ 0x12, 'short', 9, 9, map { int rand 500 } 3 .. 36 ]) ],
+        [ 'Canon', 'Canon PowerShot G7', canon_note([ 0x12, 'short', 9, 9, map { int rand 500 } 3 .. 30 ]) ];
+    foreach my $lens ('EF100mm f/2.8L Macro IS USM', 'EF50mm f/1.8') {
+        push @cameras, map { [ 'Canon', 'Canon EOS R6', canon_note([ 0x95, 'string', "$lens\0" ],
+            [ 0x4019, 'undef', bytes(12, 0) . $_ . bytes(10) ]) ] } "\0\0\5", "\0\1\2", "\0\0\0", "\xff\xff\xff";
+    }
+    put_cameras('canon_values', 'II', @cameras);
+    put('canon_g5x2.jpg', jpeg(cameras('II', [ 'Canon', 'Canon PowerShot G5 X Mark II',
+        canon_note([ 0x0d, 'undef', bytes(4000, 0.1) ]) ])));
 }
 
 # numbers of the camera and of the file, for which the model decides
