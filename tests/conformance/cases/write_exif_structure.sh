@@ -533,3 +533,12 @@ ifd IFD0
 exiftool -a -G1 -s -Photoshop:all -Composite:all -warning a.tif
 exiftool -v2 a.tif | grep -v 'File.*Date = '
 exiftool -b -PhotoshopBGRThumbnail a.tif
+
+### invalid-text-in-dump
+perl $TOOLS/tiff.pl a.tif 'MM
+ifd IFD0
+0x10e utf8 hex:41ffc3a9e942
+0x10f string hex:41ffc3a9e94200
+0x131 undef hex:80
+0xf000 utf8 hex:c3a9c3'
+exiftool -htmlDump a.tif

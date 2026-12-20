@@ -72,8 +72,21 @@ impl HtmlDump {
     ///
     /// @perl Image::ExifTool::HtmlDump::Add
     pub fn add(&mut self, start: i64, size: i64, msg: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
+        self.add_bytes(start, size, msg, tip.map(str::as_bytes), flags, ifd);
+    }
+
+    /// Like [`add`](Self::add), for a tip that may contain any bytes.
+    pub fn add_bytes(
+        &mut self,
+        start: i64,
+        size: i64,
+        msg: &str,
+        tip: Option<&[u8]>,
+        flags: i64,
+        ifd: Option<&str>,
+    ) {
         let mut html = Vec::new();
-        if tip != Some("SAME") {
+        if tip != Some(b"SAME") {
             // use message as first line of tip, and make bold unless in brackets
             match msg.starts_with(['[', '(']) {
                 true => html.extend_from_slice(msg.as_bytes()),

@@ -1253,7 +1253,7 @@ impl Ifd {
         }
         self.last_id = e.id;
         let text = if val.is_undef() {
-            "<bad size/offset>".into()
+            b"<bad size/offset>".to_vec()
         } else {
             let (text, actual) = dump_text(e, &val.to_pstr(), file_base);
             if let Some(actual) = actual.filter(|_| show_file_offset) {
@@ -1261,7 +1261,7 @@ impl Ifd {
             }
             text
         };
-        tip += &format!("Value: {text}");
+        let tip = [tip.as_bytes(), b"Value: ", &text].concat();
         let tag = e.tag.clone();
         let mut class = self.off_name.clone();
         let mut sub_class = None;
@@ -1272,7 +1272,7 @@ impl Ifd {
             sub_class = Some(n.id);
         }
         let comment = format!("{}-{:02} {column}", self.label, e.index);
-        et.hdump(e.pos + self.data_pos + self.base, 12, &comment, Some(&tip), 1, class.as_deref());
+        et.hdump_bytes(e.pos + self.data_pos + self.base, 12, &comment, Some(&tip), 1, class.as_deref());
         if e.data_len < 0 {
             return Err(Stop::Entry); // don't process bad pointer entry
         }
@@ -1301,7 +1301,7 @@ impl Ifd {
 
 /// Text of a value for the HTML dump. For offsets, also returns the actual offset, which
 /// differs by `file_base`.
-fn dump_text(e: &Entry, val: &PStr, file_base: i64) -> (String, Option<i64>) {
+fn dump_text(e: &Entry, val: &PStr, file_base: i64) -> (Vec<u8>, Option<i64>) {
     let mut text = val.to_vec();
     if text.len() > 32 {
         text.truncate(28);
@@ -1321,12 +1321,12 @@ fn dump_text(e: &Entry, val: &PStr, file_base: i64) -> (String, Option<i64>) {
             if actual != offset {
                 s += &format!("\nActual offset: 0x{actual:04x}\nOffset base: {}", signed_hex(actual - offset));
             }
-            return (s, Some(actual));
+            return (s.into_bytes(), Some(actual));
         } else if tag.flag("PrintHex") {
-            return (format!("0x{n:x}"), None);
+            return (format!("0x{n:x}").into_bytes(), None);
         }
     }
-    (String::from_utf8_lossy(&text).into_owned(), None)
+    (text, None)
 }
 
 /// "-0x0010"

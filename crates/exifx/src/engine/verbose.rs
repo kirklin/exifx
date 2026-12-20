@@ -304,6 +304,19 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::HDump
     pub fn hdump(&mut self, pos: i64, len: i64, comment: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
+        self.hdump_bytes(pos, len, comment, tip.map(str::as_bytes), flags, ifd);
+    }
+
+    /// Like [`hdump`](Self::hdump), for a tip that may contain any bytes.
+    pub fn hdump_bytes(
+        &mut self,
+        pos: i64,
+        len: i64,
+        comment: &str,
+        tip: Option<&[u8]>,
+        flags: i64,
+        ifd: Option<&str>,
+    ) {
         if self.html_dump.is_none() {
             return;
         }
@@ -326,14 +339,14 @@ impl ExifTool {
                     continue;
                 }
                 if pos != a {
-                    dump.add(pos, a - pos, comment, tip, flags, ifd);
+                    dump.add_bytes(pos, a - pos, comment, tip, flags, ifd);
                     len -= a - pos;
-                    tip = Some("SAME");
+                    tip = Some(b"SAME");
                 }
                 pos = b;
             }
         }
-        dump.add(pos, len, comment, tip, flags, ifd);
+        dump.add_bytes(pos, len, comment, tip, flags, ifd);
     }
 }
 
