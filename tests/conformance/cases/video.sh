@@ -111,3 +111,15 @@ rm -r d
 ### empty-chapter-list
 perl -e 'print pack("N", 16), "ftypmp42\0\0\0\0", pack("N", 33), "moov", pack("N", 25), "udta", pack("N", 17), "chpl\1", "\0" x 8' > a.mp4
 exiftool -a -G1 -s -UserData:all -warning a.mp4
+
+### user-data-of-tracks
+# (the descriptions of these tags depend on whether the ones of a file were made before)
+perl -e 'sub atom { my $d = join "", @_[1..$#_]; pack("N", 8 + length $d) . $_[0] . $d }
+my $text = atom("\xa9swr", pack("nn", 3, 0), "1.5") . atom("\xa9nam", pack("nn", 5, 0), "Title");
+foreach (["a.mp4", atom("udta", $text)], ["b.mp4", atom("trak", atom("udta", $text))]) {
+    open my $fh, ">:raw", $$_[0] or die; print $fh atom("ftyp", "mp42\0\0\0\0"), atom("moov", $$_[1]) }'
+exiftool -a -G1 --system:all b.mp4
+exiftool -j --system:all a.mp4 -execute -a -G1 --system:all b.mp4
+exiftool -X --system:all a.mp4 -execute -a -G1 --system:all b.mp4
+exiftool -s --system:all a.mp4 -execute -a -G1 --system:all b.mp4
+exiftool -csv --system:all a.mp4 -execute -a -G1 --system:all b.mp4

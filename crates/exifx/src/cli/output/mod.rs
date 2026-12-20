@@ -219,10 +219,17 @@ impl Printer<'_> {
             }
         } else if self.cmd.csv.is_some() {
             self.add_csv_value(tag);
-        } else if self.cmd.xml {
-            self.print_xml(tag);
-        } else if self.cmd.json.is_some() {
-            self.print_json(tag);
+        } else if self.cmd.xml || self.cmd.json.is_some() {
+            if self.cmd.format <= 0 {
+                // (this saves the description in the definition of the tag even if it isn't
+                // printed, and QuickTime makes other definitions from it)
+                self.et.get_description(tag.key);
+            }
+            if self.cmd.xml {
+                self.print_xml(tag);
+            } else {
+                self.print_json(tag);
+            }
         } else {
             self.print_text(tag);
         }
