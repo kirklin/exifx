@@ -354,10 +354,6 @@ fn has(data: &[u8], text: &[u8]) -> bool {
     data.windows(text.len()).any(|w| w == text)
 }
 
-fn find(data: &[u8], text: &[u8], from: usize) -> Option<usize> {
-    data.get(from..)?.windows(text.len()).position(|w| w == text).map(|i| i + from)
-}
-
 /// Quality written by GraphicConverter: "Q 80"
 fn quality(data: &[u8]) -> Option<PStr> {
     let d = data.strip_prefix(b"Q")?.trim_ascii_start();
@@ -840,11 +836,10 @@ impl Reader {
             // save offset from end of file to start of first trailer
             from_end = trailer.offset.unwrap_or(0);
         }
-        if let Sv::Hash(leica) = et.get("LeicaTrailer") {
+        if let Some(leica) = &mut et.w.leica_trailer {
             self.raf.seek(0, 2);
-            let len = self.raf.tell() - pos - from_end;
-            leica.borrow_mut().insert("TrailPos".into(), pos.into());
-            leica.borrow_mut().insert("TrailLen".into(), len.into());
+            leica.trail_pos = Some(pos);
+            leica.trail_len = Some(self.raf.tell() - pos - from_end);
             panasonic::process_leica_trailer(et, None);
         }
         // finally, dump remaining information in JPEG trailer
@@ -967,9 +962,9 @@ impl Reader {
                 }
             }
             // seek ahead and process Leica trailer
-            if et.flag("LeicaTrailer") {
+            if et.w.leica_trailer.is_some() {
                 panasonic::process_leica_trailer(et, None);
-                self.want_trailer |= et.flag("LeicaTrailer");
+                self.want_trailer |= et.w.leica_trailer.is_some();
             } else if et.options.extract_embedded.truthy()
                 || (et.raw_value("HiddenDataOffset").truthy()
                     && et.raw_value("HiddenDataLength").truthy()

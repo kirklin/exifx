@@ -5,6 +5,7 @@ use super::*;
 use crate::engine::binary::{get32u, get64u, put32, put_bytes, set_order};
 use crate::engine::convert::is_int;
 use crate::engine::table::require;
+use crate::perl::pstr::index;
 
 /// The segment being processed.
 struct App {
@@ -341,8 +342,8 @@ impl Reader {
         // scan for Vivo HiddenData if necessary
         // (stored as UserComment by some models)
         if et.str("Make") == "vivo" && !et.raw_value("UserComment").to_pstr().starts_with(b"filter:") {
-            let start = find(&data, b"filter: ", 0);
-            if let Some((a, b)) = start.and_then(|a| Some((a, find(&data, b"; \n\0", a + 8)? + 3))) {
+            let start = index(&data, b"filter: ", 0);
+            if let Some((a, b)) = start.and_then(|a| Some((a, index(&data, b"; \n\0", a + 8)? + 3))) {
                 et.hdump(pos + a as i64, (b + 1 - a) as i64, "[Vivo HiddenData]", None, 0x08, None);
                 et.handle_tag(table("Trailer::Vivo"), "HiddenData", data.slice(a..b));
             }
@@ -810,7 +811,7 @@ impl Reader {
         match app.identify() {
             Some(AppType::JpegHdr) => {
                 if let Some(all) = &mut self.combined {
-                    match find(&app.data, b"~\0", 0) {
+                    match index(&app.data, b"~\0", 0) {
                         Some(i) => all.extend_from_slice(&app.data.slice(i + 2..)),
                         None => {
                             et.warn("Invalid format for JPEG-HDR extended segment");

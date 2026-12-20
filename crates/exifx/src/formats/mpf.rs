@@ -68,7 +68,7 @@ fn extract_mp_image(
         add_tag_to_table(extra, &tag[..], info, false);
     }
     let start = PStr::from(format!("MPImageStart{xtra}"));
-    let mut group = |family| Some(et.get_group(&start, family)).filter(|g| !g.is_empty());
+    let group = |family| Some(et.get_group(&start, family)).filter(|g| !g.is_empty());
     let (g0, g1) = (group(0), group(1));
     et.found_tag_in(&tag[..], val.clone(), g0, g1);
     // extract information from MP images if ExtractEmbedded option used
