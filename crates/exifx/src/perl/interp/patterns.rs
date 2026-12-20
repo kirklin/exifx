@@ -265,7 +265,9 @@ impl Interp<'_> {
         let place = if s.copy { Place::Temp(self.scalar(target)?) } else { self.place(target)? };
         let v = self.load(&place)?;
         let r = self.match_regex(&s.pattern)?;
-        if v.is_undef() {
+        let is_undef = v.is_undef();
+        if is_undef {
+            self.create(&place)?;
             self.uninitialized(target, SUBST, true)?;
         }
         let text = objects::text(&v);
@@ -275,6 +277,13 @@ impl Interp<'_> {
         let mut n = 0i64;
         while let Some(c) = r.next_match(&text, pos, empty) {
             n += 1;
+            if n == 1 && is_undef {
+                // (Perl converts the value a second time)
+                match s.copy {
+                    true => self.warn_undefined(None, SUBST)?,
+                    false => self.uninitialized(target, SUBST, true)?,
+                }
+            }
             out.extend_from_slice(text.get(pos..c.start()).unwrap_or(&[]));
             match &s.with {
                 Expr::Const(Sv::Str(with)) => {
@@ -317,6 +326,14 @@ impl Interp<'_> {
         Ok(Sv::Int(n))
     }
 
+    /// Create the element of an array or hash that is about to be changed.
+    fn create(&mut self, place: &Place) -> R<()> {
+        match place {
+            Place::Index(..) | Place::Key(Sv::Hash(_), _) => self.store(place, Sv::Undef),
+            _ => Ok(()),
+        }
+    }
+
     /// Warn about an undefined operand of `tr///`. Elements aren't named here.
     fn uninitialized_target(&mut self, e: &Expr, op: &str) -> R<()> {
         if is_plain(e) { self.uninitialized(e, op, true) } else { self.warn_undefined(None, op) }
@@ -338,6 +355,7 @@ impl Interp<'_> {
         let place = self.place(target)?;
         let v = self.load(&place)?;
         if v.is_undef() {
+            self.create(&place)?;
             self.uninitialized_target(target, OP)?;
             return Ok(Sv::Int(0));
         }

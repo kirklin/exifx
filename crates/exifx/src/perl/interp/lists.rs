@@ -592,6 +592,21 @@ mod tests {
         assert_eq!(eval("my @a = (1); $_ .= 'x' foreach @a[0,2]; $a[2] . scalar @a"), "x3");
     }
 
+    /// `s///` and `tr///` create the item that they work on.
+    #[test]
+    fn changes_create_items() {
+        for (code, count) in [
+            ("$a[0] =~ s/x//", "1"),
+            ("$a[2] =~ s/x/y/g", "3"),
+            ("$a[0] =~ tr/x/y/", "1"),
+            ("$a[0] =~ tr/x//", "0"),
+            ("$a[0] =~ s/x//r", "0"),
+            ("$a[0] =~ m/x/", "0"),
+        ] {
+            assert_eq!(eval(&format!("local $SIG{{__WARN__}} = sub {{}}; my @a; {code}; scalar @a")), count, "{code}");
+        }
+    }
+
     /// The messages are those of Perl.
     #[test]
     fn names_of_undefined_items() {

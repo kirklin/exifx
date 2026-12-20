@@ -749,6 +749,9 @@ mod tests {
             ("$h{$a} =~ /$t/", "pattern match (m//)", &[""]),
             ("$b =~ /$t/", "pattern match (m//)", &["$b"]),
             ("$h{$a} =~ s/x/y/", "substitution (s///)", &[r#"$h{"k"}"#]),
+            // (the value is converted twice if it matches)
+            ("$h{$a} =~ s/^/y/", "substitution (s///)", &[r#"$h{"k"}"#, r#"$h{"k"}"#]),
+            ("$h{$a} =~ s/^/y/r", "substitution (s///)", &[r#"$h{"k"}"#, ""]),
             ("$b =~ tr/x/y/", "transliteration (tr///)", &["$b"]),
             ("$h{$u} =~ tr/x/y/", "transliteration (tr///)", &[""]),
             ("$t =~ s/a/$b/", "substitution (s///)", &["$b"]),
