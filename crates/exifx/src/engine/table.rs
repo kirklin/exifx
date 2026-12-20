@@ -9,9 +9,10 @@
 use super::binary::init_order;
 use super::globals;
 use super::tag::{code_from_sv, Conv, Groups, GroupsRef, SubDir, TagId, TagInfo, TagRef};
+use super::ExifTool;
 use crate::data::{Kind, Node};
 use crate::pdata;
-use crate::perl::eval::package_hash;
+use crate::perl::eval::{self, package_hash, Vars};
 use crate::perl::{symtab, CodeRef, HashRef, Hv, PStr, Sv};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
@@ -840,6 +841,16 @@ pub fn require(module: &str) {
     super::registry::on_load(&file);
 }
 
+/// `eval "require $module"` for a module of the user, which configuration files can refer to by the
+/// names of their tables. An error is only a warning.
+fn require_other(module: &str) {
+    let code = eval::compile(format!("require {module}").as_bytes());
+    let run = |code: Rc<eval::Program>| eval::run(&mut ExifTool::without_tables(), &code, &mut Vars::new());
+    if let Err(message) = code.and_then(run) {
+        crate::perl::warn(message);
+    }
+}
+
 /// `$INC{"Image/ExifTool/X.pm"}`: has this module been loaded?
 pub fn is_loaded(module: &str) -> bool {
     globals::with(|g| g.loaded.contains(&module_file(module)))
@@ -964,10 +975,14 @@ fn load_table(name: &str) -> Option<Table> {
         let loaded = if known { defined_in(name, "ExifTool.pm") } else { package_hash(name).is_some() };
         if !loaded {
             // load the module for this table
-            if !is_loaded(module) {
-                crate::perl::eval::next_eval(); // (ExifTool evaluates "require $module")
+            if module.starts_with("Image::ExifTool") {
+                if !is_loaded(module) {
+                    eval::next_eval(); // (ExifTool evaluates "require $module")
+                }
+                require(module);
+            } else {
+                require_other(module);
             }
-            require(module);
             // load additional modules if required
             if module == "Image::ExifTool::XMP" && (!known || defined_in(name, "XMP2.pl")) {
                 require("Image/ExifTool/XMP2.pl");

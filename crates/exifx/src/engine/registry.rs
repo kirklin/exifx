@@ -10,7 +10,7 @@ use super::table::Table;
 use super::tag::TagRef;
 use super::ExifTool;
 use crate::pdata;
-use crate::perl::{CodeRef, PStr, Sv};
+use crate::perl::{eval, CodeRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
@@ -203,7 +203,7 @@ pub fn find_code(name: &str) -> CodeRef {
     if let Some(d) = find_sub(name) {
         return CodeRef::Native(d);
     }
-    match crate::perl::eval::find_perl_sub(name) {
+    match eval::find_perl_sub(name) {
         Some(s) => CodeRef::Perl(s),
         None => CodeRef::Missing(name.into()),
     }
@@ -236,9 +236,17 @@ pub fn sub_names() -> Vec<&'static str> {
     v
 }
 
+/// `&{$$table{INIT_TABLE}}($table)`: change a table when it is loaded.
 pub(crate) fn call_init_table(c: &CodeRef, t: Table) {
-    if let CodeRef::Native(SubDef { f: SubFn::Init(f), .. }) = c {
-        f(t);
+    match c {
+        CodeRef::Native(SubDef { f: SubFn::Init(f), .. }) => f(t),
+        // (a table of a configuration file, whose code gets nothing but the table)
+        CodeRef::Perl(sub) => {
+            if let Err(message) = eval::call_sub(&mut ExifTool::without_tables(), sub, &mut [Sv::Table(t)]) {
+                crate::perl::warn(message);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -384,7 +392,7 @@ impl ExifTool {
                 }?;
                 crate::perl::take_die().map_or(Ok(v), Err)
             }
-            CodeRef::Perl(s) => crate::perl::eval::call_sub(self, s, args),
+            CodeRef::Perl(s) => eval::call_sub(self, s, args),
             CodeRef::Missing(n) => Err(format!("Undefined subroutine &{n} called").into()),
         }
     }
@@ -396,15 +404,15 @@ impl ExifTool {
                 let list = f(self, args);
                 crate::perl::take_die().map_or(Ok(list), Err)
             }
-            CodeRef::Perl(s) => crate::perl::eval::call_sub_list(self, s, args),
+            CodeRef::Perl(s) => eval::call_sub_list(self, s, args),
             _ => self.call_code(c, args).map(|v| vec![v]),
         }
     }
 
     /// Call a Perl subroutine, reporting an error as a warning.
-    fn call_perl(&mut self, s: &std::rc::Rc<crate::perl::eval::PerlSub>, args: &[Sv]) -> Sv {
+    fn call_perl(&mut self, s: &std::rc::Rc<eval::PerlSub>, args: &[Sv]) -> Sv {
         let mut args = args.to_vec();
-        match crate::perl::eval::call_sub(self, s, &mut args) {
+        match eval::call_sub(self, s, &mut args) {
             Ok(v) => v,
             Err(e) => {
                 self.warn(e);

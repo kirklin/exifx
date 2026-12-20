@@ -32,7 +32,8 @@
 #   HEIC  heic(TYPE => DATA...)     image with these items: "Exif", "mime" (XMP) and others
 #         box(TYPE, DATA...)        box with its size
 #   J2C   j2c(BLOCK...)             codestream of JPEG 2000 with these segments
-#   Data  exif(ORDER, ID => VALUE...)    TIFF header and an IFD with text (or numbers, "#5")
+#   Data  exif(ORDER, ID => VALUE...)    TIFF header and an IFD with text, numbers ("#5") or data (\"\1\2")
+#         ifd(ORDER, START, ID => VALUE...)    only the IFD, for this position
 #         xmp(XML)                  XMP packet with these properties of "dc" and "xmpNote"
 #         iptc(DATASET => VALUE...) IPTC records of the application record
 #         photoshop(ID => DATA...)  Photoshop resources
@@ -162,20 +163,21 @@ sub j2c { return join '', "\xff\x4f", seg(0x51, be16(0), be32(16, 8, 0, 0, 16, 8
 #------------------------------------------------------------------------------
 # metadata
 
-sub exif {
-    my ($order, @tags) = @_;
+sub ifd {
+    my ($order, $start, @tags) = @_;
     my ($n, $N) = $order eq 'II' ? ('v', 'V') : ('n', 'N');
     my $count = @tags / 2;
-    my $offset = 8 + 2 + 12 * $count + 4;
+    my $offset = $start + 2 + 12 * $count + 4;
     my ($entries, $values) = ('', '');
     while (@tags) {
         my ($id, $value) = splice @tags, 0, 2;
-        if ($value =~ /^#(\d+)$/) {
+        if (not ref $value and $value =~ /^#(\d+)$/) {
             $entries .= pack "$n$n${N}${n}x2", $id, 3, 1, $1;
             next;
         }
-        $value .= "\0";
-        $entries .= pack "$n$n$N", $id, 2, length $value;
+        my $type = ref $value ? 7 : 2;
+        $value = ref $value ? $$value : "$value\0";
+        $entries .= pack "$n$n$N", $id, $type, length $value;
         if (length $value <= 4) {
             $entries .= pack 'a4', $value;
         } else {
@@ -184,8 +186,9 @@ sub exif {
             $values .= "\0" if length($values) & 1;
         }
     }
-    return $order . pack("$n$N$n", 42, 8, $count) . $entries . pack($N, 0) . $values;
+    return pack($n, $count) . $entries . pack($N, 0) . $values;
 }
+sub exif { my ($order, @tags) = @_; return $order . pack($order eq 'II' ? 'vV' : 'nN', 42, 8) . ifd($order, 8, @tags) }
 
 sub xmp {
     my $properties = shift;
