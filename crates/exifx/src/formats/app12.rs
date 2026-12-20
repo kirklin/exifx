@@ -2,14 +2,15 @@
 //! Port of `APP12.pm`: the "Picture Info" segment of old cameras, and the "Ducky"
 //! segment written by Photoshop.
 
-use crate::engine::binary::{get16u, set_order, Order};
+use crate::engine::binary::{get16u, set16, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
-use crate::engine::tag::{TagId, TagInfo};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::groups;
-use crate::perl::PStr;
+use crate::perl::{PStr, Sv};
 use crate::rx;
+use rustc_hash::FxHashSet;
 
 /// Process APP12 Ducky segment. It has 5 bytes "Ducky", then multiple data blocks (all
 /// integers are big endian): 2 bytes block type (0=end, 1=Quality, 2=Comment,
@@ -93,12 +94,72 @@ fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     success
 }
 
-/// Write APP12 Ducky segment.
+/// Write APP12 Ducky segment. Returns the new data, or `None` if there is an error.
 ///
 /// @perl Image::ExifTool::APP12::WriteDucky
 fn write_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    let _ = (et, dir, table);
-    None // TODO(port): needs the functions for new values
+    let new_tags = et.get_new_tag_info_hash(&[table]);
+    let number = |id: &TagId| if let TagId::Int(n) = id { Some(*n) } else { None };
+    let mut add_tags: Vec<i64> = new_tags.keys().filter_map(number).collect();
+    add_tags.sort_unstable();
+    let data = dir.data_pt.clone();
+    let (mut pos, end) = if data.is_some() { (dir.start(), dir.start() + dir.len()) } else { (0, 0) };
+    let data = data.unwrap_or_default();
+    let mut done = FxHashSet::default();
+    let mut new_data = Vec::new();
+    set_order(Order::Big);
+    // process all data blocks in Ducky segment
+    loop {
+        let (tag, mut val) = if pos + 4 <= end {
+            let tag = get16u(&data, pos);
+            let len = get16u(&data, pos + 2);
+            pos += 4;
+            if pos + len > end {
+                et.warn("Invalid Ducky block length");
+                return None;
+            }
+            pos += len;
+            (tag, Some(data.substr(pos - len, len).into()))
+        } else {
+            let Some(tag) = add_tags.pop() else { break };
+            if done.contains(&tag) {
+                continue;
+            }
+            (tag, None)
+        };
+        done.insert(tag);
+        if let Some(info) = new_tags.get(&TagId::Int(tag)) {
+            val = new_ducky_value(et, info, val);
+        }
+        let Some(val) = val.map(|v| v.data()) else { continue }; // next if tag is being deleted
+        new_data.extend_from_slice(&set16(tag));
+        new_data.extend_from_slice(&set16(val.len() as i64));
+        new_data.extend_from_slice(&val);
+    }
+    if !new_data.is_empty() {
+        new_data.extend_from_slice(b"\0\0");
+    }
+    Some(new_data.into())
+}
+
+/// Value to write for a tag which may have a new value.
+fn new_ducky_value(et: &mut ExifTool, info: &TagRef, old: Option<Sv>) -> Option<Sv> {
+    let Some(nv) = et.get_new_value_hash(info, None) else { return old };
+    let name = info.name();
+    if let Some(val) = &old {
+        if et.is_overwriting(&nv, Some(val)) == 0 {
+            return old;
+        }
+        et.verbose_value(&format!("- Ducky:{name}"), val, "");
+    } else if !nv.is_creating() {
+        return None;
+    }
+    let val = et.get_new_value(&nv);
+    et.w.changed += 1;
+    if let Some(val) = &val {
+        et.verbose_value(&format!("+ Ducky:{name}"), val, "");
+    }
+    val
 }
 
 crate::subs! { "Image::ExifTool::APP12" =>

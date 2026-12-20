@@ -376,7 +376,8 @@ fn has(data: &[u8], text: &[u8]) -> bool {
 
 /// Quality written by GraphicConverter: "Q 80"
 fn quality(data: &[u8]) -> Option<PStr> {
-    let d = data.strip_prefix(b"Q")?.trim_ascii_start();
+    let d = data.strip_prefix(b"Q")?;
+    let d = &d[d.iter().take_while(|b| b.is_ascii_whitespace() || **b == 0x0b).count()..];
     let n = d.iter().take_while(|b| b.is_ascii_digit()).count();
     (n > 0).then(|| PStr::from(&d[..n]))
 }
