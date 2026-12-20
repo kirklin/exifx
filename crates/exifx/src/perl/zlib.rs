@@ -1129,6 +1129,56 @@ pub fn inflate(data: &[u8], wrap: Wrap) -> Option<Vec<u8>> {
     }
 }
 
+/// `IO::Uncompress::Gunzip::gunzip(\$data, \$out)`: decompress the first file in gzip data.
+/// Checksums aren't verified, and data that isn't compressed is returned as it is. The error
+/// is `$GunzipError`.
+pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    if !data.starts_with(b"\x1f\x8b") {
+        return Ok(data.into());
+    }
+    let start = gzip_header(data).map_err(|e| format!("Header Error: {e}"))?;
+    match Inflate::new(Wrap::Raw).inflate(&data[start..]) {
+        (out, Status::StreamEnd) => Ok(out),
+        (_, Status::Ok) => Err("unexpected end of file".into()),
+        (_, Status::DataError) => Err("Inflation Error: data error".into()),
+    }
+}
+
+/// Check the header of gzip data. Returns its length.
+fn gzip_header(data: &[u8]) -> Result<usize, String> {
+    let &[_, _, method, flags, _, _, _, _, _, _, ..] = data else {
+        return Err("Minimum header size is 10 bytes".into());
+    };
+    if method != 8 {
+        return Err(format!("Not Deflate (CM is {method})"));
+    }
+    if flags & 0xe0 != 0 {
+        return Err("Use of Reserved Bits in FLG field.".into());
+    }
+    let mut pos = 10;
+    let truncated = |name: &str| format!("Truncated in {name} Section");
+    if flags & 4 != 0 {
+        let len = data.get(pos..pos + 2).ok_or_else(|| truncated("FEXTRA Length"))?;
+        pos += 2 + usize::from(u16::from_le_bytes([len[0], len[1]]));
+        if pos > data.len() {
+            return Err(truncated("FEXTRA Body"));
+        }
+    }
+    for (flag, name) in [(8, "FNAME"), (16, "FCOMMENT")] {
+        if flags & flag != 0 {
+            let len = data[pos..].iter().position(|b| *b == 0).ok_or_else(|| truncated(name))?;
+            pos += len + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        pos += 2;
+        if pos > data.len() {
+            return Err(truncated("FHCRC"));
+        }
+    }
+    Ok(pos)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1214,6 +1264,35 @@ mod tests {
             let z = deflate(&sample(kind, n));
             assert_eq!((z.len(), crc32(&z, 0)), (len, crc), "{kind} {n}");
         }
+    }
+
+    #[test]
+    fn gunzip_errors() {
+        let text = sample(3, 500);
+        let packed = raw_deflate(&text);
+        let gz = [b"\x1f\x8b\x08\0\0\0\0\0\0\x03", &packed[..], &[0; 8]].concat();
+        let changed = |pos: usize, b: u8| {
+            let mut d = gz.clone();
+            d[pos] = b;
+            gunzip(&d).unwrap_err()
+        };
+        assert_eq!(gunzip(&gz).as_deref(), Ok(&text[..]));
+        assert_eq!(gunzip(&[&gz[..], b"more"].concat()).as_deref(), Ok(&text[..]));
+        assert_eq!(gunzip(&gz[..gz.len() - 8]).as_deref(), Ok(&text[..]));
+        let header = b"\x1f\x8b\x08\x1e\0\0\0\0\0\x03\x03\0abcname\0comment\0\x12\x34";
+        assert_eq!(gunzip(&[&header[..], &packed].concat()).as_deref(), Ok(&text[..]));
+        for (len, section) in [(11, "FEXTRA Length"), (14, "FEXTRA Body"), (19, "FNAME"), (27, "FCOMMENT"), (29, "FHCRC")] {
+            assert_eq!(gunzip(&header[..len]), Err(format!("Header Error: Truncated in {section} Section")));
+        }
+        for plain in [&b""[..], b"\x1f", b"plain text"] {
+            assert_eq!(gunzip(plain).as_deref(), Ok(plain));
+        }
+        assert_eq!(gunzip(&gz[..9]).unwrap_err(), "Header Error: Minimum header size is 10 bytes");
+        assert_eq!(gunzip(&gz[..100]).unwrap_err(), "unexpected end of file");
+        assert_eq!(gunzip(&gz[..10]).unwrap_err(), "unexpected end of file");
+        assert_eq!(changed(2, 7), "Header Error: Not Deflate (CM is 7)");
+        assert_eq!(changed(3, 0x20), "Header Error: Use of Reserved Bits in FLG field.");
+        assert_eq!(changed(10, 0xff), "Inflation Error: data error");
     }
 
     #[test]
