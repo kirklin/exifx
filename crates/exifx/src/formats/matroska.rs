@@ -569,7 +569,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs regular expressions"]
     fn standard_names() {
         // (names from ExifTool)
         let tests = [("ABC_DEF", "AbcDef"), ("_ABC", "Abc"), ("1_2_A", "1_2A"), ("A__B", "A_B"), ("-ab", "ab")];
