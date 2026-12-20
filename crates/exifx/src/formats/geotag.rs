@@ -636,8 +636,13 @@ fn interpolate_info(key: &str, mut v0: Sv, mut v1: Sv, f: f64) -> Sv {
     // the acute angle spans the discontinuity, so add
     // 360 degrees to the smaller angle before interpolating
     let circle = Sv::Int(360);
-    let smaller = if v0.to_num() < v1.to_num() { &mut v0 } else { &mut v1 };
-    *smaller = num::add(smaller, &circle);
+    if v0.to_num() < v1.to_num() {
+        // (ExifTool adds this twice, because "$a ? $b += 360 : $c += 360" doesn't mean what it seems
+        // to say in Perl. So the result is wrong if a track crosses the date line from east to west.)
+        v0 = num::add(&num::add(&v0, &circle), &circle);
+    } else {
+        v1 = num::add(&v1, &circle);
+    }
     let val = interpolate(&v0, &v1, f);
     // some ranges are -180 to 180, others are 0 to 360
     let max = if matches!(key, "lon" | "pitch" | "roll") { 180.0 } else { 360.0 };
