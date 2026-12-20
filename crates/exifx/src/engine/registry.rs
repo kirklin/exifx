@@ -151,6 +151,12 @@ impl ExifTool {
         }
     }
 
+    /// Call a function for a type of file or trailer by its Perl name
+    /// (`&$proc($self, $dirInfo)`). These functions don't use the table they get.
+    pub fn call_process_sub(&mut self, name: &str, dir: &mut DirInfo) -> i64 {
+        self.call_process(&find_code(name), dir, super::table::table("Extra"))
+    }
+
     /// Call a `WRITE_PROC`.
     pub fn call_write(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> Option<PStr> {
         match c {

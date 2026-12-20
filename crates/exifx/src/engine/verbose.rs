@@ -284,15 +284,6 @@ impl ExifTool {
         out.write([b"    ", label.as_bytes(), b" = '", &v, b"'", extra.as_bytes(), b"\n"].concat());
     }
 
-    /// `$self->DumpTrailer($dirInfo)`: show the data of a trailer in verbose output or in the
-    /// HTML dump, given its `raf`, `dir_name`, `data_pos` and `dir_len`. The position in the
-    /// file isn't changed.
-    ///
-    /// @perl Image::ExifTool::DumpTrailer
-    pub fn dump_trailer(&mut self, dir: &DirInfo) {
-        let _ = dir; // TODO(port)
-    }
-
     /// Is an HTML dump being made?
     pub fn is_dump(&self) -> bool {
         self.html_dump.is_some()

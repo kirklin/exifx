@@ -6,6 +6,7 @@ use super::dirinfo::{DirInfo, Parms};
 use super::table::{add_tag_to_table, get_tag_table, Table};
 use super::tag::{Conv, Groups, TagId, TagInfo, TagRef};
 use super::{addr, globals, ExifTool};
+use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::Vars;
 use crate::perl::{warn, PStr, Sv};
@@ -648,14 +649,12 @@ impl ExifTool {
         // handle sub-types which are identified by extension
         if let (Some(e), true) = (&self.file_ext, main) {
             let lookup = pdata!("Image::ExifTool::fileTypeLookup");
-            if *e != ft {
-                if let (Some(a), Some(b)) = (lookup.lookup(&ft), lookup.lookup(e)) {
-                    if let (Some(a), Some(b)) = (a.at(0), b.at(0)) {
-                        // make sure this was a root type and not another sub-type
-                        if a.bytes() == b.bytes() && (a.text() == ft || !lookup.contains(a.bytes())) {
-                            ft = e.to_text().into_owned();
-                        }
-                    }
+            // (types that are in a list are never the same)
+            let root = |t: &[u8]| lookup.lookup(t)?.at(0).filter(|n| n.kind() == Kind::Str).map(Node::bytes);
+            if let (Some(a), Some(b)) = (root(ft.as_bytes()), root(e)) {
+                // make sure this was a root type and not another sub-type
+                if *e != ft && a == b && (a == ft.as_bytes() || !lookup.contains(a)) {
+                    ft = e.to_text().into_owned();
                 }
             }
         }
