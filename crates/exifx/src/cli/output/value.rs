@@ -115,6 +115,9 @@ impl Command {
     /// and white space at the end is removed.
     pub fn one_line(&self, val: &[u8]) -> PStr {
         if !self.escape_c {
+            if !val.iter().any(u8::is_ascii_control) {
+                return trim_end(val).into();
+            }
             let out: Vec<u8> = val
                 .iter()
                 .filter(|b| **b != 0)

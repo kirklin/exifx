@@ -198,7 +198,7 @@ impl ExifTool {
     /// Find the key of a tag given by name, with optional groups.
     fn find_key(&self, tag: PStr) -> PStr {
         let exists = |k: &PStr| self.value.get(k).is_some_and(Sv::is_defined);
-        let same_name = |name: &[u8]| self.all_keys().into_iter().find(|k| k.eq_ignore_ascii_case(name));
+        let same_name = |name: &[u8]| self.first_key(|k| k.eq_ignore_ascii_case(name));
         // get specific tag key if tag has a group name
         if let Some((group, name)) = split_group(&tag) {
             let mut name = PStr::from(name);

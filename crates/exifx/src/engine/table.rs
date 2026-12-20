@@ -38,8 +38,10 @@ pub struct TagTable {
     /// All other special keys.
     special: RefCell<Vec<(PStr, Sv)>>,
     tags: RefCell<TagMap>,
-    /// Result of [`TagTable::binary_order`], until a tag is added or removed.
+    /// Results of [`TagTable::binary_order`] and [`TagTable::text_order`], until a tag is added or
+    /// removed.
     binary_order: RefCell<Option<Rc<[TagId]>>>,
+    text_order: RefCell<Option<Rc<[TagId]>>>,
     /// Tags belong to this table: `Table`, `TagID`, etc. are set in them.
     /// (Structure fields don't have these.)
     is_struct: bool,
@@ -142,6 +144,7 @@ impl TagTable {
             special: RefCell::default(),
             tags: RefCell::default(),
             binary_order: RefCell::default(),
+            text_order: RefCell::default(),
             is_struct,
         }
     }
@@ -375,6 +378,24 @@ impl TagTable {
         l
     }
 
+    /// `sort(TagTableKeys($table))`
+    pub fn text_order(&self) -> Rc<[TagId]> {
+        if let Some(l) = &*self.text_order.borrow() {
+            return l.clone();
+        }
+        let mut l = self.keys();
+        l.sort_by_cached_key(TagId::to_pstr);
+        let l: Rc<[TagId]> = l.into();
+        *self.text_order.borrow_mut() = Some(l.clone());
+        l
+    }
+
+    /// The tags have changed.
+    fn forget_order(&self) {
+        *self.binary_order.borrow_mut() = None;
+        *self.text_order.borrow_mut() = None;
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tags.borrow().is_empty()
     }
@@ -382,7 +403,7 @@ impl TagTable {
     /// `delete $$table{$tagID}`
     pub fn remove(&self, id: impl Into<TagId>) {
         if self.tags.borrow_mut().shift_remove(&id.into()).is_some() {
-            *self.binary_order.borrow_mut() = None;
+            self.forget_order();
         }
     }
 
@@ -398,7 +419,7 @@ impl TagTable {
 
     fn insert_slot(&self, id: TagId, slot: Slot) {
         if self.tags.borrow_mut().insert(id, slot).is_none() {
-            *self.binary_order.borrow_mut() = None;
+            self.forget_order();
         }
     }
 }

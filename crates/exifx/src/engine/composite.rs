@@ -98,8 +98,7 @@ impl ExifTool {
     pub fn build_composite_tags(&mut self, alt_only: bool) {
         let Some(table) = get_tag_table("Image::ExifTool::Composite") else { return };
         self.set("BuildingComposite", 1);
-        let mut tags = table.keys();
-        tags.sort_by_cached_key(TagId::to_pstr);
+        let mut tags = table.text_order();
         let mut b = Builder { alt_only, ..Builder::default() };
         for pass in 0.. {
             b.not_built = tags.iter().filter_map(|id| Some(table.info(id)?.name())).collect();
@@ -117,7 +116,7 @@ impl ExifTool {
                 }
                 b.all_built = true; // try once more, ignoring Composite Inhibit tags
             }
-            tags = deferred; // calculate deferred tags now
+            tags = deferred.into(); // calculate deferred tags now
         }
         self.delete("BuildingComposite");
     }

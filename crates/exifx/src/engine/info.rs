@@ -745,9 +745,15 @@ impl ExifTool {
     /// Keys of all tags in the order they were found (`keys %{$$self{VALUE}}`), including the
     /// few that were found without a value.
     pub fn all_keys(&self) -> Vec<PStr> {
-        let mut keys: Vec<PStr> = self.value.keys().cloned().collect();
-        keys.sort_by(|a, b| self.cmp_file_order(a, b));
-        keys
+        let order = |k: &PStr| self.file_order.get(k).copied().unwrap_or(0.0);
+        let mut keys: Vec<(f64, PStr)> = self.value.keys().map(|k| (order(k), k.clone())).collect();
+        keys.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        keys.into_iter().map(|(_, k)| k).collect()
+    }
+
+    /// The first one of these keys for which a condition is true.
+    pub fn first_key(&self, condition: impl Fn(&PStr) -> bool) -> Option<PStr> {
+        self.value.keys().filter(|k| condition(k)).min_by(|a, b| self.cmp_file_order(a, b)).cloned()
     }
 
     /// `$self->GetTagList($info, $sort, $sort2)`: sort tag keys. The order is one of

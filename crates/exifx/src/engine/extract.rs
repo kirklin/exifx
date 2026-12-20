@@ -983,7 +983,7 @@ impl ExifTool {
             // normalize case of user param to match existing tag
             if let Some(info) = table.info(name) {
                 let same = |k: &PStr| k.eq_ignore_ascii_case(&info.name());
-                if let Some(k) = self.all_keys().into_iter().find(same) {
+                if let Some(k) = self.first_key(same) {
                     info.set("Name", k);
                 }
             }
