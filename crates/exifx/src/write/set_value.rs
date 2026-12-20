@@ -733,7 +733,8 @@ impl ExifTool {
     fn check_tag(&mut self, tag: &TagRef, job: &mut Job) -> Option<Choice> {
         let table = tag.table()?;
         let own_group = truthy(tag.write_group());
-        let preferred = tag.preferred().or_else(|| table.get("PREFERRED").defined().map(|v| v.to_int())).unwrap_or(0);
+        let level = || tag.preferred().or_else(|| table.get("PREFERRED").defined().map(|v| v.to_int())).unwrap_or(0);
+        let preferred = level();
         let mut priority = 0;
         let mut write_group = None;
         if job.want.text.is_some() {
@@ -797,7 +798,9 @@ impl ExifTool {
             write_group = own_group.or_else(|| truthy(table.write_group())).unwrap_or(write_group);
         }
         let key = lower(&tag.name());
-        Some(Choice { tag: tag.clone(), key, write_group, priority, is_preferred: false, is_extra: preferred != 0 })
+        // (the level may have changed when the write package was loaded)
+        let is_extra = level() != 0;
+        Some(Choice { tag: tag.clone(), key, write_group, priority, is_preferred: false, is_extra })
     }
 
     /// Decide which of the tags with the same name are created. The others are changed only if
