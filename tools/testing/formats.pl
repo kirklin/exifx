@@ -1370,6 +1370,93 @@ sub any_jpeg {
         $jumb->(pack('H*', '40cb0c32'), 'c2pa.thumbnail.claim.jpeg', $box->('bfdb', "\0image/jpeg\0"), $box->('bidb', "\xff\xd8\xff\xdb1234"))));
 }
 
+# ---- ICC profiles --------------------------------------------------------------------------
+
+{
+    my @header = (cmm => 'appl', version => 0x02100000, class => 'mntr', space => 'RGB ', pcs => 'XYZ ', magic => 'acsp',
+        platform => 'APPL', flags => 3, maker => 'none', model => "\0\1\2\3", attr => 0xffffffff, intent => 1, creator => 'zzzz');
+    # a profile: tags in the form [ ID, type, data ], or [ ID, data ] for data without a type
+    my $profile = sub {
+        my ($set, @tags) = @_;
+        my %h = (@header, %$set);
+        my $table = pack('N', defined $h{num} ? $h{num} : scalar @tags);
+        my $pos = 132 + 12 * @tags;
+        my $data = '';
+        foreach (@tags) {
+            my ($id, @val) = @$_;
+            my $val = @val > 1 ? "$val[0]\0\0\0\0$val[1]" : $val[0];
+            $table .= pack('a4NN', $id, $pos + length $data, defined $val[2] ? $val[2] : length $val);
+            $data .= $val . "\0" x (-length($val) % 4);
+        }
+        my $size = defined $h{size} ? $h{size} : $pos + length $data;
+        my $head = pack('Na4Na4a4a4n6a4a4Na4a4N2N', $size, @h{qw(cmm version class space pcs)}, 2020, 1, 2, 3, 4, 5,
+            @h{qw(magic platform flags maker model)}, 0, $h{attr}, $h{intent});
+        $head .= pack('N3a4', 0xf6d6, 0x10000, 0xd32d, $h{creator}) . ($h{id} || "\0" x 16);
+        return $head . "\0" x (128 - length $head) . $table . $data;
+    };
+    my $fixed = sub { return pack 'N*', map { int($_ * 65536) & 0xffffffff } @_ };
+    my $utf16 = sub { return Encode::encode('UTF-16BE', shift) };
+    # text in several languages: [ language, text ]
+    my $mluc = sub {
+        my ($count, $len, @text) = @_;
+        my $pos = 16 + 12 * @text;
+        my ($table, $data) = ('', '');
+        foreach (@text) {
+            my $str = $utf16->($$_[1]);
+            $table .= pack('a4NN', $$_[0], $$_[2] || length $str, $pos + length $data);
+            $data .= $str;
+        }
+        return pack('NN', $count, $len) . $table . $data;
+    };
+    # dictionary: [ name, value ]
+    my $dict = sub {
+        my ($count, $len, @items) = @_;
+        my $pos = 16 + $len * @items;
+        my ($table, $data) = ('', '');
+        foreach (@items) {
+            my ($name, $val) = map { $utf16->($_) } @$_;
+            my $entry = pack('NNNN', length $name ? $pos + length $data : 0, length $name, length $val ? $pos + length($data) + length $name : 0, length $val);
+            $table .= $entry . "\0" x ($len - 16);
+            $data .= $name . $val;
+        }
+        return pack('NN', $count, $len) . $table . $data;
+    };
+    my @text = ([ 'enUS', 'English' ], [ 'deDE', "Gr\xfcn" ], [ 'FRca', 'autre' ], [ "\0\0\0\0", 'none' ], [ 'e-US', 'invalid' ], [ 'enUS', '' ]);
+    my @types = (
+        [ 'clro', 'clro', pack('NC*', 3, 2, 0, 255) ], [ 'targ', 'data', "\0\0\0\0some text\0more" ], [ 'calt', 'dtim', pack 'n6', 2020, 1, 2, 13, 4, 5 ],
+        [ 'chad', 'sf32', $fixed->(1.5, -1, 0, 0.25) ], [ 'tech', 'sig ', 'CRT ' ], [ 'cprt', 'text', "Copyright\0" ], [ 'desc', 'desc', pack('N/a*', "Name\0x") . "\0" x 78 ],
+        [ 'lumi', 'XYZ ', $fixed->(1, 2, 3) ], [ 'wtpt', 'XYZ ', $fixed->(1, 2, 3, 4, 5, 6, 7) ], [ 'rTRC', 'curv', "\0\0\0\0" ],
+        [ 'dmnd', 'mluc', $mluc->(6, 12, @text) ], [ 'dmdd', 'uf32', $fixed->(1.5, 65535) ], [ 'vued', 'ui32', pack 'N2', 1, 0xffffffff ],
+        [ 'devs', 'ui64', pack 'Q>2', 1, ~0 ], [ 'pseq', 'ui08', "\1\2\xff" ], [ 'meta', 'dict', $dict->(4, 16, [ 'CMF_product', 'x y' ], [ 'my key (1)', "\xe4" ], [ '', 'x' ], [ 'x', '' ]) ],
+        [ 'chrm', 'chrm', pack('nn', 3, 1) . $fixed->(0.625, 0.25, 0.25, 0.5, 0.125, 0.0625) ], [ 'meas', 'meas', pack('N', 1) . $fixed->(1, 2, 3) . pack('N3', 1, 0x10000, 2) ],
+        [ 'view', 'view', $fixed->(1, 2, 3, 4, 5, 6) . pack('N', 2) ], [ 'clrt', 'clrt', pack('N(a32n3)2', 2, 'Cyan', 1, 2, 3, 'Magenta', 4, 5, 6) ],
+        [ 'Zzz1', 'text', 'unknown' ], [ 'VARS', 'text', 'not a tag' ], [ 'cicp', 'cicp', "\1\2\3\4" ],
+    );
+    put('icc_types.icc', $profile->({}, @types));
+    put('icc_v5.icc', $profile->({ version => 0x05100000, id => pack('C16', 1 .. 16), space => 'nc12', class => 'spac', attr => 0, intent => 2 }, @types[0 .. 5]));
+    # (data of another type than usual, too short, or damaged)
+    put('icc_other_types.icc', $profile->({}, [ 'clro', 'clro', pack('NC*', 30, 2, 0, 255) ], [ 'targ', 'data', "\0\0\0\1binary" ],
+        [ 'calt', 'dtim', 'short' ], [ 'tech', 'sig ', 'CR' ], [ 'desc', 'desc', pack('N', 100) . 'Name' ], [ 'lumi', 'XYZ ', $fixed->(1, 2) ],
+        [ 'dmnd', 'mluc', "\0\0\0\1" ], [ 'dmdd', 'mluc', $mluc->(1, 8, @text[0, 1]) ], [ 'vued', 'mluc', $mluc->(9, 12, @text[0, 1]) ],
+        [ 'cprt', 'mluc', $mluc->(2, 12, $text[1], [ 'itIT', 'long', 90 ]) ], [ 'chad', 'abc' ], [ 'bkpt', '' ], [ 'wtpt', 'XYZ ' ], [ 'gamt', 'XYZ 123' ],
+        [ 'chrm', 'text', 'no numbers' ], [ 'view', 'meas', 'other' ], [ 'meas', 'ui32', '1234' ], [ 'clrt', 'mluc', $mluc->(1, 12, $text[0]) ]));
+    put('icc_dict_type.icc', $profile->({}, [ 'meta', 'tcid', $dict->(1, 16, [ 'a', 'b' ]) ]));
+    put('icc_dict_short.icc', $profile->({}, [ 'meta', 'dict', '123' ]));
+    put('icc_dict_record.icc', $profile->({}, [ 'meta', 'dict', $dict->(1, 16, [ 'a', 'b' ]) =~ s/^(....).../$1\0\0\0/sr =~ s/^(.{7})./$1\x0f/sr ]));
+    put('icc_dict_cut.icc', $profile->({}, [ 'meta', 'dict', $dict->(9, 20, [ 'a', 'b' ], [ 'c', 'd' ]) ]));
+    put('icc_dict_bad.icc', $profile->({}, [ 'meta', 'dict', $dict->(2, 24, [ 'a', 'b' ], [ 'c', 'd' ]) =~ s/^(.{8}.{24}...)./$1\x04/sr ]));
+    put('icc_dict_names.icc', $profile->({}, [ 'meta', 'dict', $dict->(9, 16, map { [ $_, 'value' ] } 'NOTES', 'GROUPS', 'PROCESS_PROC', '+', 'a  b', "a\n b", ' x', 'TABLE_NAME', 'a.b-c_d') ]));
+    put('icc_offset.icc', $profile->({ num => 24 }, @types));
+    put('icc_no_tags.icc', $profile->({ num => 0 }, $types[0]));
+    put('icc_many_tags.icc', $profile->({ num => 256 }, $types[0]));
+    put('icc_bad_length.icc', $profile->({ size => 200 }, @types));
+    put("icc_length_$_.icc", $profile->({ size => $_ }, @types)) foreach 127, 128, 131, 132, 0x80000000, 5000;
+    # in an image, where the length isn't checked before
+    my %bad = (short => $profile->({ size => 5000 }, @types), long => $profile->({}, @types[0 .. 3]) . 'more', tiny => "\0\0\0", empty => $profile->({ size => 100 }));
+    put("icc_$_.jpg", any_jpeg([ 2, "ICC_PROFILE\0\1\1$bad{$_}" ])) foreach sort keys %bad;
+    put('icc_two.jpg', any_jpeg(map { [ 2, "ICC_PROFILE\0\1\1$_" ] } $profile->({}, @types[5, 6]), $profile->({}, @types[0 .. 4])));
+}
+
 # ---- Photoshop documents -------------------------------------------------------------------
 
 {
