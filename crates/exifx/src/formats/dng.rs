@@ -749,6 +749,9 @@ fn process_adobe_mak_n(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     et.process_directory_with(&mut notes.dir, notes.sub_table, proc.as_ref());
     // extract maker notes as a block if specified
     if et.options.maker_notes.truthy() || et.is_requested(&notes.info.name().to_text()) {
+        // (including the corrections that were made while they were parsed)
+        dir.data_pt = Some(et.patches.apply(&dir.data()));
+        notes.dir.data_pt = dir.data_pt.clone();
         notes.extract_block(et, dir);
     }
     1

@@ -195,6 +195,9 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
         et.process_directory(&mut dir, table);
         // also extract as a block if necessary
         if et.options.maker_notes.truthy() || et.is_requested(&name.to_lowercase()) {
+            // (including the corrections that were made while it was parsed)
+            let data = et.patches.apply(&data);
+            dir.data_pt = Some(data.clone());
             // makernote header must be included in RebuildMakerNotes call
             dir.dir_start = Some(dir.start() - LEICA_HEADER);
             dir.dir_len = Some(dir.len() + LEICA_HEADER);

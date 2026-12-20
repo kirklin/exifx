@@ -329,3 +329,20 @@ exiftool -a -G1 -s '-DigitalFilter*' -warning a.jpg
 exiftool -v3 -o b.jpg -tagsFromFile @ '-DigitalFilter*' a.jpg -execute -a -G1 -s '-DigitalFilter*' -warning a.jpg
 exiftool -o c/ -tagsFromFile @ -all:all a.jpg b.jpg
 exiftool -a -G1 -s '-DigitalFilter*' c/a.jpg c/b.jpg
+
+### corrected-maker-notes
+# (the number of entries of FocusInfo is impossible. ExifTool corrects it in memory, and copies that)
+perl $TOOLS/tiff.pl a.dng 'II
+ifd IFD0
+0x100 int16u 4
+0x10f string OLYMPUS
+0x110 string E-M1
+0xc612 int8u 1 4 0 0
+0xc634 !undef[#adobe+#notes+#focus] @adobe
+hex adobe 41646f6265004d616b4e00000034494900001000
+hex notes 4f4c594d5055530049490300010050200700100000001e00000000000000
+hex focus 4267722c414d6f6d0000000000000105'
+exiftool -v3 -U a.dng | grep -v 'File.*Date'
+exiftool -o b.jpg -tagsFromFile a.dng -MakerNotes -Make -Model $IMAGES/Writer.jpg
+exiftool -o c.dng -all= -tagsFromFile @ -all:all -unsafe a.dng
+exiftool -b -MakerNotes a.dng > notes
