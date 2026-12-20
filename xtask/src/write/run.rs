@@ -268,7 +268,7 @@ impl<'a> Runner<'a> {
                 }
             }
         }
-        o.err = without_perl_warnings(&o.err);
+        o.err = crate::conform::without_perl_messages(&o.err, false);
         let today = Today::now();
         today.hide(&mut o.out);
         today.hide(&mut o.err);
@@ -400,21 +400,6 @@ fn date(days: u64) -> [u8; 10] {
     out
 }
 
-/// Remove warnings of Perl about the code of ExifTool, which aren't part of its messages
-/// ("Use of uninitialized value $x in addition (+) at .../Exif.pm line 123.").
-fn without_perl_warnings(err: &[u8]) -> Vec<u8> {
-    let is_warning = |l: &[u8]| {
-        let l = String::from_utf8_lossy(l);
-        let Some((start, end)) = l.rsplit_once(" line ") else { return false };
-        let in_perl = [".pm", ".pl", "exiftool"].iter().any(|f| start.ends_with(f)) || start.contains("(eval ");
-        in_perl && start.contains(" at ") && end.starts_with(|c: char| c.is_ascii_digit())
-    };
-    if !err.windows(6).any(|w| w == b" line ") {
-        return err.to_vec();
-    }
-    err.split_inclusive(|&c| c == b'\n').filter(|l| !is_warning(l)).flatten().copied().collect()
-}
-
 /// Shows how much is done.
 pub struct Progress {
     total: usize,
@@ -470,12 +455,6 @@ mod tests {
         check("x 20261222-1411-0900-0B21-B6C3E2360658", "x NEW");
         check("FF2311CF-4784-490F-9D4A-BC622420CF6C.", "NEW.");
         check("FF2311CF-4784-590F-9D4A-BC622420CF6C", "FF2311CF-4784-590F-9D4A-BC622420CF6C");
-    }
-
-    #[test]
-    fn warnings_of_perl_are_removed() {
-        let text = b"Use of uninitialized value $x at /lib/Image/ExifTool/Exif.pm line 123.\nWarning: a line 5\n";
-        assert_eq!(without_perl_warnings(text), b"Warning: a line 5\n");
     }
 
     #[test]

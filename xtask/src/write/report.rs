@@ -49,7 +49,7 @@ impl Count {
 }
 
 impl Report<'_> {
-    /// Does this test pass? (None if the result of ExifTool isn't always the same.)
+    /// Does this test pass? (None if there is no reliable result of ExifTool.)
     fn passes(&self, i: usize) -> Option<bool> {
         let k = self.known.get(&self.tests.get(i)?.key)?;
         let (text, files, _) = self.results.get(i)?.as_ref()?;
@@ -60,11 +60,13 @@ impl Report<'_> {
     pub fn print(&self, time: Duration) -> bool {
         let mut formats: BTreeMap<(&str, &str), Count> = BTreeMap::new();
         let mut types: BTreeMap<&str, Count> = BTreeMap::new();
-        let (mut passed, mut sum, mut unstable, mut crashed) = (HashSet::new(), Count::default(), 0, 0);
+        let (mut passed, mut sum, mut crashed) = (HashSet::new(), Count::default(), 0);
+        let (mut unstable, mut modules) = (0, 0);
         let (mut text_only, mut files_only) = (0, 0);
         for (i, t) in self.tests.iter().enumerate() {
             let Some(ok) = self.passes(i) else {
-                unstable += 1;
+                let needs_module = self.known.get(&t.key).is_some_and(Record::needs_module);
+                *if needs_module { &mut modules } else { &mut unstable } += 1;
                 continue;
             };
             let (Some(k), Some(Some((text, _, end)))) = (self.known.get(&t.key), self.results.get(i)) else { continue };
@@ -102,6 +104,9 @@ impl Report<'_> {
         }
         if unstable > 0 {
             println!("{unstable} tests aren't used because the result of ExifTool isn't always the same");
+        }
+        if modules > 0 {
+            println!("{modules} tests aren't used because ExifTool needs a Perl module that isn't installed");
         }
         self.save(&passed);
         self.baseline(&passed).unwrap_or(pass == total)
@@ -162,7 +167,7 @@ impl Report<'_> {
         let list: Vec<&Test> = list.into_iter().step_by(step).take(self.o.max).collect();
         let texts = match self.o.show {
             0 => vec![String::new(); list.len()],
-            n => self.run_again(&list, |_, want, got| difference(&want, &got, n)),
+            n => self.run_again(&list, |t, want, got| self.compare(t, &want, &got, n).1),
         };
         for (t, text) in list.iter().zip(texts) {
             println!("FAIL {}\n{text}", describe(t));
@@ -190,6 +195,16 @@ impl Report<'_> {
         })
     }
 
+    /// Compare the results of both programs in detail: kind of the difference and description.
+    fn compare(&self, t: &Test, want: &Outcome, got: &Outcome, max: usize) -> (String, String) {
+        let recorded = self.known.get(&t.key).is_some_and(|k| (k.text, k.files) == want.hashes());
+        if !recorded {
+            const TEXT: &str = "the result of ExifTool isn't the recorded one any more (use --refresh)";
+            return (TEXT.into(), format!("    {TEXT}\n"));
+        }
+        (kind_of_difference(want, got), difference(want, got, max))
+    }
+
     /// Group the failures by the kind of the difference, with an example for each.
     fn groups(&self, failed: &[&Test]) {
         // (running ExifTool again for all of them would take too long)
@@ -197,7 +212,7 @@ impl Report<'_> {
         let step = failed.len().div_ceil(most).max(1);
         let some: Vec<&Test> = failed.iter().step_by(step).copied().collect();
         let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-        let kinds = self.run_again(&some, |_, want, got| (kind_of_difference(&want, &got), difference(&want, &got, 4)));
+        let kinds = self.run_again(&some, |t, want, got| self.compare(t, &want, &got, 4));
         for (i, (kind, _)) in kinds.iter().enumerate() {
             groups.entry(kind.clone()).or_default().push(i);
         }

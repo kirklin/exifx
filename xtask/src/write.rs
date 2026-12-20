@@ -51,9 +51,9 @@ from the list of failures (\"#1a2b3c4d\").
       --reference      only get the results of ExifTool (and print them with --view)
       --refresh        run ExifTool again for the selected tests
       --list WHAT      only list the tests for which the result of ExifTool is \"unstable\" (not
-                       always the same) or \"alone\" (depends on the commands before it), or the
-                       tags that are \"unwritten\" (not changed by any test) or \"missing\" (there
-                       is no file for them)
+                       always the same), \"alone\" (depends on the commands before it) or \"module\"
+                       (a Perl module isn't installed), or the tags that are \"unwritten\" (not
+                       changed by any test) or \"missing\" (there is no file for them)
 
 The tests and the results of ExifTool are kept in the directory given by the environment
 variable EXIFX_CONFORM, or in target/conform.";
@@ -376,7 +376,7 @@ fn collect<'a>(o: &Opts, texts: &'a [(String, String)], sources: &Sources) -> (V
 // running the program to test
 
 /// Checksums of the results, with the reason if the program ended. None for tests that aren't
-/// used because the result of ExifTool isn't always the same.
+/// used because there is no reliable result of ExifTool.
 type Results = Vec<Option<(u64, u64, Option<String>)>>;
 
 fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, program: &Path) -> Results {
@@ -390,7 +390,7 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
         let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
         let range = b * block..((b + 1) * block).min(tests.len());
         let run = |t: &Test| {
-            let k = known.get(&t.key).filter(|k| k.is_stable())?;
+            let k = known.get(&t.key).filter(|k| k.is_usable())?;
             let r = runner.run(t, t.is_alone() || k.is_alone());
             let (text, files) = r.hashes();
             Some((text, files, r.end))

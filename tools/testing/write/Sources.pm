@@ -260,6 +260,8 @@ sub simple_types {
     save("$dir/min.ps", "%!PS-Adobe-3.0\n%%Title: Old title\n%%EndComments\n0 0 moveto\nshowpage\n%%EOF\n");
     save("$dir/min.eps", "%!PS-Adobe-3.0 EPSF-3.0\r%%BoundingBox: 0 0 10 10\r%%EndComments\r%%EndProlog\r"
         . "0 0 moveto\rshowpage\r%%Trailer\r%%EOF\r");
+    save("$dir/min.jxl", "\0\0\0\x0cJXL \x0d\x0a\x87\x0a" . atom('ftyp', "jxl \0\0\0\0jxl ")
+        . atom('jxlc', load('images/JXL.jxl')));
     save("$dir/min.gif", "GIF89a\1\0\1\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\1\0\1\0\0\x02\x02\x44\1\0\x3b");
     save("$dir/87a.gif", "GIF87a\1\0\1\0\x80\0\0\0\0\0\xff\xff\xff\x2c\0\0\0\0\1\0\1\0\0\x02\x02\x44\1\0\x3b");
     # RIFF
@@ -380,7 +382,7 @@ sub with_metadata {
         [ 'rich.gif', 'min.gif', @xmp, @icc, '-Comment=A comment' ],
         [ 'rich.webp', 'lossy.webp', @exif, @xmp, @icc ],
         [ 'rich.jp2', 'images/Jpeg2000.jp2', @exif, @iptc, @xmp ],
-        [ 'rich.jxl', 'images/JXL2.jxl', @exif, @xmp ],
+        [ 'rich.jxl', 'min.jxl', @exif, @xmp ],
         [ 'rich.flif', 'images/FLIF.flif', @exif, @xmp, @icc ],
         [ 'rich.psd', 'min.psd', @exif, @iptc, @xmp, @photoshop, @icc ],
         [ 'rich.psb', 'min.psb', @exif, @iptc, @xmp, @photoshop, @icc ],

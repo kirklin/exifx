@@ -148,7 +148,7 @@ const PERL_WARNINGS: [&str; 14] = [
 
 /// Remove these warnings from the standard error, and the place in the code that Perl adds to
 /// other messages. Warnings without a place are only removed if `all` is set.
-fn without_perl_messages(err: &[u8], all: bool) -> Vec<u8> {
+pub fn without_perl_messages(err: &[u8], all: bool) -> Vec<u8> {
     let is_warning = |d: &[u8]| PERL_WARNINGS.iter().any(|w| d.starts_with(w.as_bytes()));
     let mut out = Vec::with_capacity(err.len());
     for line in err.split_inclusive(|b| *b == b'\n') {
@@ -177,7 +177,8 @@ fn without_place(line: &[u8]) -> Option<&[u8]> {
     };
     let (rest, number) = before(place, b" line ")?;
     let (msg, file) = before(rest, b" at ")?;
-    let is_code = [&b".pm"[..], b".pl", b"exiftool"].iter().any(|e| file.ends_with(e));
+    let is_code =
+        file.starts_with(b"(eval ") || [&b".pm"[..], b".pl", b"exiftool"].iter().any(|e| file.ends_with(e));
     (is_number(number) && is_code).then_some(msg)
 }
 

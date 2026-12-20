@@ -25,7 +25,7 @@ my @main = (
     qw(
         src/min.png src/text.png src/rich.png images/PNG.png src/rich.mng src/rich.jng src/min.gif src/87a.gif
         src/rich.gif images/GIF.gif src/lossy.webp src/lossless.webp src/rich.webp images/RIFF.webp
-        images/Jpeg2000.jp2 src/rich.jp2 images/JXL.jxl images/JXL2.jxl src/rich.jxl images/FLIF.flif src/rich.flif
+        images/Jpeg2000.jp2 src/rich.jp2 images/JXL.jxl src/min.jxl src/rich.jxl images/FLIF.flif src/rich.flif
         images/PPM.ppm src/min.pgm src/min.pbm src/rich.ppm src/min.psd src/rich.psd src/min.psb
         images/Photoshop.psd),
     # videos and related

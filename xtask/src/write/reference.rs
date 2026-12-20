@@ -25,11 +25,20 @@ const UNSTABLE: u64 = 1;
 const ALONE: u64 = 2;
 /// A file was written that isn't just a copy.
 const WRITTEN: u64 = 4;
+/// A Perl module isn't installed that ExifTool needs for this.
+const MODULE: u64 = 8;
 
 impl Record {
     fn new(o: &Outcome, flags: u64) -> Record {
         let (text, files) = o.hashes();
-        Record { text, files, flags: flags | if o.is_written() { WRITTEN } else { 0 } }
+        let flag = |is_set, flag| if is_set { flag } else { 0 };
+        Record { text, files, flags: flags | flag(o.is_written(), WRITTEN) | flag(needs_module(o), MODULE) }
+    }
+
+    /// Can this be compared? exifx has the functions of all optional modules, so it gives another
+    /// result where one is missing.
+    pub fn is_usable(&self) -> bool {
+        self.flags & (UNSTABLE | MODULE) == 0
     }
 
     /// Is the result always the same?
@@ -42,10 +51,23 @@ impl Record {
         self.flags & ALONE != 0
     }
 
+    /// Is a Perl module missing that ExifTool needs?
+    pub fn needs_module(&self) -> bool {
+        self.flags & MODULE != 0
+    }
+
     /// Was a file written?
     pub fn is_written(&self) -> bool {
         self.flags & WRITTEN != 0
     }
+}
+
+/// Is there a message such as "Install IO::Uncompress::Brotli to decode ..."?
+fn needs_module(o: &Outcome) -> bool {
+    [&o.out, &o.err].iter().any(|text| {
+        let text = String::from_utf8_lossy(text);
+        text.split("Install ").skip(1).any(|s| s.split(' ').next().is_some_and(|w| w.contains("::")))
+    })
 }
 
 /// Results of ExifTool by the key of the test. The file is only extended, so that several
@@ -211,9 +233,11 @@ pub fn summary(tests: &[Test], known: &HashMap<u64, Record>, missing: usize) {
         println!("{written} of {all} tags are written by at least one of them, {missing} others have no file");
     }
     println!(
-        "{} results depend on other commands of the same process, {} are different each time",
+        "{} results depend on other commands of the same process, {} are different each time, and for {} ExifTool \
+         needs a Perl module that isn't installed",
         count(|r| r.is_alone() && r.is_stable()),
-        count(|r| !r.is_stable())
+        count(|r| !r.is_stable()),
+        count(Record::needs_module)
     );
 }
 
@@ -228,7 +252,11 @@ pub fn list(what: &str, tests: &[Test], known: &HashMap<u64, Record>) {
         }
         return;
     }
-    let wanted = |r: &Record| if what == "unstable" { !r.is_stable() } else { r.is_alone() };
+    let wanted = |r: &Record| match what {
+        "unstable" => !r.is_stable(),
+        "module" => r.needs_module(),
+        _ => r.is_alone(),
+    };
     for t in tests.iter().filter(|t| known.get(&t.key).is_none_or(wanted)) {
         println!("#{:08x} {} ({}): {}", t.key >> 32, t.name, t.file_type, command_line(t));
     }
