@@ -163,6 +163,6 @@ ln -s "$PWD/d/sub/../a.jpg" g.jpg
 p='${filepath;s(.*/(work|perl|exifx|[^/]*)(?=/(d|e|f|g|l|nofile)))()}'
 exiftool -p "$p" d/a.jpg e/a.jpg e/../d/./a.jpg f.jpg g.jpg d//a.jpg d/sub/..//a.jpg
 printf 'SourceFile,Title\ne/a.jpg,x\nd/l,y\nnofile,z\nnodir/a,z\nnodir/,z\nloop,z\n' >x.csv
-exiftool -v2 -csv=x.csv g.jpg | sed "s(full path: '.*/\(d/\)*(full path: '\1(" | sort
+exiftool -v2 -csv=x.csv g.jpg | sed "s|full path: '.*/\(d/\)*|full path: '\1|" | sort
 exiftool -title -s3 d/a.jpg
 exiftool -v3 -o new.mie nodir/ | grep Path
