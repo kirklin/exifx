@@ -124,18 +124,20 @@ fn text_order(v: &Sv) -> TextOrder {
 
 /// `$self->Decode($val, $from, $fromOrder, $to, $toOrder)`, or without an object
 fn decode(et: &mut ExifTool, a: &[Sv]) -> Sv {
-    let val = arg(a, 1);
-    if val.is_undef() {
-        return val;
+    let original = arg(a, 1);
+    if original.is_undef() {
+        return original;
     }
-    let val = val.to_pstr();
+    let val = original.to_pstr();
     let (from, to) = (opt_text(a, 2), opt_text(a, 4));
     let (from_order, to_order) = (text_order(&arg(a, 3)), text_order(&arg(a, 5)));
-    if arg(a, 0).truthy() {
-        et.decode_to(&val, from.as_deref(), from_order, to.as_deref(), to_order).into()
+    let converted = if arg(a, 0).truthy() {
+        et.decode_to(&val, from.as_deref(), from_order, to.as_deref(), to_order)
     } else {
-        charset::convert(&val, &from.unwrap_or_default(), from_order, &to.unwrap_or_default(), to_order).into()
-    }
+        charset::convert(&val, &from.unwrap_or_default(), from_order, &to.unwrap_or_default(), to_order)
+    };
+    // (a reference to binary data stays one)
+    if original.is_ref() && converted == val { original } else { converted.into() }
 }
 
 // ---- reading files ----------------------------------------------------------------------

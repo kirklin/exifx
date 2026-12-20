@@ -9,7 +9,7 @@ use super::ExifTool;
 use crate::perl::num::{self, fmt_f, numify_named, warn_undef, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::time::Tm;
-use crate::perl::{die, HashRef, PStr, Sv};
+use crate::perl::{die, not_a_reference, HashRef, PStr, Sv};
 use crate::psprintf;
 
 pub use super::table::{make_description, make_tag_name};
@@ -406,6 +406,9 @@ fn text_arg(args: &[Sv], i: usize, name: &str) -> PStr {
 /// `$self->ValidateImage(\$val, $tag)`, which returns the reference if the image is valid.
 fn validate_image_sub(et: &mut ExifTool, args: &[Sv]) -> Sv {
     let image = arg(args, 1);
+    if !matches!(image, Sv::Ref(_)) {
+        return die(not_a_reference(&image, "a SCALAR"));
+    }
     if image.is_unreadable() {
         ["string eq", "pattern match (m//)", "substitution (s///)"].into_iter().for_each(warn_undef);
     }

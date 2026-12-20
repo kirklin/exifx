@@ -462,8 +462,9 @@ pub fn warn_undef_var(name: &str, op: &str) {
     }
 }
 
-fn warn_not_numeric(s: &[u8], op: &str) {
-    if super::symtab::warnings_enabled() {
+fn warn_not_numeric(s: &PStr, op: &str) {
+    // (Perl keeps the number together with the string)
+    if super::symtab::warnings_enabled() && !super::interp::was_used_as_number(s) {
         let mut msg = b"Argument \"".to_vec();
         msg.extend_from_slice(&displayed(s));
         msg.extend_from_slice(format!("\" isn't numeric in {op}\n").as_bytes());

@@ -45,6 +45,12 @@ pub(in crate::perl) fn remember_numeric(s: PStr) {
     remember(s, None);
 }
 
+/// Has this string been used as a number before (see [`remember_numeric`])?
+pub(in crate::perl) fn was_used_as_number(s: &PStr) -> bool {
+    // (the result of a comparison is an empty string with the value 0)
+    Sv::is_false_string(s) || NOT_NUMBERS.with_borrow(|l| l.addresses.contains_key(&address(s)))
+}
+
 /// Same for a string whose number is a different one than the text says.
 pub(super) fn remember_number_of(s: PStr, number: Sv) {
     remember(s, Some(number));
@@ -224,17 +230,29 @@ impl Interp<'_> {
                 }
                 self.not_a_number(s, Some(e), op)
             }
+            Sv::Str(s) => {
+                if num::special_text(s).is_some() {
+                    self.remember_special(s, e);
+                }
+                Ok(())
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// Remember that the text "inf" or "nan" has been used as a number, which changes its value for
+    /// operators that work on bits.
+    pub(super) fn remember_special(&mut self, s: &PStr, e: &Expr) {
+        if super::calls::is_variable(e) && !self.used_as_number(s) {
+            let place = self.place(e).ok();
+            self.remember_number(s, place);
         }
     }
 
     /// Has this string been used as a number before (see [`remember_numeric`])?
     pub(super) fn used_as_number(&self, s: &PStr) -> bool {
         let is_it = |o: &PStr| o.as_ptr() == s.as_ptr() && o.len() == s.len();
-        // (the result of a comparison is an empty string with the value 0)
-        Sv::is_false_string(s)
-            || self.not_numbers.iter().any(is_it)
-            || NOT_NUMBERS.with_borrow(|l| l.addresses.contains_key(&address(s)))
+        self.not_numbers.iter().any(is_it) || was_used_as_number(s)
     }
 
     /// The number of a string that isn't the one at the start of its text (see [`remember_number_of`]).
@@ -260,10 +278,24 @@ impl Interp<'_> {
         if !self.line.warnings.allow(warnings::NUMERIC) {
             return Ok(());
         }
-        let place = e.filter(|e| super::calls::is_variable(e)).and_then(|e| self.place(e).ok());
+        let place = e.and_then(|e| self.source_of(s, e));
         self.remember_number(s, place);
         let msg = [b"Argument \"", &num::displayed(s)[..], b"\" isn't numeric in ", op.as_bytes()].concat();
         self.warn(msg)
+    }
+
+    /// The variable that an operand comes from, which may be one of several in a condition.
+    fn source_of(&mut self, s: &PStr, e: &Expr) -> Option<Place> {
+        match e {
+            Expr::Cond(b) => self.source_of(s, &b.1).or_else(|| self.source_of(s, &b.2)),
+            Expr::Logic(_, l) => l.iter().rev().find_map(|e| self.source_of(s, e)),
+            e if super::calls::is_variable(e) => {
+                let place = self.place(e).ok()?;
+                let is_it = |v: Sv| matches!(v, Sv::Str(now) if now.as_ptr() == s.as_ptr() && now.len() == s.len());
+                self.load(&place).is_ok_and(is_it).then_some(place)
+            }
+            _ => None,
+        }
     }
 
     /// Make sure that there is only one warning for the value of a variable. Other variables that

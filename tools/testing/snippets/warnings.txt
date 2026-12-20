@@ -232,3 +232,21 @@ use warnings; my $r = {}; my @a; $$r{a} = "x$a[0]"; $$r{a}
 use warnings; my $r = {}; my @a; $$r{a} = $a[0] . "x" . $a[1]; $$r{a}
 ----
 use warnings; my $r = {}; my @a; $$r{a} = "$a[0]"; $$r{a}
+----
+# a variable that is used as a number by a later argument, or in a condition
+my $x = "5 m"; sprintf("%d %d", $x, $x * 2)
+----
+my @v = ("abc", 3); my $n = $v[1] * ($v[0] ? $v[0] : 1); $n + $v[0]
+----
+my $x = "5 m"; my $n = 2 * ($x || 1); $n + $x
+----
+# infinity has no bits, unless it was used as a number before
+my $x = "inf"; my $n = $x & 3; $n . " " . ($x & 3)
+----
+my $x = "inf"; $x > 0 and $x & 7
+----
+my $x = "-inf"; my $n = $x & 1; $n . " " . ($x >> 60)
+----
+my $x = "nan"; my $n = $x | 0; $n . " " . ($x | 0)
+----
+require Image::ExifTool::Canon; my $x = "4 x"; $x > 1 and Image::ExifTool::Canon::CanonEv($x)

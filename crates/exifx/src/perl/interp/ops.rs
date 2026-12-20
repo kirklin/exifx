@@ -174,6 +174,11 @@ impl Interp<'_> {
         }
         let (left, right);
         let (mut x, mut y) = (x, y);
+        let (left_bits, right_bits);
+        if matches!(op, BitAnd | BitOr | BitXor | Shl | Shr) {
+            (left_bits, right_bits) = (self.special_bits(x, a), self.special_bits(y, b));
+            (x, y) = (left_bits.as_ref().unwrap_or(x), right_bits.as_ref().unwrap_or(y));
+        }
         if !is_number(y) {
             self.check_operand(y, b, op.desc(), &[a, b])?;
             right = self.number_of_text(y);
@@ -206,6 +211,16 @@ impl Interp<'_> {
             BitAnd | BitOr | BitXor => num::bitop(bit_char(op), &x.numify(), &y.numify()),
             _ => compare_result(op, num::cmp(x, y)),
         })
+    }
+
+    /// The value of the text "inf" or "nan" for an operator that works on bits: it is 0 the first time
+    /// that the text is used as a number. After that, Perl has stored the floating point number with it.
+    fn special_bits(&mut self, v: &Sv, e: &Expr) -> Option<Sv> {
+        let Sv::Str(s) = v else { return None };
+        num::special_text(s)?;
+        let is_first = !self.used_as_number(s);
+        self.remember_special(s, e);
+        Some(if is_first { Sv::Int(0) } else { Sv::uint(num::to_uv_again(v)) })
     }
 
     /// Warn about undefined operands of an operator for strings.
@@ -644,10 +659,32 @@ mod tests {
                 r#"atan2("a", "b")"#,
                 "0 | Argument \"b\" isn't numeric in atan2 | Argument \"a\" isn't numeric in atan2",
             ),
+            // (a variable is used as a number by a later argument)
+            (
+                r#"my $x = "5 m"; sprintf("%d %d", $x, $x * 2)"#,
+                "5 10 | Argument \"5 m\" isn't numeric in multiplication (*)",
+            ),
+            // (it doesn't matter that the variable is part of a condition)
+            (
+                r#"my @v = ("abc", 3); my $n = $v[1] * ($v[0] ? $v[0] : 1); $n + $v[0]"#,
+                "0 | Argument \"abc\" isn't numeric in multiplication (*)",
+            ),
+            (
+                r#"my $x = "5 m"; my $n = 2 * ($x || 1); $n + $x"#,
+                "15 | Argument \"5 m\" isn't numeric in multiplication (*)",
+            ),
+            // (infinity has no bits, unless it was used as a number before)
+            (r#"my $x = "inf"; my $n = $x & 3; $n . " " . ($x & 3)"#, "0 3"),
+            (r#"my $x = "inf"; $x > 0 and $x & 7"#, "7"),
+            (r#"my $x = "-inf"; my $n = $x & 1; $n . " " . ($x >> 60)"#, "0 8"),
             // a function that isn't Perl code
             (
                 r#"require Image::ExifTool::Canon; Image::ExifTool::Canon::CanonEv("4 x")"#,
                 "0.125 | Argument \"4 x\" isn't numeric in numeric lt (<)",
+            ),
+            (
+                r#"require Image::ExifTool::Canon; my $x = "4 x"; $x > 1 and Image::ExifTool::Canon::CanonEv($x)"#,
+                "0.125 | Argument \"4 x\" isn't numeric in numeric gt (>)",
             ),
         ] {
             let code = format!(
