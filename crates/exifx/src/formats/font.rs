@@ -10,6 +10,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{get_lang_info, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
+use crate::formats::postscript::get_input_record_separator;
 use crate::perl::{tr, PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
@@ -248,27 +249,12 @@ fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
     1
 }
 
-/// Line separator of a file, or an empty string if there is none.
-// TODO(port): use PostScript::GetInputRecordSeparator
-fn record_separator(raf: &Raf) -> &'static [u8] {
-    let pos = raf.tell();
-    let data = raf.read(256);
-    raf.seek(pos, 0);
-    let find = |b: u8| data.iter().position(|&x| x == b).map_or(999, |i| i as i64 + 1);
-    match find(b'\n') - find(b'\r') {
-        1 => b"\r\n",
-        -1 => b"\n\r",
-        0 => b"",
-        n if n > 0 => b"\r",
-        _ => b"\n",
-    }
-}
-
 /// Read information from an Adobe Font Metrics file (AFM, ACFM, AMFM) (ref 6).
 ///
 /// @perl Image::ExifTool::Font::ProcessAFM
 fn process_afm(et: &mut ExifTool, raf: &Raf) -> i64 {
-    let separator = record_separator(raf);
+    // (everything is one line if there are no line breaks at the beginning)
+    let separator = get_input_record_separator(raf).unwrap_or_default();
     let line = raf.read_line_sep(separator).unwrap_or_default();
     let Some(c) = rx!(r"^Start(Comp|Master)?FontMetrics\s+\d+").captures(&line) else { return 0 };
     let file_type = match c.get(1) {
