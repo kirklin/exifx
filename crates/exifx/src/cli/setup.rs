@@ -9,7 +9,7 @@ use super::read::image_info;
 use super::state::*;
 use crate::engine::files::Mode;
 use crate::engine::out::OutFile;
-use crate::engine::{convert, filetype, ExifTool};
+use crate::engine::{convert, filetype, table, ExifTool};
 use crate::perl::{num, PStr, Sv};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -222,6 +222,9 @@ impl Command {
         }
         // (this may also be set by the API option)
         self.structured = et.option("Struct").truthy();
+        if self.structured {
+            table::require("Image/ExifTool/XMPStruct.pl");
+        }
     }
 
     /// Set up for RDF/XML, JSON and PHP output formats.

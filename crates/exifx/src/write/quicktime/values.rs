@@ -23,7 +23,8 @@ pub fn print_inv_gps_coordinates(val: &PStr) -> Option<PStr> {
         let mut out = vec![to_degrees(&v[0], true, None).to_pstr(), to_degrees(&v[1], true, None).to_pstr()];
         if let Some(alt) = v.get(2) {
             let below = rx!(r"below"; "i").is_match(alt);
-            let alt = to_float(&Sv::Str(alt.clone()));
+            // (without a number, the warning is the reason why the value isn't accepted)
+            let alt = num::numify_warn(&to_float(&Sv::Str(alt.clone())), "multiplication (*)");
             out.push(num::mul(&alt, &Sv::Int(if below { -1 } else { 1 })).to_pstr());
         }
         return Some(out.join(&b' ').into());

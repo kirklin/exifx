@@ -25,7 +25,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
-use crate::engine::table::{get_tag_table, require, table, Entry, Table};
+use crate::engine::table::{get_tag_table, require, sub_dir_table, table, Entry, Table};
 use crate::engine::tag::{code_from_sv, SubDir, TagId, TagRef};
 use crate::engine::{ExifTool, FxIndexMap};
 use crate::formats::quicktime::convert::{get_lang_code, printable_tag_id, quicktime_format, unpack_lang};
@@ -888,7 +888,7 @@ impl Atoms {
             et.set("MediaType", ""); // init media type for this track
             et.qt.writing.assumed_data_ref = false;
         }
-        let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { return Edited::Keep };
+        let sub_table = sub_dir_table(sub);
         let name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or_else(|| info.name());
         let (start, local_base) = sub_dir_base(et, sub);
         let mut base = self.dir_base + self.raf.tell() - atom.size;

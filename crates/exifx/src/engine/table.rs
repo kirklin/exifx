@@ -876,6 +876,12 @@ pub fn get_tag_table(name: impl AsRef<[u8]>) -> Option<Table> {
     Some(table)
 }
 
+/// Table of a sub-directory. If there is no such table because its file isn't loaded, this is an
+/// empty one without a name: ExifTool uses the undefined value as a hash, which creates it.
+pub fn sub_dir_table(sub: &SubDir) -> Table {
+    sub.tag_table.as_ref().and_then(get_tag_table).unwrap_or_else(|| Table::new(""))
+}
+
 fn load_table(name: &str) -> Option<Table> {
     if !PStr::from(name).truthy() {
         return None;

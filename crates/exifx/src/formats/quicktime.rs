@@ -22,7 +22,7 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, get_tag_table, require, table, Table};
+use crate::engine::table::{add_tag_to_table, require, sub_dir_table, table, Table};
 use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
@@ -886,9 +886,8 @@ impl Atoms {
             let mut dir = DirInfo::from_raf(&self.raf).with("DirEnd", seek_to);
             dir.dir_name = Some(info.name());
             dir.dir_id = Some(Sv::Str(self.tag.clone()));
-            if let Some(table) = sub.tag_table.as_ref().and_then(get_tag_table) {
-                et.process_directory_with(&mut dir, table, sub_dir_proc(&sub, table).as_ref());
-            }
+            let table = sub_dir_table(&sub);
+            et.process_directory_with(&mut dir, table, sub_dir_proc(&sub, table).as_ref());
             self.raf.seek(seek_to, 0);
         }
         if self.size != 0 && !(self.raf.seek(seek_to - 1, 0) && self.raf.read(1).len() == 1) {
@@ -1114,16 +1113,15 @@ impl Atoms {
             self.track += 1;
             et.set_group1 = Some(format!("Track{}", self.track).into());
         }
-        if let Some(table) = sub.tag_table.as_ref().and_then(get_tag_table) {
-            let proc = sub_dir_proc(sub, table);
-            if self.size > start {
-                // delay processing of ipco box until after all other boxes
-                if self.tag == "ipco" && !et.qt.is_item_property {
-                    et.qt.item_properties = Some((dir, table, proc));
-                    et.vprint(0, format!("{}[Process ipco box later]", et.indent));
-                } else if self.fast < 2 || info.maker_notes().unwrap_or(0) == 0 {
-                    et.process_directory_with(&mut dir, table, proc.as_ref());
-                }
+        let table = sub_dir_table(sub);
+        let proc = sub_dir_proc(sub, table);
+        if self.size > start {
+            // delay processing of ipco box until after all other boxes
+            if self.tag == "ipco" && !et.qt.is_item_property {
+                et.qt.item_properties = Some((dir, table, proc));
+                et.vprint(0, format!("{}[Process ipco box later]", et.indent));
+            } else if self.fast < 2 || info.maker_notes().unwrap_or(0) == 0 {
+                et.process_directory_with(&mut dir, table, proc.as_ref());
             }
         }
         if self.tag == "stbl" {
