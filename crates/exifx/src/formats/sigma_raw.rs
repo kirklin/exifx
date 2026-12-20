@@ -9,9 +9,9 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, make_description, ta
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::pcat;
 use crate::perl::{PStr, Sv};
 use crate::write::writer::copy_block;
+use crate::{pcat, rx};
 
 /// Header of an image section with a JPEG preview (version 2.0, type 2, format 18)
 const JPEG_SECTION: &[u8] = b"SECi\0\0\x02\0\x02\0\0\0\x12\0\0\0";
@@ -92,8 +92,7 @@ fn process_x3f_properties(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> 
         }
         let id = extract_unicode_string(et, &chars, name_pos);
         let val = extract_unicode_string(et, &chars, val_pos);
-        let is_word = !id.is_empty() && id.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_');
-        if !tags.contains(&id) && et.unknown() != 0 && is_word {
+        if !tags.contains(&id) && et.unknown() != 0 && rx!(r"^\w+$").is_match(&id) {
             let tag = TagInfo::new(format!("SigmaRaw_{id}"));
             tag.set_description(make_description(b"SigmaRaw", Some(&id)));
             tag.set("Unknown", 1);
@@ -359,7 +358,7 @@ fn write_image_section(et: &mut ExifTool, raf: &Raf, out: &OutFile, len: i64) ->
     // write new data if anything changed, otherwise copy old image
     let data = if et.w.changed != 0 {
         // trim off any extra null bytes (since section length includes padding -- silly Sigma)
-        new.slice(..new.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1))
+        new.trim_nulls()
     } else {
         data
     };

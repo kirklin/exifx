@@ -7,6 +7,19 @@ exiftool -o b/ -v2 -Artist=x -GPSLatitude=10 -GPSLatitudeRef=N i/CanonRaw.cr2 i/
 exiftool -o c/ -Artist='A. Nonymous' -ISO=100 i/FujiFilm.raf i/CanonRaw.cr3 i/CanonRaw.crw i/Sigma.x3f i/SigmaDP2.x3f
 rm i
 
+### sigma-line-ends
+# a newline at the end of the name of a property, and after the null bytes that follow the preview
+perl -0777 -ne 's/A\0P\0E\0R\0T\0U\0R\0E\0\0/A\0P\0E\0R\0T\0U\0R\0\n\0\0/; print' $IMAGES/SigmaDP2.x3f > a.x3f
+exiftool -u -a -G1 -s -SigmaRaw:all a.x3f
+perl -0777 -ne '
+    my $dir = unpack "V", substr($_, -4);
+    my ($pos, $len) = unpack "V2", substr($_, $dir + 12);
+    my $image = substr($_, $pos, $len) . "\0\0\0\n";
+    substr($_, $dir + 12, 8) = pack "V2", $dir, length $image;
+    print substr($_, 0, $dir), $image, substr($_, $dir, -4), pack "V", $dir + length $image;
+' $IMAGES/SigmaDP2.x3f > b.x3f
+exiftool -o c.x3f -Artist=me b.x3f
+
 ### nikon
 ln -s "$IMAGES" i
 exiftool -o a.nef -Artist=x i/Nikon.nef
