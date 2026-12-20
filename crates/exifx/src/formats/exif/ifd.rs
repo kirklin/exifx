@@ -25,6 +25,7 @@ use crate::perl::regex::split_words;
 use crate::perl::{num, warn, PStr, Sv};
 use crate::rx;
 use crate::write::exif::{add_image_data_hash, get_off_list, rebuild_maker_notes, validate_ifd};
+use crate::write::state::LeicaTrailer;
 use std::rc::Rc;
 
 /// Values that are kept while reading an IFD, for checking or hashing the image data.
@@ -896,8 +897,14 @@ impl Ifd {
                 if et.options.fast_scan.truthy() {
                     et.warn("Ignored Leica MakerNote trailer");
                 } else {
-                    let trailer = [("TagInfo", Sv::from(t)), ("Offset", pos.into()), ("Size", e.size.into())];
-                    et.set("LeicaTrailer", Sv::hash(trailer.into_iter().map(|(k, v)| (k.into(), v)).collect()));
+                    et.w.leica_trailer = Some(LeicaTrailer {
+                        tag_info: Some(t.clone()),
+                        offset: pos,
+                        size: e.size,
+                        trail_pos: None,
+                        trail_len: None,
+                        fixup: Default::default(),
+                    });
                 }
             }
             _ => {

@@ -336,7 +336,7 @@ impl Reader {
             et.set("SkipData", Sv::list(std::mem::take(&mut self.skip)));
         }
         // extract the EXIF information (it is in standard TIFF format)
-        if et.tiff_segment(&mut dir, table("Exif::Main")) == 0 {
+        if et.process_tiff(&mut dir, Some(table("Exif::Main"))) == 0 {
             et.warn("Malformed APP1 EXIF segment");
         }
         // scan for Vivo HiddenData if necessary
@@ -429,7 +429,7 @@ impl Reader {
                 dir.multi = Some(1); // the MP Attribute IFD will be MPF1
                 self.dump_headers(et, app, "MPF", 4);
                 // extract the MPF information (it is in standard TIFF format)
-                et.tiff_segment(&mut dir, table("MPF::Main"));
+                et.process_tiff(&mut dir, Some(table("MPF::Main")));
                 None // (was dumped already)
             }
             Some(AppType::InfiRayVersion) => {
@@ -520,13 +520,13 @@ impl Reader {
         let report = match app.identify() {
             Some(AppType::KodakMeta) => {
                 self.dump_long_header(et, app, "Meta");
-                et.tiff_segment(&mut app.dir_at(6, Some(6)), table("Kodak::Meta"));
+                et.process_tiff(&mut app.dir_at(6, Some(6)), Some(table("Kodak::Meta")));
                 None // (was dumped already)
             }
             Some(AppType::Stim) => {
                 self.dump_headers(et, app, "Stim", 5);
                 // extract the Stim information (it is in standard TIFF format)
-                et.tiff_segment(&mut app.dir_at(6, Some(6)), table("Stim::Main"));
+                et.process_tiff(&mut app.dir_at(6, Some(6)), Some(table("Stim::Main")));
                 None // (was dumped already)
             }
             Some(AppType::Jps) => {
@@ -680,7 +680,7 @@ impl Reader {
         match app.identify() {
             Some(AppType::Eppim) => {
                 self.dump_long_header(et, app, "EPPIM");
-                et.tiff_segment(&mut app.dir_at(6, Some(6)), table("JPEG::EPPIM"));
+                et.process_tiff(&mut app.dir_at(6, Some(6)), Some(table("JPEG::EPPIM")));
                 None // (was dumped already)
             }
             Some(AppType::Nitf) => {

@@ -2,29 +2,20 @@
 //! Port of `MakerNotes.pm`: which table to use for the maker notes of a camera (see the
 //! conditions in `MakerNotes::Main`), and finding the IFD and the base of its offsets.
 
+use super::exif::format_bytes;
+use super::exif::ifd::process_exif;
 use crate::engine::binary::{byte_order, get16u, get32u, put16, set_byte_order, toggle_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::SubDir;
 use crate::engine::ExifTool;
 use crate::outf;
-use crate::pdata;
 use crate::perl::eval::Vars;
 use crate::perl::pstr;
 use crate::perl::{PStr, Sv};
 use crate::rx;
+use crate::write::exif::write_exif;
 use std::collections::BTreeMap;
-
-/// `$formatSize[$format]`: size in bytes of one value of a format in an IFD.
-fn format_bytes(format: i64) -> i64 {
-    pdata!("@Image::ExifTool::Exif::formatSize").at(format as usize).map_or(0, |n| n.to_int())
-}
-
-/// `ProcessExif`
-fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    et.call_process(&find_code("Image::ExifTool::Exif::ProcessExif"), dir, table)
-}
 
 /// Move the base of a directory. (The position of the data is relative to it.)
 fn shift_base(dir: &mut DirInfo, shift: i64) {
@@ -713,7 +704,7 @@ fn write_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -
     // check to see if this is a preview image
     if !is_preview(dir) {
         // rewrite MakerNote IFD
-        return et.call_write(&find_code("Image::ExifTool::Exif::WriteExif"), dir, tags);
+        return write_exif(et, dir, tags);
     }
     let data = dir.data().substr(dir.start(), dir.len());
     let preview = table("Extra").info("PreviewImage")?;

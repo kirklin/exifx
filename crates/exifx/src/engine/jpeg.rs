@@ -584,11 +584,6 @@ impl ExifTool {
         reader.finish(self);
         1
     }
-
-    /// `$self->ProcessTIFF($dirInfo, $table)`
-    fn tiff_segment(&mut self, dir: &mut DirInfo, table: Table) -> i64 {
-        self.process_tiff(dir, Some(table))
-    }
 }
 
 impl Reader {

@@ -3,11 +3,11 @@
 
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::value::ValueType;
 use crate::engine::ExifTool;
+use crate::formats::exif::image::extract_image;
 use crate::groups;
 use crate::perl::{PStr, Sv};
 
@@ -55,12 +55,11 @@ fn extract_mp_image(
         et.options.binary = 1.into();
     }
     let base = offset.to_int();
-    let extract = find_code("Image::ExifTool::Exif::ExtractImage");
-    let val = et.call_code(&extract, &mut [Sv::Et, offset, len, Sv::str(&tag)]);
+    let val = extract_image(et, &offset, &len, Some(&tag));
     if embedded {
         et.options.binary = save_binary;
     }
-    let Some(val) = val.ok().and_then(Sv::defined) else { return };
+    let Some(val) = val else { return };
     let extra = table("Extra");
     if !extra.contains(&tag[..]) {
         let info = TagInfo::new(&tag);
@@ -70,12 +69,12 @@ fn extract_mp_image(
     let start = PStr::from(format!("MPImageStart{xtra}"));
     let group = |family| Some(et.get_group(&start, family)).filter(|g| !g.is_empty());
     let (g0, g1) = (group(0), group(1));
-    et.found_tag_in(&tag[..], val.clone(), g0, g1);
+    et.found_tag_in(&tag[..], Sv::bin(val.clone()), g0, g1);
     // extract information from MP images if ExtractEmbedded option used
     if embedded {
         let old_base = std::mem::replace(&mut et.base, base);
         et.doc_num = i.into();
-        et.extract_embedded(Raf::from_data(val.data()));
+        et.extract_embedded(Raf::from_data(val));
         et.doc_num = Sv::Undef;
         et.base = old_base;
     }

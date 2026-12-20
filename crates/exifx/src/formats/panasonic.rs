@@ -5,11 +5,11 @@
 use super::maker_notes::get_value_blocks;
 use crate::engine::binary::{byte_order, get16u, set_order, toggle_byte_order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
 use crate::engine::table::get_tag_table;
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Sv};
 use crate::rx;
+use crate::write::exif::rebuild_maker_notes;
 
 /// Size of the header of Leica maker notes ("LEICA\0" and two bytes).
 const LEICA_HEADER: i64 = 8;
@@ -129,8 +129,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
             dir.dir_len = Some(dir.len() + LEICA_HEADER);
             et.w.maker_note_byte_order = Some(byte_order());
             // rebuild maker notes (creates the fixup)
-            let rebuild = find_code("Image::ExifTool::Exif::RebuildMakerNotes");
-            let val = et.call_write(&rebuild, &mut dir, table);
+            let val = rebuild_maker_notes(et, &mut dir, table);
             if val.is_none() && len > 4 {
                 et.warn("Error rebuilding maker notes (may be corrupt)");
             }
