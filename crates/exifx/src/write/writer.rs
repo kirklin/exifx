@@ -100,13 +100,6 @@ impl ExifTool {
         Info::new() // TODO(port)
     }
 
-    /// `$self->SetNewValuesFromFile($exifTool, @tags)`: copy tags that were read with another
-    /// object. Returns the same as [`ExifTool::set_new_values_from_file`].
-    pub fn set_new_values_from(&mut self, src: &mut ExifTool, tags: &[SetArg]) -> Info {
-        let _ = (src, tags);
-        Info::new() // TODO(port)
-    }
-
     /// `$self->GetNewValues($tag)`: raw new values of a tag.
     ///
     /// @perl Image::ExifTool::GetNewValue

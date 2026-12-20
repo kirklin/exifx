@@ -14,7 +14,7 @@
 //! | [`info`], [`value`], [`composite`] | returning tags and their values |
 //! | [`convert`] | conversions shared by many formats |
 //! | [`filetype`] | file type identification |
-//! | [`jpeg`] | JPEG files |
+//! | [`jpeg`], [`tiff`] | JPEG files, and TIFF files and data |
 //! | [`insert`] | tag values in strings (`-p`) |
 //! | [`lists`] | lists of all tags and groups |
 //! | [`image_hash`] | hash of the image data |
@@ -47,6 +47,7 @@ pub mod registry;
 pub mod shortcuts;
 pub mod table;
 pub mod tag;
+pub mod tiff;
 pub mod trailer;
 pub mod value;
 pub mod verbose;

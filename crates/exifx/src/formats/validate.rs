@@ -13,8 +13,11 @@ use crate::engine::table::{add_tag_to_table, raw_table, table, Table};
 use crate::engine::tag::{Conv, TagId, TagInfo, TagRef};
 use crate::engine::value::ValueType;
 use crate::engine::{globals, ExifTool};
+use crate::formats::exif::ifd::OffsetInfo;
 use crate::perl::eval::Vars;
+use crate::perl::regex::split_words;
 use crate::perl::{Hv, PStr, Regex, Sv};
+use crate::write::exif::validate_image_data;
 use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
 
@@ -241,6 +244,86 @@ pub fn validate_exif(
         if expected > 0 && count != expected {
             et.warn(format!("Non-standard count ({count}) for {ifd} 0x{id:04x} {name}"));
         }
+    }
+}
+
+/// `ValidateOffsetInfo($et, $offsetInfo, $dirName, $minor)`: check the offsets and sizes of image
+/// data in an IFD. They are removed from the list. `minor` makes all problems minor.
+///
+/// @perl Image::ExifTool::Validate::ValidateOffsetInfo
+pub fn validate_offset_info(et: &mut ExifTool, info: &mut OffsetInfo, dir_name: &str, minor: bool) {
+    let file_size = et.value.get(&b"FileSize"[..]).map_or(0.0, Sv::to_num);
+    if file_size == 0.0
+        // (don't test RWZ files and some other file types)
+        || et.flag("DontValidateImageData")
+        // (Minolta A200 uses wrong byte order for these)
+        || et.tiff_type == "MRW" && dir_name == "IFD0" && et.str("Model").starts_with(b"DiMAGE A200")
+        // (don't test 3FR, RWL or RW2 files)
+        || matches!(&et.tiff_type[..], b"3FR" | b"RWL" | b"RW2")
+    {
+        return;
+    }
+    validate_image_data(et, info, dir_name, false);
+    // loop through all offsets
+    for id in info.ids() {
+        let Some((tag, val)) = info.pair(id) else { continue };
+        info.remove(id);
+        let pair = tag.offset_pair();
+        let Some((other, other_val)) = pair.and_then(|i| info.pair(i)) else {
+            if !tag.flag("NotRealPair") && pair != Some(-1) && !minor {
+                let missing = if tag.flag("IsOffset") { "size" } else { "offset" };
+                et.warn(format!("{dir_name}:{} is missing the corresponding {missing} tag", tag.name()));
+            }
+            continue;
+        };
+        info.remove(pair.unwrap_or_default());
+        if other.flag("IsOffset") {
+            check_offsets(et, (&other, &other_val), (&tag, &val), file_size, dir_name, minor);
+        } else {
+            check_offsets(et, (&tag, &val), (&other, &other_val), file_size, dir_name, minor);
+        }
+    }
+}
+
+/// Check that blocks of data are inside the file. Only the last problem is reported.
+fn check_offsets(
+    et: &mut ExifTool,
+    (offset_tag, offsets): (&TagRef, &Sv),
+    (size_tag, sizes): (&TagRef, &Sv),
+    file_size: f64,
+    dir_name: &str,
+    minor: bool,
+) {
+    let numbers = |v: &Sv| -> Vec<f64> {
+        split_words(&v.to_pstr()).into_iter().map(|n| Sv::from(n).to_num()).collect()
+    };
+    let (offsets, sizes) = (numbers(offsets), numbers(sizes));
+    let mut warn = |msg: String| et.warn_minor(msg, i64::from(minor));
+    let (offset_name, size_name) = (offset_tag.name(), size_tag.name());
+    if offsets.len() != sizes.len() {
+        let id = offset_tag.id().to_sv().to_int();
+        warn(format!("Wrong number of values in {dir_name} 0x{id:04x} {offset_name}"));
+        return;
+    }
+    for (start, size) in offsets.into_iter().zip(sizes).rev() {
+        let end = start + size;
+        if start == 0.0 {
+            warn(format!("{dir_name}:{offset_name} is zero"));
+        }
+        if start == end {
+            warn(format!("{dir_name}:{size_name} is zero"));
+        }
+        if end <= file_size {
+            continue;
+        }
+        warn(if start < file_size {
+            format!("{dir_name}:{offset_name}+{size_name} runs past end of file")
+        } else if start == f64::from(u32::MAX) {
+            format!("{dir_name}:{offset_name} is invalid (0xffffffff)")
+        } else {
+            format!("{dir_name}:{offset_name} is past end of file")
+        });
+        break;
     }
 }
 

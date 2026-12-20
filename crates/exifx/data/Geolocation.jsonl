@@ -1,4 +1,5 @@
 {"scalar":"Geolocation.pm/dbVer","value":"1.03"}
+{"scalar":"Geolocation.pm/defaultDir","value":"/private/tmp/claude-501/s/844637316670/scratchpad/upstream/exiftool/lib/Image/ExifTool"}
 {"scalar":"Geolocation.pm/earthRadius","value":6371}
 {"scalar":"Geolocation.pm/pi","value":3.1415926536}
 {"scalar":"Geolocation.pm/sortedBy","value":"Latitude"}
@@ -20,3 +21,4 @@
 ["STLMT"]
 ["PPLX"]
 {"scalar":"Image::ExifTool::Geolocation::VERSION","value":"1.11"}
+{"scalar":"Image::ExifTool::Geolocation::geoDir","value":""}

@@ -587,8 +587,7 @@ impl ExifTool {
 
     /// `$self->ProcessTIFF($dirInfo, $table)`
     fn tiff_segment(&mut self, dir: &mut DirInfo, table: Table) -> i64 {
-        let code = find_code("Image::ExifTool::ProcessTIFF");
-        self.call_process(&code, dir, table)
+        self.process_tiff(dir, Some(table))
     }
 }
 

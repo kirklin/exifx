@@ -647,12 +647,8 @@ fn split_for_list(info: &TagRef, value: &Sv) -> Vec<Sv> {
         .collect()
 }
 
-/// `split /\Q$sep\E/, $str`: parts of a string, without empty ones at the end. An empty
-/// separator gives single characters.
-pub(crate) fn split_str(s: &PStr, sep: &[u8]) -> Vec<PStr> {
-    if sep.is_empty() {
-        return s.iter().map(|&b| PStr::from([b].as_slice())).collect();
-    }
+/// `$str =~ split ', '`: parts of a string, without empty ones at the end.
+fn split_str(s: &PStr, sep: &[u8]) -> Vec<PStr> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut i = 0;
