@@ -4,7 +4,7 @@
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
-use crate::perl::{num, objects, Sv};
+use crate::perl::{io, num, objects, Sv};
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -339,8 +339,10 @@ impl Interp<'_> {
 
     /// Value of `$&` and the like.
     pub(super) fn special(&self, s: Special) -> Sv {
-        if s == Special::Errno {
-            return crate::perl::io::errno();
+        match s {
+            Special::Errno => return io::errno(),
+            Special::ErrnoNumber => return Sv::Int(io::errno_number()),
+            _ => {}
         }
         let Some(m) = &self.matched else { return Sv::Undef };
         let Some(Some((start, end))) = m.spans.first().copied() else { return Sv::Undef };
@@ -352,7 +354,7 @@ impl Interp<'_> {
                 let last = m.spans.iter().skip(1).rev().find_map(|s| *s);
                 last.map(|(a, b)| m.text.slice(a..b)).into()
             }
-            Special::Errno => Sv::Undef,
+            Special::Errno | Special::ErrnoNumber => Sv::Undef,
         }
     }
 

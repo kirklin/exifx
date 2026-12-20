@@ -143,7 +143,7 @@ pub(super) struct Interp<'e> {
     pub matched: Option<Rc<Matched>>,
     pub saved: Vec<Saved>,
     /// `pos`: position of the last match with the modifier `g` for each variable.
-    pub positions: Vec<patterns::Position>,
+    positions: Vec<patterns::Position>,
     pub callers: Vec<Caller>,
     /// State of `each`: address of the array or hash, and index of the last item.
     pub iterators: Vec<(usize, usize)>,

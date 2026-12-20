@@ -4,7 +4,7 @@
 //! In Perl the object is a hash, and some of its members are hashes too: `$$self{VALUE}{Make}`.
 //! Those that are fields of [`ExifTool`] are represented by an [`EtPart`].
 
-use super::{Hv, PStr, Sv};
+use super::{PStr, Sv};
 use crate::engine::options::Options;
 use crate::engine::tag::TagRef;
 use crate::engine::{ExifTool, TagExtra};
@@ -379,15 +379,10 @@ fn static_name(name: &str) -> &'static str {
     NAMES.with(|l| {
         let mut l = l.borrow_mut();
         if let Some(n) = l.iter().find(|n| **n == name) {
-            return n;
+            return *n;
         }
         let n: &'static str = Box::leak(name.to_string().into_boxed_str());
         l.push(n);
         n
     })
-}
-
-/// A hash with a copy of a member that is a hash (`{ %{$$self{NAME}} }`).
-pub fn part_copy(et: &mut ExifTool, p: &EtPart) -> Hv {
-    part_keys(et, p).into_iter().map(|k| (k.clone(), part_get(et, p, &k))).collect()
 }

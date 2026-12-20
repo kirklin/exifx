@@ -4,7 +4,7 @@
 use super::{Interp, Matched, Place, R};
 use crate::perl::ast::*;
 use crate::perl::regex::{self, Captures, Regex};
-use crate::perl::{num, objects, tr, PStr, Sv};
+use crate::perl::{num, objects, PStr, Sv};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -320,7 +320,7 @@ impl Interp<'_> {
                 self.uninitialized(target, OP, true)?;
             }
             let mut s = objects::text(&v).into_vec();
-            let n = tr::tr(&mut s, &t.from, &t.to, &t.flags);
+            let n = t.tr.apply(&mut s);
             return Ok(if t.copy { Sv::from(s) } else { n.into() });
         }
         let place = self.place(target)?;
@@ -332,7 +332,7 @@ impl Interp<'_> {
         let old = objects::text(&v);
         drop(v);
         let mut s = old.to_vec();
-        let n = tr::tr(&mut s, &t.from, &t.to, &t.flags);
+        let n = t.tr.apply(&mut s);
         if s != old[..] {
             self.store(&place, Sv::from(s))?;
         }

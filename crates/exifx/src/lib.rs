@@ -123,9 +123,11 @@ pub const EXIFTOOL_VERSION: &str = "13.69";
 pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::registry::SubDef]> {
     const ENGINE: &[&[engine::registry::SubDef]] = &[
         engine::convert::SUBS,
+        engine::functions::SUBS,
         engine::jpeg::SUBS,
         engine::methods::SUBS,
         engine::tiff::SUBS,
+        perl::modules::SUBS,
         perl::time::SUBS,
         cli::condition::SUBS,
     ];

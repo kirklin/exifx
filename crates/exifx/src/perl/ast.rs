@@ -7,6 +7,7 @@
 
 use super::regex::Regex;
 use super::symtab::Glob;
+use super::tr::Tr;
 use super::{PStr, Sv};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
@@ -166,6 +167,8 @@ pub enum Special {
     LastGroup,
     /// `$!`
     Errno,
+    /// `$!` in numeric context
+    ErrnoNumber,
 }
 
 /// Operators with two operands that are always evaluated.
@@ -202,6 +205,15 @@ pub enum BinOp {
 }
 
 impl BinOp {
+    /// Does the operator convert its operands to numbers?
+    pub fn is_numeric(self) -> bool {
+        use BinOp::*;
+        matches!(
+            self,
+            Add | Sub | Mul | Div | Mod | Pow | Shl | Shr | NumEq | NumNe | NumLt | NumGt | NumLe | NumGe | NumCmp
+        )
+    }
+
     /// Description of the operator in Perl's messages.
     pub fn desc(self) -> &'static str {
         match self {
@@ -394,10 +406,26 @@ pub struct Pattern {
     pub flags: &'static str,
     /// The source is constant.
     pub constant: bool,
+    /// Written as `/.../`, `m/.../` or `qr/.../`, and not as another expression.
+    pub from_slashes: bool,
     /// The compiled pattern, if it is constant.
     pub compiled: OnceCell<Arc<Regex>>,
     /// The last pattern that was used, if it isn't constant.
     pub last: RefCell<Option<(PStr, Arc<Regex>)>>,
+}
+
+impl Pattern {
+    /// The pattern is the value of an expression: `$val =~ $re`
+    pub fn from_value(src: Expr) -> Pattern {
+        Pattern {
+            src,
+            flags: "",
+            constant: false,
+            from_slashes: false,
+            compiled: OnceCell::new(),
+            last: RefCell::default(),
+        }
+    }
 }
 
 pub struct Match {
@@ -421,9 +449,7 @@ pub struct Subst {
 
 pub struct Trans {
     pub target: Option<Expr>,
-    pub from: Vec<u8>,
-    pub to: Vec<u8>,
-    pub flags: String,
+    pub tr: Tr,
     /// The variable isn't changed: `tr/a-z//`.
     pub count_only: bool,
     /// Modifier `r`

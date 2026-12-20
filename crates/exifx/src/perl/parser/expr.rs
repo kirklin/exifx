@@ -6,6 +6,7 @@ use super::strings::Within;
 use super::{Parser, Result};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
+use crate::perl::tr::Tr;
 use crate::perl::{num, CodeRef, PStr, Sv};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -333,7 +334,7 @@ impl Parser<'_> {
         if op == BinOp::Repeat && matches!(left, Expr::List(_)) {
             return Expr::RepeatList(Box::new((left, scalar(right))));
         }
-        let (left, right) = (scalar(left), scalar(right));
+        let (mut left, mut right) = (scalar(left), scalar(right));
         if op == BinOp::Concat {
             // the parts of strings are evaluated in the same way
             let mut parts = match left {
@@ -365,6 +366,10 @@ impl Parser<'_> {
                     return Expr::Const(v);
                 }
             }
+        }
+        if op.is_numeric() {
+            left = errno_number(left);
+            right = errno_number(right);
         }
         Expr::Binary(op, Box::new((left, right)))
     }
@@ -458,13 +463,7 @@ impl Parser<'_> {
             }
             // the pattern is the value of an expression
             other => {
-                let pattern = Pattern {
-                    constant: false,
-                    src: scalar(other),
-                    flags: "",
-                    compiled: Default::default(),
-                    last: Default::default(),
-                };
+                let pattern = Pattern::from_value(scalar(other));
                 Expr::Match(Box::new(Match { target: Some(target), pattern, global: false, keep_pos: false }))
             }
         })
@@ -1295,19 +1294,11 @@ impl Parser<'_> {
         let to = self.second_part(from.open, Escapes::Drop, "Transliteration replacement")?;
         let flags = self.modifiers("cdsr")?;
         let count_only = to.text.is_empty() && !flags.contains('d') || to.text == from.text;
-        let mut parts = [from, to].map(|q| Vec::from(&q.text[..]));
-        for p in &mut parts {
-            *p = self.tr_escapes(p)?;
-        }
-        let [from, to] = parts;
-        Ok(Expr::Trans(Box::new(Trans {
-            target: None,
-            copy: flags.contains('r'),
-            count_only,
-            from,
-            to,
-            flags,
-        })))
+        let tr = match Tr::new(&from.text, &to.text, &flags) {
+            Ok(tr) => tr,
+            Err(e) => return Err(self.fatal(&e.to_text())),
+        };
+        Ok(Expr::Trans(Box::new(Trans { target: None, tr, count_only, copy: flags.contains('r') })))
     }
 
     /// `eval $string`
@@ -1767,13 +1758,7 @@ impl Parser<'_> {
             Expr::Match(m) if m.target.is_none() => Expr::Pattern(Box::new(m.pattern)),
             Expr::Const(v) if v.str_eq(" ") => Expr::Const(v),
             Expr::Pattern(p) => Expr::Pattern(p),
-            e => Expr::Pattern(Box::new(Pattern {
-                constant: false,
-                src: scalar(e),
-                flags: "",
-                compiled: Default::default(),
-                last: Default::default(),
-            })),
+            e => Expr::Pattern(Box::new(Pattern::from_value(scalar(e)))),
         };
         if args.len() < 2 {
             args.push(Expr::Topic);
@@ -1788,9 +1773,9 @@ impl Parser<'_> {
             return Ok(Expr::Const(Sv::from(class)));
         }
         let next = self.next_char(end);
-        let g = || symtab::glob(&self.qualify(&name));
+        let g = symtab::glob(&self.qualify(&name));
         if next == b'(' {
-            let code = Callee::Named(g());
+            let code = Callee::Named(g);
             let args = self.paren_arguments()?;
             let args = self.apply_prototype(&code, args);
             return Ok(Expr::Call(Box::new(Call { code, args, same_args: false })));
@@ -1801,7 +1786,7 @@ impl Parser<'_> {
             return Ok(Expr::Const(Sv::Str(name)));
         }
         if known {
-            return self.call_without_parens(Callee::Named(g()));
+            return self.call_without_parens(Callee::Named(g));
         }
         // `new Class(...)`
         if is_word_start(self.peek()) && !self.at_operator_word() {
@@ -1923,6 +1908,14 @@ impl Parser<'_> {
 pub(super) fn scalar(e: Expr) -> Expr {
     match e {
         Expr::List(mut l) if l.len() == 1 => scalar(l.remove(0)),
+        e => e,
+    }
+}
+
+/// The value of `$!` is the number of the error where a number is needed.
+fn errno_number(e: Expr) -> Expr {
+    match e {
+        Expr::Special(Special::Errno) => Expr::Special(Special::ErrnoNumber),
         e => e,
     }
 }

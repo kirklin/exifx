@@ -75,6 +75,7 @@ impl Parser<'_> {
         Ok(Pattern {
             constant: matches!(src, Expr::Const(_)),
             src,
+            from_slashes: true,
             flags: pattern_flags(modifiers),
             compiled: OnceCell::new(),
             last: RefCell::new(None),

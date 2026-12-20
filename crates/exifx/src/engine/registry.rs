@@ -246,14 +246,17 @@ impl ExifTool {
     /// context. An error (`die`) is returned as `Err`.
     pub fn call_code(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
         match c {
-            CodeRef::Native(d) => match d.f {
-                SubFn::Val(f) | SubFn::Ctx((f, _)) => Ok(f(self, args)),
-                SubFn::Mut(f) => Ok(f(self, args)),
-                SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
-                SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
-                SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
-                _ => Err(format!("Can't call {} from an expression", d.name).into()),
-            },
+            CodeRef::Native(d) => {
+                let v = crate::perl::in_context(false, || match d.f {
+                    SubFn::Val(f) | SubFn::Ctx((f, _)) => Ok(f(self, args)),
+                    SubFn::Mut(f) => Ok(f(self, args)),
+                    SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
+                    SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
+                    SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
+                    _ => Err(PStr::from(format!("Can't call {} from an expression", d.name))),
+                })?;
+                crate::perl::take_die().map_or(Ok(v), Err)
+            }
             CodeRef::Perl(s) => crate::perl::eval::call_sub(self, s, args),
             CodeRef::Missing(n) => Err(format!("Undefined subroutine &{n} called").into()),
         }
@@ -262,7 +265,10 @@ impl ExifTool {
     /// Call a function in list context.
     pub fn call_code_list(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::List(f) | SubFn::Ctx((_, f)), .. }) => Ok(f(self, args)),
+            CodeRef::Native(SubDef { f: SubFn::List(f) | SubFn::Ctx((_, f)), .. }) => {
+                let list = crate::perl::in_context(true, || f(self, args));
+                crate::perl::take_die().map_or(Ok(list), Err)
+            }
             CodeRef::Perl(s) => crate::perl::eval::call_sub_list(self, s, args),
             _ => self.call_code(c, args).map(|v| vec![v]),
         }

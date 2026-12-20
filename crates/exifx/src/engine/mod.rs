@@ -32,6 +32,7 @@ pub mod extract;
 pub mod files;
 pub mod filetype;
 pub mod found;
+pub mod functions;
 pub mod generate;
 mod geolocate;
 pub mod globals;
