@@ -10,6 +10,7 @@ use super::insert::Missing;
 use super::options::{split_tag_arg, to_list};
 use super::raf::Raf;
 use super::registry::find_code;
+use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
@@ -389,6 +390,12 @@ impl ExifTool {
     /// `$self->ExtractInfo($raf, { ReEntry => 1 })`: process an embedded file with the
     /// state of the current one.
     pub fn extract_embedded(&mut self, raf: Raf) -> bool {
+        let level = Level::enter().filter(|_| self.embedded_level < MAX_FILES);
+        if level.is_none() {
+            self.warn(TOO_DEEP);
+            return false;
+        }
+        self.embedded_level += 1;
         // save necessary members for restoring later
         let saved_raf = self.raf.replace(raf);
         let processed = std::mem::take(&mut self.processed);
@@ -399,6 +406,7 @@ impl ExifTool {
         if !matches!(result, Outcome::Directory) {
             self.count_warnings();
         }
+        self.embedded_level -= 1;
         self.raf = saved_raf;
         self.processed = processed;
         self.exif_data = exif_data;

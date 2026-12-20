@@ -112,6 +112,7 @@ pub mod write;
 pub use engine::extract::{image_info, Source};
 pub use engine::info::Info;
 pub use engine::raf::Raf;
+pub use engine::stack::set_stack_size;
 pub use engine::value::ValueType;
 pub use engine::ExifTool;
 pub use perl::{PStr, Sv};

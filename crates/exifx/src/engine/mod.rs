@@ -49,6 +49,7 @@ pub mod patches;
 pub mod raf;
 pub mod registry;
 pub mod shortcuts;
+pub mod stack;
 pub mod table;
 pub mod tag;
 pub mod tiff;
@@ -191,6 +192,8 @@ pub struct ExifTool {
     pub dir_name: Option<PStr>,
     /// `PATH`: names of all directories being processed.
     pub path: Vec<PStr>,
+    /// Number of files that contain the current one.
+    pub(crate) embedded_level: usize,
     /// `INDENT`: for verbose messages.
     pub indent: String,
     /// `DOC_NUM`: number of the embedded document being processed ("1-2").
@@ -310,6 +313,7 @@ impl ExifTool {
             base: 0,
             dir_name: None,
             path: Vec::new(),
+            embedded_level: 0,
             indent: String::new(),
             doc_num: Sv::Undef,
             doc_count: 0,

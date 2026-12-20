@@ -14,6 +14,7 @@ use crate::engine::globals;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::registry::find_code;
+use crate::engine::stack::{Level, TOO_DEEP};
 use crate::engine::table::{add_tag_to_table, get_tag_table, is_special, table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::{table as tables, ExifTool};
@@ -362,6 +363,7 @@ struct GroupReader {
 ///
 /// @perl Image::ExifTool::MIE::ProcessMIEGroup
 fn process_mie_group(et: &mut ExifTool, mut group: GroupReader) -> Option<PStr> {
+    let Some(_level) = Level::enter() else { return Some(TOO_DEEP.into()) };
     // get the name with numbers if there is more than one (like "MIE2-Doc3")
     let mut grp1 = group.table.group(1).to_text().into_owned();
     let is_main = grp1 == "MIE-Main";
@@ -663,6 +665,7 @@ struct GroupWriter<'a> {
 ///
 /// @perl Image::ExifTool::MIE::WriteMIEGroup
 fn write_mie_group(et: &mut ExifTool, dir: OutGroup) -> Result<bool, PStr> {
+    let _level = Level::enter().ok_or("Nesting of groups too deep")?;
     let mut w = GroupWriter::new(et, dir);
     let complete = w.run();
     if w.write_error {

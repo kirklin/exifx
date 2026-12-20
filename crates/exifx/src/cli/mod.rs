@@ -58,7 +58,10 @@ pub fn start(args: Vec<PStr>) -> i32 {
     signals::install();
     // (the values of the arguments can't be sent to another thread)
     let args: Vec<Vec<u8>> = args.into_iter().map(|a| a.to_vec()).collect();
-    let run_all = move || run(args.into_iter().map(PStr::from).collect());
+    let run_all = move || {
+        crate::set_stack_size(STACK_SIZE);
+        run(args.into_iter().map(PStr::from).collect())
+    };
     match std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run_all) {
         Ok(thread) => {
             signals::leave_to_worker();

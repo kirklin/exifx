@@ -4,6 +4,7 @@
 use crate::data::{Kind, Node};
 use crate::engine::binary::{byte_order, set_order};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::stack::Level;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
@@ -248,6 +249,10 @@ impl ExifTool {
         }
         // use default proc from tag table if no proc specified
         let proc = proc.cloned().or_else(|| table.write_proc())?;
+        let Some(_level) = Level::enter() else {
+            self.error("Nesting of directories too deep");
+            return None;
+        };
         // are we rewriting a pre-existing directory?
         let has_data = old_data.as_ref().is_some_and(|d| !d.is_empty());
         let is_rewriting = dir.dir_len.is_some_and(|n| n != 0) || has_data || dir.raf.is_some();

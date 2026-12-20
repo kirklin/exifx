@@ -22,6 +22,9 @@ use std::io::Write;
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// Stack size of the threads.
+const STACK_SIZE: usize = 64 << 20;
+
 /// Exit status after a file that took too long.
 const HANGS: i32 = 99;
 
@@ -42,10 +45,11 @@ pub fn main(args: &[String]) {
         let (name, sets) = (file.to_string(), sets.to_vec());
         memory::start();
         let run = move || {
+            exifx::set_stack_size(STACK_SIZE);
             let text: String = sets.iter().map(|s| read_file(&name, s)).collect();
             let _ = send.send(text);
         };
-        let started = std::thread::Builder::new().stack_size(64 << 20).spawn(run);
+        let started = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run);
         let result = receive.recv_timeout(Duration::from_secs(limit));
         let hangs = matches!(result, Err(mpsc::RecvTimeoutError::Timeout));
         let text = match result {

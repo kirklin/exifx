@@ -94,7 +94,8 @@ fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                 }
                 val
             }
-            // interpret unknown 4-byte values as int32u
+            // interpret unknown 4-byte values as int32u (there is no value at the end of the file)
+            None if len == 4 && data.len() < 4 => Sv::Undef,
             None if len == 4 => get32u(&data, 0).into(),
             // treat other unknown values as binary data
             None => Sv::bin(data.clone()),

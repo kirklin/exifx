@@ -737,7 +737,7 @@ impl ExifTool {
 
     /// Order of two tags in the file. (Ties can only come from copies of a tag. They are
     /// sorted by key to get a defined order.)
-    fn cmp_file_order(&self, a: &PStr, b: &PStr) -> Ordering {
+    pub(super) fn cmp_file_order(&self, a: &PStr, b: &PStr) -> Ordering {
         let order = |k: &PStr| self.file_order.get(k).copied().unwrap_or(0.0);
         order(a).total_cmp(&order(b)).then_with(|| a.cmp(b))
     }

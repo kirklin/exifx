@@ -3,6 +3,7 @@
 
 use super::binary::{byte_order, set_order};
 use super::dirinfo::DirInfo;
+use super::stack::{Level, TOO_DEEP};
 use super::table::{add_tag_to_table, is_special, make_description, Table};
 use super::tag::{Conv, TagId, TagInfo, TagRef};
 use super::{globals, registry, ExifTool};
@@ -55,6 +56,10 @@ impl ExifTool {
                 dir.dir_name = Some(n.clone());
                 n
             }
+        };
+        let Some(_level) = Level::enter() else {
+            self.warn(TOO_DEEP);
+            return 0;
         };
         // guard against cyclical recursion into the same directory
         // (directories don't overlap if the length is zero)
