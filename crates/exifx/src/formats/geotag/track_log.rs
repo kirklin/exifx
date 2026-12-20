@@ -10,6 +10,7 @@ use crate::perl::{Captures, Regex};
 use rustc_hash::FxHashSet;
 
 /// Maximum time jitter in seconds.
+/// @perl Image::ExifTool::Geotag::JITTER
 const JITTER: f64 = 2.0;
 
 /// Format of a track log.

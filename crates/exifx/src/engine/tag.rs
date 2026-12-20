@@ -565,6 +565,10 @@ macro_rules! tag_info {
             pub fn set(&self, key: &str, v: impl Into<Sv>) {
                 let v: Sv = v.into();
                 self.extra_set(key, Sv::Undef);
+                if key == "Hidden" {
+                    let is_empty = v.is_defined() && v.str_eq("");
+                    self.extra_set("HideValues", if is_empty { 1.into() } else { Sv::Undef });
+                }
                 match key {
                     $( $sk => *self.$sf.borrow_mut() = v.defined().map(|v| v.to_pstr()), )*
                     $( $ik => self.$if_.set(if v.is_undef() { NONE } else { v.to_int() }), )*
@@ -717,6 +721,12 @@ impl TagInfo {
     /// Is `Writable` set to a true value?
     pub fn is_writable(&self) -> bool {
         self.writable().is_some_and(|w| !w.is_empty() && w != "0")
+    }
+
+    /// `$$tagInfo{Hidden} eq ''`: the tag isn't hidden, but `-listx` doesn't show its values.
+    /// (`Hidden` is stored as an integer.)
+    pub fn hides_values(&self) -> bool {
+        self.flag("HideValues")
     }
 
     /// Is `List` set to a true value?

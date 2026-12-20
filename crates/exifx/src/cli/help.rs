@@ -9,6 +9,7 @@ use crate::data::Node;
 use crate::engine::out::OutFile;
 use crate::engine::{filetype, lists, shortcuts, ExifTool};
 use crate::formats::html::escape_html;
+use crate::formats::tag_info_xml;
 use crate::pdata;
 use crate::perl::PStr;
 
@@ -85,7 +86,12 @@ impl Parser<'_> {
 
     /// `-listx`: tags with their translations in XML format.
     fn print_tags_xml(&mut self, group: Option<&PStr>) {
-        let _ = group; // TODO(port)
+        let contents = tag_info_xml::Contents {
+            flags: self.cmd.force_print.is_some(),
+            no_desc: self.cmd.format > 0,
+            lang: self.cmd.lang.clone(),
+        };
+        tag_info_xml::write(None, group, &contents);
     }
 
     /// The options for other lists: `-listf`, `-listg1`...

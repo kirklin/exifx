@@ -64,7 +64,7 @@ impl Random {
 
     /// `int(rand($max))`
     fn next(&mut self, max: u32) -> i64 {
-        self.0 = (self.0.wrapping_mul(0x5_dee_ce66d) + 0xb) & 0xffff_ffff_ffff;
+        self.0 = (self.0.wrapping_mul(0x5_deec_e66d) + 0xb) & 0xffff_ffff_ffff;
         (f64::from(max) * (self.0 as f64 / (1u64 << 48) as f64)) as i64
     }
 }
@@ -1038,7 +1038,7 @@ fn plot_markers(plot: &Plot, style: &[u8], count: usize, colors: &[PStr]) -> Vec
             // name, fill, color and opacity
             let parts: Vec<Sv> = rx!(r"-").split(&mark, 0).into_iter().map(Sv::Str).collect();
             let part = |i: usize| parts.get(i).cloned().unwrap_or_default();
-            let mut svg = pdata!("Plot.pm/markerData").lookup(&part(0).to_text())?.bytes().to_vec();
+            let mut svg = pdata!("Plot.pm/markerData").lookup(part(0).to_text())?.bytes().to_vec();
             let color = &colors[i];
             let is_filled = if part(1).truthy() { part(1).to_pstr().starts_with(b"f") } else { is_filled };
             let fill = or(part(2), color).to_pstr();

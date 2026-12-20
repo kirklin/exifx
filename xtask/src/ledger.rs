@@ -82,11 +82,17 @@ fn subs(text: &str) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
     let mut package = "main".to_string();
     let mut open = false;
+    // (TagInfoXML.pm has the end of another module as a text)
+    let end = text.lines().filter(|l| l.starts_with("__END__")).count();
+    let mut ends = 0;
     for line in text.lines() {
         if line.starts_with("__END__") {
-            break;
+            ends += 1;
+            if ends == end {
+                break;
+            }
         }
-        if let Some(p) = line.strip_prefix("package ") {
+        if let Some(p) = line.strip_prefix("package ").filter(|p| !p.contains('$')) {
             package = p.trim_end_matches(|c: char| !c.is_alphanumeric()).to_string();
         }
         if let Some(rest) = line.strip_prefix("sub ") {
@@ -129,6 +135,7 @@ fn ported() -> BTreeMap<String, State> {
                     }
                 }
                 if let Some((_, names)) = t.split_once("@perl ") {
+                    let names = names.split(" (").next().unwrap_or(names);
                     for n in names.split(',') {
                         let n: String =
                             n.trim().chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();

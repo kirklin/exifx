@@ -338,7 +338,7 @@ impl Track<'_> {
             _ => {
                 // generate sorted timestamp list for binary search
                 let mut times: Vec<(f64, Sv)> =
-                    points.borrow().keys().map(|k| Sv::from(k)).map(|k| (k.to_num(), k)).collect();
+                    points.borrow().keys().map(Sv::from).map(|k| (k.to_num(), k)).collect();
                 times.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let times = Rc::new(RefCell::new(times.into_iter().map(|(_, k)| k).collect()));
                 set(&geotag, "Times", Sv::Array(ArrayRef::clone(&times)));
