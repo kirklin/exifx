@@ -616,15 +616,16 @@ impl Interp<'_> {
         }
     }
 
-    /// Read and run a file (`require` and `do`). Its code is compiled in the current package.
-    pub(in crate::perl) fn run_source(&mut self, src: PStr, file: &str, want: Want) -> R<Out> {
+    /// Run the text of a file (`require` and `do`), or a string that ExifTool itself evaluates and where its `use strict`
+    /// applies. The code is compiled in the current package.
+    pub(in crate::perl) fn run_source(&mut self, src: PStr, file: &str, is_file: bool, want: Want) -> R<Out> {
         let name = PStr::from(file);
         let file: Rc<str> = file.into();
         let package = self.package();
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
-        let source =
-            Source { src, file: file.clone(), package, strict: Strict::default(), warnings: Warnings::default(), run_early: Some(&mut run) };
-        let parsed = source.parse_file();
+        let (strict, warnings) = (if is_file { Strict::default() } else { Strict::ALL }, Warnings::default());
+        let source = Source { src, file: file.clone(), package, strict, warnings, run_early: Some(&mut run) };
+        let parsed = source.parse_file(is_file);
         let body = parsed.body;
         let frame = Frame {
             pad: vec![Sv::Undef; body.slots],

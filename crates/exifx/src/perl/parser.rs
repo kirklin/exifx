@@ -273,9 +273,9 @@ impl<'a> Source<'a> {
     }
 
     /// Parse a file.
-    pub fn parse_file(self) -> Parsed {
+    pub fn parse_file(self, is_file: bool) -> Parsed {
         let mut parser = self.parser(Scope::Package);
-        parser.in_file = true;
+        parser.in_file = is_file;
         parser.program()
     }
 

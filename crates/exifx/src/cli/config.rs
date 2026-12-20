@@ -79,9 +79,14 @@ pub fn user_arguments() -> Vec<PStr> {
 /// Load one file. Returns false if it doesn't exist.
 fn load_file(et: &mut ExifTool, file: &PStr, name: impl AsRef<[u8]>, required: bool) -> bool {
     let result = if *file == "-" {
+        const TOO_LARGE: u64 = 100_000_000;
         let mut src = Vec::new();
-        let _ = std::io::stdin().read_to_end(&mut src);
-        config::run(et, "(eval 1)", &without_crlf(src))
+        let _ = std::io::stdin().take(TOO_LARGE).read_to_end(&mut src);
+        if src.len() as u64 == TOO_LARGE {
+            print_stderr("Piped config file is too large\n");
+            return true;
+        }
+        config::run_piped(et, &without_crlf(src))
     } else {
         // also check program directory unless path is absolute
         let name = name.as_ref();

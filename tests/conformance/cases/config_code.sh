@@ -459,3 +459,20 @@ do
   echo "$x"; exiftool -p "\${make;\$_ = $x}" a.jpg 2>&1
 done
 exiftool -if 'system("nosuch x") or 1' -s -Make a.jpg
+
+### config-from-a-pipe
+# (ExifTool evaluates it as a string, where its "use strict" applies)
+c() { echo "== $1"; printf "$1" | exiftool -config - -s -Make -MyMake -CreateDate $IMAGES/Canon.jpg; echo $?; }
+c '$x = 1; print "pipe\\n";\n'
+c 'my $x = 1; print "pipe $x\\n";\n'
+c '%%Image::ExifTool::UserDefined::Options = (DateFormat => "%%%%Y"); 0;\n'
+c '%%Image::ExifTool::UserDefined = ("Image::ExifTool::Composite" => { MyMake => { Require => "Make", ValueConv => q{"my $val"} } });'
+c 'sub foo { 5 } print __PACKAGE__, " ", foo(), " ", __FILE__, "\\n"; warn "x"; die "y"'
+c 'nosuch;'
+c '1 +'
+c '1 +\r\n'
+c '1; $y;\n'
+c 'my $r = "main::x"; print $$r;'
+c ''
+printf '%%Image::ExifTool::UserDefined::Shortcuts = (Two => ["Make", "Model"]);' > a.config
+printf '%%Image::ExifTool::UserDefined::Shortcuts = (%%Image::ExifTool::UserDefined::Shortcuts, One => ["ISO"]);' | exiftool -config a.config -config - -s -one -two $IMAGES/Canon.jpg

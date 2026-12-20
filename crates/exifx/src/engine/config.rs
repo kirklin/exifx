@@ -43,6 +43,14 @@ pub fn run(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<(), PStr> {
     result.map(|_| ())
 }
 
+/// Run a configuration that comes from a pipe. Its variables have to be declared, or have the name of their package.
+pub fn run_piped(et: &mut ExifTool, src: &[u8]) -> Result<(), PStr> {
+    share_definitions();
+    let result = without_warnings(|| eval::run_text(et, src));
+    use_definitions();
+    result.map(|_| ())
+}
+
 /// Run code with `$^W = 0`. (The `exiftool` script sets this variable, but only after the module
 /// has read the configuration file.) Functions that are called later may still give warnings.
 fn without_warnings<R>(f: impl FnOnce() -> R) -> R {

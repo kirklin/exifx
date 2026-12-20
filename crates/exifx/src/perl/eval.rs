@@ -635,7 +635,13 @@ pub fn load_file(et: &mut ExifTool, name: &PStr) -> Result<Sv, PStr> {
 
 /// Run the text of a configuration file.
 pub fn run_file(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<Sv, PStr> {
-    in_file(et, name, |p| p.run_source(src.into(), name, Want::Scalar).map(Out::into_scalar))
+    in_file(et, name, |p| p.run_source(src.into(), name, true, Want::Scalar).map(Out::into_scalar))
+}
+
+/// Run the text of a configuration that isn't in a file. This is a string that ExifTool evaluates, so its `use strict` applies.
+pub fn run_text(et: &mut ExifTool, src: &[u8]) -> Result<Sv, PStr> {
+    let name = format!("(eval {})", next_eval());
+    in_file(et, &name, |p| p.run_source(src.into(), &name, false, Want::Scalar).map(Out::into_scalar))
 }
 
 fn in_file(et: &mut ExifTool, name: &str, run: impl FnOnce(&mut Interp) -> R<Sv>) -> Result<Sv, PStr> {

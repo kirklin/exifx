@@ -809,7 +809,7 @@ impl Interp<'_> {
             return Err(Box::new(super::Ctl::Die(modules::not_found(&name.to_text(), self.at_line()).into())));
         };
         self.hash_set(&inc, name.clone(), Sv::Str(file.clone()));
-        let r = self.run_source(src, &file.to_text(), Want::Scalar);
+        let r = self.run_source(src, &file.to_text(), true, Want::Scalar);
         match r {
             Ok(out) => {
                 let v = out.into_scalar();
@@ -844,7 +844,7 @@ impl Interp<'_> {
         };
         let err = symtab::eval_error();
         let mark = self.saved.len();
-        match self.run_source(src, &file.to_text(), want) {
+        match self.run_source(src, &file.to_text(), true, want) {
             Ok(out) => {
                 err.set("");
                 Ok(out)
