@@ -2,7 +2,7 @@
 //! Identification of lenses and sensor sizes.
 
 use crate::engine::ExifTool;
-use crate::formats::exif::lens::{is_user_lens, join_or, match_lens_model, LensNames};
+use crate::formats::exif::lens::{is_user_lens, join_or, match_lens_model, LensNames, TagNumber};
 use crate::perl::{warn, PStr, Regex, Sv};
 use crate::{psprintf, rx};
 
@@ -22,7 +22,7 @@ fn converter(factor: &[u8]) -> Converter {
 /// length shows that there is one.
 ///
 /// @perl Image::ExifTool::Canon::LensWithTC
-fn lens_with_tc(lens: &PStr, short_focal: f64) -> PStr {
+fn lens_with_tc(lens: &PStr, short_focal: &TagNumber) -> PStr {
     // add teleconverter multiplication factor if applicable
     // (and if the LensType doesn't already include one)
     if rx!(r"x$").is_match(lens) {
@@ -30,6 +30,7 @@ fn lens_with_tc(lens: &PStr, short_focal: f64) -> PStr {
     }
     let Some(c) = rx!(r"(\d+)").captures(lens) else { return lens.clone() };
     let focal = Sv::from(c.pstr(1)).to_num(); // short focal length
+    let short_focal = short_focal.get("subtraction (-)");
     match converters().iter().find(|(_, n)| (short_focal - focal * n).abs() <= 0.9) {
         Some((name, n)) if *n > 1.0 => format!("{lens} + {name}x").into(),
         _ => lens.clone(),
@@ -77,9 +78,9 @@ pub fn calc_sensor_diag(et: &ExifTool) -> Option<f64> {
 pub struct Lens<'a> {
     pub lens_type: PStr,
     /// Minimum and maximum focal length.
-    pub short_focal: f64,
-    pub long_focal: f64,
-    pub max_aperture: Option<f64>,
+    pub short_focal: TagNumber<'a>,
+    pub long_focal: TagNumber<'a>,
+    pub max_aperture: Option<TagNumber<'a>>,
     /// LensModel (may be undefined)
     pub model: &'a Sv,
 }
@@ -108,7 +109,7 @@ pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> PStr {
     if let Some(name) = name {
         // return this lens unless other lenses have the same LensType
         if names.get(format!("{id}.1")).is_none() {
-            return lens_with_tc(&name, lens.short_focal);
+            return lens_with_tc(&name, &lens.short_focal);
         }
         // make list of all possible matching lenses
         if let Some(found) = lens.select(&names.all(id)) {
@@ -120,11 +121,12 @@ pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> PStr {
         return if names.is_canon() { [b"Canon ", &model[..]].concat().into() } else { model };
     }
     let mut focal = PStr::EMPTY;
-    if lens.short_focal != 0.0 {
-        focal = if lens.long_focal != 0.0 && lens.long_focal != lens.short_focal {
-            psprintf!(" %d-%dmm", lens.short_focal, lens.long_focal)
-        } else {
-            psprintf!(" %dmm", lens.short_focal)
+    if lens.short_focal.is_true() {
+        let short = lens.short_focal.get("sprintf");
+        let long = lens.long_focal.is_true().then(|| lens.long_focal.get("numeric ne (!=)"));
+        focal = match long.filter(|long| *long != short) {
+            Some(long) => psprintf!(" %d-%dmm", short, long),
+            None => psprintf!(" %dmm", short),
         };
     }
     // (careful because Sigma LensType's may not be integer, so use string comparison)
@@ -153,7 +155,7 @@ impl Lens<'_> {
                 }
             }
             // default to returning the first user-defined lens
-            return Some(lens_with_tc(first, self.short_focal));
+            return Some(lens_with_tc(first, &self.short_focal));
         }
         let mut matches = found.matches;
         // differentiate Sigma Art/Contemporary/Sports models
@@ -225,7 +227,7 @@ impl Lens<'_> {
             }
         }
         let (tc_name, tc) = tc;
-        if (self.short_focal - sf * tc).abs() > 0.9 {
+        if (self.short_focal.get("subtraction (-)") - sf * tc).abs() > 0.9 {
             return;
         }
         let mut name = lens.clone();
@@ -245,14 +247,14 @@ impl Lens<'_> {
             name = format!("{lens} + {model_tc}").into();
         }
         found.maybe.push(name.clone());
-        if (self.long_focal - lf * tc).abs() > 0.9 {
+        if (self.long_focal.get("subtraction (-)") - lf * tc).abs() > 0.9 {
             return;
         }
         found.likely.push(name.clone());
         // (not 100% sure that TC affects MaxAperture, but it should!)
         // (RF 24-105mm F4L IS USM shows a MaxAperture of 4.177)
-        let fits = |max: f64| max >= sa * tc - 0.18 && max <= la * tc + 0.18;
-        if self.max_aperture.is_none_or(fits) {
+        let max_aperture = self.max_aperture.as_ref().map(|n| n.get("numeric lt (<)"));
+        if max_aperture.is_none_or(|max| max >= sa * tc - 0.18 && max <= la * tc + 0.18) {
             found.matches.push(name);
         }
     }
@@ -280,11 +282,12 @@ mod tests {
     /// Name of a lens from its LensType, focal lengths, maximum aperture and LensModel.
     fn name(id: i64, short: i64, long: i64, max_aperture: f64, model: Sv) -> PStr {
         let names = LensNames::Table(pdata!("Image::ExifTool::Canon::canonLensTypes"));
+        let (short, long, max_aperture) = (Sv::Int(short), Sv::Int(long), Sv::Num(max_aperture));
         let lens = Lens {
             lens_type: id.to_string().into(),
-            short_focal: short as f64,
-            long_focal: long as f64,
-            max_aperture: Some(max_aperture),
+            short_focal: TagNumber::new(&short),
+            long_focal: TagNumber::new(&long),
+            max_aperture: TagNumber::if_true(&max_aperture),
             model: &model,
         };
         print_lens_id(&names, &lens)

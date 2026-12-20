@@ -4,6 +4,7 @@
 use super::lens::*;
 use super::*;
 use crate::engine::binary::{set_order, Order};
+use crate::perl::{collect_warnings, take_die};
 
 /// Text of a value ("undef" if it isn't defined).
 fn text(v: Sv) -> String {
@@ -272,4 +273,161 @@ fn lens_model() {
     assert_eq!(filter(&["A 10-20mm f/4", "B 10-20mm f/3.5"], "10-20mm f/3.5 EX DC"), "B 10-20mm f/3.5");
     // nothing is removed if no lens fits
     assert_eq!(filter(&["a", "b"], "50mm F1.8"), "a or b");
+}
+
+/// Result of a conversion with its last warning, which is the one that is shown.
+fn warned(convert: impl FnOnce() -> Sv) -> (String, String) {
+    let (v, warnings) = collect_warnings(convert);
+    let died = take_die().map(|m| m.to_string());
+    let last = warnings.last().map(|w| w.to_string()).unwrap_or_default();
+    (text(v), died.unwrap_or(last).trim_end().replace("Argument ", "").replace(" isn't numeric in ", " in "))
+}
+
+/// Check the results and warnings of a conversion with one argument.
+#[track_caller]
+fn check_warnings(convert: impl Fn(&Sv) -> Sv, cases: &[(&str, &str, &str)]) {
+    for (val, expected, warning) in cases {
+        let (result, last) = warned(|| convert(&Sv::from(*val)));
+        assert_eq!((&result[..], &last[..]), (*expected, *warning), "value {val:?}");
+    }
+}
+
+#[test]
+fn values_that_are_no_numbers() {
+    check_warnings(
+        |v| print_parameter(v, false),
+        &[
+            ("65535x", "-1", "\"65535x\" in numeric gt (>)"),
+            ("abc", "abc", "\"abc\" in numeric gt (>)"),
+            ("5x", "+5x", "\"5x\" in numeric gt (>)"),
+            ("inf", "Inf", ""),
+            ("nan", "nan", ""),
+            ("-0", "-0", ""),
+        ],
+    );
+    check_warnings(
+        print_fraction,
+        &[
+            ("", "0", "\"\" in multiplication (*)"),
+            ("1x", "+1", "\"1x\" in multiplication (*)"),
+            ("inf", "+Inf", ""),
+            ("-inf", "-Inf", ""),
+            ("nan", "NaN", ""),
+        ],
+    );
+    check(convert_fraction, &[("1/0", "inf"), ("18446744073709551616/3", "6.14891469123652e+18"), ("00/5", "0")]);
+    let times = [
+        ("-0", "-0"),
+        ("-0.0", "-0"),
+        ("1e-400", "0"),
+        ("inf", "inf"),
+        ("1e20", "100000000000000000000"),
+        ("1,5", "1.5"),
+        ("0.25001", "0.3"),
+        ("1e-10", "1/10000000000"),
+        ("+0.5", "0.5"),
+        ("4.95", "5"),
+        ("1e3", "1000"),
+    ];
+    check(print_exposure_time, &times);
+    check(print_f_number, &[("-0", "-0"), ("1,8", "1.8"), ("1e20", "100000000000000000000.0"), ("inf", "inf")]);
+}
+
+#[test]
+fn color_filter_array_of_other_values() {
+    check_warnings(
+        print_cfa_pattern,
+        &[
+            ("a b", "[Red]", "Use of uninitialized value $a[2] in array element"),
+            ("2 2 a b c d", "[Red,Red][Red,Red]", "\"d\" in array element"),
+            ("1 2 0 x", "[Red,Red]", "\"x\" in array element"),
+            ("0.5 0.5 1 1", "[Green]", ""),
+            ("2 0.5 1 2 3", "[Green]", ""),
+            ("1 1 -1", "[White]", ""),
+            ("1 1 7", "[Unknown]", ""),
+            ("1.9 1.9 0 1 2 3", "[Red][Green][Blue][Cyan]", ""),
+            ("-1 -1 1", "[Green]", ""),
+            ("a 1 2", "[Blue]", "\"a\" in multiplication (*)"),
+            ("1 -2 3", "[Cyan]", ""),
+            ("2 1.5 0 1 2", "[Red][Green][Blue]", ""),
+        ],
+    );
+}
+
+#[test]
+fn balance_of_other_values() {
+    let undefined = |n: usize, op: &str| (n, format!("Use of uninitialized value in {op}"));
+    let missing = |n: usize| (n, String::new());
+    // (number of undefined levels before the given ones)
+    for (blue, (skipped, warning), vals, expected) in [
+        (false, missing(0), &["1 2 3"][..], "0.4"),
+        (true, undefined(0, "division (/)"), &["1 2 3"], "0"),
+        (true, undefined(1, "addition (+)"), &["1 2 3"], "3"),
+        (false, (0, "\"b\" in addition (+)".into()), &["a b c d"], "undef"),
+        (true, (8, "\"b\" in numeric lt (<)".into()), &["1 b"], "0"),
+        (false, missing(8), &["1 b"], "1"),
+        (false, (9, "Illegal division by zero".into()), &["a", "b"], "undef"),
+        (false, (9, "Illegal division by zero".into()), &["5", "b"], "undef"),
+        (false, missing(9), &["5", "2"], "2.5"),
+        (false, missing(0), &["1 0 0 1", "3 2 1 1"], "2"),
+        (true, missing(8), &["1 5"], "0.01953125"),
+        (true, missing(8), &["1 500"], "1.953125"),
+        (true, missing(0), &["0", "1 2 3 4"], "1"),
+        (false, undefined(5, "addition (+)"), &["1 2 3"], "6"),
+    ] {
+        let mut args = vec![Sv::Undef; skipped];
+        args.extend(list(vals));
+        assert_eq!(warned(|| red_blue_balance(blue, &args)), (expected.into(), warning), "{blue} {vals:?}");
+    }
+}
+
+/// Arguments of `PrintLensID`: LensType print value, table, LensSpec, LensType, and others.
+fn lens_id(make: &str, spec: &str, lens_type: &str, others: &[&str]) -> (String, String) {
+    let names = [
+        ("1", "Lens 28-70mm F2.8 or other"),
+        ("1.1", "Lens A 28-70mm F2.8"),
+        ("1.2", "Lens B 35-70mm F4"),
+        ("2", "X"),
+    ];
+    let mut table = crate::perl::Hv::default();
+    for (id, name) in names {
+        table.insert(id.into(), name.into());
+    }
+    let mut args = list(&["p"]);
+    args.push(Sv::hash(table));
+    args.extend(list(&[spec, lens_type]));
+    args.extend(list(others));
+    let mut et = ExifTool::new();
+    et.set("Make", make);
+    et.set("Model", "NEX-5");
+    warned(|| print_lens_id(&mut et, &args))
+}
+
+#[test]
+fn lenses_with_other_values() {
+    let (first, both) = ("Lens 28-70mm F2.8 or other", "Lens 28-70mm F2.8 or Lens A 28-70mm F2.8");
+    for (others, expected, warning) in [
+        (&["abc", "2.8"][..], first, "\"abc\" in numeric lt (<)"),
+        (&["50", "abc"], first, "\"abc\" in numeric lt (<)"),
+        (&["50 mm", "F2.8"], first, "\"F2.8\" in numeric lt (<)"),
+        (&["50", "2.8x", "3"], both, "\"2.8x\" in numeric lt (<)"),
+        (&["undef", "2.8"], both, ""),
+        (&["", "4"], "Lens B 35-70mm F4", ""),
+        (&["50", "2.8", "undef", "28 mm", "70 mm", "M"], both, "\"70 mm\" in subtraction (-)"),
+    ] {
+        assert_eq!(lens_id("", "undef", "1", others), (expected.into(), warning.into()), "{others:?}");
+    }
+    for (spec, lens_type, expected, warning) in [
+        ("undef", "abc", "p", "\"abc\" in numeric ne (!=)"),
+        ("undef", "1x", "p", "\"1x\" in numeric ne (!=)"),
+        ("50mm F2.8", "61184", "p", ""),
+        ("undef", "61185y", "Canon EF 50mm f/1.8", "\"61185y\" in numeric ne (!=)"),
+        ("undef", "65280", "p", ""),
+        ("undef", "-1", "p", ""),
+        ("undef", "18689.5", "p", ""),
+    ] {
+        assert_eq!(lens_id("SONY", spec, lens_type, &["50", "2.8"]), (expected.into(), warning.into()), "{lens_type}");
+    }
+    let unknown = ("Unknown E-mount lens".into(), "\"x\" in numeric lt (<)".into());
+    assert_eq!(lens_id("SONY", "undef", "65535", &["", "x"]), unknown);
 }

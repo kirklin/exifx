@@ -6,7 +6,7 @@ use crate::engine::binary::{byte_order, put32, set16, set32};
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{num, PStr, Sv};
+use crate::perl::{num, warn, PStr, Sv};
 use crate::write::values::write_value;
 
 /// `GenerateTIFF($entries, $dataPt)`: TIFF file in the current byte order with one IFD
@@ -148,7 +148,11 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
         let group = et.get_group(&key, 1);
         let group = group.to_text();
         let compression = et.find_value("Compression", &group);
-        if num::numify_named(&compression, "$cmp", "numeric eq (==)").to_num() != 1.0 {
+        if compression.is_undef() {
+            warn("Use of uninitialized value $cmp in numeric eq (==)\n");
+            continue;
+        }
+        if number(&compression, "numeric eq (==)") != 1.0 {
             continue; // (compressed)
         }
         let Some(vals) = TiffValues::find(et, &group, &compression) else { continue };

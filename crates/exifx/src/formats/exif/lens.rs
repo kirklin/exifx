@@ -188,19 +188,30 @@ fn sony_e_lenses() -> LensNames {
 }
 
 /// A number from a tag. If it isn't one, there is a warning when it is used for the first time.
-struct TagNumber<'a> {
-    text: &'a Sv,
-    value: OnceCell<f64>,
+pub struct TagNumber<'a> {
+    value: &'a Sv,
+    number: OnceCell<f64>,
 }
 
-impl TagNumber<'_> {
-    /// The number of an argument if it is true.
-    fn new(v: &Sv) -> Option<TagNumber<'_>> {
-        v.truthy().then(|| TagNumber { text: v, value: OnceCell::new() })
+impl<'a> TagNumber<'a> {
+    /// The number of a value.
+    pub fn new(value: &'a Sv) -> Self {
+        TagNumber { value, number: OnceCell::new() }
     }
 
-    fn get(&self, op: &str) -> f64 {
-        *self.value.get_or_init(|| number(self.text, op))
+    /// The number of a value if it is true, that is if it isn't missing, zero or empty.
+    pub fn if_true(value: &'a Sv) -> Option<Self> {
+        value.truthy().then(|| TagNumber::new(value))
+    }
+
+    /// Is the value true?
+    pub fn is_true(&self) -> bool {
+        self.value.truthy()
+    }
+
+    /// The number, for an operation with this name in the messages of Perl.
+    pub fn get(&self, op: &str) -> f64 {
+        *self.number.get_or_init(|| number(self.value, op))
     }
 }
 
@@ -248,8 +259,8 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
     // (make sure that focal length and aperture aren't zero)
     let spec_info = spec_info.filter(|s| Sv::from(&s[0]).truthy() && Sv::from(&s[2]).truthy());
     // use MaxApertureValue if MaxAperture is not available
-    let max_aperture = TagNumber::new(arg(a, 5)).or_else(|| TagNumber::new(arg(a, 6)));
-    let focal_length = TagNumber::new(arg(a, 4));
+    let max_aperture = TagNumber::if_true(arg(a, 5)).or_else(|| TagNumber::if_true(arg(a, 6)));
+    let focal_length = TagNumber::if_true(arg(a, 4));
     let mut focal_range = (arg(a, 7).clone(), arg(a, 8).clone());
     if let Some(c) = rx!(r"^(\d+)(?: (?:to )?(\d+))?$").captures(&arg(a, 10).to_pstr()) {
         let long = Sv::from(c.pstr(2));
@@ -289,12 +300,11 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
         // Canon (and some other makes) include makernote information
         // which allows better lens identification
         require("Image::ExifTool::Canon");
-        let (short, long) = (focal_range.0.to_num(), focal_range.1.to_num());
         let lens = canon::Lens {
             lens_type: lens_type.to_pstr(),
-            short_focal: short,
-            long_focal: long,
-            max_aperture: max_aperture.map(|n| n.text.to_num()),
+            short_focal: TagNumber::new(&focal_range.0),
+            long_focal: TagNumber::new(&focal_range.1),
+            max_aperture,
             model: arg(a, 9),
         };
         return canon::print_lens_id(&names, &lens).into();

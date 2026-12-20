@@ -15,7 +15,7 @@ use crate::engine::table::require;
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{die, num, PStr, Sv};
+use crate::perl::{die, num, warn, PStr, Sv};
 use crate::{pdata, psprintf, rx};
 
 // @perl Image::ExifTool::Exif::AUTOLOAD (not needed)
@@ -523,13 +523,13 @@ pub fn print_cfa_pattern(val: &Sv) -> Sv {
         out.push_str(match pattern.get(i) {
             Some(v) => list_item(&COLORS, num::numify_warn(v, "array element").to_int()).unwrap_or("Unknown"),
             None => {
-                num::warn_undef_var(&format!("$a[{}]", i + 2), "array element");
+                warn(format!("Use of uninitialized value $a[{}] in array element\n", i + 2));
                 COLORS[0]
             }
         });
         let next = i as i64 + 1;
-        if next as f64 >= size {
-            break;
+        if next as f64 >= size || size.is_nan() {
+            break; // (ExifTool never ends if the size is "nan")
         }
         match num::rem(&next.into(), &cols) {
             Some(r) => out.push_str(if r.truthy() { "," } else { "][" }),

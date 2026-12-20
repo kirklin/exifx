@@ -273,6 +273,7 @@ crate::subs! { "Image::ExifTool::GPS" =>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
 
     // (the expected values are from ExifTool)
 
@@ -329,6 +330,36 @@ mod tests {
             ("", Xmp, Some("N"), "undef"),
         ] {
             assert_eq!(dms(None, val, kind, reference), expected, "{val} {kind:?} {reference:?}");
+        }
+    }
+
+    #[test]
+    fn degrees_of_other_values() {
+        use DmsFormat::*;
+        let less = "numeric lt (<)";
+        for (format, val, kind, reference, expected, op) in [
+            (None, "5.5x", CoordFormat, Some("N"), "5 deg 30' 0.00\" N", less),
+            (Some("%.4f"), "5.5x", CoordFormat, Some("N"), "5.5000 N", less),
+            (Some("%s"), "5.5x", CoordFormat, Some("E"), "5.5x E", less),
+            (Some("%d %.3f"), "5.5x", CoordFormat, Some("E"), "5 30.000 E", less),
+            (None, "5.5x", Plain, None, "5 30 0", "abs"),
+            (None, "5.5x", Xmp, Some("E"), "5,30.0E", less),
+            (None, "5.5x", Signed, None, "5 30 0", less),
+            (None, "abc", CoordFormat, None, "0 deg 0' 0.00\"", "abs"),
+            (None, "-abc", CoordFormat, Some("N"), "0 deg 0' 0.00\" N", less),
+            (None, "inf", CoordFormat, Some("N"), "Inf deg NaN' NaN\" N", ""),
+            (None, "-inf", Xmp, Some("E"), "Inf,NaNW", ""),
+            (None, "-inf", Signed, None, "-Inf NaN NaN", ""),
+            (None, "nan", Plain, None, "NaN NaN NaN", ""),
+            (Some("%s"), "nan", CoordFormat, Some("E"), "nan E", ""),
+            (Some("%s"), "1e2", CoordFormat, Some("E"), "1e2 E", ""),
+            (None, "1e2", Plain, None, "100 0 0", ""),
+            (Some("%s"), "-0", CoordFormat, Some("E"), "-0 E", ""),
+        ] {
+            let (result, warnings) = collect_warnings(|| dms(format, val, kind, reference));
+            let warning = (!op.is_empty()).then(|| format!("Argument \"{val}\" isn't numeric in {op}"));
+            let warnings: Vec<String> = warnings.iter().map(|w| w.to_string().trim_end().into()).collect();
+            assert_eq!((&result[..], warnings), (expected, Vec::from_iter(warning)), "{val} {kind:?} {format:?}");
         }
     }
 
