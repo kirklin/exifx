@@ -8,7 +8,7 @@ use crate::engine::out::OutFile;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::{panasonic, sony};
-use crate::perl::{PStr, Sv};
+use crate::perl::{warn, PStr, Sv};
 use crate::write::state::{PreviewInfo, LOAD_PREVIEW};
 use crate::write::writer::copy_block;
 
@@ -181,8 +181,15 @@ impl Writer {
 
     /// Rewrite Leica maker notes that are stored after the image.
     fn write_leica_trailer(&mut self, et: &mut ExifTool, rest: &mut Rest) {
+        // (Perl warns if one of the positions isn't known)
+        let position = |pos: Option<i64>| {
+            pos.unwrap_or_else(|| {
+                warn("Use of uninitialized value in subtraction (-)\n");
+                0
+            })
+        };
         let end = match &rest.trailer {
-            Some(t) => t.data_pos.unwrap_or(0),
+            Some(t) => position(t.data_pos),
             None => {
                 if !self.raf.seek(0, 2) {
                     self.err = true;
@@ -198,7 +205,7 @@ impl Writer {
         let start = self.file.as_ref().map_or(0, OutFile::tell) + self.out.tell();
         let data = panasonic::process_leica_trailer(et, Some(start));
         // allow some junk before Leica trailer (just in case)
-        let junk = et.int("LeicaTrailerPos") - rest.pos;
+        let junk = position(et.flag("LeicaTrailerPos").then(|| et.int("LeicaTrailerPos"))) - rest.pos;
         // set MakerNote pointer and size (subtract 10 for segment and EXIF headers)
         let value = self.out.tell() - HEADERS + junk;
         self.out.with_mem(|d| fixup.set_marker_pointers(d, "LeicaTrailer", value, 0));
