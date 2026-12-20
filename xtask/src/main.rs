@@ -5,6 +5,7 @@ mod conform;
 mod damage;
 mod definitions;
 mod files;
+mod images;
 mod ledger;
 mod session;
 mod synth;
@@ -25,6 +26,7 @@ Tasks:
   synth     compare the tags found in files that are generated from the tag tables
   damage    compare the tags found in damaged files, and look for crashes
   upstream  run the test scripts of ExifTool with exifx
+  images    renew the test images and results that `cargo test` uses
   ledger    show which subroutines of ExifTool have been ported
   extract   regenerate the data in crates/exifx/data from ExifTool
 
@@ -43,6 +45,7 @@ fn main() {
         "synth" => synth::main(&args),
         "damage" => damage::main(&args),
         "upstream" => upstream::main(&args),
+        "images" => images::main(&args),
         "ledger" => ledger::main(&args),
         "extract" => extract(),
         _ => {

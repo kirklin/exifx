@@ -7,7 +7,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 
 | Command | What it compares |
 |---|---|
-| `cargo test` | unit tests; needs neither Perl nor ExifTool |
+| `cargo test` | unit tests, and all tags in the test images with stored results; needs neither Perl nor ExifTool |
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask synth` | all tags found in files that are generated from the tag tables |
@@ -219,3 +219,15 @@ cargo xtask upstream --perl                # with ExifTool itself
 ```
 
 A test that a script skips because a test before it has failed counts as failed.
+
+## Stored results: `cargo test`
+
+`tests/images` has the test images of ExifTool, and `tests/images.txt` all tags that ExifTool
+finds in them. The integration test `images` compares them with those of exifx. Images that are
+listed in `tests/images-failing.txt` may still have wrong results; the test tells when some of
+them are right.
+
+```sh
+UPDATE_FAILING=1 cargo test --test images  # write the list again
+cargo xtask images                         # get the images and results from ExifTool again
+```

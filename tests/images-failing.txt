@@ -1,0 +1,9 @@
+Geotag.gpx unknown
+Geotag.kml unknown
+Geotag.xml unknown
+JXL2.jxl default
+JXL2.jxl unknown
+JXL2.jxl verbose
+JXL4.jxl default
+JXL4.jxl unknown
+JXL4.jxl verbose
