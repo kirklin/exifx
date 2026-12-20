@@ -358,6 +358,10 @@ A test that a script skips because a test before it has failed counts as failed.
 call functions of the module that keep their state in it, which a script can't do with exifx. A unit test
 in `formats/pdf/crypt.rs` has the same data.
 
+Three tests use options that exifx doesn't have because they are deprecated (see "Expected differences"). The
+module replaces them by the current ones: `ListSep` by `ListJoin`, `XMPShorthand` by `Compact=Shorthand`,
+and `IPTCCharset` by `CharsetIPTC`.
+
 ## Stored results: `cargo test`
 
 `tests/images` has the test images of ExifTool, and `tests/images.txt` all tags that ExifTool

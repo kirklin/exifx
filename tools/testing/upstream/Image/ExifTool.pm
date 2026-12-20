@@ -201,6 +201,21 @@ sub DESTROY {
     eval { _call('Image::ExifTool::DESTROY', $self) };
 }
 
+# Some scripts use options that are deprecated, and that exifx doesn't have. They get their current names.
+my %newOption = (
+    IPTCCharset  => sub { return CharsetIPTC => $_[0] },
+    ListSep      => sub { return ListJoin => $_[0] },
+    XMPShorthand => sub { return Compact => $_[0] ? 'Shorthand' : 'None' },
+);
+sub Options {
+    my ($self, @args) = @_;
+    for (my $i = 0; $i + 1 < @args; $i += 2) {
+        my $new = $newOption{$args[$i]} or next;
+        @args[$i, $i + 1] = $new->($args[$i + 1]);
+    }
+    return _call('Image::ExifTool::Options', $self, @args);
+}
+
 # In scalar context, an error is printed as a warning
 sub SetNewValue {
     my ($num, $err) = _call('Image::ExifTool::SetNewValue', @_);
