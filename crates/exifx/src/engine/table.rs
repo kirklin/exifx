@@ -747,6 +747,16 @@ pub fn is_loaded(module: &str) -> bool {
     globals::with(|g| g.loaded.contains(&module_file(module)))
 }
 
+/// `%$name`: is this table defined by a module that has been loaded?
+pub fn is_defined(name: &str) -> bool {
+    let in_file = |f: &str| defined_in(name, f);
+    let file = ["Image/ExifTool/XMP2.pl", "Image/ExifTool/QuickTimeStream.pl"]
+        .into_iter()
+        .find(|f| f.rsplit_once('/').is_some_and(|(_, f)| in_file(f)));
+    let module = name.rsplit_once("::").map_or("", |(module, _)| module);
+    is_loaded(file.unwrap_or(module)) && crate::data::Node::root(name).is_some()
+}
+
 // ---- finding tables -----------------------------------------------------------
 
 /// A table that hasn't been set up by [`get_tag_table`], by full name.
