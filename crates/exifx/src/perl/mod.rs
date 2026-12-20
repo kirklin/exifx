@@ -18,6 +18,7 @@ pub mod sprintf;
 pub mod sv;
 pub mod time;
 pub mod tr;
+pub mod utf8;
 pub mod zlib;
 
 pub use pack::{pack, unpack, unpack1};

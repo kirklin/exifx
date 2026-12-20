@@ -33,6 +33,9 @@ pub fn fmt_num(n: f64) -> String {
     fmt_g(n, 15, false, false)
 }
 
+/// No double has more digits than this, so any others are zeros.
+const MAX_DIGITS: usize = 1100;
+
 /// C `%.*g` (`alt` is the `#` flag, which keeps trailing zeros).
 pub fn fmt_g(n: f64, prec: usize, alt: bool, upper: bool) -> String {
     if let Some(s) = fmt_special(n) {
@@ -102,10 +105,12 @@ pub fn fmt_f(n: f64, prec: usize, alt: bool) -> String {
     if let Some(s) = fmt_special(n) {
         return s;
     }
-    let mut s = format!("{n:.prec$}");
+    let digits = prec.min(MAX_DIGITS);
+    let mut s = format!("{n:.digits$}");
     if alt && prec == 0 {
         s.push('.');
     }
+    s.extend(std::iter::repeat_n('0', prec - digits));
     s
 }
 
@@ -121,9 +126,12 @@ fn fmt_special(n: f64) -> Option<String> {
 
 /// `prec + 1` significant digits and the decimal exponent.
 fn fmt_e_parts(n: f64, prec: usize) -> (String, i32) {
-    let s = format!("{:.*e}", prec, n.abs());
+    let digits = prec.min(MAX_DIGITS);
+    let s = format!("{:.*e}", digits, n.abs());
     let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
-    (mant.replace('.', ""), exp.parse().unwrap_or(0))
+    let mut mant = mant.replace('.', "");
+    mant.extend(std::iter::repeat_n('0', prec - digits));
+    (mant, exp.parse().unwrap_or(0))
 }
 
 fn push_exp(out: &mut String, exp: i32, upper: bool) {
@@ -260,6 +268,54 @@ pub fn parse_num(s: &[u8]) -> Sv {
 pub fn looks_like_number(s: &[u8]) -> bool {
     let sc = scan(s);
     sc.end > 0 && s[sc.end..].iter().all(|&b| is_space(b))
+}
+
+/// Same as [`Sv::numify`], with the warnings that Perl gives for undefined values and for
+/// strings that aren't numbers. `op` is Perl's name of the operation ("sprintf",
+/// "multiplication (*)").
+pub fn numify_warn(v: &Sv, op: &str) -> Sv {
+    match v {
+        Sv::Undef => warn_undef(op),
+        Sv::Str(s) if !looks_like_number(s) => {
+            let mut msg = b"Argument \"".to_vec();
+            msg.extend_from_slice(&displayed(s));
+            msg.extend_from_slice(format!("\" isn't numeric in {op}\n").as_bytes());
+            super::warn(msg);
+        }
+        _ => {}
+    }
+    v.numify()
+}
+
+/// The warning for the use of an undefined value.
+pub fn warn_undef(op: &str) {
+    super::warn(format!("Use of uninitialized value in {op}\n"));
+}
+
+/// A string as it is shown in a warning: control characters are replaced, and it is
+/// shortened if it is long.
+fn displayed(s: &[u8]) -> Vec<u8> {
+    const LIMIT: usize = 64 - 8;
+    let mut out = Vec::new();
+    for &b in s {
+        if out.len() >= LIMIT {
+            out.extend_from_slice(b"...");
+            break;
+        }
+        if b >= 0x80 {
+            out.extend_from_slice(b"M-");
+        }
+        match b & 0x7f {
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            0x0c => out.extend_from_slice(b"\\f"),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            0 => out.extend_from_slice(b"\\0"),
+            c @ b' '..=b'~' => out.push(c),
+            c => out.extend_from_slice(&[b'^', c ^ 64]),
+        }
+    }
+    out
 }
 
 // ---- integer views of values -----------------------------------------------
