@@ -108,7 +108,7 @@ fn opcode_tag(et: &mut ExifTool, opcode: i64) -> Option<TagRef> {
     }
     // search for reserved tag info
     let limits: Vec<i64> = pdata!("@PICT.pm/reserved").items().map(Node::to_int).collect();
-    let range = limits.chunks_exact(2).find(|r| opcode >= r[0])?;
+    let range = limits.as_chunks::<2>().0.iter().find(|r| opcode >= r[0])?;
     // (this only finds the first range, because the original stops at the first one that is
     // too low)
     if opcode > range[1] {
@@ -250,8 +250,8 @@ impl Reader<'_> {
         let count = count.to_num();
         while (list.len() as f64) < count {
             let mut vals = Hv::new();
-            for field in fields.chunks_exact(2) {
-                let (name, format) = (field[0].text(), field[1]);
+            for [name, format] in fields.as_chunks::<2>().0 {
+                let name = name.text();
                 let val = if format.kind() == Kind::Scalar {
                     // (an expression: this is the only one)
                     self.read_pix_data(name, vals.get(&b"pixMap"[..]), level)?
