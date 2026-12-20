@@ -395,3 +395,16 @@ exiftool -echo one -all= -o - $IMAGES/XMP.xmp > c.txt; echo "status $?"; cat c.t
 cp $IMAGES/Writer.jpg a.jpg
 exiftool -n -flash=fired a.jpg; exiftool -flash -a -G1 -s a.jpg; exiftool -xmp:all -G1 -s a.jpg
 exiftool -v3 -flash#=x -o b.xmp | grep -v '^Setting'; exiftool -xmp:all -G1 -s b.xmp
+
+### write-full-disk
+# (a limit for the size of files acts like a disk without space)
+trap '' XFSZ
+for f in Writer.jpg PDF.pdf PNG.png QuickTime.mov GIF.gif XMP.xmp DNG.dng MIE.mie CanonRaw.crw; do cp $IMAGES/$f a_$f; done
+big=$(printf '%06000d' 7)
+for l in 1 4 8 64; do
+  for o in "-overwrite_original" "-overwrite_original_in_place" "-o new_%f_$l.%e" "-o out/"; do
+    echo "== $l $o"; (ulimit -f $l; exiftool -XMP:Title=$big $o a_*.* 2>&1; echo $?) | cat; ls
+  done
+  (ulimit -f $l; exiftool -XMP:Title=$big -o new_$l.xmp 2>&1; exiftool -XMP:Title=$big -o new_$l.mie 2>&1; exiftool -Comment=$big -o new_$l.exv 2>&1) | cat; ls new_$l.*
+  (ulimit -f $l; exiftool -a -G1 -s --System:all -w ${l}_%f.txt a_*.jpg a_*.png 2>&1; exiftool -j --System:all -w ${l}_%f.json a_*.jpg 2>&1) | cat
+done

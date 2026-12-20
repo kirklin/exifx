@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Output: files being written, data built in memory, and text output.
 
-use super::files::standard_output;
+use super::files::{errno_text, standard_output};
 use crate::perl::io::{self as perl_io, FileHandle};
 use crate::perl::symtab::is_windows;
 use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, BufWriter, IsTerminal, Seek, SeekFrom, Write};
+use std::io::{self, IsTerminal, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
 /// Destination for output. Clones refer to the same destination.
@@ -20,7 +20,7 @@ pub struct OutFile(Rc<RefCell<Inner>>);
 
 enum Inner {
     /// (`crlf`: write "\r\n" at the end of lines)
-    File { f: BufWriter<File>, pos: i64, crlf: bool },
+    File { f: Buffered<File>, pos: i64, crlf: bool },
     Mem(Vec<u8>),
     Stdout(Stdout),
     Stderr,
@@ -42,19 +42,65 @@ enum Flush {
     Always,
 }
 
-/// The standard output. The buffer has the same size as in Perl, and is written at the same
-/// times: so messages appear at the same places if both outputs go to the same file.
+/// The standard output.
 struct Stdout {
-    out: Box<dyn Write>,
-    buf: Vec<u8>,
+    out: Buffered<Box<dyn Write>>,
     pos: i64,
     flush: Flush,
     /// Are the ends of lines written as "\r\n"? This depends on the system by default.
     crlf: Option<bool>,
+    /// Why data couldn't be written.
+    error: Option<io::Error>,
 }
 
-/// Size of the buffer of the standard output.
-const STDOUT_SIZE: usize = 0x2000;
+/// Output with a buffer like in Perl. It has the same size and is written at the same times, so errors appear at the
+/// same places. Messages, too, if both outputs go to the same file.
+struct Buffered<W: Write> {
+    out: W,
+    buf: Vec<u8>,
+}
+
+const BUFFER_SIZE: usize = 0x2000;
+
+impl<W: Write> Buffered<W> {
+    fn new(out: W) -> Buffered<W> {
+        Buffered { out, buf: Vec::with_capacity(BUFFER_SIZE) }
+    }
+
+    /// Add data to the buffer, which is written each time when it's full.
+    fn write(&mut self, mut d: &[u8]) -> io::Result<()> {
+        let mut result = Ok(());
+        while self.buf.len() + d.len() >= BUFFER_SIZE {
+            if self.buf.is_empty() {
+                let (now, rest) = d.split_at(d.len() - d.len() % BUFFER_SIZE);
+                result = result.and(self.out.write_all(now).and_then(|()| self.out.flush()));
+                d = rest;
+            } else {
+                let (now, rest) = d.split_at(BUFFER_SIZE - self.buf.len());
+                self.buf.extend_from_slice(now);
+                result = result.and(self.flush());
+                d = rest;
+            }
+        }
+        self.buf.extend_from_slice(d);
+        result
+    }
+
+    /// Write what is in the buffer. After an error it is lost.
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.out.write_all(&self.buf).and_then(|()| self.out.flush());
+        self.buf.clear();
+        result
+    }
+}
+
+impl<W: Write> Drop for Buffered<W> {
+    fn drop(&mut self) {
+        if !self.buf.is_empty() {
+            let _ = self.flush();
+        }
+    }
+}
 
 /// Text as it is written to a file or the screen: each line ends with "\r\n" on Windows.
 pub fn to_text(s: &[u8]) -> Cow<'_, [u8]> {
@@ -106,12 +152,13 @@ impl Stdout {
         let is_terminal = io::stdout().is_terminal();
         // (the standard library has a buffer of its own, which always writes complete lines)
         let file = if is_terminal { None } else { standard_output().ok() };
+        let screen = || Box::new(Screen::new(io::stdout())) as Box<dyn Write>;
         Stdout {
-            out: file.map_or_else(|| Box::new(Screen::new(io::stdout())) as Box<dyn Write>, |f| Box::new(f)),
-            buf: Vec::with_capacity(STDOUT_SIZE),
+            out: Buffered::new(file.map_or_else(screen, |f| Box::new(f))),
             pos: 0,
             flush: if is_terminal { Flush::Line } else { Flush::Full },
             crlf: None,
+            error: None,
         }
     }
 
@@ -125,29 +172,20 @@ impl Stdout {
         ok && (self.flush != Flush::Always || self.empty())
     }
 
-    /// Add data to the buffer, which is written each time when it's full.
-    fn fill(&mut self, mut d: &[u8]) -> bool {
-        let mut ok = true;
-        while self.buf.len() + d.len() >= STDOUT_SIZE {
-            if self.buf.is_empty() {
-                let (now, rest) = d.split_at(d.len() - d.len() % STDOUT_SIZE);
-                ok &= self.out.write_all(now).is_ok();
-                d = rest;
-            } else {
-                let (now, rest) = d.split_at(STDOUT_SIZE - self.buf.len());
-                self.buf.extend_from_slice(now);
-                ok &= self.empty();
-                d = rest;
-            }
-        }
-        self.buf.extend_from_slice(d);
-        ok
+    fn fill(&mut self, d: &[u8]) -> bool {
+        let result = self.out.write(d);
+        self.check(result)
     }
 
     /// Write what is in the buffer.
     fn empty(&mut self) -> bool {
-        let ok = self.out.write_all(&self.buf).is_ok() && self.out.flush().is_ok();
-        self.buf.clear();
+        let result = self.out.flush();
+        self.check(result)
+    }
+
+    fn check(&mut self, result: io::Result<()>) -> bool {
+        let ok = result.is_ok();
+        self.error = result.err().or(self.error.take());
         ok
     }
 }
@@ -168,12 +206,12 @@ impl OutFile {
 
     /// A file for binary data.
     pub fn from_file(f: File) -> OutFile {
-        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: false })
+        OutFile::make(Inner::File { f: Buffered::new(f), pos: 0, crlf: false })
     }
 
     /// A file for text.
     pub fn text_file(f: File) -> OutFile {
-        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: is_windows() })
+        OutFile::make(Inner::File { f: Buffered::new(f), pos: 0, crlf: is_windows() })
     }
 
     /// The standard output. It has only one buffer, which must be flushed before the program
@@ -223,7 +261,7 @@ impl OutFile {
             Inner::File { f, pos, crlf } => {
                 let d = if *crlf { with_crlf(d) } else { d.into() };
                 *pos += d.len() as i64;
-                f.write_all(&d).is_ok()
+                f.write(&d).is_ok()
             }
             Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
@@ -262,7 +300,7 @@ impl OutFile {
                     1 => SeekFrom::Current(to),
                     _ => SeekFrom::End(to),
                 };
-                match f.seek(s) {
+                match f.flush().and_then(|()| f.out.seek(s)) {
                     Ok(p) => {
                         *pos = p as i64;
                         true
@@ -365,7 +403,7 @@ impl OutFile {
         match &mut *self.0.borrow_mut() {
             Inner::File { f, .. } => {
                 f.flush().ok()?;
-                f.get_ref().try_clone().ok()
+                f.out.try_clone().ok()
             }
             _ => None,
         }
@@ -374,6 +412,28 @@ impl OutFile {
     pub fn same(&self, other: &OutFile) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Write the rest of the standard output at the end of the program. It isn't successful if anything couldn't be written,
+/// for example because the disk is full. Returns the new exit status.
+pub fn end_of_stdout(status: i32) -> i32 {
+    let error = STDOUT.with(|out| match &mut *out.0.borrow_mut() {
+        Inner::Stdout(out) => {
+            out.empty();
+            out.error.take()
+        }
+        _ => None,
+    });
+    let Some(e) = error else { return status };
+    // (If nobody reads the output any more, a signal ends the program. On macOS it may arrive later than the error,
+    // because there is more than one thread.)
+    #[cfg(unix)]
+    if e.kind() == io::ErrorKind::BrokenPipe {
+        // SAFETY: this ends the program, or does nothing if the signal is ignored
+        unsafe { libc::raise(libc::SIGPIPE) };
+    }
+    write_stderr(format!("Unable to flush stdout: {}\n", errno_text(&e)).as_bytes());
+    if status == 0 { 1 } else { status }
 }
 
 /// Write text to the standard error. Returns false if this failed.

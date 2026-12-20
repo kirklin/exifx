@@ -327,3 +327,18 @@ for g in 00 02 000 01 04 09 1:00 :00 0:00:02 99999999999999999999 18446744073709
   exiftool -G$g -csv -make -title $IMAGES/XMP.jpg
   exiftool -G$g -X -make -title $IMAGES/XMP.jpg
 done
+
+### output-full-disk
+# (a limit for the size of files acts like a disk without space; $1 is this limit)
+cp $IMAGES/Canon.jpg a.jpg; trap '' XFSZ
+f() { l=$1; shift; echo "== $l $*"; (ulimit -f $l; exiftool "$@" < a.jpg > out.txt 2> err.txt; echo $? > status); cat err.txt status; cksum < out.txt; rm out.txt; }
+for l in 1 2 5 40; do
+  f $l -s -Make a.jpg; f $l -s -a -G1 -n --File:all a.jpg; f $l -j --System:all a.jpg a.jpg; f $l -htmldump a.jpg; f $l -listx -IPTC:All
+done
+f 2 -s -Make a.jpg nosuch.jpg -execute -htmldump a.jpg -execute -ver
+f 2 -if 0 -htmldump a.jpg
+printf 'END { print STDERR "end block $?\\n" }\n1;' > c.config; f 2 -config c.config -htmldump a.jpg
+printf 'exit 3;' > d.config; f 2 -config d.config
+f 4 -v5 -artist=me -o b.jpg a.jpg; cksum < b.jpg
+printf -- '-j\n--System:all\na.jpg\n-execute\n-artist=x\na.jpg\n-execute\n-ver\n-execute\n-stay_open\nFalse\n' > a.args; f 4 -stay_open True -@ a.args
+exiftool -s -artist a.jpg

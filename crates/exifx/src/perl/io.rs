@@ -7,7 +7,7 @@
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
 use crate::engine::files::{errno as errno_of, errno_text, path, path_bytes, shell_command, strerror};
-use crate::engine::out::{from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
+use crate::engine::out::{end_of_stdout, from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -594,9 +594,7 @@ pub fn exit(status: i32) -> ! {
     if let Some(f) = AT_EXIT.get() {
         f();
     }
-    let status = super::eval::run_end_blocks(status);
-    OutFile::stdout().flush();
-    std::process::exit(status)
+    std::process::exit(end_of_stdout(super::eval::run_end_blocks(status)))
 }
 
 /// The end of the program after an error that nothing has caught.

@@ -42,7 +42,7 @@ mod windows;
 mod write;
 
 use crate::engine::files::path_bytes;
-use crate::engine::out::OutFile;
+use crate::engine::out::{end_of_stdout, OutFile};
 use crate::engine::ExifTool;
 use crate::perl::{eval, symtab, PStr, Sv};
 use messages::print_stderr;
@@ -178,9 +178,7 @@ impl App {
         if self.pause {
             terminal::wait_for_key();
         }
-        let status = eval::run_end_blocks(self.exit_status);
-        OutFile::stdout().flush();
-        status
+        end_of_stdout(eval::run_end_blocks(self.exit_status))
     }
 }
 
