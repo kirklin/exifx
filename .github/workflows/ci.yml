@@ -1,8 +1,8 @@
 name: CI
 
-# Each change is tested on Linux. The other systems and the comparison with ExifTool take much longer:
-# they run for new versions, and when the workflow is started by hand (macOS only if asked for, because
-# its time is the most expensive).
+# Each change is tested on Linux. Windows and the comparison with ExifTool there are tested for new versions,
+# and when the workflow is started by hand. The complete comparison takes hours, and time on macOS is the most
+# expensive: when the workflow is started by hand, they run only if they are asked for.
 on:
   push:
     branches: [main]
@@ -10,6 +10,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      compare:
+        description: Compare everything with ExifTool
+        type: boolean
+        default: false
       macos:
         description: Test on macOS, too
         type: boolean
@@ -71,7 +75,7 @@ jobs:
 
   compare:
     name: Compare ${{ matrix.part }} with ExifTool on ${{ matrix.os }}
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/') || inputs.compare
     strategy:
       fail-fast: false
       matrix:
