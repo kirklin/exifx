@@ -3122,3 +3122,552 @@ Sony::CameraInfo2 LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x0
 Sony::CameraInfo3 LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x03\x00\x18\x005V\x00"] IsCreating=0
 Sony::Main LensSpec: WriteGroup=MakerNotes WantGroup=Sony Value=["\x01\x03\x00\x18\x005V\x00"] IsCreating=0
 Pentax::AEInfo FlashExposureCompSet: WriteGroup=MakerNotes WantGroup=Pentax Value=[-5] IsCreating=0
+
+## Values of maker notes in other forms than they are printed
+> clear
+> set Pentax:AutoBracketing "1.0 EV, Sharpness+3"
+= 1
+| Writing Pentax:AutoBracketing if tag exists
+> list
+Pentax::Main AutoBracketing: WriteGroup=MakerNotes WantGroup=Pentax Value=["3 1027"] IsCreating=0
+> clear
+> set Pentax:AutoBracketing "0.7, wb-ba+1"
+= 0 "Bad extended bracket in Pentax:AutoBracketing (PrintConvInv)"
+| Bad extended bracket in Pentax:AutoBracketing (PrintConvInv)
+> list
+> clear
+> set Pentax:IntervalShooting "Shot 2 of 5"
+= 1
+| Writing Pentax:IntervalShooting if tag exists
+> list
+Pentax::Main IntervalShooting: WriteGroup=MakerNotes WantGroup=Pentax Value=[" 2  5"] IsCreating=0
+> clear
+> set Pentax:IntervalShooting "shot 70000 of 1"
+= 0 "Value above int16u maximum for Pentax:IntervalShooting"
+| Value above int16u maximum for Pentax:IntervalShooting
+> list
+> clear
+> set Pentax:ClarityControl "+3"
+= 1
+| Writing Pentax:ClarityControl if tag exists
+> list
+Pentax::Main ClarityControl: WriteGroup=MakerNotes WantGroup=Pentax Value=["1 +3"] IsCreating=0
+> clear
+> set Pentax:ClarityControl "1 -200"
+= 0 "Value below int8s minimum for Pentax:ClarityControl"
+| Value below int8s minimum for Pentax:ClarityControl
+> list
+> clear
+> set Pentax:ColorTempDaylight "5200 +1 -2"
+= 1
+| Writing Pentax:ColorTempDaylight if tag exists
+> list
+Pentax::Main ColorTempDaylight: WriteGroup=MakerNotes WantGroup=Pentax Value=["\xbbv\x00\xe1"] IsCreating=0
+> clear
+> set Pentax:ColorTempDaylight "5200.7 1.9 -1.9"
+= 1
+| Writing Pentax:ColorTempDaylight if tag exists
+> list
+Pentax::Main ColorTempDaylight: WriteGroup=MakerNotes WantGroup=Pentax Value=["\xbbu\x00\xf1"] IsCreating=0
+> clear
+> set Sony:PixelShiftInfo "Group 12345678, Shot 2/4 (0x3f)"
+= 1
+| Writing Sony:PixelShiftInfo if tag exists
+> list
+Sony::Main PixelShiftInfo: WriteGroup=MakerNotes WantGroup=Sony Value=["12345678 2 4 0x3f"] IsCreating=0
+> clear
+> set Sony:PixelShiftInfo "12345678, 1/4 (1)"
+= 1
+| Writing Sony:PixelShiftInfo if tag exists
+> list
+Sony::Main PixelShiftInfo: WriteGroup=MakerNotes WantGroup=Sony Value=["12345678 1 4 1"] IsCreating=0
+> clear
+> set Sony:ShutterType "Mechanical (1 2 3)"
+= 3 "Can't convert value for Sony:ShutterType (no PrintConvInv)"
+| Writing Sony:ShutterType if tag exists
+| Writing Sony:ShutterType if tag exists
+| Writing Sony:ShutterType if tag exists
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert value for Sony:ShutterType (no PrintConvInv)
+> list
+Sony::Tag9050a ShutterType: WriteGroup=MakerNotes WantGroup=Sony Value=["1 2 3"] IsCreating=0
+Sony::Tag9050b ShutterType: WriteGroup=MakerNotes WantGroup=Sony Value=["1 2 3"] IsCreating=0
+Sony::Tag9050c ShutterType: WriteGroup=MakerNotes WantGroup=Sony Value=["1 2 3"] IsCreating=0
+> clear
+> set Sony:ShutterType "a (1 2) b (3 4)"
+= 0 "Can't convert value for Sony:ShutterType (no PrintConvInv)"
+| Not enough values specified (3 required) for Sony:ShutterType
+| Not enough values specified (3 required) for Sony:ShutterType
+| Not enough values specified (3 required) for Sony:ShutterType
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert Sony:ShutterType (not in PrintConv)
+| Can't convert value for Sony:ShutterType (no PrintConvInv)
+> list
+> clear
+> set Sony:LensE-mountVersion "1.50"
+= 2
+| Writing Sony:LensE-mountVersion if tag exists
+| Writing Sony:LensE-mountVersion if tag exists
+> list
+Sony::CameraSettings3 LensE-mountVersion: WriteGroup=MakerNotes WantGroup=Sony Value=[336] IsCreating=0
+Sony::Tag940c LensE-mountVersion: WriteGroup=MakerNotes WantGroup=Sony Value=[336] IsCreating=0
+> clear
+> set Sony:LensE-mountVersion "ff.ff"
+= 2
+| Writing Sony:LensE-mountVersion if tag exists
+| Writing Sony:LensE-mountVersion if tag exists
+> list
+Sony::CameraSettings3 LensE-mountVersion: WriteGroup=MakerNotes WantGroup=Sony Value=[65535] IsCreating=0
+Sony::Tag940c LensE-mountVersion: WriteGroup=MakerNotes WantGroup=Sony Value=[65535] IsCreating=0
+> clear
+> set Panasonic:TimeSincePowerOn "1 days 02:03:04.05"
+= 1
+| Writing Panasonic:TimeSincePowerOn if tag exists
+> list
+Panasonic::Main TimeSincePowerOn: WriteGroup=MakerNotes WantGroup=Panasonic Value=[9378405] IsCreating=0
+> clear
+> set Panasonic:TimeSincePowerOn "99:99:99.999"
+= 1
+| Writing Panasonic:TimeSincePowerOn if tag exists
+> list
+Panasonic::Main TimeSincePowerOn: WriteGroup=MakerNotes WantGroup=Panasonic Value=[36244000] IsCreating=0
+> clear
+> set FujiFilm:ShadowTone "+2 (hard)"
+= 1
+| Writing FujiFilm:ShadowTone if tag exists
+> list
+FujiFilm::Main ShadowTone: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[-32] IsCreating=0
+> clear
+> set FujiFilm:ShadowTone "-2.03"
+= 1
+| Writing FujiFilm:ShadowTone if tag exists
+> list
+FujiFilm::Main ShadowTone: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[32] IsCreating=0
+> clear
+> set FujiFilm:ShadowTone "soft"
+= 1
+| Argument "-soft" isn't numeric in multiplication (*) for FujiFilm:ShadowTone
+| Writing FujiFilm:ShadowTone if tag exists
+> list
+FujiFilm::Main ShadowTone: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[0] IsCreating=0
+> clear
+> set FujiFilm:AFAreaZoneSize "3 x 2"
+= 1
+| Writing FujiFilm:AFAreaZoneSize if tag exists
+> list
+FujiFilm::FocusSettings AFAreaZoneSize: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[67] IsCreating=0
+> clear
+> set FujiFilm:AFAreaZoneSize "-3 x 2"
+= 1
+| Writing FujiFilm:AFAreaZoneSize if tag exists
+> list
+FujiFilm::FocusSettings AFAreaZoneSize: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[67] IsCreating=0
+> clear
+> set FujiFilm:AF-CSetting "Set 6 (custom 0x123)"
+= 1
+| Writing FujiFilm:AF-CSetting if tag exists
+> list
+FujiFilm::AFCSettings AF-CSetting: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[291] IsCreating=0
+> clear
+> set FujiFilm:AF-CSetting "0xzz"
+= 1
+| Illegal hexadecimal digit 'z' ignored for FujiFilm:AF-CSetting
+| Writing FujiFilm:AF-CSetting if tag exists
+> list
+FujiFilm::AFCSettings AF-CSetting: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[0] IsCreating=0
+> clear
+> set FujiFilm:DriveSpeed "8 fps"
+= 1
+| Writing FujiFilm:DriveSpeed if tag exists
+> list
+FujiFilm::DriveSettings DriveSpeed: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[8] IsCreating=0
+> clear
+> set FujiFilm:DriveSpeed "300 fps"
+= 1
+| Writing FujiFilm:DriveSpeed if tag exists
+> list
+FujiFilm::DriveSettings DriveSpeed: WriteGroup=MakerNotes WantGroup=FujiFilm Value=[300] IsCreating=0
+> clear
+> set Olympus:StackedImage "Focus-stacked (8 images)"
+= 1
+| Writing Olympus:StackedImage if tag exists
+> list
+Olympus::CameraSettings StackedImage: WriteGroup=MakerNotes WantGroup=Olympus Value=["9 8"] IsCreating=0
+> clear
+> set Olympus:StackedImage "ND2 (1EV)"
+= 1
+| Writing Olympus:StackedImage if tag exists
+> list
+Olympus::CameraSettings StackedImage: WriteGroup=MakerNotes WantGroup=Olympus Value=["3 2"] IsCreating=0
+> clear
+> set Minolta:AFStatusActiveSensor "Front Focus (-5)"
+= 1
+| Writing Minolta:AFStatusActiveSensor if tag exists
+> list
+Minolta::CameraInfoA100 AFStatusActiveSensor: WriteGroup=MakerNotes WantGroup=Minolta Value=[-5] IsCreating=0
+> clear
+> set Minolta:AFStatusActiveSensor "-40000"
+= 0 "Value below int16s minimum for Minolta:AFStatusActiveSensor"
+| Value below int16s minimum for Minolta:AFStatusActiveSensor
+> list
+> clear
+> set Casio:DriveMode "Continuous (12 fps)"
+= 1
+| Writing Casio:DriveMode if tag exists
+> list
+Casio::Type2 DriveMode: WriteGroup=MakerNotes WantGroup=Casio Value=[12] IsCreating=0
+> clear
+> set Casio:DriveMode "a1b2"
+= 1
+| Writing Casio:DriveMode if tag exists
+> list
+Casio::Type2 DriveMode: WriteGroup=MakerNotes WantGroup=Casio Value=[1] IsCreating=0
+> clear
+> set CanonCustom:AEBShotCount "4 shots (4 1)"
+= 1 "Can't convert CanonCustom:AEBShotCount (not in PrintConv)"
+| Can't convert CanonCustom:AEBShotCount (not in PrintConv)
+| Can't convert CanonCustom:AEBShotCount (not in PrintConv)
+| Writing CanonCustom:AEBShotCount if tag exists
+> list
+CanonCustom::Functions2 AEBShotCount: WriteGroup=MakerNotes WantGroup=CanonCustom Value=["4 1"] IsCreating=0
+> clear
+> set CanonCustom:AEBShotCount "(9 9)"
+= 1 "Can't convert CanonCustom:AEBShotCount (not in PrintConv)"
+| Can't convert CanonCustom:AEBShotCount (not in PrintConv)
+| Can't convert CanonCustom:AEBShotCount (not in PrintConv)
+| Writing CanonCustom:AEBShotCount if tag exists
+> list
+CanonCustom::Functions2 AEBShotCount: WriteGroup=MakerNotes WantGroup=CanonCustom Value=["9 9"] IsCreating=0
+> clear
+> set Canon:IntelligentContrast "On (0x18)"
+= 1
+| Writing Canon:IntelligentContrast if tag exists
+> list
+Canon::ContrastInfo IntelligentContrast: WriteGroup=MakerNotes WantGroup=Canon Value=[24] IsCreating=0
+> clear
+> set Canon:IntelligentContrast "0x1G"
+= 1
+| Writing Canon:IntelligentContrast if tag exists
+> list
+Canon::ContrastInfo IntelligentContrast: WriteGroup=MakerNotes WantGroup=Canon Value=[1] IsCreating=0
+> clear
+> set Canon:SelfTimer "2 s, Custom"
+= 1
+| Writing Canon:SelfTimer if tag exists
+> list
+Canon::CameraSettings SelfTimer: WriteGroup=MakerNotes WantGroup=Canon Value=[16404] IsCreating=0
+> clear
+> set Canon:SelfTimer "-2 s"
+= 1
+| Writing Canon:SelfTimer if tag exists
+> list
+Canon::CameraSettings SelfTimer: WriteGroup=MakerNotes WantGroup=Canon Value=[-20] IsCreating=0
+> clear
+> set Canon:TargetExposureTime "1/60"
+= 1
+| Writing Canon:TargetExposureTime if tag exists
+> list
+Canon::ShotInfo TargetExposureTime: WriteGroup=MakerNotes WantGroup=Canon Value=[189] IsCreating=0
+> clear
+> set Canon:TargetExposureTime "-1"
+= 0 "Can't take log of -1 in Canon:TargetExposureTime (ValueConvInv)"
+| Can't take log of -1 in Canon:TargetExposureTime (ValueConvInv)
+> list
+> clear
+> set Canon:FileNumber "100-0001"
+= 3
+| Writing Canon:FileNumber if tag exists
+| Writing Canon:FileNumber if tag exists
+| Writing Canon:FileNumber if tag exists
+> list
+Canon::FileInfo FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[71936] IsCreating=0
+Canon::FileInfo FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[1150976] IsCreating=0
+Canon::Main FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[1000001] IsCreating=0
+> clear
+> set Canon:FileNumber "1-2-3"
+= 3
+| Writing Canon:FileNumber if tag exists
+| Writing Canon:FileNumber if tag exists
+| Writing Canon:FileNumber if tag exists
+> list
+Canon::FileInfo FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[8060928] IsCreating=0
+Canon::FileInfo FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[11534343] IsCreating=0
+Canon::Main FileNumber: WriteGroup=MakerNotes WantGroup=Canon Value=[123] IsCreating=0
+> clear
+> set Nikon:LensType "D G VR"
+= 1
+| Writing Nikon:LensType if tag exists
+> list
+Nikon::Main LensType: WriteGroup=MakerNotes WantGroup=Nikon Value=[14] IsCreating=0
+> clear
+> set Nikon:LensType "FT-1"
+= 1
+| Writing Nikon:LensType if tag exists
+> list
+Nikon::Main LensType: WriteGroup=MakerNotes WantGroup=Nikon Value=[48] IsCreating=0
+> clear
+> set Nikon:TimeZone "-03:30"
+= 8
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+| Writing Nikon:TimeZone if tag exists
+> list
+Nikon::MenuSettingsZ6III TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ6IIIv2 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ8v1 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ8v2 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ9 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ9v3 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::MenuSettingsZ9v4 TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[23] IsCreating=0
+Nikon::WorldTime TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[-210] IsCreating=0
+> clear
+> set Nikon:TimeZone "+0530"
+= 1 "Can't convert Nikon:TimeZone (not in PrintConv)"
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Can't convert Nikon:TimeZone (not in PrintConv)
+| Writing Nikon:TimeZone if tag exists
+> list
+Nikon::WorldTime TimeZone: WriteGroup=MakerNotes WantGroup=Nikon Value=[+330] IsCreating=0
+> clear
+> set Nikon:AFPointsUsed "A1,B2,C3"
+= 14 "Can't convert Nikon:AFPointsUsed (not in PrintConv)"
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't encode Nikon:AFPointsUsed (no match for 'A1')
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't encode Nikon:AFPointsUsed (no match for 'A1')
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+> list
+Nikon::AFInfo2V0100 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00@0\x00"] IsCreating=0
+Nikon::AFInfo2V0100 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x10\x00@\x04"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00@0\x00"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00@0\x00"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x04\x10\x00"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00@\x00\x01\x04"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x01\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x01\x00@\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00@0\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00@\x00\x00\x02\x00\x10\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00   \x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x01\x00\x00\x10\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x01\x00\x00\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x01\x00@\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+> clear
+> set Nikon:AFPointsUsed "Z99"
+= 14 "Can't convert Nikon:AFPointsUsed (not in PrintConv)"
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Can't convert Nikon:AFPointsUsed (not in PrintConv)
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+| Writing Nikon:AFPointsUsed if tag exists
+> list
+Nikon::AFInfo2V0100 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0100 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0101 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0200 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0300 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+Nikon::AFInfo2V0400 AFPointsUsed: WriteGroup=MakerNotes WantGroup=Nikon Value=["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"] IsCreating=0
+> clear
+> set Nikon:ExternalFlashFirmware "5.03 (SB-900)"
+= 6
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+> list
+Nikon::FlashInfo0100 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+Nikon::FlashInfo0102 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+Nikon::FlashInfo0103 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+Nikon::FlashInfo0106 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+Nikon::FlashInfo0107 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+Nikon::FlashInfo0300 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["5 03"] IsCreating=0
+> clear
+> set Nikon:ExternalFlashFirmware "4.8"
+= 6
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+| Writing Nikon:ExternalFlashFirmware if tag exists
+> list
+Nikon::FlashInfo0100 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+Nikon::FlashInfo0102 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+Nikon::FlashInfo0103 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+Nikon::FlashInfo0106 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+Nikon::FlashInfo0107 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+Nikon::FlashInfo0300 ExternalFlashFirmware: WriteGroup=MakerNotes WantGroup=Nikon Value=["4 8"] IsCreating=0
+> clear
+> set Nikon:FlashOutput "50%"
+= 12
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+> list
+Nikon::FlashInfo0100 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[6] IsCreating=0
+Nikon::FlashInfo0102 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[6] IsCreating=0
+Nikon::FlashInfo0103 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[6] IsCreating=0
+Nikon::FlashInfo0106 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[6] IsCreating=0
+Nikon::FlashInfo0300 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[6] IsCreating=0
+Nikon::IntervalInfoD6 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ6III FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ6IIIv2 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ7II FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ9 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ9v3 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+Nikon::MenuSettingsZ9v4 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[3] IsCreating=0
+> clear
+> set Nikon:FlashOutput "1/2"
+= 12
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+| Writing Nikon:FlashOutput if tag exists
+> list
+Nikon::FlashInfo0100 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[40] IsCreating=0
+Nikon::FlashInfo0102 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[40] IsCreating=0
+Nikon::FlashInfo0103 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[40] IsCreating=0
+Nikon::FlashInfo0106 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[40] IsCreating=0
+Nikon::FlashInfo0300 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[40] IsCreating=0
+Nikon::IntervalInfoD6 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ6III FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ6IIIv2 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ7II FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ9 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ9v3 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+Nikon::MenuSettingsZ9v4 FlashOutput: WriteGroup=MakerNotes WantGroup=Nikon Value=[20] IsCreating=0
+> clear
+> set Nikon:ManualFocusDistance "5 m"
+= 0 "Not a floating point number for Nikon:ManualFocusDistance"
+| Not a floating point number for Nikon:ManualFocusDistance
+> list
+> clear
+> set Nikon:ManualFocusDistance "inf"
+= 1
+| Writing Nikon:ManualFocusDistance if tag exists
+> list
+Nikon::Main ManualFocusDistance: WriteGroup=MakerNotes WantGroup=Nikon Value=[inf] IsCreating=0
+> clear
+> set Pentax:Date "2020:01:02"
+= 1
+| Writing Pentax:Date if tag exists
+> list
+Pentax::Main Date: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x07\xe4\x01\x02"] IsCreating=0
+> clear
+> set Pentax:Date "2020:13:45"
+= 1
+| Writing Pentax:Date if tag exists
+> list
+Pentax::Main Date: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x07\xe4\x0d-"] IsCreating=0
+> clear
+> set Pentax:Time "12:34:56.789"
+= 1
+| Writing Pentax:Time if tag exists
+> list
+Pentax::Main Time: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x0c\"8"] IsCreating=0
+> clear
+> set Pentax:Time "25:61:61"
+= 1
+| Writing Pentax:Time if tag exists
+> list
+Pentax::Main Time: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x19=="] IsCreating=0
+Pentax::Main Time: WriteGroup=MakerNotes WantGroup=Pentax Value=["\x19=="] IsCreating=0
+
+## The text "-0" is the integer zero in a division
+> clear
+> set Sony:ISOSetting "-0"
+= 0 "Can't convert Sony:ISOSetting (not in ValueConv)"
+| Can't take log of 0 in Sony:ISOSetting (ValueConvInv)
+| Can't take log of 0 in Sony:ISOSetting (ValueConvInv)
+| Can't take log of 0 in Sony:ISOSetting (ValueConvInv)
+| Can't take log of 0 in Sony:ISOSetting (ValueConvInv)
+| Can't convert Sony:ISOSetting (not in ValueConv)
+> list
+> clear
+> set Pentax:AEExposureTime "-0"
+= 0 "Can't take log of 0 in Pentax:AEExposureTime (ValueConvInv)"
+| Can't take log of 0 in Pentax:AEExposureTime (ValueConvInv)
+| Can't take log of 0 in Pentax:AEExposureTime (ValueConvInv)
+| Can't take log of 0 in Pentax:AEExposureTime (ValueConvInv)
+> list
+> clear
+> set Nikon:ISO "-0"
+= 0 "Not enough values specified (2 required) for Nikon:ISO"
+| Can't take log of 0 in Nikon:ISO (ValueConvInv)
+| Not enough values specified (2 required) for Nikon:ISO
+> list
+> clear
+> set Pentax:SvISOSetting "-0"
+= 0 "Can't take log of 0 in Pentax:SvISOSetting (ValueConvInv)"
+| Can't take log of 0 in Pentax:SvISOSetting (ValueConvInv)
+> list
+> clear
+> set Canon:AutoISO "-0"
+= 0 "Can't take log of 0 in Canon:AutoISO (ValueConvInv)"
+| Can't take log of 0 in Canon:AutoISO (ValueConvInv)
+> list
