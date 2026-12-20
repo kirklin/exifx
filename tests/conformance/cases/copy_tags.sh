@@ -136,3 +136,11 @@ exiftool -o c.jpg '-Flash#<=v.bin' a.jpg
 exiftool -o d.jpg -all-= -Flash#-=abc $IMAGES/XMP.jpg
 exiftool -o e.jpg '-Flash<=v.bin' a.jpg
 exiftool -a -G1 -s -struct -Flash -XMP:all b.jpg c.jpg d.jpg e.jpg
+
+### copy-values-with-units
+# The units are a regular expression. Perl warns about the brace whenever it compiles another one.
+exiftool '-MIE:GPSTrack=10(deg{mag})' '-MIE:GPSDestBearing=11(deg{mag})' '-MIE:GPSSpeed=12(km/h)' -o a.mie
+exiftool -tagsFromFile a.mie -o b.mie
+exiftool '-MIE:GPSTrack=10(DEG{MAG})' '-MIE:GPSDestBearing=11(deg)' '-MIE:GPSTrack=12(deg{mag})' -o c.mie
+exiftool '-MIE:GPSTrack=10(d.g)' '-MIE:GPSDestBearing=11(mm)' -o d.mie
+exiftool -a -G1 -s -MIE:all b.mie c.mie d.mie

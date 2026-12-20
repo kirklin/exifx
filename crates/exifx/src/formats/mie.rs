@@ -25,9 +25,10 @@ use crate::write::values::{check_value, write_value};
 use crate::write::writer::TagsById;
 use crate::{pdata, rx, taginfo};
 use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Bit of the format code that says that the value is compressed.
 const COMPRESSED: u8 = 0x04;
@@ -309,6 +310,18 @@ fn allowed_units(tag: &TagRef) -> Option<Vec<PStr>> {
     Some(list.iter().map(Sv::to_pstr).collect())
 }
 
+/// The units of a value, which are used as a regular expression. Perl warns about "deg{mag}" when
+/// it compiles the expression, which it only does if the units aren't those of the last value.
+fn units_pattern(units: &PStr) -> Option<Arc<Regex>> {
+    thread_local!(static LAST: RefCell<PStr> = const { RefCell::new(PStr::EMPTY) });
+    let pattern = pcat!["^", units, "$"];
+    let re = Regex::cached(&pattern, "i").ok()?;
+    if LAST.replace(pattern.clone()) != pattern {
+        re.warnings().iter().for_each(warn);
+    }
+    Some(re)
+}
+
 /// Check a raw value for writing. The value may have units in parentheses.
 ///
 /// @perl Image::ExifTool::MIE::CheckMIE
@@ -319,9 +332,7 @@ fn check_mie(et: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
     // handle units if supported by this tag
     let allowed = allowed_units(tag);
     if let Some((units, (number, unit))) = allowed.zip(split_units(&val.to_pstr())) {
-        // (the units are used as a regular expression)
-        let unit = Regex::cached(&[b"^", &unit[..], b"$"].concat(), "i").ok();
-        let Some(unit) = unit.and_then(|re| units.iter().find(|u| re.is_match(u))) else {
+        let Some(unit) = units_pattern(&unit).and_then(|re| units.iter().find(|u| re.is_match(u))) else {
             let units: Vec<_> = units.iter().map(|u| u.to_text()).collect();
             return Some(format!("Allowed units: ({})", units.join("|")).into());
         };
