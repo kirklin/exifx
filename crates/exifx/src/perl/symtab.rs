@@ -315,6 +315,17 @@ impl SymTab {
         add("main::^T").set(super::time::now() as i64);
         add("main::]").set("5.034001");
         add("main::^X").set("perl");
+        // (other special variables that have a value from the start)
+        for name in ["[", "-", "%", "?", "^P", "^D", "^C"] {
+            add(&format!("main::{name}")).set(0);
+        }
+        add("main::=").set(60);
+        add("main::^F").set(2);
+        for (name, value) in
+            [("~", "STDOUT"), ("^L", "\x0c"), ("^A", ""), ("^V", "v5.34.1")]
+        {
+            add(&format!("main::{name}")).set(value);
+        }
         let warnings = add("main::^W");
         warnings.set(1);
         let env = std::env::vars_os().map(|(k, v)| {
