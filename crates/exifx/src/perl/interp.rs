@@ -193,9 +193,9 @@ impl Called {
     }
 }
 
-/// Most iterations of a loop in the code of a tag table. The one for ARDroneTelemetry doesn't end if the
-/// records have a length of 0. (The most that a real file needs is one for each frame of a video.)
-const MAX_ITERATIONS: u32 = 3_000_000;
+/// Number of iterations of a loop after which is checked whether it can end. (Since this is a prime number, a counter that
+/// starts at 0 again and again has another value then.)
+const CHECK_LOOP: u32 = 65_521;
 
 pub(super) struct Interp<'e> {
     pub et: &'e mut ExifTool,
@@ -411,6 +411,28 @@ impl<'e> Interp<'e> {
         self.frame.file.starts_with("(eval ") || self.frame.file.starts_with("Image/ExifTool/")
     }
 
+    /// The values of the variables that a loop in the code of a tag table compares, if its end depends on nothing else. The
+    /// loop for ARDroneTelemetry never changes them if the records have a length of 0. (ExifTool doesn't end then.)
+    fn compared(&mut self, l: &Loop) -> Option<Vec<PStr>> {
+        fn variables(e: &Expr, slots: &mut Vec<Slot>) -> bool {
+            match e {
+                Expr::Const(_) => true,
+                Expr::Lex(s) => {
+                    slots.push(*s);
+                    true
+                }
+                Expr::Binary(_, b) => variables(&b.0, slots) && variables(&b.1, slots),
+                _ => false,
+            }
+        }
+        let test = l.cond.as_ref().filter(|t| matches!(t.expr, Expr::Binary(..)) && self.is_table_code())?;
+        let mut slots = Vec::new();
+        if !variables(&test.expr, &mut slots) {
+            return None;
+        }
+        slots.into_iter().map(|s| self.scalar(&Expr::Lex(s)).ok().map(|v| v.to_pstr())).collect()
+    }
+
     fn loop_(&mut self, l: &Loop, out: &mut Out) -> R<()> {
         if let Some(e) = &l.init {
             self.void(e)?;
@@ -418,11 +440,16 @@ impl<'e> Interp<'e> {
         let line = self.line;
         let matched = self.matched.clone();
         let mut first = l.post;
-        // (loops of configuration files may take as long as they want)
-        let mut left = self.is_table_code().then_some(MAX_ITERATIONS);
+        let (mut iterations, mut before) = (0, None);
         loop {
-            if let Some(n) = &mut left {
-                *n = n.checked_sub(1).ok_or_else(|| self.die("Endless loop"))?;
+            iterations += 1;
+            if iterations == CHECK_LOOP {
+                iterations = 0;
+                let now = self.compared(l);
+                if now.is_some() && now == before {
+                    return Err(self.die("Endless loop"));
+                }
+                before = now;
             }
             if !first {
                 self.line = line;

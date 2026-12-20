@@ -381,8 +381,8 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   division by zero" if one of the scale factors of a GoPro record is 0, or "Can't use string as an ARRAY ref" if
   an item in the list of a Google motion photo has a padding of its own. exifx gives the tags that it has found.
 - **Endless loops.** ExifTool never ends if the records of `ARDroneTelemetry` have a length of 0 (with `-b`), or if
-  the list of markers in the `jbrd` box of a JPEG XL file has no end. exifx stops loops in the code of tag
-  tables after 3 million rounds, with a warning, and other loops at the end of the data.
+  the list of markers in the `jbrd` box of a JPEG XL file has no end. exifx stops a loop in the code of a tag
+  table, with a warning, if the variables that it compares stay the same, and other loops at the end of the data.
 - **Endless nesting.** If directories, structures or lists contain themselves or are nested thousands
   of times, ExifTool goes on until there is no memory left. exifx gives a warning after 1000 levels (200 for
   some formats such as PDF, about 100 if it is used as a library with a small stack, and 100 for files in

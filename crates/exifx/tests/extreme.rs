@@ -15,8 +15,9 @@ mod memory;
 use exifx::engine::out::OutFile;
 use exifx::write::writer::{Dest, SetOpts};
 use exifx::{ExifTool, Raf};
+use std::io::Write;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{mpsc, Mutex, PoisonError};
 use std::time::Duration;
 
 #[global_allocator]
@@ -24,6 +25,14 @@ static ALLOCATOR: memory::Limited = memory::Limited;
 
 /// Longest time for one file.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// Time after which the test doesn't wait any longer.
+const GIVE_UP: Duration = Duration::from_secs(200);
+
+/// Show the progress at once, and not only if the test fails.
+fn show(text: String) {
+    let _ = std::io::stderr().write_all((text + "\n").as_bytes());
+}
 
 /// The time that this process has used so far. (On Unix this is the time of the processor, so the tests
 /// don't fail if other programs keep the computer busy.)
@@ -182,7 +191,7 @@ fn write(data: Vec<u8>) {
     }
     let result = et.write_info(Some(Raf::from_data(data).into()), Dest::Out(OutFile::mem()), None);
     let error = et.value.get(&b"Error"[..]).map(|e| e.to_pstr());
-    eprintln!("    written: {result} {}", error.unwrap_or_default());
+    show(format!("    written: {result} {}", error.unwrap_or_default()));
 }
 
 /// Only one file at a time, since the limit of memory is for the whole process.
@@ -195,17 +204,19 @@ fn check(name: &str, data: Vec<u8>, tag: &'static str, expected: &[&str]) {
         std::fs::write(Path::new(&dir).join(name.replace(' ', "_")), &data).expect("a file for ExifTool");
     }
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    eprintln!("{name}: {} bytes", data.len());
+    show(format!("{name}: {} bytes", data.len()));
     memory::start();
     let started = used_time();
+    let (sender, receiver) = mpsc::channel();
     let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
         let found = read(data.clone(), tag);
         write(data);
-        found
+        let _ = sender.send(found);
     });
-    let (count, values) = thread.expect("a new thread").join().unwrap_or_else(|_| panic!("{name}: panic"));
+    drop(thread.expect("a new thread"));
+    let (count, values) = receiver.recv_timeout(GIVE_UP).unwrap_or_else(|e| panic!("{name}: {e}"));
     let time = used_time() - started;
-    eprintln!("    {count} tags in {time:?}, {} times {tag}: {:?}", values.len(), &values[..values.len().min(3)]);
+    show(format!("    {count} tags in {time:?}, {} times {tag}: {:?}", values.len(), &values[..values.len().min(3)]));
     assert!(time < TIME_LIMIT, "{name} takes {time:?}");
     let first: Vec<&str> = values.iter().take(expected.len()).map(String::as_str).collect();
     assert_eq!(first, expected, "{name}");
