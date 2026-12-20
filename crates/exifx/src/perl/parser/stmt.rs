@@ -603,14 +603,13 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        if no {
-            return Ok(StmtOp::Nop);
+        let position = format!(" at {} line {}.\n", self.file, self.line());
+        let mut result = self.load_module(&module, &position);
+        if !no && result.is_ok() {
+            result = crate::perl::modules::import(&module, &self.package, list.as_deref())
+                .map_err(|e| [&e[..], position.as_bytes()].concat().into());
         }
-        let file = module.replace("::", "/") + ".pm";
-        if let Err(e) = self.load_module(&module, &file, list.as_deref()) {
-            return Err(self.failed_import(&e));
-        }
-        Ok(StmtOp::Nop)
+        result.map(|()| StmtOp::Nop).map_err(|e| self.failed_import(&e))
     }
 
     /// The error if a module can't be used.
@@ -619,22 +618,21 @@ impl Parser<'_> {
         super::ParseError::fatal([msg, end.as_bytes()].concat())
     }
 
-    /// Load a module and import its functions.
-    fn load_module(&mut self, module: &str, file: &str, list: Option<&[Sv]>) -> std::result::Result<(), PStr> {
-        let position = format!(" at {} line {}.\n", self.file, self.line());
-        if !crate::perl::modules::is_known(module) {
-            // it may be a file written in Perl
-            let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(file))]);
-            let line = self.here();
-            let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(require) }] };
-            let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
-            let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
-            match &mut self.run_early {
-                Some(run) => run(&sub)?,
-                None => return Err(crate::perl::modules::not_found(file, &position)),
-            };
+    /// Load a module, which may be a file written in Perl.
+    fn load_module(&mut self, module: &str, position: &str) -> std::result::Result<(), PStr> {
+        if crate::perl::modules::is_known(module) {
+            return Ok(());
         }
-        crate::perl::modules::import(module, &self.package, list).map_err(|e| [&e[..], position.as_bytes()].concat().into())
+        let file = module.replace("::", "/") + ".pm";
+        let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(&file))]);
+        let line = self.here();
+        let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(require) }] };
+        let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
+        let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
+        match &mut self.run_early {
+            Some(run) => run(&sub).map(|_| ()),
+            None => Err(crate::perl::modules::not_found(&file, position)),
+        }
     }
 
     /// `use constant NAME => ...` and `use constant { ... }`

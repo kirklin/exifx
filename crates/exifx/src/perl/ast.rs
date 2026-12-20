@@ -275,6 +275,18 @@ pub enum IncDec {
     PostDec,
 }
 
+impl IncDec {
+    /// Description for messages.
+    pub fn desc(self) -> &'static str {
+        match self {
+            IncDec::PreInc => "preincrement (++)",
+            IncDec::PreDec => "predecrement (--)",
+            IncDec::PostInc => "postincrement (++)",
+            IncDec::PostDec => "postdecrement (--)",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Jump {
     Next,

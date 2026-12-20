@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::cmp::Ordering;
 
 /// Longest string that the operator `x` makes, and most items of a list.
-const MAX_REPEAT: usize = 1 << 30;
+pub(super) const MAX_REPEAT: usize = 1 << 30;
 
 /// The operands of `..`
 pub(super) enum Bounds {
@@ -45,6 +45,12 @@ impl Interp<'_> {
             }
             return Ok(Sv::Str(self.new_text(objects::text(&v))));
         }
+        self.concat(parts, true)
+    }
+
+    /// Join the values of at least two expressions. `sole` is set if the operator has no other
+    /// operand, like the variable to which the result is assigned.
+    pub(super) fn concat(&mut self, parts: &[Expr], sole: bool) -> R<Sv> {
         let mut out = Vec::with_capacity(32);
         let mut undefined = Vec::new();
         for p in parts {
@@ -61,7 +67,7 @@ impl Interp<'_> {
         if !undefined.is_empty() {
             let all: Vec<&Expr> = parts.iter().collect();
             for p in undefined {
-                self.uninitialized_operand(p, BinOp::Concat.desc(), &all)?;
+                self.uninitialized_operand(p, BinOp::Concat.desc(), &all, sole)?;
             }
         }
         Ok(Sv::from(out))
@@ -169,10 +175,10 @@ impl Interp<'_> {
     /// Warn about undefined operands of an operator for strings.
     fn check_defined(&mut self, x: &Sv, y: &Sv, a: &Expr, b: &Expr, op: BinOp, strict: bool) -> R<()> {
         if x.is_undef() && strict {
-            self.uninitialized_operand(a, op.desc(), &[a, b])?;
+            self.uninitialized_operand(a, op.desc(), &[a, b], true)?;
         }
         if y.is_undef() {
-            self.uninitialized_operand(b, op.desc(), &[a, b])?;
+            self.uninitialized_operand(b, op.desc(), &[a, b], true)?;
         }
         Ok(())
     }

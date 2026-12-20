@@ -36,8 +36,15 @@ impl Interp<'_> {
 
     /// `($x, @y) = ...`: returns the number of values on the right side.
     pub(super) fn assign_list(&mut self, target: &Expr, e: &Expr) -> R<usize> {
-        let mut values = Vec::new();
-        self.list(e, &mut values)?;
+        let values = match undivided(e) {
+            // (Perl only splits as much as is needed)
+            Some(args) => self.split(args, scalar_targets(target))?,
+            None => {
+                let mut values = Vec::new();
+                self.list(e, &mut values)?;
+                values
+            }
+        };
         let n = values.len();
         let mut values = values.into_iter();
         self.assign_items(target, &mut values)?;
@@ -128,5 +135,28 @@ impl Interp<'_> {
             self.hash_set(h, k, v);
         }
         Ok(())
+    }
+}
+
+/// The arguments of `split` if this is all that an expression consists of, and no limit is given.
+fn undivided(e: &Expr) -> Option<&[Expr]> {
+    match e {
+        Expr::List(l) if l.len() == 1 => undivided(&l[0]),
+        Expr::Func(Func::Split, args) => match &args[..] {
+            [_, _] => Some(args),
+            [_, _, Expr::Const(n)] if n.to_int() == 0 => Some(args),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Number of scalars to which a list assignment gives a value, if it has no arrays or hashes.
+fn scalar_targets(target: &Expr) -> Option<usize> {
+    match target {
+        Expr::List(l) => l.iter().map(scalar_targets).sum(),
+        Expr::Local(x) => scalar_targets(x),
+        Expr::Array(_) | Expr::Hash(_) | Expr::Slice(_) | Expr::KeySlice(_) | Expr::Call(_) | Expr::Cond(_) => None,
+        _ => Some(1),
     }
 }

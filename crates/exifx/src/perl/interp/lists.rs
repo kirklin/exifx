@@ -114,10 +114,10 @@ impl Interp<'_> {
             Expr::Match(m) => self.match_list(m, out)?,
             Expr::Map(m) => self.map(m, out)?,
             Expr::Sort(s) => self.sort(s, out)?,
-            Expr::AssignList(b) => {
-                self.assign_list(&b.0, &b.1)?;
-                // the result is what was assigned to
-                self.list(assigned(&b.0), out)?;
+            Expr::AssignList(_) => {
+                let mut items = Vec::new();
+                self.aliases(e, &mut items)?;
+                out.extend(items.into_iter().map(|(v, _)| v));
             }
             Expr::Local(x) => {
                 self.localize(x)?;
@@ -158,6 +158,19 @@ impl Interp<'_> {
             let v = self.hash_get(h, &k);
             out.push(Sv::Str(k));
             out.push(v);
+        }
+    }
+
+    /// [`Interp::aliases`] for the variables to which a list has just been assigned. (Declarations aren't
+    /// evaluated again, because they would make new variables.)
+    fn assigned(&mut self, target: &Expr, out: &mut Vec<(Sv, Option<Place>)>) -> R<()> {
+        match target {
+            Expr::List(l) => l.iter().try_for_each(|x| self.assigned(x, out)),
+            Expr::Local(x) => self.aliases(x, out),
+            Expr::My(s) => self.aliases(&Expr::Lex(*s), out),
+            Expr::Array(Array::My(s)) => self.aliases(&Expr::Array(Array::Lex(*s)), out),
+            Expr::Hash(Hash::My(s)) => self.aliases(&Expr::Hash(Hash::Lex(*s)), out),
+            e => self.aliases(e, out),
         }
     }
 
@@ -209,6 +222,19 @@ impl Interp<'_> {
                         out.push((v, Some(p)));
                     }
                 }
+            }
+            Expr::Hash(h) => {
+                if let Some(h) = self.hash(h, true)? {
+                    for k in self.hash_keys(&h) {
+                        let v = self.hash_get(&h, &k);
+                        out.push((k.clone().into(), None));
+                        out.push((v, Some(Place::Key(h.clone(), k))));
+                    }
+                }
+            }
+            Expr::AssignList(b) => {
+                self.assign_list(&b.0, &b.1)?;
+                self.assigned(&b.0, out)?;
             }
             Expr::Func(Func::Values, args) => {
                 if let Some(Expr::Hash(h)) = args.first() {
@@ -566,14 +592,6 @@ pub(super) enum Item<'e> {
     Expr(&'e Expr),
     Index(&'e Array, i64),
     Key(&'e Hash, PStr),
-}
-
-/// What the result of a list assignment consists of: declarations must not be evaluated again.
-fn assigned(e: &Expr) -> &Expr {
-    match e {
-        Expr::Local(x) => x,
-        e => e,
-    }
 }
 
 #[cfg(test)]

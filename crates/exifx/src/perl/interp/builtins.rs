@@ -170,7 +170,7 @@ impl Interp<'_> {
                 let items = self.values(list)?;
                 // (the separator isn't used for a single item)
                 if sep.is_undef() && items.len() != 1 {
-                    self.uninitialized_operand(&args[0], op, &args.iter().collect::<Vec<_>>())?;
+                    self.uninitialized_operand(&args[0], op, &args.iter().collect::<Vec<_>>(), true)?;
                 }
                 return self.join(&sep, &items, op, args.first(), list);
             }
@@ -518,6 +518,10 @@ impl Interp<'_> {
         } else {
             values
         };
+        if *format == "%.0f" && matches!(values, [Sv::Undef]) {
+            // (Perl tries a faster way first, which can't be used for 0)
+            self.uninitialized_item(first, args, 0, "sprintf")?;
+        }
         let r = self.with_warnings(first, args, values, "sprintf", || sprintf::try_sprintf(format, values))?;
         r.map(Sv::Str).map_err(|e| self.die(without_newline(&e)))
     }
@@ -581,11 +585,7 @@ impl Interp<'_> {
         let mut places = Vec::new();
         for a in args {
             match a {
-                Expr::Array(_) | Expr::List(_) => self.aliases(a, &mut places)?,
-                Expr::AssignList(b) => {
-                    self.scalar(a)?;
-                    self.aliases(&b.0, &mut places)?;
-                }
+                Expr::Array(_) | Expr::List(_) | Expr::AssignList(_) => self.aliases(a, &mut places)?,
                 Expr::Hash(_) => {
                     let values = match a {
                         Expr::Hash(h) => self.hash(h, true)?,

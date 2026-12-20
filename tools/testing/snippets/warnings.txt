@@ -140,3 +140,95 @@ $$self{NoSuch} . 5
 "x$$self{NoSuch}x$$self{Other}"
 ----
 'a' . "$$self{NoSuch}" . 'b'
+----
+use warnings; my $v; (ref $v eq 'ARRAY' ? $$v[0] : $v) =~ /^(3ds)/ and $v = 5; $v
+----
+use warnings; my $v = 'abc'; my $r = [5]; ($v ? $$r[0] : $v) =~ s/5/6/; [$v, $$r[0]]
+----
+use warnings; my ($v, $w); ($v ? $$w[0] : $$v{a}) = 5; [$v, $w]
+----
+use warnings; my $v; sprintf("%.0f", $v)
+----
+use warnings; my $v; sprintf("%.0f%%", $v)
+----
+use warnings; my $v; sprintf("x%.0f", $v)
+----
+use warnings; my $v; sprintf("%.1f", $v)
+----
+use warnings; my $v; sprintf("%.0g", $v)
+----
+use warnings; my $v; sprintf("%.2g", $v)
+----
+use warnings; my $v; sprintf("%0.0f", $v)
+----
+use warnings; my $v = "abc"; sprintf("%.0f", $v)
+----
+use warnings; my $v; sprintf("%.f", $v)
+----
+use warnings; my $v; sprintf("%f", $v)
+----
+use warnings; my $v; sprintf("%g", $v)
+----
+use warnings; my $v; sprintf("%.0e", $v)
+----
+use warnings; my $v = "0abc"; sprintf("%.0f", $v)
+----
+use warnings; my $v; sprintf("%.0f %.0f", $v, 5)
+----
+use warnings; my @a = (1); $a[2] = "'$a[2]'"; $a[2]
+----
+use warnings; my @a = (1); $a[2] = 'by ' . $a[2]; $a[2]
+----
+use warnings; my @a = (1); my $s = 'by ' . $a[2]; $s
+----
+use warnings; my @a = (1,2,undef); $a[2] = 'by ' . $a[2]; $a[2]
+----
+use warnings; my @a = (1,2); $a[3] = 'by ' . $a[2]; $a[3]
+----
+use warnings; my @a = (1,2,undef); $a[3] = 'by ' . $a[2]; $a[3]
+----
+use warnings; my %h; $h{a} = 'by ' . $h{a}; $h{a}
+----
+use warnings; my %h; $h{b} = 'by ' . $h{a}; $h{b}
+----
+use warnings; my %h = (a => undef); $h{b} = "x$h{a}"; $h{b}
+----
+use warnings; my %h; my $k = 'a'; $h{$k} = "x$h{$k}"; $h{a}
+----
+use warnings; my $h = {}; $$h{a} = "x$$h{a}"; $$h{a}
+----
+use warnings; my @a = (1); $a[2] = lc $a[2]; $a[2]
+----
+use warnings; my @a = (1); $a[2] = $a[2] + 1; $a[2]
+----
+use warnings; my @a = (1); $a[2] = hex $a[2]; $a[2]
+----
+use warnings; my @a = (1); my $i = 2; $a[$i] = 'by ' . $a[$i]; $a[2]
+----
+use warnings; my @a = (1); $a[2] .= 'by ' . $a[2]; $a[2]
+----
+use warnings; my @a = (1); $a[2] = $a[2] . 'x'; $a[2]
+----
+use warnings; my @a = (1); $a[1] = 'Flags=' . $a[1] . ' ' . $a[3]; $a[1]
+----
+use warnings; our $y; my @a = (1); $y = "x$a[1]"; $y
+----
+use warnings; my @a = (1); my $y; $y = "x$a[1]"; $y
+----
+use warnings; my @a = (1); my %h; $h{x} = "x$a[1]y"; $h{x}
+----
+use warnings; my @a = (1); $_ = 'a' . $a[1]; $_
+----
+use warnings; my $u; my %h; $h{x} = "x$u"; $h{x}
+----
+use warnings; my ($u, $w); my %h; $h{x} = "x$u$w"; $h{x}
+----
+use warnings; my $r = [1]; $$r[1] = "x$$r[1]"; $$r[1]
+----
+use warnings; my $r = {}; my @a = (undef); $$r{a} = "x$a[0]"; $$r{a}
+----
+use warnings; my $r = {}; my @a; $$r{a} = "x$a[0]"; $$r{a}
+----
+use warnings; my $r = {}; my @a; $$r{a} = $a[0] . "x" . $a[1]; $$r{a}
+----
+use warnings; my $r = {}; my @a; $$r{a} = "$a[0]"; $$r{a}

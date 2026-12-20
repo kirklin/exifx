@@ -371,7 +371,10 @@ impl<'e> Interp<'e> {
                 }
             }
             first = false;
-            if !self.loop_body(&l.body, &l.label)? {
+            if l.post {
+                // (`do` isn't a loop: `next` and `last` belong to one around it)
+                self.block(&l.body, &mut Out::Void)?;
+            } else if !self.loop_body(&l.body, &l.label)? {
                 break;
             }
             if let Some(c) = &l.cont {
@@ -548,7 +551,12 @@ impl<'e> Interp<'e> {
             Expr::Group(n) => Ok(self.group(*n)),
             Expr::Func(f, args) => self.func(*f, args),
             Expr::Assign(b) => {
-                let v = self.scalar(&b.1)?;
+                let v = match (&b.0, &b.1) {
+                    (Expr::Lex(_) | Expr::My(_), e) => self.scalar(e)?,
+                    // (the variable is an operand of the concatenation)
+                    (_, Expr::Interp(parts) | Expr::Concat(parts)) if parts.len() > 1 => self.concat(parts, false)?,
+                    (_, e) => self.scalar(e)?,
+                };
                 self.assign(&b.0, v.clone())?;
                 Ok(v)
             }

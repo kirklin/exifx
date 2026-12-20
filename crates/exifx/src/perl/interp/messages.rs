@@ -195,7 +195,7 @@ impl Interp<'_> {
     pub(super) fn check_operand(&mut self, v: &Sv, e: &Expr, op: &str, all: &[&Expr]) -> R<()> {
         match v {
             Sv::Int(_) | Sv::Num(_) | Sv::Uint(_) => Ok(()),
-            Sv::Undef => self.uninitialized_operand(e, op, all),
+            Sv::Undef => self.uninitialized_operand(e, op, all, true),
             Sv::Str(s) if !num::looks_like_number(s) => {
                 // ($1 is a new value each time)
                 if !matches!(e, Expr::Group(_)) && self.used_as_number(s) {
@@ -267,13 +267,14 @@ impl Interp<'_> {
         self.warn_undefined(name, op)
     }
 
-    /// Same for an operator with several operands, which are all given in `all`.
-    pub(super) fn uninitialized_operand(&mut self, e: &Expr, op: &str, all: &[&Expr]) -> R<()> {
+    /// Same for an operator with several operands, which are given in `all`. If they aren't all of its
+    /// operands `sole` is not set.
+    pub(super) fn uninitialized_operand(&mut self, e: &Expr, op: &str, all: &[&Expr], sole: bool) -> R<()> {
         if !self.warnings_enabled() {
             return Ok(());
         }
         let culprit = self.culprit(e);
-        let name = self.search_operands(all, &culprit, true);
+        let name = self.search_operands(all, &culprit, sole);
         self.warn_undefined(name, op)
     }
 
@@ -619,8 +620,9 @@ fn has_no_effects(e: &Expr) -> bool {
         Expr::Index(b) => array(&b.0) && has_no_effects(&b.1),
         Expr::Key(b) => hash(&b.0) && has_no_effects(&b.1),
         Expr::List(l) | Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().all(has_no_effects),
-        Expr::Func(Func::Defined | Func::Exists | Func::Length | Func::Lc | Func::Uc | Func::Int, l) => {
-            l.iter().all(has_no_effects)
+        Expr::Func(f, l) => {
+            matches!(f, Func::Defined | Func::Exists | Func::Length | Func::Lc | Func::Uc | Func::Int | Func::Ref)
+                && l.iter().all(has_no_effects)
         }
         Expr::Binary(_, b) => has_no_effects(&b.0) && has_no_effects(&b.1),
         Expr::Chain(b) => has_no_effects(&b.0) && b.1.iter().all(|(_, e)| has_no_effects(e)),

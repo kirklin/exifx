@@ -396,3 +396,145 @@ our $x = 1; package Foo; our $x = 2; $x
 our $x = 1; foreach our $x (1) { } $x
 ----
 our @x = 1; our $x = 2; $x
+----
+last++; 1
+----
+my $x = 5; ($x + 1)++; 1
+----
+my $x = 5; $x+1 = 3; 1
+----
+5++; 1
+----
+"a" .= "b"; 1
+----
+lc($x) = 5; 1
+----
+my @a; push(@a, 1)++; 1
+----
+my @a; @a++; 1
+----
+my %h; %h .= 5; 1
+----
+my @a; ($a[0], 5) = @a; 1
+----
+undef++; 1
+----
+undef = 5; 1
+----
+my $x; -$x = 5; 1
+----
+my $x; !$x = 5; 1
+----
+my $x; $x . "a" = 5; 1
+----
+my $x; "$x" = 5; 1
+----
+my $x; $x ||= 5 = 6; 1
+----
+my $x; $x =~ s/a/b/ = 5; 1
+----
+my $x; ++++$x; $x
+----
+my $x; --$x = 5; $x
+----
+my $x; ($x = 5) = 6; $x
+----
+my $x = 1; ($x += 5) *= 2; $x
+----
+my $x; my $x++; $x
+----
+my @a = (1,2); my ($x) = @a = (3,4); $x
+----
+time = 5; 1
+----
+my @a = (1); wantarray = 3; 1
+----
+my $h = {}; exists($$h{a}) = 5; 1
+----
+my $s = "abc"; substr($s, 1) = "x"; pos($s) = 1; $s . pos($s)
+----
+do { 5 } = 3; 1
+----
+eval { 5 } = 3; 1
+----
+sub { 5 } = 3; 1
+----
+[1]= 3; 1
+----
+{a=>1} = 3; 1
+----
+__PACKAGE__ = 3; 1
+----
+ref = 3; 1
+----
+my @a = (1); (@a) x= 3; [@a]
+----
+my @a = (1); @a x= 3; [@a]
+----
+my @a; @a ||= 5; 1
+----
+our @a; @a .= 5; 1
+----
+my $r = []; @$r .= 5; 1
+----
+my @a = ('a'); s/a/b/ for @a; [@a]
+----
+my $x = 5; $x--; $x-- + 3
+----
+my $x = 5; ($x)++; $x
+----
+my @a = (1,2); my $n = @a = (); $n
+----
+my ($x, @a) = (1, 2); (my $y = $x) += 3; $y
+----
+my $x = 'aba'; (my $y = $x) =~ s/a/c/g; $y
+----
+my $x = 'aba'; my $n = ($x =~ s/a/c/g); [$n, $x]
+----
+my $x = 5; { local $_ = 3; $x += $_ } $x
+----
+my %h; ($h{a} ||= 5)++; $h{a}
+----
+my %h; $h{x}{y}++; $h{x}{y} .= 'a'; $h{x}{y}
+----
+my @a; $#a++; scalar @a
+----
+my @a = (1..5); $#a -= 2; [@a]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; do { $i++; next } while ($i < 5); push @r, $i } [@r]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; do { $i++; last } while ($i < 5); push @r, $i } [@r]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; for (1,2) { do { $i++; next } while ($i < 5); push @r, $i } [@r]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; for (1,2) { do { $i++; last } until ($i > 5); push @r, $i } [@r]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; { do { $i++; last if $i > 3 } while ($i < 5); push @r, $i } [@r]
+----
+my @r; for my $k (1, 2) { push @r, "k$k"; my $i = 0; do {{ $i++; next if $i < 3; $i += 10 }} while ($i < 5); push @r, $i } [@r]
+----
+my @r; outer: for my $k (1, 2) { for (3, 4) { push @r, $k; next outer } } [@r]
+----
+my @r; for my $k (1, 2) { push @r, $k; next if $k == 1; push @r, 5; last unless $k == 1; } [@r]
+----
+my @r; X1: for my $k (1, 2) { for (3, 4) { push @r, $k; last "X1" } } [@r]
+----
+my @r; a_b: { push @r, 1; last a_b; push @r, 2 } [@r]
+----
+my @r; for my $k (1, 2) { push @r, $k; $k > 1 and last or push @r, 5 } [@r]
+----
+my @r; for my $k (1, 2) { push @r, $k; $k > 1 ? last : next } [@r]
+----
+my %h = (a => 1, b => 2); $_++ for %h; [map { $h{$_} } sort keys %h]
+----
+my %h = (a => 1); my $n = 0; $n++ for %h; $n
+----
+chomp(my %h = (a => "x\n")); $h{a}
+----
+my %h = (a => "x\n", b => "y"); my $n = chomp(%h); [$n, $h{a}]
+----
+my %h = (a => 1); my @l = map { $_ } %h; [@l]
+----
+my %h = (a => 'x'); s/x/y/ foreach values %h; $h{a}
+----
+my %h = (a => 1); foreach (my %g = %h) { $_ .= 'z' } $h{a}

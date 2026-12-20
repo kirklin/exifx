@@ -524,12 +524,26 @@ impl Parser<'_> {
             .to_string(),
             Expr::AnonArray(_) => "anonymous array ([])".to_string(),
             Expr::AnonHash(_) => "anonymous hash ({})".to_string(),
+            Expr::AnonSub(_) => "reference to anonymous subroutine".to_string(),
+            Expr::Array(Array::Lex(_) | Array::My(_)) if what != "list assignment" => "private array".to_string(),
+            Expr::Array(_) if what != "list assignment" => "array dereference".to_string(),
+            Expr::Hash(Hash::Lex(_) | Hash::My(_)) if what != "list assignment" => "private hash".to_string(),
+            Expr::Hash(_) if what != "list assignment" => "hash dereference".to_string(),
+            Expr::Do(_) => "do block".to_string(),
+            Expr::Eval(_) => "eval {block} exit".to_string(),
+            Expr::WantArray => "wantarray".to_string(),
+            Expr::Sort(_) => "sort".to_string(),
+            Expr::ReadLine(_) => "<HANDLE>".to_string(),
+            Expr::IncDec(op, _) => op.desc().to_string(),
             _ => return Ok(()),
         };
-        self.skip();
-        self.mark();
-        if !self.eof() {
-            self.pos += 1;
+        // (nothing is read after a postfix operator before this is noticed)
+        if !what.starts_with("post") {
+            self.skip();
+            self.mark();
+            if !self.eof() {
+                self.pos += 1;
+            }
         }
         Err(self.error(&format!("Can't modify {bad} in {what}")))
     }
@@ -631,7 +645,7 @@ impl Parser<'_> {
                 self.mark();
                 self.pos += 2;
                 let e = scalar(e);
-                let what = if op == IncDec::PostInc { "postincrement (++)" } else { "postdecrement (--)" };
+                let what = op.desc();
                 self.check_lvalue(&e, what)?;
                 Ok(Expr::IncDec(op, Box::new(e)))
             }
@@ -641,7 +655,7 @@ impl Parser<'_> {
     fn increment(&mut self, op: IncDec) -> Result<Expr> {
         self.skip();
         let e = scalar(self.primary()?);
-        self.check_lvalue(&e, if op == IncDec::PreInc { "preincrement (++)" } else { "predecrement (--)" })?;
+        self.check_lvalue(&e, op.desc())?;
         Ok(Expr::IncDec(op, Box::new(e)))
     }
 
@@ -1527,9 +1541,15 @@ impl Parser<'_> {
                 };
                 self.skip();
                 let label = self.word();
-                let is_label = !label.is_empty() && !label.iter().any(u8::is_ascii_lowercase);
-                let label = is_label.then(|| PStr::from(label));
+                let label = (!label.is_empty() && !is_operator_word(label)).then(|| PStr::from(label));
                 self.pos += label.as_ref().map_or(0, |l| l.len());
+                if label.is_none() && self.at_term() {
+                    // (labels that are calculated aren't supported)
+                    return match self.assign_expr()? {
+                        Expr::Const(v) => Ok(Some(Expr::Jump(jump, Some(v.to_pstr())))),
+                        _ => Err(self.syntax_error()),
+                    };
+                }
                 Expr::Jump(jump, label)
             }
             b"wantarray" => {

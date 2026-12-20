@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Access to variables, elements and references.
 
-use super::ops::is_plain;
+use super::ops::{is_plain, MAX_REPEAT};
 use super::{Interp, Link, Saved, R};
 use crate::engine::tag::{TagId, TagRef};
 use crate::pcat;
@@ -202,9 +202,10 @@ impl Interp<'_> {
     }
 
     /// The value of an expression that is used as a reference. An undefined variable gets a
-    /// reference to a new array or hash if `create` is set.
+    /// reference to a new array or hash if `create` is set (but not if an expression is only
+    /// evaluated to find the reason for a warning).
     fn container(&mut self, e: &Expr, create: bool, sigil: Sigil) -> R<Sv> {
-        if !create {
+        if !create || self.silent {
             return self.scalar(e);
         }
         let place = match e {
@@ -594,6 +595,9 @@ impl Interp<'_> {
                         }
                     }
                     None => {
+                        if *i > MAX_REPEAT / 16 {
+                            return Err(self.die("Out of memory!"));
+                        }
                         let n = a.len();
                         a.resize(*i, Sv::Undef);
                         a.push(v);
@@ -603,7 +607,10 @@ impl Interp<'_> {
             }
             Place::Key(h, k) => self.hash_set(h, k.clone(), v),
             Place::LastIndex(a) => {
-                let (old, n) = (a.borrow().len(), (v.to_int() + 1).max(0) as usize);
+                let (old, n) = (a.borrow().len(), v.to_int().saturating_add(1).max(0) as usize);
+                if n > MAX_REPEAT / 16 {
+                    return Err(self.die("Out of memory!"));
+                }
                 a.borrow_mut().resize(n, Sv::Undef);
                 self.holes.extend((old..n).take(MAX_HOLES).map(|i| (Rc::downgrade(a), i)));
             }

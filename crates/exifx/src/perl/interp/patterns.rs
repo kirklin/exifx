@@ -111,7 +111,7 @@ impl Interp<'_> {
                 for part in parts {
                     let v = self.scalar(part)?;
                     if v.is_undef() {
-                        self.uninitialized_operand(part, "regexp compilation", &parts.iter().collect::<Vec<_>>())?;
+                        self.uninitialized_operand(part, "regexp compilation", &parts.iter().collect::<Vec<_>>(), true)?;
                     }
                     if v.is_ref() { out.extend_from_slice(&objects::text(&v)) } else { v.append_to(&mut out) }
                 }
@@ -176,7 +176,7 @@ impl Interp<'_> {
             let v = self.scalar(e)?;
             let regex = self.match_regex(&m.pattern)?;
             if v.is_undef() {
-                self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern))?;
+                self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern), true)?;
             }
             return Ok((objects::text(&v), None, regex));
         }
@@ -184,7 +184,7 @@ impl Interp<'_> {
         let v = self.load(&p)?;
         let regex = self.match_regex(&m.pattern)?;
         if v.is_undef() {
-            self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern))?;
+            self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern), true)?;
         }
         let text = match v {
             Sv::Str(s) => s,
@@ -394,10 +394,10 @@ impl Interp<'_> {
             self.uninitialized(text, "split", true)?;
         }
         let text = objects::text(&v);
-        let limit = match limit.first() {
-            Some(e) => self.scalar(e)?.to_int(),
-            // (Perl only splits as much as is needed)
-            None => count.map_or(0, |n| n as i64 + 1),
+        let limit = match (count, limit.first()) {
+            (Some(n), _) => n as i64 + 1,
+            (None, Some(e)) => self.scalar(e)?.to_int(),
+            (None, None) => 0,
         };
         Ok(match words {
             Some(r) => r.split_sv(&text, limit),
