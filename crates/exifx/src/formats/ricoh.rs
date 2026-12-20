@@ -11,6 +11,9 @@ use crate::engine::ExifTool;
 use crate::perl::{Hv, PStr, Sv};
 use crate::rx;
 
+/// More empty records of real-time metadata than this are ignored.
+const MAX_EMPTY_RECORDS: i64 = 1_000_000;
+
 /// Process Ricoh RDT* real-time metadata.
 ///
 /// @perl Image::ExifTool::Ricoh::ProcessRicohRDT
@@ -44,7 +47,7 @@ fn process_ricoh_rdt(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         count = (dir_len - 16) / len;
     }
     et.verbose_dir(&name[..], None, None);
-    if len == 0 {
+    if len == 0 && count > MAX_EMPTY_RECORDS {
         return 1; // (there may be billions of empty records in a damaged file)
     }
     dir.dir_len = Some(len);

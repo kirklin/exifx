@@ -269,7 +269,7 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
     }
     // (entries of an unknown version have no ID, and the messages of Perl about this are shown)
     if !et.get("LastItemID").is_defined() {
-        num::warn_undef_var("$$et{\"LastItemID\"}", "numeric gt (>)");
+        num::warn_undef("numeric gt (>)");
     }
     if id == NO_ID {
         num::warn_undef_var("$id", "numeric gt (>)");

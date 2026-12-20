@@ -28,7 +28,8 @@ const MAX_SAMPLES: i64 = 100_000_000;
 enum Sizes {
     /// They all have the same size.
     Same { size: i64, count: usize },
-    Each(Vec<i64>),
+    /// (`None` is the only item of an empty or damaged table.)
+    Each(Vec<Option<i64>>),
 }
 
 impl Sizes {
@@ -39,10 +40,10 @@ impl Sizes {
         }
     }
 
-    fn get(&self, i: usize) -> i64 {
+    fn get(&self, i: usize) -> Option<i64> {
         match self {
-            Sizes::Same { size, .. } => *size,
-            Sizes::Each(v) => v.get(i).copied().unwrap_or(0),
+            Sizes::Same { size, .. } => Some(*size),
+            Sizes::Each(v) => v.get(i).copied().flatten(),
         }
     }
 }
@@ -247,7 +248,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
                 4 => {
                     let bytes = numbers(data, 12, "int8u", Some((count + 1) / 2));
                     // (the upper bits of the second one aren't removed)
-                    bytes.iter().flat_map(|b| [b >> 4, b & 0xff]).collect()
+                    bytes.iter().flat_map(|b| [b.unwrap_or(0) >> 4, b.unwrap_or(0) & 0xff]).map(Some).collect()
                 }
                 8 => numbers(data, 12, "int8u", Some(count)),
                 16 => numbers(data, 12, "int16u", Some(count)),
@@ -291,7 +292,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
             }
             let ee = tables(et);
             ee.start = Some((0..count).map(|i| get32u(data, 8 + i * 8)).collect());
-            ee.size = Some(Sizes::Each((0..count).map(|i| get32u(data, 12 + i * 8)).collect()));
+            ee.size = Some(Sizes::Each((0..count).map(|i| Some(get32u(data, 12 + i * 8))).collect()));
             et.set("HandlerType", tag); // fake handler type
             process_samples(et); // we have all we need to process sample data now
         }
@@ -300,9 +301,10 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
     }
 }
 
-/// `ReadValue` in list context as integers.
-fn numbers(data: &[u8], pos: i64, format: &str, count: Option<i64>) -> Vec<i64> {
-    read_values(data, pos, format, count, Some(data.len() as i64 - pos)).iter().map(Sv::to_int).collect()
+/// `ReadValue` in list context as integers. If there are no values, it returns one that is empty.
+fn numbers(data: &[u8], pos: i64, format: &str, count: Option<i64>) -> Vec<Option<i64>> {
+    let values = read_values(data, pos, format, count, Some(data.len() as i64 - pos));
+    values.iter().map(|v| Some(v).filter(|v| !v.str_eq("")).map(Sv::to_int)).collect()
 }
 
 /// A 'GPS ' box with records of 36 bytes.
@@ -335,8 +337,18 @@ fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
 struct Sample {
     start: i64,
     size: i64,
+    /// The size isn't known (it is 0).
+    no_size: bool,
     time: Sv,
     duration: Sv,
+}
+
+impl Sample {
+    /// A sample without a time.
+    fn new(start: i64, size: Option<i64>) -> Sample {
+        let (time, duration) = (Sv::Undef, Sv::Undef);
+        Sample { start, size: size.unwrap_or(0), no_size: size.is_none(), time, duration }
+    }
 }
 
 /// Goes through the samples, determining their start offsets from the chunk offsets (stco) and
@@ -436,10 +448,10 @@ impl Iterator for SampleIter<'_> {
         if self.left == 0 {
             self.next_chunk()?;
         }
-        let (start, size) = (self.pos, self.sizes.get(self.index));
+        let mut sample = Sample::new(self.pos, self.sizes.get(self.index));
+        let size = sample.size;
         self.index += 1;
         self.left -= 1;
-        let mut sample = Sample { start, size, time: Sv::Undef, duration: Sv::Undef };
         if self.time.is_some() {
             let Some((time, duration)) = self.next_time() else {
                 self.left = 0; // (the rest of this chunk is ignored)
@@ -529,12 +541,7 @@ pub fn process_samples(et: &mut ExifTool) {
     let Some(sizes) = &tables.size else { return };
     let (samples, count): (Box<dyn Iterator<Item = Sample> + '_>, usize) = match (&tables.start, &tables.stco) {
         (Some(start), _) => {
-            let list = start.iter().enumerate().take(sizes.len()).map(|(i, start)| Sample {
-                start: *start,
-                size: sizes.get(i),
-                time: Sv::Undef,
-                duration: Sv::Undef,
-            });
+            let list = start.iter().enumerate().take(sizes.len()).map(|(i, start)| Sample::new(*start, sizes.get(i)));
             (Box::new(list), start.len())
         }
         (None, Some(chunks)) if !tables.stsc.is_empty() => {
@@ -552,12 +559,8 @@ pub fn process_samples(et: &mut ExifTool) {
             if kind == "soun" || kind == "vide" {
                 // process as chunks if we are only interested in calculating hash
                 let total = chunks.len();
-                let list = chunks.iter().zip(check.chunk_sizes).map(|(start, size)| Sample {
-                    start: start.unwrap_or(0),
-                    size,
-                    time: Sv::Undef,
-                    duration: Sv::Undef,
-                });
+                let list = chunks.iter().zip(check.chunk_sizes);
+                let list = list.map(|(start, size)| Sample::new(start.unwrap_or(0), Some(size)));
                 (Box::new(list), total)
             } else {
                 (Box::new(all), count)
@@ -683,8 +686,9 @@ fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, d
             Some(group) => pcat![group, " Type='", kind, "' Format='", track.format, "'"],
             None => pcat!["Type='", kind, "'"],
         };
-        let position = format!(", Sample {} of {} ({} bytes)\n", i + 1, track.count, sample.size);
-        et.vprint(1, pcat![header, position]);
+        let size = if sample.no_size { String::new() } else { sample.size.to_string() };
+        et.vprint(1, pcat![header, format!(", Sample {} of {} ({size} bytes)
+", i + 1, track.count)]);
         et.verbose_dump(data, DumpOpts { addr: Some(sample.start), ..DumpOpts::default() });
     }
     if *kind == "text"

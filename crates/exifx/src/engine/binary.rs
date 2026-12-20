@@ -253,16 +253,21 @@ pub fn get_rational32s(d: &[u8], pos: impl Pos) -> Sv {
     rational(get16s(d, p), get16s(d, p.saturating_add(2)), 7).0
 }
 
+/// Truncate like Perl's `int`, which has an integer as result, so zero has no sign.
+fn int(v: f64) -> f64 {
+    v.trunc() + 0.0
+}
+
 pub fn get_fixed16s(d: &[u8], pos: impl Pos) -> f64 {
     let v = get16s(d, pos) as f64 / 256.0;
-    (v * 1000.0 + if v < 0.0 { -0.5 } else { 0.5 }).trunc() / 1000.0
+    int(v * 1000.0 + if v < 0.0 { -0.5 } else { 0.5 }) / 1000.0
 }
 pub fn get_fixed16u(d: &[u8], pos: impl Pos) -> f64 {
     (get16u(d, pos) as f64 / 256.0 * 1000.0 + 0.5).trunc() / 1000.0
 }
 pub fn get_fixed32s(d: &[u8], pos: impl Pos) -> f64 {
     let v = get32s(d, pos) as f64 / 65536.0;
-    (v * 1e5 + if v > 0.0 { 0.5 } else { -0.5 }).trunc() / 1e5
+    int(v * 1e5 + if v > 0.0 { 0.5 } else { -0.5 }) / 1e5
 }
 pub fn get_fixed32u(d: &[u8], pos: impl Pos) -> f64 {
     (get32u(d, pos) as f64 / 65536.0 * 1e5 + 0.5).trunc() / 1e5
@@ -271,7 +276,7 @@ pub fn get_fixed32u(d: &[u8], pos: impl Pos) -> f64 {
 pub fn get_fixed64s(d: &[u8], pos: impl Pos) -> f64 {
     let v = get64s(d, pos) as f64 / 4294967296.0;
     // remove insignificant digits
-    (v * 1e10 + if v > 0.0 { 0.5 } else { -0.5 }).trunc() / 1e10
+    int(v * 1e10 + if v > 0.0 { 0.5 } else { -0.5 }) / 1e10
 }
 
 // ---- writing ------------------------------------------------------------------
@@ -626,6 +631,17 @@ mod tests {
         // reading a 64-bit number has the same effect
         let read = || (get16s(&[1, 2], 0), get64u(&[0, 0, 0, 0, 0, 0, 1, 2], 0), get16s(&[1, 2], 0));
         assert_eq!(std::thread::spawn(read).join().unwrap(), (native, 0x102, 0x102));
+    }
+
+    #[test]
+    fn fixed_numbers() {
+        set_order(Order::Big);
+        // zero is never negative
+        for v in [get_fixed16s(&[0; 2], 0), get_fixed32s(&[0; 4], 0), get_fixed64s(&[0; 8], 0)] {
+            assert!(v == 0.0 && v.is_sign_positive());
+        }
+        assert_eq!((get_fixed32s(&[0xff; 4], 0), get_fixed32s(&[0xff, 0xff, 0xff, 0xf0], 0)), (-2e-5, -0.00024));
+        assert_eq!((get_fixed16s(&[0xff; 2], 0), get_fixed64s(&[0xff; 8], 0)), (-0.004, -2e-10));
     }
 
     #[test]
