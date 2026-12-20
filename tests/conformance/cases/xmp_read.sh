@@ -299,3 +299,17 @@ a.*
 a+?
 ^a$
 EOF
+
+### xmp-names-like-attributes-of-a-table
+# (the hash with the tags of a namespace also has these keys)
+for ns in dc=http://purl.org/dc/elements/1.1/ acdsee-rs=http://ns.acdsee.com/regions/ foo=http://foo.org/; do
+  for name in NOTES GROUPS WRITABLE SHORT_NAME AVOID STRUCT_NAME; do
+    p=${ns%%=*}; cat > a.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:$p='${ns#*=}'>
+ <$p:$name rdf:parseType='Resource'><$p:x>1</$p:x><$p:y>2</$p:y></$p:$name>
+ <$p:z rdf:parseType='Resource'><$p:$name>1</$p:$name><$p:y>2</$p:y></$p:z></rdf:Description></rdf:RDF></x:xmpmeta>
+EOF
+    exiftool -a -G1 -s -XMP:all a.xmp; exiftool -struct -j -a -G1 -XMP:all a.xmp; exiftool -struct -X -XMP:all a.xmp
+  done
+done

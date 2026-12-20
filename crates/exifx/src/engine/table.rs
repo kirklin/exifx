@@ -329,15 +329,37 @@ impl TagTable {
         self.tags.borrow().contains_key(&id) || self.attribute(&id).is_some()
     }
 
-    /// Attribute of the table that has the same name as a tag ID. (All tables that can get tags
-    /// with any name have notes except the one for PostScript, but these aren't part of our data.)
-    fn attribute(&self, id: &TagId) -> Option<Sv> {
+    /// Attribute of the table that has the same name as a tag ID.
+    pub(crate) fn attribute(&self, id: &TagId) -> Option<Sv> {
         match id {
-            TagId::Str(s) if &s[..] == b"NOTES" => {
-                (self.name() != "Image::ExifTool::PostScript::Main").then_some(Sv::Int(1))
-            }
+            TagId::Str(s) if &s[..] == b"NOTES" => self.has_notes().then_some(Sv::Int(1)),
             TagId::Str(s) if is_special(s) => self.get(&s.to_text()).defined(),
             _ => None,
+        }
+    }
+
+    /// Has the table an attribute with notes? (These aren't part of our data. The answer is right for the
+    /// tables that can get tags with any name.)
+    fn has_notes(&self) -> bool {
+        let name = self.name();
+        let mut parts = name.split(|&b| b == b':').filter(|p| !p.is_empty()).skip(2);
+        let (Some(module), Some(table)) = (parts.next(), parts.next()) else { return true };
+        match (module, table) {
+            (b"MIE", _) => matches!(table, b"Audio" | b"Doc" | b"Geo" | b"Lens" | b"Main" | b"MakerNotes" | b"Orient"),
+            (b"PDF", _) => matches!(table, b"AF" | b"Encrypt" | b"F" | b"Im" | b"Info" | b"Perms" | b"Root"),
+            (b"XMP", b"ACDSeeRegions" | b"ExifTool" | b"Main" | b"XML")
+            | (b"Google", b"GAudio" | b"GImage")
+            | (b"HTML", b"ncc" | b"prod" | b"vw96")
+            | (b"Nikon", b"nine" | b"sdc")
+            | (b"Torrent", b"Files" | b"Info" | b"Profiles")
+            | (b"ASF", b"ExtendedDescr")
+            | (b"Audible", b"tseg")
+            | (b"FLIR", b"ParamInfo" | b"TextInfo")
+            | (b"GIMP", b"Parasite")
+            | (b"PostScript", b"Main")
+            | (b"SigmaRaw", b"Properties")
+            | (b"TNEF", b"MsgProps") => false,
+            _ => true,
         }
     }
 

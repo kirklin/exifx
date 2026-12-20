@@ -14,7 +14,7 @@ use crate::engine::table::{add_tag_to_table, require};
 use crate::engine::tag::{Groups, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::{addr, ExifTool, FxIndexMap};
-use crate::perl::{self, Hv, PStr, Sv};
+use crate::perl::{self, num, Hv, PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -524,18 +524,34 @@ fn structure_tag(et: &mut ExifTool, info: &TagRef, props: &[StructProp]) -> Opti
     }
     let table = info.table()?;
     let tag = props.first()?.first()?;
+    // this could happen for invalid XMP containing mixed lists
+    // (or for something like this -- what should we do here?:
+    // <meta:user-defined meta:name="License">test</meta:user-defined>)
+    let warn_no_structure = |et: &mut ExifTool, name: Option<PStr>| {
+        if !et.flag("NO_STRUCT_WARN") {
+            let name = name.unwrap_or_else(|| {
+                num::warn_undef("concatenation (.) or string");
+                PStr::EMPTY
+            });
+            et.warn([&name[..], b" is not a structure!"].concat());
+        }
+    };
     if let Some(entry) = table.entry(tag) {
         let info = entry.single()?.clone(); // (just to be safe)
         if !info.flag("Struct") {
-            // this could happen for invalid XMP containing mixed lists
-            // (or for something like this -- what should we do here?:
-            // <meta:user-defined meta:name="License">test</meta:user-defined>)
-            if !et.flag("NO_STRUCT_WARN") {
-                et.warn([&info.name()[..], b" is not a structure!"].concat());
-            }
+            warn_no_structure(et, Some(info.name()));
             return None;
         }
         return Some(info);
+    }
+    // (the attributes of a table aren't tags, but ExifTool finds them here)
+    match table.attribute(&tag.into()) {
+        Some(Sv::Hash(_)) => {
+            warn_no_structure(et, None);
+            return None;
+        }
+        Some(v) if v.truthy() => return None,
+        _ => {}
     }
     // create new entry in tag table for this structure
     let mut g1 = Some(table.group(0)).filter(PStr::truthy).unwrap_or_else(|| "XMP".into());
