@@ -56,6 +56,18 @@ pub struct Regex {
     only_caret: bool,
 }
 
+/// An expression with variables in it. Perl compiles it again, and prints its warnings about it, when
+/// the text isn't the same as the last time.
+///
+/// ```
+/// use exifx::perl::regex::Variable;
+/// thread_local!(static UNITS: Variable = const { Variable::new() });
+/// let re = UNITS.with(|u| u.compile(b"^(deg|rad)$", "")).unwrap();
+/// assert!(re.is_match(b"deg"));
+/// ```
+#[derive(Debug)]
+pub struct Variable(RefCell<PStr>);
+
 /// The result of a match: positions of the groups (`$1`, `$2`...).
 #[derive(Clone, Debug)]
 pub struct Captures<'a> {
@@ -173,6 +185,38 @@ impl std::ops::Index<usize> for Captures<'_> {
     }
 }
 
+impl Variable {
+    /// An expression that wasn't compiled yet.
+    pub const fn new() -> Variable {
+        Variable(RefCell::new(PStr::EMPTY))
+    }
+
+    /// Same as [`Regex::cached`], with the warnings of Perl.
+    pub fn compile(&self, src: &[u8], flags: &str) -> Result<Arc<Regex>, PStr> {
+        let re = Regex::cached(src, flags)?;
+        if self.replace(src) {
+            re.warnings.iter().for_each(super::warn);
+        }
+        Ok(re)
+    }
+
+    /// Remember the text of an expression that isn't needed here because the same is done
+    /// without it. Returns `true` if it isn't the text of the last time.
+    pub fn replace(&self, src: &[u8]) -> bool {
+        let is_new = self.0.borrow()[..] != *src;
+        if is_new {
+            self.0.replace(src.into());
+        }
+        is_new
+    }
+}
+
+impl Default for Variable {
+    fn default() -> Variable {
+        Variable::new()
+    }
+}
+
 impl Regex {
     /// Compile an expression. `flags` may contain the flags of a match (a, d, i, l, m, n, p,
     /// s, u, x), others are ignored. The error is worded as in Perl, without the line number.
@@ -196,7 +240,7 @@ impl Regex {
                 _ => {}
             }
         }
-        let src = quote_literal_parts(src);
+        let src = PStr::from(src);
         let parsed = parser::parse(&src, f)?;
         check_look_behind(&parsed.node, &src)?;
         if parsed.utf8 && f.charset == Charset::Default {
@@ -464,45 +508,6 @@ pub fn split_words_limit(text: &[u8], limit: i64) -> Vec<PStr> {
         rest = &rest[skip(rest)..];
     }
     finish_split(fields, rest, limit).into_iter().map(|field| field.unwrap_or(&[]).into()).collect()
-}
-
-/// Quote the parts between `\Q` and `\E`.
-fn quote_literal_parts(src: &[u8]) -> PStr {
-    if !src.windows(2).any(|w| w == b"\\Q") {
-        return src.into();
-    }
-    let mut out = Vec::with_capacity(src.len() * 2);
-    let mut quote = false;
-    let mut i = 0;
-    while i < src.len() {
-        match src[i..] {
-            [b'\\', b'E', ..] => {
-                quote = false;
-                i += 2;
-            }
-            [b, ..] if quote => {
-                if !class::WORD.contains(b) && b < 0x80 || b >= 0x80 {
-                    out.push(b'\\');
-                }
-                out.push(b);
-                i += 1;
-            }
-            [b'\\', b'Q', ..] => {
-                quote = true;
-                i += 2;
-            }
-            [b'\\', b, ..] => {
-                out.extend([b'\\', b]);
-                i += 2;
-            }
-            [b, ..] => {
-                out.push(b);
-                i += 1;
-            }
-            [] => break,
-        }
-    }
-    out.into()
 }
 
 /// The length of a look-behind is limited.

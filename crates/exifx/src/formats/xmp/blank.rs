@@ -8,7 +8,8 @@
 use super::{found_xmp, Attrs};
 use crate::engine::table::Table;
 use crate::engine::ExifTool;
-use crate::perl::{warn, PStr, Regex};
+use crate::perl::regex::Variable;
+use crate::perl::{num, warn, PStr};
 use crate::write::xmp::capture_xmp;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,16 +55,18 @@ fn node_ids(path: &[u8]) -> Vec<PStr> {
 }
 
 /// The property path before the first element with a node ID, the name of this element, and the
-/// path after it: `m{^(.*?)/([^/]*) #$id((/.*)?)$}`
-fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, PStr)> {
+/// path after it (which may be undefined): `m{^(.*?)/([^/]*) #$id((/.*)?)$}`
+fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, Option<PStr>)> {
+    thread_local!(static PATTERN: Variable = const { Variable::new() });
+    let pattern = [b"^(.*?)/([^/]*) #", &id[..], b"((/.*)?)$"].concat();
     let is_special = |b: &u8| br"\|()[{^$*+?.".contains(b);
     if path.contains(&b'\n') || id.iter().any(is_special) {
         // (the ID isn't quoted in ExifTool)
-        let pattern = [b"^(.*?)/([^/]*) #", &id[..], b"((/.*)?)$"].concat();
-        let split = Regex::cached(&pattern, "").ok()?;
+        let split = PATTERN.with(|p| p.compile(&pattern, "")).ok()?;
         let m = split.captures(path)?;
-        return Some((m.pstr(1), m.pstr(2), m.pstr(3)));
+        return Some((m.get(1)?.into(), m.pstr(2), m.get(3).map(PStr::from)));
     }
+    PATTERN.with(|p| p.replace(&pattern));
     let slash = |from: usize| path[from..].iter().position(|&b| b == b'/').map(|i| from + i);
     let mark = [b" #", &id[..]].concat();
     let mut start = slash(0)? + 1;
@@ -72,7 +75,7 @@ fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, PStr)> {
         let prop = path.slice(start..end.unwrap_or(path.len()));
         if let Some(name) = prop.strip_suffix(&mark[..]) {
             let post = end.map_or(PStr::EMPTY, |end| path.slice(end..));
-            return Some((path.slice(..start - 1), prop.slice(..name.len()), post));
+            return Some((path.slice(..start - 1), prop.slice(..name.len()), Some(post)));
         }
         start = end? + 1;
     }
@@ -93,16 +96,19 @@ pub fn save_blank_info(info: &mut BlankInfo, props: &[PStr], val: &PStr, attrs: 
         // the element with the nodeID should be in the path prefix for subject
         // nodes and the path suffix for object nodes
         if prop != "rdf:Description" {
-            if post.is_empty() {
-                pre = [&pre[..], b"/", &prop].concat().into();
-            } else {
-                post = [b"/", &prop[..], &post].concat().into();
+            match post.as_mut().filter(|p| p.truthy()) {
+                None => pre = [&pre[..], b"/", &prop].concat().into(),
+                Some(post) => *post = [b"/", &prop[..], &post[..]].concat().into(),
             }
         }
         let node = info.nodes.entry(id).or_default();
         node.pre.insert(pre);
-        if !post.is_empty() || !val.is_empty() {
+        if post.as_ref().is_some_and(|p| !p.is_empty()) || !val.is_empty() {
             // save the property value and attributes for each unique path suffix
+            let post = post.unwrap_or_else(|| {
+                num::warn_undef_var("$post", "hash element");
+                PStr::EMPTY
+            });
             node.post.insert(post, Property { val: val.clone(), attrs: attrs.cloned(), path: path.clone() });
         }
     }
@@ -171,7 +177,7 @@ mod tests {
         let path = |s: &str| PStr::from(s);
         let split = |p: &str, id: &str| {
             let (pre, prop, post) = split_at_node(&path(p), &path(id))?;
-            Some([pre, prop, post].map(|s| s.to_text().into_owned()))
+            Some([pre, prop, post.unwrap_or_default()].map(|s| s.to_text().into_owned()))
         };
         let parts = |a: &str, b: &str, c: &str| Some([a.to_string(), b.to_string(), c.to_string()]);
         // (results of the regular expression in Perl)

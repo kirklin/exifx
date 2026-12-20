@@ -274,3 +274,28 @@ text true
 text xFalse
 text yes
 EOF
+
+### xmp-names-of-nodes-with-special-characters
+# (the name of a blank node is used in a regular expression)
+n=0
+while read -r id; do
+  n=$((n+1)); cat > $n.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:xmp='http://ns.adobe.com/xap/1.0/'>
+<rdf:Description rdf:about=''><dc:creator rdf:nodeID='$id'/><dc:source rdf:nodeID='b'>2</dc:source></rdf:Description>
+<rdf:Description rdf:nodeID='$id'><xmp:Rating>3</xmp:Rating><dc:title>x</dc:title></rdf:Description></rdf:RDF></x:xmpmeta>
+EOF
+  exiftool -a -G1 -s -XMP:all -warning $n.xmp
+  exiftool -v2 $n.xmp | grep -v 'File[A-Za-z]*Date'
+  exiftool -XMP:Label=new $n.xmp; echo $?
+  exiftool -a -G1 -s -XMP:all -warning $n.xmp
+done <<'EOF'
+a{b
+a|b
+|
+\Qa
+\y
+x{-1}
+a.*
+a+?
+^a$
+EOF

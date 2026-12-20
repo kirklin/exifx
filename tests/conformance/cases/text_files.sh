@@ -100,3 +100,21 @@ for f in 1 2 3; do
   cat $f.flif | exiftool -v3 - | grep -v 'File[A-Za-z]*Date'
   exiftool -xmp:title=x -o $f.out.flif $f.flif; echo $?
 done
+
+### rtf-characters-with-unusual-numbers
+# (Perl writes numbers above 32 bits with up to 13 bytes, and a negative number of characters to skip isn't a quantifier)
+n=0
+while IFS= read -r text; do
+  n=$((n+1)); printf '%s\n' "{\\rtf1\\ansi\\ansicpg1252{\\info{\\title $text}{\\subject \\uc-1 \\u233\\u233 x}}}" > $n.rtf
+  for c in UTF8 Latin cp932 Cyrillic; do exiftool -charset $c -a -s -RTF:all -warning $n.rtf; done
+  exiftool -if 1 -j -Title $n.rtf; echo $?
+done <<'EOF'
+a\u99999999999 bc
+a\u4294967296 bc
+a\u2147483648 bc
+a\u1114112 bc
+a\uc-1 \u233\'e9 b
+a\uc-1 \u233x{-1}b
+a\uc0 \u233 b\uc2 \u233 \'e9\par b\uc \u233 xy
+\u0 a
+EOF

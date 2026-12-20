@@ -2,14 +2,14 @@
 //! Port of `RTF.pm`: Rich Text Format documents. The metadata is in the `\info` group, and
 //! custom properties are in the `\userprops` group.
 
-use crate::engine::charset::{charset_name, recompose};
+use crate::engine::charset::{charset_name, push_utf8, recompose};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
 use crate::perl::pstr::substr_from;
-use crate::perl::regex::Regex;
+use crate::perl::regex::Variable;
 use crate::perl::{num, sprintf, tr, PStr, Sv};
 use crate::{pdata, rx};
 
@@ -55,7 +55,15 @@ fn read_to_nested(data: &mut Vec<u8>, pos: &mut usize, raf: Option<&Raf>) -> Opt
 
 /// Text of a Unicode character in the current ExifTool Charset.
 fn character(et: &mut ExifTool, code: i64) -> PStr {
-    recompose(Some(et), &[code as u32], None, None)
+    match u32::try_from(code) {
+        Err(_) if et.options.charset.str_eq("UTF8") => {
+            // (Perl can write any number, with up to 13 bytes)
+            let mut out = Vec::new();
+            push_utf8(&mut out, code as u64);
+            out.into()
+        }
+        code => recompose(Some(et), &[code.unwrap_or(u32::MAX)], None, None),
+    }
 }
 
 /// Warnings of Perl for a Unicode control without a number.
@@ -157,8 +165,10 @@ fn unescape_rtf(et: &mut ExifTool, val: &PStr, charset: &str) -> PStr {
 /// Skip `count` characters. (Not simple because RTF control words count as a single
 /// character.) Returns the new position, or `None` if there are not enough.
 fn skip_characters(val: &[u8], pos: usize, count: &Sv) -> Option<usize> {
+    thread_local!(static SKIPPED: Variable = const { Variable::new() });
+    // (a negative count isn't a quantifier, so it must be there as text)
     let re = [br"\G([^\\]|\\([a-zA-Z]+)(-?\d+)? ?|\\'.{2}|\\.){", &count.to_pstr()[..], b"}"].concat();
-    let re = Regex::cached(&re, "").ok()?;
+    let re = SKIPPED.with(|s| s.compile(&re, "")).ok()?;
     let end = re.captures_at(val, pos)?.end();
     Some(end)
 }

@@ -19,13 +19,14 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, is_special, table, T
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::{table as tables, ExifTool};
 use crate::pcat;
+use crate::perl::regex::Variable;
 use crate::perl::zlib::{deflate, inflate, Wrap};
 use crate::perl::{warn, Hv, PStr, Regex, Sv};
 use crate::write::values::{check_value, write_value};
 use crate::write::writer::TagsById;
 use crate::{pdata, rx, taginfo};
 use rustc_hash::FxHashSet;
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -310,16 +311,10 @@ fn allowed_units(tag: &TagRef) -> Option<Vec<PStr>> {
     Some(list.iter().map(Sv::to_pstr).collect())
 }
 
-/// The units of a value, which are used as a regular expression. Perl warns about "deg{mag}" when
-/// it compiles the expression, which it only does if the units aren't those of the last value.
+/// The units of a value, which are used as a regular expression. (Perl warns about "deg{mag}".)
 fn units_pattern(units: &PStr) -> Option<Arc<Regex>> {
-    thread_local!(static LAST: RefCell<PStr> = const { RefCell::new(PStr::EMPTY) });
-    let pattern = pcat!["^", units, "$"];
-    let re = Regex::cached(&pattern, "i").ok()?;
-    if LAST.replace(pattern.clone()) != pattern {
-        re.warnings().iter().for_each(warn);
-    }
-    Some(re)
+    thread_local!(static UNITS: Variable = const { Variable::new() });
+    UNITS.with(|u| u.compile(&pcat!["^", units, "$"], "i")).ok()
 }
 
 /// Check a raw value for writing. The value may have units in parentheses.
