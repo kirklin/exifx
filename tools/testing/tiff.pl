@@ -12,6 +12,7 @@
 #   magic NUMBER|TEXT     identifier after the byte order (42 by default)
 #   header HEX            data between the TIFF header and the first IFD
 #   jpeg                  make a JPEG file with the TIFF data in the EXIF segment
+#   webp                  make a WebP file with the TIFF data in the EXIF chunk
 #   trailer               the parts that follow are after the end of the JPEG image
 #   raw HEX               more data at the current position
 #   align N               continue at a multiple of N bytes
@@ -22,6 +23,7 @@
 #                         order=MM     another byte order
 #                         count=N      a wrong number of entries
 #                         values=NAME  put long values there instead of after the IFD
+#                         key=N        encrypt the IFD with its values, like the SR2SubIFD of Sony
 #   ID FORMAT VALUE...    an entry; the format may have a different count, "int16u[3]"
 #   data NAME TEXT [xN]   a block of data, repeated N times
 #   hex NAME HEX [xN]
@@ -51,7 +53,7 @@ my %size = (1 => 1, 2 => 1, 3 => 2, 4 => 4, 5 => 8, 6 => 1, 7 => 1, 8 => 2, 9 =>
 my $out = shift or die "Usage: tiff.pl OUTFILE [DESCRIPTION]\n";
 my @lines = @ARGV ? map(split(/\n/, $_), @ARGV) : <STDIN>;
 our $order = 'II';
-my ($magic, $header, $jpeg) = (42, '', 0);
+my ($magic, $header, $container) = (42, '', '');
 my @parts;      # IFDs and blocks in the order of the file
 my %part;
 foreach (@lines) {
@@ -63,11 +65,11 @@ foreach (@lines) {
     if ($word =~ /^(II|MM)$/) {
         $order = $word;
     } elsif ($word eq 'magic') {
-        $magic = $rest;
+        $magic = $rest =~ /^0x/ ? hex($rest) : $rest;
     } elsif ($word eq 'header') {
         $header = pack 'H*', $rest;
-    } elsif ($word eq 'jpeg') {
-        $jpeg = 1;
+    } elsif ($word =~ /^(jpeg|webp)$/) {
+        $container = $word;
     } elsif ($word eq 'trailer') {
         push @parts, { trailer => 1 };
     } elsif ($word eq 'raw') {
@@ -83,7 +85,7 @@ foreach (@lines) {
         $data = "" unless defined $data;
         my $n = $data =~ s/\s+x(\d+)$// ? $1 : 1;
         $data =~ s/^"(.*)"$/$1/;
-        $data = pack 'H*', $data if $word eq 'hex';
+        $data = pack 'H*', $data =~ s/\s+//gr if $word eq 'hex';
         push @parts, $part{$name} = { data => $data x $n };
     } else {
         my ($format, $val) = split ' ', $rest, 2;
@@ -172,7 +174,34 @@ sub ifd {
         $part{$$p{values}}{data} = $values;
         $values = '';
     }
-    return u16($n) . $dir . $next . $values;
+    my $data = u16($n) . $dir . $next . $values;
+    if ($$p{key}) {
+        $data .= "\0" while length($data) % 4;
+        encrypt(\$data, number($$p{key}));
+    }
+    return $data;
+}
+
+# Encrypt a block like Sony
+sub encrypt {
+    my ($dataPt, $key) = @_;
+    my @pad;
+    foreach (0 .. 3) {
+        my $lo = ($key & 0xffff) * 0x0edd + 1;
+        my $hi = ($key >> 16) * 0x0edd + ($key & 0xffff) * 0x02e9 + ($lo >> 16);
+        $pad[$_] = $key = (($hi & 0xffff) << 16) + ($lo & 0xffff);
+    }
+    $pad[3] = ($pad[3] << 1 | ($pad[0] ^ $pad[2]) >> 31) & 0xffffffff;
+    foreach (4 .. 0x7e) {
+        $pad[$_] = (($pad[$_ - 4] ^ $pad[$_ - 2]) << 1 | ($pad[$_ - 3] ^ $pad[$_ - 1]) >> 31) & 0xffffffff;
+    }
+    my @data = unpack 'N*', $$dataPt;
+    my $i = 0x7f;
+    foreach (@data) {
+        $_ ^= $pad[$i & 0x7f] = $pad[($i + 1) & 0x7f] ^ $pad[($i + 65) & 0x7f];
+        ++$i;
+    }
+    $$dataPt = pack 'N*', @data;
 }
 
 # (the first times only to find out the positions)
@@ -197,10 +226,15 @@ for (1 .. 3) {
         $file .= $data;
     }
 }
-if ($jpeg) {
+if ($container eq 'jpeg') {
     $file .= $image unless defined $end;
     $end = length($file) - length($image) unless defined $end;
     $file = "\xff\xd8\xff\xe1" . pack('n', 8 + $end) . "Exif\0\0$file";
+} elsif ($container eq 'webp') {
+    $file .= "\0" if length($file) & 1;
+    $file = 'WEBPVP8X' . pack('V', 10) . "\x08\0\0\0\x01\0\0\x01\0\0VP8L" . pack('V', 6) . "\x2f\x01\x40\0\0\0" .
+            'EXIF' . pack('V', length $file) . $file;
+    $file = 'RIFF' . pack('V', length $file) . $file;
 }
 open my $fh, '>', $out or die "$out: $!\n";
 binmode $fh;
