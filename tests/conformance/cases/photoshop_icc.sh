@@ -78,4 +78,42 @@ exiftool -m -URL=http://x.org/a -CopyrightFlag=0 -EXIF:Make=b -Photoshop:XResolu
 exiftool -a -G1 -s a.psd | grep -v 'File[A-Za-z]*Date'
 exiftool -IPTCDigest-=old -v3 -o b.psd d/psd_resources.psd; exiftool -Photoshop:all= -v2 -o c.psd d/psd_resources.psd
 exiftool -a -G1 -s -Photoshop:all b.psd c.psd
+exiftool -v2 -Photoshop:WorkflowURL=http://x.org/ -IPTCDigest-=new -IPTCDigest=old -City=c -o e.psd d/psd_resources.psd; exiftool -a -G1 -s -Photoshop:all e.psd
+perl $TOOLS/formats.pl $CORPUS d photoshop
+exiftool -validate -warning -a -s -ext '*' d; exiftool -use mwg -a -G1 -s -Photoshop:all -IPTC:all -Warning -ext jpg -ext tif d
 rm -r d
+
+### write-iptc-documents
+# (records of all kinds, with damaged lengths, other character sets or bytes in the wrong order)
+perl $TOOLS/formats.pl $CORPUS d iptc_ psd_trailer
+s() { exiftool -a -G1 -s -IPTC:all -Photoshop:all -Warning -ext '*' "$@"; }
+for o in "-Keywords+=new" "-Keywords+=new -m" "-Keywords-=k -Keywords+=n" "-IPTC:all= -City=c" "-CodedCharacterSet=UTF8" "-CodedCharacterSet=UTF8 -Caption-Abstract=c -m" "-ObjectName=$(printf 'n\303\266')" \
+    "-ApplicationRecordVersion=4 -EnvelopeRecordVersion=" "-IPTCDigest=new -City=c" "-IPTCDigest=old" "-IPTCDigest-=old -IPTCDigest=new -m" "-IPTCDigest-=new -IPTCDigest=old -City=" "-City=c -api CharsetIPTC=UTF8"; do
+  exiftool $o -ext '*' -o o/ d; echo $?
+  s o; rm -f o/*
+done
+exiftool -use mwg -a -G1 -s -IPTC:all -MWG:all -Warning -ext '*' d
+# (warnings about several unknown tags depend on addresses in memory)
+rm d/iptc_records.jpg d/iptc_news.jpg
+exiftool -validate -warning -a -s -ext '*' d
+# values that are too short, and numbers of pictures
+exiftool -ContentLocationCode=AB -DateCreated=2020 -IPTC:Urgency=12 -ReferenceNumber=x -LanguageIdentifier=e -o a.jpg d/iptc_zeros.jpg; echo $?; s a.jpg; rm -f a.jpg
+exiftool -Urgency^= -RasterizedCaption=abc -o a.jpg d/iptc_zeros.jpg; echo $?; s a.jpg; rm -f a.jpg
+exiftool -m -Urgency^= -RasterizedCaption=abc -o a.jpg d/iptc_zeros.jpg; echo $?; s a.jpg; rm -f a.jpg
+exiftool -m -ContentLocationCode=AB -LanguageIdentifier=e -By-line="$(printf '%040d' 1)" -o a.jpg d/iptc_zeros.jpg; echo $?; s a.jpg; rm -f a.jpg
+for v in "5 (x), equip 7, 2020:01:02, no. 9" Unknown "1 2 3" "1 2 3 4 5" x; do
+  exiftool -IPTCPictureNumber="$v" -o a.jpg d/iptc_zeros.jpg; echo $?; exiftool -s3 -IPTCPictureNumber a.jpg; exiftool -b -IPTCPictureNumber a.jpg | od -An -tx1; rm -f a.jpg
+done
+rm -r d o
+
+### write-icc-files
+# (a profile alone, from another file, and nothing that could be written)
+exiftool -tagsfromfile $IMAGES/ICC_Profile.icc -icc_profile -o a.icc; echo $?; exiftool -G1 -s -ICC_Profile:all a.icc
+exiftool '-icc_profile<=a.icc' -o b.icc; echo $?; cmp a.icc b.icc
+exiftool -icc_profile= -o c.icc; echo $?
+exiftool -icc_profile= -o c.icc a.icc; echo $?
+exiftool -xmp:title=x -o c.icc; echo $?
+exiftool -xmp:title=x a.icc; echo $?
+exiftool '-icc_profile<filename' -o c.icc a.icc; echo $?
+exiftool '-icc_profile<icc_profile' -o c.icc $IMAGES/Photoshop.psd; echo $?
+rm -f a.icc b.icc c.icc

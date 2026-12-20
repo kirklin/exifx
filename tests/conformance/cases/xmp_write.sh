@@ -426,3 +426,23 @@ r -XMP-iptcExt:ArtworkOrObject-='{AOTitle=a,AOCreator=[d,c]}'
 r -XMP-iptcExt:ArtworkOrObject-='{AOTitle=a,AOCreator=[e,c]}'
 r -XMP-iptcExt:ArtworkTitle=n -XMP-iptcExt:ArtworkCreator=o
 r -XMP-iptcExt:ArtworkTitle-de=n -XMP-iptcExt:ArtworkCreator-=c
+
+### xmp-default-language-is-added
+# (it comes first, so that others have to move)
+x() { printf '%s' "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:zz='http://zz.org/'>$1</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>" > $2; }
+r() { exiftool "$@" -o y.xmp x.xmp; echo $?; cat y.xmp; echo; rm -f y.xmp; }
+x '<dc:title><rdf:Alt><rdf:li xml:lang="de">d</rdf:li><rdf:li xml:lang="fr">f</rdf:li></rdf:Alt></dc:title><zz:t><rdf:Alt><rdf:li xml:lang="de">z</rdf:li><rdf:li xml:lang="fr">y</rdf:li></rdf:Alt></zz:t><zz:u><rdf:Bag><rdf:li><rdf:Alt><rdf:li xml:lang="de">z</rdf:li><rdf:li xml:lang="fr">y</rdf:li></rdf:Alt></rdf:li></rdf:Bag></zz:u><zz:v><rdf:Bag><rdf:li xml:lang="de">z</rdf:li><rdf:li>y</rdf:li></rdf:Bag></zz:v>' x.xmp
+r -XMP-dc:Title-x-default=new
+r -XMP-dc:Title-x-default+=new
+r -XMP-dc:Title-x-default=new -XMP-dc:Title-it=i
+r -XMP-dc:Title=new
+r -XMP-dc:Title+=new
+r -XMP-dc:Title-de-=d -XMP-dc:Title-de=e
+r -XMP-dc:Title-de-=d -XMP-dc:Title-x-default=e
+for a in "" -struct "-struct -j" "-struct -X" "-struct -api StructFormat=JSON"; do exiftool -a -G1 $a -XMP:all x.xmp; done
+
+### xmp-missing-values-in-json
+cat > n.json <<'EOF'
+[{"SourceFile":"*","XMP:RegionInfo":{"RegionList":[null,{"Name":null}],"AppliedToDimensions":null},"XMP-dc:Subject":[null,"x"],"XMP-dc:Title":null}]
+EOF
+for f in 0 1 JSON JSONQ; do exiftool -j=n.json -v3 -api StructFormat=$f -o y.xmp; cat y.xmp; rm -f y.xmp; exiftool -j=n.json -api StructFormat=$f -api MissingTagValue=null -o y.xmp; cat y.xmp; rm -f y.xmp; done

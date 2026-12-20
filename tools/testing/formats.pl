@@ -1333,7 +1333,6 @@ sub any_jpeg {
     put('PLIST_sizes2.plist', $binary->(1, "\xd8" . pack('C*', 1 .. 8, 9 .. 16), map({ "\x51$_" } 'a' .. 'h'), (map { pack('C', 0x7f + $_) . join '', map chr, 0xf0 .. 0xef + $_ } 1 .. 5, 8, 15, 16)));
     put('PLIST_large_data.plist', $binary->(1, "\xd2\1\2\3\4", "\x51a", "\x51b", "\x4f\x12" . pack('N', 1000000), "\x4f\x12" . pack('N', 999999)));
     put('PLIST_old.plist', "\xfe\xff\0<\0p\0l");
-    put('PLIST_old_with_xmp.plist', "\xfe\xff\0<\0p\0l\0>" . xmp());
     # (offsets of three bytes)
     my $three = "bplist00\xd1\1\2\x51a\x51b";
     put('PLIST_offsets.plist', $three . pack('(xn)*', 8, 11, 13) . "\0" x 6 . pack('CCx4Nx4Nx4N', 3, 1, 3, 0, length $three));
@@ -1351,6 +1350,34 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
         [ cut => substr raw_deflate('{"a":{"b":[1,2]}}' x 10), 0, 9 ], [ empty => '' ];
     put('PLIST_xml_list.plist', $xml->('<array><string>a</string><integer>2</integer></array>'));
     put('PLIST_xml_binary.plist', $xml->('<dict><key>nested</key><data>' . MIME::Base64::encode_base64($binary->(1, "\xd1\1\2", "\x51a", "\x51b")) . '</data></dict>'));
+}
+
+# ---- electronic books -----------------------------------------------------------------------
+
+{
+    # An archive without compression: name, data...
+    my $zip = sub {
+        my ($data, $dir, $n) = ('', '', 0);
+        while (my ($name, $body) = splice @_, 0, 2) {
+            my $head = pack('v5V3v2', 20, 0, 0, 0, 0x5021, Compress::Zlib::crc32($body), length $body, length $body, length $name, 0);
+            $dir .= "PK\1\2" . pack('v', 20) . $head . pack('v3V2', 0, 0, 0, 0, length $data) . $name;
+            $data .= "PK\3\4$head$name$body";
+            ++$n;
+        }
+        return $data . $dir . "PK\5\6" . pack('v4V2v', 0, 0, $n, $n, length $dir, length $data, 0);
+    };
+    my $container = "<?xml version='1.0'?>\n<container><rootfiles><rootfile media-type='application/oebps-package+xml' full-path='OPS/a.opf'/></rootfiles></container>\n";
+    my $opf = "<?xml version='1.0' encoding='UTF-8'?>\n<package xmlns='http://www.idpf.org/2007/opf' version='2.0' unique-identifier='id'>\n" .
+        "<metadata xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:opf='http://www.idpf.org/2007/opf'>\n <dc:title xml:lang='de'>Titel</dc:title>\n <dc:title>T</dc:title>\n" .
+        " <dc:creator opf:role='aut' opf:file-as='B, A'>A B</dc:creator>\n <dc:creator>C</dc:creator>\n <dc:date opf:event=\"publication\">2001-02-03</dc:date>\n <dc:date opf:event=\"creation\">2001</dc:date>\n" .
+        " <dc:date>1999</dc:date>\n <dc:identifier id='id' opf:scheme='ISBN'>123</dc:identifier>\n <dc:other>o</dc:other>\n <lastUpdate>2020-01-02T03:04:05Z</lastUpdate>\n <meta name='cover' content='c'/>\n" .
+        " <x:y xmlns:x='http://x.org/'>z</x:y>\n</metadata>\n<manifest><item id='a' href='b'/></manifest>\n</package>\n";
+    my @type = (mimetype => 'application/epub+zip');
+    put('EPUB.epub', $zip->(@type, 'META-INF/container.xml' => $container, 'OPS/a.opf' => $opf));
+    put('EPUB_no_opf.epub', $zip->(@type, 'META-INF/container.xml' => $container));
+    put('EPUB_no_path.epub', $zip->(@type, 'META-INF/container.xml' => '<container/>', 'OPS/a.opf' => $opf));
+    put('EPUB_no_container.epub', $zip->(@type, 'OPS/a.opf' => $opf));
+    put('EPUB_meta.epub', $zip->(@type, 'meta.xml' => "<office:meta xmlns:office='o' xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title>meta</dc:title></office:meta>", 'META-INF/container.xml' => $container, 'OPS/a.opf' => $opf));
 }
 
 # ---- RTF -----------------------------------------------------------------------------------
@@ -1497,6 +1524,7 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     my $bmp = 'BM' . pack('V v2 V3 V v2 V6', 58, 0, 0, 54, 40, 1, 1, 1, 24, 0, 4, 0, 0, 0, 0) . "\0" x 4;
     put("xmp_after_bmp_$_.bmp", $bmp . $unknown{$_}) foreach sort keys %unknown;
     put('xmp_after_jpeg.jpg', any_jpeg() . $unknown{nulls});
+    put('xmp_after_old_plist.plist', "\xfe\xff\0<\0p\0l\0>" . $unknown{0});
     put('xmp_after_jpeg_with_xmp.jpg', any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0" . $packet->($desc->('<dc:format>f</dc:format>')) ]) . $unknown{0});
     # namespaces: other prefixes, URIs with a mistake or another version, and prefixes that are used twice
     my @name = (
@@ -1526,6 +1554,7 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     put('xmp_no_cdata_end.xmp', $begin . $meta->($desc->('<dc:source>a<![CDATA[never ends</dc:source>')));
     put('xmp_no_cdata_end2.xmp', $begin . $meta->($desc->('<dc:source><b/><![CDATA[never ends</dc:source>')));
     put('xmp_microsoft.xmp', "$begin<xmp:xmpmeta xmlns:xmp='adobe:ns:meta/'><rdf:RDF $rdf>$text</rdf:RDF></xmp:xmpmeta>$end");
+    put('xmp_microsoft2.xmp', "$begin<xmp:xmpmeta xmlns:xmp='$ns{xmp}'><rdf:RDF $rdf>$text</rdf:RDF></xmp:xmpmeta>$end");
     put('xmp_abouts.xmp', $packet->($desc->('<dc:source>a</dc:source>', '', 'uuid:1'), $desc->('<dc:source>b</dc:source><dc:format>f</dc:format>', '', 'uuid:2')));
     put('xmp_twice.jpg', any_jpeg(map { [ 1, "http://ns.adobe.com/xap/1.0/\0$_" ] } $packet->($text), $packet->($desc->('<dc:source>second</dc:source>'))));
     put('xmp_xml_groups.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool 13.69'" .
@@ -1632,6 +1661,7 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     put('icc_dict_record.icc', $profile->({}, [ 'meta', 'dict', $dict->(1, 16, [ 'a', 'b' ]) =~ s/^(....).../$1\0\0\0/sr =~ s/^(.{7})./$1\x0f/sr ]));
     put('icc_dict_cut.icc', $profile->({}, [ 'meta', 'dict', $dict->(9, 20, [ 'a', 'b' ], [ 'c', 'd' ]) ]));
     put('icc_dict_bad.icc', $profile->({}, [ 'meta', 'dict', $dict->(2, 24, [ 'a', 'b' ], [ 'c', 'd' ]) =~ s/^(.{8}.{24}...)./$1\x04/sr ]));
+    put('icc_dict_truncated.icc', $profile->({}, [ 'meta', 'dict', pack('NN', 9, 16) . "\0" x 32 ]));
     put('icc_dict_names.icc', $profile->({}, [ 'meta', 'dict', $dict->(9, 16, map { [ $_, 'value' ] } 'NOTES', 'GROUPS', 'PROCESS_PROC', '+', 'a  b', "a\n b", ' x', 'TABLE_NAME', 'a.b-c_d') ]));
     put('icc_offset.icc', $profile->({ num => 24 }, @types));
     put('icc_no_tags.icc', $profile->({ num => 0 }, $types[0]));
@@ -1732,6 +1762,11 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     put('psd_resources_bad_size.psd', $doc->(res => $named . "8BIM\4\4\0\0\0\1\0\0\0"));
     my $whole = $doc->(res => photoshop(0x0404, iptc()) . $named . photoshop(0x0424, xmp()), layers => $three);
     put_cut('psd_whole.psd', $whole, 27, 32, 34, 44, 47, 52, 90, 105, 130, 150, 400);
+    # trailers: with a wrong position, without entries, and one that starts in the resources
+    put('psd_trailer.psd', $whole . 'more' . 'AXS!' . pack('n4', 256, 0, 0, 0) . 'AXS!' . pack('NN', 4 + length $whole, 0));
+    put('psd_trailer_bad.psd', "${whole}moreAXS!" . pack('NN', 1, 0));
+    my $over = $doc->(res => photoshop(0x7ffe, 'AXS!' . pack('n4', 256, 0, 0, 0)), layers => $three);
+    put('psd_trailer_early.psd', $over . 'AXS!' . pack('NN', index($over, 'AXS!'), 0));
     # the same resources in a tag of a TIFF image
     my %data = (
         layers => 'Block', big => 'V0002', little => 'Block', bad_type => 'Block', cut => 'Block', short => 'V0002', long => 'Block', bad_head => 'Bloc',
@@ -1751,6 +1786,38 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     # (not where it should be)
     put('photoshop_app1.jpg', any_jpeg([ 13, "Photoshop 3.0\0" . photoshop(0x0404, iptc()) ], [ 1, "Exif\0\0" .
         any_tiff('MM', '', [ [ 0x8649, 1, photoshop(0x040a, "\1") . photoshop(0x0404, iptc()) ] ]) ]));
+}
+
+# ---- IPTC ----------------------------------------------------------------------------------
+
+{
+    # an entry: record, tag, data and length (or number of bytes of the length)
+    my $entry = sub { my ($rec, $tag, $data, $len) = @_; return pack('CCCn', 0x1c, $rec, $tag, defined $len ? $len : length $data) . $data };
+    my $long = sub { my ($rec, $tag, $data, $n) = @_; return pack('CCCn', 0x1c, $rec, $tag, 0x8000 | $n) . substr(pack('Q>', length $data), 8 - $n) . $data };
+    my $name = $entry->(2, 5, "caf\xe9");
+    my $picture = pack('nNA8n', 5, 7, '20200102', 9);
+    my %iptc = (
+        charset_none => $name, charset_empty => $entry->(1, 90, '') . $name, charset_late => $name . $entry->(1, 90, "\e%G") . $name,
+        charset_utf8 => $entry->(1, 90, "\e%G") . $name . $entry->(2, 25, "caf\xc3\xa9"), charset_latin => $entry->(1, 90, "\e.A") . $name,
+        charset_unsupported => $entry->(1, 90, "\e%A") . $entry->(2, 25, 'plain') . $name x 2, charset_unknown => $entry->(1, 90, "\e(B\e)A") . $name . $entry->(2, 25, "\x0ee\x0f"),
+        charset_shift => $entry->(1, 90, "\e(B\e)A") . $entry->(2, 5, "caf\x0ee\x0f\xe9") . $entry->(2, 25, "caf\xe9\x14") . $entry->(2, 25, "\e(A\xe9") . $entry->(2, 25, "\x15"),
+        extended => $long->(2, 120, 'caption', 4) . $long->(2, 5, 'name', 1) . $long->(2, 25, 'k', 8) . $long->(2, 80, '', 0) . $entry->(2, 90, 'c'),
+        extended_9 => $name . $entry->(2, 25, "\0" x 8 . "\1x", 0x8009), extended_cut => $name . $entry->(2, 25, "\0\0", 0x8004), extended_huge => $name . $entry->(2, 25, "\xff" x 8 . 'x', 0x8008),
+        extended_too_long => $name . $entry->(2, 25, "\1\0x", 0x8002), too_long => $name . $entry->(2, 25, 'abc', 100), marker => "$name\x1d\2\5\0\1b" . $entry->(2, 25, 'c'),
+        zeros => $name . "\0" x 7, one_zero => "$name\0", cut => "$name\x1c\2\5\0", empty => '', short => "\x1c\2\5", no_zeros => "$name\0\0\0\1",
+        order => $name . $entry->(1, 0, "\0\4") . $entry->(3, 0, "\0\4") . $entry->(2, 25, 'b'),
+        records => join('', map { $entry->($_, 0, "\0\4") . $entry->($_, 10, 'data') . $entry->($_, 5, 'x') } 0 .. 10, 240, 241, 255),
+        several => $name x 2 . $entry->(2, 25, 'k') x 2 . $entry->(2, 110, 'credit') x 2 . $entry->(2, 0, "\0\2") x 2,
+        numbers => join('', map { $entry->(2, 0, "\1" x $_) . $entry->(2, 200, "\2" x $_) . $entry->(2, 10, $_ x $_) } 0 .. 4, 8, 9),
+        texts => join('', map { $entry->(2, $_, "20200102\0\0") . $entry->(2, $_, '1') . $entry->(2, $_, "120000+0100 \0") . $entry->(2, $_, '') } 30, 35, 55, 60, 62, 63, 5, 26, 100, 101, 130, 131, 150, 183, 185),
+        pictures => join('', map { $entry->(3, 10, $_) } $picture, "\0" x 16, 'short', "$picture more", pack('nNA8n', 99, 7, '2020', 9)),
+        news => join('', map { my $tag = $_; map { $entry->(3, $tag, $_) } "\1", "\0\2", '3A' } 20, 55, 60, 64, 65, 66, 70, 80, 84, 85, 86, 90, 100, 110, 120, 130, 140, 150),
+    );
+    put("iptc_$_.jpg", any_jpeg([ 13, "Photoshop 3.0\0" . photoshop(0x0404, $iptc{$_}) ])) foreach sort keys %iptc;
+    # integers in a TIFF file, whose bytes may be in the wrong order
+    my $four = sub { my ($data) = @_; return $data . "\0" x (-length($data) % 4) };
+    put("iptc_$$_[0].tif", any_tiff($$_[1], 'x' x 100, [ image_tags(0x83bb => [ 4, unpack 'N*', $four->($$_[2]) ]) ])) foreach
+        [ swapped => 'II', iptc() ], [ integers => 'MM', iptc() ], [ swapped_extended => 'II', $iptc{extended} ], [ swapped_order => 'II', $iptc{order} ];
 }
 
 # ---- trailers of JPEG images ---------------------------------------------------------------

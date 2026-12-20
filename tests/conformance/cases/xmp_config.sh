@@ -144,3 +144,22 @@ for i in "-XMP-st:LangLists=a" "-XMP-st:LangLists=a -XMP-st:LangLists=b -XMP-st:
     grep -A60 LangLists l$m.xmp
     n=$m
 done
+
+### functions-for-structures
+# (ExifTool has them only after their file has been loaded)
+cat > a.config <<'EOF'
+sub def($$) { $Image::ExifTool::UserDefined{'Image::ExifTool::Composite'}{$_[0]} = { Require => { 0 => 'FileName' }, ValueConv => $_[1] } }
+def('List', 'Image::ExifTool::XMP::SerializeStruct($self, [undef, {a=>undef,b=>1,"c d"=>[]}, "x\"y", 1.50, "1.50", "-3", "true"])');
+def('Undefined', 'Image::ExifTool::XMP::SerializeStruct($self, undef)');
+def('Text', 'my $s = q({"a":[1,null,"b\"c"],d=e|=f,g={h=[i,j]}}); my ($o, $w) = Image::ExifTool::XMP::InflateStruct($self, \$s); $w .= Image::ExifTool::XMP::SerializeStruct($self, $o); $w');
+def('Warned', 'my $s = "{a={b=[1,2|],3]},c=d}, rest"; my $w = Image::ExifTool::XMP::InflateStruct($self, \$s); defined $w ? "warn $w" : "undef <$s>"');
+def('Part', 'my $s = "a]b,c"; my ($v, $w) = Image::ExifTool::XMP::InflateStruct($self, \$s, "]"); "$v/$s"');
+def('Defined', 'defined &Image::ExifTool::XMP::InflateStruct ? 1 : 0');
+1;
+EOF
+(echo "require Image::ExifTool::XMP; require 'Image/ExifTool/XMPStruct.pl';"; cat a.config) > b.config
+for c in a b; do
+  for f in ICC_Profile.icc XMP.xmp; do
+    for o in "" "-api StructFormat=JSON" "-api StructFormat=JSONQ" "-struct -XMP:Format"; do exiftool -config $c.config $o -a -Composite:all $IMAGES/$f; done
+  done
+done

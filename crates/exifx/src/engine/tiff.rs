@@ -297,7 +297,7 @@ impl ExifTool {
             // rewrite all trailers to buffer
             if self.process_trailers(t) != 0 {
                 // calculate unused bytes before trailer
-                extra = t.pos() as f64 - end;
+                extra = t.pos_after(end);
             } else {
                 trailer = None;
                 ok = false;

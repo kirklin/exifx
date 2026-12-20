@@ -106,6 +106,15 @@ impl DirInfo {
         self.data_pos.unwrap_or(0)
     }
 
+    /// `$$dirInfo{DataPos} - $start`: distance of the data from another position. Perl warns if the position
+    /// of the data isn't known, for example because a trailer is damaged.
+    pub fn pos_after(&self, start: f64) -> f64 {
+        if self.data_pos.is_none() {
+            crate::perl::num::warn_undef("subtraction (-)");
+        }
+        self.pos() as f64 - start
+    }
+
     /// `$$dirInfo{Base} || 0`
     pub fn base(&self) -> i64 {
         self.base.unwrap_or(0)

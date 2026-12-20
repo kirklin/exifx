@@ -21,10 +21,25 @@ use std::rc::Rc;
 
 crate::subs! { "Image::ExifTool::XMP" =>
     Val SerializeStruct = |et, a| serialize_struct(et, a.get(1).unwrap_or(&Sv::Undef)).into();
+    // (the last value of the list in scalar context)
+    Ctx InflateStruct = (|et, a| inflate_argument(et, a).1, |et, a| {
+        let (val, warn) = inflate_argument(et, a);
+        vec![val, warn]
+    });
+}
+
+/// `InflateStruct($et, \$str, $delim)`
+fn inflate_argument(et: &mut ExifTool, a: &[Sv]) -> (Sv, Sv) {
+    let Some(Sv::Ref(text)) = a.get(1) else { return Default::default() };
+    let ket = a.get(2).filter(|d| d.truthy()).and_then(|d| d.to_pstr().first().copied());
+    let mut rest = text.borrow().to_pstr();
+    let (val, warn) = inflate(&mut rest, et.options.struct_format.truthy(), ket, 0);
+    *text.borrow_mut() = rest.into();
+    (val, warn.map_or(Sv::Undef, Sv::Str))
 }
 
 /// Everything else in ExifTool loads this file before it calls one of its functions.
-const FILE: &str = "Image/ExifTool/XMPStruct.pl";
+pub const FILE: &str = "Image/ExifTool/XMPStruct.pl";
 
 /// Structures can't have more levels than this, because they could use up the stack.
 const MAX_LEVELS: usize = 1000;

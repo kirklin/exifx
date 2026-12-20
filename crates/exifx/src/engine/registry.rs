@@ -170,9 +170,22 @@ fn autoloaded(name: &str) -> Option<(&'static str, bool)> {
     })
 }
 
+/// Is this a function of XMPStruct.pl, which hasn't been loaded yet? (Everything in ExifTool that needs
+/// one of its functions loads this file itself.)
+fn is_struct_missing(name: &str) -> bool {
+    matches!(name, "Image::ExifTool::XMP::InflateStruct" | "Image::ExifTool::XMP::SerializeStruct")
+        && !super::table::is_loaded(crate::formats::xmp_struct::FILE)
+}
+
 /// Load the file with a subroutine before it is called. False if ExifTool doesn't find it.
 pub fn load_file_of(name: &str) -> bool {
-    let Some((file, _)) = autoloaded(name) else { return true };
+    let Some((file, _)) = autoloaded(name) else {
+        let is_missing = is_struct_missing(name);
+        if is_missing {
+            super::table::require("Image/ExifTool/WriteXMP.pl"); // (where ExifTool looks for it)
+        }
+        return !is_missing;
+    };
     // (ExifTool expects only one subroutine in this file)
     let is_found = file != "Shift.pl"
         || name == "Image::ExifTool::ShiftTime"
@@ -185,6 +198,7 @@ pub fn load_file_of(name: &str) -> bool {
 /// without parentheses.
 pub fn is_declared(name: &str) -> bool {
     super::table::is_sub_loaded(name)
+        && !is_struct_missing(name)
         && match autoloaded(name) {
             Some((file, false)) => super::table::is_loaded(&format!("Image/ExifTool/{file}")),
             _ => true,
@@ -194,6 +208,7 @@ pub fn is_declared(name: &str) -> bool {
 /// Is a subroutine defined in a file that has been loaded (`defined &x`)?
 pub fn is_defined(name: &str) -> bool {
     super::table::is_sub_loaded(name)
+        && !is_struct_missing(name)
         && autoloaded(name).is_none_or(|(file, _)| super::table::is_loaded(&format!("Image/ExifTool/{file}")))
 }
 

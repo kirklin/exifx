@@ -322,3 +322,12 @@ exiftool -scanForXMP -v3 d/xmp_in_unknown_nulls.zzz d/xmp_after_bmp_nulls.bmp | 
 exiftool -validate -warning -a -s -ext '*' d
 exiftool -use mwg -a -G1 -s -XMP:all -Warning -ext jpg -ext xmp d
 rm -r d
+
+### xmp-escaped-for-html
+# (with characters that aren't in the character set of the output)
+x() { printf '%s' "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:zz='http://zz.org/'>$1</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>" > $2; }
+x '<dc:title>aä€ж"&amp;&lt;&#x1f600;</dc:title><zz:l><rdf:Bag><rdf:li>ö€</rdf:li><rdf:li>&#xe9;</rdf:li></rdf:Bag></zz:l>' x.xmp
+for c in UTF8 Latin Cyrillic Greek MacRoman cp437 ShiftJIS UTF16; do
+  for a in "" -h -j -X -php -t "-p \$zz:l:\$dc:title" -T; do echo "$c $a"; exiftool -E -charset $c -a -G1 $a -XMP:all x.xmp; echo; done
+done
+exiftool -ex -L -XMP:all x.xmp; exiftool -ec -L -XMP:all x.xmp; exiftool -E -L -listw -XMP-dc:all | head -5

@@ -708,7 +708,7 @@ fn write_trailer(et: &mut ExifTool, raf: &Raf, out: &OutFile, ok: &mut bool) -> 
     if et.process_trailers(&mut trailer) == 0 {
         return false;
     }
-    let size = trailer.pos() - raf.tell();
+    let size = trailer.pos_after(raf.tell() as f64) as i64;
     if size < 0 {
         et.warn("Overlapping trailer");
         return false;
