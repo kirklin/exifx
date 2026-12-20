@@ -113,3 +113,70 @@ exiftool -v3 -U b.btf | grep -v 'File.*Date'
 exiftool -htmlDump b.btf
 exiftool -v3 -api LargeFileSupport=0 b.btf | grep -v 'File.*Date'
 exiftool -o c.btf -Artist=me -GPSLatitude=12 b.btf
+
+### thumbnail-tiff-odd-values
+# reduced-resolution images: ThumbnailTIFF and PreviewTIFF are only made of proper numbers
+perl $TOOLS/tiff.pl a.tif 'II
+ifd IFD0 next=IFD1
+0xfe int32u 1
+0x100 int16u 4
+0x101 int16u 4 0
+0x102 int16u 8
+0x103 int16u 1
+0x106 int16u 1
+0x111 int32u @one
+0x115 int16u 1
+0x116 int16u 4
+0x117 int32u 16
+ifd IFD1 next=IFD2
+0xfe int32u 1
+0x100 int16u 4
+0x101 int16u 4
+0x102 int16u 8
+0x103 int16u 1
+0x106 int16u 1
+0x111 int32u @one
+0x115 int16u 1
+0x116 string "4 rows"
+0x117 int32u 16
+ifd IFD2 next=IFD3
+0xfe int32u 1
+0x100 string "4 pixels"
+0x101 int16u 4
+0x102 int16u 8
+0x103 int16u 1
+0x106 int16u 1
+0x111 int32u @one
+0x115 int16u 1
+0x116 int16u 4
+0x117 int32u 16
+ifd IFD3
+0xfe int32u 1
+0x100 int16u 4
+0x101 int16u 4
+0x102 int16u 8
+0x103 int16u 1
+0x106 int16u 1
+0x111 int32u @one
+0x115 int16u 1
+0x116 int16u 4
+0x117 int32u 16
+data one abcdefghijklmnop'
+exiftool -a -G1 -s -ThumbnailTIFF -PreviewTIFF -Warning a.tif
+exiftool -b -ThumbnailTIFF a.tif > thumbnail.tif
+exiftool -b -PreviewTIFF a.tif > preview.tif
+# (an empty SubfileType gives only one warning)
+perl $TOOLS/tiff.pl b.tif 'II
+ifd IFD0
+0xfe string ""
+0x100 int16u 4
+0x101 int16u 4
+0x102 int16u 8
+0x103 int16u 1
+0x106 int16u 1
+0x111 int32u @one
+0x115 int16u 1
+0x116 int16u 4
+0x117 int32u 16
+data one abcdefghijklmnop'
+exiftool -a -G1 -s b.tif | grep -v 'File.*Date'

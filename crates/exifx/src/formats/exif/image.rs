@@ -8,6 +8,7 @@ use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, PStr, Sv};
 use crate::write::values::write_value;
+use std::cell::Cell;
 
 /// `GenerateTIFF($entries, $dataPt)`: TIFF file in the current byte order with one IFD
 /// and the raw image data. The entries must be sorted by tag ID, with several values
@@ -51,8 +52,8 @@ pub fn generate_tiff(entries: &[(i64, Sv)], image: &[u8]) -> Option<PStr> {
     Some([&ifd[..], &values, image].concat().into())
 }
 
-/// Tags needed to rebuild a TIFF image.
-struct TiffValues(Vec<(&'static str, Sv)>);
+/// Tags needed to rebuild a TIFF image, with the numbers of the values that were used as such.
+struct TiffValues(Vec<(&'static str, Sv, Cell<Option<f64>>)>);
 
 impl TiffValues {
     /// Find the values in the same group as a SubfileType tag. `None` if one is missing.
@@ -69,10 +70,10 @@ impl TiffValues {
             "PlanarConfiguration",
             "Orientation",
         ];
-        let mut vals = vec![("Compression", compression.clone())];
+        let mut vals = vec![("Compression", compression.clone(), Cell::default())];
         for tag in TAGS {
             let default = || matches!(tag, "PlanarConfiguration" | "Orientation").then_some(Sv::Int(1));
-            vals.push((tag, et.find_value(tag, group).defined().or_else(default)?));
+            vals.push((tag, et.find_value(tag, group).defined().or_else(default)?, Cell::default()));
         }
         Some(TiffValues(vals))
     }
@@ -81,50 +82,66 @@ impl TiffValues {
         self.0.iter().find(|v| v.0 == tag).map_or(Sv::Undef, |v| v.1.clone())
     }
 
-    fn list(&self, tag: &str) -> Vec<i64> {
-        split_words(&self.get(tag).to_pstr()).into_iter().map(|v| Sv::from(v).to_int()).collect()
+    /// Number of a value. Like in Perl, only the first use of a value that isn't one gives a
+    /// warning.
+    fn number(&self, tag: &str, op: &str) -> f64 {
+        let Some((_, val, known)) = self.0.iter().find(|v| v.0 == tag) else { return 0.0 };
+        let n = known.get().unwrap_or_else(|| number(val, op));
+        known.set(Some(n));
+        n
+    }
+
+    fn list(&self, tag: &str) -> Vec<Sv> {
+        split_words(&self.get(tag).to_pstr()).into_iter().map(Sv::from).collect()
     }
 
     /// Bytes in one row of the image.
     fn row_bytes(&self) -> i64 {
-        let width = self.get("ImageWidth").to_int();
-        self.list("BitsPerSample").into_iter().map(|bits| width.saturating_mul((bits + 7) / 8)).sum()
+        let bytes = |bits| ((number(&bits, "addition (+)") + 7.0) / 8.0).trunc();
+        let sizes = self.list("BitsPerSample").into_iter().map(bytes);
+        sizes.map(|n| self.number("ImageWidth", "multiplication (*)") * n).sum::<f64>() as i64
+    }
+
+    /// Is this a preview, and not only a thumbnail?
+    fn is_large(&self) -> bool {
+        self.number("ImageWidth", "numeric gt (>)") > 256.0
     }
 
     /// Read the strips of the image.
-    fn read_image(&self, et: &mut ExifTool) -> Option<Vec<u8>> {
-        let strip_size = self.row_bytes().saturating_mul(self.get("RowsPerStrip").to_int());
+    fn read_image(&self, et: &mut ExifTool, row_bytes: i64) -> Option<Vec<u8>> {
         let sizes = self.list("StripByteCounts");
         let mut data = Vec::new();
         for (i, offset) in self.list("StripOffsets").into_iter().enumerate() {
-            let size = sizes.get(i).copied().unwrap_or(0);
-            if size != strip_size {
+            let expected = row_bytes as f64 * self.number("RowsPerStrip", "multiplication (*)");
+            let size = sizes.get(i).unwrap_or(&Sv::Undef);
+            if number(size, "numeric eq (==)") != expected {
                 return None;
             }
-            data.extend_from_slice(&et.extract_binary(offset, size, None)?);
+            data.extend_from_slice(&et.extract_binary(offset.to_int(), size.to_int(), None)?);
         }
         Some(data)
     }
 
     /// Entries for the IFD of a file with only this image.
-    fn entries(&self) -> Vec<(i64, Sv)> {
+    fn entries(&self, row_bytes: i64) -> Vec<(i64, Sv)> {
         let height = self.get("ImageHeight");
+        let size = num::mul(&num::numify_warn(&height, "multiplication (*)"), &row_bytes.into());
         vec![
-            (0x0fe, 0.into()),                                   // SubfileType = 0
-            (0x100, self.get("ImageWidth")),                     // ImageWidth
-            (0x101, height.clone()),                             // ImageHeight
-            (0x102, self.get("BitsPerSample")),                  // BitsPerSample
-            (0x103, self.get("Compression")),                    // Compression
-            (0x106, self.get("PhotometricInterpretation")),      // PhotometricInterpretation
-            (0x111, 0.into()),                                   // StripOffsets (will be adjusted later)
-            (0x112, self.get("Orientation")),                    // Orientation
-            (0x115, self.get("SamplesPerPixel")),                // SamplesPerPixel
-            (0x116, height.clone()),                             // RowsPerStrip
-            (0x117, num::mul(&height, &self.row_bytes().into())), // StripByteCounts
-            (0x11a, 72.into()),                                  // XResolution = 72
-            (0x11b, 72.into()),                                  // YResolution = 72
-            (0x11c, self.get("PlanarConfiguration")),            // PlanarConfiguration
-            (0x128, 2.into()),                                   // ResolutionUnit = 2
+            (0x0fe, 0.into()),                              // SubfileType = 0
+            (0x100, self.get("ImageWidth")),                // ImageWidth
+            (0x101, height.clone()),                        // ImageHeight
+            (0x102, self.get("BitsPerSample")),             // BitsPerSample
+            (0x103, self.get("Compression")),               // Compression
+            (0x106, self.get("PhotometricInterpretation")), // PhotometricInterpretation
+            (0x111, 0.into()),                              // StripOffsets (will be adjusted later)
+            (0x112, self.get("Orientation")),               // Orientation
+            (0x115, self.get("SamplesPerPixel")),           // SamplesPerPixel
+            (0x116, height.clone()),                        // RowsPerStrip
+            (0x117, size),                                  // StripByteCounts
+            (0x11a, 72.into()),                             // XResolution = 72
+            (0x11b, 72.into()),                             // YResolution = 72
+            (0x11c, self.get("PlanarConfiguration")),       // PlanarConfiguration
+            (0x128, 2.into()),                              // ResolutionUnit = 2
         ]
     }
 }
@@ -141,8 +158,11 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
     let mut found = None;
     for i in 0.. {
         let key: PStr = if i == 0 { "SubfileType".into() } else { format!("SubfileType ({i})").into() };
-        let Some(subfile_type) = et.value.get(&key).filter(|v| v.is_defined()) else { break };
-        if number(subfile_type, "numeric eq (==)") != 1.0 {
+        let Some(subfile_type) = et.value.get(&key).filter(|v| v.is_defined()).cloned() else { break };
+        // (no warning for EXIF tags: their RawConv has made a number of the value before)
+        let is_exif = et.get_group(&key, 0) == "EXIF";
+        let subfile_type = if is_exif { subfile_type.to_num() } else { number(&subfile_type, "numeric eq (==)") };
+        if subfile_type != 1.0 {
             continue; // (not a reduced-resolution image)
         }
         let group = et.get_group(&key, 1);
@@ -156,20 +176,18 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
             continue; // (compressed)
         }
         let Some(vals) = TiffValues::find(et, &group, &compression) else { continue };
-        let Some(image) = vals.read_image(et) else { continue };
-        let large = vals.get("ImageWidth").to_num() > 256.0; // (call it a preview if larger than 256 pixels)
-        match generate_tiff(&vals.entries(), &image) {
-            None => {
-                et.warn(format!("Invalid {}TIFF data", if large { "Preview" } else { "Thumbnail" }));
-            }
-            Some(tiff) => {
-                let (g0, g1) = (et.get_group(&key, 0), et.get_group(&key, 1));
-                if found.is_some() || large {
-                    et.found_tag_in("PreviewTIFF", Sv::bin(tiff), Some(g0), Some(g1));
-                } else {
-                    found = Some((tiff, g0, g1));
-                }
-            }
+        let row_bytes = vals.row_bytes();
+        let Some(image) = vals.read_image(et, row_bytes) else { continue };
+        let tiff = generate_tiff(&vals.entries(row_bytes), &image);
+        let Some(tiff) = tiff else {
+            et.warn(format!("Invalid {}TIFF data", if vals.is_large() { "Preview" } else { "Thumbnail" }));
+            continue;
+        };
+        let (g0, g1) = (et.get_group(&key, 0), et.get_group(&key, 1));
+        if found.is_some() || vals.is_large() {
+            et.found_tag_in("PreviewTIFF", Sv::bin(tiff), Some(g0), Some(g1));
+        } else {
+            found = Some((tiff, g0, g1));
         }
     }
     found
