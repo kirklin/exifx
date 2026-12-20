@@ -15,7 +15,7 @@ use crate::engine::table::require;
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
-use crate::perl::{num, PStr, Sv};
+use crate::perl::{die, num, PStr, Sv};
 use crate::{pdata, psprintf, rx};
 
 // @perl Image::ExifTool::Exif::AUTOLOAD (not needed)
@@ -92,6 +92,18 @@ pub fn is_int_format(name: &[u8]) -> bool {
 /// Argument of a subroutine, or undef if there are fewer.
 pub(crate) fn arg(a: &[Sv], i: usize) -> &Sv {
     a.get(i).unwrap_or(&Sv::Undef)
+}
+
+/// A value as number for a calculation. There is a warning if it isn't one, which becomes a
+/// tag. `op` is Perl's name of the first operation that uses it.
+pub(crate) fn number(v: &Sv, op: &str) -> f64 {
+    num::numify_warn(v, op).to_num()
+}
+
+/// Division in a conversion, which fails if the divisor is zero.
+fn divide(a: &Sv, b: &Sv) -> Sv {
+    let (b, a) = (num::numify_warn(b, "division (/)"), num::numify_warn(a, "division (/)"));
+    num::div(&a, &b).unwrap_or_else(|| die("Illegal division by zero".into()))
 }
 
 /// Remove a null byte from the end (or before a final newline), like `s/\0$//`.
@@ -226,7 +238,7 @@ pub fn print_fraction(val: &Sv) -> Sv {
     if val.is_undef() {
         return Sv::Undef;
     }
-    let v = num::numify_warn(val, "multiplication (*)").to_num() * 1.00001; // avoid round-off errors
+    let v = number(val, "multiplication (*)") * 1.00001; // avoid round-off errors
     if v == 0.0 {
         return "0".into();
     }
@@ -291,7 +303,7 @@ pub fn print_parameter(val: &Sv, inverse: bool) -> Sv {
     if inverse {
         return val.clone();
     }
-    let n = num::numify_warn(val, "numeric gt (>)").to_num();
+    let n = number(val, "numeric gt (>)");
     if n <= 0.0 || n.is_nan() {
         return val.clone();
     }
@@ -347,31 +359,28 @@ pub fn red_blue_balance(blue: bool, a: &[Sv]) -> Sv {
         if !levels.truthy() {
             continue;
         }
-        let levels: Vec<f64> = split_words(&levels.to_pstr()).into_iter().map(|v| Sv::from(v).to_num()).collect();
+        let levels: Vec<Sv> = split_words(&levels.to_pstr()).into_iter().map(Sv::from).collect();
         if levels.len() < 2 {
             continue;
         }
-        let level = |i: usize| levels.get(i).copied().unwrap_or(0.0);
-        let color = level(lookup[if blue { 3 } else { 0 }]);
-        let green = if lookup[1] < 4 {
-            if levels.len() < 3 {
-                continue;
-            }
-            (level(lookup[1]) + level(lookup[2])) / 2.0
-        } else if color < 4.0 {
-            1.0 // some Nikon cameras use a scaling factor of 1 (E5700)
-        } else {
-            256.0
-        };
+        let level = |i: usize, op: &str| number(arg(&levels, i), op);
+        let index = lookup[if blue { 3 } else { 0 }];
+        if lookup[1] == 256 {
+            let color = level(index, "numeric lt (<)");
+            // some Nikon cameras use a scaling factor of 1 (E5700)
+            return Sv::from(color / if color < 4.0 { 1.0 } else { 256.0 });
+        }
+        if levels.len() < 3 {
+            continue;
+        }
+        let green2 = level(lookup[2], "addition (+)");
+        let green = (level(lookup[1], "addition (+)") + green2) / 2.0;
         if green != 0.0 {
-            return Sv::from(color / green);
+            return Sv::from(level(index, "division (/)") / green);
         }
     }
     let (color, green) = (arg(a, 9), arg(a, 10));
-    if color.truthy() && green.truthy() {
-        return num::div(color, green).unwrap_or_default();
-    }
-    Sv::Undef
+    if color.truthy() && green.truthy() { divide(color, green) } else { Sv::Undef }
 }
 
 // ---- text and binary values -------------------------------------------------------
@@ -500,21 +509,40 @@ pub fn decode_cfa_pattern(et: &mut ExifTool, val: &PStr) -> PStr {
 pub fn print_cfa_pattern(val: &Sv) -> Sv {
     const COLORS: [&str; 7] = ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"];
     let a: Vec<Sv> = split_words(&val.to_pstr()).into_iter().map(Sv::from).collect();
-    if a.len() < 2 {
-        return "<truncated data>".into();
-    }
-    if !a[0].truthy() || !a[1].truthy() {
+    let [rows, cols, pattern @ ..] = &a[..] else { return "<truncated data>".into() };
+    if !rows.truthy() || !cols.truthy() {
         return "<zero pattern size>".into();
     }
-    let (rows, cols) = (a[0].to_int(), a[1].to_int());
-    let size = rows.saturating_mul(cols);
-    if size > a.len() as i64 - 2 {
+    let cols = num::numify_warn(cols, "multiplication (*)");
+    let size = number(rows, "multiplication (*)") * cols.to_num();
+    if size > pattern.len() as f64 {
         return "<invalid pattern size>".into();
     }
-    let color = |v: &Sv| usize::try_from(v.to_int()).ok().and_then(|i| COLORS.get(i)).copied().unwrap_or("Unknown");
-    let names: Vec<&str> = a[2..].iter().take(size.max(1) as usize).map(color).collect();
-    let rows: Vec<String> = names.chunks(cols.max(1) as usize).map(|r| r.join(",")).collect();
-    format!("[{}]", rows.join("][")).into()
+    let mut out = String::from("[");
+    for i in 0.. {
+        out.push_str(match pattern.get(i) {
+            Some(v) => list_item(&COLORS, num::numify_warn(v, "array element").to_int()).unwrap_or("Unknown"),
+            None => {
+                num::warn_undef_var(&format!("$a[{}]", i + 2), "array element");
+                COLORS[0]
+            }
+        });
+        let next = i as i64 + 1;
+        if next as f64 >= size {
+            break;
+        }
+        match num::rem(&next.into(), &cols) {
+            Some(r) => out.push_str(if r.truthy() { "," } else { "][" }),
+            None => return die("Illegal modulus zero".into()),
+        }
+    }
+    (out + "]").into()
+}
+
+/// Item of a list by index. Negative numbers count from the end, as in Perl.
+fn list_item<T: Copy>(list: &[T], index: i64) -> Option<T> {
+    let index = if index < 0 { index + list.len() as i64 } else { index };
+    list.get(usize::try_from(index).ok()?).copied()
 }
 
 /// `PrintOpcode($val, $inv, $conv)`: names of the opcodes in a DNG opcode list.

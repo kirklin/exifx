@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `GPS.pm`: conversions of coordinates and times.
 
-use super::exif::arg;
+use super::exif::{arg, number};
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::{num, sprintf, PStr, Sv};
@@ -12,17 +12,15 @@ use crate::{psprintf, rx};
 /// @perl Image::ExifTool::GPS::ConvertTimeStamp
 pub fn convert_time_stamp(val: &Sv) -> PStr {
     let parts = split_words(&val.to_pstr());
-    let part = |i: usize, op| {
-        parts.get(i).map(Sv::from).filter(Sv::truthy).map_or(0.0, |v| num::numify_warn(&v, op).to_num())
-    };
-    let mut left = part(0, "multiplication (*)") * 60.0;
-    left = (left + part(1, "addition (+)")) * 60.0 + part(2, "addition (+)");
+    let part = |i: usize, op: &str| parts.get(i).map_or(0.0, |v| number(&v.into(), op));
+    let hours = part(0, "multiplication (*)");
+    let mut left = (hours * 60.0 + part(1, "addition (+)")) * 60.0 + part(2, "addition (+)");
     let mut h = (left / 3600.0).trunc();
     left -= h * 3600.0;
     let mut m = (left / 60.0).trunc();
     left -= m * 60.0;
     let mut s = psprintf!("%012.9f", left);
-    if num::numify_warn(&(&s).into(), "numeric ge (>=)").to_num() >= 60.0 {
+    if number(&Sv::from(&s), "numeric ge (>=)") >= 60.0 {
         s = "00".into();
         m += 1.0;
         if m >= 60.0 {
@@ -80,9 +78,9 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
         // avoid hiding existing tag when extracting, and avoid writing empty value
         return if format == DmsFormat::CoordFormat { val.clone() } else { Sv::Undef };
     }
-    // (Perl warns about text where it is used as a number for the first time)
+    // (the first operation gives a warning if this isn't a number)
     let op = if reference.is_some() || format == DmsFormat::Signed { "numeric lt (<)" } else { "abs" };
-    let negative = num::numify_warn(val, op).to_num() < 0.0;
+    let negative = number(val, op) < 0.0;
     let val = match reference {
         None => num::abs(val),
         Some(_) if negative => num::neg(val),
@@ -108,12 +106,7 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
         _ => None,
     };
     let specs = fmt.as_ref().map(format_specifiers);
-    if negative && reference.is_some() && specs.as_ref().is_none_or(|s| s.len() > 1) {
-        // (a string with more than a number only got another sign, and is converted again)
-        num::numify_warn(&val, "int");
-        num::numify_warn(&val, "subtraction (-)");
-    }
-    let coords = split_degrees(&val, specs.as_deref());
+    let coords = split_degrees(&val, !negative, specs.as_deref());
     let Some(fmt) = fmt else {
         let coords: Vec<PStr> = coords
             .iter()
@@ -160,15 +153,18 @@ fn format_specifiers(fmt: &PStr) -> Vec<PStr> {
 }
 
 /// Split an angle into degrees, minutes and seconds, depending on the number of formats. All
-/// three are returned if there is no format.
-fn split_degrees(val: &Sv, formats: Option<&[PStr]>) -> Vec<Sv> {
+/// three are returned if there is no format. `checked` if there was a warning already in case
+/// the value isn't a number.
+fn split_degrees(val: &Sv, checked: bool, formats: Option<&[PStr]>) -> Vec<Sv> {
     let count = formats.map_or(3, <[PStr]>::len);
     if count <= 1 {
-        return vec![val.clone()];
+        let as_text = formats.and_then(|f| f.first()).is_some_and(|f| f.ends_with(b"s"));
+        return vec![if checked && !as_text { val.numify() } else { val.clone() }];
     }
-    let mut c = vec![num::int(val)];
+    let val = if checked { val.numify() } else { num::numify_warn(val, "subtraction (-)") };
+    let mut c = vec![num::int(&val)];
     // (a product of integers is never a negative zero in Perl)
-    let rest = num::sub(val, &c[0]);
+    let rest = num::sub(&val, &c[0]);
     let minutes = num::mul(&rest, &Sv::Int(60));
     if count > 2 {
         let minutes = num::int(&minutes);

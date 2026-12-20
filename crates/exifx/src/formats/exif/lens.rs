@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Names of lenses: finding the lens among several with the same LensType.
 
-use super::arg;
+use super::{arg, number};
 use crate::data::Node;
 use crate::engine::convert::is_float;
 use crate::engine::table::require;
@@ -9,9 +9,9 @@ use crate::engine::tag::{Conv, TagRef};
 use crate::engine::{globals, ExifTool};
 use crate::formats::canon;
 use crate::perl::regex::split_words;
-use crate::perl::{HashRef, PStr, Regex, Sv};
+use crate::perl::{num, HashRef, PStr, Regex, Sv};
 use crate::{pdata, rx};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -187,17 +187,20 @@ fn sony_e_lenses() -> LensNames {
     LensNames::Conv(Rc::new(RefCell::new(map)))
 }
 
-/// Arguments of [`print_lens_id`] after the PrintConv lookup.
-struct LensArgs<'a>(&'a [Sv]);
+/// A number from a tag. If it isn't one, there is a warning when it is used for the first time.
+struct TagNumber<'a> {
+    text: &'a Sv,
+    value: OnceCell<f64>,
+}
 
-impl LensArgs<'_> {
-    fn text(&self, i: usize) -> PStr {
-        arg(self.0, i).to_pstr()
+impl TagNumber<'_> {
+    /// The number of an argument if it is true.
+    fn new(v: &Sv) -> Option<TagNumber<'_>> {
+        v.truthy().then(|| TagNumber { text: v, value: OnceCell::new() })
     }
 
-    /// Value of an argument if it is true.
-    fn number(&self, i: usize) -> Option<f64> {
-        Some(arg(self.0, i)).filter(|v| v.truthy()).map(Sv::to_num)
+    fn get(&self, op: &str) -> f64 {
+        *self.value.get_or_init(|| number(self.text, op))
     }
 }
 
@@ -212,7 +215,6 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if arg(a, 3).is_undef() {
         return Sv::Undef;
     }
-    let v = LensArgs(a);
     let mut type_name = arg(a, 0).clone();
     let mut lens_type = arg(a, 3).clone();
     // get print conversion hash if necessary
@@ -241,27 +243,26 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
         }
     };
     // get LensSpec information if available (Sony)
-    let spec = v.text(2);
+    let spec = arg(a, 2).to_pstr();
     let spec_info = if arg(a, 2).truthy() { get_lens_info(&spec, false) } else { None };
     // (make sure that focal length and aperture aren't zero)
     let spec_info = spec_info.filter(|s| Sv::from(&s[0]).truthy() && Sv::from(&s[2]).truthy());
     // use MaxApertureValue if MaxAperture is not available
-    let max_aperture = v.number(5).or_else(|| v.number(6));
-    let focal_length = v.number(4);
+    let max_aperture = TagNumber::new(arg(a, 5)).or_else(|| TagNumber::new(arg(a, 6)));
+    let focal_length = TagNumber::new(arg(a, 4));
     let mut focal_range = (arg(a, 7).clone(), arg(a, 8).clone());
-    if let Some(c) = rx!(r"^(\d+)(?: (?:to )?(\d+))?$").captures(&v.text(10)) {
+    if let Some(c) = rx!(r"^(\d+)(?: (?:to )?(\d+))?$").captures(&arg(a, 10).to_pstr()) {
         let long = Sv::from(c.pstr(2));
         focal_range = (c.pstr(1).into(), if long.truthy() { long } else { c.pstr(1).into() });
     }
-    let model = v.text(9);
+    let model = arg(a, 9).to_pstr();
     let has_model = arg(a, 9).truthy();
 
     if et.str("Make") == "SONY" {
-        let id = lens_type.to_int();
         if lens_type.str_eq("65535") {
             // patch for manual lens (forum17379)
             if let Some(name) = names.get("65535") {
-                if focal_length.is_none() && max_aperture == Some(1.0) {
+                if focal_length.is_none() && is_f1(max_aperture.as_ref()) {
                     return name.into();
                 }
             }
@@ -270,8 +271,9 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
                 require("Image::ExifTool::Sony");
                 names = sony_e_lenses();
             }
-        } else if id != 0xff00 {
-            if let Some((other, new_id)) = adapted_lens(id) {
+        } else {
+            let id = num::numify_warn(&lens_type, "numeric ne (!=)").to_int();
+            if let Some((other, new_id)) = adapted_lens(id).filter(|_| id != 0xff00) {
                 names = other;
                 lens_type = new_id.into();
                 if let Some(name) = names.get(new_id.to_string()) {
@@ -292,7 +294,7 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
             lens_type: lens_type.to_pstr(),
             short_focal: short,
             long_focal: long,
-            max_aperture,
+            max_aperture: max_aperture.map(|n| n.text.to_num()),
             model: arg(a, 9),
         };
         return canon::print_lens_id(&names, &lens).into();
@@ -332,6 +334,11 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
     full_name.into()
 }
 
+/// Is the maximum aperture 1 (or missing, which is 0)?
+fn is_f1(max_aperture: Option<&TagNumber>) -> bool {
+    max_aperture.is_some_and(|n| n.get("numeric eq (==)") == 1.0)
+}
+
 /// Join lens names with " or ".
 pub(crate) fn join_or(names: &[PStr]) -> Sv {
     names.join(&b" or "[..]).into()
@@ -364,8 +371,8 @@ fn adapted_lens(id: i64) -> Option<(LensNames, i64)> {
 struct LensSearch<'a> {
     spec: &'a [u8],
     spec_info: Option<[PStr; 4]>,
-    focal_length: Option<f64>,
-    max_aperture: Option<f64>,
+    focal_length: Option<TagNumber<'a>>,
+    max_aperture: Option<TagNumber<'a>>,
 }
 
 /// Result of a [`LensSearch`].
@@ -420,10 +427,12 @@ impl LensSearch<'_> {
                 }
             }
             // see if we can rule out this lens using FocalLength and MaxAperture
-            if self.focal_length.is_some_and(|f| f < sf - 0.5 || f > lf + 0.5) {
+            let focal = self.focal_length.as_ref().map(|f| f.get("numeric lt (<)"));
+            if focal.is_some_and(|f| f < sf - 0.5 || f > lf + 0.5) {
                 continue;
             }
-            if let Some(max) = self.max_aperture {
+            if let Some(max) = &self.max_aperture {
+                let max = max.get("numeric lt (<)");
                 // it seems that most manufacturers set MaxAperture and MaxApertureValue
                 // to the maximum aperture (smallest F number) for the current focal length
                 // of the lens, so assume that MaxAperture varies with focal length and find
@@ -433,7 +442,7 @@ impl LensSearch<'_> {
                     continue; // (0.15 is arbitrary)
                 }
                 // now determine the best match for this aperture
-                let d = (max - self.expected_aperture(sf, lf, sa, la)).abs();
+                let d = (max - expected_aperture(focal.unwrap_or(0.0), sf, lf, sa, la)).abs();
                 if let Some(diff) = diff {
                     if d > diff + 0.15 {
                         continue; // (0.15 is arbitrary)
@@ -457,19 +466,18 @@ impl LensSearch<'_> {
             matches!(&lens[i + spec.len()..], b"" | b"\n" | b" GM" | b" GM\n" | [b' ', b'(', ..])
         })
     }
+}
 
-    /// Approximate maximum aperture at the current focal length.
-    fn expected_aperture(&self, sf: f64, lf: f64, sa: f64, la: f64) -> f64 {
-        let focal = self.focal_length.unwrap_or(0.0);
-        if sf == lf || sa == la || focal <= sf {
-            // either 1) prime lens, 2) fixed-aperture zoom, or 3) zoom at min focal
-            sa
-        } else if focal >= lf {
-            la
-        } else {
-            // assume a log-log variation of max aperture with focal length
-            // (see http://regex.info/blog/2006-10-05/263)
-            (sa.ln() + (la.ln() - sa.ln()) / (lf.ln() - sf.ln()) * (focal.ln() - sf.ln())).exp()
-        }
+/// Approximate maximum aperture at a focal length.
+fn expected_aperture(focal: f64, sf: f64, lf: f64, sa: f64, la: f64) -> f64 {
+    if sf == lf || sa == la || focal <= sf {
+        // either 1) prime lens, 2) fixed-aperture zoom, or 3) zoom at min focal
+        sa
+    } else if focal >= lf {
+        la
+    } else {
+        // assume a log-log variation of max aperture with focal length
+        // (see http://regex.info/blog/2006-10-05/263)
+        (sa.ln() + (la.ln() - sa.ln()) / (lf.ln() - sf.ln()) * (focal.ln() - sf.ln())).exp()
     }
 }

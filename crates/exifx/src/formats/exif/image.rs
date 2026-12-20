@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Images stored in IFDs: thumbnails and previews.
 
-use super::{format_bytes, format_number};
+use super::{format_bytes, format_number, number};
 use crate::engine::binary::{byte_order, put32, set16, set32};
 use crate::engine::table::table;
 use crate::engine::ExifTool;
@@ -142,13 +142,13 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
     for i in 0.. {
         let key: PStr = if i == 0 { "SubfileType".into() } else { format!("SubfileType ({i})").into() };
         let Some(subfile_type) = et.value.get(&key).filter(|v| v.is_defined()) else { break };
-        if subfile_type.to_num() != 1.0 {
+        if number(subfile_type, "numeric eq (==)") != 1.0 {
             continue; // (not a reduced-resolution image)
         }
         let group = et.get_group(&key, 1);
         let group = group.to_text();
         let compression = et.find_value("Compression", &group);
-        if compression.to_num() != 1.0 {
+        if num::numify_named(&compression, "$cmp", "numeric eq (==)").to_num() != 1.0 {
             continue; // (compressed)
         }
         let Some(vals) = TiffValues::find(et, &group, &compression) else { continue };
@@ -180,22 +180,30 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
     if !len.truthy() || et.file_type == "XMP" {
         return None;
     }
-    let (offset, len) = (offset.to_int(), len.to_int());
-    let mut image = None;
     // take data from EXIF block if possible
-    if let (Some(data), Some(pos)) = (&et.exif_data, et.exif_pos) {
-        if offset >= pos && offset.saturating_add(len) <= pos + data.len() as i64 {
-            image = Some(data.substr(offset - pos, len));
-        }
-    }
-    let image = match image {
+    let image = match image_in_exif(et, offset, len) {
         Some(i) => i,
         None => {
-            let i = et.extract_binary(offset, len, tag)?;
-            fix_a100_thumbnail(et, offset, len, tag, &i).unwrap_or(i)
+            let (offset, size) = (offset.to_int(), len.to_int());
+            match et.extract_binary(offset, size, tag)? {
+                // (the message shows the size as it is in the tag)
+                i if i == format!("Binary data {size} bytes") => format!("Binary data {len} bytes").into(),
+                i => fix_a100_thumbnail(et, offset, size, tag, &i).unwrap_or(i),
+            }
         }
     };
     et.validate_image(image, tag.unwrap_or_default())
+}
+
+/// An image that is inside of the EXIF data.
+fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv) -> Option<PStr> {
+    let (data, pos) = (et.exif_data.as_ref()?, et.exif_pos?);
+    let start = num::numify_warn(offset, "numeric ge (>=)").to_int();
+    if start < pos {
+        return None;
+    }
+    let len = num::numify_warn(len, "addition (+)").to_int();
+    (start.saturating_add(len) <= pos + data.len() as i64).then(|| data.substr(start - pos, len))
 }
 
 /// Patch for incorrect ThumbnailOffset in some Sony DSLR-A100 ARW images.
