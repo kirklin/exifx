@@ -7,6 +7,7 @@ mod definitions;
 mod files;
 mod images;
 mod ledger;
+mod photos;
 mod session;
 mod synth;
 mod tables;
@@ -25,6 +26,7 @@ Tasks:
   write     compare written files, and the output for combinations of options
   synth     compare the tags found in files that are generated from the tag tables
   damage    compare the tags found in damaged files, and look for crashes
+  photos    compare the tags found in photos of real cameras
   upstream  run the test scripts of ExifTool with exifx
   images    renew the test images and results that `cargo test` uses
   ledger    show which subroutines of ExifTool have been ported
@@ -44,6 +46,7 @@ fn main() {
         "write" => write::main(&args),
         "synth" => synth::main(&args),
         "damage" => damage::main(&args),
+        "photos" => photos::main(&args),
         "upstream" => upstream::main(&args),
         "images" => images::main(&args),
         "ledger" => ledger::main(&args),

@@ -5,6 +5,7 @@
 //! run them in `-stay_open` mode in several processes. Only checksums of the results of
 //! ExifTool are kept, and a test that fails is run again to show what is different.
 
+mod photos;
 mod reference;
 mod report;
 mod run;
@@ -30,6 +31,8 @@ from the list of failures (\"#1a2b3c4d\").
                        types    every file type with every kind of change
                        options  combinations of options for reading
                        input    files with values, such as CSV, JSON and track logs
+                       photos   changes of the photos in the directory EXIFX_PHOTOS (these
+                                tests only run if this kind is given)
   -f, --file TEXT      only tests with a file whose name contains this (may be repeated)
       --all            use all values (some of them are only used for a part of the tags
                        otherwise)
@@ -147,7 +150,12 @@ pub fn main(args: &[String]) -> bool {
         print!("{missing}");
         return true;
     }
-    let texts = read_parts(&dir.join("parts"));
+    let mut texts = read_parts(&dir.join("parts"));
+    if o.kinds.iter().any(|k| k == "photos") {
+        let Some((root, names)) = crate::photos::find() else { return false };
+        texts.push(("photos".into(), photos::make(&names)));
+        input.push(("photos", root));
+    }
     let (tests, skipped) = collect(&o, &texts, &Sources::new(&input));
     if tests.is_empty() {
         eprintln!("There is no such test");

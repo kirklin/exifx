@@ -12,6 +12,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask synth` | all tags found in files that are generated from the tag tables |
 | `cargo xtask damage` | all tags found in damaged files; also finds crashes, hangs and excessive use of memory |
+| `cargo xtask photos` | all tags found in photos of real cameras, which aren't part of the repository |
 | `cargo xtask upstream` | the test scripts of ExifTool, which then run exifx |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
@@ -130,6 +131,7 @@ tests are made from the tag tables by `tools/testing/write.pl`, in four kinds:
 | `types` | Every type of file with every kind of change: new tags in each metadata format, deleting each group or everything, copying from other files, shifting dates, options and API options that change writing, `-o` with other types, several changes after each other, trailers, and damaged files. |
 | `options` | Each option for reading, and all pairs of them (about 3000 commands). |
 | `input` | Values from CSV, JSON, argument files, track logs, other files with `-tagsFromFile`, and formats for `-p`. |
+| `photos` | Common changes of the photos in the directory `EXIFX_PHOTOS`, and their output in several formats. These tests only run if this kind is given. |
 
 ```sh
 cargo xtask write                          # the normal run
@@ -211,6 +213,27 @@ cargo xtask damage                         # everything
 cargo xtask damage --images -f Canon       # copies of some of the test images
 cargo xtask damage -f PNG.png/03 -n 50     # one copy
 ```
+
+## Photos of real cameras: `photos`
+
+The best test for maker notes are photos from as many cameras as possible. They can't be part of
+the repository because of their size and because nobody has given permission to distribute them, so this
+test reads all files below the directory given by the environment variable `EXIFX_PHOTOS`. The page
+<https://exiftool.org/sample_images.html> has archives with the metadata of photos from more than
+7000 models (152 MB).
+
+```sh
+export EXIFX_PHOTOS=~/photos
+cargo xtask photos                         # all tags in all files
+cargo xtask photos --verbose -f Canon/     # some files, also with the output of -v3
+cargo xtask write -k photos -f Canon/      # change these files, and compare the results
+cargo xtask write -k photos --all          # every change of every file; takes hours the first time
+```
+
+Without `--all`, a fifth of the changes is selected by `--seed`. The changes are listed in
+`xtask/src/write/photos.rs`: new tags that move the maker notes, all maker notes set to their own values
+or to those of another photo from the same manufacturer, deleted groups, metadata that is rebuilt or
+copied to other formats, and so on.
 
 ## The test scripts of ExifTool: `upstream`
 
