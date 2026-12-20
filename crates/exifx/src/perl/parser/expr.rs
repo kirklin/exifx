@@ -331,6 +331,19 @@ impl Parser<'_> {
         }
     }
 
+    /// Warn about `$x > 5 & $y`, where `&` is applied to the result of the comparison.
+    fn check_precedence(&mut self, op: BinOp, left: &Expr, right: &Expr) {
+        let sign = match op {
+            BinOp::BitAnd => '&',
+            BinOp::BitOr => '|',
+            BinOp::BitXor => '^',
+            _ => return,
+        };
+        if is_comparison(left) || is_comparison(right) {
+            self.warning(format!("Possible precedence problem on bitwise {sign} operator"));
+        }
+    }
+
     /// An expression with operators of at least the given precedence.
     fn binary(&mut self, min: u8) -> Result<Expr> {
         self.check_depth()?;
@@ -362,6 +375,7 @@ impl Parser<'_> {
                 }
                 Op::Bin(b) => {
                     let right = self.binary(level + 1)?;
+                    self.check_precedence(b, &left, &right);
                     if matches!(level, prec::LESS | prec::EQUAL) {
                         self.comparison(b, left, right, level)?
                     } else {
@@ -1072,6 +1086,11 @@ impl Parser<'_> {
             return Err(self.syntax_error());
         }
         let Some(id) = self.ident(Sigil::Scalar)? else {
+            // (a letter of Latin-1 is a name)
+            if matches!(self.peek(), 0xa1..=0xac | 0xae..) {
+                self.pos += 1;
+                return Err(self.syntax_error());
+            }
             self.pos -= 1;
             return Err(self.syntax_error());
         };
@@ -2190,6 +2209,14 @@ pub(super) fn scalar(e: Expr) -> Expr {
         Expr::List(mut l) if l.len() == 1 => scalar(l.remove(0)),
         e => e,
     }
+}
+
+/// Is this a comparison of numbers without parentheses? (Perl replaces those of constants.)
+fn is_comparison(e: &Expr) -> bool {
+    use BinOp::{NumCmp, NumEq, NumGe, NumGt, NumLe, NumLt, NumNe};
+    let Expr::Binary(op, b) = e else { return false };
+    let is_constant = matches!(**b, (Expr::Const(_), Expr::Const(_)));
+    matches!(op, NumLt | NumGt | NumLe | NumGe | NumEq | NumNe | NumCmp) && !is_constant
 }
 
 /// Does an expression have the same single value in list and scalar context?

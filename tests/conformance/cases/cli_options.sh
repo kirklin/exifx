@@ -588,3 +588,15 @@ done
 for c in '1 < 5 < 2' '1 < 2 < 3 < 4' '2 == 2 == 2' 'my $i = 0; my $r = $i++ < $i++ < $i++; "$r|$i"' 'my $i = 0; my $r = $i++ > $i++ > $i++; "$r|$i"'; do
     exiftool -p "\${make;\$_ = do { $c }}" $IMAGES/Canon.jpg
 done
+
+### options-conditions-with-bitwise-operators
+# (Perl warns about comparisons next to these operators, so the conditions fail)
+for c in '$iso > 50 & $iso < 200' '$iso > 50 | $iso < 200' '$iso != 5 ^ 1' '($iso > 50) & ($iso < 200)' '($iso > 50) & $iso < 200' '1 & $iso > 50' '(1 & $iso) > 50' \
+         '$iso & 4 == 4' '$iso & 4 == $iso' '($iso & 4) == 4' '$make eq "Canon" | 1' 'not $iso == 5 & 1' '($iso > 50 & 1)' '$iso & (1 == $iso ? 1 : 4)' '$iso & 4'; do
+    echo "--- $c"; exiftool -v0 -if "$c" -make $IMAGES/Canon.jpg
+done
+
+### options-conditions-with-unknown-characters
+for c in '$make eq “Canon”' '“$make” eq "Canon"' '$make eq ‘Canon’' '$make = é' '$iso ≥ 100' '$iso > 50 – 1' '$make eq "é"' 'é' '1 é' '$é' '"é" eq é' '$iso > 50 и $iso < 200'; do
+    echo "--- $c"; exiftool -v0 -if "$c" -make $IMAGES/Canon.jpg; exiftool -p "\${make;$c}" $IMAGES/Canon.jpg
+done

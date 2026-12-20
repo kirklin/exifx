@@ -571,4 +571,25 @@ mod tests {
             assert_eq!(eval(code), (value.to_string(), warnings.iter().map(|w| w.to_string()).collect()), "{code}");
         }
     }
+    #[test]
+    fn comparisons_next_to_bitwise_operators() {
+        let warnings = |code: &str| eval(&format!("our ($x, $y); {code}")).1;
+        for code in ["$x > 5 & $y", "1 & $x != 5", "($x > 5) & $x < 9", "not $x == 5 & 1", "$x <=> 1 & 1"] {
+            assert_eq!(warnings(code), ["Possible precedence problem on bitwise & operator"], "{code}");
+        }
+        for code in ["($x > 5) & ($x < 9)", "$x & 4 == 4", "$x & ($y == 4)", "$x eq 5 & 1", "$x & 4"] {
+            assert_eq!(warnings(code), [""; 0], "{code}");
+        }
+    }
+
+    #[test]
+    fn unknown_characters() {
+        let error = |code: &str| {
+            let message = compile_cached(&code.into()).err().unwrap_or_default().to_text().into_owned();
+            message.split(" at (eval ").next().map(String::from)
+        };
+        let text = r"Unrecognized character \xE2; marked by <-- HERE after $make eq <-- HERE near column 10";
+        assert_eq!(error("$make eq \u{201c}Canon\u{201d}").as_deref(), Some(text));
+        assert_eq!(eval("'\u{201c}'").1, [""; 0]);
+    }
 }

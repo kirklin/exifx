@@ -87,6 +87,11 @@ pub(super) struct Outer {
 /// No token has been read.
 pub(super) const NO_TOKENS: [usize; 2] = [usize::MAX; 2];
 
+/// Can no token start with this character?
+fn is_unknown(c: u8) -> bool {
+    matches!(c, 1..=3 | 5..=8 | 14..=25 | 27..=31 | 127..)
+}
+
 impl Parser<'_> {
     /// The next character (0 at the end).
     pub(super) fn peek(&self) -> u8 {
@@ -535,6 +540,9 @@ impl Parser<'_> {
         if self.eof() || self.peek() == b';' && !self.reads_lines() {
             return self.unexpected_end();
         }
+        if is_unknown(self.peek()) {
+            return self.unknown_character();
+        }
         let mut text = Vec::new();
         if self.brackets < 0 {
             let kind = match self.peek() {
@@ -554,6 +562,17 @@ impl Parser<'_> {
         }
         text.extend(self.error("syntax error").text);
         ParseError::new(text)
+    }
+
+    /// The character at the current position can't be part of a program.
+    fn unknown_character(&self) -> Box<ParseError> {
+        let before = &self.src[..self.pos];
+        let start = before.iter().rposition(|&c| c == b'\n').map_or(0, |n| n + 1);
+        let column = self.pos - start + 1;
+        let shown = &before[start.max(self.pos.saturating_sub(10))..];
+        let first = format!("Unrecognized character \\x{:02X}; marked by <-- HERE after ", self.peek());
+        let last = format!("<-- HERE near column {column} at {} line {}.\n", self.file, self.line());
+        ParseError::fatal([first.as_bytes(), shown, last.as_bytes()].concat())
     }
 
     /// The source or statement ends within an expression.
@@ -624,6 +643,7 @@ impl Parser<'_> {
                 c if is_word_start(c) && self.arrow_follows(name_end(&self.src, start, true)) => {
                     self.pos = name_end(&self.src, start, true);
                 }
+                c if is_unknown(c) => return Err(self.unknown_character()),
                 _ => self.skip_token()?,
             }
             self.pos = self.pos.max(start + 1);
