@@ -102,6 +102,11 @@
 //! assert_eq!(info.text("FileType"), "GIF");
 //! ```
 
+/// The examples in the README have to work, too.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
+
 pub mod cli;
 pub mod data;
 pub mod engine;
