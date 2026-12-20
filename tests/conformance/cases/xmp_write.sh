@@ -286,3 +286,16 @@ exiftool -overwrite_original -P -m -subject+=2 -if '$title eq "a"' a.xmp; echo $
 exiftool -nop -title=x -title=y -subject=, -sep , a.xmp; echo $?; cat a.xmp
 exiftool -title-=y -v3 a.xmp; echo $?; exiftool -api xmpautoconv=0 -title=t a.xmp; echo $?
 exiftool -api strictxmp=1 -title=t2 a.xmp; echo $?; exiftool -n -xmp-tiff:orientation=6 -xmp-tiff:orientation#=3 a.xmp; echo $?; cat a.xmp
+
+### xmp-list-without-property
+cat > a.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>
+<rdf:Alt><rdf:Seq><rdf:li>me</rdf:li></rdf:Seq></rdf:Alt><dc:format>f</dc:format></rdf:Description></rdf:RDF></x:xmpmeta>
+EOF
+cp a.xmp b.xmp; exiftool -all= -xmp-dc:source=x a.xmp; echo $?; cat a.xmp
+exiftool -xmp-dc:source=x -xmp-dc:format= b.xmp; echo $?; cat b.xmp
+
+### xmp-names-of-related-tags
+exiftool -v2 -tagsfromfile $IMAGES/XMP.xmp -Flash -o a.xmp | grep -v 'File[A-Za-z]*Date'; exiftool -s -XMP:all a.xmp
+exiftool -use MWG -v3 -tagsfromfile $IMAGES/IPTC.jpg -all:all -o b.xmp | grep 'WriteAlso\|^+'

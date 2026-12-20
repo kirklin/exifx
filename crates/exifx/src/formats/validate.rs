@@ -15,6 +15,7 @@ use crate::engine::value::ValueType;
 use crate::engine::{globals, ExifTool};
 use crate::formats::exif::ifd::OffsetInfo;
 use crate::perl::eval::Vars;
+use crate::perl::num::warn_undef;
 use crate::perl::regex::split_words;
 use crate::perl::{Hv, PStr, Regex, Sv};
 use crate::write::exif::validate_image_data;
@@ -60,7 +61,10 @@ pub fn validate_raw(et: &mut ExifTool, key: &PStr, val: &Sv) {
         problem = Some("Undefined value for");
     }
     if let Some(p) = problem {
-        let dir = et.dir_name.clone().unwrap_or_default();
+        let dir = et.dir_name.clone().unwrap_or_else(|| {
+            warn_undef("concatenation (.) or string"); // (not in a directory)
+            PStr::EMPTY
+        });
         et.warn_minor(format!("{p} {dir}:{name}"), 1);
     }
 }

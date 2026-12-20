@@ -233,3 +233,11 @@ cat > my.config <<'END'
 END
 exiftool -config my.config -one=1 -two=2 -two-de=zwei -three='{A=a,B=[1,2]}' -three+='{A=c}' -fourthtag=two -mine=5 -mine=6 a.xmp; echo $?; cat a.xmp
 exiftool -config my.config -G1 -a -s a.xmp | grep XMP; exiftool -config my.config -struct -j a.xmp | grep -v File; exiftool -G1 -a -s a.xmp | grep XMP
+
+### xmp-validate-outside-of-directory
+cat > a.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/' dc:format='undef' dc:source='inf'/>
+</rdf:RDF></x:xmpmeta>
+EOF
+exiftool -validate -warning -a -XMP:all a.xmp; echo $?

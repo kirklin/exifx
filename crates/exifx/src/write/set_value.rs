@@ -1040,9 +1040,9 @@ impl ExifTool {
         let related = related_tags(choice);
         if !related.is_empty() {
             self.w.indent2 = "+".into();
-            for (tag, _) in related {
+            for tag in related {
                 let opts = SetOpts { replace: Some(2), ..SetOpts::default() };
-                job.count += self.set_value(tag, Sv::Undef, Request { opts, ..Request::default() }).count;
+                job.count += self.set_value(tag.name, Sv::Undef, Request { opts, ..Request::default() }).count;
             }
             self.w.indent2.clear();
         }
@@ -1203,7 +1203,7 @@ impl ExifTool {
             replace: job.req.opts.replace, // handle lists properly
             ..SetOpts::default()
         };
-        for (name, expr) in related {
+        for Related { key, name, expr } in related {
             let mut vars = Vars::val(val.clone());
             vars.set("tagInfo", &choice.tag);
             vars.set_hash("opts", opts.to_hash());
@@ -1220,7 +1220,7 @@ impl ExifTool {
                     set_tags: Some(job.also_set.clone()), // remember tags already written
                     ..Request::default()
                 };
-                let one = catch_warnings(|| self.set_value(name.clone(), val.into(), req));
+                let one = catch_warnings(|| self.set_value(name, val.into(), req));
                 job.count += one.count;
                 // count this as being set if any related tag is set
                 job.is_preferred_set |= one.count != 0 && choice.is_preferred;
@@ -1231,7 +1231,7 @@ impl ExifTool {
             };
             let Some(mut text) = truthy(globals::clean_warning(Some(&warning))) else { continue };
             if !rx!(r" for [-\w:]+$").is_match(&text) {
-                text = pcat![text, " for ", tag_name(&name)];
+                text = pcat![text, " for ", key];
             }
             let group = self.write_group1(&choice.tag, &choice.write_group);
             text = pcat![text, " in ", group, ":", job.name, " (WriteAlso)"];
@@ -1295,11 +1295,6 @@ impl ExifTool {
 /// Names separated by spaces.
 fn names(list: &[PStr]) -> PStr {
     list.join(&b' ').into()
-}
-
-/// The name of a tag without its groups.
-fn tag_name(tag: &PStr) -> &[u8] {
-    tag.rsplit(|&b| b == b':').next().unwrap_or(tag)
 }
 
 /// Groups that can't be deleted if this one is kept.
@@ -1383,9 +1378,7 @@ fn condition(nv: &NvRef, choice: &Choice, create_only: bool) -> String {
     let group = &choice.write_group;
     if nv.tag.is_composite() {
         // (composite tags don't technically exist in the file)
-        let also = choice.tag.get("WriteAlso");
-        let mut tags = also.as_hash().map_or_else(Vec::new, |a| a.keys().map(PStr::to_string).collect::<Vec<_>>());
-        tags.sort();
+        let tags: Vec<String> = related_tags(choice).iter().map(|t| t.key.to_string()).collect();
         return if tags.is_empty() { String::new() } else { format!(" (+{}):", tags.join(",+")) };
     }
     match nv.is_creating.get() {
@@ -1398,16 +1391,26 @@ fn condition(nv: &NvRef, choice: &Choice, create_only: bool) -> String {
     }
 }
 
-/// `WriteAlso`: the names of related tags with their groups, and the expressions for their
-/// values, sorted by name.
-fn related_tags(choice: &Choice) -> Vec<(PStr, PStr)> {
+/// A tag that is written together with another one (`WriteAlso`).
+struct Related {
+    /// The name as it is in the definition of the other tag.
+    key: PStr,
+    /// The name with the group where it is written.
+    name: PStr,
+    /// Expression for the value.
+    expr: PStr,
+}
+
+/// The related tags of a tag, sorted by name.
+fn related_tags(choice: &Choice) -> Vec<Related> {
     let also = choice.tag.get("WriteAlso");
     let Some(also) = also.as_hash() else { return Vec::new() };
     let is_all = choice.tag.write_group().is_some_and(|g| g == "All");
-    let mut tags: Vec<(&PStr, PStr)> = also.iter().map(|(tag, expr)| (tag, expr.to_pstr())).collect();
-    tags.sort_by(|a, b| a.0.cmp(b.0));
-    let group = if is_all { pcat![choice.write_group, ":"] } else { PStr::EMPTY };
-    tags.into_iter().map(|(tag, expr)| (pcat![group, tag], expr)).collect()
+    let group = if is_all && choice.write_group.truthy() { pcat![choice.write_group, ":"] } else { PStr::EMPTY };
+    let related = |(key, expr): (&PStr, &Sv)| Related { key: key.clone(), name: pcat![group, key], expr: expr.to_pstr() };
+    let mut tags: Vec<Related> = also.iter().map(related).collect();
+    tags.sort_by(|a, b| a.key.cmp(&b.key));
+    tags
 }
 
 impl SetOpts {

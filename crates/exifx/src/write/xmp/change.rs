@@ -133,7 +133,13 @@ impl<'a> Changes<'a> {
                 (group, is_deleted)
             }
         };
-        is_deleted.then(|| [&group[..], b":", &tag.unwrap_or_default()].concat())
+        is_deleted.then(|| {
+            let tag = tag.unwrap_or_else(|| {
+                num::warn_undef_var("$tag", "concatenation (.) or string");
+                PStr::EMPTY
+            });
+            [&group[..], b":", &tag].concat()
+        })
     }
 
     /// Add, delete or change information as specified.
