@@ -84,7 +84,7 @@ fn entries(name: &[u8]) -> Option<BTreeMap<usize, Ids>> {
 }
 
 /// Add the tags that were defined since the last call.
-fn update() {
+pub(crate) fn update() {
     // user-defined tags
     let user = globals::with(|g| g.user_defined.clone());
     if let Some(user) = user {

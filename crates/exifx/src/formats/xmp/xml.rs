@@ -101,7 +101,11 @@ fn push_char(out: &mut Vec<u8>, ch: &[u8], conv: EntityLookup<'_>, enc: Option<&
         })
     };
     let val = conv(ch).map(u64::from).or_else(|| match ch {
-        [b'#', b'x', hex @ ..] if !hex.is_empty() => number(hex, 16),
+        [b'#', b'x', hex @ ..] if !hex.is_empty() => number(hex, 16).inspect(|_| {
+            if hex.len() > 8 {
+                crate::perl::num::hex(hex); // (for the warnings about large numbers)
+            }
+        }),
         [b'#', dec @ ..] if !dec.is_empty() => number(dec, 10),
         _ => None,
     });

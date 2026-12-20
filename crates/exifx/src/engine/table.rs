@@ -1192,6 +1192,8 @@ pub fn get_lang_info(tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
     if let Some(t) = table.info(&id) {
         return Some(t);
     }
+    // (this subroutine is in Writer.pl, which adds user-defined tags to the lookup when it is loaded)
+    super::lookup::update();
     // make a new entry for this locale
     let t = TagInfo::clone(tag);
     let name = tag.name();

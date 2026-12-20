@@ -5,3 +5,9 @@
 #
 # The reference is ExifTool with the modules that come with Perl on macOS, and with the
 # replacements for optional modules in tools/testing/perl.
+
+# The value contains the address of another value in memory. ("cargo xtask synth" compares the rest.)
+extra/*/more-formats/CBOR_parts.c2pa: address in memory
+extra/*/more-formats/CBOR_3.c2pa: address in memory
+extra/*/more-formats/CBOR_4.c2pa: address in memory
+extra/*/more-formats/PLIST_all.plist: address in memory

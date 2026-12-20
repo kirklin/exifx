@@ -102,6 +102,7 @@ fn check_field(
     };
     let no_structure = || text(&[&id, b" is not a structure in ", name]);
     let structure = struct_table(&field);
+    let is_struct = structure.is_some() || field.flag("Struct"); // (its name may be unknown)
     let val = match &val {
         // recursively check this structure
         Sv::Hash(_) => check_struct(et, &val, structure.ok_or_else(no_structure)?)?,
@@ -116,7 +117,7 @@ fn check_field(
                 copy.push(match &item {
                     Sv::Hash(_) => check_struct(et, &item, structure.ok_or_else(no_structure)?)?,
                     v if v.is_ref() => return Err(text(&[b"Invalid value for ", &id, b" in ", name])),
-                    v if structure.is_some() => {
+                    v if is_struct => {
                         // (allow empty structures)
                         if !v.to_pstr().iter().all(is_space) {
                             return Err(text(&[&id, b" items are not valid structures"]));
@@ -128,7 +129,7 @@ fn check_field(
             }
             Sv::list(copy)
         }
-        _ if structure.is_some() => return Err(text(&[b"Improperly formed structure in ", name, b" ", &id])),
+        _ if is_struct => return Err(text(&[b"Improperly formed structure in ", name, b" ", &id])),
         _ => {
             let Some(val) = check_value(et, val, &field, &id, name, ty, false)? else { return Ok(None) };
             // turn this into a list if necessary

@@ -37,6 +37,8 @@ pub fn load_all_tables() {
     if LOADED.get() {
         return;
     }
+    // (this subroutine is in Writer.pl, which adds user-defined tags to the lookup when it is loaded)
+    super::lookup::update();
     // load all of our non-referenced tables (first our modules)
     for name in pdata!("@Image::ExifTool::loadAllTables").items() {
         let name = name.text();

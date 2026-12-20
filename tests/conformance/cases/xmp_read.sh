@@ -313,3 +313,12 @@ EOF
     exiftool -a -G1 -s -XMP:all a.xmp; exiftool -struct -j -a -G1 -XMP:all a.xmp; exiftool -struct -X -XMP:all a.xmp
   done
 done
+
+### xmp-of-all-kinds-with-other-options
+# (search for XMP in unknown files, validation, and only XMP where it should be)
+perl $TOOLS/formats.pl $CORPUS d xmp_
+exiftool -scanForXMP -a -G1 -s -XMP:all -FileType -Warning d/xmp_in_unknown*; echo $?
+exiftool -scanForXMP -v3 d/xmp_in_unknown_nulls.zzz | grep -v 'File[A-Za-z]*Date'
+exiftool -validate -warning -a -s -ext '*' d
+exiftool -use mwg -a -G1 -s -XMP:all -Warning -ext jpg -ext xmp d
+rm -r d

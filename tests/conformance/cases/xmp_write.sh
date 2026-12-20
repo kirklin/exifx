@@ -342,3 +342,12 @@ for name in 'Ci.*City' 'CiAdr(City|Ctry)' 'ciadrcity#' 'x|CiAdrCity' '^CiAdrCity
   exiftool -m -j=a.json -o a.xmp; exiftool -struct -j -XMP:all a.xmp; rm -f a.xmp
   exiftool -m -api StructFormat=JSON "-CreatorContactInfo={\"$name\":\"z\"}" -o a.xmp; exiftool -struct -j -XMP:all a.xmp; rm -f a.xmp
 done
+
+### write-xmp-of-all-kinds
+# Files in all encodings, with comments before the XMP, other namespace prefixes, unusual or damaged parts.
+perl $TOOLS/formats.pl $CORPUS d xmp_
+exiftool -XMP-dc:Title=x -XMP-dc:Subject+=y -XMP-tiff:Model=z -ext '*' -o o/ d
+exiftool -a -G1 -s -XMP:all -ext '*' o
+exiftool -XMP-xmp:Rating=1 -XMP-dc:all= -api Compact=All,NoPadding -ext xmp -ext jpg -ext nxd -o p/ d
+exiftool -api Struct=1 -a -G1 -s -XMP:all p
+rm -r d

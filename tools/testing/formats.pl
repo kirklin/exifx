@@ -1370,6 +1370,131 @@ sub any_jpeg {
         $jumb->(pack('H*', '40cb0c32'), 'c2pa.thumbnail.claim.jpeg', $box->('bfdb', "\0image/jpeg\0"), $box->('bidb', "\xff\xd8\xff\xdb1234"))));
 }
 
+# ---- XMP -----------------------------------------------------------------------------------
+
+{
+    my %ns = (dc => 'http://purl.org/dc/elements/1.1/', tiff => 'http://ns.adobe.com/tiff/1.0/', exif => 'http://ns.adobe.com/exif/1.0/',
+        aux => 'http://ns.adobe.com/exif/1.0/aux/', exifEX => 'http://cipa.jp/exif/1.0/', xmp => 'http://ns.adobe.com/xap/1.0/', xmpMM => 'http://ns.adobe.com/xap/1.0/mm/',
+        xmpTPg => 'http://ns.adobe.com/xap/1.0/t/pg/', stDim => 'http://ns.adobe.com/xap/1.0/sType/Dimensions#',
+        stRef => 'http://ns.adobe.com/xap/1.0/sType/ResourceRef#', photoshop => 'http://ns.adobe.com/photoshop/1.0/', zz => 'http://zz.org/a/1.0/',
+        'mwg-rs' => 'http://www.metadataworkinggroup.com/schemas/regions/', Iptc4xmpCore => 'http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/');
+    my $rdf = "xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'";
+    # an rdf:Description with the namespaces that are used in it
+    my $desc = sub {
+        my ($body, $attrs, $about) = @_;
+        $attrs = $attrs ? " $attrs" : '';
+        my $ns = join '', map { "\n  xmlns:$_='$ns{$_}'" } grep { "$body$attrs" =~ m{[<\s]$_:} and $attrs !~ /xmlns:$_=/ } sort keys %ns;
+        return " <rdf:Description rdf:about='" . ($about || '') . "'$ns$attrs>\n  $body\n </rdf:Description>\n";
+    };
+    my $begin = "<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>\n";
+    my $end = "\n<?xpacket end='w'?>";
+    my $meta = sub { return "<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n<rdf:RDF $rdf>\n" . join('', @_) . "</rdf:RDF>\n</x:xmpmeta>" };
+    my $packet = sub { return $begin . $meta->(@_) . $end };
+    my $alt = sub { return "<dc:title><rdf:Alt><rdf:li xml:lang='x-default'>$_[0]</rdf:li></rdf:Alt></dc:title>" };
+    my $text = $desc->($alt->("A t\xc3\xaftle \xe2\x82\xac") . '<tiff:Make>Maker</tiff:Make>');
+    my $enc = sub { my ($name, $data) = @_; return Encode::encode($name, Encode::decode('UTF-8', $data)) };
+    my %bom = ('UTF-16BE' => "\xfe\xff", 'UTF-16LE' => "\xff\xfe", 'UTF-32BE' => "\0\0\xfe\xff", 'UTF-32LE' => "\xff\xfe\0\0", 'UTF-8' => "\xef\xbb\xbf");
+    # all encodings, with the different starts of a file
+    my %start = (packet => $packet->($text), meta => $meta->($text), rdf => "<rdf:RDF $rdf>\n$text</rdf:RDF>",
+        xml => "<?xml version='1.0'?>\n" . $meta->($text), svg => "<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg' width='5'><title>S</title><metadata>" . $meta->($text) . "</metadata></svg>");
+    foreach my $e (sort keys %bom) {
+        (my $name = lc $e) =~ s/-//;
+        foreach (sort keys %start) {
+            put("xmp_${name}_$_.xmp", $enc->($e, $start{$_})) unless $e eq 'UTF-8' and /packet/;
+            put("xmp_${name}_${_}_bom.xmp", $bom{$e} . $enc->($e, $start{$_}));
+        }
+        # encoded twice, where each byte became a character
+        my $twice = $bom{$e} . Encode::encode($e, Encode::decode('iso-8859-1', $packet->($text)));
+        put("xmp_${name}_twice.xmp", $twice);
+        put("xmp_${name}_twice.jpg", any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0$twice" ]));
+        put("xmp_${name}_bom.jpg", any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0$bom{$e}" . $enc->($e, $packet->($text)) ]));
+        put("xmp_${name}_xml.jpg", any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0$bom{$e}" . $enc->($e, $start{xml}) ]));
+    }
+    # comments before the start
+    my %comment = (short => "<!-- by me -->\n", two => "<!-- by me -->\n<!-- and\nyou -->\n\n", medium => '<!--' . ' comment' x 25 . "-->\n",
+        long => '<!--' . ' comment' x 500 . "-->\n", longer => '<!--' . ' comment' x 1500 . "-->\n", open => '<!-- no end ', no_space => '<!-- a -->');
+    put("xmp_comment_$_.xmp", $comment{$_} . $packet->($text)) foreach sort keys %comment;
+    # other kinds of XML
+    my %type = (svg => '<svg>', plist => "<plist version='1.0'><dict><key>a</key><string>b</string></dict></plist>", REDXIF => '<a b="c">d</a>',
+        fcpxml => '<fcpxml version="1.9"><resources/></fcpxml>', html => '<html/>');
+    put("xmp_doctype_$_.xml", "<?xml version='1.0'?>\n<!DOCTYPE $_>\n$type{$_}\n") foreach sort keys %type;
+    put('xmp_plist.modd', "<?xml version='1.0'?>\n$type{plist}");
+    put('xmp_rdf_in_xml.xml', "<?xml version='1.0'?>\n<rdf:RDF $rdf>\n$text</rdf:RDF>");
+    put('xmp_svg.svg', "<svg width='1' height='2'><desc>d</desc><g id='x'><title>t</title></g></svg>");
+    put('xmp_cos.cos', "<?xml version='1.0'?>\n<a xmlns='http://www.phaseone.com/' K='v'><b K='x' V='y'/></a>");
+    # InDesign files: the packet is in a part of the file which is read in blocks of 64 kB
+    (my $r = $packet->($text)) =~ s/end='w'/end="r"/;
+    foreach (0, 65470, 65510, 65530, 140000) {
+        my $inx = "<?xml version='1.0'?>\n<?aid style='33'?>\n" . '<x/>' x ($_ / 4);
+        put("xmp_$_.inx", "$inx<![CDATA[$r]]></x>");
+        put("xmp_end_$_.inx", "$inx<![CDATA[" . substr($r, 0, -20) . ' ' x 65500 . substr($r, -20) . ']]></x>') if $_;
+    }
+    put('xmp_no_end.inx', "<?xml version='1.0'?>\n<?aid style='33'?>\n<![CDATA[$begin");
+    put('xmp_no_packet.inx', "<?xml version='1.0'?>\n<?aid style='33'?>\n<x/>");
+    # packets in a file of an unknown type
+    my %unknown = (0 => "\1\2\3" . $packet->($text), 1 => "\1" . 'x' x 65530 . $packet->($text) . 'more', 2 => "\1" . 'x' x 65000 . $packet->($text),
+        null => "\1\2$begin\0" . $packet->($text), nulls => "\1\2$begin\0<x>$end" . $packet->($text), none => "\1\2$begin", bad => "\1\2$begin\0$end more");
+    put("xmp_in_unknown_$_.zzz", $unknown{$_}) foreach sort keys %unknown;
+    put('xmp_in_unknown', $unknown{0});
+    # namespaces: other prefixes, URIs with a mistake or another version, and prefixes that are used twice
+    my @name = (
+        $desc->($alt->('x') =~ s/dc:/a:/gr, "xmlns:a='$ns{dc}'"), $desc->("<b:Make>m</b:Make>", "b:Model='before' xmlns:b='$ns{tiff}' b:Artist='after'"),
+        $desc->('<dc:other>o</dc:other>', "xmlns:dc='http://other.org/'"), $desc->('<dc:other2>o</dc:other2>', "xmlns:dc='http://other2.org/'"),
+        $desc->('<zy:same>o</zy:same><zy:Sub rdf:parseType="Resource"><zy:x>1</zy:x></zy:Sub>', "xmlns:zy='$ns{zz}'"), $desc->('<zz:same2>o</zz:same2>'),
+        $desc->('<x-1.y:t>u</x-1.y:t><MicrosoftPhoto:Rating>5</MicrosoftPhoto:Rating>', "xmlns:x-1.y='http://x1.org/' xmlns:MicrosoftPhoto='http://ns.microsoft.com/photo/1.0'"),
+        $desc->('<+a:t>u</+a:t><1b:t>u</1b:t>', "xmlns:+a='http://xa.org/' xmlns:1b='http://xb.org/'"), $desc->('<none:t>u</none:t>'),
+        $desc->('<crs:Contrast2012>5</crs:Contrast2012><xmpDM:artist>me</xmpDM:artist>', "xmlns:crs='http://ns.adobe.com/camera-raw-settings/1.5/' xmlns:xmpDM='http://ns.adobe.com/xmp/2.0/DynamicMedia/'"),
+        $desc->('<t:a><t:b xmlns:t="http://inner.org/">c</t:b></t:a><t:d>e</t:d>', "xmlns:t='http://outer.org/'"),
+        $desc->("<tiff:Make xmlns:tiff='http://nottiff.org/'>n<tiff:Model xmlns:tiff='$ns{tiff}'>s</tiff:Model></tiff:Make>"),
+    );
+    put('xmp_prefixes.xmp', $packet->(@name));
+    put('xmp_nxd.nxd', $packet->($desc->('<ast:XMLPackets>PGE+Yjwv</ast:XMLPackets>', "xmlns:ast='http://ns.nikon.com/BASIC_PARAM/1.0/'")));
+    # forms of RDF
+    my @form = (
+        '<dc:subject><rdf:Bag><rdf:_1>one</rdf:_1><rdf:_2>two</rdf:_2></rdf:Bag></dc:subject>', '<zz:list><rdf:Seq>' . "<rdf:li>i</rdf:li>" x 1005 . '</rdf:Seq></zz:list>',
+        '<zz:data><![CDATA[<a>&amp;</a>]]></zz:data><zz:data2>&lt;<![CDATA[<b>]]>&gt;<![CDATA[]]>x<!-- no --></zz:data2>', '<dc:source><!-- c -->s<!-- d --></dc:source>',
+        "<zz:bin rdf:datatype='http://www.w3.org/2001/XMLSchema#base64Binary'>AAECAw==</zz:bin><zz:bin2 rdf:datatype='http://www.w3.org/2001/XMLSchema#base64Binary'>" . MIME::Base64::encode_base64('text ' x 30) . '</zz:bin2>',
+        '<exif:Flash rdf:parseType="Resource"><exif:Fired>true</exif:Fired><exif:RedEyeMode>FALSE</exif:RedEyeMode><exif:Function>yes</exif:Function></exif:Flash>',
+        '<zz:entities>&#65;&#x42;&#x1F600;&eacute;&amp;&bogus;&#xffffffffff;&#0;</zz:entities>', "<dc:creator rdf:resource='http://r.org/'/><dc:relation rdf:nodeID='n'/>",
+        "<mwg-rs:Regions rdf:parseType='Resource'><mwg-rs:RegionList><rdf:Bag><rdf:li><rdf:Description mwg-rs:Name='n'><mwg-rs:Extensions rdf:parseType='Resource'>" .
+            "<Iptc4xmpCore:CreatorContactInfo Iptc4xmpCore:CiAdrCity='c'/><xmpTPg:MaxPageSize stDim:w='1'/><zz:own>1/2</zz:own><xmpMM:DerivedFrom stRef:instanceID='i' zz:a='b'/>" .
+            '</mwg-rs:Extensions></rdf:Description></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>',
+    );
+    put('xmp_forms.xmp', $packet->(map { $desc->($_) } @form));
+    put('xmp_no_cdata_end.xmp', $begin . $meta->($desc->('<dc:source>a<![CDATA[never ends</dc:source>')));
+    put('xmp_no_cdata_end2.xmp', $begin . $meta->($desc->('<dc:source><b/><![CDATA[never ends</dc:source>')));
+    put('xmp_microsoft.xmp', "$begin<xmp:xmpmeta xmlns:xmp='adobe:ns:meta/'><rdf:RDF $rdf>$text</rdf:RDF></xmp:xmpmeta>$end");
+    put('xmp_abouts.xmp', $packet->($desc->('<dc:source>a</dc:source>', '', 'uuid:1'), $desc->('<dc:source>b</dc:source><dc:format>f</dc:format>', '', 'uuid:2')));
+    put('xmp_twice.jpg', any_jpeg(map { [ 1, "http://ns.adobe.com/xap/1.0/\0$_" ] } $packet->($text), $packet->($desc->('<dc:source>second</dc:source>'))));
+    put('xmp_xml_groups.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool 13.69'" .
+        join('', map { my ($g) = m{([^/]+)$}; "\n xmlns:$g='http://ns.exiftool.org/$_/1.0/'" } 'File', 'File/System', 'EXIF/IFD0', 'XML/XML-abc', 'MakerNotes/Nikon', 'File/1st', 'Composite/Composite') . '>' .
+        join('', map { "\n <$_>v</$_>" } 'System:FileName', 'File:FileType', 'IFD0:Make', 'XML-abc:Tag', 'Nikon:Lens', '1st:Name', 'Composite:Aperture', 'other:Tag') . "\n</rdf:Description>\n</rdf:RDF>\n");
+    put('xmp_long.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a.jpg' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='x' xmlns:IFD0='http://ns.exiftool.org/EXIF/IFD0/1.0/'>" .
+        "\n <IFD0:Orientation et:id='274' et:table='EXIF::Main'>\n  <et:desc>Orientation</et:desc>\n  <et:prt>Rotate 90 CW</et:prt>\n  <et:val>6</et:val>\n </IFD0:Orientation>\n <IFD0:Z et:id='x'><et:val>1/2</et:val></IFD0:Z>\n</rdf:Description>\n</rdf:RDF>\n");
+    put('xmp_in_plain_xml.xml', "<?xml version='1.0'?>\n<a xmlns:dc='$ns{dc}' xmlns:q='http://q.org/'><dc:title q:b='c'>t</dc:title><q:d>e</q:d></a>");
+    # damaged or missing parts around the RDF, and XMP where it shouldn't be
+    put('xmp_cdata_before.xmp', "$begin<![CDATA[ a ]]>" . $meta->($text) . $end);
+    put('xmp_cdata_before_no_end.xmp', "$begin<![CDATA[ a " . $meta->($text) . $end);
+    put('xmp_comment_inside.xmp', "$begin<!-- a > b -->" . $meta->($text) . $end);
+    put('xmp_comment_inside_no_end.xmp', "$begin<!-- a > b " . $meta->($text) . $end);
+    put('xmp_no_packet.jpg', any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0" . $meta->($text) ]));
+    put('xmp_in_photoshop.jpg', any_jpeg([ 1, "http://ns.adobe.com/xap/1.0/\0" . $packet->($text) ], [ 13, "Photoshop 3.0\0" . photoshop(0x0424, $packet->($desc->('<dc:format>f</dc:format>'))) ]));
+    # lens: make, ID, focal lengths and apertures of the lens, focal length, maximum aperture
+    # (without IDs of Nikon that several lenses have, since these are found in random order)
+    my @lens = (
+        [ 'Canon', 61182, '24/1 105/1 4/1 4/1', '50/1', '4/1', 'RF24-105mm F4 L IS USM' ], [ 'Canon', 137, '70/1 200/1 0/0 0/0', '100/1' ], [ 'Canon', 5000 ], [ 'NIKON CORPORATION', 147, '24/1 70/1 28/10 28/10' ],
+        [ 'NIKON CORPORATION', 1, '50/1 50/1 18/10 18/10' ], [ 'PENTAX', 2045, '18/1 55/1', '20/1', '4/1' ], [ 'RICOH', '4 229' ], [ 'SONY', 128, '18/1 200/1 35/10 63/10', '50/1', '4/1' ],
+        [ 'SONY', 128, '18/1 200/1 35/10 63/10', '300/1', '2/1' ], [ 'SONY', 33 ], [ 'SIGMA', 145, '18/1 50/1' ], [ 'samsung', 1 ], [ 'LEICA', 16, '50/1 50/1' ], [ 'Leica Camera AG', '16.1' ], [ 'Olympus', 5 ],
+    );
+    my $n = 0;
+    foreach (@lens) {
+        my ($make, $id, $info, $focal, $max, $model) = @$_;
+        my $attrs = "tiff:Make='$make' aux:LensID='$id'" . ($info ? " aux:LensInfo='$info'" : '') . ($focal ? " exif:FocalLength='$focal'" : '') .
+            ($max ? " exif:MaxApertureValue='$max'" : '') . ($model ? " aux:Lens='$model'" : '');
+        put('xmp_lens_' . ++$n . '.xmp', $packet->($desc->('', $attrs)));
+    }
+}
+
 # ---- ICC profiles --------------------------------------------------------------------------
 
 {

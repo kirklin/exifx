@@ -126,6 +126,11 @@ pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<Value
     if let Some(fields) = struct_table(tag) {
         return check_structures(et, tag, val, fields);
     }
+    if tag.flag("Struct") {
+        // (The configuration file doesn't define the structure with this name. ExifTool fails later if the
+        // value is really a structure.)
+        return Some("Improperly formed structure".into());
+    }
     let format = tag.writable().filter(PStr::truthy).unwrap_or_default();
     match &format[..] {
         // (if no format specified, value is a simple string)
