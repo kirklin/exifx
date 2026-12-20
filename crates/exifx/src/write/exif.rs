@@ -2,6 +2,16 @@
 //! Port of `WriteExif.pl`. It also has functions that are needed for reading: inverse
 //! conversions, and checks of IFDs and the image data they refer to.
 
+mod entry;
+mod ifd;
+mod image;
+mod offsets;
+mod rebuild;
+mod subdir;
+mod value;
+
+pub use rebuild::rebuild_maker_notes;
+
 use crate::engine::binary::{byte_order, get16u, get32u, set16, set32, set_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
@@ -10,6 +20,7 @@ use crate::engine::ExifTool;
 use crate::formats::exif::ifd::{process_exif, OffsetInfo};
 use crate::formats::exif::lens::get_lens_info;
 use crate::formats::exif::{arg, format_bytes};
+use ifd::IfdWriter;
 use crate::perl::regex::split_words;
 use crate::perl::{num, warn, PStr, Sv};
 use crate::rx;
@@ -382,23 +393,37 @@ fn tiff_ifd_header(_: &mut ExifTool, dir: &DirInfo) -> Result<DirInfo, Option<St
     Ok(ifd)
 }
 
-/// `RebuildMakerNotes($self, $dirInfo, $table)`: maker notes that contain the data of all
-/// values, even if it is outside the maker notes in the file. `None` if there is an error.
-/// Also sets the fixup for the offsets in the new data (`MAKER_NOTE_FIXUP`).
-///
-/// @perl Image::ExifTool::Exif::RebuildMakerNotes
-pub fn rebuild_maker_notes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    let _ = table;
-    et.w.maker_note_fixup = None;
-    Some(dir.data().substr(dir.start(), dir.len())) // TODO(port)
-}
-
 /// `WriteExif($self, $dirInfo, $table)`: write an IFD and everything it refers to.
 ///
 /// @perl Image::ExifTool::Exif::WriteExif
 pub fn write_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    let _ = (et, dir, table);
-    None // TODO(port)
+    IfdWriter::new(et, dir, table).write()
+}
+
+/// `SortIFD($dataPt, $dirStart, $numEntries, $allowZero)`: sort the entries of an IFD by tag ID.
+/// `allow_zero` means that 0 is a valid ID, and not an empty entry.
+///
+/// @perl Image::ExifTool::Exif::SortIFD
+fn sort_ifd(data: &mut [u8], dir_start: i64, entries: i64, allow_zero: bool) {
+    let start = usize::try_from(dir_start + 2).unwrap_or(0);
+    let len = 12 * usize::try_from(entries).unwrap_or(0);
+    let Some(dir) = data.get_mut(start..start + len) else { return };
+    let mut sorted: Vec<(i64, &[u8])> = Vec::new();
+    for (i, entry) in dir.as_chunks::<12>().0.iter().enumerate() {
+        let id = get16u(entry, 0);
+        // silly software can pad directories with zero entries -- put these at the end
+        let is_padding = id == 0 && i != 0 && !allow_zero;
+        sorted.push((if is_padding { 0x10000 } else { id }, entry));
+    }
+    // (duplicate tag IDs, which shouldn't normally happen, stay in the same order)
+    sorted.sort_by_key(|(id, _)| *id);
+    let new = sorted.iter().flat_map(|(_, entry)| entry.iter().copied()).collect::<Vec<u8>>();
+    dir.copy_from_slice(&new);
+}
+
+/// Bytes of a 32-bit integer.
+fn int32(n: i64) -> PStr {
+    set32(n).as_slice().into()
 }
 
 crate::subs! { "Image::ExifTool::Exif" =>
