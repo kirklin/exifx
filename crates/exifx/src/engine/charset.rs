@@ -418,7 +418,8 @@ pub fn decode_utf8(val: &[u8]) -> (Vec<u32>, bool) {
         let c = tail[..n].iter().fold(start, |c, b| (c << 6) | u64::from(b & 0x3f));
         // the shortest form is required
         if n + 1 == len && encoded_len(c) == len {
-            out.push(u32::try_from(c).unwrap_or(u32::MAX));
+            // (such large numbers are never valid, but all sets with 2 bytes use the low bits)
+            out.push(u32::try_from(c).unwrap_or(c as u32 | 1 << 31));
         } else {
             out.push(0);
             bad = true;
@@ -443,15 +444,17 @@ fn encoded_len(c: u64) -> usize {
 }
 
 /// `pack('C0U', $c)`: append the UTF-8 encoding of any number.
-pub fn push_utf8(out: &mut Vec<u8>, c: u32) {
-    let len = encoded_len(c.into());
-    if len == 1 {
-        out.push(c as u8);
-        return;
-    }
-    let lead = if len >= 7 { 0xfe } else { !(0xffu8 >> len) | (c >> (6 * (len - 1))) as u8 };
-    out.push(lead);
-    out.extend((0..len - 1).rev().map(|i| 0x80 | (u64::from(c) >> (6 * i)) as u8 & 0x3f));
+pub fn push_utf8(out: &mut Vec<u8>, c: impl Into<u64>) {
+    let c: u64 = c.into();
+    let len = encoded_len(c);
+    out.push(match len {
+        1 => c as u8,
+        2..=6 => !(0xffu8 >> len) | (c >> (6 * (len - 1))) as u8,
+        7 => 0xfe,
+        _ => 0xff,
+    });
+    // (there are more bytes than needed for numbers of 64 bits)
+    out.extend((0..len - 1).rev().map(|i| 0x80 | c.checked_shr(6 * i as u32).unwrap_or(0) as u8 & 0x3f));
 }
 
 /// `PackUTF8(@chars)`: UTF-8 string from Unicode numbers of up to 21 bits.

@@ -37,6 +37,7 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     binary::SUBS,
     canon_raw::SUBS,
     exif::SUBS,
+    files::SUBS,
     iptc::SUBS,
     jpeg::SUBS,
     pdf::SUBS,

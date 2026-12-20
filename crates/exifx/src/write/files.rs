@@ -2,7 +2,7 @@
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
 use super::new_value::NvRef;
-use crate::engine::files::Mode;
+use crate::engine::files::{split_file_name, Mode};
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
@@ -558,6 +558,56 @@ pub fn get_new_file_name(file: &PStr, new: &PStr) -> PStr {
     } else {
         new.clone() // else change dir and name
     }
+}
+
+/// An argument of a function that is called by its Perl name (undef if it is missing).
+fn arg(a: &[Sv], i: usize) -> Sv {
+    a.get(i).cloned().unwrap_or_default()
+}
+
+fn opt_text(a: &[Sv], i: usize) -> Option<String> {
+    arg(a, i).defined().map(|v| v.to_text())
+}
+
+// (for programs in configuration files)
+crate::subs! { "Image::ExifTool" =>
+    List SplitFileName = |_, a| {
+        let (dir, name) = split_file_name(&arg(a, 0).to_pstr());
+        vec![dir.into(), name.into()]
+    };
+    List GetFileTime = |et, a| match et.get_file_time(&arg(a, 1).to_pstr()) {
+        Some((atime, mtime, ctime)) => vec![atime.into(), mtime.into(), ctime.into()],
+        None => Vec::new(),
+    };
+    Val GetNewFileName = |_, a| get_new_file_name(&arg(a, 0).to_pstr(), &arg(a, 1).to_pstr()).into();
+    Val SetFileModifyDate = |et, a| {
+        let tag = opt_text(a, 3);
+        et.set_file_modify_date(&arg(a, 1).to_pstr(), arg(a, 2).defined(), tag.as_deref(), arg(a, 4).truthy()).into()
+    };
+    Val SetFileName = |et, a| {
+        let (new, option) = (arg(a, 2).defined().map(|n| n.to_pstr()), opt_text(a, 3));
+        let used = arg(a, 4).defined().map(|u| u.truthy());
+        et.set_file_name(&arg(a, 1).to_pstr(), new.as_ref(), option.as_deref(), used).into()
+    };
+    Val SetSystemTags = |et, a| et.set_system_tags(&arg(a, 1).to_pstr()).into();
+    Val SetFileTime = |et, a| {
+        let time = |i| arg(a, i).defined().map(|t| t.to_num());
+        Sv::bool(et.set_file_time(&arg(a, 1).to_pstr(), time(2), time(3), time(4), arg(a, 5).truthy()))
+    };
+    Val CopyFileAttrs = |et, a| {
+        et.copy_file_attrs(&arg(a, 1).to_pstr(), &arg(a, 2).to_pstr());
+        Sv::Undef
+    };
+    Val CreateDirectory = |et, a| match et.create_directory(&arg(a, 1).to_pstr()) {
+        Ok(true) => Sv::str(""),
+        Ok(false) => Sv::Undef,
+        Err(e) => e.into(),
+    };
+    Val Rename = |et, a| Sv::bool(et.rename_file(&arg(a, 1).to_pstr(), &arg(a, 2).to_pstr()));
+    Val Unlink = |et, a| {
+        let files: Vec<PStr> = a.iter().skip(1).map(Sv::to_pstr).collect();
+        et.unlink(&files).into()
+    };
 }
 
 #[cfg(test)]

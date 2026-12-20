@@ -15,6 +15,11 @@ use std::sync::OnceLock;
 crate::subs! { "Image::ExifTool::HTML" =>
     Process ProcessHTML = |et, dir, _| process_html(et, dir);
     Val SetHTMLCharset = set_html_charset;
+    Val EscapeHTML = |_, a| escape_html(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
+    Val UnescapeHTML = |_, a| {
+        let enc = a.get(1).filter(|e| e.truthy()).map(|e| e.to_pstr().to_text().into_owned());
+        unescape_html_as(&a.first().map(Sv::to_pstr).unwrap_or_default(), enc.as_deref()).into()
+    };
 }
 
 /// Set HTMLCharset member based on content type. Returns the original string.
