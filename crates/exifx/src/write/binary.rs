@@ -60,7 +60,7 @@ impl NewData {
         if pos < 0 {
             return Sv::Undef;
         }
-        read_value_count(&self.data, pos, format, count, Some(self.len - entry)).0
+        read_value_count(&self.data, pos, format, count, Some(self.len - entry))
     }
 
     /// `substr($$dataPt, $entry, length $val) = $val`: false if the position is outside of the

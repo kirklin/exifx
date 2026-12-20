@@ -405,9 +405,10 @@ pub fn to_num_warn(v: &Sv, op: &str) -> f64 {
     v.to_num()
 }
 
-/// Use the value of a variable as a number in a place where a warning wouldn't be caught. Later uses in
-/// expressions don't cause a warning either, because Perl only warns the first time.
-pub fn use_as_number(v: &Sv) -> f64 {
+/// Use the value of a variable as a number, with a warning if it isn't one. Later uses in expressions don't
+/// cause a warning, because Perl only warns the first time.
+pub fn use_as_number(v: &Sv, name: &str, op: &str) -> f64 {
+    numify_named(v, name, op);
     if let Sv::Str(s) = v {
         if !looks_like_number(s) {
             super::interp::remember_numeric(s.clone());

@@ -45,7 +45,7 @@ fn format_icc_tag(data: &PStr, offset: i64, size: i64) -> Sv {
     let len = size - 8;
     let text = |n: i64| data.substr(start, n);
     let array = |format: &str, item: f64| {
-        read_value_count(data, start, format.as_bytes(), Some(len as f64 / item), Some(len)).0
+        read_value_count(data, start, format.as_bytes(), Some(len as f64 / item), Some(len))
     };
     match &data.substr(offset, 4)[..] {
         // colorantOrderType

@@ -147,6 +147,8 @@ sub call {
         $name eq 'ConvertDateTime2' ? map { scalar $et->ConvertDateTime($_) } @args[1, 2] :
             $name =~ /^\@(.*)/ ? &{"Image::ExifTool::$1"}(@args) : scalar &{"Image::ExifTool::$name"}(@args)
     };
+    # (exifx returns what it has read before that)
+    return if $@ and $@ =~ /^'x' outside of string in unpack/;
     my @res = $@ ? '!' . substr(encode(clean($@)), 1) : map { encode($_) } @out;
     $warning = Image::ExifTool::GetWarning() unless defined $warning;
     # (it isn't a change if a number becomes a string or an integer because it is used as one)
@@ -799,7 +801,8 @@ sub values_cases {
         my ($f, $n) = (pick(@formats), pick(undef, undef, 0, 1, 2, 5, 20, -1));
         call('WriteValue', pick(@orders), $v, $f, $n);
         call('CheckValue', {}, \"$v", $f, $n) if defined $v;
-        # (only inside of the data, since the original reads parts of a number otherwise, or stops)
+        # (only inside of the data, since the original reads parts of a number otherwise, or stops.
+        # ReadValue is also tested with data that ends too early)
         my $data = random_bytes(12);
         my $get = pick(@get);
         call($get, pick(@orders), \"$data", int(rand($get =~ /Ext/ ? 3 : $get =~ /64|Double/ ? 5 : 9)));
@@ -807,6 +810,8 @@ sub values_cases {
         my $size = pick(undef, int(rand(13 - $pos)));
         $n = 1 if defined $n and $n < 0 and $pos > 2;
         call(pick('ReadValue', '@ReadValue'), pick(@orders), \"$data", $pos, pick(@formats), $n, $size);
+        my $short = substr($data, 0, int(rand 13));
+        call(pick('ReadValue', '@ReadValue'), pick(@orders), \"$short", int(rand 13), pick(@formats), int(rand 5), 30);
         call('@UnpackUTF8', {}, pick($data, random_text("a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80")));
         call('PackUTF8', {}, map { int 2 ** rand 21 } 0 .. rand 4);
     }

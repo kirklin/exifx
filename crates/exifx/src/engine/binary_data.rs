@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tables of values at fixed positions: the tag ID is the index of a value.
 
-use super::binary::{format_size, get16u, get32u, get8u, read_value_count};
+use super::binary::{format_size, get16u, get32u, get8u, read_value_count_rat};
 use super::dirinfo::{DirInfo, Parms};
 use super::table::{get_tag_table, Table};
 use super::tag::{TagId, TagRef};
 use super::{dirs::TagLookup, ExifTool};
 use crate::pcat;
 use crate::perl::eval::Vars;
+use crate::perl::num::numify_warn;
 use crate::perl::{warn, Hv, PStr, Sv};
 use std::rc::Rc;
 
@@ -130,7 +131,13 @@ impl BinaryDir {
             self.table.sorted_keys().into_iter().filter(TagId::is_digits).collect()
         } else {
             // extract known tags in numerical order
-            self.table.binary_order()
+            let tags = self.table.binary_order();
+            if tags.len() > 1 {
+                // (one of the tables has a key that isn't a number because of a typing error)
+                let names = tags.iter().filter(|id| matches!(id, TagId::Str(_)));
+                names.for_each(|id| drop(numify_warn(&id.to_sv(), "numeric lt (<)")));
+            }
+            tags
         }
     }
 
@@ -290,7 +297,7 @@ impl ExifTool {
         let mut rational = None;
         if item.val.is_undef() || info.is_sub_dir() {
             (item.val, rational) =
-                read_value_count(&b.data, item.entry + b.start, &item.format, item.count, Some(item.more));
+                read_value_count_rat(&b.data, item.entry + b.start, &item.format, item.count, Some(item.more));
             if item.val.is_undef() {
                 return Err(Exit::Next);
             }

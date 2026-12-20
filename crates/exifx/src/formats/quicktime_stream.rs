@@ -28,7 +28,7 @@ pub use trailers::{process_insta360, process_kenwood_trailer, process_riff_trail
 use crate::engine::convert::{convert_unix_time, get_time_zone};
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
-use crate::perl::Sv;
+use crate::perl::{num, Sv};
 
 crate::subs! { "Image::ExifTool::QuickTime" =>
     Process Process_3gf = boxes::process_3gf;
@@ -92,14 +92,15 @@ fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Sv, is_utc: bool) {
         return;
     }
     // adjust sample time to seconds since the epoch
-    let mut time = time.to_num() + created.to_num();
+    // (the date is text if it comes from other metadata, such as XMP)
+    let mut time = time.to_num() + num::use_as_number(&created, "", "addition (+)");
     if et.flag("CreateDateAtEnd") {
         // adjust if CreateDate is at end of video
         let (scale, duration) = (et.raw_value("TimeScale"), et.raw_value("Duration"));
         if !scale.truthy() || !duration.truthy() {
             return;
         }
-        time -= duration.to_num() / scale.to_num();
+        time -= num::use_as_number(&duration, "", "division (/)") / num::use_as_number(&scale, "", "division (/)");
         et.warn_minor("Approximating GPSDateTime as CreateDate - Duration + SampleTime", 1);
     } else {
         et.warn_minor("Approximating GPSDateTime as CreateDate + SampleTime", 1);
@@ -110,7 +111,7 @@ fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Sv, is_utc: bool) {
             Some(v) => v.to_int(), // use previously calculated offset
             None => {
                 // adjust to UTC, assuming time is local
-                let v = get_time_zone(created.to_int()) * 60;
+                let v = get_time_zone(&created.numify()) * 60;
                 et.set("tzOff", v);
                 v
             }

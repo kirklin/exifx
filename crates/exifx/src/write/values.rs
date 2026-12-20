@@ -196,6 +196,8 @@ fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Opt
         let mut data = val.to_pstr().into_vec();
         if is_string {
             data.push(0); // null-terminate strings
+        } else if val.is_undef() {
+            num::warn_undef("subtraction (-)");
         }
         // adjust length of string to match specified count
         if let (1.., Ok(len)) = (count, usize::try_from(count)) {

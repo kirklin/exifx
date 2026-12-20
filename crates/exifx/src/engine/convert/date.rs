@@ -59,9 +59,22 @@ pub fn time_local<T: Into<Sv>>(fields: [T; 6]) -> Result<Sv, PStr> {
     Ok(num::add(&time, &num::sub(&time, &again)))
 }
 
-/// Difference between local time and UTC in minutes at a Unix time.
-pub fn get_time_zone(time: i64) -> i64 {
-    zone_difference(&time::localtime(time), &time::gmtime(time))
+/// Difference between local time and UTC in minutes at a Unix time. It is 0 if the time is out of range.
+pub fn get_time_zone(time: &Sv) -> i64 {
+    zone_at(time::localtime_sv(Some(time)), time)
+}
+
+/// [`zone_difference`] for the local time and UTC at a Unix time, with the warnings of Perl if they are
+/// undefined because the time is out of range.
+fn zone_at(tm: Option<Tm>, time: &Sv) -> i64 {
+    let gm = time::gmtime_sv(Some(time));
+    let undefined = [tm.is_none(), gm.is_none()].into_iter().filter(|u| *u);
+    for _ in undefined.clone() {
+        warn_undef("multiplication (*)");
+        warn_undef("addition (+)");
+    }
+    undefined.for_each(|_| warn_undef("numeric ne (!=)"));
+    zone_difference(&tm.unwrap_or_default(), &gm.unwrap_or_default())
 }
 
 /// `GetTimeZone($tm, $gm)`: time zone in minutes, from the local time and the UTC at some
@@ -130,8 +143,7 @@ pub(super) fn take_units(val: &mut Sv, unit: i64) -> Sv {
 /// `TimeZoneString(\@tm, $time)`: the time zone for which `tm` is the local time at a Unix
 /// time.
 pub fn time_zone_of(tm: &Tm, time: &Sv) -> String {
-    let gm = time::gmtime_sv(Some(time)).unwrap_or_default();
-    time_zone_string(zone_difference(tm, &gm))
+    time_zone_string(zone_at(Some(*tm), time))
 }
 
 /// `TimeZoneString([localtime $time], $time)`: time zone in effect at a Unix time.
@@ -183,19 +195,12 @@ pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
     let zone = match (to_local, keep_utc) {
         (false, _) => String::new(),
         (true, true) => "Z".into(),
-        (true, false) => {
-            let zone = time_zone_of(&tm.unwrap_or_default(), &seconds);
-            if tm.is_none() {
-                let ops = ["multiplication (*)", "addition (+)", "multiplication (*)", "addition (+)"];
-                ops.into_iter().chain(["numeric ne (!=)"; 2]).for_each(warn_undef);
-            }
-            zone
-        }
+        (true, false) => time_zone_string(zone_at(tm, &seconds)),
     };
     if tm.is_none() {
-        // (the time is out of range, so all fields are undefined)
-        ["$tm[5]", "$tm[4]"].into_iter().for_each(|v| warn_undef_var(v, "addition (+)"));
-        (0..4).for_each(|_| warn_undef("sprintf"));
+        warn_undef_var("$tm[5]", "addition (+)");
+        warn_undef_var("$tm[4]", "addition (+)");
+        (0..4).for_each(|_| warn_undef("sprintf")); // (for the other numbers)
     }
     let mut date = exif_date(&tm.unwrap_or_default()).into_bytes();
     date.extend_from_slice(decimals);
@@ -692,4 +697,47 @@ fn next_second(time: &mut [Sv; 6]) {
 /// Replace a format code. The expression has two groups for the text before it.
 fn replace_code(code: &Regex, format: &PStr, text: &[u8]) -> PStr {
     code.replace_all(format, |m| [&m[1], &m[2], text].concat().into()).unwrap_or_else(|| format.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::perl::collect_warnings;
+
+    /// All warnings of Perl for a time that is out of range.
+    #[test]
+    fn times_out_of_range() {
+        let time: Sv = 4_796_444_694_690_811_904_i64.into();
+        let warnings = |f: fn(&Sv) -> PStr| {
+            let (date, warnings) = collect_warnings(|| f(&time));
+            (date.to_text().to_string(), warnings.iter().map(|w| w.to_text().to_string()).collect::<Vec<_>>())
+        };
+        let undefined = |list: &[&str]| -> Vec<String> {
+            list.iter().map(|text| format!("Use of uninitialized value {text}\n")).collect()
+        };
+        let range = |function: &str| ["too large", "failed"].map(|e| format!("{function}(4796444694690811904) {e}\n"));
+        let zone = undefined(&[
+            "in multiplication (*)",
+            "in addition (+)",
+            "in multiplication (*)",
+            "in addition (+)",
+            "in numeric ne (!=)",
+            "in numeric ne (!=)",
+        ]);
+        let date = undefined(&[
+            "$tm[5] in addition (+)",
+            "$tm[4] in addition (+)",
+            "in sprintf",
+            "in sprintf",
+            "in sprintf",
+            "in sprintf",
+        ]);
+        let (text, given) = warnings(|t| convert_unix_time(t, false, Some(3)));
+        assert_eq!((&text[..], given), ("1900:01:00 00:00:00.000", [&range("gmtime")[..], &date].concat()));
+        let (text, given) = warnings(|t| convert_unix_time(t, true, Some(3)));
+        let expected = [&range("localtime")[..], &range("gmtime"), &zone, &date].concat();
+        assert_eq!((&text[..], given), ("1900:01:00 00:00:00.000+00:00", expected));
+        let (text, given) = warnings(|t| get_time_zone(t).to_string().into());
+        assert_eq!((&text[..], given), ("0", [&range("localtime")[..], &range("gmtime"), &zone].concat()));
+    }
 }

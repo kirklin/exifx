@@ -499,6 +499,10 @@ sub misb_streams {
     private_stream('ids', [
         &$record($uas, &$items([ 300, 'x' ], [ 20000, 'yy' ]) . "\xff\xff\xff\xff\xff\x7f\1z\3\1M"),
         &$record($uas, "\3\x82\0\1M\3\x81"), &$record($uas, "\3\xff\1") ], %metadata);
+    # (without time stamps in the other table: their group would be that of the table that is used first)
+    private_stream('ends', [ &$record($tables{range}, &$items([ 11, "\1" ], [ 11, '' ])),
+        &$record($tables{range}, &$items([ 11, "\1" ], [ 12, "\x81" ])), &$record($uas, "$small\x83\1"),
+        $good . &$record($unknown, 'ab') ], %metadata);
     private_stream('after_header', [ $good, "\1\2\3\4\5$good", "\1\2\3\4$good", 'none' x 20, $good ], %metadata,
         type => 6, desc => '');
 }

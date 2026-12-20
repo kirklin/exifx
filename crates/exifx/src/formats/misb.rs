@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MISB.pm`: metadata of the Motion Industry Standards Board in M2TS videos.
 
-use crate::engine::binary::{get16u, get8u, read_value};
+use crate::engine::binary::{get16u, get8u, read_value, Pos};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{SubDir, TagInfo};
 use crate::engine::ExifTool;
 use crate::perl::pstr::substr;
-use crate::perl::{num, PStr, Sv};
+use crate::perl::{num, warn, PStr, Sv};
 
 crate::subs! { "Image::ExifTool::MISB" =>
     Process ProcessKLV = process_klv;
@@ -40,12 +40,19 @@ fn get_float16(data: &[u8], pos: i64) -> f64 {
     f32::from_bits(float).into()
 }
 
-/// Read a BER-OID value, and step to the position after it. `None` if it is invalid.
+const BITWISE_AND: &str = "bitwise and (&)";
+
+/// Read a BER-OID value, and step to the position after it. `None` if it is invalid or at the end of the
+/// data.
 ///
 /// @perl Image::ExifTool::MISB::ReadBEROID
 fn read_ber_oid(data: &[u8], pos: &mut i64, end: i64) -> Option<i64> {
     let mut p = *pos + 1;
-    let mut val = get8u(data, *pos);
+    let Some(first) = data.get(pos.at()) else {
+        num::warn_undef_var("$val", BITWISE_AND);
+        return None;
+    };
+    let mut val = i64::from(*first);
     // handle multi-byte values
     if val & 0x80 != 0 {
         val &= 0x7f;
@@ -66,10 +73,15 @@ fn read_ber_oid(data: &[u8], pos: &mut i64, end: i64) -> Option<i64> {
 }
 
 /// Read the length of a KLV value in the short or long form of the Basic Encoding Rules,
-/// and step to the position after it. `None` if it extends past `end`. (The length may be
-/// larger than any integer in damaged files.)
+/// and step to the position after it. `None` if it extends past `end` or if the data ends there.
+/// (The length may be larger than any integer in damaged files.)
 fn read_ber_length(data: &[u8], pos: &mut i64, end: i64) -> Option<Sv> {
-    let first = get8u(data, *pos);
+    let Some(first) = data.get(pos.at()) else {
+        num::warn_undef_var("$len", BITWISE_AND);
+        num::warn_undef_var("$len", "addition (+)");
+        return None;
+    };
+    let first = i64::from(*first);
     *pos += 1;
     if first & 0x80 == 0 {
         return Some(first.into());
@@ -186,7 +198,8 @@ fn read_klv_value(data: &PStr, pos: i64, len: i64, tag: Option<&TagInfo>) -> Opt
             match integer_range(&format) {
                 Some((low, high)) if tag.is_some_and(|t| t.has("Min")) && !val.str_eq("") => {
                     // scale according to min/max values
-                    let n = val.to_num();
+                    // (there may be several numbers)
+                    let n = num::numify_warn(&val, "numeric lt (<)").to_num();
                     let (min, max) = limits();
                     if n < low {
                         "n/a".into() // (0x80, 0x8000 and 0x80000000 are error values)
@@ -273,6 +286,10 @@ pub fn parse_misb(et: &mut ExifTool, data: &PStr, table: Table, start: i64) -> b
             None if et.verbose() != 0 || et.unknown() != 0 => {
                 let tag = TagInfo::new(format!("MISB_{key}"));
                 // (byte 4 is 0x02 or 0x03 for a local set)
+                if pos + 4 > end {
+                    warn("substr outside of string\n");
+                    num::warn_undef("pattern match (m//)");
+                }
                 if matches!(substr(data, pos + 4, 1), [2 | 3]) {
                     tag.set_sub_dir(Some(SubDir::table("Image::ExifTool::MISB::Unknown")));
                 }
@@ -366,6 +383,7 @@ mod tests {
             ("8f8f8f0f", Some(31704975), 4),
             ("ffffffffff7f", None, 0),
             ("8080", None, 0),
+            ("", None, 0),
         ];
         for (hex, expected, end) in values {
             let data = bytes(hex);

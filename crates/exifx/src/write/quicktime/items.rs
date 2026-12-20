@@ -12,7 +12,7 @@ use crate::engine::registry::find_code;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::formats::quicktime::convert::get_var_int;
-use crate::formats::quicktime::items::Item;
+use crate::formats::quicktime::items::{warn_unsorted, Item};
 use crate::perl::zlib::{self, Wrap};
 use crate::perl::PStr;
 use crate::psprintf;
@@ -167,6 +167,7 @@ pub fn write_item_info(
 ) -> Option<Vec<Edit>> {
     let raf = et.raf.clone()?;
     let ids: Vec<i64> = et.qt.items.as_ref()?.keys().copied().collect();
+    et.qt.items.iter().for_each(warn_unsorted);
     let mut edits = Vec::new();
     let mut did = HashSet::new();
     let mut tone_map = None; // ID of primary 'tmap' item (tone-mapped image)

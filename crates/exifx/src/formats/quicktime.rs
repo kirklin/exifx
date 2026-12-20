@@ -982,6 +982,7 @@ impl Atoms {
         let mut doc_num: Option<i64> = None;
         let mut lowest = None;
         let items = et.qt.items.get_or_insert_default();
+        items::warn_unsorted(items);
         let primary_refs = items.get(&primary).map(|i| i.refers_to.clone()).unwrap_or_default();
         'items: for (&id, item) in items.iter().rev() {
             for _ in item.association.iter().flatten().filter(|&&prop| prop == index) {

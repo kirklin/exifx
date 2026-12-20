@@ -6,8 +6,9 @@
 //! done. Integers are returned as `i64` so they can be used in calculations
 //! without casts. Reading past the end of the data gives 0.
 
-use crate::perl::num::fmt_g;
-use crate::perl::pstr::substr;
+use crate::perl::num::{self, fmt_g, warn_undef, warn_undef_var};
+use crate::perl::pstr::clip;
+use crate::perl::symtab::warnings_enabled;
 use crate::perl::{warn, PStr, Sv};
 use std::cell::Cell;
 
@@ -217,10 +218,14 @@ pub fn get_double(d: &[u8], pos: impl Pos) -> f64 {
 pub fn get_extended(d: &[u8], pos: impl Pos) -> f64 {
     let p = pos.at();
     let (exp, sig) = if byte_order() == Order::Big { (p, p.saturating_add(2)) } else { (p.saturating_add(2), p) };
-    let (exp, sig) = (get16u(d, exp), get64u(d, sig));
+    extended(get16u(d, exp), get64u(d, sig) as u64 as f64)
+}
+
+/// A floating point number with an exponent of 15 bits and a sign, and a fraction with 64 bits.
+fn extended(exp: i64, sig: f64) -> f64 {
     let sign = if exp & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = (exp & 0x7fff) - 16383 - 63; // (fractional part is 63 bits)
-    sign * (sig as u64 as f64) * 2f64.powf(exp as f64)
+    sign * sig * 2f64.powf(exp as f64)
 }
 
 /// `RoundFloat`: a number rounded to a number of significant digits, as text.
@@ -278,8 +283,11 @@ pub fn get_fixed32u(d: &[u8], pos: impl Pos) -> f64 {
 }
 /// @perl Image::ExifTool::GetFixed64s
 pub fn get_fixed64s(d: &[u8], pos: impl Pos) -> f64 {
-    let v = get64s(d, pos) as f64 / 4294967296.0;
-    // remove insignificant digits
+    fixed64(get64s(d, pos) as f64 / 4294967296.0)
+}
+
+/// Remove insignificant digits.
+fn fixed64(v: f64) -> f64 {
     int(v * 1e10 + if v > 0.0 { 0.5 } else { -0.5 }) / 1e10
 }
 
@@ -434,6 +442,159 @@ impl NumFormat {
     }
 }
 
+// ---- numbers at the end of the data -------------------------------------------
+
+/// If there are more numbers after the end of the data, they are left out. (Their count may be up to
+/// 4 billion in a damaged file, for which ExifTool takes hours.)
+const MAX_MISSING: usize = 1_000_000;
+
+/// Perl stops with an error ("'x' outside of string in unpack") where an unsigned number starts after
+/// the end of the data.
+struct OutsideOfString;
+
+/// An unsigned number, or `None` if some of its bytes are missing.
+fn unsigned_part(d: &[u8], pos: usize, size: usize, get: fn(&[u8], usize) -> i64) -> Result<Option<i64>, OutsideOfString> {
+    match pos.saturating_add(size) {
+        end if end <= d.len() => Ok(Some(get(d, pos))),
+        _ if pos <= d.len() => Ok(None),
+        _ => Err(OutsideOfString),
+    }
+}
+
+/// A signed number, or `None` if some of its bytes are missing.
+fn signed_part(d: &[u8], pos: usize, size: usize, get: fn(&[u8], usize) -> i64) -> Option<i64> {
+    if pos.saturating_add(size) <= d.len() {
+        return Some(get(d, pos));
+    }
+    warn_missing_bytes(d, pos, size);
+    None
+}
+
+/// The warnings of `DoUnpack` for the bytes of a signed number or a floating point number that are
+/// missing. It only gets them one by one if their order has to be changed.
+fn warn_missing_bytes(d: &[u8], pos: usize, size: usize) {
+    let is_outside = |pos: usize| pos > d.len();
+    if SIGNED_ORDER.get() == Order::NATIVE {
+        if is_outside(pos) {
+            warn_outside();
+        }
+        return;
+    }
+    for _ in (0..size).filter(|i| is_outside(pos.saturating_add(*i))) {
+        warn_outside();
+        warn_undef(CONCAT);
+    }
+}
+
+fn warn_outside() {
+    if warnings_enabled() {
+        warn("substr outside of string\n");
+    }
+}
+
+const CONCAT: &str = "concatenation (.) or string";
+
+/// The number for a part of a value that is calculated, with a warning if it is undefined.
+fn defined(part: Option<i64>, name: &str, operation: &str) -> i64 {
+    part.unwrap_or_else(|| {
+        warn_undef_var(name, operation);
+        0
+    })
+}
+
+impl NumFormat {
+    /// What `ReadValue` adds to its list of values for a number whose last bytes are missing. This is
+    /// nothing or an undefined value if the number is read by `unpack`. But if it is calculated,
+    /// undefined parts of it are 0.
+    fn read_incomplete(self, d: &[u8], p: usize, fractions: bool) -> Result<Option<(Sv, Option<PStr>)>, OutsideOfString> {
+        let next = |n: usize| p.saturating_add(n);
+        let ratio = |num: Option<i64>, den: Option<i64>| {
+            // (the denominator isn't there)
+            let fraction = fractions.then(|| {
+                let text = |part: Option<i64>, name| match part {
+                    Some(n) => n.to_string(),
+                    None => {
+                        warn_undef_var(name, CONCAT);
+                        String::new()
+                    }
+                };
+                format!("{}/{}", text(num, "$ratNumer"), text(den, "$ratDenom")).into()
+            });
+            let val = if num.unwrap_or(0) != 0 { "inf" } else { "undef" };
+            Ok(Some((val.into(), fraction)))
+        };
+        let number = |v: f64| Ok(Some((Sv::Num(v), None)));
+        let fixed = |part: Option<i64>| {
+            defined(part, "", "division (/)");
+            number(0.0)
+        };
+        match self {
+            NumFormat::Int8u | NumFormat::Int8s | NumFormat::Int16u | NumFormat::Int16uRev | NumFormat::Int32u
+            | NumFormat::Int32uRev => unsigned_part(d, p, usize::MAX, get8u).map(|_| None),
+            NumFormat::Int16s | NumFormat::Int32s | NumFormat::Float => {
+                warn_missing_bytes(d, p, if self == NumFormat::Int16s { 2 } else { 4 });
+                let is_undefined = p > d.len() && SIGNED_ORDER.get() == Order::NATIVE;
+                Ok(is_undefined.then_some((Sv::Undef, None)))
+            }
+            NumFormat::Double if p > d.len() => {
+                warn_outside();
+                Ok(Some((Sv::Undef, None)))
+            }
+            NumFormat::Double => {
+                if SIGNED_ORDER.get() != Order::NATIVE {
+                    warn_missing_bytes(d, p, 8);
+                }
+                Ok(None)
+            }
+            NumFormat::Int64u => Ok(Some((wide(d, p, false)?, None))),
+            NumFormat::Int64s => Ok(Some((wide(d, p, true)?, None))),
+            NumFormat::Fixed64s => number(fixed64(wide(d, p, true)?.to_num() / 4294967296.0)),
+            NumFormat::Extended => {
+                let (exp, sig) = if byte_order() == Order::Big { (p, next(2)) } else { (next(2), p) };
+                let exp = unsigned_part(d, exp, 2, get16u)?;
+                let sig = wide(d, sig, false)?.to_num();
+                defined(exp, "$exp", "bitwise and (&)");
+                number(extended(defined(exp, "$exp", "bitwise and (&)"), sig))
+            }
+            NumFormat::Rational32u => ratio(unsigned_part(d, p, 2, get16u)?, unsigned_part(d, next(2), 2, get16u)?),
+            NumFormat::Rational64u => ratio(unsigned_part(d, p, 4, get32u)?, unsigned_part(d, next(4), 4, get32u)?),
+            NumFormat::Rational32s => {
+                let num = signed_part(d, p, 2, get16s);
+                ratio(num, signed_part(d, next(2), 2, get16s))
+            }
+            NumFormat::Rational64s => {
+                let num = signed_part(d, p, 4, get32s);
+                ratio(num, signed_part(d, next(4), 4, get32s))
+            }
+            NumFormat::Fixed16u => fixed(unsigned_part(d, p, 2, get16u)?),
+            NumFormat::Fixed32u => fixed(unsigned_part(d, p, 4, get32u)?),
+            NumFormat::Fixed16s => fixed(signed_part(d, p, 2, get16s)),
+            NumFormat::Fixed32s => fixed(signed_part(d, p, 4, get32s)),
+        }
+    }
+}
+
+/// `Get64u` or `Get64s` for a number whose last bytes are missing.
+fn wide(d: &[u8], p: usize, is_signed: bool) -> Result<Sv, OutsideOfString> {
+    let low = p.saturating_add(4);
+    let (hi, lo) = if WIDE_ORDER.get() == Order::Big { (p, low) } else { (low, p) };
+    let hi = if is_signed { signed_part(d, hi, 4, get32s) } else { unsigned_part(d, hi, 4, get32u)? };
+    let lo = unsigned_part(d, lo, 4, get32u)?;
+    // (the result is a floating point number if one of them is undefined)
+    let operand = |part: Option<i64>, name, operation| match part {
+        Some(n) => Sv::Int(n),
+        None => {
+            warn_undef_var(name, operation);
+            Sv::Num(0.0)
+        }
+    };
+    let hi = num::mul(&operand(hi, "$hi", "multiplication (*)"), &(1i64 << 32).into());
+    Ok(match operand(lo, "$lo", "addition (+)") {
+        Sv::Num(lo) => Sv::Num(hi.to_num() + lo),
+        lo => num::add(&hi, &lo),
+    })
+}
+
 /// Result of [`read_value_rat`]: the value and the fractions it was made from.
 pub type ValueRat = (Sv, Option<PStr>);
 
@@ -444,7 +605,7 @@ pub type ValueRat = (Sv, Option<PStr>);
 /// of valid data after `offset`, or `None` for all. Several numbers are joined with
 /// spaces. Returns undef if the data isn't there.
 pub fn read_value(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Sv {
-    read_value_rat(d, offset, format, count, size).0
+    read_value_count(d, offset, format.as_ref(), count.map(|n| n as f64), size)
 }
 
 /// Same as [`read_value`], and also returns rational numbers as "1/2 3/4".
@@ -455,46 +616,31 @@ pub fn read_value_rat(
     count: Option<i64>,
     size: Option<i64>,
 ) -> ValueRat {
-    read_value_count(d, offset, format.as_ref(), count.map(|n| n as f64), size)
+    read_value_count_rat(d, offset, format.as_ref(), count.map(|n| n as f64), size)
 }
 
-/// Same as [`read_value_rat`] for a count that may have a fraction, which is the result of
+/// Same as [`read_value`] for a count that may have a fraction, which is the result of
 /// expressions such as "$size/2" in some tag tables. An incomplete item is read as well if
 /// the data continues after `size`.
 ///
 /// @perl Image::ExifTool::ReadValue
-pub(crate) fn read_value_count(
+pub(crate) fn read_value_count(d: &[u8], offset: i64, format: &[u8], count: Option<f64>, size: Option<i64>) -> Sv {
+    items(d, offset, format, count, size).map_or_else(|v| v, |items| items.join().0)
+}
+
+/// Same as [`read_value_count`], and also returns rational numbers as "1/2 3/4".
+pub(crate) fn read_value_count_rat(
     d: &[u8],
     offset: i64,
     format: &[u8],
     count: Option<f64>,
     size: Option<i64>,
 ) -> ValueRat {
-    let items = match items(d, offset, format, count, size) {
-        Ok(x) => x,
-        Err(v) => return (v, None),
-    };
-    let mut nums = match items {
-        Items::Numbers(n) => n,
-        Items::Bytes(b) => return (Sv::from(b), None),
-    };
-    let Some((first, mut rats)) = nums.next() else { return (Sv::Undef, None) };
-    let Some(second) = nums.next() else { return (first, rats) };
-    // join several numbers with spaces
-    // (the count may be far too large in a damaged file, so don't reserve memory for all of them)
-    let left = nums.left.min(d.len() / nums.len.max(1));
-    let mut out = Vec::with_capacity(4 * left.max(4));
-    first.append_to(&mut out);
-    let mut all = rats.take().map(PStr::into_vec);
-    for (v, r) in std::iter::once(second).chain(nums) {
-        out.push(b' ');
-        v.append_to(&mut out);
-        if let (Some(all), Some(r)) = (&mut all, r) {
-            all.push(b' ');
-            all.extend_from_slice(&r);
-        }
+    match items(d, offset, format, count, size) {
+        Ok(Items::Numbers(n)) => Items::Numbers(Numbers { fractions: true, ..n }).join(),
+        Ok(bytes) => bytes.join(),
+        Err(v) => (v, None),
     }
-    (Sv::from(out), all.map(PStr::from))
 }
 
 /// `ReadValue` in list context.
@@ -512,6 +658,46 @@ enum Items<'a> {
     Bytes(&'a [u8]),
 }
 
+impl Items<'_> {
+    /// Join several numbers with spaces.
+    fn join(self) -> ValueRat {
+        let mut nums = match self {
+            Items::Numbers(n) => n,
+            Items::Bytes(b) => return (Sv::from(b), None),
+        };
+        let Some((first, mut rats)) = nums.next() else { return (Sv::Undef, None) };
+        let Some(second) = nums.next() else { return (first, rats) };
+        // (the count may be far too large in a damaged file, so don't reserve memory for all of them)
+        let left = nums.left.min(nums.data.len() / nums.len.max(1));
+        let mut out = Vec::with_capacity(4 * left.max(4));
+        let mut undefined = Vec::new();
+        let mut count = 1;
+        if first.is_undef() {
+            undefined.push(0);
+        }
+        first.append_to(&mut out);
+        let mut all = rats.take().map(PStr::into_vec);
+        for (v, r) in std::iter::once(second).chain(nums) {
+            if v.is_undef() {
+                undefined.push(count);
+            }
+            count += 1;
+            out.push(b' ');
+            v.append_to(&mut out);
+            if let (Some(all), Some(r)) = (&mut all, r) {
+                all.push(b' ');
+                all.extend_from_slice(&r);
+            }
+        }
+        for i in undefined {
+            // (Perl doesn't look for the element in a longer list)
+            let name = if count <= 1001 { format!("$vals[{i}]") } else { "within @vals".into() };
+            warn_undef_var(&name, "join or string");
+        }
+        (Sv::from(out), all.map(PStr::from))
+    }
+}
+
 /// Iterator over the numbers in binary data.
 struct Numbers<'a> {
     data: &'a [u8],
@@ -519,37 +705,32 @@ struct Numbers<'a> {
     len: usize,
     left: usize,
     format: NumFormat,
+    /// Rational numbers are also returned as fractions
+    fractions: bool,
 }
 
 impl Iterator for Numbers<'_> {
     type Item = (Sv, Option<PStr>);
 
     fn next(&mut self) -> Option<Self::Item> {
-        let end = self.pos.checked_add(self.len)?;
-        if self.left == 0 || end > self.data.len() && !self.is_calculated() {
-            return None;
+        while self.left > 0 {
+            let pos = self.pos;
+            self.pos = pos.checked_add(self.len)?;
+            if self.pos <= self.data.len() {
+                self.left -= 1;
+                return Some(self.format.read(self.data, pos));
+            }
+            if self.left > MAX_MISSING {
+                return None;
+            }
+            self.left -= 1;
+            match self.format.read_incomplete(self.data, pos, self.fractions) {
+                Ok(Some(number)) => return Some(number),
+                Ok(None) => {}
+                Err(OutsideOfString) => self.left = 0,
+            }
         }
-        let v = self.format.read(self.data, self.pos);
-        self.left -= 1;
-        self.pos = end;
-        Some(v)
-    }
-}
-
-impl Numbers<'_> {
-    /// Is there a value for a number with missing bytes? Perl has none for those that are read
-    /// with `unpack`, but it uses 0 for undefined parts of values that are calculated. (It stops
-    /// with an error if an unsigned part starts after the end of the data.)
-    fn is_calculated(&self) -> bool {
-        // (not all callers check the size)
-        let is_long = self.left > 0x10000;
-        match self.format {
-            NumFormat::Rational32s | NumFormat::Rational64s => !is_long,
-            NumFormat::Fixed16s | NumFormat::Fixed32s => !is_long,
-            NumFormat::Rational32u | NumFormat::Rational64u => self.pos + self.len / 2 <= self.data.len(),
-            NumFormat::Fixed16u | NumFormat::Fixed32u => self.pos <= self.data.len(),
-            _ => false,
-        }
+        None
     }
 }
 
@@ -587,12 +768,21 @@ fn items<'a>(
             len: len as usize,
             left: count.max(1.0).ceil() as usize, // (one is read even if count is negative)
             format,
+            fractions: false,
         }),
         None => {
             // handle undef/binary/string (also unsupported unicode/complex)
-            let mut v = substr(d, offset, (count * len as f64) as i64);
+            let is_string = format == b"string";
+            let Some((start, end)) = clip(d.len(), offset, Some((count * len as f64) as i64)) else {
+                warn_outside();
+                if is_string {
+                    warn_undef_var("$vals[0]", "substitution (s///)");
+                }
+                return Err(Sv::Undef);
+            };
+            let mut v = &d[start..end];
             // truncate string at null terminator if necessary
-            if format == b"string" {
+            if is_string {
                 if let Some(i) = v.iter().position(|&b| b == 0) {
                     v = &v[..i];
                 }
@@ -605,6 +795,7 @@ fn items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
 
     #[test]
     fn integers_and_order() {
@@ -670,7 +861,7 @@ mod tests {
         set_order(Order::Big);
         let d = [1, 2, 3, 4, 5];
         let read = |f: &str, count: Option<f64>, size: Option<i64>| {
-            let v = read_value_count(&d, 0, f.as_bytes(), count, size).0;
+            let v = read_value_count(&d, 0, f.as_bytes(), count, size);
             if v.is_undef() { "-".to_string() } else { v.to_text() }
         };
         for (f, count, size, want) in [
@@ -715,6 +906,76 @@ mod tests {
         assert_eq!(read_values(&d, 0, "int16u", Some(9), None).len(), 2);
         assert_eq!(read_values(&d, 0, "undef", None, None).len(), 1);
         assert!(read_value(&d, i64::MAX, "int8u", Some(1), Some(1)).is_undef());
+    }
+
+    /// Results of `ReadValue` in Perl for data that ends too early, with the number of warnings.
+    #[test]
+    fn missing_numbers() {
+        use Order::{Big, Little};
+        let d = [1, 2, 3, 4, 5, 6, 7];
+        let undefined = |name: &str, op: &str| format!("Use of uninitialized value{name} in {op}\n");
+        let concat = |name: &str| undefined(name, "concatenation (.) or string");
+        let outside = || "substr outside of string\n".to_string();
+        let numerator = || (1, concat(" $ratNumer"));
+        let denominator = || (1, concat(" $ratDenom"));
+        for (order, f, pos, count, want, fractions, warnings) in [
+            (
+                Big,
+                "rational32s",
+                3,
+                2,
+                "0.6668827 undef",
+                "1029/1543 /",
+                vec![denominator(), numerator(), (3, concat("")), (3, outside())],
+            ),
+            (
+                Little,
+                "rational32s",
+                3,
+                2,
+                "0.7141268 undef",
+                "1284/1798 /",
+                vec![denominator(), numerator(), (1, outside())],
+            ),
+            (Big, "rational64s", 1, 1, "inf", "33752069/", vec![denominator(), (1, concat("")), (1, outside())]),
+            (
+                Little,
+                "int32s",
+                1,
+                3,
+                "84148994 ",
+                "-",
+                vec![(1, undefined(" $vals[1]", "join or string")), (1, outside())],
+            ),
+            (Big, "int32s", 1, 3, "33752069", "-", vec![(5, concat("")), (5, outside())]),
+            (Big, "int64s", 0, 1, "7.26238597061018e+16", "-", vec![(1, undefined(" $lo", "addition (+)"))]),
+            (Little, "float", 5, 2, "-", "-", vec![(1, outside())]),
+            (Big, "double", 1, 2, "-", "-", vec![(1, concat("")), (2, outside())]),
+            (Little, "double", 1, 2, "-", "-", vec![(1, outside())]),
+            (Little, "fixed32s", 1, 2, "1284.01175 0", "-", vec![(1, undefined("", "division (/)"))]),
+            (Little, "string", 8, 1, "-", "-", vec![(1, undefined(" $vals[0]", "substitution (s///)")), (1, outside())]),
+            (Little, "undef", 8, 1, "-", "-", vec![(1, outside())]),
+            (Little, "undef", 7, 1, "", "-", vec![]),
+        ] {
+            set_order(order);
+            let ((val, rational), given) = collect_warnings(|| read_value_rat(&d, pos, f, Some(count), Some(30)));
+            let text = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+            let given: Vec<String> = given.iter().map(|w| w.to_text().into_owned()).collect();
+            let mut counts: Vec<(usize, String)> = Vec::new();
+            for w in &given {
+                match counts.iter_mut().find(|(_, t)| t == w) {
+                    Some((n, _)) => *n += 1,
+                    None => counts.push((1, w.clone())),
+                }
+            }
+            counts.sort_by(|a, b| a.1.cmp(&b.1));
+            let mut expected = warnings;
+            expected.sort_by(|a, b| a.1.cmp(&b.1));
+            assert_eq!(text(val.defined().map(|v| v.to_text().to_string())), want, "{order:?} {f} {pos}");
+            assert_eq!(text(rational.map(|r| r.to_text().to_string())), fractions, "{order:?} {f} {pos}");
+            assert_eq!(counts, expected, "{order:?} {f} {pos}");
+        }
+        set_order(Big);
     }
 
     /// Results of `ReadValue` in Perl for all formats.

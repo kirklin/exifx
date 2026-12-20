@@ -92,9 +92,10 @@ fn by_bytes<T: Into<Sv>>(a: &[Sv], size: usize, get: impl Fn(&[u8], usize) -> T)
 fn read(a: &[Sv]) -> Sv {
     let (data, format) = (arg(a, 0).data(), arg(a, 2).to_pstr());
     let (count, size) = (arg(a, 3).defined().map(|n| n.to_int()), arg(a, 4).defined().map(|n| n.to_int()));
+    let Some(Sv::Ref(rational)) = a.get(5) else { return read_value(&data, arg(a, 1).to_int(), &format, count, size) };
     let (val, rat) = read_value_rat(&data, arg(a, 1).to_int(), &format, count, size);
-    if let (Some(Sv::Ref(r)), Some(rat)) = (a.get(5), rat) {
-        *r.borrow_mut() = rat.into();
+    if let Some(rat) = rat {
+        *rational.borrow_mut() = rat.into();
     }
     val
 }

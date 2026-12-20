@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WTV.pm`: Windows recorded TV shows.
 
-use crate::engine::binary::{get32s, get32u, get64u_sv, read_value, set_byte_order};
+use crate::engine::binary::{get32s, get32u, read_value, set_byte_order};
 use crate::engine::charset::TextOrder;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
@@ -80,9 +80,8 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             0 | 3 => read_value(&dat, 0, "int32s", Some(1), None), // int32u or boolean32
             1 => et.decode(&dat, "UTF16").into(),                  // string
             6 => unpack1("H*", &dat),                              // GUID
-            // int64u (date/time values use this)
-            4 if dat.len() >= 8 => get64u_sv(&dat, 0),
-            4 => read_value(&dat, 0, "int32u", Some(1), None),
+            // int64u (date/time values use this, and there may be too few bytes)
+            4 => read_value(&dat, 0, "int64u", Some(1), Some(8)),
             _ => dat.clone().into(),
         };
         let is_known = matches!(format, 0 | 1 | 3 | 4 | 6);

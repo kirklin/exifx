@@ -31,6 +31,13 @@ crate::subs! { "Image::ExifTool::Garmin" =>
 
 // @perl Image::ExifTool::Garmin::CRC (not needed)
 
+/// Perl's names of operations, for warnings.
+const NOT_EQUAL: &str = "numeric ne (!=)";
+const BITWISE_AND: &str = "bitwise and (&)";
+const HASH_ELEMENT: &str = "hash element";
+const MATCH: &str = "pattern match (m//)";
+const CONCAT: &str = "concatenation (.) or string";
+
 /// Number of the field with the time stamp in all messages.
 const TIME_STAMP: i64 = 253;
 
@@ -51,7 +58,11 @@ impl BaseType {
     /// Is this the value for invalid data?
     fn is_invalid(&self, val: &Sv) -> bool {
         // (the string representation of NaN depends on the system, so use a numerical test)
-        if self.invalid.str_eq("NaN") { num::use_as_number(val).is_nan() } else { val.str_eq(self.invalid.to_pstr()) }
+        if self.invalid.str_eq("NaN") {
+            num::use_as_number(val, "$val", NOT_EQUAL).is_nan()
+        } else {
+            val.str_eq(self.invalid.to_pstr())
+        }
     }
 
     /// Format for verbose messages.
@@ -201,6 +212,10 @@ impl Reader {
         // been defined as a simple difference from the previous timestamp
         // instead of the lower 5 bits with a wrap-around.  Dumb.  All the
         // resulting bit gymnastics are totally unnecessary:
+        if self.time.is_undef() {
+            // (once for the low bits and once for the high bits)
+            (0..2).for_each(|_| num::warn_undef_var("$timestamp", BITWISE_AND));
+        }
         let time = num::to_uv(&self.time);
         let next = (time & 0xffffffe0) as i64 + offset;
         let low_bits = (time & 0x1f) as i64;
@@ -311,14 +326,30 @@ impl Reader {
     fn data(&mut self, et: &mut ExifTool, message: &Message, local: i64, flags: i64) -> Result<(), String> {
         let data_pos = self.raf.tell();
         let size = message.size;
+        // Perl's warnings if we only know the time stamp from a compressed header
+        let undefined = |name: &str, operations: &[&str]| {
+            if message.number.is_none() {
+                operations.iter().for_each(|op| num::warn_undef_var(name, op));
+            }
+        };
+        undefined("$order", &["string eq", "string eq", MATCH, MATCH]);
         if let Some(order) = message.order {
             set_order(order);
         }
         // (only the first message of each type without the ExtractEmbedded option)
-        if !et.options.extract_embedded.truthy() && !self.done.insert(message.number) {
-            return if self.raf.seek(size, 1) { Ok(()) } else { Err("Seek error".into()) };
+        if !et.options.extract_embedded.truthy() {
+            undefined("$msgNum", &[HASH_ELEMENT]);
+            if !self.done.insert(message.number) {
+                undefined("$num", &["seek"]);
+                return if self.raf.seek(size, 1) { Ok(()) } else { Err("Seek error".into()) };
+            }
+            undefined("$msgNum", &[HASH_ELEMENT]);
         }
+        undefined("$len", &[BITWISE_AND, "read"]);
+        undefined("$msgSize", &["numeric eq (==)"]);
         let data = self.raf.read_exact(size).ok_or("Truncated data message")?;
+        undefined("$msgNum", &[HASH_ELEMENT]);
+        undefined("$msgSize", &[CONCAT]);
         let tag = message.number.and_then(|n| self.main.info(n));
         let sub_table = tag.as_ref().and_then(sub_table);
         let indent = et.indent.len();
@@ -327,7 +358,11 @@ impl Reader {
         let text = if message.number.is_some() { size.to_string() } else { String::new() };
         let text = format!("(local {local}) {compressed}{text}");
         et.verbose_dir_num(tag.map(|t| t.name()).unwrap_or_default(), Sv::Undef, &text.into());
+        if et.verbose() != 0 {
+            undefined("$name", &[CONCAT]);
+        }
         if et.verbose() > 2 {
+            undefined("$msgSize", &["subtraction (-)"]);
             let data = [&[flags as u8], &data[..]].concat();
             et.verbose_dump(&data, DumpOpts { data_pos: self.raf.tell() - size - 1, ..DumpOpts::default() });
         }
@@ -361,6 +396,10 @@ impl Reader {
             }
             _ => return,
         };
+        num::use_as_number(&val, "$val", NOT_EQUAL);
+        if self.time.is_undef() {
+            num::warn_undef_var("$timestamp", NOT_EQUAL);
+        }
         if num::cmp(&self.time, &val).is_some_and(|order| order.is_eq()) {
             return;
         }
@@ -552,6 +591,7 @@ fn camel_case(name: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::collect_warnings;
 
     // (the expected values are from ExifTool)
 
@@ -568,7 +608,11 @@ mod tests {
         assert!(invalid(0, 255.into()) && !invalid(0, "255 255".into()));
         assert!(invalid(0x8f, Sv::Uint(u64::MAX)) && !invalid(0x90, Sv::Uint(u64::MAX)));
         assert!(invalid(0x8e, i64::MAX.into()) && invalid(7, "".into()) && invalid(0x90, 0.into()));
-        assert!(invalid(0x88, f64::NAN.into()) && invalid(0x89, "NaN 1.2".into()));
+        let (_, warnings) = collect_warnings(|| {
+            assert!(invalid(0x88, f64::NAN.into()) && invalid(0x89, "NaN 1.2".into()));
+        });
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].to_text(), "Argument \"NaN 1.2\" isn't numeric in numeric ne (!=)\n");
         assert!(!invalid(0x88, "1 NaN".into()) && !invalid(0x89, 0.into()));
         assert!(BaseType::get(&"3".into()).is_none());
     }

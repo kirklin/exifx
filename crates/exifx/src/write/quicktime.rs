@@ -29,7 +29,7 @@ use crate::engine::table::{get_tag_table, require, sub_dir_table, table, Entry, 
 use crate::engine::tag::{code_from_sv, SubDir, TagId, TagRef};
 use crate::engine::{ExifTool, FxIndexMap};
 use crate::formats::quicktime::convert::{get_lang_code, printable_tag_id, quicktime_format, unpack_lang};
-use crate::formats::quicktime::items::parse_item_prop_assoc;
+use crate::formats::quicktime::items::{parse_item_prop_assoc, warn_unsorted};
 use crate::formats::quicktime::{identify_trailers, sub_dir_base, trim_null, Trailer};
 use crate::perl::{PStr, Sv};
 use crate::write::new_value::NvRef;
@@ -868,7 +868,11 @@ impl Atoms {
     fn is_primary_property(&self, et: &mut ExifTool) -> bool {
         let primary = et.get("PrimaryItem").defined().map(|v| v.to_int());
         let (Some(index), Some(items)) = (self.index, &mut et.qt.items) else { return true };
+        if primary.is_none() {
+            warn_unsorted(items);
+        }
         let primary = primary.or_else(|| items.keys().next().copied()).unwrap_or(0);
+        warn_unsorted(items);
         let primary_refs = items.get(&primary).map(|i| i.refers_to.clone()).unwrap_or_default();
         let dont = pdata!("Image::ExifTool::QuickTime::dontInherit").lookup(&self.tag).map_or(0, |n| n.to_int());
         items.iter().any(|(&id, item)| {

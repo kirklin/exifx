@@ -55,19 +55,27 @@ fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
     [&date[..], &fraction].concat().into()
 }
 
+const DIVISION: &str = "division (/)";
+
 /// Scale values by the last 'SCAL' constants. `val` is a string of values or a list of them.
 ///
 /// @perl Image::ExifTool::GoPro::ScaleValues
 fn scale_values(val: &mut Sv, scale: &Sv) {
     let numbers = |v: &Sv| split_words(&v.to_pstr()).into_iter().map(Sv::from).collect::<Vec<Sv>>();
-    let scale = numbers(scale);
+    let mut scale = numbers(scale);
     if !val.truthy() || scale.is_empty() {
         return;
     }
-    let scaled = |v: &Sv| -> Option<Sv> {
-        let vals = numbers(v);
-        let vals = vals.iter().zip(scale.iter().cycle()).map(|(n, s)| Some(num::div(n, s)?.to_pstr()));
-        Some(vals.collect::<Option<Vec<PStr>>>()?.join(&b' ').into())
+    let mut scaled = |v: &Sv| -> Option<Sv> {
+        let mut vals = numbers(v);
+        for (i, n) in vals.iter_mut().enumerate() {
+            let s = i % scale.len();
+            // (there is only one warning if a constant isn't a number, but one for each value)
+            scale[s] = num::numify_warn(&scale[s], DIVISION);
+            num::numify_warn(n, DIVISION);
+            *n = num::div(n, &scale[s])?;
+        }
+        Some(vals.iter().map(Sv::to_pstr).collect::<Vec<PStr>>().join(&b' ').into())
     };
     let new = match val.as_list() {
         Some(list) if list.len() == 1 => scaled(&list[0]),
@@ -111,6 +119,9 @@ fn process_string(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let mut sub_doc = 0;
     let mut next_doc = |et: &mut ExifTool| {
         sub_doc += 1;
+        if doc.is_undef() {
+            num::warn_undef_var("$docNum", "concatenation (.) or string");
+        }
         et.doc_num = format!("{}-{sub_doc}", doc.to_text()).into();
     };
     for string in &list {
@@ -363,6 +374,10 @@ mod tests {
         assert_eq!(scaled(Sv::list(vec!["1 2 3".into(), "4".into()]), "3"), "0.333333333333333 0.666666666666667 1|1.33333333333333");
         assert_eq!(scaled(Sv::list(vec!["10".into()]), "4"), "2.5");
         assert_eq!(scaled("5".into(), ""), "5");
+        // (there is a warning the first time that a constant isn't a number)
+        let (_, warnings) = collect_warnings(|| assert_eq!(scaled("5 6 7 8 B".into(), "10 2z"), "0.5 3 0.7 4 0"));
+        let warnings: Vec<String> = warnings.iter().map(|w| w.to_text().trim_end().to_string()).collect();
+        assert_eq!(warnings, ["2z", "B"].map(|v| format!("Argument \"{v}\" isn't numeric in division (/)")));
         // large integers stay exact, and only the constants that are used must not be zero
         assert_eq!(scaled("18446744073709551611 5".into(), "1 2 0"), "18446744073709551611 2.5");
         assert_eq!(scaled("1 2".into(), "1 0"), "1 2");

@@ -87,6 +87,13 @@ impl Extent {
     }
 }
 
+/// The warning of Perl when the IDs of the items are sorted and one of them is undefined.
+pub fn warn_unsorted(items: &Items) {
+    if items.len() > 1 && items.contains_key(&NO_ID) {
+        num::numify_warn(&"".into(), "sort");
+    }
+}
+
 /// An item ID in a message.
 fn id_text(id: i64) -> String {
     if id == NO_ID { String::new() } else { id.to_string() }
@@ -357,6 +364,7 @@ pub fn handle_item_info(et: &mut ExifTool) {
         et.path.push("ItemInformation".into());
         let cur_pos = raf.tell();
         et.verbose_dir("Processing items from ItemInformation", Some(ids.len() as i64), None);
+        et.qt.items.iter().for_each(warn_unsorted);
         for id in ids {
             let Some(item) = et.qt.items.as_ref().and_then(|m| m.get(&id)).cloned() else { continue };
             process_item(et, &raf, id, &item);
