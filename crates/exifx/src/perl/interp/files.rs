@@ -2,7 +2,7 @@
 //! Functions for files, directories and processes.
 
 use super::{Interp, Out, Place, Want, R};
-use crate::engine::files::{path, path_bytes};
+use crate::engine::files::{path, path_bytes, rename};
 use crate::engine::out::without_crlf;
 use crate::perl::ast::*;
 use crate::perl::io::{self, FileHandle};
@@ -226,7 +226,7 @@ impl Interp<'_> {
             Func::Rename => {
                 let from = self.string_arg(&args[0], op, false)?;
                 let to = self.string_arg(&args[1], op, false)?;
-                Self::succeeded(std::fs::rename(path(&from), path(&to)))
+                Self::succeeded(rename(&path(&from), &path(&to)))
             }
             Func::Link => {
                 let from = self.string_arg(&args[0], op, false)?;

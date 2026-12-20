@@ -2,7 +2,7 @@
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
 use super::new_value::NvRef;
-use crate::engine::files::{split_file_name, standard_output, Mode};
+use crate::engine::files::{self, split_file_name, standard_output, Mode};
 use crate::engine::table::{require, table};
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
@@ -408,7 +408,12 @@ impl ExifTool {
         let dst = self.encode_file_name(dst);
         // copy file attributes unless we already set them
         if self.get_new_values("FilePermissions").is_empty() {
-            let _ = std::fs::set_permissions(&dst, meta.permissions());
+            #[cfg(unix)]
+            let mode = std::os::unix::fs::MetadataExt::mode(&meta);
+            // (only this one of the attributes of Windows is a part of the mode)
+            #[cfg(not(unix))]
+            let mode = if meta.permissions().readonly() { 0o444 } else { 0o666 };
+            set_permissions(&dst, mode);
         }
         #[cfg(unix)]
         {
@@ -427,7 +432,7 @@ impl ExifTool {
     pub fn rename_file(&mut self, from: &PStr, to: &PStr) -> bool {
         let (from, to) = (self.encode_file_name(from), self.encode_file_name(to));
         for _ in 0..50 {
-            if std::fs::rename(&from, &to).is_ok() {
+            if files::rename(&from, &to).is_ok() {
                 return true;
             }
             if !cfg!(windows) {
@@ -444,7 +449,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::Unlink
     pub fn unlink(&mut self, files: &[PStr]) -> i64 {
-        files.iter().filter(|f| std::fs::remove_file(self.encode_file_name(f)).is_ok()).count() as i64
+        files.iter().filter(|f| files::remove(&self.encode_file_name(f)).is_ok()).count() as i64
     }
 
     /// `$self->IsSameFile($file, $file2)`: are these names for the same file? They can be

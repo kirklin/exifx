@@ -11,6 +11,7 @@
 // @perl File::RandomAccess::BinMode (not needed)
 // @perl File::RandomAccess::Debug (not needed)
 
+use super::files;
 use crate::perl::io::FileHandle;
 use crate::perl::members::static_name;
 use crate::perl::{num, symtab, PStr, Sv};
@@ -32,8 +33,31 @@ enum Source {
     Mem(PStr),
     File(File),
     /// A stream that can't seek: everything read so far is kept.
-    Pipe { from: Box<dyn Read>, eof: bool, meta: Option<Box<Metadata>> },
+    Pipe { from: Box<dyn Read>, eof: bool, meta: Option<Box<Metadata>>, kind: Kind },
     Closed,
+}
+
+/// What a stream belongs to.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Kind {
+    /// `-p $fh`
+    Pipe,
+    /// A device of Windows such as "nul"
+    WindowsDevice,
+    #[default]
+    Other,
+}
+
+impl Kind {
+    fn of(f: &File) -> Kind {
+        if files::is_pipe(f) {
+            Kind::Pipe
+        } else if files::is_windows_device(f) {
+            Kind::WindowsDevice
+        } else {
+            Kind::Other
+        }
+    }
 }
 
 struct Inner {
@@ -81,18 +105,18 @@ impl Raf {
             r.0.borrow_mut().pos = pos;
             r
         } else {
-            let meta = f.metadata().ok();
-            Raf::from_stream(Box::new(f), meta)
+            let (meta, kind) = (f.metadata().ok(), Kind::of(&f));
+            Raf::from_stream(Box::new(f), meta, kind)
         }
     }
 
     /// Read from a stream, keeping its data in memory to allow seeking.
     pub fn from_reader(r: Box<dyn Read>) -> Raf {
-        Raf::from_stream(r, None)
+        Raf::from_stream(r, None, Kind::Other)
     }
 
-    fn from_stream(from: Box<dyn Read>, meta: Option<Metadata>) -> Raf {
-        Raf::make(Source::Pipe { from, eof: false, meta: meta.map(Box::new) })
+    fn from_stream(from: Box<dyn Read>, meta: Option<Metadata>, kind: Kind) -> Raf {
+        Raf::make(Source::Pipe { from, eof: false, meta: meta.map(Box::new), kind })
     }
 
     /// Read from a file that has been opened by Perl code, starting at its current position.
@@ -105,14 +129,15 @@ impl Raf {
 
     /// Read from the standard input. (This is buffered even if it is redirected from a file.)
     pub fn stdin() -> Raf {
-        let meta = crate::engine::files::standard_input().and_then(|f| f.metadata()).ok();
-        Raf::from_stream(Box::new(io::stdin()), meta)
+        let file = files::standard_input().ok();
+        let kind = file.as_ref().map(Kind::of).unwrap_or_default();
+        Raf::from_stream(Box::new(io::stdin()), file.and_then(|f| f.metadata().ok()), kind)
     }
 
     /// Read from the standard input more than once. A file is read again from its start, even if
     /// a part of it was read before.
     pub fn stdin_again() -> Raf {
-        let file = crate::engine::files::standard_input().map(Raf::from_file);
+        let file = files::standard_input().map(Raf::from_file);
         file.ok().filter(|raf| !raf.is_pipe()).unwrap_or_else(Raf::stdin)
     }
 
@@ -316,14 +341,18 @@ impl Raf {
 
     /// Reading from a pipe (`-p $fh`)? This isn't the case for other devices.
     pub fn is_fifo(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileTypeExt;
-            self.metadata().is_some_and(|m| m.file_type().is_fifo())
-        }
-        #[cfg(not(unix))]
-        {
-            self.is_pipe()
+        self.kind() == Kind::Pipe
+    }
+
+    /// Reading from a device of Windows such as "nul", for which there is no [`Raf::metadata`]?
+    pub fn is_windows_device(&self) -> bool {
+        self.kind() == Kind::WindowsDevice
+    }
+
+    fn kind(&self) -> Kind {
+        match self.0.borrow().src {
+            Source::Pipe { kind, .. } => kind,
+            _ => Kind::Other,
         }
     }
 
@@ -550,7 +579,7 @@ impl Inner {
                         d.slice(..n)
                     }
                     Err(e) => {
-                        self.error = Some(crate::engine::files::errno_text(&e));
+                        self.error = Some(files::errno_text(&e));
                         PStr::EMPTY
                     }
                 }

@@ -164,8 +164,9 @@ struct FileInfo {
     uid: i64,
     gid: i64,
     rdev: i64,
-    block_size: i64,
-    blocks: i64,
+    /// (not on Windows)
+    block_size: Option<i64>,
+    blocks: Option<i64>,
     /// Attributes of a Windows file.
     attributes: Option<u32>,
 }
@@ -182,8 +183,8 @@ impl FileInfo {
             uid: m.uid().into(),
             gid: m.gid().into(),
             rdev: m.rdev() as i64,
-            block_size: m.blksize() as i64,
-            blocks: m.blocks() as i64,
+            block_size: Some(m.blksize() as i64),
+            blocks: Some(m.blocks() as i64),
             attributes: None,
         }
     }
@@ -197,7 +198,23 @@ impl FileInfo {
         let attributes = Some(std::os::windows::fs::MetadataExt::file_attributes(m));
         #[cfg(not(windows))]
         let attributes = None;
-        FileInfo { mode, dev: 0, ino: 0, nlink: 1, uid: 0, gid: 0, rdev: 0, block_size: 0, blocks: 0, attributes }
+        FileInfo { mode, attributes, ..FileInfo::windows_device() }
+    }
+
+    /// A device of Windows such as "nul".
+    fn windows_device() -> FileInfo {
+        FileInfo {
+            mode: 0o20000,
+            dev: 0,
+            ino: 0,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            block_size: None,
+            blocks: None,
+            attributes: None,
+        }
     }
 }
 
@@ -631,7 +648,15 @@ impl ExifTool {
         if input.has_zone {
             self.found_tag("ZoneIdentifier", "Exists");
         }
-        let Some(meta) = meta else { return };
+        let Some(meta) = meta else {
+            if raf.is_some_and(Raf::is_windows_device) {
+                for tag in ["FileSize", "FileModifyDate", "FileAccessDate", "FileCreateDate"] {
+                    self.found_tag(tag, 0);
+                }
+                self.system_tags(&FileInfo::windows_device());
+            }
+            return;
+        };
         input.is_dir |= meta.is_dir();
         let (accessed, modified, created) = files::file_times(&meta);
         self.found_tag("FileModifyDate", modified);
@@ -664,17 +689,17 @@ impl ExifTool {
             self.found_tag("FileAttributes", attr);
         }
         for (tag, val) in [
-            ("FileDeviceNumber", info.dev),
-            ("FileInodeNumber", info.ino),
-            ("FileHardLinks", info.nlink),
-            ("FileUserID", info.uid),
-            ("FileGroupID", info.gid),
-            ("FileDeviceID", info.rdev),
+            ("FileDeviceNumber", Some(info.dev)),
+            ("FileInodeNumber", Some(info.ino)),
+            ("FileHardLinks", Some(info.nlink)),
+            ("FileUserID", Some(info.uid)),
+            ("FileGroupID", Some(info.gid)),
+            ("FileDeviceID", Some(info.rdev)),
             ("FileBlockSize", info.block_size),
             ("FileBlockCount", info.blocks),
         ] {
             if sys || self.call.wants(&tag.to_ascii_lowercase()) {
-                self.found_tag(tag, val);
+                self.found_tag(tag, val.map_or_else(|| Sv::str(""), Sv::Int));
             }
         }
     }

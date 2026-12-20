@@ -74,6 +74,93 @@ fn system_text(text: &[u8]) -> std::ffi::OsString {
     std::ffi::OsString::from_wide(&out[..len.max(0) as usize])
 }
 
+/// Functions of Windows that don't work in the same way in the standard library.
+#[cfg(windows)]
+mod windows {
+    use super::{path, path_bytes, windows_long_path};
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        fn DeleteFileW(file: *const u16) -> i32;
+        fn GetFileType(file: RawHandle) -> u32;
+    }
+
+    fn wide(p: &Path) -> Vec<u16> {
+        path(&windows_long_path(&path_bytes(p))).as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    fn check(result: i32) -> io::Result<()> {
+        if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+        const MOVEFILE_REPLACE_EXISTING: u32 = 1;
+        const MOVEFILE_COPY_ALLOWED: u32 = 2;
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: both names end with 0
+        check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) })
+    }
+
+    pub fn remove(file: &Path) -> io::Result<()> {
+        let file = wide(file);
+        // SAFETY: the name ends with 0
+        check(unsafe { DeleteFileW(file.as_ptr()) })
+    }
+
+    /// Is this a device such as "nul", or a pipe?
+    pub fn is_type(file: &File, pipe: bool) -> bool {
+        const FILE_TYPE_CHAR: u32 = 2;
+        const FILE_TYPE_PIPE: u32 = 3;
+        // SAFETY: the handle is valid
+        let kind = unsafe { GetFileType(file.as_raw_handle()) };
+        kind == if pipe { FILE_TYPE_PIPE } else { FILE_TYPE_CHAR }
+    }
+}
+
+/// Rename a file. An existing file is replaced, unless it is protected on Windows (which the standard library
+/// ignores).
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::rename(from, to);
+    #[cfg(not(windows))]
+    std::fs::rename(from, to)
+}
+
+/// Delete a file, unless it is protected on Windows (which the standard library ignores).
+pub fn remove(file: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::remove(file);
+    #[cfg(not(windows))]
+    std::fs::remove_file(file)
+}
+
+/// `-p $file`: is this a pipe?
+pub fn is_pipe(file: &File) -> bool {
+    #[cfg(unix)]
+    return file.metadata().is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type()));
+    #[cfg(windows)]
+    return windows::is_type(file, true);
+    #[cfg(not(any(unix, windows)))]
+    file.metadata().is_ok_and(|m| !m.is_file())
+}
+
+/// Is this a device of Windows such as "nul"? The standard library can't give information about it.
+pub fn is_windows_device(file: &File) -> bool {
+    #[cfg(windows)]
+    return windows::is_type(file, false);
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 /// Warn about a file name with a NUL character, which ends the name for the system. `op` is the
 /// name of the test in Perl: "ftis" for `-e`, "ftfile" for `-f`, "ftdir" for `-d`, "ftlink" for `-l`.
 /// (There is no warning if it is the last character.)
@@ -536,14 +623,15 @@ impl ExifTool {
     /// @perl Image::ExifTool::Exists
     pub fn exists(&mut self, name: &PStr, writing: bool) -> bool {
         let p = self.encode_file_name(name);
+        let is_device = || cfg!(windows) && File::open(&p).is_ok_and(|f| is_windows_device(&f));
         check_name(name, "ftis");
         if writing {
             check_name(name, "ftlink");
             // (named pipes already exist, but we pretend that they don't
             //  so we will be able to write them)
-            return (p.exists() || p.is_symlink()) && !is_fifo(&p);
+            return (p.exists() || p.is_symlink() || is_device()) && !is_fifo(&p);
         }
-        p.exists()
+        p.exists() || is_device()
     }
 
     /// `$self->IsDirectory($file)`
