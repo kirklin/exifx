@@ -447,7 +447,7 @@ impl ExifTool {
     pub fn get_new_value_list(&mut self, nv: &NvRef) -> Vec<Sv> {
         let mut vals = self.raw_values(nv);
         // remove duplicates if requested
-        if vals.len() > 1 && self.options.get("NoDups").is_some_and(|v| v.truthy()) {
+        if vals.len() > 1 && self.option("NoDups").truthy() {
             let mut seen = FxHashSet::default();
             vals.retain(|v| seen.insert(v.to_pstr()));
         }

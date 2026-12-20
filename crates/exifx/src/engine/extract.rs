@@ -532,12 +532,7 @@ impl ExifTool {
     /// `Cwd::abs_path($file)`: path without symbolic links. The file itself doesn't have to
     /// exist.
     fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
-        let path = self.encode_file_name(file);
-        let full = std::fs::canonicalize(&path).ok().or_else(|| {
-            let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(".".as_ref());
-            Some(std::fs::canonicalize(dir).ok()?.join(path.file_name()?))
-        })?;
-        let name = files::path_bytes(&full);
+        let name = files::real_path(&files::path_bytes(&self.encode_file_name(file)))?;
         // return forward slashes
         if cfg!(windows) {
             return Some(name.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect::<Vec<u8>>().into());

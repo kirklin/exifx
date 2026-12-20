@@ -232,7 +232,11 @@ impl ExifTool {
             self.error(message("Error creating", new));
             return false;
         };
-        let result = std::io::copy(&mut input, &mut output);
+        let result = match std::io::copy(&mut input, &mut output) {
+            // (there is nothing to read in a directory)
+            Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => Ok(0),
+            result => result,
+        };
         drop((input, output));
         if result.is_err() {
             self.unlink(std::slice::from_ref(new)); // erase bad output file
@@ -489,13 +493,14 @@ fn hard_link(file: &PStr, new: &PStr) -> bool {
 /// `symlink($file, $new)`. The error is a warning.
 #[cfg(unix)]
 fn sym_link(file: &PStr, new: &PStr) -> Result<(), PStr> {
-    use crate::engine::files::path;
+    use crate::engine::files::{path, real_path};
     // path to linked file must be relative to the directory of the link, but this one is
     // relative to the current directory, so convert it to an absolute path
     // if using a relative directory and the link isn't in the current directory
     let mut target = path(file);
     if !file.starts_with(b"/") && new.contains(&b'/') {
-        target = target.canonicalize().map_err(|_| "Error in Cwd::abs_path when creating symlink")?;
+        let full = real_path(file).ok_or("Error in Cwd::abs_path when creating symlink")?;
+        target = path(&full);
     }
     std::os::unix::fs::symlink(target, path(new))
         .map_err(|_| [b"Error creating symbolic link '", &new[..], b"'"].concat().into())

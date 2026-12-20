@@ -128,3 +128,41 @@ n='abc
 m='a
 b.jpg'; cp $IMAGES/Canon.jpg "$m"; exiftool -w .txt -make "$m"; echo $?
 exiftool -directory=x "$m"; echo $?; exiftool -filename=c.jpg "x/$m"; echo $?; ls . x
+
+### json-argument-with-line-break
+# (only the first line is read as JSON, the others are part of the file name)
+e() { exiftool "$@"; echo $?; }
+e '@JSON:{"a":1,
+"b":2}'
+e -j '@JSON:{"a":1}
+{"b":2}'
+e -csv '@JSON:{"a":1}
+x' '@JSON:{"b":1}'
+e -s -G1 '@JSON:{"XMP:Title":"t","List":[1,2],"Struct":{"a":1}}' -struct
+e '@JSON:'
+e '@JSON:[1]'
+
+### standard-input-again
+# (a file is read from the position of the last command, but from its start when it is needed again)
+{ cat $IMAGES/Canon.jpg; head -c 100000 /dev/zero; cat $IMAGES/Nikon.jpg; } >x
+e() { exiftool "$@" <x; echo $?; }
+e -make -filetype - -
+e -make -filetype - -execute -make -filetype -
+e -make -if '$make' - -
+e -s -make - -execute '-Title<Make' - >out
+exiftool -title -make out
+wc -c <out
+{ cat x; } | exiftool -s -make - -execute '-Title<Make' - >out2
+wc -c <out2
+e '-Title<Make' - >out3
+exiftool -title -make out3
+
+### absolute-paths
+mkdir -p d/sub; cp $IMAGES/Writer.jpg d/a.jpg; ln -s d e; ln -s ../nofile d/l; ln -s d/a.jpg f.jpg; ln -s loop loop
+ln -s "$PWD/d/sub/../a.jpg" g.jpg
+p='${filepath;s(.*/(work|perl|exifx|[^/]*)(?=/(d|e|f|g|l|nofile)))()}'
+exiftool -p "$p" d/a.jpg e/a.jpg e/../d/./a.jpg f.jpg g.jpg d//a.jpg d/sub/..//a.jpg
+printf 'SourceFile,Title\ne/a.jpg,x\nd/l,y\nnofile,z\nnodir/a,z\nnodir/,z\nloop,z\n' >x.csv
+exiftool -v2 -csv=x.csv g.jpg | sed "s(full path: '.*/\(d/\)*(full path: '\1(" | sort
+exiftool -title -s3 d/a.jpg
+exiftool -v3 -o new.mie nodir/ | grep Path

@@ -320,3 +320,39 @@ exiftool -csv=x.csv -overwrite_original lc LC2; echo $?; exiftool -s -artist lc 
 exiftool -v3 -o a.jpg '-*rReduction=' $IMAGES/Writer.jpg
 exiftool -v3 -o b.jpg '-Flicker?eduction^=' $IMAGES/Writer.jpg
 exiftool -v3 -o c.jpg -FlickerReduction= '-FujiFilm:*rReduction=' $IMAGES/Writer.jpg
+
+### csv-import-exclude-wildcards
+# (wildcards in a name without a group also match the groups of the column)
+printf 'SourceFile,EXIF:Artist,XMP:Title,XMP-dc:Creator,Comment\na.jpg,artist,title,creator,comment\n' >x.csv
+for i in '--e*' '--xmp?title' '--*:*' '--x*r' '--*m*' '--XMP:t*' '--all:c*' '--exif:all' '--all'; do
+  exiftool -q -csv=x.csv "$i" -o out.jpg -srcfile $IMAGES/Writer.jpg a.jpg
+  echo "$i $?"
+  [ -f out.jpg ] && exiftool -G1 -s -artist -title -creator -comment out.jpg && mv out.jpg "x$i.jpg"
+done
+
+### write-without-duplicates
+cp $IMAGES/XMP.jpg a.jpg
+exiftool -api nodups -xmp:subject=a -xmp:subject=b -xmp:subject=a -iptc:keywords=x -iptc:keywords=x -v2 a.jpg
+exiftool -a -G1 -subject -keywords a.jpg
+exiftool -api NODUPS=1 -tagsfromfile @ -all:all $IMAGES/IPTC.jpg -o b.jpg
+exiftool -a -G1 -s --system:all b.jpg
+
+### write-related-tags-messages
+e() { exiftool -v2 "$@" -o out.xmp | grep 'Writing Composite'; rm -f out.xmp; }
+e $IMAGES/GPS.jpg
+e -tagsfromfile $IMAGES/Canon.jpg -all
+e '-SubSecDateTimeOriginal=2020:01:02 03:04:05.6-07:00' '-GPSPosition=1 2' -Composite:GPSLatitude=1
+e -use MWG -MWG:Creator=c -MWG:Keywords=k '-MWG:CreateDate=2020:01:02 03:04:05' -MWG:Location=l
+
+### write-name-of-missing-directory
+# (the directory is created for the new name, and is then moved into itself)
+e() { exiftool "$@"; echo $?; ls -R; }
+e -filename=new.jpg nodir/
+e -v2 '-filename=%f%-c_n.%e' nodir2/
+e -directory=other nodir3/
+
+### write-other-type-messages
+e() { exiftool "$@"; echo $?; ls; }
+e -o new.jpg $IMAGES/MIE.mie $IMAGES/PDF.pdf $IMAGES/PNG.png
+e -o new.png -q -q $IMAGES/MIE.mie $IMAGES/PDF.pdf
+e -o new.jpg -title=x

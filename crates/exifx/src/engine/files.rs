@@ -58,6 +58,73 @@ pub fn path_bytes(p: &Path) -> PStr {
     }
 }
 
+/// `Cwd::abs_path($file)`: absolute path of a file without symbolic links. The file itself
+/// doesn't have to exist, unless there is a slash after its name.
+#[cfg(unix)]
+pub fn real_path(file: &[u8]) -> Option<PStr> {
+    let mut full = match file.first() {
+        Some(b'/') => Vec::new(),
+        _ => path_bytes(&std::env::current_dir().ok()?).into_vec(),
+    };
+    let mut rest = file.to_vec();
+    let mut links = 0;
+    loop {
+        // remove the next part from the path
+        let slash = rest.iter().position(|&b| b == b'/');
+        let left = slash.map(|i| rest.split_off(i + 1));
+        let name = rest.strip_suffix(b"/").unwrap_or(&rest);
+        match name {
+            b"" | b"." => {}
+            b".." => full.truncate(full.iter().rposition(|&b| b == b'/').unwrap_or(0)),
+            name => {
+                let parent = full.len();
+                full.push(b'/');
+                full.extend_from_slice(name);
+                match std::fs::read_link(path(&full)) {
+                    Ok(target) => {
+                        links += 1;
+                        if links > 32 {
+                            return None;
+                        }
+                        // continue with the path in the link
+                        let target = path_bytes(&target);
+                        full.truncate(if target.starts_with(b"/") { 0 } else { parent });
+                        rest = match left {
+                            Some(left) => [&target[..], b"/", &left].concat(),
+                            None => target.into_vec(),
+                        };
+                        continue;
+                    }
+                    Err(_) => match std::fs::symlink_metadata(path(&full)) {
+                        Err(e) if left.is_some() || e.kind() != io::ErrorKind::NotFound => return None,
+                        _ => {}
+                    },
+                }
+            }
+        }
+        match left {
+            Some(left) => rest = left,
+            None => break,
+        }
+    }
+    if full.is_empty() {
+        full.push(b'/');
+    }
+    Some(full.into())
+}
+
+/// `Cwd::abs_path($file)`: absolute path of a file without symbolic links. The file itself
+/// doesn't have to exist.
+#[cfg(not(unix))]
+pub fn real_path(file: &[u8]) -> Option<PStr> {
+    let file = if file.is_empty() { ".".into() } else { path(file) };
+    let full = file.canonicalize().ok().or_else(|| {
+        let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(".".as_ref());
+        Some(dir.canonicalize().ok()?.join(file.file_name()?))
+    });
+    full.map(|p| path_bytes(&p))
+}
+
 /// The text of an error as Perl shows it for `$!` ("No such file or directory").
 pub fn errno_text(e: &io::Error) -> String {
     #[cfg(unix)]
@@ -357,6 +424,26 @@ fn is_fifo(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn real_paths() {
+        let base = std::env::current_dir().unwrap();
+        let real = |s: &str| real_path(s.as_bytes()).map(|p| p.to_text().into_owned());
+        let inside = |s: &str| Some(format!("{}{s}", base.display()));
+        // (results of Cwd::abs_path)
+        assert_eq!(real(""), inside(""));
+        assert_eq!(real("."), inside(""));
+        assert_eq!(real("src//engine/../lib.rs"), inside("/src/lib.rs"));
+        assert_eq!(real("src/"), inside("/src"));
+        assert_eq!(real("no such file"), inside("/no such file"));
+        assert_eq!(real("src/./missing"), inside("/src/missing"));
+        assert_eq!(real("missing/"), None);
+        assert_eq!(real("missing/a"), None);
+        assert_eq!(real("src/lib.rs/a"), None);
+        assert_eq!(real("//usr//lib/.."), Some("/usr".into()));
+        assert_eq!(real("/.."), Some("/".into()));
+    }
 
     #[test]
     fn split_names() {

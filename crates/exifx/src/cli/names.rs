@@ -4,7 +4,7 @@
 
 use super::bytes::{cat, is_word, number, split_digits};
 use super::state::{Binary, Command};
-use crate::engine::files::{path, path_bytes};
+use crate::engine::files::real_path;
 use crate::engine::ExifTool;
 use crate::perl::PStr;
 
@@ -255,13 +255,7 @@ pub fn abs_path(file: &PStr) -> Option<PStr> {
     if *file == "*" {
         return None; // (this name stands for all files in a database)
     }
-    let p = if file.is_empty() { ".".into() } else { path(file) };
-    let abs = p.canonicalize().ok().or_else(|| {
-        let name = p.file_name()?;
-        let dir = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-        Some(dir.canonicalize().ok()?.join(name))
-    });
-    abs.map(|p| clean_filename(path_bytes(&p)))
+    real_path(file).map(clean_filename)
 }
 
 impl Command {

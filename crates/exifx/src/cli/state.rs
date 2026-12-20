@@ -638,9 +638,10 @@ impl Command {
     /// @perl main::Infile
     pub fn infile(&mut self, file: &PStr, buffer_stdin: bool) -> Source {
         if *file == "-" && (buffer_stdin || self.stdin.is_some()) {
-            let raf = self.stdin.get_or_insert_with(Raf::stdin);
-            raf.seek(0, 0); // rewind
-            return raf.clone().into();
+            if let Some(raf) = &self.stdin {
+                raf.seek(0, 0); // rewind
+            }
+            return self.stdin.get_or_insert_with(Raf::stdin_again).clone().into();
         }
         file.into()
     }

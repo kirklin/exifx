@@ -99,6 +99,13 @@ impl Raf {
         Raf::from_stream(Box::new(io::stdin()), meta)
     }
 
+    /// Read from the standard input more than once. A file is read again from its start, even if
+    /// a part of it was read before.
+    pub fn stdin_again() -> Raf {
+        let file = crate::engine::files::standard_input().map(Raf::from_file);
+        file.ok().filter(|raf| !raf.is_pipe()).unwrap_or_else(Raf::stdin)
+    }
+
     /// Read up to `n` bytes. The result is shorter at the end of the file, and
     /// empty if nothing could be read or `n` is negative.
     ///

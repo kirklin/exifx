@@ -796,10 +796,10 @@ fn absolute(path: &PStr, base: Option<&Sv>) -> Sv {
 
 fn real_path(a: &[Sv]) -> Sv {
     let name = if a.is_empty() { PStr::from(".") } else { text(a, 0) };
-    match std::fs::canonicalize(crate::engine::files::path(&name)) {
-        Ok(p) => crate::engine::files::path_bytes(&p).into(),
-        Err(e) => {
-            super::io::set_error(&e);
+    match crate::engine::files::real_path(&name) {
+        Some(p) => p.into(),
+        None => {
+            super::io::set_error(&std::io::Error::last_os_error());
             Sv::Undef
         }
     }
