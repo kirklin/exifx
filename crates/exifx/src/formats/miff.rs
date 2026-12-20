@@ -190,10 +190,12 @@ mod tests {
 
     #[test]
     fn header() {
-        // (values from the original)
+        // (values from Perl)
         assert_eq!(entries("a=1 b==2 c=3= :"), (["a:1", "b=:2", "c:3="].map(String::from).to_vec(), true));
         assert_eq!(entries("{x y} a={b c }} d=e"), (["a:b c }", "d:e"].map(String::from).to_vec(), true));
         assert_eq!(entries("{x} y} a={b} c} d"), (["a:b} c".into()].to_vec(), false));
         assert_eq!(entries("=a b=c"), (vec![], false));
+        assert_eq!(entries("a={b {c} d} e=f"), (["e:f".into()].to_vec(), true));
+        assert_eq!(entries("a=b} c={d}"), (["a:b}".into()].to_vec(), true));
     }
 }

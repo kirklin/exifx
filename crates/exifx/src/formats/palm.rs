@@ -35,18 +35,12 @@ fn process_exth(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
         let parms = Parms { data_pos: dir.data_pos, index: Some(index), ..Parms::at(&data, pos + 8, size - 8) };
         if let Some(key) = et.handle_tag_with(table, tag, Sv::Undef, parms) {
-            // recode text if necessary
-            let val = match et.raw_value(&key) {
-                Sv::Array(list) => {
-                    // (the other items of the list are done already)
-                    let last = list.borrow_mut().pop().unwrap_or_default();
-                    let last = et.decode(&last.to_pstr(), &encoding);
-                    list.borrow_mut().push(last.into());
-                    Sv::Array(list)
-                }
-                val => et.decode(&val.to_pstr(), &encoding).into(),
-            };
-            et.value.insert(key, val);
+            // recode text if necessary (this doesn't change the second and later items of a list,
+            // because the value is a reference then)
+            if let Sv::Str(val) = et.raw_value(&key) {
+                let val = et.decode(&val, &encoding);
+                et.value.insert(key, val.into());
+            }
         }
         pos += size;
         index += 1;

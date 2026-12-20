@@ -507,6 +507,7 @@ mod tests {
     #[test]
     #[ignore = "regular expressions aren't implemented yet"]
     fn dates() {
+        // (values from Perl)
         let bad = "Invalid date/time format";
         for (val, want) in [
             ("2020:12:31 23:59:59", ""),

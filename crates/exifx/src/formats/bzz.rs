@@ -10,8 +10,17 @@ use crate::perl::PStr;
 crate::subs! { "Image::ExifTool::BZZ" =>
 }
 
+/// Number of characters whose frequencies are counted
+///
+/// @perl Image::ExifTool::BZZ::FREQMAX
 const FREQMAX: usize = 4;
+/// Number of contexts that depend on the previous character
+///
+/// @perl Image::ExifTool::BZZ::CTXIDS
 const CTXIDS: usize = 3;
+/// Largest block in KB
+///
+/// @perl Image::ExifTool::BZZ::MAXBLOCK
 const MAXBLOCK: i64 = 4096;
 
 /// Adaptive binary arithmetic decoder (the "ZP-Coder").
@@ -43,7 +52,7 @@ fn table(node: crate::data::Node) -> Vec<i64> {
 }
 
 impl<'a> Bzz<'a> {
-    /// @perl Image::ExifTool::BZZ::Init
+    /// @perl Image::ExifTool::BZZ::new, Image::ExifTool::BZZ::Init
     fn new(data: &'a [u8]) -> Bzz<'a> {
         // create machine independent ffz table
         let ffzt = std::array::from_fn(|i| i64::from((i as u8).leading_ones()));
