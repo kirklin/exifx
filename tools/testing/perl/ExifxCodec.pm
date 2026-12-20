@@ -19,6 +19,8 @@ defined $ENV{EXIFX_CODEC} and -x $ENV{EXIFX_CODEC} or die "The program in EXIFX_
 # Returns: the result, or undef if there was an error
 sub run {
     my ($data, @args) = @_;
+    # (these functions are written in C, so Perl has no name for the argument)
+    defined $data or $data = '', warn "Use of uninitialized value in subroutine entry\n";
     local $SIG{PIPE} = 'IGNORE';
     # (the program reads all of its input before it writes anything)
     my $pid = open2(my $from, my $to, $ENV{EXIFX_CODEC}, @args);

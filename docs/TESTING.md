@@ -11,6 +11,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask synth` | all tags found in files that are generated from the tag tables |
+| `cargo xtask random` | all tags found in audio and video files with random parts and values, and what is written to them |
 | `cargo xtask damage` | all tags found in damaged files; also finds crashes, hangs and excessive use of memory |
 | `cargo xtask photos` | all tags found in photos of real cameras, which aren't part of the repository |
 | `cargo xtask upstream` | the test scripts of ExifTool, which then run exifx |
@@ -260,6 +261,27 @@ files. The scripts `formats.pl`, `documents.pl`, `archives.pl` (with a module fo
 directories whose names start with `more-`): other versions of a format, unusual structures, and
 typical errors. The files are only made again if one of these scripts changes.
 
+## Random audio and video files: `random`
+
+These formats are made of parts that contain other parts, in any order and number, and what a value means often
+depends on another part of the file. `tools/testing/random.pl` makes files with a valid structure, but
+with random parts and values, and now and then an error. The modules in `random/` know the structure of
+MP3, FLAC, Ogg, APE, AIFF, AVI, WAV, WebP, MOV, MP4, HEIC, JPEG 2000, JPEG XL, Matroska, ASF, MXF,
+transport streams and others. Each file has a number, and is the same each time.
+
+```sh
+cargo xtask random                         # 60 files of each format
+cargo xtask random -p mov -c 1000          # more of one format
+cargo xtask random --first 5001            # other files
+cargo xtask random -p mkv --verbose        # also compare the output of -v3
+cargo xtask random --write                 # what is written to them
+```
+
+The report is the same as that of `synth`. `cargo xtask conform -c` tests a few files of each format with
+the command line. A new kind of record in one of these formats is best added to the module for the
+format: a function in it that returns the data, with `pick` for one of several values, `num` for a number with
+some bits and `chance` for something that only happens in a part of the files.
+
 ## Damaged files: `damage`
 
 This test makes copies of the test images and of the generated files with errors that are always
@@ -345,10 +367,11 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
   only go to standard error.
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
-  "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`. exifx
-  gives the tags that it has found.
-- **Endless loops.** ExifTool never ends if the records of `ARDroneTelemetry` have a length of 0 (with `-b`).
-  exifx stops loops in the code of tag tables after 3 million rounds, with a warning.
+  "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, or "Illegal
+  division by zero" if one of the scale factors of a GoPro record is 0. exifx gives the tags that it has found.
+- **Endless loops.** ExifTool never ends if the records of `ARDroneTelemetry` have a length of 0 (with `-b`), or if
+  the list of markers in the `jbrd` box of a JPEG XL file has no end. exifx stops loops in the code of tag
+  tables after 3 million rounds, with a warning, and other loops at the end of the data.
 - **Endless nesting.** If directories, structures or lists contain themselves or are nested thousands
   of times, ExifTool goes on until there is no memory left. exifx gives a warning after 1000 levels (200 for
   some formats such as PDF, about 100 if it is used as a library with a small stack, and 100 for files in

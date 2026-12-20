@@ -23,6 +23,8 @@ mod ledger;
 #[cfg(unix)]
 mod photos;
 #[cfg(unix)]
+mod random;
+#[cfg(unix)]
 mod session;
 #[cfg(unix)]
 mod synth;
@@ -48,6 +50,7 @@ Tasks:
   write     compare written files, and the output for combinations of options
   synth     compare the tags found in files that are generated from the tag tables
   damage    compare the tags found in damaged files, and look for crashes
+  random    compare the tags found in files with random content
   photos    compare the tags found in photos of real cameras
   api       compare the functions of the library with those of the Perl module
   geolocation
@@ -85,6 +88,7 @@ fn run(task: &str, args: &[String]) -> bool {
         "synth" => synth::main(args),
         "damage" => damage::main(args),
         "photos" => photos::main(args),
+        "random" => random::main(args),
         "api" => api::main(args),
         "geolocation" => geolocation::main(args),
         "upstream" => upstream::main(args),
