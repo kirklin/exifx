@@ -4,8 +4,6 @@
 use super::fixup::FixupRef;
 pub use super::new_value::TagsById;
 use crate::data::Node;
-use crate::engine::extract::Source;
-use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::value::ValueType;
@@ -67,22 +65,6 @@ pub enum Dest {
 }
 
 impl ExifTool {
-    /// `$self->SetNewValuesFromFile($file, @tags)`: copy tags from another file. Returns
-    /// the information that was set, with an Error or Warning if something went wrong.
-    ///
-    /// @perl Image::ExifTool::SetNewValuesFromFile
-    pub fn set_new_values_from_file(&mut self, src: impl Into<Source>, tags: &[SetArg]) -> Info {
-        let _ = (src.into(), tags);
-        Info::new() // TODO(port)
-    }
-
-    /// `$self->SetNewValuesFromFile($exifTool, @tags)`: copy tags that were read with another
-    /// object. Returns the same as [`ExifTool::set_new_values_from_file`].
-    pub fn set_new_values_from(&mut self, src: &mut ExifTool, tags: &[SetArg]) -> Info {
-        let _ = (src, tags);
-        Info::new() // TODO(port)
-    }
-
     /// `$self->SetAlternateFile($group, $file)`: file for the tags of a family 8 group
     /// ("File1"). The name may contain tag names with a leading "$". Without a name, the
     /// file is no longer used. False if the group name isn't valid.

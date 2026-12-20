@@ -7,6 +7,7 @@
 
 pub mod binary;
 pub mod canon_raw;
+pub mod copy_tags;
 pub mod directory;
 pub mod exif;
 pub mod files;
