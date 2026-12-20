@@ -53,7 +53,8 @@ sub order {
     return $order;
 }
 
-my $small;    # half of the random bytes are less than this, if there is a value
+my $small;       # half of the random bytes are less than this, if there is a value
+my $turn = 0;    # number of the values that decide about others
 
 # Bytes that are often zero
 sub bytes {
@@ -184,6 +185,30 @@ sub definitions {
     return map { my $id = $_; map [ $id, $_ ], ref $$table{$id} eq 'ARRAY' ? @{$$table{$id}} : $$table{$id} } @ids;
 }
 
+# Give the tags of a table that decide whether there are others one of the values that these need
+# Inputs: 0) table, 1) data, 2) position of the table, 3) number of the value
+sub decide {
+    my ($table, $data, $start, $turn) = @_;
+    my %values;
+    foreach (definitions($table)) {
+        my $condition = $$_[1]{Condition} || '';
+        $values{$1}{$2} = 1 while $condition =~ /\$\$self\{(\w+)\} == (\d+)/g;
+    }
+    foreach (definitions($table)) {
+        my ($id, $info) = @$_;
+        my $pos = $start + int $id;
+        my $subdir = $$info{SubDirectory};
+        $data = decide(Image::ExifTool::GetTagTable($$subdir{TagTable}), $data, $pos, $turn)
+            if $subdir and $$subdir{TagTable} and not $$subdir{Start};
+        my ($name) = ($$info{RawConv} || '') =~ /^\$\$self\{(\w+)\} = \$val/ or next;
+        my @values = sort { $a <=> $b } keys %{$values{$name}} or next;
+        my $mask = $$info{Mask} || 0xff;
+        my $val = $values[$turn % @values] * ($mask & -$mask);    # (move it to the bits of the mask)
+        substr($data, $pos, 1) = chr(ord(substr $data, $pos, 1) & ~$mask & 0xff | $val & $mask) if $pos < length $data;
+    }
+    return $data;
+}
+
 # Random data that is long enough for all tags of a table, and for the tables in it
 # Inputs: 0) table (or undef), 1) code of pack for offsets
 sub nikon_section {
@@ -191,6 +216,7 @@ sub nikon_section {
     return bytes(20 + int rand 100) unless $table;
     my @tags = definitions($table);
     my $data = bytes(int($tags[-1][0]) * Image::ExifTool::FormatSize($$table{FORMAT} || 'int8u') + 40);
+    $data = decide($table, $data, 0, $turn) if $small;
     my %inside;
     foreach (@tags) {
         my ($id, $info) = @$_;
@@ -201,7 +227,7 @@ sub nikon_section {
         # (which one of these tables is used depends on the firmware)
         my @sections = map nikon_section(Image::ExifTool::GetTagTable($_), $offset), @{$inside{$id}};
         substr($data, $id, 4) = pack $offset, length $data;
-        $data .= (sort { length $b <=> length $a } @sections)[0];
+        $data .= $small ? $sections[$turn % @sections] : (sort { length $b <=> length $a } @sections)[0];
     }
     return $data;
 }
@@ -318,10 +344,11 @@ foreach my $order ('MM', 'II') {
     foreach my $variant (nikon_variants()) {
         my ($tag, $info, $table, $version, $firmware, $model) = @$variant;
         my ($name) = $$info{SubDirectory}{TagTable} =~ /::ShotInfo(D4S|D700|D7000|D800|Z6III|Z9)$/ or next;
-        foreach (1 .. 3) {
+        foreach (1 .. 4) {
             my $data = nikon_info($info, $table, $version, 0, $name eq 'D4S' ? '1.10' : $firmware);
             my ($last) = sort { $b <=> $a } grep /^\d+$/, keys %$table;
             $data .= bytes($last + 40 - length $data) if $last + 40 > length $data;
+            $data = decide($table, $data, 0, $turn++);
             push @cameras, [ 'NIKON CORPORATION', $model || "NIKON $name", nikon_note('MM', @offsets,
                 [ $tag, 'undef', encrypt($data, $$info{SubDirectory}{DecryptStart} || 0, $serial, $count) ]) ];
         }
@@ -1104,15 +1131,16 @@ foreach my $order ('II', 'MM') {
     {
         my ($version, $n) = @$_;
         push @cameras, [ 'Canon', 'Canon EOS 60D', canon_note([ 0x4001, 'short', $version,
-            map { rand() < 0.2 ? 0 : int rand 65536 } 2 .. $n ]) ];
+            map { $_ == 587 ? 5000 : rand() < 0.2 ? 0 : int rand 65536 } 2 .. $n ]) ];
     }
     # sizes of the camera information of compact cameras, and firmware versions in it
     push @cameras, map { my $n = $_; [ 'Canon', 'Canon PowerShot A5', canon_note([ 0x0d, 'long', map { int rand 300 }
         1 .. $n ]) ] } 71, 72, 85, 86, 93, 94, 96, 104, 138, 148, 156, 162, 167, 171, 264, 420;
     push @cameras, map { [ 'Canon', "Canon $_", canon_note([ 0x0d, 'undef', at(bytes(1700), 0x5c1, "1.0.3\0") ]) ] }
         'EOS 5DS', 'EOS 5DS R', 'EOS 9000D';
-    push @cameras, [ 'Canon', 'Canon PowerShot G7', canon_note([ 0x12, 'short', 9, 9, map { int rand 500 } 3 .. 36 ]) ],
-        [ 'Canon', 'Canon PowerShot G7', canon_note([ 0x12, 'short', 9, 9, map { int rand 500 } 3 .. 30 ]) ];
+    # (information about the focus with exactly 36 numbers is special)
+    push @cameras, map { [ 'Canon', 'Canon PowerShot G7', canon_note([ 0x12, 'short', 9, 9, 3072, 2304,
+        map { int rand 500 } 5 .. $_ ]) ] } 30, 36;
     foreach my $lens ('EF100mm f/2.8L Macro IS USM', 'EF50mm f/1.8') {
         push @cameras, map { [ 'Canon', 'Canon EOS R6', canon_note([ 0x95, 'string', "$lens\0" ],
             [ 0x4019, 'undef', bytes(12, 0) . $_ . bytes(10) ]) ] } "\0\0\5", "\0\1\2", "\0\0\0", "\xff\xff\xff";

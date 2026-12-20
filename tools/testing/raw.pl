@@ -305,6 +305,12 @@ foreach my $size (0 .. 9, 13, 32, 100) {
         };
     }
 }
+foreach my $model ('EOS D30', 'EOS 10D', 'PowerShot G3') {
+    put 'crw_serial_' . lc($model =~ tr/ /_/r) . '.crw', sub {    # (the meaning of a number depends on the model)
+        ciff('II', 'CCDR', [ 0x300a, [ [ 0x080a, "Canon\0Canon $model\0" ], [ 0x180b, pack 'V', 0x01230045 ],
+            [ 0x580b, pack 'V2', 0x01230045, 0 ] ] ]);
+    };
+}
 put 'ciff.jpg', sub { jpeg([ 0xe0, ciff('II', 'JPGM', (ciff_records('II'))[0 .. 11]) ], [ 0xe1, "Exif\0\0" . tiff('MM', [ 0x10f, 'string', "Canon\0" ]) ]) };
 put 'ciff_big_endian.jpg', sub { jpeg([ 0xe0, ciff('MM', 'JPGM', (ciff_records('MM'))[0, 3, 4]) ]) };
 put 'ciff_bad.jpg', sub { jpeg([ 0xe0, substr ciff('II', 'JPGM', (ciff_records('II'))[0]), 0, 80 ]) };
@@ -340,6 +346,11 @@ put 'vrd_dr4_and_vrd.vrd', sub { vrd_with_dr4(image('CanonVRD.dr4'), [ 0xffff00f
 put 'vrd_empty.vrd', sub { vrd() };
 put 'vrd_empty_blocks.vrd', sub { vrd([ 0xffff00f4, '' ], [ 0xffff00f5, '' ], [ 0xffff00f6, '' ], [ 0xffff00f7, '' ]) };
 put 'vrd_records.vrd', sub { my $e = vrd_edit(); vrd([ 0xffff00f4, $e . pack('N', 5) . 'more ' . pack('N', 0) ]) };
+put 'vrd_version2_long.vrd', sub {    # (the record with the newest tags, which are at its end)
+    my $e = vrd_edit();
+    my $n = unpack 'N', $e;
+    vrd([ 0xffff00f4, pack('N', $n + 400) . substr($e, 4, $n) . pack('n*', (0) x 136, 1 .. 64) . substr($e, 4 + $n) ]);
+};
 put 'vrd_records_bad.vrd', sub { my $e = vrd_edit(); vrd([ 0xffff00f4, $e . pack('N', 500) . 'more' ]) };
 put 'vrd_records_cut.vrd', sub { my $e = vrd_edit(); vrd([ 0xffff00f4, $e . 'mo' ]) };
 put 'vrd_ihl_bad.vrd', sub { vrd([ 0xffff00f5, ihl(5, 'abcd') . 'x' x 60 ]) };

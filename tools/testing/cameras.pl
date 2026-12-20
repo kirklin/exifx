@@ -446,7 +446,9 @@ sub protobuf {
         'LN:33 more text that makes this long enough';
     foreach ([ text => "\0" x 16 . "$long\0\0AFLOG 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\0" ], [ short => "\0" x 8 ],
         [ ifd => ifd('II', 100, [ [ 0xb020, 2, "Standard\0" ], [ 0xb041, 3, 1 ] ]) . "\0\0$long" ],
-        [ other => ifd('MM', 100, [ [ 0xb041, 3, 1 ] ]) . $long ])
+        [ other => ifd('MM', 100, [ [ 0xb041, 3, 1 ] ]) . $long ],
+        [ codes => "\0" x 16 . "BC:12345IP1A Temp:-5 Temp:Clbt:31 Capt:22;VR Enable C:1 FWVer:1.07\0" .
+            "BC:7 and a second text that is long enough\0Temp:warm and a third text that is long enough\0" ])
     {
         put("Sony_pic_$$_[0].jpg", exif_jpeg('II', [ [ 0x10f, 2, "SONY\0" ], [ 0x110, 2, "DSC-H200\0" ] ],
             [ @date, [ 0x927c, 7, "SONY PIC\0\0\0\0$$_[1]" ] ]));
@@ -477,6 +479,11 @@ sub protobuf {
                 return "SONY DSC \0\0\0" . ifd('II', $_[0] + 12, [ [ $id, 7, $data ] ]) } ] ]));
         }
     }
+
+    # enciphered data whose first byte isn't known
+    put('Sony_enciphered_unknown.jpg', exif_jpeg('II', [ [ 0x10f, 2, "SONY\0" ], [ 0x110, 2, "ILCE-99\0" ] ], [ @date,
+        [ 0x927c, 7, sub { return "SONY DSC \0\0\0" . ifd('II', $_[0] + 12, [ map { [ $_, 7, "\x03" . bytes(300, $_) ] }
+            0x2010, 0x9050, 0x9400 .. 0x9407, 0x940a .. 0x940e, 0x9416 ]) } ] ]));
 
     # positions of faces: they have 32 or 37 bytes each
     foreach ([ 0x48, 0x20 ], [ 0x5e, 0x25 ]) {
@@ -516,6 +523,7 @@ sub protobuf {
             my ($id, $size, $shift) = @$_;
             $dir .= pack 'v2', $id, $start + length($data) + ($shift || 0);
             $data .= bytes($size, $id);
+            substr($data, 6 - $size, 2) = "\x08\0" if $id == 2;    # (number of faces)
         }
         return pack('v2', scalar @blocks, $start + length($data) + $add) . $dir . $data;
     };
