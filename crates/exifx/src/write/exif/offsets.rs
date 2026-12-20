@@ -188,7 +188,8 @@ impl IfdWriter<'_> {
             }
             format = f;
         }
-        let val = read_value(&new.value, 0, &format, Some(count), Some(size));
+        // (the count isn't known if an existing value is kept that was going to be edited)
+        let val = read_value(&new.value, 0, &format, Some(count).filter(|n| *n != 0), Some(size));
         // let the RawConv store the (possibly converted) data member
         match tag.raw_conv() {
             Some(Conv::Code(code)) => {

@@ -297,3 +297,9 @@ exiftool -v3 a.jpg | grep -v 'File.*Date'
 exiftool -o b.jpg -Artist=x a.jpg
 exiftool -o c.jpg -v2 -FujiFilm:Sharpness='Normal' a.jpg
 exiftool -o d.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
+
+### make-not-replaced
+# (maker notes are written for the existing make and model if the new values aren't used)
+exiftool -Make-=x -Model-=x -o a/ $IMAGES/Canon1DmkIII.jpg $IMAGES/CanonRaw.cr2 $IMAGES/Kodak.jpg $IMAGES/Minolta.mrw
+exiftool -Make-=x -Model-=x -o a/ $IMAGES/OlympusE1.jpg $IMAGES/Panasonic.rw2 $IMAGES/SigmaDP2.x3f $IMAGES/Sony.jpg
+exiftool -wm c -Make=y -Model=z -o b/ $IMAGES/GE.jpg $IMAGES/JVC.jpg $IMAGES/Minolta.jpg $IMAGES/Ricoh.jpg
