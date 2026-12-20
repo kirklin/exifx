@@ -9,6 +9,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::dirs::TagLookup;
 use crate::engine::table::get_tag_table;
 use crate::engine::tag::{same_tag, TagId, TagRef};
+use crate::formats::mwg;
 use crate::outf;
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
@@ -278,14 +279,13 @@ impl IfdWriter<'_> {
         let mut val = None;
         // format for the entry if it isn't the same as the format of the conversion
         let mut ifd_format = None;
-        // (no table has a special function to decide if a value is overwritten)
         if new.action == Action::Add {
             // don't create new entry unless requested
             if let Some(nv) = &new_value {
                 if !nv.is_creating() {
                     return false;
                 }
-                new.overwriting = self.et.is_overwriting(nv, None) != 0;
+                (new.overwriting, val) = self.is_overwriting(tag, nv, None);
             } else {
                 if self.cross_deleted.contains(&new.id) {
                     return false; // don't create if cross deleting
@@ -311,8 +311,10 @@ impl IfdWriter<'_> {
             // read value
             old_val = if old.value.len() as i64 >= old.size { old.read_value() } else { Sv::Str(PStr::EMPTY) };
             ifd_format = self.set_write_format(old, new, tag);
-            let known = Some(&old_val).filter(|v| v.is_defined());
-            new.overwriting = new_value.as_ref().is_some_and(|nv| self.et.is_overwriting(nv, known) != 0);
+            if let Some(nv) = &new_value {
+                let known = Some(&old_val).filter(|v| v.is_defined());
+                (new.overwriting, val) = self.is_overwriting(tag, nv, known);
+            }
         }
         let outcome = if new.overwriting {
             self.convert_value(ifd, new, tag, new_value.as_ref(), &old_val, val)
@@ -331,6 +333,16 @@ impl IfdWriter<'_> {
             }
         }
         true
+    }
+
+    /// Does the new value replace the old one? A tag may have its own function for this, which
+    /// also returns the new value. (Only the MWG module sets one, for EXIF:Artist.)
+    fn is_overwriting(&mut self, tag: &TagRef, nv: &NvRef, old: Option<&Sv>) -> (bool, Option<Sv>) {
+        if tag.flag("IsOverwriting") {
+            let val = mwg::overwrite_string_list(self.et, nv, old);
+            return (val.is_some(), val.and_then(Sv::defined));
+        }
+        (self.et.is_overwriting(nv, old) != 0, None)
     }
 
     /// Determine the format to write a new value of an existing tag. Returns the format for

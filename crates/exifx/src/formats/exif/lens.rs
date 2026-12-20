@@ -262,7 +262,8 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
     let max_aperture = TagNumber::if_true(arg(a, 5)).or_else(|| TagNumber::if_true(arg(a, 6)));
     let focal_length = TagNumber::if_true(arg(a, 4));
     let mut focal_range = (arg(a, 7).clone(), arg(a, 8).clone());
-    if let Some(c) = rx!(r"^(\d+)(?: (?:to )?(\d+))?$").captures(&arg(a, 10).to_pstr()) {
+    let range = arg(a, 10).to_pstr();
+    if let Some(c) = rx!(r"^(\d+)(?: (?:to )?(\d+))?$").captures(&range).filter(|_| range.truthy()) {
         let long = Sv::from(c.pstr(2));
         focal_range = (c.pstr(1).into(), if long.truthy() { long } else { c.pstr(1).into() });
     }

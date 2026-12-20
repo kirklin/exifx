@@ -12,6 +12,7 @@ use super::writer::SetOpts;
 use crate::data::Node;
 use crate::engine::info::is_same_id;
 use crate::engine::lookup::{find_tags, tag_exists};
+use crate::engine::methods::value_type;
 use crate::engine::registry::load_writer;
 use crate::engine::shortcuts;
 use crate::engine::table::{get_tag_table, table};
@@ -1276,6 +1277,56 @@ impl ExifTool {
         let error = if truthy(error.clone()).is_some() && self.verbose() == 0 { None } else { error };
         Outcome { count, error, is_quiet: true }
     }
+}
+
+/// The options of a call in Perl code: `Type => 'PrintConv', Replace => 1`.
+fn options_of(args: &[Sv]) -> SetOpts {
+    let mut opts = SetOpts::default();
+    for pair in args.chunks(2) {
+        let [key, rest @ ..] = pair else { continue };
+        let val = rest.first().cloned().unwrap_or_default();
+        let number = val.is_defined().then(|| val.to_int());
+        match &*key.to_text() {
+            "Type" => opts.ty = value_type(&val),
+            "AddValue" => opts.add_value = val.to_int(),
+            "DelValue" => opts.del_value = val.to_int(),
+            "Group" => opts.group = val.is_defined().then(|| val.to_pstr()),
+            "Replace" => opts.replace = number,
+            "Protected" => opts.protected = val.to_int(),
+            "EditOnly" => opts.edit_only = val.truthy(),
+            "EditGroup" => opts.edit_group = val.truthy(),
+            "Shift" => opts.shift = number,
+            "NoFlat" => opts.no_flat = val.truthy(),
+            "NoShortcut" => opts.no_shortcut = val.truthy(),
+            "ProtectSaved" => opts.protect_saved = number,
+            "IgnorePermanent" => opts.ignore_permanent = val.truthy(),
+            _ => (),
+        }
+    }
+    opts
+}
+
+/// `$self->SetNewValue($tag, $value, %options)` in Perl code: the number of tags and the error
+/// message, or only the number and a warning if the caller doesn't take the message.
+fn call(et: &mut ExifTool, args: &[Sv], wants_error: bool) -> (i64, Option<PStr>) {
+    let Some(tag) = args.get(1).filter(|t| t.is_defined()).map(Sv::to_pstr) else {
+        et.clear_new_values();
+        return (1, None);
+    };
+    let value = args.get(2).cloned().unwrap_or_default();
+    let opts = options_of(args.get(3..).unwrap_or_default());
+    if wants_error {
+        et.set_new_value(tag, value, &opts)
+    } else {
+        (et.set_new_value_or_warn(tag, value, &opts), None)
+    }
+}
+
+crate::subs! { "Image::ExifTool" =>
+    Ctx SetNewValue = (|et, a| call(et, a, false).0.into(), |et, a| {
+        let (count, error) = call(et, a, true);
+        vec![count.into(), error.into()]
+    });
 }
 
 /// Names separated by spaces.

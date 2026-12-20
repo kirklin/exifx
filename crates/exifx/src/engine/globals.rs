@@ -8,6 +8,7 @@
 use super::tag::{GroupsRef, SubDir, TagId, TagRef};
 use super::table::Table;
 use crate::data::Node;
+use crate::perl::symtab::{self, Glob};
 use crate::perl::{HashRef, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -38,8 +39,6 @@ pub struct Globals {
     pub system_time_res: i64,
     /// `$static_vars{OverrideFileDescription}`: descriptions by file extension.
     pub file_descriptions: FxHashMap<PStr, &'static str>,
-    /// `$evalWarning`
-    pub eval_warning: Option<PStr>,
     /// `%Image::ExifTool::UserDefined`: table name => tag definitions.
     pub user_defined: Option<HashRef>,
     /// `%Image::ExifTool::UserDefined::FileTypes`
@@ -63,6 +62,8 @@ pub struct Globals {
 
 thread_local! {
     static GLOBALS: RefCell<Globals> = RefCell::default();
+    /// `$Image::ExifTool::evalWarning`, which may also be set by the code of a tag table.
+    static EVAL_WARNING: Rc<Glob> = symtab::glob(b"Image::ExifTool::evalWarning");
 }
 
 /// Access the global state.
@@ -72,12 +73,12 @@ pub fn with<R>(f: impl FnOnce(&mut Globals) -> R) -> R {
 
 /// `SetWarning`: remember a warning issued while evaluating an expression.
 pub fn set_warning(msg: Option<PStr>) {
-    with(|g| g.eval_warning = msg);
+    EVAL_WARNING.with(|w| w.set(msg));
 }
 
 /// `GetWarning`
 pub fn get_warning() -> Option<PStr> {
-    with(|g| g.eval_warning.clone())
+    EVAL_WARNING.with(|w| w.get()).defined().map(|v| v.to_pstr())
 }
 
 /// `CleanWarning`: a warning without " at FILE line N." and trailing space. Uses

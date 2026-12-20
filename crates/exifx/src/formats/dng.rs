@@ -700,7 +700,8 @@ impl MakerNotes {
             et.hdump(data_pos + dir_start, ifd, &format!("{} header", info.name()), None, 0, None);
         }
         let mut fix = 0;
-        if sub.base.is_none() {
+        // (Hasselblad has a base of 0)
+        if !sub.base.as_ref().is_some_and(|b| b.src.truthy()) {
             // adjust base offset for current maker note position
             fix = data_pos + dir_start - original_pos;
             notes.base = Some(notes.base() + fix);

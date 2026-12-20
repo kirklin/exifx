@@ -261,10 +261,12 @@ pub fn convert_fraction(val: &Sv) -> Sv {
     let text = val.to_pstr();
     let Some(c) = rx!(r"([-+]?\d+)/(\d+)").captures(&text) else { return val.clone() };
     let (n, d) = (Sv::from(c.pstr(1)), Sv::from(c.pstr(2)));
-    match num::div(&n, &d) {
-        Some(v) => v,
-        None if n.truthy() => "inf".into(),
-        None => "undef".into(),
+    if d.truthy() {
+        divide(&n, &d) // (this fails for "1/00")
+    } else if n.truthy() {
+        "inf".into()
+    } else {
+        "undef".into()
     }
 }
 

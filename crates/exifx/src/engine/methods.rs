@@ -287,7 +287,8 @@ fn file_types(a: &[Sv]) -> FileTypes {
 
 // ---- tags and groups --------------------------------------------------------------------
 
-fn value_type(v: &Sv) -> Option<ValueType> {
+/// Name of a conversion, as in `Type => 'PrintConv'`.
+pub(crate) fn value_type(v: &Sv) -> Option<ValueType> {
     Some(match &*v.to_text() {
         "PrintConv" => ValueType::PrintConv,
         "ValueConv" => ValueType::ValueConv,
