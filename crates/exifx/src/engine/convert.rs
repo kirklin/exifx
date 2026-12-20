@@ -2,6 +2,7 @@
 //! Conversions shared by many formats: dates, times, sizes and names.
 
 use super::ExifTool;
+use crate::perl::time::{gmtime, localtime};
 use crate::perl::{HashRef, PStr, Sv};
 
 pub use super::table::{make_description, make_tag_name};
@@ -107,6 +108,23 @@ pub fn valid_tag_name(name: &[u8]) -> bool {
 pub fn convert_time_span(val: &Sv, mult: Option<f64>) -> Sv {
     let _ = mult;
     val.clone() // TODO(port)
+}
+
+/// `GetTimeZone(\@localtime, \@gmtime)`: difference between local time and UTC in minutes at a
+/// Unix time.
+///
+/// @perl Image::ExifTool::GetTimeZone
+pub fn get_time_zone(time: i64) -> i64 {
+    let (local, utc) = (localtime(time), gmtime(time));
+    let minutes = local.hour * 60 + local.min - (utc.hour * 60 + utc.min);
+    // adjust for the one day difference
+    // (accounting for the case where one date wraps to the first of the next month)
+    let days = match local.mday - utc.mday {
+        diff @ -1..=1 => diff,
+        _ if local.mday == 1 => 1,
+        _ => -1,
+    };
+    minutes + days * 24 * 60
 }
 
 /// `TimeZoneString($minutes)`: "+HH:MM"

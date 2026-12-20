@@ -451,6 +451,11 @@ impl From<&PStr> for Sv {
         Sv::Str(v.clone())
     }
 }
+impl From<&Sv> for Sv {
+    fn from(v: &Sv) -> Sv {
+        v.clone()
+    }
+}
 impl From<Vec<u8>> for Sv {
     fn from(v: Vec<u8>) -> Sv {
         Sv::Str(v.into())

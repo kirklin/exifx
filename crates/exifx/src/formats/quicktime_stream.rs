@@ -1,21 +1,126 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `QuickTimeStream.pl`.
+//! Metadata embedded in the media data of videos (`QuickTimeStream.pl`): mostly GPS positions
+//! and the readings of other sensors with the time of the sample.
+//!
+//! | Module | Contents |
+//! |---|---|
+//! | [`samples`] | samples of a track: where they are, and what they contain |
+//! | [`text`] | metadata in subtitles, and NMEA sentences |
+//! | [`free_gps`] | "freeGPS " blocks of Novatek and many other dashcams |
+//! | [`boxes`] | other formats, in samples or boxes |
+//! | [`trailers`] | trailers after the last box, and the TomTom and Insta360 formats |
+//! | [`scan`] | search for metadata that no track refers to |
+//!
+//! Set the API option "Debug" to get a GPSType tag for each "freeGPS " block.
 
-use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::Table;
+pub mod boxes;
+pub mod free_gps;
+pub mod samples;
+pub mod scan;
+pub mod text;
+pub mod trailers;
+
+pub use free_gps::process_free_gps;
+pub use samples::{parse_tag, process_samples, save_meta_keys};
+pub use scan::scan_media_data;
+pub use trailers::{process_insta360, process_kenwood_trailer, process_riff_trailer};
+
+use crate::engine::convert::{convert_unix_time, get_time_zone};
+use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
-use crate::perl::PStr;
+use crate::perl::Sv;
 
 crate::subs! { "Image::ExifTool::QuickTime" =>
+    Process Process_3gf = boxes::process_3gf;
+    Process Process_gdat = boxes::process_gdat;
+    Process Process_gps0 = boxes::process_gps0;
+    Process Process_gsen = boxes::process_gsen;
+    Process Process_mebx = samples::process_mebx;
+    Process Process_nbmt = boxes::process_nbmt;
+    Process Process_text = |et, dir, table| text::process_text_dir(et, dir, table, false);
+    Process Process_tx3g = text::process_tx3g;
+    Process Process360Fly = boxes::process_360fly;
+    Process ProcessCAMM = boxes::process_camm;
+    Process ProcessFMAS = boxes::process_fmas;
     Process ProcessFreeGPS = process_free_gps;
+    Process ProcessGarminGPS = boxes::process_garmin_gps;
+    Process ProcessGPSLog = text::process_gps_log;
+    Process ProcessInsta360 = |et, dir, _| process_insta360(et, Some(dir));
+    Process ProcessKenwood = boxes::process_kenwood;
+    Process ProcessTTAD = trailers::process_ttad;
+    Process ProcessWolfbox = boxes::process_wolfbox;
 }
 
-/// Process "freeGPS " data blocks (also called for M2TS files).
+/// knots --> km/h
+const KNOTS_TO_KPH: f64 = 1.852;
+/// m/s --> km/h
+const MPS_TO_KPH: f64 = 3.6;
+/// mph --> km/h
+const MPH_TO_KPH: f64 = 1.60934;
+
+/// The table for all tags of this module that don't have their own one.
+fn stream_table() -> Table {
+    table("QuickTime::Stream")
+}
+
+/// Warn that there is more to find with the ExtractEmbedded option.
+fn ee_warn(et: &mut ExifTool) {
+    et.warn_minor("The ExtractEmbedded option may find more tags in the media data", 3);
+}
+
+/// We found some tags for this sample, so set document number and save timing information.
 ///
-/// @perl Image::ExifTool::QuickTime::ProcessFreeGPS
-pub fn process_free_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    let _ = (et, dir, table);
-    0 // TODO(port)
+/// @perl Image::ExifTool::QuickTime::FoundSomething
+fn found_something(et: &mut ExifTool, table: Table, time: &Sv, duration: &Sv) {
+    et.next_doc();
+    if time.is_defined() {
+        et.handle_tag(table, "SampleTime", time.clone());
+    }
+    if duration.is_defined() {
+        et.handle_tag(table, "SampleDuration", duration.clone());
+    }
+}
+
+/// Approximate GPSDateTime value from sample time (in seconds) and CreateDate. `is_utc` is set
+/// if CreateDate is UTC. If the member "CreateDateAtEnd" is set, then the duration of the video
+/// is subtracted.
+///
+/// @perl Image::ExifTool::QuickTime::SetGPSDateTime
+fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Sv, is_utc: bool) {
+    let created = et.raw_value("CreateDate");
+    if time.is_undef() || !created.truthy() {
+        return;
+    }
+    // adjust sample time to seconds since the epoch
+    let mut time = time.to_num() + created.to_num();
+    if et.flag("CreateDateAtEnd") {
+        // adjust if CreateDate is at end of video
+        let (scale, duration) = (et.raw_value("TimeScale"), et.raw_value("Duration"));
+        if !scale.truthy() || !duration.truthy() {
+            return;
+        }
+        time -= duration.to_num() / scale.to_num();
+        et.warn_minor("Approximating GPSDateTime as CreateDate - Duration + SampleTime", 1);
+    } else {
+        et.warn_minor("Approximating GPSDateTime as CreateDate + SampleTime", 1);
+    }
+    // (allow QuickTimeUTC=0 to override the default)
+    if !et.options.quick_time_utc.clone().defined().map_or(is_utc, |v| v.truthy()) {
+        let offset = match et.get("tzOff").defined() {
+            Some(v) => v.to_int(), // use previously calculated offset
+            None => {
+                // adjust to UTC, assuming time is local
+                let v = get_time_zone(created.to_int()) * 60;
+                et.set("tzOff", v);
+                v
+            }
+        };
+        time -= offset as f64; // shift from local time to UTC
+    }
+    et.set_group0 = Some("Composite".into());
+    let date = [&convert_unix_time(&time.into(), false, Some(3))[..], b"Z"].concat();
+    et.handle_tag(table, "GPSDateTime", date);
+    et.set_group0 = None;
 }
 
 /// Convert a latitude or longitude from DDDMM.MMMM format to decimal degrees.
@@ -27,54 +132,12 @@ pub fn convert_lat_lon(val: f64) -> f64 {
     deg + (val - deg * 100.0) / 60.0
 }
 
-/// Remember what is needed to find the samples of a track from an atom of its sample table.
-///
-/// @perl Image::ExifTool::QuickTime::ParseTag
-pub fn parse_tag(et: &mut ExifTool, tag: &PStr, data: &PStr) {
-    let _ = (et, tag, data); // TODO(port)
+/// `$val * ($ref eq 'S' ? -1 : 1)`
+fn signed(val: f64, negative: bool) -> Sv {
+    Sv::Num(if negative { -val } else { val })
 }
 
-/// Remember the keys of timed metadata from the sample description of a track.
-///
-/// @perl Image::ExifTool::QuickTime::SaveMetaKeys
-pub fn save_meta_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) {
-    let _ = (et, dir, table); // TODO(port)
-}
-
-/// Process the samples of a track, at the end of its sample table.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessSamples
-pub fn process_samples(et: &mut ExifTool) {
-    let _ = et; // TODO(port)
-}
-
-/// Process the RIFF trailer written by Auto-Vox dashcams.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessRIFFTrailer
-pub fn process_riff_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    let _ = (et, dir, table);
-    0 // TODO(port)
-}
-
-/// Process the trailer written by Kenwood dashcams.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessKenwoodTrailer
-pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    let _ = (et, dir, table);
-    0 // TODO(port)
-}
-
-/// Process the trailer of Insta360 files.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessInsta360
-pub fn process_insta360(et: &mut ExifTool, dir: Option<&mut DirInfo>) -> i64 {
-    let _ = (et, dir);
-    0 // TODO(port)
-}
-
-/// Search the media data for metadata that isn't in any track.
-///
-/// @perl Image::ExifTool::QuickTime::ScanMediaData
-pub fn scan_media_data(et: &mut ExifTool) {
-    let _ = et; // TODO(port)
+/// Values separated by spaces: `"@vals"`
+fn join(vals: &[Sv]) -> Vec<u8> {
+    vals.iter().map(Sv::to_pstr).collect::<Vec<_>>().join(&b' ')
 }
