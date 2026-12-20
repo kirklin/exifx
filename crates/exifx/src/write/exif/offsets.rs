@@ -196,10 +196,12 @@ impl IfdWriter<'_> {
                 let _ = self.et.call_conv(&code, val);
             }
             Some(Conv::Expr(expr)) => {
-                let mut vars = Vars::val(val);
+                let mut vars = Vars::et();
+                vars.set("self", Sv::Et);
+                vars.set("val", val);
                 vars.set("tag", tag.name());
                 vars.set("tagInfo", tag.clone());
-                let _ = self.et.eval_expr(&expr, &mut vars);
+                let _ = self.et.run_expr(&expr, &mut vars);
             }
             _ => self.et.set(name.to_text().as_ref(), val),
         }

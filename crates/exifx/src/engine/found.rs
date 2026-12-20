@@ -435,7 +435,7 @@ impl ExifTool {
             if let Some(e) = &sub.start {
                 let mut vars = Vars::new();
                 vars.set("valuePtr", 0);
-                let off = self.eval_int(e, &mut vars);
+                let off = self.run_int(e, &mut vars);
                 start = Some(start.unwrap_or(0) + off);
                 len = Some(len.unwrap_or(0) - off);
             }

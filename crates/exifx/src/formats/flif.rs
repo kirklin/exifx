@@ -255,7 +255,7 @@ fn rewrite_chunk(
         et.error(format!("Error inflating FLIF {tag} chunk"));
         return Ok(false);
     };
-    let start = sub.start.as_ref().filter(|_| !data.is_empty()).map(|e| et.eval_int(e, &mut Vars::new()));
+    let start = sub.start.as_ref().filter(|_| !data.is_empty()).map(|e| et.run_int(e, &mut Vars::et()));
     let mut dir = DirInfo {
         dir_name: Some(info.name()),
         data_pt: Some(data),

@@ -136,11 +136,11 @@ pub(crate) fn value_count(format: Option<&PStr>, count: Option<i64>, size: i64) 
 /// `not defined $$subdir{Validate} or eval $$subdir{Validate}`: is the data valid?
 pub(crate) fn is_valid(et: &mut ExifTool, sub: &SubDir, data: &PStr, start: i64, size: i64) -> bool {
     let Some(e) = &sub.validate else { return true };
-    let mut vars = Vars::new();
+    let mut vars = Vars::et();
     vars.set_ref("dirData", Sv::Str(data.clone()));
     vars.set("subdirStart", start);
     vars.set("size", size);
-    et.eval_expr(e, &mut vars).is_ok_and(|v| v.truthy())
+    et.run_expr(e, &mut vars).is_ok_and(|v| v.truthy())
 }
 
 /// Process a directory of a raw file. Returns 1 on success.
@@ -319,7 +319,7 @@ impl Reader {
             return;
         };
         let size = value.len() as i64;
-        let start = sub.start.as_ref().map_or(0, |e| et.eval_int(e, &mut Vars::new()));
+        let start = sub.start.as_ref().map_or(0, |e| et.run_int(e, &mut Vars::et()));
         if !is_valid(et, sub, &value, start, size) {
             et.warn(format!("Invalid {name} data"));
             return;

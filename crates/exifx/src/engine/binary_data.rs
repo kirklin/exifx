@@ -8,7 +8,7 @@ use super::tag::{TagId, TagRef};
 use super::{dirs::TagLookup, ExifTool};
 use crate::pcat;
 use crate::perl::eval::Vars;
-use crate::perl::num::numify_warn;
+use crate::perl::num::{numify_named, numify_warn, warn_undef_var};
 use crate::perl::{warn, Hv, PStr, Sv};
 use std::rc::Rc;
 
@@ -54,6 +54,8 @@ struct Item<'a> {
     format: PStr,
     /// Number of items in the value: `None` for all, and may have a fraction.
     count: Option<f64>,
+    /// The count if it is a text, for verbose output.
+    count_text: Option<PStr>,
     val: Sv,
     was_var: bool,
 }
@@ -272,7 +274,8 @@ impl ExifTool {
             return Err(Exit::Last); // all done if we have reached the end of data
         }
         let format = b.default_format.clone();
-        let mut item = Item { id, index, entry, more, format, count: Some(1.0), val: Sv::Undef, was_var: false };
+        let (count, count_text) = (Some(1.0), None);
+        let mut item = Item { id, index, entry, more, format, count, count_text, val: Sv::Undef, was_var: false };
         self.binary_format(b, &info, &mut item)?;
         let off_adj = self.binary_hook(b, &info, &mut item);
         let mut save_next = None;
@@ -323,7 +326,7 @@ impl ExifTool {
             let mut vars = Vars::new();
             vars.set("val", val.clone());
             vars.set("et", Sv::Et);
-            if self.eval_src(&e, &mut vars).is_ok_and(|r| r.truthy()) {
+            if self.run_src(&e, &mut vars).is_ok_and(|r| r.truthy()) {
                 val = crate::perl::num::add(&val, &Sv::Int(b.base + self.base));
             }
         }
@@ -408,17 +411,19 @@ impl ExifTool {
                 }
                 vars.set("size", b.size);
                 vars.set("varSize", b.var_size);
-                let count = match self.eval_src(&count.into(), &mut vars) {
-                    Ok(v) => v.defined().map(|v| v.to_num()),
+                let count = match self.run_src(&count.into(), &mut vars) {
+                    Ok(count) => count,
                     Err(e) => {
                         warn(format!("Format {}: {e}", info.name()));
                         return Err(Exit::Next);
                     }
                 };
-                if count.is_some_and(|n| n < 0.0) {
+                let number = numify_named(&count, "$count", "numeric lt (<)").to_num();
+                if number < 0.0 {
                     return Err(Exit::Next);
                 }
-                item.count = count;
+                item.count = count.is_defined().then_some(number);
+                item.count_text = matches!(count, Sv::Str(_)).then(|| count.to_pstr());
                 // allow a variable-length value of any format
                 // (note: the next incremental index points to data immediately after
                 //  this value, regardless of the size of this value, even if it is zero)
@@ -455,13 +460,17 @@ impl ExifTool {
         vars.set("size", b.size);
         vars.set_ref("dataPt", Sv::Str(b.data.clone()));
         vars.set("pos", item.entry + b.start);
-        let _ = self.eval_src(&hook, &mut vars);
+        let _ = self.run_src(&hook, &mut vars);
         item.format = vars.get("format").to_pstr();
-        b.var_size = vars.get("varSize").to_int();
+        let var_size = vars.get("varSize");
+        b.var_size = var_size.to_int();
         // save variable size data if required for writing (in case changed by Hook)
         if b.var_data.is_array() {
             b.save_var_size(item, item.was_var);
-        } else if b.var_size != old_size && b.verbose > 2 {
+            return None;
+        }
+        numify_named(&var_size, "$varSize", "numeric ne (!=)");
+        if b.var_size != old_size && b.verbose > 2 {
             return Some(format!(
                 "{}[offsets adjusted by {}0x{:04x} after 0x{:04x} {}]\n",
                 self.indent,
@@ -486,9 +495,10 @@ impl ExifTool {
         }
         let start = item.entry + b.start;
         // (the count is a fraction if the size doesn't fit a format such as "int32u[$size/4]")
-        let (format, count) = match item.count {
-            Some(n) if n.fract() != 0.0 => (pcat![item.format, "[", Sv::Num(n).to_pstr(), "]"], None),
-            n => (item.format.clone(), n.map(|n| n as i64)),
+        let (format, count) = match (&item.count_text, item.count) {
+            (Some(text), _) => (pcat![item.format, "[", text, "]"], None),
+            (None, Some(n)) if n.fract() != 0.0 => (pcat![item.format, "[", Sv::Num(n).to_pstr(), "]"], None),
+            (None, n) => (item.format.clone(), n.map(|n| n as i64)),
         };
         let parms = Parms {
             table: Some(b.table),
@@ -524,7 +534,7 @@ impl ExifTool {
             let mut vars = Vars::new();
             vars.set("start", item.entry + b.start + b.data_pos);
             vars.set("base", b.base);
-            base += self.eval_int(e, &mut vars);
+            base += self.run_int(e, &mut vars);
         }
         let mut dir = DirInfo {
             data_pt: Some(b.data.clone()),
@@ -542,7 +552,7 @@ impl ExifTool {
                 let mut vars = Vars::new();
                 vars.set("val", item.val.clone());
                 vars.set("dirStart", b.start);
-                let start = self.eval_int(e, &mut vars);
+                let start = self.run_int(e, &mut vars);
                 if start < b.start || start > data_len {
                     return;
                 }
@@ -570,6 +580,9 @@ impl ExifTool {
 impl Item<'_> {
     /// Length of the value in bytes.
     fn len(&self) -> f64 {
+        if self.count.is_none() {
+            warn_undef_var("$count", "multiplication (*)");
+        }
         self.count.unwrap_or(0.0) * format_size(&self.format).max(1) as f64
     }
 }

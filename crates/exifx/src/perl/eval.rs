@@ -219,11 +219,25 @@ pub struct Vars {
     scalars: Vec<(&'static str, Sv)>,
     lists: Vec<(&'static str, Vec<Sv>)>,
     hashes: Vec<(&'static str, HashRef)>,
+    /// The ExifTool object is `$et`, not `$self`.
+    is_et: bool,
 }
 
 impl Vars {
+    /// Only `$self`, which is the ExifTool object.
     pub fn new() -> Vars {
         Vars::default()
+    }
+
+    /// Only `$et`: the functions that read or write a type of file call the ExifTool object so. (An
+    /// expression with `$self` is an error there.)
+    pub fn et() -> Vars {
+        Vars { is_et: true, ..Vars::default() }
+    }
+
+    /// The name of the variable with the ExifTool object.
+    fn object(&self) -> &'static str {
+        if self.is_et { "et" } else { "self" }
     }
 
     /// Only `$val`.
@@ -336,8 +350,8 @@ impl Vars {
             let v = slot(Sigil::Scalar, k).unwrap_or_else(|| Sv::new_ref(std::mem::take(v)));
             list.push((Sigil::Scalar, *k, v));
         }
-        if !self.scalars.iter().any(|(k, _)| *k == "self") {
-            list.push((Sigil::Scalar, "self", Sv::new_ref(Sv::Et)));
+        if !self.scalars.iter().any(|(k, _)| *k == self.object()) {
+            list.push((Sigil::Scalar, self.object(), Sv::new_ref(Sv::Et)));
         }
         for (k, v) in &mut self.lists {
             let v = slot(Sigil::Array, k).unwrap_or_else(|| Sv::list(std::mem::take(v)));
@@ -503,7 +517,7 @@ fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> R
                 }
             }
             Some(found) => found,
-            None if f.sigil == Sigil::Scalar && matches!(&f.name[..], b"self" | b"et") => (Sv::new_ref(Sv::Et), Origin::None),
+            None if f.sigil == Sigil::Scalar && f.name == *vars.object() => (Sv::new_ref(Sv::Et), Origin::None),
             None => match known_variable(f.sigil, &f.name) {
                 Some(v) => (v, Origin::None),
                 None => {

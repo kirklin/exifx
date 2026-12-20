@@ -435,9 +435,9 @@ pub fn locate_ifd(et: &mut ExifTool, dir: &mut DirInfo) -> Option<i64> {
                         return None;
                     }
                 };
-                let mut vars = Vars::new();
+                let mut vars = Vars::et();
                 vars.set("valuePtr", dir_start);
-                let pos = et.eval_src(&offset_pt.to_pstr(), &mut vars).unwrap_or_default();
+                let pos = et.run_src(&offset_pt.to_pstr(), &mut vars).unwrap_or_default();
                 ifd_offset_pos = Some(pos.to_int() - dir_start);
             }
             // pinpoint position to look for this IFD
@@ -511,16 +511,16 @@ fn has_proc(sub: &SubDir, name: &str) -> bool {
 fn ifd_of_sub_dir(et: &mut ExifTool, dir: &mut DirInfo, sub: &SubDir) -> i64 {
     let mut start = dir.start();
     if let Some(e) = &sub.start {
-        let mut vars = Vars::new();
+        let mut vars = Vars::et();
         vars.set("valuePtr", start);
-        start = et.eval_int(e, &mut vars);
+        start = et.run_int(e, &mut vars);
     }
     let Some(e) = sub.base.as_ref().filter(|e| !e.src.is_empty() && e.src != "0") else { return start };
     // calculate subdirectory start relative to $base for eval
-    let mut vars = Vars::new();
+    let mut vars = Vars::et();
     vars.set("start", start + dir.pos());
     vars.set("base", dir.base());
-    let shift = et.eval_int(e, &mut vars);
+    let shift = et.run_int(e, &mut vars);
     // shift directory base (note: we may do this again below
     // if an OffsetPt is defined, but that doesn't matter since
     // the base shift is relative to DataPos, which we set too)

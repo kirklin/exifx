@@ -214,7 +214,7 @@ impl ExifTool {
         }
         let mut vars = Vars::new();
         vars.set("size", size);
-        Ok(self.eval_src(&expr.into(), &mut vars)?.defined().map(|v| v.to_num()))
+        Ok(self.run_src(&expr.into(), &mut vars)?.defined().map(|v| v.to_num()))
     }
 
     /// The value of a tag that contains the size of other data, such as a preview image.
@@ -327,7 +327,7 @@ impl ExifTool {
                     let mut vars = Vars::new();
                     vars.set("val", val);
                     vars.set("dirStart", 0);
-                    start = self.eval_int(e, &mut vars);
+                    start = self.run_int(e, &mut vars);
                     if start < 0 || start > new.len {
                         continue;
                     }

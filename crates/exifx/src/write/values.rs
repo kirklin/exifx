@@ -272,40 +272,54 @@ fn int_range(format: &str) -> Option<(i64, u64)> {
 ///
 /// @perl Image::ExifTool::CheckValue
 pub fn check_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PStr> {
-    let mut count = count.unwrap_or(0);
+    check_values(val, format, &count.map_or(Sv::Undef, Sv::Int))
+}
+
+/// [`check_value`] for a count that may be anything. The count in the definition of a format is an
+/// expression, which can't be evaluated when a value is checked.
+fn check_values(val: &mut Sv, format: &str, count: &Sv) -> Option<PStr> {
     if format == "string" || format == "undef" {
-        if count <= 0 {
+        if !count.truthy() {
+            return None;
+        }
+        let max = num::numify_warn(count, "numeric gt (>)").to_num();
+        if max.is_nan() || max <= 0.0 {
             return None;
         }
         let data = val.to_pstr();
-        let len = data.len() as i64;
-        if format == "string" && len >= count {
+        let len = data.len() as f64;
+        if format == "string" && len >= max {
             return Some("String too long".into());
         }
-        if len > count {
+        if len > max {
             return Some("Data too long".into());
         }
-        if len < count {
+        if len < max {
             let mut data = data.into_vec();
-            data.resize(count as usize, 0);
+            data.resize(data.len() + (max - len) as usize, 0);
             *val = data.into();
         }
         return None;
     }
-    let vals: Vec<Sv> = if count == 0 || count == 1 {
-        count = 1;
-        vec![val.clone()]
-    } else {
-        split_words(&val.to_pstr()).into_iter().map(Sv::from).collect()
+    let (count, number) = match count.truthy() {
+        true => (count.to_pstr(), num::numify_warn(count, "numeric ne (!=)")),
+        false => ("1".into(), Sv::Int(1)),
     };
-    if count < 0 {
-        count = vals.len() as i64;
+    let is_single = number.num_eq(&Sv::Int(1));
+    let vals: Vec<Sv> = match is_single {
+        true => vec![val.clone()],
+        false => split_words(&val.to_pstr()).into_iter().map(Sv::from).collect(),
+    };
+    // (any number of values is allowed if the count is negative)
+    if num::cmp(&number, &Sv::Int(0)) != Some(Ordering::Less) {
+        let order = num::cmp(&Sv::Int(vals.len() as i64), &number);
+        if order != Some(Ordering::Equal) {
+            let what = if order == Some(Ordering::Greater) { "Too many" } else { "Not enough" };
+            return Some(crate::pcat![what, " values specified (", count, " required)"]);
+        }
     }
-    if vals.len() as i64 != count {
-        let what = if vals.len() as i64 > count { "Too many" } else { "Not enough" };
-        return Some(format!("{what} values specified ({count} required)").into());
-    }
-    vals.into_iter().find_map(|v| check_number(v, val, format, count == 1).err()).map(PStr::from)
+    let is_single = is_single || vals.len() == 1;
+    vals.into_iter().find_map(|v| check_number(v, val, format, is_single).err()).map(PStr::from)
 }
 
 /// Check one number. `all` is the complete value, which is replaced if the number has to be
@@ -460,20 +474,10 @@ impl ExifTool {
         let Some((format, count)) = split_count(&format) else {
             return check_value(val, &format.to_text(), None);
         };
-        let format = String::from_utf8_lossy(format);
         // can't evaluate a count that depends on $size now because we don't know the size yet
         // (-1 = any count allowed)
-        if rx!(r"\$size").is_match(count) {
-            return check_value(val, &format, Some(-1));
-        }
-        let n = num::to_iv(&num::parse_num(count));
-        if n == 0 && count.starts_with(b"$") && format != "string" && format != "undef" {
-            // (a count that depends on another value isn't evaluated)
-            let is_empty = split_words(&val.to_pstr()).is_empty();
-            let count = String::from_utf8_lossy(count);
-            return (!is_empty).then(|| format!("Too many values specified ({count} required)").into());
-        }
-        check_value(val, &format, Some(n))
+        let count = if rx!(r"\$size").is_match(count) { Sv::Int(-1) } else { count.into() };
+        check_values(val, &String::from_utf8_lossy(format), &count)
     }
 
     /// `$self->CheckImage(\$val)`: error message if a value isn't a JPEG image (or empty).
@@ -515,7 +519,7 @@ fn check_value_sub(args: &[Sv]) -> Sv {
     let Some(Sv::Ref(val)) = args.first() else { return Sv::Undef };
     let format = args.get(1).map(Sv::to_text).unwrap_or_default();
     let mut new = val.borrow().clone();
-    let error = check_value(&mut new, &format, args.get(2).map(Sv::to_int));
+    let error = check_values(&mut new, &format, args.get(2).unwrap_or(&Sv::Undef));
     *val.borrow_mut() = new;
     error.into()
 }

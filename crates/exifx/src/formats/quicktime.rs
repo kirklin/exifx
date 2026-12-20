@@ -397,9 +397,9 @@ fn sub_dir_proc(sub: &SubDir, table: Table) -> Option<CodeRef> {
 pub fn sub_dir_base(et: &mut ExifTool, sub: &SubDir) -> (i64, Option<i64>) {
     let start = sub.start.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
     let base = sub.base.as_ref().map(|e| {
-        let mut vars = Vars::new();
+        let mut vars = Vars::et();
         vars.set("start", start);
-        et.eval_int(e, &mut vars)
+        et.run_int(e, &mut vars)
     });
     (start, base)
 }

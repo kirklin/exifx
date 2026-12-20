@@ -878,10 +878,10 @@ impl Boxes {
     fn sub_directory(&mut self, et: &mut ExifTool, tag: &TagRef, sub: &SubDir, cur: Current) -> Result<(), Problem> {
         let (mut start, mut len) = (cur.value, cur.len);
         if let Some(expr) = &sub.start {
-            let mut vars = Vars::new();
+            let mut vars = Vars::et();
             vars.set("valuePtr", cur.value);
             vars.set_ref("dataPt", Sv::Str(self.data.clone()));
-            start = et.eval_int(expr, &mut vars);
+            start = et.run_int(expr, &mut vars);
             len -= start - cur.value;
             if len < 0 {
                 (start, len) = (cur.value, 0);

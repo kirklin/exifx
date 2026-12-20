@@ -720,8 +720,12 @@ impl Count {
     }
 }
 
-/// A warning of Perl without the place where it comes from.
+/// A warning of Perl without the place where it comes from. (exifx numbers the expressions of the tag tables
+/// in another way.)
 fn message(warning: &str) -> &str {
+    if let Some((text, _)) = warning.rsplit_once(" at (eval ").filter(|(_, place)| place.ends_with('.')) {
+        return text;
+    }
     warning.rsplit_once(" [").filter(|(_, place)| place.ends_with(']')).map_or(warning, |(text, _)| text)
 }
 

@@ -275,7 +275,7 @@ impl Reader<'_> {
         }
         let mut vars = Vars::new();
         vars.set_hash("val", vals.clone());
-        self.et.eval_src(&count.into(), &mut vars).unwrap_or_else(|e| {
+        self.et.run_src(&count.into(), &mut vars).unwrap_or_else(|e| {
             warn(&e);
             Sv::Undef
         })

@@ -257,13 +257,13 @@ impl IfdWriter<'_> {
             if !ifd.val_end.truthy() {
                 ifd.val_end = (self.data_pos + self.dir_start + 2 + 12 * ifd.num_entries + 4).into();
             }
-            let mut vars = Vars::new();
+            let mut vars = Vars::et();
             vars.set("valuePtr", old.ptr);
             vars.set("valEnd", ifd.val_end.clone());
             vars.set("size", old.size);
             vars.set("tagID", id);
             vars.set("wFlag", 1);
-            let _ = self.et.eval_src(&code.to_pstr(), &mut vars);
+            let _ = self.et.run_src(&code.to_pstr(), &mut vars);
             ifd.val_end = vars.get("valEnd");
             match vars.get("valuePtr").defined() {
                 Some(ptr) => old.ptr = ptr.to_int(),
@@ -315,10 +315,10 @@ impl IfdWriter<'_> {
                     is_missing = true;
                 } else if let Some(base) = old.tag.as_ref().and_then(|t| t.str("ChangeBase")) {
                     // adjust base offset for this tag only
-                    let mut vars = Vars::new();
+                    let mut vars = Vars::et();
                     vars.set("dirStart", self.dir_start);
                     vars.set("dataPos", self.data_pos);
-                    old.ptr += self.et.eval_src(&base, &mut vars).unwrap_or_default().to_int();
+                    old.ptr += self.et.run_src(&base, &mut vars).unwrap_or_default().to_int();
                 }
             } else if let Some(tag) = tag.as_ref().filter(|t| t.flag("LeicaTrailer")) {
                 // save information about Leica makernote trailer

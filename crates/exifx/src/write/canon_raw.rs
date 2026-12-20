@@ -474,7 +474,7 @@ pub(crate) fn edit_directory(
     dir: &mut DirInfo,
 ) -> Option<PStr> {
     let name = info.name();
-    let start = sub.start.as_ref().map_or(0, |e| et.eval_int(e, &mut Vars::new()));
+    let start = sub.start.as_ref().map_or(0, |e| et.run_int(e, &mut Vars::et()));
     if !is_valid(et, sub, value, start, size) {
         et.warn(format!("Invalid {name} data"));
         return None;

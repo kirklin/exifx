@@ -533,11 +533,11 @@ impl SerialData<'_> {
         };
         if let Some((name, count)) = split_count(&format) {
             // evaluate count to allow count to be based on previous values
-            let mut vars = Vars::new();
+            let mut vars = Vars::et();
             let vals = self.vals.iter().enumerate().map(|(i, v)| (i.to_string().into(), v.clone()));
             vars.set_hash("val", vals.collect());
             vars.set("size", size);
-            return match et.eval_src(&count.into(), &mut vars) {
+            return match et.run_src(&count.into(), &mut vars) {
                 Ok(n) => Some((name.into(), n.to_int())),
                 Err(e) => {
                     warn(format!("Format {}: {e}", tag.name()));

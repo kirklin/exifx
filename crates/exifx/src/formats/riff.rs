@@ -231,10 +231,10 @@ fn process_chunks(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
                 if let Some(expr) = &sub.base {
                     // different than your average Base eval...
                     // here we use an absolute $start address
-                    let mut vars = Vars::new();
+                    let mut vars = Vars::et();
                     vars.set("start", start + base);
                     vars.set("base", base);
-                    shift = et.eval_int(expr, &mut vars) - base;
+                    shift = et.run_int(expr, &mut vars) - base;
                 }
             } else if !info.binary() {
                 let format = info.format().filter(PStr::truthy).or_else(|| table.format());

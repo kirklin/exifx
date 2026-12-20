@@ -246,7 +246,9 @@ impl IfdWriter<'_> {
         // use different base if necessary for some offsets (Minolta A200)
         let mut wrong_base = 0;
         if let Some(code) = non_empty(tag.str("WrongBase")) {
-            wrong_base = self.et.eval_src(&code, &mut Vars::new()).unwrap_or_default().to_int();
+            let mut vars = Vars::et();
+            vars.set("self", Sv::Et);
+            wrong_base = self.et.run_src(&code, &mut vars).unwrap_or_default().to_int();
             base += wrong_base;
             data_pos -= wrong_base;
         }

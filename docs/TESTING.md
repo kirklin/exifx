@@ -58,6 +58,7 @@ EXIFX_PERL_CASES=/tmp/cases cargo test --test perl_lib
 | `sprintf`, `pack`, `unpack` | |
 | `time`, `strptime` | `localtime`, `gmtime`, Time::Local, `POSIX::strftime`, and `strptime` of Time::Piece |
 | `convert`, `date`, `shift`, `inverse`, `values` | conversions of ExifTool: numbers and names, dates, shifts of dates, new dates, and values in binary data |
+| `makers` | conversions for maker notes of Canon, Nikon and Sony |
 
 The results for times are those of the C library of macOS, so some cases are left out on other systems. To test
 them all there, make the cases with the Perl of that system, as above.
@@ -83,6 +84,9 @@ aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTO
 a set of small audio or video files in one format, with all kinds of streams and values that the
 test images don't have. `perl $TOOLS/timed.pl DIRECTORY PART` does the same for the timed metadata of
 dashcams, drones and action cameras.
+
+The configuration files in `$TOOLS/functions` call operators and functions with thousands of unusual values
+and print the results with all warnings, or define tables whose expressions don't work.
 
 `perl $TOOLS/blocks.pl a.jpg 'jpeg(com("text"), app(1, EXIF, exif("MM", 0x10f => "Make")))'` makes
 JPEG, PNG and GIF files from Perl expressions for their segments, chunks and blocks. It is used for

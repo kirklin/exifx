@@ -354,9 +354,9 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
             continue;
         };
         if let Some(e) = &sub.validate {
-            let mut vars = Vars::new();
+            let mut vars = Vars::et();
             vars.set("type", tag.kind(&data));
-            if !et.eval_expr(e, &mut vars).is_ok_and(|v| v.truthy()) {
+            if !et.run_expr(e, &mut vars).is_ok_and(|v| v.truthy()) {
                 et.warn(format!("Invalid ICC {name} data"));
                 continue;
             }

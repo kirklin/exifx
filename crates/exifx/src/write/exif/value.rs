@@ -233,7 +233,9 @@ impl IfdWriter<'_> {
     /// Should the new value of a tag be written in this directory?
     fn is_written_here(&mut self, ifd: &Ifd, tag: &TagRef, id: i64) -> bool {
         if let Some(condition) = non_empty(tag.str("WriteCondition")) {
-            match self.et.eval_src(&condition, &mut Vars::new()) {
+            let mut vars = Vars::et();
+            vars.set("self", Sv::Et);
+            match self.et.run_src(&condition, &mut vars) {
                 Ok(val) if val.truthy() => {}
                 Ok(_) => return false,
                 Err(e) => {

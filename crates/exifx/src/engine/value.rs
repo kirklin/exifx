@@ -80,9 +80,22 @@ impl ExifTool {
         crate::perl::catch_warnings(|| eval::run(self, &prog, vars))
     }
 
-    /// Evaluate an expression that gives an offset (0 if there is an error).
-    pub fn eval_int(&mut self, e: &Expr, vars: &mut Vars) -> i64 {
-        self.eval_expr(e, vars).map_or(0, |v| v.to_int())
+    /// Evaluate an expression that says where data is, or how to read it. ExifTool doesn't catch the
+    /// warnings of these expressions, so they are printed (unless something else catches them).
+    pub fn run_expr(&mut self, e: &Expr, vars: &mut Vars) -> Result<Sv, PStr> {
+        let prog = e.program()?;
+        eval::run(self, &prog, vars)
+    }
+
+    /// Same as [`ExifTool::run_expr`] for an expression that isn't a tag attribute.
+    pub fn run_src(&mut self, src: &PStr, vars: &mut Vars) -> Result<Sv, PStr> {
+        let prog = eval::compile_scalar(src)?;
+        eval::run(self, &prog, vars)
+    }
+
+    /// [`ExifTool::run_expr`] for an offset (0 if there is an error).
+    pub fn run_int(&mut self, e: &Expr, vars: &mut Vars) -> i64 {
+        self.run_expr(e, vars).map_or(0, |v| v.to_int())
     }
 
     /// `&$conv($val, $self)`: call a conversion function.

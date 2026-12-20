@@ -6,3 +6,24 @@ exiftool -config $TOOLS/functions/operators.config -ver; echo $?
 
 ### maker-notes
 exiftool -config $TOOLS/functions/maker_notes.config -ver; echo $?
+
+### tables
+read="exiftool -config $TOOLS/functions/tables.config"
+write="exiftool -config $TOOLS/functions/tables_data.config"
+abc=abcdefghijklmnopqrstuvwxyz
+$write -o a.jpg -MyData=${abc}0123456789 -MyDir=XYZ$abc -WithSelf=1234567890 "$IMAGES/Writer.jpg"
+$read -a -G1 -s -UserDefined:all -Warning -Error a.jpg
+$read -a -G1 -s -U -UserDefined:all a.jpg
+$read -v3 a.jpg | grep -v Date
+$read -p '$One' -if '$One' a.jpg; echo $?
+$read -o b.jpg -Three="1 2" -Six=3 -Twelve=1000 -Four=7 a.jpg; echo $?
+$write -b -MyData -MyDir b.jpg
+
+### counts in tables
+read="exiftool -config $TOOLS/functions/tables.config"
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+  for value in 1 "1 2" "1 2 3" "" abcd; do
+    echo "Check$n = $value"
+    $read -v3 "-Check$n=$value" -o /dev/null "$IMAGES/Writer.jpg" 2>&1 | grep Check
+  done
+done

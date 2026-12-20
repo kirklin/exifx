@@ -44,11 +44,11 @@ impl IfdWriter<'_> {
 
     /// Value of the `Start` or `Base` expression of a sub-directory.
     fn eval_dir<const N: usize>(&mut self, expr: &Expr, vars: [(&'static str, Sv); N]) -> Sv {
-        let mut scope = Vars::new();
+        let mut scope = Vars::et();
         for (name, val) in vars {
             scope.set(name, val);
         }
-        self.et.eval_expr(expr, &mut scope).unwrap_or_default()
+        self.et.run_expr(expr, &mut scope).unwrap_or_default()
     }
 
     // ---- maker notes -------------------------------------------------------------------

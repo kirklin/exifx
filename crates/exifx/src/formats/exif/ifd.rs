@@ -792,14 +792,14 @@ impl Ifd {
         if self.val_end == 0 {
             self.val_end = self.data_pos + self.end + 4;
         }
-        let mut vars = Vars::new();
+        let mut vars = Vars::et();
         vars.set("valuePtr", e.ptr);
         vars.set("valEnd", self.val_end);
         vars.set("size", e.size);
         vars.set("tagID", e.id);
         vars.set("wFlag", Sv::Undef);
         // (the expression changes the variables)
-        let _ = et.eval_src(expr, &mut vars);
+        let _ = et.run_src(expr, &mut vars);
         e.ptr = vars.get("valuePtr").to_int();
         self.val_end = vars.get("valEnd").to_int();
     }
@@ -868,10 +868,10 @@ impl Ifd {
                 let change = t.get("ChangeBase");
                 if change.truthy() {
                     // adjust base offset for this tag only
-                    let mut vars = Vars::new();
+                    let mut vars = Vars::et();
                     vars.set("dirStart", self.start);
                     vars.set("dataPos", self.data_pos);
-                    e.ptr += et.eval_src(&change.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
+                    e.ptr += et.run_src(&change.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
                 }
                 Some(t.clone())
             }
@@ -1063,7 +1063,11 @@ impl Ifd {
         }
         let is_offset = match &kind {
             Sv::Int(_) => true,
-            expr => et.eval_src(&expr.to_pstr(), &mut Vars::val(val.clone())).is_ok_and(|v| v.truthy()),
+            expr => {
+                let mut vars = Vars::et();
+                vars.set("val", val.clone());
+                et.run_src(&expr.to_pstr(), &mut vars).is_ok_and(|v| v.truthy())
+            }
         };
         if !is_offset {
             return;
@@ -1072,7 +1076,9 @@ impl Ifd {
         // handle offsets which use a wrong base (Minolta A200)
         let wrong = tag.get("WrongBase");
         if wrong.truthy() {
-            base += et.eval_src(&wrong.to_pstr(), &mut Vars::new()).map_or(0, |v| v.to_int());
+            let mut vars = Vars::et();
+            vars.set("self", Sv::Et);
+            base += et.run_src(&wrong.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
         }
         let base = Sv::Int(base);
         let vals: Vec<PStr> =
@@ -1424,7 +1430,8 @@ impl Ifd {
 
     /// Variables for the expressions of a sub-directory.
     fn sub_vars(&self, e: &Entry, value_ptr: i64) -> Vars {
-        let mut vars = Vars::val(e.val.clone());
+        let mut vars = Vars::et();
+        vars.set("val", e.val.clone());
         vars.set("valuePtr", value_ptr);
         vars.set("dirStart", self.start);
         vars.set_ref("dataPt", Sv::Str(self.data.clone()));
@@ -1450,6 +1457,9 @@ impl Ifd {
         if let Some(expr) = &sub.start {
             // (the value of the expression is relative to the base)
             let new = eval(et, expr, self.sub_vars(e, start + e.data_pos));
+            if new.is_undef() {
+                num::warn_undef_var("$_[0]", "pattern match (m//)");
+            }
             if !is_int(&new.to_pstr()) {
                 et.warn(format!("Bad value for {name}"));
                 return false;
@@ -1474,16 +1484,24 @@ impl Ifd {
         // set base offset if necessary
         if let Some(expr) = sub.base.as_ref().filter(|b| Sv::from(&b.src).truthy()) {
             // calculate subdirectory start relative to base for eval
-            let mut vars = Vars::new();
+            let mut vars = Vars::et();
             vars.set("start", start + e.data_pos);
             vars.set("base", self.base);
-            base = eval(et, expr, vars).to_int() + self.base;
+            let shift = eval(et, expr, vars);
+            if shift.is_undef() {
+                num::warn_undef("addition (+)");
+            }
+            base = shift.to_int() + self.base;
         }
         // add offset to the start of the directory if necessary
         let offset_pt = sub.get("OffsetPt");
         if offset_pt.truthy() {
             let mut vars = self.sub_vars(e, e.ptr);
-            let pos = et.eval_src(&offset_pt.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
+            let pos = et.run_src(&offset_pt.to_pstr(), &mut vars).unwrap_or_default();
+            if pos.is_undef() {
+                num::warn_undef_var("$pos", "addition (+)");
+            }
+            let pos = pos.to_int();
             if pos + 4 > e.data_len {
                 et.warn(format!("Bad {name} OffsetPt"));
                 return false;
@@ -1569,7 +1587,8 @@ impl Ifd {
         }
         // validate the subdirectory if necessary
         let valid = sub.validate.as_ref().is_none_or(|expr| {
-            let mut vars = Vars::val(e.val.clone());
+            let mut vars = Vars::et();
+            vars.set("val", e.val.clone());
             vars.set_ref("dirData", Sv::Str(data));
             vars.set("subdirStart", start);
             vars.set("size", e.size);
@@ -1650,7 +1669,7 @@ fn known_file_size(et: &ExifTool) -> f64 {
 
 /// Value of an expression of a sub-directory (undef if there is an error).
 fn eval(et: &mut ExifTool, expr: &Rc<Expr>, mut vars: Vars) -> Sv {
-    et.eval_expr(expr, &mut vars).unwrap_or_default()
+    et.run_expr(expr, &mut vars).unwrap_or_default()
 }
 
 /// Byte order of a sub-directory, or `None` if it isn't known. It is an error if it must be

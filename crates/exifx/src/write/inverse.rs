@@ -313,12 +313,8 @@ impl ExifTool {
 
     /// Evaluate the `WriteCheck` or `DelCheck` of a tag. Returns the error.
     pub(super) fn eval_check(&mut self, src: &PStr, vars: &mut Vars, what: &str) -> Option<PStr> {
-        let result = self.eval_src(src, vars);
         // (warnings aren't errors here)
-        if let Some(warning) = globals::get_warning() {
-            warn(warning);
-        }
-        match result {
+        match self.run_src(src, vars) {
             Ok(err) => err.defined().map(|e| e.to_pstr()),
             Err(err) => {
                 warn(err);
