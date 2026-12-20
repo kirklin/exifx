@@ -10,7 +10,7 @@ use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::html::escape_html_as;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
 use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{self, PStr, Sv};
+use crate::perl::{self, wide, PStr, Sv};
 use indexmap::IndexMap;
 
 /// Is this a control character that is invalid in XML?
@@ -33,16 +33,18 @@ impl Command {
     /// UTF-8.
     ///
     /// @perl main::CleanXML
-    fn clean_xml(&self, s: &[u8]) -> PStr {
+    fn clean_xml(&self, s: &PStr) -> PStr {
         escape_xml(&self.valid_xml(s))
     }
 
-    fn valid_xml(&self, s: &[u8]) -> PStr {
-        let mut s: PStr = s.iter().map(|&b| if is_invalid(b) { b'.' } else { b }).collect::<Vec<_>>().into();
-        if self.alt_charset.is_none() {
-            fix_utf8(&mut s, None);
-        }
-        s
+    fn valid_xml(&self, s: &PStr) -> PStr {
+        wide::map(s, |s| {
+            let mut s: PStr = s.iter().map(|&b| if is_invalid(b) { b'.' } else { b }).collect::<Vec<_>>().into();
+            if self.alt_charset.is_none() {
+                fix_utf8(&mut s, None);
+            }
+            s
+        })
     }
 
     /// Escape characters for HTML, in the character set of the output.
@@ -55,8 +57,9 @@ impl Command {
     ///
     /// @perl main::EncodeXML
     fn encode_xml(&self, s: &PStr) -> (PStr, Option<&'static str>) {
-        if s.iter().any(|&b| is_invalid(b)) || (self.alt_charset.is_none() && is_utf8(s, false) < 0) {
-            (encode_base64(s, false), Some("http://www.w3.org/2001/XMLSchema#base64Binary"))
+        let is_valid = self.alt_charset.is_some() || wide::all(s, |s| is_utf8(s, false) >= 0);
+        if s.iter().any(|&b| is_invalid(b)) || !is_valid {
+            (encode_base64(&wide::low_bytes(s), false), Some("http://www.w3.org/2001/XMLSchema#base64Binary"))
         } else if self.escape_html {
             (self.escape_html(s), None)
         } else {

@@ -8,7 +8,7 @@ use crate::engine::charset::{fix_utf8, is_utf8};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
 use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{self, Hv, PStr, Sv};
+use crate::perl::{self, wide, Hv, PStr, Sv};
 
 /// Delimiters of the two formats.
 struct Syntax {
@@ -47,7 +47,8 @@ impl Command {
     /// Escape a string for JSON or PHP, and quote it if necessary.
     ///
     /// @perl main::EscapeJSON
-    pub(super) fn escape_json(&self, val: &[u8], quote: Quoting) -> Vec<u8> {
+    pub(super) fn escape_json(&self, text: &PStr, quote: Quoting) -> Vec<u8> {
+        let val = &text[..];
         let is_php = self.json == Some(Json::Php);
         if !quote.numbers {
             // JSON boolean (true or false), also with a newline at the end
@@ -61,8 +62,8 @@ impl Command {
             }
         }
         // encode JSON string in base64 if necessary
-        if !is_php && self.binary != Binary::Off && is_utf8(val, false) < 0 {
-            return cat!["\"base64:", encode_base64(val, true), "\""];
+        if !is_php && self.binary != Binary::Off && !wide::all(text, |s| is_utf8(s, false) >= 0) {
+            return cat!["\"base64:", encode_base64(&wide::low_bytes(text), true), "\""];
         }
         let val = if is_php && !quote.is_binary {
             // remove trailing nulls unless binary
@@ -88,9 +89,12 @@ impl Command {
         out.push(b'"');
         if !is_php && self.alt_charset.is_none() {
             // JSON strings must be valid UTF8
-            let mut text = PStr::from(out);
-            fix_utf8(&mut text, None);
-            return text.into_vec();
+            let out = if wide::is_wide(text) { wide::mark(out) } else { out.into() };
+            let valid = wide::map(&out, |mut s| {
+                fix_utf8(&mut s, None);
+                s
+            });
+            return valid.into_vec();
         }
         out
     }
@@ -333,8 +337,8 @@ impl Printer<'_> {
 mod tests {
     use super::*;
 
-    fn escape(cmd: &Command, s: &[u8]) -> String {
-        String::from_utf8(cmd.escape_json(s, Quoting::default())).unwrap()
+    fn escape(cmd: &Command, s: impl Into<PStr>) -> String {
+        String::from_utf8(cmd.escape_json(&s.into(), Quoting::default())).unwrap()
     }
 
     #[test]

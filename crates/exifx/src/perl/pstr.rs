@@ -30,6 +30,11 @@ impl PStr {
         PStr(Bytes::copy_from_slice(b))
     }
 
+    /// Are there other copies that share the data?
+    pub fn is_shared(&self) -> bool {
+        !self.0.is_unique()
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }

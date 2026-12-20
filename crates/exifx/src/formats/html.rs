@@ -8,7 +8,7 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
 use crate::engine::ExifTool;
-use crate::perl::{self, PStr, Sv};
+use crate::perl::{self, wide, PStr, Sv};
 use crate::{groups, pdata, rx, taginfo};
 use crate::pcat;
 use rustc_hash::FxHashMap;
@@ -65,6 +65,10 @@ pub fn escape_html(s: &PStr) -> PStr {
 ///
 /// @perl Image::ExifTool::HTML::EscapeHTML
 pub fn escape_html_as(s: &PStr, enc: Option<&str>) -> PStr {
+    wide::map(s, |s| escape_bytes(&s, enc))
+}
+
+fn escape_bytes(s: &PStr, enc: Option<&str>) -> PStr {
     // escape XML characters
     let s = escape_xml(s);
     if s.is_ascii() {

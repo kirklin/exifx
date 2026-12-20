@@ -273,7 +273,7 @@ pub struct TextOut {
     /// `%outComma`: files that need a comma before the next entry.
     pub comma: HashMap<PStr, bool>,
     /// `%outTrailer`: text to add at the end of each file.
-    pub trailer: IndexMap<PStr, Vec<u8>>,
+    pub trailer: IndexMap<PStr, PStr>,
     /// `%wroteHEAD`: files to which the header of the print format was written.
     pub wrote_head: HashSet<PStr>,
 }
@@ -476,12 +476,12 @@ pub struct Command {
     pub no_output: bool,
     /// `$fileHeader`, `$fileTrailer`: printed before the first and after the last file.
     pub header: Vec<u8>,
-    pub trailer: Vec<u8>,
+    pub trailer: PStr,
     /// `$comma`: the next entry needs a comma.
     pub comma: bool,
     /// `$sectHeader`, `$sectTrailer`: current section of the print format.
-    pub section: Option<Vec<u8>>,
-    pub section_trailer: Vec<u8>,
+    pub section: Option<PStr>,
+    pub section_trailer: PStr,
     pub text_out: TextOut,
     pub csv_out: Csv,
     pub progress: Progress,
@@ -592,10 +592,10 @@ impl Default for Command {
             vout: OutFile::stdout(),
             no_output: false,
             header: Vec::new(),
-            trailer: Vec::new(),
+            trailer: PStr::EMPTY,
             comma: false,
             section: None,
-            section_trailer: Vec::new(),
+            section_trailer: PStr::EMPTY,
             text_out: TextOut::default(),
             csv_out: Csv { delim: ",".into(), ..Csv::default() },
             progress: Progress { incr: 1, text: Some(String::new()), ..Progress::default() },

@@ -251,7 +251,7 @@ impl Command {
                  <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n"
             )
             .into();
-            self.trailer = b"</rdf:RDF>\n".to_vec();
+            self.trailer = "</rdf:RDF>\n".into();
             // extract as a list unless short output format
             if self.format > 0 {
                 self.join_lists = true;

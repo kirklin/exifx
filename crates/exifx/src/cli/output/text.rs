@@ -4,7 +4,7 @@
 use super::{Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Html, IdFormat};
-use crate::perl::PStr;
+use crate::perl::{wide, PStr};
 
 impl Printer<'_> {
     /// Tag ID for text output: "-" if it isn't a number.
@@ -59,8 +59,8 @@ impl Printer<'_> {
                 // all values of a file are printed in one row at the end
                 // (but the groups and IDs are printed immediately)
                 self.row = Some(match self.row.take() {
-                    Some(row) => cat![row, "\t", val],
-                    None => val.to_vec(),
+                    Some(row) => wide::concat(&[row, "\t".into(), val]),
+                    None => val,
                 });
                 names
             }

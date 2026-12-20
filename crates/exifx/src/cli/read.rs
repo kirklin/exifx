@@ -12,7 +12,7 @@ use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{wide, PStr, Sv};
 
 /// `$et->ImageInfo($src, \@tags, \%opts)`: read a file. `tags` has the tags to extract (all if
 /// it is empty), and is replaced by the list of tag keys in the order they should be printed.
@@ -383,14 +383,14 @@ impl Command {
         if self.text_out.overwrite & 0x02 != 0 {
             // save state of this file if we may be appending
             self.text_out.comma.insert(name.clone(), self.comma);
-            let trailer = [&self.section_trailer[..], &self.trailer].concat();
+            let trailer = wide::concat(&[self.section_trailer.clone(), self.trailer.clone()]);
             self.text_out.trailer.insert(name.clone(), trailer);
         } else {
             // write section and file trailers before closing the file
             text.out.write(&self.section_trailer);
             text.out.write(&self.trailer);
         }
-        self.section_trailer.clear();
+        self.section_trailer = PStr::EMPTY;
         text.out.flush();
         set_temporary(Temp::Text, None);
         if line_count > 0 {

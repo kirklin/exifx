@@ -7,7 +7,7 @@ use crate::engine::files::{path, Mode};
 use crate::engine::insert::{KeyCache, Missing};
 use crate::engine::out::{from_text, OutFile};
 use crate::engine::ExifTool;
-use crate::perl::PStr;
+use crate::perl::{wide, PStr};
 use std::io::Read;
 
 /// A section of the print format: "#[HEAD]" etc. at the start of a line.
@@ -155,7 +155,7 @@ impl Command {
         name: Option<&PStr>,
         tags: &[PStr],
     ) -> usize {
-        self.trailer.clear();
+        self.trailer = PStr::EMPTY;
         let mut line_count = 0;
         // repeat for each embedded document if necessary (only if -ee is used)
         let last_doc = if et.options.extract_embedded.truthy() { et.doc_count } else { 0 };
@@ -190,7 +190,7 @@ impl Command {
                 // silence warnings for "IF" and for sub-documents after the first
                 let silent = section == Section::If
                     || ((doc[0] > 1 || doc.len() > 1) && !et.options.ignore_minor_errors.truthy());
-                let mut text = Vec::new();
+                let mut text: Vec<PStr> = Vec::new();
                 for line in &lines {
                     let missing = if silent { Missing::Silent } else { Missing::Warn };
                     let cache = (last_doc != 0).then_some(&mut cache);
@@ -199,12 +199,12 @@ impl Command {
                         None => skip_body |= section == Section::If,
                         Some(_) if section == Section::If => {}
                         Some(s) => {
-                            text.extend_from_slice(&s);
+                            text.push(s);
                             line_count += 1;
                         }
                     }
                 }
-                self.print_section(section, text, out);
+                self.print_section(section, &text, out);
             }
             next_document(et, &mut doc);
         }
@@ -215,7 +215,8 @@ impl Command {
         line_count
     }
 
-    fn print_section(&mut self, section: Section, text: Vec<u8>, out: &OutFile) {
+    fn print_section(&mut self, section: Section, lines: &[PStr], out: &OutFile) {
+        let text = wide::concat(lines);
         match section {
             Section::Sect => {
                 // (an empty header counts as none)
@@ -224,7 +225,7 @@ impl Command {
                     out.write(&self.section_trailer);
                     self.section = None;
                 }
-                self.section_trailer.clear();
+                self.section_trailer = PStr::EMPTY;
                 if !self.section.as_ref().is_some_and(|s| is_true(s)) {
                     out.write(&text);
                     self.section = Some(text);
@@ -232,11 +233,12 @@ impl Command {
             }
             Section::Ends => {
                 if self.section.is_some() {
-                    self.section_trailer.extend_from_slice(&text);
+                    self.section_trailer = wide::concat(&[self.section_trailer.clone(), text]);
                 }
             }
-            Section::Tail => self.trailer.extend_from_slice(&text),
-            _ => _ = out.write(&text),
+            Section::Tail => self.trailer = wide::concat(&[self.trailer.clone(), text]),
+            // (here each line is printed on its own)
+            _ => _ = out.write(lines.concat()),
         }
     }
 }

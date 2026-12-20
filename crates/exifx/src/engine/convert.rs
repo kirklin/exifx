@@ -9,7 +9,7 @@ use super::ExifTool;
 use crate::perl::num::{self, fmt_f, numify_named, warn_undef, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::time::Tm;
-use crate::perl::{die, not_a_reference, HashRef, PStr, Sv};
+use crate::perl::{die, not_a_reference, wide, HashRef, PStr, Sv};
 use crate::psprintf;
 
 pub use super::table::{make_description, make_tag_name};
@@ -308,25 +308,16 @@ impl ExifTool {
             }
             _ => val.to_pstr(),
         };
-        let dots = |&b: &u8| if (b' '..=b'~').contains(&b) { b } else { b'.' };
-        let mut text: Vec<u8> = text.iter().filter(|&&b| b != 0).map(dots).collect();
-        if let Some(n) = self.printable_len(text.len(), max_len) {
-            text.truncate(n);
-            text.extend_from_slice(b"[snip]");
+        // (characters above 0xff aren't replaced)
+        let text = wide::map(&text, |s| {
+            let dots = |&b: &u8| if (b' '..=b'~').contains(&b) { b } else { b'.' };
+            s.iter().filter(|&&b| b != 0).map(dots).collect::<Vec<u8>>().into()
+        });
+        let len = wide::len(&text);
+        match self.printable_len(len, max_len) {
+            Some(n) => wide::concat(&[wide::start(&text, n), "[snip]".into()]),
+            None => text,
         }
-        text.into()
-    }
-
-    /// The same as `printable`, for text in UTF-8 with characters above 0xff. ExifTool only
-    /// replaces those below.
-    pub fn printable_wide(&mut self, text: &PStr, max_len: Option<i64>) -> PStr {
-        let dots = |c: char| if matches!(c, ' '..='~' | '\u{100}'..) { c } else { '.' };
-        let mut text: Vec<char> = text.to_text().chars().filter(|&c| c != '\0').map(dots).collect();
-        if let Some(n) = self.printable_len(text.len(), max_len) {
-            text.truncate(n);
-            text.extend("[snip]".chars());
-        }
-        String::from_iter(text).into()
     }
 
     /// Number of characters that are left in front of "[snip]" if a value is too long.

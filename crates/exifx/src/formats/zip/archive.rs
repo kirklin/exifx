@@ -10,7 +10,7 @@ use crate::engine::raf::Raf;
 use crate::perl::regex::Regex;
 use crate::perl::utf8::{decode_char, downgrade};
 use crate::perl::zlib::{crc32, Inflate, Status, Wrap};
-use crate::perl::PStr;
+use crate::perl::{wide, PStr};
 
 const LOCAL_FILE: i64 = 0x0403_4b50;
 const CENTRAL_FILE: i64 = 0x0201_4b50;
@@ -143,8 +143,6 @@ pub struct Member {
     pub uncompressed_size: u64,
     pub comment: PStr,
     name: PStr,
-    /// The name has characters above 0xff, so it is different from any string of bytes.
-    wide: bool,
     is_dir: bool,
     /// Checksum according to the central directory.
     central_crc32: i64,
@@ -205,7 +203,7 @@ impl Zip {
                 member.is_dir = true;
             }
             if member.bit_flag & IS_UTF8 != 0 {
-                (member.name, member.wide) = decode_utf8(&member.name);
+                member.name = decode_utf8(&member.name);
             }
             members.push(member);
         }
@@ -228,7 +226,7 @@ impl Zip {
 
     /// `$zip->memberNamed($name)`: index of the first file with this name.
     pub fn member_named(&self, name: impl AsRef<[u8]>) -> Option<usize> {
-        self.members.iter().position(|m| !m.wide && m.name == name.as_ref())
+        self.members.iter().position(|m| m.name == name.as_ref() && !wide::is_wide(&m.name))
     }
 
     /// `$zip->membersMatching($pattern)`: indices of the files whose names match.
@@ -339,11 +337,6 @@ impl Member {
     /// Names in UTF-8 are given in Latin-1 if possible, as Perl prints them.
     pub fn name(&self) -> &PStr {
         &self.name
-    }
-
-    /// The name has characters above 0xff, so it is in UTF-8.
-    pub fn has_wide_name(&self) -> bool {
-        self.wide
     }
 
     /// Read the entry of the central directory.
@@ -578,7 +571,7 @@ fn slashes(name: &[u8]) -> PStr {
 /// `Encode::decode_utf8($name)`: characters above 0x7f become Latin-1, which is what Perl
 /// prints for such a string. If there are others, then this is still UTF-8, and the second
 /// value is true.
-fn decode_utf8(name: &[u8]) -> (PStr, bool) {
+fn decode_utf8(name: &[u8]) -> PStr {
     let mut out = Vec::with_capacity(name.len());
     let mut pos = 0;
     while pos < name.len() {
@@ -589,10 +582,7 @@ fn decode_utf8(name: &[u8]) -> (PStr, bool) {
         }
         pos += n.max(1);
     }
-    match downgrade(&out) {
-        Some(latin) => (latin.into(), false),
-        None => (out.into(), true),
-    }
+    downgrade(&out).map_or_else(|| wide::mark(out), PStr::from)
 }
 
 #[cfg(test)]
@@ -602,9 +592,10 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(slashes(br"a\\b/\c//d/"), "a/b/c/d/");
-        assert_eq!(decode_utf8(b"a/b"), ("a/b".into(), false));
-        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), (PStr::from(&b"caf\xe9"[..]), false));
-        assert_eq!(decode_utf8("\u{e9}\u{4e2d}".as_bytes()), ("\u{e9}\u{4e2d}".into(), true));
+        assert_eq!(decode_utf8(b"a/b"), "a/b");
+        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), b"caf\xe9");
+        let name = decode_utf8("\u{e9}\u{4e2d}".as_bytes());
+        assert_eq!((wide::is_wide(&name), name.to_text()), (true, "\u{e9}\u{4e2d}".into()));
         // (compared with Perl)
         for (bad, chars) in [
             (&b"a\xe9b"[..], "a\u{fffd}b"),
@@ -614,7 +605,7 @@ mod tests {
             (b"\xe0\x80\x80", "\u{fffd}"),
             (b"\xc3\xc3\xa9", "\u{fffd}\u{e9}"),
         ] {
-            assert_eq!(decode_utf8(bad), (chars.into(), true));
+            assert_eq!(decode_utf8(bad), chars);
         }
     }
 

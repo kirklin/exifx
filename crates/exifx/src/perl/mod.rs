@@ -37,6 +37,7 @@ mod undefined;
 pub mod utf8;
 mod version;
 pub mod warnings;
+pub mod wide;
 pub mod zlib;
 
 pub(crate) use io::{at_exit, exit_after_death};
@@ -107,7 +108,9 @@ pub fn catch_death<R>(f: impl FnOnce() -> R) -> Result<R, PStr> {
 pub fn warn(msg: impl AsRef<[u8]>) {
     let msg = msg.as_ref();
     if CATCHING.get() > 0 {
-        crate::engine::globals::set_warning(Some(msg.into()));
+        // (Perl shows a byte that isn't a digit as a character with a very large number)
+        let is_text = msg.windows(9).any(|w| w == b" digit '\xfe");
+        crate::engine::globals::set_warning(Some(if is_text { wide::mark(msg) } else { msg.into() }));
     } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_none() {
         print_warning(msg);
     }

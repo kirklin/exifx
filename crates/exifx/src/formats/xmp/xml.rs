@@ -2,7 +2,7 @@
 //! Escaping of text in XML, and base64.
 
 use crate::engine::charset;
-use crate::perl::{utf8, PStr};
+use crate::perl::{utf8, wide, PStr};
 
 /// Finds the number of a character by the name used in a character reference.
 pub type EntityLookup<'a> = &'a dyn Fn(&[u8]) -> Option<u32>;
@@ -41,7 +41,7 @@ pub fn escape_xml(s: &PStr) -> PStr {
     for &b in &s[first..] {
         push_escaped(&mut out, b);
     }
-    out.into()
+    if wide::is_wide(s) { wide::mark(out) } else { out.into() }
 }
 
 fn push_escaped(out: &mut Vec<u8>, b: u8) {

@@ -54,6 +54,35 @@ perl -e '
 '
 exiftool -s -G1 -FileType -Warning -ZipFileName -r .
 
+### zip-names-combined
+# Perl prints a text with a character above 0xff as UTF-8, but without one the characters above 0x7f
+# as single bytes. So it matters which names are in the same line, or in the same value.
+perl -MArchive::Zip -e '
+    my @names = map { utf8::decode($_); $_ } "caf\xc3\xa9.txt", "\xe4\xb8\xad.txt";
+    push @names, "raw\xc3\xa9.txt", "\xe4.txt", "a&b.txt";
+    foreach my $first (0 .. $#names) {
+        my $zip = Archive::Zip->new;
+        $zip->addString("text", $names[($first + $_) % @names])->setLastModFileDateTimeFromUnix(1700000000) foreach 0 .. 2;
+        $zip->writeToFileNamed("$first.zip");
+    }
+'
+exiftool -a -G3 -ZipFileName ?.zip
+exiftool -a -G3 -X -ZipFileName ?.zip
+exiftool -a -G3 -X -l -ZipFileName 0.zip 1.zip
+exiftool -a -G3 -j -ZipFileName ?.zip
+exiftool -a -G3 -csv -ZipFileName ?.zip
+exiftool -a -G3 -csv -csvDelim "é" -ZipFileName 0.zip 1.zip
+exiftool -a -T -ZipFileName ?.zip
+exiftool -a -h -ZipFileName ?.zip
+exiftool -a -E -ZipFileName ?.zip
+exiftool -a -S -ec -ZipFileName 0.zip 1.zip
+exiftool -a -G3 -php -ZipFileName 0.zip 1.zip
+exiftool -p '$ZipFileName: $Doc2:ZipFileName - $Doc3:ZipFileName' ?.zip
+exiftool -p '${ZipFileName;s/t/é/}' -p '${ZipFileName;$_=length}' ?.zip
+printf '#[HEAD]start $ZipFileName\n#[SECT]section $ZipFileName\n#[BODY]é $ZipFileName\n#[ENDS]end\n#[TAIL]stop $ZipFileName\n' > names.fmt
+exiftool -p names.fmt ?.zip
+exiftool -v3 1.zip | grep -v 'File.*Date ='
+
 ### zip-mime-type
 # The type of an open document may be anything.
 perl -MArchive::Zip -e '
@@ -86,3 +115,21 @@ for f in one lines long; do
     cat $f.afm | exiftool -G1 -s --System:all -
     exiftool -G1 -s --System:all - < $f.afm
 done
+
+### link-items-without-id
+# After an item without ID, the next one is shown with the ID of an earlier file.
+perl -e '
+    sub link_file {
+        my ($name, $items) = @_;
+        open my $fh, ">:raw", $name or die;
+        print $fh pack("VH32Vx52", 0x4c, "0114020000000000c000000000000046", 1), pack("va*", length $items, $items), "\0" x 4;
+    }
+    sub item { return pack("vCa*", 3 + length $_[1], @_) }
+    link_file("known.lnk", item(0x2e, "\x80abc") . "\0\0");
+    link_file("unknown.lnk", item(0x51, "abc") . "\0\0");
+    link_file("cut.lnk", "\x05\0");
+    link_file("cut2.lnk", item(0x51, "abc") . "\x05\0");
+'
+for f in *.lnk; do exiftool -v3 -u $f | grep -v Date; done
+exiftool -v3 cut.lnk unknown.lnk known.lnk cut.lnk cut2.lnk | grep -v Date
+exiftool -a -u -G1 -s -LNK:all known.lnk cut2.lnk unknown.lnk cut.lnk

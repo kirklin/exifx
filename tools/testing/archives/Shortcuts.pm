@@ -165,6 +165,7 @@ sub damaged_lists {
     # (the list ends in front of the ID)
     shortcut('noid', header(1), item_list([ $root, "\x14\0" ], ''), $end);
     shortcut('noid2', header(1), item_list([ "\xff\xff" ], ''), $end);
+    shortcut('noid3', header(1), item_list([ item(0x2e, "\x80abc"), item(0x51, 'abc'), "\x05\0" ], ''), $end);
     # GUIDs that aren't complete
     shortcut("shortguid$_", header(1), item_list([ substr item(0x71, "\x80" . "\0" x 10 . $computer), 0, $_ ]), $end) foreach 14, 15, 29;
     shortcut('nolist', header(1));

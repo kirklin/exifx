@@ -42,7 +42,7 @@ struct Printer<'a> {
     /// `$noDups`
     no_duplicates: bool,
     /// `$line`: values of a file printed in one row.
-    row: Option<Vec<u8>>,
+    row: Option<PStr>,
     /// `%csvInfo`: values by lower case tag name.
     csv: HashMap<PStr, Option<PStr>>,
 }

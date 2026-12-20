@@ -47,31 +47,49 @@ fn get_string(data: &[u8], pos: i64, unicode: bool) -> Option<PStr> {
 }
 
 /// Make sure that there is a definition for an item ID, and return its key in the table.
-/// (If the data ends in front of the ID, it is an empty string.)
+/// (If the data ends in front of the ID, it is undefined, which is an empty string as a key.)
 fn define_item(table: Table, tag: Option<i64>) -> TagId {
+    let undefined = |name: &str, ops: &[&str]| {
+        if tag.is_none() {
+            ops.iter().for_each(|op| num::warn_undef_var(name, op));
+        }
+    };
     let id = tag.map_or_else(|| TagId::from(""), TagId::from);
+    undefined("$tag", &["hash element"]);
     if table.contains(id.clone()) {
+        undefined("$tag", &["hash element"]);
         return id;
     }
-    let tag = tag.unwrap_or(0);
     // 0x20-0x2f, 0x30-0x3f and 0x40-0x4f are ID ranges for the same tags
     // (keep bit 0 of MyComputer ID)
-    let source = match (tag & 0x71, tag & 0x70) {
+    undefined("$tag", &["bitwise and (&)"; 2]);
+    let tag_num = tag.unwrap_or(0);
+    let source = match (tag_num & 0x71, tag_num & 0x70) {
         (0x20, _) => Some(0x2e),
         (0x21, _) => Some(0x2f),
         (_, 0x30) => Some(0x31),
         (_, 0x40) => Some(0x40),
         _ => None,
     };
-    if let Some(info) = source.and_then(|id| table.info(id)) {
+    let no_source = || {
+        if source.is_none() {
+            num::warn_undef_var("$srcTag", "hash element");
+        }
+    };
+    no_source();
+    // (without a source, this finds the definition for an undefined ID of an earlier file)
+    if let Some(info) = table.info(source.map_or_else(|| TagId::from(""), TagId::from)) {
         // make a clone of the existing tag definition
+        no_source();
         let clone = TagInfo::clone(&info);
-        clone.set("TagID", tag);
+        clone.set("TagID", tag_num);
         table.insert(id.clone(), clone.into_ref());
         return id;
     }
-    let info = TagInfo::new(format!("Item_{tag:02x}"));
+    undefined("$tag", &["hash element", "sprintf"]);
+    let info = TagInfo::new(format!("Item_{tag_num:02x}"));
     info.set_sub_dir(Some(SubDir::table("Image::ExifTool::LNK::UnknownData")));
+    undefined("$tagID", &["hash element"; 3]);
     add_tag_to_table(table, id.clone(), info, false);
     id
 }
@@ -104,14 +122,21 @@ fn process_item_id(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         let id = (pos + 2 < len).then(|| get8u(&data, pos + 2)); // get item ID
         let tag = id.unwrap_or(0);
         if pos + size > len {
+            if id.is_none() {
+                num::warn_undef_var("$tag", "sprintf");
+            }
             et.warn(format!("Truncated item with ID 0x{tag:02x}"));
             size = len - pos;
         }
+        let has_id = id.is_some();
         let id = define_item(table, id);
         let item = Item { data: &data, data_pos: dir.data_pos, pos, end: pos + size, tag };
         let ext = find_extension(et, &item);
         let end = ext.unwrap_or(item.end);
-        et.handle_tag_with(table, id, Sv::Undef, item.parms(pos, end - pos));
+        if !has_id {
+            ["hash element"; 2].iter().for_each(|op| num::warn_undef_var("$tagID", op));
+        }
+        et.handle_tag_with(table, id, Sv::Undef, Parms { no_id: !has_id, ..item.parms(pos, end - pos) });
         if let Some(ext) = ext {
             process_extensions(et, &item, ext, table);
         }

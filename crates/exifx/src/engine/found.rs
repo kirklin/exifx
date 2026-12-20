@@ -412,7 +412,7 @@ impl ExifTool {
                 let n = parms.size.unwrap_or(0) / super::binary::format_size(f).max(1);
                 p.format = Some(format!("{f}[{n}]").into());
             }
-            self.verbose_info(Some(&id), if no_info { None } else { Some(&info) }, &p);
+            self.verbose_info((!p.no_id).then_some(&id), if no_info { None } else { Some(&info) }, &p);
         }
         if no_info {
             return None;

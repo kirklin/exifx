@@ -116,6 +116,13 @@ sub write_files {
     put('zip/latinbad.zip', Zip->new->add("caf\xe9.txt", $text, flags => 0x800)->data);
     put('zip/wide.zip', Zip->new->add($wide, $text, flags => 0x800)->data);
     put('zip/widemix.zip', Zip->new->add(utf8("caf\xe9\x{4e2d}.txt"), $text, flags => 0x800)->add(utf8("\xe9.txt"), $text, flags => 0x800)->data);
+    # (all names in one line, or in one value)
+    my @names = ([ $cafe, $text, flags => 0x800 ], [ $wide, $text, flags => 0x800 ], [ $cafe, $text ], [ "\xe4.txt", $text ], [ 'a.txt', $text ]);
+    foreach my $first (0 .. $#names) {
+        my $zip = Zip->new;
+        $zip->add(@$_) foreach map { $names[($first + $_) % @names] } 0 .. $#names;
+        put("zip/namemix$first.zip", $zip->data);
+    }
     put('zip/asciiutf.zip', Zip->new->add('plain.txt', $text, flags => 0x800)->data);
 
     # directories

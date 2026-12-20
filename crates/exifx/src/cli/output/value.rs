@@ -9,7 +9,7 @@ use crate::engine::charset::is_utf8;
 use crate::engine::ExifTool;
 use crate::formats::xmp::encode_base64;
 use crate::perl::num::warn_undef;
-use crate::perl::{self, Hv, PStr, Sv};
+use crate::perl::{self, wide, Hv, PStr, Sv};
 
 /// Is this string true in Perl?
 pub fn is_true(s: &[u8]) -> bool {
@@ -114,7 +114,12 @@ const C_ESCAPES: [(u8, u8); 4] = [(b'\n', b'n'), (b'\r', b'r'), (b'\t', b't'), (
 impl Command {
     /// Make a value printable in one line: control characters are escaped (`-ec`) or replaced,
     /// and white space at the end is removed.
-    pub fn one_line(&self, val: &[u8]) -> PStr {
+    pub fn one_line(&self, val: &PStr) -> PStr {
+        let line = self.one_line_of_bytes(val);
+        if wide::is_wide(val) { wide::mark(line) } else { line }
+    }
+
+    fn one_line_of_bytes(&self, val: &[u8]) -> PStr {
         if !self.escape_c {
             if !val.iter().any(u8::is_ascii_control) {
                 return trim_end(val).into();
@@ -199,8 +204,8 @@ mod tests {
     #[test]
     fn control_characters() {
         let mut cmd = Command::default();
-        assert_eq!(cmd.one_line(b"a\tb\0c\x7f \n "), "a.bc. .");
+        assert_eq!(cmd.one_line(&"a\tb\0c\x7f \n ".into()), "a.bc. .");
         cmd.escape_c = true;
-        assert_eq!(cmd.one_line(b"a\tb\0c\\\x7f \x07\n "), "a\\tb\\x00c\\\\\\x7f \\x07\\n ");
+        assert_eq!(cmd.one_line(&"a\tb\0c\\\x7f \x07\n ".into()), "a\\tb\\x00c\\\\\\x7f \\x07\\n ");
     }
 }

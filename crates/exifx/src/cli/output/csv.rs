@@ -7,7 +7,7 @@ use crate::cli::state::{Command, Html};
 use crate::engine::charset::is_utf8;
 use crate::engine::out::OutFile;
 use crate::formats::xmp::encode_base64;
-use crate::perl::{PStr, Sv};
+use crate::perl::{wide, PStr, Sv};
 use std::collections::hash_map::Entry;
 
 impl Printer<'_> {
@@ -78,13 +78,13 @@ impl Command {
     /// Format a value for a CSV file.
     ///
     /// @perl main::FormatCSV
-    fn format_csv(&self, val: &[u8]) -> Vec<u8> {
-        let mut val = val.to_vec();
+    fn format_csv(&self, text: &PStr) -> PStr {
+        let mut val = text.to_vec();
         // check for valid encoding if the Charset option was used
         if let Some(charset) = &self.charset {
             let is_text = val.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e | 0x80..));
-            if !is_text || (*charset == "UTF8" && is_utf8(&val, false) < 0) {
-                val = cat!["base64:", encode_base64(&val, true)];
+            if !is_text || (*charset == "UTF8" && !wide::all(text, |s| is_utf8(s, false) >= 0)) {
+                val = cat!["base64:", encode_base64(&wide::low_bytes(text), true)];
             }
         }
         // currently, there is a chance that the value may contain NULL characters unless
@@ -97,7 +97,8 @@ impl Command {
             || val.iter().any(|b| b"\r\n".contains(b))
             || self.csv_out.delim.is_empty()
             || find(&val, &self.csv_out.delim).is_some();
-        if must_quote { cat!["\"", replace(&val, b"\"", b"\"\""), "\""] } else { val }
+        let val = if must_quote { cat!["\"", replace(&val, b"\"", b"\"\""), "\""] } else { val };
+        if wide::is_wide(text) { wide::mark(val) } else { val.into() }
     }
 
     /// Print the information of all files.
@@ -113,17 +114,20 @@ impl Command {
         // make a list of tags actually found
         order.retain(|t| csv.tags.get(t).is_some_and(|name| is_true(name)));
         let names = order.iter().map(|t| self.format_csv(&csv.tags[t]));
-        let row: Vec<Vec<u8>> = std::iter::once(b"SourceFile".to_vec()).chain(names).collect();
-        out.write(cat![row.join(&csv.delim[..]), "\n"]);
+        let row: Vec<PStr> = std::iter::once("SourceFile".into()).chain(names).collect();
+        let print = |row: &[PStr]| {
+            out.write(wide::concat(&[wide::join(&csv.delim, row), "\n".into()]));
+        };
+        print(&row);
         let missing = self.force_print.clone().unwrap_or_default();
         for file in &csv.files {
             let mut row = vec![self.format_csv(file)]; // start with full file name
             let values = csv.values.get(file);
             row.extend(order.iter().map(|t| match values.and_then(|v| v.get(t)) {
                 Some(Some(val)) => self.format_csv(val),
-                _ => missing.to_vec(),
+                _ => missing.clone(),
             }));
-            out.write(cat![row.join(&csv.delim[..]), "\n"]);
+            print(&row);
         }
     }
 }
@@ -136,7 +140,7 @@ mod tests {
     fn quoting() {
         // (results of the Perl function)
         let mut cmd = Command::default();
-        let f = |cmd: &Command, s: &str| String::from_utf8(cmd.format_csv(s.as_bytes())).unwrap();
+        let f = |cmd: &Command, s: &str| cmd.format_csv(&s.into()).to_text().into_owned();
         assert_eq!(f(&cmd, "a b"), "a b");
         assert_eq!(f(&cmd, "a,b"), "\"a,b\"");
         assert_eq!(f(&cmd, "say \"x\""), "\"say \"\"x\"\"\"");

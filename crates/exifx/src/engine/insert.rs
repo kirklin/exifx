@@ -7,7 +7,7 @@ use super::value::ValueType;
 use super::{globals, shortcuts, EtHandle, ExifTool};
 use crate::perl::eval::{self, Vars};
 use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{catch_warnings, die, symtab, warn, Hv, PStr, Sv};
+use crate::perl::{catch_warnings, die, symtab, warn, wide, Hv, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What [`ExifTool::insert_tag_values`] does with tags that don't exist.
@@ -250,6 +250,7 @@ impl ExifTool {
         // no cache if no document groups
         let mut cache = cache.filter(|_| doc_group.is_some());
         let mut out: Vec<u8> = Vec::with_capacity(s.len());
+        let mut parts: Vec<PStr> = Vec::new(); // (what comes before `out`, if it has characters above 0xff)
         let mut line: &[u8] = s;
         while let Some((pre, item, rest)) = next_item(line) {
             line = rest;
@@ -338,12 +339,19 @@ impl ExifTool {
                     out.extend_from_slice(b"'}");
                     info.insert(var.into(), val.into());
                 }
-                _ => out.extend_from_slice(&val.unwrap_or_default()),
+                _ => match val {
+                    Some(val) if wide::is_wide(&val) => parts.extend([std::mem::take(&mut out).into(), val]),
+                    val => out.extend_from_slice(&val.unwrap_or_default()),
+                },
             }
         }
         self.delete("FMT_EXPR");
         out.extend_from_slice(line);
-        Some(out.into())
+        if parts.is_empty() {
+            return Some(out.into());
+        }
+        parts.push(out.into());
+        Some(wide::concat(&parts))
     }
 
     /// Add the value(s) of a tag to a list. `key` is set to the key of the tag.
@@ -577,7 +585,7 @@ impl ExifTool {
             warn_undef_var(&format!("$val[{i}]"), "join or string");
         }
         let list: Vec<PStr> = list.iter().map(Sv::to_pstr).collect();
-        list.join(&self.options.list_sep[..]).into()
+        wide::join(&self.options.list_sep, &list)
     }
 
     /// Evaluate an advanced formatting expression, which changes `$_`. It is evaluated for

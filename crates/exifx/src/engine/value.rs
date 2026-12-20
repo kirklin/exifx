@@ -8,7 +8,7 @@ use super::{globals, Escape, ExifTool};
 use crate::data::{Kind, Node};
 use crate::perl::eval::{self, Vars};
 use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{CodeRef, HashRef, Hv, PStr, Sv};
+use crate::perl::{wide, CodeRef, HashRef, Hv, PStr, Sv};
 
 /// Which form of a value [`ExifTool::get_value`] returns.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -484,7 +484,7 @@ impl ExifTool {
     /// Report a warning issued by a conversion.
     fn conv_warning(&mut self, tag: &PStr, stage: Stage) {
         if let Some(w) = globals::clean_warning(None) {
-            self.warn([stage.name().as_bytes(), b" ", tag, b": ", &w].concat());
+            self.warn(wide::concat(&[crate::pcat![stage.name(), " ", tag, ": "], w]));
         }
     }
 
