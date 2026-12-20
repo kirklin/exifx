@@ -683,8 +683,10 @@ mod tests {
         assert!(r.seek(1000, 0));
         assert!(r.read_exact(4).is_none());
         assert_eq!(r.len(), Some(18));
-        assert!(r.seek(i64::MAX - 1000, 1));
-        assert_eq!(r.seek(1, 1), is_buffered);
+        // (how large a file can be depends on the file system)
+        let is_possible = r.seek(i64::MAX - 1000, 1);
+        assert!(is_possible || !is_buffered);
+        assert_eq!(r.seek(if is_possible { 1 } else { i64::MAX }, 1), is_buffered);
     }
 
     #[test]
