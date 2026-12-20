@@ -93,6 +93,8 @@ pub struct UserTypes {
     /// Extensions of files that can't be written, by their type.
     no_write: FxHashMap<PStr, Vec<PStr>>,
     mime: FxHashMap<PStr, PStr>,
+    /// `@fileTypes` if Perl code has used it
+    tested: Option<Vec<PStr>>,
 }
 
 impl UserTypes {
@@ -112,6 +114,8 @@ impl UserTypes {
             let Some(list) = list.as_list() else { continue };
             self.no_write.entry(ty).or_default().extend(list.iter().map(Sv::to_pstr));
         }
+        let tested = symtab::find(b"Image::ExifTool::fileTypes").and_then(|g| g.used_array());
+        self.tested = tested.map(|types| types.borrow().iter().map(Sv::to_pstr).collect());
     }
 
     /// Add one of the types.
@@ -233,13 +237,23 @@ pub fn module(file_type: impl AsRef<[u8]>) -> Option<Module> {
 /// `@fileTypes`: all file types that are tested, in this order. Types with weak
 /// signatures are at the end of the list.
 pub fn tested_types() -> impl Iterator<Item = PStr> {
-    let built_in = pdata!("@Image::ExifTool::fileTypes");
-    let user = user_types().map(|u| {
-        let types = u.magic.iter().map(|(t, _)| t);
-        types.filter(|t| u.unsupported.contains(*t)).cloned().collect::<Vec<PStr>>()
-    });
-    let user = user.into_iter().flatten().filter(move |t| !built_in.items().any(|b| *t == b.bytes()));
-    built_in.items().map(Node::to_pstr).chain(user)
+    let built_in = || pdata!("@Image::ExifTool::fileTypes").items().map(Node::to_pstr);
+    let user = user_types();
+    let changed = user.as_ref().and_then(|u| u.tested.clone());
+    let mut types: Vec<PStr> = changed.unwrap_or_else(|| built_in().collect());
+    if let Some(u) = user {
+        for (t, _) in u.magic.iter().filter(|(t, _)| u.unsupported.contains(t)) {
+            if !types.contains(t) {
+                types.push(t.clone());
+            }
+        }
+    }
+    types.into_iter()
+}
+
+/// Is this a type for which a module of the user is needed, since ExifTool doesn't have one?
+pub fn needs_own_module(file_type: &[u8]) -> bool {
+    module(file_type).is_none() && user_types().is_some_and(|u| u.lookup.contains_key(file_type) || u.tested.is_some())
 }
 
 /// `$weakMagic{$type}`: does the type have a magic number that isn't reliable?

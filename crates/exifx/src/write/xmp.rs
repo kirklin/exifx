@@ -760,7 +760,7 @@ fn xmp_open(et: &mut ExifTool) -> PStr {
             et.w.changed += 1;
             Some(val.to_pstr()).filter(PStr::truthy)
         }
-        None => Some(format!("Image::ExifTool {}", crate::EXIFTOOL_VERSION).into()),
+        None => Some(format!("Image::ExifTool {}", crate::engine::config::version()).into()),
     };
     let toolkit = toolkit.map_or_else(Vec::new, |t| [b" x:xmptk='", &escape_xml(&t)[..], b"'"].concat());
     [&xml!("$WriteXMP.pl/xmpOpenPrefix")[..], &toolkit, b">\n"].concat().into()

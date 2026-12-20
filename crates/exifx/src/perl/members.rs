@@ -152,7 +152,9 @@ pub fn set(et: &mut ExifTool, name: PStr, v: Sv) {
 /// `delete $$self{$name}`
 pub fn delete(et: &mut ExifTool, name: &PStr) -> Sv {
     let old = get(et, name);
-    set(et, name.clone(), Sv::Undef);
+    if et.members.remove(name).is_none() && (part(name).is_some() || old.is_defined()) {
+        set(et, name.clone(), Sv::Undef);
+    }
     old
 }
 

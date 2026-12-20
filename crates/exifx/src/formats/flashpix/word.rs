@@ -8,14 +8,19 @@ use crate::engine::binary::{get16u, get32u};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 
 /// Convert Microsoft DTTM structure to date/time ("0000:00:00 00:00:00" for zero date/time).
 ///
 /// @perl Image::ExifTool::FlashPix::ConvertDTTM
-pub(super) fn convert_dttm(val: i64) -> String {
-    let bits = |shift: u32, mask: i64| val >> shift & mask;
-    let year = bits(20, 0x1ff) + if val != 0 { 1900 } else { 0 };
+pub(super) fn convert_dttm(val: &Sv) -> String {
+    num::check_number(val, "$val", "right bitshift (>>)");
+    if val.is_undef() {
+        num::warn_undef_var("$val", "bitwise and (&)");
+    }
+    let number = num::to_uv_again(val);
+    let bits = |shift: u32, mask: u64| number >> shift & mask;
+    let year = (num::to_uv(val) >> 20 & 0x1ff) + if val.truthy() { 1900 } else { 0 };
     let (month, day, hour, min) = (bits(16, 0x0f), bits(11, 0x1f), bits(6, 0x1f), bits(0, 0x3f));
     // ExifTool 12.48 dropped the "Z" on the time here because a test .doc
     // file written by Word 2011 on Mac certainly used local time here
@@ -170,6 +175,8 @@ pub(super) fn process_last_saved_by(et: &mut ExifTool, dir: &mut DirInfo, table:
 
 #[cfg(test)]
 mod tests {
+    use crate::perl::Sv;
+
     #[test]
     fn convert_dttm() {
         // (from Perl)
@@ -180,7 +187,7 @@ mod tests {
             (0xffff_ffff, "2411:15:31 31:63:00"),
             (0x0123_4567, "1918:03:08 21:39:00"),
         ] {
-            assert_eq!(super::convert_dttm(val), date);
+            assert_eq!(super::convert_dttm(&Sv::Int(val)), date);
         }
     }
 }

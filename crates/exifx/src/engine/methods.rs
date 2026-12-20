@@ -21,7 +21,8 @@ use super::table::{self, CompositeSource, Table};
 use super::tag::{TagId, TagInfo, TagRef};
 use super::value::{self, ValueType};
 use super::{composite, filetype, globals, lists, raf, shortcuts, EtHandle, ExifTool};
-use crate::perl::{die, num, pstr, symtab, warn, PStr, Sv};
+use crate::pcat;
+use crate::perl::{die, not_a_reference, num, pstr, sprintf, symtab, warn, PStr, Sv};
 use std::rc::Rc;
 
 /// An argument (undef if it is missing).
@@ -241,6 +242,10 @@ fn extract_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
         if et.filename.is_none() {
             return crate::perl::die("Can't locate Image/ExifTool/360.pm in @INC".into());
         }
+        if matches!(arg(a, 1), Sv::Ref(r) if r.borrow().is_undef()) {
+            // (the first attempt to read something)
+            num::warn_undef("subtraction (-)");
+        }
         return match args.source {
             Some(Source::Raf(r)) => Sv::bool(et.extract_embedded(r)),
             _ => Sv::Int(0),
@@ -256,6 +261,20 @@ fn extract_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     let ok = et.extract_with(state);
     et.options = saved;
     Sv::bool(ok)
+}
+
+/// `IsUTF8(\$val, $trunc)`
+fn is_utf8(_: &mut ExifTool, a: &[Sv]) -> Sv {
+    let text = match arg(a, 0) {
+        r if r.is_ref() => r.data(),
+        Sv::Undef => {
+            num::warn_undef("scalar assignment");
+            num::warn_undef("pattern match (m//)");
+            return 0.into();
+        }
+        v => return die(not_a_reference(&v, "a SCALAR")),
+    };
+    charset::is_utf8(&text, arg(a, 1).truthy()).into()
 }
 
 /// `$self->GetInfo(@args)`
@@ -552,7 +571,7 @@ crate::subs! { "Image::ExifTool" =>
     Val GetFixed32s = |_, a| from_substr(a, 4, get_fixed32s);
     Val GetFixed32u = |_, a| unpacked(a, 4, get_fixed32u);
     Val GetFixed64s = |_, a| from_substr(a, 8, get_fixed64s);
-    Val RoundFloat = |_, a| round_float(arg(a, 0).to_num(), arg(a, 1).to_int().max(0) as usize).into();
+    Val RoundFloat = |_, a| sprintf(&pcat!["%.", arg(a, 1).to_pstr(), "g"], &[arg(a, 0).clone()]).into();
     Val FormatSize = |_, a| Some(format_size(arg(a, 0).to_pstr())).filter(|n| *n != 0).into();
     Ctx ReadValue = (|_, a| read(a), |_, a| read_list(a));
 
@@ -562,7 +581,7 @@ crate::subs! { "Image::ExifTool" =>
         Sv::Undef => Sv::Undef,
         v => et.encode(&v.to_pstr(), &opt_text(a, 2).unwrap_or_default(), text_order(&arg(a, 3))).into(),
     };
-    Val IsUTF8 = |_, a| charset::is_utf8(&arg(a, 0).data(), arg(a, 1).truthy()).into();
+    Val IsUTF8 = is_utf8;
     Val PackUTF8 = |_, a| charset::pack_utf8(&a.iter().map(|c| c.to_int() as u32).collect::<Vec<_>>()).into();
     List UnpackUTF8 = |_, a| list(charset::unpack_utf8(&arg(a, 0).to_pstr()).into_iter().map(i64::from));
     Val MakeDescription = |_, a| {

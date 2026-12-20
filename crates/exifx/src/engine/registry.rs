@@ -258,7 +258,7 @@ pub(crate) fn call_init_table(c: &CodeRef, t: Table) {
         // (a table of a configuration file, whose code gets nothing but the table)
         CodeRef::Perl(sub) => {
             if let Err(message) = eval::call_sub(&mut ExifTool::without_tables(), sub, &mut [Sv::Table(t)]) {
-                crate::perl::warn(message);
+                crate::perl::die_uncaught(message);
             }
         }
         _ => {}
@@ -302,8 +302,10 @@ impl ExifTool {
         match c {
             CodeRef::Native(SubDef { f: SubFn::Process(f) | SubFn::Both((f, _)), .. }) => f(self, dir, table),
             CodeRef::Perl(s) => {
+                // (the functions for types of files get no table)
                 let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
-                let result = self.call_perl(s, &args).to_int();
+                let count = if table == Table::none() { 2 } else { 3 };
+                let result = self.call_perl(s, &args[..count]).to_int();
                 dir.read_back(&args[1]);
                 result
             }
@@ -424,15 +426,18 @@ impl ExifTool {
         }
     }
 
-    /// Call a Perl subroutine, reporting an error as a warning.
+    /// Call a function outside of `eval`: an error in code of the user ends the program.
+    pub fn call_uncaught(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
+        let is_perl = matches!(c, CodeRef::Perl(_));
+        self.call_code(c, args).map_err(|e| if is_perl { crate::perl::die_uncaught(e) } else { e })
+    }
+
+    /// Call a Perl subroutine.
     fn call_perl(&mut self, s: &std::rc::Rc<eval::PerlSub>, args: &[Sv]) -> Sv {
         let mut args = args.to_vec();
         match eval::call_sub(self, s, &mut args) {
             Ok(v) => v,
-            Err(e) => {
-                self.warn(e);
-                Sv::Undef
-            }
+            Err(e) => crate::perl::die_uncaught(e),
         }
     }
 }

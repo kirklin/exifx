@@ -2,6 +2,7 @@
 //! Port of `RIFF.pm`: AVI, WAV and WebP files, and some other files made of RIFF chunks.
 
 use crate::engine::binary::{get32s, get32u, get64u_sv, get8u, le32, set_byte_order};
+use crate::engine::convert::split_seconds;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
@@ -58,21 +59,8 @@ fn convert_riff_date(val: &PStr) -> PStr {
 ///
 /// @perl Image::ExifTool::RIFF::ConvertTimecode
 fn convert_timecode(val: &Sv) -> PStr {
-    let mut val = val.to_num();
-    let mut hr = (val / 3600.0).trunc();
-    val -= hr * 3600.0;
-    let mut min = (val / 60.0).trunc();
-    val -= min * 60.0;
-    let mut ss = psprintf!("%05.2f", val);
-    if Sv::Str(ss.clone()).to_num() >= 60.0 {
-        // handle round-off problems
-        ss = "00.00".into();
-        min += 1.0;
-        if min >= 60.0 {
-            min -= 60.0;
-            hr += 1.0;
-        }
-    }
+    let seconds = num::numify_named(val, "$val", "division (/)");
+    let (hr, min, ss) = split_seconds(&seconds, "%05.2f", "00.00");
     psprintf!("%d:%.2d:%s", hr, min, ss)
 }
 

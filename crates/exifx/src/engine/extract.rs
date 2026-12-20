@@ -443,7 +443,7 @@ impl ExifTool {
         let subs: Vec<Sv> = subs.as_list().map(|l| l.clone()).unwrap_or_default();
         for sub in subs {
             if let Sv::Code(code) = sub {
-                if let Err(e) = self.call_code(&code, &mut [Sv::Et]) {
+                if let Err(e) = self.call_uncaught(&code, &mut [Sv::Et]) {
                     crate::perl::warn(e);
                 }
             }
@@ -492,7 +492,7 @@ impl ExifTool {
         let all = self.call.request_all.truthy();
         let want = |et: &ExifTool, tag: &str| all || et.call.wants(tag);
         // return our version number
-        self.found_tag("ExifToolVersion", crate::EXIFTOOL_VERSION);
+        self.found_tag("ExifToolVersion", super::config::version());
         if want(self, "now") {
             let now = self.time_now(true);
             self.found_tag("Now", now);
@@ -833,7 +833,11 @@ impl ExifTool {
                     let module = if let Some(Module::Named(m)) = other { m } else { &*ty };
                     // load module if necessary (even if it doesn't recognize the file, its Composite
                     // tags are available from now on)
-                    require(&format!("Image/ExifTool/{module}.pm"));
+                    if filetype::needs_own_module(&file_type) {
+                        self.load_own_module(&ty);
+                    } else {
+                        require(&format!("Image/ExifTool/{module}.pm"));
+                    }
                     format!("Image::ExifTool::{module}::Process{ty}")
                 }
             };
@@ -863,6 +867,14 @@ impl ExifTool {
             }
         }
         Ok(false)
+    }
+
+    /// Load the module of the user for a file type that he has added to `@fileTypes`.
+    fn load_own_module(&mut self, file_type: &str) {
+        let source = format!("require Image::ExifTool::{file_type}");
+        if let Err(message) = self.run_src(&source.into(), &mut crate::perl::eval::Vars::new()) {
+            crate::perl::die_uncaught(message);
+        }
     }
 
     /// Accept a file type for which there is no code, unless the file might have a

@@ -467,8 +467,8 @@ impl ExifTool {
         self.members.get(name).cloned().unwrap_or_default()
     }
 
-    /// `$$self{$name} = $val`: set a member by its Perl name. Setting undef removes
-    /// it. Use the field directly if there is one.
+    /// `$$self{$name} = $val`: set a member by its Perl name. Use the field directly if there is
+    /// one.
     pub fn set(&mut self, name: impl AsRef<[u8]>, val: impl Into<Sv>) {
         let name = name.as_ref();
         let v: Sv = val.into();
@@ -501,11 +501,7 @@ impl ExifTool {
                 _ => {}
             }
         }
-        if v.is_undef() {
-            self.members.remove(name);
-        } else {
-            self.members.insert(name.into(), v);
-        }
+        self.members.insert(name.into(), v);
     }
 
     /// `if ($$self{$name})`
@@ -525,8 +521,12 @@ impl ExifTool {
 
     /// `delete $$self{$name}`
     pub fn delete(&mut self, name: impl AsRef<[u8]>) -> Sv {
-        let old = self.get(name.as_ref());
-        self.set(name, Sv::Undef);
+        let name = name.as_ref();
+        let old = self.get(name);
+        if self.members.remove(name).is_none() && old.is_defined() {
+            // (it has a field)
+            self.set(name, Sv::Undef);
+        }
         old
     }
 

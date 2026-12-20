@@ -599,6 +599,14 @@ pub fn exit(status: i32) -> ! {
     std::process::exit(status)
 }
 
+/// The end of the program after an error that nothing has caught.
+pub fn exit_after_death(message: &[u8]) -> ! {
+    crate::engine::out::write_stderr(message);
+    let status = |n: i64| (n & 255 != 0).then_some((n & 255) as i32);
+    let child = || status(super::num::to_iv(&symtab::glob(b"main::?").get()) >> 8);
+    exit(status(errno_number()).or_else(child).unwrap_or(255))
+}
+
 /// A command given as one string for the shell, or as a list of arguments. What has been printed
 /// so far appears before the output of the command.
 fn command(args: &[Sv]) -> Command {

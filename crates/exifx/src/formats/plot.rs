@@ -5,7 +5,8 @@ use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::perl::num::{fmt_g, fmt_num};
 use crate::perl::{Hv, PStr, Regex, Sv};
-use crate::{pdata, psprintf, rx, EXIFTOOL_VERSION};
+use crate::engine::config::version;
+use crate::{pdata, psprintf, rx};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 
@@ -375,7 +376,7 @@ impl Plot {
             size = size.map(|s| s / columns);
         }
         let (width, height) = (full_size.first().map_or(PStr::EMPTY, Sv::to_pstr), full_height.to_pstr());
-        let title = or(self.get("title"), format!("Plot by ExifTool {EXIFTOOL_VERSION}"));
+        let title = or(self.get("title"), format!("Plot by ExifTool {}", version()));
         put!(svg, "<?xml version=\"1.0\" standalone=\"no\"?>\n");
         put!(svg, "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 20010904//EN\"");
         put!(svg, " \"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd\">\n");

@@ -2,6 +2,7 @@
 //! Port of `GPS.pm`: conversions of coordinates and times.
 
 use super::exif::{arg, number};
+use crate::engine::convert::split_seconds;
 use crate::engine::ExifTool;
 use crate::perl::regex::split_words;
 use crate::perl::{num, sprintf, PStr, Sv};
@@ -12,23 +13,17 @@ use crate::{psprintf, rx};
 /// @perl Image::ExifTool::GPS::ConvertTimeStamp
 pub fn convert_time_stamp(val: &Sv) -> PStr {
     let parts = split_words(&val.to_pstr());
-    let part = |i: usize, op: &str| parts.get(i).map_or(0.0, |v| number(&v.into(), op));
-    let hours = part(0, "multiplication (*)");
-    let mut left = (hours * 60.0 + part(1, "addition (+)")) * 60.0 + part(2, "addition (+)");
-    let mut h = (left / 3600.0).trunc();
-    left -= h * 3600.0;
-    let mut m = (left / 60.0).trunc();
-    left -= m * 60.0;
-    let mut s = psprintf!("%012.9f", left);
-    if number(&Sv::from(&s), "numeric ge (>=)") >= 60.0 {
-        s = "00".into();
-        m += 1.0;
-        if m >= 60.0 {
-            m -= 60.0;
-            h += 1.0;
-        }
-    } else if let Some(t) = rx!(r"\.?0+$").replace(&s, |_| PStr::EMPTY) {
-        s = t; // trim trailing zeros + decimal
+    let part = |i: usize, op: &str| match parts.get(i).map(Sv::from).filter(Sv::truthy) {
+        Some(v) => num::numify_warn(&v, op),
+        None => Sv::Int(0),
+    };
+    let minutes = num::mul(&part(0, "multiplication (*)"), &Sv::Int(60));
+    let minutes = num::add(&minutes, &part(1, "addition (+)"));
+    let seconds = num::add(&num::mul(&minutes, &Sv::Int(60)), &part(2, "addition (+)"));
+    let (h, m, mut s) = split_seconds(&seconds, "%012.9f", "00");
+    // trim trailing zeros + decimal, except if this is a whole minute
+    if let Some(t) = rx!(r"\.?0+$").replace(&s, |_| PStr::EMPTY).filter(|_| s != *"00") {
+        s = t;
     }
     psprintf!("%.2d:%.2d:%s", h, m, s)
 }

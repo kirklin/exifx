@@ -892,7 +892,7 @@ impl<'a> Parser<'a> {
         if version.is_undef() || !convert::is_float(&mut num) {
             return self.fail("Expecting version number for -require option\n");
         }
-        if crate::EXIFTOOL_VERSION.parse::<f64>().is_ok_and(|v| v < num.to_num()) {
+        if Sv::from(crate::engine::config::version()).to_num() < num.to_num() {
             return self.fail(cat!["Requires ExifTool version ", num.to_pstr(), " or later\n"]);
         }
         Ok(())

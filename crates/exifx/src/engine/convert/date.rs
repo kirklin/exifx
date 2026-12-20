@@ -306,7 +306,9 @@ impl ExifTool {
         let format = self.options.date_format.clone();
         let is_undef = val.is_undef();
         if is_undef && !format.truthy() {
-            warn_undef_var("$val", "substitution (s///)");
+            for op in ["substitution (s///)", "substitution (s///)", "lc", "pattern match (m//)"] {
+                warn_undef_var("$val", op);
+            }
         }
         let val = val.to_pstr();
         let mut date = Parsed { text: val.clone(), ..Parsed::default() };

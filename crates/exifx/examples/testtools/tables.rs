@@ -218,6 +218,8 @@ impl Runner {
         for (name, v) in state.iter() {
             match name.strip_prefix('!') {
                 Some("order") => _ = set_byte_order(v.to_pstr()),
+                // (this option can't be changed any more, but the script for ExifTool does it)
+                Some("ListSep") => self.et.options.list_sep = v.to_pstr(),
                 Some(option) => _ = self.et.set_option(option, v.clone()),
                 None => self.et.set(name, v.clone()),
             }
@@ -528,7 +530,7 @@ impl Runner {
             (!same && k.iter().any(u8::is_ascii_lowercase)).then(|| format!("{k}={new}"))
         });
         let is_member = |n: &str| !n.starts_with('!') && n.bytes().any(|b| b.is_ascii_lowercase());
-        let is_gone = |n: &&String| is_member(n) && self.et.get(n).is_undef();
+        let is_gone = |n: &&String| is_member(n) && !self.et.members.contains_key(n.as_bytes());
         let gone = state.iter().map(|(n, _)| n).filter(is_gone).map(|n| format!("{n}=u"));
         let mut changed: Vec<String> = changed.chain(gone).collect();
         changed.sort_unstable();

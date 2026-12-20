@@ -183,7 +183,11 @@ impl Parser<'_> {
     /// `-ver`, with details if the verbose option was used
     pub fn print_version(&self) {
         let out = OutFile::stdout();
-        let version = crate::EXIFTOOL_VERSION;
+        let library = crate::engine::config::version();
+        let version = match crate::EXIFTOOL_VERSION {
+            own if library == *own => own.to_owned(),
+            own => format!("{own} [Warning: Library version is {library}]"),
+        };
         let verbose = self.cmd.verbose();
         if verbose == 0 {
             out.write(format!("{version}\n"));

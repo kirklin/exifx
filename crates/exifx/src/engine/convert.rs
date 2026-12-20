@@ -17,6 +17,27 @@ pub use date::*;
 
 // ---- numbers ---------------------------------------------------------------------------
 
+/// Split a number of seconds into hours, minutes and seconds. The seconds have the given format, and `zero` is
+/// their text if they are rounded up to a whole minute.
+pub fn split_seconds(val: &Sv, format: &str, zero: &str) -> (Sv, Sv, PStr) {
+    let units = |v: &Sv, size: i64| num::int(&num::div(v, &Sv::Int(size)).unwrap_or_default());
+    let rest = |v: &Sv, units: &Sv, size: i64| num::sub(v, &num::mul(units, &Sv::Int(size)));
+    let mut hours = units(val, 3600);
+    let left = rest(val, &hours, 3600);
+    let mut minutes = units(&left, 60);
+    let mut seconds = psprintf!(format, rest(&left, &minutes, 60));
+    if numify_named(&Sv::from(&seconds), "$ss", "numeric ge (>=)").to_num() >= 60.0 {
+        // handle round-off problems
+        seconds = zero.into();
+        minutes = num::add(&minutes, &Sv::Int(1));
+        if minutes.to_num() >= 60.0 {
+            minutes = num::sub(&minutes, &Sv::Int(60));
+            hours = num::add(&hours, &Sv::Int(1));
+        }
+    }
+    (hours, minutes, seconds)
+}
+
 /// Length of the number at the start of a string, or 0 if there is none:
 /// `/^[+-]?(?=\d|\.\d)\d*(\.\d*)?([Ee][+-]?\d+)?/`, with any character as decimal point.
 fn number_len(s: &[u8], point: u8) -> usize {
@@ -230,7 +251,7 @@ pub fn convert_bitrate(val: &Sv) -> Sv {
     if !is_float(&mut val) {
         return val;
     }
-    let mut rate = val.to_num();
+    let mut rate = val.numify().to_num();
     let mut units = ["bps", "kbps", "Mbps", "Gbps"].into_iter().peekable();
     while let Some(unit) = units.next() {
         if rate >= 1000.0 && units.peek().is_some() {

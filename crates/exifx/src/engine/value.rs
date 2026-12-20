@@ -101,7 +101,7 @@ impl ExifTool {
     /// `&$conv($val, $self)`: call a conversion function.
     pub fn call_conv(&mut self, c: &CodeRef, val: Sv) -> Result<Sv, PStr> {
         globals::set_warning(None);
-        crate::perl::catch_warnings(|| self.call_code(c, &mut [val, Sv::Et]))
+        crate::perl::catch_warnings(|| self.call_uncaught(c, &mut [val, Sv::Et]))
     }
 
     /// Value of a tag. The tag is given by its key (as in the result of
@@ -549,7 +549,7 @@ impl ExifTool {
                         Some(Sv::Code(c)) => {
                             globals::set_warning(None);
                             let args = &mut [val.clone(), Sv::Undef, Sv::Hash(conv.clone())];
-                            let v = crate::perl::catch_warnings(|| self.call_code(&c, args));
+                            let v = crate::perl::catch_warnings(|| self.call_uncaught(&c, args));
                             let v = v.unwrap_or_else(|e| {
                                 globals::set_warning(Some(e));
                                 Sv::Undef

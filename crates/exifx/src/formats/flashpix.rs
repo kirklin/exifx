@@ -41,7 +41,7 @@ crate::subs! { "Image::ExifTool::FlashPix" =>
     Process ProcessCommentBy = word::process_comment_by;
     Process ProcessLastSavedBy = word::process_last_saved_by;
     Val ProcessHyperlinks = |et, a| a.first().map(|v| properties::hyperlinks(et, &v.to_pstr())).unwrap_or_default();
-    Val ConvertDTTM = |_, a| a.first().map(|v| word::convert_dttm(v.to_int())).into();
+    Val ConvertDTTM = |_, a| word::convert_dttm(&a.first().cloned().unwrap_or_default()).into();
 }
 
 /// `FPXR`: the list of all streams in FPXR segments. It stays for the next file if the last

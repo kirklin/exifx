@@ -66,8 +66,13 @@ crate::subs! { "Image::ExifTool::QuickTime" =>
         }
         v => convert::print_chapter(&v.to_pstr()).into(),
     };
-    Val PrintGPSCoordinates = |et, a| convert::print_gps_coordinates(et, &arg(a, 0).to_pstr()).into();
-    Val UnpackLang = |_, a| unpack_lang(arg(a, 0).to_int(), arg(a, 1).truthy()).into();
+    Val PrintGPSCoordinates = |et, a| {
+        if arg(a, 0).is_undef() {
+            crate::perl::num::warn_undef_var("$val", "split");
+        }
+        convert::print_gps_coordinates(et, &arg(a, 0).to_pstr()).into()
+    };
+    Val UnpackLang = |_, a| convert::unpack_lang_value(&arg(a, 0), arg(a, 1).truthy());
     Val EEWarn = |et, _| { ee_warn(et); Sv::Undef };
 }
 

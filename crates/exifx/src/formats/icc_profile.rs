@@ -17,13 +17,16 @@ use crate::{pdata, psprintf, taginfo};
 ///
 /// @perl Image::ExifTool::ICC_Profile::HexID
 fn hex_id(val: &Sv) -> Sv {
+    if val.is_undef() {
+        warn_undef_var("$val", "split");
+    }
     let text = val.to_pstr();
     let vals: Vec<PStr> = split_words(&text);
     // return a simple zero if no MD5 done
     if vals.iter().all(|v| v.starts_with(b"0")) {
         return 0.into();
     }
-    vals.into_iter().map(|v| format!("{:02x}", Sv::from(v).to_int())).collect::<String>().into()
+    vals.into_iter().flat_map(|v| psprintf!("%.2x", v).to_vec()).collect::<Vec<u8>>().into()
 }
 
 /// Get formatted value from ICC tag (which has the type embedded), or undef if the format

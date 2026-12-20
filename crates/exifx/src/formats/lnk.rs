@@ -17,10 +17,12 @@ use crate::rx;
 ///
 /// @perl Image::ExifTool::LNK::DOSTime
 fn dos_time(val: &Sv) -> PStr {
-    let val = num::numify_named(val, "$val", "right bitshift (>>)").to_int();
+    let val = num::numify_named(val, "$val", "right bitshift (>>)");
+    // (the text "inf" is a number only at the second use)
+    let (first, val) = (num::to_uv(&val), num::to_uv_again(&val));
     format!(
         "{:04}:{:02}:{:02} {:02}:{:02}:{:02}",
-        ((val >> 9) & 0x7f) + 1980, // year
+        ((first >> 9) & 0x7f) + 1980, // year
         (val >> 5) & 0x0f,          // month
         val & 0x1f,                 // day
         (val >> 27) & 0x1f,         // hour

@@ -353,6 +353,7 @@ pub fn encode_bits(
     let total = if total == 0 { width } else { total };
     let mut words = vec![0u64; ((total + width - 1) / width).max(0) as usize];
     if val.is_undef() {
+        num::warn_undef_var("$val", "string ne");
         num::warn_undef_var("$val", "split");
     }
     let val = val.to_pstr();

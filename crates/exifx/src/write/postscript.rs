@@ -50,7 +50,8 @@ use crate::formats::postscript::{decode_comment, decode_hex, get_input_record_se
 use crate::perl::pstr::substr_from;
 use crate::perl::sv::Hv;
 use crate::perl::{PStr, Regex, Sv};
-use crate::{rx, EXIFTOOL_VERSION};
+use crate::engine::config::version;
+use crate::rx;
 
 crate::subs! { "Image::ExifTool::PostScript" =>
     Process WritePS = write_ps;
@@ -726,7 +727,7 @@ fn directory(name: &str, data: Option<PStr>) -> DirInfo {
 /// Blank XMP record.
 fn empty_xmp(padding: bool) -> PStr {
     let mut xmp = b"<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>\n".to_vec();
-    let meta = format!("<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool {EXIFTOOL_VERSION}'>\n");
+    let meta = format!("<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool {}'>\n", version());
     xmp.extend_from_slice(meta.as_bytes());
     xmp.extend_from_slice(b"</x:xmpmeta>\n");
     if padding {

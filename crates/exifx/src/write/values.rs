@@ -27,6 +27,11 @@ use std::cmp::Ordering;
 ///
 /// @perl Image::ExifTool::Rationalize, Image::ExifTool::AssembleRational
 pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
+    if val.is_undef() {
+        for op in ["string eq", "string eq", "pattern match (m//)"] {
+            num::warn_undef_var("$val", op);
+        }
+    }
     let text = val.to_pstr();
     if text == "inf" {
         return (Sv::Int(1), Sv::Int(0));
@@ -443,7 +448,7 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
             if find.len() < text.len() {
                 et.outer_match = OuterMatch::new(&[]); // (the space was removed by a match)
             }
-            let val = crate::perl::catch_warnings(|| et.call_code(&code, args)).unwrap_or_default();
+            let val = crate::perl::catch_warnings(|| et.call_uncaught(&code, args)).unwrap_or_default();
             et.outer_match = outer;
             val
         }
@@ -537,12 +542,16 @@ fn write_value_sub(args: &mut [Sv]) -> Sv {
 
 /// `ReverseLookup($val, \%conv)` called from an expression in list context.
 fn reverse_lookup_sub(et: &mut ExifTool, args: &[Sv]) -> Vec<Sv> {
-    let undef = Sv::Undef;
-    let val = args.first().unwrap_or(&undef);
+    let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
+    reverse_lookup_list(et, &arg(0), &arg(1))
+}
+
+/// The result of `ReverseLookup($val, \%conv)` in list context
+pub fn reverse_lookup_list(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Vec<Sv> {
     if val.is_undef() {
-        return vec![undef];
+        return vec![Sv::Undef];
     }
-    let (val, multi) = reverse_lookup_all(et, val, args.get(1).unwrap_or(&undef));
+    let (val, multi) = reverse_lookup_all(et, val, conv);
     vec![val, if multi { Sv::Int(1) } else { Sv::Undef }]
 }
 

@@ -5,7 +5,7 @@
 //! values come from the static data. Changes last as long as the thread.
 
 use super::io::FileHandle;
-use super::{library, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use super::{library, modules, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
@@ -122,7 +122,7 @@ impl Glob {
         }
         let a = match self.data(Sigil::Array).map(Node::to_sv) {
             Some(Sv::Array(a)) => a,
-            _ => ArrayRef::default(),
+            _ => ArrayRef::new(RefCell::new(modules::initial_array(&self.name.to_text()).unwrap_or_default())),
         };
         *self.array.borrow_mut() = Some(a.clone());
         a
@@ -144,7 +144,7 @@ impl Glob {
                     None => n.to_sv(),
                 }
             }
-            None => Sv::hash(Hv::new()),
+            None => Sv::hash(modules::initial_hash(&self.name.to_text()).unwrap_or_default()),
         };
         *self.hash.borrow_mut() = Some(h.clone());
         h
@@ -356,6 +356,7 @@ impl SymTab {
         add("main::^T").set(super::time::now() as i64);
         add("main::]").set("5.034001");
         add("main::^X").set("perl");
+        add("Image::ExifTool::VERSION").set(crate::EXIFTOOL_VERSION);
         // (other special variables that have a value from the start)
         for name in ["[", "-", "%", "?", "^P", "^D", "^C", "^TAINT", "^UNICODE", "^UTF8LOCALE"] {
             add(&format!("main::{name}")).set(0);

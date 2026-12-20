@@ -96,7 +96,9 @@ pub fn run(args: Vec<PStr>) -> i32 {
         app.args = added.into_iter().chain(app.args).collect();
     }
     app.split_common_args();
-    while app.run_command() {}
+    if let Err(message) = crate::perl::catch_death(|| while app.run_command() {}) {
+        crate::perl::exit_after_death(&message);
+    }
     app.stay_open.close();
     app.exit()
 }
@@ -154,6 +156,10 @@ impl App {
         // add user-defined command-line arguments
         for arg in config::user_arguments().into_iter().rev() {
             self.args.push_front(arg);
+        }
+        let (own, library) = (crate::EXIFTOOL_VERSION, crate::engine::config::version());
+        if library != *own {
+            cmd.warn(format!("Application version {own} does not match Image::ExifTool library version {library}\n"));
         }
         let parsed = args::Parser::new(self, cmd, et).parse()?;
         cmd.set_up(self, et, parsed)?;

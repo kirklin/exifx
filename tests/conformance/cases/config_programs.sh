@@ -37,3 +37,27 @@ exiftool -config verbose_handle.config -ver; echo $?
 ### env
 cp $TOOLS/configs/env.config .
 exiftool -config env.config -ver; echo $?
+
+### survey
+# (a type of file of its own, with encrypted records, tables, and tags that need another file)
+cp $TOOLS/configs/survey.config $TOOLS/configs/survey_files.config .; cp $IMAGES/Writer.jpg a.jpg
+exiftool -config survey_files.config -ver; ls *.slg
+exiftool -config survey.config -a -G1 -s --System:all mm.slg ii.slg cut.slg bad.slg short.slg long.slg; echo $?
+# (the order of the warnings isn't always the same)
+exiftool -config survey.config -v3 --System:all mm.slg | grep -v 'File.*Date\|Warning ='
+exiftool -config survey.config -j -n -a -G1 -struct --System:all mm.slg ii.slg
+exiftool -config survey.config -GPSLatitude=47.41 -GPSLongitude=8.61 -GPSAltitude=900 -GPSLatitudeRef=N -GPSLongitudeRef=E -GPSAltitudeRef=0 a.jpg
+exiftool -config survey.config -s -NearestPoint -HeightAbovePoint a.jpg; exiftool -config survey.config -s -n -NearestPoint -HeightAbovePoint a.jpg
+exiftool -config survey.config -FileType -MIMEType -ext slg -r .; exiftool -config survey.config -b -Thumbnail mm.slg | xxd
+exiftool -config survey.config -if '$StationNumber > 5' -StationNumber -T mm.slg ii.slg; exiftool -config survey.config -Operator=x mm.slg; echo $?
+
+### imports
+cp $TOOLS/configs/imports.config .
+exiftool -config imports.config -ver; echo $?
+
+### die
+cp $TOOLS/configs/die.config .; cp $IMAGES/Writer.jpg a.jpg
+exiftool -config die.config -Make=Foo -Model=Bar -Software=Baz -Artist=Me -Copyright=You a.jpg
+all() { exiftool -config die.config -s -G1 -a -Maker -Caught -Model -Software -Artist -Copyright -Warning -Error "$@" a.jpg a.jpg; echo "status $?"; }
+all; for w in value raw other method process nested again; do echo "-- $w"; WHERE=$w all; done
+WHERE=value all -n; WHERE=inverse exiftool -config die.config -Model=x -o b.jpg a.jpg; echo $?; WHERE=otherinverse exiftool -config die.config -Artist=x -o b.jpg a.jpg; echo $?; ls

@@ -289,7 +289,7 @@ impl Serializer {
         let is_exiftool = namespaces.values().next().is_some_and(|uri| exiftool_uri(uri).is_some());
         if is_exiftool && et.xmp().no_xmpmeta {
             push(out, &[&start, b"et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool "]);
-            push(out, &[crate::EXIFTOOL_VERSION.as_bytes(), b"'"]);
+            push(out, &[&crate::engine::config::version(), b"'"]);
         }
         for (ns, uri) in &namespaces {
             push(out, &[&start, ns, b"='", uri, b"'"]);

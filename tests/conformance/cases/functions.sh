@@ -7,6 +7,9 @@ exiftool -config $TOOLS/functions/operators.config -ver; echo $?
 ### maker-notes
 exiftool -config $TOOLS/functions/maker_notes.config -ver; echo $?
 
+### conversions
+exiftool -config $TOOLS/functions/conversions.config -ver; echo $?
+
 ### cameras
 exiftool -config $TOOLS/functions/cameras.config -ver; echo $?
 

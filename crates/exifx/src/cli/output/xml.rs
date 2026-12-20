@@ -169,7 +169,7 @@ impl Printer<'_> {
         }
         let mut out = cat!["\n<rdf:Description rdf:about='", self.cmd.clean_xml(self.file), "'"];
         out.extend(b"\n  xmlns:et='http://ns.exiftool.org/1.0/'");
-        out.extend(cat![" et:toolkit='Image::ExifTool ", crate::EXIFTOOL_VERSION, "'"]);
+        out.extend(cat![" et:toolkit='Image::ExifTool ", crate::engine::config::version(), "'"]);
         for (g1, g0) in &groups {
             let is_internal = g0 == g1 && [&b"ExifTool"[..], b"File", b"Composite", b"Unknown"].contains(&&g0[..]);
             let uri = if is_internal { g0.to_vec() } else { cat![g0, "/", g1] };

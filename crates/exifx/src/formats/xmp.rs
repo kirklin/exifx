@@ -54,7 +54,13 @@ crate::subs! { "Image::ExifTool::XMP" =>
     Val DecodeBase64 = |_, a| Sv::bin(decode_base64(&arg(a, 0)));
     Val StandardLangCase = |_, a| standard_lang_case(&arg(a, 0)).into();
     Val PrintLensID = print_lens_id;
-    Val ConvertXMPDate = |_, a| convert_xmp_date(&arg(a, 0), a.get(1).is_some_and(Sv::truthy)).0.into();
+    Ctx ConvertXMPDate = (
+        |_, a| convert_xmp_date(&arg(a, 0), a.get(1).is_some_and(Sv::truthy)).0.into(),
+        |_, a| {
+            let (date, is_complete) = convert_xmp_date(&arg(a, 0), a.get(1).is_some_and(Sv::truthy));
+            std::iter::once(date.into()).chain(is_complete.then_some(Sv::Int(1))).collect()
+        },
+    );
     Val ConvertRationalList = |_, a| convert_rational_list(&arg(a, 0)).into();
     Val RegisterNamespace = |_, a| a.first().map_or(Sv::Undef, register_namespace_of);
 }

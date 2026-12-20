@@ -8,6 +8,7 @@ use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::symtab::{self, Sigil};
+use crate::perl::version::version;
 use crate::perl::warnings::Line;
 use crate::perl::{CodeRef, PStr, Sv};
 use std::rc::Rc;
@@ -603,14 +604,7 @@ impl Parser<'_> {
         let module = normal_name(&self.src[self.pos..end]).to_text().into_owned();
         self.pos = end;
         self.skip();
-        // minimum version of the module
-        if self.peek().is_ascii_digit() {
-            let start = self.pos;
-            self.number()?;
-            if !matches!(self.next_char(self.pos), b';' | b'}') && self.next_char(self.pos) == b',' {
-                self.pos = start;
-            }
-        }
+        let required = self.module_version()?;
         let list = if self.at_term() { Some(self.early_list()?) } else { None };
         self.end_of_statement()?;
         match &module[..] {
@@ -630,11 +624,31 @@ impl Parser<'_> {
         }
         let position = format!(" at {} line {}.\n", self.file, self.line());
         let mut result = self.load_module(&module, &position);
+        let with_position = |e: PStr| PStr::from([&e[..], position.as_bytes()].concat());
+        if let Some(required) = required.filter(|_| result.is_ok()) {
+            result = version(&module, Some(&required)).map(|_| ()).map_err(|e| with_position(e.into()));
+        }
         if !no && result.is_ok() {
-            result = crate::perl::modules::import(&module, &self.package, list.as_deref())
-                .map_err(|e| [&e[..], position.as_bytes()].concat().into());
+            result = crate::perl::modules::import(&module, &self.package, list.as_deref()).map_err(with_position);
         }
         result.map(|()| StmtOp::Nop).map_err(|e| self.failed_import(&e))
+    }
+
+    /// The minimum version in `use Module 1.5 qw(list)`.
+    fn module_version(&mut self) -> Result<Option<Sv>> {
+        let start = self.pos;
+        if self.peek().is_ascii_digit() {
+            self.number()?;
+            if self.next_char(self.pos) == b',' {
+                self.pos = start; // (it is a part of the list)
+                return Ok(None);
+            }
+        } else if self.peek() == b'v' && self.peek_at(1).is_ascii_digit() {
+            while self.peek().is_ascii_alphanumeric() || matches!(self.peek(), b'.' | b'_') {
+                self.pos += 1;
+            }
+        }
+        Ok(Some(PStr::from(&self.src[start..self.pos])).filter(|v| !v.is_empty()).map(Sv::Str))
     }
 
     /// The error if a module can't be used.

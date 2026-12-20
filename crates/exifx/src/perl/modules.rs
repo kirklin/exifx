@@ -7,7 +7,7 @@
 
 use super::symtab::{self, Sigil};
 use super::eval::PerlSub;
-use super::{die, library, num, objects, system, time, CodeRef, PStr, Sv};
+use super::{die, library, num, objects, system, time, CodeRef, Hv, PStr, Sv};
 use crate::engine::binary::Order;
 use crate::engine::registry::{SubDef, SubFn};
 use crate::engine::{charset, table, ExifTool};
@@ -100,13 +100,18 @@ pub fn is_known(name: &str) -> bool {
     PRAGMAS.contains(&&name[..])
 }
 
+/// Is this a module of Perl's library that is a part of this program?
+pub fn is_built_in(name: &str) -> bool {
+    MODULES.iter().any(|m| m.name == name) || PRAGMAS.contains(&name)
+}
+
 thread_local! {
     /// Modules of the library that have been loaded.
     static LOADED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Modules that ExifTool always loads before it evaluates expressions.
-const ALWAYS_LOADED: [&str; 4] = ["Exporter", "File::Basename", "List::Util", "Scalar::Util"];
+const ALWAYS_LOADED: [&str; 5] = ["Exporter", "File::Basename", "File::RandomAccess", "List::Util", "Scalar::Util"];
 
 /// `require Module`: from now on, code can use the functions of this module of Perl's library.
 /// ExifTool loads some of them when it needs them.
@@ -170,9 +175,6 @@ pub fn not_found(file: &str, position: impl AsRef<[u8]>) -> PStr {
 /// `use Module LIST`: make functions of a module available in a package. `list` is `None` if
 /// there is no list at all, which stands for the default functions.
 pub fn import(name: &str, package: &str, list: Option<&[Sv]>) -> Result<(), PStr> {
-    if name == "Image::ExifTool" || name.starts_with("Image::ExifTool::") {
-        return import_from_exiftool(name, package, list);
-    }
     let Some(m) = MODULES.iter().find(|m| m.name == name) else {
         return import_from_perl(name, package, list);
     };
@@ -209,33 +211,46 @@ pub fn import(name: &str, package: &str, list: Option<&[Sv]>) -> Result<(), PStr
     Err((unknown.concat() + "Can't continue after import errors").into())
 }
 
-/// Functions and variables of ExifTool's modules: `use Image::ExifTool qw(:DataAccess)`
-fn import_from_exiftool(name: &str, package: &str, list: Option<&[Sv]>) -> Result<(), PStr> {
-    let mut names: Vec<PStr> = Vec::new();
-    let tags = symtab::glob(format!("{name}::EXPORT_TAGS").as_bytes()).hash();
-    match list {
-        None => {
-            let export = symtab::glob(format!("{name}::EXPORT").as_bytes()).array();
-            names.extend(export.borrow().iter().map(Sv::to_pstr));
-        }
-        Some(list) => {
-            for v in list {
-                let v = v.to_pstr();
-                match v.strip_prefix(b":") {
-                    Some(tag) => {
-                        let l = tags.get(&String::from_utf8_lossy(tag));
-                        let l: Vec<PStr> = l.as_list().iter().flat_map(|l| l.iter().map(Sv::to_pstr)).collect();
-                        names.extend(l);
-                    }
-                    None => names.push(v),
-                }
-            }
-        }
-    }
-    for n in names {
-        alias_symbol(name, package, &n);
-    }
-    Ok(())
+/// What the modules of ExifTool export if they are asked to (`%EXPORT_TAGS` and `@EXPORT_OK`).
+const EXIFTOOL_EXPORTS: &[(&str, &str, &str)] = &[
+    (
+        "Image::ExifTool",
+        "DataAccess",
+        "ReadValue GetByteOrder SetByteOrder ToggleByteOrder Get8u Get8s Get16u Get16s Get32u Get32s Get64u Get64s \
+         GetFloat GetDouble GetFixed32s Write WriteValue Tell Set8u Set8s Set16u Set32u Set64u Set64s",
+    ),
+    (
+        "Image::ExifTool",
+        "Public",
+        "ImageInfo AvailableOptions GetTagName GetShortcuts GetAllTags GetWritableTags GetAllGroups GetDeleteGroups \
+         GetFileType CanWrite CanCreate AddUserDefinedTags OrderedKeys",
+    ),
+    ("Image::ExifTool", "Utils", "GetTagTable TagTableKeys GetTagInfoList AddTagToTable HexDump"),
+    ("Image::ExifTool", "Vars", "%allTables @tableOrder @fileTypes"),
+    ("Image::ExifTool::AES", "", "Crypt"),
+    ("Image::ExifTool::BZZ", "", "Decode"),
+    ("Image::ExifTool::HTML", "", "EscapeHTML UnescapeHTML"),
+    ("Image::ExifTool::Import", "", "ReadCSV ReadJSON"),
+    ("Image::ExifTool::NikonCustom", "", "%buttonsZ8 %buttonsZ9"),
+    ("Image::ExifTool::TagLookup", "", "FindTagInfo TagExists"),
+    ("Image::ExifTool::XMP", "", "EscapeXML UnescapeXML"),
+];
+
+fn exiftool_exports(module: &str) -> impl Iterator<Item = (&'static str, Vec<Sv>)> + '_ {
+    let of_module = EXIFTOOL_EXPORTS.iter().filter(move |e| e.0 == module);
+    of_module.map(|(_, tag, names)| (*tag, names.split_whitespace().map(Sv::from).collect()))
+}
+
+/// The first value of an array of one of ExifTool's modules that isn't part of the tag tables.
+pub fn initial_array(name: &str) -> Option<Vec<Sv>> {
+    let list: Vec<Sv> = exiftool_exports(name.strip_suffix("::EXPORT_OK")?).flat_map(|(_, names)| names).collect();
+    Some(list).filter(|l| !l.is_empty())
+}
+
+/// The first value of a hash of one of ExifTool's modules that isn't part of the tag tables.
+pub fn initial_hash(name: &str) -> Option<Hv> {
+    let tags = exiftool_exports(name.strip_suffix("::EXPORT_TAGS")?).filter(|(tag, _)| !tag.is_empty());
+    Some(tags.map(|(tag, names)| (PStr::from(tag), Sv::list(names))).collect()).filter(|h: &Hv| !h.is_empty())
 }
 
 /// Give a variable or subroutine (`name` has a sigil) the same name in another package.
@@ -263,6 +278,23 @@ fn alias_symbol(from: &str, package: &str, name: &[u8]) {
     }
 }
 
+/// The names that an item of an import list stands for, or an error message: `:tag`, `/pattern/` or a name.
+fn imported_names(module: &str, item: &PStr, default: &[PStr], ok: &[PStr]) -> Result<Vec<PStr>, String> {
+    if let Some(tag) = item.strip_prefix(b":") {
+        let tags = symtab::glob(format!("{module}::EXPORT_TAGS").as_bytes()).hash();
+        return match tags.get(&String::from_utf8_lossy(tag)).as_list() {
+            Some(l) => Ok(l.iter().map(Sv::to_pstr).collect()),
+            None if tag == b"DEFAULT" => Ok(default.to_vec()),
+            None => Err(format!("\"{}\" is not defined in %{module}::EXPORT_TAGS", String::from_utf8_lossy(tag))),
+        };
+    }
+    if let Some(pattern) = item.strip_prefix(b"/").and_then(|p| p.strip_suffix(b"/")) {
+        let re = super::Regex::new(pattern, "").map_err(|e| e.to_string())?;
+        return Ok(default.iter().chain(ok).filter(|n| re.is_match(n)).cloned().collect());
+    }
+    Ok(vec![item.clone()])
+}
+
 /// A module that is written in Perl: `@EXPORT` and `@EXPORT_OK` say what can be imported.
 fn import_from_perl(name: &str, package: &str, list: Option<&[Sv]>) -> Result<(), PStr> {
     let names = |v: &str| -> Vec<PStr> {
@@ -274,31 +306,35 @@ fn import_from_perl(name: &str, package: &str, list: Option<&[Sv]>) -> Result<()
         return Ok(());
     };
     let ok = names("EXPORT_OK");
-    let tags = symtab::glob(format!("{name}::EXPORT_TAGS").as_bytes()).hash();
-    let mut unknown = Vec::new();
-    for item in list {
-        let item = item.to_pstr();
-        if let Some(tag) = item.strip_prefix(b":") {
-            let members = tags.get(&String::from_utf8_lossy(tag));
-            let members: Vec<PStr> = match members.as_list() {
-                Some(l) => l.iter().map(Sv::to_pstr).collect(),
-                None if tag == b"DEFAULT" => default.clone(),
-                None => Vec::new(),
-            };
-            members.iter().for_each(|n| alias_symbol(name, package, n));
+    if default.is_empty() && ok.is_empty() {
+        return Ok(()); // (it has no method "import")
+    }
+    let mut errors = Vec::new();
+    let mut imports: Vec<PStr> = Vec::new();
+    for (i, item) in list.iter().map(Sv::to_pstr).enumerate() {
+        if item.first().is_some_and(u8::is_ascii_digit) {
+            super::version::version(name, Some(&Sv::Str(item)))?;
             continue;
         }
-        let same = |n: &PStr| *n == item || n.strip_prefix(b"&") == Some(&item[..]) || item.strip_prefix(b"&") == Some(&n[..]);
-        if default.iter().chain(&ok).any(same) {
-            alias_symbol(name, package, &item);
-        } else {
-            unknown.push(format!("\"{item}\" is not exported by the {name} module\n"));
+        let removed = item.strip_prefix(b"!");
+        if removed.is_some() && i == 0 {
+            imports.extend(default.iter().cloned());
+        }
+        match imported_names(name, &removed.map_or_else(|| item.clone(), PStr::from), &default, &ok) {
+            Ok(names) if removed.is_some() => imports.retain(|n| !names.contains(n)),
+            Ok(names) => imports.extend(names),
+            Err(e) => errors.push(e + "\n"),
         }
     }
-    if unknown.is_empty() || default.is_empty() && ok.is_empty() {
+    let plain = |n: &PStr| n.strip_prefix(b"&").map_or_else(|| n.clone(), PStr::from);
+    let is_exported = |item: &PStr| default.iter().chain(&ok).any(|n| plain(n) == plain(item));
+    let unknown = imports.iter().filter(|n| !is_exported(n));
+    errors.extend(unknown.map(|n| format!("\"{}\" is not exported by the {name} module\n", plain(n))));
+    if errors.is_empty() {
+        imports.iter().for_each(|n| alias_symbol(name, package, n));
         return Ok(());
     }
-    Err((unknown.concat() + "Can't continue after import errors").into())
+    Err((errors.concat() + "Can't continue after import errors").into())
 }
 
 // ---- functions -----------------------------------------------------------------------------------

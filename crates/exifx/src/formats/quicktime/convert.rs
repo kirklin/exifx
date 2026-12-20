@@ -2,13 +2,14 @@
 //! Conversions of values in the QuickTime tables, language codes and tag IDs.
 
 use crate::engine::binary::{get64u_sv, get8u};
+use crate::engine::convert::split_seconds;
 use crate::engine::registry::find_code;
 use crate::engine::table::get_lang_info;
 use crate::engine::tag::TagRef;
 use crate::engine::ExifTool;
 use crate::perl::num;
 use crate::perl::regex::split_words;
-use crate::perl::{Captures, PStr, Sv};
+use crate::perl::{die, Captures, PStr, Sv};
 use crate::{psprintf, rx};
 
 // ---- rotation -------------------------------------------------------------------
@@ -126,8 +127,15 @@ pub fn fix_wrong_format(val: &Sv) -> Sv {
     if !val.truthy() {
         return Sv::Undef;
     }
-    let v = val.to_int();
-    if v & 0xfff0_0000 != 0 { Sv::Int(v >> 16 & 0xffff) } else { val.clone() }
+    let number = num::numify_named(val, "$val", "bitwise and (&)");
+    let v = num::to_uv(&number);
+    if v & 0xfff0_0000 == 0 {
+        return val.clone();
+    }
+    match num::special(&number) {
+        Some(n) => die(format!("Cannot pack {} with 'N'", num::fmt_num(n)).into()),
+        None => Sv::Int((v >> 16 & 0xffff) as i64),
+    }
 }
 
 // ---- positions --------------------------------------------------------------------
@@ -240,22 +248,9 @@ pub fn convert_chapter_list(val: &PStr) -> Sv {
 /// @perl Image::ExifTool::QuickTime::PrintChapter
 pub fn print_chapter(val: &PStr) -> PStr {
     let Some(c) = rx!(r"^(\S+) (.*)").captures(val) else { return val.clone() };
-    let mut dur = Sv::Str(c.pstr(1)).to_num();
-    let title = c.pstr(2);
-    let mut h = (dur / 3600.0).trunc();
-    dur -= h * 3600.0;
-    let mut m = (dur / 60.0).trunc();
-    let s = dur - m * 60.0;
-    let mut ss = psprintf!("%06.3f", s);
-    if Sv::from(&ss).to_num() >= 60.0 {
-        ss = "00.000".into();
-        m += 1.0;
-        if m >= 60.0 {
-            m -= 60.0;
-            h += 1.0;
-        }
-    }
-    psprintf!("[%d:%.2d:%s] %s", h, m, ss, title)
+    let duration = num::numify_warn(&Sv::Str(c.pstr(1)), "division (/)");
+    let (h, m, s) = split_seconds(&duration, "%06.3f", "00.000");
+    psprintf!("[%d:%.2d:%s] %s", h, m, s, c.pstr(2))
 }
 
 // ---- languages --------------------------------------------------------------------
@@ -265,9 +260,18 @@ pub fn print_chapter(val: &PStr) -> PStr {
 ///
 /// @perl Image::ExifTool::QuickTime::UnpackLang
 pub fn unpack_lang(lang: i64, no_def: bool) -> Option<PStr> {
-    if lang == 0 {
-        return None;
+    if lang == 0 { None } else { unpack_code(lang as u64, no_def) }
+}
+
+/// `UnpackLang($lang, $noDef)` for any value
+pub fn unpack_lang_value(lang: &Sv, no_def: bool) -> Sv {
+    if !lang.truthy() {
+        return lang.clone();
     }
+    unpack_code(num::to_uv(&num::numify_named(lang, "$lang", "right bitshift (>>)")), no_def).into()
+}
+
+fn unpack_code(lang: u64, no_def: bool) -> Option<PStr> {
     // language code is packed in 5-bit characters
     let code = [10, 5, 0].map(|shift| (lang >> shift & 0x1f) as u8 + 0x60);
     // validate language code

@@ -313,7 +313,7 @@ impl ExifTool {
                         Missing::Empty | Missing::Info(_) => false,
                     };
                     if stop {
-                        self.set("FMT_EXPR", Sv::Undef);
+                        self.delete("FMT_EXPR");
                         return None;
                     }
                     if !matches!(missing, Missing::Info(_)) || self.options.ignore_minor_errors.truthy() {
@@ -341,7 +341,7 @@ impl ExifTool {
                 _ => out.extend_from_slice(&val.unwrap_or_default()),
             }
         }
-        self.set("FMT_EXPR", Sv::Undef);
+        self.delete("FMT_EXPR");
         out.extend_from_slice(line);
         Some(out.into())
     }

@@ -10,7 +10,7 @@ use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Warnings;
-use crate::perl::{collect_warnings, library, objects, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{collect_warnings, library, objects, undefined, version, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -190,8 +190,16 @@ impl Interp<'_> {
         r
     }
 
+    /// Call a function of ExifTool. Code of the user that it calls may die.
     fn run_native(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
+        crate::perl::catch_death(|| self.run_function(d, args, want)).unwrap_or_else(|e| Err(self.native_error(e)))
+    }
+
+    fn run_function(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
         let mut a = args.borrow().clone();
+        if let Some(result) = undefined::call(d.name, &a) {
+            return Ok(Out::Scalar(result));
+        }
         let code = CodeRef::Native(d);
         // another ExifTool object takes the place of the current one
         if let Some(Sv::EtObj(o)) = a.first() {
@@ -379,9 +387,17 @@ impl Interp<'_> {
             b"isa" => return Ok(Out::Scalar(objects::isa(&args[0], &text(args.get(1))))),
             b"can" => return Ok(Out::Scalar(objects::can(&args[0], &text(args.get(1))))),
             b"VERSION" => {
-                return Ok(Out::Scalar(symtab::glob(&[&class[..], b"::VERSION"].concat()).get()));
+                let version = version::version(&class.to_text(), args.get(1));
+                return version.map(Out::Scalar).map_err(|e| self.die(e));
             }
-            b"import" | b"unimport" => return Ok(Out::new(want)),
+            b"import" => {
+                let list = args.get(1..).unwrap_or_default();
+                let list = Some(list).filter(|l| !l.is_empty());
+                let package = self.line.package.name();
+                let imported = crate::perl::modules::import(&class.to_text(), &package, list);
+                return imported.map(|()| Out::new(want)).map_err(|e| self.die(e));
+            }
+            b"unimport" => return Ok(Out::new(want)),
             _ => {}
         }
         if objects::is_a(&class, b"Image::ExifTool") {

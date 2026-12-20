@@ -33,11 +33,13 @@ pub mod symtab;
 mod system;
 pub mod time;
 pub mod tr;
+mod undefined;
 pub mod utf8;
+mod version;
 pub mod warnings;
 pub mod zlib;
 
-pub(crate) use io::at_exit;
+pub(crate) use io::{at_exit, exit_after_death};
 pub use members::EtPart;
 pub use pack::{pack, unpack, unpack1};
 pub use pstr::PStr;
@@ -80,6 +82,24 @@ pub fn not_a_reference(v: &Sv, what: &str) -> PStr {
 /// The message if the function that was just called has died.
 pub fn take_die() -> Option<PStr> {
     DIED.take()
+}
+
+/// The message of an error in Perl code that ExifTool's own code has called outside of `eval`. In Perl this
+/// error ends all active functions, and the program if nothing catches it. Here the stack is unwound with this
+/// value, which [`catch_death`] or [`std::panic::catch_unwind`] can catch.
+pub struct Death(pub PStr);
+
+/// The end of everything because of an error in code of the user, see [`Death`].
+pub fn die_uncaught(message: PStr) -> ! {
+    std::panic::resume_unwind(Box::new(Death(message)))
+}
+
+/// Call a function which may call code of the user. An error in this code is returned.
+pub fn catch_death<R>(f: impl FnOnce() -> R) -> Result<R, PStr> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|payload| match payload.downcast::<Death>() {
+        Ok(death) => death.0,
+        Err(other) => std::panic::resume_unwind(other),
+    })
 }
 
 /// `warn($msg)`: print a message on standard error, or save it if warnings are being

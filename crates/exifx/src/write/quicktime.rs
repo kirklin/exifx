@@ -799,7 +799,7 @@ impl Atoms {
         let mut info = et.find_tag_info(self.table, &TagId::from(&self.tag), Some(&val), None, None).found();
         // call write hook if it exists
         if let Some(hook) = info.as_ref().and_then(|t| code_from_sv(&t.get("WriteHook"))) {
-            if let Err(msg) = et.call_code(&hook, &mut [val, Sv::Et]) {
+            if let Err(msg) = et.call_uncaught(&hook, &mut [val, Sv::Et]) {
                 et.warn(msg);
             }
         }

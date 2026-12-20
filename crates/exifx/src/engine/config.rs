@@ -57,6 +57,12 @@ pub fn package_scalar(name: &str) -> Sv {
     symtab::find(name.as_bytes()).map(|g| g.get()).unwrap_or_default()
 }
 
+/// `$Image::ExifTool::VERSION`: a configuration file changes it if it sets `$VERSION`, since its code belongs
+/// to the package of ExifTool.
+pub fn version() -> PStr {
+    package_scalar("Image::ExifTool::VERSION").defined().map_or_else(|| crate::EXIFTOOL_VERSION.into(), |v| v.to_pstr())
+}
+
 /// The elements of a package array (`@$name`), or an empty list if it doesn't exist.
 pub fn package_array(name: &str) -> Vec<Sv> {
     symtab::find(name.as_bytes()).map(|g| g.array().borrow().clone()).unwrap_or_default()

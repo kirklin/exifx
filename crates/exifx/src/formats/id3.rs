@@ -26,7 +26,13 @@ crate::subs! { "Image::ExifTool::ID3" =>
     Val ConvertID3v1Text = |et, a| a.get(1).map_or(Sv::Undef, |v| convert_id3v1_text(et, &v.to_pstr()).into());
     Val ConvertTimeStamp = |_, a| a.first().map_or(Sv::Undef, |v| convert_time_stamp(&v.to_pstr()).into());
     Val PrintGenre = |_, a| a.first().map_or(Sv::Undef, |v| print_genre(&v.to_pstr()).into());
-    Val GetGenreID = |et, a| get_genre_id(et, &a.first().cloned().unwrap_or_default());
+    Ctx GetGenreID = (
+        |et, a| get_genre_id(et, &a.first().cloned().unwrap_or_default()),
+        |et, a| {
+            let name = a.first().cloned().unwrap_or_default();
+            crate::write::values::reverse_lookup_list(et, &name, &pdata!("ID3.pm/genre").to_sv())
+        },
+    );
 }
 
 /// Audio formats that we process after an ID3v2 header (in order), with their modules.

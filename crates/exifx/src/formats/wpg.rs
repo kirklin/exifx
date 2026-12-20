@@ -7,6 +7,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::ExifTool;
 use crate::perl::{num, Sv};
+use crate::{pcat, psprintf};
 
 crate::subs! { "Image::ExifTool::WPG" =>
     Val PrintRecord = |_, a| print_record(&a[0], a.get(2));
@@ -18,17 +19,27 @@ crate::subs! { "Image::ExifTool::WPG" =>
 ///
 /// @perl Image::ExifTool::WPG::PrintRecord
 fn print_record(val: &Sv, print_conv: Option<&Sv>) -> Sv {
-    let val = val.to_text();
-    let mut parts = val.split('x');
-    let ty = parts.next().unwrap_or("");
-    let mut text = match print_conv.map(|c| c.get(ty)).filter(Sv::truthy) {
-        Some(name) => name.to_text(),
-        None => format!("Unknown (0x{:02x})", Sv::from(ty).to_int()),
-    };
-    if let Some(count) = parts.next().filter(|n| !matches!(*n, "" | "0")) {
-        text += &format!(" x {count}");
+    if val.is_undef() {
+        num::warn_undef_var("$val", "split");
     }
-    text.into()
+    let val = val.to_pstr();
+    let mut parts = val.split(|c| *c == b'x').map(Sv::from);
+    let ty = parts.next().filter(|_| !val.is_empty()).unwrap_or_default();
+    if ty.is_undef() {
+        num::warn_undef_var("$type", "hash element");
+    }
+    let name = print_conv.map(|c| c.get(&ty.to_text())).filter(Sv::truthy);
+    let unknown = |ty: Sv| {
+        if ty.is_undef() {
+            num::warn_undef_var("$type", "sprintf");
+        }
+        psprintf!("Unknown (0x%.2x)", ty.defined().unwrap_or(Sv::Int(0)))
+    };
+    let text = name.map_or_else(|| unknown(ty), |name| name.to_pstr());
+    match parts.next().filter(Sv::truthy) {
+        Some(count) => pcat![text, " x ", count.to_pstr()].into(),
+        None => text.into(),
+    }
 }
 
 /// Read a variable-length integer (0 at the end of the file).
