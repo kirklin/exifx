@@ -386,22 +386,30 @@ fn extension_or_name(file: &[u8]) -> PStr {
     get_file_extension(file).unwrap_or_else(|| file.to_ascii_uppercase().into())
 }
 
-/// `CanWrite($file)`: `Some(true)` if this type of file can be written, `Some(false)` if
-/// only files of this type with other extensions can be written, and `None` if the type
-/// can't be written or isn't recognized.
+/// `CanWrite($file)`: `Some(true)` if this type of file can be written, `Some(false)` if it can't be
+/// written because of its extension, and `None` if the type can't be written or isn't recognized.
+pub fn can_write(file: &[u8]) -> Option<bool> {
+    match can_write_value(file) {
+        Sv::Str(_) => Some(false),
+        v => v.truthy().then_some(true),
+    }
+}
+
+/// `CanWrite($file)` as in Perl: 1 if the file can be written, 0 or "" if it can't because of its
+/// extension, and undef for other types.
 ///
 /// @perl Image::ExifTool::CanWrite
-pub fn can_write(file: &[u8]) -> Option<bool> {
-    let ty = get_file_types(file, false).into_iter().next()?;
+pub(crate) fn can_write_value(file: &[u8]) -> Sv {
+    let Some(ty) = get_file_types(file, false).into_iter().next() else { return Sv::Undef };
     let ext = extension_or_name(file);
     if let Some(is_disabled) = is_write_disabled(&ty, &ext) {
         // can't write TIFF files with certain extensions (various RAW formats)
-        return Some(!is_disabled);
+        return if is_disabled { "".into() } else { 1.into() };
     }
     if let Some(l) = pdata!("ExifTool.pm/onlyWriteFile").lookup(&ty) {
-        return l.items().any(|e| ext == e.bytes()).then_some(true);
+        return i64::from(l.items().any(|e| ext == e.bytes())).into();
     }
-    pdata!("@ExifTool.pm/writeTypes").items().any(|t| ty == t.bytes()).then_some(true)
+    if pdata!("@ExifTool.pm/writeTypes").items().any(|t| ty == t.bytes()) { 1.into() } else { Sv::Undef }
 }
 
 /// Is an extension in the list of those that prevent files of a type from being written
@@ -475,6 +483,9 @@ mod tests {
             assert_eq!(can_write(n), *write, "{name}");
             assert_eq!(can_create(n), *create, "{name}");
             assert_eq!(get_file_description(n), *desc, "{name}");
+        }
+        for (name, value) in [("a.jpg", Some("1")), ("a.svg", Some("")), ("a.avi", Some("0")), ("a.txt", None)] {
+            assert_eq!(can_write_value(name.as_bytes()).defined().map(|v| v.to_text()).as_deref(), value, "{name}");
         }
         assert_eq!(join(&get_file_types(b"a.tar", true)), "TAR");
         assert_eq!(get_file_description(b"Win32 EXE"), "Windows 32-bit Executable");

@@ -12,9 +12,9 @@ use exifx::engine::out::OutFile;
 use exifx::engine::table::{get_tag_table, require};
 use exifx::engine::tag::{TagId, TagRef};
 use exifx::engine::value::{ordered_keys, ValueType};
-use exifx::engine::{config, filetype, info, lists, registry, shortcuts};
+use exifx::engine::{config, filetype, info, lists, lookup, options, registry, shortcuts};
 use exifx::formats::{aes, geolocation, mwg, sony};
-use exifx::perl::Hv;
+use exifx::perl::{collect_warnings, Hv};
 use exifx::write::writer::{Dest, SetArg, SetOpts};
 use exifx::{ExifTool, Info, PStr, Sv};
 use std::collections::HashMap;
@@ -196,22 +196,32 @@ fn write_value(out: &mut Vec<u8>, v: &Sv, level: usize) {
 /// Arguments of methods that read a file.
 #[derive(Default)]
 struct Request {
-    source: Option<Source>,
+    /// Name of the file
+    name: Option<PStr>,
+    /// Open file or data. It is used instead of the name.
+    data: Option<Source>,
     tags: Vec<PStr>,
     options: Vec<(PStr, Arg)>,
     /// Position of a list of tags in the arguments. It gets the keys of the tags that were found.
     list: Option<usize>,
 }
 
+impl Request {
+    fn source(&self) -> Option<Source> {
+        self.data.clone().or_else(|| self.name.clone().map(Source::File))
+    }
+}
+
 impl Server {
     fn answer(&mut self, request: &[u8]) -> Vec<u8> {
         let mut args = Vec::new();
-        let result = Server::arguments(request).and_then(|(name, list, a)| {
+        let (result, warnings) = collect_warnings(|| {
+            let (name, list, a) = Server::arguments(request)?;
             args = a;
             catch(|| self.call(&name, list, &mut args)).unwrap_or_else(|panic| Err(format!("exifx: panic: {panic}\n")))
         });
         let mut out = vec![b'['];
-        number(&mut out, 4);
+        number(&mut out, 5);
         let results = match result {
             Ok(r) => {
                 out.push(b'u');
@@ -238,6 +248,7 @@ impl Server {
         files.sort_by_key(|(n, _)| *n);
         let output: Vec<Sv> = files.into_iter().flat_map(|(n, d)| [Sv::from(n), Sv::Str(d)]).collect();
         write_value(&mut out, &Sv::list(output), 0);
+        write_value(&mut out, &Sv::list(warnings.into_iter().map(Sv::Str).collect()), 0);
         out
     }
 
@@ -318,8 +329,24 @@ impl Server {
             "GetWritableTags" => names(lists::get_writable_tags(group(0).as_deref())),
             "GetAllGroups" => names(lists::get_all_groups(&value(0).to_text(), false)),
             "GetDeleteGroups" => names(lists::get_delete_groups()),
-            "CanWrite" => vec![filetype::can_write(&text(0)).map_or(Sv::Undef, |b| i64::from(b).into())],
-            "CanCreate" => vec![filetype::can_create(&text(0)).map_or(Sv::Undef, |b| i64::from(b).into())],
+            "GetFileType" => match (group(0), value(1)) {
+                (None, any) => names(filetype::supported_extensions(any.is_defined() && any.to_pstr() == "0")),
+                (Some(f), v) if v.truthy() => vec![filetype::get_file_description(&f).into()],
+                (Some(f), any) if list => names(filetype::get_file_types(&f, any.is_defined() && any.to_pstr() == "0")),
+                (Some(f), _) => filetype::get_file_type(&f).map(Sv::Str).into_iter().collect(),
+            },
+            "AvailableOptions" => {
+                let option = |o: options::OptionInfo| {
+                    let flag = if o.undocumented { vec![1.into()] } else { Vec::new() };
+                    Sv::list([vec![o.name.into(), o.default, o.description.into()], flag].concat())
+                };
+                vec![Sv::list(options::available_options().map(option).collect())]
+            }
+            "AddUserDefinedTags" => {
+                let tags: Hv = (1..args.len()).step_by(2).map(|i| (text(i), value(i + 1))).collect();
+                let Sv::Hash(tags) = Sv::hash(tags) else { return Ok(Vec::new()) };
+                vec![lookup::add_user_defined_tags(&text(0), tags).into()]
+            }
             "MWG::Load" => {
                 mwg::load();
                 Vec::new()
@@ -387,7 +414,10 @@ impl Server {
                 let r = self.request(args, 1, true)?;
                 let saved = et.options.clone();
                 self.set_options(et, &r.options);
-                let ok = r.source.is_some_and(|s| et.extract_file(s, &texts(&r.tags)));
+                let ok = match r.source() {
+                    Some(s) => et.extract_file(s, &texts(&r.tags)),
+                    None => et.extract_info(),
+                };
                 et.options = saved;
                 vec![i64::from(ok).into()]
             }
@@ -395,7 +425,9 @@ impl Server {
                 let r = self.request(args, 1, false)?;
                 let saved = et.options.clone();
                 self.set_options(et, &r.options);
-                let (info, keys) = if args.len() > 1 { et.get_info_list_for(&r.tags) } else { et.get_info_list() };
+                // (`undef` stands for the tags that were requested before)
+                let again = args.len() == 2 && value(1).is_undef();
+                let (info, keys) = if again { et.get_info_list() } else { et.get_info_list_for(&r.tags) };
                 et.options = saved;
                 update_list(args, r.list, keys);
                 vec![info_value(info)]
@@ -421,13 +453,24 @@ impl Server {
                     Some("Rational") => Some(ValueType::Rational),
                     Some(t) => return Err(format!("unknown type of value {t}")),
                 };
-                if list { et.get_values(text(1), ty) } else { vec![et.get_value(text(1), ty)] }
+                match ty {
+                    // (in scalar context, this is the last one of the two values)
+                    Some(ValueType::Both) => et.get_values(text(1), ty),
+                    Some(ValueType::Bin | ValueType::Rational) => vec![et.get_value(text(1), ty)],
+                    _ if list => et.get_values(text(1), ty),
+                    _ => vec![et.get_value(text(1), ty)],
+                }
             }
-            "GetGroup" => match optional(2) {
-                Some(families) if families != "-1" => vec![et.get_group_spec(&text(1), &families).into()],
-                family if list => names(et.get_all_groups_of(&text(1), family.is_some())),
-                _ => vec![et.get_group(&text(1), 0).into()],
-            },
+            "GetGroup" => {
+                let mut values = [Sv::Et, value(1), value(2)];
+                let code = registry::find_code("Image::ExifTool::GetGroup");
+                let result = if list {
+                    et.call_code_list(&code, &mut values)
+                } else {
+                    et.call_code(&code, &mut values).map(|v| vec![v])
+                };
+                result.map_err(|e| e.to_string())?
+            }
             "GetGroups" => match value(1) {
                 Sv::Hash(h) => {
                     let keys: Vec<PStr> = h.borrow().keys().cloned().collect();
@@ -436,20 +479,26 @@ impl Server {
                 _ => names(et.get_groups(None, &optional(1).unwrap_or("0".into()))),
             },
             "GetTagList" => {
-                let (keys, i) = match value(1) {
-                    Sv::Hash(h) => (h.borrow().keys().cloned().collect(), 2),
-                    Sv::Array(a) => (a.borrow().iter().map(Sv::to_pstr).collect(), 2),
-                    _ => (et.all_keys(), 1),
+                let keys = match value(1) {
+                    Sv::Hash(h) => h.borrow().keys().cloned().collect(),
+                    Sv::Array(a) => a.borrow().iter().map(Sv::to_pstr).collect(),
+                    // (the order may be the first argument)
+                    v => {
+                        let sort = optional(2).or(v.defined().map(|v| v.to_text()));
+                        return Ok(names(et.get_found_tags(sort.as_deref(), optional(3).as_deref())));
+                    }
                 };
-                names(et.get_tag_list(keys, optional(i).as_deref(), optional(i + 1).as_deref()))
+                names(et.get_tag_list(keys, optional(2).as_deref(), optional(3).as_deref()))
             }
             "GetFoundTags" => names(et.get_found_tags(optional(1).as_deref(), optional(2).as_deref())),
             "GetRequestedTags" => names(et.get_requested_tags().to_vec()),
             "GetDescription" => vec![et.get_description(&text(1)).into()],
             "GetTagID" => {
                 let (id, lang) = et.get_tag_id(&text(1));
-                let id = id.map_or(Sv::from(""), |i| i.to_sv());
-                if list { vec![id, lang.map_or(Sv::Undef, Sv::Str)] } else { vec![id] }
+                match id.map(|i| i.to_sv()) {
+                    Some(id) if list => vec![id, lang.map_or(Sv::Undef, Sv::Str)],
+                    id => vec![id.unwrap_or("".into())],
+                }
             }
             "GetTableName" => vec![et.get_table_name(&text(1)).into()],
             "GetTagIndex" => vec![et.get_tag_index(&text(1)).map_or(Sv::Undef, Sv::from)],
@@ -511,6 +560,30 @@ impl Server {
                 vec![i64::from(et.set_alternate_file(&text(1).to_text(), file.as_ref())).into()]
             }
             "WriteInfo" => return self.write_info(et, args),
+            "SetNewGroups" => {
+                let groups: Vec<String> = (1..args.len()).map(|i| value(i).to_text()).collect();
+                et.set_new_groups(&groups.iter().map(String::as_str).collect::<Vec<_>>());
+                Vec::new()
+            }
+            "GetNewGroups" if list => names(et.get_new_groups()),
+            "GetNewGroups" => vec![et.get_new_groups().len().into()],
+            "SetFileModifyDate" => {
+                let (time, tag, is_unix) = (value(2).defined(), optional(3), value(4).truthy());
+                vec![et.set_file_modify_date(&text(1), time, tag.as_deref(), is_unix).into()]
+            }
+            "SetFileName" => {
+                let (new, option) = (value(2).defined().map(|v| v.to_pstr()), optional(3));
+                let used = value(4).defined().map(|v| v.truthy());
+                vec![et.set_file_name(&text(1), new.as_ref(), option.as_deref(), used).into()]
+            }
+            "SetSystemTags" => vec![et.set_system_tags(&text(1)).into()],
+            "BuildCompositeTags" => {
+                et.build_composite_tags(value(1).truthy());
+                Vec::new()
+            }
+            "GetAllGroups" => {
+                names(lists::get_all_groups(&optional(1).unwrap_or("0".into()), et.options.hex_tag_ids.truthy()))
+            }
             _ => return Err(format!("exifx: method {name} isn't supported by the test server")),
         })
     }
@@ -519,10 +592,10 @@ impl Server {
         let r = self.request(args, first, true)?;
         let saved = et.options.clone();
         self.set_options(et, &r.options);
-        let source = r.source.unwrap_or(Source::File(PStr::EMPTY));
-        let info = et.image_info(source, &texts(&r.tags));
+        let source = r.source().unwrap_or(Source::File(PStr::EMPTY));
+        let (info, keys) = et.image_info_list(source, &texts(&r.tags));
         et.options = saved;
-        update_list(args, r.list, et.get_found_tags(Some("Input"), None));
+        update_list(args, r.list, keys);
         Ok(vec![info_value(info)])
     }
 
@@ -540,12 +613,24 @@ impl Server {
             _ => (Dest::Overwrite, None),
         };
         let source = self.source(args.get(1));
-        if let (Some(Arg::Open(file)), Dest::Overwrite) = (args.get(1), &dest) {
-            return file.edit(et, ty.as_deref()).map(|n| vec![n.into()]).map_err(|e| e.to_string());
+        match (args.get(1), &dest) {
+            (Some(Arg::Open(file)), Dest::Overwrite) => {
+                return file.edit(et, ty.as_deref()).map(|n| vec![n.into()]).map_err(|e| e.to_string());
+            }
+            (Some(Arg::Value(Sv::Ref(data))), Dest::Overwrite) => {
+                let result = et.write_info(source, Dest::Out(memory.clone()), ty.as_deref());
+                if result == 1 {
+                    *data.borrow_mut() = Sv::Str(memory.take());
+                }
+                return Ok(vec![result.into()]);
+            }
+            _ => {}
         }
         let result = et.write_info(source, dest, ty.as_deref());
         if let Some(r) = returned {
-            *r.borrow_mut() = Sv::Str(memory.take());
+            // (the new contents are added to the ones that the variable has)
+            let old = r.borrow().to_pstr();
+            *r.borrow_mut() = Sv::from([&old[..], &memory.take()].concat());
         }
         Ok(vec![result.into()])
     }
@@ -568,7 +653,7 @@ impl Server {
     }
 
     /// The arguments of `ImageInfo` and similar methods, in any order: the first string is the
-    /// name of the file unless `file` is false, others are tags.
+    /// name of the file unless `file` is false or the file was given before, others are tags.
     fn request(&mut self, args: &[Arg], first: usize, file: bool) -> Result<Request, Failure> {
         let mut r = Request::default();
         for (i, a) in args.iter().enumerate().skip(first) {
@@ -582,9 +667,9 @@ impl Server {
                     r.tags.extend(a.borrow().iter().map(Sv::to_pstr));
                 }
                 Arg::Value(Sv::Ref(_)) | Arg::Contents(_) | Arg::Open(_) if file => {
-                    r.source = r.source.or_else(|| self.source(Some(a)));
+                    r.data = r.data.or_else(|| self.source(Some(a)));
                 }
-                Arg::Value(v) if file && r.source.is_none() => r.source = Some(Source::File(v.to_pstr())),
+                Arg::Value(v) if file && r.name.is_none() && r.data.is_none() => r.name = Some(v.to_pstr()),
                 Arg::Value(v) => r.tags.push(v.to_pstr()),
                 _ => return Err("don't understand an argument".into()),
             }
@@ -592,7 +677,11 @@ impl Server {
         Ok(r)
     }
 
+    /// Options in the arguments of a method.
     fn set_options(&mut self, et: &mut ExifTool, options: &[(PStr, Arg)]) {
+        if options.iter().any(|(k, _)| k.starts_with(b"Group")) {
+            et.options.remove_groups();
+        }
         for (k, v) in options {
             self.set_option(et, k, v);
         }
@@ -666,20 +755,14 @@ fn update_list(args: &mut [Arg], list: Option<usize>, keys: Vec<PStr>) {
     }
 }
 
-/// An argument of `SetNewValuesFromFile`: a tag, options for the ones that follow, or a list.
+/// An argument of `SetNewValuesFromFile`: a tag, or options for the ones that follow.
 fn set_args(v: &Sv) -> Result<Vec<SetArg>, Failure> {
     Ok(match v {
         Sv::Hash(h) => {
             let items: Vec<(PStr, Sv)> = h.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             vec![SetArg::Opts(set_options(items)?)]
         }
-        Sv::Array(a) => {
-            let mut out = Vec::new();
-            for v in a.borrow().iter() {
-                out.extend(set_args(v)?);
-            }
-            out
-        }
+        // (a list isn't possible, and becomes a name that no tag has)
         _ => vec![SetArg::Tag(v.to_pstr())],
     })
 }

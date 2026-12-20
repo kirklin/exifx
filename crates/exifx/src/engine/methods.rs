@@ -208,6 +208,10 @@ impl InfoArgs {
     }
 
     fn set_options(&self, et: &mut ExifTool) {
+        // a single new group option overrides all old group options
+        if self.options.iter().any(|(name, _)| name.starts_with(b"Group")) {
+            et.options.remove_groups();
+        }
         for (name, val) in &self.options {
             et.set_option(&name.to_text(), val.clone());
         }
@@ -256,9 +260,11 @@ fn extract_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if arg(a, 1).is_undef() {
         return Sv::bool(et.extract_info());
     }
+    // (the arguments are only evaluated after this)
+    let state = et.call_state();
     let saved = et.options.clone();
     args.apply(et);
-    let ok = et.extract_info();
+    let ok = et.extract_with(state);
     et.options = saved;
     Sv::bool(ok)
 }
@@ -342,6 +348,10 @@ fn get_group(et: &mut ExifTool, a: &[Sv], want_list: bool) -> Vec<Sv> {
             return list(et.get_all_groups_of(of, family.is_defined()));
         }
         return vec![et.get_group(of, 0).into()];
+    }
+    if families.is_empty() {
+        num::numify_warn(&family, "numeric eq (==)");
+        return vec![Sv::Undef];
     }
     if families.iter().all(u8::is_ascii_digit) {
         return vec![et.get_group(of, family.to_int()).into()];
@@ -534,8 +544,8 @@ crate::subs! { "Image::ExifTool" =>
             FileTypes::List(l) => list(l),
         }
     );
-    Val CanWrite = |_, a| filetype::can_write(&arg(a, 0).to_pstr()).map(Sv::bool).into();
-    Val CanCreate = |_, a| filetype::can_create(&arg(a, 0).to_pstr()).map(Sv::bool).into();
+    Val CanWrite = |_, a| filetype::can_write_value(&arg(a, 0).to_pstr());
+    Val CanCreate = |_, a| filetype::can_create(&arg(a, 0).to_pstr()).map(i64::from).into();
     Val GetFileExtension = |_, a| filetype::get_file_extension(&arg(a, 0).to_pstr()).into();
     Val IsPC = |_, _| Sv::bool(false);
 

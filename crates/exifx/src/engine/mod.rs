@@ -246,6 +246,8 @@ pub struct ExifTool {
     pub requested_tags: Vec<PStr>,
     /// `REQ_TAG_LOOKUP`: lower case names of requested tags and groups ("exif:").
     pub req_tag_lookup: FxHashSet<PStr>,
+    /// Settings at the start of the current call of `ExtractInfo`.
+    pub(crate) call: extract::CallState,
     /// `EXCL_TAG_LOOKUP`: lower case names of excluded tags.
     pub excl_tag_lookup: FxHashSet<PStr>,
     /// `EXCL_XMP_LOOKUP`
@@ -340,6 +342,7 @@ impl ExifTool {
             image_hash: None,
             requested_tags: Vec::new(),
             req_tag_lookup: FxHashSet::default(),
+            call: extract::CallState::default(),
             excl_tag_lookup: FxHashSet::default(),
             excl_xmp_lookup: None,
             found_tags: None,

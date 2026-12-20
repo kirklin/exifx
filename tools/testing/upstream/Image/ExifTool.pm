@@ -18,7 +18,7 @@
 #   P W POS N NAME                file that is open for reading: true if it can be written too (1
 #                byte), position (8 bytes), and name
 #   F N BYTES    contents of a file that is open for reading, if its name isn't known
-#   W N          file that is open for writing: number N
+#   W N          file that is open for writing: number N (1 is standard output)
 #
 # Requests are lists: name of the function, true if a list is wanted, and the arguments.
 # The answer is a list of
@@ -27,6 +27,7 @@
 #   1) list of the returned values
 #   2) list of arguments that have changed: index, new value, index, new value...
 #   3) list of output: number of file, data, number of file, data...
+#   4) list of warnings
 
 package Image::ExifTool;
 
@@ -166,19 +167,24 @@ sub _read {
 sub _call {
     my $name = shift;
     _send_config();
-    my ($died, $results, $changed, $output) = _request($name, wantarray ? 1 : 0, @_);
+    my ($died, $results, $changed, $output, $warnings) = _request($name, wantarray ? 1 : 0, @_);
     while (@$changed) {
         my ($i, $v) = splice @$changed, 0, 2;
         if    (ref $_[$i] eq 'ARRAY') { @{$_[$i]} = @$v }
         elsif (ref $_[$i] eq 'HASH')  { %{$_[$i]} = %$v }
-        elsif (ref $_[$i])            { ${$_[$i]} = $v }
+        elsif (ref $_[$i]) {
+            # (it may be a constant)
+            my $old = ${$_[$i]};
+            ${$_[$i]} = $v unless defined $old and defined $v and not ref $v and $old eq $v;
+        }
     }
     while (@$output) {
         my ($n, $data) = splice @$output, 0, 2;
-        my $fh = $files{$n};
+        my $fh = $files{$n} || \*STDOUT;
         local ($\, $,);
         print $fh $data;
     }
+    warn $_ foreach @$warnings;
     die $died if defined $died;
     return wantarray ? @$results : $$results[-1];
 }
@@ -219,7 +225,7 @@ sub Options {
 # In scalar context, an error is printed as a warning
 sub SetNewValue {
     my ($num, $err) = _call('Image::ExifTool::SetNewValue', @_);
-    return ($num, $err) if wantarray;
+    return @_ > 1 ? ($num, $err) : $num if wantarray;
     warn "$err\n" if defined $err and length $err;
     return $num;
 }

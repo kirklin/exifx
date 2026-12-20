@@ -8,7 +8,7 @@ use crate::data::Node;
 use crate::formats::xmp::add_flattened_tags;
 use crate::pdata;
 use crate::perl::regex::Regex;
-use crate::perl::{warn, CodeRef, PStr};
+use crate::perl::{warn, CodeRef, PStr, Sv};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
@@ -174,9 +174,10 @@ fn group_patterns(groups: &[u8]) -> Vec<GroupPattern> {
 ///
 /// @perl Image::ExifTool::GetAllGroups
 pub fn get_all_groups(family: &str, hex_ids: bool) -> Vec<PStr> {
+    let family = if family.is_empty() { "0" } else { family };
     // (tables have groups only for the usual form of the number, not for "00")
     let family_index = family.parse().ok().filter(|n: &usize| n.to_string() == family).unwrap_or(usize::MAX);
-    let family = family.parse().unwrap_or(i64::MAX);
+    let family = Sv::from(family).to_int();
     let fixed: &[&str] = match family {
         3 => &["Doc#", "Main"],
         4 => &["Copy#"],

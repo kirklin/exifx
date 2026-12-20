@@ -14,6 +14,7 @@ use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
+use rustc_hash::FxHashSet;
 use std::fs::{File, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -107,6 +108,25 @@ enum Outcome {
     Unknown,
 }
 
+/// The settings that `ExtractInfo` reads before it evaluates its arguments. They decide about the
+/// tags that are only generated on request, so the tags that are given in the same call don't
+/// count for those.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct CallState {
+    /// The tags that were requested before
+    requested: FxHashSet<PStr>,
+    request_all: Sv,
+    fast_scan: f64,
+    html_dump: bool,
+}
+
+impl CallState {
+    /// `$$req{$tag}`; the name is in lower case.
+    fn wants(&self, tag: &str) -> bool {
+        self.requested.contains(tag.as_bytes())
+    }
+}
+
 /// What is known about the current file from the file system.
 #[derive(Default)]
 struct Input {
@@ -131,7 +151,7 @@ struct Identify {
     /// Data at the start of the file, and its position.
     start: PStr,
     pos: i64,
-    fast: i64,
+    fast: f64,
 }
 
 /// Results of `stat` that are only returned on request.
@@ -227,11 +247,18 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ImageInfo
     pub fn image_info(&mut self, src: impl Into<Source>, tags: &[&str]) -> Info {
+        self.image_info_list(src, tags).0
+    }
+
+    /// `$self->ImageInfo($file, \@tags)`: same as [`ExifTool::image_info`], and also returns the
+    /// sorted list of tag keys, with those of requested tags that don't exist (see
+    /// [`ExifTool::get_info_list`]).
+    pub fn image_info_list(&mut self, src: impl Into<Source>, tags: &[&str]) -> (Info, Vec<PStr>) {
         let saved = self.options.clone();
         self.set_source(src.into());
         self.parse_tag_args(tags);
         self.extract_info();
-        let info = self.get_info();
+        let info = self.get_info_list();
         self.options = saved;
         info
     }
@@ -310,7 +337,9 @@ impl ExifTool {
     /// then be read with [`ExifTool::get_info`] and [`ExifTool::get_value`]. The options
     /// are not changed. Returns false if the file couldn't be read or wasn't recognized.
     ///
-    /// In contrast to [`ExifTool::image_info`], this doesn't convert the values.
+    /// In contrast to [`ExifTool::image_info`], this doesn't convert the values. Tags that are only
+    /// generated on request, such as "FilePath" or "ImageDataHash", have to be requested before: those in
+    /// `tags` are only found when the next file is read.
     ///
     /// ```no_run
     /// let mut et = exifx::ExifTool::new();
@@ -320,10 +349,11 @@ impl ExifTool {
     /// }
     /// ```
     pub fn extract_file(&mut self, src: impl Into<Source>, tags: &[&str]) -> bool {
+        let state = self.call_state();
         let saved = self.options.clone();
         self.set_source(src.into());
         self.parse_tag_args(tags);
-        let ok = self.extract_info();
+        let ok = self.extract_with(state);
         self.options = saved;
         ok
     }
@@ -333,10 +363,27 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ExtractInfo
     pub fn extract_info(&mut self) -> bool {
-        let validate = self.is_requested("validate");
-        let saved = (self.options.html_dump.truthy() || validate).then(|| self.options.clone());
+        let state = self.call_state();
+        self.extract_with(state)
+    }
+
+    /// The settings for [`ExifTool::extract_with`].
+    pub(crate) fn call_state(&self) -> CallState {
+        CallState {
+            requested: self.req_tag_lookup.clone(),
+            request_all: self.options.request_all.clone(),
+            fast_scan: self.options.fast_scan.to_num(),
+            html_dump: self.options.html_dump.truthy(),
+        }
+    }
+
+    /// `$self->ExtractInfo(...)` after the arguments have been evaluated. `state` has the settings
+    /// from before that.
+    pub(crate) fn extract_with(&mut self, state: CallState) -> bool {
+        let validate = state.wants("validate");
+        let saved = (state.html_dump || validate).then(|| self.options.clone());
         // require duplicates for html dump
-        if self.options.html_dump.truthy() {
+        if state.html_dump {
             self.set_option("Duplicates", 1);
         }
         // enable Validate option if Validate tag is requested
@@ -350,6 +397,7 @@ impl ExifTool {
             self.options.ignore_tags = Sv::hash(all);
             self.set_option("ExtractEmbedded", 1);
         }
+        self.call = state;
         let ok = self.extract_main();
         // restore original options
         if let Some(o) = saved {
@@ -376,7 +424,7 @@ impl ExifTool {
         };
         // Note: This should be the only tag generated after build_composite_tags(),
         // and as such it can't be used in user-defined Composite tags
-        if self.is_requested("processingtime") || self.options.request_all.truthy() {
+        if self.call.wants("processingtime") || self.call.request_all.truthy() {
             self.found_tag("ProcessingTime", start.elapsed().as_secs_f64());
         }
         self.count_warnings();
@@ -402,7 +450,10 @@ impl ExifTool {
         let (exif_data, exif_pos) = (self.exif_data.take(), self.exif_pos.take());
         let file_type = self.file_type.clone();
         let order = byte_order();
+        let state = self.call_state();
+        let outer = std::mem::replace(&mut self.call, state);
         let result = self.process_source(true);
+        self.call = outer;
         if !matches!(result, Outcome::Directory) {
             self.count_warnings();
         }
@@ -423,8 +474,8 @@ impl ExifTool {
 
     /// Tags that have nothing to do with the contents of the file.
     fn generated_tags(&mut self) {
-        let all = self.options.request_all.truthy();
-        let want = |et: &ExifTool, tag: &str| all || et.is_requested(tag);
+        let all = self.call.request_all.truthy();
+        let want = |et: &ExifTool, tag: &str| all || et.call.wants(tag);
         // return our version number
         self.found_tag("ExifToolVersion", crate::EXIFTOOL_VERSION);
         if want(self, "now") {
@@ -442,7 +493,7 @@ impl ExifTool {
             self.found_tag("FileSequence", self.file_sequence);
         }
         // create hash object if ImageDataHash is requested
-        if self.is_requested("imagedatahash") {
+        if self.call.wants("imagedatahash") {
             self.image_hash = Some(image_hash::ImageHash::new(&self.options.image_hash_type.to_text()));
         }
         self.file_sequence += 1; // count files read
@@ -495,8 +546,8 @@ impl ExifTool {
     /// Tags for the name of the file.
     fn file_name_tags(&mut self, filename: &PStr, input: &mut Input) {
         let want = |et: &ExifTool, tag: &str| {
-            let all = et.options.request_all.truthy() && !et.excl_tag_lookup.contains(tag.as_bytes());
-            all || et.is_requested(tag)
+            let all = et.call.request_all.truthy() && !et.excl_tag_lookup.contains(tag.as_bytes());
+            all || et.call.wants(tag)
         };
         // extract file name from pipe if necessary
         if filename.ends_with(b"|") {
@@ -519,7 +570,7 @@ impl ExifTool {
                 Some(p) => {
                     self.found_tag("FilePath", p);
                 }
-                None if self.is_requested("filepath") => {
+                None if self.call.wants("filepath") => {
                     self.warn("The Perl Cwd module must be installed to use FilePath");
                 }
                 None => {}
@@ -590,8 +641,8 @@ impl ExifTool {
     fn system_tags(&mut self, info: &FileInfo) {
         self.found_tag("FilePermissions", info.mode);
         let sys = self.options.system_tags.truthy()
-            || (self.options.request_all.truthy() && self.options.system_tags.is_undef());
-        if sys || self.is_requested("FileAttributes") {
+            || (self.call.request_all.truthy() && self.options.system_tags.is_undef());
+        if sys || self.call.wants("fileattributes") {
             let mut attr = format!("{} {}", info.mode & 0xf000, info.mode & 0x0e00);
             // add Windows file attributes if available
             if let Some(a) = info.attributes {
@@ -609,7 +660,7 @@ impl ExifTool {
             ("FileBlockSize", info.block_size),
             ("FileBlockCount", info.blocks),
         ] {
-            if sys || self.is_requested(tag) {
+            if sys || self.call.wants(&tag.to_ascii_lowercase()) {
                 self.found_tag(tag, val);
             }
         }
@@ -618,9 +669,9 @@ impl ExifTool {
     /// Tags stored by macOS, if they are requested.
     fn mac_os_tags(&mut self, filename: &PStr, plain_file: bool) {
         use crate::formats::mac_os;
-        let all = self.options.request_all.to_int() > 1 || self.is_requested("macos:");
-        let any = |et: &ExifTool, start: &[u8]| et.req_tag_lookup.iter().any(|t| t.starts_with(start));
-        if all || self.is_requested("filecreatedate") {
+        let all = self.call.request_all.to_int() > 1 || self.call.wants("macos:");
+        let any = |et: &ExifTool, start: &[u8]| et.call.requested.iter().any(|t| t.starts_with(start));
+        if all || self.call.wants("filecreatedate") {
             mac_os::get_file_create_date(self, filename);
         }
         let md_item = all || self.options.md_item_tags.truthy() || any(self, b"mditem");
@@ -638,11 +689,11 @@ impl ExifTool {
     /// Identify and process a file, then finish extracting. Returns false if its type
     /// isn't known.
     fn process_file(&mut self, raf: &Raf, input: &Input) -> bool {
-        let fast = self.options.fast_scan.to_int();
+        let fast = self.call.fast_scan;
         let ext = filetype::get_file_extension(&input.realname);
         self.file_ext = ext.clone();
         let types = filetype::get_file_types(&input.realname, false);
-        if fast >= 4 {
+        if fast >= 4.0 {
             // don't read the file
             let known = match types.first() {
                 Some(t) => {
@@ -678,7 +729,7 @@ impl ExifTool {
         }
         if let Some(e) = err {
             self.error(e);
-        } else if self.options.scan_for_xmp.truthy() && (!known || (fast == 0 && !self.flag("FoundXMP"))) {
+        } else if self.options.scan_for_xmp.truthy() && (!known || (fast == 0.0 && !self.flag("FoundXMP"))) {
             // scan for XMP
             raf.seek(pos, 0);
             require("Image::ExifTool::XMP");
@@ -711,7 +762,7 @@ impl ExifTool {
         let tiff_type: PStr =
             if id.types.is_empty() { "TIFF".into() } else { id.ext.clone().unwrap_or_default() };
         // don't do magic number test on MXF or DV files
-        let no_magic = |t: &PStr| !id.types.is_empty() && id.fast != 3 && (*t == "MXF" || *t == "DV");
+        let no_magic = |t: &PStr| !id.types.is_empty() && id.fast != 3.0 && (*t == "MXF" || *t == "DV");
         // add remaining types to end of list so we test them all
         let others = filetype::tested_types().filter(|t| !id.types.contains(t));
         // loop through list of file types to test (with an empty type as end of list marker)
@@ -728,7 +779,7 @@ impl ExifTool {
                     Some(m) => has_magic = m,
                     // keep checking for other types if we recognize this file only by extension
                     None if filetype::is_extension_only(&file_type) => continue,
-                    None if id.fast > 2 => continue, // keep checking if we aren't processing the file
+                    None if id.fast > 2.0 => continue, // keep checking if we aren't processing the file
                     None => {}
                 }
                 if filetype::has_weak_magic(&file_type) && recognized_ext.is_some() {
@@ -751,7 +802,7 @@ impl ExifTool {
             self.file_type = file_type.clone();
             let parent = if file_type == "TIFF" { tiff_type.clone() } else { file_type.clone() };
             // don't process the file when FastScan > 2
-            if id.fast > 2 && !filetype::is_typed_by_process(&file_type) {
+            if id.fast > 2.0 && !filetype::is_typed_by_process(&file_type) {
                 if !filetype::has_weak_magic(&file_type) || id.ext.as_ref() == Some(&file_type) {
                     self.set_file_type_to(Some(&parent.to_text()), None, None);
                 }
@@ -827,7 +878,7 @@ impl ExifTool {
             .into();
         }
         // provide some insight into the content of some corrupted files
-        let what = if self.options.fast_scan.truthy() {
+        let what = if self.call.fast_scan != 0.0 {
             "File header is all".to_string()
         } else {
             match self.count_leading(raf, ch) {
@@ -868,7 +919,7 @@ impl ExifTool {
     /// Extract binary EXIF data block only if requested.
     fn exif_block(&mut self) {
         let Some(data) = self.exif_data.clone().filter(|d| d.len() > 16) else { return };
-        if self.is_requested("exif")
+        if self.call.wants("exif")
             // (not extracted normally, so check TAGS_FROM_FILE)
             || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&b"exif"[..]))
         {
@@ -961,7 +1012,7 @@ impl ExifTool {
         }
         // generate tags for user-defined parameters that ended with '#'
         self.user_param_tags();
-        if self.options.composite.truthy() && self.options.fast_scan.to_int() < 5 {
+        if self.options.composite.truthy() && self.options.fast_scan.to_num() < 5.0 {
             // build all composite tags except those requiring tags from alternate files
             self.build_composite_tags(false);
         }

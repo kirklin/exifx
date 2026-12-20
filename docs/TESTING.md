@@ -14,6 +14,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask damage` | all tags found in damaged files; also finds crashes, hangs and excessive use of memory |
 | `cargo xtask photos` | all tags found in photos of real cameras, which aren't part of the repository |
 | `cargo xtask upstream` | the test scripts of ExifTool, which then run exifx |
+| `cargo xtask api` | the methods and functions of the library, with all kinds of arguments |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 
@@ -328,6 +329,13 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   the same result, so there is only one here.
 - **Addresses.** For some structures and lists with unusual contents, ExifTool gives values such as
   `HASH(0x7f8a1b2c)`, with an address in the memory of Perl that is another one each time.
+- **Warnings of Perl in a library.** `exiftool` runs with `perl -w`, and exifx always gives the same warnings.
+  A Perl script that uses the library without this option doesn't get the ones about values that aren't numbers
+  and the like. For ExifTool some of them are errors: `SetNewValue("FocalLength", "x")` sets one tag with `-w`,
+  which is a string, but without it also 15 others to 0.
+- **Options for a single call.** Where the methods of the Perl library have options in their arguments, there is
+  `ExifTool::with_options`, which sets them before the call. `ExtractInfo` reads its arguments after it has looked
+  at `FastScan`, `RequestAll` and `HtmlDump`, so they only work there if they are set before.
 - **Messages about the program.** Perl prints some messages with the file and line in a module of
   ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
   only go to standard error.
@@ -380,6 +388,22 @@ in `formats/pdf/crypt.rs` has the same data.
 Three tests use options that exifx doesn't have because they are deprecated (see "Expected differences"). The
 module replaces them by the current ones: `ListSep` by `ListJoin`, `XMPShorthand` by `Compact=Shorthand`,
 and `IPTCCharset` by `CharsetIPTC`.
+
+## The functions of the library: `api`
+
+The scripts in `tests/api` call the methods and static functions of `Image::ExifTool` with all kinds of
+arguments, and print what they return: values in list and in scalar context, warnings and errors. Each one runs
+with ExifTool, and with the module described above that forwards all calls to exifx. The output has to be the
+same.
+
+```sh
+cargo xtask api                            # all scripts
+cargo xtask api --show 100 writing         # one script, with up to 100 lines that differ
+```
+
+`documentation.pl` has all examples from the documentation of the library (`lib/Image/ExifTool.pod`), and
+`options.pl` sets every option to many values. The scripts don't print what is random or depends on the
+computer, such as addresses and the order of names that only differ in case.
 
 ## Stored results: `cargo test`
 

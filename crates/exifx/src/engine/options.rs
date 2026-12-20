@@ -190,6 +190,12 @@ impl Options {
     pub fn extra(&self) -> &[(PStr, Sv)] {
         &self.extra
     }
+
+    /// Remove all "Group#" options. When a "Group#" option is in the arguments of a method, only
+    /// those in the arguments are used.
+    pub fn remove_groups(&mut self) {
+        self.extra.retain(|(name, _)| !name.starts_with(b"Group"));
+    }
 }
 
 /// Description of an option.
@@ -214,7 +220,7 @@ pub struct OptionInfo {
 ///
 /// @perl Image::ExifTool::AvailableOptions
 pub fn available_options() -> impl Iterator<Item = OptionInfo> {
-    let exists = |name: &str| Options::NAMES.contains(&name) || name == "TextOut";
+    let exists = |name: &str| Options::NAMES.contains(&name) || matches!(name, "TextOut" | "Group#");
     let known = pdata!("@ExifTool.pm/availableOptions").items().filter(move |o| exists(o.at(0).map_or("", |n| n.text())));
     known.map(|o| OptionInfo {
         name: o.at(0).map_or("", |n| n.text()),
@@ -258,7 +264,7 @@ impl ExifTool {
     pub fn with_options<R>(&mut self, opts: &[(&str, Sv)], f: impl FnOnce(&mut ExifTool) -> R) -> R {
         let saved = self.options.clone();
         if opts.iter().any(|(name, _)| name.starts_with("Group")) {
-            self.options.extra.retain(|(name, _)| !name.starts_with(b"Group"));
+            self.options.remove_groups();
         }
         for (name, val) in opts {
             self.set_option(name, val.clone());

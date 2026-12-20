@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Development tasks: `cargo xtask TASK`.
 
+mod api;
 mod conform;
 mod coverage;
 mod damage;
@@ -28,6 +29,7 @@ Tasks:
   synth     compare the tags found in files that are generated from the tag tables
   damage    compare the tags found in damaged files, and look for crashes
   photos    compare the tags found in photos of real cameras
+  api       compare the functions of the library with those of the Perl module
   upstream  run the test scripts of ExifTool with exifx
   images    renew the test images and results that `cargo test` uses
   ledger    show which subroutines of ExifTool have been ported
@@ -49,6 +51,7 @@ fn main() {
         "synth" => synth::main(&args),
         "damage" => damage::main(&args),
         "photos" => photos::main(&args),
+        "api" => api::main(&args),
         "upstream" => upstream::main(&args),
         "images" => images::main(&args),
         "ledger" => ledger::main(&args),

@@ -396,6 +396,9 @@ impl GroupSource<'_> {
     fn spec(&self, families: &[u8]) -> PStr {
         let numbers = || families.split(|b| !b.is_ascii_digit()).filter(|n| !n.is_empty());
         let number = |n: &[u8]| Sv::from(n).to_int();
+        if families.is_empty() {
+            return PStr::EMPTY;
+        }
         if families.iter().all(u8::is_ascii_digit) {
             return self.get(number(families)).unwrap_or_default();
         }

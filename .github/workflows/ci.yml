@@ -126,6 +126,10 @@ jobs:
         if: success() || failure()
         working-directory: exifx
         run: cargo xtask upstream --release --show
+      - name: Functions of the library
+        if: success() || failure()
+        working-directory: exifx
+        run: cargo xtask api --release
       - name: Generated files
         if: success() || failure()
         working-directory: exifx
