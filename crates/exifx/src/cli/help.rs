@@ -13,16 +13,47 @@ use crate::formats::html::escape_html;
 use crate::formats::tag_info_xml;
 use crate::pdata;
 use crate::perl::{PStr, Sv};
+use std::io::{IsTerminal, Write};
+use std::process;
 
-/// Text that is shown if there is nothing to do.
-const USAGE: &str = include_str!("usage.txt");
+/// The documentation, which is shown if there is nothing to do.
+const MANUAL: &str = include_str!("../../data/manual.txt");
 
 /// Longest line of a list, without the space at the start of each name.
 const LINE_LENGTH: usize = 77;
 
-/// Print a summary of all options.
-pub fn print_usage() {
-    OutFile::stdout().write(USAGE);
+/// Show the documentation like `perldoc`, page by page on a terminal.
+pub fn show_manual() {
+    if !std::io::stdout().is_terminal() || !page(MANUAL) {
+        OutFile::stdout().write(MANUAL);
+    }
+}
+
+/// Show a text with a pager. Returns false if there is none.
+fn page(text: &str) -> bool {
+    OutFile::stdout().flush();
+    let variables = ["PERLDOC_PAGER", "PAGER"].into_iter().filter_map(|name| std::env::var(name).ok());
+    let pagers = variables.filter(|p| !p.is_empty()).chain(["less".to_string(), "more".to_string()]);
+    for pager in pagers {
+        // (may have options and quotes)
+        let mut shell = match cfg!(windows) {
+            true => process::Command::new("cmd"),
+            false => process::Command::new("sh"),
+        };
+        shell.args([if cfg!(windows) { "/C" } else { "-c" }, &pager]);
+        let Ok(mut child) = shell.stdin(process::Stdio::piped()).stderr(process::Stdio::null()).spawn() else { continue };
+        // the pager may end before it has read everything
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        }
+        let _ = child.stdin.take().map(|mut pipe| pipe.write_all(text.as_bytes()));
+        // (the shell returns 127 if it doesn't find the command)
+        if child.wait().is_ok_and(|status| !matches!(status.code(), Some(127 | 9009))) {
+            return true;
+        }
+    }
+    false
 }
 
 /// `-api` without an option

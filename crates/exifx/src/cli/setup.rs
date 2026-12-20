@@ -65,7 +65,7 @@ impl Command {
                 return self.stop("Nothing to write\n");
             }
             if !app.helped {
-                super::help::print_usage();
+                super::help::show_manual();
             }
             return Err(Abort);
         }
