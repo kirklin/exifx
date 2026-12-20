@@ -307,6 +307,20 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   `$Image::ExifTool::noConfig` (now `configFile`).
 - **Code for old versions of Perl.** ExifTool has other ways to convert text with Perl 5.6 and 5.8. They give
   the same result, so there is only one here.
+- **Addresses.** For some structures and lists with unusual contents, ExifTool gives values such as
+  `HASH(0x7f8a1b2c)`, with an address in the memory of Perl that is another one each time.
+- **Messages about the program.** Perl prints some messages with the file and line in a module of
+  ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
+  only go to standard error.
+- **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
+  "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`. exifx
+  gives the tags that it has found.
+- **Endless nesting.** If directories, structures or lists contain themselves or are nested thousands
+  of times, ExifTool goes on until there is no memory left. exifx gives a warning after 1000 levels (200 for
+  some formats such as PDF, about 100 if it is used as a library with a small stack, and 100 for files in
+  files) and ignores the rest. When writing it is an error, so nothing gets lost.
+- **Damaged compressed data.** Perl on macOS uses zlib of Apple. After an error it sometimes has used one byte
+  more than the original, and the rest is what ExifTool shows for such data.
 
 ## Lines of ExifTool that are tested: `coverage`
 
