@@ -183,7 +183,7 @@ impl Report<'_> {
         }
     }
 
-    /// Run some tests with both programs.
+    /// Run some tests with both programs, each in a new process like the recorded results.
     fn run_again<R: Send>(&self, tests: &[&Test], f: impl Fn(&Test, Outcome, Outcome) -> R + Sync) -> Vec<R> {
         let (reference, tested) = (|| exiftool(0), || exifx(self.program));
         let runners: Vec<Mutex<Option<[Runner; 2]>>> = (0..self.o.jobs).map(|_| Mutex::new(None)).collect();
@@ -196,8 +196,7 @@ impl Report<'_> {
                     Runner::new(self.dirs.worker(&format!("exifx{worker}")), &tested),
                 ]
             });
-            let alone = t.is_alone() || self.known.get(&t.key).is_some_and(Record::is_alone);
-            f(t, perl.run(t, alone), rust.run(t, alone))
+            f(t, perl.run(t, true), rust.run(t, true))
         })
     }
 

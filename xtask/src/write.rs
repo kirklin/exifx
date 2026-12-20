@@ -428,7 +428,12 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
                 runner.run(t, false);
             }
             let alone = t.is_alone() || k.is_alone();
-            let r = runner.run(t, alone);
+            let mut r = runner.run(t, alone);
+            if !alone && r.hashes() != (k.text, k.files) {
+                // (the result may depend on earlier commands of the process, which aren't always the
+                // same, and the recorded one is that of a new process)
+                r = runner.run(t, true);
+            }
             let (mut text, files) = r.hashes();
             if text != k.text && r.hash_without_warnings() == k.text {
                 // this isn't a difference if ExifTool causes warnings of Perl, too
