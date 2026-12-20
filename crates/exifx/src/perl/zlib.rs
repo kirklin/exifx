@@ -202,6 +202,14 @@ struct Deflate<'a> {
     static_len: i64,
 }
 
+/// `IO::Compress::RawDeflate`: the same as [`deflate`] without header and checksum.
+pub fn raw_deflate(data: &[u8]) -> Vec<u8> {
+    let mut z = deflate(data);
+    z.truncate(z.len() - 4);
+    z.drain(..2);
+    z
+}
+
 /// `$d = deflateInit(); $d->deflate($data) . $d->flush()`: compress with the default
 /// settings of `Compress::Zlib`.
 pub fn deflate(data: &[u8]) -> Vec<u8> {

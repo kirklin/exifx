@@ -8,6 +8,7 @@
 //! `pack`/`unpack`, and an interpreter for the expressions themselves.
 
 pub mod ast;
+pub mod bunzip2;
 pub mod eval;
 pub mod num;
 pub mod pack;

@@ -110,6 +110,11 @@ impl Raf {
         (d.len() as i64 == n).then_some(d)
     }
 
+    /// `$raf->Seek($pos, 0) and $raf->Read($buff, $n) == $n`: read at a position in the file.
+    pub fn read_at(&self, pos: i64, n: i64) -> Option<PStr> {
+        if self.seek(pos, 0) { self.read_exact(n) } else { None }
+    }
+
     /// Read into a buffer, replacing its contents (`$raf->Read($buff, $n)`).
     /// Returns the number of bytes read.
     pub fn read_buf(&self, buf: &mut PStr, n: i64) -> i64 {

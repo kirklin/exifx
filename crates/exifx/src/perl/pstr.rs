@@ -81,6 +81,18 @@ impl PStr {
         self.slice(..self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len()))
     }
 
+    /// `ucfirst($s)`
+    pub fn ucfirst(&self) -> PStr {
+        match self.first() {
+            Some(c) if c.is_ascii_lowercase() => {
+                let mut v = self.to_vec();
+                v[0].make_ascii_uppercase();
+                PStr::from(v)
+            }
+            _ => self.clone(),
+        }
+    }
+
     /// Text for messages: UTF-8 with replacement characters where invalid.
     pub fn to_text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.0)

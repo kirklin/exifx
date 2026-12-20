@@ -457,6 +457,10 @@ impl ExifTool {
                 raf: parms.raf.take(),
                 ..DirInfo::default()
             };
+            // (some values are lists or hashes instead of binary data)
+            if val.is_array() || val.is_hash() {
+                dir.set("DataRef", val.clone());
+            }
             let ignore = sub.get("IgnoreProp");
             if ignore.is_defined() {
                 dir.set("IgnoreProp", ignore);
