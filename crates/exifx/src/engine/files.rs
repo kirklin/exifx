@@ -9,7 +9,8 @@ use super::charset::TextOrder;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
-use crate::perl::PStr;
+use crate::perl::{warn, PStr};
+use crate::pcat;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -33,8 +34,9 @@ pub const fn is_pc() -> bool {
     cfg!(any(windows, target_os = "cygwin"))
 }
 
-/// Path for a file name, which can have any encoding.
+/// Path for a file name, which can have any encoding. A NUL character at its end is ignored.
 pub fn path(name: &[u8]) -> PathBuf {
+    let name = name.strip_suffix(b"\0").unwrap_or(name);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -44,6 +46,15 @@ pub fn path(name: &[u8]) -> PathBuf {
     {
         PathBuf::from(String::from_utf8_lossy(name).into_owned())
     }
+}
+
+/// Warn about a file name with a NUL character, which ends the name for the system. `op` is the
+/// name of the test in Perl: "ftis" for `-e`, "ftfile" for `-f`, "ftdir" for `-d`, "ftlink" for `-l`.
+/// (There is no warning if it is the last character.)
+pub fn check_name(name: &[u8], op: &str) {
+    let Some(i) = name.iter().position(|b| *b == 0).filter(|i| i + 1 < name.len()) else { return };
+    let end = name[i + 1..].split(|b| *b == 0).next().unwrap_or_default();
+    warn(pcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end]);
 }
 
 /// Name of a path as a byte string.
@@ -355,7 +366,9 @@ impl ExifTool {
     /// @perl Image::ExifTool::Exists
     pub fn exists(&mut self, name: &PStr, writing: bool) -> bool {
         let p = self.encode_file_name(name);
+        check_name(name, "ftis");
         if writing {
+            check_name(name, "ftlink");
             // (named pipes already exist, but we pretend that they don't
             //  so we will be able to write them)
             return (p.exists() || p.is_symlink()) && !is_fifo(&p);
@@ -367,6 +380,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::IsDirectory
     pub fn is_directory(&mut self, name: &PStr) -> bool {
+        check_name(name, "ftdir");
         self.encode_file_name(name).is_dir()
     }
 

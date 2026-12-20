@@ -132,3 +132,19 @@ printf '~\20\4\0000MIE~\40\2\1\377\377a~\40\2\1\377\344b~\42\3\2\377\345cxy~\0\0
 exiftool -a -v2 a.mie | grep -v '^  File'; exiftool -a -u -s -G1 --System:all a.mie
 exiftool -Artist=x -v2 a.mie; echo $?; exiftool -a -u -s -G1 --System:all a.mie
 exiftool -charset $(printf 'x\377') -ver a.mie 2>&1 | head -2; exiftool -api NoWarning=$(printf '(\377') -ver a.mie 2>&1 | head -2
+
+### system-names-with-nul
+# A NUL character ends the name for the system
+for n in 1 2 3 4 5; do cp $IMAGES/Writer.jpg a$n.jpg; done
+printf 'x\0y.jpg' > name.bin
+printf 'd\0y/' > dir.bin
+printf 'a5.jpg\0' > end.bin
+printf '\0' > nul.bin
+exiftool '-FileName<=name.bin' a1.jpg
+exiftool '-Directory<=dir.bin' a2.jpg
+exiftool '-Comment<=name.bin' a3.jpg
+exiftool '-FileName<Comment' a3.jpg
+exiftool '-FileName<=nul.bin' a4.jpg
+exiftool '-Geosync<=name.bin' a5.jpg
+exiftool '-Geosync<=end.bin' a5.jpg
+find . -type f | sort
