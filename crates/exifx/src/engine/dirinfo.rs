@@ -206,6 +206,8 @@ fn entry_name(name: &str) -> &'static str {
 pub struct Parms {
     /// Index of the tag in its directory.
     pub index: Option<i64>,
+    /// Index of a value made of several entries ("2-4"), used instead of `index`.
+    pub index_range: Option<PStr>,
     /// Data containing the value.
     pub data_pt: Option<PStr>,
     /// Position of the data in the file.

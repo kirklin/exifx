@@ -130,6 +130,16 @@ pub fn substr_from(data: &[u8], start: i64) -> &[u8] {
     }
 }
 
+/// Perl `index($data, $what, $from)`: position of the first occurrence of a string at or
+/// after a position.
+pub fn index(data: &[u8], what: &[u8], from: usize) -> Option<usize> {
+    let rest = data.get(from..)?;
+    if what.is_empty() {
+        return Some(from);
+    }
+    rest.windows(what.len()).position(|w| w == what).map(|i| from + i)
+}
+
 impl Deref for PStr {
     type Target = [u8];
     fn deref(&self) -> &[u8] {

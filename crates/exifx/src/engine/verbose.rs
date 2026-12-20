@@ -81,34 +81,38 @@ impl ExifTool {
 
     /// `$self->VerboseDir($name, $entries, $size)`: announce a directory.
     pub fn verbose_dir(&self, name: impl AsRef<[u8]>, entries: Option<i64>, size: Option<i64>) {
+        self.print_dir(name.as_ref(), entries, &size.into(), false);
+    }
+
+    /// Same as [`ExifTool::verbose_dir`] with a size that may be too large for an integer.
+    pub fn verbose_dir_num(&self, name: impl AsRef<[u8]>, entries: Option<i64>, size: &Sv) {
         self.print_dir(name.as_ref(), entries, size, false);
     }
 
     /// `$self->VerboseDir($name, $entries, $size, GetByteOrder())`: also shows the byte
     /// order.
     pub fn verbose_dir_order(&self, name: impl AsRef<[u8]>, entries: Option<i64>, size: Option<i64>) {
-        self.print_dir(name.as_ref(), entries, size, true);
+        self.print_dir(name.as_ref(), entries, &size.into(), true);
     }
 
     /// `$self->VerboseDir($dirInfo, $entries)`
     pub fn verbose_dir_info(&self, dir: &DirInfo, entries: Option<i64>, size: Option<i64>) {
         let name = dir.get("Name").defined().filter(Sv::truthy).map_or_else(|| dir.name(), |n| n.to_pstr());
-        self.print_dir(&name, entries, size.filter(|s| *s != 0).or(dir.dir_len), false);
+        self.print_dir(&name, entries, &size.filter(|s| *s != 0).or(dir.dir_len).into(), false);
     }
 
     /// @perl Image::ExifTool::VerboseDir
-    fn print_dir(&self, name: &[u8], entries: Option<i64>, size: Option<i64>, order: bool) {
+    fn print_dir(&self, name: &[u8], entries: Option<i64>, size: &Sv, order: bool) {
         if !self.options.verbose.truthy() {
             return;
         }
-        let size = size.unwrap_or(0);
         let indent = &self.indent[..self.indent.len().saturating_sub(2)];
         let mut s = match entries {
-            Some(n) if n != 0 || size == 0 => format!(" with {n} entries"),
+            Some(n) if n != 0 || !size.truthy() => format!(" with {n} entries"),
             _ => String::new(),
         };
-        if size != 0 {
-            s += &format!(", {size} bytes");
+        if size.truthy() {
+            s += &format!(", {} bytes", size.to_text());
         }
         if order && self.verbose() > 2 {
             s += if byte_order() == Order::Little { ", Little-endian" } else { ", Big-endian" };
@@ -174,9 +178,10 @@ impl ExifTool {
 
         // Level 1: print tag/value information
         let mut line = indent.clone().into_bytes();
-        if let Some(i) = parms.index {
-            line.extend_from_slice(format!("{i}) ").as_bytes());
-            if i.to_string().len() < 2 {
+        if let Some(i) = parms.index_range.clone().or(parms.index.map(|i| i.to_string().into())) {
+            line.extend_from_slice(&i);
+            line.extend_from_slice(b") ");
+            if i.len() < 2 {
                 line.push(b' ');
             }
             indent += "    "; // indent everything else to align with tag name

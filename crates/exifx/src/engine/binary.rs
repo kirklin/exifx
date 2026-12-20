@@ -129,6 +129,26 @@ getters! {
     get64s get64s_rev i64, 8;
 }
 
+/// `unpack("x${pos}n", $data)`: numbers whose byte order doesn't depend on the current one.
+pub fn be16(d: &[u8], pos: impl Pos) -> i64 {
+    u16::from_be_bytes(bytes(d, pos)).into()
+}
+
+/// `unpack("x${pos}N", $data)`
+pub fn be32(d: &[u8], pos: impl Pos) -> i64 {
+    u32::from_be_bytes(bytes(d, pos)).into()
+}
+
+/// `unpack("x${pos}v", $data)`
+pub fn le16(d: &[u8], pos: impl Pos) -> i64 {
+    u16::from_le_bytes(bytes(d, pos)).into()
+}
+
+/// `unpack("x${pos}V", $data)`
+pub fn le32(d: &[u8], pos: impl Pos) -> i64 {
+    u32::from_le_bytes(bytes(d, pos)).into()
+}
+
 pub fn get8u(d: &[u8], pos: impl Pos) -> i64 {
     i64::from(bytes::<1>(d, pos)[0])
 }
