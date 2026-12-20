@@ -80,7 +80,7 @@ pub fn print_af_points_inv(val: &Sv, names: &Sv) -> PStr {
 ///
 /// @perl Image::ExifTool::Nikon::GetAFPointGrid
 pub fn af_point_name(val: &Sv, columns: i64) -> PStr {
-    let row = ((val.to_num() + 0.5) / columns as f64) as i64 & 0xff;
+    let row = ((num::numify_warn(val, "addition (+)").to_num() + 0.5) / columns as f64) as i64 & 0xff;
     let col = num::sub(val, &Sv::Int(columns * row - 1));
     let mut name = Vec::new();
     match u8::try_from(65 + row) {

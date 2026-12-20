@@ -288,8 +288,11 @@ pub fn print_f_number(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::Exif::PrintParameter
 pub fn print_parameter(val: &Sv, inverse: bool) -> Sv {
-    let n = val.to_num();
-    if inverse || n <= 0.0 || n.is_nan() {
+    if inverse {
+        return val.clone();
+    }
+    let n = num::numify_warn(val, "numeric gt (>)").to_num();
+    if n <= 0.0 || n.is_nan() {
         return val.clone();
     }
     if n > f64::from(0xfff0) {

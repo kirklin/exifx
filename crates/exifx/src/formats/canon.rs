@@ -89,7 +89,8 @@ fn find_firm_ver(et: &mut ExifTool, data: &PStr, lookup: &Sv) -> Sv {
 fn swap_words(val: &Sv) -> PStr {
     let swap = |n: u64| (n >> 16 | n << 16) & 0xffff_ffff;
     let words = split_words(&val.to_pstr());
-    let swapped: Vec<String> = words.iter().map(|w| swap(num::to_uv(&w.into())).to_string()).collect();
+    let number = |w: &PStr| num::to_uv(&num::numify_warn(&w.into(), "right bitshift (>>)"));
+    let swapped: Vec<String> = words.iter().map(|w| swap(number(w)).to_string()).collect();
     swapped.join(" ").into()
 }
 
@@ -157,11 +158,12 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
             v => v,
         };
     }
-    let n = val.to_int();
-    if val.num_eq(&Sv::Int(0x7fff)) {
+    let number = num::numify_warn(val, "numeric ne (!=)");
+    let n = num::to_uv(&number);
+    if number.num_eq(&Sv::Int(0x7fff)) {
         Sv::Undef
     } else if n & 0x4000 != 0 {
-        Sv::Int(n & 0x3fff)
+        Sv::uint(n & 0x3fff)
     } else {
         match NAMES.iter().find(|(k, _)| val.str_eq(k.to_string())) {
             Some((_, name)) => Sv::from(*name),
@@ -188,9 +190,7 @@ fn print_focal_range(short: &Sv, long: &Sv, scale: &Sv) -> PStr {
 ///
 /// @perl Image::ExifTool::Canon::CanonEv
 pub fn canon_ev(val: &Sv) -> Sv {
-    let val = val.to_num();
-    // temporarily make the number positive
-    let (sign, val) = if val < 0.0 { (-1.0, -val) } else { (1.0, val) };
+    let (sign, val) = split_sign(val, "bitwise and (&)");
     let code = num::f64_to_uv(val) & 0x1f;
     // convert 1/3 and 2/3 codes
     let frac = match code {
@@ -205,9 +205,7 @@ pub fn canon_ev(val: &Sv) -> Sv {
 ///
 /// @perl Image::ExifTool::Canon::CanonEvInv
 pub fn canon_ev_inv(num: &Sv) -> Sv {
-    let num = num.to_num();
-    // temporarily make the number positive
-    let (sign, num) = if num < 0.0 { (-1.0, -num) } else { (1.0, num) };
+    let (sign, num) = split_sign(num, "int");
     let val = num.trunc();
     let frac = num - val;
     let code = if (frac - 0.33).abs() < 0.05 {
@@ -218,6 +216,13 @@ pub fn canon_ev_inv(num: &Sv) -> Sv {
         (frac * 32.0 + 0.5).trunc()
     };
     Sv::Num(sign * (val * 32.0 + code))
+}
+
+/// Temporarily make a number positive. `op` is the operation that uses the result, for the
+/// warning about a string like "-1 2", which is "+1 2" with the other sign.
+fn split_sign(val: &Sv, op: &str) -> (f64, f64) {
+    let num = num::numify_warn(val, "numeric lt (<)").to_num();
+    if num < 0.0 { (-1.0, num::numify_warn(&num::neg(val), op).to_num()) } else { (1.0, num) }
 }
 
 // ---- original decision data -----------------------------------------------------
@@ -676,22 +681,22 @@ fn setup_vignetting_corr(et: &mut ExifTool, dir: &DirInfo, table: Table) {
     for i in 0..ids.len() {
         let Some(this) = tag(i) else { continue };
         let next = tag(i + 1);
-        match (layout.get(i).copied().flatten(), next) {
-            (Some((offset, count)), Some(next)) => {
-                let id = ids.get(i + 1).and_then(TagId::as_int).unwrap_or(0);
-                this.set("Hook", format!("$varSize = {}", (offset - id) * 2));
+        if let Some((offset, count)) = layout.get(i).copied().flatten() {
+            // (an ID is missing for the last curve of the EOS R6 in one of the tables, and counts as 0)
+            let id = ids.get(i + 1).and_then(TagId::as_int).unwrap_or(0);
+            this.set("Hook", format!("$varSize = {}", (offset - id) * 2));
+            if let Some(next) = next {
                 next.set("Format", format!("int16s[{count}]"));
                 next.delete("RawConv");
             }
-            (_, next) => {
-                this.set("Hook", "$varSize += 0");
-                // the data block doesn't contain this tag, so ignore this one tag
-                // by reading a simple integer and disposing of it via RawConv
-                if let Some(next) = next {
-                    next.set("Format", "int16s");
-                    next.set("RawConv", "undef");
-                }
-            }
+            continue;
+        }
+        this.set("Hook", "$varSize += 0");
+        // the data block doesn't contain this tag, so ignore this one tag
+        // by reading a simple integer and disposing of it via RawConv
+        if let Some(next) = next {
+            next.set("Format", "int16s");
+            next.set("RawConv", "undef");
         }
     }
 }
@@ -857,6 +862,49 @@ mod tests {
             all(canon_ev_inv, &[0.0, 0.33, 0.3333, 0.5, 0.67, 1.0, 1.3, -0.67, -2.5, 3.1, 10.97]),
             "0 12 12 16 20 32 44 -20 -80 99 351"
         );
+    }
+
+    #[test]
+    fn values_that_are_not_numbers() {
+        // result, and the warnings
+        let show = |f: &dyn Fn(&Sv) -> Sv, val: &str| {
+            let (result, warnings) = crate::perl::collect_warnings(|| f(&val.into()));
+            let warnings = warnings.iter().map(|w| w.to_text().trim_end().to_owned()).collect::<Vec<_>>();
+            [result.to_text(), warnings.join("; ")].join(" | ")
+        };
+        let iso = |v: &Sv| camera_iso(&mut ExifTool::new(), v, false);
+        let swap = |v: &Sv| swap_words(v).into();
+        let tests: [(&dyn Fn(&Sv) -> Sv, &str, &str); 16] = [
+            (&canon_ev, "abc", "0 | Argument \"abc\" isn't numeric in numeric lt (<)"),
+            (&canon_ev, "1 2 3", "0.03125 | Argument \"1 2 3\" isn't numeric in numeric lt (<)"),
+            (
+                &canon_ev,
+                "-1 -2 -3",
+                "-0.03125 | Argument \"-1 -2 -3\" isn't numeric in numeric lt (<); \
+                 Argument \"+1 -2 -3\" isn't numeric in bitwise and (&)",
+            ),
+            (&canon_ev, " -1 2", "-0.03125 | Argument \" -1 2\" isn't numeric in numeric lt (<)"),
+            (&canon_ev, "inf", "Inf | "),
+            (&canon_ev, "-inf", "-Inf | "),
+            (
+                &canon_ev_inv,
+                "-1 -2 -3",
+                "-32 | Argument \"-1 -2 -3\" isn't numeric in numeric lt (<); \
+                 Argument \"+1 -2 -3\" isn't numeric in int",
+            ),
+            (&canon_ev_inv, "", "0 | Argument \"\" isn't numeric in numeric lt (<)"),
+            (&iso, "abc", "Unknown (abc) | Argument \"abc\" isn't numeric in numeric ne (!=)"),
+            (&iso, "-1 -2 -3", "16383 | Argument \"-1 -2 -3\" isn't numeric in numeric ne (!=)"),
+            (&iso, "inf", "16383 | "),
+            (&iso, "-inf", "Unknown (-inf) | "),
+            (&swap, "abc 1", "0 65536 | Argument \"abc\" isn't numeric in right bitshift (>>)"),
+            (&swap, "-1 2", "4294967295 131072 | "),
+            (&swap, "33.5 +5", "2162688 327680 | "),
+            (&swap, "", " | "),
+        ];
+        for (f, val, expected) in tests {
+            assert_eq!(show(f, val), expected, "{val}");
+        }
     }
 
     #[test]

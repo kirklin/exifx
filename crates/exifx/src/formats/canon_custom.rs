@@ -7,7 +7,7 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::rx;
 use crate::write::values::{check_value, write_value};
 use crate::write::writer::TagsById;
@@ -20,7 +20,7 @@ use crate::write::writer::TagsById;
 fn convert_pfn(val: &Sv) -> Sv {
     if !val.truthy() {
         "Off".into()
-    } else if val.to_num() == 1.0 {
+    } else if num::numify_warn(val, "numeric eq (==)").to_num() == 1.0 {
         "On".into()
     } else {
         format!("On ({})", val.to_text()).into()
