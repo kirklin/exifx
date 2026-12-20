@@ -3,6 +3,7 @@
 
 use super::files::standard_output;
 use crate::perl::PStr;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Seek, SeekFrom, Write};
@@ -16,7 +17,8 @@ use std::rc::Rc;
 pub struct OutFile(Rc<RefCell<Inner>>);
 
 enum Inner {
-    File { f: BufWriter<File>, pos: i64 },
+    /// (`crlf`: write "\r\n" at the end of lines)
+    File { f: BufWriter<File>, pos: i64, crlf: bool },
     Mem(Vec<u8>),
     Stdout(Stdout),
     Stderr,
@@ -41,10 +43,56 @@ struct Stdout {
     buf: Vec<u8>,
     pos: i64,
     flush: Flush,
+    crlf: bool,
 }
 
 /// Size of the buffer of the standard output.
 const STDOUT_SIZE: usize = 0x2000;
+
+/// Text as it is written to a file or the screen: each line ends with "\r\n" on Windows.
+pub fn to_text(s: &[u8]) -> Cow<'_, [u8]> {
+    if cfg!(windows) { with_crlf(s) } else { s.into() }
+}
+
+/// Text from a file, where each line ends with "\n" on Windows, too.
+pub fn from_text(s: Vec<u8>) -> Vec<u8> {
+    if cfg!(windows) { without_crlf(s) } else { s }
+}
+
+/// Replace each "\n" with "\r\n".
+pub fn with_crlf(s: &[u8]) -> Cow<'_, [u8]> {
+    let count = s.iter().filter(|b| **b == b'\n').count();
+    if count == 0 {
+        return s.into();
+    }
+    let mut out = Vec::with_capacity(s.len() + count);
+    for line in s.split_inclusive(|b| *b == b'\n') {
+        match line.strip_suffix(b"\n") {
+            Some(line) => {
+                out.extend_from_slice(line);
+                out.extend_from_slice(b"\r\n");
+            }
+            None => out.extend_from_slice(line),
+        }
+    }
+    out.into()
+}
+
+/// Replace each "\r\n" with "\n".
+pub fn without_crlf(mut s: Vec<u8>) -> Vec<u8> {
+    let mut is_cr = false;
+    let mut n = 0;
+    for i in 0..s.len() {
+        let b = s[i];
+        // (a line feed replaces the carriage return before it)
+        n -= usize::from(is_cr && b == b'\n');
+        s[n] = b;
+        n += 1;
+        is_cr = b == b'\r';
+    }
+    s.truncate(n);
+    s
+}
 
 impl Stdout {
     fn new() -> Stdout {
@@ -52,15 +100,17 @@ impl Stdout {
         // (the standard library has a buffer of its own, which always writes complete lines)
         let file = if is_terminal { None } else { standard_output().ok() };
         Stdout {
-            out: file.map_or_else(|| Box::new(io::stdout()) as Box<dyn Write>, |f| Box::new(f)),
+            out: file.map_or_else(|| Box::new(Screen::new(io::stdout())) as Box<dyn Write>, |f| Box::new(f)),
             buf: Vec::with_capacity(STDOUT_SIZE),
             pos: 0,
             flush: if is_terminal { Flush::Line } else { Flush::Full },
+            crlf: cfg!(windows),
         }
     }
 
     fn write(&mut self, d: &[u8]) -> bool {
         self.pos += d.len() as i64;
+        let d = &if self.crlf { with_crlf(d) } else { d.into() };
         let is_line = |b: &u8| *b == b'\n' && self.flush == Flush::Line;
         let (lines, rest) = d.split_at(d.iter().rposition(is_line).map_or(0, |i| i + 1));
         let mut ok = lines.is_empty() || (self.fill(lines) && self.empty());
@@ -109,8 +159,14 @@ impl OutFile {
         OutFile::make(Inner::Mem(Vec::new()))
     }
 
+    /// A file for binary data.
     pub fn from_file(f: File) -> OutFile {
-        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0 })
+        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: false })
+    }
+
+    /// A file for text.
+    pub fn text_file(f: File) -> OutFile {
+        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: cfg!(windows) })
     }
 
     /// The standard output. It has only one buffer, which must be flushed before the program
@@ -132,16 +188,16 @@ impl OutFile {
     pub fn write(&self, data: impl AsRef<[u8]>) -> bool {
         let d = data.as_ref();
         match &mut *self.0.borrow_mut() {
-            Inner::File { f, pos } => {
+            Inner::File { f, pos, crlf } => {
                 *pos += d.len() as i64;
-                f.write_all(d).is_ok()
+                f.write_all(&if *crlf { with_crlf(d) } else { d.into() }).is_ok()
             }
             Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
                 v.extend_from_slice(d);
                 true
             }
-            Inner::Stderr => io::stderr().write_all(d).is_ok(),
+            Inner::Stderr => write_stderr(d),
             Inner::Null => true,
         }
     }
@@ -158,7 +214,7 @@ impl OutFile {
     /// Set the position in a file, to write over existing data.
     pub fn seek(&self, to: i64, whence: i32) -> bool {
         match &mut *self.0.borrow_mut() {
-            Inner::File { f, pos } => {
+            Inner::File { f, pos, .. } => {
                 let s = match whence {
                     0 => SeekFrom::Start(to.max(0) as u64),
                     1 => SeekFrom::Current(to),
@@ -173,6 +229,15 @@ impl OutFile {
                 }
             }
             _ => false,
+        }
+    }
+
+    /// `binmode(STDOUT)`, or `binmode(STDOUT, ':crlf')` to write "\r\n" at the end of lines again. This also
+    /// writes the buffer.
+    pub fn set_crlf(&self, crlf: bool) {
+        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
+            out.empty();
+            out.crlf = crlf;
         }
     }
 
@@ -257,9 +322,85 @@ impl OutFile {
     }
 }
 
+/// Write text to the standard error. Returns false if this failed.
+pub fn write_stderr(text: &[u8]) -> bool {
+    write_to_stderr(&to_text(text)).is_ok()
+}
+
+/// Write any data to the standard error.
+pub fn write_to_stderr(data: &[u8]) -> io::Result<()> {
+    if io::stderr().is_terminal() { Screen::new(io::stderr()).write_all(data) } else { io::stderr().write_all(data) }
+}
+
+/// The standard output or the standard error if it is the screen.
+#[cfg(not(windows))]
+struct Screen;
+
+#[cfg(not(windows))]
+impl Screen {
+    #[allow(clippy::new_ret_no_self)]
+    fn new<W: Write>(out: W) -> W {
+        out
+    }
+}
+
+/// The standard output or the standard error if it is the screen. The standard library shows only UTF-8 there. Windows
+/// shows everything else in the character set of the console.
+#[cfg(windows)]
+struct Screen<W> {
+    out: W,
+    /// The beginning of a character.
+    rest: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl<W: Write + std::os::windows::io::AsHandle> Screen<W> {
+    fn new(out: W) -> Screen<W> {
+        Screen { out, rest: Vec::new() }
+    }
+}
+
+#[cfg(windows)]
+impl<W: Write + std::os::windows::io::AsHandle> Write for Screen<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut text = std::mem::take(&mut self.rest);
+        text.extend_from_slice(data);
+        match std::str::from_utf8(&text) {
+            Ok(_) => self.out.write_all(&text)?,
+            Err(e) if e.error_len().is_none() => {
+                self.rest = text.split_off(e.valid_up_to());
+                self.out.write_all(&text)?;
+            }
+            Err(_) => {
+                self.out.flush()?;
+                File::from(self.out.as_handle().try_clone_to_owned()?).write_all(&text)?;
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
 /// Write text to an [`OutFile`]: `outf!(out, "{}: {}\n", a, b)`. Returns false if
 /// there was an error.
 #[macro_export]
 macro_rules! outf {
     ($out:expr, $($arg:tt)*) => { $out.write(format!($($arg)*)) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_ends() {
+        for (text, dos) in [("", ""), ("a", "a"), ("\n", "\r\n"), ("a\n\nb", "a\r\n\r\nb"), ("a\r\nb\n", "a\r\r\nb\r\n")] {
+            assert_eq!(&*with_crlf(text.as_bytes()), dos.as_bytes(), "{text:?}");
+            assert_eq!(without_crlf(dos.into()), text.as_bytes(), "{dos:?}");
+        }
+        assert_eq!(without_crlf(b"\ra\rb\r".to_vec()), b"\ra\rb\r");
+    }
 }

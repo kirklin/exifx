@@ -315,7 +315,10 @@ impl Command {
             append = overwrite == 2 || (overwrite == 3 && self.text_out.created.contains(&name));
         }
         match et.open(&name, if append { Mode::Append } else { Mode::Write }) {
-            Ok(f) => Some(TextFile { out: OutFile::from_file(f), name: Some(name), append }),
+            Ok(f) => {
+                let out = if self.is_raw_binary() { OutFile::from_file(f) } else { OutFile::text_file(f) };
+                Some(TextFile { out, name: Some(name), append })
+            }
             Err(_) => {
                 let what = if append { "appending to" } else { "creating" };
                 self.error(cat!["Error ", what, " ", name, "\n"]);

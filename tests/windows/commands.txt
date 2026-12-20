@@ -1,0 +1,580 @@
+# Commands for the comparison of both programs on Windows (cargo xtask windows).
+#
+# Each group ("##") runs in an empty directory. Lines that start with ":" prepare it:
+#
+#   : copy IMAGE [FILE]     copy a file of tests/images, or all of them to a directory ("*")
+#   : write FILE TEXT       write a file. TEXT may have the escapes \n, \r, \t, \\ and \xNN
+#   : mkdir DIR
+#   : attributes N FILE     attributes of a file as in Windows: 1 = read-only, 2 = hidden, 4 = system
+#   : windows               the rest of the group is only for Windows
+#
+# Words are separated by spaces. Those in single or double quotes may have spaces. "< FILE" at the end of a command
+# is the standard input, and words like NAME=VALUE at its beginning are environment variables.
+
+## Versions and lists
+exiftool -ver
+exiftool -s -ver
+exiftool -listf
+exiftool -listwf
+exiftool -listr
+exiftool -listg1
+exiftool -listg2
+exiftool -listd
+exiftool -list -GPS:all
+exiftool -listw -XMP-dc:all
+exiftool -listgeo -api GeolocMinPop=9000000
+exiftool -lang
+exiftool -charset
+exiftool -listx -EXIF:Make -EXIF:Orientation
+exiftool -listx -f -lang de -EXIF:Orientation
+
+## Messages about the arguments
+: copy Canon.jpg
+exiftool
+exiftool -nosuch=5 Canon.jpg
+exiftool -Make=5 -Orientation=xx Canon.jpg
+exiftool -o
+exiftool -o x.jpg
+exiftool -tagsfromfile
+exiftool -d
+exiftool -if
+exiftool -if 'syntax error (' Canon.jpg
+exiftool -p '$nosuchtag' Canon.jpg
+exiftool -p nosuch.fmt Canon.jpg
+exiftool -@ nosuch.args Canon.jpg
+exiftool -config nosuch.config Canon.jpg
+exiftool -lang xx Canon.jpg
+exiftool -charset xx Canon.jpg
+exiftool -api NoSuchOption=1 -s -Make Canon.jpg
+exiftool -nosuchoption Canon.jpg
+exiftool -echo one -echo2 two -echo3 '${status}' -echo4 'done' -s -Make Canon.jpg
+exiftool -s -Make -execute -s -Model -execute55 -s -ISO -common_args Canon.jpg
+
+## File names
+: mkdir sub
+: mkdir sub/deep
+: copy Canon.jpg
+: copy Nikon.jpg sub/Nikon.jpg
+: copy GPS.jpg sub/deep/GPS.jpg
+exiftool -s -FileName -Directory -BaseName -FileSize -FileType -FileModifyDate -FilePermissions Canon.jpg
+exiftool -s -FileName -Directory -FilePath CANON.JPG
+exiftool -s -FileName -Directory -FilePath ./Canon.jpg
+exiftool -s -FileName -Directory -FilePath sub/Nikon.jpg
+exiftool -s -FileName -Directory -FilePath sub//Nikon.jpg
+exiftool -s -FileName -Directory -FilePath sub/../Canon.jpg
+exiftool -s -FileName -Directory -FilePath sub
+exiftool -s -FileName -Directory -FilePath sub/
+exiftool -s -FileName -Directory -FilePath .
+exiftool -s -FileName -Directory -FilePath ./
+exiftool -s -FileName -Directory -r .
+exiftool -s -FileName -Directory -r sub Canon.jpg
+exiftool -s -FileName -Directory -ext jpg -r .
+exiftool -s -FileName -Directory -ext gif -r .
+exiftool -s -FileName -Directory --ext jpg -r .
+exiftool -s -FileName -Directory -i deep -r .
+exiftool -s -FileName -Directory -i SYMLINKS -r .
+exiftool -s -all -listdir -r .
+exiftool -v -Make -r .
+exiftool -v2 -Make Canon.jpg
+exiftool -progress -s -Make -r .
+exiftool -progress2 -s -Make -r .
+exiftool '-progress:%f %p%%' -s -Make -r .
+exiftool -fileorder -filename -s -FileName -r .
+exiftool -fileorder datetimeoriginal -s -FileName -r .
+exiftool -q -s -FileName -r .
+exiftool -q -q -s -FileName -r .
+: windows
+exiftool -s -FileName -Directory -FilePath .\Canon.jpg
+exiftool -s -FileName -Directory -FilePath sub\Nikon.jpg
+exiftool -s -FileName -Directory -FilePath sub\\Nikon.jpg
+exiftool -s -FileName -Directory -FilePath sub\deep\..\Nikon.jpg
+exiftool -s -FileName -Directory -FilePath sub\
+exiftool -s -FileName -Directory -FilePath sub\deep\
+exiftool -s -FileName -Directory -FilePath .\sub\deep
+exiftool -s -FileName -Directory -FilePath -r .\
+exiftool -s -FileName -Directory -FilePath 'Canon.jpg '
+exiftool -s -FileName -Directory -FilePath Canon.jpg.
+exiftool -s -FileName -Directory -FilePath \\?\Canon.jpg
+exiftool -v -Make sub\Nikon.jpg
+exiftool -v -Make -r sub\deep .\sub
+
+## Wildcards
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy Casio.jpg
+: copy PNG.png
+: copy GIF.gif
+: write C.txt text\n
+: write a.jpg_original text\n
+: mkdir sub
+: copy GPS.jpg sub/GPS.jpg
+exiftool -s -FileName *.jpg
+exiftool -s -FileName *.JPG
+exiftool -s -FileName C*
+exiftool -s -FileName ?anon.jpg
+exiftool -s -FileName *.*
+exiftool -s -FileName *
+exiftool -s -FileName *.xyz
+exiftool -s -FileName ./*.jpg
+exiftool -s -FileName sub/*.jpg
+exiftool -s -FileName -Directory s*/*.jpg
+exiftool -s -FileName -Directory s*
+exiftool -s -FileName -ext png *
+exiftool -s -FileName C*.jpg N*.jpg
+exiftool -s -FileName [CN]*.jpg
+exiftool -s -FileName {Canon,Nikon}.jpg
+exiftool -artist=me *.jpg
+exiftool -s -FileName -artist *.jpg
+exiftool -o out/ -artist=you C*.jpg
+exiftool -tagsfromfile Canon.jpg -make -o copy/ N*.jpg
+: windows
+exiftool -s -FileName -Directory .\*.jpg
+exiftool -s -FileName -Directory sub\*.jpg
+exiftool -s -FileName -Directory .\sub\..\*.jpg
+exiftool -s -FileName -Directory nosuch\*.jpg
+
+## Missing files
+: copy Canon.jpg
+: write empty.jpg ''
+: write text.jpg text
+: write text.txt 'some text\n'
+exiftool nosuch.jpg
+exiftool -s -Make nosuch.jpg Canon.jpg
+exiftool -s nosuch/file.jpg
+exiftool -s FILE
+exiftool -s DIR
+exiftool -s empty.jpg
+exiftool -s -all text.jpg
+exiftool -s -MIMEEncoding -Newlines -LineCount text.txt
+exiftool -artist=me nosuch.jpg
+exiftool -artist=me empty.jpg
+exiftool -artist=me text.jpg
+exiftool -artist=me text.txt
+exiftool -artist=me -o nosuch/dir/out.jpg Canon.jpg
+exiftool -tagsfromfile nosuch.jpg -all Canon.jpg
+exiftool -tagsfromfile nosuch.jpg Canon.jpg
+: windows
+exiftool -s 'a<b.jpg'
+exiftool -s 'a|b.jpg'
+exiftool -s Q:\nosuch.jpg
+exiftool -s Q:/
+exiftool -s \\nosuchserver\share\a.jpg
+exiftool -s nul
+exiftool -s con
+exiftool -artist=me -o Q:\nosuch.jpg Canon.jpg
+
+## Output files
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy ExifTool.jpg
+: mkdir sub
+: copy GPS.jpg sub/GPS.jpg
+exiftool -w txt -s Canon.jpg
+exiftool -w txt -s Canon.jpg
+exiftool -w! txt -s -Make Canon.jpg
+exiftool -w+ txt -s -Model Canon.jpg
+exiftool -w out/%f_%e.txt -Make Canon.jpg Nikon.jpg
+exiftool -r -w %d%f.out -Make .
+exiftool -r -w new/%d%f.out -Make .
+exiftool -w %d%f%-c.txt -Make Canon.jpg
+exiftool -W %f_%t.txt -Make -Model Canon.jpg
+exiftool -W+ all.txt -Make -Model Canon.jpg Nikon.jpg
+exiftool -W! %f_%t.%s -b -ThumbnailImage -a Canon.jpg ExifTool.jpg
+exiftool -b -ThumbnailImage -w thumb.jpg ExifTool.jpg
+exiftool -csv -w %f.csv -Make Canon.jpg Nikon.jpg
+exiftool -json -w json Canon.jpg
+exiftool -X -w xml Nikon.jpg
+exiftool -htmldump -w html Canon.jpg
+exiftool -v3 -w log Canon.jpg
+exiftool -v5 -w log5 Nikon.jpg
+exiftool -h -w htm Canon.jpg
+exiftool -p '$make$/$model' -w fmt.txt Canon.jpg
+exiftool -o out.mie -all:all Canon.jpg
+exiftool -o out.xmp Canon.jpg
+exiftool -o %f.exif -exif Canon.jpg
+exiftool -args -w args Canon.jpg
+exiftool -php -w php Canon.jpg
+exiftool -T -Make -Model -w tab Canon.jpg
+
+## Formats of the output
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy XMP.jpg
+: copy PDF.pdf
+: copy ExifTool.jpg
+: write unix.fmt '#[HEAD]Head\n#[BODY]$filename: $make\n#[SECT]$model\n#[TAIL]Tail\n'
+: write dos.fmt '#[HEAD]Head\r\n#[BODY]$filename: $make\r\n#[SECT]$model\r\n#[TAIL]Tail\r\n'
+exiftool Canon.jpg
+exiftool -a -G -H -s Canon.jpg
+exiftool -a -G4 -n -D Nikon.jpg
+exiftool -l -Make -Orientation Canon.jpg
+exiftool -t -Make -Model Canon.jpg Nikon.jpg
+exiftool -T -Make -Model -r .
+exiftool -csv -Make -Model -r .
+exiftool -csv -csvdelim ; -Make -Model -r .
+exiftool -csv -csvdelim '\t' -Make -Model -r .
+exiftool -json -Make -Model -XMP:all Canon.jpg XMP.jpg
+exiftool -json -struct -G1 XMP.jpg
+exiftool -X XMP.jpg
+exiftool -X -struct -XMP:all XMP.jpg
+exiftool -X -b -ThumbnailImage -Make ExifTool.jpg
+exiftool -php -Make -Model -r .
+exiftool -h -Make -Model Canon.jpg
+exiftool -args -Make -Model Canon.jpg
+exiftool -S -Make -Model Canon.jpg
+exiftool -s3 -Make -Model Canon.jpg
+exiftool -p '$filename has $make' -r .
+exiftool -p unix.fmt Canon.jpg Nikon.jpg
+exiftool -p dos.fmt Canon.jpg Nikon.jpg
+exiftool -p- '$make' Canon.jpg Nikon.jpg
+exiftool -b -Make Canon.jpg
+exiftool -b -Make -Model Canon.jpg
+exiftool -b -XMP XMP.jpg
+exiftool -b -ThumbnailImage ExifTool.jpg
+exiftool -b -PhotoshopThumbnail -JpgFromRaw ExifTool.jpg
+exiftool -j -b -ThumbnailImage ExifTool.jpg
+exiftool -E -Make -Copyright ExifTool.jpg
+exiftool -ec -Make -UserComment ExifTool.jpg
+exiftool -v Canon.jpg
+exiftool -v3 Nikon.jpg
+exiftool -htmldump XMP.jpg
+exiftool -s -sep ' | ' -Keywords -Subject ExifTool.jpg XMP.jpg
+exiftool -diff Canon.jpg Nikon.jpg
+exiftool -a -u -g1 -s PDF.pdf
+exiftool -validate -warning -a Canon.jpg
+
+## Dates
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy GPS.jpg
+: copy QuickTime.mov
+exiftool -s -d %Y-%m-%d_%H%M%S -DateTimeOriginal -CreateDate Canon.jpg
+exiftool -s -d '%A %a %B %b %d %e %I %j %p %U %u %w %W %y %Z %z %%' -DateTimeOriginal Canon.jpg
+exiftool -s -d '%c | %x | %X | %D | %F | %R | %r | %T | %h | %n | %t | %C | %G | %g | %V' -DateTimeOriginal Canon.jpg
+exiftool -s -d '%Q %q %E %O %P %k %l %N %L' -DateTimeOriginal Canon.jpg
+exiftool -s -d %s -DateTimeOriginal -FileModifyDate Canon.jpg
+exiftool -s -d %s -CreateDate -GPSDateTime GPS.jpg
+exiftool -s -time:all -FileModifyDate -api QuickTimeUTC QuickTime.mov
+TZ=EST5EDT exiftool -s -time:all --FileAccessDate --FileCreateDate --FileInodeChangeDate -api QuickTimeUTC QuickTime.mov
+TZ=EST5EDT exiftool -s -FileModifyDate Canon.jpg
+TZ=EST5EDT exiftool -s -d '%Z %z' -FileModifyDate -DateTimeOriginal Canon.jpg
+exiftool -s -FileModifyDate -api TimeZone=EST5EDT Canon.jpg
+exiftool '-FileModifyDate=2003:07:01 12:30:00' '-DateTimeOriginal<FileModifyDate' Canon.jpg
+exiftool -s -FileModifyDate -DateTimeOriginal Canon.jpg
+exiftool '-FileModifyDate<CreateDate' Nikon.jpg
+exiftool -s -FileModifyDate -CreateDate Nikon.jpg
+exiftool '-FileModifyDate=1965:01:01 00:00:00' Nikon.jpg
+exiftool -s -FileModifyDate Nikon.jpg
+exiftool '-FileModifyDate=2050:12:31 23:59:59+05:00' Nikon.jpg
+exiftool -s -FileModifyDate Nikon.jpg
+exiftool '-AllDates+=1:2:3 4:5:6' -P Nikon.jpg
+exiftool -s -AllDates -FileModifyDate Nikon.jpg
+exiftool '-FileModifyDate-=1' Nikon.jpg
+exiftool -s -FileModifyDate Nikon.jpg
+exiftool '-xmp:DateTimeOriginal=2020:02:30 00:00' '-exif:CreateDate=now' '-xmp:CreateDate=2020-05' GPS.jpg
+exiftool -s -xmp:all GPS.jpg
+: windows
+exiftool '-FileCreateDate=2004:03:02 01:02:03' Canon.jpg
+exiftool -s -FileCreateDate -FileModifyDate Canon.jpg
+exiftool '-FileCreateDate<DateTimeOriginal' '-FileModifyDate<DateTimeOriginal' Nikon.jpg
+exiftool -s -FileCreateDate -FileModifyDate -DateTimeOriginal Nikon.jpg
+exiftool -artist=me Canon.jpg
+exiftool -s -FileCreateDate -artist Canon.jpg
+exiftool -artist=you -overwrite_original Canon.jpg
+exiftool -s -FileCreateDate -artist Canon.jpg
+exiftool -artist=they -overwrite_original_in_place Canon.jpg
+exiftool -s -FileCreateDate -artist Canon.jpg
+exiftool -artist=we -P Canon.jpg
+exiftool -s -FileCreateDate -FileModifyDate -artist Canon.jpg
+TZ=EST5EDT exiftool '-FileCreateDate=2004:07:02 01:02:03' '-FileModifyDate=2004:01:02 01:02:03' Canon.jpg
+TZ=EST5EDT exiftool -s -FileCreateDate -FileModifyDate Canon.jpg
+
+## Writing
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy XMP.jpg
+: copy PDF.pdf
+: copy PNG.png
+: copy Photoshop.psd
+exiftool -artist=me -copyright=c Canon.jpg
+exiftool -artist=you Canon.jpg
+exiftool -artist=me -overwrite_original Nikon.jpg
+exiftool -artist=you -overwrite_original_in_place Nikon.jpg
+exiftool -artist=a -o new.jpg Canon.jpg
+exiftool -artist=a -o new.jpg Canon.jpg
+exiftool -artist=a -o out/ Canon.jpg Nikon.jpg
+exiftool -artist=a -o out2/%f_%-c.%e Canon.jpg Nikon.jpg
+exiftool -artist=a -o - Canon.jpg
+exiftool -artist=stdin - < Canon.jpg
+exiftool -s -artist - < Canon.jpg
+exiftool -s -all - < PNG.png
+exiftool -comment=one PNG.png
+exiftool -title=pdf PDF.pdf
+exiftool -s -title PDF.pdf
+exiftool -pdf-update:all= PDF.pdf
+exiftool -xmp:all= XMP.jpg
+exiftool -all= Canon.jpg
+exiftool -s -artist new.jpg
+exiftool -restore_original XMP.jpg
+exiftool -restore_original .
+exiftool -delete_original -q PNG.png
+exiftool -delete_original! .
+exiftool -artist=x -if '$make eq "Canon"' new.jpg Nikon.jpg
+exiftool '-comment<$make in $filename' -m new.jpg
+exiftool '-comment<=nosuch.txt' new.jpg
+exiftool '-comment<=Canon.jpg' new.jpg
+exiftool -b -comment new.jpg
+exiftool -tagsfromfile Canon.jpg -all:all -unsafe Nikon.jpg
+exiftool -tagsfromfile @ -srcfile out/%f.%e -artist Nikon.jpg
+exiftool -artist=me -v2 Photoshop.psd
+exiftool -artist=me -progress Photoshop.psd new.jpg
+exiftool -xmp-dc:subject=a -xmp-dc:subject=b -xmp-dc:title-de=Titel new.jpg
+exiftool -xmp:all -s new.jpg
+exiftool -xmp:all -o x.xmp new.jpg
+exiftool -b -xmp new.jpg
+exiftool -artist= -title=x x.xmp
+exiftool -ver -execute -artist=1 new.jpg -execute -s -artist new.jpg
+
+## Names from tags
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy Casio.jpg
+: copy GPS.jpg
+exiftool '-testname<$datetimeoriginal.%e' -d %Y%m%d_%H%M%S Canon.jpg
+exiftool '-filename<$datetimeoriginal.%e' -d %Y%m%d_%H%M%S Canon.jpg
+exiftool '-filename<datetimeoriginal' -d %Y/%m/%f.%%e Nikon.jpg
+exiftool -filename=new.jpg Casio.jpg
+exiftool -filename=NEW.JPG new.jpg
+exiftool -filename=GPS.jpg NEW.JPG
+exiftool -directory=a/b/c GPS.jpg
+exiftool '-directory<$filetype/$model' NEW.JPG
+exiftool '-filename=a:b*c?.jpg' -r .
+exiftool -r -s -FileName -Directory .
+exiftool -hardlink=link.jpg -r a
+exiftool -r -s -FileHardLinks .
+exiftool -r -filename=same.jpg .
+exiftool -r -filename=same%-c.jpg .
+: windows
+exiftool -r -filename=x\y\z.jpg a
+exiftool -r -directory=C:/nosuch\dir?x a
+exiftool -r -symlink=sym.jpg a
+exiftool -r -s -FileName -Directory .
+
+## Sidecar files and data files
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy XMP.xmp Canon.xmp
+: write data.csv 'SourceFile,Artist,Title\nCanon.jpg,One,"A, b"\nNikon.jpg,Two,"x""y"\n'
+: write dos.csv 'SourceFile,Artist,Title\r\n./Canon.jpg,Three,"A\r\nb"\r\n./Nikon.jpg,Four,end\r\n'
+: write star.csv 'SourceFile;Artist\r\n*;All\r\n'
+: write data.json '[{"SourceFile": "Canon.jpg", "Artist": "J1"},\r\n {"SourceFile": "Nikon.jpg", "Artist": "J2"}]\r\n'
+exiftool -tagsfromfile %d%f.xmp -all Canon.jpg
+exiftool -tagsfromfile %d%f.xmp -all Nikon.jpg
+exiftool -s -xmp:all Canon.jpg
+exiftool -srcfile %f.xmp -s -FileName -Title Canon.jpg Nikon.jpg
+exiftool -srcfile %f.xmp -srcfile @ -s -FileName -Title Canon.jpg Nikon.jpg
+exiftool -csv=data.csv Canon.jpg Nikon.jpg
+exiftool -s -artist -title Canon.jpg Nikon.jpg
+exiftool -csv=dos.csv .
+exiftool -s -artist -title Canon.jpg Nikon.jpg
+exiftool -csv=star.csv -csvdelim ; Canon.jpg Nikon.jpg
+exiftool -s -artist -title Canon.jpg Nikon.jpg
+exiftool -json=data.json Canon.jpg Nikon.jpg
+exiftool -s -artist -title Canon.jpg Nikon.jpg
+exiftool -csv+=data.csv -xmp:subject=x Canon.jpg
+exiftool -csv=nosuch.csv Canon.jpg
+exiftool -xmp:title=x -o %d%f.xmp -ext jpg .
+
+## Files with arguments
+: copy Canon.jpg
+: copy Nikon.jpg
+: write unix.args '-s\n# comment\n-Make\n-Model\n-p\n$make $model\nCanon.jpg\n'
+: write dos.args '-s\r\n# comment\r\n-Make\r\n-Model\r\nCanon.jpg\r\nNikon.jpg\r\n'
+: write bom.args '\xef\xbb\xbf-s\r\n-Make\r\nCanon.jpg\r\n'
+: write special.args '-comment=one two\r\n#[CSTR]-xmp:title=a\\nb\\tc\r\n -xmp:subject=space \r\n-overwrite_original\r\nCanon.jpg\r\n'
+: write open.args '-s\r\n-Make\r\nCanon.jpg\r\n-execute\r\n-s\r\n-Model\r\nNikon.jpg\r\n-execute7\r\n-ver\r\n-execute\r\n-stay_open\r\nFalse\r\n'
+: write save.args '-s\n-FileName\n-Make\n'
+exiftool -@ unix.args
+exiftool -@ dos.args
+exiftool -@ bom.args
+exiftool -@ special.args
+exiftool -s -comment -xmp:all Canon.jpg
+exiftool -stay_open True -@ open.args
+exiftool -stay_open 1 -@ - < open.args
+exiftool -@ - < dos.args
+exiftool -@ save.args Canon.jpg Nikon.jpg
+exiftool -@ save.args -execute -@ save.args -Model -common_args Canon.jpg
+exiftool -argfile nosuch.args -ver
+
+## Configuration files
+: copy Canon.jpg
+: write unix.config '%Image::ExifTool::UserDefined = (\n  "Image::ExifTool::Composite" => {\n    MyTag => { Require => "Make", ValueConv => q{"<$val>"} },\n  },\n);\n%Image::ExifTool::UserDefined::Options = (CoordFormat => "%.3f");\n1;\n'
+: write dos.config '%Image::ExifTool::UserDefined = (\r\n  "Image::ExifTool::Composite" => {\r\n    MyTag => { Require => "Make", ValueConv => q{"<$val>"} },\r\n  },\r\n);\r\nprint "a\\nb\\r\\n";\r\nmy $x = "one\r\ntwo";\r\nprint length($x), "\\n";\r\n1;\r\n'
+: write io.config 'open my $f, ">", "o.txt" or die; print $f "a\\nb\\n"; close $f; open $f, "<", "o.txt"; my @l = <$f>; print scalar(@l), length($l[0]), "\\n"; close $f; open $f, "<", "o.txt"; binmode $f; { local $/; my $s = <$f>; print length($s), "\\n"; } close $f; print -s "o.txt", "\\n"; print "$^O\\n"; 1;\n'
+: write bad.config 'syntax error (\r\n'
+: mkdir home
+: write home/.ExifTool_config '%Image::ExifTool::UserDefined = ("Image::ExifTool::Composite" => { HomeTag => { Require => "Make", ValueConv => q{lc $val} } }); 1;\n'
+exiftool -config unix.config -s -MyTag Canon.jpg
+exiftool -config dos.config -s -MyTag Canon.jpg
+exiftool -config io.config -s -Make Canon.jpg
+exiftool -config bad.config -s -Make Canon.jpg
+exiftool -config '' -s -Make Canon.jpg
+EXIFTOOL_HOME=home exiftool -s -HomeTag Canon.jpg
+
+## Expressions
+: copy Canon.jpg
+: copy Nikon.jpg
+exiftool -p '${make;tr/a-z/A-Z/} ${filename;s/\..*//} ${iso;$_ *= 2}' Canon.jpg Nikon.jpg
+exiftool -p '${directory} ${filepath;s{.*/}{}} ${filename;$_ = -s $_}' Canon.jpg
+exiftool -p '${make;$_ = "$^O"}' Canon.jpg
+exiftool -p '${make;$_ = `echo hello`}' Canon.jpg
+exiftool -p '${make;$_ = system("exit 3") >> 8}' Canon.jpg
+exiftool -p '${make;$_ = join ",", sort glob "*.jpg"}' Canon.jpg
+exiftool -p '${make;$_ = join ",", localtime(86400*180)}' Canon.jpg
+exiftool -p '${make;$_ = require POSIX; $_ = POSIX::strftime("%Y %z %Z", localtime(86400*180))}' Canon.jpg
+exiftool -p '${make;$_ = -e "Canon.jpg" ? "yes" : "no"}' Canon.jpg
+exiftool -p '${make;open F, "<nosuch" or $_ = "$!"; $_ .= " " . ($!+0)}' Canon.jpg
+exiftool -if '$filename =~ /^c/i' -s -FileName Canon.jpg Nikon.jpg
+exiftool -if '$iso > 100' -s -FileName Canon.jpg Nikon.jpg
+exiftool -if2 'print "text\n"; 1' -s -FileName Canon.jpg
+
+## Attributes
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy Casio.jpg
+: mkdir hidden
+: copy GPS.jpg hidden/GPS.jpg
+: mkdir .dot
+: copy GPS.jpg .dot/GPS.jpg
+: attributes 1 Canon.jpg
+: attributes 2 Nikon.jpg
+: attributes 2 hidden
+exiftool -s -FilePermissions -FileAttributes Canon.jpg Nikon.jpg Casio.jpg
+exiftool -s -FileName -FileAttributes .
+exiftool -s -FileName -r .
+exiftool -s -FileName -r. .
+exiftool -artist=me Canon.jpg
+exiftool -artist=me -overwrite_original Canon.jpg
+exiftool -artist=me -overwrite_original_in_place Canon.jpg
+exiftool -artist=me -overwrite_original Nikon.jpg
+exiftool -artist=me Nikon.jpg
+exiftool -FilePermissions=0444 Casio.jpg
+exiftool -s -FilePermissions Casio.jpg
+exiftool -FilePermissions=rw-rw-rw- Casio.jpg
+exiftool -s -FilePermissions Casio.jpg
+: windows
+exiftool -s -SystemTags -api SystemTags=1 -FileAttributes -FileHardLinks -FileUserID -FileGroupID Casio.jpg
+exiftool -s -File:all --FileCreateDate --FileAccessDate -api SystemTags=1 -FileDeviceNumber= hidden
+exiftool -a -s -File:all --FileInodeNumber --FileDeviceNumber --FileDeviceID -api RequestAll=3 Casio.jpg
+
+## Zone.Identifier
+: windows
+: copy Canon.jpg
+: write Canon.jpg:Zone.Identifier '[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/\r\n'
+exiftool -s -ZoneIdentifier Canon.jpg
+exiftool Canon.jpg
+exiftool -artist=me Canon.jpg
+exiftool -s -ZoneIdentifier Canon.jpg Canon.jpg_original
+exiftool -artist=me -overwrite_original Canon.jpg
+exiftool -s -ZoneIdentifier Canon.jpg
+exiftool -ZoneIdentifier=x Canon.jpg_original
+exiftool -ZoneIdentifier= Canon.jpg_original
+exiftool -s -ZoneIdentifier Canon.jpg_original
+exiftool -s -ZoneIdentifier= Canon.jpg
+
+## Special characters
+: copy Canon.jpg über.jpg
+: copy Nikon.jpg 写真.jpg
+: mkdir Жук
+: copy GPS.jpg Жук/日本.jpg
+: write utf8.args '-s\r\n-FileName\r\n-Directory\r\nüber.jpg\r\n写真.jpg\r\nЖук\r\n'
+: write latin.args '-s\r\n-FileName\r\n\xfcber.jpg\r\n'
+: write write.args '-xmp:title=Größe 写真\r\n-artist=Müller\r\n-iptc:city=Köln\r\n-overwrite_original\r\nüber.jpg\r\n'
+: write name.args '-charset\r\nfilename=utf8\r\n-filename=né_写.jpg\r\nüber.jpg\r\n'
+exiftool -s -FileName -Directory .
+exiftool -s -FileName -Directory -r .
+exiftool -s -FileName *.jpg
+exiftool -charset filename=utf8 -s -FileName -Directory -r .
+exiftool -charset filename=utf8 -s -FileName *.jpg
+exiftool -charset filename=latin -s -FileName *.jpg
+exiftool -L -s -FileName *.jpg
+exiftool -charset utf8 -charset filename=utf8 -@ utf8.args
+exiftool -charset filename=utf8 -@ utf8.args
+exiftool -@ utf8.args
+exiftool -charset filename=latin -@ latin.args
+exiftool -@ latin.args
+exiftool -@ write.args
+exiftool -charset filename=utf8 -@ write.args
+exiftool -s -xmp:title -artist -city -r .
+exiftool -L -s -xmp:title -artist -city -r .
+exiftool -charset cp1251 -s -xmp:title -artist -city -r .
+exiftool -charset iptc=latin -s -city -r .
+exiftool -E -s -xmp:title -artist -r .
+exiftool -j -xmp:title -artist -r .
+exiftool -L -j -xmp:title -artist -r .
+exiftool -X -xmp:title -artist -r .
+exiftool -L -X -xmp:title -artist -r .
+exiftool -csv -xmp:title -artist -r .
+exiftool -r -w out_%f.txt -s -xmp:title -artist .
+exiftool -r -w sub/%d%f.txt -s -xmp:title -artist .
+exiftool -charset filename=utf8 -r -w neu_%f.txt -s -xmp:title -artist .
+exiftool -@ name.args
+exiftool -r -ext jpg -artist=me .
+exiftool -r -ext jpg -artist=me -overwrite_original .
+exiftool -r -ext jpg -s -FileName -Artist .
+exiftool -r -delete_original! .
+: windows
+exiftool -L -artist=Müller -s über.jpg
+exiftool -L -artist=Größe *.jpg
+exiftool -s -artist *.jpg
+exiftool -charset filename=latin -s -FileName -artist né_写.jpg über.jpg
+exiftool -charset filename=cp1252 -L -title=Ärger über.jpg
+exiftool -charset filename=cp1252 -s -title über.jpg
+
+## Long names
+: mkdir a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789
+: copy Canon.jpg a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/Canon.jpg
+exiftool -s -FileName -Directory -FilePath -Make -r .
+exiftool -r -artist=me .
+exiftool -r -s -FileName -artist .
+exiftool -r -artist=you -overwrite_original .
+exiftool -r -artist=you -o out/%d%f.%e .
+exiftool -r -w %d%f.txt -artist .
+exiftool -r -ext jpg -filename=new.jpg .
+exiftool -r -restore_original .
+exiftool -r -s -FileName -artist .
+exiftool -r -s -FileName -artist -api WindowsLongPath=0 .
+
+## Tracks
+: copy Canon.jpg
+: copy GPS.jpg
+: write one.log '$GPRMC,120000,A,4730.000,N,01930.000,E,5.0,90.0,041203,,,*00\r\n$GPRMC,120100,A,4731.000,N,01931.000,E,5.0,90.0,041203,,,*00\r\n'
+: write two.log '$GPRMC,130000,A,4830.000,N,01830.000,E,5.0,90.0,041203,,,*00\r\n$GPRMC,130100,A,4831.000,N,01831.000,E,5.0,90.0,041203,,,*00\r\n'
+exiftool -geotag one.log '-geotime=2003:12:04 12:00:30Z' Canon.jpg
+exiftool -s -gps:all Canon.jpg
+exiftool -geotag *.log '-geotime=2003:12:04 13:00:30Z' -v2 Canon.jpg
+exiftool -s -gps:all Canon.jpg
+exiftool -geotag no*.log Canon.jpg
+exiftool -p '#[BODY]${gpslatitude#} ${gpslongitude#}' GPS.jpg Canon.jpg
+
+## All test images
+: copy * images
+exiftool -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -a -n -u -G0:1 -D --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -j -struct -G1 -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -X -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -php -b -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -csv -Make -Model -FileSize -FileType images
+exiftool -v3 images
+exiftool -htmldump -w %f.html --FileAccessDate images
+exiftool -w %f_%e.txt -a -G1 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -validate -a -warning -error images
+exiftool -ee3 -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+
+## Writing all test images
+: copy * images
+exiftool -artist=me -xmp:title=t -o out/ images
+
+## Deleting everything in all test images
+: copy * images
+exiftool -all= -overwrite_original images

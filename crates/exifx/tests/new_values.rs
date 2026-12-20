@@ -13,6 +13,9 @@ use exifx::write::writer::{SetArg, SetOpts};
 use exifx::ExifTool;
 use md5::{Digest, Md5};
 
+/// The time zone for all tests. (`tools/new_values.pl` uses the same.)
+const TIME_ZONE: &str = "EST5EDT";
+
 /// Copy of the directory `t/images` of ExifTool.
 const IMAGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/images");
 
@@ -258,16 +261,30 @@ impl Session {
 
 #[test]
 fn new_values() {
-    check(&std::env::var("EXIFX_NEW_VALUES").unwrap_or_else(|_| "tests/data/new_values.txt".into()));
+    check("new_values", &std::env::var("EXIFX_NEW_VALUES").unwrap_or_else(|_| "tests/data/new_values.txt".into()));
 }
 
 #[test]
 fn copied_values() {
-    check("tests/data/copied_values.txt");
+    check("copied_values", "tests/data/copied_values.txt");
 }
 
-/// Run the commands in a file, and compare the output.
-fn check(file: &str) {
+/// Does this system give the same result for a line of the output? The output of ExifTool is that of macOS, where files
+/// have no FileCreateDate by default.
+fn is_portable(line: &str) -> bool {
+    cfg!(target_os = "macos") || !line.contains("FileCreateDate is unsafe for writing")
+}
+
+/// Run the commands in a file, and compare the output. `test` is the name of the test.
+fn check(test: &str, file: &str) {
+    // the results for local times must not depend on the computer
+    if std::env::var("TZ").as_deref() != Ok(TIME_ZONE) {
+        let program = std::env::current_exe().expect("the path of this program");
+        let args = ["--nocapture", "--exact", test];
+        let status = std::process::Command::new(program).env("TZ", TIME_ZONE).args(args).status();
+        assert!(status.is_ok_and(|s| s.success()), "other results than ExifTool (see above)");
+        return;
+    }
     let _ = table("Extra");
     let text = std::fs::read_to_string(file).expect("file with commands");
     let (mut failed, mut skipped) = (0, 0);
@@ -283,7 +300,7 @@ fn check(file: &str) {
             let mut found = std::mem::take(&mut session.out);
             let is_missing = |l: &String| l.contains("Not implemented: ") || l.contains("Undefined subroutine ");
             is_incomplete |= found.iter().any(is_missing);
-            found.retain(|l| !l.contains("Not implemented: "));
+            found.retain(|l| !l.contains("Not implemented: ") && is_portable(l));
             let first = if command.is_empty() { format!("## {title}") } else { format!("> {command}") };
             output += &[first].iter().chain(&found).map(|l| format!("{l}\n")).collect::<String>();
             if found == *expected {

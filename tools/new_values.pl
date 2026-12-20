@@ -34,6 +34,7 @@ use Digest::MD5 'md5_hex';
 use Image::ExifTool;
 
 $^W = 1;    # (as in the exiftool application)
+$ENV{TZ} = 'EST5EDT';
 
 my $file = shift or die "Usage: new_values.pl FILE\n";
 open my $in, '<', $file or die "$file: $!\n";

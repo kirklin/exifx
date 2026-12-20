@@ -6,7 +6,7 @@ use super::files::Outcome;
 use super::state::Command;
 use crate::engine::files::Mode;
 use crate::engine::info::Info;
-use crate::engine::out::OutFile;
+use crate::engine::out::{to_text, write_stderr, OutFile};
 use crate::engine::ExifTool;
 use crate::perl::{PStr, Regex, Sv};
 use std::cell::RefCell;
@@ -14,7 +14,7 @@ use std::io::Write;
 
 /// Write directly to the standard error.
 pub fn print_stderr(msg: impl AsRef<[u8]>) {
-    let _ = std::io::stderr().write_all(msg.as_ref());
+    write_stderr(msg.as_ref());
 }
 
 impl Command {
@@ -92,7 +92,7 @@ impl Command {
         self.create_directory(et, &name);
         let ok = match et.open(&name, Mode::Append) {
             Ok(mut f) => {
-                let ok = f.write_all(&cat![entry, "\n"]).is_ok();
+                let ok = f.write_all(&to_text(&cat![entry, "\n"])).is_ok();
                 if !ok {
                     self.warn(cat!["Error writing to ", name, "\n"]);
                 }
@@ -197,10 +197,28 @@ pub fn set_window_title(title: &[u8]) {
     TITLE.with_borrow_mut(|cur| {
         if cur != title {
             *cur = title.to_vec();
-            // (this works only for terminals like xterm, and if the standard error is the terminal)
-            print_stderr(cat![b"\x1b]0;", title, b"\x07"]);
+            show_title(title);
         }
     });
+}
+
+#[cfg(not(windows))]
+fn show_title(title: &[u8]) {
+    // (this works only for terminals like xterm, and if the standard error is the terminal)
+    print_stderr(cat![b"\x1b]0;", title, b"\x07"]);
+}
+
+#[cfg(windows)]
+fn show_title(title: &[u8]) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleTitleW(title: *const u16) -> i32;
+    }
+    // (ExifTool uses the shell for this, and allows only characters that are safe there)
+    let is_safe = |b: &u8| b.is_ascii_alphanumeric() || b"-_ ()[]{}%.+/:;,=?*!@#$~'".contains(b);
+    let title: Vec<u16> = title.iter().copied().filter(is_safe).map(u16::from).chain([0]).collect();
+    // SAFETY: the title ends with a null
+    unsafe { SetConsoleTitleW(title.as_ptr()) };
 }
 
 /// Is a warning disabled by the NoWarning option?

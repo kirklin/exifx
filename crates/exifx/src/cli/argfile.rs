@@ -7,6 +7,7 @@ use super::bytes::{is_space, is_word, split_digits, trim_newline};
 use super::messages::print_stderr;
 use super::signals;
 use super::state::{App, StayOpen, StayOpenState};
+use crate::engine::out::from_text;
 use crate::perl::PStr;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -45,6 +46,7 @@ fn has_arg(arg: &[u8]) -> bool {
 pub fn read_args(mut file: File) -> Vec<PStr> {
     let mut data = Vec::new();
     let _ = file.read_to_end(&mut data);
+    let data = from_text(data);
     // skip Byte Order Mark at the start of a UTF-8 text file
     let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
     data.split_inclusive(|&b| b == b'\n').filter_map(filter_line).collect()

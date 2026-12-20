@@ -505,7 +505,7 @@ library! {
     "Carp::cluck" Val |_, a| { super::warn(with_newline(with_position(a))); Sv::Int(1) };
     "Storable::dclone" Val |_, a| arg(a, 0).deep_clone();
     "Sys::Hostname::hostname" Val |_, _| hostname();
-    "Symbol::gensym" Val |_, _| Sv::new_ref(Sv::Glob(symtab::anonymous()));
+    "Symbol::gensym" Val |_, _| Sv::new_ref(Sv::Glob(symtab::numbered()));
     "FileHandle::new" Val open_file;
     "IO::File::new" Val open_file;
     "Text::ParseWords::shellwords" List |_, a| words(&Sv::join(" ", a));
@@ -858,7 +858,7 @@ fn hostname() -> Sv {
 
 /// `IO::File->new($file, $mode)`
 fn open_file(_: &mut ExifTool, a: &[Sv]) -> Sv {
-    let g = symtab::anonymous();
+    let g = symtab::numbered();
     if a.len() > 1 {
         let mode = match a.get(2).map(Sv::to_text).as_deref() {
             Some("w" | ">") => ">",

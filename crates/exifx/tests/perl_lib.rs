@@ -127,11 +127,31 @@ fn show_outcome(r: &Outcome, warning: Option<&PStr>) -> String {
     s
 }
 
-/// Can this system give the same result for a case? The time zones of Windows have other names and rules.
-fn is_possible(line: &[u8]) -> bool {
-    let has_zone = |zone: &str| line.windows(zone.len()).any(|w| w == zone.as_bytes());
+/// Can this system give the same result for a case? Perl uses the C library for times, and the results in
+/// `tests/data` are those of macOS. (`tools/perl_cases.pl` makes cases for the system that it runs on.)
+fn is_possible(name: &str, line: &[u8]) -> bool {
+    let count = |text: &str| line.windows(text.len()).filter(|w| *w == text.as_bytes()).count();
+    let has = |text: &str| count(text) > 0;
+    // time zones have other names and rules on Windows
     let zones = ["America/", "Asia/", "Australia/", "Europe/", "EST5EDT", "NZST", "XYZ", "<+07>"];
-    !(cfg!(windows) && zones.into_iter().any(has_zone))
+    if cfg!(windows) && zones.into_iter().any(has) {
+        return false;
+    }
+    if cfg!(target_os = "macos") || std::env::var_os("EXIFX_PERL_CASES").is_some() {
+        return true;
+    }
+    match name {
+        // names of time zones, summer time in winter, and rules for summer time in a distant future
+        "time" => !has("sstrftime\t") && !(has("stext\t") && has(",M")),
+        // conversions that the library doesn't know (ExifTool replaces only the first %f)
+        "date" => !has("%-%") && count("%:z") < 2 && line.split(|b| *b == b'%').skip(1).filter(|c| is_fraction(c)).count() < 2,
+        _ => true,
+    }
+}
+
+/// Does a conversion like "%.3f" start here?
+fn is_fraction(text: &[u8]) -> bool {
+    text.trim_ascii_start().iter().find(|b| !b"-.0123456789".contains(b)) == Some(&b'f')
 }
 
 /// Run all cases of a file.
@@ -150,7 +170,7 @@ fn check_as(name: &str, view: fn(&Sv) -> Sv, f: impl Fn(&[Sv]) -> Outcome) {
     };
     let (mut total, mut failed) = (0, 0);
     let mut shown = HashMap::new();
-    for (n, line) in data.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.is_empty() && is_possible(l)) {
+    for (n, line) in data.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.is_empty() && is_possible(name, l)) {
         let fields: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
         let sep = fields.iter().position(|f| *f == b"=").expect("separator");
         let args: Vec<Sv> = fields[..sep].iter().map(|f| decode(f)).collect();

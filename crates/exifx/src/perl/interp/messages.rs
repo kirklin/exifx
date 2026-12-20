@@ -98,6 +98,11 @@ impl Interp<'_> {
         !self.silent && self.line.warnings.allow(warnings::UNINITIALIZED)
     }
 
+    /// Has Perl code installed a function for warnings?
+    pub(super) fn has_warning_handler(&self) -> bool {
+        signal_handler("__WARN__").is_some()
+    }
+
     /// Print a warning, or pass it to the function that Perl code installed for this
     /// (`$SIG{__WARN__}`).
     pub(in crate::perl) fn issue_warning(&mut self, text: PStr) -> R<()> {

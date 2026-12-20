@@ -34,7 +34,8 @@ pub const fn is_pc() -> bool {
     cfg!(any(windows, target_os = "cygwin"))
 }
 
-/// Path for a file name, which can have any encoding. A NUL character at its end is ignored.
+/// Path for a file name, which can have any encoding. (On Windows, it is UTF-8 or the character set of the system.) A
+/// NUL character at its end is ignored.
 pub fn path(name: &[u8]) -> PathBuf {
     let name = name.strip_suffix(b"\0").unwrap_or(name);
     #[cfg(unix)]
@@ -42,10 +43,34 @@ pub fn path(name: &[u8]) -> PathBuf {
         use std::os::unix::ffi::OsStrExt;
         PathBuf::from(std::ffi::OsStr::from_bytes(name))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        match std::str::from_utf8(name) {
+            Ok(name) => PathBuf::from(name),
+            Err(_) => PathBuf::from(system_text(name)),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         PathBuf::from(String::from_utf8_lossy(name).into_owned())
     }
+}
+
+/// Decode text in the character set of the system.
+#[cfg(windows)]
+fn system_text(text: &[u8]) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MultiByteToWideChar(charset: u32, flags: u32, text: *const u8, len: i32, out: *mut u16, size: i32) -> i32;
+    }
+    const CP_ACP: u32 = 0;
+    // (there are never more UTF-16 units than bytes)
+    let mut out = vec![0; text.len()];
+    let size = out.len() as i32;
+    // SAFETY: both buffers have the given size
+    let len = unsafe { MultiByteToWideChar(CP_ACP, 0, text.as_ptr(), size, out.as_mut_ptr(), size) };
+    std::ffi::OsString::from_wide(&out[..len.max(0) as usize])
 }
 
 /// Warn about a file name with a NUL character, which ends the name for the system. `op` is the
@@ -134,27 +159,67 @@ pub fn real_path(file: &[u8]) -> Option<PStr> {
     Some(full.into())
 }
 
-/// `Cwd::abs_path($file)`: absolute path of a file without symbolic links. The file itself
-/// doesn't have to exist.
+/// Absolute path of a file, as the system function `GetFullPathName` gives it: symbolic links stay the
+/// same, and the file doesn't have to exist.
 #[cfg(not(unix))]
 pub fn real_path(file: &[u8]) -> Option<PStr> {
-    let file = if file.is_empty() { ".".into() } else { path(file) };
-    let full = file.canonicalize().ok().or_else(|| {
-        let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(".".as_ref());
-        Some(dir.canonicalize().ok()?.join(file.file_name()?))
-    });
-    full.map(|p| path_bytes(&p))
+    let full = path_bytes(&std::path::absolute(if file.is_empty() { ".".into() } else { path(file) }).ok()?);
+    // (long paths need a prefix)
+    Some(match full.strip_prefix(b"\\\\") {
+        _ if full.len() <= 247 || full.starts_with(b"\\\\?\\") => full,
+        Some(share) => pcat!["\\\\?\\UNC\\", share],
+        None => pcat!["\\\\?\\", full],
+    })
 }
 
-/// The text of an error as Perl shows it for `$!` ("No such file or directory").
-pub fn errno_text(e: &io::Error) -> String {
-    #[cfg(unix)]
-    if let Some(n) = e.raw_os_error() {
-        // SAFETY: strerror returns a valid C string for any number
-        let s = unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)) };
-        return s.to_string_lossy().into_owned();
+/// Number of an error (`$! + 0`).
+pub fn errno(e: &io::Error) -> i32 {
+    const EIO: i32 = 5;
+    e.raw_os_error().map_or(EIO, |n| if cfg!(windows) { errno_of_windows(n) } else { n })
+}
+
+/// The C library has fewer errors than Windows.
+fn errno_of_windows(error: i32) -> i32 {
+    match error {
+        2 | 3 | 15 | 18 | 53 | 67 | 161 | 206 => 2,                   // ENOENT
+        10 => 7,                                                      // E2BIG
+        11 | 188..=202 => 8,                                          // ENOEXEC
+        6 | 114 | 130 => 9,                                           // EBADF
+        128 | 129 => 10,                                              // ECHILD
+        89 | 164 | 215 => 11,                                         // EAGAIN
+        7..=9 | 1816 => 12,                                           // ENOMEM
+        5 | 16 | 19..=36 | 65 | 82 | 83 | 108 | 132 | 158 | 167 => 13, // EACCES
+        80 | 183 => 17,                                               // EEXIST
+        17 => 18,                                                     // EXDEV
+        4 => 24,                                                      // EMFILE
+        112 => 28,                                                    // ENOSPC
+        109 => 32,                                                    // EPIPE
+        145 => 41,                                                    // ENOTEMPTY
+        _ => 22,                                                      // EINVAL
     }
-    e.to_string()
+}
+
+/// The text of an error with this number ("No such file or directory").
+pub fn strerror(number: i32) -> String {
+    #[cfg(unix)]
+    use libc::strerror;
+    #[cfg(windows)]
+    unsafe extern "C" {
+        fn strerror(number: std::ffi::c_int) -> *const std::ffi::c_char;
+    }
+    #[cfg(any(unix, windows))]
+    {
+        // SAFETY: strerror returns a valid C string for any number
+        let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) };
+        text.to_string_lossy().into_owned()
+    }
+    #[cfg(not(any(unix, windows)))]
+    format!("Error {number}")
+}
+
+/// The text of an error as Perl shows it for `$!`.
+pub fn errno_text(e: &io::Error) -> String {
+    if e.raw_os_error().is_some() { strerror(errno(e)) } else { e.to_string() }
 }
 
 /// `SplitFileName($file)`: directory (without trailing slash) and name.
@@ -239,22 +304,72 @@ pub fn file_times(m: &Metadata) -> (f64, f64, f64) {
     }
 }
 
+/// The process for a command line, as Perl starts it. What has been printed so far appears before its output.
+#[cfg(windows)]
+pub fn shell_command(line: &[u8]) -> Command {
+    use std::os::windows::process::CommandExt;
+    OutFile::stdout().flush();
+    let mut c = Command::new("cmd");
+    c.args(["/x", "/d", "/c"]).raw_arg(path(line));
+    c
+}
+
+/// The process for a command line, as Perl starts it: without a shell if it has no special characters. What has been
+/// printed so far appears before its output.
+#[cfg(not(windows))]
+pub fn shell_command(line: &[u8]) -> Command {
+    OutFile::stdout().flush();
+    // (all messages can go to the output without a shell, too)
+    let trimmed = line.trim_ascii_end();
+    let direct = trimmed.strip_suffix(b"2>&1").filter(|l| l.last().is_some_and(u8::is_ascii_whitespace));
+    let words = direct.unwrap_or(line.strip_suffix(b"\n").unwrap_or(line));
+    let mut words_left = words.split(|b| b.is_ascii_whitespace() || *b == 0x0b).filter(|w| !w.is_empty());
+    let mut c = Command::new("/bin/sh");
+    if needs_shell(words) {
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::arg0(&mut c, "sh");
+        c.arg("-c").arg(path(line));
+        return c;
+    }
+    let Some(program) = words_left.next() else {
+        // (the new process of Perl has nothing to do)
+        c.args(["-c", "exit 255"]);
+        return c;
+    };
+    c = Command::new(path(program));
+    c.args(words_left.map(path));
+    #[cfg(unix)]
+    if direct.is_some() {
+        // SAFETY: a new process may call this function
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut c, || {
+                libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO);
+                Ok(())
+            })
+        };
+    }
+    c
+}
+
+/// Does a command line have variables, more than one command or anything else for the shell?
+#[cfg(not(windows))]
+fn needs_shell(line: &[u8]) -> bool {
+    let is_command = |name: &[u8]| {
+        line.strip_prefix(name).is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
+    };
+    let word = line.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    is_command(b".")
+        || is_command(b"exec")
+        || line.get(word) == Some(&b'=')
+        || line.iter().any(|b| b"$&*(){}[]'\";\\|?<>~`\n".contains(b))
+}
+
 /// Output of a command. The process is finished when this is dropped.
 struct Pipe(Child);
 
 impl Pipe {
     fn open(command: &[u8]) -> io::Result<Pipe> {
-        OutFile::stdout().flush();
-        let command = path(command);
-        #[cfg(not(windows))]
-        let mut c = Command::new("/bin/sh");
-        #[cfg(not(windows))]
-        c.arg("-c").arg(command);
-        #[cfg(windows)]
-        let mut c = Command::new("cmd");
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::raw_arg(c.arg("/x").arg("/d").arg("/c"), command);
-        c.stdout(Stdio::piped()).spawn().map(Pipe)
+        shell_command(command).stdout(Stdio::piped()).spawn().map(Pipe)
     }
 }
 

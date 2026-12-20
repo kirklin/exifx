@@ -6,7 +6,7 @@ use super::bytes::cat;
 use super::output::is_true;
 use super::state::{Command, Html, Originals, Overwrite};
 use crate::engine::files::Mode;
-use crate::engine::out::OutFile;
+use crate::engine::out::{to_text, OutFile};
 use crate::engine::{table, ExifTool};
 use std::io::{BufRead, Write};
 
@@ -55,7 +55,7 @@ impl Command {
                 continue;
             }
             match et.open(&name, Mode::Append) {
-                Ok(mut f) => _ = f.write_all(&trailer),
+                Ok(mut f) => _ = f.write_all(&to_text(&trailer)),
                 Err(_) => self.error(cat!["Error appending to ", name, "\n"]),
             }
         }
@@ -67,7 +67,7 @@ impl Command {
         let single = self.text_out.single.clone();
         if let Some(name) = &single {
             match et.open(name, Mode::Write) {
-                Ok(f) => out = OutFile::from_file(f),
+                Ok(f) => out = OutFile::text_file(f),
                 Err(_) => {
                     self.error(cat!["Error creating ", name, "\n"]);
                     return;

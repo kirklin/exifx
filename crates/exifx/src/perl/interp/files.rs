@@ -3,11 +3,13 @@
 
 use super::{Interp, Out, Place, Want, R};
 use crate::engine::files::{path, path_bytes};
+use crate::engine::out::without_crlf;
 use crate::perl::ast::*;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob};
 use crate::perl::system::{self, Access, UserKey};
 use crate::perl::{modules, objects, PStr, Sv};
+use crate::pcat;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,6 +28,10 @@ fn handle_name(g: &Glob) -> PStr {
         Some(i) => g.name.slice(i + 2..),
         None => g.name.clone(),
     }
+}
+
+fn no_program(args: &[Sv]) -> PStr {
+    pcat!["Can't exec \"", io::program(args), "\": ", io::errno().to_pstr()]
 }
 
 impl Interp<'_> {
@@ -63,10 +69,37 @@ impl Interp<'_> {
         Ok(match f {
             Func::Open => self.open(args)?,
             Func::Close | Func::Closedir => {
-                let h = if args.is_empty() { Some(selected()) } else { self.handle_arg(args.first())? };
-                Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.close()))
+                let g = if args.is_empty() { Some(selected()) } else { self.handle_arg(args.first())? };
+                let h = g.as_ref().and_then(|g| g.io());
+                match &g {
+                    Some(g) if f == Func::Closedir && h.as_ref().is_none_or(|h| !h.is_open()) => {
+                        self.warn(format!("closedir() attempted on invalid dirhandle {}", handle_name(g)))?;
+                    }
+                    // (Perl has already prepared handles whose name is in the code)
+                    Some(g) if f == Func::Close && h.is_none() && !matches!(args.first(), Some(Expr::Glob(_))) => {
+                        self.warn(format!("close() on unopened filehandle {}", handle_name(g)))?;
+                    }
+                    _ => {}
+                }
+                Sv::bool(h.is_some_and(|h| h.close()))
             }
-            Func::Binmode | Func::Alarm => {
+            Func::Binmode => {
+                let g = self.handle_arg(args.first())?;
+                let layers = args.get(1).map(|a| self.scalar(a)).transpose()?;
+                match g.as_ref().and_then(|g| Some((io::stream(g).filter(|h| h.is_open())?, g))) {
+                    Some((h, _)) => {
+                        h.binmode(layers.map(|l| l.to_text()).as_deref());
+                        Sv::Int(1)
+                    }
+                    None => {
+                        let state = if g.as_ref().is_some_and(|g| g.io().is_some()) { "closed" } else { "unopened" };
+                        let name = g.map_or(String::new(), |g| format!(" {}", handle_name(&g)));
+                        self.warn(format!("binmode() on {state} filehandle{name}"))?;
+                        Sv::Undef
+                    }
+                }
+            }
+            Func::Alarm => {
                 for a in args {
                     self.scalar(a)?;
                 }
@@ -234,19 +267,24 @@ impl Interp<'_> {
             }
             Func::System => {
                 let v = self.values(args)?;
-                io::system(&v).into()
+                let status = io::system(&v);
+                if status == -1 {
+                    self.warn_no_program(&v)?;
+                }
+                status.into()
             }
             Func::Exec => {
                 let v = self.values(args)?;
                 let status = io::system(&v);
                 if status == -1 {
+                    self.warn(no_program(&v))?;
                     return Ok(Sv::bool(false));
                 }
                 io::exit((status >> 8) as i32);
             }
             Func::Backtick => {
                 let c = self.string_arg(&args[0], op, true)?;
-                io::backtick(&c).into()
+                self.backtick(c)?.into()
             }
             Func::Exit => {
                 let n = match args.first() {
@@ -295,7 +333,7 @@ impl Interp<'_> {
             }
             Func::Backtick => {
                 let c = self.string_arg(&args[0], f.desc(), true)?;
-                if let Some(text) = io::backtick(&c) {
+                if let Some(text) = self.backtick(c)? {
                     out.extend(text.split_inclusive(|&c| c == b'\n').map(Sv::from));
                 }
             }
@@ -350,11 +388,44 @@ impl Interp<'_> {
         if let Some(g) = self.handle(&v) {
             return Ok(g);
         }
-        let g = symtab::anonymous();
+        let g = symtab::anonymous(self.name_of_new_handle(e));
         if !matches!(place, Place::Temp(_) | Place::Const(..)) {
             self.store(&place, Sv::new_ref(Sv::Glob(g.clone())))?;
         }
         Ok(g)
+    }
+
+    fn backtick(&mut self, command: PStr) -> R<Option<PStr>> {
+        let out = io::backtick(&command);
+        if out.is_none() {
+            self.warn_no_program(&[command.into()])?;
+        }
+        Ok(out)
+    }
+
+    /// Warn about a program that can't be started. Perl does this in the new process, so nobody sees the message if
+    /// warnings are being caught, or if they go to the output of the program.
+    fn warn_no_program(&mut self, args: &[Sv]) -> R<()> {
+        let is_output = args.len() == 1 && args[0].to_pstr().trim_ascii_end().ends_with(b" 2>&1");
+        let is_caught = is_output || crate::perl::is_catching() || self.has_warning_handler();
+        if is_caught { Ok(()) } else { self.warn(no_program(args)) }
+    }
+
+    /// Perl names a new file handle after the variable that it is stored in, for messages.
+    fn name_of_new_handle(&self, e: &Expr) -> PStr {
+        let element = |name: Option<PStr>, subscript: &str| {
+            let name = name?;
+            let package = name.windows(2).rposition(|w| w == b"::").map_or(0, |i| i + 2);
+            Some(pcat!["$", name[package..], subscript])
+        };
+        let name = match e {
+            Expr::Lex(s) | Expr::My(s) => self.slot_name(*s),
+            Expr::Pkg(g) => Some(pcat!["$", handle_name(g)]),
+            Expr::Index(a) => element(self.array_name(&a.0), "[...]"),
+            Expr::Key(h) => element(self.hash_name(&h.0), "{...}"),
+            _ => None,
+        };
+        pcat![self.package(), "::", name.unwrap_or_else(|| "__ANONIO__".into())]
     }
 
     fn open(&mut self, args: &[Expr]) -> R<Sv> {
@@ -390,8 +461,11 @@ impl Interp<'_> {
         ) {
             return Err(self.die(format!("Unknown open() mode '{mode}'")));
         }
-        let h = FileHandle::open(&base, &rest);
+        let h = FileHandle::open(&mode, &rest);
         let ok = h.is_some();
+        if !ok && matches!(&base[..], "|-" | "-|") {
+            self.warn_no_program(&rest)?;
+        }
         g.set_io(h);
         Ok(if ok { Sv::Int(1) } else { Sv::Undef })
     }
@@ -490,7 +564,14 @@ impl Interp<'_> {
             b"fileno" => h.and_then(|h| h.number()).into(),
             b"seek" => Sv::bool(h.is_some_and(|h| h.seek(number(0), number(1)))),
             b"tell" => h.map_or(-1, |h| h.tell()).into(),
-            b"binmode" | b"autoflush" | b"flush" | b"blocking" => Sv::Int(1),
+            b"binmode" => {
+                let layers = args.first().map(|l| l.to_text());
+                h.filter(|h| h.is_open()).map_or(Sv::Undef, |h| {
+                    h.binmode(layers.as_deref());
+                    Sv::Int(1)
+                })
+            }
+            b"autoflush" | b"flush" | b"blocking" => Sv::Int(1),
             _ => return Ok(None),
         };
         Ok(Some(Out::Scalar(v)))
@@ -692,7 +773,8 @@ fn find_file(name: &PStr) -> Option<(PStr, PStr)> {
         if p.is_dir() {
             return None;
         }
-        std::fs::read(p).ok().map(|src| (file, PStr::from(src)))
+        // (Perl ignores the carriage returns of Windows on every system)
+        std::fs::read(p).ok().map(|src| (file, PStr::from(without_crlf(src))))
     };
     let absolute = name.starts_with(b"/") || name.starts_with(b"./") || name.starts_with(b"../");
     if absolute || cfg!(windows) && name.get(1) == Some(&b':') {

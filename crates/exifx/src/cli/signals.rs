@@ -21,7 +21,7 @@ pub enum Temp {
 
 /// Remember the name of an incomplete file, or that there is none any more.
 pub fn set_temporary(kind: Temp, name: Option<PStr>) {
-    unix::set_name(kind as usize, name.as_ref());
+    system::set_name(kind as usize, name.as_ref());
     TEMPORARY.with_borrow_mut(|t| t[kind as usize] = name);
 }
 
@@ -40,10 +40,10 @@ pub fn remove_temporary_files() {
     }
 }
 
-pub use unix::{ignore_during, install, leave_to_worker, wait, Critical};
+pub use system::{ignore_during, install, leave_to_worker, wait, Critical};
 
 #[cfg(unix)]
-mod unix {
+mod system {
     use crate::perl::PStr;
     use std::ffi::{c_char, c_int, CString};
     use std::mem::MaybeUninit;
@@ -153,8 +153,99 @@ mod unix {
     }
 }
 
-#[cfg(not(unix))]
-mod unix {
+/// Ctrl-C on Windows: the system calls a function in another thread.
+#[cfg(windows)]
+mod system {
+    use crate::engine::files::path;
+    use crate::perl::PStr;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::Mutex;
+
+    static NAMES: Mutex<[Option<PathBuf>; 2]> = Mutex::new([None, None]);
+    /// `$critical`: a file is being overwritten, so the program can't be interrupted now.
+    static CRITICAL: AtomicBool = AtomicBool::new(false);
+    /// `$interrupted`: Ctrl-C was pressed during a critical operation.
+    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+    /// Ctrl-C is only for another program.
+    static IGNORED: AtomicBool = AtomicBool::new(false);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    /// Ctrl-C removes temporary files before it ends the program.
+    pub fn install() {
+        // SAFETY: the function has the right signature
+        unsafe { SetConsoleCtrlHandler(Some(on_interrupt), 1) };
+    }
+
+    /// Returns 1 if nothing else should happen.
+    ///
+    /// @perl main::SigInt
+    unsafe extern "system" fn on_interrupt(event: u32) -> i32 {
+        const CTRL_C: u32 = 0;
+        if event != CTRL_C {
+            return 0;
+        }
+        if CRITICAL.load(SeqCst) {
+            INTERRUPTED.store(true, SeqCst);
+        } else if !IGNORED.load(SeqCst) {
+            end();
+        }
+        1
+    }
+
+    fn end() {
+        for name in NAMES.lock().into_iter().flat_map(|names| names.clone()).flatten() {
+            let _ = std::fs::remove_file(name);
+        }
+        std::process::exit(1);
+    }
+
+    /// Wait for the end of another program that has been started. Meanwhile, Ctrl-C is only for that one.
+    pub fn ignore_during<R>(f: impl FnOnce() -> R) -> R {
+        IGNORED.store(true, SeqCst);
+        let result = f();
+        IGNORED.store(false, SeqCst);
+        result
+    }
+
+    pub fn leave_to_worker() {}
+
+    pub fn wait(time: std::time::Duration) {
+        std::thread::sleep(time);
+    }
+
+    pub fn set_name(i: usize, name: Option<&PStr>) {
+        if let Ok(mut names) = NAMES.lock() {
+            names[i] = name.map(|n| path(n));
+        }
+    }
+
+    /// While this exists, Ctrl-C has no effect. The program is interrupted afterwards.
+    pub struct Critical(());
+
+    impl Critical {
+        pub fn begin() -> Critical {
+            CRITICAL.store(true, SeqCst);
+            Critical(())
+        }
+    }
+
+    impl Drop for Critical {
+        fn drop(&mut self) {
+            CRITICAL.store(false, SeqCst);
+            if INTERRUPTED.load(SeqCst) {
+                end();
+            }
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod system {
     use crate::perl::PStr;
 
     pub fn install() {}

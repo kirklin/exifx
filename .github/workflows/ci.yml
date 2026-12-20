@@ -70,15 +70,16 @@ jobs:
           cargo "+$version" check --workspace --all-targets
 
   compare:
-    name: Compare with ExifTool on ${{ matrix.os }}
+    name: Compare ${{ matrix.part }} with ExifTool on ${{ matrix.os }}
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON((startsWith(github.ref, 'refs/tags/') || inputs.macos)
           && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        part: [tables, commands, files]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 340
     env:
       EXIFTOOL_DIR: ${{ github.workspace }}/exiftool
       EXIFX_CONFORM: ${{ github.workspace }}/conform
@@ -102,39 +103,75 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
       # the results of ExifTool take much longer than those of exifx
-      - name: Cache the results of ExifTool
-        uses: actions/cache@v6
+      - name: Restore the results of ExifTool
+        id: results
+        uses: actions/cache/restore@v6
         with:
           path: conform
-          key: conform-${{ runner.os }}-13.69-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}
-          restore-keys: conform-${{ runner.os }}-13.69-
+          key: conform-${{ matrix.part }}-${{ runner.os }}-13.69-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}
+          restore-keys: conform-${{ matrix.part }}-${{ runner.os }}-13.69-
       - name: Clippy for the tools
+        if: matrix.part == 'tables'
         working-directory: exifx
         run: cargo clippy --package xtask -- --deny warnings
       - name: Definitions of all tags
+        if: matrix.part == 'tables'
         working-directory: exifx
         run: cargo xtask definitions
       - name: Conversions of all tags
-        if: success() || failure()
+        if: matrix.part == 'tables' && !cancelled()
         working-directory: exifx
         run: cargo xtask tables --release
+      # (times and time zones depend on the C library of the system)
+      - name: Functions of Perl on this system
+        if: matrix.part == 'tables' && !cancelled()
+        working-directory: exifx
+        run: |
+          mkdir ../cases
+          tools/perl_cases.pl ../cases 3000 1 date time strptime shift
+          EXIFX_PERL_CASES=$PWD/../cases cargo test --release --test perl_lib -- date time strptime shift
       - name: Output for the test images
-        if: success() || failure()
+        if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
         run: cargo xtask conform --all --release
       - name: Test scripts of ExifTool
-        if: success() || failure()
+        if: matrix.part == 'commands' && !cancelled()
         working-directory: exifx
         run: cargo xtask upstream --release --show
-      - name: Functions of the library
-        if: success() || failure()
-        working-directory: exifx
-        run: cargo xtask api --release
       - name: Generated files
-        if: success() || failure()
+        if: matrix.part == 'files' && !cancelled()
         working-directory: exifx
         run: cargo xtask synth --release
       - name: Damaged files
-        if: success() || failure()
+        if: matrix.part == 'files' && !cancelled()
         working-directory: exifx
         run: cargo xtask damage --release
+      - name: Save the results of ExifTool
+        if: always() && steps.results.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: conform
+          key: ${{ steps.results.outputs.cache-primary-key }}-${{ github.run_id }}
+
+  windows:
+    name: Compare with ExifTool on windows-latest
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get ExifTool for Windows
+        shell: bash
+        run: |
+          curl --silent --show-error --fail --location --retry 3 --output "$RUNNER_TEMP/exiftool.zip" \
+            https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip
+          sha256sum "$RUNNER_TEMP/exiftool.zip"
+          unzip -q "$RUNNER_TEMP/exiftool.zip" -d "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/exiftool-13.69_64/exiftool(-k).exe" "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe"
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Compare
+        shell: bash
+        run: cargo xtask windows --release --exiftool "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe"

@@ -405,3 +405,57 @@ t -canon:ownername=x -o b.jpg $IMAGES/Canon.jpg
 t -xmp:title=x -o c.jpg $IMAGES/Canon.jpg
 t -all= -o d.jpg $IMAGES/Canon.jpg
 t -tagsfromfile $IMAGES/Nikon.jpg -make -o e.jpg $IMAGES/Canon.jpg
+
+### config-ends-of-lines
+# (layers for the ends of lines, and the names of file handles in messages)
+cat > c.config <<'END'
+use strict; use warnings; no warnings 'once';
+use Symbol; use IO::File; use IO::Handle;
+my $f = "lines.txt";
+open my $o, '>:crlf', $f or die; print $o "one\ntwo\r\n"; binmode $o; print $o "three\n"; binmode $o, ':crlf'; print $o "four\n\n"; close $o;
+sub show { my $s = shift; $s =~ s/([\r\n])/$1 eq "\r" ? '\r' : '\n'/ge; print "$s\n" }
+open my $i, '<', $f or die; { local $/; show(scalar <$i>) } close $i;
+open $i, '<:crlf', $f or die; while (<$i>) { show("$.: $_") } close $i;
+open $i, '<', $f or die; binmode($i, ':crlf'); my $n = read($i, my $b, 100); show("$n $b"); close $i;
+open $i, '<:raw:crlf', $f or die; my @l = <$i>; show(join '|', @l); close $i;
+print defined(binmode NEVER) ? "yes\n" : "no\n";
+print defined(binmode $i) ? "yes\n" : "no\n";
+print "result: ", binmode(STDOUT), "\n"; binmode STDOUT, ':crlf'; print "dos\n"; binmode STDOUT; print "unix\n";
+our $global; my (@a, %h); our (@b, %g); my $s = {};
+open $global, '<', $f; open $a[0], '<', $f; open $h{x}, '<', $f; open $b[1], '<', $f; open $g{y}, '<', $f; open $$s{z}, '<', $f; open F, '<', $f;
+my ($p, $q) = (gensym, gensym); my $r = IO::File->new($f, 'r'); open $q, '<', $f;
+for ($global, $a[0], $h{x}, $b[1], $g{y}, $$s{z}, \*F, $p, $q, $r) { close $_; my $l = <$_>; print $_ "x"; binmode $_; print *$_, "\n" }
+STDOUT->binmode(':crlf'); print "a\n"; STDOUT->binmode; print "b\n";
+closedir NEVER; opendir my $d, 'nosuch'; closedir $d;
+1;
+END
+exiftool -config c.config -ver
+printf 'use warnings;\r\nmy $s = "one\r\ntwo";\r\nprint length($s), "\\n";\r\nprint <<A;\r\nx\r\nA\r\n1;\r\n' > dos.config
+exiftool -config dos.config -ver | od -c
+
+### config-other-programs
+# (Perl starts them without a shell if there are no special characters)
+cp $IMAGES/Canon.jpg a.jpg
+cat > c.config <<'END'
+use warnings; no warnings 'once';
+my $r = system("nosuch x"); print "$r $?\n";
+my $o = `nosuch y`; print defined $o ? "def" : "undef", " $? $!\n";
+my @l = `nosuch y`; print scalar(@l), "\n";
+open(F, "nosuch z|") or print "failed $!\n";
+open(F, "|nosuch z") or print "failed $!\n";
+open(F, "-|", "nosuch", "z") or print "failed $!\n";
+{ no warnings; system("nosuch q"); }
+{ local $SIG{__WARN__} = sub { print "handler @_" }; system("nosuch w"); { exec("nosuch v") } }
+$o = `nosuch 2>&1`; print defined $o ? "def" : "undef", " $?\n";
+{ exec "nosuch u" }
+print "end\n"; 1;
+END
+exiftool -config c.config -ver
+for x in 'system("exit 3")' 'system("nosuch","x")." $? $!"' '`nosuch x`;$_ .= " $? $!"' 'system("sh -c \"exit 3\"")' 'system("nosuch x; true")' \
+  'open(F,"nosuch x;|") ? "ok" : "failed"; close F; $_ .= " $?"' 'system("A=5 sh -c \"exit 4\"")' 'system(". ./x")' 'system("exec sh -c true")' \
+  'system("echo a b  c 2>&1")' 'system("  echo   x	y  ")' 'system("")." $?"' 'join "|", `printf "a\nb"`' 'system("echo a >&2")' \
+  'open(F,"|cat") ? do { print F "hi\n"; close F; "ok $?" } : "failed"' 'open(F,"-|","echo","a","b") ? <F> : "failed $!"' 'exec("nosuch"); $_ = "after $!"'
+do
+  echo "$x"; exiftool -p "\${make;\$_ = $x}" a.jpg 2>&1
+done
+exiftool -if 'system("nosuch x") or 1' -s -Make a.jpg

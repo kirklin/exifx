@@ -371,9 +371,18 @@ pub fn find(name: &[u8]) -> Option<Rc<Glob>> {
     SYMTAB.with(|s| s.globs.borrow().get(name).cloned())
 }
 
-/// A new entry without a name, for `open(my $fh, ...)`.
-pub fn anonymous() -> Rc<Glob> {
-    Rc::new(Glob::new("main::$fh".into()))
+/// A new entry that isn't in the symbol table, for `open(my $fh, ...)`. The name is for messages.
+pub fn anonymous(name: PStr) -> Rc<Glob> {
+    Rc::new(Glob::new(name))
+}
+
+/// `Symbol::gensym()`: a new entry with a number.
+pub fn numbered() -> Rc<Glob> {
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+    let n = COUNT.replace(COUNT.get() + 1);
+    Rc::new(Glob::new(format!("Symbol::GEN{n}").into()))
 }
 
 /// Entry for `$_`.

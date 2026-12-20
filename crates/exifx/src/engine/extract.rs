@@ -588,8 +588,7 @@ impl ExifTool {
         }
     }
 
-    /// `Cwd::abs_path($file)`: path without symbolic links. The file itself doesn't have to
-    /// exist.
+    /// Absolute path of a file. It doesn't have to exist.
     fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
         let name = files::real_path(&files::path_bytes(&self.encode_file_name(file)))?;
         // return forward slashes

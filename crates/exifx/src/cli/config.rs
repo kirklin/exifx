@@ -6,6 +6,7 @@ use super::args::next_arg_if;
 use super::bytes::{cat, find};
 use super::messages::print_stderr;
 use crate::engine::files::{path, path_bytes};
+use crate::engine::out::without_crlf;
 use crate::engine::{config, globals, ExifTool};
 use crate::perl::{symtab, PStr, Sv};
 use std::collections::VecDeque;
@@ -13,7 +14,9 @@ use std::io::Read;
 
 /// Directory of the program, where configuration files and argument files are looked for, too.
 pub fn program_dir() -> PStr {
-    let exe = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+    let exe = std::env::current_exe().ok();
+    // (links aren't followed on Windows)
+    let exe = if cfg!(windows) { exe } else { exe.and_then(|p| p.canonicalize().ok()) };
     exe.and_then(|p| p.parent().map(path_bytes)).unwrap_or_else(|| ".".into())
 }
 
@@ -78,7 +81,7 @@ fn load_file(et: &mut ExifTool, file: &PStr, name: impl AsRef<[u8]>, required: b
     let result = if *file == "-" {
         let mut src = Vec::new();
         let _ = std::io::stdin().read_to_end(&mut src);
-        config::run(et, "(eval 1)", &src)
+        config::run(et, "(eval 1)", &without_crlf(src))
     } else {
         // also check program directory unless path is absolute
         let name = name.as_ref();

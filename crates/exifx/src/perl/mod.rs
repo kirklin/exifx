@@ -45,7 +45,6 @@ pub use sprintf::sprintf;
 pub use sv::{ArrayRef, HashRef, Hv, ScalarRef, Sv};
 
 use crate::engine::registry::{self, SubDef};
-use std::io::Write;
 use std::rc::Rc;
 
 thread_local! {
@@ -88,11 +87,16 @@ pub fn warn(msg: impl AsRef<[u8]>) {
     }
 }
 
+/// Are warnings being caught?
+pub fn is_catching() -> bool {
+    CATCHING.get() > 0 || COLLECTED.with_borrow(Option::is_some)
+}
+
 /// Print a warning, even if warnings are being caught.
 pub fn print_warning(msg: &[u8]) {
     // (Perl adds the position in the script and a line break if there is none)
     let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
-    let _ = std::io::stderr().write_all(&[msg, end].concat());
+    crate::engine::out::write_stderr(&[msg, end].concat());
 }
 
 /// A call of a recursive subroutine, which is active until this is dropped.

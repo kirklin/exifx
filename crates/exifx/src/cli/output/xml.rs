@@ -5,6 +5,7 @@ use super::{is_equal, is_true, Printer, Tag};
 use crate::cli::bytes::cat;
 use crate::cli::state::Command;
 use crate::engine::charset::{fix_utf8, is_utf8};
+use crate::engine::out::from_text;
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::html::escape_html_as;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
@@ -191,14 +192,15 @@ impl Printer<'_> {
         if self.cmd.format > 0 {
             // XML does not allow duplicate attributes
             if self.printed.insert(token.clone().into()) {
-                let val = self.xml_attribute(&tag.val);
+                let val = from_text(self.xml_attribute(&tag.val).into_vec());
                 self.print(cat!["\n ", token, "='", val, "'"]);
             }
             return;
         }
         let attributes = self.xml_attributes(tag);
         let indent = if self.cmd.format >= 0 { " " } else { "   " };
-        let val = self.cmd.format_xml(&tag.val, indent, &group);
+        // (values may have line breaks of Windows, which must not be changed when the text is written there)
+        let val = from_text(self.cmd.format_xml(&tag.val, indent, &group));
         if self.cmd.format >= 0 {
             // normal output format (note: this will give
             // non-standard RDF/XML if there are any attributes)
@@ -221,7 +223,7 @@ impl Printer<'_> {
             // print ValueConv value only if different
             let v = self.et.get_value(tag.key, Some(ValueType::ValueConv)).or("");
             if !is_equal(&v, &tag.val, true) {
-                num = Some(self.cmd.format_xml(&v, indent, &group));
+                num = Some(from_text(self.cmd.format_xml(&v, indent, &group)));
             }
         }
         if let Some(num) = num {

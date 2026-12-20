@@ -167,7 +167,7 @@ options! {
     user_param "UserParam" default_user_param();
     validate "Validate" Sv::Undef;
     verbose "Verbose" Sv::Int(0);
-    windows_long_path "WindowsLongPath" Sv::Int(0);
+    windows_long_path "WindowsLongPath" Sv::Int(cfg!(windows).into());
     windows_wide_file "WindowsWideFile" Sv::Undef;
     write_mode "WriteMode" Sv::from("wcg");
     x_attr_tags "XAttrTags" Sv::Undef;

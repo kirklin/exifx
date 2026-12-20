@@ -2,12 +2,12 @@
 //! Files, directories and processes for Perl code.
 //!
 //! Configuration files read lists of names and write logs, so the usual functions work here.
-//! Files are byte streams: layers such as `:utf8` are ignored.
+//! Files are byte streams: layers such as `:utf8` are ignored, except those for the ends of lines.
 
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
-use crate::engine::files::{errno_text, path, path_bytes};
-use crate::engine::out::OutFile;
+use crate::engine::files::{errno as errno_of, errno_text, path, path_bytes, shell_command, strerror};
+use crate::engine::out::{from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -37,6 +37,8 @@ pub struct FileHandle {
     /// Number of the last line that was read.
     line: Cell<i64>,
     eof: Cell<bool>,
+    /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`).
+    crlf: Cell<bool>,
 }
 
 thread_local! {
@@ -50,13 +52,12 @@ thread_local! {
 
 /// Remember an error in `$!`.
 pub fn set_error(e: &io::Error) {
-    let text = errno_text(e);
-    ERRNO.set((e.raw_os_error().unwrap_or(5), text));
+    ERRNO.set((errno_of(e), errno_text(e)));
 }
 
 /// `$! = $n`
 pub fn set_errno(n: i32) {
-    let text = if n == 0 { String::new() } else { errno_text(&io::Error::from_raw_os_error(n)) };
+    let text = if n == 0 { String::new() } else { strerror(n) };
     ERRNO.set((n, text));
 }
 
@@ -87,7 +88,9 @@ fn succeeded<T>(r: io::Result<T>) -> Option<T> {
 
 impl FileHandle {
     fn new(stream: Stream) -> Rc<FileHandle> {
-        Rc::new(FileHandle { stream: RefCell::new(stream), line: Cell::new(0), eof: Cell::new(false) })
+        let is_memory = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_));
+        let crlf = Cell::new(cfg!(windows) && !is_memory);
+        Rc::new(FileHandle { stream: RefCell::new(stream), line: Cell::new(0), eof: Cell::new(false), crlf })
     }
 
     /// `opendir`
@@ -100,7 +103,38 @@ impl FileHandle {
 
     /// `open($fh, $mode, @target)`
     pub fn open(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
-        let mode = mode.split(':').next().unwrap_or("").trim();
+        let (mode, layers) = mode.split_once(':').unwrap_or((mode, ""));
+        let h = FileHandle::open_stream(mode.trim(), target)?;
+        h.set_layers(layers);
+        Some(h)
+    }
+
+    /// `binmode($fh, $layers)`
+    pub fn binmode(&self, layers: Option<&str>) {
+        match layers {
+            Some(layers) => self.set_layers(layers),
+            None => self.set_crlf(false),
+        }
+    }
+
+    fn set_layers(&self, layers: &str) {
+        for name in layers.split([':', ' ']) {
+            match name {
+                "crlf" => self.set_crlf(true),
+                "raw" | "unix" | "bytes" => self.set_crlf(false),
+                _ => {}
+            }
+        }
+    }
+
+    fn set_crlf(&self, crlf: bool) {
+        self.crlf.set(crlf);
+        if matches!(&*self.stream.borrow(), Stream::Stdout) {
+            OutFile::stdout().set_crlf(crlf);
+        }
+    }
+
+    fn open_stream(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
         let first = target.first().cloned().unwrap_or_default();
         if let Sv::Ref(r) = &first {
             return Some(FileHandle::new(match mode {
@@ -179,6 +213,8 @@ impl FileHandle {
 
     /// `print`
     pub fn write(&self, data: &[u8]) -> bool {
+        let is_stdout = matches!(&*self.stream.borrow(), Stream::Stdout);
+        let data = &if self.crlf.get() && !is_stdout { with_crlf(data) } else { data.into() };
         let r = match &mut *self.stream.borrow_mut() {
             Stream::Writer(f) => f.write_all(data),
             Stream::Reader(r) => {
@@ -187,7 +223,7 @@ impl FileHandle {
                 at.and_then(|p| r.seek(SeekFrom::Start(p))).and_then(|_| r.get_mut().write_all(data))
             }
             Stream::Stdout => return OutFile::stdout().write(data),
-            Stream::Stderr => io::stderr().write_all(data),
+            Stream::Stderr => write_to_stderr(data),
             Stream::MemWrite(r) => {
                 let old = std::mem::take(&mut *r.borrow_mut()).to_pstr();
                 let mut v = old.into_vec();
@@ -244,7 +280,12 @@ impl FileHandle {
             return None;
         }
         self.line.set(self.line.get() + 1);
-        Some(line.into())
+        Some(self.text(line))
+    }
+
+    /// Data that was read from the file.
+    fn text(&self, data: Vec<u8>) -> PStr {
+        if self.crlf.get() { without_crlf(data).into() } else { data.into() }
     }
 
     /// Read a number of bytes.
@@ -263,7 +304,7 @@ impl FileHandle {
             _ => return None,
         };
         succeeded(r)?;
-        Some(out.into())
+        Some(self.text(out))
     }
 
     /// `eof`
@@ -417,18 +458,22 @@ pub fn exit(status: i32) -> ! {
 fn command(args: &[Sv]) -> Command {
     OutFile::stdout().flush();
     match args {
-        [one] => {
-            let text = one.to_pstr();
-            let mut c = if cfg!(windows) { Command::new("cmd") } else { Command::new("/bin/sh") };
-            c.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(path(&text));
-            c
-        }
+        [one] => shell_command(&one.to_pstr()),
         [first, rest @ ..] => {
             let mut c = Command::new(path(&first.to_pstr()));
             c.args(rest.iter().map(|a| path(&a.to_pstr())));
             c
         }
         [] => Command::new(""),
+    }
+}
+
+/// The program that a command starts, for messages.
+pub fn program(args: &[Sv]) -> PStr {
+    let first = args.first().map(Sv::to_pstr).unwrap_or_default();
+    match args.len() {
+        1 => first.split(u8::is_ascii_whitespace).find(|w| !w.is_empty()).unwrap_or_default().into(),
+        _ => first,
     }
 }
 
@@ -480,9 +525,17 @@ pub fn system(args: &[Sv]) -> i64 {
 
 /// `` `command` ``: the output of a command.
 pub fn backtick(text: &PStr) -> Option<PStr> {
-    let out = succeeded(command(&[Sv::Str(text.clone())]).stderr(Stdio::inherit()).output())?;
-    set_status(&out.status);
-    Some(out.stdout.into())
+    match shell_command(text).stdin(Stdio::inherit()).stderr(Stdio::inherit()).output() {
+        Ok(out) => {
+            set_status(&out.status);
+            Some(from_text(out.stdout).into())
+        }
+        Err(e) => {
+            set_error(&e);
+            symtab::glob(b"main::?").set(-1);
+            None
+        }
+    }
 }
 
 // ---- file names ------------------------------------------------------------------------------------

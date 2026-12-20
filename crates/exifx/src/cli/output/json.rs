@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON and PHP output.
 
-use super::{hex_id, is_equal, is_true, join, Printer, Tag};
+use super::{is_equal, is_true, join, Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};

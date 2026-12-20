@@ -635,7 +635,7 @@ impl Command {
     /// Write binary data to the standard output (`binmode`). This also writes its buffer.
     pub fn set_binary_stdout(&mut self) {
         if !self.binary_stdout {
-            OutFile::stdout().flush();
+            OutFile::stdout().set_crlf(false);
             self.binary_stdout = true;
         }
     }

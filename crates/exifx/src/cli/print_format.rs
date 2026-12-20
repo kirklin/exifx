@@ -5,7 +5,7 @@ use super::bytes::{find, is_word};
 use super::state::Command;
 use crate::engine::files::{path, Mode};
 use crate::engine::insert::{KeyCache, Missing};
-use crate::engine::out::OutFile;
+use crate::engine::out::{from_text, OutFile};
 use crate::engine::ExifTool;
 use crate::perl::PStr;
 use std::io::Read;
@@ -130,6 +130,7 @@ impl Command {
             if let Ok(mut f) = et.open(&arg, Mode::Read) {
                 let mut data = Vec::new();
                 let _ = f.read_to_end(&mut data);
+                let data = from_text(data);
                 for line in data.split_inclusive(|&b| b == b'\n') {
                     self.add_print_format(&line.into());
                 }

@@ -6,8 +6,8 @@
 //! `-execute`, and more of them can be read from a file with `-stay_open`. The modules, in the
 //! order they are used for a command:
 //!
-//! - [`argfile`] and [`args`]: read the arguments, and set the fields of [`state::Command`] and
-//!   the options of the ExifTool object.
+//! - [`argfile`], [`args`] and `arg_charset`: read the arguments, and set the fields of
+//!   [`state::Command`] and the options of the ExifTool object.
 //! - [`help`]: manual, version and lists.
 //! - [`setup`]: check the combination of options and set what depends on more than one.
 //! - [`files`]: go through the files and directories.
@@ -15,6 +15,8 @@
 //!   its information; [`write`] and [`database`]: write a file.
 //! - [`summary`]: the messages at the end.
 
+#[cfg(any(windows, test))]
+mod arg_charset;
 mod argfile;
 mod args;
 mod bytes;
@@ -85,6 +87,8 @@ pub fn run(args: Vec<PStr>) -> i32 {
     argv.borrow_mut().extend(app.args.iter().cloned().map(Sv::Str));
     config::load(&mut ExifTool::without_tables(), config_files);
     app.args = argv.take().iter().map(Sv::to_pstr).collect();
+    #[cfg(windows)]
+    arg_charset::recode(&mut app.args);
     app.split_common_args();
     while app.run_command() {}
     app.stay_open.close();
@@ -115,6 +119,10 @@ impl App {
         // exit now if we are all done processing commands
         if self.args.is_empty() && !self.stay_open.is_open() && self.common_args.is_empty() {
             return false;
+        }
+        // write text again
+        if cmd.binary_stdout && cfg!(windows) {
+            OutFile::stdout().set_crlf(true);
         }
         // write everything and print "{ready}" message if -stay_open is in effect
         if self.stay_open.is_open() {

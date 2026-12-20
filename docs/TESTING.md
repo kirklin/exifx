@@ -17,6 +17,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask api` | the methods and functions of the library, with all kinds of arguments |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
+| `cargo xtask windows` | output and files for commands that depend on the system, on Windows |
 
 `cargo xtask TASK --help` lists the options of a task.
 
@@ -55,6 +56,9 @@ EXIFX_PERL_CASES=/tmp/cases cargo test --test perl_lib
 | `sprintf`, `pack`, `unpack` | |
 | `time`, `strptime` | `localtime`, `gmtime`, Time::Local, `POSIX::strftime`, and `strptime` of Time::Piece |
 | `convert`, `date`, `shift`, `inverse`, `values` | conversions of ExifTool: numbers and names, dates, shifts of dates, new dates, and values in binary data |
+
+The results for times are those of the C library of macOS, so some cases are left out on other systems. To test
+them all there, make the cases with the Perl of that system, as above.
 
 ## Output for the test images: `conform`
 
@@ -416,3 +420,17 @@ them are right.
 UPDATE_FAILING=1 cargo test --test images  # write the list again
 cargo xtask images                         # get the images and results from ExifTool again
 ```
+
+## Windows: `windows`
+
+Names of files, their attributes and times, the arguments and the ends of lines are different on Windows, and ExifTool has
+other code for some of this. `cargo xtask windows` runs the commands in `tests/windows/commands.txt` in the same directory
+with ExifTool and then with exifx. They must print the same, end with the same status, and leave the same files. The
+program to compare with is the one for Windows from exiftool.org, which has a Perl of its own:
+
+```sh
+cargo xtask windows --exiftool C:\exiftool-13.69_64\exiftool.exe
+```
+
+This is the only task that runs on Windows. It also works on other systems, without the commands that are only for
+Windows, and then compares with the script in `EXIFTOOL_DIR`.

@@ -56,7 +56,7 @@ pub fn write(file: Option<&PStr>, group: Option<&PStr>, contents: &Contents) -> 
     load_all_tables(); // first load all our tables
     let langs = if contents.no_desc { Languages::default() } else { load_languages(contents.lang.as_ref()) };
     let out = match file.map(|f| File::create(files::path(f))) {
-        Some(Ok(f)) => OutFile::from_file(f),
+        Some(Ok(f)) => OutFile::text_file(f),
         Some(Err(_)) => return false,
         None => OutFile::stdout(),
     };
