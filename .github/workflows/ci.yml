@@ -38,13 +38,13 @@ jobs:
           || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
       - name: Cache dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -62,7 +62,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Check
         run: |
           version=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
@@ -84,11 +84,11 @@ jobs:
       EXIFX_CONFORM: ${{ github.workspace }}/conform
       EXIFX_JOBS: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: exifx
       - name: Get ExifTool
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: exiftool/exiftool
           ref: "13.69"
@@ -103,7 +103,7 @@ jobs:
           rustup default stable
       # the results of ExifTool take much longer than those of exifx
       - name: Cache the results of ExifTool
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: conform
           key: conform-${{ runner.os }}-13.69-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}

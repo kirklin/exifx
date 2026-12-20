@@ -13,6 +13,9 @@ use exifx::write::writer::{SetArg, SetOpts};
 use exifx::ExifTool;
 use md5::{Digest, Md5};
 
+/// Copy of the directory `t/images` of ExifTool.
+const IMAGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/images");
+
 /// Split a command into words. Those in double quotes may contain spaces and escapes.
 fn words(line: &str) -> Vec<PStr> {
     let mut words = Vec::new();
@@ -188,10 +191,9 @@ impl Session {
                 self.result(["=".to_string()].into_iter().chain(values.iter().map(quote)));
             }
             "file" => {
-                let Some(dir) = std::env::var_os("EXIFTOOL_DIR") else { panic!("EXIFTOOL_DIR isn't set") };
-                let file = std::path::Path::new(&dir).join(&*args.remove(0).to_text());
+                let file = args.remove(0).to_text().replacen("t/images", IMAGES, 1);
                 let tags: Vec<SetArg> = args.into_iter().map(SetArg::Tag).collect();
-                let info = et.set_new_values_from_file(&*file.to_string_lossy(), &tags);
+                let info = et.set_new_values_from_file(&*file, &tags);
                 let mut values: Vec<_> = info.iter().collect();
                 values.sort_by_key(|(k, _)| *k);
                 self.out.extend(values.into_iter().map(|(k, v)| format!("{k} = {}", quote(v))));
