@@ -370,3 +370,22 @@ exiftool -filename=b.jpg -P - < $IMAGES/Canon.jpg | wc -c
 exiftool -make-=foo -P - < $IMAGES/Canon.jpg | wc -c
 exiftool -make-=foo -P - < $IMAGES/Canon.jpg > a.jpg
 exiftool -make=foo -P - < $IMAGES/Canon.jpg | wc -c
+
+### write-locked-file
+# (the temporary file is erased if the original can't be renamed)
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg
+chflags uchg a.jpg 2>/dev/null || chattr +i a.jpg 2>/dev/null
+exiftool -comment=x a.jpg; echo "status $?"; ls
+exiftool -comment=x a.jpg b.jpg -execute -v0 -comment=y a.jpg a.jpg; echo "status $?"; ls
+exiftool -overwrite_original -comment=x a.jpg; echo "status $?"; ls
+exiftool -overwrite_original_in_place -comment=x a.jpg; echo "status $?"; ls
+exiftool -filename=c.jpg a.jpg; echo "status $?"; ls
+chflags nouchg a.jpg 2>/dev/null || chattr -i a.jpg 2>/dev/null
+
+### write-to-standard-output-order
+# (what was printed before is written first)
+exiftool -comment=x -o - $IMAGES/Canon.jpg missing.jpg > a.txt 2>&1
+exiftool -echo one -tagsFromFile %d%f.none - $IMAGES/Canon.jpg - < $IMAGES/Writer.jpg > b.txt 2>&1
+for i in ?.txt; do echo "--- $i"; grep -a -b -o '^Error: File not found\|Warning: Error opening file\|one\|Canon PowerShot' $i; done
+exiftool -all= -o - $IMAGES/XMP.xmp; echo "status $?"
+exiftool -echo one -all= -o - $IMAGES/XMP.xmp > c.txt; echo "status $?"; cat c.txt

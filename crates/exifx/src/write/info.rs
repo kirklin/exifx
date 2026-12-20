@@ -420,6 +420,7 @@ impl ExifTool {
     fn open_output(&mut self, dst: Dest, tmp: Option<&PStr>) -> Option<Output> {
         let name = match (dst, tmp) {
             (Dest::Out(out), _) => {
+                out.flush(); // (binmode)
                 let pos = out.tell();
                 return Some(Output { file: Some(out), name: None, created: false, pos });
             }

@@ -398,7 +398,9 @@ impl Command {
             self.make_links(et, job.out.as_ref().unwrap_or(&job.file), &job.links);
         }
         let ok = self.finish_file(et, &job, result);
-        set_temporary(Temp::Image, None);
+        if ok || result == 0 {
+            set_temporary(Temp::Image, None);
+        } // (else a temporary file that couldn't be used is erased later)
         ok
     }
 
