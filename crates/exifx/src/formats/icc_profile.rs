@@ -409,6 +409,18 @@ impl Element {
         }
     }
 
+    /// The definition of the tag for a language like "deDE", or `None` for the default language
+    /// and invalid codes.
+    fn language(&self, code: &[u8]) -> Option<TagRef> {
+        let &[a, b, c, d] = code else { return None };
+        // validate language code and change to standard case (just in case)
+        if !code.iter().all(u8::is_ascii_alphabetic) {
+            return None;
+        }
+        let lang = [a | 0x20, b | 0x20, b'-', c & !0x20, d & !0x20];
+        if lang == *b"en-US" { None } else { get_lang_info(&self.info, &lang) }
+    }
+
     /// multiLocalizedUnicodeType: a string in one or more languages.
     fn process_languages(&self, et: &mut ExifTool, data: &PStr) {
         let count = get32u(data, self.start + 8);
@@ -418,20 +430,14 @@ impl Element {
         }
         for i in 0..count {
             let pos = self.start + 16 + i * record_len;
+            let is_complete = pos + record_len <= self.start + self.size;
+            // (this adds the definition for the language even if the text turns out to be missing)
+            let info = if is_complete { self.language(&data.substr(pos, 4)) } else { None };
             let (len, start) = (get32u(data, pos + 4), get32u(data, pos + 8));
-            if pos + record_len > self.start + self.size || start + len > self.size {
+            if !is_complete || start + len > self.size {
                 et.warn(format!("Corrupted {} data", self.info.name()));
                 return;
             }
-            // validate language code and change to standard case (just in case)
-            let info = match &data.substr(pos, 4)[..] {
-                &[a, b, c, d] if [a, b, c, d].iter().all(u8::is_ascii_alphabetic) => {
-                    let (a, b, c, d) = (a | 0x20, b | 0x20, c & !0x20, d & !0x20);
-                    let lang = [a, b, b'-', c, d];
-                    if lang == *b"en-US" { None } else { get_lang_info(&self.info, &lang) }
-                }
-                _ => None,
-            };
             let text = et.decode(&data.substr(self.start + start, len), "UTF16");
             let parms = Parms {
                 tag_info: Some(info.unwrap_or_else(|| self.info.clone())),
