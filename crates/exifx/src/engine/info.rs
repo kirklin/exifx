@@ -668,6 +668,7 @@ impl ExifTool {
             found.keys[i] = new.clone(); // store ValueConv value with new tag key
             info.insert(new, val); // return ValueConv value
         }
+        self.found_tags = Some(found.keys.clone());
     }
 
     /// Make a tag available under another key.
