@@ -10,8 +10,9 @@
 //! - `T TABLE KIND CASES FAILED`: totals for a table
 
 use crate::progress::{catch, Progress};
-use crate::value::{dec, esc, out, unesc};
+use crate::value::{dec, esc, out as out_value, unesc};
 use exifx::engine::binary::set_byte_order;
+use exifx::engine::dirinfo::DirInfo;
 use exifx::engine::dirs::TagLookup;
 use exifx::engine::raf::Raf;
 use exifx::engine::table::{get_tag_table, require, Table};
@@ -27,13 +28,17 @@ use std::rc::Rc;
 /// Members and options for a case: name and value.
 type State = Rc<Vec<(String, Sv)>>;
 
-/// The five fields of a result.
-type Fields = [String; 5];
+/// The five fields of a result, and the value without print conversion if that failed.
+type Fields = [String; 6];
 
 struct Runner {
     et: ExifTool,
     /// Content of the file that conversions can read from.
     file: PStr,
+    /// Data for directories.
+    data: PStr,
+    /// Name of the file with this data.
+    data_name: String,
     table: Option<Table>,
     table_name: String,
     tag_name: String,
@@ -87,6 +92,8 @@ pub fn main(args: &[String]) {
     let mut r = Runner {
         et: ExifTool::new(),
         file: PStr::EMPTY,
+        data: std::fs::read(std::path::Path::new(path).with_extension("bin")).unwrap_or_default().into(),
+        data_name: path.rsplit('/').next().unwrap_or(path).replace(".txt", ".bin"),
         table: None,
         table_name: String::new(),
         tag_name: String::new(),
@@ -102,6 +109,7 @@ pub fn main(args: &[String]) {
         show,
         out: BufWriter::new(std::io::stdout()),
     };
+    load_modules(path);
     let mut wanted = true;
     for (i, line) in text.lines().enumerate() {
         let number = i as u64 + 1;
@@ -143,6 +151,19 @@ pub fn main(args: &[String]) {
         }
     }
     r.end_table();
+}
+
+/// Load the modules of all files next to this one. Some of them add tags to other tables.
+fn load_modules(path: &str) {
+    let dir = std::path::Path::new(path).parent().map(std::fs::read_dir);
+    let mut names: Vec<String> =
+        dir.into_iter().flatten().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.push("Validate-1.txt".into());
+    names.sort();
+    for name in names.iter().filter_map(|n| n.strip_suffix("-1.txt")).filter(|n| *n != "ExifTool") {
+        // (a module that doesn't exist yet causes other failures)
+        let _ = catch(|| require(&format!("Image::ExifTool::{name}")));
+    }
 }
 
 impl Runner {
@@ -204,6 +225,9 @@ impl Runner {
     fn case(&mut self, f: &[&str]) {
         let kind = f[0].chars().next().unwrap_or('?');
         let (state_text, state) = f.get(1).and_then(|s| self.states.get(*s)).cloned().unwrap_or_default();
+        if let ["B", _, order, start, len, raf, ref tags @ ..] = *f {
+            return self.directory((&state_text, &state), order, start, len, raf == "1", tags);
+        }
         let diff = match self.tag.clone() {
             None => Some(Difference {
                 stage: "definition",
@@ -236,6 +260,17 @@ impl Runner {
                 })
             }
         };
+        let input = match kind {
+            'C' => f[2..5].join(" "),
+            'P' => f[2..4].join(" "),
+            _ => f[2].to_string(),
+        };
+        let name = self.tag_name.clone();
+        self.count(kind, diff, &name, &state_text, &input);
+    }
+
+    /// Count a case, and print it if there is a difference.
+    fn count(&mut self, kind: char, diff: Option<Difference>, tag: &str, state: &str, input: &str) {
         let count = self.count.entry(kind).or_default();
         count.0 += 1;
         let Some(d) = diff else { return };
@@ -247,14 +282,107 @@ impl Runner {
             return;
         }
         *shown += 1;
-        let input = match kind {
-            'C' => f[2..5].join(" "),
-            'P' => f[2..4].join(" "),
-            _ => f[2].to_string(),
+        let table = self.table_name.clone();
+        self.print(&["F", &kind.to_string(), d.stage, &conv, &table, tag, state, input, &d.expected, &d.got]);
+    }
+
+    /// Process a directory and compare all tags.
+    fn directory(&mut self, state: (&str, &State), order: &str, start: &str, len: &str, raf: bool, tags: &[&str]) {
+        let input = format!("{order}, {len} bytes at {start} of {}", self.data_name);
+        let (start, len): (usize, usize) = (start.parse().unwrap_or(0), len.parse().unwrap_or(0));
+        let Some(table) = self.table else {
+            let (stage, conversion) = ("definition", "(table doesn't exist)".into());
+            let diff = Difference { stage, conversion, expected: String::new(), got: String::new() };
+            return self.count('B', Some(diff), "", state.0, &input);
         };
-        let (table, tag) = (self.table_name.clone(), self.tag_name.clone());
-        let kind = kind.to_string();
-        self.print(&["F", &kind, d.stage, &conv, &table, &tag, &state_text, &input, &d.expected, &d.got]);
+        let proc = table.process_proc().map_or(String::new(), |c| format!("\\&{}", c.name()));
+        let data = self.data.slice(start..(start + len).min(self.data.len()));
+        let found = catch(|| {
+            self.begin(state.1);
+            set_byte_order(order);
+            let file = Raf::from_data(data.clone());
+            self.et.raf = Some(file.clone());
+            let mut dir = DirInfo::from_data(data);
+            (dir.data_pos, dir.base) = (Some(0), Some(0));
+            (dir.dir_name, dir.parent) = (Some("Test".into()), Some("Test".into()));
+            dir.raf = raf.then_some(file);
+            self.et.process_directory(&mut dir, table);
+            self.found_tags()
+        });
+        let found = match found {
+            Ok(f) => f,
+            Err(msg) => {
+                let expected = format!("{} tags", tags.len());
+                let diff = Difference { stage: "panic", conversion: msg, expected, got: String::new() };
+                return self.count('B', Some(diff), "", state.0, &input);
+            }
+        };
+        // compare the values of each tag, then the order
+        let expected: Vec<Vec<&str>> = tags.iter().map(|t| t.split('|').collect()).collect();
+        let key = |t: &Vec<&str>| t[0].to_string();
+        for exp in &expected {
+            let name = key(exp);
+            let diff = match found.iter().find(|(k, _, _)| *k == name) {
+                None => Some(Difference {
+                    stage: "missing tag",
+                    conversion: proc.clone(),
+                    expected: exp.get(1).unwrap_or(&"").to_string(),
+                    got: String::new(),
+                }),
+                Some((_, tag, got)) => compare_directory(tag.as_ref(), &exp[1..], got),
+            };
+            self.count('B', diff, &name, state.0, &input);
+        }
+        for (name, tag, got) in &found {
+            if !expected.iter().any(|e| e[0] == name) {
+                let raw = tag.as_ref().and_then(|t| t.raw_conv());
+                let conversion = if raw.is_some() { describe(raw.as_ref()) } else { proc.clone() };
+                let diff = Difference { stage: "extra tag", conversion, expected: String::new(), got: got[0].clone() };
+                self.count('B', Some(diff), name, state.0, &input);
+            }
+        }
+        let known: Vec<&str> = found.iter().map(|(k, _, _)| k.as_str()).collect();
+        let wanted: Vec<&str> = expected.iter().map(|e| e[0]).collect();
+        let both = |list: &[&str], other: &[&str]| -> Vec<String> {
+            list.iter().filter(|k| other.contains(k)).map(|k| k.to_string()).collect()
+        };
+        let (a, b) = (both(&wanted, &known), both(&known, &wanted));
+        if a != b {
+            let i = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+            let part = |l: &[String]| l[i.min(l.len())..].iter().take(5).cloned().collect::<Vec<_>>().join(" ");
+            let diff = Difference { stage: "order", conversion: proc, expected: part(&a), got: part(&b) };
+            self.count('B', Some(diff), "", state.0, &input);
+        }
+    }
+
+    /// All tags in the order they were found, with their three values and groups.
+    fn found_tags(&mut self) -> Vec<(String, Option<TagRef>, [String; 5])> {
+        let mut keys: Vec<PStr> = self.et.value.keys().cloned().collect();
+        let is_warning = |k: &PStr| k.starts_with(b"Warning") || k.starts_with(b"Error");
+        let place = |et: &ExifTool, k: &PStr| et.file_order.get(k).copied().unwrap_or(0.0);
+        keys.sort_by(|a, b| place(&self.et, a).total_cmp(&place(&self.et, b)));
+        let mut out = Vec::new();
+        for key in keys.iter().filter(|k| !is_warning(k)) {
+            let raw = self.et.value.get(key).map_or("-".into(), out_value);
+            let both = self.et.get_value(key, Some(ValueType::Both));
+            let get = |i: usize| both.at(i).defined().map_or("-".into(), |v| out_value(&v));
+            let mut value = String::new();
+            if both.is_undef() {
+                value = out_value(&self.et.get_value(key, Some(ValueType::ValueConv)));
+            }
+            let extra = self.et.tag_extra.get(key);
+            let groups = [0, 1, 3].map(|f| Some(format!("G{f}={}", esc(extra?.group(f)?))));
+            let tag = self.et.tag_info.get(key).cloned();
+            out.push((esc(key), tag, [raw, get(0), get(1), join(groups.into_iter().flatten()), value]));
+        }
+        // (conversions may add warnings)
+        let mut keys: Vec<PStr> = self.et.value.keys().filter(|k| is_warning(k)).cloned().collect();
+        keys.sort_by(|a, b| place(&self.et, a).total_cmp(&place(&self.et, b)));
+        for key in keys {
+            let raw = self.et.value.get(&key).map_or("-".into(), out_value);
+            out.push((esc(&key), None, [raw.clone(), raw.clone(), raw, "-".into(), String::new()]));
+        }
+        out
     }
 
     /// Which definition is used for a value?
@@ -331,13 +459,16 @@ impl Runner {
 
     /// Get all results of a conversion.
     fn result(&mut self, key: Option<PStr>, state: &State, known: &[PStr]) -> Fields {
-        let mut f: Fields = ["-", "-", "-", "", ""].map(String::from);
+        let mut f: Fields = ["-", "-", "-", "", "", ""].map(String::from);
         let mut others: Vec<String> = Vec::new();
         if let Some(key) = &key {
-            f[0] = self.et.value.get(key).map_or("-".into(), out);
+            f[0] = self.et.value.get(key).map_or("-".into(), out_value);
             let both = self.et.get_value(key, Some(ValueType::Both));
-            let get = |i: usize| both.at(i).defined().map_or("-".into(), |v| out(&v));
+            let get = |i: usize| both.at(i).defined().map_or("-".into(), |v| out_value(&v));
             (f[1], f[2]) = (get(0), get(1));
+            if both.is_undef() {
+                f[5] = out_value(&self.et.get_value(key, Some(ValueType::ValueConv)));
+            }
             for family in [0, 1, 3, 5, 6] {
                 let extra = self.et.tag_extra.get(key);
                 if let Some(g) = extra.and_then(|e| e.group(family)) {
@@ -348,13 +479,13 @@ impl Runner {
         let is_known = |k: &PStr| Some(k) == key.as_ref() || known.contains(k);
         let mut found: Vec<(&PStr, &Sv)> = self.et.value.iter().filter(|(k, _)| !is_known(k)).collect();
         found.sort_by_key(|(k, _)| *k);
-        let found = found.into_iter().map(|(k, v)| format!("{}={}", esc(k), out(v)));
+        let found = found.into_iter().map(|(k, v)| format!("{}={}", esc(k), out_value(v)));
         f[3] = join(found.chain(others));
         let mut members: Vec<(&PStr, &Sv)> = self.et.members.iter().collect();
         members.sort_by_key(|(k, _)| *k);
         let changed = members.into_iter().filter_map(|(k, v)| {
-            let new = out(v);
-            let old = state.iter().find(|(n, _)| *k == n.as_str()).map(|(_, v)| out(v));
+            let new = out_value(v);
+            let old = state.iter().find(|(n, _)| *k == n.as_str()).map(|(_, v)| out_value(v));
             let initial = matches!(&k[..], b"Make" | b"Model" | b"CameraType" | b"FileType") && new == "s";
             let same = old.map_or(initial, |o| o == new);
             (!same && k.iter().any(u8::is_ascii_lowercase)).then(|| format!("{k}={new}"))
@@ -379,6 +510,32 @@ fn join(items: impl Iterator<Item = String>) -> String {
     if s.is_empty() { "-".into() } else { s }
 }
 
+/// Compare the values of a tag in a directory.
+fn compare_directory(tag: Option<&TagRef>, expected: &[&str], got: &[String; 5]) -> Option<Difference> {
+    let mut exp: Vec<&str> = expected.to_vec();
+    exp.resize(4, "-");
+    for i in 1..3 {
+        if exp[i] == "=" {
+            exp[i] = exp[i - 1];
+        }
+    }
+    let i = (0..4).find(|&i| exp[i] != got[i])?;
+    let print_conv = |t: &TagRef| t.print_conv().or_else(|| t.table()?.print_conv());
+    let (stage, conv) = match i {
+        0 => ("value", tag.and_then(|t| t.raw_conv())),
+        1 if got[4] == exp[1] => ("PrintConv", tag.and_then(print_conv)),
+        1 => ("ValueConv", tag.and_then(|t| t.value_conv())),
+        2 => ("PrintConv", tag.and_then(print_conv)),
+        _ => ("groups", None),
+    };
+    let format = || {
+        let f = tag.and_then(|t| t.format().or_else(|| t.table()?.format()));
+        f.map_or("(default format)".into(), |f| format!("format {f}"))
+    };
+    let conversion = if i == 0 && conv.is_none() { format() } else { describe(conv.as_ref()) };
+    Some(Difference { stage, conversion, expected: exp[i].into(), got: got[i].clone() })
+}
+
 /// Find the first difference between the fields of two results.
 fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> {
     let mut exp: Vec<&str> = expected.to_vec();
@@ -393,6 +550,8 @@ fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> 
     let print_conv = || tag.print_conv().or_else(|| tag.table()?.print_conv());
     let (stage, conv) = match i {
         0 => ("RawConv", tag.raw_conv()),
+        // (GetValue returns nothing if the second conversion fails)
+        1 if got[5] == exp[1] => ("PrintConv", print_conv()),
         1 => ("ValueConv", tag.value_conv()),
         2 => ("PrintConv", print_conv()),
         // the text of a warning says where it comes from

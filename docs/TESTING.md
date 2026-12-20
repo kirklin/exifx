@@ -9,7 +9,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 |---|---|
 | `cargo test` | unit tests; needs neither Perl nor ExifTool |
 | `cargo xtask conform` | output of the command line for the test images of ExifTool, with many sets of options |
-| `cargo xtask tables` | conversions of all tags in the tag tables, for many values |
+| `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 
 `cargo xtask TASK --help` lists the options of a task.
 
@@ -48,6 +48,11 @@ written like this: `u` is undef, `i12` an integer, `n1.5` a floating point numbe
 string, `&sabc` a reference to one (binary data), `[...]` a list, and `{key=value}` a structure.
 The stage tells where the first difference was: the condition, the value after `RawConv`,
 `ValueConv` or `PrintConv`, other tags (or warnings) that were found, or changed members.
+
+Tables that are processed by `ProcessBinaryData` or another function are also tested as a whole
+(`-k B`): the function gets data in which possible values are at the offsets of the tags, with
+both byte orders, incomplete data, and several camera models, and all tags that are found are
+compared. The report names the file with the data, which is next to the test cases.
 
 `tools/testing/tables.pl` writes the values with the results of ExifTool to
 `$EXIFX_CONFORM/tables`. It describes the format of the files.

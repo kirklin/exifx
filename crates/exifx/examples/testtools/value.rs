@@ -104,7 +104,7 @@ pub fn esc(text: &[u8]) -> String {
         match c {
             b'\\' => s.push_str("\\\\"),
             b'\n' => s.push_str("\\n"),
-            b',' | b'=' | b'[' | b']' | b'{' | b'}' => _ = write!(s, "\\x{c:02x}"),
+            b',' | b'=' | b'[' | b']' | b'{' | b'}' | b'|' => _ = write!(s, "\\x{c:02x}"),
             b' '..=b'~' => s.push(c.into()),
             _ => _ = write!(s, "\\x{c:02x}"),
         }

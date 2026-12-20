@@ -32,6 +32,8 @@ sub load {
     require Image::ExifTool;
     $Image::ExifTool::VERSION eq '13.69' or warn "This is ExifTool $Image::ExifTool::VERSION, not 13.69\n";
     Image::ExifTool::LoadAllTables();
+    # (this adds some tags)
+    require Image::ExifTool::Validate;
     # (the time zone of the test machine doesn't matter)
     $ENV{TZ} = 'America/Toronto';
 }
@@ -48,17 +50,22 @@ sub tables_by_module {
     return \%mod;
 }
 
-# Get all tag definitions of a table in a fixed order
+# Get all tag definitions of a table in a fixed order. The list is made only once, since
+# definitions of unknown tags are added later.
 # Inputs: 0) table reference
 # Returns: list of [ tag ID, index, definition, number of definitions with this ID ]
+my %tags;
 sub tags {
     my $table = shift;
-    my @out;
-    foreach my $id (sort_ids(Image::ExifTool::TagTableKeys($table))) {
-        my @list = Image::ExifTool::GetTagInfoList($table, $id);
-        push @out, [ $id, $_, $list[$_], scalar @list ] foreach 0..$#list;
+    unless ($tags{$table}) {
+        my @out;
+        foreach my $id (sort_ids(Image::ExifTool::TagTableKeys($table))) {
+            my @list = Image::ExifTool::GetTagInfoList($table, $id);
+            push @out, [ $id, $_, $list[$_], scalar @list ] foreach 0..$#list;
+        }
+        $tags{$table} = \@out;
     }
-    return @out;
+    return @{$tags{$table}};
 }
 
 # Sort tag IDs: numbers first
@@ -123,7 +130,7 @@ sub noise {
 #   &VALUE      reference to a scalar
 #   [V,V...]    list
 #   {K=V,K=V}   hash, sorted by key
-# Control characters, bytes above 0x7e and the characters ,=[]{}\ are escaped.
+# Control characters, bytes above 0x7e and the characters ,=[]{}|\ are escaped.
 sub enc {
     my $v = shift;
     return 'u' unless defined $v;
@@ -178,7 +185,7 @@ sub esc {
     my $s = shift;
     # (print would write characters as UTF-8 only if there is one above 0xff)
     utf8::downgrade($s, 1) or utf8::encode($s) if utf8::is_utf8($s);
-    $s =~ s/([^\x20-\x2b\x2d-\x3c\x3e-\x5a\x5e-\x7a\x7c\x7e])/$1 eq '\\' ? '\\\\' : $1 eq "\n" ? '\n' : sprintf('\x%.2x', ord $1)/eg;
+    $s =~ s/([^\x20-\x2b\x2d-\x3c\x3e-\x5a\x5e-\x7a\x7e])/$1 eq '\\' ? '\\\\' : $1 eq "\n" ? '\n' : sprintf('\x%.2x', ord $1)/eg;
     return $s;
 }
 
@@ -324,7 +331,8 @@ sub re_string {
 sub re_samples {
     my ($re, $flags, $max, $prefix) = @_;
     (my $f = $flags || '') =~ tr/imsx//dc;
-    my $qr = eval "qr/(?$f:$re)/" or return ();
+    return () if $re =~ /[\$\@][\w\{]/;       # (contains a variable)
+    my $qr = eval "no warnings; qr/(?$f:$re)/" or return ();
     my $src = $re;
     my $alts = re_parse(\$src, $f);
     my (@out, %seen);
@@ -614,9 +622,9 @@ sub lookup_keys {
     return () unless ref $conv eq 'HASH';
     my @keys = sort_ids(grep !/^(OTHER|BITMASK|Notes|PrintHex|PrintString|PrintInt|PrintSort|SeparateTable)$/, keys %$conv);
     if (@keys > $max) {
-        # (evenly distributed)
+        # (evenly distributed, or some random ones)
         my $step = @keys / $max;
-        @keys = map $keys[$_ * $step], 0..$max-1;
+        @keys = map $keys[$max < 10 ? rnd(scalar @keys) : $_ * $step], 0..$max-1;
     }
     if (my $bits = $$conv{BITMASK}) {
         my @bits = sort_ids(keys %$bits);
@@ -625,6 +633,48 @@ sub lookup_keys {
     }
     push @keys, 0, 1, 99, -1, 12345, 1.5, 'xyz', '1 2' unless $max < 10;
     return @keys, 77;
+}
+
+# Make data for a table that is processed by ProcessBinaryData: noise, with possible values
+# of the tags at their offsets
+# Inputs: 0) table, 1) length, 2) byte order
+sub binary_data {
+    my ($table, $len, $order) = @_;
+    my $data = noise($len);
+    my $old = Image::ExifTool::GetByteOrder();
+    Image::ExifTool::SetByteOrder($order);
+    my $default = $$table{FORMAT} || 'int8u';
+    my $inc = Image::ExifTool::FormatSize($default) || 1;
+    my %bits;
+    foreach (tags($table)) {
+        my ($id, $i, $info, $n) = @$_;
+        next unless $id =~ /^\d+(\.\d+)?$/ and ref $info eq 'HASH' and not $$info{SubDirectory};
+        # use one of several definitions, and leave some of the noise
+        next if $n > 1 and rnd($n) or rnd(5) == 0;
+        my $pos = int($id) * $inc;
+        next if $pos >= $len;
+        my ($fmt, $count) = format_of($info, $table);
+        my @raw = grep { defined and not ref } raw_values($info, $table, 0) or next;
+        my $val = pick(@raw);
+        if (my $mask = $$info{Mask}) {
+            # (several tags share the same bytes)
+            next unless $val =~ /^\d+$/ and Image::ExifTool::FormatSize($fmt);
+            $bits{$pos} = [ $fmt, 0 ] unless $bits{$pos};
+            $bits{$pos}[1] |= ($val << ($$info{BitShift} || 0)) & $mask;
+        } else {
+            write_value($val, $fmt, $count, \$data, $pos);
+        }
+    }
+    write_value($bits{$_}[1], $bits{$_}[0], 1, \$data, $_) foreach keys %bits;
+    Image::ExifTool::SetByteOrder($old);
+    return substr $data, 0, $len;
+}
+
+# Write a value if it is possible
+sub write_value {
+    my ($val, $fmt, $count, $dataPt, $pos) = @_;
+    local $SIG{__WARN__} = sub { };
+    return eval { Image::ExifTool::WriteValue($val, $fmt, $count, $dataPt, $pos) };
 }
 
 # Raw value which gives a value that is converted by PrintConv

@@ -28,7 +28,8 @@ name (\"Canon::ShotInfo::AutoISO\") or conversion contains it.
       --refresh        get the results of ExifTool again
 
 Kinds of tests: C = which of several definitions is used, V = conversion of raw values,
-X = Composite tags, P = conversion of printed values to raw values";
+X = Composite tags, P = conversion of printed values to raw values, B = all tags found in
+random data that is processed as a directory";
 
 struct Opts {
     text: Option<String>,
@@ -99,7 +100,8 @@ pub fn main(args: &[String]) -> bool {
     let Some(program) = util::build(Some("testtools"), o.release) else { return false };
     let Some(dir) = cases(&o) else { return false };
     let started = Instant::now();
-    let mut files: Vec<PathBuf> = util::files_below(&dir).into_iter().filter(|f| wanted(f, &o.modules)).collect();
+    let mut files = util::files_below(&dir);
+    files.retain(|f| f.extension().is_some_and(|e| e == "txt") && wanted(f, &o.modules));
     if files.is_empty() {
         eprintln!("There is no such module");
         return false;
@@ -285,7 +287,7 @@ impl Totals {
             }
         }
         let all = groups.remove("").unwrap_or_default();
-        let kinds = [("C", "Conditions"), ("V", "Values"), ("X", "Composite"), ("P", "Inverse")];
+        let kinds = [("C", "Conditions"), ("V", "Values"), ("X", "Composite"), ("P", "Inverse"), ("B", "Directories")];
         let row = |name: &str, g: &BTreeMap<&str, (u64, u64)>| {
             let cells = kinds.iter().filter(|(k, _)| all.contains_key(k)).map(|(k, _)| match g.get(k) {
                 Some((n, failed)) => format!("{:>8} /{n:>7}", n - failed),

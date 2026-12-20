@@ -22,11 +22,19 @@
 #   X STATE {I=[N,RAW]}  RESULT     conversion of a Composite tag from the raw values of others
 #   P STATE TYPE VALUE  RESULT ERROR WARNINGS
 #                                   inverse conversion. TYPE is PrintConv or ValueConv.
+#   B STATE ORDER START LENGTH RAF  TAG...
+#                                   all tags that are found when a part of the file with the
+#                                   extension .bin is processed as a directory with this table.
+#                                   ORDER is the byte order; RAF is 1 if the data is also
+#                                   available as a file.
 #
 # RESULT stands for these fields: raw value that is stored ("-" if none), result of
 # ValueConv ("=" if it is the same), result of PrintConv ("=" if it is the same as the
 # one before), other tags including warnings, members of the ExifTool object that have been
 # changed.
+#
+# TAG has these fields separated by "|": tag key, the first three fields of RESULT, and groups
+# that differ from those of the table ("G1=...").
 
 use strict;
 use warnings;
@@ -50,6 +58,7 @@ my $varies = qr/\btime\(|\btime\b\s*[;),]|TimeNow|NewGUID|\brand\b|localtime\(\)
 my $data;       # content of the file that conversions can read from
 my $et;
 my $fh;
+my $bin;        # file with binary data
 my $table;
 my $module;
 my $address = qr/\(0x[0-9a-f]{6,}\)/;     # (part of a reference as text)
@@ -58,17 +67,6 @@ my %states;     # number of each state
 my $last = {};
 my %by_name;    # tag name => list of [ table name, ID, index, definition ]
 my %cand;       # tags used for Composite tags => number
-
-Gen::load($dir);
-{
-    # find the tags for Composite tags
-    foreach my $name (sort_tables()) {
-        my $t = Image::ExifTool::GetTagTable($name);
-        next if $name =~ /::Composite$/;
-        push @{$by_name{$$_[2]{Name}}}, [ $name, @$_[0..2] ] foreach Gen::tags($t);
-    }
-}
-run_parts(grep { my $name = $$_{name}; not @only or grep { $_ eq $name } @only } parts());
 
 # Exif tags first since these are the most common ones
 sub sort_tables {
@@ -126,6 +124,8 @@ sub run_part {
     my $path = "$out/$$part{name}.txt";
     open $fh, '>', "$path.tmp" or die "Can't write $path.tmp: $!\n";
     binmode $fh;
+    open $bin, '>', "$out/$$part{name}.bin" or die "Can't write $path: $!\n";
+    binmode $bin;
     $module = $$part{module};
     Gen::seed($$part{name});
     $data = "\xff\xd8\xff\xdb" . Gen::noise(400) . "\xff\xd9" . Gen::noise(1500);
@@ -135,6 +135,7 @@ sub run_part {
         Gen::seed($name);
         test_table($name);
     }
+    close $bin or die "Can't write $path: $!\n";
     close $fh or die "Can't write $path: $!\n";
     rename "$path.tmp", $path or die "Can't rename $path.tmp: $!\n";
 }
@@ -155,6 +156,8 @@ sub test_table {
         my $printed = $$info{IsComposite} ? composite($info, @src) : forward($info, @src);
         inverse($info, $printed);
     }
+    Gen::seed("$name directory");
+    directories();
 }
 
 sub state_num {
@@ -166,13 +169,15 @@ sub state_num {
     return $states{$text};
 }
 
+# Prepare the ExifTool object
+# Inputs: 0) state, 1) optional reference to the content of the file being read
 sub begin {
-    my $state = shift;
+    my ($state, $file) = @_;
     delete $$et{$_} foreach grep !/^!/, keys %$last;
     Gen::reset_options($et, $last);
     Gen::set_state($et, $state);
     $last = $state;
-    $$et{RAF} = File::RandomAccess->new(\$data);
+    $$et{RAF} = File::RandomAccess->new($file || \$data);
 }
 
 # Run some code, but not for longer than a few seconds
@@ -183,7 +188,7 @@ sub limited {
     # (Perl calls the handler between two operations, so this is safe)
     local $SIG{ALRM} = sub { $timeout = 1; die "timeout\n" };
     local $SIG{__WARN__} = sub { };
-    alarm 3;
+    alarm 2;
     my $ok = eval { &$code(); 1 };
     alarm 0;
     print STDERR "timeout: $$table{TABLE_NAME} $what\n" if $timeout;
@@ -499,6 +504,90 @@ sub inverse {
     }
 }
 
+#------------------------------------------------------------------------------
+# directories
+
+my $longest = 20000;    # (a few tables have much larger offsets)
+
+sub directories {
+    my $proc = Gen::sub_name($$table{PROCESS_PROC}) or return;
+    my $binary = $proc =~ /::Process(BinaryData|Enciphered|NikonEncrypted)$/;
+    # the length that is needed for all tags
+    my @tags = Gen::tags($table);
+    my $inc = Image::ExifTool::FormatSize($$table{FORMAT} || 'int8u') || 1;
+    my $full = 0;
+    if ($binary) {
+        foreach (@tags) {
+            next unless $$_[0] =~ /^\d+(\.\d+)?$/;
+            my $end = (int($$_[0]) + 1) * $inc + 8;
+            $full = $end if $full < $end and $end < $longest;
+        }
+    }
+    $full = 200 if $full < 200 and not $binary;
+    # everything that conditions depend on
+    my @src = map { @{$$_[2]}{qw(Condition Hook RawConv)} } grep { ref $$_[2] eq 'HASH' } @tags;
+    push @src, $$table{PROCESS_PROC} unless $proc =~ /::ProcessBinaryData$/;
+    my @text = Gen::sources(@src);
+    return if grep /$varies/, @text;
+    my $facts = Gen::facts({ }, $module, 12, @text);
+    delete $$facts{'!Unknown'};     # (this is slow, so only use it with short data)
+    my @states = Gen::states($facts, 10);
+    # each run has new data
+    my $runs = @states > 6 ? scalar @states : 6;
+    for (my $k = 0; $k < $runs; ++$k) {
+        my $order = $k % 2 ? 'II' : 'MM';
+        my $data = Gen::binary_data($table, $full, $order);
+        directory($states[$k % @states], $order, $data, $full, not $binary && $k % 3 == 2);
+        next if $k;
+        # incomplete data
+        my %seen = ($full => 1);
+        foreach my $len (0, 1, 2, 5, 10, 30, int($full / 2), $full - 1) {
+            directory($states[-1], $order, $data, $len, 0) if $len >= 0 and $len < $full and not $seen{$len}++;
+        }
+        # tags that aren't known
+        my $short = $full < 120 ? $full : 120;
+        directory({ %{$states[-1]}, '!Unknown' => 2 }, $order, $data, $short, 0);
+    }
+    my $len = $full > 1000 ? 1000 : $full;
+    directory($states[0], 'MM', Gen::noise($len + 20), $len + 20, 0);
+    directory($states[-1], 'II', "\0" x $len, $len, 0);
+}
+
+# Process data with the current table
+# Inputs: 0) state, 1) byte order, 2) data, 3) length to use, 4) true to give access to the file
+my ($saved, $saved_pos) = ('', 0);
+sub directory {
+    my ($state, $order, $all, $len, $raf) = @_;
+    my $num = state_num($state);
+    my $data = substr $all, 0, $len;
+    begin($state, \$data);
+    Image::ExifTool::SetByteOrder($order);
+    my %dir = (DataPt => \$data, DataPos => 0, DataLen => $len, DirStart => 0, DirLen => $len, Base => 0, DirName => 'Test', Parent => 'Test');
+    $dir{RAF} = $$et{RAF} if $raf;
+    my @found;
+    limited(sub {
+        $et->ProcessDirectory(\%dir, $table);
+        my $place = $$et{FILE_ORDER};
+        my @keys = sort { $$place{$a} <=> $$place{$b} } keys %{$$et{VALUE}};
+        foreach my $key (grep !/^(Warning|Error)/, @keys) {
+            my @r = result($key, $et->GetValue($key, 'Both'), {});
+            my $extra = $$et{TAG_EXTRA}{$key} || { };
+            my @groups = map "$_=" . Gen::esc($$extra{$_}), grep { defined $$extra{$_} } qw(G0 G1 G3);
+            push @found, join '|', Gen::esc($key), @r[0..2], @groups ? join(',', @groups) : '-';
+        }
+        # (conversions may add warnings)
+        push @found, map { join '|', Gen::esc($_), Gen::out($$et{VALUE}{$_}), '=', '=', '-' }
+            sort { $$place{$a} <=> $$place{$b} } grep /^(Warning|Error)/, keys %{$$et{VALUE}};
+    }, "directory of $len bytes") or return;
+    return if grep /$address/, @found;
+    unless ($saved eq $all) {
+        $saved = $all;
+        $saved_pos = tell $bin;
+        print $bin $all;
+    }
+    print $fh join("\t", 'B', $num, $order, $saved_pos, $len, $raf ? 1 : 0, @found), "\n";
+}
+
 # Structures as they are written on the command line
 sub struct_texts {
     my $struct = shift;
@@ -508,3 +597,14 @@ sub struct_texts {
     push @out, '{' . lc($fields[0]) . "=a|,b,$fields[-1]=[x,y]}" if @fields;
     return @out;
 }
+
+#------------------------------------------------------------------------------
+# (at the end, after all variables have been set)
+
+Gen::load($dir);
+foreach my $name (sort_tables()) {
+    my @tags = Gen::tags(Image::ExifTool::GetTagTable($name));
+    next if $name =~ /::Composite$/;
+    push @{$by_name{$$_[2]{Name}}}, [ $name, @$_[0..2] ] foreach @tags;
+}
+run_parts(grep { my $name = $$_{name}; not @only or grep { $_ eq $name } @only } parts());
