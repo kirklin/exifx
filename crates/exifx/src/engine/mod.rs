@@ -16,6 +16,7 @@
 //! | [`filetype`] | file type identification |
 //! | [`insert`] | tag values in strings (`-p`) |
 //! | [`lists`] | lists of all tags and groups |
+//! | [`image_hash`] | hash of the image data |
 //! | [`verbose`] | verbose output and hex dumps |
 
 pub mod binary;
@@ -29,6 +30,7 @@ pub mod files;
 pub mod filetype;
 pub mod found;
 pub mod globals;
+pub mod image_hash;
 pub mod info;
 pub mod insert;
 pub mod lists;
@@ -212,6 +214,8 @@ pub struct ExifTool {
     pub first_exif_pos: Option<i64>,
     /// `HTML_DUMP`
     pub html_dump: Option<Box<HtmlDump>>,
+    /// `ImageDataHash`: created if this tag was requested.
+    pub image_hash: Option<image_hash::ImageHash>,
 
     // ---- what was requested -----------------------------------------------------
     /// `REQUESTED_TAGS`: tags given as arguments.
@@ -292,6 +296,7 @@ impl ExifTool {
             exif_pos: None,
             first_exif_pos: None,
             html_dump: None,
+            image_hash: None,
             requested_tags: Vec::new(),
             req_tag_lookup: FxHashSet::default(),
             excl_tag_lookup: FxHashSet::default(),
@@ -330,6 +335,7 @@ impl ExifTool {
         self.exif_pos = None;
         self.first_exif_pos = None;
         self.html_dump = None;
+        self.image_hash = None;
         self.set_group0 = None;
         self.set_group1 = None;
         self.doc_num = Sv::Undef;
