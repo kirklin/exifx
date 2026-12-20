@@ -572,6 +572,7 @@ fn expand_numbers(key: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::out::from_text;
     use crate::engine::tag::TagInfo;
 
     /// The numbers of the list for the test, and the strings with and without upper case.
@@ -618,9 +619,9 @@ mod tests {
         let file = PStr::from(path.to_string_lossy().into_owned());
         let contents = Contents { flags: true, no_desc: false, lang: Some("de".into()) };
         assert!(write(Some(&file), None, &contents));
-        let text = std::fs::read_to_string(&path);
+        let data = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
-        let text = text.expect("list");
+        let text = String::from_utf8(from_text(data.expect("list"))).unwrap();
         let expected = "
 <table name='GPS::Main' g0='EXIF' g1='GPS' g2='Location'>
  <desc lang='en'>GPS</desc>

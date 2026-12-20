@@ -12,7 +12,8 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 Usage: cargo xtask windows [OPTIONS] [TEXT]
@@ -26,6 +27,9 @@ those of ExifTool. Only groups with this TEXT in their title are run.
 
 /// Files that are longer are described by their checksum only.
 const MAX_TEXT: usize = 200;
+
+/// A command that takes longer than this is stopped.
+const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 struct Opts {
     exiftool: Option<PathBuf>,
@@ -72,8 +76,11 @@ pub fn main(args: &[String]) -> bool {
     };
     let (mut total, mut failed) = (0, 0);
     for group in groups(&text).iter().filter(|g| g.title.contains(&opts.text)) {
+        let start = Instant::now();
         let theirs = run(group, "exiftool", || exiftool(opts.exiftool.as_deref()));
+        let between = Instant::now();
         let ours = run(group, "exifx", || Command::new(&exifx));
+        println!("[{}] {:.1?} and {:.1?}", group.title, between - start, between.elapsed());
         for (theirs, ours) in theirs.iter().zip(&ours) {
             total += 1;
             let difference = compare(theirs, ours, opts.show);
@@ -253,14 +260,46 @@ fn execute(line: &str, dir: &Path, mut c: Command) -> Output {
         None => Stdio::null(),
     };
     c.args(words.iter().skip(1).map(OsString::from)).current_dir(dir).stdin(stdin);
-    let command = line.to_string();
-    match c.output() {
-        Ok(out) => {
-            let status = format!("exit status {}\n", out.status.code().unwrap_or(-1));
-            Output { command, parts: [out.stdout, out.stderr, status.into_bytes()] }
-        }
-        Err(e) => Output { command, parts: [Vec::new(), e.to_string().into_bytes(), Vec::new()] },
+    let parts = match c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(child) => finish(child),
+        Err(e) => [Vec::new(), e.to_string().into_bytes(), Vec::new()],
+    };
+    Output { command: line.to_string(), parts }
+}
+
+/// The output of a program and its exit status.
+fn finish(mut child: Child) -> [Vec<u8>; 3] {
+    fn read(pipe: Option<impl Read>) -> Vec<u8> {
+        let mut data = Vec::new();
+        let _ = pipe.map(|mut p| p.read_to_end(&mut data));
+        data
     }
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    std::thread::scope(|s| {
+        let (out, err) = (s.spawn(|| read(out)), s.spawn(|| read(err)));
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break format!("exit status {}\n", status.code().unwrap_or(-1)),
+                Ok(None) if start.elapsed() < TIME_LIMIT => std::thread::sleep(Duration::from_millis(2)),
+                Ok(None) => {
+                    stop(&mut child);
+                    break format!("stopped after {} seconds\n", TIME_LIMIT.as_secs());
+                }
+                Err(e) => break format!("{e}\n"),
+            }
+        };
+        [out.join().unwrap_or_default(), err.join().unwrap_or_default(), status.into_bytes()]
+    })
+}
+
+/// Stop a program. (On Windows, ExifTool is started by another program, so that must be done for both.)
+fn stop(child: &mut Child) {
+    if cfg!(windows) {
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Description of all files below a directory: name, attributes, length and contents, and the times if they aren't

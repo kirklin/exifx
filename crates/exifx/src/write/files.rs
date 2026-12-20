@@ -562,10 +562,14 @@ fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
     unsafe { libc::utimes(name.as_ptr(), times.as_ptr()) == 0 }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// Open directories, too
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let times = file_times(Some(atime), Some(mtime), None);
-    std::fs::File::options().write(true).open(file).and_then(|f| f.set_times(times)).is_ok()
+    let f = std::fs::File::options().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(file);
+    f.and_then(|f| f.set_times(times)).is_ok()
 }
 
 /// `GetNewFileName($file, $newName)`: new path for a file. `new` may be a name, a
@@ -727,7 +731,7 @@ mod tests {
             assert_eq!(et.set_file_name(&c, Some(&name("l")), Some("SymLink"), None), 1);
             assert_eq!(std::fs::read_link(format!("{tmp}/l")).unwrap().to_str(), Some(&*format!("{tmp}/d/e/c")));
         }
-        assert_eq!(et.w.changed, 3);
+        assert_eq!(et.w.changed, if cfg!(unix) { 3 } else { 2 });
         std::fs::remove_dir_all(&tmp).unwrap();
     }
     #[test]

@@ -44,21 +44,31 @@ impl Drop for Dir {
     }
 }
 
+/// Text that the program has written. The lines end with "\r\n" on Windows.
+fn text(data: &[u8]) -> String {
+    let text = String::from_utf8(data.to_vec()).unwrap();
+    if !cfg!(windows) {
+        return text;
+    }
+    assert!(!text.replace("\r\n", "").contains('\n'), "{text:?}");
+    text.replace("\r\n", "\n")
+}
+
 /// Read the output up to the line `end`.
 fn read_until(out: &mut impl BufRead, end: &str) -> String {
-    let mut text = String::new();
-    while !text.ends_with(end) && out.read_line(&mut text).unwrap() > 0 {}
-    text
+    let mut data = Vec::new();
+    while !text(&data).ends_with(end) && out.read_until(b'\n', &mut data).unwrap() > 0 {}
+    text(&data)
 }
 
 #[test]
 fn version_and_status() {
     let out = run(&["-ver"]);
-    assert_eq!(out.stdout, b"13.69\n");
+    assert_eq!(text(&out.stdout), "13.69\n");
     assert_eq!(out.status.code(), Some(0));
     let out = run(&["/no/such/file.jpg"]);
     assert_eq!(out.stdout, b"");
-    assert_eq!(out.stderr, b"Error: File not found - /no/such/file.jpg\n");
+    assert_eq!(text(&out.stderr), "Error: File not found - /no/such/file.jpg\n");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -89,7 +99,7 @@ fn end_blocks() {
     let config = dir.file("a.config", "END { print \"last $?\\n\"; $? = 5 }\nEND { print \"first\\n\" }\nprint \"start\\n\";\n1;\n");
     let run = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_exifx")).args(["-config", &config]).args(args).output().unwrap();
-        (String::from_utf8(out.stdout).unwrap(), out.status.code())
+        (text(&out.stdout), out.status.code())
     };
     assert_eq!(run(&["-ver"]), ("start\n13.69\nfirst\nlast 0\n".into(), Some(5)));
     assert_eq!(run(&["/no/such/file.jpg"]), ("start\nfirst\nlast 1\n".into(), Some(5)));
