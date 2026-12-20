@@ -10,6 +10,7 @@ use crate::formats::xmp::ParseOpts;
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use crate::write::fixup::FixupRef;
 use crate::write::image_data::ImageData;
+use crate::write::quicktime::media::ChunkOffsets;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -60,6 +61,9 @@ pub struct DirInfo {
     pub header: Option<Rc<RefCell<Vec<u8>>>>,
     /// `ImageData`: whether image data may be copied later, or the blocks to copy.
     pub image_data: ImageData,
+    /// `ChunkOffset`: collects the offsets that change when the media data of a QuickTime file is
+    /// moved.
+    pub chunk_offsets: Option<ChunkOffsets>,
     /// Everything else, by Perl name.
     pub extra: Vec<(&'static str, Sv)>,
 }

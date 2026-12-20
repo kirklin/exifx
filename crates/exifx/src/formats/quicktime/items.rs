@@ -82,7 +82,7 @@ pub struct Extent {
 
 impl Extent {
     /// Position in the file. (An offset that couldn't be read is taken as 0.)
-    fn pos(&self, base: i64) -> i64 {
+    pub fn pos(&self, base: i64) -> i64 {
         self.offset.unwrap_or(0).wrapping_add(base)
     }
 }
@@ -90,11 +90,6 @@ impl Extent {
 /// An item ID in a message.
 fn id_text(id: i64) -> String {
     if id == NO_ID { String::new() } else { id.to_string() }
-}
-
-/// Truth of a string in Perl.
-fn is_true(s: &PStr) -> bool {
-    !s.is_empty() && *s != "0"
 }
 
 fn item(et: &mut ExifTool, id: i64) -> &mut Item {
@@ -265,7 +260,7 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
     }
     let primary = et.int("PrimaryItem");
     if verbose > 1 {
-        let text = |s: &PStr| if is_true(s) { s.clone() } else { PStr::EMPTY };
+        let text = |s: &PStr| if s.truthy() { s.clone() } else { PStr::EMPTY };
         let item = item(et, id);
         let (kind, name, mime) = (text(&item.kind), text(&item.name), text(&item.content_type));
         let primary = if primary != 0 && primary == id { " (PrimaryItem)" } else { "" };
@@ -424,11 +419,11 @@ struct Contents {
 fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
     let verbose = et.verbose();
     let indent = et.indent.clone();
-    let Some(kind) = [&item.content_type, &item.kind].into_iter().find(|s| is_true(s)) else { return };
+    let Some(kind) = [&item.content_type, &item.kind].into_iter().find(|s| s.truthy()) else { return };
     if verbose != 0 {
         // add up total length of this item for the verbose output
         let len = item.extents.iter().fold(0i64, |n, e| n.saturating_add(e.length));
-        let enc = if is_true(&item.encoding) { psprintf!(", %s encoded", &item.encoding) } else { PStr::EMPTY };
+        let enc = if item.encoding.truthy() { psprintf!(", %s encoded", &item.encoding) } else { PStr::EMPTY };
         et.vprint(0, psprintf!("%sItem %s) '%s' (%d bytes%s)\n", &indent, id_text(id), kind, len, enc));
     }
     // get ExifTool name for this item
@@ -483,7 +478,7 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
     let Some(mut buff) = read_extents(raf, &item.extents, base, None).0.filter(|b| !b.is_empty()) else {
         return; // ignore empty directories
     };
-    if is_true(&item.encoding) {
+    if item.encoding.truthy() {
         match inflate(&buff, Wrap::Zlib) {
             Some(data) => {
                 buff = data.into();
@@ -545,7 +540,7 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
 /// Tell why the data of an item can't be used, and issue a warning if it is `needed`.
 fn extraction_problem(et: &mut ExifTool, item: &Item, kind: &PStr, needed: bool) -> Option<PStr> {
     let mut problem = None;
-    if is_true(&item.encoding) && item.encoding != "deflate" {
+    if item.encoding.truthy() && item.encoding != "deflate" {
         // (other possible values are 'gzip' and 'compress', but I don't have samples of these)
         problem = Some(psprintf!("Can't currently decode %s encoded %s metadata", &item.encoding, kind));
     }

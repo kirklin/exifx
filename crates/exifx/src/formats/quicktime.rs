@@ -85,6 +85,8 @@ pub struct State {
     pub media_data: Option<(i64, i64)>,
     /// `ValidatePath`: paths of the atoms found, to look for duplicates
     pub validate_path: HashSet<PStr>,
+    /// Everything used only when writing
+    pub writing: crate::write::quicktime::State,
 }
 
 /// Warn if ExtractEmbedded option isn't used.
@@ -97,12 +99,12 @@ pub fn ee_warn(et: &mut ExifTool) {
 // ---- trailers -------------------------------------------------------------------------
 
 /// A trailer after the last atom, with those that follow it.
-struct Trailer {
-    name: &'static str,
+pub struct Trailer {
+    pub name: &'static str,
     /// Position in the file
-    start: i64,
-    len: i64,
-    next: Option<Box<Trailer>>,
+    pub start: i64,
+    pub len: i64,
+    pub next: Option<Box<Trailer>>,
 }
 
 /// ExifTool 13.69 doesn't find any trailers here, because it returns if their length (which
@@ -113,7 +115,7 @@ const FIND_TRAILERS: bool = false;
 /// is a problem. The file position doesn't change.
 ///
 /// @perl Image::ExifTool::QuickTime::IdentifyTrailers
-fn identify_trailers(raf: &Raf) -> Result<Option<Box<Trailer>>, &'static str> {
+pub fn identify_trailers(raf: &Raf) -> Result<Option<Box<Trailer>>, &'static str> {
     if !FIND_TRAILERS {
         return Ok(None);
     }
@@ -381,13 +383,20 @@ fn sub_dir_proc(sub: &SubDir, table: Table) -> Option<CodeRef> {
     sub.process_proc.clone().or_else(default)
 }
 
-fn is_true(s: &PStr) -> bool {
-    !s.is_empty() && *s != "0"
+/// Start of a sub-directory in the data of an atom, and its base in this data if it has one.
+pub fn sub_dir_base(et: &mut ExifTool, sub: &SubDir) -> (i64, Option<i64>) {
+    let start = sub.start.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
+    let base = sub.base.as_ref().map(|e| {
+        let mut vars = Vars::new();
+        vars.set("start", start);
+        et.eval_int(e, &mut vars)
+    });
+    (start, base)
 }
 
 /// `s/\0$//` or `s/\0+$//`: remove one or all null bytes from the end of a text (or before a
 /// newline at the end).
-fn trim_null(s: PStr, all: bool) -> PStr {
+pub fn trim_null(s: PStr, all: bool) -> PStr {
     let end = if s.ends_with(b"\0\n") { s.len() - 1 } else { s.len() };
     let mut n = s[..end].iter().rev().take_while(|b| **b == 0).count();
     if !all {
@@ -741,7 +750,7 @@ impl Atoms {
             et.warn("Invalid 'wide' atom size");
         }
         let mut path: PStr = [&et.metadata_path()[..], b"-", &self.tag].concat().into();
-        if let Some(group) = et.set_group1.clone().filter(is_true) {
+        if let Some(group) = et.set_group1.clone().filter(PStr::truthy) {
             let group = [b"-", &group[..], b"-"].concat();
             path = rx!(r"-Track-").replace(&path, |_| group.into()).unwrap_or(path);
         }
@@ -763,7 +772,7 @@ impl Atoms {
 
     /// Add track name to UserData tags inside tracks.
     fn add_track_name(&mut self, et: &mut ExifTool) {
-        let Some(track) = et.set_group1.clone().filter(|g| self.is_user_data && is_true(g)) else { return };
+        let Some(track) = et.set_group1.clone().filter(|g| self.is_user_data && g.truthy()) else { return };
         let info = et.get_tag_info(self.table, &self.tag);
         if info.as_ref().is_some_and(|t| t.is_sub_dir()) {
             return;
@@ -777,7 +786,7 @@ impl Atoms {
             rx!(r"^(Track\d+)Track").replace(&s, |c| c.pstr(1)).unwrap_or_else(|| s.into())
         };
         new.set_name(name(info.name()));
-        if let Some(desc) = info.description().filter(is_true) {
+        if let Some(desc) = info.description().filter(PStr::truthy) {
             new.set_description(name(desc));
         }
         add_tag_to_table(self.table, &self.tag, new, false);
@@ -938,7 +947,7 @@ impl Atoms {
             vec![self.read_simple_value(et, &info, if binary { Sv::bin(val) } else { Sv::Str(val) })]
         };
         // tweak family 1 group names for Keys/ItemList/UserData tags in a track
-        let track = et.set_group1.clone().filter(is_true);
+        let track = et.set_group1.clone().filter(PStr::truthy);
         if let Some(track) = track.filter(|_| self.dir_id == "ilst" || self.dir_id == "udta") {
             if let Some(suffix) = pdata!("QuickTime.pm/trackPath").lookup(et.metadata_path()) {
                 let av = pdata!("Image::ExifTool::QuickTime::avType").lookup(et.str("MediaType"));
@@ -1001,7 +1010,7 @@ impl Atoms {
     /// Print verbose information about an atom.
     fn show_atom(&mut self, et: &mut ExifTool, info: Option<&TagRef>, val: &PStr) {
         let len = val.len() as i64;
-        let format = info.and_then(|t| t.format()).filter(is_true);
+        let format = info.and_then(|t| t.format()).filter(PStr::truthy);
         let value = format.as_ref().map(|f| read_value(val, 0, f, info.and_then(|t| t.count()), Some(len)));
         let parms = Parms {
             value,
@@ -1036,7 +1045,7 @@ impl Atoms {
     /// of them have been found.
     fn add_triplet(&mut self, et: &mut ExifTool, info: &TagRef, val: &mut PStr, binary: &mut bool) -> Option<TagRef> {
         let _ = info;
-        if self.tag != "data" || !is_true(&self.mean) || !is_true(&self.name) {
+        if self.tag != "data" || !self.mean.truthy() || !self.name.truthy() {
             if val.len() > 4 {
                 match &self.tag[..] {
                     b"mean" => self.mean = val.slice(4..),
@@ -1064,7 +1073,7 @@ impl Atoms {
             *val = val.slice(8..);
         }
         // extract as binary if it contains any non-ASCII or control characters
-        *binary = !info.format().is_some_and(|f| is_true(&f))
+        *binary = !info.format().is_some_and(|f| f.truthy())
             && !info.is_sub_dir()
             && val.iter().any(|b| !(0x20..=0x7e).contains(b));
         info.set_list("1"); // (allow any of these tags to have multiple data elements)
@@ -1077,24 +1086,18 @@ impl Atoms {
 
     /// Process a subdirectory.
     fn process_sub_dir(&mut self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, val: PStr) {
-        let start = sub.start.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
-        let (mut base, mut pos) = (self.data_pos, 0);
-        if let Some(e) = &sub.base {
-            let mut vars = Vars::new();
-            vars.set("start", start);
-            pos -= et.eval_int(e, &mut vars);
-            base -= pos;
-        }
+        let (start, base) = sub_dir_base(et, sub);
+        let base = base.unwrap_or(0);
         let mut dir = DirInfo {
             data_pt: Some(val),
             data_len: Some(self.size),
             dir_start: Some(start),
             dir_len: Some(self.size - start),
-            dir_name: sub.dir_name.clone().filter(is_true).or_else(|| info.name_opt()),
+            dir_name: sub.dir_name.clone().filter(PStr::truthy).or_else(|| info.name_opt()),
             dir_id: Some(Sv::Str(self.tag.clone())),
             multi: sub.get("Multi").defined().map(|v| v.to_int()),
-            data_pos: Some(pos),
-            base: Some(base), // (needed for IsOffset tags in binary data)
+            data_pos: Some(-base),
+            base: Some(self.data_pos + base), // (needed for IsOffset tags in binary data)
             ..DirInfo::default()
         };
         for name in ["HasData", "IgnoreProp"] {
@@ -1149,7 +1152,7 @@ impl Atoms {
                 break;
             }
             let mut value = Sv::Undef;
-            let mut format = info.format().filter(is_true);
+            let mut format = info.format().filter(PStr::truthy);
             if kind == "data" && len >= 16 {
                 pos += 16;
                 len -= 16;
@@ -1207,7 +1210,7 @@ impl Atoms {
         let mut found = Vec::new();
         let size = self.size;
         let mut pos = 0;
-        if let Some(format) = info.format().filter(is_true) {
+        if let Some(format) = info.format().filter(PStr::truthy) {
             let v = read_value(val, 0, &format, None, Some(val.len() as i64));
             found.push(et.found_tag(info, v));
             pos = size;
@@ -1255,7 +1258,7 @@ impl Atoms {
                 let n = header - 6;
                 text = [&val.substr(pos - n - 2, n)[..], &text].concat().into();
             }
-            let lang_info = lang.filter(is_true).and_then(|l| get_lang_info_qt(et, info, &l));
+            let lang_info = lang.filter(PStr::truthy).and_then(|l| get_lang_info_qt(et, info, &l));
             found.push(et.found_tag(lang_info.as_ref().unwrap_or(info), text));
             pos += len;
         }
@@ -1300,7 +1303,7 @@ impl Atoms {
 
     /// Extract the value of an atom that contains nothing else.
     fn read_simple_value(&mut self, et: &mut ExifTool, info: &TagRef, mut val: Sv) -> Option<PStr> {
-        let format = info.format().filter(is_true);
+        let format = info.format().filter(PStr::truthy);
         if let Some(f) = &format {
             let data = val.to_pstr();
             val = read_value(&data, 0, f, info.count(), Some(data.len() as i64));
@@ -1363,7 +1366,7 @@ fn file_type_for_brand(brand: &PStr, data: &PStr) -> PStr {
 /// 0x15=signed int, 0x16=unsigned int, 0x17=float,
 /// 0x18=double, 0x1b=BMP, 0x1c='meta' atom
 fn read_data(et: &mut ExifTool, info: &TagRef, data: PStr, flags: i64) -> (Sv, Option<PStr>) {
-    let mut format = info.format().filter(is_true);
+    let mut format = info.format().filter(PStr::truthy);
     if let Some(enc) = pdata!("Image::ExifTool::QuickTime::stringEncoding").lookup_int(flags) {
         // handle all string formats
         let text = et.decode(&data, enc.text());
