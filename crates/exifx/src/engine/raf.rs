@@ -143,13 +143,19 @@ impl Raf {
     /// @perl File::RandomAccess::Seek
     pub fn seek(&self, num: i64, whence: i32) -> bool {
         let mut s = self.0.borrow_mut();
-        let new = match whence {
-            0 => num,
-            1 => s.pos.saturating_add(num),
+        let start = match whence {
+            0 => 0,
+            1 => s.pos,
             _ => match s.size() {
-                Some(n) => n.saturating_add(num),
+                Some(size) => size,
                 None => return false,
             },
+        };
+        let new = match start.checked_add(num) {
+            Some(new) => new,
+            // (the position in a buffer is just a number, but the system can't seek there)
+            None if matches!(s.src, Source::File(_)) => return false,
+            None => start.saturating_add(num),
         };
         if new < 0 || (s.no_buffer && matches!(s.src, Source::Pipe { .. }) && new < s.pos) {
             return false;
@@ -427,7 +433,7 @@ fn read_at(f: &mut File, pos: i64, n: usize) -> io::Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn check(r: &Raf) {
+    fn check(r: &Raf, is_buffered: bool) {
         assert_eq!(r.read(5), "hello");
         assert_eq!(r.tell(), 5);
         assert!(r.seek(-3, 1));
@@ -444,16 +450,18 @@ mod tests {
         assert!(r.seek(1000, 0));
         assert!(r.read_exact(4).is_none());
         assert_eq!(r.len(), Some(18));
+        assert!(r.seek(i64::MAX - 1000, 1));
+        assert_eq!(r.seek(1, 1), is_buffered);
     }
 
     #[test]
     fn memory_file_and_pipe() {
         let text = b"hello world\nline2\n";
-        check(&Raf::from_data(&text[..]));
-        check(&Raf::from_reader(Box::new(&text[..])));
+        check(&Raf::from_data(&text[..]), true);
+        check(&Raf::from_reader(Box::new(&text[..])), true);
         let p = std::env::temp_dir().join(format!("exifx_raf_{}", std::process::id()));
         std::fs::write(&p, text).unwrap();
-        check(&Raf::from_file(File::open(&p).unwrap()));
+        check(&Raf::from_file(File::open(&p).unwrap()), false);
         std::fs::remove_file(&p).unwrap();
     }
 
