@@ -119,11 +119,11 @@ fn dir_arg(args: &[Sv]) -> DirInfo {
     args.get(1).map(DirInfo::from_sv).unwrap_or_default()
 }
 
-/// The table in these arguments. Functions that are called without one don't use it.
+/// The table in these arguments, which may be missing.
 fn table_arg(args: &[Sv]) -> Table {
     match args.get(2) {
         Some(Sv::Table(t)) => *t,
-        _ => super::table::table("Extra"),
+        _ => Table::none(),
     }
 }
 

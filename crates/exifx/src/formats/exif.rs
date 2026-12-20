@@ -226,7 +226,7 @@ pub fn print_fraction(val: &Sv) -> Sv {
     if val.is_undef() {
         return Sv::Undef;
     }
-    let v = val.to_num() * 1.00001; // avoid round-off errors
+    let v = num::numify_warn(val, "multiplication (*)").to_num() * 1.00001; // avoid round-off errors
     if v == 0.0 {
         return "0".into();
     }
