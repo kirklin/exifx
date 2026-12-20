@@ -6,7 +6,7 @@
 //! evaluation in [`super::interp`].
 
 use super::ast::{Body, Expr, Stmt, StmtOp};
-use super::interp::{error_text, Interp, Out, Want};
+use super::interp::{error_text, Ctl, Interp, Out, Want, R};
 pub use super::interp::OuterMatch;
 use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
@@ -363,7 +363,7 @@ impl Vars {
 }
 
 /// Number of the next string to be evaluated, for messages: "(eval 12)"
-pub(super) fn next_eval() -> u32 {
+pub fn next_eval() -> u32 {
     thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
     COUNT.set(COUNT.get() + 1);
     COUNT.get()
@@ -624,17 +624,27 @@ pub fn call_sub_list(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> R
     call(et, sub, args, Want::List).map(Out::into_list)
 }
 
-/// Run a configuration file. Its package variables and subroutines remain defined. The code is
-/// in the package `Image::ExifTool` until it says something else.
+/// Find a configuration file, and run it. Its package variables and subroutines remain defined. The
+/// code is in the package `Image::ExifTool` until it says something else.
+pub fn load_file(et: &mut ExifTool, name: &PStr) -> Result<Sv, PStr> {
+    in_file(et, "Image/ExifTool.pm", |p| {
+        p.enter_config(&name.to_text());
+        p.require(&Sv::Str(name.clone()))
+    })
+}
+
+/// Run the text of a configuration file.
 pub fn run_file(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<Sv, PStr> {
+    in_file(et, name, |p| p.run_source(src.into(), name, Want::Scalar).map(Out::into_scalar))
+}
+
+fn in_file(et: &mut ExifTool, name: &str, run: impl FnOnce(&mut Interp) -> R<Sv>) -> Result<Sv, PStr> {
     let body = Rc::new(Body::empty(name.into(), "Image::ExifTool".into()));
     let mut p = Interp::new(et, Some(&body), Want::Scalar);
-    match p.run_source(src.into(), name, Want::Scalar) {
-        Ok(out) => Ok(out.into_scalar()),
-        Err(c) => {
-            let c = p.died(c);
-            Err(error_text(*c))
-        }
+    p.enter_block();
+    match run(&mut p) {
+        Err(c) if matches!(*c, Ctl::Jump(..)) => Ok(Sv::Int(1)),
+        r => r.map_err(|c| error_text(*p.died(c))),
     }
 }
 

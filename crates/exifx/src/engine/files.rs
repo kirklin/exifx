@@ -10,7 +10,7 @@ use super::charset::TextOrder;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
-use crate::perl::{symtab, warn, PStr};
+use crate::perl::{objects, symtab, warn, PStr};
 use crate::pcat;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
@@ -341,6 +341,7 @@ pub fn shell_command(line: &[u8]) -> Command {
     use std::os::windows::process::CommandExt;
     OutFile::stdout().flush();
     let mut c = Command::new("cmd");
+    objects::pass_env(&mut c);
     c.args(["/x", "/d", "/c"]).raw_arg(path(line));
     c
 }
@@ -356,6 +357,7 @@ pub fn shell_command(line: &[u8]) -> Command {
     let words = direct.unwrap_or(line.strip_suffix(b"\n").unwrap_or(line));
     let mut words_left = words.split(|b| b.is_ascii_whitespace() || *b == 0x0b).filter(|w| !w.is_empty());
     let mut c = Command::new("/bin/sh");
+    objects::pass_env(&mut c);
     if needs_shell(words) {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::arg0(&mut c, "sh");
@@ -368,6 +370,7 @@ pub fn shell_command(line: &[u8]) -> Command {
         return c;
     };
     c = Command::new(path(program));
+    objects::pass_env(&mut c);
     c.args(words_left.map(path));
     #[cfg(unix)]
     if direct.is_some() {

@@ -51,6 +51,16 @@ impl Interp<'_> {
         })
     }
 
+    /// The file handle in the first argument, which is the one that `$.` belongs to from now on.
+    fn reading_handle(&mut self, args: &[Expr]) -> R<Option<Rc<FileHandle>>> {
+        let Some(g) = self.handle_arg(args.first())? else { return Ok(None) };
+        let h = io::stream(&g);
+        if let Some(h) = &h {
+            io::set_last_read(&g, h);
+        }
+        Ok(h)
+    }
+
     /// The names of files that are given as arguments.
     fn file_names(&mut self, args: &[Expr]) -> R<Vec<PStr>> {
         Ok(self.values(args)?.iter().map(objects::text).collect())
@@ -108,26 +118,59 @@ impl Interp<'_> {
             }
             Func::Eof => {
                 let h = match args.first() {
-                    Some(_) => self.handle_arg(args.first())?,
-                    None => Some(symtab::glob(b"main::STDIN")),
+                    Some(_) => self.reading_handle(args)?,
+                    None => io::last_read(),
                 };
-                Sv::bool(h.and_then(|g| io::stream(&g)).is_none_or(|h| h.at_end()))
+                Sv::bool(h.is_none_or(|h| h.at_end()))
             }
             Func::Fileno => {
                 let h = self.handle_arg(args.first())?;
                 h.and_then(|g| io::stream(&g)).and_then(|h| h.number()).into()
             }
             Func::Seek => {
-                let h = self.handle_arg(args.first())?;
+                let h = self.reading_handle(args)?;
                 let pos = to_iv(&self.scalar(&args[1])?);
                 let whence = to_iv(&self.scalar(&args[2])?);
-                Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.seek(pos, whence)))
+                Sv::bool(h.is_some_and(|h| h.seek(pos, whence)))
+            }
+            Func::Sysseek => {
+                let h = self.reading_handle(args)?;
+                let pos = to_iv(&self.scalar(&args[1])?);
+                let whence = to_iv(&self.scalar(&args[2])?);
+                match h.filter(|h| h.seek(pos, whence)).map(|h| h.tell()) {
+                    Some(0) => Sv::str("0 but true"),
+                    Some(at) => Sv::Int(at),
+                    None => Sv::Undef,
+                }
             }
             Func::Tell => {
-                let h = self.handle_arg(args.first())?;
-                h.and_then(|g| g.io()).map_or(-1, |h| h.tell()).into()
+                let h = if args.is_empty() { io::last_read() } else { self.reading_handle(args)? };
+                h.map_or(-1, |h| h.tell()).into()
             }
-            Func::Read => self.read(args)?,
+            Func::Read | Func::Sysread => self.read(args)?,
+            Func::Syswrite => self.write_part(args)?,
+            Func::Getc => {
+                let h = match args.first() {
+                    Some(_) => self.handle_arg(args.first())?,
+                    None => Some(symtab::glob(b"main::STDIN")),
+                };
+                h.and_then(|g| io::stream(&g)).and_then(|h| h.read(1)).filter(|c| !c.is_empty()).into()
+            }
+            Func::Sysopen => self.open_with_flags(args)?,
+            Func::Flock => {
+                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
+                let how = to_iv(&self.scalar(&args[1])?);
+                Sv::bool(h.is_some_and(|h| h.lock(how)))
+            }
+            Func::Rewinddir | Func::Seekdir => {
+                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
+                let pos = args.get(1).map_or(Ok(Sv::Int(0)), |e| self.scalar(e)).map(|v| to_iv(&v))?;
+                Sv::bool(h.is_some_and(|h| h.seek_entry(pos)))
+            }
+            Func::Telldir => {
+                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
+                h.and_then(|h| h.entry_position()).into()
+            }
             Func::Opendir => {
                 let g = self.new_handle(&args[0])?;
                 let dir = self.string_arg(&args[1], op, true)?;
@@ -173,10 +216,8 @@ impl Interp<'_> {
             }
             Func::Mkdir => {
                 let name = self.string_arg(args.first().unwrap_or(&Expr::Topic), op, true)?;
-                if let Some(e) = args.get(1) {
-                    self.scalar(e)?;
-                }
-                Self::succeeded(std::fs::create_dir(path(name.strip_suffix(b"/").unwrap_or(&name))))
+                let mode = args.get(1).map_or(Ok(Sv::Int(0o777)), |e| self.scalar(e))?.to_int();
+                Self::succeeded(make_dir(name.strip_suffix(b"/").unwrap_or(&name), mode as u32))
             }
             Func::Rmdir => {
                 let name = self.string_arg(&args[0], op, true)?;
@@ -224,6 +265,14 @@ impl Interp<'_> {
                 let mode = to_iv(&values.next().unwrap_or_default()) as u32;
                 Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_mode(n, mode))
             }
+            Func::Chown => {
+                let mut values = self.values(args)?.into_iter();
+                let mut id = || values.next().map_or(-1, |v| to_iv(&v));
+                let (user, group) = (id(), id());
+                Self::count(values.map(|v| objects::text(&v)).collect(), |n| {
+                    system::change_owner(&path(n), user, group)
+                })
+            }
             Func::Utime => {
                 let mut values = self.values(args)?.into_iter();
                 let mut time = || values.next().and_then(Sv::defined).map(|v| v.to_num());
@@ -233,14 +282,15 @@ impl Interp<'_> {
             Func::Truncate => {
                 let v = self.scalar(&args[0])?;
                 let len = to_iv(&self.scalar(&args[1])?).max(0) as u64;
+                if let Some(h) = objects::handle_of(&v).and_then(|g| g.io()) {
+                    return Ok(Self::succeeded(h.set_len(len)));
+                }
                 let file = std::fs::OpenOptions::new().write(true).open(path(&objects::text(&v)));
                 Self::succeeded(file.and_then(|f| f.set_len(len)))
             }
             Func::Umask => {
-                if let Some(e) = args.first() {
-                    self.scalar(e)?;
-                }
-                Sv::Int(0o22)
+                let new = args.first().map(|e| self.scalar(e)).transpose()?.and_then(Sv::defined);
+                Sv::Int(system::umask(new.map(|v| to_iv(&v))))
             }
             Func::Stat | Func::Lstat => {
                 let mut l = Vec::new();
@@ -294,7 +344,32 @@ impl Interp<'_> {
                 };
                 io::exit(n as i32);
             }
-            Func::Wait => Sv::Int(-1),
+            // (there are no processes that run at the same time)
+            Func::Wait | Func::Waitpid => {
+                self.values(args)?;
+                Sv::Int(-1)
+            }
+            Func::Fork => {
+                io::set_error(&std::io::ErrorKind::Unsupported.into());
+                Sv::Undef
+            }
+            Func::Getppid => Sv::Int(parent_process()),
+            Func::Kill => {
+                let mut values = self.values(args)?.into_iter();
+                let signal = values.next().unwrap_or_default();
+                let name = signal.to_text();
+                let (name, to_group) = name.strip_prefix('-').map_or((&name[..], false), |n| (n, true));
+                let number = match name.parse() {
+                    Ok(n) => n,
+                    Err(_) => match system::signal_number(name) {
+                        Some(n) => n,
+                        None => return Err(self.die(format!("Unrecognized signal name \"{name}\""))),
+                    },
+                };
+                let ids = values.map(|v| if to_group { -v.to_int() } else { v.to_int() });
+                let sent = ids.filter(|&id| Self::succeeded(system::send_signal(id, number)).truthy());
+                Sv::Int(sent.count() as i64)
+            }
             Func::Getlogin => system::login_name(),
             Func::Getpwuid | Func::Getpwnam | Func::Getgrgid | Func::Getgrnam => {
                 let mut l = Vec::new();
@@ -390,6 +465,7 @@ impl Interp<'_> {
             return Ok(g);
         }
         let g = symtab::anonymous(self.name_of_new_handle(e));
+        io::add_scoped_handle();
         if !matches!(place, Place::Temp(_) | Place::Const(..)) {
             self.store(&place, Sv::new_ref(Sv::Glob(g.clone())))?;
         }
@@ -489,6 +565,38 @@ impl Interp<'_> {
         Ok(data.len().into())
     }
 
+    /// `syswrite($fh, $data, $len, $offset)`: the number of bytes that were written
+    fn write_part(&mut self, args: &[Expr]) -> R<Sv> {
+        let h = self.scalar(&args[0])?;
+        let data = self.string_arg(&args[1], "syswrite", true)?;
+        let len = args.get(2).map(|e| self.scalar(e)).transpose()?.and_then(Sv::defined).map(|v| to_iv(&v));
+        let offset = args.get(3).map_or(Ok(Sv::Int(0)), |e| self.scalar(e))?.to_int();
+        if len.is_some_and(|n| n < 0) {
+            return Err(self.die("Negative length"));
+        }
+        let start = if offset < 0 { offset + data.len() as i64 } else { offset };
+        let Some(start) = usize::try_from(start).ok().filter(|s| *s <= data.len()) else {
+            return Err(self.die("Offset outside string"));
+        };
+        let end = len.map_or(data.len(), |n| start.saturating_add(n as usize).min(data.len()));
+        let ok = self.write_to(Some(&h), &data[start..end], "syswrite")?;
+        Ok(if ok.truthy() { (end - start).into() } else { Sv::Undef })
+    }
+
+    /// `sysopen($fh, $name, $flags, $mode)`
+    fn open_with_flags(&mut self, args: &[Expr]) -> R<Sv> {
+        let g = self.new_handle(&args[0])?;
+        let name = self.string_arg(&args[1], "sysopen", true)?;
+        let flags = to_iv(&self.scalar(&args[2])?);
+        let mode = args.get(3).map_or(Ok(Sv::Int(0o666)), |e| self.scalar(e))?.to_int();
+        let h = FileHandle::open_with_flags(&name, flags as i32, mode as u32);
+        let ok = h.is_some();
+        if ok {
+            g.set_io(h);
+        }
+        Ok(Sv::bool(ok))
+    }
+
     /// `<$fh>` in scalar context
     pub(super) fn read_line(&mut self, h: &Sv) -> R<Sv> {
         let Some(g) = self.handle(h) else {
@@ -582,20 +690,11 @@ impl Interp<'_> {
 
     /// `-e $file` and the like
     pub(super) fn file_test(&mut self, test: u8, v: &Sv) -> R<Sv> {
-        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
-        let stream = handle.as_ref().and_then(|g| io::stream(g));
         if test == b't' {
+            let stream = objects::handle_of(v).and_then(|g| io::stream(&g));
             return Ok(Sv::bool(stream.is_some_and(|h| h.is_terminal())));
         }
-        let name = path(&objects::text(v));
-        let meta = match (&handle, &stream) {
-            (Some(_), Some(h)) => h.metadata(),
-            (Some(_), None) => None,
-            _ => {
-                let r = if test == b'l' { std::fs::symlink_metadata(&name) } else { std::fs::metadata(&name) };
-                r.inspect_err(io::set_error).ok()
-            }
-        };
+        let Tested { name, meta, .. } = tested_file(v, test == b'l');
         let Some(m) = meta else { return Ok(Sv::Undef) };
         let age = |t: std::io::Result<std::time::SystemTime>| {
             let then = t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
@@ -646,16 +745,11 @@ impl Interp<'_> {
 
     fn stat(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
         let v = self.scalar(args.first().unwrap_or(&Expr::Topic))?;
-        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(&v) } else { None };
-        let m = match handle {
-            Some(g) => io::stream(&g).and_then(|h| h.metadata()),
-            None => {
-                let name = path(&objects::text(&v));
-                let r = if f == Func::Lstat { std::fs::symlink_metadata(name) } else { std::fs::metadata(name) };
-                r.inspect_err(io::set_error).ok()
-            }
-        };
-        let Some(m) = m else { return Ok(()) };
+        let tested = tested_file(&v, f == Func::Lstat);
+        if f == Func::Lstat && !tested.is_link && matches!(&v, Sv::Glob(g) if g.name.ends_with(b"::_")) {
+            return Err(self.die("The stat preceding lstat() wasn't an lstat"));
+        }
+        let Some(m) = tested.meta else { return Ok(()) };
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -690,7 +784,7 @@ impl Interp<'_> {
     // ---- modules -------------------------------------------------------------------------------------
 
     /// `require $x`: load a module or another file, unless this has been done before.
-    pub(super) fn require(&mut self, v: &Sv) -> R<Sv> {
+    pub(in crate::perl) fn require(&mut self, v: &Sv) -> R<Sv> {
         if !matches!(v, Sv::Str(_)) {
             // a version of Perl
             let want = v.to_num();
@@ -803,6 +897,55 @@ fn split_mode(text: &[u8]) -> (&'static str, &[u8]) {
         }
     }
     ("<", text)
+}
+
+/// A file that was tested, and what the system said about it.
+#[derive(Clone, Default)]
+struct Tested {
+    name: std::path::PathBuf,
+    meta: Option<std::fs::Metadata>,
+    /// Does the information belong to a link instead of the file it refers to?
+    is_link: bool,
+}
+
+thread_local! {
+    /// The last file that was tested, which has the name `_`.
+    static LAST_TESTED: RefCell<Tested> = RefCell::default();
+}
+
+/// Get information about a file, which is given by its name or a handle.
+fn tested_file(v: &Sv, is_link: bool) -> Tested {
+    let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
+    if handle.as_ref().is_some_and(|g| g.name.ends_with(b"::_")) {
+        return LAST_TESTED.with_borrow(Clone::clone);
+    }
+    let name = path(&objects::text(v));
+    let meta = match handle {
+        Some(g) => io::stream(&g).and_then(|h| h.metadata()),
+        None if is_link => std::fs::symlink_metadata(&name).inspect_err(io::set_error).ok(),
+        None => std::fs::metadata(&name).inspect_err(io::set_error).ok(),
+    };
+    let t = Tested { name, meta, is_link };
+    LAST_TESTED.set(t.clone());
+    t
+}
+
+/// Create a directory with these access rights.
+fn make_dir(name: &[u8], mode: u32) -> std::io::Result<()> {
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, mode);
+    #[cfg(not(unix))]
+    let _ = (&mut dir, mode);
+    dir.create(path(name))
+}
+
+/// `getppid`
+fn parent_process() -> i64 {
+    #[cfg(unix)]
+    return std::os::unix::process::parent_id().into();
+    #[cfg(not(unix))]
+    0
 }
 
 fn set_mode(name: &PStr, mode: u32) -> std::io::Result<()> {

@@ -8,6 +8,7 @@ mod assign;
 mod builtins;
 mod calls;
 mod files;
+mod jumps;
 mod lists;
 mod messages;
 mod operands;
@@ -20,13 +21,14 @@ use super::regex::Regex;
 use super::stack::Limit;
 use super::symtab::{self, Glob, Package, Sigil};
 use super::warnings::{Line, Warnings};
-use super::{ArrayRef, CodeRef, PStr, ScalarRef, Sv};
+use super::{io, ArrayRef, CodeRef, PStr, ScalarRef, Sv};
 use crate::engine::ExifTool;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use jumps::Active;
 use ops::Bounds;
 pub(super) use builtins::random;
 pub(super) use messages::{error_text, remember_numeric, shown_text, was_used_as_number};
@@ -96,6 +98,8 @@ pub(super) struct Matched {
     pub text: PStr,
     /// Range of the match and of each group.
     pub spans: Vec<Option<(usize, usize)>>,
+    /// The group that was closed last
+    pub last_closed: usize,
     /// `None` for a match of native code
     pub regex: Option<Arc<Regex>>,
 }
@@ -117,7 +121,7 @@ impl OuterMatch {
             start = span.1;
             Some(span)
         }));
-        OuterMatch(Some(Rc::new(Matched { text, spans, regex: None })))
+        OuterMatch(Some(Rc::new(Matched { text, spans, last_closed: 0, regex: None })))
     }
 }
 
@@ -164,9 +168,29 @@ pub(super) struct Caller {
     pub package: Rc<str>,
     pub file: Rc<str>,
     pub line: u32,
-    /// Name of the subroutine that was called.
-    pub sub: PStr,
+    pub called: Called,
     pub want: Want,
+}
+
+/// What has been called.
+pub(super) enum Called {
+    /// A subroutine, by its name. It has its own `@_`, except for a call like `&name`.
+    Sub { name: PStr, has_args: bool },
+    /// `eval { ... }`
+    Block,
+    /// `eval` with a string
+    Text(PStr),
+    /// A file, for `require` and `do`
+    File(PStr),
+}
+
+impl Called {
+    fn name(&self) -> PStr {
+        match self {
+            Called::Sub { name, .. } => name.clone(),
+            _ => "(eval)".into(),
+        }
+    }
 }
 
 /// Most iterations of a loop in the code of a tag table. The one for ARDroneTelemetry doesn't end if the
@@ -183,6 +207,10 @@ pub(super) struct Interp<'e> {
     /// `pos`: position of the last match with the modifier `g` for each variable.
     positions: Vec<patterns::Position>,
     pub callers: Vec<Caller>,
+    /// What is being run, for jumps.
+    active: Vec<Active>,
+    /// The next call is one without arguments, as in `&name`: the subroutine gets those of the caller.
+    same_args: bool,
     /// State of `each`: address of the array or hash, and index of the last item.
     pub iterators: Vec<(usize, usize)>,
     /// State of `glob` in scalar context: address of the expression, and the names that are left.
@@ -228,6 +256,8 @@ impl<'e> Interp<'e> {
             saved: Vec::new(),
             positions: Vec::new(),
             callers: Vec::new(),
+            active: Vec::new(),
+            same_args: false,
             iterators: Vec::new(),
             globs: Vec::new(),
             given: Vec::new(),
@@ -278,11 +308,39 @@ impl<'e> Interp<'e> {
         let r = self.statements(b, out);
         self.restore(mark);
         self.matched = matched;
+        if io::has_scoped_handles() {
+            self.close_handles(b);
+        }
         r
     }
 
+    /// Files are closed at the end of the block that has the only variable for them. (Other values can stay until
+    /// the variable is used again.)
+    fn close_handles(&mut self, b: &Block) {
+        let is_only_handle = |v: &Sv| match v {
+            Sv::Ref(cell) if Rc::strong_count(cell) == 1 => match &*cell.borrow() {
+                Sv::Ref(r) => matches!(&*r.borrow(), Sv::Glob(_)),
+                _ => false,
+            },
+            _ => false,
+        };
+        for s in b.slots.clone() {
+            if is_only_handle(self.pad(s)) {
+                self.set_pad(s, Sv::Undef);
+            }
+        }
+    }
+
     fn statements(&mut self, b: &Block, out: &mut Out) -> R<()> {
-        let Some((last, others)) = b.stmts.split_last() else { return Ok(()) };
+        match &b.labels {
+            None => self.statements_from(b, 0, out),
+            Some(labels) => self.labeled_statements(b, labels, out),
+        }
+    }
+
+    /// Run statements, beginning with the one at the given index.
+    fn statements_from(&mut self, b: &Block, start: usize, out: &mut Out) -> R<()> {
+        let Some((last, others)) = b.stmts.get(start..).and_then(<[Stmt]>::split_last) else { return Ok(()) };
         for s in others {
             self.line = s.line;
             self.statement(&s.op, &mut Out::Void)?;
@@ -313,18 +371,8 @@ impl<'e> Interp<'e> {
             StmtOp::Loop(l) => self.loop_(l, out),
             StmtOp::Foreach(f) => self.foreach(f, out),
             StmtOp::Block(b) => {
-                loop {
-                    match self.block(&b.body, out) {
-                        Ok(()) => break,
-                        Err(c) => match *c {
-                            Ctl::Jump(j, label) if label.is_none() || label == b.label => match j {
-                                Jump::Next => break,
-                                Jump::Last => return Ok(()),
-                                Jump::Redo => {}
-                            },
-                            c => return Err(Box::new(c)),
-                        },
-                    }
+                if !self.loop_body(&b.body, &b.label, out)? {
+                    return Ok(());
                 }
                 match &b.cont {
                     Some(c) => self.block(c, &mut Out::Void),
@@ -343,18 +391,17 @@ impl<'e> Interp<'e> {
     }
 
     /// Run the body of a loop. Returns false if the loop ends.
-    fn loop_body(&mut self, body: &Block, label: &Option<PStr>) -> R<bool> {
+    fn loop_body(&mut self, body: &Block, label: &Option<PStr>, out: &mut Out) -> R<bool> {
         loop {
-            match self.block(body, &mut Out::Void) {
-                Ok(()) => return Ok(true),
-                Err(c) => match *c {
-                    Ctl::Jump(j, l) if l.is_none() || l == *label => match j {
-                        Jump::Next => return Ok(true),
-                        Jump::Last => return Ok(false),
-                        Jump::Redo => {}
-                    },
-                    c => return Err(Box::new(c)),
+            let Err(c) = self.within(Active::Loop(label.clone()), |p| p.block(body, out)) else { return Ok(true) };
+            match &*c {
+                Ctl::Jump(Jump::Goto, _) => return Err(c),
+                Ctl::Jump(j, l) if l.is_none() || l == label => match j {
+                    Jump::Next => return Ok(true),
+                    Jump::Last => return Ok(false),
+                    _ => {}
                 },
+                _ => return Err(c),
             }
         }
     }
@@ -390,11 +437,13 @@ impl<'e> Interp<'e> {
             if l.post {
                 // (`do` isn't a loop: `next` and `last` belong to one around it)
                 self.block(&l.body, &mut Out::Void)?;
-            } else if !self.loop_body(&l.body, &l.label)? {
+            } else if !self.loop_body(&l.body, &l.label, &mut Out::Void)? {
                 break;
             }
             if let Some(c) = &l.cont {
-                self.block(c, &mut Out::Void)?;
+                if !self.loop_body(c, &l.label, &mut Out::Void)? {
+                    break;
+                }
             }
             if let Some(s) = &l.step {
                 self.void(s)?;
@@ -472,7 +521,7 @@ impl<'e> Interp<'e> {
                 g.swap_scalar(Some(cell.clone()));
             }
         }
-        let mut go_on = self.loop_body(&f.body, &f.label)?;
+        let mut go_on = self.loop_body(&f.body, &f.label, &mut Out::Void)?;
         if let Some(p) = &place {
             // the variable is an alias for the item
             let now = cell.borrow().clone();
@@ -481,7 +530,7 @@ impl<'e> Interp<'e> {
             }
         }
         if let (true, Some(c)) = (go_on, &f.cont) {
-            go_on = self.loop_body(c, &f.label)?;
+            go_on = self.loop_body(c, &f.label, &mut Out::Void)?;
         }
         Ok(go_on)
     }
@@ -529,6 +578,8 @@ impl<'e> Interp<'e> {
             Expr::Call(c) => self.call(c, Want::Void).map(drop),
             Expr::Method(m) => self.method(m, Want::Void).map(drop),
             Expr::Do(b) => self.block(b, &mut Out::Void),
+            Expr::Eval(b) => self.eval_block(b, Want::Void).map(drop),
+            Expr::EvalStr(s) => self.eval_string(s, Want::Void).map(drop),
             Expr::Map(m) => self.map(m, &mut Vec::new()),
             Expr::IncDec(op, e) => self.inc_dec(*op, e, false).map(drop),
             _ => self.scalar(e).map(drop),
@@ -660,6 +711,7 @@ impl<'e> Interp<'e> {
                     v => Ok(Sv::Glob(symtab::glob(&self.full_name(&v.to_pstr())))),
                 }
             }
+            Expr::GlobPart(b) => self.glob_part(&b.0, &b.1),
             Expr::Ref(e) => self.make_ref(e),
             Expr::CodeRef(g) => Ok(Sv::Code(g.code())),
             Expr::CodeDeref(e) => {
@@ -710,6 +762,11 @@ impl<'e> Interp<'e> {
             Expr::Print(p) => self.print(p),
             Expr::FileTest(c, e) => {
                 let v = self.scalar(e)?;
+                if matches!(**e, Expr::FileTest(..)) {
+                    // (`-f -r $file`: another test of the same file)
+                    let same = Sv::Glob(symtab::glob(b"main::_"));
+                    return if v.truthy() { self.file_test(*c, &same) } else { Ok(v) };
+                }
                 if v.is_undef() {
                     self.uninitialized(e, &format!("-{}", char::from(*c)), true)?;
                 }
@@ -731,7 +788,7 @@ impl<'e> Interp<'e> {
                 self.scalar(e)
             }
             Expr::Return(e) => Err(self.return_(e.as_deref())),
-            Expr::Jump(j, label) => Err(Box::new(Ctl::Jump(*j, label.clone()))),
+            Expr::Jump(j, label) => Err(self.jump(*j, label.as_deref())),
             Expr::WantArray => Ok(match self.frame.want {
                 Want::List => Sv::Int(1),
                 Want::Scalar => Sv::bool(false),

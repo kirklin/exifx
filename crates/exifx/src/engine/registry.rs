@@ -101,6 +101,12 @@ pub fn find_sub(name: &str) -> Option<&'static SubDef> {
     index().get(name).copied()
 }
 
+/// The names of the native subroutines of a package, without the package.
+pub fn names_in(package: &str) -> Vec<&'static str> {
+    let of_package = |name: &&'static str| name.rsplit_once("::").filter(|n| n.0 == package).map(|n| n.1);
+    index().keys().filter_map(of_package).filter(|n| is_declared(&format!("{package}::{n}"))).collect()
+}
+
 /// Subroutines in files that are loaded when one of them is called: file, package, names. The
 /// second list has those that aren't declared in the module. Until the file is loaded, they have no
 /// prototype and can't be called without parentheses.

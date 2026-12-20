@@ -33,3 +33,7 @@ exiftool -config isa_can.config -ver; echo $?
 ### verbose-handle
 cp $TOOLS/configs/verbose_handle.config .
 exiftool -config verbose_handle.config -ver; echo $?
+
+### env
+cp $TOOLS/configs/env.config .
+exiftool -config env.config -ver; echo $?

@@ -6,7 +6,8 @@
 //! of the user.
 
 use super::symtab::{self, Sigil};
-use super::{die, num, objects, time, CodeRef, PStr, Sv};
+use super::eval::PerlSub;
+use super::{die, library, num, objects, system, time, CodeRef, PStr, Sv};
 use crate::engine::binary::Order;
 use crate::engine::registry::{SubDef, SubFn};
 use crate::engine::{charset, table, ExifTool};
@@ -30,15 +31,15 @@ static MODULES: &[Module] = &[
         "POSIX",
         "strftime mktime floor ceil fmod pow strtol strtod tan asin acos atan sinh cosh tanh log10 toupper tolower \
          tzset isatty ctime asctime difftime setlocale getcwd INT_MAX INT_MIN UINT_MAX LONG_MAX LONG_MIN DBL_MAX \
-         DBL_MIN DBL_EPSILON FLT_MAX FLT_MIN FLT_EPSILON EPERM ENOENT EACCES EEXIST EINVAL LC_ALL LC_CTYPE \
+         DBL_MIN DBL_EPSILON FLT_MAX FLT_MIN FLT_EPSILON LC_ALL LC_CTYPE \
          LC_NUMERIC LC_TIME",
         "round trunc lround log2 cbrt expm1 log1p copysign fmax fmin rint",
     ),
     module(
         "List::Util",
         "",
-        "first any all none notall reduce sum sum0 product min max minstr maxstr shuffle uniq uniqnum uniqstr \
-         uniqint pairs unpairs pairkeys pairvalues pairmap pairgrep head tail",
+        "first any all none notall reduce reductions sum sum0 product min max minstr maxstr shuffle uniq uniqnum \
+         uniqstr uniqint pairs unpairs pairkeys pairvalues pairmap pairgrep head tail",
     ),
     module("Scalar::Util", "", "blessed reftype refaddr looks_like_number dualvar weaken unweaken isweak readonly openhandle"),
     module("Time::Local", "timegm timelocal", "timegm_nocheck timelocal_nocheck timegm_modern timelocal_modern timegm_posix timelocal_posix"),
@@ -50,20 +51,22 @@ static MODULES: &[Module] = &[
     module("Cwd", "cwd getcwd", "abs_path realpath"),
     module("Encode", "encode decode encode_utf8 decode_utf8 is_utf8 from_to find_encoding", "_utf8_on _utf8_off"),
     module("MIME::Base64", "encode_base64 decode_base64", ""),
+    module("MIME::QuotedPrint", "encode_qp decode_qp", ""),
     module("Digest::MD5", "", "md5 md5_hex md5_base64"),
-    module("Digest::SHA", "", "sha256 sha256_hex sha512 sha512_hex"),
+    module("Digest::SHA", "", "sha1 sha224 sha256 sha256_hex sha384 sha512 sha512_hex"),
     module("Data::Dumper", "Dumper", ""),
     module("Carp", "carp croak confess cluck", ""),
     module("Storable", "", "dclone"),
     module("Sys::Hostname", "hostname", ""),
     module("Math::Trig", "pi pi2 pip2 tan sec asin acos atan sinh cosh tanh deg2rad rad2deg", "great_circle_distance"),
-    module("Fcntl", "O_RDONLY O_WRONLY O_RDWR O_CREAT", "SEEK_SET SEEK_CUR SEEK_END LOCK_SH LOCK_EX LOCK_UN LOCK_NB"),
+    module("Fcntl", "", "SEEK_SET SEEK_CUR SEEK_END LOCK_SH LOCK_EX LOCK_UN LOCK_NB"),
+    module("Errno", "", ""),
     module("Exporter", "", "import"),
     module("FileHandle", "", ""),
     module("IO::File", "", ""),
     module("IO::Handle", "", ""),
-    module("Symbol", "gensym", ""),
-    module("Text::ParseWords", "shellwords quotewords", ""),
+    module("Symbol", "gensym ungensym qualify qualify_to_ref", ""),
+    module("Text::ParseWords", "shellwords quotewords nested_quotewords parse_line", ""),
     module("Compress::Zlib", "", ""),
     module("Win32", "", ""),
 ];
@@ -126,6 +129,21 @@ pub fn load(name: &'static str) {
         _ => &[],
     };
     others.iter().for_each(|m| load(m));
+    for (constant, value) in constants(name).into_iter().flat_map(|(_, list)| list) {
+        let g = symtab::glob(format!("{name}::{constant}").as_bytes());
+        g.set_code(Some(CodeRef::Perl(PerlSub::constant(g.name.clone(), vec![Sv::Int(i64::from(*value))]))));
+    }
+}
+
+/// Constants of the system that a module has, and whether they are exported by default.
+fn constants(name: &str) -> Vec<(bool, &'static [(&'static str, i32)])> {
+    let [open_flags, file_modes] = system::file_constants();
+    match name {
+        "Errno" => vec![(false, system::error_numbers())],
+        "POSIX" => vec![(true, system::error_numbers()), (true, open_flags), (true, file_modes)],
+        "Fcntl" => vec![(true, open_flags), (false, file_modes)],
+        _ => Vec::new(),
+    }
 }
 
 /// Has this module of the library been loaded? (Other packages count as loaded.)
@@ -162,17 +180,24 @@ pub fn import(name: &str, package: &str, list: Option<&[Sv]>) -> Result<(), PStr
         let g = symtab::glob(format!("{package}::{f}").as_bytes());
         g.set_code(Some(symtab::glob(format!("{name}::{f}").as_bytes()).code()));
     };
+    let constants = constants(name);
+    let names = |default: bool| {
+        let own = library::names(name).filter(move |_| default == (name == "POSIX"));
+        constants.iter().filter(move |c| c.0 == default).flat_map(|c| c.1).map(|c| c.0).chain(own)
+    };
+    let default = || m.default.split_whitespace().chain(names(true));
     let Some(list) = list else {
-        m.default.split_whitespace().for_each(alias);
+        default().for_each(alias);
         return Ok(());
     };
+    let other = || m.other.split_whitespace().chain(names(false));
     let mut unknown = Vec::new();
     for item in list {
         let item = item.to_text();
         let f = item.strip_prefix('&').unwrap_or(&item);
         if f.starts_with([':', '!', '/']) {
-            m.default.split_whitespace().chain(m.other.split_whitespace()).for_each(alias);
-        } else if m.default.split_whitespace().chain(m.other.split_whitespace()).any(|n| n == f) {
+            default().chain(other()).for_each(alias);
+        } else if default().chain(other()).any(|n| n == f) {
             alias(f);
         } else if !f.starts_with(|c: char| c.is_ascii_digit()) {
             unknown.push(format!("\"{item}\" is not exported by the {name} module\n"));
@@ -350,8 +375,8 @@ library! {
     "POSIX::copysign" Val |_, a| whole(number(a, 0).copysign(number(a, 1)));
     "POSIX::toupper" Val |_, a| text(a, 0).to_ascii_uppercase().into();
     "POSIX::tolower" Val |_, a| text(a, 0).to_ascii_lowercase().into();
-    "POSIX::strtol" List |_, a| strtol(a);
-    "POSIX::strtod" List |_, a| strtod(a);
+    "POSIX::strtol" Ctx (|_, a| strtol(a).swap_remove(0), |_, a| strtol(a));
+    "POSIX::strtod" Ctx (|_, a| strtod(a).swap_remove(0), |_, a| strtod(a));
     "POSIX::mktime" Val |_, a| mktime(a);
     "POSIX::tzset" Val |_, _| Sv::Undef;
     "POSIX::ctime" Val |_, a| (time::localtime(number(a, 0) as i64).to_text() + "\n").into();
@@ -370,11 +395,6 @@ library! {
     "POSIX::FLT_MAX" Val constant!(f64::from(f32::MAX));
     "POSIX::FLT_MIN" Val constant!(f64::from(f32::MIN_POSITIVE));
     "POSIX::FLT_EPSILON" Val constant!(f64::from(f32::EPSILON));
-    "POSIX::EPERM" Val constant!(1i64);
-    "POSIX::ENOENT" Val constant!(2i64);
-    "POSIX::EACCES" Val constant!(13i64);
-    "POSIX::EEXIST" Val constant!(17i64);
-    "POSIX::EINVAL" Val constant!(22i64);
     "POSIX::LC_ALL" Val constant!(0i64);
     "POSIX::LC_CTYPE" Val constant!(2i64);
     "POSIX::LC_NUMERIC" Val constant!(4i64);
@@ -386,6 +406,7 @@ library! {
     "List::Util::none" Val |et, a| Sv::bool(find(et, a, |_, t| t.then_some(())).is_none());
     "List::Util::notall" Val |et, a| Sv::bool(find(et, a, |_, t| (!t).then_some(())).is_some());
     "List::Util::reduce" Val reduce;
+    "List::Util::reductions" List reductions;
     "List::Util::sum" Val |_, a| a.iter().fold(None, |s: Option<Sv>, v| Some(s.map_or(v.numify(), |s| num::add(&s, v)))).unwrap_or_default();
     "List::Util::sum0" Val |_, a| a.iter().fold(Sv::Int(0), |s, v| num::add(&s, v));
     "List::Util::product" Val |_, a| a.iter().fold(Sv::Int(1), |s, v| num::mul(&s, v));
@@ -499,6 +520,9 @@ library! {
     "Digest::MD5::md5" Val |_, a| md5(a).into();
     "Digest::MD5::md5_hex" Val |_, a| hex_text(&md5(a)).into();
     "Digest::MD5::md5_base64" Val |_, a| encode_base64(&md5(a), b"").trim_end_matches('=').into();
+    "Digest::SHA::sha1" Val |_, a| sha1(a).into();
+    "Digest::SHA::sha224" Val |_, a| sha224(a).into();
+    "Digest::SHA::sha384" Val |_, a| sha384(a).into();
     "Digest::SHA::sha256" Val |_, a| sha256(a).into();
     "Digest::SHA::sha256_hex" Val |_, a| hex_text(&sha256(a)).into();
     "Digest::SHA::sha512" Val |_, a| sha512(a).into();
@@ -678,17 +702,19 @@ fn with_pair(et: &mut ExifTool, code: &CodeRef, a: Sv, b: Sv, list: bool) -> Vec
 }
 
 fn reduce(et: &mut ExifTool, a: &[Sv]) -> Sv {
-    let Some((code, list)) = code_and_list(a) else { return Sv::Undef };
+    reductions(et, a).pop().unwrap_or_default()
+}
+
+/// The first item, and all intermediate results of `reduce`
+fn reductions(et: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
+    let Some((code, list)) = code_and_list(a) else { return Vec::new() };
     let mut items = list.iter();
-    let Some(first) = items.next() else { return Sv::Undef };
-    let mut result = first.clone();
+    let mut results: Vec<Sv> = items.next().cloned().into_iter().collect();
     for v in items {
-        match with_pair(et, &code, result, v.clone(), false).pop() {
-            Some(r) => result = r,
-            None => return Sv::Undef,
-        }
+        let last = results.last().cloned().unwrap_or_default();
+        results.push(with_pair(et, &code, last, v.clone(), false).pop().unwrap_or_default());
     }
-    result
+    results
 }
 
 fn pair_map(et: &mut ExifTool, a: &[Sv], grep: bool) -> Vec<Sv> {
@@ -995,6 +1021,52 @@ fn md5(a: &[Sv]) -> Vec<u8> {
 fn sha256(a: &[Sv]) -> Vec<u8> {
     use sha2::Digest;
     sha2::Sha256::digest(Sv::join("", a)).to_vec()
+}
+
+/// SHA-1 (RFC 3174)
+fn sha1(a: &[Sv]) -> Vec<u8> {
+    let mut data = Sv::join("", a).into_vec();
+    let bits = data.len() as u64 * 8;
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend(bits.to_be_bytes());
+    let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
+    for block in data.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for (w, b) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *w = b.iter().fold(0, |n, &b| n << 8 | u32::from(b));
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = state;
+        for (i, w) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => (b & c | !b & d, 0x5a82_7999),
+                20..40 => (b ^ c ^ d, 0x6ed9_eba1),
+                40..60 => (b & c | b & d | c & d, 0x8f1b_bcdc),
+                _ => (b ^ c ^ d, 0xca62_c1d6),
+            };
+            let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, next);
+        }
+        for (s, v) in state.iter_mut().zip([a, b, c, d, e]) {
+            *s = s.wrapping_add(v);
+        }
+    }
+    state.iter().flat_map(|s| s.to_be_bytes()).collect()
+}
+
+fn sha224(a: &[Sv]) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha224::digest(Sv::join("", a)).to_vec()
+}
+
+fn sha384(a: &[Sv]) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha384::digest(Sv::join("", a)).to_vec()
 }
 
 fn sha512(a: &[Sv]) -> Vec<u8> {

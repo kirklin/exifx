@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Functions for files and processes, and those of the modules that come with Perl.
+----
+sub proto1($$;$) { 1 } prototype('proto1') . '|' . prototype(\&proto1) . '|' . (prototype('Image::ExifTool::ConvertDuration') // 'undef') . '|' . (prototype(sub { 1 }) // 'undef')
+----
+join '|', map { prototype($_) // 'undef' } qw(CORE::push CORE::length CORE::open CORE::sprintf CORE::system CORE::time CORE::substr CORE::splice CORE::keys CORE::lc CORE::atan2 CORE::print CORE::die CORE::join)
+----
+my $f = 'exifx_io_test.txt'; open(my $fh, '>', $f); print syswrite($fh, "abcdef", 3), '|', syswrite($fh, "abcdef", 2, 4), '|', syswrite($fh, "xyz"), '|', syswrite($fh, 'uvw', 2, -1), "\n"; close $fh; open($fh, '<', $f); my $b; my @r = (sysread($fh, $b, 4), $b, sysread($fh, $b, 2, 4), $b, sysseek($fh, 0, 1), sysseek($fh, 0, 0), sysread($fh, $b, 100), $b, sysread($fh, $b, 100), $b); close $fh; unlink $f; join '|', @r
+----
+my $f = 'exifx_io_test.txt'; use Fcntl qw(:DEFAULT :flock :seek :mode); my @r; push @r, sysopen(my $fh, $f, O_RDWR | O_CREAT | O_EXCL, 0600) ? 1 : 0; push @r, sprintf('%04o', (stat $f)[2] & 07777); print $fh "0123456789"; push @r, flock($fh, LOCK_EX) ? 1 : 0, flock($fh, LOCK_UN) ? 1 : 0; seek($fh, 2, SEEK_SET); push @r, getc($fh), getc($fh), truncate($fh, 5) ? 1 : 0; close $fh; push @r, -s $f, sysopen($fh, $f, O_RDWR | O_CREAT | O_EXCL) ? 1 : 0, "$!", $!{EEXIST} ? 1 : 0; push @r, S_ISREG((stat $f)[2]) ? 1 : 0, S_IMODE((stat $f)[2]); unlink $f; join '|', @r
+----
+open(my $fh, '<', \"ab"); join '|', map { $_ // 'undef' } getc($fh), getc($fh), getc($fh)
+----
+my $d = 'exifx_dir_test'; my @r = (mkdir($d, 0700) ? 1 : 0); push @r, sprintf('%04o', (stat $d)[2] & 07777); foreach (qw(a b c)) { open(my $o, '>', "$d/$_"); close $o } opendir(my $dh, $d); my @n = sort readdir $dh; push @r, "@n"; rewinddir $dh; my $first = readdir $dh; my $pos = telldir $dh; my $second = readdir $dh; seekdir $dh, $pos; push @r, $second eq readdir($dh) ? 'same' : 'other'; closedir $dh; unlink glob("$d/*"); push @r, rmdir($d) ? 1 : 0; join '|', @r
+----
+my $old = umask 027; my $new = umask; umask $old; sprintf('%03o %03o', $new, umask() == $old ? 1 : 0)
+----
+join '|', kill(0, $$), kill(0, 99999999), "$!", getppid() > 1 ? 1 : 0
+----
+eval { kill 'NOSUCH', $$ }; $@ =~ s/\(eval \d+\)/EVAL/r
+----
+waitpid(-1, 0) . '|' . wait
+----
+my $x = 5; lock($x); $x
+----
+my %h = (a => 1); (tied(%h) // 'undef') . '|' . (tied($val) // 'undef')
+----
+system('exit 3'); my $s = $? >> 8; `exit 4`; $s . '|' . ($? >> 8)
+----
+my $r = system('true'); my $f = system('exifx_no_such_program_x'); "$r $f $?"
+----
+use Errno qw(ENOENT EACCES :POSIX); open(my $fh, '<', '/no/such/file'); ($! == ENOENT ? 1 : 0) . (exists $!{ENOENT} ? 1 : 0) . EACCES . EEXIST
+----
+my $n = chown(-1, -1, '/no/such'); my $m = chmod(0644, '/no/such'); my $u = utime(undef, undef, '/no/such'); "$n $m $u $!"
+----
+my $f = 'exifx_io_test.txt'; open(my $o, '>', $f); print $o "x"; close $o; my @r = (utime(1e9, 1.1e9, $f), (stat $f)[8, 9], chmod(0600, $f), sprintf('%o', (stat _)[2] & 0777)); unlink $f; "@r"
+----
+"$<" eq (getpwuid($<))[2] ? 1 : 0
+----
+(split ' ', $()[0] == (getpwuid($<))[3] ? 1 : 0
+----
+my $fh = *STDOUT{IO}; ref($fh) . '|' . (defined fileno($fh) ? fileno($fh) : 'undef')
+----
+my $t = \*STDOUT; print {*$t{IO}} "to stdout\n"; print {*STDOUT{IO}} "again\n"; 1
+----
+our @garr = (1, 2); our %ghash = (a => 1); our $gscalar = 'x'; join '|', ${*garr{ARRAY}}[1], *garr{ARRAY}->[0], *garr{ARRAY}[1], ${*gscalar{SCALAR}}, *ghash{HASH}->{a}, *ghash{HASH}{a}, defined *ghash{CODE} ? 1 : 0, *{*garr}{PACKAGE}, scalar @{*garr{ARRAY}}
+----
+no strict 'refs'; my $pkg = 'Image::ExifTool'; my @r; foreach (sort keys %{"${pkg}::"}) { my $g = ${"${pkg}::"}{$_}; push @r, $_ if $_ eq 'GetFileType' and defined *$g{CODE} } "@r"
+----
+use POSIX (); join '|', POSIX::getpid() == $$ ? 1 : 0, POSIX::strerror(2), POSIX::fmod(7, 3), POSIX::LONG_MAX(), abs(POSIX::strtod('1.5')), scalar(POSIX::strtol('0x1f', 16)), POSIX::access('/', POSIX::R_OK()) ? 1 : 0, POSIX::getuid() == $< ? 1 : 0, POSIX::fabs(-2), join(',', POSIX::frexp(10)), join(',', POSIX::modf(-3.25)), POSIX::ldexp(1, 4), POSIX::WEXITSTATUS(768), POSIX::WIFEXITED(0) ? 1 : 0, POSIX::strstr('hello', 'll')
+----
+use POSIX (); join '|', POSIX::INT_MAX(), POSIX::UINT_MAX(), POSIX::DBL_EPSILON(), POSIX::WNOHANG(), POSIX::PATH_MAX(), POSIX::CHAR_BIT(), POSIX::SHRT_MAX(), POSIX::USHRT_MAX(), POSIX::DBL_DIG(), POSIX::FLT_DIG(), POSIX::EXIT_FAILURE(), POSIX::EINTR(), POSIX::O_RDWR()
+----
+lstat('/'); my $n = (lstat _)[3] > 0 ? 1 : 0; stat('/'); $n . '|' . (eval { my @l = lstat _; 1 } ? 'ok' : $@ =~ s/ at .*//sr)
+----
+my $f = 'exifx_io_test.txt'; open(my $o, '>', $f); print $o 'text'; close $o; my @r = (-e $f && -s _, -f -r -s $f, -d -e $f ? 1 : 0, (stat _)[7]); unlink $f; push @r, -e _ ? 'cached' : 'gone', -e $f ? 'there' : 'gone', -e _ ? 'cached' : 'gone'; join '|', map { $_ // 'undef' } @r
+----
+use Digest::SHA qw(sha1_hex sha224_hex sha384_base64 hmac_sha256_hex); join '|', sha1_hex('abc'), sha1_hex('a' x 64), sha1_hex('b' x 119), sha224_hex('abc'), sha384_base64(''), hmac_sha256_hex('data', 'key'), Digest::SHA->new(256)->add('a', 'bc')->hexdigest, Digest::SHA->new('SHA-1')->add('abc')->b64digest
+----
+use Digest::MD5; my $c = Digest::MD5->new; $c->add('ab', 'c'); my $h = $c->hexdigest; open(my $fh, '<', \'abc'); join '|', $h, $c->hexdigest, Digest::MD5->new->addfile($fh)->b64digest
+----
+use Text::ParseWords; join '|', map { $_ // 'undef' } quotewords(',', 0, q{a,"b,c",'d e',f\\,g,,"h""i"}), 'x', quotewords('\s+', 1, q{one "two three" fo\\ ur}), 'y', parse_line(',', 'delimiters', 'a,b;c')
+----
+use File::Spec; join '|', File::Spec->catpath('', '/a/b', 'c'), File::Spec->catpath('', '', 'c'), File::Spec->abs2rel('/a/b/c', '/a/d'), File::Spec->abs2rel('/a', '/a'), File::Spec->no_upwards('.', '..', 'a'), scalar(File::Spec->path) > 0 ? 1 : 0, File::Spec->join('a', 'b', 'c')
+----
+use MIME::Base64 qw(encode_base64url decode_base64url encoded_base64_length); join '|', encode_base64url("\xfb\xff\xfe"), unpack('H*', decode_base64url('-__-')), encoded_base64_length('abc')
+----
+use MIME::QuotedPrint; my $t = "caf\xe9 = \t\n" . 'x' x 90 . "\nend"; my $q = encode_qp($t); $q . '|' . (decode_qp($q) eq $t ? 'same' : 'other')
+----
+use Math::Trig ':great_circle', ':pi', 'deg2rad', 'rad2deg', 'cot', 'acosh'; join '|', map { sprintf '%.6f', $_ } great_circle_bearing(0.1, 0.2, 0.3, 0.9), great_circle_distance(0.1, 0.2, 0.3, 0.9), great_circle_midpoint(0.1, 0.2, 0.3, 0.9), great_circle_destination(0.1, 0.2, 0.3, 0.9), cot(1), acosh(2), pi4, pip4
+----
+use Symbol; join '|', qualify('x'), qualify('x', 'Foo'), qualify('STDIN', 'Foo'), qualify('Foo::x', 'Bar'), ref(qualify_to_ref('x')), ref(gensym)
+----
+use List::Util qw(reductions); join '|', reductions { $a + $b } 1 .. 5
+----
+use Encode qw(find_encoding resolve_alias); join '|', find_encoding('UTF-8')->name, find_encoding('latin1')->name, defined find_encoding('nosuch') ? 1 : 0, unpack('H*', find_encoding('UTF-16BE')->encode('ab'))
+----
+use Text::ParseWords; join '|', map { $_ // 'undef' } quotewords(',', 1, q{a,'b,c', "d""e\\"f" ,}), 'x', quotewords(',', 0, 'a,"b'), 'y', shellwords(q{a 'b c' d\\ e}), 'z', map { "@$_" } nested_quotewords(':', 0, 'a:b', 'c:"d:e"')

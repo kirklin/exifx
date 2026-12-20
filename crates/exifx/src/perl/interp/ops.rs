@@ -504,7 +504,7 @@ impl Interp<'_> {
         let test = |p: &mut Self, e: &Expr| -> R<bool> {
             let v = p.scalar(e)?;
             Ok(match e {
-                Expr::Const(n) if is_number(n) => symtab::glob(b"main::.").get().num_eq(n),
+                Expr::Const(n) if is_number(n) => p.line_number().num_eq(n),
                 _ => v.truthy(),
             })
         };
@@ -529,6 +529,9 @@ impl Interp<'_> {
         match s {
             Special::Errno => return io::errno(),
             Special::ErrnoNumber => return Sv::Int(io::errno_number()),
+            Special::InEval => return Sv::Int(self.is_in_eval().into()),
+            Special::LineNumber => return self.line_number(),
+            Special::Phase => return Sv::str(if self.active.is_empty() { "RUN" } else { "START" }),
             _ => {}
         }
         let Some(m) = &self.matched else { return Sv::Undef };
@@ -541,8 +544,18 @@ impl Interp<'_> {
                 let last = m.spans.iter().skip(1).rev().find_map(|s| *s);
                 last.map(|(a, b)| m.text.slice(a..b)).into()
             }
+            Special::LastClosed => match m.last_closed {
+                0 => Sv::Undef,
+                n => self.group(n),
+            },
             Special::Errno | Special::ErrnoNumber => Sv::Undef,
+            Special::InEval | Special::Phase | Special::LineNumber => Sv::Undef,
         }
+    }
+
+    /// Value of `$.`: that of the last file handle that was read, or what has been assigned
+    pub(super) fn line_number(&self) -> Sv {
+        io::last_read().map_or_else(|| symtab::glob(b"main::.").get(), |h| Sv::Int(h.line()))
     }
 
     /// Value of `$1`...

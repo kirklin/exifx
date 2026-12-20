@@ -964,6 +964,9 @@ fn load_table(name: &str) -> Option<Table> {
         let loaded = if known { defined_in(name, "ExifTool.pm") } else { package_hash(name).is_some() };
         if !loaded {
             // load the module for this table
+            if !is_loaded(module) {
+                crate::perl::eval::next_eval(); // (ExifTool evaluates "require $module")
+            }
             require(module);
             // load additional modules if required
             if module == "Image::ExifTool::XMP" && (!known || defined_in(name, "XMP2.pl")) {

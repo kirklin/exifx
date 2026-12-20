@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lists, and the functions that work on them.
 
+use super::jumps::Active;
 use super::messages::Culprit;
 use super::{same, Ctl, Interp, Out, Place, Saved, Want, R};
 use crate::perl::ast::*;
@@ -98,6 +99,11 @@ impl Interp<'_> {
             Expr::Ref(x) => match &**x {
                 Expr::List(l) if l.len() == 1 && matches!(l[0], Expr::Array(_)) => {
                     // `\(@x)`: a reference to each item
+                    let mut items = Vec::new();
+                    self.list(x, &mut items)?;
+                    out.extend(items.into_iter().map(Sv::new_ref));
+                }
+                Expr::Call(_) | Expr::Method(_) => {
                     let mut items = Vec::new();
                     self.list(x, &mut items)?;
                     out.extend(items.into_iter().map(Sv::new_ref));
@@ -437,12 +443,13 @@ impl Interp<'_> {
             self.saved.push(Saved::Scalar(g.clone(), old));
         }
         let matched = self.matched.clone();
-        let r = self.merge_sort(items, &mut |p, x, y| {
+        let mut order = |p: &mut Self, x: &Sv, y: &Sv| {
             *a.borrow_mut() = x.clone();
             *b.borrow_mut() = y.clone();
             let v = compare(p)?;
             Ok(num::cmp(&v, &Sv::Int(0)).unwrap_or(Ordering::Equal))
-        });
+        };
+        let r = self.within(Active::Sort, |p| p.merge_sort(items, &mut order));
         self.matched = matched;
         self.restore(mark);
         r

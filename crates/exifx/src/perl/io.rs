@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// What a file handle is connected to.
 enum Stream {
@@ -46,8 +46,10 @@ pub struct FileHandle {
 thread_local! {
     /// `$!`
     static ERRNO: RefCell<(i32, String)> = const { RefCell::new((0, String::new())) };
-    /// Name of the last file handle that was read, and its line number, for messages.
-    static LAST_READ: RefCell<Option<(PStr, i64)>> = const { RefCell::new(None) };
+    /// The last file handle that was read, and its name for messages.
+    static LAST_READ: RefCell<Option<(PStr, Weak<FileHandle>)>> = const { RefCell::new(None) };
+    /// Is there a file handle in a variable?
+    static SCOPED: Cell<bool> = const { Cell::new(false) };
     /// What the program does before it ends (`END`).
     static AT_EXIT: Cell<Option<fn()>> = const { Cell::new(None) };
 }
@@ -73,12 +75,35 @@ pub fn errno_number() -> i64 {
     ERRNO.with_borrow(|e| e.0.into())
 }
 
+/// Has a file handle been stored in a variable, so that the file is closed when the variable is gone?
+pub fn has_scoped_handles() -> bool {
+    SCOPED.get()
+}
+
+/// Remember that a file handle is stored in a variable.
+pub fn add_scoped_handle() {
+    SCOPED.set(true);
+}
+
+/// The file handle that was read last, if it still exists.
+pub fn last_read() -> Option<Rc<FileHandle>> {
+    LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| l.1.upgrade()))
+}
+
+/// Remember that a file handle was read.
+pub fn set_last_read(g: &Glob, h: &Rc<FileHandle>) {
+    let name = g.name.strip_prefix(b"main::").unwrap_or(&g.name);
+    let name: PStr = match name.windows(2).rposition(|w| w == b"::") {
+        Some(i) => name[i + 2..].into(),
+        None => name.into(),
+    };
+    LAST_READ.set(Some((name, Rc::downgrade(h))));
+}
+
 /// Position in the file that was read last: ", <FH> line 5". Perl adds it to messages.
 pub fn last_line_read() -> Vec<u8> {
-    LAST_READ.with_borrow(|l| match l {
-        Some((name, line)) if *line > 0 => {
-            [b", <", &name[..], format!("> line {line}").as_bytes()].concat()
-        }
+    LAST_READ.with_borrow(|l| match l.as_ref().and_then(|(name, h)| Some((name, h.upgrade()?.line()))) {
+        Some((name, line)) if line > 0 => [b", <", &name[..], format!("> line {line}").as_bytes()].concat(),
         _ => Vec::new(),
     })
 }
@@ -86,6 +111,24 @@ pub fn last_line_read() -> Vec<u8> {
 /// Turn a result into a Perl boolean, setting `$!` if there is an error.
 fn succeeded<T>(r: io::Result<T>) -> Option<T> {
     r.inspect_err(set_error).ok()
+}
+
+/// The end of a process is awaited even if nobody closes its handle.
+impl Drop for FileHandle {
+    fn drop(&mut self) {
+        // (this doesn't change `$?`)
+        match std::mem::replace(self.stream.get_mut(), Stream::Closed) {
+            Stream::PipeTo(mut child, input) => {
+                drop(input);
+                let _ = child.wait();
+            }
+            Stream::PipeFrom(mut child, output) => {
+                drop(output);
+                let _ = child.wait();
+            }
+            _ => {}
+        }
+    }
 }
 
 impl FileHandle {
@@ -230,10 +273,14 @@ impl FileHandle {
         self.line.get()
     }
 
+    /// `$. = $n`
+    pub fn set_line(&self, line: i64) {
+        self.line.set(line);
+    }
+
     /// `close`
     pub fn close(&self) -> bool {
         self.line.set(0);
-        LAST_READ.set(None);
         match std::mem::replace(&mut *self.stream.borrow_mut(), Stream::Closed) {
             Stream::Closed => false,
             Stream::PipeFrom(mut child, r) => {
@@ -402,6 +449,72 @@ impl FileHandle {
         }
     }
 
+    /// `telldir`
+    pub fn entry_position(&self) -> Option<i64> {
+        match &*self.stream.borrow() {
+            Stream::Dir { pos, .. } => i64::try_from(*pos).ok(),
+            _ => None,
+        }
+    }
+
+    /// `seekdir`, or `rewinddir` for the first entry
+    pub fn seek_entry(&self, to: i64) -> bool {
+        match &mut *self.stream.borrow_mut() {
+            Stream::Dir { pos, .. } => {
+                *pos = usize::try_from(to).unwrap_or(0);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `truncate`
+    pub fn set_len(&self, len: u64) -> io::Result<()> {
+        match &*self.stream.borrow() {
+            Stream::Reader(r) => r.get_ref().set_len(len),
+            Stream::Writer(f) => f.set_len(len),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    /// `flock` with the constants `LOCK_SH` (1), `LOCK_EX` (2), `LOCK_NB` (4) and `LOCK_UN` (8)
+    pub fn lock(&self, how: i64) -> bool {
+        let stream = self.stream.borrow();
+        let file = match &*stream {
+            Stream::Reader(r) => r.get_ref(),
+            Stream::Writer(f) => f,
+            _ => return false,
+        };
+        let or_wait = |r: Result<(), std::fs::TryLockError>| r.map_err(io::Error::from);
+        succeeded(match how {
+            1 => file.lock_shared(),
+            2 => file.lock(),
+            5 => or_wait(file.try_lock_shared()),
+            6 => or_wait(file.try_lock()),
+            _ if how & 8 != 0 => file.unlock(),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        })
+        .is_some()
+    }
+
+    /// `sysopen`
+    pub fn open_with_flags(name: &[u8], flags: i32, mode: u32) -> Option<Rc<FileHandle>> {
+        let constants = super::system::file_constants()[0];
+        let has = |name: &str| constants.iter().any(|c| c.0 == name && c.1 != 0 && flags & c.1 == c.1);
+        let both = has("O_RDWR");
+        let write = both || has("O_WRONLY");
+        let mut o = std::fs::OpenOptions::new();
+        o.read(both || !write).write(write).append(has("O_APPEND"));
+        o.truncate(write && has("O_TRUNC")).create(write && has("O_CREAT"));
+        o.create_new(write && has("O_CREAT") && has("O_EXCL"));
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
+        #[cfg(not(unix))]
+        let _ = mode;
+        let f = succeeded(o.open(path(name)))?;
+        Some(FileHandle::new(if both || !write { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) }))
+    }
+
     /// Information about an open file, for `stat` and file tests.
     pub fn metadata(&self) -> Option<std::fs::Metadata> {
         match &*self.stream.borrow() {
@@ -463,15 +576,9 @@ pub fn read_line(g: &Glob) -> Option<PStr> {
         Some(Sv::Ref(r)) => h.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty()),
         sep => h.read_until(sep.map(|s| s.to_pstr()).as_deref()),
     };
-    if line.is_some() {
-        symtab::glob(b"main::.").set(h.line());
-        let name = g.name.strip_prefix(b"main::").unwrap_or(&g.name);
-        let name: PStr = match name.windows(2).rposition(|w| w == b"::") {
-            Some(i) => name[i + 2..].into(),
-            None => name.into(),
-        };
-        LAST_READ.set(Some((name, h.line())));
-    }
+    set_last_read(g, &h);
+    // (the variable keeps this value when the handle doesn't exist any more)
+    symtab::glob(b"main::.").set(h.line());
     line
 }
 
@@ -501,6 +608,7 @@ fn command(args: &[Sv]) -> Command {
         [first, rest @ ..] => {
             let mut c = Command::new(path(&first.to_pstr()));
             c.args(rest.iter().map(|a| path(&a.to_pstr())));
+            super::objects::pass_env(&mut c);
             c
         }
         [] => Command::new(""),
@@ -774,7 +882,7 @@ mod tests {
         let g = symtab::glob(b"main::TESTFH");
         g.set_io(FileHandle::open("<", &[text]));
         assert_eq!(read_line(&g).unwrap(), "one\n");
-        assert_eq!(symtab::glob(b"main::.").get().to_int(), 1);
+        assert_eq!(last_read().map(|h| h.line()), Some(1));
         assert_eq!(read_line(&g).unwrap(), "two\n");
         let h = g.io().unwrap();
         assert!(!h.at_end());

@@ -15,7 +15,9 @@ use std::rc::Rc;
 impl Parser<'_> {
     /// Statements up to the end of the source, or to a closing brace.
     pub(super) fn statements(&mut self, to_end: bool) -> Result<Block> {
+        let first_slot = self.unit().slots;
         let mut stmts = Vec::new();
+        let mut labels = Vec::new();
         loop {
             self.skip_pod();
             if self.eof() {
@@ -40,6 +42,7 @@ impl Parser<'_> {
             self.forget_line();
             let is_our = self.word() == b"our";
             let stmt = self.statement()?;
+            labels.extend(self.labels.drain(..).map(|l| (l, stmts.len())));
             self.introduce();
             if !matches!(stmt.op, StmtOp::Nop) {
                 stmts.push((stmt, is_our));
@@ -52,7 +55,9 @@ impl Parser<'_> {
                 self.check_unused(s);
             }
         }
-        Ok(Block { stmts: stmts.into_iter().map(|(s, _)| s).collect() })
+        let labels = (!labels.is_empty()).then(|| labels.into());
+        let slots = first_slot..self.unit().slots;
+        Ok(Block { stmts: stmts.into_iter().map(|(s, _)| s).collect(), labels, slots })
     }
 
     /// `{ ... }`
@@ -106,7 +111,10 @@ impl Parser<'_> {
             if is_label {
                 self.pos = colon + 1;
                 self.skip_pod();
-                return self.labeled(Some(word.into()));
+                let label = PStr::from(word);
+                let stmt = self.labeled(Some(label.clone()))?;
+                self.labels.push(label);
+                return Ok(stmt);
             }
             if !self.arrow_follows(end) && !self.src[end..].starts_with(b"::") {
                 if let Some(op) = self.compound(&word, None)? {
@@ -185,12 +193,12 @@ impl Parser<'_> {
             b"while" | b"until" => {
                 let post = matches!(e, Expr::Do(_));
                 let cond = loop_condition(cond, word == b"until");
-                let body = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+                let body = Block::new(line, StmtOp::Expr(e));
                 self.check_last(&body);
                 StmtOp::Loop(Box::new(Loop { label: None, init: None, cond: Some(cond), step: None, body, cont: None, post }))
             }
             _ => {
-                let body = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+                let body = Block::new(line, StmtOp::Expr(e));
                 self.check_last(&body);
                 let var = LoopVar::Pkg(symtab::topic());
                 StmtOp::Foreach(Box::new(Foreach { label: None, var, list: cond, body, cont: None }))
@@ -570,7 +578,7 @@ impl Parser<'_> {
             self.units.pop();
             return Ok(values);
         }
-        let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+        let block = Block::new(line, StmtOp::Expr(e));
         let body = self.finish_unit(block, "BEGIN".into(), None);
         let unit = self.units.len() - 1;
         let captured = body.captures.iter().map(|(outer, _)| self.early_variable(unit, *outer, None)).collect();
@@ -643,7 +651,7 @@ impl Parser<'_> {
         let file = module.replace("::", "/") + ".pm";
         let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(&file))]);
         let line = self.here();
-        let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(require) }] };
+        let block = Block::new(line, StmtOp::Expr(require));
         let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
         let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
         match &mut self.run_early {

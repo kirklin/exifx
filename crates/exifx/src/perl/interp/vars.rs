@@ -9,7 +9,7 @@ use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::num::to_iv;
-use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use crate::perl::{io, members, objects, parser, pstr, system, time, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -34,10 +34,17 @@ pub(in crate::perl) enum Place {
     Glob(Rc<Glob>),
     /// `$!`
     Errno,
+    /// `$|`, `$^W` or `$?`, which can't have any value, or `$.`, which belongs to a file
+    Magic(Rc<Glob>),
     /// A value that isn't a variable.
     Temp(Sv),
     /// A constant. (It has a position for `m//g` like a variable.)
     Const(Sv),
+}
+
+/// Is this one of the special variables that change what is assigned to them?
+fn is_magic(g: &Glob) -> bool {
+    matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?")
 }
 
 impl Place {
@@ -187,6 +194,22 @@ impl Interp<'_> {
                     }
                 }
                 Sv::hash(h)
+            }
+            Hash::AllGroups => {
+                let mut h = Hv::new();
+                if let Some(m) = &self.matched {
+                    let span = |g: &u16| m.spans.get(usize::from(*g)).copied().flatten();
+                    let text = |g: &u16| span(g).map(|(a, b)| m.text.slice(a..b));
+                    for (name, groups) in m.regex.iter().flat_map(|r| r.names()) {
+                        h.insert(name.clone(), Sv::list(groups.iter().map(|g| text(g).into()).collect()));
+                    }
+                }
+                Sv::hash(h)
+            }
+            Hash::Errors => {
+                let now = io::errno_number();
+                let value = |n: i32| Sv::Int(if i64::from(n) == now { now } else { 0 });
+                Sv::hash(system::error_numbers().iter().map(|&(name, n)| (name.into(), value(n))).collect())
             }
         }))
     }
@@ -340,7 +363,12 @@ impl Interp<'_> {
 
     /// `$x{k}`
     pub(super) fn key(&mut self, h: &Hash, k: &Expr) -> R<Sv> {
+        let is_errors = matches!(h, Hash::Errors);
         let Some(h) = self.hash(h, true)? else { return Ok(Sv::Undef) };
+        if is_errors {
+            let name = self.key_value(k)?;
+            return Ok(if self.hash_exists(&h, &name) { self.hash_get(&h, &name) } else { Sv::str("") });
+        }
         if let Expr::Const(Sv::Str(k)) = k {
             return Ok(self.hash_get(&h, k));
         }
@@ -392,7 +420,7 @@ impl Interp<'_> {
         match h {
             Sv::Hash(h) => {
                 if k == "TZ" && objects::is_env(h) {
-                    crate::perl::time::set_tz(&v.to_text());
+                    time::set_tz(&v.to_text());
                 }
                 h.borrow_mut().insert(k, v);
             }
@@ -409,7 +437,12 @@ impl Interp<'_> {
 
     pub(super) fn hash_delete(&mut self, h: &Sv, k: &PStr) -> Sv {
         match h {
-            Sv::Hash(h) => h.borrow_mut().shift_remove(k).unwrap_or_default(),
+            Sv::Hash(h) => {
+                if k == "TZ" && objects::is_env(h) {
+                    time::forget_tz();
+                }
+                h.borrow_mut().shift_remove(k).unwrap_or_default()
+            }
             Sv::Et => members::delete(self.et, k),
             Sv::EtPart(p) => members::part_delete(self.et, p, k),
             Sv::EtObj(o) => self.with_object(o, |et| members::delete(et, k)),
@@ -500,8 +533,10 @@ impl Interp<'_> {
                 Place::Cell(self.cell(*s))
             }
             Expr::Topic => Place::Cell(symtab::topic().scalar()),
+            Expr::Pkg(g) if is_magic(g) => Place::Magic(g.clone()),
             Expr::Pkg(g) => Place::Cell(g.scalar()),
             Expr::Special(Special::Errno) => Place::Errno,
+            Expr::Special(Special::LineNumber) => Place::Magic(symtab::glob(b"main::.")),
             Expr::Deref(e, strict) => Place::Cell(self.deref_scalar(e, *strict, true)?),
             Expr::Index(b) => {
                 let Some(a) = self.array(&b.0, true)? else { return Ok(Place::Temp(Sv::Undef)) };
@@ -617,7 +652,9 @@ impl Interp<'_> {
             }
             Place::Pos(p) => self.position(p)?.into(),
             Place::Glob(g) => Sv::Glob(g.clone()),
-            Place::Errno => crate::perl::io::errno(),
+            Place::Errno => io::errno(),
+            Place::Magic(g) if g.name == "main::." => self.line_number(),
+            Place::Magic(g) => g.get(),
             Place::Temp(v) | Place::Const(v) => v.clone(),
         })
     }
@@ -671,10 +708,46 @@ impl Interp<'_> {
             }
             Place::Pos(p) => self.set_position(p, &v)?,
             Place::Glob(g) => self.assign_glob(g, &v)?,
-            Place::Errno => crate::perl::io::set_errno(to_iv(&v) as i32),
+            Place::Errno => io::set_errno(to_iv(&v) as i32),
+            Place::Magic(g) if g.name == "main::?" => g.set(match to_iv(&v) {
+                -1 => -1,
+                n => n & 0xffff,
+            }),
+            Place::Magic(g) if g.name == "main::." => {
+                if let Some(h) = io::last_read() {
+                    h.set_line(to_iv(&v));
+                }
+                g.set(v);
+            }
+            Place::Magic(g) => g.set(i64::from(to_iv(&v) != 0)),
             Place::Temp(_) | Place::Const(..) => return Err(self.die("Modification of a read-only value attempted")),
         }
         Ok(())
+    }
+
+    /// `*x{THING}`: a reference to one of the things with this name, or the name itself
+    pub(super) fn glob_part(&mut self, glob: &Expr, part: &Expr) -> R<Sv> {
+        let Sv::Glob(g) = self.scalar(glob)? else { return Ok(Sv::Undef) };
+        let part = self.key_value(part)?;
+        let (package, name) = match g.name.windows(2).rposition(|w| w == b"::") {
+            Some(i) => (&g.name[..i], &g.name[i + 2..]),
+            None => (&b"main"[..], &g.name[..]),
+        };
+        Ok(match &part[..] {
+            b"SCALAR" => Sv::Ref(g.scalar()),
+            b"ARRAY" => g.used_array().map_or(Sv::Undef, Sv::Array),
+            b"HASH" => g.used_hash().unwrap_or_default(),
+            b"CODE" if g.is_sub_declared() => Sv::Code(g.code()),
+            b"GLOB" => Sv::new_ref(Sv::Glob(g)),
+            b"IO" | b"FILEHANDLE" if io::stream(&g).is_some() => {
+                let v = Sv::new_ref(Sv::Glob(g));
+                objects::bless(&v, "IO::File".into());
+                v
+            }
+            b"NAME" => name.into(),
+            b"PACKAGE" => package.into(),
+            _ => Sv::Undef,
+        })
     }
 
     /// `*x = ...`
@@ -725,6 +798,12 @@ impl Interp<'_> {
             Expr::Local(x) if parser::is_container(x) => {
                 self.localize(x)?;
                 self.make_ref(x)?
+            }
+            // (these return a list, and this is the last item)
+            Expr::Call(_) | Expr::Method(_) => {
+                let mut items = Vec::new();
+                self.list(e, &mut items)?;
+                Sv::new_ref(items.pop().unwrap_or_default())
             }
             Expr::Func(Func::Substr | Func::Pos, _) => Sv::new_ref(self.scalar(e)?),
             Expr::Glob(g) => Sv::new_ref(Sv::Glob(g.clone())),

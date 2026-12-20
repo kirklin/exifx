@@ -606,11 +606,13 @@ impl Parser<'_> {
             0 => !self.eof(),
             b')' | b']' | b'}' | b';' | b',' | b':' | b'?' | b'=' | b'|' | b'^' | b'>' => false,
             b'*' => is_word_start(next) || matches!(next, b'{' | b'$'),
-            b'%' => is_word_start(next) || matches!(next, b'{' | b'$' | b':' | b'^' | b'+' | b'-'),
+            b'%' => is_word_start(next) || matches!(next, b'{' | b'$' | b':' | b'^' | b'+' | b'-' | b'!'),
             b'&' => is_word_start(next) || matches!(next, b'{' | b'$' | b':'),
             b'.' => next.is_ascii_digit(),
             b'<' => next != b'=' && (next == b'<' || self.rest().contains(&b'>')),
             b'!' => next != b'=' && next != b'~',
+            // (`shift->{x}`)
+            b'-' => next != b'>',
             c if is_word_start(c) => {
                 let w = self.word();
                 !is_operator_word(w) || self.arrow_follows(self.pos + w.len())
@@ -749,7 +751,11 @@ impl Parser<'_> {
             b'@' => return self.at_sign(),
             b'%' => return self.percent(),
             b'&' if self.peek_at(1) != b'&' => self.ampersand()?,
-            b'*' => self.star()?,
+            b'*' => {
+                let e = self.star()?;
+                let is_part = matches!(e, Expr::GlobPart(_));
+                return self.subscripts(e, is_part);
+            }
             b'(' => return self.parentheses(),
             b'[' => {
                 self.pos += 1;
@@ -903,7 +909,7 @@ impl Parser<'_> {
             return Ok(Some(Ident::Name(self.src.slice(self.pos - 2..self.pos))));
         }
         let special: &[u8] = match sigil {
-            Sigil::Scalar => b"&`'+!@/\\,;.0|\"<>()[]:?-=~%$",
+            Sigil::Scalar => b"&`'+!@/\\,;.0|\"<>()[]:?-=~%$^",
             Sigil::Array => b"-+",
             Sigil::Hash => b"+-!",
         };
@@ -1273,11 +1279,18 @@ impl Parser<'_> {
     /// `*foo` or `*{...}`
     fn star(&mut self) -> Result<Expr> {
         self.pos += 1;
-        Ok(match self.ident(Sigil::Scalar)? {
+        let glob = match self.ident(Sigil::Scalar)? {
             Some(Ident::Name(n) | Ident::Closed(n)) => Expr::Glob(self.handle(&n)),
             Some(Ident::Code(e) | Ident::Element(e)) => Expr::GlobDeref(Box::new(e), self.strict.refs),
             None => return Err(self.syntax_error()),
-        })
+        };
+        if self.next_char(self.pos) != b'{' {
+            return Ok(glob);
+        }
+        self.skip();
+        self.pos += 1;
+        let part = self.key(true)?;
+        Ok(Expr::GlobPart(Box::new((glob, part))))
     }
 
     /// Subscripts and method calls after an operand. The arrow is optional between subscripts.
@@ -1654,25 +1667,9 @@ impl Parser<'_> {
                 let value = if self.at_term() { Some(Box::new(self.comma_expr()?)) } else { None };
                 Expr::Return(value)
             }
-            b"next" | b"last" | b"redo" => {
-                let jump = match word {
-                    b"next" => Jump::Next,
-                    b"last" => Jump::Last,
-                    _ => Jump::Redo,
-                };
-                self.skip();
-                let label = self.word();
-                let label = (!label.is_empty() && !is_operator_word(label)).then(|| PStr::from(label));
-                self.pos += label.as_ref().map_or(0, |l| l.len());
-                if label.is_none() && self.at_term() {
-                    // (labels that are calculated aren't supported)
-                    return match self.assign_expr()? {
-                        Expr::Const(v) => Ok(Some(Expr::Jump(jump, Some(v.to_pstr())))),
-                        _ => Err(self.syntax_error()),
-                    };
-                }
-                Expr::Jump(jump, label)
-            }
+            b"next" => self.jump(Jump::Next)?,
+            b"last" => self.jump(Jump::Last)?,
+            b"redo" => self.jump(Jump::Redo)?,
             b"wantarray" => {
                 self.empty_parentheses()?;
                 Expr::WantArray
@@ -1695,7 +1692,7 @@ impl Parser<'_> {
             b"goto" => {
                 self.skip();
                 if self.peek() != b'&' {
-                    return Err(self.fatal("goto LABEL is not supported"));
+                    return self.jump(Jump::Goto).map(Some);
                 }
                 // calling the subroutine and returning its value has the same effect
                 let mut call = self.ampersand()?;
@@ -1711,6 +1708,22 @@ impl Parser<'_> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The label after `next` etc., which may be calculated.
+    fn jump(&mut self, jump: Jump) -> Result<Expr> {
+        self.skip();
+        let word = self.word();
+        let label = if !word.is_empty() && !is_operator_word(word) {
+            let label = PStr::from(word);
+            self.pos += label.len();
+            Some(Expr::Const(Sv::Str(label)))
+        } else if self.at_term() {
+            Some(self.assign_expr()?)
+        } else {
+            None
+        };
+        Ok(Expr::Jump(jump, label.map(Box::new)))
     }
 
     /// Skip `()`.
@@ -1993,8 +2006,12 @@ impl Parser<'_> {
             }
             FuncKind::None => Vec::new(),
             FuncKind::Unary | FuncKind::Topic => {
-                // (shift and pop may be followed by the operator //)
-                let defined_or = matches!(f, Func::Shift | Func::Pop) && self.rest().starts_with(b"//");
+                // (these may be followed by the operator //)
+                let is_short = matches!(
+                    f,
+                    Func::Shift | Func::Pop | Func::Pos | Func::Readline | Func::Readlink | Func::Umask | Func::Undef
+                );
+                let defined_or = is_short && self.rest().starts_with(b"//");
                 if !defined_or && self.at_term() {
                     if matches!(f, Func::Defined | Func::Exists) {
                         self.sub_argument(false)?
@@ -2019,7 +2036,8 @@ impl Parser<'_> {
         match f {
             Func::Open | Func::Close | Func::Opendir | Func::Readdir | Func::Closedir | Func::Binmode | Func::Eof
             | Func::Fileno | Func::Seek | Func::Tell | Func::Read | Func::Readline | Func::Truncate
-            | Func::Select | Func::Stat | Func::Lstat => {
+            | Func::Select | Func::Stat | Func::Lstat | Func::Sysopen | Func::Sysread | Func::Syswrite
+            | Func::Sysseek | Func::Getc | Func::Flock | Func::Rewinddir | Func::Telldir | Func::Seekdir => {
                 if let Some(a) = args.first_mut() {
                     self.handle_name(a);
                 }

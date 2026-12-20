@@ -8,7 +8,7 @@
 //! `%Image::ExifTool::UserDefined::xmpStruct`) are looked up when they are needed.
 
 use super::{filetype, globals, shortcuts, table, ExifTool};
-use crate::perl::eval::{self, package_hash, Vars};
+use crate::perl::eval::{self, package_hash};
 use crate::perl::{symtab, HashRef, PStr, Sv};
 
 /// Load a configuration file, and use everything that it defines from now on. If there is an
@@ -17,10 +17,7 @@ pub fn load(et: &mut ExifTool, file: &PStr) -> Result<(), PStr> {
     let inc = symtab::glob(b"main::INC").array();
     inc.borrow_mut().insert(0, ".".into()); // look in current directory first
     share_definitions();
-    let mut vars = Vars::new();
-    vars.set("file", file);
-    let require = eval::compile_cached(&"require $file".into());
-    let result = require.and_then(|code| without_warnings(|| eval::run(et, &code, &mut vars)));
+    let result = without_warnings(|| eval::load_file(et, file));
     inc.borrow_mut().remove(0);
     use_definitions();
     // (the message ends with the position in ExifTool.pm)

@@ -214,6 +214,8 @@ pub struct Parser<'a> {
     run_early: Option<&'a mut RunEarly<'a>>,
     /// Words without a meaning, and the lines of their statements (0 if it isn't complete).
     barewords: Vec<(PStr, u32)>,
+    /// Labels of the statement that has just been read.
+    labels: Vec<PStr>,
     limit: super::stack::Limit,
 }
 
@@ -257,6 +259,7 @@ impl<'a> Source<'a> {
             evals: false,
             run_early: self.run_early,
             barewords: Vec::new(),
+            labels: Vec::new(),
             limit: super::stack::Limit::new(),
         }
     }
@@ -595,6 +598,14 @@ impl Parser<'_> {
             b"'" => return Expr::Special(Special::After),
             b"+" => return Expr::Special(Special::LastGroup),
             b"!" => return Expr::Special(Special::Errno),
+            b"^N" => return Expr::Special(Special::LastClosed),
+            b"^S" => return Expr::Special(Special::InEval),
+            b"." => return Expr::Special(Special::LineNumber),
+            b"^E" if !cfg!(windows) => return Expr::Special(Special::Errno),
+            b"^PREMATCH" => return Expr::Special(Special::Before),
+            b"^MATCH" => return Expr::Special(Special::Match),
+            b"^POSTMATCH" => return Expr::Special(Special::After),
+            b"^GLOBAL_PHASE" => return Expr::Special(Special::Phase),
             [b'1'..=b'9', ..] => {
                 let n = std::str::from_utf8(name).ok().and_then(|s| s.parse().ok());
                 return Expr::Group(n.unwrap_or(usize::MAX));
@@ -624,8 +635,11 @@ impl Parser<'_> {
 
     /// The hash of `%name` and `$name{key}`.
     fn hash(&mut self, name: &[u8]) -> Hash {
-        if name == b"+" {
-            return Hash::Groups;
+        match name {
+            b"+" => return Hash::Groups,
+            b"-" => return Hash::AllGroups,
+            b"!" => return Hash::Errors,
+            _ => {}
         }
         match self.variable(Sigil::Hash, name) {
             Var::Slot(s) => Hash::Lex(s),
@@ -699,7 +713,7 @@ fn with_sigil(sigil: Sigil, name: &[u8]) -> PStr {
 /// The full name if a name contains a package, or if it always belongs to `main`.
 fn qualified(name: &[u8]) -> Option<PStr> {
     let start = match name.first() {
-        Some(c) if c.is_ascii_alphabetic() || *c == b'_' || *c == b':' => name,
+        Some(c) if c.is_ascii_alphabetic() || *c == b'_' || *c == b':' && name.len() > 1 => name,
         // special variables
         _ => return Some([b"main::", name].concat().into()),
     };

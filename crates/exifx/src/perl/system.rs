@@ -48,11 +48,96 @@ pub fn times() -> (f64, f64) {
     sys::times()
 }
 
+/// `$<`, `$>`, `$(` and `$)`: the real and effective user, and the same for the group with all groups of
+/// the user.
+pub fn identity() -> [Sv; 4] {
+    sys::identity()
+}
+
+/// `umask`: set the access rights that new files don't get, or only return them.
+pub fn umask(new: Option<i64>) -> i64 {
+    sys::umask(new)
+}
+
+/// `chown`
+pub fn change_owner(p: &Path, user: i64, group: i64) -> std::io::Result<()> {
+    sys::change_owner(p, user, group)
+}
+
+/// `kill`: send a signal to a process, or to a group of processes if its number is negative.
+pub fn send_signal(process: i64, signal: i32) -> std::io::Result<()> {
+    sys::send_signal(process, signal)
+}
+
+/// Number of a signal: `TERM` or `SIGTERM`.
+pub fn signal_number(name: &str) -> Option<i32> {
+    let name = name.strip_prefix("SIG").unwrap_or(name);
+    sys::SIGNALS.iter().find(|s| s.0 == name).map(|s| s.1)
+}
+
+/// The numbers of errors (`$!`) by the names that the module Errno has for them.
+pub fn error_numbers() -> &'static [(&'static str, i32)] {
+    sys::ERRORS
+}
+
+/// Constants of the module Fcntl: those that are always exported, and those that must be requested.
+pub fn file_constants() -> [&'static [(&'static str, i32)]; 2] {
+    [sys::OPEN_FLAGS, sys::FILE_MODES]
+}
+
 #[cfg(unix)]
 mod sys {
     use super::{Access, Sv, UserKey};
     use std::ffi::{c_char, CStr, CString};
+    use std::io;
     use std::path::Path;
+
+    /// Constants of the C library with their names.
+    macro_rules! constants {
+        ($($name:ident)*) => {
+            &[$((stringify!($name), libc::$name as i32)),*]
+        };
+    }
+
+    pub static ERRORS: &[(&str, i32)] = constants! {
+        E2BIG EACCES EADDRINUSE EADDRNOTAVAIL EAFNOSUPPORT EAGAIN EALREADY EBADF EBADMSG EBUSY ECANCELED ECHILD
+        ECONNABORTED ECONNREFUSED ECONNRESET EDEADLK EDESTADDRREQ EDOM EDQUOT EEXIST EFAULT EFBIG EHOSTDOWN
+        EHOSTUNREACH EIDRM EILSEQ EINPROGRESS EINTR EINVAL EIO EISCONN EISDIR ELOOP EMFILE EMLINK EMSGSIZE
+        EMULTIHOP ENAMETOOLONG ENETDOWN ENETRESET ENETUNREACH ENFILE ENOBUFS ENODATA ENODEV ENOENT ENOEXEC
+        ENOLCK ENOLINK ENOMEM ENOMSG ENOPROTOOPT ENOSPC ENOSR ENOSTR ENOSYS ENOTBLK ENOTCONN ENOTDIR ENOTEMPTY
+        ENOTRECOVERABLE ENOTSOCK ENOTSUP ENOTTY ENXIO EOPNOTSUPP EOVERFLOW EOWNERDEAD EPERM EPFNOSUPPORT EPIPE
+        EPROTO EPROTONOSUPPORT EPROTOTYPE ERANGE EREMOTE EROFS ESHUTDOWN ESOCKTNOSUPPORT ESPIPE ESRCH ESTALE
+        ETIME ETIMEDOUT ETOOMANYREFS ETXTBSY EUSERS EWOULDBLOCK EXDEV
+    };
+
+    pub static OPEN_FLAGS: &[(&str, i32)] = constants! {
+        O_RDONLY O_WRONLY O_RDWR O_ACCMODE O_APPEND O_CREAT O_EXCL O_TRUNC O_NONBLOCK O_NOCTTY O_NOFOLLOW O_SYNC
+        O_DIRECTORY FD_CLOEXEC F_DUPFD F_GETFD F_SETFD F_GETFL F_SETFL F_GETLK F_SETLK F_SETLKW F_RDLCK F_WRLCK
+        F_UNLCK
+    };
+
+    pub static FILE_MODES: &[(&str, i32)] = constants! {
+        S_IFREG S_IFDIR S_IFLNK S_IFSOCK S_IFBLK S_IFCHR S_IFIFO S_ISUID S_ISGID S_ISVTX S_IRWXU S_IRUSR S_IWUSR
+        S_IXUSR S_IRWXG S_IRGRP S_IWGRP S_IXGRP S_IRWXO S_IROTH S_IWOTH S_IXOTH
+    };
+
+    pub static SIGNALS: &[(&str, i32)] = &[
+        ("ZERO", 0),
+        ("HUP", libc::SIGHUP),
+        ("INT", libc::SIGINT),
+        ("QUIT", libc::SIGQUIT),
+        ("KILL", libc::SIGKILL),
+        ("USR1", libc::SIGUSR1),
+        ("USR2", libc::SIGUSR2),
+        ("PIPE", libc::SIGPIPE),
+        ("ALRM", libc::SIGALRM),
+        ("TERM", libc::SIGTERM),
+        ("CHLD", libc::SIGCHLD),
+        ("CONT", libc::SIGCONT),
+        ("STOP", libc::SIGSTOP),
+        ("TSTP", libc::SIGTSTP),
+        ("WINCH", libc::SIGWINCH),
+    ];
 
     /// A string that belongs to the C library.
     ///
@@ -135,12 +220,73 @@ mod sys {
         let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
         (seconds(usage.ru_utime), seconds(usage.ru_stime))
     }
+
+    pub fn identity() -> [Sv; 4] {
+        // SAFETY: these calls can't fail, and `getgroups` writes at most as many groups as the list can take
+        let (user, effective, group, effective_group, groups) = unsafe {
+            let mut list = vec![0; usize::try_from(libc::getgroups(0, std::ptr::null_mut())).unwrap_or(0)];
+            let n = libc::getgroups(list.len() as libc::c_int, list.as_mut_ptr());
+            list.truncate(usize::try_from(n).unwrap_or(0));
+            (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid(), list)
+        };
+        let with_all = |first: libc::gid_t| {
+            let all = std::iter::once(first).chain(groups.iter().copied());
+            let list: Vec<Sv> = all.map(|g| Sv::Int(g.into())).collect();
+            Sv::Str(Sv::join(" ", &list))
+        };
+        [Sv::Int(user.into()), Sv::Int(effective.into()), with_all(group), with_all(effective_group)]
+    }
+
+    pub fn umask(new: Option<i64>) -> i64 {
+        // SAFETY: this call can't fail. (The value can only be read by setting it.)
+        unsafe {
+            let old = libc::umask(new.unwrap_or(0o77) as libc::mode_t);
+            if new.is_none() {
+                libc::umask(old);
+            }
+            old.into()
+        }
+    }
+
+    pub fn change_owner(p: &Path, user: i64, group: i64) -> io::Result<()> {
+        let id = |n: i64| u32::try_from(n).ok();
+        std::os::unix::fs::chown(p, id(user), id(group))
+    }
+
+    pub fn send_signal(process: i64, signal: i32) -> io::Result<()> {
+        let id = libc::pid_t::try_from(process).map_err(|_| io::Error::from_raw_os_error(libc::ESRCH))?;
+        // SAFETY: this call has no pointers
+        if unsafe { libc::kill(id, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
 }
 
 #[cfg(not(unix))]
 mod sys {
     use super::{Access, Sv, UserKey};
+    use std::io;
     use std::path::Path;
+
+    pub static ERRORS: &[(&str, i32)] = &[
+        ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("ENXIO", 6), ("E2BIG", 7),
+        ("ENOEXEC", 8), ("EBADF", 9), ("ECHILD", 10), ("EAGAIN", 11), ("ENOMEM", 12), ("EACCES", 13),
+        ("EFAULT", 14), ("EBUSY", 16), ("EEXIST", 17), ("EXDEV", 18), ("ENODEV", 19), ("ENOTDIR", 20),
+        ("EISDIR", 21), ("EINVAL", 22), ("ENFILE", 23), ("EMFILE", 24), ("ENOTTY", 25), ("EFBIG", 27),
+        ("ENOSPC", 28), ("ESPIPE", 29), ("EROFS", 30), ("EMLINK", 31), ("EPIPE", 32), ("EDOM", 33),
+        ("ERANGE", 34), ("EDEADLK", 36), ("ENAMETOOLONG", 38), ("ENOLCK", 39), ("ENOSYS", 40),
+        ("ENOTEMPTY", 41), ("EILSEQ", 42),
+    ];
+
+    pub static OPEN_FLAGS: &[(&str, i32)] = &[
+        ("O_RDONLY", 0), ("O_WRONLY", 1), ("O_RDWR", 2), ("O_APPEND", 8), ("O_CREAT", 256), ("O_TRUNC", 512),
+        ("O_EXCL", 1024), ("O_BINARY", 32768),
+    ];
+
+    pub static FILE_MODES: &[(&str, i32)] = &[
+        ("S_IFREG", 32768), ("S_IFDIR", 16384), ("S_IFCHR", 8192), ("S_IREAD", 256), ("S_IWRITE", 128),
+        ("S_IEXEC", 64),
+    ];
+
+    pub static SIGNALS: &[(&str, i32)] = &[("ZERO", 0), ("INT", 2), ("KILL", 9), ("TERM", 15)];
 
     pub fn user(_: &UserKey) -> Option<Vec<Sv>> {
         None
@@ -159,6 +305,22 @@ mod sys {
 
     pub fn times() -> (f64, f64) {
         (0.0, 0.0)
+    }
+
+    pub fn identity() -> [Sv; 4] {
+        [Sv::Int(0), Sv::Int(0), Sv::str("0 0"), Sv::str("0 0")]
+    }
+
+    pub fn umask(_: Option<i64>) -> i64 {
+        0
+    }
+
+    pub fn change_owner(_: &Path, _: i64, _: i64) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn send_signal(_: i64, _: i32) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

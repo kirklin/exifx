@@ -7,8 +7,9 @@ use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
+use crate::pcat;
 use crate::perl::num::to_iv;
-use crate::perl::{num, objects, warnings, ArrayRef, PStr, Sv};
+use crate::perl::{io, num, objects, warnings, ArrayRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -87,6 +88,15 @@ pub(super) enum Culprit {
     Nothing,
 }
 
+/// Add the position in the file that was read last to a message, if it has a position in the source.
+fn with_line_read(text: &PStr) -> PStr {
+    let read = io::last_line_read();
+    match text.strip_suffix(b".\n").filter(|t| !read.is_empty() && t.last().is_some_and(u8::is_ascii_digit)) {
+        Some(message) => pcat![message, read, ".\n"],
+        None => text.clone(),
+    }
+}
+
 impl Interp<'_> {
     /// Position of the current statement, for messages: " at (eval 1) line 1.\n".
     pub(super) fn at_line(&self) -> Vec<u8> {
@@ -157,7 +167,7 @@ impl Interp<'_> {
                     // (Perl doesn't look at the use of values after an error)
                     let is_obsolete = !failed.is_empty() && text.starts_with(b"Useless use of ");
                     if !is_obsolete && (!global || symtab::warnings_enabled()) {
-                        self.issue_warning(text.clone())?;
+                        self.issue_warning(with_line_read(text))?;
                     }
                 }
                 Note::Unintended { name, line } => {
@@ -709,16 +719,8 @@ pub(in crate::perl) fn error_text(c: Ctl) -> PStr {
     match c {
         Ctl::Die(v) => objects::text(&v),
         Ctl::Return(_) => "Can't return outside a subroutine".into(),
-        Ctl::Jump(j, Some(label)) => format!("Label not found for \"{} {label}\"", jump_name(j)).into(),
-        Ctl::Jump(j, None) => format!("Can't \"{}\" outside a loop block", jump_name(j)).into(),
-    }
-}
-
-pub(super) fn jump_name(j: Jump) -> &'static str {
-    match j {
-        Jump::Next => "next",
-        Jump::Last => "last",
-        Jump::Redo => "redo",
+        Ctl::Jump(j, Some(label)) => format!("Label not found for \"{} {label}\"", j.name()).into(),
+        Ctl::Jump(j, None) => format!("Can't \"{}\" outside a loop block", j.name()).into(),
     }
 }
 

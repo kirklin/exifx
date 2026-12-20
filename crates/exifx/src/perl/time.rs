@@ -427,8 +427,13 @@ fn normalize(t: &mut [i32; 9]) {
 /// Set the time zone of this process (`$ENV{TZ} = $tz; POSIX::tzset()`).
 pub fn set_tz(tz: &str) {
     if let Ok(tz) = CString::new(tz) {
-        sys::set_tz(&tz);
+        sys::set_tz(Some(&tz));
     }
+}
+
+/// Use the time zone of the system again (`delete $ENV{TZ}`).
+pub fn forget_tz() {
+    sys::set_tz(None);
 }
 
 /// `Time::HiRes::time()`: seconds since 1970.
@@ -525,10 +530,13 @@ mod sys {
         LOCALE.get_or_init(new).0
     }
 
-    pub fn set_tz(tz: &CStr) {
+    pub fn set_tz(tz: Option<&CStr>) {
         // SAFETY: options aren't set while other threads use the environment.
         unsafe {
-            std::env::set_var("TZ", OsStr::from_bytes(tz.to_bytes()));
+            match tz {
+                Some(tz) => std::env::set_var("TZ", OsStr::from_bytes(tz.to_bytes())),
+                None => std::env::remove_var("TZ"),
+            }
             libc::tzset();
         }
     }
@@ -592,10 +600,11 @@ mod sys {
         }
     }
 
-    pub fn set_tz(tz: &CStr) {
+    pub fn set_tz(tz: Option<&CStr>) {
         // SAFETY: options aren't set while other threads use the environment.
         unsafe {
-            _putenv_s(c"TZ".as_ptr(), tz.as_ptr());
+            // (an empty value removes the variable)
+            _putenv_s(c"TZ".as_ptr(), tz.unwrap_or(c"").as_ptr());
             _tzset();
         }
     }
@@ -627,7 +636,7 @@ mod sys {
         }
     }
 
-    pub fn set_tz(_: &CStr) {}
+    pub fn set_tz(_: Option<&CStr>) {}
 }
 
 #[cfg(test)]

@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Special variables, the parts of globs, the entries of packages, and functions that are followed by an arrow.
+----
+$< == $> ? 'same' : 'different'
+----
+$< > 0 ? 'user' : 'root'
+----
+"$(" =~ /^\d+( \d+)+$/ ? 'groups' : "none: $("
+----
+"$)" =~ /^\d+( \d+)+$/ ? 'groups' : "none: $)"
+----
+$0 =~ m{(^|/)(exiftool|exifx)$} ? 'program' : "other: $0"
+----
+$^X =~ /perl/ ? 'perl' : "other: $^X"
+----
+$$ > 1 ? 'pid' : 'none'
+----
+$^T > 1e9 ? 'time' : 'none'
+----
+time - $^T < 100 ? 'now' : 'old'
+----
+$] >= 5.008 ? 1 : 0
+----
+$^S
+----
+eval { $^S }
+----
+$^W
+----
+$^H{x}
+----
+$; eq "\x1c" ? 1 : 0
+----
+my %h; $h{1,2} = 3; join '|', map { join '+', split /$;/, $_ } keys %h
+----
+defined $, ? 1 : 0
+----
+defined $\ ? 1 : 0
+----
+$"
+----
+$/ eq "\n" ? 1 : 0
+----
+$: eq " \n-" ? 1 : 0
+----
+$^A
+----
+$^L eq "\f" ? 1 : 0
+----
+"$%|$=|$-|$~|$^"
+----
+$|
+----
+$^F
+----
+$^D
+----
+$^P
+----
+$^M
+----
+${^TAINT}
+----
+${^UNICODE}
+----
+${^GLOBAL_PHASE}
+----
+defined ${^OPEN} ? 1 : 0
+----
+'abcd' =~ /b(c)/p; "${^PREMATCH}|${^MATCH}|${^POSTMATCH}"
+----
+'abcd' =~ /b(c)/; "$`|$&|$'|$+|$^N"
+----
+'abcd' =~ /(?<x>b)(?<y>c)/; "$+{x}|$+{y}|@{$-{x}}|$-[0]|$+[0]|$#-|$#+"
+----
+$! = 2; "$!"
+----
+$! = 2; $! + 0
+----
+$! = 2; $!{ENOENT} ? 1 : 0
+----
+$! = 2; $!{EACCES} ? 1 : 0
+----
+$! = 2; exists $!{ENOENT} ? 1 : 0
+----
+exists $!{ENOSUCHTHING} ? 1 : 0
+----
+$!{ENOSUCHTHING}
+----
+join ' ', grep { /^E(NOENT|ACCES|EXIST)$/ } sort keys %!
+----
+$! = 13; $^E . ''
+----
+$! = 0; "$!"
+----
+$@
+----
+$? 
+----
+$. = 5; $.
+----
+$ENV{HOME} ne '' ? 1 : 0
+----
+exists $ENV{NO_SUCH_VARIABLE} ? 1 : 0
+----
+defined $ARGV ? 1 : 0
+----
+scalar(@INC) > 0 ? 1 : 0
+----
+ref \*STDOUT
+----
+*STDOUT{IO} ? ref *STDOUT{IO} : 'none'
+----
+*STDOUT{NAME} . '|' . *STDOUT{PACKAGE}
+----
+our $gx = 5; ${*gx{SCALAR}}
+----
+our @gx = (5, 6); "@{*gx{ARRAY}}"
+----
+our %gx = (a => 1); join ' ', %{*gx{HASH}}
+----
+sub gsub { 7 } *gsub{CODE}->()
+----
+*nosuchglob{CODE}
+----
+*nosuchglob{ARRAY}
+----
+*nosuchglob{SCALAR}
+----
+ref *nosuchglob{SCALAR}
+----
+*nosuchglob{IO}
+----
+*nosuchglob{FORMAT}
+----
+ref *nosuchglob{GLOB}
+----
+open(my $fh, '<', '/dev/null'); *$fh{NAME} . '|' . *$fh{PACKAGE}
+----
+open(my $fh, '<', '/dev/null'); *{$fh}{NAME}
+----
+open(my $fh, '<', '/dev/null'); ref *$fh{IO}
+----
+open(my $fh, '<', '/dev/null'); "$fh" =~ /^GLOB\(0x/ ? 1 : 0
+----
+open(my $fh, '<', '/dev/null'); *$fh . ''
+----
+open(my $fh, '<', '/dev/null'); *{$fh} . ''
+----
+open(FH, '<', '/dev/null'); *FH . ''
+----
+open(FH, '<', '/dev/null'); my $x = \*FH; *$x{NAME}
+----
+fileno(STDIN) . fileno(STDOUT) . fileno(STDERR)
+----
+my $x = *STDOUT; $x
+----
+my $x = *STDOUT; fileno($x)
+----
+my $x = \*STDOUT; fileno($x)
+----
+my $x = *STDOUT{IO}; fileno($x)
+----
+$Image::ExifTool::VERSION
+----
+$main::x = 5; $::x
+----
+$_ = 5; $main::_
+----
+"@{[1, 2]} ${\ 'x'}"
+----
+__FILE__ =~ /eval/ ? 1 : 0
+----
+__LINE__
+----
+__PACKAGE__
+----
+(caller(0))[3]
+----
+sub cs { (caller(0))[3] } cs()
+----
+sub cs2 { join '|', map { $_ // 'undef' } (caller(0))[0, 3, 4, 5] } cs2()
+----
+sub cs3 { my @c = caller(1); $c[3] } cs3()
+----
+eval { (caller(0))[3] }
+----
+eval { join '|', map { $_ // 'undef' } (caller(0))[3 .. 7] }
+----
+eval q{ join '|', map { $_ // 'undef' } (caller(0))[3, 4, 5, 7] }
+----
+eval q{ (caller(0))[6] }
+----
+scalar(my @c = caller(0))
+----
+my $n = 0; $n++ while caller($n); $n > 3 ? 1 : 0
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); my @r; while (<$fh>) { push @r, $. if 2 .. 3 } close $fh; "@r|$."
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); <$fh>; <$fh>; $. = 7; <$fh>; $.
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); <$fh>; <$fh>; open(my $g, '<', \"x\n"); my $l = <$g>; my $x = $.; close $g; my $y = $.; $l = <$fh>; "$x $y $."
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); <$fh>; <$fh>; warn "here"; $.
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); <$fh>; <$fh>; open(my $g, '<', \"x\n"); close $g; warn "here"; $.
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); my @l = <$fh>; my $n = $.; eof($fh); $n . ' ' . eof($fh) . ' ' . eof
+----
+open(my $fh, '<', \"a\nb\nc\nd\n"); my @r; while (my $l = <$fh>) { push @r, $l if $. == 2 or eof } join '', @r
+----
+no strict 'refs'; my $pkg = 'Image::ExifTool'; my @r; foreach (sort keys %{"${pkg}::"}) { my $g = ${"${pkg}::"}{$_}; push @r, $_ if $_ eq 'GetFileType' and defined *$g{CODE} } "@r"
+----
+exists $Image::ExifTool::{GetFileType} ? 1 : 0
+----
+exists $Image::ExifTool::{NoSuchThing} ? 1 : 0
+----
+package Stash1; sub f1 { 1 } our $v1 = 2; our @a1; package main; join ' ', sort keys %Stash1::
+----
+package Stash2; sub f1 { 1 } sub f2 { 2 } package main; no strict 'refs'; my $class = 'Stash2'; join ' ', sort grep { defined &{"${class}::$_"} } keys %{"${class}::"}
+----
+%NoSuchPackage:: ? 1 : 0
+----
+sub sa1 { shift->{a} } sa1({ a => 5 })
+----
+sub sa2 { shift->GetValue('x') } defined sa2($self) ? 1 : 0
+----
+sub sa3 { return shift->{a} } sa3({ a => 5 })
+----
+sub sa4 { my $x = shift->{a} } sa4({ a => 5 })
+----
+sub sa5 { shift->[0] } sa5([6])
+----
+sub sa6 { shift->$#* } sa6([6, 7])
+----
+sub sa7 { shift->(3) } sa7(sub { $_[0] + 1 })
+----
+sub sa8 { pop->{a} } sa8({ a => 5 })
+----
+sub sa9 { shift->Options('Charset') } sa9($self)
+----
+sub sb1 { __PACKAGE__->can('Options') ? 1 : 0 } sb1()
+----
+sub sb2 { shift(@_)->{a} } sb2({ a => 5 })
+----
+sub join2 { shift->catfile(@_) } use File::Spec; join2('File::Spec', 'a', 'b')
+----
+package File::Spec2; sub join { shift->catfile(@_) } sub catfile { "@_" } package main; File::Spec2->join('a', 'b')

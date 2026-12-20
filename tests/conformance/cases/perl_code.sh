@@ -33,6 +33,18 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 export SNIPPETS=$TOOLS/snippets/slices.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 
+### jumps
+export SNIPPETS=$TOOLS/snippets/jumps.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### special
+export SNIPPETS=$TOOLS/snippets/special.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### library
+export SNIPPETS=$TOOLS/snippets/library.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
 ### files
 awk -v RS='----\n' '{ printf "%s", $0 > sprintf("%03d.config", NR) }' $TOOLS/snippets/files.txt
 for c in *.config; do echo "== $c"; exiftool -config $c -ver; done

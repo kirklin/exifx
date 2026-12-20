@@ -1,0 +1,364 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# next, last, redo, goto and return, also out of eval, subroutines and blocks, and what caller and wantarray say there.
+----
+my @r; foreach my $x (1 .. 3) { eval { next if $x == 2; push @r, $x }; } "@r"
+----
+my @r; foreach my $x (1 .. 3) { eval { last if $x == 2 }; push @r, $x } "@r"
+----
+my @r; OUTER: foreach my $x (1 .. 3) { foreach my $y (1 .. 3) { eval { next OUTER if $y == 2 }; push @r, "$x$y" } } "@r"
+----
+eval { next FOO }; $@
+----
+eval { last FOO }; $@
+----
+foreach my $x (1) { eval { next FOO }; } $@
+----
+my @r; foreach my $x (1 .. 3) { eval q{ next if $x == 2 }; push @r, $x } "@r"
+----
+my @r; foreach my $x (1 .. 3) { eval { next if $x == 2; 1 } or push @r, "E$x"; push @r, $x } "@r"
+----
+sub jumper { next } my @r; foreach my $x (1 .. 3) { jumper() if $x == 2; push @r, $x } "@r"
+----
+sub jumper2 { last } my @r; foreach my $x (1 .. 3) { jumper2() if $x == 2; push @r, $x } "@r"
+----
+next FOO
+----
+my $i = 0; { $i++; redo if $i < 3 } $i
+----
+my $i = 0; { $i++; last if $i == 1; $i = 10 } $i
+----
+my $i = 0; { $i++; next if $i == 1; $i = 10 } $i
+----
+my $i = 0; { do { $i++; last if $i == 2 } while ($i < 5); $i = 20 } $i
+----
+my $i = 0; foreach (1 .. 3) { if ($_ == 2) { last } $i = $_ } $i
+----
+my @r; foreach my $x (1 .. 3) { push @r, map { next if $x == 2; $_ } $x } "@r"
+----
+my @r; foreach my $x (1 .. 3) { push @r, grep { last if $x == 2; 1 } $x } "@r"
+----
+my @r; foreach my $x (1 .. 3) { my @s = sort { next if $x == 2; $a <=> $b } 3, 2, 1; push @r, "@s" } "@r"
+----
+my @r; my $l = 'OUTER'; OUTER: foreach my $x (1 .. 3) { foreach my $y (1 .. 3) { next $l if $y == 2; push @r, "$x$y" } } "@r"
+----
+my @r; OUTER: foreach my $x (1 .. 3) { foreach my $y (1 .. 3) { next 'OU' . 'TER' if $y == 2; push @r, "$x$y" } } "@r"
+----
+my @r; OUTER: foreach my $x (1 .. 3) { foreach my $y (1 .. 3) { last OUTER if $y == 2; push @r, "$x$y" } } continue { push @r, 'c' } "@r"
+----
+my @r; OUTER: foreach my $x (1 .. 3) { next OUTER if $x == 2; push @r, $x } continue { push @r, 'c' } "@r"
+----
+my $n = 0; W: while (1) { while (1) { $n++; next W if $n < 3; last W } } $n
+----
+my $n = 0; W: until ($n > 3) { $n++; next W } $n
+----
+my $n = 0; for (my $i = 0; $i < 5; $i++) { next if $i % 2; $n += $i } $n
+----
+foreach my $x (1) { eval { die "x\n" }; next } $@
+----
+my $r = eval { foreach (1) { return 5 } 6 }; $r
+----
+my $r = eval { foreach (1) { last } 6 }; $r
+----
+my @r = eval { return (1, 2) }; "@r"
+----
+sub nested { foreach my $x (1 .. 3) { return $x if $x == 2 } 9 } nested()
+----
+my $x = 0; goto DONE; $x = 5; DONE: $x
+----
+my $x = 0; AGAIN: $x++; goto AGAIN if $x < 3; $x
+----
+my $x = 0; { goto OUT if 1; $x = 5 } OUT: $x + 1
+----
+my $x = 0; foreach my $i (1 .. 5) { $x = $i; goto OUT2 if $i == 3 } OUT2: $x
+----
+eval { goto NOWHERE }; $@
+----
+sub g1 { goto &g2 } sub g2 { "g2 @_" } g1(1, 2)
+----
+sub g3 { @_ = (5); goto &g4 } sub g4 { "g4 @_" } g3(1, 2)
+----
+my $s = sub { "s @_" }; sub g5 { my $f = shift; goto $f } g5($s, 1)
+----
+my $s = sub { "s @_" }; sub g6 { my $f = shift; goto &$f } g6($s, 1)
+----
+$_ = 'x'; foreach (1 .. 2) { last } $_
+----
+my $c = 0; { local $_ = 5; $c = $_; } "$c $_"
+----
+use warnings; my @r; foreach my $x (1 .. 3) { eval { next if $x == 2; push @r, $x }; } "@r"
+----
+use warnings; sub jw { next } my @r; foreach my $x (1 .. 3) { jw() if $x == 2; push @r, $x } "@r"
+----
+use warnings; my @r = eval q{ foreach my $x (1) { eval q{ next } } 5 }; "@r"
+----
+use warnings; foreach my $x (1) { my @s = sort { last } 2, 1 } 5
+----
+sub c0 { my @c = caller(0); scalar(@c) . ': ' . join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } c0(1)
+----
+sub c1 { my @c = caller(0); scalar(@c) . ': ' . join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } &c1
+----
+sub c2 { my @c = caller; scalar(@c) . ': ' . join '|', map { defined $_ ? $_ : 'undef' } @c } c2(1)
+----
+sub c3 { return eval { my @c = caller(0); join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } } c3(1)
+----
+sub c4 { return eval { my @c = caller(1); join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } } c4(1)
+----
+sub c5 { return eval q{ my @c = caller(0); join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } } c5(1)
+----
+sub c6 { return eval q{ my @c = caller(1); join '|', map { defined $_ ? $_ : 'undef' } @c[0 .. 7] } } c6(1)
+----
+my @c = caller(0); join '|', map { defined $_ ? $_ : 'undef' } @c[0, 1, 3 .. 5, 7]
+----
+my $s = sub { my @c = caller(0); $c[3] }; $s->()
+----
+my $s = sub { my @c = caller(0); $c[3] }; &$s
+----
+sub c7 { my @r; my $i = 0; while (my @c = caller($i++)) { push @r, $c[3]; last if $i > 4 } "@r" } c7()
+----
+sub c8 { my @r; my $i = 0; while (my @c = caller($i++)) { push @r, $c[3]; last if $i > 4 } "@r" } eval { c8() }
+----
+sub c9 { (caller(1))[3] } sub c9b { c9() } c9b()
+----
+sub c10 { wantarray } my @l = eval { c10() }; my $s = eval { c10() }; eval { c10() }; "@l|$s"
+----
+sub c11 { my @l = eval { wantarray }; my $s = eval { wantarray }; "@l|$s|" . (wantarray ? 'list' : 'scalar') } c11()
+----
+sub c12 { my $x = eval { return 5; 6 }; "x$x" } c12()
+----
+sub c13 { my @x = eval { return (5, 6, 7) }; "x@x" } c13()
+----
+sub c14 { my $x = eval { return (5, 6, 7) }; "x$x" } c14()
+----
+sub c15 { eval { return 5 }; 7 } c15()
+----
+sub c16 { eval { return 5 } } c16()
+----
+sub c17 { eval { die "a\n" } or return 'failed: ' . $@; 8 } c17()
+----
+sub c18 { my $x = eval q{ return 5; 6 }; "x$x" } c18()
+----
+sub c19 { my @x = eval q{ return (5, 6, 7) }; "x@x" } c19()
+----
+sub c20 { my $x = eval q{ return (5, 6, 7) }; "x$x" } c20()
+----
+sub c21 { foreach my $i (1 .. 3) { eval { return $i if $i == 2; 1 }; } 'end' } c21()
+----
+sub c22 { my @a = map { return 'early' if $_ == 2; $_ } 1 .. 3; "@a" } c22()
+----
+sub c23 { my @a = sort { return $a <=> $b } 3, 1, 2; "@a" } c23()
+----
+sub c24 { my $x = do { return 'early'; 5 }; "x$x" } c24()
+----
+my $x = eval { return 5 } || 3; $x
+----
+my $x = eval { return } // 'undef'; $x
+----
+my @x = eval { return }; scalar @x
+----
+$@ = 'old'; eval { return 5 }; "[$@]"
+----
+eval { eval { return 5 }; die "x\n" }; $@
+----
+return 5; 6
+----
+return (1, 2, 3)
+----
+return
+----
+my $x = eval { local $_ = 7; return $_ }; $x
+----
+my @a = (1, 2); my @b = eval { return @a }; "@b"
+----
+my @a = (4, 5); my $b = eval { return @a }; $b
+----
+my %h = (a => 1); my $b = eval { return $h{a} }; $b
+----
+my $r = eval { return wantarray ? 'list' : defined(wantarray) ? 'scalar' : 'void' }; my ($s) = eval { return wantarray ? 'list' : defined(wantarray) ? 'scalar' : 'void' }; "$r $s"
+----
+our $w; sub c25 { $w = wantarray ? 'list' : defined(wantarray) ? 'scalar' : 'void'; } eval { c25(); 1 }; my $v = $w; eval { c25() }; "$v $w"
+----
+$SIG{__DIE__} = sub { print "die handler: $_[0]" }; my $x = eval { return 5 }; $SIG{__DIE__} = 'DEFAULT'; $x
+----
+our $w; sub v { $w = wantarray ? 'list' : defined(wantarray) ? 'scalar' : 'void'; 1 } v(); $w
+----
+our $w; eval { v() }; $w
+----
+our $w; eval q{ v() }; $w
+----
+our $w; eval q{ v() } if 1; $w
+----
+our $w; 1 and v(); $w
+----
+our $w; 0 or v(); $w
+----
+our $w; undef // v(); $w
+----
+our $w; 1 ? v() : v(); $w
+----
+our $w; do { v() }; $w
+----
+our $w; if (1) { v() } $w
+----
+our $w; if (v()) { 1 } $w
+----
+our $w; foreach (1) { v() } $w
+----
+our $w; { v() } $w
+----
+our $w; do { v() } while (0); $w
+----
+our $w; v() for 1; $w
+----
+our $w; v() if 1; $w
+----
+our $w; my $s = sub { v() }; $s->(); $w
+----
+our $w; my $s = sub { v() }; my $x = $s->(); $w
+----
+our $w; my $s = sub { v() }; my ($x) = $s->(); $w
+----
+our $w; my $s = sub { return v() }; $s->(); $w
+----
+our $w; my $s = sub { return v() }; my ($x) = $s->(); $w
+----
+our $w; my $s = sub { if (1) { v() } }; my ($x) = $s->(); $w
+----
+our $w; my $s = sub { if (1) { v() } else { 1 } }; $s->(); $w
+----
+our $w; my $s = sub { return 1 ? v() : 2 }; my ($x) = $s->(); $w
+----
+our $w; my $s = sub { 1 && v() }; my ($x) = $s->(); $w
+----
+our $w; my $s = sub { v() && 1 }; my ($x) = $s->(); $w
+----
+our $w; my @a = (1, v()); $w
+----
+our $w; my %h = (a => v()); $w
+----
+our $w; my $h = { a => v() }; $w
+----
+our $w; my $x = "a" . v(); $w
+----
+our $w; my $x = "@{[v()]}"; $w
+----
+our $w; my $x = "${\ v()}"; $w
+----
+our $w; my $x = "${\ scalar v()}"; $w
+----
+our $w; print '' if !v(); $w
+----
+our $w; my $x = [v()]; $w
+----
+our $w; push my @a, v(); $w
+----
+our $w; my ($a, $b) = (v(), 1); $w
+----
+our $w; my $x = (1, v()); $w
+----
+our $w; my @a = map { v() } 1; $w
+----
+our $w; my @a = grep { v() } 1; $w
+----
+our $w; my @a = sort { v() } 1, 2; $w
+----
+our $w; my @x = (5) x v(); $w
+----
+our $w; my @a = (1, 2); my $x = $a[v()]; $w
+----
+our $w; my @a = (1, 2); my @x = @a[v()]; $w
+----
+our $w; my %h; $h{v()} = 1; $w
+----
+our $w; my %h; @h{v()} = 1; $w
+----
+our $w; my $x = join ',', v(); $w
+----
+our $w; my $x = length v(); $w
+----
+our $w; my $x = lc v(); $w
+----
+our $w; my $x = sprintf '%s', v(); $w
+----
+our $w; my $x = sprintf v(), 1; $w
+----
+our $w; my $x = ref v(); $w
+----
+our $w; my $x = defined v(); $w
+----
+our $w; my $x = -v(); $w
+----
+our $w; my $x = !v(); $w
+----
+our $w; my $x = v() . v(); $w
+----
+our $w; my $x = v() x 3; $w
+----
+our $w; my @x = v() x 3; $w
+----
+our $w; my @x = (v()) x 3; $w
+----
+our $w; my @x = (v())[0]; $w
+----
+our $w; my $x = (v())[0]; $w
+----
+our $w; for (my $i = v(); $i < 2; $i++) { } $w
+----
+our $w; foreach my $i (v()) { } $w
+----
+our $w; while (v()) { last } $w
+----
+our $w; my $s = 'a'; $s =~ s/a/v()/e; $w
+----
+our $w; local $_ = v(); $w
+----
+our $w; my ($x) = v(); $w
+----
+our $w; my @x; @x = v(); $w
+----
+our $w; my @x; $x[0] = v(); $w
+----
+our $w; my @x; ($x[0]) = v(); $w
+----
+our $w; my @x; @x[0] = v(); $w
+----
+our $w; my $x; $x = v() for 1; $w
+----
+our $w; my $x; $x ||= v(); $w
+----
+our $w; my $x; $x += v(); $w
+----
+our $w; my @x; push @x, 1, v() if 1; $w
+----
+our $w; die v() if 0; $w
+----
+our $w; eval { die v() }; $w
+----
+our $w; exists $ENV{v()}; $w
+----
+our $w; my $x = (v(), v())[1]; $w
+----
+our $w; v(v()); $w
+----
+our $w; v v(); $w
+----
+our $w; my $o = bless {}; sub m { v() } $o->m; $w
+----
+our $w; my $o = bless {}; my ($x) = $o->m; $w
+----
+our $w; return v(); 
+----
+our $w; v(), 1; $w
+----
+our $w; (v(), 1); $w
+----
+our $w; my $x = do { 1; v() }; $w
+----
+our $w; my ($x) = do { 1; v() }; $w
+----
+our $w; my $x = eval { v() }; $w
+----
+our $w; my ($x) = eval { v() }; $w
+----
+our $w; my ($x) = eval 'v()'; $w
+----
+our $w; my $x = eval 'v()'; $w

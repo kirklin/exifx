@@ -2,11 +2,11 @@
 //! Built-in functions.
 
 use super::lists::Item;
-use super::{Interp, Place, Want, R};
+use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
-use crate::perl::{num, objects, pack, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::Cell;
 
 /// Most bits that `vec` can access at once.
@@ -123,6 +123,18 @@ impl Interp<'_> {
             Item::Index(a, i) => Some(Place::Index(self.array(a, false).ok()??, usize::try_from(i).ok()?)),
             _ => None,
         }
+    }
+
+    /// `prototype(\&f)` or `prototype("CORE::push")`
+    fn prototype_of(&mut self, v: &Sv) -> R<Sv> {
+        let text = v.to_text();
+        if let Some(name) = text.strip_prefix("CORE::").filter(|_| !v.is_ref()) {
+            return match prototypes::of_core(name) {
+                Some(p) => Ok(p.map_or(Sv::Undef, Sv::str)),
+                None => Err(self.die(format!("Can't find an opnumber for \"{name}\""))),
+            };
+        }
+        Ok(self.code_of(v, false)?.prototype().into())
     }
 
     /// Call a built-in function in scalar context.
@@ -297,6 +309,13 @@ impl Interp<'_> {
                 let v = self.scalar(e)?;
                 if v.is_ref() { objects::ref_type(&v).into() } else { Sv::str("") }
             }
+            (Func::Prototype, [e]) => {
+                let v = self.scalar(e)?;
+                self.prototype_of(&v)?
+            }
+            (Func::Lock, [e]) => self.scalar(e)?,
+            // (nothing can be tied)
+            (Func::Tied, _) => Sv::Undef,
             (Func::Bless, [e, rest @ ..]) => {
                 let v = self.scalar(e)?;
                 let class = match rest.first() {
@@ -917,13 +936,24 @@ impl Interp<'_> {
         out.push(Sv::str(&*c.file));
         out.push(c.line.into());
         if level.is_some() {
-            out.push(Sv::Str(c.sub.clone()));
-            out.push(Sv::Int(1));
+            out.push(Sv::Str(c.called.name()));
+            out.push(match c.called {
+                Called::Sub { has_args, .. } => Sv::bool(has_args),
+                _ => Sv::Int(0),
+            });
             out.push(match c.want {
                 Want::List => Sv::Int(1),
                 Want::Scalar => Sv::str(""),
                 Want::Void => Sv::Undef,
             });
+            // the text of the code, and whether it is a file
+            out.extend(match &c.called {
+                Called::Text(text) => [Sv::Str(text.clone()), Sv::bool(false)],
+                Called::File(name) => [Sv::Str(name.clone()), Sv::bool(true)],
+                _ => [Sv::Undef, Sv::Undef],
+            });
+            // (pragmas, which nobody needs to know)
+            out.extend([Sv::Int(256), Sv::Undef, Sv::Undef]);
         }
         Ok(())
     }

@@ -209,3 +209,56 @@ my $x = $y{a} *foo; 1;
 my $x = 5 &&foo; 1;
 ----
 my $x = 5 **foo; 1;
+----
+next;
+print "not reached\n";
+1;
+----
+print "a\n";
+last if 1;
+print "not reached\n";
+----
+my $i = 0;
+do {
+    $i++;
+    last if $i == 2;
+} while ($i < 5);
+print "not reached\n";
+1;
+----
+sub skip { next }
+eval { skip() };
+print "not reached\n";
+1;
+----
+use warnings;
+my @r = map { next if $_ == 2; $_ } 1 .. 3;
+print "not reached\n";
+1;
+----
+eval { next NOWHERE };
+print $@;
+next NOWHERE;
+print "not reached\n";
+1;
+----
+sub levels
+{
+    my $i = 0;
+    while (my @c = caller($i)) {
+        $c[1] =~ s{.*/}{};
+        print "$i: ", join('|', map { defined $_ ? $_ : 'undef' } @c[0 .. 5, 7]), "\n";
+        $i++;
+    }
+}
+levels();
+1;
+----
+print eval('__FILE__'), "\n";
+my $et = Image::ExifTool->new;
+print eval('__FILE__'), "\n";
+Image::ExifTool::GetTagTable('Image::ExifTool::Canon::Main');
+print eval('__FILE__'), "\n";
+eval 'die';
+print $@;
+1;

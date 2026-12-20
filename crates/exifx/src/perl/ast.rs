@@ -62,6 +62,20 @@ impl Body {
 #[derive(Default)]
 pub struct Block {
     pub stmts: Vec<Stmt>,
+    /// The labels of the statements, if there are any.
+    pub labels: Option<Labels>,
+    /// The variables that are declared within the block.
+    pub slots: std::ops::Range<Slot>,
+}
+
+/// Labels, and the indexes of the statements that have them.
+pub type Labels = Rc<[(PStr, usize)]>;
+
+impl Block {
+    /// A block with only one statement.
+    pub fn new(line: Line, op: StmtOp) -> Block {
+        Block { stmts: vec![Stmt { line, op }], labels: None, slots: 0..0 }
+    }
 }
 
 pub struct Stmt {
@@ -154,6 +168,10 @@ pub enum Hash {
     Deref(Box<Expr>, bool),
     /// `%+`
     Groups,
+    /// `%-`
+    AllGroups,
+    /// `%!`
+    Errors,
 }
 
 /// Variables with a special meaning that aren't ordinary package variables.
@@ -167,6 +185,14 @@ pub enum Special {
     After,
     /// `$+`
     LastGroup,
+    /// `$^N`
+    LastClosed,
+    /// `$^S`
+    InEval,
+    /// `$.`
+    LineNumber,
+    /// `${^GLOBAL_PHASE}`
+    Phase,
     /// `$!`
     Errno,
     /// `$!` in numeric context
@@ -292,6 +318,18 @@ pub enum Jump {
     Next,
     Last,
     Redo,
+    Goto,
+}
+
+impl Jump {
+    pub fn name(self) -> &'static str {
+        match self {
+            Jump::Next => "next",
+            Jump::Last => "last",
+            Jump::Redo => "redo",
+            Jump::Goto => "goto",
+        }
+    }
 }
 
 pub enum Expr {
@@ -346,6 +384,8 @@ pub enum Expr {
     Glob(Rc<Glob>),
     /// `*$x`. The flag is set for `use strict 'refs'`.
     GlobDeref(Box<Expr>, bool),
+    /// `*x{THING}`
+    GlobPart(Box<(Expr, Expr)>),
 
     // ---- references
     /// `\x`
@@ -413,7 +453,8 @@ pub enum Expr {
     EvalStr(Box<EvalStr>),
     Local(Box<Expr>),
     Return(Option<Box<Expr>>),
-    Jump(Jump, Option<PStr>),
+    /// With the label, which may be calculated.
+    Jump(Jump, Option<Box<Expr>>),
     WantArray,
 }
 
@@ -621,6 +662,7 @@ funcs! {
     Chmod "chmod" List 0 ANY "";
     Chomp "chomp" Topic 0 ANY "";
     Chop "chop" Topic 0 ANY "";
+    Chown "chown" List 0 ANY "";
     Chr "chr" Topic 0 1 "";
     Close "close" Unary 0 1 "";
     Closedir "closedir" Unary 1 1 "";
@@ -635,9 +677,13 @@ funcs! {
     Exit "exit" Unary 0 1 "";
     Exp "exp" Topic 0 1 "";
     Fileno "fileno" Unary 1 1 "";
+    Flock "flock" List 2 2 "";
+    Fork "fork" None 0 0 "";
+    Getc "getc" Unary 0 1 "";
     Getgrgid "getgrgid" Unary 1 1 "";
     Getgrnam "getgrnam" Unary 1 1 "";
     Getlogin "getlogin" None 0 0 "";
+    Getppid "getppid" None 0 0 "";
     Getpwnam "getpwnam" Unary 1 1 "";
     Getpwuid "getpwuid" Unary 1 1 "";
     Glob "glob" Topic 0 1 "";
@@ -647,11 +693,13 @@ funcs! {
     Int "int" Topic 0 1 "";
     Join "join" List 1 ANY "join or string";
     Keys "keys" Unary 1 1 "";
+    Kill "kill" List 0 ANY "";
     Lc "lc" Topic 0 1 "";
     Lcfirst "lcfirst" Topic 0 1 "";
     Length "length" Topic 0 1 "";
     Link "link" List 2 2 "";
     Localtime "localtime" Unary 0 1 "";
+    Lock "lock" Unary 1 1 "";
     Log "log" Topic 0 1 "";
     Lstat "lstat" Topic 0 1 "";
     Mkdir "mkdir" List 0 2 "";
@@ -662,6 +710,7 @@ funcs! {
     Pack "pack" List 1 ANY "";
     Pop "pop" Unary 0 1 "";
     Pos "pos" Topic 0 1 "match position";
+    Prototype "prototype" Topic 0 1 "subroutine prototype";
     Push "push" List 1 ANY "";
     Quotemeta "quotemeta" Topic 0 1 "";
     Rand "rand" Unary 0 1 "";
@@ -673,10 +722,12 @@ funcs! {
     Rename "rename" List 2 2 "";
     Require "require" Topic 0 1 "";
     Reverse "reverse" List 0 ANY "";
+    Rewinddir "rewinddir" Unary 1 1 "";
     Rindex "rindex" List 2 3 "";
     Rmdir "rmdir" Topic 0 1 "";
     Scalar "scalar" Unary 1 1 "";
     Seek "seek" List 3 3 "";
+    Seekdir "seekdir" List 2 2 "";
     Select "select" List 0 4 "";
     Shift "shift" Unary 0 1 "";
     Sin "sin" Topic 0 1 "";
@@ -690,8 +741,14 @@ funcs! {
     Study "study" Topic 0 1 "";
     Substr "substr" List 2 4 "";
     Symlink "symlink" List 2 2 "";
+    Sysopen "sysopen" List 3 4 "";
+    Sysread "sysread" List 3 4 "";
+    Sysseek "sysseek" List 3 3 "";
     System "system" List 0 ANY "";
+    Syswrite "syswrite" List 2 4 "";
     Tell "tell" Unary 0 1 "";
+    Telldir "telldir" Unary 1 1 "";
+    Tied "tied" Unary 1 1 "";
     Time "time" None 0 0 "";
     Times "times" None 0 0 "";
     Truncate "truncate" List 2 2 "";
@@ -706,6 +763,7 @@ funcs! {
     Values "values" Unary 1 1 "";
     Vec "vec" List 3 3 "";
     Wait "wait" None 0 0 "";
+    Waitpid "waitpid" List 2 2 "";
     Warn "warn" List 0 ANY "";
     // the command in backticks
     Backtick "readpipe" Topic 0 1 "quoted execution (``, qx)";

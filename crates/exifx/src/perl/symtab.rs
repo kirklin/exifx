@@ -5,7 +5,7 @@
 //! values come from the static data. Changes last as long as the thread.
 
 use super::io::FileHandle;
-use super::{library, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use super::{library, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
@@ -130,6 +130,9 @@ impl Glob {
 
     /// `\%x`: a hash or a tag table.
     pub fn hash(&self) -> Sv {
+        if let Some(package) = self.name.strip_suffix(b"::") {
+            return Sv::hash(package_entries(&String::from_utf8_lossy(package)));
+        }
         if let Some(h) = &*self.hash.borrow() {
             return h.clone();
         }
@@ -145,6 +148,12 @@ impl Glob {
         };
         *self.hash.borrow_mut() = Some(h.clone());
         h
+    }
+
+    /// The array, if there is one.
+    pub fn used_array(&self) -> Option<ArrayRef> {
+        let exists = self.array.borrow().is_some() || self.data(Sigil::Array).is_some();
+        exists.then(|| self.array())
     }
 
     /// The hash, if Perl code has used it.
@@ -330,7 +339,10 @@ impl SymTab {
         add("main::\"").set(" ");
         add("main::;").set("\x1c");
         add("main::/").set("\n");
-        add("main::0").set("exiftool");
+        add("main::0").set(program_name());
+        for (name, v) in ["<", ">", "(", ")"].into_iter().zip(system::identity()) {
+            add(&format!("main::{name}")).set(v);
+        }
         add("main::$").set(i64::from(std::process::id()));
         add("main::|").set(0);
         let eval_error = add("main::@");
@@ -345,13 +357,13 @@ impl SymTab {
         add("main::]").set("5.034001");
         add("main::^X").set("perl");
         // (other special variables that have a value from the start)
-        for name in ["[", "-", "%", "?", "^P", "^D", "^C"] {
+        for name in ["[", "-", "%", "?", "^P", "^D", "^C", "^TAINT", "^UNICODE", "^UTF8LOCALE"] {
             add(&format!("main::{name}")).set(0);
         }
         add("main::=").set(60);
         add("main::^F").set(2);
         for (name, value) in
-            [("~", "STDOUT"), ("^L", "\x0c"), ("^A", ""), ("^V", "v5.34.1")]
+            [("~", "STDOUT"), ("^", "STDOUT_TOP"), (":", " \n-"), ("^L", "\x0c"), ("^A", ""), ("^V", "v5.34.1")]
         {
             add(&format!("main::{name}")).set(value);
         }
@@ -379,6 +391,16 @@ pub fn is_windows() -> bool {
 /// `$^O eq 'darwin'`
 pub fn is_mac() -> bool {
     SYMTAB.with(|s| s.system.is("darwin"))
+}
+
+/// `$0`: the path of this program
+fn program_name() -> PStr {
+    let name = std::env::args_os().next().unwrap_or_default();
+    let is_path = name.as_encoded_bytes().iter().any(|c| matches!(c, b'/' | b'\\'));
+    match std::env::current_exe() {
+        Ok(exe) if !is_path => exe.as_os_str().as_encoded_bytes().into(),
+        _ => name.as_encoded_bytes().into(),
+    }
 }
 
 /// Entry for a name, which is created if it doesn't exist.
@@ -444,6 +466,17 @@ pub fn package_symbols(package: &str) -> Vec<PStr> {
         names.filter(|n| !n.windows(2).any(|w| w == b"::")).map(PStr::from).collect()
     })
 }
+
+/// `%Foo::`: the entries for a package. (A change of this hash has no effect.)
+fn package_entries(package: &str) -> Hv {
+    let own = package_symbols(package).into_iter().filter(|n| !n.is_empty());
+    let mut names: Vec<PStr> = own.filter(|n| glob(&[package.as_bytes(), b"::", n].concat()).is_known()).collect();
+    names.extend(registry::names_in(package).into_iter().chain(library::names(package)).map(PStr::from));
+    names.sort_unstable();
+    names.dedup();
+    names.into_iter().map(|n| (n.clone(), Sv::Glob(glob(&[package.as_bytes(), b"::", &n[..]].concat())))).collect()
+}
+
 /// A package by its number, which is small enough to be kept with every statement.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Package(u32);

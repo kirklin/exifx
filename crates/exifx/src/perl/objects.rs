@@ -6,6 +6,7 @@
 
 use super::symtab::{self, Glob};
 use super::{library, CodeRef, HashRef, PStr, Sv};
+use crate::engine::files::path;
 use crate::engine::registry;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
@@ -101,6 +102,14 @@ pub fn is_env(h: &HashRef) -> bool {
     ENV.get() == addr
 }
 
+/// Give a new process the variables of `%ENV`.
+pub fn pass_env(command: &mut std::process::Command) {
+    if let Sv::Hash(h) = symtab::glob(b"main::ENV").hash() {
+        let vars = h.borrow();
+        command.env_clear().envs(vars.iter().map(|(k, v)| (path(k), path(&text(v)))));
+    }
+}
+
 /// The subroutine for a method: `$object->name`. Looks in the class and in those from which it
 /// inherits.
 pub fn find_method(class: &[u8], name: &[u8]) -> Option<CodeRef> {
@@ -185,6 +194,9 @@ pub fn handle_of(v: &Sv) -> Option<Rc<Glob>> {
         Sv::Hash(h) => h.borrow().get(&b"fh"[..]).and_then(handle_of),
         Sv::Str(s) => {
             let name = s.strip_prefix(b"*").unwrap_or(s);
+            if matches!(name, b"STDIN" | b"STDOUT" | b"STDERR") {
+                return Some(symtab::glob(&[b"main::", name].concat()));
+            }
             let full: PStr = if name.windows(2).any(|w| w == b"::") {
                 name.into()
             } else {

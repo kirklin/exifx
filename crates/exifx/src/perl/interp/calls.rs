@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Calls of subroutines and methods, and `eval`.
 
-use super::messages::{jump_name, signal_handler};
-use super::{Caller, Ctl, Frame, Interp, Out, Place, Want, R};
+use super::jumps::Active;
+use super::messages::signal_handler;
+use super::{Called, Caller, Ctl, Frame, Interp, Out, Place, Want, R};
 use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
@@ -55,7 +56,10 @@ impl Interp<'_> {
             // `&foo;` shares the arguments of the current subroutine
             let code = self.callee(&c.code)?;
             let args = self.frame.args.get_or_insert_default().clone();
-            return self.call_with(&code, args, want).map(|(out, _)| out);
+            self.same_args = true;
+            let r = self.call_with(&code, args, want);
+            self.same_args = false;
+            return r.map(|(out, _)| out);
         }
         let mut args = Vec::with_capacity(c.args.len());
         self.arguments(&c.args, &mut args)?;
@@ -248,6 +252,7 @@ impl Interp<'_> {
             }
             SubCode::Body(b, c) => (b, c),
         };
+        let has_args = !std::mem::take(&mut self.same_args);
         if library::is_own(&body.file) {
             registry::load_file_of(s.name());
         }
@@ -271,24 +276,18 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
-            sub: s.name().into(),
+            called: Called::Sub { name: s.name().into(), has_args },
             want,
         });
         let outer = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
         let matched = self.matched.clone();
-        let r = self.run_body(&body);
+        let r = self.within(Active::Sub, |p| p.run_body(&body));
         self.matched = matched;
         self.line = line;
         let inner = std::mem::replace(&mut self.frame, outer);
         self.callers.pop();
-        let out = r.map_err(|c| match *c {
-            Ctl::Jump(j, _) => {
-                self.die(format!("Can't \"{}\" outside a loop block", jump_name(j)))
-            }
-            c => Box::new(c),
-        })?;
-        Ok((out, (!inner.args_replaced).then_some(inner.shifted)))
+        Ok((r?, (!inner.args_replaced).then_some(inner.shifted)))
     }
 
     /// Make a reference to an anonymous subroutine, with the variables it uses.
@@ -432,13 +431,58 @@ impl Interp<'_> {
 
     // ---- eval ------------------------------------------------------------------------------------
 
+    /// The code that follows is within a block, which `next` or `last` can end.
+    pub(in crate::perl) fn enter_block(&mut self) {
+        self.active.push(Active::Loop(None));
+    }
+
+    /// A configuration file is read by `eval { require $file }` in ExifTool.pm, which `use Image::ExifTool` in
+    /// the script is loading.
+    pub(in crate::perl) fn enter_config(&mut self, file: &str) {
+        let levels = [
+            (file, 0, Called::Block, Want::Void),
+            (file, 0, Called::Sub { name: "main::BEGIN".into(), has_args: true }, Want::Void),
+            ("exiftool", 43, Called::File("Image/ExifTool.pm".into()), Want::Scalar),
+        ];
+        for (file, line, called, want) in levels {
+            self.callers.push(Caller { package: "main".into(), file: file.into(), line, called, want });
+        }
+        // (it is within a block, which ends if the file has a `next` outside of loops)
+        self.active.extend([Active::Eval, Active::Sub, Active::Eval, Active::Loop(None), Active::Eval]);
+        self.line.number = 10298;
+        self.enter_eval(Want::Void);
+    }
+
+    fn enter_eval(&mut self, want: Want) {
+        self.callers.push(Caller {
+            package: self.package(),
+            file: self.frame.file.clone(),
+            line: self.line.number,
+            called: Called::Block,
+            want,
+        });
+    }
+
     /// `eval { ... }`
     pub(super) fn eval_block(&mut self, b: &Block, want: Want) -> R<Out> {
         let mut out = Out::new(want);
         let mark = self.saved.len();
         let frames = self.callers.len();
         symtab::eval_error().set("");
-        let r = self.block(b, &mut out);
+        self.enter_eval(want);
+        let outer = std::mem::replace(&mut self.frame.want, want);
+        let mut r = self.within(Active::Eval, |p| p.block(b, &mut out));
+        self.frame.want = outer;
+        if let Err(c) = r {
+            // (this ends only the block)
+            r = match *c {
+                Ctl::Return(list) => {
+                    out.set(list);
+                    Ok(())
+                }
+                c => Err(Box::new(c)),
+            };
+        }
         self.after_eval(r.map(|()| out), want, mark, frames)
     }
 
@@ -447,12 +491,14 @@ impl Interp<'_> {
         let err = symtab::eval_error();
         match r {
             Ok(out) => {
+                self.callers.truncate(callers);
                 err.set("");
                 Ok(out)
             }
             Err(c) => {
                 if !matches!(*c, Ctl::Die(_)) {
-                    return Err(c); // (a `return` or `next` in the block)
+                    self.callers.truncate(callers);
+                    return Err(c); // (a `next` in the block)
                 }
                 let c = self.died(c);
                 self.restore(mark);
@@ -472,13 +518,14 @@ impl Interp<'_> {
         let mark = self.saved.len();
         let callers = self.callers.len();
         symtab::eval_error().set("");
-        let r = self.run_string(src, e, want);
+        let r = self.within(Active::Eval, |p| p.run_string(src, e, want));
         self.after_eval(r, want, mark, callers)
     }
 
     fn run_string(&mut self, src: PStr, e: &EvalStr, want: Want) -> R<Out> {
         // (the constants in it are parts of the string: they are new ones each time)
         let src = PStr::copy_from(&src);
+        let text = src.clone();
         // make sure that all variables exist, because the string may refer to them
         for (name, slot) in &e.scope {
             if self.pad(*slot).is_undef() {
@@ -531,7 +578,7 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
-            sub: "(eval)".into(),
+            called: Called::Text(text),
             want,
         });
         let old = std::mem::replace(&mut self.frame, frame);
@@ -555,6 +602,7 @@ impl Interp<'_> {
 
     /// Read and run a file (`require` and `do`). Its code is compiled in the current package.
     pub(in crate::perl) fn run_source(&mut self, src: PStr, file: &str, want: Want) -> R<Out> {
+        let name = PStr::from(file);
         let file: Rc<str> = file.into();
         let package = self.package();
         let mut run = |s: &Rc<PerlSub>| self.run_early(s);
@@ -576,12 +624,13 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
-            sub: "(eval)".into(),
+            called: Called::File(name),
             want,
         });
         let old = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
-        let r = self.read_notes(&parsed.notes, &[], &[]).and_then(|()| self.run_body(&body));
+        let r = self.read_notes(&parsed.notes, &[], &[]);
+        let r = r.and_then(|()| self.within(Active::Eval, |p| p.run_body(&body)));
         self.line = line;
         self.frame = old;
         self.callers.pop();

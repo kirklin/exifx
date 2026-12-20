@@ -205,7 +205,8 @@ impl Interp<'_> {
     /// Set the variables `$1` etc.
     fn set_matched(&mut self, text: &PStr, c: &Captures<'_>, regex: &Arc<Regex>) {
         let spans = (0..c.len()).map(|i| c.span(i).map(|s| (s.start, s.end))).collect();
-        self.matched = Some(Rc::new(Matched { text: text.clone(), spans, regex: Some(regex.clone()) }));
+        let last_closed = c.last_closed_group();
+        self.matched = Some(Rc::new(Matched { text: text.clone(), spans, last_closed, regex: Some(regex.clone()) }));
     }
 
     /// The string to be matched, the variable that has it, and the regular expression.
