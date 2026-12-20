@@ -7,6 +7,7 @@ use crate::engine::table::{add_tag_to_table, get_lang_info, get_tag_table, table
 use crate::engine::tag::{Conv, SubDir, TagId, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::eval::Vars;
+use crate::perl::num::warn_undef_var;
 use crate::perl::pstr::is_space;
 use crate::perl::regex::split_words;
 use crate::perl::{PStr, Sv};
@@ -278,6 +279,14 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
     let pos = start + 128; // position at start of table
     let num = get32u(&data, pos);
     if !(1..0x100).contains(&num) || num * 12 + 132 > dir_len {
+        let num = if pos + 4 > data.len() as i64 {
+            // (there is no table at all)
+            warn_undef_var("$numEntries", "numeric lt (<)");
+            warn_undef_var("$numEntries", "concatenation (.) or string");
+            String::new()
+        } else {
+            num.to_string()
+        };
         et.warn(format!("Bad ICC_Profile table ({num} entries)"));
         return 0;
     }

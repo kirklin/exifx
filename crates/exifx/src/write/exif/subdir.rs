@@ -442,7 +442,8 @@ impl IfdWriter<'_> {
                 [old.data.substr(old.ptr, header_len), data].concat()
             }
             Some(data) => data.into_vec(),
-            None => old.value.clone().into_vec(),
+            // (IPTC may have been padded to calculate its digest)
+            None => dir.get("PaddedData").defined().map_or_else(|| old.value.clone(), |v| v.data()).into_vec(),
         };
         // don't delete a previously empty makernote directory
         if value.is_empty() && (old.size != 0 || !self.in_maker_notes) {

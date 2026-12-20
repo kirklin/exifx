@@ -663,7 +663,10 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
 
 /// Calculate standard IPTC digests, only if we are writing or deleting
 /// Photoshop:IPTCDigest with a value of 'new' or 'old'.
-fn calculate_digests(et: &mut ExifTool, dir: &DirInfo, new_data: &mut Option<PStr>) {
+///
+/// This may change the data: if it can't be edited but is a value on its own, the new value is
+/// saved as "PaddedData" in `dir`.
+fn calculate_digests(et: &mut ExifTool, dir: &mut DirInfo, new_data: &mut Option<PStr>) {
     let digest_info = table("Photoshop::Main").info(0x0425);
     let Some(nv) = digest_info.and_then(|t| et.w.new_value.get(&addr(&t)).cloned()) else { return };
     if is_standard_iptc(&et.metadata_path()) != Some(true) {
@@ -681,8 +684,13 @@ fn calculate_digests(et: &mut ExifTool, dir: &DirInfo, new_data: &mut Option<PSt
             // hack: must pad to an even 4 bytes if writing in IFD0 as int32u (augh!!)
             if dir.parent() == "IFD0" && data.len() & 3 != 0 {
                 data = [&data[..], &[0; 3][..4 - (data.len() & 3)]].concat().into();
-                if let Some(new_data) = new_data {
-                    *new_data = data.clone();
+                match new_data {
+                    Some(new_data) => *new_data = data.clone(),
+                    // (a part of a larger block isn't changed, although its digest doesn't match then)
+                    None if dir.start() == 0 && dir.data().len() as i64 == dir.len() => {
+                        dir.set("PaddedData", &data);
+                    }
+                    None => {}
                 }
             }
             et.set("NewIPTCDigest", digest(&data));

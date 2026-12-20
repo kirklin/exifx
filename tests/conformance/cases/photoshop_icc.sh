@@ -27,3 +27,27 @@ perl -e 'sub mluc { "mluc\0\0\0\0" . pack("NNa4NNa4NN", 2, 12, "deDE", 4, 40, "f
   open F, ">$$_[0].icc"; print F profile($$_[1]); close F }'
 exiftool -a -s '-GamutBoundaryDescription0*' -Warning a.icc b.icc c.icc; echo $?
 exiftool -a -s '-GamutBoundaryDescription0*' -Warning b.icc c.icc; echo $?
+
+### icc-without-table
+perl -e 'print pack("N", 128), "\0" x 8, "mntrRGB XYZ ", "\0" x 104' > a.icc
+exiftool -a -G1 -s -ICC_Profile:all -Warning a.icc; echo $?
+
+### iptc-padding-for-its-digest
+# (the IPTC data of IFD0 is padded for the digest, even if it isn't edited)
+perl -e '$i = "\x1c\2\0\0\2\0\4\x1c\2\x69\0\3abc\x1c\2\x5a\0\4City"; $r = "8BIM" . pack("nnN", 0x406, 0, 6) . "\0\5\0\0\0\1";
+ print "MM\0*\0\0\0\x08\0\2", pack("nnNN", 0x83bb, 7, length $i, 38), pack("nnNN", 0x8649, 1, length $r, 38 + length $i),
+ "\0\0\0\0", $i, $r' > a.tif
+exiftool -iptc:all -s a.tif; cp a.tif b.tif; cp a.tif c.tif
+exiftool -photoshop:iptcdigest=new a.tif; echo $?; exiftool -a -G1 -s -IPTC:all -Photoshop:all -CurrentIPTCDigest -Warning a.tif
+exiftool -photoshop:iptcdigest=new -iptc:city=x b.tif; echo $?; exiftool -a -G1 -s -IPTC:all -Photoshop:all -CurrentIPTCDigest -Warning b.tif
+exiftool -photoshop:iptcdigest=old -iptc:keywords=x c.tif; echo $?; exiftool -a -G1 -s -IPTC:all -Photoshop:all -CurrentIPTCDigest -Warning c.tif
+
+### blocks-by-condition
+# (a block is deleted or replaced only if it has the given value)
+cp "$IMAGES/ExifTool.tif" a.tif; cp "$IMAGES/XMP.xmp" a.xmp
+exiftool -icc_profile -b a.tif > a.icc; exiftool -iptc -b a.tif > a.iptc; exiftool -xmp -b a.xmp > x.bin
+exiftool -icc_profile -b "$IMAGES/ExifTool.jpg" > b.icc
+exiftool '-icc_profile-<=b.icc' '-iptc-<=x.bin' a.tif; echo $?
+exiftool '-icc_profile-<=a.icc' '-icc_profile<=b.icc' '-iptc-<=a.iptc' a.tif; echo $?; exiftool -G1 -s -ICC_Profile:all -IPTC:all a.tif
+exiftool -v2 '-xmp-<=x.bin' -xmp:title=new a.xmp | grep -v value; exiftool -G1 -s -XMP:all a.xmp
+rm a.icc b.icc a.iptc x.bin
