@@ -82,6 +82,7 @@ parameter instead) and the value as `a[1]`. Missing arguments: use `a.get(1)`.
 | `$s =~ /^(\w+)/i` | `rx!(r"^(\w+)"; "i").captures(&s)` |
 | `$s =~ s/ +$//` | `rx!(r" +$").replace(&s, \|_\| "".into())` |
 | `$s =~ tr/a-z//dc` | `tr::keep(&s, b"a-z")` |
+| `Compress::Zlib::inflateInit()`, `deflateInit()` | `zlib::inflate(&data, Wrap::Zlib)`, `zlib::Inflate` (in parts), `zlib::deflate(&data)` |
 | `my %lookup = (...)` in `Foo.pm` | `pdata!("Foo.pm/lookup").lookup(key)` |
 | `$val + 0`, `$val == 1`, `$val eq 'x'`, `if ($val)` | `num::add(..)`, `val.to_int() == 1`, `val.str_eq("x")`, `val.truthy()` |
 | `undef`, `defined $x` | `Sv::Undef` or `None`; `x.is_defined()` |
