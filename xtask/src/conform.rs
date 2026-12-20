@@ -61,6 +61,11 @@ struct Opts {
     refresh: bool,
 }
 
+/// How long one test may take. (ExifTool starts Perl for every command, which takes a while on a busy computer. Its
+/// result is only needed once.)
+const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT_OF_EXIFTOOL: Duration = Duration::from_secs(600);
+
 /// One thing to compare.
 struct Test {
     group: String,
@@ -97,6 +102,11 @@ impl Outcome {
             }
         }
         Outcome { parts }
+    }
+
+    /// Did it take too long?
+    fn is_incomplete(&self) -> bool {
+        self.parts.get("status").is_none_or(|s| s == b"TIMEOUT")
     }
 
     /// Leave out what Perl itself writes about the code of ExifTool. If there is something, then
@@ -313,7 +323,7 @@ pub fn main(args: &[String]) -> bool {
                 let mut s = servers[worker].lock().unwrap();
                 Server::run(&mut s, bin, args, |c| environment(c, &tested, &corpus, &tmp))
             }
-            _ => run(t, &tested, &corpus, &tmp, &[]),
+            _ => run(t, &tested, &corpus, &tmp, &[], LIMIT),
         };
         want.remove_perl_messages(&mut got);
         let ok = want == got;
@@ -537,11 +547,14 @@ fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, r
     if !refresh {
         let known = std::fs::read(cache).ok().and_then(|d| unpack(d.strip_prefix(head.as_bytes())?));
         // (there may be a replacement for a missing module now)
-        if let Some(o) = known.filter(|o| !o.needs_module()) {
+        if let Some(o) = known.filter(|o| !o.needs_module() && !o.is_incomplete()) {
             return o;
         }
     }
-    let o = run(t, program, corpus, tmp, util::perl_modules());
+    let o = run(t, program, corpus, tmp, util::perl_modules(), LIMIT_OF_EXIFTOOL);
+    if o.is_incomplete() {
+        return o;
+    }
     let mut d = head.into_bytes();
     for (k, v) in &o.parts {
         d.extend_from_slice(format!("{k}\0{}\n", v.len()).as_bytes());
@@ -660,7 +673,7 @@ impl Drop for Server {
 }
 
 /// Run a test with a program, with additional environment variables.
-fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path, vars: &[(&str, PathBuf)]) -> Outcome {
+fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path, vars: &[(&str, PathBuf)], limit: Duration) -> Outcome {
     let dir = tmp.join("work");
     let mut c = match &t.kind {
         Kind::Read(args) => {
@@ -679,7 +692,7 @@ fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path, vars: &[(&str, PathB
     environment(&mut c, program, corpus, tmp);
     c.envs(vars.iter().map(|(name, path)| (name, path)));
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut parts = Outcome::new(output(c, Duration::from_secs(60))).parts;
+    let mut parts = Outcome::new(output(c, limit)).parts;
     if matches!(t.kind, Kind::Case(_)) {
         // the names of the directories are different for each run
         for v in parts.values_mut() {
