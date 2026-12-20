@@ -38,7 +38,6 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     jpeg::SUBS,
     pdf::SUBS,
     photoshop::SUBS,
-    png::SUBS,
     postscript::SUBS,
     quicktime::SUBS,
     riff::SUBS,
