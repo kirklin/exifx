@@ -556,3 +556,19 @@ impl EtHandle {
         Rc::as_ptr(&self.0) as *const u8 as usize
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiff_type_is_always_defined() {
+        // (Init sets it to an empty string. Conversions of files that aren't TIFF files match it
+        // with regular expressions, and there is no warning about an uninitialized value.)
+        let mut et = ExifTool::new();
+        assert!(et.get("TIFF_TYPE").is_defined());
+        et.tiff_type = "NEF".into();
+        et.init();
+        assert!(et.get("TIFF_TYPE").is_defined());
+    }
+}
