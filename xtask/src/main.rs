@@ -9,6 +9,7 @@ mod ledger;
 mod session;
 mod synth;
 mod tables;
+mod upstream;
 mod util;
 mod write;
 
@@ -23,6 +24,7 @@ Tasks:
   write     compare written files, and the output for combinations of options
   synth     compare the tags found in files that are generated from the tag tables
   damage    compare the tags found in damaged files, and look for crashes
+  upstream  run the test scripts of ExifTool with exifx
   ledger    show which subroutines of ExifTool have been ported
   extract   regenerate the data in crates/exifx/data from ExifTool
 
@@ -40,6 +42,7 @@ fn main() {
         "write" => write::main(&args),
         "synth" => synth::main(&args),
         "damage" => damage::main(&args),
+        "upstream" => upstream::main(&args),
         "ledger" => ledger::main(&args),
         "extract" => extract(),
         _ => {

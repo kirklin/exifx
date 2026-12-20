@@ -6,6 +6,7 @@ mod definitions;
 mod dump;
 mod memory;
 mod progress;
+mod serve;
 mod tables;
 mod tags;
 mod value;
@@ -20,6 +21,7 @@ fn main() {
     let run: fn(&[String]) = match task.as_str() {
         "definitions" => definitions::main,
         "dump" => dump::main,
+        "serve" => serve::main,
         "tables" => tables::main,
         _ => {
             eprintln!("Use `cargo xtask` to run the test tools.");

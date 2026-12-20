@@ -12,6 +12,7 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 | `cargo xtask tables` | conversions of all tags in the tag tables for many values, and binary data |
 | `cargo xtask synth` | all tags found in files that are generated from the tag tables |
 | `cargo xtask damage` | all tags found in damaged files; also finds crashes, hangs and excessive use of memory |
+| `cargo xtask upstream` | the test scripts of ExifTool, which then run exifx |
 | `cargo xtask definitions` | attributes of all tags and tag tables, after all modules are loaded |
 | `cargo xtask write` | files that are written, byte by byte, and combinations of options |
 
@@ -203,3 +204,18 @@ cargo xtask damage                         # everything
 cargo xtask damage --images -f Canon       # copies of some of the test images
 cargo xtask damage -f PNG.png/03 -n 50     # one copy
 ```
+
+## The test scripts of ExifTool: `upstream`
+
+ExifTool comes with 117 test scripts. This runs them unchanged, but with a module in place of
+`Image::ExifTool` that forwards all calls to exifx (`tools/testing/upstream`). At the other end
+of the pipe is the example program `testtools`, whose module `serve.rs` describes the protocol.
+
+```sh
+cargo xtask upstream                       # everything
+cargo xtask upstream --show Canon XMP      # two scripts, with what they print for failed tests
+cargo xtask upstream --keep Writer         # keep the files that the script has written
+cargo xtask upstream --perl                # with ExifTool itself
+```
+
+A test that a script skips because a test before it has failed counts as failed.
