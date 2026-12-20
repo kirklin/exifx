@@ -29,6 +29,9 @@
 #   GIF   gif(BLOCK...)             image with these blocks before the image data
 #         gif_header(VERSION), frame()    its parts
 #         ext(LABEL, DATA...)       extension; each item is a sub-block (or several)
+#   HEIC  heic(TYPE => DATA...)     image with these items: "Exif", "mime" (XMP) and others
+#         box(TYPE, DATA...)        box with its size
+#   J2C   j2c(BLOCK...)             codestream of JPEG 2000 with these segments
 #   Data  exif(ORDER, ID => VALUE...)    TIFF header and an IFD with text (or numbers, "#5")
 #         xmp(XML)                  XMP packet with these properties of "dc" and "xmpNote"
 #         iptc(DATASET => VALUE...) IPTC records of the application record
@@ -126,6 +129,35 @@ sub ext {
 sub gif_header { return 'GIF' . (shift || '89a') . le16(2, 1) . "\x80\0\0" . "\0\0\0\xff\xff\xff" }
 sub frame { return ',' . le16(0, 0, 2, 1) . "\0\x02\x02\x44\x0a\0" }
 sub gif { return join '', gif_header(), @_, frame(), ';' }
+
+#------------------------------------------------------------------------------
+# HEIC and JPEG 2000
+
+sub box { my ($type, @data) = @_; my $data = join '', @data; return be32(8 + length $data) . $type . $data }
+sub heic {
+    my @items = ('hvc1' => 'the image', @_);
+    my ($id, $infe, $data, @places) = (0, '', '');
+    while (@items) {
+        my ($type, $value) = splice @items, 0, 2;
+        push @places, [ ++$id, length $data, length $value ];
+        $data .= $value;
+        $infe .= box('infe', "\x02\0\0\0", be16($id, 0), $type, "\0", $type eq 'mime' ? "application/rdf+xml\0" : '');
+    }
+    my $meta = sub {
+        my $start = shift;
+        my $iloc = join '', map { be16($$_[0], 0, 1) . be32($start + $$_[1], $$_[2]) } @places;
+        return box('meta', "\0" x 4, box('hdlr', "\0" x 8, 'pict', "\0" x 13), box('pitm', "\0" x 4, be16(1)),
+            box('iinf', "\0" x 4, be16($id), $infe),
+            # (without this box, new items make ExifTool fail or not, by chance)
+            box('iref', "\0" x 4, map box('cdsc', be16($_, 1, 1)), 2 .. $id),
+            box('iloc', "\0" x 4, "\x44\0", be16($id), $iloc));
+    };
+    my $ftyp = box('ftyp', 'heic', "\0" x 4, 'mif1heic');
+    return $ftyp . $meta->(length($ftyp . $meta->(0)) + 8) . box('mdat', $data);
+}
+
+# (SIZ: capabilities, size, offset, tile size and offset, one component with 8 bits)
+sub j2c { return join '', "\xff\x4f", seg(0x51, be16(0), be32(16, 8, 0, 0, 16, 8, 0, 0), be16(1), "\x07\x01\x01"), @_, "\xff\x93", bytes(20), "\xff\xd9" }
 
 #------------------------------------------------------------------------------
 # metadata
