@@ -162,7 +162,8 @@ impl Writer {
         if let Some(data) = &data {
             // preserve padding to avoid invalidating MPF pointers (yuk!)
             let len = pos - rest.pos;
-            match self.raf.read_at(rest.pos, len).filter(|_| len >= 0) {
+            // (the file position must not change if the length is negative)
+            match (len >= 0).then(|| self.raf.read_at(rest.pos, len)).flatten() {
                 Some(p) => pad = p,
                 None => {
                     et.error_minor("Error reading HiddenData padding", true);

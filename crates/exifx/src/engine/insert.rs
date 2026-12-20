@@ -651,7 +651,8 @@ impl ExifTool {
         let out = OutFile::mem();
         let raf = super::raf::Raf::from_data(image.to_pstr());
         let result = et.write_info(Some(raf.into()), Dest::Out(out.clone()), None);
-        (if result != 0 { Sv::bin(out.take()) } else { image.clone() }, result)
+        // (the image stays the same if there was an error, or if nothing was changed)
+        (if result == 1 { Sv::bin(out.take()) } else { image.clone() }, result)
     }
 }
 
