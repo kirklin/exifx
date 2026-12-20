@@ -12,20 +12,59 @@ use super::registry::find_code;
 use super::table::{get_tag_table, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
-use std::fs::Metadata;
+use std::fs::{File, Metadata};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Source of the information to extract.
+/// Where information is read from. Functions that read a file accept everything that can be
+/// converted to this:
+///
+/// ```
+/// use exifx::Source;
+/// // a string or path is the name of a file
+/// let by_name = Source::from("photo.jpg");
+/// // bytes are the contents of a file
+/// let contents: Vec<u8> = b"\xff\xd8\xff\xd9".to_vec();
+/// let info = exifx::image_info(contents);
+/// ```
+///
+/// A [`std::fs::File`] can be used too, and a [`Raf`] for other streams.
 #[derive(Clone)]
 pub enum Source {
     /// Name of a file ("-" for standard input, "cmd |" to read from a command).
     File(PStr),
+    /// An open file, a stream or data in memory.
     Raf(Raf),
 }
 
 impl From<&str> for Source {
     fn from(s: &str) -> Source {
         Source::File(s.into())
+    }
+}
+impl From<String> for Source {
+    fn from(s: String) -> Source {
+        Source::File(s.into())
+    }
+}
+impl From<&Path> for Source {
+    fn from(p: &Path) -> Source {
+        Source::File(p.as_os_str().as_encoded_bytes().into())
+    }
+}
+impl From<PathBuf> for Source {
+    fn from(p: PathBuf) -> Source {
+        p.as_path().into()
+    }
+}
+impl From<Vec<u8>> for Source {
+    fn from(contents: Vec<u8>) -> Source {
+        Source::Raf(Raf::from_data(contents))
+    }
+}
+impl From<File> for Source {
+    fn from(f: File) -> Source {
+        Source::Raf(Raf::from_file(f))
     }
 }
 impl From<PStr> for Source {
@@ -44,7 +83,13 @@ impl From<Raf> for Source {
     }
 }
 
-/// `ImageInfo($file)`: all information from a file.
+/// `ImageInfo($file)`: all information from a file, with the default options. See
+/// [`ExifTool::image_info`].
+///
+/// ```no_run
+/// let info = exifx::image_info("photo.jpg");
+/// println!("{} by {}", info.text("Title"), info.text("Artist"));
+/// ```
 pub fn image_info(src: impl Into<Source>) -> Info {
     ExifTool::new().image_info(src, &[])
 }
@@ -166,6 +211,18 @@ impl ExifTool {
     /// requested tags (all if none are given). Tags may have groups, wildcards, a
     /// leading "-" to exclude them, or a trailing "#" for unconverted values.
     ///
+    /// If the file can't be read, there is a tag "Error" with a message. Problems with parts
+    /// of the file are in "Warning".
+    ///
+    /// ```no_run
+    /// let mut et = exifx::ExifTool::new();
+    /// let tags = ["Model", "GPS*", "Orientation#", "XMP:all", "-XMP:Subject"];
+    /// let info = et.image_info("photo.jpg", &tags);
+    /// if let Some(e) = info.get("Error") {
+    ///     eprintln!("{e}");
+    /// }
+    /// ```
+    ///
     /// @perl Image::ExifTool::ImageInfo
     pub fn image_info(&mut self, src: impl Into<Source>, tags: &[&str]) -> Info {
         let saved = self.options.clone();
@@ -253,6 +310,14 @@ impl ExifTool {
     /// are not changed. Returns false if the file couldn't be read or wasn't recognized.
     ///
     /// In contrast to [`ExifTool::image_info`], this doesn't convert the values.
+    ///
+    /// ```no_run
+    /// let mut et = exifx::ExifTool::new();
+    /// if et.extract_file("photo.jpg", &[]) {
+    ///     let camera = et.get_info_for(&["Make", "Model", "LensID"]);
+    ///     let gps = et.get_info_for(&["GPS:all"]);
+    /// }
+    /// ```
     pub fn extract_file(&mut self, src: impl Into<Source>, tags: &[&str]) -> bool {
         let saved = self.options.clone();
         self.set_source(src.into());
@@ -650,6 +715,7 @@ impl ExifTool {
             let mut file_type = file_type;
             let mut start = id.pos;
             let mut has_magic = false;
+            let mut unknown_header = false;
             let is_last = file_type.is_empty();
             if !is_last {
                 // do quick test for this file type to avoid loading module unnecessarily
@@ -675,6 +741,7 @@ impl ExifTool {
                     return Err(SEEK_ERROR);
                 }
                 self.warn(format!("Processing {t}-like data after unknown {skip}-byte header"));
+                unknown_header = !self.doc_num.truthy();
             }
             // save file type in member variable
             self.file_type = file_type.clone();
@@ -709,7 +776,7 @@ impl ExifTool {
             self.path.pop();
             if ok {
                 // all done if successful
-                if start != id.pos && !self.doc_num.truthy() {
+                if unknown_header {
                     for tag in ["FileType", "FileTypeExtension", "MIMEType"] {
                         self.delete_tag(&tag.into());
                     }

@@ -360,6 +360,44 @@ impl Sv {
     }
 }
 
+/// The value as it is shown to users: the items of lists are separated by commas, and only the
+/// size of binary data is given. (This isn't the string that Perl makes from the value: see
+/// [`Sv::to_pstr`].)
+impl std::fmt::Display for Sv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Sv::Array(a) => {
+                for (i, v) in a.borrow().iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                Ok(())
+            }
+            Sv::Hash(h) => {
+                f.write_str("{")?;
+                for (i, (k, v)) in h.borrow().iter().filter(|(k, _)| *k != "_ordered_keys_").enumerate() {
+                    if i > 0 {
+                        f.write_str(",")?;
+                    }
+                    match v {
+                        Sv::Array(_) => write!(f, "{k}=[{v}]")?,
+                        _ => write!(f, "{k}={v}")?,
+                    }
+                }
+                f.write_str("}")
+            }
+            // (some values are only descriptions of binary data)
+            Sv::Ref(r) => match r.borrow().to_pstr() {
+                s if s.starts_with(b"Binary data") => write!(f, "({s})"),
+                s => write!(f, "(Binary data {} bytes)", s.len()),
+            },
+            v => std::fmt::Display::fmt(&v.to_pstr(), f),
+        }
+    }
+}
+
 impl std::fmt::Debug for Sv {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

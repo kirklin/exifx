@@ -5,6 +5,11 @@
 //! A [`Raf`] is a shared handle, so directories can keep one while their parent
 //! continues to use it. Reads return [`PStr`] slices of an internal window
 //! instead of copying.
+//!
+//! Lines are always read up to a given separator: there is no `$/`.
+
+// @perl File::RandomAccess::BinMode (not needed)
+// @perl File::RandomAccess::Debug (not needed)
 
 use crate::perl::{PStr, Sv};
 use std::cell::RefCell;
@@ -57,11 +62,15 @@ impl Raf {
     }
 
     /// Read from data in memory.
+    ///
+    /// @perl File::RandomAccess::new
     pub fn from_data(data: impl Into<PStr>) -> Raf {
         Raf::make(Source::Mem(data.into()))
     }
 
     /// Read from an open file. Anything that can't seek is buffered.
+    ///
+    /// @perl File::RandomAccess::SeekTest
     pub fn from_file(mut f: File) -> Raf {
         let seekable = f.metadata().map(|m| m.is_file()).unwrap_or(false) && f.stream_position().is_ok();
         if seekable {
@@ -91,7 +100,9 @@ impl Raf {
     }
 
     /// Read up to `n` bytes. The result is shorter at the end of the file, and
-    /// empty if nothing could be read.
+    /// empty if nothing could be read or `n` is negative.
+    ///
+    /// @perl File::RandomAccess::Read
     pub fn read(&self, n: i64) -> PStr {
         if n <= 0 {
             return PStr::EMPTY;
@@ -115,15 +126,21 @@ impl Raf {
         if self.seek(pos, 0) { self.read_exact(n) } else { None }
     }
 
-    /// Read into a buffer, replacing its contents (`$raf->Read($buff, $n)`).
-    /// Returns the number of bytes read.
+    /// Read into a buffer, replacing its contents (`$raf->Read($buff, $n)`), unless `n` is
+    /// negative. Returns the number of bytes read.
     pub fn read_buf(&self, buf: &mut PStr, n: i64) -> i64 {
+        if n < 0 {
+            return 0;
+        }
         *buf = self.read(n);
         buf.len() as i64
     }
 
     /// Set the position: `whence` is 0 from the start, 1 from the current position,
-    /// 2 from the end. False if the position would be negative.
+    /// 2 from the end. False if the position would be negative. It may be after the end:
+    /// nothing can be read there.
+    ///
+    /// @perl File::RandomAccess::Seek
     pub fn seek(&self, num: i64, whence: i32) -> bool {
         let mut s = self.0.borrow_mut();
         let new = match whence {
@@ -142,6 +159,8 @@ impl Raf {
     }
 
     /// Current position.
+    ///
+    /// @perl File::RandomAccess::Tell
     pub fn tell(&self) -> i64 {
         self.0.borrow().pos
     }
@@ -153,6 +172,8 @@ impl Raf {
 
     /// Read a line ending with the given separator, or the rest of the file if the
     /// separator is empty (`undef $/`).
+    ///
+    /// @perl File::RandomAccess::ReadLine
     pub fn read_line_sep(&self, sep: &[u8]) -> Option<PStr> {
         let mut s = self.0.borrow_mut();
         let mut size = 512;
@@ -177,6 +198,8 @@ impl Raf {
     }
 
     /// The whole file from the start, without changing the position.
+    ///
+    /// @perl File::RandomAccess::Slurp
     pub fn slurp(&self) -> PStr {
         let mut s = self.0.borrow_mut();
         let pos = std::mem::replace(&mut s.pos, 0);
@@ -246,6 +269,9 @@ impl Raf {
         self.0.borrow().error.clone()
     }
 
+    /// Close the file. Nothing can be read from it any more.
+    ///
+    /// @perl File::RandomAccess::Close
     pub fn close(&self) {
         let mut s = self.0.borrow_mut();
         s.src = Source::Closed;
@@ -356,6 +382,8 @@ impl Inner {
     }
 
     /// Forget data before the current position, skipping forward if necessary.
+    ///
+    /// @perl File::RandomAccess::Purge
     fn discard(&mut self) {
         loop {
             let off = self.pos - self.win_pos;
@@ -387,10 +415,9 @@ fn find(d: &[u8], sep: &[u8]) -> Option<usize> {
 }
 
 fn read_at(f: &mut File, pos: i64, n: usize) -> io::Result<Vec<u8>> {
-    // (don't allocate more than the file can supply)
+    // (don't allocate more than the file can supply, but the size of a file in /proc is zero)
     let left = f.metadata()?.len().saturating_sub(pos as u64);
-    let n = n.min(usize::try_from(left).unwrap_or(usize::MAX));
-    let mut v = Vec::with_capacity(n);
+    let mut v = Vec::with_capacity(n.min(usize::try_from(left).unwrap_or(usize::MAX)));
     f.seek(SeekFrom::Start(pos as u64))?;
     f.take(n as u64).read_to_end(&mut v)?;
     Ok(v)

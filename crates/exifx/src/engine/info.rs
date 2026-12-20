@@ -11,10 +11,72 @@ use crate::perl::{PStr, Regex, Sv};
 use indexmap::IndexMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
+use std::ops::{Deref, DerefMut};
 
-/// Values by tag key ("Make", or "Make (1)" for a duplicate), in the order given by the
-/// `Sort` option.
-pub type Info = IndexMap<PStr, Sv>;
+/// Values of tags, in a defined order: the information about a file.
+///
+/// The values are found by their tag key. This is the name of the tag, followed by a number if
+/// there are several tags with this name: "ModifyDate", "ModifyDate (1)". The other methods
+/// are those of [`IndexMap`].
+///
+/// ```no_run
+/// let info = exifx::image_info("photo.jpg");
+/// if let Some(model) = info.get("Model") {
+///     println!("Taken with {model}");
+/// }
+/// for (tag, val) in &info {
+///     println!("{tag}: {val}");
+/// }
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct Info(IndexMap<PStr, Sv>);
+
+impl Info {
+    pub fn new() -> Info {
+        Info::default()
+    }
+
+    /// Value of a tag.
+    pub fn get(&self, key: impl AsRef<[u8]>) -> Option<&Sv> {
+        self.0.get(key.as_ref())
+    }
+
+    /// Value of a tag as text, or the empty string if the tag doesn't exist.
+    pub fn text(&self, key: impl AsRef<[u8]>) -> String {
+        self.get(key).map(Sv::to_string).unwrap_or_default()
+    }
+}
+
+impl Deref for Info {
+    type Target = IndexMap<PStr, Sv>;
+    fn deref(&self) -> &IndexMap<PStr, Sv> {
+        &self.0
+    }
+}
+impl DerefMut for Info {
+    fn deref_mut(&mut self) -> &mut IndexMap<PStr, Sv> {
+        &mut self.0
+    }
+}
+impl FromIterator<(PStr, Sv)> for Info {
+    fn from_iter<I: IntoIterator<Item = (PStr, Sv)>>(iter: I) -> Info {
+        Info(iter.into_iter().collect())
+    }
+}
+impl IntoIterator for Info {
+    type Item = (PStr, Sv);
+    type IntoIter = indexmap::map::IntoIter<PStr, Sv>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a Info {
+    type Item = (&'a PStr, &'a Sv);
+    type IntoIter = indexmap::map::Iter<'a, PStr, Sv>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 /// What a group name is wanted for.
 pub enum GroupOf<'a> {

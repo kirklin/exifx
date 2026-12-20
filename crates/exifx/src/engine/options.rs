@@ -191,6 +191,34 @@ impl Options {
     }
 }
 
+/// Description of an option.
+pub struct OptionInfo {
+    pub name: &'static str,
+    /// The default value.
+    pub default: Sv,
+    pub description: &'static str,
+    /// The option isn't mentioned in the documentation of ExifTool.
+    pub undocumented: bool,
+}
+
+/// `AvailableOptions()`: all options for [`ExifTool::set_option`] with their default values.
+///
+/// ```
+/// let option = exifx::engine::options::available_options().find(|o| o.name == "ByteUnit").unwrap();
+/// assert_eq!(option.default.to_text(), "SI");
+/// assert_eq!(option.description, "units for byte conversions (SI or Binary)");
+/// ```
+///
+/// @perl Image::ExifTool::AvailableOptions
+pub fn available_options() -> impl Iterator<Item = OptionInfo> {
+    pdata!("@ExifTool.pm/availableOptions").items().map(|o| OptionInfo {
+        name: o.at(0).map_or("", |n| n.text()),
+        default: o.at(1).map(|v| v.to_sv()).unwrap_or_default(),
+        description: o.at(2).map_or("", |d| d.text()),
+        undocumented: o.at(3).is_some_and(|f| f.to_sv().truthy()),
+    })
+}
+
 /// `$$options{$opt}{$key}` for an option which is a lookup.
 fn lookup(opt: &Sv, key: &[u8]) -> bool {
     match opt {
@@ -210,6 +238,29 @@ impl ExifTool {
             (Sv::Hash(_), "Compact" | "XMPShorthand") => v.get(&key),
             _ => v,
         }
+    }
+
+    /// Call a function with other options, and restore the original options afterwards: the
+    /// options in the arguments of Perl's `ImageInfo` and `GetInfo`. If there is a "Group#"
+    /// option, none of the "Group#" options that were set before are used.
+    ///
+    /// ```no_run
+    /// let mut et = exifx::ExifTool::new();
+    /// // unconverted values of EXIF tags
+    /// let opts = [("Group0", "EXIF".into()), ("PrintConv", 0.into())];
+    /// let info = et.with_options(&opts, |et| et.image_info("photo.jpg", &[]));
+    /// ```
+    pub fn with_options<R>(&mut self, opts: &[(&str, Sv)], f: impl FnOnce(&mut ExifTool) -> R) -> R {
+        let saved = self.options.clone();
+        if opts.iter().any(|(name, _)| name.starts_with("Group")) {
+            self.options.extra.retain(|(name, _)| !name.starts_with(b"Group"));
+        }
+        for (name, val) in opts {
+            self.set_option(name, val.clone());
+        }
+        let result = f(self);
+        self.options = saved;
+        result
     }
 
     /// Correct the case of an option name, and tell if it ended with "+".
