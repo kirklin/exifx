@@ -126,3 +126,13 @@ exiftool -tagsFromFile $IMAGES/ExifTool.jpg
 exiftool -tagsFromFile $IMAGES/ExifTool.jpg none.jpg
 exiftool -o h.jpg -tagsFromFile . -all:all a.jpg
 exiftool -a -G1 -s -Artist -Make c.jpg d.jpg e.jpg f.jpg g.jpg
+
+### copy-related-tags-not-numeric
+# The value is the same variable for all related tags, so only the first one fails
+cp $IMAGES/Writer.jpg a.jpg
+printf 'a\001b\377' > v.bin
+exiftool -v3 -o b.jpg -Flash#=abc a.jpg | grep Flash
+exiftool -o c.jpg '-Flash#<=v.bin' a.jpg
+exiftool -o d.jpg -all-= -Flash#-=abc $IMAGES/XMP.jpg
+exiftool -o e.jpg '-Flash<=v.bin' a.jpg
+exiftool -a -G1 -s -struct -Flash -XMP:all b.jpg c.jpg d.jpg e.jpg
