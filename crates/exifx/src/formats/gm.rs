@@ -292,7 +292,7 @@ fn extract_channel(et: &mut ExifTool, table: Table, number: i64, record: &DictRe
         add_flattened_tags(table, Some(&(&*id).into()), false, true);
         tag
     });
-    let names: Vec<PStr> = pdata!("GM.pm/channel").items().skip(1).map(|n| n.text().into()).collect();
+    let names: Vec<PStr> = pdata!("@GM.pm/channel").items().skip(1).map(|n| n.text().into()).collect();
     // extract channel structure if specified
     if struct_opt != 0 {
         let mut hash: Hv = names.iter().cloned().zip(record.values.iter().cloned()).collect();

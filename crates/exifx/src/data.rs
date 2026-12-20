@@ -308,4 +308,25 @@ mod tests {
         assert_eq!(limits("int64u").at(1).unwrap().kind(), Kind::Uint);
         assert_eq!(pdata!("$Protobuf.pm/int64sMin").to_sv().to_text(), "18446744069414584320");
     }
+
+    /// `pdata!` fails when it is used with a wrong name, which other tests may not notice.
+    #[test]
+    fn all_names_in_the_source_exist() {
+        fn check(dir: &std::path::Path, missing: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    check(&path, missing);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let names = text.split("pdata!(\"").skip(1).filter_map(|s| s.split_once("\")")).map(|(name, _)| name);
+                    let unknown = names.filter(|n| !n.contains(['"', '\n']) && Node::root(n).is_none());
+                    missing.extend(unknown.map(|n| format!("{}: {n}", path.display())));
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut missing);
+        assert!(missing.is_empty(), "no static data with these names: {missing:#?}");
+    }
 }
