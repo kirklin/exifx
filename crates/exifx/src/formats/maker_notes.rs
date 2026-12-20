@@ -23,11 +23,13 @@ fn shift_base(dir: &mut DirInfo, shift: i64) {
     dir.data_pos = Some(dir.pos() - shift);
 }
 
-/// Change an integer in the data of a directory.
+/// Change an integer in the data of a directory. "Patched" is set because the maker notes
+/// can only be rebuilt from the corrected data.
 fn patch16(dir: &mut DirInfo, pos: i64, val: i64) {
     let mut data = dir.data().into_vec();
     put16(val, &mut data, pos);
     dir.data_pt = Some(data.into());
+    dir.set("Patched", 1);
 }
 
 // ---- layout of the values in an IFD ---------------------------------------------

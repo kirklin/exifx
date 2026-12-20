@@ -1563,6 +1563,9 @@ impl Ifd {
             }
             // process the subdirectory
             ok = et.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
+            if dir.flag("Patched") && data_len != 0 {
+                e.data = dir.data();
+            }
         } else {
             self.warn(et, format!("Invalid {name} data"));
             state.invalid = true;
