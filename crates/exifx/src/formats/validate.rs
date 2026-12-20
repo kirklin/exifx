@@ -74,7 +74,7 @@ fn run_check(et: &mut ExifTool, info: &TagRef, name: &PStr, code: &PStr, val: &S
     let code = [b"package Image::ExifTool::Validate; ", &code[..]].concat().into();
     let (problem, error) = match et.eval_src(&code, &mut vars) {
         Ok(v) => (v, globals::get_warning()),
-        Err(e) => (Sv::Undef, Some(e)),
+        Err(e) => (Sv::Undef, globals::get_warning().or(Some(e))),
     };
     let group = info.table().map(|t| t.group(0)).unwrap_or_default();
     if let Some(e) = error {
@@ -505,7 +505,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "regular expressions aren't implemented yet"]
     fn dates() {
         // (values from Perl)
         let bad = "Invalid date/time format";
