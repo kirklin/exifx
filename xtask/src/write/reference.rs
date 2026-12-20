@@ -32,6 +32,8 @@ impl Record {
     fn new(o: &Outcome, flags: u64) -> Record {
         let (text, files) = o.hashes();
         let flag = |is_set, flag| if is_set { flag } else { 0 };
+        // (there is no result if it took too long)
+        let flags = flags | flag(o.end.is_some(), UNSTABLE);
         Record { text, files, flags: flags | flag(o.is_written(), WRITTEN) | flag(needs_module(o), MODULE) }
     }
 

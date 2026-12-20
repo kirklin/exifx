@@ -252,7 +252,14 @@ impl Test<'_> {
 
     /// Is a process started just for this test?
     fn is_alone(&self) -> bool {
-        self.setup.split(' ').any(|s| s == "alone" || s.starts_with("stdin="))
+        self.setup.split(' ').any(|s| s == "alone" || s.starts_with("stdin=")) || self.writes_structure()
+    }
+
+    /// Is the value of a tag a structure? ExifTool remembers how its fields are written. If the
+    /// fields of another structure of the same type are used for the first time after that, they
+    /// are written at the wrong place ("Error finding parent structure").
+    fn writes_structure(&self) -> bool {
+        self.args.split('\t').any(|a| a.starts_with('-') && (a.contains("={") || a.contains("=[")))
     }
 
     /// Is the result different each time in a way that can't be recognized? (This is the case for the

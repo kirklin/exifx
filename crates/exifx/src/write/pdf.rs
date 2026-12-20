@@ -30,7 +30,7 @@ crate::subs! { "Image::ExifTool::PDF" =>
     Check CheckPDF = check_pdf;
     // (used for a date in XMP, which isn't encrypted)
     Val WritePDFValue = |et, args| {
-        let [val, format] = args else { return Sv::Undef };
+        let [_, val, format] = args else { return Sv::Undef };
         let newline = PStr::from_static(b"\n");
         let mut encoder = Encoder { crypt: None, newline: &newline, version: 0.0 };
         encoder.value(et, &val.to_pstr(), &format.to_pstr()).into()
