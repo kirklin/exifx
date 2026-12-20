@@ -17,14 +17,16 @@ crate::subs! { "Image::ExifTool::Scalado" =>
 /// @perl Image::ExifTool::Scalado::ProcessScalado
 fn process_scalado(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
-    let mut end = data.len() as i64;
+    let len = data.len() as i64;
+    let mut end = len;
     let unknown = et.options.unknown.truthy();
 
     et.verbose_dir("APP4 SCALADO", None, Some(end));
     set_order(Order::Big);
 
     let mut pos = 0;
-    while pos + 12 <= end {
+    // (the end in an SPMO entry may be wrong: ExifTool dies when it reads after the end of the data)
+    while pos + 12 <= end && pos + 4 <= len {
         let tag = data.substr(pos, 4);
         let ver = get32u(&data, pos + 4); // (looks like a version for some tags)
         if unknown && !table.contains(&tag) {
@@ -51,11 +53,6 @@ fn process_scalado(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             }
         }
         pos += 12;
-        // (there can only be warnings in verbose mode after the end of the data)
-        let more = pos - data.len() as i64;
-        if more >= 0 && (!et.options.verbose.truthy() || more > 10_000_000) {
-            break;
-        }
     }
     1
 }
