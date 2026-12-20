@@ -288,6 +288,15 @@ impl Sv {
         }
     }
 
+    /// `length($$val)` as text: empty if there is a reference to nothing, which is the value of
+    /// binary data that couldn't be read.
+    pub fn data_len(&self) -> String {
+        match self {
+            Sv::Ref(r) if !r.borrow().is_defined() => String::new(),
+            v => v.data().len().to_string(),
+        }
+    }
+
     /// Borrow the items of an array reference.
     pub fn as_list(&self) -> Option<Ref<'_, Vec<Sv>>> {
         match self {

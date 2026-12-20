@@ -37,14 +37,18 @@ pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
             let list = items.iter().map(|v| if v.is_ref() { convert_binary(cmd, v) } else { Some(v.clone()) });
             Sv::list(list.collect::<Option<_>>()?)
         }
-        Sv::Ref(_) => {
+        Sv::Ref(r) => {
             if cmd.no_binary {
                 return None;
             }
-            let data = val.data();
             if cmd.binary == Binary::Off {
-                describe_binary(cmd, &data).into()
-            } else if cmd.is_json() && !is_text(&data) {
+                return Some(describe_binary(cmd, val).into());
+            }
+            if !r.borrow().is_defined() {
+                return None; // (data that couldn't be read)
+            }
+            let data = val.data();
+            if cmd.is_json() && !is_text(&data) {
                 // encode in base64 if necessary
                 cat!["base64:", encode_base64(&data, true)].into()
             } else {
@@ -56,7 +60,8 @@ pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
 }
 
 /// Text that is printed instead of binary data.
-fn describe_binary(cmd: &Command, data: &[u8]) -> PStr {
+fn describe_binary(cmd: &Command, val: &Sv) -> PStr {
+    let data = val.data();
     // (-b is not valid for HTML output)
     let option = if cmd.html == Html::No { ", use -b option to extract" } else { "" };
     let is_description = data
@@ -66,7 +71,7 @@ fn describe_binary(cmd: &Command, data: &[u8]) -> PStr {
     if is_description {
         cat!["(", data, option, ")"].into()
     } else {
-        format!("(Binary data {} bytes{option})", data.len()).into()
+        format!("(Binary data {} bytes{option})", val.data_len()).into()
     }
 }
 
@@ -129,7 +134,7 @@ impl Command {
         let text = match val {
             v if v.is_ref() && self.structured => crate::formats::xmp_struct::serialize_struct(et, v),
             Sv::Array(l) => join(&self.list_sep, &l.borrow()),
-            Sv::Ref(_) => format!("(Binary data {} bytes)", val.data().len()).into(),
+            Sv::Ref(_) => format!("(Binary data {} bytes)", val.data_len()).into(),
             v => v.to_pstr(),
         };
         self.one_line(&text)
@@ -157,6 +162,11 @@ mod tests {
         assert_eq!(text(&cmd, Sv::bin(desc)).as_deref(), Some("(Binary data 1000 bytes, use -b option to extract)"));
         cmd.html = Html::Table;
         assert_eq!(text(&cmd, Sv::bin("")).as_deref(), Some("(Binary data 0 bytes)"));
+        let unreadable = Sv::new_ref(Sv::Undef);
+        assert_eq!(text(&cmd, unreadable.clone()).as_deref(), Some("(Binary data  bytes)"));
+        cmd.binary = Binary::Encoded;
+        assert_eq!(text(&cmd, unreadable), None);
+        assert_eq!(text(&cmd, Sv::bin("")).as_deref(), Some(""));
         cmd.no_binary = true;
         assert_eq!(text(&cmd, Sv::list(vec![Sv::from("a"), Sv::bin("")])), None);
     }

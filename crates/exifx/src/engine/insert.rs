@@ -553,12 +553,12 @@ impl ExifTool {
                 let text = crate::formats::xmp_struct::serialize_struct(self, &v);
                 list.push(text.into());
             }
-            Sv::Ref(r) => {
-                let data = r.borrow().to_pstr();
+            v @ Sv::Ref(_) => {
+                let data = v.data();
                 list.push(if self.options.binary.truthy() || data.starts_with(b"Binary data") {
                     Sv::Str(data)
                 } else {
-                    format!("Binary data {} bytes", data.len()).into()
+                    format!("Binary data {} bytes", v.data_len()).into()
                 });
             }
             v => list.push(v),
