@@ -383,11 +383,15 @@ impl Regex {
     /// `split /re/, $text, $limit` (0 for no limit). Trailing empty fields are removed
     /// unless there is a limit. Groups that didn't take part in a match are empty.
     pub fn split(&self, text: &[u8], limit: i64) -> Vec<PStr> {
-        self.split_sv(text, limit).iter().map(Sv::to_pstr).collect()
+        self.fields(text, limit).into_iter().map(|field| field.unwrap_or(&[]).into()).collect()
     }
 
     /// Same as [`Regex::split`], but groups that didn't take part in a match are undefined.
     pub fn split_sv(&self, text: &[u8], limit: i64) -> Vec<Sv> {
+        self.fields(text, limit).into_iter().map(Sv::from).collect()
+    }
+
+    fn fields<'a>(&self, text: &'a [u8], limit: i64) -> Vec<Option<&'a [u8]>> {
         let mut fields = Vec::new();
         let mut pos = 0;
         let mut left = limit - 1;
@@ -401,15 +405,15 @@ impl Regex {
             };
             if self.only_caret {
                 let Some(next) = next else { break };
-                fields.push(text[pos..next].into());
+                fields.push(Some(&text[pos..next]));
                 pos = next;
                 continue;
             }
             // a match must not be empty at the start of a field. \G is the start of the text
             let input = Input { text, start: pos, pos: 0, till: pos + 1 };
             let Some(m) = self.find(input).filter(|m| m.start() >= pos) else { break };
-            fields.push(text.get(pos..m.start()).unwrap_or(&[]).into());
-            fields.extend((1..m.len()).map(|i| m.sv(i)));
+            fields.push(text.get(pos..m.start()));
+            fields.extend((1..m.len()).map(|i| m.get(i)));
             pos = m.end();
         }
         finish_split(fields, &text[pos.min(text.len())..], limit)
@@ -417,11 +421,11 @@ impl Regex {
 }
 
 /// Add the last field, and remove empty ones at the end if there is no limit.
-fn finish_split(mut fields: Vec<Sv>, rest: &[u8], limit: i64) -> Vec<Sv> {
+fn finish_split<'a>(mut fields: Vec<Option<&'a [u8]>>, rest: &'a [u8], limit: i64) -> Vec<Option<&'a [u8]>> {
     if !rest.is_empty() || (!fields.is_empty() && limit != 0) {
-        fields.push(rest.into());
+        fields.push(Some(rest));
     } else if limit == 0 {
-        while fields.last().is_some_and(|f| f.is_undef() || f.str_eq("")) {
+        while fields.last().is_some_and(|f| f.is_none_or(<[u8]>::is_empty)) {
             fields.pop();
         }
     }
@@ -443,11 +447,11 @@ pub fn split_words_limit(text: &[u8], limit: i64) -> Vec<PStr> {
     while left != 0 {
         left -= 1;
         let Some(n) = rest.iter().position(&is_space) else { break };
-        fields.push(rest[..n].into());
+        fields.push(Some(&rest[..n]));
         rest = &rest[n..];
         rest = &rest[skip(rest)..];
     }
-    finish_split(fields, rest, limit).iter().map(Sv::to_pstr).collect()
+    finish_split(fields, rest, limit).into_iter().map(|field| field.unwrap_or(&[]).into()).collect()
 }
 
 /// Quote the parts between `\Q` and `\E`.

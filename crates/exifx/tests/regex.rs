@@ -123,3 +123,49 @@ fn same_as_perl() {
     assert!(failed.is_empty(), "{} of {count} cases differ:\n{shown}", failed.len());
     println!("{count} cases");
 }
+
+/// Time for a match that must not take longer than it takes to look at the text a few times.
+fn fast(src: &str, flags: &str, text: &[u8]) -> Option<(usize, usize)> {
+    let re = Regex::new(src.as_bytes(), flags).unwrap();
+    let start = std::time::Instant::now();
+    let m = re.captures(text).map(|m| (m.start(), m.end()));
+    // (a debug build on a computer that is busy needs a lot of time)
+    assert!(start.elapsed().as_secs() < 20, "/{src}/{flags} takes too long");
+    m
+}
+
+#[test]
+fn nested_loops_are_not_exponential() {
+    let text = "a".repeat(3_000);
+    for src in [
+        "(a+)+[bc]", "(a|aa)+[bc]", "(a|a?)+[bc]", "(?:a*)*[bc]", "^(([a-z])+.)+[A-Z]([a-z])+$", "(?:a+|b)*?[cd]",
+        "(?:(?:a*)*|b)*[cd]", "((a*)*)*[bc]", "(?=(?:a|aa)*[bc])a", "(?>(?:a|aa)*[bc])", "(?:a|ab?)*(?:b[cd]|c)",
+    ] {
+        assert_eq!(fast(src, "", text.as_bytes()), None);
+    }
+    let words = "some words ".repeat(5_000);
+    assert_eq!(fast(r"^(\w+\s?)*[;:]$", "", words.as_bytes()), None);
+    assert_eq!(fast(r"^(\w+\s?)*$", "", words.as_bytes()), Some((0, 55_000)));
+}
+
+#[test]
+fn long_texts() {
+    let mut text = vec![0; 3_000_000];
+    text[2_999_999] = b'x';
+    let len = text.len();
+    for (src, end) in [
+        (r"\0*", len - 1), (r"\0*x", len), (r"\0*?x", len), (r"(\0)*x", len), (r"(\0)*?x", len), (r"(?:\0|a)*x", len),
+        (r"(?:\0\0|\0)*x", len), (r"(?:\0\0?)*x", len), (r"(\0|\1)*x", len), (r"(?:\0\0)*", len - 2), (r"(?:\0\0\0)*?\0\0x", len),
+        (r".*x", len), (r".*?x", len), (r"[^x]+x", len), (r"(?>\0+)x", len), (r"(?:\0{2,3})*x", len), (r"(?=\0*x)\0", 1),
+        (r"(?:(\0)|a)*x", len), (r"(?:\0(?=\0))*", len - 2), (r"(?:\0*|a)*x", len),
+    ] {
+        assert_eq!(fast(src, "s", &text), Some((0, end)), "{src}");
+    }
+    // without a match, and at the end of the text only
+    for src in [r"\0+$", r"\0*y", r"\0*\n", r"(\0+)[ab]", r"\0\0a", r"(?:\0|a)+[bc]", r"^.*?\0\0\x01"] {
+        assert_eq!(fast(src, "s", &text), None, "{src}");
+    }
+    assert_eq!(fast(r"[^\0]", "", &text), Some((len - 1, len)));
+    assert_eq!(fast(r"\0x", "", &text), Some((len - 2, len)));
+    assert_eq!(fast(r"\0\0+x$", "", &text), Some((0, len)));
+}

@@ -9,6 +9,7 @@
 use super::class::{self, ByteSet};
 use super::parser::{Assert, Node, Test, Verb, INFINITE};
 use super::search::Search;
+use memchr::memmem::Finder;
 
 /// An instruction. The numbers are positions in the tables of the [`Program`].
 #[derive(Clone, Copy, Debug)]
@@ -151,6 +152,7 @@ impl Scan {
         let rest = &text[16..];
         let more = match self {
             Scan::Any => None,
+            Scan::Only(b) => return 16 + run_length(rest, *b),
             Scan::Not1(a) => memchr::memchr(*a, rest),
             Scan::Not2(a, b) => memchr::memchr2(*a, *b, rest),
             Scan::Not3(a, b, c) => memchr::memchr3(*a, *b, *c, rest),
@@ -158,6 +160,13 @@ impl Scan {
         };
         16 + more.unwrap_or(rest.len())
     }
+}
+
+/// Number of times a byte is repeated at the start of the text.
+pub(super) fn run_length(text: &[u8], b: u8) -> usize {
+    let block = [b; 64];
+    let len = text.chunks_exact(block.len()).take_while(|&part| part == block).count() * block.len();
+    len + text[len..].iter().take_while(|&&x| x == b).count()
 }
 
 /// A loop over single bytes or strings of a fixed length.
@@ -173,9 +182,11 @@ pub(super) struct Curly {
     pub possessive: bool,
     /// Group that contains the last iteration (0 for none).
     pub group: u16,
+    /// Forget the groups that were set after the loop when it is tried with another length.
+    pub unwind: bool,
     pub next: Next,
-    /// Text that has to follow a lazy loop over any bytes.
-    pub until: Option<Box<memchr::memmem::Finder<'static>>>,
+    /// The string that has to follow a lazy loop, if it is longer than one byte.
+    pub until: Option<Box<Finder<'static>>>,
     /// The instruction after the loop.
     pub exit: u32,
     /// Perl leaves a lazy loop at the last character of the text even if it isn't the one
@@ -220,6 +231,7 @@ pub(super) struct Split {
     pub next: Next,
     /// Restore the groups after this one if the expression doesn't match.
     pub save: Option<u16>,
+    pub memo: Option<u32>,
 }
 
 /// A loop that counts its iterations, or where they can be empty.
@@ -233,6 +245,7 @@ pub(super) struct Loop {
     pub exit: u32,
     pub first: Next,
     pub next: Next,
+    pub memo: Option<u32>,
 }
 
 /// Look-around.
@@ -280,6 +293,8 @@ pub(super) struct Program {
     pub conds: Vec<Cond>,
     /// Entry points of the groups that are called by `(?1)`, with their numbers.
     pub calls: Vec<(u16, u32)>,
+    /// Number of loops where the matcher can remember that it has failed at a position.
+    pub memos: u32,
     pub groups: u16,
     pub search: Search,
 }
@@ -298,7 +313,8 @@ pub(super) enum Traces {
     Ignore,
     /// In look-arounds only: they never restore groups.
     Look,
-    /// In a loop, where the groups may have been set by an earlier iteration.
+    /// In a loop, where the groups may have been set by an earlier iteration, or inside of
+    /// a look-around.
     Loop,
 }
 
@@ -443,6 +459,13 @@ fn string_kind(node: &Node) -> Option<StringKind> {
     (list.iter().all(is_letter) && !single).then_some(StringKind::IgnoreCase)
 }
 
+/// Are all of these alternatives strings? Perl compiles them to another structure then, and
+/// doesn't forget the groups that are set after them.
+fn is_trie(list: &[Node]) -> bool {
+    let kind = list.first().and_then(string_kind);
+    kind.is_some() && list.iter().map(string_kind).all(|k| k == kind || k == Some(StringKind::Empty))
+}
+
 /// The set of bytes that a node matches, if it always matches exactly one byte.
 pub(super) fn byte_set(node: &Node) -> Option<ByteSet> {
     match node {
@@ -551,6 +574,11 @@ struct Compiler<'a> {
     /// before it. Perl doesn't try to leave a loop where it isn't found, so these groups
     /// stay unchanged.
     literal: Option<ByteSet>,
+    /// The string that follows the current node. (Empty if setting a group before all of it
+    /// was compared would have an effect.)
+    text: Vec<u8>,
+    /// What follows a loop only depends on the position.
+    independent: bool,
 }
 
 /// Compile a parsed expression.
@@ -571,6 +599,7 @@ pub(super) fn compile(root: &Node, groups: u16) -> Program {
         refs: Vec::new(),
         conds: Vec::new(),
         calls: Vec::new(),
+        memos: 0,
         groups,
         search: Search::new(root),
     };
@@ -599,6 +628,10 @@ pub(super) fn compile(root: &Node, groups: u16) -> Program {
         traces,
         in_look: false,
         literal: None,
+        text: Vec::new(),
+        independent: !verbs && !contains(root, |n| {
+            matches!(n, Node::Ref { .. } | Node::Recurse(_) | Node::Cond { test: Test::Groups(_) | Test::Recursion(_), .. })
+        }),
     };
     c.emit(root, First::ANY);
     c.push(Inst::Match);
@@ -651,6 +684,7 @@ impl Compiler<'_> {
 
     fn emit(&mut self, node: &Node, follow: First) {
         let follow = if self.recursive { First::ANY } else { follow };
+        let text = std::mem::take(&mut self.text);
         match node {
             Node::Empty => {}
             Node::Fail => {
@@ -678,18 +712,24 @@ impl Compiler<'_> {
             Node::Group(n, inner) => {
                 self.push(Inst::Open(*n));
                 self.open.push(*n);
+                if self.can_look_through() {
+                    self.text = text;
+                }
                 // (that the group is closed can be seen even if the rest doesn't match)
                 self.emit(inner, if self.traces == Traces::Loop { First::ANY } else { follow });
                 self.open.pop();
                 self.push(Inst::Close(*n));
                 self.last_close = *n;
             }
-            Node::Cat(list) => self.emit_list(list, follow),
+            Node::Cat(list) => self.emit_list(list, follow, &text),
             Node::Alt(list) => match byte_set(node) {
-                Some(set) => self.emit_set(set),
-                None => self.emit_alt(list, follow),
+                Some(set) if !self.in_look || is_trie(list) => self.emit_set(set),
+                _ => self.emit_alt(list, follow),
             },
-            Node::Repeat { node, min, max, lazy } => self.emit_repeat(node, *min, *max, *lazy, follow),
+            Node::Repeat { node, min, max, lazy } => {
+                self.text = text;
+                self.emit_repeat(node, *min, *max, *lazy, follow);
+            }
             Node::Atomic(inner) => self.emit_atomic(inner, follow),
             Node::Look { behind, negative, node } => {
                 self.emit_look(node, *behind, *negative, None);
@@ -748,8 +788,26 @@ impl Compiler<'_> {
         i as u32
     }
 
-    /// A sequence. Characters in a row are compared at once.
-    fn emit_list(&mut self, list: &[Node], follow: First) {
+    /// Nobody can see that a group was set if what comes after it doesn't match.
+    fn can_look_through(&self) -> bool {
+        self.traces != Traces::Loop
+    }
+
+    /// Add the string that a list of nodes starts with. Returns true if there is nothing else.
+    fn add_text(&self, list: &[Node], text: &mut Vec<u8>) -> bool {
+        list.iter().all(|node| match node {
+            Node::Byte(b, false) => {
+                text.push(*b);
+                true
+            }
+            Node::Group(_, n) if self.can_look_through() => self.add_text(std::slice::from_ref(n), text),
+            Node::Cat(list) => self.add_text(list, text),
+            _ => false,
+        })
+    }
+
+    /// A sequence. Characters in a row are compared at once. `text` is the string after it.
+    fn emit_list(&mut self, list: &[Node], follow: First, text: &[u8]) {
         let mut follows = vec![follow; list.len()];
         for i in (1..list.len()).rev() {
             follows[i - 1] = self.first(&list[i], follows[i]);
@@ -775,6 +833,14 @@ impl Compiler<'_> {
                 i += any;
             } else {
                 self.literal = literals[i];
+                self.text.clear();
+                if matches!(list[i], Node::Group(..) | Node::Repeat { lazy: true, .. }) {
+                    let mut after = Vec::new();
+                    if self.add_text(&list[i + 1..], &mut after) {
+                        after.extend_from_slice(text);
+                    }
+                    self.text = after;
+                }
                 self.emit(&list[i], follows[i]);
                 i += 1;
             }
@@ -816,12 +882,7 @@ impl Compiler<'_> {
             end |= u64::from(first.end) << i;
         }
         let index = self.prog.alts.len() as u32;
-        // if all of them are strings, Perl doesn't forget the groups that are set after them
-        let kind = string_kind(&list[0]);
-        let strings = kind.is_some() && !self.recursive && list.iter().all(|n| {
-            let k = string_kind(n);
-            k == kind || k == Some(StringKind::Empty)
-        });
+        let strings = !self.recursive && is_trie(list);
         // (groups that are set after the alternatives are only visible outside of a look-around)
         let keep = self.verbs || (self.in_look && !strings) || list.iter().any(|n| count_groups(n) > 0);
         self.prog.alts.push(Alt { table, end, targets: Vec::new(), keep, strings });
@@ -882,7 +943,13 @@ impl Compiler<'_> {
         let alt = self.alt.take();
         let literal = self.literal.take();
         let in_look = std::mem::replace(&mut self.in_look, true);
+        let traces = std::mem::replace(&mut self.traces, Traces::Loop);
+        // (a look-behind has to end at the right position)
+        let independent = self.independent;
+        self.independent &= behind.is_none();
         self.emit(node, First::ANY);
+        self.independent = independent;
+        self.traces = traces;
         self.in_look = in_look;
         self.literal = literal;
         self.alt = alt;
@@ -952,6 +1019,8 @@ impl Compiler<'_> {
         };
         // (in Perl this is another kind of loop, which doesn't look ahead at the end of the text)
         let other = step > 1 || matches!(inner, Node::Alt(_));
+        let text = std::mem::take(&mut self.text);
+        let until = lazy && text.len() > 1 && matches!(scan, Scan::Any | Scan::Not1(_));
         let precise = follow;
         let follow = self.after_loop(follow, other, group);
         let limit = |n: u32| if n == INFINITE { usize::MAX } else { n as usize };
@@ -962,10 +1031,11 @@ impl Compiler<'_> {
             min: limit(min),
             max: limit(max),
             lazy,
-            possessive: !lazy && (min == max || disjoint) && group == 0,
+            possessive: !lazy && (min == max || disjoint) && group == 0 && !(other && self.in_look),
             group,
+            unwind: group != 0 || (other && self.in_look),
             next: Next::new(follow),
-            until: None,
+            until: (until && follow == precise).then(|| Box::new(Finder::new(&text).into_owned())),
             exit: 0,
             at_last: lazy && !other && follow != precise && follow.set.len() == 1,
         })
@@ -1031,6 +1101,14 @@ impl Compiler<'_> {
             self.traces = Traces::Loop;
         }
         let literal = self.literal.take();
+        self.text.clear();
+        // (what follows a loop inside of one with a limit depends on the number of iterations)
+        let independent = self.independent;
+        self.independent &= max == 1 || (max == INFINITE && min <= 1);
+        let memo = (self.independent && max == INFINITE).then(|| {
+            self.prog.memos += 1;
+            self.prog.memos - 1
+        });
         if min == 1 && max == 1 {
             if let Some(n) = save {
                 self.push(Inst::Save(n));
@@ -1047,6 +1125,7 @@ impl Compiler<'_> {
                 let start = self.prog.splits[split].body - 1;
                 self.emit(node, again);
                 self.push(Inst::Jump(start));
+                self.prog.splits[split].memo = memo;
                 self.end_split(split);
             } else {
                 if let Some(n) = save {
@@ -1056,6 +1135,7 @@ impl Compiler<'_> {
                 self.emit(node, again);
                 let split = self.start_split(lazy, node, follow, again, save);
                 self.prog.splits[split].body = start;
+                self.prog.splits[split].memo = memo;
                 self.end_split(split);
             }
         } else {
@@ -1071,6 +1151,7 @@ impl Compiler<'_> {
                 exit: 0,
                 first: Next::new(if self.recursive || self.verbs { First::ANY } else { first }),
                 next: Next::new(if self.recursive { First::ANY } else { follow }),
+                memo,
             });
             self.push(Inst::Loop(index as u32));
             self.prog.loops[index].body = self.here();
@@ -1080,6 +1161,7 @@ impl Compiler<'_> {
         }
         self.traces = traces;
         self.literal = literal;
+        self.independent = independent;
     }
 
     fn start_split(&mut self, lazy: bool, node: &Node, follow: First, again: First, save: Option<u16>) -> usize {
@@ -1093,6 +1175,7 @@ impl Compiler<'_> {
             first: Next::new(if known { self.first(node, again) } else { First::ANY }),
             next: Next::new(if known { follow } else { First::ANY }),
             save,
+            memo: None,
         });
         index
     }
@@ -1110,7 +1193,10 @@ impl Compiler<'_> {
         self.push(Inst::Block(index as u32));
         let end = std::mem::replace(&mut self.end, Inst::BlockEnd);
         let literal = self.literal.take();
+        self.text.clear();
+        let independent = std::mem::replace(&mut self.independent, false);
         self.emit(node, First::ANY);
+        self.independent = independent;
         self.literal = literal;
         self.end = end;
         self.push(Inst::BlockEnd);

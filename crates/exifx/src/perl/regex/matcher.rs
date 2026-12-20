@@ -19,8 +19,9 @@ use super::search::{is_word, From, Start};
 pub(super) const UNSET: usize = usize::MAX;
 /// No entry on the stack.
 const NONE: u32 = u32::MAX;
-/// The stack can't get larger than this (2 GB).
-const MAX_STACK: usize = 1 << 26;
+/// The stack can't get larger than this (1 GB). A loop over anything but single characters or
+/// strings of a fixed length needs an entry for each iteration, or a few of them.
+const MAX_STACK: usize = 1 << 25;
 
 /// The position of a group.
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +87,8 @@ enum Frame {
     Call { group: u16, saved: Saved, next: u32, outer: u32, current: u32, pos: usize },
     /// A group that was called is finished.
     Return { saved: Saved, call: u32, current: u32 },
+    /// A loop at some position has failed (a bit in `failed`).
+    Failed(usize),
     Keep(usize),
     Verb(Verb, usize),
     /// Forget the last mark.
@@ -148,6 +151,10 @@ pub(super) struct Matcher<'p, 't> {
     /// Start of the match as set by `\K`.
     keep: usize,
     marks: Vec<(u16, usize)>,
+    /// Number of iterations of loops until `failed` is used.
+    patience: usize,
+    /// Positions where loops have failed, a bit for each loop and position.
+    failed: Vec<u64>,
     control: Control,
     /// A group calls itself without end.
     pub endless: bool,
@@ -176,6 +183,8 @@ impl<'p, 't> Matcher<'p, 't> {
             call: NONE,
             keep: UNSET,
             marks: Vec::new(),
+            patience: input.text.len().saturating_mul(4).saturating_add(1000),
+            failed: Vec::new(),
             control: Control::Next,
             endless: false,
         }
@@ -461,9 +470,6 @@ impl<'p, 't> Matcher<'p, 't> {
 
     /// Go back to where something else can be tried.
     fn backtrack(&mut self) -> Goto {
-        if self.stack.len() > MAX_STACK {
-            self.stack.clear();
-        }
         loop {
             let index = self.stack.len().checked_sub(1)?;
             let next = match self.stack[index] {
@@ -482,7 +488,7 @@ impl<'p, 't> Matcher<'p, 't> {
                 Frame::Greedy { curly, last, last_closed, min, pos } => {
                     self.stack.pop();
                     let c = &self.prog.curlies[curly as usize];
-                    if c.group != 0 {
+                    if c.unwind {
                         self.unwind(last, last_closed);
                     }
                     if pos > min { self.greedy(curly, c, min, pos - c.step) } else { None }
@@ -490,7 +496,7 @@ impl<'p, 't> Matcher<'p, 't> {
                 Frame::Lazy { curly, last, last_closed, limit, pos } => {
                     self.stack.pop();
                     let c = &self.prog.curlies[curly as usize];
-                    if c.group != 0 {
+                    if c.unwind {
                         self.unwind(last, last_closed);
                     }
                     match one_more(c, self.text, pos, limit) {
@@ -590,6 +596,11 @@ impl<'p, 't> Matcher<'p, 't> {
                     self.pop_saved(saved);
                     self.call = call;
                     self.current = current;
+                    None
+                }
+                Frame::Failed(bit) => {
+                    self.stack.pop();
+                    self.failed[bit / 64] |= 1 << (bit % 64);
                     None
                 }
                 Frame::Keep(keep) => {
@@ -724,8 +735,44 @@ impl<'p, 't> Matcher<'p, 't> {
         Some((alt.targets[all.trailing_zeros() as usize] as usize, pos))
     }
 
+    /// Can a loop be continued at this position? It can't if it has failed there before.
+    ///
+    /// Loops in loops like `(a+)+b` can take a time that is exponential in the length of
+    /// the text. This only looks at what has failed if there are suspiciously many
+    /// iterations, because most of the time it would be a waste (Perl does the same).
+    fn can_continue(&mut self, memo: Option<u32>, pos: usize) -> bool {
+        if self.stack.len() > MAX_STACK {
+            self.give_up();
+            return false;
+        }
+        let Some(memo) = memo else { return true };
+        if self.patience > 0 {
+            self.patience -= 1;
+            return true;
+        }
+        let len = self.text.len() + 1;
+        if self.failed.is_empty() {
+            self.failed = vec![0; (len * self.prog.memos as usize).div_ceil(64)];
+        }
+        let bit = memo as usize * len + pos;
+        if self.failed[bit / 64] >> (bit % 64) & 1 != 0 {
+            return false;
+        }
+        self.stack.push(Frame::Failed(bit));
+        true
+    }
+
+    /// End the search without a match.
+    fn give_up(&mut self) {
+        self.control = Control::Commit;
+        self.stack.clear();
+    }
+
     fn split(&mut self, index: u32, pos: usize) -> Goto {
         let split = &self.prog.splits[index as usize];
+        if !self.can_continue(split.memo, pos) {
+            return None;
+        }
         let body = split.first.allows(self.text, pos);
         let exit = split.next.allows(self.text, pos);
         if split.lazy && exit {
@@ -812,7 +859,7 @@ impl<'p, 't> Matcher<'p, 't> {
                 pos
             }
         };
-        if pos > min || c.group != 0 {
+        if pos > min || c.unwind {
             let (last, last_closed) = (self.last, self.last_closed);
             self.stack.push(Frame::Greedy { curly: index, last, last_closed, min, pos });
             self.set_iteration(c.group, c.step, pos, c.min == 0 && pos == min);
@@ -824,7 +871,7 @@ impl<'p, 't> Matcher<'p, 't> {
     /// hasn't matched anything yet.
     fn lazy(&mut self, index: u32, c: &Curly, start: usize, pos: usize, limit: usize) -> Goto {
         let pos = next_allowed(c, self.text, pos, limit)?;
-        if pos < limit || c.group != 0 {
+        if pos < limit || c.unwind {
             let (last, last_closed) = (self.last, self.last_closed);
             self.stack.push(Frame::Lazy { curly: index, last, last_closed, limit, pos });
             self.set_iteration(c.group, c.step, pos, pos == start);
@@ -939,6 +986,10 @@ impl<'p, 't> Matcher<'p, 't> {
                 return None;
             }
             return self.loop_body(Again::Required, last_pos, pos);
+        }
+        if !self.can_continue(info.memo, pos) {
+            self.undo_iteration(last_pos);
+            return None;
         }
         // after an empty iteration, another one would be empty too
         if pos == last_pos {
@@ -1066,11 +1117,14 @@ impl<'p, 't> Matcher<'p, 't> {
             }
             if g == group {
                 self.endless = true;
-                self.control = Control::Commit;
-                self.stack.clear();
+                self.give_up();
                 return None;
             }
             outer = next;
+        }
+        if self.stack.len() > MAX_STACK {
+            self.give_up();
+            return None;
         }
         let saved = self.save(0);
         let frame =
@@ -1119,13 +1173,10 @@ fn next_allowed(c: &Curly, text: &[u8], mut pos: usize, limit: usize) -> Option<
             Some(finder) => finder.find(rest)?,
             None => memchr::memchr(*b, rest)?,
         },
-        (Scan::Not1(stop), Next::Byte(b)) => {
-            let n = memchr::memchr2(*b, *stop, rest)?;
-            if rest[n] != *b {
-                return None;
-            }
-            n
-        }
+        (Scan::Not1(stop), Next::Byte(b)) => match &c.until {
+            Some(finder) => find_before(finder, *stop, rest)?,
+            None => memchr::memchr2(*b, *stop, rest).filter(|&n| rest[n] == *b)?,
+        },
         _ => {
             while !c.next.allows(text, pos) {
                 pos = one_more(c, text, pos, limit)?;
@@ -1134,6 +1185,23 @@ fn next_allowed(c: &Curly, text: &[u8], mut pos: usize, limit: usize) -> Option<
         }
     };
     (pos + found <= limit).then_some(pos + found)
+}
+
+/// Find a string that starts before a byte, or at it.
+fn find_before(finder: &memchr::memmem::Finder<'_>, stop: u8, text: &[u8]) -> Option<usize> {
+    // (one of them can be very far away)
+    let mut size = 256;
+    loop {
+        let part = &text[..text.len().min(size)];
+        if let Some(n) = finder.find(part) {
+            return memchr::memchr(stop, &part[..n]).is_none().then_some(n);
+        }
+        let end = memchr::memchr(stop, part).map_or(usize::MAX, |n| n + finder.needle().len());
+        if end <= part.len() || part.len() == text.len() {
+            return None;
+        }
+        size *= 4;
+    }
 }
 
 /// Length of a line break (`\R`) at the start of the text.

@@ -7,7 +7,7 @@
 
 use super::class::{self, ByteSet};
 use super::parser::{Assert, Node, Verb, INFINITE};
-use super::program::{byte_set, walk, width, First, Scan, Traces};
+use super::program::{byte_set, run_length, walk, width, First, Scan, Traces};
 use memchr::memmem::Finder;
 
 /// Where a match can start.
@@ -23,6 +23,8 @@ pub(super) enum Start {
     Byte(u8),
     Bytes2(u8, u8),
     Bytes3(u8, u8, u8),
+    /// Any byte but this one
+    Not(u8),
     Set(Box<[bool; 256]>),
 }
 
@@ -115,6 +117,7 @@ impl Search {
                 [a] => Start::Byte(a),
                 [a, b] => Start::Bytes2(a, b),
                 [a, b, c] => Start::Bytes3(a, b, c),
+                _ if first.set.len() == 255 => Start::Not(first.set.not().iter().next().unwrap_or(0)),
                 _ => Start::Set(Box::new(first.set.table())),
             }
         });
@@ -344,6 +347,7 @@ impl Start {
             Start::Byte(a) => memchr::memchr(*a, rest),
             Start::Bytes2(a, b) => memchr::memchr2(*a, *b, rest),
             Start::Bytes3(a, b, c) => memchr::memchr3(*a, *b, *c, rest),
+            Start::Not(b) => Some(run_length(rest, *b)).filter(|&n| n < rest.len()),
             Start::Set(table) => rest.iter().position(|&b| table[b as usize]),
         };
         found.map(|n| from + n)
