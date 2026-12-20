@@ -50,6 +50,8 @@ overflow-checks = false
 # Light optimisation keeps the conformance runs fast while staying quick to build.
 [profile.dev]
 opt-level = 1
+# (Cargo's default optimises across all codegen units again after every small change.)
+lto = "off"
 debug = "line-tables-only"
 overflow-checks = false
 
