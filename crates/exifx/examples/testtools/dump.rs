@@ -15,6 +15,7 @@ use crate::tags::{read, Found};
 use crate::value::{checksum, esc};
 use exifx::engine::extract::Source;
 use exifx::engine::out::OutFile;
+use exifx::perl::collect_warnings;
 use exifx::write::writer::{Dest, SetOpts};
 use exifx::{ExifTool, Sv};
 use std::fmt::Write as _;
@@ -116,7 +117,8 @@ fn write_file(file: &str, tags: &str) -> String {
 
 fn list_tags(file: &str, options: &str) -> String {
     let mut text = String::new();
-    match read(file, options) {
+    let (found, warnings) = collect_warnings(|| read(file, options));
+    match found {
         Found::Tags(tags) => {
             for t in tags {
                 let _ = writeln!(text, "T\t{}\t{}\t{}\t{}\t{}\t{}", t.key, t.table, t.id, t.value, t.print, t.groups);
@@ -124,7 +126,17 @@ fn list_tags(file: &str, options: &str) -> String {
         }
         Found::Verbose(lines, sums) => {
             let _ = writeln!(text, "V\t{lines}\t{}", sums.join("\t"));
+            return text;
         }
+    }
+    let mut different: Vec<String> = Vec::new();
+    for w in warnings.iter().map(|w| esc(w.strip_suffix(b"\n").unwrap_or(w))) {
+        if !different.contains(&w) {
+            different.push(w);
+        }
+    }
+    if !different.is_empty() {
+        let _ = writeln!(text, "P\t{}", different.join("\t"));
     }
     text
 }

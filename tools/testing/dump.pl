@@ -17,6 +17,7 @@
 #   T KEY TABLE ID VALUE PRINT GROUPS
 #                                   a tag: values before and after print conversion ("=" if it
 #                                   is the same), and groups of all families
+#   P MESSAGE [FILE:LINE]...        warnings of Perl about the code of ExifTool, and where they come from
 #   V N HASH...                     verbose output: number of lines, and a checksum for each 50
 #   W N SIZE HASH MESSAGE...        file that was written: returned value, size and checksum, and all
 #                                   warnings and errors
@@ -54,7 +55,9 @@ my @files = do { open my $fh, '<', $list or die "$list: $!\n"; map { chomp; $_ }
 open STDOUT, '>', $out or die "$out: $!\n";
 $| = 1;
 chdir $root or die "$root: $!\n";
-local $SIG{__WARN__} = sub { };
+# (ExifTool catches those of conversions. The others let the conditions for -if fail.)
+my @warnings;
+local $SIG{__WARN__} = sub { push @warnings, $_[0] };
 
 foreach my $file (@files) {
     # tables are changed while a file is read, so each one gets its own process
@@ -79,6 +82,7 @@ sub read_file {
         my ($key, $val) = split /=/;
         $et->Options($key => $val);
     }
+    @warnings = ();
     my $verbose = '';
     if ($et->Options('Verbose') or $et->Options('HtmlDump')) {
         open my $fh, '>', \$verbose or die;
@@ -107,7 +111,19 @@ sub read_file {
             $text .= describe($et, $key);
         }
     }
-    return $text;
+    return $text . perl_warnings();
+}
+
+# The different warnings of Perl, with the place where each was given first
+sub perl_warnings {
+    my (@list, %seen);
+    foreach (@warnings) {
+        my $place = s/ at (\S+|\(eval \d+\)) line (\d+)(?:, <\S+> (?:line|chunk) \d+)?\.?\n?\z// ? "$1:$2" : 'warn';
+        s/\n\z//;
+        $place =~ s/.*\/|\(eval \d+\)/$& =~ m{^\(} ? 'eval' : ''/e;
+        push @list, Gen::esc($_) . " [$place]" unless $seen{$_}++;
+    }
+    return @list ? join("\t", 'P', @list) . "\n" : '';
 }
 
 # Change some tags of a file
@@ -136,7 +152,7 @@ sub describe {
     my ($val, $prt) = $et->GetValue($key, 'Both');
     $_ = defined $_ ? Gen::out($_) : '-' foreach $val, $prt;
     my $id = $et->GetTagID($key);
-    (my $table = $et->GetTableName($key)) =~ s/^Image::ExifTool:://;
+    (my $table = $et->GetTableName($key) || '') =~ s/^Image::ExifTool:://;
     # (the number of the copy only shows how many messages came before)
     $groups[4] = '' if $table eq 'Extra' and $key =~ /^(Warning|Error)\b/;
     my $groups = join ':', map { defined $_ ? Gen::esc($_) : '' } @groups;

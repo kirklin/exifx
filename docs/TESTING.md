@@ -240,6 +240,12 @@ together (`Canon_0x*`), and so are messages that differ only in numbers and quot
 the directory of the files. The command line is tested with some of them by
 `cargo xtask conform --extra`.
 
+Lines with `(Perl)` are warnings of Perl about the code of ExifTool, such as "Use of uninitialized value
+$val in split", with the line in ExifTool. Users see them on standard error, and the conditions of
+`-if` fail if there is one while the file is read, so exifx has to give the same ones
+(`num::warn_undef_var`, `num::numify_warn`). Those in conversions aren't listed. ExifTool makes normal
+warnings of them.
+
 `tools/testing/synth.pl` makes the files, with the functions in `Build.pm` (IFDs and maker notes),
 `Media.pm` and `Formats.pm` (other formats) for the structure of the data and those in `Gen.pm`
 for the values. With `--coverage` it lists the definitions that ExifTool finds in none of the

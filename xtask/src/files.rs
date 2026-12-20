@@ -111,6 +111,8 @@ struct Tag<'a> {
 struct Found<'a> {
     keys: Vec<&'a str>,
     tags: Vec<Tag<'a>>,
+    /// Warnings of Perl about the code of ExifTool
+    warnings: Vec<&'a str>,
     /// Checksums of the verbose output
     verbose: Vec<&'a str>,
     /// Result of writing the file: returned value, size, checksum, and messages
@@ -365,6 +367,7 @@ fn parse(text: &str) -> HashMap<&str, BTreeMap<&str, Found<'_>>> {
                 found.keys.push(key);
                 found.tags.push(Tag { name, table: next(), id: next(), value: next(), print: next(), groups: next() });
             }
+            "P" => found.warnings = rest.split('\t').collect(),
             "V" => found.verbose = rest.split('\t').collect(),
             "W" => found.written = rest.split('\t').collect(),
             "X" => found.error = Some(rest),
@@ -403,12 +406,16 @@ impl<'a> Found<'a> {
         for t in &self.tags {
             kinds.entry(t.kind()).or_default().extend([t.id, t.value, t.print, t.groups]);
         }
+        for w in self.warnings.iter().map(|w| message(w)) {
+            kinds.entry(general_warning(w)).or_default().push(w);
+        }
         kinds
     }
 
     /// Leave out some kinds of tags. Returns their number.
     fn without(&self, kinds: &HashSet<String>) -> (Found<'a>, u64) {
         let mut found = Found { tags: Vec::new(), keys: Vec::new(), ..self.clone() };
+        found.warnings.retain(|w| !kinds.contains(&general_warning(message(w))));
         for t in self.tags.iter().filter(|t| !kinds.contains(&t.kind())) {
             found.tags.push(*t);
             // (the numbers of the copies depend on the tags that were left out)
@@ -490,6 +497,18 @@ impl Report {
             }
             return false;
         }
+        let mut same = true;
+        for (is_missing, a, b) in [(true, want, got), (false, got, want)] {
+            let others: HashSet<&str> = b.warnings.iter().map(|w| message(w)).collect();
+            for w in a.warnings.iter().filter(|w| !others.contains(message(w))) {
+                same = false;
+                let (kind, expected, got) = match is_missing {
+                    true => ("missing", w.to_string(), String::new()),
+                    false => ("extra", String::new(), w.to_string()),
+                };
+                self.difference(o, kind, general_warning(w), place, expected, got);
+            }
+        }
         for t in want.tags.iter().filter(|t| wanted(t)) {
             self.tables.entry(t.table.into()).or_default().tags += 1;
         }
@@ -506,7 +525,7 @@ impl Report {
         for t in rest.iter().rev().map(|i| got.tags[*i]) {
             others.entry(t.identity()).or_default().push(t);
         }
-        let mut same = left.is_empty() && others.is_empty();
+        same &= left.is_empty() && others.is_empty();
         for t in &left {
             let other = others.get_mut(&t.identity()).and_then(Vec::pop);
             if !wanted(t) {
@@ -699,6 +718,21 @@ impl Count {
         let right = self.tags - self.wrong - self.missing;
         println!("{name:36}{:>10}{right:>10}{:>10}{:>10}{:>10}", self.tags, self.wrong, self.missing, self.extra);
     }
+}
+
+/// A warning of Perl without the place where it comes from.
+fn message(warning: &str) -> &str {
+    warning.rsplit_once(" [").filter(|(_, place)| place.ends_with(']')).map_or(warning, |(text, _)| text)
+}
+
+/// A warning of Perl without quoted values, for the report. (The place makes it easy to find the reason.)
+fn general_warning(warning: &str) -> String {
+    let text = message(warning);
+    let general = match text.split_once('"').and_then(|(start, rest)| Some((start, rest.rsplit_once('"')?.1))) {
+        Some((start, end)) => format!("{start}\"...\"{end}"),
+        None => text.into(),
+    };
+    format!("(Perl) {general}{}", &warning[text.len()..])
 }
 
 /// A message without the numbers and quoted values in it.
