@@ -9,9 +9,10 @@
 
 use crate::util;
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -77,6 +78,22 @@ struct Outcome {
 }
 
 impl Outcome {
+    /// From the exit status, standard output and standard error (`None`: it took too long).
+    fn new(r: Option<(String, Vec<u8>, Vec<u8>)>) -> Outcome {
+        let mut parts = BTreeMap::new();
+        match r {
+            Some((status, out, err)) => {
+                parts.insert("status".into(), status.into_bytes());
+                parts.insert("stdout".into(), out);
+                parts.insert("stderr".into(), err);
+            }
+            None => {
+                parts.insert("status".into(), b"TIMEOUT".to_vec());
+            }
+        }
+        Outcome { parts }
+    }
+
     /// Was nothing printed or written?
     fn is_silent(&self) -> bool {
         self.parts.iter().all(|(k, v)| k == "status" || (v.is_empty() && !k.starts_with("file ")))
@@ -114,12 +131,22 @@ pub fn main(args: &[String]) -> bool {
         }
         return true;
     }
+    // most tests are run by a server, and only those of the command line by the program itself
+    let is_case = |t: &Test| matches!(t.kind, Kind::Case(_));
     let bin = match &o.bin {
         Some(b) => b.canonicalize().unwrap_or_else(|_| b.clone()),
+        None if !tests.iter().any(is_case) => PathBuf::from("exifx"),
         None => match util::build(None, o.release) {
             Some(b) => b,
             None => return false,
         },
+    };
+    let server = match o.bin.is_none() && !tests.iter().all(is_case) {
+        true => match util::build(Some("testserver"), o.release) {
+            Some(b) => Some(b),
+            None => return false,
+        },
+        false => None,
     };
     let reference = program(&work.join("bin-perl"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
     let tested = program(&work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
@@ -127,12 +154,19 @@ pub fn main(args: &[String]) -> bool {
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
     let version = util::exiftool_version();
     let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    let servers: Vec<Mutex<Option<Server>>> = (0..o.jobs.max(1)).map(|_| Mutex::new(None)).collect();
     let results = util::parallel(tests.len(), o.jobs, |i, worker| {
         let t = &tests[i];
         let tmp = tmp.join(worker.to_string());
         let cache = cache.join(&t.group).join(t.name.replace('/', "%"));
         let want = expected(t, &cache, &reference, &corpus, &tmp, o.refresh);
-        let got = run(t, &tested, &corpus, &tmp);
+        let got = match (&t.kind, &server) {
+            (Kind::Read(args), Some(bin)) => {
+                let mut s = servers[worker].lock().unwrap();
+                Server::run(&mut s, bin, args, |c| environment(c, &tested, &corpus, &tmp))
+            }
+            _ => run(t, &tested, &corpus, &tmp),
+        };
         let ok = want == got;
         let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
         Outcomes { test: i, ok, msg, silent: want.is_silent() }
@@ -337,11 +371,84 @@ fn unpack(mut d: &[u8]) -> Option<Outcome> {
     Some(Outcome { parts })
 }
 
-fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
+/// Set the environment variables of a test.
+fn environment(c: &mut Command, program: &Path, corpus: &Path, tmp: &Path) {
     let home = tmp.join("home");
-    let dir = tmp.join("work");
-    let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&home);
+    c.env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", program.display()))
+        .env("HOME", &home)
+        .env("TZ", util::TIME_ZONE)
+        .env("LC_ALL", "C")
+        .env("CORPUS", corpus)
+        .env("IMAGES", corpus.join("images"));
+    if c.get_current_dir().is_none() {
+        c.current_dir(corpus);
+    }
+}
+
+/// A process that runs commands of exifx (see `examples/testserver.rs`).
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl Server {
+    fn start(bin: &Path, setup: impl Fn(&mut Command)) -> Option<Server> {
+        let mut c = Command::new(bin);
+        setup(&mut c);
+        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        let (stdin, stdout) = (child.stdin.take()?, BufReader::new(child.stdout.take()?));
+        Some(Server { child, stdin, stdout })
+    }
+
+    /// Run a command with the server, which is started if necessary.
+    fn run(server: &mut Option<Server>, bin: &Path, args: &[String], setup: impl Fn(&mut Command)) -> Outcome {
+        if server.is_none() {
+            *server = Server::start(bin, setup);
+        }
+        let answer = server.as_mut().and_then(|s| s.request(args));
+        if answer.is_none() {
+            *server = None;
+        }
+        Outcome::new(answer.flatten())
+    }
+
+    /// Send a request. The inner result is `None` if the command took too long, and the
+    /// outer one if the server doesn't work.
+    fn request(&mut self, args: &[String]) -> Option<Option<(String, Vec<u8>, Vec<u8>)>> {
+        let bytes = |n: usize| (n as u32).to_ne_bytes();
+        let mut request = bytes(args.len()).to_vec();
+        for a in args {
+            request.extend(bytes(a.len()));
+            request.extend_from_slice(a.as_bytes());
+        }
+        self.stdin.write_all(&request).and_then(|_| self.stdin.flush()).ok()?;
+        fn number(r: &mut impl Read) -> Option<i32> {
+            let mut b = [0; 4];
+            r.read_exact(&mut b).ok().map(|_| i32::from_ne_bytes(b))
+        }
+        fn block(r: &mut impl Read) -> Option<Vec<u8>> {
+            let mut v = vec![0; number(r)? as usize];
+            r.read_exact(&mut v).ok().map(|_| v)
+        }
+        let r = &mut self.stdout;
+        let (status, out, err) = (number(r)?, block(r)?, block(r)?);
+        use std::os::unix::process::ExitStatusExt;
+        Some((status != -1).then(|| (std::process::ExitStatus::from_raw(status).to_string(), out, err)))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
+    let dir = tmp.join("work");
     let mut c = match &t.kind {
         Kind::Read(args) => {
             let mut c = Command::new(program.join("exiftool"));
@@ -349,34 +456,16 @@ fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
             c
         }
         Kind::Case(script) => {
+            let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::create_dir_all(&dir);
             let mut c = Command::new("/bin/sh");
             c.arg("-c").arg(script).current_dir(&dir);
             c
         }
     };
-    let path = format!("{}:/usr/bin:/bin", program.display());
-    c.env_clear()
-        .env("PATH", path)
-        .env("HOME", &home)
-        .env("TZ", util::TIME_ZONE)
-        .env("LC_ALL", "C")
-        .env("CORPUS", corpus)
-        .env("IMAGES", corpus.join("images"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut parts = BTreeMap::new();
-    match output(c, Duration::from_secs(60)) {
-        Some((status, out, err)) => {
-            parts.insert("status".into(), status.into_bytes());
-            parts.insert("stdout".into(), out);
-            parts.insert("stderr".into(), err);
-        }
-        None => {
-            parts.insert("status".into(), b"TIMEOUT".to_vec());
-        }
-    }
+    environment(&mut c, program, corpus, tmp);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut parts = Outcome::new(output(c, Duration::from_secs(60))).parts;
     if matches!(t.kind, Kind::Case(_)) {
         // the names of the directories are different for each run
         for v in parts.values_mut() {

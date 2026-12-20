@@ -50,13 +50,22 @@ const STACK_SIZE: usize = 256 << 20;
 
 /// Run the application with the arguments of the process. Returns the exit status.
 pub fn main() -> i32 {
+    start(std::env::args_os().skip(1).map(|a| path_bytes(a.as_ref())).collect())
+}
+
+/// Run the application like a new process with these arguments. Returns the exit status.
+pub fn start(args: Vec<PStr>) -> i32 {
     signals::install();
-    let args = || std::env::args_os().skip(1).map(|a| path_bytes(a.as_ref())).collect();
-    let thread = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(move || run(args()));
-    match thread {
+    // (the values of the arguments can't be sent to another thread)
+    let args: Vec<Vec<u8>> = args.into_iter().map(|a| a.to_vec()).collect();
+    let run_all = move || run(args.into_iter().map(PStr::from).collect());
+    match std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run_all) {
         // (the reason for a panic outside of the processing of a file has been printed)
         Ok(thread) => thread.join().unwrap_or(1),
-        Err(_) => run(args()),
+        Err(e) => {
+            print_stderr(&format!("Error starting: {e}\n"));
+            1
+        }
     }
 }
 
