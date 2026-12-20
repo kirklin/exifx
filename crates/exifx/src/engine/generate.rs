@@ -19,6 +19,7 @@ fn random() -> u64 {
 /// @perl Image::ExifTool::NewGUID
 pub fn new_guid() -> String {
     static COUNT: AtomicU8 = AtomicU8::new(0);
+    super::binary::init_order();
     let t = time::localtime(time::now() as i64);
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id() & 0xffff;
@@ -38,6 +39,7 @@ pub fn new_guid() -> String {
 ///
 /// @perl Image::ExifTool::NewUUID
 pub fn new_uuid() -> String {
+    super::binary::init_order();
     let high = random() & !0xf000 | 0x4000;
     let low = random() & !(3 << 62) | 2 << 62;
     format!("{high:016X}{low:016X}")
@@ -49,6 +51,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::TimeNow
     pub fn time_now(&mut self, with_zone: bool) -> String {
+        super::binary::init_order();
         let mut now = self.get("Now");
         if !now.truthy() {
             let time = time::now() as i64;

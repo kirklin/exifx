@@ -322,6 +322,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::SaveNewValues
     pub fn save_new_values(&mut self) -> i64 {
+        crate::engine::binary::init_order();
         self.w.save_count += 1;
         for nv in self.w.new_value.values().flat_map(|first| chain(Some(first.clone()))) {
             // set Save count if not done already
@@ -345,6 +346,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::RestoreNewValues
     pub fn restore_new_values(&mut self) {
+        crate::engine::binary::init_order();
         // 1) remove any new values which don't have the Save flag set
         self.w.new_value.retain(|_, first| {
             let saved: Vec<NvRef> = chain(Some(first.clone())).filter(|nv| nv.save.get() != 0).collect();

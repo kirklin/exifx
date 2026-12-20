@@ -343,6 +343,7 @@ impl ExifTool {
         value: impl Into<Sv>,
         opts: &SetOpts,
     ) -> (i64, Option<PStr>) {
+        crate::engine::binary::init_order();
         let req = Request { opts: opts.clone(), ..Request::default() };
         let result = self.set_value(tag.as_ref().into(), value.into(), req);
         (result.count, result.error)

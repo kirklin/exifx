@@ -213,6 +213,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::SetNewValuesFromFile
     pub fn set_new_values_from_file(&mut self, src: impl Into<Source>, tags: &[SetArg]) -> Info {
+        crate::engine::binary::init_order();
         let (opts, tags) = split_options(tags);
         let mut print_conv = self.options.print_conv.clone();
         if let Some(ty) = opts.set.ty {

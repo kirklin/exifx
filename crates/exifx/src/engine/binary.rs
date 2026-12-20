@@ -75,9 +75,9 @@ pub fn set_order(o: Order) -> Order {
 ///
 /// Until ExifTool sets the byte order for the first time, it reads them in the byte order of
 /// the machine, although it is big-endian for unsigned integers. (This makes a difference for
-/// `RVA2` in ID3 information, if this is read before anything else.) Loading the code for
-/// writing (`Writer.pl`) sets the byte order too, so the functions from there that are
-/// commonly used when reading call this.
+/// `RVA2` in ID3 information and for GoPro data in JPEG files, if these are read before anything
+/// else.) Loading the code for writing (`Writer.pl`) sets the byte order too, so the functions
+/// from there that are used before or while a file is read call this.
 pub fn init_order() {
     set_order(byte_order());
 }

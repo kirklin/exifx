@@ -286,6 +286,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::InverseDateTime
     pub fn inverse_date_time(&mut self, val: &Sv, zone: Option<bool>, date_only: bool) -> Result<Sv, PStr> {
+        crate::engine::binary::init_order();
         let format = self.options.date_format.clone();
         let is_undef = val.is_undef();
         if is_undef && !format.truthy() {

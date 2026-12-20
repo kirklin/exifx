@@ -73,6 +73,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::SetAlternateFile
     pub fn set_alternate_file(&mut self, g8: &str, file: Option<&PStr>) -> bool {
+        crate::engine::binary::init_order();
         let digits = match g8.get(..4) {
             Some(s) if s.eq_ignore_ascii_case("file") => &g8[4..],
             _ => return false,

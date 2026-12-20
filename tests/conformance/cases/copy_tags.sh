@@ -144,3 +144,14 @@ exiftool -tagsFromFile a.mie -o b.mie
 exiftool '-MIE:GPSTrack=10(DEG{MAG})' '-MIE:GPSDestBearing=11(deg)' '-MIE:GPSTrack=12(deg{mag})' -o c.mie
 exiftool '-MIE:GPSTrack=10(d.g)' '-MIE:GPSDestBearing=11(mm)' -o d.mie
 exiftool -a -G1 -s -MIE:all b.mie c.mie d.mie
+
+### copy-signed-integers-read-first
+# Signed integers are only swapped after the byte order was set for the first time. Loading the
+# code for writing does this, so tags that are copied have other values than those that are shown.
+printf 'ID3\4\0\0\0\0\0\21RVA2\0\0\0\7\0\0ab\0\1\2\0\0' > a.mp3
+exiftool -RelativeVolumeAdjustment a.mp3
+exiftool -tagsFromFile a.mp3 '-XMP:Title<$RelativeVolumeAdjustment' -o b.xmp
+exiftool -XMP:Title b.xmp
+exiftool -file1 b.xmp -RelativeVolumeAdjustment a.mp3
+exiftool -NewUUID -api Filter='s/^\w{8}-.*/an ID/' -RelativeVolumeAdjustment a.mp3
+exiftool -api RequestAll=1 -RelativeVolumeAdjustment a.mp3

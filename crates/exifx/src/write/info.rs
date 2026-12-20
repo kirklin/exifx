@@ -112,6 +112,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::WriteInfo, Image::ExifTool::Tell, Image::ExifTool::Write
     pub fn write_info(&mut self, src: Option<Source>, dst: Dest, file_type: Option<&str>) -> i64 {
+        crate::engine::binary::init_order();
         let raf = self.raf.clone();
         let result = self.rewrite(src, dst, file_type);
         self.raf = raf; // set things back to the way they were
