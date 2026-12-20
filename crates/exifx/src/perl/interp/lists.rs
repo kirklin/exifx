@@ -527,7 +527,7 @@ impl Interp<'_> {
                 Expr::Slice(b) => {
                     let indexes = self.simple_list(&b.1)?;
                     if let Some(v) = i.checked_sub(start).and_then(|i| indexes.get(i)) {
-                        return Some(Item::Index(&b.0, to_iv(&v)));
+                        return Some(Item::Index(&b.0, to_iv(v)));
                     }
                     indexes.len()
                 }
