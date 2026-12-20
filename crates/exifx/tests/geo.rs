@@ -191,8 +191,8 @@ impl State {
 
 #[test]
 fn same_results_as_exiftool() {
-    // (this matters for times without a time zone)
-    set_tz("America/Toronto");
+    // (this matters for times without a time zone; Windows doesn't know its name)
+    set_tz(if cfg!(windows) { "EST5EDT" } else { "America/Toronto" });
     let data = match std::env::var_os("EXIFX_GEO_CASES") {
         Some(file) => std::fs::read_to_string(file).expect("file with test cases"),
         None => include_str!("data/geo.txt").into(),

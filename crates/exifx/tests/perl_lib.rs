@@ -127,6 +127,13 @@ fn show_outcome(r: &Outcome, warning: Option<&PStr>) -> String {
     s
 }
 
+/// Can this system give the same result for a case? The time zones of Windows have other names and rules.
+fn is_possible(line: &[u8]) -> bool {
+    let has_zone = |zone: &str| line.windows(zone.len()).any(|w| w == zone.as_bytes());
+    let zones = ["America/", "Asia/", "Australia/", "Europe/", "EST5EDT", "NZST", "XYZ", "<+07>"];
+    !(cfg!(windows) && zones.into_iter().any(has_zone))
+}
+
 /// Run all cases of a file.
 fn check(name: &str, f: impl Fn(&[Sv]) -> Outcome) {
     check_as(name, Sv::clone, f);
@@ -143,7 +150,7 @@ fn check_as(name: &str, view: fn(&Sv) -> Sv, f: impl Fn(&[Sv]) -> Outcome) {
     };
     let (mut total, mut failed) = (0, 0);
     let mut shown = HashMap::new();
-    for (n, line) in data.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.is_empty()) {
+    for (n, line) in data.split(|&b| b == b'\n').enumerate().filter(|(_, l)| !l.is_empty() && is_possible(l)) {
         let fields: Vec<&[u8]> = line.split(|&b| b == b'\t').collect();
         let sep = fields.iter().position(|f| *f == b"=").expect("separator");
         let args: Vec<Sv> = fields[..sep].iter().map(|f| decode(f)).collect();

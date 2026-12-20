@@ -16,6 +16,7 @@ pub fn group(key: &UserKey) -> Vec<Sv> {
 }
 
 /// How a user or group is found.
+#[cfg_attr(not(unix), allow(dead_code))] // (nothing is found on other systems)
 pub enum UserKey {
     Id(i64),
     Name(Vec<u8>),
