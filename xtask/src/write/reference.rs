@@ -134,31 +134,45 @@ impl Cache {
 /// How many other orders of hashes are tried for a test.
 const ORDERS: usize = 12;
 
+/// Is the session of a test so short that its commands can be repeated for each order of hashes?
+/// (All tests of such a session run in the same block.)
+pub fn has_short_session(t: &Test, tests: &[Test]) -> bool {
+    tests.iter().filter(|b| b.session == t.session).take(51).count() <= 50
+}
+
 /// Checksums of messages and files.
 type Hashes = (u64, u64);
 
 /// Some results of ExifTool depend on the order of its hashes, which is different each time. Run
-/// some tests again with other orders, and return which results are possible.
-pub fn other_results(o: &Opts, tests: &[&Test], cache: &Cache, dirs: &Dirs) -> HashMap<u64, Vec<Hashes>> {
+/// some tests again with other orders, and return which results are possible. Tests that aren't
+/// alone in their process need those before them, because the order also depends on what was done
+/// before.
+pub fn other_results(
+    o: &Opts,
+    tests: &[(&Test, Vec<&Test>)],
+    cache: &Cache,
+    dirs: &Dirs,
+) -> HashMap<u64, Vec<Hashes>> {
     let pairs = |r: &[u64]| r.as_chunks::<2>().0.iter().map(|[text, files]| (*text, *files)).collect();
-    let wanted: HashSet<u64> = tests.iter().map(|t| t.key).collect();
+    let wanted: HashSet<u64> = tests.iter().map(|(t, _)| t.key).collect();
     let mut known: HashMap<u64, Vec<Hashes>> = HashMap::new();
     if !o.refresh {
         let stored = cache.others.load().into_iter().filter(|r| wanted.contains(&r[0]));
         known.extend(stored.map(|r| (r[0], pairs(&r[1..]))));
     }
-    let missing: Vec<&Test> = tests.iter().filter(|t| !known.contains_key(&t.key)).copied().collect();
+    let missing: Vec<_> = tests.iter().filter(|(t, _)| !known.contains_key(&t.key)).collect();
     if missing.is_empty() {
         return known;
     }
     println!("Trying other orders of hashes for {} tests (this is only done once)", missing.len());
-    // (each test has its own process, because the order also depends on what was done before)
     let new = util::parallel(missing.len(), o.jobs, |n, worker| {
-        let mut record = [missing[n].key; 1 + 2 * ORDERS];
+        let (t, before) = missing[n];
+        let mut record = [t.key; 1 + 2 * ORDERS];
         for (pass, out) in record[1..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let command = || exiftool(2 + pass as u32);
             let mut runner = Runner::new(dirs.worker(&format!("random{worker}")), &command);
-            let (text, files) = runner.run(missing[n], true).hashes();
+            before.iter().for_each(|b| drop(runner.run(b, false)));
+            let (text, files) = runner.run(t, before.is_empty()).hashes();
             *out = [text, files];
         }
         record

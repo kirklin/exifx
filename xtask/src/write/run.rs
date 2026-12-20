@@ -28,7 +28,11 @@ pub fn blocks<T>(tests: &[T], size: usize, session: impl Fn(&T) -> usize) -> Vec
     let mut rest = tests;
     while rest.len() > size {
         let is_border = |n: &usize| session(&rest[*n - 1]) != session(&rest[*n]);
-        let end = (size..rest.len().min(2 * size)).find(is_border).unwrap_or(size);
+        let end = match (size..rest.len().min(2 * size)).find(is_border) {
+            Some(end) => end,
+            None if rest.len() <= 2 * size => break,
+            None => size,
+        };
         let (block, more) = rest.split_at(end);
         out.push(block);
         rest = more;
@@ -229,6 +233,11 @@ impl<'a> Runner<'a> {
             self.session = None;
         }
         o
+    }
+
+    /// Start a new process for the next test.
+    pub fn restart(&mut self) {
+        self.session = None;
     }
 
     /// Does the test read a file with OLE data? ExifTool then loads the table for a preview image in
@@ -556,8 +565,10 @@ mod tests {
         // sessions of three tests, and a long one
         let tests: Vec<usize> = (0..30).map(|i| if i < 15 { i / 3 } else { 9 }).collect();
         let sizes: Vec<usize> = blocks(&tests, 4, |t| *t).iter().map(|b| b.len()).collect();
-        assert_eq!(sizes, [6, 6, 4, 4, 4, 4, 2]);
+        assert_eq!(sizes, [6, 6, 4, 4, 4, 6]);
         assert_eq!(blocks(&[1, 2], 4, |t| *t), [[1, 2]]);
+        // the last session isn't divided either
+        assert_eq!(blocks(&[1, 1, 1, 2, 2, 2], 4, |t| *t), [[1, 1, 1, 2, 2, 2]]);
     }
 
     #[test]

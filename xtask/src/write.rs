@@ -423,18 +423,27 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
         let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
         let mut perl = None;
         let mut run = |t: &Test| {
-            let k = known.get(&t.key).filter(|k| k.is_usable(t))?;
+            let k = known.get(&t.key)?;
             // (ExifTool has also run this test together with the others, and those after it may
             // depend on that)
-            if k.is_alone() && !t.is_alone() {
+            if !t.is_alone() && (k.is_alone() || !k.is_usable(t)) {
                 runner.run(t, false);
+            }
+            if k.has_died() {
+                runner.restart();
+            }
+            if !k.is_usable(t) {
+                return None;
             }
             let alone = t.is_alone() || k.is_alone();
             let mut r = runner.run(t, alone);
             if !alone && r.hashes() != (k.text, k.files) {
                 // (the result may depend on earlier commands of the process, which aren't always the
                 // same, and the recorded one is that of a new process)
-                r = runner.run(t, true);
+                let other = runner.run(t, true);
+                if other.hashes() == (k.text, k.files) || !reference::has_short_session(t, tests) {
+                    r = other;
+                }
             }
             let (mut text, files) = r.hashes();
             if text != k.text && r.hash_without_warnings() == k.text {
@@ -464,9 +473,9 @@ fn failed<'a, 't>(tests: &'a [Test<'t>], known: &HashMap<u64, Record>, results: 
 
 /// Accept results that are different from those of ExifTool, but that ExifTool has if its hashes have
 /// another order. Returns the number of these tests.
-fn accept_random(
+fn accept_random<'t>(
     o: &Opts,
-    tests: &[Test],
+    tests: &'t [Test],
     known: &HashMap<u64, Record>,
     cache: &Cache,
     dirs: &Dirs,
@@ -485,7 +494,12 @@ fn accept_random(
     if wrong.len() > MOST {
         return 0;
     }
-    let others = reference::other_results(o, &wrong.iter().map(|w| w.0).collect::<Vec<_>>(), cache, dirs);
+    let with_others = |&(t, k, ..): &(&'t Test, &Record, _, _)| {
+        let is_alone = t.is_alone() || k.is_alone() || !reference::has_short_session(t, tests);
+        let before = tests.iter().filter(|b| !is_alone && b.session == t.session && !b.is_alone());
+        (t, before.take_while(|b| b.key != t.key).collect())
+    };
+    let others = reference::other_results(o, &wrong.iter().map(with_others).collect::<Vec<_>>(), cache, dirs);
     let mut count = 0;
     for (t, k, text, files) in wrong {
         let Some(others) = others.get(&t.key) else { continue };
