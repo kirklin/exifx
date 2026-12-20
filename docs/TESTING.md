@@ -256,6 +256,23 @@ Without `--all`, a fifth of the changes is selected by `--seed`. The changes are
 or to those of another photo from the same manufacturer, deleted groups, metadata that is rebuilt or
 copied to other formats, and so on.
 
+## Lines of ExifTool that are tested: `coverage`
+
+A difference can only be found where some test goes. This shows which lines of ExifTool have run
+and which ones haven't, so that more tests can be written:
+
+```sh
+export EXIFX_COVERAGE=target/coverage          # record the lines of all following tests
+cargo xtask conform -f PNG
+cargo xtask write -k types -f png --reference
+cargo xtask coverage                           # a summary for all files
+cargo xtask coverage PNG.pm WritePNG.pl        # the lines that haven't run
+```
+
+While `EXIFX_COVERAGE` is set, all tests keep their files in this directory, too, because ExifTool
+doesn't run if its result is known already. The lines of expressions in strings aren't
+recorded. They are tested by `tables`.
+
 ## The test scripts of ExifTool: `upstream`
 
 ExifTool comes with 117 test scripts. This runs them unchanged, but with a module in place of

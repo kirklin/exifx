@@ -224,6 +224,9 @@ fn record(o: &Opts, tests: &[Test], which: &[usize], dirs: &Dirs, progress: &Pro
         results.into_iter().flatten().collect::<HashMap<usize, Record>>()
     };
     let mut results = run(which, 0);
+    if util::coverage_dir().is_some() {
+        return results.into_iter().map(|(i, r)| (tests[i].key, r)).collect();
+    }
     // (a result that contains the current time is different in the next second)
     std::thread::sleep(Duration::from_millis(1100));
     let reverse: Vec<usize> = which.iter().rev().copied().collect();

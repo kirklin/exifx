@@ -2,6 +2,7 @@
 //! Development tasks: `cargo xtask TASK`.
 
 mod conform;
+mod coverage;
 mod damage;
 mod definitions;
 mod files;
@@ -30,6 +31,7 @@ Tasks:
   upstream  run the test scripts of ExifTool with exifx
   images    renew the test images and results that `cargo test` uses
   ledger    show which subroutines of ExifTool have been ported
+  coverage  show which lines of ExifTool have run in the tests
   extract   regenerate the data in crates/exifx/data from ExifTool
 
 All tasks need a copy of ExifTool, in the directory given by the environment variable
@@ -50,6 +52,7 @@ fn main() {
         "upstream" => upstream::main(&args),
         "images" => images::main(&args),
         "ledger" => ledger::main(&args),
+        "coverage" => coverage::main(&args),
         "extract" => extract(),
         _ => {
             eprintln!("{USAGE}");

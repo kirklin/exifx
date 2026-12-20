@@ -78,7 +78,9 @@ pub fn files_below(dir: &Path) -> Vec<PathBuf> {
 /// Directory for test files and the results of ExifTool. It can be shared by several
 /// copies of the source.
 pub fn work_dir() -> PathBuf {
-    let dir = std::env::var_os("EXIFX_CONFORM").map_or_else(|| root().join("target/conform"), PathBuf::from);
+    let default = || std::env::var_os("EXIFX_CONFORM").map_or_else(|| root().join("target/conform"), PathBuf::from);
+    // (ExifTool has to run if its lines are recorded, so the known results can't be used)
+    let dir = coverage_dir().map_or_else(default, |d| d.join("work"));
     let _ = std::fs::create_dir_all(&dir);
     dir.canonicalize().unwrap_or(dir)
 }
@@ -99,8 +101,19 @@ pub fn perl_modules() -> &'static [(&'static str, PathBuf)] {
         let mut vars = vec![("PERL5LIB", root().join("tools/testing/perl"))];
         // (the program that does the work of the modules for compression)
         vars.extend(build(Some("testserver"), false).map(|p| ("EXIFX_CODEC", p)));
+        // record which lines of ExifTool run
+        if let Some(dir) = coverage_dir() {
+            vars.extend([("EXIFX_COVERAGE", dir), ("PERL5OPT", "-d:ExifxCoverage".into())]);
+        }
         vars
     })
+}
+
+/// Directory for lists of the lines of ExifTool that run in tests, if they are wanted.
+pub fn coverage_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("EXIFX_COVERAGE")?);
+    std::fs::create_dir_all(&dir).ok()?;
+    dir.canonicalize().ok()
 }
 
 /// Is there a message of ExifTool such as "Install IO::Uncompress::Brotli to decode ..."?
