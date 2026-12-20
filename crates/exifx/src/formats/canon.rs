@@ -46,7 +46,7 @@ crate::subs! { "Image::ExifTool::Canon" =>
     Val ValidateAFInfo = |_, a| {
         i64::from(validate_af_info(&arg(a, 0).data(), arg(a, 1).to_int(), arg(a, 2).to_int())).into()
     };
-    Val ReadODD = |et, a| read_odd(et, arg(a, 1).to_int()).map_or(Sv::Undef, Sv::bin);
+    Val ReadODD = |et, a| read_odd(et, arg(a, 1)).map_or(Sv::Undef, Sv::bin);
     Val CameraISO = |et, a| camera_iso(et, arg(a, 0), arg(a, 1).truthy());
     Val PrintFocalRange = |_, a| print_focal_range(arg(a, 0), arg(a, 1), arg(a, 2)).into();
     Val PrintAFPoints1D = |_, a| af::print_af_points_1d(&arg(a, 0).to_pstr()).into();
@@ -230,11 +230,9 @@ fn split_sign(val: &Sv, op: &str) -> (f64, f64) {
 /// file.
 ///
 /// @perl Image::ExifTool::Canon::ReadODD
-pub fn read_odd(et: &mut ExifTool, offset: i64) -> Option<PStr> {
-    if offset == 0 {
-        return None;
-    }
-    let raf = et.raf.clone()?;
+pub fn read_odd(et: &mut ExifTool, offset: &Sv) -> Option<PStr> {
+    let raf = et.raf.clone().filter(|_| offset.truthy())?;
+    let offset = num::numify_warn(offset, "seek").to_int();
     let pos = raf.tell();
     // the data block is a variable length and starts with 0xffffffff
     // followed a 4-byte (int32u) version number

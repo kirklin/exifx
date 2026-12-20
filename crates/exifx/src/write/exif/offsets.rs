@@ -157,7 +157,7 @@ impl IfdWriter<'_> {
             if new.value.len() == 4 {
                 // absolute offset in JPEG images only
                 let base = if is_jpeg { 0 } else { self.base };
-                data = non_empty(read_odd(self.et, get32u(&new.value, 0) + base));
+                data = non_empty(read_odd(self.et, &(get32u(&new.value, 0) + base).into()));
             } else {
                 self.et.error_minor(format!("Invalid {}", tag.name()), true);
             }

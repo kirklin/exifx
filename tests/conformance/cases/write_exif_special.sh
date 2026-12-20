@@ -520,6 +520,20 @@ exiftool -o c.jpg -v2 -OriginalDecisionData= a.jpg
 sed 's/owner/OWNER/' b.jpg > d.jpg
 exiftool -o e.jpg -v2 -tagsfromfile a.jpg -OriginalDecisionData d.jpg
 exiftool -o f.jpg -all= -tagsfromfile @ -all:all -unsafe a.jpg
+# (a wrong offset, and one with several values)
+for offset in 20 "0 0" "100 200"; do
+    perl $TOOLS/tiff.pl g.jpg "MM
+jpeg
+ifd IFD0
+0x10f string Canon
+0x8769 int32u @Exif
+ifd Exif
+0x927c !undef[@end-@Canon] @Canon
+ifd Canon
+0x83 int32u $offset
+hex end"
+    exiftool -a -G1 -s -OriginalDecisionData* -Warning g.jpg
+done
 
 ### minolta-raw
 perl $TOOLS/tiff.pl ttw 'MM
