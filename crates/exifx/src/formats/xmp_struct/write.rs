@@ -10,7 +10,7 @@ use crate::engine::ExifTool;
 use crate::formats::xmp::{
     escape_xml, is_space, register_namespace, std_ns, struct_table, Attrs, Capture, NsMap,
 };
-use crate::perl::{warn, Hv, PStr, Sv};
+use crate::perl::{self, warn, Hv, PStr, Sv};
 use crate::write::new_value::NvRef;
 use crate::write::xmp::{add_struct_type, check_xmp, conform_path, get_property_path, path};
 use std::collections::{btree_map::Entry, BTreeMap, HashMap};
@@ -38,6 +38,7 @@ fn is_lang_alt(field: &TagRef) -> bool {
 ///
 /// @perl Image::ExifTool::XMP::CheckStruct
 pub fn check_struct(et: &mut ExifTool, value: &Sv, fields: Table) -> Result<Sv, PStr> {
+    let _call = perl::enter("Image::ExifTool::XMP::CheckStruct");
     let name = fields.get("STRUCT_NAME").to_pstr();
     let name = if name.truthy() { name } else { text(&[b"XMP ", &register_namespace(fields)]) };
     let Sv::Hash(value) = value else { return Err(text(&[b"Expecting ", &name, b" structure"])) };
@@ -449,6 +450,7 @@ pub fn add_new_struct(
     value: &Sv,
     fields: Table,
 ) -> i64 {
+    let _call = perl::enter("Image::ExifTool::XMP::AddNewStruct");
     let Sv::Hash(value) = value else { return 0 };
     // add dummy field to allow empty structures
     if value.borrow().is_empty() {

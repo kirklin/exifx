@@ -10,6 +10,9 @@ use crate::write::xmp::capture_xmp;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+/// Name of the function that calls itself in ExifTool.
+const FUNCTION: &str = "Image::ExifTool::XMP::ParseXMPElement";
+
 /// The contents of an element (or all of the XML) while they are being parsed.
 struct Level {
     /// Position of the next element.
@@ -136,7 +139,7 @@ impl Level {
             error: None,
             is_done: false,
             element: Element::default(),
-            _call: perl::enter("Image::ExifTool::XMP::ParseXMPElement"),
+            _call: perl::enter(FUNCTION),
         }
     }
 
@@ -233,6 +236,7 @@ impl Parser {
                             if contents.len() >= 4 && self.data[contents.clone()].contains(&b'<') {
                                 return Some(contents);
                             }
+                            drop(perl::enter(FUNCTION)); // (ExifTool also calls itself for text)
                             self.finish_element(et, level, 0);
                         }
                     }

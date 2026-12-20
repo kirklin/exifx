@@ -30,12 +30,14 @@ exiftool -if 1 -s -a -RTF:all a.rtf; echo $?
 # (Perl warns about the 100th nested call of a subroutine, and this makes a condition fail)
 perl -e 'print "{\"a\":[" x 60, 1, "]}" x 60' > a.json
 perl -e 'print "<?xml version=\"1.0\"?>\n<r>", "<a>" x 110, 1, "</a>" x 110, "</r>\n"' > a.xml
+perl -e 'print "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">", "<dict><key>k</key>" x 110, "<true/>", "</dict>" x 110, "</plist>\n"' > b.plist
 # (a binary property list with a dictionary that contains itself)
 perl -e 'print "bplist00\xd1\1\0\x51a", "\x08\x0b", "\0" x 6, pack("CCx4Nx4Nx4N", 1, 1, 2, 0, 13)' > a.plist
-for f in a.json a.xml a.plist; do
+for f in a.json a.xml a.plist b.plist; do
   exiftool -a -G1 -s --system:all $f
   exiftool -struct -j --system:all $f
   exiftool -struct -X --system:all $f
+  exiftool -struct -args --system:all $f
   exiftool -if 1 -filetype $f; echo $?
 done
 

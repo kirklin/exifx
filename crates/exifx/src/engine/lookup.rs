@@ -14,7 +14,7 @@ use super::tag::{TagId, TagRef};
 use crate::data::{Kind, Node};
 use crate::formats::xmp::{add_flattened_tags, struct_table};
 use crate::pdata;
-use crate::perl::{warn, HashRef, PStr, Sv};
+use crate::perl::{self, warn, HashRef, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -166,6 +166,7 @@ struct FlatTag {
 ///
 /// @perl Image::ExifTool::TagLookup::AddFields
 fn add_fields(defs: &Defs, tag: &TagRef, root: &TagId, id: &TagId, name: &PStr, out: &mut Vec<FlatTag>) {
+    let _call = perl::enter("Image::ExifTool::TagLookup::AddFields");
     let id = id.to_pstr();
     if id.len() > 500 {
         return; // avoid deep recursion

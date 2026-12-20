@@ -51,3 +51,19 @@ cat > my.config <<'EOF'
 1;
 EOF
 exiftool -config my.config '-First={Name=a}' a.xmp -execute -SecondName=b b.xmp -execute -s -XMP:all a.xmp b.xmp; cat b.xmp
+
+### deeply-nested-structures
+# (Perl warns about the 100th nested call of a subroutine)
+cat > my.config <<'EOF'
+%sNode = (STRUCT_NAME => 'Node', NAMESPACE => { nd => 'http://ns.example.com/node/1.0/' }, Word => { });
+$sNode{Next} = { Struct => \%sNode, NoSubStruct => 1 };
+%Image::ExifTool::UserDefined = ('Image::ExifTool::XMP::xmp' => { Chain => { Struct => \%sNode } });
+1;
+EOF
+for n in 97 98 99 100 110; do
+  deep=$(perl -e 'print "{Next=" x $ARGV[0], "{Word=x}", "}" x $ARGV[0]' $n)
+  exiftool -config my.config "-Chain=$deep" $n.xmp; echo $?
+  exiftool -config my.config -struct -s -Chain $n.xmp
+  exiftool -config my.config -struct -args -Chain $n.xmp
+  exiftool -config my.config "-Chain-=$deep" $n.xmp; echo $?
+done

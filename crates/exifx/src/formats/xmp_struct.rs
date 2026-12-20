@@ -45,6 +45,7 @@ pub fn serialize_struct(et: &ExifTool, obj: &Sv) -> PStr {
 /// `quote` is defined for JSON, and true if numbers must be quoted. `ket` is the bracket that
 /// closes the structure or list which contains the object.
 fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) {
+    let _call = perl::enter("Image::ExifTool::XMP::SerializeStruct");
     match obj {
         Sv::Hash(h) => {
             let h = h.borrow();
@@ -128,6 +129,7 @@ fn inflate(text: &mut PStr, is_json: bool, ket: Option<u8>, level: usize) -> (Sv
     if level > MAX_LEVELS {
         return (Sv::Undef, Some("Too many levels in structure".into()));
     }
+    let _call = perl::enter("Image::ExifTool::XMP::InflateStruct");
     let mut warn: Option<PStr> = None;
     if eat(text, b'{') {
         let mut fields = Hv::new();
