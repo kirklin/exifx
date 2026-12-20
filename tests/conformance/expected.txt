@@ -1,0 +1,10 @@
+# Tests that may give another result than ExifTool, and why. They aren't counted as failures.
+#
+#   NAME: REASON                   (* in the name of the file or case matches any text)
+#   NAME [set,set]: REASON         only with these option sets
+#
+# The reference is ExifTool with the modules that come with Perl on macOS. exifx always has the
+# functions of the optional modules.
+
+extra/7z/enc*.7z: compressed headers need Compress::Raw::Lzma, which is missing
+extra/font/*.woff2: compressed fonts need IO::Uncompress::Brotli, which is missing

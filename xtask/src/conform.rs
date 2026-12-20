@@ -6,6 +6,8 @@
 //! shell snippets that may write files, run in an empty directory.
 //!
 //! The results of ExifTool are kept in a cache, so they are only slow to get once.
+//!
+//! Tests that differ on purpose are listed in `tests/conformance/expected.txt`.
 
 use crate::util;
 use std::collections::BTreeMap;
@@ -94,6 +96,14 @@ impl Outcome {
         Outcome { parts }
     }
 
+    /// Leave out what Perl itself writes about the code of ExifTool.
+    fn without_perl_messages(mut self) -> Outcome {
+        if let Some(err) = self.parts.get_mut("stderr") {
+            *err = without_perl_messages(err);
+        }
+        self
+    }
+
     /// Was nothing printed or written?
     fn is_silent(&self) -> bool {
         self.parts.iter().all(|(k, v)| k == "status" || (v.is_empty() && !k.starts_with("file ")))
@@ -105,10 +115,105 @@ struct Outcomes {
     /// Index of the test
     test: usize,
     ok: bool,
+    /// Why this test may fail, if it does
+    excuse: Option<String>,
     /// Description of the differences
     msg: String,
     /// ExifTool doesn't print anything, so passing this doesn't mean much
     silent: bool,
+}
+
+/// Warnings of Perl about values that the code of ExifTool doesn't expect. They say nothing about
+/// the file, and depend on how the code is written.
+const PERL_WARNINGS: [&str; 14] = [
+    "Use of uninitialized value",
+    "Wide character in ",
+    "Argument \"",
+    "Unescaped left brace in regex",
+    "substr outside of string",
+    "splice() offset past end of array",
+    "Negative repeat count",
+    "Malformed UTF-8 character",
+    "Illegal hexadecimal digit",
+    "Integer overflow in ",
+    "Hexadecimal number > ",
+    "Odd number of elements in ",
+    "Redundant argument in ",
+    "Missing argument in ",
+];
+
+/// Remove these warnings from the standard error, and the place in the code that Perl adds to
+/// other messages.
+fn without_perl_messages(err: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(err.len());
+    for line in err.split_inclusive(|b| *b == b'\n') {
+        match without_place(line) {
+            Some(msg) if PERL_WARNINGS.iter().any(|w| msg.starts_with(w.as_bytes())) => {}
+            Some(msg) => out.extend_from_slice(&[msg, b"\n"].concat()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
+/// The part of a message before " at FILE line 12.", where the file is a part of ExifTool.
+fn without_place(line: &[u8]) -> Option<&[u8]> {
+    fn before<'a>(d: &'a [u8], text: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+        let i = d.windows(text.len()).rposition(|w| w == text)?;
+        Some((&d[..i], &d[i + text.len()..]))
+    }
+    let is_number = |d: &[u8]| !d.is_empty() && d.iter().all(u8::is_ascii_digit);
+    let line = line.strip_suffix(b"\n").unwrap_or(line).strip_suffix(b".")?;
+    // (the last file that was read may follow: ", <GEN0> line 5")
+    let place = match before(line, b", <") {
+        Some((d, handle)) if handle.contains(&b'>') => d,
+        _ => line,
+    };
+    let (rest, number) = before(place, b" line ")?;
+    let (msg, file) = before(rest, b" at ")?;
+    let is_code = [&b".pm"[..], b".pl", b"exiftool"].iter().any(|e| file.ends_with(e));
+    (is_number(number) && is_code).then_some(msg)
+}
+
+/// A difference that is intended, from `tests/conformance/expected.txt`.
+struct Difference {
+    /// Name of the file or case, where `*` matches any text
+    name: String,
+    /// Option sets (all if there are none)
+    sets: Vec<String>,
+    reason: String,
+}
+
+impl Difference {
+    fn list() -> Vec<Difference> {
+        let file = util::root().join("tests/conformance/expected.txt");
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.lines().filter(|l| !l.starts_with('#')).filter_map(Difference::parse).collect()
+    }
+
+    /// Parse a line: `NAME [SET,SET]: REASON`
+    fn parse(line: &str) -> Option<Difference> {
+        let (head, reason) = line.split_once(": ")?;
+        let (name, sets) = head.split_once('[').unwrap_or((head, ""));
+        let sets = sets.trim_end_matches(']').split(',').map(|s| s.trim().to_string());
+        Some(Difference {
+            name: name.trim().into(),
+            sets: sets.filter(|s| !s.is_empty()).collect(),
+            reason: reason.trim().into(),
+        })
+    }
+
+    fn is_for(&self, t: &Test) -> bool {
+        let mut parts = self.name.split('*');
+        let Some(mut rest) = t.name.strip_prefix(parts.next().unwrap_or("")) else { return false };
+        let mut parts = parts.peekable();
+        while let Some(p) = parts.next() {
+            let i = if parts.peek().is_none() { rest.ends_with(p).then(|| rest.len() - p.len()) } else { rest.find(p) };
+            let Some(i) = i else { return false };
+            rest = &rest[i + p.len()..];
+        }
+        rest.is_empty() && matches(&self.sets, &t.group)
+    }
 }
 
 pub fn main(args: &[String]) -> bool {
@@ -154,6 +259,7 @@ pub fn main(args: &[String]) -> bool {
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
     let version = util::exiftool_version();
     let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    let differences = Difference::list();
     let servers: Vec<Mutex<Option<Server>>> = (0..o.jobs.max(1)).map(|_| Mutex::new(None)).collect();
     let results = util::parallel(tests.len(), o.jobs, |i, worker| {
         let t = &tests[i];
@@ -167,9 +273,11 @@ pub fn main(args: &[String]) -> bool {
             }
             _ => run(t, &tested, &corpus, &tmp),
         };
+        let (want, got) = (want.without_perl_messages(), got.without_perl_messages());
         let ok = want == got;
         let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
-        Outcomes { test: i, ok, msg, silent: want.is_silent() }
+        let excuse = differences.iter().find(|d| !ok && d.is_for(t)).map(|d| d.reason.clone());
+        Outcomes { test: i, ok, excuse, msg, silent: want.is_silent() }
     });
     let _ = std::fs::remove_dir_all(&tmp);
     report(&o, &tests, &results, started.elapsed())
@@ -621,29 +729,35 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
     let mut groups: Vec<(&str, usize, usize)> = Vec::new();
     let mut files: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut passed = std::collections::BTreeSet::new();
-    let mut silent = 0;
-    for Outcomes { test, ok, msg, silent: quiet } in results {
+    let (mut silent, mut excused) = (0, 0);
+    for Outcomes { test, ok, excuse, msg, silent: quiet } in results {
         let t = &tests[*test];
+        let is_failure = !ok && excuse.is_none();
         if groups.last().is_none_or(|g| g.0 != t.group) {
             groups.push((&t.group, 0, 0));
         }
         if let Some(g) = groups.last_mut() {
-            g.1 += usize::from(*ok);
+            g.1 += usize::from(!is_failure);
             g.2 += 1;
         }
         let f = files.entry(&t.name).or_default();
-        f.0 += usize::from(*ok);
+        f.0 += usize::from(!is_failure);
         f.1 += 1;
         if *ok && *quiet {
             silent += 1;
         } else if *ok {
             passed.insert(format!("{} {}", t.group, t.name));
-        } else if o.show > 0 {
+        }
+        excused += usize::from(!ok && !is_failure);
+        if !ok && o.show > 0 {
             let how = match &t.kind {
                 Kind::Read(a) => a.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),
                 Kind::Case(_) => String::new(),
             };
-            println!("FAIL {} {}: {how}\n{msg}", t.group, t.name);
+            match excuse {
+                None => println!("FAIL {} {}: {how}\n{msg}", t.group, t.name),
+                Some(why) => println!("Expected {} {}: {how}\n    ({why})\n{msg}", t.group, t.name),
+            }
         }
     }
     let total = results.len();
@@ -665,7 +779,11 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
         }
     }
     let good = passed.len() + silent;
-    println!("\n{good} of {total} tests pass, {silent} of them without any output ({:.1} s)", time.as_secs_f64());
+    let excused_text = if excused > 0 { format!(", {excused} differ as expected") } else { String::new() };
+    println!(
+        "\n{good} of {total} tests pass, {silent} of them without any output{excused_text} ({:.1} s)",
+        time.as_secs_f64()
+    );
     if let Some(f) = &o.save {
         let text: String = passed.iter().map(|p| format!("{p}\n")).collect();
         if let Err(e) = std::fs::write(f, text) {
@@ -675,7 +793,7 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
     if let Some(f) = &o.baseline {
         let old = std::fs::read_to_string(f).unwrap_or_default();
         let ran: std::collections::BTreeSet<String> =
-            results.iter().map(|r| format!("{} {}", tests[r.test].group, tests[r.test].name)).collect();
+            results.iter().filter(|r| r.excuse.is_none()).map(|r| format!("{} {}", tests[r.test].group, tests[r.test].name)).collect();
         let lost: Vec<&str> = old.lines().filter(|l| ran.contains(*l) && !passed.contains(*l)).collect();
         if !lost.is_empty() {
             println!("\n{} tests passed before but fail now:", lost.len());
@@ -685,7 +803,7 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
         }
         return lost.is_empty();
     }
-    good == total
+    good + excused == total
 }
 
 /// Quote a word for the shell if necessary.
@@ -694,5 +812,36 @@ pub fn quote(w: &str) -> String {
         w.into()
     } else {
         format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn perl_messages() {
+        let clean = |s: &str| String::from_utf8(without_perl_messages(s.as_bytes())).unwrap();
+        let file = "/x/lib/Image/ExifTool.pm";
+        assert_eq!(clean(&format!("Unknown format GUID at {file} line 6312.\n")), "Unknown format GUID\n");
+        assert_eq!(clean(&format!("Use of uninitialized value $x in division (/) at {file} line 5, <F> line 2.\n")), "");
+        assert_eq!(clean("Wide character in print at /x/exiftool line 3073.\nabc"), "abc");
+        for line in ["Error: File not found - at a.jpg line 5.\n", "Warning: Bad IFD0 - a at b.pm line 5\n", ".", "\n"] {
+            assert_eq!(clean(line), line);
+        }
+    }
+
+    #[test]
+    fn expected_differences() {
+        let is_for = |line: &str, group: &str, name: &str| {
+            let kind = Kind::Case(String::new());
+            Difference::parse(line).unwrap().is_for(&Test { group: group.into(), name: name.into(), kind })
+        };
+        assert!(is_for("images/a*.jxl: why", "json", "images/a: b.jxl"));
+        assert!(is_for("*a*b*: why", "json", "x/aab"));
+        assert!(!is_for("a*ab: why", "json", "ab"));
+        assert!(!is_for("a: why", "json", "ab"));
+        assert!(is_for("a.jpg [json, xml*]: why", "xml-long", "a.jpg"));
+        assert!(!is_for("a.jpg [json, xml*]: why", "csv", "a.jpg"));
     }
 }
