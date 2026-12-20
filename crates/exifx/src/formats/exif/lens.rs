@@ -288,7 +288,14 @@ pub fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
         // which allows better lens identification
         require("Image::ExifTool::Canon");
         let (short, long) = (focal_range.0.to_num(), focal_range.1.to_num());
-        return canon::print_lens_id(&names, &lens_type, short, long, max_aperture, &model).into();
+        let lens = canon::Lens {
+            lens_type: lens_type.to_pstr(),
+            short_focal: short,
+            long_focal: long,
+            max_aperture,
+            model: arg(a, 9),
+        };
+        return canon::print_lens_id(&names, &lens).into();
     }
     let id = lens_type.to_pstr();
     let Some(full_name) = names.get(&id) else {
