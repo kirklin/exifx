@@ -1,0 +1,1987 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Parsing of expressions.
+
+use super::lex::{is_space, is_word, is_word_start, name_end, normal_name, Escapes, Quoted};
+use super::strings::Within;
+use super::{Parser, Result};
+use crate::perl::ast::*;
+use crate::perl::symtab::{self, Sigil};
+use crate::perl::{num, CodeRef, PStr, Sv};
+use std::cell::Cell;
+use std::rc::Rc;
+
+/// Precedence of operators, from low to high.
+mod prec {
+    pub const ASSIGN: u8 = 1;
+    pub const COND: u8 = 2;
+    pub const RANGE: u8 = 3;
+    pub const OR: u8 = 4;
+    pub const AND: u8 = 5;
+    pub const BIT_OR: u8 = 6;
+    pub const BIT_AND: u8 = 7;
+    pub const EQUAL: u8 = 8;
+    pub const LESS: u8 = 9;
+    // (named unary operators are between comparison and shift)
+    pub const SHIFT: u8 = 11;
+    pub const ADD: u8 = 12;
+    pub const MUL: u8 = 13;
+    pub const BIND: u8 = 14;
+    pub const UNARY: u8 = 15;
+    pub const POW: u8 = 16;
+}
+
+/// An operator between two operands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op {
+    Bin(BinOp),
+    Logic(Logic),
+    Assign,
+    Update(BinOp),
+    UpdateLogic(Logic),
+    /// `=~`, or `!~` if true
+    Bind(bool),
+    Cond,
+    Range,
+}
+
+/// What follows a sigil.
+enum Ident {
+    Name(PStr),
+    /// `${name}` in a string: brackets after it don't belong to the variable.
+    Closed(PStr),
+    /// Code that gives a reference.
+    Code(Expr),
+    /// `${name[1]}`: the complete element.
+    Element(Expr),
+}
+
+/// Longest chain of operators with the same precedence. (Such chains are evaluated
+/// recursively, except for those that can be longer: `and`, `or` and `.`.)
+const MAX_CHAIN: usize = 2000;
+
+impl Parser<'_> {
+    /// An expression with operators of any precedence, including `and`, `or` and commas.
+    pub(super) fn full_expr(&mut self) -> Result<Expr> {
+        self.low_expr(0)
+    }
+
+    fn check_depth(&self) -> Result<()> {
+        if self.limit.ok() { Ok(()) } else { Err(self.fatal("Code is nested too deeply")) }
+    }
+
+    /// `or` and `xor` (1), `and` (2), `not` (3)
+    fn low_expr(&mut self, min: u8) -> Result<Expr> {
+        self.check_depth()?;
+        self.skip();
+        let mut left = if self.word() == b"not" && !self.arrow_follows(self.pos + 3) {
+            self.not()?
+        } else {
+            self.comma_expr()?
+        };
+        loop {
+            self.skip();
+            let (level, len) = match self.word() {
+                b"or" => (1, 2),
+                b"xor" => (1, 3),
+                b"and" => (2, 3),
+                _ => return Ok(left),
+            };
+            if level < min {
+                return Ok(left);
+            }
+            self.mark();
+            let is_and = level == 2;
+            let is_xor = len == 3 && !is_and;
+            self.pos += len;
+            let right = self.low_expr(level + 1)?;
+            left = if is_xor {
+                Expr::Binary(BinOp::Xor, Box::new((scalar(left), scalar(right))))
+            } else {
+                logic(if is_and { Logic::And } else { Logic::Or }, left, right)
+            };
+        }
+    }
+
+    /// `not ...`
+    fn not(&mut self) -> Result<Expr> {
+        self.mark();
+        self.pos += 3;
+        self.skip();
+        let e = if self.peek() == b'(' && self.next_char(self.pos + 1) == b')' {
+            self.pos = self.src[self.pos..].iter().position(|&c| c == b')').map_or(self.pos, |n| self.pos + n + 1);
+            Expr::Const(Sv::Undef)
+        } else if self.word() == b"not" {
+            self.not()?
+        } else if self.at_term() {
+            self.comma_expr()?
+        } else {
+            Expr::Const(Sv::Undef)
+        };
+        Ok(Expr::Unary(UnOp::Not, Box::new(scalar(e))))
+    }
+
+    /// Expressions separated by commas. A single one is returned as it is.
+    pub(super) fn comma_expr(&mut self) -> Result<Expr> {
+        let first = self.assign_expr()?;
+        self.skip();
+        if !self.at_comma() {
+            return Ok(first);
+        }
+        let mut list = vec![first];
+        self.comma_list(&mut list)?;
+        Ok(Expr::List(list))
+    }
+
+    fn at_comma(&self) -> bool {
+        self.peek() == b',' || self.peek() == b'=' && self.peek_at(1) == b'>'
+    }
+
+    /// The items after a comma.
+    fn comma_list(&mut self, list: &mut Vec<Expr>) -> Result<()> {
+        loop {
+            self.skip();
+            if !self.at_comma() {
+                return Ok(());
+            }
+            while self.at_comma() {
+                self.mark();
+                self.pos += if self.peek() == b',' { 1 } else { 2 };
+                self.skip();
+            }
+            if !self.at_term() {
+                return Ok(());
+            }
+            list.push(self.assign_expr()?);
+        }
+    }
+
+    /// Arguments of a function without parentheses.
+    fn arguments(&mut self) -> Result<Vec<Expr>> {
+        let mut list = Vec::new();
+        if self.at_term() {
+            list.push(self.assign_expr()?);
+            self.comma_list(&mut list)?;
+        }
+        Ok(list)
+    }
+
+    /// Arguments in parentheses. The position is at the opening one.
+    pub(super) fn paren_arguments(&mut self) -> Result<Vec<Expr>> {
+        self.expect(b'(')?;
+        let outer = std::mem::replace(&mut self.within, Within::Code);
+        self.skip();
+        let list = if self.peek() == b')' {
+            Vec::new()
+        } else {
+            match self.full_expr()? {
+                Expr::List(l) => l,
+                e => vec![e],
+            }
+        };
+        self.expect(b')')?;
+        self.within = outer;
+        Ok(list)
+    }
+
+    /// An expression without commas.
+    pub(super) fn assign_expr(&mut self) -> Result<Expr> {
+        self.binary(prec::ASSIGN)
+    }
+
+    /// The operator at the current position, with its precedence and length.
+    fn operator(&self) -> Option<(Op, u8, usize)> {
+        use BinOp::*;
+        let s = self.rest();
+        let at = |i: usize| s.get(i).copied().unwrap_or(0);
+        let update = |op: BinOp, len: usize, level: u8| {
+            if at(len) == b'=' && !(len == 1 && matches!(at(2), b'=' | b'~') && matches!(op, NumLt | NumGt)) {
+                Some((Op::Update(op), prec::ASSIGN, len + 1))
+            } else {
+                Some((Op::Bin(op), level, len))
+            }
+        };
+        let logic = |op: Logic, level: u8| {
+            if at(2) == b'=' {
+                Some((Op::UpdateLogic(op), prec::ASSIGN, 3))
+            } else {
+                Some((Op::Logic(op), level, 2))
+            }
+        };
+        match (at(0), at(1)) {
+            (b'=', b'=') => Some((Op::Bin(NumEq), prec::EQUAL, 2)),
+            (b'=', b'~') => Some((Op::Bind(false), prec::BIND, 2)),
+            (b'=', b'>') => None,
+            (b'=', _) => Some((Op::Assign, prec::ASSIGN, 1)),
+            (b'+', _) => update(Add, 1, prec::ADD),
+            (b'-', b'>') => None,
+            (b'-', _) => update(Sub, 1, prec::ADD),
+            (b'*', b'*') => update(Pow, 2, prec::POW),
+            (b'*', _) => update(Mul, 1, prec::MUL),
+            (b'/', b'/') => logic(Logic::Defined, prec::OR),
+            (b'/', _) => update(Div, 1, prec::MUL),
+            (b'%', _) => update(Mod, 1, prec::MUL),
+            (b'.', b'.') => Some((Op::Range, prec::RANGE, if at(2) == b'.' { 3 } else { 2 })),
+            (b'.', _) => update(Concat, 1, prec::ADD),
+            (b'<', b'<') => update(Shl, 2, prec::SHIFT),
+            (b'>', b'>') => update(Shr, 2, prec::SHIFT),
+            (b'<', b'=') if at(2) == b'>' => Some((Op::Bin(NumCmp), prec::EQUAL, 3)),
+            (b'<', b'=') => Some((Op::Bin(NumLe), prec::LESS, 2)),
+            (b'>', b'=') => Some((Op::Bin(NumGe), prec::LESS, 2)),
+            (b'<', _) => Some((Op::Bin(NumLt), prec::LESS, 1)),
+            (b'>', _) => Some((Op::Bin(NumGt), prec::LESS, 1)),
+            (b'!', b'=') => Some((Op::Bin(NumNe), prec::EQUAL, 2)),
+            (b'!', b'~') => Some((Op::Bind(true), prec::BIND, 2)),
+            (b'&', b'&') => logic(Logic::And, prec::AND),
+            (b'|', b'|') => logic(Logic::Or, prec::OR),
+            (b'&', _) => update(BitAnd, 1, prec::BIT_AND),
+            (b'|', _) => update(BitOr, 1, prec::BIT_OR),
+            (b'^', _) => update(BitXor, 1, prec::BIT_OR),
+            (b'?', _) => Some((Op::Cond, prec::COND, 1)),
+            (b'x', b'=') if !matches!(at(2), b'=' | b'~' | b'>') => Some((Op::Update(Repeat), prec::ASSIGN, 2)),
+            (b'x', c) if !is_word(c) || c.is_ascii_digit() => {
+                let word = name_end(s, 0, false);
+                let ok = s[1..word].iter().all(u8::is_ascii_digit);
+                ok.then_some((Op::Bin(Repeat), prec::MUL, 1))
+            }
+            (c, _) if is_word_start(c) => {
+                let (op, level) = match self.word() {
+                    b"eq" => (StrEq, prec::EQUAL),
+                    b"ne" => (StrNe, prec::EQUAL),
+                    b"cmp" => (StrCmp, prec::EQUAL),
+                    b"lt" => (StrLt, prec::LESS),
+                    b"gt" => (StrGt, prec::LESS),
+                    b"le" => (StrLe, prec::LESS),
+                    b"ge" => (StrGe, prec::LESS),
+                    _ => return None,
+                };
+                Some((Op::Bin(op), level, self.word().len()))
+            }
+            _ => None,
+        }
+    }
+
+    /// An expression with operators of at least the given precedence.
+    fn binary(&mut self, min: u8) -> Result<Expr> {
+        self.check_depth()?;
+        let mut left = self.unary()?;
+        for n in 0.. {
+            self.skip();
+            let Some((op, level, len)) = self.operator() else { break };
+            if level < min {
+                break;
+            }
+            if n > MAX_CHAIN {
+                return Err(self.fatal("Expression is too long"));
+            }
+            self.mark();
+            self.pos += len;
+            left = match op {
+                Op::Bin(BinOp::Pow) => {
+                    let right = self.binary(prec::POW)?;
+                    self.make_binary(BinOp::Pow, left, right)
+                }
+                Op::Bin(b) => {
+                    let right = self.binary(level + 1)?;
+                    self.make_binary(b, left, right)
+                }
+                Op::Logic(l) => {
+                    let right = self.binary(level + 1)?;
+                    logic(l, left, right)
+                }
+                Op::Range => {
+                    let right = self.binary(level + 1)?;
+                    Expr::Range(Box::new((scalar(left), scalar(right))), Cell::new(0))
+                }
+                Op::Cond => {
+                    let yes = self.assign_expr()?;
+                    self.expect(b':')?;
+                    let no = self.binary(prec::COND)?;
+                    self.condition(&left);
+                    Expr::Cond(Box::new((scalar(left), yes, no)))
+                }
+                Op::Assign => {
+                    let right = self.assign_expr()?;
+                    self.make_assign(left, right)?
+                }
+                Op::Update(b) => {
+                    let right = self.assign_expr()?;
+                    let left = scalar(left);
+                    self.check_lvalue(&left, b.desc())?;
+                    Expr::Update(b, Box::new((left, scalar(right))))
+                }
+                Op::UpdateLogic(l) => {
+                    let right = self.assign_expr()?;
+                    let what = match l {
+                        Logic::And => "logical and assignment (&&=)",
+                        Logic::Or => "logical or assignment (||=)",
+                        Logic::Defined => "defined or assignment (//=)",
+                    };
+                    self.check_lvalue(&left, what)?;
+                    Expr::UpdateLogic(l, Box::new((left, right)))
+                }
+                Op::Bind(negate) => {
+                    let right = self.binary(level + 1)?;
+                    let e = self.bind(left, right)?;
+                    if negate { Expr::Unary(UnOp::Not, Box::new(e)) } else { e }
+                }
+            };
+        }
+        Ok(left)
+    }
+
+    fn make_binary(&mut self, op: BinOp, left: Expr, right: Expr) -> Expr {
+        if op == BinOp::Repeat && matches!(left, Expr::List(_)) {
+            return Expr::RepeatList(Box::new((left, scalar(right))));
+        }
+        let (left, right) = (scalar(left), scalar(right));
+        if op == BinOp::Concat {
+            // the parts of strings are evaluated in the same way
+            let mut parts = match left {
+                Expr::Interp(p) => p,
+                e => vec![e],
+            };
+            match right {
+                Expr::Interp(p) => parts.extend(p),
+                e => parts.push(e),
+            }
+            if let [Expr::Const(a), Expr::Const(b)] = &parts[..] {
+                return Expr::Const(Sv::Str([&a.to_pstr()[..], &b.to_pstr()].concat().into()));
+            }
+            return Expr::Interp(parts);
+        }
+        if let (Expr::Const(a), Expr::Const(b)) = (&left, &right) {
+            let is_num = |v: &Sv| matches!(v, Sv::Int(_) | Sv::Uint(_) | Sv::Num(_));
+            if is_num(a) && is_num(b) {
+                let v = match op {
+                    BinOp::Add => Some(num::add(a, b)),
+                    BinOp::Sub => Some(num::sub(a, b)),
+                    BinOp::Mul => Some(num::mul(a, b)),
+                    BinOp::Div => num::div(a, b),
+                    BinOp::Pow => Some(num::pow(a, b)),
+                    BinOp::Shl => Some(num::shl(a, b)),
+                    _ => None,
+                };
+                if let Some(v) = v {
+                    return Expr::Const(v);
+                }
+            }
+        }
+        Expr::Binary(op, Box::new((left, right)))
+    }
+
+    fn make_assign(&mut self, left: Expr, right: Expr) -> Result<Expr> {
+        if is_list(&left) {
+            self.check_lvalue(&left, "list assignment")?;
+            return Ok(Expr::AssignList(Box::new((left, right))));
+        }
+        if let Expr::State(slot, done, None) = left {
+            return Ok(Expr::State(slot, done, Some(Box::new(scalar(right)))));
+        }
+        self.check_lvalue(&left, "scalar assignment")?;
+        Ok(Expr::Assign(Box::new((left, scalar(right)))))
+    }
+
+    /// Warn about conditions that are probably wrong.
+    pub(super) fn condition(&mut self, e: &Expr) {
+        if let Expr::Assign(b) = e {
+            if matches!(b.1, Expr::Const(_)) {
+                self.warning("Found = in conditional, should be ==");
+            }
+        }
+    }
+
+    /// Report an error if something can't be changed.
+    fn check_lvalue(&mut self, e: &Expr, what: &str) -> Result<()> {
+        let bad = match e {
+            Expr::List(l) if what == "list assignment" => {
+                for x in l {
+                    if !matches!(x, Expr::Const(Sv::Undef) | Expr::Func(Func::Undef, _)) {
+                        self.check_lvalue(x, what)?;
+                    }
+                }
+                return Ok(());
+            }
+            Expr::Cond(b) => {
+                self.check_lvalue(&b.1, what)?;
+                return self.check_lvalue(&b.2, what);
+            }
+            Expr::Const(Sv::Undef) => "undef operator".to_string(),
+            Expr::Const(_) | Expr::Interp(_) if matches!(e, Expr::Const(_)) => "constant item".to_string(),
+            Expr::Interp(_) => "string".to_string(),
+            Expr::Binary(op, _) => op.desc().to_string(),
+            Expr::Unary(UnOp::Not, _) => "not".to_string(),
+            Expr::Unary(UnOp::Neg, _) => "negation (-)".to_string(),
+            Expr::Match(_) => "pattern match (m//)".to_string(),
+            Expr::Subst(_) => "substitution (s///)".to_string(),
+            Expr::Func(f, _) if !matches!(f, Func::Substr | Func::Pos | Func::Vec | Func::Keys | Func::Undef) => {
+                f.desc().to_string()
+            }
+            Expr::Logic(l, _) => match l {
+                Logic::And => "logical and (&&)",
+                Logic::Or => "logical or (||)",
+                Logic::Defined => "defined or (//)",
+            }
+            .to_string(),
+            Expr::AnonArray(_) => "anonymous array ([])".to_string(),
+            Expr::AnonHash(_) => "anonymous hash ({})".to_string(),
+            _ => return Ok(()),
+        };
+        self.skip();
+        self.mark();
+        if !self.eof() {
+            self.pos += 1;
+        }
+        Err(self.error(&format!("Can't modify {bad} in {what}")))
+    }
+
+    /// `left =~ right`
+    fn bind(&mut self, left: Expr, right: Expr) -> Result<Expr> {
+        let target = scalar(left);
+        Ok(match right {
+            Expr::Match(mut m) if m.target.is_none() => {
+                m.target = Some(target);
+                Expr::Match(m)
+            }
+            Expr::Subst(mut s) if s.target.is_none() => {
+                if !s.copy {
+                    self.check_lvalue(&target, "substitution (s///)")?;
+                }
+                s.target = Some(target);
+                Expr::Subst(s)
+            }
+            Expr::Trans(mut t) if t.target.is_none() => {
+                if !t.copy && !t.count_only {
+                    self.check_lvalue(&target, "transliteration (tr///)")?;
+                }
+                t.target = Some(target);
+                Expr::Trans(t)
+            }
+            // the pattern is the value of an expression
+            other => {
+                let pattern = Pattern {
+                    constant: false,
+                    src: scalar(other),
+                    flags: "",
+                    compiled: Default::default(),
+                    last: Default::default(),
+                };
+                Expr::Match(Box::new(Match { target: Some(target), pattern, global: false, keep_pos: false }))
+            }
+        })
+    }
+
+    // ---- operands --------------------------------------------------------------------
+
+    /// Could an operand start here? This is used where one is optional.
+    pub(super) fn at_term(&mut self) -> bool {
+        self.skip();
+        let next = self.peek_at(1);
+        match self.peek() {
+            0 => !self.eof(),
+            b')' | b']' | b'}' | b';' | b',' | b':' | b'?' | b'=' | b'|' | b'^' | b'>' => false,
+            b'*' => is_word_start(next) || matches!(next, b'{' | b'$'),
+            b'%' => is_word_start(next) || matches!(next, b'{' | b'$' | b':' | b'^' | b'+' | b'-'),
+            b'&' => is_word_start(next) || matches!(next, b'{' | b'$' | b':'),
+            b'.' => next.is_ascii_digit(),
+            b'<' => next != b'=' && (next == b'<' || self.rest().contains(&b'>')),
+            b'!' => next != b'=' && next != b'~',
+            c if is_word_start(c) => {
+                let w = self.word();
+                let is_operator = matches!(
+                    w,
+                    b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor" | b"if"
+                        | b"unless" | b"while" | b"until" | b"for" | b"foreach"
+                );
+                !is_operator || self.arrow_follows(self.pos + w.len())
+            }
+            _ => true,
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr> {
+        self.skip();
+        self.mark();
+        let next = self.peek_at(1);
+        match self.peek() {
+            b'!' => {
+                self.pos += 1;
+                let e = self.binary(prec::UNARY)?;
+                Ok(Expr::Unary(UnOp::Not, Box::new(scalar(e))))
+            }
+            b'~' => {
+                self.pos += 1;
+                let e = self.binary(prec::UNARY)?;
+                Ok(Expr::Unary(UnOp::BitNot, Box::new(scalar(e))))
+            }
+            b'\\' => {
+                self.pos += 1;
+                let e = self.binary(prec::UNARY)?;
+                Ok(reference(e))
+            }
+            b'+' if next == b'+' => {
+                self.pos += 2;
+                self.increment(IncDec::PreInc)
+            }
+            b'-' if next == b'-' => {
+                self.pos += 2;
+                self.increment(IncDec::PreDec)
+            }
+            b'+' => {
+                self.pos += 1;
+                self.binary(prec::UNARY)
+            }
+            b'-' => self.minus(),
+            _ => {
+                let e = self.primary()?;
+                self.skip();
+                let op = match (self.peek(), self.peek_at(1)) {
+                    (b'+', b'+') => IncDec::PostInc,
+                    (b'-', b'-') => IncDec::PostDec,
+                    _ => return Ok(e),
+                };
+                self.mark();
+                self.pos += 2;
+                let e = scalar(e);
+                let what = if op == IncDec::PostInc { "postincrement (++)" } else { "postdecrement (--)" };
+                self.check_lvalue(&e, what)?;
+                Ok(Expr::IncDec(op, Box::new(e)))
+            }
+        }
+    }
+
+    fn increment(&mut self, op: IncDec) -> Result<Expr> {
+        self.skip();
+        let e = scalar(self.primary()?);
+        self.check_lvalue(&e, if op == IncDec::PreInc { "preincrement (++)" } else { "predecrement (--)" })?;
+        Ok(Expr::IncDec(op, Box::new(e)))
+    }
+
+    /// An operand that starts with a minus sign: a negative number, a file test or a string.
+    fn minus(&mut self) -> Result<Expr> {
+        self.pos += 1;
+        let c = self.peek();
+        if c.is_ascii_alphabetic() && !is_word(self.peek_at(1)) && !self.arrow_follows(self.pos + 1) {
+            if b"erwxoRWXOzsfdlpSugkbctTBAMC".contains(&c) {
+                self.pos += 1;
+                let arg = if self.next_char(self.pos) == b'(' {
+                    let mut a = self.paren_arguments()?;
+                    a.pop()
+                } else if self.at_term() {
+                    Some(self.binary(prec::SHIFT)?)
+                } else {
+                    None
+                };
+                return Ok(Expr::FileTest(c, Box::new(arg.map_or(Expr::Topic, scalar))));
+            }
+        } else if is_word_start(c) {
+            let end = name_end(&self.src, self.pos, true);
+            let word = self.src.slice(self.pos..end);
+            let is_call = self.next_char(end) == b'(' || Func::find(&word).is_some() || self.known_sub(&word);
+            if !is_call && !self.is_keyword(&word) || self.arrow_follows(end) {
+                self.pos = end;
+                return Ok(Expr::Const(Sv::Str([b"-", &word[..]].concat().into())));
+            }
+        }
+        let e = scalar(self.binary(prec::UNARY)?);
+        Ok(match e {
+            Expr::Const(v @ (Sv::Int(_) | Sv::Num(_))) => Expr::Const(num::neg(&v)),
+            e => Expr::Unary(UnOp::Neg, Box::new(e)),
+        })
+    }
+
+    /// Words that aren't names of functions but can start an expression.
+    fn is_keyword(&self, w: &[u8]) -> bool {
+        matches!(
+            w,
+            b"my" | b"our" | b"local" | b"state" | b"do" | b"eval" | b"sub" | b"return" | b"not" | b"qw" | b"q"
+                | b"qq" | b"qr" | b"qx" | b"m" | b"s" | b"tr" | b"y" | b"map" | b"grep" | b"sort" | b"print"
+                | b"wantarray" | b"__PACKAGE__" | b"__FILE__" | b"__LINE__"
+        )
+    }
+
+    /// An operand with everything that follows it directly.
+    fn primary(&mut self) -> Result<Expr> {
+        self.check_depth()?;
+        self.skip();
+        self.mark();
+        if self.eof() {
+            return Err(self.syntax_error());
+        }
+        let e = match self.peek() {
+            b'$' => {
+                let e = self.dollar()?;
+                return self.subscripts(e, false);
+            }
+            b'@' => return self.at_sign(),
+            b'%' => return self.percent(),
+            b'&' => self.ampersand()?,
+            b'*' => self.star()?,
+            b'(' => return self.parentheses(),
+            b'[' => {
+                self.pos += 1;
+                let list = self.bracketed(b']')?;
+                Expr::AnonArray(list)
+            }
+            b'{' => {
+                self.pos += 1;
+                let list = self.bracketed(b'}')?;
+                Expr::AnonHash(list)
+            }
+            b'"' => {
+                let q = self.quoted(Escapes::Drop, "")?;
+                self.interpolate(q)?
+            }
+            b'\'' => {
+                let q = self.quoted(Escapes::Single, "")?;
+                Expr::Const(Sv::Str(q.text))
+            }
+            b'`' => {
+                let q = self.quoted(Escapes::Drop, "")?;
+                let command = self.interpolate(q)?;
+                Expr::Func(Func::Backtick, vec![command])
+            }
+            b'/' => {
+                let q = self.quoted(Escapes::Keep, "Search pattern")?;
+                self.match_operator(q)?
+            }
+            b'<' => self.angle()?,
+            b'0'..=b'9' => Expr::Const(self.number()?),
+            b'.' if self.peek_at(1).is_ascii_digit() => Expr::Const(self.number()?),
+            b'-' | b'!' | b'\\' | b'+' | b'~' => return self.unary(),
+            c if is_word_start(c) || c == b':' && self.peek_at(1) == b':' => self.word_term()?,
+            _ => return Err(self.syntax_error()),
+        };
+        self.subscripts(e, false)
+    }
+
+    /// Items up to the closing bracket.
+    fn bracketed(&mut self, close: u8) -> Result<Vec<Expr>> {
+        let outer = std::mem::replace(&mut self.within, Within::Code);
+        self.skip();
+        let list = if self.peek() == close {
+            Vec::new()
+        } else {
+            match self.full_expr()? {
+                Expr::List(l) => l,
+                e => vec![e],
+            }
+        };
+        self.within = outer;
+        self.expect(close)?;
+        Ok(list)
+    }
+
+    /// `(...)`, with an optional subscript
+    fn parentheses(&mut self) -> Result<Expr> {
+        let list = self.paren_arguments()?;
+        self.list_subscript(Expr::List(list))
+    }
+
+    /// `(...)[1]`
+    fn list_subscript(&mut self, list: Expr) -> Result<Expr> {
+        self.skip();
+        if self.peek() != b'[' {
+            return self.subscripts(list, false);
+        }
+        self.mark();
+        self.pos += 1;
+        let index = Expr::List(self.bracketed(b']')?);
+        self.subscripts(Expr::ListSlice(Box::new((list, index))), true)
+    }
+
+    /// `<FH>`, `<$fh>`, `<*.c>` or a here-document
+    fn angle(&mut self) -> Result<Expr> {
+        let next = self.peek_at(1);
+        if next == b'<' && (matches!(self.peek_at(2), b'"' | b'\'' | b'~') || is_word_start(self.peek_at(2))) {
+            self.pos += 2;
+            let (text, line, vars) = self.heredoc()?;
+            return if vars {
+                self.interpolate(Quoted { text, line, open: b'"' })
+            } else {
+                Ok(Expr::Const(Sv::Str(text)))
+            };
+        }
+        let q = self.quoted(Escapes::Drop, "Glob")?;
+        let name = q.text.strip_prefix(b"$").unwrap_or(&q.text);
+        if !name.iter().all(|&c| is_word(c) || c == b':') {
+            let pattern = self.interpolate(q)?;
+            return Ok(Expr::Func(Func::Glob, vec![pattern]));
+        }
+        let handle = if name.is_empty() {
+            Expr::Glob(symtab::glob(b"main::ARGV"))
+        } else if q.text.first() == Some(&b'$') {
+            self.scalar(name)
+        } else {
+            Expr::Glob(self.handle(name))
+        };
+        Ok(Expr::ReadLine(Box::new(handle)))
+    }
+
+    /// The symbol for the name of a file handle.
+    pub(super) fn handle(&self, name: &[u8]) -> Rc<symtab::Glob> {
+        symtab::glob(&self.qualify(name))
+    }
+
+    // ---- variables -------------------------------------------------------------------
+
+    /// What follows a sigil. The position is after the sigil. `None` if there is no name.
+    fn ident(&mut self, sigil: Sigil) -> Result<Option<Ident>> {
+        if self.within == Within::Code {
+            while is_space(self.peek()) {
+                self.pos += 1;
+            }
+        }
+        let c = self.peek();
+        let next = self.peek_at(1);
+        if c == b'{' {
+            return self.braced_ident(sigil).map(Some);
+        }
+        if c == b'$' && (is_word(next) || matches!(next, b'$' | b'{') || next == b':' && self.peek_at(2) == b':') {
+            // the reference is in another scalar variable
+            self.pos += 1;
+            return Ok(match self.ident(Sigil::Scalar)? {
+                Some(Ident::Name(n) | Ident::Closed(n)) => Some(Ident::Code(self.scalar(&n))),
+                Some(Ident::Code(e)) => Some(Ident::Code(Expr::Deref(Box::new(e), self.strict.refs))),
+                Some(Ident::Element(e)) => Some(Ident::Code(e)),
+                None => None,
+            });
+        }
+        if is_word_start(c) || c == b':' && next == b':' && is_word_start(self.peek_at(2)) {
+            let end = name_end(&self.src, self.pos, true);
+            let name = normal_name(&self.src[self.pos..end]);
+            self.pos = end;
+            return Ok(Some(Ident::Name(name)));
+        }
+        if c.is_ascii_digit() {
+            let start = self.pos;
+            while self.peek().is_ascii_digit() {
+                self.pos += 1;
+            }
+            return Ok(Some(Ident::Name(self.src.slice(start..self.pos))));
+        }
+        if c == b'^' && (next.is_ascii_uppercase() || b"[]\\^_?".contains(&next)) {
+            self.pos += 2;
+            return Ok(Some(Ident::Name(self.src.slice(self.pos - 2..self.pos))));
+        }
+        let special: &[u8] = match sigil {
+            Sigil::Scalar => b"&`'+!@/\\,;.0|\"<>()[]:?-=~%$",
+            Sigil::Array => b"-+",
+            Sigil::Hash => b"+-!",
+        };
+        if special.contains(&c) && !self.eof() {
+            self.pos += 1;
+            return Ok(Some(Ident::Name(PStr::copy_from(&[c]))));
+        }
+        Ok(None)
+    }
+
+    /// `{name}` or `{ code }` after a sigil
+    fn braced_ident(&mut self, sigil: Sigil) -> Result<Ident> {
+        let start = self.pos;
+        let mut i = start + 1;
+        let at = |i: usize| self.src.get(i).copied().unwrap_or(0);
+        while is_space(at(i)) {
+            i += 1;
+        }
+        let from = i;
+        if at(i) == b'^' {
+            i += 1;
+        }
+        if is_word(at(i)) || at(i) == b':' && at(i + 1) == b':' {
+            i = name_end(&self.src, i, true);
+        } else if at(i + 1) == b'}' && b"&`'+!@/\\,;.|\"$-".contains(&at(i)) {
+            i += 1;
+        }
+        let name = normal_name(&self.src[from..i]);
+        while is_space(at(i)) {
+            i += 1;
+        }
+        if !name.is_empty() {
+            match at(i) {
+                b'}' => {
+                    self.pos = i + 1;
+                    return Ok(if self.within == Within::Code { Ident::Name(name) } else { Ident::Closed(name) });
+                }
+                b'[' | b'{' if is_word_start(name[0]) && &name[..] != b"sub" && Func::find(&name).is_none() => {
+                    // the subscript is within the braces too
+                    self.pos = i;
+                    let outer = std::mem::replace(&mut self.within, Within::Code);
+                    let e = self.element(sigil, Ident::Name(name))?;
+                    let e = if sigil == Sigil::Scalar { self.subscripts(e, true)? } else { e };
+                    self.within = outer;
+                    self.expect(b'}')?;
+                    return Ok(Ident::Element(e));
+                }
+                _ => {}
+            }
+        }
+        self.pos = start + 1;
+        let outer = std::mem::replace(&mut self.within, Within::Code);
+        self.open_block();
+        let block = self.statements(false)?;
+        self.close_block();
+        self.within = outer;
+        self.expect(b'}')?;
+        Ok(Ident::Code(block_expr(block)))
+    }
+
+    /// The array denoted by what follows a sigil.
+    fn array_ident(&mut self, id: Ident) -> Array {
+        match id {
+            Ident::Name(n) | Ident::Closed(n) => self.array(&n),
+            Ident::Code(e) | Ident::Element(e) => Array::Deref(Box::new(e), self.strict.refs),
+        }
+    }
+
+    fn hash_ident(&mut self, id: Ident) -> Hash {
+        match id {
+            Ident::Name(n) | Ident::Closed(n) => self.hash(&n),
+            Ident::Code(e) | Ident::Element(e) => Hash::Deref(Box::new(e), self.strict.refs),
+        }
+    }
+
+    /// `$x[...]`, `$x{...}`, `@x[...]` or `@x{...}`: the position is at the bracket.
+    fn element(&mut self, sigil: Sigil, id: Ident) -> Result<Expr> {
+        self.mark();
+        let bracket = self.peek();
+        self.pos += 1;
+        if bracket == b'[' {
+            let array = self.array_ident(id);
+            let index = self.bracketed(b']')?;
+            return Ok(match sigil {
+                Sigil::Scalar => Expr::Index(Box::new((array, scalar(Expr::List(index))))),
+                Sigil::Array => {
+                    if let [Expr::Const(Sv::Int(i))] = index[..] {
+                        if let Some(name) = self.name_of_array(&array) {
+                            self.warning(format!("Scalar value @{name}[{i}] better written as ${name}[{i}]"));
+                        }
+                    }
+                    Expr::Slice(Box::new((array, Expr::List(index))))
+                }
+                Sigil::Hash => Expr::IndexPairs(Box::new((array, Expr::List(index)))),
+            });
+        }
+        let hash = self.hash_ident(id);
+        Ok(match sigil {
+            Sigil::Scalar => Expr::Key(Box::new((hash, self.key(true)?))),
+            Sigil::Array => Expr::KeySlice(Box::new((hash, self.key(false)?))),
+            Sigil::Hash => Expr::KeyPairs(Box::new((hash, self.key(false)?))),
+        })
+    }
+
+    /// Name of a lexical or package array, for messages.
+    fn name_of_array(&self, a: &Array) -> Option<String> {
+        match a {
+            Array::Lex(s) => {
+                let unit = self.units.last()?;
+                let n = unit.names.iter().rev().find(|n| matches!(n.var, super::Var::Slot(x) if x == *s))?;
+                Some(n.name.slice(1..).to_text().into_owned())
+            }
+            Array::Pkg(g) => Some(g.name.to_text().into_owned()),
+            _ => None,
+        }
+    }
+
+    /// The key of a hash element, up to the closing brace. The position is after the opening one.
+    fn key(&mut self, single: bool) -> Result<Expr> {
+        self.skip();
+        // a simple word is a string
+        let minus = usize::from(self.peek() == b'-');
+        let mut i = self.pos + minus;
+        while minus > 0 && is_space(self.src.get(i).copied().unwrap_or(0)) {
+            i += 1;
+        }
+        if is_word_start(self.src.get(i).copied().unwrap_or(0)) {
+            let end = name_end(&self.src, i, false);
+            if self.next_char(end) == b'}' {
+                let word = &self.src[i..end];
+                let key = if minus > 0 { [b"-", word].concat().into() } else { PStr::from(word) };
+                self.pos = end;
+                self.expect(b'}')?;
+                return Ok(Expr::Const(Sv::Str(key)));
+            }
+        }
+        let list = self.bracketed(b'}')?;
+        if single && list.len() > 1 {
+            // several values are joined with $;
+            let mut args = vec![Expr::Pkg(symtab::glob(b"main::;"))];
+            args.extend(list);
+            return Ok(Expr::Func(Func::Join, args));
+        }
+        if list.is_empty() {
+            return Err(self.syntax_error());
+        }
+        Ok(if single { scalar(Expr::List(list)) } else { Expr::List(list) })
+    }
+
+    /// A term that starts with `$`, with the subscripts that belong to it.
+    pub(super) fn dollar(&mut self) -> Result<Expr> {
+        self.mark();
+        self.pos += 1;
+        // $#x, $#$x and $#{x}
+        if self.peek() == b'#' {
+            let next = self.peek_at(1);
+            if is_word_start(next) || matches!(next, b'{' | b'$') || next == b':' {
+                self.pos += 1;
+                if let Some(id) = self.ident(Sigil::Array)? {
+                    return Ok(Expr::LastIndex(self.array_ident(id)));
+                }
+            }
+            return Err(self.syntax_error());
+        }
+        let Some(id) = self.ident(Sigil::Scalar)? else {
+            self.pos -= 1;
+            return Err(self.syntax_error());
+        };
+        let start = self.pos;
+        if self.within == Within::Code {
+            self.skip();
+        }
+        let can_have_subscript = !matches!(id, Ident::Closed(_) | Ident::Element(_));
+        if can_have_subscript && matches!(self.peek(), b'[' | b'{') && self.is_subscript() {
+            let e = self.element(Sigil::Scalar, id)?;
+            return self.subscripts(e, true);
+        }
+        self.pos = start;
+        let closed = matches!(id, Ident::Closed(_));
+        let e = match id {
+            Ident::Name(n) | Ident::Closed(n) => self.scalar(&n),
+            Ident::Code(e) => Expr::Deref(Box::new(e), self.strict.refs),
+            Ident::Element(e) => return Ok(e),
+        };
+        if closed || self.within == Within::Code { Ok(e) } else { self.subscripts(e, false) }
+    }
+
+    /// `@x`, `@x[...]` or `@x{...}`
+    pub(super) fn at_sign(&mut self) -> Result<Expr> {
+        self.mark();
+        self.pos += 1;
+        let Some(id) = self.ident(Sigil::Array)? else {
+            self.pos -= 1;
+            return Err(self.syntax_error());
+        };
+        if let Ident::Name(n) = &id {
+            if self.within != Within::Code {
+                let n = n.clone();
+                self.warn_unintended(Sigil::Array, &n);
+            }
+        }
+        let start = self.pos;
+        if self.within == Within::Code {
+            self.skip();
+        }
+        if !matches!(id, Ident::Closed(_) | Ident::Element(_))
+            && matches!(self.peek(), b'[' | b'{')
+            && self.is_subscript()
+        {
+            return self.element(Sigil::Array, id);
+        }
+        self.pos = start;
+        Ok(match id {
+            Ident::Element(e) => e,
+            id => Expr::Array(self.array_ident(id)),
+        })
+    }
+
+    /// `%x`, `%x{...}` or `%x[...]`
+    fn percent(&mut self) -> Result<Expr> {
+        self.pos += 1;
+        let Some(id) = self.ident(Sigil::Hash)? else {
+            self.pos -= 1;
+            return Err(self.syntax_error());
+        };
+        if matches!(self.peek(), b'[' | b'{') && matches!(id, Ident::Name(_) | Ident::Code(_)) {
+            return self.element(Sigil::Hash, id);
+        }
+        Ok(Expr::Hash(self.hash_ident(id)))
+    }
+
+    /// `&foo(...)`, `&foo` or `&$code(...)`
+    fn ampersand(&mut self) -> Result<Expr> {
+        self.pos += 1;
+        self.skip();
+        let code = match self.peek() {
+            b'$' => {
+                self.pos += 1;
+                match self.ident(Sigil::Scalar)? {
+                    Some(Ident::Name(n) | Ident::Closed(n)) => Callee::Expr(self.scalar(&n)),
+                    Some(Ident::Code(e)) => Callee::Expr(Expr::Deref(Box::new(e), self.strict.refs)),
+                    Some(Ident::Element(e)) => Callee::Expr(e),
+                    None => return Err(self.syntax_error()),
+                }
+            }
+            b'{' => match self.braced_ident(Sigil::Scalar)? {
+                Ident::Name(n) | Ident::Closed(n) => Callee::Named(symtab::glob(&self.qualify(&n))),
+                Ident::Code(e) | Ident::Element(e) => Callee::Expr(e),
+            },
+            c if is_word_start(c) || c == b':' => {
+                let end = name_end(&self.src, self.pos, true);
+                let name = normal_name(&self.src[self.pos..end]);
+                self.pos = end;
+                Callee::Named(symtab::glob(&self.qualify(&name)))
+            }
+            _ => return Err(self.syntax_error()),
+        };
+        self.skip();
+        let (args, same_args) =
+            if self.peek() == b'(' { (self.paren_arguments()?, false) } else { (Vec::new(), true) };
+        Ok(Expr::Call(Box::new(Call { code, args, same_args })))
+    }
+
+    /// `*foo` or `*{...}`
+    fn star(&mut self) -> Result<Expr> {
+        self.pos += 1;
+        Ok(match self.ident(Sigil::Scalar)? {
+            Some(Ident::Name(n) | Ident::Closed(n)) => Expr::Glob(self.handle(&n)),
+            Some(Ident::Code(e) | Ident::Element(e)) => Expr::GlobDeref(Box::new(e)),
+            None => return Err(self.syntax_error()),
+        })
+    }
+
+    /// Subscripts and method calls after an operand. The arrow is optional between subscripts.
+    pub(super) fn subscripts(&mut self, mut e: Expr, mut after: bool) -> Result<Expr> {
+        for n in 0.. {
+            if n > MAX_CHAIN {
+                return Err(self.fatal("Expression is too long"));
+            }
+            let start = self.pos;
+            let code = self.within == Within::Code;
+            if code {
+                self.skip();
+            }
+            let arrow = self.peek() == b'-' && self.peek_at(1) == b'>';
+            if arrow {
+                self.pos += 2;
+                if code {
+                    self.skip();
+                }
+            }
+            let refs = self.strict.refs;
+            match self.peek() {
+                b'[' if (arrow || after) && (code || self.is_subscript()) => {
+                    e = self.element(Sigil::Scalar, Ident::Code(e))?;
+                    after = true;
+                }
+                b'{' if (arrow || after) && (code || self.is_subscript()) => {
+                    e = self.element(Sigil::Scalar, Ident::Code(e))?;
+                    after = true;
+                }
+                b'(' if (arrow || after) && code => {
+                    let args = self.paren_arguments()?;
+                    e = Expr::Call(Box::new(Call { code: Callee::Expr(e), args, same_args: false }));
+                    after = true;
+                }
+                b'@' if arrow && code => {
+                    self.pos += 1;
+                    match self.peek() {
+                        b'*' => {
+                            self.pos += 1;
+                            return Ok(Expr::Array(Array::Deref(Box::new(e), refs)));
+                        }
+                        b'[' | b'{' => return self.element(Sigil::Array, Ident::Code(e)),
+                        _ => return Err(self.syntax_error()),
+                    }
+                }
+                b'%' if arrow && code && self.peek_at(1) == b'*' => {
+                    self.pos += 2;
+                    return Ok(Expr::Hash(Hash::Deref(Box::new(e), refs)));
+                }
+                b'$' if arrow && code && self.peek_at(1) == b'*' => {
+                    self.pos += 2;
+                    e = Expr::Deref(Box::new(e), refs);
+                    after = true;
+                }
+                b'$' if arrow && code && self.peek_at(1) == b'#' && self.peek_at(2) == b'*' => {
+                    self.pos += 3;
+                    return Ok(Expr::LastIndex(Array::Deref(Box::new(e), refs)));
+                }
+                b'$' if arrow && code => {
+                    self.pos += 1;
+                    let Some(Ident::Name(n)) = self.ident(Sigil::Scalar)? else { return Err(self.syntax_error()) };
+                    let name = MethodName::Expr(self.scalar(&n));
+                    e = self.method(e, name)?;
+                    after = false;
+                }
+                c if arrow && code && is_word_start(c) => {
+                    self.mark();
+                    let end = name_end(&self.src, self.pos, true);
+                    let name = MethodName::Named(normal_name(&self.src[self.pos..end]));
+                    self.pos = end;
+                    e = self.method(e, name)?;
+                    after = false;
+                }
+                _ => {
+                    self.pos = start;
+                    return Ok(e);
+                }
+            }
+        }
+        Ok(e)
+    }
+
+    /// `->name(...)`: the position is after the name.
+    fn method(&mut self, object: Expr, name: MethodName) -> Result<Expr> {
+        let args = if self.next_char(self.pos) == b'(' { self.paren_arguments()? } else { Vec::new() };
+        let package = self.package.clone();
+        Ok(Expr::Method(Box::new(Method { object: scalar(object), name, args, package })))
+    }
+
+    // ---- words -----------------------------------------------------------------------
+
+    /// Has a subroutine with this name been defined?
+    pub(super) fn known_sub(&self, name: &[u8]) -> bool {
+        !matches!(symtab::find(&self.qualify(name)).map(|g| g.code()), None | Some(CodeRef::Missing(_)))
+    }
+
+    /// An operand that starts with a letter: a function, a keyword or a string.
+    fn word_term(&mut self) -> Result<Expr> {
+        let start = self.pos;
+        let word = self.word().to_vec();
+        let simple_end = start + word.len();
+        let full_end = name_end(&self.src, start, true);
+        if self.arrow_follows(full_end) && !self.src[start..full_end].contains(&b'\'') {
+            self.pos = full_end;
+            return Ok(Expr::Const(Sv::Str(normal_name(&self.src[start..full_end]))));
+        }
+        self.pos = simple_end;
+        // quotes can be followed by any delimiter
+        if let Some(e) = self.quote_like(&word)? {
+            return Ok(e);
+        }
+        if full_end > simple_end {
+            if word == b"CORE" && self.rest().starts_with(b"::") {
+                self.pos += 2;
+                if self.rest().starts_with(b"GLOBAL::") {
+                    self.pos += 8;
+                }
+                return self.word_term();
+            }
+            self.pos = full_end;
+            return self.name(normal_name(&self.src[start..full_end]));
+        }
+        if let Some(e) = self.keyword(&word)? {
+            return Ok(e);
+        }
+        // (subroutines can't replace built-in functions)
+        if let Some(f) = Func::find(&word).filter(|f| !matches!(f, Func::DoFile | Func::Stringify | Func::Backtick)) {
+            return self.function(f);
+        }
+        self.name(word.into())
+    }
+
+    /// `q`, `qq`, `qw`, `m`, `s`...
+    fn quote_like(&mut self, word: &[u8]) -> Result<Option<Expr>> {
+        if !matches!(word, b"q" | b"qq" | b"qw" | b"qr" | b"qx" | b"m" | b"s" | b"tr" | b"y") {
+            return Ok(None);
+        }
+        let start = self.pos;
+        while is_space(self.peek()) {
+            self.pos += 1;
+        }
+        let c = self.peek();
+        // (a comment can't be a delimiter)
+        if self.eof() || c == b'#' && self.pos > start || is_word(c) && self.pos == start || c == b',' || c == b';' {
+            self.pos = start;
+            return Ok(None);
+        }
+        Ok(Some(match word {
+            b"q" => Expr::Const(Sv::Str(self.quoted(Escapes::Single, "")?.text)),
+            b"qq" => {
+                let q = self.quoted(Escapes::Drop, "")?;
+                self.interpolate(q)?
+            }
+            b"qw" => {
+                let q = self.quoted(Escapes::Single, "")?;
+                let words = q.text.split(|&c| is_space(c)).filter(|w| !w.is_empty());
+                let list = Expr::List(words.map(|w| Expr::Const(Sv::from(w))).collect());
+                return self.list_subscript(list).map(Some);
+            }
+            b"qx" => {
+                let q = self.quoted(Escapes::Drop, "")?;
+                let command = if q.open == b'\'' { Expr::Const(Sv::Str(q.text)) } else { self.interpolate(q)? };
+                Expr::Func(Func::Backtick, vec![command])
+            }
+            b"qr" => {
+                let q = self.quoted(Escapes::Keep, "Search pattern")?;
+                let flags = self.modifiers("msixxnpadlu")?;
+                Expr::Pattern(Box::new(self.pattern(q, &flags)?))
+            }
+            b"m" => {
+                let q = self.quoted(Escapes::Keep, "Search pattern")?;
+                self.match_operator(q)?
+            }
+            b"s" => self.substitution()?,
+            _ => self.transliteration()?,
+        }))
+    }
+
+    /// Letters after a pattern.
+    fn modifiers(&mut self, allowed: &str) -> Result<String> {
+        let mut m = String::new();
+        while self.peek().is_ascii_alphabetic() {
+            let c = self.peek() as char;
+            if !allowed.contains(c) {
+                // it may be an operator that follows directly
+                let w = self.word();
+                if matches!(w, b"and" | b"or" | b"if" | b"unless" | b"x" | b"eq" | b"ne" | b"for" | b"foreach") {
+                    break;
+                }
+                return Err(self.error(&format!("Unknown regexp modifier \"/{c}\"")));
+            }
+            m.push(c);
+            self.pos += 1;
+        }
+        Ok(m)
+    }
+
+    /// `m/.../`: the position is after the pattern.
+    fn match_operator(&mut self, q: Quoted) -> Result<Expr> {
+        let flags = self.modifiers("msixxnpadlugco")?;
+        let pattern = self.pattern(q, &flags)?;
+        Ok(Expr::Match(Box::new(Match {
+            target: None,
+            pattern,
+            global: flags.contains('g'),
+            keep_pos: flags.contains('c'),
+        })))
+    }
+
+    /// The second part of `s{...}{...}`, which may have its own delimiters.
+    fn second_part(&mut self, open: u8, escapes: Escapes, what: &str) -> Result<Quoted> {
+        if matches!(open, b'(' | b'[' | b'{' | b'<') {
+            self.skip();
+        } else {
+            // the closing delimiter of the first part is the opening one of the second
+            self.pos -= 1;
+        }
+        self.quoted(escapes, what)
+    }
+
+    fn substitution(&mut self) -> Result<Expr> {
+        let pattern = self.quoted(Escapes::Keep, "Substitution pattern")?;
+        let with = self.second_part(pattern.open, Escapes::Drop, "Substitution replacement")?;
+        let flags = self.modifiers("msixxnpadlugcoer")?;
+        let pattern = self.pattern(pattern, &flags)?;
+        let with = match flags.matches('e').count() {
+            0 if with.open == b'\'' => Expr::Const(Sv::Str(with.text)),
+            0 => self.interpolate(with)?,
+            n => {
+                // the replacement is code
+                let outer = self.enter(with.text, with.line);
+                let within = std::mem::replace(&mut self.within, Within::Code);
+                self.open_block();
+                let block = self.statements(true)?;
+                self.close_block();
+                self.within = within;
+                self.leave(outer);
+                let mut e = block_expr(block);
+                for _ in 1..n {
+                    e = self.eval_string(e);
+                }
+                e
+            }
+        };
+        Ok(Expr::Subst(Box::new(Subst {
+            target: None,
+            pattern,
+            with: scalar(with),
+            global: flags.contains('g'),
+            copy: flags.contains('r'),
+        })))
+    }
+
+    fn transliteration(&mut self) -> Result<Expr> {
+        let from = self.quoted(Escapes::Drop, "Transliteration pattern")?;
+        let to = self.second_part(from.open, Escapes::Drop, "Transliteration replacement")?;
+        let flags = self.modifiers("cdsr")?;
+        let count_only = to.text.is_empty() && !flags.contains('d') || to.text == from.text;
+        let mut parts = [from, to].map(|q| Vec::from(&q.text[..]));
+        for p in &mut parts {
+            *p = self.tr_escapes(p)?;
+        }
+        let [from, to] = parts;
+        Ok(Expr::Trans(Box::new(Trans {
+            target: None,
+            copy: flags.contains('r'),
+            count_only,
+            from,
+            to,
+            flags,
+        })))
+    }
+
+    /// `eval $string`
+    pub(super) fn eval_string(&mut self, src: Expr) -> Expr {
+        self.evals = true;
+        let scope = self.visible();
+        Expr::EvalStr(Box::new(EvalStr {
+            src: scalar(src),
+            scope,
+            package: self.package.clone(),
+            strict: self.strict,
+        }))
+    }
+
+    /// Keywords with their own syntax. The position is after the word.
+    fn keyword(&mut self, word: &[u8]) -> Result<Option<Expr>> {
+        Ok(Some(match word {
+            b"my" | b"our" | b"state" => self.declaration(word)?,
+            b"local" => {
+                let e = self.binary(prec::UNARY)?;
+                Expr::Local(Box::new(e))
+            }
+            b"sub" => self.anonymous_sub()?,
+            b"do" => {
+                self.skip();
+                if self.peek() == b'{' {
+                    Expr::Do(Box::new(self.block()?))
+                } else {
+                    let file = self.binary(prec::SHIFT)?;
+                    Expr::Func(Func::DoFile, vec![scalar(file)])
+                }
+            }
+            b"eval" => {
+                self.skip();
+                if self.peek() == b'{' {
+                    Expr::Eval(Box::new(self.block()?))
+                } else {
+                    let arg = if self.peek() == b'(' {
+                        self.paren_arguments()?.pop()
+                    } else if self.at_term() {
+                        Some(self.binary(prec::SHIFT)?)
+                    } else {
+                        None
+                    };
+                    self.eval_string(arg.unwrap_or(Expr::Topic))
+                }
+            }
+            b"return" => {
+                let value = if self.at_term() { Some(Box::new(self.comma_expr()?)) } else { None };
+                Expr::Return(value)
+            }
+            b"next" | b"last" | b"redo" => {
+                let jump = match word {
+                    b"next" => Jump::Next,
+                    b"last" => Jump::Last,
+                    _ => Jump::Redo,
+                };
+                self.skip();
+                let label = self.word();
+                let is_label = !label.is_empty() && !label.iter().any(u8::is_ascii_lowercase);
+                let label = is_label.then(|| PStr::from(label));
+                self.pos += label.as_ref().map_or(0, |l| l.len());
+                Expr::Jump(jump, label)
+            }
+            b"wantarray" => {
+                self.empty_parentheses()?;
+                Expr::WantArray
+            }
+            b"__PACKAGE__" => Expr::Const(Sv::str(&*self.package)),
+            b"__FILE__" => Expr::Const(Sv::str(&*self.file)),
+            b"__LINE__" => Expr::Const(Sv::from(self.line())),
+            b"map" | b"grep" => self.map(word == b"grep")?,
+            b"sort" => self.sort()?,
+            b"print" | b"printf" | b"say" => self.print(word)?,
+            b"not" => {
+                self.pos -= 3;
+                if self.next_char(self.pos + 3) == b'(' {
+                    self.pos += 3;
+                    let arg = Expr::List(self.paren_arguments()?);
+                    return Ok(Some(Expr::Unary(UnOp::Not, Box::new(scalar(arg)))));
+                }
+                self.not()?
+            }
+            b"goto" => {
+                self.skip();
+                if self.peek() != b'&' {
+                    return Err(self.fatal("goto LABEL is not supported"));
+                }
+                // calling the subroutine and returning its value has the same effect
+                let mut call = self.ampersand()?;
+                if let Expr::Call(c) = &mut call {
+                    c.same_args = true;
+                }
+                Expr::Return(Some(Box::new(call)))
+            }
+            b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach" | b"else" | b"elsif" | b"and" | b"or"
+            | b"xor" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" => {
+                self.pos -= word.len();
+                return Err(self.syntax_error());
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Skip `()`.
+    pub(super) fn empty_parentheses(&mut self) -> Result<()> {
+        if self.next_char(self.pos) == b'(' && self.eat(b"(") {
+            self.expect(b')')?;
+        }
+        Ok(())
+    }
+
+    /// `my $x`, `my ($x, @y)`, and the same with `our` and `state`
+    fn declaration(&mut self, how: &[u8]) -> Result<Expr> {
+        self.skip();
+        if self.peek() != b'(' {
+            return self.declared_variable(how);
+        }
+        self.pos += 1;
+        let mut list = Vec::new();
+        loop {
+            self.skip();
+            match self.peek() {
+                b')' => {
+                    self.pos += 1;
+                    return Ok(Expr::List(list));
+                }
+                b',' => self.pos += 1,
+                _ if self.word() == b"undef" => {
+                    self.pos += 5;
+                    list.push(Expr::Const(Sv::Undef));
+                }
+                _ => list.push(self.declared_variable(how)?),
+            }
+        }
+    }
+
+    fn declared_variable(&mut self, how: &[u8]) -> Result<Expr> {
+        let Some(sigil) = Sigil::of(Some(self.peek())) else { return Err(self.syntax_error()) };
+        self.mark();
+        self.pos += 1;
+        self.skip();
+        let end = name_end(&self.src, self.pos, true);
+        if end == self.pos {
+            return Err(self.syntax_error());
+        }
+        let name = normal_name(&self.src[self.pos..end]);
+        self.pos = end;
+        if how == b"our" {
+            let g = self.declare_our(sigil, &name);
+            return Ok(match sigil {
+                Sigil::Scalar => Expr::Pkg(g),
+                Sigil::Array => Expr::Array(Array::Pkg(g)),
+                Sigil::Hash => Expr::Hash(Hash::Pkg(g)),
+            });
+        }
+        if name.windows(2).any(|w| w == b"::") {
+            let msg = format!("\"my\" variable {}{name} can't be in a package", sigil.char());
+            return Err(self.error(&msg));
+        }
+        let slot = self.declare(sigil, &name);
+        if how == b"state" {
+            let v = super::new_variable(sigil);
+            self.unit().statics.push((slot, v));
+            return Ok(match sigil {
+                Sigil::Scalar => Expr::State(slot, Cell::new(false), None),
+                Sigil::Array => Expr::Array(Array::Lex(slot)),
+                Sigil::Hash => Expr::Hash(Hash::Lex(slot)),
+            });
+        }
+        Ok(match sigil {
+            Sigil::Scalar => Expr::My(slot),
+            Sigil::Array => Expr::Array(Array::My(slot)),
+            Sigil::Hash => Expr::Hash(Hash::My(slot)),
+        })
+    }
+
+    /// `map` and `grep`: the position is after the word.
+    fn map(&mut self, grep: bool) -> Result<Expr> {
+        self.skip();
+        let paren = self.eat(b"(");
+        self.skip();
+        let body = if self.peek() == b'{' && !self.is_anon_hash() {
+            let b = self.block()?;
+            // (a comma isn't allowed here, but Perl doesn't complain in all cases)
+            self.eat(b",");
+            MapBody::Block(b)
+        } else {
+            let e = self.assign_expr()?;
+            self.skip();
+            if !self.at_comma() {
+                return Err(self.syntax_error());
+            }
+            self.pos += if self.peek() == b',' { 1 } else { 2 };
+            MapBody::Expr(e)
+        };
+        let list = Expr::List(self.arguments()?);
+        if paren {
+            self.expect(b')')?;
+        }
+        Ok(Expr::Map(Box::new(Map { grep, body, list })))
+    }
+
+    /// `sort`: the position is after the word.
+    fn sort(&mut self) -> Result<Expr> {
+        self.skip();
+        let paren = self.eat(b"(");
+        self.skip();
+        let vars = [b"a", b"b"].map(|n| symtab::glob(&self.qualify(n)));
+        let mut order = Order::Str;
+        let word = &self.src[self.pos..name_end(&self.src, self.pos, true)];
+        if self.peek() == b'{' && !self.is_anon_hash() {
+            order = self.sort_block(&vars)?;
+        } else if self.peek() == b'$' && is_word_start(self.peek_at(1)) {
+            // `sort $code @list`
+            let end = name_end(&self.src, self.pos + 1, true);
+            if matches!(self.next_char(end), b'@' | b'(' | b'$') || is_word_start(self.next_char(end)) {
+                let name = normal_name(&self.src[self.pos + 1..end]);
+                let start = self.pos;
+                self.pos = end;
+                self.skip();
+                if self.operator().is_none() {
+                    order = Order::Sub(Callee::Expr(self.scalar(&name)));
+                } else {
+                    self.pos = start;
+                }
+            }
+        } else if is_word_start(self.peek())
+            && Func::find(word).is_none()
+            && !self.is_keyword(word)
+            && matches!(self.next_char(self.pos + word.len()), b'@' | b'$' | b'%' | b'a'..=b'z' | b'A'..=b'Z')
+        {
+            let name = normal_name(word);
+            self.pos += word.len();
+            order = Order::Sub(Callee::Named(symtab::glob(&self.qualify(&name))));
+        }
+        self.eat(b",");
+        let list = Expr::List(self.arguments()?);
+        if paren {
+            self.expect(b')')?;
+        }
+        let [a, b] = vars;
+        Ok(Expr::Sort(Box::new(Sort { order, list, vars: (a, b) })))
+    }
+
+    /// The block of a sort. The usual comparisons are recognized.
+    fn sort_block(&mut self, vars: &[Rc<symtab::Glob>; 2]) -> Result<Order> {
+        let block = self.block()?;
+        if let [Stmt { op: StmtOp::Expr(Expr::Binary(op, args)), .. }] = &block.stmts[..] {
+            if let (Expr::Pkg(x), Expr::Pkg(y)) = (&args.0, &args.1) {
+                let same = |g: &Rc<symtab::Glob>, i: usize| Rc::ptr_eq(g, &vars[i]);
+                let reverse = same(x, 1) && same(y, 0);
+                if same(x, 0) && same(y, 1) || reverse {
+                    match (op, reverse) {
+                        (BinOp::NumCmp, false) => return Ok(Order::Num),
+                        (BinOp::NumCmp, true) => return Ok(Order::NumRev),
+                        (BinOp::StrCmp, false) => return Ok(Order::Str),
+                        (BinOp::StrCmp, true) => return Ok(Order::StrRev),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(Order::Block(block))
+    }
+
+    /// `print`, `printf` and `say`: the position is after the word.
+    fn print(&mut self, word: &[u8]) -> Result<Expr> {
+        self.skip();
+        let paren = self.peek() == b'(';
+        if paren {
+            self.mark();
+            self.pos += 1;
+            self.skip();
+        }
+        let to = self.print_handle()?;
+        let mut args = if paren && self.next_char(self.pos) != b')' {
+            match self.full_expr()? {
+                Expr::List(l) => l,
+                e => vec![e],
+            }
+        } else if paren {
+            Vec::new()
+        } else {
+            self.arguments()?
+        };
+        if paren {
+            self.expect(b')')?;
+        }
+        if args.is_empty() {
+            args.push(Expr::Topic);
+        }
+        Ok(Expr::Print(Box::new(Print { to, args, format: word == b"printf", newline: word == b"say" })))
+    }
+
+    /// The file handle after `print`, if there is one.
+    fn print_handle(&mut self) -> Result<Option<Expr>> {
+        let c = self.peek();
+        if c == b'{' {
+            let b = self.block()?;
+            return Ok(Some(scalar(block_expr(b))));
+        }
+        if is_word_start(c) {
+            let end = name_end(&self.src, self.pos, true);
+            let name = normal_name(&self.src[self.pos..end]);
+            let next = self.next_char(end);
+            let known = Func::find(&name).is_some() || self.is_keyword(&name) || self.known_sub(&name);
+            let is_operator = matches!(next, b'(' | b',' | b'.' | b'=' | b'+' | b'*' | b'?' | b'|' | b':')
+                || next == b'-' && self.src[end..].windows(2).find(|w| w[0] == b'-').is_some_and(|w| w[1] == b'>');
+            if known || is_operator || name.starts_with(b"__") {
+                return Ok(None);
+            }
+            self.pos = end;
+            return Ok(Some(Expr::Glob(self.handle(&name))));
+        }
+        // a variable followed by the start of another operand
+        if c == b'$' && is_word_start(self.peek_at(1)) {
+            let end = name_end(&self.src, self.pos + 1, true);
+            if !self.src.get(end).is_some_and(|&c| is_space(c)) {
+                return Ok(None);
+            }
+            let mut i = end;
+            while self.src.get(i).is_some_and(|&c| is_space(c)) {
+                i += 1;
+            }
+            let at = |n: usize| self.src.get(i + n).copied().unwrap_or(0);
+            let next = at(1);
+            let is_term = match at(0) {
+                b'$' | b'@' | b'"' | b'\'' | b'`' | b'0'..=b'9' => true,
+                b'&' | b'*' | b'%' => is_word_start(next),
+                b'.' => next.is_ascii_digit(),
+                b'?' | b'-' | b'+' | b'/' => !is_space(next) && next != b'=' && next != b'/',
+                b'<' => next == b'<' && !is_space(at(2)) && at(2) != b'=',
+                c if is_word_start(c) => {
+                    let w = &self.src[i..name_end(&self.src, i, false)];
+                    !matches!(
+                        w,
+                        b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor"
+                            | b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach"
+                    )
+                }
+                _ => false,
+            };
+            if is_term {
+                let name = normal_name(&self.src[self.pos + 1..end]);
+                self.pos = end;
+                return Ok(Some(self.scalar(&name)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A built-in function: the position is after its name.
+    fn function(&mut self, f: Func) -> Result<Expr> {
+        self.skip();
+        let mut args = match f.kind() {
+            _ if self.peek() == b'(' => {
+                if f == Func::Defined || f == Func::Exists {
+                    self.sub_argument(true)?
+                } else {
+                    self.paren_arguments()?
+                }
+            }
+            FuncKind::None => Vec::new(),
+            FuncKind::Unary | FuncKind::Topic => {
+                // (shift and pop may be followed by the operator //)
+                let defined_or = matches!(f, Func::Shift | Func::Pop) && self.rest().starts_with(b"//");
+                if !defined_or && self.at_term() {
+                    if matches!(f, Func::Defined | Func::Exists) {
+                        self.sub_argument(false)?
+                    } else if f == Func::Require {
+                        vec![self.required()?]
+                    } else {
+                        vec![self.binary(prec::SHIFT)?]
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
+            FuncKind::List => self.arguments()?,
+        };
+        let (min, max) = f.arity();
+        if args.len() < min || args.len() > max {
+            let kind = if args.len() < min { "Not enough" } else { "Too many" };
+            self.skip();
+            self.mark();
+            if !self.eof() {
+                self.pos += 1;
+            }
+            return Err(self.error(&format!("{kind} arguments for {}", f.desc())));
+        }
+        if args.is_empty() && f.kind() == FuncKind::Topic {
+            args.push(Expr::Topic);
+        }
+        match f {
+            Func::Split => self.split_arguments(&mut args),
+            Func::Push | Func::Unshift | Func::Splice | Func::Pop | Func::Shift => {
+                if let Some(a) = args.first() {
+                    if !matches!(a, Expr::Array(_) | Expr::List(_)) {
+                        let msg = format!("Experimental {} on scalar is now forbidden", f.name());
+                        return Err(self.error(&msg));
+                    }
+                }
+            }
+            Func::Undef => {
+                if let Some(Expr::Call(c)) = args.first_mut() {
+                    // `undef &foo`
+                    if let Callee::Named(g) = &c.code {
+                        args[0] = Expr::CodeRef(g.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(Expr::Func(f, args))
+    }
+
+    /// The argument of `defined` and `exists`: a subroutine isn't called.
+    fn sub_argument(&mut self, paren: bool) -> Result<Vec<Expr>> {
+        let mut args = if paren { self.paren_arguments()? } else { vec![self.binary(prec::SHIFT)?] };
+        if let Some(Expr::Call(c)) = args.first() {
+            if c.same_args {
+                let a = match args.remove(0) {
+                    Expr::Call(c) => match c.code {
+                        Callee::Named(g) => Expr::CodeRef(g),
+                        Callee::Expr(e) => Expr::CodeDeref(Box::new(e)),
+                    },
+                    e => e,
+                };
+                args.push(a);
+            }
+        }
+        Ok(args)
+    }
+
+    /// The argument of `require`: a module or version.
+    fn required(&mut self) -> Result<Expr> {
+        if is_word_start(self.peek()) {
+            let end = name_end(&self.src, self.pos, true);
+            if self.next_char(end) != b'(' {
+                let name = normal_name(&self.src[self.pos..end]);
+                self.pos = end;
+                let path = name.to_text().replace("::", "/") + ".pm";
+                return Ok(Expr::Const(Sv::Str(path.into())));
+            }
+        }
+        self.binary(prec::SHIFT)
+    }
+
+    /// The first argument of `split` is a pattern.
+    fn split_arguments(&mut self, args: &mut Vec<Expr>) {
+        if args.is_empty() {
+            args.push(Expr::Const(Sv::str(" ")));
+        }
+        let first = std::mem::replace(&mut args[0], Expr::List(Vec::new()));
+        args[0] = match first {
+            Expr::Match(m) if m.target.is_none() => Expr::Pattern(Box::new(m.pattern)),
+            Expr::Const(v) if v.str_eq(" ") => Expr::Const(v),
+            Expr::Pattern(p) => Expr::Pattern(p),
+            e => Expr::Pattern(Box::new(Pattern {
+                constant: false,
+                src: scalar(e),
+                flags: "",
+                compiled: Default::default(),
+                last: Default::default(),
+            })),
+        };
+        if args.len() < 2 {
+            args.push(Expr::Topic);
+        }
+    }
+
+    /// A name that isn't a keyword: a subroutine, a class or a string.
+    fn name(&mut self, name: PStr) -> Result<Expr> {
+        let end = self.pos;
+        // `Class::->method`
+        if let Some(class) = name.strip_suffix(b"::") {
+            return Ok(Expr::Const(Sv::from(class)));
+        }
+        let next = self.next_char(end);
+        let g = || symtab::glob(&self.qualify(&name));
+        if next == b'(' {
+            let code = Callee::Named(g());
+            let args = self.paren_arguments()?;
+            let args = self.apply_prototype(&code, args);
+            return Ok(Expr::Call(Box::new(Call { code, args, same_args: false })));
+        }
+        self.skip();
+        let known = self.known_sub(&name);
+        if self.rest().starts_with(b"->") && !(known && !name.windows(2).any(|w| w == b"::")) {
+            return Ok(Expr::Const(Sv::Str(name)));
+        }
+        if known {
+            return self.call_without_parens(Callee::Named(g()));
+        }
+        // `new Class(...)`
+        if is_word_start(self.peek()) && !self.at_operator_word() {
+            let class_end = name_end(&self.src, self.pos, true);
+            let class = normal_name(&self.src[self.pos..class_end]);
+            let is_class = name == "new" || class.windows(2).any(|w| w == b"::");
+            if is_class && Func::find(&class).is_none() && !self.is_keyword(&class) {
+                self.pos = class_end;
+                return self.method(Expr::Const(Sv::Str(class)), MethodName::Named(name));
+            }
+        }
+        if matches!(&name[..], b"STDIN" | b"STDOUT" | b"STDERR" | b"DATA" | b"ARGV") {
+            return Ok(Expr::Glob(self.handle(&name)));
+        }
+        // file handles and names of packages are the only words without a meaning that are common
+        self.pos = end;
+        if self.strict.subs && !name.windows(2).any(|w| w == b"::") {
+            return Ok(Expr::Func(Func::Stringify, vec![Expr::Const(Sv::Str(name))]));
+        }
+        Ok(Expr::Const(Sv::Str(name)))
+    }
+
+    fn at_operator_word(&self) -> bool {
+        matches!(
+            self.word(),
+            b"x" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" | b"and" | b"or" | b"xor" | b"if"
+                | b"unless" | b"while" | b"until" | b"for" | b"foreach"
+        )
+    }
+
+    /// The prototype of a subroutine that has been defined.
+    fn prototype(&self, code: &Callee) -> Option<PStr> {
+        match code {
+            Callee::Named(g) => match g.own_code()? {
+                CodeRef::Perl(s) => s.prototype(),
+                _ => None,
+            },
+            Callee::Expr(_) => None,
+        }
+    }
+
+    /// Call of a subroutine that has been defined before, without parentheses.
+    fn call_without_parens(&mut self, code: Callee) -> Result<Expr> {
+        let args = match self.prototype(&code) {
+            Some(p) if p.is_empty() => Vec::new(),
+            Some(p) if matches!(&p[..], b"$" | b"_" | b";$") => {
+                if self.at_term() { vec![self.binary(prec::SHIFT)?] } else { Vec::new() }
+            }
+            Some(p) if p.first() == Some(&b'&') && self.peek() == b'{' => {
+                // a block as the first argument is an anonymous subroutine
+                let mut args = vec![self.sub_body(None)?];
+                self.eat(b",");
+                args.extend(self.arguments()?);
+                args
+            }
+            _ => self.arguments()?,
+        };
+        let args = self.apply_prototype(&code, args);
+        Ok(Expr::Call(Box::new(Call { code, args, same_args: false })))
+    }
+
+    /// Give the arguments the context that is required by the prototype.
+    fn apply_prototype(&mut self, code: &Callee, mut args: Vec<Expr>) -> Vec<Expr> {
+        let Some(proto) = self.prototype(code) else { return args };
+        let mut p = proto.iter().copied().filter(|c| !matches!(c, b';' | b' ')).peekable();
+        for a in &mut args {
+            match p.next() {
+                Some(b'$' | b'_') => {
+                    let e = std::mem::replace(a, Expr::List(Vec::new()));
+                    *a = Expr::Func(Func::Scalar, vec![scalar(e)]);
+                }
+                Some(b'\\') => {
+                    // the array or hash is passed as a reference
+                    if p.next() == Some(b'[') {
+                        while p.next().is_some_and(|c| c != b']') {}
+                    }
+                    let e = std::mem::replace(a, Expr::List(Vec::new()));
+                    *a = reference(e);
+                }
+                Some(b'&' | b'+' | b'*') => {}
+                _ => break,
+            }
+        }
+        args
+    }
+
+    /// Is the `{` at the current position the start of an anonymous hash rather than of a
+    /// block? Perl guesses from what comes first.
+    pub(super) fn is_anon_hash(&self) -> bool {
+        let s = &self.src[..];
+        let at = |i: usize| s.get(i).copied().unwrap_or(0);
+        let mut i = self.pos + 1;
+        while is_space(at(i)) {
+            i += 1;
+        }
+        let first = at(i);
+        match first {
+            b'}' => return true,
+            b'\'' | b'"' | b'`' => {
+                i += 1;
+                while i < s.len() && at(i) != first {
+                    i += if at(i) == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if is_word(c) => {
+                i = name_end(s, i, false);
+            }
+            _ => return false,
+        }
+        while is_space(at(i)) {
+            i += 1;
+        }
+        at(i) == b',' && !first.is_ascii_lowercase() || at(i) == b'=' && at(i + 1) == b'>'
+    }
+}
+
+/// An expression for a scalar context: parentheses around a single value have no effect.
+pub(super) fn scalar(e: Expr) -> Expr {
+    match e {
+        Expr::List(mut l) if l.len() == 1 => scalar(l.remove(0)),
+        e => e,
+    }
+}
+
+/// `\...`
+fn reference(e: Expr) -> Expr {
+    match e {
+        Expr::Call(c) if c.same_args => match c.code {
+            Callee::Named(g) => Expr::CodeRef(g),
+            Callee::Expr(e) => Expr::CodeDeref(Box::new(e)),
+        },
+        // the reference is distributed over the list
+        Expr::List(l) if !(l.len() == 1 && matches!(l[0], Expr::Array(_))) => {
+            Expr::List(l.into_iter().map(reference).collect())
+        }
+        e => Expr::Ref(Box::new(e)),
+    }
+}
+
+/// `a && b`: operands of the same operator are collected in one list.
+fn logic(op: Logic, left: Expr, right: Expr) -> Expr {
+    match left {
+        Expr::Logic(o, mut l) if o == op => {
+            l.push(right);
+            Expr::Logic(op, l)
+        }
+        e => Expr::Logic(op, vec![scalar(e), right]),
+    }
+}
+
+/// Is something assigned to this in list context?
+pub(super) fn is_list(e: &Expr) -> bool {
+    match e {
+        Expr::List(_)
+        | Expr::Array(_)
+        | Expr::Hash(_)
+        | Expr::Slice(_)
+        | Expr::KeySlice(_)
+        | Expr::IndexPairs(_)
+        | Expr::KeyPairs(_) => true,
+        Expr::Local(e) => is_list(e),
+        Expr::Cond(b) => is_list(&b.1),
+        _ => false,
+    }
+}
+
+/// The value of a block that contains only an expression doesn't need its own scope.
+pub(super) fn block_expr(mut b: Block) -> Expr {
+    if b.stmts.len() == 1 {
+        match b.stmts.pop() {
+            Some(Stmt { op: StmtOp::Expr(e), .. }) if !has_scope(&e) => return e,
+            Some(s) => b.stmts.push(s),
+            None => {}
+        }
+    }
+    Expr::Do(Box::new(b))
+}
+
+/// Does an expression have effects that end with the block it is in?
+fn has_scope(e: &Expr) -> bool {
+    matches!(e, Expr::Local(_) | Expr::Match(_) | Expr::Assign(_) | Expr::AssignList(_) | Expr::Logic(..))
+}

@@ -1,0 +1,699 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Access to variables, elements and references.
+
+use super::{Interp, Saved, R};
+use crate::engine::tag::{TagId, TagRef};
+use crate::perl::ast::*;
+use crate::perl::symtab::{self, Glob, Sigil};
+use crate::perl::{members, objects, parser, pstr, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Where a value is stored.
+#[derive(Clone)]
+pub(in crate::perl) enum Place {
+    Cell(ScalarRef),
+    Index(ArrayRef, usize),
+    /// Element of a hash, a table, or something else that looks like a hash in Perl.
+    Key(Sv, PStr),
+    /// `$#x`
+    LastIndex(ArrayRef),
+    /// `substr($x, $start, $len)`
+    Substr(Box<Place>, i64, Option<i64>),
+    /// `vec($x, $index, $bits)`
+    Vec(Box<Place>, usize, usize),
+    /// `pos($x)`
+    Pos(Box<Place>),
+    Glob(Rc<Glob>),
+    /// `$!`
+    Errno,
+    /// A value that isn't a variable.
+    Temp(Sv),
+}
+
+impl Interp<'_> {
+    // ---- lexical variables -----------------------------------------------------------
+
+    /// Contents of a slot of the pad.
+    pub(super) fn pad(&self, s: Slot) -> &Sv {
+        const NONE: &Sv = &Sv::Undef;
+        self.frame.pad.get(s as usize).unwrap_or(NONE)
+    }
+
+    pub(super) fn set_pad(&mut self, s: Slot, v: Sv) {
+        let s = s as usize;
+        if s >= self.frame.pad.len() {
+            self.frame.pad.resize(s + 1, Sv::Undef);
+        }
+        self.frame.pad[s] = v;
+    }
+
+    /// The lexical scalar variable in a slot.
+    pub(super) fn cell(&mut self, s: Slot) -> ScalarRef {
+        if let Sv::Ref(c) = self.pad(s) {
+            return c.clone();
+        }
+        let c = ScalarRef::default();
+        self.set_pad(s, Sv::Ref(c.clone()));
+        c
+    }
+
+    fn lexical_array(&mut self, s: Slot) -> ArrayRef {
+        if let Sv::Array(a) = self.pad(s) {
+            return a.clone();
+        }
+        let a = ArrayRef::default();
+        self.set_pad(s, Sv::Array(a.clone()));
+        a
+    }
+
+    fn lexical_hash(&mut self, s: Slot) -> Sv {
+        if self.pad(s).is_undef() {
+            self.set_pad(s, Sv::hash(Hv::new()));
+        }
+        self.pad(s).clone()
+    }
+
+    /// `my`: start with a new variable, unless this is the first use of one that is known to
+    /// subroutines already.
+    pub(super) fn new_variable(&mut self, s: Slot, sigil: Sigil) {
+        if let Some(i) = self.frame.early.iter().position(|e| *e == s) {
+            self.frame.early.swap_remove(i);
+            return;
+        }
+        // (the old variable can be used again if nothing refers to it)
+        match self.pad(s) {
+            Sv::Ref(c) if Rc::strong_count(c) == 1 => *c.borrow_mut() = Sv::Undef,
+            Sv::Array(a) if Rc::strong_count(a) == 1 => a.borrow_mut().clear(),
+            Sv::Hash(h) if Rc::strong_count(h) == 1 => h.borrow_mut().clear(),
+            _ => self.set_pad(s, parser::new_variable(sigil)),
+        }
+    }
+
+    // ---- arrays and hashes -------------------------------------------------------------
+
+    /// The array that an expression denotes. If it doesn't exist it is created if `create` is
+    /// set, and `None` is returned otherwise.
+    pub(super) fn array(&mut self, a: &Array, create: bool) -> R<Option<ArrayRef>> {
+        Ok(Some(match a {
+            Array::Lex(s) => self.lexical_array(*s),
+            Array::My(s) => {
+                self.new_variable(*s, Sigil::Array);
+                self.lexical_array(*s)
+            }
+            Array::Pkg(g) => g.array(),
+            Array::Args => self.frame.args.get_or_insert_default().clone(),
+            Array::Deref(e, strict) => {
+                let v = self.container(e, create, Sigil::Array)?;
+                return self.as_array(v, *strict, create);
+            }
+            Array::Starts | Array::Ends => {
+                let spans = self.matched.as_ref().map_or(&[][..], |m| &m.spans);
+                let end = matches!(a, Array::Ends);
+                let item = |s: &Option<(usize, usize)>| Sv::from(s.map(|s| if end { s.1 } else { s.0 }));
+                let mut l: Vec<Sv> = spans.iter().map(item).collect();
+                if !end {
+                    while l.last().is_some_and(Sv::is_undef) {
+                        l.pop();
+                    }
+                }
+                Rc::new(RefCell::new(l))
+            }
+        }))
+    }
+
+    /// The array for a value that is used as a reference to one.
+    pub(super) fn as_array(&mut self, v: Sv, strict: bool, create: bool) -> R<Option<ArrayRef>> {
+        Ok(Some(match v {
+            Sv::Array(a) => a,
+            Sv::Glob(g) => g.array(),
+            Sv::Undef if !create && !strict => return Ok(None),
+            Sv::Undef => return Err(self.die("Can't use an undefined value as an ARRAY reference")),
+            v if v.is_ref() => return Err(self.die("Not an ARRAY reference")),
+            v if strict => return Err(self.strict_refs(&v, "an ARRAY")),
+            v => symtab::glob(&self.full_name(&v.to_pstr())).array(),
+        }))
+    }
+
+    /// The hash (or table, or object) that an expression denotes.
+    pub(super) fn hash(&mut self, h: &Hash, create: bool) -> R<Option<Sv>> {
+        Ok(Some(match h {
+            Hash::Lex(s) => self.lexical_hash(*s),
+            Hash::My(s) => {
+                self.new_variable(*s, Sigil::Hash);
+                self.lexical_hash(*s)
+            }
+            Hash::Pkg(g) => g.hash(),
+            Hash::Deref(e, strict) => {
+                let v = self.container(e, create, Sigil::Hash)?;
+                return self.as_hash(v, *strict, create);
+            }
+            Hash::Groups => {
+                let mut h = Hv::new();
+                if let Some(m) = &self.matched {
+                    for (name, groups) in m.regex.names() {
+                        // (only groups that took part in the match)
+                        let span = groups.iter().find_map(|&i| m.spans.get(usize::from(i)).copied().flatten());
+                        if let Some((a, b)) = span {
+                            h.insert(name.clone(), Sv::Str(m.text.slice(a..b)));
+                        }
+                    }
+                }
+                Sv::hash(h)
+            }
+        }))
+    }
+
+    /// The hash for a value that is used as a reference to one.
+    pub(super) fn as_hash(&mut self, v: Sv, strict: bool, create: bool) -> R<Option<Sv>> {
+        Ok(Some(match v {
+            Sv::Hash(_) | Sv::Et | Sv::EtObj(_) | Sv::EtPart(_) | Sv::Tag(_) | Sv::Table(_) => v,
+            Sv::Glob(g) => g.hash(),
+            Sv::Undef if !create && !strict => return Ok(None),
+            Sv::Undef => return Err(self.die("Can't use an undefined value as a HASH reference")),
+            v if v.is_ref() => return Err(self.die("Not a HASH reference")),
+            v if strict => return Err(self.strict_refs(&v, "a HASH")),
+            v => symtab::glob(&self.full_name(&v.to_pstr())).hash(),
+        }))
+    }
+
+    /// The value of an expression that is used as a reference. An undefined variable gets a
+    /// reference to a new array or hash if `create` is set.
+    fn container(&mut self, e: &Expr, create: bool, sigil: Sigil) -> R<Sv> {
+        if !create {
+            return self.scalar(e);
+        }
+        let place = match e {
+            Expr::Lex(s) => {
+                if let Sv::Ref(c) = self.pad(*s) {
+                    let v = c.borrow();
+                    if v.is_defined() {
+                        return Ok(v.clone());
+                    }
+                }
+                Place::Cell(self.cell(*s))
+            }
+            Expr::Key(_) | Expr::Index(_) | Expr::Pkg(_) | Expr::Topic | Expr::My(_) | Expr::Deref(..) => {
+                self.place(e)?
+            }
+            _ => return self.scalar(e),
+        };
+        let v = self.load(&place)?;
+        if v.is_defined() {
+            return Ok(v);
+        }
+        let new = parser::new_variable(sigil);
+        self.store(&place, new.clone())?;
+        Ok(new)
+    }
+
+    /// The scalar variable to which the value of an expression refers.
+    pub(super) fn deref_scalar(&mut self, e: &Expr, strict: bool, create: bool) -> R<ScalarRef> {
+        let v = self.container(e, create, Sigil::Scalar)?;
+        Ok(match v {
+            Sv::Ref(c) => c,
+            Sv::Glob(g) => g.scalar(),
+            Sv::Undef => return Err(self.die("Can't use an undefined value as a SCALAR reference")),
+            v if v.is_ref() => return Err(self.die("Not a SCALAR reference")),
+            v if strict => return Err(self.strict_refs(&v, "a SCALAR")),
+            v => symtab::glob(&self.full_name(&v.to_pstr())).scalar(),
+        })
+    }
+
+    /// The code reference for a value that is called.
+    pub(super) fn code_of(&mut self, v: &Sv) -> R<CodeRef> {
+        Ok(match v {
+            Sv::Code(c) => c.clone(),
+            Sv::Glob(g) => g.code(),
+            Sv::Undef => return Err(self.die("Can't use an undefined value as a subroutine reference")),
+            v if v.is_ref() => return Err(self.die("Not a CODE reference")),
+            v => {
+                let name = v.to_pstr();
+                if self.is_strict() {
+                    return Err(self.strict_refs(v, "a subroutine"));
+                }
+                symtab::glob(&self.full_name(&name)).code()
+            }
+        })
+    }
+
+    fn is_strict(&self) -> bool {
+        self.frame.body.as_ref().is_some_and(|b| b.strict)
+    }
+
+    fn strict_refs(&mut self, v: &Sv, what: &str) -> Box<super::Ctl> {
+        let s = v.to_pstr();
+        let (text, dots) = if s.len() > 32 { (s.slice(..32), "...") } else { (s, "") };
+        self.die(format!("Can't use string (\"{text}\"{dots}) as {what} ref while \"strict refs\" in use"))
+    }
+
+    /// Full name of a variable that is given by a string.
+    pub(super) fn full_name(&self, name: &PStr) -> PStr {
+        let name = name.strip_prefix(b"*").unwrap_or(name);
+        let name = name.strip_prefix(b"::").unwrap_or(name);
+        if name.windows(2).any(|w| w == b"::") {
+            return name.strip_prefix(b"main::").filter(|r| r.windows(2).any(|w| w == b"::")).unwrap_or(name).into();
+        }
+        [self.package().as_bytes(), b"::", name].concat().into()
+    }
+
+    pub(super) fn package(&self) -> &str {
+        self.frame.body.as_ref().map_or("main", |b| &b.package)
+    }
+
+    // ---- elements ----------------------------------------------------------------------
+
+    /// `$x[i]`
+    pub(super) fn index(&mut self, a: &Array, i: &Expr) -> R<Sv> {
+        let Some(a) = self.array(a, true)? else { return Ok(Sv::Undef) };
+        let i = self.index_value(i)?;
+        let a = a.borrow();
+        Ok(at(&a, i).cloned().unwrap_or_default())
+    }
+
+    /// The value of an array index.
+    pub(super) fn index_value(&mut self, e: &Expr) -> R<i64> {
+        match self.scalar(e)? {
+            Sv::Int(i) => Ok(i),
+            v => {
+                self.check_number(&v, e, "array element")?;
+                Ok(v.to_int())
+            }
+        }
+    }
+
+    /// `$x{k}`
+    pub(super) fn key(&mut self, h: &Hash, k: &Expr) -> R<Sv> {
+        let Some(h) = self.hash(h, true)? else { return Ok(Sv::Undef) };
+        if let Expr::Const(Sv::Str(k)) = k {
+            return Ok(self.hash_get(&h, k));
+        }
+        let k = self.key_value(k)?;
+        Ok(self.hash_get(&h, &k))
+    }
+
+    /// The value of a hash key.
+    pub(super) fn key_value(&mut self, e: &Expr) -> R<PStr> {
+        match self.scalar(e)? {
+            Sv::Str(s) => Ok(s),
+            v => {
+                if v.is_undef() {
+                    self.uninitialized(e, "hash element", true)?;
+                }
+                Ok(objects::text(&v))
+            }
+        }
+    }
+
+    /// `$$h{key}` for everything that looks like a hash.
+    pub(super) fn hash_get(&mut self, h: &Sv, k: &PStr) -> Sv {
+        match h {
+            Sv::Hash(h) => h.borrow().get(k).cloned().unwrap_or_default(),
+            Sv::Et => members::get(self.et, k),
+            Sv::EtPart(p) => members::part_get(self.et, p, k),
+            Sv::EtObj(o) => match o.0.try_borrow_mut() {
+                Ok(mut et) => members::get(&mut et, k),
+                Err(_) => members::get(self.et, k),
+            },
+            Sv::Tag(t) => t.get(&k.to_text()),
+            Sv::Table(t) => table_get(*t, k),
+            _ => Sv::Undef,
+        }
+    }
+
+    pub(super) fn hash_set(&mut self, h: &Sv, k: PStr, v: Sv) {
+        match h {
+            Sv::Hash(h) => {
+                if k == "TZ" && objects::is_env(h) {
+                    crate::perl::time::set_tz(&v.to_text());
+                }
+                h.borrow_mut().insert(k, v);
+            }
+            Sv::Et => members::set(self.et, k, v),
+            Sv::EtPart(p) => members::part_set(self.et, p, k, v),
+            Sv::EtObj(o) => match o.0.try_borrow_mut() {
+                Ok(mut et) => members::set(&mut et, k, v),
+                Err(_) => members::set(self.et, k, v),
+            },
+            Sv::Tag(t) => t.set(&k.to_text(), v),
+            Sv::Table(t) => table_set(*t, k, v),
+            _ => {}
+        }
+    }
+
+    pub(super) fn hash_delete(&mut self, h: &Sv, k: &PStr) -> Sv {
+        match h {
+            Sv::Hash(h) => h.borrow_mut().shift_remove(k).unwrap_or_default(),
+            Sv::Et => members::delete(self.et, k),
+            Sv::EtPart(p) => members::part_delete(self.et, p, k),
+            Sv::EtObj(o) => match o.0.try_borrow_mut() {
+                Ok(mut et) => members::delete(&mut et, k),
+                Err(_) => members::delete(self.et, k),
+            },
+            Sv::Tag(t) => {
+                let old = t.get(&k.to_text());
+                t.set(&k.to_text(), Sv::Undef);
+                old
+            }
+            Sv::Table(t) => {
+                let old = table_get(*t, k);
+                if crate::engine::table::is_special(k) {
+                    t.set(&k.to_text(), Sv::Undef);
+                } else {
+                    t.remove(TagId::new(k.clone()));
+                }
+                old
+            }
+            _ => Sv::Undef,
+        }
+    }
+
+    pub(super) fn hash_exists(&mut self, h: &Sv, k: &PStr) -> bool {
+        match h {
+            Sv::Hash(h) => h.borrow().contains_key(k),
+            Sv::Et => members::exists(self.et, k),
+            Sv::EtPart(p) => members::part_exists(self.et, p, k),
+            _ => self.hash_get(h, k).is_defined(),
+        }
+    }
+
+    /// `keys %$h`
+    pub(super) fn hash_keys(&mut self, h: &Sv) -> Vec<PStr> {
+        match h {
+            Sv::Hash(h) => h.borrow().keys().cloned().collect(),
+            Sv::Et => members::keys(self.et),
+            Sv::EtPart(p) => members::part_keys(self.et, p),
+            Sv::EtObj(o) => match o.0.try_borrow() {
+                Ok(et) => members::keys(&et),
+                Err(_) => members::keys(self.et),
+            },
+            Sv::Tag(t) => t.keys(),
+            Sv::Table(t) => {
+                let special = t.keys().iter().map(TagId::to_pstr).collect::<Vec<_>>();
+                let mut keys = t.attributes();
+                keys.extend(special);
+                keys
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn hash_len(&mut self, h: &Sv) -> usize {
+        match h {
+            Sv::Hash(h) => h.borrow().len(),
+            h => self.hash_keys(h).len(),
+        }
+    }
+
+    // ---- places ------------------------------------------------------------------------
+
+    /// The place denoted by an expression to which something can be assigned.
+    pub(super) fn place(&mut self, e: &Expr) -> R<Place> {
+        Ok(match e {
+            Expr::Lex(s) => Place::Cell(self.cell(*s)),
+            Expr::My(s) => {
+                self.new_variable(*s, Sigil::Scalar);
+                Place::Cell(self.cell(*s))
+            }
+            Expr::State(s, ..) => {
+                self.scalar(e)?;
+                Place::Cell(self.cell(*s))
+            }
+            Expr::Topic => Place::Cell(symtab::topic().scalar()),
+            Expr::Pkg(g) => Place::Cell(g.scalar()),
+            Expr::Special(Special::Errno) => Place::Errno,
+            Expr::Deref(e, strict) => Place::Cell(self.deref_scalar(e, *strict, true)?),
+            Expr::Index(b) => {
+                let Some(a) = self.array(&b.0, true)? else { return Ok(Place::Temp(Sv::Undef)) };
+                let i = self.index_value(&b.1)?;
+                let len = a.borrow().len() as i64;
+                if i < 0 && i + len < 0 {
+                    let msg = format!("Modification of non-creatable array value attempted, subscript {i}");
+                    return Err(self.die(msg));
+                }
+                Place::Index(a, if i < 0 { i + len } else { i } as usize)
+            }
+            Expr::Key(b) => {
+                let Some(h) = self.hash(&b.0, true)? else { return Ok(Place::Temp(Sv::Undef)) };
+                let k = self.key_value(&b.1)?;
+                Place::Key(h, k)
+            }
+            Expr::LastIndex(a) => match self.array(a, true)? {
+                Some(a) => Place::LastIndex(a),
+                None => Place::Temp(Sv::Undef),
+            },
+            Expr::Local(e) => {
+                self.localize(e)?;
+                self.place(e)?
+            }
+            Expr::Cond(b) => {
+                if self.scalar(&b.0)?.truthy() { self.place(&b.1)? } else { self.place(&b.2)? }
+            }
+            Expr::List(l) if l.len() == 1 => self.place(&l[0])?,
+            // these can be changed after the assignment
+            Expr::Assign(b) => {
+                let v = self.scalar(&b.1)?;
+                let p = self.place(&b.0)?;
+                self.store(&p, v)?;
+                p
+            }
+            Expr::Update(_, b) | Expr::UpdateLogic(_, b) => {
+                self.scalar(e)?;
+                self.place(&b.0)?
+            }
+            Expr::IncDec(IncDec::PreInc | IncDec::PreDec, x) => {
+                self.void(e)?;
+                self.place(x)?
+            }
+            Expr::Glob(g) => Place::Glob(g.clone()),
+            Expr::GlobDeref(_) => match self.scalar(e)? {
+                Sv::Glob(g) => Place::Glob(g),
+                v => Place::Temp(v),
+            },
+            Expr::Func(Func::Substr, args) => {
+                let p = self.place(&args[0])?;
+                let start = self.scalar(&args[1])?.to_int();
+                let len = match args.get(2) {
+                    Some(e) => self.scalar(e)?.defined().map(|v| v.to_int()),
+                    None => None,
+                };
+                Place::Substr(Box::new(p), start, len)
+            }
+            Expr::Func(Func::Vec, args) => {
+                let p = self.place(&args[0])?;
+                let index = self.scalar(&args[1])?.to_int();
+                let bits = self.scalar(&args[2])?.to_int();
+                Place::Vec(Box::new(p), index.max(0) as usize, bits.max(1) as usize)
+            }
+            Expr::Func(Func::Pos, args) => Place::Pos(Box::new(self.place(&args[0])?)),
+            Expr::Group(_) | Expr::Special(_) | Expr::Const(_) => Place::Temp(self.scalar(e)?),
+            _ => Place::Temp(self.scalar(e)?),
+        })
+    }
+
+    /// The value at a place.
+    pub(super) fn load(&mut self, p: &Place) -> R<Sv> {
+        Ok(match p {
+            Place::Cell(c) => c.borrow().clone(),
+            Place::Index(a, i) => a.borrow().get(*i).cloned().unwrap_or_default(),
+            Place::Key(h, k) => self.hash_get(h, k),
+            Place::LastIndex(a) => Sv::Int(a.borrow().len() as i64 - 1),
+            Place::Substr(p, start, len) => {
+                let s = objects::text(&self.load(p)?);
+                match pstr::clip(s.len(), *start, *len) {
+                    Some((a, b)) => Sv::Str(s.slice(a..b)),
+                    None => {
+                        self.warn("substr outside of string")?;
+                        Sv::Undef
+                    }
+                }
+            }
+            Place::Vec(p, i, bits) => {
+                let s = objects::text(&self.load(p)?);
+                Sv::uint(super::builtins::vec_get(&s, *i, *bits))
+            }
+            Place::Pos(p) => self.position(p)?.into(),
+            Place::Glob(g) => Sv::Glob(g.clone()),
+            Place::Errno => crate::perl::io::errno(),
+            Place::Temp(v) => v.clone(),
+        })
+    }
+
+    /// Assign a value to a place.
+    pub(super) fn store(&mut self, p: &Place, v: Sv) -> R<()> {
+        match p {
+            Place::Cell(c) => *c.borrow_mut() = v,
+            Place::Index(a, i) => {
+                let mut a = a.borrow_mut();
+                match a.get_mut(*i) {
+                    Some(x) => *x = v,
+                    None => {
+                        a.resize(*i, Sv::Undef);
+                        a.push(v);
+                    }
+                }
+            }
+            Place::Key(h, k) => self.hash_set(h, k.clone(), v),
+            Place::LastIndex(a) => a.borrow_mut().resize((v.to_int() + 1).max(0) as usize, Sv::Undef),
+            Place::Substr(p, start, len) => {
+                let mut s = objects::text(&self.load(p)?).into_vec();
+                let Some((a, b)) = pstr::clip(s.len(), *start, *len) else {
+                    return Err(self.die("substr outside of string"));
+                };
+                s.splice(a..b, objects::text(&v).iter().copied());
+                self.store(p, s.into())?;
+            }
+            Place::Vec(p, i, bits) => {
+                let mut s = objects::text(&self.load(p)?).into_vec();
+                super::builtins::vec_set(&mut s, *i, *bits, crate::perl::num::to_uv(&v));
+                self.store(p, s.into())?;
+            }
+            Place::Pos(p) => self.set_position(p, &v)?,
+            Place::Glob(g) => self.assign_glob(g, &v),
+            Place::Errno => crate::perl::io::set_errno(v.to_int() as i32),
+            Place::Temp(_) => return Err(self.die("Modification of a read-only value attempted")),
+        }
+        Ok(())
+    }
+
+    /// `*x = ...`
+    fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) {
+        match v {
+            Sv::Ref(c) => drop(g.swap_scalar(Some(c.clone()))),
+            Sv::Array(a) => drop(g.swap_array(Some(a.clone()))),
+            Sv::Hash(_) | Sv::Table(_) => drop(g.swap_hash(Some(v.clone()))),
+            Sv::Code(c) => g.set_code(Some(c.clone())),
+            Sv::Glob(o) => g.alias(o),
+            v => g.alias(&symtab::glob(&self.full_name(&v.to_pstr()))),
+        }
+    }
+
+    // ---- references --------------------------------------------------------------------
+
+    /// `\...`
+    pub(super) fn make_ref(&mut self, e: &Expr) -> R<Sv> {
+        Ok(match e {
+            Expr::Array(a) => match self.array(a, true)? {
+                Some(a) => Sv::Array(a),
+                None => Sv::Undef,
+            },
+            Expr::Hash(h) => self.hash(h, true)?.unwrap_or_default(),
+            Expr::List(l) => {
+                // (one item that is an array: a reference to each element)
+                let mut items = Vec::new();
+                for x in l {
+                    self.list(x, &mut items)?;
+                }
+                items.pop().map_or(Sv::Undef, Sv::new_ref)
+            }
+            Expr::Local(x) if parser::is_container(x) => {
+                self.localize(x)?;
+                self.make_ref(x)?
+            }
+            Expr::Func(Func::Substr | Func::Pos, _) => Sv::new_ref(self.scalar(e)?),
+            Expr::Glob(g) => Sv::Glob(g.clone()),
+            _ => match self.place(e)? {
+                Place::Cell(c) => Sv::Ref(c),
+                Place::Glob(g) => Sv::Glob(g),
+                // elements are copied: they aren't variables of their own
+                p => Sv::new_ref(self.load(&p)?),
+            },
+        })
+    }
+
+    // ---- local -------------------------------------------------------------------------
+
+    /// `local ...`: save the current value, which is restored at the end of the block.
+    pub(super) fn localize(&mut self, e: &Expr) -> R<()> {
+        match e {
+            Expr::List(l) => {
+                for x in l {
+                    self.localize(x)?;
+                }
+            }
+            Expr::Pkg(g) => self.localize_scalar(g.clone()),
+            Expr::Topic => self.localize_scalar(symtab::topic()),
+            Expr::Array(Array::Pkg(g)) => {
+                let old = g.swap_array(Some(ArrayRef::default()));
+                self.saved.push(Saved::Array(g.clone(), old));
+            }
+            Expr::Hash(Hash::Pkg(g)) => {
+                let old = g.swap_hash(Some(Sv::hash(Hv::new())));
+                self.saved.push(Saved::Hash(g.clone(), old));
+            }
+            Expr::Glob(g) => {
+                let old = g.take();
+                self.saved.push(Saved::Glob(g.clone(), Box::new(old)));
+            }
+            Expr::Key(_) | Expr::Index(_) => match self.place(e)? {
+                Place::Key(h, k) => {
+                    let old = self.hash_exists(&h, &k).then(|| self.hash_get(&h, &k));
+                    self.hash_set(&h, k.clone(), Sv::Undef);
+                    self.saved.push(Saved::Entry(h, k, old));
+                }
+                Place::Index(a, i) => {
+                    let old = a.borrow().get(i).cloned().unwrap_or_default();
+                    self.store(&Place::Index(a.clone(), i), Sv::Undef)?;
+                    self.saved.push(Saved::Item(a, i, old));
+                }
+                _ => {}
+            },
+            Expr::Assign(b) => {
+                self.localize(&b.0)?;
+            }
+            Expr::Lex(s) => {
+                let name = self.slot_name(*s).unwrap_or_default();
+                return Err(self.die(format!("Can't localize lexical variable {name}")));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn localize_scalar(&mut self, g: Rc<Glob>) {
+        let old = g.swap_scalar(Some(ScalarRef::default()));
+        self.saved.push(Saved::Scalar(g, old));
+    }
+
+    /// Name of the variable in a slot.
+    pub(super) fn slot_name(&self, s: Slot) -> Option<PStr> {
+        self.frame.body.as_ref()?.names.get(s as usize).cloned()
+    }
+}
+
+/// `$a[$i]`: a negative index counts from the end.
+pub(super) fn at(a: &[Sv], i: i64) -> Option<&Sv> {
+    if i >= 0 { a.get(i as usize) } else { a.len().checked_sub(i.unsigned_abs() as usize).and_then(|i| a.get(i)) }
+}
+
+/// `$$table{$key}`: an attribute, or the definition(s) of a tag.
+fn table_get(t: crate::engine::table::Table, k: &PStr) -> Sv {
+    if crate::engine::table::is_special(k) {
+        return t.get(&k.to_text());
+    }
+    use crate::engine::table::Entry;
+    match t.entry(TagId::new(k.clone())) {
+        Some(Entry::One(t)) => Sv::Tag(t),
+        Some(Entry::List(l)) => Sv::list(l.iter().cloned().map(Sv::Tag).collect()),
+        None => Sv::Undef,
+    }
+}
+
+fn table_set(t: crate::engine::table::Table, k: PStr, v: Sv) {
+    if crate::engine::table::is_special(&k) {
+        t.set(&k.to_text(), v);
+        return;
+    }
+    let info = |v: &Sv| -> TagRef {
+        match v {
+            Sv::Tag(t) => t.clone(),
+            v => crate::engine::tag::TagInfo::from_sv(v).into_ref(),
+        }
+    };
+    let id = TagId::new(k);
+    match &v {
+        Sv::Undef => t.remove(id),
+        Sv::Array(a) => t.insert_list(id, a.borrow().iter().map(info).collect()),
+        v => t.insert(id, info(v)),
+    }
+}

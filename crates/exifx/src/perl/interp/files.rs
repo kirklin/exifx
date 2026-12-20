@@ -1,0 +1,776 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Functions for files, directories and processes.
+
+use super::{Interp, Out, Place, Want, R};
+use crate::engine::files::{path, path_bytes};
+use crate::perl::ast::*;
+use crate::perl::io::{self, FileHandle};
+use crate::perl::symtab::{self, Glob};
+use crate::perl::system::{self, Access, UserKey};
+use crate::perl::{modules, objects, PStr, Sv};
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
+
+thread_local! {
+    /// The file handle that `print` uses by default (`select`).
+    static SELECTED: RefCell<Option<Rc<Glob>>> = const { RefCell::new(None) };
+}
+
+fn selected() -> Rc<Glob> {
+    SELECTED.with_borrow(|s| s.clone()).unwrap_or_else(|| symtab::glob(b"main::STDOUT"))
+}
+
+/// Name of a file handle for messages, without its package.
+fn handle_name(g: &Glob) -> PStr {
+    match g.name.windows(2).rposition(|w| w == b"::") {
+        Some(i) => g.name.slice(i + 2..),
+        None => g.name.clone(),
+    }
+}
+
+impl Interp<'_> {
+    /// The file handle that an expression denotes.
+    fn handle_arg(&mut self, e: Option<&Expr>) -> R<Option<Rc<Glob>>> {
+        let Some(e) = e else { return Ok(None) };
+        let v = self.scalar(e)?;
+        Ok(self.handle(&v))
+    }
+
+    /// The file handle for a value: a glob, a reference to one, or a name.
+    fn handle(&mut self, v: &Sv) -> Option<Rc<Glob>> {
+        objects::handle_of(v).or_else(|| match v {
+            Sv::Str(s) if !s.is_empty() => Some(symtab::glob(&self.full_name(s))),
+            _ => None,
+        })
+    }
+
+    /// The names of files that are given as arguments.
+    fn file_names(&mut self, args: &[Expr]) -> R<Vec<PStr>> {
+        Ok(self.values(args)?.iter().map(objects::text).collect())
+    }
+
+    /// Set `$!` if there was an error.
+    fn succeeded(r: std::io::Result<()>) -> Sv {
+        if let Err(e) = &r {
+            io::set_error(e);
+        }
+        Sv::bool(r.is_ok())
+    }
+
+    /// Built-in functions for files and processes in scalar context.
+    pub(super) fn file_func(&mut self, f: Func, args: &[Expr]) -> R<Sv> {
+        let op = f.desc();
+        Ok(match f {
+            Func::Open => self.open(args)?,
+            Func::Close | Func::Closedir => {
+                let h = self.handle_arg(args.first())?;
+                Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.close()))
+            }
+            Func::Binmode | Func::Alarm => {
+                for a in args {
+                    self.scalar(a)?;
+                }
+                Sv::Int(1)
+            }
+            Func::Eof => {
+                let h = match args.first() {
+                    Some(_) => self.handle_arg(args.first())?,
+                    None => Some(symtab::glob(b"main::STDIN")),
+                };
+                Sv::bool(h.and_then(|g| io::stream(&g)).is_none_or(|h| h.at_end()))
+            }
+            Func::Fileno => {
+                let h = self.handle_arg(args.first())?;
+                h.and_then(|g| io::stream(&g)).and_then(|h| h.number()).into()
+            }
+            Func::Seek => {
+                let h = self.handle_arg(args.first())?;
+                let pos = self.scalar(&args[1])?.to_int();
+                let whence = self.scalar(&args[2])?.to_int();
+                Sv::bool(h.and_then(|g| g.io()).is_some_and(|h| h.seek(pos, whence)))
+            }
+            Func::Tell => {
+                let h = self.handle_arg(args.first())?;
+                h.and_then(|g| g.io()).map_or(-1, |h| h.tell()).into()
+            }
+            Func::Read => self.read(args)?,
+            Func::Opendir => {
+                let g = self.new_handle(&args[0])?;
+                let dir = self.string_arg(&args[1], op, true)?;
+                let h = FileHandle::open_dir(&dir);
+                let ok = h.is_some();
+                if ok {
+                    g.set_io(h);
+                }
+                Sv::bool(ok)
+            }
+            Func::Readdir => {
+                let h = self.handle_arg(args.first())?;
+                h.and_then(|g| g.io()).and_then(|h| h.next_entry()).into()
+            }
+            Func::Readline => {
+                let h = match args.first() {
+                    Some(e) => self.scalar(e)?,
+                    None => Sv::Glob(symtab::glob(b"main::STDIN")),
+                };
+                self.read_line(&h)?
+            }
+            Func::Select => match args {
+                // `select(undef, undef, undef, $seconds)`
+                [_, _, _, t] => {
+                    self.sleep(t)?;
+                    Sv::Int(0)
+                }
+                _ => {
+                    let old = selected();
+                    if let Some(g) = self.handle_arg(args.first())? {
+                        SELECTED.set(Some(g));
+                    }
+                    Sv::Str(old.name.clone())
+                }
+            },
+            Func::Sleep => match args.first() {
+                Some(e) => self.sleep(e)?,
+                None => Sv::Int(0),
+            },
+            Func::Unlink => {
+                let names = self.names_or_topic(args)?;
+                Self::count(names, |n| std::fs::remove_file(path(n)))
+            }
+            Func::Mkdir => {
+                let name = self.string_arg(args.first().unwrap_or(&Expr::Topic), op, true)?;
+                if let Some(e) = args.get(1) {
+                    self.scalar(e)?;
+                }
+                Self::succeeded(std::fs::create_dir(path(name.strip_suffix(b"/").unwrap_or(&name))))
+            }
+            Func::Rmdir => {
+                let name = self.string_arg(&args[0], op, true)?;
+                Self::succeeded(std::fs::remove_dir(path(&name)))
+            }
+            Func::Rename => {
+                let from = self.string_arg(&args[0], op, false)?;
+                let to = self.string_arg(&args[1], op, false)?;
+                Self::succeeded(std::fs::rename(path(&from), path(&to)))
+            }
+            Func::Link => {
+                let from = self.string_arg(&args[0], op, false)?;
+                let to = self.string_arg(&args[1], op, false)?;
+                Self::succeeded(std::fs::hard_link(path(&from), path(&to)))
+            }
+            Func::Symlink => {
+                let from = self.string_arg(&args[0], op, false)?;
+                let to = self.string_arg(&args[1], op, false)?;
+                #[cfg(unix)]
+                let r = std::os::unix::fs::symlink(path(&from), path(&to));
+                #[cfg(not(unix))]
+                let r = Err::<(), _>(std::io::Error::from(std::io::ErrorKind::Unsupported));
+                let _ = (&from, &to);
+                Self::succeeded(r)
+            }
+            Func::Readlink => {
+                let name = self.string_arg(&args[0], op, true)?;
+                match std::fs::read_link(path(&name)) {
+                    Ok(p) => path_bytes(&p).into(),
+                    Err(e) => {
+                        io::set_error(&e);
+                        Sv::Undef
+                    }
+                }
+            }
+            Func::Chdir => {
+                let dir = match args.first() {
+                    Some(e) => self.string_arg(e, op, true)?,
+                    None => std::env::var_os("HOME").map(|h| h.as_encoded_bytes().into()).unwrap_or_default(),
+                };
+                Self::succeeded(std::env::set_current_dir(path(&dir)))
+            }
+            Func::Chmod => {
+                let mut values = self.values(args)?.into_iter();
+                let mode = values.next().unwrap_or_default().to_int() as u32;
+                Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_mode(n, mode))
+            }
+            Func::Utime => {
+                let mut values = self.values(args)?.into_iter();
+                let mut time = || values.next().and_then(Sv::defined).map(|v| v.to_num());
+                let (atime, mtime) = (time(), time());
+                Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_times(n, atime, mtime))
+            }
+            Func::Truncate => {
+                let v = self.scalar(&args[0])?;
+                let len = self.scalar(&args[1])?.to_int().max(0) as u64;
+                let file = std::fs::OpenOptions::new().write(true).open(path(&objects::text(&v)));
+                Self::succeeded(file.and_then(|f| f.set_len(len)))
+            }
+            Func::Umask => {
+                if let Some(e) = args.first() {
+                    self.scalar(e)?;
+                }
+                Sv::Int(0o22)
+            }
+            Func::Stat | Func::Lstat => {
+                let mut l = Vec::new();
+                self.stat(f, args, &mut l)?;
+                Sv::bool(!l.is_empty())
+            }
+            Func::Glob => {
+                let p = self.string_arg(&args[0], op, true)?;
+                // each call returns the next name
+                let addr = args.as_ptr() as usize;
+                let list = match self.globs.iter_mut().find(|g| g.0 == addr) {
+                    Some(g) => &mut g.1,
+                    None => {
+                        self.globs.push((addr, io::glob_files(&p).into()));
+                        &mut self.globs.last_mut().ok_or_else(|| Box::new(super::Ctl::Die(Sv::Undef)))?.1
+                    }
+                };
+                match list.pop_front() {
+                    Some(name) => name.into(),
+                    None => {
+                        self.globs.retain(|g| g.0 != addr);
+                        Sv::Undef
+                    }
+                }
+            }
+            Func::System => {
+                let v = self.values(args)?;
+                io::system(&v).into()
+            }
+            Func::Exec => {
+                let v = self.values(args)?;
+                let status = io::system(&v);
+                if status == -1 {
+                    return Ok(Sv::bool(false));
+                }
+                std::process::exit((status >> 8) as i32);
+            }
+            Func::Backtick => {
+                let c = self.string_arg(&args[0], op, true)?;
+                io::backtick(&c).into()
+            }
+            Func::Exit => {
+                let n = match args.first() {
+                    Some(e) => self.scalar(e)?.to_int(),
+                    None => 0,
+                };
+                let _ = std::io::stdout().flush();
+                std::process::exit(n as i32);
+            }
+            Func::Wait => Sv::Int(-1),
+            Func::Getlogin => system::login_name(),
+            Func::Getpwuid | Func::Getpwnam | Func::Getgrgid | Func::Getgrnam => {
+                let mut l = Vec::new();
+                self.file_func_list(f, args, &mut l)?;
+                // the name for a number, and the number for a name
+                let i = if matches!(f, Func::Getpwuid | Func::Getgrgid) { 0 } else { 2 };
+                l.into_iter().nth(i).unwrap_or_default()
+            }
+            Func::Times => Sv::Num(system::times().0),
+            Func::DoFile => self.do_file(args, Want::Scalar)?.into_scalar(),
+            // all others have been handled already
+            _ => return Err(self.die(format!("The {} function is unimplemented", f.name()))),
+        })
+    }
+
+    /// The same functions in list context. Returns false for those that return a single value.
+    pub(super) fn file_func_list(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<bool> {
+        match f {
+            Func::Readdir => {
+                if let Some(h) = self.handle_arg(args.first())?.and_then(|g| g.io()) {
+                    while let Some(name) = h.next_entry() {
+                        out.push(name.into());
+                    }
+                }
+            }
+            Func::Readline => {
+                let h = match args.first() {
+                    Some(e) => self.scalar(e)?,
+                    None => Sv::Glob(symtab::glob(b"main::STDIN")),
+                };
+                self.read_lines(&h, out)?;
+            }
+            Func::Stat | Func::Lstat => self.stat(f, args, out)?,
+            Func::Glob => {
+                let p = self.string_arg(&args[0], f.desc(), true)?;
+                out.extend(io::glob_files(&p).into_iter().map(Sv::Str));
+            }
+            Func::Backtick => {
+                let c = self.string_arg(&args[0], f.desc(), true)?;
+                if let Some(text) = io::backtick(&c) {
+                    out.extend(text.split_inclusive(|&c| c == b'\n').map(Sv::from));
+                }
+            }
+            Func::Getpwuid | Func::Getgrgid => {
+                let id = UserKey::Id(self.number_arg(&args[0], f.desc())?.to_int());
+                out.extend(if f == Func::Getpwuid { system::user(&id) } else { system::group(&id) });
+            }
+            Func::Getpwnam | Func::Getgrnam => {
+                let name = UserKey::Name(self.string_arg(&args[0], f.desc(), true)?.to_vec());
+                out.extend(if f == Func::Getpwnam { system::user(&name) } else { system::group(&name) });
+            }
+            Func::Times => {
+                let (user, sys) = system::times();
+                out.extend([user, sys, 0.0, 0.0].map(Sv::Num));
+            }
+            Func::DoFile => out.extend(self.do_file(args, Want::List)?.into_list()),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn names_or_topic(&mut self, args: &[Expr]) -> R<Vec<PStr>> {
+        if args.is_empty() { self.file_names(&[Expr::Topic]) } else { self.file_names(args) }
+    }
+
+    /// Do something with each file, and count for how many it succeeded.
+    fn count(names: Vec<PStr>, f: impl Fn(&PStr) -> std::io::Result<()>) -> Sv {
+        let mut n = 0i64;
+        for name in &names {
+            match f(name) {
+                Ok(()) => n += 1,
+                Err(e) => io::set_error(&e),
+            }
+        }
+        Sv::Int(n)
+    }
+
+    fn sleep(&mut self, e: &Expr) -> R<Sv> {
+        let t = self.scalar(e)?.to_num();
+        if t > 0.0 && t < 1e9 {
+            std::thread::sleep(std::time::Duration::from_secs_f64(t));
+        }
+        Ok(Sv::Int(t as i64))
+    }
+
+    // ---- reading and writing -----------------------------------------------------------------------
+
+    /// The file handle for `open`: an undefined variable gets a new one.
+    fn new_handle(&mut self, e: &Expr) -> R<Rc<Glob>> {
+        let place = self.place(e)?;
+        let v = self.load(&place)?;
+        if let Some(g) = self.handle(&v) {
+            return Ok(g);
+        }
+        let g = symtab::anonymous();
+        if !matches!(place, Place::Temp(_)) {
+            self.store(&place, Sv::new_ref(Sv::Glob(g.clone())))?;
+        }
+        Ok(g)
+    }
+
+    fn open(&mut self, args: &[Expr]) -> R<Sv> {
+        let g = self.new_handle(&args[0])?;
+        let mut rest = self.values(&args[1..])?;
+        if rest.is_empty() {
+            return Err(self.die("Not enough arguments for open"));
+        }
+        let mode;
+        if rest.len() == 1 {
+            // the mode is part of the name
+            let text = objects::text(&rest[0]);
+            let (m, name) = split_mode(&text);
+            mode = m.to_string();
+            rest = vec![Sv::from(name)];
+        } else {
+            mode = objects::text(&rest.remove(0)).to_text().trim().to_string();
+        }
+        if let ">&" | ">>&" | "<&" | ">&=" | "<&=" = &mode[..] {
+            // another name for an open file
+            if let Some(h) = self.handle(&rest[0]).and_then(|g| io::stream(&g)) {
+                g.set_io(Some(h));
+                return Ok(Sv::Int(1));
+            }
+        }
+        if let Some(h) = g.io() {
+            h.close();
+        }
+        let base = mode.split(':').next().unwrap_or("").trim().to_string();
+        if !matches!(
+            &base[..],
+            "<" | ">" | ">>" | "+<" | "+>" | "+>>" | "|-" | "-|" | "<&" | ">&" | ">>&" | "<&=" | ">&="
+        ) {
+            return Err(self.die(format!("Unknown open() mode '{mode}'")));
+        }
+        let h = FileHandle::open(&base, &rest);
+        let ok = h.is_some();
+        g.set_io(h);
+        Ok(Sv::bool(ok))
+    }
+
+    /// `read($fh, $buff, $len, $offset)`
+    fn read(&mut self, args: &[Expr]) -> R<Sv> {
+        let h = self.handle_arg(args.first())?;
+        let place = self.place(&args[1])?;
+        let len = self.scalar(&args[2])?.to_int().max(0) as usize;
+        let offset = match args.get(3) {
+            Some(e) => self.scalar(e)?.to_int(),
+            None => 0,
+        };
+        let Some(data) = h.and_then(|g| io::stream(&g)).and_then(|h| h.read(len)) else { return Ok(Sv::Undef) };
+        let mut buff = objects::text(&self.load(&place)?).into_vec();
+        let at = if offset < 0 { (buff.len() as i64 + offset).max(0) } else { offset } as usize;
+        buff.resize(at.min(1 << 30), 0);
+        buff.extend_from_slice(&data);
+        self.store(&place, buff.into())?;
+        Ok(data.len().into())
+    }
+
+    /// `<$fh>` in scalar context
+    pub(super) fn read_line(&mut self, h: &Sv) -> R<Sv> {
+        let Some(g) = self.handle(h) else {
+            self.warn("readline() on unopened filehandle")?;
+            return Ok(Sv::Undef);
+        };
+        if io::stream(&g).is_none_or(|h| !h.is_open()) {
+            let how = if g.io().is_some() { "closed" } else { "unopened" };
+            self.warn(format!("readline() on {how} filehandle {}", handle_name(&g)))?;
+        }
+        Ok(io::read_line(&g).into())
+    }
+
+    /// `<$fh>` in list context
+    pub(super) fn read_lines(&mut self, h: &Sv, out: &mut Vec<Sv>) -> R<()> {
+        loop {
+            match self.read_line(h)? {
+                Sv::Undef => return Ok(()),
+                v => out.push(v),
+            }
+        }
+    }
+
+    /// Write data to a file handle, or to the selected one. `op` is the name of the function.
+    pub(super) fn write_to(&mut self, handle: Option<&Sv>, data: &[u8], op: &str) -> R<Sv> {
+        let g = match handle {
+            Some(v) => self.handle(v),
+            None => Some(selected()),
+        };
+        let Some(g) = g else {
+            self.warn(format!("{op}() on unopened filehandle"))?;
+            return Ok(Sv::Undef);
+        };
+        match io::stream(&g) {
+            Some(h) if h.is_open() => Ok(Sv::bool(h.write(data))),
+            h => {
+                let how = if h.is_some() { "closed" } else { "unopened" };
+                self.warn(format!("{op}() on {how} filehandle {}", handle_name(&g)))?;
+                Ok(Sv::Undef)
+            }
+        }
+    }
+
+    /// Methods of file handles: `$fh->close()`. Returns `None` if the value isn't a file handle.
+    pub(super) fn handle_method(&mut self, object: &Sv, name: &PStr, args: &[Sv]) -> R<Option<Out>> {
+        if !matches!(object, Sv::Glob(_) | Sv::Ref(_)) && !matches!(object, Sv::Str(s) if s.starts_with(b"STD")) {
+            return Ok(None);
+        }
+        let Some(g) = objects::handle_of(object) else { return Ok(None) };
+        let h = io::stream(&g);
+        let number = |i: usize| args.get(i).map_or(0, Sv::to_int);
+        let v = match &name[..] {
+            b"print" | b"say" | b"syswrite" | b"write" => {
+                let mut data = Sv::join("", args).into_vec();
+                if name == "say" {
+                    data.push(b'\n');
+                }
+                self.write_to(Some(object), &data, "print")?
+            }
+            b"printf" => {
+                let Some((format, rest)) = args.split_first() else { return Ok(Some(Out::Void)) };
+                let text = self.sprintf(&format.to_pstr(), rest, &[])?;
+                self.write_to(Some(object), &text.to_pstr(), "printf")?
+            }
+            b"close" => Sv::bool(h.is_some_and(|h| h.close())),
+            b"getline" => self.read_line(object)?,
+            b"getlines" => {
+                let mut l = Vec::new();
+                self.read_lines(object, &mut l)?;
+                return Ok(Some(Out::List(l)));
+            }
+            b"eof" => Sv::bool(h.is_none_or(|h| h.at_end())),
+            b"opened" => Sv::bool(h.is_some_and(|h| h.is_open())),
+            b"fileno" => h.and_then(|h| h.number()).into(),
+            b"seek" => Sv::bool(h.is_some_and(|h| h.seek(number(0), number(1)))),
+            b"tell" => h.map_or(-1, |h| h.tell()).into(),
+            b"binmode" | b"autoflush" | b"flush" | b"blocking" => Sv::Int(1),
+            _ => return Ok(None),
+        };
+        Ok(Some(Out::Scalar(v)))
+    }
+
+    // ---- information about files ---------------------------------------------------------------------
+
+    /// `-e $file` and the like
+    pub(super) fn file_test(&mut self, test: u8, v: &Sv) -> R<Sv> {
+        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
+        let stream = handle.as_ref().and_then(|g| io::stream(g));
+        if test == b't' {
+            return Ok(Sv::bool(stream.is_some_and(|h| h.is_terminal())));
+        }
+        let name = path(&objects::text(v));
+        let meta = match (&handle, &stream) {
+            (Some(_), Some(h)) => h.metadata(),
+            (Some(_), None) => None,
+            _ => {
+                let r = if test == b'l' { std::fs::symlink_metadata(&name) } else { std::fs::metadata(&name) };
+                r.inspect_err(io::set_error).ok()
+            }
+        };
+        let Some(m) = meta else { return Ok(Sv::Undef) };
+        let age = |t: std::io::Result<std::time::SystemTime>| {
+            let then = t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            let start = symtab::glob(b"main::^T").get().to_num();
+            Sv::Num((start - then.map_or(0.0, |d| d.as_secs() as f64)) / 86400.0)
+        };
+        Ok(match test {
+            b'e' => Sv::bool(true),
+            b'f' => Sv::bool(m.is_file()),
+            b'd' => Sv::bool(m.is_dir()),
+            b'l' => Sv::bool(m.file_type().is_symlink()),
+            b's' => if m.len() > 0 { m.len().into() } else { Sv::bool(false) },
+            b'z' => Sv::bool(m.len() == 0),
+            b'r' | b'R' => Sv::bool(system::may_access(&name, Access::Read)),
+            b'w' | b'W' => Sv::bool(system::may_access(&name, Access::Write)),
+            b'x' | b'X' => Sv::bool(system::may_access(&name, Access::Execute)),
+            b'M' => age(m.modified()),
+            b'A' => age(m.accessed()),
+            b'C' => {
+                let (_, _, ctime) = crate::engine::files::file_times(&m);
+                Sv::Num((symtab::glob(b"main::^T").get().to_num() - ctime) / 86400.0)
+            }
+            b'T' | b'B' => {
+                let data = std::fs::read(&name).unwrap_or_default();
+                let text = is_text(&data[..data.len().min(512)]);
+                Sv::bool(data.is_empty() || text == (test == b'T'))
+            }
+            #[cfg(unix)]
+            _ => {
+                use std::os::unix::fs::{FileTypeExt, MetadataExt};
+                let t = m.file_type();
+                Sv::bool(match test {
+                    b'p' => t.is_fifo(),
+                    b'S' => t.is_socket(),
+                    b'b' => t.is_block_device(),
+                    b'c' => t.is_char_device(),
+                    b'u' => m.mode() & 0o4000 != 0,
+                    b'g' => m.mode() & 0o2000 != 0,
+                    b'k' => m.mode() & 0o1000 != 0,
+                    // -o and -O: the file belongs to the user
+                    _ => std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()).is_some_and(|h| h.uid() == m.uid()),
+                })
+            }
+            #[cfg(not(unix))]
+            _ => Sv::bool(false),
+        })
+    }
+
+    fn stat(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
+        let v = self.scalar(args.first().unwrap_or(&Expr::Topic))?;
+        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(&v) } else { None };
+        let m = match handle {
+            Some(g) => io::stream(&g).and_then(|h| h.metadata()),
+            None => {
+                let name = path(&objects::text(&v));
+                let r = if f == Func::Lstat { std::fs::symlink_metadata(name) } else { std::fs::metadata(name) };
+                r.inspect_err(io::set_error).ok()
+            }
+        };
+        let Some(m) = m else { return Ok(()) };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let list = [
+                m.dev() as i64,
+                m.ino() as i64,
+                m.mode().into(),
+                m.nlink() as i64,
+                m.uid().into(),
+                m.gid().into(),
+                m.rdev() as i64,
+                m.size() as i64,
+                m.atime(),
+                m.mtime(),
+                m.ctime(),
+                m.blksize() as i64,
+                m.blocks() as i64,
+            ];
+            out.extend(list.map(Sv::Int));
+        }
+        #[cfg(not(unix))]
+        {
+            let (atime, mtime, ctime) = crate::engine::files::file_times(&m);
+            let mode = if m.is_dir() { 0o40777 } else { 0o100666 };
+            let list = [0, 0, mode, 1, 0, 0, 0, m.len() as i64, atime as i64, mtime as i64, ctime as i64];
+            out.extend(list.map(Sv::Int));
+            out.extend([Sv::str(""), Sv::str("")]);
+        }
+        Ok(())
+    }
+
+    // ---- modules -------------------------------------------------------------------------------------
+
+    /// `require $x`: load a module or another file, unless this has been done before.
+    pub(super) fn require(&mut self, v: &Sv) -> R<Sv> {
+        if !matches!(v, Sv::Str(_)) {
+            // a version of Perl
+            let want = v.to_num();
+            if want > 5.034001 {
+                let (major, minor) = (want.trunc(), ((want.fract() * 1e3).round()));
+                return Err(self.die(format!(
+                    "Perl v{major}.{minor}.0 required--this is only v5.34.1, stopped"
+                )));
+            }
+            return Ok(Sv::Int(1));
+        }
+        let name = v.to_pstr();
+        let inc = symtab::glob(b"main::INC").hash();
+        if self.hash_exists(&inc, &name) {
+            return Ok(Sv::Int(1));
+        }
+        if modules::is_known(&name.to_text()) {
+            self.hash_set(&inc, name.clone(), Sv::Str(name));
+            return Ok(Sv::Int(1));
+        }
+        let Some((file, src)) = find_file(&name) else {
+            return Err(Box::new(super::Ctl::Die(modules::not_found(&name.to_text(), &self.at_line()).into())));
+        };
+        self.hash_set(&inc, name.clone(), Sv::Str(file.clone()));
+        let r = self.run_source(src, &file.to_text(), Want::Scalar);
+        match r {
+            Ok(out) => {
+                let v = out.into_scalar();
+                if !v.truthy() {
+                    self.hash_delete(&inc, &name);
+                    return Err(self.die(format!("{name} did not return a true value")));
+                }
+                Ok(v)
+            }
+            Err(c) => {
+                self.hash_set(&inc, name, Sv::Undef);
+                Err(match *c {
+                    super::Ctl::Die(v) if !v.is_ref() => {
+                        self.die([&objects::text(&v)[..], b"Compilation failed in require"].concat())
+                    }
+                    c => Box::new(c),
+                })
+            }
+        }
+    }
+
+    /// `do $file`: run another file. Errors are returned in `$@` or `$!`.
+    fn do_file(&mut self, args: &[Expr], want: Want) -> R<Out> {
+        let name = self.string_arg(&args[0], "do \"file\"", true)?;
+        let none = || if want == Want::List { Out::List(Vec::new()) } else { Out::Scalar(Sv::Undef) };
+        if modules::is_known(&name.to_text()) {
+            return Ok(Out::Scalar(Sv::Int(1)));
+        }
+        let Some((file, src)) = find_file(&name) else {
+            io::set_errno(2);
+            return Ok(none());
+        };
+        let err = symtab::glob(b"main::@");
+        let mark = self.saved.len();
+        match self.run_source(src, &file.to_text(), want) {
+            Ok(out) => {
+                err.set("");
+                Ok(out)
+            }
+            Err(c) => match *c {
+                super::Ctl::Die(v) => {
+                    self.restore(mark);
+                    err.set(v);
+                    Ok(none())
+                }
+                c => Err(Box::new(c)),
+            },
+        }
+    }
+}
+
+/// Find a file in the directories of `@INC`, and read it.
+fn find_file(name: &PStr) -> Option<(PStr, PStr)> {
+    let read = |file: PStr| {
+        let p = path(&file);
+        if p.is_dir() {
+            return None;
+        }
+        std::fs::read(p).ok().map(|src| (file, PStr::from(src)))
+    };
+    let absolute = name.starts_with(b"/") || name.starts_with(b"./") || name.starts_with(b"../");
+    if absolute || cfg!(windows) && name.get(1) == Some(&b':') {
+        return read(name.clone());
+    }
+    let inc = symtab::glob(b"main::INC").array();
+    let dirs: Vec<PStr> = inc.borrow().iter().map(Sv::to_pstr).collect();
+    dirs.iter().find_map(|d| {
+        read(if d == "." { name.clone() } else { [&d[..], b"/", name].concat().into() })
+    })
+}
+
+/// The mode at the start (or end) of the name of a file for `open` with two arguments.
+fn split_mode(text: &[u8]) -> (&'static str, &[u8]) {
+    let text = text.trim_ascii();
+    if let Some(rest) = text.strip_prefix(b"|") {
+        return ("|-", rest.trim_ascii());
+    }
+    if let Some(rest) = text.strip_suffix(b"|") {
+        return ("-|", rest.trim_ascii());
+    }
+    for mode in ["+>>", "+<", "+>", ">>&", ">&=", ">&", "<&=", "<&", ">>", ">", "<"] {
+        if let Some(rest) = text.strip_prefix(mode.as_bytes()) {
+            return (mode, rest.trim_ascii());
+        }
+    }
+    ("<", text)
+}
+
+fn set_mode(name: &PStr, mode: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let p = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    #[cfg(not(unix))]
+    let p = {
+        let mut p = std::fs::metadata(path(name))?.permissions();
+        p.set_readonly(mode & 0o200 == 0);
+        p
+    };
+    std::fs::set_permissions(path(name), p)
+}
+
+/// Set the times of last access and modification. `None` stands for the current time.
+fn set_times(name: &PStr, atime: Option<f64>, mtime: Option<f64>) -> std::io::Result<()> {
+    let time = |t: Option<f64>| match t {
+        Some(t) if t >= 0.0 => std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(t.min(1e15)),
+        Some(t) => std::time::UNIX_EPOCH - std::time::Duration::from_secs_f64((-t).min(1e15)),
+        None => std::time::SystemTime::now(),
+    };
+    let times = std::fs::FileTimes::new().set_accessed(time(atime)).set_modified(time(mtime));
+    std::fs::File::open(path(name))?.set_times(times)
+}
+
+/// Does data look like text (`-T`)?
+fn is_text(data: &[u8]) -> bool {
+    if data.contains(&0) {
+        return false;
+    }
+    let data = match std::str::from_utf8(data) {
+        Ok(_) => return true,
+        // (a character may be cut off at the end)
+        Err(e) if e.error_len().is_none() => return true,
+        Err(_) => data,
+    };
+    let odd = data.iter().filter(|&&c| c >= 0x80 || c < 0x20 && !b"\n\r\t\x08\x0c\x1b".contains(&c)).count();
+    odd * 3 <= data.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes() {
+        assert_eq!(split_mode(b" >> a b "), (">>", &b"a b"[..]));
+        assert_eq!(split_mode(b"ls |"), ("-|", &b"ls"[..]));
+        assert_eq!(split_mode(b"name"), ("<", &b"name"[..]));
+        assert_eq!(split_mode(b"+<x"), ("+<", &b"x"[..]));
+    }
+}

@@ -8,8 +8,10 @@
 //! (which ExifTool uses to mark binary data), arrays (lists) and hashes
 //! (structures).
 
+use super::members::EtPart;
 use super::num;
 use super::pstr::PStr;
+use super::symtab::Glob;
 use crate::engine::table::Table;
 use crate::engine::tag::TagRef;
 use crate::engine::EtHandle;
@@ -56,6 +58,11 @@ pub enum Sv {
     Tag(TagRef),
     /// `$tagTablePtr` reference.
     Table(Table),
+    /// A hash or array that belongs to the ExifTool object, but isn't stored as one here
+    /// (`$$self{TAG_INFO}`).
+    EtPart(EtPart),
+    /// An entry of the symbol table (`*FH`), which stands for a file handle.
+    Glob(Rc<Glob>),
 }
 
 impl Sv {
@@ -122,7 +129,7 @@ impl Sv {
     pub fn is_ref(&self) -> bool {
         !matches!(
             self,
-            Sv::Undef | Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) | Sv::Str(_)
+            Sv::Undef | Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) | Sv::Str(_) | Sv::Glob(_)
         )
     }
 
@@ -146,11 +153,12 @@ impl Sv {
     /// The result of Perl's `ref` operator ("" for non-references).
     pub fn ref_type(&self) -> &'static str {
         match self {
-            Sv::Undef | Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) | Sv::Str(_) => "",
+            Sv::Undef | Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) | Sv::Str(_) | Sv::Glob(_) => "",
+            Sv::Ref(r) if matches!(&*r.borrow(), Sv::Glob(_)) => "GLOB",
             Sv::Ref(r) if r.borrow().is_ref() => "REF",
             Sv::Ref(_) => "SCALAR",
             Sv::Array(_) => "ARRAY",
-            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) => "HASH",
+            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) | Sv::EtPart(_) => "HASH",
             Sv::Code(_) => "CODE",
             Sv::Regex(_) => "Regexp",
             Sv::Et | Sv::EtObj(_) => "Image::ExifTool",
@@ -168,6 +176,7 @@ impl Sv {
             Sv::Uint(u) => PStr::from(u.to_string()),
             Sv::Num(n) => PStr::from(num::fmt_num(*n)),
             Sv::Regex(r) => r.to_pstr(),
+            Sv::Glob(g) => PStr::from([b"*", &g.name[..]].concat()),
             Sv::Et | Sv::EtObj(_) => PStr::from(format!("Image::ExifTool=HASH(0x{:x})", self.addr())),
             other => PStr::from(format!("{}(0x{:x})", other.ref_type(), other.addr())),
         }
@@ -255,6 +264,7 @@ impl Sv {
             Sv::EtObj(h) => h.addr(),
             Sv::Tag(t) => crate::engine::addr(t),
             Sv::Table(t) => t.addr(),
+            Sv::Glob(g) => Rc::as_ptr(g) as *const u8 as usize,
             _ => 0,
         }
     }

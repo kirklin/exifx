@@ -1,0 +1,733 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Evaluation of Perl code.
+//!
+//! [`Interp`] walks the syntax tree. An expression is evaluated by one of three functions,
+//! depending on the context: [`Interp::scalar`], [`Interp::list`] and [`Interp::void`].
+
+mod assign;
+mod builtins;
+mod calls;
+mod files;
+mod lists;
+mod messages;
+mod ops;
+mod patterns;
+mod vars;
+
+use super::ast::*;
+use super::regex::Regex;
+use super::stack::Limit;
+use super::symtab::{self, Glob, Sigil};
+use super::{ArrayRef, CodeRef, PStr, ScalarRef, Sv};
+use crate::engine::ExifTool;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ops::Bounds;
+pub(super) use builtins::random;
+pub(super) use messages::error_text;
+pub(super) use vars::Place;
+
+/// Context in which code is evaluated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Want {
+    Void,
+    Scalar,
+    List,
+}
+
+/// The reason why the evaluation of an expression was interrupted.
+pub(super) enum Ctl {
+    Die(Sv),
+    Return(Vec<Sv>),
+    Jump(Jump, Option<PStr>),
+}
+
+pub(super) type R<T> = Result<T, Box<Ctl>>;
+
+/// The value of a block.
+pub(super) enum Out {
+    Void,
+    Scalar(Sv),
+    List(Vec<Sv>),
+}
+
+impl Out {
+    pub(super) fn new(want: Want) -> Out {
+        match want {
+            Want::Void => Out::Void,
+            Want::Scalar => Out::Scalar(Sv::Undef),
+            Want::List => Out::List(Vec::new()),
+        }
+    }
+
+    pub(super) fn into_scalar(self) -> Sv {
+        match self {
+            Out::Void => Sv::Undef,
+            Out::Scalar(v) => v,
+            Out::List(mut l) => l.pop().unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn into_list(self) -> Vec<Sv> {
+        match self {
+            Out::Void => Vec::new(),
+            Out::Scalar(v) => vec![v],
+            Out::List(l) => l,
+        }
+    }
+
+    /// Set the value to a list that was evaluated in the same context.
+    fn set(&mut self, mut list: Vec<Sv>) {
+        match self {
+            Out::Void => {}
+            Out::Scalar(v) => *v = list.pop().unwrap_or_default(),
+            Out::List(l) => *l = list,
+        }
+    }
+}
+
+/// The last successful match.
+pub(super) struct Matched {
+    pub text: PStr,
+    /// Range of the match and of each group.
+    pub spans: Vec<Option<(usize, usize)>>,
+    pub regex: Arc<Regex>,
+}
+
+/// State of the subroutine that is running.
+pub(super) struct Frame {
+    /// Lexical variables: a reference to each of them, or undef if it hasn't been used yet.
+    pub pad: Vec<Sv>,
+    /// `@_`
+    pub args: Option<ArrayRef>,
+    /// Number of values that were removed from the start of `@_`.
+    pub shifted: usize,
+    /// The items of `@_` aren't the original arguments any more.
+    pub args_replaced: bool,
+    pub want: Want,
+    pub body: Option<Rc<Body>>,
+    pub file: Rc<str>,
+    /// Variables that existed before the code was run. The first `my` doesn't create new ones.
+    pub early: Vec<Slot>,
+}
+
+/// Something to be restored at the end of a block (`local`).
+pub(super) enum Saved {
+    Scalar(Rc<Glob>, Option<ScalarRef>),
+    Array(Rc<Glob>, Option<ArrayRef>),
+    Hash(Rc<Glob>, Option<Sv>),
+    Glob(Rc<Glob>, Box<Glob>),
+    Item(ArrayRef, usize, Sv),
+    /// The old value, or `None` if the key didn't exist.
+    Entry(Sv, PStr, Option<Sv>),
+    Slot(Slot, Sv),
+}
+
+/// A caller of the current subroutine, for `caller`.
+pub(super) struct Caller {
+    pub package: Rc<str>,
+    pub file: Rc<str>,
+    pub line: u32,
+    /// Name of the subroutine that was called.
+    pub sub: PStr,
+    pub want: Want,
+}
+
+pub(super) struct Interp<'e> {
+    pub et: &'e mut ExifTool,
+    pub frame: Frame,
+    /// Line of the current statement.
+    pub line: u32,
+    pub matched: Option<Rc<Matched>>,
+    pub saved: Vec<Saved>,
+    /// `pos`: position of the last match with the modifier `g` for each variable.
+    pub positions: Vec<patterns::Position>,
+    pub callers: Vec<Caller>,
+    /// State of `each`: address of the array or hash, and index of the last item.
+    pub iterators: Vec<(usize, usize)>,
+    /// State of `glob` in scalar context: address of the expression, and the names that are left.
+    pub globs: Vec<(usize, VecDeque<PStr>)>,
+    /// Variables provided by the native code that evaluates an expression, for strings that are
+    /// evaluated by it.
+    pub given: Vec<(Sigil, &'static str, Sv)>,
+    /// Strings for which there was a warning because they aren't numbers.
+    pub not_numbers: Vec<PStr>,
+    pub limit: Limit,
+}
+
+impl<'e> Interp<'e> {
+    /// An interpreter for the given code. Without code it can be used to call subroutines.
+    pub(super) fn new(et: &'e mut ExifTool, body: Option<&Rc<Body>>, want: Want) -> Interp<'e> {
+        thread_local!(static NATIVE: Rc<str> = "exifx".into());
+        Interp {
+            et,
+            frame: Frame {
+                pad: Vec::new(),
+                args: None,
+                shifted: 0,
+                args_replaced: false,
+                want,
+                body: body.cloned(),
+                file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
+                early: Vec::new(),
+            },
+            line: 1,
+            matched: None,
+            saved: Vec::new(),
+            positions: Vec::new(),
+            callers: Vec::new(),
+            iterators: Vec::new(),
+            globs: Vec::new(),
+            given: Vec::new(),
+            not_numbers: Vec::new(),
+            limit: Limit::new(),
+        }
+    }
+
+    /// Run the code of the current frame.
+    pub(super) fn run_body(&mut self, body: &Body) -> R<Out> {
+        if !self.limit.ok() {
+            return Err(self.die("Deep recursion limit exceeded"));
+        }
+        let early = std::mem::take(&mut *body.early.borrow_mut());
+        for (slot, v) in early {
+            self.frame.early.push(slot);
+            self.set_pad(slot, v);
+        }
+        for (slot, v) in &body.statics {
+            self.set_pad(*slot, v.clone());
+        }
+        let mut out = Out::new(self.frame.want);
+        let mark = self.saved.len();
+        let r = self.statements(&body.block, &mut out);
+        self.restore(mark);
+        match r {
+            Ok(()) => Ok(out),
+            Err(c) => match *c {
+                Ctl::Return(list) => {
+                    out.set(list);
+                    Ok(out)
+                }
+                c => Err(Box::new(c)),
+            },
+        }
+    }
+
+    // ---- statements ------------------------------------------------------------------
+
+    /// Run a block with its own scope.
+    pub(super) fn block(&mut self, b: &Block, out: &mut Out) -> R<()> {
+        let mark = self.saved.len();
+        let matched = self.matched.clone();
+        let r = self.statements(b, out);
+        self.restore(mark);
+        self.matched = matched;
+        r
+    }
+
+    fn statements(&mut self, b: &Block, out: &mut Out) -> R<()> {
+        let Some((last, others)) = b.stmts.split_last() else { return Ok(()) };
+        for s in others {
+            self.line = s.line;
+            self.statement(&s.op, &mut Out::Void)?;
+        }
+        self.line = last.line;
+        self.statement(&last.op, out)
+    }
+
+    fn statement(&mut self, op: &StmtOp, out: &mut Out) -> R<()> {
+        match op {
+            StmtOp::Expr(e) => self.eval_to(e, out),
+            StmtOp::If(i) => {
+                for (cond, block) in &i.arms {
+                    let v = self.scalar(cond)?;
+                    if v.truthy() {
+                        return self.block(block, out);
+                    }
+                    if i.other.is_none() {
+                        out.set(vec![v]);
+                    }
+                }
+                match &i.other {
+                    Some(b) => self.block(b, out),
+                    None => Ok(()),
+                }
+            }
+            StmtOp::Loop(l) => self.loop_(l),
+            StmtOp::Foreach(f) => self.foreach(f),
+            StmtOp::Block(b) => {
+                loop {
+                    match self.block(&b.body, out) {
+                        Ok(()) => break,
+                        Err(c) => match *c {
+                            Ctl::Jump(j, label) if label.is_none() || label == b.label => match j {
+                                Jump::Next => break,
+                                Jump::Last => return Ok(()),
+                                Jump::Redo => {}
+                            },
+                            c => return Err(Box::new(c)),
+                        },
+                    }
+                }
+                match &b.cont {
+                    Some(c) => self.block(c, &mut Out::Void),
+                    None => Ok(()),
+                }
+            }
+            StmtOp::Nop => Ok(()),
+        }
+    }
+
+    /// Run the body of a loop. Returns false if the loop ends.
+    fn loop_body(&mut self, body: &Block, label: &Option<PStr>) -> R<bool> {
+        loop {
+            match self.block(body, &mut Out::Void) {
+                Ok(()) => return Ok(true),
+                Err(c) => match *c {
+                    Ctl::Jump(j, l) if l.is_none() || l == *label => match j {
+                        Jump::Next => return Ok(true),
+                        Jump::Last => return Ok(false),
+                        Jump::Redo => {}
+                    },
+                    c => return Err(Box::new(c)),
+                },
+            }
+        }
+    }
+
+    fn loop_(&mut self, l: &Loop) -> R<()> {
+        if let Some(e) = &l.init {
+            self.void(e)?;
+        }
+        let line = self.line;
+        let matched = self.matched.clone();
+        let mut first = l.post;
+        loop {
+            if !first {
+                self.line = line;
+                if let Some(c) = &l.cond {
+                    if !self.scalar(c)?.truthy() {
+                        break;
+                    }
+                }
+            }
+            first = false;
+            if !self.loop_body(&l.body, &l.label)? {
+                break;
+            }
+            if let Some(c) = &l.cont {
+                self.block(c, &mut Out::Void)?;
+            }
+            if let Some(s) = &l.step {
+                self.void(s)?;
+            }
+        }
+        if !l.post {
+            self.matched = matched;
+        }
+        Ok(())
+    }
+
+    fn foreach(&mut self, f: &Foreach) -> R<()> {
+        let mark = self.saved.len();
+        match &f.var {
+            LoopVar::Lex(slot) => {
+                let old = self.pad(*slot).clone();
+                self.saved.push(Saved::Slot(*slot, old));
+            }
+            LoopVar::Pkg(g) => {
+                let old = g.swap_scalar(None);
+                g.swap_scalar(old.clone());
+                self.saved.push(Saved::Scalar(g.clone(), old));
+            }
+        }
+        let matched = self.matched.clone();
+        let r = self.foreach_items(f);
+        self.restore(mark);
+        self.matched = matched;
+        r
+    }
+
+    fn foreach_items(&mut self, f: &Foreach) -> R<()> {
+        // a range isn't expanded
+        if let Expr::Range(b, _) = single(&f.list) {
+            match self.range(&b.0, &b.1)? {
+                Bounds::Ints(a, b) => {
+                    for i in a..=b {
+                        if !self.foreach_body(f, Sv::Int(i), None)? {
+                            break;
+                        }
+                    }
+                }
+                Bounds::Strings(items) => {
+                    for v in items {
+                        if !self.foreach_body(f, v, None)? {
+                            break;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let mut items = Vec::new();
+        self.aliases(&f.list, &mut items)?;
+        for (v, place) in items {
+            if !self.foreach_body(f, v, place)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn foreach_body(&mut self, f: &Foreach, v: Sv, place: Option<Place>) -> R<bool> {
+        let (cell, place) = match place {
+            Some(Place::Cell(c)) => (c, None),
+            other => (Rc::new(std::cell::RefCell::new(v.clone())), other),
+        };
+        match &f.var {
+            LoopVar::Lex(slot) => self.set_pad(*slot, Sv::Ref(cell.clone())),
+            LoopVar::Pkg(g) => {
+                g.swap_scalar(Some(cell.clone()));
+            }
+        }
+        let mut go_on = self.loop_body(&f.body, &f.label)?;
+        if let Some(p) = &place {
+            // the variable is an alias for the item
+            let now = cell.borrow().clone();
+            if !same(&v, &now) {
+                self.store(p, now)?;
+            }
+        }
+        if let (true, Some(c)) = (go_on, &f.cont) {
+            go_on = self.loop_body(c, &f.label)?;
+        }
+        Ok(go_on)
+    }
+
+    // ---- expressions -----------------------------------------------------------------
+
+    /// Evaluate an expression in the context of the result.
+    pub(super) fn eval_to(&mut self, e: &Expr, out: &mut Out) -> R<()> {
+        match out {
+            Out::Void => self.void(e),
+            Out::Scalar(v) => {
+                *v = self.scalar(e)?;
+                Ok(())
+            }
+            Out::List(l) => {
+                l.clear();
+                self.list(e, l)
+            }
+        }
+    }
+
+    /// Evaluate an expression for its effects only.
+    pub(super) fn void(&mut self, e: &Expr) -> R<()> {
+        match e {
+            Expr::Const(_) | Expr::Lex(_) => Ok(()),
+            Expr::List(l) => {
+                for x in l {
+                    self.void(x)?;
+                }
+                Ok(())
+            }
+            Expr::Logic(op, l) => {
+                let Some((last, others)) = l.split_last() else { return Ok(()) };
+                for x in others {
+                    let v = self.scalar(x)?;
+                    if !op.goes_on(&v) {
+                        return Ok(());
+                    }
+                }
+                self.void(last)
+            }
+            Expr::Cond(b) => {
+                if self.scalar(&b.0)?.truthy() { self.void(&b.1) } else { self.void(&b.2) }
+            }
+            Expr::Call(c) => self.call(c, Want::Void).map(drop),
+            Expr::Method(m) => self.method(m, Want::Void).map(drop),
+            Expr::Do(b) => self.block(b, &mut Out::Void),
+            Expr::Map(m) => self.map(m, &mut Vec::new()),
+            Expr::IncDec(op, e) => self.inc_dec(*op, e, false).map(drop),
+            _ => self.scalar(e).map(drop),
+        }
+    }
+
+    /// Evaluate an expression in scalar context.
+    pub(super) fn scalar(&mut self, e: &Expr) -> R<Sv> {
+        match e {
+            Expr::Const(v) => Ok(v.clone()),
+            Expr::Lex(s) => Ok(match self.pad(*s) {
+                Sv::Ref(c) => c.borrow().clone(),
+                _ => Sv::Undef,
+            }),
+            Expr::Topic => Ok(symtab::topic().get()),
+            Expr::Pkg(g) => Ok(g.get()),
+            Expr::Interp(parts) => self.interpolate(parts),
+            Expr::Binary(op, b) => self.binary(*op, &b.0, &b.1),
+            Expr::Logic(op, l) => {
+                let Some((last, others)) = l.split_last() else { return Ok(Sv::Undef) };
+                for x in others {
+                    let v = self.scalar(x)?;
+                    if !op.goes_on(&v) {
+                        return Ok(v);
+                    }
+                }
+                self.scalar(last)
+            }
+            Expr::Unary(op, e) => self.unary(*op, e),
+            Expr::Cond(b) => {
+                if self.scalar(&b.0)?.truthy() { self.scalar(&b.1) } else { self.scalar(&b.2) }
+            }
+            Expr::Index(b) => self.index(&b.0, &b.1),
+            Expr::Key(b) => self.key(&b.0, &b.1),
+            Expr::Group(n) => Ok(self.group(*n)),
+            Expr::Func(f, args) => self.func(*f, args),
+            Expr::Assign(b) => {
+                let v = self.scalar(&b.1)?;
+                self.assign(&b.0, v.clone())?;
+                Ok(v)
+            }
+            Expr::Match(m) => self.match_scalar(m),
+            Expr::Subst(s) => self.substitute(s),
+            Expr::Trans(t) => self.transliterate(t),
+            Expr::Call(c) => self.call(c, Want::Scalar).map(Out::into_scalar),
+            Expr::Method(m) => self.method(m, Want::Scalar).map(Out::into_scalar),
+            _ => self.other_scalar(e),
+        }
+    }
+
+    /// The less frequent cases of [`Interp::scalar`]. (They have their own function because the
+    /// stack space for all cases is reserved whenever a function is called.)
+    #[inline(never)]
+    fn other_scalar(&mut self, e: &Expr) -> R<Sv> {
+        match e {
+            Expr::List(l) => {
+                let Some((last, others)) = l.split_last() else { return Ok(Sv::Undef) };
+                for x in others {
+                    self.void(x)?;
+                }
+                self.scalar(last)
+            }
+            Expr::Join(e) => {
+                let mut l = Vec::new();
+                self.list(e, &mut l)?;
+                let sep = symtab::glob(b"main::\"").get();
+                self.join(&sep, &l, "join or string", std::slice::from_ref(e))
+            }
+            Expr::My(s) => {
+                self.new_variable(*s, Sigil::Scalar);
+                Ok(Sv::Undef)
+            }
+            Expr::State(s, done, init) => {
+                if let (Some(e), false) = (init, done.get()) {
+                    let v = self.scalar(e)?;
+                    *self.cell(*s).borrow_mut() = v;
+                    done.set(true);
+                }
+                Ok(self.cell(*s).borrow().clone())
+            }
+            Expr::Special(s) => Ok(self.special(*s)),
+            Expr::Deref(e, strict) => {
+                let c = self.deref_scalar(e, *strict, false)?;
+                let v = c.borrow().clone();
+                Ok(v)
+            }
+            Expr::Array(Array::My(s)) => {
+                self.new_variable(*s, Sigil::Array);
+                Ok(Sv::Int(0))
+            }
+            Expr::Array(a) => Ok(self.array(a, false)?.map_or(Sv::Int(0), |a| a.borrow().len().into())),
+            Expr::Hash(Hash::My(s)) => {
+                self.new_variable(*s, Sigil::Hash);
+                Ok(Sv::Int(0))
+            }
+            Expr::Hash(h) => match self.hash(h, false)? {
+                Some(h) => Ok(self.hash_len(&h).into()),
+                None => Ok(Sv::Int(0)),
+            },
+            Expr::LastIndex(a) => {
+                let n = self.array(a, false)?.map_or(0, |a| a.borrow().len());
+                Ok(Sv::Int(n as i64 - 1))
+            }
+            Expr::Slice(_)
+            | Expr::KeySlice(_)
+            | Expr::IndexPairs(_)
+            | Expr::KeyPairs(_)
+            | Expr::ListSlice(_)
+            | Expr::RepeatList(_) => {
+                let mut l = Vec::new();
+                self.list(e, &mut l)?;
+                Ok(l.pop().unwrap_or_default())
+            }
+            Expr::Glob(g) => Ok(Sv::Glob(g.clone())),
+            Expr::GlobDeref(e) => {
+                let v = self.scalar(e)?;
+                match v {
+                    Sv::Glob(_) => Ok(v),
+                    v => Ok(Sv::Glob(symtab::glob(&self.full_name(&v.to_pstr())))),
+                }
+            }
+            Expr::Ref(e) => self.make_ref(e),
+            Expr::CodeRef(g) => Ok(Sv::Code(g.code())),
+            Expr::CodeDeref(e) => {
+                let v = self.scalar(e)?;
+                Ok(Sv::Code(self.code_of(&v)?))
+            }
+            Expr::AnonArray(l) => {
+                let mut v = Vec::new();
+                for x in l {
+                    self.list(x, &mut v)?;
+                }
+                Ok(Sv::list(v))
+            }
+            Expr::AnonHash(l) => {
+                let mut v = Vec::new();
+                for x in l {
+                    self.list(x, &mut v)?;
+                }
+                if v.len() % 2 == 1 {
+                    self.warn("Odd number of elements in anonymous hash")?;
+                }
+                Ok(Sv::hash(pairs(v)))
+            }
+            Expr::AnonSub(b) => Ok(Sv::Code(CodeRef::Perl(self.closure(b)))),
+            Expr::Range(b, state) => self.flip_flop(&b.0, &b.1, state),
+            Expr::AssignList(b) => Ok(self.assign_list(&b.0, &b.1)?.into()),
+            Expr::Update(op, b) => self.update(*op, &b.0, &b.1),
+            Expr::UpdateLogic(op, b) => {
+                let p = self.place(&b.0)?;
+                let v = self.load(&p)?;
+                if !op.goes_on(&v) {
+                    return Ok(v);
+                }
+                let v = self.scalar(&b.1)?;
+                self.store(&p, v.clone())?;
+                Ok(v)
+            }
+            Expr::IncDec(op, e) => self.inc_dec(*op, e, true),
+            Expr::Pattern(p) => {
+                let r = self.regex(p)?;
+                Ok(Sv::Regex(r))
+            }
+            Expr::Sort(_) => {
+                self.list(e, &mut Vec::new())?;
+                Ok(Sv::Undef)
+            }
+            Expr::Map(m) => {
+                let mut l = Vec::new();
+                self.map(m, &mut l)?;
+                Ok(l.len().into())
+            }
+            Expr::Print(p) => self.print(p),
+            Expr::FileTest(c, e) => {
+                let v = self.scalar(e)?;
+                self.file_test(*c, &v)
+            }
+            Expr::ReadLine(e) => {
+                let h = self.scalar(e)?;
+                self.read_line(&h)
+            }
+            Expr::Do(b) => {
+                let mut out = Out::Scalar(Sv::Undef);
+                self.block(b, &mut out)?;
+                Ok(out.into_scalar())
+            }
+            Expr::Eval(b) => self.eval_block(b, Want::Scalar).map(Out::into_scalar),
+            Expr::EvalStr(s) => self.eval_string(s, Want::Scalar).map(Out::into_scalar),
+            Expr::Local(e) => {
+                self.localize(e)?;
+                self.scalar(e)
+            }
+            Expr::Return(e) => Err(self.return_(e.as_deref())),
+            Expr::Jump(j, label) => Err(Box::new(Ctl::Jump(*j, label.clone()))),
+            Expr::WantArray => Ok(match self.frame.want {
+                Want::List => Sv::Int(1),
+                Want::Scalar => Sv::Int(0),
+                Want::Void => Sv::Undef,
+            }),
+            // all others are handled by `scalar`
+            _ => Ok(Sv::Undef),
+        }
+    }
+
+    fn return_(&mut self, e: Option<&Expr>) -> Box<Ctl> {
+        let mut out = Out::new(self.frame.want);
+        if let Some(e) = e {
+            if let Err(c) = self.eval_to(e, &mut out) {
+                return c;
+            }
+        } else if let Out::Scalar(_) = out {
+            return Box::new(Ctl::Return(vec![Sv::Undef]));
+        }
+        Box::new(Ctl::Return(out.into_list()))
+    }
+
+    /// Restore the values that were saved since the given mark.
+    pub(super) fn restore(&mut self, mark: usize) {
+        while self.saved.len() > mark {
+            match self.saved.pop() {
+                Some(Saved::Scalar(g, v)) => drop(g.swap_scalar(v)),
+                Some(Saved::Array(g, v)) => drop(g.swap_array(v)),
+                Some(Saved::Hash(g, v)) => drop(g.swap_hash(v)),
+                Some(Saved::Glob(g, old)) => g.take_from(&old),
+                Some(Saved::Item(a, i, v)) => {
+                    if let Some(x) = a.borrow_mut().get_mut(i) {
+                        *x = v;
+                    }
+                }
+                Some(Saved::Entry(h, k, v)) => match v {
+                    Some(v) => self.hash_set(&h, k, v),
+                    None => drop(self.hash_delete(&h, &k)),
+                },
+                Some(Saved::Slot(s, v)) => self.set_pad(s, v),
+                None => break,
+            }
+        }
+    }
+}
+
+impl Logic {
+    /// Is the next operand evaluated after one with the given value?
+    pub(super) fn goes_on(self, v: &Sv) -> bool {
+        match self {
+            Logic::And => v.truthy(),
+            Logic::Or => !v.truthy(),
+            Logic::Defined => v.is_undef(),
+        }
+    }
+}
+
+/// The only item of a list, without parentheses.
+fn single(e: &Expr) -> &Expr {
+    match e {
+        Expr::List(l) if l.len() == 1 => single(&l[0]),
+        e => e,
+    }
+}
+
+/// Is this the same value (and not just an equal one)? Used to find out if an alias has changed.
+pub(super) fn same(a: &Sv, b: &Sv) -> bool {
+    match (a, b) {
+        (Sv::Str(a), Sv::Str(b)) => a.as_ptr() == b.as_ptr() && a.len() == b.len(),
+        (Sv::Int(a), Sv::Int(b)) => a == b,
+        (Sv::Uint(a), Sv::Uint(b)) => a == b,
+        (Sv::Num(a), Sv::Num(b)) => a.to_bits() == b.to_bits(),
+        (Sv::Undef, Sv::Undef) => true,
+        _ => {
+            std::mem::discriminant(a) == std::mem::discriminant(b) && a.is_ref() && a.addr() == b.addr()
+        }
+    }
+}
+
+/// Keys and values of a new hash.
+pub(super) fn pairs(list: Vec<Sv>) -> super::Hv {
+    let mut h = super::Hv::with_capacity(list.len() / 2);
+    let mut it = list.into_iter();
+    while let Some(k) = it.next() {
+        h.insert(super::objects::text(&k), it.next().unwrap_or_default());
+    }
+    h
+}

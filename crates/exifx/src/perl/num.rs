@@ -306,7 +306,7 @@ pub fn warn_undef(op: &str) {
 
 /// A string as it is shown in a warning: control characters are replaced, and it is
 /// shortened if it is long.
-fn displayed(s: &[u8]) -> Vec<u8> {
+pub(crate) fn displayed(s: &[u8]) -> Vec<u8> {
     const LIMIT: usize = 64 - 8;
     let mut out = Vec::new();
     for &b in s {

@@ -1,0 +1,670 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Parsing of statements and declarations.
+
+use super::expr::scalar;
+use super::lex::{is_space, is_word_start, name_end, normal_name};
+use super::strings::Within;
+use super::{Parser, Result, Unit};
+use crate::perl::ast::*;
+use crate::perl::eval::PerlSub;
+use crate::perl::symtab::{self, Sigil};
+use crate::perl::{CodeRef, PStr, Sv};
+use std::rc::Rc;
+
+impl Parser<'_> {
+    /// Statements up to the end of the source, or to a closing brace.
+    pub(super) fn statements(&mut self, to_end: bool) -> Result<Block> {
+        let mut stmts = Vec::new();
+        loop {
+            self.skip_pod();
+            if self.eof() {
+                if to_end {
+                    break;
+                }
+                return Err(self.fatal("Missing right curly or square bracket"));
+            }
+            match self.peek() {
+                b'}' if to_end => {
+                    self.mark();
+                    self.pos += 1;
+                    return Err(self.error("Unmatched right curly bracket"));
+                }
+                b'}' => break,
+                b';' => {
+                    self.pos += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if matches!(self.word(), b"__END__" | b"__DATA__") {
+                self.pos = self.src.len();
+                break;
+            }
+            let line = self.line();
+            let op = self.statement()?;
+            self.introduce();
+            if !matches!(op, StmtOp::Nop) {
+                stmts.push(Stmt { line, op });
+            }
+        }
+        self.introduce();
+        Ok(Block { stmts })
+    }
+
+    /// `{ ... }`
+    pub(super) fn block(&mut self) -> Result<Block> {
+        self.expect(b'{')?;
+        let within = std::mem::replace(&mut self.within, Within::Code);
+        let (strict, warn, package) = (self.strict, self.warn, self.package.clone());
+        self.open_block();
+        let b = self.statements(false)?;
+        self.close_block();
+        (self.strict, self.warn, self.package) = (strict, warn, package);
+        self.within = within;
+        self.expect(b'}')?;
+        Ok(b)
+    }
+
+    fn statement(&mut self) -> Result<StmtOp> {
+        self.mark();
+        if self.peek() == b'{' && !self.is_anon_hash() {
+            return self.bare_block(None);
+        }
+        let word = self.word().to_vec();
+        let end = self.pos + word.len();
+        if !word.is_empty() {
+            // a label
+            let mut colon = end;
+            while self.src.get(colon).is_some_and(|&c| is_space(c)) {
+                colon += 1;
+            }
+            let is_label = self.src.get(colon) == Some(&b':')
+                && self.src.get(colon + 1) != Some(&b':')
+                && Func::find(&word).is_none()
+                && !matches!(&word[..], b"q" | b"qq" | b"qw" | b"m" | b"s" | b"y" | b"tr" | b"qr" | b"default");
+            if is_label {
+                self.pos = colon + 1;
+                self.skip_pod();
+                return self.labeled(Some(word.into()));
+            }
+            if !self.arrow_follows(end) && !self.src[end..].starts_with(b"::") {
+                if let Some(op) = self.compound(&word, None)? {
+                    return Ok(op);
+                }
+                if let Some(op) = self.declaration_statement(&word)? {
+                    return Ok(op);
+                }
+            }
+        }
+        self.simple_statement()
+    }
+
+    /// The statement after a label.
+    fn labeled(&mut self, label: Option<PStr>) -> Result<StmtOp> {
+        if self.peek() == b'{' {
+            return self.bare_block(label);
+        }
+        let word = self.word().to_vec();
+        if let Some(op) = self.compound(&word, label)? {
+            return Ok(op);
+        }
+        if matches!(self.peek(), b';' | b'}') || self.eof() {
+            return Ok(StmtOp::Nop);
+        }
+        self.statement()
+    }
+
+    fn bare_block(&mut self, label: Option<PStr>) -> Result<StmtOp> {
+        let body = self.block()?;
+        let cont = self.continue_block()?;
+        Ok(StmtOp::Block(Box::new(Bare { label, body, cont })))
+    }
+
+    fn continue_block(&mut self) -> Result<Option<Block>> {
+        self.skip();
+        if self.word() != b"continue" || self.next_char(self.pos + 8) != b'{' {
+            return Ok(None);
+        }
+        self.pos += 8;
+        self.block().map(Some)
+    }
+
+    /// An expression with an optional modifier.
+    fn simple_statement(&mut self) -> Result<StmtOp> {
+        let mut e = self.full_expr()?;
+        self.skip();
+        let word = self.word().to_vec();
+        let op = match &word[..] {
+            b"if" | b"unless" => {
+                self.modifier(&word);
+                let cond = self.full_expr()?;
+                self.condition(&cond);
+                e = Expr::Logic(if word == b"if" { Logic::And } else { Logic::Or }, vec![scalar(cond), e]);
+                StmtOp::Expr(e)
+            }
+            b"while" | b"until" => {
+                self.modifier(&word);
+                let post = matches!(e, Expr::Do(_));
+                let cond = self.full_expr()?;
+                let cond = loop_condition(cond, word == b"until");
+                let body = Block { stmts: vec![Stmt { line: self.line(), op: StmtOp::Expr(e) }] };
+                StmtOp::Loop(Box::new(Loop {
+                    label: None,
+                    init: None,
+                    cond: Some(cond),
+                    step: None,
+                    body,
+                    cont: None,
+                    post,
+                }))
+            }
+            b"for" | b"foreach" => {
+                self.modifier(&word);
+                let list = self.full_expr()?;
+                let body = Block { stmts: vec![Stmt { line: self.line(), op: StmtOp::Expr(e) }] };
+                let var = LoopVar::Pkg(symtab::topic());
+                StmtOp::Foreach(Box::new(Foreach { label: None, var, list, body, cont: None }))
+            }
+            _ => StmtOp::Expr(e),
+        };
+        self.skip();
+        match self.peek() {
+            b';' => self.pos += 1,
+            b'}' => {}
+            _ if self.eof() => {}
+            _ => return Err(self.syntax_error()),
+        }
+        Ok(op)
+    }
+
+    fn modifier(&mut self, word: &[u8]) {
+        self.mark();
+        self.pos += word.len();
+    }
+
+    /// Statements that contain blocks.
+    fn compound(&mut self, word: &[u8], label: Option<PStr>) -> Result<Option<StmtOp>> {
+        match word {
+            b"if" | b"unless" => self.if_statement(word == b"unless").map(Some),
+            b"while" | b"until" => {
+                self.modifier(word);
+                self.expect(b'(')?;
+                self.open_block();
+                self.skip();
+                let cond = if self.peek() == b')' { None } else { Some(self.full_expr()?) };
+                self.expect(b')')?;
+                self.introduce();
+                let cond = cond.map(|c| loop_condition(c, word == b"until"));
+                let body = self.block()?;
+                let cont = self.continue_block()?;
+                self.close_block();
+                Ok(Some(StmtOp::Loop(Box::new(Loop { label, init: None, cond, step: None, body, cont, post: false }))))
+            }
+            b"for" | b"foreach" => self.for_statement(word, label).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    fn if_statement(&mut self, unless: bool) -> Result<StmtOp> {
+        let mut arms = Vec::new();
+        let mut other = None;
+        let mut negate = unless;
+        let mut blocks = 0;
+        self.pos += if unless { 6 } else { 2 };
+        loop {
+            self.expect(b'(')?;
+            self.open_block();
+            blocks += 1;
+            let cond = self.full_expr()?;
+            self.condition(&cond);
+            self.expect(b')')?;
+            self.introduce();
+            let cond = scalar(cond);
+            let cond = if negate { Expr::Unary(UnOp::Not, Box::new(cond)) } else { cond };
+            negate = false;
+            arms.push((cond, self.block()?));
+            self.skip();
+            match self.word() {
+                b"elsif" => {
+                    self.mark();
+                    self.pos += 5;
+                }
+                b"else" => {
+                    self.mark();
+                    self.pos += 4;
+                    other = Some(self.block()?);
+                    break;
+                }
+                _ => break,
+            }
+        }
+        // (variables declared in the conditions are visible to the end of the statement)
+        for _ in 0..blocks {
+            self.close_block();
+        }
+        Ok(StmtOp::If(Box::new(If { arms, other })))
+    }
+
+    fn for_statement(&mut self, word: &[u8], label: Option<PStr>) -> Result<StmtOp> {
+        self.modifier(word);
+        self.skip();
+        self.open_block();
+        let mut var = LoopVar::Pkg(symtab::topic());
+        let how = self.word();
+        if matches!(how, b"my" | b"our" | b"state") {
+            let our = how == b"our";
+            self.pos += how.len();
+            self.skip();
+            let name = self.loop_variable()?;
+            var = if our {
+                LoopVar::Pkg(self.declare_our(Sigil::Scalar, &name))
+            } else {
+                LoopVar::Lex(self.declare(Sigil::Scalar, &name))
+            };
+        } else if self.peek() == b'$' {
+            let name = self.loop_variable()?;
+            var = match self.scalar(&name) {
+                Expr::Lex(s) => LoopVar::Lex(s),
+                Expr::Pkg(g) => LoopVar::Pkg(g),
+                _ => LoopVar::Pkg(symtab::topic()),
+            };
+        } else {
+            // `for (init; condition; step)`
+            self.expect(b'(')?;
+            self.skip();
+            let first = if matches!(self.peek(), b';' | b')') { None } else { Some(self.full_expr()?) };
+            self.skip();
+            if self.peek() == b';' {
+                return self.for_loop(first, label);
+            }
+            self.expect(b')')?;
+            let list = first.unwrap_or_else(|| Expr::List(Vec::new()));
+            return self.foreach_body(label, var, list);
+        }
+        self.expect(b'(')?;
+        self.skip();
+        // (the variable isn't visible in the list)
+        let pending = std::mem::take(&mut self.unit().pending);
+        let list = if self.peek() == b')' { Expr::List(Vec::new()) } else { self.full_expr()? };
+        self.expect(b')')?;
+        self.unit().pending.extend(pending);
+        self.introduce();
+        self.foreach_body(label, var, list)
+    }
+
+    /// The name of the variable of a loop. The position is at the dollar sign.
+    fn loop_variable(&mut self) -> Result<PStr> {
+        if self.peek() != b'$' {
+            return Err(self.syntax_error());
+        }
+        self.mark();
+        self.pos += 1;
+        let end = name_end(&self.src, self.pos, true);
+        if end == self.pos {
+            return Err(self.syntax_error());
+        }
+        let name = normal_name(&self.src[self.pos..end]);
+        self.pos = end;
+        Ok(name)
+    }
+
+    fn foreach_body(&mut self, label: Option<PStr>, var: LoopVar, list: Expr) -> Result<StmtOp> {
+        let body = self.block()?;
+        let cont = self.continue_block()?;
+        self.close_block();
+        Ok(StmtOp::Foreach(Box::new(Foreach { label, var, list, body, cont })))
+    }
+
+    /// `for (init; condition; step)`: the position is at the first semicolon.
+    fn for_loop(&mut self, init: Option<Expr>, label: Option<PStr>) -> Result<StmtOp> {
+        self.introduce();
+        self.expect(b';')?;
+        self.skip();
+        let cond = if self.peek() == b';' { None } else { Some(scalar(self.full_expr()?)) };
+        self.expect(b';')?;
+        self.skip();
+        let step = if self.peek() == b')' { None } else { Some(self.full_expr()?) };
+        self.expect(b')')?;
+        let body = self.block()?;
+        self.close_block();
+        Ok(StmtOp::Loop(Box::new(Loop { label, init, cond, step, body, cont: None, post: false })))
+    }
+
+    // ---- declarations ----------------------------------------------------------------
+
+    fn declaration_statement(&mut self, word: &[u8]) -> Result<Option<StmtOp>> {
+        match word {
+            b"sub" if is_word_start(self.next_char(self.pos + 3)) => {
+                self.pos += 3;
+                self.skip();
+                let end = name_end(&self.src, self.pos, true);
+                let name = normal_name(&self.src[self.pos..end]);
+                self.pos = end;
+                self.named_sub(&name)?;
+            }
+            b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
+                self.pos += word.len();
+                let sub = self.sub_code(PStr::from(word))?;
+                if word != b"END" {
+                    self.run_now(&sub)?;
+                }
+            }
+            b"package" => {
+                self.pos += 7;
+                self.skip();
+                let end = name_end(&self.src, self.pos, true);
+                if end == self.pos {
+                    return Err(self.syntax_error());
+                }
+                let name = normal_name(&self.src[self.pos..end]).to_text().into_owned();
+                self.pos = end;
+                self.skip();
+                if self.peek() == b'{' {
+                    let outer = std::mem::replace(&mut self.package, name.as_str().into());
+                    let body = self.block()?;
+                    self.package = outer;
+                    return Ok(Some(StmtOp::Block(Box::new(Bare { label: None, body, cont: None }))));
+                }
+                self.end_of_statement()?;
+                self.package = name.as_str().into();
+            }
+            b"use" | b"no" => {
+                self.pos += word.len();
+                return self.use_statement(word == b"no").map(Some);
+            }
+            b"format" if is_word_start(self.next_char(self.pos + 6)) => {
+                return Err(self.fatal("format is not supported"));
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(StmtOp::Nop))
+    }
+
+    fn end_of_statement(&mut self) -> Result<()> {
+        self.skip();
+        match self.peek() {
+            b';' => self.pos += 1,
+            b'}' => {}
+            _ if self.eof() => {}
+            _ => return Err(self.syntax_error()),
+        }
+        Ok(())
+    }
+
+    /// `sub name { ... }`: the position is after the name.
+    fn named_sub(&mut self, name: &[u8]) -> Result<()> {
+        let g = symtab::glob(&self.qualify(name));
+        let start = self.pos;
+        // a declaration without code makes the prototype known
+        self.skip();
+        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
+        self.skip();
+        if self.peek() == b';' {
+            self.pos += 1;
+            if g.own_code().is_none() && matches!(g.code(), CodeRef::Missing(_)) {
+                g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
+            }
+            return Ok(());
+        }
+        self.pos = start;
+        // (the subroutine may call itself)
+        if g.own_code().is_none() {
+            g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
+        }
+        let sub = self.sub_code(g.name.clone())?;
+        g.set_code(Some(CodeRef::Perl(sub)));
+        Ok(())
+    }
+
+    /// `($$;$)`
+    fn prototype_text(&mut self) -> Result<PStr> {
+        self.expect(b'(')?;
+        let Some(n) = self.rest().iter().position(|&c| c == b')') else {
+            return Err(self.fatal("Prototype not terminated"));
+        };
+        let text: Vec<u8> = self.rest()[..n].iter().copied().filter(|&c| !is_space(c)).collect();
+        self.pos += n + 1;
+        Ok(text.into())
+    }
+
+    /// `sub { ... }`: the position is after `sub`.
+    pub(super) fn anonymous_sub(&mut self) -> Result<Expr> {
+        self.skip();
+        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
+        self.sub_body(proto)
+    }
+
+    /// The block of an anonymous subroutine.
+    pub(super) fn sub_body(&mut self, proto: Option<PStr>) -> Result<Expr> {
+        self.units.push(Unit { blocks: vec![0], ..Unit::default() });
+        let block = self.block()?;
+        let body = self.finish_unit(block, "__ANON__".into(), proto);
+        Ok(Expr::AnonSub(Rc::new(body)))
+    }
+
+    /// A subroutine that exists while the code around it is being parsed. The position is
+    /// before its prototype or block.
+    fn sub_code(&mut self, name: PStr) -> Result<Rc<PerlSub>> {
+        self.skip();
+        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
+        // attributes have no effect
+        self.skip();
+        while self.peek() == b':' {
+            self.pos += 1;
+            self.skip();
+            self.pos = name_end(&self.src, self.pos, false);
+            self.skip();
+        }
+        self.units.push(Unit { blocks: vec![0], ..Unit::default() });
+        let block = self.block()?;
+        let short = name.windows(2).rposition(|w| w == b"::").map_or(name.clone(), |i| name.slice(i + 2..));
+        let body = self.finish_unit(block, short, proto);
+        let unit = self.units.len() - 1;
+        let captured = body.captures.iter().map(|(outer, _)| self.early_variable(unit, *outer, None)).collect();
+        Ok(PerlSub::new(name, Rc::new(body), captured))
+    }
+
+    /// Run code while parsing.
+    fn run_now(&mut self, sub: &Rc<PerlSub>) -> Result<Vec<Sv>> {
+        let Some(run) = &mut self.run_early else {
+            return Err(self.fatal("BEGIN is not supported here"));
+        };
+        match run(sub) {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let mut text = e.to_vec();
+                text.extend_from_slice(
+                    format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line()).as_bytes(),
+                );
+                Err(Box::new(super::ParseError(text)))
+            }
+        }
+    }
+
+    /// The value of an expression that is needed while parsing.
+    fn early_list(&mut self) -> Result<Vec<Sv>> {
+        let line = self.line();
+        self.units.push(Unit { blocks: vec![0], ..Unit::default() });
+        let e = self.full_expr()?;
+        let mut values = Vec::new();
+        if constant(&e, &mut values) {
+            self.units.pop();
+            return Ok(values);
+        }
+        let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(e) }] };
+        let body = self.finish_unit(block, "BEGIN".into(), None);
+        let unit = self.units.len() - 1;
+        let captured = body.captures.iter().map(|(outer, _)| self.early_variable(unit, *outer, None)).collect();
+        self.run_now(&PerlSub::new("BEGIN".into(), Rc::new(body), captured))
+    }
+
+    /// `use` and `no`: the position is after the word.
+    fn use_statement(&mut self, no: bool) -> Result<StmtOp> {
+        self.skip();
+        // a version of Perl
+        if self.peek().is_ascii_digit() || self.peek() == b'v' && self.peek_at(1).is_ascii_digit() {
+            while !self.eof() && self.peek() != b';' && self.peek() != b'}' {
+                self.pos += 1;
+            }
+            self.end_of_statement()?;
+            return Ok(StmtOp::Nop);
+        }
+        let end = name_end(&self.src, self.pos, true);
+        if end == self.pos {
+            return Err(self.syntax_error());
+        }
+        let module = normal_name(&self.src[self.pos..end]).to_text().into_owned();
+        self.pos = end;
+        self.skip();
+        // minimum version of the module
+        if self.peek().is_ascii_digit() {
+            let start = self.pos;
+            self.number()?;
+            if !matches!(self.next_char(self.pos), b';' | b'}') && self.next_char(self.pos) == b',' {
+                self.pos = start;
+            }
+        }
+        let list = if self.at_term() { Some(self.early_list()?) } else { None };
+        self.end_of_statement()?;
+        match &module[..] {
+            "constant" => {
+                self.constants(list.unwrap_or_default());
+                return Ok(StmtOp::Nop);
+            }
+            "strict" | "warnings" | "vars" | "lib" | "parent" | "base" | "overload" | "utf8" | "bytes" | "integer"
+            | "feature" | "diagnostics" | "locale" | "subs" | "bigint" | "bignum" | "open" | "sort" | "less"
+            | "if" | "mro" | "re" | "encoding" | "experimental" | "charnames" | "fields" => {
+                self.pragma(&module, no, list.as_deref());
+                return Ok(StmtOp::Nop);
+            }
+            _ => {}
+        }
+        if no {
+            return Ok(StmtOp::Nop);
+        }
+        let file = module.replace("::", "/") + ".pm";
+        if let Err(e) = self.load_module(&module, &file, list.as_deref()) {
+            let mut text = e.to_vec();
+            text.extend_from_slice(
+                format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line()).as_bytes(),
+            );
+            return Err(Box::new(super::ParseError(text)));
+        }
+        Ok(StmtOp::Nop)
+    }
+
+    /// Load a module and import its functions.
+    fn load_module(&mut self, module: &str, file: &str, list: Option<&[Sv]>) -> std::result::Result<(), PStr> {
+        let position = format!(" at {} line {}.\n", self.file, self.line());
+        if !crate::perl::modules::is_known(module) {
+            // it may be a file written in Perl
+            let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(file))]);
+            let line = self.line();
+            let block = Block { stmts: vec![Stmt { line, op: StmtOp::Expr(require) }] };
+            let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
+            let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
+            match &mut self.run_early {
+                Some(run) => run(&sub)?,
+                None => return Err(crate::perl::modules::not_found(file, &position)),
+            };
+        }
+        crate::perl::modules::import(module, &self.package, list).map_err(|e| [&e[..], position.as_bytes()].concat().into())
+    }
+
+    /// `use constant NAME => ...` and `use constant { ... }`
+    fn constants(&mut self, mut values: Vec<Sv>) {
+        let define = |p: &Self, name: &[u8], values: Vec<Sv>| {
+            let g = symtab::glob(&p.qualify(name));
+            g.set_code(Some(CodeRef::Perl(PerlSub::constant(g.name.clone(), values))));
+        };
+        if let Some(h) = values.first().and_then(Sv::as_hash) {
+            for (name, v) in h.iter() {
+                define(self, name, vec![v.clone()]);
+            }
+        } else if !values.is_empty() {
+            let name = values.remove(0).to_pstr();
+            define(self, &name, values);
+        }
+    }
+
+    /// Modules that change how code is parsed.
+    fn pragma(&mut self, module: &str, no: bool, list: Option<&[Sv]>) {
+        let all = list.is_none();
+        let list = list.unwrap_or(&[]);
+        match module {
+            "strict" => {
+                let has = |k: &str| all || list.iter().any(|v| v.str_eq(k));
+                if has("refs") {
+                    self.strict.refs = !no;
+                }
+                if has("vars") {
+                    self.strict.vars = !no;
+                }
+                if has("subs") {
+                    self.strict.subs = !no;
+                }
+            }
+            "warnings" => self.warn = !no,
+            "vars" => {
+                for v in list {
+                    let v = v.to_pstr();
+                    if let (Some(sigil), Some(name)) = (Sigil::of(v.first().copied()), v.get(1..)) {
+                        symtab::glob(&self.qualify(name)).declare(sigil);
+                    }
+                }
+            }
+            "lib" => {
+                let inc = symtab::glob(b"main::INC").array();
+                if no {
+                    inc.borrow_mut().retain(|d| !list.iter().any(|v| v.str_eq(d.to_pstr())));
+                } else {
+                    inc.borrow_mut().splice(0..0, list.iter().cloned());
+                }
+            }
+            "parent" | "base" => {
+                let isa = symtab::glob(&self.qualify(b"ISA")).array();
+                let classes = list.iter().filter(|v| !v.str_eq("-norequire")).cloned();
+                isa.borrow_mut().extend(classes);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The value of an expression that doesn't have to be evaluated.
+fn constant(e: &Expr, out: &mut Vec<Sv>) -> bool {
+    match e {
+        Expr::Const(v) => out.push(v.clone()),
+        Expr::List(l) => return l.iter().all(|x| constant(x, out)),
+        Expr::AnonHash(l) => {
+            let mut items = Vec::new();
+            if !l.iter().all(|x| constant(x, &mut items)) {
+                return false;
+            }
+            let pairs = items.chunks(2).map(|p| (p[0].to_pstr(), p.get(1).cloned().unwrap_or_default()));
+            out.push(Sv::hash(pairs.collect()));
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// `while (...)`: reading a line or a directory entry is true as long as there is one.
+fn loop_condition(e: Expr, until: bool) -> Expr {
+    let e = match scalar(e) {
+        e @ (Expr::ReadLine(_) | Expr::Func(Func::Readdir | Func::Each | Func::Shift | Func::Glob, _))
+            if !matches!(e, Expr::Func(Func::Shift | Func::Each, _)) =>
+        {
+            defined(Expr::Assign(Box::new((Expr::Topic, e))))
+        }
+        Expr::Assign(b) if matches!(b.1, Expr::ReadLine(_) | Expr::Func(Func::Readdir | Func::Glob, _)) => {
+            defined(Expr::Assign(b))
+        }
+        e => e,
+    };
+    if until { Expr::Unary(UnOp::Not, Box::new(e)) } else { e }
+}
+
+fn defined(e: Expr) -> Expr {
+    Expr::Func(Func::Defined, vec![e])
+}

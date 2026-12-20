@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Package variables and subroutines.
+//!
+//! The variables of ExifTool's modules are found here by their Perl names, although their
+//! values come from the static data. Changes last as long as the thread.
+
+use super::io::FileHandle;
+use super::{ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use crate::data::Node;
+use crate::engine::{registry, table};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+/// The variables, the subroutine and the file handle with one name (Perl calls this a
+/// "typeglob").
+///
+/// The name is complete but has no sigil: "Image::ExifTool::foo". Lexical variables that
+/// belong to a file of ExifTool are treated as package variables with names like "Canon.pm/foo".
+pub struct Glob {
+    pub name: PStr,
+    scalar: RefCell<Option<ScalarRef>>,
+    array: RefCell<Option<ArrayRef>>,
+    hash: RefCell<Option<Sv>>,
+    code: RefCell<Option<CodeRef>>,
+    io: RefCell<Option<Rc<FileHandle>>>,
+    /// Variables that may be used without a package name although `use strict` is in
+    /// effect, by their [`Sigil`].
+    declared: Cell<u8>,
+}
+
+/// Kind of a variable.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sigil {
+    Scalar = 1,
+    Array = 2,
+    Hash = 4,
+}
+
+impl Sigil {
+    /// The kind of variable for a character.
+    pub fn of(c: Option<u8>) -> Option<Sigil> {
+        match c {
+            Some(b'$') => Some(Sigil::Scalar),
+            Some(b'@') => Some(Sigil::Array),
+            Some(b'%') => Some(Sigil::Hash),
+            _ => None,
+        }
+    }
+
+    pub fn char(self) -> char {
+        match self {
+            Sigil::Scalar => '$',
+            Sigil::Array => '@',
+            Sigil::Hash => '%',
+        }
+    }
+
+    /// The name of a variable in the static data.
+    fn root_name(self, name: &str) -> String {
+        match self {
+            Sigil::Hash => name.to_string(),
+            _ => format!("{}{name}", self.char()),
+        }
+    }
+}
+
+impl Glob {
+    fn new(name: PStr) -> Glob {
+        Glob {
+            name,
+            scalar: RefCell::default(),
+            array: RefCell::default(),
+            hash: RefCell::default(),
+            code: RefCell::default(),
+            io: RefCell::default(),
+            declared: Cell::new(0),
+        }
+    }
+
+    /// Static data for the variable.
+    fn data(&self, sigil: Sigil) -> Option<Node> {
+        Node::root(&sigil.root_name(std::str::from_utf8(&self.name).ok()?))
+    }
+
+    /// `\$x`
+    pub fn scalar(&self) -> ScalarRef {
+        if let Some(s) = &*self.scalar.borrow() {
+            return s.clone();
+        }
+        let v = self.data(Sigil::Scalar).map_or(Sv::Undef, Node::to_sv);
+        let s = Rc::new(RefCell::new(v));
+        *self.scalar.borrow_mut() = Some(s.clone());
+        s
+    }
+
+    /// Value of `$x`.
+    pub fn get(&self) -> Sv {
+        if let Some(s) = &*self.scalar.borrow() {
+            return s.borrow().clone();
+        }
+        self.scalar().borrow().clone()
+    }
+
+    /// `$x = $val`
+    pub fn set(&self, v: impl Into<Sv>) {
+        *self.scalar().borrow_mut() = v.into();
+    }
+
+    /// `\@x`
+    pub fn array(&self) -> ArrayRef {
+        if let Some(a) = &*self.array.borrow() {
+            return a.clone();
+        }
+        let a = match self.data(Sigil::Array).map(Node::to_sv) {
+            Some(Sv::Array(a)) => a,
+            _ => ArrayRef::default(),
+        };
+        *self.array.borrow_mut() = Some(a.clone());
+        a
+    }
+
+    /// `\%x`: a hash or a tag table.
+    pub fn hash(&self) -> Sv {
+        if let Some(h) = &*self.hash.borrow() {
+            return h.clone();
+        }
+        let h = match self.data(Sigil::Hash) {
+            Some(n) => {
+                let name = self.name.to_text();
+                match if is_table(&name) { table::raw_table(&name) } else { None } {
+                    Some(t) => Sv::Table(t),
+                    None => n.to_sv(),
+                }
+            }
+            None => Sv::hash(Hv::new()),
+        };
+        *self.hash.borrow_mut() = Some(h.clone());
+        h
+    }
+
+    /// The hash, if Perl code has used it.
+    pub fn used_hash(&self) -> Option<Sv> {
+        self.hash.borrow().clone()
+    }
+
+    /// `\&x`. Subroutines of ExifTool can be used without their package in packages below it, as
+    /// if they had all been imported.
+    pub fn code(&self) -> CodeRef {
+        if let Some(c) = &*self.code.borrow() {
+            return c.clone();
+        }
+        let name = self.name.to_text();
+        if let Some(d) = registry::find_sub(&name) {
+            return CodeRef::Native(d);
+        }
+        if let Some(i) = name.rfind("::").filter(|_| name.starts_with("Image::ExifTool::")) {
+            let imported = format!("Image::ExifTool{}", &name[i..]);
+            if let Some(d) = registry::find_sub(&imported) {
+                return CodeRef::Native(d);
+            }
+        }
+        CodeRef::Missing(self.name.clone())
+    }
+
+    /// The subroutine, if it was defined by Perl code.
+    pub fn own_code(&self) -> Option<CodeRef> {
+        self.code.borrow().clone()
+    }
+
+    pub fn set_code(&self, c: Option<CodeRef>) {
+        *self.code.borrow_mut() = c;
+    }
+
+    pub fn io(&self) -> Option<Rc<FileHandle>> {
+        self.io.borrow().clone()
+    }
+
+    pub fn set_io(&self, io: Option<Rc<FileHandle>>) {
+        *self.io.borrow_mut() = io;
+    }
+
+    /// Replace the scalar, returning the old one. `None` stands for a new variable.
+    pub fn swap_scalar(&self, new: Option<ScalarRef>) -> Option<ScalarRef> {
+        self.scalar.replace(new)
+    }
+
+    pub fn swap_array(&self, new: Option<ArrayRef>) -> Option<ArrayRef> {
+        self.array.replace(new)
+    }
+
+    pub fn swap_hash(&self, new: Option<Sv>) -> Option<Sv> {
+        self.hash.replace(new)
+    }
+
+    pub fn swap_code(&self, new: Option<CodeRef>) -> Option<CodeRef> {
+        self.code.replace(new)
+    }
+
+    pub fn swap_io(&self, new: Option<Rc<FileHandle>>) -> Option<Rc<FileHandle>> {
+        self.io.replace(new)
+    }
+
+    /// Move everything into a new entry (`local *x`).
+    pub fn take(&self) -> Glob {
+        let old = Glob::new(self.name.clone());
+        old.take_from(self);
+        old
+    }
+
+    /// Replace everything by what another entry has, which is empty afterwards.
+    pub fn take_from(&self, other: &Glob) {
+        self.scalar.replace(other.scalar.take());
+        self.array.replace(other.array.take());
+        self.hash.replace(other.hash.take());
+        self.code.replace(other.code.take());
+        self.io.replace(other.io.take());
+    }
+
+    /// `*x = *y`: use the variables of another entry.
+    pub fn alias(&self, other: &Glob) {
+        *self.scalar.borrow_mut() = Some(other.scalar());
+        *self.array.borrow_mut() = Some(other.array());
+        *self.hash.borrow_mut() = Some(other.hash());
+        *self.code.borrow_mut() = other.own_code();
+        *self.io.borrow_mut() = other.io();
+    }
+
+    /// Allow the use of a variable without its package name (`use vars`).
+    pub fn declare(&self, sigil: Sigil) {
+        self.declared.set(self.declared.get() | sigil as u8);
+    }
+
+    /// May the variable be used without a package name if `use strict` is in effect?
+    pub fn is_declared(&self, sigil: Sigil) -> bool {
+        self.declared.get() & sigil as u8 != 0 || self.data(sigil).is_some()
+    }
+}
+
+/// Is this the name of one of ExifTool's tag tables?
+fn is_table(name: &str) -> bool {
+    static TABLES: OnceLock<FxHashSet<&'static str>> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let all = crate::pdata!("module/tables");
+        all.iter().flat_map(|(_, l)| l.items().map(Node::text)).collect()
+    });
+    tables.contains(name)
+}
+
+struct SymTab {
+    globs: RefCell<FxHashMap<PStr, Rc<Glob>>>,
+    topic: Rc<Glob>,
+    /// `$^W`: are warnings enabled?
+    warnings: Cell<bool>,
+}
+
+thread_local! {
+    static SYMTAB: SymTab = SymTab::new();
+}
+
+impl SymTab {
+    fn new() -> SymTab {
+        let topic = Rc::new(Glob::new("main::_".into()));
+        let mut globs = FxHashMap::default();
+        globs.insert(topic.name.clone(), topic.clone());
+        let mut add = |name: &str| {
+            let g = Rc::new(Glob::new(PStr::from(name)));
+            globs.insert(g.name.clone(), g.clone());
+            g
+        };
+        add("main::\"").set(" ");
+        add("main::;").set("\x1c");
+        add("main::/").set("\n");
+        add("main::0").set("exiftool");
+        add("main::$").set(i64::from(std::process::id()));
+        add("main::|").set(0);
+        add("main::@").set("");
+        add("main::^O").set(os_name());
+        add("main::^T").set(super::time::now() as i64);
+        add("main::]").set("5.034001");
+        add("main::^X").set("perl");
+        let env = std::env::vars_os().map(|(k, v)| {
+            (PStr::from(k.as_encoded_bytes()), Sv::from(v.as_encoded_bytes()))
+        });
+        *add("main::ENV").hash.borrow_mut() = Some(Sv::hash(env.collect()));
+        SymTab { globs: RefCell::new(globs), topic, warnings: Cell::new(true) }
+    }
+}
+
+/// `$^O`
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "MSWin32",
+        other => other,
+    }
+}
+
+/// Entry for a name, which is created if it doesn't exist.
+pub fn glob(name: &[u8]) -> Rc<Glob> {
+    SYMTAB.with(|s| {
+        if let Some(g) = s.globs.borrow().get(name) {
+            return g.clone();
+        }
+        let g = Rc::new(Glob::new(name.into()));
+        s.globs.borrow_mut().insert(g.name.clone(), g.clone());
+        g
+    })
+}
+
+/// Entry for a name if it exists.
+pub fn find(name: &[u8]) -> Option<Rc<Glob>> {
+    SYMTAB.with(|s| s.globs.borrow().get(name).cloned())
+}
+
+/// A new entry without a name, for `open(my $fh, ...)`.
+pub fn anonymous() -> Rc<Glob> {
+    Rc::new(Glob::new("main::$fh".into()))
+}
+
+/// Entry for `$_`.
+pub fn topic() -> Rc<Glob> {
+    SYMTAB.with(|s| s.topic.clone())
+}
+
+/// Value of `$^W`: are warnings enabled that aren't on by default? The `exiftool` script
+/// enables them, and this has an effect on conditions and conversions, so this is the default.
+pub fn warnings_enabled() -> bool {
+    SYMTAB.with(|s| s.warnings.get())
+}
+
+/// `$^W = $on`. Returns the old value.
+pub fn enable_warnings(on: bool) -> bool {
+    SYMTAB.with(|s| s.warnings.replace(on))
+}
+
+/// Names of the variables and subroutines in a package.
+pub fn package_symbols(package: &str) -> Vec<PStr> {
+    let prefix = format!("{package}::");
+    SYMTAB.with(|s| {
+        let globs = s.globs.borrow();
+        let names = globs.keys().filter_map(|k| k.strip_prefix(prefix.as_bytes()));
+        names.filter(|n| !n.windows(2).any(|w| w == b"::")).map(PStr::from).collect()
+    })
+}

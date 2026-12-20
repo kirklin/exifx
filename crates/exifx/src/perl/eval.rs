@@ -1,32 +1,157 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Interpreter for the Perl expressions in tag tables, on the command line (`-if`,
 //! `-p`, `-api Filter`...) and in configuration files.
+//!
+//! This is the interface for native code. The parser is in [`super::parser`], and the
+//! evaluation in [`super::interp`].
 
-use super::{HashRef, Hv, PStr, Sv};
+use super::ast::{Body, Expr, Stmt, StmtOp};
+use super::interp::{error_text, Interp, Out, Want};
+use super::parser::{self, FreeVar, Source, Strict};
+use super::symtab::{self, Sigil};
+use super::{CodeRef, HashRef, Hv, PStr, Sv};
 use crate::engine::ExifTool;
+use crate::pdata;
+use rustc_hash::FxHashMap;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Compiled code.
 pub struct Program {
     pub src: PStr,
+    body: Rc<Body>,
+    /// Variables that aren't declared by the code itself.
+    free: Vec<FreeVar>,
+    /// The code evaluates strings, which may use any variable.
+    evals: bool,
+    /// Warnings about the code, which Perl gives each time it is evaluated.
+    warnings: Vec<PStr>,
+    /// The variables of the last run, to avoid allocating them each time.
+    pad: Cell<Vec<Sv>>,
 }
 
 /// A subroutine defined by Perl source.
 pub struct PerlSub {
     name: String,
+    state: RefCell<State>,
+}
+
+enum State {
+    /// Source from the static data that hasn't been needed yet: "File.pm:sub { ... }"
+    Source(&'static [u8]),
+    /// The source has an error.
+    Failed(PStr),
+    /// The code, and the variables of the surrounding code that it uses.
+    Body(Rc<Body>, Rc<Vec<Sv>>),
+    /// Declared but not defined, with its prototype.
+    Forward(Option<PStr>),
+    /// `use constant`
+    Constant(Vec<Sv>),
+}
+
+/// What is run when a subroutine is called.
+pub(super) enum SubCode {
+    Body(Rc<Body>, Rc<Vec<Sv>>),
+    Constant(Vec<Sv>),
+    Missing,
 }
 
 impl PerlSub {
+    fn with_state(name: String, state: State) -> Rc<PerlSub> {
+        Rc::new(PerlSub { name, state: RefCell::new(state) })
+    }
+
     /// Anonymous subroutine from the static data: "File.pm:sub { ... }". Names are
     /// looked up in the package of the file, and among its lexical variables.
     pub fn from_source(src: &'static [u8]) -> Rc<PerlSub> {
-        let _ = src;
-        Rc::new(PerlSub { name: String::new() }) // TODO(port)
+        thread_local! {
+            // (the same reference is needed each time, and the code is compiled only once)
+            static SUBS: RefCell<FxHashMap<usize, Rc<PerlSub>>> = RefCell::default();
+        }
+        SUBS.with_borrow_mut(|subs| {
+            let new = || PerlSub::with_state(String::new(), State::Source(src));
+            subs.entry(src.as_ptr() as usize).or_insert_with(new).clone()
+        })
+    }
+
+    /// A subroutine with its code and the variables that it has captured.
+    pub(super) fn new(name: PStr, body: Rc<Body>, captured: Vec<Sv>) -> Rc<PerlSub> {
+        PerlSub::with_state(name.to_text().into_owned(), State::Body(body, Rc::new(captured)))
+    }
+
+    /// A subroutine that is only declared: `sub foo($$);`
+    pub(super) fn forward(name: &PStr, proto: Option<PStr>) -> Rc<PerlSub> {
+        PerlSub::with_state(name.to_text().into_owned(), State::Forward(proto))
+    }
+
+    /// A constant.
+    pub(super) fn constant(name: PStr, values: Vec<Sv>) -> Rc<PerlSub> {
+        PerlSub::with_state(name.to_text().into_owned(), State::Constant(values))
     }
 
     /// Full name, or "" if it has none.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The code to be run, which is compiled now if necessary.
+    pub(super) fn code(&self) -> Result<SubCode, PStr> {
+        let src = match &*self.state.borrow() {
+            State::Source(src) => *src,
+            State::Failed(e) => return Err(e.clone()),
+            State::Body(b, c) => return Ok(SubCode::Body(b.clone(), c.clone())),
+            State::Constant(l) => return Ok(SubCode::Constant(l.clone())),
+            State::Forward(_) => return Ok(SubCode::Missing),
+        };
+        let compiled = compile_module_sub(src);
+        let mut state = self.state.borrow_mut();
+        match compiled {
+            Ok(body) => {
+                *state = State::Body(body.clone(), Rc::default());
+                Ok(SubCode::Body(body, Rc::default()))
+            }
+            Err(e) => {
+                *state = State::Failed(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// The prototype, which has an effect on how calls are parsed.
+    pub(super) fn prototype(&self) -> Option<PStr> {
+        match &*self.state.borrow() {
+            State::Body(b, _) => b.proto.clone(),
+            State::Forward(p) => p.clone(),
+            State::Constant(_) => Some(PStr::EMPTY),
+            _ => None,
+        }
+    }
+
+    /// The package in which the subroutine was defined.
+    pub(super) fn package(&self) -> Rc<str> {
+        match self.code() {
+            Ok(SubCode::Body(b, _)) => b.package.clone(),
+            _ => "main".into(),
+        }
+    }
+}
+
+/// Compile a subroutine of an ExifTool module: "File.pm:sub { ... }".
+fn compile_module_sub(src: &'static [u8]) -> Result<Rc<Body>, PStr> {
+    let split = src.iter().position(|&c| c == b':').unwrap_or(0);
+    let module = String::from_utf8_lossy(&src[..split]);
+    let package = pdata!("module/package").lookup(&*module).map_or("Image::ExifTool", |n| n.text());
+    let source = Source {
+        src: PStr::from_static(&src[(split + 1).min(src.len())..]),
+        file: format!("Image/ExifTool/{module}").into(),
+        package: package.into(),
+        strict: Strict::ALL,
+        run_early: None,
+    };
+    let parsed = source.parse_module_sub(&module)?;
+    match &parsed.body.block.stmts[..] {
+        [Stmt { op: StmtOp::Expr(Expr::AnonSub(b)), .. }] => Ok(b.clone()),
+        _ => Err("This isn't a subroutine\n".into()),
     }
 }
 
@@ -103,55 +228,319 @@ impl Vars {
             None => self.hashes.push((name, h)),
         }
     }
+
+    /// Take the value of a variable: a scalar as it is, and a list or hash as a reference.
+    fn take(&mut self, sigil: Sigil, name: &PStr) -> Option<(Sv, Origin)> {
+        match sigil {
+            Sigil::Scalar => {
+                let i = self.scalars.iter().position(|(k, _)| name == *k)?;
+                Some((std::mem::take(&mut self.scalars[i].1), Origin::Scalar(i)))
+            }
+            Sigil::Array => {
+                let i = self.lists.iter().position(|(k, _)| name == *k)?;
+                Some((Sv::list(std::mem::take(&mut self.lists[i].1)), Origin::List(i)))
+            }
+            Sigil::Hash => {
+                let (_, h) = self.hashes.iter().find(|(k, _)| name == *k)?;
+                Some((Sv::Hash(h.clone()), Origin::None))
+            }
+        }
+    }
+
+    /// Get the values of the variables back from the pad.
+    fn put_back(&mut self, prog: &Program, pad: &[Sv], origins: &[Origin]) {
+        for (f, o) in prog.free.iter().zip(origins) {
+            let v = pad.get(f.slot as usize);
+            match (o, v) {
+                (Origin::Scalar(i), Some(v)) => self.scalars[*i].1 = take_value(v),
+                (Origin::List(i), Some(Sv::Array(a))) => {
+                    let list = if Rc::strong_count(a) == 1 { a.take() } else { a.borrow().clone() };
+                    self.lists[*i].1 = list;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// All variables, for strings that are evaluated by the code.
+    fn all(&mut self, prog: &Program, pad: &[Sv]) -> Vec<(Sigil, &'static str, Sv)> {
+        let slot = |sigil, name: &str| {
+            let f = prog.free.iter().find(|f| f.sigil == sigil && f.name == *name)?;
+            pad.get(f.slot as usize).cloned()
+        };
+        let mut list = Vec::new();
+        for (k, v) in &mut self.scalars {
+            let v = slot(Sigil::Scalar, k).unwrap_or_else(|| Sv::new_ref(std::mem::take(v)));
+            list.push((Sigil::Scalar, *k, v));
+        }
+        if !self.scalars.iter().any(|(k, _)| *k == "self") {
+            list.push((Sigil::Scalar, "self", Sv::new_ref(Sv::Et)));
+        }
+        for (k, v) in &mut self.lists {
+            let v = slot(Sigil::Array, k).unwrap_or_else(|| Sv::list(std::mem::take(v)));
+            list.push((Sigil::Array, *k, v));
+        }
+        list.extend(self.hashes.iter().map(|(k, h)| (Sigil::Hash, *k, Sv::Hash(h.clone()))));
+        list
+    }
+}
+
+/// Number of the next string to be evaluated, for messages: "(eval 12)"
+pub(super) fn next_eval() -> u32 {
+    thread_local!(static COUNT: Cell<u32> = const { Cell::new(0) });
+    COUNT.set(COUNT.get() + 1);
+    COUNT.get()
 }
 
 /// Compile the source of an expression.
 pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
-    Ok(Rc::new(Program { src: src.into() })) // TODO(port)
+    // (code that has to run at once is rare in expressions)
+    let mut run = |s: &Rc<PerlSub>| {
+        let mut et = ExifTool::new();
+        Interp::new(&mut et, None, Want::List).run_early(s)
+    };
+    let source = Source {
+        src: src.into(),
+        file: format!("(eval {})", next_eval()).into(),
+        package: "Image::ExifTool".into(),
+        strict: Strict::ALL,
+        run_early: Some(&mut run),
+    };
+    let parsed = source.parse_expression()?;
+    Ok(Rc::new(Program {
+        src: src.into(),
+        body: parsed.body,
+        free: parsed.free,
+        evals: parsed.evals,
+        warnings: parsed.warnings,
+        pad: Cell::default(),
+    }))
 }
 
 /// Same as [`compile`], keeping compiled code for later calls.
 pub fn compile_cached(src: &PStr) -> Result<Rc<Program>, PStr> {
-    compile(src) // TODO(port)
+    type Cache = FxHashMap<PStr, Result<Rc<Program>, PStr>>;
+    thread_local!(static CACHE: RefCell<Cache> = RefCell::default());
+    if let Some(p) = CACHE.with_borrow(|c| c.get(src).cloned()) {
+        return p;
+    }
+    let p = compile(src);
+    CACHE.with_borrow_mut(|c| {
+        // (users may generate expressions)
+        if c.len() > 20_000 {
+            c.clear();
+        }
+        c.insert(src.clone(), p.clone());
+    });
+    p
+}
+
+/// Where the value of a variable came from.
+enum Origin {
+    Scalar(usize),
+    List(usize),
+    None,
+}
+
+/// Variables of ExifTool.pm that can be used in expressions without the name of their package
+/// (`use vars`).
+const DECLARED: &[(Sigil, &str)] = &[
+    (Sigil::Scalar, "VERSION RELEASE AUTOLOAD exifAPP1hdr xmpAPP1hdr xmpExtAPP1hdr psAPP13hdr psAPP13old evalWarning \
+        defaultLang swapBytes swapWords currentByteOrder testLen exeDir advFmtSelf configFile noConfig"),
+    (Sigil::Array, "ISA EXPORT_OK fileTypes tableOrder loadAllTables langs configFiles"),
+    (Sigil::Hash, "EXPORT_TAGS allTables UserDefined noWriteFile magicNumber langName charsetName mimeType unpackStd \
+        jpegMarker specialTags fileTypeLookup static_vars"),
+];
+
+/// A variable that expressions can use although nobody has set it: those of ExifTool.pm.
+pub(super) fn known_variable(sigil: Sigil, name: &[u8]) -> Option<Sv> {
+    let text = std::str::from_utf8(name).ok()?;
+    let lexical = symtab::glob(format!("ExifTool.pm/{text}").as_bytes());
+    let g = if lexical.is_declared(sigil) {
+        lexical
+    } else {
+        let g = symtab::glob(format!("Image::ExifTool::{text}").as_bytes());
+        let known = DECLARED.iter().any(|(s, l)| *s == sigil && l.split_whitespace().any(|n| n == text));
+        if !known && !g.is_declared(sigil) {
+            return None;
+        }
+        g
+    };
+    Some(match sigil {
+        Sigil::Scalar => Sv::Ref(g.scalar()),
+        Sigil::Array => Sv::Array(g.array()),
+        Sigil::Hash => g.hash(),
+    })
+}
+
+/// Take a value out of a variable that isn't needed any more.
+fn take_value(v: &Sv) -> Sv {
+    match v {
+        Sv::Ref(c) if Rc::strong_count(c) == 1 => std::mem::take(&mut *c.borrow_mut()),
+        Sv::Ref(c) => c.borrow().clone(),
+        _ => Sv::Undef,
+    }
+}
+
+fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> Result<Out, PStr> {
+    let mut pad = prog.pad.take();
+    pad.resize(prog.body.slots, Sv::Undef);
+    // give the variables their values
+    let mut origins = Vec::with_capacity(prog.free.len());
+    for f in &prog.free {
+        let slot = f.slot as usize;
+        let (v, origin) = match vars.take(f.sigil, &f.name) {
+            Some((Sv::Undef, origin @ Origin::Scalar(_))) => (parser::new_variable(Sigil::Scalar), origin),
+            Some((v, origin @ Origin::Scalar(_))) => {
+                // use the variable of the last run again
+                match pad.get(slot) {
+                    Some(Sv::Ref(c)) if Rc::strong_count(c) == 1 => {
+                        *c.borrow_mut() = v;
+                        origins.push(origin);
+                        continue;
+                    }
+                    _ => (Sv::new_ref(v), origin),
+                }
+            }
+            Some(found) => found,
+            None if f.sigil == Sigil::Scalar && matches!(&f.name[..], b"self" | b"et") => (Sv::new_ref(Sv::Et), Origin::None),
+            None => match known_variable(f.sigil, &f.name) {
+                Some(v) => (v, Origin::None),
+                None => {
+                    vars.put_back(prog, &pad, &origins);
+                    return Err(parser::undeclared_message(f.sigil, &f.name, &prog.body.file, f.line).into());
+                }
+            },
+        };
+        if let Some(p) = pad.get_mut(slot) {
+            *p = v;
+        }
+        origins.push(origin);
+    }
+    // `$_`
+    let topic = vars.scalars.iter().position(|(k, _)| *k == "_").map(|i| {
+        let cell = Rc::new(RefCell::new(std::mem::take(&mut vars.scalars[i].1)));
+        (i, symtab::topic().swap_scalar(Some(cell)))
+    });
+    let mut p = Interp::new(et, Some(&prog.body), want);
+    p.frame.pad = pad;
+    if prog.evals {
+        p.given = vars.all(prog, &p.frame.pad);
+    }
+    let mut r = Ok(());
+    for w in &prog.warnings {
+        if r.is_ok() && p.warnings_enabled() {
+            r = p.issue_warning(w.clone());
+        }
+    }
+    let r = r.and_then(|()| p.run_body(&prog.body));
+    let r = r.map_err(|c| {
+        let c = p.died(c);
+        error_text(*c)
+    });
+    let given = std::mem::take(&mut p.given);
+    let mut pad = std::mem::take(&mut p.frame.pad);
+    drop(p);
+    // the caller may want to know the new values
+    if let Some((i, old)) = topic {
+        if let Some(c) = symtab::topic().swap_scalar(old) {
+            vars.scalars[i].1 = take_value(&Sv::Ref(c));
+        }
+    }
+    vars.put_back(prog, &pad, &origins);
+    for (sigil, name, v) in given {
+        match (sigil, v) {
+            (Sigil::Scalar, v @ Sv::Ref(_)) => {
+                if !prog.free.iter().any(|f| f.sigil == sigil && f.name == *name) {
+                    vars.set(name, take_value(&v));
+                }
+            }
+            (Sigil::Array, Sv::Array(a)) => {
+                if !prog.free.iter().any(|f| f.sigil == sigil && f.name == *name) {
+                    vars.set_list(name, a.take());
+                }
+            }
+            _ => {}
+        }
+    }
+    // keep the variables for the next time, but not their values
+    for v in &mut pad {
+        match v {
+            Sv::Ref(c) if Rc::strong_count(c) == 1 => drop(c.take()),
+            Sv::Array(a) if Rc::strong_count(a) == 1 => a.borrow_mut().clear(),
+            v => *v = Sv::Undef,
+        }
+    }
+    prog.pad.set(pad);
+    r
 }
 
 /// Run code in scalar context. An error (`die`) is returned as `Err`.
 pub fn run(et: &mut ExifTool, prog: &Program, vars: &mut Vars) -> Result<Sv, PStr> {
-    let _ = (et, prog, vars);
-    Ok(Sv::Undef) // TODO(port)
+    evaluate(et, prog, vars, Want::Scalar).map(Out::into_scalar)
 }
 
 /// Run code in list context.
 pub fn run_list(et: &mut ExifTool, prog: &Program, vars: &mut Vars) -> Result<Vec<Sv>, PStr> {
-    run(et, prog, vars).map(|v| vec![v]) // TODO(port)
+    evaluate(et, prog, vars, Want::List).map(Out::into_list)
+}
+
+fn call(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv], want: Want) -> Result<Out, PStr> {
+    let array = Rc::new(RefCell::new(args.to_vec()));
+    let mut p = Interp::new(et, None, want);
+    let (out, shifted) = match p.call_with(&CodeRef::Perl(sub.clone()), array.clone(), want) {
+        Ok(r) => r,
+        Err(c) => {
+            let c = p.died(c);
+            return Err(error_text(*c));
+        }
+    };
+    if let Some(shifted) = shifted {
+        for (old, new) in args.iter_mut().skip(shifted).zip(array.borrow().iter()) {
+            if !super::interp::same(old, new) {
+                *old = new.clone();
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Call a subroutine in scalar context. Changes to the elements of `@_` are visible to
 /// the caller.
 pub fn call_sub(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> Result<Sv, PStr> {
-    let _ = (et, sub, args);
-    Ok(Sv::Undef) // TODO(port)
+    call(et, sub, args, Want::Scalar).map(Out::into_scalar)
 }
 
 /// Call a subroutine in list context.
 pub fn call_sub_list(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
-    call_sub(et, sub, args).map(|v| vec![v]) // TODO(port)
+    call(et, sub, args, Want::List).map(Out::into_list)
 }
 
-/// Run a configuration file. Its package variables and subroutines remain defined.
+/// Run a configuration file. Its package variables and subroutines remain defined. The code is
+/// in the package `Image::ExifTool` until it says something else.
 pub fn run_file(et: &mut ExifTool, name: &str, src: &[u8]) -> Result<Sv, PStr> {
-    let _ = (et, name, src);
-    Ok(Sv::Undef) // TODO(port)
+    let body = Rc::new(Body::empty(name.into(), "Image::ExifTool".into()));
+    let mut p = Interp::new(et, Some(&body), Want::Scalar);
+    match p.run_source(src.into(), name, Want::Scalar) {
+        Ok(out) => Ok(out.into_scalar()),
+        Err(c) => {
+            let c = p.died(c);
+            Err(error_text(*c))
+        }
+    }
 }
 
 /// A package hash assigned by Perl code, by its full name.
 pub fn package_hash(name: &str) -> Option<Sv> {
-    let _ = name;
-    None // TODO(port)
+    let h = symtab::find(name.as_bytes())?.used_hash()?;
+    let empty = h.as_hash().is_some_and(|h| h.is_empty());
+    (!empty).then_some(h)
 }
 
 /// A named subroutine defined by Perl code, by its full name.
 pub fn find_perl_sub(name: &str) -> Option<Rc<PerlSub>> {
-    let _ = name;
-    None // TODO(port)
+    match symtab::find(name.as_bytes())?.own_code()? {
+        CodeRef::Perl(s) if !matches!(&*s.state.borrow(), State::Forward(_)) => Some(s.clone()),
+        _ => None,
+    }
 }

@@ -1,2 +1,668 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Syntax tree of the Perl subset understood by [`super::eval`].
+//! Syntax tree of Perl code.
+//!
+//! Variables are resolved while the code is parsed: a lexical variable is the number of a
+//! slot in the pad of its subroutine, and a package variable is a direct reference to its
+//! entry in the symbol table.
+
+use super::regex::Regex;
+use super::symtab::Glob;
+use super::{PStr, Sv};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+/// Index of a lexical variable in the pad of its subroutine.
+pub type Slot = u32;
+
+/// The code of a file, a string or a subroutine.
+pub struct Body {
+    pub block: Block,
+    /// Size of the pad.
+    pub slots: usize,
+    /// Name of the variable in each slot, with its sigil, for messages.
+    pub names: Vec<PStr>,
+    /// Variables of the enclosing code that are used here: (slot there, slot here).
+    pub captures: Vec<(Slot, Slot)>,
+    /// Variables that existed before the code was run, because subroutines defined in it
+    /// refer to them. They are used the first time the code runs.
+    pub early: RefCell<Vec<(Slot, Sv)>>,
+    /// `state` variables, which keep their values between calls.
+    pub statics: Vec<(Slot, Sv)>,
+    pub file: Rc<str>,
+    /// Package in which the code starts.
+    pub package: Rc<str>,
+    /// Name of the subroutine without package, or "__ANON__".
+    pub name: PStr,
+    /// Prototype of the subroutine.
+    pub proto: Option<PStr>,
+    /// `use strict 'refs'` is in effect.
+    pub strict: bool,
+    /// False if there is `no warnings`.
+    pub warn: bool,
+}
+
+impl Body {
+    /// Code that does nothing.
+    pub fn empty(file: Rc<str>, package: Rc<str>) -> Body {
+        Body {
+            block: Block::default(),
+            slots: 0,
+            names: Vec::new(),
+            captures: Vec::new(),
+            early: RefCell::default(),
+            statics: Vec::new(),
+            file,
+            package,
+            name: PStr::EMPTY,
+            proto: None,
+            strict: false,
+            warn: true,
+        }
+    }
+}
+
+/// Statements with their own scope.
+#[derive(Default)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+pub struct Stmt {
+    pub line: u32,
+    pub op: StmtOp,
+}
+
+pub enum StmtOp {
+    Expr(Expr),
+    If(Box<If>),
+    Loop(Box<Loop>),
+    Foreach(Box<Foreach>),
+    /// Block that isn't part of another statement: a loop that runs once.
+    Block(Box<Bare>),
+    /// Nothing to do at run time (`sub` and `package` declarations).
+    Nop,
+}
+
+pub struct If {
+    /// Conditions and blocks of `if` and `elsif`.
+    pub arms: Vec<(Expr, Block)>,
+    pub other: Option<Block>,
+}
+
+/// `while`, `until` and `for (;;)`
+pub struct Loop {
+    pub label: Option<PStr>,
+    pub init: Option<Expr>,
+    /// `None` is always true.
+    pub cond: Option<Expr>,
+    pub step: Option<Expr>,
+    pub body: Block,
+    pub cont: Option<Block>,
+    /// The body runs before the condition is tested (`do { } while`).
+    pub post: bool,
+}
+
+pub struct Foreach {
+    pub label: Option<PStr>,
+    pub var: LoopVar,
+    pub list: Expr,
+    pub body: Block,
+    pub cont: Option<Block>,
+}
+
+pub enum LoopVar {
+    Lex(Slot),
+    Pkg(Rc<Glob>),
+}
+
+pub struct Bare {
+    pub label: Option<PStr>,
+    pub body: Block,
+    pub cont: Option<Block>,
+}
+
+/// Something that denotes an array.
+pub enum Array {
+    /// `@x`
+    Lex(Slot),
+    /// `my @x`
+    My(Slot),
+    /// `@X::y`
+    Pkg(Rc<Glob>),
+    /// `@_`
+    Args,
+    /// `@$x`, or the array of `$x->[0]`. The flag is set for `use strict 'refs'`.
+    Deref(Box<Expr>, bool),
+    /// `@-` and `@+`
+    Starts,
+    Ends,
+}
+
+/// Something that denotes a hash.
+pub enum Hash {
+    /// `%x`
+    Lex(Slot),
+    /// `my %x`
+    My(Slot),
+    /// `%X::y`
+    Pkg(Rc<Glob>),
+    /// `%$x`, or the hash of `$x->{a}`. The flag is set for `use strict 'refs'`.
+    Deref(Box<Expr>, bool),
+    /// `%+`
+    Groups,
+}
+
+/// Variables with a special meaning that aren't ordinary package variables.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Special {
+    /// `$&`
+    Match,
+    /// `` $` ``
+    Before,
+    /// `$'`
+    After,
+    /// `$+`
+    LastGroup,
+    /// `$!`
+    Errno,
+}
+
+/// Operators with two operands that are always evaluated.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Concat,
+    Repeat,
+    Shl,
+    Shr,
+    BitAnd,
+    BitOr,
+    BitXor,
+    NumEq,
+    NumNe,
+    NumLt,
+    NumGt,
+    NumLe,
+    NumGe,
+    NumCmp,
+    StrEq,
+    StrNe,
+    StrLt,
+    StrGt,
+    StrLe,
+    StrGe,
+    StrCmp,
+    Xor,
+}
+
+impl BinOp {
+    /// Description of the operator in Perl's messages.
+    pub fn desc(self) -> &'static str {
+        match self {
+            BinOp::Add => "addition (+)",
+            BinOp::Sub => "subtraction (-)",
+            BinOp::Mul => "multiplication (*)",
+            BinOp::Div => "division (/)",
+            BinOp::Mod => "modulus (%)",
+            BinOp::Pow => "exponentiation (**)",
+            BinOp::Concat => "concatenation (.) or string",
+            BinOp::Repeat => "repeat (x)",
+            BinOp::Shl => "left bitshift (<<)",
+            BinOp::Shr => "right bitshift (>>)",
+            BinOp::BitAnd => "bitwise and (&)",
+            BinOp::BitOr => "bitwise or (|)",
+            BinOp::BitXor => "bitwise xor (^)",
+            BinOp::NumEq => "numeric eq (==)",
+            BinOp::NumNe => "numeric ne (!=)",
+            BinOp::NumLt => "numeric lt (<)",
+            BinOp::NumGt => "numeric gt (>)",
+            BinOp::NumLe => "numeric le (<=)",
+            BinOp::NumGe => "numeric ge (>=)",
+            BinOp::NumCmp => "numeric comparison (<=>)",
+            BinOp::StrEq => "string eq",
+            BinOp::StrNe => "string ne",
+            BinOp::StrLt => "string lt",
+            BinOp::StrGt => "string gt",
+            BinOp::StrLe => "string le",
+            BinOp::StrGe => "string ge",
+            BinOp::StrCmp => "string comparison (cmp)",
+            BinOp::Xor => "logical xor",
+        }
+    }
+}
+
+/// Operators that may not evaluate their second operand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Logic {
+    And,
+    Or,
+    /// `//`
+    Defined,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnOp {
+    Not,
+    Neg,
+    BitNot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IncDec {
+    PreInc,
+    PreDec,
+    PostInc,
+    PostDec,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Jump {
+    Next,
+    Last,
+    Redo,
+}
+
+pub enum Expr {
+    /// A number, or a string without variables.
+    Const(Sv),
+    /// `(a, b, c)`
+    List(Vec<Expr>),
+    /// A string with variables: the parts are joined.
+    Interp(Vec<Expr>),
+    /// An array in a string, joined with `$"`.
+    Join(Box<Expr>),
+
+    // ---- variables
+    /// `$x`
+    Lex(Slot),
+    /// `my $x`
+    My(Slot),
+    /// `state $x = ...`: the flag is set once it has been initialized.
+    State(Slot, Cell<bool>, Option<Box<Expr>>),
+    /// `$X::y`
+    Pkg(Rc<Glob>),
+    /// `$_`
+    Topic,
+    /// `$1`
+    Group(usize),
+    Special(Special),
+    /// `$$x`. The flag is set for `use strict 'refs'`.
+    Deref(Box<Expr>, bool),
+    /// `@x`
+    Array(Array),
+    /// `%x`
+    Hash(Hash),
+    /// `$#x`
+    LastIndex(Array),
+    /// `$x[i]`
+    Index(Box<(Array, Expr)>),
+    /// `$x{k}`
+    Key(Box<(Hash, Expr)>),
+    /// `@x[...]`
+    Slice(Box<(Array, Expr)>),
+    /// `@x{...}`
+    KeySlice(Box<(Hash, Expr)>),
+    /// `%x[...]`
+    IndexPairs(Box<(Array, Expr)>),
+    /// `%x{...}`
+    KeyPairs(Box<(Hash, Expr)>),
+    /// `(...)[...]`
+    ListSlice(Box<(Expr, Expr)>),
+    /// `*x`
+    Glob(Rc<Glob>),
+    /// `*$x`
+    GlobDeref(Box<Expr>),
+
+    // ---- references
+    /// `\x`
+    Ref(Box<Expr>),
+    /// `\&x`
+    CodeRef(Rc<Glob>),
+    /// `\&$x`
+    CodeDeref(Box<Expr>),
+    /// `[...]`
+    AnonArray(Vec<Expr>),
+    /// `{...}`
+    AnonHash(Vec<Expr>),
+    /// `sub {...}`
+    AnonSub(Rc<Body>),
+
+    // ---- operators
+    Binary(BinOp, Box<(Expr, Expr)>),
+    /// `(...) x n`
+    RepeatList(Box<(Expr, Expr)>),
+    /// `a && b && c`
+    Logic(Logic, Vec<Expr>),
+    Unary(UnOp, Box<Expr>),
+    /// `a ? b : c`
+    Cond(Box<(Expr, Expr, Expr)>),
+    /// `a .. b`. The state is used in scalar context.
+    Range(Box<(Expr, Expr)>, Cell<i64>),
+    /// `$x = ...`
+    Assign(Box<(Expr, Expr)>),
+    /// `($x, @y) = ...`
+    AssignList(Box<(Expr, Expr)>),
+    /// `$x += ...`
+    Update(BinOp, Box<(Expr, Expr)>),
+    /// `$x ||= ...`
+    UpdateLogic(Logic, Box<(Expr, Expr)>),
+    IncDec(IncDec, Box<Expr>),
+
+    // ---- patterns
+    /// `m//`
+    Match(Box<Match>),
+    /// `s///`
+    Subst(Box<Subst>),
+    /// `tr///`
+    Trans(Box<Trans>),
+    /// `qr//`
+    Pattern(Box<Pattern>),
+
+    // ---- calls
+    Func(Func, Vec<Expr>),
+    Call(Box<Call>),
+    Method(Box<Method>),
+    Sort(Box<Sort>),
+    Map(Box<Map>),
+    /// `print` and `printf`
+    Print(Box<Print>),
+    /// `-e $file`
+    FileTest(u8, Box<Expr>),
+    /// `<FH>`
+    ReadLine(Box<Expr>),
+
+    // ---- control
+    Do(Box<Block>),
+    Eval(Box<Block>),
+    EvalStr(Box<EvalStr>),
+    Local(Box<Expr>),
+    Return(Option<Box<Expr>>),
+    Jump(Jump, Option<PStr>),
+    WantArray,
+}
+
+/// A regular expression, which may contain variables.
+pub struct Pattern {
+    pub src: Expr,
+    /// Modifiers that the regular expression engine must know about.
+    pub flags: &'static str,
+    /// The source is constant.
+    pub constant: bool,
+    /// The compiled pattern, if it is constant.
+    pub compiled: OnceCell<Arc<Regex>>,
+    /// The last pattern that was used, if it isn't constant.
+    pub last: RefCell<Option<(PStr, Arc<Regex>)>>,
+}
+
+pub struct Match {
+    /// `$_` if not given.
+    pub target: Option<Expr>,
+    pub pattern: Pattern,
+    /// Modifier `g`
+    pub global: bool,
+    /// Modifier `c`: keep the position after a match that failed.
+    pub keep_pos: bool,
+}
+
+pub struct Subst {
+    pub target: Option<Expr>,
+    pub pattern: Pattern,
+    pub with: Expr,
+    pub global: bool,
+    /// Modifier `r`: return the result instead of changing the variable.
+    pub copy: bool,
+}
+
+pub struct Trans {
+    pub target: Option<Expr>,
+    pub from: Vec<u8>,
+    pub to: Vec<u8>,
+    pub flags: String,
+    /// The variable isn't changed: `tr/a-z//`.
+    pub count_only: bool,
+    /// Modifier `r`
+    pub copy: bool,
+}
+
+pub enum Callee {
+    Named(Rc<Glob>),
+    Expr(Expr),
+}
+
+pub struct Call {
+    pub code: Callee,
+    pub args: Vec<Expr>,
+    /// `&foo;`: call with the arguments of the current subroutine.
+    pub same_args: bool,
+}
+
+pub enum MethodName {
+    Named(PStr),
+    Expr(Expr),
+}
+
+pub struct Method {
+    pub object: Expr,
+    pub name: MethodName,
+    pub args: Vec<Expr>,
+    /// Package of the code, for `SUPER::`.
+    pub package: Rc<str>,
+}
+
+/// How `sort` compares.
+pub enum Order {
+    /// `sort @x`
+    Str,
+    /// `sort { $b cmp $a } @x`
+    StrRev,
+    /// `sort { $a <=> $b } @x`
+    Num,
+    /// `sort { $b <=> $a } @x`
+    NumRev,
+    Block(Block),
+    /// Name of a subroutine, or an expression that gives a reference to it.
+    Sub(Callee),
+}
+
+pub struct Sort {
+    pub order: Order,
+    pub list: Expr,
+    /// `$a` and `$b` of the package.
+    pub vars: (Rc<Glob>, Rc<Glob>),
+}
+
+pub enum MapBody {
+    Block(Block),
+    Expr(Expr),
+}
+
+/// `map` and `grep`
+pub struct Map {
+    pub grep: bool,
+    pub body: MapBody,
+    pub list: Expr,
+}
+
+pub struct Print {
+    /// File handle, or `None` for the selected one.
+    pub to: Option<Expr>,
+    pub args: Vec<Expr>,
+    /// `printf`
+    pub format: bool,
+    /// `say`
+    pub newline: bool,
+}
+
+/// `eval $string`
+pub struct EvalStr {
+    pub src: Expr,
+    /// Lexical variables that can be used by the string.
+    pub scope: Vec<(PStr, Slot)>,
+    pub package: Rc<str>,
+    pub strict: super::parser::Strict,
+}
+
+macro_rules! funcs {
+    ($( $id:ident $name:literal $kind:ident $min:literal $max:tt $desc:literal; )*) => {
+        /// Built-in functions.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Func { $($id),* }
+
+        impl Func {
+            /// Find a function by name.
+            pub fn find(name: &[u8]) -> Option<Func> {
+                static INDEX: std::sync::OnceLock<rustc_hash::FxHashMap<&'static [u8], Func>> =
+                    std::sync::OnceLock::new();
+                let index = INDEX.get_or_init(|| [$( ($name.as_bytes(), Func::$id) ),*].into_iter().collect());
+                index.get(name).copied()
+            }
+
+            pub fn name(self) -> &'static str {
+                match self { $( Func::$id => $name ),* }
+            }
+
+            /// Description of the function in messages about its arguments.
+            pub fn desc(self) -> &'static str {
+                match self { $( Func::$id => if $desc.is_empty() { $name } else { $desc } ),* }
+            }
+
+            /// How the arguments are parsed.
+            pub fn kind(self) -> FuncKind {
+                match self { $( Func::$id => FuncKind::$kind ),* }
+            }
+
+            /// Smallest and largest number of arguments.
+            pub fn arity(self) -> (usize, usize) {
+                match self { $( Func::$id => ($min, $max) ),* }
+            }
+        }
+    };
+}
+
+/// How the arguments of a function are parsed if they aren't in parentheses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FuncKind {
+    /// No arguments.
+    None,
+    /// One argument. The operator binds tighter than comparisons.
+    Unary,
+    /// Same, with `$_` as the default.
+    Topic,
+    /// All arguments up to the end of the list.
+    List,
+}
+
+const ANY: usize = usize::MAX;
+
+funcs! {
+    Abs "abs" Topic 0 1 "";
+    Alarm "alarm" Topic 0 1 "";
+    Atan2 "atan2" List 2 2 "";
+    Binmode "binmode" List 1 2 "";
+    Bless "bless" List 1 2 "";
+    Caller "caller" Unary 0 1 "";
+    Chdir "chdir" Unary 0 1 "";
+    Chmod "chmod" List 0 ANY "";
+    Chomp "chomp" Topic 0 ANY "";
+    Chop "chop" Topic 0 ANY "";
+    Chr "chr" Topic 0 1 "";
+    Close "close" Unary 0 1 "";
+    Closedir "closedir" Unary 1 1 "";
+    Cos "cos" Topic 0 1 "";
+    Defined "defined" Topic 0 1 "defined operator";
+    Delete "delete" Unary 1 1 "";
+    Die "die" List 0 ANY "";
+    Each "each" Unary 1 1 "";
+    Eof "eof" Unary 0 1 "";
+    Exec "exec" List 0 ANY "";
+    Exists "exists" Unary 1 1 "";
+    Exit "exit" Unary 0 1 "";
+    Exp "exp" Topic 0 1 "";
+    Fileno "fileno" Unary 1 1 "";
+    Getgrgid "getgrgid" Unary 1 1 "";
+    Getgrnam "getgrnam" Unary 1 1 "";
+    Getlogin "getlogin" None 0 0 "";
+    Getpwnam "getpwnam" Unary 1 1 "";
+    Getpwuid "getpwuid" Unary 1 1 "";
+    Glob "glob" Topic 0 1 "";
+    Gmtime "gmtime" Unary 0 1 "";
+    Hex "hex" Topic 0 1 "";
+    Index "index" List 2 3 "";
+    Int "int" Topic 0 1 "";
+    Join "join" List 1 ANY "join or string";
+    Keys "keys" Unary 1 1 "";
+    Lc "lc" Topic 0 1 "";
+    Lcfirst "lcfirst" Topic 0 1 "";
+    Length "length" Topic 0 1 "";
+    Link "link" List 2 2 "";
+    Localtime "localtime" Unary 0 1 "";
+    Log "log" Topic 0 1 "";
+    Lstat "lstat" Topic 0 1 "";
+    Mkdir "mkdir" List 0 2 "";
+    Oct "oct" Topic 0 1 "";
+    Open "open" List 1 ANY "";
+    Opendir "opendir" List 2 2 "";
+    Ord "ord" Topic 0 1 "";
+    Pack "pack" List 1 ANY "";
+    Pop "pop" Unary 0 1 "";
+    Pos "pos" Topic 0 1 "match position";
+    Push "push" List 1 ANY "";
+    Quotemeta "quotemeta" Topic 0 1 "";
+    Rand "rand" Unary 0 1 "";
+    Read "read" List 3 4 "";
+    Readdir "readdir" Unary 1 1 "";
+    Readline "readline" Unary 0 1 "<HANDLE>";
+    Readlink "readlink" Topic 0 1 "";
+    Ref "ref" Topic 0 1 "reference-type operator";
+    Rename "rename" List 2 2 "";
+    Require "require" Topic 0 1 "";
+    Reverse "reverse" List 0 ANY "";
+    Rindex "rindex" List 2 3 "";
+    Rmdir "rmdir" Topic 0 1 "";
+    Scalar "scalar" Unary 1 1 "";
+    Seek "seek" List 3 3 "";
+    Select "select" List 0 4 "";
+    Shift "shift" Unary 0 1 "";
+    Sin "sin" Topic 0 1 "";
+    Sleep "sleep" Unary 0 1 "";
+    Splice "splice" List 1 ANY "";
+    Split "split" List 0 3 "";
+    Sprintf "sprintf" List 1 ANY "";
+    Sqrt "sqrt" Topic 0 1 "";
+    Srand "srand" Unary 0 1 "";
+    Stat "stat" Topic 0 1 "";
+    Study "study" Topic 0 1 "";
+    Substr "substr" List 2 4 "";
+    Symlink "symlink" List 2 2 "";
+    System "system" List 0 ANY "";
+    Tell "tell" Unary 0 1 "";
+    Time "time" None 0 0 "";
+    Times "times" None 0 0 "";
+    Truncate "truncate" List 2 2 "";
+    Uc "uc" Topic 0 1 "";
+    Ucfirst "ucfirst" Topic 0 1 "";
+    Umask "umask" Unary 0 1 "";
+    Undef "undef" Unary 0 1 "undef operator";
+    Unlink "unlink" List 0 ANY "";
+    Unpack "unpack" List 1 2 "";
+    Unshift "unshift" List 1 ANY "";
+    Utime "utime" List 0 ANY "";
+    Values "values" Unary 1 1 "";
+    Vec "vec" List 3 3 "";
+    Wait "wait" None 0 0 "";
+    Warn "warn" List 0 ANY "";
+    // the command in backticks
+    Backtick "readpipe" Topic 0 1 "quoted execution (``, qx)";
+    // names of files are looked up in the script's search path
+    DoFile "do FILE" Unary 1 1 "do \"file\"";
+    // case folding in strings: \F
+    Fc "fc" Topic 0 1 "";
+    // `\x{...}` etc. can't be used for this, so it has no name in Perl
+    Stringify "\"\"" Unary 1 1 "string";
+}

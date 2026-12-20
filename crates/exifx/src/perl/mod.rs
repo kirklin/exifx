@@ -10,15 +10,24 @@
 pub mod ast;
 pub mod brotli;
 pub mod bunzip2;
+mod dumper;
 pub mod eval;
+mod interp;
+mod io;
 pub mod lzma;
+mod members;
+mod modules;
 pub mod num;
+mod objects;
 pub mod pack;
 pub mod parser;
 pub mod pstr;
 pub mod regex;
 pub mod sprintf;
+mod stack;
 pub mod sv;
+pub mod symtab;
+mod system;
 pub mod time;
 pub mod tr;
 pub mod utf8;
@@ -36,6 +45,7 @@ use std::rc::Rc;
 thread_local! {
     static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DIED: std::cell::RefCell<Option<PStr>> = const { std::cell::RefCell::new(None) };
+    static COLLECTED: std::cell::RefCell<Option<Vec<PStr>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// `die` in a function that is called from an expression by its Perl name. The function
@@ -63,6 +73,9 @@ pub const OS_NAME: &str = if cfg!(windows) {
 /// caught by [`catch_warnings`].
 pub fn warn(msg: impl AsRef<[u8]>) {
     let msg = msg.as_ref();
+    if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_some() {
+        return;
+    }
     if CATCHING.get() > 0 {
         crate::engine::globals::set_warning(Some(msg.into()));
     } else {
@@ -83,6 +96,13 @@ pub fn catch_warnings<R>(f: impl FnOnce() -> R) -> R {
     CATCHING.set(CATCHING.get() + 1);
     let _guard = Guard;
     f()
+}
+
+/// Run something, and return its warnings instead of printing or saving them.
+pub fn collect_warnings<R>(f: impl FnOnce() -> R) -> (R, Vec<PStr>) {
+    let old = COLLECTED.replace(Some(Vec::new()));
+    let r = f();
+    (r, COLLECTED.replace(old).unwrap_or_default())
 }
 
 /// A Perl code reference.
