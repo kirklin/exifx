@@ -6,7 +6,7 @@ use crate::engine::tag::{Conv, TagRef};
 use crate::engine::{globals, ExifTool};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
-use crate::perl::{catch_warnings, num, symtab, time, Captures, HashRef, PStr, Sv};
+use crate::perl::{catch_warnings, num, symtab, time, warn, Captures, HashRef, PStr, Sv};
 use crate::{psprintf, rx};
 
 /// Numbers of a date, time or shift: year, month, day, hours, minutes, seconds, and the hours and
@@ -426,6 +426,10 @@ impl ExifTool {
             }
             "Number" => {
                 let shift = num::numify_warn(&shift.into(), "multiplication (*)");
+                if val.is_undef() {
+                    warn("Use of uninitialized value $val in addition (+)\n");
+                    return Ok(num::mul(&shift, &dir.into()));
+                }
                 Ok(num::add(&num::numify_warn(&val, "addition (+)"), &num::mul(&shift, &dir.into())))
             }
             _ => Err(format!("Undefined subroutine &Image::ExifTool::Shift{kind} called").into()),

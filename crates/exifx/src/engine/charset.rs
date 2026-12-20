@@ -2,10 +2,10 @@
 //! Character sets (`Charset.pm`): converting text between encodings.
 
 use super::binary::{byte_order, Order};
-use super::ExifTool;
+use super::{globals, ExifTool};
 use crate::data::{Kind, Node};
 use crate::pdata;
-use crate::perl::PStr;
+use crate::perl::{utf8, PStr};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -164,6 +164,8 @@ pub fn decompose(
     } else if cs_type == ONE_BYTE {
         // convert ASCII and UTF8 (treat ASCII as UTF8)
         let (uni, bad) = decode_utf8(val);
+        // (this replaces an earlier warning, and makes the conversion of a new value fail)
+        globals::set_warning(if bad { malformed_warning(val) } else { None });
         // issue warning if we had errors
         if let Some(et) = et.filter(|et| bad && !et.flag("WarnBadUTF8")) {
             et.warn("Malformed UTF-8 character(s)");
@@ -390,6 +392,16 @@ fn utf8_len(lead: u8) -> usize {
         0xff => 13,
         _ => lead.leading_ones() as usize,
     }
+}
+
+/// The last warning of Perl about malformed UTF-8 when it decodes a string.
+fn malformed_warning(val: &[u8]) -> Option<PStr> {
+    let (mut rest, mut last) = (val, None);
+    while let Some(i) = utf8::find_malformed(rest) {
+        last = utf8::malformed_messages(&rest[i..]).pop().or(last);
+        rest = &rest[i + utf8::decode_char(&rest[i..]).1.max(1)..];
+    }
+    last.map(|m| format!("{m} in unpack at Image/ExifTool/Charset.pm line 174.\n").into())
 }
 
 /// `unpack('C0U*', $val)`: characters of UTF-8 text the way Perl decodes them. The code is
@@ -691,6 +703,23 @@ mod tests {
     fn hex(s: &str) -> PStr {
         let digit = |b: u8| (b as char).to_digit(16).unwrap() as u8;
         s.as_bytes().chunks(2).map(|c| digit(c[0]) << 4 | digit(c[1])).collect::<Vec<_>>().into()
+    }
+
+    /// The warning stays where `SetNewValue` finds it after a conversion.
+    #[test]
+    fn warning_about_malformed_text() {
+        let check = |val: &[u8], want: Option<&str>| {
+            globals::set_warning(Some("old".into()));
+            decompose(None, val, "UTF8", Order::Big);
+            assert_eq!(globals::clean_warning(None), want.map(PStr::from), "{val:?}");
+        };
+        check(b"abc", None);
+        check("\u{4e2d}".as_bytes(), None);
+        check(b"a\x80b", Some(concat!(
+            "Malformed UTF-8 character: \\x80 (unexpected continuation byte 0x80, with no preceding start byte)",
+            " in unpack"
+        )));
+        check(b"\xff\xfe", Some("Malformed UTF-8 character: \\xfe (too short; 1 byte available, need 7) in unpack"));
     }
 
     #[test]
