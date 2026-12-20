@@ -84,4 +84,5 @@ printf 'StartFontMetrics 2.0 %0300d\nFontName Test\n' 0 > long.afm
 for f in one lines long; do
     exiftool -G1 -s --System:all $f.afm
     cat $f.afm | exiftool -G1 -s --System:all -
+    exiftool -G1 -s --System:all - < $f.afm
 done
