@@ -178,8 +178,10 @@ fn dollar_tags(et: &mut ExifTool, data: &[u8], table: Table, handled: bool, tags
         } else if let Some(m) = g.captures(dat).filter(|_| tag == b"G") {
             let date = format!("{}:{}:{} {}", m.text(1), m.text(2), m.text(3), m.text(4));
             tags.insert("GPSDateTime", date.into());
-            tags.insert("GPSLatitude", signed(number(&m, 6), &m[5] == b"S"));
-            tags.insert("GPSLongitude", signed(number(&m, 8), &m[7] == b"W"));
+            // (unlike in calculations with numbers, the zero of a text has a sign)
+            let sign = |i: usize, negative: &[u8]| Sv::Int(if &m[i] == negative { -1 } else { 1 });
+            tags.insert("GPSLatitude", num::mul(&m.pstr(6).into(), &sign(5, b"S")));
+            tags.insert("GPSLongitude", num::mul(&m.pstr(8).into(), &sign(7, b"W")));
             tags.insert("GPSSpeed", m.pstr(9).into());
         } else if let Some(m) = gs.captures(dat).filter(|_| tag == b"GS") {
             // scale and re-arrange to match gsensor output from Win app (forum11665)

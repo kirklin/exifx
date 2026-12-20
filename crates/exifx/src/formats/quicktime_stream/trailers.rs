@@ -2,7 +2,7 @@
 //! Trailers of Auto-Vox, Kenwood and Insta360 cameras, and the TomTom TTAD box, which has
 //! different types of records too.
 
-use super::{convert_lat_lon, ee_warn, found_something, join, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
+use super::{convert_lat_lon, ee_warn, found_something, join, opposite, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
 use crate::engine::binary::{
     get16u, get32s, get32u, get64u, get8s, get8u, get_double, le16, le32, set_order, Order,
 };
@@ -105,7 +105,7 @@ fn riff_gps(et: &mut ExifTool, data: &[u8], table: Table) {
         let byte = |i: usize| get8u(data, pos + i);
         let signed = |val: f64, i: usize| {
             let val = convert_lat_lon(val);
-            if byte(i) == 2 { -val } else { val } // wild guess
+            if byte(i) == 2 { opposite(val) } else { val } // wild guess
         };
         let date = psprintf!(
             "%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ",
@@ -646,7 +646,7 @@ fn insta360_gps(et: &mut ExifTool, rec: &[u8], table: Table) -> bool {
     et.next_doc();
     let [lat, lon, speed, track, altitude] = [11, 20, 29, 37, 45].map(|i: usize| get_double(rec, i));
     // (abs just in case it was already signed)
-    let signed = |val: f64, negative: bool| if negative { -val.abs() } else { val };
+    let signed = |val: f64, negative: bool| if negative { opposite(val.abs()) } else { val };
     let ms = match le16(rec, 8) {
         0 => String::new(),
         n => format!(".{n:03}").trim_end_matches('0').to_owned(),

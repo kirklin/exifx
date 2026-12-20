@@ -132,9 +132,15 @@ pub fn convert_lat_lon(val: f64) -> f64 {
     deg + (val - deg * 100.0) / 60.0
 }
 
+/// Coordinate on the other side of the equator or the prime meridian. Perl calculates with
+/// integers if the numbers are whole, so 0 has no sign.
+fn opposite(val: f64) -> f64 {
+    if val == 0.0 { 0.0 } else { -val }
+}
+
 /// `$val * ($ref eq 'S' ? -1 : 1)`
 fn signed(val: f64, negative: bool) -> Sv {
-    Sv::Num(if negative { -val } else { val })
+    Sv::Num(if negative { opposite(val) } else { val })
 }
 
 /// Values separated by spaces: `"@vals"`

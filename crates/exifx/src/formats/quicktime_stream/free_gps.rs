@@ -14,7 +14,7 @@ use crate::engine::ExifTool;
 use crate::formats::ligo_gps::process_ligo_gps;
 use crate::formats::xmp::decode_base64;
 use crate::perl::time::{gmtime, timelocal};
-use crate::perl::{Captures, PStr, Sv};
+use crate::perl::{num, Captures, PStr, Sv};
 use crate::{psprintf, rx};
 
 /// Values of one GPS fix. Everything is optional.
@@ -230,9 +230,12 @@ impl Fix {
             et.handle_tag(table, "GPSTimeStamp", psprintf!("%.2d:%.2d:%sZ", hour, min, sec));
         }
         if self.lat.is_defined() && self.lon.is_defined() {
-            let degrees = |val: &Sv| if self.decimal { val.to_num() } else { convert_lat_lon(val.to_num()) };
-            et.handle_tag(table, "GPSLatitude", signed(degrees(&self.lat), self.lat_ref == b'S'));
-            et.handle_tag(table, "GPSLongitude", signed(degrees(&self.lon), self.lon_ref == b'W'));
+            let degrees = |val: &Sv, negative: bool| match self.decimal {
+                true => num::mul(val, &Sv::Int(if negative { -1 } else { 1 })), // (may be text)
+                false => signed(convert_lat_lon(val.to_num()), negative),
+            };
+            et.handle_tag(table, "GPSLatitude", degrees(&self.lat, self.lat_ref == b'S'));
+            et.handle_tag(table, "GPSLongitude", degrees(&self.lon, self.lon_ref == b'W'));
         }
         for (name, val) in [("GPSAltitude", self.altitude), ("GPSSpeed", self.speed), ("GPSTrack", self.track)] {
             if val.is_defined() {

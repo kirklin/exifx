@@ -255,6 +255,27 @@ impl Brotli {
         }
         Some(dir)
     }
+
+    /// Write the metadata. Returns the new contents of the box before compression.
+    fn write(&self, et: &mut ExifTool, mut dir: DirInfo, table: Table) -> Option<PStr> {
+        match &self.id[..] {
+            b"xml " => {
+                if et.options.compress.truthy() {
+                    dir.set("Compact", 1); // (no need to add padding if writing compressed)
+                }
+                et.write_directory(&mut dir, table)
+            }
+            b"Exif" => {
+                let code = find_code("Image::ExifTool::WriteTIFF");
+                // add back header word
+                et.write_directory_with(&mut dir, table, Some(&code)).map(|d| match d.is_empty() {
+                    true => d,
+                    false => [&[0; 4], &d[..]].concat().into(),
+                })
+            }
+            _ => None, // (can't yet write JUMBF)
+        }
+    }
 }
 
 /// Read Brotli-encoded metadata.
@@ -290,29 +311,12 @@ fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PS
     }
     let brotli = Brotli::read(et, &data)?;
     let compress = et.options.compress.clone();
-    let mut dir = brotli.dir_info(et)?;
     let changed = et.w.changed;
-    let mut new = match &brotli.id[..] {
-        b"xml " => {
-            if compress.truthy() {
-                dir.set("Compact", 1); // (no need to add padding if writing compressed)
-            }
-            et.write_directory(&mut dir, table)
-        }
-        b"Exif" => {
-            let code = find_code("Image::ExifTool::WriteTIFF");
-            // add back header word
-            et.write_directory_with(&mut dir, table, Some(&code)).map(|d| match d.is_empty() {
-                true => d,
-                false => [&[0; 4], &d[..]].concat().into(),
-            })
-        }
-        _ => None, // (can't yet write JUMBF)
+    let new = match brotli.dir_info(et) {
+        Some(dir) => brotli.write(et, dir, table).filter(|_| et.w.changed != changed)?,
+        // (corrupted data is compressed again too, but this isn't used because nothing changed)
+        None => brotli.data.clone(),
     };
-    if et.w.changed == changed {
-        new = None;
-    }
-    let new = new?;
     // rewrite as uncompressed if Compress option is set to 0 (or '')
     if compress.is_defined() && !compress.truthy() {
         return Some(new);

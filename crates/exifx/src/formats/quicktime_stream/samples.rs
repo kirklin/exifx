@@ -319,7 +319,7 @@ fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
         set_gps_date_time(et, table, &le32(rec, 8).into(), false);
         let coordinate = |pos: usize, negative: u8| {
             let val = super::convert_lat_lon(le32(rec, pos + 1) as f64 / 1e3);
-            if rec[pos] == negative { -val.abs() } else { val }
+            if rec[pos] == negative { super::opposite(val.abs()) } else { val }
         };
         et.handle_tag(table, "GPSLatitude", coordinate(16, b'S'));
         et.handle_tag(table, "GPSLongitude", coordinate(21, b'W'));
