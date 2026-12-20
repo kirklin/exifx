@@ -1,0 +1,20 @@
+{"scalar":"Image::ExifTool::ITC::VERSION","value":"1.02"}
+{"hash":"Image::ExifTool::ITC::Header"}
+["GROUPS",{"2":"Image"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["16",{"Name":"DataType","Format":"undef[4]","PrintConv":{"artw":"Artwork"}}]
+{"hash":"Image::ExifTool::ITC::Item"}
+["FIRST_ENTRY",0]
+["FORMAT","int32u"]
+["GROUPS",{"2":"Image"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["0",{"Name":"LibraryID","Format":"undef[8]","ValueConv":"uc unpack \"H*\", $val"}]
+["2",{"Name":"TrackID","Format":"undef[8]","ValueConv":"uc unpack \"H*\", $val"}]
+["4",{"Name":"DataLocation","Format":"undef[4]","PrintConv":{"down":"Downloaded Separately","locl":"Local Music File"}}]
+["5",{"Name":"ImageType","Format":"undef[4]","ValueConv":{"\u0000\u0000\u0000\u000d":"JPEG","PNGf":"PNG"}}]
+["7","ImageWidth"]
+["8","ImageHeight"]
+{"hash":"Image::ExifTool::ITC::Main"}
+["data",{"Name":"ImageData"}]
+["itch",{"SubDirectory":{"TagTable":"Image::ExifTool::ITC::Header"}}]
+["item",{"SubDirectory":{"TagTable":"Image::ExifTool::ITC::Item"}}]

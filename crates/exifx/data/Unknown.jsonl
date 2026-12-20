@@ -1,0 +1,6 @@
+{"scalar":"Image::ExifTool::Unknown::VERSION","value":"1.13"}
+{"hash":"Image::ExifTool::Unknown::Main"}
+["CHECK_PROC",{"$code":"Image::ExifTool::Exif::CheckExif"}]
+["GROUPS",{"0":"MakerNotes","1":"MakerUnknown","2":"Camera"}]
+["WRITE_PROC",{"$code":"Image::ExifTool::Exif::WriteExif"}]
+["3584",{"Name":"PrintIM","Description":"Print Image Matching","SubDirectory":{"TagTable":"Image::ExifTool::PrintIM::Main"}}]

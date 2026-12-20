@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Development tasks: `cargo xtask TASK`.
+
+mod conform;
+mod ledger;
+mod util;
+
+const USAGE: &str = "\
+Usage: cargo xtask TASK [OPTIONS]
+
+Tasks:
+  conform   compare the output of exifx with that of ExifTool
+  ledger    show which subroutines of ExifTool have been ported
+  extract   regenerate the data in crates/exifx/data from ExifTool
+
+All tasks need a copy of ExifTool, in the directory given by the environment variable
+EXIFTOOL_DIR or in target/exiftool. `cargo xtask TASK --help` lists the options.";
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let task = args.next().unwrap_or_default();
+    let args: Vec<String> = args.collect();
+    let ok = match task.as_str() {
+        "conform" => conform::main(&args),
+        "ledger" => ledger::main(&args),
+        "extract" => extract(),
+        _ => {
+            eprintln!("{USAGE}");
+            false
+        }
+    };
+    std::process::exit(i32::from(!ok));
+}
+
+fn extract() -> bool {
+    let root = util::root();
+    std::process::Command::new("perl")
+        .arg(root.join("tools/extract.pl"))
+        .arg(util::exiftool_dir())
+        .arg(root.join("crates/exifx/data"))
+        .status()
+        .is_ok_and(|s| s.success())
+}

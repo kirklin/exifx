@@ -1,0 +1,6 @@
+{"scalar":"Protobuf.pm/int64sMin","value":18446744069414584320}
+{"scalar":"Protobuf.pm/intMax","value":18446744073709551615}
+{"hash":"Protobuf.pm/protoOnly"}
+["signed",1]
+["unsigned",1]
+{"scalar":"Image::ExifTool::Protobuf::VERSION","value":"1.08"}

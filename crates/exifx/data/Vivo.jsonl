@@ -1,0 +1,12 @@
+{"scalar":"Image::ExifTool::Vivo::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::Vivo::Main"}
+["GROUPS",{"0":"JSON","1":"JSON","2":"Camera"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::JSON::ProcessJSON"}]
+["VARS",{"LONG_TAGS":1,"NO_LOOKUP":1}]
+["com.android.camera.camerafacing","CameraFacing"]
+["com.android.camera.faceInfo","FaceInfo"]
+["com.android.camera.imageTime","ImageTime"]
+["com.android.camera.livephoto","LivePhoto"]
+["com.android.camera.moduleid","ModuleID"]
+["com.android.camera.takenmodel","TakenModel"]
+["version","VivoVersion"]

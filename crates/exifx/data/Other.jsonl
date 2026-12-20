@@ -1,0 +1,8 @@
+{"scalar":"Image::ExifTool::Other::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::Other::PFM"}
+["GROUPS",{"0":"File","1":"File","2":"Image"}]
+["VARS",{"ID_FMT":"none"}]
+["ByteOrder",{"PrintConv":"$val > 0 ? \"Big-endian\" : \"Little-endian\""}]
+["ColorSpace",{"PrintConv":{"PF":"RGB","Pf":"Monochrome"}}]
+["ImageHeight",{}]
+["ImageWidth",{}]

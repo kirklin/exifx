@@ -1,0 +1,10 @@
+{"scalar":"Rawzor.pm/implementedRawzorVersion","value":199}
+{"scalar":"Image::ExifTool::Rawzor::VERSION","value":"1.06"}
+{"hash":"Image::ExifTool::Rawzor::Main"}
+["GROUPS",{"2":"Other"}]
+["VARS",{"ID_FMT":"none"}]
+["CompressionFactor",{"PrintConv":"sprintf(\"%.2f\", $val)"}]
+["OriginalFileSize",{"PrintConv":{"$code":"Image::ExifTool::ConvertFileSize"}}]
+["OriginalFileType",{}]
+["RawzorCreatorVersion",{"PrintConv":"sprintf(\"%.2f\", $val)","ValueConv":"$val / 100"}]
+["RawzorRequiredVersion",{"PrintConv":"sprintf(\"%.2f\", $val)","ValueConv":"$val / 100"}]

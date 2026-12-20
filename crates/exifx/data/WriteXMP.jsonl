@@ -1,0 +1,22 @@
+{"scalar":"WriteXMP.pl/debug","value":0}
+{"scalar":"WriteXMP.pl/newDescThresh","value":10240}
+{"scalar":"WriteXMP.pl/numPadLines","value":24}
+{"scalar":"WriteXMP.pl/pktCloseR","value":"<?xpacket end='r'?>"}
+{"scalar":"WriteXMP.pl/pktCloseW","value":"<?xpacket end='w'?>"}
+{"scalar":"WriteXMP.pl/pktOpen","value":"<?xpacket begin='﻿' id='W5M0MpCehiHzreSzNTczkc9d'?>\n"}
+{"scalar":"WriteXMP.pl/rdfClose","value":"</rdf:RDF>\n"}
+{"scalar":"WriteXMP.pl/rdfDesc","value":"rdf:Description"}
+{"scalar":"WriteXMP.pl/rdfOpen","value":"<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n"}
+{"scalar":"WriteXMP.pl/xmlOpen","value":"<?xml version='1.0' encoding='UTF-8'?>\n"}
+{"scalar":"WriteXMP.pl/xmpClose","value":"</x:xmpmeta>\n"}
+{"scalar":"WriteXMP.pl/xmpOpenPrefix","value":"<x:xmpmeta xmlns:x='adobe:ns:meta/'"}
+{"hash":"WriteXMP.pl/extendedRes"}
+["crs",1]
+["crss",1]
+["photoshop:History",1]
+["xap:Thumbnails",1]
+["xmp:Thumbnails",1]
+{"hash":"WriteXMP.pl/validateNS"}
+["exif",1]
+["exifEX",1]
+["tiff",1]

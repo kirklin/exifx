@@ -1,0 +1,11 @@
+{"scalar":"Image::ExifTool::MOI::VERSION","value":"1.02"}
+{"hash":"Image::ExifTool::MOI::Main"}
+["GROUPS",{"2":"Video"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["0",{"Name":"MOIVersion","Format":"string[2]"}]
+["6",{"Name":"DateTimeOriginal","Description":"Date/Time Original","Format":"undef[8]","Groups":{"2":"Time"},"PrintConv":"$self->ConvertDateTime($val)","ValueConv":{"$sub":"MOI.pm:sub {\n            my $val = shift;\n            return undef unless length($val) >= 8;\n            my @v = unpack('nCCCCn', $val);\n            $v[5] /= 1000;\n            return sprintf('%.4d:%.2d:%.2d %.2d:%.2d:%06.3f', @v);\n        }"}}]
+["14",{"Name":"Duration","Format":"int32u","PrintConv":"ConvertDuration($val)","ValueConv":"$val / 1000"}]
+["128",{"Name":"AspectRatio","Format":"int8u","PrintConv":"\n            my $lo = ($val & 0x0f);\n            my $hi = ($val >> 4);\n            my $aspect;\n            if ($lo < 2) {\n                $aspect = '4:3';\n            } elsif ($lo == 4 or $lo == 5) {\n                $aspect = '16:9';\n            } else {\n                $aspect = 'Unknown';\n            }\n            if ($hi == 4) {\n                $aspect .= ' NTSC';\n            } elsif ($hi == 5) {\n                $aspect .= ' PAL';\n            }\n            return $aspect;\n        "}]
+["132",{"Name":"AudioCodec","Format":"int16u","Groups":{"2":"Audio"},"PrintConv":{"193":"AC3","16385":"MPEG"},"PrintHex":1}]
+["134",{"Name":"AudioBitrate","Format":"int8u","Groups":{"2":"Audio"},"PrintConv":"ConvertBitrate($val)","ValueConv":"$val * 16000 + 48000"}]
+["218",{"Name":"VideoBitrate","Format":"int16u","PrintConv":"ConvertBitrate($val)","PrintHex":1,"ValueConv":{"22678":"8500000","33085":"5500000"}}]

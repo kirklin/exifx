@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The parts of Perl that ExifTool depends on.
+//!
+//! Tag tables contain thousands of small Perl expressions, users write more of
+//! them on the command line and in configuration files, and much of ExifTool's
+//! output format is simply how Perl prints things. This module provides those
+//! semantics natively: values, numbers, regular expressions, `sprintf`,
+//! `pack`/`unpack`, and an interpreter for the expressions themselves.
+
+pub mod ast;
+pub mod eval;
+pub mod num;
+pub mod pack;
+pub mod parser;
+pub mod pstr;
+pub mod regex;
+pub mod sprintf;
+pub mod sv;
+pub mod time;
+pub mod tr;
+
+pub use pack::{pack, unpack, unpack1};
+pub use pstr::PStr;
+pub use regex::{Captures, Regex};
+pub use sprintf::sprintf;
+pub use sv::{ArrayRef, HashRef, Hv, ScalarRef, Sv};
+
+use crate::engine::registry::SubDef;
+use std::rc::Rc;
+
+thread_local! {
+    static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `warn($msg)`: print a message on standard error, or save it if warnings are being
+/// caught by [`catch_warnings`].
+pub fn warn(msg: impl AsRef<[u8]>) {
+    let msg = msg.as_ref();
+    if CATCHING.get() > 0 {
+        crate::engine::globals::set_warning(Some(msg.into()));
+    } else {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(msg);
+    }
+}
+
+/// Run something with warnings saved for [`get_warning`](crate::engine::globals::get_warning)
+/// instead of printed (`local $SIG{'__WARN__'} = \&SetWarning`).
+pub fn catch_warnings<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            CATCHING.set(CATCHING.get() - 1);
+        }
+    }
+    CATCHING.set(CATCHING.get() + 1);
+    let _guard = Guard;
+    f()
+}
+
+/// A Perl code reference.
+#[derive(Clone)]
+pub enum CodeRef {
+    /// A subroutine implemented in Rust, registered under its Perl name.
+    Native(&'static SubDef),
+    /// A subroutine defined by Perl source (configuration files, anonymous
+    /// subroutines in tag tables, options given on the command line).
+    Perl(Rc<eval::PerlSub>),
+    /// A named subroutine that hasn't been found. Calling it is an error, but
+    /// tables may refer to it.
+    Missing(PStr),
+}
+
+impl CodeRef {
+    pub fn addr(&self) -> usize {
+        match self {
+            CodeRef::Native(d) => *d as *const SubDef as usize,
+            CodeRef::Perl(s) => Rc::as_ptr(s) as *const u8 as usize,
+            CodeRef::Missing(n) => n.as_bytes().as_ptr() as usize,
+        }
+    }
+
+    /// Full Perl name ("Image::ExifTool::Exif::ProcessExif"), if it has one.
+    pub fn name(&self) -> &str {
+        match self {
+            CodeRef::Native(d) => d.name,
+            CodeRef::Perl(s) => s.name(),
+            CodeRef::Missing(n) => std::str::from_utf8(n).unwrap_or(""),
+        }
+    }
+
+    /// Is this the given subroutine (`$proc eq \&Image::ExifTool::...`)?
+    pub fn is(&self, name: &str) -> bool {
+        self.name() == name
+    }
+}
+
+impl PartialEq for CodeRef {
+    fn eq(&self, other: &CodeRef) -> bool {
+        self.addr() == other.addr()
+    }
+}
+
+impl std::fmt::Debug for CodeRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\\&{}", self.name())
+    }
+}

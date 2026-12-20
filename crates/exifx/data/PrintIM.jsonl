@@ -1,0 +1,7 @@
+{"scalar":"Image::ExifTool::PrintIM::VERSION","value":"1.07"}
+{"hash":"Image::ExifTool::PrintIM::Main"}
+["GROUPS",{"0":"PrintIM","1":"PrintIM","2":"Printing"}]
+["PRINT_CONV","sprintf(\"0x%.8x\", $val)"]
+["PROCESS_PROC",{"$code":"Image::ExifTool::PrintIM::ProcessPrintIM"}]
+["TAG_PREFIX","PrintIM"]
+["PrintIMVersion",{"Description":"PrintIM Version","PrintConv":null}]

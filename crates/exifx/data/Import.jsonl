@@ -1,0 +1,7 @@
+{"hash":"Import.pm/unescapeJSON"}
+["b","\u0008"]
+["f","\u000c"]
+["n","\n"]
+["r","\u000d"]
+["t","\t"]
+{"scalar":"Image::ExifTool::Import::VERSION","value":"1.15"}

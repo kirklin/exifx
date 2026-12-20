@@ -1,0 +1,12 @@
+{"scalar":"Image::ExifTool::Motorola::VERSION","value":"1.02"}
+{"hash":"Image::ExifTool::Motorola::Main"}
+["CHECK_PROC",{"$code":"Image::ExifTool::Exif::CheckExif"}]
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["WRITABLE",1]
+["WRITE_PROC",{"$code":"Image::ExifTool::Exif::WriteExif"}]
+["21760",{"Name":"BuildNumber","Writable":"string"}]
+["21761",{"Name":"SerialNumber","Writable":"string"}]
+["25632",{"Name":"CustomRendered","Condition":"$format eq \"string\"","Writable":"string"}]
+["25808",{"Name":"DriveMode","Writable":"string"}]
+["26206",{"Name":"Sensor","Writable":"string"}]
+["26373",{"Name":"ManufactureDate","Writable":"string"}]

@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Lookup of subroutines by their Perl name.
+//!
+//! Tag tables refer to their processing functions by name, and expressions call
+//! helper functions by name. Each module lists the functions that can be reached
+//! this way in its `SUBS` table; everything else is called directly.
+
+use super::dirinfo::DirInfo;
+use super::table::Table;
+use super::tag::TagRef;
+use super::ExifTool;
+use crate::perl::{CodeRef, PStr, Sv};
+use rustc_hash::FxHashMap;
+use std::sync::OnceLock;
+
+/// Function called from an expression with its arguments (`@_`).
+pub type ValFn = fn(&mut ExifTool, &[Sv]) -> Sv;
+/// Function that returns a list.
+pub type ListFn = fn(&mut ExifTool, &[Sv]) -> Vec<Sv>;
+/// Function that changes its arguments (elements of `@_` are aliases in Perl).
+pub type MutFn = fn(&mut ExifTool, &mut [Sv]) -> Sv;
+/// `PROCESS_PROC`: returns 1 on success, 0 on failure.
+pub type ProcessFn = fn(&mut ExifTool, &mut DirInfo, Table) -> i64;
+/// `WRITE_PROC`: returns the new directory data, or `None` for no change.
+pub type WriteFn = fn(&mut ExifTool, &mut DirInfo, Table) -> Option<PStr>;
+/// `CHECK_PROC`: may change the value; returns an error message if it is invalid.
+pub type CheckFn = fn(&mut ExifTool, &TagRef, &mut Sv) -> Option<PStr>;
+/// `LANG_INFO`: definition of a tag for another language.
+pub type LangFn = fn(&mut ExifTool, &TagRef, &[u8]) -> Option<TagRef>;
+/// `INIT_TABLE`
+pub type InitFn = fn(Table);
+
+#[derive(Clone, Copy)]
+pub enum SubFn {
+    Val(ValFn),
+    List(ListFn),
+    Mut(MutFn),
+    Process(ProcessFn),
+    Write(WriteFn),
+    Check(CheckFn),
+    Lang(LangFn),
+    Init(InitFn),
+}
+
+/// A subroutine that can be found by its Perl name.
+pub struct SubDef {
+    /// Full Perl name: "Image::ExifTool::Exif::ProcessExif".
+    pub name: &'static str,
+    pub f: SubFn,
+}
+
+impl SubDef {
+    pub const fn new(name: &'static str, f: SubFn) -> SubDef {
+        SubDef { name, f }
+    }
+}
+
+/// Declare the `SUBS` table of a module:
+///
+/// ```ignore
+/// subs! { "Image::ExifTool::Canon" =>
+///     Process ProcessSerialData = process_serial_data;
+///     Val CanonEv = |_, a| canon_ev(&a[0]);
+/// }
+/// ```
+#[macro_export]
+macro_rules! subs {
+    ($pkg:literal => $( $kind:ident $name:ident = $f:expr; )*) => {
+        /// Functions of this module that can be found by their Perl name.
+        pub static SUBS: &[$crate::engine::registry::SubDef] = &[
+            $( $crate::engine::registry::SubDef::new(
+                concat!($pkg, "::", stringify!($name)),
+                $crate::engine::registry::SubFn::$kind($f),
+            ), )*
+        ];
+    };
+}
+
+fn index() -> &'static FxHashMap<&'static str, &'static SubDef> {
+    static INDEX: OnceLock<FxHashMap<&'static str, &'static SubDef>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut m = FxHashMap::default();
+        for list in crate::all_subs() {
+            for d in *list {
+                m.insert(d.name, d);
+            }
+        }
+        m
+    })
+}
+
+/// Native implementation of a subroutine.
+pub fn find_sub(name: &str) -> Option<&'static SubDef> {
+    index().get(name).copied()
+}
+
+/// Code reference for a subroutine by its full Perl name. Subroutines defined in
+/// configuration files are found as well.
+pub fn find_code(name: &str) -> CodeRef {
+    if let Some(d) = find_sub(name) {
+        return CodeRef::Native(d);
+    }
+    match crate::perl::eval::find_perl_sub(name) {
+        Some(s) => CodeRef::Perl(s),
+        None => CodeRef::Missing(name.into()),
+    }
+}
+
+/// Names of all native subroutines.
+pub fn sub_names() -> Vec<&'static str> {
+    let mut v: Vec<_> = index().keys().copied().collect();
+    v.sort_unstable();
+    v
+}
+
+pub(crate) fn call_init_table(c: &CodeRef, t: Table) {
+    if let CodeRef::Native(SubDef { f: SubFn::Init(f), .. }) = c {
+        f(t);
+    }
+}
+
+/// Code that Perl modules run when they are loaded, other than defining tables.
+pub(crate) fn on_load(file: &str) {
+    match file {
+        "Validate.pm" => crate::formats::validate::on_load(),
+        "WriteQuickTime.pl" => crate::write::quicktime::on_load(),
+        _ => {}
+    }
+}
+
+impl ExifTool {
+    fn missing(&mut self, c: &CodeRef) {
+        self.warn(format!("Not implemented: {}", c.name()));
+    }
+
+    /// Call a `PROCESS_PROC`.
+    pub fn call_process(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> i64 {
+        match c {
+            CodeRef::Native(SubDef { f: SubFn::Process(f), .. }) => f(self, dir, table),
+            CodeRef::Perl(s) => {
+                let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
+                self.call_perl(s, &args).to_int()
+            }
+            _ => {
+                self.missing(c);
+                0
+            }
+        }
+    }
+
+    /// Call a `WRITE_PROC`.
+    pub fn call_write(&mut self, c: &CodeRef, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+        match c {
+            CodeRef::Native(SubDef { f: SubFn::Write(f), .. }) => f(self, dir, table),
+            CodeRef::Perl(s) => {
+                let args = [Sv::Et, dir.to_sv(), Sv::Table(table)];
+                self.call_perl(s, &args).defined().map(|v| v.to_pstr())
+            }
+            _ => {
+                self.missing(c);
+                None
+            }
+        }
+    }
+
+    /// Call a `CHECK_PROC`.
+    pub fn call_check(&mut self, c: &CodeRef, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
+        match c {
+            CodeRef::Native(SubDef { f: SubFn::Check(f), .. }) => f(self, tag, val),
+            CodeRef::Perl(s) => {
+                let r = Sv::new_ref(val.clone());
+                let rtn = self.call_perl(s, &[Sv::Et, Sv::Tag(tag.clone()), r.clone()]);
+                if let Sv::Ref(r) = r {
+                    *val = r.borrow().clone();
+                }
+                rtn.defined().map(|v| v.to_pstr())
+            }
+            _ => {
+                self.missing(c);
+                None
+            }
+        }
+    }
+
+    /// Call a `LANG_INFO` function.
+    pub fn call_lang_info(&mut self, c: &CodeRef, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+        match c {
+            CodeRef::Native(SubDef { f: SubFn::Lang(f), .. }) => f(self, tag, lang),
+            CodeRef::Perl(s) => match self.call_perl(s, &[Sv::Tag(tag.clone()), Sv::from(lang)]) {
+                Sv::Tag(t) => Some(t),
+                _ => None,
+            },
+            _ => {
+                self.missing(c);
+                None
+            }
+        }
+    }
+
+    /// Call a function used as a conversion, or from an expression in scalar
+    /// context. An error (`die`) is returned as `Err`.
+    pub fn call_code(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
+        match c {
+            CodeRef::Native(d) => match d.f {
+                SubFn::Val(f) => Ok(f(self, args)),
+                SubFn::Mut(f) => Ok(f(self, args)),
+                SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
+                _ => Err(format!("Can't call {} from an expression", d.name).into()),
+            },
+            CodeRef::Perl(s) => crate::perl::eval::call_sub(self, s, args),
+            CodeRef::Missing(n) => Err(format!("Undefined subroutine &{n} called").into()),
+        }
+    }
+
+    /// Call a function in list context.
+    pub fn call_code_list(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
+        match c {
+            CodeRef::Native(SubDef { f: SubFn::List(f), .. }) => Ok(f(self, args)),
+            CodeRef::Perl(s) => crate::perl::eval::call_sub_list(self, s, args),
+            _ => self.call_code(c, args).map(|v| vec![v]),
+        }
+    }
+
+    /// Call a Perl subroutine, reporting an error as a warning.
+    fn call_perl(&mut self, s: &std::rc::Rc<crate::perl::eval::PerlSub>, args: &[Sv]) -> Sv {
+        let mut args = args.to_vec();
+        match crate::perl::eval::call_sub(self, s, &mut args) {
+            Ok(v) => v,
+            Err(e) => {
+                self.warn(e);
+                Sv::Undef
+            }
+        }
+    }
+}

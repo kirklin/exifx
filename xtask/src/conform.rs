@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Comparison of exifx with ExifTool.
+//!
+//! There are two kinds of tests. Option sets (`tests/conformance/sets.txt`) read each
+//! file of the corpus with some options. Cases (`tests/conformance/cases/*.sh`) are
+//! shell snippets that may write files, run in an empty directory.
+//!
+//! The results of ExifTool are kept in a cache, so they are only slow to get once.
+
+use crate::util;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+Usage: cargo xtask conform [OPTIONS]
+
+  -s, --set NAME       only this option set (may be repeated; a trailing * matches any end)
+  -f, --file TEXT      only files (or cases) whose name contains this (may be repeated)
+  -c, --cases          run the cases instead of the option sets
+      --all            run both
+      --show [N]       show the first N lines that differ for each failure (default 10)
+      --save FILE      save the list of tests that pass (only those that have some output)
+      --baseline FILE  fail if a test in this list doesn't pass any more, instead of on any failure
+      --bin FILE       program to test (built from the workspace by default)
+      --release        test the release build
+  -j, --jobs N         number of tests to run at the same time
+      --list           list the option sets and cases
+      --refresh        run ExifTool again for the selected tests
+
+The corpus and the results of ExifTool are kept in the directory given by the environment
+variable EXIFX_CONFORM, or in target/conform.";
+
+struct Opts {
+    sets: Vec<String>,
+    files: Vec<String>,
+    run_sets: bool,
+    run_cases: bool,
+    show: usize,
+    save: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    bin: Option<PathBuf>,
+    release: bool,
+    jobs: usize,
+    list: bool,
+    refresh: bool,
+}
+
+/// One thing to compare.
+struct Test {
+    group: String,
+    name: String,
+    kind: Kind,
+}
+
+enum Kind {
+    /// Arguments, with the path of the file relative to the corpus
+    Read(Vec<String>),
+    /// Shell script
+    Case(String),
+}
+
+/// What a program did.
+#[derive(PartialEq)]
+struct Outcome {
+    /// Sections by name: "stdout", "stderr", "status" and the files that were written
+    parts: BTreeMap<String, Vec<u8>>,
+}
+
+impl Outcome {
+    /// Was nothing printed or written?
+    fn is_silent(&self) -> bool {
+        self.parts.iter().all(|(k, v)| k == "status" || (v.is_empty() && !k.starts_with("file ")))
+    }
+}
+
+/// Result of one comparison.
+struct Outcomes {
+    /// Index of the test
+    test: usize,
+    ok: bool,
+    /// Description of the differences
+    msg: String,
+    /// ExifTool doesn't print anything, so passing this doesn't mean much
+    silent: bool,
+}
+
+pub fn main(args: &[String]) -> bool {
+    let Some(o) = parse(args) else {
+        eprintln!("{USAGE}");
+        return false;
+    };
+    let work = std::env::var_os("EXIFX_CONFORM").map_or_else(|| util::root().join("target/conform"), PathBuf::from);
+    let _ = std::fs::create_dir_all(&work);
+    let work = work.canonicalize().unwrap_or(work);
+    let up = util::exiftool_dir();
+    let corpus = work.join("corpus");
+    prepare(&up, &corpus);
+    let tests = collect(&o, &corpus);
+    if o.list {
+        let mut last = "";
+        for t in &tests {
+            if t.group != last {
+                println!("{}", t.group);
+                last = &t.group;
+            }
+        }
+        return true;
+    }
+    let bin = match &o.bin {
+        Some(b) => b.canonicalize().unwrap_or_else(|_| b.clone()),
+        None => match build(o.release) {
+            Some(b) => b,
+            None => return false,
+        },
+    };
+    let reference = program(&work.join("bin-perl"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
+    let tested = program(&work.join(format!("bin-{:x}", hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::new());
+    let started = Instant::now();
+    std::thread::scope(|s| {
+        for w in 0..o.jobs {
+            let (tests, next, results, work, corpus, o, reference, tested) =
+                (&tests, &next, &results, &work, &corpus, &o, &reference, &tested);
+            s.spawn(move || {
+                let tmp = std::env::temp_dir().join(format!("exifx-conform-{}-{w}", std::process::id()));
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(t) = tests.get(i) else { break };
+                    let cache = work.join("cache").join(&t.group).join(t.name.replace('/', "%"));
+                    let want = expected(t, &cache, reference, corpus, &tmp, o.refresh);
+                    let got = run(t, tested, corpus, &tmp);
+                    let ok = want == got;
+                    let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
+                    results.lock().unwrap().push(Outcomes { test: i, ok, msg, silent: want.is_silent() });
+                }
+                let _ = std::fs::remove_dir_all(&tmp);
+            });
+        }
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|r| r.test);
+    report(&o, &tests, &results, started.elapsed())
+}
+
+fn parse(args: &[String]) -> Option<Opts> {
+    let mut o = Opts {
+        sets: Vec::new(),
+        files: Vec::new(),
+        run_sets: true,
+        run_cases: false,
+        show: 0,
+        save: None,
+        baseline: None,
+        bin: None,
+        release: false,
+        jobs: std::thread::available_parallelism().map_or(4, |n| n.get()),
+        list: false,
+        refresh: false,
+    };
+    let mut it = args.iter().peekable();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-s" | "--set" => o.sets.push(it.next()?.clone()),
+            "-f" | "--file" => o.files.push(it.next()?.clone()),
+            "-c" | "--cases" => (o.run_sets, o.run_cases) = (false, true),
+            "--all" => (o.run_sets, o.run_cases) = (true, true),
+            "--show" => {
+                o.show = 10;
+                if let Some(n) = it.peek().and_then(|n| n.parse().ok()) {
+                    o.show = n;
+                    it.next();
+                }
+            }
+            "--save" => o.save = Some(it.next()?.into()),
+            "--baseline" => o.baseline = Some(it.next()?.into()),
+            "--bin" => o.bin = Some(it.next()?.into()),
+            "--release" => o.release = true,
+            "-j" | "--jobs" => o.jobs = it.next()?.parse().ok()?,
+            "--list" => o.list = true,
+            "--refresh" => o.refresh = true,
+            _ => return None,
+        }
+    }
+    Some(o)
+}
+
+/// Build the program to test.
+fn build(release: bool) -> Option<PathBuf> {
+    let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    c.current_dir(util::root()).args(["build", "--quiet", "--package", "exifx", "--message-format", "json-render-diagnostics"]);
+    if release {
+        c.arg("--release");
+    }
+    let out = c.stderr(Stdio::inherit()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    // the path of the program is in the last message that has one
+    let text = String::from_utf8_lossy(&out.stdout);
+    let key = "\"executable\":\"";
+    let p = text.lines().filter_map(|l| l.split_once(key)).filter_map(|(_, r)| r.split_once('"')).next_back()?.0;
+    Some(PathBuf::from(p))
+}
+
+/// Directory with an `exiftool` command that runs the given program.
+fn program(dir: &Path, cmd: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::create_dir_all(dir);
+    let f = dir.join("exiftool");
+    let text = format!("#!/bin/sh\nexec {cmd} \"$@\"\n");
+    if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) {
+        let _ = std::fs::write(&f, text);
+        let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755));
+    }
+    dir.to_path_buf()
+}
+
+/// Make a copy of the test images of ExifTool, with fixed dates.
+fn prepare(up: &Path, corpus: &Path) {
+    if corpus.join("complete").exists() {
+        return;
+    }
+    println!("Preparing the corpus in {}", corpus.display());
+    let epoch = std::time::UNIX_EPOCH;
+    for (from, to) in [("t/images", "images"), ("config_files", "config_files"), ("fmt_files", "fmt_files"), ("arg_files", "arg_files"), ("t", "t")] {
+        for f in util::files_below(&up.join(from)) {
+            let Ok(rel) = f.strip_prefix(up.join(from)) else { continue };
+            if from == "t" && rel.starts_with("images") {
+                continue;
+            }
+            let dst = corpus.join(to).join(rel);
+            let _ = std::fs::create_dir_all(dst.parent().unwrap_or(corpus));
+            if let Err(e) = std::fs::copy(&f, &dst) {
+                eprintln!("{}: {e}", dst.display());
+            }
+            // (with a later access time, which the system then leaves alone)
+            let times = std::fs::FileTimes::new()
+                .set_modified(epoch + Duration::from_secs(1_577_880_000))
+                .set_accessed(epoch + Duration::from_secs(1_577_966_400));
+            if let Ok(h) = std::fs::File::options().write(true).open(&dst) {
+                let _ = h.set_times(times);
+            }
+        }
+    }
+    let _ = std::fs::write(corpus.join("complete"), "");
+}
+
+fn matches(list: &[String], name: &str) -> bool {
+    list.is_empty()
+        || list.iter().any(|s| match s.strip_suffix('*') {
+            Some(p) => name.starts_with(p),
+            None => name == s,
+        })
+}
+
+fn collect(o: &Opts, corpus: &Path) -> Vec<Test> {
+    let mut out = Vec::new();
+    let dir = util::root().join("tests/conformance");
+    let wanted = |name: &str| o.files.is_empty() || o.files.iter().any(|f| name.contains(f.as_str()));
+    if o.run_sets {
+        let files: Vec<String> = ["images", "extra"]
+            .iter()
+            .flat_map(|d| util::files_below(&corpus.join(d)))
+            .filter_map(|f| Some(f.strip_prefix(corpus).ok()?.to_string_lossy().into_owned()))
+            .collect();
+        let text = std::fs::read_to_string(dir.join("sets.txt")).unwrap_or_default();
+        for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let Some((head, args)) = line.split_once(':') else { continue };
+            let (name, exts) = match head.split_once('[') {
+                Some((n, e)) => (n.trim(), Some(e.trim_end_matches([']', ' ']))),
+                None => (head.trim(), None),
+            };
+            if !matches(&o.sets, name) {
+                continue;
+            }
+            for f in files.iter().filter(|f| wanted(f)) {
+                let ext = f.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                if exts.is_some_and(|e| !e.split(',').any(|x| x.trim() == ext)) {
+                    continue;
+                }
+                // (-config must be the first argument, but the position of the file is free)
+                let mut a = util::shell_words(args);
+                a.push(f.clone());
+                out.push(Test { group: name.into(), name: f.clone(), kind: Kind::Read(a) });
+            }
+        }
+    }
+    if o.run_cases {
+        for f in util::files_below(&dir.join("cases")) {
+            if f.extension().is_none_or(|e| e != "sh") {
+                continue;
+            }
+            let group = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if !matches(&o.sets, &group) {
+                continue;
+            }
+            // each case starts with a line "### name"
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            for c in text.split("\n### ").skip(1) {
+                let (name, script) = c.split_once('\n').unwrap_or((c, ""));
+                let name = name.trim();
+                if wanted(name) || wanted(&group) {
+                    out.push(Test { group: format!("case-{group}"), name: name.into(), kind: Kind::Case(script.into()) });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hash(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| (h ^ u64::from(c)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The result of ExifTool, from the cache if it is there.
+fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, refresh: bool) -> Outcome {
+    let key = match &t.kind {
+        Kind::Read(a) => a.join("\0"),
+        Kind::Case(s) => s.clone(),
+    };
+    let head = format!("exifx-conform 1 {:x}\n", hash(key.as_bytes()));
+    if !refresh {
+        if let Some(o) = std::fs::read(cache).ok().and_then(|d| unpack(d.strip_prefix(head.as_bytes())?)) {
+            return o;
+        }
+    }
+    let o = run(t, program, corpus, tmp);
+    let mut d = head.into_bytes();
+    for (k, v) in &o.parts {
+        d.extend_from_slice(format!("{k}\0{}\n", v.len()).as_bytes());
+        d.extend_from_slice(v);
+    }
+    let _ = std::fs::create_dir_all(cache.parent().unwrap_or(cache));
+    // (write to a temporary name first since others may be using the cache)
+    let part = cache.with_file_name(format!(".{}-{:?}", std::process::id(), std::thread::current().id()));
+    if std::fs::write(&part, d).is_ok() {
+        let _ = std::fs::rename(&part, cache);
+    }
+    o
+}
+
+fn unpack(mut d: &[u8]) -> Option<Outcome> {
+    let mut parts = BTreeMap::new();
+    while !d.is_empty() {
+        let i = d.iter().position(|&b| b == b'\n')?;
+        let line = std::str::from_utf8(&d[..i]).ok()?;
+        let (k, n) = line.split_once('\0')?;
+        let n: usize = n.parse().ok()?;
+        parts.insert(k.to_string(), d.get(i + 1..i + 1 + n)?.to_vec());
+        d = &d[i + 1 + n..];
+    }
+    Some(Outcome { parts })
+}
+
+fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
+    let home = tmp.join("home");
+    let dir = tmp.join("work");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&home);
+    let mut c = match &t.kind {
+        Kind::Read(args) => {
+            let mut c = Command::new(program.join("exiftool"));
+            c.args(args).current_dir(corpus);
+            c
+        }
+        Kind::Case(script) => {
+            let _ = std::fs::create_dir_all(&dir);
+            let mut c = Command::new("/bin/sh");
+            c.arg("-c").arg(script).current_dir(&dir);
+            c
+        }
+    };
+    let path = format!("{}:/usr/bin:/bin", program.display());
+    c.env_clear()
+        .env("PATH", path)
+        .env("HOME", &home)
+        .env("TZ", "America/Toronto")
+        .env("LC_ALL", "C")
+        .env("CORPUS", corpus)
+        .env("IMAGES", corpus.join("images"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut parts = BTreeMap::new();
+    match output(c, Duration::from_secs(60)) {
+        Some((status, out, err)) => {
+            parts.insert("status".into(), status.into_bytes());
+            parts.insert("stdout".into(), out);
+            parts.insert("stderr".into(), err);
+        }
+        None => {
+            parts.insert("status".into(), b"TIMEOUT".to_vec());
+        }
+    }
+    if matches!(t.kind, Kind::Case(_)) {
+        // the names of the directories are different for each run
+        for v in parts.values_mut() {
+            *v = replace(v, dir.as_os_str().as_encoded_bytes(), b"DIR");
+        }
+        for f in util::files_below(&dir) {
+            if let Ok(rel) = f.strip_prefix(&dir) {
+                parts.insert(format!("file {}", rel.display()), std::fs::read(&f).unwrap_or_default());
+            }
+        }
+    }
+    Outcome { parts }
+}
+
+fn replace(d: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.len());
+    let mut i = 0;
+    while i < d.len() {
+        if d[i..].starts_with(from) {
+            out.extend_from_slice(to);
+            i += from.len();
+        } else {
+            out.push(d[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Run a command, with a time limit. Returns the exit status and what was printed.
+fn output(mut c: Command, limit: Duration) -> Option<(String, Vec<u8>, Vec<u8>)> {
+    fn reader(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut v = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut v);
+            }
+            v
+        })
+    }
+    let mut child = c.spawn().ok()?;
+    let (out, err) = (reader(child.stdout.take()), reader(child.stderr.take()));
+    let start = Instant::now();
+    let mut wait = Duration::from_micros(200);
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(s) => break s,
+            None if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => {
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(Duration::from_millis(5));
+            }
+        }
+    };
+    Some((status.to_string(), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
+}
+
+/// Description of the first differences.
+fn difference(want: &Outcome, got: &Outcome, max: usize) -> String {
+    let mut s = String::new();
+    let mut left = max;
+    let keys: std::collections::BTreeSet<&String> = want.parts.keys().chain(got.parts.keys()).collect();
+    for k in keys {
+        let (a, b) = (want.parts.get(k), got.parts.get(k));
+        if a == b {
+            continue;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
+            s += &format!("    {k}: only from {}\n", if a.is_some() { "ExifTool" } else { "exifx" });
+            continue;
+        };
+        if k.starts_with("file ") {
+            let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            s += &format!("    {k}: differs at {i:#x} (size {} and {})\n", a.len(), b.len());
+            for (c, d) in [('-', a), ('+', b)] {
+                let part = &d[i.saturating_sub(8).min(d.len())..(i + 24).min(d.len())];
+                let hex: Vec<String> = part.iter().map(|x| format!("{x:02x}")).collect();
+                s += &format!("    {c} {}  {}\n", hex.join(" "), part.escape_ascii());
+            }
+            continue;
+        }
+        s += &format!("    {k}:\n");
+        for (c, line) in diff_lines(a, b) {
+            if left == 0 {
+                s += "    ...\n";
+                break;
+            }
+            left -= 1;
+            let line = String::from_utf8_lossy(line);
+            let short: String = line.chars().take(300).collect();
+            s += &format!("    {c} {short}\n");
+        }
+    }
+    s
+}
+
+/// Lines that are only in one of two texts. (Looks for the next line in common.)
+fn diff_lines<'a>(a: &'a [u8], b: &'a [u8]) -> Vec<(char, &'a [u8])> {
+    let a: Vec<&[u8]> = a.split(|&c| c == b'\n').collect();
+    let b: Vec<&[u8]> = b.split(|&c| c == b'\n').collect();
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        // the closest pair of lines that are the same
+        let mut best = (a.len(), b.len());
+        for n in 1..400 {
+            let hit = (0..=n).find(|&k| {
+                let (x, y) = (i + k, j + n - k);
+                x < a.len() && y < b.len() && a[x] == b[y] && !a[x].is_empty()
+            });
+            if let Some(k) = hit {
+                best = (i + k, j + n - k);
+                break;
+            }
+        }
+        out.extend(a[i..best.0].iter().map(|l| ('-', *l)));
+        out.extend(b[j..best.1].iter().map(|l| ('+', *l)));
+        (i, j) = best;
+        if out.len() > 2000 {
+            break;
+        }
+    }
+    out
+}
+
+fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> bool {
+    let mut groups: Vec<(&str, usize, usize)> = Vec::new();
+    let mut files: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut passed = std::collections::BTreeSet::new();
+    let mut silent = 0;
+    for Outcomes { test, ok, msg, silent: quiet } in results {
+        let t = &tests[*test];
+        if groups.last().is_none_or(|g| g.0 != t.group) {
+            groups.push((&t.group, 0, 0));
+        }
+        if let Some(g) = groups.last_mut() {
+            g.1 += usize::from(*ok);
+            g.2 += 1;
+        }
+        let f = files.entry(&t.name).or_default();
+        f.0 += usize::from(*ok);
+        f.1 += 1;
+        if *ok && *quiet {
+            silent += 1;
+        } else if *ok {
+            passed.insert(format!("{} {}", t.group, t.name));
+        } else if o.show > 0 {
+            let how = match &t.kind {
+                Kind::Read(a) => a.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),
+                Kind::Case(_) => String::new(),
+            };
+            println!("FAIL {} {}: {how}\n{msg}", t.group, t.name);
+        }
+    }
+    let total = results.len();
+    if groups.len() > 1 {
+        println!("{:24} pass / total", "Set");
+        for (g, a, n) in &groups {
+            println!("{g:24} {a:4} / {n:4}{}", if a == n { "" } else { "  *" });
+        }
+    }
+    if files.len() > 1 {
+        let bad: Vec<String> =
+            files.iter().filter(|f| f.1.0 != f.1.1).map(|(f, (a, n))| format!("{f} ({a}/{n})")).collect();
+        println!("\n{} of {} files pass everything", files.len() - bad.len(), files.len());
+        if !bad.is_empty() {
+            println!("Others: {}", bad.join(", "));
+        }
+    }
+    let good = passed.len() + silent;
+    println!("\n{good} of {total} tests pass, {silent} of them without any output ({:.1} s)", time.as_secs_f64());
+    if let Some(f) = &o.save {
+        let text: String = passed.iter().map(|p| format!("{p}\n")).collect();
+        if let Err(e) = std::fs::write(f, text) {
+            eprintln!("{}: {e}", f.display());
+        }
+    }
+    if let Some(f) = &o.baseline {
+        let old = std::fs::read_to_string(f).unwrap_or_default();
+        let ran: std::collections::BTreeSet<String> =
+            results.iter().map(|r| format!("{} {}", tests[r.test].group, tests[r.test].name)).collect();
+        let lost: Vec<&str> = old.lines().filter(|l| ran.contains(*l) && !passed.contains(*l)).collect();
+        if !lost.is_empty() {
+            println!("\n{} tests passed before but fail now:", lost.len());
+            for l in lost.iter().take(40) {
+                println!("  {l}");
+            }
+        }
+        return lost.is_empty();
+    }
+    good == total
+}
+
+fn quote(w: &str) -> String {
+    if !w.is_empty() && w.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./:=,@%+".contains(&b)) {
+        w.into()
+    } else {
+        format!("'{}'", w.replace('\'', "'\\''"))
+    }
+}

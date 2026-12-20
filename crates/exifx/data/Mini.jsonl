@@ -1,0 +1,15 @@
+{"scalar":"Image::ExifTool::Mini::VERSION","value":"1.01"}
+{"hash":"Image::ExifTool::Mini::Main"}
+["GROUPS",{"0":"QuickTime","1":"Mini","2":"Image"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::Mini::Process_mini"}]
+["TAG_PREFIX",""]
+["VARS",{"ID_FMT":"none"}]
+["WRITE_GROUP","Mini"]
+["WRITE_PROC",{"$code":"Image::ExifTool::Mini::Write_mini"}]
+["chroma_subsampling",{"Name":"ChromaSubsampling","PrintConv":{"0":"4:0:0","1":"4:2:0","2":"4:2:2","3":"4:4:4"}}]
+["exif",{"Name":"EXIF","Compressible":1,"Index":10,"SubDirectory":{"ProcessProc":{"$code":"Image::ExifTool::ProcessTIFF"},"TagTable":"Image::ExifTool::Exif::Main","WriteProc":{"$code":"Image::ExifTool::WriteTIFF"}}}]
+["height_minus1",{"Name":"ImageHeight","ValueConv":"$val + 1"}]
+["icc",{"Name":"ICC_Profile","Index":4,"SubDirectory":{"TagTable":"Image::ExifTool::ICC_Profile::Main"}}]
+["orientation_minus1",{"Name":"Orientation","PrintConv":{"$ref":["Image::ExifTool::Exif::orientation"]},"SeparateTable":"EXIF Orientation","ValueConv":"$val + 1","ValueConvInv":"$val - 1","Writable":1}]
+["width_minus1",{"Name":"ImageWidth","ValueConv":"$val + 1"}]
+["xmp",{"Name":"XMP","Compressible":1,"Index":11,"SubDirectory":{"TagTable":"Image::ExifTool::XMP::Main"}}]

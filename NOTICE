@@ -1,0 +1,20 @@
+exifx
+Copyright (C) 2025-2026 Kirk Lin
+
+exifx is a port of ExifTool to Rust. ExifTool is
+Copyright 2003-2025 Phil Harvey, https://exiftool.org/
+
+The tag tables in crates/exifx/data, the images and scripts used by the tests, and the
+algorithms of exifx come from ExifTool, which is free software: "you can redistribute it
+and/or modify it under the same terms as Perl itself", that is, under the GNU General
+Public License, either version 1 or (at your option) any later version, or the Artistic
+License. exifx uses ExifTool under the terms of version 3 of the GNU General Public
+License or any later version, which is also the license of exifx. See LICENSE.
+
+ExifTool credits many people and sources for the information in its tag tables. These
+credits are at the end of each module in the ExifTool distribution.
+
+The geolocation database is made from data of GeoNames (https://www.geonames.org/),
+which is available under the Creative Commons Attribution 4.0 License.
+
+exifx is an independent project. It is not affiliated with or endorsed by Phil Harvey.

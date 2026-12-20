@@ -1,0 +1,11 @@
+{"scalar":"Image::ExifTool::Opus::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::Opus::Header"}
+["GROUPS",{"2":"Audio"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["0","OpusVersion"]
+["1","AudioChannels"]
+["4",{"Name":"SampleRate","Format":"int32u"}]
+["8",{"Name":"OutputGain","Format":"int16u","ValueConv":"10 ** ($val/5120)"}]
+{"hash":"Image::ExifTool::Opus::Main"}
+["OpusHead",{"Name":"Header","SubDirectory":{"TagTable":"Image::ExifTool::Opus::Header"}}]
+["OpusTags",{"Name":"Comments","SubDirectory":{"TagTable":"Image::ExifTool::Vorbis::Comments"}}]

@@ -1,0 +1,21 @@
+{"scalar":"Image::ExifTool::Nintendo::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::Nintendo::CameraInfo"}
+["CHECK_PROC",{"$code":"Image::ExifTool::CheckBinaryData"}]
+["FIRST_ENTRY",0]
+["FORMAT","int8u"]
+["GROUPS",{"0":"MakerNotes","2":"Image"}]
+["PRIORITY",0]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["WRITABLE",1]
+["WRITE_PROC",{"$code":"Image::ExifTool::WriteBinaryData"}]
+["0",{"Name":"ModelID","Format":"undef[4]"}]
+["8",{"Name":"TimeStamp","Format":"int32u","Groups":{"2":"Time"},"PrintConv":"$self->ConvertDateTime($val)","PrintConvInv":"$self->InverseDateTime($val)","Shift":"Time","ValueConv":"ConvertUnixTime($val + 10957 * 24 * 3600)","ValueConvInv":"GetUnixTime($val) - 10957 * 24 * 3600"}]
+["24",{"Name":"InternalSerialNumber","Format":"undef[4]","Groups":{"2":"Camera"},"ValueConv":"\"0x\" . unpack(\"H*\",$val)","ValueConvInv":"$val=~s/^0x//; pack(\"H*\",$val)"}]
+["40",{"Name":"Parallax","Format":"float","PrintConv":"sprintf(\"%.2f\", $val)","PrintConvInv":"$val"}]
+["48",{"Name":"Category","Format":"int16u","PrintConv":{"0":"(none)","4096":"Mii","8192":"Man","16384":"Woman"},"PrintHex":1}]
+{"hash":"Image::ExifTool::Nintendo::Main"}
+["CHECK_PROC",{"$code":"Image::ExifTool::Exif::CheckExif"}]
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["WRITABLE",1]
+["WRITE_PROC",{"$code":"Image::ExifTool::Exif::WriteExif"}]
+["4353",{"Name":"CameraInfo","SubDirectory":{"ByteOrder":"Little-endian","TagTable":"Image::ExifTool::Nintendo::CameraInfo"}}]

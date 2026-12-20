@@ -1,0 +1,33 @@
+{"scalar":"Image::ExifTool::HP::VERSION","value":"1.04"}
+{"hash":"Image::ExifTool::HP::Main"}
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["3584",{"Name":"PrintIM","Description":"Print Image Matching","SubDirectory":{"TagTable":"Image::ExifTool::PrintIM::Main"}}]
+{"hash":"Image::ExifTool::HP::TDHD"}
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::HP::ProcessTDHD"}]
+["CMSN","SerialNumber"]
+["FWRV","FirmwareVersion"]
+["LSLV",{"Name":"LSLV","SubDirectory":{"TagTable":"Image::ExifTool::HP::TDHD"}}]
+["TDHD",{"Name":"TDHD","SubDirectory":{"TagTable":"Image::ExifTool::HP::TDHD"}}]
+{"hash":"Image::ExifTool::HP::Type2"}
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::HP::ProcessHP"}]
+["Lens Shading","LensShading"]
+["PreviewImage",{"Name":"PreviewImage","Groups":{"2":"Preview"},"RawConv":"$self->ValidateImage(\\$val,$tag)"}]
+["Serial Number","SerialNumber"]
+{"hash":"Image::ExifTool::HP::Type4"}
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["12",{"Name":"MaxAperture","Format":"int16u","ValueConv":"$val / 10"}]
+["16",{"Name":"ExposureTime","Format":"int32u","PrintConv":"Image::ExifTool::Exif::PrintExposureTime($val)","ValueConv":"$val / 1e6"}]
+["20",{"Name":"CameraDateTime","Format":"string[20]","Groups":{"2":"Time"}}]
+["52",{"Name":"ISO","Format":"int16u"}]
+["92",{"Name":"SerialNumber","Format":"string[26]","RawConv":"$val =~ s/^SERIAL NUMBER:// ? $val : undef"}]
+{"hash":"Image::ExifTool::HP::Type6"}
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["12",{"Name":"FNumber","Format":"int16u","ValueConv":"$val / 10"}]
+["16",{"Name":"ExposureTime","Format":"int32u","PrintConv":"Image::ExifTool::Exif::PrintExposureTime($val)","ValueConv":"$val / 1e6"}]
+["20",{"Name":"CameraDateTime","Format":"string[20]","Groups":{"2":"Time"}}]
+["52",{"Name":"ISO","Format":"int16u"}]
+["88",{"Name":"SerialNumber","Format":"string[26]","RawConv":"$val =~ s/^SERIAL NUMBER:// ? $val : undef"}]

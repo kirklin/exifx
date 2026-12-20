@@ -1,0 +1,6 @@
+{"scalar":"Image::ExifTool::CaptureOne::VERSION","value":"1.05"}
+{"hash":"Image::ExifTool::CaptureOne::Main"}
+["GROUPS",{"0":"XML","1":"XML","2":"Image"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::XMP::ProcessXMP"}]
+["VARS",{"ID_FMT":"none"}]
+["ColorCorrections",{"Hidden":1,"ValueConv":"\\$val"}]

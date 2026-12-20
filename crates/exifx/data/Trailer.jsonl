@@ -1,0 +1,20 @@
+{"scalar":"Image::ExifTool::Trailer::VERSION","value":"1.01"}
+{"hash":"Image::ExifTool::Trailer::Google"}
+["GROUPS",{"0":"Trailer","1":"Google","2":"Image"}]
+["Confidence",{"Name":"ConfidenceMapImage","Groups":{"2":"Preview"}}]
+["Depth",{"Name":"DepthMapImage","Groups":{"2":"Preview"}}]
+["GainMap",{"Name":"GainMapImage","Groups":{"2":"Preview"}}]
+["MotionPhoto",{"Name":"MotionPhotoVideo","Groups":{"2":"Video"}}]
+["android/confidencemap",{"Name":"ConfidenceMapImage","Groups":{"2":"Preview"}}]
+["android/depthmap",{"Name":"DepthMapImage","Groups":{"2":"Preview"}}]
+{"hash":"Image::ExifTool::Trailer::OnePlus"}
+["GROUPS",{"0":"Trailer","1":"OnePlus","2":"Image"}]
+["JSONInfo",{}]
+["private.emptyspace",{"Name":"OnePlusTrailerLen","Unknown":1,"ValueConv":"length $val == 4 ? unpack(\"N\", $val) : $val"}]
+["watermark.device",{"Name":"Device","Format":"string","ValueConv":"\"0x\" . join(\" \", unpack(\"H10Z*\", $val))"}]
+{"hash":"Image::ExifTool::Trailer::Vivo"}
+["GROUPS",{"0":"Trailer","1":"Vivo","2":"Image"}]
+["VARS",{"ID_FMT":"none"}]
+["HDRImage",{"Binary":1,"Groups":{"2":"Preview"}}]
+["HiddenData",{"Groups":{"0":"EXIF"}}]
+["JSONInfo",{}]

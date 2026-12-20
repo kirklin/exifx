@@ -1,0 +1,7 @@
+{"scalar":"Image::ExifTool::AFCP::VERSION","value":"1.10"}
+{"hash":"Image::ExifTool::AFCP::Main"}
+["PROCESS_PROC",{"$code":"Image::ExifTool::AFCP::ProcessAFCP"}]
+["IPTC",{"SubDirectory":{"TagTable":"Image::ExifTool::IPTC::Main"}}]
+["Nail",{"Name":"ThumbnailImage","Groups":{"2":"Preview"},"RawConv":"\n            pos($val) = 10;\n            my $start = ($val =~ /\\xff\\xd8\\xff/g) ? pos($val) - 3 : 18;\n            my $img = substr($val, $start);\n            return $self->ValidateImage(\\$img, $tag);\n        "}]
+["PrVw",{"Name":"PreviewImage","Groups":{"2":"Preview"},"RawConv":"\n            pos($val) = 10;\n            my $start = ($val =~ /\\xff\\xd8\\xff/g) ? pos($val) - 3 : 18;\n            my $img = substr($val, $start);\n            return $self->ValidateImage(\\$img, $tag);\n        "}]
+["TEXT","Text"]

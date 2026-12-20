@@ -1,0 +1,9 @@
+{"scalar":"Image::ExifTool::GE::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::GE::Main"}
+["CHECK_PROC",{"$code":"Image::ExifTool::Exif::CheckExif"}]
+["GROUPS",{"0":"MakerNotes","2":"Camera"}]
+["WRITABLE",1]
+["WRITE_PROC",{"$code":"Image::ExifTool::Exif::WriteExif"}]
+["514",{"Name":"Macro","PrintConv":{"0":"Off","1":"On"},"Writable":"int16u"}]
+["519",{"Name":"GEModel","Format":"string"}]
+["768",{"Name":"GEMake","Format":"string"}]

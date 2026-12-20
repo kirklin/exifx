@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Writing: setting new values, and rewriting files with them.
+//!
+//! [`writer`] has the core (`Writer.pl`); the others correspond to the `Write*.pl`
+//! file for each format. Functions that write a format whose Perl code is in the
+//! same file as the reader are in [`crate::formats`].
+
+pub mod canon_raw;
+pub mod exif;
+pub mod files;
+pub mod fixup;
+pub mod iptc;
+pub mod jpeg;
+pub mod new_value;
+pub mod pdf;
+pub mod photoshop;
+pub mod png;
+pub mod postscript;
+pub mod quicktime;
+pub mod riff;
+pub mod shift;
+pub mod state;
+pub mod values;
+pub mod writer;
+pub mod xmp;
+
+/// Functions that can be called by their Perl name.
+pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
+    canon_raw::SUBS,
+    exif::SUBS,
+    iptc::SUBS,
+    pdf::SUBS,
+    photoshop::SUBS,
+    png::SUBS,
+    postscript::SUBS,
+    quicktime::SUBS,
+    riff::SUBS,
+    shift::SUBS,
+    values::SUBS,
+    writer::SUBS,
+    xmp::SUBS,
+];

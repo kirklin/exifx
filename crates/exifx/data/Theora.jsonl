@@ -1,0 +1,18 @@
+{"scalar":"Image::ExifTool::Theora::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::Theora::Identification"}
+["GROUPS",{"2":"Video"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["0",{"Name":"TheoraVersion","Format":"int8u[3]","PrintConv":"$val =~ tr/ /./; $val"}]
+["7",{"Name":"ImageWidth","Format":"int32u","ValueConv":"$val >> 8"}]
+["10",{"Name":"ImageHeight","Format":"int32u","ValueConv":"$val >> 8"}]
+["13","XOffset"]
+["14","YOffset"]
+["15",{"Name":"FrameRate","Format":"rational64u","PrintConv":"int($val * 1000 + 0.5) / 1000"}]
+["23",{"Name":"PixelAspectRatio","Format":"int16u[3]","PrintConv":"int($val * 1000 + 0.5) / 1000","ValueConv":"my @a=split(\" \",$val); (($a[0]<<8)+($a[1]>>8)) / ((($a[1]&0xff)<<8)+$a[2])"}]
+["29",{"Name":"ColorSpace","PrintConv":{"0":"Undefined","1":"Rec. 470M","2":"Rec. 470BG"}}]
+["30",{"Name":"NominalVideoBitrate","Format":"int32u","PrintConv":{"0":"Unspecified","OTHER":{"$code":"Image::ExifTool::ConvertBitrate"}},"ValueConv":"$val >> 8"}]
+["33",{"Name":"Quality","ValueConv":"$val >> 2"}]
+["34",{"Name":"PixelFormat","PrintConv":{"0":"4:2:0","2":"4:2:2","3":"4:4:4"},"ValueConv":"($val >> 3) & 0x3"}]
+{"hash":"Image::ExifTool::Theora::Main"}
+["128",{"Name":"Identification","SubDirectory":{"ByteOrder":"BigEndian","TagTable":"Image::ExifTool::Theora::Identification"}}]
+["129",{"Name":"Comments","SubDirectory":{"TagTable":"Image::ExifTool::Vorbis::Comments"}}]

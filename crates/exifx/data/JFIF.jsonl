@@ -1,0 +1,18 @@
+{"hash":"Image::ExifTool::JFIF::Extension"}
+["GROUPS",{"0":"JFIF","1":"JFXX","2":"Image"}]
+["16",{"Name":"ThumbnailImage","Groups":{"2":"Preview"},"RawConv":"$self->ValidateImage(\\$val,$tag)"}]
+["17",{"Name":"ThumbnailTIFF","Groups":{"2":"Preview"},"RawConv":"(length $val > 770 and $val !~ /^\\0\\0/) ? $val : undef","ValueConv":{"$sub":"ExifTool.pm:sub {\n            my ($val, $et) = @_;\n            my $len = length $val;\n            return \\ \"Binary data $len bytes\" unless $et->Options('Binary');\n            my ($w, $h) = unpack('CC', $val);\n            my $img = MakeTiffHeader($w,$h,1,8,undef,substr($val,2,768)) . substr($val,770);\n            return \\$img;\n        }"}}]
+["19",{"Name":"ThumbnailTIFF","Groups":{"2":"Preview"},"RawConv":"(length $val > 2 and $val !~ /^\\0\\0/) ? $val : undef","ValueConv":{"$sub":"ExifTool.pm:sub {\n            my ($val, $et) = @_;\n            my $len = length $val;\n            return \\ \"Binary data $len bytes\" unless $et->Options('Binary');\n            my ($w, $h) = unpack('CC', $val);\n            my $img = MakeTiffHeader($w,$h,3,8) . substr($val,2);\n            return \\$img;\n        }"}}]
+{"hash":"Image::ExifTool::JFIF::Main"}
+["CHECK_PROC",{"$code":"Image::ExifTool::CheckBinaryData"}]
+["DATAMEMBER",[2,3,5]]
+["GROUPS",{"0":"JFIF","1":"JFIF","2":"Image"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["WRITE_PROC",{"$code":"Image::ExifTool::WriteBinaryData"}]
+["0",{"Name":"JFIFVersion","Format":"int8u[2]","Mandatory":1,"PrintConv":"sprintf(\"%d.%.2d\", split(\" \",$val))"}]
+["2",{"Name":"ResolutionUnit","Mandatory":1,"PrintConv":{"0":"None","1":"inches","2":"cm"},"Priority":-1,"RawConv":"$$self{JFIFResolutionUnit} = $val","Writable":1}]
+["3",{"Name":"XResolution","Format":"int16u","Mandatory":1,"Priority":-1,"RawConv":"$$self{JFIFXResolution} = $val","Writable":1}]
+["5",{"Name":"YResolution","Format":"int16u","Mandatory":1,"Priority":-1,"RawConv":"$$self{JFIFYResolution} = $val","Writable":1}]
+["7",{"Name":"ThumbnailWidth","RawConv":"$val ? $$self{JFIFThumbnailWidth} = $val : undef"}]
+["8",{"Name":"ThumbnailHeight","RawConv":"$val ? $$self{JFIFThumbnailHeight} = $val : undef"}]
+["9",{"Name":"ThumbnailTIFF","Format":"undef[3*($val{7}||0)*($val{8}||0)]","Groups":{"2":"Preview"},"RawConv":"length($val) ? $val : undef","ValueConv":{"$sub":"ExifTool.pm:sub {\n            my ($val, $et) = @_;\n            my $len = length $val;\n            return \\ \"Binary data $len bytes\" unless $et->Options('Binary');\n            my $img = MakeTiffHeader($$et{JFIFThumbnailWidth},$$et{JFIFThumbnailHeight},3,8) . $val;\n            return \\$img;\n        }"}}]

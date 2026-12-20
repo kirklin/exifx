@@ -1,0 +1,13 @@
+{"scalar":"Image::ExifTool::DSF::VERSION","value":"1.00"}
+{"hash":"Image::ExifTool::DSF::Main"}
+["FORMAT","int32u"]
+["GROUPS",{"0":"File","1":"File","2":"Audio"}]
+["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
+["3","FormatVersion"]
+["4",{"Name":"FormatID","PrintConv":{"0":"DSD Raw"}}]
+["5",{"Name":"ChannelType","PrintConv":{"1":"Mono","2":"Stereo (Left, Right)","3":"3 Channels (Left, Right, Center)","4":"Quad (Left, Right, Back L, Back R)","5":"4 Channels (Left, Right, Center, Bass)","6":"5 Channels (Left, Right, Center, Back L, Back R)","7":"5.1 Channels (Left, Right, Center, Bass, Back L, Back R)"}}]
+["6","ChannelCount"]
+["7","SampleRate"]
+["8","BitsPerSample"]
+["9",{"Name":"SampleCount","Format":"int64u"}]
+["11","BlockSize"]

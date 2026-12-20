@@ -1,0 +1,9 @@
+{"hash":"WriteExif.pl/crossDelete"}
+["ExifIFD","IFD0"]
+["IFD0","ExifIFD"]
+{"hash":"WriteExif.pl/mandatory"}
+["ExifIFD",{"36864":"0232","37121":"1 2 3 0","40961":65535}]
+["GPS",{"0":"2 3 0 0"}]
+["IFD0",{"531":1}]
+["IFD1",{"259":6,"282":72,"283":72,"296":2}]
+["InteropIFD",{"2":"0100"}]

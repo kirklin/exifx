@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Perl byte strings.
+//!
+//! ExifTool works on byte strings nearly everywhere, so exifx does the same: a
+//! [`PStr`] is an immutable, cheaply cloneable run of bytes with no encoding
+//! attached. Slicing shares the underlying buffer, which lets a directory hand a
+//! sub-directory its data without copying.
+
+use bytes::Bytes;
+use std::borrow::{Borrow, Cow};
+use std::fmt;
+use std::ops::{Bound, Deref, RangeBounds};
+
+/// An immutable Perl byte string.
+#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PStr(Bytes);
+
+impl PStr {
+    /// The empty string.
+    pub const EMPTY: PStr = PStr(Bytes::new());
+
+    /// Wrap static bytes without allocating.
+    pub const fn from_static(b: &'static [u8]) -> Self {
+        PStr(Bytes::from_static(b))
+    }
+
+    /// Copy the given bytes.
+    pub fn copy_from(b: &[u8]) -> Self {
+        PStr(Bytes::copy_from_slice(b))
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Sub-string sharing this string's buffer. Bounds are clipped, never panicking.
+    pub fn slice(&self, range: impl RangeBounds<usize>) -> PStr {
+        let len = self.0.len();
+        let start = match range.start_bound() {
+            Bound::Included(&n) => n,
+            Bound::Excluded(&n) => n.saturating_add(1),
+            Bound::Unbounded => 0,
+        }
+        .min(len);
+        let end = match range.end_bound() {
+            Bound::Included(&n) => n.saturating_add(1),
+            Bound::Excluded(&n) => n,
+            Bound::Unbounded => len,
+        }
+        .clamp(start, len);
+        PStr(self.0.slice(start..end))
+    }
+
+    /// Perl `substr($s, $start, $len)`: negative values count from the end and
+    /// the result is clipped to the string. Returns the empty string when the
+    /// start lies outside the string (where Perl returns undef).
+    pub fn substr(&self, start: i64, len: i64) -> PStr {
+        match clip(self.0.len(), start, Some(len)) {
+            Some((a, b)) => PStr(self.0.slice(a..b)),
+            None => PStr::EMPTY,
+        }
+    }
+
+    /// Text for messages: UTF-8 with replacement characters where invalid.
+    pub fn to_text(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
+    }
+
+    pub fn into_bytes(self) -> Bytes {
+        self.0
+    }
+
+    /// Owned, growable copy (reuses the allocation when it is not shared).
+    pub fn into_vec(self) -> Vec<u8> {
+        self.0.into()
+    }
+}
+
+/// Resolve Perl `substr` bounds against a length: `Some((start, end))`, or `None`
+/// when the start is outside the string.
+pub fn clip(total: usize, start: i64, len: Option<i64>) -> Option<(usize, usize)> {
+    let total = total as i64;
+    let mut a = if start < 0 { total + start } else { start };
+    if a > total {
+        return None;
+    }
+    let mut b = match len {
+        None => total,
+        Some(n) if n < 0 => total + n,
+        Some(n) => a.saturating_add(n),
+    };
+    if a < 0 {
+        if b < 0 {
+            return None;
+        }
+        a = 0;
+    }
+    b = b.clamp(a, total);
+    Some((a as usize, b as usize))
+}
+
+/// Perl `substr` on a plain slice, clipped to the data (empty when out of range).
+pub fn substr(data: &[u8], start: i64, len: i64) -> &[u8] {
+    match clip(data.len(), start, Some(len)) {
+        Some((a, b)) => &data[a..b],
+        None => &[],
+    }
+}
+
+/// Perl `substr($data, $start)` on a plain slice (empty when out of range).
+pub fn substr_from(data: &[u8], start: i64) -> &[u8] {
+    match clip(data.len(), start, None) {
+        Some((a, b)) => &data[a..b],
+        None => &[],
+    }
+}
+
+impl Deref for PStr {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for PStr {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Borrow<[u8]> for PStr {
+    fn borrow(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl From<Bytes> for PStr {
+    fn from(b: Bytes) -> Self {
+        PStr(b)
+    }
+}
+impl From<Vec<u8>> for PStr {
+    fn from(v: Vec<u8>) -> Self {
+        PStr(Bytes::from(v))
+    }
+}
+impl From<String> for PStr {
+    fn from(s: String) -> Self {
+        PStr(Bytes::from(s.into_bytes()))
+    }
+}
+impl From<&String> for PStr {
+    fn from(s: &String) -> Self {
+        PStr::copy_from(s.as_bytes())
+    }
+}
+impl From<&str> for PStr {
+    fn from(s: &str) -> Self {
+        PStr::copy_from(s.as_bytes())
+    }
+}
+impl From<Cow<'_, str>> for PStr {
+    fn from(s: Cow<'_, str>) -> Self {
+        PStr::from(s.into_owned())
+    }
+}
+impl From<&[u8]> for PStr {
+    fn from(b: &[u8]) -> Self {
+        PStr::copy_from(b)
+    }
+}
+impl From<&Vec<u8>> for PStr {
+    fn from(b: &Vec<u8>) -> Self {
+        PStr::copy_from(b)
+    }
+}
+impl<const N: usize> From<&[u8; N]> for PStr {
+    fn from(b: &[u8; N]) -> Self {
+        PStr::copy_from(b)
+    }
+}
+impl From<&PStr> for PStr {
+    fn from(s: &PStr) -> Self {
+        s.clone()
+    }
+}
+impl From<char> for PStr {
+    fn from(c: char) -> Self {
+        PStr::from(c.to_string())
+    }
+}
+
+impl PartialEq<str> for PStr {
+    fn eq(&self, o: &str) -> bool {
+        self.as_bytes() == o.as_bytes()
+    }
+}
+impl PartialEq<&str> for PStr {
+    fn eq(&self, o: &&str) -> bool {
+        self.as_bytes() == o.as_bytes()
+    }
+}
+impl PartialEq<String> for PStr {
+    fn eq(&self, o: &String) -> bool {
+        self.as_bytes() == o.as_bytes()
+    }
+}
+impl PartialEq<[u8]> for PStr {
+    fn eq(&self, o: &[u8]) -> bool {
+        self.as_bytes() == o
+    }
+}
+impl PartialEq<&[u8]> for PStr {
+    fn eq(&self, o: &&[u8]) -> bool {
+        self.as_bytes() == *o
+    }
+}
+impl<const N: usize> PartialEq<&[u8; N]> for PStr {
+    fn eq(&self, o: &&[u8; N]) -> bool {
+        self.as_bytes() == *o
+    }
+}
+
+impl fmt::Display for PStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.to_text())
+    }
+}
+
+impl fmt::Debug for PStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "b\"{}\"", self.0.escape_ascii())
+    }
+}

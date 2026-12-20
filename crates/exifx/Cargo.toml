@@ -1,0 +1,36 @@
+[package]
+name = "exifx"
+description = "Read, write and edit meta information in files: a Rust reimplementation of ExifTool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["exif", "metadata", "xmp", "iptc", "exiftool"]
+categories = ["command-line-utilities", "multimedia::images", "parser-implementations"]
+
+[lib]
+name = "exifx"
+path = "src/lib.rs"
+
+[[bin]]
+name = "exifx"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+indexmap.workspace = true
+md-5.workspace = true
+rustc-hash.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
