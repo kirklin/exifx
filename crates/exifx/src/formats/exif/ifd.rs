@@ -1176,7 +1176,7 @@ impl Ifd {
                 data_pt: Some(e.data.clone()).filter(|_| !e.bad),
                 data_pos: Some(e.data_pos + self.base),
                 size: Some(e.size),
-                start: e.ptr,
+                start: Some(e.ptr),
                 format: Some(format.into()),
                 count: Some(e.count),
                 ..Parms::default()

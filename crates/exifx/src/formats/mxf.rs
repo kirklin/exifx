@@ -335,7 +335,7 @@ fn process_local_tag(et: &mut ExifTool, table: Table, local: i64, set: &mut Loca
         let kind = tag.str("Type");
         has_known_type = is_known_type(&kind);
         if let Some(kind) = kind.filter(|_| has_known_type) {
-            let data = parms.data_pt.clone().unwrap_or_default().substr(parms.start, parms.size.unwrap_or(0));
+            let data = parms.data_pt.clone().unwrap_or_default().substr(parms.start.unwrap_or(0), parms.size.unwrap_or(0));
             val = read_mxf_value(et, &data, &kind);
             if kind.starts_with(b"StrongReference") {
                 match &val {

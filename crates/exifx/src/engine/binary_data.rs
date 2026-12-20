@@ -482,7 +482,7 @@ impl ExifTool {
             value: Some(item.val.clone()),
             data_pt: Some(b.data.clone()),
             size: Some(size),
-            start,
+            start: Some(start),
             addr: Some(start + b.base + b.data_pos),
             format: Some(item.format.clone()),
             count: item.count.map(|n| n as i64),

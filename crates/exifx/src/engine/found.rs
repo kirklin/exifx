@@ -334,7 +334,7 @@ impl ExifTool {
         };
         // get binary data for Condition if necessary
         if let (super::dirs::TagLookup::NeedValue, Some(d)) = (&found, &data_pt) {
-            let start = parms.start;
+            let start = parms.start.unwrap_or(0);
             let size = parms.size.unwrap_or(d.len() as i64 - start);
             if start + size > d.len() as i64 {
                 return None;
@@ -372,7 +372,7 @@ impl ExifTool {
         let mut bin_val = None;
         // read value if not done already (not necessary for subdir)
         if val.is_undef() && !(subdir.is_some() && !info.is_writable() && info.raw_conv().is_none()) {
-            let start = parms.start;
+            let start = parms.start.unwrap_or(0);
             let len = data_pt.as_ref().map_or(-1, |d| d.len() as i64);
             let size = parms.size.unwrap_or(len.max(0));
             // read from data in memory if possible
@@ -422,12 +422,12 @@ impl ExifTool {
             if info.maker_notes().unwrap_or(0) != 0 && self.options.fast_scan.to_int() > 1 {
                 return None; // don't process maker note directories when FastScan > 1
             }
-            let mut start = parms.start;
+            let mut start = parms.start; // (may be undefined)
             let mut len = parms.size;
             if let Some(conv) = info.raw_conv().filter(|_| !info.is_writable()) {
                 val = self.raw_conv_value(&conv, val, &id.to_pstr(), &info)?;
                 let d = val.data();
-                start = 0;
+                start = Some(0);
                 len = Some(d.len() as i64);
                 data_pt = Some(d);
             } else if data_pt.is_none() {
@@ -437,7 +437,7 @@ impl ExifTool {
                 let mut vars = Vars::new();
                 vars.set("valuePtr", 0);
                 let off = self.eval_int(e, &mut vars);
-                start += off;
+                start = Some(start.unwrap_or(0) + off);
                 len = Some(len.unwrap_or(0) - off);
             }
             // process subdirectory information
@@ -447,7 +447,7 @@ impl ExifTool {
                 data_len: Some(data.len() as i64),
                 data_pt: Some(data.clone()),
                 data_pos: parms.data_pos,
-                dir_start: Some(start),
+                dir_start: start,
                 dir_len: len,
                 dir_id: Some(id.to_sv()),
                 parent: parms.parent.take(),
@@ -469,9 +469,9 @@ impl ExifTool {
             if let Some(o) = &sub.byte_order {
                 if *o != "Unknown" {
                     set_byte_order(o);
-                } else if start + 2 <= len.unwrap_or(0) {
+                } else if start.unwrap_or(0) + 2 <= len.unwrap_or(0) {
                     // attempt to determine the byte ordering of an IFD-style subdirectory
-                    let num = get16u(&data, start);
+                    let num = get16u(&data, start.unwrap_or(0));
                     if num & 0xff00 != 0 && (num >> 8) > (num & 0xff) {
                         toggle_byte_order();
                     }

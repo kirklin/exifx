@@ -396,7 +396,7 @@ impl SerialData<'_> {
                 value: Some(val.clone()),
                 data_pt: Some(data.clone()),
                 size: Some(len),
-                start,
+                start: Some(start),
                 addr: Some(start + self.dir.base() + self.dir.pos()),
                 format: Some(format.clone()),
                 count: Some(count),

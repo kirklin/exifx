@@ -435,7 +435,7 @@ impl Element {
             let parms = Parms {
                 tag_info: Some(info.unwrap_or_else(|| self.info.clone())),
                 value: Some(Sv::from(&text)),
-                start: self.start + start,
+                start: Some(self.start + start),
                 size: Some(len),
                 ..self.parms(data)
             };

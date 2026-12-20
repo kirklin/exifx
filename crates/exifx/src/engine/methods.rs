@@ -339,7 +339,7 @@ fn handle_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
             b"DataPt" => parms.data_pt = v.defined().map(|d| d.data()),
             b"DataPos" => parms.data_pos = int,
             b"Base" => parms.base = int,
-            b"Start" => parms.start = v.to_int(),
+            b"Start" => parms.start = int,
             b"Size" => parms.size = int,
             b"Parent" => parms.parent = text,
             b"TagInfo" => parms.tag_info = tag_ref(&v),

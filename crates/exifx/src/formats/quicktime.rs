@@ -1179,7 +1179,7 @@ impl Atoms {
                     value: if value.is_ref() { Some(Sv::Str(value.data())) } else { value.clone().defined() },
                     data_pt: Some(val.clone()),
                     data_pos: Some(self.data_pos),
-                    start: pos,
+                    start: Some(pos),
                     size: Some(len),
                     format,
                     index: self.index,

@@ -191,7 +191,7 @@ impl Reader {
         if et.verbose() > 0 {
             let fake = taginfo! { "Name" => name };
             fake.set_sub_dir(Some(SubDir::default()));
-            let parms = Parms { index: Some(index), size: Some(e.size), start: ptr, ..Parms::default() };
+            let parms = Parms { index: Some(index), size: Some(e.size), start: Some(ptr), ..Parms::default() };
             et.verbose_info(Some(&TagId::Int(e.id())), Some(&fake.into_ref()), &parms);
         }
         et.process_directory(&mut dir, self.t);

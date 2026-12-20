@@ -412,7 +412,7 @@ fn read_id_list(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Optio
         et.warn("Truncated target ID list");
         len = data.len() as i64;
     }
-    let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::at(&data, 0, len) };
+    let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::first(&data, Some(len)) };
     et.handle_tag_with(table, 0x10000, Sv::Undef, parms);
     Some(())
 }
@@ -437,7 +437,7 @@ fn read_link_info(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Opt
         len = rest.len() as i64; // (this doesn't include the first 4 bytes)
     }
     let data = [&head[..], &rest[..]].concat().into();
-    let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::at(&data, 0, len) };
+    let parms = Parms { data_pos: Some(raf.tell() - len), ..Parms::first(&data, Some(len)) };
     et.handle_tag_with(table, 0x20000, Sv::Undef, parms);
     Some(())
 }
@@ -481,7 +481,7 @@ fn read_strings(et: &mut ExifTool, raf: &Raf, flags: i64, table: Table) -> Optio
             data = data.substr(0, len);
         }
         let val = if is_unicode { et.decode(&data, "UTF16").into() } else { Sv::Undef };
-        let parms = Parms { data_pos: Some(pos), ..Parms::at(&data, 0, len) };
+        let parms = Parms { data_pos: Some(pos), ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(table, 0x30000 | mask, val, parms);
     }
     Some(())

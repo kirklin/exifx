@@ -233,8 +233,9 @@ pub struct Parms {
     /// Position of the data in the file.
     pub data_pos: Option<i64>,
     pub base: Option<i64>,
-    /// Start of the value in the data.
-    pub start: i64,
+    /// Start of the value in the data (0 by default). If there is one, a directory isn't
+    /// processed twice at the same position.
+    pub start: Option<i64>,
     /// Size of the value in bytes (the rest of the data by default).
     pub size: Option<i64>,
     pub parent: Option<PStr>,
@@ -260,7 +261,13 @@ pub struct Parms {
 impl Parms {
     /// Value at a position in some data.
     pub fn at(data: &PStr, start: i64, size: i64) -> Parms {
-        Parms { data_pt: Some(data.clone()), start, size: Some(size), ..Parms::default() }
+        Parms { data_pt: Some(data.clone()), start: Some(start), size: Some(size), ..Parms::default() }
+    }
+
+    /// Value at the start of some data, for calls without the parameter `Start`. (If the
+    /// value is a directory, it may contain another one at the same position.)
+    pub fn first(data: &PStr, size: Option<i64>) -> Parms {
+        Parms { data_pt: Some(data.clone()), size, ..Parms::default() }
     }
 
     /// `Value => $val`

@@ -115,7 +115,7 @@ fn process_table_entry(
         return false;
     }
     if tag != b"name" {
-        et.handle_tag_with(table("Font::Main"), tag, Sv::Undef, Parms::at(data, 0, size));
+        et.handle_tag_with(table("Font::Main"), tag, Sv::Undef, Parms::first(data, Some(size)));
         return false;
     }
     // process the 'name' tag

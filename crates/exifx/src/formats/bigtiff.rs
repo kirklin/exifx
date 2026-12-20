@@ -314,7 +314,7 @@ impl Entry {
             index: Some(self.index),
             data_pt: Some(self.data.clone()),
             data_pos: Some(self.base + self.ptr),
-            start: 0,
+            start: Some(0),
             size: Some(self.size),
             format: Some(self.format.into()),
             ..Parms::default()

@@ -197,7 +197,7 @@ impl ExifTool {
                     }
                     other => other.clone(),
                 }),
-                _ => data.map(|d| Sv::Str(d.substr(parms.start, size.unwrap_or(0)))),
+                _ => data.map(|d| Sv::Str(d.substr(parms.start.unwrap_or(0), size.unwrap_or(0)))),
             };
             if let Some(v) = val {
                 line.extend_from_slice(b" = ");
@@ -257,7 +257,7 @@ impl ExifTool {
         // Level 3: do hex dump of value
         if let (true, Some(d), false) = (verbose > 2, data, info.is_some_and(|t| t.flag("ReadFromRAF"))) {
             let o = DumpOpts {
-                start: parms.start,
+                start: parms.start.unwrap_or(0),
                 len: size,
                 addr: parms.addr,
                 data_pos: parms.data_pos.unwrap_or(0),

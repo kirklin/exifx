@@ -111,7 +111,7 @@ fn process_blocks(et: &mut ExifTool, raf: &Raf) {
             break;
         };
         let id = if table.contains(opt) { PStr::from(opt.to_string()) } else { format!("{dir}-{opt}").into() };
-        let parms = Parms { data_pos: Some(raf.tell() - n), make_tag_info: 1, ..Parms::at(&data, 0, len) };
+        let parms = Parms { data_pos: Some(raf.tell() - n), make_tag_info: 1, ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(table, &id, Sv::Undef, parms);
     }
 }
