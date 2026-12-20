@@ -226,3 +226,15 @@ exiftool -s -fast -make - - < $IMAGES/Canon.jpg; echo $?
 
 ### null-tag-values
 exiftool -s -usercomment -make $IMAGES/Canon.jpg | od -c | head
+
+### option-without-argument-in-command
+cp $IMAGES/Canon.jpg a.jpg
+for o in -p -geotag -if -w -o; do
+  exiftool -s3 -make a.jpg $o -execute -s3 -model a.jpg; echo "$o $?"; ls
+  exiftool -make a.jpg $o -execute -model a.jpg -common_args -s3; echo "$o $?"; ls
+done
+
+### charset-errors
+for c in FOO FOO=x FOO=Latin2 exif= exif=foo ExifTool=Latin2 EXIF=Latin2 =; do
+  exiftool -s3 -charset $c -make $IMAGES/Canon.jpg; echo "$c $?"
+done

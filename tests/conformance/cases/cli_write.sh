@@ -296,3 +296,21 @@ cp $IMAGES/Writer.jpg a.jpg; exiftool -artist=x a.jpg -execute -s -artist a.jpg 
 ### out-types
 for o in x.insv x.mp4 x.arq x.avi x.wav x.zip x.exe x.3fr x.pdf x.nosuch x.xmp; do
   exiftool -o $o -make=x $IMAGES/Canon.jpg; echo "$o $?"; done; ls
+
+### write-output-empty
+cp $IMAGES/Canon.jpg a.jpg
+for o in '' 0; do
+  exiftool -o "$o" a.jpg | head -3; exiftool -o "$o" -artist=x a.jpg; echo $?
+  exiftool -o "$o" -artist=y -overwrite_original_in_place a.jpg; echo $?; ls; exiftool -s -artist a.jpg
+done
+
+### write-output-of-all-types
+# (all files are read if the type of the output can be created)
+mkdir d; for i in Canon.jpg AAC.aac PDF.pdf HTML.html PNG.png; do cp $IMAGES/$i d; done
+for o in 'x/%f.xmp' 'm/%f.mie' 'e/%f.%e -artist=x' 'p/%f.png -artist=x'; do exiftool -o $o d; echo $?; done
+exiftool -r -fileorder directory -fileorder filename -G1 -s -filename -artist -make -title x m e p
+
+### csv-import-other-name
+# (because of a mistake in the script, a file with this name gets the tags of another one)
+cp $IMAGES/Writer.jpg lc; cp $IMAGES/Writer.jpg LC2; printf 'SourceFile,Artist\nb.jpg,me\n' > x.csv
+exiftool -csv=x.csv -overwrite_original lc LC2; echo $?; exiftool -s -artist lc LC2

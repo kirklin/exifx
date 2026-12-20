@@ -106,3 +106,25 @@ exiftool -fileorder filename -fileorder directory -p '$filename ${filesequence}'
 mkdir d; for i in 1 2 3; do cp $IMAGES/Canon.jpg d/$i.jpg; done
 exiftool -s -make -fileorder filename d d/1.jpg
 exiftool -q -s -make -fileorder filename d
+
+### directory-with-line-break
+# (the script can't separate the name of a file from this directory)
+d='d
+e'; mkdir "$d"; cp $IMAGES/Canon.jpg "$d/a.jpg"
+exiftool -w .txt -make "$d/a.jpg"; echo $?
+exiftool -make -s3 -srcfile %d%f.mie "$d/a.jpg"; echo $?
+exiftool -make -file1 %d%f.mie "$d/a.jpg"; echo $?
+exiftool -make -diff %d%f.mie "$d/a.jpg"; echo $?
+exiftool -tagsfromfile %d%f.mie -artist "$d/a.jpg"; echo $?
+exiftool '-comment<=%d%f.txt' "$d/a.jpg"; echo $?
+exiftool -artist=x -o %d%f_x.jpg "$d/a.jpg"; echo $?
+exiftool '-testname=%f_x.jpg' "$d/a.jpg"; echo $?
+exiftool -filename=b.jpg "$d/a.jpg"; echo $?
+exiftool -directory=f "$d"/*; echo $?; ls . "$d" f
+
+### names-with-line-breaks
+n='abc
+'; cp $IMAGES/Canon.jpg "$n"; exiftool -w %f_x.txt -make "$n"; echo $?
+m='a
+b.jpg'; cp $IMAGES/Canon.jpg "$m"; exiftool -w .txt -make "$m"; echo $?
+exiftool -directory=x "$m"; echo $?; exiftool -filename=c.jpg "x/$m"; echo $?; ls . x

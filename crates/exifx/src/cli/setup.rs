@@ -424,7 +424,9 @@ impl Command {
             } else {
                 name
             };
-            // (the script also intends to add the name in lower case, but uses the wrong key)
+            // (the script means the name in lower case, but this is the word "lc", so a file with
+            // this name gets the tags of the first entry)
+            db.entry("lc".into()).or_insert_with(|| tags.clone());
             // (don't convert the file name here, so the path may be a mix of encodings)
             let path = abs_path(&name);
             let note = match path {

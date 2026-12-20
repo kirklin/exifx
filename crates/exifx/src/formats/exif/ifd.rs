@@ -769,8 +769,7 @@ impl Ifd {
             et.warn_minor(format!("Odd offset for {label} {name}"), 1);
         }
         let end = e.ptr + e.size;
-        let file_size = et.value.get(&b"FileSize"[..]).map_or(0.0, Sv::to_num);
-        if e.ptr < 8 || end > self.data.len() as i64 && end as f64 > file_size {
+        if e.ptr < 8 || end > self.data.len() as i64 && end as f64 > known_file_size(et) {
             et.warn(format!("Invalid offset for {label} {name}"));
             self.warn_count += 1;
             return Err(Stop::Entry);
@@ -1621,6 +1620,16 @@ impl Ifd {
         // (also creates the fixup information)
         rebuild_maker_notes(et, &mut dir, table)
     }
+}
+
+/// `$$et{VALUE}{FileSize}` for a comparison. This isn't known if the option IgnoreTags leaves it
+/// out, which gives a warning in Perl. (It makes the condition of the `-if` option fail.)
+fn known_file_size(et: &ExifTool) -> f64 {
+    let size = et.value.get(&b"FileSize"[..]).filter(|v| v.is_defined());
+    if size.is_none() {
+        warn("Use of uninitialized value in numeric gt (>)\n");
+    }
+    size.map_or(0.0, Sv::to_num)
 }
 
 /// Value of an expression of a sub-directory (undef if there is an error).
