@@ -383,6 +383,9 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
 - **Messages about the program.** Perl prints some messages with the file and line in a module of
   ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
   only go to standard error.
+- **Files of the program.** The database of cities, the languages and the tables of characters are built into
+  exifx. So `-v` says "Loaded Geolocation.dat" without a directory, unless a configuration file has set
+  `$Image::ExifTool::Geolocation::geoDir`.
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
   "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, "Illegal
   division by zero" if one of the scale factors of a GoPro record is 0, or "Can't use string as an ARRAY ref" if
