@@ -276,14 +276,15 @@ impl ExifTool {
     /// `$self->VerboseValue($str, $value, $extra)`: print a value being written.
     ///
     /// @perl Image::ExifTool::VerboseValue
-    pub fn verbose_value(&mut self, label: &str, val: &Sv, extra: &str) {
+    pub fn verbose_value(&mut self, label: impl AsRef<[u8]>, val: &Sv, extra: &str) {
+        let label = label.as_ref();
         if self.verbose() <= 1 {
             return; // only if the verbose level is 2 or more
         }
         let width = 81 - label.len() as i64 - extra.len() as i64;
         let v = self.printable(val, Some(width));
         let out = &self.options.text_out;
-        out.write([b"    ", label.as_bytes(), b" = '", &v, b"'", extra.as_bytes(), b"\n"].concat());
+        out.write([b"    ", label, b" = '", &v, b"'", extra.as_bytes(), b"\n"].concat());
     }
 
     /// Is an HTML dump being made?

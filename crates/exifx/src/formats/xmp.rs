@@ -10,6 +10,8 @@
 //! Fields of structures are stored as separate ("flattened") tags. If the Struct option is
 //! set, [`super::xmp_struct`] puts the structures together again in the end.
 
+// @perl Image::ExifTool::XMP::AUTOLOAD (not needed)
+
 mod blank;
 mod found;
 mod parser;
@@ -100,6 +102,9 @@ pub struct ParseOpts {
 /// Namespace prefixes, or anything else that is looked up by name.
 type NameMap = FxHashMap<PStr, PStr>;
 
+/// `%nsUsed`: URI of the namespaces in a file by prefix.
+pub type NsMap = FxIndexMap<PStr, PStr>;
+
 /// What the functions in this module keep in the ExifTool object.
 #[derive(Default)]
 pub struct State {
@@ -115,7 +120,7 @@ pub struct State {
     /// `XMPParseOpts`
     opts: ParseOpts,
     /// `XmpAbout`: the `rdf:about` attribute.
-    pub about: PStr,
+    pub about: Option<PStr>,
     /// `XmpValidate`: property paths found so far, if XMP should be validated.
     validate: Option<FxHashSet<PStr>>,
     /// `XmpValidateLangAlt`: property paths of alternate languages with the language.
@@ -134,7 +139,7 @@ pub struct State {
     /// `XMP_CAPTURE`: properties found while XMP is read in order to write it.
     pub capture: Option<Capture>,
     /// `XMP_NS`: namespaces used in this XMP.
-    pub used_ns: NameMap,
+    pub used_ns: NsMap,
     /// `XMP_ERROR`
     pub error: Option<PStr>,
     /// `XMP_NO_XMPMETA`: there was no `x:xmpmeta` element.
@@ -210,7 +215,7 @@ fn xmp_ns(ns: &PStr) -> Option<PStr> {
 }
 
 /// White space in regular expressions
-pub(super) fn is_space(b: &u8) -> bool {
+pub(crate) fn is_space(b: &u8) -> bool {
     matches!(b, b' ' | 9..=13)
 }
 
@@ -221,9 +226,15 @@ fn split_prefix(prop: &PStr) -> Option<(PStr, PStr)> {
 }
 
 /// The rest of a string after a prefix in which '.' stands for any character.
-fn strip_pattern<'a>(s: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn strip_pattern<'a>(s: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     let (start, rest) = s.split_at_checked(prefix.len())?;
     start.iter().zip(prefix).all(|(b, p)| b == p || (*p == b'.' && *b != b'\n')).then_some(rest)
+}
+
+/// Is this the element that contains the properties? (`/rdf:Description( |$)/`)
+pub(crate) fn is_description(prop: &[u8]) -> bool {
+    let name = b"rdf:Description";
+    prop.windows(name.len()).enumerate().any(|(i, w)| w == name && matches!(prop.get(i + name.len()), None | Some(b' ')))
 }
 
 /// The number after a name: "10" for "rdf:li 10".

@@ -678,9 +678,10 @@ fn is_excluded(et: &ExifTool, prop: &PStr) -> bool {
 /// Check that all `rdf:about` attributes are the same.
 fn check_about(et: &mut ExifTool, level: &Level, val: &PStr) {
     const DIFFERENT: &str = "Different 'rdf:about' attributes";
-    if !et.xmp().about.truthy() {
-        et.xmp().about = val.clone();
-    } else if et.xmp().about != *val {
+    let about = &mut et.xmp().about;
+    if !about.as_ref().is_some_and(PStr::truthy) {
+        *about = Some(val.clone());
+    } else if about.as_ref() != Some(val) {
         if level.is_writing {
             let msg = PStr::from(format!("{DIFFERENT} not handled"));
             if et.was_warned.get(&msg).is_none_or(|n| *n == 0) {
@@ -715,12 +716,7 @@ fn validate_property(et: &mut ExifTool, props: &[PStr], attrs: Option<&Attrs>) {
         return;
     }
     let join = |props: &[PStr]| PStr::from(props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/'));
-    // /rdf:Description( |$)/
-    let is_desc = |p: &PStr| {
-        let name = b"rdf:Description";
-        p.ends_with(name) || p.windows(name.len() + 1).any(|w| w.starts_with(name) && w.ends_with(b" "))
-    };
-    if (props[0] == "x:xmpmeta" || props[0] == "x:xapmeta") && props[1] == "rdf:RDF" && is_desc(&props[2]) {
+    if (props[0] == "x:xmpmeta" || props[0] == "x:xapmeta") && props[1] == "rdf:RDF" && is_description(&props[2]) {
         let [.., previous, last] = props else { return };
         if props.len() <= 3 {
             return;
@@ -748,7 +744,7 @@ fn validate_property(et: &mut ExifTool, props: &[PStr], attrs: Option<&Attrs>) {
         if et.xmp().validate.as_mut().is_some_and(|v| !v.insert(path.clone())) {
             et.warn([b"Duplicate XMP property: ", &path[..]].concat());
         }
-    } else if props[0] != "rdf:RDF" || !is_desc(&props[1]) {
+    } else if props[0] != "rdf:RDF" || !is_description(&props[1]) {
         et.warn([b"Improperly enclosed XMP property: ", &join(props)[..]].concat());
     }
 }

@@ -4,6 +4,10 @@
 //! A structure is a hash with the names of the fields as keys. In text it is written as
 //! `{Field1=value,Field2=[item1,item2]}`, or as JSON.
 
+mod write;
+
+pub(crate) use write::{add_new_struct, check_struct, delete_struct};
+
 use super::xmp::{decode_base64, encode_base64, is_space, std_ns, unknown_struct};
 use crate::engine::charset;
 use crate::engine::table::add_tag_to_table;

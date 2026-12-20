@@ -227,6 +227,18 @@ impl ExifTool {
         }
     }
 
+    /// Call a `CHECK_PROC` with the arguments of an expression: `CheckXMP($self, $tagInfo, \$val)`
+    fn check_args(&mut self, f: CheckFn, args: &[Sv]) -> Option<PStr> {
+        let (Some(Sv::Tag(tag)), Some(Sv::Ref(r))) = (args.get(1), args.get(2)) else { return None };
+        let mut val = r.borrow().clone();
+        // (expressions don't pass the form of the value)
+        let ty = self.w.check_type.take();
+        let error = f(self, tag, &mut val);
+        self.w.check_type = ty;
+        r.replace(val);
+        error
+    }
+
     /// Call a `LANG_INFO` function.
     pub fn call_lang_info(&mut self, c: &CodeRef, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
         match c {
@@ -253,6 +265,7 @@ impl ExifTool {
                     SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
                     SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
                     SubFn::Write(f) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
+                    SubFn::Check(f) => Ok(self.check_args(f, args).into()),
                     _ => Err(PStr::from(format!("Can't call {} from an expression", d.name))),
                 })?;
                 crate::perl::take_die().map_or(Ok(v), Err)

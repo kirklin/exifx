@@ -79,7 +79,7 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // and lookup to translate brain-dead-Microsoft-Photo-software prefixes
     let state = et.xmp();
     state.clear_ns();
-    state.about = PStr::EMPTY;
+    state.about = None;
     state.validate = None; // don't validate by default
     state.validate_lang.clear();
 

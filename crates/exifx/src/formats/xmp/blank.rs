@@ -53,6 +53,31 @@ fn node_ids(path: &[u8]) -> Vec<PStr> {
     ids
 }
 
+/// The property path before the first element with a node ID, the name of this element, and the
+/// path after it: `m{^(.*?)/([^/]*) #$id((/.*)?)$}`
+fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, PStr)> {
+    let is_special = |b: &u8| br"\|()[{^$*+?.".contains(b);
+    if path.contains(&b'\n') || id.iter().any(is_special) {
+        // (the ID isn't quoted in ExifTool)
+        let pattern = [b"^(.*?)/([^/]*) #", &id[..], b"((/.*)?)$"].concat();
+        let split = Regex::cached(&pattern, "").ok()?;
+        let m = split.captures(path)?;
+        return Some((m.pstr(1), m.pstr(2), m.pstr(3)));
+    }
+    let slash = |from: usize| path[from..].iter().position(|&b| b == b'/').map(|i| from + i);
+    let mark = [b" #", &id[..]].concat();
+    let mut start = slash(0)? + 1;
+    loop {
+        let end = slash(start);
+        let prop = path.slice(start..end.unwrap_or(path.len()));
+        if let Some(name) = prop.strip_suffix(&mark[..]) {
+            let post = end.map_or(PStr::EMPTY, |end| path.slice(end..));
+            return Some((path.slice(..start - 1), prop.slice(..name.len()), post));
+        }
+        start = end? + 1;
+    }
+}
+
 /// `SaveBlankInfo($blankInfo, $propListPt, $val, $attrs)`: remember a property which is inside
 /// of an element with a node ID.
 ///
@@ -61,14 +86,10 @@ pub fn save_blank_info(info: &mut BlankInfo, props: &[PStr], val: &PStr, attrs: 
     let path: PStr = props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/').into();
     // split the property path at each nodeID
     for id in node_ids(&path) {
-        // (the ID isn't quoted in ExifTool)
-        let pattern = [b"^(.*?)/([^/]*) #", &id[..], b"((/.*)?)$"].concat();
-        let split = Regex::cached(&pattern, "").ok();
-        let Some(m) = split.as_ref().and_then(|re| re.captures(&path)) else {
-            warn("internal error parsing nodeID's");
+        let Some((mut pre, prop, mut post)) = split_at_node(&path, &id) else {
+            warn("internal error parsing nodeID's\n");
             continue;
         };
-        let (mut pre, prop, mut post) = (m.pstr(1), m.pstr(2), m.pstr(3));
         // the element with the nodeID should be in the path prefix for subject
         // nodes and the path suffix for object nodes
         if prop != "rdf:Description" {
@@ -138,5 +159,28 @@ pub fn process_blank_info(et: &mut ExifTool, table: Table, info: BlankInfo, is_w
                 found(et, &p.path, p);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_with_node_ids() {
+        let path = |s: &str| PStr::from(s);
+        let split = |p: &str, id: &str| {
+            let (pre, prop, post) = split_at_node(&path(p), &path(id))?;
+            Some([pre, prop, post].map(|s| s.to_text().into_owned()))
+        };
+        let parts = |a: &str, b: &str, c: &str| Some([a.to_string(), b.to_string(), c.to_string()]);
+        // (results of the regular expression in Perl)
+        assert_eq!(split("rdf:RDF/rdf:Description #a1/dc:title", "a1"), parts("rdf:RDF", "rdf:Description", "/dc:title"));
+        assert_eq!(split("r/d #a/x:y #b", "b"), parts("r/d #a", "x:y", ""));
+        assert_eq!(split("r/d #a/x:y #b/z", "a"), parts("r", "d", "/x:y #b/z"));
+        assert_eq!(split("r/d #ab/d #a", "a"), parts("r/d #ab", "d", ""));
+        assert_eq!(split("r/d #aXb/d #a.b/e", "a.b"), parts("r", "d", "/d #a.b/e"));
+        assert_eq!(split("d #a/e", "a"), None);
+        assert_eq!(node_ids(b"r/d #a/x:y #b1 10/ #"), ["a", "b1", ""]);
     }
 }
