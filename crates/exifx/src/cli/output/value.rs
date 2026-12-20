@@ -115,8 +115,8 @@ impl Command {
     /// Make a value printable in one line: control characters are escaped (`-ec`) or replaced,
     /// and white space at the end is removed.
     pub fn one_line(&self, val: &PStr) -> PStr {
-        let line = self.one_line_of_bytes(val);
-        if wide::is_wide(val) { wide::mark(line) } else { line }
+        let line = wide::changed(val, self.one_line_of_bytes(val));
+        if wide::is_wide(&line) && !self.escape_c { wide::trim_end(&line) } else { line }
     }
 
     fn one_line_of_bytes(&self, val: &[u8]) -> PStr {

@@ -9,7 +9,7 @@ use crate::engine::{globals, ExifTool};
 use crate::formats::{html, xmp};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
-use crate::perl::{num, warn, HashRef, Hv, PStr, Regex, Sv};
+use crate::perl::{num, warn, wide, HashRef, Hv, PStr, Regex, Sv};
 use crate::{pcat, rx};
 use std::cmp::Ordering;
 
@@ -29,10 +29,14 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::Sanitize
     pub fn sanitize(&self, val: &Sv) -> Sv {
-        // (the rest of the function in ExifTool is about the UTF-8 flag of strings in Perl)
         let val = match val {
             Sv::Ref(v) => v.borrow().clone(),
             v => v.clone(),
+        };
+        let val = match val {
+            // (Perl's UTF-8 flag is turned off: from here on this is a string of bytes)
+            Sv::Str(s) if wide::is_wide(&s) => s.to_vec().into(),
+            v => v,
         };
         match &self.options.escape.to_pstr()[..] {
             b"XML" => xmp::unescape_xml(&val.to_pstr()).into(),

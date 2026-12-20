@@ -6,7 +6,7 @@ use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
-use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, wide, ArrayRef, CodeRef, PStr, Sv};
 use std::cell::Cell;
 
 /// Most bits that `vec` can access at once.
@@ -144,6 +144,7 @@ impl Interp<'_> {
             // ---- strings
             (Func::Length, [e]) => match self.scalar(e)? {
                 Sv::Undef => Sv::Undef,
+                Sv::Str(s) if wide::is_wide(&s) => wide::len(&s).into(),
                 Sv::Str(s) => s.len().into(),
                 v => objects::text(&v).len().into(),
             },
@@ -179,7 +180,13 @@ impl Interp<'_> {
                 out.into()
             }
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
-            (Func::Ord, [e]) => Sv::Int(self.string_arg(e, op, true)?.first().copied().unwrap_or(0).into()),
+            (Func::Ord, [e]) => {
+                let s = self.string_arg(e, op, true)?;
+                match utf8::decode_char(&s).0.filter(|_| wide::is_wide(&s)) {
+                    Some(c) => c.into(),
+                    None => Sv::Int(s.first().copied().unwrap_or(0).into()),
+                }
+            }
             (Func::Chr, [e]) => {
                 let v = self.scalar(e)?;
                 if let Some(n) = num::special(&v) {
@@ -195,7 +202,7 @@ impl Interp<'_> {
                     }
                     n => utf8::push_char(&mut out, n as u64),
                 }
-                out.into()
+                if out.len() > 1 { wide::mark(out).into() } else { out.into() }
             }
             (Func::Join, [sep, list @ ..]) => {
                 let sep = self.scalar(sep)?;

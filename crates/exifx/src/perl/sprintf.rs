@@ -6,7 +6,7 @@
 //! [`super::warn`], because ExifTool shows those of conversions to the user.
 
 use super::utf8::{self, MAX_CHAR};
-use super::{num, warn, PStr, Sv};
+use super::{num, warn, wide, PStr, Sv};
 use std::borrow::Cow;
 
 /// `sprintf($format, @args)`. The result is empty if there is an error.
@@ -28,7 +28,7 @@ pub fn try_sprintf(format: &[u8], args: &[Sv]) -> Result<PStr, PStr> {
         wide: false,
     };
     f.run()?;
-    Ok(f.out.into())
+    Ok(if f.wide { wide::mark(f.out) } else { f.out.into() })
 }
 
 /// `sprintf` with arguments of any type: `psprintf!("%.2f mm", x)`.

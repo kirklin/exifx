@@ -80,11 +80,14 @@ impl Command {
     /// @perl main::FormatCSV
     fn format_csv(&self, text: &PStr) -> PStr {
         let mut val = text.to_vec();
+        let mut outer_space = wide::is_wide(text) && wide::has_outer_space(text);
         // check for valid encoding if the Charset option was used
         if let Some(charset) = &self.charset {
-            let is_text = val.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e | 0x80..));
+            let is_text =
+                !wide::is_wide(text) && val.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e | 0x80..));
             if !is_text || (*charset == "UTF8" && !wide::all(text, |s| is_utf8(s, false) >= 0)) {
                 val = cat!["base64:", encode_base64(&wide::low_bytes(text), true)];
+                outer_space = false;
             }
         }
         // currently, there is a chance that the value may contain NULL characters unless
@@ -92,13 +95,14 @@ impl Command {
         // is valid CSV, but some readers may not like it.
         let at_edge = |b: Option<&u8>| b.is_some_and(|b| is_space(*b));
         let must_quote = val.contains(&b'"')
+            || outer_space
             || at_edge(val.first())
             || at_edge(val.last())
             || val.iter().any(|b| b"\r\n".contains(b))
             || self.csv_out.delim.is_empty()
             || find(&val, &self.csv_out.delim).is_some();
         let val = if must_quote { cat!["\"", replace(&val, b"\"", b"\"\""), "\""] } else { val };
-        if wide::is_wide(text) { wide::mark(val) } else { val.into() }
+        wide::changed(text, val)
     }
 
     /// Print the information of all files.

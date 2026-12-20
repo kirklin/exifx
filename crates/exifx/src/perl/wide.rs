@@ -10,7 +10,8 @@
 //! address of the data. All other operations make a string of bytes from it.
 
 use super::pstr::PStr;
-use super::utf8::{decode_char, push_char, upgrade};
+use super::warn;
+use super::utf8::{decode_char, downgrade, push_char, upgrade};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -106,9 +107,43 @@ pub fn start(s: &PStr, count: usize) -> PStr {
     mark(out)
 }
 
-/// The lowest eight bits of each character, which is what `pack` uses.
+/// The lowest eight bits of each character, which is what `pack` uses to encode a text in lines of 45 bytes.
+/// There is a warning for each line with other characters.
 pub fn low_bytes(s: &PStr) -> PStr {
-    if is_wide(s) { chars(s).map(|c| c as u8).collect::<Vec<u8>>().into() } else { s.clone() }
+    if !is_wide(s) {
+        return s.clone();
+    }
+    let chars: Vec<u64> = chars(s).collect();
+    for _ in chars.chunks(45).filter(|line| line.iter().any(|&c| c > 0xff)) {
+        warn("Character(s) in 'u' format wrapped in pack\n");
+    }
+    chars.iter().map(|&c| c as u8).collect::<Vec<u8>>().into()
+}
+
+/// A string that was made from `s`. If that was a text but all characters above 0xff have been removed, this
+/// is a string of bytes again.
+pub fn changed(s: &PStr, new: impl Into<PStr>) -> PStr {
+    let new = new.into();
+    if !is_wide(s) {
+        return new;
+    }
+    downgrade(&new).map_or_else(|| mark(new), PStr::from)
+}
+
+/// Is this white space (`\s`) in a text?
+fn is_space(c: u64) -> bool {
+    u32::try_from(c).ok().and_then(char::from_u32).is_some_and(char::is_whitespace)
+}
+
+/// Remove white space at the end of a text. There is more than in a string of bytes.
+pub fn trim_end(s: &PStr) -> PStr {
+    let count = chars(s).collect::<Vec<_>>().iter().rposition(|&c| !is_space(c)).map_or(0, |i| i + 1);
+    changed(s, start(s, count))
+}
+
+/// Does a text start or end with white space?
+pub fn has_outer_space(s: &PStr) -> bool {
+    chars(s).next().is_some_and(is_space) || chars(s).last().is_some_and(is_space)
 }
 
 /// Join strings like Perl: if one of them is a text, the bytes of the others are converted to UTF-8.
@@ -157,6 +192,22 @@ mod tests {
         assert_eq!(joined, "\u{c3}\u{bc}\u{e9}\u{4e2d}");
         assert!(is_wide(&joined));
         assert_eq!(join(&"\u{e9}".into(), &[text, "".into()]), "\u{e9}\u{4e2d}\u{c3}\u{a9}");
+    }
+
+    /// The characters of `sprintf` and `chr`, and white space. The results are those of Perl.
+    #[test]
+    fn single_characters() {
+        use crate::perl::{sprintf, Sv};
+        let text = |c: i64| sprintf(b"%d%c", &[Sv::from(1), Sv::from(c)]);
+        assert!(!is_wide(&text(0x41)) && !is_wide(&text(0xe9)));
+        assert!(is_wide(&text(0x100)) && is_wide(&text(0xd800)));
+        assert_eq!(trim_end(&concat(&[text(0x100), " \u{2003}".into(), text(0x3000)])), "\u{31}\u{100} \u{e2}\u{80}\u{83}1");
+        let short = trim_end(&concat(&["\u{e9}".into(), text(0x3000)]));
+        assert_eq!((is_wide(&short), short), (false, "\u{e9}1".into()));
+        let edges = [0x3000, 0x2028, 0x100, 0xffff].map(|c| has_outer_space(&text(c)));
+        assert_eq!(edges, [true, true, false, false]);
+        let removed = changed(&text(0x100), "1");
+        assert!(!is_wide(&removed));
     }
 
     #[test]
