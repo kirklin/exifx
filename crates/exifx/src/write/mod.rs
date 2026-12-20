@@ -48,7 +48,6 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     postscript::SUBS,
     quicktime::SUBS,
     riff::SUBS,
-    set_value::SUBS,
     shift::SUBS,
     tiff::SUBS,
     values::SUBS,

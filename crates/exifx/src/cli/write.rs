@@ -381,7 +381,7 @@ impl Command {
             return ok;
         }
         // rewrite the file
-        let src = (!job.file.is_empty()).then(|| self.infile(&job.file, false));
+        let src = Some(self.infile(&job.file, false)); // (the name is empty for a new file)
         let dest = match &job.out {
             _ if job.is_stdout => Dest::Out(OutFile::stdout()),
             Some(name) => Dest::Path(name.clone()),
