@@ -45,6 +45,7 @@ pub mod lookup;
 pub mod methods;
 pub mod options;
 pub mod out;
+pub mod patches;
 pub mod raf;
 pub mod registry;
 pub mod shortcuts;
@@ -228,6 +229,8 @@ pub struct ExifTool {
     pub no_unknown: bool,
     /// `EXIF_DATA`, `EXIF_POS`, `FIRST_EXIF_POS`
     pub exif_data: Option<PStr>,
+    /// Changes of the data that ExifTool makes in place
+    pub patches: patches::Patches,
     pub exif_pos: Option<i64>,
     pub first_exif_pos: Option<i64>,
     /// `HTML_DUMP`
@@ -319,6 +322,7 @@ impl ExifTool {
             was_warned: FxIndexMap::default(),
             no_unknown: false,
             exif_data: None,
+            patches: patches::Patches::default(),
             exif_pos: None,
             first_exif_pos: None,
             html_dump: None,
@@ -365,6 +369,7 @@ impl ExifTool {
         });
         self.found_tags = None;
         self.exif_data = None;
+        self.patches = patches::Patches::default();
         self.exif_pos = None;
         self.first_exif_pos = None;
         self.html_dump = None;

@@ -4,7 +4,7 @@
 
 use super::exif::format_bytes;
 use super::exif::ifd::process_exif;
-use crate::engine::binary::{byte_order, get16u, get32u, put16, set_byte_order, toggle_byte_order, Order};
+use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, toggle_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::SubDir;
@@ -21,15 +21,6 @@ use std::collections::BTreeMap;
 fn shift_base(dir: &mut DirInfo, shift: i64) {
     dir.base = Some(dir.base() + shift);
     dir.data_pos = Some(dir.pos() - shift);
-}
-
-/// Change an integer in the data of a directory. "Patched" is set because the maker notes
-/// can only be rebuilt from the corrected data.
-fn patch16(dir: &mut DirInfo, pos: i64, val: i64) {
-    let mut data = dir.data().into_vec();
-    put16(val, &mut data, pos);
-    dir.data_pt = Some(data.into());
-    dir.set("Patched", 1);
 }
 
 // ---- layout of the values in an IFD ---------------------------------------------
@@ -558,7 +549,7 @@ fn is_ifd(et: &mut ExifTool, dir: &mut DirInfo, pos: i64, num: i64, size: i64) -
         if format == 0 {
             // patch for buggy Samsung NX200 JPEG MakerNotes entry count
             if num == 23 && index == 21 && make == "SAMSUNG" {
-                patch16(dir, pos, 21); // really 21 IFD entries!
+                et.patch16(dir, pos, 21); // really 21 IFD entries!
                 et.warn_minor("Fixed incorrect Makernote entry count", 1);
                 break;
             }
@@ -653,7 +644,7 @@ fn process_canon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 fn process_ge2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // these maker notes are missing the IFD entry count, but they
     // always have 25 entries, so write the entry count manually
-    patch16(dir, dir.start(), 25);
+    et.patch16(dir, dir.start(), 25);
     process_exif(et, dir, table)
 }
 
@@ -671,7 +662,7 @@ fn process_kodak_patch(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         0 => get16u(&data, start + 2),
         n => n,
     };
-    patch16(dir, start + 2, num);
+    et.patch16(dir, start + 2, num);
     dir.dir_start = Some(start + 2);
     process_exif(et, dir, table)
 }
@@ -755,6 +746,7 @@ crate::subs! { "Image::ExifTool::MakerNotes" =>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::binary::put16;
     use crate::engine::binary::{set16, set32, set_order};
 
     /// IFD with strings of the given lengths, which start `pad` bytes after the entries.

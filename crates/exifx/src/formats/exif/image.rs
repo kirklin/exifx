@@ -201,7 +201,7 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
 
 /// An image that is inside of the EXIF data.
 fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv) -> Option<PStr> {
-    let (data, pos) = (et.exif_data.as_ref()?, et.exif_pos?);
+    let (data, pos) = (et.patches.apply(et.exif_data.as_ref()?), et.exif_pos?);
     let start = num::numify_warn(offset, "numeric ge (>=)").to_int();
     if start < pos {
         return None;

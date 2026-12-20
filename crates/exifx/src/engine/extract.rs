@@ -863,6 +863,7 @@ impl ExifTool {
             // (not extracted normally, so check TAGS_FROM_FILE)
             || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&b"exif"[..]))
         {
+            let data = self.patches.apply(&data);
             self.found_tag("EXIF", Sv::bin(data));
         }
     }
@@ -878,7 +879,8 @@ impl ExifTool {
         };
         let same_pos = self.exif_pos.is_none_or(|p| p == pos);
         // can't use EXIF block if not contiguous
-        let data = self.exif_data.clone().filter(|_| same_pos && !self.flag("ExtendedEXIF"));
+        let data = self.exif_data.as_ref().filter(|_| same_pos && !self.flag("ExtendedEXIF"));
+        let data = data.map(|d| self.patches.apply(d));
         let title: PStr = match self.filename.as_ref().filter(|f| !f.is_empty()) {
             Some(f) => [b"HTML Dump (", &f[..], b")"].concat().into(),
             None => "HTML Dump".into(),

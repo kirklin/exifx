@@ -8,7 +8,7 @@
 //! where a value really is, and about what to do if it isn't there.
 
 use super::{format_bytes, format_name, format_number, is_int_format, next_offset_name, tag_name, BINARY_DATA_LIMIT};
-use crate::engine::binary::{byte_order, get16u, get32u, put16, read_value, read_value_rat, set_order, Order};
+use crate::engine::binary::{byte_order, get16u, get32u, read_value, read_value_rat, set_order, Order};
 use crate::engine::convert::is_int;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
@@ -347,10 +347,8 @@ impl Ifd {
                     return None;
                 }
                 self.set_entries((self.len - 2) / 12); // read what we can
-                let mut data = self.data.to_vec();
-                put16(self.entries, &mut data, self.start as usize);
-                self.data = data.into();
-                dir.data_pt = Some(self.data.clone());
+                et.patch16(dir, self.start, self.entries);
+                self.data = dir.data();
             }
         }
         if self.verbose > 0 {
@@ -1568,9 +1566,11 @@ impl Ifd {
                 dir.dir_name = Some(name);
             }
             // process the subdirectory
+            let changes = et.patches.count();
             ok = et.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
-            if dir.flag("Patched") && data_len != 0 {
-                e.data = dir.data();
+            if et.patches.count() != changes {
+                self.data = et.patches.apply(&self.data);
+                e.data = et.patches.apply(&e.data);
             }
         } else {
             self.warn(et, format!("Invalid {name} data"));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TIFF files, and TIFF data in other files (EXIF).
 
-use super::binary::{get16u, get32u, get8u, put32, set32, set_byte_order, Order};
+use super::binary::{get16u, get32u, get8u, put16, put32, set32, set_byte_order, Order};
 use super::dirinfo::DirInfo;
 use super::out::OutFile;
 use super::raf::Raf;
@@ -498,6 +498,15 @@ impl ExifTool {
             }
             None => (!writing).then_some(PStr::EMPTY),
         };
+    }
+
+    /// Repair an integer in the data of a directory. The change is seen wherever this data is used
+    /// (see [`Patches`](super::patches::Patches)).
+    pub fn patch16(&mut self, dir: &mut DirInfo, pos: i64, val: i64) {
+        let Ok(pos) = usize::try_from(pos) else { return };
+        let mut new = [0; 2];
+        put16(val, &mut new, 0);
+        dir.data_pt = Some(self.patches.change(&dir.data(), pos, &new));
     }
 
     /// Find out the type of a file from its header, and set the FileType tag.

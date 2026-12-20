@@ -3,7 +3,7 @@
 
 use super::exif::ifd::process_exif;
 use super::maker_notes::get_value_blocks;
-use crate::engine::binary::{byte_order, get16u, get32u, put16, set_byte_order, set_order, toggle_byte_order};
+use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_order, toggle_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{get_tag_table, Table};
 use crate::engine::ExifTool;
@@ -57,7 +57,7 @@ fn white_balance_conv(val: &Sv, inverse: bool) -> Sv {
 ///
 /// @perl Image::ExifTool::Panasonic::ProcessLeicaLEIC
 fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
-    let mut data = dir.data();
+    let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
     if len < 6 {
@@ -72,11 +72,8 @@ fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
     // the Leica programmers want to make things difficult, so they store
     // the entry count before the directory size, making it impossible to
     // process as a standard TIFF IFD without a bit of reorganization...
-    let mut bytes = data.into_vec();
-    put16(entries, &mut bytes, start + 4);
-    data = bytes.into();
+    et.patch16(dir, start + 4, entries);
     let mut d = DirInfo {
-        data_pt: Some(data),
         dir_start: Some(start + 4),
         dir_len: Some(size - 4),
         data_pos: Some(dir.data_pos.unwrap_or(0) - start),
