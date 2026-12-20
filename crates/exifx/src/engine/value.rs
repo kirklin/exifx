@@ -221,7 +221,7 @@ impl ExifTool {
                     name = k;
                 }
             }
-            return self.group_matches(group, &self.keys_by_priority(&name)).into_iter().next().unwrap_or(tag);
+            return self.first_group_match(group, &self.keys_by_priority(&name)).unwrap_or(tag);
         }
         if !exists(&tag) && !tag.contains(&b' ') {
             // fix case of tag name

@@ -227,3 +227,31 @@ ifd N
     exiftool -F$i -tagsFromFile a.tif -all:all -MakerNotes -o c.jpg $IMAGES/Writer.jpg; exiftool -a -G1 -s -x System:all c.jpg; rm -f c.jpg
   done
 done
+
+### directory-names-from-groups
+# A directory without a name gets the family 1 group of its tag, but a tag has no default groups until
+# somebody asks for them. So in the second file, the maker notes of Pentax in IFD0 may be in "IFD0", and then
+# their next directory is IFD1. The test for ${EXIF:all} stops at the first tag that is in the group.
+for h in MM II; do
+  perl $TOOLS/tiff.pl a.jpg "$h
+jpeg
+ifd A next=B
+0x10f string Pentax
+0x110 string K10D
+0x8769 int32u @E
+0xc634 !int8u[#P] @P
+hex P 50454e54415820004d4d0001000600020000000461626300
+ifd E
+0x829a rational64u 1/125
+0xa001 int16u 1
+ifd B
+0x103 int16u 6"
+  for a in '-Artist<${EXIF:all;s/,.*//}' '-Artist<$EXIF:all' '-Artist<EXIF:all' '-Artist<$EXIF:Make' '-Artist<${EXIF:Make;s/,.*//}' '-Artist<$All:Make' '-Artist<$MakerNotes:all' \
+      '-Artist<$IFD0:all' '-Artist<$Pentax:all' '-Artist<$All:All' '-Artist<$XMP:all' -Make -all:all -IFD0:all -EXIF:Make; do
+    echo "== $h $a"
+    exiftool "$a" -tagsFromFile @ -o b.jpg a.jpg; rm -f b.jpg
+    exiftool -tagsFromFile @ "$a" -tagsFromFile @ -all:all -o b.jpg a.jpg; rm -f b.jpg
+  done
+  exiftool -a -G1 -s -Warning a.jpg a.jpg; exiftool -p '$EXIF:all $filename' a.jpg a.jpg; exiftool -p '$pentax:all $filename' a.jpg a.jpg
+  exiftool -if '$EXIF:all' -Warning -a a.jpg a.jpg; exiftool -api makernotes=1 -if '$EXIF:Make' -Warning -a a.jpg a.jpg; exiftool -api makernotes=1 -a -G1 -Warning a.jpg a.jpg
+done

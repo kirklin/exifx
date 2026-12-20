@@ -511,7 +511,7 @@ impl ExifTool {
         }
         if is_all {
             // return "1" if any tag from the specified group exists
-            return Sv::Int((!self.group_matches(group, found).is_empty()).into());
+            return Sv::Int(self.first_group_match(group, found).is_some().into());
         }
         // find the specified tag
         let mut val = Sv::Undef;

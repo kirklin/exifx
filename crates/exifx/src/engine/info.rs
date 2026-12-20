@@ -942,15 +942,26 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::GroupMatches
     pub fn group_matches(&self, group: &[u8], tags: &[PStr]) -> Vec<PStr> {
+        tags.iter().filter(self.group_filter(group)).cloned().collect()
+    }
+
+    /// `scalar $self->GroupMatches($group, $tags)`: the first tag that is in a group. (The others
+    /// aren't looked at. This matters because a tag gets its default groups when somebody asks for
+    /// them, and a directory has the name of the group only after that.)
+    pub fn first_group_match(&self, group: &[u8], tags: &[PStr]) -> Option<PStr> {
+        tags.iter().find(self.group_filter(group)).cloned()
+    }
+
+    /// The test for [`group_matches`](Self::group_matches).
+    fn group_filter(&self, group: &[u8]) -> impl Fn(&&PStr) -> bool + '_ {
         // check each group name individually
         let end = group.iter().rposition(|&b| b != b':').map_or(0, |i| i + 1);
         let names: Vec<GroupPattern> =
             group[..end].split(|&b| b == b':').filter(|_| end > 0).map(GroupPattern::new).collect();
-        let ok = |k: &&PStr| {
+        move |k| {
             let src = self.group_source(GroupOf::Key(k));
             names.iter().all(|n| n.matches(&src))
-        };
-        tags.iter().filter(ok).cloned().collect()
+        }
     }
 
     // ---- information about tags -------------------------------------------------------------

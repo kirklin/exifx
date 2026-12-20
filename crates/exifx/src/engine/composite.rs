@@ -249,7 +249,7 @@ impl ExifTool {
             None => self.keys_by_priority(&name),
         };
         // find first matching tag
-        if keys.is_empty() { None } else { self.group_matches(group, &keys).into_iter().next() }
+        self.first_group_match(group, &keys)
     }
 
     /// Key of a tag in a sub-document. Tag keys are cached for faster processing when there

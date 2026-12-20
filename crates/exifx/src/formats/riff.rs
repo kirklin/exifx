@@ -116,7 +116,7 @@ fn calc_duration(et: &mut ExifTool, val: &[Sv]) -> Sv {
         for (i, keys) in keys.iter().enumerate() {
             // find key for tag in this sub-document (tags 0 and 1 also in RIFF group)
             let group = if i < 2 { format!("Doc{doc}:RIFF") } else { format!("Doc{doc}") };
-            let key = et.group_matches(group.as_bytes(), keys).into_iter().next();
+            let key = et.first_group_match(group.as_bytes(), keys);
             val[i] = key.and_then(|k| et.value.get(&k).cloned()).unwrap_or_default();
         }
         if val[0].is_undef() || val[1].is_undef() {
