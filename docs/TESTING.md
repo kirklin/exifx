@@ -15,6 +15,27 @@ the environment variable `EXIFTOOL_DIR`, and Perl. The results of ExifTool are k
 
 `cargo xtask TASK --help` lists the options of a task.
 
+## Perl and the functions of ExifTool
+
+Some tests of `cargo test` run a function with many arguments and compare the results, including
+warnings and errors, with those of Perl. The cases are in `crates/exifx/tests/data`. They were
+written by programs that call the original function with special values and random ones. A
+different number in the place of the seed gives other cases, so that much more can be tested than
+what is in these files:
+
+```sh
+export EXIFTOOL_DIR=target/exiftool
+tools/perl_cases.pl /tmp/cases 100000 7    # number of random cases, and the seed
+EXIFX_PERL_CASES=/tmp/cases cargo test --test perl_lib
+```
+
+| Test | Functions |
+|---|---|
+| `num` | conversion of strings to numbers, and the operators |
+| `sprintf`, `pack`, `unpack` | |
+| `time`, `strptime` | `localtime`, `gmtime`, Time::Local, `POSIX::strftime`, and `strptime` of Time::Piece |
+| `convert`, `date`, `shift`, `inverse`, `values` | conversions of ExifTool: numbers and names, dates, shifts of dates, new dates, and values in binary data |
+
 ## Output for the test images: `conform`
 
 ```sh
