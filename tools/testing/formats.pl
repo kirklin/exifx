@@ -606,6 +606,7 @@ my $icc = image('ICC_Profile.icc');
             "\0" x (-length($data) % 16);
     };
     my $lfp = sub { "\x89LFP\x0d\x0a\x1a\x0a" . pack('NN', 1, 0) . join '', @_ };
+    # (without lists in lists and \u, for which ExifTool prints addresses and warnings of Perl)
     my $json = <<'END';
 {
   "type" : "lightField", "camera" : { "make" : "Lytro, Inc.", "model":"F01", "firmware": "v1.0",
@@ -620,7 +621,7 @@ my $icc = image('ICC_Profile.icc');
   },
   "parameters" : { "vendorContent": { "com.lytro.tags": { "darkFrame" : false, "modulationFrame" : true } } },
   "image" : { "orientation" : 1, "limitExposureBias": 0, "modulationExposureBias" : -0.5, "a_b": null, "empty": [ ],
-    "nested": [ [ 1, 2 ], [ 3 ], { "b" : [ "x", "y" ] } ], "text": "caf\u00e9 \"quoted\" \\ \/ \n" }
+    "mixed": [ 1, "two", { "b" : [ "x", "y" ] } ], "text": "\"quoted\" \\ \/ \t \n" }
 }
 END
     put('LFP_all.lfp', $lfp->($segment->('M', $json), $segment->('C', 'raw data'), $segment->('C', $jpeg), $segment->('C', ''),
