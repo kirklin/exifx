@@ -479,6 +479,137 @@ crate::subs! { "Image::ExifTool" =>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::binary::{set_order, Order};
+
+    fn hex(d: &[u8]) -> String {
+        d.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Results of Rationalize in Perl, for different limits.
+    #[test]
+    fn fractions() {
+        #[rustfmt::skip]
+        let tests = [
+            ("3.14159265358979", 0x7fffffff, "104348/33215"), ("3.14159265358979", 0xffff, "355/113"),
+            ("0.1", 0x7fffffff, "1/10"), ("1/3", 0x7fffffff, "1/3"), ("+5/2", 0x7fffffff, "5/2"),
+            ("-3/4", 0x7fffffff, "-3/4"), ("inf", 0x7fffffff, "1/0"), ("undef", 0x7fffffff, "0/0"),
+            ("0", 0x7fffffff, "0/1"), ("0.0", 0x7fffffff, "0/1"), ("-2.5", 0x7fffffff, "-5/2"),
+            ("1e-12", 0x7fffffff, "0/1"), ("1000000000000", 0x7fffffff, "2147483647/1"),
+            ("1000000000000", 0xffffffff, "4294967295/1"), ("1000000000000", 0xffff, "65535/1"),
+            ("1000000000000", 0x7fff, "32767/1"), ("123456.789", 0x7fffffff, "2345679/19"),
+            ("123456.789", 0xffff, "65535/1"), ("123456.789", 0x7fff, "32767/1"),
+            ("0.33333333", 0x7fffffff, "33333333/100000000"), ("0.33333333", 0xffff, "1/3"),
+            ("5000000000", 0x7fffffff, "2147483647/1"), ("5000000000", 0xffffffff, "4294967295/1"),
+            ("5000000000", 0xffff, "65535/1"), ("5000000000", 0x7fff, "32767/1"),
+            ("1.0000001", 0x7fffffff, "10000001/10000000"), ("1.0000001", 0xffff, "1/1"),
+            ("1e-3", 0x7fffffff, "1/1000"), ("4294967295", 0x7fffffff, "2147483647/1"),
+            ("4294967295", 0xffffffff, "4294967295/1"), ("4294967295", 0xffff, "65535/1"),
+            ("4294967295", 0x7fff, "32767/1"), ("2147483648", 0x7fffffff, "2147483647/1"),
+            ("2147483648", 0xffffffff, "2147483648/1"), ("2147483648", 0xffff, "65535/1"),
+            ("2147483648", 0x7fff, "32767/1"),
+        ];
+        for (val, max, expected) in tests {
+            let (n, d) = rationalize(&val.into(), max);
+            assert_eq!(format!("{}/{}", n.to_text(), d.to_text()), expected, "{val} {max}");
+        }
+    }
+
+    /// Results of WriteValue in Perl for big and little endian ("-" if it isn't possible).
+    #[test]
+    fn binary_values() {
+        #[rustfmt::skip]
+        let tests = [
+            ("5", "int8u", 0, "05", "05"), ("-5", "int8s", 0, "fb", "fb"), ("300", "int8u", 0, "2c", "2c"),
+            ("65537", "int16u", 0, "0001", "0100"), ("-2", "int16s", 0, "fffe", "feff"),
+            ("1.6", "int16u", 0, "0002", "0200"), ("-1.5", "int16s", 0, "fffe", "feff"),
+            ("0x1f", "int16u", 0, "0000", "0000"), ("12ab", "int32u", 0, "0000000c", "0c000000"),
+            ("1 2 3", "int16u", 3, "000100020003", "010002000300"),
+            ("1 2 3", "int16u", -1, "000100020003", "010002000300"), ("1 2", "int16u", 3, "-", "-"),
+            ("1 2 3", "int16u", 0, "0001", "0100"), ("258", "int16uRev", 0, "0201", "0102"),
+            ("4294967295", "int32u", 0, "ffffffff", "ffffffff"), ("-1", "int32s", 0, "ffffffff", "ffffffff"),
+            ("5000000000", "int32u", 0, "2a05f200", "00f2052a"),
+            ("-1", "int64s", 0, "0000000000000000", "0000000000000000"),
+            ("-5000000000", "int64s", 0, "fffffffed5fa1000", "0010fad5feffffff"),
+            ("5000000000", "int64u", 0, "000000012a05f200", "00f2052a01000000"),
+            ("18446744073709551615", "int64u", 0, "0000000000000000", "0000000000000000"),
+            ("9007199254740993", "int64u", 0, "0020000000000001", "0100000000002000"),
+            ("1311768467463790320", "int64u", 0, "123456789abcdef0", "f0debc9a78563412"),
+            ("0.1", "rational64u", 0, "000000010000000a", "010000000a000000"),
+            ("-0.1", "rational64s", 0, "ffffffff0000000a", "ffffffff0a000000"),
+            ("0.1", "rational32u", 0, "0001000a", "01000a00"), ("-0.1", "rational32s", 0, "ffff000a", "ffff0a00"),
+            ("1/3 inf undef", "rational64u", -1, "000000010000000300000001000000000000000000000000", "010000000300000001000000000000000000000000000000"),
+            ("-1/3", "rational64s", 0, "ffffffff00000003", "ffffffff03000000"),
+            ("1.5", "fixed16u", 0, "0180", "8001"), ("-1.5", "fixed16s", 0, "fe80", "80fe"),
+            ("1.23456", "fixed32u", 0, "00013c0c", "0c3c0100"), ("-1.23456", "fixed32s", 0, "fffec3f4", "f4c3feff"),
+            ("-3.14159", "float", 0, "c0490fd0", "d00f49c0"), ("1e39", "float", 0, "7f800000", "0000807f"),
+            ("3.4028235677973366e38", "float", 0, "7f800000", "0000807f"),
+            ("1,5", "float", 0, "3fc00000", "0000c03f"),
+            ("-3.14159", "double", 0, "c00921f9f01b866e", "6e861bf0f92109c0"), ("abc", "float", 0, "-", "-"),
+            ("77", "ifd", 0, "0000004d", "4d000000"), ("abc", "string", 0, "61626300", "61626300"),
+            ("abc", "string", 3, "616200", "616200"), ("abc", "string", 6, "616263000000", "616263000000"),
+            ("abc", "string", 2, "6100", "6100"), ("abc", "undef", 0, "616263", "616263"),
+            ("abc", "undef", 2, "6162", "6162"), ("abc", "undef", 5, "6162630000", "6162630000"),
+            ("", "string", 0, "00", "00"), ("", "int8u", 0, "-", "-"),
+            ("-3", "int64s", 0, "0000000000000000", "0000000000000000"), ("1.5", "ifd", 0, "00000001", "01000000"),
+            ("99999999999999999999", "int32u", 0, "ffffffff", "ffffffff"), ("1e3", "int16u", 0, "03e8", "e803"),
+        ];
+        for (val, format, count, big, little) in tests {
+            for (order, expected) in [(Order::Big, big), (Order::Little, little)] {
+                set_order(order);
+                let data = write_value(&val.into(), format, Some(count).filter(|n| *n != 0));
+                assert_eq!(data.map_or("-".into(), |d| hex(&d)), expected, "{val} {format} {count}");
+            }
+        }
+        set_order(Order::Big);
+        // the caller gets the rounded value
+        for (val, expected) in [("1.6", "2"), ("-1.5", "-2"), ("7", "7")] {
+            let mut val = Sv::from(val);
+            write_rounded_value(&mut val, "int16s", None);
+            assert_eq!(val.to_text(), expected);
+        }
+    }
+
+    /// Results of CheckValue in Perl: error message and changed value.
+    #[test]
+    fn checked_values() {
+        #[rustfmt::skip]
+        let tests = [
+            ("5", "int8u", None, "", "5"), ("256", "int8u", None, "Value above int8u maximum", "256"),
+            ("-1", "int8u", None, "Value below int8u minimum", "-1"), ("0x1f", "int8u", None, "", "31"),
+            ("1.6", "int16u", None, "", "2"), ("-1.6", "int16s", None, "", "-2"),
+            ("x", "int16u", None, "Not an integer", "x"), ("1 2", "int16u", None, "Not an integer", "1 2"),
+            ("1 2", "int16u", Some(3), "Not enough values specified (3 required)", "1 2"),
+            ("1 2 3 4", "int16u", Some(3), "Too many values specified (3 required)", "1 2 3 4"),
+            ("1 2 3", "int16u", Some(-1), "", "1 2 3"), ("", "int16u", Some(-1), "", ""),
+            ("1.5 2", "int16u", Some(2), "Not an integer", "1.5 2"), ("0x10 5", "int16u", Some(2), "", "16"),
+            ("4277009101", "int16u", None, "Value above int16u maximum", "4277009101"),
+            ("4277009102", "int16u", None, "Value above int16u maximum", "4277009102"),
+            ("18446744073709551615", "int64u", None, "", "18446744073709551615"),
+            ("18446744073709551616", "int64u", None, "", "18446744073709551616"),
+            ("-9223372036854775808", "int64s", None, "", "-9223372036854775808"),
+            ("-1", "rational64u", None, "Must be a positive number", "-1"),
+            ("-1/2", "rational64u", None, "Must be an unsigned rational", "-1/2"),
+            ("-1/2", "rational64s", None, "", "-1/2"), ("inf", "rational64u", None, "", "inf"),
+            ("undef", "rational64s", None, "", "undef"),
+            ("inf", "float", None, "Not a floating point number", "inf"),
+            ("1/2", "float", None, "Not a floating point number", "1/2"), ("1,5", "double", None, "", "1,5"),
+            ("1.5 x", "float", Some(2), "Not a floating point number", "1.5 x"), ("abc", "string", None, "", "abc"),
+            ("abc", "string", Some(3), "String too long", "abc"), ("abc", "string", Some(4), "", "abc\x00"),
+            ("abc", "string", Some(6), "", "abc\x00\x00\x00"), ("abc", "undef", Some(2), "Data too long", "abc"),
+            ("abc", "undef", Some(3), "", "abc"), ("abc", "undef", Some(4), "", "abc\x00"),
+            ("abc", "undef", Some(0), "", "abc"), ("7", "fixed32s", None, "", "7"), ("x", "ifd", None, "", "x"),
+            ("5", "int8x", None, "Bad int format: int8x", "5"), ("5 ", "int8u", None, "Not an integer", "5 "),
+            ("+5", "int8u", None, "", "+5"), ("1 2", "int16u", Some(1), "Not an integer", "1 2"),
+            ("", "int8u", None, "Not an integer", ""),
+            ("1 2 -3", "rational64u", Some(3), "Must be a positive number", "1 2 -3"),
+        ];
+        for (val, format, count, error, expected) in tests {
+            let mut val2 = Sv::from(val);
+            let err = check_value(&mut val2, format, count);
+            assert_eq!(err.unwrap_or_default().to_text(), error, "{val} {format} {count:?}");
+            assert_eq!(val2.to_text(), expected, "{val} {format} {count:?}");
+        }
+    }
 
     #[test]
     fn reverse_lookups() {

@@ -10,8 +10,41 @@ pub use super::table::{make_description, make_tag_name};
 ///
 /// @perl Image::ExifTool::IsFloat
 pub fn is_float(val: &mut Sv) -> bool {
-    let _ = val;
-    false // TODO(port)
+    if matches!(val, Sv::Int(_) | Sv::Uint(_)) {
+        return true;
+    }
+    let text = val.to_pstr();
+    if is_decimal(&text, b'.') {
+        return true;
+    }
+    // allow comma separators (for other locales), but translate ',' to '.'
+    let is_float = is_decimal(&text, b',');
+    if is_float {
+        *val = text.iter().map(|&b| if b == b',' { b'.' } else { b }).collect::<Vec<u8>>().into();
+    }
+    is_float
+}
+
+/// `/^[+-]?(?=\d|\.\d)\d*(\.\d*)?([Ee]([+-]?\d+))?$/` with a different decimal point.
+fn is_decimal(s: &[u8], point: u8) -> bool {
+    let digits = |s: &[u8]| s.iter().take_while(|b| b.is_ascii_digit()).count();
+    let unsigned = |s| <[u8]>::strip_prefix(s, b"+").or(s.strip_prefix(b"-")).unwrap_or(s);
+    let mut s = unsigned(s.strip_suffix(b"\n").unwrap_or(s));
+    let n = digits(s);
+    s = &s[n..];
+    if let Some(rest) = s.strip_prefix(&[point]) {
+        let decimals = digits(rest);
+        if n == 0 && decimals == 0 {
+            return false;
+        }
+        s = &rest[decimals..];
+    } else if n == 0 {
+        return false;
+    }
+    match s.strip_prefix(b"e").or(s.strip_prefix(b"E")).map(unsigned) {
+        Some(exponent) => !exponent.is_empty() && digits(exponent) == exponent.len(),
+        None => s.is_empty(),
+    }
 }
 
 /// `IsInt($val)`: `/^[+-]?\d+$/`
@@ -187,4 +220,26 @@ impl ExifTool {
 crate::subs! { "Image::ExifTool" =>
     Process ProcessBinaryData = |et, dir, table| et.process_binary_data(dir, table);
     Val LimitLongValues = |et, a| et.limit_long_values(&a[0]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compared with Perl.
+    #[test]
+    fn floating_point_numbers() {
+        for s in ["1", "-1", "+1.5", ".5", "5.", "1e5", "1.E-10", "-.5e+3", "007", "1\n"] {
+            assert!(is_float(&mut s.into()), "{s}");
+        }
+        for s in ["", ".", "-", "+.", "e5", "1e", "1e+", "1.2.3", "1 ", " 1", "inf", "nan", "0x10", "1,2,3", "1,2.3"] {
+            assert!(!is_float(&mut s.into()), "{s}");
+        }
+        // a comma as decimal point is changed
+        for (s, expected) in [("1,5", "1.5"), (",5", ".5"), ("-5,e3", "-5.e3")] {
+            let mut val = s.into();
+            assert!(is_float(&mut val));
+            assert_eq!(val.to_text(), expected);
+        }
+    }
 }
