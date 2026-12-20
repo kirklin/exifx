@@ -36,6 +36,8 @@ pub type InitFn = fn(Table);
 pub enum SubFn {
     Val(ValFn),
     List(ListFn),
+    /// Function whose result depends on the context: in scalar context, and in list context.
+    Ctx((ValFn, ListFn)),
     Mut(MutFn),
     Process(ProcessFn),
     Write(WriteFn),
@@ -245,7 +247,7 @@ impl ExifTool {
     pub fn call_code(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
         match c {
             CodeRef::Native(d) => match d.f {
-                SubFn::Val(f) => Ok(f(self, args)),
+                SubFn::Val(f) | SubFn::Ctx((f, _)) => Ok(f(self, args)),
                 SubFn::Mut(f) => Ok(f(self, args)),
                 SubFn::List(f) => Ok(f(self, args).pop().unwrap_or_default()),
                 SubFn::Process(f) | SubFn::Both((f, _)) => Ok(f(self, &mut dir_arg(args), table_arg(args)).into()),
@@ -260,7 +262,7 @@ impl ExifTool {
     /// Call a function in list context.
     pub fn call_code_list(&mut self, c: &CodeRef, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
         match c {
-            CodeRef::Native(SubDef { f: SubFn::List(f), .. }) => Ok(f(self, args)),
+            CodeRef::Native(SubDef { f: SubFn::List(f) | SubFn::Ctx((_, f)), .. }) => Ok(f(self, args)),
             CodeRef::Perl(s) => crate::perl::eval::call_sub_list(self, s, args),
             _ => self.call_code(c, args).map(|v| vec![v]),
         }

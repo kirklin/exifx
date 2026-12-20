@@ -5,7 +5,7 @@
 //! | Module | Contents |
 //! |---|---|
 //! | [`tag`], [`table`] | tag definitions and tables |
-//! | [`registry`] | functions by their Perl name |
+//! | [`registry`], [`methods`] | functions by their Perl name |
 //! | [`options`] | API options |
 //! | [`binary`], [`charset`] | numbers and text in binary data |
 //! | [`raf`], [`out`], [`files`] | reading and writing files |
@@ -41,6 +41,7 @@ pub mod insert;
 pub mod jpeg;
 pub mod lists;
 pub mod lookup;
+pub mod methods;
 pub mod options;
 pub mod out;
 pub mod raf;

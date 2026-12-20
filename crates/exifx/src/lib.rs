@@ -124,6 +124,7 @@ pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::regi
     const ENGINE: &[&[engine::registry::SubDef]] = &[
         engine::convert::SUBS,
         engine::jpeg::SUBS,
+        engine::methods::SUBS,
         engine::tiff::SUBS,
         perl::time::SUBS,
         cli::condition::SUBS,

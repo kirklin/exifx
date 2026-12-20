@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Functions and methods of ExifTool that Perl code calls by name.
+//!
+//! The expressions in tag tables and in configuration files use the interface of the Perl
+//! version: `$self->GetValue("Make")`, `Get16u(\$val, 0)`. This module translates the
+//! arguments and results; the functions themselves are in other modules of the engine.
+//! Conversions and dates are registered in [`super::convert`], and functions about new
+//! values in [`crate::write`].
+//!
+//! The first argument of a method is the object.
+
+use super::binary::*;
+use super::charset::{self, TextOrder};
+use super::dirinfo::{DirInfo, Parms};
+use super::extract::Source;
+use super::found::TagArg;
+use super::info::{GroupOf, Info};
+use super::raf::Raf;
+use super::table::{self, Table};
+use super::tag::{TagId, TagInfo, TagRef};
+use super::value::{self, ValueType};
+use super::{filetype, EtHandle, ExifTool};
+use crate::perl::{die, warn, PStr, Sv};
+use std::rc::Rc;
+
+/// An argument (undef if it is missing).
+fn arg(a: &[Sv], i: usize) -> Sv {
+    a.get(i).cloned().unwrap_or_default()
+}
+
+/// Text of an optional argument.
+fn opt_text(a: &[Sv], i: usize) -> Option<String> {
+    a.get(i).filter(|v| v.is_defined()).map(|v| v.to_text().to_string())
+}
+
+fn list(items: impl IntoIterator<Item = impl Into<Sv>>) -> Vec<Sv> {
+    items.into_iter().map(Into::into).collect()
+}
+
+// ---- numbers in binary data -------------------------------------------------------------
+
+/// Read a number from the data of the first argument. The result is undefined if the data is
+/// too short.
+fn get<T: Into<Sv>>(a: &[Sv], size: i64, read: fn(&[u8], i64) -> T) -> Sv {
+    let (data, pos) = (arg(a, 0).data(), arg(a, 1).to_int());
+    if pos < 0 || pos.saturating_add(size) > data.len() as i64 {
+        return Sv::Undef;
+    }
+    read(&data, pos).into()
+}
+
+/// Same as [`get`] for numbers that are read by `unpack`, where it is an error if the position
+/// is outside of the data.
+fn unpack<T: Into<Sv>>(a: &[Sv], size: i64, read: fn(&[u8], i64) -> T) -> Sv {
+    if arg(a, 1).to_int() > arg(a, 0).data().len() as i64 {
+        return die("'x' outside of string in unpack".into());
+    }
+    get(a, size, read)
+}
+
+/// `ReadValue($dataPt, $offset, $format, $count, $size, $ratPt)`
+fn read(a: &[Sv]) -> Sv {
+    let (data, format) = (arg(a, 0).data(), arg(a, 2).to_pstr());
+    let (count, size) = (arg(a, 3).defined().map(|n| n.to_int()), arg(a, 4).defined().map(|n| n.to_int()));
+    let (val, rat) = read_value_rat(&data, arg(a, 1).to_int(), &format, count, size);
+    if let (Some(Sv::Ref(r)), Some(rat)) = (a.get(5), rat) {
+        *r.borrow_mut() = rat.into();
+    }
+    val
+}
+
+fn read_list(a: &[Sv]) -> Vec<Sv> {
+    let (count, size) = (arg(a, 3).defined().map(|n| n.to_int()), arg(a, 4).defined().map(|n| n.to_int()));
+    read_values(&arg(a, 0).data(), arg(a, 1).to_int(), arg(a, 2).to_pstr(), count, size)
+}
+
+/// `SetByteOrder($order)`: returns the previous byte order, or 0 if the name is unknown.
+fn change_byte_order(order: &Sv) -> Sv {
+    let old = byte_order().name();
+    if set_byte_order(order.to_pstr()) { old.into() } else { Sv::Int(0) }
+}
+
+// ---- text -------------------------------------------------------------------------------
+
+/// Byte order of UTF-16 text and similar.
+fn text_order(v: &Sv) -> TextOrder {
+    match &*v.to_text() {
+        "Unknown" => TextOrder::Unknown,
+        o => Order::parse(o).into(),
+    }
+}
+
+/// `$self->Decode($val, $from, $fromOrder, $to, $toOrder)`, or without an object
+fn decode(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let val = arg(a, 1);
+    if val.is_undef() {
+        return val;
+    }
+    let val = val.to_pstr();
+    let (from, to) = (opt_text(a, 2), opt_text(a, 4));
+    let (from_order, to_order) = (text_order(&arg(a, 3)), text_order(&arg(a, 5)));
+    if arg(a, 0).truthy() {
+        et.decode_to(&val, from.as_deref(), from_order, to.as_deref(), to_order).into()
+    } else {
+        charset::convert(&val, &from.unwrap_or_default(), from_order, &to.unwrap_or_default(), to_order).into()
+    }
+}
+
+// ---- reading files ----------------------------------------------------------------------
+
+/// Arguments of `ImageInfo`, `ExtractInfo` and `GetInfo`: a file, the names of tags,
+/// references to lists of names, and hashes with options, in any order.
+#[derive(Default)]
+struct InfoArgs {
+    source: Option<Source>,
+    tags: Vec<PStr>,
+    options: Vec<(PStr, Sv)>,
+    /// A list of tags that is replaced by the keys of the tags that were found
+    found: Option<Sv>,
+}
+
+impl InfoArgs {
+    /// `has_file` if the first text is the name of a file.
+    fn parse(args: &[Sv], mut has_file: bool) -> InfoArgs {
+        let mut p = InfoArgs::default();
+        for v in args {
+            match v {
+                Sv::Array(l) => {
+                    p.tags.extend(l.borrow().iter().map(Sv::to_pstr));
+                    p.found = Some(v.clone());
+                }
+                Sv::Hash(h) => p.options.extend(h.borrow().iter().map(|(k, v)| (k.clone(), v.clone()))),
+                Sv::Ref(r) if p.source.is_none() => {
+                    has_file = false;
+                    p.source = Some(Source::Raf(Raf::from_data(r.borrow().to_pstr())));
+                }
+                Sv::Ref(_) => {}
+                v if v.is_ref() => warn([b"Don't understand ImageInfo argument ", &v.to_pstr()[..], b"\n"].concat()),
+                v if has_file => {
+                    has_file = false;
+                    p.source = Some(Source::File(v.to_pstr()));
+                }
+                v => p.tags.push(v.to_pstr()),
+            }
+        }
+        p
+    }
+
+    fn has_option(&self, name: &str) -> bool {
+        self.options.iter().any(|(k, v)| *k == name && v.truthy())
+    }
+
+    /// Set the file, the options and the requested tags. The previous options should be
+    /// restored afterwards.
+    fn apply(&mut self, et: &mut ExifTool) {
+        (et.filename, et.raf) = match self.source.take() {
+            Some(Source::File(f)) => (Some(f), None),
+            Some(Source::Raf(r)) => (Some(PStr::EMPTY), Some(r)),
+            None => (None, None),
+        };
+        self.set_options(et);
+        et.parse_tag_args(&self.tags);
+    }
+
+    fn set_options(&self, et: &mut ExifTool) {
+        for (name, val) in &self.options {
+            et.set_option(&name.to_text(), val.clone());
+        }
+    }
+
+    /// The values of the requested tags.
+    fn result(&self, info: Info, keys: Vec<PStr>) -> Sv {
+        if let Some(Sv::Array(l)) = &self.found {
+            *l.borrow_mut() = list(keys);
+        }
+        Sv::hash(info.into_iter().collect())
+    }
+}
+
+/// `$self->ImageInfo($file, @args)`, or without an object
+fn image_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    if !matches!(a.first(), Some(Sv::Et | Sv::EtObj(_))) {
+        let args: Vec<Sv> = [Sv::Et].into_iter().chain(a.iter().cloned()).collect();
+        return image_info(&mut ExifTool::new(), &args);
+    }
+    let mut args = InfoArgs::parse(&a[1..], true);
+    let saved = et.options.clone();
+    args.apply(et);
+    et.extract_info();
+    let (info, keys) = et.get_info_list();
+    et.options = saved;
+    args.result(info, keys)
+}
+
+/// `$self->ExtractInfo($file, @args)`
+fn extract_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let mut args = InfoArgs::parse(a.get(1..).unwrap_or_default(), true);
+    if args.has_option("ReEntry") {
+        return match args.source {
+            Some(Source::Raf(r)) => Sv::bool(et.extract_embedded(r)),
+            _ => Sv::Int(0),
+        };
+    }
+    if arg(a, 1).is_undef() {
+        return Sv::bool(et.extract_info());
+    }
+    let saved = et.options.clone();
+    args.apply(et);
+    let ok = et.extract_info();
+    et.options = saved;
+    Sv::bool(ok)
+}
+
+/// `$self->GetInfo(@args)`
+fn get_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let args = InfoArgs::parse(a.get(1..).unwrap_or_default(), false);
+    if a.len() > 1 && a[1].is_undef() {
+        let (info, keys) = et.get_info_list();
+        return args.result(info, keys);
+    }
+    let saved = et.options.clone();
+    args.set_options(et);
+    let (info, keys) = et.get_info_list_for(&args.tags);
+    et.options = saved;
+    args.result(info, keys)
+}
+
+/// `$self->Options($name)` or `$self->Options($name => $value, ...)`: returns the previous
+/// value of the last option.
+fn options(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let mut old = Sv::Undef;
+    for pair in a.get(1..).unwrap_or_default().chunks(2) {
+        let name = pair[0].to_text();
+        old = match pair.get(1) {
+            Some(val) => et.set_option(&name, val.clone()),
+            None => et.option(&name),
+        };
+    }
+    old
+}
+
+/// Result of `GetFileType($file, $wantDescription)` in scalar context
+enum FileTypes {
+    One(Option<PStr>),
+    /// All supported extensions, if there is no file
+    List(Vec<PStr>),
+}
+
+fn file_types(a: &[Sv]) -> FileTypes {
+    let (file, flag) = (arg(a, 0), arg(a, 1));
+    if file.is_undef() {
+        // (0 to get the types that are only recognized as well)
+        return FileTypes::List(filetype::supported_extensions(flag.str_eq("0")));
+    }
+    let file = file.to_pstr();
+    FileTypes::One(if flag.truthy() {
+        Some(filetype::get_file_description(&file))
+    } else {
+        filetype::get_file_type(&file)
+    })
+}
+
+// ---- tags and groups --------------------------------------------------------------------
+
+fn value_type(v: &Sv) -> Option<ValueType> {
+    Some(match &*v.to_text() {
+        "PrintConv" => ValueType::PrintConv,
+        "ValueConv" => ValueType::ValueConv,
+        "Both" => ValueType::Both,
+        "Raw" => ValueType::Raw,
+        "Bin" => ValueType::Bin,
+        "Rational" => ValueType::Rational,
+        _ => return None,
+    })
+}
+
+/// `$self->GetGroup($tag, $family)`: the names for all families are only returned in list
+/// context without a family.
+fn get_group(et: &mut ExifTool, a: &[Sv], want_list: bool) -> Vec<Sv> {
+    let (tag, family) = (arg(a, 1), arg(a, 2));
+    let key = tag.to_pstr();
+    let of = match &tag {
+        Sv::Tag(t) => GroupOf::Tag(t),
+        _ => GroupOf::Key(&key),
+    };
+    let families = family.to_pstr();
+    if family.is_undef() || families == "-1" {
+        if want_list {
+            return list(et.get_all_groups_of(of, family.is_defined()));
+        }
+        return vec![et.get_group(of, 0).into()];
+    }
+    if families.iter().all(u8::is_ascii_digit) {
+        return vec![et.get_group(of, family.to_int()).into()];
+    }
+    if families.iter().any(u8::is_ascii_digit) {
+        return vec![et.get_group_spec(of, &families.to_text()).into()];
+    }
+    vec![et.get_group(of, 0).into()]
+}
+
+/// A tag definition given as a reference to one in a table, or to a hash.
+fn tag_ref(v: &Sv) -> Option<TagRef> {
+    match v {
+        Sv::Tag(t) => Some(t.clone()),
+        Sv::Hash(_) => Some(Rc::new(TagInfo::from_sv(v))),
+        _ => None,
+    }
+}
+
+/// `$self->FoundTag($tag, $value, $group0, $group1)`
+fn found_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let (tag, val) = (arg(a, 1), arg(a, 2));
+    let group = |i| arg(a, i).defined().map(|g| g.to_pstr());
+    let info = tag_ref(&tag);
+    let tag = match &info {
+        Some(t) => TagArg::Info(t),
+        None => TagArg::Name(tag.to_pstr()),
+    };
+    et.found_tag_in(tag, val, group(3), group(4)).into()
+}
+
+fn table_of(v: &Sv) -> Option<Table> {
+    match v {
+        Sv::Table(t) => Some(*t),
+        _ => None,
+    }
+}
+
+/// `$self->HandleTag($table, $id, $val, %parms)`
+fn handle_tag(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Some(table) = table_of(&arg(a, 1)) else { return Sv::Undef };
+    let mut parms = Parms::default();
+    for pair in a.get(4..).unwrap_or_default().chunks(2) {
+        let v = arg(pair, 1);
+        let (int, text) = (v.clone().defined().map(|n| n.to_int()), v.clone().defined().map(|t| t.to_pstr()));
+        match pair[0].to_pstr().as_bytes() {
+            b"Index" => parms.index = int,
+            b"DataPt" => parms.data_pt = v.defined().map(|d| d.data()),
+            b"DataPos" => parms.data_pos = int,
+            b"Base" => parms.base = int,
+            b"Start" => parms.start = v.to_int(),
+            b"Size" => parms.size = int,
+            b"Parent" => parms.parent = text,
+            b"TagInfo" => parms.tag_info = tag_ref(&v),
+            b"ProcessProc" => {
+                if let Sv::Code(c) = v {
+                    parms.process_proc = Some(c);
+                }
+            }
+            b"Format" => parms.format = text,
+            b"Count" => parms.count = int,
+            b"MakeTagInfo" => parms.make_tag_info = v.to_int(),
+            b"Table" => parms.table = table_of(&v),
+            b"Extra" => parms.extra = text,
+            b"Name" => parms.name = text,
+            b"MaxLen" => parms.max_len = int,
+            _ => {}
+        }
+    }
+    et.handle_tag_with(table, TagId::from(&arg(a, 2).to_pstr()), arg(a, 3), parms).into()
+}
+
+/// `$self->ProcessDirectory($dirInfo, $table, $proc)`
+fn process_directory(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Some(table) = table_of(&arg(a, 2)) else { return Sv::Int(0) };
+    let mut dir = DirInfo::from_sv(&arg(a, 1));
+    let proc = match arg(a, 3) {
+        Sv::Code(c) => Some(c),
+        _ => None,
+    };
+    et.process_directory_with(&mut dir, table, proc.as_ref()).into()
+}
+
+/// `AddTagToTable($table, $id, $tagInfo, $noPrefix)`
+fn add_tag_to_table(a: &[Sv]) -> Sv {
+    let Some(t) = table_of(&arg(a, 0)) else { return Sv::Undef };
+    let info = match arg(a, 2) {
+        Sv::Undef => TagInfo::default(),
+        Sv::Hash(h) => TagInfo::from_sv(&Sv::Hash(h)),
+        name => TagInfo::new(name.to_pstr()),
+    };
+    table::add_tag_to_table(t, TagId::from(&arg(a, 1).to_pstr()), info, arg(a, 3).truthy());
+    Sv::Undef
+}
+
+/// `$self->SetFileType($fileType, $mimeType, $extension)` and similar functions
+fn file_type_args(a: &[Sv]) -> [Option<String>; 3] {
+    [opt_text(a, 1), opt_text(a, 2), opt_text(a, 3)]
+}
+
+/// Apply a filter to the scalar in the last argument.
+fn filter(et: &mut ExifTool, a: &[Sv]) -> Sv {
+    let Sv::Ref(r) = arg(a, 2) else { return Sv::bool(true) };
+    let mut val = r.borrow().clone();
+    let ok = et.filter(&arg(a, 1), &mut val);
+    *r.borrow_mut() = val;
+    Sv::bool(ok)
+}
+
+crate::subs! { "Image::ExifTool" =>
+    // ---- numbers in binary data
+    Val GetByteOrder = |_, _| byte_order().name().into();
+    Val SetByteOrder = |_, a| change_byte_order(&arg(a, 0));
+    Val ToggleByteOrder = |_, _| change_byte_order(&byte_order().reversed().name().into());
+    Val Get8s = |_, a| unpack(a, 1, get8s);
+    Val Get8u = |_, a| unpack(a, 1, get8u);
+    Val Get16s = |_, a| get(a, 2, get16s);
+    Val Get16u = |_, a| unpack(a, 2, get16u);
+    Val Get16uRev = |_, a| unpack(a, 2, get16u_rev);
+    Val Get32s = |_, a| get(a, 4, get32s);
+    Val Get32u = |_, a| unpack(a, 4, get32u);
+    Val Get32uRev = |_, a| unpack(a, 4, get32u_rev);
+    Val Get64s = |_, a| get(a, 8, get64s);
+    Val Get64u = |_, a| get(a, 8, get64u_sv);
+    Val GetFloat = |_, a| get(a, 4, get_float);
+    Val GetDouble = |_, a| get(a, 8, get_double);
+    Val GetExtended = |_, a| get(a, 10, get_extended);
+    Val GetFixed16s = |_, a| get(a, 2, get_fixed16s);
+    Val GetFixed16u = |_, a| get(a, 2, get_fixed16u);
+    Val GetFixed32s = |_, a| get(a, 4, get_fixed32s);
+    Val GetFixed32u = |_, a| get(a, 4, get_fixed32u);
+    Val GetFixed64s = |_, a| get(a, 8, get_fixed64s);
+    Val GetRational32s = |_, a| get(a, 4, get_rational32s);
+    Val GetRational32u = |_, a| get(a, 4, get_rational32u);
+    Val GetRational64s = |_, a| get(a, 8, get_rational64s);
+    Val GetRational64u = |_, a| get(a, 8, get_rational64u);
+    Val RoundFloat = |_, a| round_float(arg(a, 0).to_num(), arg(a, 1).to_int().max(0) as usize).into();
+    Val FormatSize = |_, a| Some(format_size(arg(a, 0).to_pstr())).filter(|n| *n != 0).into();
+    Ctx ReadValue = (|_, a| read(a), |_, a| read_list(a));
+
+    // ---- text
+    Val Decode = decode;
+    Val Encode = |et, a| match arg(a, 1) {
+        Sv::Undef => Sv::Undef,
+        v => et.encode(&v.to_pstr(), &opt_text(a, 2).unwrap_or_default(), text_order(&arg(a, 3))).into(),
+    };
+    Val IsUTF8 = |_, a| charset::is_utf8(&arg(a, 0).data(), arg(a, 1).truthy()).into();
+    Val MakeDescription = |_, a| {
+        let id = arg(a, 1).defined().map(|i| i.to_pstr());
+        table::make_description(&arg(a, 0).to_pstr(), id.as_deref()).into()
+    };
+    List OrderedKeys = |_, a| arg(a, 0).as_hash().map(|h| list(value::ordered_keys(&h))).unwrap_or_default();
+
+    // ---- options and files
+    Val new = |_, _| Sv::EtObj(EtHandle::new(ExifTool::new()));
+    Val Options = options;
+    Val ClearOptions = |et, _| {
+        et.clear_options();
+        Sv::Undef
+    };
+    Val ImageInfo = image_info;
+    Val ExtractInfo = extract_info;
+    Val GetInfo = get_info;
+    Val Exists = |et, a| Sv::bool(et.exists(&arg(a, 1).to_pstr(), arg(a, 2).truthy()));
+    Val IsDirectory = |et, a| Sv::bool(et.is_directory(&arg(a, 1).to_pstr()));
+    Ctx GetFileType = (
+        |_, a| match file_types(a) {
+            FileTypes::One(t) => t.into(),
+            FileTypes::List(l) => Sv::from(l.len() as i64),
+        },
+        |_, a| match file_types(a) {
+            FileTypes::One(_) if !arg(a, 1).truthy() => {
+                list(filetype::get_file_types(&arg(a, 0).to_pstr(), arg(a, 1).is_defined()))
+            }
+            FileTypes::One(t) => vec![t.into()],
+            FileTypes::List(l) => list(l),
+        }
+    );
+    Val GetFileExtension = |_, a| filetype::get_file_extension(&arg(a, 0).to_pstr()).into();
+    Val IsPC = |_, _| Sv::bool(false);
+
+    // ---- returning tags
+    Ctx GetValue = (
+        |et, a| et.get_value(arg(a, 1).to_pstr(), value_type(&arg(a, 2))),
+        |et, a| et.get_values(arg(a, 1).to_pstr(), value_type(&arg(a, 2)))
+    );
+    Ctx GetGroup = (|et, a| get_group(et, a, false).pop().unwrap_or_default(), |et, a| get_group(et, a, true));
+    List GetGroups = |et, a| {
+        let has_info = arg(a, 1).is_hash();
+        let keys = arg(a, 1).as_hash().map(|h| h.keys().cloned().collect::<Vec<_>>());
+        let family = opt_text(a, if has_info { 2 } else { 1 }).unwrap_or_else(|| "0".into());
+        list(et.get_groups(keys.as_deref(), &family))
+    };
+    List GetFoundTags = |et, a| list(et.get_found_tags(opt_text(a, 1).as_deref(), opt_text(a, 2).as_deref()));
+    List GetRequestedTags = |et, _| list(et.get_requested_tags().iter().cloned());
+    List GetTagList = |et, a| {
+        let tags = match arg(a, 1) {
+            Sv::Hash(h) => h.borrow().keys().cloned().collect(),
+            Sv::Array(l) => l.borrow().iter().map(Sv::to_pstr).collect(),
+            _ => et.get_found_tags(Some("Input"), None),
+        };
+        list(et.get_tag_list(tags, opt_text(a, 2).as_deref(), opt_text(a, 3).as_deref()))
+    };
+    Ctx GetTagID = (
+        |et, a| et.get_tag_id(&arg(a, 1).to_pstr()).0.map_or("".into(), |id| id.to_pstr().into()),
+        |et, a| match et.get_tag_id(&arg(a, 1).to_pstr()) {
+            (Some(id), lang) => vec![id.to_pstr().into(), lang.into()],
+            _ => vec!["".into()],
+        }
+    );
+    Val GetDescription = |et, a| et.get_description(&arg(a, 1).to_pstr()).into();
+    Val GetTableName = |et, a| et.get_table_name(&arg(a, 1).to_pstr()).into();
+    Val GetTagIndex = |et, a| et.get_tag_index(&arg(a, 1).to_pstr()).into();
+    Val FindValue = |et, a| et.find_value(&arg(a, 1).to_text(), &arg(a, 2).to_text());
+    Val NextTagKey = |et, a| et.next_tag_key(&arg(a, 1).to_pstr()).into();
+
+    // ---- storing tags
+    Val Warn = |et, a| Sv::bool(et.warn_minor(arg(a, 1).to_pstr(), arg(a, 2).to_int()));
+    Val Error = |et, a| Sv::bool(et.error_minor(arg(a, 1).to_pstr(), arg(a, 2).truthy()));
+    Val FoundTag = found_tag;
+    Val HandleTag = handle_tag;
+    Val SetGroup = |et, a| {
+        et.set_group_family(&arg(a, 1).to_pstr(), arg(a, 2).to_pstr(), arg(a, 3).defined().map_or(1, |f| f.to_int()));
+        Sv::Undef
+    };
+    Val DeleteTag = |et, a| {
+        et.delete_tag(&arg(a, 1).to_pstr());
+        Sv::Undef
+    };
+    Val SetPriorityDir = |et, _| {
+        et.set_priority_dir();
+        Sv::Undef
+    };
+    Val SetFileType = |et, a| {
+        let [ty, mime, ext] = file_type_args(a);
+        et.set_file_type_to(ty.as_deref(), mime.as_deref(), ext.as_deref());
+        Sv::Undef
+    };
+    Val OverrideFileType = |et, a| {
+        let [ty, mime, ext] = file_type_args(a);
+        et.override_file_type(&ty.unwrap_or_default(), mime.as_deref(), ext.as_deref());
+        Sv::Undef
+    };
+    Val ModifyMimeType = |et, a| {
+        et.modify_mime_type(&arg(a, 1).to_text());
+        Sv::Undef
+    };
+    Val Filter = filter;
+
+    // ---- tables and directories
+    Val GetTagTable = |_, a| table::get_tag_table(arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Table);
+    Val AddTagToTable = |_, a| add_tag_to_table(a);
+    Val ProcessDirectory = process_directory;
+    Val MetadataPath = |et, _| et.metadata_path().into();
+    Val ExtractBinary = |et, a| {
+        et.extract_binary(arg(a, 1).to_int(), arg(a, 2).to_int(), opt_text(a, 3).as_deref()).into()
+    };
+
+    // ---- verbose output
+    Val VPrint = |et, a| {
+        et.vprint(arg(a, 1).to_int(), Sv::join("", a.get(2..).unwrap_or_default()));
+        Sv::Undef
+    };
+    Val VerboseDir = |et, a| {
+        et.verbose_dir_num(arg(a, 1).to_pstr(), arg(a, 2), &arg(a, 3));
+        Sv::Undef
+    };
+    Val HDump = |et, a| {
+        let (comment, tip, ifd) = (arg(a, 3).to_text().to_string(), opt_text(a, 4), opt_text(a, 6));
+        et.hdump(arg(a, 1).to_int(), arg(a, 2).to_int(), &comment, tip.as_deref(), arg(a, 5).to_int(), ifd.as_deref());
+        Sv::Undef
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::registry::find_code;
+
+    fn call(et: &mut ExifTool, name: &str, args: &[Sv]) -> Vec<Sv> {
+        et.call_code_list(&find_code(&format!("Image::ExifTool::{name}")), &mut args.to_vec()).unwrap()
+    }
+
+    /// Result in list context, with "|" between the values.
+    fn text(et: &mut ExifTool, name: &str, args: &[Sv]) -> String {
+        let show = |v: &Sv| if v.is_undef() { "undef".into() } else { v.to_text().to_string() };
+        call(et, name, args).iter().map(show).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn numbers() {
+        let et = &mut ExifTool::new();
+        set_order(Order::Big);
+        let data = Sv::bin(b"\0\x01\xff\xfe\0\0\0\x03\x3f\x80\0\0".to_vec());
+        let mut get = |name: &str, pos: i64| text(et, name, &[data.clone(), pos.into()]);
+        assert_eq!((&get("Get16u", 0)[..], &get("Get16s", 2)[..], &get("Get8s", 3)[..]), ("1", "-2", "-2"));
+        assert_eq!((&get("Get32u", 4)[..], &get("Get16uRev", 0)[..], &get("GetFloat", 8)[..]), ("3", "256", "1"));
+        assert_eq!((&get("GetRational64u", 0)[..], &get("GetFixed16s", 2)[..]), ("43690", "-0.008"));
+        // after the end
+        assert_eq!((&get("Get16u", 11)[..], &get("Get32s", 20)[..]), ("undef", "undef"));
+        // lists, and the byte order
+        assert_eq!(text(et, "SetByteOrder", &["LittleEndian".into()]), "MM");
+        assert_eq!(text(et, "SetByteOrder", &["XX".into()]), "0");
+        assert_eq!(text(et, "GetByteOrder", &[]), "II");
+        assert_eq!(text(et, "ReadValue", &[data.clone(), 0.into(), "int16u".into(), 2.into()]), "256|65279");
+        let code = find_code("Image::ExifTool::ReadValue");
+        let joined = et.call_code(&code, &mut [data, 0.into(), "int16u".into(), 2.into()]).unwrap();
+        assert_eq!(joined.to_text(), "256 65279");
+        set_order(Order::Big);
+    }
+
+    #[test]
+    fn options_and_text() {
+        let et = &mut ExifTool::new();
+        et.init();
+        assert_eq!(text(et, "Options", &[Sv::Et, "Unknown".into(), 2.into()]), "0");
+        assert_eq!(text(et, "Options", &[Sv::Et, "unknown".into()]), "2");
+        let latin = Sv::from(&b"\xe9"[..]);
+        assert_eq!(text(et, "Decode", &[Sv::Et, latin.clone(), "Latin".into()]), "\u{e9}");
+        assert_eq!(text(et, "Encode", &[Sv::Et, "\u{e9}".into(), "UCS2".into(), "MM".into()]), "\0\u{fffd}");
+        assert_eq!(text(et, "Decode", &[Sv::Undef, latin, "Latin".into(), Sv::Undef, "UTF8".into()]), "\u{e9}");
+        assert_eq!(text(et, "Decode", &[Sv::Et, Sv::Undef, "Latin".into()]), "undef");
+        assert_eq!(text(et, "GetFileType", &["a.raw".into()]), "RAW|TIFF");
+        assert_eq!(text(et, "GetFileType", &["a.nef".into(), 1.into()]), "Nikon (RAW) Electronic Format");
+    }
+
+    #[test]
+    fn tags() {
+        let et = &mut ExifTool::new();
+        et.init();
+        assert_eq!(text(et, "FoundTag", &[Sv::Et, "MyTag".into(), "abc".into(), "G0".into(), "G1".into()]), "MyTag");
+        assert_eq!(text(et, "GetValue", &[Sv::Et, "MyTag".into()]), "abc");
+        assert_eq!(text(et, "GetValue", &[Sv::Et, "Other".into()]), "");
+        let group = |et: &mut ExifTool, family: Sv| text(et, "GetGroup", &[Sv::Et, "MyTag".into(), family]);
+        assert_eq!((&group(et, 1.into())[..], &group(et, "0:1".into())[..]), ("G1", "G0:G1"));
+        assert!(group(et, Sv::Undef).starts_with("G0|G1|"));
+        assert_eq!(text(et, "Warn", &[Sv::Et, "message".into(), 1.into()]), "1");
+        assert_eq!(text(et, "GetValue", &[Sv::Et, "Warning".into()]), "[minor] message");
+        text(et, "DeleteTag", &[Sv::Et, "MyTag".into()]);
+        assert_eq!(text(et, "NextTagKey", &[Sv::Et, "MyTag".into()]), "undef");
+        let info = call(et, "GetInfo", &[Sv::Et, "Warning".into(), "Make".into()]);
+        let keys: Vec<_> = info[0].as_hash().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["Warning"]);
+    }
+}
