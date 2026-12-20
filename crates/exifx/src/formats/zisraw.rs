@@ -157,7 +157,8 @@ fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(header) = raf.read_exact(100).filter(|b| b.starts_with(b"ZISRAWFILE\0\0\0\0\0\0")) else { return 0 };
     et.set_file_type();
     set_order(Order::Little);
-    et.process_directory(&mut DirInfo::from_data(&header), table("ZISRAW::Main"));
+    let mut dir = DirInfo::from_data(&header);
+    et.process_directory(&mut dir, table("ZISRAW::Main"));
 
     // read the metadata section
     let pos = get64u(&header, 92);
@@ -188,6 +189,8 @@ fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let xmp = et.xmp();
     xmp.ignore_props = ["ImageDocument", "Metadata", "Information"].map(PStr::from).to_vec();
     xmp.shorten_tags = Some(shorten_tag_names);
-    et.process_directory(&mut DirInfo::from_data(xml), table("XMP::XML"));
+    // (the directory keeps the name that it got from the first table)
+    let mut dir = DirInfo { dir_name: dir.dir_name, ..DirInfo::from_data(xml) };
+    et.process_directory(&mut dir, table("XMP::XML"));
     1
 }
