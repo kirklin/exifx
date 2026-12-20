@@ -99,3 +99,17 @@ exiftool -a -u -G1 -s b.cr2 | grep -v 'System\|ExifTool'
 
 ### cr2-damaged
 for n in 10 16 500 8000; do head -c $n $IMAGES/CanonRaw.cr2 > a.cr2; exiftool -Artist=x a.cr2; echo $?; done
+
+### crw-value-sizes
+perl $TOOLS/raw.pl $IMAGES . crw_size_
+for n in 0_II 1_MM 2_II 3_MM 5_II 8_MM 9_II 13_II 32_II; do f=crw_size_$n.crw; echo "== $n"
+exiftool -v2 -m -o a_$n.crw -OwnerName=me -CanonRaw:SerialNumber=5 -ROMOperationMode=CDN -BaseISO=200 -CanonRaw:TimeStamp=1 -CanonRaw:Rotation=90 '-TargetImageType=Written Document' -CanonFileDescription=x '-UserComment=a longer comment' '-CanonFlashInfo=1 2 3 4' -TargetDistanceSetting=5 -MeasuredEV=3 -FileNumber=123-4567 '-CanonModelID=EOS 10D' '-OriginalFileName=a long file name' "-JpgFromRaw<=$IMAGES/Writer.jpg" $f; echo $?
+exiftool -v2 -m -o b_$n.crw -Canon:MacroMode=Macro -Canon:AutoISO=100 '-CanonCustom:ExposureLevelIncrements=1/2 Stop' -CanonCustom:FlashSyncSpeedAv=Auto -CanonRaw:ColorTemperature=5000 '-CanonRaw:ColorSpace=Adobe RGB' -RawJpgQuality=Superfine $f; echo $?
+exiftool -a -G1 -s -CanonRaw:all -Canon:all -CanonCustom:all a_$n.crw; exiftool -a -G1 -s -CanonRaw:all -Canon:all -CanonCustom:all b_$n.crw
+exiftool -m -tagsfromfile $f -makernotes -o c_$n.exif; exiftool -v3 c_$n.exif; done
+
+### cr2-signature
+(head -c 8 $IMAGES/CanonRaw.cr2; printf '\272\260\254\273'; tail -c +13 $IMAGES/CanonRaw.cr2) > a.cr2
+exiftool -s -G1 -FileType -Model a.cr2; exiftool -v2 -Artist=x a.cr2; echo $?; exiftool -m -Artist=x a.cr2; echo $?
+(head -c 8 $IMAGES/CanonRaw.cr2; printf 'CR\003\000'; tail -c +13 $IMAGES/CanonRaw.cr2) > b.cr2
+exiftool -s -G1 -FileType -Model b.cr2; exiftool -v2 -Artist=x b.cr2; echo $?

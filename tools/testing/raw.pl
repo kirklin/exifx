@@ -290,6 +290,21 @@ put 'crw_short_directory.crw', sub { my $d = ciff('II', 'CCDR', [ 0x0810, "Owner
 sub crw_trailer { my ($d, $trailer) = @_; return $d . substr($trailer, 0, -4) . substr $d, -4 }
 put 'crw_trailer.crw', sub { crw_trailer(ciff('II', 'CCDR', ciff_records('II')), image('CanonVRD.vrd')) };
 put 'crw_mie_trailer.crw', sub { crw_trailer(ciff('II', 'CCDR', [ 0x0810, "Owner\0" ]), mie_trailer(mie_group('Meta', mie_group('Document', mie(0x20, 'Title', 'trailer'))))) };
+# all tags with values of different sizes, in the file and in the directory (the first number is
+# the size in half of them, as in valid data of cameras)
+my @crwTags = (0x0001, 0x0032, 0x0805, 0x080b, 0x080c, 0x080d, 0x0810, 0x0815, 0x0816, 0x0817, 0x100a, 0x1010, 0x1011, 0x1016, 0x101c, 0x1028, 0x1029, 0x102a, 0x102c, 0x102d, 0x1030,
+    0x1031, 0x1033, 0x1038, 0x1093, 0x10a9, 0x10ae, 0x10b4, 0x10b5, 0x1123, 0x1803, 0x1804, 0x1806, 0x1807, 0x180b, 0x180e, 0x1810, 0x1813, 0x1814, 0x1817, 0x1818, 0x1834, 0x1835, 0x183b,
+    0x2005, 0x2007, 0x2008, 0x2123);
+foreach my $size (0 .. 9, 13, 32, 100) {
+    foreach my $order ('II', 'MM') {
+        put "crw_size_${size}_$order.crw", sub {
+            my $data = join '', map { chr($_ * 37 % 101 + 1) } 1 .. $size;
+            substr($data, 0, 2) = pack $ciffShort{$order}, $size if $size > 1 and $order eq 'II';
+            my @tags = map { ([ $_, $data ], [ $_ | 0x4000, $data ]) } @crwTags;
+            ciff($order, 'CCDR', [ 0x300a, [ [ 0x080a, "Canon\0Canon EOS 10D\0" ], $size & 1 ? @tags : reverse @tags ] ]);
+        };
+    }
+}
 put 'ciff.jpg', sub { jpeg([ 0xe0, ciff('II', 'JPGM', (ciff_records('II'))[0 .. 11]) ], [ 0xe1, "Exif\0\0" . tiff('MM', [ 0x10f, 'string', "Canon\0" ]) ]) };
 put 'ciff_big_endian.jpg', sub { jpeg([ 0xe0, ciff('MM', 'JPGM', (ciff_records('MM'))[0, 3, 4]) ]) };
 put 'ciff_bad.jpg', sub { jpeg([ 0xe0, substr ciff('II', 'JPGM', (ciff_records('II'))[0]), 0, 80 ]) };

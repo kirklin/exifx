@@ -217,10 +217,20 @@ fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Sv, new: &
 
 // ---- custom functions ---------------------------------------------------------------
 
+/// The number at a position. It is undefined if the data end before it, which gives a warning for
+/// each of these uses.
+fn entry(data: &PStr, pos: i64, name: &str, uses: &[&str]) -> i64 {
+    if pos + 2 > data.len() as i64 {
+        uses.iter().for_each(|op| num::warn_undef_var(name, op));
+    }
+    get16u(data, pos)
+}
+
 /// Is the size in the first entry right?
 fn is_valid(et: &mut ExifTool, data: &PStr, offset: i64, size: i64) -> bool {
-    let len = get16u(data, offset);
-    let valid = len == size || (len + 2 == size && rx!(r"\bD60\b").is_match(&et.str("Model")));
+    let len = entry(data, offset, "$len", &["numeric eq (==)"]);
+    let valid = len == size
+        || (rx!(r"\bD60\b").is_match(&et.str("Model")) && entry(data, offset, "$len", &["addition (+)"]) + 2 == size);
     if !valid {
         et.warn("Invalid CanonCustom data");
     }
@@ -239,7 +249,7 @@ fn process_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     et.verbose_dir_num("CanonCustom", size as f64 / 2.0 - 1.0, &Sv::Undef);
     // (this is the position within custom directory)
     for pos in (2..size).step_by(2) {
-        let val = get16u(&data, offset + pos);
+        let val = entry(&data, offset + pos, "$val", &["right bitshift (>>)", "bitwise and (&)"]);
         let parms = Parms {
             index: Some(pos / 2 - 1),
             format: Some("int8u".into()),
@@ -274,9 +284,10 @@ fn write_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<
     let group = name.to_text();
     let new_tags = et.get_new_tag_info_hash(&[t]);
     for pos in (2..len).step_by(2) {
-        let val = get16u(&data, pos);
+        let val = entry(&data, pos, "$val", &["right bitshift (>>)"]);
         let tag = val >> 8;
         let Some(info) = new_tags.get(&TagId::Int(tag)) else { continue };
+        entry(&data, pos, "$val", &["bitwise and (&)"]);
         let old = Sv::Int(val & 0xff);
         let Some(new) = new_value(et, info, &old) else { continue };
         data = data.splice(pos, 2, set16((new.to_int() & 0xff) + (tag << 8)));
@@ -301,6 +312,7 @@ mod tests {
     use crate::engine::binary::{put16, set32, set_order, Order};
     use crate::engine::out::OutFile;
     use crate::engine::table::table;
+    use crate::perl::collect_warnings;
 
     /// An object that writes the verbose output to memory
     fn verbose() -> (ExifTool, OutFile) {
@@ -310,6 +322,25 @@ mod tests {
         et.options.text_out = out.clone();
         et.indent = "  ".into();
         (et, out)
+    }
+
+    /// The data may end within a number, also if their size is right.
+    #[test]
+    fn short_custom_functions() {
+        let order = set_order(Order::Little);
+        let read = |data: &[u8]| {
+            let t = table("CanonCustom::Functions10D");
+            let mut dir = DirInfo::from_data(data);
+            let (result, warnings) = collect_warnings(|| process_canon_custom(&mut ExifTool::new(), &mut dir, t));
+            let text = warnings.iter().map(|w| w.to_text().replace("Use of uninitialized value ", ""));
+            (result, text.collect::<String>())
+        };
+        assert_eq!(read(b""), (1, "$len in numeric eq (==)\n".into()));
+        assert_eq!(read(b"\x01"), (0, "$len in numeric eq (==)\n".into()));
+        assert_eq!(read(b"\x04\0\x01\x02"), (1, String::new()));
+        let expected = "$val in right bitshift (>>)\n$val in bitwise and (&)\n";
+        assert_eq!(read(b"\x05\0\x01\x02\x03"), (1, expected.into()));
+        set_order(order);
     }
 
     /// The expected output in these tests is from ExifTool.
