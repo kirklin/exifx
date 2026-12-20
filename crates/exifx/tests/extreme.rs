@@ -17,13 +17,30 @@ use exifx::write::writer::{Dest, SetOpts};
 use exifx::{ExifTool, Raf};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[global_allocator]
 static ALLOCATOR: memory::Limited = memory::Limited;
 
 /// Longest time for one file.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
+
+/// The time that this process has used so far. (On Unix this is the time of the processor, so the tests
+/// don't fail if other programs keep the computer busy.)
+fn used_time() -> Duration {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the pointer is valid
+        unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+    #[cfg(not(unix))]
+    {
+        static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed()
+    }
+}
 
 fn be16(n: usize) -> [u8; 2] {
     (n as u16).to_be_bytes()
@@ -180,14 +197,14 @@ fn check(name: &str, data: Vec<u8>, tag: &'static str, expected: &[&str]) {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     eprintln!("{name}: {} bytes", data.len());
     memory::start();
-    let started = Instant::now();
+    let started = used_time();
     let thread = std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
         let found = read(data.clone(), tag);
         write(data);
         found
     });
     let (count, values) = thread.expect("a new thread").join().unwrap_or_else(|_| panic!("{name}: panic"));
-    let time = started.elapsed();
+    let time = used_time() - started;
     eprintln!("    {count} tags in {time:?}, {} times {tag}: {:?}", values.len(), &values[..values.len().min(3)]);
     assert!(time < TIME_LIMIT, "{name} takes {time:?}");
     let first: Vec<&str> = values.iter().take(expected.len()).map(String::as_str).collect();
