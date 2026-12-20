@@ -81,3 +81,37 @@ exiftool -a -b -G1 -s -MakerNotes:all d/* | cksum
 exiftool -o out/ -Artist=me -Phase:SerialNumber=12 -FocalLength=33 d/*
 exiftool -a -u -G1 -s --System:all out
 rm -r d out
+
+### formats of protobuf data
+perl $TOOLS/timed.pl d protobuf
+read="exiftool -config $TOOLS/configs/protobuf.config"
+$read -a -G3:1 -s -ee --System:all d/unknown*
+$read -a -G1 -s -ee -U -n --System:all d/unknown*
+$read -v3 -ee d/unknown* | grep -av 'File[A-Za-z]*Date ='
+rm -r d
+
+### tags of the windows explorer in videos
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Microsoft_xtra
+for change in Category=new Category+=three Category-=two "SharedUserRating=50" "EncodingTime=2024:01:02 03:04:05.5" \
+  Title= "MediaClassPrimaryID=01020304-0506-0708-090A-0B0C0D0E0F10" Other=x all=; do
+  echo "== $change"
+  exiftool -v2 -o out/ "-Microsoft:$change" d/* | grep -a '^  *[-+] Micro\|image files'
+  exiftool -a -G1 -s -Microsoft:all -Warning -Error -Validate out/*
+  cksum out/*
+  rm -r out
+done
+rm -r d
+
+### trailers of phones
+perl $TOOLS/cameras.pl $EXIFTOOL_DIR d Samsung_ Google_ Vivo OnePlus
+for options in "-Artist=me" "-Trailer:all=" "-Samsung:all=" "-Google:all=" "-XMP:all= -XMP:Title=x" "-all="; do
+  echo "== $options"
+  exiftool -o out/ $options d/*.jpg
+  exiftool -a -G1 -s --System:all -Warning -Error out
+  cksum out/*
+  rm -r out
+done
+rm d/Google_padding2.jpg # (the verbose output isn't the same for a length with a fraction)
+exiftool -v3 d/*.jpg | grep -av 'File[A-Za-z]*Date ='
+exiftool -validate -warning -error -a d/*
+rm -r d
