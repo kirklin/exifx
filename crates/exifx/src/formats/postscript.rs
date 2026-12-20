@@ -293,7 +293,7 @@ pub(crate) fn unescape(s: &PStr, continued: bool) -> PStr {
 
 /// Data of a kind that ExifTool knows, between two comments.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Block {
+pub(crate) enum Block {
     Xmp,
     Photoshop,
     IccProfile,
@@ -301,7 +301,8 @@ enum Block {
 }
 
 impl Block {
-    fn name(self) -> &'static str {
+    /// Name of the directory.
+    pub fn name(self) -> &'static str {
         match self {
             Block::Xmp => "XMP",
             Block::Photoshop => "Photoshop",
@@ -762,4 +763,128 @@ pub(crate) fn decode_hex(line: &[u8]) -> Vec<u8> {
     let digits: Vec<u8> = line.iter().filter_map(|b| (*b as char).to_digit(16)).map(|d| d as u8).collect();
     // (the last digit is 0 if it is missing)
     digits.chunks(2).map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(v: &Sv) -> String {
+        match v.as_list() {
+            Some(l) => format!("[{}]", l.iter().map(text).collect::<Vec<_>>().join("|")),
+            None => v.to_text(),
+        }
+    }
+
+    fn lines(file: &'static str) -> Lines {
+        Lines::new(&Raf::from_data(PStr::from_static(file.as_bytes())), b"\n", None)
+    }
+
+    /// Comments, followed by the rest of the file, with values from ExifTool.
+    #[test]
+    fn comments() {
+        let cases: &[(&'static str, &'static str, &str)] = &[
+            ("(abc)\n", "", "abc"),
+            ("(a\\(b) (c) (d (e) f)\r\n", "", "[a(b|c|d (e) f]"),
+            ("abc\n\r", "", "abc\n"),
+            ("(ab\n", "%%+cd) (ef\n%%+gh)\nnext\n", "[abcd|efgh]"),
+            ("(x\\\\) (y)\n", "", "[x\\|y]"),
+            ("(x\\101\\7z\\n\\q)\n", "", "xA\x07z\nq"),
+            ("(a) b  (c)\n", "", "[a| bc]"),
+            ("(a) tail\n", "", "(a) tail"),
+            ("12 34\r\r\n\n", "", "12 34"),
+            ("((a) (b))\n", "", "(a) (b)"),
+            ("(\\)\n", "", "\\"),
+            ("()\n", "", ""),
+            ("(a) (b\\\n", "", "(a) (b\\"),
+            ("())\\)\n", "", "[)|\\]"),
+            ("(a\n", "%%+b\r%%+c\r%%+d)\nzz", "abcd"),
+            ("(abc)\n\r", "", "abc\n"),
+            ("(a) (\n", "%%+)\n", "[a|]"),
+            ("(a))\n", "", "[a|]"),
+            ("(\\)\\)\n", "", "[\\|\\]"),
+        ];
+        for (val, file, expected) in cases {
+            let val = PStr::from_static(val.as_bytes());
+            assert_eq!(text(&decode_comment(&val, &mut lines(file), None)), *expected, "{val:?}");
+        }
+        // lines that belong to the comment, and the one that doesn't
+        let (mut rest, mut data) = (lines("%%+cd)\r\n%%+e\nnext\n"), Vec::new());
+        decode_comment(&"(ab\n".into(), &mut rest, Some(&mut data));
+        assert_eq!(data, b"%%+cd)\r\n%%+e\n");
+        assert_eq!(rest.next_line().unwrap(), "next\n");
+        assert!(rest.next_line().is_none());
+    }
+
+    #[test]
+    fn unescaped_strings() {
+        let cases = [
+            ("a\\\r\nb", "ab"),
+            ("a\\\nb", "ab"),
+            ("a\\\rb", "ab"),
+            ("\\1234", "S4"),
+            ("\\400", "\0"),
+            ("\\b\\f\\t\\)\\", "\x08\x0c\x09)\\"),
+            ("\\\\n", "\\n"),
+        ];
+        for (s, expected) in cases {
+            assert_eq!(unescape(&s.into(), true), expected, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn line_breaks() {
+        let separator = |s: &str| get_input_record_separator(&Raf::from_data(PStr::from(s)));
+        assert_eq!(separator("abc\ndef\r"), Some(&b"\n"[..]));
+        assert_eq!(separator("abc\rdef\n"), Some(&b"\r"[..]));
+        assert_eq!(separator("abc\r\ndef"), Some(&b"\r\n"[..]));
+        assert_eq!(separator("abc\n\rdef"), Some(&b"\n\r"[..]));
+        assert_eq!(separator("abc"), None);
+        assert_eq!(separator(""), None);
+        assert_eq!(separator(&("a".repeat(255) + "\r\n")), Some(&b"\r"[..]));
+        assert_eq!(separator(&("a".repeat(256) + "\n")), None);
+
+        let split = |s: &str| {
+            let mut lines = VecDeque::new();
+            split_line(&s.into(), &mut lines);
+            lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(split("a\rb\nc\r\nd"), "a\r|b\n|c\r\n|d");
+        assert_eq!(split("a\r\r\nb\n"), "a\r|\r\n|b\n");
+        assert_eq!(split("a\n\rb"), "a\n|\r|b");
+        assert_eq!(split("\r"), "\r");
+        assert_eq!(split("abc"), "abc");
+        assert_eq!(split("a\r\nb\r"), "a\r\n|b\r");
+    }
+
+    /// The PostScript data ends before the end of the file.
+    #[test]
+    fn end_of_postscript() {
+        let raf = Raf::from_data(PStr::from("line 1\nline 2\nbinary\n"));
+        let mut lines = Lines::new(&raf, b"\n", Some(12));
+        assert_eq!(lines.next_line().unwrap(), "line 1\n");
+        assert_eq!(lines.next_line().unwrap(), "line ");
+        assert!(lines.next_line().is_none());
+    }
+
+    #[test]
+    fn image_sizes() {
+        let mut et = ExifTool::new();
+        let mut size = |vals: [&str; 2]| {
+            let vals = Sv::list(vals.map(Sv::from).to_vec());
+            let [w, h] = [0, 1].map(|i| image_size(&mut et, &[vals.clone(), Sv::from(i)]));
+            format!("{} {}", w.to_text(), h.to_text())
+        };
+        assert_eq!(size(["10 20 1 3", ""]), "10 20");
+        assert_eq!(size(["", "10 20 110 220"]), "100 200");
+        assert_eq!(size(["x", "1 2 3"]), " ");
+        assert_eq!(size(["", "5 6 7 9"]), "2 3");
+        assert_eq!(size(["010 020", ""]), "010 020");
+    }
+
+    #[test]
+    fn hexadecimal_data() {
+        assert_eq!(decode_hex(b"% 48 65,6C\n"), b"Hel");
+        assert_eq!(decode_hex(b"% 485"), b"HP");
+    }
 }
