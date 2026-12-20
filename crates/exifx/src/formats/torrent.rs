@@ -134,22 +134,23 @@ impl Reader<'_> {
     fn read_string(&mut self, et: &mut ExifTool, len: &PStr, pos: usize) -> Option<Sv> {
         self.pos = Some(pos);
         let size = num::parse_num(len);
-        let more = size.to_num() - (self.data.len() - pos) as f64;
-        let val = if more <= 0.0 {
+        let more = num::sub(&size, &Sv::from(self.data.len() - pos));
+        let val = if more.to_num() <= 0.0 {
             let end = pos + size.to_int() as usize;
             self.pos = Some(end);
             PStr::copy_from(self.data.get(pos..end)?)
-        } else if more > MAX_STRING {
+        } else if more.to_num() > MAX_STRING {
             // just skip over really long values
-            // (what remains in the buffer is not skipped, so this ends with an error)
-            if self.raf.tell().checked_add(more as i64).is_some_and(|pos| self.raf.seek(pos, 0)) {
+            // (What remains in the buffer is not skipped, so this ends with an error. Numbers above
+            // the largest position become negative, which goes back in the file.)
+            if self.raf.seek(num::to_iv(&more), 1) {
                 return Some(Sv::bin([b"(Binary data ", &len[..], b" bytes)"].concat()));
             }
             self.error = Some("Truncated byte string");
             return None;
         } else {
             // need to read more from file
-            let Some(more) = self.raf.read_exact(more as i64) else {
+            let Some(more) = self.raf.read_exact(more.to_int()) else {
                 self.error = Some("Truncated byte string");
                 return None;
             };

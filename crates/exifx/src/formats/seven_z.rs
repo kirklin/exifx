@@ -56,6 +56,11 @@ impl<'a> Reader<'a> {
     ///
     /// @perl Image::ExifTool::7Z::ReadUInt64
     fn uint64(&self) -> u64 {
+        self.try_uint64().unwrap_or(0)
+    }
+
+    /// Same as [`Reader::uint64`], but `None` if a number with 8 bytes is incomplete.
+    fn try_uint64(&self) -> Option<u64> {
         let first = self.byte();
         let len = first.leading_ones();
         if len == 8 {
@@ -63,12 +68,23 @@ impl<'a> Reader<'a> {
         }
         let low = u64::from_le_bytes(self.array(len as usize)); // (may be incomplete)
         let high = u64::from(first) & (0x7f >> len);
-        low + (high << (len * 8))
+        Some(low + (high << (len * 8)))
+    }
+
+    /// Read a number, and print it if the verbose option is set. If it is incomplete, it is undefined in the
+    /// message and in these operations.
+    fn shown_uint64(&self, et: &ExifTool, label: &str, name: &str, ops: &[&str]) -> u64 {
+        let num = self.try_uint64();
+        if num.is_none() {
+            ["concatenation (.) or string"].iter().chain(ops).for_each(|op| num::warn_undef_var(name, op));
+        }
+        et.vprint(0, format!("{label}: {}\n", num.map(|n| n.to_string()).unwrap_or_default()));
+        num.unwrap_or(0)
     }
 
     /// @perl Image::ExifTool::7Z::ReadRealUInt64
-    fn real_uint64(&self) -> u64 {
-        self.raf.read(8)[..].try_into().map_or(0, u64::from_le_bytes)
+    fn real_uint64(&self) -> Option<u64> {
+        self.raf.read(8)[..].try_into().ok().map(u64::from_le_bytes)
     }
 
     /// Read a number of items.
@@ -145,8 +161,7 @@ struct StreamsInfo {
 /// @perl Image::ExifTool::7Z::ReadPackInfo
 fn read_pack_info(et: &ExifTool, r: &Reader) -> Result<PackInfo> {
     let pos = r.uint64();
-    let count = r.uint64();
-    et.vprint(0, format!("Number Of Streams: {count}\n"));
+    let count = r.shown_uint64(et, "Number Of Streams", "$numstreams", &[]);
     let mut id = r.byte();
     let mut sizes = Vec::new();
     if id == 9 {
@@ -171,8 +186,7 @@ fn read_pack_info(et: &ExifTool, r: &Reader) -> Result<PackInfo> {
 /// @perl Image::ExifTool::7Z::ReadFolder
 // @perl Image::ExifTool::7Z::findInBinPair (not needed: the result isn't used)
 fn read_folder(et: &ExifTool, r: &Reader) -> Result<Folder> {
-    let count = r.uint64();
-    et.vprint(0, format!("Number of coders: {count}\n"));
+    let count = r.shown_uint64(et, "Number of coders", "$num_coders", &["numeric lt (<)"]);
     let mut coders = Vec::new();
     let (mut total_in, mut total_out) = (0, 0);
     for i in 0..r.check_count(count)? {
@@ -378,7 +392,11 @@ fn read_times(et: &mut ExifTool, r: &Reader, files: &mut [File]) {
     for (file, is_defined) in files.iter_mut().zip(defined) {
         file.modify_time = Sv::Undef;
         if is_defined {
-            let time = num::div(&r.real_uint64().into(), &10_000_000.into()).unwrap_or_default();
+            let time = r.real_uint64();
+            if time.is_none() {
+                num::warn_undef_var("$value", "division (/)");
+            }
+            let time = num::div(&time.unwrap_or(0).into(), &10_000_000.into()).unwrap_or_default();
             file.modify_time = num::sub(&time, &11_644_473_600_i64.into());
         }
     }
@@ -388,8 +406,7 @@ fn read_times(et: &mut ExifTool, r: &Reader, files: &mut [File]) {
 ///
 /// @perl Image::ExifTool::7Z::ReadFilesInfo, Image::ExifTool::7Z::ReadName
 fn read_files_info(et: &mut ExifTool, r: &Reader) -> Option<Vec<File>> {
-    let count = r.uint64();
-    et.vprint(0, format!("Number of files: {count}\n"));
+    let count = r.shown_uint64(et, "Number of files", "$numfiles", &["numeric gt (>)", "numeric lt (<)"]);
     if count > 100_000 {
         et.warn("Too many files in archive");
         return None;
@@ -500,13 +517,24 @@ fn process_7z(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     et.handle_tag(table("ZIP::RAR5"), "FileVersion", version);
     raf.seek(4, 1); // skip Start Header CRC
 
-    let head = Reader::new(&raf).array::<20>(20);
-    let next = |i: usize| u64::from_le_bytes(std::array::from_fn(|n| head[i + n]));
-    let (offset, size) = (next(0), next(8));
-    et.vprint(0, format!("NextHeaderOffset: {offset}, NextHeaderSize: {size}\n"));
+    let head = raf.read(20);
+    let next = |i: usize, name: &str| {
+        let bytes = head.get(i..i + 8).and_then(|d| d.try_into().ok());
+        if bytes.is_none() {
+            num::warn_undef_var(name, "concatenation (.) or string");
+        }
+        bytes.map(u64::from_le_bytes)
+    };
+    let (offset, size) = (next(0, "$nextheaderoffset"), next(8, "$nextheadersize"));
+    let show = |n: Option<u64>| n.map(|n| n.to_string()).unwrap_or_default();
+    et.vprint(0, format!("NextHeaderOffset: {}, NextHeaderSize: {}\n", show(offset), show(size)));
     // going to next header offset (the system takes it as a number with a sign, so very large ones
     // go backwards, but not in a buffer)
     let buffered = raf.is_mem() || raf.is_pipe();
+    if offset.is_none() {
+        num::warn_undef_var("$num", if buffered { "addition (+)" } else { "seek" });
+    }
+    let offset = offset.unwrap_or(0);
     raf.seek(if buffered { i64::try_from(offset).unwrap_or(i64::MAX) } else { offset as i64 }, 1);
 
     let files = match Reader::new(&raf).byte() {

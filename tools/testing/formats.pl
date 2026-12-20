@@ -1108,6 +1108,7 @@ sub any_jpeg {
     put('WPG_2_int32.wpg', $wpg->(2, 0, 16, $r2->(1, $start2->([ 0, 0 ], 1, -100, 50, 200000, 100000)), $r2->(0x18, ''), $r2->(0x18, '')));
     put('WPG_2_precision.wpg', $wpg->(2, 0, 16, $r2->(1, $start2->([ 0, 0 ], 2, 1 .. 4)), $r2->(0x18, '')));
     put('WPG_2_short.wpg', $wpg->(2, 0, 16, $r2->(1, "\0" x 20), $r2->(1, "\0" x 4 . "\1" . "\0" x 23), $r2->(0x18, '')));
+    put('WPG_2_tiny.wpg', $wpg->(2, 0, 16, $r2->(1, "\0" x 4), $r2->(0x18, '')));
     put('WPG_3.wpg', $wpg->(3, 0, 16));
     put('WPG_none.wpg', $wpg->(1, 0, 0));
 }
@@ -1911,6 +1912,9 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     put('MacOS_attr_header.macos', $sidecar->(2, [ 9, "\0" x 80 ]));
     put('MacOS_attr_cut.macos', $sidecar->(2, [ 9, substr($block, 0, 300) ]));
     put('MacOS_attr_offset.macos', $sidecar->(2, [ 9, substr($block, 0, 70) . "\xff\xff" . substr($block, 72) ]));
+    put('MacOS_quarantine.macos', $sidecar->(2, [ 9, $attributes->([ 'com.apple.quarantine', "0083;5f3b\xfe;Safari;\xe9" ]) ]));
+    # (an offset in front of the block counts from its end)
+    put('MacOS_attr_before.macos', $sidecar->(2, [ 9, substr($block, 0, 70) . pack('N', 5) . substr($block, 74) ]));
     put('MacOS_size.macos', "\0\5\x16\7\0\2\0\0Mac OS X        " . pack('nNNN', 1, 9, 38, 200000000));
 }
 

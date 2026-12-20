@@ -6,7 +6,9 @@ use super::dirinfo::{DirInfo, Parms};
 use super::out::OutFile;
 use super::tag::{TagId, TagRef};
 use super::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::perl::pstr::clip;
+use crate::perl::symtab::warnings_enabled;
+use crate::perl::{self, num, PStr, Sv};
 
 /// Options of [`hex_dump`].
 #[derive(Clone, Default)]
@@ -35,7 +37,7 @@ pub fn hex_dump(data: &[u8], opts: &DumpOpts, out: &OutFile) {
     let start = opts.start;
     let width = if opts.width == 0 { 16 } else { opts.width };
     let prefix = &opts.prefix;
-    let avail = data.len() as i64 - start;
+    let avail = (data.len() as i64).saturating_sub(start);
     let addr = opts.addr.unwrap_or(start + opts.data_pos + opts.base);
     let mut len = opts.len.unwrap_or(avail);
     let mut more = 0;
@@ -51,9 +53,9 @@ pub fn hex_dump(data: &[u8], opts: &DumpOpts, out: &OutFile) {
         s += &format!("{prefix}    ({len} bytes specified, but only {avail} available)\n");
         len = avail;
     }
-    let line = data.get(start.max(0) as usize..(start + len).max(0) as usize).unwrap_or(&[]);
-    for (i, d) in line.chunks(width).enumerate() {
-        let offset = (i * width) as i64;
+    let mut offset = 0;
+    while offset < len {
+        let d = data_line(data, start + offset, len.saturating_sub(offset).min(width as i64));
         let a = if opts.fraction == 0.0 {
             addr + offset
         } else {
@@ -64,11 +66,26 @@ pub fn hex_dump(data: &[u8], opts: &DumpOpts, out: &OutFile) {
         // (negative addresses are shown as 64-bit numbers)
         let a = format!("{:04x}", a);
         s += &format!("{prefix}{a:>8}: {:w$}[{text}]\n", hex.join(" "), w = width * 3);
+        offset += width as i64;
     }
     if more != 0 {
         s += &format!("{prefix}    [snip {more} bytes]\n");
     }
     out.write(s);
+}
+
+/// The bytes of one line of a dump. (A negative position counts from the end of the data.)
+fn data_line(data: &[u8], start: i64, len: i64) -> &[u8] {
+    if let Some((start, end)) = clip(data.len(), start, Some(len)) {
+        return &data[start..end];
+    }
+    if warnings_enabled() {
+        perl::warn("substr outside of string\n");
+        for op in ["unpack", "transliteration (tr///)", "concatenation (.) or string"] {
+            num::warn_undef_var("$dat", op);
+        }
+    }
+    &[]
 }
 
 impl ExifTool {
@@ -209,10 +226,7 @@ impl ExifTool {
             };
             if let Some(v) = val {
                 line.extend_from_slice(b" = ");
-                line.extend_from_slice(&match parms.is_wide {
-                    true => self.printable_wide(&v.to_pstr(), Some(max)),
-                    false => self.printable(&v, Some(max)),
-                });
+                line.extend_from_slice(&self.printable(&v, Some(max)));
             }
         }
         line.push(b'\n');
@@ -367,6 +381,21 @@ mod tests {
             "|     0100: 20 21 22 23 24 25 26 27 28 29 2a 2b 2c 2d 2e 2f [ !\"#$%&'()*+,-./]\n\
              |     0110: 30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f [0123456789:;<=>?]\n\
              |     [snip 8 bytes]\n"
+        );
+    }
+
+    #[test]
+    fn dump_from_negative_position() {
+        let out = OutFile::mem();
+        let d: Vec<u8> = (0x20..0x7f).collect();
+        hex_dump(&d, &DumpOpts { start: -20, len: Some(20), data_pos: 20, ..DumpOpts::default() }, &out);
+        hex_dump(&d, &DumpOpts { start: -5, len: Some(20), data_pos: 5, ..DumpOpts::default() }, &out);
+        assert_eq!(
+            out.data().to_text(),
+            "    0000: 6b 6c 6d 6e 6f 70 71 72 73 74 75 76 77 78 79 7a [klmnopqrstuvwxyz]\n\
+             \x20   0010: 7b 7c 7d 7e                                     [{|}~]\n\
+             \x20   0000: 7a 7b 7c 7d 7e                                  [z{|}~]\n\
+             \x20   0010: 2b 2c 2d 2e                                     [+,-.]\n"
         );
     }
 }

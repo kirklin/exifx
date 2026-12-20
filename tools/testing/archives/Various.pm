@@ -117,6 +117,9 @@ sub torrents {
         badint => "${a}1:bi5x1:ci1ee", badint2 => "${a}1:bie1:ci1ee", badkey => 'd8:announce1:ali1ee1:be', badkey2 => 'd8:announce1:adee',
         intkey => 'd8:announce1:ai5e3:abce', badfmt => "${a}1:bx1:c1:de", badfmt2 => "${a}1:b5xe", trunc => "${a}1:b500:abc",
         truncbig => "${a}1:b20000000:abc", noend => "${a}1:b1:c", nokey => "${a}1:be1:ce", nl => "${a}1:b1:c\n1:d1:ee",
+        # (the position after these strings doesn't fit in 64 bits, or is negative)
+        (map { ("long$_" => "${a}1:b${_}:abc1:ci5ee") } '18446744073709551516', '18446744073709551616', '9223372036854775807',
+            '99999999999999999999999'), "longkey" => "${a}18446744073709551516:abci5ee",
         longint => "${a}1:bi" . '1' x 100 . 'e1:c1:de', deep => "${a}1:b" . 'l' x 60 . 'i1e' . 'e' x 60 . '1:ci5ee',
         deepd => "${a}1:b" . 'd1:x' x 50 . 'i1e' . 'e' x 50 . '1:ci5ee', bom => "\xef\xbb\xbf${a}e",
     );

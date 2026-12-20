@@ -449,8 +449,11 @@ impl Section<'_> {
         // (must be done before masking because masked tags may overlap these ID's)
         let tag = if custom.is_none() && matches!(id, 1 | 0x8000_0000) {
             if id == 1 {
-                if !val.is_ref() && val.to_num() < 0.0 {
-                    val = num::add(&val, &Sv::Int(0x10000)); // (may be incorrectly stored as int16s)
+                if !val.is_ref() {
+                    let num = num::numify_named(&val, "$val", "numeric lt (<)");
+                    if num.to_num() < 0.0 {
+                        val = num::add(&num, &Sv::Int(0x10000)); // (may be incorrectly stored as int16s)
+                    }
                 }
                 self.reader.code_page = val.clone(); // save code page for translating values
             }

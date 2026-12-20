@@ -27,7 +27,8 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::pdata;
 use crate::perl::pstr::substr_from;
-use crate::perl::{PStr, Sv};
+use crate::perl::symtab::warnings_enabled;
+use crate::perl::{self, PStr, Sv};
 use contents::ImagePosition;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
@@ -847,6 +848,8 @@ struct Level {
     used: Option<usize>,
     /// Set for metadata levels
     meta: bool,
+    /// How many calls of the original function are active
+    depth: usize,
 }
 
 /// Set document number for objects, beginning at the root.
@@ -861,19 +864,23 @@ fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
     }
     let mut docs = Documents::default();
     let mut used: Vec<Vec<i64>> = Vec::new();
-    let mut steps = vec![Step::Object(Level { index: 0, doc: None, used: None, meta: false })];
+    let mut steps = vec![Step::Object(Level { index: 0, doc: None, used: None, meta: false, depth: 1 })];
     while let Some(step) = steps.pop() {
         match step {
             Step::Object(level) => {
+                if level.depth == 100 && warnings_enabled() {
+                    perl::warn("Deep recursion on subroutine \"Image::ExifTool::FlashPix::SetDocNum\"\n");
+                }
+                let depth = level.depth + 1;
                 let Some(node) = tree.get_mut(&level.index).filter(|n| n.doc.is_none()) else { continue };
                 node.doc = Some(level.doc);
                 let [left, right, child] = node.links;
                 // the last step is done first: left, then right, then the child
                 let siblings = [right, left].map(|n| n.filter(|&n| n != 0));
-                steps.extend(child.map(|index| Step::Child(Level { index, ..level })));
-                steps.extend(siblings.into_iter().flatten().map(|index| Step::Object(Level { index, ..level })));
+                steps.extend(child.map(|index| Step::Child(Level { index, depth, ..level })));
+                steps.extend(siblings.into_iter().flatten().map(|index| Step::Object(Level { index, depth, ..level })));
             }
-            Step::Child(Level { index, mut doc, used: list, meta }) => {
+            Step::Child(Level { index, mut doc, used: list, meta, depth }) => {
                 let list = list.unwrap_or_else(|| {
                     used.push(Vec::new());
                     used.len() - 1
@@ -892,7 +899,7 @@ fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
                     numbers[level] += 1;
                     doc = docs.add(parent, numbers[level]);
                 }
-                steps.push(Step::Object(Level { index, doc, used: Some(list), meta: !meta }));
+                steps.push(Step::Object(Level { index, doc, used: Some(list), meta: !meta, depth }));
             }
         }
     }

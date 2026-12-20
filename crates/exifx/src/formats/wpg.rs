@@ -156,6 +156,9 @@ fn start_record(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
 /// Width and height in inches from the Start record of version 2.
 fn start_record_v2(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
     let len = data.len() as i64;
+    if len < 5 {
+        ["numeric eq (==)"; 2].iter().for_each(|op| num::warn_undef_var("$precision", op));
+    }
     let format = match data.get(4).unwrap_or(&0) {
         0 if len >= 21 => "int16s",
         1 if len >= 29 => "int32s",

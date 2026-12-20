@@ -179,6 +179,11 @@ sub write_files {
     $put->('trunctime', $raw->($streams, 2, property(17, names('x', 'y')), property(20, "\1\0" . "\0" x 8 . "\1\2")));
     $put->('truncname', $raw->($streams, 3, property(17, substr names('x', 'y'), 0, -3), $times->(($time) x 3)));
     $put->('oddname', $raw->($stream, 1, property(17, "\0a\0b\0\0\0\0\0\0")));
+    # incomplete numbers with 8 bytes
+    put("7z/cuthead$$_[0].7z", substr archive($data, $main->($stream, $one)), 0, $$_[1]) foreach [ 1, 14 ], [ 2, 22 ], [ 3, 26 ];
+    $empty->('cutfiles', "\1\5\xff\1\2");
+    $empty->('cutstreams', "\1\4\6\0\xff");
+    $empty->('cutcoders', "\1\4\7\x0b\1\0\xff\1");
     # too many files
     $empty->('many', "\1\5" . num(100001) . "\0\0");
     $empty->('many2', "\1\5" . num(100001) . "\x11\0");
