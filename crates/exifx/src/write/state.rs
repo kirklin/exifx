@@ -110,6 +110,8 @@ pub struct WriteState {
     pub written: FxHashMap<PStr, i64>,
     /// `CHANGED`: number of tags changed.
     pub changed: i64,
+    /// `CHECK_WARN`: warning of a `CHECK_PROC` about a value that it accepted
+    pub check_warn: Option<PStr>,
     /// `PREVIEW_INFO`
     pub preview_info: Option<PreviewInfo>,
     /// `DEL_PREVIEW`: don't copy the preview image that follows the main image.
