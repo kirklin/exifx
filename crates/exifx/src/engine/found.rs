@@ -643,6 +643,12 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::SetFileType
     pub fn set_file_type_to(&mut self, file_type: Option<&str>, mime: Option<&str>, ext: Option<&str>) {
+        self.set_file_and_mime_type(file_type, mime.map(PStr::from), ext);
+    }
+
+    /// Same as [`ExifTool::set_file_type_to`] for a MIME type that comes from the file, so it
+    /// could be anything.
+    pub fn set_file_and_mime_type(&mut self, file_type: Option<&str>, mime: Option<PStr>, ext: Option<&str>) {
         let main = !self.doc_num.truthy();
         if main && self.flag("FileType") {
             return;
@@ -660,7 +666,7 @@ impl ExifTool {
                 }
             }
         }
-        let mut mime = mime.filter(|m| !m.is_empty()).map(PStr::from).or_else(|| filetype::mime_type(&ft));
+        let mut mime = mime.filter(PStr::truthy).or_else(|| filetype::mime_type(&ft));
         // use base file type if necessary (except if 'TIFF', which is a special case)
         if mime.is_none() && base != "TIFF" {
             mime = filetype::mime_type(&base);

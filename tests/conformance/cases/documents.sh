@@ -20,3 +20,58 @@ exiftool -a -j '-*Thumbnail' -b a.psd
 exiftool -PhotoshopThumbnail -b a.psd | wc -c
 exiftool -m -a -X '-*Thumbnail' a.psd | grep -v File:
 rm a.psd
+
+### zip-names
+# Verbose output shows characters above 0xff in decoded names, but not those below.
+perl -MArchive::Zip -e '
+    my $zip = Archive::Zip->new;
+    foreach (@ARGV) {
+        utf8::decode(my $name = $_);
+        $zip->addString("text", $name)->setLastModFileDateTimeFromUnix(1700000000);
+    }
+    $zip->writeToFileNamed("names.zip");
+' "a.txt" "café.txt" "中文.txt" "café 中文 ÿĀ.txt" "$(printf '中%.0s' $(seq 100))"
+exiftool -a -G3 -ZipFileName names.zip
+exiftool -v1 names.zip | grep -v "File.*Date ="
+exiftool -v4 names.zip | grep -v "File.*Date ="
+
+### zip64-signatures
+# Archive::Zip doesn't look at the signatures of the zip64 records in front of the end.
+perl -e '
+    my $entry = pack("v5V3v2", 20, 0, 0, 0x6dab, 0x58b1, 0, 0, 0, 5, 0);
+    my $local = pack("V", 0x04034b50) . $entry . "a.txt";
+    my $central = pack("Vv", 0x02014b50, 20) . $entry . pack("v3V2", 0, 0, 0, 0, 0) . "a.txt";
+    my ($pos, $size) = (length($local), length($central));
+    foreach ([ 0x06064b50, 0x07064b50 ], [ 0x06064b50, 0x07024b50 ], [ 0x06054b50, 0x07064b50 ],
+             [ 0, 0 ], [ 3, 0x07064b50 ], [ 0x06064b50, 3 ], [ 4, 0x07064b50 ], [ 0x06064b50, 4 ])
+    {
+        my $record = pack("VQ<v2V2Q<4", $$_[0], 44, 45, 45, 0, 0, 1, 1, $size, $pos);
+        my $locator = pack("VVQ<V", $$_[1], 0, $pos + $size, 1);
+        my $end = pack("Vv4V2v", 0x06054b50, 0, 0, 1, 1, $size, $pos, 0);
+        open my $fh, ">:raw", sprintf("%x-%x.zip", @$_) or die;
+        print $fh $local, $central, $record, $locator, $end;
+    }
+'
+exiftool -s -G1 -FileType -Warning -ZipFileName -r .
+
+### zip-mime-type
+# The type of an open document may be anything.
+perl -MArchive::Zip -e '
+    foreach ([ 1, "application/vnd.oasis.opendocument.text" ], [ 2, "Application/X-\x85\xc3\xa9 z" ], [ 3, "0" ], [ 4, " " ]) {
+        my $zip = Archive::Zip->new;
+        $zip->addString($$_[1], "mimetype")->setLastModFileDateTimeFromUnix(1700000000);
+        $zip->writeToFileNamed("$$_[0].odt");
+    }
+'
+exiftool -s -G1 -FileType -FileTypeExtension -MIMEType -Warning *.odt
+exiftool -b -MIMEType 2.odt
+
+### short-mach-header
+# The flags are missing at the end of the file.
+perl -e '
+    foreach (24 .. 28) {
+        open my $fh, ">:raw", "$_.o" or die;
+        print $fh substr(pack("V7", 0xfeedfacf, 0x0100000c, 0, 1, 2, 56, 0x85), 0, $_);
+    }
+'
+exiftool -s -G1 -EXE:all -FileType -Warning *.o

@@ -209,7 +209,10 @@ impl ExifTool {
             };
             if let Some(v) = val {
                 line.extend_from_slice(b" = ");
-                line.extend_from_slice(&self.printable(&v, Some(max)));
+                line.extend_from_slice(&match parms.is_wide {
+                    true => self.printable_wide(&v.to_pstr(), Some(max)),
+                    false => self.printable(&v, Some(max)),
+                });
             }
         }
         line.push(b'\n');

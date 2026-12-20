@@ -10,7 +10,7 @@ pub use archive::{Failure, Member, Zip};
 
 use super::{capture_one, iwork, ooxml};
 use crate::engine::binary::{get16u, get32u, get8u, le32, set_order, Order};
-use crate::engine::dirinfo::DirInfo;
+use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, require, table, Table};
 use crate::engine::tag::TagInfo;
@@ -270,7 +270,7 @@ pub fn handle_member(et: &mut ExifTool, member: &Member) {
     et.handle_tag(zip, 7, member.crc32);
     et.handle_tag(zip, 9, Sv::uint(member.compressed_size));
     et.handle_tag(zip, 11, Sv::uint(member.uncompressed_size));
-    et.handle_tag(zip, 15, member.name());
+    et.handle_tag_with(zip, 15, member.name(), Parms { is_wide: member.has_wide_name(), ..Parms::default() });
     if !member.comment.is_empty() {
         et.handle_tag(zip, "_com", &member.comment);
     }
@@ -387,7 +387,7 @@ fn office_type(data: &[u8]) -> Option<PStr> {
 fn process_open_document(et: &mut ExifTool, zip: &mut Zip, mime: &[u8]) -> bool {
     let mime = PStr::copy_from(mime);
     let known = pdata!("ZIP.pm/openDocType").lookup(&mime);
-    et.set_file_type_to(Some(known.map_or("ZIP", |n| n.text())), Some(&mime.to_text()), None);
+    et.set_file_and_mime_type(Some(known.map_or("ZIP", |n| n.text())), Some(mime.clone()), None);
     if known.is_none() {
         et.warn([b"Unrecognized MIMEType ", &mime[..]].concat());
     }

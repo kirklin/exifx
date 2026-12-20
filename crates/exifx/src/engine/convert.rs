@@ -285,21 +285,37 @@ impl ExifTool {
         };
         let dots = |&b: &u8| if (b' '..=b'~').contains(&b) { b } else { b'.' };
         let mut text: Vec<u8> = text.iter().filter(|&&b| b != 0).map(dots).collect();
-        let verbose = self.options.verbose.to_num();
-        let limit = match max_len {
-            // limit to 2048 characters if verbose < 5
-            _ if verbose >= 5.0 => text.len(),
-            _ if verbose >= 4.0 => 2048,
-            Some(0) => text.len(),
-            Some(n) => usize::try_from(n).unwrap_or(0).max(20), // minimum length is 20
-            None => 60,
-        };
-        // limit length if necessary
-        if text.len() > limit {
-            text.truncate(limit - 6);
+        if let Some(n) = self.printable_len(text.len(), max_len) {
+            text.truncate(n);
             text.extend_from_slice(b"[snip]");
         }
         text.into()
+    }
+
+    /// The same as `printable`, for text in UTF-8 with characters above 0xff. ExifTool only
+    /// replaces those below.
+    pub fn printable_wide(&mut self, text: &PStr, max_len: Option<i64>) -> PStr {
+        let dots = |c: char| if matches!(c, ' '..='~' | '\u{100}'..) { c } else { '.' };
+        let mut text: Vec<char> = text.to_text().chars().filter(|&c| c != '\0').map(dots).collect();
+        if let Some(n) = self.printable_len(text.len(), max_len) {
+            text.truncate(n);
+            text.extend("[snip]".chars());
+        }
+        String::from_iter(text).into()
+    }
+
+    /// Number of characters that are left in front of "[snip]" if a value is too long.
+    fn printable_len(&self, len: usize, max_len: Option<i64>) -> Option<usize> {
+        let verbose = self.options.verbose.to_num();
+        let limit = match max_len {
+            // limit to 2048 characters if verbose < 5
+            _ if verbose >= 5.0 => len,
+            _ if verbose >= 4.0 => 2048,
+            Some(0) => len,
+            Some(n) => usize::try_from(n).unwrap_or(0).max(20), // minimum length is 20
+            None => 60,
+        };
+        (len > limit).then(|| limit - 6)
     }
 
     /// `LimitLongValues($str, $self)`: apply the `LimitLongValues` option.

@@ -250,6 +250,8 @@ pub struct Parms {
     // the rest are for VerboseInfo only
     pub table: Option<Table>,
     pub value: Option<Sv>,
+    /// The value is text in UTF-8 with characters above 0xff.
+    pub is_wide: bool,
     pub extra: Option<PStr>,
     pub name: Option<PStr>,
     pub prefix: Option<PStr>,

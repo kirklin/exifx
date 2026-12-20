@@ -50,6 +50,9 @@ pub enum Failure {
     Io = 4,
 }
 
+const FORMAT_ERROR: i64 = Failure::Format as i64;
+const IO_ERROR: i64 = Failure::Io as i64;
+
 type Result<T> = std::result::Result<T, Failure>;
 
 /// File handle that an archive is read from.
@@ -299,27 +302,28 @@ impl EndRecord {
     /// Look for the end record of the zip64 format, which comes first. Returns its position,
     /// and the size and offset of the directory. Nothing is an error here except for missing
     /// data.
+    ///
+    /// Archive::Zip doesn't check the signatures, because it takes the last value of
+    /// `($status, $signature)` for the status. So only the numbers of its errors matter.
     fn find_zip64(file: &mut Handle, end: i64) -> Result<Option<(i64, u64, u64)>> {
         let locator_pos = end - ZIP64_LOCATOR_LEN - 4;
         if locator_pos < 0 {
             return Ok(None);
         }
-        let found = |r: Result<()>| match r {
-            Err(Failure::Format) => Ok(false),
-            r => r.map(|()| true),
+        let mut record = |pos: i64, len: i64| {
+            file.seek(pos)?;
+            match file.signature()? {
+                IO_ERROR => Err(Failure::Io),
+                FORMAT_ERROR => Ok(None),
+                _ => file.read_exact(len).map(Some),
+            }
         };
-        if !found(file.expect(locator_pos, ZIP64_LOCATOR))? {
-            return Ok(None);
-        }
-        let pos = le64(&file.read_exact(ZIP64_LOCATOR_LEN)?, 4);
-        let pos = match i64::try_from(pos) {
+        let Some(d) = record(locator_pos, ZIP64_LOCATOR_LEN)? else { return Ok(None) };
+        let pos = match i64::try_from(le64(&d, 4)) {
             Ok(pos) if pos <= locator_pos - ZIP64_END_LEN - 4 => pos,
             _ => return Ok(None),
         };
-        if !found(file.expect(pos, ZIP64_END))? {
-            return Ok(None);
-        }
-        let d = file.read_exact(ZIP64_END_LEN)?;
+        let Some(d) = record(pos, ZIP64_END_LEN)? else { return Ok(None) };
         // one final check, hoping that everyone follows the recommendation of the
         // specification for the size of this record
         if i128::from(pos) + 12 + i128::from(le64(&d, 0)) != i128::from(locator_pos) {
@@ -335,6 +339,11 @@ impl Member {
     /// Names in UTF-8 are given in Latin-1 if possible, as Perl prints them.
     pub fn name(&self) -> &PStr {
         &self.name
+    }
+
+    /// The name has characters above 0xff, so it is in UTF-8.
+    pub fn has_wide_name(&self) -> bool {
+        self.wide
     }
 
     /// Read the entry of the central directory.
