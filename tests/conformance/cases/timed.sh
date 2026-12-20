@@ -91,3 +91,23 @@ exiftool -a -G1 -s --system:all a b
 perl -pe 's/ftypmif3heic/ftypqt  qt  /' d/truncated50.heic > a.mov
 exiftool -v2 -Mini:Orientation= -o c.mov a.mov; echo $?
 rm -r d
+
+### gopro-scale-without-numbers
+# Perl gives a warning for these values, so the condition is false.
+for scale in 'c 1 1 2' 'c 1 0 -' 'c 1 5 2_3_x' 'S 2 1 AB' 'S 2 0 -'; do
+perl -e '
+    sub klv { my ($tag, $type, $size, $n, $data) = @_; pack("a4aCn", $tag, $type, $size, $n) . $data . "\0" x (-length($data) % 4) }
+    my ($type, $size, $n, $scale) = split " ", shift;
+    ($scale = $n ? $scale : "") =~ tr/_/ /;
+    my $list = klv("SCAL", $type, $size, $n, $scale) . klv("ACCL", "s", 6, 2, pack("n6", 1, 2, 3, 4, 5, 6))
+        . klv("STNM", "c", 1, 3, "abc") . klv("ACCL", "c", 1, 4, "5 xy");
+    my $data = "GoPro\0" . klv("DEVC", "\0", 1, length $list, $list);
+    print "\xff\xd8\xff\xe6", pack("n", 2 + length $data), $data, "\xff\xd9";
+' "$scale" > a.jpg
+echo "== $scale"
+exiftool -G1 -a -s -GoPro:all -Warning -Error a.jpg 2>&1 | sed 's/ at .*//'
+exiftool -q -if '1' -s -b -GoPro:all a.jpg 2> /dev/null
+echo "status $?"
+exiftool -v3 a.jpg 2> /dev/null | grep -v 'File.*Date'
+done
+true
