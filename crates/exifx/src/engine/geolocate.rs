@@ -3,8 +3,9 @@
 //! `DoneExtract`).
 
 use super::{globals, ExifTool};
-use crate::formats::geolocation::{db_info, geolocate, get_entry};
-use crate::perl::{catch_warnings, PStr, Sv};
+use crate::formats::geolocation::{self, SearchOptions};
+use crate::perl::{catch_warnings, num, regex, PStr, Sv};
+use crate::rx;
 
 /// Tags to read if none are specified.
 const DEFAULT_TAGS: &[&str] = &[
@@ -29,44 +30,44 @@ const DEFAULT_TAGS: &[&str] = &[
     "LocationShownCountryName",
 ];
 
-/// What was found out about the place.
+/// What the tags of the file say about the place.
 #[derive(Default)]
 struct Place {
-    /// Latitude and longitude, and their hemispheres.
-    coord: [Option<Sv>; 2],
-    hemisphere: [Option<Sv>; 2],
+    /// Latitude, longitude, and perhaps more.
+    coord: Vec<Option<Sv>>,
+    /// The hemispheres (N or S, E or W).
+    coord_ref: [Sv; 2],
     /// City, region, country... of the first city found.
     city: Vec<PStr>,
+    /// Another city was found: ignore the tags that follow.
     city_done: bool,
 }
 
 impl Place {
+    fn has_position(&self) -> bool {
+        self.coord.len() > 1 && self.coord[..2].iter().all(Option::is_some)
+    }
+
     fn add(&mut self, tag: &PStr, val: Sv) {
         let has = |s: &[u8]| tag.windows(s.len()).any(|w| w == s);
         if has(b"Coordinates") {
-            if self.coord.iter().any(Option::is_none) {
-                let mut words = crate::perl::regex::split_words(&val.to_pstr()).into_iter();
-                self.coord = [words.next().map(Sv::Str), words.next().map(Sv::Str)];
+            if !self.has_position() {
+                self.coord = regex::split_words(&val.to_pstr()).into_iter().map(|w| Some(Sv::Str(w))).collect();
             }
-            return;
-        }
-        let axis = if has(b"Latitude") {
-            Some(0)
-        } else if has(b"Longitude") {
-            Some(1)
-        } else {
-            None
-        };
-        if let Some(i) = axis {
-            let is_ref = tag.ends_with(b"Ref");
-            let slot = if is_ref { &mut self.hemisphere[i] } else { &mut self.coord[i] };
-            if slot.as_ref().is_none_or(|v| is_ref && !v.truthy()) {
-                *slot = Some(val);
+        } else if has(b"Latitude") || has(b"Longitude") {
+            let i = usize::from(!has(b"Latitude"));
+            if tag.ends_with(b"Ref") {
+                if !self.coord_ref[i].truthy() {
+                    self.coord_ref[i] = val;
+                }
+            } else {
+                if self.coord.len() <= i {
+                    self.coord.resize(i + 1, None);
+                }
+                self.coord[i].get_or_insert(val);
             }
-            return;
-        }
-        // handle city tags (save info for first city found)
-        if has(b"City") {
+        } else if has(b"City") {
+            // handle city tags (save info for first city found)
             if self.city.is_empty() {
                 self.city.push(val.to_pstr());
             } else {
@@ -77,31 +78,34 @@ impl Place {
         }
     }
 
-    /// Argument for the search.
-    fn search(self) -> Option<PStr> {
-        if let [Some(lat), Some(lon)] = &self.coord {
-            let signed = |v: &Sv, i: usize, negative: &str| {
-                let is_negative = self.hemisphere[i].as_ref().is_some_and(|r| r.str_eq(negative));
-                if is_negative && v.to_num() > 0.0 { crate::perl::num::neg(v).to_pstr() } else { v.to_pstr() }
-            };
-            return Some([&signed(lat, 0, "S")[..], b",", &signed(lon, 1, "W")].concat().into());
+    /// Argument for the search, or `None` if there is no information.
+    fn search(mut self) -> Option<Vec<u8>> {
+        if self.has_position() {
+            for (i, negative) in ["S", "W"].into_iter().enumerate() {
+                if let Some(v) = &mut self.coord[i] {
+                    if self.coord_ref[i].str_eq(negative) && v.to_num() > 0.0 {
+                        *v = num::neg(v);
+                    }
+                }
+            }
+            let coord: Vec<PStr> = self.coord.into_iter().map(|c| c.unwrap_or_default().to_pstr()).collect();
+            return Some(coord.join(&b','));
         }
-        (!self.city.is_empty()).then(|| self.city.join(&b',').into())
+        (!self.city.is_empty()).then(|| self.city.join(&b','))
     }
 }
 
 impl ExifTool {
     /// Generate geolocation tags as specified by the `Geolocation` option.
     pub(super) fn geolocation_tags(&mut self) {
-        let option = self.options.geolocation.to_pstr();
         let mut both = false;
         let mut defaults: Vec<PStr> = Vec::new();
         let mut tags: Vec<PStr> = Vec::new();
-        for arg in option.split(|&b| b == b',').map(|a| PStr::from(a.trim_ascii())) {
+        for arg in rx!(r"\s*,\s*").split(&self.options.geolocation.to_pstr(), 0) {
             if arg.eq_ignore_ascii_case(b"both") {
                 both = true;
-            } else if let Some(tag) = arg.strip_prefix(b"$") {
-                tags.push(tag.into()); // argument is a tag name
+            } else if arg.starts_with(b"$") {
+                tags.push(arg.slice(1..)); // argument is a tag name
             } else {
                 defaults.push(arg);
             }
@@ -126,73 +130,74 @@ impl ExifTool {
             // use specified default values if no tags found
             both = true; // use 'both' GPS and place names if provided
             let arg = defaults.join(&b',');
-            if arg == b"1" { PStr::EMPTY } else { arg.into() }
+            if arg == b"1" { Vec::new() } else { arg }
         });
-        if arg.is_empty() || arg == "0" {
+        if arg.is_empty() || arg == b"0" {
             return;
         }
         if both {
-            arg = [&arg[..], b",both"].concat().into();
+            arg.extend_from_slice(b",both");
         }
-        let arg = self.encode(&arg, "UTF8", None);
+        let arg = self.encode(&arg.into(), "UTF8", None);
         self.find_cities(&arg);
     }
 
     /// Search the database and add tags for the cities found.
     fn find_cities(&mut self, arg: &PStr) {
-        if self.verbose() != 0 {
-            match db_info() {
+        geolocation::load();
+        if self.options.verbose.truthy() {
+            // (this is always printed on the standard output)
+            self.options.text_out.flush();
+            match geolocation::db_info() {
                 Some(i) => println!("Loaded {i}"),
                 None => println!("Error loading Geolocation.dat"),
             }
         }
         globals::set_warning(None);
         self.vprint(0, [b"Geolocation arguments: '", &arg[..], b"'\n"].concat());
-        let duplicates = self.options.duplicates.truthy();
-        let cities = catch_warnings(|| geolocate(arg, &self.options, duplicates));
-        let by_distance = cities.first().is_some_and(|c| c.distance.is_some());
-        let ok = match cities.len() {
-            0 => false,
-            1 => true,
-            _ => by_distance || !self.warn_minor("Multiple Geolocation cities are possible", 2),
-        };
-        if !ok {
+        let options = SearchOptions::from(&self.options);
+        let found = catch_warnings(|| geolocation::geolocate(arg, &options)).filter(|f| {
+            f.cities.len() < 2
+                || f.distances.is_some()
+                || !self.warn_minor("Multiple Geolocation cities are possible", 2)
+        });
+        let Some(found) = found else {
             if let Some(w) = globals::clean_warning(None) {
                 self.warn(w);
             }
             return;
+        };
+        if found.cities.len() > 1 {
+            self.found_tag("GeolocationWarning", format!("Search matched {} cities", found.cities.len()));
         }
-        if cities.len() > 1 {
-            self.found_tag("GeolocationWarning", format!("Search matched {} cities", cities.len()));
-        }
-        let lang = self.options.lang.to_text();
-        for (i, city) in cities.iter().enumerate() {
+        let lang = self.options.lang.to_pstr();
+        for (i, &city) in found.cities.iter().enumerate() {
             if i > 0 {
                 self.next_doc();
             }
-            let geo = get_entry(city.entry, &lang);
-            let get = |i: usize| geo.get(i).cloned().unwrap_or_default();
-            for (tag, i, is_optional) in [
-                ("GeolocationCity", 0, false),
-                ("GeolocationRegion", 1, true),
-                ("GeolocationSubregion", 2, true),
-                ("GeolocationCountryCode", 3, false),
-                ("GeolocationCountry", 4, true),
-                ("GeolocationTimeZone", 5, true),
-                ("GeolocationFeatureCode", 6, false),
-                ("GeolocationFeatureType", 10, true),
-                ("GeolocationPopulation", 7, false),
+            let geo = geolocation::get_entry(city, &lang, false).unwrap_or_default();
+            let feature_type = geo.feature_type.unwrap_or_default();
+            for (tag, val, is_optional) in [
+                ("GeolocationCity", geo.city, false),
+                ("GeolocationRegion", geo.region, true),
+                ("GeolocationSubregion", geo.subregion, true),
+                ("GeolocationCountryCode", geo.country_code, false),
+                ("GeolocationCountry", geo.country, true),
+                ("GeolocationTimeZone", geo.time_zone, true),
+                ("GeolocationFeatureCode", geo.feature_code, false),
+                ("GeolocationFeatureType", feature_type, true),
             ] {
-                if !is_optional || get(i).truthy() {
-                    self.found_tag(tag, get(i));
+                if !is_optional || Sv::from(&val).truthy() {
+                    self.found_tag(tag, val);
                 }
             }
-            self.found_tag("GeolocationPosition", [&get(8).to_pstr()[..], b" ", &get(9).to_pstr()].concat());
-            if let Some((distance, bearing)) = &city.distance {
-                self.found_tag("GeolocationDistance", distance.clone());
-                self.found_tag("GeolocationBearing", bearing.clone());
+            self.found_tag("GeolocationPopulation", geo.population);
+            self.found_tag("GeolocationPosition", [&geo.latitude[..], b" ", &geo.longitude].concat());
+            if let Some((distance, bearing)) = found.distances.as_ref().and_then(|d| d.get(i)) {
+                self.found_tag("GeolocationDistance", distance);
+                self.found_tag("GeolocationBearing", *bearing);
             }
-            if !duplicates {
+            if !self.options.duplicates.truthy() {
                 break;
             }
         }

@@ -1018,6 +1018,19 @@ pub fn purge(flag: i64) {
     }
 }
 
+/// `AddTagsToLookup(\%tagHash, $table)`: make the tags of a table available for writing. The
+/// tags are found in `table`, maybe with another ID (`NewTagID`).
+///
+/// @perl Image::ExifTool::AddTagsToLookup
+pub fn add_tags_to_lookup(tags: &str, table: &str) {
+    let entry = (PStr::from(tags), PStr::from(table));
+    globals::with(|g| {
+        if !g.plugin_tags.contains(&entry) {
+            g.plugin_tags.push(entry);
+        }
+    });
+}
+
 // ---- Composite tags -----------------------------------------------------------
 
 pub enum CompositeSource<'a> {

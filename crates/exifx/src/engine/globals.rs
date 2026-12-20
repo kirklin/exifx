@@ -46,6 +46,9 @@ pub struct Globals {
     pub user_lenses: Vec<PStr>,
     /// `$Image::ExifTool::MWG::strict`
     pub mwg_strict: Option<bool>,
+    /// `@Image::ExifTool::pluginTags`: names of tables with writable tags that aren't in the
+    /// lookup of `TagLookup.pm`, each with the name of the table that the tags were added to.
+    pub plugin_tags: Vec<(PStr, PStr)>,
     /// Default value of the `UserParam` option, which all objects share.
     pub user_param: HashRef,
     /// `%Image::ExifTool::UserDefined::Options`
