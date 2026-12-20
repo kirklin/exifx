@@ -66,7 +66,7 @@ pub fn generate(o: &files::Opts) -> Option<PathBuf> {
     // (it uses all of the modules, and these scripts)
     let mut files = util::files_below(&scripts);
     files.retain(|f| f.parent() == Some(&scripts) && f.extension().is_some_and(|e| e == "pm"));
-    let others = ["formats.pl", "documents.pl", "canon_nikon.pl", "raw.pl", "damaged.pl"];
+    let others = ["cameras.pl", "canon_nikon.pl", "damaged.pl", "documents.pl", "formats.pl", "raw.pl"];
     files.extend(others.iter().map(|f| scripts.join(f)).chain([script.clone()]));
     let depends: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     util::generated("corpus/extra", &depends, o.refresh, |dir| {

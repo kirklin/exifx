@@ -136,6 +136,23 @@ sub cameras {
     return $data;
 }
 
+# Write files for a long list of cameras: NAME1.tif, NAME2.tif...
+# (tests for writing only use small files)
+sub put_cameras {
+    my ($name, $order, @cameras) = @_;
+    my ($i, $size, @part) = (0, 0);
+    foreach my $camera (@cameras) {
+        my $len = length cameras($order, $camera);
+        if (@part and $size + $len > 50000) {
+            put($name . ++$i . '.tif', cameras($order, @part));
+            ($size, @part) = (0);
+        }
+        $size += $len;
+        push @part, $camera;
+    }
+    put($name . ++$i . '.tif', cameras($order, @part));
+}
+
 # JPEG image with EXIF data, and with something behind it
 sub jpeg {
     my ($exif, $trailer) = @_;
@@ -158,32 +175,95 @@ sub encrypt {
     return Image::ExifTool::Nikon::Decrypt(\$data, $start, undef, $serial, $count);
 }
 
-# Contents of an encrypted information with one of the definitions of a tag (undef if it isn't encrypted)
-# Inputs: 0) definition, 1) bytes after which the values start, 2) version, 3) number of unknown sections
+# All definitions of the tags in a table: [ ID, definition ]
+sub definitions {
+    my $table = shift;
+    my @ids = sort { $a <=> $b } grep /^\d+(\.\d+)?$/, keys %$table;
+    return map { my $id = $_; map [ $id, $_ ], ref $$table{$id} eq 'ARRAY' ? @{$$table{$id}} : $$table{$id} } @ids;
+}
+
+# Random data that is long enough for all tags of a table, and for the tables in it
+# Inputs: 0) table (or undef), 1) code of pack for offsets
+sub nikon_section {
+    my ($table, $offset) = @_;
+    return bytes(20 + int rand 100) unless $table;
+    my @tags = definitions($table);
+    my $data = bytes(int($tags[-1][0]) * Image::ExifTool::FormatSize($$table{FORMAT} || 'int8u') + 40);
+    my %inside;
+    foreach (@tags) {
+        my ($id, $info) = @$_;
+        my $subdir = $$info{SubDirectory} or next;
+        push @{$inside{$id}}, $$subdir{TagTable} if ($$subdir{Start} || '') eq '$dirStart + $val';
+    }
+    foreach my $id (sort { $a <=> $b } keys %inside) {
+        # (which one of these tables is used depends on the firmware)
+        my @sections = map nikon_section(Image::ExifTool::GetTagTable($_), $offset), @{$inside{$id}};
+        substr($data, $id, 4) = pack $offset, length $data;
+        $data .= (sort { length $b <=> length $a } @sections)[0];
+    }
+    return $data;
+}
+
+# Contents of an encrypted information with one of the definitions of a tag
+# Inputs: 0) definition, 1) table, 2) version, 3) number of unknown sections, 4) firmware version
 sub nikon_info {
-    my ($info, $table, $version, $unknown) = @_;
+    my ($info, $table, $version, $unknown, $firmware) = @_;
     my $subdir = $$info{SubDirectory};
     my ($len) = ($$info{Condition} || '') =~ /\$count == (\d+)/;
     my $data = $version . bytes(($len || 1500) - 4);
     my $pos = $$table{VARS} && $$table{VARS}{NIKON_OFFSETS};
     if ($pos) {
         my $order = $$subdir{ByteOrder} && $$subdir{ByteOrder} =~ /^Little/ ? 'V' : 'N';
-        my @ids = sort { $a <=> $b } grep { /^\d+$/ and $_ > $pos } keys %$table;
-        my $n = int(($ids[-1] - $pos) / 4) + $unknown;
+        my %tables;
+        foreach (definitions($table)) {
+            my ($id, $info) = @$_;
+            my $name = $$info{SubDirectory} && $$info{SubDirectory}{TagTable};
+            $tables{$id} ||= $name ? Image::ExifTool::GetTagTable($name) : 0 if $id > $pos and $id =~ /^\d+$/;
+        }
+        my ($last) = sort { $b <=> $a } keys %tables;
+        my $n = int(($last - $pos) / 4) + $unknown;
         $data = $version . bytes($pos - 4) . pack($order, $n) . "\0" x (4 * $n);
-        my %known = map { $_ => 1 } @ids;
         foreach my $i (0 .. $n - 1) {
             my $id = $pos + 4 + 4 * $i;
             # (some sections aren't there, and unknown ones are rare)
-            next if rand() < ($known{$id} ? 0.1 : 0.8) and $i < $n - $unknown;
+            next if rand() < (exists $tables{$id} ? 0.1 : 0.8) and $i < $n - $unknown;
             substr($data, $id, 4) = pack $order, length $data;
-            $data .= bytes($known{$id} ? 200 + int rand 1500 : 20 + int rand 100);
+            $data .= nikon_section($tables{$id}, $order);
         }
+    }
+    if (defined $firmware) {
+        my ($len) = $$table{4}{Format} =~ /(\d+)/;
+        substr($data, 4, $len) = pack "a$len", $firmware;
     }
     return $data;
 }
 
-# All variants of encrypted information: [ tag, definition, table, version ]
+# Firmware versions and models that make a difference for a table and for the tables in it: a list of
+# [ version, model ], which are undefined if they don't matter
+sub nikon_firmware {
+    my @tables = shift;
+    my $has_version = $tables[0]{4} && ref $tables[0]{4} eq 'HASH' && $tables[0]{4}{Name} eq 'FirmwareVersion';
+    my (%seen, %versions, %models);
+    while (my $table = shift @tables) {
+        next if $seen{$table}++;
+        foreach (definitions($table)) {
+            my $info = $$_[1];
+            my $code = join "\n", map { ref $$info{$_} ? '' : $$info{$_} || '' } qw(Condition Hook RawConv);
+            $versions{$1} = 1 while $code =~ /FirmwareVersion\} (?:ge|lt|eq) "([^"]+)"/g;
+            $versions{$1 =~ s/\\//gr} = 1 while $code =~ /FirmwareVersion\} [=!]~ \/\^([\w.\\]+)\//g;
+            $models{$1} = 1 while $code =~ /Model\} (?:=~ \/|eq ")\^?([^"\/]+)/g;
+            push @tables, Image::ExifTool::GetTagTable($$info{SubDirectory}{TagTable})
+                if $$info{SubDirectory} and $$info{SubDirectory}{TagTable};
+        }
+    }
+    my @versions = $has_version && %versions ? ($versions{'02.00'} || $versions{'03.00'} ? '01.00' : '1.00',
+        sort keys %versions) : undef;
+    # (simple regular expressions)
+    my @models = map { s/\\b//g; s/\((.*?)\|.*\)/$1/; /NIKON/ ? $_ : "NIKON $_" } sort keys %models;
+    return map { my $model = $_; map [ $_, $model ], @versions } undef, @models;
+}
+
+# All variants of encrypted information: [ tag, definition, table, version, firmware version, model ]
 sub nikon_variants {
     my @variants;
     foreach my $tag (0x91, 0x97, 0x98) {
@@ -195,7 +275,10 @@ sub nikon_variants {
             # find all versions for which this is the first definition with this condition
             my @versions = grep /^$re/, map { sprintf '%.4d', $_ } 100 .. 999;
             push @versions, "0${1}0" if not @versions and $re =~ /(\d)/;
-            push @variants, [ $tag, $info, $table, $_ ] foreach @versions[0 .. ($#versions > 2 ? 2 : $#versions)];
+            my @firmware = nikon_firmware($table);
+            foreach my $version (@versions[0 .. ($#versions > 2 ? 2 : $#versions)]) {
+                push @variants, map [ $tag, $info, $table, $version, @$_ ], @firmware;
+            }
         }
     }
     return @variants;
@@ -208,22 +291,19 @@ my @nikon_models = (
 
 # all versions of encrypted information
 foreach my $order ('MM', 'II') {
-    my @cameras;
     order($order);
+    my @cameras;
     foreach my $variant (nikon_variants()) {
-        my ($tag, $info, $table, $version) = @$variant;
-        my $model = $nikon_models[@cameras % @nikon_models];
+        my ($tag, $info, $table, $version, $firmware, $model) = @$variant;
+        $model = $nikon_models[@cameras % @nikon_models] unless defined $model;
         my ($serial, $count) = (3000000 + int rand 100000, int rand 200000);
         my $start = $$info{SubDirectory}{DecryptStart} || 0;
-        my $data = encrypt(nikon_info($info, $table, $version, 3), $start, $serial, $count);
+        my $data = encrypt(nikon_info($info, $table, $version, 3, $firmware), $start, $serial, $count);
         push @cameras, [ 'NIKON CORPORATION', $model, nikon_note($order,
             [ 1, 'undef', '0211' ], [ 0x1d, 'string', "$serial\0" ], [ $tag, 'undef', $data ],
             [ 0xa7, 'long', $count ]) ];
     }
-    my $n = 0;
-    while (my @part = splice @cameras, 0, 12) {
-        put("nikon_encrypted_\L$order\E" . ++$n . '.tif', cameras($order, @part));
-    }
+    put_cameras("nikon_encrypted_\L$order\E", $order, @cameras);
 }
 
 # missing and invalid keys, and data that is too short
@@ -328,8 +408,8 @@ foreach my $version (qw(0100 0101 0200 0201 0300 0301 0400 0401 0402)) {
     order('II');
     my $capture = sub {
         my $body = join '', map {
-            my ($id, $data) = @$_;
-            pack('V', $id) . bytes(14) . pack('V', length($data) + 4) . $data
+            my ($id, $data, $unknown) = @$_;
+            pack('V', $id) . bytes(14) . pack('V', length($data) + 4 - ($unknown || 0)) . $data
         } @_;
         return pack('V', 0x7a86a940) . bytes(14) . pack('V', length($body) + 4) . $body;
     };
@@ -341,7 +421,8 @@ foreach my $version (qw(0100 0101 0200 0201 0300 0301 0400 0401 0402)) {
         my $fmt = $$info{Format} || $$info{Writable} || 'undef';
         my $data = $fmt eq 'double' ? pack('d<', rand 10) : $fmt eq 'string' ? "some text\0ab" :
             bytes($len{$fmt} || 300);
-        push @entries, [ $id, $data ];
+        # (the size of some data is wrong)
+        push @entries, [ $id, $data, $$info{AdjustSize} ];
     }
     push @entries, [ 0x12345678, bytes($_) ] foreach 0, 1, 2, 3, 4, 9;
     my @blocks = ($capture->(@entries), $capture->(@entries[0 .. 5]), $capture->());
@@ -355,6 +436,35 @@ foreach my $version (qw(0100 0101 0200 0201 0300 0301 0400 0401 0402)) {
     put('nikon_capture.tif', cameras('II', map {
         [ 'NIKON CORPORATION', 'NIKON D70', nikon_note('II', [ 1, 'undef', '0210' ], $_) ]
     } @data));
+}
+
+# maker notes of the first cameras, and tags that are rare or depend on their size
+{
+    order('II');
+    my @ids = sort { $a <=> $b } grep /^\d+$/, keys %Image::ExifTool::Nikon::Type2;
+    my $type2 = sub { my $pos = shift; "Nikon\0\1\0" . ifd($pos + 8, 0, map [ $_, 'short', $_ * 3 ], @ids) };
+    my $output = '0100' . pack 'V5', 1, 3008, 2000, 300, 1;
+    my @cameras = [ 'NIKON', 'E950', $type2 ];
+    push @cameras, map [ 'NIKON CORPORATION', 'NIKON Z 9', nikon_note('II', [ 1, 'undef', '0211' ], $_) ],
+        [ 0x35, 'undef', "0200\1\5" ], [ 0x35, 'undef', "0100\1\5\0\1" ], [ 0xe1e, 'undef', $output ],
+        [ 0xe1e, 'undef', "0200$output" ];
+    # information about the lens and the sensor in the raw data, with its own TIFF header in both byte orders
+    my %tables = (5 => 'DistortionInfo', 6 => 'VignetteInfo', 7 => 'ChromaticAberrationInfo', 8 => 'OpticalCenterShift');
+    foreach my $order ('II', 'MM') {
+        order($order);
+        my @info = [ 1, 'undef', bytes(12) ];
+        foreach my $id (sort keys %tables) {
+            my $size = (definitions(Image::ExifTool::GetTagTable("Image::ExifTool::Nikon::$tables{$id}")))[-1][0] + 16;
+            my @numbers = map { (int(rand 2000000) - 1000000) & 0xffffffff, 1024 } 1 .. $size / 8;
+            push @info, [ $id, 'undef', '0100' . bytes($id == 8 ? 0 : 16) . pack("$l*", @numbers) ];
+        }
+        my $header = $order eq 'II' ? "II\x2a\0\x08\0\0\0" : "MM\0\x2a\0\0\0\x08";
+        my $data = "Nikon\0\1\0\0\0$header" . ifd(8, 0, @info);
+        push @cameras, map [ 'NIKON CORPORATION', 'NIKON Z 7', "\0", [ 0xc7d5, 'undef', $_ ] ],
+            $data, substr($data, 0, 100);
+    }
+    order('II');
+    put('nikon_rare.tif', cameras('II', @cameras));
 }
 
 # settings in the file of NX Studio
@@ -567,14 +677,8 @@ my @canon_models = (
             [ 0x0d, 'long', map { rand() < 0.3 ? 0 : int rand 500 } 1 .. $count ]) ];
     }
     push @cameras, [ 'Canon', 'Canon PowerShot S90', canon_note([ 0x0d, 'short', 1 .. 20 ]) ];
-    my $n = 0;
-    while (my @part = splice @cameras, 0, 24) {
-        put('canon_info' . ++$n . '.tif', cameras('II', @part));
-    }
-    $n = 0;
-    while (my @part = splice @rings, 0, 24) {
-        put('canon_tracking' . ++$n . '.tif', cameras('II', @part));
-    }
+    put_cameras('canon_info', 'II', @cameras);
+    put_cameras('canon_tracking', 'II', @rings);
     # (some values are only in JPEG images)
     foreach my $model ('EOS R3', 'EOS R7') {
         my $data = at(bytes(4608, 0.5), 0, "\xbb\xcc");
@@ -723,7 +827,7 @@ foreach my $order ('II', 'MM') {
     }
     $packet->('EOS R6', 96, { 2 => 1, 8 => 7, map { $_ => 0 } 417 .. 699 }, 700);
     $packet->('EOS R5', 0, {}, $_) foreach 99, 100, 20;
-    put("canon_corrections_\L$order\E.tif", cameras($order, @cameras));
+    put_cameras("canon_corrections_\L$order\E", $order, @cameras);
 }
 
 # creative filters
@@ -841,7 +945,7 @@ foreach my $order ('II', 'MM') {
     $add->('40D', $functions->(pack "$l*", 1, 20, 1, 0x101, 9, 1));
     $add->('40D', $functions->(pack "$l*", 1, 4, 1));
     $add->('40D', pack "$s$s$l", 8, 0, 0);
-    put('canon_functions2.tif', cameras('II', @cameras));
+    put_cameras('canon_functions2_', 'II', @cameras);
 }
 
 # information of the frames of a video or raw file
@@ -908,6 +1012,38 @@ foreach my $order ('II', 'MM') {
     put('canon_notes_trailer_mm.cr3', $cr3->("${notes}MM\0\x2a" . "\0" x 10, 'crx ', $time));
     put('canon_notes_zeros.cr3', $cr3->("${notes}II\x2a\0" . "\0" x 11, 'crx ', $time));
     put('canon_notes_short.cr3', $cr3->("II\x2a\0\x08\0\0\0", 'crx ', $time));
+}
+
+# colors of the models with another version of the data
+{
+    order('II');
+    my @cameras;
+    foreach my $version (-3, -4, -5) {
+        foreach my $size (5120, 4000) {
+            my @values = map { int rand 9000 } 1 .. $size;
+            push @cameras, [ 'Canon', 'Canon EOS M100', canon_note(
+                [ 0x4001, 'short', $version & 0xffff, @values[ 1 .. $#values ] ]) ];
+        }
+    }
+    put_cameras('canon_colors', 'II', @cameras);
+}
+
+# videos with a small image that has its own information
+{
+    order('II');
+    my $box = sub { pack('N', length($_[1]) + 8) . $_[0] . $_[1] };
+    my $exif = cameras('II', [ 'Canon', 'Canon PowerShot S95', canon_note([ 6, 'string', "PowerShot S95\0" ]) ]);
+    foreach (
+        [ user => 'udta', [ 'CNTH', $box->('CNDA', jpeg($exif)) ], [ 'CNFV', "Firmware Version 1.00\0" ],
+            [ 'CNOP', $box->('CNFB', "\0" x 44) ] ],
+        [ skip => 'skip', [ 'CNDB', "\0" x 40 ], [ 'CNCV', "Canon0005\0" ] ],
+        [ other => 'udta', [ 'CNTH', $box->('CNDA', 'no image') ], [ 'CNMN', "Canon EOS 550D\0" ] ],
+    ) {
+        my ($name, $type, @boxes) = @$_;
+        my $data = $box->($type, join '', map $box->(@$_), @boxes);
+        $data = $box->('moov', $data) if $type eq 'udta';
+        put("canon_video_$name.mov", $box->('ftyp', "qt  \0\0\0\0qt  ") . $data);
+    }
 }
 
 # numbers of the camera and of the file, for which the model decides
