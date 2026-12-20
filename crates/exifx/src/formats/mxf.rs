@@ -495,8 +495,11 @@ impl Walker<'_> {
             }
             // save the TimeCodeComponent instance UID (for determining Duration later)
             if object.name == "TimecodeComponent" {
-                let best = if self.in_source { &mut self.state.source_timecode } else { &mut self.state.other_timecode };
-                *best = Some(uid.clone());
+                if self.in_source {
+                    self.state.source_timecode = Some(uid.clone());
+                } else {
+                    self.state.other_timecode = Some(uid.clone());
+                }
             }
         }
         // set flag if we are in the SourcePackage (contains our preferred TimecodeComponent)
