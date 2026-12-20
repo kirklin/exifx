@@ -142,6 +142,8 @@ struct Report {
     /// By kind of difference and tag
     differences: HashMap<(&'static str, String), (u64, Vec<Example>)>,
     crashes: Vec<String>,
+    /// Files for which one of the programs didn't give all results, so that they can't be compared
+    incomplete: Vec<String>,
     /// Files that ExifTool can't read either
     dies: u64,
     /// Tags that are left out because ExifTool doesn't give them in the same way each time
@@ -186,14 +188,14 @@ pub fn compare(o: &Opts, files: &Files) -> bool {
         let want = expected(chunks[i], SEEDS[0]);
         let got = with_list(chunks[i], &|list, _| tested(files, &program, list, chunks[i], TIME_LIMIT));
         let mut r = Report::default();
-        r.compare(o, chunks[i], &want, &got, &Random::new());
+        r.compare(o, files, chunks[i], &want, &got, &Random::new());
         if r.differing.is_empty() {
             return r;
         }
         let random = random_tags(&want, &expected(&r.differing, SEEDS[1]));
         if !random.is_empty() {
             r = Report::default();
-            r.compare(o, chunks[i], &want, &got, &random);
+            r.compare(o, files, chunks[i], &want, &got, &random);
         }
         r
     });
@@ -243,7 +245,11 @@ fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path, 
     let mut c = util::perl();
     c.envs(util::perl_modules().iter().map(|(name, path)| (name, path))).env("PERL_HASH_SEED", seed);
     c.arg(script).arg(util::exiftool_dir()).arg(&files.root).arg(list).arg(&tmp).args(&files.sets);
-    let ok = c.stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let result = c.stdin(Stdio::null()).stdout(Stdio::null()).output();
+    let ok = result.as_ref().is_ok_and(|r| r.status.success());
+    if let (Ok(r), false) = (&result, ok) {
+        eprintln!("ExifTool: {} {}", r.status, String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or_default());
+    }
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();
     // (others may be using the cache)
     if !ok || std::fs::rename(&tmp, cached).is_err() {
@@ -367,7 +373,7 @@ impl<'a> Found<'a> {
 }
 
 impl Report {
-    fn compare(&mut self, o: &Opts, names: &[String], want: &str, got: &str, random: &Random) {
+    fn compare(&mut self, o: &Opts, files: &Files, names: &[String], want: &str, got: &str, random: &Random) {
         let (want, got) = (parse(want), parse(got));
         let none = BTreeMap::new();
         for name in names {
@@ -376,6 +382,10 @@ impl Report {
             // (a set without a name is for the whole file)
             if let Some(e) = got.get("").and_then(|f| f.error) {
                 self.crashes.push(format!("{name}: {e}"));
+                continue;
+            }
+            if want.len() != files.sets.len() || got.len() != want.len() {
+                self.incomplete.push(name.clone());
                 continue;
             }
             let mut same = true;
@@ -501,6 +511,7 @@ impl Report {
         self.dies += other.dies;
         self.random += other.random;
         self.crashes.extend(other.crashes);
+        self.incomplete.extend(other.incomplete);
         for (k, c) in other.tables {
             self.tables.entry(k).or_default().add(c);
         }
@@ -551,6 +562,9 @@ impl Report {
         let good = groups.values().filter(|c| c.failed() == 0).count();
         println!("\n{good} of {} {} have no differences", groups.len(), if o.by_table { "tables" } else { "modules" });
         println!("{} of {} files are the same", self.same, self.files);
+        if let Some(name) = self.incomplete.first() {
+            println!("There are no results for {} files, such as {name}", self.incomplete.len());
+        }
         if self.dies > 0 {
             println!("ExifTool dies or takes too long for {} of the results", self.dies);
         }
@@ -568,7 +582,8 @@ impl Report {
                 eprintln!("{}: {e}", f.display());
             }
         }
-        let Some(f) = &o.baseline else { return self.crashes.is_empty() && self.differences.is_empty() };
+        let complete = self.crashes.is_empty() && self.incomplete.is_empty();
+        let Some(f) = &o.baseline else { return complete && self.differences.is_empty() };
         let old = std::fs::read_to_string(f).unwrap_or_default();
         let old: HashMap<&str, u64> =
             old.lines().filter_map(|l| l.rsplit_once(' ')).filter_map(|(k, n)| Some((k, n.parse().ok()?))).collect();
@@ -580,7 +595,7 @@ impl Report {
         for (t, c) in &worse {
             println!("  {t}: {} -> {}", old.get(t.as_str()).copied().unwrap_or(0), c.failed());
         }
-        worse.is_empty() && self.crashes.is_empty()
+        worse.is_empty() && complete
     }
 }
 
@@ -680,7 +695,8 @@ mod tests {
         let _ = std::fs::remove_file(&list);
 
         let mut report = Report::default();
-        report.compare(&Opts::new(), &names, "", &text, &Random::new());
+        report.compare(&Opts::new(), &files, &names, "", &text, &Random::new());
+        assert_eq!((report.crashes.len(), report.incomplete.len(), report.same), (3, 3, 0), "{text}");
         let errors: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("X\t")).collect();
         assert_eq!(text.lines().filter(|l| l.starts_with("F\t")).count(), names.len(), "{text}");
         assert_eq!(errors.len(), 4, "{text}");
