@@ -157,10 +157,14 @@ fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             et.vprint(0, msg);
             let Some(raf) = et.raf.clone() else { break };
             let (tell, order, width) = (raf.tell(), byte_order(), et.get("FujiWidth"));
-            if !raf.seek(raf_start, 0) {
+            let depth = et.int("FujiDepth");
+            // (the first image of a damaged file may contain itself)
+            if depth > 5 || !raf.seek(raf_start, 0) {
                 continue;
             }
+            et.set("FujiDepth", depth + 1);
             process_raf(et, &mut DirInfo { base: Some(raf_start), ..DirInfo::from_raf(&raf) });
+            et.set("FujiDepth", depth);
             et.set("FujiWidth", width);
             set_order(order);
             raf.seek(tell, 0);

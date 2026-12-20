@@ -168,7 +168,7 @@ fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
     let info = get_lens_info(&val, false);
     let lens = if features {
         String::new()
-    } else if let Some([sf, lf, sa, la]) = info {
+    } else if let Some([sf, lf, sa, la]) = info.filter(|i| Sv::from(&i[0]).truthy()) {
         // fixed focal length and aperture have zero for 2nd number
         let or_zero = |a: PStr, b: &PStr| if Sv::from(&a).num_eq(&Sv::from(b)) { PStr::from("0") } else { a };
         format!(" {sf} {} {sa} {}", or_zero(lf, &sf), or_zero(la, &sa))
@@ -549,8 +549,8 @@ fn process_srf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
     let mut tags = tags;
     let mut ifd = 0;
-    // process IFD chain
-    loop {
+    // process IFD chain (which may be a loop in a damaged file, that the original never leaves)
+    while ifd < 100 {
         // switch tag table for SRF2-5 and SRF6
         match ifd {
             2 => tags = table("Sony::SRF2"),

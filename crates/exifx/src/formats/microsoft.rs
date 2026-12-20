@@ -61,11 +61,12 @@ fn read_xtra_value(et: &mut ExifTool, data: &PStr) -> Option<(Vec<Sv>, PStr)> {
         let val = data.substr(pos, val_len);
         // Note: all dumb Microsoft values are little-endian inside a big-endian-format file
         set_byte_order("II");
-        let (val, name) = decode_xtra_value(et, val, val_type);
+        let (val, name) = decode_xtra_value(et, val, val_type, val_len);
         set_byte_order("MM"); // back to native QuickTime byte ordering
         vals.push(val);
         format = name;
-        if vals.len() as i64 >= count {
+        // (without a length, the original adds the same value again and again)
+        if vals.len() as i64 >= count || val_len == -6 {
             break;
         }
         pos += val_len + 6; // step to next value
@@ -74,8 +75,8 @@ fn read_xtra_value(et: &mut ExifTool, data: &PStr) -> Option<(Vec<Sv>, PStr)> {
 }
 
 /// Decode one value. Returns the value and the name of its format.
-fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64) -> (Sv, PStr) {
-    let (val, format) = match (val_type, val.len()) {
+fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (Sv, PStr) {
+    let (val, format) = match (val_type, len) {
         (8, _) => (et.decode(&val, "UTF16").into(), "Unicode"),
         (19, 8) => (Sv::uint(get64u(&val, 0) as u64), "int64u"),
         (21, 8) => {
@@ -94,10 +95,9 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64) -> (Sv, PStr) 
         }
         // (empirical)
         (65, 5..) => {
-            let size = val.len() as i64;
             // read entry as a VT_VARIANT (use FlashPix module for this)
             let code = find_code("Image::ExifTool::FlashPix::ReadFPXValue");
-            let mut args = [Sv::Et, Sv::bin(val), 0.into(), VT_VARIANT.into(), size.into(), 1.into()];
+            let mut args = [Sv::Et, Sv::bin(val), 0.into(), VT_VARIANT.into(), len.into(), 1.into()];
             (et.call_code(&code, &mut args).unwrap_or_default(), "variant")
         }
         _ => return (val.into(), format!("Unknown({val_type})").into()),

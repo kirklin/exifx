@@ -239,12 +239,12 @@ fn write_x3f(et: &mut ExifTool, raf: &Raf, out: &OutFile, start: i64) -> Result<
     }
     // read the directory entries
     let mut dir = raf.read_exact(count * 12).ok_or("Truncated X3F directory")?.into_vec();
-    let order = section_order(et, &dir);
     // position of the first data subsection
     let mut out_pos = (0..count).map(|i| le32(&dir, i * 12)).min().unwrap_or(0);
     // copy the file header up to the start of the first data subsection
     let start = if raf.seek(0, 0) { raf.read_exact(out_pos) } else { None };
     put(out, start.ok_or("Error reading X3F header")?)?;
+    let order = section_order(et, &dir);
 
     // loop through footer directory, rewriting each section
     let mut did_contain = false;
