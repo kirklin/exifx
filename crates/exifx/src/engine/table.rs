@@ -325,12 +325,12 @@ impl TagTable {
     }
 
     /// `if ($$table{$tagID})`: unlike [`TagTable::contains`], false for a tag which is defined
-    /// as 0 or an empty string.
+    /// as 0 or an empty string, and true for the attributes of the table.
     pub fn is_true(&self, id: &TagId) -> bool {
         match self.tags.borrow().get(id) {
             Some(Slot::Raw(n)) => matches!(n.kind(), Kind::Hash | Kind::List) || n.to_sv().truthy(),
             Some(_) => true,
-            None => false,
+            None => matches!(id, TagId::Str(s) if is_special(s) && self.flag(&s.to_text())),
         }
     }
 

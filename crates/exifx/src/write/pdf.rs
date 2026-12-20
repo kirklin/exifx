@@ -917,7 +917,7 @@ fn free_entries(xref: &Xref) -> BTreeMap<i64, XrefEntry> {
         return free;
     }
     // scan the table for free objects
-    let mut entries = stream.chunks_exact(7);
+    let mut entries = stream.as_chunks::<7>().0.iter();
     for range in index.chunks(2) {
         let [start, count] = range else { break };
         for i in 0..count.int() {

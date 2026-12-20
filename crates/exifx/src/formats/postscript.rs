@@ -193,7 +193,10 @@ pub(crate) fn decode_comment(val: &PStr, lines: &mut Lines, mut data: Option<&mu
     // check for continuation comments
     while !lines.queue.is_empty() || lines.read_more() {
         // is the next line a continuation?
-        let Some(line) = lines.queue.pop_front_if(|l| l.starts_with(b"%%+")) else { break };
+        if !lines.queue.front().is_some_and(|l| l.starts_with(b"%%+")) {
+            break;
+        }
+        let line = lines.queue.pop_front().unwrap_or_default();
         if let Some(d) = &mut data {
             d.extend_from_slice(&line);
         }

@@ -631,7 +631,6 @@ mod tests {
 
     /// (All expected values were made with ExifTool.)
     #[test]
-    #[ignore = "needs regular expressions"]
     fn dates() {
         for (date, expected) in [
             ("D:20050711123456+01'00'", "2005:07:11 12:34:56+01:00"),
