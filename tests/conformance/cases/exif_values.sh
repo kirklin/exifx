@@ -164,3 +164,52 @@ data X \"abcdefgh\" x$(($3 / $4 + 1))"
     exiftool -Artist=x -o c.tif a.tif; cksum c.tif; rm -f c.tif
   done
 done
+
+### several-sizes-of-previews
+# A preview or thumbnail has one offset and one length. With more values Perl uses the first
+# number of the text, and gives a warning when it does this for the first time.
+while read -r head offsets sizes; do
+  for tags in '0x201 0x202' '0x111 0x117'; do
+    set -- $tags
+    perl $TOOLS/tiff.pl a.tif "$(echo $head | tr , '\n')
+ifd A next=B
+0x10f string Canon
+0x110 string TEST
+$1 int32u $(echo $offsets | tr , ' ')
+$2 int32u $(echo $sizes | tr , ' ')
+ifd B
+0x103 int16u 6
+0x201 int32u $(echo $offsets | tr , ' ')
+0x202 int32u $(echo $sizes | tr , ' ')
+hex P ffd8ffdb x50"
+    echo "== $head $offsets $sizes $tags"
+    exiftool -a -G1 -s -Warning -PreviewImage -ThumbnailImage -JpgFromRaw -OtherImage a.tif
+    exiftool -validate -a -s -Warning a.tif
+    exiftool -b -PreviewImage -ThumbnailImage a.tif | od -An -tx1 | head -3
+    exiftool -if '$ThumbnailImage' -s3 -FileType a.tif
+  done
+done <<'END'
+II,jpeg @P 200,200
+II,jpeg @P,@P 200
+MM,jpeg @P,@P 200,100
+MM @P 200,200
+MM @P,@P 200,200
+II @P,0 100
+II,jpeg 100000,5 200,5
+MM 100000,5 200,5
+END
+
+### bad-resources-of-photoshop-documents
+# The document data block of Photoshop in a TIFF file. A wrong type of a resource is reported twice.
+for d in 'bad' '8BIM' '8BIMLayr' '8BIMLayr\0\0\0\004\0\0\0\0' '8BIMLayr\0\0\0\004\0\0\0\0junkLayr\0\0\0\0' \
+         '8BIMLayr\0\0\0\004\0' 'MIB8ryaL\004\0\0\0\0\0\0\0MIB8\001\002\003\004\0\0\0\0'; do
+  for o in II MM; do
+    h=$(printf "Adobe Photoshop Document Data Block\\0$d" | od -An -v -tx1 | tr -d ' \n')
+    perl $TOOLS/tiff.pl a.tif "$o
+ifd A
+0x935c undef hex:$h"
+    echo "== $o $d"
+    exiftool -a -G1 -s -Warning a.tif; exiftool -validate -Warning -a -s a.tif; exiftool -v3 a.tif | grep -v 'File.*Date'
+    exiftool -Artist=me -o - a.tif | exiftool -a -G1 -s -Artist -Warning -
+  done
+done

@@ -203,23 +203,27 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
         return None;
     }
     // take data from EXIF block if possible
-    let image = match image_in_exif(et, offset, len) {
+    let mut used = [false; 2];
+    let image = match image_in_exif(et, offset, len, &mut used) {
         Some(i) => i,
         None => {
-            let image = et.extract_binary(offset, len, tag)?;
+            let image = et.extract_block(offset, len, used, tag)?;
             fix_a100_thumbnail(et, offset.to_int(), len.to_int(), tag, &image).unwrap_or(image)
         }
     };
     et.validate_image(image, tag.unwrap_or_default())
 }
 
-/// An image that is inside of the EXIF data.
-fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv) -> Option<PStr> {
+/// An image that is inside of the EXIF data. `used` tells if the offset and the length were
+/// converted to numbers for this.
+fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv, used: &mut [bool; 2]) -> Option<PStr> {
     let (data, pos) = (et.patches.apply(et.exif_data.as_ref()?), et.exif_pos?);
+    used[0] = true;
     let start = num::numify_warn(offset, "numeric ge (>=)").to_int();
     if start < pos {
         return None;
     }
+    used[1] = true;
     let len = num::numify_warn(len, "addition (+)").to_int();
     (start.saturating_add(len) <= pos + data.len() as i64).then(|| data.substr(start - pos, len))
 }

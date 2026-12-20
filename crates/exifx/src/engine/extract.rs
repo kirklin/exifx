@@ -1152,13 +1152,24 @@ impl ExifTool {
         length: impl Into<Sv>,
         tag: Option<&str>,
     ) -> Option<PStr> {
-        let (offset, length) = (offset.into(), length.into());
+        self.extract_block(&offset.into(), &length.into(), [false; 2], tag)
+    }
+
+    /// The same as [`extract_binary`](Self::extract_binary). `used` says that the offset and the
+    /// length were numbers in a calculation before, so that Perl gives no warning about them again.
+    pub fn extract_block(
+        &mut self,
+        offset: &Sv,
+        length: &Sv,
+        used: [bool; 2],
+        tag: Option<&str>,
+    ) -> Option<PStr> {
         let mut is_preview = false;
         if let Some(tag) = tag.filter(|t| !t.is_empty()) {
             if tag == "PreviewImage" {
                 // save PreviewImage start/length in case we want to dump trailer
-                self.set("PreviewImageStart", &offset);
-                self.set("PreviewImageLength", &length);
+                self.set("PreviewImageStart", offset);
+                self.set("PreviewImageLength", length);
                 is_preview = true;
             }
             let lc = tag.to_ascii_lowercase();
@@ -1171,8 +1182,9 @@ impl ExifTool {
             }
         }
         let raf = self.raf();
-        if raf.seek_to(&offset) {
-            if let Some(d) = raf.read_size(&length) {
+        let number = |val: &Sv, used: bool| if used { val.numify() } else { val.clone() };
+        if raf.seek_to(&number(offset, used[0])) {
+            if let Some(d) = raf.read_size(&number(length, used[1])) {
                 return Some(d);
             }
         }
