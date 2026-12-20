@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TIFF files, and TIFF data in other files (EXIF).
 
-use super::binary::{get16u, get32u, get8u, set_byte_order, Order};
+use super::binary::{get16u, get32u, get8u, put32, set32, set_byte_order, Order};
 use super::dirinfo::DirInfo;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::table::{get_tag_table, table, Table};
 use super::ExifTool;
 use crate::data::Kind;
+use crate::formats::sony::finish_arw;
 use crate::formats::{bigtiff, geotiff};
-use crate::pdata;
 use crate::perl::{PStr, Sv};
+use crate::write::canon_raw::write_cr2;
+use crate::write::image_data::ImageData;
+use crate::write::writer::copy_block;
+use crate::{pdata, rx};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// First bytes of Panasonic RW2 and RWL files after the TIFF header.
 const RW2_MAGIC: &[u8; 16] = b"\x88\xe7\x74\xd8\xf8\x25\x1d\x4d\x94\x7a\x6e\x77\x82\x2b\x5d\x6a";
@@ -116,7 +122,8 @@ impl ExifTool {
             ..DirInfo::default()
         };
         if writing {
-            return -1; // TODO(port)
+            ifd.image_data = ImageData::Main; // (copy main image data later)
+            return self.rewrite_tiff(dir, &header, ifd, ifd_table);
         }
         self.process_directory(&mut ifd, ifd_table);
         self.finish_tiff(header.raf.as_ref());
@@ -176,6 +183,194 @@ impl ExifTool {
         if self.flag("MultiPage") {
             let count = self.get("PageCount");
             self.found_tag("PageCount", count);
+        }
+    }
+
+    // ---- writing ----------------------------------------------------------------------
+
+    /// Rewrite the image. Returns 1, or -1 if there was a write error.
+    fn rewrite_tiff(&mut self, dir: &DirInfo, header: &TiffHeader, mut ifd: DirInfo, table: Table) -> i64 {
+        let Some(out) = dir.out_file.clone() else { return -1 };
+        let mut ok = !header.write_error;
+        if dir.flag("NoTiffEnd") {
+            self.delete("TIFF_END");
+        } else {
+            // initialize this so it will be updated by the writer of the IFDs
+            self.set("TIFF_END", 0);
+        }
+        if header.canon_sig.is_some() {
+            // write Canon CR2 specially because it has a header we want to preserve,
+            // and possibly trailers added by the Canon utilities and/or PhotoMechanic
+            ifd.out_file = Some(out.clone());
+            ok &= write_cr2(self, &mut ifd, table) != 0;
+        } else {
+            ok = self.write_tiff_data(header, &mut ifd, table, &out, ok);
+        }
+        // make local copy of this now (it may be reset when processing trailers)
+        let end = self.get("TIFF_END").to_int();
+        self.delete("TIFF_END");
+        // rewrite trailers if they exist
+        if let Some(raf) = header.raf.as_ref().filter(|_| ok && end != 0) {
+            ok = self.rewrite_tiff_trailers(raf, &out, end);
+        }
+        self.check_dng_version();
+        if ok { 1 } else { -1 }
+    }
+
+    /// Write the TIFF header, the IFDs and the image data. Returns false if there was an error,
+    /// also if there was one before (`ok`).
+    fn write_tiff_data(
+        &mut self,
+        header: &TiffHeader,
+        ifd: &mut DirInfo,
+        table: Table,
+        out: &OutFile,
+        mut ok: bool,
+    ) -> bool {
+        // write TIFF header (8 bytes [plus optional signature] followed by IFD)
+        let sig = match &header.other_sig {
+            _ if header.file_type == "EXIF" => "ExifMeta".into(), // force this signature for all EXIF files
+            Some(sig) => sig.clone(),
+            None => PStr::EMPTY,
+        };
+        let offset = 8 + sig.len() as i64;
+        // construct tiff header
+        let new_header = [&header.data.substr(0, 4)[..], &set32(offset), &sig].concat();
+        let new_header = Rc::new(RefCell::new(new_header));
+        ifd.set("NewDataPos", offset);
+        ifd.header = Some(new_header.clone());
+        // preserve padding between image data blocks in ORF images
+        // (otherwise dcraw has problems because it assumes fixed block spacing)
+        if header.file_type == "ORF" || header.identifier != 0x2a {
+            ifd.set("PreserveImagePadding", 1);
+        }
+        match self.write_directory(ifd, table) {
+            None => ok = false,
+            Some(data) if data.is_empty() => {}
+            Some(data) => {
+                // update header length in case more was added
+                let len = new_header.borrow().len() as i64;
+                if len != 8 {
+                    put32(len, &mut new_header.borrow_mut(), 4);
+                    // also update preview fixup if necessary
+                    if let Some(preview) = &self.w.preview_info {
+                        preview.fixup.add_start(len - 8);
+                    }
+                }
+                if self.tiff_type == "ARW" && ok {
+                    // write any required ARW trailer and patch other ARW quirks
+                    // (this copies the image data as well)
+                    let image_data = std::mem::take(&mut ifd.image_data);
+                    if let Err(problem) = finish_arw(self, out, data, image_data.blocks()) {
+                        self.error(problem);
+                    }
+                } else {
+                    ok &= out.write(&*new_header.borrow()) && out.write(&data);
+                }
+            }
+        }
+        // copy over image data now if necessary
+        match ifd.image_data.blocks() {
+            Some(blocks) if ok => self.copy_image_data(blocks, out),
+            _ => ok,
+        }
+    }
+
+    /// Copy or rewrite everything after the end of the TIFF data. Returns false if there was an
+    /// error.
+    fn rewrite_tiff_trailers(&mut self, raf: &Raf, out: &OutFile, mut end: i64) -> bool {
+        let mut ok = raf.seek(0, 2);
+        let mut extra = raf.tell() - end;
+        let mut trailer = None;
+        // check for trailer and process if possible
+        if extra > 12 {
+            raf.seek(end, 0); // seek back to end of image
+            trailer = self.identify_trailer(raf, 0);
+        }
+        if let Some(t) = &mut trailer {
+            t.out_file = Some(OutFile::mem()); // rewrite trailer(s)
+            t.set("ScanForTrailer", 1); // scan for AFCP if necessary
+            self.set("TrailerStart", end);
+            // rewrite all trailers to buffer
+            if self.process_trailers(t) != 0 {
+                // calculate unused bytes before trailer
+                extra = t.pos() - end;
+            } else {
+                trailer = None;
+                ok = false;
+            }
+        }
+        // ignore a single zero byte if used for padding
+        if extra > 0 && end & 1 != 0 {
+            ok &= raf.seek(end, 0);
+            match raf.read_exact(1) {
+                Some(b) if b == b"\0"[..] => {
+                    extra -= 1;
+                    end += 1;
+                }
+                Some(_) => {}
+                None => ok = false,
+            }
+        }
+        if extra > 0 {
+            ok &= self.copy_unknown_trailer(raf, out, end, extra);
+        }
+        // write trailer buffer if necessary
+        if let Some(t) = &trailer {
+            ok &= self.write_trailer_buffer(t, out);
+        }
+        // add any new trailers we are creating
+        if let Some(new) = self.add_new_trailers(None, &[]) {
+            ok &= out.write(&new);
+        }
+        ok
+    }
+
+    /// Copy the data between the end of the image and the known trailers, unless the trailers
+    /// are deleted or the data is blank. Returns false if there was an error.
+    fn copy_unknown_trailer(&mut self, raf: &Raf, out: &OutFile, start: i64, size: i64) -> bool {
+        let known = self.get("KnownTrailer");
+        if self.w.deletes("Trailer") && !known.truthy() {
+            self.vprint(0, format!("  Deleting unknown trailer ({size} bytes)\n"));
+            self.w.changed += 1;
+            return true;
+        }
+        if known.truthy() {
+            self.vprint(0, format!("  Copying {} ({size} bytes)\n", known.get("Name").to_text()));
+            let found = raf.seek(start, 0);
+            return copy_block(raf, out, size).is_ok() && found;
+        }
+        let found = raf.seek(start, 0);
+        // preserve unknown trailer only if it contains non-null data
+        // (Photoshop CS adds a trailer with 2 null bytes)
+        let mut left = size;
+        while left > 0 {
+            let n = left.min(65536);
+            let Some(data) = raf.read_exact(n) else { return false };
+            if data.iter().any(|b| *b != 0) {
+                self.vprint(0, format!("  Preserving unknown trailer ({size} bytes)\n"));
+                // copy the trailer since it contains non-null data
+                let written = (left == size || out.write(vec![0; (size - left) as usize])) && out.write(&data);
+                return written && copy_block(raf, out, left - n).is_ok() && found;
+            }
+            left -= n;
+        }
+        self.vprint(0, format!("  Deleting blank trailer ({size} bytes)\n"));
+        found
+    }
+
+    /// Check that the version of a DNG file is one that is known (currently up to 1.7).
+    fn check_dng_version(&mut self) {
+        let version = self.get("DNGVersion");
+        if !version.truthy() {
+            return;
+        }
+        let version = version.to_text();
+        let known = rx!(r"^(\d+) (\d+)").captures(version.as_bytes()).is_some_and(|c| {
+            Sv::from([&c[1], b".", &c[2]].concat()).to_num() <= 1.7
+        });
+        if !known {
+            self.error_minor(format!("DNG Version {} not yet tested", version.replace(' ', ".")), true);
         }
     }
 
