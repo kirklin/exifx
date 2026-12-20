@@ -15,9 +15,8 @@ use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::h264::parse_h264_video;
 use crate::formats::quicktime::convert::printable_tag_id;
-use crate::pcat;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::perl::{num, PStr, Sv};
+use crate::{pcat, rx};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
@@ -28,8 +27,9 @@ const MAX_SAMPLES: i64 = 100_000_000;
 enum Sizes {
     /// They all have the same size.
     Same { size: i64, count: usize },
-    /// (`None` is the only item of an empty or damaged table.)
-    Each(Vec<Option<i64>>),
+    Each(Vec<i64>),
+    /// The table is empty or damaged. It counts as one size then: an undefined value or an empty string.
+    Missing(Sv),
 }
 
 impl Sizes {
@@ -37,13 +37,24 @@ impl Sizes {
         match self {
             Sizes::Same { count, .. } => *count,
             Sizes::Each(v) => v.len(),
+            Sizes::Missing(_) => 1,
         }
     }
 
-    fn get(&self, i: usize) -> Option<i64> {
+    fn get(&self, i: usize) -> i64 {
         match self {
-            Sizes::Same { size, .. } => Some(*size),
-            Sizes::Each(v) => v.get(i).copied().flatten(),
+            Sizes::Same { size, .. } => *size,
+            Sizes::Each(v) => v.get(i).copied().unwrap_or(0),
+            Sizes::Missing(_) => 0,
+        }
+    }
+
+    /// Read a table of numbers, which starts at offset 12.
+    fn read(data: &[u8], format: &str, count: Option<i64>) -> Sizes {
+        let values = read_values(data, 12, format, count, Some(data.len() as i64 - 12));
+        match &values[..] {
+            [v] if v.is_undef() || v.str_eq("") => Sizes::Missing(v.clone()),
+            _ => Sizes::Each(values.iter().map(Sv::to_int).collect()),
         }
     }
 }
@@ -231,10 +242,19 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
                 return;
             }
             let count = (len >= 12).then_some(count);
+            if count.is_none() {
+                num::warn_undef_var("$num", "numeric gt (>)");
+            }
+            if len < 8 {
+                num::warn_undef_var("$sz", "numeric eq (==)");
+            }
             tables(et).size = Some(match (size, count) {
                 (1.., Some(count)) => Sizes::Same { size, count: count as usize },
-                (1.., None) => Sizes::Each(Vec::new()),
-                _ => Sizes::Each(numbers(data, 12, "int32u", count)),
+                (1.., None) => {
+                    num::warn_undef_var("$num", "repeat (x)");
+                    Sizes::Each(Vec::new())
+                }
+                _ => Sizes::read(data, "int32u", count),
             });
         }
         b"stz2" if len > 12 => {
@@ -244,16 +264,20 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
                 et.warn("Maximum sample count exceeded. Not extracting timed metadata");
                 return;
             }
-            tables(et).size = Some(Sizes::Each(match size {
-                4 => {
-                    let bytes = numbers(data, 12, "int8u", Some((count + 1) / 2));
-                    // (the upper bits of the second one aren't removed)
-                    bytes.iter().flat_map(|b| [b.unwrap_or(0) >> 4, b.unwrap_or(0) & 0xff]).map(Some).collect()
-                }
-                8 => numbers(data, 12, "int8u", Some(count)),
-                16 => numbers(data, 12, "int16u", Some(count)),
-                _ => Vec::new(),
-            }));
+            tables(et).size = Some(match size {
+                // (the upper bits of the second one aren't removed)
+                4 => match Sizes::read(data, "int8u", Some((count + 1) / 2)) {
+                    Sizes::Each(bytes) => Sizes::Each(bytes.iter().flat_map(|b| [b >> 4, b & 0xff]).collect()),
+                    Sizes::Missing(empty) => {
+                        num::numify_warn(&empty, "right bitshift (>>)");
+                        Sizes::Each(vec![0, 0])
+                    }
+                    sizes => sizes,
+                },
+                8 => Sizes::read(data, "int8u", Some(count)),
+                16 => Sizes::read(data, "int16u", Some(count)),
+                _ => Sizes::Each(Vec::new()),
+            });
         }
         b"stco" | b"co64" if tag == b"stco" || len > 8 => {
             // read the chunk offsets
@@ -292,19 +316,13 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
             }
             let ee = tables(et);
             ee.start = Some((0..count).map(|i| get32u(data, 8 + i * 8)).collect());
-            ee.size = Some(Sizes::Each((0..count).map(|i| Some(get32u(data, 12 + i * 8))).collect()));
+            ee.size = Some(Sizes::Each((0..count).map(|i| get32u(data, 12 + i * 8)).collect()));
             et.set("HandlerType", tag); // fake handler type
             process_samples(et); // we have all we need to process sample data now
         }
         b"GPS " => parse_gps_tag(et, data),
         _ => {}
     }
-}
-
-/// `ReadValue` in list context as integers. If there are no values, it returns one that is empty.
-fn numbers(data: &[u8], pos: i64, format: &str, count: Option<i64>) -> Vec<Option<i64>> {
-    let values = read_values(data, pos, format, count, Some(data.len() as i64 - pos));
-    values.iter().map(|v| Some(v).filter(|v| !v.str_eq("")).map(Sv::to_int)).collect()
 }
 
 /// A 'GPS ' box with records of 36 bytes.
@@ -322,7 +340,7 @@ fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
         set_gps_date_time(et, table, &le32(rec, 8).into(), false);
         let coordinate = |pos: usize, negative: u8| {
             let val = super::convert_lat_lon(le32(rec, pos + 1) as f64 / 1e3);
-            if rec[pos] == negative { super::opposite(val.abs()) } else { val }
+            if rec[pos] == negative { num::neg(&num::abs(&val)) } else { val }
         };
         et.handle_tag(table, "GPSLatitude", coordinate(16, b'S'));
         et.handle_tag(table, "GPSLongitude", coordinate(21, b'W'));
@@ -337,17 +355,18 @@ fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
 struct Sample {
     start: i64,
     size: i64,
-    /// The size isn't known (it is 0).
-    no_size: bool,
+    /// The value that is there instead of the size if the size isn't known.
+    no_size: Option<Sv>,
+    /// This value was used as a number already, so there was a warning.
+    no_size_used: bool,
     time: Sv,
     duration: Sv,
 }
 
 impl Sample {
     /// A sample without a time.
-    fn new(start: i64, size: Option<i64>) -> Sample {
-        let (time, duration) = (Sv::Undef, Sv::Undef);
-        Sample { start, size: size.unwrap_or(0), no_size: size.is_none(), time, duration }
+    fn new(start: i64, size: i64) -> Sample {
+        Sample { start, size, no_size: None, no_size_used: false, time: Sv::Undef, duration: Sv::Undef }
     }
 }
 
@@ -377,6 +396,8 @@ struct SampleIter<'a> {
     chunk_sizes: Vec<i64>,
     /// There are chunks with more samples than there should be.
     size_error: bool,
+    /// The missing size of a sample was added to the size of the chunk.
+    size_missing: bool,
 }
 
 impl<'a> SampleIter<'a> {
@@ -398,6 +419,7 @@ impl<'a> SampleIter<'a> {
             delta_count: 0,
             chunk_sizes: Vec::new(),
             size_error: false,
+            size_missing: false,
         }
     }
 
@@ -449,6 +471,9 @@ impl Iterator for SampleIter<'_> {
             self.next_chunk()?;
         }
         let mut sample = Sample::new(self.pos, self.sizes.get(self.index));
+        if let Sizes::Missing(val) = self.sizes {
+            sample.no_size = Some(val.clone());
+        }
         let size = sample.size;
         self.index += 1;
         self.left -= 1;
@@ -462,6 +487,8 @@ impl Iterator for SampleIter<'_> {
         // (eventually should use the description indices)
         if let Some(total) = self.chunk_sizes.last_mut() {
             *total += size;
+            sample.no_size_used = sample.no_size.is_some();
+            self.size_missing |= sample.no_size_used;
         }
         self.pos = self.pos.saturating_add(size);
         Some(sample)
@@ -549,6 +576,9 @@ pub fn process_samples(et: &mut ExifTool) {
             let all = SampleIter::new(&tables, sizes, chunks, scale);
             let mut check = SampleIter::new(&tables, sizes, chunks, scale);
             let count = check.by_ref().count();
+            if let (true, Sizes::Missing(val)) = (check.size_missing, sizes) {
+                num::numify_warn(val, "addition (+)");
+            }
             if check.size_error {
                 et.warn("Sample size error");
             }
@@ -560,7 +590,7 @@ pub fn process_samples(et: &mut ExifTool) {
                 // process as chunks if we are only interested in calculating hash
                 let total = chunks.len();
                 let list = chunks.iter().zip(check.chunk_sizes);
-                let list = list.map(|(start, size)| Sample::new(start.unwrap_or(0), Some(size)));
+                let list = list.map(|(start, size)| Sample::new(start.unwrap_or(0), size));
                 (Box::new(list), total)
             } else {
                 (Box::new(all), count)
@@ -628,6 +658,8 @@ fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample
         } else if sample.start.saturating_add(sample.size) > end {
             et.warn(format!("Sample {i} for '{kind}' data runs off end of mdat"));
             sample.size = (end - sample.start).max(0);
+        } else if let Some(val) = &sample.no_size {
+            num::numify_named(val, "$size", "addition (+)");
         }
     }
     // read the sample data
@@ -636,6 +668,14 @@ fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample
         return None;
     }
     let data = raf.read(sample.size);
+    match &sample.no_size {
+        Some(Sv::Undef) => raf.warn_read_undef("$size"),
+        Some(empty) if !sample.no_size_used => {
+            num::numify_warn(empty, "bitwise and (&)");
+            num::numify_warn(empty, "numeric eq (==)");
+        }
+        _ => {}
+    }
     if data.len() as i64 != sample.size {
         et.warn(format!("Error reading {kind} data"));
         if data.is_empty() {
@@ -686,7 +726,15 @@ fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, d
             Some(group) => pcat![group, " Type='", kind, "' Format='", track.format, "'"],
             None => pcat!["Type='", kind, "'"],
         };
-        let size = if sample.no_size { String::new() } else { sample.size.to_string() };
+        let size = match &sample.no_size {
+            Some(val) => {
+                if val.is_undef() {
+                    num::warn_undef_var("$size", "concatenation (.) or string");
+                }
+                String::new()
+            }
+            None => sample.size.to_string(),
+        };
         et.vprint(1, pcat![header, format!(", Sample {} of {} ({size} bytes)
 ", i + 1, track.count)]);
         et.verbose_dump(data, DumpOpts { addr: Some(sample.start), ..DumpOpts::default() });
@@ -748,6 +796,9 @@ fn text_sample(et: &mut ExifTool, table: Table, sample: &Sample, data: &PStr) ->
         // cameras such as the CanonPowerShotN100 store ASCII time codes with a
         // leading 2-byte integer giving the length of the string
         // (and chapter names start with a 2-byte integer too)
+        if sample.no_size.as_ref().is_some_and(Sv::is_undef) {
+            num::warn_undef_var("$size", "numeric ge (>=)");
+        }
         if size >= 2 && be16(&data, 0) == size - 2 {
             if size == 2 {
                 return Next::Continue;

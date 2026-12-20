@@ -154,8 +154,8 @@ fn parse_innovv(et: &mut ExifTool, data: &PStr) {
         et.next_doc();
         if m.get(2) != Some(b"V00") {
             // (abs just to be safe)
-            let lat = convert_lat_lon(get_float(d, 4).abs()).abs();
-            let lon = convert_lat_lon(get_float(d, 8).abs()).abs();
+            let lat = num::abs(&convert_lat_lon(get_float(d, 4).abs()));
+            let lon = num::abs(&convert_lat_lon(get_float(d, 8).abs()));
             found(et, "GPSLatitude", with_sign(lat, d.get(1) == Some(&b'S')));
             found(et, "GPSLongitude", with_sign(lon, d.get(2) == Some(&b'W')));
             found(et, "GPSSpeed", get_float(d, 12) * KNOTS_TO_KPH);
@@ -191,7 +191,7 @@ fn parse_gpsinfo(et: &mut ExifTool, data: &PStr) {
             last_time = Some(time.clone());
             et.next_doc();
             // (untested, and probably doesn't work for S/W hemispheres)
-            let [lat, lon] = [lat, lon].map(|v| convert_lat_lon(num::numify_warn(&v.into(), "division (/)").to_num()));
+            let [lat, lon] = [lat, lon].map(|v| convert_lat_lon(num::numify_warn(&v.into(), "division (/)")));
             // field 1 - flags? values: '0x0001','0x0004','0x0008','0x0010'
             found(et, "GPSDateTime", time.split(|b| *b == b'.').collect::<Vec<_>>().join(&b':'));
             found(et, "GPSLatitude", lat);

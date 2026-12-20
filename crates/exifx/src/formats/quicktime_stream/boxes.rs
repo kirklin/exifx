@@ -3,7 +3,9 @@
 //! a list of records with a fixed size.
 
 use super::text::{process_text, process_text_dir};
-use super::{convert_lat_lon, ee_warn, join, set_gps_date_time, signed, stream_table, KNOTS_TO_KPH, MPH_TO_KPH};
+use super::{
+    convert_lat_lon, ee_warn, join, set_gps_date_time, signed, stream_table, times, KNOTS_TO_KPH, MPH_TO_KPH,
+};
 use crate::engine::binary::{
     get16s, get16u, get32s, get32u, get64s, get64u, get8s, get8u, get_double, le16, le32, read_value, set_order, Order,
 };
@@ -159,7 +161,7 @@ pub fn process_gdat(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         let names = [("lat", "GPSLatitude"), ("lon", "GPSLongitude"), ("speed", "GPSSpeed"), ("bearing", "GPSTrack")];
         for (key, name) in names {
             let Some(val) = fix.get(key).defined() else { continue };
-            et.handle_tag(table, name, if key == "speed" { Sv::Num(val.to_num() * MPH_TO_KPH) } else { val });
+            et.handle_tag(table, name, if key == "speed" { times(val, MPH_TO_KPH).into() } else { val });
         }
         let acc = ["xAcc", "yAcc", "zAcc"].map(|key| fix.get(key));
         if acc.iter().all(Sv::is_defined) {

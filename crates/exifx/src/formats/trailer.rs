@@ -12,9 +12,8 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, make_tag_name, table};
 use crate::engine::ExifTool;
-use crate::perl::{PStr, Regex, ScalarRef, Sv};
-use crate::{groups, rx, taginfo};
-use crate::pcat;
+use crate::perl::{num, PStr, Regex, ScalarRef, Sv};
+use crate::{groups, pcat, rx, taginfo};
 
 /// Process Vivo trailer. Returns 1 on success, 0 on failure, -1 if we must scan for the
 /// start of the trailer to set the `TrailerStart` member, or when writing. Takes `offset`
@@ -117,7 +116,14 @@ fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len:
             return 0;
         }
     };
-    let trail_len = list.iter().map(|item| item.get("offset").to_int()).fold(0, i64::max) + json_len;
+    let mut max_offset = 0.0;
+    for offset in list.iter().map(|item| item.get("offset")).filter(Sv::truthy) {
+        let offset = num::use_as_number(&offset, "", "numeric gt (>)");
+        if offset > max_offset {
+            max_offset = offset;
+        }
+    }
+    let trail_len = max_offset as i64 + json_len;
     if et.verbose() != 0 || et.is_dump() {
         et.dump_trailer(&DirInfo {
             dir_name: Some("OnePlus".into()),
@@ -132,11 +138,14 @@ fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len:
         if !offset.truthy() || !name.truthy() || !len.truthy() {
             continue;
         }
-        let pos = end - json_len - offset.to_int();
+        let pos = ((end - json_len) as f64 - offset.to_num()) as i64;
         if !raf.seek(pos, 0) {
             continue;
         }
-        if let Some(data) = raf.read_exact(len.to_int()) {
+        // (the length may be any text)
+        num::numify_warn(&len, "bitwise and (&)");
+        let data = raf.read(len.to_int());
+        if data.len() as f64 == num::numify_warn(&len, "numeric eq (==)").to_num() {
             let parms = Parms { data_pos: Some(pos), data_pt: Some(data.clone()), ..Parms::default() };
             et.handle_tag_with(tbl, name.to_pstr(), data, parms);
         }
@@ -190,13 +199,17 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut i = 1; // (ignore first entry: "Primary" or "primary_image")
     while mimes.at(i).is_defined() {
         let len = lens.borrow().get(i).cloned().unwrap_or_default();
-        let item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len: len.to_num() };
+        let mut item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len: 0.0 };
         if end - start - pos < 16 {
             break;
         }
         if len.truthy() && tags.at(i).is_defined() {
+            item.len = num::use_as_number(&len, "", "numeric gt (>)");
             match google_item(et, &raf, &item, &buff, start, &mut pos, end) {
-                ItemResult::Next => pos += item.len as i64 + padding.at(i).to_int(),
+                ItemResult::Next => {
+                    let padding = Some(padding.at(i)).filter(Sv::truthy).unwrap_or(Sv::Int(0));
+                    pos += item.len as i64 + num::numify_warn(&padding, "addition (+)").to_int();
+                }
                 ItemResult::Skip => {}
                 ItemResult::Stop => break,
             }

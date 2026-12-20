@@ -358,6 +358,10 @@ pub fn process_marl(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.warn("Missing marl dictionary");
         return 0;
     }
+    // (we use the 0th channel for the TimeStamp)
+    let state = et.state::<State>();
+    let time = state.values.get(0).cloned().unwrap_or(Sv::Int(-1));
+    state.values.set(0, time.clone());
     let requested = |et: &ExifTool, name: &[u8]| et.req_tag_lookup.contains(name);
     let gps_time = requested(et, b"gpsdatetime");
     let mut reader = MarlReader {
@@ -366,8 +370,7 @@ pub fn process_marl(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         time_stamp: !gps_time || requested(et, b"timestamp"),
         gps_time,
         verbose: et.verbose() > 1,
-        // (we use the 0th channel for the TimeStamp)
-        time: et.state::<State>().values.get(0).cloned().unwrap_or(Sv::Int(-1)),
+        time,
         max_time: et.state::<State>().max_time.clone(),
         data,
     };

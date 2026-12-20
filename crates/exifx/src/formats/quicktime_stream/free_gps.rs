@@ -3,9 +3,12 @@
 //! with a length and "freeGPS ", but almost every brand has its own format after that.
 
 use super::{
-    convert_lat_lon, found_something, join, set_gps_date_time, signed, KNOTS_TO_KPH, MPS_TO_KPH,
+    convert_lat_lon, found_something, join, set_gps_date_time, signed, times, KNOTS_TO_KPH, MPS_TO_KPH,
 };
-use crate::engine::binary::{be16, be32, get8u, get_double, get_float, le16, le32, set_order, Order};
+use crate::engine::binary::{
+    be16, be32, double_or_undef, float_or_undef, get8u, get_double, get_float, int32s_or_undef, le16, le32, set_order,
+    Order,
+};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, require, Table};
 use crate::engine::tag::TagInfo;
@@ -47,16 +50,6 @@ fn long(data: &[u8], pos: usize) -> Sv {
 /// 6 of these numbers starting at a position.
 fn longs(data: &[u8], pos: usize) -> [Sv; 6] {
     [0, 4, 8, 12, 16, 20].map(|i| long(data, pos + i))
-}
-
-/// Floating-point number, or undef if it is outside the data.
-fn float(data: &[u8], pos: usize) -> Sv {
-    if pos + 4 > data.len() { Sv::Undef } else { Sv::Num(get_float(data, pos)) }
-}
-
-/// Double-precision number, or undef if it is outside the data.
-fn double(data: &[u8], pos: usize) -> Sv {
-    if pos + 8 > data.len() { Sv::Undef } else { Sv::Num(get_double(data, pos)) }
 }
 
 /// Three readings of an accelerometer: signed 32-bit integers divided by a scale factor.
@@ -211,8 +204,9 @@ impl Fix {
     fn store(self, et: &mut ExifTool, dir: &DirInfo, table: Table) -> i64 {
         let [year, month, day, hour, min, sec] = &self.time;
         let has_date = year.is_defined();
-        if has_date && !(1.0..=12.0).contains(&month.to_num()) {
-            return 0; // quick sanity check
+        // quick sanity check
+        if has_date && !(1.0..=12.0).contains(&num::use_as_number(month, "$mon", "numeric lt (<)")) {
+            return 0;
         }
         found_something(et, table, &dir.get("SampleTime"), &dir.get("SampleDuration"));
         let mut sec = sec.to_pstr();
@@ -224,15 +218,17 @@ impl Fix {
             if year < 2000 {
                 year += 2000;
             }
+            if day.is_undef() {
+                num::warn_undef_var("$day", "sprintf"); // (the data ends before it)
+            }
             let time = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%sZ", year, month, day, hour, min, sec);
             et.handle_tag(table, "GPSDateTime", time);
         } else if hour.is_defined() {
             et.handle_tag(table, "GPSTimeStamp", psprintf!("%.2d:%.2d:%sZ", hour, min, sec));
         }
         if self.lat.is_defined() && self.lon.is_defined() {
-            let degrees = |val: &Sv, negative: bool| match self.decimal {
-                true => num::mul(val, &Sv::Int(if negative { -1 } else { 1 })), // (may be text)
-                false => signed(convert_lat_lon(val.to_num()), negative),
+            let degrees = |val: &Sv, negative: bool| {
+                signed(if self.decimal { val.clone() } else { convert_lat_lon(val.clone()) }, negative)
             };
             et.handle_tag(table, "GPSLatitude", degrees(&self.lat, self.lat_ref == b'S'));
             et.handle_tag(table, "GPSLongitude", degrees(&self.lon, self.lon_ref == b'W'));
@@ -389,7 +385,7 @@ impl Fix {
         [self.lat, self.lon] = groups(m, [5, 7]);
         (self.lat_ref, self.lon_ref) = (m[6][0], m[8][0]);
         if !m[9].is_empty() {
-            self.speed = (Sv::from(m.pstr(9)).to_num() * KNOTS_TO_KPH).into();
+            self.speed = times(m.pstr(9), KNOTS_TO_KPH).into();
         }
         if !m[10].is_empty() {
             self.track = m.pstr(10).into();
@@ -449,7 +445,7 @@ fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) 
     // 0070: 37 69 68 66 00 00 00 00 00 00 00 00 00 00 00 00 [7ihf............]
     // (16-byte string at 0x68 is base64 encoded and encrypted 'luckychip' string)
     fix.speed = (get_float(&data, 0x54) * KNOTS_TO_KPH).into();
-    fix.track = float(&data, 0x58);
+    fix.track = get_float(&data, 0x58).into();
     fix.acc = readings(&data, 92, 1.0);
     // (accelerometer scaling is roughly 1G=250-300, but it varies depending on the axis,
     //  so leave the values as raw.  The axes are positive acceleration up,left,forward)
@@ -500,10 +496,10 @@ fn viofo_a119v3(et: &mut ExifTool, data: &PStr, fix: &mut Fix) {
         }
         et.warn_minor("Converting GPSDateTime to UTC based on local time zone", 1);
     }
-    fix.lat = float(data, 0x2c);
-    fix.lon = float(data, 0x30);
-    fix.speed = (float(data, 0x34).to_num() * KNOTS_TO_KPH).into();
-    fix.track = float(data, 0x38);
+    fix.lat = float_or_undef(data, 0x2c);
+    fix.lon = float_or_undef(data, 0x30);
+    fix.speed = times(float_or_undef(data, 0x34), KNOTS_TO_KPH).into();
+    fix.track = float_or_undef(data, 0x38);
     // (may be all zeros or int16u counting from 1 to 6 if not valid)
     let acc = data.substr(60, 12);
     if acc != b"\0\0\0\0\0\0\0\0\0\0\0\0" && acc != b"\x01\0\x02\0\x03\0\x04\0\x05\0\x06\0" {
@@ -617,10 +613,10 @@ fn akaso(data: &PStr, m: &Captures<'_>) -> Fix {
         time: [year, month, day, long(data, 0x30), long(data, 0x34), long(data, 0x38)],
         lat_ref: m[1][0],
         lon_ref: m[2][0],
-        lat: float(data, 0x40),
-        lon: float(data, 0x48),
-        speed: float(data, 0x50),
-        track: float(data, 0x54),
+        lat: float_or_undef(data, 0x40),
+        lon: float_or_undef(data, 0x48),
+        speed: float_or_undef(data, 0x50),
+        track: float_or_undef(data, 0x54),
         ..Fix::default()
     };
     if &data[16..20] == b"x.xx" {
@@ -681,15 +677,17 @@ fn akaso_v1(et: &mut ExifTool, data: &PStr) -> Fix {
     et.warn("GPSLatitude/Longitude encryption is not yet known, so these will be wrong");
     // (see https://exiftool.org/forum/index.php?topic=11320.0)
     let [hour, min, sec, year, month, day] = longs(data, 0x30);
+    let speed = float_or_undef(data, 0x60);
+    let track = num::numify_warn(&float_or_undef(data, 0x64), "addition (+)").to_num();
     Fix {
         time: [year, month, day, hour, min, sec],
         lat_ref: get8u(data, 73) as u8,
         lon_ref: get8u(data, 74) as u8,
-        lat: double(data, 0x50), // latitude is here, but encrypted somehow
-        lon: double(data, 0x58), // longitude is here, but encrypted somehow
-        speed: float(data, 0x60),
-        track: (float(data, 0x64).to_num() + 180.0).into(), // (why is this off by 180?)
-        decimal: true, // don't convert until we know what the format is
+        lat: double_or_undef(data, 0x50), // latitude is here, but encrypted somehow
+        lon: double_or_undef(data, 0x58), // longitude is here, but encrypted somehow
+        speed,
+        track: (track + 180.0).into(), // (why is this off by 180?)
+        decimal: true,                 // don't convert until we know what the format is
         // (the serial number is at 0x68, 20 bytes (confirmed))
         ..Fix::default()
     }
@@ -716,11 +714,11 @@ fn vantrue_s1(data: &PStr, m: &Captures<'_>) -> Option<Fix> {
         time,
         lat_ref: m[1][0],
         lon_ref: m[2][0],
-        lat: float(data, 0x60),
-        lon: float(data, 0x5c),
-        speed: (float(data, 0x64).to_num() * KNOTS_TO_KPH).into(),
-        track: float(data, 0x68),
-        altitude: float(data, 0x6c),
+        lat: float_or_undef(data, 0x60),
+        lon: float_or_undef(data, 0x5c),
+        speed: times(float_or_undef(data, 0x64), KNOTS_TO_KPH).into(),
+        track: float_or_undef(data, 0x68),
+        altitude: float_or_undef(data, 0x6c),
         acc: readings(data, 112, 1000.0), // (not sure about acc scaling)
         ..Fix::default()
     })
@@ -891,10 +889,10 @@ fn double_precision(data: &PStr, m: &Captures<'_>) -> Fix {
         time: [v(0x70), v(0x74), v(0x78), v(0x30), v(0x34), v(0x38)],
         lat_ref: m[1][0],
         lon_ref: m[2][0],
-        lat: double(data, 0x40),
-        lon: double(data, 0x50),
+        lat: get_double(data, 0x40).into(),
+        lon: get_double(data, 0x50).into(),
         speed: (get_double(data, 0x60) * KNOTS_TO_KPH).into(),
-        track: double(data, 0x68),
+        track: get_double(data, 0x68).into(),
         acc: readings(data, 0x7c, 1000.0),
         ..Fix::default()
     }
@@ -983,7 +981,7 @@ fn vantrue_n4(data: &PStr, m: &Captures<'_>) -> Fix {
         lat: get_double(data, 32).abs().into(), // (abs just to be safe)
         lon: get_double(data, 48).abs().into(), // (abs just to be safe)
         speed: (get_double(data, 64) * KNOTS_TO_KPH).into(),
-        track: double(data, 72),
+        track: get_double(data, 72).into(),
         acc: readings(data, 92, 1000.0), // (NC)
         ..Fix::default()
     }
@@ -1029,8 +1027,12 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
         lon_ref: data[0x4a],
         ..Fix::default()
     };
-    let (mut lat, mut lon) = (float(data, 0x4c).to_num(), float(data, 0x50).to_num());
-    let mut speed = float(data, 0x54).to_num() * KNOTS_TO_KPH;
+    // (the longitude is undefined if the block ends before it)
+    let (mut lat, mut lon, mut speed);
+    let known = |lon: Option<f64>, op: &str| lon.unwrap_or_else(|| {
+        num::warn_undef_var("$lon", op);
+        0.0
+    });
     if &data[16..19] == b"IQS" {
         found_type(et, 16);
         // IQS variant (ref PH)
@@ -1038,14 +1040,17 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
         //  0000: 00 00 80 00 66 72 65 65 47 50 53 20 4c 00 00 00 [....freeGPS L...]
         //  0010: 49 51 53 5f 41 37 5f 32 30 31 35 30 34 31 37 00 [IQS_A7_20150417.]
         //  0020: 4d 61 72 20 32 39 20 32 30 31 37 2c 20 31 36 3a [Mar 29 2017, 16:]
-        let signed = |pos: usize| le32(data, pos) as i32 as f64;
+        let number = |val: Sv| num::numify_warn(&val, "division (/)").to_num();
         fix.decimal = true;
-        lat = (signed(0x4c) / 1e7).abs();
-        lon = (signed(0x50) / 1e7).abs();
-        speed = signed(0x54) / 100.0 * MPS_TO_KPH;
-        fix.altitude = (float(data, 0x58).to_num() / 1000.0).into(); // (NC)
+        lat = (number(int32s_or_undef(data, 0x4c)) / 1e7).abs();
+        lon = Some((number(int32s_or_undef(data, 0x50)) / 1e7).abs());
+        speed = number(int32s_or_undef(data, 0x54)) / 100.0 * MPS_TO_KPH;
+        fix.altitude = (number(float_or_undef(data, 0x58)) / 1000.0).into(); // (NC)
     } else {
-        fix.track = float(data, 0x58); // (NC, may be GPSImageDirection)
+        lat = get_float(data, 0x4c);
+        lon = float_or_undef(data, 0x50).defined().map(|v| v.to_num());
+        speed = times(float_or_undef(data, 0x54), KNOTS_TO_KPH);
+        fix.track = float_or_undef(data, 0x58); // (NC, may be GPSImageDirection)
         if et.get("KodakVersion").str_eq("3.01.054") {
             // Rexing V1-4k dashcam scales the lat/lon
             // (recognize this dashcam by the KodakVersion, "3.01.054" for my sample)
@@ -1057,9 +1062,9 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
             //  0050: 48 76 17 45 0c 02 48 42 14 6e 85 43 00 00 00 00 [Hv.E..HB.n.C....]
             found_type(et, "17b");
             lat = (lat - 187.982162849635) / 3.0;
-            lon = (lon - 2199.19873715495) / 2.0;
+            lon = Some((known(lon, "subtraction (-)") - 2199.19873715495) / 2.0);
             fix.decimal = true;
-        } else if le32(data, 0) == 0x400000 && lat.abs() <= 90.0 && lon.abs() <= 180.0 {
+        } else if le32(data, 0) == 0x400000 && lat.abs() <= 90.0 && known(lon, "abs").abs() <= 180.0 {
             found_type(et, "17c");
             // Transcend Drive Body Camera 70
             //  0000: 00 00 40 00 66 72 65 65 47 50 53 20 4c 00 00 00 [..@.freeGPS L...]
@@ -1078,9 +1083,9 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
         // lat/lon also stored as doubles by Transcend Driver Pro 230 (ref PH)
         let (lat2, lon2) = (get_double(data, 0x70), get_double(data, 0x80));
         // (0xa0 is altitude, don't know what 0x98 and 0xa8 are)
-        if (lat2 - lat).abs() < 0.001 && (lon2 - lon).abs() < 0.001 {
-            (lat, lon) = (lat2, lon2);
-            fix.altitude = double(data, 0xa0);
+        if (lat2 - lat).abs() < 0.001 && lon.is_some_and(|lon| (lon2 - lon).abs() < 0.001) {
+            (lat, lon) = (lat2, Some(lon2));
+            fix.altitude = get_double(data, 0xa0).into();
         }
     }
     (fix.lat, fix.lon, fix.speed) = (lat.into(), lon.into(), speed.into());
@@ -1108,7 +1113,7 @@ fn xgody(dir: &mut DirInfo, data: &PStr, m: &Captures<'_>, table: Table) -> Fix 
         let Some(m) = rx!(r"^([A-Z]):([-+]?\d+(\.\d+)?)$"; "i").captures(item) else {
             // (the "km/h" after spd is display units? because the value is stored in knots)
             if fix.lon.is_defined() && fix.speed.is_undef() && rx!(r"^\d+\.\d+$").is_match(item) {
-                fix.speed = (Sv::from(item).to_num() * KNOTS_TO_KPH).into();
+                fix.speed = times(item, KNOTS_TO_KPH).into();
             }
             continue;
         };

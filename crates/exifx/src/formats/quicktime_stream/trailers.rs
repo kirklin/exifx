@@ -2,7 +2,7 @@
 //! Trailers of Auto-Vox, Kenwood and Insta360 cameras, and the TomTom TTAD box, which has
 //! different types of records too.
 
-use super::{convert_lat_lon, ee_warn, found_something, join, opposite, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
+use super::{convert_lat_lon, ee_warn, found_something, join, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
 use crate::engine::binary::{
     get16u, get32s, get32u, get64u, get8s, get8u, get_double, le16, le32, set_order, Order,
 };
@@ -12,7 +12,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{table as tag_table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
+use crate::perl::{self, num, PStr, Sv};
 use crate::write::tiff::make_tiff_header;
 use crate::{psprintf, rx};
 
@@ -105,7 +105,7 @@ fn riff_gps(et: &mut ExifTool, data: &[u8], table: Table) {
         let byte = |i: usize| get8u(data, pos + i);
         let signed = |val: f64, i: usize| {
             let val = convert_lat_lon(val);
-            if byte(i) == 2 { opposite(val) } else { val } // wild guess
+            if byte(i) == 2 { num::neg(&val) } else { val } // wild guess
         };
         let date = psprintf!(
             "%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ",
@@ -188,10 +188,20 @@ pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
         et.handle_tag(table, "GPSDateTime", format!("{}:{}:{} {}:{}:{}", t(1), t(2), t(3), t(4), t(5), t(6)));
         let mut acc = Vec::new();
         for (i, tag) in ["GPSLatitude", "GPSLongitude", "GPSSpeed", "", "acc", "acc", "acc"].into_iter().enumerate() {
+            let start = 9 + 14 + 14 * i;
+            let missing = start > data.len();
+            if missing {
+                perl::warn("substr outside of string\n");
+            }
             if tag.is_empty() {
                 continue; // (unknown)
             }
-            let mut val = data.substr(9 + 14 + 14 * i as i64, 14);
+            if missing {
+                num::warn_undef_var("$val", "substitution (s///)");
+                num::warn_undef_var("$val", "pattern match (m//)");
+                continue;
+            }
+            let mut val = data.substr(start as i64, 14);
             let mut negative = false;
             if let Some(b @ (b'N' | b'S' | b'E' | b'W')) = val.first() {
                 negative = matches!(b, b'S' | b'W');
@@ -646,15 +656,15 @@ fn insta360_gps(et: &mut ExifTool, rec: &[u8], table: Table) -> bool {
     et.next_doc();
     let [lat, lon, speed, track, altitude] = [11, 20, 29, 37, 45].map(|i: usize| get_double(rec, i));
     // (abs just in case it was already signed)
-    let signed = |val: f64, negative: bool| if negative { opposite(val.abs()) } else { val };
+    let signed = |val: Sv, negative: bool| if negative { num::neg(&num::abs(&val)) } else { val };
     let ms = match le16(rec, 8) {
         0 => String::new(),
         n => format!(".{n:03}").trim_end_matches('0').to_owned(),
     };
     let time = convert_unix_time(&le32(rec, 0).into(), false, None);
     et.handle_tag(table, "GPSDateTime", [&time[..], ms.as_bytes(), b"Z"].concat());
-    et.handle_tag(table, "GPSLatitude", signed(lat, north == b'S'));
-    et.handle_tag(table, "GPSLongitude", signed(lon, east != b'E'));
+    et.handle_tag(table, "GPSLatitude", signed(lat.into(), north == b'S'));
+    et.handle_tag(table, "GPSLongitude", signed(lon.into(), east != b'E'));
     et.handle_tag(table, "GPSSpeed", speed * MPS_TO_KPH);
     et.handle_tag(table, "GPSTrack", track);
     et.handle_tag(table, "GPSAltitude", altitude);

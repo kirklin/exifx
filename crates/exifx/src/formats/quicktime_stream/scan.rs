@@ -9,8 +9,8 @@ use crate::engine::table::require;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::gopro::process_gp6;
-use crate::perl::{pstr, PStr, Sv};
-use crate::rx;
+use crate::perl::{num, pstr, PStr, Sv};
+use crate::{perl, rx};
 
 /// Typical (minimum?) size of freeGPS block.
 const GPS_BLOCK_SIZE: i64 = 0x8000;
@@ -63,10 +63,17 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
     let mut found = Found::Nothing;
     let mut pos = 0;
     let mut rest = PStr::EMPTY; // data that was read already
+    let mut undefined = false; // is it undefined in Perl?
     while data_len != 0 {
         let size = if GPS_BLOCK_SIZE + pos > data_len { data_len - pos } else { GPS_BLOCK_SIZE };
+        if undefined {
+            num::warn_undef("numeric gt (>)");
+        }
         if size <= rest.len() as i64 {
             break;
+        }
+        if std::mem::take(&mut undefined) {
+            num::warn_undef("subtraction (-)");
         }
         let more = raf.read(size - rest.len() as i64);
         if more.is_empty() {
@@ -163,6 +170,10 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
             data = dir.data();
         }
         pos += len;
+        undefined = len > data.len() as i64;
+        if undefined {
+            perl::warn("substr outside of string\n"); // (a format without zeros at the end)
+        }
         rest = pstr::substr_from(&data, len).into();
     }
     found

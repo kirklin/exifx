@@ -311,7 +311,7 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
         (lat, lon) = (num::numify_warn(&lat, "division (/)"), num::numify_warn(&lon, "division (/)"));
     }
     if is_converted {
-        (lat, lon) = (convert_lat_lon(lat.to_num()).into(), convert_lat_lon(lon.to_num()).into());
+        (lat, lon) = (convert_lat_lon(lat), convert_lat_lon(lon));
         speed_scale = Sv::Int(1);
     }
     if fuzzed {

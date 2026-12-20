@@ -470,6 +470,29 @@ fn signed_part(d: &[u8], pos: usize, size: usize, get: fn(&[u8], usize) -> i64) 
     None
 }
 
+/// `Get32s` for data that may end too early: undefined then, with the warnings of Perl.
+pub fn int32s_or_undef(d: &[u8], pos: usize) -> Sv {
+    signed_part(d, pos, 4, get32s).into()
+}
+
+/// `GetFloat` for data that may end too early: undefined then, with the warnings of Perl.
+pub fn float_or_undef(d: &[u8], pos: usize) -> Sv {
+    if pos.saturating_add(4) <= d.len() {
+        return get_float(d, pos).into();
+    }
+    warn_missing_bytes(d, pos, 4);
+    Sv::Undef
+}
+
+/// `GetDouble` for data that may end too early: undefined then, with the warnings of Perl.
+pub fn double_or_undef(d: &[u8], pos: usize) -> Sv {
+    if pos.saturating_add(8) <= d.len() {
+        return get_double(d, pos).into();
+    }
+    warn_missing_bytes(d, pos, 8);
+    Sv::Undef
+}
+
 /// The warnings of `DoUnpack` for the bytes of a signed number or a floating point number that are
 /// missing. It only gets them one by one if their order has to be changed.
 fn warn_missing_bytes(d: &[u8], pos: usize, size: usize) {

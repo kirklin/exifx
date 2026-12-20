@@ -2,11 +2,12 @@
 //! Metadata in subtitles and other text: NMEA sentences, and what dashcams and drones write
 //! instead of them.
 
-use super::{found_something, join, signed, KNOTS_TO_KPH, MPS_TO_KPH};
+use super::{divided, found_something, join, signed, times, KNOTS_TO_KPH, MPS_TO_KPH};
 use crate::engine::binary::{le16, read_value, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
 use crate::engine::ExifTool;
+use crate::perl::num::numify_warn;
 use crate::perl::{num, Captures, PStr, Sv};
 use crate::{psprintf, rx};
 use std::collections::BTreeMap;
@@ -19,9 +20,14 @@ fn number(m: &Captures<'_>, i: usize) -> f64 {
     Sv::from(m.get(i)).to_num()
 }
 
+/// `$deg + $min / $unit` for two groups. (Perl calculates with integers if the numbers are whole.)
+fn degrees(m: &Captures<'_>, deg: usize, min: usize, unit: i64) -> Sv {
+    num::add(&m.pstr(deg).into(), &divided(&m.pstr(min).into(), unit))
+}
+
 /// Coordinate from the groups with the degrees, the minutes and the direction.
 fn coordinate(m: &Captures<'_>, deg: usize, min: usize, positive: u8) -> Sv {
-    signed(number(m, deg) + number(m, min) / 60.0, m[min + 1] != [positive])
+    signed(degrees(m, deg, min, 60), m[min + 1] != [positive])
 }
 
 /// `$year + ($year >= 70 ? 1900 : 2000)`
@@ -159,7 +165,7 @@ fn dollar_tags(et: &mut ExifTool, data: &[u8], table: Table, handled: bool, tags
             tags.insert("GPSLatitude", coordinate(&m, 4, 5, b'N'));
             tags.insert("GPSLongitude", coordinate(&m, 7, 8, b'E'));
             if !m[10].is_empty() {
-                tags.insert("GPSSpeed", (number(&m, 10) * KNOTS_TO_KPH).into());
+                tags.insert("GPSSpeed", times(m.pstr(10), KNOTS_TO_KPH).into());
             }
             if !m[11].is_empty() {
                 tags.insert("GPSTrack", m.pstr(11).into());
@@ -275,14 +281,11 @@ fn enciphered_gps(data: &PStr, tags: &mut Tags) {
     let date = decrypt(8, 14);
     let Some(m) = rx!(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$").captures(&date) else { return };
     tags.insert("GPSDateTime", date_time(&m).into());
-    let degrees = |m: &Captures<'_>, negative: &[u8]| {
-        signed(number(m, 2) + number(m, 3) / 600000.0, &m[1] == negative)
-    };
     if let Some(m) = rx!(r"^([NS])(\d{2})(\d+$)$").captures(&decrypt(38, 9)) {
-        tags.insert("GPSLatitude", degrees(&m, b"S"));
+        tags.insert("GPSLatitude", signed(degrees(&m, 2, 3, 600000), &m[1] == b"S"));
     }
     if let Some(m) = rx!(r"^([EW])(\d{3})(\d+$)$").captures(&decrypt(47, 10)) {
-        tags.insert("GPSLongitude", degrees(&m, b"W"));
+        tags.insert("GPSLongitude", signed(degrees(&m, 2, 3, 600000), &m[1] == b"W"));
     }
     let altitude = decrypt(0x39, 5);
     if rx!(r"^[-+]\d+$").is_match(&altitude) {
@@ -365,10 +368,10 @@ fn mini_0806(data: &[u8], tags: &mut Tags) {
     let date = format!("20{}:{}:{}", m.text(3), m.text(2), m.text(1));
     tags.insert("GPSDateTime", format!("{date} {}:{}:{}Z", m.text(4), m.text(5), m.text(6)).into());
     if let Some(m) = rx!(r"^A,.*?,.*?,(\d{2})(\d+\.\d+),([NS])").captures(data) {
-        tags.insert("GPSLatitude", signed(number(&m, 1) + number(&m, 2) / 60.0, &m[3] == b"S"));
+        tags.insert("GPSLatitude", signed(degrees(&m, 1, 2, 60), &m[3] == b"S"));
     }
     if let Some(m) = rx!(r"^A,.*?,.*?,.*?,.*?,(\d{3})(\d+\.\d+),([EW])").captures(data) {
-        tags.insert("GPSLongitude", signed(number(&m, 1) + number(&m, 2) / 60.0, &m[3] == b"W"));
+        tags.insert("GPSLongitude", signed(degrees(&m, 1, 2, 60), &m[3] == b"W"));
     }
     let list = rx!(",").split(data, 0);
     let item = |i: usize| list.get(i).cloned().unwrap_or_default();
@@ -422,7 +425,7 @@ fn thinkware(data: &[u8], tags: &mut Tags) {
         tags.insert("GPSLatitude", coordinate(&m, 5, 6, b'N'));
         tags.insert("GPSLongitude", coordinate(&m, 8, 9, b'E'));
         if !m[11].is_empty() {
-            tags.insert("GPSSpeed", (number(&m, 11) * KNOTS_TO_KPH).into());
+            tags.insert("GPSSpeed", times(m.pstr(11), KNOTS_TO_KPH).into());
         }
         if !m[12].is_empty() {
             tags.insert("GPSTrack", m.pstr(12).into());
@@ -544,7 +547,7 @@ impl Fix {
         et.handle_tag(table, "GPSLatitude", lat);
         et.handle_tag(table, "GPSLongitude", lon);
         if let Some(v) = self.speed {
-            et.handle_tag(table, "GPSSpeed", Sv::from(v).to_num() * KNOTS_TO_KPH);
+            et.handle_tag(table, "GPSSpeed", times(v, KNOTS_TO_KPH));
         }
         if let Some(v) = self.track {
             et.handle_tag(table, "GPSTrack", v);
@@ -637,7 +640,8 @@ pub fn process_gps_log(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
             [(11, "GPSAltitude", 10.0), (12, "GPSSpeed", 1.0), (13, "GPSTrack", 1.0), (14, "KiloCalories", 10.0)]
         {
             if !m[i].is_empty() {
-                et.handle_tag(table, name, num(&m[i]) / divisor);
+                // (the altitude may be only a sign)
+                et.handle_tag(table, name, numify_warn(&m.pstr(i).into(), "division (/)").to_num() / divisor);
             }
         }
         et.handle_tag(table, "Accelerometer", m.pstr(15));
