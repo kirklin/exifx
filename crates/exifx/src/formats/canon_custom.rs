@@ -290,3 +290,76 @@ crate::subs! { "Image::ExifTool::CanonCustom" =>
     Check CheckCanonCustom = check_canon_custom;
     Write WriteCanonCustom = write_canon_custom;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::binary::{put16, set32, set_order, Order};
+    use crate::engine::out::OutFile;
+    use crate::engine::table::table;
+
+    /// An object that writes the verbose output to memory
+    fn verbose() -> (ExifTool, OutFile) {
+        let out = OutFile::mem();
+        let mut et = ExifTool::new();
+        et.set_option("Verbose", 1);
+        et.options.text_out = out.clone();
+        et.indent = "  ".into();
+        (et, out)
+    }
+
+    /// The expected output in these tests is from ExifTool.
+    #[test]
+    fn custom_functions2() {
+        let order = set_order(Order::Little);
+        let longs = |v: &[i64]| v.iter().flat_map(|n| set32(*n)).collect::<Vec<_>>();
+        let mut data = longs(&[0, 2]);
+        data.extend(longs(&[1, 32, 2, 0x102, 1, 1, 0x104, 1, 2]));
+        data.extend(longs(&[4, 24, 2, 0x7ff, 2, 5, -1]));
+        put16(data.len() as i64, &mut data, 0);
+        let (mut et, out) = verbose();
+        let t = table("CanonCustom::Functions2");
+        assert_eq!(process_canon_custom2(&mut et, &mut DirInfo::from_data(data.clone()), t), 1);
+        let expected = "\
++ [CanonCustom2 directory with 2 entries, 72 bytes]
++ [CanonCustom2 group 1 directory with 2 entries, 32 bytes]
+  0)  ISOSpeedIncrements = 1
+  1)  AEBAutoCancel = 2
++ [CanonCustom2 group 4 directory with 2 entries, 24 bytes]
+  0)  CanonCustom_Functions2_0x07ff = 5 -1
+  Warning = [minor] Missing 1 entries in CanonCustom2 group 4 directory
+";
+        assert_eq!(out.take().to_text(), expected);
+        let info = t.info(0x7ff).unwrap();
+        assert_eq!(info.get("Description").to_text(), "Canon Custom Functions 2 0x07ff");
+        // damaged data
+        data.push(0);
+        assert_eq!(process_canon_custom2(&mut et, &mut DirInfo::from_data(data), t), 0);
+        assert_eq!(out.take().to_text(), "  Warning = Invalid CanonCustom2 data\n");
+        set_order(order);
+    }
+
+    #[test]
+    fn custom_functions() {
+        let order = set_order(Order::Little);
+        let (mut et, out) = verbose();
+        let data = b"\x07\0\x01\x01\x03\x02\x05";
+        let t = table("CanonCustom::FunctionsD30");
+        assert_eq!(process_canon_custom(&mut et, &mut DirInfo::from_data(&data[..]), t), 1);
+        let expected = "\
++ [CanonCustom directory with 2.5 entries]
+  0)  LongExposureNoiseReduction = 1
+  1)  Shutter-AELock = 3
+  2)  CanonCustom_FunctionsD30_0x0000 = 0
+";
+        assert_eq!(out.take().to_text(), expected);
+        set_order(order);
+    }
+
+    #[test]
+    fn personal_functions() {
+        let print = |v: i64| convert_pfn(&v.into()).to_text();
+        assert_eq!([0, 1, 2].map(print), ["Off", "On", "On (2)"]);
+        assert_eq!(["on", "OFF", "x"].map(|v| convert_pfn_inv(&v.into()).to_text()), ["1", "0", ""]);
+    }
+}
