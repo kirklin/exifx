@@ -152,6 +152,48 @@ my $icc = image('ICC_Profile.icc');
     put('BMP_bad.bmp', $bmp->($v3->(39, 20, 10, 0, 16, 0, 0)));
 }
 
+# ---- BPG -----------------------------------------------------------------------------------
+
+{
+    my $number = sub {      # 7 bits in each byte, with a bit for more in all but the last one
+        my $n = shift;
+        my @bytes = $n & 0x7f;
+        unshift @bytes, $n & 0x7f | 0x80 while $n >>= 7;
+        return pack 'C*', @bytes;
+    };
+    # Inputs: 0) flags, 1) data after the header, 2-N) width, height and length of the image data
+    my $bpg = sub {
+        my ($flags, $data, @size) = @_;
+        @size = (100, 50, 0) unless @size;
+        return pack('a4n', "BPG\xfb", $flags) . join('', map { $number->($_) } @size) . $data;
+    };
+    my $extension = sub { my ($type, $data) = @_; return chr($type) . $number->(length $data) . $data };
+    my $list = sub { my $data = join '', @_; return $number->(length $data) . $data };
+    my $image = 'image' x 5;
+    my $n = 0;
+    put('BPG_flags' . $n++ . '.bpg', $bpg->($_, $image)) foreach 0, 0x1004, 0x1000, 4, 0x3f51, 0x5f02, 0x7003, 0x9010, 0xb020, 0xc030, 0xe040, 0xf0f0;
+    put('BPG_size.bpg', $bpg->(0x2000, $image, 127, 128, 16383));
+    put('BPG_size2.bpg', $bpg->(0x2000, $image, 16384, 0xffffffff, 0x7fffffff));
+    put('BPG_size3.bpg', "BPG\xfb\x20\0\x80\1" . $image);          # (a number can't start with 0x80)
+    put('BPG_size4.bpg', "BPG\xfb\x20\0" . "\xff" x 30);
+    put('BPG_size5.bpg', "BPG\xfb\x20\0\x9f\xff\xff\xff\x7f\1\1$image");   # (more than 32 bits)
+    put_cut('BPG_short.bpg', $bpg->(0x2000, $image), 5, 9, 20, 21);
+    my @all = ($extension->(1, tiff('II')), $extension->(2, substr image('ICC_Profile.icc'), 0, 128), $extension->(3, xmp()),
+        $extension->(4, "BPG\xfbthumbnail"), $extension->(5, 'animation'), $extension->(6, 'unknown'), $extension->(1, ''));
+    put('BPG_ext.bpg', $bpg->(8, $list->(@all) . $image));
+    put('BPG_ext_long.bpg', $bpg->(8, $list->(@all) . $image, 300, 70000, 3000000));
+    put('BPG_ext_pad.bpg', $bpg->(8, $list->($extension->(1, "\0" . tiff('MM')), $extension->(1, "\0\0" . tiff('MM'))) . $image));
+    my $data = $bpg->(8, $list->(@all));
+    put("BPG_ext_cut$_.bpg", substr $data, 0, $_) foreach 21, 100, length($data) - 1;
+    put('BPG_ext_none.bpg', $bpg->(8, '', 0xfffffff, 0xfffffff, 0xfffffff) . 'xxxx');
+    put('BPG_ext_empty.bpg', $bpg->(8, "\0$image"));
+    put('BPG_ext_huge.bpg', $bpg->(8, $number->(10000001) . $image));
+    put('BPG_ext_bad.bpg', $bpg->(8, "\x80\1$image"));
+    put('BPG_ext_bad_size.bpg', $bpg->(8, $list->("\1\x80\1" . 'x' x 30) . $image));
+    put('BPG_ext_too_long.bpg', $bpg->(8, $list->("\3\x7f" . 'x' x 30) . $image));
+    put('BPG_ext_only_type.bpg', $bpg->(8, $list->($extension->(5, 'x' x 20), "\3") . $image));
+}
+
 # ---- ICO and CUR ---------------------------------------------------------------------------
 
 {
