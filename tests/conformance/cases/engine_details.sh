@@ -71,6 +71,22 @@ tr h.tif '$t, "~\x10\4\xfe0MIE~\0\0\6\0\0\xff\xff\2\4"'; tr i.tif '$t, bytes(100
 exiftool -a -G1 -s -x System:all ?.tif; exiftool -v3 ?.tif | grep -av 'File[A-Za-z]*Date'; exiftool -validate -warning -a ?.tif
 for t in -artist=x -trailer:all= -all= '-m -artist=x' '-mie:title=t' '-afcp:all=' '-m -all= -trailer:all=' '-iptc:city=x'; do echo "== $t"; mkdir new; exiftool -v2 $t -o new/ ?.tif | grep -av 'File[A-Za-z]*Date'; exiftool -a -G1 -s -x System:all new; cat new/* | cksum; rm -rf new; done
 
+### composite-tags-that-are-added-again
+cat > c.config <<'END'
+use Image::ExifTool;
+sub list { my $t = \%Image::ExifTool::Composite; print "$_[0]: ", join(', ', map { my $i = $$t{$_}; "$_=" . (ref $i eq 'HASH' ? "$$i{Name}/" . ($$i{Module} || '') . '/' . ($$i{ValueConv} || '') . '/' . join('+', map { "$$i{Require}{$_}" } sort keys %{$$i{Require}}) : $i) } grep /Mine|Again|Third/, sort keys %$t), "\n" }
+%Image::ExifTool::My::Composite = ( Mine => { Require => 'Make', ValueConv => '"1$val"' }, Again => { Require => { 0 => 'My:Mine', 1 => 'Model' }, ValueConv => '"2$val[0]$val[1]"' }, Third => { ValueConv => 5 } );
+%Image::ExifTool::Other::Composite = ( GROUPS => { 0 => 'Other', 2 => 'Camera' }, Mine => { Require => 'Mine', ValueConv => '"3$val"' }, Third => { Desire => 'Third', Priority => 0, ValueConv => '"4$val"', Groups => { 1 => 'X' } } );
+Image::ExifTool::AddCompositeTags('Image::ExifTool::My'); list('My');
+Image::ExifTool::AddCompositeTags('Image::ExifTool::Other'); list('Other');
+%Image::ExifTool::My::Composite = ( Mine => { Require => 'Model', ValueConv => '"5$val"' } );
+Image::ExifTool::AddCompositeTags('Image::ExifTool::My'); list('My again'); Image::ExifTool::AddCompositeTags('Image::ExifTool::My', 1); list('My over');
+Image::ExifTool::AddCompositeTags({ Mine => { Require => 'ISO', ValueConv => '"6$val"' }, Third => { Require => 'ISO', Override => 1, ValueConv => '"7$val"' } }); list('hash'); Image::ExifTool::AddCompositeTags({ Mine => { Require => 'ISO', ValueConv => '"8$val"' } }, 1); list('hash over'); Image::ExifTool::AddCompositeTags('Image::ExifTool::NoSuch');
+%Image::ExifTool::UserDefined = ( 'Image::ExifTool::Composite' => { Mine => { Require => 'FNumber', ValueConv => '"9$val"' }, Aperture => { Require => 'FNumber', ValueConv => '"10$val"' }, Fourth => { Require => { 0 => 'Mine', 1 => 'Composite:Mine', 2 => 'UserDefined:Mine' }, ValueConv => 'join "|", @val' } } );
+1;
+END
+exiftool -config c.config -a -G0:1:2 -composite:mine -again -third -fourth -aperture $IMAGES/Canon.jpg; exiftool -config c.config -v0 -other:all -my:all -a -G1 $IMAGES/Canon.jpg; exiftool -config c.config -listg1 $IMAGES/Canon.jpg; exiftool -config c.config -b -mine $IMAGES/Canon.jpg; exiftool -config c.config -o x.jpg '-mine=5' '-comment<mine' $IMAGES/Canon.jpg; exiftool -comment x.jpg; exiftool -config c.config -u -a -s -G1 -Composite:all $IMAGES/Nikon.jpg $IMAGES/Writer.jpg
+
 ### names-of-bits-in-other-languages
 # (names that were translated for writing stay in the table of the tag for the next commands)
 cp $IMAGES/Canon.jpg a.jpg

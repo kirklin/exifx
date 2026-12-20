@@ -1303,13 +1303,32 @@ pub enum CompositeSource<'a> {
     User(&'a Sv),
 }
 
+/// Let [`raw_table`] read the composite tags of a configuration file again if their variable has other tags now.
+fn forget_replaced_tags(name: &str) {
+    if Node::root(name).is_some() {
+        return;
+    }
+    let Some(Sv::Hash(tags)) = package_hash(name) else { return };
+    let new: Vec<Sv> = tags.borrow().values().filter(|v| v.is_ref()).cloned().collect();
+    let addresses = |tags: &[Sv]| tags.iter().map(Sv::addr).collect::<Vec<_>>();
+    let now = addresses(&new);
+    globals::with(|g| {
+        // (the old tags still exist, so a new one can't have the address of an old one)
+        if g.user_composites.insert(name.into(), new).is_some_and(|old| addresses(&old) != now) {
+            g.raw_tables.remove(name.as_bytes());
+        }
+    });
+}
+
 /// Add Composite tags to the main Composite table.
 ///
 /// @perl Image::ExifTool::AddCompositeTags
 pub fn add_composite_tags(add: CompositeSource<'_>, override_: bool) {
     let (table, module, prefix) = match add {
         CompositeSource::Module(m) => {
-            let Some(t) = raw_table(&format!("{m}::Composite")) else { return };
+            let name = format!("{m}::Composite");
+            forget_replaced_tags(&name);
+            let Some(t) = raw_table(&name) else { return };
             (t, Some(m), format!("{}-", m.rsplit("::").next().unwrap_or(m)))
         }
         CompositeSource::User(v) => {

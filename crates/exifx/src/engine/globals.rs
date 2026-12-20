@@ -26,6 +26,8 @@ pub struct Globals {
     /// Lists of definitions that Perl code has got from tables.
     pub shared_lists: Vec<super::table::SharedList>,
     pub raw_tables: FxHashMap<PStr, Table>,
+    /// The composite tags of each module of a configuration file when they were added last time.
+    pub user_composites: FxHashMap<PStr, Vec<Sv>>,
     pub struct_tables: FxHashMap<Node, Table>,
     /// Structures defined by Perl code, with the hash that each one was made from.
     pub user_structs: Vec<(HashRef, Table)>,
