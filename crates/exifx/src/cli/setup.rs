@@ -412,7 +412,7 @@ impl Command {
             } else {
                 name
             };
-            db.entry(name.to_ascii_lowercase().into()).or_insert_with(|| tags.clone());
+            // (the script also intends to add the name in lower case, but uses the wrong key)
             // (don't convert the file name here, so the path may be a mix of encodings)
             let path = abs_path(&name);
             let note = match path {

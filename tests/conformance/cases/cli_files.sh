@@ -1,0 +1,108 @@
+# Which files are processed: directories, extensions, order, and other sources.
+
+### directory
+mkdir d; cp $IMAGES/Canon.jpg d/a.jpg; exiftool -s -make -filename d; echo $?
+
+### directory-types
+mkdir d; cp $IMAGES/Canon.jpg d/a.jpg; echo hi > d/b.xyz; echo hi > d/c.txt; exiftool -s -make -filename -fileorder filename d; echo $?
+
+### directory-empty
+mkdir d; exiftool d; echo $?
+exiftool -q d; echo $?
+
+### directory-recursive
+mkdir -p d/e/f d/.g; for i in d/a d/e/b d/e/f/c d/.g/h; do cp $IMAGES/Canon.jpg $i.jpg; done
+exiftool -s -fileorder filename -filename -make -r d; echo $?
+exiftool -s -fileorder filename -filename -r. d; echo $?
+exiftool -s -fileorder filename -filename d; echo $?
+
+### ignore-directories
+mkdir -p d/e/f d/x; for i in d/a d/e/b d/e/f/c d/x/h; do cp $IMAGES/Canon.jpg $i.jpg; done
+exiftool -s -fileorder filename -filename -r -i e d; echo $?
+exiftool -s -fileorder filename -filename -r -i f -ignore x d; echo $?
+exiftool -s -fileorder filename -filename -r -i d/x d; echo $?
+
+### ignore-hidden
+mkdir -p d/.h; for i in d/a d/.b d/.h/c; do cp $IMAGES/Canon.jpg $i.jpg; done
+exiftool -s -fileorder filename -filename -r. -i HIDDEN d; echo $?
+exiftool -s -fileorder filename -filename -r. d; echo $?
+
+### ignore-symlinks
+mkdir -p d/e o; cp $IMAGES/Canon.jpg d/a.jpg; cp $IMAGES/Canon.jpg o/b.jpg; ln -s ../o d/link
+exiftool -s -fileorder filename -filename -r d; echo $?
+exiftool -s -fileorder filename -filename -r -i SYMLINKS d; echo $?
+
+### extensions
+mkdir d; for e in jpg jpeg JPG tif txt xyz; do cp $IMAGES/Writer.jpg d/$e.$e; done; cp $IMAGES/Writer.jpg d/noext
+for o in '-ext jpg' '-ext JPG' '-ext .jpg' '-ext tif -ext jpeg' '--ext jpg' '-ext + -ext xyz' '-ext+ xyz' '-ext *' '--ext tif -ext *' '-extension xyz' '-ext txt --ext tif' '-ext ""'; do
+  echo "[$o]"; eval "exiftool -s3 -fileorder filename -filename $(echo "$o" | sed 's/\*/"*"/g') d"; echo $?
+done
+
+### extension-of-file
+cp $IMAGES/Writer.jpg a.jpg; cp $IMAGES/Writer.jpg a.tif
+exiftool -ext jpg -s -filename a.jpg a.tif; echo $?
+exiftool -ext jpg -s -filename a.tif; echo $?
+exiftool -ext jpg -v0 -s -filename a.jpg a.tif; echo $?
+exiftool -ext jpg -s -filename nosuch.tif; echo $?
+
+### list-directories
+mkdir -p d/e; cp $IMAGES/Canon.jpg d/a.jpg
+exiftool -list_dir -s -filename -filetype -directory d d/e; echo $?
+
+### file-order
+mkdir d; cp $IMAGES/Canon.jpg d/c.jpg; cp $IMAGES/Nikon.jpg d/a.jpg; cp $IMAGES/Sony.jpg d/b.jpg
+for o in '-fileorder make' '-fileorder -make' '-fileorder datetimeoriginal#' '-fileorder iso# -fileorder make' '-fileorder2 filetype -fileorder -filename' '-fileorder nosuch -fileorder filename'; do
+  echo "[$o]"; exiftool $o -T -filename -make d
+done
+
+### file-order-numbers
+for i in 1 2 10 20 3; do cp $IMAGES/Writer.jpg $i.jpg; exiftool -q -overwrite_original -rating=$i $i.jpg; done
+exiftool -fileorder rating -T -filename -rating .
+exiftool -fileorder -rating -T -filename -rating .
+
+### wildcards
+for i in a1 a2 b1; do cp $IMAGES/Writer.jpg $i.jpg; done
+exiftool -s -filename 'a*.jpg'; echo $?
+
+### source-file
+mkdir s; cp $IMAGES/Canon.jpg s/a.jpg; cp $IMAGES/Nikon.jpg a.jpg; cp $IMAGES/Sony.jpg b.jpg
+exiftool -srcfile 's/%f.jpg' -T -make -filename -directory a.jpg b.jpg; echo $?
+exiftool -srcfile 's/%f.jpg' -srcfile @ -T -make -filename a.jpg b.jpg; echo $?
+exiftool -srcfile 's/%f.%e' -p '$filename $originalfilename $originaldirectory' a.jpg
+
+### alternate-files
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg
+exiftool -file1 b.jpg -p '$make | $file1:make | $file1:model' a.jpg; echo $?
+exiftool -file1 b.jpg -s -G8 -make -file1:make a.jpg; echo $?
+exiftool -file2 '%f.xmp' -s -G8 -make a.jpg; echo $?
+
+### alternate-file-name-from-tags
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg Canon.jpg
+exiftool -file1 '$make.jpg' -p '$make | $file1:make' a.jpg; echo $?
+
+### efile
+cp $IMAGES/Canon.jpg a.jpg; echo x > b.jpg
+exiftool -q -efile err.txt -if '$make' -s -make a.jpg b.jpg nosuch.jpg; echo $?
+exiftool -q -efile2 fail.txt -if '$make' -s -make a.jpg b.jpg; echo $?
+
+### efile-levels
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Writer.jpg b.jpg
+exiftool -q -efile3 all.txt -efile4 same.txt -efile8 ok.txt -if '$make' -artist=x a.jpg b.jpg nosuch.jpg; echo $?
+exiftool -q -efile! all.txt -s -make nosuch2.jpg; echo $?
+
+### gzip
+cp $IMAGES/Canon.jpg a.jpg; gzip -n a.jpg; exiftool -z -s -make -filename a.jpg.gz; echo $?
+exiftool -s -filetype a.jpg.gz
+
+### current-directory
+cp $IMAGES/Canon.jpg a.jpg; exiftool -s -make -filename -directory .
+exiftool -s -filename -directory ./a.jpg
+
+### sequence-numbers
+mkdir d e; for i in d/a d/b e/c; do cp $IMAGES/Writer.jpg $i.jpg; done
+exiftool -fileorder filename -fileorder directory -p '$filename ${filesequence}' d e
+
+### many-files
+mkdir d; for i in 1 2 3; do cp $IMAGES/Canon.jpg d/$i.jpg; done
+exiftool -s -make -fileorder filename d d/1.jpg
+exiftool -q -s -make -fileorder filename d

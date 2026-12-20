@@ -7,7 +7,7 @@ use crate::cli::state::Command;
 use crate::engine::charset::is_utf8;
 use crate::engine::out::OutFile;
 use crate::formats::xmp::encode_base64;
-use crate::perl::PStr;
+use crate::perl::{PStr, Sv};
 use std::collections::hash_map::Entry;
 
 impl Printer<'_> {
@@ -24,7 +24,7 @@ impl Printer<'_> {
         // in a file, so all logic must use lower-case tag names)
         let lc: PStr = full.to_ascii_lowercase().into();
         let val = tag.val.clone().defined().map(|v| v.to_pstr());
-        let is_found = self.info.contains_key(tag.key);
+        let is_found = self.info.get(tag.key).is_some_and(Sv::is_defined);
         // override existing entry only if top priority
         if self.csv.get(&lc).is_some_and(Option::is_some) && tag.key.contains(&b'(') {
             return;

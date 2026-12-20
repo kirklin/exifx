@@ -1173,6 +1173,7 @@ fn is_offset(s: &[u8]) -> bool {
 
 /// `/^([-_0-9A-Z*]+:)*([-_0-9A-Z*?]+)#?$/i`
 fn is_tag_name(tag: &[u8]) -> bool {
+    let tag = tag.strip_suffix(b"\n").unwrap_or(tag); // ("$" matches before the last newline)
     let tag = tag.strip_suffix(b"#").unwrap_or(tag);
     let mut parts = tag.rsplit(|&b| b == b':');
     let ok = |s: &[u8], more: &[u8]| !s.is_empty() && s.iter().all(|b| is_word(*b) || more.contains(b));

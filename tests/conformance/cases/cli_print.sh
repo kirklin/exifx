@@ -1,0 +1,128 @@
+# Print formats (-p) and conditions (-if).
+
+### p-string
+exiftool -p '$filename has date $dateTimeOriginal' $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+
+### p-minus
+exiftool -p- '$make,' -q $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+
+### p-file
+printf '#[HEAD]head $filename\n#[BODY]body $make $model\n#[TAIL]tail\n# comment\nline $iso\n' > a.fmt
+exiftool -p a.fmt $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+
+### p-missing-file
+exiftool -p nosuch.fmt $IMAGES/Canon.jpg; echo $?
+
+### p-missing-tag
+exiftool -p '$nosuch | $make' $IMAGES/Canon.jpg; echo $?
+exiftool -f -p '$nosuch | $make' $IMAGES/Canon.jpg; echo $?
+exiftool -m -p '$nosuch | $make' $IMAGES/Canon.jpg; echo $?
+exiftool -q -p '$nosuch | $make' $IMAGES/Canon.jpg; echo $?
+exiftool -q -q -p '$nosuch | $make' $IMAGES/Canon.jpg; echo $?
+
+### p-if-section
+printf '#[HEAD]h\n#[IF]$model$iso\n#[BODY]$filename $model\n#[TAIL]t\n' > a.fmt
+exiftool -p a.fmt $IMAGES/Canon.jpg $IMAGES/Writer.jpg $IMAGES/Nikon.jpg; echo $?
+
+### p-sections
+printf '#[HEAD]h\n#[SECT]== $make ==\n#[ENDS]-- $make --\n#[BODY]$filename\n#[TAIL]t\n' > a.fmt
+exiftool -p a.fmt $IMAGES/Canon.jpg $IMAGES/CanonRaw.cr2 $IMAGES/Nikon.jpg; echo $?
+
+### p-expressions
+exiftool -p '${make;tr/a-z/A-Z/} ${model;s/ .*//} ${iso;$_ *= 2} ${datetimeoriginal;DateFmt("%Y")}' $IMAGES/Canon.jpg; echo $?
+exiftool -p '${make;$_=undef} x' $IMAGES/Canon.jpg; echo $?
+exiftool -p '${make;die "oops\n"} x' $IMAGES/Canon.jpg; echo $?
+exiftool -p '${make;foo(} x' $IMAGES/Canon.jpg; echo $?
+
+### p-lists
+exiftool -p '$keywords' $IMAGES/IPTC.jpg
+exiftool -p '${keywords@}' $IMAGES/IPTC.jpg
+exiftool -p '${keywords@;$_ = uc}' $IMAGES/IPTC.jpg
+exiftool -sep ' + ' -p '$keywords' $IMAGES/IPTC.jpg
+exiftool -p '${keywords;NoDups}' $IMAGES/IPTC.jpg
+
+### p-specials
+exiftool -p '$$make $/x ${filename}y $filename: $exif:make $ifd0:model $orientation# $orientation' $IMAGES/Canon.jpg
+
+### p-groups
+exiftool -p '$exif:all' $IMAGES/Canon.jpg
+exiftool -p '${exif:*date*}' $IMAGES/Canon.jpg
+exiftool -s -p '$all' $IMAGES/Writer.jpg | head -c 200
+
+### p-with-w
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg; printf '#[HEAD]h\n$make\n#[TAIL]t\n' > a.fmt
+exiftool -p a.fmt -w txt a.jpg b.jpg; echo $?
+exiftool -p a.fmt -w+ all%0f.txt a.jpg b.jpg; echo $?
+
+### p-several
+printf 'one $make\n' > a.fmt; printf 'two $model\n' > b.fmt
+exiftool -p a.fmt -p b.fmt -p 'three $iso' $IMAGES/Canon.jpg
+
+### p-no-newline
+printf '$make' > a.fmt; exiftool -p a.fmt $IMAGES/Canon.jpg $IMAGES/Nikon.jpg | od -c
+
+### p-crlf
+printf '$make\r\n#[TAIL]t\r\n' > a.fmt; exiftool -p a.fmt $IMAGES/Canon.jpg | od -c
+
+### p-documents
+exiftool -ee -p '$filename $docnum $createdate' $IMAGES/QuickTime.mov; echo $?
+
+### p-fmt-gpx
+exiftool -p $CORPUS/fmt_files/gpx.fmt $IMAGES/GPS.jpg $IMAGES/Canon.jpg; echo $?
+
+### p-fmt-kml
+exiftool -p $CORPUS/fmt_files/kml.fmt $IMAGES/GPS.jpg; echo $?
+
+### p-fmt-gpx-wpt
+exiftool -p $CORPUS/fmt_files/gpx_wpt.fmt $IMAGES/GPS.jpg; echo $?
+
+### p-date
+exiftool -d '%d.%m.%Y' -p '$createdate ${createdate#} ${createdate;ShiftTime("1:0:0 0")}' $IMAGES/Canon.jpg
+
+### p-stdin
+printf 'x $make\n' | exiftool -p - $IMAGES/Canon.jpg; echo $?
+
+### if-simple
+exiftool -if '$make eq "Canon"' -s -model $IMAGES/Canon.jpg $IMAGES/Nikon.jpg $IMAGES/Writer.jpg; echo $?
+exiftool -if '$iso > 100' -s -iso $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+exiftool -if '0' -s -iso $IMAGES/Canon.jpg; echo $?
+
+### if-several
+exiftool -if '$make' -if '$iso' -s -iso -make $IMAGES/Canon.jpg $IMAGES/Nikon.jpg $IMAGES/Writer.jpg; echo $?
+
+### if-defined
+exiftool -if 'not $make' -s -filename $IMAGES/Canon.jpg $IMAGES/Writer.jpg; echo $?
+exiftool -if 'defined $make' -s -filename $IMAGES/Canon.jpg $IMAGES/Writer.jpg; echo $?
+exiftool -m -if 'not defined $make' -s -filename $IMAGES/Canon.jpg $IMAGES/Writer.jpg; echo $?
+
+### if-error
+exiftool -if '$make eq' -s -filename $IMAGES/Canon.jpg; echo $?
+exiftool -v0 -if '$make eq' -s -filename $IMAGES/Canon.jpg; echo $?
+exiftool -v -if '$make == 1' -s -filename $IMAGES/Canon.jpg 2>&1 | head -3; echo $?
+
+### if-verbose
+exiftool -v0 -if '$make eq "Nikon"' -s -filename $IMAGES/Canon.jpg; echo $?
+
+### if-fast
+exiftool -if2 '$filetype eq "JPEG"' -s -filetype -make $IMAGES/Canon.jpg; echo $?
+exiftool -if5 '$filename =~ /^C/' -s -filename $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+
+### if-regex
+exiftool -if '$model =~ /REBEL/ and $exif:iso' -s -model $IMAGES/Canon.jpg $IMAGES/Nikon.jpg; echo $?
+exiftool -if '$make =~ /^(canon|nikon)/i' -p '$make' $IMAGES/Canon.jpg $IMAGES/Nikon.jpg $IMAGES/Sony.jpg; echo $?
+
+### if-end
+exiftool -if '$filename ne "Nikon.jpg" or End' -s -filename $IMAGES/Canon.jpg $IMAGES/Nikon.jpg $IMAGES/Sony.jpg; echo $?
+
+### if-ok
+exiftool -if '0' -s -make $IMAGES/Canon.jpg -execute -if '$ok' -s -model $IMAGES/Canon.jpg; echo $?
+exiftool -s -make $IMAGES/Canon.jpg -execute -if '$ok' -s -model $IMAGES/Canon.jpg; echo $?
+
+### if-numeric
+exiftool -if '$orientation# == 1' -s -orientation $IMAGES/Canon.jpg; echo $?
+exiftool -n -if '$orientation == 1' -s -orientation $IMAGES/Canon.jpg; echo $?
+
+### if-with-writing
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg
+exiftool -if '$make eq "Canon"' -artist=x a.jpg b.jpg; echo $?
+exiftool -T -filename -artist a.jpg b.jpg

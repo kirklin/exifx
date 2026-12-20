@@ -8,10 +8,11 @@ use super::state::Command;
 use crate::data::Node;
 use crate::engine::out::OutFile;
 use crate::engine::{filetype, lists, shortcuts, ExifTool};
+use crate::formats::geolocation;
 use crate::formats::html::escape_html;
 use crate::formats::tag_info_xml;
 use crate::pdata;
-use crate::perl::PStr;
+use crate::perl::{PStr, Sv};
 
 /// Text that is shown if there is nothing to do.
 const USAGE: &str = include_str!("usage.txt");
@@ -108,7 +109,7 @@ impl Parser<'_> {
             "listd" => cmd.print_list("Deletable groups", &lists::get_delete_groups()),
             "listgeo" => self.list_cities(),
             _ => {
-                let groups = lists::get_all_groups(num);
+                let groups = lists::get_all_groups(num, self.et.options.hex_tag_ids.truthy());
                 cmd.print_list(format!("Groups in family {num}"), &groups);
             }
         }
@@ -116,7 +117,34 @@ impl Parser<'_> {
 
     /// `-listgeo`: the geolocation database in CSV format.
     fn list_cities(&mut self) {
-        // TODO(port)
+        let out = OutFile::stdout();
+        if self.cmd.quiet == 0 {
+            out.write("Geolocation database:\n");
+        }
+        let alt_names = self.et.option("GeolocAltNames").truthy() && geolocation::read_alt_names();
+        out.write("City,Region,Subregion,CountryCode,Country,TimeZone,FeatureCode,Population,Latitude,Longitude");
+        out.write(if alt_names { ",AltNames\n" } else { "\n" });
+        if self.cmd.sort == Some(true) {
+            geolocation::sort_database(b"City");
+        }
+        let min_population = self.et.option("GeolocMinPop").defined().filter(Sv::truthy).map(|n| n.to_num());
+        let features = FeatureFilter::new(&self.et.option("GeolocFeature").to_pstr());
+        let lang = self.cmd.lang.clone().unwrap_or_default();
+        for i in 0.. {
+            let Some(city) = geolocation::get_entry(i, &lang, true) else { break };
+            if min_population.is_some_and(|min| city.population.to_num() < min) || !features.accept(&city.feature_code) {
+                continue;
+            }
+            let mut fields: Vec<PStr> = city.into_list().iter().take(10).map(Sv::to_pstr).collect();
+            if alt_names {
+                fields.extend(Some(geolocation::get_alt_names(i, true)).filter(|n| n.truthy()));
+            }
+            // only the names may have special characters
+            for (_, field) in fields.iter_mut().enumerate().filter(|(i, _)| matches!(i, 0 | 1 | 2 | 4 | 10)) {
+                *field = self.et.decode(field, "UTF8");
+            }
+            out.write(cat![fields.join(&b','), "\n"]);
+        }
     }
 
     /// `-ver`, with details if the verbose option was used
@@ -140,6 +168,25 @@ impl Parser<'_> {
             show("Current Dir:", std::env::current_dir());
             show("Exe Name:", std::env::current_exe());
         }
+    }
+}
+
+/// Feature codes of the `GeolocFeature` option.
+struct FeatureFilter {
+    codes: Vec<PStr>,
+    /// The codes start with "-": list only other features.
+    exclude: bool,
+}
+
+impl FeatureFilter {
+    fn new(option: &[u8]) -> FeatureFilter {
+        let (codes, exclude) = option.strip_prefix(b"-").map_or((option, false), |c| (c, true));
+        let codes = codes.split(|&b| b == b',').map(|c| c.trim_ascii().into()).filter(|c: &PStr| !c.is_empty());
+        FeatureFilter { codes: codes.collect(), exclude }
+    }
+
+    fn accept(&self, code: &[u8]) -> bool {
+        self.codes.is_empty() || self.codes.iter().any(|c| c.eq_ignore_ascii_case(code)) != self.exclude
     }
 }
 
