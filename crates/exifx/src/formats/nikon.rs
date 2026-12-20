@@ -519,3 +519,84 @@ fn process_nikon_capture_offsets(et: &mut ExifTool, dir: &mut DirInfo, table: Ta
     }
     success
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pdata;
+
+    // (all expected values are from Perl)
+
+    #[test]
+    fn picture_control_values() {
+        let print = |v: i64, normal: Sv, format: Sv, div: Sv| print_pc(&v.into(), &normal, &format, &div);
+        let u = || Sv::Undef;
+        assert_eq!(
+            [0, 127, -128, -127, 3, -3].map(|v| print(v, u(), u(), u())),
+            ["Normal", "n/a", "Auto", "User", "+3", "-3"]
+        );
+        assert_eq!(print(0, "None".into(), u(), u()), "None");
+        assert_eq!(print(3, u(), "%d".into(), u()), "3");
+        assert_eq!(print(6, "None".into(), "%.2f".into(), 4.into()), "1.50");
+        assert_eq!(print(-7, u(), "%.2f".into(), 4.into()), "-1.75");
+        let raw = |v: &str, div: Sv| print_pc_inv(&v.into(), &div).to_text();
+        assert_eq!(
+            ["Normal", "n/a", "Auto", "User", "+3", "-3", "1.", "AUTO (3)", "+3 "].map(|v| raw(v, u())),
+            ["0", "127", "-128", "-127", "3", "-3", "0", "-128", "0"]
+        );
+        assert_eq!(["1.5", "+0.25"].map(|v| raw(v, 4.into())), ["6", "1"]);
+    }
+
+    #[test]
+    fn strings_are_cleaned_up() {
+        let et = ExifTool::new();
+        for (val, want) in [
+            ("AF AF", "AF Af"),
+            ("NORMAL  ", "Normal"),
+            ("VR-ON", "VR-On"),
+            ("VR-OFF   x", "VR-Off"),
+            ("VR-OFF  \0", "VR-Off"),
+            ("RAW + JPEG", "RAW + Jpeg"),
+            ("AF-C", "AF-C"),
+            ("NEF RAW RAW", "Nef RAW Raw"),
+            ("LS-9000", "LS-9000"),
+            ("AUTO WHITE BALANCE", "Auto White Balance"),
+            ("AE LOCK AF LOCK", "Ae Lock AF Lock"),
+            ("NIKON D70\n", "Nikon D70"),
+        ] {
+            assert_eq!(format_string(&et, &val.into()), want, "{val}");
+        }
+        assert_eq!(format_string(&et, &"x".repeat(100).into()), format!("{}[...]", "x".repeat(55)));
+    }
+
+    #[test]
+    fn lenses_with_changed_ids() {
+        let names = pdata!("Image::ExifTool::Nikon::nikonLensIDs").to_sv();
+        let lens = |id: &str| lens_id_conv(&id.into(), false, &names).map(|n| n.to_text().into_owned());
+        let name = "AF Micro-Nikkor 55mm f/2.8";
+        assert_eq!(lens("06 99 53 53 24 24 06 00").as_deref(), Some(name));
+        for id in ["FF 54 53 53 24 24 06 00", "06 54 53 53 24 24 06 10"] {
+            assert_eq!(lens(id), Some(format!("Unknown ({id}) {name} ?")));
+        }
+        for id in ["FF 99 53 53 24 24 06 00", "06 54 53 53 24 24 06 1", "12 34 56 78 9A BC DE F0"] {
+            assert_eq!(lens(id), None);
+        }
+        // several lenses with the same ID
+        assert_eq!(
+            lens("2F 40 30 44 2C 34 29 02").as_deref(),
+            Some("Tokina AF 235 II (AF 20-35mm f/3.5-4.5) or Tokina AF 193 (AF 19-35mm f/3.5-4.5)")
+        );
+        assert_eq!(lens_id_conv(&name.into(), true, &names), None);
+    }
+
+    #[test]
+    fn serial_number_keys() {
+        let mut et = ExifTool::new();
+        assert_eq!(serial_key(&et, "3001234".into()).to_text(), "3001234");
+        assert_eq!(serial_key(&et, "NO= 30059fcc".into()).to_text(), "96");
+        assert_eq!(serial_key(&et, "".into()).to_text(), "96");
+        assert!(serial_key(&et, Sv::Undef).is_undef());
+        et.set("Model", "NIKON D50");
+        assert_eq!(serial_key(&et, "D50".into()).to_text(), "34");
+    }
+}

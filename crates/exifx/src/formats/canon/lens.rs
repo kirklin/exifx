@@ -270,3 +270,75 @@ fn keep_if_any(lenses: &mut Vec<PStr>, fits: impl Fn(&PStr) -> bool) {
         lenses.retain(fits);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::globals;
+    use crate::pdata;
+
+    /// Name of a lens from its LensType, focal lengths, maximum aperture and LensModel.
+    fn name(id: i64, short: i64, long: i64, max_aperture: f64, model: Sv) -> PStr {
+        let names = LensNames::Table(pdata!("Image::ExifTool::Canon::canonLensTypes"));
+        let lens = Lens {
+            lens_type: id.to_string().into(),
+            short_focal: short as f64,
+            long_focal: long as f64,
+            max_aperture: Some(max_aperture),
+            model: &model,
+        };
+        print_lens_id(&names, &lens)
+    }
+
+    // (all expected values are from Perl)
+
+    #[test]
+    fn lenses_without_model() {
+        for (id, short, long, aperture, want) in [
+            (1, 50, 50, 1.8, "Canon EF 50mm f/1.8"),
+            (1, 70, 70, 2.5, "Canon EF 50mm f/1.8 + 1.4x"),
+            (1, 100, 100, 3.6, "Canon EF 50mm f/1.8 + 2x"),
+            (10, 50, 50, 1.8, "Canon EF 50mm f/2.5 Macro or Sigma 50mm f/2.8 EX"),
+            (10, 50, 50, 2.5, "Canon EF 50mm f/2.5 Macro"),
+            (33, 50, 50, 1.5, "Carl Zeiss Planar T* 50mm f/1.4 ZE"),
+            (33, 99, 99, 9.0, "Unknown (33) 99mm"),
+            (150, 30, 30, 1.4, "Sigma 30mm f/1.4 DC HSM"),
+            (150, 14, 14, 2.8, "Canon EF 14mm f/2.8L USM"),
+            (173, 180, 180, 3.5, "Canon EF 180mm Macro f/3.5L USM or Sigma 180mm EX HSM Macro f/3.5"),
+            (173, 252, 252, 5.0, "Canon EF 180mm Macro f/3.5L USM + 1.4x or Sigma 180mm EX HSM Macro f/3.5 + 1.4x"),
+            (253, 140, 400, 4.0, "Unknown (253) 140-400mm"),
+            (12345, 50, 50, 1.8, "Unknown (12345) 50mm"),
+            (-1, 50, 70, 1.8, "Unknown 50-70mm"),
+            (65535, 0, 0, 0.0, "Unknown"),
+        ] {
+            assert_eq!(name(id, short, long, aperture, "".into()), want, "{id}");
+        }
+    }
+
+    #[test]
+    fn lenses_with_model() {
+        for (id, short, long, aperture, model, want) in [
+            (12345, 50, 50, 1.8, "EF50mm f/1.8", "Canon EF50mm f/1.8"),
+            (-1, 24, 70, 2.8, "RF24-70mm F2.8 L IS USM", "Canon RF24-70mm F2.8 L IS USM"),
+            (61182, 24, 105, 4.0, "RF24-105mm F4 L IS USM", "Canon RF 24-105mm F4L IS USM"),
+            (61182, 50, 50, 1.2, "RF50mm F1.2L USM", "Canon RF 50mm F1.2L USM"),
+            (137, 18, 250, 3.5, "18-250mm", "Sigma 18-250mm f/3.5-6.3 DC OS HSM"),
+            (137, 85, 85, 1.4, "85mm F1.4 DG HSM | Art 016", "Canon EF 85mm f/1.2L USM"),
+            (137, 119, 119, 2.0, "85mm F1.4 DG HSM | Art 016 + RF1.4x", "Canon EF 85mm f/1.2L USM + 1.4x"),
+            (368, 70, 200, 2.8, "70-200mm F2.8 DG OS HSM | Sports 018", "Sigma 70mm f/2.8 DG Macro"),
+        ] {
+            assert_eq!(name(id, short, long, aperture, model.into()), want, "{model}");
+        }
+    }
+
+    #[test]
+    fn user_defined_lenses() {
+        let sigma = "Sigma 50mm f/2.8 EX";
+        globals::with(|g| g.user_lenses = vec![sigma.into()]);
+        assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
+        assert_eq!(name(10, 99, 99, 2.8, "".into()), sigma);
+        globals::with(|g| g.user_lenses.push("Canon EF 50mm f/2.5 Macro".into()));
+        assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
+        assert_eq!(name(10, 50, 50, 2.5, "".into()), "Canon EF 50mm f/2.5 Macro");
+    }
+}

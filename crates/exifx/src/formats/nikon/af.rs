@@ -139,8 +139,46 @@ pub fn print_relative_af_point(pos: &Sv, count: &Sv, sides: [&str; 2]) -> PStr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pdata;
 
     // (all expected values are from Perl)
+
+    #[test]
+    fn points_of_a_lookup() {
+        let points = [pdata!("Nikon.pm/afPoints51"), pdata!("Nikon.pm/afPoints39")].map(|p| p.to_sv());
+        let raw = "01 80 00 00 03 10 07";
+        for (points, names, inverse, other) in [
+            (&points[0], "B1,B2,C1,C4,C6,C8,D1,D11", raw, "01 00 00 00 00 20 00"),
+            (&points[1], "C2,C6,C8,D3", "01 80 00 00 03", "01 10 00 00 00"),
+        ] {
+            assert_eq!(print_af_points(&raw.into(), points), names);
+            assert_eq!(print_af_points_inv(&names.into(), points), inverse);
+            assert_eq!(print_af_points_inv(&"c6,A1,Z9".into(), points), other);
+        }
+        assert_eq!(print_af_points(&"00 00".into(), &points[0]), "(none)");
+    }
+
+    #[test]
+    fn points_of_a_grid() {
+        let name = |n: f64| af_point_name(&n.into(), 15);
+        assert_eq!(
+            [0.0, 14.0, 15.0, 149.0, 7.5, -1.0, 300.0].map(name),
+            ["A1", "A15", "B1", "J15", "A8.5", "A0", "U1"]
+        );
+        assert_eq!(af_point_number(b"B12", 15), Some(26));
+        assert_eq!(af_point_number(b"a1", 21), Some(0));
+        assert_eq!(af_point_number(b"A0", 15), Some(-1));
+        assert_eq!([&b"K1"[..], b"J15x"].map(|n| af_point_number(n, 15)), [None, None]);
+        let print = |v: &str, columns: i64| print_af_points_grid(&v.into(), columns);
+        assert_eq!(print("01 00 80 00", 15), "A1,B9");
+        assert_eq!(print("00 00", 21), "(none)");
+        assert_eq!(print("ff 03", 7), "A1,A2,A3,A4,A5,A6,A7,B1,B2,B3");
+        let raw = |v: &str, size: i64| print_af_points_grid_inv(&v.into(), 15, size);
+        assert_eq!(raw("A1,B8", 4), "01 00 40 00");
+        assert_eq!(raw("(none)", 3), "00 00 00");
+        assert_eq!(raw("A0,A25,A33", 4), "00 00 00 01");
+        assert_eq!(raw("K1,A2", 2), "02 00");
+    }
 
     #[test]
     fn points_relative_to_the_center() {

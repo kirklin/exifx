@@ -905,4 +905,27 @@ mod tests {
         assert_eq!(print(-0.0, -2.5, Sv::Undef), "0.0 - -2.5 mm");
         assert_eq!(print(-0.0, -2.5, 1.5.into()), "-0.0 - -3.8 mm");
     }
+
+    #[test]
+    fn firmware_versions() {
+        let mut et = ExifTool::new();
+        let mut find = |data: &str, lookup: Sv| find_firm_ver(&mut et, &data.into(), &lookup).to_text();
+        assert_eq!(find("abc1.0.4 A3(2.b)\0xyz", Sv::Undef), "1.0.4 A3(2.b) at offset 0x3");
+        assert_eq!(find("11.0.123 A3zz1.1.1 00", Sv::Undef), "11.0.123 A3 at offset 0x0");
+        assert_eq!(find("1.0 A3", Sv::Undef), "");
+        let lookup = |offset: &str| Sv::hash([(offset.into(), Sv::Int(5))].into_iter().collect());
+        assert_eq!(find("abc1.0.4\0A3.17\0xyz", lookup("3")), "1.0.4 A3.17 at offset 0x3");
+        assert_eq!((et.int("CanonFirm"), et.str("CanonFirmVer")), (5, "1.0.4".into()));
+        find_firm_ver(&mut et, &"abc1.0.4\0A3.17\0xyz".into(), &lookup("4"));
+        assert_eq!(et.int("CanonFirm"), 0);
+        assert_eq!(et.raw_value("Warning").to_pstr(), "Unrecognized CameraInfo firmware version");
+    }
+
+    #[test]
+    fn words_are_swapped() {
+        assert_eq!(
+            swap_words(&"1 65536 4294967295 305419896 -1 4294967296".into()),
+            "65536 1 4294967295 1450709556 4294967295 65536"
+        );
+    }
 }
