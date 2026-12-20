@@ -305,7 +305,12 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     let (mut lat, mut lon) = (Sv::from(m.pstr(4)), Sv::from(m.pstr(7)));
     // convert from DDMM.MMMMMM to DD.DDDDDD if necessary
     // (speed wasn't scaled in my 1 sample with this format)
-    if rx!(r"^\d{3}").is_match(&m[4]) {
+    let is_converted = rx!(r"^\d{3}").is_match(&m[4]);
+    if is_converted || fuzzed {
+        // (there are warnings if the coordinates aren't numbers, for example with two decimal points)
+        (lat, lon) = (num::numify_warn(&lat, "division (/)"), num::numify_warn(&lon, "division (/)"));
+    }
+    if is_converted {
         (lat, lon) = (convert_lat_lon(lat.to_num()).into(), convert_lat_lon(lon.to_num()).into());
         speed_scale = Sv::Int(1);
     }
@@ -321,7 +326,11 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
         (lat, lon) = (a.into(), b.into());
     }
     // a final sanity check
-    if lat.to_num() > 90.0 || lon.to_num() > 180.0 {
+    let is_above = |val: &mut Sv, max| {
+        *val = num::numify_warn(val, "numeric gt (>)");
+        val.to_num() > max
+    };
+    if is_above(&mut lat, 90.0) || is_above(&mut lon, 180.0) {
         et.warn("LIGOGPSINFO coordinates out of range");
         return;
     }
@@ -333,7 +342,8 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     };
     et.handle_tag(table, "GPSLatitude", num::mul(&lat, &sign(&m[3], &m[2], b"S")));
     et.handle_tag(table, "GPSLongitude", num::mul(&lon, &sign(&m[6], &m[5], b"W")));
-    et.handle_tag(table, "GPSSpeed", num::mul(&m.pstr(8).into(), &speed_scale));
+    let speed = num::numify_warn(&m.pstr(8).into(), "multiplication (*)");
+    et.handle_tag(table, "GPSSpeed", num::mul(&speed, &speed_scale));
     let mut optional = |tag: &str, re: &Regex| {
         if let Some(m) = re.captures(rec) {
             et.handle_tag(table, tag, m.pstr(1));

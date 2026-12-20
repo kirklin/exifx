@@ -20,6 +20,9 @@ crate::subs! { "Image::ExifTool::Matroska" =>
 /// ID of the SeekHead element.
 const SEEK_HEAD: i64 = 0x14d9b74;
 
+/// Operator in the warnings of Perl.
+const CONCATENATION: &str = "concatenation (.) or string";
+
 /// Size that stands for an unknown one.
 const UNKNOWN_SIZE: Sv = Sv::Num(1e20);
 
@@ -71,16 +74,30 @@ fn handle_struct(et: &mut ExifTool, structs: &[SimpleTag], root: usize) {
 fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Context {
     let tags = table("Matroska::StdTag");
     let get = |name: &str| values.get(name.as_bytes()).cloned().unwrap_or_default();
-    let tag = get("TagName").to_pstr();
+    let tag = get("TagName");
+    // (the original goes on with an undefined value if there is no name)
+    let is_undef = tag.is_undef();
+    let warn = |name: &str, op: &str| {
+        if is_undef {
+            num::warn_undef_var(name, op);
+        }
+    };
+    let tag = tag.to_pstr();
+    warn("$tag", "hash element");
     // create tag if necessary
     let mut info = tags.info(&tag).unwrap_or_else(|| {
         let name = standard_name(&tag);
+        warn("$tag", "lc");
+        warn("$tag", CONCATENATION);
+        warn("$tagID", "hash element");
         et.vprint(0, [b"  [adding ", &tag[..], b" = ", &name, b"]\n"].concat());
         add_tag_to_table(tags, &tag, TagInfo::new(name), false)
     });
     let Context { id: parent_id, name: parent_name, lang, country } = context;
     let (mut id, mut name) = (tag.clone(), info.name());
+    let mut has_id = !is_undef;
     if parent_id.truthy() {
+        warn("$tag", CONCATENATION);
         id = [&parent_id[..], b"/", &tag].concat().into();
         name = [&parent_name[..], b"/", &name].concat().into();
         if !tags.contains(&id) {
@@ -88,6 +105,7 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
             copy.set_name(name.clone());
             et.vprint(0, [b"  [adding ", &id[..], b" = ", &name, b"]\n"].concat());
             info = add_tag_to_table(tags, &id, copy, false);
+            has_id = true;
         }
     }
     // (TagBinary doesn't have a value, because it is extracted as binary data)
@@ -103,12 +121,19 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
         code = [lang, b"-", &country].concat().into();
     }
     if code.truthy() {
+        if !has_id {
+            warn("", CONCATENATION);
+        }
         if let Some(info) = get_lang_info(&info, &code) {
             et.handle_tag(tags, info.id(), val.clone());
         }
     } else {
+        if !parent_id.truthy() {
+            warn("$tagID", "hash element");
+        }
         et.handle_tag(tags, &id, val.clone());
     }
+    warn("$tag", "string eq");
     // COUNTRY is handled as an attribute for contained tags
     if tag == "COUNTRY" {
         return Context { id: parent_id, name: parent_name, lang, country: val.to_pstr() };
@@ -500,6 +525,9 @@ impl Reader<'_> {
                 let append = |n: Sv, b: &u8| num::add(&num::mul(&n, &256.into()), &i64::from(*b).into());
                 let mut val = data.iter().fold(Sv::Int(0), append);
                 let is_date = format == b"date";
+                if data.is_empty() && (is_date || format == b"signed") {
+                    num::warn_undef_var("$vals[0]", "bitwise and (&)");
+                }
                 if (is_date || format == b"signed") && data.first().is_some_and(|b| b & 0x80 != 0) {
                     // interpret negative numbers
                     let over = data.iter().fold(Sv::Int(1), |n, _| num::mul(&n, &256.into()));

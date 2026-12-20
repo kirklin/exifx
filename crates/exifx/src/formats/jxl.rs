@@ -22,7 +22,7 @@ use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::perl::brotli::{bro, unbro, MAX_LEN};
-use crate::perl::{PStr, Sv};
+use crate::perl::{self, num, PStr, Sv};
 use std::fmt;
 use std::ops::Range;
 
@@ -876,6 +876,13 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
     // special case: no need to uncompress if no intermarkers and deleting all metadata
     if writing && is_deleting(et, &["*"]) && counts.intermarkers == 0 {
         return Payload::Ok;
+    }
+    if pos > data.len() {
+        // (the original goes on with an undefined value)
+        perl::warn("substr outside of string\n");
+        num::warn_undef("numeric eq (==)");
+        num::warn_undef("subroutine entry"); // unbro
+        num::warn_undef("numeric ge (>=)");
     }
     let Some(payload) = brotli_uncompress(et, &data.slice(pos.min(data.len())..), Content::Jbrd(payload_len)) else {
         return Payload::Damaged;

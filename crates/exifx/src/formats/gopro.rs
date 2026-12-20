@@ -61,9 +61,13 @@ const DIVISION: &str = "division (/)";
 ///
 /// @perl Image::ExifTool::GoPro::ScaleValues
 fn scale_values(val: &mut Sv, scale: &Sv) {
+    // (a single constant of zero is ignored)
+    if !val.truthy() || !scale.truthy() {
+        return;
+    }
     let numbers = |v: &Sv| split_words(&v.to_pstr()).into_iter().map(Sv::from).collect::<Vec<Sv>>();
     let mut scale = numbers(scale);
-    if !val.truthy() || scale.is_empty() {
+    if scale.is_empty() {
         return;
     }
     let mut scaled = |v: &Sv| -> Option<Sv> {

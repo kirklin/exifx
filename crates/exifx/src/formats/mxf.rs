@@ -15,7 +15,7 @@ use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
 use crate::engine::tag::{SubDir, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::perl::pstr::index;
-use crate::perl::{num, CodeRef, Hv, PStr, Sv};
+use crate::perl::{self, num, CodeRef, Hv, PStr, Sv};
 use crate::{pdata, psprintf, rx};
 use std::collections::{HashMap, HashSet};
 
@@ -143,7 +143,10 @@ fn read_mxf_value(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
         b"VersionType" => return val.iter().map(u8::to_string).collect::<Vec<_>>().join(".").into(),
         b"Timestamp" => return read_timestamp(val).into(),
         // (the lower half of an incomplete value is undefined, which makes the sum a floating point number)
-        b"Position" | b"Length" if len < 8 => return (be32(val, 0) as f64 * 4294967296.0).into(),
+        b"Position" | b"Length" if len < 8 => {
+            num::warn_undef_var("$lo", "addition (+)");
+            return (be32(val, 0) as f64 * 4294967296.0).into();
+        }
         b"Position" | b"Length" => return get64u_sv(val, 0),
         b"Boolean" => return if *val == "\0" { "False" } else { "True" }.into(),
         b"Alt" | b"Lat" | b"Lon" if len == 4 => {
@@ -188,6 +191,10 @@ fn read_timestamp(val: &PStr) -> PStr {
     let fields: Vec<i64> = std::iter::once(be16(val, 0)).chain((2..8).map(|i| get8u(val, i))).collect();
     if val.len() < 8 || fields.iter().zip(limits).any(|(field, limit)| *field > limit) {
         return format!("Invalid (0x{})", hex(val)).into();
+    }
+    // (the original has the bytes after the time in the same list)
+    if val.len() > 8 {
+        perl::warn("Redundant argument in sprintf\n");
     }
     let (f, milliseconds) = (&fields, fields[6] * 4);
     psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d.%.3d", f[0], f[1], f[2], f[3], f[4], f[5], milliseconds)

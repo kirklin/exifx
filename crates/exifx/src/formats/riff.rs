@@ -602,8 +602,13 @@ impl Reader {
         let mut tag = head.slice(..4);
         let mut len = i128::from(le32(&head, 4));
         // tweak WEBP type if this is an extended WebP
-        if tag == b"VP8X" && self.file_type.str_eq("WEBP") {
-            et.override_file_type("Extended WEBP", None, Some("webp"));
+        if tag == b"VP8X" {
+            if self.file_type.is_undef() {
+                num::warn_undef_var("$type", "string eq");
+            }
+            if self.file_type.str_eq("WEBP") {
+                et.override_file_type("Extended WEBP", None, Some("webp"));
+            }
         }
         // special case: construct new tag name from specific LIST type
         if tag == b"LIST" {

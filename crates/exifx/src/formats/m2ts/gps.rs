@@ -22,7 +22,12 @@ fn found(et: &mut ExifTool, tag: &str, val: impl Into<Sv>) {
 
 /// Give a coordinate the sign of its hemisphere.
 fn with_sign(val: impl Into<Sv>, is_negative: bool) -> Sv {
-    num::mul(&val.into(), &if is_negative { -1 } else { 1 }.into())
+    times(val, if is_negative { -1 } else { 1 })
+}
+
+/// Multiply a number from the text of a record.
+fn times(val: impl Into<Sv>, factor: impl Into<Sv>) -> Sv {
+    num::mul(&num::numify_warn(&val.into(), "multiplication (*)"), &factor.into())
 }
 
 /// Join numbers with spaces.
@@ -186,7 +191,7 @@ fn parse_gpsinfo(et: &mut ExifTool, data: &PStr) {
             last_time = Some(time.clone());
             et.next_doc();
             // (untested, and probably doesn't work for S/W hemispheres)
-            let [lat, lon] = [lat, lon].map(|v| convert_lat_lon(Sv::from(v.clone()).to_num()));
+            let [lat, lon] = [lat, lon].map(|v| convert_lat_lon(num::numify_warn(&v.into(), "division (/)").to_num()));
             // field 1 - flags? values: '0x0001','0x0004','0x0008','0x0010'
             found(et, "GPSDateTime", time.split(|b| *b == b'.').collect::<Vec<_>>().join(&b':'));
             found(et, "GPSLatitude", lat);
@@ -232,7 +237,7 @@ fn parse_encrypted_nmea(et: &mut ExifTool, data: &PStr) {
         let time = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", year, month, day, time[0], time[1], time[2]);
         found(et, "GPSDateTime", time);
         if m.get(11).is_some_and(|v| !v.is_empty()) {
-            found(et, "GPSSpeed", num::mul(&m.pstr(11).into(), &KNOTS_TO_KPH.into()));
+            found(et, "GPSSpeed", times(m.pstr(11), KNOTS_TO_KPH));
         }
         if m.get(12).is_some_and(|v| !v.is_empty()) {
             found(et, "GPSTrack", m.pstr(12));

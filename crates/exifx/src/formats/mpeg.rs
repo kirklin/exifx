@@ -7,7 +7,7 @@ use crate::engine::table::{table, Table};
 use crate::engine::tag::TagId;
 use crate::engine::ExifTool;
 use crate::perl::pstr::index;
-use crate::perl::PStr;
+use crate::perl::{num, PStr};
 use crate::rx;
 
 crate::subs! { "Image::ExifTool::MPEG" =>
@@ -23,7 +23,10 @@ fn process_frame_header(et: &mut ExifTool, table: Table, words: &[i64]) {
     for id in ids {
         let Some((first, last)) = bit_range(&id) else { continue };
         let i = first / 32;
-        let word = words.get(i as usize).copied().unwrap_or(0);
+        let word = words.get(i as usize).copied().unwrap_or_else(|| {
+            num::warn_undef_var("$word", "right bitshift (>>)");
+            0
+        });
         let mask = (0..=last - first).fold(0, |m, bit| m | 1 << bit);
         let val = (word >> (31 + 32 * i - last)) & mask;
         et.handle_tag(table, &id, val);
@@ -107,8 +110,7 @@ fn read_vbr_header(et: &mut ExifTool, data: &PStr, start: i64) -> Option<()> {
     let is_vbr = !head.starts_with(b"Info"); // Info frame is not VBR (ref 5)
     let flags = be32(&head, 4);
     pos += 8;
-    // (an undefined scale counts as 0)
-    let mut scale = 0;
+    let mut scale = None;
     let fields = [
         (0x01, 1, 4),   // VBRFrames
         (0x02, 2, 4),   // VBRBytes
@@ -124,7 +126,7 @@ fn read_vbr_header(et: &mut ExifTool, data: &PStr, start: i64) -> Option<()> {
         }
         let val = be32(data, pos);
         if id == 3 {
-            scale = val;
+            scale = Some(val);
         }
         if is_vbr && id != 0 {
             et.handle_tag(xing, id, val);
@@ -146,6 +148,11 @@ fn read_vbr_header(et: &mut ExifTool, data: &PStr, start: i64) -> Option<()> {
     let encoder = data.substr(pos, 9);
     if encoder.as_bytes() >= b"LAME3.90".as_slice() {
         et.handle_tag(xing, 4, encoder);
+        let scale = scale.unwrap_or_else(|| {
+            num::warn_undef_var("$vbrScale", "numeric le (<=)");
+            num::warn_undef_var("$vbrScale", "subtraction (-)");
+            0
+        });
         if scale <= 100 {
             et.handle_tag(xing, 5, (100 - scale) / 10);
             et.handle_tag(xing, 6, (100 - scale) % 10);
@@ -185,7 +192,8 @@ fn process_mpeg_video(et: &mut ExifTool, data: &PStr) -> bool {
     if data.len() < 4 {
         return false;
     }
-    let (w1, w2) = (be32(data, 0), be32(data, 4));
+    let words = [be32(data, 0), be32(data, 4)];
+    let w1 = words[0];
     // validate as much as possible
     let (aspect, rate) = (w1 >> 4 & 0x0f, w1 & 0x0f);
     // aspect ratio: 0000 is forbidden, 1111 is reserved; frame rate must be 1-8
@@ -196,7 +204,8 @@ fn process_mpeg_video(et: &mut ExifTool, data: &PStr) -> bool {
     if !et.flag("FileType") {
         et.set_file_type_to(Some("MPEG"), None, None);
     }
-    process_frame_header(et, table("MPEG::Video"), &[w1, w2]);
+    // (the second word is undefined if there isn't enough data)
+    process_frame_header(et, table("MPEG::Video"), if data.len() < 8 { &words[..1] } else { &words });
     true
 }
 

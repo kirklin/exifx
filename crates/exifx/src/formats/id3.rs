@@ -92,6 +92,9 @@ fn convert_time_stamp(val: &PStr) -> PStr {
         min += 1;
         if min >= 60 {
             min -= 60;
+            if h.truthy() {
+                num::numify_warn(&h, "preincrement (++)");
+            }
             h = num::inc(&h); // (this removes the colon)
         }
     }
@@ -662,6 +665,9 @@ fn user_text(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded 
 
 /// Decode a user-defined URL: one encoded string and one Latin string separated by a null.
 fn user_url(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded {
+    if val.is_empty() {
+        num::warn_undef_var("$enc", "numeric eq (==)");
+    }
     let enc = get8u(val, 0);
     let rest = val.slice(1..);
     // (the encoding byte is kept as part of the description)
@@ -818,7 +824,14 @@ fn read_id3v2(et: &mut ExifTool, raf: &Raf, data_pos: i64) -> Option<Block> {
             et.warn("Bad ID3 extended header");
             return None;
         }
-        let len = if buff.len() >= 4 { un_sync_safe(be32(&buff, 0)).unwrap_or(0) } else { 0 };
+        if buff.len() < 4 {
+            num::warn_undef_var("$val", "bitwise and (&)");
+        }
+        // (the original goes on with an undefined value if it isn't valid)
+        let len = un_sync_safe(be32(&buff, 0)).unwrap_or_else(|| {
+            ["numeric gt (>)", "substr", "addition (+)"].iter().for_each(|op| num::warn_undef_var("$len", op));
+            0
+        });
         if len > buff.len() as i64 {
             et.warn("Truncated ID3 extended header");
             return None;
@@ -880,7 +893,7 @@ fn read_lyrics3(et: &mut ExifTool, raf: &Raf, trailer_size: i64) {
     let Some(m) = rx!(r"^(.{6})LYRICS(END|200)$").captures(&buff) else { return };
     // Lyrics3 version ('END' for version 1)
     let v1 = &m[2] == b"END";
-    let max_len = if v1 { 5100.0 } else { Sv::Str(m.pstr(1)).to_num() + 15.0 };
+    let max_len = if v1 { 5100.0 } else { num::numify_warn(&m.pstr(1).into(), "addition (+)").to_num() + 15.0 };
     let num = max_len.min(raf.tell() as f64);
     let len = num as i64;
     let data = if num.fract() == 0.0 && raf.seek(-len, 1) { raf.read_exact(len) } else { None };

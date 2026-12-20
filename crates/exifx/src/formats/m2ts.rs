@@ -16,7 +16,7 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{require, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::num::fmt_num;
+use crate::perl::num::{fmt_num, warn_undef_var};
 use crate::perl::sprintf::sprintf;
 use crate::perl::PStr;
 use crate::{outf, pdata, rx};
@@ -526,6 +526,9 @@ impl Parser<'_> {
         // must interpret pointer field if payload_unit_start_indicator is set
         let data = if is_start {
             // skip to start of section
+            if pos >= self.buff.len() as i64 {
+                warn_undef_var("$pointer_field", "addition (+)");
+            }
             pos += 1 + get8u(&self.buff, pos);
             if pos >= self.end {
                 self.et.warn("Bad pointer field");
