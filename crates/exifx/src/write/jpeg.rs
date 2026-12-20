@@ -6,8 +6,8 @@ use crate::engine::dirinfo::DirInfo;
 use crate::engine::ExifTool;
 
 impl ExifTool {
-    /// `$self->WriteJPEG($dirInfo)`: rewrite a JPEG file, given its `raf` and `out_file`.
-    /// Returns 0 if this isn't a valid JPEG file, and -1 if there was a write error.
+    /// `$self->WriteJPEG($dirInfo)`: rewrite a JPEG file, or create an EXV file. Returns 1 if it
+    /// was written, 0 if this isn't a valid JPEG file, and -1 if there was a write error.
     ///
     /// @perl Image::ExifTool::WriteJPEG
     pub fn write_jpeg(&mut self, dir: &mut DirInfo) -> i64 {

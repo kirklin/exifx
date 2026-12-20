@@ -427,10 +427,11 @@ impl ExifTool {
         let Some((format, count)) = split_count(&format) else {
             return check_value(val, &format.to_text(), None);
         };
+        let format = String::from_utf8_lossy(format);
         // can't evaluate a count that depends on $size now because we don't know the size yet
         // (-1 = any count allowed)
-        let any = rx!(r"\$size").is_match(&count);
-        check_value(val, &format.to_text(), Some(if any { -1 } else { num::to_iv(&num::parse_num(&count)) }))
+        let any = rx!(r"\$size").is_match(count);
+        check_value(val, &format, Some(if any { -1 } else { num::to_iv(&num::parse_num(count)) }))
     }
 
     /// `$self->CheckImage(\$val)`: error message if a value isn't a JPEG image (or empty).

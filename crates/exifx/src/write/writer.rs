@@ -3,7 +3,6 @@
 
 use super::fixup::FixupRef;
 use super::new_value::NvRef;
-use crate::engine::binary::{byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::extract::Source;
 use crate::engine::info::Info;
@@ -299,42 +298,6 @@ impl ExifTool {
     pub fn write_directory_with(&mut self, dir: &mut DirInfo, table: Table, proc: Option<&CodeRef>) -> Option<PStr> {
         let _ = (dir, table, proc);
         None // TODO(port)
-    }
-
-    /// `$self->SetPreferredByteOrder($default)`: set the byte order for new information, and
-    /// return it.
-    ///
-    /// @perl Image::ExifTool::SetPreferredByteOrder
-    pub fn set_preferred_byte_order(&mut self, default: Option<Order>) -> Order {
-        let _ = default;
-        byte_order() // TODO(port)
-    }
-
-    /// `$self->IsRawType()`: 1 if the file being written is a RAW image, 2 for CR3 files, 0
-    /// for others.
-    ///
-    /// @perl Image::ExifTool::IsRawType
-    pub fn is_raw_type(&self) -> i64 {
-        0 // TODO(port)
-    }
-
-    /// `$self->WriteTrailerBuffer($trailInfo, $outfile)`: write the trailers which
-    /// `process_trailers` has collected. False if there was a write error.
-    ///
-    /// @perl Image::ExifTool::WriteTrailerBuffer
-    pub fn write_trailer_buffer(&mut self, trailer: &DirInfo, out: &OutFile) -> bool {
-        let _ = (trailer, out);
-        true // TODO(port)
-    }
-
-    /// `$self->AddNewTrailers($trailPt, @types)`: add trailers that are written as a block to
-    /// some data ("CanonVRD", "CanonDR4"; all if no types are given). `None` if there is
-    /// nothing to write.
-    ///
-    /// @perl Image::ExifTool::AddNewTrailers
-    pub fn add_new_trailers(&mut self, data: Option<PStr>, types: &[&str]) -> Option<PStr> {
-        let _ = types;
-        data // TODO(port)
     }
 }
 

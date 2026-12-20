@@ -5,6 +5,7 @@
 //! file for each format. Functions that write a format whose Perl code is in the
 //! same file as the reader are in [`crate::formats`].
 
+pub mod binary;
 pub mod canon_raw;
 pub mod exif;
 pub mod files;
@@ -22,12 +23,15 @@ pub mod quicktime;
 pub mod riff;
 pub mod shift;
 pub mod state;
+pub mod tiff;
+pub mod trailers;
 pub mod values;
 pub mod writer;
 pub mod xmp;
 
 /// Functions that can be called by their Perl name.
 pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
+    binary::SUBS,
     canon_raw::SUBS,
     exif::SUBS,
     iptc::SUBS,
@@ -38,6 +42,7 @@ pub(crate) const SUBS: &[&[crate::engine::registry::SubDef]] = &[
     quicktime::SUBS,
     riff::SUBS,
     shift::SUBS,
+    tiff::SUBS,
     values::SUBS,
     writer::SUBS,
     xmp::SUBS,
