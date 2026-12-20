@@ -8,7 +8,7 @@ use crate::engine::table::{self, add_tag_to_table, capitalize_words, make_tag_na
 use crate::engine::tag::TagInfo;
 use crate::engine::value::ordered_keys;
 use crate::engine::ExifTool;
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 use crate::{rx, taginfo};
 
 crate::subs! { "Image::ExifTool::JSON" =>
@@ -78,6 +78,7 @@ pub fn process_tag(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv) {
 }
 
 fn process_value(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv, flags: Flags) {
+    let _call = perl::enter("Image::ExifTool::JSON::ProcessTag");
     if val.is_hash() {
         if et.options.struct_.truthy() {
             found_tag(et, table, tag, val, Flags { is_struct: true, ..flags });

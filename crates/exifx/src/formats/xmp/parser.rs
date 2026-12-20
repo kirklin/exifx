@@ -5,6 +5,7 @@
 //! kept in a list, so that thousands of nested elements in a damaged file don't use up the stack.
 
 use super::*;
+use crate::perl;
 use crate::write::xmp::capture_xmp;
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -38,6 +39,7 @@ struct Level {
     is_done: bool,
     /// The element whose contents are parsed at the next level.
     element: Element,
+    _call: perl::Call,
 }
 
 /// An element that contains the value of a property, or other elements.
@@ -134,6 +136,7 @@ impl Level {
             error: None,
             is_done: false,
             element: Element::default(),
+            _call: perl::enter("Image::ExifTool::XMP::ParseXMPElement"),
         }
     }
 

@@ -8,7 +8,7 @@ use crate::engine::charset::{self, fix_utf8, is_utf8, TextOrder};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::html::escape_html;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
-use crate::perl::{PStr, Sv};
+use crate::perl::{self, PStr, Sv};
 use indexmap::IndexMap;
 
 /// Is this a control character that is invalid in XML?
@@ -69,6 +69,7 @@ impl Command {
     ///
     /// @perl main::FormatXML
     fn format_xml(&self, val: &Sv, indent: &str, group: &[u8]) -> Vec<u8> {
+        let _call = perl::enter("main::FormatXML");
         match val {
             Sv::Array(list) => {
                 // convert list into an rdf:Bag
@@ -114,6 +115,7 @@ impl Command {
 ///
 /// @perl main::AddGroups
 fn add_groups(val: &Sv, group: &PStr, groups: &mut IndexMap<PStr, PStr>) {
+    let _call = perl::enter("main::AddGroups");
     match val {
         Sv::Hash(h) => {
             let h = h.borrow();
@@ -123,10 +125,12 @@ fn add_groups(val: &Sv, group: &PStr, groups: &mut IndexMap<PStr, PStr>) {
                 if let Some(i) = key.iter().position(|&b| b == b':').filter(|_| *group != "JSON") {
                     groups.entry(key.slice(..i)).or_insert_with(|| group.clone());
                 }
-                add_groups(&h[key], group, groups);
+                if h[key].is_ref() {
+                    add_groups(&h[key], group, groups);
+                }
             }
         }
-        Sv::Array(list) => list.borrow().iter().for_each(|v| add_groups(v, group, groups)),
+        Sv::Array(list) => list.borrow().iter().filter(|v| v.is_ref()).for_each(|v| add_groups(v, group, groups)),
         _ => {}
     }
 }

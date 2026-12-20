@@ -52,6 +52,8 @@ thread_local! {
     static CATCHING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static DIED: std::cell::RefCell<Option<PStr>> = const { std::cell::RefCell::new(None) };
     static COLLECTED: std::cell::RefCell<Option<Vec<PStr>>> = const { std::cell::RefCell::new(None) };
+    /// Names of recursive subroutines, and how many calls of them are active.
+    static CALLS: std::cell::RefCell<Vec<(&'static str, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// `die` in a function that is called from an expression by its Perl name. The function
@@ -91,6 +93,39 @@ pub fn print_warning(msg: &[u8]) {
     // (Perl adds the position in the script and a line break if there is none)
     let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
     let _ = std::io::stderr().write_all(&[msg, end].concat());
+}
+
+/// A call of a recursive subroutine, which is active until this is dropped.
+pub struct Call(&'static str);
+
+/// Count the active calls of a recursive subroutine, given its Perl name. Perl warns about the
+/// 100th, and like all warnings this has an effect on the conditions for `-if`.
+#[must_use]
+pub fn enter(name: &'static str) -> Call {
+    let count = CALLS.with_borrow_mut(|calls| {
+        let i = calls.iter().position(|c| c.0 == name).unwrap_or_else(|| {
+            calls.push((name, 0));
+            calls.len() - 1
+        });
+        calls.get_mut(i).map_or(0, |c| {
+            c.1 += 1;
+            c.1
+        })
+    });
+    if count == 100 && symtab::warnings_enabled() {
+        warn(format!("Deep recursion on subroutine \"{name}\"\n"));
+    }
+    Call(name)
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        CALLS.with_borrow_mut(|calls| {
+            if let Some(c) = calls.iter_mut().find(|c| c.0 == self.0) {
+                c.1 -= 1;
+            }
+        });
+    }
 }
 
 /// Run something with warnings saved for [`get_warning`](crate::engine::globals::get_warning)

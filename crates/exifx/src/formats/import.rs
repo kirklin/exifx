@@ -8,7 +8,7 @@ use super::xmp::decode_base64;
 use crate::engine::charset::{recompose, TextOrder};
 use crate::engine::raf::Raf;
 use crate::engine::table::require;
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 use crate::rx;
 use std::cell::RefCell;
 
@@ -273,6 +273,7 @@ impl Json<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        let _call = perl::enter("Image::ExifTool::Import::ReadJSONObject");
         let mut pos = Some(self.pos.unwrap_or(0));
         self.pos = pos;
         let (mut read_more, mut did_bom) = (false, false);

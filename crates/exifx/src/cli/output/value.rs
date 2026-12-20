@@ -9,7 +9,7 @@ use crate::engine::charset::is_utf8;
 use crate::engine::ExifTool;
 use crate::formats::xmp::encode_base64;
 use crate::perl::num::warn_undef;
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 
 /// Is this string true in Perl?
 pub fn is_true(s: &[u8]) -> bool {
@@ -26,6 +26,7 @@ pub fn join(sep: &[u8], list: &[Sv]) -> PStr {
 ///
 /// @perl main::ConvertBinary
 pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
+    let _call = perl::enter("main::ConvertBinary");
     Some(match val {
         Sv::Hash(h) => {
             let mut out = Hv::new();

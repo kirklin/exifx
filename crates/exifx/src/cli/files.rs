@@ -10,7 +10,7 @@ use crate::engine::files::{path, path_bytes, split_file_name, Mode};
 use crate::engine::filetype::{can_write, get_file_type};
 use crate::engine::out::OutFile;
 use crate::engine::{table, ExifTool};
-use crate::perl::{PStr, Sv};
+use crate::perl::{self, PStr, Sv};
 use std::io::Read;
 
 /// What happened to a file, for the lists of the `-efile` option.
@@ -138,6 +138,7 @@ impl Command {
     ///
     /// @perl main::ScanDir
     fn scan_dir(&mut self, et: &mut ExifTool, dir: &PStr, mut list: Option<&mut Vec<PStr>>) {
+        let _call = perl::enter("main::ScanDir");
         let charset = et.option("CharsetFileName");
         let mut dir = dir.clone();
         // recode as UTF-8 if necessary

@@ -7,7 +7,7 @@ use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 
 /// Delimiters of the two formats.
 struct Syntax {
@@ -98,6 +98,7 @@ impl Command {
     ///
     /// @perl main::FormatJSON
     fn format_json(&self, out: &mut Vec<u8>, val: &Sv, indent: &str, quote: Quoting) {
+        let _call = perl::enter("main::FormatJSON");
         let s = self.json_syntax();
         match val {
             Sv::Array(list) => {

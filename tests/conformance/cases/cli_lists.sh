@@ -86,3 +86,10 @@ exiftool -listx -w -xmp-dc:all | head -40
 exiftool -listx -composite:all | cksum
 exiftool -listx -canon:all | cksum
 exiftool -listx -nosuch:all; echo $?
+
+### deeply-nested-directories
+# (Perl warns about the 100th nested call of a subroutine)
+d=a; for i in 1 2 3 4 5 6 7 8 9 10 11; do d=$d/b/b/b/b/b/b/b/b/b/b; done
+mkdir -p $d; echo x > $d/x.txt; echo y > a/y.txt
+exiftool -r -s3 -filename a
+exiftool -r -s3 -filename a/b/b/b/b/b/b/b/b/b/b/b/b

@@ -13,7 +13,7 @@ use crate::engine::table::{require, Table};
 use crate::engine::verbose::{hex_dump, DumpOpts};
 use crate::engine::ExifTool;
 use crate::pdata;
-use crate::perl::{num, Hv, PStr, Sv};
+use crate::perl::{self, num, Hv, PStr, Sv};
 
 crate::subs! { "Image::ExifTool::CBOR" =>
     Process ProcessCBOR = process_cbor;
@@ -27,6 +27,9 @@ struct State {
     /// `cbor_datapos`: position of the data in the file.
     data_pos: i64,
 }
+
+/// Name of the operator in the warnings for undefined values.
+const CONCAT: &str = "concatenation (.) or string";
 
 /// Lists can't be nested deeper than this.
 const MAX_DEPTH: usize = 1000;
@@ -69,6 +72,7 @@ impl Reader<'_> {
             return Err("Too many nested CBOR values".into());
         }
         self.depth += 1;
+        let _call = perl::enter("Image::ExifTool::CBOR::ReadCBORValue");
         let val = self.read_value(et, pos);
         self.depth -= 1;
         val
@@ -127,7 +131,7 @@ impl Reader<'_> {
                 if count < 0.0 {
                     return self.read_chunks(et, pos); // (should not happen in C2PA)
                 }
-                let text = PStr::from(crate::perl::pstr::substr(self.data, pos, count as i64));
+                let text = PStr::from(perl::pstr::substr(self.data, pos, count as i64));
                 pos += count as i64;
                 if kind == 2 {
                     show(et, format!("byte: <binary data {} bytes>", text.len()).as_bytes());
@@ -170,7 +174,7 @@ impl Reader<'_> {
                 let val;
                 (val, pos) = self.read(et, pos)?;
                 dump_start = pos;
-                val.map_or(Sv::Undef, |v| convert_tagged(num.to_int(), v))
+                convert_tagged(num.to_int(), val.unwrap_or_default())
             }
             _ => {
                 let val = simple_value(self.data, info, &num, pos)?;
@@ -252,6 +256,12 @@ fn convert_tagged(tag: i64, mut val: Sv) -> Sv {
         // date/time string
         0 if !val.is_ref() => {
             require("Image::ExifTool::XMP");
+            if val.is_undef() {
+                // (the end of a list instead of a value)
+                num::warn_undef_var("$val", "pattern match (m//)");
+                num::warn_undef_var("$val", "pattern match (m//)");
+                return val;
+            }
             convert_xmp_date(&val.to_pstr(), false).0.into()
         }
         // epoch-based date/time
@@ -291,6 +301,10 @@ fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>
         25 => {
             let num = num.to_int();
             let (exp, mant) = (num >> 10 & 0x1f, num & 0x3ff);
+            if exp != 0 {
+                // (ExifTool calls the function "exp" here instead of using the variable)
+                num::warn_undef_var("$_", "exp");
+            }
             let val = match exp {
                 0 => num::pow(&mant.into(), &Sv::Int(-24)),
                 _ => num::pow(&(mant + 1024).into(), &(exp - 25).into()),
@@ -306,7 +320,10 @@ fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>
         31 => return Ok(None), // "break" = end of indefinite array/hash (not used in C2PA)
         _ => match pdata!("CBOR.pm/cborType7").lookup_int(info) {
             Some(n) => n.to_sv(),
-            None => "Unknown ()".into(),
+            None => {
+                num::warn_undef_var("$val", CONCAT);
+                "Unknown ()".into()
+            }
         },
     }))
 }
@@ -347,6 +364,10 @@ fn process_cbor(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             et.vprint(1, format!("{} <CBOR end>\n", et.indent));
             break; // (treat as padding)
         } else {
+            if val.is_undef() {
+                num::warn_undef_var("$val", "string eq");
+                num::warn_undef_var("$val", CONCAT);
+            }
             et.vprint(1, [et.indent.as_bytes(), b" Unknown value: ", &val.to_pstr(), b"\n"].concat());
         }
     }

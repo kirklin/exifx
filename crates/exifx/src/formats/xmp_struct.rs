@@ -14,7 +14,7 @@ use crate::engine::table::{add_tag_to_table, require};
 use crate::engine::tag::{Groups, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::{addr, ExifTool, FxIndexMap};
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -698,6 +698,7 @@ pub fn convert_struct(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueTyp
 
 /// `parent` is the ID of the flattened tag for the structure.
 fn convert_fields(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueType, parent: Option<&PStr>) -> Sv {
+    let _call = perl::enter("Image::ExifTool::XMP::ConvertStruct");
     match value {
         Sv::Hash(h) => {
             let h = h.borrow().clone();

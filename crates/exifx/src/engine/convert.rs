@@ -49,7 +49,11 @@ fn number_len(s: &[u8], point: u8) -> usize {
 pub fn is_float(val: &mut Sv) -> bool {
     match val {
         Sv::Int(_) | Sv::Uint(_) => return true,
-        Sv::Undef => warn_undef_var("$_[0]", "pattern match (m//)"),
+        Sv::Undef => {
+            // (once for each of the two patterns)
+            warn_undef_var("$_[0]", "pattern match (m//)");
+            warn_undef_var("$_[0]", "pattern match (m//)");
+        }
         _ => {}
     }
     let text = val.to_pstr();

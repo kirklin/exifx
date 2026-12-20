@@ -15,7 +15,7 @@ use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, r
 use crate::engine::tag::{same_tag, TagRef};
 use crate::engine::{addr, ExifTool};
 use crate::perl::zlib::raw_inflate;
-use crate::perl::{Hv, PStr, Sv};
+use crate::perl::{self, Hv, PStr, Sv};
 use crate::{groups, pdata, taginfo};
 
 crate::subs! { "Image::ExifTool::PLIST" =>
@@ -188,6 +188,7 @@ impl Objects {
             return None;
         }
         self.depth += 1;
+        let _call = perl::enter("Image::ExifTool::PLIST::ExtractObject");
         let val = self.extract_value(et, parent);
         self.depth -= 1;
         val
