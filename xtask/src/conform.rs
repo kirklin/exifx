@@ -12,8 +12,6 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
@@ -23,24 +21,30 @@ Usage: cargo xtask conform [OPTIONS]
   -f, --file TEXT      only files (or cases) whose name contains this (may be repeated)
   -c, --cases          run the cases instead of the option sets
       --all            run both
+  -x, --extra          read the files made by `cargo xtask synth` instead of the images,
+                       with a few option sets unless others are given
       --show [N]       show the first N lines that differ for each failure (default 10)
       --save FILE      save the list of tests that pass (only those that have some output)
       --baseline FILE  fail if a test in this list doesn't pass any more, instead of on any failure
       --bin FILE       program to test (built from the workspace by default)
       --release        test the release build
   -j, --jobs N         number of tests to run at the same time (default: EXIFX_JOBS,
-                       or the number of processors)
+                       or two thirds of the number of processors)
       --list           list the option sets and cases
       --refresh        run ExifTool again for the selected tests
 
 The corpus and the results of ExifTool are kept in the directory given by the environment
 variable EXIFX_CONFORM, or in target/conform.";
 
+/// Option sets for generated files. There are too many files to use all.
+const EXTRA_SETS: [&str; 3] = ["unknown2", "numeric", "verbose3"];
+
 struct Opts {
     sets: Vec<String>,
     files: Vec<String>,
     run_sets: bool,
     run_cases: bool,
+    extra: bool,
     show: usize,
     save: Option<PathBuf>,
     baseline: Option<PathBuf>,
@@ -95,9 +99,7 @@ pub fn main(args: &[String]) -> bool {
         eprintln!("{USAGE}");
         return false;
     };
-    let work = std::env::var_os("EXIFX_CONFORM").map_or_else(|| util::root().join("target/conform"), PathBuf::from);
-    let _ = std::fs::create_dir_all(&work);
-    let work = work.canonicalize().unwrap_or(work);
+    let work = util::work_dir();
     let up = util::exiftool_dir();
     let corpus = work.join("corpus");
     prepare(&up, &corpus);
@@ -114,38 +116,28 @@ pub fn main(args: &[String]) -> bool {
     }
     let bin = match &o.bin {
         Some(b) => b.canonicalize().unwrap_or_else(|_| b.clone()),
-        None => match build(o.release) {
+        None => match util::build(None, o.release) {
             Some(b) => b,
             None => return false,
         },
     };
     let reference = program(&work.join("bin-perl"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
-    let tested = program(&work.join(format!("bin-{:x}", hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(Vec::new());
+    let tested = program(&work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
     let started = Instant::now();
-    std::thread::scope(|s| {
-        for w in 0..o.jobs {
-            let (tests, next, results, work, corpus, o, reference, tested) =
-                (&tests, &next, &results, &work, &corpus, &o, &reference, &tested);
-            s.spawn(move || {
-                let tmp = std::env::temp_dir().join(format!("exifx-conform-{}-{w}", std::process::id()));
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(t) = tests.get(i) else { break };
-                    let cache = work.join("cache").join(&t.group).join(t.name.replace('/', "%"));
-                    let want = expected(t, &cache, reference, corpus, &tmp, o.refresh);
-                    let got = run(t, tested, corpus, &tmp);
-                    let ok = want == got;
-                    let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
-                    results.lock().unwrap().push(Outcomes { test: i, ok, msg, silent: want.is_silent() });
-                }
-                let _ = std::fs::remove_dir_all(&tmp);
-            });
-        }
+    let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
+    let version = util::exiftool_version();
+    let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    let results = util::parallel(tests.len(), o.jobs, |i, worker| {
+        let t = &tests[i];
+        let tmp = tmp.join(worker.to_string());
+        let cache = cache.join(&t.group).join(t.name.replace('/', "%"));
+        let want = expected(t, &cache, &reference, &corpus, &tmp, o.refresh);
+        let got = run(t, &tested, &corpus, &tmp);
+        let ok = want == got;
+        let msg = if ok || o.show == 0 { String::new() } else { difference(&want, &got, o.show) };
+        Outcomes { test: i, ok, msg, silent: want.is_silent() }
     });
-    let mut results = results.into_inner().unwrap();
-    results.sort_by_key(|r| r.test);
+    let _ = std::fs::remove_dir_all(&tmp);
     report(&o, &tests, &results, started.elapsed())
 }
 
@@ -155,6 +147,7 @@ fn parse(args: &[String]) -> Option<Opts> {
         files: Vec::new(),
         run_sets: true,
         run_cases: false,
+        extra: false,
         show: 0,
         save: None,
         baseline: None,
@@ -171,6 +164,7 @@ fn parse(args: &[String]) -> Option<Opts> {
             "-f" | "--file" => o.files.push(it.next()?.clone()),
             "-c" | "--cases" => (o.run_sets, o.run_cases) = (false, true),
             "--all" => (o.run_sets, o.run_cases) = (true, true),
+            "-x" | "--extra" => o.extra = true,
             "--show" => {
                 o.show = 10;
                 if let Some(n) = it.peek().and_then(|n| n.parse().ok()) {
@@ -188,25 +182,10 @@ fn parse(args: &[String]) -> Option<Opts> {
             _ => return None,
         }
     }
+    if o.extra && o.sets.is_empty() {
+        o.sets = EXTRA_SETS.map(String::from).to_vec();
+    }
     Some(o)
-}
-
-/// Build the program to test.
-fn build(release: bool) -> Option<PathBuf> {
-    let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    c.current_dir(util::root()).args(["build", "--quiet", "--package", "exifx", "--message-format", "json-render-diagnostics"]);
-    if release {
-        c.arg("--release");
-    }
-    let out = c.stderr(Stdio::inherit()).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    // the path of the program is in the last message that has one
-    let text = String::from_utf8_lossy(&out.stdout);
-    let key = "\"executable\":\"";
-    let p = text.lines().filter_map(|l| l.split_once(key)).filter_map(|(_, r)| r.split_once('"')).next_back()?.0;
-    Some(PathBuf::from(p))
 }
 
 /// Directory with an `exiftool` command that runs the given program.
@@ -228,28 +207,27 @@ fn prepare(up: &Path, corpus: &Path) {
         return;
     }
     println!("Preparing the corpus in {}", corpus.display());
-    let epoch = std::time::UNIX_EPOCH;
+    // (others may be doing the same, so rename the directory when it is complete)
+    let tmp = corpus.with_file_name(format!(".corpus-{}", std::process::id()));
+    let mut ok = true;
     for (from, to) in [("t/images", "images"), ("config_files", "config_files"), ("fmt_files", "fmt_files"), ("arg_files", "arg_files"), ("t", "t")] {
         for f in util::files_below(&up.join(from)) {
             let Ok(rel) = f.strip_prefix(up.join(from)) else { continue };
             if from == "t" && rel.starts_with("images") {
                 continue;
             }
-            let dst = corpus.join(to).join(rel);
+            let dst = tmp.join(to).join(rel);
             let _ = std::fs::create_dir_all(dst.parent().unwrap_or(corpus));
-            if let Err(e) = std::fs::copy(&f, &dst) {
+            if let Err(e) = std::fs::copy(&f, &dst).and_then(|_| util::set_test_date(&dst)) {
                 eprintln!("{}: {e}", dst.display());
-            }
-            // (with a later access time, which the system then leaves alone)
-            let times = std::fs::FileTimes::new()
-                .set_modified(epoch + Duration::from_secs(1_577_880_000))
-                .set_accessed(epoch + Duration::from_secs(1_577_966_400));
-            if let Ok(h) = std::fs::File::options().write(true).open(&dst) {
-                let _ = h.set_times(times);
+                ok = false;
             }
         }
     }
-    let _ = std::fs::write(corpus.join("complete"), "");
+    if ok && std::fs::write(tmp.join("complete"), "").is_ok() {
+        let _ = std::fs::rename(&tmp, corpus);
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 fn matches(list: &[String], name: &str) -> bool {
@@ -265,9 +243,8 @@ fn collect(o: &Opts, corpus: &Path) -> Vec<Test> {
     let dir = util::root().join("tests/conformance");
     let wanted = |name: &str| o.files.is_empty() || o.files.iter().any(|f| name.contains(f.as_str()));
     if o.run_sets {
-        let files: Vec<String> = ["images", "extra"]
-            .iter()
-            .flat_map(|d| util::files_below(&corpus.join(d)))
+        let files: Vec<String> = util::files_below(&corpus.join(if o.extra { "extra" } else { "images" }))
+            .into_iter()
             .filter_map(|f| Some(f.strip_prefix(corpus).ok()?.to_string_lossy().into_owned()))
             .collect();
         let text = std::fs::read_to_string(dir.join("sets.txt")).unwrap_or_default();
@@ -315,17 +292,18 @@ fn collect(o: &Opts, corpus: &Path) -> Vec<Test> {
     out
 }
 
-fn hash(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| (h ^ u64::from(c)).wrapping_mul(0x0100_0000_01b3))
-}
-
 /// The result of ExifTool, from the cache if it is there.
 fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, refresh: bool) -> Outcome {
     let key = match &t.kind {
+        // (generated files may change)
+        Kind::Read(a) if t.name.starts_with("extra") => {
+            let content = std::fs::read(corpus.join(&t.name)).unwrap_or_default();
+            format!("{}\0{:x}", a.join("\0"), util::hash(&content))
+        }
         Kind::Read(a) => a.join("\0"),
         Kind::Case(s) => s.clone(),
     };
-    let head = format!("exifx-conform 1 {:x}\n", hash(key.as_bytes()));
+    let head = format!("exifx-conform 1 {:x}\n", util::hash(key.as_bytes()));
     if !refresh {
         if let Some(o) = std::fs::read(cache).ok().and_then(|d| unpack(d.strip_prefix(head.as_bytes())?)) {
             return o;
@@ -381,7 +359,7 @@ fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
     c.env_clear()
         .env("PATH", path)
         .env("HOME", &home)
-        .env("TZ", "America/Toronto")
+        .env("TZ", util::TIME_ZONE)
         .env("LC_ALL", "C")
         .env("CORPUS", corpus)
         .env("IMAGES", corpus.join("images"))
@@ -570,11 +548,14 @@ fn report(o: &Opts, tests: &[Test], results: &[Outcomes], time: Duration) -> boo
         }
     }
     if files.len() > 1 {
-        let bad: Vec<String> =
-            files.iter().filter(|f| f.1.0 != f.1.1).map(|(f, (a, n))| format!("{f} ({a}/{n})")).collect();
+        // those that are closest to passing everything first
+        let mut bad: Vec<_> = files.iter().filter(|(_, (a, n))| a != n).collect();
+        bad.sort_by_key(|(_, (a, n))| n - a);
         println!("\n{} of {} files pass everything", files.len() - bad.len(), files.len());
         if !bad.is_empty() {
-            println!("Others: {}", bad.join(", "));
+            let list: Vec<String> = bad.iter().take(60).map(|(f, (a, n))| format!("{f} ({a}/{n})")).collect();
+            let more = if bad.len() > 60 { format!(" and {} more", bad.len() - 60) } else { String::new() };
+            println!("Others: {}{more}", list.join(", "));
         }
     }
     let good = passed.len() + silent;

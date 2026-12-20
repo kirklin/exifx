@@ -118,7 +118,7 @@ cargo xtask ledger -v PNG.pm               # what is missing
 ```
 
 To see both outputs for something that isn't in the tests, run `exiftool` and
-`target/debug/exifx` with the same arguments.
+`target/debug/exifx` with the same arguments. [TESTING.md](TESTING.md) describes the other tests.
 
 ## Moving to a new version of ExifTool
 
