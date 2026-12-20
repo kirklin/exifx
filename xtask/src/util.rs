@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -108,6 +108,15 @@ pub fn perl_modules() -> &'static [(&'static str, PathBuf)] {
         }
         vars
     })
+}
+
+/// Start a program. Only one thread does this at a time: on macOS, a pipe can't be opened and marked as
+/// private in one step. A program that another thread starts in between would inherit it, and
+/// whoever reads from the pipe would wait until that program ends, too.
+pub fn spawn(c: &mut Command) -> std::io::Result<Child> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _lock = LOCK.lock();
+    c.spawn()
 }
 
 /// Directory for lists of the lines of ExifTool that run in tests, if they are wanted.

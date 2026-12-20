@@ -547,7 +547,7 @@ impl Server {
     fn start(bin: &Path, setup: impl Fn(&mut Command)) -> Option<Server> {
         let mut c = Command::new(bin);
         setup(&mut c);
-        let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        let mut child = util::spawn(c.stdin(Stdio::piped()).stdout(Stdio::piped())).ok()?;
         let (stdin, stdout) = (child.stdin.take()?, BufReader::new(child.stdout.take()?));
         Some(Server { child, stdin, stdout })
     }
@@ -658,7 +658,7 @@ pub fn output(mut c: Command, limit: Duration) -> Option<(String, Vec<u8>, Vec<u
             v
         })
     }
-    let mut child = c.spawn().ok()?;
+    let mut child = util::spawn(&mut c).ok()?;
     let (out, err) = (reader(child.stdout.take()), reader(child.stderr.take()));
     let start = Instant::now();
     let mut wait = Duration::from_micros(200);

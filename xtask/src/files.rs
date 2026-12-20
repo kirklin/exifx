@@ -8,7 +8,7 @@
 use crate::util;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Options that all tasks with files have.
@@ -245,7 +245,8 @@ fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path, 
     let mut c = util::perl();
     c.envs(util::perl_modules().iter().map(|(name, path)| (name, path))).env("PERL_HASH_SEED", seed);
     c.arg(script).arg(util::exiftool_dir()).arg(&files.root).arg(list).arg(&tmp).args(&files.sets);
-    let result = c.stdin(Stdio::null()).stdout(Stdio::null()).output();
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let result = util::spawn(&mut c).and_then(Child::wait_with_output);
     let ok = result.as_ref().is_ok_and(|r| r.status.success());
     if let (Ok(r), false) = (&result, ok) {
         eprintln!("ExifTool: {} {}", r.status, String::from_utf8_lossy(&r.stderr).lines().last().unwrap_or_default());
@@ -267,7 +268,8 @@ fn tested(files: &Files, program: &Path, list: &Path, names: &[String], limit: u
         let mut c = Command::new(program);
         c.arg("dump").arg(&files.root).arg(list).arg(first.to_string()).args(&files.sets);
         c.env("TZ", util::TIME_ZONE).env("LC_ALL", "C").env("TIME_LIMIT", limit.to_string()).stdin(Stdio::null());
-        let out = match c.output() {
+        c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = match util::spawn(&mut c).and_then(Child::wait_with_output) {
             Ok(out) => out,
             Err(e) => {
                 eprintln!("{}: {e}", program.display());

@@ -2,6 +2,7 @@
 //! A program that stays open and runs one command after another (`-stay_open`), which is much
 //! faster than starting it for every command.
 
+use crate::util;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -35,12 +36,8 @@ impl Session {
         let sink = File::options().create(true).write(true).truncate(true).open(errors)?;
         drop(sink);
         let sink = File::options().append(true).open(errors)?;
-        let mut child = command
-            .args(["-stay_open", "True", "-@", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(sink)
-            .spawn()?;
+        command.args(["-stay_open", "True", "-@", "-"]);
+        let mut child = util::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(sink))?;
         let input = child.stdin.take();
         let stdout = child.stdout.take();
         let (send, output) = channel();

@@ -7,7 +7,7 @@
 use crate::util;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 const USAGE: &str = "\
@@ -164,7 +164,8 @@ fn run(o: &Opts, program: &Path, file: &Path) -> Totals {
         if let Some(k) = &o.kinds {
             c.args(["--kinds", k]);
         }
-        let out = match c.output() {
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let out = match util::spawn(&mut c).and_then(Child::wait_with_output) {
             Ok(out) => out,
             Err(e) => {
                 totals.crashes.push(format!("{}: {e}", program.display()));
