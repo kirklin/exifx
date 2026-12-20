@@ -14,12 +14,13 @@ use lib dirname(__FILE__) . '/random';
 use Random;
 use Random::Audio;
 use Random::Boxes;
+use Random::Dashcam;
 use Random::GoPro;
 use Random::Streams;
 use Random::Video;
 
-my %formats = (%Random::Audio::formats, %Random::Boxes::formats, %Random::GoPro::formats, %Random::Streams::formats,
-    %Random::Video::formats);
+my %formats = (%Random::Audio::formats, %Random::Boxes::formats, %Random::Dashcam::formats, %Random::GoPro::formats,
+    %Random::Streams::formats, %Random::Video::formats);
 if (@ARGV == 1 and $ARGV[0] eq '--formats') {
     print "$_\n" foreach sort keys %formats;
     exit;

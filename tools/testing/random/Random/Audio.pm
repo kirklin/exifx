@@ -149,7 +149,8 @@ sub lyrics3 {
         return pick(qw(IND LYR INF AUT EAL EAR ETT IMG CRC XYZ)) . sprintf('%05d', length($val) + (chance(5) ? 9 : 0))
             . $val;
     });
-    return $data . pick('', '', '', 'abc') . pick((sprintf('%06d', length($data) + (chance(5) ? 5 : 0))) x 9, 'abcdef') . 'LYRICS200';
+    my $size = sprintf '%06d', length($data) + (chance(5) ? 5 : 0);
+    return $data . pick('', '', '', 'abc') . pick(($size) x 9, 'abcdef') . 'LYRICS200';
 }
 
 sub mpeg_audio {

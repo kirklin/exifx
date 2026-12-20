@@ -272,7 +272,8 @@ These formats are made of parts that contain other parts, in any order and numbe
 depends on another part of the file. `tools/testing/random.pl` makes files with a valid structure, but
 with random parts and values, and now and then an error. The modules in `random/` know the structure of
 MP3, FLAC, Ogg, APE, AIFF, AVI, WAV, WebP, MOV, MP4, HEIC, JPEG 2000, JPEG XL, Matroska, ASF, MXF,
-transport streams and others. Each file has a number, and is the same each time.
+transport streams and others, and what dashcams, action cameras, drones and phones store in their videos and
+photos. Each file has a number, and is the same each time.
 
 ```sh
 cargo xtask random                         # 60 files of each format
@@ -372,8 +373,9 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   ExifTool, and "Deep recursion on subroutine". They are about the program and not about the file, and
   only go to standard error.
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
-  "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, or "Illegal
-  division by zero" if one of the scale factors of a GoPro record is 0. exifx gives the tags that it has found.
+  "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, "Illegal
+  division by zero" if one of the scale factors of a GoPro record is 0, or "Can't use string as an ARRAY ref" if
+  an item in the list of a Google motion photo has a padding of its own. exifx gives the tags that it has found.
 - **Endless loops.** ExifTool never ends if the records of `ARDroneTelemetry` have a length of 0 (with `-b`), or if
   the list of markers in the `jbrd` box of a JPEG XL file has no end. exifx stops loops in the code of tag
   tables after 3 million rounds, with a warning, and other loops at the end of the data.

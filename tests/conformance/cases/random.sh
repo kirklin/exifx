@@ -161,3 +161,40 @@ perl $TOOLS/random.pl d webp 25
 exiftool -a -G1 -s -ee3 -U --system:all d/*
 exiftool -v3 d/* | grep -av 'File.*Date ='
 rm -r d
+
+### random-freegps
+perl $TOOLS/random.pl d freegps 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
+
+### random-samples
+perl $TOOLS/random.pl d samples 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
+
+### random-camera
+perl $TOOLS/random.pl d camera 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
+
+### random-marl
+perl $TOOLS/random.pl d marl 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
+
+### random-kandao
+# (the order of the warnings for values is random in the output of -v3)
+perl $TOOLS/random.pl d kandao 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date =\|Warning = ValueConv'
+rm -r d
+
+### random-phone
+perl $TOOLS/random.pl d phone 25
+exiftool -a -G1 -s -ee3 -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+rm -r d
