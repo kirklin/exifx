@@ -47,6 +47,7 @@ fn run() -> Result<usize, String> {
     let out = list.with_extension("out");
     std::fs::write(&list, names.join("\n")).map_err(error)?;
     let mut c = util::perl();
+    c.envs(util::perl_modules().iter().map(|(name, path)| (name, path)));
     c.arg(util::root().join("tools/testing/dump.pl")).arg(util::exiftool_dir()).arg(&to).arg(&list).arg(&out);
     let ok = c.args(SETS).env("TZ", "UTC").stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let text = std::fs::read_to_string(&out).unwrap_or_default();

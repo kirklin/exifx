@@ -112,8 +112,7 @@ pub fn exiftool(hash_seed: u32) -> Command {
     let mut c = Command::new(util::perl().get_program());
     c.arg(util::exiftool_dir().join("exiftool"));
     c.env_clear().env("PERL_HASH_SEED", hash_seed.to_string()).env("PERL_PERTURB_KEYS", hash_seed.to_string());
-    // (modules that ExifTool uses if they are installed)
-    c.env("PERL5LIB", util::root().join("tools/testing/perl"));
+    c.envs(util::perl_modules().iter().map(|(name, path)| (name, path)));
     c
 }
 

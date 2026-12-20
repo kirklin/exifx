@@ -62,12 +62,8 @@ impl Record {
     }
 }
 
-/// Is there a message such as "Install IO::Uncompress::Brotli to decode ..."?
 fn needs_module(o: &Outcome) -> bool {
-    [&o.out, &o.err].iter().any(|text| {
-        let text = String::from_utf8_lossy(text);
-        text.split("Install ").skip(1).any(|s| s.split(' ').next().is_some_and(|w| w.contains("::")))
-    })
+    [&o.out, &o.err].iter().any(|text| util::needs_module(text))
 }
 
 /// Results of ExifTool by the key of the test. The file is only extended, so that several
@@ -113,7 +109,8 @@ pub fn reference(o: &Opts, tests: &[Test], cache: &Cache, dirs: &Dirs) -> HashMa
     let mut missing = Vec::new();
     for (i, t) in tests.iter().enumerate() {
         match cache.records.get(&t.key) {
-            Some(r) if !o.refresh => drop(known.insert(t.key, *r)),
+            // (there may be a replacement for a missing module now)
+            Some(r) if !o.refresh && !r.needs_module() => drop(known.insert(t.key, *r)),
             _ => missing.push(i),
         }
     }

@@ -200,12 +200,14 @@ fn key(version: &[u8], files: &Files, names: &[String]) -> u64 {
 /// Result of ExifTool, from the cache if it is there.
 fn expected(o: &Opts, files: &Files, cached: &Path, list: &Path, script: &Path) -> String {
     if !o.refresh {
-        if let Ok(text) = std::fs::read_to_string(cached) {
+        // (there may be a replacement for a missing module now)
+        if let Some(text) = std::fs::read_to_string(cached).ok().filter(|t| !util::needs_module(t.as_bytes())) {
             return text;
         }
     }
     let tmp = cached.with_extension(format!("{}.tmp", std::process::id()));
     let mut c = util::perl();
+    c.envs(util::perl_modules().iter().map(|(name, path)| (name, path)));
     c.arg(script).arg(util::exiftool_dir()).arg(&files.root).arg(list).arg(&tmp).args(&files.sets);
     let ok = c.stdin(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     let text = std::fs::read_to_string(&tmp).unwrap_or_default();

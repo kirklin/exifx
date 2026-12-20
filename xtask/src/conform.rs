@@ -111,6 +111,11 @@ impl Outcome {
         }
     }
 
+    /// Was a Perl module missing that ExifTool needs?
+    fn needs_module(&self) -> bool {
+        ["stdout", "stderr"].iter().filter_map(|k| self.parts.get(*k)).any(|v| util::needs_module(v))
+    }
+
     /// Was nothing printed or written?
     fn is_silent(&self) -> bool {
         self.parts.iter().all(|(k, v)| k == "status" || (v.is_empty() && !k.starts_with("file ")))
@@ -270,12 +275,8 @@ pub fn main(args: &[String]) -> bool {
         },
         false => None,
     };
-    let modules = work.join("perl");
-    add_modules(&modules);
-    let reference = program(
-        &work.join("bin-perl"),
-        &format!("/usr/bin/env PERL5LIB='{}' perl '{}'", modules.display(), up.join("exiftool").display()),
-    );
+    let reference =
+        program(&work.join("bin-exiftool"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
     let tested = program(&work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
     let started = Instant::now();
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
@@ -297,7 +298,7 @@ pub fn main(args: &[String]) -> bool {
                 let mut s = servers[worker].lock().unwrap();
                 Server::run(&mut s, bin, args, |c| environment(c, &tested, &corpus, &tmp))
             }
-            _ => run(t, &tested, &corpus, &tmp),
+            _ => run(t, &tested, &corpus, &tmp, &[]),
         };
         want.remove_perl_messages(&mut got);
         let ok = want == got;
@@ -354,18 +355,6 @@ fn parse(args: &[String]) -> Option<Opts> {
         o.sets = EXTRA_SETS.map(String::from).to_vec();
     }
     Some(o)
-}
-
-/// Write the Perl modules that ExifTool uses if they are installed.
-fn add_modules(dir: &Path) {
-    let name = "Unicode/GCString.pm";
-    let Ok(text) = std::fs::read(util::root().join("tools/testing/perl").join(name)) else { return };
-    let file = dir.join(name);
-    if std::fs::read(&file).ok().as_ref() != Some(&text) {
-        let new = dir.join(std::process::id().to_string());
-        let _ = std::fs::create_dir_all(file.parent().unwrap_or(dir));
-        let _ = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, &file));
-    }
 }
 
 /// Directory with an `exiftool` command that runs the given program.
@@ -488,11 +477,13 @@ fn expected(t: &Test, cache: &Path, program: &Path, corpus: &Path, tmp: &Path, r
     };
     let head = format!("exifx-conform 1 {:x}\n", util::hash(key.as_bytes()));
     if !refresh {
-        if let Some(o) = std::fs::read(cache).ok().and_then(|d| unpack(d.strip_prefix(head.as_bytes())?)) {
+        let known = std::fs::read(cache).ok().and_then(|d| unpack(d.strip_prefix(head.as_bytes())?));
+        // (there may be a replacement for a missing module now)
+        if let Some(o) = known.filter(|o| !o.needs_module()) {
             return o;
         }
     }
-    let o = run(t, program, corpus, tmp);
+    let o = run(t, program, corpus, tmp, util::perl_modules());
     let mut d = head.into_bytes();
     for (k, v) in &o.parts {
         d.extend_from_slice(format!("{k}\0{}\n", v.len()).as_bytes());
@@ -605,7 +596,8 @@ impl Drop for Server {
     }
 }
 
-fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
+/// Run a test with a program, with additional environment variables.
+fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path, vars: &[(&str, PathBuf)]) -> Outcome {
     let dir = tmp.join("work");
     let mut c = match &t.kind {
         Kind::Read(args) => {
@@ -622,6 +614,7 @@ fn run(t: &Test, program: &Path, corpus: &Path, tmp: &Path) -> Outcome {
         }
     };
     environment(&mut c, program, corpus, tmp);
+    c.envs(vars.iter().map(|(name, path)| (name, path)));
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut parts = Outcome::new(output(c, Duration::from_secs(60))).parts;
     if matches!(t.kind, Kind::Case(_)) {

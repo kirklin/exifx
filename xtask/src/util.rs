@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// Directory of the workspace.
@@ -89,6 +89,24 @@ pub fn perl() -> Command {
     // the results depend on these
     c.env("TZ", TIME_ZONE).env("LC_ALL", "C").env("PERL_HASH_SEED", "0").env("PERL_PERTURB_KEYS", "0");
     c
+}
+
+/// Environment variables with which ExifTool finds the replacements for Perl modules that may not
+/// be installed (`tools/testing/perl`). exifx always has the functions of these modules.
+pub fn perl_modules() -> &'static [(&'static str, PathBuf)] {
+    static VARS: OnceLock<Vec<(&str, PathBuf)>> = OnceLock::new();
+    VARS.get_or_init(|| {
+        let mut vars = vec![("PERL5LIB", root().join("tools/testing/perl"))];
+        // (the program that does the work of the modules for compression)
+        vars.extend(build(Some("testserver"), false).map(|p| ("EXIFX_CODEC", p)));
+        vars
+    })
+}
+
+/// Is there a message of ExifTool such as "Install IO::Uncompress::Brotli to decode ..."?
+pub fn needs_module(text: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(text);
+    text.split("Install ").skip(1).any(|s| s.split(' ').next().is_some_and(|w| w.contains("::")))
 }
 
 /// Time zone for all tests.

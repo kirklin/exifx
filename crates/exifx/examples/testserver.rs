@@ -10,9 +10,36 @@
 //! of each. The answer is the status of the process (as returned by `waitpid`, or -1 if it
 //! took too long), and the length and the bytes of standard output and of standard error. All
 //! numbers have 4 bytes in the order of the machine.
+//!
+//! With arguments, this does the work of a Perl module that isn't installed (see
+//! `tools/testing/perl/ExifxCodec.pm`): it converts the data on standard input.
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return serve();
+    }
+    use std::io::{Read, Write};
+    let mut data = Vec::new();
+    let result = std::io::stdin().read_to_end(&mut data).ok().and_then(|_| convert(&args, &data));
+    let ok = result.is_some_and(|d| std::io::stdout().write_all(&d).is_ok());
+    std::process::exit(i32::from(!ok));
+}
+
+/// Call a function of a Perl module: name and parameters.
+fn convert(call: &[String], data: &[u8]) -> Option<Vec<u8>> {
+    use exifx::perl::brotli::{bro, unbro};
+    use exifx::perl::lzma::decode_raw;
+    match call {
+        [name] if name == "bro" => bro(data),
+        [name, limit] if name == "unbro" => unbro(data, limit.parse().ok()?),
+        [name] if name == "lzma" => Some(decode_raw(data, usize::MAX)),
+        _ => None,
+    }
+}
 
 #[cfg(unix)]
-fn main() {
+fn serve() {
     use std::fs::File;
     use std::io::{BufReader, Read, Write};
     use std::os::fd::AsFd;
@@ -51,7 +78,7 @@ fn main() {
 }
 
 #[cfg(not(unix))]
-fn main() {}
+fn serve() {}
 
 #[cfg(unix)]
 mod child {
