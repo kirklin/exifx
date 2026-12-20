@@ -177,6 +177,8 @@ fn camera_iso(et: &mut ExifTool, val: &Sv, inverse: bool) -> Sv {
 /// @perl Image::ExifTool::Canon::PrintFocalRange
 fn print_focal_range(short: &Sv, long: &Sv, scale: &Sv) -> PStr {
     let scale = if scale.truthy() { scale } else { &Sv::Int(1) };
+    let long = &num::numify_warn(long, "numeric eq (==)");
+    let short = &num::numify_warn(short, "numeric eq (==)");
     if short.to_num() == long.to_num() {
         psprintf!("%.1f mm", num::mul(short, scale))
     } else {
@@ -232,11 +234,10 @@ fn split_sign(val: &Sv, op: &str) -> (f64, f64) {
 /// @perl Image::ExifTool::Canon::ReadODD
 pub fn read_odd(et: &mut ExifTool, offset: &Sv) -> Option<PStr> {
     let raf = et.raf.clone().filter(|_| offset.truthy())?;
-    let offset = num::numify_warn(offset, "seek").to_int();
     let pos = raf.tell();
     // the data block is a variable length and starts with 0xffffffff
     // followed a 4-byte (int32u) version number
-    let start = if raf.seek(offset, 0) { raf.read_exact(8) } else { None };
+    let start = if raf.seek_to(offset) { raf.read_exact(8) } else { None };
     let mut warning = "Invalid original decision data".to_string();
     if let Some(start) = start.filter(|d| rx!(r"^\xff{4}.\0\0"; "s").is_match(d)) {
         // must set byte order in case it is different than current byte order
@@ -260,7 +261,7 @@ pub fn read_odd(et: &mut ExifTool, offset: &Sv) -> Option<PStr> {
         set_order(old_order);
         if let Some(data) = data {
             if et.options.html_dump.truthy() {
-                et.hdump(offset, data.len() as i64, "[OriginalDecisionData]", None, 0, None);
+                et.hdump(offset.to_int(), data.len() as i64, "[OriginalDecisionData]", None, 0, None);
             }
             raf.seek(pos, 0); // restore original file position
             return Some(data);

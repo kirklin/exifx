@@ -469,7 +469,11 @@ impl Runner {
                 keys.insert(index.clone(), Sv::Str(key.clone()));
             }
         }
-        for (i, name) in tag.desire().iter().flat_map(|d| d.iter()) {
+        // (ExifTool stops at the first number that isn't used)
+        let used = [tag.require(), tag.desire(), tag.inhibit()];
+        let is_used = |i: usize| used.iter().flatten().any(|l| l.iter().any(|(n, _)| *n == i));
+        let end = (0..).find(|&i| !is_used(i)).unwrap_or(0);
+        for (i, name) in tag.desire().iter().flat_map(|d| d.iter()).filter(|(i, _)| *i < end) {
             let index = PStr::from(i.to_string());
             if !keys.contains_key(&index) {
                 let name = name.to_string();
@@ -576,7 +580,10 @@ fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> 
             exp[i] = exp[i - 1];
         }
     }
-    let i = (0..5).find(|&i| exp[i] != got[i])?;
+    let is_same = |i: usize| {
+        exp[i] == got[i] || (i == 3 && tag.is_composite() && sort_warnings(exp[i]) == sort_warnings(&got[i]))
+    };
+    let i = (0..5).find(|&i| !is_same(i))?;
     let print_conv = || tag.print_conv().or_else(|| tag.table()?.print_conv());
     let (stage, conv) = match i {
         0 => ("RawConv", tag.raw_conv()),
@@ -591,6 +598,15 @@ fn compare(tag: &TagRef, expected: &[&str], got: &Fields) -> Option<Difference> 
         _ => ("members", tag.raw_conv().or_else(|| tag.value_conv()).or_else(print_conv)),
     };
     Some(Difference { stage, conversion: describe(conv.as_ref()), expected: exp[i].into(), got: got[i].clone() })
+}
+
+/// The other tags of a Composite tag with their warnings in alphabetical order: ExifTool converts
+/// the values that it needs in random order.
+fn sort_warnings(tags: &str) -> Vec<&str> {
+    let text = |tag| if str::starts_with(tag, "Warning") { tag.split_once('=').map_or(tag, |(_, v)| v) } else { tag };
+    let mut list: Vec<&str> = tags.split(',').map(text).collect();
+    list.sort_unstable();
+    list
 }
 
 /// Name for a conversion in the report.

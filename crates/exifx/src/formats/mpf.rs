@@ -9,7 +9,7 @@ use crate::engine::value::ValueType;
 use crate::engine::ExifTool;
 use crate::formats::exif::image::extract_image;
 use crate::groups;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 
 /// Extract all MP images. This is called when the Composite tags are built.
 ///
@@ -25,8 +25,14 @@ fn extract_mp_images(et: &mut ExifTool) {
         let mut get = |name: &str| et.get_value(format!("{name}{xtra}"), Some(ValueType::ValueConv));
         let (offset, len) = (get("MPImageStart"), get("MPImageLength"));
         if offset.truthy() && len.truthy() {
-            let kind = get("MPImageType").to_int();
-            extract_mp_image(et, i, xtra, offset, len, kind & 0x0f_0000 == 0x01_0000, &mut did_preview, embedded);
+            let kind = get("MPImageType");
+            // store first "Large Thumbnail" as a PreviewImage
+            let is_preview = !did_preview
+                && kind.truthy()
+                && num::numify_warn(&kind, "bitwise and (&)").to_int() & 0x0f_0000 == 0x01_0000;
+            did_preview |= is_preview;
+            let tag = if is_preview { "PreviewImage".into() } else { format!("MPImage{i}") };
+            extract_mp_image(et, i, xtra, offset, len, tag, embedded);
         }
         if !more {
             break;
@@ -40,16 +46,9 @@ fn extract_mp_image(
     xtra: &str,
     offset: Sv,
     len: Sv,
-    is_thumb: bool,
-    did_preview: &mut bool,
+    tag: String,
     embedded: bool,
 ) {
-    let mut tag = format!("MPImage{i}");
-    // store first "Large Thumbnail" as a PreviewImage
-    if !*did_preview && is_thumb {
-        tag = "PreviewImage".into();
-        *did_preview = true;
-    }
     let save_binary = et.options.binary.clone();
     if embedded {
         et.options.binary = 1.into();

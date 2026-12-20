@@ -117,7 +117,7 @@ impl TiffValues {
             if number(size, "numeric eq (==)") != expected {
                 return None;
             }
-            data.extend_from_slice(&et.extract_binary(offset.to_int(), size.to_int(), None)?);
+            data.extend_from_slice(&et.extract_binary(offset, size.to_int(), None)?);
         }
         Some(data)
     }
@@ -206,12 +206,8 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
     let image = match image_in_exif(et, offset, len) {
         Some(i) => i,
         None => {
-            let (offset, size) = (offset.to_int(), len.to_int());
-            match et.extract_binary(offset, size, tag)? {
-                // (the message shows the size as it is in the tag)
-                i if i == format!("Binary data {size} bytes") => format!("Binary data {len} bytes").into(),
-                i => fix_a100_thumbnail(et, offset, size, tag, &i).unwrap_or(i),
-            }
+            let image = et.extract_binary(offset, len, tag)?;
+            fix_a100_thumbnail(et, offset.to_int(), len.to_int(), tag, &image).unwrap_or(image)
         }
     };
     et.validate_image(image, tag.unwrap_or_default())

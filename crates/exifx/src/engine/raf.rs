@@ -13,7 +13,7 @@
 
 use crate::perl::io::FileHandle;
 use crate::perl::members::static_name;
-use crate::perl::{symtab, PStr, Sv};
+use crate::perl::{num, symtab, PStr, Sv};
 use std::cell::RefCell;
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -179,6 +179,18 @@ impl Raf {
         }
         s.pos = new;
         true
+    }
+
+    /// Go to a position that is the value of a tag. Perl gives a warning if it isn't a number.
+    pub fn seek_to(&self, pos: &Sv) -> bool {
+        let is_file = matches!(self.0.borrow().src, Source::File(_));
+        self.seek(num::numify_warn(pos, if is_file { "seek" } else { "subtraction (-)" }).to_int(), 0)
+    }
+
+    /// Read exactly as many bytes as the value of a tag says. A part of a byte can't be read.
+    pub fn read_size(&self, size: &Sv) -> Option<PStr> {
+        let size = num::numify_warn(size, "numeric eq (==)");
+        self.read_exact(size.to_int()).filter(|_| size.to_num().fract() == 0.0)
     }
 
     /// Current position.

@@ -70,7 +70,14 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     }
     let balance = balance as usize;
     let mul = split_words(&arg(balance + 1).to_pstr());
-    let coefs = split_words(&arg(balance + 5).data()); // (binary data)
+    let coefs = match arg(balance + 5) {
+        Sv::Undef => return die("Can't use an undefined value as a SCALAR reference".into()),
+        Sv::Str(s) => {
+            let text = String::from_utf8_lossy(s);
+            return die(format!("Can't use string (\"{text}\") as a SCALAR ref while \"strict refs\" in use").into());
+        }
+        coefs => split_words(&coefs.data()), // (binary data)
+    };
     let temp = Some(arg(9)).filter(|t| t.truthy()).cloned().unwrap_or(6500.into());
     let temp100 = num::div(&temp, &100.into()).unwrap_or_default();
     if mul.len() < 3 || coefs.len() < 12 {

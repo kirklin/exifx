@@ -378,12 +378,14 @@ sub composite {
         my $names = $$info{$set} or next;
         $need[$_] = [ $set, $$names{$_} ] foreach keys %$names;
     }
+    # (ExifTool stops at the first number that isn't used)
+    my ($gap) = grep { not $need[$_] } 0..$#need;
+    $#need = $gap - 1 if defined $gap;
     my $facts = Gen::facts({ }, $module, 12, @src);
     my @states = Gen::states($facts, 12);
     my @plain = (@{$$facts{'$val'} || []}, 1, 2, 0, '2023:05:17 12:34:56', '12:34:56', 'abc', '1.5 2.5 3.5', '35', '0.5', 'N', '+02:00', '78');
     my (@sources, @values);
     foreach my $i (0..$#need) {
-        $need[$i] or $need[$i] = [ 'Desire', 'Comment' ];
         my @found = find_sources($need[$i][1]);
         foreach my $src (@found) {
             my ($name, $id, $n, $def) = @$src;

@@ -735,7 +735,7 @@ crate::subs! { "Image::ExifTool" =>
     };
     Ctx SetFoundTags = (|et, _| set_found_tags(et).swap_remove(0), |et, _| set_found_tags(et));
     Val ExtractBinary = |et, a| {
-        et.extract_binary(arg(a, 1).to_int(), arg(a, 2).to_int(), opt_text(a, 3).as_deref()).into()
+        et.extract_binary(arg(a, 1), arg(a, 2), opt_text(a, 3).as_deref()).into()
     };
 
     // ---- verbose output

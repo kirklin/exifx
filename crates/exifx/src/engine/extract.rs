@@ -1142,16 +1142,23 @@ impl ExifTool {
     }
 
     /// `$self->ExtractBinary($offset, $length, $tag)`: read binary data from the file,
-    /// or return a description of it if the tag wasn't requested. `None` on error.
+    /// or return a description of it if the tag wasn't requested. `None` on error. (The offset
+    /// and the length may be values of tags that aren't numbers.)
     ///
     /// @perl Image::ExifTool::ExtractBinary
-    pub fn extract_binary(&mut self, offset: i64, length: i64, tag: Option<&str>) -> Option<PStr> {
+    pub fn extract_binary(
+        &mut self,
+        offset: impl Into<Sv>,
+        length: impl Into<Sv>,
+        tag: Option<&str>,
+    ) -> Option<PStr> {
+        let (offset, length) = (offset.into(), length.into());
         let mut is_preview = false;
         if let Some(tag) = tag.filter(|t| !t.is_empty()) {
             if tag == "PreviewImage" {
                 // save PreviewImage start/length in case we want to dump trailer
-                self.set("PreviewImageStart", offset);
-                self.set("PreviewImageLength", length);
+                self.set("PreviewImageStart", &offset);
+                self.set("PreviewImageLength", &length);
                 is_preview = true;
             }
             let lc = tag.to_ascii_lowercase();
@@ -1160,12 +1167,12 @@ impl ExifTool {
                 && !self.options.validate.truthy()
                 && !self.req_tag_lookup.contains(lc.as_bytes())
             {
-                return Some(format!("Binary data {length} bytes").into());
+                return Some([b"Binary data ", &length.to_pstr()[..], b" bytes"].concat().into());
             }
         }
         let raf = self.raf();
-        if raf.seek(offset, 0) {
-            if let Some(d) = raf.read_exact(length) {
+        if raf.seek_to(&offset) {
+            if let Some(d) = raf.read_size(&length) {
                 return Some(d);
             }
         }

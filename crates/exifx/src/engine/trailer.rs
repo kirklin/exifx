@@ -321,10 +321,10 @@ impl ExifTool {
         let mut images: BTreeMap<i64, (String, i64)> = BTreeMap::new();
         // add HiddenData to list of known trailer blocks
         let hidden = (self.raw_value("HiddenDataOffset").to_int(), self.raw_value("HiddenDataLength").to_int());
-        if let ((1.., 1..), Some(raf)) = (hidden, self.raf.clone()) {
+        if let (mut start @ 1.., len @ 1..) = hidden {
             // validate hidden data and fix offset if necessary
-            if let Some((_, start)) = self.read_hidden_data(&raf, hidden.0, hidden.1) {
-                images.insert(start, ("HiddenData".into(), hidden.1));
+            if crate::formats::sony::read_hidden_data(self, &mut start, len).is_some() {
+                images.insert(start, ("HiddenData".into(), len));
             }
         }
         let mut add = |tag: String, start: i64, len: i64| {
@@ -371,34 +371,6 @@ impl ExifTool {
             }
             pos = start + len;
         }
-    }
-
-    /// `ReadHiddenData($et, $offset, $length)`: read the HiddenData of Sony from the trailer
-    /// of a JPEG image. Also returns its position, since the offset may be wrong.
-    ///
-    /// @perl Image::ExifTool::Sony::ReadHiddenData
-    pub fn read_hidden_data(&mut self, raf: &Raf, offset: i64, len: i64) -> Option<(PStr, i64)> {
-        const MAGIC: &[u8] = b"\x55\x26\x11\x05\0";
-        let read = |pos: i64| if raf.seek(pos, 0) { raf.read_exact(len) } else { None };
-        if let Some(d) = read(offset).filter(|d| d.starts_with(MAGIC)) {
-            return Some((d, offset));
-        }
-        // search the first 4096 bytes of the trailer to find the HiddenData
-        let start = self.int("TrailerStart");
-        let mut found = None;
-        if start != 0 && raf.seek(start, 0) {
-            let buff = raf.read(4096);
-            if let Some(i) = buff.windows(MAGIC.len()).position(|w| w == MAGIC) {
-                let pos = start + i as i64;
-                found = read(pos).map(|d| (d, pos));
-            }
-        }
-        if found.is_none() {
-            self.warn_minor("Error reading HiddenData", 1);
-        } else if self.options.validate.truthy() || self.flag("IsWriting") {
-            self.warn_minor("Fixed incorrect HiddenDataOffset", 1);
-        }
-        found
     }
 }
 
