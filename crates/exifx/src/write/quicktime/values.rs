@@ -183,3 +183,85 @@ pub fn set_var_int(val: i64, size: i64) -> Vec<u8> {
         _ => Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::table::table;
+    use crate::perl::collect_warnings;
+
+    #[test]
+    fn coordinates_in_iso6709_format() {
+        let conv = |s: &str| conv_inv_iso6709(&s.into()).map(|v| v.to_text().into_owned());
+        let iso = |s: &str| conv(s).unwrap_or_default();
+        assert_eq!(iso("48.8577 2.295 35"), "+48.8577+002.295+35.000/");
+        assert_eq!(iso("-1.5 -0.25"), "-01.500-000.250/");
+        assert_eq!(iso("12.123456 123.4 -5.5"), "+12.123456+123.400-5.500/");
+        assert_eq!(iso("+48.8577+002.295+35/"), "+48.8577+002.295+35/");
+        assert_eq!(iso("+27.5916+086.5640CRSWGS_84/"), "+27.5916+086.5640CRSWGS_84/");
+        assert_eq!(iso("1. 2."), "+01.000+002.000/");
+        assert_eq!(iso("1e1 2"), "+01.000e1+002.000/");
+        // (the format for the latitude is used for the next number)
+        assert_eq!(iso(".5 1.5 2.5"), ".5+01.500+002.500/");
+        for bad in ["abc", "1 abc", "1 2 3 4"] {
+            assert_eq!(conv(bad), None);
+        }
+        let (value, warnings) = collect_warnings(|| iso("91 200"));
+        assert_eq!(value, "+91.000+200.000/");
+        assert_eq!(warnings, ["Latitude out of range\n", "Longitude out of range\n"]);
+    }
+
+    #[test]
+    fn coordinates_from_text() {
+        let conv = |s: &str| print_inv_gps_coordinates(&s.into()).map(|v| v.to_text().into_owned());
+        let numbers = |s: &str| conv(s).unwrap_or_default();
+        let place = "48 deg 51' 27.72\" N, 2 deg 17' 42.00\" E, 35 m Above Sea Level";
+        assert_eq!(numbers(place), "48.8577 2.295 35");
+        assert_eq!(numbers("1 deg 30' 0.00\" S, 0 deg 15' 0.00\" W"), "-1.5 -0.25");
+        assert_eq!(numbers("1.5, 2.5, 10 m below"), "1.5 2.5 -10");
+        assert_eq!(numbers("-1.5 +2"), "-1.5 +2");
+        assert_eq!(numbers("+48.8577+002.295+35/"), "+48.8577+002.295+35/");
+        for bad in ["abc", "1, 2, 3, 4", "1.5 2.5 3"] {
+            assert_eq!(conv(bad), None);
+        }
+    }
+
+    #[test]
+    fn values_for_data_atoms() {
+        let mut et = ExifTool::new();
+        let mut format = |tag: &str, val: &str, format: Option<&str>| {
+            let tag = table("QuickTime::ItemList").info(tag).unwrap();
+            let (data, kind) = format_qt_value(&mut et, &val.into(), &tag, format.map(PStr::from).as_ref());
+            (data.map(|d| d.to_vec()), kind)
+        };
+        // the format of the value is the one that exists already, but not the type
+        assert_eq!(format("tmpo", "120", None), (Some(b"\0\x78".to_vec()), 0x15));
+        assert_eq!(format("tmpo", "120", Some("int8u")), (Some(b"\x78".to_vec()), 0x15));
+        assert_eq!(format("tmpo", "", None), (None, 0x15));
+        assert_eq!(format("covr", "\u{e9}", None), (Some("\u{e9}".into()), 0x01));
+        assert_eq!(format("covr", "BM0123456789ABCDE\0", None).1, 0x1b);
+        let jpg = table("QuickTime::ItemList").info("covr").unwrap();
+        assert_eq!(format_qt_value(&mut et, &PStr::from(&b"\xff\xd8\xff\xe0"[..]).into(), &jpg, None).1, 0x0d);
+        assert_eq!(set_var_int(1, 4), b"\0\0\0\x01");
+        assert_eq!(set_var_int(0x1234_5678, 8), b"\0\0\0\0\x12\x34\x56\x78");
+        assert_eq!(set_var_int(5, 0), b"");
+    }
+
+    #[test]
+    fn language_of_a_tag() {
+        let mut et = ExifTool::new();
+        let title = table("QuickTime::ItemList").info(&b"\xa9nam"[..]).unwrap();
+        let mut pack = |lang: &str| pack_lang_code(&mut et, &get_lang_info(&title, Some(&lang.into())).unwrap());
+        assert_eq!(pack("fra"), Some((0x1a41, 0)));
+        assert_eq!(pack("fra-FR"), Some((0x1a41, 0x4652)));
+        assert_eq!(pack("fra_fr"), Some((0x1a41, 0x4652)));
+        assert_eq!(pack("und-US"), Some((0, 0x5553)));
+        assert_eq!(pack("eng-ZZ"), Some((0x15c7, 0)));
+        assert_eq!(pack("en"), Some((0, 0x454e)));
+        assert_eq!(pack("en-Latn"), None);
+        assert_eq!(pack_lang_code(&mut et, &title), Some((0, 0)));
+        et.options.quick_time_und_lang = 1.into();
+        assert_eq!(pack_lang_code(&mut et, &title), Some((UND_LANG, 0)));
+        assert!(get_lang_info(&title, None).is_none());
+    }
+}

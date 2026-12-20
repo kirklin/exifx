@@ -198,8 +198,10 @@ pub fn write_item_info(
         did.insert(name); // set flag to prevent creating this metadata
         let changed = et.w.changed;
         let edit = edit_item(et, &raf, &item, name, kind, boxes.get("iloc"));
-        et.w.changed = changed; // (will set this later if successful in editing mdat)
-        let Some((data, mut parts)) = edit else { continue };
+        let Some((data, mut parts)) = edit else {
+            et.w.changed = changed;
+            continue;
+        };
         let len = data.len() as i64;
         if parts.is_empty() {
             parts.push(Edit::default()); // (nothing could be read)
@@ -224,6 +226,7 @@ pub fn write_item_info(
         if item.extents.len() != 1 {
             et.error(format!("Can't yet handle {name} in multiple parts. Please submit sample for testing"));
         }
+        et.w.changed = changed; // (will set this later if successful in editing mdat)
     }
     raf.seek(cur_pos, 0); // seek back to original position
 
@@ -668,5 +671,70 @@ impl NewItems {
             added += new.len() as i64; // positions are shifted by length of new entries
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::media::OffsetKind;
+    use super::*;
+
+    /// A box with the numbers of an item list. The first digit of each number is its size.
+    fn iloc(numbers: &[(u8, u64)]) -> Vec<u8> {
+        let bytes = |&(size, n): &(u8, u64)| n.to_be_bytes()[8 - size as usize..].to_vec();
+        numbers.iter().flat_map(bytes).collect()
+    }
+
+    /// Positions, sizes, base offsets and items of the offsets that must be fixed.
+    fn offsets(version: u8, sizes: u16, numbers: &[(u8, u64)]) -> (bool, Vec<(i64, i64, i64, i64)>) {
+        let data = [&[version, 0, 0, 0][..], &sizes.to_be_bytes(), &iloc(numbers)].concat();
+        let mut list = Vec::new();
+        let ok = handle_iloc(&mut ExifTool::new(), &data, 100, &mut list).is_some();
+        assert!(list.iter().all(|co| (co.kind == OffsetKind::Co64) == (co.size == 8) && co.atom == Some("iloc")));
+        (ok, list.iter().map(|co| (co.pos, co.size, co.base, co.item.unwrap_or(-1))).collect())
+    }
+
+    #[test]
+    fn offsets_of_items() {
+        // item 1 with one part, and item 2 with two parts
+        let one = [(2, 1), (2, 0), (2, 1), (4, 1000), (4, 20)];
+        let two = [(2, 2), (2, 0), (2, 2), (4, 2000), (4, 5), (4, 1500), (4, 6)];
+        let list = [&[(2, 2)][..], &one, &two].concat();
+        assert_eq!(offsets(0, 0x4400, &list), (true, vec![(122, 4, 0, 1), (136, 4, 0, 2), (144, 4, 0, 2)]));
+        assert_eq!(offsets(0, 0x4400, &list[..6]), (false, vec![(122, 4, 0, 1)]));
+        assert_eq!(offsets(0, 0x5400, &list), (false, vec![]));
+        // the larger one of base offset and offset is changed
+        let base = [(2, 1), (2, 1), (2, 0), (4, 1000), (2, 1), (4, 10), (4, 20)];
+        assert_eq!(offsets(0, 0x4440, &base), (true, vec![(120, 4, 10, 1)]));
+        let base = [(2, 1), (2, 1), (2, 0), (8, 5), (2, 1), (4, 1000), (4, 20)];
+        assert_eq!(offsets(0, 0x4480, &base), (true, vec![(130, 4, 5, 1)]));
+        // the data of item 1 is in the 'idat' box
+        let item = |id, method, offset| [(2, id), (2, method), (2, 0), (2, 1), (4, 7), (4, offset), (4, 20)];
+        let list = [&[(2, 2)][..], &item(1, 1, 1000), &item(2, 0, 3000)].concat();
+        assert_eq!(offsets(1, 0x4404, &list), (true, vec![(148, 4, 0, 2)]));
+        let long = [(4, 1), (4, 70000), (2, 0), (2, 0), (2, 1), (8, 0x1_0000_03e8), (4, 20)];
+        assert_eq!(offsets(2, 0x8400, &long), (true, vec![(128, 8, 0, 70000)]));
+    }
+
+    #[test]
+    fn ids_of_groups() {
+        let atom = |kind: &str, data: &[u8]| {
+            [&(data.len() as u32 + 8).to_be_bytes()[..], kind.as_bytes(), data].concat()
+        };
+        let group = |kind: &str, id: u8| atom(kind, &[0, 0, 0, 0, 0, 0, 0, id, 0, 0, 0, 0]);
+        let ids = |boxes: &[Vec<u8>], cut: i64| {
+            let data = [&b"xx"[..], &atom("grpl", &boxes.concat())].concat();
+            let place = BoxPos { pos: 2, len: data.len() as i64 - 2 - cut, version: None };
+            let mut ids: Vec<i64> = group_ids(&data, Some(&place))?.into_iter().collect();
+            ids.sort_unstable();
+            Some(ids)
+        };
+        let boxes = [group("altr", 77), atom("free", b"abc"), group("ster", 78)];
+        assert_eq!(ids(&boxes, 0), Some(vec![77, 78]));
+        assert_eq!(ids(&boxes, 1), None);
+        let uuid = atom("uuid", &[&[b'u'; 16][..], &group("altr", 79)[8..]].concat());
+        assert_eq!(ids(&[uuid], 0), Some(vec![79]));
+        assert_eq!(ids(&[atom("altr", &[0; 8])], 0), None);
+        assert_eq!(group_ids(b"", None), Some(HashSet::new()));
     }
 }

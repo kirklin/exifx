@@ -870,14 +870,14 @@ impl Atoms {
         let (Some(index), Some(items)) = (self.index, &mut et.qt.items) else { return true };
         let primary = primary.or_else(|| items.keys().next().copied()).unwrap_or(0);
         let primary_refs = items.get(&primary).map(|i| i.refers_to.clone()).unwrap_or_default();
-        let inherit = pdata!("Image::ExifTool::QuickTime::dontInherit").lookup(&self.tag).map_or(0, |n| n.to_int());
+        let dont = pdata!("Image::ExifTool::QuickTime::dontInherit").lookup(&self.tag).map_or(0, |n| n.to_int());
         items.iter().any(|(&id, item)| {
             item.association.iter().flatten().any(|&prop| prop == index)
                 && (id == primary
-                    || (inherit == 0 && item.refers_to.contains(&primary))
+                    || (dont == 0 && item.refers_to.contains(&primary))
                     // special case to assume this property belongs to the primary
                     // image if it belongs to an item referred to by the primary
-                    || (inherit != 1 && primary_refs.contains(&id)))
+                    || (dont != 1 && primary_refs.contains(&id)))
         })
     }
 
@@ -1857,4 +1857,77 @@ pub fn write_mov(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     dir.parent = Some(PStr::EMPTY);
     dir.dir_name = Some("MOV".into());
     if write_atoms(et, dir, table) { 1 } else { -1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_with_a_language() {
+        let text = |t: &str, len| add_text_header(t.into(), 0x15c7, len);
+        assert_eq!(text("abc", 0), b"\0\x03\x15\xc7abc");
+        assert_eq!(text("abc", 4), b"\0\x03\x15\xc7abc");
+        assert_eq!(text("abc", 6), b"\0\0\0\0\x15\xc7abc\0");
+        assert_eq!(text("1 abc", 8), b"\0\0\0\x001 \x15\xc7abc\0");
+        // (more spaces than necessary are added)
+        assert_eq!(text("a", 9), b"\0\0\0\0a  \x15\xc7 \0");
+    }
+
+    #[test]
+    fn text_is_read_and_written() {
+        let mut et = ExifTool::new();
+        let title = table("QuickTime::UserData").info(&b"\xa9nam"[..]).unwrap();
+        let mut change = |data: &[u8], header_len: i64, new: &str| {
+            let atom = Atom { header: vec![0; 8], size: data.len() as i64, data: data.into() };
+            let text = Text::read(&mut et, &title, header_len, &atom);
+            (text.val.to_text().into_owned(), text.lang, text.format(&mut et, &title, header_len, &new.into()))
+        };
+        let new = b"\0\x03\x1a\x41\xc3\xa9t".to_vec();
+        assert_eq!(change(b"\0\x03\x1a\x41\xc3\xa9a", 0, "\u{e9}t"), ("\u{e9}a".into(), 0x1a41, new));
+        // Macintosh language and character set, and UTF-16
+        assert_eq!(change(b"\0\x02\0\x01\x8eb", 0, "\u{e8}"), ("\u{e9}b".into(), 1, b"\0\x01\0\x01\x8f".to_vec()));
+        let utf16 = b"\0\x06\x55\xc4\xfe\xff\0a\0\xe9";
+        assert_eq!(change(utf16, 0, "x"), ("a\u{e9}".into(), UND_LANG, b"\0\x01\0\0x".to_vec()));
+        // the length may include the header, or it is too long
+        assert_eq!(change(b"\0\x07\0\0abc", 0, "x").0, "abc");
+        assert_eq!(change(b"\0\xff\0\0abc", 0, "x").0, "abc");
+        assert_eq!(change(b"\0\0\0\0\x15\xc7abc\0\0", 6, "x"), ("abc".into(), 0x15c7, b"\0\0\0\0\x15\xc7x\0".to_vec()));
+    }
+
+    #[test]
+    fn data_references() {
+        let entry = |size: u32, index: u16| [&size.to_be_bytes()[..], b"avc1", &[0; 6], &index.to_be_bytes()].concat();
+        let flag = |entries: &[Vec<u8>], refs: &[(&str, i64)]| {
+            let data = [&[0; 4], &(entries.len() as u32).to_be_bytes()[..], &entries.concat()].concat();
+            let refs: Vec<_> = refs.iter().map(|&(kind, flags)| DataRef { kind: kind.into(), flags }).collect();
+            media_data_flag(&data, &refs)
+        };
+        assert_eq!(flag(&[entry(16, 1)], &[("alis", 1)]), Ok(1));
+        assert_eq!(flag(&[entry(16, 1)], &[("url ", 0)]), Ok(2));
+        assert_eq!(flag(&[entry(16, 1)], &[("rsrc", 1)]), Ok(2));
+        assert_eq!(flag(&[entry(16, 0)], &[]), Ok(1));
+        assert_eq!(flag(&[entry(16, 1), entry(16, 2)], &[("alis", 1), ("url ", 0)]), Ok(3));
+        let error = |entries: &[Vec<u8>]| flag(entries, &[("alis", 1)]).unwrap_err();
+        assert_eq!(error(&[entry(16, 1), entry(16, 2)]), "No data reference for sample description 1");
+        assert_eq!(error(&[entry(17, 1)]), "Truncated sample table");
+        assert_eq!(error(&[entry(16, 1)[..15].to_vec()]), "Truncated sample table");
+    }
+
+    #[test]
+    fn ids_of_new_uuid_atoms() {
+        assert_eq!(unescape(br"\x00\x11aB\$\/"), b"\x00\x11aB$/");
+        let mut et = ExifTool::new();
+        let mut uuid = |table_name: &str, name: &str| {
+            let entry = table(table_name).entry("uuid").unwrap();
+            let info = entry.iter().find(|t| t.name() == name).unwrap();
+            let start = sub_dir_base(&mut et, &info.sub_dir().unwrap()).0;
+            (start, new_prefix(&mut et, info, start))
+        };
+        let xmp = b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac";
+        assert_eq!(uuid("QuickTime::Main", "XMP"), (16, xmp.to_vec()));
+        // (this one can't be created)
+        assert_eq!(uuid("QuickTime::Main", "UUID-PROF").1, b"PROF!\xd2\x4f\xce\xbb\x88\x69\x5c\xfa\xc9\xc7\x40");
+        assert_eq!(et.get_value("Error", None).to_text(), "Internal UUID error");
+    }
 }

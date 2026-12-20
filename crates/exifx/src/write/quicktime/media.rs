@@ -405,3 +405,100 @@ pub fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile, chunks: &[Chunk
     }
     ok
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Original positions of the chunks, the length of their headers and new data, and their new
+    /// positions.
+    fn places(chunks: &[Chunk]) -> Vec<(i64, i64, usize, usize, i64)> {
+        let new_len = |c: &Chunk| c.data.as_ref().map_or(0, |d| d.len());
+        chunks.iter().map(|c| (c.start, c.end, c.header.len(), new_len(c), c.new_pos)).collect()
+    }
+
+    fn header(size: u32) -> Vec<u8> {
+        [&size.to_be_bytes()[..], b"mdat"].concat()
+    }
+
+    fn edit(start: i64, end: i64, data: Option<&str>, item: i64) -> Edit {
+        Edit { start, end, data: data.map(PStr::from), item: Some(item) }
+    }
+
+    #[test]
+    fn replaced_part_of_the_media_data() {
+        let mut et = ExifTool::new();
+        // two 'mdat' atoms with 100 bytes at 1000 and 2000
+        let mut chunks = vec![Chunk::new(1000, 1100, &header(108)), Chunk::new(2000, 2100, &header(108))];
+        let edits = vec![edit(2010, 2020, Some("0123456789abcde"), 7), edit(1000, 1040, None, 8)];
+        edit_chunks(&mut et, &mut chunks, edits, &mut [], &[]).unwrap();
+        set_positions(&mut chunks, 500);
+        assert_eq!(
+            places(&chunks),
+            [(1040, 1100, 8, 0, 508), (2000, 2010, 8, 0, 576), (2010, 2020, 0, 15, 586), (2020, 2100, 0, 0, 601)]
+        );
+        assert_eq!([&chunks[0].header, &chunks[1].header], [&header(68), &header(113)]);
+        assert_eq!(et.w.changed, 2);
+
+        // an offset table with 3 entries, and the offset of the item with the new data
+        let mut out: Vec<u8> = [0, 3, 1050, 2000, 2020, 2010].iter().flat_map(|n: &u32| n.to_be_bytes()).collect();
+        let table = ChunkOffset::table(OffsetKind::Stco, 0, 20);
+        let offsets = [table.clone(), ChunkOffset::single("iloc", 20, 4, Some(7))];
+        fix_offsets(&mut et, &mut out, &offsets, &chunks).unwrap();
+        let numbers: Vec<i64> = (2..6).map(|i| get32u(&out, i * 4)).collect();
+        assert_eq!(numbers, [518, 576, 601, 586]);
+
+        // offsets outside of the media data, and a table that is too short
+        let mut out = [0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 5];
+        let short = ChunkOffset { size: 11, ..table.clone() };
+        for (co, msg) in [
+            (ChunkOffset { size: 12, ..table }, "Chunk offset in stco atom is outside media data"),
+            (short, "Invalid stco table"),
+        ] {
+            let mut et = ExifTool::new();
+            assert!(fix_offsets(&mut et, &mut out, &[co], &chunks).is_err());
+            assert_eq!(et.get_value("Error", None).to_text(), msg);
+        }
+    }
+
+    #[test]
+    fn new_data_before_the_media_data() {
+        let mut et = ExifTool::new();
+        // the last 'mdat' atom runs to the end of the file
+        let mut chunks = vec![Chunk::new(1000, 0, &header(0))];
+        let mut out = vec![0; 12];
+        let offsets = [ChunkOffset::single("iloc", 8, 4, Some(3))];
+        edit_chunks(&mut et, &mut chunks, vec![edit(0, 0, Some("new"), 3)], &mut out, &offsets).unwrap();
+        set_positions(&mut chunks, 100);
+        assert_eq!(places(&chunks), [(1000, 1000, 8, 3, 108), (1000, 0, 0, 0, 111)]);
+        assert_eq!(chunks[0].header, header(0)); // (this size isn't changed)
+        fix_offsets(&mut et, &mut out, &offsets, &chunks).unwrap();
+        assert_eq!(get32u(&out, 8), 108);
+        // an edit can't be larger than the part that it belongs to
+        let mut chunks = vec![Chunk::new(1000, 1100, &header(108))];
+        let edits = vec![edit(1090, 1101, Some("x"), 3)];
+        assert!(edit_chunks(&mut et, &mut chunks, edits, &mut [], &[]).is_err());
+        assert_eq!(et.get_value("Error", None).to_text(), "ItemInfo runs across mdat boundary");
+    }
+
+    #[test]
+    fn offsets_of_raw_files() {
+        let mut et = ExifTool::new();
+        // a 'CTBO' atom with entries for XMP (1), the preview (2) and the media data (3), which
+        // follows the 'uuid' atom with XMP
+        let entry = |id: u32, pos: u64, size: u64| {
+            [&id.to_be_bytes()[..], &pos.to_be_bytes(), &size.to_be_bytes()].concat()
+        };
+        let uuid = b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac";
+        let xmp = [&[0, 0, 0, 27][..], b"uuid", uuid, b"xmp"].concat();
+        let entries = [entry(1, 5, 6), entry(2, 7, 8), entry(3, 9, 1000), entry(5, 0, 0)];
+        let mut out = [&xmp[..], &[0; 11], &[4], &entries.concat()].concat();
+        let ctbo = ChunkOffset::table(OffsetKind::Ctbo, 27, 92);
+        let offsets = [ChunkOffset::table(OffsetKind::Uuid, 0, 27), ctbo];
+        let mut chunks = vec![Chunk::new(5000, 6000, &header(1008))];
+        set_positions(&mut chunks, 200);
+        fix_offsets(&mut et, &mut out, &offsets, &chunks).unwrap();
+        let fixed = [entry(1, 0, 27), entry(2, 0, 0), entry(3, 200, 1000), entry(5, 0, 0)];
+        assert_eq!(out[39..], fixed.concat());
+    }
+}
