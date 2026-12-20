@@ -5,30 +5,31 @@ use crate::perl::Sv;
 
 /// Patch incorrect offsets in J1, J2, J4, S1, S3 and S4 maker notes: `$valuePtr` and
 /// `$valEnd` (end of previous value) are changed. The other arguments are the value size, the
-/// tag ID and a write flag.
+/// tag ID and a write flag. Returns the value that was changed last.
 ///
 /// @perl Image::ExifTool::Sanyo::FixOffsets
-fn fix_offsets(args: &mut [Sv]) {
-    let [value_ptr, val_end, size, id, rest @ ..] = args else { return };
+fn fix_offsets(args: &mut [Sv]) -> Sv {
+    let [value_ptr, val_end, size, id, rest @ ..] = args else { return Sv::Undef };
     // ignore existing offsets and calculate reasonable values instead
     if id.to_int() == 0x100 {
         // just ignore the SanyoThumbnail when writing (pointer is garbage)
-        if rest.first().is_some_and(Sv::truthy) {
-            *value_ptr = Sv::Undef;
+        let flag = rest.first().cloned().unwrap_or_default();
+        if !flag.truthy() {
+            return flag;
         }
+        *value_ptr = Sv::Undef;
+        Sv::Undef
     } else {
         *value_ptr = val_end.clone(); // set value pointer to next logical location
         let size = size.to_int();
         // update end-of-value pointer
         *val_end = (val_end.to_int() + size + (size & 1)).into();
+        val_end.clone()
     }
 }
 
 crate::subs! { "Image::ExifTool::Sanyo" =>
-    Mut FixOffsets = |_, a| {
-        fix_offsets(a);
-        Sv::Undef
-    };
+    Mut FixOffsets = |_, a| fix_offsets(a);
 }
 
 #[cfg(test)]

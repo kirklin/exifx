@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Minolta.pm`.
 
-use crate::perl::num::{self, numify_warn};
+use crate::perl::num::{self, numify_named, warn_undef_var};
 use crate::perl::Sv;
 use crate::{pcat, pdata, psprintf};
 
@@ -10,11 +10,17 @@ use crate::{pcat, pdata, psprintf};
 /// @perl Image::ExifTool::Minolta::ConvertWhiteBalance
 fn convert_white_balance(val: &Sv) -> Sv {
     let names = pdata!("Minolta.pm/minoltaWhiteBalance");
+    if val.is_undef() {
+        warn_undef_var("$val", "hash element");
+    }
     if let Some(name) = names.lookup(val.to_pstr()) {
         return name.to_sv();
     }
-    numify_warn(val, "bitwise and (&)");
+    numify_named(val, "$val", "bitwise and (&)");
     if num::to_uv(val) & 0xffff_0000 == 0 {
+        if val.is_undef() {
+            warn_undef_var("$val", "concatenation (.) or string");
+        }
         return psprintf!(&pcat!["Unknown (", val.to_pstr(), ")"]).into();
     }
     // the A2 values can be shifted by +- 3 settings, where

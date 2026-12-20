@@ -430,6 +430,11 @@ fn makers() {
 }
 
 #[test]
+fn cameras() {
+    check_functions("cameras");
+}
+
+#[test]
 fn values() {
     check_functions("values");
 }

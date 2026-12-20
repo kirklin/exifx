@@ -5,6 +5,7 @@ use crate::engine::binary::set_byte_order;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
+use crate::perl::num::warn_undef;
 use crate::perl::PStr;
 
 /// Reverse the order of the characters in a string.
@@ -32,7 +33,12 @@ pub fn process_raw(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 crate::subs! { "Image::ExifTool::KyoceraRaw" =>
-    Val ReverseString = |_, a| reverse_string(&a[0].to_pstr()).into();
+    Val ReverseString = |_, a| {
+        if a[0].is_undef() {
+            warn_undef("unpack");
+        }
+        reverse_string(&a[0].to_pstr()).into()
+    };
     Process ProcessRAW = |et, dir, _| process_raw(et, dir);
 }
 

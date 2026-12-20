@@ -9,14 +9,17 @@ use crate::engine::table::{get_tag_table, table};
 use crate::engine::tag::TagRef;
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_warn};
+use crate::perl::num::{self, numify_named, warn_undef_var};
 use crate::perl::{PStr, Sv};
 
 /// Print conversion for WBMode: a preset with an adjustment.
 ///
 /// @perl Image::ExifTool::MinoltaRaw::ConvertWBMode
 fn convert_wb_mode(val: &Sv) -> String {
-    numify_warn(val, "bitwise and (&)");
+    numify_named(val, "$val", "bitwise and (&)");
+    if val.is_undef() {
+        warn_undef_var("$val", "right bitshift (>>)");
+    }
     let lo = num::to_uv(val) & 0x0f;
     let name = match lo {
         0 => "Auto",

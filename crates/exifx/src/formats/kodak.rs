@@ -7,8 +7,8 @@ use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_warn};
-use crate::perl::regex::split_words;
+use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
+use crate::perl::regex::{split_words, split_words_limit};
 use crate::perl::{die, not_a_reference, PStr, Sv};
 use crate::rx;
 use crate::write::exif::write_exif;
@@ -65,12 +65,28 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     if arg(10).truthy() {
         return Sv::Undef; // use existing software levels if they exist
     }
-    let balance = numify_warn(arg(0), "numeric lt (<)").to_num();
+    let balance = arg(0);
+    numify_named(balance, "$wbi", "numeric lt (<)");
+    let is_undef = balance.is_undef();
+    if is_undef {
+        warn_undef_var("$wbi", "numeric gt (>)");
+        warn_undef_var("$wbi", "addition (+)");
+    }
+    let balance = balance.to_num();
     if !(0.0..=3.0).contains(&balance) {
         return Sv::Undef;
     }
     let balance = balance as usize;
-    let mul = split_words(&arg(balance + 1).to_pstr());
+    let mul = arg(balance + 1);
+    if mul.is_undef() {
+        let i = balance + 1;
+        let name = if i < a.len() { format!("$_[{i}]") } else { "within @_".into() };
+        warn_undef_var(&name, "split");
+    }
+    if is_undef {
+        warn_undef_var("$wbi", "addition (+)");
+    }
+    let mul = split_words_limit(&mul.to_pstr(), 13); // (only use the first 12 coeffs)
     let coefs = arg(balance + 5);
     if !matches!(coefs, Sv::Ref(_)) {
         return die(not_a_reference(coefs, "a SCALAR"));

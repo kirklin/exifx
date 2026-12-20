@@ -4,7 +4,7 @@
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
 use crate::engine::ExifTool;
-use crate::perl::num::{hex, numify_named};
+use crate::perl::num::{check_operands, hex, warn_undef_var};
 use crate::perl::pack::try_pack;
 use crate::perl::regex::split_words;
 use crate::perl::{die, Sv};
@@ -21,6 +21,9 @@ use crate::rx;
 ///
 /// @perl Image::ExifTool::Olympus::ExtenderStatus
 fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
+    if extender.is_undef() {
+        warn_undef_var("$extender", "split");
+    }
     // validate that extender identifier is reasonable
     let words = split_words(&extender.to_pstr());
     let [first, second, ..] = &words[..] else { return 0 };
@@ -33,12 +36,16 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
         return 1;
     }
     // get the maximum aperture for this lens
+    if lens_type.is_undef() {
+        warn_undef_var("$lensType", "pattern match (m//)");
+    }
     let lens = lens_type.to_pstr();
     let Some(m) = rx!(r" F(\d+(\.\d+)?)").captures(&lens) else { return 1 };
     // If the maximum aperture at the maximum focal length is greater than the
     // known max/max aperture of the lens, then the extender must be attached
-    let aperture = numify_named(max_aperture, "$maxAperture", "subtraction (-)");
-    if aperture.to_num() - Sv::from(m.pstr(1)).to_num() > 0.2 { 1 } else { 2 }
+    let lens_aperture = Sv::from(m.pstr(1));
+    check_operands((max_aperture, "$maxAperture"), (&lens_aperture, "$1"), "subtraction (-)");
+    if max_aperture.to_num() - lens_aperture.to_num() > 0.2 { 1 } else { 2 }
 }
 
 /// Print AF points, which are given as a list of integers.
@@ -49,6 +56,9 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
 ///
 /// @perl Image::ExifTool::Olympus::PrintAFAreas
 fn print_af_areas(val: &Sv) -> Sv {
+    if val.is_undef() {
+        warn_undef_var("$val", "split");
+    }
     let mut out = Vec::new();
     for point in split_words(&val.to_pstr()).iter().filter(|p| p.truthy()) {
         let name = match &point[..] {

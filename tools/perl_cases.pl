@@ -61,6 +61,7 @@ my %tests = (
     inverse => \&inverse_cases,
     values  => \&values_cases,
     makers  => \&makers_cases,
+    cameras => \&cameras_cases,
 );
 
 my $dir_of_exiftool = $ENV{EXIFTOOL_DIR};
@@ -889,6 +890,39 @@ sub makers_cases {
         '  OFF  ', "A\nB\n", 'AEAF', 'SINGLE  ', "ON\0\0", 'aEIOU BCDF', undef)
     {
         call('Nikon::FormatString', {}, $v, '$et');
+    }
+}
+
+# functions for the maker notes of other cameras
+sub cameras_cases {
+    require "Image/ExifTool/$_.pm" foreach qw(Pentax Olympus Panasonic Minolta MinoltaRaw Kodak KyoceraRaw Sanyo);
+    my @values = ('1 2 3', '170 85 255 1 2', '170 abc 255', 'inf 85', '1.9 2.9 3.9', '-1 -2 -3', '300 -300', '0 0 0',
+        '1 2 ', "\xe9 1", join(' ', 1 .. 21), join(' ', (0) x 30, 5, 6), join(' ', 1 .. 130), '1 2 3 4 5 6 abc', '100%d', '50%s',
+        911819397, 911819397.5, 8388608, 8585216, 12713984, 16777216.75, '0 04 5', '0 4', '1 02', 'none',
+        'Olympus Zuiko Digital ED 50-200mm F2.8-3.5', '4294967297', '1/3', 0x10203040, 2304, 1792, 0.33, 0.67, -1.33);
+    # (the result depends on what is left in memory if "inf" is used as an integer, and on how Perl got the number
+    # if a floating point number is too large to be exact)
+    my $is_known = sub { not defined $_ or not /^\s*[-+]?(inf|nan)/i and not (is_number($_) and /e\+1[5-9]$/) };
+    # those with one argument
+    foreach my $name (qw(Pentax::PentaxEv Pentax::PentaxEvInv Olympus::PrintAFAreas Panasonic::LensTypeConvInv
+        Panasonic::WhiteBalanceConv Minolta::ConvertWhiteBalance MinoltaRaw::ConvertWBMode KyoceraRaw::ReverseString))
+    {
+        call($name, {}, $_) foreach grep &$is_known(), undef, @values, @odd_strings, @odd_numbers,
+            map random_scalar(), 1 .. $count / 10;
+    }
+    my %filters = (0 => 'Off', 1 => 'Base', 3 => 'Three', 255 => 'Last');
+    for (my $i = 0; $i < $count; ++$i) {
+        my $any = sub { my ($v) = grep &$is_known(), int(rand 3) ? pick(@values) : random_scalar(); $v };
+        my $small = sub { int(rand 4) ? int(rand 40) : &$any() };
+        my $bytes = join ' ', map { int(rand 20) ? int(rand 256) : pick('abc', '-1', '256', '1.5', '') } 0 .. rand 40;
+        call('Pentax::DecodeAFPoints', {}, pick($bytes, &$any()), &$small(), int(rand 3) + 1, int(rand 4),
+            pick(undef, 0, 1, 2, 3));
+        call('Pentax::PrintFilter', {}, pick($bytes, &$any()), 0, \%filters);
+        call('Olympus::ExtenderStatus', {}, pick('0 04', '0 04 10', '0 02', '0 00', &$any()),
+            pick('Lens F2.8', 'Lens F2-3', 'Lens F.5', 'Lens', &$any()), pick(2.8, 3, 3.01, 4, '4 x', &$any()));
+        call('Panasonic::WhiteBalanceConv', {}, &$any(), 1);
+        my @levels = map { pick(\&$any(), \ join(' ', map rand 5, 0 .. rand 5), pick(&$any(), 2)) } 0 .. 2;
+        call('Kodak::CalculateRGBLevels', {}, @levels);
     }
 }
 

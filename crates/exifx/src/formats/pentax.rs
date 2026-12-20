@@ -5,7 +5,7 @@ use crate::data::{Kind, Node};
 use crate::engine::binary::be32;
 use crate::engine::convert::is_int;
 use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
+use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
 use crate::perl::regex::split_words;
 use crate::perl::{sprintf, Hv, PStr, Sv};
 use crate::write::values::reverse_lookup;
@@ -34,6 +34,9 @@ fn is_set(s: &PStr) -> bool {
 ///
 /// @perl Image::ExifTool::Pentax::PrintFilter
 fn print_filter(val: &Sv, conv: &Sv) -> Sv {
+    if val.is_undef() {
+        warn_undef_var("$val", "split");
+    }
     let vals = split_words(&val.to_pstr());
     if vals.is_empty() {
         warn_undef_var("$t", "hash element");
@@ -52,10 +55,10 @@ fn print_filter(val: &Sv, conv: &Sv) -> Sv {
                 pcat!["Unknown(", id, ")=", val].into()
             } else if is_set(val) {
                 warn_undef_var("$c1", "sprintf");
-                num::warn_undef("concatenation (.) or string");
+                warn_undef("concatenation (.) or string");
                 "=".into()
             } else {
-                num::warn_undef("concatenation (.) or string");
+                warn_undef("concatenation (.) or string");
                 pcat!["=", val].into()
             });
             continue;
@@ -79,6 +82,9 @@ fn print_filter(val: &Sv, conv: &Sv) -> Sv {
 /// @perl Image::ExifTool::Pentax::PrintFilter
 fn parse_filter(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Option<Sv> {
     const COUNT: usize = 17;
+    if val.is_undef() {
+        warn_undef_var("$val", "split");
+    }
     let vals = rx!(r",\s*").split(&val.to_pstr(), 0);
     // convert filter name
     let names = conv.deep_clone();
@@ -119,30 +125,36 @@ fn parse_filter(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Option<Sv> {
 ///
 /// @perl Image::ExifTool::Pentax::DecodeAFPoints
 fn decode_af_points(val: &Sv, num: &Sv, bits: i64, mask: i64, value: i64) -> Sv {
-    let words = split_words(&val.to_pstr());
-    if words.is_empty() {
-        return "(none)".into();
+    if val.is_undef() {
+        warn_undef_var("$val", "split");
     }
     let mut points = Vec::new();
     let mut point = 1; // (starts at AF point number 1)
-    'bytes: for word in words {
-        let word = Sv::from(word);
+    let mut bytes = split_words(&val.to_pstr()).into_iter().map(Sv::from).map(|word| {
         numify_warn(&word, "right bitshift (>>)");
-        let mut byte = num::to_uv(&word);
-        for i in 1..=8 / bits.max(1) {
-            let field = (byte >> (8 - i * bits)) as i64 & mask;
-            if if value != 0 { field == value } else { field != 0 } {
-                points.push(point.to_string());
-            }
-            byte = num::to_uv_again(&word);
-            point += 1;
-            // (an undefined number causes a warning each time, and text only the first time)
-            if num.is_undef() || point == 2 {
-                numify_named(num, "$num", "numeric gt (>)");
-            }
-            if num::cmp(&point.into(), num).is_some_and(|o| o.is_gt()) {
-                break 'bytes;
-            }
+        (num::to_uv(&word), num::to_uv_again(&word))
+    });
+    let Some((mut byte, mut again)) = bytes.next() else { return "(none)".into() };
+    let mut shift = 8 - bits;
+    loop {
+        let field = byte.checked_shr(shift as u32).unwrap_or(0) as i64 & mask;
+        if if value != 0 { field == value } else { field != 0 } {
+            points.push(point.to_string());
+        }
+        byte = again;
+        point += 1;
+        // (an undefined number causes a warning each time, and text only the first time)
+        if num.is_undef() || point == 2 {
+            numify_named(num, "$num", "numeric gt (>)");
+        }
+        if num::cmp(&point.into(), num).is_some_and(|o| o.is_gt()) {
+            break;
+        }
+        shift -= bits;
+        if shift < 0 {
+            let Some(next) = bytes.next() else { break };
+            (byte, again) = next;
+            shift += 8;
         }
     }
     points.join(",").into()
@@ -167,6 +179,9 @@ fn sorted(mut names: Vec<Vec<u8>>) -> Sv {
 ///
 /// @perl Image::ExifTool::Pentax::AFPointNamesK3III
 fn af_point_names_k3iii(val: &Sv, value: i64) -> Sv {
+    if val.is_undef() {
+        warn_undef_var("$_[0]", "split");
+    }
     let vals = split_words(&val.to_pstr());
     let points = vals.iter().enumerate().filter(|(_, v)| match value {
         0 => is_set(v),
@@ -184,6 +199,9 @@ fn af_point_values_k3iii(val: &Sv) -> Sv {
     // overlap between the ranges of the 1st and 2nd values, and there is
     // no way to tell which is which for cases were multiple points have values)
     const SECOND: usize = 28;
+    if val.is_undef() {
+        warn_undef("split");
+    }
     let mut vals = split_words(&val.to_pstr());
     let mut out = Vec::new();
     for i in 0..vals.len() {
@@ -192,7 +210,13 @@ fn af_point_values_k3iii(val: &Sv) -> Sv {
         }
         let mut s = match k3iii_point(i) {
             Some(name) => format!("{name}=").into_bytes(),
-            None => format!("{}=/", i.checked_sub(SECOND).and_then(k3iii_point).unwrap_or("")).into_bytes(),
+            None => {
+                let name = i.checked_sub(SECOND).and_then(k3iii_point);
+                if name.is_none() {
+                    warn_undef_var("within @k3iiiAF", "concatenation (.) or string");
+                }
+                format!("{}=/", name.unwrap_or("")).into_bytes()
+            }
         };
         s.extend_from_slice(&vals[i]);
         if let Some(second) = vals.get_mut(i + SECOND).filter(|v| is_set(v)) {
@@ -216,10 +240,12 @@ fn af_areas_k3iii(val: &Sv) -> Sv {
     }
     let vals = split_words(&val.to_pstr());
     let area = |a: &[PStr; 7]| {
-        let bits = Sv::from(&a[6]).to_int();
+        let bits = Sv::from(&a[6]);
+        numify_warn(&bits, "bitwise and (&)");
+        let bits = num::to_uv(&bits) as i64;
         let flags: Vec<&str> = FLAGS.iter().filter(|f| bits & f.0 == f.1).map(|f| f.2).collect();
         let flags = if flags.is_empty() { String::new() } else { format!("({})", flags.join(",")) };
-        format!("{},{}{flags}", a[2], a[3]).into()
+        pcat![a[2], ",", a[3], flags].into()
     };
     Sv::list(vals.as_chunks::<7>().0.iter().map(area).collect())
 }
@@ -228,24 +254,37 @@ fn af_areas_k3iii(val: &Sv) -> Sv {
 /// 0 => 0, 3 => 0.33333, 4 => 0.5, 5 => 0.66666, 8 => 1.
 ///
 /// @perl Image::ExifTool::Pentax::PentaxEv
-pub fn pentax_ev(val: f64) -> f64 {
-    let mut val = val;
-    if val as i64 & 1 != 0 {
-        let sign = if val < 0.0 { -1.0 } else { 1.0 };
-        match (val * sign) as i64 & 7 {
-            3 => val += sign * (8.0 / 3.0 - 3.0),
-            5 => val += sign * (16.0 / 3.0 - 5.0),
-            _ => {}
+fn pentax_ev(val: &Sv) -> Sv {
+    numify_named(val, "$val", "bitwise and (&)");
+    let mut val = val.clone();
+    if num::to_uv(&val) & 1 != 0 {
+        let sign = if val.to_num() < 0.0 { -1 } else { 1 };
+        let add = match num::to_uv(&num::mul(&val, &sign.into())) & 7 {
+            3 => 8.0 / 3.0 - 3.0,
+            5 => 16.0 / 3.0 - 5.0,
+            _ => 0.0,
+        };
+        if add != 0.0 {
+            val = Sv::Num(val.to_num() + sign as f64 * add);
         }
     }
-    val / 8.0
+    if val.is_undef() {
+        warn_undef_var("$val", "division (/)");
+    }
+    num::div(&val, &8.into()).unwrap_or_default()
 }
 
 /// Convert number to Pentax hex-based EV (modulo 8).
 ///
 /// @perl Image::ExifTool::Pentax::PentaxEvInv
 fn pentax_ev_inv(num: &Sv) -> Sv {
-    let num = numify_warn(num, "multiplication (*)").to_num();
+    numify_named(num, "$num", "multiplication (*)");
+    if num.is_undef() {
+        for op in ["numeric lt (<)", "multiplication (*)", "multiplication (*)"] {
+            warn_undef_var("$num", op);
+        }
+    }
+    let num = num.to_num();
     let mut val = num * 8.0;
     // extra fudging makes sure 0.3 and 0.33333 both round up to 3, etc
     let sign = if num < 0.0 { -1.0 } else { 1.0 };
@@ -286,7 +325,7 @@ crate::subs! { "Image::ExifTool::Pentax" =>
     Val AFPointNamesK3III = |_, a| af_point_names_k3iii(&a[0], int(a, 2));
     Val AFPointValuesK3III = |_, a| af_point_values_k3iii(&a[0]);
     Val AFAreasK3III = |_, a| af_areas_k3iii(&a[0]);
-    Val PentaxEv = |_, a| pentax_ev(numify_warn(&a[0], "bitwise and (&)").to_num()).into();
+    Val PentaxEv = |_, a| pentax_ev(&a[0]);
     Val PentaxEvInv = |_, a| pentax_ev_inv(&a[0]);
     Val CryptShutterCount = |et, a| crypt_shutter_count(et, &a[0]);
 }
@@ -375,8 +414,10 @@ mod tests {
             (2.5, "0.3125"),
             (-3.2, "-0.358333333333333"),
         ] {
-            assert_eq!(Sv::Num(pentax_ev(val)).to_text(), want);
+            assert_eq!(pentax_ev(&Sv::Num(val)).to_text(), want);
         }
+        // (integers are divided exactly)
+        assert_eq!(pentax_ev(&"9223372036854775808".into()).to_text(), "1152921504606846976");
         let nums = [-1.3, -0.33333, -0.5, 0.0, 0.3, 0.33333, 0.5, 0.7, 0.66666, 1.0, 2.62];
         assert_eq!(nums.map(|n| pentax_ev_inv(&Sv::Num(n)).to_int()), [-11, -3, -4, 0, 3, 3, 4, 5, 5, 8, 21]);
     }

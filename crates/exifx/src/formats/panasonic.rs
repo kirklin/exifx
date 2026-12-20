@@ -7,7 +7,7 @@ use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_orde
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{get_tag_table, Table};
 use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_warn};
+use crate::perl::num::{self, numify_named, warn_undef_var};
 use crate::perl::{PStr, Sv};
 use crate::write::exif::rebuild_maker_notes;
 use crate::{pdata, rx};
@@ -21,6 +21,10 @@ const LEICA_HEADER: i64 = 8;
 ///
 /// @perl Image::ExifTool::Panasonic::LensTypeConvInv
 fn lens_type_conv_inv(val: &Sv) -> Sv {
+    if val.is_undef() {
+        warn_undef_var("$val", "pattern match (m//)");
+        warn_undef_var("$val", "pattern match (m//)");
+    }
     let text = val.to_pstr();
     let two = Sv::from(2);
     if let Some(m) = rx!(r"^(\d+) (\d+)$").captures(&text) {
@@ -43,10 +47,13 @@ fn lens_type_conv_inv(val: &Sv) -> Sv {
 fn white_balance_conv(val: &Sv, inverse: bool) -> Sv {
     const KELVIN: i64 = 0x8000;
     if inverse {
+        if val.is_undef() {
+            warn_undef_var("$val", "pattern match (m//)");
+        }
         let digits = rx!(r"(\d+)").captures(&val.to_pstr()).map(|m| Sv::from(m.pstr(1)));
         return digits.map_or(Sv::Undef, |n| num::add(&n, &KELVIN.into()));
     }
-    if numify_warn(val, "numeric gt (>)").to_num() > KELVIN as f64 {
+    if numify_named(val, "$val", "numeric gt (>)").to_num() > KELVIN as f64 {
         return format!("{} Kelvin", num::sub(val, &KELVIN.into()).to_text()).into();
     }
     Sv::Undef
