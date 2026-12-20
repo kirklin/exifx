@@ -39,8 +39,8 @@ pub struct FileHandle {
     /// Number of the last line that was read.
     line: Cell<i64>,
     eof: Cell<bool>,
-    /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`).
-    crlf: Cell<bool>,
+    /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`). The default depends on the system.
+    crlf: Cell<Option<bool>>,
 }
 
 thread_local! {
@@ -92,7 +92,7 @@ impl FileHandle {
     fn new(stream: Stream) -> Rc<FileHandle> {
         // (ExifTool's own files know this themselves)
         let is_plain = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_) | Stream::Out(_));
-        let crlf = Cell::new(cfg!(windows) && !is_plain);
+        let crlf = Cell::new(is_plain.then_some(false));
         Rc::new(FileHandle { stream: RefCell::new(stream), line: Cell::new(0), eof: Cell::new(false), crlf })
     }
 
@@ -145,8 +145,12 @@ impl FileHandle {
         }
     }
 
+    fn is_crlf(&self) -> bool {
+        self.crlf.get().unwrap_or_else(symtab::is_windows)
+    }
+
     fn set_crlf(&self, crlf: bool) {
-        self.crlf.set(crlf);
+        self.crlf.set(Some(crlf));
         match &*self.stream.borrow() {
             Stream::Stdout => OutFile::stdout().set_crlf(crlf),
             Stream::Out(out) => out.set_crlf(crlf),
@@ -247,7 +251,7 @@ impl FileHandle {
     /// `print`
     pub fn write(&self, data: &[u8]) -> bool {
         let is_own = matches!(&*self.stream.borrow(), Stream::Stdout | Stream::Out(_));
-        let data = &if self.crlf.get() && !is_own { with_crlf(data) } else { data.into() };
+        let data = &if self.is_crlf() && !is_own { with_crlf(data) } else { data.into() };
         let r = match &mut *self.stream.borrow_mut() {
             Stream::Writer(f) => f.write_all(data),
             Stream::Reader(r) => {
@@ -319,7 +323,7 @@ impl FileHandle {
 
     /// Data that was read from the file.
     fn text(&self, data: Vec<u8>) -> PStr {
-        if self.crlf.get() { without_crlf(data).into() } else { data.into() }
+        if self.is_crlf() { without_crlf(data).into() } else { data.into() }
     }
 
     /// Read a number of bytes.

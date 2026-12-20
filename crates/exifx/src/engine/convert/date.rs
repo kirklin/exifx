@@ -5,6 +5,7 @@ use crate::engine::value::ValueType;
 use crate::engine::{globals, ExifTool};
 use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
 use crate::perl::strptime::strptime;
+use crate::perl::symtab::is_windows;
 use crate::perl::time::{self, Tm};
 use crate::perl::{die, modules, utf8, warn, HashRef, PStr, Regex, Sv};
 use crate::write::shift::{days_in_month, shift_time};
@@ -50,7 +51,7 @@ pub fn convert_time_span(val: &Sv, mult: Option<f64>) -> Sv {
 /// @perl Image::ExifTool::TimeLocal
 pub fn time_local<T: Into<Sv>>(fields: [T; 6]) -> Result<Sv, PStr> {
     let time = time::timelocal(fields)?;
-    if !cfg!(windows) {
+    if !is_windows() {
         return Ok(time);
     }
     // adjust the return value to be consistent with localtime()
@@ -382,7 +383,7 @@ impl Parsed {
             return Ok(true);
         }
         // protect against a negative epoch time, it can cause a hard crash in Windows
-        if cfg!(windows) && rx!(r"%s").is_match(&format) && rx!(r"-\d").is_match(&self.text) {
+        if is_windows() && rx!(r"%s").is_match(&format) && rx!(r"-\d").is_match(&self.text) {
             return Err("Can't convert negative epoch time");
         }
         if is_undef {

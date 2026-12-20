@@ -5,11 +5,12 @@
 //! this option they are passed to the system as they are, except on Windows, where they
 //! are UTF-8.
 
+use super::binary::Order;
 use super::charset::TextOrder;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
-use crate::perl::{warn, PStr};
+use crate::perl::{symtab, warn, PStr};
 use crate::pcat;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
@@ -30,8 +31,8 @@ pub enum Mode {
 /// `IsPC()`: is this a system where a path may start with a drive or a network name?
 ///
 /// @perl Image::ExifTool::IsPC
-pub const fn is_pc() -> bool {
-    cfg!(any(windows, target_os = "cygwin"))
+pub fn is_pc() -> bool {
+    ["MSWin32", "os2", "dos", "NetWare", "symbian", "cygwin"].iter().any(|name| symtab::os_name() == *name)
 }
 
 /// Path for a file name, which can have any encoding. (On Windows, it is UTF-8 or the character set of the system.) A
@@ -159,17 +160,46 @@ pub fn real_path(file: &[u8]) -> Option<PStr> {
     Some(full.into())
 }
 
-/// Absolute path of a file, as the system function `GetFullPathName` gives it: symbolic links stay the
-/// same, and the file doesn't have to exist.
+/// `Cwd::abs_path($file)`: absolute path of a file with forward slashes. (Links aren't followed on
+/// Windows.)
 #[cfg(not(unix))]
 pub fn real_path(file: &[u8]) -> Option<PStr> {
-    let full = path_bytes(&std::path::absolute(if file.is_empty() { ".".into() } else { path(file) }).ok()?);
-    // (long paths need a prefix)
-    Some(match full.strip_prefix(b"\\\\") {
-        _ if full.len() <= 247 || full.starts_with(b"\\\\?\\") => full,
-        Some(share) => pcat!["\\\\?\\UNC\\", share],
-        None => pcat!["\\\\?\\", full],
-    })
+    let file = if file.is_empty() { ".".into() } else { path(file) };
+    let full = std::path::absolute(file).ok()?;
+    Some(forward_slashes(&path_bytes(&full)))
+}
+
+/// Replace all backslashes in a path.
+pub fn forward_slashes(name: &[u8]) -> PStr {
+    swap_slashes(name, b'\\', b'/')
+}
+
+fn swap_slashes(name: &[u8], from: u8, to: u8) -> PStr {
+    name.iter().map(|&b| if b == from { to } else { b }).collect::<Vec<u8>>().into()
+}
+
+/// `$self->WindowsLongPath($path)`: absolute path with backslashes. It starts with "\\?\" if it is
+/// too long for the usual functions of Windows. (All functions used here accept long paths in any
+/// case, so this is only needed for what is printed.)
+///
+/// @perl Image::ExifTool::WindowsLongPath
+pub fn windows_long_path(name: &[u8]) -> PStr {
+    let name = swap_slashes(name, b'/', b'\\');
+    if name.starts_with(br"\\?\") {
+        return name; // already a device path in the format we want
+    }
+    // (this follows links if it isn't really Windows)
+    let local = if cfg!(windows) { name.clone() } else { forward_slashes(&name) };
+    long_path(real_path(&local).map_or(name, |full| swap_slashes(&full, b'/', b'\\')))
+}
+
+/// Add the prefix for long paths to an absolute path if it is necessary.
+fn long_path(full: PStr) -> PStr {
+    match full.strip_prefix(b"\\") {
+        _ if full.len() <= 247 => full,
+        Some(network @ [b'\\', ..]) => [br"\\?\UNC", network].concat().into(),
+        _ => [br"\\?\", &full[..]].concat().into(),
+    }
 }
 
 /// Number of an error (`$! + 0`).
@@ -226,7 +256,8 @@ pub fn errno_text(e: &io::Error) -> String {
 ///
 /// @perl Image::ExifTool::SplitFileName
 pub fn split_file_name(file: &PStr) -> (PStr, PStr) {
-    (dir_name(file, cfg!(windows)).into(), base_name(file, cfg!(windows)).into())
+    let dos = symtab::is_windows();
+    (dir_name(file, dos).into(), base_name(file, dos).into())
 }
 
 /// Is this a path separator? With `dos`, the rules of Windows are used.
@@ -425,26 +456,27 @@ impl ExifTool {
     /// Windows aren't needed: this always works.)
     ///
     /// @perl Image::ExifTool::EncodeFileName
-    /// @perl Image::ExifTool::WindowsLongPath
     pub fn encode_file_name(&mut self, file: &PStr) -> PathBuf {
         // (nothing after a null can be part of the name)
-        let file = file.split(|&b| b == 0).next().map(PStr::from).unwrap_or_default();
+        let until_null = |name: &PStr| name.split(|&b| b == 0).next().map(PStr::from).unwrap_or_default();
+        let file = until_null(file);
         if file == "-" || file.is_ascii() {
             return path(&file);
         }
         let charset = self.options.charset_file_name.clone();
         if charset.truthy() {
             // recode as UTF-8 if necessary
-            let name = self.decode_to(
-                &file,
-                Some(&charset.to_text()),
-                TextOrder::Current,
-                Some("UTF8"),
-                TextOrder::Current,
-            );
-            return path(&name);
+            let charset = charset.to_text();
+            if !symtab::is_windows() {
+                let name = self.decode_to(&file, Some(&charset), TextOrder::Current, Some("UTF8"), TextOrder::Current);
+                return path(&name);
+            }
+            // (names are UTF-16 on Windows, where a byte that isn't valid UTF-8 becomes a null)
+            let wide = self.decode_to(&file, Some(&charset), TextOrder::Current, Some("UTF16"), Order::Little);
+            let name = self.decode_to(&wide, Some("UTF16"), Order::Little, Some("UTF8"), TextOrder::Current);
+            return path(&until_null(&name));
         }
-        if cfg!(windows) && charset.is_undef() && super::charset::is_utf8(&file, false) < 0 {
+        if symtab::is_windows() && charset.is_undef() && super::charset::is_utf8(&file, false) < 0 {
             self.warn("FileName encoding must be specified");
         }
         path(&file)
@@ -591,6 +623,20 @@ mod tests {
         assert_eq!(real("src/lib.rs/a"), None);
         assert_eq!(real("//usr//lib/.."), Some("/usr".into()));
         assert_eq!(real("/.."), Some("/".into()));
+    }
+
+    #[test]
+    fn long_paths() {
+        let long = "x".repeat(250);
+        for (full, expected) in [
+            (r"C:\a\b.jpg".to_string(), r"C:\a\b.jpg".to_string()),
+            (format!(r"C:\{}", &long[..244]), format!(r"C:\{}", &long[..244])),
+            (format!(r"C:\{}", &long[..245]), format!(r"\\?\C:\{}", &long[..245])),
+            (format!(r"\\server\{long}"), format!(r"\\?\UNC\server\{long}")),
+        ] {
+            assert_eq!(long_path(full.as_str().into()), expected);
+        }
+        assert_eq!(windows_long_path(br"\\?\C:/a\b"), r"\\?\C:\a\b");
     }
 
     #[test]

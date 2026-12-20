@@ -4,9 +4,10 @@
 
 use super::bytes::{cat, is_word, number, split_digits};
 use super::state::{Binary, Command};
-use crate::engine::files::real_path;
+use crate::engine::files::{forward_slashes, is_pc, real_path, windows_long_path};
 use crate::engine::ExifTool;
-use crate::perl::PStr;
+use crate::perl::symtab::is_windows;
+use crate::perl::{PStr, Sv};
 
 /// Format codes for a part of the name of the source file or a tag.
 const NAME_CODES: &[u8] = b"dDfFeEtgso";
@@ -231,7 +232,7 @@ fn padded(num: i64, width: i64) -> String {
 /// @perl main::HasWildcards
 pub fn has_wildcards(path: &[u8]) -> bool {
     // (they aren't supported for Windows paths with the prefix for long paths)
-    if cfg!(windows) && path.len() > 3 && matches!(path[..4], [b'\\' | b'/', b'\\' | b'/', b'?', b'\\' | b'/']) {
+    if is_windows() && path.len() > 3 && matches!(path[..4], [b'\\' | b'/', b'\\' | b'/', b'?', b'\\' | b'/']) {
         return false;
     }
     path.iter().any(|b| b"*?".contains(b))
@@ -241,21 +242,20 @@ pub fn has_wildcards(path: &[u8]) -> bool {
 ///
 /// @perl main::CleanFilename
 pub fn clean_filename(name: PStr) -> PStr {
-    if cfg!(windows) && name.contains(&b'\\') {
-        return name.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect::<Vec<u8>>().into();
-    }
-    name
+    if name.contains(&b'\\') && is_pc() { forward_slashes(&name) } else { name }
 }
 
 /// Absolute path of a file, or `None` if it can't be determined. As with Perl's
-/// `Cwd::abs_path`, only the directory of the file must exist.
+/// `Cwd::abs_path`, only the directory of the file must exist. `long_path` is the value of the
+/// option for long paths on Windows.
 ///
 /// @perl main::AbsPath
-pub fn abs_path(file: &PStr) -> Option<PStr> {
+pub fn abs_path(file: &PStr, long_path: &Sv) -> Option<PStr> {
     if *file == "*" {
         return None; // (this name stands for all files in a database)
     }
-    real_path(file).map(clean_filename)
+    let full = if is_windows() && long_path.truthy() { Some(windows_long_path(file)) } else { real_path(file) };
+    full.map(clean_filename)
 }
 
 impl Command {
@@ -298,7 +298,8 @@ impl Command {
                 if name == *ok_file {
                     return name;
                 }
-                if abs_path(&name).is_some_and(|p| abs_path(ok_file) == Some(p)) {
+                let full = |name: &PStr| abs_path(name, &Sv::Int(1));
+                if full(&name).is_some_and(|p| full(ok_file) == Some(p)) {
                     return ok_file.clone();
                 }
             }

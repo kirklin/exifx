@@ -15,6 +15,7 @@ use crate::engine::registry::find_code;
 use crate::engine::table::{get_tag_table, require, table};
 use crate::engine::ExifTool;
 use crate::pdata;
+use crate::perl::symtab::is_mac;
 use crate::perl::{PStr, Sv};
 
 /// Amount of data to read at once when copying a file.
@@ -421,7 +422,7 @@ impl ExifTool {
     fn open_output(&mut self, dst: Dest, tmp: Option<&PStr>) -> Option<Output> {
         let name = match (dst, tmp) {
             (Dest::Out(out), _) => {
-                out.flush(); // (binmode)
+                out.set_crlf(false);
                 let pos = out.tell();
                 return Some(Output { file: Some(out), name: None, created: false, pos });
             }
@@ -450,7 +451,7 @@ impl ExifTool {
     /// Copy the resource fork of a file on macOS. (This isn't possible if the output file has
     /// no name.) Returns false if there was an error.
     fn copy_resource_fork(&mut self, from: &PStr, to: Option<&PStr>) -> bool {
-        if !cfg!(target_os = "macos") {
+        if !is_mac() {
             return true;
         }
         let fork = |name: &PStr| PStr::from([&name[..], b"/..namedfork/rsrc"].concat());

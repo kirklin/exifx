@@ -6,7 +6,7 @@ use super::names::abs_path;
 use super::state::{Command, Database};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::engine::ExifTool;
-use crate::perl::{catch_warnings, Hv, PStr};
+use crate::perl::{catch_warnings, Hv, PStr, Sv};
 use crate::write::writer::{SetArg, SetOpts};
 
 /// Tags of a database entry, as if they had been read from a file. The names of tags with a
@@ -32,7 +32,7 @@ impl Command {
         let mut selected = DatabaseTags::default();
         // read tags for SourceFile '*' plus the specific file
         for name in ["*".into(), self.convert_file_name(et, file)] {
-            let Some(entry) = self.database_entry(&name) else { continue };
+            let Some(entry) = self.database_entry(&name, &et.options.windows_long_path) else { continue };
             found = true;
             if self.verbose() != 0 {
                 self.say(format!("Setting new values from {db_name} database\n"));
@@ -65,7 +65,7 @@ impl Command {
         }
         if !found {
             self.warn(cat!["No SourceFile '", file, "' in imported ", db_name, " database\n"]);
-            if let Some(path) = abs_path(file).filter(|p| p != file) {
+            if let Some(path) = abs_path(file, &et.options.windows_long_path).filter(|p| p != file) {
                 self.warn(cat!["(full path: '", path, "')\n"]);
             }
         }
@@ -73,7 +73,7 @@ impl Command {
     }
 
     /// Entry of the database for a file, which may be under its absolute path or in lower case.
-    fn database_entry(&self, name: &PStr) -> Option<Hv> {
+    fn database_entry(&self, name: &PStr, long_path: &Sv) -> Option<Hv> {
         let get = |name: &[u8]| self.w.database.get(name).filter(|v| v.truthy());
         let lower = |name: &PStr| name.to_ascii_lowercase();
         let entry = get(name).or_else(|| {
@@ -81,7 +81,7 @@ impl Command {
                 return None;
             }
             // (don't convert the file name here, so the path may be a mix of encodings)
-            let path = abs_path(name);
+            let path = abs_path(name, long_path);
             let path = path.as_ref();
             path.and_then(|p| get(p)).or_else(|| get(&lower(name))).or_else(|| get(&lower(path?)))
         })?;

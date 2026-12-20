@@ -13,6 +13,7 @@ use crate::engine::raf::Raf;
 use crate::engine::{convert, globals, table, ExifTool};
 use crate::formats::{import, mwg};
 use crate::perl::eval::{self, Vars};
+use crate::perl::symtab::is_windows;
 use crate::perl::{catch_warnings, PStr, Sv};
 use crate::rx;
 use crate::write::writer::{SetArg, SetOpts};
@@ -216,7 +217,7 @@ impl<'a> Parser<'a> {
         if self.pass == 0 {
             // defer to next pass so the filename charset is available
             self.next_pass.push(arg);
-        } else if cfg!(windows) && has_wildcards(&arg) {
+        } else if is_windows() && has_wildcards(&arg) {
             // (the shell doesn't replace wildcards on Windows)
             let files = self.find_files(&arg);
             self.cmd.files.extend(files);
@@ -230,7 +231,7 @@ impl<'a> Parser<'a> {
 
     /// Names of the files that match a pattern.
     fn find_files(&mut self, pattern: &PStr) -> Vec<PStr> {
-        if !cfg!(windows) {
+        if !is_windows() {
             return glob(pattern);
         }
         let mut pattern = pattern.clone();
@@ -243,6 +244,9 @@ impl<'a> Parser<'a> {
             self.cmd.warn("Wildcards don't work in the directory specification\n");
             return Vec::new();
         };
+        if !self.cmd.check_utf8(&pattern, &charset) {
+            return Vec::new();
+        }
         self.cmd.utf8_names.extend(files.iter().cloned());
         files
     }

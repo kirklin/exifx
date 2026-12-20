@@ -6,6 +6,7 @@ use crate::engine::files::{split_file_name, standard_output, Mode};
 use crate::engine::table::{require, table};
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
+use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{time, PStr, Sv};
 use crate::{pcat, pdata, rx};
 use std::fs::FileTimes;
@@ -50,7 +51,7 @@ impl ExifTool {
         let overwriting = self.is_overwriting(&nv, None);
         // can currently only set creation date on Windows systems
         // (and Mac now too, but that is handled with the MacOS tags)
-        if overwriting == 0 || is_create_date && !cfg!(windows) {
+        if overwriting == 0 || is_create_date && !is_windows() {
             return 0;
         }
         if overwriting < 0 {
@@ -98,7 +99,7 @@ impl ExifTool {
         let Some(mut new) = new.cloned().or_else(|| self.new_name(file, option)) else {
             return 0; // nothing to do
         };
-        if cfg!(windows) {
+        if is_windows() {
             if !self.check_windows_name(&new) {
                 return -1;
             }
@@ -146,6 +147,10 @@ impl ExifTool {
                     return -1;
                 }
                 "+ HardLink"
+            }
+            "SymLink" if is_windows() => {
+                self.warn("SymLink not supported in Windows");
+                return -1;
             }
             "SymLink" => {
                 new = new.strip_prefix(b"./").map_or(new.clone(), PStr::from); // remove leading "./"
@@ -293,7 +298,7 @@ impl ExifTool {
         // (looking up the tags loads their module)
         require("Image::ExifTool::MacOS");
         if let Some(first) = tags.iter().position(|t| is_new(self, t)) {
-            if cfg!(target_os = "macos") {
+            if is_mac() {
                 let res = mac_os::set_mac_os_tags(self, file, &tags);
                 if res == 1 || result == 0 {
                     result = res;
@@ -314,7 +319,7 @@ impl ExifTool {
 
     /// The part of `SetSystemTags` that deletes the stream with the origin of a file.
     fn delete_zone_identifier(&mut self, file: &PStr, has_value: bool) -> i64 {
-        if !cfg!(windows) {
+        if !is_windows() {
             self.warn("ZoneIdentifer is a Windows-only tag");
             return -1;
         }

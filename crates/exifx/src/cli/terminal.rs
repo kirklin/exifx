@@ -2,21 +2,23 @@
 //! Waiting for a key at the end of the program (`-k`).
 
 use super::messages::print_stderr;
+use crate::perl::symtab::is_windows;
 use std::io::{BufRead, Read};
 
 /// Print a message, and wait until a key is pressed.
 pub fn wait_for_key() {
     let mut stdin = std::io::stdin().lock();
-    if cfg!(unix) {
+    if is_windows() {
+        // (its package doesn't have the module that waits for any key)
+        print_stderr("-- press ENTER --\n");
+        let _ = stdin.read_line(&mut String::new());
+    } else {
         print_stderr("-- press any key --");
         {
             let _mode = mode::SingleKeys::begin();
             let _ = stdin.read(&mut [0]);
         }
         print_stderr("\u{8} \u{8}".repeat(20)); // remove the message
-    } else {
-        print_stderr("-- press RETURN --\n");
-        let _ = stdin.read_line(&mut String::new());
     }
 }
 

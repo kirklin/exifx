@@ -214,9 +214,7 @@ fn show_title(title: &[u8]) {
     unsafe extern "system" {
         fn SetConsoleTitleW(title: *const u16) -> i32;
     }
-    // (ExifTool uses the shell for this, and allows only characters that are safe there)
-    let is_safe = |b: &u8| b.is_ascii_alphanumeric() || b"-_ ()[]{}%.+/:;,=?*!@#$~'".contains(b);
-    let title: Vec<u16> = title.iter().copied().filter(is_safe).map(u16::from).chain([0]).collect();
+    let title: Vec<u16> = super::windows::safe_title(title).into_iter().map(u16::from).chain([0]).collect();
     // SAFETY: the title ends with a null
     unsafe { SetConsoleTitleW(title.as_ptr()) };
 }

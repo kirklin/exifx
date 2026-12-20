@@ -191,7 +191,7 @@ impl Parser<'_> {
         }
         out.write(format!("ExifTool version {version}\n"));
         out.write(format!("exifx version {}\n", env!("CARGO_PKG_VERSION")));
-        out.write(format!("Platform: {}\n", crate::perl::OS_NAME));
+        out.write(format!("Platform: {}\n", crate::perl::symtab::os_name().to_text()));
         if verbose > 8 {
             let show = |label: &str, path: std::io::Result<std::path::PathBuf>| {
                 if let Ok(path) = path {

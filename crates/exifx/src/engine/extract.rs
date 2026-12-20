@@ -13,6 +13,7 @@ use super::registry::find_code;
 use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
+use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use rustc_hash::FxHashSet;
 use std::fs::{File, Metadata};
@@ -590,26 +591,25 @@ impl ExifTool {
                 None => {}
             }
         }
-        if cfg!(target_os = "macos") && !self.flag("IN_RESOURCE") {
+        if is_mac() && !self.flag("IN_RESOURCE") {
             // get size of resource fork on Mac OS
             let path = self.encode_file_name(&resource_fork(filename));
             input.resource_size = std::fs::metadata(path).map_or(0, |m| m.len());
         }
-        if cfg!(windows) {
+        if is_windows() {
             // check to see if Zone.Identifier file exists in Windows
             let zone = [&filename[..], b":Zone.Identifier"].concat().into();
             input.has_zone = self.encode_file_name(&zone).exists();
         }
     }
 
-    /// Absolute path of a file. It doesn't have to exist.
-    fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
-        let name = files::real_path(&files::path_bytes(&self.encode_file_name(file)))?;
-        // return forward slashes
-        if cfg!(windows) {
-            return Some(name.iter().map(|&b| if b == b'\\' { b'/' } else { b }).collect::<Vec<u8>>().into());
+    /// Absolute path of a file with forward slashes. The file itself doesn't have to exist.
+    pub fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
+        let name = files::path_bytes(&self.encode_file_name(file));
+        if is_windows() && self.options.windows_long_path.truthy() {
+            return Some(files::forward_slashes(&files::windows_long_path(&name)));
         }
-        Some(name)
+        files::real_path(&name)
     }
 
     /// Tags with file system information.
@@ -636,7 +636,7 @@ impl ExifTool {
         let (accessed, modified, created) = files::file_times(&meta);
         self.found_tag("FileModifyDate", modified);
         self.found_tag("FileAccessDate", accessed);
-        self.found_tag(if cfg!(windows) { "FileCreateDate" } else { "FileInodeChangeDate" }, created);
+        self.found_tag(if is_windows() { "FileCreateDate" } else { "FileInodeChangeDate" }, created);
         if cfg!(target_os = "linux") {
             let created = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
             if let Some(t) = created.map(|t| t.as_secs()).filter(|t| *t != 0) {
@@ -645,7 +645,7 @@ impl ExifTool {
         }
         self.system_tags(&FileInfo::new(&meta));
         // extract MDItem tags if requested (only on plain files)
-        if let (true, Some(name), Some(_)) = (cfg!(target_os = "macos"), filename, file_size) {
+        if let (true, Some(name), Some(_)) = (is_mac(), filename, file_size) {
             self.mac_os_tags(name, raf.is_some() && meta.is_file());
         }
     }

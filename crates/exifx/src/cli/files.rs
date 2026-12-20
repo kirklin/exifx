@@ -10,6 +10,7 @@ use crate::engine::files::{path, path_bytes, split_file_name, Mode};
 use crate::engine::filetype::{can_write, get_file_type};
 use crate::engine::out::OutFile;
 use crate::engine::{table, ExifTool};
+use crate::perl::symtab::is_windows;
 use crate::perl::{self, PStr, Sv};
 use std::io::Read;
 
@@ -150,7 +151,7 @@ impl Command {
         if self.ignore.contains(&dir) {
             return;
         }
-        if cfg!(windows) && self.check_utf8(&dir, &charset) {
+        if is_windows() && self.check_utf8(&dir, &charset) {
             // (file names are always Unicode on Windows)
             et.set_option("CharsetFileName", "UTF8");
             is_utf8 = true;
@@ -206,7 +207,7 @@ impl Command {
     /// Is this file name valid UTF-8? Prints a warning if it isn't.
     ///
     /// @perl main::CheckUTF8
-    fn check_utf8(&mut self, file: &PStr, charset: &Sv) -> bool {
+    pub fn check_utf8(&mut self, file: &PStr, charset: &Sv) -> bool {
         let is_valid = is_utf8(file, false) >= 0;
         if !is_valid && charset.truthy() {
             self.warn(cat!["Invalid filename encoding for ", file, "\n"]);

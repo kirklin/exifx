@@ -16,7 +16,7 @@ use std::io::Read;
 pub fn program_dir() -> PStr {
     let exe = std::env::current_exe().ok();
     // (links aren't followed on Windows)
-    let exe = if cfg!(windows) { exe } else { exe.and_then(|p| p.canonicalize().ok()) };
+    let exe = if symtab::is_windows() { exe } else { exe.and_then(|p| p.canonicalize().ok()) };
     exe.and_then(|p| p.parent().map(path_bytes)).unwrap_or_else(|| ".".into())
 }
 

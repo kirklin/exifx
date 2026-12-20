@@ -281,9 +281,19 @@ pub fn main(args: &[String]) -> bool {
         },
         false => None,
     };
-    let reference =
-        program(&work.join("bin-exiftool"), &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()));
-    let tested = program(&work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))), &format!("'{}'", bin.display()));
+    let reference = program(
+        &work.join("bin-exiftool"),
+        &format!("/usr/bin/env perl '{}'", up.join("exiftool").display()),
+        &windows_command(
+            &format!("cp '{}'", up.join("windows_exiftool").display()),
+            &format!("PERLIO=:crlf /usr/bin/env perl '-I{}' \"-I$TOOLS/windows\"", up.join("lib").display()),
+        ),
+    );
+    let tested = program(
+        &work.join(format!("bin-{:x}", util::hash(bin.as_os_str().as_encoded_bytes()))),
+        &format!("'{}'", bin.display()),
+        &windows_command(&format!("ln -s '{}'", bin.display()), ""),
+    );
     let started = Instant::now();
     let tmp = std::env::temp_dir().join(format!("exifx-conform-{}", std::process::id()));
     let version = util::exiftool_version();
@@ -363,17 +373,31 @@ fn parse(args: &[String]) -> Option<Opts> {
     Some(o)
 }
 
-/// Directory with an `exiftool` command that runs the given program.
-fn program(dir: &Path, cmd: &str) -> PathBuf {
+/// Directory with an `exiftool` command that runs the given program, and the command
+/// `windows_exiftool` with the given text.
+fn program(dir: &Path, cmd: &str, windows: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::create_dir_all(dir);
-    let f = dir.join("exiftool");
-    let text = format!("#!/bin/sh\nexec {cmd} \"$@\"\n");
-    if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) {
-        let _ = std::fs::write(&f, text);
-        let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755));
+    for (name, text) in [("exiftool", format!("exec {cmd} \"$@\"\n")), ("windows_exiftool", windows.into())] {
+        let f = dir.join(name);
+        let text = format!("#!/bin/sh\n{text}");
+        if std::fs::read_to_string(&f).ok().as_deref() != Some(&text) {
+            let _ = std::fs::write(&f, text);
+            let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755));
+        }
     }
     dir.to_path_buf()
+}
+
+/// The command `windows_exiftool NAME ARGS...`, which runs the version for Windows under a name.
+/// `copy` puts the program in another place, where it is run with `start`. A configuration file
+/// lets the program believe that this is Windows (see `tools/testing/windows`).
+fn windows_command(copy: &str, start: &str) -> String {
+    format!(
+        "name=$1; shift\nmkdir bin && {copy} \"bin/$name\"\n\
+         {start} \"bin/$name\" -config \"$TOOLS/windows/windows.config\" \"$@\"\n\
+         status=$?; rm -r bin; exit $status\n"
+    )
 }
 
 /// Make a copy of the test images of ExifTool, with fixed dates.
@@ -522,7 +546,12 @@ fn tools_used(script: &str) -> String {
     let mut names: Vec<_> = script.split("$TOOLS/").skip(1).filter_map(|s| s.split_whitespace().next()).collect();
     names.sort();
     names.dedup();
-    names.iter().filter_map(|n| std::fs::read_to_string(util::root().join("tools/testing").join(n)).ok()).collect()
+    let tools = util::root().join("tools/testing");
+    let mut files: Vec<_> = names.iter().map(|n| tools.join(n)).collect();
+    if script.contains("windows_exiftool") {
+        files.extend(util::files_below(&tools.join("windows")));
+    }
+    files.iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect()
 }
 
 fn unpack(mut d: &[u8]) -> Option<Outcome> {

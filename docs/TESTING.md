@@ -445,3 +445,10 @@ cargo xtask windows --exiftool C:\exiftool-13.69_64\exiftool.exe
 
 This is the only task that runs on Windows. It also works on other systems, without the commands that are only for
 Windows, and then compares with the script in `EXIFTOOL_DIR`.
+
+ExifTool looks at Perl's variable `$^O` when it does something in another way on Windows, and so does exifx, unless it
+calls a function of the system. A configuration file can change this variable, so most of the version for Windows
+(`windows_exiftool`) is compared on other systems, too: options in the name of the program, wildcards, backslashes in
+paths, ends of lines, names that aren't allowed, and messages. The cases in `tests/conformance/cases/windows.sh` do this
+with the command `windows_exiftool NAME ARGS...`, which runs the program under a name. The modules of Perl that exist
+only on Windows are replaced by those in `tools/testing/windows`.

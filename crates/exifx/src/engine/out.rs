@@ -3,6 +3,7 @@
 
 use super::files::standard_output;
 use crate::perl::io::{self as perl_io, FileHandle};
+use crate::perl::symtab::is_windows;
 use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -48,7 +49,8 @@ struct Stdout {
     buf: Vec<u8>,
     pos: i64,
     flush: Flush,
-    crlf: bool,
+    /// Are the ends of lines written as "\r\n"? This depends on the system by default.
+    crlf: Option<bool>,
 }
 
 /// Size of the buffer of the standard output.
@@ -56,12 +58,12 @@ const STDOUT_SIZE: usize = 0x2000;
 
 /// Text as it is written to a file or the screen: each line ends with "\r\n" on Windows.
 pub fn to_text(s: &[u8]) -> Cow<'_, [u8]> {
-    if cfg!(windows) { with_crlf(s) } else { s.into() }
+    if is_windows() { with_crlf(s) } else { s.into() }
 }
 
 /// Text from a file, where each line ends with "\n" on Windows, too.
 pub fn from_text(s: Vec<u8>) -> Vec<u8> {
-    if cfg!(windows) { without_crlf(s) } else { s }
+    if is_windows() { without_crlf(s) } else { s }
 }
 
 /// Replace each "\n" with "\r\n".
@@ -109,13 +111,13 @@ impl Stdout {
             buf: Vec::with_capacity(STDOUT_SIZE),
             pos: 0,
             flush: if is_terminal { Flush::Line } else { Flush::Full },
-            crlf: cfg!(windows),
+            crlf: None,
         }
     }
 
     fn write(&mut self, d: &[u8]) -> bool {
+        let d = &if self.crlf.unwrap_or_else(is_windows) { with_crlf(d) } else { d.into() };
         self.pos += d.len() as i64;
-        let d = &if self.crlf { with_crlf(d) } else { d.into() };
         let is_line = |b: &u8| *b == b'\n' && self.flush == Flush::Line;
         let (lines, rest) = d.split_at(d.iter().rposition(is_line).map_or(0, |i| i + 1));
         let mut ok = lines.is_empty() || (self.fill(lines) && self.empty());
@@ -171,7 +173,7 @@ impl OutFile {
 
     /// A file for text.
     pub fn text_file(f: File) -> OutFile {
-        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: cfg!(windows) })
+        OutFile::make(Inner::File { f: BufWriter::with_capacity(0x10000, f), pos: 0, crlf: is_windows() })
     }
 
     /// The standard output. It has only one buffer, which must be flushed before the program
@@ -219,8 +221,9 @@ impl OutFile {
         let d = data.as_ref();
         match &mut *self.0.borrow_mut() {
             Inner::File { f, pos, crlf } => {
+                let d = if *crlf { with_crlf(d) } else { d.into() };
                 *pos += d.len() as i64;
-                f.write_all(&if *crlf { with_crlf(d) } else { d.into() }).is_ok()
+                f.write_all(&d).is_ok()
             }
             Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
@@ -271,12 +274,16 @@ impl OutFile {
         }
     }
 
-    /// `binmode(STDOUT)`, or `binmode(STDOUT, ':crlf')` to write "\r\n" at the end of lines again. This also
+    /// `binmode($file)`, or `binmode($file, ':crlf')` to write "\r\n" at the end of lines again. This also
     /// writes the buffer.
     pub fn set_crlf(&self, crlf: bool) {
-        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
-            out.empty();
-            out.crlf = crlf;
+        match &mut *self.0.borrow_mut() {
+            Inner::Stdout(out) => {
+                out.empty();
+                out.crlf = Some(crlf);
+            }
+            Inner::File { crlf: file, .. } => *file = crlf,
+            _ => {}
         }
     }
 
@@ -449,5 +456,14 @@ mod tests {
             assert_eq!(without_crlf(dos.into()), text.as_bytes(), "{dos:?}");
         }
         assert_eq!(without_crlf(b"\ra\rb\r".to_vec()), b"\ra\rb\r");
+    }
+
+    #[test]
+    fn text_depends_on_the_system() {
+        for (system, text) in [("darwin", "a\nb"), ("linux", "a\nb"), ("MSWin32", "a\r\nb")] {
+            crate::perl::symtab::glob(b"main::^O").set(system);
+            assert_eq!(&*to_text(b"a\nb"), text.as_bytes(), "{system}");
+            assert_eq!(from_text(text.into()), b"a\nb", "{system}");
+        }
     }
 }

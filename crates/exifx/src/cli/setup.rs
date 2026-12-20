@@ -86,6 +86,9 @@ impl Command {
             }
             self.files.push(PStr::EMPTY); // create file from nothing
         }
+        for file in &mut self.files {
+            *file = clean_filename(std::mem::take(file)); // change to forward slashes if necessary
+        }
         self.set_verbose(et);
         self.set_new_values(et, parsed)?;
         self.multi_file = self.files.len() > 1;
@@ -113,7 +116,7 @@ impl Command {
         self.count_columns = charset == "UTF8" && !et.options.lang.str_eq("en");
         self.alt_charset = Some(charset).filter(|c| *c != "UTF8");
         self.order_files(et);
-        self.complete_database();
+        self.complete_database(et);
         Ok(())
     }
 
@@ -412,7 +415,7 @@ impl Command {
     }
 
     /// Store duplicate database information under absolute path and with standardized case.
-    fn complete_database(&mut self) {
+    fn complete_database(&mut self, et: &ExifTool) {
         let entries: Vec<(PStr, Sv)> = self.w.database.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         for (name, tags) in entries {
             let db = &mut self.w.database;
@@ -428,7 +431,7 @@ impl Command {
             // this name gets the tags of the first entry)
             db.entry("lc".into()).or_insert_with(|| tags.clone());
             // (don't convert the file name here, so the path may be a mix of encodings)
-            let path = abs_path(&name);
+            let path = abs_path(&name, &et.options.windows_long_path);
             let note = match path {
                 Some(path) => {
                     db.entry(path.clone()).or_insert_with(|| tags.clone());

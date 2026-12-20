@@ -68,15 +68,6 @@ pub fn take_die() -> Option<PStr> {
     DIED.take()
 }
 
-/// `$^O`: name of the operating system.
-pub const OS_NAME: &str = if cfg!(windows) {
-    "MSWin32"
-} else if cfg!(target_os = "macos") {
-    "darwin"
-} else {
-    std::env::consts::OS
-};
-
 /// `warn($msg)`: print a message on standard error, or save it if warnings are being
 /// caught by [`catch_warnings`].
 pub fn warn(msg: impl AsRef<[u8]>) {

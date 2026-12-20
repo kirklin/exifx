@@ -105,6 +105,11 @@ impl Glob {
         self.scalar().borrow().clone()
     }
 
+    /// `$x eq $text`
+    fn is(&self, text: &str) -> bool {
+        matches!(&*self.scalar().borrow(), Sv::Str(s) if *s == text)
+    }
+
     /// `$x = $val`
     pub fn set(&self, v: impl Into<Sv>) {
         *self.scalar().borrow_mut() = v.into();
@@ -302,6 +307,8 @@ struct SymTab {
     globs: RefCell<FxHashMap<PStr, Rc<Glob>>>,
     topic: Rc<Glob>,
     eval_error: Rc<Glob>,
+    /// `$^O`
+    system: Rc<Glob>,
     /// `$^W`: are warnings enabled?
     warnings: Rc<Glob>,
 }
@@ -328,7 +335,12 @@ impl SymTab {
         add("main::|").set(0);
         let eval_error = add("main::@");
         eval_error.set("");
-        add("main::^O").set(os_name());
+        let system = add("main::^O");
+        system.set(match std::env::consts::OS {
+            "macos" => "darwin",
+            "windows" => "MSWin32",
+            other => other,
+        });
         add("main::^T").set(super::time::now() as i64);
         add("main::]").set("5.034001");
         add("main::^X").set("perl");
@@ -349,17 +361,24 @@ impl SymTab {
             (PStr::from(k.as_encoded_bytes()), Sv::from(v.as_encoded_bytes()))
         });
         *add("main::ENV").hash.borrow_mut() = Some(Sv::hash(env.collect()));
-        SymTab { globs: RefCell::new(globs), topic, eval_error, warnings }
+        SymTab { globs: RefCell::new(globs), topic, eval_error, system, warnings }
     }
 }
 
-/// `$^O`
-fn os_name() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "MSWin32",
-        other => other,
-    }
+/// `$^O`: name of the operating system. The configuration file of a user can change it, as in
+/// Perl. This is how the code for other systems is tested.
+pub fn os_name() -> PStr {
+    SYMTAB.with(|s| s.system.get().to_pstr())
+}
+
+/// `$^O eq 'MSWin32'`
+pub fn is_windows() -> bool {
+    SYMTAB.with(|s| s.system.is("MSWin32"))
+}
+
+/// `$^O eq 'darwin'`
+pub fn is_mac() -> bool {
+    SYMTAB.with(|s| s.system.is("darwin"))
 }
 
 /// Entry for a name, which is created if it doesn't exist.

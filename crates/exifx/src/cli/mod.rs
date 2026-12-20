@@ -38,6 +38,7 @@ mod signals;
 mod state;
 mod summary;
 mod terminal;
+mod windows;
 mod write;
 
 use crate::engine::files::path_bytes;
@@ -89,6 +90,11 @@ pub fn run(args: Vec<PStr>) -> i32 {
     app.args = argv.take().iter().map(Sv::to_pstr).collect();
     #[cfg(windows)]
     arg_charset::recode(&mut app.args);
+    if symtab::is_windows() {
+        // (before other command-line arguments)
+        let added = windows::args_in_name(&windows::program_path());
+        app.args = added.into_iter().chain(app.args).collect();
+    }
     app.split_common_args();
     while app.run_command() {}
     app.stay_open.close();
@@ -121,7 +127,7 @@ impl App {
             return false;
         }
         // write text again
-        if cmd.binary_stdout && cfg!(windows) {
+        if cmd.binary_stdout && symtab::is_windows() {
             OutFile::stdout().set_crlf(true);
         }
         // write everything and print "{ready}" message if -stay_open is in effect
