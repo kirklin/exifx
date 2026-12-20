@@ -143,7 +143,7 @@ impl Reader<'_> {
             // just skip over really long values
             // (what remains in the buffer is not skipped, so this ends with an error)
             if self.raf.tell().checked_add(more as i64).is_some_and(|pos| self.raf.seek(pos, 0)) {
-                return Some(Sv::new_ref([b"(Binary data ", &len[..], b" bytes)"].concat().into()));
+                return Some(Sv::bin([b"(Binary data ", &len[..], b" bytes)"].concat()));
             }
             self.error = Some("Truncated byte string");
             return None;
@@ -161,7 +161,7 @@ impl Reader<'_> {
         // return as binary data unless it is a reasonable-length ASCII string
         let is_text = val.iter().all(|b| matches!(b, b'\t' | 0x20..=0x7e));
         Some(if val.len() > 256 || (!is_text && is_utf8(&val, false) < 0) {
-            Sv::new_ref(Sv::bin(val))
+            Sv::bin(val)
         } else if is_text {
             val.into()
         } else {

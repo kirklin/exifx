@@ -250,7 +250,7 @@ pub fn process_docx(et: &mut ExifTool, zip: &mut Zip, mime: Option<PStr>) {
         // extract docProps/thumbnail.(jpg|mwf) as PreviewImage|PreviewMWF
         if let Some(c) = rx!(r"\.(jpe?g|wmf)$"; "i").captures(&file) {
             let tag = if c[1].eq_ignore_ascii_case(b"wmf") { "PreviewWMF" } else { "PreviewImage" };
-            et.found_tag(tag, Sv::new_ref(Sv::bin(data)));
+            et.found_tag(tag, Sv::bin(data));
             continue;
         }
         // process XML files (docProps/app.xml, docProps/core.xml, docProps/custom.xml)
@@ -258,6 +258,7 @@ pub fn process_docx(et: &mut ExifTool, zip: &mut Zip, mime: Option<PStr>) {
         let start = rx!(r"<\?xml\s+.*?\?>").captures(&data).map_or(0, |c| c.end() as i64);
         let mut dir = DirInfo {
             dir_start: Some(start),
+            dir_len: Some(data.len() as i64),
             xmp_opts: Some(ParseOpts { found_proc: Some(found_tag), ..ParseOpts::default() }),
             ..DirInfo::from_data(data)
         };

@@ -135,7 +135,7 @@ pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
                 Some(_) => "ThumbnailImage",
                 None => "PreviewImage",
             };
-            et.found_tag(tag, Sv::new_ref(Sv::bin(data)));
+            et.found_tag(tag, Sv::bin(data));
             continue;
         }
         // process "metadata" section of XML index file

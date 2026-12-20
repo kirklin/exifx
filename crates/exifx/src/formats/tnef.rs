@@ -243,7 +243,7 @@ fn convert_text(et: &mut ExifTool, format: &str, val: PStr) -> Sv {
             let charset = et.get("Charset");
             if charset.truthy() { et.decode(&val, &charset.to_text()).into() } else { val.into() }
         }
-        "undef" if !val.is_empty() => Sv::new_ref(Sv::bin(val)), // change to a binary data reference
+        "undef" if !val.is_empty() => Sv::bin(val), // change to a binary data reference
         _ => val.into(),
     }
 }

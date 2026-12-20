@@ -150,7 +150,7 @@ struct Woff2Entry {
 impl Woff2Entry {
     fn read(raf: &Raf) -> Option<Woff2Entry> {
         let flags = raf.read_exact(1)?[0];
-        let tag = match pdata!("Font.pm/@knownTags").at(usize::from(flags & 0x3f)) {
+        let tag = match pdata!("@Font.pm/knownTags").at(usize::from(flags & 0x3f)) {
             Some(tag) => tag.to_pstr(),
             None => raf.read_exact(4)?,
         };
