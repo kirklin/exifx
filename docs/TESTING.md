@@ -141,7 +141,9 @@ them. The programs run with `-stay_open`, and only checksums of the results of E
 A result must not depend on the commands before it in the same process. ExifTool therefore runs
 each test twice, in a different order and with another order of its hashes. If the results aren't
 the same, the test gets a process of its own, and if they still aren't, it isn't used (`--list alone`
-and `--list unstable` show these tests). `--list unwritten` shows tags that no test changes, and
+and `--list unstable` show these tests). Values that are always different are replaced by names such as
+`NOW` before the results are compared: the current time, new identifiers, inode numbers, the time that
+was needed to read a file, and what the programs print about themselves. `--list unwritten` shows tags that no test changes, and
 `--list missing` those for which there is no file.
 
 ## New values: `cargo test --test new_values`

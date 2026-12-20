@@ -4,7 +4,7 @@
 use super::Test;
 use crate::session::{Printed, Session};
 use crate::util;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -112,6 +112,8 @@ pub fn exiftool(hash_seed: u32) -> Command {
     let mut c = Command::new(util::perl().get_program());
     c.arg(util::exiftool_dir().join("exiftool"));
     c.env_clear().env("PERL_HASH_SEED", hash_seed.to_string()).env("PERL_PERTURB_KEYS", hash_seed.to_string());
+    // (modules that ExifTool uses if they are installed)
+    c.env("PERL5LIB", util::root().join("tools/testing/perl"));
     c
 }
 
@@ -190,14 +192,14 @@ impl<'a> Runner<'a> {
         let mut o = Outcome::default();
         for args in t.commands() {
             let p = if alone { self.run_alone(&args, t.input()) } else { self.run_open(&args) };
-            o.out.extend(p.out);
+            o.out.extend(without_identity(p.out));
             o.err.extend(p.err);
             if p.end.is_some() {
                 o.end = p.end;
                 break;
             }
         }
-        self.collect(&mut o);
+        self.collect(&mut o, t);
         o
     }
 
@@ -258,7 +260,7 @@ impl<'a> Runner<'a> {
     }
 
     /// Get the files that were written, and remove them.
-    fn collect(&self, o: &mut Outcome) {
+    fn collect(&self, o: &mut Outcome, t: &Test) {
         let dir = self.dir.join("out");
         let root = self.dir.parent().unwrap_or(&self.dir);
         for v in [&mut o.out, &mut o.err] {
@@ -269,15 +271,20 @@ impl<'a> Runner<'a> {
             }
         }
         o.err = crate::conform::without_perl_messages(&o.err, false);
-        let today = Today::now();
-        today.hide(&mut o.out);
-        today.hide(&mut o.err);
+        let uses = |option: &str| t.args.contains(option);
+        let mut changing = Changing::now();
+        changing.processing_time = uses("RequestAll") || uses("ProcessingTime");
+        if uses("RequestAll") || uses("SystemTags") || uses("Inode") {
+            changing.inodes = self.inodes();
+        }
+        changing.hide(&mut o.out);
+        changing.hide(&mut o.err);
         for f in util::files_below(&dir) {
             let Ok(rel) = f.strip_prefix(&dir) else { continue };
             let mut content = std::fs::read(&f).unwrap_or_default();
             // (text files with the output)
             if std::str::from_utf8(&content).is_ok() {
-                today.hide(&mut content);
+                changing.hide(&mut content);
             }
             o.files.insert(rel.to_string_lossy().into_owned(), (content, attributes(&f)));
             let _ = std::fs::remove_file(f);
@@ -287,6 +294,31 @@ impl<'a> Runner<'a> {
             let _ = std::fs::create_dir_all(&dir);
         }
     }
+
+    /// Inode numbers of the files that are read. (They are copies, and so have new numbers in each run.)
+    fn inodes(&self) -> HashSet<String> {
+        use std::os::unix::fs::MetadataExt;
+        let links = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let dirs = links.filter_map(|e| std::fs::read_link(e.path()).ok());
+        let files = dirs.flat_map(|d| util::files_below(&d));
+        files.filter_map(|f| Some(std::fs::metadata(f).ok()?.ino().to_string())).collect()
+    }
+}
+
+/// Remove what a program prints about itself, since this is different on purpose: the manual, and the
+/// versions of Perl and of its modules.
+fn without_identity(mut out: Vec<u8>) -> Vec<u8> {
+    const MANUAL: &[u8] = b" - Read and write meta information in files\n";
+    if let Some(i) = out.windows(MANUAL.len()).position(|w| w == MANUAL) {
+        let start = out[..i].windows(5).rposition(|w| w == b"NAME\n").unwrap_or(i);
+        out.splice(start.., *b"(manual)\n");
+    }
+    if out.starts_with(b"ExifTool version ") {
+        let own = [&b"Perl version"[..], b"exifx version", b"Optional ", b"  "];
+        let is_own = |l: &[u8]| own.iter().any(|s| l.starts_with(s));
+        out = out.split_inclusive(|b| *b == b'\n').filter(|l| !is_own(l)).flatten().copied().collect();
+    }
+    out
 }
 
 /// Attributes of a file that can be set: the date unless it is the current date, and permissions.
@@ -330,24 +362,32 @@ fn edit(d: &mut Vec<u8>, change: &str) {
     }
 }
 
-/// Finds the current date and new identifiers in the output, which are always different.
-struct Today {
+/// Finds values in the output which are different each time.
+#[derive(Default)]
+struct Changing {
     /// Yesterday, today and tomorrow, since it may be another day in other time zones
     dates: Vec<[u8; 10]>,
+    /// Current time in seconds since 1970
+    seconds: u64,
+    /// Numbers of the files that are read
+    inodes: HashSet<String>,
+    /// The output may have the time that was needed to read a file.
+    processing_time: bool,
 }
 
-impl Today {
-    fn now() -> Today {
-        let days = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
-        Today { dates: (days.saturating_sub(1)..=days + 1).map(date).collect() }
+impl Changing {
+    fn now() -> Changing {
+        let seconds = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let days = seconds / 86400;
+        Changing { dates: (days.saturating_sub(1)..=days + 1).map(date).collect(), seconds, ..Changing::default() }
     }
 
-    /// Replace dates of today, such as "2026:12:22 14:10:15-05:00", with "NOW", and values of
-    /// NewGUID and NewUUID.
+    /// Replace dates of today, such as "2026:12:22 14:10:15-05:00", with "NOW", and also hide other
+    /// values that change: inode numbers, times that were measured, NewGUID and NewUUID.
     fn hide(&self, text: &mut Vec<u8>) {
         let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit() || matches!(c, b':' | b'.')).count();
         let mut i = 0;
-        while i + 10 <= text.len() {
+        while i < text.len() {
             let w = &text[i..];
             if self.dates.iter().any(|d| w.starts_with(d)) {
                 let mut end = i + 10;
@@ -360,11 +400,39 @@ impl Today {
                     }
                 }
                 text.splice(i..end, *b"NOW");
-            } else if w[8] == b'-' && self.is_new_identifier(w) {
+            } else if w.get(8) == Some(&b'-') && self.is_new_identifier(w) {
                 text.splice(i..i + 36, *b"NEW");
+            } else if let Some((range, name)) = self.changing_number(text, i) {
+                text.splice(range, name.bytes());
             }
             i += 1;
         }
+    }
+
+    /// Does a number start here that is different each time? Returns its place, and a name for it.
+    fn changing_number(&self, text: &[u8], i: usize) -> Option<(std::ops::Range<usize>, &'static str)> {
+        let number = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+        let s = &text[i..];
+        if self.processing_time && (s.starts_with(b"ProcessingTime") || s.starts_with(b"Processing Time")) {
+            let line = s.split(|b| *b == b'\n').next()?;
+            let start = line.iter().position(u8::is_ascii_digit)?;
+            return Some((i + start..i + start + number(&s[start..]), "TIME"));
+        }
+        let is_start = s[0].is_ascii_digit() && !text[..i].last().is_some_and(|c| c.is_ascii_digit() || *c == b'.');
+        let end = i + number(s);
+        if !is_start {
+            return None;
+        }
+        let n = std::str::from_utf8(&text[i..end]).ok()?;
+        if n.len() == 10 && n.parse::<u64>().is_ok_and(|n| n.abs_diff(self.seconds) < 86400) {
+            return Some((i..end, "NOW"));
+        }
+        if self.inodes.contains(n) {
+            return Some((i..end, "INODE"));
+        }
+        // (the name of the tag isn't always there, or it is translated)
+        let is_time = self.processing_time && matches!(text.get(end..end + 2), Some(b" s" | b" S"));
+        is_time.then_some((i..end, "TIME"))
     }
 
     /// Is this a random UUID, or a GUID with the current date?
@@ -443,18 +511,41 @@ mod tests {
 
     #[test]
     fn current_values_are_hidden() {
-        let today = Today { dates: vec![date(20_809)] };
-        let check = |s: &str, want: &str| {
+        let mut now = Changing { dates: vec![date(20_809)], seconds: 1_797_985_634, ..Changing::default() };
+        let hide = |now: &Changing, s: &str, want: &str| {
             let mut v = s.as_bytes().to_vec();
-            today.hide(&mut v);
+            now.hide(&mut v);
             assert_eq!(String::from_utf8_lossy(&v), want);
         };
+        let check = |s: &str, want: &str| hide(&now, s, want);
         check("a: 2026:12:22 14:10:15-05:00\n", "a: NOW\n");
         check("2026:12:22 14:10:15.12Z, 2026:12:22", "NOW, NOW");
         check("2026:12:21 14:10:15-05:00", "2026:12:21 14:10:15-05:00");
         check("x 20261222-1411-0900-0B21-B6C3E2360658", "x NEW");
         check("FF2311CF-4784-490F-9D4A-BC622420CF6C.", "NEW.");
         check("FF2311CF-4784-590F-9D4A-BC622420CF6C", "FF2311CF-4784-590F-9D4A-BC622420CF6C");
+        check("Date = 1797985000\n", "Date = NOW\n");
+        check("1577880000 11797985000 1797985000.5 0.5 s", "1577880000 11797985000 1797985000.5 0.5 s");
+        now.inodes.insert("10163940".into());
+        now.processing_time = true;
+        let check = |s: &str, want: &str| hide(&now, s, want);
+        check("Inode: 10163940, 110163940", "Inode: INODE, 110163940");
+        check("Processing Time   : 0.109 s\n0.1 s\n", "Processing Time   : TIME s\nTIME s\n");
+        check("\"ProcessingTime\": 0.109375,\n1.5", "\"ProcessingTime\": TIME,\n1.5");
+        check("<x:ProcessingTime>0.1 s</x:ProcessingTime>\n12", "<x:ProcessingTime>TIME s</x:ProcessingTime>\n12");
+    }
+
+    #[test]
+    fn identity() {
+        let check = |s: &str, want: &str| {
+            assert_eq!(String::from_utf8_lossy(&without_identity(s.into())), want);
+        };
+        let manual = "NAME\n    exifx - Read and write meta information in files\n\nSYNOPSIS\n";
+        check(manual, "(manual)\n");
+        check(&format!("a\n{manual}"), "a\n(manual)\n");
+        let version = "ExifTool version 13.69\nPerl version 5\nPlatform: x\nOptional libraries:\n  A 1\n";
+        check(version, "ExifTool version 13.69\nPlatform: x\n");
+        check("13.69\n  a\n", "13.69\n  a\n");
     }
 
     #[test]

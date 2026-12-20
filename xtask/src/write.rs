@@ -255,6 +255,12 @@ impl Test<'_> {
         self.setup.split(' ').any(|s| s == "alone" || s.starts_with("stdin="))
     }
 
+    /// Is the result different each time in a way that can't be recognized? (This is the case for the
+    /// length of the time that was needed to read a file.)
+    fn is_unstable(&self) -> bool {
+        self.args.contains("RequestAll") && self.args.contains("=length")
+    }
+
     /// File for standard input.
     fn input(&self) -> Option<&str> {
         self.setup.split(' ').find_map(|s| s.strip_prefix("stdin="))
@@ -390,7 +396,7 @@ fn run_all(o: &Opts, tests: &[Test], known: &HashMap<u64, Record>, dirs: &Dirs, 
         let runner = runner.get_or_insert_with(|| Runner::new(dirs.worker(&format!("exifx{worker}")), &command));
         let range = b * block..((b + 1) * block).min(tests.len());
         let run = |t: &Test| {
-            let k = known.get(&t.key).filter(|k| k.is_usable())?;
+            let k = known.get(&t.key).filter(|k| k.is_usable(t))?;
             let r = runner.run(t, t.is_alone() || k.is_alone());
             let (text, files) = r.hashes();
             Some((text, files, r.end))

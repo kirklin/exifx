@@ -37,8 +37,8 @@ impl Record {
 
     /// Can this be compared? exifx has the functions of all optional modules, so it gives another
     /// result where one is missing.
-    pub fn is_usable(&self) -> bool {
-        self.flags & (UNSTABLE | MODULE) == 0
+    pub fn is_usable(&self, t: &Test) -> bool {
+        self.flags & (UNSTABLE | MODULE) == 0 && !t.is_unstable()
     }
 
     /// Is the result always the same?
