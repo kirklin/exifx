@@ -4,8 +4,9 @@
 use super::{Note, ParseError, Parser, Result};
 use crate::perl::ast::Func;
 use crate::perl::symtab::{Package, Sigil};
-use crate::perl::utf8::{push_char, MAX_CHAR};
-use crate::perl::warnings::Line;
+use crate::perl::features::Feature;
+use crate::perl::utf8::{is_valid, MAX_CHAR};
+use crate::perl::warnings::{Line, HINT_BYTES, HINT_UTF8};
 use crate::perl::{num, PStr, Sv};
 
 /// Kinds of numbers with digits of 1, 3 and 4 bits.
@@ -332,7 +333,19 @@ impl Parser<'_> {
         self.pos = i + 1;
         self.last_quoted = (line, self.line(), open, close);
         let text = text.map_or_else(|| self.src.slice(start..i), PStr::from);
-        Ok(Quoted { text, line, open })
+        Ok(Quoted { text: self.source_text(text), line, open })
+    }
+
+    /// A part of the source. With `use utf8`, or if the source is a string of characters, it is one as well unless
+    /// all characters are ASCII.
+    pub(super) fn source_text(&self, text: PStr) -> PStr {
+        let is_utf8 = !text.is_ascii() && self.reads_utf8() && is_valid(&text);
+        text.with_utf8(is_utf8)
+    }
+
+    /// Is the source UTF-8?
+    fn reads_utf8(&self) -> bool {
+        self.src.is_utf8() || self.warnings.has_hint(HINT_UTF8)
     }
 
     /// Continue with the text of a string. [`Parser::leave`] returns to the old source.
@@ -416,7 +429,7 @@ impl Parser<'_> {
             }
             text = remove_indent(&text);
         }
-        Ok((text, self.line_of(start), vars))
+        Ok((self.source_text(text), self.line_of(start), vars))
     }
 
     /// Read a number. The position is at a digit, or at a decimal point followed by one.
@@ -598,6 +611,8 @@ impl Parser<'_> {
             warnings: self.warnings,
             package: Package::new(&self.package),
             strict_refs: self.strict.refs,
+            unicode_strings: self.features.has(Feature::UnicodeStrings),
+            bytes: self.warnings.has_hint(HINT_BYTES),
         }
     }
 
@@ -967,16 +982,10 @@ pub(super) fn is_operator_word(w: &[u8]) -> bool {
     )
 }
 
-/// Characters as a byte string. Codes above 255 can't be represented, so if there are any the
-/// whole string is encoded as UTF-8, which is what Perl writes for it.
+/// A string of these characters: bytes if possible.
 pub(super) fn char_string(chars: &[u64]) -> PStr {
-    let mut text = Vec::with_capacity(chars.len());
-    if chars.iter().all(|&c| c < 256) {
-        text.extend(chars.iter().map(|&c| c as u8));
-    } else {
-        chars.iter().for_each(|&c| push_char(&mut text, c));
-    }
-    text.into()
+    let bytes: Option<Vec<u8>> = chars.iter().map(|&c| u8::try_from(c).ok()).collect();
+    bytes.map_or_else(|| PStr::from_chars(chars.iter().copied()), PStr::from)
 }
 
 /// Remove the indentation that all lines have in common (`<<~`).

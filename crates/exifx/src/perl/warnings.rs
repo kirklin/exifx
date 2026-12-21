@@ -17,6 +17,10 @@ pub struct Line {
     pub package: Package,
     /// `use strict 'refs'`
     pub strict_refs: bool,
+    /// `use feature 'unicode_strings'`: the rules of Unicode are used for all strings.
+    pub unicode_strings: bool,
+    /// `use bytes`: functions see the bytes of strings.
+    pub bytes: bool,
 }
 
 /// The effect of the pragmas.
@@ -39,6 +43,13 @@ pub struct Pragmas {
     /// `%^H`, if there is something in it.
     pub hash: Vec<(PStr, Sv)>,
 }
+
+/// The bit of `$^H` for `use locale`.
+pub const HINT_LOCALE: u32 = 0x4;
+/// The bit of `$^H` for `use bytes`.
+pub const HINT_BYTES: u32 = 0x8;
+/// The bit of `$^H` for `use utf8`.
+pub const HINT_UTF8: u32 = 0x80_0000;
 
 impl PartialEq for Pragmas {
     fn eq(&self, other: &Pragmas) -> bool {
@@ -308,6 +319,19 @@ impl Warnings {
     /// The effect of the pragmas as Perl code sees it.
     pub fn pragmas(self) -> Pragmas {
         PRAGMAS.with_borrow(|all| all.get(usize::from(self.state)).cloned().unwrap_or_default())
+    }
+
+    /// Is a bit of `$^H` set?
+    pub fn has_hint(self, bit: u32) -> bool {
+        PRAGMAS.with_borrow(|all| all.get(usize::from(self.state)).is_some_and(|p| p.hints & bit != 0))
+    }
+
+    /// A value of `%^H`.
+    pub fn hint_value(self, name: &str) -> Option<Sv> {
+        PRAGMAS.with_borrow(|all| {
+            let pragmas = all.get(usize::from(self.state))?;
+            pragmas.hash.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone())
+        })
     }
 
     /// `$^H`

@@ -32,6 +32,11 @@ my @modules = qw(
     Tie::Array Tie::Handle Tie::Memoize Tie::RefHash Tie::Scalar Tie::StdHandle Tie::SubstrHash Tie::File
     IPC::Open3 IPC::Open2 Search::Dict Memoize Memoize::Expire Benchmark Dumpvalue NEXT
     Math::BigInt::Lib Math::BigInt::Calc Math::BigInt Math::BigFloat Math::BigRat bigint bignum bigrat
+    Encode Encode::Config Encode::Alias Encode::Encoding Encode::MIME::Name Encode::Unicode Encode::Byte Encode::Symbol
+    Encode::CJKConstants Encode::CN Encode::CN::HZ Encode::EBCDIC Encode::Encoder Encode::GSM0338 Encode::Guess
+    Encode::JP Encode::JP::H2Z Encode::JP::JIS7 Encode::KR Encode::KR::2022_KR Encode::MIME::Header
+    Encode::MIME::Header::ISO_2022_JP Encode::TW Encode::Unicode::UTF7 PerlIO::encoding PerlIO::scalar
+    Unicode::Normalize charnames _charnames unicore::Name encoding encoding::warnings
     AutoLoader SelfLoader User::pwent User::grent Term::Cap Term::ReadLine Term::Complete
     I18N::LangTags I18N::LangTags::List I18N::LangTags::Detect I18N::Collate
     Params::Check Module::Load Module::Loaded Module::Load::Conditional Module::Metadata Perl::OSType IPC::Cmd

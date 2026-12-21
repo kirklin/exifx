@@ -6,10 +6,10 @@ File/Spec/Unix.pm
 File/Spec/Win32.pm
 File/Spec/Functions.pm
 Cwd.pm
-Encode.pm
 Config.pm
 DynaLoader.pm
 lib.pm
 File/RandomAccess.pm
 Compress/Zlib.pm
 Win32.pm
+unicore/Name.pl

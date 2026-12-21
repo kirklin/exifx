@@ -9,6 +9,8 @@ use super::warn;
 
 /// The largest character that Perl accepts.
 pub const MAX_CHAR: u64 = i64::MAX as u64;
+/// The last character of Unicode.
+pub const MAX_UNICODE: u64 = 0x10_ffff;
 
 /// What Perl says about a larger character. `digits` is its code as it is written, in base 8 or 16.
 pub fn not_allowed_message(digits: &str, radix: u32) -> String {
@@ -44,6 +46,20 @@ pub fn push_char(out: &mut Vec<u8>, c: u64) {
     for i in (0..more).rev() {
         out.push(0x80 | if 6 * i < 64 { (c >> (6 * i)) as u8 & 0x3f } else { 0 });
     }
+}
+
+/// Does this consist of complete characters only?
+pub fn is_valid(mut d: &[u8]) -> bool {
+    while !d.is_empty() {
+        let (Some(_), len) = decode_char(d) else { return false };
+        d = &d[len..];
+    }
+    true
+}
+
+/// Is this a number that Unicode will never use for a character?
+pub fn is_noncharacter(c: u64) -> bool {
+    c <= MAX_UNICODE && c & 0xfffe == 0xfffe || (0xfdd0..=0xfdef).contains(&c)
 }
 
 /// Is this a byte inside a character?

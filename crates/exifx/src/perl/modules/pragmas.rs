@@ -63,7 +63,7 @@ library! {
 /// arguments, the module is the package of the caller.
 fn load(it: &mut Interp, args: &mut [Sv], _: Want) -> R<Out> {
     let module = if args.is_empty() { it.calling_package().to_string() } else { text(args, 0).to_text().into_owned() };
-    if super::load_native(&module) {
+    if super::load_native(&module) || super::encode::boot(it, &module)? {
         return result::value(1);
     }
     let inc = symtab::glob(b"main::INC").array();

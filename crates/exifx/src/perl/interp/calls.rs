@@ -187,9 +187,9 @@ impl Interp<'_> {
             let (values, places): (Vec<Sv>, Vec<_>) = items.into_iter().unzip();
             let old = values.clone();
             let args = Rc::new(Var::new(values));
-            let out = self.call_with(code, args.clone(), want)?;
+            let r = self.call_with(code, args.clone(), want);
             self.assign_arguments(&old, &args, &places)?;
-            return Ok(out);
+            return r;
         }
         let args = self.spare.aliases.pop().unwrap_or_default();
         Var::<Vec<Sv>>::fill(&args, &mut items);
@@ -757,7 +757,7 @@ impl Interp<'_> {
 
     fn run_string(&mut self, src: PStr, e: &EvalStr, want: Want) -> R<Out> {
         // (the constants in it are parts of the string: they are new ones each time)
-        let src = PStr::copy_from(&src);
+        let src = PStr::copy_from(&src).with_utf8(src.is_utf8());
         let text = src.clone();
         // make sure that all variables exist, because the string may refer to them
         for (name, slot) in &e.scope {
@@ -771,7 +771,7 @@ impl Interp<'_> {
         let outer = !self.given.is_empty();
         let mut run = |s: &Rc<PerlSub>, line| self.run_early(s, line);
         let source = Source { src, file: file.clone(), package: e.package.clone(), strict: e.strict, warnings: e.warnings, run_early: Some(&mut run) };
-        let parsed = source.parse_nested(e, &pad, outer);
+        let parsed = source.parse_nested(e, &pad, outer, want);
         let body = parsed.body;
         let mut new = vec![Sv::Undef; body.slots];
         for (outer, inner) in &body.captures {

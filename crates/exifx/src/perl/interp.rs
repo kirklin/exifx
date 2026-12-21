@@ -284,7 +284,7 @@ impl<'e> Interp<'e> {
                 file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
                 early: Vec::new(),
             },
-            line: Line { number: 1, warnings: Warnings::default(), package, strict_refs: false },
+            line: Line { number: 1, warnings: Warnings::default(), package, strict_refs: false, unicode_strings: false, bytes: false },
             matched,
             saved: Vec::new(),
             positions: Vec::new(),

@@ -11,7 +11,7 @@ use crate::perl::features::{Feature, Features};
 use crate::perl::io::FileHandle;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::version::check_perl;
-use crate::perl::warnings::{Line, Pragmas, Warnings};
+use crate::perl::warnings::{Line, Pragmas, Warnings, HINT_BYTES, HINT_LOCALE, HINT_UTF8};
 use crate::pcat;
 use crate::perl::{modules, CodeRef, PStr, Sv};
 use std::rc::Rc;
@@ -702,6 +702,10 @@ impl Parser<'_> {
             modules::load(name);
             let list = if self.at_term() { Some(self.early_list()?) } else { None };
             self.end_of_statement()?;
+            if list.as_ref().is_some_and(Vec::is_empty) {
+                // (`use bytes ()` loads only the module)
+                return Ok(StmtOp::Nop);
+            }
             self.pragma(&module, no, list.as_deref()).map_err(|msg| {
                 self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())
             })?;
@@ -834,9 +838,9 @@ impl Parser<'_> {
             "integer" | "locale" | "bytes" | "utf8" => {
                 let bit = match module {
                     "integer" => 0x1,
-                    "locale" => 0x4,
-                    "bytes" => 0x8,
-                    _ => 0x80_0000,
+                    "locale" => HINT_LOCALE,
+                    "bytes" => HINT_BYTES,
+                    _ => HINT_UTF8,
                 };
                 let hints = self.warnings.pragmas().hints;
                 self.warnings.set_hints(if no { hints & !bit } else { hints | bit });

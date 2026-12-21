@@ -6,6 +6,7 @@
 
 use super::{Ctl, Interp, Out, Want, R};
 use crate::pcat;
+use crate::perl::pstr::Part;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::{num, objects, overload, CodeRef, PStr, Sv};
 use std::rc::Rc;
@@ -146,7 +147,7 @@ impl Interp<'_> {
         self.text(v)
     }
 
-    /// An argument as binary data.
+    /// An argument as binary data. There may be no characters above 0xff.
     pub(in crate::perl) fn pv_bytes(&mut self, v: &Sv) -> R<PStr> {
         self.pv(v)?.downgraded().ok_or_else(|| self.error("Wide character in subroutine entry"))
     }
@@ -162,8 +163,8 @@ impl Interp<'_> {
     }
 
     /// A warning with the position of the call. (See [`Interp::warns_about`] for those that can be disabled.)
-    pub(in crate::perl) fn warning(&mut self, message: impl AsRef<[u8]>) -> R<()> {
-        self.issue_warning([message.as_ref(), &self.at_line()].concat().into())
+    pub(in crate::perl) fn warning(&mut self, message: impl Part) -> R<()> {
+        self.issue_warning(pcat![message, self.at_line()])
     }
 
     /// The code of a reference to a subroutine, or an error.
@@ -199,9 +200,9 @@ impl Interp<'_> {
     }
 
     /// An error with the position of the call, unless it ends with a new line.
-    pub(in crate::perl) fn error(&self, message: impl AsRef<[u8]>) -> Box<Ctl> {
-        let message = message.as_ref();
-        if message.ends_with(b"\n") { Box::new(Ctl::Die(Sv::Str(message.into()))) } else { self.die(message) }
+    pub(in crate::perl) fn error(&self, message: impl Part) -> Box<Ctl> {
+        let message = pcat![message];
+        if message.ends_with(b"\n") { Box::new(Ctl::Die(Sv::Str(message))) } else { self.die(message) }
     }
 }
 

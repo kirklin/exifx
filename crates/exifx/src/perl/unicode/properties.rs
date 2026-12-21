@@ -79,6 +79,10 @@ fn find(name: &str, fold: bool) -> Option<Ranges> {
 
 /// Remove what doesn't matter in a name.
 fn loose(name: &str) -> String {
+    // (Perl's own properties)
+    if name.starts_with("_perl_") {
+        return name.into();
+    }
     name.chars().filter(|c| !matches!(c, '_' | '-') && !c.is_ascii_whitespace()).collect()
 }
 

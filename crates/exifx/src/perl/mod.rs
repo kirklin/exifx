@@ -12,6 +12,7 @@ pub mod brotli;
 pub mod bunzip2;
 mod destroy;
 mod dumper;
+pub mod encodings;
 pub mod eval;
 mod features;
 pub(crate) mod file_names;

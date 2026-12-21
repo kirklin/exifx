@@ -753,7 +753,7 @@ impl Interp<'_> {
         let element = |name: Option<PStr>, subscript: &str| {
             let name = name?;
             let package = name.windows(2).rposition(|w| w == b"::").map_or(0, |i| i + 2);
-            Some(pcat!["$", name[package..], subscript])
+            Some(pcat!["$", name.slice(package..), subscript])
         };
         let name = match e {
             Expr::Lex(s) | Expr::My(s) => self.slot_name(*s),
@@ -851,6 +851,7 @@ impl Interp<'_> {
     fn write_part(&mut self, args: &[Expr]) -> R<Sv> {
         let g = self.handle_arg(args.first())?;
         let data = self.string_arg(&args[1], "syswrite", true)?;
+        let data = data.downgraded().ok_or_else(|| self.die("Wide character in syswrite"))?;
         let len = args.get(2).map(|e| self.scalar(e)).transpose()?.and_then(Sv::defined).map(|v| to_iv(&v));
         let offset = args.get(3).map_or(Ok(Sv::Int(0)), |e| self.scalar(e))?.to_int();
         if len.is_some_and(|n| n < 0) {
@@ -861,7 +862,7 @@ impl Interp<'_> {
             return Err(self.die("Offset outside string"));
         };
         let end = len.map_or(data.len(), |n| start.saturating_add(n as usize).min(data.len()));
-        let ok = self.write_to(g, &data[start..end], "syswrite")?;
+        let ok = self.write_to(g, &data.slice(start..end), "syswrite")?;
         Ok(if ok.truthy() { (end - start).into() } else { Sv::Undef })
     }
 
@@ -988,14 +989,22 @@ impl Interp<'_> {
     }
 
     /// Write data to a file handle. `op` is the name of the function.
-    pub(super) fn write_to(&mut self, handle: Option<Rc<Glob>>, data: &[u8], op: &str) -> R<Sv> {
+    pub(super) fn write_to(&mut self, handle: Option<Rc<Glob>>, data: &PStr, op: &str) -> R<Sv> {
         let Some(h) = self.open_file(handle.clone(), op)? else { return Ok(Sv::Undef) };
         if h.is_input() {
             self.warn_wrong_way(handle.as_deref(), "input")?;
             io::set_errno(EBADF);
             return Ok(Sv::Undef);
         }
-        let done = h.write(data) && (op == "syswrite" || !h.has_failed());
+        let (bytes, is_wide) = data.to_output();
+        if is_wide {
+            let message = format!("Wide character in {op}");
+            if op == "syswrite" {
+                return Err(self.die(message));
+            }
+            self.warn(message)?;
+        }
+        let done = h.write(&bytes) && (op == "syswrite" || !h.has_failed());
         Ok(if done { Sv::Int(1) } else { Sv::Undef })
     }
 
@@ -1009,11 +1018,11 @@ impl Interp<'_> {
         let number = |i: usize| args.get(i).map_or(0, Sv::to_int);
         let v = match &name[..] {
             b"print" | b"say" | b"syswrite" | b"write" => {
-                let mut data = Sv::join("", args).into_vec();
+                let mut data = Sv::join("", args);
                 if name == "say" {
-                    data.push(b'\n');
+                    data = pcat![data, "\n"];
                 }
-                self.write_to(Some(g), &data, "print")?
+                self.write_to(Some(g), &data, if name == "say" { "say" } else { "print" })?
             }
             b"printf" => {
                 let Some((format, rest)) = args.split_first() else { return Ok(Some(Out::Void)) };

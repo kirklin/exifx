@@ -292,7 +292,7 @@ fn md5(it: &mut Interp, a: &[Sv], name: &str, form: Form) -> R<Out> {
         _ => None,
     };
     if let Some(m) = mistake.filter(|_| it.warns_about("syntax")) {
-        it.warning(&format!("&Digest::MD5::{name} function {m}"))?;
+        it.warning(format!("&Digest::MD5::{name} function {m}"))?;
     }
     let mut md5 = Md5::new();
     for v in a {

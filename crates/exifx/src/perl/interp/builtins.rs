@@ -8,6 +8,7 @@ use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
 use crate::perl::pstr::Joined;
+use crate::perl::unicode::cases::{self, Case};
 use crate::perl::{
     num, objects, overload, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv,
 };
@@ -21,15 +22,43 @@ impl Interp<'_> {
     /// Evaluate an argument that is used as a string. `sole` says that no other argument could be
     /// undefined.
     pub(super) fn string_arg(&mut self, e: &Expr, op: &str, sole: bool) -> R<PStr> {
-        match self.scalar(e)? {
-            Sv::Str(s) => Ok(s),
+        let s = match self.scalar(e)? {
+            Sv::Str(s) => s,
             v => {
                 if v.is_undef() {
                     self.uninitialized(e, op, sole)?;
                 }
-                self.text(&v)
+                self.text(&v)?
             }
+        };
+        Ok(if s.is_utf8() { self.with_rules(s) } else { s })
+    }
+
+    /// A string of characters as functions see it: `use bytes` gives them the bytes that are stored.
+    pub(super) fn with_rules(&self, s: PStr) -> PStr {
+        if self.line.bytes { s.with_utf8(false) } else { s }
+    }
+
+    /// `lc`, `uc`...: the letters that are changed in strings of bytes depend on `use feature 'unicode_strings'`.
+    fn change_case(&mut self, e: &Expr, f: Func) -> R<PStr> {
+        let s = self.string_arg(e, f.desc(), true)?;
+        if self.line.unicode_strings && !s.is_ascii() {
+            let (case, only_first) = match f {
+                Func::Uc => (Case::Upper, false),
+                Func::Lc => (Case::Lower, false),
+                Func::Fc => (Case::Fold, false),
+                Func::Ucfirst => (Case::Title, true),
+                _ => (Case::Lower, true),
+            };
+            return Ok(cases::change_bytes(&s, case, only_first));
         }
+        Ok(match f {
+            Func::Uc => s.uc(),
+            Func::Fc if s.is_utf8() => cases::change(&s, Case::Fold),
+            Func::Lc | Func::Fc => s.lc(),
+            Func::Ucfirst => s.ucfirst(),
+            _ => s.lcfirst(),
+        })
     }
 
     /// Evaluate an argument that is used as a number.
@@ -84,11 +113,11 @@ impl Interp<'_> {
         // variables that have been used before in the same list
         let mut seen: Vec<Place> = Vec::new();
         for w in warnings {
-            let text = w.strip_suffix(b"\n").unwrap_or(&w);
+            let text = w.slice(..w.len() - usize::from(w.ends_with(b"\n")));
             if text.starts_with(b"Use of uninitialized value") {
                 match undefined.next() {
                     Some(i) => self.uninitialized_item(first, args, i, op)?,
-                    None => self.warn(text)?,
+                    None => self.warn(&text)?,
                 }
                 continue;
             }
@@ -113,13 +142,13 @@ impl Interp<'_> {
                                 seen.push(p.clone());
                             }
                             self.remember_number(s, place);
-                            self.warn(text)?;
+                            self.warn(&text)?;
                         }
                         continue;
                     }
                 }
             }
-            self.warn(text)?;
+            self.warn(&text)?;
         }
         Ok(r)
     }
@@ -157,8 +186,11 @@ impl Interp<'_> {
             // ---- strings
             (Func::Length, [e]) => match self.scalar(e)? {
                 Sv::Undef => Sv::Undef,
-                Sv::Str(s) => s.char_count().into(),
-                v => self.text(&v)?.char_count().into(),
+                Sv::Str(s) if !s.is_utf8() => s.len().into(),
+                v => {
+                    let s = self.text(&v)?;
+                    self.with_rules(s).char_count().into()
+                }
             },
             (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest, args),
             (Func::Index | Func::Rindex, [text, what, rest @ ..]) => {
@@ -170,11 +202,17 @@ impl Interp<'_> {
                 };
                 find_text(&text, &what, from, f == Func::Rindex).map_or(Sv::Int(-1), Sv::from)
             }
-            (Func::Lc | Func::Fc, [e]) => self.string_arg(e, op, true)?.lc().into(),
-            (Func::Uc, [e]) => self.string_arg(e, op, true)?.uc().into(),
-            (Func::Ucfirst, [e]) => self.string_arg(e, op, true)?.ucfirst().into(),
-            (Func::Lcfirst, [e]) => self.string_arg(e, op, true)?.lcfirst().into(),
-            (Func::Quotemeta, [e]) => super::super::quote_text(&self.string_arg(e, op, true)?).into(),
+            (Func::Lc | Func::Uc | Func::Fc | Func::Ucfirst | Func::Lcfirst, [e]) => self.change_case(e, f)?.into(),
+            (Func::Quotemeta, [e]) => {
+                let s = self.string_arg(e, op, true)?;
+                if self.line.unicode_strings && !s.is_ascii() {
+                    // (only the way of storing it may change)
+                    let quoted = super::super::quote_text(&s.upgraded());
+                    let s = if s.is_utf8() { None } else { quoted.downgraded() };
+                    return Ok(s.unwrap_or(quoted).into());
+                }
+                super::super::quote_text(&s).into()
+            }
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
             (Func::Ord, [e]) => {
                 self.string_arg(e, op, true)?.chars().next().unwrap_or(0).into()
@@ -188,6 +226,10 @@ impl Interp<'_> {
                 self.check_number(&v, e, op)?;
                 match to_iv(&v) {
                     n @ 0..=0xff => vec![n as u8].into(),
+                    n if self.line.bytes => vec![n as u8].into(),
+                    _ if v.to_num() >= 9_223_372_036_854_775_807.0 => {
+                        return Err(self.die(utf8::not_allowed_message(&format!("{:X}", num::to_uv(&v)), 16)));
+                    }
                     n if n < 0 => {
                         self.warn(format!("Invalid negative number ({}) in chr", v.to_text()))?;
                         PStr::utf8("\u{fffd}").into()
@@ -244,6 +286,7 @@ impl Interp<'_> {
             }
             (Func::Hex | Func::Oct, [e]) => {
                 let s = self.string_arg(e, op, true)?;
+                let s = s.downgraded().ok_or_else(|| self.die(format!("Wide character in {op}")))?;
                 self.with_warnings(None, &[], &[], op, || if f == Func::Hex { num::hex(&s) } else { num::oct(&s) })?
             }
             (Func::Chomp | Func::Chop, _) => return self.chomp(f, args),
@@ -548,6 +591,13 @@ impl Interp<'_> {
             // (Perl tries a faster way first, which can't be used for 0)
             self.uninitialized_item(first, args, 0, "sprintf")?;
         }
+        let bytes: Vec<Sv>;
+        let values = if self.line.bytes {
+            bytes = values.iter().map(|v| v.as_pstr().map_or_else(|| v.clone(), |s| s.clone().with_utf8(false).into())).collect();
+            &bytes
+        } else {
+            values
+        };
         let r = self.with_warnings(first, args, values, "sprintf", || sprintf::try_sprintf(format, values))?;
         r.map(Sv::Str).map_err(|e| self.die(without_newline(&e)))
     }
@@ -568,7 +618,7 @@ impl Interp<'_> {
             let Some((a, b)) = s.clip(start, len) else {
                 return Err(self.die("substr outside of string"));
             };
-            let cut = s.slice(a..b);
+            let cut = s.slice(a..b).with_utf8(s.is_utf8() && !s.is_ascii());
             self.store(&place, replace_part(s, (a, b), &with).into())?;
             return Ok(cut.into());
         }
@@ -588,6 +638,8 @@ impl Interp<'_> {
                 self.text(&v)?
             }
         };
+        // (a part of a string that has only ASCII characters doesn't have the flag)
+        let s = if s.is_utf8() && (self.line.bytes || s.is_ascii()) { s.with_utf8(false) } else { s };
         match s.clip(from, len) {
             Some((a, b)) => Ok(Sv::Str(self.new_text(s.slice(a..b)))),
             None => {

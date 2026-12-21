@@ -67,7 +67,8 @@ pub struct PageLayout {
 impl PageLayout {
     /// The layout of a file for which nothing has been changed.
     pub fn new(name: &PStr) -> PageLayout {
-        PageLayout { number: 0, length: 60, left: 0, format: name.clone(), top: pcat![name, "_TOP"] }
+        let name = name.clone().with_utf8(false);
+        PageLayout { number: 0, length: 60, left: 0, top: pcat![name, "_TOP"], format: name }
     }
 }
 

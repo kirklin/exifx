@@ -149,9 +149,27 @@ pub fn change(s: &PStr, case: Case) -> PStr {
         return PStr::from(new).with_utf8(s.is_utf8());
     }
     let mut out = Vec::with_capacity(s.len() + 8);
-    s.chars().for_each(|c| push_changed(&mut out, c, case));
+    // (a small iota below a letter becomes a letter of its own, after the other marks)
+    let mut has_iota = false;
+    for c in s.chars() {
+        if has_iota && !super::properties::has("m", c) {
+            push_changed(&mut out, IOTA_BELOW, case);
+            has_iota = false;
+        }
+        if c == IOTA_BELOW && case == Case::Upper {
+            has_iota = true;
+        } else {
+            push_changed(&mut out, c, case);
+        }
+    }
+    if has_iota {
+        push_changed(&mut out, IOTA_BELOW, case);
+    }
     PStr::utf8(out)
 }
+
+/// COMBINING GREEK YPOGEGRAMMENI
+const IOTA_BELOW: u64 = 0x345;
 
 /// Change the first character of a string in UTF-8.
 pub fn change_first(s: &PStr, case: Case) -> PStr {

@@ -9,6 +9,7 @@ use super::{arg, text};
 use crate::pcat;
 use crate::perl::interp::{result, Ctl, Interp, Out, Want, R};
 use crate::perl::io::FileHandle;
+use crate::perl::pstr::Part;
 use crate::perl::{objects, overload, symtab, CodeRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::cell::Cell;
@@ -481,7 +482,7 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    fn died<T>(&self, message: impl AsRef<[u8]>) -> Read<T> {
+    fn died<T>(&self, message: impl Part) -> Read<T> {
         Err(Stop::Died(self.it.error(message)))
     }
 

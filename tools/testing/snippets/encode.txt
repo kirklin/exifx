@@ -1,0 +1,412 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The module Encode: all functions, mistakes with all check values, objects.
+----
+use Encode qw(:all); decode('ascii', "a\xe9b", sub { "\xe9" });
+----
+use Encode qw(:all); decode('ascii', "a\xe9b", sub { "\x{263a}" });
+----
+use Encode qw(:all); decode('ascii', "a\xe9b", sub { undef });
+----
+use Encode qw(:all); decode('ascii', "a\xe9b", sub { die "x\n" });
+----
+use Encode qw(:all); encode('ascii', "a\x{100}b", sub { "\xe9" });
+----
+use Encode qw(:all); encode('ascii', "a\x{100}b", sub { "\x{263a}" });
+----
+use Encode qw(:all); encode('ascii', "a\x{100}b", sub { my $s = "\xe9"; utf8::upgrade($s); $s });
+----
+use Encode qw(:all); decode('UTF-8', "a\xe9b", sub { "\xe9" });
+----
+use Encode qw(:all); decode('UTF-8', "a\xe9b", sub { "\x{263a}" });
+----
+use Encode qw(:all); encode('UTF-8', "a\x{d800}b", sub { "\xe9" });
+----
+use Encode qw(:all); encode('UTF-8', "a\x{d800}b", sub { "\x{263a}" });
+----
+use Encode qw(:all); decode('ascii', "a\x{100}b")
+----
+use Encode qw(:all); decode('UTF-8', "a\x{100}b")
+----
+use Encode qw(:all); decode('UTF-16BE', "a\x{100}b")
+----
+use Encode qw(:all); decode_utf8("a\x{100}b")
+----
+use Encode qw(:all); my $s = "\xc3\xa9"; utf8::upgrade($s); decode('UTF-8', $s)
+----
+use Encode qw(:all); decode(undef, "a")
+----
+use Encode qw(:all); encode(undef, "a")
+----
+use Encode qw(:all); encode('foo', "a")
+----
+use Encode qw(:all); decode('foo bar', "a")
+----
+use Encode qw(:all); decode('UTF-8', undef)
+----
+use Encode qw(:all); encode('UTF-8', undef)
+----
+use Encode qw(:all); decode_utf8(undef), encode_utf8(undef)
+----
+use Encode qw(:all); decode('cp1252', undef), encode('cp1252', undef)
+----
+use Encode qw(:all); &decode('UTF-8')
+----
+use Encode qw(:all); &encode('UTF-8')
+----
+use Encode qw(:all); &encode_utf8()
+----
+use Encode qw(:all); &decode_utf8()
+----
+use Encode qw(:all); &Encode::from_to(1,2)
+----
+use Encode qw(:all); &Encode::is_utf8()
+----
+use Encode qw(:all); &decode('UTF-8', 'a', 0, 1)
+----
+use Encode qw(:all); my $s = "\xe9"; my $n = from_to($s, 'latin1', 'utf8'); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, 'utf8', 'latin1'); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, 'utf8', 'latin1', FB_CROAK); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, 'utf8', 'latin1', FB_QUIET); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, 'foo', 'latin1'); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, 'utf8', 'foo'); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9\xe2\x82\xac"; my $n = from_to($s, undef, 'foo'); [$s, $n]
+----
+use Encode qw(:all); my $s; my $n = from_to($s, 'utf8', 'latin1'); [$s, $n]
+----
+use Encode qw(:all); my $s = "\xc3\xa9"; my $n = from_to($s, 'utf8', 'latin1', sub { 'x' }); [$s, $n];
+----
+use Encode qw(:all); is_utf8("a"), is_utf8("\x{100}"), is_utf8("\x{100}", 1), is_utf8(undef), Encode::is_utf8(chr(0xd800), 1), Encode::is_utf8(chr(0x110000), 1)
+----
+use Encode qw(:all); my $s = "\xc3\xa9"; my @r = (_utf8_on($s), $s, _utf8_on($s), $s); my @q = (_utf8_off($s), $s, _utf8_off($s), $s); my $u; [@r, @q, _utf8_on($u), $u, _utf8_off($u)]
+----
+use Encode qw(:all); map { find_encoding($_)->name } qw(utf8 UTF-8 utf-8 UTF8 latin1 ISO-8859-1 iso-8859-15 cp1252 WinLatin1 ascii US-ASCII sjis UTF16 ucs2 utf-16le koi8r)
+----
+use Encode qw(:all); map { find_encoding($_)->mime_name } qw(utf8 UTF-8 latin1 cp1252 shiftjis UTF-16 euc-jp)
+----
+use Encode qw(:all); map { ref find_encoding($_) } qw(utf8 latin1 UTF-16 UTF-7 MIME-Header iso-2022-jp hz gsm0338 7bit-jis foo)
+----
+use Encode qw(:all); my $e = find_encoding('latin1'); ["$e" =~ /^(\w+::\w+=\w+)/, ref \$e, $e->renewed, ref $e->renew, $e->perlio_ok, $e->needs_lines]
+----
+use Encode qw(:all); my $e = find_encoding('UTF-16'); [join(',', map { "$_=$e->{$_}" } sort keys %$e), $e->renewed, $e->renew->renewed]
+----
+use Encode qw(:all); str2bytes('UTF-8', "\x{263a}"), bytes2str('UTF-8', "\xe2\x98\xba")
+----
+use Encode qw(:all); resolve_alias('latin1'), resolve_alias('foo'), resolve_alias('UTF-8')
+----
+use Encode qw(:all); Encode::define_alias(qr/^my-(.*)$/i => '"$1"'); find_encoding('my-cp1252')->name
+----
+use Encode qw(:all); my $e = find_encoding('euc-jp'); my ($d, $p) = ('', 0); my $s = "ab\xa4\xa2\ncd"; my @r = $e->cat_decode($d, $s, $p, "\n"); [$d, $p, @r]
+----
+use Encode qw(:all); my $e = find_encoding('utf8'); my ($d, $p) = ('', 0); my $s = "ab\xc3\xa2\ncd"; my @r = $e->cat_decode($d, $s, $p, "\n"); [$d, $p, @r]
+----
+use Encode qw(:all); map { 'Encode'->can($_)->() } qw(DIE_ON_ERR WARN_ON_ERR RETURN_ON_ERR LEAVE_SRC ONLY_PRAGMA_WARNINGS PERLQQ HTMLCREF XMLCREF STOP_AT_PARTIAL FB_DEFAULT FB_CROAK FB_QUIET FB_WARN FB_PERLQQ FB_HTMLCREF FB_XMLCREF)
+----
+use Encode qw(:all); encode('MIME-Header', "\x{e9}t\x{e9} abc"), decode('MIME-Header', '=?UTF-8?B?w6l0w6k=?= abc')
+----
+use Encode qw(:all); encode('UTF-7', "\x{e9}t\x{e9} abc+"), decode('UTF-7', '+AOk-t+AOk- abc+-')
+----
+use Encode qw(:all); encode('iso-2022-jp', "\x{3042}a"), decode('iso-2022-jp', "\e\$B\$\"\e(Ba"), encode('hz', "\x{4e00}a"), decode('hz', "~{R;~}a"), encode('iso-2022-kr', "\x{ac00}")
+----
+use Encode qw(:all); my $check = 0;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = 0;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = 0;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = 0;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_CROAK;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_CROAK;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_CROAK;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_CROAK;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_QUIET;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_QUIET;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_QUIET;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_QUIET;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_WARN;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_WARN;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_WARN;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_WARN;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_PERLQQ;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_PERLQQ;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_PERLQQ;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_PERLQQ;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_HTMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_HTMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_HTMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_HTMLCREF;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_XMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_XMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_XMLCREF;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_XMLCREF;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_CROAK | LEAVE_SRC;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_CROAK | LEAVE_SRC;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_CROAK | LEAVE_SRC;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_CROAK | LEAVE_SRC;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = Encode::STOP_AT_PARTIAL;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = FB_QUIET | Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = FB_QUIET | Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = FB_QUIET | Encode::STOP_AT_PARTIAL;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = FB_QUIET | Encode::STOP_AT_PARTIAL;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = PERLQQ | WARN_ON_ERR;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = PERLQQ | WARN_ON_ERR;
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]
+----
+use Encode qw(:all); my $check = PERLQQ | WARN_ON_ERR;
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['UTF-16BE', "\0a\xd8\0\0b"], ['UTF-16BE', "\0a\xdc\0\0b"], ['UTF-16BE', "\0a\xd8\0"], ['UTF-16BE', "\0a\0"],
+    ['UTF-16BE', "\0a\xff\xff\0b"], ['UTF-16BE', "\0a\xfd\xd0"], ['UTF-16BE', "\xd8\x3f\xdf\xff\0a"],
+    ['UTF-16BE', "\xfe\xff\0a"], ['UCS-2BE', "\0a\xd8\0\0b"], ['UCS-2BE', "\0a\xdc\0\0b"], ['UCS-2BE', "\0a\0"],
+    ['UTF-32LE', "a\0\0\0\0\xd8\0\0b\0\0\0"], ['UTF-32LE', "a\0\0\0\0\0\x11\0b\0\0\0"],
+    ['UTF-32LE', "a\0\0\0b"], ['UTF-16', "\0a\0b"], ['UTF-16', "a"], ['UTF-16', ''], ['UTF-16', "\xff\xfea\0"],
+    ['UTF-32', "\0\0\0a"], ['UTF-32', "\xff\xfe\0\0a\0\0\0"], ['UTF-32', "\xff\xfea\0"], ['UTF-32', 'ab']
+----
+use Encode qw(:all); my $check = PERLQQ | WARN_ON_ERR;
+map { my $e = $_; map { my $s = $_; my $r = eval { encode($e, $s, $check) }; [$e, $_, $r, $s, $@ =~ s/ at .*//sr] }
+    "a\x{d800}b", "a\x{dc00}", "a\x{110000}b", "a\x{ffff}b", "a\x{fdd0}b", "a\x{1f600}b" }
+    'UTF-16BE', 'UTF-32LE', 'UCS-2BE', 'UTF-16'
+----
+use Encode qw(:all); my $check = sub { join ',', map { sprintf '<%x>', $_ } @_ };
+map { my ($e, $s) = @$_; my $r = eval { decode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['null', "a\0b"], ['shiftjis', "a\x81"], ['shiftjis', "a\x81\x20b"], ['euc-jp', "\xa4\xa2\x8f\xa1"],
+    ['cp1252', "a\x81\xe9"], ['ascii', "a\xe9b"], ['iso-8859-1', "\xe9\x80"], ['UTF-8', "a\xe9b\xc3"],
+    ['UTF-8', "a\xe9b\xed\xa0\x80\xf4\x90\x80\x80c"], ['utf8', "a\xed\xa0\x80\xc3"]
+----
+use Encode qw(:all); my $check = sub { join ',', map { sprintf '<%x>', $_ } @_ };
+map { my ($e, $s) = @$_; my $r = eval { encode($e, $s, $check) }; [@$_, $r, $s, $@ =~ s/ at .*//sr] }
+    ['cp1252', "a\x{100}\x{e9}"], ['cp1252', "\xe9b"], ['ascii', "a\xe9b"], ['iso-8859-1', "a\x{20ac}b"],
+    ['shiftjis', "\x{3042}\x{1f600}x"], ['cp37', "a\x{100}"], ['utf8', "a\x{d800}b"],
+    ['UTF-8', "a\x{d800}b\x{110000}"], ['iso-2022-jp', "\x{3042}\x{e9}"]

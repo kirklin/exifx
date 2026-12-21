@@ -67,7 +67,7 @@ mod tests {
         for name in names {
             let text = source(name).unwrap().to_text().into_owned();
             let package = name.trim_end_matches(".pm").rsplit('/').next().unwrap().to_string();
-            assert!(text.contains(&package) || name.ends_with(".pl"), "{name}");
+            assert!(text.contains(&package) || name.ends_with(".pl") || name == "unicore/Name.pm", "{name}");
         }
         assert!(source("NoSuchFile.pm").is_none());
     }

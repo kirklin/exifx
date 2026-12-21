@@ -340,7 +340,9 @@ impl Interp<'_> {
             let Some(place) = place else { continue };
             let new = a.borrow().get(i).cloned();
             if let (Some(new), Some(old)) = (new, old.get(i)) {
-                if !same(old, &new) {
+                // (`utf8::upgrade` may change how a constant is stored)
+                let is_equal = || matches!(place, Place::Const(_)) && matches!((old, &new), (Sv::Str(a), Sv::Str(b)) if a == b);
+                if !same(old, &new) && !is_equal() {
                     self.store(place, new)?;
                 }
             }

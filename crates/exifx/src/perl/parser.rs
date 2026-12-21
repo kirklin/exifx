@@ -21,6 +21,7 @@ mod void;
 use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special, StmtOp};
 use super::eval::PerlSub;
 use super::features::Features;
+use super::interp::Want;
 use super::symtab::{self, Glob, Sigil};
 use super::warnings::{self, Warnings};
 use super::{modules, PStr, Sv};
@@ -248,8 +249,8 @@ pub struct Parser<'a> {
     in_pattern: bool,
     /// The source is a file, which Perl reads line by line.
     in_file: bool,
-    /// The value of the last statement is used in scalar context.
-    is_scalar: bool,
+    /// How the value of the last statement is used.
+    want: Want,
     /// The current position is directly within a string or pattern, not in a subscript.
     within: strings::Within,
     /// Is this the code of a replacement (`s/x/code/e`)?
@@ -304,7 +305,7 @@ impl<'a> Source<'a> {
             in_string: false,
             in_pattern: false,
             in_file: false,
-            is_scalar: false,
+            want: Want::List,
             within: strings::Within::Code,
             in_replacement: false,
             has_brackets: false,
@@ -322,7 +323,7 @@ impl<'a> Source<'a> {
     /// value is used in scalar context.
     pub fn parse_expression(self, scalar: bool) -> Parsed {
         let mut parser = self.parser(Scope::Caller(Vec::new()));
-        parser.is_scalar = scalar;
+        parser.want = if scalar { Want::Scalar } else { Want::List };
         parser.program()
     }
 
@@ -342,7 +343,7 @@ impl<'a> Source<'a> {
     /// Parse a string for `eval`. The lexical variables of the running code are taken from the
     /// given slots of its pad. Others are looked up in the package, or by the caller if
     /// `outer` is set.
-    pub fn parse_nested(self, eval: &EvalStr, pad: &[Sv], outer: bool) -> Parsed {
+    pub fn parse_nested(self, eval: &EvalStr, pad: &[Sv], outer: bool, want: Want) -> Parsed {
         let mut p = self.parser(if outer { Scope::Caller(Vec::new()) } else { Scope::Package });
         let names = &eval.scope;
         let lexical = names.iter().map(|(n, s)| Name { name: n.clone(), var: Var::Slot(*s) });
@@ -359,6 +360,7 @@ impl<'a> Source<'a> {
         p.units.insert(0, unit);
         p.features = eval.features;
         p.base = 1;
+        p.want = want;
         p.program()
     }
 }
@@ -368,8 +370,10 @@ impl Parser<'_> {
         let mut block = Block::default();
         match self.statements(true) {
             Ok(b) => {
-                if self.is_scalar {
-                    self.check_scalar_block(&b);
+                match self.want {
+                    Want::Scalar => self.check_scalar_block(&b),
+                    Want::Void => self.check_last(&b),
+                    Want::List => {}
                 }
                 block = b;
                 for (name, line) in std::mem::take(&mut self.barewords) {

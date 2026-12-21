@@ -16,7 +16,7 @@ enum Line {
     LF,
     /// Marks that belong to the character before them
     CM,
-    ZWJ,
+    Zwj,
     SP,
     ZW,
     WJ,
@@ -79,7 +79,7 @@ fn line_kind(c: u32) -> Line {
         0x20 => return SP,
         0x0d => return CR,
         0x0a => return LF,
-        0x200d => return ZWJ,
+        0x200d => return Zwj,
         _ => {}
     }
     let is_in = |sets: &[Ranges]| sets.iter().any(|s| properties::contains(s, c));
@@ -101,9 +101,9 @@ fn last_kind(mut at: Place<'_>) -> Option<(Line, Place<'_>)> {
     let first = line_kind(at.back()?.0);
     while let Some((c, place)) = at.back() {
         match line_kind(c) {
-            Line::CM | Line::ZWJ => at = place,
+            Line::CM | Line::Zwj => at = place,
             // (there is nothing that they could belong to)
-            Line::BK | Line::CR | Line::LF | Line::SP | Line::ZW if matches!(first, Line::CM | Line::ZWJ) => break,
+            Line::BK | Line::CR | Line::LF | Line::SP | Line::ZW if matches!(first, Line::CM | Line::Zwj) => break,
             kind => return Some((kind, place)),
         }
     }
@@ -133,13 +133,13 @@ pub(super) fn is_line_break(at: Place<'_>) -> bool {
     if before_spaces.is_some_and(|(k, _)| k == ZW) {
         return true; // 8
     }
-    if raw == ZWJ {
+    if raw == Zwj {
         return false; // 8a
     }
-    if matches!(next, CM | ZWJ) && raw != SP {
+    if matches!(next, CM | Zwj) && raw != SP {
         return false; // 9
     }
-    let next = if matches!(next, CM | ZWJ) { AL } else { next };
+    let next = if matches!(next, CM | Zwj) { AL } else { next };
     let (last, rest) = match before_spaces {
         Some((kind, rest)) if !has_spaces => (kind, rest),
         _ => (SP, start),

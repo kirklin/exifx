@@ -46,6 +46,7 @@ mod digest;
 mod encode;
 mod io_functions;
 mod list_util;
+mod normalize;
 mod posix;
 mod posix_constants;
 mod posix_math;
@@ -56,6 +57,8 @@ mod storable;
 mod symbols;
 mod system;
 mod time_piece;
+mod utf16;
+mod utf8;
 
 
 /// The functions of all modules.
@@ -66,6 +69,7 @@ pub static TABLES: &[&[SubDef]] = &[
     encode::SUBS,
     io_functions::SUBS,
     list_util::SUBS,
+    normalize::SUBS,
     posix::SUBS,
     pragmas::SUBS,
     scalar_util::SUBS,
@@ -73,6 +77,8 @@ pub static TABLES: &[&[SubDef]] = &[
     symbols::SUBS,
     system::SUBS,
     time_piece::SUBS,
+    utf16::SUBS,
+    utf8::SUBS,
     file_names::FILE_BASENAME,
     file_names::FILE_SPEC,
     time::SUBS,
@@ -85,7 +91,8 @@ const NATIVE: &[(&str, &[&str])] = &[
     ("Data::Dumper", &["Data::Dumper"]),
     ("Digest::MD5", &["Digest::MD5"]),
     ("Digest::SHA", &["Digest::SHA"]),
-    ("Encode", &["Encode"]),
+    ("Encode", &["Encode", "Encode::XS", "Encode::utf8"]),
+    ("Encode::Unicode", &["Encode::Unicode"]),
     ("Errno", &["Errno"]),
     ("Fcntl", &["Fcntl"]),
     ("File::Basename", &["File::Basename"]),
@@ -102,6 +109,7 @@ const NATIVE: &[(&str, &[&str])] = &[
     ("Sys::Hostname", &["Sys::Hostname"]),
     ("Time::HiRes", &["Time::HiRes"]),
     ("Time::Piece", &["Time::Piece"]),
+    ("Unicode::Normalize", &["Unicode::Normalize"]),
 ];
 
 /// Modules whose functions written in Rust exist even before they are loaded.

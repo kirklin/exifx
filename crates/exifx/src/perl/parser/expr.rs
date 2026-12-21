@@ -7,6 +7,7 @@ use super::lex::{
 use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
 use super::features::smart_match;
+use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::features::Feature;
 use crate::perl::interp::shown_text;
@@ -483,7 +484,7 @@ impl Parser<'_> {
             };
             parts.push(right);
             if let [Expr::Const(a), Expr::Const(b)] = &parts[..] {
-                return Expr::Const(Sv::Str([&a.to_pstr()[..], &b.to_pstr()].concat().into()));
+                return Expr::Const(Sv::Str(pcat![a.to_pstr(), b.to_pstr()]));
             }
             return Expr::Concat(parts);
         }
@@ -1582,7 +1583,12 @@ impl Parser<'_> {
                 } else {
                     self.is_core = true;
                 }
-                return self.word_term();
+                // (these names stand for the function even without `use feature`)
+                let features = self.features;
+                drop(self.features.change(true, &["fc", "say", "evalbytes", "current_sub"].map(Sv::str)));
+                let term = self.word_term();
+                self.features = features;
+                return term;
             }
             self.pos = full_end;
             return self.name(normal_name(&self.src[start..full_end]));
@@ -1640,7 +1646,8 @@ impl Parser<'_> {
             b"qw" => {
                 let q = self.quoted(Escapes::Single, "")?;
                 let words = q.text.split(|&c| is_space(c)).filter(|w| !w.is_empty());
-                let list = Expr::List(words.map(|w| Expr::Const(Sv::from(w))).collect());
+                let list = words.map(|w| Expr::Const(Sv::Str(self.source_text(w.into())))).collect();
+                let list = Expr::List(list);
                 return self.list_subscript(list).map(Some);
             }
             b"qx" => {
@@ -1876,7 +1883,11 @@ impl Parser<'_> {
                     return self.jump(Jump::Goto).map(Some);
                 }
                 match self.ampersand()? {
-                    Expr::Call(c) => Expr::GotoSub(Box::new(c.code)),
+                    // (a name is allowed here with `use strict`)
+                    Expr::Call(c) => Expr::GotoSub(Box::new(match c.code {
+                        Callee::Expr(e, _) => Callee::Expr(e, false),
+                        code => code,
+                    })),
                     _ => return Err(self.syntax_error()),
                 }
             }

@@ -394,7 +394,7 @@ impl Interp<'_> {
                 let body = accumulator().get().to_pstr();
                 let ends = body.iter().enumerate().filter(|(_, c)| **c == b'\n').map(|(i, _)| i + 1);
                 if let Some(end) = ends.take(page.left as usize).nth(page.left as usize - 1) {
-                    self.write_to(Some(g.clone()), &body[..end], "write")?;
+                    self.write_to(Some(g.clone()), &body.slice(..end), "write")?;
                     accumulator().set(body.slice(end..));
                 }
             }

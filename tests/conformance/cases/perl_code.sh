@@ -160,3 +160,22 @@ my $r = system { '/no/such' } 'a', 'b'; print "$r ", ($! + 0), "\n";
 exec {$p} 'x', '-c', 'echo done';
 END
 exiftool -config a.config -ver
+
+### strings-of-characters
+export SNIPPETS=$TOOLS/snippets/characters.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### unicode-in-code
+export SNIPPETS=$TOOLS/snippets/unicode.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### modifiers-for-characters
+export SNIPPETS=$TOOLS/snippets/modifiers.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### encode-module
+export SNIPPETS=$TOOLS/snippets/encode.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### encodings-and-normal-forms
+SEED=7 N=2000 exiftool -config $TOOLS/snippets/encodings.config -ver; echo $?

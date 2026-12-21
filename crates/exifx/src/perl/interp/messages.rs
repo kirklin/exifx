@@ -9,6 +9,7 @@ use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
 use crate::pcat;
 use crate::perl::num::to_iv;
+use crate::perl::pstr::Part;
 use crate::perl::{io, num, objects, warnings, ArrayRef, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
@@ -92,14 +93,14 @@ pub(super) enum Culprit {
 fn with_line_read(text: &PStr) -> PStr {
     let read = io::last_line_read();
     match text.strip_suffix(b".\n").filter(|t| !read.is_empty() && t.last().is_some_and(u8::is_ascii_digit)) {
-        Some(message) => pcat![message, read, ".\n"],
+        Some(message) => pcat![text.slice(..message.len()), read, ".\n"],
         None => text.clone(),
     }
 }
 
 impl Interp<'_> {
     /// Position of the current statement, for messages: " at (eval 1) line 1.\n".
-    pub(super) fn at_line(&self) -> Vec<u8> {
+    pub(in crate::perl) fn at_line(&self) -> Vec<u8> {
         let mut text = format!(" at {} line {}", self.frame.file, self.line.number).into_bytes();
         text.extend(crate::perl::io::last_line_read());
         text.extend_from_slice(b".\n");
@@ -107,21 +108,21 @@ impl Interp<'_> {
     }
 
     /// An error with the current position.
-    pub(super) fn die(&self, msg: impl AsRef<[u8]>) -> Box<Ctl> {
-        Box::new(Ctl::Die(Sv::from([msg.as_ref(), &self.at_line()].concat())))
+    pub(super) fn die(&self, msg: impl Part) -> Box<Ctl> {
+        Box::new(Ctl::Die(Sv::Str(pcat![msg, self.at_line()])))
     }
 
     /// Issue a warning with the current position, unless warnings of this kind are disabled.
-    pub(super) fn warn(&mut self, msg: impl AsRef<[u8]>) -> R<()> {
-        let msg = msg.as_ref();
-        if self.silent || !self.line.warnings.allow_text(msg) {
+    pub(super) fn warn(&mut self, msg: impl Part) -> R<()> {
+        let msg = pcat![msg];
+        if self.silent || !self.line.warnings.allow_text(&msg) {
             return Ok(());
         }
-        if self.line.warnings.is_fatal(msg) {
+        if self.line.warnings.is_fatal(&msg) {
             return Err(self.die(msg));
         }
         let line = if msg.ends_with(b"\n") { PStr::EMPTY } else { self.at_line().into() };
-        self.issue_warning([msg, &line[..]].concat().into())
+        self.issue_warning(pcat![msg, line])
     }
 
     /// Are warnings about undefined values enabled?
@@ -312,7 +313,7 @@ impl Interp<'_> {
     /// warning again if it is used as a number.
     pub(super) fn new_text(&self, s: PStr) -> PStr {
         if s.is_empty() {
-            PStr::EMPTY
+            PStr::EMPTY.with_utf8(s.is_utf8())
         } else if self.used_as_number(&s) {
             PStr::copy_from(&s)
         } else {
@@ -387,8 +388,8 @@ impl Interp<'_> {
 
     pub(super) fn warn_undefined(&mut self, name: Option<PStr>, op: &str) -> R<()> {
         let name = name.unwrap_or_default();
-        let space: &[u8] = if name.is_empty() { b"" } else { b" " };
-        self.warn([b"Use of uninitialized value", space, &name, b" in ", op.as_bytes()].concat())
+        let space = if name.is_empty() { "" } else { " " };
+        self.warn(pcat!["Use of uninitialized value", space, name, " in ", op])
     }
 
     /// What gave the undefined value of an expression that has just been evaluated.
@@ -564,7 +565,7 @@ impl Interp<'_> {
             Culprit::Place(Place::Index(c, i)) if Rc::ptr_eq(c, &array) => Some(*i as i64),
             _ => None,
         };
-        let shown = |i: i64| Some(format!("${name}[{i}]").into());
+        let shown = |i: i64| Some(pcat!["$", name, format!("[{i}]")]);
         if let Some(n) = i.and_then(constant) {
             let n = to_iv(&n);
             let is_it = found.is_some_and(|i| self.existing_index(&array, n) == usize::try_from(i).ok());
@@ -579,7 +580,7 @@ impl Interp<'_> {
                 return shown(n);
             }
         }
-        sole.then(|| format!("within @{name}").into())
+        sole.then(|| pcat!["within @", name])
     }
 
     /// Same for a hash.
@@ -590,7 +591,7 @@ impl Interp<'_> {
             Culprit::Place(Place::Key(c, k)) if c.addr() == hash.addr() => Some(k.clone()),
             _ => None,
         };
-        let shown = |k: &PStr| Some([b"$", &name[..], b"{", &shown_text(k), b"}"].concat().into());
+        let shown = |k: &PStr| Some(pcat!["$", name, "{", shown_text(k), "}"]);
         if let Some(k) = k.and_then(constant) {
             let k = objects::text(&k);
             return if sole || found.is_some_and(|f| f == k) { shown(&k) } else { None };
@@ -604,7 +605,7 @@ impl Interp<'_> {
                 return shown(&k);
             }
         }
-        sole.then(|| format!("within %{name}").into())
+        sole.then(|| pcat!["within %", name])
     }
 
     /// The value of an expression that has been evaluated before, if this can be done again without
@@ -740,20 +741,23 @@ pub(in crate::perl) fn signal_handler(name: &str) -> Option<Sv> {
 
 /// The start of a string (at most 32 characters) in quotes, as it is shown in messages.
 /// (`pv_pretty` in the source of Perl)
-pub(in crate::perl) fn shown_text(s: &[u8]) -> Vec<u8> {
+pub(in crate::perl) fn shown_text(s: &PStr) -> Vec<u8> {
     let mut out = vec![b'"'];
-    for (i, &c) in s.iter().enumerate() {
-        let shown = match c {
-            b'"' | b'\\' => vec![b'\\', c],
-            b'\n' => b"\\n".to_vec(),
-            b'\t' => b"\\t".to_vec(),
-            b'\r' => b"\\r".to_vec(),
-            0x0b => b"\\v".to_vec(),
-            0x0c => b"\\f".to_vec(),
-            0x20..=0x7e => vec![c],
+    // (more isn't needed)
+    let chars: Vec<u64> = s.chars().take(33).collect();
+    for (i, &c) in chars.iter().enumerate() {
+        let shown = match u8::try_from(c) {
+            Ok(c @ (b'"' | b'\\')) => vec![b'\\', c],
+            Ok(b'\n') => b"\\n".to_vec(),
+            Ok(b'\t') => b"\\t".to_vec(),
+            Ok(b'\r') => b"\\r".to_vec(),
+            Ok(0x0b) => b"\\v".to_vec(),
+            Ok(0x0c) => b"\\f".to_vec(),
+            Ok(c @ 0x20..=0x7e) => vec![c],
             // (a digit that follows must not become a part of the number)
-            c if s.get(i + 1).is_some_and(u8::is_ascii_digit) => format!("\\{c:03o}").into_bytes(),
-            c => format!("\\{c:o}").into_bytes(),
+            Ok(c) if chars.get(i + 1).is_some_and(|c| (0x30..=0x39).contains(c)) => format!("\\{c:03o}").into_bytes(),
+            Ok(c) => format!("\\{c:o}").into_bytes(),
+            Err(_) => format!("\\x{{{c:x}}}").into_bytes(),
         };
         if out.len() - 1 + shown.len() > 32 {
             out.extend_from_slice(b"\"...");

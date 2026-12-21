@@ -113,6 +113,10 @@ exiftool -config tools/testing/snippets/run.config -ver
 target/debug/exifx -config tools/testing/snippets/run.config -ver
 ```
 
+Strings of characters (with the flag of Perl for UTF-8) are printed as `u'...'`. `encodings.config` in the same
+directory converts random strings from and to all encodings of the module Encode, with all ways to treat mistakes,
+and makes their normal forms. `SEED=8 N=20000` in the environment gives other cases, and more of them.
+
 ## Conversions of all tags: `tables`
 
 Most of what ExifTool knows is in its tag tables, and there are no sample files for most camera

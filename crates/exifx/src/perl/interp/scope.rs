@@ -3,6 +3,7 @@
 //! objects without references are destroyed.
 
 use super::{Ctl, Interp, Place, Saved, Want, R};
+use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Glob};
 use crate::perl::{destroy, io, objects, ArrayRef, Hv, PStr, ScalarRef, Sv};
@@ -67,8 +68,8 @@ impl Interp<'_> {
             match *c {
                 Ctl::Die(v) => {
                     let text = self.text(&v)?;
-                    let message = [b"\t(in cleanup) ", &text[..]].concat();
-                    if message.ends_with(b"\n") { self.issue_warning(message.into())? } else { self.warn(message)? }
+                    let message = pcat!["\t(in cleanup) ", text];
+                    if message.ends_with(b"\n") { self.issue_warning(message)? } else { self.warn(message)? }
                 }
                 c => return Err(Box::new(c)),
             }
@@ -251,8 +252,8 @@ impl Interp<'_> {
         }
     }
 
-    /// Name of the variable in a slot.
+    /// Name of the variable in a slot. (In Perl such names are always strings in UTF-8.)
     pub(super) fn slot_name(&self, s: Slot) -> Option<PStr> {
-        self.frame.body.as_ref()?.names.get(s as usize).cloned()
+        self.frame.body.as_ref()?.names.get(s as usize).map(|n| n.clone().with_utf8(true))
     }
 }

@@ -170,9 +170,8 @@ impl Interp<'_> {
             v => self.overloaded_pattern(&v)?.map_or(v, Sv::Regex),
         };
         if let Sv::Regex(r) = &v {
-            if p.flags.is_empty() {
-                return Ok(r.clone());
-            }
+            // (it keeps its own modifiers)
+            return Ok(r.clone());
         }
         let src = self.text(&v)?;
         if let Some((old, r)) = &*p.last.borrow() {
@@ -459,7 +458,7 @@ impl Interp<'_> {
                 // an expression that gives a single space means the same as a constant
                 match &p.src {
                     Expr::Const(_) => Some(self.regex(p)?),
-                    e if !matches!(e, Expr::Interp(_) | Expr::Concat(_)) || p.flags.is_empty() => {
+                    e if !matches!(e, Expr::Interp(_) | Expr::Concat(_)) || matches!(p.flags, "" | "u") => {
                         let v = self.scalar(e)?;
                         let is_space = v.as_pstr().is_some_and(|s| *s == " ") && !p.from_slashes;
                         if is_space { None } else { Some(self.regex(p)?) }
@@ -474,6 +473,7 @@ impl Interp<'_> {
             self.uninitialized(text, "split", true)?;
         }
         let text = self.text(&v)?;
+        let text = self.with_rules(text);
         let limit = match (count, limit.first()) {
             (Some(n), _) => n as i64 + 1,
             (None, Some(e)) => to_iv(&self.scalar(e)?),
@@ -481,7 +481,7 @@ impl Interp<'_> {
         };
         Ok(match words {
             Some(r) => r.split_sv(&text, limit),
-            None => regex::split_words_limit(&text, limit, false).into_iter().map(Sv::Str).collect(),
+            None => regex::split_words_limit(&text, limit, self.line.unicode_strings).into_iter().map(Sv::Str).collect(),
         })
     }
 }

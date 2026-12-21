@@ -4,10 +4,14 @@
 use super::lex::{char_string, is_word, is_word_start, name_end, Quoted};
 use super::{Note, Parser, Result};
 use crate::perl::ast::{Expr, Func, Pattern};
+use crate::perl::features::Feature;
 use crate::perl::symtab;
-use crate::perl::utf8::{not_allowed_message, MAX_CHAR};
+use crate::perl::unicode::names;
+use crate::perl::utf8::{decode_char, not_allowed_message, MAX_CHAR};
+use crate::perl::warnings::HINT_LOCALE;
 use crate::perl::{PStr, Sv};
 use std::cell::{OnceCell, RefCell};
+use std::sync::LazyLock;
 
 /// The kind of text around a variable, which decides what belongs to the variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,11 +38,13 @@ struct Section {
     parts: Vec<Expr>,
     /// Characters after the last variable.
     text: Vec<u64>,
+    /// This text is a string of characters, even if all of them fit into bytes.
+    utf8: bool,
 }
 
 impl Section {
     fn new(func: Option<Func>) -> Section {
-        Section { func, parts: Vec::new(), text: Vec::new() }
+        Section { func, parts: Vec::new(), text: Vec::new(), utf8: false }
     }
 
     fn push(&mut self, e: Expr) {
@@ -48,9 +54,11 @@ impl Section {
 
     fn flush(&mut self) {
         if !self.text.is_empty() {
-            self.parts.push(Expr::Const(Sv::Str(char_string(&self.text))));
+            let text = if self.utf8 { PStr::from_chars(self.text.drain(..)) } else { char_string(&self.text) };
+            self.parts.push(Expr::Const(Sv::Str(text)));
             self.text.clear();
         }
+        self.utf8 = false;
     }
 
     fn finish(mut self) -> Expr {
@@ -83,6 +91,7 @@ impl Parser<'_> {
 
     /// Make a pattern from its source and all of its modifiers.
     pub(super) fn pattern(&mut self, q: Quoted, modifiers: &str) -> Result<Pattern> {
+        let modifiers = &self.with_pragmas(modifiers)[..];
         let has_vars = q.open != b'\'' && q.text.iter().any(|c| matches!(c, b'$' | b'@' | b'\\'));
         let src = if has_vars {
             self.sections(q, Within::Pattern, modifiers.contains('x'))?
@@ -97,6 +106,31 @@ impl Parser<'_> {
             compiled: OnceCell::new(),
             last: RefCell::new(None),
         })
+    }
+
+    /// The modifiers of a pattern, after those that pragmas add to all of them.
+    fn with_pragmas(&self, modifiers: &str) -> String {
+        let mut all = String::new();
+        if self.features.has(Feature::UnicodeStrings) {
+            all.push('u');
+        }
+        if self.warnings.has_hint(HINT_LOCALE) {
+            all.push('l');
+        }
+        // `use re '/x'`
+        let number = |name| self.warnings.hint_value(name).map(|v| v.to_int());
+        if let Some(flags) = number("reflags") {
+            let letters = ["m", "s", "i", "x", "xx", "n", "p"].iter().enumerate();
+            all.extend(letters.filter(|(i, _)| flags >> i & 1 != 0).map(|(_, c)| *c));
+        }
+        if let Some(charset) = number("reflags_charset") {
+            all.push_str(["d", "l", "u", "a", "aa"].get(charset as usize).unwrap_or(&""));
+        }
+        // (the letters for the character set replace the others)
+        if modifiers.contains(['a', 'l', 'u', 'd']) {
+            all.retain(|c| !matches!(c, 'a' | 'l' | 'u' | 'd'));
+        }
+        all + modifiers
     }
 
     fn sections(&mut self, q: Quoted, within: Within, extended: bool) -> Result<Expr> {
@@ -147,8 +181,13 @@ impl Parser<'_> {
                 };
                 if let Some(end) = comment {
                     let n = self.rest().iter().position(|&c| c == end).unwrap_or(self.rest().len());
-                    top.text.extend(self.rest()[..n].iter().map(|&c| u64::from(c)));
-                    self.pos += n;
+                    let end = self.pos + n;
+                    while self.pos < end {
+                        let c = self.read_char();
+                        let top = last(&mut stack);
+                        top.utf8 |= c.1;
+                        top.text.push(c.0);
+                    }
                     continue;
                 }
             }
@@ -157,8 +196,10 @@ impl Parser<'_> {
                 b']' => in_class = false,
                 _ => {}
             }
-            top.text.push(u64::from(c));
-            self.pos += 1;
+            let c = self.read_char();
+            let top = last(&mut stack);
+            top.utf8 |= c.1;
+            top.text.push(c.0);
         }
         while stack.len() > 1 {
             close_section(&mut stack);
@@ -224,31 +265,66 @@ impl Parser<'_> {
             last(stack).push(var);
             return Ok(());
         }
-        let text = &mut last(stack).text;
         if within == Within::Pattern {
-            if c == b'N' && self.peek_at(2) == b'{' {
-                // (names are looked up here)
-                let name = self.rest()[3..].split(|&c| c == b'}').next().unwrap_or(&[]).trim_ascii();
-                if name.is_empty() && self.rest().contains(&b'}') {
-                    return Err(self.error("Unknown charname ''"));
-                }
+            if c == b'N' && self.peek_at(2) == b'{' && !matches!(self.peek_at(3), b'0'..=b'9' | b',') {
+                // names are looked up here
+                self.pos += 2;
+                let is_code = self.rest().starts_with(b"{U+");
+                let start = self.pos;
+                let chars = self.named_chars()?;
+                let text = if is_code {
+                    self.src[start..self.pos].to_vec()
+                } else {
+                    let codes: Vec<String> = chars.iter().map(|c| format!("{c:X}")).collect();
+                    format!("{{U+{}}}", codes.join(".")).into_bytes()
+                };
+                last(stack).text.extend(b"\\N".iter().chain(&text).map(|c| u64::from(*c)));
+                return Ok(());
             }
             // the regular expression engine takes care of all others
-            text.push(u64::from(b'\\'));
-            if self.pos + 1 < self.src.len() {
-                text.push(u64::from(c));
+            self.pos += 1;
+            let top = last(stack);
+            top.text.push(u64::from(b'\\'));
+            if !self.eof() {
+                let c = self.read_char();
+                let top = last(stack);
+                top.utf8 |= c.1;
+                top.text.push(c.0);
             }
-            self.pos += 2;
             return Ok(());
         }
         self.pos += 1;
         if self.eof() {
-            text.push(u64::from(b'\\'));
-            return Ok(());
+            last(stack).text.push(u64::from(b'\\'));
+        } else if self.rest().starts_with(b"N{") {
+            self.pos += 1;
+            let chars = self.named_chars()?;
+            let top = last(stack);
+            top.text.extend(chars);
+            top.utf8 = true;
+        } else if self.peek() >= 0x80 {
+            let c = self.read_char();
+            let top = last(stack);
+            top.utf8 |= c.1;
+            top.text.push(c.0);
+        } else {
+            let n = self.escaped_char()?;
+            last(stack).text.push(n);
         }
-        let n = self.escaped_char()?;
-        last(stack).text.push(n);
         Ok(())
+    }
+
+    /// The next character of a string, and whether it is one that has several bytes in the source.
+    fn read_char(&mut self) -> (u64, bool) {
+        let c = self.peek();
+        if c >= 0x80 && self.src.is_utf8() {
+            if let (Some(c), len) = decode_char(self.rest()) {
+                self.pos += len;
+                return (c, true);
+            }
+        }
+        self.pos += 1;
+        (u64::from(c), false)
     }
 
     /// Give the warnings about escapes in a list of characters for `tr///`.
@@ -289,7 +365,11 @@ impl Parser<'_> {
             b'x' if self.peek() == b'{' => self.braced_code('x')?,
             b'x' => self.digits(16, 2),
             b'c' => self.control_char()?,
-            b'N' if self.peek() == b'{' => self.named_char()?,
+            // (`tr` replaces single characters)
+            b'N' if self.peek() == b'{' => match self.named_chars()?[..] {
+                [c] => c,
+                _ => return Err(self.error("\\N{} here is restricted to one character")),
+            },
             b'N' => return Err(self.error("Missing braces on \\N{}")),
             c => {
                 if c.is_ascii_alphanumeric() {
@@ -332,16 +412,29 @@ impl Parser<'_> {
         Ok(u64::from(code))
     }
 
-    /// `\N{U+263A}`: the position is at the opening brace. (The names of characters aren't known.)
-    fn named_char(&mut self) -> Result<u64> {
+    /// `\N{U+263A}` or `\N{WHITE SMILING FACE}`: the position is at the opening brace. A few names stand for more
+    /// than one character.
+    fn named_chars(&mut self) -> Result<Vec<u64>> {
         let Some(n) = self.rest().iter().position(|&c| c == b'}') else {
             self.give_up("Missing right brace on \\N{}");
             self.pos = self.src.len();
-            return Ok(0);
+            return Ok(vec![0]);
         };
         let name = String::from_utf8_lossy(&self.rest()[1..n]).into_owned();
         let Some(digits) = name.strip_prefix("U+") else {
-            return Err(self.error(&format!("Unknown charname '{name}'")));
+            // (`use charnames` installs a function for this)
+            let chars = match self.warnings.hint_value("charnames") {
+                Some(Sv::Code(code)) => {
+                    let found = self.run_with(&code, vec![Sv::str(&name)])?.pop().unwrap_or_default();
+                    found.defined().map(|v| v.to_pstr().chars().collect())
+                }
+                _ => names::lookup(name.as_bytes()).map(|c| c.into_iter().map(u64::from).collect()),
+            };
+            let Some(chars) = chars else {
+                return Err(self.error(&format!("Unknown charname '{name}'")));
+            };
+            self.pos += n + 1;
+            return Ok(chars);
         };
         let digits = digits.replace('_', "");
         if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
@@ -352,7 +445,7 @@ impl Parser<'_> {
             self.warning("Hexadecimal number > 0xffffffff non-portable");
         }
         self.pos += n + 1;
-        self.allowed_code(code, &digits, 16)
+        self.allowed_code(code, &digits, 16).map(|c| vec![c])
     }
 
     /// A number without braces, such as `\101` or `\x41`.
@@ -597,13 +690,30 @@ fn is_quantifier(s: &[u8]) -> bool {
 }
 
 /// The modifiers that are passed on to the regular expression engine.
-pub(super) fn pattern_flags(modifiers: &str) -> &'static str {
-    const ALL: [&str; 32] = [
-        "", "i", "m", "mi", "s", "si", "sm", "smi", "x", "xi", "xm", "xmi", "xs", "xsi", "xsm", "xsmi", "n", "ni",
-        "nm", "nmi", "ns", "nsi", "nsm", "nsmi", "nx", "nxi", "nxm", "nxmi", "nxs", "nxsi", "nxsm", "nxsmi",
-    ];
-    let bit = |c, n| if modifiers.contains(c) { n } else { 0 };
-    ALL[bit('i', 1) | bit('m', 2) | bit('s', 4) | bit('x', 8) | bit('n', 16)]
+fn pattern_flags(modifiers: &str) -> &'static str {
+    const LETTERS: [char; 6] = ['i', 'm', 's', 'n', 'p', 'x'];
+    const CHARSETS: [&str; 5] = ["", "l", "u", "a", "aa"];
+    /// All combinations. The number of one has a bit for each letter, and the character set after them.
+    static ALL: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let letters = |n: usize| LETTERS.iter().enumerate().filter(move |(i, _)| n >> i & 1 != 0).map(|(_, c)| *c);
+        let extended = ["", "x"];
+        let sets = CHARSETS.iter().flat_map(|charset| extended.map(|x| [*charset, x]));
+        sets.flat_map(|[charset, x]| (0..64).map(move |n| letters(n).chain(x.chars()).chain(charset.chars()).collect()))
+            .collect()
+    });
+    let mut number = 0;
+    for (i, c) in LETTERS.iter().enumerate() {
+        number |= usize::from(modifiers.contains(*c)) << i;
+    }
+    // (the last one counts)
+    let charset = match modifiers.rsplit(|c| !matches!(c, 'a' | 'l' | 'u' | 'd')).find(|c| !c.is_empty()) {
+        Some(c) if c.ends_with('l') => 1,
+        Some(c) if c.ends_with('u') => 2,
+        Some(c) if c.ends_with('a') => if modifiers.matches('a').count() > 1 { 4 } else { 3 },
+        _ => 0,
+    };
+    let is_twice = modifiers.matches('x').count() > 1;
+    ALL.get(number | (usize::from(is_twice) | charset << 1) << 6).map_or("", String::as_str)
 }
 
 #[cfg(test)]

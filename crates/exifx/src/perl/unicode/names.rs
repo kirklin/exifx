@@ -15,19 +15,10 @@ struct Names {
 }
 
 static NAMES: LazyLock<Names> = LazyLock::new(|| {
-    let text = inflate(TABLE, Wrap::Zlib).and_then(|t| String::from_utf8(t).ok()).unwrap_or_default();
     // (this is needed until the end of the program)
-    let text: &'static str = text.leak();
+    let text: &'static str = text().leak();
     let mut names = Names { chars: FxHashMap::default(), names: FxHashMap::default() };
-    let mut last = 0;
-    for line in text.lines() {
-        let Some((chars, name)) = line.split_once('\t') else { continue };
-        let (chars, is_absolute) = chars.strip_suffix('=').map_or((chars, false), |c| (c, true));
-        let mut chars: Vec<u32> = chars.split(' ').map(hex).collect();
-        if let Some(first) = chars.first_mut() {
-            *first += if is_absolute { 0 } else { last };
-            last = *first;
-        }
+    for (chars, name) in entries(text) {
         if let [c] = chars[..] {
             names.names.entry(c).or_insert(name);
         }
@@ -35,6 +26,31 @@ static NAMES: LazyLock<Names> = LazyLock::new(|| {
     }
     names
 });
+
+fn text() -> String {
+    inflate(TABLE, Wrap::Zlib).and_then(|t| String::from_utf8(t).ok()).unwrap_or_default()
+}
+
+/// All characters with their names.
+fn entries(text: &str) -> impl Iterator<Item = (Vec<u32>, &str)> {
+    let mut last = 0;
+    text.lines().filter_map(|line| line.split_once('\t')).map(move |(chars, name)| {
+        let (chars, is_absolute) = chars.strip_suffix('=').map_or((chars, false), |c| (c, true));
+        let mut chars: Vec<u32> = chars.split(' ').map(hex).collect();
+        if let Some(first) = chars.first_mut() {
+            *first += if is_absolute { 0 } else { last };
+            last = *first;
+        }
+        (chars, name)
+    })
+}
+
+/// The names in the form that the module `_charnames` reads: the numbers of the characters, the name on the next line,
+/// and an empty line.
+pub fn table() -> String {
+    let numbers = |chars: Vec<u32>| chars.iter().map(|c| format!("{c:05X}")).collect::<Vec<_>>().join(" ");
+    entries(&text()).map(|(chars, name)| format!("{}\n{name}\n\n", numbers(chars))).collect()
+}
 
 /// Names that end with the number of the character: the start of the name, and a property of these characters
 const NUMBERED: [(&str, &str); 3] = [

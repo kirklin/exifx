@@ -267,7 +267,9 @@ impl Interp<'_> {
             Int(op) => return self.apply_to_integers(op, x, y, (a, b), strict),
             StrEq | StrNe | StrLt | StrGt | StrLe | StrGe | StrCmp => {
                 if let (Sv::Str(x), Sv::Str(y)) = (x, y) {
-                    return Ok(compare_result(op, Some(x.cmp(y))));
+                    // (the bytes are compared with `use bytes`, otherwise the characters)
+                    let order = if self.line.bytes { x[..].cmp(&y[..]) } else { x.cmp(y) };
+                    return Ok(compare_result(op, Some(order)));
                 }
                 self.check_defined(x, y, a, b, op, strict)?;
                 return Ok(compare_result(op, Some(objects::plain_text(x).cmp(&objects::plain_text(y)))));
@@ -688,7 +690,11 @@ impl Interp<'_> {
         let first = x.to_pstr();
         let mut s = PStr::copy_from(&first).with_utf8(first.is_utf8());
         let mut items = Vec::new();
-        while s.char_count() <= last.char_count() && items.len() <= MAX_REPEAT / 16 {
+        let is_longer = match self.line.unicode_strings {
+            true => |s: &PStr, last: &PStr| s.char_count() > last.char_count(),
+            false => |s: &PStr, last: &PStr| s.len() > last.len(),
+        };
+        while !is_longer(&s, &last) && items.len() <= MAX_REPEAT / 16 {
             let done = s == last;
             items.push(Sv::Str(s.clone()));
             if done {

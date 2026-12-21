@@ -1224,7 +1224,8 @@ impl<'a> Packer<'a> {
             }
             b'b' | b'B' | b'h' | b'H' => {
                 let s = self.text(&mut count);
-                self.digits(sym.code, &digit_bytes(&s), if star { s.len() } else { len });
+                let digits = digit_bytes(&s);
+                self.digits(sym.code, &digits, if star { digits.len() } else { len });
             }
             b'U' | b'W' => {
                 for _ in 0..len {

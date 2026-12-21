@@ -133,12 +133,9 @@ impl Interp<'_> {
                 self.list(last, out)?;
             }
             Expr::Ref(x) => match &**x {
-                Expr::List(l) if l.len() == 1 && matches!(l[0], Expr::Array(_)) => {
-                    // `\(@x)`: a reference to each item
-                    let mut items = Vec::new();
-                    self.list(x, &mut items)?;
-                    out.extend(items.into_iter().map(Sv::new_ref));
-                }
+                // `\(@x)`: a reference to each item
+                Expr::List(l) if l.len() == 1 && matches!(l[0], Expr::Array(_)) => self.references(x, out)?,
+                Expr::Slice(_) | Expr::KeySlice(_) => self.references(x, out)?,
                 Expr::Call(_) | Expr::Method(_) => {
                     let mut items = Vec::new();
                     self.list(x, &mut items)?;

@@ -32,9 +32,19 @@ a user can give on the command line (`-if`, `-p`, `-api Filter`) and in configur
 
 Perl has one kind of value where Rust has many, and ExifTool depends on how it converts
 between them (`"1.50" + 0`, `"3 apples" * 2`, `0.1 + 0.2` printed with 15 digits). So
-values of tags are of type `Sv`, which behaves like a Perl scalar. Byte strings are
+values of tags are of type `Sv`, which behaves like a Perl scalar. Strings are
 `PStr`: immutable, reference counted, and cheap to slice. Offsets and sizes are `i64`
 because ExifTool computes with offsets from damaged files that may be negative.
+
+A string of Perl is a list of characters. Nearly always these are bytes, and the values
+of ExifTool are UTF-8 as bytes. Code of users can make strings with other characters
+(`decode('UTF-8', $val)`, `"\x{2019}"`), which have a flag and are stored as UTF-8.
+`length`, `substr`, regular expressions and so on count characters then, and the rules
+for characters from 0x80 to 0xff are other ones. Whatever joins strings or takes a part
+of one must keep the flag: use `pcat!`, `Joined`, `slice` and `chars()` instead of
+`concat()` and the bytes of `PStr`. Native code of formats needs none of this. Regular
+expressions exist for both kinds of text (`Text` in `perl/regex`), so that bytes don't
+become slower.
 
 ## Tables and tags
 

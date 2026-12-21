@@ -219,7 +219,7 @@ fn reductions(it: &mut Interp, a: &[Sv], all: bool) -> R<Vec<Sv>> {
 }
 
 fn check_pairs(it: &mut Interp, a: &[Sv], name: &str) -> R<()> {
-    if a.len() % 2 == 1 && it.warns_about("misc") { it.warning(&format!("Odd number of elements in {name}")) } else { Ok(()) }
+    if a.len() % 2 == 1 && it.warns_about("misc") { it.warning(format!("Odd number of elements in {name}")) } else { Ok(()) }
 }
 
 /// The block in front of a list of pairs.

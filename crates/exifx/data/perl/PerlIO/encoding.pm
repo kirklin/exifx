@@ -1,0 +1,18 @@
+package PerlIO::encoding;
+
+use strict;
+our $VERSION = '0.30';
+our $DEBUG = 0;
+$DEBUG and warn __PACKAGE__, " called by ", join(", ", caller), "\n";
+
+
+
+
+
+
+require XSLoader;
+XSLoader::load();
+
+our $fallback = Encode::PERLQQ()|Encode::WARN_ON_ERR()|Encode::ONLY_PRAGMA_WARNINGS();
+
+1;

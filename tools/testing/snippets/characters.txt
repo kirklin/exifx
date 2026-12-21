@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Strings of characters: operators, functions, regular expressions and conversions with characters above 0xff.
+----
+"\x{263a}abc\n\t\e\\x" + 1
+----
+"\x{263a}\x{263a}\x{263a}\x{263a}\x{263a}\x{263a}\x{263a}" + 1
+----
+my $x = decode("UTF-8","\xc3\xa9 5"); $x + 1
+----
+"\x{263a}" | "a"
+----
+my $x="\xe9"; utf8::upgrade($x); $x | "a"
+----
+~"\x{263a}"
+----
+my $x="\xe9"; utf8::upgrade($x); ~$x
+----
+vec("\x{263a}",0,8)
+----
+my $x = "\x{263a}"; vec($x,0,8)=1; $x
+----
+my $x="\xe9"; utf8::upgrade($x); vec($x,0,8)
+----
+my $x="\xe9"; utf8::upgrade($x); vec($x,0,8)=65; $x
+----
+hex("\x{263a}")
+----
+hex("1\x{e9}")
+----
+oct("0x1\x{263a}")
+----
+oct("0b1\x{263a}")
+----
+my $x="\x{263a}"; $x++; $x
+----
+my $x="az"; utf8::upgrade($x); $x++; $x
+----
+-"\x{263a}"
+----
+-"a\x{263a}"
+----
+-"-a\x{263a}"
+----
+"abc\x{263a}" == 0
+----
+chr(-1)
+----
+chr(0x110000)
+----
+chr(0xd800)
+----
+chr(1e30)
+----
+chr("0x41")
+----
+lc("\xc9")
+----
+uc("\x{df}\x{263a}")
+----
+uc("\xe9")
+----
+ucfirst("\x{1c6}")
+----
+uc("a\x{345}\x{301}b")
+----
+uc("\x{345}")
+----
+lc("\x{130}")
+----
+fc("\x{df}")
+----
+CORE::fc("\x{df}\x{100}")
+----
+sprintf("%s|%5s|%-5s|%.2s", "\x{263a}\x{263a}\x{263a}", "\x{263a}", "\x{263a}", "\x{263a}\x{263a}\x{263a}")
+----
+sprintf("%vd", "1.\x{263a}.\xe9")
+----
+sprintf("%s\xe9", "\x{263a}")
+----
+sprintf("\x{263a}%s", "\xe9")
+----
+sprintf("%c%s", 0xe9, "x")
+----
+sprintf("%c%s", 0x263a, "\xe9")
+----
+sprintf("%z\x{263a}")
+----
+sprintf("%\x{263a}")
+----
+sprintf("%*v02x", ":", "\x{263a}ab")
+----
+sprintf("%*vd", "\x{263a}", "1.2")
+----
+join("\x{263a}", 1, "\xe9")
+----
+join("\x{263a}", "\xe9")
+----
+"\xe9" x 2 . "\x{100}"
+----
+reverse("ab\x{263a}")
+----
+scalar reverse("ab\x{263a}", "\xe9")
+----
+ord("\x{263a}")
+----
+ord("")
+----
+index("a\xe9\x{263a}b", "b")
+----
+index("a\xe9b", "\x{263a}")
+----
+index("a\xe9b", substr("\x{263a}\xe9",1))
+----
+rindex("\x{263a}a\x{263a}a", "\x{263a}", 1)
+----
+index("\x{263a}a\x{263a}a", "\x{263a}", 1)
+----
+index("\x{263a}a", "", 5)
+----
+my $x = "\x{263a}bc"; substr($x, 1, 1) = "\xe9"; $x
+----
+my $x = "abc"; [substr($x, 1, 1, "\x{263a}"), $x]
+----
+my $x = "a\x{263a}"; [chop $x, $x]
+----
+local $/ = "\x{263a}"; my $x = "a\x{263a}"; [chomp($x), $x]
+----
+local $/ = "\xe9"; my $x = "\x{263a}\xe9"; [chomp($x), $x]
+----
+"\xe9" eq decode("UTF-8", "\xc3\xa9")
+----
+"\xc3\xa9" eq decode("UTF-8", "\xc3\xa9")
+----
+[join ",", map { ord } sort "\x{100}", "\xff", "b", "\x{ff}"]
+----
+quotemeta("\x{263a}\x{e9}a \x{2028}\x{ad}")
+----
+quotemeta("\xe9")
+----
+my %h = ("\x{e9}" => 1); my $k = decode("UTF-8", "\xc3\xa9"); $h{$k}
+----
+my %h; $h{decode("UTF-8","\xc3\xa9")} = 1; utf8::is_utf8((keys %h)[0]) ? 1 : 0
+----
+my %h; $h{"\x{263a}"} = 1; exists $h{"\xe2\x98\xba"} ? 1 : 0
+----
+my %h; $h{"\xe9"}=1; $h{decode("UTF-8","\xc3\xa9")} = 2; utf8::is_utf8((keys %h)[0]) ? 1 : 0
+----
+my %h;  $h{decode("UTF-8","\xc3\xa9")} = 2; $h{"\xe9"}=1; utf8::is_utf8((keys %h)[0]) ? 1 : 0
+----
+my %h; $h{decode("UTF-8","abc")} = 1; utf8::is_utf8((keys %h)[0]) ? 1 : 0
+----
+die "\x{263a}"
+----
+warn "\x{263a}"; 1
+----
+my $u; "\x{263a}$u"
+----
+my %h; "$h{\"\x{263a}\"}x"
+----
+"\x{263a}" lt "\xff"
+----
+"\x{263a}" cmp "\x{ffff}"
+----
+"\x{263a}" . 5 . 1.5
+----
+my $s = "\xe9"; $s .= "\x{263a}"; $s
+----
+my $s = "\x{263a}"; $s .= "\xe9"; $s
+----
+lcfirst("\x{c9}T\x{263a}")
+----
+ucfirst("\x{df}\x{263a}")
+----
+utf8::is_utf8(sprintf("%s", "\x{263a}") . "") ? 1:0
+----
+utf8::is_utf8(substr("\x{263a}a",1)) ? 1:0
+----
+pack("U", 0x263a)
+----
+pack("C0U", 0x263a)
+----
+pack("W", 0x263a)
+----
+pack("a*", "\x{263a}")
+----
+pack("A5", "\x{263a}")
+----
+pack("U0a*", "\xe2\x98\xba")
+----
+unpack("U*", "\x{263a}\xe9")
+----
+unpack("C*", "\x{263a}\xe9")
+----
+unpack("W*", "\x{263a}\xe9")
+----
+unpack("a2", "\x{263a}\xe9")
+----
+unpack("U0a*", "\x{263a}")
+----
+unpack("C0U*", "\xe2\x98\xba")
+----
+unpack("U0U*", "\xe2\x98\xba")
+----
+unpack("H*", "\x{263a}")
+----
+unpack("n", "\x{263a}a")
+----
+unpack("H*", "\xe9\x{263a}")
+----
+pack("H*", "\x{263a}")
+----
+pack("N a*", 5, "\x{263a}")
+----
+length(pack("u", "\x{263a}"))
+----
+unpack("%32W*", "\x{263a}a")

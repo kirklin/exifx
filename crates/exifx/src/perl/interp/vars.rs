@@ -864,7 +864,7 @@ impl Interp<'_> {
                 objects::bless(&v, "IO::File".into());
                 v
             }
-            b"NAME" => name.into(),
+            b"NAME" => PStr::from(name).with_utf8(g.name.is_utf8()).into(),
             b"PACKAGE" => package.into(),
             _ => Sv::Undef,
         })
@@ -941,28 +941,56 @@ impl Interp<'_> {
                 Sv::new_ref(items.pop().unwrap_or_default())
             }
 
+            // (the last one)
+            Expr::Slice(_) | Expr::KeySlice(_) => {
+                let mut items = Vec::new();
+                self.references(e, &mut items)?;
+                items.pop().unwrap_or_default()
+            }
             Expr::Glob(g) => g.reference(),
-            _ => match self.place(e)? {
-                Place::Cell(c) => Sv::Ref(c),
-                Place::Glob(g) => g.reference(),
-                p @ (Place::Index(..) | Place::Key(..)) => self.link(p)?,
-                p => match p.lvalue_cell() {
-                    Some(c) => Sv::Ref(c),
-                    None => Sv::new_ref(self.load(&p)?),
-                },
+            _ => {
+                let p = self.place(e)?;
+                self.reference_to(p, self.links.len())?
+            }
+        })
+    }
+
+    /// A reference to each item of a list.
+    pub(super) fn references(&mut self, e: &Expr, out: &mut Vec<Sv>) -> R<()> {
+        let mut items = Vec::new();
+        self.aliases(e, &mut items)?;
+        let known = self.links.len();
+        for (v, place) in items {
+            out.push(match place {
+                Some(p) => self.reference_to(p, known)?,
+                None => Sv::new_ref(v),
+            });
+        }
+        Ok(())
+    }
+
+    /// A reference to a variable or an element. Only the first ones of the links may have the same element.
+    fn reference_to(&mut self, place: Place, known: usize) -> R<Sv> {
+        Ok(match place {
+            Place::Cell(c) => Sv::Ref(c),
+            Place::Glob(g) => g.reference(),
+            p @ (Place::Index(..) | Place::Key(..)) => self.link(p, known)?,
+            p => match p.lvalue_cell() {
+                Some(c) => Sv::Ref(c),
+                None => Sv::new_ref(self.load(&p)?),
             },
         })
     }
 
     /// A reference to an element.
-    fn link(&mut self, place: Place) -> R<Sv> {
+    fn link(&mut self, place: Place, known: usize) -> R<Sv> {
         let value = self.load(&place)?;
         let same_place = |l: &&Link| match (&l.place, &place) {
             (Place::Index(a, i), Place::Index(b, j)) => i == j && Rc::ptr_eq(a, b),
             (Place::Key(a, k), Place::Key(b, l)) => k == l && super::same(a, b),
             _ => false,
         };
-        if let Some(l) = self.links.iter().find(same_place) {
+        if let Some(l) = self.links.iter().take(known).find(same_place) {
             return Ok(Sv::Ref(l.cell.clone()));
         }
         let cell = Rc::new(Var::new(value.clone()));
