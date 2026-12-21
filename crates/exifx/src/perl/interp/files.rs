@@ -11,7 +11,7 @@ use crate::perl::system::{self, Access, UserKey};
 use crate::perl::num::to_iv;
 use crate::perl::{glob, modules, objects, PStr, Sv};
 use crate::pcat;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::rc::Rc;
 
@@ -27,6 +27,8 @@ thread_local! {
 
     /// The file of the last test or `stat`, which has the name `_` in Perl.
     static LAST_FILE: RefCell<TestedFile> = RefCell::default();
+    /// Is `<>` reading the files in `@ARGV`? If not, it starts again.
+    static READING_ARGUMENTS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What is known about a file.
@@ -72,11 +74,34 @@ impl Interp<'_> {
     }
 
     /// The file handle in the first argument, which is the one that `$.` belongs to from now on.
-    fn reading_handle(&mut self, args: &[Expr]) -> R<Option<Rc<FileHandle>>> {
+    fn reading_handle(&mut self, args: &[Expr]) -> R<Option<Rc<Glob>>> {
+        let g = self.handle_arg(args.first())?;
+        match g.as_ref().map(|g| (g, io::stream(g))) {
+            Some((g, Some(h))) => io::set_last_read(g, &h),
+            Some(_) => io::forget_last_read(),
+            None => {}
+        }
+        Ok(g)
+    }
+
+    /// The open file of a handle. If there is none, `op` warns about it.
+    fn open_file(&mut self, g: Option<Rc<Glob>>, op: &str) -> R<Option<Rc<FileHandle>>> {
+        let h = g.as_ref().and_then(|g| io::stream(g)).filter(|h| h.is_open() && !h.is_dir());
+        if h.is_none() {
+            let was_open = g.as_ref().and_then(|g| g.io()).is_some_and(|h| !h.is_dir());
+            let state = if was_open { "closed" } else { "unopened" };
+            let name = g.map_or(String::new(), |g| format!(" {}", handle_name(&g)));
+            self.warn(format!("{op}() on {state} filehandle{name}"))?;
+        }
+        Ok(h)
+    }
+
+    /// The directory of the handle in the first argument. If there is none, `op` warns about it.
+    fn open_directory(&mut self, args: &[Expr], op: &str) -> R<Option<Rc<FileHandle>>> {
         let Some(g) = self.handle_arg(args.first())? else { return Ok(None) };
-        let h = io::stream(&g);
-        if let Some(h) = &h {
-            io::set_last_read(&g, h);
+        let h = g.io().filter(|h| h.is_dir());
+        if h.is_none() {
+            self.warn(format!("{op}() attempted on invalid dirhandle {}", handle_name(&g)))?;
         }
         Ok(h)
     }
@@ -99,35 +124,32 @@ impl Interp<'_> {
         let op = f.desc();
         Ok(match f {
             Func::Open => self.open(args)?,
-            Func::Close | Func::Closedir => {
+            Func::Close => {
                 let g = if args.is_empty() { Some(selected()) } else { self.handle_arg(args.first())? };
                 let h = g.as_ref().and_then(|g| g.io());
-                match &g {
-                    Some(g) if f == Func::Closedir && h.as_ref().is_none_or(|h| !h.is_open()) => {
-                        self.warn(format!("closedir() attempted on invalid dirhandle {}", handle_name(g)))?;
+                if let Some(g) = g.filter(|_| h.is_none()) {
+                    if matches!(args.first(), Some(Expr::Glob(_))) {
+                        // (Perl has already prepared handles whose name is in the code)
+                        g.set_io(Some(FileHandle::closed()));
+                    } else {
+                        self.warn(format!("close() on unopened filehandle {}", handle_name(&g)))?;
                     }
-                    // (Perl has already prepared handles whose name is in the code)
-                    Some(g) if f == Func::Close && h.is_none() && !matches!(args.first(), Some(Expr::Glob(_))) => {
-                        self.warn(format!("close() on unopened filehandle {}", handle_name(g)))?;
-                    }
-                    _ => {}
                 }
                 Sv::bool(h.is_some_and(|h| h.close()))
             }
+            Func::Closedir => match self.open_directory(args, op)? {
+                Some(h) => Sv::bool(h.close()),
+                None => Sv::Undef,
+            },
             Func::Binmode => {
                 let g = self.handle_arg(args.first())?;
                 let layers = args.get(1).map(|a| self.scalar(a)).transpose()?;
-                match g.as_ref().and_then(|g| Some((io::stream(g).filter(|h| h.is_open())?, g))) {
-                    Some((h, _)) => {
+                match self.open_file(g, op)? {
+                    Some(h) => {
                         h.binmode(layers.map(|l| l.to_text()).as_deref());
                         Sv::Int(1)
                     }
-                    None => {
-                        let state = if g.as_ref().is_some_and(|g| g.io().is_some()) { "closed" } else { "unopened" };
-                        let name = g.map_or(String::new(), |g| format!(" {}", handle_name(&g)));
-                        self.warn(format!("binmode() on {state} filehandle{name}"))?;
-                        Sv::Undef
-                    }
+                    None => Sv::Undef,
                 }
             }
             Func::Alarm => {
@@ -138,7 +160,7 @@ impl Interp<'_> {
             }
             Func::Eof => {
                 let h = match args.first() {
-                    Some(_) => self.reading_handle(args)?,
+                    Some(_) => self.reading_handle(args)?.and_then(|g| io::stream(&g)),
                     None => io::last_read(),
                 };
                 Sv::bool(h.is_none_or(|h| h.at_end()))
@@ -148,63 +170,67 @@ impl Interp<'_> {
                 h.and_then(|g| io::stream(&g)).and_then(|h| h.number()).into()
             }
             Func::Seek => {
-                let h = self.reading_handle(args)?;
+                let g = self.reading_handle(args)?;
                 let pos = to_iv(&self.scalar(&args[1])?);
                 let whence = to_iv(&self.scalar(&args[2])?);
-                Sv::bool(h.is_some_and(|h| h.seek(pos, whence)))
+                Sv::bool(self.open_file(g, op)?.is_some_and(|h| h.seek(pos, whence)))
             }
             Func::Sysseek => {
-                let h = self.reading_handle(args)?;
+                let g = self.reading_handle(args)?;
                 let pos = to_iv(&self.scalar(&args[1])?);
                 let whence = to_iv(&self.scalar(&args[2])?);
-                match h.filter(|h| h.seek(pos, whence)).map(|h| h.tell()) {
+                match self.open_file(g, op)?.filter(|h| h.seek(pos, whence)).map(|h| h.tell()) {
                     Some(0) => Sv::str("0 but true"),
                     Some(at) => Sv::Int(at),
                     None => Sv::Undef,
                 }
             }
             Func::Tell => {
-                let h = if args.is_empty() { io::last_read() } else { self.reading_handle(args)? };
+                let h = if args.is_empty() {
+                    io::last_read()
+                } else {
+                    let g = self.reading_handle(args)?;
+                    self.open_file(g, op)?
+                };
                 h.map_or(-1, |h| h.tell()).into()
             }
-            Func::Read | Func::Sysread => self.read(args)?,
+            Func::Read | Func::Sysread => self.read(args, op)?,
             Func::Syswrite => self.write_part(args)?,
             Func::Getc => {
-                let h = match args.first() {
+                let g = match args.first() {
                     Some(_) => self.handle_arg(args.first())?,
                     None => Some(symtab::glob(b"main::STDIN")),
                 };
-                h.and_then(|g| io::stream(&g)).and_then(|h| h.read(1)).filter(|c| !c.is_empty()).into()
+                self.open_file(g, op)?.and_then(|h| h.read(1)).filter(|c| !c.is_empty()).into()
             }
             Func::Sysopen => self.open_with_flags(args)?,
             Func::Flock => {
-                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
+                let g = self.handle_arg(args.first())?;
                 let how = to_iv(&self.scalar(&args[1])?);
-                Sv::bool(h.is_some_and(|h| h.lock(how)))
+                Sv::Int(self.open_file(g, op)?.is_some_and(|h| h.lock(how)).into())
             }
             Func::Rewinddir | Func::Seekdir => {
-                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
+                let h = self.open_directory(args, op)?;
                 let pos = args.get(1).map_or(Ok(Sv::Int(0)), |e| self.scalar(e)).map(|v| to_iv(&v))?;
-                Sv::bool(h.is_some_and(|h| h.seek_entry(pos)))
+                h.map_or(Sv::Undef, |h| Sv::bool(h.seek_entry(pos)))
             }
-            Func::Telldir => {
-                let h = self.handle_arg(args.first())?.and_then(|g| g.io());
-                h.and_then(|h| h.entry_position()).into()
-            }
+            Func::Telldir => self.open_directory(args, op)?.and_then(|h| h.entry_position()).into(),
             Func::Opendir => {
                 let g = self.new_handle(&args[0])?;
                 let dir = self.string_arg(&args[1], op, true)?;
+                if io::stream(&g).is_some_and(|h| h.is_open() && !h.is_dir()) {
+                    let name = handle_name(&g);
+                    let msg = format!("Cannot open {name} as a dirhandle: it is already open as a filehandle");
+                    return Err(self.die(msg));
+                }
                 let h = FileHandle::open_dir(&dir);
                 let ok = h.is_some();
-                if ok {
+                if ok || g.io().is_some_and(|h| h.is_dir()) {
                     g.set_io(h);
                 }
                 if ok { Sv::Int(1) } else { Sv::Undef }
             }
-            Func::Readdir => {
-                let h = self.handle_arg(args.first())?;
-                h.and_then(|g| g.io()).and_then(|h| h.next_entry()).into()
-            }
+            Func::Readdir => self.open_directory(args, op)?.and_then(|h| h.next_entry()).into(),
             Func::Readline => {
                 let h = match args.first() {
                     Some(e) => self.scalar(e)?,
@@ -412,7 +438,7 @@ impl Interp<'_> {
     pub(super) fn file_func_list(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<bool> {
         match f {
             Func::Readdir => {
-                if let Some(h) = self.handle_arg(args.first())?.and_then(|g| g.io()) {
+                if let Some(h) = self.open_directory(args, f.desc())? {
                     while let Some(name) = h.next_entry() {
                         out.push(name.into());
                     }
@@ -553,7 +579,11 @@ impl Interp<'_> {
             }
         }
         if let Some(h) = g.io() {
-            h.close();
+            if h.is_dir() {
+                let msg = format!("Cannot open {} as a filehandle: it is already open as a dirhandle", handle_name(&g));
+                return Err(self.die(msg));
+            }
+            h.close_to_reopen();
         }
         let base = mode.split(':').next().unwrap_or("").trim().to_string();
         if !matches!(
@@ -562,11 +592,13 @@ impl Interp<'_> {
         ) {
             return Err(self.die(format!("Unknown open() mode '{mode}'")));
         }
-        if is_file_mode(&base) && !matches!(rest[0], Sv::Ref(_)) && !self.is_valid_name(&objects::text(&rest[0]), "open")? {
+        let is_name = is_file_mode(&base) && !matches!(rest[0], Sv::Ref(_));
+        if is_name && !self.is_valid_name(&objects::text(&rest[0]), "open")? {
             return Ok(Sv::Undef);
         }
-        let h = FileHandle::open(&mode, &rest);
-        let ok = h.is_some();
+        let is_stdin = !text.is_empty() && base == "<" && matches!(&rest[0], Sv::Str(name) if name == "-");
+        let h = if is_stdin { Some(FileHandle::stdin()) } else { FileHandle::open(&mode, &rest) };
+        let ok = io::set_file(&g, h);
         // (there is no warning if the mode is an argument of its own)
         if let Some(msg) = line_break_warning(&text, "open").filter(|_| !ok && base == "<") {
             self.warn(msg)?;
@@ -574,22 +606,25 @@ impl Interp<'_> {
         if !ok && matches!(&base[..], "|-" | "-|") {
             self.warn_no_program(&rest)?;
         }
-        g.set_io(h);
         Ok(if ok { Sv::Int(1) } else { Sv::Undef })
     }
 
     /// `read($fh, $buff, $len, $offset)`
-    fn read(&mut self, args: &[Expr]) -> R<Sv> {
-        let h = self.handle_arg(args.first())?;
+    fn read(&mut self, args: &[Expr], op: &str) -> R<Sv> {
+        let g = self.handle_arg(args.first())?;
         let place = self.place(&args[1])?;
-        let len = to_iv(&self.scalar(&args[2])?).max(0) as usize;
+        let Ok(len) = usize::try_from(to_iv(&self.scalar(&args[2])?)) else {
+            return Err(self.die("Negative length"));
+        };
         let offset = match args.get(3) {
             Some(e) => to_iv(&self.scalar(e)?),
             None => 0,
         };
-        let Some(data) = h.and_then(|g| io::stream(&g)).and_then(|h| h.read(len)) else { return Ok(Sv::Undef) };
+        let Some(h) = self.open_file(g, op)? else { return Ok(Sv::Undef) };
         let mut buff = objects::text(&self.load(&place)?).into_vec();
-        let at = if offset < 0 { (buff.len() as i64 + offset).max(0) } else { offset } as usize;
+        let at = if offset < 0 { buff.len() as i64 + offset } else { offset };
+        let Ok(at) = usize::try_from(at) else { return Err(self.die("Offset outside string")) };
+        let Some(data) = h.read(len) else { return Ok(Sv::Undef) };
         buff.resize(at.min(1 << 30), 0);
         buff.extend_from_slice(&data);
         self.store(&place, buff.into())?;
@@ -620,10 +655,12 @@ impl Interp<'_> {
         let name = self.string_arg(&args[1], "sysopen", true)?;
         let flags = to_iv(&self.scalar(&args[2])?);
         let mode = args.get(3).map_or(Ok(Sv::Int(0o666)), |e| self.scalar(e))?.to_int();
-        let h = FileHandle::open_with_flags(&name, flags as i32, mode as u32);
-        let ok = h.is_some();
-        if ok {
-            g.set_io(h);
+        if let Some(h) = g.io() {
+            h.close_to_reopen();
+        }
+        let ok = io::set_file(&g, FileHandle::open_with_flags(&name, flags as i32, mode as u32));
+        if let Some(h) = io::last_read().filter(|_| ok) {
+            h.set_line(0);
         }
         Ok(Sv::bool(ok))
     }
@@ -634,11 +671,70 @@ impl Interp<'_> {
             self.warn("readline() on unopened filehandle")?;
             return Ok(Sv::Undef);
         };
-        if io::stream(&g).is_none_or(|h| !h.is_open()) {
-            let how = if g.io().is_some() { "closed" } else { "unopened" };
-            self.warn(format!("readline() on {how} filehandle {}", handle_name(&g)))?;
+        if g.name == "main::ARGV" {
+            return self.read_from_arguments(&g);
         }
+        self.open_file(Some(g.clone()), "readline")?;
         Ok(io::read_line(&g).into())
+    }
+
+    /// `<>`: read a line of the files whose names are in `@ARGV`, or of the standard input if there are none.
+    fn read_from_arguments(&mut self, g: &Rc<Glob>) -> R<Sv> {
+        if g.io().is_none_or(|h| !h.is_open()) {
+            if !READING_ARGUMENTS.get() {
+                if let Some(h) = g.io() {
+                    h.set_line(0);
+                }
+                if g.array().borrow().is_empty() {
+                    READING_ARGUMENTS.set(true);
+                    g.set("-");
+                    io::set_file(g, Some(FileHandle::stdin()));
+                }
+            }
+            if g.io().is_none_or(|h| !h.is_open()) && !self.open_next_argument(g)? {
+                return Ok(Sv::Undef);
+            }
+        }
+        loop {
+            if let Some(line) = io::read_line(g) {
+                return Ok(line.into());
+            }
+            if !self.open_next_argument(g)? {
+                return Ok(Sv::Undef);
+            }
+        }
+    }
+
+    /// Open the next file in `@ARGV` that exists. Returns false if there is none.
+    fn open_next_argument(&mut self, g: &Rc<Glob>) -> R<bool> {
+        READING_ARGUMENTS.set(true);
+        let names = g.array();
+        loop {
+            let name = match names.borrow_mut() {
+                mut names if !names.is_empty() => names.remove(0),
+                _ => break,
+            };
+            g.set(name.clone());
+            if let Some(h) = g.io() {
+                h.close_to_reopen();
+            }
+            let text = objects::text(&name);
+            let (mode, target) = split_mode(&text);
+            let h = if (mode, target) == ("<", b"-") {
+                Some(FileHandle::stdin())
+            } else {
+                FileHandle::open(mode, &[Sv::from(target)])
+            };
+            if io::set_file(g, h) {
+                return Ok(true);
+            }
+            self.warn(pcat!["Can't open ", text, ": ", io::errno().to_pstr()])?;
+        }
+        READING_ARGUMENTS.set(false);
+        if let Some(h) = g.io() {
+            h.close_to_reopen();
+        }
+        Ok(false)
     }
 
     /// `<$fh>` in list context
@@ -657,18 +753,7 @@ impl Interp<'_> {
             Some(v) => self.handle(v),
             None => Some(selected()),
         };
-        let Some(g) = g else {
-            self.warn(format!("{op}() on unopened filehandle"))?;
-            return Ok(Sv::Undef);
-        };
-        match io::stream(&g) {
-            Some(h) if h.is_open() => Ok(Sv::bool(h.write(data))),
-            h => {
-                let how = if h.is_some() { "closed" } else { "unopened" };
-                self.warn(format!("{op}() on {how} filehandle {}", handle_name(&g)))?;
-                Ok(Sv::Undef)
-            }
-        }
+        Ok(self.open_file(g, op)?.map_or(Sv::Undef, |h| Sv::bool(h.write(data))))
     }
 
     /// Methods of file handles: `$fh->close()`. Returns `None` if the value isn't a file handle.
@@ -1164,7 +1249,8 @@ mod tests {
     #[test]
     fn text_files() {
         let text: [&[u8]; 8] = [
-            b"abc\x01", b"ab\x01", b"caf\xe9", b"\xc3\xa9\x01\x02\0", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"abc\x1a", b"\x08\x0c",
+            b"abc\x01", b"ab\x01", b"caf\xe9", b"\xc3\xa9\x01\x02\0", b"\xed\xa0\x80", b"\xf4\x90\x80\x80",
+            b"abc\x1a", b"\x08\x0c",
         ];
         let binary: [&[u8]; 8] = [
             b"a\0bcdefgh", b"a\x01\x01", b"\xe9\xe8\xea", b"\x0b", b"\x7f", b"a\x85", b"\xc0\x80", b"\xe0\x80\x80",

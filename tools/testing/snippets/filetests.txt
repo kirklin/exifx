@@ -215,3 +215,11 @@ no warnings 'io'; [-e NO, -l NO, -e "none\n", -e "a\0b"]
 [map { -B $_ ? 1 : 0 } glob "t*.bin"]
 ----
 map { open F, '<', $_; -T F ? 1 : 0 } glob "t*.bin"
+----
+stat "f.txt"; my @s = lstat _; scalar @s
+----
+lstat "link"; my @s = lstat _; [scalar(@s), -l _ ? 1 : 0, -f _ ? 1 : 0]
+----
+-l "link"; my @s = stat _; [scalar(@s), (lstat _)[2] == $s[2]]
+----
+-e "missing"; [scalar(() = stat _), defined(-e _) ? 1 : 0]

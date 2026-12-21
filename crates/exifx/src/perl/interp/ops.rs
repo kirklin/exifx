@@ -555,7 +555,12 @@ impl Interp<'_> {
 
     /// Value of `$.`: that of the last file handle that was read, or what has been assigned
     pub(super) fn line_number(&self) -> Sv {
-        io::last_read().map_or_else(|| symtab::glob(b"main::.").get(), |h| Sv::Int(h.line()))
+        let var = symtab::glob(b"main::.");
+        // (after the handle has gone, the variable has the value that it had when it was used the last time)
+        if let Some(h) = io::last_read() {
+            var.set(h.line());
+        }
+        var.get()
     }
 
     /// Value of `$1`...

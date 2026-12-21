@@ -62,6 +62,11 @@ awk 'BEGIN { for (i = 0; i < 512; i++) printf "\001"; for (i = 0; i < 2000; i++)
 export SNIPPETS=$TOOLS/snippets/filetests.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 
+### handles
+mkdir dir; echo text > f.txt; echo 'more text' > f2.txt
+export SNIPPETS=$TOOLS/snippets/handles.txt
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
+
 ### files
 awk -v RS='----\n' '{ printf "%s", $0 > sprintf("%03d.config", NR) }' $TOOLS/snippets/files.txt
 for c in *.config; do echo "== $c"; exiftool -config $c -ver; done

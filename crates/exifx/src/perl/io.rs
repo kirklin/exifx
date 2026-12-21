@@ -90,6 +90,11 @@ pub fn last_read() -> Option<Rc<FileHandle>> {
     LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| l.1.upgrade()))
 }
 
+/// Remember that the handle that was read last has no file.
+pub fn forget_last_read() {
+    LAST_READ.set(None);
+}
+
 /// Remember that a file handle was read.
 pub fn set_last_read(g: &Glob, h: &Rc<FileHandle>) {
     let name = g.name.strip_prefix(b"main::").unwrap_or(&g.name);
@@ -103,9 +108,31 @@ pub fn set_last_read(g: &Glob, h: &Rc<FileHandle>) {
 /// Position in the file that was read last: ", <FH> line 5". Perl adds it to messages.
 pub fn last_line_read() -> Vec<u8> {
     LAST_READ.with_borrow(|l| match l.as_ref().and_then(|(name, h)| Some((name, h.upgrade()?.line()))) {
-        Some((name, line)) if line > 0 => [b", <", &name[..], format!("> line {line}").as_bytes()].concat(),
+        Some((name, line)) if line > 0 => {
+            let is_line = matches!(symtab::glob(b"main::/").get(), Sv::Str(s) if s == "\n");
+            let name = if name == "ARGV" { b"" } else { &name[..] };
+            let kind = if is_line { "line" } else { "chunk" };
+            [b", <", name, format!("> {kind} {line}").as_bytes()].concat()
+        }
         _ => Vec::new(),
     })
+}
+
+/// Give a handle the file that was opened for it. If the file before wasn't closed, the number of the line goes on
+/// (`$.`). Returns false if the new file couldn't be opened.
+pub fn set_file(g: &Glob, new: Option<Rc<FileHandle>>) -> bool {
+    let ok = new.is_some();
+    let new = new.unwrap_or_else(FileHandle::closed);
+    if let Some(old) = g.io() {
+        new.set_line(old.line());
+        LAST_READ.with_borrow_mut(|l| {
+            if let Some((_, h)) = l.as_mut().filter(|(_, h)| h.ptr_eq(&Rc::downgrade(&old))) {
+                *h = Rc::downgrade(&new);
+            }
+        });
+    }
+    g.set_io(Some(new));
+    ok
 }
 
 /// Turn a result into a Perl boolean, setting `$!` if there is an error.
@@ -142,6 +169,16 @@ impl FileHandle {
     /// A handle for a file that ExifTool is writing.
     pub fn from_out(out: &OutFile) -> Rc<FileHandle> {
         FileHandle::new(Stream::Out(out.clone()))
+    }
+
+    /// A handle without a file, because this couldn't be opened.
+    pub fn closed() -> Rc<FileHandle> {
+        FileHandle::new(Stream::Closed)
+    }
+
+    /// The standard input as the file of another handle.
+    pub fn stdin() -> Rc<FileHandle> {
+        FileHandle::new(Stream::Stdin)
     }
 
     /// The destination of the handle if it is one of ExifTool's.
@@ -268,6 +305,11 @@ impl FileHandle {
         !matches!(&*self.stream.borrow(), Stream::Closed)
     }
 
+    /// Is this a directory from `opendir`?
+    pub fn is_dir(&self) -> bool {
+        matches!(&*self.stream.borrow(), Stream::Dir { .. })
+    }
+
     /// Number of the last line that was read (`$.`).
     pub fn line(&self) -> i64 {
         self.line.get()
@@ -293,6 +335,13 @@ impl FileHandle {
             }
             _ => true,
         }
+    }
+
+    /// Close the file before the handle gets another one. The number of the line stays the same.
+    pub fn close_to_reopen(&self) {
+        let line = self.line();
+        self.close();
+        self.set_line(line);
     }
 
     /// `print`
@@ -577,8 +626,6 @@ pub fn read_line(g: &Glob) -> Option<PStr> {
         sep => h.read_until(sep.map(|s| s.to_pstr()).as_deref()),
     };
     set_last_read(g, &h);
-    // (the variable keeps this value when the handle doesn't exist any more)
-    symtab::glob(b"main::.").set(h.line());
     line
 }
 

@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# File handles that are opened again or can't be opened, the number of the line, and the files in @ARGV.
+# The files are made by the case in tests/conformance/cases/perl_code.sh.
+----
+open(G1, '<', "none"); my $l = <G1>; 1
+----
+open(G2, '<', "none"); [eof(G2), fileno(G2), tell(G2), close(G2), print(G2 "x")]
+----
+open(my $fh, '<', "none"); my $l = <$fh>; [eof($fh), fileno($fh), tell($fh), close($fh), print($fh "x"), binmode($fh), seek($fh, 0, 0)]
+----
+[eof(G3), fileno(G3), tell(G3), close(G3), print(G3 "x"), binmode(G3), seek(G3, 0, 0)]
+----
+open(G4, '<', "f.txt"); my $l = <G4>; open(G4, '<', "none"); ["$.", eof(G4), <G4>, "$.", close(G4), "$."]
+----
+open(G5, '<', "f.txt"); my $l = <G5>; open(G5, '<', "none"); eval { warn "w" }; ["$.", eval { die "x" } || $@]
+----
+opendir(D1, "none"); [scalar(readdir(D1)), closedir(D1)]
+----
+opendir(D1, "dir"); my @l = readdir(D1); opendir(D1, "none"); [scalar(@l), scalar(readdir(D1)), closedir(D1)]
+----
+open(G6, '<', "f.txt"); my $l = <G6>; opendir(G6, "dir"); ["$.", scalar(<G6>), "$."]
+----
+open(G7, '<', "f.txt"); my $l = <G7>; open(G8, '<', "f2.txt"); ["$.", tell(G8), "$.", eof(G7), "$.", <G8>, "$."]
+----
+open(G9, '<', "f.txt"); my $l = <G9>; my $n = "$."; $. = 5; open(G9, '<', "f2.txt"); [$n, "$.", scalar(<G9>), "$."]
+----
+open(my $a, '<', "f.txt"); my $l = <$a>; open(my $b, '<', "f2.txt"); $l = <$b>; open($a, '<', "f2.txt"); ["$.", scalar(<$a>), "$.", scalar(<$b>), "$."]
+----
+local $.; open(H1, '<', "f.txt"); my $l = <H1>; "$."
+----
+open(H2, '<', "f.txt"); my $l = <H2>; { local $. = 9; $l = "$."; } [$l, "$."]
+----
+local @ARGV = ("f.txt", "f2.txt"); my @r; while (<>) { chomp; push @r, "$. $_" } [@r, "$."]
+----
+local @ARGV = ("f.txt", "f2.txt"); my @r; while (<>) { chomp; push @r, "$. $_ $ARGV" } continue { close ARGV if eof } [@r, "$."]
+----
+open(H3, '+<', "f.txt"); my @l = <H3>; push @l, "$."; seek(H3, 0, 0); push @l, <H3>, "$."; [@l]
+----
+my $text = do { local (@ARGV, $/) = "f.txt"; <> }; [$text, scalar(@ARGV)]
+----
+my @r; { local @ARGV = ("none", "f.txt"); while (my $l = <>) { push @r, $l, $ARGV } } [@r]
+----
+local @ARGV = ("f.txt", "none", "f2.txt"); [<>]
+----
+local @ARGV = ("none"); [<>]
+----
+{ local @ARGV = ("f.txt"); my $l = <>; eval { warn "w" } } eval { warn "v" }; 1
+----
+local @ARGV = ("echo a b |"); [<>, $ARGV]
+----
+local @ARGV = (); [scalar(<>), $ARGV]
+----
+{ local $/; open(J1, '<', "f.txt"); my $l = <J1>; warn "w" } 1
+----
+{ local $/ = "x"; open(J1, '<', "f.txt"); my $l = <J1>; warn "w" } 1
+----
+read(J2, my $b, 5)
+----
+open(J3, '<', "f.txt"); close J3; my $b = "abc"; my $n = read(J3, $b, 5); [$n, $b, getc(J3)]
+----
+open(J3, '<', "f.txt"); my $b = "abc"; my $n = eval { read(J3, $b, -5) }; [$n, $@]
+----
+open(J3, '<', "f.txt"); my $b = "abc"; my $n = eval { read(J3, $b, 2, -5) }; [$n, $@, $b]
+----
+open(J3, '<', "f.txt"); my $b = "abc"; my $n = eval { read(J3, $b, 2, -3) }; [$n, $@, $b]
+----
+opendir(J4, "dir"); my $n = eval { open(J4, '<', "f.txt") }; [$n, $@]
+----
+opendir(J4, "dir"); [rewinddir(J4), closedir(J4), rewinddir(J4), telldir(J4), seekdir(J4, 0), scalar(readdir(J4))]
+----
+open(J5, "-"); [fileno(J5), scalar(<J5>)]
+----
+use Fcntl; sysopen(J6, "f.txt", O_RDONLY); my $l = <J6>; sysopen(J6, "f.txt", O_RDONLY); $l = <J6>; ["$.", $l]
+----
+use Fcntl qw(:flock); [flock(J7, LOCK_EX), syswrite(J7, "x"), sysseek(J7, 0, 0), sysread(J7, my $b, 1)]
+----
+open(F, '<', "f.txt"); my $l = <F>; open(F, '<', "f2.txt"); $l = <F>; "$."
+----
+close F; open(F, '<', "f.txt"); my $l = <F>; open(F, '<', "f2.txt"); ["$.", eval { die "x" } || $@]
+----
+close F; open(F, '<', "f.txt"); my $l = <F>; close F; ["$.", eval { die "x" } || $@]
+----
+close F; open(F, '<', "f.txt"); my $l = <F>; open(F, '<', "none"); ["$.", eval { die "x" } || $@]
+----
+close F; open(F, '<', "f.txt"); my $l = <F>; open(F, '<', "none"); open(F, '<', "f.txt"); $l = <F>; ["$.", eval { die "x" } || $@]
+----
+{ open(my $fh, '<', "f.txt"); my $l = <$fh>; } ["$.", eval { die "x" } || $@]
+----
+my @r; open(my $fh, '<', "f.txt"); my $l = <$fh>; push @r, "$."; open($fh, '<', "f2.txt"); $l = <$fh>; push @r, "$."; close $fh; push @r, "$."; open($fh, '<', "f2.txt"); $l = <$fh>; [@r, "$."]
+----
+close F; open(F, '<', "f.txt"); $. = 7; my $l = <F>; open(F, '<', "f2.txt"); $l = <F>; "$."
