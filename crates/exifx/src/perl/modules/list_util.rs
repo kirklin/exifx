@@ -5,6 +5,7 @@ use super::arg;
 use crate::perl::interp::{random, result, Interp, Out, Want, R};
 use crate::perl::{objects, symtab, CodeRef, PStr, Sv, Var};
 use rustc_hash::FxHashSet;
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 library! {
@@ -30,8 +31,9 @@ library! {
     };
     "List::Util::sum0" ("...") |it, a, _| sum(it, a);
     "List::Util::product" ("...") |it, a, want| product(it, a, want);
+    // (the last one of several equal maximums is returned, but the first minimum)
     "List::Util::min" ("...") |it, a, _| extreme(it, a, |best, v| best > v);
-    "List::Util::max" ("...") |it, a, _| extreme(it, a, |best, v| best < v);
+    "List::Util::max" ("...") |it, a, _| extreme(it, a, |best, v| !matches!(best.partial_cmp(&v), Some(Ordering::Greater)));
     "List::Util::minstr" ("...") |it, a, _| extreme_text(it, a, |best, v| best > v);
     "List::Util::maxstr" ("...") |it, a, _| extreme_text(it, a, |best, v| best < v);
 
@@ -270,6 +272,8 @@ fn accumulate(
     for v in rest {
         total = match (total, v) {
             (Ok(n), Sv::Int(m)) => exact(n, *m).ok_or_else(|| float(n as f64, *m as f64)),
+            // (Perl forgets that this has no sign)
+            (Ok(n), Sv::Uint(m)) => exact(n, *m as i64).ok_or_else(|| float(n as f64, *m as f64)),
             (Ok(n), v) => Err(float(n as f64, it.nv(v)?)),
             (Err(n), v) => Err(float(n, it.nv(v)?)),
         };
@@ -284,12 +288,8 @@ fn extreme(it: &mut Interp, a: &[Sv], is_better: fn(f64, f64) -> bool) -> R<Out>
     let Some(mut best) = a.first() else { return result::value(Sv::Undef) };
     let mut value = it.nv(best)?;
     for v in &a[1..] {
-        // (nothing is less or greater than NaN)
-        if value.is_nan() {
-            break;
-        }
         let n = it.nv(v)?;
-        if is_better(value, n) || n.is_nan() {
+        if is_better(value, n) {
             (best, value) = (v, n);
         }
     }
@@ -336,6 +336,12 @@ fn unique<K: std::hash::Hash + Eq>(
     want: Want,
     convert: fn(&mut Interp, &Sv) -> R<(Sv, K)>,
 ) -> R<Out> {
+    // (a single item isn't converted)
+    if let [v] = a {
+        if v.is_defined() {
+            return result::counted(vec![v.clone()], want);
+        }
+    }
     let mut seen = FxHashSet::default();
     let mut items = Vec::new();
     for v in a {
@@ -349,7 +355,7 @@ fn unique<K: std::hash::Hash + Eq>(
 
 /// The integer part of a number. It stays a floating point number if it is too large for an integer.
 fn whole(n: f64) -> Sv {
-    if n >= -(2f64.powi(63)) && n < 2f64.powi(63) {
+    if n.is_nan() || n >= -(2f64.powi(63)) && n < 2f64.powi(63) {
         Sv::Int(n as i64)
     } else if n > 0.0 && n < 2f64.powi(64) {
         Sv::Uint(n as u64)

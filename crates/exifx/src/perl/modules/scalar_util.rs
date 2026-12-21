@@ -16,7 +16,13 @@ library! {
         Sv::Str(s) => num::looks_like_number(s),
         v => !v.is_ref(),
     });
-    "Scalar::Util::dualvar" ("num, str") |_, a, _| result::value(arg(a, 1));
+    // (there are no such values here: the text is used)
+    "Scalar::Util::dualvar" ("num, str") |it, a, _| {
+        if a[0].is_undef() {
+            it.nv(&a[0])?;
+        }
+        result::value(arg(a, 1))
+    };
     "Scalar::Util::isdual" ("sv") |_, _, _| result::boolean(false);
     "Scalar::Util::isvstring" ("sv") |_, _, _| result::boolean(false);
     "Scalar::Util::weaken" ("sv") |_, _, _| result::list(Vec::new());

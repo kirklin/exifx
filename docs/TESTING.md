@@ -63,6 +63,38 @@ EXIFX_PERL_CASES=/tmp/cases cargo test --test perl_lib
 The results for times are those of the C library of macOS, so some cases are left out on other systems. To test
 them all there, make the cases with the Perl of that system, as above.
 
+## Modules that come with Perl
+
+Configuration files can use the modules that are installed with Perl. Those that are written in Perl
+run from their original source (`crates/exifx/data/perl`), without documentation and comments, in the
+interpreter of exifx. `tools/perl_modules.pl` copies them from the Perl that runs it. With `--check` it
+compares the code of the copies with that of the originals:
+
+```sh
+tools/perl_modules.pl --check
+```
+
+Functions that are written in C in Perl are in `crates/exifx/src/perl/modules`. `modules.txt` and
+`integer.txt` in `tools/testing/snippets` have at least one use of the modules.
+
+Modules can also be installed next to exifx, in the directories of `PERL5LIB`, or in those of
+`use lib`, like for ExifTool. If they are written in C, they don't work.
+
+These modules of Perl 5.34 are left out:
+
+| Modules | Reason |
+|---|---|
+| `B`, `B::*`, `O`, `Devel::*`, `ops`, `Opcode`, `Safe`, `perl5db.pl`, `dumpvar.pl` | They show or restrict the compiled code of Perl itself, which exifx doesn't have. |
+| `threads`, `Thread` | There is only one interpreter. (`threads::shared` and `Thread::Queue` work without threads.) |
+| `DB_File`, `SDBM_File`, `NDBM_File`, `AnyDBM_File`, `DBM_Filter`, `Memoize::*_File` | They need libraries for databases that are written in C. |
+| `IPC::SysV`, `IPC::Msg`, `IPC::Semaphore`, `IPC::SharedMem`, `Sys::Syslog` | They are written in C, for special purposes. |
+| `Filter::*`, `encoding`, `PerlIO::*`, `Attribute::Handlers` | They change how Perl reads source code and files. |
+| `Tie::Hash::NamedCapture`, `Hash::Util::FieldHash`, `Math::BigInt::FastCalc` | They are written in C. (`%+` and `Math::BigInt` don't need them.) |
+| `Unicode::Collate`, `Unicode::UCD`, `unicore` | Their tables would make the program larger by several megabytes. |
+| `CPAN`, `ExtUtils::*`, `Module::CoreList`, `App::*`, `TAP::*`, `Test::Harness`, `Pod::*`, `perlfaq`, `diagnostics`, `AutoSplit`, `Config_heavy.pl` | They install, test and document modules. |
+| `Compress::Raw::*`, `IO::Compress::*`, `IO::Uncompress::*` | They need the libraries zlib and bzip2, which are written in C. |
+| `autodie`, `Fatal`, `File::Fetch`, `Archive::Tar`, `Net::*` for the internet | They are not useful for ExifTool. |
+
 ## Output for the test images: `conform`
 
 ```sh

@@ -88,3 +88,25 @@ use Sys::Hostname; use FindBin; use Cwd qw(cwd getcwd abs_path); (length(hostnam
 use Class::Struct; struct('Exifx::Point' => {x => '$', y => '@'}); my $p = Exifx::Point->new(x => 5, y => [1, 2]); $p->x(7); ($p->x, $p->y(1), ref $p)
 ----
 use Math::Trig ':DEFAULT', ':great_circle', ':radial'; my @r = (pi, tan(1), deg2rad(90), rad2deg(pi), sprintf('%.6f', great_circle_distance(0, pi / 4, pi / 2, pi / 4)), acosh(2), sec(1), asin(0.5), asinh(1), atanh(0.5), (cartesian_to_spherical(1, 1, 1))); @r
+----
+use POSIX (); map { my @r = eval "POSIX::asctime($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '35, 19, 18, 19, 6, 123', '9, 67, 0, 29, 0, 70', '1, 2, 3, 4, 5, 6, 7', '1, 2, 3, 4, 5, 6, -1', '1, 2, 3, 4, 12, 6, 1', '1, 2, 3, 4, -1, 6, 1', '100, 200, 300, 400, 5, 99999, 1', '-1, -2, -3, -4, 5, -2000, 1', '1, 2, 3, 4, 5, 8100, 2', '1, 2, 3, 4, 5, -1900, 2', '1, 2, 3, 4, 5, -900, 2', '1, 2, 3, 4, 5, 2147483647, 2', '1.9, 2.9, 3, 4, 5, 6, 2.9', '4294967297, 2, 3, 4, 5, 6, 2', '1, 2, 3, 1000, 5, 6, 2', '1, 2, 3, -5, 5, 6, 2', '"a", 2, 3, 4, 5, 6, 2', 'undef, 2, 3, 4, 5, 6, 2'
+----
+use POSIX (); map { my @r = eval "POSIX::difftime($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '5, 3', '1e19, -10', '-1e19, 5', '9.3e18, 4294967296', '"inf", 0', '"nan", 0', '1.7, 0.9', '-9.3e18, 1'
+----
+use POSIX (); map { my @r = eval "POSIX::strerror($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } -2, -1, 0, 1, 106, 107, 108, 200, 99999, '"2abc"', 2.7
+----
+use POSIX (); map { my @r = eval "POSIX::ldexp($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '1, 3', '1e-5, 1e16', '1, 4294967297', '1, -1075', '1.5, 1.9', '1, -1e10', '1, "nan"', '3, 2147483648'
+----
+use POSIX (); map { my @r = eval "my \@a = POSIX::strtoul($_); (\@a, \$a[0] + 1, scalar(POSIX::strtoul($_)))"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"-1"', '"18446744073709551615"', '"9223372036854775807"', '"9223372036854775808"', '"99999999999999999999"', '"-9223372036854775808"', '"0x7fffffffffffffff", 16', '"12345", 10'
+----
+use POSIX (); map { my @r = eval "my \@a = POSIX::strtol($_); (\@a, \$a[0] + 1, scalar(POSIX::strtol($_)))"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"-1"', '"18446744073709551615"', '"9223372036854775807"', '"-9223372036854775809"'
+----
+use List::Util (); map { my @r = eval "List::Util::uniqint($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '".5", 0', '"nan", 1', '"nan"', '"inf", -"inf"', '1e30, 1e30', '"1.9", 1', '-1.5, "-1"', '"abc", 0', 'undef, 0', '2.5, 2.7, "2"', '1e19, 1e19', '-1e19', '"0x10"', '"1e3", 1000', '18446744073709551615, 18446744073709551614', '"-0.5"', '-0.5', '"-0.0"', '" 5"', '"5 "', '"007", 7'
+----
+use List::Util (); map { my @r = eval "List::Util::max($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"Inf", "inf", 13', '"nan", 1, 2', '1, "nan", 2', '"nan"', '2, "2.0"', '"2.0", 2', '"abc", 0', 'undef, -1', '"10", 9'
+----
+use List::Util (); map { my @r = eval "List::Util::min($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"Inf", "inf", 13', '"inf", "Inf"', '"nan", 1, 2', '1, "nan", 0', '2, "2.0"', '"2.0", 2'
+----
+use List::Util (); map { my @r = eval "List::Util::sum($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"3abc", 1', '1e20, 1', '9223372036854775807, 1', '"1", "2"', '"0x10", 1', '-1, 18446744073709551615'
+----
+use List::Util (); map { my @r = eval "List::Util::product($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '4294967296, 4294967296', '"3", "4"', '-1, 9223372036854775808', '1.5, 2', '0, "inf"'

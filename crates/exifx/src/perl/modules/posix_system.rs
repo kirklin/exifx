@@ -39,24 +39,6 @@ mod sys {
         unsafe { libc::mktime(&mut tm(t)) }
     }
 
-    /// The text for a time, which is normalized first.
-    pub fn asctime(t: &[i64; 9]) -> Option<PStr> {
-        let mut tm = tm(t);
-        // SAFETY: the function changes only the structure
-        let time = unsafe { libc::timegm(&mut tm) };
-        if time == -1 && tm.tm_year != 69 {
-            return None;
-        }
-        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const MONTHS: [&str; 12] =
-            ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let day = DAYS.get(tm.tm_wday as usize).copied().unwrap_or("???");
-        let month = MONTHS.get(tm.tm_mon as usize).copied().unwrap_or("???");
-        let year = i64::from(tm.tm_year) + 1900;
-        let (hour, min, sec) = (tm.tm_hour, tm.tm_min, tm.tm_sec);
-        Some(format!("{day} {month} {:>2} {hour:02}:{min:02}:{sec:02} {year}\n", tm.tm_mday).into())
-    }
-
     unsafe extern "C" {
         static tzname: [*const c_char; 2];
         fn tzset();
@@ -199,10 +181,6 @@ mod sys {
             time::timegm([sec, min, hour, day, month, year + 1900]).map_or(0, |v| v.to_int()) - t
         };
         utc - offset(utc - offset(utc))
-    }
-
-    pub fn asctime(t: &[i64; 9]) -> Option<PStr> {
-        Some((time::gmtime(seconds(t)?).to_text() + "\n").into())
     }
 
     pub fn zone_names() -> [PStr; 2] {

@@ -343,8 +343,12 @@ pub fn strerror(number: i32) -> String {
             return if text.starts_with("OS Error") { "Unknown Error".into() } else { format!("{text}\r\n") };
         }
         // SAFETY: strerror returns a valid C string for any number
-        let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) };
-        text.to_string_lossy().into_owned()
+        let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) }.to_string_lossy();
+        // (Perl gets no text for these from macOS, and shows the number)
+        if cfg!(target_os = "macos") && text.starts_with("Unknown error") {
+            return number.to_string();
+        }
+        text.into_owned()
     }
     #[cfg(not(any(unix, windows)))]
     format!("Error {number}")

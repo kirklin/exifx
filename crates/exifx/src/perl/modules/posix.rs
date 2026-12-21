@@ -136,12 +136,12 @@ library! {
         result::list(vec![Sv::Num(n), exp.into()])
     };
     "POSIX::ldexp" ("x, exp") |it, a, _| {
-        let (x, exp) = (it.nv(&a[0])?, it.iv(&a[1])?);
-        result::number(math::scale(x, exp))
+        let (x, exp) = (it.nv(&a[0])?, it.iv(&a[1])? as i32);
+        result::number(math::scale(x, exp.into()))
     };
     "POSIX::scalbn" ("x, y") |it, a, _| {
-        let (x, exp) = (it.nv(&a[0])?, it.iv(&a[1])?);
-        result::number(math::scale(x, exp))
+        let (x, exp) = (it.nv(&a[0])?, it.iv(&a[1])? as i32);
+        result::number(math::scale(x, exp.into()))
     };
     "POSIX::modf" ("x") |it, a, _| {
         let x = it.nv(&a[0])?;
@@ -218,8 +218,7 @@ library! {
 
     "POSIX::asctime" ("sec, min, hour, mday, mon, year, wday = 0, yday = 0, isdst = -1") |it, a, _| {
         let tm = broken_down(it, a)?;
-        let Some(text) = system::asctime(&tm) else { return result::value(Sv::Undef) };
-        result::value(text)
+        result::value(asctime(&tm).map_or(Sv::Undef, Sv::from))
     };
     "POSIX::mktime" ("sec, min, hour, mday, mon, year, wday = 0, yday = 0, isdst = -1") |it, a, _| {
         let tm = broken_down(it, a)?;
@@ -240,7 +239,8 @@ library! {
         result::value(time::localtime(t).to_text() + "\n")
     };
     "POSIX::difftime" ("time1, time2") |it, a, _| {
-        let (x, y) = (it.iv(&a[0])?, it.iv(&a[1])?);
+        // (numbers that are too large become the largest ones)
+        let (x, y) = (it.nv(&a[0])? as i64, it.nv(&a[1])? as i64);
         result::number(x as f64 - y as f64)
     };
     "POSIX::tzset" ("") |_, _, _| {
@@ -430,9 +430,24 @@ fn integer(it: &mut Interp, a: &[Sv], want: Want, signed: bool) -> R<Out> {
     } else {
         let n = u64::try_from(n).unwrap_or(u64::MAX);
         let n = if negative && n != u64::MAX { n.wrapping_neg() } else { n };
-        i64::try_from(n).map_or(Sv::Uint(n), Sv::Int)
+        i64::try_from(n).map_or(Sv::Num(n as f64), Sv::Int)
     };
     number_and_rest(n, rest, want)
+}
+
+/// The text for the members of `struct tm`, which are used as they are. There is none if it is longer than usual.
+fn asctime(tm: &[i64; 9]) -> Option<PStr> {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let [sec, min, hour, mday, mon, year, wday, ..] = tm.map(|n| i64::from(n as i32));
+    let name = |names: &[&'static str], i: i64| usize::try_from(i).ok().and_then(|i| names.get(i).copied()).unwrap_or("???");
+    let (day, month) = (name(&DAYS, wday), name(&MONTHS, mon));
+    // (the sign isn't one of the two digits)
+    let two = |n: i64| format!("{}{:02}", if n < 0 { "-" } else { "" }, n.abs());
+    let (hour, min, sec) = (two(hour), two(min), two(sec));
+    let text = format!("{day} {month}{mday:3} {hour}:{min}:{sec} {:04}\n", year + 1900);
+    (text.len() < 26).then(|| text.into())
 }
 
 /// The digits of a number after white space, a sign and "0x", whether it is negative, and its base.
@@ -483,7 +498,7 @@ mod tests {
         assert_eq!(run("strtol", &[s("-"), Sv::Int(10)]), "0|1");
         assert_eq!(run("strtol", &[s(" -99999999999999999999 ")]), "-9223372036854775808|1");
         assert_eq!(run("strtoul", &[s("-ff "), Sv::Int(10)]), "0|4");
-        assert_eq!(run("strtoul", &[s("-1")]), "18446744073709551615|0");
+        assert_eq!(run("strtoul", &[s("-1")]), "1.84467440737096e+19|0");
         assert_eq!(run("strtod", &[s("1.5e3abc")]), "1500|3");
         assert_eq!(run("strtod", &[s(" 0x1fq")]), "31|1");
         assert_eq!(run("lround", &[Sv::Num(-2.5)]), "-3");
