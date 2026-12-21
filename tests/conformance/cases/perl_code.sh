@@ -115,3 +115,48 @@ exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
 ### features
 export SNIPPETS=$TOOLS/snippets/features.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### formats
+export SNIPPETS=$TOOLS/snippets/formats.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### start-blocks
+cat > a.config <<'END'
+print "body\n";
+INIT { print "init 1\n" } CHECK { print "check 1\n" } INIT { print "init 2\n" } CHECK { print "check 2\n" }
+UNITCHECK { print "unit 1\n" } UNITCHECK { print "unit 2\n" } BEGIN { print "begin\n" } END { print "end\n" }
+eval q{ INIT { print "init in string\n" } UNITCHECK { print "unit in string\n" } print "string\n"; };
+print "end of body\n";
+%Image::ExifTool::UserDefined = ('Image::ExifTool::Composite' => {
+    Foo => { Require => 'FileName', ValueConv => 'INIT { print "late\n" } 1' } });
+1;
+END
+exiftool -config a.config -foo $IMAGES/Canon.jpg
+
+### rest-of-a-file
+printf 'package Foo;\nmy @l = <DATA>;\nprint "n=", scalar(@l), " $l[0]", tell(DATA), "\\n";\n1;\n__DATA__\nfirst\nsecond\n' > a.config
+printf 'while (<main::DATA>) { print "main: $_" }\nwhile (<DATA>) { print "own: $_" }\n1;\n__END__\nfirst\n' > b.config
+for c in a b; do exiftool -config $c.config -ver; done
+
+### files-of-arguments
+printf 'a1\na2\n' > a.txt; printf 'b1\nb2\n' > b.txt
+cat > a.config <<'END'
+{ local @ARGV = ('a.txt', 'b.txt'); while (<<>>) { print "$ARGV $.: $_"; close ARGV if eof } }
+{ local @ARGV = ('a.txt', 'b.txt'); while (<>) { print "$.: $_"; print "last\n" if eof(); } print "end $.\n" }
+{ local @ARGV = ('a.txt', 'b.txt'); while (<>) { print "$_"; print "next\n" if eof; print "all\n" if eof() } }
+{ local @ARGV = ('echo hi |'); while (<<>>) { print "x: $_" } }
+{ local @ARGV = ('none.txt', 'a.txt'); while (<>) { print "y: $_" } }
+1;
+END
+exiftool -config a.config -ver < /dev/null
+
+### programs-with-another-name
+cat > a.config <<'END'
+$| = 1;
+my @args = ('name', '-c', 'echo "$0: $1"', 'zero', 'one');
+system { '/bin/sh' } @args; my $p = '/bin/sh'; system $p @args;
+system({$p} 'x', '-c', 'exit 3'); print $? >> 8, "\n";
+my $r = system { '/no/such' } 'a', 'b'; print "$r ", ($! + 0), "\n";
+exec {$p} 'x', '-c', 'echo done';
+END
+exiftool -config a.config -ver

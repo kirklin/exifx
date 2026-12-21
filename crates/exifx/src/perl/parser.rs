@@ -12,6 +12,7 @@
 
 mod expr;
 mod features;
+mod formats;
 mod lex;
 mod stmt;
 mod strings;

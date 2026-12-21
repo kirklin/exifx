@@ -4,11 +4,13 @@
 //! The variables of ExifTool's modules are found here by their Perl names, although their
 //! values come from the static data. Changes last as long as the thread.
 
+use super::eval::PerlSub;
 use super::io::FileHandle;
 use super::var::Var;
 use super::{destroy, library, modules, objects, overload, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
+use crate::pcat;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -30,11 +32,42 @@ pub struct Glob {
     own: RefCell<Weak<Var<Sv>>>,
     /// The object to which the file handle is tied.
     tied: RefCell<Option<Sv>>,
+    /// `format NAME =`, and the layout of the pages that `write` makes.
+    format: RefCell<Option<Box<Format>>>,
     /// Variables that may be used without a package name although `use strict` is in
     /// effect, by their [`Sigil`].
     declared: Cell<u8>,
     /// Arrays and hashes that compiled code uses.
     mentioned: Cell<u8>,
+}
+
+/// What a symbol has for `write`.
+#[derive(Default)]
+struct Format {
+    code: Option<Rc<PerlSub>>,
+    page: Option<PageLayout>,
+}
+
+/// The layout of the pages of a file.
+#[derive(Clone)]
+pub struct PageLayout {
+    /// `$%`
+    pub number: i64,
+    /// `$=`
+    pub length: i64,
+    /// `$-`: the number of lines left
+    pub left: i64,
+    /// `$~`
+    pub format: PStr,
+    /// `$^`: the format for the header
+    pub top: PStr,
+}
+
+impl PageLayout {
+    /// The layout of a file for which nothing has been changed.
+    pub fn new(name: &PStr) -> PageLayout {
+        PageLayout { number: 0, length: 60, left: 0, format: name.clone(), top: pcat![name, "_TOP"] }
+    }
 }
 
 /// Bit in [`Glob::declared`] for names that were used by `our`.
@@ -96,6 +129,7 @@ impl Glob {
             io: RefCell::default(),
             own: RefCell::default(),
             tied: RefCell::default(),
+            format: RefCell::default(),
             declared: Cell::new(0),
             mentioned: Cell::new(0),
         }
@@ -303,6 +337,34 @@ impl Glob {
 
     pub fn set_io(&self, io: Option<Rc<FileHandle>>) {
         *self.io.borrow_mut() = io;
+    }
+
+    /// Has a scalar, array or hash with this name been used?
+    pub fn has(&self, kind: Sigil) -> bool {
+        match kind {
+            Sigil::Scalar => self.scalar.borrow().is_some(),
+            Sigil::Array => self.array.borrow().is_some(),
+            Sigil::Hash => self.hash.borrow().is_some(),
+        }
+    }
+
+    /// `format NAME =`
+    pub fn format(&self) -> Option<Rc<PerlSub>> {
+        self.format.borrow().as_ref().and_then(|f| f.code.clone())
+    }
+
+    /// Set the format. Returns the old one.
+    pub fn set_format(&self, code: Rc<PerlSub>) -> Option<Rc<PerlSub>> {
+        self.format.borrow_mut().get_or_insert_default().code.replace(code)
+    }
+
+    /// The layout of the pages of this file, if something has been changed.
+    pub fn page_layout(&self) -> Option<PageLayout> {
+        self.format.borrow().as_ref().and_then(|f| f.page.clone())
+    }
+
+    pub fn set_page_layout(&self, page: PageLayout) {
+        self.format.borrow_mut().get_or_insert_default().page = Some(page);
     }
 
     /// Is the scalar with this name tied?
@@ -561,6 +623,11 @@ pub fn glob(name: &[u8]) -> Rc<Glob> {
 /// Entry for a name if it exists.
 pub fn find(name: &[u8]) -> Option<Rc<Glob>> {
     SYMTAB.with(|s| s.globs.borrow().get(name).cloned())
+}
+
+/// All entries with certain names.
+pub fn all(is_wanted: impl Fn(&[u8]) -> bool) -> Vec<Rc<Glob>> {
+    SYMTAB.with(|s| s.globs.borrow().iter().filter(|(name, _)| is_wanted(name)).map(|(_, g)| g.clone()).collect())
 }
 
 /// A new entry that isn't in the symbol table, for `open(my $fh, ...)`. The name is for messages.

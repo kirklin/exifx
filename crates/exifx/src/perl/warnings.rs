@@ -125,6 +125,7 @@ const REFALIASING: u64 = 1 << 32;
 const DECLARED_REFS: u64 = 1 << 33;
 const ISA: u64 = 1 << 34;
 const TRY: u64 = 1 << 35;
+const INPLACE: u64 = 1 << 36;
 
 
 /// Names of categories in the order of their bits in `${^WARNING_BITS}`. (Those with 0 are for warnings that don't
@@ -135,7 +136,7 @@ const CATEGORIES: [(&str, u64); 75] = [
     ("closed", CLOSED), ("exec", 0), ("layer", 0), ("newline", NEWLINE), ("pipe", 0), ("unopened", UNOPENED),
     ("misc", MISC), ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("portable", PORTABLE),
     ("recursion", RECURSION), ("redefine", REDEFINE), ("regexp", REGEXP), ("severe", 0), ("debugging", 0),
-    ("inplace", 0), ("internal", 0), ("malloc", 0), ("signal", 0), ("substr", SUBSTR), ("syntax", OTHER_SYNTAX),
+    ("inplace", INPLACE), ("internal", 0), ("malloc", 0), ("signal", 0), ("substr", SUBSTR), ("syntax", OTHER_SYNTAX),
     ("ambiguous", AMBIGUOUS), ("bareword", 0), ("digit", DIGIT), ("parenthesis", PARENTHESIS), ("precedence", 0),
     ("printf", PRINTF), ("prototype", PROTOTYPE), ("qw", 0), ("reserved", RESERVED), ("semicolon", SEMICOLON),
     ("taint", 0), ("threads", 0), ("uninitialized", UNINITIALIZED), ("unpack", UNPACK), ("untie", 0), ("utf8", UTF8),
@@ -228,6 +229,9 @@ const MESSAGES: &[(&str, u64)] = &[
     ("\t(", OTHER_SYNTAX),
     ("Old package separator", OTHER_SYNTAX),
     (" operator", OTHER_SYNTAX),
+    ("Can't open ", INPLACE),
+    ("page overflow", OTHER_IO),
+    ("Not enough format arguments", OTHER_SYNTAX),
     ("given is experimental", SMARTMATCH),
     ("when is experimental", SMARTMATCH),
     ("Smartmatch is experimental", SMARTMATCH),
@@ -241,6 +245,7 @@ const MESSAGES: &[(&str, u64)] = &[
 
 /// Parts of messages that Perl gives even if warnings haven't been enabled.
 const SEVERE: &[&str] = &[
+    "Can't open ",
     "Wide character in",
     "Integer overflow in",
     "Prototype mismatch",

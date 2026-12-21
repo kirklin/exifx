@@ -9,13 +9,13 @@ pub use sys::*;
 /// user, by the system, and the same for the processes that it has started.
 pub fn times() -> [i64; 5] {
     let ticks = |seconds: f64| (seconds * 100.0) as i64;
-    let (user, system) = process::times();
-    [ticks(elapsed()), ticks(user), ticks(system), 0, 0]
+    let [user, system, others, others_system] = process::times();
+    [ticks(elapsed()), ticks(user), ticks(system), ticks(others), ticks(others_system)]
 }
 
 /// `clock`: the processor time in microseconds.
 pub fn clock() -> i64 {
-    let (user, system) = process::times();
+    let [user, system, ..] = process::times();
     ((user + system) * 1e6) as i64
 }
 

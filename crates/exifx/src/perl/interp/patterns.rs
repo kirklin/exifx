@@ -9,7 +9,8 @@ use crate::perl::regex::{self, Captures, Regex};
 use crate::perl::num::to_iv;
 use crate::perl::pstr::Joined;
 use crate::perl::{num, PStr, Sv};
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 const MATCH: &str = "pattern match (m//)";
@@ -259,6 +260,18 @@ impl Interp<'_> {
 
     /// `m//` in scalar context
     pub(super) fn match_scalar(&mut self, m: &Match) -> R<Sv> {
+        match &m.once {
+            None => self.match_next(m),
+            Some(done) if done.get() => Ok(Sv::bool(false)),
+            Some(done) => {
+                let r = self.match_next(m)?;
+                done.set(r.truthy());
+                Ok(r)
+            }
+        }
+    }
+
+    fn match_next(&mut self, m: &Match) -> R<Sv> {
         let (text, place, r) = self.target(m)?;
         let Some(place) = place else {
             let Some(c) = self.first_match(m, &text, &r)? else { return Ok(Sv::bool(false)) };
@@ -283,6 +296,19 @@ impl Interp<'_> {
 
     /// `m//` in list context
     pub(super) fn match_list(&mut self, m: &Match, out: &mut Vec<Sv>) -> R<()> {
+        match &m.once {
+            None => self.match_all(m, out),
+            Some(done) if done.get() => Ok(()),
+            Some(done) => {
+                let before = out.len();
+                self.match_all(m, out)?;
+                done.set(out.len() > before);
+                Ok(())
+            }
+        }
+    }
+
+    fn match_all(&mut self, m: &Match, out: &mut Vec<Sv>) -> R<()> {
         let (text, place, r) = self.target(m)?;
         let group = |text: &PStr, c: &Captures<'_>, i: usize| c.span(i).map_or(Sv::Undef, |s| Sv::Str(text.slice(s)));
         let Some(place) = place else {
@@ -458,4 +484,26 @@ impl Interp<'_> {
             None => regex::split_words_limit(&text, limit, false).into_iter().map(Sv::Str).collect(),
         })
     }
+}
+
+thread_local! {
+    /// The patterns `m?...?` of each package
+    static SINGLE_MATCHES: RefCell<Vec<(Rc<str>, Weak<Cell<bool>>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The state of a pattern `m?...?` in a package.
+pub(in crate::perl) fn new_single_match(package: &Rc<str>) -> Rc<Cell<bool>> {
+    let done = Rc::default();
+    SINGLE_MATCHES.with_borrow_mut(|l| {
+        l.retain(|(_, d)| d.strong_count() > 0);
+        l.push((package.clone(), Rc::downgrade(&done)));
+    });
+    done
+}
+
+/// `reset`: the patterns `m?...?` of a package can match again.
+pub(super) fn forget_single_matches(package: &str) {
+    SINGLE_MATCHES.with_borrow(|l| {
+        l.iter().filter(|(p, _)| **p == *package).filter_map(|(_, d)| d.upgrade()).for_each(|d| d.set(false));
+    });
 }

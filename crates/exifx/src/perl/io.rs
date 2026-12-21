@@ -15,7 +15,7 @@ use crate::engine::out::{end_of_stdout, from_text, with_crlf, without_crlf, writ
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::{Rc, Weak};
 
 /// What a file handle is connected to.
@@ -662,6 +662,13 @@ impl FileHandle {
         Some(h)
     }
 
+    /// A handle for an open file.
+    pub fn from_file(f: File, is_input: bool) -> Rc<FileHandle> {
+        let h = FileHandle::new(if is_input { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) });
+        h.is_input.set(is_input);
+        h
+    }
+
     /// Do something with the file of the system behind this handle. A file in memory has none.
     pub fn with_file<T>(&self, f: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
         match &*self.stream.borrow() {
@@ -813,7 +820,16 @@ fn set_status(status: &std::process::ExitStatus) {
 
 /// `system(@args)`: the status of the process, or -1 if it can't be started.
 pub fn system(args: &[Sv]) -> i64 {
-    match command(args, false).status() {
+    run_command(command(args, false))
+}
+
+/// `system {$program} @args`: the first argument is the name that the program gets.
+pub fn system_file(program: &Sv, args: &[Sv]) -> i64 {
+    run_command(super::programs::command_of(program, args))
+}
+
+fn run_command(mut command: Command) -> i64 {
+    match command.status() {
         Ok(s) => {
             let n = match s.code() {
                 // (Windows has greater numbers. Those of crashes are negative)
@@ -833,7 +849,15 @@ pub fn system(args: &[Sv]) -> i64 {
 
 /// `exec(@args)`: another program takes the place of this one. This only returns if it can't be started.
 pub fn exec(args: &[Sv]) {
-    let mut command = command(args, false);
+    replace_process(command(args, false));
+}
+
+/// `exec {$program} @args`
+pub fn exec_file(program: &Sv, args: &[Sv]) {
+    replace_process(super::programs::command_of(program, args));
+}
+
+fn replace_process(mut command: Command) {
     #[cfg(unix)]
     set_error(&std::os::unix::process::CommandExt::exec(&mut command));
     #[cfg(not(unix))]

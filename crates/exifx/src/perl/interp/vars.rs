@@ -49,7 +49,7 @@ pub(in crate::perl) enum Place {
 
 /// Is this one of the special variables that change what is assigned to them?
 pub(super) fn is_magic(g: &Glob) -> bool {
-    matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?")
+    matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?" | b"main::-" | b"main::=" | b"main::%")
 }
 
 impl Place {
@@ -834,6 +834,8 @@ impl Interp<'_> {
                 }
                 g.set(v);
             }
+            Place::Magic(g) if g.name == "main::-" => g.set(to_iv(&v).max(0)),
+            Place::Magic(g) if matches!(&g.name[..], b"main::=" | b"main::%") => g.set(to_iv(&v)),
             Place::Magic(g) => g.set(i64::from(to_iv(&v) != 0)),
             Place::Temp(_) | Place::Const(..) | Place::Group(_) | Place::Match(_) => {
                 return Err(self.die("Modification of a read-only value attempted"));

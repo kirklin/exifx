@@ -9,6 +9,7 @@ mod assign;
 mod builtins;
 mod calls;
 mod files;
+mod formats;
 mod jumps;
 mod lists;
 mod messages;
@@ -17,6 +18,8 @@ mod operands;
 mod ops;
 mod overloaded;
 mod patterns;
+pub(super) use patterns::new_single_match;
+mod processes;
 mod scope;
 mod switch;
 mod tied;
@@ -261,6 +264,8 @@ pub(super) struct Interp<'e> {
     returned: calls::Returned,
     /// The function for errors (`$SIG{__DIE__}`) has been called for the error that is being handled.
     is_reported: bool,
+    /// `<<>>` is being evaluated.
+    plain_names: bool,
 }
 
 impl<'e> Interp<'e> {
@@ -300,6 +305,7 @@ impl<'e> Interp<'e> {
             spare: calls::Spare::default(),
             returned: calls::Returned::default(),
             is_reported: false,
+            plain_names: false,
         }
     }
 
@@ -896,6 +902,7 @@ impl<'e> Interp<'e> {
                 self.file_test(*c, &v)
             }
             Expr::ReadLine(e) => {
+                self.plain_names = matches!(&**e, Expr::Const(_));
                 let h = self.scalar(e)?;
                 if let Some(v) = self.overloaded_unary("<>", &h)? {
                     return Ok(v);

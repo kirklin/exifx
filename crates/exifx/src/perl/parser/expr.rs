@@ -646,7 +646,8 @@ impl Parser<'_> {
             other => {
                 let pattern = Pattern::from_value(scalar(other));
                 let constant = RefCell::default();
-                Expr::Match(Box::new(Match { target: Some(target), pattern, global: false, keep_pos: false, constant }))
+                let (global, keep_pos, once) = (false, false, None);
+                Expr::Match(Box::new(Match { target: Some(target), pattern, global, keep_pos, constant, once }))
             }
         })
     }
@@ -925,6 +926,11 @@ impl Parser<'_> {
 
     /// `<FH>`, `<$fh>`, `<*.c>` or a here-document
     fn angle(&mut self) -> Result<Expr> {
+        if self.rest().starts_with(b"<<>>") {
+            // (this doesn't start programs)
+            self.pos += 4;
+            return Ok(Expr::ReadLine(Box::new(Expr::Const(Sv::Glob(symtab::glob(b"main::ARGV"))))));
+        }
         if self.peek_at(1) == b'<' {
             self.pos += 2;
             let (text, line, vars) = self.heredoc()?;
@@ -1683,6 +1689,7 @@ impl Parser<'_> {
     /// `m/.../`: the position is after the pattern.
     fn match_operator(&mut self, q: Quoted) -> Result<Expr> {
         let flags = self.modifiers("msixxnpadlugco")?;
+        let once = (q.open == b'?').then(|| crate::perl::interp::new_single_match(&self.package));
         let pattern = self.pattern(q, &flags)?;
         Ok(Expr::Match(Box::new(Match {
             target: None,
@@ -1690,6 +1697,7 @@ impl Parser<'_> {
             global: flags.contains('g'),
             keep_pos: flags.contains('c'),
             constant: RefCell::default(),
+            once,
         })))
     }
 
@@ -2168,12 +2176,38 @@ impl Parser<'_> {
         }
     }
 
+    /// `system { $program } @args`: the program may have another name for itself. `None` if there are only arguments.
+    fn program_arguments(&mut self) -> Result<Option<Vec<Expr>>> {
+        let start = self.pos;
+        let paren = self.eat(b"(");
+        self.skip();
+        let is_variable = self.peek() == b'$' && is_word_start(self.peek_at(1)) && {
+            self.is_operand_after(name_end(&self.src, self.pos + 1, true))
+        };
+        if self.peek() != b'{' && !is_variable {
+            self.pos = start;
+            return Ok(None);
+        }
+        let program = if is_variable { self.dollar()? } else { block_expr(self.argument_block()?) };
+        let mut args = vec![scalar(program)];
+        args.extend(self.arguments()?);
+        if paren {
+            self.expect(b')')?;
+        }
+        Ok(Some(args))
+    }
+
     /// A built-in function: the position is after its name.
     fn function(&mut self, f: Func) -> Result<Expr> {
         if f.kind() == FuncKind::List {
             self.note_line();
         }
         self.skip();
+        if matches!(f, Func::System | Func::Exec) {
+            if let Some(args) = self.program_arguments()? {
+                return Ok(Expr::Func(if f == Func::Exec { Func::ExecFile } else { Func::SystemFile }, args));
+            }
+        }
         let paren = self.peek() == b'(';
         let mut args = match f.kind() {
             _ if paren => {
@@ -2216,11 +2250,15 @@ impl Parser<'_> {
         if args.is_empty() && f.kind() == FuncKind::Topic {
             args.push(Expr::Topic);
         }
+        if f == Func::Eof && paren && args.is_empty() {
+            return Ok(Expr::Func(Func::EofAll, args));
+        }
         match f {
             Func::Open | Func::Close | Func::Opendir | Func::Readdir | Func::Closedir | Func::Binmode | Func::Eof
             | Func::Fileno | Func::Seek | Func::Tell | Func::Read | Func::Readline | Func::Truncate
             | Func::Select | Func::Stat | Func::Lstat | Func::Sysopen | Func::Sysread | Func::Syswrite
-            | Func::Sysseek | Func::Getc | Func::Flock | Func::Rewinddir | Func::Telldir | Func::Seekdir => {
+            | Func::Sysseek | Func::Getc | Func::Flock | Func::Rewinddir | Func::Telldir | Func::Seekdir
+            | Func::Write | Func::Pipe => {
                 // (a string is the name of a file for some of these)
                 let is_named = !matches!(f, Func::Stat | Func::Lstat | Func::Truncate) && !(f == Func::Select && args.len() > 1);
                 if let Some(a) = args.first_mut() {
@@ -2230,6 +2268,9 @@ impl Parser<'_> {
                         }
                         _ => self.handle_name(a),
                     }
+                }
+                if let (Func::Pipe, [_, write]) = (f, &mut args[..]) {
+                    self.handle_name(write);
                 }
             }
             Func::Split => self.split_arguments(&mut args),

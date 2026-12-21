@@ -2,12 +2,13 @@
 //! Information from the operating system for Perl code: users, groups, processes and constants.
 
 use super::Sv;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 pub use sys::{is_in_group, user_id};
 
-/// `getpwuid($uid)` and `getpwnam($name)`: name, password, uid, gid, quota, comment, full name,
-/// home directory and shell. Empty if there is no such user.
+/// `getpwuid($uid)` and `getpwnam($name)`: name, password, uid, gid, quota or time of a change, comment or class,
+/// full name, home directory, shell, and on some systems when it expires. Empty if there is no such user.
 pub fn user(key: &UserKey) -> Vec<Sv> {
     sys::user(key).unwrap_or_default()
 }
@@ -22,6 +23,8 @@ pub fn group(key: &UserKey) -> Vec<Sv> {
 pub enum UserKey {
     Id(i64),
     Name(Vec<u8>),
+    /// The one after the last one
+    Next,
 }
 
 /// Name of the user who runs the program.
@@ -32,9 +35,56 @@ pub fn login_name() -> Sv {
     }
 }
 
-/// User and system time of this process in seconds.
-pub fn times() -> (f64, f64) {
+/// User and system time in seconds of this process, and of the processes that it has started.
+pub fn times() -> [f64; 4] {
     sys::times()
+}
+
+/// `setpwent` or `setgrent`: the next user or group is the first one again.
+pub fn rewind(users: bool) {
+    sys::rewind(users);
+}
+
+/// `fork`: start a copy of this process. Returns its number, or 0 in the copy.
+pub fn fork() -> std::io::Result<i64> {
+    let id = sys::fork()?;
+    if id == 0 {
+        IS_COPY.store(true, Ordering::Relaxed);
+        super::symtab::glob(b"main::$").set(i64::from(std::process::id()));
+    }
+    Ok(id)
+}
+
+static IS_COPY: AtomicBool = AtomicBool::new(false);
+
+/// Has this process been started by [`fork`]? It has only one thread, and must end when this one has finished.
+pub fn is_copy() -> bool {
+    IS_COPY.load(Ordering::Relaxed)
+}
+
+/// `waitpid`: wait for the end of a process (-1 for any). Returns its number and status.
+pub fn wait(process: i64, flags: i32) -> std::io::Result<(i64, i32)> {
+    sys::wait(process, flags)
+}
+
+/// `getpgrp`: the group of a process (0 for this one).
+pub fn process_group(process: i64) -> std::io::Result<i64> {
+    sys::process_group(process)
+}
+
+/// `setpgrp`
+pub fn set_process_group(process: i64, group: i64) -> std::io::Result<()> {
+    sys::set_process_group(process, group)
+}
+
+/// `getpriority`
+pub fn priority(which: i64, who: i64) -> std::io::Result<i64> {
+    sys::priority(which, who)
+}
+
+/// `setpriority`
+pub fn set_priority(which: i64, who: i64, priority: i64) -> std::io::Result<()> {
+    sys::set_priority(which, who, priority)
 }
 
 /// `$<`, `$>`, `$(` and `$)`: the real and effective user, and the same for the group with all groups of
@@ -141,19 +191,27 @@ mod sys {
             let p = match key {
                 UserKey::Id(n) => libc::getpwuid(*n as libc::uid_t),
                 UserKey::Name(n) => libc::getpwnam(CString::new(n.clone()).ok()?.as_ptr()),
+                UserKey::Next => libc::getpwent(),
             };
             let p = p.as_ref()?;
-            Some(vec![
+            // (the fields that aren't the same everywhere)
+            #[cfg(target_os = "macos")]
+            let (change, class, expire) = (Sv::Int(p.pw_change), text(p.pw_class), Some(Sv::Int(p.pw_expire)));
+            #[cfg(not(target_os = "macos"))]
+            let (change, class, expire) = (Sv::str(""), Sv::str(""), None);
+            let mut list = vec![
                 text(p.pw_name),
                 text(p.pw_passwd),
                 Sv::Int(p.pw_uid.into()),
                 Sv::Int(p.pw_gid.into()),
-                Sv::str(""),
-                Sv::str(""),
+                change,
+                class,
                 text(p.pw_gecos),
                 text(p.pw_dir),
                 text(p.pw_shell),
-            ])
+            ];
+            list.extend(expire);
+            Some(list)
         }
     }
 
@@ -164,6 +222,7 @@ mod sys {
             let p = match key {
                 UserKey::Id(n) => libc::getgrgid(*n as libc::gid_t),
                 UserKey::Name(n) => libc::getgrnam(CString::new(n.clone()).ok()?.as_ptr()),
+                UserKey::Next => libc::getgrent(),
             };
             let p = p.as_ref()?;
             let mut members = Vec::new();
@@ -206,15 +265,65 @@ mod sys {
         }
     }
 
-    pub fn times() -> (f64, f64) {
-        // SAFETY: the structure is plain data and is filled in by the call
-        let usage = unsafe {
-            let mut u: libc::rusage = std::mem::zeroed();
-            libc::getrusage(libc::RUSAGE_SELF, &mut u);
-            u
+    pub fn times() -> [f64; 4] {
+        let usage = |who: libc::c_int| {
+            // SAFETY: the structure is plain data and is filled in by the call
+            let u = unsafe {
+                let mut u: libc::rusage = std::mem::zeroed();
+                libc::getrusage(who, &mut u);
+                u
+            };
+            let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+            [seconds(u.ru_utime), seconds(u.ru_stime)]
         };
-        let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
-        (seconds(usage.ru_utime), seconds(usage.ru_stime))
+        let ([user, system], [others, others_system]) = (usage(libc::RUSAGE_SELF), usage(libc::RUSAGE_CHILDREN));
+        [user, system, others, others_system]
+    }
+
+    pub fn rewind(users: bool) {
+        // SAFETY: these calls have no arguments, and aren't used by other threads
+        unsafe { if users { libc::setpwent() } else { libc::setgrent() } }
+    }
+
+    /// The result of a call that returns -1 for an error.
+    fn checked(n: i64) -> io::Result<i64> {
+        if n == -1 { Err(io::Error::last_os_error()) } else { Ok(n) }
+    }
+
+    fn id(n: i64) -> io::Result<libc::pid_t> {
+        libc::pid_t::try_from(n).map_err(|_| io::Error::from_raw_os_error(libc::ESRCH))
+    }
+
+    pub fn fork() -> io::Result<i64> {
+        // SAFETY: the copy has only this thread. The others wait for this one, so they don't hold any locks.
+        checked(unsafe { libc::fork() }.into())
+    }
+
+    pub fn wait(process: i64, flags: i32) -> io::Result<(i64, i32)> {
+        let mut status = 0;
+        // SAFETY: the status is written to the variable
+        let done = checked(unsafe { libc::waitpid(id(process)?, &mut status, flags) }.into())?;
+        Ok((done, status))
+    }
+
+    pub fn process_group(process: i64) -> io::Result<i64> {
+        // SAFETY: this call has no pointers
+        checked(unsafe { libc::getpgid(id(process)?) }.into())
+    }
+
+    pub fn set_process_group(process: i64, group: i64) -> io::Result<()> {
+        // SAFETY: this call has no pointers
+        checked(unsafe { libc::setpgid(id(process)?, id(group)?) }.into()).map(drop)
+    }
+
+    pub fn priority(which: i64, who: i64) -> io::Result<i64> {
+        // SAFETY: this call has no pointers. (Every number may be a result, so errors aren't noticed.)
+        Ok(unsafe { libc::getpriority(which as _, who as libc::id_t) }.into())
+    }
+
+    pub fn set_priority(which: i64, who: i64, priority: i64) -> io::Result<()> {
+        // SAFETY: this call has no pointers
+        checked(unsafe { libc::setpriority(which as _, who as libc::id_t, priority as libc::c_int) }.into()).map(drop)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -293,8 +402,38 @@ mod sys {
         None
     }
 
-    pub fn times() -> (f64, f64) {
-        (0.0, 0.0)
+    pub fn times() -> [f64; 4] {
+        [0.0; 4]
+    }
+
+    pub fn rewind(_: bool) {}
+
+    fn unsupported<T>() -> io::Result<T> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn fork() -> io::Result<i64> {
+        unsupported()
+    }
+
+    pub fn wait(_: i64, _: i32) -> io::Result<(i64, i32)> {
+        unsupported()
+    }
+
+    pub fn process_group(_: i64) -> io::Result<i64> {
+        unsupported()
+    }
+
+    pub fn set_process_group(_: i64, _: i64) -> io::Result<()> {
+        unsupported()
+    }
+
+    pub fn priority(_: i64, _: i64) -> io::Result<i64> {
+        unsupported()
+    }
+
+    pub fn set_priority(_: i64, _: i64, _: i64) -> io::Result<()> {
+        unsupported()
     }
 
     pub fn identity() -> [Sv; 4] {

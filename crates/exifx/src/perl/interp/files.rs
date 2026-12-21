@@ -10,7 +10,7 @@ use crate::perl::ast::*;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob};
 use crate::perl::stat::{self, Access, Stat};
-use crate::perl::system::{self, UserKey};
+use crate::perl::system;
 use crate::perl::num::{numify_warn, to_iv};
 use crate::perl::{destroy, glob, modules, objects, programs, version, PStr, Sv};
 use crate::pcat;
@@ -49,8 +49,12 @@ pub(super) fn selected() -> Rc<Glob> {
     SELECTED.with_borrow(|s| s.clone()).unwrap_or_else(|| symtab::glob(b"main::STDOUT"))
 }
 
+pub(super) fn set_selected(g: Rc<Glob>) {
+    SELECTED.set(Some(g));
+}
+
 /// Name of a file handle for messages, without its package.
-fn handle_name(g: &Glob) -> PStr {
+pub(super) fn short_name(g: &Glob) -> PStr {
     match g.name.windows(2).rposition(|w| w == b"::") {
         Some(i) => g.name.slice(i + 2..),
         None => g.name.clone(),
@@ -64,7 +68,7 @@ fn handle_for_name(v: &Sv) -> Option<Rc<Glob>> {
 
 /// Is this the handle `_`, which stands for the last file that was tested?
 fn is_last_file(v: &Sv) -> bool {
-    handle_for_name(v).is_some_and(|g| handle_name(&g) == "_")
+    handle_for_name(v).is_some_and(|g| short_name(&g) == "_")
 }
 
 /// Do something with the file of a handle, which must be open.
@@ -95,7 +99,7 @@ fn no_program(args: &[Sv]) -> PStr {
 
 impl Interp<'_> {
     /// The file handle that a function uses.
-    fn handle_arg(&mut self, e: Option<&Expr>) -> R<Option<Rc<Glob>>> {
+    pub(super) fn handle_arg(&mut self, e: Option<&Expr>) -> R<Option<Rc<Glob>>> {
         let Some(e) = e else { return Ok(None) };
         let v = self.scalar(e)?;
         if v.is_undef() {
@@ -184,7 +188,7 @@ impl Interp<'_> {
         let h = g.and_then(io::stream);
         let state = if h.as_ref().is_some_and(|h| !h.is_open() && !h.is_new()) { "closed" } else { "unopened" };
         let state = if h.as_ref().is_some_and(|h| h.is_dir() && !h.is_new()) { "closed" } else { state };
-        let name = g.map_or(PStr::EMPTY, |g| pcat![" ", handle_name(g)]);
+        let name = g.map_or(PStr::EMPTY, |g| pcat![" ", short_name(g)]);
         self.warn(pcat![call, " on ", state, " filehandle", name])?;
         if h.is_some_and(|h| h.is_dir()) {
             self.warn(pcat!["\t(Are you trying to call ", call, " on dirhandle", name, "?)\n"])?;
@@ -212,7 +216,7 @@ impl Interp<'_> {
 
     /// Warn that a file is only open for reading or only for writing.
     fn warn_wrong_way(&mut self, g: Option<&Glob>, way: &str) -> R<()> {
-        let name = g.map_or(PStr::EMPTY, |g| pcat![" ", handle_name(g)]);
+        let name = g.map_or(PStr::EMPTY, |g| pcat![" ", short_name(g)]);
         self.warn(pcat!["Filehandle", name, " opened only for ", way])
     }
 
@@ -221,14 +225,14 @@ impl Interp<'_> {
         let Some(g) = self.handle_arg(args.first())? else { return Err(self.die("Bad symbol for dirhandle")) };
         let h = g.io().filter(|h| h.is_dir());
         if h.is_none() {
-            self.warn(format!("{op}() attempted on invalid dirhandle {}", handle_name(&g)))?;
+            self.warn(format!("{op}() attempted on invalid dirhandle {}", short_name(&g)))?;
             io::set_errno(EBADF);
         }
         Ok(h)
     }
 
     /// Set `$!` if there was an error.
-    fn succeeded(r: std::io::Result<()>) -> Sv {
+    pub(super) fn succeeded(r: std::io::Result<()>) -> Sv {
         if let Err(e) = &r {
             io::set_error(e);
         }
@@ -246,7 +250,10 @@ impl Interp<'_> {
             Func::Close => {
                 let g = if args.is_empty() { Some(selected()) } else { self.handle_arg(args.first())? };
                 match g.as_ref().and_then(|g| io::stream(g)) {
-                    Some(h) => Sv::bool(h.close()),
+                    Some(h) => {
+                        g.iter().for_each(super::formats::start_again);
+                        Sv::bool(h.close())
+                    }
                     None => {
                         if let Some(g) = g {
                             self.warn_no_file(Some(&g), "close()")?;
@@ -294,6 +301,10 @@ impl Interp<'_> {
                     None => io::last_read(),
                 };
                 Sv::bool(h.is_none_or(|h| h.at_end()))
+            }
+            Func::EofAll => {
+                let g = symtab::glob(b"main::ARGV");
+                Sv::bool(!self.has_more_arguments(&g)?)
             }
             Func::Fileno => {
                 let h = self.handle_arg(args.first())?;
@@ -353,7 +364,7 @@ impl Interp<'_> {
                 let g = self.new_handle(&args[0])?;
                 let dir = self.string_arg(&args[1], op, true)?;
                 if io::stream(&g).is_some_and(|h| h.is_open() && !h.is_dir()) {
-                    let name = handle_name(&g);
+                    let name = short_name(&g);
                     let msg = format!("Cannot open {name} as a dirhandle: it is already open as a filehandle");
                     return Err(self.die(msg));
                 }
@@ -384,7 +395,7 @@ impl Interp<'_> {
                 _ => {
                     let old = selected();
                     if let Some(g) = self.handle_arg(args.first())? {
-                        SELECTED.set(Some(g));
+                        super::formats::select(&g);
                     }
                     // (a handle in a variable can't be found by its name)
                     let has_name = symtab::find(&old.name).is_some_and(|g| Rc::ptr_eq(&g, &old));
@@ -451,7 +462,7 @@ impl Interp<'_> {
                 if let Some(g) = handle_for_name(&dir) {
                     let h = io::stream(&g).filter(|h| h.is_open());
                     if h.is_none() {
-                        self.warn(format!("{op}() on unopened filehandle {}", handle_name(&g)))?;
+                        self.warn(format!("{op}() on unopened filehandle {}", short_name(&g)))?;
                     }
                     return Ok(Self::succeeded(with_file(h, stat::enter)));
                 }
@@ -545,6 +556,20 @@ impl Interp<'_> {
                 }
                 status.into()
             }
+            Func::SystemFile => {
+                let v = self.values(args)?;
+                let status = io::system_file(&v[0], &v[1..]);
+                if status == -1 {
+                    self.warn_no_program(&v[..1])?;
+                }
+                status.into()
+            }
+            Func::ExecFile => {
+                let v = self.values(args)?;
+                io::exec_file(&v[0], &v[1..]);
+                self.warn(no_program(&v[..1]))?;
+                Sv::Int(0)
+            }
             Func::Exec => {
                 let v = self.values(args)?;
                 if !matches!(&v[..], [one] if one.to_pstr().trim_ascii().is_empty()) {
@@ -564,15 +589,6 @@ impl Interp<'_> {
                 };
                 io::exit(n as i32);
             }
-            // (there are no processes that run at the same time)
-            Func::Wait | Func::Waitpid => {
-                self.values(args)?;
-                Sv::Int(-1)
-            }
-            Func::Fork => {
-                io::set_error(&std::io::ErrorKind::Unsupported.into());
-                Sv::Undef
-            }
             Func::Getppid => Sv::Int(parent_process()),
             Func::Kill => {
                 let mut values = self.values(args)?.into_iter();
@@ -590,18 +606,10 @@ impl Interp<'_> {
                 let sent = ids.filter(|&id| Self::succeeded(system::send_signal(id, number)).truthy());
                 Sv::Int(sent.count() as i64)
             }
-            Func::Getlogin => system::login_name(),
-            Func::Getpwuid | Func::Getpwnam | Func::Getgrgid | Func::Getgrnam => {
-                let mut l = Vec::new();
-                self.file_func_list(f, args, &mut l)?;
-                // the name for a number, and the number for a name
-                let i = if matches!(f, Func::Getpwuid | Func::Getgrgid) { 0 } else { 2 };
-                l.into_iter().nth(i).unwrap_or_default()
-            }
-            Func::Times => Sv::Num(system::times().0),
             Func::DoFile => self.do_file(args, Want::Scalar)?.into_scalar(),
-            // all others have been handled already
-            _ => return Err(self.die(format!("The {} function is unimplemented", f.name()))),
+            Func::Write => self.write_format(args)?,
+            Func::Formline => self.formline(args)?,
+            _ => self.process_func(f, args)?,
         })
     }
 
@@ -642,20 +650,8 @@ impl Interp<'_> {
                     out.extend(io::lines(text).into_iter().map(Sv::Str));
                 }
             }
-            Func::Getpwuid | Func::Getgrgid => {
-                let id = UserKey::Id(to_iv(&self.number_arg(&args[0], f.desc())?));
-                out.extend(if f == Func::Getpwuid { system::user(&id) } else { system::group(&id) });
-            }
-            Func::Getpwnam | Func::Getgrnam => {
-                let name = UserKey::Name(self.string_arg(&args[0], f.desc(), true)?.to_vec());
-                out.extend(if f == Func::Getpwnam { system::user(&name) } else { system::group(&name) });
-            }
-            Func::Times => {
-                let (user, sys) = system::times();
-                out.extend([user, sys, 0.0, 0.0].map(Sv::Num));
-            }
             Func::DoFile => out.extend(self.do_file(args, Want::List)?.into_list()),
-            _ => return Ok(false),
+            _ => return self.process_func_list(f, args, out),
         }
         Ok(true)
     }
@@ -720,7 +716,7 @@ impl Interp<'_> {
     // ---- reading and writing -----------------------------------------------------------------------
 
     /// The file handle for `open`: an undefined variable gets a new one.
-    fn new_handle(&mut self, e: &Expr) -> R<Rc<Glob>> {
+    pub(super) fn new_handle(&mut self, e: &Expr) -> R<Rc<Glob>> {
         let place = self.place(e)?;
         let v = self.load(&place)?;
         if v.is_defined() {
@@ -761,7 +757,7 @@ impl Interp<'_> {
         };
         let name = match e {
             Expr::Lex(s) | Expr::My(s) => self.slot_name(*s),
-            Expr::Pkg(g) => Some(pcat!["$", handle_name(g)]),
+            Expr::Pkg(g) => Some(pcat!["$", short_name(g)]),
             Expr::Index(a) => element(self.array_name(&a.0), "[...]"),
             Expr::Key(h) => element(self.hash_name(&h.0), "{...}"),
             _ => None,
@@ -795,7 +791,7 @@ impl Interp<'_> {
         }
         if let Some(h) = g.io() {
             if h.is_dir() {
-                let msg = format!("Cannot open {} as a filehandle: it is already open as a dirhandle", handle_name(&g));
+                let msg = format!("Cannot open {} as a filehandle: it is already open as a dirhandle", short_name(&g));
                 return Err(self.die(msg));
             }
             h.close_to_reopen();
@@ -924,6 +920,26 @@ impl Interp<'_> {
         }
     }
 
+    /// `eof()`: is there anything left in the files of `@ARGV`? This opens the next one if the current one has ended.
+    fn has_more_arguments(&mut self, g: &Rc<Glob>) -> R<bool> {
+        if g.io().is_none_or(|h| !h.is_open()) {
+            if !READING_ARGUMENTS.get() && g.array().borrow().is_empty() {
+                READING_ARGUMENTS.set(true);
+                g.set("-");
+                io::set_file(g, Some(FileHandle::stdin()));
+            } else if !self.open_next_argument(g)? {
+                return Ok(false);
+            }
+        }
+        while g.io().is_none_or(|h| h.at_end()) {
+            // (the last file stays open, so that `<>` notices its end as well)
+            if g.array().borrow().is_empty() || !self.open_next_argument(g)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Open the next file in `@ARGV` that exists. Returns false if there is none.
     fn open_next_argument(&mut self, g: &Rc<Glob>) -> R<bool> {
         READING_ARGUMENTS.set(true);
@@ -938,8 +954,9 @@ impl Interp<'_> {
                 h.close_to_reopen();
             }
             let text = self.text(&name)?;
-            let (mode, target) = split_mode(&text);
-            let h = if (mode, target) == ("<", b"-") {
+            // (a name for `<<>>` has no special meaning)
+            let (mode, target) = if self.plain_names { ("<", &text[..]) } else { split_mode(&text) };
+            let h = if (mode, target) == ("<", b"-") && !self.plain_names {
                 Some(FileHandle::stdin())
             } else {
                 FileHandle::open(mode, &[Sv::from(target)])
@@ -1051,7 +1068,7 @@ impl Interp<'_> {
     /// Information about an open file.
     fn stat_of_handle(&mut self, g: &Glob, op: &str, call: &str) -> R<Option<Stat>> {
         if op == "lstat" {
-            self.warn(format!("lstat() on filehandle {}", handle_name(g)))?;
+            self.warn(format!("lstat() on filehandle {}", short_name(g)))?;
         }
         let h = io::stream(g).filter(|h| h.is_open());
         let is_open = h.is_some();
@@ -1201,7 +1218,7 @@ impl Interp<'_> {
         let mut handle = handle_for_name(v);
         if op == "ftlink" {
             if let Some(g) = handle.take() {
-                self.warn(format!("Use of -l on filehandle {}", handle_name(&g)))?;
+                self.warn(format!("Use of -l on filehandle {}", short_name(&g)))?;
             }
         }
         let file = match handle {

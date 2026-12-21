@@ -8,6 +8,7 @@ use super::{Parser, Result, Strict, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::features::{Feature, Features};
+use crate::perl::io::FileHandle;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::version::check_perl;
 use crate::perl::warnings::{Line, Pragmas, Warnings};
@@ -39,6 +40,9 @@ impl Parser<'_> {
                 _ => {}
             }
             if matches!(self.word(), b"__END__" | b"__DATA__") {
+                if self.word() == b"__DATA__" && self.in_file {
+                    self.open_data();
+                }
                 self.pos = self.src.len();
                 break;
             }
@@ -61,6 +65,22 @@ impl Parser<'_> {
         let labels = (!labels.is_empty()).then(|| labels.into());
         let slots = first_slot..self.unit().slots;
         Ok(Block { stmts: stmts.into_iter().map(|(s, _)| s).collect(), labels, slots })
+    }
+
+    /// The rest of a file after `__DATA__` can be read with `<DATA>`.
+    fn open_data(&mut self) {
+        let rest = self.rest();
+        let start = rest.iter().position(|c| *c == b'\n').map_or(self.src.len(), |i| self.pos + i + 1);
+        let name = PStr::from(self.file.as_bytes());
+        let is_same = std::fs::read(crate::engine::files::path(&name)).is_ok_and(|d| d[..] == self.src[..]);
+        let h = if is_same {
+            let h = FileHandle::open("<", &[Sv::Str(name)]);
+            h.iter().for_each(|h| _ = h.seek(start as i64, 0));
+            h
+        } else {
+            FileHandle::open("<", &[Sv::new_ref(Sv::Str(self.src.slice(start..)))])
+        };
+        symtab::glob(format!("{}::DATA", self.package).as_bytes()).set_io(h);
     }
 
     /// `{ ... }`
@@ -431,6 +451,11 @@ impl Parser<'_> {
                     }
                     b"UNITCHECK" => self.unit_checks.push(sub),
                     _ => drop(self.run_now(&sub)?),
+                }
+            }
+            b"format" if self.is_format().is_some() => {
+                if let Some((name, pos)) = self.is_format() {
+                    self.format(&name, pos)?;
                 }
             }
             b"package" => {

@@ -172,6 +172,7 @@ impl Interp<'_> {
             Expr::Eval(b) => out.extend(self.eval_block(b, Want::List)?.into_list()),
             Expr::EvalStr(s) => out.extend(self.eval_string(s, Want::List)?.into_list()),
             Expr::ReadLine(e) => {
+                self.plain_names = matches!(&**e, Expr::Const(_));
                 let h = self.scalar(e)?;
                 match self.overloaded_lines(&h)? {
                     Some(lines) => out.extend(lines),

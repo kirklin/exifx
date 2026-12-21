@@ -588,6 +588,8 @@ pub struct Match {
     pub keep_pos: bool,
     /// The target if it is a constant, and where the next match starts in it.
     pub constant: RefCell<Option<(PStr, (usize, bool))>>,
+    /// `m?...?`, which matches only once (until `reset`). Has it matched?
+    pub once: Option<Rc<Cell<bool>>>,
 }
 
 pub struct Subst {
@@ -771,11 +773,18 @@ funcs! {
     Fileno "fileno" Unary 1 1 "";
     Flock "flock" List 2 2 "";
     Fork "fork" None 0 0 "";
+    Formline "formline" List 1 ANY "";
     Getc "getc" Unary 0 1 "";
+    Endgrent "endgrent" None 0 0 "";
+    Endpwent "endpwent" None 0 0 "";
+    Getgrent "getgrent" None 0 0 "";
     Getgrgid "getgrgid" Unary 1 1 "";
     Getgrnam "getgrnam" Unary 1 1 "";
     Getlogin "getlogin" None 0 0 "";
+    Getpgrp "getpgrp" Unary 0 1 "";
     Getppid "getppid" None 0 0 "";
+    Getpriority "getpriority" List 2 2 "";
+    Getpwent "getpwent" None 0 0 "";
     Getpwnam "getpwnam" Unary 1 1 "";
     Getpwuid "getpwuid" Unary 1 1 "";
     Glob "glob" Topic 0 1 "";
@@ -800,6 +809,7 @@ funcs! {
     Opendir "opendir" List 2 2 "";
     Ord "ord" Topic 0 1 "";
     Pack "pack" List 1 ANY "";
+    Pipe "pipe" List 2 2 "";
     Pop "pop" Unary 0 1 "";
     Pos "pos" Topic 0 1 "match position";
     Prototype "prototype" Topic 0 1 "subroutine prototype";
@@ -813,6 +823,7 @@ funcs! {
     Ref "ref" Topic 0 1 "reference-type operator";
     Rename "rename" List 2 2 "";
     Require "require" Topic 0 1 "";
+    Reset "reset" Unary 0 1 "symbol reset";
     Reverse "reverse" List 0 ANY "";
     Rewinddir "rewinddir" Unary 1 1 "";
     Rindex "rindex" List 2 3 "";
@@ -821,6 +832,10 @@ funcs! {
     Seek "seek" List 3 3 "";
     Seekdir "seekdir" List 2 2 "";
     Select "select" List 0 4 "";
+    Setgrent "setgrent" None 0 0 "";
+    Setpgrp "setpgrp" List 0 2 "";
+    Setpriority "setpriority" List 3 3 "";
+    Setpwent "setpwent" None 0 0 "";
     Shift "shift" Unary 0 1 "";
     Sin "sin" Topic 0 1 "";
     Sleep "sleep" Unary 0 1 "";
@@ -859,6 +874,55 @@ funcs! {
     Wait "wait" None 0 0 "";
     Waitpid "waitpid" List 2 2 "";
     Warn "warn" List 0 ANY "";
+    Write "write" Unary 0 1 "";
+    // the end of all files in `@ARGV`
+    EofAll "eof()" None 0 0 "eof";
+    // `system { $program } @args`
+    ExecFile "exec PROGRAM" List 1 ANY "exec";
+    SystemFile "system PROGRAM" List 1 ANY "system";
+    // functions that this program doesn't have
+    Accept "accept" List 2 2 "";
+    Bind "bind" List 2 2 "";
+    Chroot "chroot" Topic 0 1 "";
+    Connect "connect" List 2 2 "";
+    Dbmclose "dbmclose" Unary 1 1 "";
+    Dbmopen "dbmopen" List 3 3 "";
+    Fcntl "fcntl" List 3 3 "";
+    Gethostbyaddr "gethostbyaddr" List 2 2 "";
+    Gethostbyname "gethostbyname" Unary 1 1 "";
+    Gethostent "gethostent" None 0 0 "";
+    Getnetbyaddr "getnetbyaddr" List 2 2 "";
+    Getnetbyname "getnetbyname" Unary 1 1 "";
+    Getnetent "getnetent" None 0 0 "";
+    Getpeername "getpeername" Unary 1 1 "";
+    Getprotobyname "getprotobyname" Unary 1 1 "";
+    Getprotobynumber "getprotobynumber" Unary 1 1 "";
+    Getprotoent "getprotoent" None 0 0 "";
+    Getservbyname "getservbyname" List 2 2 "";
+    Getservbyport "getservbyport" List 2 2 "";
+    Getservent "getservent" None 0 0 "";
+    Getsockname "getsockname" Unary 1 1 "";
+    Getsockopt "getsockopt" List 3 3 "";
+    Ioctl "ioctl" List 3 3 "";
+    Listen "listen" List 2 2 "";
+    Msgctl "msgctl" List 3 3 "";
+    Msgget "msgget" List 2 2 "";
+    Msgrcv "msgrcv" List 5 5 "";
+    Msgsnd "msgsnd" List 3 3 "";
+    Recv "recv" List 4 4 "";
+    Semctl "semctl" List 4 4 "";
+    Semget "semget" List 3 3 "";
+    Semop "semop" List 2 2 "";
+    Send "send" List 3 4 "";
+    Setsockopt "setsockopt" List 4 4 "";
+    Shmctl "shmctl" List 3 3 "";
+    Shmget "shmget" List 3 3 "";
+    Shmread "shmread" List 4 4 "";
+    Shmwrite "shmwrite" List 4 4 "";
+    Shutdown "shutdown" List 2 2 "";
+    Socket "socket" List 4 4 "";
+    Socketpair "socketpair" List 5 5 "";
+    Syscall "syscall" List 1 ANY "";
     // the command in backticks
     Backtick "readpipe" Topic 0 1 "quoted execution (``, qx)";
     // names of files are looked up in the script's search path

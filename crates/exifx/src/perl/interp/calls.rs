@@ -165,7 +165,7 @@ impl Interp<'_> {
     }
 
     /// Evaluate the arguments of a call. Each value comes with the variable that has it, if there is one.
-    fn argument_places(&mut self, args: &[Expr], out: &mut Vec<(Sv, Option<Place>)>) -> R<()> {
+    pub(super) fn argument_places(&mut self, args: &[Expr], out: &mut Vec<(Sv, Option<Place>)>) -> R<()> {
         for a in args {
             self.aliases(a, out)?;
         }

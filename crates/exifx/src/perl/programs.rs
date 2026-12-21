@@ -21,6 +21,19 @@ pub fn command(args: &[Sv], is_pipe: bool) -> Command {
     }
 }
 
+/// The process for `system {$program} @args`: the first argument is the name that the program gets.
+pub fn command_of(program: &Sv, args: &[Sv]) -> Command {
+    OutFile::stdout().flush();
+    let mut c = Command::new(path(&objects::text(program)));
+    #[cfg(unix)]
+    if let Some(name) = args.first() {
+        std::os::unix::process::CommandExt::arg0(&mut c, path(&objects::text(name)));
+    }
+    c.args(args.iter().skip(1).map(|a| path(&objects::text(a)).to_path_buf()));
+    objects::pass_env(&mut c);
+    c
+}
+
 /// The name of the program that a command starts, for messages.
 pub fn name(args: &[Sv]) -> PStr {
     let first = args.first().map(Sv::to_pstr).unwrap_or_default();
