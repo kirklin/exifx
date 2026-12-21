@@ -347,6 +347,9 @@ impl Interp<'_> {
     /// Full name of a variable that is given by a string.
     pub(super) fn full_name(&self, name: &PStr) -> PStr {
         let name = name.strip_prefix(b"*").unwrap_or(name);
+        if let Some(name) = name.strip_prefix(b"::").filter(|r| !r.windows(2).any(|w| w == b"::")) {
+            return [b"main::", name].concat().into();
+        }
         let name = name.strip_prefix(b"::").unwrap_or(name);
         if name.windows(2).any(|w| w == b"::") {
             return name.strip_prefix(b"main::").filter(|r| r.windows(2).any(|w| w == b"::")).unwrap_or(name).into();
@@ -892,7 +895,16 @@ impl Interp<'_> {
                 Sv::Glob(o) => g.alias(o),
                 _ => drop(g.swap_scalar(Some(c.clone()))),
             },
-            Sv::Array(a) => drop(g.swap_array(Some(a.clone()))),
+            Sv::Array(a) => {
+                // (`*LAST_MATCH_START = *-{ARRAY}`)
+                let special = ["-", "+"].into_iter().find(|name| {
+                    symtab::find(format!("main::{name}").as_bytes()).is_some_and(|o| Rc::ptr_eq(&o.array(), a))
+                });
+                if let Some(name) = special {
+                    g.set_other_name(name.into());
+                }
+                drop(g.swap_array(Some(a.clone())));
+            }
             Sv::Hash(_) | Sv::Table(_) => drop(g.swap_hash(Some(v.clone()))),
             Sv::Code(c) => {
                 if g.is_sub_defined() && g.code() != *c {

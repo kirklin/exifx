@@ -201,7 +201,7 @@ impl PerlSub {
     }
 
     /// The value of a constant (`sub PI() { 3.14 }`).
-    fn constant_value(&self) -> Option<Vec<Sv>> {
+    pub(super) fn constant_value(&self) -> Option<Vec<Sv>> {
         match &*self.state.borrow() {
             State::Constant(l) => Some(l.clone()),
             State::Body(b, _) if b.proto.as_ref().is_some_and(|p| p.is_empty()) => match &b.block.stmts[..] {

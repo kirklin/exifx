@@ -13,7 +13,7 @@ use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use crate::pcat;
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,6 +40,8 @@ pub struct Glob {
     declared: Cell<u8>,
     /// Arrays and hashes that compiled code uses.
     mentioned: Cell<u8>,
+    /// The name of a special variable, if this is another name for it.
+    special: OnceCell<PStr>,
 }
 
 /// What a symbol has for `write`.
@@ -153,6 +155,7 @@ impl Glob {
             format: RefCell::default(),
             declared: Cell::new(0),
             mentioned: Cell::new(0),
+            special: OnceCell::new(),
         }
     }
 
@@ -459,12 +462,29 @@ impl Glob {
 
     /// `*x = *y`: use the variables of another entry.
     pub fn alias(&self, other: &Glob) {
+        if let Some(name) = other.special_name() {
+            let _ = self.special.set(name);
+        }
         *self.scalar.borrow_mut() = Some(other.scalar());
         *self.array.borrow_mut() = Some(other.array());
         *self.hash.borrow_mut() = Some(other.hash());
         *self.code.borrow_mut() = other.own_code();
         *self.io.borrow_mut() = other.io();
         self.set_tied(other.tied());
+    }
+
+    /// The name of the special variable for which this one is another name. (`$OS_ERROR` is `$!` after `use English`.)
+    pub fn other_name(&self) -> Option<PStr> {
+        self.special.get().cloned()
+    }
+
+    pub fn set_other_name(&self, name: PStr) {
+        let _ = self.special.set(name);
+    }
+
+    fn special_name(&self) -> Option<PStr> {
+        let name = self.name.strip_prefix(b"main::").filter(|n| !n.first().is_some_and(u8::is_ascii_alphabetic));
+        self.other_name().or_else(|| name.map(PStr::from))
     }
 
     /// Allow the use of a variable without its package name (`use vars`).
@@ -784,14 +804,15 @@ impl SymbolTable {
 
     /// Remove an entry. Code that has been compiled still uses it.
     pub fn remove(&self, name: &[u8]) -> Option<Rc<Glob>> {
-        let old = self.find(name)?;
-        SYMTAB.with(|s| s.globs.borrow_mut().remove(&self.full_name(name)));
+        let old = self.find(name);
+        let entry = SYMTAB.with(|s| s.globs.borrow_mut().remove(&self.full_name(name)));
         if name.ends_with(b"::") {
             // (with everything that is in this package)
             let start = self.full_name(name);
             SYMTAB.with(|s| s.globs.borrow_mut().retain(|k, _| !k.starts_with(&start)));
         }
-        Some(old)
+        // (one without any content isn't found, but it exists too)
+        old.or(entry)
     }
 }
 

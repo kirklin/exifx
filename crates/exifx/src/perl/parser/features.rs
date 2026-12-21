@@ -18,7 +18,52 @@ pub(super) struct Attributes {
     pub others: Vec<PStr>,
 }
 
+/// Bits of `$^H` for the kinds of numbers that a module can replace (`overload::constant`).
+const NEW_INTEGER: u32 = 0x1000;
+const NEW_FLOAT: u32 = 0x2000;
+const NEW_BINARY: u32 = 0x4000;
+
 impl Parser<'_> {
+    /// Does a module replace hexadecimal, octal and binary numbers here?
+    pub(super) fn replaces_numbers(&self) -> bool {
+        self.warnings.pragmas().hints & NEW_BINARY != 0
+    }
+
+    /// A number in the code. Modules such as `bigint` turn it into an object.
+    pub(super) fn number_term(&mut self) -> Result<Expr> {
+        let start = self.pos;
+        let value = self.number()?;
+        let hints = self.warnings.pragmas().hints;
+        if hints & (NEW_INTEGER | NEW_FLOAT | NEW_BINARY) == 0 {
+            return Ok(Expr::Const(value));
+        }
+        let mut text = self.src.slice(start..self.pos);
+        let is_decimal = !matches!(text[..], [b'0', b'x' | b'X' | b'b' | b'B' | b'o' | b'O' | b'0'..=b'9' | b'_', ..]);
+        if is_decimal {
+            text = text.iter().copied().filter(|c| *c != b'_').collect::<Vec<u8>>().into();
+        }
+        let is_float = matches!(value, Sv::Num(_)) || text.iter().any(|c| matches!(c, b'.' | b'e' | b'E'));
+        let (kind, bit) = match (is_decimal, is_float) {
+            (false, _) => ("binary", NEW_BINARY),
+            (true, true) => ("float", NEW_FLOAT),
+            (true, false) => ("integer", NEW_INTEGER),
+        };
+        if hints & bit == 0 {
+            return Ok(Expr::Const(value));
+        }
+        let handler = self.warnings.pragmas().hash.iter().find(|(name, _)| name == kind).map(|(_, v)| v.clone());
+        let Some(Sv::Code(code)) = handler else {
+            return Err(self.error_at_line_end(&format!("Constant({text}): $^H{{{kind}}} is not defined")));
+        };
+        let name = text.to_text().into_owned();
+        let value = self.run_with(&code, vec![Sv::Str(text), value, Sv::Undef])?.pop().unwrap_or_default();
+        if value.is_undef() {
+            let reason = format!("Constant({name}): Call to &{{$^H{{{kind}}}}} did not return a defined value");
+            return Err(self.error_at_line_end(&reason));
+        }
+        Ok(Expr::Const(value))
+    }
+
     /// `given`, `when` and `default`. The position is at the word.
     pub(super) fn switch_statement(&mut self, word: &[u8]) -> Result<Option<StmtOp>> {
         if !self.features.has(Feature::Switch) || !matches!(word, b"given" | b"when" | b"default") {

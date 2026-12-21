@@ -342,7 +342,7 @@ impl<'a> Source<'a> {
 
     /// Parse a string for `eval`. The lexical variables of the running code are taken from the
     /// given slots of its pad. Others are looked up in the package, or by the caller if
-    /// `outer` is set.
+    /// `outer` is set. `want` says how the value of the last statement is used.
     pub fn parse_nested(self, eval: &EvalStr, pad: &[Sv], outer: bool, want: Want) -> Parsed {
         let mut p = self.parser(if outer { Scope::Caller(Vec::new()) } else { Scope::Package });
         let names = &eval.scope;
@@ -692,7 +692,10 @@ impl Parser<'_> {
         match self.variable(Sigil::Scalar, name) {
             Var::Slot(s) => Expr::Lex(s),
             Var::Pkg(g) if g.name == "main::_" => Expr::Topic,
-            Var::Pkg(g) => Expr::Pkg(g),
+            Var::Pkg(g) => match g.other_name() {
+                Some(name) => self.scalar(&name),
+                None => Expr::Pkg(g),
+            },
         }
     }
 
@@ -713,7 +716,10 @@ impl Parser<'_> {
                 if g.name == "DB::args" {
                     modules::keep_arguments();
                 }
-                Array::Pkg(g)
+                match g.other_name() {
+                    Some(name) => self.array(&name),
+                    None => Array::Pkg(g),
+                }
             }
         }
     }
@@ -728,7 +734,10 @@ impl Parser<'_> {
         }
         match self.variable(Sigil::Hash, name) {
             Var::Slot(s) => Hash::Lex(s),
-            Var::Pkg(g) => Hash::Pkg(g),
+            Var::Pkg(g) => match g.other_name() {
+                Some(name) => self.hash(&name),
+                None => Hash::Pkg(g),
+            },
         }
     }
 

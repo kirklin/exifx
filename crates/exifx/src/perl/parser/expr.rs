@@ -818,8 +818,8 @@ impl Parser<'_> {
         }
         let e = self.binary(prec::UNARY)?;
         Ok(match self.in_scalar(e) {
-            Expr::Const(v @ (Sv::Int(_) | Sv::Num(_))) => Expr::Const(num::neg(&v)),
             e if self.warnings.uses_integer() => Expr::Unary(UnOp::IntNeg, Box::new(e)),
+            Expr::Const(v @ (Sv::Int(_) | Sv::Num(_))) => Expr::Const(num::neg(&v)),
             e => Expr::Unary(UnOp::Neg, Box::new(e)),
         })
     }
@@ -887,8 +887,8 @@ impl Parser<'_> {
                 self.match_operator(q)?
             }
             b'<' => self.angle()?,
-            b'0'..=b'9' => Expr::Const(self.number()?),
-            b'.' if self.peek_at(1).is_ascii_digit() => Expr::Const(self.number()?),
+            b'0'..=b'9' => self.number_term()?,
+            b'.' if self.peek_at(1).is_ascii_digit() => self.number_term()?,
             b'-' | b'!' | b'\\' | b'+' | b'~' => return self.unary(),
             c if is_word_start(c) || c == b':' && self.peek_at(1) == b':' => self.word_term()?,
             _ => return Err(self.syntax_error()),
@@ -1593,7 +1593,8 @@ impl Parser<'_> {
             self.pos = full_end;
             return self.name(normal_name(&self.src[start..full_end]));
         }
-        if !std::mem::take(&mut self.is_core) && !IRREPLACEABLE.contains(&&word[..]) {
+        let can_be_replaced = !std::mem::take(&mut self.is_core) && !IRREPLACEABLE.contains(&&word[..]);
+        if can_be_replaced {
             if let Some(name) = symtab::replacement(&self.package, &word) {
                 return self.replaced_function(&name);
             }
@@ -1607,6 +1608,11 @@ impl Parser<'_> {
             _ => false,
         };
         if let Some(f) = Func::find(&word).filter(|f| !is_hidden(f)) {
+            // (a subroutine of this package isn't called)
+            if can_be_replaced && self.known_sub(&word) {
+                let name = String::from_utf8_lossy(&word);
+                self.warning(format!("Ambiguous call resolved as CORE::{name}(), qualify as such or use &"));
+            }
             return self.function(f);
         }
         self.name(word.into())

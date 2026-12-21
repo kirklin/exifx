@@ -4,7 +4,7 @@
 use super::expr::scalar;
 use super::lex::{is_space, is_word_start, name_end, normal_name};
 use super::strings::Within;
-use super::{Parser, Result, Strict, Unit};
+use super::{Note, Parser, Result, Strict, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::features::{Feature, Features};
@@ -438,6 +438,11 @@ impl Parser<'_> {
                 self.pos = end;
                 self.named_sub(&name)?;
             }
+            // (these are subroutines also without the word "sub")
+            b"AUTOLOAD" | b"DESTROY" if self.next_char(self.pos + word.len()) == b'{' => {
+                self.pos += word.len();
+                return self.named_sub(word).map(|()| None);
+            }
             b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();
                 let sub = self.sub_code(PStr::from(word))?;
@@ -529,10 +534,6 @@ impl Parser<'_> {
         let line = self.line();
         let is_defined = g.is_sub_defined();
         let old = g.code();
-        // (the subroutine may call itself)
-        if g.own_code().is_none() {
-            g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
-        }
         let code = self.sub_code(g.name.clone())?;
         if name == b"END" || name == b"BEGIN" {
             // (these are blocks also after the word "sub")
@@ -773,9 +774,18 @@ impl Parser<'_> {
 
     /// `use constant NAME => ...` and `use constant { ... }`
     fn constants(&mut self, mut values: Vec<Sv>) {
-        let define = |p: &Self, name: &[u8], values: Vec<Sv>| {
+        let define = |p: &mut Self, name: &[u8], values: Vec<Sv>| {
             let g = symtab::glob(&p.qualify(name));
-            g.set_code(Some(CodeRef::Perl(PerlSub::constant(g.name.clone(), values))));
+            let values_len = values.len();
+            let new = CodeRef::Perl(PerlSub::constant(g.name.clone(), values));
+            // (the function for a list isn't compared)
+            if values_len == 1 && g.is_sub_defined() {
+                let change = Redefinition::new(&g.code(), &new, &g.name, &g.name.to_text());
+                // (this doesn't depend on the warnings of the code that uses the module)
+                let text = format!("{} at constant.pm line 171.\n", change.redefined);
+                p.notes.push(Note::Warning { text: text.into(), global: !change.is_other_constant });
+            }
+            g.set_code(Some(new));
         };
         if let Some(h) = values.first().and_then(Sv::as_hash) {
             for (name, v) in h.iter() {

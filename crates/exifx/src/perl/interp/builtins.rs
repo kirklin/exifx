@@ -740,6 +740,14 @@ impl Interp<'_> {
                 let v = self.scalar(e)?;
                 self.is_code_known(&v, symtab::Glob::is_sub_defined)
             }
+            // (this neither makes an entry for the name, nor does `use strict` forbid it)
+            Expr::GlobDeref(name, _) => match self.scalar(name)? {
+                Sv::Undef => return Err(self.die("Can't use an undefined value as a symbol reference")),
+                v if v.is_ref() || matches!(v, Sv::Glob(_)) => {
+                    self.scalar(&Expr::GlobDeref(Box::new(Expr::Const(v)), true))?.is_defined()
+                }
+                v => symtab::find(&self.full_name(&v.to_pstr())).is_some_and(|g| g.is_known()),
+            },
             Expr::Deref(e, strict) => {
                 let c = self.deref_scalar(e, *strict, true)?;
                 self.cell_value(&c)?.is_defined()

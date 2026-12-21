@@ -59,7 +59,7 @@ mod system;
 mod time_piece;
 mod utf16;
 mod utf8;
-
+mod versions;
 
 /// The functions of all modules.
 pub static TABLES: &[&[SubDef]] = &[
@@ -79,6 +79,7 @@ pub static TABLES: &[&[SubDef]] = &[
     time_piece::SUBS,
     utf16::SUBS,
     utf8::SUBS,
+    versions::SUBS,
     file_names::FILE_BASENAME,
     file_names::FILE_SPEC,
     time::SUBS,
@@ -197,6 +198,11 @@ pub fn initial_hash(name: &str) -> Option<Hv> {
     Some(files.map(|f| (PStr::from(&*f), f.into())).collect())
 }
 
+/// Has a file been read by `require`?
+pub fn is_loaded(file: &str) -> bool {
+    matches!(symtab::glob(b"main::INC").hash(), Sv::Hash(inc) if inc.borrow().contains_key(file.as_bytes()))
+}
+
 /// The name of a file in `%INC`.
 fn file_name(module: &str) -> String {
     module.replace("::", "/") + ".pm"
@@ -245,6 +251,14 @@ pub fn load_native(module: &str) -> bool {
         g.set_code(Some(CodeRef::Perl(PerlSub::constant(g.name.clone(), vec![value]))));
     }
     true
+}
+
+/// Put all functions of a package that are written in Rust into the symbol table.
+fn define_all(package: &str) {
+    let of_package = |d: &&SubDef| d.name.rsplit_once("::").is_some_and(|(p, _)| p == package);
+    for d in TABLES.iter().flat_map(|t| t.iter()).filter(of_package) {
+        symtab::glob(d.name.as_bytes()).set_code(Some(CodeRef::Native(d)));
+    }
 }
 
 /// Is this package a part of a module with functions written in Rust? They don't exist until it is loaded.

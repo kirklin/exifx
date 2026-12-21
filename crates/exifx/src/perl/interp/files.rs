@@ -803,6 +803,10 @@ impl Interp<'_> {
         ) {
             return Err(self.die(format!("Unknown open() mode '{mode}'")));
         }
+        if is_file_mode(&base) && args.len() == 3 && starts_with_undef(&args[2..], 1) {
+            let ok = io::set_file(&g, FileHandle::temporary());
+            return Ok(if ok { Sv::Int(1) } else { Sv::Undef });
+        }
         let mut rest = self.plain_values(rest)?;
         let is_name = is_file_mode(&base) && !matches!(rest[0], Sv::Ref(_));
         if is_name {
@@ -883,7 +887,7 @@ impl Interp<'_> {
     }
 
     /// `<$fh>` in scalar context
-    pub(super) fn read_line(&mut self, g: Option<Rc<Glob>>) -> R<Sv> {
+    pub(in crate::perl) fn read_line(&mut self, g: Option<Rc<Glob>>) -> R<Sv> {
         if let Some(object) = g.as_ref().and_then(|g| g.tied()) {
             return self.tied_scalar(&object, "READLINE", Vec::new());
         }
@@ -975,7 +979,7 @@ impl Interp<'_> {
     }
 
     /// `<$fh>` in list context
-    pub(super) fn read_lines(&mut self, h: Option<Rc<Glob>>, out: &mut Vec<Sv>) -> R<()> {
+    pub(in crate::perl) fn read_lines(&mut self, h: Option<Rc<Glob>>, out: &mut Vec<Sv>) -> R<()> {
         if let Some(object) = h.as_ref().and_then(|g| g.tied()) {
             out.extend(self.tied_call(&object, "READLINE", Vec::new(), Want::List)?.into_list());
             return Ok(());
@@ -1008,50 +1012,16 @@ impl Interp<'_> {
         Ok(if done { Sv::Int(1) } else { Sv::Undef })
     }
 
-    /// Methods of file handles: `$fh->close()`. Returns `None` if the value isn't a file handle.
-    pub(super) fn handle_method(&mut self, object: &Sv, name: &PStr, args: &[Sv]) -> R<Option<Out>> {
-        if !matches!(object, Sv::Glob(_) | Sv::Ref(_)) && !matches!(object, Sv::Str(s) if s.starts_with(b"STD")) {
-            return Ok(None);
-        }
-        let Some(g) = objects::handle_of(object) else { return Ok(None) };
-        let h = io::stream(&g);
-        let number = |i: usize| args.get(i).map_or(0, Sv::to_int);
-        let v = match &name[..] {
-            b"print" | b"say" | b"syswrite" | b"write" => {
-                let mut data = Sv::join("", args);
-                if name == "say" {
-                    data = pcat![data, "\n"];
-                }
-                self.write_to(Some(g), &data, if name == "say" { "say" } else { "print" })?
-            }
-            b"printf" => {
-                let Some((format, rest)) = args.split_first() else { return Ok(Some(Out::Void)) };
-                let text = self.sprintf(&format.to_pstr(), rest, None, &[])?;
-                self.write_to(Some(g), &text.to_pstr(), "printf")?
-            }
-            b"close" => Sv::bool(h.is_some_and(|h| h.close())),
-            b"getline" => self.read_line(Some(g))?,
-            b"getlines" => {
-                let mut l = Vec::new();
-                self.read_lines(Some(g), &mut l)?;
-                return Ok(Some(Out::List(l)));
-            }
-            b"eof" => Sv::bool(h.is_none_or(|h| h.at_end())),
-            b"opened" => Sv::bool(h.is_some_and(|h| h.is_open())),
-            b"fileno" => h.and_then(|h| h.number()).into(),
-            b"seek" => Sv::bool(h.is_some_and(|h| h.seek(number(0), number(1)))),
-            b"tell" => h.map_or(-1, |h| h.tell()).into(),
-            b"binmode" => {
-                let layers = args.first().map(|l| l.to_text());
-                h.filter(|h| h.is_open()).map_or(Sv::Undef, |h| {
-                    h.binmode(layers.as_deref());
-                    Sv::Int(1)
-                })
-            }
-            b"autoflush" | b"flush" | b"blocking" => Sv::Int(1),
-            _ => return Ok(None),
+    /// The reference to a file handle with which its methods are called: `STDOUT->flush`, `$fh->close`.
+    pub(super) fn handle_object(&mut self, v: &Sv) -> Option<Sv> {
+        let glob = match v {
+            Sv::Str(name) if matches!(&name[..], b"STDIN" | b"STDOUT" | b"STDERR") => objects::handle_of(v),
+            Sv::Str(name) => symtab::find(&self.full_name(name)),
+            Sv::Glob(_) | Sv::Ref(_) => objects::handle_of(v),
+            _ => None,
         };
-        Ok(Some(Out::Scalar(v)))
+        let glob = glob.filter(|g| g.io().is_some() || io::stream(g).is_some())?;
+        Some(if matches!(v, Sv::Ref(_)) { v.clone() } else { glob.reference() })
     }
 
     // ---- information about files ---------------------------------------------------------------------

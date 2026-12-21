@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Integer arithmetic (use integer), and subroutines that replace functions of Perl.
+----
+use integer; my @r = (10 / 3, -10 / 3, 10 % -3, -7 % 3, 2 ** 0.5, 10.5 + 1.7, -7.5, - 7.5, 1 << 63, ~0, ~5, 7.9 * 2, 5.9 == 5 ? 1 : 0); "@r"
+----
+my @v = (0, 1, -1, 7, -7, 2.7, -2.7, 1e10, 9223372036854775807, -9223372036854775807, 18446744073709551615, 1e20); my @r; use integer; foreach my $x (@v) { foreach my $y (@v) { push @r, $x + $y, $x - $y, $x * $y } } "@r"
+----
+my @v = (0, 1, -1, 7, -7, 2.7, -2.7, 1e10, 9223372036854775807, -9223372036854775807, 18446744073709551615, 1e20); my @r; use integer; foreach my $x (@v) { foreach my $y (@v) { push @r, eval { $x / $y } // 'E', eval { $x % $y } // 'E' } } "@r"
+----
+my @v = (0, 1, -1, 7, -7, 2.7, -2.7, 1e10, 9223372036854775807, -9223372036854775807, 18446744073709551615, 1e20, 63, 64, -64); my @r; use integer; foreach my $x (@v) { foreach my $y (@v) { push @r, $x << $y, $x >> $y } } "@r"
+----
+my @v = (0, 1, -1, 7, -7, 2.7, -2.7, 1e10, 9223372036854775807, -9223372036854775807, 18446744073709551615, 1e20); my @r; use integer; foreach my $x (@v) { foreach my $y (@v) { push @r, $x <=> $y, map { $_ ? 1 : 0 } $x < $y, $x > $y, $x <= $y, $x >= $y, $x == $y, $x != $y } } "@r"
+----
+my @v = (0, 1, -1, 7, -7, 2.7, -2.7, 1e10, 9223372036854775807); my @r; use integer; foreach my $x (@v) { foreach my $y (@v) { push @r, $x & $y, $x | $y, $x ^ $y } push @r, -$x, ~$x, abs($x) } "@r"
+----
+use integer; my ($x, $y) = ('12abc', 'x'); my @r = ($x + 1, $x * $y, -$x, -$y, $x / 5); my $u; push @r, $u + 1, 5 - $u, -$u; $x += 2.5; push @r, $x; $x /= 4; $x **= 2; $x <<= 3; $x .= 'a'; @r, $x
+----
+use integer; my $x = 7.9; $x++; my $y = 7.9; $y += 1; my $z = 7.9; $z -= -1.9; my @a = map { $_ / 2 } 1 .. 5; my @r = ($x, $y, $z, "@a", eval { no integer; 7 / 2 }, eval '7 / 2', sqrt(10), 7.5 . ''); "@r"
+----
+use integer; my $x = eval { 5 / 0 }; my $e = $@; my $y = eval { 5 % 0 }; $e . $@
+----
+my @r; sub nr($) { push @r, "f$_[0]"; $_[0] } my @x = (nr(5), nr(6))[nr(1)]; my ($y) = (nr(7), nr(8))[nr(0), nr(1)]; push @r, @x, $y; "@r"
+----
+package Exifx::Repl1; BEGIN { package Exifx::Other1; *Exifx::Repl1::hex = sub { "hex(@_)" }; *Exifx::Repl1::time = sub () { 42 }; *Exifx::Repl1::lc = \&Exifx::Repl1::hex } my @r = (hex('ff'), time + 1, lc 'ABC', CORE::hex('ff'), CORE::lc('ABC')); sub uc { 'mine' } push @r, uc('abc'), &uc('abc'); "@r"
+----
+package Exifx::Repl2; BEGIN { *CORE::GLOBAL::getppid = sub { "replaced(@_)" } } my @r = (getppid, getppid()); no warnings; push @r, CORE::getppid > 0 ? 1 : 0; BEGIN { undef *CORE::GLOBAL::getppid; delete $CORE::GLOBAL::{getppid} } @r
+----
+package Exifx::Repl3; use Time::Piece; my $t = gmtime(0); my @l = gmtime(0); (ref $t, ref gmtime(5), gmtime(1e9)->ymd, scalar(@l), localtime->year > 2000 ? 1 : 0, CORE::gmtime(0) . '')
+----
+package Exifx::Repl4; use File::stat; my $s = stat('/'); (ref $s, $s->nlink > 0 ? 1 : 0, scalar(my @l = CORE::stat('/')))
+----
+use POSIX; my @r; foreach my $c (qw(EINTR WNOHANG INT_MAX DBL_MAX)) { no strict 'refs'; push @r, &{"POSIX::$c"}() } push @r, exists $POSIX::{floor} ? 1 : 0, defined &POSIX::floor ? 1 : 0; "@r"
+----
+eval { POSIX::nosuch() }; my @r = $@; eval { POSIX::isalpha('a') }; push @r, $@; eval { POSIX::atexit() }; push @r, $@; eval { POSIX::strtok() }; push @r, $@; eval { POSIX::getpid(1) }; push @r, $@; eval { POSIX::floor() }; push @r, $@; @r
+----
+package Exifx::Tab; our ($x, @y, %z); sub f1 { 1 } sub f2; package main; my @k = sort grep { !/^BEGIN|^\W/ } keys %Exifx::Tab::; my @r = "@k"; push @r, ref \$Exifx::Tab::{x}, "$Exifx::Tab::{f1}", defined *{$Exifx::Tab::{f1}}{CODE} ? 1 : 0, exists $Exifx::Tab::{nn} ? 1 : 0; delete $Exifx::Tab::{f1}; push @r, scalar(grep { $_ eq 'f1' } keys %Exifx::Tab::); "@r"

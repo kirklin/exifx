@@ -179,3 +179,11 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 
 ### encodings-and-normal-forms
 SEED=7 N=2000 exiftool -config $TOOLS/snippets/encodings.config -ver; echo $?
+
+### modules-of-perl
+export SNIPPETS=$TOOLS/snippets/modules.txt
+exiftool -config $TOOLS/snippets/run.config -ver
+
+### integers-and-functions-with-other-code
+export SNIPPETS=$TOOLS/snippets/integer.txt
+exiftool -config $TOOLS/snippets/run.config -ver

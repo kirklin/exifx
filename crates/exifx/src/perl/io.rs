@@ -662,6 +662,27 @@ impl FileHandle {
         Some(h)
     }
 
+    /// A new file without a name (`open $fh, '+>', undef`). It disappears when it is closed.
+    pub fn temporary() -> Option<Rc<FileHandle>> {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        // (FILE_FLAG_DELETE_ON_CLOSE)
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0400_0000);
+        let create = |n: u32| {
+            let name = std::env::temp_dir().join(format!("PerlIO_{:x}_{n}", std::process::id()));
+            let file = o.open(&name)?;
+            #[cfg(unix)]
+            std::fs::remove_file(name)?;
+            Ok(file)
+        };
+        let is_free = |r: &io::Result<File>| !matches!(r, Err(e) if e.kind() == io::ErrorKind::AlreadyExists);
+        let file = (0..1000).map(create).find(is_free).unwrap_or_else(|| Err(error_from(EBADF)));
+        Some(FileHandle::new(Stream::Reader(BufReader::new(succeeded(file)?))))
+    }
+
     /// A handle for an open file.
     pub fn from_file(f: File, is_input: bool) -> Rc<FileHandle> {
         let h = FileHandle::new(if is_input { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) });

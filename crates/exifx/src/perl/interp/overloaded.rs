@@ -455,7 +455,7 @@ impl Interp<'_> {
             Func::Abs | Func::Int | Func::Sqrt | Func::Log | Func::Exp | Func::Sin | Func::Cos | Func::Atan2
         );
         // (the arguments can only be evaluated once, and then they are constants)
-        if !is_known || args.iter().all(|e| matches!(e, Expr::Const(_))) {
+        if !is_known || args.iter().all(|e| matches!(e, Expr::Const(v) if !v.is_ref())) {
             return Ok(None);
         }
         match args {
@@ -485,7 +485,7 @@ impl Interp<'_> {
             self.uninitialized(e, f.desc(), true)?;
             return self.func(f, &[Expr::Const(Sv::Int(0))]);
         }
-        self.func(f, &[Expr::Const(v)])
+        self.func(f, &[value_of(v, e)])
     }
 
     /// The arguments of `sprintf`, with objects converted to what their conversion in the format needs.

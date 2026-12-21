@@ -486,7 +486,7 @@ impl Parser<'_> {
                 exact = exact.and_then(|n| n.checked_mul(max.into())?.checked_add(d.into()));
             }
             if n.to_num() > f64::from(u32::MAX) {
-                if exact.is_none() {
+                if exact.is_none() && !self.replaces_numbers() {
                     self.warning(format!("Integer overflow in {} number", KINDS[shift / 2]));
                 }
                 let (kind, largest) = match shift {

@@ -14,6 +14,7 @@ our @EXPORT_OK = qw(chdir abs_path fast_abs_path realpath fast_realpath);
 
 XSLoader::load();
 
+*fastcwd = \&getcwd;
 *fastgetcwd = \&cwd;
 *fast_abs_path = *fast_realpath = \&abs_path;
 

@@ -9,7 +9,7 @@ use super::regex::Regex;
 use super::symtab::{Glob, Sigil};
 use super::tr::Tr;
 use super::warnings::{Line, Warnings};
-use super::{PStr, Sv};
+use super::{CodeRef, PStr, Sv};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -717,6 +717,19 @@ pub struct Call {
     pub args: Vec<Expr>,
     /// `&foo;`: call with the arguments of the current subroutine.
     pub same_args: bool,
+}
+
+impl Call {
+    /// The value, if this is the name of a constant.
+    pub fn constant(&self) -> Option<Sv> {
+        match &self.code {
+            Callee::Named(g) if self.args.is_empty() && !self.same_args => match g.own_code()? {
+                CodeRef::Perl(s) => s.constant_value().filter(|l| l.len() == 1)?.pop(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
 }
 
 pub enum MethodName {

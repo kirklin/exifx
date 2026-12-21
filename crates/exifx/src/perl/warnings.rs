@@ -207,6 +207,7 @@ const MESSAGES: &[(&str, u64)] = &[
     ("Prototype mismatch", PROTOTYPE),
     ("substr outside of string", SUBSTR),
     ("Possible unintended interpolation", AMBIGUOUS),
+    ("Ambiguous call resolved as", AMBIGUOUS),
     ("Ambiguous use of", AMBIGUOUS),
     ("is ambiguous", AMBIGUOUS),
     ("Operator or semicolon missing", AMBIGUOUS),

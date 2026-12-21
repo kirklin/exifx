@@ -12,7 +12,7 @@ use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Package, Sigil};
 use crate::perl::warnings::{Line, Warnings};
 use crate::perl::{
-    collect_warnings, destroy, library, objects, undefined, version, ArrayRef, CodeRef, PStr, Sv, Var,
+    collect_warnings, destroy, library, modules, objects, undefined, version, ArrayRef, CodeRef, PStr, Sv, Var,
 };
 use std::rc::Rc;
 
@@ -563,13 +563,17 @@ impl Interp<'_> {
                 return Err(self.die(format!("Can't call method \"{short}\" on an undefined value")));
             }
             None => {
-                if let Some(out) = self.handle_method(&object, &name, &args[1..])? {
-                    return Ok(out);
-                }
-                if object.is_ref() {
+                let handle = self.handle_object(&object);
+                if object.is_ref() && handle.is_none() {
                     return Err(self.die(format!("Can't call method \"{short}\" on unblessed reference")));
                 }
-                let class = object.to_pstr();
+                let class = if handle.is_some() { "IO::File".into() } else { object.to_pstr() };
+                if let Some(handle) = handle {
+                    args[0] = handle.clone();
+                    if let Some(items) = &mut places {
+                        items[0] = (handle, None);
+                    }
+                }
                 if class.is_empty() || !class.iter().all(|&c| c.is_ascii_alphanumeric() || b"_:'".contains(&c)) {
                     let how = if class.is_empty() { "without a package or object reference" } else {
                         return Err(self.die(format!(
@@ -597,7 +601,14 @@ impl Interp<'_> {
             (class, name) = (package, method);
             found
         } else {
-            objects::find_method(&class, &name)
+            let found = objects::find_method(&class, &name);
+            // (this class is loaded when a file handle needs it)
+            if found.is_none() && class == "IO::File" && !modules::is_loaded("IO/File.pm") {
+                self.require(&"IO/File.pm".into())?;
+                objects::find_method(&class, &name)
+            } else {
+                found
+            }
         };
         if let Some(c) = code {
             // (a class method gets the name of the class)

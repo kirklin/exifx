@@ -102,6 +102,10 @@ impl Parser<'_> {
                 return self.unused(&b.2, line);
             }
             Expr::Do(b) | Expr::Eval(b) => return self.check_last(b),
+            Expr::Call(c) => match c.constant() {
+                Some(v) => return self.unused(&Expr::Const(v), line),
+                None => return,
+            },
             e => match without_effect(e) {
                 Some(what) => what.to_string(),
                 None => return,
