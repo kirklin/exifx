@@ -789,6 +789,11 @@ impl<'e> Interp<'e> {
                 Ok(l.len().into())
             }
             Expr::Print(p) => self.print(p),
+            Expr::FileTest(c, e) if matches!(**e, Expr::FileTest(..)) => {
+                // several tests of the same file
+                let r = self.scalar(e)?;
+                if r.truthy() { self.test_last_file(*c) } else { Ok(r) }
+            }
             Expr::FileTest(c, e) => {
                 let v = self.scalar(e)?;
                 if matches!(**e, Expr::FileTest(..)) {

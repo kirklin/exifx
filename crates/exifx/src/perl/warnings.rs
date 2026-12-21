@@ -54,7 +54,9 @@ const SEMICOLON: u32 = 1 << 24;
 const PARENTHESIS: u32 = 1 << 25;
 const OTHER_SYNTAX: u32 = 1 << 26;
 const PROTOTYPE: u32 = 1 << 27;
-const IO: u32 = CLOSED | UNOPENED | OTHER_IO;
+const NEWLINE: u32 = 1 << 28;
+const SYSCALLS: u32 = 1 << 29;
+const IO: u32 = CLOSED | UNOPENED | OTHER_IO | NEWLINE | SYSCALLS;
 const SYNTAX: u32 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
 
 /// Names of categories. (Those with 0 are for warnings that don't exist here.)
@@ -63,12 +65,12 @@ const CATEGORIES: &[(&str, u32)] = &[
     ("all", ALL), ("ambiguous", AMBIGUOUS), ("bareword", 0), ("closed", CLOSED), ("closure", 0), ("debugging", 0),
     ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", 0), ("glob", 0),
     ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
-    ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", 0), ("non_unicode", 0), ("nonchar", 0),
+    ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", NEWLINE), ("non_unicode", 0), ("nonchar", 0),
     ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("parenthesis", PARENTHESIS),
     ("pipe", 0), ("portable", PORTABLE), ("precedence", 0), ("printf", PRINTF), ("prototype", PROTOTYPE), ("qw", 0),
     ("recursion", RECURSION), ("redefine", REDEFINE), ("redundant", REDUNDANT), ("regexp", REGEXP),
     ("reserved", RESERVED), ("semicolon", SEMICOLON), ("severe", 0), ("shadow", SHADOW), ("signal", 0),
-    ("substr", SUBSTR), ("surrogate", 0), ("syntax", SYNTAX), ("syscalls", 0), ("taint", 0), ("threads", 0),
+    ("substr", SUBSTR), ("surrogate", 0), ("syntax", SYNTAX), ("syscalls", SYSCALLS), ("taint", 0), ("threads", 0),
     ("uninitialized", UNINITIALIZED), ("unopened", UNOPENED), ("unpack", UNPACK), ("untie", 0), ("utf8", UTF8),
     ("void", VOID),
 ];
@@ -107,6 +109,10 @@ const MESSAGES: &[(&str, u32)] = &[
     ("in regex; marked by", REGEXP),
     ("in pack", PACK),
     ("in unpack", UNPACK),
+    ("on filename containing newline", NEWLINE),
+    ("Use of -l on filehandle", OTHER_IO),
+    ("lstat() on filehandle", OTHER_IO),
+    ("character in pathname for", SYSCALLS),
     ("may clash with future reserved word", RESERVED),
     ("Semicolon seems to be missing", SEMICOLON),
     ("Parentheses missing around", PARENTHESIS),

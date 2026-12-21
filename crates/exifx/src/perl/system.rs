@@ -2,6 +2,7 @@
 //! Information from the operating system for Perl code: users, groups and access rights.
 
 use super::Sv;
+use std::fs::Metadata;
 use std::path::Path;
 
 /// `getpwuid($uid)` and `getpwnam($name)`: name, password, uid, gid, quota, comment, full name,
@@ -38,9 +39,14 @@ pub enum Access {
     Execute,
 }
 
-/// May the user access a file?
-pub fn may_access(p: &Path, how: Access) -> bool {
-    sys::may_access(p, how)
+/// May the user access a file? Like Perl, this only looks at the mode of the file.
+pub fn may_access(file: &Metadata, how: Access) -> bool {
+    sys::may_access(file, how)
+}
+
+/// Does a file belong to the user?
+pub fn is_owner(file: &Metadata) -> bool {
+    sys::is_owner(file)
 }
 
 /// User and system time of this process in seconds.
@@ -89,7 +95,9 @@ pub fn file_constants() -> [&'static [(&'static str, i32)]; 2] {
 mod sys {
     use super::{Access, Sv, UserKey};
     use std::ffi::{c_char, CStr, CString};
+    use std::fs::Metadata;
     use std::io;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     /// Constants of the C library with their names.
@@ -198,16 +206,47 @@ mod sys {
         }
     }
 
-    pub fn may_access(p: &Path, how: Access) -> bool {
-        use std::os::unix::ffi::OsStrExt;
-        let Ok(name) = CString::new(p.as_os_str().as_bytes()) else { return false };
-        let mode = match how {
-            Access::Read => libc::R_OK,
-            Access::Write => libc::W_OK,
-            Access::Execute => libc::X_OK,
+    pub fn may_access(file: &Metadata, how: Access) -> bool {
+        let bit = match how {
+            Access::Read => 0o4,
+            Access::Write => 0o2,
+            Access::Execute => 0o1,
         };
-        // SAFETY: the name is a valid C string
-        unsafe { libc::access(name.as_ptr(), mode) == 0 }
+        let mode = file.mode();
+        if user_id() == 0 {
+            // (root may do everything, but a program must be executable for somebody)
+            return how != Access::Execute || mode & 0o111 != 0 || file.is_dir();
+        }
+        let shift = if is_owner(file) { 6 } else if is_in_group(file.gid()) { 3 } else { 0 };
+        mode & (bit << shift) != 0
+    }
+
+    pub fn is_owner(file: &Metadata) -> bool {
+        file.uid() == user_id()
+    }
+
+    fn user_id() -> u32 {
+        // SAFETY: this function has no arguments and can't fail
+        unsafe { libc::geteuid() }
+    }
+
+    /// Is the user a member of this group?
+    fn is_in_group(id: u32) -> bool {
+        // SAFETY: this call has no arguments and can't fail
+        let effective = unsafe { libc::getegid() };
+        effective == id || groups().contains(&id)
+    }
+
+    /// All groups of the user.
+    fn groups() -> Vec<libc::gid_t> {
+        // SAFETY: `getgroups` writes at most as many groups as the list can take. (With 0 it only returns how many
+        // there are.)
+        unsafe {
+            let mut list = vec![0; usize::try_from(getgroups(0, std::ptr::null_mut())).unwrap_or(0)];
+            let n = getgroups(list.len() as libc::c_int, list.as_mut_ptr());
+            list.truncate(usize::try_from(n).unwrap_or(0));
+            list
+        }
     }
 
     pub fn times() -> (f64, f64) {
@@ -232,13 +271,10 @@ mod sys {
     }
 
     pub fn identity() -> [Sv; 4] {
-        // SAFETY: these calls can't fail, and `getgroups` writes at most as many groups as the list can take
-        let (user, effective, group, effective_group, groups) = unsafe {
-            let mut list = vec![0; usize::try_from(getgroups(0, std::ptr::null_mut())).unwrap_or(0)];
-            let n = getgroups(list.len() as libc::c_int, list.as_mut_ptr());
-            list.truncate(usize::try_from(n).unwrap_or(0));
-            (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid(), list)
-        };
+        // SAFETY: these calls have no arguments and can't fail
+        let (user, effective, group, effective_group) =
+            unsafe { (libc::getuid(), libc::geteuid(), libc::getgid(), libc::getegid()) };
+        let groups = groups();
         let with_all = |first: libc::gid_t| {
             let all = std::iter::once(first).chain(groups.iter().copied());
             let list: Vec<Sv> = all.map(|g| Sv::Int(g.into())).collect();
@@ -273,6 +309,7 @@ mod sys {
 #[cfg(not(unix))]
 mod sys {
     use super::{Access, Sv, UserKey};
+    use std::fs::Metadata;
     use std::io;
     use std::path::Path;
 
@@ -306,11 +343,12 @@ mod sys {
         None
     }
 
-    pub fn may_access(p: &Path, how: Access) -> bool {
-        match std::fs::metadata(p) {
-            Ok(m) => how != Access::Write || !m.permissions().readonly(),
-            Err(_) => false,
-        }
+    pub fn may_access(file: &Metadata, how: Access) -> bool {
+        how != Access::Write || !file.permissions().readonly()
+    }
+
+    pub fn is_owner(_: &Metadata) -> bool {
+        true
     }
 
     pub fn times() -> (f64, f64) {

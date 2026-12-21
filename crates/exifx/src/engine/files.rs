@@ -161,13 +161,26 @@ pub fn is_windows_device(file: &File) -> bool {
     }
 }
 
-/// Warn about a file name with a NUL character, which ends the name for the system. `op` is the
+/// Warn about a file name with a NUL character, see [`nul_warning`].
+pub fn check_name(name: &[u8], op: &str) {
+    if let Some(msg) = nul_warning(name, op) {
+        warn(msg);
+    }
+}
+
+/// The warning about a file name with a NUL character, which ends the name for the system. `op` is the
 /// name of the test in Perl: "ftis" for `-e`, "ftfile" for `-f`, "ftdir" for `-d`, "ftlink" for `-l`.
 /// (There is no warning if it is the last character.)
-pub fn check_name(name: &[u8], op: &str) {
-    let Some(i) = name.iter().position(|b| *b == 0).filter(|i| i + 1 < name.len()) else { return };
+pub fn nul_warning(name: &[u8], op: &str) -> Option<PStr> {
+    let i = name.iter().position(|b| *b == 0).filter(|i| i + 1 < name.len())?;
     let end = name[i + 1..].split(|b| *b == 0).next().unwrap_or_default();
-    warn(pcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end]);
+    Some(pcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end])
+}
+
+/// The warning about a file that doesn't exist if its name ends with a line break. (Perl assumes that somebody
+/// has forgotten to remove it from a line of text.) `call` is the function of the system: "stat" or "open".
+pub fn line_break_warning(name: &[u8], call: &str) -> Option<PStr> {
+    (name.last() == Some(&b'\n')).then(|| pcat!["Unsuccessful ", call, " on filename containing newline"])
 }
 
 /// Name of a temporary directory for a test. The parts are separated by "/" on Windows, too, as in all names

@@ -904,7 +904,11 @@ pub fn convert_geosync(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
     let sync = new_value_hash(et, "Geosync").unwrap_or_default();
     let is_file = |name: &[u8]| {
         files::check_name(name, "ftfile");
-        files::path(name).is_file()
+        let path = files::path(name);
+        if !path.exists() {
+            files::line_break_warning(name, "stat").into_iter().for_each(warn);
+        }
+        path.is_file()
     };
     let (mut sync_file, mut gps_time, mut img_time) = (None, None, None);
     if let Some(m) = rx!(r"(.*?)\@(.*)").captures(val) {

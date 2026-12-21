@@ -39,7 +39,23 @@ pub fn strip_dash(arg: &[u8]) -> Option<&[u8]> {
 /// missing), or `None` if this is something else.
 fn execute_id(arg: &[u8]) -> Option<Option<PStr>> {
     let (id, rest) = split_digits(strip_prefix_nocase(strip_dash(arg)?, "execute")?);
-    rest.is_empty().then(|| (!id.is_empty()).then(|| id.into()))
+    matches!(rest, b"" | b"\n").then(|| (!id.is_empty()).then(|| id.into()))
+}
+
+/// Options that the script compares with `eq`. The other ones are found with a regular expression.
+const EXACT_OPTIONS: &[&str] = &[
+    "ver", "@", "api", "charset", "dateformat", "decimal", "-composite", "composite", "escapehtml", "eh", "ec",
+    "escapec", "ex", "escapexml", "forceprint", "globaltimeshift", "geotag", "htmlformat", "hex", "long", "latin",
+    "lang", "listitem", "nop", "overwrite_original", "overwrite_original_in_place", "plot", "preserve", "password",
+    "require", "restore_original", "veryshort", "scanforxmp", "srcfile", "stay_open", "table", "use", "userparam",
+    "wm", "writemode", "exclude", "xmlformat", "php",
+];
+
+/// The text of an option without the line break at its end: `$` in a regular expression also matches
+/// before it. (Arguments from a file don't have one, but those of another program may.)
+fn without_line_break(arg: &[u8]) -> &[u8] {
+    let exact = |s: &&[u8]| EXACT_OPTIONS.iter().any(|o| o.as_bytes().eq_ignore_ascii_case(s));
+    arg.strip_suffix(b"\n").filter(|s| !s.is_empty() && !exact(s)).unwrap_or(arg)
 }
 
 /// Does a tag name have the group MWG?
@@ -304,10 +320,11 @@ impl<'a> Parser<'a> {
 
     /// Process an option (without its dash), or a tag.
     fn option(&mut self, arg: PStr) -> Step {
+        let text = without_line_break(&arg);
         // split into name, number, and everything else: "echo", "2", "" or "csv", "", "=file"
-        let dash = usize::from(arg.first() == Some(&b'-'));
-        let n = arg[dash..].iter().position(|&b| !(b.is_ascii_alphabetic() || b == b'_' || b == b'@'));
-        let (name, rest) = arg.split_at(n.map_or(arg.len(), |n| dash + n));
+        let dash = usize::from(text.first() == Some(&b'-'));
+        let n = text[dash..].iter().position(|&b| !(b.is_ascii_alphabetic() || b == b'_' || b == b'@'));
+        let (name, rest) = text.split_at(n.map_or(text.len(), |n| dash + n));
         let (num, rest) = split_digits(rest);
         // the case is significant only for single letters
         let mut name = String::from_utf8_lossy(name).into_owned();
@@ -316,6 +333,8 @@ impl<'a> Parser<'a> {
         }
         let num = std::str::from_utf8(num).unwrap_or("");
         let value = |default: i64| if num.is_empty() { default } else { number(num.as_bytes()) };
+        // values of options in the same argument end with the line
+        let one_line = !rest.contains(&b'\n');
         match (&name[..], num, rest) {
             ("list" | "listw" | "listx", "", b"") => return self.list_tags(&arg, &name),
             ("listf" | "listr" | "listwf" | "listd" | "listgeo", "", b"") | ("listg", _, b"") => {
@@ -331,7 +350,7 @@ impl<'a> Parser<'a> {
                 }
             }
             ("tagsfromfile" | "alltagsfromfile" | "addtagsfromfile", "", _)
-                if rest.is_empty() || rest.starts_with(b"=") =>
+                if rest.is_empty() || (rest.starts_with(b"=") && one_line) =>
             {
                 let file = if rest.is_empty() { self.next_arg() } else { Some(rest[1..].into()) };
                 let Some(file) = file.filter(|f| !f.is_empty()) else {
@@ -367,9 +386,11 @@ impl<'a> Parser<'a> {
                     load_module("XMP"); // for FixUTF8()
                 }
             }
-            ("csv" | "j" | "J" | "json", "", _) if rest.starts_with(b"=") || rest.starts_with(b"+=") => {
+            ("csv" | "j" | "J" | "json", "", _)
+                if (rest.starts_with(b"=") || rest.starts_with(b"+=")) && one_line =>
+            {
                 let db = if name == "csv" { Database::Csv } else { Database::Json };
-                self.import(&arg, db, rest);
+                self.import(&arg, db, &text[..text.len() - rest.len()], rest);
             }
             ("csvdelim", "", b"") => return self.csv_delimiter(),
             ("d" | "dateformat", "", b"") => {
@@ -503,7 +524,9 @@ impl<'a> Parser<'a> {
                 let password = self.next_arg();
                 self.set("Password", password);
             }
-            ("progress", _, _) if rest.is_empty() || rest.starts_with(b":") => self.progress(value(1), rest),
+            ("progress", _, _) if rest.is_empty() || (rest.starts_with(b":") && one_line) => {
+                self.progress(value(1), rest);
+            }
             ("purge", _, b"") => {
                 let flag = value(1).max(1); // (undocumented)
                 self.cmd.purge = Some(flag);
@@ -527,7 +550,7 @@ impl<'a> Parser<'a> {
             ("struct", "", b"") => self.set("Struct", 1),
             ("-struct", "", b"") => self.set("Struct", 0),
             ("t", "", b"") => self.cmd.tab_format = true,
-            ("tab", "", b"") if arg == "tab" => self.cmd.tab_format = true,
+            ("tab", "", b"") if text == b"tab" => self.cmd.tab_format = true,
             ("T" | "table", "", b"") => {
                 self.cmd.tab_format = true;
                 self.cmd.force_print = Some("1".into());
@@ -561,7 +584,7 @@ impl<'a> Parser<'a> {
             }
             ("wm" | "writemode", "", b"") => {
                 let mode = self.required_arg(cat!["Expecting argument for -", arg, " option\n"])?;
-                if !mode.iter().all(|b| b"wcg".contains(&b.to_ascii_lowercase())) {
+                if !rx!(r"^[wcg]*$"; "i").is_match(&mode) {
                     return self.fail(cat!["Invalid argument for -", arg, " option\n"]);
                 }
                 self.set("WriteMode", mode);
@@ -689,11 +712,10 @@ impl<'a> Parser<'a> {
     }
 
     /// `-csv=FILE` and `-json=FILE`
-    fn import(&mut self, arg: &PStr, db: Database, rest: &[u8]) {
+    fn import(&mut self, arg: &PStr, db: Database, name: &[u8], rest: &[u8]) {
         // must process on the second pass so -f and -charset options are available
         if self.pass == 0 {
             if !self.cmd.tags.is_empty() {
-                let name = &arg[..arg.len() - rest.len()];
                 self.cmd.warn(cat!["Tag arguments should come after the -", name, "= option\n"]);
             }
             self.next_pass.push(cat!["-", arg].into());
@@ -1133,6 +1155,7 @@ impl<'a> Parser<'a> {
         }
         let group = self.app.args.front().and_then(|a| {
             let a = strip_dash(a)?;
+            let a = a.strip_suffix(b"\n").unwrap_or(a);
             let i = a.iter().rposition(|&b| b == b':').filter(|&i| i > 0)?;
             let all = a[i + 1..].eq_ignore_ascii_case(b"all") || &a[i + 1..] == b"*";
             all.then(|| PStr::from(&a[..i]))
@@ -1173,7 +1196,8 @@ fn split_assignment(arg: &PStr) -> Option<(PStr, bool)> {
 
 /// Is this a value for the -F option?
 fn is_offset(s: &[u8]) -> bool {
-    rx!(r"^[-+]?\d*$").is_match(s)
+    let digits = s.strip_prefix(b"-").or(s.strip_prefix(b"+")).unwrap_or(s);
+    digits.iter().all(u8::is_ascii_digit)
 }
 
 fn is_tag_name(tag: &[u8]) -> bool {
@@ -1233,6 +1257,7 @@ mod tests {
         assert_eq!(execute_id(b"-execute"), Some(None));
         assert_eq!(execute_id(b"\xe2\x88\x92EXECUTE12"), Some(Some("12".into())));
         assert_eq!(execute_id(b"-execute1x"), None);
+        assert_eq!(execute_id(b"-execute2\n"), Some(Some("2".into())));
         assert_eq!(execute_id(b"execute"), None);
         assert!(is_mwg_tag(b"MWG:Keywords"));
         assert!(is_mwg_tag(b"XMP:1mwg:Keywords"));

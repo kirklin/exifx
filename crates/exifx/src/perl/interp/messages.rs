@@ -120,7 +120,8 @@ impl Interp<'_> {
         if self.line.warnings.are_fatal() {
             return Err(self.die(msg));
         }
-        self.issue_warning([msg, &self.at_line()].concat().into())
+        let line = if msg.ends_with(b"\n") { PStr::EMPTY } else { self.at_line().into() };
+        self.issue_warning([msg, &line[..]].concat().into())
     }
 
     /// Are warnings about undefined values enabled?

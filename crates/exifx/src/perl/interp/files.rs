@@ -2,7 +2,7 @@
 //! Functions for files, directories and processes.
 
 use super::{Interp, Out, Place, Want, R};
-use crate::engine::files::{path, path_bytes, rename};
+use crate::engine::files::{line_break_warning, nul_warning, path, path_bytes, rename};
 use crate::engine::out::without_crlf;
 use crate::perl::ast::*;
 use crate::perl::io::{self, FileHandle};
@@ -12,11 +12,31 @@ use crate::perl::num::to_iv;
 use crate::perl::{glob, modules, objects, PStr, Sv};
 use crate::pcat;
 use std::cell::RefCell;
+use std::io::Read;
 use std::rc::Rc;
+
+/// Number of the error "No such file or directory" (ENOENT).
+const NO_SUCH_FILE: i32 = 2;
+
+/// How much of a file `-T` and `-B` look at.
+const TEXT_SIZE: usize = 512;
 
 thread_local! {
     /// The file handle that `print` uses by default (`select`).
     static SELECTED: RefCell<Option<Rc<Glob>>> = const { RefCell::new(None) };
+
+    /// The file of the last test or `stat`, which has the name `_` in Perl.
+    static LAST_FILE: RefCell<TestedFile> = RefCell::default();
+}
+
+/// What is known about a file.
+#[derive(Clone, Default)]
+struct TestedFile {
+    name: PStr,
+    /// (missing if the file doesn't exist)
+    metadata: Option<std::fs::Metadata>,
+    /// This is about a symbolic link itself.
+    of_link: bool,
 }
 
 fn selected() -> Rc<Glob> {
@@ -71,7 +91,7 @@ impl Interp<'_> {
         if let Err(e) = &r {
             io::set_error(e);
         }
-        Sv::bool(r.is_ok())
+        Sv::Int(r.is_ok().into())
     }
 
     /// Built-in functions for files and processes in scalar context.
@@ -179,7 +199,7 @@ impl Interp<'_> {
                 if ok {
                     g.set_io(h);
                 }
-                Sv::bool(ok)
+                if ok { Sv::Int(1) } else { Sv::Undef }
             }
             Func::Readdir => {
                 let h = self.handle_arg(args.first())?;
@@ -212,7 +232,7 @@ impl Interp<'_> {
             },
             Func::Unlink => {
                 let names = self.names_or_topic(args)?;
-                Self::count(names, |n| std::fs::remove_file(path(n)))
+                Self::count(self.valid_names(names, op)?, |n| std::fs::remove_file(path(n)))
             }
             Func::Mkdir => {
                 let name = self.string_arg(args.first().unwrap_or(&Expr::Topic), op, true)?;
@@ -263,7 +283,8 @@ impl Interp<'_> {
             Func::Chmod => {
                 let mut values = self.values(args)?.into_iter();
                 let mode = to_iv(&values.next().unwrap_or_default()) as u32;
-                Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_mode(n, mode))
+                let names = values.map(|v| objects::text(&v)).collect();
+                Self::count(self.valid_names(names, op)?, |n| set_mode(n, mode))
             }
             Func::Chown => {
                 let mut values = self.values(args)?.into_iter();
@@ -277,7 +298,8 @@ impl Interp<'_> {
                 let mut values = self.values(args)?.into_iter();
                 let mut time = || values.next().and_then(Sv::defined).map(|v| v.to_num());
                 let (atime, mtime) = (time(), time());
-                Self::count(values.map(|v| objects::text(&v)).collect(), |n| set_times(n, atime, mtime))
+                let names = values.map(|v| objects::text(&v)).collect();
+                Self::count(self.valid_names(names, op)?, |n| set_times(n, atime, mtime))
             }
             Func::Truncate => {
                 let v = self.scalar(&args[0])?;
@@ -286,7 +308,8 @@ impl Interp<'_> {
                     return Ok(Self::succeeded(h.set_len(len)));
                 }
                 let file = std::fs::OpenOptions::new().write(true).open(path(&objects::text(&v)));
-                Self::succeeded(file.and_then(|f| f.set_len(len)))
+                let done = Self::succeeded(file.and_then(|f| f.set_len(len)));
+                if done.truthy() { done } else { Sv::Undef }
             }
             Func::Umask => {
                 let new = args.first().map(|e| self.scalar(e)).transpose()?.and_then(Sv::defined);
@@ -512,9 +535,10 @@ impl Interp<'_> {
             return Err(self.die("Not enough arguments for open"));
         }
         let mode;
+        let mut text = PStr::EMPTY;
         if rest.len() == 1 {
             // the mode is part of the name
-            let text = objects::text(&rest[0]);
+            text = objects::text(&rest[0]);
             let (m, name) = split_mode(&text);
             mode = m.to_string();
             rest = vec![Sv::from(name)];
@@ -538,8 +562,15 @@ impl Interp<'_> {
         ) {
             return Err(self.die(format!("Unknown open() mode '{mode}'")));
         }
+        if is_file_mode(&base) && !matches!(rest[0], Sv::Ref(_)) && !self.is_valid_name(&objects::text(&rest[0]), "open")? {
+            return Ok(Sv::Undef);
+        }
         let h = FileHandle::open(&mode, &rest);
         let ok = h.is_some();
+        // (there is no warning if the mode is an argument of its own)
+        if let Some(msg) = line_break_warning(&text, "open").filter(|_| !ok && base == "<") {
+            self.warn(msg)?;
+        }
         if !ok && matches!(&base[..], "|-" | "-|") {
             self.warn_no_program(&rest)?;
         }
@@ -688,14 +719,91 @@ impl Interp<'_> {
 
     // ---- information about files ---------------------------------------------------------------------
 
+    /// Information about the file with this name. `op` is the name of the operator for warnings.
+    fn metadata(&mut self, name: &[u8], op: &str) -> R<Option<std::fs::Metadata>> {
+        if !self.is_valid_name(name, op)? {
+            return Ok(None);
+        }
+        let r = if is_link_test(op) { std::fs::symlink_metadata(path(name)) } else { std::fs::metadata(path(name)) };
+        if let Err(e) = &r {
+            let call = match op {
+                "ftlink" => "lstat",
+                "fttext" | "ftbinary" => "open",
+                _ => "stat",
+            };
+            if let Some(msg) = line_break_warning(name, call) {
+                self.warn(msg)?;
+            }
+            io::set_error(e);
+        }
+        Ok(r.ok())
+    }
+
+    /// Information about an open file.
+    fn metadata_of_handle(&mut self, g: &Glob, op: &str, call: &str) -> R<Option<std::fs::Metadata>> {
+        if op == "ftlink" {
+            self.warn(format!("Use of -l on filehandle {}", handle_name(g)))?;
+            return Ok(None);
+        }
+        if op == "lstat" {
+            self.warn(format!("lstat() on filehandle {}", handle_name(g)))?;
+        }
+        let stream = io::stream(g);
+        if let Some(h) = stream.as_ref().filter(|h| h.is_open()) {
+            return Ok(h.metadata());
+        }
+        let state = if stream.is_some() { "closed" } else { "unopened" };
+        self.warn(format!("{call} on {state} filehandle {}", handle_name(g)))?;
+        Ok(None)
+    }
+
+    /// Warn about a file name with a NUL character. No file is used then.
+    fn is_valid_name(&mut self, name: &[u8], op: &str) -> R<bool> {
+        let Some(msg) = nul_warning(name, op) else { return Ok(true) };
+        self.warn(msg)?;
+        io::set_errno(NO_SUCH_FILE);
+        Ok(false)
+    }
+
+    /// Remove the names with a NUL character from a list of files, with a warning for each.
+    fn valid_names(&mut self, names: Vec<PStr>, op: &str) -> R<Vec<PStr>> {
+        let mut valid = Vec::with_capacity(names.len());
+        for name in names {
+            if self.is_valid_name(&name, op)? {
+                valid.push(name);
+            }
+        }
+        Ok(valid)
+    }
+
     /// `-e $file` and the like
     pub(super) fn file_test(&mut self, test: u8, v: &Sv) -> R<Sv> {
         if test == b't' {
-            let stream = objects::handle_of(v).and_then(|g| io::stream(&g));
-            return Ok(Sv::bool(stream.is_some_and(|h| h.is_terminal())));
+            let stream = self.handle(v).and_then(|g| io::stream(&g)).filter(|h| h.is_open());
+            return Ok(stream.map_or(Sv::Undef, |h| Sv::bool(h.is_terminal())));
         }
-        let Tested { name, meta, .. } = tested_file(v, test == b'l');
-        let Some(m) = meta else { return Ok(Sv::Undef) };
+        self.find_file(v, test_name(test), &format!("-{}", char::from(test)))?;
+        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
+        match handle.and_then(|g| io::stream(&g)) {
+            Some(h) if matches!(test, b'T' | b'B') && h.is_open() => {
+                // (this uses what would be read next)
+                let pos = h.tell();
+                let data = h.read(TEXT_SIZE).unwrap_or_default();
+                h.seek(pos, 0);
+                Ok(Sv::bool(data.is_empty() || is_text(&data) == (test == b'T')))
+            }
+            _ => self.test_last_file(test),
+        }
+    }
+
+    /// `-e _`: another test of the last file
+    pub(super) fn test_last_file(&mut self, test: u8) -> R<Sv> {
+        let file = LAST_FILE.with_borrow(Clone::clone);
+        if test == b'l' && !file.of_link {
+            return Err(self.die("The stat preceding -l _ wasn't an lstat"));
+        }
+        let name = path(&file.name);
+        let Some(m) = file.metadata else { return Ok(Sv::Undef) };
         let age = |t: std::io::Result<std::time::SystemTime>| {
             let then = t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
             let start = symtab::glob(b"main::^T").get().to_num();
@@ -708,19 +816,24 @@ impl Interp<'_> {
             b'l' => Sv::bool(m.file_type().is_symlink()),
             b's' => if m.len() > 0 { m.len().into() } else { Sv::bool(false) },
             b'z' => Sv::bool(m.len() == 0),
-            b'r' | b'R' => Sv::bool(system::may_access(&name, Access::Read)),
-            b'w' | b'W' => Sv::bool(system::may_access(&name, Access::Write)),
-            b'x' | b'X' => Sv::bool(system::may_access(&name, Access::Execute)),
+            b'r' | b'R' => Sv::bool(system::may_access(&m, Access::Read)),
+            b'w' | b'W' => Sv::bool(system::may_access(&m, Access::Write)),
+            b'x' | b'X' => Sv::bool(system::may_access(&m, Access::Execute)),
             b'M' => age(m.modified()),
             b'A' => age(m.accessed()),
             b'C' => {
                 let (_, _, ctime) = crate::engine::files::file_times(&m);
                 Sv::Num((symtab::glob(b"main::^T").get().to_num() - ctime) / 86400.0)
             }
+            b'T' | b'B' if m.is_dir() => Sv::bool(test == b'B'),
             b'T' | b'B' => {
-                let data = std::fs::read(&name).unwrap_or_default();
-                let text = is_text(&data[..data.len().min(512)]);
-                Sv::bool(data.is_empty() || text == (test == b'T'))
+                let mut data = Vec::new();
+                let file = std::fs::File::open(&name).and_then(|f| f.take(TEXT_SIZE as u64).read_to_end(&mut data));
+                if let Err(e) = file {
+                    io::set_error(&e);
+                    return Ok(Sv::Undef);
+                }
+                Sv::bool(data.is_empty() || is_text(&data) == (test == b'T'))
             }
             #[cfg(unix)]
             _ => {
@@ -735,21 +848,39 @@ impl Interp<'_> {
                     b'g' => m.mode() & 0o2000 != 0,
                     b'k' => m.mode() & 0o1000 != 0,
                     // -o and -O: the file belongs to the user
-                    _ => std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()).is_some_and(|h| h.uid() == m.uid()),
+                    _ => system::is_owner(&m),
                 })
             }
             #[cfg(not(unix))]
-            _ => Sv::bool(false),
+            _ => Sv::bool(matches!(test, b'o' | b'O') && system::is_owner(&m)),
         })
+    }
+
+    /// Get information about a file, which is a name or a handle, for the tests. `op` is the name of the
+    /// operator in warnings about the name, and `call` in those about the handle. The handle `_` stands for the
+    /// last file.
+    fn find_file(&mut self, v: &Sv, op: &str, call: &str) -> R<()> {
+        let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
+        if handle.as_ref().is_some_and(|g| handle_name(g) == "_") {
+            return Ok(());
+        }
+        let name = objects::text(v);
+        let metadata = match handle {
+            Some(g) => self.metadata_of_handle(&g, op, call)?,
+            None => self.metadata(&name, op)?,
+        };
+        LAST_FILE.set(TestedFile { name, metadata, of_link: is_link_test(op) });
+        Ok(())
     }
 
     fn stat(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
         let v = self.scalar(args.first().unwrap_or(&Expr::Topic))?;
-        let tested = tested_file(&v, f == Func::Lstat);
-        if f == Func::Lstat && !tested.is_link && matches!(&v, Sv::Glob(g) if g.name.ends_with(b"::_")) {
+        let is_last = matches!(&v, Sv::Glob(g) if handle_name(g) == "_");
+        if f == Func::Lstat && is_last && !LAST_FILE.with_borrow(|l| l.of_link) {
             return Err(self.die("The stat preceding lstat() wasn't an lstat"));
         }
-        let Some(m) = tested.meta else { return Ok(()) };
+        self.find_file(&v, f.desc(), &format!("{}()", f.desc()))?;
+        let Some(m) = LAST_FILE.with_borrow(|l| l.metadata.clone()) else { return Ok(()) };
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -805,6 +936,11 @@ impl Interp<'_> {
             self.hash_set(&inc, name.clone(), Sv::Str(name));
             return Ok(Sv::Int(1));
         }
+        if !self.is_valid_name(&name, "require")? {
+            let nul = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+            let (start, end) = (&name[..nul], name[nul..].strip_prefix(b"\0").unwrap_or_default());
+            return Err(self.die(pcat!["Can't locate ", start, "\\0", end, ":   ", io::errno().to_pstr()]));
+        }
         let Some((file, src)) = find_file(&name) else {
             return Err(Box::new(super::Ctl::Die(modules::not_found(&name.to_text(), self.at_line()).into())));
         };
@@ -838,9 +974,10 @@ impl Interp<'_> {
         if modules::is_known(&name.to_text()) {
             return Ok(Out::Scalar(Sv::Int(1)));
         }
-        let Some((file, src)) = find_file(&name) else {
-            io::set_errno(2);
-            return Ok(none());
+        let file = if self.is_valid_name(&name, "do")? { find_file(&name) } else { None };
+        let Some((file, src)) = file else {
+            io::set_errno(NO_SUCH_FILE);
+            return Ok(Out::Scalar(Sv::Undef));
         };
         let err = symtab::eval_error();
         let mark = self.saved.len();
@@ -882,6 +1019,48 @@ fn find_file(name: &PStr) -> Option<(PStr, PStr)> {
     })
 }
 
+/// The name of a test like `-e` in the warnings of Perl.
+fn test_name(test: u8) -> &'static str {
+    match test {
+        b'e' => "ftis",
+        b'f' => "ftfile",
+        b'd' => "ftdir",
+        b'l' => "ftlink",
+        b's' => "ftsize",
+        b'z' => "ftzero",
+        b'M' => "ftmtime",
+        b'A' => "ftatime",
+        b'C' => "ftctime",
+        b'r' => "fteread",
+        b'w' => "ftewrite",
+        b'x' => "fteexec",
+        b'R' => "ftrread",
+        b'W' => "ftrwrite",
+        b'X' => "ftrexec",
+        b'o' => "fteowned",
+        b'O' => "ftrowned",
+        b'S' => "ftsock",
+        b'c' => "ftchr",
+        b'b' => "ftblk",
+        b'p' => "ftpipe",
+        b'u' => "ftsuid",
+        b'g' => "ftsgid",
+        b'k' => "ftsvtx",
+        b'T' => "fttext",
+        _ => "ftbinary",
+    }
+}
+
+/// Does the operator use a symbolic link itself, and not the file that it points to?
+fn is_link_test(op: &str) -> bool {
+    matches!(op, "ftlink" | "lstat")
+}
+
+/// Is this the mode of a file (and not of a program or another handle)?
+fn is_file_mode(mode: &str) -> bool {
+    !mode.contains(['|', '&'])
+}
+
 /// The mode at the start (or end) of the name of a file for `open` with two arguments.
 fn split_mode(text: &[u8]) -> (&'static str, &[u8]) {
     let text = text.trim_ascii();
@@ -897,37 +1076,6 @@ fn split_mode(text: &[u8]) -> (&'static str, &[u8]) {
         }
     }
     ("<", text)
-}
-
-/// A file that was tested, and what the system said about it.
-#[derive(Clone, Default)]
-struct Tested {
-    name: std::path::PathBuf,
-    meta: Option<std::fs::Metadata>,
-    /// Does the information belong to a link instead of the file it refers to?
-    is_link: bool,
-}
-
-thread_local! {
-    /// The last file that was tested, which has the name `_`.
-    static LAST_TESTED: RefCell<Tested> = RefCell::default();
-}
-
-/// Get information about a file, which is given by its name or a handle.
-fn tested_file(v: &Sv, is_link: bool) -> Tested {
-    let handle = if matches!(v, Sv::Glob(_) | Sv::Ref(_)) { objects::handle_of(v) } else { None };
-    if handle.as_ref().is_some_and(|g| g.name.ends_with(b"::_")) {
-        return LAST_TESTED.with_borrow(Clone::clone);
-    }
-    let name = path(&objects::text(v));
-    let meta = match handle {
-        Some(g) => io::stream(&g).and_then(|h| h.metadata()),
-        None if is_link => std::fs::symlink_metadata(&name).inspect_err(io::set_error).ok(),
-        None => std::fs::metadata(&name).inspect_err(io::set_error).ok(),
-    };
-    let t = Tested { name, meta, is_link };
-    LAST_TESTED.set(t.clone());
-    t
 }
 
 /// Create a directory with these access rights.
@@ -973,17 +1121,39 @@ fn set_times(name: &PStr, atime: Option<f64>, mtime: Option<f64>) -> std::io::Re
 
 /// Does data look like text (`-T`)?
 fn is_text(data: &[u8]) -> bool {
+    if !data.is_ascii() && is_utf8(data) {
+        return true;
+    }
     if data.contains(&0) {
         return false;
     }
-    let data = match std::str::from_utf8(data) {
-        Ok(_) => return true,
-        // (a character may be cut off at the end)
-        Err(e) if e.error_len().is_none() => return true,
-        Err(_) => data,
-    };
-    let odd = data.iter().filter(|&&c| c >= 0x80 || c < 0x20 && !b"\n\r\t\x08\x0c\x1b".contains(&c)).count();
-    odd * 3 <= data.len()
+    let is_odd = |c: u8| !(b' '..=b'~').contains(&c) && !b"\n\r\t\x08\x0c\x1b".contains(&c);
+    data.iter().filter(|c| is_odd(**c)).count() * 3 <= data.len()
+}
+
+/// Is this text in the UTF-8 of Perl, which also has surrogates and characters above U+10FFFF? The last
+/// character may be cut off.
+fn is_utf8(mut data: &[u8]) -> bool {
+    while let Some((&first, rest)) = data.split_first() {
+        // (the first byte tells the length, and the smallest second byte shows that no shorter form exists)
+        let (len, min) = match first {
+            0..=0x7f => (0, 0),
+            0xc2..=0xdf => (1, 0x80),
+            0xe0..=0xef => (2, if first == 0xe0 { 0xa0 } else { 0x80 }),
+            0xf0..=0xf7 => (3, if first == 0xf0 { 0x90 } else { 0x80 }),
+            0xf8..=0xfb => (4, if first == 0xf8 { 0x88 } else { 0x80 }),
+            0xfc..=0xfd => (5, if first == 0xfc { 0x84 } else { 0x80 }),
+            0xfe => (6, 0x82),
+            0xff => (12, 0x80),
+            _ => return false,
+        };
+        let (more, rest) = rest.split_at(len.min(rest.len()));
+        if more.first().is_some_and(|b| *b < min) || more.iter().any(|b| b & 0xc0 != 0x80) {
+            return false;
+        }
+        data = rest;
+    }
+    true
 }
 
 #[cfg(test)]

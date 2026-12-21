@@ -168,15 +168,23 @@ pub(crate) fn copy_number(key: &[u8]) -> Option<i64> {
 }
 
 /// Split a tag argument at the last colon that is followed by a name
-/// (`/^(.*):(.+)/`): "EXIF:IFD0:Make" gives "EXIF:IFD0" and "Make".
+/// (`/^(.*):(.+)/`): "EXIF:IFD0:Make" gives "EXIF:IFD0" and "Make". Only the first line is used.
 pub(crate) fn split_group(tag: &[u8]) -> Option<(&[u8], &[u8])> {
+    let tag = tag.split(|&b| b == b'\n').next()?;
     let i = (0..tag.len().saturating_sub(1)).rev().find(|&i| tag[i] == b':')?;
     Some((&tag[..i], &tag[i + 1..]))
 }
 
-/// `/^(\*|all)$/i`
+/// `/^(\*|all)$/i` ("$" also matches before a newline at the end)
 pub(crate) fn is_all(name: &[u8]) -> bool {
+    let name = name.strip_suffix(b"\n").unwrap_or(name);
     name == b"*" || name.eq_ignore_ascii_case(b"all")
+}
+
+/// `s/#$//`: the name of a tag that is requested without its print conversion.
+fn strip_hash(tag: &[u8]) -> Option<PStr> {
+    let name = |s: &[u8], end: &[u8]| PStr::from([s, end].concat());
+    tag.strip_suffix(b"#").map(|s| name(s, b"")).or_else(|| tag.strip_suffix(b"#\n").map(|s| name(s, b"\n")))
 }
 
 /// `/^[-\w]+$/` ("$" also matches before a newline at the end)
@@ -1195,9 +1203,9 @@ impl ExifTool {
             // (where the groups are looked up and priorities are found)
             let other = if g8.is_some() { alt.clone() } else { None };
             let mut by_value = false;
-            if let Some(t) = tag.strip_suffix(b"#") {
+            if let Some(t) = strip_hash(&tag) {
                 by_value = self.options.print_conv.truthy();
-                tag = t.into();
+                tag = t;
             }
             let has_group = group.is_some() || all_groups;
             let mut wild = false;
