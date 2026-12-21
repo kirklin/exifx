@@ -1326,3 +1326,25 @@ fn lang_description(lang: Node, info: &TagRef) -> Option<PStr> {
     let desc = text(lang.lookup(base)?)?;
     Some([&desc[..], b" (", &code, b")"].concat().into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_requested_tags() {
+        let split = |s: &'static str| split_group(s.as_bytes()).map(|(g, t)| [g, t].map(String::from_utf8_lossy));
+        assert_eq!(split("EXIF:IFD0:Make").unwrap(), ["EXIF:IFD0", "Make"]);
+        assert_eq!(split("EXIF:Make:").unwrap(), ["EXIF", "Make:"]);
+        assert_eq!(split(":Make").unwrap(), ["", "Make"]);
+        assert_eq!(split("EXIF:Make\n\n").unwrap(), ["EXIF", "Make"]);
+        assert!(split("Make").is_none() && split("EXIF:").is_none() && split("\nEXIF:Make").is_none());
+
+        assert!([&b"all"[..], b"ALL\n", b"*", b"*\n"].iter().all(|n| is_all(n)));
+        assert!(![&b"all\n\n"[..], b"**", b"", b"\n"].iter().any(|n| is_all(n)));
+
+        assert_eq!(strip_hash(b"Make#"), Some("Make".into()));
+        assert_eq!(strip_hash(b"Make##\n"), Some("Make#\n".into()));
+        assert_eq!(strip_hash(b"Make"), None);
+    }
+}

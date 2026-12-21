@@ -238,3 +238,33 @@ done
 for c in FOO FOO=x FOO=Latin2 exif= exif=foo ExifTool=Latin2 EXIF=Latin2 =; do
   exiftool -s3 -charset $c -make $IMAGES/Canon.jpg; echo "$c $?"
 done
+
+### options-with-line-break
+# (most options may end with a line break, but not those that are compared exactly)
+cp $IMAGES/Canon.jpg a.jpg
+nl='
+'
+for o in -a -A --a -duplicates -args -b -binary --b -csv -D -decimal -e -composite --composite -E -eh -escapehtml -ec -ex -ee -ee2 -f \
+    -forceprint -F -F1 -F-1 -fast -fast2 -g -g1 -G -G0:1 -groupnames1 -h -htmlformat -H -hex -j -json -k -l -long -L -latin -m -n --n \
+    -progress -progress:x -progress2:x -php -q -r -r. -recurse -s -s2 -S -veryshort -scanforxmp -sort --sort -struct --struct -t -tab -T \
+    -table -u -U -unknown -unknown2 -v0 -v2 -X -xmlformat -z -zip -list_dir -preserve -P -nop -plot -delete_original -delete_original! \
+    -restore_original -overwrite_original -make -make# --make -?ake -exif:make --exif:make -exif:all --exif:all -all --all -*:all -ifd0:all#; do
+    printf '== %s\n' "$o"
+    { exiftool "$o$nl" -model -iso -make a.jpg < /dev/null; echo $?; } | grep -a -v 'File *\(Inode *Change\|Access\|Modif[a-z]*\) *Date'
+done
+
+### options-with-line-break-and-value
+cp $IMAGES/Canon.jpg a.jpg
+nl='
+'
+for o in -ver -listr -listwf -listg0 -lists -execute; do printf '== %s\n' "$o"; exiftool "$o$nl"; echo $?; done
+exiftool "-list$nl" "-xmp-dc:all$nl"; exiftool "-listw$nl" "-xmp-dc:all$nl"; exiftool "-listx$nl" "-xmp-dc:all$nl" -s; echo $?
+for o in '-c %d' '-ext jpg' '--ext jpg' '-ext+ txt' '-i x' '-if 1' '-if2 1' '-p $make' '-p- $make' '-sep ;' '-w txt' '-W %t.txt' '-wext txt' \
+    '-x make' '-exclude make' '-echo hi' '-echo3 hi' '-efile e.txt' '-efile2 e.txt' '-diff a.jpg' '-file1 a.jpg' '-fileorder make' '-d %Y' \
+    '-dateformat %Y' '-csvdelim ;' '-o b.jpg' '-tagsfromfile a.jpg' '-config x' '-lang de' '-charset latin' '-api struct' '-userparam a=1' \
+    '-srcfile a.jpg' '-listitem 0' '-require 13' '-password x' '-wm w' '-use mwg' '-geotag x' '-@ x' '-globaltimeshift 1'; do
+    printf '== %s\n' "$o"
+    { exiftool "${o%% *}$nl" "${o#* }" -make -model a.jpg; echo $?; } | grep -a -v 'File *\(Inode *Change\|Access\|Modif[a-z]*\) *Date'
+done
+for o in "-csv=x" "-json=x" "-j+=x" "-tagsfromfile=a.jpg"; do printf '== %s\n' "$o"; exiftool "$o$nl" a.jpg -make 2>&1 | grep -v 'full path'; exiftool "$o${nl}y" a.jpg -make; done
+exiftool -wm "w$nl" -make=x a.jpg; exiftool -geosync="1$nl" a.jpg; exiftool -make a.jpg "-execute$nl" -model a.jpg "-execute12$nl" -ver

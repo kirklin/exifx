@@ -45,6 +45,23 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 export SNIPPETS=$TOOLS/snippets/library.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 
+### file-tests
+mkdir dir; echo text > f.txt; echo 'more text' > f2.txt; ln -s f.txt link; : > empty; printf 'a\0\001\002\377' > bin
+echo ro > ro.txt; chmod 444 ro.txt; echo wo > wo.txt; chmod 222 wo.txt; echo 1 > prog; chmod 755 prog
+# text and other data
+n=10
+for t in 'a\0bcdefgh' 'abc\001' 'ab\001' 'a\001\001\001' '\303\251\303\251\001\002' 'caf\351' '\351\350\352' 'abc\033[1m' \
+    'a\013bb' '\013\013\013' '\b\b\b' '\177\177\177' '\200\201\202' '\223abc\224' 'a\205' '\342\202' 'abc\342\202' '\355\240\200' \
+    '\364\220\200\200' '\300\200' '\340\200\200' '\370\210\200\200\200' '\376\200' '\377\200' '\032' 'abc\032' '\f\f\f' '\a\a\a' \
+    '\240\240' '\303\251\0\0\0'; do
+    printf "$t" > t$n.bin; n=$((n+1))
+done
+awk 'BEGIN { for (i = 0; i < 510; i++) printf "x"; printf "\342\202\254" }' > t$n.bin
+awk 'BEGIN { for (i = 0; i < 512; i++) printf "x"; printf "\001\001\001" }' > t$((n+1)).bin
+awk 'BEGIN { for (i = 0; i < 512; i++) printf "\001"; for (i = 0; i < 2000; i++) printf "x" }' > t$((n+2)).bin
+export SNIPPETS=$TOOLS/snippets/filetests.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
 ### files
 awk -v RS='----\n' '{ printf "%s", $0 > sprintf("%03d.config", NR) }' $TOOLS/snippets/files.txt
 for c in *.config; do echo "== $c"; exiftool -config $c -ver; done

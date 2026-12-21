@@ -1275,6 +1275,16 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks() {
+        assert_eq!(without_line_break(b"g1\n"), b"g1");
+        assert_eq!(without_line_break(b"csv=x\n\n"), b"csv=x\n");
+        // these are compared exactly
+        for option in ["ver\n", "Composite\n", "\n", "g1"] {
+            assert_eq!(without_line_break(option.as_bytes()), option.as_bytes());
+        }
+    }
+
+    #[test]
     fn assignments() {
         let split = |s: &str| split_assignment(&s.into()).map(|(v, f)| (v.to_text().into_owned(), f));
         assert_eq!(split("Title=a b"), Some(("a b".into(), false)));

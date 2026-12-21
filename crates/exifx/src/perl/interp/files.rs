@@ -1160,6 +1160,23 @@ fn is_utf8(mut data: &[u8]) -> bool {
 mod tests {
     use super::*;
 
+    /// Results of `-T` in Perl.
+    #[test]
+    fn text_files() {
+        let text: [&[u8]; 8] = [
+            b"abc\x01", b"ab\x01", b"caf\xe9", b"\xc3\xa9\x01\x02\0", b"\xed\xa0\x80", b"\xf4\x90\x80\x80", b"abc\x1a", b"\x08\x0c",
+        ];
+        let binary: [&[u8]; 8] = [
+            b"a\0bcdefgh", b"a\x01\x01", b"\xe9\xe8\xea", b"\x0b", b"\x7f", b"a\x85", b"\xc0\x80", b"\xe0\x80\x80",
+        ];
+        for data in text {
+            assert!(is_text(data), "{data:?}");
+        }
+        for data in binary {
+            assert!(!is_text(data), "{data:?}");
+        }
+    }
+
     #[test]
     fn modes() {
         assert_eq!(split_mode(b" >> a b "), (">>", &b"a b"[..]));

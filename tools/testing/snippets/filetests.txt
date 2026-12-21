@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Tests of files (-e, -f ...), stat, and functions that change files, with unusual names and with handles.
+# The files are made by the case in tests/conformance/cases/perl_code.sh.
+----
+-e "none\n"
+----
+-f "none\n\n"
+----
+-l "none\n"
+----
+-T "none\n"
+----
+-B "none\n"
+----
+[-d "none\n ", -e "no\nne", -e ""]
+----
+-e "."
+----
+my $n = "none\n"; my @a = (-s $n, -M $n, -z $n, -r $n, -w $n, -x $n); scalar @a
+----
+[stat("none\n")]
+----
+[lstat("none\n")]
+----
+no warnings; -e "none\n"
+----
+no warnings 'newline'; [-e "none\n", -e undef]
+----
+open(F, "none\n")
+----
+open(F, "<none\n")
+----
+open(F, '<', "none\n")
+----
+open(F, "> none/x\n")
+----
+open(F, "none \n ")
+----
+opendir(D, "none\n")
+----
+unlink "none\n"
+----
+-e "a\0b\n"
+----
+[-f "a\0b", -d "a\0b", -l "a\0b", -s "a\0b", -z "a\0b"]
+----
+[-M "a\0b", -A "a\0b", -C "a\0b", -r "a\0b", -w "a\0b", -x "a\0b"]
+----
+[-R "a\0b", -W "a\0b", -X "a\0b", -o "a\0b", -O "a\0b", -S "a\0b"]
+----
+[-c "a\0b", -b "a\0b", -p "a\0b", -u "a\0b", -g "a\0b", -k "a\0b", -T "a\0b", -B "a\0b"]
+----
+[stat("a\0b\0c")]
+----
+lstat("a\0b")
+----
+[open(F, "a\0b"), $! + 0]
+----
+open(F, '<', "a\0b\n")
+----
+open(F, '>', "a\0b")
+----
+opendir(D, "a\0b")
+----
+unlink "a\0b", "c\0d"
+----
+chmod 0644, "a\0b"
+----
+utime 1, 1, "a\0b"
+----
+-e ".\0"
+----
+[-d ".\0", scalar(stat ".\0")]
+----
+$! = 0; my $r = -e "a\0b"; $! + 0
+----
+no warnings 'syscalls'; -e "a\0b"
+----
+rename "a\0b", "c"
+----
+rmdir "a\0b"
+----
+readlink "a\0b"
+----
+-e -f "none\n"
+----
+$_ = "none\n"; -e
+----
+my $x = (-e "none\n") ? 1 : 0; $x
+----
+require "a\0b"
+----
+do "a\0b"
+----
+do "none\n"
+----
+-t "none\n"
+----
+use warnings FATAL => 'all'; -e "none\n"
+----
+use warnings FATAL => 'all'; open(F, "none\n")
+----
+-e _
+----
+-e ".\n" or -d _
+----
+[-f ".", -d _, -e _]
+----
+[-f "f.txt", -d _, -e _, -s _, -z _, -r _, -w _, -x _, -o _, -O _]
+----
+-e "f.txt" and not -d _
+----
+-d "dir" && -x _ && -l _
+----
+[-l "link", -l _, -f _, -e "link", -f _]
+----
+-e "link"; -l _
+----
+lstat("link"); [-l _, -s _, -d _, scalar(@{[stat _]})]
+----
+stat("f.txt"); [-l _]
+----
+-f -r "f.txt"
+----
+-s -f -e "f.txt"
+----
+-d -e "f.txt"
+----
+-e -d "none"
+----
+-l -e "link"
+----
+-e -l "link"
+----
+-e "none"; [-e _, -f _, scalar(stat _)]
+----
+[-r "ro.txt", -w "ro.txt", -x "ro.txt", -w _, -R _, -W _]
+----
+[-r "wo.txt", -w _, -x _]
+----
+[-x "prog", -X "prog", -x "dir", -w "dir"]
+----
+[-e "", -f "", -d ""]
+----
+-e "none" || -e "f.txt" || -d _
+----
+open(F, '<', "f.txt"); [-e F, -s F, -f F, -d F, -r F, -w F, -s _]
+----
+open(my $f, '<', "ro.txt"); [-e $f, -r $f, -w $f, -x $f, (stat $f)[7], (stat _)[7]]
+----
+close F; -e F
+----
+[-e NOFILE, -s NOFILE]
+----
+[map { -e } qw(f.txt none dir)]
+----
+[map { -d } '.', "f.txt"]
+----
+[grep { -f } qw(f.txt none dir link)]
+----
+my @s = stat "f.txt"; my @t = stat _; "@s" eq "@t"
+----
+my @s = lstat "link"; [scalar(@s), $s[7], (stat "link")[7]]
+----
+(stat "none")[7]
+----
+[mkdir("new"), mkdir("new"), -d "new", rmdir("new"), rmdir("new"), -d "new"]
+----
+[rename("none", "x"), rename("f2.txt", "f3.txt"), -e "f3.txt", rename("f3.txt", "f2.txt")]
+----
+[link("f.txt", "hard"), (stat "f.txt")[3], unlink("hard"), (stat "f.txt")[3]]
+----
+[symlink("f.txt", "soft"), readlink("soft"), unlink("soft"), readlink("f.txt")]
+----
+[chdir("dir"), -e "../f.txt", chdir(".."), chdir("none"), chdir("f.txt")]
+----
+[opendir(D, "dir"), closedir(D), opendir(D, "none"), $! + 0]
+----
+[truncate("none", 1), truncate("f2.txt", 2), -s "f2.txt"]
+----
+[chmod(0600, "none", "f2.txt"), sprintf("%o", (stat "f2.txt")[2])]
+----
+[utime(1e9, 1e9 + 1, "f2.txt", "none"), (stat "f2.txt")[8, 9]]
+----
+[-M "none", -A "none", -C "none"]
+----
+utime(1e9, 1e9, "f2.txt"); $^T = 1e9 + 86400; [-M "f2.txt", -A _]
+----
+[-T "f.txt", -B "f.txt", -T "bin", -B "bin", -T "empty", -B "empty", -T "dir", -B "dir"]
+----
+-T "f.txt" and -B _
+----
+open(C, '<', "f.txt"); close C; [-e C, -s C, -T C, -B C, -t C]
+----
+open(C, '<', "f.txt"); close C; [scalar(stat C), scalar(lstat C)]
+----
+[-l NO, -M NO, -t NO, scalar(stat NO)]
+----
+open(my $f, '<', "f.txt"); close $f; [-e $f, scalar(stat $f)]
+----
+open(F, '<', "f.txt"); [-l F, scalar(lstat F), -e _]
+----
+open(F, '<', "f.txt"); my $l = <F>; [-T F, -B F, tell F]
+----
+open(F, '<', "bin"); [-T F, -B F, tell F, -e *F, -e \*F]
+----
+no warnings 'closed'; open(C, '<', "f.txt"); close C; -e C
+----
+no warnings 'unopened'; -e NO
+----
+no warnings 'io'; [-e NO, -l NO, -e "none\n", -e "a\0b"]
+----
+[map { -T $_ ? 1 : 0 } glob "t*.bin"]
+----
+[map { -B $_ ? 1 : 0 } glob "t*.bin"]
+----
+map { open F, '<', $_; -T F ? 1 : 0 } glob "t*.bin"
