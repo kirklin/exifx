@@ -283,6 +283,7 @@ impl Command {
         if next_code(&fmt, 0, b"lun", NUMBER_CODES).is_none() {
             return fmt;
         }
+        let ok_id = ok_file.and_then(super::files::file_id);
         let mut last_file = None;
         for copy in 0.. {
             let name = self.numbered_name(&fmt, copy);
@@ -298,8 +299,11 @@ impl Command {
                 if name == *ok_file {
                     return name;
                 }
+                // (absolute paths take much longer, and thousands of names may be in use)
+                let id = ok_id.and_then(|_| super::files::file_id(&name));
+                let is_other = id.is_some() && id != ok_id;
                 let full = |name: &PStr| abs_path(name, &Sv::Int(1));
-                if full(&name).is_some_and(|p| full(ok_file) == Some(p)) {
+                if !is_other && full(&name).is_some_and(|p| full(ok_file) == Some(p)) {
                     return ok_file.clone();
                 }
             }

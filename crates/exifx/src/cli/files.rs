@@ -370,12 +370,28 @@ pub fn output_exists(file: &PStr) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;
-        let Ok(link) = path(file).symlink_metadata() else { return false };
-        !path(file).metadata().unwrap_or(link).file_type().is_fifo()
+        let Ok(m) = path(file).symlink_metadata() else { return false };
+        let m = if m.is_symlink() { path(file).metadata().unwrap_or(m) } else { m };
+        !m.file_type().is_fifo()
     }
     #[cfg(not(unix))]
     {
         path(file).symlink_metadata().is_ok()
+    }
+}
+
+/// Numbers that are the same for two names of the same file, and different for other files. `None` if the file
+/// doesn't exist, or if the system doesn't have such numbers.
+pub fn file_id(file: &PStr) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        path(file).metadata().ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
     }
 }
 
