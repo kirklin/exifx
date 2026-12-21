@@ -656,7 +656,7 @@ impl Interp<'_> {
         match e {
             Expr::Const(v) => Some(v.clone()),
             Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic => self.scalar(e).ok(),
-            Expr::Unary(UnOp::Neg, x) if matches!(**x, Expr::Const(_)) => self.scalar(e).ok(),
+            Expr::Unary(UnOp::Neg | UnOp::IntNeg, x) if matches!(**x, Expr::Const(_)) => self.scalar(e).ok(),
             _ => None,
         }
     }
@@ -703,7 +703,7 @@ pub(super) fn match_operands<'e>(target: Option<&'e Expr>, p: &'e Pattern) -> Ve
 fn constant(e: &Expr) -> Option<Sv> {
     match e {
         Expr::Const(v) => Some(v.clone()),
-        Expr::Unary(UnOp::Neg, x) => match &**x {
+        Expr::Unary(UnOp::Neg | UnOp::IntNeg, x) => match &**x {
             Expr::Const(v) => Some(num::neg(v)),
             _ => None,
         },

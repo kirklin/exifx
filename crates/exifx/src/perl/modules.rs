@@ -52,8 +52,10 @@ mod posix_math;
 mod posix_system;
 mod pragmas;
 mod scalar_util;
+mod storable;
 mod symbols;
 mod system;
+mod time_piece;
 
 
 /// The functions of all modules.
@@ -67,8 +69,10 @@ pub static TABLES: &[&[SubDef]] = &[
     posix::SUBS,
     pragmas::SUBS,
     scalar_util::SUBS,
+    storable::SUBS,
     symbols::SUBS,
     system::SUBS,
+    time_piece::SUBS,
     file_names::FILE_BASENAME,
     file_names::FILE_SPEC,
     time::SUBS,
@@ -97,6 +101,7 @@ const NATIVE: &[(&str, &[&str])] = &[
     ("Storable", &["Storable"]),
     ("Sys::Hostname", &["Sys::Hostname"]),
     ("Time::HiRes", &["Time::HiRes"]),
+    ("Time::Piece", &["Time::Piece"]),
 ];
 
 /// Modules whose functions written in Rust exist even before they are loaded.

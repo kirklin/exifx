@@ -58,7 +58,6 @@ library! {
         };
         if want == Want::List { result::list(texts) } else { result::value(Sv::join("", &texts)) }
     };
-    "Storable::dclone" Val |_, a| arg(a, 0).deep_clone();
     "Sys::Hostname::ghname" ("") |_, _, _| result::value(hostname());
 }
 

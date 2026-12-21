@@ -76,6 +76,7 @@ impl BinOp {
             StrGt => "gt",
             StrLe => "le",
             StrGe => "ge",
+            Int(_) => self.base().symbol(),
             StrCmp => "cmp",
             Xor => "xor",
         }

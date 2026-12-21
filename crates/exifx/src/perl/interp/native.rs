@@ -148,7 +148,7 @@ impl Interp<'_> {
 
     /// An argument as binary data.
     pub(in crate::perl) fn pv_bytes(&mut self, v: &Sv) -> R<PStr> {
-        self.pv(v)
+        self.pv(v)?.downgraded().ok_or_else(|| self.error("Wide character in subroutine entry"))
     }
 
     /// An argument that is a file handle.
@@ -161,9 +161,9 @@ impl Interp<'_> {
         !self.silent && self.line.warnings.allow_name(category)
     }
 
-    /// A warning with the position of the call.
-    pub(in crate::perl) fn warning(&mut self, message: &str) -> R<()> {
-        self.warn(message)
+    /// A warning with the position of the call. (See [`Interp::warns_about`] for those that can be disabled.)
+    pub(in crate::perl) fn warning(&mut self, message: impl AsRef<[u8]>) -> R<()> {
+        self.issue_warning([message.as_ref(), &self.at_line()].concat().into())
     }
 
     /// The code of a reference to a subroutine, or an error.

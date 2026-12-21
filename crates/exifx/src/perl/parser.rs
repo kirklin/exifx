@@ -256,6 +256,8 @@ pub struct Parser<'a> {
     in_replacement: bool,
     /// The current string contains a subscript or a block.
     has_brackets: bool,
+    /// The next word follows after `CORE::`, so it is the built-in function.
+    is_core: bool,
     evals: bool,
     run_early: Option<&'a mut RunEarly<'a>>,
     /// Words without a meaning, and the lines of their statements (0 if it isn't complete).
@@ -306,6 +308,7 @@ impl<'a> Source<'a> {
             within: strings::Within::Code,
             in_replacement: false,
             has_brackets: false,
+            is_core: false,
             evals: false,
             run_early: self.run_early,
             barewords: Vec::new(),

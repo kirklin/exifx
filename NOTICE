@@ -15,6 +15,63 @@ is also the license of exifx. See LICENSE.
 ExifTool credits many people and sources for the information in its tag tables. These
 credits are at the end of each module in the ExifTool distribution.
 
+The files in crates/exifx/data/perl are modules of the library of Perl 5.34, without their documentation. Perl is
+Copyright 1987-2021 Larry Wall and others. The modules are free software under the same terms as Perl itself: the GNU
+General Public License, either version 1 or (at your option) any later version, or the Artistic License. exifx uses
+them under the terms of version 3 of the GNU General Public License. The parts of these modules that are written in C
+in Perl are ported to Rust in crates/exifx/src/perl/modules. Their authors:
+
+  Aaron Sherman, Charles Bailey (File::Copy)
+  Alexandr Ciornii, Hal Pomeranz, Joerk Behrends (Text::ParseWords)
+  Anno Siegel, Jerry Hedden (Hash::Util::FieldHash)
+  Artur Bergman, Jerry D. Hedden (threads::shared, Thread::Queue, Thread::Semaphore)
+  Audrey Tang (Locale::Maketext::Simple)
+  Brandon L. Black (mro)
+  Chad Granum, Michael G. Schwern, chromatic, Mark Fowler, Fergal Daly, Eryq (Test::*, Test2::*)
+  Chip Salzenberg, Gregor N. Purdy (Env)
+  Christian Hansen, David Golden (HTTP::Tiny)
+  D. Wegscheid, R. Schertler, Jarkko Hietaniemi, Gisle Aas, Andrew Main (Time::HiRes)
+  Damian Conway, Adam Kennedy, Steve Hay (Text::Balanced, NEXT)
+  Daniel S. Lewart, Jarkko Hietaniemi, Raphael Manfredi, Andrew Main (Math::Complex, Math::Trig)
+  David Golden, Chris Williams, Graham Ollis (Perl::OSType)
+  David Muir Sharnoff, Aristotle Pagaltzis, Tim Pierce, Google, Inc. (Text::Wrap, Text::Tabs)
+  David Sundstrom, Greg Bacon (Sys::Hostname)
+  Dean Roehrich, Jim Miner, Damian Conway (Class::Struct)
+  Gisle Aas, Neil Winton (Digest, Digest::MD5, MIME::Base64, MIME::QuotedPrint)
+  Graham Barr (List::Util, Scalar::Util, IO, IO::*), Tuomas J. Lukka, Matthijs van Duin, cPanel Inc., Paul Evans
+      (List::Util, Scalar::Util, Sub::Util, Socket, IO::Socket::IP)
+  Graham Barr, Nick Ing-Simmons (FindBin)
+  Graham Barr, Dave Rolsky, Tom Christiansen (Time::Local)
+  Gurusamy Sarathy (Data::Dumper, DB), Yuval Kogman, Ed Avis, Karen Etheridge, Florian Ragwitz (Tie::RefHash)
+  Ilya Zakharevich (overload, if, autouse, Tie::Memoize, Dumpvalue)
+  Jarkko Hietaniemi, Tim Bunce (Benchmark, I18N::Langinfo, I18N::Collate)
+  Johan Vromans (Getopt::Long)
+  Jonathan Stowe (Term::Cap)
+  Jos Boumans, Chris Williams (IPC::Cmd, Module::Load, Module::Load::Conditional, Module::Loaded, Params::Check)
+  Larry Wall, Andrew Main (Carp)
+  Leon Timmermans (experimental)
+  Makamaka Hannyaharamitu, Marc Lehmann (JSON::PP)
+  Mark Jason Dominus (Memoize, Memoize::Expire, Tie::File)
+  Mark Shelor (Digest::SHA)
+  Matt Sergeant, Jarkko Hietaniemi, Tobias Brox, Balázs Szabó (Time::Piece, Time::Seconds)
+  Matt S Trout, David Golden, Karen Etheridge (Module::Metadata)
+  Max Maischein, Rafaël Garcia-Suarez, Bart Lateur, Anno Siegel, Michael Schwern (parent)
+  Michael G. Schwern, Nick Ing-Simmons, Jeffrey Friedl, Yves Orton (Hash::Util)
+  Nathan Torkington, Greg Bacon, Gurusamy Sarathy (File::Glob)
+  Nicholas Clark (deprecate)
+  Nick Ing-Simmons, Chip Salzenberg (File::Compare, Tie::Array, PerlIO)
+  Raphael Manfredi, cPanel Inc., Reini Urban (Storable)
+  Russ Allbery, Zenin, Kurt Starsinic (Term::ANSIColor)
+  Sean M. Burke (I18N::LangTags, Locale::Maketext)
+  Steffen Mueller (AutoLoader, SelfLoader)
+  Tels, Mark Biggar, Ilya Zakharevich, Florian Ragwitz, Peter John Acklam (Math::Big*, bigint, bignum, bigrat)
+  Tim Bunce, Charles Bailey, David Landgren, Richard Elberger, James Keenan (File::Path)
+  Tim Jenness and the UK Particle Physics and Astronomy Research Council (File::Temp)
+  Tom Christiansen (File::stat, Time::localtime, Time::gmtime, Time::tm, User::*, Net::*)
+  Tom Phoenix, Casey West (constant)
+  Wayne Thompson (Term::Complete)
+  The Perl 5 Porters (all other modules)
+
 The geolocation database is made from data of GeoNames (https://www.geonames.org/),
 which is available under the Creative Commons Attribution 4.0 License.
 

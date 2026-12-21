@@ -102,10 +102,11 @@ impl Interp<'_> {
                 }
             }
             Expr::ListSlice(b) => {
-                let mut l = Vec::new();
-                self.list(&b.0, &mut l)?;
+                // (the indices are evaluated first)
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
+                let mut l = Vec::new();
+                self.list(&b.0, &mut l)?;
                 // (a slice of an empty list is empty)
                 if !l.is_empty() {
                     for i in &index {
@@ -345,10 +346,10 @@ impl Interp<'_> {
                 out.extend(order.into_iter().filter_map(|i| items.get(i).cloned()));
             }
             Expr::ListSlice(b) => {
-                let mut items = Vec::new();
-                self.aliases(&b.0, &mut items)?;
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
+                let mut items = Vec::new();
+                self.aliases(&b.0, &mut items)?;
                 for i in index.iter().filter(|_| !items.is_empty()) {
                     let i = self.index_of(i)?;
                     let i = if i < 0 { i + items.len() as i64 } else { i };

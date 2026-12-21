@@ -87,6 +87,8 @@ const FATAL: u64 = 1 << 62;
 const PLAIN_OBJECTS: u64 = 1 << 61;
 /// The bit of `$^H` for this.
 const NO_OVERLOADING: u32 = 0x0100_0000;
+/// `use integer`: operators work with integers here.
+const INTEGER: u64 = 1 << 60;
 
 pub const UNINITIALIZED: u64 = 1;
 pub const NUMERIC: u64 = 1 << 1;
@@ -291,6 +293,7 @@ impl Warnings {
             None => 0,
         };
         let bits = if pragmas.hints & NO_OVERLOADING != 0 { bits | PLAIN_OBJECTS } else { bits };
+        let bits = if pragmas.hints & 1 != 0 { bits | INTEGER } else { bits };
         let state = PRAGMAS.with_borrow_mut(|all| {
             let i = all.iter().position(|p| *p == pragmas).unwrap_or_else(|| {
                 all.push(pragmas);
@@ -355,6 +358,11 @@ impl Warnings {
     pub fn allow_name(self, name: &str) -> bool {
         let Some((i, (_, bit))) = CATEGORIES.iter().enumerate().find(|(_, c)| c.0 == name) else { return false };
         if *bit != 0 { self.allow(*bit) } else { self.pragmas().mask.is_some_and(|mask| is_set(&mask, i, 0)) }
+    }
+
+    /// `use integer`
+    pub fn uses_integer(self) -> bool {
+        self.bits & INTEGER != 0
     }
 
     /// Have objects the operators of their classes here?

@@ -47,7 +47,10 @@ crate::subs! { "Image::ExifTool::Canon" =>
 ```
 
 Functions that only configuration files call can stay in Perl: those of ExifTool are in
-`perl/library.pl`, those of Perl's own modules in `perl/modules.pl`. `perl/undefined.rs` lists
+`perl/library.pl`. The modules that come with Perl are in `crates/exifx/data/perl`: this is their
+original source, copied by `tools/perl_modules.pl`. Only the functions that are written in C in
+Perl are in Rust, in `perl/modules`. (A few modules have an own version, in `perl/lib`.)
+`perl/undefined.rs` lists
 what the conversion functions do if a configuration file calls them with an undefined value.
 
 The arguments of functions called from expressions are those of the Perl call, so

@@ -219,9 +219,52 @@ impl Interp<'_> {
         Ok((text(x)?, text(y)?))
     }
 
+    /// An operator under `use integer`.
+    fn apply_to_integers(&mut self, op: IntOp, x: &Sv, y: &Sv, (a, b): (&Expr, &Expr), strict: bool) -> R<Sv> {
+        let is_text = matches!(op, IntOp::And | IntOp::Or | IntOp::Xor) && !is_number(x) && !is_number(y);
+        let op = BinOp::Int(op);
+        let base = op.base();
+        if is_text {
+            return self.apply_to_values(base, x, y, a, b, strict);
+        }
+        if !is_number(y) {
+            self.check_operand(y, b, op.desc(), &[a, b])?;
+        }
+        let y = if matches!(base, BinOp::Shl | BinOp::Shr) { num::shift_count(y) } else { num::to_iv(y) };
+        if y == 0 && base == BinOp::Div {
+            return Err(self.die("Illegal division by zero"));
+        }
+        if !is_number(x) && (strict || x.is_defined()) {
+            self.check_operand(x, a, op.desc(), &[a, b])?;
+        }
+        let x = num::to_iv(x);
+        // (numbers of bits outside of this range shift everything out)
+        let shift = |bits: i64| match bits {
+            0..=63 => x << bits,
+            -63..0 => x >> -bits,
+            64.. => 0,
+            _ => x >> 63,
+        };
+        Ok(Sv::Int(match base {
+            BinOp::Add => x.wrapping_add(y),
+            BinOp::Sub => x.wrapping_sub(y),
+            BinOp::Mul => x.wrapping_mul(y),
+            BinOp::Div => x.wrapping_div(y),
+            BinOp::Mod if y == 0 => return Err(self.die("Illegal modulus zero")),
+            BinOp::Mod => x.wrapping_rem(y),
+            BinOp::Shl => shift(y),
+            BinOp::Shr => shift(y.saturating_neg()),
+            BinOp::BitAnd | BinOp::NumAnd => x & y,
+            BinOp::BitOr | BinOp::NumOr => x | y,
+            BinOp::BitXor | BinOp::NumXor => x ^ y,
+            op => return Ok(compare_result(op, Some(x.cmp(&y)))),
+        }))
+    }
+
     fn apply_to_values(&mut self, op: BinOp, x: &Sv, y: &Sv, a: &Expr, b: &Expr, strict: bool) -> R<Sv> {
         use BinOp::*;
         match op {
+            Int(op) => return self.apply_to_integers(op, x, y, (a, b), strict),
             StrEq | StrNe | StrLt | StrGt | StrLe | StrGe | StrCmp => {
                 if let (Sv::Str(x), Sv::Str(y)) = (x, y) {
                     return Ok(compare_result(op, Some(x.cmp(y))));
@@ -368,8 +411,8 @@ impl Interp<'_> {
         if overload::may_have(&v) {
             let name = match op {
                 UnOp::Not => "!",
-                UnOp::Neg => "neg",
-                UnOp::BitNot | UnOp::NumNot => "~",
+                UnOp::Neg | UnOp::IntNeg => "neg",
+                UnOp::BitNot | UnOp::NumNot | UnOp::IntBitNot | UnOp::IntNumNot => "~",
                 UnOp::TextNot => "~.",
             };
             if let Some(result) = self.overloaded_unary(name, &v)? {
@@ -379,14 +422,19 @@ impl Interp<'_> {
         }
         match op {
             UnOp::Not => return Ok(Sv::bool(!v.truthy())),
-            UnOp::Neg => match &v {
+            UnOp::Neg | UnOp::IntNeg => match &v {
                 // (a sign or letter at the start is treated as a string)
                 Sv::Str(s) if s.first().is_some_and(|c| c.is_ascii_alphabetic() || b"_-+".contains(c)) => {
                     return Ok(self.negated_text(s));
                 }
-                v => self.check_number(v, e, "negation (-)")?,
+                v => self.check_number(v, e, op.desc())?,
             },
-            UnOp::BitNot => {
+            UnOp::IntBitNot if is_number(&v) => return Ok(Sv::Int(!num::to_iv(&v))),
+            UnOp::IntNumNot => {
+                self.check_number(&v, e, op.desc())?;
+                return Ok(Sv::Int(!num::to_iv(&v)));
+            }
+            UnOp::BitNot | UnOp::IntBitNot => {
                 if v.is_undef() {
                     self.uninitialized(e, op.desc(), true)?;
                 }
@@ -403,13 +451,17 @@ impl Interp<'_> {
                 return Ok(num::bitnot(&Sv::Str(self.narrow(&s, op.desc())?)));
             }
         }
-        if let (UnOp::BitNot, Sv::Str(s)) = (op, &v) {
+        if let (UnOp::BitNot | UnOp::IntBitNot, Sv::Str(s)) = (op, &v) {
             if s.is_utf8() {
                 let bytes = self.narrow(s, "1's complement (~)")?;
                 return Ok(num::bitnot(&Sv::Str(bytes)));
             }
         }
-        Ok(if op == UnOp::Neg { num::neg(&v) } else { num::bitnot(&v) })
+        Ok(match op {
+            UnOp::Neg => num::neg(&v),
+            UnOp::IntNeg => Sv::Int(num::to_iv(&v).wrapping_neg()),
+            _ => num::bitnot(&v),
+        })
     }
 
     /// `|`, `&` and `^` with strings: they work on bytes. The result is in UTF-8 if one of the operands is.
@@ -752,7 +804,7 @@ impl Interp<'_> {
 
 /// Does `op=` warn about an undefined variable? (Some operators treat it as empty or zero.)
 fn is_strict(op: BinOp) -> bool {
-    !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Concat | BinOp::BitOr | BinOp::BitXor)
+    !matches!(op.base(), BinOp::Add | BinOp::Sub | BinOp::Concat | BinOp::BitOr | BinOp::BitXor)
 }
 
 fn bit_char(op: BinOp) -> u8 {

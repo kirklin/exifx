@@ -137,7 +137,7 @@ fn encode_qp(text: &[u8], eol: &[u8], is_binary: bool) -> Vec<u8> {
         }
         pos += 1;
     }
-    if !out.is_empty() && !eol.is_empty() && out.last() != Some(&b'\n') {
+    if column > 0 && !eol.is_empty() {
         out.push(b'=');
         out.extend_from_slice(eol);
     }

@@ -157,7 +157,7 @@ pub(super) fn last_change(items: &[Expr]) -> usize {
 fn is_calculation(e: &Expr) -> bool {
     match e {
         Expr::Binary(op, b) => op.is_numeric() || is_calculation(&b.0) || is_calculation(&b.1),
-        Expr::Unary(op, x) => matches!(op, UnOp::Neg) || is_calculation(x),
+        Expr::Unary(op, x) => matches!(op, UnOp::Neg | UnOp::IntNeg) || is_calculation(x),
         Expr::Func(f, l) => matches!(f, Func::Int | Func::Abs) || l.iter().any(is_calculation),
         Expr::Interp(l) | Expr::Concat(l) | Expr::Logic(_, l) => l.iter().any(is_calculation),
         Expr::Cond(b) => is_calculation(&b.0) || is_calculation(&b.1) || is_calculation(&b.2),

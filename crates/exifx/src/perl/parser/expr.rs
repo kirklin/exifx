@@ -321,12 +321,12 @@ impl Parser<'_> {
             if next_level != level {
                 break;
             }
-            if [op, next].iter().any(|o| matches!(o, BinOp::NumCmp | BinOp::StrCmp)) {
+            if [op, next].iter().any(|o| matches!(o.base(), BinOp::NumCmp | BinOp::StrCmp)) {
                 return Err(self.syntax_error());
             }
             self.mark();
             self.pos += len;
-            rest.push((next, self.binary(level + 1)?));
+            rest.push((self.typed(next), self.binary(level + 1)?));
         }
         if rest.len() == 1 {
             let right = rest.remove(0).1;
@@ -390,6 +390,7 @@ impl Parser<'_> {
                 Op::Bin(b) => {
                     let right = self.binary(level + 1)?;
                     self.check_precedence(b, &left, &right);
+                    let b = self.typed(b);
                     if matches!(level, prec::LESS | prec::EQUAL) {
                         self.comparison(b, left, right, level)?
                     } else {
@@ -437,6 +438,7 @@ impl Parser<'_> {
                 }
                 Op::Update(b) => {
                     let right = self.assign_expr()?;
+                    let b = self.typed(b);
                     let left = scalar(left);
                     self.check_lvalue(&left, b.desc())?;
                     Expr::Update(b, Box::new((left, scalar(right))))
@@ -459,6 +461,11 @@ impl Parser<'_> {
             };
         }
         Ok(left)
+    }
+
+    /// The operator under the pragmas that are in effect here.
+    fn typed(&self, op: BinOp) -> BinOp {
+        if self.warnings.uses_integer() { op.to_integer() } else { op }
     }
 
     fn make_binary(&mut self, op: BinOp, left: Expr, right: Expr) -> Expr {
@@ -697,6 +704,7 @@ impl Parser<'_> {
                     _ => UnOp::NumNot,
                 };
                 self.pos += if op == UnOp::TextNot { 2 } else { 1 };
+                let op = if self.warnings.uses_integer() { op.to_integer() } else { op };
                 let e = self.binary(prec::UNARY)?;
                 Ok(Expr::Unary(op, Box::new(self.in_scalar(e))))
             }
@@ -810,6 +818,7 @@ impl Parser<'_> {
         let e = self.binary(prec::UNARY)?;
         Ok(match self.in_scalar(e) {
             Expr::Const(v @ (Sv::Int(_) | Sv::Num(_))) => Expr::Const(num::neg(&v)),
+            e if self.warnings.uses_integer() => Expr::Unary(UnOp::IntNeg, Box::new(e)),
             e => Expr::Unary(UnOp::Neg, Box::new(e)),
         })
     }
@@ -1570,16 +1579,22 @@ impl Parser<'_> {
                 self.pos += 2;
                 if self.rest().starts_with(b"GLOBAL::") {
                     self.pos += 8;
+                } else {
+                    self.is_core = true;
                 }
                 return self.word_term();
             }
             self.pos = full_end;
             return self.name(normal_name(&self.src[start..full_end]));
         }
+        if !std::mem::take(&mut self.is_core) && !IRREPLACEABLE.contains(&&word[..]) {
+            if let Some(name) = symtab::replacement(&self.package, &word) {
+                return self.replaced_function(&name);
+            }
+        }
         if let Some(e) = self.keyword(&word)? {
             return Ok(e);
         }
-        // (subroutines can't replace built-in functions)
         let is_hidden = |f: &Func| match f {
             Func::DoFile | Func::Stringify | Func::Backtick => true,
             Func::Fc => !self.features.has(Feature::Fc),
@@ -2148,7 +2163,7 @@ impl Parser<'_> {
         // a variable followed by the start of another operand
         if c == b'$' && is_word_start(self.peek_at(1)) {
             let end = name_end(&self.src, self.pos + 1, true);
-            if self.is_operand_after(end) {
+            if self.is_operand_after(end) || self.next_char(end) == b'(' {
                 let name = normal_name(&self.src[self.pos + 1..end]);
                 self.pos = end;
                 return Ok(Some(self.scalar(&name)));
@@ -2348,6 +2363,19 @@ impl Parser<'_> {
         if args.len() < 2 {
             args.push(Expr::Topic);
         }
+    }
+
+    /// A call of the subroutine that takes the place of a built-in function: the position is after its name.
+    fn replaced_function(&mut self, name: &PStr) -> Result<Expr> {
+        self.note_line();
+        let code = Callee::Named(symtab::glob(name));
+        if self.next_char(self.pos) == b'(' {
+            let args = self.paren_arguments()?;
+            let args = self.apply_prototype(&code, args, true);
+            return Ok(self.call_expr(code, args, false));
+        }
+        self.skip();
+        self.call_without_parens(code)
     }
 
     /// A name that isn't a keyword: a subroutine, a class or a string.
@@ -2715,11 +2743,18 @@ fn returns_list(f: Func) -> bool {
 }
 
 /// Is this a comparison of numbers without parentheses? (Perl replaces those of constants.)
+/// Built-in functions that a subroutine with this name can't replace.
+const IRREPLACEABLE: &[&[u8]] = &[
+    b"chomp", b"chop", b"defined", b"delete", b"each", b"eval", b"exists", b"goto", b"grep", b"last", b"local", b"map",
+    b"my", b"next", b"our", b"pos", b"print", b"printf", b"prototype", b"redo", b"return", b"say", b"scalar", b"sort",
+    b"split", b"state", b"study", b"sub", b"tie", b"tied", b"undef", b"untie",
+];
+
 fn is_comparison(e: &Expr) -> bool {
     use BinOp::{NumCmp, NumEq, NumGe, NumGt, NumLe, NumLt, NumNe};
     let Expr::Binary(op, b) = e else { return false };
     let is_constant = matches!(**b, (Expr::Const(_), Expr::Const(_)));
-    matches!(op, NumLt | NumGt | NumLe | NumGe | NumEq | NumNe | NumCmp) && !is_constant
+    matches!(op.base(), NumLt | NumGt | NumLe | NumGe | NumEq | NumNe | NumCmp) && !is_constant
 }
 
 /// Does an expression have the same single value in list and scalar context?

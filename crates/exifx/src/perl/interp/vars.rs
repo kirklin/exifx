@@ -880,8 +880,11 @@ impl Interp<'_> {
                 Sv::Ref(c) if !matches!(&*c.borrow(), Sv::Glob(_)) => g.declare(Sigil::Scalar),
                 Sv::Array(_) => g.declare(Sigil::Array),
                 Sv::Hash(_) | Sv::Table(_) => g.declare(Sigil::Hash),
-                Sv::Code(_) => {}
-                _ => [Sigil::Scalar, Sigil::Array, Sigil::Hash].into_iter().for_each(|s| g.declare(s)),
+                Sv::Code(_) => g.import_sub(),
+                _ => {
+                    [Sigil::Scalar, Sigil::Array, Sigil::Hash].into_iter().for_each(|s| g.declare(s));
+                    g.import_sub();
+                }
             }
         }
         match v {

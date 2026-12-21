@@ -7,6 +7,7 @@
 use super::eval::PerlSub;
 use super::io::FileHandle;
 use super::var::Var;
+use super::ast::Func;
 use super::{destroy, library, modules, objects, overload, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
@@ -72,6 +73,25 @@ impl PageLayout {
 
 /// Bit in [`Glob::declared`] for names that were used by `our`.
 const MENTIONED: u8 = 8;
+/// Same, for a subroutine that comes from another package. It can replace a built-in function.
+const IMPORTED_SUB: u8 = 16;
+
+thread_local! {
+    /// Has a package got a subroutine with the name of a built-in function?
+    static REPLACES_FUNCTIONS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The name of the subroutine that is called instead of a built-in function: another package has given it to this one
+/// (`use Time::Piece` does this for `localtime`), or it is in the package `CORE::GLOBAL`.
+pub fn replacement(package: &str, function: &[u8]) -> Option<PStr> {
+    if !REPLACES_FUNCTIONS.get() {
+        return None;
+    }
+    let is_import = |g: &Rc<Glob>| g.declared.get() & IMPORTED_SUB != 0 && g.is_sub_declared();
+    let own = find(&[package.as_bytes(), b"::", function].concat()).filter(is_import);
+    let global = || find(&[&b"CORE::GLOBAL::"[..], function].concat()).filter(|g| g.is_sub_declared());
+    own.or_else(global).map(|g| g.name.clone())
+}
 
 /// Kind of a variable.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -449,6 +469,14 @@ impl Glob {
     /// Allow the use of a variable without its package name (`use vars`).
     pub fn declare(&self, sigil: Sigil) {
         self.declared.set(self.declared.get() | sigil as u8);
+    }
+
+    /// Another package has given its subroutine to this one.
+    pub fn import_sub(&self) {
+        self.declared.set(self.declared.get() | IMPORTED_SUB);
+        if self.name.starts_with(b"CORE::GLOBAL::") || Func::find(last_name(&self.name)).is_some() {
+            REPLACES_FUNCTIONS.set(true);
+        }
     }
 
     /// Remember that there is something with this name (`our`).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `Data::Dumper`: values as Perl code. (The methods of its objects are in `modules.pl`.)
+//! `Data::Dumper`: values as Perl code. (The rest of the module is its original source.)
 
 use super::{objects, symtab, CodeRef, PStr, Sv};
 use crate::engine::ExifTool;

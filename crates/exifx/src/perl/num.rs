@@ -927,7 +927,7 @@ pub fn shr(a: &Sv, b: &Sv) -> Sv {
 
 /// Number of bits for a shift. Unlike elsewhere, a large number isn't converted to a negative
 /// one.
-fn shift_count(v: &Sv) -> i64 {
+pub fn shift_count(v: &Sv) -> i64 {
     match v.numify() {
         Sv::Num(n) if matches!(v, Sv::Str(_)) && n.is_infinite() && special(v).is_some() => 0,
         n if n.to_num() >= TWO_63 => i64::MAX,

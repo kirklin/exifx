@@ -274,14 +274,79 @@ pub enum BinOp {
     StrGe,
     StrCmp,
     Xor,
+    /// The operator under `use integer`.
+    Int(IntOp),
+}
+
+/// Operators that are different under `use integer`: they convert their operands to integers with a sign.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IntOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Shl,
+    Shr,
+    And,
+    Or,
+    Xor,
+    NumAnd,
+    NumOr,
+    NumXor,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Cmp,
+}
+
+impl IntOp {
+    const ALL: [(IntOp, BinOp); 20] = [
+        (IntOp::Add, BinOp::Add),
+        (IntOp::Sub, BinOp::Sub),
+        (IntOp::Mul, BinOp::Mul),
+        (IntOp::Div, BinOp::Div),
+        (IntOp::Mod, BinOp::Mod),
+        (IntOp::Shl, BinOp::Shl),
+        (IntOp::Shr, BinOp::Shr),
+        (IntOp::And, BinOp::BitAnd),
+        (IntOp::Or, BinOp::BitOr),
+        (IntOp::Xor, BinOp::BitXor),
+        (IntOp::NumAnd, BinOp::NumAnd),
+        (IntOp::NumOr, BinOp::NumOr),
+        (IntOp::NumXor, BinOp::NumXor),
+        (IntOp::Eq, BinOp::NumEq),
+        (IntOp::Ne, BinOp::NumNe),
+        (IntOp::Lt, BinOp::NumLt),
+        (IntOp::Gt, BinOp::NumGt),
+        (IntOp::Le, BinOp::NumLe),
+        (IntOp::Ge, BinOp::NumGe),
+        (IntOp::Cmp, BinOp::NumCmp),
+    ];
 }
 
 impl BinOp {
+    /// The same operator without `use integer`.
+    pub fn base(self) -> BinOp {
+        match self {
+            BinOp::Int(op) => IntOp::ALL.iter().find(|(o, _)| *o == op).map_or(self, |(_, base)| *base),
+            op => op,
+        }
+    }
+
+    /// The operator that takes the place of this one under `use integer`.
+    pub fn to_integer(self) -> BinOp {
+        IntOp::ALL.iter().find(|(_, base)| *base == self).map_or(self, |(op, _)| BinOp::Int(*op))
+    }
+
     /// Does the operator convert its operands to numbers?
     pub fn is_numeric(self) -> bool {
         use BinOp::*;
         matches!(
-            self,
+            self.base(),
             Add | Sub | Mul | Div | Mod | Pow | Shl | Shr | NumAnd | NumOr | NumXor | NumEq | NumNe | NumLt | NumGt
             | NumLe | NumGe | NumCmp
         )
@@ -324,6 +389,21 @@ impl BinOp {
             BinOp::StrGe => "string ge",
             BinOp::StrCmp => "string comparison (cmp)",
             BinOp::Xor => "logical xor",
+            BinOp::Int(op) => match op {
+                IntOp::Add => "integer addition (+)",
+                IntOp::Sub => "integer subtraction (-)",
+                IntOp::Mul => "integer multiplication (*)",
+                IntOp::Div => "integer division (/)",
+                IntOp::Mod => "integer modulus (%)",
+                IntOp::Eq => "integer eq (==)",
+                IntOp::Ne => "integer ne (!=)",
+                IntOp::Lt => "integer lt (<)",
+                IntOp::Gt => "integer gt (>)",
+                IntOp::Le => "integer le (<=)",
+                IntOp::Ge => "integer ge (>=)",
+                IntOp::Cmp => "integer comparison (<=>)",
+                _ => self.base().desc(),
+            },
         }
     }
 }
@@ -345,16 +425,32 @@ pub enum UnOp {
     /// `~.`, and `~` with `use feature 'bitwise'`
     TextNot,
     NumNot,
+    /// `-` under `use integer`
+    IntNeg,
+    /// `~` under `use integer`, without and with the feature
+    IntBitNot,
+    IntNumNot,
 }
 
 impl UnOp {
+    /// The operator that takes the place of this one under `use integer`.
+    pub fn to_integer(self) -> UnOp {
+        match self {
+            UnOp::Neg => UnOp::IntNeg,
+            UnOp::BitNot => UnOp::IntBitNot,
+            UnOp::NumNot => UnOp::IntNumNot,
+            op => op,
+        }
+    }
+
     /// Description for messages.
     pub fn desc(self) -> &'static str {
         match self {
             UnOp::Not => "not",
             UnOp::Neg => "negation (-)",
-            UnOp::BitNot => "1's complement (~)",
-            UnOp::NumNot => "numeric 1's complement (~)",
+            UnOp::IntNeg => "integer negation (-)",
+            UnOp::BitNot | UnOp::IntBitNot => "1's complement (~)",
+            UnOp::NumNot | UnOp::IntNumNot => "numeric 1's complement (~)",
             UnOp::TextNot => "string 1's complement (~)",
         }
     }

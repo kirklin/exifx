@@ -7,11 +7,11 @@
 //! followed by a space, it ignores the format up to its next space.
 
 use super::time::{self, Tm};
-use super::{warn, PStr};
+use super::{warn, Hv, PStr, Sv};
 use std::ops::RangeInclusive;
 
-/// Names of days and months in the language of the user.
-struct Names {
+/// Names of days and months.
+pub struct Names {
     /// Full and abbreviated names, starting with Sunday.
     days: [Vec<PStr>; 2],
     /// Full and abbreviated names.
@@ -21,17 +21,47 @@ struct Names {
 }
 
 impl Names {
-    /// This is what `Time::Piece->use_locale()` does.
-    fn new() -> Names {
+    /// The names in the language of the user: this is what `Time::Piece->use_locale()` does.
+    pub fn of_user() -> Names {
         // (1 January 2012 was a Sunday)
         let format = |f: &[u8], hour: i64, day: i64, month: i64| time::strftime(f, &[0, 0, hour, day, month, 112]);
         let days = [b"%A", b"%a"].map(|f| (1..=7).map(|day| format(f, 3, day, 0)).collect());
         let months = [b"%B", b"%b"].map(|f| (0..12).map(|month| format(f, 3, 1, month)).collect());
-        let (mut am, mut pm) = (format(b"%p", 3, 1, 0), format(b"%p", 18, 1, 0));
-        if am.is_empty() || pm.is_empty() || am == pm {
-            (am, pm) = (PStr::EMPTY, PStr::EMPTY);
-        }
-        Names { days, months, am, pm }
+        Names { days, months, am: format(b"%p", 3, 1, 0), pm: format(b"%p", 18, 1, 0) }
+    }
+
+    /// From a hash with the keys that Time::Piece uses.
+    pub fn from_hash(v: &Sv) -> Option<Names> {
+        let h = v.as_hash()?;
+        let list = |key: &str| -> Vec<PStr> {
+            let Some(Sv::Array(a)) = h.get(key.as_bytes()) else { return Vec::new() };
+            a.borrow().iter().map(Sv::to_pstr).collect()
+        };
+        let text = |key: &str| h.get(key.as_bytes()).map(Sv::to_pstr).unwrap_or_default();
+        Some(Names {
+            days: [list("weekday"), list("wday")],
+            months: [list("month"), list("mon")],
+            am: text("AM"),
+            pm: text("PM"),
+        })
+    }
+
+    pub fn to_hash(&self) -> Sv {
+        let list = |names: &[PStr]| Sv::list(names.iter().cloned().map(Sv::Str).collect());
+        let months = list(&self.months[0]);
+        let entries: Hv = [
+            ("weekday", list(&self.days[0])),
+            ("wday", list(&self.days[1])),
+            ("month", months.clone()),
+            ("alt_month", months),
+            ("mon", list(&self.months[1])),
+            ("AM", Sv::Str(self.am.clone())),
+            ("PM", Sv::Str(self.pm.clone())),
+        ]
+        .into_iter()
+        .map(|(k, v)| (PStr::from(k), v))
+        .collect();
+        Sv::hash(entries)
     }
 
     /// Replace the formats that depend on whether the language has names for a.m. and p.m.
@@ -65,45 +95,64 @@ impl Names {
     }
 }
 
+/// A date that was read from a text.
+pub struct Reading<'a> {
+    /// The values, which are normalized: 31 April is 1 May.
+    pub tm: Tm,
+    /// Was there anything that tells whether this is summer time?
+    pub knows_dst: bool,
+    /// The rest of the text.
+    pub rest: &'a [u8],
+}
+
 /// Read a date. The result is normalized (31 April is 1 May), and has the default values
 /// 1970-01-01 00:00:00 for what isn't in the format.
 pub fn strptime(text: &[u8], format: &[u8]) -> Result<Tm, PStr> {
-    // (a string ends at the first null in C)
-    let until_null = |s: &[u8]| s.iter().position(|&b| b == 0).unwrap_or(s.len());
-    let names = Names::new();
-    let format = names.expand(format);
-    let start = Tm { mday: 1, year: 70, wday: 4, ..Tm::default() };
-    let mut reader = Reader { text: &text[..until_null(text)], tm: start, names: &names, is_gmt: false };
-    reader.read(&format[..until_null(&format)]).ok_or("Error parsing time")?;
-    if !reader.text.is_empty() {
-        warn([b"Garbage at end of string in strptime: ", reader.text, b"\n"].concat());
+    let mut names = Names::of_user();
+    if names.am.is_empty() || names.pm.is_empty() || names.am == names.pm {
+        (names.am, names.pm) = (PStr::EMPTY, PStr::EMPTY);
+    }
+    let Reading { tm, rest, .. } = read(text, &names.expand(format), &names, false).ok_or("Error parsing time")?;
+    if !rest.is_empty() {
+        warn([b"Garbage at end of string in strptime: ", rest, b"\n"].concat());
         warn("Perhaps a format flag did not match the actual input?\n");
     }
+    // (it is an error if the seconds are 60)
+    time::timegm([tm.sec, tm.min, tm.hour, tm.mday, tm.mon, tm.year + 1900])?;
+    Ok(tm)
+}
+
+/// Read a date. `None` if the text doesn't match the format. `is_gmt` tells how the C function treats names of time
+/// zones and times in seconds; it is on at the start for local times.
+pub fn read<'a>(text: &'a [u8], format: &[u8], names: &Names, is_gmt: bool) -> Option<Reading<'a>> {
+    // (a string ends at the first null in C)
+    let until_null = |s: &[u8]| s.iter().position(|&b| b == 0).unwrap_or(s.len());
+    let start = Tm { mday: 1, year: 70, wday: 4, ..Tm::default() };
+    let mut reader = Reader { text: &text[..until_null(text)], tm: start, names, is_gmt, knows_dst: false };
+    reader.read(&format[..until_null(format)])?;
     let mut tm = reader.tm;
     if tm.mday <= 0 && tm.mon <= 0 {
         // a day of the year
         (tm.mon, tm.mday) = (0, tm.yday + 1);
     }
-    tm = tm.normalize();
-    // (it is an error if the seconds are 60)
-    time::timegm([tm.sec, tm.min, tm.hour, tm.mday, tm.mon, tm.year + 1900])?;
-    Ok(tm)
+    Some(Reading { tm: tm.normalize(), knows_dst: reader.knows_dst, rest: reader.text })
 }
 
 fn is_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
 
-struct Reader<'a> {
+struct Reader<'a, 'n> {
     /// The part that isn't read yet.
     text: &'a [u8],
     tm: Tm,
-    names: &'a Names,
+    names: &'n Names,
     /// The time zone was in the text.
     is_gmt: bool,
+    knows_dst: bool,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     /// Read what is in the format, or as much of it as is in the text. `None` if the text doesn't
     /// match.
     fn read(&mut self, mut format: &[u8]) -> Option<()> {
@@ -262,6 +311,7 @@ impl Reader<'_> {
         };
         self.text = rest;
         self.tm = if self.is_gmt { time::localtime(time) } else { time::gmtime(time) };
+        self.knows_dst = true;
         Some(())
     }
 
