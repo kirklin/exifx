@@ -279,7 +279,8 @@ depends on another part of the file. `tools/testing/random.pl` makes files with 
 with random parts and values, and now and then an error. The modules in `random/` know the structure of
 MP3, FLAC, Ogg, APE, AIFF, AVI, WAV, WebP, MOV, MP4, HEIC, JPEG 2000, JPEG XL, Matroska, ASF, MXF,
 transport streams and others, and what dashcams, action cameras, drones and phones store in their videos and
-photos. Each file has a number, and is the same each time.
+photos. The files of the formats `heif` and `movie` are made for writing: their boxes have positions of the media
+data in all places where ExifTool changes them. Each file has a number, and is the same each time.
 
 ```sh
 cargo xtask random                         # 60 files of each format

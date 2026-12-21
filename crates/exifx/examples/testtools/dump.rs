@@ -15,7 +15,7 @@ use crate::tags::{read, Found};
 use crate::value::{checksum, esc};
 use exifx::engine::extract::Source;
 use exifx::engine::out::OutFile;
-use exifx::perl::collect_warnings;
+use exifx::perl::{collect_warnings, PStr};
 use exifx::write::writer::{Dest, SetOpts};
 use exifx::{ExifTool, Sv};
 use std::fmt::Write as _;
@@ -95,15 +95,19 @@ fn cause(problem: &str) {
     }
 }
 
-/// Change some tags of a file.
+/// Change some tags of a file. (A name that starts with "-" is the one of an option.)
 fn write_file(file: &str, tags: &str) -> String {
     let mut et = ExifTool::new();
     for (tag, value) in tags.split(',').filter_map(|t| t.split_once('=')) {
+        if let Some(option) = tag.strip_prefix('-') {
+            et.set_option(option, value);
+            continue;
+        }
         let value = if value.is_empty() { Sv::Undef } else { value.into() };
         let _ = et.set_new_value(tag, value, &SetOpts::default());
     }
     let out = OutFile::mem();
-    let result = et.write_info(Some(Source::from(file)), Dest::Out(out.clone()), None);
+    let (result, warnings) = collect_warnings(|| et.write_info(Some(Source::from(file)), Dest::Out(out.clone()), None));
     let out = out.take();
     let mut text = format!("W\t{result}\t{}\t{}", out.len(), checksum(&out));
     for key in et.all_keys() {
@@ -112,7 +116,18 @@ fn write_file(file: &str, tags: &str) -> String {
             let _ = write!(text, "\t{}: {}", String::from_utf8_lossy(name), esc(&et.raw_value(&key).to_pstr()));
         }
     }
-    text + "\n"
+    text + "\n" + &different(&warnings)
+}
+
+/// The different warnings that Perl would print.
+fn different(warnings: &[PStr]) -> String {
+    let mut list: Vec<String> = Vec::new();
+    for w in warnings.iter().map(|w| esc(w.strip_suffix(b"\n").unwrap_or(w))) {
+        if !list.contains(&w) {
+            list.push(w);
+        }
+    }
+    if list.is_empty() { String::new() } else { format!("P\t{}\n", list.join("\t")) }
 }
 
 fn list_tags(file: &str, options: &str) -> String {
@@ -129,14 +144,5 @@ fn list_tags(file: &str, options: &str) -> String {
             return text;
         }
     }
-    let mut different: Vec<String> = Vec::new();
-    for w in warnings.iter().map(|w| esc(w.strip_suffix(b"\n").unwrap_or(w))) {
-        if !different.contains(&w) {
-            different.push(w);
-        }
-    }
-    if !different.is_empty() {
-        let _ = writeln!(text, "P\t{}", different.join("\t"));
-    }
-    text
+    text + &different(&warnings)
 }

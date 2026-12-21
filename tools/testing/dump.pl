@@ -126,13 +126,18 @@ sub perl_warnings {
     return @list ? join("\t", 'P', @list) . "\n" : '';
 }
 
-# Change some tags of a file
+# Change some tags of a file (a name that starts with "-" is the one of an option)
 sub write_file {
     my ($et, $file, @tags) = @_;
     foreach (@tags) {
         my ($tag, $val) = split /=/, $_, 2;
-        $et->SetNewValue($tag => length $val ? $val : undef);
+        if ($tag =~ s/^-//) {
+            $et->Options($tag => $val);
+        } else {
+            $et->SetNewValue($tag => length $val ? $val : undef);
+        }
     }
+    @warnings = ();
     my ($out, $result) = ('');
     unless (eval { local $SIG{ALRM} = sub { die "timeout\n" }; alarm 20; $result = $et->WriteInfo($file, \$out); alarm 0; 1 }) {
         alarm 0;
@@ -141,7 +146,7 @@ sub write_file {
     my $order = $$et{FILE_ORDER};
     my @messages = sort { $$order{$a} <=> $$order{$b} } grep /^(Warning|Error)\b/, keys %{$$et{VALUE}};
     @messages = map { /^(\w+)/; "$1: " . Gen::esc($$et{VALUE}{$_}) } @messages;
-    return join("\t", 'W', $result, length $out, Gen::checksum($out), @messages) . "\n";
+    return join("\t", 'W', $result, length $out, Gen::checksum($out), @messages) . "\n" . perl_warnings();
 }
 
 # Get everything about a tag, or nothing for those that depend on the file system or the version

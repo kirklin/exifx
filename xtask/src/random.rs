@@ -27,11 +27,17 @@ const SETS: [&str; 4] = [
     "fast:FastScan=1",
 ];
 /// Changes of the files
-const CHANGES: [&str; 4] = [
+const CHANGES: [&str; 9] = [
     "write:Artist=An artist,XMP:Subject=a word,IPTC:City=A town,Comment=Some text",
     "write-dates:QuickTime:CreateDate=2024:02:03 04:05:06,QuickTime:Title=A title,Keys:Author=Me,Rotation=90",
     "write-one:XMP:Title=A title",
     "write-delete:all=",
+    "write-compressed:-Compress=1,Artist=An artist,XMP:Title=A title,QuickTime:Rotation=180",
+    "write-plain:-Compress=0,-LargeFileSupport=0,XMP:Title=A title,Rotation=270",
+    "write-exif:EXIF:all=,XMP:Title=A title,UserData:Artist=An artist",
+    "write-metadata:XMP:all=,QuickTime:all=,Artist=An artist",
+    "write-languages:ItemList:Title-fra=Titre,UserData:Title-deu=Titel,Keys:Title=,Keys:Title-spa=Nombre,\
+        UserData:Copyright-FRA-CA=x,MotionPhotoVideo=abc",
 ];
 
 pub fn main(args: &[String]) -> bool {

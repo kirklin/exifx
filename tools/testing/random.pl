@@ -18,9 +18,10 @@ use Random::Dashcam;
 use Random::GoPro;
 use Random::Streams;
 use Random::Video;
+use Random::Writing;
 
 my %formats = (%Random::Audio::formats, %Random::Boxes::formats, %Random::Dashcam::formats, %Random::GoPro::formats,
-    %Random::Streams::formats, %Random::Video::formats);
+    %Random::Streams::formats, %Random::Video::formats, %Random::Writing::formats);
 if (@ARGV == 1 and $ARGV[0] eq '--formats') {
     print "$_\n" foreach sort keys %formats;
     exit;
