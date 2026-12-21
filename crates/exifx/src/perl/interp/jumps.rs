@@ -2,7 +2,7 @@
 //! `next`, `last`, `redo` and `goto`: what they jump to is looked for in all code that is being run, also in
 //! the code that has called the current subroutine.
 
-use super::{Ctl, Interp, Out, Want, R};
+use super::{Ctl, Interp, Out, R};
 use crate::perl::ast::{Block, Expr, Jump, Labels};
 use crate::perl::{CodeRef, PStr, Sv};
 
@@ -88,7 +88,7 @@ impl Interp<'_> {
         for i in (0..self.active.len()).rev() {
             let Some(a) = self.active.get(i) else { break };
             if a.is_target(jump, label.as_ref()) {
-                return Ok(Box::new(Ctl::Jump(jump, label)));
+                return Ok(self.control(Ctl::Jump(jump, label)));
             }
             let is_sort = matches!(a, Active::Sort);
             match a.exited() {
@@ -113,8 +113,7 @@ impl Interp<'_> {
         let args = self.frame.args.clone().unwrap_or_default();
         let want = self.frame.want;
         match self.call_with(sub, args, want) {
-            Ok(out) if want == Want::List => Box::new(Ctl::Return(out.into_list())),
-            Ok(out) => Box::new(Ctl::Return(vec![out.into_scalar()])),
+            Ok(out) => Box::new(Ctl::Return(out)),
             Err(c) => c,
         }
     }

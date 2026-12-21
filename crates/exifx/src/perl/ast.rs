@@ -40,6 +40,8 @@ pub struct Body {
     pub proto: Option<PStr>,
     /// The code uses `@_` in a way that shows whether its items are the variables of the caller.
     pub aliases: bool,
+    /// The variables of calls that have ended. The next calls use them again if nothing refers to them.
+    pub spare: RefCell<Vec<Vec<Sv>>>,
 }
 
 impl Body {
@@ -57,6 +59,7 @@ impl Body {
             name: PStr::EMPTY,
             proto: None,
             aliases: false,
+            spare: RefCell::default(),
         }
     }
 }

@@ -179,6 +179,15 @@ impl<T: Content> Var<T> {
         *Var::magic(var).aliases.borrow_mut() = places;
     }
 
+    /// Is this an `@_` to which nothing refers?
+    pub(in crate::perl) fn has_only_aliases(var: &Rc<Var<T>>) -> bool {
+        let is_plain = |m: &Magic<T>| {
+            m.class.borrow().is_none() && m.tied.borrow().is_none() && m.child.get().is_none() && !m.is_constant.get()
+        };
+        // (one weak reference is that of the magic itself)
+        Rc::strong_count(var) == 1 && Rc::weak_count(var) == 1 && var.magic.get().is_some_and(|m| is_plain(m))
+    }
+
     /// Items have been added to `@_`, or removed from it.
     pub(in crate::perl) fn change_aliases(&self, f: impl FnOnce(&mut Vec<Option<Place>>)) {
         if let Some(m) = self.magic.get() {
@@ -211,6 +220,18 @@ impl<T: Content> Var<T> {
         if has_destructor {
             let var = Var { value: RefCell::new(self.value.take()), magic: OnceCell::from(magic) };
             destroy::add(T::reference(Rc::new(var)));
+        }
+    }
+}
+
+impl Var<Vec<Sv>> {
+    /// Put items into an empty `@_`. Each comes with the variable for which it stands, if there is one.
+    pub(in crate::perl) fn fill(var: &Rc<Var<Vec<Sv>>>, items: &mut Vec<(Sv, Option<Place>)>) {
+        let mut aliases = Var::magic(var).aliases.borrow_mut();
+        let mut values = var.borrow_mut();
+        for (v, place) in items.drain(..) {
+            values.push(v);
+            aliases.push(place);
         }
     }
 }

@@ -35,7 +35,7 @@ pub struct Program {
 
 /// A subroutine defined by Perl source.
 pub struct PerlSub {
-    name: String,
+    name: Rc<str>,
     state: RefCell<State>,
     /// The class into which a reference to it was blessed.
     class: RefCell<Option<PStr>>,
@@ -63,7 +63,7 @@ pub(super) enum SubCode {
 }
 
 impl PerlSub {
-    fn with_state(name: String, state: State) -> Rc<PerlSub> {
+    fn with_state(name: Rc<str>, state: State) -> Rc<PerlSub> {
         Rc::new(PerlSub {
             name,
             state: RefCell::new(state),
@@ -96,19 +96,19 @@ impl PerlSub {
             static SUBS: RefCell<FxHashMap<usize, Rc<PerlSub>>> = RefCell::default();
         }
         SUBS.with_borrow_mut(|subs| {
-            let new = || PerlSub::with_state(String::new(), State::Source(src));
+            let new = || PerlSub::with_state("".into(), State::Source(src));
             subs.entry(src.as_ptr() as usize).or_insert_with(new).clone()
         })
     }
 
     /// A subroutine with its code and the variables that it has captured.
     pub(super) fn new(name: PStr, body: Rc<Body>, captured: Vec<Sv>) -> Rc<PerlSub> {
-        PerlSub::with_state(name.to_text().into_owned(), State::Body(body, Rc::new(captured)))
+        PerlSub::with_state(name.to_text().into(), State::Body(body, Rc::new(captured)))
     }
 
     /// A subroutine that is only declared: `sub foo($$);`
     pub(super) fn forward(name: &PStr, proto: Option<PStr>) -> Rc<PerlSub> {
-        PerlSub::with_state(name.to_text().into_owned(), State::Forward(proto))
+        PerlSub::with_state(name.to_text().into(), State::Forward(proto))
     }
 
     /// Has the subroutine only been declared?
@@ -118,12 +118,17 @@ impl PerlSub {
 
     /// A constant.
     pub(super) fn constant(name: PStr, values: Vec<Sv>) -> Rc<PerlSub> {
-        PerlSub::with_state(name.to_text().into_owned(), State::Constant(values))
+        PerlSub::with_state(name.to_text().into(), State::Constant(values))
     }
 
     /// Full name, or "" if it has none.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Same, for keeping it.
+    pub(super) fn shared_name(&self) -> Rc<str> {
+        self.name.clone()
     }
 
     /// The code to be run, which is compiled now if necessary.
@@ -198,7 +203,7 @@ impl Drop for PerlSub {
         let class = self.class.take().filter(|c| !self.is_destroyed.get() && destroy::has_destructor(c));
         if class.is_some() {
             let state = self.state.replace(State::Forward(None));
-            let sub = PerlSub::with_state(std::mem::take(&mut self.name), state);
+            let sub = PerlSub::with_state(self.name.clone(), state);
             *sub.class.borrow_mut() = class;
             destroy::add(Sv::Code(CodeRef::Perl(sub)));
         }

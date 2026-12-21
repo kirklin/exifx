@@ -16,7 +16,59 @@ use crate::perl::{
 };
 use std::rc::Rc;
 
+/// Memory that calls of subroutines have used. It takes longer to free it and allocate it again than most
+/// subroutines take.
+#[derive(Default)]
+pub(super) struct Spare {
+    /// Arrays for `@_`
+    args: Vec<ArrayRef>,
+    /// Those that can stand for the variables of the caller
+    aliases: Vec<ArrayRef>,
+    items: Vec<Vec<(Sv, Option<Place>)>>,
+    /// The last jump, or `return`
+    pub control: Option<Box<Ctl>>,
+}
+
+/// The number of calls within each other for which memory is kept.
+const MAX_SPARE: usize = 32;
+
+/// Empty a variable whose subroutine has ended, or forget it if something else refers to it.
+fn recycle(v: &mut Sv) {
+    fn is_sole<T: crate::perl::var::Content>(var: &Rc<Var<T>>) -> bool {
+        Rc::strong_count(var) == 1 && Rc::weak_count(var) == 0 && !var.is_magical()
+    }
+    match v {
+        Sv::Undef => {}
+        Sv::Ref(c) if is_sole(c) => drop(c.take()),
+        Sv::Array(a) if is_sole(a) && a.borrow().capacity() <= 1000 => a.borrow_mut().clear(),
+        Sv::Hash(h) if is_sole(h) && h.borrow().capacity() <= 1000 => h.borrow_mut().clear(),
+        v => *v = Sv::Undef,
+    }
+}
+
 impl Interp<'_> {
+    /// An empty array for the arguments of a call.
+    fn new_args(&mut self) -> ArrayRef {
+        self.spare.args.pop().unwrap_or_default()
+    }
+
+    /// A call has ended: keep the memory of its arguments if nothing refers to them.
+    fn recycle_args(&mut self, args: ArrayRef) {
+        if Rc::strong_count(&args) > 1 {
+            return;
+        }
+        if !args.is_magical() {
+            if Rc::weak_count(&args) == 0 && self.spare.args.len() < MAX_SPARE {
+                args.borrow_mut().clear();
+                self.spare.args.push(args);
+            }
+        } else if self.spare.aliases.len() < MAX_SPARE && Var::has_only_aliases(&args) {
+            args.forget_aliases();
+            args.borrow_mut().clear();
+            self.spare.aliases.push(args);
+        }
+    }
+
     /// Evaluate the arguments of a call.
     fn arguments(&mut self, args: &[Expr], out: &mut Vec<Sv>) -> R<()> {
         self.evaluate(args, out, |it, a, out| it.argument(a, out), true)
@@ -64,15 +116,17 @@ impl Interp<'_> {
             return r;
         }
         if self.needs_places(&c.code, &c.args) {
-            let mut items = Vec::with_capacity(c.args.len());
+            let mut items = self.spare.items.pop().unwrap_or_default();
             self.argument_places(&c.args, &mut items)?;
             let code = self.callee(&c.code)?;
             return self.call_with_places(&code, items, want);
         }
-        let mut args = Vec::with_capacity(c.args.len());
-        self.arguments(&c.args, &mut args)?;
+        let args = self.new_args();
+        let mut values = args.take();
+        self.arguments(&c.args, &mut values)?;
+        args.replace(values);
         let code = self.callee(&c.code)?;
-        self.call_code(&code, args, want)
+        self.call_with(&code, args, want)
     }
 
     /// Does it matter for a call which variables are its arguments? This is so if the subroutine can change them.
@@ -119,18 +173,17 @@ impl Interp<'_> {
     fn call_with_places(&mut self, code: &CodeRef, mut items: Vec<(Sv, Option<Place>)>, want: Want) -> R<Out> {
         if let CodeRef::Native(_) = code {
             self.read_aliases(&mut items)?;
-        }
-        let (values, places): (Vec<Sv>, Vec<_>) = items.into_iter().unzip();
-        if let CodeRef::Native(_) = code {
+            let (values, places): (Vec<Sv>, Vec<_>) = items.into_iter().unzip();
             let old = values.clone();
             let args = Rc::new(Var::new(values));
             let out = self.call_with(code, args.clone(), want)?;
             self.assign_arguments(&old, &args, &places)?;
             return Ok(out);
         }
-        let args = Rc::new(Var::new(values));
-        if places.iter().any(Option::is_some) {
-            Var::set_aliases(&args, places);
+        let args = self.spare.aliases.pop().unwrap_or_default();
+        Var::<Vec<Sv>>::fill(&args, &mut items);
+        if self.spare.items.len() < MAX_SPARE {
+            self.spare.items.push(items);
         }
         self.call_with(code, args, want)
     }
@@ -156,6 +209,7 @@ impl Interp<'_> {
         match code {
             CodeRef::Native(d) => {
                 let out = self.call_native(d, &args, want)?;
+                self.recycle_args(args);
                 self.update_links()?;
                 Ok(out)
             }
@@ -270,7 +324,8 @@ impl Interp<'_> {
         if library::is_own(&body.file) {
             registry::load_file_of(s.name());
         }
-        let mut pad = vec![Sv::Undef; body.slots];
+        let mut pad = body.spare.borrow_mut().pop().unwrap_or_default();
+        pad.resize(body.slots, Sv::Undef);
         for ((_, slot), v) in body.captures.iter().zip(captured.iter()) {
             if let Some(p) = pad.get_mut(*slot as usize) {
                 *p = v.clone();
@@ -288,7 +343,7 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
-            called: Called::Sub { name: s.name().into(), has_args },
+            called: Called::Sub { name: s.shared_name(), has_args },
             want,
         });
         let outer = std::mem::replace(&mut self.frame, frame);
@@ -301,12 +356,17 @@ impl Interp<'_> {
         let mut inner = std::mem::replace(&mut self.frame, outer);
         self.callers.pop();
         let mut destroyed = Ok(());
-        if destroy::is_scoped() {
-            while inner.pad.pop().is_some() {}
-            drop(inner);
-            if destroy::is_pending() {
-                destroyed = self.destroy_objects();
-            }
+        inner.pad.iter_mut().rev().for_each(recycle);
+        let mut spare = body.spare.borrow_mut();
+        if spare.len() < MAX_SPARE {
+            spare.push(inner.pad);
+        }
+        drop(spare);
+        if let Some(args) = inner.args {
+            self.recycle_args(args);
+        }
+        if destroy::is_scoped() && destroy::is_pending() {
+            destroyed = self.destroy_objects();
         }
         destroy::leave(level);
         destroyed.and(r)
@@ -518,8 +578,8 @@ impl Interp<'_> {
         if let Err(c) = r {
             // (this ends only the block)
             r = match *c {
-                Ctl::Return(list) => {
-                    out.set(list);
+                Ctl::Return(value) => {
+                    out = value;
                     Ok(())
                 }
                 c => Err(Box::new(c)),

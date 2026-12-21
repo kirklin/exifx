@@ -6,7 +6,7 @@ use super::vars::is_magic;
 use super::{pairs, Interp, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::Sigil;
-use crate::perl::Sv;
+use crate::perl::{ArrayRef, Sv};
 
 impl Interp<'_> {
     /// `$x = $v`
@@ -58,6 +58,12 @@ impl Interp<'_> {
 
     /// `($x, @y) = ...`: returns the number of values on the right side.
     pub(super) fn assign_list(&mut self, target: &Expr, e: &Expr) -> R<usize> {
+        if let (Expr::List(l), Expr::Array(Array::Args), Some(args)) = (target, e, &self.frame.args) {
+            if l.iter().all(|x| matches!(x, Expr::My(_))) {
+                let args = args.clone();
+                return self.assign_arguments_to(l, &args);
+            }
+        }
         let values = match undivided(e) {
             // (Perl only splits as much as is needed)
             Some(args) => self.split(args, scalar_targets(target))?,
@@ -71,6 +77,18 @@ impl Interp<'_> {
         let mut values = values.into_iter();
         self.assign_items(target, &mut values)?;
         Ok(n)
+    }
+
+    /// `my ($x, $y) = @_`, which is how most subroutines start
+    fn assign_arguments_to(&mut self, variables: &[Expr], args: &ArrayRef) -> R<usize> {
+        for (i, x) in variables.iter().enumerate() {
+            if let Expr::My(slot) = x {
+                let v = self.array_get(args, i as i64)?;
+                self.new_variable(*slot, Sigil::Scalar);
+                self.cell(*slot).replace(v);
+            }
+        }
+        self.array_len(args)
     }
 
     /// Assign values to all variables of a list.

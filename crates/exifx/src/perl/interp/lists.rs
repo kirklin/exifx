@@ -521,7 +521,7 @@ impl Interp<'_> {
                 match p.block(b, &mut o) {
                     Ok(()) => Ok(o.into_scalar()),
                     Err(c) => match *c {
-                        Ctl::Return(mut l) => Ok(l.pop().unwrap_or_default()),
+                        Ctl::Return(value) => Ok(value.into_scalar()),
                         c => Err(Box::new(c)),
                     },
                 }

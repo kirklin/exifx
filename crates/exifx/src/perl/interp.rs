@@ -51,7 +51,7 @@ pub enum Want {
 /// The reason why the evaluation of an expression was interrupted.
 pub(super) enum Ctl {
     Die(Sv),
-    Return(Vec<Sv>),
+    Return(Out),
     Jump(Jump, Option<PStr>),
 }
 
@@ -89,12 +89,12 @@ impl Out {
         }
     }
 
-    /// Set the value to a list that was evaluated in the same context.
-    fn set(&mut self, mut list: Vec<Sv>) {
+    /// Set the value to a single one.
+    fn set(&mut self, value: Sv) {
         match self {
             Out::Void => {}
-            Out::Scalar(v) => *v = list.pop().unwrap_or_default(),
-            Out::List(l) => *l = list,
+            Out::Scalar(v) => *v = value,
+            Out::List(l) => *l = vec![value],
         }
     }
 }
@@ -184,7 +184,7 @@ pub(super) struct Caller {
 /// What has been called.
 pub(super) enum Called {
     /// A subroutine, by its name. It has its own `@_`, except for a call like `&name`.
-    Sub { name: PStr, has_args: bool },
+    Sub { name: Rc<str>, has_args: bool },
     /// `eval { ... }`
     Block,
     /// `eval` with a string
@@ -196,7 +196,7 @@ pub(super) enum Called {
 impl Called {
     fn name(&self) -> PStr {
         match self {
-            Called::Sub { name, .. } => name.clone(),
+            Called::Sub { name, .. } => PStr::from(&**name),
             _ => "(eval)".into(),
         }
     }
@@ -244,6 +244,8 @@ pub(super) struct Interp<'e> {
     /// Don't give warnings, because an expression is evaluated once more to find the reason for one.
     pub silent: bool,
     pub limit: Limit,
+    /// Memory that calls have used, for the next ones.
+    spare: calls::Spare,
 }
 
 impl<'e> Interp<'e> {
@@ -280,6 +282,7 @@ impl<'e> Interp<'e> {
             holes: Vec::new(),
             silent: false,
             limit: Limit::new(),
+            spare: calls::Spare::default(),
         }
     }
 
@@ -302,13 +305,12 @@ impl<'e> Interp<'e> {
         self.restore(mark);
         match r {
             Ok(()) => Ok(out),
-            Err(c) => match *c {
-                Ctl::Return(list) => {
-                    out.set(list);
-                    Ok(out)
-                }
-                c => Err(Box::new(c)),
-            },
+            Err(mut c) => {
+                let Ctl::Return(value) = &mut *c else { return Err(c) };
+                let value = std::mem::replace(value, Out::Void);
+                self.spare.control = Some(c);
+                Ok(value)
+            }
         }
     }
 
@@ -358,7 +360,7 @@ impl<'e> Interp<'e> {
                     self.line.number = *line;
                     match self.failed(cond)? {
                         None => return self.block(block, out),
-                        Some(v) if i.other.is_none() => out.set(vec![v]),
+                        Some(v) if i.other.is_none() => out.set(v),
                         Some(_) => {}
                     }
                 }
@@ -395,11 +397,15 @@ impl<'e> Interp<'e> {
             let Err(c) = self.within(Active::Loop(label.clone()), |p| p.block(body, out)) else { return Ok(true) };
             match &*c {
                 Ctl::Jump(Jump::Goto, _) => return Err(c),
-                Ctl::Jump(j, l) if l.is_none() || l == label => match j {
-                    Jump::Next => return Ok(true),
-                    Jump::Last => return Ok(false),
-                    _ => {}
-                },
+                Ctl::Jump(j, l) if l.is_none() || l == label => {
+                    let j = *j;
+                    self.spare.control = Some(c);
+                    match j {
+                        Jump::Next => return Ok(true),
+                        Jump::Last => return Ok(false),
+                        _ => {}
+                    }
+                }
                 _ => return Err(c),
             }
         }
@@ -454,7 +460,7 @@ impl<'e> Interp<'e> {
                 self.line = line;
                 if let Some(c) = &l.cond {
                     if let Some(v) = self.failed(c)? {
-                        out.set(vec![v]);
+                        out.set(v);
                         break;
                     }
                 }
@@ -499,7 +505,7 @@ impl<'e> Interp<'e> {
         self.restore(mark);
         self.matched = matched;
         if r? {
-            out.set(vec![Sv::bool(false)]);
+            out.set(Sv::bool(false));
         }
         Ok(())
     }
@@ -896,10 +902,19 @@ impl<'e> Interp<'e> {
             if let Err(c) = self.eval_to(e, &mut out) {
                 return c;
             }
-        } else if let Out::Scalar(_) = out {
-            return Box::new(Ctl::Return(vec![Sv::Undef]));
         }
-        Box::new(Ctl::Return(out.into_list()))
+        self.control(Ctl::Return(out))
+    }
+
+    /// Interrupt the evaluation of an expression. (Since this is done often, the memory is used again.)
+    fn control(&mut self, c: Ctl) -> Box<Ctl> {
+        match self.spare.control.take() {
+            Some(mut b) => {
+                *b = c;
+                b
+            }
+            None => Box::new(c),
+        }
     }
 }
 

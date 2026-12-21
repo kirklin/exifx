@@ -16,7 +16,7 @@ mod stmt;
 mod strings;
 mod void;
 
-use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special};
+use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special, StmtOp};
 use super::eval::PerlSub;
 use super::symtab::{self, Glob, Sigil};
 use super::warnings::{self, Warnings};
@@ -361,8 +361,11 @@ impl Parser<'_> {
     }
 
     /// Make the code of the innermost unit.
-    fn finish_unit(&mut self, block: Block, name: PStr, proto: Option<PStr>) -> Body {
+    fn finish_unit(&mut self, mut block: Block, name: PStr, proto: Option<PStr>) -> Body {
         let unit = self.units.pop().unwrap_or_default();
+        if self.units.len() > self.base {
+            omit_last_return(&mut block);
+        }
         if errors(&self.notes).is_none() {
             for (text, line) in &unit.slices {
                 self.note_warning(format!("{text} at {} line {line}.\n", self.file));
@@ -380,6 +383,7 @@ impl Parser<'_> {
             name,
             proto,
             aliases: unit.args_used > unit.args_copied,
+            spare: RefCell::default(),
         }
     }
 
@@ -708,6 +712,22 @@ pub fn not_imported(g: &Glob, sigil: Sigil, name: &[u8], file: &str, line: u32) 
     let var = format!("Variable \"{}{name}\" is not imported at {file} line {line}.\n", sigil.char());
     let sub = g.is_sub_defined().then(|| format!("\t(Did you mean &{name} instead?)\n"));
     std::iter::once(var).chain(sub).map(PStr::from).collect()
+}
+
+/// The value of the last statement of a subroutine is its result, which is faster without `return`.
+fn omit_last_return(b: &mut Block) {
+    match b.stmts.last_mut().map(|s| &mut s.op) {
+        Some(StmtOp::Expr(e)) => {
+            if let Expr::Return(Some(value)) = e {
+                *e = std::mem::replace(&mut **value, Expr::Topic);
+            }
+        }
+        Some(StmtOp::If(i)) if i.other.is_some() => {
+            i.arms.iter_mut().for_each(|a| omit_last_return(&mut a.2));
+            i.other.iter_mut().for_each(omit_last_return);
+        }
+        _ => {}
+    }
 }
 
 /// A new, empty variable, as it is stored in a pad.

@@ -436,6 +436,8 @@ impl Parser<'_> {
             return Expr::RepeatList(Box::new((left, scalar(right))));
         }
         let (mut left, mut right) = (self.in_scalar(left), self.in_scalar(right));
+        self.note_read(&left);
+        self.note_read(&right);
         if op == BinOp::Concat {
             // (Perl does the operations of a chain at once, but not those of the strings in it)
             let mut parts = match left {
@@ -484,6 +486,7 @@ impl Parser<'_> {
             return Ok(Expr::State(slot, done, Some(Box::new(scalar(right)))));
         }
         self.check_lvalue(&left, "scalar assignment")?;
+        self.note_read(&right);
         Ok(Expr::Assign(Box::new((left, self.in_scalar(right)))))
     }
 
@@ -704,6 +707,20 @@ impl Parser<'_> {
                 self.check_lvalue(&e, what)?;
                 Ok(Expr::IncDec(op, Box::new(e)))
             }
+        }
+    }
+
+    /// The value of this is used, and nothing else. So it doesn't matter for `$_[0]` which variable it is.
+    fn note_read(&mut self, e: &Expr) {
+        let is_item = |e: &Expr| matches!(e, Expr::Index(b) if matches!(b.0, Array::Args));
+        // `$_[0]`, `$_[0]{key}`, `$_[0][1]` and `@{$_[0]}`
+        let is_read = match e {
+            Expr::Key(b) => matches!(&b.0, Hash::Deref(x, _) if is_item(x)),
+            Expr::Index(b) => matches!(&b.0, Array::Args) || matches!(&b.0, Array::Deref(x, _) if is_item(x)),
+            _ => false,
+        };
+        if is_read {
+            self.unit().args_copied += 1;
         }
     }
 
