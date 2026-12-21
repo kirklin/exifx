@@ -268,6 +268,9 @@ sub woff2_files {
     $put->('baddir2', $names, meta => $xml, dir => "\5\xff\xff\xff\xff\xff\1");
     put('font/truncdir.woff2', substr woff2([ (@$names) x 100 ], meta => $xml), 0, 51);
     $put->('len', [ [ head => "\0" x 20 ], @$names ], meta => $xml, dir => "\1\x14\5" . base128(4000));
+    # (tables behind the end of the data)
+    $put->('behind', [ [ head => "\0" x 20 ], @$names ], meta => $xml, dir => "\1" . base128(4000) . "\5\x14\x4a\1\x14\5\x14",
+        flags => {});
     $put->('longlen', $names, meta => $xml, dir => "\5\x81\x80\x80\x80\x80\1");
     $put->('longlen2', $names, meta => $xml, dir => "\5\x81\x80\x80\x80\1");
 }

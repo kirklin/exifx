@@ -49,6 +49,7 @@ use crate::engine::ExifTool;
 use crate::formats::postscript::{decode_comment, decode_hex, get_input_record_separator, Block, Lines};
 use crate::perl::pstr::substr_from;
 use crate::perl::sv::Hv;
+use crate::perl::regex::Variable;
 use crate::perl::{PStr, Regex, Sv};
 use crate::engine::config::version;
 use crate::rx;
@@ -332,7 +333,9 @@ impl Writer {
     /// Process a line in a block of data.
     fn block_line(&mut self, et: &mut ExifTool, line: PStr, token: &PStr) -> Result<(), PStr> {
         // look for end token (which is used as a regular expression)
-        let end = Regex::cached(&[b"^", &token[..], br"\s*$"].concat(), "is").map_err(|_| token.clone())?;
+        thread_local!(static END: Variable = const { Variable::new() });
+        let end = [b"^", &token[..], br"\s*$"].concat();
+        let end = END.with(|v| v.compile(&end, "is")).map_err(|_| token.clone())?;
         if end.is_match(&line) {
             self.end_token = None;
             // found end: process this information

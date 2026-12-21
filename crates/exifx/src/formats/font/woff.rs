@@ -133,7 +133,7 @@ fn read_woff_tables(et: &mut ExifTool, raf: &Raf, count: i64) -> Option<()> {
                 None => continue,
             }
         }
-        if process_table_entry(et, i as i64, tag, &data, data_pos, false) {
+        if process_table_entry(et, i as i64, tag, Some(&data), data_pos, false) {
             break;
         }
     }
@@ -211,8 +211,8 @@ fn read_woff2_tables(et: &mut ExifTool, raf: &Raf, head: &[u8], count: i64) -> O
     let mut pos = 0;
     for (i, entry) in entries.iter().enumerate() {
         if is_processed(&entry.tag) || et.verbose() != 0 {
-            let data = data.substr(pos, entry.len);
-            if process_table_entry(et, i as i64, &entry.tag, &data, 0, entry.transformed) {
+            let data = data.try_substr(pos, Some(entry.len));
+            if process_table_entry(et, i as i64, &entry.tag, data.as_ref(), 0, entry.transformed) {
                 break;
             }
         }

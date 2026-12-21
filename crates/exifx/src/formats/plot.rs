@@ -4,7 +4,8 @@
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::perl::num::{fmt_g, fmt_num};
-use crate::perl::{Hv, PStr, Regex, Sv};
+use crate::perl::regex::Variable;
+use crate::perl::{Hv, PStr, Sv};
 use crate::engine::config::version;
 use crate::{pdata, psprintf, rx};
 use rustc_hash::FxHashMap;
@@ -452,7 +453,8 @@ fn marker(val: &[u8], i: usize) -> Option<PStr> {
     match parts.first_mut().filter(|p| !p.is_empty() && **p != "0") {
         Some(name) if name.starts_with(b"n") => *name = "none".into(),
         Some(name) => {
-            let re = Regex::cached(&[b"^", &name[..]].concat(), "").ok()?;
+            thread_local!(static NAME: Variable = const { Variable::new() });
+            let re = NAME.with(|v| v.compile(&[b"^", &name[..]].concat(), "")).ok()?;
             *name = marks.iter().map(Sv::to_pstr).find(|m| re.is_match(m))?;
         }
         None => {

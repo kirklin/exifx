@@ -11,7 +11,7 @@ use crate::engine::table::{get_lang_info, require, table, Table};
 use crate::engine::verbose::DumpOpts;
 use crate::engine::ExifTool;
 use crate::formats::postscript::{get_input_record_separator, process_ps};
-use crate::perl::{tr, PStr, Sv};
+use crate::perl::{num, tr, PStr, Sv};
 use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
 
@@ -89,30 +89,45 @@ fn read_languages(et: &mut ExifTool, data: &PStr, pos: i64, strings: i64) -> FxH
 
 /// Process an OTF tag table entry (refs 1,2). `index` is the number of the entry, `offset`
 /// its position in the file, or 0 if it was compressed, and `transformed` is true to skip
-/// because data is transformed. Returns true to stop processing the table.
+/// because data is transformed. Returns true to stop processing the table. (The data is `None` if the
+/// entry starts behind the end of the uncompressed data.)
 ///
 /// @perl Image::ExifTool::Font::ProcessTableEntry
 fn process_table_entry(
     et: &mut ExifTool,
     index: i64,
     tag: &[u8],
-    data: &PStr,
+    data: Option<&PStr>,
     offset: i64,
     transformed: bool,
 ) -> bool {
+    let missing = |name: &str, op: &str| {
+        if data.is_none() {
+            num::warn_undef_var(name, op);
+        }
+    };
+    let data = &data.cloned().unwrap_or_default();
     let size = data.len() as i64;
     if et.verbose() != 0 {
+        missing("$size", "sprintf");
         let name = rx!(r"([\0-\x1f\x7f-\xff])").replace_all(tag, |c| format!("\\x{:02x}", c[1][0]).into());
         let name = name.unwrap_or_else(|| tag.into());
         let start = format!("{}{index}) Tag '", et.indent);
         let end = format!("' (offset 0x{offset:04x}, {size} bytes)\n");
         et.vprint(0, [start.as_bytes(), &name, end.as_bytes()].concat());
-        et.verbose_dump(data, DumpOpts { addr: Some(offset), ..DumpOpts::default() });
+        if et.verbose() > 2 {
+            missing("", "subtraction (-)");
+            et.verbose_dump(data, DumpOpts { addr: Some(offset), ..DumpOpts::default() });
+        }
         if !is_processed(tag) {
             return false;
         }
     }
-    if transformed || size < 8 {
+    if transformed {
+        return false;
+    }
+    missing("$size", "numeric lt (<)");
+    if size < 8 {
         return false;
     }
     if tag != b"name" {
@@ -242,7 +257,7 @@ fn process_otf(et: &mut ExifTool, raf: &Raf, base: i64) -> i64 {
             et.warn([b"Error reading '", tag, b"' data"].concat());
             continue;
         };
-        if process_table_entry(et, i as i64, tag, &data, offset, false) {
+        if process_table_entry(et, i as i64, tag, Some(&data), offset, false) {
             break;
         }
     }

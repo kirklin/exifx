@@ -240,3 +240,95 @@ exiftool -v3 -o b.png -all= $IMAGES/PNG.png
 exiftool -o c.png -tagsfromfile $IMAGES/Writer.jpg -all:all -unsafe $IMAGES/PNG.png
 exiftool -o d.png -tagsfromfile $IMAGES/XMP.jpg -all:all $IMAGES/PNG.png
 exiftool -o e.png -tagsfromfile $IMAGES/ICC_Profile.icc -icc_profile $IMAGES/PNG.png
+
+### dates
+# Dates are only checked and converted with the StrictDate option.
+cp $IMAGES/PNG.png a.png
+for v in '2020:01:02 03:04:05' '2020:01:02 03:04' '2020:13:02 03:04:05' '2020:01:02 03:04:05.123' \
+    '2020:01:02 03:04:05-05:00' '2020:01:02 03:04:05Z' '2020:01:02 03:04:05 +0100' '2020:01:02 03:04:05 Zebra' \
+    '2020:01:02 03:04-01:00' '2020:01:02' '' 'abc' '2020:01:02 03:04:05.5+01:00 more' ' 2020:01:02 03:04:05'; do
+  for o in 1 0; do
+    echo "== $v, $o"
+    exiftool -api StrictDate=$o -PNG:CreationTime="$v" -o b.png a.png
+    exiftool -s -PNG:CreationTime -validate -warning -a b.png
+    exiftool -v3 b.png | grep -A3 -i creation
+    rm -f b.png
+  done
+done
+for v in 'Mon, 1 Jan 2018 12:10:22 EST' '1 jan 18 1:10' '1 JAN 71 1:10:22 Z' '1 Jan 70 1:10:22 z' '1 Jan 99 1:10:22 +0100' \
+    '1 Jan 100 1:10:22 -01:00x' '1 Jan 5 1:10:22 +1:00' '1 Jan 2020 1:10:22 Q' '1 Jan 2020 1:10:22 foo' '1 Jan 2020 1:10 PST more' \
+    '1Jan2020 1:10:22 A' '32 Dec 2020 25:61:62 UT' '12345678901234567890 Dec 99999999999999999999 1:10' '1 Jan 2018 1:102:33' \
+    '1 Jan 2018 1:10:2' '1 Jan 2018 1:10 +0530' '1 Jan 2018 1:10 +053'; do
+  echo "== $v"
+  exiftool "-PNG:CreationTime=$v" -o b.png a.png
+  exiftool -s -PNG:CreationTime b.png
+  exiftool -s -PNG:CreationTime -warning -api StrictDate b.png
+  exiftool -s -PNG:CreationTime -warning -validate -a b.png
+  exiftool -tagsfromfile b.png '-exif:DateTimeOriginal<PNG:CreationTime' -api StrictDate -o c.png a.png
+  exiftool -s -DateTimeOriginal -a c.png
+  rm -f b.png c.png
+done
+
+### large-image-data
+# Chunks with more than 10000000 bytes are copied without reading them completely.
+perl -e '
+    use Compress::Zlib;
+    sub chunk { my ($t, $d) = @_; return pack("N", length $d) . $t . $d . pack("N", crc32($t . $d)) }
+    my $start = "\x89PNG\r\n\x1a\n" . chunk("IHDR", pack("N2C5", 1, 1, 8, 0, 0, 0, 0));
+    sub file { my $name = shift; open my $fh, ">:raw", $name or die; print $fh $start, @_ }
+    my $large = chunk("IDAT", compress("\0\0") . "x" x 9999991);
+    file("large.png", $large, chunk("IEND", ""));
+    file("cut.png", substr $large, 0, -5);
+    file("cutcrc.png", substr $large, 0, -2);
+    file("cutsize$_.png", pack("N", $_), "IDAT", "x" x 100) foreach 0x7fffffff, 0x80000000, 0xffffffff;
+'
+for f in *.png; do
+  echo "== $f"
+  exiftool -a -G1 -s -validate -warning -error -ImageDataHash $f
+  exiftool -v3 $f | grep -v Date
+  exiftool -PNG:Comment=x -XMP:Title=t -o out.dat $f; echo $?
+  if [ -e out.dat ]; then cksum < out.dat; rm out.dat; fi
+  cat $f | exiftool -a -G1 -s -fast - | grep -v System
+done
+
+### chunks-for-profiles
+# Profiles as text, compressed EXIF, and trailers of Samsung phones
+perl -e '
+    use Compress::Zlib;
+    sub chunk { my ($t, $d) = @_; return pack("N", length $d) . $t . $d . pack("N", crc32($t . $d)) }
+    my $start = "\x89PNG\r\n\x1a\n" . chunk("IHDR", pack("N2C5", 1, 1, 8, 0, 0, 0, 0));
+    my $data = chunk("IDAT", compress("\0\0"));
+    my $end = chunk("IEND", "");
+    sub file { my $name = shift; open my $fh, ">:raw", "$name.png" or die; print $fh $start, @_ }
+    my $exif = "Exif\0\0MM\0\x2a\0\0\0\x08\0\1\1\x0f\0\2\0\0\0\2A\0\0\0\0\0\0\0";
+    my $tiff = substr $exif, 6;
+    my $raw = sub {
+        my $hex = join "\n", unpack("H*", $exif) =~ /.{1,72}/g;
+        return chunk("tEXt", "Raw profile type $_[0]\0\n$_[0]\n" . sprintf("%8d", length $exif) . "\n$hex\n");
+    };
+    file("raw_$_", $raw->($_), $data, $end) foreach qw(APP1 exif xmp iptc icc icm 8bim jpeg);
+    file("zxif$_", chunk("zxIf", chr($_) . pack("N", length $tiff) . compress($tiff)), $data, $end) foreach 0, 1;
+    file("zxif_empty", chunk("zxIf", ""), $data, $end);
+    file("exif_empty", chunk("eXIf", ""), $data, $end);
+    file("exif_header", chunk("eXIf", $exif), $data, $end);
+    file("exif_bad", chunk("eXIf", "xx$tiff"), $data, $end);
+    file("late", $data, chunk("eXIf", $tiff), chunk("tEXt", "Comment\0c"), chunk("iTXt", "XML:com.adobe.xmp\0\0\0\0\0<x/>"), $end);
+    my $block = pack("v2V", 0, 0x0a01, 14) . "Image_UTC_Data1600000000000";
+    my $dir = "SEFH" . pack("V2v2V2", 101, 1, 0, 0x0a01, length $block, length $block);
+    my $trailer = $block . $dir . pack("V", length $dir) . "SEFT";
+    file("trailer", $data, $end, $trailer);
+    file("trailer_junk", $data, $end, "junk", $trailer);
+    file("trailer_cut", $data, $end, substr $trailer, 5);
+    file("trailer_other", $data, $end, "x" x 100, "\0\0QDIOBS");
+    file("trailer_none", $data, $trailer);
+'
+for f in *.png; do
+  echo "== $f"
+  exiftool -a -G1 -s --system:all $f
+  exiftool -a -G1 -s -validate -warning -error $f
+  exiftool -v3 $f | grep -v Date
+  exiftool -PNG:Comment=x -XMP:Title=t -EXIF:Artist=a -o out.dat $f; echo $?
+  if [ -e out.dat ]; then exiftool -a -G1 -s --system:all out.dat; cksum < out.dat; rm out.dat; fi
+  exiftool -v2 -ICC_Profile:all= -EXIF:all= -trailer:all= -o out.dat $f | grep -v Date
+  if [ -e out.dat ]; then cksum < out.dat; rm out.dat; fi
+done
