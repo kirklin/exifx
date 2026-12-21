@@ -237,7 +237,7 @@ mod sys {
     }
 
     pub fn access(file: &[u8], mode: i64) -> i64 {
-        match std::fs::metadata(path(&file.into())) {
+        match std::fs::metadata(path(file)) {
             Ok(m) if mode & 2 == 0 || !m.permissions().readonly() => return 0,
             // (EACCES)
             Ok(_) => io::set_errno(13),
