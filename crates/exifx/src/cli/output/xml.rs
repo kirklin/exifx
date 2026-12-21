@@ -9,7 +9,9 @@ use crate::engine::out::from_text;
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::html::escape_html_as;
 use crate::formats::xmp::{encode_base64, escape_xml, full_escape_xml};
+use crate::pcat;
 use crate::perl::num::{warn_undef, warn_undef_var};
+use crate::perl::pstr::Joined;
 use crate::perl::{self, wide, PStr, Sv};
 use indexmap::IndexMap;
 
@@ -26,6 +28,12 @@ fn xml_name(name: &[u8]) -> Vec<u8> {
         name.insert(0, b'_');
     }
     name
+}
+
+/// Text with "\n" at the end of each line, which is replaced when it is written.
+fn lines_of(s: PStr) -> PStr {
+    let utf8 = s.is_utf8();
+    PStr::from(from_text(s.into_vec())).with_utf8(utf8)
 }
 
 impl Command {
@@ -70,22 +78,22 @@ impl Command {
     /// Format a value of any type, starting with the end of the opening tag.
     ///
     /// @perl main::FormatXML
-    fn format_xml(&self, val: &Sv, indent: &str, group: &[u8]) -> Vec<u8> {
+    fn format_xml(&self, val: &Sv, indent: &str, group: &[u8]) -> PStr {
         let _call = perl::enter("main::FormatXML");
         match val {
             Sv::Array(list) => {
                 // convert list into an rdf:Bag
-                let mut out = cat![">\n", indent, " <rdf:Bag>"];
+                let mut out = Joined::from_start(pcat![">\n", indent, " <rdf:Bag>"]);
                 for v in list.borrow().iter() {
                     let item = self.format_xml(v, &format!("{indent}  "), group);
-                    out.extend(cat!["\n", indent, "  <rdf:li", item, "</rdf:li>"]);
+                    out.push(&pcat!["\n", indent, "  <rdf:li", item, "</rdf:li>"]);
                 }
-                out.extend(cat!["\n", indent, " </rdf:Bag>\n", indent]);
-                out
+                out.push(&pcat!["\n", indent, " </rdf:Bag>\n", indent]);
+                out.finish()
             }
             Sv::Hash(h) => {
                 let h = h.borrow();
-                let mut out = b" rdf:parseType='Resource'>".to_vec();
+                let mut out = Joined::from_start(" rdf:parseType='Resource'>".into());
                 for key in ordered_keys(&h) {
                     // (some variable-namespace XML structure fields may have a different group)
                     let colon = key.iter().position(|&b| b == b':');
@@ -99,10 +107,10 @@ impl Command {
                     };
                     let token = cat![xml_name(ns), ":", xml_name(&name)];
                     let v = self.format_xml(h.get(&key).unwrap_or(&Sv::Undef), &format!("{indent} "), group);
-                    out.extend(cat!["\n", indent, " <", token, v, "</", token, ">"]);
+                    out.push(&pcat!["\n", indent, " <", token, v, "</", token, ">"]);
                 }
-                out.extend(cat!["\n", indent]);
-                out
+                out.push(&pcat!["\n", indent]);
+                out.finish()
             }
             Sv::Undef => {
                 // (the list of the keys of a structure can contain names that don't exist)
@@ -115,12 +123,12 @@ impl Command {
                     warn_undef_var("$str", "pattern match (m//)");
                 }
                 warn_undef_var("$val", "concatenation (.) or string");
-                b">".to_vec()
+                ">".into()
             }
             // (note: binary data should have already been converted)
             v => match self.encode_xml(&v.to_pstr()) {
-                (text, Some(encoding)) => cat![" rdf:datatype='", encoding, "'>\n", text],
-                (text, None) => cat![">", text],
+                (text, Some(encoding)) => pcat![" rdf:datatype='", encoding, "'>\n", text],
+                (text, None) => pcat![">", text],
             },
         }
     }
@@ -195,19 +203,19 @@ impl Printer<'_> {
         if self.cmd.format > 0 {
             // XML does not allow duplicate attributes
             if self.printed.insert(token.clone().into()) {
-                let val = from_text(self.xml_attribute(&tag.val).into_vec());
-                self.print(cat!["\n ", token, "='", val, "'"]);
+                let val = lines_of(self.xml_attribute(&tag.val));
+                self.print(pcat!["\n ", token, "='", val, "'"]);
             }
             return;
         }
         let attributes = self.xml_attributes(tag);
         let indent = if self.cmd.format >= 0 { " " } else { "   " };
         // (values may have line breaks of Windows, which must not be changed when the text is written there)
-        let val = from_text(self.cmd.format_xml(&tag.val, indent, &group));
+        let val = lines_of(self.cmd.format_xml(&tag.val, indent, &group));
         if self.cmd.format >= 0 {
             // normal output format (note: this will give
             // non-standard RDF/XML if there are any attributes)
-            self.print(cat!["\n <", token, attributes, val, "</", token, ">"]);
+            self.print(pcat!["\n <", token, attributes, val, "</", token, ">"]);
             return;
         }
         // long format: description and both values
@@ -219,18 +227,18 @@ impl Printer<'_> {
             self.print(cat!["\n <", token, ">\n  <rdf:Description", attributes, ">"]);
             "\n  </rdf:Description>"
         };
-        self.print(cat!["\n   <et:desc>", self.cmd.clean_xml(&desc), "</et:desc>"]);
+        self.print(pcat!["\n   <et:desc>", self.cmd.clean_xml(&desc), "</et:desc>"]);
         let mut num = Some(val);
         if self.et.options.print_conv.truthy() {
-            self.print(cat!["\n   <et:prt", num.take().unwrap_or_default(), "</et:prt>"]);
+            self.print(pcat!["\n   <et:prt", num.take().unwrap_or_default(), "</et:prt>"]);
             // print ValueConv value only if different
             let v = self.et.get_value(tag.key, Some(ValueType::ValueConv)).or("");
             if !is_equal(&v, &tag.val, true) {
-                num = Some(from_text(self.cmd.format_xml(&v, indent, &group)));
+                num = Some(lines_of(self.cmd.format_xml(&v, indent, &group)));
             }
         }
         if let Some(num) = num {
-            self.print(cat!["\n   <et:val", num, "</et:val>"]);
+            self.print(pcat!["\n   <et:val", num, "</et:val>"]);
         }
         self.print(cat![end, "\n </", token, ">"]);
     }
@@ -282,7 +290,7 @@ mod tests {
     fn values() {
         // (results of the Perl function)
         let cmd = Command::default();
-        let f = |v: Sv| String::from_utf8(cmd.format_xml(&v, " ", b"XMP-x")).unwrap();
+        let f = |v: Sv| cmd.format_xml(&v, " ", b"XMP-x").to_string();
         assert_eq!(f(Sv::from("a")), ">a");
         assert_eq!(
             f(Sv::from("a\x01")),

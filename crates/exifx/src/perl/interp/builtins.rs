@@ -7,7 +7,9 @@ use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
-use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, wide, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::pstr::Joined;
+use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
+use crate::pcat;
 use std::cell::Cell;
 
 /// Most bits that `vec` can access at once.
@@ -145,8 +147,7 @@ impl Interp<'_> {
             // ---- strings
             (Func::Length, [e]) => match self.scalar(e)? {
                 Sv::Undef => Sv::Undef,
-                Sv::Str(s) if wide::is_wide(&s) => wide::len(&s).into(),
-                Sv::Str(s) => s.len().into(),
+                Sv::Str(s) => s.char_count().into(),
                 v => objects::text(&v).len().into(),
             },
             (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest, args),
@@ -157,26 +158,16 @@ impl Interp<'_> {
                     Some(e) => Some(to_iv(&self.number_of(e, op, args)?)),
                     None => None,
                 };
-                let found = if f == Func::Index {
-                    let from = from.unwrap_or(0).clamp(0, text.len() as i64) as usize;
-                    pstr::index(&text, &what, from)
-                } else {
-                    pstr::rindex(&text, &what, from.map_or(usize::MAX, |n| n.max(0) as usize))
-                };
-                found.map_or(Sv::Int(-1), Sv::from)
+                find_text(&text, &what, from, f == Func::Rindex).map_or(Sv::Int(-1), Sv::from)
             }
             (Func::Lc | Func::Fc, [e]) => self.string_arg(e, op, true)?.lc().into(),
             (Func::Uc, [e]) => self.string_arg(e, op, true)?.uc().into(),
             (Func::Ucfirst, [e]) => self.string_arg(e, op, true)?.ucfirst().into(),
             (Func::Lcfirst, [e]) => self.string_arg(e, op, true)?.lcfirst().into(),
-            (Func::Quotemeta, [e]) => super::super::quotemeta(&self.string_arg(e, op, true)?).into(),
+            (Func::Quotemeta, [e]) => super::super::quote_text(&self.string_arg(e, op, true)?).into(),
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
             (Func::Ord, [e]) => {
-                let s = self.string_arg(e, op, true)?;
-                match utf8::decode_char(&s).0.filter(|_| wide::is_wide(&s)) {
-                    Some(c) => c.into(),
-                    None => Sv::Int(s.first().copied().unwrap_or(0).into()),
-                }
+                self.string_arg(e, op, true)?.chars().next().unwrap_or(0).into()
             }
             (Func::Chr, [e]) => {
                 let v = self.scalar(e)?;
@@ -184,16 +175,14 @@ impl Interp<'_> {
                     return Err(self.die(format!("Cannot chr {}", num::fmt_num(n))));
                 }
                 self.check_number(&v, e, op)?;
-                let mut out = Vec::new();
                 match to_iv(&v) {
-                    n @ 0..=0xff => out.push(n as u8),
+                    n @ 0..=0xff => vec![n as u8].into(),
                     n if n < 0 => {
                         self.warn(format!("Invalid negative number ({}) in chr", v.to_text()))?;
-                        utf8::push_char(&mut out, 0xfffd);
+                        PStr::utf8("\u{fffd}").into()
                     }
-                    n => utf8::push_char(&mut out, n as u64),
+                    n => PStr::from_chars([n as u64]).into(),
                 }
-                if out.len() > 1 { wide::mark(out).into() } else { out.into() }
             }
             (Func::Join, [sep, list @ ..]) => {
                 let sep = self.scalar(sep)?;
@@ -239,7 +228,7 @@ impl Interp<'_> {
                 if index < 0 {
                     return Err(self.die("Negative offset to vec in lvalue context"));
                 }
-                Sv::uint(vec_get(&s, index as usize, bits as usize))
+                Sv::uint(vec_get(&self.vec_bytes(&s)?, index as usize, bits as usize))
             }
             (Func::Hex | Func::Oct, [e]) => {
                 let s = self.string_arg(e, op, true)?;
@@ -409,19 +398,19 @@ impl Interp<'_> {
                 let items = self.values(args)?;
                 let err = symtab::eval_error().get();
                 let mut msg = match &items[..] {
-                    [v] if v.is_ref() => objects::text(v).into_vec(),
-                    _ => self.join(&Sv::str(""), &items, op, None, args)?.to_pstr().into_vec(),
+                    [v] if v.is_ref() => objects::text(v),
+                    _ => self.join(&Sv::str(""), &items, op, None, args)?.to_pstr(),
                 };
                 if msg.is_empty() {
                     msg = match err.to_pstr() {
-                        e if e.is_empty() => b"Warning: something's wrong".to_vec(),
-                        e => [&e[..], b"\t...caught"].concat(),
+                        e if e.is_empty() => "Warning: something's wrong".into(),
+                        e => pcat![e, "\t...caught"],
                     };
                 }
                 if !msg.ends_with(b"\n") {
-                    msg.extend(self.at_line());
+                    msg = pcat![msg, self.at_line()];
                 }
-                self.issue_warning(msg.into())?;
+                self.issue_warning(msg)?;
                 Sv::Int(1)
             }
 
@@ -576,12 +565,13 @@ impl Interp<'_> {
             if old.is_undef() {
                 self.uninitialized(e, OP, false)?;
             }
-            let mut s = objects::text(&old).into_vec();
-            let Some((a, b)) = pstr::clip(s.len(), start, len) else {
+            let s = objects::text(&old);
+            drop(old);
+            let Some((a, b)) = s.clip(start, len) else {
                 return Err(self.die("substr outside of string"));
             };
-            let cut: Vec<u8> = s.splice(a..b, with.iter().copied()).collect();
-            self.store(&place, s.into())?;
+            let cut = s.slice(a..b);
+            self.store(&place, replace_part(s, (a, b), &with).into())?;
             return Ok(cut.into());
         }
         let text = self.scalar(e)?;
@@ -600,13 +590,19 @@ impl Interp<'_> {
                 objects::text(&v)
             }
         };
-        match pstr::clip(s.len(), from, len) {
+        match s.clip(from, len) {
             Some((a, b)) => Ok(Sv::Str(self.new_text(s.slice(a..b)))),
             None => {
                 self.warn("substr outside of string")?;
                 Ok(Sv::Undef)
             }
         }
+    }
+
+    /// The bytes that `vec` works on.
+    pub(super) fn vec_bytes(&mut self, s: &PStr) -> R<PStr> {
+        let bytes = s.downgraded();
+        bytes.ok_or_else(|| self.die("Use of strings with code points over 0xFF as arguments to vec is forbidden"))
     }
 
     pub(super) fn check_bits(&mut self, bits: i64) -> R<()> {
@@ -651,23 +647,27 @@ impl Interp<'_> {
             let (Some(p), true) = (p, v.is_defined()) else { continue };
             let s = objects::text(&v);
             drop(v);
-            let n = if f == Func::Chop {
-                usize::from(!s.is_empty())
+            let end = if f == Func::Chop {
+                if s.is_utf8() { utf8::char_start(&s, s.len().saturating_sub(1)) } else { s.len().saturating_sub(1) }
             } else {
                 match &sep {
-                    Sv::Undef | Sv::Ref(_) => 0,
+                    Sv::Undef | Sv::Ref(_) => s.len(),
                     // an empty separator removes all line feeds
                     sep => match sep.to_pstr() {
-                        x if x.is_empty() => s.iter().rev().take_while(|&&c| c == b'\n').count(),
-                        x if s.ends_with(&x) => x.len(),
-                        _ => 0,
+                        x if x.is_empty() => s.iter().rposition(|&c| c != b'\n').map_or(0, |i| i + 1),
+                        x => {
+                            let x = if s.is_utf8() { Some(x.upgraded()) } else { x.downgraded() };
+                            let rest = x.and_then(|x| s.strip_suffix(&x[..]).map(<[u8]>::len));
+                            rest.unwrap_or(s.len())
+                        }
                     },
                 }
             };
-            if n > 0 {
-                last = s.slice(s.len() - n..).into();
-                count += n as i64;
-                self.store(&p, s.slice(..s.len() - n).into())?;
+            if end < s.len() {
+                let removed = s.slice(end..);
+                count += removed.char_count() as i64;
+                last = removed.into();
+                self.store(&p, s.slice(..end).into())?;
             }
         }
         Ok(if f == Func::Chomp { Sv::Int(count) } else { last })
@@ -905,19 +905,19 @@ impl Interp<'_> {
                 return Ok(Box::new(super::Ctl::Die(v.clone())));
             }
         }
-        let mut msg = self.join(&Sv::str(""), items, "die", None, args)?.to_pstr().into_vec();
+        let mut msg = self.join(&Sv::str(""), items, "die", None, args)?.to_pstr();
         if msg.is_empty() {
             let err = symtab::eval_error().get();
             if err.is_ref() {
                 return Ok(Box::new(super::Ctl::Die(err)));
             }
             msg = match err.to_pstr() {
-                e if e.is_empty() => b"Died".to_vec(),
-                e => [&e[..], b"\t...propagated"].concat(),
+                e if e.is_empty() => "Died".into(),
+                e => pcat![e, "\t...propagated"],
             };
         }
         if !msg.ends_with(b"\n") {
-            msg.extend(self.at_line());
+            msg = pcat![msg, self.at_line()];
         }
         Ok(Box::new(super::Ctl::Die(msg.into())))
     }
@@ -963,7 +963,7 @@ impl Interp<'_> {
             None => Some(selected()),
         };
         let values = self.values(&p.args)?;
-        let mut data = Vec::new();
+        let mut data = Joined::default();
         if p.format {
             let (format, rest) = match values.split_first() {
                 Some((f, rest)) => (f.to_pstr(), rest),
@@ -972,29 +972,29 @@ impl Interp<'_> {
             // (only if there is one expression for each value it is known where they come from)
             let args = if p.args.len() == values.len() { &p.args[1..] } else { &[] };
             let r = self.with_warnings(p.args.first(), args, rest, "printf", || sprintf::try_sprintf(&format, rest))?;
-            data = r.map_err(|e| self.die(without_newline(&e)))?.into_vec();
+            data.push(&r.map_err(|e| self.die(without_newline(&e)))?);
         } else {
             let sep = symtab::glob(b"main::,").get();
-            data.reserve(values.len() * 16);
+            data.ascii().reserve(values.len() * 16);
             for (i, v) in values.iter().enumerate() {
                 if i > 0 && sep.is_defined() {
-                    sep.append_to(&mut data);
+                    sep.add_to(&mut data);
                 }
                 match v {
                     Sv::Undef => {
                         let op = if p.newline { "say" } else { "print" };
                         self.uninitialized_item(None, &p.args, i, op)?;
                     }
-                    v if v.is_ref() => data.extend_from_slice(&objects::text(v)),
-                    v => v.append_to(&mut data),
+                    v if v.is_ref() => data.push(&objects::text(v)),
+                    v => v.add_to(&mut data),
                 }
             }
             if p.newline {
-                data.push(b'\n');
+                data.push_bytes(b"\n");
             }
-            symtab::glob(b"main::\\").get().append_to(&mut data);
+            symtab::glob(b"main::\\").get().add_to(&mut data);
         }
-        self.write_to(handle, &data, if p.format { "printf" } else if p.newline { "say" } else { "print" })
+        self.write_to(handle, &data.finish(), if p.format { "printf" } else if p.newline { "say" } else { "print" })
     }
 }
 
@@ -1018,8 +1018,36 @@ fn is_list(e: &Expr) -> bool {
 }
 
 /// An error without the line feed that would keep its position from being added.
-fn without_newline(e: &PStr) -> &[u8] {
-    e.strip_suffix(b"\n").unwrap_or(e)
+fn without_newline(e: &PStr) -> PStr {
+    e.slice(..e.len() - usize::from(e.ends_with(b"\n")))
+}
+
+/// `index` and `rindex` (`last`): the position of a character. `from` is where the search starts.
+fn find_text(text: &PStr, what: &PStr, from: Option<i64>, last: bool) -> Option<usize> {
+    // (both strings have to be stored in the same way)
+    let what = match (text.is_utf8(), what.is_utf8()) {
+        (true, false) => &what.upgraded(),
+        // (a character that doesn't fit into a byte can't be in a string of bytes)
+        (false, true) => &what.downgraded()?,
+        _ => what,
+    };
+    let from = from.map(|n| text.byte_position(usize::try_from(n).unwrap_or(0)));
+    let found = match last {
+        false => pstr::index(text, what, from.unwrap_or(0)),
+        true => pstr::rindex(text, what, from.unwrap_or(usize::MAX)),
+    };
+    found.map(|at| text.char_position(at))
+}
+
+/// A string with another one in the place of some of its bytes.
+pub(super) fn replace_part(s: PStr, (from, to): (usize, usize), new: &PStr) -> PStr {
+    if s.is_utf8() == new.is_utf8() {
+        let utf8 = s.is_utf8();
+        let mut bytes = s.into_vec();
+        bytes.splice(from..to, new.iter().copied());
+        return PStr::from(bytes).with_utf8(utf8);
+    }
+    pcat![s.slice(..from), new, s.slice(to..)]
 }
 
 /// `delete $a[$i]`: the array gets shorter if it is the last item.

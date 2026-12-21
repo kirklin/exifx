@@ -161,7 +161,7 @@ impl Interp<'_> {
                 }
                 let package = name.windows(2).rposition(|w| w == b"::").map_or(&b"main"[..], |i| &name[..i]);
                 if let Some(auto) = objects::find_method(package, b"AUTOLOAD") {
-                    symtab::glob(&[package, b"::AUTOLOAD"].concat()).set(name.clone());
+                    symtab::glob(&[package, b"::AUTOLOAD"].concat()).set(PStr::clone(name));
                     return self.call_with(&auto, args, want);
                 }
                 if has_autoload(package) {
@@ -401,7 +401,7 @@ impl Interp<'_> {
             _ => {}
         }
         if objects::is_a(&class, b"Image::ExifTool") {
-            let code = CodeRef::Missing([&b"Image::ExifTool::"[..], &name].concat().into());
+            let code = CodeRef::Missing(Rc::new([&b"Image::ExifTool::"[..], &name].concat().into()));
             return self.call_code(&code, args, want);
         }
         if let Some(auto) = objects::find_method(&class, b"AUTOLOAD") {

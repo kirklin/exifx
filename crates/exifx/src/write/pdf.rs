@@ -347,7 +347,7 @@ impl Update {
     }
 
     fn write_bytes(&mut self, data: impl AsRef<[u8]>) {
-        self.failed |= !self.out.write(data);
+        self.failed |= !self.out.write(data.as_ref());
     }
 
     /// Position in the new file, relative to its header.

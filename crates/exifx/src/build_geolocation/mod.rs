@@ -317,12 +317,12 @@ impl Builder {
 
 /// Print a message.
 fn say(text: impl AsRef<[u8]>) {
-    OutFile::stdout().write(text);
+    OutFile::stdout().write(text.as_ref());
 }
 
 /// Print a warning.
 fn warn(text: impl AsRef<[u8]>) {
-    OutFile::stderr().write(text);
+    OutFile::stderr().write(text.as_ref());
 }
 
 /// Remove all commas, which separate the names in the database.

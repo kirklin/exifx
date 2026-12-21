@@ -358,7 +358,7 @@ impl Command {
 
     /// Print an error about a file that can't be written.
     fn reject(&mut self, et: &mut ExifTool, msg: impl AsRef<[u8]>, infile: &PStr) -> Done {
-        self.warn(msg);
+        self.warn(msg.as_ref());
         self.fail_write(et, infile);
         Done(false)
     }

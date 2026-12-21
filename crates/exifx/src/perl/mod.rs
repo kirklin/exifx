@@ -37,6 +37,7 @@ mod system;
 pub mod time;
 pub mod tr;
 mod undefined;
+pub mod unicode;
 pub mod utf8;
 mod version;
 pub mod warnings;
@@ -69,7 +70,24 @@ pub fn die(msg: PStr) -> Sv {
     Sv::Undef
 }
 
-/// `quotemeta($text)`: put a backslash before each character that may have a meaning in a regular expression.
+/// `quotemeta($text)`: put a backslash before each character that may have a meaning in a regular expression. In a text
+/// in UTF-8 these are only some of the characters above 0x7f.
+pub fn quote_text(text: &PStr) -> PStr {
+    if !text.is_utf8() || text.is_ascii() {
+        return quotemeta(text).with_utf8(text.is_utf8());
+    }
+    let mut out = Vec::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        let is_word = matches!(c as u8, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_');
+        if if c < 0x80 { !is_word } else { unicode::properties::has("_perl_quotemeta", c) } {
+            out.push(b'\\');
+        }
+        utf8::push_char(&mut out, c);
+    }
+    PStr::utf8(out)
+}
+
+/// The same for a string of bytes.
 pub fn quotemeta(text: &[u8]) -> PStr {
     let mut out = Vec::with_capacity(text.len() + 8);
     for &c in text {
@@ -120,16 +138,14 @@ pub fn catch_death<R>(f: impl FnOnce() -> R) -> Result<R, PStr> {
 
 /// `warn($msg)`: print a message on standard error, or save it if warnings are being
 /// caught by [`catch_warnings`].
-pub fn warn(msg: impl AsRef<[u8]>) {
-    let msg = msg.as_ref();
+pub fn warn(msg: impl Into<PStr>) {
+    let msg = msg.into();
     if CATCHING.get() > 0 {
-        // (Perl shows a byte that isn't a digit as a character with a very large number)
-        let is_text = msg.windows(9).any(|w| w == b" digit '\xfe");
-        crate::engine::globals::set_warning(Some(if is_text { wide::mark(msg) } else { msg.into() }));
-    } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_none()
-        && !eval::call_warning_handler(msg)
+        crate::engine::globals::set_warning(Some(msg));
+    } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.clone()))).is_none()
+        && !eval::call_warning_handler(&msg)
     {
-        print_warning(msg);
+        print_warning(&msg);
     }
 }
 
@@ -214,8 +230,8 @@ pub enum CodeRef {
     /// subroutines in tag tables, options given on the command line).
     Perl(Rc<eval::PerlSub>),
     /// A named subroutine that hasn't been found. Calling it is an error, but
-    /// tables may refer to it.
-    Missing(PStr),
+    /// tables may refer to it. (The name isn't stored here, because this would make all values larger.)
+    Missing(Rc<PStr>),
 }
 
 impl CodeRef {

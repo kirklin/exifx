@@ -634,7 +634,7 @@ impl Boxes {
 
     fn write(&self, data: impl AsRef<[u8]>) -> Result<(), Problem> {
         match &self.out {
-            Some(out) if !out.write(data) => Err(Problem::Write),
+            Some(out) if !out.write(data.as_ref()) => Err(Problem::Write),
             _ => Ok(()),
         }
     }

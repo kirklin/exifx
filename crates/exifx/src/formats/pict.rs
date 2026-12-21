@@ -127,7 +127,7 @@ struct Reader<'a> {
 impl Reader<'_> {
     fn print(&self, text: impl AsRef<[u8]>) {
         if self.verbose != 0 {
-            self.et.options.text_out.write(text);
+            self.et.options.text_out.write(text.as_ref());
         }
     }
 

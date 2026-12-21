@@ -4,10 +4,10 @@
 //! All formats are supported except pointers (`p` and `P`) and long doubles (`D`). Numbers
 //! in the native format are those of a 64-bit little-endian system.
 //!
-//! Strings have no UTF-8 flag here, so where Perl returns a string of characters (for a
-//! template that starts with `U`, or for `W` with a number above 255), the result is their
-//! UTF-8 encoding.
+//! The result of `pack` is a string of characters if the template starts with `U`, for `W` with a number above
+//! 255, and if one of the strings is one.
 
+use super::unicode::properties;
 use super::utf8::{self, MAX_CHAR};
 use super::{num, warn, PStr, Sv};
 use std::borrow::Cow;
@@ -27,29 +27,34 @@ pub fn try_pack(template: impl AsRef<[u8]>, args: &[Sv]) -> Result<PStr> {
         utf8::warn_malformed(&p.out[i..], "pack");
         return Err("Malformed UTF-8 character (fatal)".into());
     }
-    Ok(p.out.into())
+    Ok(PStr::from(p.out).with_utf8(p.wide))
 }
 
 /// `unpack($template, $data)` in list context. The result is empty if there is an error,
 /// such as a position outside the data.
 pub fn unpack(template: impl AsRef<[u8]>, data: &[u8]) -> Vec<Sv> {
-    try_unpack(template, data).unwrap_or_default()
+    Unpacker::run(template.as_ref(), data, false, false).unwrap_or_default()
 }
 
-/// Same as [`unpack`], and returns the message of an error, which is fatal in Perl.
-pub fn try_unpack(template: impl AsRef<[u8]>, data: &[u8]) -> Result<Vec<Sv>> {
-    Unpacker::run(template.as_ref(), data, false)
+/// Same as [`unpack`] for data that may consist of characters, and returns the message of an error, which is
+/// fatal in Perl.
+pub fn try_unpack(template: impl AsRef<[u8]>, data: &PStr) -> Result<Vec<Sv>> {
+    Unpacker::run(template.as_ref(), data, data.is_utf8(), false)
 }
 
 /// `unpack($template, $data)` in scalar context: the first value, or undef.
 pub fn unpack1(template: impl AsRef<[u8]>, data: &[u8]) -> Sv {
-    try_unpack1(template, data).unwrap_or_default()
+    first_value(Unpacker::run(template.as_ref(), data, false, true)).unwrap_or_default()
 }
 
 /// Same as [`unpack1`], and returns the message of an error. The template isn't checked
 /// after the first value.
-pub fn try_unpack1(template: impl AsRef<[u8]>, data: &[u8]) -> Result<Sv> {
-    Unpacker::run(template.as_ref(), data, true).map(|v| v.into_iter().next().unwrap_or_default())
+pub fn try_unpack1(template: impl AsRef<[u8]>, data: &PStr) -> Result<Sv> {
+    first_value(Unpacker::run(template.as_ref(), data, data.is_utf8(), true))
+}
+
+fn first_value(values: Result<Vec<Sv>>) -> Result<Sv> {
+    values.map(|v| v.into_iter().next().unwrap_or_default())
 }
 
 // ---- templates -----------------------------------------------------------------
@@ -375,8 +380,10 @@ fn group_end(src: &[u8], mut i: usize, end: u8) -> Result<usize> {
 struct Unpacker<'d> {
     data: Cow<'d, [u8]>,
     pos: usize,
-    /// The data was converted to UTF-8, because the template needs this.
+    /// The data is in UTF-8. (Perhaps it was converted, because the template needs this.)
     wide: bool,
+    /// The data was already in UTF-8.
+    was_wide: bool,
     /// Items are made of characters instead of bytes (only if `wide`).
     chars: bool,
     /// Stop after the first value (scalar context).
@@ -421,8 +428,8 @@ impl Checksum {
 }
 
 impl<'d> Unpacker<'d> {
-    fn run(template: &[u8], data: &'d [u8], only_one: bool) -> Result<Vec<Sv>> {
-        let mut wide = false;
+    fn run(template: &[u8], data: &'d [u8], was_wide: bool, only_one: bool) -> Result<Vec<Sv>> {
+        let mut wide = was_wide;
         let mut first = true;
         let mut i = 0;
         // "U" at the start or "U0" anywhere requires UTF-8
@@ -442,9 +449,10 @@ impl<'d> Unpacker<'d> {
             i += 1;
         }
         let mut u = Unpacker {
-            data: if wide { utf8::upgrade(data).into() } else { data.into() },
+            data: if wide && !was_wide { utf8::upgrade(data).into() } else { data.into() },
             pos: 0,
             wide,
+            was_wide,
             chars: wide && !first,
             only_one,
             out: Vec::new(),
@@ -643,8 +651,8 @@ impl<'d> Unpacker<'d> {
         Ok(())
     }
 
-    /// The next byte, which may be encoded as UTF-8.
-    fn byte(&mut self) -> Option<u8> {
+    /// The next byte, which may be encoded as UTF-8. Characters that don't fit set `wrapped`.
+    fn byte_or(&mut self, wrapped: &mut bool) -> Option<u8> {
         let b = *self.data.get(self.pos)?;
         if !self.chars || b < 0x80 {
             self.pos += 1;
@@ -652,15 +660,28 @@ impl<'d> Unpacker<'d> {
         }
         let (c, len) = utf8::decode_char(&self.data[self.pos..]);
         self.pos += len;
-        Some(c.unwrap_or(0) as u8)
+        let c = c.unwrap_or(0);
+        *wrapped |= c > 0xff;
+        Some(c as u8)
+    }
+
+    /// The next byte for the format `code`.
+    fn byte(&mut self, code: u8) -> Option<u8> {
+        let mut wrapped = false;
+        let b = self.byte_or(&mut wrapped);
+        if wrapped {
+            warn(format!("Character in '{}' format wrapped in unpack\n", char::from(code)));
+        }
+        b
     }
 
     /// The next bytes: `None` (without moving) if there aren't enough.
-    fn bytes<const N: usize>(&mut self) -> Option<[u8; N]> {
+    fn bytes<const N: usize>(&mut self, code: u8) -> Option<[u8; N]> {
         let start = self.pos;
         let mut b = [0; N];
+        let mut wrapped = false;
         for x in &mut b {
-            match self.byte() {
+            match self.byte_or(&mut wrapped) {
                 Some(v) => *x = v,
                 None => {
                     self.pos = start;
@@ -668,13 +689,16 @@ impl<'d> Unpacker<'d> {
                 }
             }
         }
+        if wrapped {
+            warn_wrapped(code, "unpack");
+        }
         Some(b)
     }
 
     /// The next byte or, if processing characters, the next character.
     fn character(&mut self) -> Option<u64> {
         if !self.chars {
-            return self.byte().map(u64::from);
+            return self.byte(b'W').map(u64::from);
         }
         let rest = self.data.get(self.pos..).filter(|d| !d.is_empty())?;
         let (c, len) = decode(rest);
@@ -711,6 +735,20 @@ impl<'d> Unpacker<'d> {
                 }
                 &s[..end.unwrap_or(s.len())]
             }
+            b'A' if self.chars && self.was_wide => {
+                // (all white space of Unicode)
+                let spaces = properties::lookup(b"space", false).unwrap_or_default();
+                let mut end = s.len();
+                while end > 0 {
+                    let start = utf8::char_start(s, end - 1);
+                    let c = utf8::decode_char(&s[start..end]).0.unwrap_or(u64::MAX);
+                    if c != 0 && !u32::try_from(c).is_ok_and(|c| properties::contains(&spaces, c)) {
+                        break;
+                    }
+                    end = start;
+                }
+                &s[..end]
+            }
             b'A' => {
                 // strip nulls and spaces at the end
                 let end = s.iter().rposition(|&b| !matches!(b, 0 | b' ' | b'\t'..=b'\r'));
@@ -718,7 +756,9 @@ impl<'d> Unpacker<'d> {
             }
             _ => s,
         };
-        let val = if self.chars {
+        let val = if self.chars && self.was_wide {
+            Sv::Str(PStr::utf8(val))
+        } else if self.chars {
             Sv::from(utf8::downgrade(val).ok_or("Wide character in unpack")?)
         } else {
             Sv::from(val)
@@ -740,7 +780,7 @@ impl<'d> Unpacker<'d> {
         for i in 0..n {
             let k = i % per_byte;
             if k == 0 {
-                match self.byte() {
+                match self.byte(code) {
                     Some(b) => byte = b,
                     None => break,
                 }
@@ -766,9 +806,13 @@ impl<'d> Unpacker<'d> {
             if self.chars {
                 // each byte of the encoding is itself encoded as a character
                 let start = self.pos;
-                let Some(first) = self.byte() else { break };
+                let mut wrapped = false;
+                let Some(first) = self.byte_or(&mut wrapped) else { break };
                 let mut b = vec![first];
-                b.extend((1..utf8::char_len(first)).map_while(|_| self.byte()));
+                b.extend((1..utf8::char_len(first)).map_while(|_| self.byte_or(&mut wrapped)));
+                if wrapped {
+                    warn_wrapped(b'U', "unpack");
+                }
                 if b.len() < utf8::char_len(first) {
                     self.pos = start;
                     break;
@@ -789,12 +833,17 @@ impl<'d> Unpacker<'d> {
         }
         macro_rules! read {
             ($t:ty) => {{
-                let Some(b) = self.bytes() else { break };
+                let Some(b) = self.bytes(sym.code) else { break };
                 if sym.is_big() { <$t>::from_be_bytes(b) } else { <$t>::from_le_bytes(b) }
             }};
         }
         for _ in 0..n {
             let v = match (sym.code, sym.native) {
+                (b'c' | b'C', _) if self.chars => {
+                    // (these can be any characters)
+                    let Some(c) = self.character() else { break };
+                    if c >= 0x80 && sym.code == b'c' { Sv::Int(c as i64 - 0x100) } else { Sv::uint(c) }
+                }
                 (b'c', _) => Sv::from(read!(i8)),
                 (b'C', _) => Sv::from(read!(u8)),
                 (b's', _) | (b'n' | b'v', true) => Sv::from(read!(i16)),
@@ -818,7 +867,7 @@ impl<'d> Unpacker<'d> {
             }
             let mut digits = Vec::new(); // (in base 128)
             loop {
-                let Some(b) = self.byte() else {
+                let Some(b) = self.byte(b'w') else {
                     return Err("Unterminated compressed integer in unpack".into());
                 };
                 digits.push(b & 0x7f);
@@ -883,6 +932,26 @@ fn decode(d: &[u8]) -> (u64, usize) {
         utf8::warn_malformed(d, "unpack");
     }
     (c.unwrap_or(0), len)
+}
+
+/// The lowest bytes of the characters of a string, and the indices of those that have more.
+fn low_bytes(s: &PStr) -> (Cow<'static, [u8]>, Vec<usize>) {
+    let wide = s.chars().enumerate().filter(|(_, c)| *c > 0xff).map(|(i, _)| i).collect();
+    (s.chars().map(|c| c as u8).collect(), wide)
+}
+
+/// The characters of a string for the formats that convert digits to bits. Those that are no letters count by
+/// their lowest bits.
+fn digit_bytes(s: &PStr) -> Cow<'_, [u8]> {
+    if !s.is_utf8() {
+        return Cow::Borrowed(s);
+    }
+    s.chars().map(|c| if c > 0xff { c as u8 & 15 } else { c as u8 }).collect()
+}
+
+/// Characters above 0xff were used as bytes.
+fn warn_wrapped(code: u8, action: &str) {
+    warn(format!("Character(s) in '{}' format wrapped in {action}\n", char::from(code)));
 }
 
 /// Return a value, or add it to the checksum.
@@ -1001,7 +1070,7 @@ impl Packer<'_> {
             if self.args.first().is_some_and(Sv::is_undef) {
                 num::warn_undef("pack");
             }
-            self.args.first().map_or(0, |v| v.to_pstr().len()) + usize::from(item.code == b'Z')
+            self.args.first().map_or(0, |v| v.to_pstr().char_count()) + usize::from(item.code == b'Z')
         } else if item.count == Count::Number {
             len.min(self.args.len())
         } else {
@@ -1125,15 +1194,16 @@ impl Packer<'_> {
             b'a' | b'A' | b'Z' => {
                 let s = self.text(&mut count);
                 let null = usize::from(sym.code == b'Z');
-                let len = if star { s.len() + null } else { len };
-                let n = s.len().min(len.saturating_sub(null));
-                self.push(&s[..n]);
+                let total = s.char_count();
+                let len = if star { total + null } else { len };
+                let n = total.min(len.saturating_sub(null));
+                self.push_text(sym.code, &s.slice(..s.byte_position(n)));
                 let pad = if sym.code == b'A' { b' ' } else { 0 };
                 self.out.extend(std::iter::repeat_n(pad, len - n));
             }
             b'b' | b'B' | b'h' | b'H' => {
                 let s = self.text(&mut count);
-                self.digits(sym.code, &s, if star { s.len() } else { len });
+                self.digits(sym.code, &digit_bytes(&s), if star { s.len() } else { len });
             }
             b'U' | b'W' => {
                 for _ in 0..len {
@@ -1196,6 +1266,26 @@ impl Packer<'_> {
         // make sure that groups don't start after the end
         for s in &mut self.starts {
             *s = (*s).min(self.out.len());
+        }
+    }
+
+    /// Add a string.
+    fn push_text(&mut self, code: u8, s: &PStr) {
+        if !s.is_utf8() {
+            return self.push(s);
+        }
+        if !self.wide {
+            self.upgrade();
+            self.chars = true;
+        }
+        if self.chars {
+            self.out.extend_from_slice(s);
+        } else {
+            let (bytes, wide) = low_bytes(s);
+            if !wide.is_empty() {
+                warn_wrapped(code, "pack");
+            }
+            self.out.extend_from_slice(&bytes);
         }
     }
 
@@ -1302,7 +1392,7 @@ impl Packer<'_> {
     }
 
     /// `u`: lines of `len` bytes
-    fn uuencode(&mut self, s: &[u8], len: usize) {
+    fn uuencode(&mut self, s: &PStr, len: usize) {
         let mut len = if len <= 2 { 45 } else { len / 3 * 3 };
         if len >= 64 {
             warn("Field too wide in 'u' format in pack\n");
@@ -1312,7 +1402,11 @@ impl Packer<'_> {
             0 => b'`',
             v => v + b' ',
         };
-        for line in s.chunks(len) {
+        let (s, wide) = if s.is_utf8() { low_bytes(s) } else { (Cow::Borrowed(&s[..]), Vec::new()) };
+        for (i, line) in s.chunks(len).enumerate() {
+            if wide.iter().any(|at| (i * len..(i + 1) * len).contains(at)) {
+                warn_wrapped(b'u', "pack");
+            }
             let mut out = vec![code(line.len() as u32)];
             for c in line.chunks(3) {
                 let at = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
@@ -1375,7 +1469,7 @@ mod tests {
     use super::*;
 
     fn list(template: &str, data: &[u8]) -> Vec<Sv> {
-        try_unpack(template, data).expect("valid template")
+        try_unpack(template, &data.into()).expect("valid template")
     }
 
     /// Compare lists by their text.
@@ -1402,7 +1496,7 @@ mod tests {
         assert_eq!(unpack1("N", b"\0\0\x01\0").to_num(), 256.0);
         assert!(unpack1("N", b"\0").is_undef());
         assert_eq!(unpack1("Z*", b"ab\0c").to_pstr(), b"ab"[..]);
-        assert_eq!(try_unpack("x5", b"abc").unwrap_err(), b"'x' outside of string in unpack"[..]);
+        assert_eq!(try_unpack("x5", &"abc".into()).unwrap_err(), b"'x' outside of string in unpack"[..]);
         assert_eq!(unpack("x5", b"abc").len(), 0);
     }
 

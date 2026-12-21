@@ -9,7 +9,7 @@ mod width;
 mod width_tables;
 mod xml;
 
-pub use value::{convert_binary, is_equal, is_true, join};
+pub use value::{convert_binary, is_equal, is_true};
 
 use super::bytes::cat;
 use super::files::TextFile;
@@ -17,7 +17,9 @@ use super::names::TagParts;
 use super::signals::{set_temporary, Temp};
 use super::state::{Binary, Command, Html, IdFormat};
 use crate::engine::info::{get_tag_name, Info};
+use crate::engine::out::Output;
 use crate::engine::ExifTool;
+use crate::pcat;
 use crate::perl::num::to_uv;
 use crate::perl::{PStr, Sv};
 use rustc_hash::FxHashMap;
@@ -144,7 +146,7 @@ fn document_numbers(et: &ExifTool, info: &Info) -> FxHashMap<PStr, i64> {
 }
 
 impl Printer<'_> {
-    fn print(&self, s: impl AsRef<[u8]>) {
+    fn print(&self, s: impl Output) {
         if let Some(t) = &self.text {
             t.out.write(s);
         }
@@ -184,7 +186,7 @@ impl Printer<'_> {
         } else if self.cmd.csv.is_some() {
             self.save_csv();
         } else if let Some(row) = self.row.take().filter(|_| self.cmd.tab_format && self.cmd.format > 1) {
-            self.print(cat![row, "\n"]);
+            self.print(pcat![row, "\n"]);
         }
     }
 
@@ -262,10 +264,11 @@ impl Printer<'_> {
                         more = list.into();
                         val = more.pop_front().unwrap_or_default();
                     } else {
-                        val = join(self.cmd.bin_sep.as_deref().unwrap_or(b"\n"), &list).into();
+                        let sep = self.cmd.bin_sep.clone().unwrap_or_else(|| "\n".into());
+                        val = Sv::join(sep, &list).into();
                     }
                 } else if self.cmd.join_lists {
-                    val = join(&self.cmd.list_sep, &list).into();
+                    val = Sv::join(&self.cmd.list_sep, &list).into();
                 }
             }
         }
@@ -334,7 +337,7 @@ impl Printer<'_> {
         } else if self.cmd.json.is_some() {
             self.start_json_group(group);
         } else {
-            self.print(cat!["---- ", group, " ----\n"]);
+            self.print(pcat!["---- ", group, " ----\n"]);
         }
     }
 

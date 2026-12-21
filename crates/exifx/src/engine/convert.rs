@@ -313,9 +313,8 @@ impl ExifTool {
             let dots = |&b: &u8| if (b' '..=b'~').contains(&b) { b } else { b'.' };
             s.iter().filter(|&&b| b != 0).map(dots).collect::<Vec<u8>>().into()
         });
-        let len = wide::len(&text);
-        match self.printable_len(len, max_len) {
-            Some(n) => wide::concat(&[wide::start(&text, n), "[snip]".into()]),
+        match self.printable_len(text.char_count(), max_len) {
+            Some(n) => wide::concat(&[text.slice(..text.byte_position(n)), "[snip]".into()]),
             None => text,
         }
     }

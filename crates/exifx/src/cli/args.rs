@@ -310,7 +310,7 @@ impl<'a> Parser<'a> {
 
     /// Print an error message, and ignore this command.
     fn fail<T>(&mut self, msg: impl AsRef<[u8]>) -> Step<T> {
-        self.cmd.error(msg);
+        self.cmd.error(msg.as_ref());
         Err(Abort)
     }
 

@@ -246,7 +246,7 @@ fn write_dos_header(
     };
     let new_start = len + preview.len() as i64;
     put32(new_start, header, 4); // set pointer to start of PS
-    let failed = !out.write(&header) || !out.write(&preview);
+    let failed = !out.write(&header[..]) || !out.write(&preview);
     raf.seek(start + 4, 0); // seek back to where we were
     Ok(Dos { start: new_start, end, failed })
 }

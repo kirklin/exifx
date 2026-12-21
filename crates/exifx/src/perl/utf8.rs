@@ -46,31 +46,6 @@ pub fn push_char(out: &mut Vec<u8>, c: u64) {
     }
 }
 
-/// A letter at the start of a word (`ucfirst`). This is the same as in upper case, except for letters
-/// that consist of two, and in Georgian, where words aren't capitalized.
-pub fn title_case(c: char) -> String {
-    let offset = |first: char| c as u32 - first as u32;
-    let upper = || c.to_uppercase();
-    match c {
-        '\u{1c4}'..='\u{1cc}' => ['\u{1c5}', '\u{1c8}', '\u{1cb}'][offset('\u{1c4}') as usize / 3].into(),
-        '\u{1f1}'..='\u{1f3}' => '\u{1f2}'.into(),
-        '\u{10d0}'..='\u{10fa}' | '\u{10fd}'..='\u{10ff}' => c.into(),
-        // Greek vowels with a iota below
-        '\u{1f80}'..='\u{1faf}' => char::from_u32(c as u32 | 8).unwrap_or(c).into(),
-        '\u{1fb3}' | '\u{1fbc}' => '\u{1fbc}'.into(),
-        '\u{1fc3}' | '\u{1fcc}' => '\u{1fcc}'.into(),
-        '\u{1ff3}' | '\u{1ffc}' => '\u{1ffc}'.into(),
-        '\u{1fb2}' | '\u{1fb4}' | '\u{1fb7}' | '\u{1fc2}' | '\u{1fc4}' | '\u{1fc7}' | '\u{1ff2}' | '\u{1ff4}' | '\u{1ff7}' => {
-            upper().map(|c| if c == '\u{399}' { '\u{345}' } else { c }).collect()
-        }
-        // ligatures
-        '\u{df}' | '\u{587}' | '\u{fb00}'..='\u{fb17}' => {
-            upper().take(1).chain(upper().skip(1).flat_map(char::to_lowercase)).collect()
-        }
-        _ => upper().collect(),
-    }
-}
-
 /// Is this a byte inside a character?
 pub fn is_continuation(b: u8) -> bool {
     b & 0xc0 == 0x80
@@ -83,6 +58,30 @@ pub fn char_len(first: u8) -> usize {
         0xff => 13,
         b => b.leading_ones() as usize,
     }
+}
+
+/// Number of characters.
+pub fn char_count(d: &[u8]) -> usize {
+    d.iter().filter(|b| !is_continuation(**b)).count()
+}
+
+/// Position of the character with this index, or the end of the data if there are fewer.
+pub fn byte_position(d: &[u8], mut index: usize) -> usize {
+    let mut at = 0;
+    while index > 0 && at < d.len() {
+        at += char_len(d[at]);
+        index -= 1;
+    }
+    at.min(d.len())
+}
+
+/// Start of the character that contains the byte at `at`.
+pub fn char_start(d: &[u8], at: usize) -> usize {
+    let mut start = at.min(d.len());
+    while start > 0 && d.get(start).is_some_and(|b| is_continuation(*b)) {
+        start -= 1;
+    }
+    start
 }
 
 /// Number of bytes that belong to the character at the start of (non-empty) data: fewer than
@@ -228,21 +227,6 @@ pub fn downgrade(d: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// All characters up to U+1FFFF with another title case than upper case, as in Perl 5.34.
-    #[test]
-    fn title_cases() {
-        let all: Vec<(char, String)> = (0x80..0x2_0000)
-            .filter_map(char::from_u32)
-            .filter(|c| title_case(*c) != c.to_uppercase().collect::<String>())
-            .map(|c| (c, title_case(c)))
-            .collect();
-        assert_eq!(all.len(), 135);
-        // (a checksum of the list "df 53 73;1c4 1c5;...")
-        let hex = |s: &str| s.chars().map(|c| format!("{:x}", c as u32)).collect::<Vec<_>>().join(" ");
-        let list: String = all.iter().map(|(c, title)| format!("{:x} {};", *c as u32, hex(title))).collect();
-        assert_eq!(list.bytes().fold(0u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into())), 0xf17ad416);
-    }
 
     #[test]
     fn characters() {

@@ -7,6 +7,8 @@ use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
+use crate::pcat;
+use crate::perl::pstr::Joined;
 use crate::perl::{io, num, objects, PStr, Sv};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -63,12 +65,12 @@ impl Interp<'_> {
     /// Join the values of at least two expressions. `sole` is set if the operator has no other
     /// operand, like the variable to which the result is assigned.
     pub(super) fn concat(&mut self, parts: &[Expr], sole: bool) -> R<Sv> {
-        let mut out = Vec::with_capacity(32);
+        let mut out = Joined::with_capacity(32);
         let mut undefined = Vec::new();
         let mut add = |p, v: Sv| match v {
             Sv::Undef => undefined.push(p),
-            v if v.is_ref() => out.extend_from_slice(&objects::text(&v)),
-            v => v.append_to(&mut out),
+            v if v.is_ref() => out.push(&objects::text(&v)),
+            v => v.add_to(&mut out),
         };
         if last_change(parts) > 0 {
             for (p, v) in parts.iter().zip(self.operands(parts)?) {
@@ -86,7 +88,7 @@ impl Interp<'_> {
                 self.uninitialized_operand(p, BinOp::Concat.desc(), &all, sole)?;
             }
         }
-        Ok(Sv::from(out))
+        Ok(Sv::Str(out.finish()))
     }
 
     /// Join the items of a list. `op` describes the operation in warnings, `first` is the expression
@@ -96,18 +98,18 @@ impl Interp<'_> {
             return Ok(Sv::Str(self.new_text(s.clone())));
         }
         let sep = objects::text(sep);
-        let mut out = Vec::new();
+        let mut out = Joined::default();
         for (i, v) in items.iter().enumerate() {
             if i > 0 {
-                out.extend_from_slice(&sep);
+                out.push(&sep);
             }
             match v {
                 Sv::Undef => self.uninitialized_item(first, e, i, op)?,
-                v if v.is_ref() => out.extend_from_slice(&objects::text(v)),
-                v => v.append_to(&mut out),
+                v if v.is_ref() => out.push(&objects::text(v)),
+                v => v.add_to(&mut out),
             }
         }
-        Ok(Sv::from(out))
+        Ok(Sv::Str(out.finish()))
     }
 
     pub(super) fn binary(&mut self, op: BinOp, a: &Expr, b: &Expr) -> R<Sv> {
@@ -161,14 +163,17 @@ impl Interp<'_> {
             }
             Concat => {
                 self.check_defined(x, y, a, b, op, strict)?;
-                return Ok(Sv::from([&objects::text(x)[..], &objects::text(y)].concat()));
+                let mut out = Joined::default();
+                out.push(&objects::text(x));
+                out.push(&objects::text(y));
+                return Ok(Sv::Str(out.finish()));
             }
             Xor => return Ok(Sv::bool(x.truthy() != y.truthy())),
             Repeat => return self.repeat(x, y, a, b),
             BitAnd | BitOr | BitXor if !is_number(x) && !is_number(y) => {
                 self.check_defined(x, y, a, b, op, strict)?;
-                let (x, y) = (Sv::Str(objects::text(x)), Sv::Str(objects::text(y)));
-                return Ok(num::bitop(bit_char(op), &x, &y));
+                let (x, y) = (objects::text(x), objects::text(y));
+                return self.text_bitop(op, &x, &y);
             }
             _ => {}
         }
@@ -248,7 +253,7 @@ impl Interp<'_> {
             return Err(self.die("Out of memory in perl:repeat"));
         }
         (0..n).for_each(|_| text.extend_from_slice(&s));
-        Ok(Sv::from(text))
+        Ok(Sv::Str(PStr::from(text).with_utf8(s.is_utf8())))
     }
 
     fn repeat_count(&mut self, v: &Sv, e: &Expr, all: &[&Expr]) -> R<usize> {
@@ -299,7 +304,28 @@ impl Interp<'_> {
                 }
             }
         }
+        if let (UnOp::BitNot, Sv::Str(s)) = (op, &v) {
+            if s.is_utf8() {
+                let bytes = self.narrow(s, "1's complement (~)")?;
+                return Ok(num::bitnot(&Sv::Str(bytes)));
+            }
+        }
         Ok(if op == UnOp::Neg { num::neg(&v) } else { num::bitnot(&v) })
+    }
+
+    /// `|`, `&` and `^` with strings: they work on bytes. The result is in UTF-8 if one of the operands is.
+    fn text_bitop(&mut self, op: BinOp, x: &PStr, y: &PStr) -> R<Sv> {
+        let utf8 = x.is_utf8() || y.is_utf8();
+        let (x, y) = if utf8 { (self.narrow(x, op.desc())?, self.narrow(y, op.desc())?) } else { (x.clone(), y.clone()) };
+        let result = num::bitop(bit_char(op), &Sv::Str(x), &Sv::Str(y));
+        Ok(if utf8 { Sv::Str(result.to_pstr().upgraded()) } else { result })
+    }
+
+    /// The characters of a string as bytes, for an operator that works on bits.
+    pub(super) fn narrow(&mut self, s: &PStr, op: &str) -> R<PStr> {
+        s.downgraded().ok_or_else(|| {
+            self.die(format!("Use of strings with code points over 0xFF as arguments to {op} operator is not allowed"))
+        })
     }
 
     /// `-$text`: the sign of a string is changed, and a word gets one.
@@ -316,7 +342,10 @@ impl Interp<'_> {
                 return Sv::Num(-n);
             }
         }
-        let negated = num::neg(&text);
+        let negated = match num::neg(&text) {
+            Sv::Str(negated) => Sv::Str(negated.with_utf8(s.is_utf8())),
+            number => number,
+        };
         if let Sv::Str(negated_text) = &negated {
             if negated_text.len() == s.len() && s.len() <= MAX_COPIED && self.used_as_number(s) {
                 remember_number_of(negated_text.clone(), text.numify());
@@ -338,12 +367,12 @@ impl Interp<'_> {
                     self.uninitialized(e, op.desc(), true)?;
                 }
                 let old = std::mem::take(&mut *c.borrow_mut());
-                let mut s = match old {
-                    Sv::Str(s) => s.into_vec(),
-                    old => objects::text(&old).into_vec(),
-                };
-                if y.is_ref() { s.extend_from_slice(&objects::text(&y)) } else { y.append_to(&mut s) }
-                let v = Sv::from(s);
+                let mut s = Joined::from_start(match old {
+                    Sv::Str(s) => s,
+                    old => objects::text(&old),
+                });
+                if y.is_ref() { s.push(&objects::text(&y)) } else { y.add_to(&mut s) }
+                let v = Sv::Str(s.finish());
                 *c.borrow_mut() = v.clone();
                 return Ok(v);
             }
@@ -399,12 +428,15 @@ impl Interp<'_> {
         let used = self.used_as_number(s);
         let digits = s.iter().position(|c| !c.is_ascii_alphabetic()).unwrap_or(s.len());
         if !used && s[digits..].iter().all(u8::is_ascii_digit) || num::looks_like_number(s) {
-            return Ok(num::inc(old));
+            return Ok(match num::inc(old) {
+                Sv::Str(new) => Sv::Str(new.with_utf8(s.is_utf8())),
+                number => number,
+            });
         }
         if !used && s.first() != Some(&0) {
             match number_start(s) {
                 NumberStart::Nothing => {
-                    let msg = [b"Argument \"", &num::displayed(s)[..], b"\" treated as 0 in increment (++)"].concat();
+                    let msg = pcat!["Argument \"", num::displayed(s), "\" treated as 0 in increment (++)"];
                     self.warn(msg)?;
                 }
                 NumberStart::Infinite => {}
@@ -469,9 +501,10 @@ impl Interp<'_> {
         }
         // strings are incremented until the last one is reached, or they get longer
         let last = y.to_pstr();
-        let mut s = PStr::copy_from(&x.to_pstr());
+        let first = x.to_pstr();
+        let mut s = PStr::copy_from(&first).with_utf8(first.is_utf8());
         let mut items = Vec::new();
-        while s.len() <= last.len() && items.len() <= MAX_REPEAT / 16 {
+        while s.char_count() <= last.char_count() && items.len() <= MAX_REPEAT / 16 {
             let done = s == last;
             items.push(Sv::Str(s.clone()));
             if done {

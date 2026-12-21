@@ -221,7 +221,7 @@ impl From<&'static str> for Failure {
 
 /// Write data and report an error.
 fn put(out: &OutFile, data: impl AsRef<[u8]>) -> Result<(), Failure> {
-    if out.write(data) { Ok(()) } else { Err(Failure::Write) }
+    if out.write(data.as_ref()) { Ok(()) } else { Err(Failure::Write) }
 }
 
 /// Write an X3F file with a directory at `start`. The metadata is written to the embedded

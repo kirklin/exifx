@@ -5,30 +5,36 @@
 //! numbers are converted by the usual rules of Perl. Warnings about both are given with
 //! [`super::warn`], because ExifTool shows those of conversions to the user.
 
-use super::utf8::{self, MAX_CHAR};
-use super::{num, warn, wide, PStr, Sv};
+use super::pstr::Joined;
+use super::utf8::MAX_CHAR;
+use super::{num, warn, PStr, Sv};
 use std::borrow::Cow;
 
 /// `sprintf($format, @args)`. The result is empty if there is an error.
 pub fn sprintf(format: &[u8], args: &[Sv]) -> PStr {
-    try_sprintf(format, args).unwrap_or_default()
+    run(format, false, args).unwrap_or_default()
 }
 
 /// Same as [`sprintf`], and returns the message of an error, which is fatal in Perl.
-pub fn try_sprintf(format: &[u8], args: &[Sv]) -> Result<PStr, PStr> {
+pub fn try_sprintf(format: &PStr, args: &[Sv]) -> Result<PStr, PStr> {
+    run(format, format.is_utf8(), args)
+}
+
+/// Format the arguments. The format is in UTF-8 if `utf8` is set, and then the result is, too.
+fn run(format: &[u8], utf8: bool, args: &[Sv]) -> Result<PStr, PStr> {
     let args = Cow::Borrowed(args);
     let mut f = Formatter {
         fmt: format,
+        utf8,
         pos: 0,
         args,
         next: 0,
         converted: Vec::new(),
         unused_ok: false,
-        out: Vec::new(),
-        wide: false,
+        out: if utf8 { Joined::from_start(PStr::EMPTY.with_utf8(true)) } else { Joined::default() },
     };
     f.run()?;
-    Ok(if f.wide { wide::mark(f.out) } else { f.out.into() })
+    Ok(f.out.finish())
 }
 
 /// `sprintf` with arguments of any type: `psprintf!("%.2f mm", x)`.
@@ -71,6 +77,8 @@ struct Spec {
 
 struct Formatter<'a> {
     fmt: &'a [u8],
+    /// The format is in UTF-8
+    utf8: bool,
     /// Position in the format
     pos: usize,
     args: Cow<'a, [Sv]>,
@@ -81,10 +89,7 @@ struct Formatter<'a> {
     /// Don't warn about arguments that aren't used: some were selected by their number, or
     /// there was an invalid conversion.
     unused_ok: bool,
-    out: Vec<u8>,
-    /// There was a character above 255. The output is UTF-8 from then on, and bytes are
-    /// converted.
-    wide: bool,
+    out: Joined,
 }
 
 impl Formatter<'_> {
@@ -92,7 +97,7 @@ impl Formatter<'_> {
         while self.pos < self.fmt.len() {
             let text = &self.fmt[self.pos..];
             let len = text.iter().position(|&b| b == b'%').unwrap_or(text.len());
-            self.push(&text[..len]);
+            self.push_format(&text[..len]);
             self.pos += len;
             if len == text.len() {
                 break;
@@ -139,7 +144,7 @@ impl Formatter<'_> {
         warn(msg);
         // a "%" at the end may start another conversion
         self.pos = if text.len() > 1 && text.ends_with(b"%") { end - 1 } else { end };
-        self.push(&self.fmt[start..self.pos]);
+        self.push_format(&self.fmt[start..self.pos]);
     }
 
     // ---- parsing --------------------------------------------------------------
@@ -328,10 +333,10 @@ impl Formatter<'_> {
             return Err(message.into());
         }
         match spec.conv {
-            b'%' => self.put_text(spec, b"%", false),
+            b'%' => self.put_text(spec, &"%".into()),
             b's' => {
                 let v = self.value(spec);
-                self.put_text(spec, &string(v), false);
+                self.put_text(spec, &string(v));
             }
             b'c' => {
                 let v = self.number_arg(spec);
@@ -346,11 +351,12 @@ impl Formatter<'_> {
                     .into());
                 }
                 match u8::try_from(c) {
-                    Ok(b) => self.put_text(spec, &[b], false),
+                    Ok(b) => self.put_text(spec, &vec![b].into()),
                     Err(_) => {
-                        let mut s = Vec::new();
-                        utf8::push_char(&mut s, c);
-                        self.put_text(spec, &s, true);
+                        // (the width counts the bytes of the character)
+                        let s = PStr::from_chars([c]);
+                        spec.width = spec.width.saturating_sub(s.len() - 1);
+                        self.put_text(spec, &s);
                     }
                 }
             }
@@ -365,7 +371,7 @@ impl Formatter<'_> {
                 let n = self.number_arg(spec).to_num();
                 match infinite(n, spec.plus) {
                     Some(s) => self.put_special(spec, s),
-                    None => self.push(float(n, spec).as_bytes()),
+                    None => self.out.push_bytes(float(n, spec).as_bytes()),
                 }
             }
             b'p' => {
@@ -378,8 +384,7 @@ impl Formatter<'_> {
                 if spec.missing || i >= self.args.len() {
                     return Err("Missing argument for %n in sprintf".into());
                 }
-                let len = self.out.iter().filter(|b| !self.wide || !utf8::is_continuation(**b)).count();
-                self.args.to_mut()[i] = Sv::from(len);
+                self.args.to_mut()[i] = Sv::from(self.out.char_count());
             }
             _ => return Ok(false),
         }
@@ -434,14 +439,14 @@ impl Formatter<'_> {
     }
 
     /// `%vd`: the number of each character, joined by a separator.
-    fn vector(&mut self, spec: &mut Spec, sep: &[u8]) {
+    fn vector(&mut self, spec: &mut Spec, sep: &PStr) {
         let v = self.value(spec);
         let mut sign = spec.plus.filter(|_| spec.conv == b'd');
-        for (i, &b) in string(v).iter().enumerate() {
+        for (i, c) in string(v).chars().enumerate() {
             if i > 0 {
-                self.push(sep);
+                self.out.push(sep);
             }
-            self.unsigned(spec, u64::from(b), sign.take());
+            self.unsigned(spec, c, sign.take());
         }
     }
 
@@ -470,59 +475,53 @@ impl Formatter<'_> {
             Some(p) => p.saturating_sub(digits.len()),
             None => 0,
         };
-        self.put(spec, &prefix, zeros, digits.as_bytes(), false);
+        self.put(spec, &prefix, zeros, &digits.into());
     }
 
     // ---- output ----------------------------------------------------------------
 
-    /// Add bytes to the output.
-    fn push(&mut self, s: &[u8]) {
-        if self.wide {
-            self.out.extend_from_slice(&utf8::upgrade(s));
+    /// Add a part of the format to the output.
+    fn push_format(&mut self, s: &[u8]) {
+        if self.utf8 {
+            // (this may be a part of a character after an invalid conversion)
+            self.out.push_utf8(s);
         } else {
-            self.out.extend_from_slice(s);
+            self.out.push_bytes(s);
         }
     }
 
     /// Add a string with the width and precision of the conversion.
-    fn put_text(&mut self, spec: &mut Spec, s: &[u8], wide: bool) {
-        let s = &s[..s.len().min(spec.precision.unwrap_or(usize::MAX))];
+    fn put_text(&mut self, spec: &mut Spec, s: &PStr) {
+        let end = spec.precision.map_or(s.len(), |n| s.byte_position(n));
         spec.precision = None; // (only for integers this turns off padding with zeros)
-        self.put(spec, b"", 0, s, wide);
+        self.put(spec, b"", 0, &s.slice(..end));
     }
 
     /// Add infinity or NaN, which may be padded with zeros like a number.
     fn put_special(&mut self, spec: &mut Spec, s: &str) {
         spec.precision = None;
-        self.put(spec, b"", 0, s.as_bytes(), false);
+        self.put(spec, b"", 0, &s.into());
     }
 
-    /// Add an item, which is UTF-8 if `wide`, padded to the width of the conversion.
-    fn put(&mut self, spec: &Spec, prefix: &[u8], mut zeros: usize, s: &[u8], wide: bool) {
-        if wide && !self.wide {
-            self.out = utf8::upgrade(&self.out);
-            self.wide = true;
-        }
-        let pad = spec.width.saturating_sub(prefix.len() + zeros + s.len());
+    /// Add an item, padded to the width of the conversion.
+    fn put(&mut self, spec: &Spec, prefix: &[u8], mut zeros: usize, s: &PStr) {
+        let pad = spec.width.saturating_sub(prefix.len() + zeros + s.char_count());
         let is_int = matches!(spec.conv, b'd' | b'u' | b'o' | b'x' | b'X' | b'b' | b'B' | b'p');
         let mut spaces = pad;
         if spec.zero && !spec.left && !(is_int && spec.precision.is_some()) {
             zeros += pad;
             spaces = 0;
         }
-        self.out.reserve(prefix.len() + zeros + s.len() + spaces);
+        let out = self.out.ascii();
+        out.reserve(prefix.len() + zeros + s.len() + spaces);
         if !spec.left {
-            self.out.extend(std::iter::repeat_n(b' ', spaces));
+            out.extend(std::iter::repeat_n(b' ', spaces));
         }
-        self.out.extend_from_slice(prefix);
-        self.out.extend(std::iter::repeat_n(b'0', zeros));
-        if wide {
-            self.out.extend_from_slice(s);
-        } else {
-            self.push(s);
-        }
+        out.extend_from_slice(prefix);
+        out.extend(std::iter::repeat_n(b'0', zeros));
+        self.out.push(s);
         if spec.left {
-            self.out.extend(std::iter::repeat_n(b' ', spaces));
+            self.out.ascii().extend(std::iter::repeat_n(b' ', spaces));
         }
     }
 }

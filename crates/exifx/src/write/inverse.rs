@@ -9,7 +9,7 @@ use crate::engine::{globals, ExifTool};
 use crate::formats::{html, xmp};
 use crate::perl::eval::Vars;
 use crate::perl::regex::split_words;
-use crate::perl::{num, warn, wide, HashRef, Hv, PStr, Regex, Sv};
+use crate::perl::{num, warn, HashRef, Hv, PStr, Regex, Sv};
 use crate::{pcat, rx};
 use std::cmp::Ordering;
 
@@ -35,7 +35,7 @@ impl ExifTool {
         };
         let val = match val {
             // (Perl's UTF-8 flag is turned off: from here on this is a string of bytes)
-            Sv::Str(s) if wide::is_wide(&s) => s.to_vec().into(),
+            Sv::Str(s) if s.is_utf8() => s.with_utf8(false).into(),
             v => v,
         };
         match &self.options.escape.to_pstr()[..] {

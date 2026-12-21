@@ -9,7 +9,7 @@ use super::tag::{GroupsRef, SubDir, TagId, TagRef};
 use super::table::Table;
 use crate::data::Node;
 use crate::perl::symtab::{self, Glob};
-use crate::perl::{wide, HashRef, PStr, Sv};
+use crate::perl::{HashRef, PStr, Sv};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -95,5 +95,5 @@ pub fn clean_warning(msg: Option<&[u8]>) -> Option<PStr> {
     let end = s.windows(4).position(|w| w == b" at ").unwrap_or(s.len());
     let space = |b: &u8| matches!(b, b' ' | b'\t'..=b'\r');
     let len = s[..end].iter().rposition(|b| !space(b)).map_or(0, |i| i + 1);
-    Some(if wide::is_wide(&s) { wide::mark(s.slice(..len)) } else { s.slice(..len) })
+    Some(s.slice(..len))
 }

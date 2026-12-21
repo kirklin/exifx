@@ -4,7 +4,8 @@
 use super::{Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Html, IdFormat};
-use crate::perl::{wide, PStr};
+use crate::pcat;
+use crate::perl::PStr;
 
 impl Printer<'_> {
     /// Tag ID for text output: "-" if it isn't a number.
@@ -32,56 +33,58 @@ impl Printer<'_> {
         let val = self.cmd.one_line(&tag.val.to_pstr());
         let group = tag.group.as_ref();
         if self.cmd.html != Html::No {
-            let cell = |s: &PStr| cat!["<td>", s, "</td>"];
             let desc = (format <= 1).then_some(&desc);
-            let cells: Vec<Vec<u8>> = [group, id.as_ref(), desc, Some(&val)].into_iter().flatten().map(cell).collect();
-            self.print(cat!["<tr>", cells.concat(), "</tr>\n"]);
+            self.print("<tr>");
+            for cell in [group, id.as_ref(), desc, Some(&val)].into_iter().flatten() {
+                self.print(pcat!["<td>", cell, "</td>"]);
+            }
+            self.print("</tr>\n");
             return;
         }
         // the group and ID come first in most formats
-        let start = |before: &str, after: &str| {
-            let mut s = Vec::new();
+        let after_id = if self.cmd.tab_format { "\t" } else { " " };
+        let print_start = |p: &Self, before: &str, after: &str| {
             if let Some(g) = group {
-                s = cat![before, g, after];
+                p.print(pcat![before, g, after]);
             }
             if let Some(id) = &id {
-                s.extend_from_slice(id);
-                s.push(b' ');
+                p.print(pcat![id, after_id]);
             }
-            s
         };
         let line = if self.cmd.tab_format {
-            let names = [group, id.as_ref()].into_iter().flatten();
-            let names: Vec<u8> = names.flat_map(|s| cat![s, "\t"]).collect();
+            print_start(self, "", "\t");
             if format <= 1 {
-                cat![names, desc, "\t", val, "\n"]
+                pcat![desc, "\t", val, "\n"]
             } else {
                 // all values of a file are printed in one row at the end
                 // (but the groups and IDs are printed immediately)
                 self.row = Some(match self.row.take() {
-                    Some(row) => wide::concat(&[row, "\t".into(), val]),
+                    Some(row) => pcat![row, "\t", val],
                     None => val,
                 });
-                names
+                return;
             }
         } else if format < 0 {
-            cat![start("[", "] "), desc, "\n      ", val, "\n"]
+            print_start(self, "[", "] ");
+            pcat![desc, "\n      ", val, "\n"]
         } else if format <= 1 {
             self.aligned_line(group, id.as_ref(), &desc, &val)
         } else if format == 2 {
-            cat![start("[", "] "), tag.name, ": ", val, "\n"]
+            print_start(self, "[", "] ");
+            pcat![tag.name, ": ", val, "\n"]
         } else if self.cmd.arg_format {
             let suffix = if tag.key.contains(&b'#') { "#" } else { "" };
-            let group = group.map(|g| cat![g, ":"]).unwrap_or_default();
-            cat!["-", group, tag.name, suffix, "=", val, "\n"]
+            let group = group.map(|g| pcat![g, ":"]).unwrap_or_default();
+            pcat!["-", group, tag.name, suffix, "=", val, "\n"]
         } else {
-            cat![start("", " "), val, "\n"]
+            print_start(self, "", " ");
+            pcat![val, "\n"]
         };
         self.print(line);
     }
 
     /// The default format: columns are aligned as far as possible.
-    fn aligned_line(&self, group: Option<&PStr>, id: Option<&PStr>, desc: &PStr, val: &PStr) -> Vec<u8> {
+    fn aligned_line(&self, group: Option<&PStr>, id: Option<&PStr>, desc: &PStr, val: &PStr) -> PStr {
         let mut line = Vec::new();
         let mut width = 0_usize; // width of the columns so far, without what is too long
         if let Some(g) = group {
@@ -99,7 +102,7 @@ impl Printer<'_> {
             line.push(b' ');
         }
         let desc_width = (32 + width).saturating_sub(line.len() + self.cmd.text_width(desc));
-        cat![line, desc, " ".repeat(desc_width), ": ", val, "\n"]
+        pcat![line, desc, " ".repeat(desc_width), ": ", val, "\n"]
     }
 
     /// Print the name of a group in the HTML table.

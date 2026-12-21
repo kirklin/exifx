@@ -16,11 +16,6 @@ pub fn is_true(s: &[u8]) -> bool {
     !s.is_empty() && s != b"0"
 }
 
-/// `join($sep, @$list)`
-pub fn join(sep: &[u8], list: &[Sv]) -> PStr {
-    list.iter().map(Sv::to_pstr).collect::<Vec<_>>().join(sep).into()
-}
-
 /// Convert binary data for printing, also in lists and structures. `None` if binary data isn't
 /// wanted.
 ///
@@ -116,7 +111,7 @@ impl Command {
     /// and white space at the end is removed.
     pub fn one_line(&self, val: &PStr) -> PStr {
         let line = wide::changed(val, self.one_line_of_bytes(val));
-        if wide::is_wide(&line) && !self.escape_c { wide::trim_end(&line) } else { line }
+        if line.is_utf8() && !self.escape_c { wide::trim_end(&line) } else { line }
     }
 
     fn one_line_of_bytes(&self, val: &[u8]) -> PStr {
@@ -151,7 +146,7 @@ impl Command {
                 load_module("XMP");
                 crate::formats::xmp_struct::serialize_struct(et, v)
             }
-            Sv::Array(l) => join(&self.list_sep, &l.borrow()),
+            Sv::Array(l) => Sv::join(&self.list_sep, l.borrow().iter()),
             v if v.is_scalar_ref() => format!("(Binary data {} bytes)", val.data_len()).into(),
             v => v.to_pstr(),
         };

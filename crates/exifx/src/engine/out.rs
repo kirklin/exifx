@@ -102,6 +102,42 @@ impl<W: Write> Drop for Buffered<W> {
     }
 }
 
+/// What can be written.
+pub trait Output {
+    /// The bytes that are written. A string of characters is converted to Latin-1 if this is possible, and otherwise
+    /// to UTF-8, like Perl does it if nothing else is specified for a file.
+    fn output(&self) -> Cow<'_, [u8]>;
+}
+
+impl Output for PStr {
+    fn output(&self) -> Cow<'_, [u8]> {
+        self.to_output().0
+    }
+}
+
+impl<T: Output + ?Sized> Output for &T {
+    fn output(&self) -> Cow<'_, [u8]> {
+        (**self).output()
+    }
+}
+
+macro_rules! output_of_bytes {
+    ($($type:ty),*) => { $(
+        impl Output for $type {
+            fn output(&self) -> Cow<'_, [u8]> {
+                Cow::Borrowed(self.as_ref())
+            }
+        }
+    )* };
+}
+output_of_bytes!([u8], Vec<u8>, str, String, Cow<'_, [u8]>);
+
+impl<const N: usize> Output for [u8; N] {
+    fn output(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(self)
+    }
+}
+
 /// Text as it is written to a file or the screen: each line ends with "\r\n" on Windows.
 pub fn to_text(s: &[u8]) -> Cow<'_, [u8]> {
     if is_windows() { with_crlf(s) } else { s.into() }
@@ -271,8 +307,8 @@ impl OutFile {
     }
 
     /// Write data. Returns false if there was an error.
-    pub fn write(&self, data: impl AsRef<[u8]>) -> bool {
-        let d = data.as_ref();
+    pub fn write(&self, data: impl Output) -> bool {
+        let d = &*data.output();
         match &mut *self.0.borrow_mut() {
             Inner::File { f, pos, crlf } => {
                 let d = if *crlf { with_crlf(d) } else { d.into() };

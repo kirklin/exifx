@@ -81,11 +81,11 @@ impl Command {
     /// @perl main::FormatCSV
     fn format_csv(&self, text: &PStr) -> PStr {
         let mut val = text.to_vec();
-        let mut outer_space = wide::is_wide(text) && wide::has_outer_space(text);
+        let mut outer_space = text.is_utf8() && wide::has_outer_space(text);
         // check for valid encoding if the Charset option was used
         if let Some(charset) = &self.charset {
             let is_text =
-                !wide::is_wide(text) && val.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e | 0x80..));
+                !text.is_utf8() && val.iter().all(|b| matches!(b, 9 | 10 | 13 | 0x20..=0x7e | 0x80..));
             if !is_text || (*charset == "UTF8" && !wide::all(text, |s| is_utf8(s, false) >= 0)) {
                 val = cat!["base64:", encode_base64(&wide::low_bytes(text), true)];
                 outer_space = false;

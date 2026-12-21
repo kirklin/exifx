@@ -9,7 +9,7 @@ use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::num::to_iv;
-use crate::perl::{io, members, objects, parser, pstr, system, time, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use crate::perl::{io, members, objects, parser, system, time, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -638,7 +638,7 @@ impl Interp<'_> {
             Place::LastIndex(a) => Sv::Int(a.borrow().len() as i64 - 1),
             Place::Substr(p, start, len) => {
                 let s = objects::text(&self.load(p)?);
-                match pstr::clip(s.len(), *start, *len) {
+                match s.clip(*start, *len) {
                     Some((a, b)) => Sv::Str(s.slice(a..b)),
                     None => {
                         self.warn("substr outside of string")?;
@@ -648,7 +648,7 @@ impl Interp<'_> {
             }
             Place::Vec(p, i, bits) => {
                 let s = objects::text(&self.load(p)?);
-                Sv::uint(super::builtins::vec_get(&s, *i, *bits))
+                Sv::uint(super::builtins::vec_get(&self.vec_bytes(&s)?, *i, *bits))
             }
             Place::Pos(p) => self.position(p)?.into(),
             Place::Glob(g) => Sv::Glob(g.clone()),
@@ -694,15 +694,15 @@ impl Interp<'_> {
                 self.holes.extend((old..n).take(MAX_HOLES).map(|i| (Rc::downgrade(a), i)));
             }
             Place::Substr(p, start, len) => {
-                let mut s = objects::text(&self.load(p)?).into_vec();
-                let Some((a, b)) = pstr::clip(s.len(), *start, *len) else {
+                let s = objects::text(&self.load(p)?);
+                let Some(range) = s.clip(*start, *len) else {
                     return Err(self.die("substr outside of string"));
                 };
-                s.splice(a..b, objects::text(&v).iter().copied());
-                self.store(p, s.into())?;
+                self.store(p, super::builtins::replace_part(s, range, &objects::text(&v)).into())?;
             }
             Place::Vec(p, i, bits) => {
-                let mut s = objects::text(&self.load(p)?).into_vec();
+                let s = objects::text(&self.load(p)?);
+                let mut s = self.vec_bytes(&s)?.into_vec();
                 super::builtins::vec_set(&mut s, *i, *bits, crate::perl::num::to_uv(&v));
                 self.store(p, s.into())?;
             }

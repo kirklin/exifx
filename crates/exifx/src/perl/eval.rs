@@ -626,7 +626,7 @@ pub fn call_sub_list(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> R
 
 /// Pass a warning to the function that Perl code installed for all warnings (`$SIG{__WARN__}`). False if
 /// there is none.
-pub fn call_warning_handler(msg: &[u8]) -> bool {
+pub fn call_warning_handler(msg: &PStr) -> bool {
     thread_local! {
         static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }

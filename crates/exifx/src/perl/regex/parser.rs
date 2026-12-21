@@ -150,14 +150,14 @@ type Res<T> = Result<T, PStr>;
 
 /// Why parsing stopped.
 enum Stop {
-    Error(PStr),
+    Error(Box<PStr>),
     /// Start again, with what is known now.
     Restart,
 }
 
 impl From<PStr> for Stop {
     fn from(e: PStr) -> Stop {
-        Stop::Error(e)
+        Stop::Error(Box::new(e))
     }
 }
 
@@ -215,7 +215,7 @@ pub(super) fn parse(src: &[u8], flags: Flags) -> Res<Parsed> {
                 });
             }
             Err(Stop::Restart) => unicode = true,
-            Err(Stop::Error(e)) => return Err(e),
+            Err(Stop::Error(e)) => return Err(*e),
         }
     }
 }
@@ -260,22 +260,22 @@ impl Parser<'_> {
 
     /// An error with the position where it was found.
     fn error<T>(&self, msg: &str) -> Result<T, Stop> {
-        Err(Stop::Error(self.located(msg, self.pos)))
+        Err(Stop::from(self.located(msg, self.pos)))
     }
 
     fn error_at<T>(&self, msg: &str, pos: usize) -> Result<T, Stop> {
-        Err(Stop::Error(self.located(msg, pos)))
+        Err(Stop::from(self.located(msg, pos)))
     }
 
     /// An error whose message contains a part that isn't always the same. Perl cuts these off
     /// if the expression is very long.
     fn error_with<T>(&self, msg: impl AsRef<str>, pos: usize) -> Result<T, Stop> {
-        Err(Stop::Error(self.located(msg.as_ref(), pos).slice(..511)))
+        Err(Stop::from(self.located(msg.as_ref(), pos).slice(..511)))
     }
 
     /// An error without a position.
     fn plain_error<T>(&self, msg: &str) -> Result<T, Stop> {
-        Err(Stop::Error(plain_message(msg, self.src)))
+        Err(Stop::from(plain_message(msg, self.src)))
     }
 
     fn warn(&mut self, msg: &str, pos: usize) {

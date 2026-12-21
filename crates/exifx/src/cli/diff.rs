@@ -9,6 +9,7 @@ use super::state::Command;
 use crate::engine::extract::Source;
 use crate::engine::info::get_tag_name;
 use crate::engine::ExifTool;
+use crate::pcat;
 use crate::perl::{PStr, Sv};
 use std::collections::{HashSet, VecDeque};
 
@@ -29,7 +30,7 @@ struct Diff<'a> {
     /// `$same`: number of tags with equal values in this group.
     same: i64,
     /// `@diffs`: lines for the differences in this group.
-    lines: Vec<Vec<u8>>,
+    lines: Vec<PStr>,
     /// `@groupTags2`: tags of the other file in this group.
     group_tags: Vec<PStr>,
     /// `%done`, `%done2`: tags of both files that were compared.
@@ -185,7 +186,7 @@ impl Diff<'_> {
     }
 
     /// The names at the start of a line: "[Group]        Description         ".
-    fn names(&self, desc: &[u8]) -> Vec<u8> {
+    fn names(&self, desc: &PStr) -> PStr {
         let align = self.cmd.format < 2;
         let mut names = Vec::new();
         if self.cmd.group_for_all() {
@@ -195,17 +196,14 @@ impl Diff<'_> {
             }
             names.push(b' ');
         }
-        names.extend_from_slice(desc);
-        if align {
-            names.extend(std::iter::repeat_n(b' ', 32_usize.saturating_sub(self.cmd.text_width(desc))));
-        }
-        names
+        let width = if align { 32_usize.saturating_sub(self.cmd.text_width(desc)) } else { 0 };
+        pcat![names, desc, " ".repeat(width)]
     }
 
     /// Add a line for a tag of the first ("<") or second (">") file.
     fn add_line(&mut self, file: &str, names: &[u8], val: &Sv) {
         let val = self.cmd.printable(self.et, val);
-        self.lines.push(cat![file, " ", names, ": ", val, "\n"]);
+        self.lines.push(pcat![file, " ", names, ": ", val, "\n"]);
     }
 
     /// Compare a tag with the tag of the same name and group in the other file.
@@ -230,7 +228,7 @@ impl Diff<'_> {
         if val2.is_defined() {
             // print the names again only with -v3
             if self.cmd.verbose() < 3 {
-                names = vec![b' '; self.cmd.text_width(&names)];
+                names = " ".repeat(self.cmd.text_width(&names)).into();
             }
             self.add_line(">", &names, &val2);
         }

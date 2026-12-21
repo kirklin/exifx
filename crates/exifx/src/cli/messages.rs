@@ -6,8 +6,9 @@ use super::files::Outcome;
 use super::state::Command;
 use crate::engine::files::Mode;
 use crate::engine::info::Info;
-use crate::engine::out::{to_text, write_stderr, OutFile};
+use crate::engine::out::{to_text, write_stderr, OutFile, Output};
 use crate::engine::ExifTool;
+use crate::pcat;
 use crate::perl::{PStr, Regex, Sv};
 use std::cell::RefCell;
 use std::io::Write;
@@ -22,8 +23,8 @@ impl Command {
     /// always printed.
     ///
     /// @perl main::Warn
-    pub fn warn(&self, msg: impl AsRef<[u8]>) {
-        let msg = msg.as_ref();
+    pub fn warn(&self, msg: impl Output) {
+        let msg = &*msg.output();
         if self.quiet < 2 || msg.starts_with(b"Error") {
             print_stderr(msg);
         }
@@ -32,7 +33,7 @@ impl Command {
     /// Print a warning, and set the exit status to 1.
     ///
     /// @perl main::Error
-    pub fn error(&mut self, msg: impl AsRef<[u8]>) {
+    pub fn error(&mut self, msg: impl Output) {
         self.warn(msg);
         self.status = 1;
     }
@@ -57,7 +58,7 @@ impl Command {
     }
 
     /// Print a verbose message.
-    pub fn say(&self, msg: impl AsRef<[u8]>) {
+    pub fn say(&self, msg: impl Output) {
         self.vout.write(msg);
     }
 
@@ -68,13 +69,13 @@ impl Command {
         let value = |tag: &str| info.get(tag.as_bytes()).filter(|v| v.truthy());
         for tag in ["Warning", "Error"] {
             let Some(val) = value(tag) else { continue };
-            self.warn(cat![tag, ": ", val.to_pstr(), " - ", file, "\n"]);
+            self.warn(pcat![tag, ": ", val.to_pstr(), " - ", file, "\n"]);
             if et.options.duplicates.truthy() {
                 let prefix = format!("{tag} ");
                 let mut keys: Vec<&PStr> = info.keys().filter(|k| k.starts_with(prefix.as_bytes())).collect();
                 keys.sort();
                 for key in keys {
-                    self.warn(cat![tag, ": ", info[key].to_pstr(), " - ", file, "\n"]);
+                    self.warn(pcat![tag, ": ", info[key].to_pstr(), " - ", file, "\n"]);
                 }
             }
         }

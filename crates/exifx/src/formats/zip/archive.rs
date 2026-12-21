@@ -8,9 +8,9 @@
 use crate::engine::binary::{le16, le32};
 use crate::engine::raf::Raf;
 use crate::perl::regex::Regex;
-use crate::perl::utf8::{decode_char, downgrade};
+use crate::perl::utf8::decode_char;
 use crate::perl::zlib::{crc32, Inflate, Status, Wrap};
-use crate::perl::{wide, PStr};
+use crate::perl::PStr;
 
 const LOCAL_FILE: i64 = 0x0403_4b50;
 const CENTRAL_FILE: i64 = 0x0201_4b50;
@@ -226,7 +226,8 @@ impl Zip {
 
     /// `$zip->memberNamed($name)`: index of the first file with this name.
     pub fn member_named(&self, name: impl AsRef<[u8]>) -> Option<usize> {
-        self.members.iter().position(|m| m.name == name.as_ref() && !wide::is_wide(&m.name))
+        let name = PStr::from(name.as_ref());
+        self.members.iter().position(|m| m.name == name)
     }
 
     /// `$zip->membersMatching($pattern)`: indices of the files whose names match.
@@ -568,9 +569,7 @@ fn slashes(name: &[u8]) -> PStr {
     out.into()
 }
 
-/// `Encode::decode_utf8($name)`: characters above 0x7f become Latin-1, which is what Perl
-/// prints for such a string. If there are others, then this is still UTF-8, and the second
-/// value is true.
+/// `Encode::decode_utf8($name)`
 fn decode_utf8(name: &[u8]) -> PStr {
     let mut out = Vec::with_capacity(name.len());
     let mut pos = 0;
@@ -582,7 +581,7 @@ fn decode_utf8(name: &[u8]) -> PStr {
         }
         pos += n.max(1);
     }
-    downgrade(&out).map_or_else(|| wide::mark(out), PStr::from)
+    PStr::utf8(out)
 }
 
 #[cfg(test)]
@@ -593,9 +592,9 @@ mod tests {
     fn names() {
         assert_eq!(slashes(br"a\\b/\c//d/"), "a/b/c/d/");
         assert_eq!(decode_utf8(b"a/b"), "a/b");
-        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), b"caf\xe9");
+        assert_eq!(decode_utf8("caf\u{e9}".as_bytes()), PStr::from(b"caf\xe9"));
         let name = decode_utf8("\u{e9}\u{4e2d}".as_bytes());
-        assert_eq!((wide::is_wide(&name), name.to_text()), (true, "\u{e9}\u{4e2d}".into()));
+        assert_eq!((name.is_utf8(), name.to_text()), (true, "\u{e9}\u{4e2d}".into()));
         // (compared with Perl)
         for (bad, chars) in [
             (&b"a\xe9b"[..], "a\u{fffd}b"),

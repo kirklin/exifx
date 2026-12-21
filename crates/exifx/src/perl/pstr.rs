@@ -1,52 +1,128 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Perl byte strings.
+//! Strings of Perl.
 //!
-//! ExifTool works on byte strings nearly everywhere, so exifx does the same: a
-//! [`PStr`] is an immutable, cheaply cloneable run of bytes with no encoding
-//! attached. Slicing shares the underlying buffer, which lets a directory hand a
-//! sub-directory its data without copying.
+//! ExifTool works on strings of bytes nearly everywhere, so a [`PStr`] is an immutable,
+//! cheaply cloneable run of bytes. Slicing shares the underlying buffer, which lets a
+//! directory hand a sub-directory its data without copying.
+//!
+//! In Perl a string is a list of characters, and it has a flag that says how they are stored:
+//! as bytes, or in UTF-8. A string with this flag comes from `decode`, `chr` with a number above
+//! 255 and the like, so only few strings have it. Everything that treats a [`PStr`] as a slice sees
+//! the bytes that are stored. What depends on the characters is here and in the modules
+//! `unicode`, `regex`, `sprintf`...
 
+use super::unicode::cases::{self, Case};
+use super::utf8;
 use bytes::Bytes;
 use memchr::memmem;
 use std::borrow::{Borrow, Cow};
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::{Bound, Deref, RangeBounds};
 
-/// An immutable Perl byte string.
-#[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct PStr(Bytes);
+/// An immutable string of Perl.
+#[derive(Clone, Default)]
+pub struct PStr {
+    bytes: Bytes,
+    /// The bytes are UTF-8 (Perl calls this the UTF-8 flag). If not, each byte is a character.
+    utf8: bool,
+}
 
 impl PStr {
     /// The empty string.
-    pub const EMPTY: PStr = PStr(Bytes::new());
+    pub const EMPTY: PStr = PStr { bytes: Bytes::new(), utf8: false };
 
     /// Wrap static bytes without allocating.
     pub const fn from_static(b: &'static [u8]) -> Self {
-        PStr(Bytes::from_static(b))
+        PStr { bytes: Bytes::from_static(b), utf8: false }
     }
 
     /// Copy the given bytes.
     pub fn copy_from(b: &[u8]) -> Self {
-        PStr(Bytes::copy_from_slice(b))
+        Bytes::copy_from_slice(b).into()
+    }
+
+    /// A string of characters that is given in UTF-8.
+    pub fn utf8(text: impl Into<PStr>) -> PStr {
+        PStr { utf8: true, ..text.into() }
+    }
+
+    /// A string of characters given by their numbers.
+    pub fn from_chars(chars: impl IntoIterator<Item = u64>) -> PStr {
+        let mut out = Vec::new();
+        chars.into_iter().for_each(|c| utf8::push_char(&mut out, c));
+        PStr::utf8(out)
+    }
+
+    /// Is this stored in UTF-8, so that a character can have more than one byte?
+    #[inline]
+    pub fn is_utf8(&self) -> bool {
+        self.utf8
+    }
+
+    /// The same bytes with or without the flag for UTF-8.
+    pub fn with_utf8(self, utf8: bool) -> PStr {
+        PStr { utf8, ..self }
+    }
+
+    /// The same characters in UTF-8.
+    pub fn upgraded(&self) -> PStr {
+        if self.utf8 || self.is_ascii() { self.clone().with_utf8(true) } else { PStr::utf8(utf8::upgrade(self)) }
+    }
+
+    /// The same characters as bytes, or `None` if there is a character above 255.
+    pub fn downgraded(&self) -> Option<PStr> {
+        if !self.utf8 || self.is_ascii() {
+            return Some(self.clone().with_utf8(false));
+        }
+        utf8::downgrade(self).map(PStr::from)
+    }
+
+    /// The numbers of the characters.
+    pub fn chars(&self) -> impl Iterator<Item = u64> {
+        let mut rest = self.as_bytes();
+        std::iter::from_fn(move || {
+            let first = *rest.first()?;
+            let len = if !self.utf8 || first < 0x80 { 1 } else { utf8::char_len(first).min(rest.len()) };
+            let c = if len == 1 { first.into() } else { utf8::decode_char(rest).0.unwrap_or(0) };
+            rest = &rest[len..];
+            Some(c)
+        })
+    }
+
+    /// Number of characters.
+    pub fn char_count(&self) -> usize {
+        if self.utf8 { utf8::char_count(&self.bytes) } else { self.bytes.len() }
+    }
+
+    /// Position in bytes of the character with this index. The end of the string if there are fewer.
+    pub fn byte_position(&self, index: usize) -> usize {
+        if self.utf8 { utf8::byte_position(&self.bytes, index) } else { index.min(self.bytes.len()) }
+    }
+
+    /// Number of characters before a position in bytes.
+    pub fn char_position(&self, at: usize) -> usize {
+        if self.utf8 { utf8::char_count(&self.bytes[..at.min(self.bytes.len())]) } else { at }
     }
 
     /// Are there other copies that share the data?
     pub fn is_shared(&self) -> bool {
-        !self.0.is_unique()
+        !self.bytes.is_unique()
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 
     /// Is the string true in Perl: anything but "" and "0".
     pub fn truthy(&self) -> bool {
-        !(self.0.is_empty() || &self.0[..] == b"0")
+        !(self.bytes.is_empty() || &self.bytes[..] == b"0")
     }
 
     /// Sub-string sharing this string's buffer. Bounds are clipped, never panicking.
     pub fn slice(&self, range: impl RangeBounds<usize>) -> PStr {
-        let len = self.0.len();
+        let len = self.bytes.len();
         let start = match range.start_bound() {
             Bound::Included(&n) => n,
             Bound::Excluded(&n) => n.saturating_add(1),
@@ -59,15 +135,37 @@ impl PStr {
             Bound::Unbounded => len,
         }
         .clamp(start, len);
-        PStr(self.0.slice(start..end))
+        PStr { bytes: self.bytes.slice(start..end), utf8: self.utf8 }
+    }
+
+    /// The part of the string that `substr($s, $start, $len)` stands for, as a range of bytes. `None` if it
+    /// starts outside of the string.
+    pub fn clip(&self, start: i64, len: Option<i64>) -> Option<(usize, usize)> {
+        if !self.utf8 {
+            return clip(self.bytes.len(), start, len);
+        }
+        if let (0.., None | Some(0..)) = (start, len) {
+            // (the number of characters isn't needed)
+            let first = usize::try_from(start).unwrap_or(usize::MAX);
+            let a = self.byte_position(first);
+            if a == self.bytes.len() && self.char_count() < first {
+                return None;
+            }
+            let rest = &self.bytes[a..];
+            let count = len.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            return Some((a, a + utf8::byte_position(rest, count)));
+        }
+        let (a, b) = clip(self.char_count(), start, len)?;
+        let start = self.byte_position(a);
+        Some((start, start + utf8::byte_position(&self.bytes[start..], b - a)))
     }
 
     /// Perl `substr($s, $start, $len)`: negative values count from the end and
     /// the result is clipped to the string. Returns the empty string when the
     /// start lies outside the string (where Perl returns undef).
     pub fn substr(&self, start: i64, len: i64) -> PStr {
-        match clip(self.0.len(), start, Some(len)) {
-            Some((a, b)) => PStr(self.0.slice(a..b)),
+        match self.clip(start, Some(len)) {
+            Some((a, b)) => self.slice(a..b),
             None => PStr::EMPTY,
         }
     }
@@ -75,18 +173,18 @@ impl PStr {
     /// Same as [`PStr::substr`], with the warning that Perl gives if the start is outside of the string. The
     /// result is undefined then.
     pub fn try_substr(&self, start: i64, len: Option<i64>) -> Option<PStr> {
-        let part = clip(self.0.len(), start, len);
+        let part = self.clip(start, len);
         if part.is_none() && super::symtab::warnings_enabled() {
             super::warn("substr outside of string\n");
         }
-        part.map(|(a, b)| PStr(self.0.slice(a..b)))
+        part.map(|(a, b)| self.slice(a..b))
     }
 
     /// `substr($s, $start, $len) = $new`: a copy with a part replaced. The part is clipped to
     /// the string.
     pub fn splice(&self, start: i64, len: i64, new: impl AsRef<[u8]>) -> PStr {
-        match clip(self.0.len(), start, Some(len)) {
-            Some((a, b)) => [&self.0[..a], new.as_ref(), &self.0[b..]].concat().into(),
+        match clip(self.bytes.len(), start, Some(len)) {
+            Some((a, b)) => [&self.bytes[..a], new.as_ref(), &self.bytes[b..]].concat().into(),
             None => self.clone(),
         }
     }
@@ -94,66 +192,211 @@ impl PStr {
     /// `s/\0+$//`: remove null bytes from the end.
     pub fn trim_nulls(&self) -> PStr {
         let end = |d: &[u8]| d.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-        match self.0.strip_suffix(b"\n") {
+        match self.bytes.strip_suffix(b"\n") {
             // ("$" also matches in front of a newline at the end)
             Some(d) if d.last() == Some(&0) => [&d[..end(d)], b"\n"].concat().into(),
-            _ => self.slice(..end(&self.0)),
+            _ => self.slice(..end(&self.bytes)),
         }
     }
 
     /// `s/\0.*//s`: remove everything from the first null byte on.
     pub fn before_null(&self) -> PStr {
-        self.slice(..self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len()))
+        self.slice(..self.bytes.iter().position(|&b| b == 0).unwrap_or(self.bytes.len()))
     }
 
-    /// `lc($s)`. In byte strings only ASCII characters are letters.
+    /// `lc($s)`. In strings of bytes only ASCII characters are letters.
     pub fn lc(&self) -> PStr {
+        if self.utf8 {
+            return cases::change(self, Case::Lower);
+        }
         if self.iter().any(u8::is_ascii_uppercase) { self.to_ascii_lowercase().into() } else { self.clone() }
     }
 
     /// `uc($s)`
     pub fn uc(&self) -> PStr {
+        if self.utf8 {
+            return cases::change(self, Case::Upper);
+        }
         if self.iter().any(u8::is_ascii_lowercase) { self.to_ascii_uppercase().into() } else { self.clone() }
     }
 
     /// `ucfirst($s)`
     pub fn ucfirst(&self) -> PStr {
-        self.change_first(u8::is_ascii_lowercase, u8::make_ascii_uppercase)
+        self.change_first(Case::Title, u8::is_ascii_lowercase, u8::make_ascii_uppercase)
     }
 
     /// `lcfirst($s)`
     pub fn lcfirst(&self) -> PStr {
-        self.change_first(u8::is_ascii_uppercase, u8::make_ascii_lowercase)
+        self.change_first(Case::Lower, u8::is_ascii_uppercase, u8::make_ascii_lowercase)
     }
 
-    fn change_first(&self, test: fn(&u8) -> bool, change: fn(&mut u8)) -> PStr {
+    fn change_first(&self, case: Case, test: fn(&u8) -> bool, change: fn(&mut u8)) -> PStr {
         match self.first() {
+            Some(0x80..) if self.utf8 => cases::change_first(self, case),
             Some(c) if test(c) => {
                 let mut v = self.to_vec();
                 change(&mut v[0]);
-                PStr::from(v)
+                PStr::from(v).with_utf8(self.utf8)
             }
             _ => self.clone(),
         }
     }
 
-    /// `scalar reverse $s`: the bytes in the opposite order.
+    /// `scalar reverse $s`: the characters in the opposite order.
     pub fn reversed(&self) -> PStr {
-        self.iter().rev().copied().collect::<Vec<u8>>().into()
+        if self.utf8 && !self.is_ascii() {
+            let mut out = Vec::with_capacity(self.len());
+            let mut end = self.len();
+            while end > 0 {
+                let start = utf8::char_start(&self.bytes, end - 1);
+                out.extend_from_slice(&self.bytes[start..end]);
+                end = start;
+            }
+            return PStr::utf8(out);
+        }
+        PStr::from(self.iter().rev().copied().collect::<Vec<u8>>()).with_utf8(self.utf8)
+    }
+
+    /// What is written to a file: the characters as bytes, or all of them in UTF-8 if there is one that doesn't
+    /// fit into a byte. The second value says if this is the case, because Perl warns about it.
+    pub fn to_output(&self) -> (Cow<'_, [u8]>, bool) {
+        if !self.utf8 || self.is_ascii() {
+            return (Cow::Borrowed(self), false);
+        }
+        match utf8::downgrade(self) {
+            Some(bytes) => (Cow::Owned(bytes), false),
+            None => (Cow::Borrowed(self), true),
+        }
     }
 
     /// Text for messages: UTF-8 with replacement characters where invalid.
     pub fn to_text(&self) -> Cow<'_, str> {
-        String::from_utf8_lossy(&self.0)
+        String::from_utf8_lossy(&self.bytes)
     }
 
     pub fn into_bytes(self) -> Bytes {
-        self.0
+        self.bytes
     }
 
     /// Owned, growable copy (reuses the allocation when it is not shared).
     pub fn into_vec(self) -> Vec<u8> {
-        self.0.into()
+        self.bytes.into()
+    }
+
+    /// The order of strings that are stored in different ways.
+    fn cmp_mixed(&self, other: &PStr) -> Ordering {
+        self.chars().cmp(other.chars())
+    }
+}
+
+impl PartialEq for PStr {
+    #[inline]
+    fn eq(&self, other: &PStr) -> bool {
+        if self.utf8 == other.utf8 { self.bytes == other.bytes } else { self.cmp_mixed(other).is_eq() }
+    }
+}
+
+impl Eq for PStr {}
+
+impl Ord for PStr {
+    #[inline]
+    fn cmp(&self, other: &PStr) -> Ordering {
+        // (the order of characters is that of their UTF-8)
+        if self.utf8 == other.utf8 { self.bytes.cmp(&other.bytes) } else { self.cmp_mixed(other) }
+    }
+}
+
+impl PartialOrd for PStr {
+    #[inline]
+    fn partial_cmp(&self, other: &PStr) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The same characters have the same hash, no matter how they are stored.
+impl Hash for PStr {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if self.utf8 {
+            return self.to_output().0.hash(state);
+        }
+        self.bytes.hash(state);
+    }
+}
+
+/// Builds a string from parts, some of which may be in UTF-8. The others are converted then.
+#[derive(Default)]
+pub struct Joined {
+    bytes: Vec<u8>,
+    utf8: bool,
+}
+
+impl Joined {
+    pub fn with_capacity(size: usize) -> Joined {
+        Joined { bytes: Vec::with_capacity(size), utf8: false }
+    }
+
+    /// Start with a string, whose memory is used again if nothing else refers to it.
+    pub fn from_start(s: PStr) -> Joined {
+        Joined { utf8: s.utf8, bytes: s.into_vec() }
+    }
+
+    /// Add a string.
+    #[inline]
+    pub fn push(&mut self, s: &PStr) {
+        if s.utf8 == self.utf8 { self.bytes.extend_from_slice(s) } else { self.push_mixed(s) }
+    }
+
+    #[cold]
+    fn push_mixed(&mut self, s: &PStr) {
+        if !self.utf8 {
+            self.utf8 = true;
+            if !self.bytes.is_ascii() {
+                self.bytes = utf8::upgrade(&self.bytes);
+            }
+            self.bytes.extend_from_slice(s);
+        } else {
+            self.push_bytes(s);
+        }
+    }
+
+    /// Add bytes, each of which is a character.
+    pub fn push_bytes(&mut self, s: &[u8]) {
+        if !self.utf8 || s.is_ascii() {
+            self.bytes.extend_from_slice(s);
+        } else {
+            self.bytes.extend(utf8::upgrade(s));
+        }
+    }
+
+    /// Add a part of a string in UTF-8.
+    pub fn push_utf8(&mut self, s: &[u8]) {
+        if !self.utf8 {
+            self.push_mixed(&PStr::EMPTY.with_utf8(true));
+        }
+        self.bytes.extend_from_slice(s);
+    }
+
+    /// The buffer for text that consists of ASCII characters only.
+    pub fn ascii(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// Number of characters.
+    pub fn char_count(&self) -> usize {
+        if self.utf8 { utf8::char_count(&self.bytes) } else { self.bytes.len() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    pub fn finish(self) -> PStr {
+        PStr { bytes: self.bytes.into(), utf8: self.utf8 }
     }
 }
 
@@ -223,35 +466,35 @@ pub fn trim_space(data: &[u8]) -> &[u8] {
 impl Deref for PStr {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
 impl AsRef<[u8]> for PStr {
     fn as_ref(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
 impl Borrow<[u8]> for PStr {
     fn borrow(&self) -> &[u8] {
-        &self.0
+        &self.bytes
     }
 }
 
 impl From<Bytes> for PStr {
-    fn from(b: Bytes) -> Self {
-        PStr(b)
+    fn from(bytes: Bytes) -> Self {
+        PStr { bytes, utf8: false }
     }
 }
 impl From<Vec<u8>> for PStr {
     fn from(v: Vec<u8>) -> Self {
-        PStr(Bytes::from(v))
+        Bytes::from(v).into()
     }
 }
 impl From<String> for PStr {
     fn from(s: String) -> Self {
-        PStr(Bytes::from(s.into_bytes()))
+        s.into_bytes().into()
     }
 }
 impl From<&String> for PStr {
@@ -326,14 +569,54 @@ impl<const N: usize> PartialEq<&[u8; N]> for PStr {
     }
 }
 
-/// Join strings and byte strings: `pcat!["Error opening ", file, "\n"]`.
+/// Join strings: `pcat!["Error opening ", file, "\n"]`.
 #[macro_export]
 macro_rules! pcat {
     ($($part:expr),+ $(,)?) => {{
-        let mut out: Vec<u8> = Vec::new();
-        $( out.extend_from_slice(::std::convert::AsRef::<[u8]>::as_ref(&$part)); )+
-        $crate::perl::PStr::from(out)
+        let mut out = $crate::perl::pstr::Joined::default();
+        $( $crate::perl::pstr::Part::add_to(&$part, &mut out); )+
+        out.finish()
     }};
+}
+
+/// What can be a part of a string that is made by [`pcat!`].
+pub trait Part {
+    fn add_to(&self, out: &mut Joined);
+}
+
+impl Part for PStr {
+    fn add_to(&self, out: &mut Joined) {
+        out.push(self);
+    }
+}
+
+impl<T: Part + ?Sized> Part for &T {
+    fn add_to(&self, out: &mut Joined) {
+        (**self).add_to(out);
+    }
+}
+
+macro_rules! bytes_as_part {
+    ($($type:ty),*) => { $(
+        impl Part for $type {
+            fn add_to(&self, out: &mut Joined) {
+                out.push_bytes(self.as_ref());
+            }
+        }
+    )* };
+}
+bytes_as_part!([u8], str, String, Vec<u8>, Cow<'_, [u8]>);
+
+impl Part for Cow<'_, str> {
+    fn add_to(&self, out: &mut Joined) {
+        out.push_bytes(self.as_bytes());
+    }
+}
+
+impl<const N: usize> Part for [u8; N] {
+    fn add_to(&self, out: &mut Joined) {
+        out.push_bytes(self);
+    }
 }
 
 impl fmt::Display for PStr {
@@ -344,7 +627,8 @@ impl fmt::Display for PStr {
 
 impl fmt::Debug for PStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "b\"{}\"", self.0.escape_ascii())
+        let prefix = if self.utf8 { "u" } else { "b" };
+        write!(f, "{prefix}\"{}\"", self.bytes.escape_ascii())
     }
 }
 

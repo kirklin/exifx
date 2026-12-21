@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON and PHP output.
 
-use super::{is_equal, is_true, join, Printer, Tag};
+use super::{is_equal, is_true, Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
+use crate::engine::out::Output;
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
 use crate::perl::num::{warn_undef, warn_undef_var};
@@ -87,16 +88,16 @@ impl Command {
             }
         }
         out.push(b'"');
+        let mut out = wide::changed(text, out);
         if !is_php && self.alt_charset.is_none() {
             // JSON strings must be valid UTF8
-            let out = if wide::is_wide(text) { wide::mark(out) } else { out.into() };
-            let valid = wide::map(&out, |mut s| {
+            out = wide::map(&out, |mut s| {
                 fix_utf8(&mut s, None);
                 s
             });
-            return valid.into_vec();
         }
-        out
+        // (each string is written on its own)
+        out.output().into_owned()
     }
 
     /// Add a value of any type to the output.
@@ -109,7 +110,7 @@ impl Command {
             Sv::Array(list) => {
                 let list = list.borrow();
                 if self.join_lists && !list.first().is_some_and(Sv::is_ref) {
-                    out.extend(self.escape_json(&join(&self.list_sep, &list), quote));
+                    out.extend(self.escape_json(&Sv::join(&self.list_sep, list.iter()), quote));
                     return;
                 }
                 out.extend(s.open_list.bytes());

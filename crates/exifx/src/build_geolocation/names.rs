@@ -2,7 +2,7 @@
 //! The names of features, countries and regions, and names in other languages.
 
 use super::*;
-use crate::perl::utf8;
+use crate::perl::unicode::cases;
 use crate::rx;
 
 /// Codes of features with a fixed index in the database.
@@ -260,7 +260,7 @@ fn title(name: &PStr) -> PStr {
         return rx!(" (.)").replace_all(&name, |m| pcat![" ", m[1].to_ascii_uppercase()]).unwrap_or(name);
     };
     let mut chars = text.chars();
-    let mut out: String = chars.next().map(utf8::title_case).unwrap_or_default();
+    let mut out: String = chars.next().map(cases::title_case).unwrap_or_default();
     // (after a space that isn't capitalized itself)
     let mut after_space = out == " ";
     for c in chars {

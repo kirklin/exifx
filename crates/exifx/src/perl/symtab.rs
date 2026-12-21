@@ -194,7 +194,7 @@ impl Glob {
                 return code;
             }
         }
-        CodeRef::Missing(self.name.clone())
+        CodeRef::Missing(Rc::new(self.name.clone()))
     }
 
     /// Is there a subroutine with code? (It may only be declared, or its module isn't loaded.)

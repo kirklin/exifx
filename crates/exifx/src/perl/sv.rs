@@ -10,7 +10,7 @@
 
 use super::members::EtPart;
 use super::num;
-use super::pstr::PStr;
+use super::pstr::{Joined, PStr};
 use super::symtab::Glob;
 use crate::engine::raf::Raf;
 use crate::engine::table::Table;
@@ -39,7 +39,7 @@ pub enum Sv {
     Uint(u64),
     /// Floating point (NV).
     Num(f64),
-    /// Byte string (PV).
+    /// String (PV).
     Str(PStr),
     /// Reference to a scalar. ExifTool returns binary data this way.
     Ref(ScalarRef),
@@ -210,16 +210,25 @@ impl Sv {
         };
     }
 
+    /// The same for a string that can have characters in UTF-8.
+    pub fn add_to(&self, out: &mut Joined) {
+        match self {
+            Sv::Str(s) => out.push(s),
+            Sv::Undef | Sv::Int(_) | Sv::Uint(_) => self.append_to(out.ascii()),
+            other => out.push(&other.to_pstr()),
+        }
+    }
+
     /// `join($sep, @$items)`
     pub fn join<'a>(sep: impl AsRef<[u8]>, items: impl IntoIterator<Item = &'a Sv>) -> PStr {
-        let mut out = Vec::new();
+        let mut out = Joined::default();
         for (i, v) in items.into_iter().enumerate() {
             if i > 0 {
-                out.extend_from_slice(sep.as_ref());
+                out.push_bytes(sep.as_ref());
             }
-            v.append_to(&mut out);
+            v.add_to(&mut out);
         }
-        out.into()
+        out.finish()
     }
 
     /// Stringification as lossy UTF-8 text, for messages and names.
@@ -554,6 +563,12 @@ mod tests {
         ] {
             assert_eq!(v.truthy(), truth, "{v:?}");
         }
+    }
+
+    /// The flag of strings mustn't make values larger.
+    #[test]
+    fn size() {
+        assert_eq!(size_of::<Sv>(), 40);
     }
 
     #[test]

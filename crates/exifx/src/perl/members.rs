@@ -8,6 +8,7 @@ use super::{PStr, Sv};
 use crate::engine::options::Options;
 use crate::engine::tag::TagRef;
 use crate::engine::{ExifTool, TagExtra};
+use std::rc::Rc;
 
 /// A member of the ExifTool object that is a hash.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -18,8 +19,8 @@ pub enum EtPart {
     TagInfo,
     /// `$$self{TAG_EXTRA}`
     TagExtra,
-    /// `$$self{TAG_EXTRA}{$tag}`
-    ExtraOf(PStr),
+    /// `$$self{TAG_EXTRA}{$tag}`. (With the name itself, all values would be larger.)
+    ExtraOf(Rc<PStr>),
     /// `$$self{OPTIONS}`
     Options,
     /// `$$self{FILE_ORDER}`
@@ -177,8 +178,8 @@ pub fn part_get(et: &mut ExifTool, p: &EtPart, k: &PStr) -> Sv {
     match p {
         EtPart::Value => et.value.get(k).cloned().unwrap_or_default(),
         EtPart::TagInfo => et.tag_info.get(k).cloned().map_or(Sv::Undef, Sv::Tag),
-        EtPart::TagExtra => Sv::EtPart(EtPart::ExtraOf(k.clone())),
-        EtPart::ExtraOf(tag) => et.tag_extra.get(tag).map_or(Sv::Undef, |x| extra_get(x, k)),
+        EtPart::TagExtra => Sv::EtPart(EtPart::ExtraOf(Rc::new(k.clone()))),
+        EtPart::ExtraOf(tag) => et.tag_extra.get(&**tag).map_or(Sv::Undef, |x| extra_get(x, k)),
         EtPart::Options => et.option(&k.to_text()),
         EtPart::FileOrder => et.file_order.get(k).map(|n| number(*n)).into(),
         EtPart::Priority => et.priority.get(k).copied().into(),
@@ -230,7 +231,7 @@ pub fn part_set(et: &mut ExifTool, p: &EtPart, k: PStr, v: Sv) {
             }
             et.tag_extra.insert(k, x);
         }
-        EtPart::ExtraOf(tag) => extra_set(et.tag_extra.entry(tag.clone()).or_default(), &k, v),
+        EtPart::ExtraOf(tag) => extra_set(et.tag_extra.entry(PStr::clone(tag)).or_default(), &k, v),
         EtPart::Options => {
             et.set_option(&k.to_text(), v);
         }
@@ -289,7 +290,7 @@ pub fn part_delete(et: &mut ExifTool, p: &EtPart, k: &PStr) -> Sv {
         EtPart::TagInfo => drop(et.tag_info.remove(k)),
         EtPart::TagExtra => drop(et.tag_extra.remove(k)),
         EtPart::ExtraOf(tag) => {
-            if let Some(x) = et.tag_extra.get_mut(tag) {
+            if let Some(x) = et.tag_extra.get_mut(&**tag) {
                 extra_set(x, k, Sv::Undef);
             }
         }
@@ -332,7 +333,7 @@ pub fn part_keys(et: &ExifTool, p: &EtPart) -> Vec<PStr> {
         EtPart::TagExtra => by_order(et, et.tag_extra.keys()),
         EtPart::FileOrder => by_order(et, et.file_order.keys()),
         EtPart::Priority => by_order(et, et.priority.keys()),
-        EtPart::ExtraOf(tag) => et.tag_extra.get(tag).map(extra_keys).unwrap_or_default(),
+        EtPart::ExtraOf(tag) => et.tag_extra.get(&**tag).map(extra_keys).unwrap_or_default(),
         EtPart::Options => Options::NAMES.iter().map(|n| PStr::from(*n)).collect(),
         EtPart::DuplTag => et.dupl_tag.keys().cloned().collect(),
         EtPart::FoundDir => et.found_dir.iter().cloned().collect(),

@@ -238,7 +238,7 @@ impl Command {
             }
             Section::Tail => self.trailer = wide::concat(&[self.trailer.clone(), text]),
             // (here each line is printed on its own)
-            _ => _ = out.write(lines.concat()),
+            _ => lines.iter().for_each(|line| _ = out.write(line)),
         }
     }
 }

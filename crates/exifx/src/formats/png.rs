@@ -932,7 +932,7 @@ impl Png {
     }
 
     fn print(&self, et: &ExifTool, text: impl AsRef<[u8]>) {
-        et.options.text_out.write(text);
+        et.options.text_out.write(text.as_ref());
     }
 
     /// Find text chunks after the image data. Returns false if the file isn't seekable.

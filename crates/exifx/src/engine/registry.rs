@@ -220,7 +220,7 @@ pub fn find_code(name: &str) -> CodeRef {
     }
     match eval::find_perl_sub(name) {
         Some(s) => CodeRef::Perl(s),
-        None => CodeRef::Missing(name.into()),
+        None => CodeRef::Missing(std::rc::Rc::new(name.into())),
     }
 }
 

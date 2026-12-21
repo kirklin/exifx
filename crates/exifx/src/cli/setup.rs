@@ -122,7 +122,7 @@ impl Command {
 
     /// Print an error message, and end the command.
     pub fn stop(&mut self, msg: impl AsRef<[u8]>) -> Step {
-        self.error(msg);
+        self.error(msg.as_ref());
         Err(Abort)
     }
 

@@ -340,7 +340,7 @@ impl ExifTool {
                     info.insert(var.into(), val.into());
                 }
                 _ => match val {
-                    Some(val) if wide::is_wide(&val) => parts.extend([std::mem::take(&mut out).into(), val]),
+                    Some(val) if val.is_utf8() => parts.extend([std::mem::take(&mut out).into(), val]),
                     val => out.extend_from_slice(&val.unwrap_or_default()),
                 },
             }

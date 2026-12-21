@@ -1480,6 +1480,9 @@ mod tests {
                     scan(&f);
                     continue;
                 }
+                if f.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
                 let text = std::fs::read_to_string(&f).unwrap();
                 for (i, _) in text.match_indices("table(\"") {
                     let before = text[..i].chars().next_back().unwrap_or(' ');

@@ -474,10 +474,13 @@ fn warn_not_numeric(s: &PStr, op: &str) {
 
 /// A string as it is shown in a warning: control characters are replaced, and it is
 /// shortened if it is long.
-pub fn displayed(s: &[u8]) -> Vec<u8> {
+pub fn displayed(s: &PStr) -> Vec<u8> {
     const LIMIT: usize = 64 - 8;
     let mut out = Vec::new();
-    for &b in s {
+    if s.is_utf8() {
+        return displayed_chars(s).into_bytes();
+    }
+    for &b in s.iter() {
         if out.len() >= LIMIT {
             out.extend_from_slice(b"...");
             break;
@@ -493,6 +496,23 @@ pub fn displayed(s: &[u8]) -> Vec<u8> {
             0 => out.extend_from_slice(b"\\0"),
             c @ b' '..=b'~' => out.push(c),
             c => out.extend_from_slice(&[b'^', c ^ 64]),
+        }
+    }
+    out
+}
+
+/// The same for a string in UTF-8: characters that aren't ASCII are shown by their numbers.
+fn displayed_chars(s: &PStr) -> String {
+    const LIMIT: usize = 32;
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.len() >= LIMIT {
+            out.push_str("...");
+            break;
+        }
+        match u8::try_from(c) {
+            Ok(b @ b' '..=b'~') => out.push(char::from(b)),
+            _ => out.push_str(&format!("\\x{{{c:x}}}")),
         }
     }
     out
@@ -1032,7 +1052,7 @@ impl Notation {
                     // (Perl prints the value of a negative "char" as an unsigned code point)
                     utf8::push_char(&mut msg, u64::from(i32::from(b as i8) as u32));
                     msg.extend_from_slice(b"' ignored\n");
-                    super::warn(msg);
+                    super::warn(PStr::from(msg).with_utf8(b >= 0x80));
                 }
                 break;
             };

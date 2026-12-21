@@ -32,7 +32,7 @@ struct Header {
 
 /// Result of parsing the data that has been read so far.
 enum Parsed {
-    Header(Header),
+    Header(Box<Header>),
     NeedMore,
     Invalid,
 }
@@ -68,7 +68,7 @@ fn parse_header(data: &[u8]) -> Parsed {
     };
     header.len = m.end();
     if header.file_type == "PBM" {
-        return Parsed::Header(header); // (no MaxVal for PBM images)
+        return Parsed::Header(header.into()); // (no MaxVal for PBM images)
     }
     if let Some(m) = rx!(r"\G\s*#").captures_at(data, header.len) {
         let Some((comment, end)) = comment_lines(data, m.end()) else { return Parsed::NeedMore };
@@ -81,7 +81,7 @@ fn parse_header(data: &[u8]) -> Parsed {
     let Some(m) = rx!(r"\G(\S+)\s").captures_at(data, header.len) else { return Parsed::NeedMore };
     header.max_val = Some(m.pstr(1));
     header.len = m.end();
-    Parsed::Header(header)
+    Parsed::Header(header.into())
 }
 
 /// Read or write information in a PPM/PGM/PBM image. Returns 0 if this isn't a valid PPM file, or
@@ -99,7 +99,7 @@ fn process_ppm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         }
         data.extend_from_slice(&more);
         match parse_header(&data) {
-            Parsed::Header(h) => break h,
+            Parsed::Header(h) => break *h,
             Parsed::NeedMore => {}
             Parsed::Invalid => return 0,
         }
