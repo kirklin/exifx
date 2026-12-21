@@ -119,7 +119,7 @@ impl HtmlDump {
 
     /// `$dump->Print($raf, $dataPt, $dataPos, $outfile, $level, $title)`: write the page.
     /// `data` is a part of the file that is in memory, and `pos` its position: addresses are
-    /// relative to it. The `level` (1-3) limits the size of the blocks. Returns false if there
+    /// relative to it. The `level` (1 to 3) limits the size of the blocks. Returns false if there
     /// was nothing to dump. The error is what couldn't be read (`$$dump{ERROR}`).
     ///
     /// @perl Image::ExifTool::HtmlDump::Print
@@ -129,7 +129,7 @@ impl HtmlDump {
         data: Option<PStr>,
         pos: i64,
         out: &OutFile,
-        level: i64,
+        level: f64,
         title: &PStr,
     ) -> Result<bool, PStr> {
         let title = if title.is_empty() { "HtmlDump".into() } else { escape_html(title) };
@@ -140,10 +140,12 @@ impl HtmlDump {
         let data = data.unwrap_or_default();
         let source = Source { raf, data_end: pos + data.len() as i64, data, data_pos: pos, file_len: raf.tell() };
         // set dump size limits (limits are 4x smaller if bit 0x08 set in flags)
-        let limit = match level {
-            ..=1 => 1024,
-            2 => 16384,
-            _ => 256 * 1024 * 1024, // never dump bigger than 256 MB
+        let limit = if level <= 1.0 {
+            1024
+        } else if level <= 2.0 {
+            16384
+        } else {
+            256 * 1024 * 1024 // never dump bigger than 256 MB
         };
         let mut page = Page { limit, ..Page::default() };
         // only do dump if we didn't have a serious error
@@ -955,7 +957,7 @@ mod tests {
         dump.add(90, 10, "Make value", Some("SAME"), 0, None);
         let out = OutFile::mem();
         // (the last block isn't completely in the file)
-        assert_eq!(dump.print(&Raf::from_data(data), None, 0, &out, 1, &"Test".into()).unwrap_err(), "Make value");
+        assert_eq!(dump.print(&Raf::from_data(data), None, 0, &out, 1.0, &"Test".into()).unwrap_err(), "Make value");
         let html = out.data().to_text().replace(pdata!("$HtmlDump.pm/preMouse").text(), "<pre>");
         assert!(html.contains("\nmspan[0] = \"t4\";\n\n// End --->"));
         assert_eq!(html.split_once("<tr>").unwrap().1, COLUMNS);

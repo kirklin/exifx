@@ -13,6 +13,7 @@ use super::registry::find_code;
 use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
+use crate::perl::num::to_num_warn;
 use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use rustc_hash::FxHashSet;
@@ -996,7 +997,7 @@ impl ExifTool {
             None => "HTML Dump".into(),
         };
         let out = self.options.text_out.clone();
-        let level = self.options.html_dump.to_int();
+        let level = to_num_warn(&self.options.html_dump, "numeric le (<=)");
         if let Err(what) = dump.print(raf, data, pos, &out, level, &title) {
             self.warn([b"Error reading ", &what[..]].concat());
         }
