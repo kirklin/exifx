@@ -164,3 +164,11 @@ for f in Canon.jpg Nikon.jpg CanonRaw.cr2 DNG.dng Panasonic.rw2 MIE.mie; do
 done
 exiftool -htmldump0x1000000 $IMAGES/Canon.jpg | grep -v 'HTML Dump' | cksum; exiftool -htmldump100 $IMAGES/Canon.jpg | grep -v 'HTML Dump' | cksum
 exiftool -htmldump-5 $IMAGES/Canon.jpg | head -5
+
+### csv-with-other-formats
+# (the columns are sorted if the values are written as XML or HTML, too)
+cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/XMP.jpg c.jpg
+for o in -X '-X -G4' '-X -l' '-X -f -nosuch' '-X -b' '-X -struct' '-X -h' -h -j -php '-j -X' '-T -X' -T -args -t '-X -t' -htmldump; do
+    echo "== $o"; exiftool -csv $o -make -iso -artist -title a.jpg c.jpg | grep -v '^<title>\|HTML Dump'
+done
+exiftool -X -csv -w txt -make -iso a.jpg c.jpg; exiftool -csv -X -execute -csv -make -iso a.jpg -execute -X -csv -iso -make a.jpg -common_args -s
