@@ -13,8 +13,7 @@ use crate::engine::insert::Missing;
 use crate::engine::lookup::{add_user_defined_tags, is_writable};
 use crate::engine::out::OutFile;
 use crate::engine::{lists, raf, ExifTool};
-use crate::perl::{Hv, PStr, Sv};
-use std::cell::RefCell;
+use crate::perl::{Hv, PStr, Sv, Var};
 use std::rc::Rc;
 
 /// An argument (undef if it is missing).
@@ -202,7 +201,7 @@ crate::subs! { "Image::ExifTool" =>
     // ---- names of tags and groups
     Val AddUserDefinedTags = |_, a| {
         let tags = pairs(a.get(1..).unwrap_or_default());
-        add_user_defined_tags(&arg(a, 0).to_pstr(), Rc::new(RefCell::new(tags))).into()
+        add_user_defined_tags(&arg(a, 0).to_pstr(), Rc::new(Var::new(tags))).into()
     };
     Val IsWritable = |_, a| is_writable(&arg(a, 0).to_pstr()).map(i64::from).into();
     List GetAllTags = |_, a| list(lists::get_all_tags(opt_bytes(a, 0).as_deref()));

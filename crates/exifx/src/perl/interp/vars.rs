@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Access to variables, elements and references.
 
-use super::ops::{is_plain, MAX_REPEAT};
-use super::{Interp, Link, Saved, R};
+use super::ops::is_plain;
+use super::{Interp, Link, R};
 use crate::engine::tag::TagId;
 use crate::engine::{EtHandle, ExifTool};
 use crate::perl::ast::*;
 use crate::perl::eval::Redefinition;
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::num::to_iv;
-use crate::perl::{io, members, objects, parser, system, time, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use crate::perl::{
+    io, members, objects, overload, parser, system, time, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv, Var,
+};
+use std::rc::Rc;
 
 /// Most missing elements of an array that are remembered.
-const MAX_HOLES: usize = 100;
+pub(super) const MAX_HOLES: usize = 100;
 
 /// Where a value is stored.
 #[derive(Clone)]
@@ -36,6 +37,10 @@ pub(in crate::perl) enum Place {
     Errno,
     /// `$|`, `$^W` or `$?`, which can't have any value, or `$.`, which belongs to a file
     Magic(Rc<Glob>),
+    /// `$1`: the text that the last match has found
+    Group(usize),
+    /// `$&` and the like
+    Match(Special),
     /// A value that isn't a variable.
     Temp(Sv),
     /// A constant. (It has a position for `m//g` like a variable.)
@@ -43,11 +48,34 @@ pub(in crate::perl) enum Place {
 }
 
 /// Is this one of the special variables that change what is assigned to them?
-fn is_magic(g: &Glob) -> bool {
+pub(super) fn is_magic(g: &Glob) -> bool {
     matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?")
 }
 
 impl Place {
+    /// Does this belong to a variable that is tied?
+    pub(super) fn is_tied(&self) -> bool {
+        match self {
+            Place::Cell(c) => c.is_magical() && c.tied().is_some(),
+            Place::Index(a, _) => a.is_magical() && a.tied().is_some(),
+            Place::Key(Sv::Hash(h), _) => h.is_magical() && h.tied().is_some(),
+            _ => false,
+        }
+    }
+
+    /// The variable for something that can't be changed, if it is this.
+    pub(super) fn constant_cell(&self, v: &Sv) -> Option<ScalarRef> {
+        match self {
+            Place::Const(_) => Some(Var::constant(v.clone())),
+            Place::Group(_) | Place::Match(_) => {
+                let c = Var::constant(v.clone());
+                Var::set_aliases(&c, vec![Some(self.clone())]);
+                Some(c)
+            }
+            _ => None,
+        }
+    }
+
     /// Is this the same variable or element?
     pub(super) fn is_same(&self, other: &Place) -> bool {
         match (self, other) {
@@ -74,6 +102,15 @@ impl Interp<'_> {
             self.frame.pad.resize(s + 1, Sv::Undef);
         }
         self.frame.pad[s] = v;
+    }
+
+    /// The variable in a slot if its value can be used directly.
+    #[inline]
+    pub(super) fn plain_cell(&self, s: Slot) -> Option<&ScalarRef> {
+        match self.pad(s) {
+            Sv::Ref(c) if !c.is_magical() => Some(c),
+            _ => None,
+        }
     }
 
     /// The lexical scalar variable in a slot.
@@ -151,14 +188,14 @@ impl Interp<'_> {
                         l.pop();
                     }
                 }
-                Rc::new(RefCell::new(l))
+                Rc::new(Var::new(l))
             }
         }))
     }
 
     /// The array for a value that is used as a reference to one.
     pub(super) fn as_array(&mut self, v: Sv, strict: bool, create: bool) -> R<Option<ArrayRef>> {
-        Ok(Some(match v {
+        Ok(Some(match self.referenced("@{}", v)? {
             Sv::Array(a) => a,
             Sv::Glob(g) => g.array(),
             Sv::Undef if !create && !strict => return Ok(None),
@@ -216,9 +253,9 @@ impl Interp<'_> {
 
     /// The hash for a value that is used as a reference to one.
     pub(super) fn as_hash(&mut self, v: Sv, strict: bool, create: bool) -> R<Option<Sv>> {
-        Ok(Some(match v {
-            Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_) => v,
-            Sv::Et | Sv::EtObj(_) | Sv::EtPart(_) | Sv::EtObjPart(_) | Sv::Raf(_) => v,
+        Ok(Some(match self.referenced("%{}", v)? {
+            v @ (Sv::Hash(_) | Sv::Tag(_) | Sv::Table(_)) => v,
+            v @ (Sv::Et | Sv::EtObj(_) | Sv::EtPart(_) | Sv::EtObjPart(_) | Sv::Raf(_)) => v,
             Sv::Glob(g) => g.hash(),
             Sv::Undef if !create && !strict => return Ok(None),
             Sv::Undef => return Err(self.die("Can't use an undefined value as a HASH reference")),
@@ -239,7 +276,7 @@ impl Interp<'_> {
             Expr::Lex(s) => {
                 if let Sv::Ref(c) = self.pad(*s) {
                     let v = c.borrow();
-                    if v.is_defined() {
+                    if v.is_defined() && !c.is_magical() {
                         return Ok(v.clone());
                     }
                 }
@@ -256,13 +293,14 @@ impl Interp<'_> {
         }
         let new = parser::new_variable(sigil);
         self.store(&place, new.clone())?;
-        Ok(new)
+        // (the object of a tied variable may give something else)
+        if place.is_tied() { self.load(&place) } else { Ok(new) }
     }
 
     /// The scalar variable to which the value of an expression refers.
     pub(super) fn deref_scalar(&mut self, e: &Expr, strict: bool, create: bool) -> R<ScalarRef> {
         let v = self.container(e, create, Sigil::Scalar)?;
-        Ok(match v {
+        Ok(match self.referenced("${}", v)? {
             Sv::Ref(c) => c,
             Sv::Glob(g) => g.scalar(),
             Sv::Undef => return Err(self.die("Can't use an undefined value as a SCALAR reference")),
@@ -274,7 +312,8 @@ impl Interp<'_> {
 
     /// The code reference for a value that is called.
     pub(super) fn code_of(&mut self, v: &Sv, strict: bool) -> R<CodeRef> {
-        Ok(match v {
+        let code = if v.is_code() { v.clone() } else { self.referenced("&{}", v.clone())? };
+        Ok(match &code {
             Sv::Code(c) => c.clone(),
             Sv::Glob(g) => g.code(),
             Sv::Undef => return Err(self.die("Can't use an undefined value as a subroutine reference")),
@@ -314,39 +353,11 @@ impl Interp<'_> {
     pub(super) fn index(&mut self, a: &Array, i: &Expr) -> R<Sv> {
         let Some(a) = self.array(a, true)? else { return Ok(Sv::Undef) };
         let n = self.index_value(i)?;
-        let v = at(&a.borrow(), n).cloned().unwrap_or_default();
+        let v = self.array_get(&a, n)?;
         if v.is_undef() && !is_plain(i) {
             self.undefined = Some((std::ptr::from_ref(i) as usize, Sv::Int(n)));
         }
         Ok(v)
-    }
-
-    /// Index of an element of an array if it exists. A negative one counts from the end.
-    pub(super) fn existing_index(&self, a: &ArrayRef, i: i64) -> Option<usize> {
-        let n = a.borrow().len();
-        let i = if i >= 0 { usize::try_from(i).ok()? } else { n.checked_sub(usize::try_from(i.unsigned_abs()).ok()?)? };
-        (i < n && !self.holes.iter().any(|h| h.1 == i && is_array(&h.0, a))).then_some(i)
-    }
-
-    /// All elements of an array exist, because it has new contents.
-    pub(super) fn forget_holes(&mut self, a: &ArrayRef) {
-        self.holes.retain(|h| !is_array(&h.0, a));
-    }
-
-    /// The elements of an array have moved by a number of places, or some have been removed at its end.
-    pub(super) fn move_holes(&mut self, a: &ArrayRef, by: i64) {
-        if self.holes.is_empty() {
-            return;
-        }
-        let len = a.borrow().len();
-        self.holes.retain_mut(|(array, i)| {
-            if !is_array(array, a) {
-                return true;
-            }
-            let to = i64::try_from(*i).ok().and_then(|i| usize::try_from(i + by).ok()).filter(|n| *n < len);
-            *i = to.unwrap_or_default();
-            to.is_some()
-        });
     }
 
     /// The value of an array index.
@@ -356,7 +367,7 @@ impl Interp<'_> {
             v => {
                 let simple = v.is_defined() && matches!(e, Expr::Lex(_) | Expr::Pkg(_) | Expr::Topic);
                 self.check_number(&v, e, if simple { "array or hash lookup" } else { "array element" })?;
-                Ok(to_iv(&v))
+                self.index_of(&v)
             }
         }
     }
@@ -367,13 +378,13 @@ impl Interp<'_> {
         let Some(h) = self.hash(h, true)? else { return Ok(Sv::Undef) };
         if is_errors {
             let name = self.key_value(k)?;
-            return Ok(if self.hash_exists(&h, &name) { self.hash_get(&h, &name) } else { Sv::str("") });
+            return if self.hash_exists(&h, &name)? { self.hash_get(&h, &name) } else { Ok(Sv::str("")) };
         }
         if let Expr::Const(Sv::Str(k)) = k {
-            return Ok(self.hash_get(&h, k));
+            return self.hash_get(&h, k);
         }
         let name = self.key_value(k)?;
-        let v = self.hash_get(&h, &name);
+        let v = self.hash_get(&h, &name)?;
         if v.is_undef() && !is_plain(k) {
             self.undefined = Some((std::ptr::from_ref(k) as usize, Sv::Str(name)));
         }
@@ -388,8 +399,37 @@ impl Interp<'_> {
                 if v.is_undef() {
                     self.uninitialized(e, "hash element", true)?;
                 }
-                Ok(objects::text(&v))
+                self.key_text(v)
             }
+        }
+    }
+
+    /// The text of a value that is used as the key of a hash.
+    pub(super) fn key_text(&mut self, v: Sv) -> R<PStr> {
+        if let Sv::Str(s) = v {
+            return Ok(s);
+        }
+        let text = self.text(&v)?;
+        if v.is_ref() {
+            self.key_reference = Some((text.clone(), v));
+        }
+        Ok(text)
+    }
+
+    /// Keys and values for a new hash, whose keys don't need any operators of objects.
+    pub(super) fn text_keys(&mut self, mut list: Vec<Sv>) -> R<Vec<Sv>> {
+        for k in list.iter_mut().step_by(2).filter(|k| overload::may_have(k)) {
+            *k = Sv::Str(self.text(k)?);
+        }
+        Ok(list)
+    }
+
+    /// The object to which a hash is tied.
+    #[inline]
+    fn tied_hash(h: &Sv) -> Option<Sv> {
+        match h {
+            Sv::Hash(h) if h.is_magical() => h.tied(),
+            _ => None,
         }
     }
 
@@ -402,8 +442,12 @@ impl Interp<'_> {
     }
 
     /// `$$h{key}` for everything that looks like a hash.
-    pub(super) fn hash_get(&mut self, h: &Sv, k: &PStr) -> Sv {
-        match h {
+    pub(super) fn hash_get(&mut self, h: &Sv, k: &PStr) -> R<Sv> {
+        Ok(match h {
+            Sv::Hash(t) if t.is_magical() => match t.tied() {
+                Some(object) => self.tied_entry(&object, "FETCH", k, None)?,
+                None => t.borrow().get(k).cloned().unwrap_or_default(),
+            },
             Sv::Hash(h) => h.borrow().get(k).cloned().unwrap_or_default(),
             Sv::Et => members::get(self.et, k),
             Sv::EtPart(p) => members::part_get(self.et, p, k),
@@ -413,16 +457,21 @@ impl Interp<'_> {
             Sv::Tag(t) => t.get(&k.to_text()),
             Sv::Table(t) => table_get(*t, k),
             _ => Sv::Undef,
-        }
+        })
     }
 
-    pub(super) fn hash_set(&mut self, h: &Sv, k: PStr, v: Sv) {
+    pub(super) fn hash_set(&mut self, h: &Sv, k: PStr, v: Sv) -> R<()> {
+        if let Some(object) = Self::tied_hash(h) {
+            return self.tied_entry(&object, "STORE", &k, Some(v)).map(drop);
+        }
         match h {
             Sv::Hash(h) => {
                 if k == "TZ" && objects::is_env(h) {
                     time::set_tz(&v.to_text());
                 }
-                h.borrow_mut().insert(k, v);
+                // (the old value is dropped after the element has the new one)
+                let old = h.borrow_mut().insert(k, v);
+                drop(old);
             }
             Sv::Et => members::set(self.et, k, v),
             Sv::EtPart(p) => members::part_set(self.et, p, k, v),
@@ -433,10 +482,14 @@ impl Interp<'_> {
             Sv::Table(t) => table_set(*t, k, v),
             _ => {}
         }
+        Ok(())
     }
 
-    pub(super) fn hash_delete(&mut self, h: &Sv, k: &PStr) -> Sv {
-        match h {
+    pub(super) fn hash_delete(&mut self, h: &Sv, k: &PStr) -> R<Sv> {
+        if let Some(object) = Self::tied_hash(h) {
+            return self.tied_entry(&object, "DELETE", k, None);
+        }
+        Ok(match h {
             Sv::Hash(h) => {
                 if k == "TZ" && objects::is_env(h) {
                     time::forget_tz();
@@ -467,23 +520,31 @@ impl Interp<'_> {
                 old
             }
             _ => Sv::Undef,
-        }
+        })
     }
 
-    pub(super) fn hash_exists(&mut self, h: &Sv, k: &PStr) -> bool {
-        match h {
+    pub(super) fn hash_exists(&mut self, h: &Sv, k: &PStr) -> R<bool> {
+        if let Some(object) = Self::tied_hash(h) {
+            let v = self.tied_entry(&object, "EXISTS", k, None)?;
+            return self.truth(&v);
+        }
+        Ok(match h {
             Sv::Hash(h) => h.borrow().contains_key(k),
             Sv::Et => members::exists(self.et, k),
             Sv::EtPart(p) => members::part_exists(self.et, p, k),
             Sv::EtObj(o) => self.with_object(o, |et| members::exists(et, k)),
             Sv::EtObjPart(p) => self.with_object(&p.0, |et| members::part_exists(et, &p.1, k)),
-            _ => self.hash_get(h, k).is_defined(),
-        }
+            _ => self.hash_get(h, k)?.is_defined(),
+        })
     }
 
     /// `keys %$h`
-    pub(super) fn hash_keys(&mut self, h: &Sv) -> Vec<PStr> {
-        match h {
+    pub(super) fn hash_keys(&mut self, h: &Sv) -> R<Vec<PStr>> {
+        if let Some(object) = Self::tied_hash(h) {
+            let keys = self.tied_keys(&object)?;
+            return keys.into_iter().map(|k| self.text(&k)).collect();
+        }
+        Ok(match h {
             Sv::Hash(h) => h.borrow().keys().cloned().collect(),
             Sv::Et => members::keys(self.et),
             Sv::EtPart(p) => members::part_keys(self.et, p),
@@ -498,13 +559,13 @@ impl Interp<'_> {
                 keys
             }
             _ => Vec::new(),
-        }
+        })
     }
 
-    pub(super) fn hash_len(&mut self, h: &Sv) -> usize {
+    pub(super) fn hash_len(&mut self, h: &Sv) -> R<usize> {
         match h {
-            Sv::Hash(h) => h.borrow().len(),
-            h => self.hash_keys(h).len(),
+            Sv::Hash(h) if h.tied().is_none() => Ok(h.borrow().len()),
+            h => self.hash_keys(h).map(|k| k.len()),
         }
     }
 
@@ -512,12 +573,12 @@ impl Interp<'_> {
 
     /// The place of an item of an array, which is made longer when the item is stored.
     pub(super) fn item_place(&mut self, a: &ArrayRef, index: i64) -> R<Place> {
-        let len = a.borrow().len() as i64;
-        if index < 0 && index + len < 0 {
+        let i = if index < 0 { index + self.array_len(a)? as i64 } else { index };
+        if i < 0 {
             let msg = format!("Modification of non-creatable array value attempted, subscript {index}");
             return Err(self.die(msg));
         }
-        Ok(Place::Index(a.clone(), if index < 0 { index + len } else { index } as usize))
+        Ok(self.item_of(a, i as usize))
     }
 
     /// The place denoted by an expression to which something can be assigned.
@@ -557,7 +618,7 @@ impl Interp<'_> {
                 self.place(e)?
             }
             Expr::Cond(b) => {
-                if self.scalar(&b.0)?.truthy() { self.place(&b.1)? } else { self.place(&b.2)? }
+                if self.is_true(&b.0)? { self.place(&b.1)? } else { self.place(&b.2)? }
             }
             Expr::List(l) if l.len() == 1 => self.place(&l[0])?,
             // these can be changed after the assignment
@@ -596,6 +657,11 @@ impl Interp<'_> {
                 Place::Vec(Box::new(p), index.max(0) as usize, bits.max(1) as usize)
             }
             Expr::Func(Func::Pos, args) => Place::Pos(Box::new(self.place(&args[0])?)),
+            // (an argument is the variable of the caller)
+            Expr::Func(Func::Shift, args) => match self.array_of_shift(args)? {
+                Some(a) => self.shift_place(&a)?,
+                None => Place::Temp(Sv::Undef),
+            },
             Expr::Const(v) => Place::Const(v.clone()),
             Expr::Logic(op, l) => return self.deciding_operand(*op, l),
             // (a slice in scalar context is its last element)
@@ -617,12 +683,7 @@ impl Interp<'_> {
                 break;
             }
             let v = self.load(&place)?;
-            let decides = match op {
-                Logic::And => !v.truthy(),
-                Logic::Or => v.truthy(),
-                Logic::Defined => v.is_defined(),
-            };
-            if decides {
+            if !self.goes_on(op, &v)? {
                 break;
             }
         }
@@ -632,12 +693,13 @@ impl Interp<'_> {
     /// The value at a place.
     pub(super) fn load(&mut self, p: &Place) -> R<Sv> {
         Ok(match p {
-            Place::Cell(c) => c.borrow().clone(),
-            Place::Index(a, i) => a.borrow().get(*i).cloned().unwrap_or_default(),
-            Place::Key(h, k) => self.hash_get(h, k),
-            Place::LastIndex(a) => Sv::Int(a.borrow().len() as i64 - 1),
+            Place::Cell(c) => self.cell_value(c)?,
+            Place::Index(a, i) => self.array_get(a, *i as i64)?,
+            Place::Key(h, k) => self.hash_get(h, k)?,
+            Place::LastIndex(a) => Sv::Int(self.array_len(a)? as i64 - 1),
             Place::Substr(p, start, len) => {
-                let s = objects::text(&self.load(p)?);
+                let v = self.load(p)?;
+                let s = self.text(&v)?;
                 match s.clip(*start, *len) {
                     Some((a, b)) => Sv::Str(s.slice(a..b)),
                     None => {
@@ -647,7 +709,8 @@ impl Interp<'_> {
                 }
             }
             Place::Vec(p, i, bits) => {
-                let s = objects::text(&self.load(p)?);
+                let v = self.load(p)?;
+                let s = self.text(&v)?;
                 Sv::uint(super::builtins::vec_get(&self.vec_bytes(&s)?, *i, *bits))
             }
             Place::Pos(p) => self.position(p)?.into(),
@@ -655,6 +718,8 @@ impl Interp<'_> {
             Place::Errno => io::errno(),
             Place::Magic(g) if g.name == "main::." => self.line_number(),
             Place::Magic(g) => g.get(),
+            Place::Group(n) => self.group(*n),
+            Place::Match(s) => self.special(*s),
             Place::Temp(v) | Place::Const(v) => v.clone(),
         })
     }
@@ -663,45 +728,26 @@ impl Interp<'_> {
     pub(super) fn store(&mut self, p: &Place, v: Sv) -> R<()> {
         self.forget_position(p);
         match p {
-            Place::Cell(c) => *c.borrow_mut() = v,
-            Place::Index(array, i) => {
-                let mut a = array.borrow_mut();
-                match a.get_mut(*i) {
-                    Some(x) => {
-                        *x = v;
-                        if !self.holes.is_empty() {
-                            self.holes.retain(|h| h.1 != *i || !is_array(&h.0, array));
-                        }
-                    }
-                    None => {
-                        if *i > MAX_REPEAT / 16 {
-                            return Err(self.die("Out of memory!"));
-                        }
-                        let n = a.len();
-                        a.resize(*i, Sv::Undef);
-                        a.push(v);
-                        self.holes.extend((n..*i).take(MAX_HOLES).map(|i| (Rc::downgrade(array), i)));
-                    }
-                }
-            }
-            Place::Key(h, k) => self.hash_set(h, k.clone(), v),
+            Place::Cell(c) => self.set_cell(c, v)?,
+            Place::Index(a, i) => self.array_set(a, *i, v)?,
+            Place::Key(h, k) => self.hash_set(h, k.clone(), v)?,
             Place::LastIndex(a) => {
-                let (old, n) = (a.borrow().len(), to_iv(&v).saturating_add(1).max(0) as usize);
-                if n > MAX_REPEAT / 16 {
-                    return Err(self.die("Out of memory!"));
-                }
-                a.borrow_mut().resize(n, Sv::Undef);
-                self.holes.extend((old..n).take(MAX_HOLES).map(|i| (Rc::downgrade(a), i)));
+                let n = self.index_of(&v)?.saturating_add(1).max(0) as usize;
+                self.array_resize(a, n)?;
             }
             Place::Substr(p, start, len) => {
-                let s = objects::text(&self.load(p)?);
+                let old = self.load(p)?;
+                let s = self.text(&old)?;
+                drop(old);
                 let Some(range) = s.clip(*start, *len) else {
                     return Err(self.die("substr outside of string"));
                 };
-                self.store(p, super::builtins::replace_part(s, range, &objects::text(&v)).into())?;
+                let part = self.text(&v)?;
+                self.store(p, super::builtins::replace_part(s, range, &part).into())?;
             }
             Place::Vec(p, i, bits) => {
-                let s = objects::text(&self.load(p)?);
+                let old = self.load(p)?;
+                let s = self.text(&old)?;
                 let mut s = self.vec_bytes(&s)?.into_vec();
                 super::builtins::vec_set(&mut s, *i, *bits, crate::perl::num::to_uv(&v));
                 self.store(p, s.into())?;
@@ -720,7 +766,9 @@ impl Interp<'_> {
                 g.set(v);
             }
             Place::Magic(g) => g.set(i64::from(to_iv(&v) != 0)),
-            Place::Temp(_) | Place::Const(..) => return Err(self.die("Modification of a read-only value attempted")),
+            Place::Temp(_) | Place::Const(..) | Place::Group(_) | Place::Match(_) => {
+                return Err(self.die("Modification of a read-only value attempted"));
+            }
         }
         Ok(())
     }
@@ -827,7 +875,7 @@ impl Interp<'_> {
         if let Some(l) = self.links.iter().find(same_place) {
             return Ok(Sv::Ref(l.cell.clone()));
         }
-        let cell = Rc::new(RefCell::new(value.clone()));
+        let cell = Rc::new(Var::new(value.clone()));
         self.links.push(Link { cell: cell.clone(), place, value });
         Ok(Sv::Ref(cell))
     }
@@ -856,74 +904,6 @@ impl Interp<'_> {
         self.links.splice(0..0, links);
         Ok(())
     }
-
-    // ---- local -------------------------------------------------------------------------
-
-    /// `local ...`: save the current value, which is restored at the end of the block.
-    pub(super) fn localize(&mut self, e: &Expr) -> R<()> {
-        match e {
-            Expr::List(l) => {
-                for x in l {
-                    self.localize(x)?;
-                }
-            }
-            Expr::Pkg(g) => self.localize_scalar(g.clone()),
-            Expr::Topic => self.localize_scalar(symtab::topic()),
-            Expr::Array(Array::Pkg(g)) => {
-                let old = g.swap_array(Some(ArrayRef::default()));
-                self.saved.push(Saved::Array(g.clone(), old));
-            }
-            Expr::Hash(Hash::Pkg(g)) => {
-                let old = g.swap_hash(Some(Sv::hash(Hv::new())));
-                self.saved.push(Saved::Hash(g.clone(), old));
-            }
-            Expr::Glob(g) => {
-                let old = g.take();
-                self.saved.push(Saved::Glob(g.clone(), Box::new(old)));
-            }
-            Expr::Key(_) | Expr::Index(_) => match self.place(e)? {
-                Place::Key(h, k) => {
-                    let old = self.hash_exists(&h, &k).then(|| self.hash_get(&h, &k));
-                    self.hash_set(&h, k.clone(), Sv::Undef);
-                    self.saved.push(Saved::Entry(h, k, old));
-                }
-                Place::Index(a, i) => {
-                    let old = a.borrow().get(i).cloned().unwrap_or_default();
-                    self.store(&Place::Index(a.clone(), i), Sv::Undef)?;
-                    self.saved.push(Saved::Item(a, i, old));
-                }
-                _ => {}
-            },
-            Expr::Assign(b) => {
-                self.localize(&b.0)?;
-            }
-            Expr::Lex(s) => {
-                let name = self.slot_name(*s).unwrap_or_default();
-                return Err(self.die(format!("Can't localize lexical variable {name}")));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    pub(super) fn localize_scalar(&mut self, g: Rc<Glob>) {
-        let old = g.swap_scalar(Some(ScalarRef::default()));
-        self.saved.push(Saved::Scalar(g, old));
-    }
-
-    /// Name of the variable in a slot.
-    pub(super) fn slot_name(&self, s: Slot) -> Option<PStr> {
-        self.frame.body.as_ref()?.names.get(s as usize).cloned()
-    }
-}
-
-fn is_array(w: &Weak<RefCell<Vec<Sv>>>, a: &ArrayRef) -> bool {
-    std::ptr::eq(w.as_ptr(), Rc::as_ptr(a))
-}
-
-/// `$a[$i]`: a negative index counts from the end.
-pub(super) fn at(a: &[Sv], i: i64) -> Option<&Sv> {
-    if i >= 0 { a.get(i as usize) } else { a.len().checked_sub(i.unsigned_abs() as usize).and_then(|i| a.get(i)) }
 }
 
 /// Let a part of another ExifTool object (`$$et{VALUE}`) refer to this object.

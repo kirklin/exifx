@@ -10,9 +10,9 @@ use crate::engine::tag::{Conv, TagRef};
 use crate::engine::ExifTool;
 use crate::formats::canon;
 use crate::perl::regex::split_words;
-use crate::perl::{num, HashRef, PStr, Regex, Sv};
+use crate::perl::{num, HashRef, PStr, Regex, Sv, Var};
 use crate::{pdata, rx};
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -180,7 +180,7 @@ fn sony_e_lenses() -> LensNames {
         out
     });
     let map = lenses.iter().map(|(id, n)| (PStr::from(id), Sv::from(&n[..]))).collect();
-    LensNames::Conv(Rc::new(RefCell::new(map)))
+    LensNames::Conv(Rc::new(Var::new(map)))
 }
 
 /// A number from a tag. If it isn't one, there is a warning when it is used for the first time.

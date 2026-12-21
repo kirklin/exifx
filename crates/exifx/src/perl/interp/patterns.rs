@@ -7,7 +7,7 @@ use super::{Interp, Matched, Place, R};
 use crate::perl::ast::*;
 use crate::perl::regex::{self, Captures, Regex};
 use crate::perl::num::to_iv;
-use crate::perl::{num, objects, PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -114,7 +114,7 @@ impl Interp<'_> {
             Sv::Str(s) => s,
             v => {
                 // the position is only known for strings
-                let s = objects::text(&v);
+                let s = self.text(&v)?;
                 self.store(p, Sv::Str(s.clone()))?;
                 s
             }
@@ -152,7 +152,11 @@ impl Interp<'_> {
                     if v.is_undef() {
                         self.uninitialized_operand(part, "regexp compilation", &parts.iter().collect::<Vec<_>>(), true)?;
                     }
-                    if v.is_ref() { out.extend_from_slice(&objects::text(&v)) } else { v.append_to(&mut out) }
+                    match self.overloaded_pattern(&v)? {
+                        Some(r) => out.extend_from_slice(&Sv::Regex(r).to_pstr()),
+                        None if v.is_ref() => out.extend_from_slice(&self.text(&v)?),
+                        None => v.append_to(&mut out),
+                    }
                 }
                 out.into()
             }
@@ -161,14 +165,14 @@ impl Interp<'_> {
         let v = match v {
             // (a reference to a pattern can be used as well)
             Sv::Ref(r) if matches!(&*r.borrow(), Sv::Regex(_)) => r.borrow().clone(),
-            v => v,
+            v => self.overloaded_pattern(&v)?.map_or(v, Sv::Regex),
         };
         if let Sv::Regex(r) = &v {
             if p.flags.is_empty() {
                 return Ok(r.clone());
             }
         }
-        let src = objects::text(&v);
+        let src = self.text(&v)?;
         if let Some((old, r)) = &*p.last.borrow() {
             if *old == src {
                 return Ok(r.clone());
@@ -218,7 +222,7 @@ impl Interp<'_> {
             if v.is_undef() {
                 self.uninitialized_operand(e, MATCH, &match_operands(m.target.as_ref(), &m.pattern), true)?;
             }
-            return Ok((objects::text(&v), None, regex));
+            return Ok((self.text(&v)?, None, regex));
         }
         let p = self.place(e)?;
         let v = self.load(&p)?;
@@ -229,7 +233,7 @@ impl Interp<'_> {
         let text = match v {
             Sv::Str(s) => s,
             v => {
-                let s = objects::text(&v);
+                let s = self.text(&v)?;
                 if v.is_defined() && !v.is_ref() {
                     // keep the string, because the position belongs to it
                     if owner(&p).is_some() {
@@ -310,7 +314,7 @@ impl Interp<'_> {
             self.create(&place)?;
             self.uninitialized(target, SUBST, true)?;
         }
-        let text = objects::text(&v);
+        let text = self.text(&v)?;
         // (this keeps its type if nothing is replaced)
         let copied = s.copy.then_some(v);
         let mut out: Vec<u8> = Vec::new();
@@ -344,7 +348,7 @@ impl Interp<'_> {
                         let known = is_plain(with) || matches!(with, Expr::Group(_));
                         self.uninitialized(with, if known { SUBST } else { "substitution iterator" }, true)?;
                     }
-                    if v.is_ref() { out.extend_from_slice(&objects::text(&v)) } else { v.append_to(&mut out) }
+                    if v.is_ref() { out.extend_from_slice(&self.text(&v)?) } else { v.append_to(&mut out) }
                     self.matched = matched;
                 }
             }
@@ -389,7 +393,7 @@ impl Interp<'_> {
             if v.is_undef() {
                 self.uninitialized_target(target, OP)?;
             }
-            let mut s = objects::text(&v).into_vec();
+            let mut s = self.text(&v)?.into_vec();
             let n = t.tr.apply(&mut s);
             return Ok(if t.copy { Sv::from(s) } else { n.into() });
         }
@@ -400,7 +404,7 @@ impl Interp<'_> {
             self.uninitialized_target(target, OP)?;
             return Ok(Sv::Int(0));
         }
-        let old = objects::text(&v);
+        let old = self.text(&v)?;
         drop(v);
         let mut s = old.to_vec();
         let n = t.tr.apply(&mut s);
@@ -433,7 +437,7 @@ impl Interp<'_> {
         if v.is_undef() {
             self.uninitialized(text, "split", true)?;
         }
-        let text = objects::text(&v);
+        let text = self.text(&v)?;
         let limit = match (count, limit.first()) {
             (Some(n), _) => n as i64 + 1,
             (None, Some(e)) => to_iv(&self.scalar(e)?),

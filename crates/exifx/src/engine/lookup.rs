@@ -530,7 +530,7 @@ mod tests {
                 (PStr::from("Image::ExifTool::Exif::Main"), exif),
                 ("Image::ExifTool::XMP::xmp".into(), xmp),
             ]);
-            globals::with(|g| g.user_defined = Some(Rc::new(RefCell::new(user))));
+            globals::with(|g| g.user_defined = Some(Rc::new(user.into())));
             let _et = ExifTool::new();
             assert_eq!(found("newexiftag"), ["Exif::Main 53248 NewEXIFTag"]);
             assert_eq!(found("plaintag"), ["Exif::Main 53249 PlainTag"]);

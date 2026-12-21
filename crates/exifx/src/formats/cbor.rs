@@ -13,9 +13,7 @@ use crate::engine::table::{require, Table};
 use crate::engine::verbose::{hex_dump, DumpOpts};
 use crate::engine::ExifTool;
 use crate::pdata;
-use crate::perl::{self, num, Hv, PStr, Sv};
-use std::cell::RefCell;
-use std::rc::Rc;
+use crate::perl::{self, num, ArrayRef, Hv, PStr, Sv};
 
 crate::subs! { "Image::ExifTool::CBOR" =>
     Process ProcessCBOR = process_cbor;
@@ -250,7 +248,7 @@ impl Reader<'_> {
 /// them has the same name.
 fn to_hash(list: Vec<Sv>) -> Sv {
     let mut hash = Hv::new();
-    let keys = Rc::new(RefCell::new(Vec::new()));
+    let keys = ArrayRef::default();
     hash.insert("_ordered_keys_".into(), Sv::Array(keys.clone()));
     let mut items = list.into_iter();
     while let (Some(key), Some(val)) = (items.next(), items.next()) {

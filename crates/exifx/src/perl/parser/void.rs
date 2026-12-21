@@ -124,6 +124,7 @@ fn without_effect(e: &Expr) -> Option<&'static str> {
         Expr::KeyPairs(_) => "key/value hash slice",
         Expr::ListSlice(_) => "list slice",
         Expr::LastIndex(_) => "array length",
+        Expr::Local(e) if matches!(**e, Expr::LastIndex(_)) => "array length",
         // (Perl leaves out the conversion if a function returns the string)
         Expr::Interp(l) => match &l[..] {
             [e @ (Expr::Join(_) | Expr::Func(Func::Uc | Func::Lc | Func::Ucfirst | Func::Lcfirst, _))] => {

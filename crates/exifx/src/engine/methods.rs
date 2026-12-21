@@ -216,6 +216,15 @@ impl InfoArgs {
     }
 }
 
+/// `Image::ExifTool->new`, or the same for a class that inherits from it
+fn new_object(class: &PStr) -> Sv {
+    let object = Sv::EtObj(EtHandle::new(ExifTool::new()));
+    if !class.is_empty() && class != "Image::ExifTool" {
+        crate::perl::objects::bless(&object, class.clone());
+    }
+    object
+}
+
 /// `$self->ImageInfo($file, @args)`, or without an object
 fn image_info(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if !matches!(a.first(), Some(Sv::Et | Sv::EtObj(_))) {
@@ -610,7 +619,7 @@ crate::subs! { "Image::ExifTool" =>
     };
 
     // ---- options and files
-    Val new = |_, _| Sv::EtObj(EtHandle::new(ExifTool::new()));
+    Val new = |_, a| new_object(&arg(a, 0).to_pstr());
     Val Options = options;
     Val ClearOptions = |et, _| {
         et.clear_options();

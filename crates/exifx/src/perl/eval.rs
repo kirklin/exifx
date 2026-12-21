@@ -6,12 +6,13 @@
 //! evaluation in [`super::interp`].
 
 use super::ast::{Body, Expr, Stmt, StmtOp};
-use super::interp::{error_text, Ctl, Interp, Out, Want, R};
+use super::interp::{error_text, Ctl, Interp, Out, Place, Want, R};
 pub use super::interp::OuterMatch;
 use super::parser::{self, FreeVar, Note, Source, Strict};
 use super::symtab::{self, Sigil};
 use super::warnings::Warnings;
-use super::{library, CodeRef, HashRef, Hv, PStr, Sv};
+use super::var::Var;
+use super::{destroy, library, CodeRef, HashRef, Hv, PStr, ScalarRef, Sv};
 use crate::engine::{registry, ExifTool};
 use crate::pdata;
 use rustc_hash::FxHashMap;
@@ -36,6 +37,9 @@ pub struct Program {
 pub struct PerlSub {
     name: String,
     state: RefCell<State>,
+    /// The class into which a reference to it was blessed.
+    class: RefCell<Option<PStr>>,
+    is_destroyed: Cell<bool>,
 }
 
 enum State {
@@ -60,7 +64,28 @@ pub(super) enum SubCode {
 
 impl PerlSub {
     fn with_state(name: String, state: State) -> Rc<PerlSub> {
-        Rc::new(PerlSub { name, state: RefCell::new(state) })
+        Rc::new(PerlSub {
+            name,
+            state: RefCell::new(state),
+            class: RefCell::default(),
+            is_destroyed: Cell::new(false),
+        })
+    }
+
+    /// The class of an object that is a subroutine.
+    pub(super) fn class(&self) -> Option<PStr> {
+        self.class.borrow().clone()
+    }
+
+    /// `bless`
+    pub(super) fn set_class(&self, class: PStr) {
+        *self.class.borrow_mut() = Some(class);
+        self.is_destroyed.set(false);
+    }
+
+    /// The method `DESTROY` has been called.
+    pub(super) fn finish(&self) {
+        self.is_destroyed.set(true);
     }
 
     /// Anonymous subroutine from the static data: "File.pm:sub { ... }". Names are
@@ -124,6 +149,11 @@ impl PerlSub {
         }
     }
 
+    /// Does the code use the items of `@_` in a way that shows whether they are the variables of the caller?
+    pub(super) fn uses_aliases(&self) -> bool {
+        matches!(self.code(), Ok(SubCode::Body(b, _)) if b.aliases)
+    }
+
     /// Is this one of the functions of ExifTool that are written in Perl?
     pub(super) fn is_in_library(&self) -> bool {
         matches!(&*self.state.borrow(), State::Body(b, _) if library::is_own(&b.file))
@@ -158,6 +188,19 @@ impl PerlSub {
         match self.code() {
             Ok(SubCode::Body(b, _)) => b.package.clone(),
             _ => "main".into(),
+        }
+    }
+}
+
+/// A closure can be an object that has to be destroyed.
+impl Drop for PerlSub {
+    fn drop(&mut self) {
+        let class = self.class.take().filter(|c| !self.is_destroyed.get() && destroy::has_destructor(c));
+        if class.is_some() {
+            let state = self.state.replace(State::Forward(None));
+            let sub = PerlSub::with_state(std::mem::take(&mut self.name), state);
+            *sub.class.borrow_mut() = class;
+            destroy::add(Sv::Code(CodeRef::Perl(sub)));
         }
     }
 }
@@ -299,7 +342,7 @@ impl Vars {
 
     /// Set `%name`.
     pub fn set_hash(&mut self, name: &'static str, h: Hv) {
-        let h = Rc::new(std::cell::RefCell::new(h));
+        let h = Rc::new(Var::new(h));
         match self.hashes.iter_mut().find(|(k, _)| *k == name) {
             Some((_, old)) => *old = h,
             None => self.hashes.push((name, h)),
@@ -533,7 +576,7 @@ fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> R
     }
     // `$_`
     let topic = vars.scalars.iter().position(|(k, _)| *k == "_").map(|i| {
-        let cell = Rc::new(RefCell::new(std::mem::take(&mut vars.scalars[i].1)));
+        let cell = Rc::new(Var::new(std::mem::take(&mut vars.scalars[i].1)));
         (i, symtab::topic().swap_scalar(Some(cell)))
     });
     let mut p = Interp::new(et, Some(&prog.body), want);
@@ -580,7 +623,16 @@ fn evaluate(et: &mut ExifTool, prog: &Program, vars: &mut Vars, want: Want) -> R
         }
     }
     prog.pad.set(pad);
+    destroy_objects(et);
     r
+}
+
+/// Destroy the objects that were stored in the variables of code which has ended.
+fn destroy_objects(et: &mut ExifTool) {
+    if destroy::is_pending() {
+        // (errors are warnings here)
+        let _ = Interp::new(et, None, Want::Void).destroy_objects();
+    }
 }
 
 /// Run code in scalar context. An error (`die`) is returned as `Err`.
@@ -594,22 +646,25 @@ pub fn run_list(et: &mut ExifTool, prog: &Program, vars: &mut Vars) -> Result<Ve
 }
 
 fn call(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv], want: Want) -> Result<Out, PStr> {
-    let array = Rc::new(RefCell::new(args.to_vec()));
+    let array = Rc::new(Var::new(args.to_vec()));
+    let mut cells = Vec::new();
+    if sub.uses_aliases() {
+        cells = args.iter().map(|v| Rc::new(Var::new(v.clone()))).collect::<Vec<ScalarRef>>();
+        Var::set_aliases(&array, cells.iter().map(|c| Some(Place::Cell(c.clone()))).collect());
+    }
     let mut p = Interp::new(et, None, want);
-    let (out, shifted) = match p.call_with(&CodeRef::Perl(sub.clone()), array.clone(), want) {
-        Ok(r) => r,
-        Err(c) => {
-            let c = p.died(c);
-            return Err(error_text(*c));
-        }
-    };
-    if let Some(shifted) = shifted {
-        for (old, new) in args.iter_mut().skip(shifted).zip(array.borrow().iter()) {
-            if !super::interp::same(old, new) {
-                *old = new.clone();
-            }
+    let out = p.call_with(&CodeRef::Perl(sub.clone()), array, want).map_err(|c| {
+        let c = p.died(c);
+        error_text(*c)
+    })?;
+    for (old, new) in args.iter_mut().zip(cells) {
+        let new = new.borrow();
+        if !super::interp::same(old, &new) {
+            *old = new.clone();
         }
     }
+    drop(p);
+    destroy_objects(et);
     Ok(out)
 }
 
@@ -622,6 +677,17 @@ pub fn call_sub(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> Result
 /// Call a subroutine in list context.
 pub fn call_sub_list(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
     call(et, sub, args, Want::List).map(Out::into_list)
+}
+
+/// The string for an object whose class has operators, for native code.
+pub fn text_of_object(v: &Sv) -> PStr {
+    let mut et = ExifTool::without_tables();
+    let mut p = Interp::new(&mut et, None, Want::Scalar);
+    p.object_text(v).unwrap_or_else(|c| {
+        let c = p.died(c);
+        super::die(error_text(*c));
+        PStr::EMPTY
+    })
 }
 
 /// Pass a warning to the function that Perl code installed for all warnings (`$SIG{__WARN__}`). False if
@@ -669,10 +735,13 @@ fn in_file(et: &mut ExifTool, name: &str, run: impl FnOnce(&mut Interp) -> R<Sv>
     let body = Rc::new(Body::empty(name.into(), "Image::ExifTool".into()));
     let mut p = Interp::new(et, Some(&body), Want::Scalar);
     p.enter_block();
-    match run(&mut p) {
+    let r = match run(&mut p) {
         Err(c) if matches!(*c, Ctl::Jump(..)) => Ok(Sv::Int(1)),
         r => r.map_err(|c| error_text(*p.died(c))),
-    }
+    };
+    drop(p);
+    destroy_objects(et);
+    r
 }
 
 thread_local! {
@@ -697,6 +766,15 @@ pub fn run_end_blocks(status: i32) -> i32 {
             // (the number of the last error of a system call, which is this one for most commands)
             exit_status.set(22);
         }
+    }
+    let objects: Vec<Sv> = destroy::take_objects();
+    if !objects.is_empty() {
+        let mut et = ExifTool::without_tables();
+        for object in objects.into_iter().filter(|o| destroy::remaining_class(o).is_some()) {
+            destroy::finish_always(&object);
+            let _ = Interp::new(&mut et, None, Want::Void).destroy(&object);
+        }
+        destroy_objects(&mut et);
     }
     exit_status.get().to_int() as i32
 }

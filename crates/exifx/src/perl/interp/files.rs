@@ -12,7 +12,7 @@ use crate::perl::symtab::{self, Glob};
 use crate::perl::stat::{self, Access, Stat};
 use crate::perl::system::{self, UserKey};
 use crate::perl::num::{numify_warn, to_iv};
-use crate::perl::{glob, modules, objects, version, PStr, Sv};
+use crate::perl::{destroy, glob, modules, objects, version, PStr, Sv};
 use crate::pcat;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -107,18 +107,22 @@ impl Interp<'_> {
         self.handle(&v)
     }
 
-    /// The file handle of `<$fh>`.
-    pub(super) fn line_handle(&mut self, e: &Expr) -> R<Option<Rc<Glob>>> {
-        let v = self.scalar(e)?;
+    /// The file handle of `<$fh>`, where `v` is the value of the expression.
+    pub(super) fn line_handle(&mut self, e: &Expr, v: &Sv) -> R<Option<Rc<Glob>>> {
         if v.is_undef() {
             self.uninitialized(e, "<HANDLE>", true)?;
         }
-        self.handle(&v)
+        self.handle(v)
     }
 
-    /// The file handle for `readline`, which reads the files in `@ARGV` if there is none.
-    fn readline_handle(&mut self, args: &[Expr]) -> R<Option<Rc<Glob>>> {
-        args.first().map_or_else(|| Ok(Some(symtab::glob(b"main::ARGV"))), |e| self.line_handle(e))
+    /// The argument of `readline`. The files in `@ARGV` are read if there is none.
+    fn readline_argument(&mut self, args: &[Expr]) -> R<Sv> {
+        args.first().map_or_else(|| Ok(Sv::Glob(symtab::glob(b"main::ARGV"))), |e| self.scalar(e))
+    }
+
+    /// The file handle for this argument.
+    fn readline_handle(&mut self, args: &[Expr], v: &Sv) -> R<Option<Rc<Glob>>> {
+        args.first().map_or_else(|| Ok(objects::handle_of(v)), |e| self.line_handle(e, v))
     }
 
     /// The file handle of `print {$fh}`.
@@ -128,7 +132,7 @@ impl Interp<'_> {
     }
 
     /// The file handle for a value: a glob, a reference to one, or the name of an existing one.
-    fn handle(&mut self, v: &Sv) -> R<Option<Rc<Glob>>> {
+    pub(super) fn handle(&mut self, v: &Sv) -> R<Option<Rc<Glob>>> {
         match v {
             v if v.is_undef() => Ok(None),
             v if v.is_ref() || matches!(v, Sv::Glob(_)) => {
@@ -233,6 +237,9 @@ impl Interp<'_> {
 
     /// Built-in functions for files and processes in scalar context.
     pub(super) fn file_func(&mut self, f: Func, args: &[Expr]) -> R<Sv> {
+        if let Some(out) = self.tied_function(f, args, Want::Scalar)? {
+            return Ok(out.into_scalar());
+        }
         let op = f.desc();
         Ok(match f {
             Func::Open => self.open(args)?,
@@ -359,8 +366,14 @@ impl Interp<'_> {
             }
             Func::Readdir => self.open_directory(args, op)?.and_then(|h| h.next_entry()).into(),
             Func::Readline => {
-                let h = self.readline_handle(args)?;
-                self.read_line(h)?
+                let h = self.readline_argument(args)?;
+                match self.overloaded_unary("<>", &h)? {
+                    Some(v) => v,
+                    None => {
+                        let h = self.readline_handle(args, &h)?;
+                        self.read_line(h)?
+                    }
+                }
             }
             Func::Select => match args {
                 // `select(undef, undef, undef, $seconds)`
@@ -445,7 +458,7 @@ impl Interp<'_> {
                 if let Some(e) = args.first().filter(|_| dir.is_undef()) {
                     self.uninitialized(e, op, true)?;
                 }
-                Self::succeeded(std::env::set_current_dir(path(&objects::text(&dir))))
+                Self::succeeded(std::env::set_current_dir(path(&self.text(&dir)?)))
             }
             Func::Chmod => {
                 let values = self.values(args)?;
@@ -490,7 +503,7 @@ impl Interp<'_> {
                         if v.is_undef() {
                             self.uninitialized(&args[0], op, true)?;
                         }
-                        let file = File::options().write(true).open(path(&objects::text(&v)));
+                        let file = File::options().write(true).open(path(&self.text(&v)?));
                         file.and_then(|f| set_len(&f))
                     }
                 };
@@ -595,6 +608,12 @@ impl Interp<'_> {
 
     /// The same functions in list context. Returns false for those that return a single value.
     pub(super) fn file_func_list(&mut self, f: Func, args: &[Expr], out: &mut Vec<Sv>) -> R<bool> {
+        if f == Func::Readline {
+            if let Some(lines) = self.tied_function(f, args, Want::List)? {
+                out.extend(lines.into_list());
+                return Ok(true);
+            }
+        }
         match f {
             Func::Readdir => {
                 if let Some(h) = self.open_directory(args, f.desc())? {
@@ -604,8 +623,14 @@ impl Interp<'_> {
                 }
             }
             Func::Readline => {
-                let h = self.readline_handle(args)?;
-                self.read_lines(h, out)?;
+                let h = self.readline_argument(args)?;
+                match self.overloaded_lines(&h)? {
+                    Some(lines) => out.extend(lines),
+                    None => {
+                        let h = self.readline_handle(args, &h)?;
+                        self.read_lines(h, out)?;
+                    }
+                }
             }
             Func::Stat | Func::Lstat => self.stat(f, args, out)?,
             Func::Glob => {
@@ -670,7 +695,7 @@ impl Interp<'_> {
                     if v.is_undef() {
                         self.uninitialized_item(None, args, i, op)?;
                     }
-                    let name = objects::text(v);
+                    let name = self.text(v)?;
                     if !self.is_valid_name(&name, op)? {
                         continue;
                     }
@@ -705,7 +730,7 @@ impl Interp<'_> {
             }
         }
         let g = symtab::anonymous(self.name_of_new_handle(e));
-        io::add_scoped_handle();
+        destroy::set_scoped();
         if !matches!(place, Place::Temp(_) | Place::Const(..)) {
             self.store(&place, g.reference())?;
         }
@@ -755,12 +780,12 @@ impl Interp<'_> {
         let mut text = PStr::EMPTY;
         if rest.len() == 1 {
             // the mode is part of the name
-            text = objects::text(&rest[0]);
+            text = self.text(&rest[0])?;
             let (m, name) = split_mode(&text);
             mode = m.to_string();
             rest = vec![Sv::from(name)];
         } else {
-            mode = objects::text(&rest.remove(0)).to_text().trim().to_string();
+            mode = self.text(&rest.remove(0))?.to_text().trim().to_string();
         }
         if let ">&" | ">>&" | "<&" | ">&=" | "<&=" = &mode[..] {
             // another name for an open file
@@ -783,8 +808,12 @@ impl Interp<'_> {
         ) {
             return Err(self.die(format!("Unknown open() mode '{mode}'")));
         }
+        let mut rest = self.plain_values(rest)?;
         let is_name = is_file_mode(&base) && !matches!(rest[0], Sv::Ref(_));
-        if is_name && !self.is_valid_name(&objects::text(&rest[0]), "open")? {
+        if is_name {
+            rest[0] = Sv::Str(self.text(&rest[0])?);
+        }
+        if is_name && !self.is_valid_name(&rest[0].to_pstr(), "open")? {
             return Ok(Sv::Undef);
         }
         let is_stdin = !text.is_empty() && base == "<" && matches!(&rest[0], Sv::Str(name) if name == "-");
@@ -812,7 +841,8 @@ impl Interp<'_> {
             None => 0,
         };
         let Some(h) = self.input_file(g, op)? else { return Ok(Sv::Undef) };
-        let mut buff = objects::text(&self.load(&place)?).into_vec();
+        let old = self.load(&place)?;
+        let mut buff = self.text(&old)?.into_vec();
         let at = if offset < 0 { buff.len() as i64 + offset } else { offset };
         let Ok(at) = usize::try_from(at) else { return Err(self.die("Offset outside string")) };
         let Some(data) = h.read(len) else { return Ok(Sv::Undef) };
@@ -858,6 +888,9 @@ impl Interp<'_> {
 
     /// `<$fh>` in scalar context
     pub(super) fn read_line(&mut self, g: Option<Rc<Glob>>) -> R<Sv> {
+        if let Some(object) = g.as_ref().and_then(|g| g.tied()) {
+            return self.tied_scalar(&object, "READLINE", Vec::new());
+        }
         if let Some(g) = g.as_ref().filter(|g| g.name == "main::ARGV") {
             return self.read_from_arguments(g);
         }
@@ -905,7 +938,7 @@ impl Interp<'_> {
             if let Some(h) = g.io() {
                 h.close_to_reopen();
             }
-            let text = objects::text(&name);
+            let text = self.text(&name)?;
             let (mode, target) = split_mode(&text);
             let h = if (mode, target) == ("<", b"-") {
                 Some(FileHandle::stdin())
@@ -926,6 +959,10 @@ impl Interp<'_> {
 
     /// `<$fh>` in list context
     pub(super) fn read_lines(&mut self, h: Option<Rc<Glob>>, out: &mut Vec<Sv>) -> R<()> {
+        if let Some(object) = h.as_ref().and_then(|g| g.tied()) {
+            out.extend(self.tied_call(&object, "READLINE", Vec::new(), Want::List)?.into_list());
+            return Ok(());
+        }
         loop {
             match self.read_line(h.clone())? {
                 Sv::Undef => return Ok(()),
@@ -1046,7 +1083,7 @@ impl Interp<'_> {
             b'T' | b'B' => {
                 let handle = handle_for_name(v);
                 LAST_FILE.set(TestedFile {
-                    name: if handle.is_some() { PStr::default() } else { objects::text(v) },
+                    name: if handle.is_some() { PStr::default() } else { self.text(v)? },
                     handle: handle.as_ref().map_or_else(Weak::new, Rc::downgrade),
                     ..TestedFile::default()
                 });
@@ -1174,7 +1211,7 @@ impl Interp<'_> {
                 TestedFile { stat, handle: Rc::downgrade(&g), ..TestedFile::default() }
             }
             None => {
-                let name = objects::text(v);
+                let name = self.text(v)?;
                 TestedFile { stat: self.stat_of_name(&name, op)?, name, of_link, handle: Weak::new() }
             }
         };
@@ -1208,14 +1245,14 @@ impl Interp<'_> {
             return version::check_perl(v, false).map(|_| Sv::Int(1)).map_err(|e| self.die(e));
         }
         let inc = symtab::glob(b"main::INC").hash();
-        if self.hash_exists(&inc, &name) {
-            if self.hash_get(&inc, &name).is_undef() {
+        if self.hash_exists(&inc, &name)? {
+            if self.hash_get(&inc, &name)?.is_undef() {
                 return Err(self.die(pcat!["Attempt to reload ", name, " aborted.\nCompilation failed in require"]));
             }
             return Ok(Sv::Int(1));
         }
         if modules::is_known(&name.to_text()) {
-            self.hash_set(&inc, name.clone(), Sv::Str(name));
+            self.hash_set(&inc, name.clone(), Sv::Str(name))?;
             return Ok(Sv::Int(1));
         }
         if !self.is_valid_name(&name, "require")? {
@@ -1227,22 +1264,22 @@ impl Interp<'_> {
             return Err(Box::new(super::Ctl::Die(modules::not_found(&name.to_text(), self.at_line()).into())));
         };
         io::set_errno(0);
-        self.hash_set(&inc, name.clone(), Sv::Str(file.clone()));
+        self.hash_set(&inc, name.clone(), Sv::Str(file.clone()))?;
         let r = self.run_source(src, &file.to_text(), true, Want::Scalar);
         match r {
             Ok(out) => {
                 let v = out.into_scalar();
                 if !v.truthy() {
-                    self.hash_delete(&inc, &name);
+                    self.hash_delete(&inc, &name)?;
                     return Err(self.die(format!("{name} did not return a true value")));
                 }
                 Ok(v)
             }
             Err(c) => {
-                self.hash_set(&inc, name, Sv::Undef);
+                self.hash_set(&inc, name, Sv::Undef)?;
                 Err(match *c {
                     super::Ctl::Die(v) if !v.is_ref() => {
-                        self.die([&objects::text(&v)[..], b"Compilation failed in require"].concat())
+                        self.die([&v.to_pstr()[..], b"Compilation failed in require"].concat())
                     }
                     c => Box::new(c),
                 })
@@ -1252,7 +1289,8 @@ impl Interp<'_> {
 
     /// `do $file`: run another file. Errors are returned in `$@` or `$!`.
     fn do_file(&mut self, args: &[Expr], want: Want) -> R<Out> {
-        let name = objects::text(&self.scalar(&args[0])?);
+        let name = self.scalar(&args[0])?;
+        let name = self.text(&name)?;
         if name.is_empty() {
             return Err(self.die("Missing or undefined argument to do"));
         }
@@ -1268,7 +1306,7 @@ impl Interp<'_> {
         };
         io::set_errno(0);
         let inc = symtab::glob(b"main::INC").hash();
-        self.hash_set(&inc, name, Sv::Str(file.clone()));
+        self.hash_set(&inc, name, Sv::Str(file.clone()))?;
         let mark = self.saved.len();
         match self.run_source(src, &file.to_text(), true, want) {
             Ok(out) => {

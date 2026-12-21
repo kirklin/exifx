@@ -36,7 +36,7 @@ use crate::engine::value::ValueType;
 use crate::engine::{files, ExifTool};
 use crate::perl::eval::Vars;
 use crate::perl::num::{self, fmt_num};
-use crate::perl::{die, time, warn, ArrayRef, HashRef, Hv, PStr, Sv};
+use crate::perl::{die, time, warn, ArrayRef, HashRef, Hv, PStr, Sv, Var};
 use crate::write::writer::SetOpts;
 use crate::{pdata, psprintf, rx};
 use std::cell::RefCell;
@@ -347,7 +347,7 @@ impl Track<'_> {
                 let mut times: Vec<(f64, Sv)> =
                     points.borrow().keys().map(Sv::from).map(|k| (k.to_num(), k)).collect();
                 times.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let times = Rc::new(RefCell::new(times.into_iter().map(|(_, k)| k).collect()));
+                let times = Rc::new(Var::new(times.into_iter().map(|(_, k)| k).collect::<Vec<_>>()));
                 set(&geotag, "Times", Sv::Array(ArrayRef::clone(&times)));
                 times
             }

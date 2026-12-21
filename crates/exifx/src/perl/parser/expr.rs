@@ -10,9 +10,9 @@ use crate::engine::registry;
 use crate::perl::ast::*;
 use crate::perl::interp::shown_text;
 use crate::perl::io::{self, FileHandle};
-use crate::perl::symtab::{self, Sigil};
+use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::tr::Tr;
-use crate::perl::{num, prototypes, CodeRef, PStr, Sv};
+use crate::perl::{num, objects, prototypes, CodeRef, PStr, Sv};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -475,6 +475,9 @@ impl Parser<'_> {
     fn make_assign(&mut self, left: Expr, right: Expr) -> Result<Expr> {
         if is_list(&left) {
             self.check_lvalue(&left, "list assignment")?;
+            if matches!(right, Expr::Array(Array::Args)) {
+                self.unit().args_copied += 1;
+            }
             return Ok(Expr::AssignList(Box::new((left, right))));
         }
         if let Expr::State(slot, done, None) = left {
@@ -547,6 +550,8 @@ impl Parser<'_> {
             Expr::Array(_) if what != "list assignment" => "array dereference".to_string(),
             Expr::Hash(Hash::Lex(_) | Hash::My(_)) if what != "list assignment" => "private hash".to_string(),
             Expr::Hash(_) if what != "list assignment" => "hash dereference".to_string(),
+            Expr::KeyPairs(_) => "key/value hash slice".to_string(),
+            Expr::IndexPairs(_) => "index/value array slice".to_string(),
             Expr::Do(_) => "do block".to_string(),
             Expr::Eval(_) => "eval {block} exit".to_string(),
             Expr::WantArray => "wantarray".to_string(),
@@ -564,6 +569,28 @@ impl Parser<'_> {
             }
         }
         Err(self.error(&format!("Can't modify {bad} in {what}")))
+    }
+
+    /// Can the value of this be saved with `local`?
+    fn check_local(&mut self, e: &Expr) -> Result<()> {
+        let slot = match e {
+            Expr::List(l) => return l.iter().try_for_each(|x| self.check_local(x)),
+            Expr::Cond(b) => {
+                self.check_local(&b.1)?;
+                return self.check_local(&b.2);
+            }
+            Expr::Lex(s) | Expr::My(s) => *s,
+            Expr::Array(Array::Lex(s) | Array::My(s)) | Expr::Hash(Hash::Lex(s) | Hash::My(s)) => *s,
+            Expr::Array(_) | Expr::Hash(_) => return Ok(()),
+            Expr::LastIndex(_) | Expr::Call(_) => {
+                let what = if matches!(e, Expr::Call(_)) { "subroutine entry" } else { "array length" };
+                self.warning(format!("Useless localization of {what}"));
+                return Ok(());
+            }
+            e => return self.check_lvalue(e, "local"),
+        };
+        let name = self.unit().slot_names.get(slot as usize).cloned().unwrap_or_default();
+        Err(self.fatal(&format!("Can't localize lexical variable {name}")))
     }
 
     /// `left =~ right`
@@ -646,6 +673,7 @@ impl Parser<'_> {
                     self.warning(format!("Can't use \\{n} to mean ${n} in expression"));
                 }
                 let e = self.binary(prec::UNARY)?;
+                self.note_shift(&e);
                 Ok(reference(e))
             }
             b'+' if next == b'+' => {
@@ -676,6 +704,18 @@ impl Parser<'_> {
                 self.check_lvalue(&e, what)?;
                 Ok(Expr::IncDec(op, Box::new(e)))
             }
+        }
+    }
+
+    fn call_expr(&mut self, code: Callee, args: Vec<Expr>, same_args: bool) -> Expr {
+        args.iter().for_each(|e| self.note_shift(e));
+        Expr::Call(Box::new(Call { code, args, same_args }))
+    }
+
+    /// The result of `shift` is used as a variable, so it matters which one it is.
+    fn note_shift(&mut self, e: &Expr) {
+        if matches!(e, Expr::Func(Func::Shift | Func::Pop, l) if l.is_empty()) {
+            self.unit().args_used += 1;
         }
     }
 
@@ -711,7 +751,10 @@ impl Parser<'_> {
             let word = self.src.slice(self.pos..end);
             let is_call = self.next_char(end) == b'(' || Func::find(&word).is_some() || self.known_sub(&word);
             let is_call = is_call || self.is_version_string(&word);
-            if !is_call && !self.is_keyword(&word) || self.arrow_follows(end) {
+            // (`-Class->method` is the negative value of what the method returns)
+            let next = self.after_space(end);
+            let is_class = self.src.get(next..).is_some_and(|rest| rest.starts_with(b"->"));
+            if !is_call && !is_class && !self.is_keyword(&word) || self.arrow_follows(end) {
                 self.pos = end;
                 return Ok(Expr::Const(Sv::Str([b"-", &word[..]].concat().into())));
             }
@@ -1283,7 +1326,10 @@ impl Parser<'_> {
         self.skip();
         let (args, same_args) =
             if self.peek() == b'(' { (self.paren_arguments()?, false) } else { (Vec::new(), true) };
-        Ok(Expr::Call(Box::new(Call { code, args, same_args })))
+        if same_args {
+            self.unit().args_used += 1;
+        }
+        Ok(self.call_expr(code, args, same_args))
     }
 
     /// `*foo` or `*{...}`
@@ -1336,7 +1382,7 @@ impl Parser<'_> {
                 }
                 b'(' if (arrow || after) && code => {
                     let args = self.paren_arguments()?;
-                    e = Expr::Call(Box::new(Call { code: Callee::Expr(e, refs), args, same_args: false }));
+                    e = self.call_expr(Callee::Expr(e, refs), args, false);
                     after = true;
                 }
                 b'@' if arrow && code => {
@@ -1644,8 +1690,9 @@ impl Parser<'_> {
         Ok(Some(match word {
             b"my" | b"our" | b"state" => self.declaration(word)?,
             b"local" => {
-                let e = self.binary(prec::UNARY)?;
+                let e = self.binary(prec::SHIFT)?;
                 self.forget_slice(&e);
+                self.check_local(&e)?;
                 Expr::Local(Box::new(e))
             }
             b"sub" => self.anonymous_sub()?,
@@ -2078,6 +2125,10 @@ impl Parser<'_> {
             }
             _ => {}
         }
+        if matches!(f, Func::Shift | Func::Pop) && args.is_empty() && self.units.len() == self.base + 1 {
+            // (within a string for `eval`, this isn't `@_` of the subroutine that runs it)
+            args.push(Expr::Array(Array::Pkg(symtab::glob(b"main::ARGV"))));
+        }
         Ok(if f == Func::Glob { glob_call(args) } else { Expr::Func(f, args) })
     }
 
@@ -2144,14 +2195,14 @@ impl Parser<'_> {
             let code = Callee::Named(g);
             let args = self.paren_arguments()?;
             let args = self.apply_prototype(&code, args, true);
-            return Ok(Expr::Call(Box::new(Call { code, args, same_args: false })));
+            return Ok(self.call_expr(code, args, false));
         }
         self.skip();
         let known = self.known_sub(&name);
         if self.rest().starts_with(b"->") && !(known && !name.windows(2).any(|w| w == b"::")) {
             return Ok(Expr::Const(Sv::Str(name)));
         }
-        if known {
+        if known && !self.is_before_class(&g) {
             return self.call_without_parens(Callee::Named(g));
         }
         if matches!(&name[..], b"STDIN" | b"STDOUT" | b"STDERR" | b"DATA" | b"ARGV") {
@@ -2173,6 +2224,23 @@ impl Parser<'_> {
             return Ok(Expr::Func(Func::Stringify, vec![Expr::Const(Sv::Str(name))]));
         }
         Ok(Expr::Const(Sv::Str(name)))
+    }
+
+    /// Does the name of a class follow a word that is the name of a subroutine? Then this is a method: `new Class`.
+    fn is_before_class(&self, sub: &Rc<Glob>) -> bool {
+        if !is_word_start(self.peek()) {
+            return false;
+        }
+        let end = name_end(&self.src, self.pos, true);
+        let class = normal_name(&self.src[self.pos..end]);
+        let is_other = is_operator_word(&class)
+            || Func::find(&class).is_some()
+            || self.is_keyword(&class)
+            || is_quote_word(&class)
+            || self.known_sub(&class);
+        // (the argument can be the name of a file handle)
+        let is_handle = || sub.code().prototype().is_some_and(|p| p.iter().find(|c| **c != b';') == Some(&b'*'));
+        !is_other && !self.arrow_follows(end) && objects::package_exists(&class.to_text()) && !is_handle()
     }
 
     /// The object of a method call after the name of the method: `new Class(...)`, `foo $object`.
@@ -2248,7 +2316,7 @@ impl Parser<'_> {
             _ => self.arguments()?,
         };
         let args = self.apply_prototype(&code, args, false);
-        Ok(Expr::Call(Box::new(Call { code, args, same_args: false })))
+        Ok(self.call_expr(code, args, false))
     }
 
     /// Give the arguments the context that is required by the prototype. A wrong number of them is

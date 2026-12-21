@@ -5,12 +5,14 @@
 //! values come from the static data. Changes last as long as the thread.
 
 use super::io::FileHandle;
-use super::{library, modules, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use super::var::Var;
+use super::{destroy, library, modules, overload, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The variables, the subroutine and the file handle with one name (Perl calls this a
 /// "typeglob").
@@ -25,10 +27,14 @@ pub struct Glob {
     code: RefCell<Option<CodeRef>>,
     io: RefCell<Option<Rc<FileHandle>>>,
     /// The reference to this.
-    own: RefCell<Weak<RefCell<Sv>>>,
+    own: RefCell<Weak<Var<Sv>>>,
+    /// The object to which the file handle is tied.
+    tied: RefCell<Option<Sv>>,
     /// Variables that may be used without a package name although `use strict` is in
     /// effect, by their [`Sigil`].
     declared: Cell<u8>,
+    /// Arrays and hashes that compiled code uses.
+    mentioned: Cell<u8>,
 }
 
 /// Bit in [`Glob::declared`] for names that were used by `our`.
@@ -70,6 +76,15 @@ impl Sigil {
     }
 }
 
+/// Has any file handle been tied?
+static HAS_TIED_HANDLES: AtomicBool = AtomicBool::new(false);
+
+/// Has any file handle been tied? If not, there is nothing to look for.
+#[inline]
+pub fn has_tied_handles() -> bool {
+    HAS_TIED_HANDLES.load(Ordering::Relaxed)
+}
+
 impl Glob {
     fn new(name: PStr) -> Glob {
         Glob {
@@ -80,14 +95,16 @@ impl Glob {
             code: RefCell::default(),
             io: RefCell::default(),
             own: RefCell::default(),
+            tied: RefCell::default(),
             declared: Cell::new(0),
+            mentioned: Cell::new(0),
         }
     }
 
     /// `\*x`, which is always the same reference.
     pub fn reference(self: &Rc<Glob>) -> Sv {
         let mut own = self.own.borrow_mut();
-        let r = own.upgrade().unwrap_or_else(|| Rc::new(RefCell::new(Sv::Glob(self.clone()))));
+        let r = own.upgrade().unwrap_or_else(|| Rc::new(Var::new(Sv::Glob(self.clone()))));
         *own = Rc::downgrade(&r);
         Sv::Ref(r)
     }
@@ -103,7 +120,7 @@ impl Glob {
             return s.clone();
         }
         let v = self.data(Sigil::Scalar).map_or(Sv::Undef, Node::to_sv);
-        let s = Rc::new(RefCell::new(v));
+        let s = Rc::new(Var::new(v));
         *self.scalar.borrow_mut() = Some(s.clone());
         s
     }
@@ -114,6 +131,16 @@ impl Glob {
             return s.borrow().clone();
         }
         self.scalar().borrow().clone()
+    }
+
+    /// Same as [`Glob::get`], but gives the variable if its value can't be taken from it directly (`tie`).
+    pub fn value(&self) -> Result<Sv, ScalarRef> {
+        match &*self.scalar.borrow() {
+            Some(s) if s.is_magical() => return Err(s.clone()),
+            Some(s) => return Ok(s.borrow().clone()),
+            None => {}
+        }
+        Ok(self.scalar().borrow().clone())
     }
 
     /// `$x eq $text`
@@ -139,8 +166,9 @@ impl Glob {
         }
         let a = match self.data(Sigil::Array).map(Node::to_sv) {
             Some(Sv::Array(a)) => a,
-            _ => ArrayRef::new(RefCell::new(modules::initial_array(&self.name.to_text()).unwrap_or_default())),
+            _ => ArrayRef::new(Var::new(modules::initial_array(&self.name.to_text()).unwrap_or_default())),
         };
+        self.note_parents(&a);
         *self.array.borrow_mut() = Some(a.clone());
         a
     }
@@ -230,7 +258,7 @@ impl Glob {
     }
 
     pub fn set_code(&self, c: Option<CodeRef>) {
-        *self.code.borrow_mut() = c;
+        drop(self.swap_code(c));
     }
 
     pub fn io(&self) -> Option<Rc<FileHandle>> {
@@ -241,12 +269,39 @@ impl Glob {
         *self.io.borrow_mut() = io;
     }
 
+    /// Is the scalar with this name tied?
+    pub fn scalar_is_tied(&self) -> bool {
+        self.scalar.borrow().as_ref().is_some_and(|c| c.is_magical() && c.tied().is_some())
+    }
+
+    /// The object that handles all uses of the file handle (`tie *FH`).
+    pub fn tied(&self) -> Option<Sv> {
+        self.tied.borrow().clone()
+    }
+
+    pub fn set_tied(&self, object: Option<Sv>) {
+        if object.is_some() {
+            HAS_TIED_HANDLES.store(true, Ordering::Relaxed);
+        }
+        drop(self.tied.replace(object));
+    }
+
     /// Replace the scalar, returning the old one. `None` stands for a new variable.
     pub fn swap_scalar(&self, new: Option<ScalarRef>) -> Option<ScalarRef> {
         self.scalar.replace(new)
     }
 
+    /// The array of `@Class::ISA` knows its class.
+    fn note_parents(&self, a: &ArrayRef) {
+        if let Some(class) = self.name.strip_suffix(b"::ISA") {
+            Var::set_child(a, class.into());
+        }
+    }
+
     pub fn swap_array(&self, new: Option<ArrayRef>) -> Option<ArrayRef> {
+        if let Some(a) = &new {
+            self.note_parents(a);
+        }
         self.array.replace(new)
     }
 
@@ -255,6 +310,10 @@ impl Glob {
     }
 
     pub fn swap_code(&self, new: Option<CodeRef>) -> Option<CodeRef> {
+        if new.is_some() {
+            destroy::note_name(&self.name);
+            overload::note_name(&self.name);
+        }
         self.code.replace(new)
     }
 
@@ -276,6 +335,7 @@ impl Glob {
         self.hash.replace(other.hash.take());
         self.code.replace(other.code.take());
         self.io.replace(other.io.take());
+        self.tied.replace(other.tied.take());
     }
 
     /// `*x = *y`: use the variables of another entry.
@@ -285,6 +345,7 @@ impl Glob {
         *self.hash.borrow_mut() = Some(other.hash());
         *self.code.borrow_mut() = other.own_code();
         *self.io.borrow_mut() = other.io();
+        self.set_tied(other.tied());
     }
 
     /// Allow the use of a variable without its package name (`use vars`).
@@ -312,6 +373,21 @@ impl Glob {
     /// May the variable be used without a package name if `use strict` is in effect?
     pub fn is_declared(&self, sigil: Sigil) -> bool {
         self.declared.get() & sigil as u8 != 0 || self.data(sigil).is_some()
+    }
+
+    /// Code that uses this array or hash has been compiled.
+    pub fn note_use(&self, sigil: Sigil) {
+        self.mentioned.set(self.mentioned.get() | sigil as u8);
+    }
+
+    /// Does this array or hash exist, or is there code that uses it?
+    pub fn exists(&self, sigil: Sigil) -> bool {
+        let is_used = match sigil {
+            Sigil::Scalar => self.scalar.borrow().is_some(),
+            Sigil::Array => self.array.borrow().is_some(),
+            Sigil::Hash => self.hash.borrow().is_some(),
+        };
+        is_used || self.mentioned.get() & sigil as u8 != 0 || self.is_declared(sigil)
     }
 }
 
@@ -421,6 +497,11 @@ fn program_name() -> PStr {
     }
 }
 
+/// Does the symbol table still exist? (It is gone when a thread has ended.)
+pub fn is_available() -> bool {
+    SYMTAB.try_with(|_| ()).is_ok()
+}
+
 /// Entry for a name, which is created if it doesn't exist.
 pub fn glob(name: &[u8]) -> Rc<Glob> {
     SYMTAB.with(|s| {
@@ -483,6 +564,17 @@ pub fn package_symbols(package: &str) -> Vec<PStr> {
         let names = globs.keys().filter_map(|k| k.strip_prefix(prefix.as_bytes()));
         names.filter(|n| !n.windows(2).any(|w| w == b"::")).map(PStr::from).collect()
     })
+}
+
+/// Has anything been defined in a package?
+pub fn has_package(package: &[u8]) -> bool {
+    let is_part = |k: &PStr| k.strip_prefix(package).is_some_and(|rest| rest.starts_with(b"::"));
+    SYMTAB.with(|s| s.globs.borrow().keys().any(is_part))
+}
+
+/// All classes that may have parents.
+pub fn classes() -> Vec<PStr> {
+    SYMTAB.with(|s| s.globs.borrow().keys().filter_map(|k| k.strip_suffix(b"::ISA")).map(PStr::from).collect())
 }
 
 /// `%Foo::`: the entries for a package. (A change of this hash has no effect.)

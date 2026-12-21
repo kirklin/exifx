@@ -12,11 +12,9 @@ use crate::engine::ExifTool;
 use crate::perl::num::{self, numify_warn};
 use crate::perl::pstr::index;
 use crate::perl::regex::split_words;
-use crate::perl::{die, not_a_reference, PStr, Sv};
+use crate::perl::{die, not_a_reference, PStr, ScalarRef, Sv};
 use crate::rx;
 use crate::write::fixup::Fixup;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 // ---- maker notes -----------------------------------------------------------------
 
@@ -132,7 +130,7 @@ fn process_samsung_meta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i6
     pos += 18;
     // The original returns a reference to its position variable for all values that aren't
     // integers, so all of them are the same number: the last position.
-    let position = Rc::new(RefCell::new(Sv::Undef));
+    let position = ScalarRef::default();
     let mut read = 0;
     while read < count {
         if pos + 2 > end {

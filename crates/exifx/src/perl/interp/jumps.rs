@@ -4,7 +4,7 @@
 
 use super::{Ctl, Interp, Out, Want, R};
 use crate::perl::ast::{Block, Expr, Jump, Labels};
-use crate::perl::{objects, CodeRef, PStr, Sv};
+use crate::perl::{CodeRef, PStr, Sv};
 
 /// Code that is being run.
 pub(in crate::perl) enum Active {
@@ -75,7 +75,11 @@ impl Interp<'_> {
         if let (Jump::Goto, Some(Sv::Code(sub))) = (jump, &label) {
             return self.goto_sub(sub);
         }
-        self.find_target(jump, label.map(|v| objects::text(&v))).unwrap_or_else(|c| c)
+        let label = match label.map(|v| self.text(&v)).transpose() {
+            Ok(label) => label,
+            Err(c) => return c,
+        };
+        self.find_target(jump, label).unwrap_or_else(|c| c)
     }
 
     /// Is there something to jump to? If not, this is an error in the current code.
@@ -109,8 +113,8 @@ impl Interp<'_> {
         let args = self.frame.args.clone().unwrap_or_default();
         let want = self.frame.want;
         match self.call_with(sub, args, want) {
-            Ok((out, _)) if want == Want::List => Box::new(Ctl::Return(out.into_list())),
-            Ok((out, _)) => Box::new(Ctl::Return(vec![out.into_scalar()])),
+            Ok(out) if want == Want::List => Box::new(Ctl::Return(out.into_list())),
+            Ok(out) => Box::new(Ctl::Return(vec![out.into_scalar()])),
             Err(c) => c,
         }
     }

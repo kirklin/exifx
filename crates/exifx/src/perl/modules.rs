@@ -7,7 +7,7 @@
 
 use super::symtab::{self, Sigil};
 use super::eval::PerlSub;
-use super::{die, glob, library, num, objects, system, time, CodeRef, Hv, PStr, Sv};
+use super::{die, glob, library, num, objects, overload, system, time, CodeRef, Hv, PStr, Sv};
 use crate::engine::binary::Order;
 use crate::engine::registry::{SubDef, SubFn};
 use crate::engine::{charset, table, ExifTool};
@@ -171,7 +171,7 @@ pub fn is_loaded(package: &str) -> bool {
 }
 
 const PRAGMAS: &[&str] =
-    &["strict", "warnings", "vars", "utf8", "bytes", "integer", "lib", "constant", "feature", "overload", "locale"];
+    &["strict", "warnings", "vars", "utf8", "bytes", "integer", "lib", "constant", "feature", "overload", "overloading", "locale"];
 
 /// Is a file searched in the directories of `@INC`?
 pub fn is_searched(file: &[u8]) -> bool {
@@ -270,6 +270,9 @@ fn exiftool_exports(module: &str) -> impl Iterator<Item = (&'static str, Vec<Sv>
 
 /// The first value of an array of one of ExifTool's modules that isn't part of the tag tables.
 pub fn initial_array(name: &str) -> Option<Vec<Sv>> {
+    if name.strip_suffix("::ISA").is_some_and(|m| EXIFTOOL_EXPORTS.iter().any(|e| e.0 == m)) {
+        return Some(vec!["Exporter".into()]);
+    }
     let list: Vec<Sv> = exiftool_exports(name.strip_suffix("::EXPORT_OK")?).flat_map(|(_, names)| names).collect();
     Some(list).filter(|l| !l.is_empty())
 }
@@ -409,8 +412,14 @@ fn whole(n: f64) -> Sv {
 
 library! {
     // ---- methods of all classes, which can also be called as functions
+    "overload::StrVal" Val |_, a| overload::plain_text(&arg(a, 0));
+    "overload::AddrRef" Val |_, a| overload::plain_text(&arg(a, 0));
+    "overload::Method" Val |_, a| overload::method_of(&arg(a, 0), &arg(a, 1));
+    "overload::Overloaded" Val |_, a| overload::is_overloaded(&arg(a, 0));
+
     "UNIVERSAL::isa" Val |_, a| objects::isa(&arg(a, 0), &text(a, 1));
     "UNIVERSAL::can" Val |_, a| objects::can(&arg(a, 0), &text(a, 1));
+    "UNIVERSAL::DOES" Val |_, a| objects::does(&arg(a, 0), &text(a, 1));
 
     // ---- POSIX
     "POSIX::floor" Val math!(f64::floor);
@@ -706,7 +715,7 @@ fn find<T>(et: &mut ExifTool, a: &[Sv], f: impl Fn(&Sv, bool) -> Option<T>) -> O
     let old = topic.swap_scalar(None);
     let mut result = None;
     for v in list {
-        topic.swap_scalar(Some(Rc::new(std::cell::RefCell::new(v.clone()))));
+        topic.swap_scalar(Some(Rc::new(super::Var::new(v.clone()))));
         match et.call_code(&code, &mut []) {
             Ok(r) => result = f(v, r.truthy()),
             Err(e) => {
@@ -729,7 +738,7 @@ fn with_pair(et: &mut ExifTool, code: &CodeRef, a: Sv, b: Sv, list: bool) -> Vec
         _ => "main".into(),
     };
     let vars = ["a", "b"].map(|n| symtab::glob(format!("{package}::{n}").as_bytes()));
-    let old = [(&vars[0], a), (&vars[1], b)].map(|(g, v)| g.swap_scalar(Some(Rc::new(std::cell::RefCell::new(v)))));
+    let old = [(&vars[0], a), (&vars[1], b)].map(|(g, v)| g.swap_scalar(Some(Rc::new(super::Var::new(v)))));
     let r = if list { et.call_code_list(code, &mut []) } else { et.call_code(code, &mut []).map(|v| vec![v]) };
     for (g, v) in vars.iter().zip(old) {
         g.swap_scalar(v);

@@ -10,7 +10,7 @@ use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::version::{check_perl, version};
 use crate::perl::warnings::Line;
-use crate::perl::{CodeRef, PStr, Sv};
+use crate::perl::{overload, CodeRef, PStr, Sv};
 use std::rc::Rc;
 
 impl Parser<'_> {
@@ -616,7 +616,7 @@ impl Parser<'_> {
                 self.constants(list.unwrap_or_default());
                 return Ok(StmtOp::Nop);
             }
-            "strict" | "warnings" | "vars" | "lib" | "parent" | "base" | "overload" | "utf8" | "bytes" | "integer"
+            "strict" | "warnings" | "vars" | "lib" | "parent" | "base" | "overload" | "overloading" | "utf8" | "bytes" | "integer"
             | "feature" | "diagnostics" | "locale" | "subs" | "bigint" | "bignum" | "open" | "sort" | "less"
             | "if" | "mro" | "re" | "encoding" | "experimental" | "charnames" | "fields" => {
                 return match self.pragma(&module, no, list.as_deref()) {
@@ -730,6 +730,16 @@ impl Parser<'_> {
                     inc.borrow_mut().retain(|d| !list.iter().any(|v| v.str_eq(d.to_pstr())));
                 } else {
                     inc.borrow_mut().splice(0..0, list.iter().cloned());
+                }
+            }
+            "overloading" => self.warnings.use_operators(!no),
+            "overload" => {
+                let change = if no { overload::unimport } else { overload::import };
+                for remark in change(self.package.as_bytes(), list) {
+                    match remark.text() {
+                        (text, None) => self.warning(text),
+                        (text, Some(position)) => self.note_if(None, text + position),
+                    }
                 }
             }
             "parent" | "base" => {

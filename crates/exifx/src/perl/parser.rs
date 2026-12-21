@@ -137,6 +137,9 @@ struct Unit {
     /// Slices with only one element: the text of the warning, and the line of the statement (0 until it
     /// is known).
     slices: Vec<(String, u32)>,
+    /// How often `@_` is used, and how often only its values are needed.
+    args_used: usize,
+    args_copied: usize,
 }
 
 impl Unit {
@@ -376,6 +379,7 @@ impl Parser<'_> {
             package: self.package.clone(),
             name,
             proto,
+            aliases: unit.args_used > unit.args_copied,
         }
     }
 
@@ -499,21 +503,22 @@ impl Parser<'_> {
     /// Warn about an array in a string that isn't known: it may be an e-mail address. This can also be the
     /// hash of a slice.
     fn check_intended(&mut self, sigil: Sigil, name: &[u8]) {
-        if qualified(name).is_some() || name == b"_" {
+        let is_global = qualified(name).is_some();
+        if name == b"_" || is_global && !name.first().is_some_and(|c| c.is_ascii_alphabetic() || b"_:".contains(c)) {
             return;
         }
         let full = with_sigil(sigil, name);
-        let is_known = self.units.iter().any(|u| u.names.iter().any(|n| n.name == full))
-            || symtab::find(&self.qualify(name)).is_some_and(|g| g.is_declared(sigil));
+        let is_known = !is_global && self.units.iter().any(|u| u.names.iter().any(|n| n.name == full))
+            || symtab::find(&self.qualify(name)).is_some_and(|g| g.exists(sigil));
         if is_known {
             return;
         }
         match self.scope {
             // (the caller may know it)
-            Scope::Caller(_) if self.warnings.allow(warnings::AMBIGUOUS) => {
+            Scope::Caller(_) if !is_global && self.warnings.allow(warnings::AMBIGUOUS) => {
                 self.notes.push(Note::Unintended { name: full, line: self.line() });
             }
-            Scope::Caller(_) => {}
+            Scope::Caller(_) if !is_global => {}
             _ => self.warning(unintended_message(&full)),
         }
     }
@@ -521,7 +526,9 @@ impl Parser<'_> {
     /// Find a variable by its name without sigil.
     fn variable(&mut self, sigil: Sigil, name: &[u8]) -> Var {
         if let Some(full) = qualified(name) {
-            return Var::Pkg(symtab::glob(&full));
+            let g = symtab::glob(&full);
+            g.note_use(sigil);
+            return Var::Pkg(g);
         }
         let full = with_sigil(sigil, name);
         for (i, unit) in self.units.iter().enumerate().rev() {
@@ -570,6 +577,8 @@ impl Parser<'_> {
                 self.notes.extend(found.into_iter().map(|text| Note::Warning { text, global: false }));
             }
             self.undeclared(sigil, name, line);
+        } else {
+            g.note_use(sigil);
         }
         Var::Pkg(g)
     }
@@ -632,7 +641,10 @@ impl Parser<'_> {
     /// The array of `@name` and `$name[0]`.
     fn array(&mut self, name: &[u8]) -> Array {
         match name {
-            b"_" => return Array::Args,
+            b"_" => {
+                self.unit().args_used += 1;
+                return Array::Args;
+            }
             b"-" => return Array::Starts,
             b"+" => return Array::Ends,
             _ => {}

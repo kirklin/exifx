@@ -13,7 +13,7 @@ use super::ExifTool;
 use crate::data::{Kind, Node};
 use crate::pdata;
 use crate::perl::eval::{self, package_hash, Vars};
-use crate::perl::{symtab, ArrayRef, CodeRef, HashRef, Hv, PStr, Sv};
+use crate::perl::{symtab, ArrayRef, CodeRef, HashRef, Hv, PStr, Sv, Var};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::cell::{Cell, RefCell};
@@ -506,7 +506,7 @@ impl Table {
             }
             globals::with(|g| g.shared_lists.remove(i));
         }
-        let array = Rc::new(RefCell::new(tags.iter().cloned().map(Sv::Tag).collect()));
+        let array = Rc::new(Var::new(tags.iter().cloned().map(Sv::Tag).collect::<Vec<_>>()));
         let shared = SharedList { table: self, id, array, tags: tags.clone() };
         globals::with(|g| g.shared_lists.push(shared.clone()));
         Sv::Array(shared.array)

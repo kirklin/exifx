@@ -58,9 +58,7 @@ thread_local! {
     /// `$!`
     static ERRNO: RefCell<(i32, String)> = const { RefCell::new((0, String::new())) };
     /// The last file handle that was read, and its name for messages.
-    static LAST_READ: RefCell<Option<(PStr, Weak<FileHandle>)>> = const { RefCell::new(None) };
-    /// Is there a file handle in a variable?
-    static SCOPED: Cell<bool> = const { Cell::new(false) };
+    static LAST_READ: RefCell<LastRead> = const { RefCell::new(None) };
     /// What the program does before it ends (`END`).
     static AT_EXIT: Cell<Option<fn()>> = const { Cell::new(None) };
 }
@@ -86,19 +84,27 @@ pub fn errno_number() -> i64 {
     ERRNO.with_borrow(|e| e.0.into())
 }
 
-/// Has a file handle been stored in a variable, so that the file is closed when the variable is gone?
-pub fn has_scoped_handles() -> bool {
-    SCOPED.get()
-}
-
-/// Remember that a file handle is stored in a variable.
-pub fn add_scoped_handle() {
-    SCOPED.set(true);
-}
-
 /// The file handle that was read last, if it still exists.
 pub fn last_read() -> Option<Rc<FileHandle>> {
     LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| l.1.upgrade()))
+}
+
+/// The symbol with the file handle that was read last.
+pub fn last_read_handle() -> Option<Rc<Glob>> {
+    LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| symtab::find(&l.0)))
+}
+
+/// The file handle that was read last, with its name for messages.
+pub type LastRead = Option<(PStr, Weak<FileHandle>)>;
+
+/// `local $.`: no file has been read yet.
+pub fn take_last_read() -> LastRead {
+    LAST_READ.take()
+}
+
+/// The end of the block with `local $.`
+pub fn set_last(last: LastRead) {
+    LAST_READ.set(last);
 }
 
 /// Remember that the handle that was read last has no file.

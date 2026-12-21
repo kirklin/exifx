@@ -3,6 +3,7 @@
 
 use super::jumps::Active;
 use super::messages::signal_handler;
+use super::operands::last_change;
 use super::{Called, Caller, Ctl, Frame, Interp, Out, Place, Want, R};
 use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
@@ -10,8 +11,9 @@ use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::warnings::Warnings;
-use crate::perl::{collect_warnings, library, objects, undefined, version, ArrayRef, CodeRef, PStr, Sv};
-use std::cell::RefCell;
+use crate::perl::{
+    collect_warnings, destroy, library, objects, overload, undefined, version, ArrayRef, CodeRef, PStr, Sv, Var,
+};
 use std::rc::Rc;
 
 impl Interp<'_> {
@@ -32,7 +34,7 @@ impl Interp<'_> {
             }
             Expr::Hash(h @ Hash::Deref(..)) => {
                 if let Some(h) = self.hash(h, true)? {
-                    self.hash_items(&h, out);
+                    self.hash_items(&h, out)?;
                 }
             }
             // (the elements are created as well)
@@ -59,12 +61,78 @@ impl Interp<'_> {
             self.same_args = true;
             let r = self.call_with(&code, args, want);
             self.same_args = false;
-            return r.map(|(out, _)| out);
+            return r;
+        }
+        if self.needs_places(&c.code, &c.args) {
+            let mut items = Vec::with_capacity(c.args.len());
+            self.argument_places(&c.args, &mut items)?;
+            let code = self.callee(&c.code)?;
+            return self.call_with_places(&code, items, want);
         }
         let mut args = Vec::with_capacity(c.args.len());
         self.arguments(&c.args, &mut args)?;
         let code = self.callee(&c.code)?;
-        self.call_aliased(&code, args, &c.args, want)
+        self.call_code(&code, args, want)
+    }
+
+    /// Does it matter for a call which variables are its arguments? This is so if the subroutine can change them.
+    fn needs_places(&mut self, code: &Callee, args: &[Expr]) -> bool {
+        if args.iter().all(is_value) {
+            return false;
+        }
+        if args.iter().any(|e| matches!(e, Expr::Group(_))) {
+            // (`$1` changes when the subroutine uses a pattern)
+            return true;
+        }
+        match code {
+            Callee::Named(g) => changes_arguments(&g.code()),
+            Callee::Expr(e, _) => match e {
+                Expr::Lex(s) => match self.pad(*s) {
+                    Sv::Ref(c) => match &*c.borrow() {
+                        Sv::Code(code) => changes_arguments(code),
+                        _ => true,
+                    },
+                    _ => true,
+                },
+                _ => true,
+            },
+        }
+    }
+
+    /// Evaluate the arguments of a call. Each value comes with the variable that has it, if there is one.
+    fn argument_places(&mut self, args: &[Expr], out: &mut Vec<(Sv, Option<Place>)>) -> R<()> {
+        for a in args {
+            self.aliases(a, out)?;
+        }
+        // (a variable has the value that it gets while the arguments after it are evaluated)
+        if last_change(args) > 0 {
+            for (v, place) in out {
+                if let Some(p) = place {
+                    *v = self.load(p)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Call a subroutine that may change its arguments.
+    fn call_with_places(&mut self, code: &CodeRef, mut items: Vec<(Sv, Option<Place>)>, want: Want) -> R<Out> {
+        if let CodeRef::Native(_) = code {
+            self.read_aliases(&mut items)?;
+        }
+        let (values, places): (Vec<Sv>, Vec<_>) = items.into_iter().unzip();
+        if let CodeRef::Native(_) = code {
+            let old = values.clone();
+            let args = Rc::new(Var::new(values));
+            let out = self.call_with(code, args.clone(), want)?;
+            self.assign_arguments(&old, &args, &places)?;
+            return Ok(out);
+        }
+        let args = Rc::new(Var::new(values));
+        if places.iter().any(Option::is_some) {
+            Var::set_aliases(&args, places);
+        }
+        self.call_with(code, args, want)
     }
 
     /// The code of a call.
@@ -78,79 +146,18 @@ impl Interp<'_> {
         }
     }
 
-    /// Call a subroutine. Changes of the elements of `@_` are written back to the variables that
-    /// were given as arguments.
-    fn call_aliased(&mut self, code: &CodeRef, args: Vec<Sv>, exprs: &[Expr], want: Want) -> R<Out> {
-        let changes = match code {
-            CodeRef::Native(d) => matches!(d.f, SubFn::Mut(_)),
-            _ => true,
-        };
-        if !changes || !exprs.iter().any(is_variable) {
-            return self.call_code(code, args, want);
-        }
-        let old = args.clone();
-        let array = Rc::new(RefCell::new(args));
-        let (out, shifted) = self.call_with(code, array.clone(), want)?;
-        if let Some(shifted) = shifted {
-            let changed: Vec<(usize, Sv)> = {
-                let now = array.borrow();
-                let pairs = now.iter().enumerate().map(|(i, v)| (i + shifted, v));
-                pairs
-                    .filter(|(i, v)| old.get(*i).is_some_and(|o| !super::same(o, v)))
-                    .map(|(i, v)| (i, v.clone()))
-                    .collect()
-            };
-            if !changed.is_empty() {
-                self.change_arguments(exprs, &changed)?;
-            }
-        }
-        Ok(out)
-    }
-
-    /// Assign new values to the variables that were given as arguments.
-    fn change_arguments(&mut self, exprs: &[Expr], changed: &[(usize, Sv)]) -> R<()> {
-        let mut start = 0;
-        for e in exprs {
-            let (n, place) = match e {
-                Expr::Array(a @ (Array::Lex(_) | Array::Pkg(_) | Array::Args | Array::Deref(..))) => {
-                    let array = self.array(a, false)?;
-                    let n = array.as_ref().map_or(0, |a| a.borrow().len());
-                    for (i, v) in changed.iter().filter(|(i, _)| (start..start + n).contains(i)) {
-                        if let Some(a) = &array {
-                            self.store(&Place::Index(a.clone(), i - start), v.clone())?;
-                        }
-                    }
-                    (n, None)
-                }
-                Expr::Hash(h) => (self.hash(h, false)?.map_or(0, |h| self.hash_len(&h) * 2), None),
-                e if is_variable(e) => (1, Some(e)),
-                // (nothing can be said about the number of values of other lists)
-                Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Chain(_) | Expr::Ref(_) => {
-                    (1, None)
-                }
-                _ => return Ok(()),
-            };
-            if let (Some(e), Some((_, v))) = (place, changed.iter().find(|(i, _)| *i == start)) {
-                self.assign(e, v.clone())?;
-            }
-            start += n;
-        }
-        Ok(())
-    }
-
     /// Call a subroutine with the given arguments.
     pub(super) fn call_code(&mut self, code: &CodeRef, args: Vec<Sv>, want: Want) -> R<Out> {
-        self.call_with(code, Rc::new(RefCell::new(args)), want).map(|(out, _)| out)
+        self.call_with(code, Rc::new(Var::new(args)), want)
     }
 
-    /// Call a subroutine with the given `@_`. Returns the number of arguments that were removed
-    /// from its start as well, or `None` if they have been replaced.
-    pub(in crate::perl) fn call_with(&mut self, code: &CodeRef, args: ArrayRef, want: Want) -> R<(Out, Option<usize>)> {
+    /// Call a subroutine with the given `@_`.
+    pub(in crate::perl) fn call_with(&mut self, code: &CodeRef, args: ArrayRef, want: Want) -> R<Out> {
         match code {
             CodeRef::Native(d) => {
                 let out = self.call_native(d, &args, want)?;
                 self.update_links()?;
-                Ok((out, Some(0)))
+                Ok(out)
             }
             CodeRef::Perl(s) => self.call_perl(s, args, want),
             CodeRef::Missing(name) => {
@@ -161,7 +168,7 @@ impl Interp<'_> {
                 }
                 let package = name.windows(2).rposition(|w| w == b"::").map_or(&b"main"[..], |i| &name[..i]);
                 if let Some(auto) = objects::find_method(package, b"AUTOLOAD") {
-                    symtab::glob(&[package, b"::AUTOLOAD"].concat()).set(PStr::clone(name));
+                    objects::set_autoload_name(&auto, package, name.get(package.len() + 2..).unwrap_or_default());
                     return self.call_with(&auto, args, want);
                 }
                 if has_autoload(package) {
@@ -209,12 +216,14 @@ impl Interp<'_> {
                 if d.name == "Image::ExifTool::SetNewValuesFromFile" && matches!(a.get(1), Some(Sv::Et)) {
                     return Ok(Out::Scalar(crate::write::methods::copy_from_current(self.et, &mut et, &a)));
                 }
-                a[0] = Sv::Et;
-                return match want {
+                let own = std::mem::replace(&mut a[0], Sv::Et);
+                let outer = objects::swap_current_class(objects::class_of(&own));
+                let result = match want {
                     Want::List => et.call_code_list(&code, &mut a).map(Out::List),
                     _ => et.call_code(&code, &mut a).map(Out::Scalar),
-                }
-                .map_err(|e| self.native_error(e));
+                };
+                objects::swap_current_class(outer);
+                return result.map_err(|e| self.native_error(e));
             }
             a[0] = Sv::Et;
         }
@@ -239,20 +248,17 @@ impl Interp<'_> {
         if e.ends_with(b"\n") { Box::new(Ctl::Die(Sv::Str(e))) } else { self.die(e) }
     }
 
-    fn call_perl(&mut self, s: &Rc<PerlSub>, args: ArrayRef, want: Want) -> R<(Out, Option<usize>)> {
+    fn call_perl(&mut self, s: &Rc<PerlSub>, args: ArrayRef, want: Want) -> R<Out> {
         let code = match s.code() {
             Ok(c) => c,
             Err(e) => return Err(Box::new(Ctl::Die(Sv::Str(e)))),
         };
         let (body, captured) = match code {
             SubCode::Constant(l) => {
-                return Ok((
-                    match want {
-                        Want::List => Out::List(l),
-                        _ => Out::Scalar(l.last().cloned().unwrap_or_default()),
-                    },
-                    Some(0),
-                ));
+                return Ok(match want {
+                    Want::List => Out::List(l),
+                    _ => Out::Scalar(l.last().cloned().unwrap_or_default()),
+                });
             }
             SubCode::Missing => {
                 let name = PStr::from(s.name());
@@ -273,8 +279,6 @@ impl Interp<'_> {
         let frame = Frame {
             pad,
             args: Some(args),
-            shifted: 0,
-            args_replaced: false,
             want,
             file: body.file.clone(),
             early: Vec::new(),
@@ -290,12 +294,22 @@ impl Interp<'_> {
         let outer = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
         let matched = self.matched.clone();
+        let level = destroy::enter();
         let r = self.within(Active::Sub, |p| p.run_body(&body));
         self.matched = matched;
         self.line = line;
-        let inner = std::mem::replace(&mut self.frame, outer);
+        let mut inner = std::mem::replace(&mut self.frame, outer);
         self.callers.pop();
-        Ok((r?, (!inner.args_replaced).then_some(inner.shifted)))
+        let mut destroyed = Ok(());
+        if destroy::is_scoped() {
+            while inner.pad.pop().is_some() {}
+            drop(inner);
+            if destroy::is_pending() {
+                destroyed = self.destroy_objects();
+            }
+        }
+        destroy::leave(level);
+        destroyed.and(r)
     }
 
     /// Make a reference to an anonymous subroutine, with the variables it uses.
@@ -332,7 +346,18 @@ impl Interp<'_> {
         };
         let mut args = Vec::with_capacity(m.args.len() + 1);
         args.push(object.clone());
-        self.arguments(&m.args, &mut args)?;
+        let known = objects::class_of(&object).or_else(|| (!object.is_ref()).then(|| object.to_pstr()));
+        let mut places = None;
+        if known.and_then(|c| objects::find_method(&c, &name)).is_none_or(|code| changes_arguments(&code)) {
+            // (the method can change the variables that are its arguments)
+            let place = if is_variable(&m.object) { Some(self.place(&m.object)?) } else { None };
+            let mut items = vec![(object.clone(), place)];
+            self.argument_places(&m.args, &mut items)?;
+            args.extend(items.iter().skip(1).map(|(v, _)| v.clone()));
+            places = Some(items);
+        } else {
+            self.arguments(&m.args, &mut args)?;
+        }
         // (messages contain only the last part of the name)
         let short = name.windows(2).rposition(|w| w == b"::").map_or(name.clone(), |i| name.slice(i + 2..));
         let mut class = match objects::class_of(&object) {
@@ -361,11 +386,11 @@ impl Interp<'_> {
             }
         };
         let mut name = name;
+        let mut is_super = false;
         let code = if let Some(rest) = name.strip_prefix(b"SUPER::") {
             // look in the parents of the package of this code
-            let parents = symtab::glob(&[m.package.as_bytes(), b"::ISA"].concat()).array();
-            let parents: Vec<PStr> = parents.borrow().iter().map(Sv::to_pstr).collect();
-            let found = parents.iter().find_map(|p| objects::find_method(p, rest));
+            is_super = true;
+            let found = objects::find_inherited_method(m.package.as_bytes(), rest);
             class = PStr::from(&*m.package);
             name = rest.into();
             found
@@ -379,16 +404,37 @@ impl Interp<'_> {
         };
         if let Some(c) = code {
             // (a class method gets the name of the class)
-            return self.call_aliased_method(&c, args, m, want);
+            return match places {
+                Some(items) => self.call_with_places(&c, items, want),
+                None => self.call_code(&c, args, want),
+            };
         }
         // methods that all classes have
-        let text = |v: Option<&Sv>| v.map(Sv::to_pstr).unwrap_or_default();
         match &name[..] {
-            b"isa" => return Ok(Out::Scalar(objects::isa(&args[0], &text(args.get(1))))),
-            b"can" => return Ok(Out::Scalar(objects::can(&args[0], &text(args.get(1))))),
+            b"DOES" => {
+                let role = args.get(1).cloned().unwrap_or_default();
+                let role = self.text(&role)?;
+                let is_it = match objects::find_method(&class, b"isa") {
+                    _ if role == class => Sv::Int(1),
+                    Some(code) => self.call_code(&code, vec![args[0].clone(), role.into()], Want::Scalar)?.into_scalar(),
+                    None => Sv::Undef,
+                };
+                return Ok(Out::Scalar(is_it));
+            }
             b"VERSION" => {
                 let version = version::version(&class.to_text(), args.get(1));
                 return version.map(Out::Scalar).map_err(|e| self.die(e));
+            }
+            b"import" | b"unimport" if class == "overload" => {
+                let change = if name == "import" { overload::import } else { overload::unimport };
+                let package = self.line.package.name();
+                for remark in change(package.as_bytes(), args.get(1..).unwrap_or_default()) {
+                    match remark.text() {
+                        (text, None) => self.warn(text)?,
+                        (text, Some(position)) => self.issue_warning((text + position).into())?,
+                    }
+                }
+                return Ok(Out::new(want));
             }
             b"import" => {
                 let list = args.get(1..).unwrap_or_default();
@@ -400,13 +446,21 @@ impl Interp<'_> {
             b"unimport" => return Ok(Out::new(want)),
             _ => {}
         }
-        if objects::is_a(&class, b"Image::ExifTool") {
+        if !is_super && objects::is_a(&class, b"Image::ExifTool") {
             let code = CodeRef::Missing(Rc::new([&b"Image::ExifTool::"[..], &name].concat().into()));
             return self.call_code(&code, args, want);
         }
-        if let Some(auto) = objects::find_method(&class, b"AUTOLOAD") {
-            symtab::glob(&[&class[..], b"::AUTOLOAD"].concat()).set([&class[..], b"::", &name].concat());
+        let auto = if is_super {
+            objects::find_inherited_method(&class, b"AUTOLOAD")
+        } else {
+            objects::find_method(&class, b"AUTOLOAD")
+        };
+        if let Some(auto) = auto {
+            objects::set_autoload_name(&auto, &class, &name);
             return self.call_code(&auto, args, want);
+        }
+        if let Some(class) = objects::recursive_class(&class, false) {
+            return Err(self.die(format!("Recursive inheritance detected in package '{class}'")));
         }
         let hint = if objects::package_exists(&class.to_text()) {
             String::new()
@@ -414,35 +468,6 @@ impl Interp<'_> {
             format!(" (perhaps you forgot to load \"{class}\"?)")
         };
         Err(self.die(format!("Can't locate object method \"{name}\" via package \"{class}\"{hint}")))
-    }
-
-    /// Call a method, writing changed arguments back.
-    fn call_aliased_method(&mut self, code: &CodeRef, args: Vec<Sv>, m: &Method, want: Want) -> R<Out> {
-        let changes = match code {
-            CodeRef::Native(d) => matches!(d.f, SubFn::Mut(_)),
-            _ => true,
-        };
-        if !changes || !m.args.iter().any(is_variable) {
-            return self.call_code(code, args, want);
-        }
-        let old = args.clone();
-        let array = Rc::new(RefCell::new(args));
-        let (out, shifted) = self.call_with(code, array.clone(), want)?;
-        if let Some(shifted) = shifted {
-            let changed: Vec<(usize, Sv)> = {
-                let now = array.borrow();
-                now.iter()
-                    .enumerate()
-                    .map(|(i, v)| (i + shifted, v))
-                    .filter(|(i, v)| *i > 0 && old.get(*i).is_some_and(|o| !super::same(o, v)))
-                    .map(|(i, v)| (i - 1, v.clone()))
-                    .collect()
-            };
-            if !changed.is_empty() {
-                self.change_arguments(&m.args, &changed)?;
-            }
-        }
-        Ok(out)
     }
 
     // ---- eval ------------------------------------------------------------------------------------
@@ -530,7 +555,7 @@ impl Interp<'_> {
     /// `eval $string`
     pub(super) fn eval_string(&mut self, e: &EvalStr, want: Want) -> R<Out> {
         let src = self.scalar(&e.src)?;
-        let src = objects::text(&src);
+        let src = self.text(&src)?;
         let mark = self.saved.len();
         let callers = self.callers.len();
         symtab::eval_error().set("");
@@ -583,8 +608,6 @@ impl Interp<'_> {
         let frame = Frame {
             pad: new,
             args,
-            shifted: 0,
-            args_replaced: false,
             want,
             file,
             early: Vec::new(),
@@ -611,7 +634,7 @@ impl Interp<'_> {
     /// Run code while other code is being parsed (`BEGIN`, `use`).
     pub(in crate::perl) fn run_early(&mut self, s: &Rc<PerlSub>) -> Result<Vec<Sv>, PStr> {
         match self.call_perl(s, ArrayRef::default(), Want::List) {
-            Ok((out, _)) => Ok(out.into_list()),
+            Ok(out) => Ok(out.into_list()),
             Err(c) => Err(super::error_text(*c)),
         }
     }
@@ -630,8 +653,6 @@ impl Interp<'_> {
         let frame = Frame {
             pad: vec![Sv::Undef; body.slots],
             args: None,
-            shifted: 0,
-            args_replaced: false,
             want,
             file,
             early: Vec::new(),
@@ -675,8 +696,27 @@ fn has_autoload(package: &[u8]) -> bool {
     }
 }
 
-/// Can the expression be evaluated a second time to assign a value to it? This is needed if a
-/// subroutine changes its arguments.
+/// Can a subroutine see whether its arguments are the variables of the caller?
+fn changes_arguments(code: &CodeRef) -> bool {
+    match code {
+        CodeRef::Native(d) => matches!(d.f, SubFn::Mut(_)),
+        CodeRef::Perl(s) => s.uses_aliases(),
+        // (an `AUTOLOAD` may pass them on)
+        CodeRef::Missing(_) => true,
+    }
+}
+
+/// Is this certainly neither a variable nor a constant?
+fn is_value(e: &Expr) -> bool {
+    match e {
+        Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Chain(_) | Expr::Ref(_) => true,
+        Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_) | Expr::CodeRef(_) => true,
+        Expr::List(l) => l.iter().all(is_value),
+        _ => false,
+    }
+}
+
+/// Is this a variable or an element, which can be found again without any effects?
 pub(super) fn is_variable(e: &Expr) -> bool {
     fn simple(e: &Expr) -> bool {
         match e {

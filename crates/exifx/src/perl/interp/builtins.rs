@@ -8,7 +8,9 @@ use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
 use crate::perl::pstr::Joined;
-use crate::perl::{num, objects, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv};
+use crate::perl::{
+    num, objects, overload, pack, prototypes, pstr, sprintf, time, utf8, ArrayRef, CodeRef, PStr, Sv,
+};
 use crate::pcat;
 use std::cell::Cell;
 
@@ -25,7 +27,7 @@ impl Interp<'_> {
                 if v.is_undef() {
                     self.uninitialized(e, op, sole)?;
                 }
-                Ok(objects::text(&v))
+                self.text(&v)
             }
         }
     }
@@ -33,6 +35,7 @@ impl Interp<'_> {
     /// Evaluate an argument that is used as a number.
     pub(super) fn number_arg(&mut self, e: &Expr, op: &str) -> R<Sv> {
         let v = self.scalar(e)?;
+        let v = self.number_if_object(v)?;
         self.check_number(&v, e, op)?;
         Ok(self.number_of_text(&v).unwrap_or(v))
     }
@@ -40,6 +43,7 @@ impl Interp<'_> {
     /// Same for a function with several arguments, which are all given in `all`.
     fn number_of(&mut self, e: &Expr, op: &str, all: &[Expr]) -> R<Sv> {
         let v = self.scalar(e)?;
+        let v = self.number_if_object(v)?;
         self.check_operand(&v, e, op, &all.iter().collect::<Vec<_>>())?;
         Ok(v)
     }
@@ -47,6 +51,7 @@ impl Interp<'_> {
     /// Same for a function that needs a floating point number.
     fn float_of(&mut self, e: &Expr, op: &str, all: &[Expr]) -> R<f64> {
         let v = self.scalar(e)?;
+        let v = self.number_if_object(v)?;
         self.check_float(&v, e, op, all)?;
         Ok(v.to_num())
     }
@@ -143,12 +148,17 @@ impl Interp<'_> {
     /// Call a built-in function in scalar context.
     pub(super) fn func(&mut self, f: Func, args: &[Expr]) -> R<Sv> {
         let op = f.desc();
+        if overload::is_used() {
+            if let Some(v) = self.overloaded_function(f, args)? {
+                return Ok(v);
+            }
+        }
         Ok(match (f, args) {
             // ---- strings
             (Func::Length, [e]) => match self.scalar(e)? {
                 Sv::Undef => Sv::Undef,
                 Sv::Str(s) => s.char_count().into(),
-                v => objects::text(&v).len().into(),
+                v => self.text(&v)?.char_count().into(),
             },
             (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest, args),
             (Func::Index | Func::Rindex, [text, what, rest @ ..]) => {
@@ -171,6 +181,7 @@ impl Interp<'_> {
             }
             (Func::Chr, [e]) => {
                 let v = self.scalar(e)?;
+                let v = self.number_if_object(v)?;
                 if let Some(n) = num::special(&v) {
                     return Err(self.die(format!("Cannot chr {}", num::fmt_num(n))));
                 }
@@ -211,6 +222,7 @@ impl Interp<'_> {
             (Func::Pack, [template, list @ ..]) => {
                 let template = self.string_arg(template, op, false)?;
                 let items = self.values(list)?;
+                let items = self.plain_values(items)?;
                 let r = self.with_warnings(args.first(), list, &items, op, || pack::try_pack(&template, &items))?;
                 Sv::Str(r.map_err(|e| self.die(without_newline(&e)))?)
             }
@@ -301,13 +313,29 @@ impl Interp<'_> {
                 self.prototype_of(&v)?
             }
             (Func::Lock, [e]) => self.scalar(e)?,
-            // (nothing can be tied)
-            (Func::Tied, _) => Sv::Undef,
+            (Func::Tie, _) => self.tie(args)?,
+            (Func::Tied, _) => self.tied(args)?,
+            (Func::Untie, _) => self.untie(args)?,
             (Func::Bless, [e, rest @ ..]) => {
                 let v = self.scalar(e)?;
                 let class = match rest.first() {
-                    Some(e) => self.scalar(e)?.to_pstr(),
+                    Some(e) => {
+                        let class = self.scalar(e)?;
+                        if class.is_ref() && !overload::may_have(&class) {
+                            return Err(self.die("Attempt to bless into a reference"));
+                        }
+                        if class.is_undef() {
+                            self.uninitialized(e, "bless", true)?;
+                        }
+                        self.text(&class)?
+                    }
                     None => PStr::from(&*self.package()),
+                };
+                let class = if class.is_empty() {
+                    self.warn("Explicit blessing to '' (assuming package main)")?;
+                    "main".into()
+                } else {
+                    class
                 };
                 if !objects::bless(&v, class) {
                     return Err(self.die("Can't bless non-reference value"));
@@ -321,52 +349,19 @@ impl Interp<'_> {
             }
 
             // ---- arrays and hashes
-            (Func::Push | Func::Unshift, [a, list @ ..]) => {
-                let Some(array) = self.array_arg(a)? else { return Ok(Sv::Int(0)) };
-                if let [e] = list {
-                    if !is_list(e) {
-                        let v = self.scalar(e)?;
-                        if f == Func::Push {
-                            array.borrow_mut().push(v);
-                        } else {
-                            array.borrow_mut().insert(0, v);
-                            self.move_holes(&array, 1);
-                        }
-                        return Ok(array.borrow().len().into());
-                    }
-                }
-                let items = self.values(list)?;
-                if f == Func::Push {
-                    array.borrow_mut().extend(items);
-                } else {
-                    let n = items.len() as i64;
-                    array.borrow_mut().splice(0..0, items);
-                    self.move_holes(&array, n);
-                }
-                array.borrow().len().into()
+            (Func::Push | Func::Unshift, _) => {
+                let array = self.add_items(f, args)?;
+                array.map_or(Ok(0), |a| self.array_len(&a))?.into()
             }
             (Func::Pop, _) => match self.array_arg(args.first().unwrap_or(&self.default_array()))? {
-                Some(a) => {
-                    let v = a.borrow_mut().pop().unwrap_or_default();
-                    self.move_holes(&a, 0);
-                    v
-                }
+                Some(a) => self.array_pop(&a)?,
                 None => Sv::Undef,
             },
             (Func::Shift, _) => {
-                let first = args.first();
-                let Some(a) = self.array_arg(first.unwrap_or(&self.default_array()))? else {
-                    return Ok(Sv::Undef);
-                };
-                if a.borrow().is_empty() {
-                    return Ok(Sv::Undef);
+                match self.array_of_shift(args)? {
+                    Some(a) => self.array_shift(&a)?,
+                    None => Sv::Undef,
                 }
-                if matches!(first, None | Some(Expr::Array(Array::Args))) {
-                    self.frame.shifted += 1;
-                }
-                let v = a.borrow_mut().remove(0);
-                self.move_holes(&a, -1);
-                v
             }
             (Func::Delete, [e]) => {
                 let mut l = Vec::new();
@@ -374,11 +369,17 @@ impl Interp<'_> {
                 l.pop().unwrap_or_default()
             }
             (Func::Keys | Func::Values, [e]) => match e {
-                Expr::Array(a) => self.array(a, true)?.map_or(0, |a| a.borrow().len()).into(),
+                Expr::Array(a) => match self.array(a, true)? {
+                    Some(a) => {
+                        self.reset_iterator(a.addr());
+                        self.array_len(&a)?.into()
+                    }
+                    None => Sv::Int(0),
+                },
                 Expr::Hash(h) => match self.hash(h, true)? {
                     Some(h) => {
                         self.reset_iterator(h.addr());
-                        self.hash_len(&h).into()
+                        self.hash_len(&h)?.into()
                     }
                     None => Sv::Int(0),
                 },
@@ -397,8 +398,15 @@ impl Interp<'_> {
             (Func::Warn, _) => {
                 let items = self.values(args)?;
                 let err = symtab::eval_error().get();
+                if let [v] = &items[..] {
+                    if v.is_ref() && self.has_warning_handler() {
+                        // (the function gets the object itself)
+                        self.issue_warning_value(v.clone())?;
+                        return Ok(Sv::Int(1));
+                    }
+                }
                 let mut msg = match &items[..] {
-                    [v] if v.is_ref() => objects::text(v),
+                    [v] if v.is_ref() => self.text(v)?,
                     _ => self.join(&Sv::str(""), &items, op, None, args)?.to_pstr(),
                 };
                 if msg.is_empty() {
@@ -416,11 +424,7 @@ impl Interp<'_> {
 
             // ---- these return a list, of which only the length or the last item matters
             (Func::Split, _) => self.split(args, None)?.len().into(),
-            (Func::Each, _) => {
-                let mut l = Vec::new();
-                self.func_list(f, args, &mut l)?;
-                l.into_iter().next().unwrap_or_default()
-            }
+            (Func::Each, [e]) => self.next_pair(e, false)?.map(|(k, _)| k).unwrap_or_default(),
             (Func::Splice, _) => {
                 let mut l = Vec::new();
                 self.splice(args, &mut l)?;
@@ -460,13 +464,23 @@ impl Interp<'_> {
             }
             (Func::Keys, [e]) => match e {
                 Expr::Array(a) => {
-                    let n = self.array(a, true)?.map_or(0, |a| a.borrow().len());
+                    let n = match self.array(a, true)? {
+                        Some(a) => {
+                            self.reset_iterator(a.addr());
+                            self.array_len(&a)?
+                        }
+                        None => 0,
+                    };
                     out.extend((0..n).map(Sv::from));
                 }
                 Expr::Hash(h) => {
                     if let Some(h) = self.hash(h, true)? {
                         self.reset_iterator(h.addr());
-                        out.extend(self.hash_keys(&h).into_iter().map(Sv::Str));
+                        let object = if let Sv::Hash(h) = &h { h.tied() } else { None };
+                        match object {
+                            Some(object) => out.extend(self.tied_keys(&object)?),
+                            None => out.extend(self.hash_keys(&h)?.into_iter().map(Sv::Str)),
+                        }
                     }
                 }
                 _ => return Err(self.die(format!("Experimental {op} on scalar is now forbidden"))),
@@ -476,45 +490,23 @@ impl Interp<'_> {
                 Expr::Hash(h) => {
                     if let Some(h) = self.hash(h, true)? {
                         self.reset_iterator(h.addr());
-                        if let Sv::Hash(h) = &h {
-                            out.extend(h.borrow().values().cloned());
-                        } else {
-                            for k in self.hash_keys(&h) {
-                                out.push(self.hash_get(&h, &k));
+                        match &h {
+                            Sv::Hash(h) if !h.is_magical() => out.extend(h.borrow().values().cloned()),
+                            h => {
+                                let mut items = Vec::new();
+                                self.hash_items(h, &mut items)?;
+                                out.extend(items.into_iter().skip(1).step_by(2));
                             }
                         }
                     }
                 }
                 _ => return Err(self.die(format!("Experimental {op} on scalar is now forbidden"))),
             },
-            (Func::Each, [e]) => match e {
-                Expr::Array(a) => {
-                    if let Some(a) = self.array(a, true)? {
-                        let i = self.next_item(std::rc::Rc::as_ptr(&a) as *const u8 as usize, a.borrow().len());
-                        if let Some(i) = i {
-                            out.push(i.into());
-                            out.push(a.borrow().get(i).cloned().unwrap_or_default());
-                        }
-                    }
+            (Func::Each, [e]) => {
+                if let Some((k, v)) = self.next_pair(e, true)? {
+                    out.extend([k, v]);
                 }
-                Expr::Hash(h) => {
-                    if let Some(h) = self.hash(h, true)? {
-                        let n = self.hash_len(&h);
-                        if let Some(i) = self.next_item(h.addr(), n) {
-                            let key = match &h {
-                                Sv::Hash(h) => h.borrow().get_index(i).map(|(k, _)| k.clone()),
-                                h => self.hash_keys(h).into_iter().nth(i),
-                            };
-                            if let Some(k) = key {
-                                let v = self.hash_get(&h, &k);
-                                out.push(Sv::Str(k));
-                                out.push(v);
-                            }
-                        }
-                    }
-                }
-                _ => return Err(self.die("Experimental each on scalar is now forbidden")),
-            },
+            }
             (Func::Splice, _) => self.splice(args, out)?,
             (Func::Delete, [e]) => self.delete(e, out)?,
             (Func::Localtime | Func::Gmtime, _) => {
@@ -541,7 +533,7 @@ impl Interp<'_> {
         // (objects are rare, but their text includes their class)
         let texts: Vec<Sv>;
         let values = if values.iter().any(|v| v.is_ref() && objects::class_of(v).is_some()) {
-            texts = values.iter().map(|v| if v.is_ref() { objects::text(v).into() } else { v.clone() }).collect();
+            texts = self.format_values(format, values)?;
             &texts
         } else {
             values
@@ -565,7 +557,7 @@ impl Interp<'_> {
             if old.is_undef() {
                 self.uninitialized(e, OP, false)?;
             }
-            let s = objects::text(&old);
+            let s = self.text(&old)?;
             drop(old);
             let Some((a, b)) = s.clip(start, len) else {
                 return Err(self.die("substr outside of string"));
@@ -587,7 +579,7 @@ impl Interp<'_> {
                 if v.is_undef() {
                     self.uninitialized(e, OP, false)?;
                 }
-                objects::text(&v)
+                self.text(&v)?
             }
         };
         match s.clip(from, len) {
@@ -627,8 +619,8 @@ impl Interp<'_> {
                         _ => None,
                     };
                     if let Some(h) = values {
-                        for k in self.hash_keys(&h) {
-                            places.push((self.hash_get(&h, &k), Some(Place::Key(h.clone(), k))));
+                        for k in self.hash_keys(&h)? {
+                            places.push((self.hash_get(&h, &k)?, Some(Place::Key(h.clone(), k))));
                         }
                     }
                 }
@@ -645,7 +637,7 @@ impl Interp<'_> {
         }
         for (v, p) in places {
             let (Some(p), true) = (p, v.is_defined()) else { continue };
-            let s = objects::text(&v);
+            let s = self.text(&v)?;
             drop(v);
             let end = if f == Func::Chop {
                 if s.is_utf8() { utf8::char_start(&s, s.len().saturating_sub(1)) } else { s.len().saturating_sub(1) }
@@ -677,14 +669,23 @@ impl Interp<'_> {
 
     fn is_defined(&mut self, e: &Expr) -> R<bool> {
         Ok(match e {
-            Expr::Array(a) => self.array(a, false)?.is_some_and(|a| !a.borrow().is_empty()),
-            Expr::Hash(h) => self.hash(h, false)?.is_some_and(|h| self.hash_len(&h) > 0),
+            Expr::Array(a) => match self.array(a, false)? {
+                Some(a) => self.array_len(&a)? > 0,
+                None => false,
+            },
+            Expr::Hash(h) => match self.hash(h, false)? {
+                Some(h) => self.hash_len(&h)? > 0,
+                None => false,
+            },
             Expr::CodeRef(g) => g.is_sub_defined(),
             Expr::CodeDeref(e) => {
                 let v = self.scalar(e)?;
                 self.is_code_known(&v, symtab::Glob::is_sub_defined)
             }
-            Expr::Deref(e, strict) => self.deref_scalar(e, *strict, true)?.borrow().is_defined(),
+            Expr::Deref(e, strict) => {
+                let c = self.deref_scalar(e, *strict, true)?;
+                self.cell_value(&c)?.is_defined()
+            }
             e => self.scalar(e)?.is_defined(),
         })
     }
@@ -703,18 +704,22 @@ impl Interp<'_> {
         match e {
             Expr::Array(a) => {
                 if let Some(a) = self.array(a, true)? {
-                    let old = std::mem::take(&mut *a.borrow_mut());
-                    drop(old);
+                    if a.tied().is_some() {
+                        self.array_resize(&a, 0)?;
+                    }
+                    self.array_clear(&a)?;
                 }
             }
             Expr::Hash(h) => {
                 if let Some(h) = self.hash(h, true)? {
                     if let Sv::Hash(h) = &h {
-                        let old = std::mem::take(&mut *h.borrow_mut());
-                        drop(old);
+                        match h.tied() {
+                            Some(object) => drop(self.tied_scalar(&object, "CLEAR", Vec::new())?),
+                            None => drop(h.take()),
+                        }
                     } else {
-                        for k in self.hash_keys(&h) {
-                            self.hash_delete(&h, &k);
+                        for k in self.hash_keys(&h)? {
+                            self.hash_delete(&h, &k)?;
                         }
                     }
                 }
@@ -737,12 +742,13 @@ impl Interp<'_> {
                 if k.is_undef() {
                     self.uninitialized(&b.1, "exists", true)?;
                 }
-                self.hash_exists(&h, &objects::text(&k))
+                let k = self.key_text(k)?;
+                self.hash_exists(&h, &k)?
             }
             Expr::Index(b) => {
                 let Some(a) = self.array(&b.0, true)? else { return Ok(false) };
                 let i = self.index_value(&b.1)?;
-                self.existing_index(&a, i).is_some()
+                self.array_exists(&a, i)?
             }
             Expr::CodeRef(g) => g.is_sub_declared(),
             Expr::CodeDeref(e) => {
@@ -762,7 +768,8 @@ impl Interp<'_> {
                     if k.is_undef() {
                         self.uninitialized(&b.1, "delete", true)?;
                     }
-                    let v = self.hash_delete(&h, &objects::text(&k));
+                    let k = self.key_text(k)?;
+                    let v = self.hash_delete(&h, &k)?;
                     out.push(v);
                 }
             }
@@ -771,7 +778,8 @@ impl Interp<'_> {
                 self.list(&b.1, &mut keys)?;
                 if let Some(h) = self.hash(&b.0, true)? {
                     for k in keys {
-                        let v = self.hash_delete(&h, &objects::text(&k));
+                        let text = self.key_text(k.clone())?;
+                        let v = self.hash_delete(&h, &text)?;
                         if matches!(e, Expr::KeyPairs(_)) {
                             out.push(k);
                         }
@@ -782,26 +790,77 @@ impl Interp<'_> {
             Expr::Index(b) => {
                 if let Some(a) = self.array(&b.0, true)? {
                     let i = self.index_value(&b.1)?;
-                    out.push(delete_item(&a, i));
+                    out.push(self.array_delete(&a, i)?);
                 }
             }
-            Expr::Slice(b) => {
+            Expr::Slice(b) | Expr::IndexPairs(b) => {
                 let mut index = Vec::new();
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
-                    out.extend(index.iter().map(|i| delete_item(&a, to_iv(i))));
+                    for i in index {
+                        let at = self.index_of(&i)?;
+                        let v = self.array_delete(&a, at)?;
+                        if matches!(e, Expr::IndexPairs(_)) {
+                            out.push(i);
+                        }
+                        out.push(v);
+                    }
                 }
             }
             Expr::Local(x) => {
-                // `delete local $h{x}`: the value comes back at the end of the block
-                let v = self.scalar(x)?;
-                self.localize(x)?;
-                self.delete(x, &mut Vec::new())?;
-                out.push(v);
+                // `delete local $h{x}`: the values come back at the end of the block
+                for (key, place) in self.element_places(x)? {
+                    let v = self.load(&place)?;
+                    match place {
+                        Place::Key(h, k) => {
+                            self.localize_element(Place::Key(h.clone(), k.clone()))?;
+                            self.hash_delete(&h, &k)?;
+                        }
+                        Place::Index(a, i) => {
+                            self.localize_item(a.clone(), i as i64)?;
+                            self.array_delete(&a, i as i64)?;
+                        }
+                        _ => {}
+                    }
+                    out.extend(key);
+                    out.push(v);
+                }
             }
             _ => return Err(self.die("delete argument is not a HASH or ARRAY element or slice")),
         }
         Ok(())
+    }
+
+    /// The elements that `delete local` names, for a slice with keys (`%h{...}`) also these.
+    fn element_places(&mut self, e: &Expr) -> R<Vec<(Option<Sv>, Place)>> {
+        let mut places = Vec::new();
+        match e {
+            Expr::KeySlice(b) | Expr::KeyPairs(b) => {
+                let mut keys = Vec::new();
+                self.list(&b.1, &mut keys)?;
+                if let Some(h) = self.hash(&b.0, true)? {
+                    for k in keys {
+                        let place = Place::Key(h.clone(), self.key_text(k.clone())?);
+                        places.push((matches!(e, Expr::KeyPairs(_)).then_some(k), place));
+                    }
+                }
+            }
+            Expr::Slice(b) | Expr::IndexPairs(b) => {
+                let mut index = Vec::new();
+                self.list(&b.1, &mut index)?;
+                if let Some(a) = self.array(&b.0, true)? {
+                    for i in index {
+                        let at = self.index_of(&i)?;
+                        let at = if at < 0 { at + self.array_len(&a)? as i64 } else { at };
+                        let place = Place::Index(a.clone(), usize::try_from(at).unwrap_or(usize::MAX));
+                        places.push((matches!(e, Expr::IndexPairs(_)).then_some(i), place));
+                    }
+                }
+            }
+            Expr::Key(_) | Expr::Index(_) => places.push((None, self.place(e)?)),
+            _ => return Err(self.die("delete argument is not a HASH or ARRAY element or slice")),
+        }
+        Ok(places)
     }
 
     // ---- arrays ------------------------------------------------------------------------------------
@@ -819,6 +878,17 @@ impl Interp<'_> {
         }
     }
 
+    /// The array from which `shift` takes an item.
+    pub(super) fn array_of_shift(&mut self, args: &[Expr]) -> R<Option<ArrayRef>> {
+        match args.first() {
+            Some(e) => self.array_arg(e),
+            None => {
+                let e = self.default_array();
+                self.array_arg(&e)
+            }
+        }
+    }
+
     /// The array of `shift` and `pop` without arguments.
     fn default_array(&self) -> Expr {
         let in_sub = self.frame.args.is_some();
@@ -829,19 +899,21 @@ impl Interp<'_> {
         const OP: &str = "splice";
         let [array, rest @ ..] = args else { return Ok(()) };
         let Some(array) = self.array_arg(array)? else { return Ok(()) };
+        if let Some(object) = array.tied() {
+            let values = self.values(rest)?;
+            out.extend(self.tied_call(&object, "SPLICE", values, Want::List)?.into_list());
+            return Ok(());
+        }
         let start = match rest.first() {
             Some(e) => to_iv(&self.number_arg(e, OP)?),
             None => 0,
         };
         let count = match rest.get(1) {
-            Some(e) => self.scalar(e)?.defined().map(|v| to_iv(&v)),
+            Some(e) => Some(to_iv(&self.number_arg(e, OP)?)),
             None => None,
         };
         let new = self.values(rest.get(2..).unwrap_or(&[]))?;
-        if matches!(args[0], Expr::Array(Array::Args)) {
-            self.frame.args_replaced = true;
-        }
-        let len = array.borrow().len() as i64;
+        let len = self.array_len(&array)? as i64;
         let from = if start < 0 { start + len } else { start };
         if from < 0 {
             return Err(self.die(format!("Modification of non-creatable array value attempted, subscript {start}")));
@@ -855,9 +927,7 @@ impl Interp<'_> {
             Some(n) if n < 0 => (len + n).max(from),
             Some(n) => from.saturating_add(n).min(len),
         };
-        self.forget_holes(&array);
-        let removed: Vec<Sv> = array.borrow_mut().splice(from as usize..to as usize, new).collect();
-        out.extend(removed);
+        out.extend(self.array_splice(&array, from as usize, (to - from) as usize, new)?);
         Ok(())
     }
 
@@ -865,6 +935,61 @@ impl Interp<'_> {
 
     fn reset_iterator(&mut self, addr: usize) {
         self.iterators.retain(|i| i.0 != addr);
+        self.tied_iterators.retain(|i| i.0 != addr);
+    }
+
+    /// `push` and `unshift`
+    pub(super) fn add_items(&mut self, f: Func, args: &[Expr]) -> R<Option<ArrayRef>> {
+        let [array, list @ ..] = args else { return Ok(None) };
+        let Some(array) = self.array_arg(array)? else { return Ok(None) };
+        let items = match list {
+            [e] if !is_list(e) => {
+                let v = self.scalar(e)?;
+                if f == Func::Push && !array.is_magical() {
+                    array.borrow_mut().push(v);
+                    return Ok(Some(array));
+                }
+                vec![v]
+            }
+            list => self.values(list)?,
+        };
+        if f == Func::Push { self.array_push(&array, items)? } else { self.array_unshift(&array, items)? };
+        Ok(Some(array))
+    }
+
+    /// `each`: the next key or index, and its value if this is needed.
+    fn next_pair(&mut self, e: &Expr, with_value: bool) -> R<Option<(Sv, Sv)>> {
+        match e {
+            Expr::Array(a) => {
+                let Some(a) = self.array(a, true)? else { return Ok(None) };
+                let n = self.array_len(&a)?;
+                let Some(i) = self.next_item(a.addr(), n) else { return Ok(None) };
+                let v = if with_value { self.array_get(&a, i as i64)? } else { Sv::Undef };
+                Ok(Some((i.into(), v)))
+            }
+            Expr::Hash(h) => {
+                let Some(h) = self.hash(h, true)? else { return Ok(None) };
+                let object = if let Sv::Hash(h) = &h { h.tied() } else { None };
+                if let Some(object) = object {
+                    let last = self.tied_iterators.iter().position(|i| i.0 == h.addr());
+                    let last = last.map(|i| self.tied_iterators.swap_remove(i).1);
+                    let Some(k) = self.next_tied_key(&object, last)? else { return Ok(None) };
+                    self.tied_iterators.push((h.addr(), k.clone()));
+                    let v = if with_value { self.tied_scalar(&object, "FETCH", vec![k.clone()])? } else { Sv::Undef };
+                    return Ok(Some((k, v)));
+                }
+                let n = self.hash_len(&h)?;
+                let Some(i) = self.next_item(h.addr(), n) else { return Ok(None) };
+                let key = match &h {
+                    Sv::Hash(h) => h.borrow().get_index(i).map(|(k, _)| k.clone()),
+                    h => self.hash_keys(h)?.into_iter().nth(i),
+                };
+                let Some(k) = key else { return Ok(None) };
+                let v = if with_value { self.hash_get(&h, &k)? } else { Sv::Undef };
+                Ok(Some((Sv::Str(k), v)))
+            }
+            _ => Err(self.die("Experimental each on scalar is now forbidden")),
+        }
     }
 
     /// Index of the next item for `each`, or `None` after the last one.
@@ -963,12 +1088,17 @@ impl Interp<'_> {
             None => Some(selected()),
         };
         let values = self.values(&p.args)?;
+        if let Some(result) = self.print_tied(p, handle.as_ref(), &values)? {
+            return Ok(result);
+        }
         let mut data = Joined::default();
         if p.format {
             let (format, rest) = match values.split_first() {
                 Some((f, rest)) => (f.to_pstr(), rest),
                 None => (PStr::EMPTY, &[][..]),
             };
+            let texts = self.format_values(&format, rest)?;
+            let rest = &texts[..];
             // (only if there is one expression for each value it is known where they come from)
             let args = if p.args.len() == values.len() { &p.args[1..] } else { &[] };
             let r = self.with_warnings(p.args.first(), args, rest, "printf", || sprintf::try_sprintf(&format, rest))?;
@@ -985,7 +1115,7 @@ impl Interp<'_> {
                         let op = if p.newline { "say" } else { "print" };
                         self.uninitialized_item(None, &p.args, i, op)?;
                     }
-                    v if v.is_ref() => data.push(&objects::text(v)),
+                    v if v.is_ref() => data.push(&self.text(v)?),
                     v => v.add_to(&mut data),
                 }
             }
@@ -1048,17 +1178,6 @@ pub(super) fn replace_part(s: PStr, (from, to): (usize, usize), new: &PStr) -> P
         return PStr::from(bytes).with_utf8(utf8);
     }
     pcat![s.slice(..from), new, s.slice(to..)]
-}
-
-/// `delete $a[$i]`: the array gets shorter if it is the last item.
-fn delete_item(a: &ArrayRef, i: i64) -> Sv {
-    let mut a = a.borrow_mut();
-    let len = a.len() as i64;
-    let i = if i < 0 { i + len } else { i };
-    if i < 0 || i >= len {
-        return Sv::Undef;
-    }
-    if i == len - 1 { a.pop().unwrap_or_default() } else { std::mem::take(&mut a[i as usize]) }
 }
 
 /// `vec($s, $index, $bits)`: `bits` is a power of two.

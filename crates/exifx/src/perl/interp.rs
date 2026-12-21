@@ -4,6 +4,7 @@
 //! [`Interp`] walks the syntax tree. An expression is evaluated by one of three functions,
 //! depending on the context: [`Interp::scalar`], [`Interp::list`] and [`Interp::void`].
 
+mod arrays;
 mod assign;
 mod builtins;
 mod calls;
@@ -13,7 +14,11 @@ mod lists;
 mod messages;
 mod operands;
 mod ops;
+mod overloaded;
 mod patterns;
+mod scope;
+mod tied;
+mod tied_handles;
 mod vars;
 
 use super::ast::*;
@@ -21,9 +26,8 @@ use super::regex::Regex;
 use super::stack::Limit;
 use super::symtab::{self, Glob, Package, Sigil};
 use super::warnings::{Line, Warnings};
-use super::{io, ArrayRef, CodeRef, PStr, ScalarRef, Sv};
+use super::{destroy, io, ArrayRef, CodeRef, PStr, ScalarRef, Sv, Var};
 use crate::engine::ExifTool;
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -133,10 +137,6 @@ pub(super) struct Frame {
     pub pad: Vec<Sv>,
     /// `@_`
     pub args: Option<ArrayRef>,
-    /// Number of values that were removed from the start of `@_`.
-    pub shifted: usize,
-    /// The items of `@_` aren't the original arguments any more.
-    pub args_replaced: bool,
     pub want: Want,
     pub body: Option<Rc<Body>>,
     pub file: Rc<str>,
@@ -150,10 +150,17 @@ pub(super) enum Saved {
     Array(Rc<Glob>, Option<ArrayRef>),
     Hash(Rc<Glob>, Option<Sv>),
     Glob(Rc<Glob>, Box<Glob>),
-    Item(ArrayRef, usize, Sv),
+    /// The old value, or `None` if the element didn't exist.
+    Item(ArrayRef, usize, Option<Sv>),
+    /// The variable for which an item of `@_` stands.
+    Alias(ArrayRef, usize, Place),
     /// The old value, or `None` if the key didn't exist.
     Entry(Sv, PStr, Option<Sv>),
     Slot(Slot, Sv),
+    /// `$!`
+    Errno(i32),
+    /// The file that was read last.
+    LastRead(io::LastRead),
 }
 
 /// An element of an array or hash, and the variable that a reference to it points to. Elements
@@ -222,6 +229,10 @@ pub(super) struct Interp<'e> {
     pub given: Vec<(Sigil, &'static str, Sv)>,
     /// Strings for which there was a warning because they aren't numbers.
     pub not_numbers: Vec<PStr>,
+    /// The last reference that was used as the key of a hash, and its text. A tied hash gets the reference.
+    key_reference: Option<(PStr, Sv)>,
+    /// The last key of each tied hash for `each`, with the address of the hash.
+    tied_iterators: Vec<(usize, Sv)>,
     /// References to elements of arrays and hashes.
     pub links: Vec<Link>,
     /// The last undefined element whose subscript isn't a constant or variable: the address of
@@ -229,7 +240,7 @@ pub(super) struct Interp<'e> {
     pub undefined: Option<(usize, Sv)>,
     /// Elements of arrays that have never been assigned, because an element after them was, or because
     /// the length was changed. To Perl they don't exist.
-    pub holes: Vec<(Weak<RefCell<Vec<Sv>>>, usize)>,
+    pub holes: Vec<(Weak<Var<Vec<Sv>>>, usize)>,
     /// Don't give warnings, because an expression is evaluated once more to find the reason for one.
     pub silent: bool,
     pub limit: Limit,
@@ -246,8 +257,6 @@ impl<'e> Interp<'e> {
             frame: Frame {
                 pad: Vec::new(),
                 args: None,
-                shifted: 0,
-                args_replaced: false,
                 want,
                 body: body.cloned(),
                 file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
@@ -264,6 +273,8 @@ impl<'e> Interp<'e> {
             globs: Vec::new(),
             given: Vec::new(),
             not_numbers: Vec::new(),
+            key_reference: None,
+            tied_iterators: Vec::new(),
             links: Vec::new(),
             undefined: None,
             holes: Vec::new(),
@@ -310,27 +321,13 @@ impl<'e> Interp<'e> {
         let r = self.statements(b, out);
         self.restore(mark);
         self.matched = matched;
-        if io::has_scoped_handles() {
-            self.close_handles(b);
-        }
-        r
-    }
-
-    /// Files are closed at the end of the block that has the only variable for them. (Other values can stay until
-    /// the variable is used again.)
-    fn close_handles(&mut self, b: &Block) {
-        let is_only_handle = |v: &Sv| match v {
-            Sv::Ref(cell) if Rc::strong_count(cell) == 1 => match &*cell.borrow() {
-                Sv::Ref(r) => matches!(&*r.borrow(), Sv::Glob(_)),
-                _ => false,
-            },
-            _ => false,
-        };
-        for s in b.slots.clone() {
-            if is_only_handle(self.pad(s)) {
-                self.set_pad(s, Sv::Undef);
+        if destroy::is_scoped() {
+            self.release(b);
+            if destroy::is_pending() {
+                self.destroy_objects()?;
             }
         }
+        r
     }
 
     fn statements(&mut self, b: &Block, out: &mut Out) -> R<()> {
@@ -346,11 +343,11 @@ impl<'e> Interp<'e> {
         for s in others {
             self.line = s.line;
             self.statement(&s.op, &mut Out::Void)?;
-            self.update_links()?;
+            self.end_statement()?;
         }
         self.line = last.line;
         self.statement(&last.op, out)?;
-        self.update_links()
+        self.end_statement()
     }
 
     fn statement(&mut self, op: &StmtOp, out: &mut Out) -> R<()> {
@@ -389,7 +386,7 @@ impl<'e> Interp<'e> {
     /// statement.
     fn failed(&mut self, test: &Test) -> R<Option<Sv>> {
         let v = self.scalar(&test.expr)?;
-        Ok((v.truthy() == test.negate).then_some(v))
+        Ok((self.truth(&v)? == test.negate).then_some(v))
     }
 
     /// Run the body of a loop. Returns false if the loop ends.
@@ -529,9 +526,26 @@ impl<'e> Interp<'e> {
             }
             return Ok(true);
         }
+        if let Expr::Array(a) = single(&f.list) {
+            // (items that are added while the loop runs are visited as well)
+            let Some(a) = self.array(a, true)? else { return Ok(true) };
+            let mut i = 0;
+            while i < self.array_len(&a)? {
+                let place = self.item_of(&a, i);
+                let v = self.load(&place)?;
+                if !self.foreach_body(f, v, Some(place))? {
+                    return Ok(false);
+                }
+                i += 1;
+            }
+            return Ok(true);
+        }
         let mut items = Vec::new();
         self.aliases(&f.list, &mut items)?;
-        for (v, place) in items {
+        for (mut v, place) in items {
+            if let Some(p) = place.as_ref().filter(|p| p.is_tied() && !matches!(p, Place::Cell(_))) {
+                v = self.load(p)?;
+            }
             if !self.foreach_body(f, v, place)? {
                 return Ok(false);
             }
@@ -542,7 +556,11 @@ impl<'e> Interp<'e> {
     fn foreach_body(&mut self, f: &Foreach, v: Sv, place: Option<Place>) -> R<bool> {
         let (cell, place) = match place {
             Some(Place::Cell(c)) => (c, None),
-            other => (Rc::new(std::cell::RefCell::new(v.clone())), other),
+            Some(p) => match p.constant_cell(&v) {
+                Some(c) => (c, None),
+                None => (Rc::new(Var::new(v.clone())), Some(p)),
+            },
+            None => (Rc::new(Var::new(v.clone())), None),
         };
         match &f.var {
             LoopVar::Lex(slot) => self.set_pad(*slot, Sv::Ref(cell.clone())),
@@ -595,15 +613,20 @@ impl<'e> Interp<'e> {
                 let Some((last, others)) = l.split_last() else { return Ok(()) };
                 for x in others {
                     let v = self.scalar(x)?;
-                    if !op.goes_on(&v) {
+                    if !self.goes_on(*op, &v)? {
                         return Ok(());
                     }
                 }
                 self.void(last)
             }
             Expr::Cond(b) => {
-                if self.scalar(&b.0)?.truthy() { self.void(&b.1) } else { self.void(&b.2) }
+                if self.is_true(&b.0)? { self.void(&b.1) } else { self.void(&b.2) }
             }
+            Expr::Assign(b) => {
+                let v = self.new_value(&b.0, &b.1)?;
+                self.assign(&b.0, v)
+            }
+            Expr::Func(f @ (Func::Push | Func::Unshift), args) => self.add_items(*f, args).map(drop),
             Expr::Call(c) => self.call(c, Want::Void).map(drop),
             Expr::Method(m) => self.method(m, Want::Void).map(drop),
             Expr::Do(b) => self.block(b, &mut Out::Void),
@@ -620,11 +643,15 @@ impl<'e> Interp<'e> {
         match e {
             Expr::Const(v) => Ok(v.clone()),
             Expr::Lex(s) => Ok(match self.pad(*s) {
+                Sv::Ref(c) if c.is_magical() => {
+                    let c = c.clone();
+                    return self.magical_value(&c);
+                }
                 Sv::Ref(c) => c.borrow().clone(),
                 _ => Sv::Undef,
             }),
-            Expr::Topic => Ok(symtab::topic().get()),
-            Expr::Pkg(g) => Ok(g.get()),
+            Expr::Topic => symtab::topic().value().or_else(|c| self.magical_value(&c)),
+            Expr::Pkg(g) => g.value().or_else(|c| self.magical_value(&c)),
             Expr::Interp(parts) | Expr::Concat(parts) => self.interpolate(parts),
             Expr::Binary(op, b) => self.binary(*op, &b.0, &b.1),
             Expr::Chain(b) => self.chain(&b.0, &b.1),
@@ -632,7 +659,7 @@ impl<'e> Interp<'e> {
                 let Some((last, others)) = l.split_last() else { return Ok(Sv::Undef) };
                 for x in others {
                     let v = self.scalar(x)?;
-                    if !op.goes_on(&v) {
+                    if !self.goes_on(*op, &v)? {
                         return Ok(v);
                     }
                 }
@@ -640,21 +667,17 @@ impl<'e> Interp<'e> {
             }
             Expr::Unary(op, e) => self.unary(*op, e),
             Expr::Cond(b) => {
-                if self.scalar(&b.0)?.truthy() { self.scalar(&b.1) } else { self.scalar(&b.2) }
+                if self.is_true(&b.0)? { self.scalar(&b.1) } else { self.scalar(&b.2) }
             }
             Expr::Index(b) => self.index(&b.0, &b.1),
             Expr::Key(b) => self.key(&b.0, &b.1),
             Expr::Group(n) => Ok(self.group(*n)),
             Expr::Func(f, args) => self.func(*f, args),
             Expr::Assign(b) => {
-                let v = match (&b.0, &b.1) {
-                    (Expr::Lex(_) | Expr::My(_), e) => self.scalar(e)?,
-                    // (the variable is an operand of the concatenation)
-                    (_, Expr::Interp(parts) | Expr::Concat(parts)) if parts.len() > 1 => self.concat(parts, false)?,
-                    (_, e) => self.scalar(e)?,
-                };
+                let v = self.new_value(&b.0, &b.1)?;
                 self.assign(&b.0, v.clone())?;
-                Ok(v)
+                // (the variable may have changed the value)
+                if self.is_special(&b.0) { self.scalar(&b.0) } else { Ok(v) }
             }
             Expr::Match(m) => self.match_scalar(m),
             Expr::Subst(s) => self.substitute(s),
@@ -698,24 +721,33 @@ impl<'e> Interp<'e> {
             Expr::Special(s) => Ok(self.special(*s)),
             Expr::Deref(e, strict) => {
                 let c = self.deref_scalar(e, *strict, false)?;
-                let v = c.borrow().clone();
-                Ok(v)
+                self.cell_value(&c)
             }
             Expr::Array(Array::My(s)) => {
                 self.new_variable(*s, Sigil::Array);
                 Ok(Sv::Int(0))
             }
-            Expr::Array(a) => Ok(self.array(a, false)?.map_or(Sv::Int(0), |a| a.borrow().len().into())),
+            Expr::Array(a) => match self.array(a, false)? {
+                Some(a) => self.array_len(&a).map(Sv::from),
+                None => Ok(Sv::Int(0)),
+            },
             Expr::Hash(Hash::My(s)) => {
                 self.new_variable(*s, Sigil::Hash);
                 Ok(Sv::Int(0))
             }
             Expr::Hash(h) => match self.hash(h, false)? {
-                Some(h) => Ok(self.hash_len(&h).into()),
+                Some(Sv::Hash(h)) if h.is_magical() => match h.tied() {
+                    Some(object) => self.tied_hash_value(&object),
+                    None => Ok(h.borrow().len().into()),
+                },
+                Some(h) => Ok(self.hash_len(&h)?.into()),
                 None => Ok(Sv::Int(0)),
             },
             Expr::LastIndex(a) => {
-                let n = self.array(a, true)?.map_or(0, |a| a.borrow().len());
+                let n = match self.array(a, true)? {
+                    Some(a) => self.array_len(&a)?,
+                    None => 0,
+                };
                 Ok(Sv::Int(n as i64 - 1))
             }
             Expr::Slice(_)
@@ -731,8 +763,8 @@ impl<'e> Interp<'e> {
             Expr::Glob(g) => Ok(Sv::Glob(g.clone())),
             Expr::GlobDeref(e, strict) => {
                 let v = self.scalar(e)?;
-                match v {
-                    Sv::Glob(_) => Ok(v),
+                match self.referenced("*{}", v)? {
+                    v @ Sv::Glob(_) => Ok(v),
                     Sv::Ref(c) if matches!(&*c.borrow(), Sv::Glob(_)) => Ok(c.borrow().clone()),
                     Sv::Undef => Err(self.die("Can't use an undefined value as a symbol reference")),
                     v if v.is_ref() => Err(self.die("Not a GLOB reference")),
@@ -758,7 +790,8 @@ impl<'e> Interp<'e> {
                 if v.len() % 2 == 1 {
                     self.warn("Odd number of elements in anonymous hash")?;
                 }
-                Ok(Sv::hash(pairs(v)))
+                let keys = self.text_keys(v)?;
+                Ok(Sv::hash(pairs(keys)))
             }
             Expr::AnonSub(b) => Ok(Sv::Code(CodeRef::Perl(self.closure(b)))),
             Expr::Range(b, state) => self.flip_flop(&b.0, &b.1, state),
@@ -767,7 +800,7 @@ impl<'e> Interp<'e> {
             Expr::UpdateLogic(op, b) => {
                 let p = self.place(&b.0)?;
                 let v = self.load(&p)?;
-                if !op.goes_on(&v) {
+                if !self.goes_on(*op, &v)? {
                     return Ok(v);
                 }
                 let v = self.scalar(&b.1)?;
@@ -792,14 +825,17 @@ impl<'e> Interp<'e> {
             Expr::FileTest(c, e) if matches!(**e, Expr::FileTest(..)) => {
                 // several tests of the same file
                 let r = self.scalar(e)?;
-                if r.truthy() { self.test_last_file(*c) } else { Ok(r) }
+                if self.truth(&r)? { self.test_last_file(*c) } else { Ok(r) }
             }
             Expr::FileTest(c, e) => {
                 let v = self.scalar(e)?;
                 if matches!(**e, Expr::FileTest(..)) {
                     // (`-f -r $file`: another test of the same file)
                     let same = Sv::Glob(symtab::glob(b"main::_"));
-                    return if v.truthy() { self.file_test(*c, &same) } else { Ok(v) };
+                    return if self.truth(&v)? { self.file_test(*c, &same) } else { Ok(v) };
+                }
+                if let Some(result) = self.overloaded_test(*c, &v)? {
+                    return Ok(result);
                 }
                 if v.is_undef() {
                     self.uninitialized(e, &format!("-{}", char::from(*c)), true)?;
@@ -807,7 +843,11 @@ impl<'e> Interp<'e> {
                 self.file_test(*c, &v)
             }
             Expr::ReadLine(e) => {
-                let h = self.line_handle(e)?;
+                let h = self.scalar(e)?;
+                if let Some(v) = self.overloaded_unary("<>", &h)? {
+                    return Ok(v);
+                }
+                let h = self.line_handle(e, &h)?;
                 self.read_line(h)
             }
             Expr::Do(b) => {
@@ -833,6 +873,23 @@ impl<'e> Interp<'e> {
         }
     }
 
+    /// Is the value of an expression true?
+    #[inline]
+    pub(super) fn is_true(&mut self, e: &Expr) -> R<bool> {
+        let v = self.scalar(e)?;
+        self.truth(&v)
+    }
+
+    /// Is the next operand evaluated after one with the given value?
+    #[inline]
+    pub(super) fn goes_on(&mut self, op: Logic, v: &Sv) -> R<bool> {
+        Ok(match op {
+            Logic::And => self.truth(v)?,
+            Logic::Or => !self.truth(v)?,
+            Logic::Defined => v.is_undef(),
+        })
+    }
+
     fn return_(&mut self, e: Option<&Expr>) -> Box<Ctl> {
         let mut out = Out::new(self.frame.want);
         if let Some(e) = e {
@@ -843,40 +900,6 @@ impl<'e> Interp<'e> {
             return Box::new(Ctl::Return(vec![Sv::Undef]));
         }
         Box::new(Ctl::Return(out.into_list()))
-    }
-
-    /// Restore the values that were saved since the given mark.
-    pub(super) fn restore(&mut self, mark: usize) {
-        while self.saved.len() > mark {
-            match self.saved.pop() {
-                Some(Saved::Scalar(g, v)) => drop(g.swap_scalar(v)),
-                Some(Saved::Array(g, v)) => drop(g.swap_array(v)),
-                Some(Saved::Hash(g, v)) => drop(g.swap_hash(v)),
-                Some(Saved::Glob(g, old)) => g.take_from(&old),
-                Some(Saved::Item(a, i, v)) => {
-                    if let Some(x) = a.borrow_mut().get_mut(i) {
-                        *x = v;
-                    }
-                }
-                Some(Saved::Entry(h, k, v)) => match v {
-                    Some(v) => self.hash_set(&h, k, v),
-                    None => drop(self.hash_delete(&h, &k)),
-                },
-                Some(Saved::Slot(s, v)) => self.set_pad(s, v),
-                None => break,
-            }
-        }
-    }
-}
-
-impl Logic {
-    /// Is the next operand evaluated after one with the given value?
-    pub(super) fn goes_on(self, v: &Sv) -> bool {
-        match self {
-            Logic::And => v.truthy(),
-            Logic::Or => !v.truthy(),
-            Logic::Defined => v.is_undef(),
-        }
     }
 }
 
@@ -907,7 +930,7 @@ pub(super) fn pairs(list: Vec<Sv>) -> super::Hv {
     let mut h = super::Hv::with_capacity(list.len() / 2);
     let mut it = list.into_iter();
     while let Some(k) = it.next() {
-        h.insert(super::objects::text(&k), it.next().unwrap_or_default());
+        h.insert(super::objects::plain_text(&k), it.next().unwrap_or_default());
     }
     h
 }

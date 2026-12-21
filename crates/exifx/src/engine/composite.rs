@@ -8,9 +8,8 @@ use super::info::split_group;
 use super::table::{get_tag_table, Table};
 use super::tag::{TagId, TagRef};
 use super::{globals, ExifTool};
-use crate::perl::{warn, HashRef, Hv, PStr, Sv};
+use crate::perl::{warn, HashRef, Hv, PStr, Sv, Var};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 /// `GetCompositeTagInfo($name)`: definition of a Composite tag.
@@ -285,7 +284,7 @@ impl ExifTool {
     /// Store a Composite tag, with the keys of its source tags as value.
     fn store_composite(&mut self, info: &TagRef, keys: Vec<(usize, PStr)>) {
         let hash: Hv = keys.iter().map(|(i, k)| (PStr::from(i.to_string()), Sv::Str(k.clone()))).collect();
-        let hash: HashRef = Rc::new(RefCell::new(hash));
+        let hash: HashRef = Rc::new(Var::new(hash));
         // save pointers to all used tag keys
         for (i, key) in keys {
             self.comp_keys.entry(key).or_default().push((hash.clone(), i.to_string().into()));

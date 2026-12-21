@@ -19,6 +19,14 @@ enum Later {
     All(usize, ArrayRef, usize),
 }
 
+/// An operand whose value may be needed later.
+pub(super) enum Operand<'a> {
+    /// A variable or an element.
+    Place(Place),
+    /// Something else, which hasn't been evaluated. (For `$x ? 1 : 2`, this is one of the constants.)
+    Expr(&'a Expr),
+}
+
 impl Interp<'_> {
     /// Evaluate the items of a list, and add their values.
     pub(super) fn items(&mut self, items: &[Expr], out: &mut Vec<Sv>) -> R<()> {
@@ -48,13 +56,19 @@ impl Interp<'_> {
                 f(self, e, out)?;
             } else if let Expr::Array(a @ (Array::Lex(_) | Array::Pkg(_) | Array::Deref(..))) = e {
                 let Some(a) = self.array(a, is_call)? else { continue };
-                later.push(Later::All(out.len(), a.clone(), a.borrow().len()));
-                out.extend_from_slice(&a.borrow());
-            } else if let Some(place) = self.variable(e, is_call)? {
-                later.push(Later::One(out.len(), place));
-                out.push(Sv::Undef);
+                let start = out.len();
+                self.array_items(&a, out)?;
+                if a.tied().is_none() {
+                    later.push(Later::All(start, a, out.len() - start));
+                }
             } else {
-                f(self, e, out)?;
+                match self.operand(e, is_call)? {
+                    Operand::Place(place) => {
+                        later.push(Later::One(out.len(), place));
+                        out.push(Sv::Undef);
+                    }
+                    Operand::Expr(e) => f(self, e, out)?,
+                }
             }
         }
         for l in later {
@@ -68,32 +82,68 @@ impl Interp<'_> {
         Ok(())
     }
 
-    /// Evaluate an expression if the result is a variable or an element.
-    pub(super) fn variable(&mut self, e: &Expr, is_call: bool) -> R<Option<Place>> {
-        let missing = Ok(Some(Place::Temp(Sv::Undef)));
+    /// Find the variable or the element that is the result of an expression, or the part of the expression that is
+    /// its result.
+    pub(super) fn operand<'e>(&mut self, e: &'e Expr, is_call: bool) -> R<Operand<'e>> {
+        let missing = Ok(Operand::Place(Place::Temp(Sv::Undef)));
         match e {
-            Expr::Lex(_) | Expr::Topic | Expr::Pkg(_) | Expr::Deref(..) => self.place(e).map(Some),
+            Expr::Lex(_) | Expr::Topic | Expr::Pkg(_) | Expr::Deref(..) => self.place(e).map(Operand::Place),
+            Expr::Group(n) => Ok(Operand::Place(Place::Group(*n))),
+            Expr::Special(s @ (Special::Match | Special::Before | Special::After | Special::LastGroup)) => {
+                Ok(Operand::Place(Place::Match(*s)))
+            }
+            Expr::List(l) if l.len() == 1 => self.operand(&l[0], is_call),
+            Expr::Cond(b) => {
+                let branch = if self.is_true(&b.0)? { &b.1 } else { &b.2 };
+                self.operand(branch, is_call)
+            }
+            Expr::Logic(op, l) => {
+                let Some((last, others)) = l.split_last() else { return missing };
+                for x in others {
+                    let place = match self.operand(x, is_call)? {
+                        Operand::Place(p) => p,
+                        Operand::Expr(x) => Place::Temp(self.scalar(x)?),
+                    };
+                    let v = self.load(&place)?;
+                    if !self.goes_on(*op, &v)? {
+                        return Ok(Operand::Place(place));
+                    }
+                }
+                self.operand(last, is_call)
+            }
             Expr::Index(b) => {
                 let Some(a) = self.array(&b.0, true)? else { return missing };
                 let i = self.index_value(&b.1)?;
-                let len = a.borrow().len() as i64;
+                if a.is_magical() && a.tied().is_some() {
+                    return Ok(Operand::Place(Place::Temp(self.array_get(&a, i)?)));
+                }
+                let len = self.array_len(&a)? as i64;
                 let i = if i < 0 { i + len } else { i };
-                if (0..len).contains(&i) { Ok(Some(Place::Index(a, i as usize))) } else { missing }
+                if (0..len).contains(&i) { Ok(Operand::Place(self.item_of(&a, i as usize))) } else { missing }
             }
             Expr::Key(b) => {
                 let Some(h) = self.hash(&b.0, true)? else { return missing };
                 let k = self.key_value(&b.1)?;
-                if is_call || self.hash_exists(&h, &k) { Ok(Some(Place::Key(h, k))) } else { missing }
+                let place = Place::Key(h.clone(), k.clone());
+                if !is_call && place.is_tied() {
+                    return Ok(Operand::Place(Place::Temp(self.load(&place)?)));
+                }
+                if is_call || self.hash_exists(&h, &k)? { Ok(Operand::Place(place)) } else { missing }
+            }
+            Expr::Assign(b) if matches!(b.0, Expr::My(_)) => {
+                self.void(e)?;
+                let Expr::My(slot) = b.0 else { return missing };
+                self.place(&Expr::Lex(slot)).map(Operand::Place)
             }
             Expr::Assign(b) | Expr::Update(_, b) if is_plain(&b.0) => {
                 self.void(e)?;
-                self.place(&b.0).map(Some)
+                self.place(&b.0).map(Operand::Place)
             }
             Expr::IncDec(IncDec::PreInc | IncDec::PreDec, x) if is_plain(x) => {
                 self.void(e)?;
-                self.place(x).map(Some)
+                self.place(x).map(Operand::Place)
             }
-            _ => Ok(None),
+            _ => Ok(Operand::Expr(e)),
         }
     }
 }

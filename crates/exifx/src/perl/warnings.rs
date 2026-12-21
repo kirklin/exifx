@@ -18,52 +18,55 @@ pub struct Line {
     pub strict_refs: bool,
 }
 
-/// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides.
+/// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides. (This also has
+/// the effect of `no overloading`, which has to be known where the warnings are.)
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Warnings(u32);
+pub struct Warnings(u64);
 
 /// One of the pragmas is in effect.
-const SET: u32 = 1 << 31;
+const SET: u64 = 1 << 63;
 /// Warnings are errors.
-const FATAL: u32 = 1 << 30;
-const ALL: u32 = FATAL - 1;
+const FATAL: u64 = 1 << 62;
+/// `no overloading`: objects have no operators here.
+const PLAIN_OBJECTS: u64 = 1 << 61;
+const ALL: u64 = PLAIN_OBJECTS - 1;
 
-pub const UNINITIALIZED: u32 = 1;
-pub const NUMERIC: u32 = 1 << 1;
-pub const AMBIGUOUS: u32 = 1 << 2;
-pub const MISC: u32 = 1 << 3;
-const VOID: u32 = 1 << 4;
-const SHADOW: u32 = 1 << 5;
-const REDEFINE: u32 = 1 << 6;
-const SUBSTR: u32 = 1 << 7;
-const MISSING: u32 = 1 << 8;
-const REDUNDANT: u32 = 1 << 9;
-const UTF8: u32 = 1 << 10;
-const PORTABLE: u32 = 1 << 11;
-const OVERFLOW: u32 = 1 << 12;
-const CLOSED: u32 = 1 << 13;
-const UNOPENED: u32 = 1 << 14;
-const OTHER_IO: u32 = 1 << 15;
-const RECURSION: u32 = 1 << 16;
-const EXITING: u32 = 1 << 17;
-const REGEXP: u32 = 1 << 18;
-const PACK: u32 = 1 << 19;
-const UNPACK: u32 = 1 << 20;
-const DIGIT: u32 = 1 << 21;
-const PRINTF: u32 = 1 << 22;
-const RESERVED: u32 = 1 << 23;
-const SEMICOLON: u32 = 1 << 24;
-const PARENTHESIS: u32 = 1 << 25;
-const OTHER_SYNTAX: u32 = 1 << 26;
-const PROTOTYPE: u32 = 1 << 27;
-const NEWLINE: u32 = 1 << 28;
-const SYSCALLS: u32 = 1 << 29;
-const IO: u32 = CLOSED | UNOPENED | OTHER_IO | NEWLINE | SYSCALLS;
-const SYNTAX: u32 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
+pub const UNINITIALIZED: u64 = 1;
+pub const NUMERIC: u64 = 1 << 1;
+pub const AMBIGUOUS: u64 = 1 << 2;
+pub const MISC: u64 = 1 << 3;
+const VOID: u64 = 1 << 4;
+const SHADOW: u64 = 1 << 5;
+const REDEFINE: u64 = 1 << 6;
+const SUBSTR: u64 = 1 << 7;
+const MISSING: u64 = 1 << 8;
+const REDUNDANT: u64 = 1 << 9;
+const UTF8: u64 = 1 << 10;
+const PORTABLE: u64 = 1 << 11;
+const OVERFLOW: u64 = 1 << 12;
+const CLOSED: u64 = 1 << 13;
+const UNOPENED: u64 = 1 << 14;
+const OTHER_IO: u64 = 1 << 15;
+const RECURSION: u64 = 1 << 16;
+const EXITING: u64 = 1 << 17;
+const REGEXP: u64 = 1 << 18;
+const PACK: u64 = 1 << 19;
+const UNPACK: u64 = 1 << 20;
+const DIGIT: u64 = 1 << 21;
+const PRINTF: u64 = 1 << 22;
+const RESERVED: u64 = 1 << 23;
+const SEMICOLON: u64 = 1 << 24;
+const PARENTHESIS: u64 = 1 << 25;
+const OTHER_SYNTAX: u64 = 1 << 26;
+const PROTOTYPE: u64 = 1 << 27;
+const NEWLINE: u64 = 1 << 28;
+const SYSCALLS: u64 = 1 << 29;
+const IO: u64 = CLOSED | UNOPENED | OTHER_IO | NEWLINE | SYSCALLS;
+const SYNTAX: u64 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
 
 /// Names of categories. (Those with 0 are for warnings that don't exist here.)
 #[rustfmt::skip]
-const CATEGORIES: &[(&str, u32)] = &[
+const CATEGORIES: &[(&str, u64)] = &[
     ("all", ALL), ("ambiguous", AMBIGUOUS), ("bareword", 0), ("closed", CLOSED), ("closure", 0), ("debugging", 0),
     ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", 0), ("glob", 0),
     ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
@@ -78,7 +81,7 @@ const CATEGORIES: &[(&str, u32)] = &[
 ];
 
 /// Parts of messages that tell the category.
-const MESSAGES: &[(&str, u32)] = &[
+const MESSAGES: &[(&str, u64)] = &[
     ("Use of uninitialized value", UNINITIALIZED),
     ("isn't numeric in", NUMERIC),
     ("repeat count does nothing", NUMERIC),
@@ -146,7 +149,7 @@ fn contains_any(text: &[u8], parts: &[&str]) -> bool {
 }
 
 /// Category of a warning by its text.
-fn category(text: &[u8]) -> u32 {
+fn category(text: &[u8]) -> u64 {
     MESSAGES.iter().find(|(part, _)| contains_any(text, &[part])).map_or(MISC, |(_, c)| *c)
 }
 
@@ -156,7 +159,7 @@ impl Warnings {
     pub fn change(&mut self, on: bool, list: &[Sv]) -> Result<(), PStr> {
         let mut bits = self.0;
         if bits & SET == 0 {
-            bits = SET | if symtab::warnings_enabled() { ALL } else { 0 };
+            bits |= SET | if symtab::warnings_enabled() { ALL } else { 0 };
         }
         let mut categories = 0;
         let mut only_flags = true;
@@ -177,14 +180,24 @@ impl Warnings {
         }
         self.0 = match (on, categories) {
             (true, _) => bits | categories,
-            (false, ALL) => SET,
+            (false, ALL) => SET | bits & PLAIN_OBJECTS,
             (false, _) => bits & !categories,
         };
         Ok(())
     }
 
+    /// `no overloading` and `use overloading`
+    pub fn use_operators(&mut self, on: bool) {
+        self.0 = if on { self.0 & !PLAIN_OBJECTS } else { self.0 | PLAIN_OBJECTS };
+    }
+
+    /// Have objects the operators of their classes here?
+    pub fn has_operators(self) -> bool {
+        self.0 & PLAIN_OBJECTS == 0
+    }
+
     /// Are the warnings in a category enabled at this moment?
-    pub fn allow(self, category: u32) -> bool {
+    pub fn allow(self, category: u64) -> bool {
         self.fixed(category).unwrap_or_else(symtab::warnings_enabled)
     }
 
@@ -202,7 +215,7 @@ impl Warnings {
         self.fixed(category(text)).or_else(|| contains_any(text, SEVERE).then_some(true))
     }
 
-    fn fixed(self, category: u32) -> Option<bool> {
+    fn fixed(self, category: u64) -> Option<bool> {
         (self.0 & SET != 0).then_some(self.0 & category != 0)
     }
 

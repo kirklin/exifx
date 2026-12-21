@@ -2,14 +2,14 @@
 //! Operators.
 
 use super::messages::{remember_number_of, Culprit};
-use super::operands::{has_no_effects, last_change};
+use super::operands::{has_no_effects, last_change, Operand};
 use super::{same, Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
 use crate::pcat;
 use crate::perl::pstr::Joined;
-use crate::perl::{io, num, objects, PStr, Sv};
+use crate::perl::{io, num, objects, overload, PStr, Sv};
 use std::cell::Cell;
 use std::cmp::Ordering;
 
@@ -57,7 +57,8 @@ impl Interp<'_> {
             if v.is_undef() {
                 self.uninitialized(part, "string", true)?;
             }
-            return Ok(Sv::Str(self.new_text(objects::text(&v))));
+            let text = self.text(&v)?;
+            return Ok(Sv::Str(self.new_text(text)));
         }
         self.concat(parts, true)
     }
@@ -65,11 +66,18 @@ impl Interp<'_> {
     /// Join the values of at least two expressions. `sole` is set if the operator has no other
     /// operand, like the variable to which the result is assigned.
     pub(super) fn concat(&mut self, parts: &[Expr], sole: bool) -> R<Sv> {
+        if overload::is_used() {
+            let values = self.operands(parts)?;
+            if values.iter().any(overload::may_have) {
+                return self.concat_objects(parts, values);
+            }
+            return self.concat_values(parts, values, sole);
+        }
         let mut out = Joined::with_capacity(32);
         let mut undefined = Vec::new();
         let mut add = |p, v: Sv| match v {
             Sv::Undef => undefined.push(p),
-            v if v.is_ref() => out.push(&objects::text(&v)),
+            v if v.is_ref() => out.push(&objects::plain_text(&v)),
             v => v.add_to(&mut out),
         };
         if last_change(parts) > 0 {
@@ -91,13 +99,38 @@ impl Interp<'_> {
         Ok(Sv::Str(out.finish()))
     }
 
+    /// Same for values that are known already.
+    fn concat_values(&mut self, parts: &[Expr], values: Vec<Sv>, sole: bool) -> R<Sv> {
+        let mut out = Vec::with_capacity(32);
+        let all: Vec<&Expr> = parts.iter().collect();
+        for (p, v) in parts.iter().zip(values) {
+            match v {
+                Sv::Undef => self.uninitialized_operand(p, BinOp::Concat.desc(), &all, sole)?,
+                v if v.is_ref() => out.extend_from_slice(&objects::plain_text(&v)),
+                v => v.append_to(&mut out),
+            }
+        }
+        Ok(Sv::from(out))
+    }
+
+    /// Same if some of the values are objects with operators.
+    fn concat_objects(&mut self, parts: &[Expr], values: Vec<Sv>) -> R<Sv> {
+        let mut values = parts.iter().zip(values);
+        let Some((mut last, mut result)) = values.next() else { return Ok(Sv::str("")) };
+        for (e, v) in values {
+            result = self.apply(BinOp::Concat, &result, &v, last, e, true)?;
+            last = e;
+        }
+        Ok(result)
+    }
+
     /// Join the items of a list. `op` describes the operation in warnings, `first` is the expression
     /// for the separator, and `e` the one for the list.
     pub(super) fn join(&mut self, sep: &Sv, items: &[Sv], op: &str, first: Option<&Expr>, e: &[Expr]) -> R<Sv> {
         if let [Sv::Str(s)] = items {
             return Ok(Sv::Str(self.new_text(s.clone())));
         }
-        let sep = objects::text(sep);
+        let sep = self.text(sep)?;
         let mut out = Joined::default();
         for (i, v) in items.iter().enumerate() {
             if i > 0 {
@@ -105,7 +138,7 @@ impl Interp<'_> {
             }
             match v {
                 Sv::Undef => self.uninitialized_item(first, e, i, op)?,
-                v if v.is_ref() => out.push(&objects::text(v)),
+                v if v.is_ref() => out.push(&self.text(v)?),
                 v => v.add_to(&mut out),
             }
         }
@@ -121,13 +154,17 @@ impl Interp<'_> {
         }
         let is_element = matches!(a, Expr::Index(_) | Expr::Key(_) | Expr::Deref(..));
         let is_changed = matches!(a, Expr::Assign(_) | Expr::Update(..) | Expr::IncDec(..));
-        if (is_element || is_changed) && !has_no_effects(b) {
+        let is_other = matches!(a, Expr::Group(_) | Expr::Special(_) | Expr::Cond(_) | Expr::Logic(..));
+        if (is_element || is_changed || is_other) && !has_no_effects(b) {
             // (this is true for elements as well)
-            if let Some(place) = self.variable(a, false)? {
-                let y = self.scalar(b)?;
-                let x = self.load(&place)?;
-                return self.apply(op, &x, &y, a, b, true);
-            }
+            let (x, y) = match self.operand(a, false)? {
+                Operand::Place(place) => {
+                    let y = self.scalar(b)?;
+                    (self.load(&place)?, y)
+                }
+                Operand::Expr(e) => (self.scalar(e)?, self.scalar(b)?),
+            };
+            return self.apply(op, &x, &y, a, b, true);
         }
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
@@ -141,7 +178,7 @@ impl Interp<'_> {
         for (op, b) in rest {
             let y = self.scalar(b)?;
             result = self.apply(*op, &x, &y, a, b, true)?;
-            if !result.truthy() {
+            if !self.truth(&result)? {
                 break;
             }
             (a, x) = (b, y);
@@ -152,6 +189,38 @@ impl Interp<'_> {
     /// Apply an operator to the values of two operands. The expressions are only used in
     /// warnings. An undefined first operand is allowed if `strict` is false.
     pub(super) fn apply(&mut self, op: BinOp, x: &Sv, y: &Sv, a: &Expr, b: &Expr, strict: bool) -> R<Sv> {
+        if overload::is_used() && (x.is_ref() || y.is_ref()) {
+            return self.apply_to_objects(op, x, y, a, b, strict);
+        }
+        self.apply_to_values(op, x, y, a, b, strict)
+    }
+
+    /// Same if an operand is a reference, and there are classes with operators.
+    #[inline(never)]
+    fn apply_to_objects(&mut self, op: BinOp, x: &Sv, y: &Sv, a: &Expr, b: &Expr, strict: bool) -> R<Sv> {
+        if op == BinOp::Xor {
+            return Ok(Sv::bool(self.truth(x)? != self.truth(y)?));
+        }
+        if let Some(v) = self.overloaded(op.symbol(), x, y, None)? {
+            return Ok(v);
+        }
+        let (x, y) = self.converted_operands(op, x, y)?;
+        self.apply_to_values(op, &x, &y, a, b, strict)
+    }
+
+    /// The operands of an operator that the classes of objects don't define.
+    fn converted_operands(&mut self, op: BinOp, x: &Sv, y: &Sv) -> R<(Sv, Sv)> {
+        if op == BinOp::Repeat {
+            return Ok((Sv::Str(self.text(x)?), self.number(y)?));
+        }
+        if op.is_numeric() {
+            return Ok((self.number(x)?, self.number(y)?));
+        }
+        let mut text = |v: &Sv| if v.is_ref() { self.text(v).map(Sv::Str) } else { Ok(v.clone()) };
+        Ok((text(x)?, text(y)?))
+    }
+
+    fn apply_to_values(&mut self, op: BinOp, x: &Sv, y: &Sv, a: &Expr, b: &Expr, strict: bool) -> R<Sv> {
         use BinOp::*;
         match op {
             StrEq | StrNe | StrLt | StrGt | StrLe | StrGe | StrCmp => {
@@ -159,20 +228,20 @@ impl Interp<'_> {
                     return Ok(compare_result(op, Some(x.cmp(y))));
                 }
                 self.check_defined(x, y, a, b, op, strict)?;
-                return Ok(compare_result(op, Some(objects::text(x).cmp(&objects::text(y)))));
+                return Ok(compare_result(op, Some(objects::plain_text(x).cmp(&objects::plain_text(y)))));
             }
             Concat => {
                 self.check_defined(x, y, a, b, op, strict)?;
                 let mut out = Joined::default();
-                out.push(&objects::text(x));
-                out.push(&objects::text(y));
+                out.push(&objects::plain_text(x));
+                out.push(&objects::plain_text(y));
                 return Ok(Sv::Str(out.finish()));
             }
             Xor => return Ok(Sv::bool(x.truthy() != y.truthy())),
             Repeat => return self.repeat(x, y, a, b),
             BitAnd | BitOr | BitXor if !is_number(x) && !is_number(y) => {
                 self.check_defined(x, y, a, b, op, strict)?;
-                let (x, y) = (objects::text(x), objects::text(y));
+                let (x, y) = (objects::plain_text(x), objects::plain_text(y));
                 return self.text_bitop(op, &x, &y);
             }
             _ => {}
@@ -247,7 +316,7 @@ impl Interp<'_> {
             let name = self.search_operands(&[a, b], &Culprit::New, true);
             self.warn_undefined(name, BinOp::Repeat.desc())?;
         }
-        let s = objects::text(x);
+        let s = objects::plain_text(x);
         let mut text = Vec::new();
         if s.len().checked_mul(n).is_none_or(|size| text.try_reserve_exact(size).is_err()) {
             return Err(self.die("Out of memory in perl:repeat"));
@@ -276,6 +345,7 @@ impl Interp<'_> {
         let start = out.len();
         self.list(list, out)?;
         let v = self.scalar(n)?;
+        let v = self.number(&v)?;
         let n = self.repeat_count(&v, n, &[list, n])?;
         let items = out.split_off(start);
         if items.len().saturating_mul(n) > MAX_REPEAT / 16 {
@@ -288,7 +358,18 @@ impl Interp<'_> {
     }
 
     pub(super) fn unary(&mut self, op: UnOp, e: &Expr) -> R<Sv> {
-        let v = self.scalar(e)?;
+        let mut v = self.scalar(e)?;
+        if overload::may_have(&v) {
+            let name = match op {
+                UnOp::Not => "!",
+                UnOp::Neg => "neg",
+                UnOp::BitNot => "~",
+            };
+            if let Some(result) = self.overloaded_unary(name, &v)? {
+                return Ok(result);
+            }
+            v = if op == UnOp::Not { Sv::bool(self.truth(&v)?) } else { self.number(&v)? };
+        }
         match op {
             UnOp::Not => return Ok(Sv::bool(!v.truthy())),
             UnOp::Neg => match &v {
@@ -360,8 +441,14 @@ impl Interp<'_> {
         let e = if op == BinOp::Concat { single_part(e) } else { e };
         let place = self.place(target)?;
         let y = self.scalar(e)?;
+        if overload::is_used() {
+            let x = self.load(&place)?;
+            if x.is_ref() || y.is_ref() {
+                return self.update_object(op, &place, x, y, target, e);
+            }
+        }
         if op == BinOp::Concat {
-            if let Place::Cell(c) = &place {
+            if let Place::Cell(c) = Some(&place).filter(|p| !matches!(p, Place::Cell(c) if c.is_magical())).unwrap_or(&Place::Errno) {
                 // append without copying the string if nothing else refers to it
                 if y.is_undef() {
                     self.uninitialized(e, op.desc(), true)?;
@@ -369,19 +456,30 @@ impl Interp<'_> {
                 let old = std::mem::take(&mut *c.borrow_mut());
                 let mut s = Joined::from_start(match old {
                     Sv::Str(s) => s,
-                    old => objects::text(&old),
+                    old => objects::plain_text(&old),
                 });
-                if y.is_ref() { s.push(&objects::text(&y)) } else { y.add_to(&mut s) }
+                if y.is_ref() { s.push(&objects::plain_text(&y)) } else { y.add_to(&mut s) }
                 let v = Sv::Str(s.finish());
                 *c.borrow_mut() = v.clone();
                 return Ok(v);
             }
         }
         let x = self.load(&place)?;
-        // these treat an undefined variable as empty or zero
-        let strict = !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Concat | BinOp::BitOr | BinOp::BitXor);
-        let v = self.apply(op, &x, &y, target, e, strict)?;
+        let v = self.apply(op, &x, &y, target, e, is_strict(op))?;
         self.store(&place, v.clone())?;
+        Ok(v)
+    }
+
+    /// `$x += ...` if one of the operands is an object that may have operators.
+    fn update_object(&mut self, op: BinOp, place: &Place, x: Sv, y: Sv, target: &Expr, e: &Expr) -> R<Sv> {
+        let v = match self.overloaded(op.symbol(), &x, &y, Some(place))? {
+            Some(v) => v,
+            None => {
+                let (x, y) = self.converted_operands(op, &x, &y)?;
+                self.apply_to_values(op, &x, &y, target, e, is_strict(op))?
+            }
+        };
+        self.store(place, v.clone())?;
         Ok(v)
     }
 
@@ -389,7 +487,7 @@ impl Interp<'_> {
         let delta = if matches!(op, IncDec::PreInc | IncDec::PostInc) { 1 } else { -1 };
         if let Expr::Lex(s) = e {
             // (the usual case is a counter)
-            if let Sv::Ref(c) = self.pad(*s) {
+            if let Some(c) = self.plain_cell(*s) {
                 let mut c = c.borrow_mut();
                 if let Sv::Int(i) = &mut *c {
                     if let Some(new) = i.checked_add(delta) {
@@ -402,6 +500,14 @@ impl Interp<'_> {
         }
         let place = self.place(e)?;
         let old = self.load(&place)?;
+        if overload::may_have(&old) {
+            let is_result = wanted && matches!(op, IncDec::PostInc | IncDec::PostDec);
+            // (the owners are the variable, this function, and the one that is called)
+            if self.overloaded_step(&place, &old, delta, if is_result { 2 } else { 3 })? {
+                return if is_result { Ok(old) } else { self.load(&place) };
+            }
+        }
+        let old = self.number_if_object(old)?;
         // (Perl does `++$x` instead of `$x++` if the old value isn't used)
         let desc = match op {
             IncDec::PostInc if !wanted => IncDec::PreInc,
@@ -467,6 +573,7 @@ impl Interp<'_> {
         };
         let x = self.scalar(a)?;
         let y = self.scalar(b)?;
+        let (x, y) = (self.number_if_object(x)?, self.number_if_object(y)?);
         let number_like = |v: &Sv| match v {
             Sv::Str(s) => num::looks_like_number(s),
             _ => true,
@@ -538,7 +645,7 @@ impl Interp<'_> {
             let v = p.scalar(e)?;
             Ok(match e {
                 Expr::Const(n) if is_number(n) => p.line_number().num_eq(n),
-                _ => v.truthy(),
+                _ => p.truth(&v)?,
             })
         };
         if state.get() == 0 {
@@ -613,6 +720,11 @@ impl Interp<'_> {
             _ => Ok(()),
         }
     }
+}
+
+/// Does `op=` warn about an undefined variable? (Some operators treat it as empty or zero.)
+fn is_strict(op: BinOp) -> bool {
+    !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Concat | BinOp::BitOr | BinOp::BitXor)
 }
 
 fn bit_char(op: BinOp) -> u8 {

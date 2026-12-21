@@ -137,20 +137,27 @@ impl Interp<'_> {
     /// Print a warning, or pass it to the function that Perl code installed for this
     /// (`$SIG{__WARN__}`).
     pub(in crate::perl) fn issue_warning(&mut self, text: PStr) -> R<()> {
+        self.issue_warning_value(Sv::Str(text))
+    }
+
+    /// Same for a value that may be an object.
+    pub(super) fn issue_warning_value(&mut self, value: Sv) -> R<()> {
         if let Some(handler) = signal_handler("__WARN__") {
             if let Ok(code) = self.code_of(&handler, false) {
                 // (warnings issued by the handler itself are printed)
                 let sig = symtab::glob(b"main::SIG").hash();
-                self.hash_set(&sig, "__WARN__".into(), Sv::Undef);
-                let r = self.call_code(&code, vec![Sv::Str(text)], Want::Void);
-                self.hash_set(&sig, "__WARN__".into(), handler);
+                self.hash_set(&sig, "__WARN__".into(), Sv::Undef)?;
+                let r = self.call_code(&code, vec![value], Want::Void);
+                self.hash_set(&sig, "__WARN__".into(), handler)?;
                 return r.map(drop);
             }
-        } else if self.hash_exists(&symtab::glob(b"main::SIG").hash(), &"__WARN__".into()) {
+        } else if self.hash_exists(&symtab::glob(b"main::SIG").hash(), &"__WARN__".into())? {
             // (`local $SIG{__WARN__} = undef` stops ExifTool from catching the warning)
+            let text = self.text(&value)?;
             crate::perl::print_warning(&text);
             return Ok(());
         }
+        let text = self.text(&value)?;
         crate::perl::warn(text);
         Ok(())
     }
@@ -175,7 +182,9 @@ impl Interp<'_> {
                     let sigil = Sigil::of(name.first().copied());
                     let is_it = |f: &FreeVar| Some(f.sigil) == sigil && f.name[..] == name[1..];
                     let is_missing = missing.iter().filter_map(|i| free.get(*i)).any(is_it);
-                    if symtab::warnings_enabled() && is_missing {
+                    let g = symtab::glob(&self.full_name(&name.slice(1..)));
+                    let is_new = sigil.is_some_and(|s| !g.exists(s));
+                    if symtab::warnings_enabled() && is_missing && is_new {
                         let msg = parser::unintended_message(name);
                         self.issue_warning(format!("{msg} at {file} line {line}.\n").into())?;
                     }
@@ -212,9 +221,9 @@ impl Interp<'_> {
         let (Ctl::Die(v), Some(handler)) = (&*e, signal_handler("__DIE__")) else { return e };
         let Ok(code) = self.code_of(&handler, false) else { return e };
         let sig = symtab::glob(b"main::SIG").hash();
-        self.hash_set(&sig, "__DIE__".into(), Sv::Undef);
+        drop(self.hash_set(&sig, "__DIE__".into(), Sv::Undef));
         let r = self.call_code(&code, vec![v.clone()], Want::Void);
-        self.hash_set(&sig, "__DIE__".into(), handler);
+        drop(self.hash_set(&sig, "__DIE__".into(), handler));
         match r {
             Err(new) if matches!(*new, Ctl::Die(_)) => new,
             _ => e,
@@ -302,7 +311,7 @@ impl Interp<'_> {
             Expr::Cond(b) => self.source_of(s, &b.1).or_else(|| self.source_of(s, &b.2)),
             Expr::Logic(_, l) => l.iter().rev().find_map(|e| self.source_of(s, e)),
             e if super::calls::is_variable(e) => {
-                let place = self.place(e).ok()?;
+                let place = self.place(e).ok().filter(|p| !p.is_tied())?;
                 let is_it = |v: Sv| matches!(v, Sv::Str(now) if now.as_ptr() == s.as_ptr() && now.len() == s.len());
                 self.load(&place).is_ok_and(is_it).then_some(place)
             }
@@ -313,6 +322,7 @@ impl Interp<'_> {
     /// Make sure that there is only one warning for the value of a variable. Other variables that
     /// have the same string already aren't affected, so this one gets its own.
     pub(super) fn remember_number(&mut self, s: &PStr, place: Option<Place>) {
+        let place = place.filter(|p| !p.is_tied());
         if let Some(p @ (Place::Cell(_) | Place::Index(..) | Place::Key(Sv::Hash(_) | Sv::Et, _))) = place {
             let current = matches!(self.load(&p), Ok(Sv::Str(now)) if now.as_ptr() == s.as_ptr() && now.len() == s.len());
             // (empty strings have no address of their own)
@@ -441,7 +451,10 @@ impl Interp<'_> {
     }
 
     fn entry(&mut self, h: Sv, k: PStr) -> Culprit {
-        if self.hash_exists(&h, &k) { Culprit::Place(Place::Key(h, k)) } else { Culprit::Nothing }
+        match self.hash_exists(&h, &k) {
+            Ok(true) => Culprit::Place(Place::Key(h, k)),
+            _ => Culprit::Nothing,
+        }
     }
 
     /// Item of a list as the origin of an undefined value.
@@ -556,12 +569,12 @@ impl Interp<'_> {
             let k = objects::text(&k);
             return if sole || found.is_some_and(|f| f == k) { shown(&k) } else { None };
         }
-        if let Some(k) = found.filter(|_| self.hash_len(&hash) <= MAX_SEARCH) {
+        if let Some(k) = found.filter(|_| self.hash_len(&hash).is_ok_and(|n| n <= MAX_SEARCH)) {
             return shown(&k);
         }
         if let Some(e) = k.filter(|e| super::ops::is_plain(e)) {
             let k = objects::text(&self.scalar(e).ok()?);
-            if !self.hash_exists(&hash, &k) {
+            if !self.hash_exists(&hash, &k).unwrap_or(false) {
                 return shown(&k);
             }
         }

@@ -2,6 +2,7 @@
 //! Assignment.
 
 use crate::perl::num::to_iv;
+use super::vars::is_magic;
 use super::{pairs, Interp, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::Sigil;
@@ -9,18 +10,38 @@ use crate::perl::Sv;
 
 impl Interp<'_> {
     /// `$x = $v`
+    /// The value for an assignment.
+    pub(super) fn new_value(&mut self, target: &Expr, e: &Expr) -> R<Sv> {
+        match (target, e) {
+            (Expr::Lex(_) | Expr::My(_), e) => self.scalar(e),
+            // (the variable is an operand of the concatenation)
+            (_, Expr::Interp(parts) | Expr::Concat(parts)) if parts.len() > 1 => self.concat(parts, false),
+            (_, e) => self.scalar(e),
+        }
+    }
+
+    /// Can this variable have another value than the one that was assigned to it?
+    pub(super) fn is_special(&self, target: &Expr) -> bool {
+        match target {
+            Expr::Lex(s) => matches!(self.pad(*s), Sv::Ref(c) if c.is_magical() && c.tied().is_some()),
+            Expr::Pkg(g) => is_magic(g) || g.scalar_is_tied(),
+            _ => false,
+        }
+    }
+
     pub(super) fn assign(&mut self, target: &Expr, v: Sv) -> R<()> {
         match target {
             Expr::Lex(s) if self.positions.is_empty() => {
                 if let Sv::Ref(c) = self.pad(*s) {
-                    // (the old value is dropped after the variable has the new one)
-                    let old = std::mem::replace(&mut *c.borrow_mut(), v);
-                    drop(old);
-                    return Ok(());
+                    if !c.is_magical() {
+                        // (the old value is dropped after the variable has the new one)
+                        let old = c.replace(v);
+                        drop(old);
+                        return Ok(());
+                    }
                 }
                 let c = self.cell(*s);
-                *c.borrow_mut() = v;
-                Ok(())
+                self.set_cell(&c, v)
             }
             Expr::My(s) => {
                 self.new_variable(*s, Sigil::Scalar);
@@ -65,11 +86,7 @@ impl Interp<'_> {
             Expr::Func(Func::Undef, args) if args.is_empty() => drop(values.next()),
             Expr::Array(a) => {
                 if let Some(array) = self.array(a, true)? {
-                    if matches!(a, Array::Args) {
-                        self.frame.args_replaced = true;
-                    }
-                    *array.borrow_mut() = values.collect();
-                    self.forget_holes(&array);
+                    self.array_assign(&array, values.collect())?;
                 }
             }
             Expr::Hash(h) => {
@@ -91,7 +108,8 @@ impl Interp<'_> {
                 self.list(&b.1, &mut index)?;
                 if let Some(a) = self.array(&b.0, true)? {
                     for i in index {
-                        let p = self.item_place(&a, to_iv(&i))?;
+                        let i = self.index_of(&i)?;
+                        let p = self.item_place(&a, i)?;
                         self.store(&p, values.next().unwrap_or_default())?;
                     }
                 }
@@ -101,7 +119,8 @@ impl Interp<'_> {
                 self.list(&b.1, &mut keys)?;
                 if let Some(h) = self.hash(&b.0, true)? {
                     for k in keys {
-                        self.hash_set(&h, crate::perl::objects::text(&k), values.next().unwrap_or_default());
+                        let k = self.key_text(k)?;
+                        self.hash_set(&h, k, values.next().unwrap_or_default())?;
                     }
                 }
             }
@@ -110,7 +129,7 @@ impl Interp<'_> {
                 self.assign_items(x, values)?;
             }
             Expr::Cond(b) => {
-                let x = if self.scalar(&b.0)?.truthy() { &b.1 } else { &b.2 };
+                let x = if self.is_true(&b.0)? { &b.1 } else { &b.2 };
                 self.assign_items(x, values)?;
             }
             x => self.assign(x, values.next().unwrap_or_default())?,
@@ -121,19 +140,22 @@ impl Interp<'_> {
     /// `%$h = (...)`
     fn replace_hash(&mut self, h: &Sv, list: Vec<Sv>) -> R<()> {
         if let Sv::Hash(h) = h {
-            let new = pairs(list);
-            let old = std::mem::replace(&mut *h.borrow_mut(), new);
+            if let Some(object) = h.tied() {
+                return self.assign_tied_hash(&object, list);
+            }
+            let new = pairs(self.text_keys(list)?);
+            let old = h.replace(new);
             drop(old);
             return Ok(());
         }
-        let new = pairs(list);
-        for k in self.hash_keys(h) {
+        let new = pairs(self.text_keys(list)?);
+        for k in self.hash_keys(h)? {
             if !new.contains_key(&k) {
-                self.hash_delete(h, &k);
+                self.hash_delete(h, &k)?;
             }
         }
         for (k, v) in new {
-            self.hash_set(h, k, v);
+            self.hash_set(h, k, v)?;
         }
         Ok(())
     }

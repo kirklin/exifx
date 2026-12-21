@@ -38,6 +38,8 @@ pub struct Body {
     pub name: PStr,
     /// Prototype of the subroutine.
     pub proto: Option<PStr>,
+    /// The code uses `@_` in a way that shows whether its items are the variables of the caller.
+    pub aliases: bool,
 }
 
 impl Body {
@@ -54,6 +56,7 @@ impl Body {
             package,
             name: PStr::EMPTY,
             proto: None,
+            aliases: false,
         }
     }
 }
@@ -748,6 +751,7 @@ funcs! {
     Syswrite "syswrite" List 2 4 "";
     Tell "tell" Unary 0 1 "";
     Telldir "telldir" Unary 1 1 "";
+    Tie "tie" List 2 ANY "";
     Tied "tied" Unary 1 1 "";
     Time "time" None 0 0 "";
     Times "times" None 0 0 "";
@@ -758,6 +762,7 @@ funcs! {
     Undef "undef" Unary 0 1 "undef operator";
     Unlink "unlink" List 0 ANY "";
     Unpack "unpack" List 1 2 "";
+    Untie "untie" Unary 1 1 "";
     Unshift "unshift" List 1 ANY "";
     Utime "utime" List 0 ANY "";
     Values "values" Unary 1 1 "";

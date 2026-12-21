@@ -6,7 +6,7 @@ use crate::engine::raf::Raf;
 use crate::formats::gps::to_degrees;
 use crate::perl::num::numify_warn;
 use crate::perl::regex::split_words;
-use crate::perl::{Captures, Regex};
+use crate::perl::{Captures, Regex, Var};
 use rustc_hash::FxHashSet;
 
 /// Maximum time jitter in seconds.
@@ -248,7 +248,7 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
     let member = |key: &'static str, default: Hv| match get(&geotag, key) {
         Sv::Hash(h) => h,
         _ => {
-            let h = Rc::new(RefCell::new(default));
+            let h = Rc::new(Var::new(default));
             set(&geotag, key, Sv::Hash(h.clone()));
             h
         }
@@ -1026,7 +1026,7 @@ impl Loader<'_> {
         n.found.insert(kind);
         if is_new {
             // start a new fix
-            self.fix = Rc::new(RefCell::new(fix));
+            self.fix = Rc::new(Var::new(fix));
             n.fix_secs = secs;
             n.no_date_changed = false;
             // does this fix have a date/time or time stamp?

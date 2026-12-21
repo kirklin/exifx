@@ -32,9 +32,28 @@ fn run(format: &[u8], utf8: bool, args: &[Sv]) -> Result<PStr, PStr> {
         converted: Vec::new(),
         unused_ok: false,
         out: if utf8 { Joined::from_start(PStr::EMPTY.with_utf8(true)) } else { Joined::default() },
+        uses: None,
     };
     f.run()?;
     Ok(f.out.finish())
+}
+
+/// Which arguments a format uses, by their index, and whether as text.
+pub fn uses(format: &[u8], args: &[Sv]) -> Vec<(usize, bool)> {
+    let mut f = Formatter {
+        fmt: format,
+        utf8: false,
+        pos: 0,
+        args: Cow::Borrowed(args),
+        next: 0,
+        converted: Vec::new(),
+        unused_ok: true,
+        out: Joined::default(),
+        uses: Some(Vec::new()),
+    };
+    // (this is about nothing else)
+    let _ = super::collect_warnings(|| f.run());
+    f.uses.unwrap_or_default()
 }
 
 /// `sprintf` with arguments of any type: `psprintf!("%.2f mm", x)`.
@@ -90,6 +109,8 @@ struct Formatter<'a> {
     /// there was an invalid conversion.
     unused_ok: bool,
     out: Joined,
+    /// Which arguments have been used, and whether as text, if anybody wants to know.
+    uses: Option<Vec<(usize, bool)>>,
 }
 
 impl Formatter<'_> {
@@ -199,12 +220,18 @@ impl Formatter<'_> {
     /// Get an argument: `None` if there is none.
     fn arg(&mut self, index: usize) -> Option<Sv> {
         let i = self.arg_index(index);
+        if let Some(uses) = &mut self.uses {
+            uses.push((i, true));
+        }
         self.args.get(i).cloned()
     }
 
     /// Get an argument that is used as a number.
     fn arg_as_number(&mut self, index: usize, warn: fn(&Sv)) -> Option<Sv> {
         let i = self.arg_index(index);
+        if let Some(uses) = &mut self.uses {
+            uses.push((i, false));
+        }
         let v = self.args.get(i)?;
         // Perl remembers that a string was used as a number, and doesn't warn again
         if !matches!(v, Sv::Str(_)) || !self.converted.contains(&i) {

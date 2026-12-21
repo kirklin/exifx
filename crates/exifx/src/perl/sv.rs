@@ -12,21 +12,22 @@ use super::members::EtPart;
 use super::num;
 use super::pstr::{Joined, PStr};
 use super::symtab::Glob;
+use super::var::Var;
 use crate::engine::raf::Raf;
 use crate::engine::table::Table;
 use crate::engine::tag::TagRef;
 use crate::engine::EtHandle;
 use indexmap::IndexMap;
-use std::cell::{Ref, RefCell};
+use std::cell::Ref;
 use std::rc::Rc;
 
 /// Storage behind a hash reference. Insertion order is preserved so that output
 /// is deterministic where Perl's own hash order would be random.
 pub type Hv = IndexMap<PStr, Sv>;
 
-pub type ScalarRef = Rc<RefCell<Sv>>;
-pub type ArrayRef = Rc<RefCell<Vec<Sv>>>;
-pub type HashRef = Rc<RefCell<Hv>>;
+pub type ScalarRef = Rc<Var<Sv>>;
+pub type ArrayRef = Rc<Var<Vec<Sv>>>;
+pub type HashRef = Rc<Var<Hv>>;
 
 /// A Perl scalar.
 #[derive(Clone, Default)]
@@ -82,20 +83,20 @@ impl Sv {
 
     /// Scalar reference to a byte string: how ExifTool represents binary data.
     pub fn bin(s: impl Into<PStr>) -> Sv {
-        Sv::Ref(Rc::new(RefCell::new(Sv::Str(s.into()))))
+        Sv::Ref(Rc::new(Var::new(Sv::Str(s.into()))))
     }
 
     /// Reference to an arbitrary scalar (`\$val`).
     pub fn new_ref(v: Sv) -> Sv {
-        Sv::Ref(Rc::new(RefCell::new(v)))
+        Sv::Ref(Rc::new(Var::new(v)))
     }
 
     pub fn list(v: Vec<Sv>) -> Sv {
-        Sv::Array(Rc::new(RefCell::new(v)))
+        Sv::Array(Rc::new(Var::new(v)))
     }
 
     pub fn hash(h: Hv) -> Sv {
-        Sv::Hash(Rc::new(RefCell::new(h)))
+        Sv::Hash(Rc::new(Var::new(h)))
     }
 
     /// Unsigned integer, normalised so that `Uint` only holds large values.
@@ -271,9 +272,9 @@ impl Sv {
     /// Address used for reference identity.
     pub fn addr(&self) -> usize {
         match self {
-            Sv::Ref(r) => Rc::as_ptr(r) as *const u8 as usize,
-            Sv::Array(r) => Rc::as_ptr(r) as *const u8 as usize,
-            Sv::Hash(r) => Rc::as_ptr(r) as *const u8 as usize,
+            Sv::Ref(r) => r.addr(),
+            Sv::Array(r) => r.addr(),
+            Sv::Hash(r) => r.addr(),
             Sv::Code(c) => c.addr(),
             Sv::Regex(r) => std::sync::Arc::as_ptr(r) as *const u8 as usize,
             Sv::EtObj(h) => h.addr(),
