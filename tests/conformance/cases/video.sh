@@ -78,9 +78,10 @@ exiftool -j -n -D --system:all d/*
 rm -r d
 
 ### mxf
+# (the order of warnings about values is random)
 perl $TOOLS/video.pl d mxf
 exiftool -a -G1 -s -u --system:all d/*
-exiftool -v3 -ee d/* | grep -av 'File.*Date ='
+exiftool -v3 -ee d/* | grep -av 'File.*Date =\|^  Warning = '
 exiftool -j -n -G5 -ee3 --system:all d/*
 rm -r d
 
@@ -140,3 +141,42 @@ exiftool -csv --system:all a.mp4 -execute -a -G1 --system:all b.mp4
 ### rotation
 # The matrix isn't changed if the angle is missing or isn't a number
 for v in 90 '' abc 90x; do cp $IMAGES/QuickTime.mov a.mov; exiftool -v3 "-Rotation=$v" a.mov 2>&1 | grep -v '^  File\|^Rewriting' | grep 'Rotation\|Matrix\|image files'; exiftool -G1 -s -Rotation -MatrixStructure -a a.mov; done
+
+### unusual-boxes
+# (the order of warnings about values is random)
+perl $TOOLS/video.pl d boxes
+exiftool -a -G1 -s --system:all d/*
+exiftool -a -G1 -s -n -U -ee3 --system:all d/*
+exiftool -v3 -ee -U d/* | grep -av 'File.*Date =\|^  Warning = '
+for n in 0 1 2; do echo "-- $n"; exiftool -s -a -ee -warning -error -api LargeFileSupport=$n d/size*; done
+exiftool -s -a -G1 -ImageDataHash -warning d/place* d/sound*
+exiftool -s -a -G1 -ImageDataHash -warning -ee d/place* d/sound*
+exiftool -s -a -validate -warning d/*
+rm -r d
+
+### unusual-chunks
+perl $TOOLS/video.pl d chunks
+exiftool -a -G1 -s --system:all d/*
+exiftool -v3 -ee d/* | grep -av 'File.*Date ='
+for n in 0 1 2; do echo "-- $n"; exiftool -s -a -ee -warning -error -api LargeFileSupport=$n d/*_*; done
+exiftool -s -a -G1 -ImageDataHash -warning d/*
+exiftool -s -a -validate -warning d/*
+rm -r d
+
+### unusual-audio
+perl $TOOLS/video.pl d audio
+exiftool -a -G1 -s --system:all d/*
+exiftool -a -G1 -s -n -U --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -v3 -U d/unknown* | grep -av 'File.*Date ='
+rm -r d
+
+### unusual-images
+perl $TOOLS/video.pl d images
+exiftool -a -G1 -s --system:all d/*
+exiftool -v3 d/* | grep -av 'File.*Date ='
+exiftool -a -G1 -s -JUMBF d/*
+exiftool -b -JUMBF d/content.jp2 > content
+for n in 1 2; do exiftool -a -G1 -s -api BlockExtract=$n --system:all d/content.jp2 d/several* d/*.jxl; done
+exiftool -s -a -G1 -ImageDataHash -validate -warning d/*
+rm -r d

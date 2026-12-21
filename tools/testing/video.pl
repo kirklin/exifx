@@ -15,6 +15,7 @@ my %formats = (
     ts => \&transport_streams, gps => \&gps_streams, misb => \&misb_streams, h264 => \&h264_streams,
     mpeg => \&mpeg_files, flv => \&flv_files, swf => \&swf_files, real => \&real_files, asf => \&asf_files,
     wtv => \&wtv_files, mxf => \&mxf_files, mkv => \&matroska_files, dv => \&dv_files, pfm => \&pfm_files,
+    boxes => \&box_files, chunks => \&chunk_files, audio => \&audio_files, images => \&image_files,
 );
 my ($dir, @names) = @ARGV;
 @names or die 'Usage: video.pl DIRECTORY FORMAT... (formats: ' . join(' ', sort keys %formats) . ")\n";
@@ -945,7 +946,8 @@ sub real_files {
         [ substr $x, 0, 9 ], [ substr $x, 0, -1 ], [ ], [ &$property('', 2, 'empty name') ],
         [ &$property('a', 0, "\1\2") ], [ &$property('a', 0, '') ], [ &$property('a', 2, "\0") ],
         [ map { &$property("n$_", 2, "v$_") } 0 .. 39 ], [ &$property('a', 2, 'x', 7, 1 << 20) ],
-        [ &$property('a', 3, 'xyz'), &$property('b', 0xffffffff, 'xyz') ])
+        [ &$property('a', 3, 'xyz'), &$property('b', 0xffffffff, 'xyz') ], [ substr $x, 0, 6 ],
+        [ $x, substr $x, 0, 6 ])
     {
         put('properties' . ++$n . '.rm', &$media(18, &$file_info(&$info($_, 0, 1))));
     }
@@ -1299,7 +1301,9 @@ sub mxf_files {
         Modified => '0101.0102.07020110.02040000', Duration => '0101.0102.07020201.01030000',
         Language => '0101.0104.03010102.02010000', FrameworkLanguage => '0101.0105.03010102.02030000',
         URL => '0101.0101.01020101.01000000', PackageName => '0101.0101.01030302.01000000',
-        UserName => '0101.0101.02080101.01000000', Password => '0101.0101.02080102.01000000' );
+        UserName => '0101.0101.02080101.01000000', Password => '0101.0101.02080102.01000000',
+        Altitude => '0101.0101.07010201.02020100', Latitude => '0101.0101.07010201.02040100',
+        Longitude => '0101.0101.07010201.02060100' );
     my $label = sub { return hex_data('060e2b34' . shift) };
     my $ber = sub { my ($n, $bytes) = @_; return defined $bytes ? pack('C', 0x80 | $bytes) .
         substr(b32($n), 4 - $bytes) : pack 'C', $n };
@@ -1389,6 +1393,12 @@ sub mxf_files {
     put('language.mxf', &$file(@text));
     put('language_reverse.mxf', &$file(reverse @text));
     put('language_twice.mxf', &$file((map { ($_, $_) } @text), $text[0]));
+
+    # positions, whose digits are stored with the last two first
+    put('position.mxf', &$file(&$set('Preface', 1), map { &$set('Metadata', $_ + 2,
+        Altitude => l32($_ << 28 | 0x2801234), Latitude => l32($_ << 28 | 0x2345678),
+        Longitude => l32($_ << 28 | 0x9345678)) } 0 .. 15));
+    put('position_size.mxf', &$file(&$set('Metadata', 1, Altitude => 'abc', Latitude => 'abcde', Longitude => '')));
 
     # structure
     my $start = &$header();
@@ -1664,6 +1674,284 @@ sub pfm_files {
         put(sprintf('%02d.pfm', ++$n), $_ . "\0\1\2\3" x 20);
         put(sprintf('%02d.xyz', $n), $_);
     }
+}
+
+# ---- what is rare in other formats ---------------------------------------------------------
+
+# Box of a QuickTime file, or a chunk of a RIFF or AIFF file
+sub atom { my ($type, @data) = @_; my $s = join '', @data; return b32(8 + length $s) . $type . $s }
+sub riff_chunk { my ($type, $s) = @_; return $type . l32(length $s) . $s . (length($s) & 1 ? "\0" : '') }
+
+sub box_files {
+    my $ftyp = atom('ftyp', "qt  \0\0\2\0qt  ");
+    my $mvhd = atom('mvhd', b32(0, 3700000000, 3700000000, 600, 6000, 65536), b16(256), "\0" x 10,
+        b32(65536, 0, 0, 0, 65536, 0, 0, 0, 0x40000000), "\0" x 24, b32(2));
+    my $movie = sub { return $ftyp . atom('moov', $mvhd, @_) };
+    my $text = sub { my $s = shift; return atom("\xa9xyz", b16(length $s, 0x15c7), $s) };
+    # coordinates in all formats of ISO 6709
+    put('coordinates.mov', $movie->(atom('udta', (map { $text->($_) } '+27.5916+086.5640+8850/', '-27.5-086.25-10/',
+        '+2735.50+08633.84+8850/', '-2735.5-08633.8/', '+273530.5+0863350.4+8850/', '-273530-0863350/',
+        '-273530.5-0863350.4-5.5/', '+27-086', '+27.+086.', '+12345-1234567', '+27.5+086.5+0/', 'abc', ''))));
+    # times of chapters that are rounded up to a minute or an hour
+    my $chapters = join '', map { b64($$_[0] * 1e4) . s8($$_[1]) } [ 0, 'Start' ], [ 59999.6, 'A minute' ],
+        [ 3599999.9, 'An hour' ], [ 7259999.7, "Two hours and a minute\r" ], [ 36000000, '' ];
+    my $start = "\1" . "\0" x 7;
+    put('chapters.mp4', $movie->(atom('udta', atom('chpl', $start, "\5", $chapters))));
+    put('chapters_short.mp4', $movie->(atom('udta', atom('chpl', $start, "\x09", $chapters, "\0" x 8))));
+    # boxes with 64-bit sizes, and boxes that are too large
+    my %large = (huge => b32(1) . 'mdat' . b32(0x80000000, 0), large => b32(1) . 'mdat' . b32(1, 100) . 'abc',
+        large_free => b32(1) . 'free' . b32(0, 0x80000010) . 'abc', small => b32(1) . 'mdat' . b32(0, 7),
+        cut => b32(1) . 'mdatabc', tiny => b32(7) . 'mdat', to_end => b32(0) . 'mdat' . 'x' x 30,
+        unknown => b32(0x2000009) . "ab\xffd" . 'data', html => '<br />' . "\nText of a page" x 3,
+        bold => '<b>Fatal error</b>' x 3, html_data => atom('mdat', 'abc') . "<br>\n" x 5);
+    put("size_$_.mov", $movie->() . $large{$_}) foreach sort keys %large;
+    put('size_32.mov', $ftyp . b32(0x2000009) . 'moov' . $mvhd);
+    put('size_128.mov', $ftyp . b32(0x8000009) . 'moov' . $mvhd);
+    # keys whose name is the reversed code of another tag
+    my @keys = ("yad\xa9", "TRA\xa9", 'zzz' . "\xa9", 'com.apple.quicktime.artist', "\xa9nam", 'com.example.key');
+    my $n = 0;
+    put('reversed_keys.mov', $movie->(atom('meta', atom('hdlr', "\0" x 8, 'mdta', "\0" x 13), atom('keys',
+        b32(0, scalar @keys), map { atom('mdta', $_) } @keys),
+        atom('ilst', map { b32(26) . b32(++$n) . atom('data', b32(1, 0), "v$n") } @keys))));
+    # text with a language and an encoding
+    my $item = sub { my ($id, $language, $encoding, $s) = @_; return b16(10 + length $s) . b32($id)
+        . b16($language, $encoding) . $s };
+    my @items = ($item->(1, 0x55c4, 1, u16be('A title')), $item->(1, 0x1a29, 1, u16be("Titre \xc3\xa9")),
+        $item->(3, 0, 0, 'binary'), $item->(3, 0, 1, u16be('text')), $item->(11, 0x7fff, 1, u16be('?')),
+        $item->(4, 0, 0, 'Encoder'), $item->(99, 0, 0, 'unknown'), $item->(99, 0, 2, 'x'));
+    my $usmt = "USMT!\xd2\x4f\xce\xbb\x88\x69\x5c\xfa\xc9\xc7\x40";
+    my $list = sub { return $ftyp . atom('uuid', $usmt, atom('MTDT', @_)) };
+    put('metadata.mp4', $list->(b16(8), @items));
+    put('metadata_cut.mp4', $list->(b16(8), $items[0], b16(9), 'x' x 20));
+    put('metadata_end.mp4', $list->(b16(20), @items[0, 1], b16(200), 'x' x 12));
+    # descriptions of samples that are longer than the table
+    put("sample_table_$_.mov", $movie->(atom('trak', atom('mdia', atom('hdlr', "\0\0\0\0mhlrvide", "\0" x 12),
+        atom('minf', atom('stbl', atom('stsd', b32(0, 2), b32(86), 'avc1', "\0" x 6, b16(1), "\0" x 70,
+            b32($_), 'avc1')))))))
+        foreach 4, 8, 9, 200;
+    # samples (at a distance to their real position)
+    my $samples = sub {
+        my ($kind, $format, $data, $shift, $size) = @_;
+        my $table = sub { return atom('stbl', atom('stsd', b32(0, 1), $format), atom('stts', b32(0, 1, 1, 600)),
+            atom('stsc', b32(0, 1, 1, 1, 1)), atom('stsz', b32(0, 0, 1, $size || length $data)),
+            atom('stco', b32(0, 1, $_[0]))) };
+        my $moov = sub { return $movie->(atom('trak', atom('mdia', atom('mdhd', b32(0, 0, 0, 600, 600, 0)),
+            atom('hdlr', "\0\0\0\0mhlr$kind", "\0" x 12), atom('minf', $table->($_[0]))))) };
+        return $moov->(8 + length($moov->(0)) + ($shift || 0)) . atom('mdat', $data);
+    };
+    my $video = sub { return atom(shift, "\0" x 6, b16(1), "\0" x 70, @_) };
+    put('jpeg_samples.cr3', $samples->('vide', $video->('CRAW', atom('JPEG', "\1")), "\xff\xd8\xff\xd9"));
+    put('jpeg_samples_empty.cr3', $samples->('vide', $video->('CRAW', atom('JPEG', '0')), "\xff\xd8\xff\xd9"));
+    # samples that begin before the media data, or end after it
+    foreach ([ 0, 0 ], [ -9, 0 ], [ 9, 0 ], [ 0, 21 ], [ 40, 0 ], [ -400, 0 ]) {
+        my $end = atom('free', 'x' x 30);
+        put("place_$$_[0]_$$_[1].mov", $samples->('vide', $video->('avc1'), 'Data of the image', @$_) . $end);
+        put("sound_$$_[0]_$$_[1].mov", $samples->('soun', atom('mp4a', "\0" x 6, b16(1), "\0" x 20), 'Some sound', @$_)
+            . $end);
+    }
+    # records of the drone Parrot, with and without a name, and those of phones with several lengths
+    my $drone = sub {
+        my ($type, $data) = @_;
+        return $samples->('meta', atom('mett', "\0" x 6, b16(1), "\0application/$type\0"), $data);
+    };
+    my $parrot = 'octet-stream;type=com.parrot.videometadata1';
+    my $numbers = join '', map { b16($_ * 1000) } 1 .. 40;
+    put('drone_60.mp4', $drone->($parrot, b32(1, 2) . substr $numbers, 0, 52));
+    put('drone_59.mp4', $drone->($parrot, "\0" x 59));
+    my $record = sub { my ($type, $n, $len) = @_; return $type . b16($n) . substr $numbers, 0, $len };
+    put('drone_1.mp4', $drone->($parrot, $record->('P1', 14, 56)));
+    put('drone_2.mp4', $drone->($parrot, $record->('P2', 20, 52) . $record->('E1', 6, 24)));
+    put('drone_3.mp4', $drone->($parrot, $record->('P3', 25, 68) . $record->('E2', 4, 16) . $record->('E3', 9, 1)));
+    foreach (qw(accel gyro video-0 custom-event)) {
+        put("phone_$_.mp4", $drone->("arcore-$_", "\x0a\x12" . substr($numbers, 0, 18) . "\x0a\x40abc"));
+        put("phone_all_$_.mp4", $drone->("arcore-$_", "\x0a\0" . substr $numbers, 0, 40));
+    }
+}
+
+sub chunk_files {
+    my $avi = sub { my $s = join '', @_; return 'RIFF' . l32(4 + length $s) . 'AVI ' . $s };
+    my $head = riff_chunk('LIST', 'hdrl' . riff_chunk('avih', l32(40000, 9, 0, 16, 25, 0, 1, 0, 64, 32, 0, 0, 0, 0)));
+    # time codes that are rounded up
+    put("time_$_.avi", $avi->($head, riff_chunk('Tdat', 'junk'), riff_chunk('LIST', 'Tdat' . riff_chunk('rn_O', $_)
+        . riff_chunk('tc_O', '01:02:03:04')), riff_chunk('LIST', 'INFO' . riff_chunk('TCOD', $_ . '0000')
+        . riff_chunk('TCDO', $_ . '0000')))) foreach 59996, 3599999, 7259999, 12340;
+    # movie data with a large size, and something that isn't a chunk in it
+    my $format = riff_chunk('fmt ', l16(1, 2) . l32(44100, 176400) . l16(4, 16));
+    foreach my $len (0x7ffffff0, 0x80000010, 0xfffffff0) {
+        put(sprintf('movie_%x.avi', $len), $avi->($head) . 'LIST' . l32($len) . 'movi' . riff_chunk('01wb', 'abcd')
+            . riff_chunk('00dc', 'x' x 9));
+        put(sprintf('junk_%x.avi', $len), $avi->($head) . 'JUNK' . l32($len) . 'abcd');
+        put(sprintf('sound_%x.wav', $len), 'RIFF' . l32(100) . 'WAVE' . $format . 'data' . l32($len) . 'abcd');
+        put(sprintf('sound_%x.aiff', $len), 'FORM' . b32(100) . 'AIFF' . atom('COMM', '') . 'SSND' . b32($len)
+            . 'abcd');
+    }
+    put('sound.rf64', 'RF64' . l32(0xffffffff) . 'WAVE' . riff_chunk('ds64', l64(5e9, 4e9, 1000) . l32(0)) . $format
+        . 'data' . l32(0xffffffff) . 'abcd');
+    put('empty_chunks.aiff', 'FORM' . b32(2000) . 'AIFF' . ('ABCD' . b32(0)) x 120 . 'NAME' . b32(4) . 'Name');
+    put('empty_chunks.avi', $avi->($head, ('ABCD' . l32(0)) x 120, riff_chunk('LIST', 'INFO'
+        . riff_chunk('INAM', 'x'))));
+    # chunks of WebP images that are damaged
+    my $webp = sub { my $s = join '', @_; return 'RIFF' . l32(4 + length $s) . 'WEBP' . $s };
+    my $picture = riff_chunk('VP8 ', "\x30\1\0\x9d\1\x2a\x40\0\x20\0" . "\0" x 10);
+    my $extended = sub { return riff_chunk('VP8X', pack('V', shift) . "\x3f\0\0\x1f\0\0") };
+    my %image = (null => [ $picture, "\0" x 40 ], empty => [ $picture, 'ABCD' . l32(0), riff_chunk('XMP ', 'x') ],
+        short_header => [ riff_chunk('VP8X', 'abcd'), $picture ], cut_header => [ 'VP8X' . l32(10) . 'abc' ],
+        two_headers => [ $extended->(0), $extended->(4), $picture ], no_header => [ $picture,
+        riff_chunk('EXIF', "II\x2a\0\x08\0\0\0\0\0\0\0\0\0") ], rest => [ $picture, 'abc' ], long => [ $picture,
+        'EXIF' . l32(999) . 'II' ], late_header => [ $picture, $extended->(8) ], odd => [ $extended->(4), $picture,
+        riff_chunk('XMP ', '<x:xmpmeta/>x') ], old_name => [ $extended->(4), $picture, riff_chunk("XMP\0", '<a/>') ]);
+    put("$_.webp", $webp->(@{$image{$_}})) foreach sort keys %image;
+}
+
+sub audio_files {
+    my $sync_safe = sub { my $n = shift; return pack 'C4', map { $n >> $_ & 0x7f } 21, 14, 7, 0 };
+    my $audio = "\xff\xfb\x90\x64" . "\0" x 60;
+    my $id3 = sub {
+        my ($version, $s, $flags) = @_;
+        return 'ID3' . pack('C3', $version, 0, $flags || 0) . $sync_safe->(length $s) . $s . $audio;
+    };
+    my $frame = sub { my ($id, $s, $flags) = @_; return $id . b32(length $s) . b16($flags || 0) . $s };
+    my $safe = sub { my ($id, $s) = @_; return $id . $sync_safe->(length $s) . "\0\0" . $s };
+    # lyrics whose times are rounded up
+    my $lyrics = "\0eng\2\1desc\0" . join '', map { $$_[1] . "\0" . b32($$_[0]) } [ 7199996, 'one' ],
+        [ 3599999, 'two' ], [ 59996, 'three' ], [ 4294967295, 'four' ];
+    put('lyrics.mp3', $id3->(3, $frame->('SYLT', $lyrics)));
+    # version 2.4 has a size with 7 bits in each byte, but iTunes has written a normal number
+    my $long = "\0" . 'x' x 299;
+    put('frame_at_end.mp3', $id3->(4, $safe->('TIT2', $long)));
+    put('frame_then_junk.mp3', $id3->(4, $safe->('TIT2', $long) . '????' . 'y' x 200));
+    put('frame_itunes.mp3', $id3->(4, $frame->('TIT2', $long) . $frame->('TPE1', "\0Artist") . "\0" x 20));
+    put('frame_too_long.mp3', $id3->(4, $safe->('TIT2', $long) . 'abc'));
+    # frames that aren't known, with all flags
+    put("unknown_$_.mp3", $id3->($_, join('', map { $frame->('ZZZ' . chr(65 + $_), "\1\0\0\0\5" . 'abcde', 1 << $_) }
+        0 .. 7) . join('', map { $frame->('ZZ??', 'abcd', $_) } 0, 0x20, 0x43, 0) . $frame->("T\1I2", "\0x")
+        . $frame->('TIT2', "\0Title"))) foreach 2 .. 5;
+    put("sorted_$_.mp3", $id3->($_, $frame->('XDOR', "\0002020") . $frame->('XSOA', "\0Album")
+        . join '', map { $frame->('POPM', $_) } "a\@b\0", 'a@b', "a\@b\0\xff\0\1\2")) foreach 3, 4;
+    put('objects.mp3', $id3->(3, join '', map { $frame->('GEOB', $_) } "\0application/x-c2pa-manifest-store\0"
+        . "name\0text\0" . atom('jumb', atom('jumd', 'c2pa' . "\0" x 12 . "\3c2pa\0")), "\0image/x\0a\0b\0data",
+        "\1image/x\0\xff\xfea\0\0\0\xff\xfeb\0\0\0data", "\0a", 'abc', "\0" x 4));
+    # older lyrics
+    put('lyrics3_v1.mp3', $audio . 'LYRICSBEGIN' . "[00:02]Line one\r\n[00:12]Line \xe9 ..." . 'LYRICSEND');
+    put('lyrics3_v1_tag.mp3', $audio . 'junkLYRICSBEGIN' . "[00:02]Line one\r\n......" . 'LYRICSEND' . 'TAG'
+        . zeros('Title', 125));
+    put('lyrics3_v2.mp3', $audio . 'LYRICSBEGININD0000211LYR00003abcXYZ00002de' . '000042LYRICS200');
+    # APE files
+    my $item = sub { my ($key, $s) = @_; return l32(length $s, 0) . "$key\0$s" };
+    my $tags = $item->('Artist', 'Name') . $item->('Year', '2020') . $item->('Other key', 'x');
+    my $ape = sub { my ($size, $n) = @_; return 'APETAGEX' . l32(2000, $size, $n, 0) . "\0" x 8 };
+    put('starts_with_tag.ape', $ape->(32 + length $tags, 3) . $tags . 'audio');
+    put('starts_with_large_tag.ape', $ape->(9999, 3) . $tags);
+    put('starts_with_negative_tag.ape', $ape->(3, 3) . $tags);
+    put('ends_with_large_tag.ape', 'MAC ' . l16(3990, 0) . l32(52, 24) . "\0" x 60 . $tags . $ape->(99999, 3));
+    put("version_$_.mpc", 'MP+' . pack('C', $_) . "\1" x 60 . $tags . $ape->(32 + length $tags, 3)) foreach 7, 8, 0x17;
+    # pages of an Ogg file: some are missing, or the last one ends before the data is complete
+    my $page = sub {
+        my ($flag, $stream, $n, $s) = @_;
+        my @len = ((255) x int(length($s) / 255), length($s) % 255);
+        return 'OggS' . pack('CC', 0, $flag) . l32(0, 0, $stream, $n, 0) . pack('C*', scalar @len, @len) . $s;
+    };
+    my $comments = "\3vorbis" . l32(4) . 'Name' . l32(2) . l32(7) . 'TITLE=x' . l32(400) . 'COMMENT=' . 'y' x 392;
+    my $info = "\1vorbis" . l32(0) . "\2" . l32(44100, 0, 128000, 0) . "\xb8\1";
+    put('all_pages.ogg', $page->(2, 1, 0, $info) . $page->(0, 1, 1, substr $comments, 0, 255)
+        . $page->(1, 1, 2, substr $comments, 255) . $page->(4, 1, 3, 'audio'));
+    put('missing_page.ogg', $page->(2, 1, 0, $info) . $page->(0, 1, 1, substr $comments, 0, 255)
+        . $page->(1, 1, 5, substr $comments, 255) . $page->(4, 1, 6, 'audio'));
+    put('last_page.ogg', $page->(2, 1, 0, $info) . $page->(4, 1, 1, $comments));
+    put('two_streams.ogg', $page->(2, 1, 0, $info) . $page->(2, 2, 0, 'OpusHead' . "\1\2" . l16(312) . l32(48000)
+        . "\0\0\0") . $page->(4, 2, 1, 'OpusTags' . l32(4) . 'Name' . l32(1) . l32(7) . 'TITLE=z')
+        . $page->(4, 1, 1, $comments));
+    # DSF file whose tags are at the end
+    my $tag = substr $id3->(3, $frame->('TIT2', "\0Title")), 0, 26;
+    foreach my $size (118, 117, 119, 92) {
+        put("tags_$size.dsf", 'DSD ' . l64(28, $size, 92) . 'fmt ' . l64(52) . l32(1, 0, 2, 2, 2822400, 1) . l64(1000)
+            . l32(4096, 0) . 'data' . l64(12) . $tag);
+    }
+    # Audible: table of contents, dictionary and number of chapters
+    my $dictionary = b32(3) . join '', map { "\0" . b32(length $$_[0], length $$_[1]) . $$_[0] . $$_[1] }
+        [ 'title', 'A book' ], [ 'HeaderSeed', '123' ], [ 'NEWKEY', 'x' ];
+    foreach my $chapters (4, 3) {
+        my @parts = ([ 2, $dictionary ], [ 6, b32(12, 3) ], [ 3, 'abc' ]);
+        my ($toc, $data) = ('', '');
+        foreach (@parts) {
+            my $len = $$_[0] == 6 ? $chapters : length $$_[1];
+            $toc .= b32($$_[0], 16 + 36 + length $data, $len);
+            $data .= $$_[1];
+        }
+        put("chapters_$chapters.aa", b32(52 + length $data) . "\x57\x90\x75\x36" . b32(3, 0) . $toc . $data);
+    }
+    my $entry = sub { my ($id, $s) = @_; return "\x80" . s16($id) . b16(1) . b32(length $s) . $s };
+    my @entries = ($entry->('author', 'Name'), $entry->('NEW_TAG', "caf\xc3\xa9"), $entry->('newTag', 'x'),
+        $entry->('provider', 'y'));
+    my $book = sub { return atom('ftyp', "M4A \0\0\0\0M4A ") . atom('moov', atom('udta', @_)) };
+    put('tags.m4b', $book->(atom('meta', b32(scalar @entries), @entries), atom('tags', atom('meta',
+        b32(scalar @entries), @entries), atom('cvrx', "\0" x 8, s16('image/jpeg'), b16(1), b32(4), "\xff\xd8\xff\xe0"),
+        atom('cvrx', "\0" x 8, s16('image/png'), b16(1), b32(400), 'abc'), atom('nav ', 'abcd'))));
+}
+
+sub image_files {
+    my $start = "\0\0\0\x0cjP  \r\n\x87\n" . atom('ftyp', "jp2 \0\0\0\0jp2 ");
+    my $size = atom('ihdr', b32(16, 32) . b16(3) . "\7\7\0\0");
+    my $color = atom('colr', "\1\0\0", b32(16));
+    my $header = atom('jp2h', $size, $color);
+    my $stream = "\xff\x4f\xff\x51" . b16(41, 0) . b32(32, 16, 0, 0, 32, 16, 0, 0) . b16(1) . "\7\1\1" . "\xff\x64"
+        . b16(6) . "\0\1ab" . "\xff\x93" . "\0" x 9 . "\xff\xd9";
+    my $image = atom('jp2c', $stream);
+    my $exif = "MM\0\x2a" . b32(8) . b16(1, 0x10f, 2) . b32(4) . "Abc\0" . b32(0);
+    my $xmp = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        . '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" dc:format="a/b"/></rdf:RDF></x:xmpmeta>';
+    # the image without a size at the end, and boxes that no program knows
+    put('last_box.jp2', $start . $header . b32(0) . 'jp2c' . $stream);
+    put('last_unknown.jp2', $start . $header . $image . b32(0) . 'abcd' . 'data');
+    put('last_xml.jp2', $start . $header . $image . b32(0) . 'xml ' . $xmp);
+    put('unknown_boxes.jp2', $start . atom('jp2h', $size, atom('abcd', 'x'), $color) . atom('abcd', 'data') . $image);
+    # colors that come too early, more than once, or outside of the header
+    put('color_first.jp2', $start . atom('jp2h', $color, $size, $color) . $image);
+    put('color_last.jp2', $start . atom('jp2h', $size, $color, $color, atom('res ', '')) . $image);
+    put('color_outside.jp2', $start . $header . $color . $image);
+    put('color_missing.jp2', $start . atom('jp2h', $size) . $image);
+    # sizes that are wrong, or have 64 bits
+    put('box_too_long.jp2', $start . atom('jp2h', $size, b32(200) . 'colr' . "\1\0\0") . $image);
+    put('box_too_short.jp2', $start . atom('jp2h', $size, b32(7) . 'colr' . "\1\0\0") . $image);
+    put('box_to_end.jp2', $start . atom('jp2h', $size, b32(0) . 'colr' . "\1\0\0" . b32(17)) . $image);
+    put('size_64.jp2', $start . $header . b32(1) . 'xml ' . b64(16 + length $xmp) . $xmp . b32(1) . 'jp2c'
+        . b64(16 + length $stream) . $stream);
+    put('size_64_large.jp2', $start . $header . b32(1) . 'jp2c' . b32(1, 100) . $stream);
+    put('size_64_cut.jp2', $start . $header . b32(1) . 'jp2c' . "\0\0");
+    put('size_64_inside.jp2', $start . atom('jp2h', $size, b32(1) . 'colr' . b64(23) . "\1\0\0" . b32(17)) . $image);
+    put('fragments.jpx', $start . $header . atom('ftbl', atom('flst', b16(1) . b64(100) . b32(20) . b16(0))) . $image);
+    # metadata that ExifTool reads but doesn't change
+    my @id = ("\5\x37\xcd\xab\x9d\x0c\x44\x31\xa7\x2a\xfa\x56\x1f\x2a\x11\x3e", 'JpgTiffExif->JP2' . "Exif\0\0",
+        'JpgTiffExif->JP2', "\xb1\x4b\xf8\xbd\x08\x3d\x4b\x43\xa5\xae\x8c\xd7\xd5\xa6\xce\x03");
+    put("exif_$_.jp2", $start . $header . atom('uuid', $id[$_], $exif) . $image) foreach 0 .. $#id;
+    put('stream.j2c', $stream);
+    put('several_xml.jp2', $start . $header . atom('xml ', $xmp) . atom('xml ', '<a>b</a>') . $image);
+    my $content = sub { my ($id, $label, @boxes) = @_; return atom('jumb', atom('jumd', $id
+        . "\0\x11\0\x10\x80\0\0\xaa\0\x38\x9b\x71\3$label\0"), @boxes) };
+    my $claim = $content->('c2pa', 'c2pa', $content->('json', 'text', atom('json', '{"a":[1,2]}')),
+        $content->('cbor', 'binary', atom('cbor', "\xa1\x61b\x18\x64")), $content->("\x40\xcb\x0c\x32", 'thumbnail',
+        atom('bfdb', "\0image/jpeg\0"), atom('bidb', "\xff\xd8\xff\xd9")));
+    put('content.jp2', $start . $header . $claim . $image);
+    # JPEG XL with all forms of metadata, and with the parts of an image
+    my $xl = "\0\0\0\x0cJXL \r\n\x87\n" . atom('ftyp', "jxl \0\0\0\0jxl ");
+    my $picture = atom('jxlc', "\xff\x0a\x7f\0" . "\0" x 8);
+    put('plain.jxl', "\xff\x0a\x7f\0" . "\0" x 8);
+    put('boxes.jxl', $xl . $picture . atom('Exif', b32(0), $exif) . atom('xml ', $xmp));
+    put('packed.jxl', $xl . atom('brob', 'Exif', brotli(b32(0) . $exif)) . atom('brob', 'xml ', brotli($xmp))
+        . $picture);
+    put('packed_case.jxl', $xl . atom('brob', 'exif', brotli(b32(0) . $exif)) . atom('brob', 'XML ', brotli($xmp))
+        . $picture . atom('brob', 'JUMB', brotli($claim)) . atom('brob', 'abcd', brotli('x')));
+    put('packed_damaged.jxl', $xl . atom('brob', 'Exif', "\xff" x 9) . atom('brob', 'xml ') . $picture);
+    put('parts.jxl', $xl . atom('jxlp', b32(0), "\xff\x0a\x7f\0\0\0") . atom('Exif', b32(0), $exif)
+        . atom('jxlp', b32(0x80000001), 'more') . atom('jxli', 'index'));
+    put('last.jxl', $xl . atom('Exif', b32(0), $exif) . b32(0) . 'jxlc' . "\xff\x0a\x7f\0" . "\0" x 8);
+}
+
+# Brotli stream with data that isn't compressed
+sub brotli {
+    my $data = shift;
+    my @bits = (1, 1, 0, 1, 0, 0, 0, (map { length($data) - 1 >> $_ & 1 } 0 .. 15), 1);
+    return pack('b*', join '', @bits) . $data . "\3";
 }
 
 # --------------------------------------------------------------------------------------------
