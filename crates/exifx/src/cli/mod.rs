@@ -90,6 +90,7 @@ pub fn run(args: Vec<PStr>) -> i32 {
     let argv = symtab::glob(b"main::ARGV").array();
     argv.borrow_mut().extend(app.args.iter().cloned().map(Sv::Str));
     config::load(&mut ExifTool::without_tables(), config_files);
+    crate::perl::modules::load("File::Glob"); // (needed by the rest of the program in Perl)
     app.args = argv.take().iter().map(Sv::to_pstr).collect();
     #[cfg(windows)]
     arg_charset::recode(&mut app.args);

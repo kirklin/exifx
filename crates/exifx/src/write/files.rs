@@ -397,7 +397,7 @@ impl ExifTool {
             return true; // (nothing to do)
         };
         // (this may fail on the first try if futimes is not implemented)
-        let success = f.set_times(file_times(atime, mtime, None)).is_ok()
+        let success = futimes(f, a, m)
             || name.is_some_and(|name| utime(&self.encode_file_name(&name), a, m));
         if !success && !no_warn {
             self.warn("Error setting file time");
@@ -424,10 +424,10 @@ impl ExifTool {
     /// warning if it isn't a file.
     ///
     /// @perl Image::ExifTool::SetFileTime
-    pub fn set_stdout_time(&mut self, atime: f64, mtime: f64) {
-        let times = file_times(Some(atime), Some(mtime), None);
-        if !standard_output().is_ok_and(|f| f.set_times(times).is_ok()) {
-            self.warn("Error setting file time");
+    pub fn set_stdout_time(&mut self, atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) -> bool {
+        match standard_output() {
+            Ok(f) => self.set_file_time(&f, atime, mtime, ctime, false),
+            Err(_) => self.warn("Error setting file time"),
         }
     }
 
@@ -612,12 +612,32 @@ fn file_times(atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) -> Fil
     times
 }
 
+#[cfg(unix)]
+fn time_values(atime: f64, mtime: f64) -> [libc::timeval; 2] {
+    [atime, mtime].map(|t| libc::timeval { tv_sec: t as libc::time_t, tv_usec: 0 })
+}
+
+/// `utime($atime, $mtime, $handle)`: set the times of an open file. (`File::set_times` doesn't fail on macOS if it is
+/// a pipe.)
+#[cfg(unix)]
+fn futimes(file: &std::fs::File, atime: f64, mtime: f64) -> bool {
+    use std::os::fd::AsRawFd;
+    let times = time_values(atime, mtime);
+    // SAFETY: the file is open, and there are two times
+    unsafe { libc::futimes(file.as_raw_fd(), times.as_ptr()) == 0 }
+}
+
+#[cfg(not(unix))]
+fn futimes(file: &std::fs::File, atime: f64, mtime: f64) -> bool {
+    file.set_times(file_times(Some(atime), Some(mtime), None)).is_ok()
+}
+
 /// `utime($atime, $mtime, $file)`: set the times of a file that can't be opened.
 #[cfg(unix)]
 fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return false };
-    let times = [atime, mtime].map(|t| libc::timeval { tv_sec: t as libc::time_t, tv_usec: 0 });
+    let times = time_values(atime, mtime);
     // SAFETY: the name is a valid C string, and there are two times
     unsafe { libc::utimes(name.as_ptr(), times.as_ptr()) == 0 }
 }

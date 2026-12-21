@@ -91,7 +91,8 @@ rm -r d
 ### random-m2ts
 perl $TOOLS/random.pl d m2ts 25
 exiftool -a -G1 -s -ee3 -U --system:all d/*
-exiftool -v3 d/* | grep -av 'File.*Date ='
+# (the order of two warnings is random)
+exiftool -v3 d/* | grep -av 'File.*Date =' > d.txt; grep -av ' Warning = ' d.txt; grep -a ' Warning = ' d.txt | sort; rm d.txt
 rm -r d
 
 ### random-m4p

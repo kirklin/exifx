@@ -295,6 +295,7 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::ParseArguments
     pub fn parse_tag_args<T: AsRef<[u8]>>(&mut self, tags: &[T]) {
+        crate::perl::modules::load("Scalar::Util"); // (by the module overload)
         self.requested_tags.clear();
         if !self.flag("ReqTagAlreadySet") {
             self.req_tag_lookup.clear();

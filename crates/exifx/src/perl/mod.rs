@@ -12,6 +12,7 @@ pub mod brotli;
 pub mod bunzip2;
 mod dumper;
 pub mod eval;
+pub(crate) mod file_names;
 pub(crate) mod glob;
 mod interp;
 pub(crate) mod io;
@@ -65,6 +66,18 @@ thread_local! {
 pub fn die(msg: PStr) -> Sv {
     DIED.set(Some(msg));
     Sv::Undef
+}
+
+/// `quotemeta($text)`: put a backslash before each character that may have a meaning in a regular expression.
+pub fn quotemeta(text: &[u8]) -> PStr {
+    let mut out = Vec::with_capacity(text.len() + 8);
+    for &c in text {
+        if !(c.is_ascii_alphanumeric() || c == b'_') {
+            out.push(b'\\');
+        }
+        out.push(c);
+    }
+    out.into()
 }
 
 /// The error for a value that is used as a reference with "use strict", but isn't one. `what` is

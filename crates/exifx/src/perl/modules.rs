@@ -44,11 +44,17 @@ static MODULES: &[Module] = &[
     module("Scalar::Util", "", "blessed reftype refaddr looks_like_number dualvar weaken unweaken isweak readonly openhandle"),
     module("Time::Local", "timegm timelocal", "timegm_nocheck timelocal_nocheck timegm_modern timelocal_modern timegm_posix timelocal_posix"),
     module("Time::HiRes", "", "time sleep usleep gettimeofday tv_interval"),
-    module("File::Basename", "basename dirname fileparse", ""),
+    module("File::Basename", "fileparse fileparse_set_fstype basename dirname", ""),
     module("File::Glob", "", "bsd_glob"),
     module("File::RandomAccess", "", ""),
     module("File::Spec", "", ""),
-    module("File::Spec::Functions", "canonpath curdir rootdir updir no_upwards file_name_is_absolute path catdir catfile", "devnull tmpdir splitpath splitdir catpath abs2rel rel2abs"),
+    module("File::Spec::Unix", "", ""),
+    module("File::Spec::Win32", "", ""),
+    module(
+        "File::Spec::Functions",
+        "canonpath catdir catfile curdir rootdir updir no_upwards file_name_is_absolute path",
+        "devnull tmpdir splitpath splitdir catpath abs2rel rel2abs case_tolerant",
+    ),
     module("Cwd", "cwd getcwd", "abs_path realpath"),
     module("Encode", "encode decode encode_utf8 decode_utf8 is_utf8 from_to find_encoding", "_utf8_on _utf8_off"),
     module("MIME::Base64", "encode_base64 decode_base64", ""),
@@ -111,8 +117,8 @@ thread_local! {
     static LOADED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Modules that ExifTool always loads before it evaluates expressions.
-const ALWAYS_LOADED: [&str; 5] = ["Exporter", "File::Basename", "File::RandomAccess", "List::Util", "Scalar::Util"];
+/// Modules that ExifTool always loads.
+const ALWAYS_LOADED: [&str; 2] = ["Exporter", "File::RandomAccess"];
 
 /// `require Module`: from now on, code can use the functions of this module of Perl's library.
 /// ExifTool loads some of them when it needs them.
@@ -128,8 +134,13 @@ pub fn load(name: &'static str) {
     let others: &[&str] = match name {
         "POSIX" => &["Carp", "Fcntl"],
         "Encode" => &["Carp", "Fcntl", "Storable"],
+        "Scalar::Util" => &["List::Util"],
         "Time::Local" | "Data::Dumper" => &["Carp"],
         "Digest::SHA" => &["Fcntl"],
+        "File::Spec" => &["Cwd", if symtab::is_windows() { "File::Spec::Win32" } else { "File::Spec::Unix" }],
+        "File::Spec::Unix" => &["Cwd"],
+        "File::Spec::Win32" => &["Cwd", "File::Spec::Unix"],
+        "File::Spec::Functions" => &["File::Spec", "File::Spec::Unix"],
         "FileHandle" => &["IO::File"],
         "IO::File" => &["Carp", "Fcntl", "IO::Handle", "Symbol"],
         _ => &[],
@@ -501,33 +512,7 @@ library! {
         Sv::Num(end - seconds(arg(a, 0)))
     };
 
-    "File::Basename::basename" Val |_, a| basename(a);
-    "File::Basename::dirname" Val |_, a| dirname(&text(a, 0)).into();
-    "File::Basename::fileparse" List |_, a| file_parse(a);
     "File::Glob::bsd_glob" List |_, a| glob::bsd_glob(&text(a, 0)).into_iter().map(Sv::Str).collect();
-    "File::Spec::catfile" Val |_, a| join_path(&a[1.min(a.len())..]);
-    "File::Spec::catdir" Val |_, a| join_path(&a[1.min(a.len())..]);
-    "File::Spec::canonpath" Val |_, a| canonical(&text(a, 1)).into();
-    "File::Spec::curdir" Val constant!(".");
-    "File::Spec::updir" Val constant!("..");
-    "File::Spec::rootdir" Val constant!("/");
-    "File::Spec::devnull" Val constant!(if cfg!(windows) { "nul" } else { "/dev/null" });
-    "File::Spec::tmpdir" Val |_, _| crate::engine::files::path_bytes(&std::env::temp_dir()).into();
-    "File::Spec::file_name_is_absolute" Val |_, a| Sv::bool(is_absolute(&text(a, 1)));
-    "File::Spec::rel2abs" Val |_, a| absolute(&text(a, 1), a.get(2));
-    "File::Spec::splitdir" List |_, a| text(a, 1).split(|&c| c == b'/').map(Sv::from).collect();
-    "File::Spec::splitpath" List |_, a| split_path(&text(a, 1));
-    "File::Spec::Functions::catfile" Val |_, a| join_path(a);
-    "File::Spec::Functions::catdir" Val |_, a| join_path(a);
-    "File::Spec::Functions::canonpath" Val |_, a| canonical(&text(a, 0)).into();
-    "File::Spec::Functions::curdir" Val constant!(".");
-    "File::Spec::Functions::updir" Val constant!("..");
-    "File::Spec::Functions::rootdir" Val constant!("/");
-    "File::Spec::Functions::tmpdir" Val |_, _| crate::engine::files::path_bytes(&std::env::temp_dir()).into();
-    "File::Spec::Functions::file_name_is_absolute" Val |_, a| Sv::bool(is_absolute(&text(a, 0)));
-    "File::Spec::Functions::rel2abs" Val |_, a| absolute(&text(a, 0), a.get(1));
-    "File::Spec::Functions::splitdir" List |_, a| text(a, 0).split(|&c| c == b'/').map(Sv::from).collect();
-    "File::Spec::Functions::splitpath" List |_, a| split_path(&text(a, 0));
 
     "Cwd::cwd" Val |_, _| cwd();
     "Cwd::getcwd" Val |_, _| cwd();
@@ -803,109 +788,8 @@ fn slice(a: &[Sv], head: bool) -> Vec<Sv> {
 
 // ---- file names
 
-fn is_absolute(s: &[u8]) -> bool {
-    s.starts_with(b"/") || cfg!(windows) && (s.starts_with(b"\\") || s.get(1) == Some(&b':'))
-}
-
-fn strip_slashes(s: &[u8]) -> &[u8] {
-    let n = s.iter().rposition(|&c| c != b'/').map_or(0, |i| i + 1);
-    if n == 0 && !s.is_empty() { &s[..1] } else { &s[..n] }
-}
-
-fn dirname(s: &[u8]) -> PStr {
-    let s = strip_slashes(s);
-    match s.iter().rposition(|&c| c == b'/') {
-        Some(0) => "/".into(),
-        Some(i) => strip_slashes(&s[..i]).into(),
-        None => ".".into(),
-    }
-}
-
-/// `basename($path, @suffixes)`: suffixes are taken literally.
-fn basename(a: &[Sv]) -> Sv {
-    let path = text(a, 0);
-    let s = strip_slashes(&path);
-    let name = s.iter().rposition(|&c| c == b'/').filter(|_| s.len() > 1).map_or(s, |i| &s[i + 1..]);
-    for suffix in a.iter().skip(1).map(Sv::to_pstr) {
-        if let Some(n) = name.strip_suffix(&suffix[..]).filter(|n| !n.is_empty()) {
-            return n.into();
-        }
-    }
-    name.into()
-}
-
-/// `fileparse($path, @suffixes)`: name, directory and suffix. Suffixes are regular expressions.
-fn file_parse(a: &[Sv]) -> Vec<Sv> {
-    let path = text(a, 0);
-    let i = path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-    let dir: PStr = if i == 0 { "./".into() } else { path.slice(..i) };
-    let mut name = path.slice(i..);
-    let mut tail = Vec::new();
-    for suffix in &a[1.min(a.len())..] {
-        let src = match suffix {
-            Sv::Regex(r) => r.to_pstr(),
-            v => v.to_pstr(),
-        };
-        let re = [b"(?:", &src[..], b")$"].concat();
-        if let Ok(r) = super::regex::Regex::cached(&re, "s") {
-            if let Some(start) = r.captures(&name).map(|c| c.start()) {
-                tail = [&name[start..], &tail[..]].concat();
-                name = name.slice(..start);
-            }
-        }
-    }
-    if a.len() > 1 { vec![name.into(), dir.into(), tail.into()] } else { vec![name.into(), dir.into(), Sv::str("")] }
-}
-
-/// Remove what has no effect from a path.
-fn canonical(path: &[u8]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    if path.starts_with(b"/") {
-        out.push(b'/');
-    }
-    let mut parts = path.split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".").peekable();
-    if out == b"/" {
-        while parts.next_if(|p| *p == b"..").is_some() {}
-    }
-    for (i, p) in parts.enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(p);
-    }
-    if out.is_empty() && !path.is_empty() {
-        out.push(b'.');
-    }
-    out
-}
-
-fn join_path(a: &[Sv]) -> Sv {
-    if a.is_empty() {
-        return Sv::str("");
-    }
-    // (an empty first part stands for the root)
-    let joined = Sv::join("/", a);
-    canonical(&joined).into()
-}
-
-fn split_path(path: &[u8]) -> Vec<Sv> {
-    let i = path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-    vec![Sv::str(""), path[..i].into(), path[i..].into()]
-}
-
 fn cwd() -> Sv {
-    match std::env::current_dir() {
-        Ok(p) => crate::engine::files::path_bytes(&p).into(),
-        Err(_) => Sv::Undef,
-    }
-}
-
-fn absolute(path: &PStr, base: Option<&Sv>) -> Sv {
-    if is_absolute(path) {
-        return canonical(path).into();
-    }
-    let base = base.cloned().and_then(Sv::defined).unwrap_or_else(cwd).to_pstr();
-    canonical(&[&base[..], b"/", path].concat()).into()
+    super::file_names::current_directory().map_or(Sv::Undef, Sv::Str)
 }
 
 fn real_path(a: &[Sv]) -> Sv {
@@ -1147,9 +1031,6 @@ mod tests {
         assert_eq!(run("List::Util::max", &[Sv::Int(3), s("10"), Sv::Num(2.5)]), "10");
         assert_eq!(run("List::Util::sum", &[]), "");
         assert_eq!(run("List::Util::uniq", &[s("a"), s("b"), s("a")]), "a|b");
-        assert_eq!(run("File::Basename::basename", &[s("/a/b.txt/"), s(".txt")]), "b");
-        assert_eq!(run("File::Basename::dirname", &[s("a/b/")]), "a");
-        assert_eq!(run("File::Spec::catfile", &[s("File::Spec"), s("a/"), s("./b"), s("c")]), "a/b/c");
         assert_eq!(run("MIME::Base64::encode_base64", &[s("hello"), s("")]), "aGVsbG8=");
         assert_eq!(run("MIME::Base64::decode_base64", &[s("aGVs\nbG8=")]), "hello");
         assert_eq!(run("Digest::MD5::md5_hex", &[s("a")]), "0cc175b9c0f1b6a831c399e269772661");

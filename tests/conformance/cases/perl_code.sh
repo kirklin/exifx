@@ -75,3 +75,7 @@ for c in *.config; do echo "== $c"; exiftool -config $c -ver; done
 export SNIPPETS=$TOOLS/snippets/glob.txt
 mkdir dir sub; for f in dir/a.txt a.exe Canon.jpg Nikon.jpg b.txt x.txt 'a b' .hidden Aa ab 'x[1]' _u '~x' é; do echo > "$f"; done
 HOME=/home/me exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### file_names
+export SNIPPETS=$TOOLS/snippets/file_names.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?

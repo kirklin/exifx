@@ -251,7 +251,13 @@ fn rewrite_directory(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<(
             .filter(|(_, info)| info.get("Permanent").defined().is_some_and(|p| !p.truthy()))
             .filter_map(|(id, _)| id.as_int())
             .collect();
-        ids.sort_unstable();
+        // The order is random in ExifTool. A tag that comes first here is deleted without looking at its old value, so
+        // those that are only deleted if they have a certain value come last: then the old one was already copied.
+        ids.sort_unstable_by_key(|id| {
+            let nv = new_tags.get(&TagId::Int(*id)).and_then(|info| et.get_new_value_hash(info, None));
+            let is_conditional = nv.is_some_and(|nv| nv.has_del_value() && et.get_new_value(&nv).is_none());
+            if is_conditional { (true, -id) } else { (false, *id) }
+        });
         to_add.extend(ids);
     }
     let mut w = Writer {

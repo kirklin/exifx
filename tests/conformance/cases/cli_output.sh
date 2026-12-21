@@ -284,6 +284,15 @@ exiftool -csv -h -exif:all d
 exiftool -csv -h -G1 -make -model -foo -f d
 exiftool -h -csv -make -aperture d/b.jpg
 
+### output-csv-in-other-formats
+cp $IMAGES/Canon.jpg $IMAGES/Nikon.jpg $IMAGES/PNG.png .
+for o in -X -j "-j -g" "-X -G" -php "-h -g" "-j -D" "-X -l"; do
+  for t in "-ISO -Make -Model" "-time:all" "-Make -ISO -Artist -all:Make"; do
+    echo "== $o $t"; exiftool -csv $o $t --File:all Canon.jpg Nikon.jpg PNG.png; echo $?
+  done
+done
+exiftool -csv -X -Make -ISO -o x.csv Canon.jpg; ls
+
 ### output-verbose-exif-block
 exiftool -exif -v $IMAGES/Nikon.jpg | grep 'EXIF ='
 exiftool -exif -v3 $IMAGES/Canon.jpg | grep -A 3 'EXIF ='

@@ -10,7 +10,7 @@ use super::charset::TextOrder;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
-use crate::perl::{objects, symtab, warn, PStr};
+use crate::perl::{file_names, objects, symtab, warn, PStr};
 use crate::pcat;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
@@ -356,52 +356,9 @@ pub fn errno_text(e: &io::Error) -> String {
 ///
 /// @perl Image::ExifTool::SplitFileName
 pub fn split_file_name(file: &PStr) -> (PStr, PStr) {
+    crate::perl::modules::load("File::Basename");
     let dos = symtab::is_windows();
-    (dir_name(file, dos).into(), base_name(file, dos).into())
-}
-
-/// Is this a path separator? With `dos`, the rules of Windows are used.
-fn is_sep(b: u8, dos: bool) -> bool {
-    b == b'/' || (dos && b == b'\\')
-}
-
-/// `File::Basename::fileparse($path)`: directory with trailing separator, and name.
-fn file_parse(path: &[u8], dos: bool) -> (Vec<u8>, &[u8]) {
-    let end = path.iter().rposition(|&b| is_sep(b, dos) || (dos && b == b':')).map_or(0, |i| i + 1);
-    let mut dir = path[..end].to_vec();
-    if dos && !dir.last().is_some_and(|&b| is_sep(b, true)) {
-        dir.extend_from_slice(b".\\");
-    } else if dir.is_empty() {
-        dir.extend_from_slice(b"./");
-    }
-    (dir, &path[end..])
-}
-
-/// Remove trailing separators unless there is nothing else (or only a drive).
-fn strip_trailing_sep(path: &[u8], dos: bool) -> &[u8] {
-    let n = path.iter().rposition(|&b| !is_sep(b, dos)).map_or(0, |i| i + 1);
-    match path.get(n) {
-        // keep the first separator
-        Some(_) if n == 0 || (dos && path[n - 1] == b':') => &path[..n + 1],
-        _ => &path[..n],
-    }
-}
-
-/// `File::Basename::basename($path)`
-fn base_name(path: &[u8], dos: bool) -> Vec<u8> {
-    let (dir, name) = file_parse(strip_trailing_sep(path, dos), dos);
-    if name.is_empty() { dir } else { name.to_vec() }
-}
-
-/// `File::Basename::dirname($path)`
-fn dir_name(path: &[u8], dos: bool) -> Vec<u8> {
-    let (dir, name) = file_parse(path, dos);
-    let dir = strip_trailing_sep(&dir, dos);
-    if !name.is_empty() {
-        return dir.to_vec();
-    }
-    let (dir, _) = file_parse(dir, dos);
-    strip_trailing_sep(&dir, dos).to_vec()
+    (file_names::dirname(file, dos), file_names::basename(file, dos))
 }
 
 /// Seconds since 1970.
@@ -537,9 +494,9 @@ fn standard_stream(mode: Mode) -> io::Result<File> {
         }};
     }
     Ok(match mode {
-        Mode::Read => dup!(io::stdin()),
+        // (Perl uses the standard input to update "-", too)
+        Mode::Read | Mode::Update => dup!(io::stdin()),
         Mode::Write | Mode::Append => dup!(io::stdout()),
-        Mode::Update => return Err(io::ErrorKind::NotFound.into()),
     })
 }
 
@@ -786,36 +743,6 @@ mod tests {
             assert_eq!(long_path(full.as_str().into()), expected);
         }
         assert_eq!(windows_long_path(br"\\?\C:/a\b"), r"\\?\C:\a\b");
-    }
-
-    #[test]
-    fn split_names() {
-        // path, dirname, basename; then the same for Windows
-        for (path, dir, name, dos_dir, dos_name) in [
-            ("", ".", "./", ".", ".\\"),
-            ("/", "/", "/", "/", "/"),
-            ("//", "/", "/", "/", "/"),
-            ("a", ".", "a", ".", "a"),
-            ("a//", ".", "a", ".", "a"),
-            ("/a", "/", "a", "/", "a"),
-            ("a//b//", "a", "b", "a", "b"),
-            ("./a", ".", "a", ".", "a"),
-            ("../", ".", "..", ".", ".."),
-            ("a/b/c.d", "a/b", "c.d", "a/b", "c.d"),
-            ("C:", ".", "C:", "C:.", "C:.\\"),
-            ("C:a", ".", "C:a", "C:.", "a"),
-            ("C:\\", ".", "C:\\", "C:\\", "C:\\"),
-            ("C:\\a", ".", "C:\\a", "C:\\", "a"),
-            ("C:\\a\\b.c", ".", "C:\\a\\b.c", "C:\\a", "b.c"),
-            ("C:/a/b", "C:/a", "b", "C:/a", "b"),
-            ("\\\\srv\\share\\x", ".", "\\\\srv\\share\\x", "\\\\srv\\share", "x"),
-            ("a/b\\", "a", "b\\", "a", "b"),
-            ("a\n/b\n", "a\n", "b\n", "a\n", "b\n"),
-        ] {
-            let split = |dos| (PStr::from(dir_name(path.as_bytes(), dos)), PStr::from(base_name(path.as_bytes(), dos)));
-            assert_eq!(split(false), (dir.into(), name.into()), "{path}");
-            assert_eq!(split(true), (dos_dir.into(), dos_name.into()), "{path}");
-        }
     }
 
     #[test]

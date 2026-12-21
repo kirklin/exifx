@@ -127,7 +127,7 @@ fn find_in(class: &[u8], name: &[u8], seen: &mut Vec<PStr>) -> Option<CodeRef> {
     if let Some(c) = own.filter(|c| !matches!(c, CodeRef::Missing(_))) {
         return Some(c);
     }
-    if let Ok(name) = std::str::from_utf8(&full) {
+    if let Some(name) = std::str::from_utf8(&full).ok().filter(|n| crate::engine::table::is_sub_loaded(n)) {
         if let Some(code) = registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name)) {
             return Some(code);
         }

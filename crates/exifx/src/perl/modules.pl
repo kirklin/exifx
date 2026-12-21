@@ -180,10 +180,6 @@ sub stat { CORE::stat(@_ ? $_[0] : $_) }
 sub lstat { CORE::lstat(@_ ? $_[0] : $_) }
 sub utime { CORE::utime($_[0], $_[1], @_[2 .. $#_]) }
 
-package File::Basename;
-
-sub fileparse_set_fstype { 'Unix' }
-
 package Cwd;
 
 sub fastcwd { Cwd::cwd() }
@@ -191,43 +187,6 @@ sub fastgetcwd { Cwd::cwd() }
 sub fast_abs_path { Cwd::abs_path(@_) }
 sub fast_realpath { Cwd::abs_path(@_) }
 sub chdir { CORE::chdir(@_ ? $_[0] : $ENV{HOME}) }
-
-package File::Spec;
-
-sub case_tolerant { 0 }
-sub join { shift->catfile(@_) }
-sub path { map { $_ eq '' ? '.' : $_ } split /:/, $ENV{PATH}, -1 }
-sub no_upwards { shift; grep { !/^\.{1,2}\z/s } @_ }
-
-sub catpath
-{
-    my ($self, $volume, $dir, $file) = @_;
-    $dir .= '/' if $dir ne '' and $file ne '' and substr($dir, -1) ne '/' and substr($file, 0, 1) ne '/';
-    return $dir . $file;
-}
-
-sub abs2rel
-{
-    my ($self, $path, $base) = @_;
-    $base = Cwd::cwd() unless defined $base and length $base;
-    ($path, $base) = map { $self->canonpath($self->rel2abs($_)) } $path, $base;
-    my @path = grep { length } split m{/}, $path;
-    my @base = grep { length } split m{/}, $base;
-    while (@path and @base and $path[0] eq $base[0]) {
-        shift @path;
-        shift @base;
-    }
-    my $rel = CORE::join('/', ('..') x @base, @path);
-    return length $rel ? $rel : '.';
-}
-
-package File::Spec::Functions;
-
-sub case_tolerant { 0 }
-sub path { File::Spec->path }
-sub no_upwards { File::Spec->no_upwards(@_) }
-sub catpath { File::Spec->catpath(@_) }
-sub abs2rel { File::Spec->abs2rel(@_) }
 
 package Encode;
 

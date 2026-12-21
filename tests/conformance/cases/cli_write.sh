@@ -371,6 +371,13 @@ exiftool -make-=foo -P - < $IMAGES/Canon.jpg | wc -c
 exiftool -make-=foo -P - < $IMAGES/Canon.jpg > a.jpg
 exiftool -make=foo -P - < $IMAGES/Canon.jpg | wc -c
 
+### write-to-standard-output-preserve-time
+cp $IMAGES/Writer.jpg a.jpg; cp $IMAGES/XMP.xmp a.xmp
+for o in "-P -o -" "-P -Artist=x -o -" "-P -Artist=x -o - -v2" "-P -q -Artist=x -o -"; do
+  for f in a.jpg a.xmp; do echo "== $o $f"; exiftool $o $f < a.jpg 2> err | cksum; cat err; done
+done
+touch -t 200102030405 a.xmp; exiftool -P -Artist=x -o - a.jpg < a.xmp > b.jpg; exiftool -s -FileModifyDate a.xmp
+
 ### write-locked-file
 # (the temporary file is erased if the original can't be renamed)
 cp $IMAGES/Canon.jpg a.jpg; cp $IMAGES/Nikon.jpg b.jpg

@@ -490,3 +490,28 @@ ifd IFD0
     exiftool -o b$n.dng -v2 -Artist=x a.dng
     exiftool -o c$n.dng -m -Artist=x a.dng 2>&1 | od -An -c
 done
+
+### crw-delete-certain-value-previews
+# (in the other order, ExifTool deletes the first image without looking at its value)
+export PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0
+cp $IMAGES/CanonRaw.crw a.crw; exiftool -Preview:all-=x a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw
+
+### crw-delete-certain-value-large-image
+cp $IMAGES/CanonRaw.crw a.crw; exiftool -CanonRaw:JpgFromRaw-=x a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw
+
+### crw-delete-certain-value-small-image
+cp $IMAGES/CanonRaw.crw a.crw; exiftool -CanonRaw:ThumbnailImage-=x a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw
+
+### crw-delete-certain-value-all
+cp $IMAGES/CanonRaw.crw a.crw; exiftool -CanonRaw:all-=x a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw
+
+### crw-delete-previews
+# (the order of the tags is random in ExifTool, and the first image isn't deleted if it comes last)
+export PERL_HASH_SEED=11 PERL_PERTURB_KEYS=0
+cp $IMAGES/CanonRaw.crw a.crw; exiftool -Preview:all= a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw
+
+### crw-replace-previews
+# (in the other order, ExifTool adds the first image twice)
+export PERL_HASH_SEED=11 PERL_PERTURB_KEYS=0
+cp $IMAGES/CanonRaw.crw a.crw
+exiftool "-JpgFromRaw<=$IMAGES/Writer.jpg" "-ThumbnailImage<=$IMAGES/ExifTool.jpg" a.crw; exiftool -G1 -s -JpgFromRaw -ThumbnailImage a.crw

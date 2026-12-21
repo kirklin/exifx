@@ -168,17 +168,7 @@ impl Interp<'_> {
             (Func::Uc, [e]) => self.string_arg(e, op, true)?.uc().into(),
             (Func::Ucfirst, [e]) => self.string_arg(e, op, true)?.ucfirst().into(),
             (Func::Lcfirst, [e]) => self.string_arg(e, op, true)?.lcfirst().into(),
-            (Func::Quotemeta, [e]) => {
-                let s = self.string_arg(e, op, true)?;
-                let mut out = Vec::with_capacity(s.len() + 8);
-                for &c in s.iter() {
-                    if !(c.is_ascii_alphanumeric() || c == b'_') {
-                        out.push(b'\\');
-                    }
-                    out.push(c);
-                }
-                out.into()
-            }
+            (Func::Quotemeta, [e]) => super::super::quotemeta(&self.string_arg(e, op, true)?).into(),
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
             (Func::Ord, [e]) => {
                 let s = self.string_arg(e, op, true)?;

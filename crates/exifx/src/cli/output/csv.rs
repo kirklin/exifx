@@ -58,8 +58,9 @@ impl Printer<'_> {
         }
         // (don't save unextracted tag name unless -f was used)
         csv.tags.insert(lc.clone(), if val.is_some() { full } else { PStr::EMPTY });
-        // (there are no files in the list if it's written as HTML, too)
-        if csv.files.is_empty() && self.cmd.html == Html::No {
+        // (there are no files in the list if another format is chosen, too)
+        let is_other = self.cmd.html != Html::No || self.cmd.xml || self.cmd.json.is_some();
+        if csv.files.is_empty() && !is_other {
             csv.order.push(lc); // save order of tags for first file
         } else {
             csv.order.clear();
