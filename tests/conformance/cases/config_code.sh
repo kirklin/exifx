@@ -476,3 +476,23 @@ c 'my $r = "main::x"; print $$r;'
 c ''
 printf '%%Image::ExifTool::UserDefined::Shortcuts = (Two => ["Make", "Model"]);' > a.config
 printf '%%Image::ExifTool::UserDefined::Shortcuts = (%%Image::ExifTool::UserDefined::Shortcuts, One => ["ISO"]);' | exiftool -config a.config -config - -s -one -two $IMAGES/Canon.jpg
+
+### references-to-references
+# (only references to simple values are binary data. Addresses in memory are different every time.)
+cat > a.config <<'EOF'
+%Image::ExifTool::UserDefined = ( 'Image::ExifTool::Composite' => {
+  RefA => { Require => 'FileName', RawConv => 'my $x = "abc"; my $copy = \$x; \$copy' },
+  RefB => { Require => 'FileName', ValueConv => 'my $x = "abc"; my $copy = \$x; \$copy', PrintConv => 'ref $val' },
+  RefC => { Require => 'FileName', RawConv => '$$self{QQ} = "abc"; my $c = \$$self{QQ}; \$c', PrintConv => 'ref $val' },
+  RefD => { Require => 'FileName', ValueConv => '\[1]' },
+  RefE => { Require => 'FileName', ValueConv => '\{a=>1}' },
+  RefF => { Require => 'FileName', ValueConv => '\"abc"' },
+  RefG => { Require => 'FileName', ValueConv => 'my $c = \"abc"; [\$c, "x", \"abc"]' },
+} );
+1;
+EOF
+r() { exiftool -config a.config "$@" $IMAGES/XMP.xmp | sed 's/0x[0-9a-f]*/0x/g'; }
+for o in "" -j -X -php -b "-j -b" "-n -T" "-X -l" -csv "-sep x" "-l -j" "-D -t -s" -ec "-api Filter=s/a/b/" \
+  -struct "-struct -j" "-struct -X" -v2; do echo "[$o]"; r $o -Ref\*; done
+for o in -b -s -struct; do r $o -p '$RefA/$RefD/$RefF/$RefG'; done
+r -if '$RefA =~ /^REF/' -RefB

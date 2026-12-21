@@ -605,8 +605,9 @@ impl ExifTool {
             return true;
         }
         // (lists etc. are copied to avoid filtering twice)
+        let is_binary = val.is_scalar_ref();
         match val {
-            Sv::Ref(r) => {
+            Sv::Ref(r) if is_binary => {
                 let mut v = r.borrow().clone();
                 let ok = self.filter(filter, &mut v);
                 *val = Sv::new_ref(v);

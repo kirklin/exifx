@@ -562,7 +562,7 @@ impl ExifTool {
                 let text = crate::formats::xmp_struct::serialize_struct(self, &v);
                 list.push(text.into());
             }
-            v @ Sv::Ref(_) => {
+            v if v.is_scalar_ref() => {
                 let data = v.data();
                 let is_binary = self.options.binary.truthy();
                 if !is_binary && v.is_unreadable() {

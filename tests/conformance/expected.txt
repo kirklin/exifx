@@ -11,3 +11,4 @@ extra/*/more-formats/CBOR_parts.c2pa: address in memory
 extra/*/more-formats/CBOR_3.c2pa: address in memory
 extra/*/more-formats/CBOR_4.c2pa: address in memory
 extra/*/more-formats/PLIST_all.plist: address in memory
+extra/*/FLIR_file/flir-*.fff [numeric,unknown2]: address in memory

@@ -41,7 +41,7 @@ pub fn convert_binary(cmd: &Command, val: &Sv) -> Option<Sv> {
             let list = items.iter().map(|v| if v.is_ref() { convert_binary(cmd, v) } else { Some(v.clone()) });
             Sv::list(list.collect::<Option<_>>()?)
         }
-        Sv::Ref(r) => {
+        Sv::Ref(r) if val.is_scalar_ref() => {
             if cmd.no_binary {
                 return None;
             }
@@ -94,7 +94,7 @@ fn is_text(d: &[u8]) -> bool {
 /// @perl main::IsEqual
 pub fn is_equal(a: &Sv, b: &Sv, any_binary: bool) -> bool {
     match (a, b) {
-        (Sv::Ref(_), _) => any_binary || (b.is_scalar_ref() && a.data() == b.data()),
+        (Sv::Ref(_), _) if a.is_scalar_ref() => any_binary || (b.is_scalar_ref() && a.data() == b.data()),
         (Sv::Hash(x), Sv::Hash(y)) => {
             let (x, y) = (x.borrow(), y.borrow());
             let same = |(k, v): (&PStr, &Sv)| is_equal(v, y.get(k).unwrap_or(&Sv::Undef), any_binary);
@@ -104,7 +104,7 @@ pub fn is_equal(a: &Sv, b: &Sv, any_binary: bool) -> bool {
             let (x, y) = (x.borrow(), y.borrow());
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(v, w)| is_equal(v, w, any_binary))
         }
-        _ => !a.is_ref() && !b.is_ref() && a.to_pstr() == b.to_pstr(),
+        _ => a.to_pstr() == b.to_pstr(), // (for other references these are their addresses)
     }
 }
 
@@ -152,7 +152,7 @@ impl Command {
                 crate::formats::xmp_struct::serialize_struct(et, v)
             }
             Sv::Array(l) => join(&self.list_sep, &l.borrow()),
-            Sv::Ref(_) => format!("(Binary data {} bytes)", val.data_len()).into(),
+            v if v.is_scalar_ref() => format!("(Binary data {} bytes)", val.data_len()).into(),
             v => v.to_pstr(),
         };
         self.one_line(&text)

@@ -147,9 +147,9 @@ impl Sv {
         )
     }
 
-    /// `ref $val eq 'SCALAR'`: binary data.
+    /// `ref $val eq 'SCALAR'`: binary data. (A reference to another reference is a "REF".)
     pub fn is_scalar_ref(&self) -> bool {
-        matches!(self, Sv::Ref(_))
+        self.ref_type() == "SCALAR"
     }
 
     pub fn is_array(&self) -> bool {
