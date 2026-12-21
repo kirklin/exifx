@@ -94,7 +94,8 @@ pub fn name_of(c: u32) -> Option<String> {
 
 /// The characters for what is in `\N{...}`, following the rules of `use charnames qw(:full :short)`: a name, or a
 /// script and the name of a letter ("greek:alpha").
-pub fn lookup(name: &str) -> Option<Vec<u32>> {
+pub fn lookup(name: &[u8]) -> Option<Vec<u32>> {
+    let name = std::str::from_utf8(name).ok()?;
     by_name(name).or_else(|| {
         let (script, letter) = name.split_once(':')?;
         by_script(script, letter)
@@ -151,10 +152,10 @@ mod tests {
         }
         assert_eq!(by_name("NBSP"), Some(vec![0xa0]));
         assert_eq!(by_name("KEYCAP DIGIT ONE"), Some(vec![0x31, 0xfe0f, 0x20e3]));
-        assert_eq!(lookup("greek:alpha"), Some(vec![0x3b1]));
-        assert_eq!(lookup("Greek:Alpha"), Some(vec![0x391]));
+        assert_eq!(lookup(b"greek:alpha"), Some(vec![0x3b1]));
+        assert_eq!(lookup(b"Greek:Alpha"), Some(vec![0x391]));
         assert_eq!(loosely("euro-sign"), Some(vec![0x20ac]));
-        assert!(by_name("CJK UNIFIED IDEOGRAPH-41").is_none() && by_name("Euro sign").is_none() && lookup("x:y").is_none());
+        assert!(by_name("CJK UNIFIED IDEOGRAPH-41").is_none() && by_name("Euro sign").is_none() && lookup(b"x:y").is_none());
         assert!(name_of(0x378).is_none());
     }
 }

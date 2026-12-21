@@ -219,7 +219,7 @@ re		[\h]	ok
 re		[\1]	ok
 re		[\12]	ok
 re		[\x{41}]	ok
-re		[\x{100}]	ok (?^u:[\x{100}])
+re		[\x{100}]	ok %u(?^u:[\x{100}])
 re		[\N{U+41}]	ok
 re		[\cA]	ok
 re		[a-]	ok
@@ -420,7 +420,7 @@ re		\p{L}	ok
 m	%e9	-	0-1 ~/~
 re		\p{L}\w	ok
 m	%e9%e8	-	0-2 ~/~
-re		\w|\x{100}	ok (?^u:\w|\x{100})
+re		\w|\x{100}	ok %u(?^u:\w|\x{100})
 m	%e9	-	0-1 ~/~
 re		(?i)\xc9	ok
 m	%e9	-	no
@@ -434,7 +434,7 @@ re		\v	ok
 m	%85	-	0-1 ~/~
 re		\s	ok
 m	%0b	-	0-1 ~/~
-re		(?i)\x{212a}	ok (?^u:(?i)\x{212a})
+re		(?i)\x{212a}	ok %u(?^u:(?i)\x{212a})
 m	K	-	0-1 ~/~
 re	i	[[:upper:]]	ok
 m	a	-	0-1 ~/~

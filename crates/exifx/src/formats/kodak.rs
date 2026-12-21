@@ -86,7 +86,7 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     if is_undef {
         warn_undef_var("$wbi", "addition (+)");
     }
-    let mul = split_words_limit(&mul.to_pstr(), 13); // (only use the first 12 coeffs)
+    let mul = split_words_limit(&mul.to_pstr(), 13, false); // (only use the first 12 coeffs)
     let coefs = arg(balance + 5);
     if !matches!(coefs, Sv::Ref(_)) {
         return die(not_a_reference(coefs, "a SCALAR"));

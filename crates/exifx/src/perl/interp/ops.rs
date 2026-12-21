@@ -101,16 +101,16 @@ impl Interp<'_> {
 
     /// Same for values that are known already.
     fn concat_values(&mut self, parts: &[Expr], values: Vec<Sv>, sole: bool) -> R<Sv> {
-        let mut out = Vec::with_capacity(32);
+        let mut out = Joined::with_capacity(32);
         let all: Vec<&Expr> = parts.iter().collect();
         for (p, v) in parts.iter().zip(values) {
             match v {
                 Sv::Undef => self.uninitialized_operand(p, BinOp::Concat.desc(), &all, sole)?,
-                v if v.is_ref() => out.extend_from_slice(&objects::plain_text(&v)),
-                v => v.append_to(&mut out),
+                v if v.is_ref() => out.push(&objects::plain_text(&v)),
+                v => v.add_to(&mut out),
             }
         }
-        Ok(Sv::from(out))
+        Ok(Sv::Str(out.finish()))
     }
 
     /// Same if some of the values are objects with operators.

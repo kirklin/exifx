@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Parser for regular expressions, with the errors and warnings of Perl 5.34.
 
-use super::class::{self, ByteSet};
-use crate::perl::utf8::{not_allowed_message, MAX_CHAR};
+use super::class::{self, ByteSet, CharSet};
+use super::program::{contains, is_double_s};
+use crate::perl::unicode::breaks::Break;
+use crate::perl::unicode::cases::same_letters;
+use crate::perl::unicode::names;
+use crate::perl::utf8::{decode_char, not_allowed_message, MAX_CHAR};
 use crate::perl::PStr;
+use std::sync::Arc;
 
 /// No upper limit in a quantifier.
 pub(super) const INFINITE: u32 = u32::MAX;
@@ -22,6 +27,15 @@ pub(super) enum Node {
     Byte(u8, bool),
     /// One byte of a set.
     Set(ByteSet),
+    /// A character that doesn't exist in texts of bytes.
+    NoByte,
+    /// A character that isn't ASCII. This and the next two only occur in expressions for texts of characters.
+    Char(u64),
+    /// A character of a set.
+    Chars(Arc<CharSet>),
+    /// A letter whose case doesn't matter. It may be a part of a character that stands for several letters, such as a
+    /// ligature. (`strict`: ASCII letters are only the same as others of them.)
+    Letter { c: u32, strict: bool },
     Assert(Assert),
     /// `\K`
     Keep,
@@ -38,7 +52,7 @@ pub(super) enum Node {
     Atomic(Box<Node>),
     Look { behind: bool, negative: bool, node: Box<Node> },
     /// Back reference to the first of these groups that is set.
-    Ref { groups: Vec<u16>, fold: bool },
+    Ref { groups: Vec<u16>, fold: Fold },
     Cond { test: Test, yes: Box<Node>, no: Box<Node> },
     /// `(?1)`, `(?R)`, `(?&name)`
     Recurse(u16),
@@ -64,6 +78,20 @@ pub(super) enum Assert {
     Word(bool),
     /// `\B`
     NotWord(bool),
+    /// `\b` and `\B` (`true`) with Unicode rules in a text of characters
+    CharWord(bool),
+    /// `\b{gcb}` etc., and `\B{gcb}` etc. (`true`)
+    Break(Break, bool),
+}
+
+/// How to compare the text of a group with what follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fold {
+    None,
+    /// The case of ASCII letters doesn't matter.
+    Ascii,
+    /// The case of letters doesn't matter.
+    Unicode,
 }
 
 /// The condition of `(?(...)yes|no)`.
@@ -128,6 +156,11 @@ impl Flags {
     fn unicode(&self) -> bool {
         self.charset == Charset::Unicode
     }
+
+    /// Letters above 0x7f have two cases.
+    fn folds_all(&self) -> bool {
+        !matches!(self.charset, Charset::Default | Charset::Locale)
+    }
 }
 
 /// The result of parsing.
@@ -139,10 +172,16 @@ pub(super) struct Parsed {
     pub names: Names,
     /// The expression contains characters above 0xff, so Perl stores it as UTF-8.
     pub utf8: bool,
+    /// Something in the expression makes all of it use Unicode rules.
+    pub unicode: bool,
+    /// The number of warnings that Perl had written before it found the first of these characters.
+    pub warnings_in_bytes: usize,
     /// The expression ends with a comment that isn't terminated.
     pub open_comment: bool,
     /// The expression contains `\A`.
     pub uses_a: bool,
+    /// The expression contains characters that are the same as several others if the case is ignored.
+    pub long_folds: bool,
     pub warnings: Vec<PStr>,
 }
 
@@ -172,20 +211,25 @@ struct Groups {
     names: Names,
 }
 
-/// Parse an expression. This is repeated if it refers to groups that come later, or if it
-/// turns out that Unicode rules apply.
-pub(super) fn parse(src: &[u8], flags: Flags) -> Res<Parsed> {
-    let (mut known, mut unicode) = (None, false);
+/// Parse an expression, for texts of characters (`chars`) or of bytes. This is repeated if it refers to groups that
+/// come later, or if it turns out that Unicode rules apply.
+pub(super) fn parse(src: &PStr, flags: Flags, chars: bool) -> Res<Parsed> {
+    let (mut known, mut unicode) = (None, chars || src.is_utf8());
     loop {
         let mut p = Parser {
             src,
+            src_utf8: src.is_utf8(),
+            chars,
             pos: 0,
             flags,
             next_group: 1,
             known: known.clone(),
             need_groups: false,
             unicode,
-            utf8: false,
+            depends: false,
+            class_depends: false,
+            utf8: src.is_utf8(),
+            warnings_in_bytes: 0,
             depth: 0,
             in_look: 0,
             quantified: false,
@@ -193,6 +237,7 @@ pub(super) fn parse(src: &[u8], flags: Flags) -> Res<Parsed> {
             marks: Vec::new(),
             open_comment: false,
             uses_a: false,
+            long_folds: false,
             warnings: Vec::new(),
         };
         if unicode && p.flags.charset == Charset::Default {
@@ -204,11 +249,15 @@ pub(super) fn parse(src: &[u8], flags: Flags) -> Res<Parsed> {
                 unicode |= p.unicode;
             }
             Ok(node) => {
+                let double_s = |n: &Node| matches!(n, Node::Cat(list) if is_double_s(list));
                 return Ok(Parsed {
+                    long_folds: p.long_folds || (p.flags.folds_all() && !p.is_strict() && contains(&node, double_s)),
                     node,
                     groups: p.next_group - 1,
                     names: p.names,
                     utf8: p.utf8,
+                    unicode: unicode || p.utf8,
+                    warnings_in_bytes: p.warnings_in_bytes,
                     open_comment: p.open_comment,
                     uses_a: p.uses_a,
                     warnings: p.warnings,
@@ -222,6 +271,10 @@ pub(super) fn parse(src: &[u8], flags: Flags) -> Res<Parsed> {
 
 struct Parser<'a> {
     src: &'a [u8],
+    /// The expression is stored in UTF-8.
+    src_utf8: bool,
+    /// The texts are stored in UTF-8.
+    chars: bool,
     pos: usize,
     flags: Flags,
     next_group: u16,
@@ -230,13 +283,19 @@ struct Parser<'a> {
     /// All groups must be known to check a reference.
     need_groups: bool,
     unicode: bool,
+    /// Something before this position, or in this character class, has another meaning with Unicode rules.
+    depends: bool,
+    class_depends: bool,
     utf8: bool,
+    warnings_in_bytes: usize,
     depth: u32,
     in_look: u32,
     /// The last piece had a quantifier.
     quantified: bool,
     names: Names,
     marks: Vec<PStr>,
+    /// The expression contains characters that are the same as several others if the case is ignored.
+    long_folds: bool,
     open_comment: bool,
     uses_a: bool,
     warnings: Vec<PStr>,
@@ -244,18 +303,17 @@ struct Parser<'a> {
 
 /// An item in a character class.
 enum Item {
-    Byte(u8),
-    /// A character above 0xff, which doesn't exist in byte strings.
-    Wide(u32),
-    Set(ByteSet),
+    Char(u64),
+    Set(CharSet),
 }
 
 impl Parser<'_> {
     // ---- messages ----------------------------------------------------------
 
-    fn located(&self, msg: &str, pos: usize) -> PStr {
+    fn located(&self, msg: impl AsRef<[u8]>, pos: usize) -> PStr {
         let (a, b) = self.src.split_at(pos.min(self.src.len()));
-        [msg.as_bytes(), b" in regex; marked by <-- HERE in m/", a, b" <-- HERE ", b, b"/"].concat().into()
+        let text = [msg.as_ref(), b" in regex; marked by <-- HERE in m/", a, b" <-- HERE ", b, b"/"].concat();
+        PStr::from(text).with_utf8(self.src_utf8)
     }
 
     /// An error with the position where it was found.
@@ -269,22 +327,22 @@ impl Parser<'_> {
 
     /// An error whose message contains a part that isn't always the same. Perl cuts these off
     /// if the expression is very long.
-    fn error_with<T>(&self, msg: impl AsRef<str>, pos: usize) -> Result<T, Stop> {
-        Err(Stop::from(self.located(msg.as_ref(), pos).slice(..511)))
+    fn error_with<T>(&self, msg: impl AsRef<[u8]>, pos: usize) -> Result<T, Stop> {
+        Err(Stop::from(self.located(msg, pos).slice(..511)))
     }
 
     /// An error without a position.
     fn plain_error<T>(&self, msg: &str) -> Result<T, Stop> {
-        Err(Stop::from(plain_message(msg, self.src)))
+        Err(Stop::from(plain_message(msg, self.src).with_utf8(self.src_utf8)))
     }
 
-    fn warn(&mut self, msg: &str, pos: usize) {
+    fn warn(&mut self, msg: impl AsRef<[u8]>, pos: usize) {
         let w = self.located(msg, pos);
         self.warnings.push(w);
     }
 
-    fn text(&self, from: usize, to: usize) -> String {
-        String::from_utf8_lossy(self.src.get(from..to).unwrap_or(&[])).into_owned()
+    fn text(&self, from: usize, to: usize) -> &[u8] {
+        self.src.get(from..to).unwrap_or(&[])
     }
 
     // ---- characters --------------------------------------------------------
@@ -299,6 +357,17 @@ impl Parser<'_> {
 
     fn at_end(&self) -> bool {
         self.pos >= self.src.len()
+    }
+
+    /// Read the character `b` starts.
+    fn take_char(&mut self, b: u8) -> u64 {
+        if !self.src_utf8 || b < 0x80 {
+            self.pos += 1;
+            return b.into();
+        }
+        let (c, len) = decode_char(&self.src[self.pos..]);
+        self.pos += len;
+        c.unwrap_or(0xfffd)
     }
 
     fn starts_with(&self, s: &[u8]) -> bool {
@@ -325,6 +394,10 @@ impl Parser<'_> {
                         self.pos = self.src.len();
                         self.open_comment = true;
                     }
+                },
+                Some(b) if self.src_utf8 && b >= 0x80 => match decode_char(&self.src[self.pos..]) {
+                    (Some(0x85 | 0x200e | 0x200f | 0x2028 | 0x2029), len) => self.pos += len,
+                    _ => return Ok(()),
                 },
                 Some(b) if class::PATTERN_SPACE.contains(b) => self.pos += 1,
                 _ => return Ok(()),
@@ -355,13 +428,25 @@ impl Parser<'_> {
         (self.pos > start).then_some(n)
     }
 
-    /// Use Unicode rules for the whole expression from now on.
+    /// Use Unicode rules from here on, or for the whole expression if it makes a difference for what
+    /// was before.
     fn require_unicode(&mut self) -> Result<(), Stop> {
-        if self.unicode || self.flags.charset != Charset::Default {
-            self.unicode = true;
-            return Ok(());
+        self.unicode = true;
+        if self.flags.charset == Charset::Default {
+            if self.depends {
+                return Err(Stop::Restart);
+            }
+            self.flags.charset = Charset::Unicode;
         }
-        Err(Stop::Restart)
+        Ok(())
+    }
+
+    /// There is a character that doesn't fit into a byte.
+    fn require_utf8(&mut self) {
+        if !self.utf8 {
+            self.utf8 = true;
+            self.warnings_in_bytes = self.warnings.len();
+        }
     }
 
     // ---- structure ---------------------------------------------------------
@@ -424,7 +509,13 @@ impl Parser<'_> {
                 }
                 self.warn("Unescaped left brace in regex is passed through", self.pos + 1);
             }
+            let start = self.pos;
             let piece = self.piece()?;
+            // ("ss" can be a sharp s)
+            let is_s = |i: usize| self.src.get(i).is_some_and(|b| b.eq_ignore_ascii_case(&b's'));
+            if self.flags.fold && self.by_default() && is_s(start) && self.pos == start + 1 && start > 0 && is_s(start - 1) {
+                self.depends = true;
+            }
             if piece.is_some() {
                 after_atom = b != b'^' && !self.quantified;
             }
@@ -463,11 +554,11 @@ impl Parser<'_> {
             self.warn("Quantifier {n,m} with n > m can't match", self.pos);
         }
         if max == INFINITE && self.src[start..].starts_with(b"\\K") {
-            let msg = format!("{} is forbidden - matches null string many times", self.text(start, self.pos));
+            let msg = join(&[self.text(start, self.pos), b" is forbidden - matches null string many times"]);
             return self.error_with(msg, self.pos);
         }
         if max == INFINITE && !has_width(&atom) {
-            let msg = format!("{} matches null string many times", self.text(start, self.pos));
+            let msg = join(&[self.text(start, self.pos), b" matches null string many times"]);
             self.warn(&msg, self.pos);
         }
         let mut lazy = false;
@@ -530,13 +621,13 @@ impl Parser<'_> {
             }
             b'.' => {
                 self.advance()?;
-                Node::Set(if self.flags.dot_all { ByteSet::ALL } else { class::NOT_NEWLINE })
+                self.any(self.flags.dot_all)
             }
             b'[' => {
                 self.pos += 1;
-                let set = self.class()?;
+                let node = self.class()?;
                 self.advance()?;
-                Node::Set(set)
+                node
             }
             b'(' => return self.group(),
             b'?' | b'+' | b'*' => {
@@ -554,17 +645,76 @@ impl Parser<'_> {
                 Node::Byte(b, false)
             }
             _ => {
-                self.pos += 1;
+                let c = self.take_char(b);
                 self.skip_ignored()?;
-                self.literal(b)
+                self.character(c)?
             }
         };
         Ok(Some(node))
     }
 
-    /// A character of the expression that stands for itself.
-    fn literal(&self, b: u8) -> Node {
-        let unicode = self.flags.unicode();
+    /// `.` with the flag s or without it
+    fn any(&self, newline: bool) -> Node {
+        match (self.chars, newline) {
+            (true, true) => Node::Chars(class::ANY_CHAR.clone()),
+            (true, false) => Node::Chars(class::NOT_NEWLINE_CHAR.clone()),
+            (false, true) => Node::Set(ByteSet::ALL),
+            (false, false) => Node::Set(class::NOT_NEWLINE),
+        }
+    }
+
+    /// A set of characters.
+    fn set(&self, set: CharSet) -> Node {
+        if self.chars && !set.is_ascii() { Node::Chars(Arc::new(set)) } else { Node::Set(set.low) }
+    }
+
+    /// How to compare what a reference refers to.
+    fn ref_fold(&self) -> Fold {
+        match self.flags.charset {
+            _ if !self.flags.fold => Fold::None,
+            Charset::AsciiStrict if self.chars => Fold::Ascii,
+            _ if self.flags.folds_all() => Fold::Unicode,
+            _ => Fold::Ascii,
+        }
+    }
+
+    /// Does the flag of the text decide about the rules?
+    fn by_default(&self) -> bool {
+        self.flags.charset == Charset::Default
+    }
+
+    /// Are ASCII letters different from all others even if the case is ignored?
+    fn is_strict(&self) -> bool {
+        self.flags.charset == Charset::AsciiStrict
+    }
+
+    /// A character of the expression that stands for itself, in texts of characters.
+    #[inline(never)]
+    fn char_literal(&self, c: u64) -> Node {
+        let strict = self.is_strict();
+        if let Some(c) = u32::try_from(c).ok().filter(|_| self.flags.fold) {
+            // (most ASCII letters have no other forms than two cases)
+            let plain = |b: &u8| b.is_ascii_alphabetic() && (strict || !(class::is_outer_letter(c) || b"kKsS".contains(b)));
+            if let Some(b) = u8::try_from(c).ok().filter(plain) {
+                return Node::Byte(b, true);
+            }
+            let is_letter = same_letters(c).len() > 1 || class::long_fold(c, strict).is_some();
+            if is_letter || (c >= 0x80 && class::is_inner_letter(c)) {
+                return Node::Letter { c, strict };
+            }
+        }
+        match u8::try_from(c) {
+            Ok(b) if b < 0x80 => Node::Byte(b, false),
+            _ => Node::Char(c),
+        }
+    }
+
+    /// The same in byte strings.
+    fn literal(&mut self, b: u8) -> Node {
+        let unicode = self.flags.folds_all();
+        self.long_folds |= self.flags.fold && unicode && !self.is_strict() && b == 0xdf;
+        self.depends |= self.by_default() && self.flags.fold && class::other_case(b, true) != b && b >= 0x80;
+        self.depends |= self.by_default() && self.flags.fold && b == 0xdf;
         if self.flags.fold && class::other_case(b, unicode) != b {
             Node::Byte(b, true)
         } else {
@@ -573,6 +723,8 @@ impl Parser<'_> {
     }
 
     // ---- groups ------------------------------------------------------------
+    // (for a group in a group in a group, these functions call themselves. What needs a lot of space on the stack must
+    // not become a part of them)
 
     fn group(&mut self) -> Result<Option<Node>, Stop> {
         self.depth += 1;
@@ -585,6 +737,9 @@ impl Parser<'_> {
         // flags set inside with (?i) end with the group, but "(?i)" itself isn't one
         if let GroupResult::Node(_) = result {
             self.flags = flags;
+            if self.unicode && flags.charset == Charset::Default {
+                self.flags.charset = Charset::Unicode;
+            }
         }
         self.in_look = look;
         self.depth -= 1;
@@ -717,13 +872,13 @@ impl Parser<'_> {
                     }
                     let groups = self.named(&name)?;
                     self.advance()?;
-                    Ok(GroupResult::Node(Node::Ref { groups, fold: self.flags.fold }))
+                    Ok(GroupResult::Node(Node::Ref { groups, fold: self.ref_fold() }))
                 }
                 next => {
                     if next.is_some() {
                         self.pos += 1;
                     }
-                    let msg = format!("Sequence ({}...) not recognized", self.text(open, self.pos));
+                    let msg = join(&[b"Sequence (", self.text(open, self.pos), b"...) not recognized"]);
                     self.error_with(msg, self.pos)
                 }
             },
@@ -753,7 +908,7 @@ impl Parser<'_> {
                     if !self.at_end() {
                         self.pos += 1;
                     }
-                    let msg = format!("Sequence ({}...) not recognized", self.text(open, self.pos));
+                    let msg = join(&[b"Sequence (", self.text(open, self.pos), b"...) not recognized"]);
                     return self.error_with(msg, self.pos);
                 }
                 self.plain_error("Eval-group not allowed at runtime, use re 'eval'")
@@ -779,7 +934,7 @@ impl Parser<'_> {
         let mut charset: Option<u8> = None;
         let unknown = |p: &mut Self| {
             p.pos += 1;
-            let msg = format!("Sequence ({}...) not recognized", p.text(open, p.pos));
+            let msg = join(&[b"Sequence (", p.text(open, p.pos), b"...) not recognized"]);
             p.error_with(msg, p.pos)
         };
         let caret = self.peek() == Some(b'^');
@@ -948,6 +1103,7 @@ impl Parser<'_> {
     }
 
     /// `(?(condition)yes|no)`, after the second parenthesis.
+    #[inline(never)]
     fn condition(&mut self) -> Result<GroupResult, Stop> {
         let test = match self.peek() {
             Some(b'?') if matches!(self.peek_at(1), Some(b'=' | b'!' | b'<')) => self.look_condition()?,
@@ -1114,17 +1270,16 @@ impl Parser<'_> {
                 Some(i) if arg != Some(b"") => Node::Verb(Verb::Mark(i)),
                 _ => {
                     self.pos = end;
-                    let msg = format!("Verb pattern '{}' has a mandatory argument", String::from_utf8_lossy(verb));
+                    let msg = join(&[b"Verb pattern '", verb, b"' has a mandatory argument"]);
                     return self.error_with(msg, self.pos);
                 }
             },
             _ => {
                 self.pos = end + 1;
-                let name = String::from_utf8_lossy(verb);
                 let msg = if verb.first().is_some_and(u8::is_ascii_lowercase) {
-                    format!("Unknown '(*...)' construct '{name}'")
+                    join(&[b"Unknown '(*...)' construct '", verb, b"'"])
                 } else {
-                    format!("Unknown verb pattern '{name}'")
+                    join(&[b"Unknown verb pattern '", verb, b"'"])
                 };
                 return self.error_with(msg, self.pos);
             }
@@ -1137,6 +1292,7 @@ impl Parser<'_> {
     // ---- escapes -----------------------------------------------------------
 
     /// Something that starts with a backslash, outside of a character class.
+    #[inline(never)]
     fn escape(&mut self) -> Result<Node, Stop> {
         let start = self.pos;
         self.pos += 1;
@@ -1154,10 +1310,25 @@ impl Parser<'_> {
             b'K' if self.in_look > 0 => return self.error("\\K not permitted in lookahead/lookbehind"),
             b'K' => Node::Keep,
             b'b' | b'B' => {
-                if self.peek() == Some(b'{') {
-                    self.bound_type()?;
+                let negated = b == b'B';
+                let kind = if self.peek() == Some(b'{') { Some(self.bound_type()?) } else { None };
+                self.depends |= kind.is_none() && self.by_default();
+                if let (Some(_), Charset::Ascii | Charset::AsciiStrict) = (kind, self.flags.charset) {
+                    let flag: &[u8] = if self.is_strict() { b"/aa" } else { b"/a" };
+                    let msg = join(&[b"Using /u for '", self.text(start, self.pos), b"' instead of ", flag]);
+                    self.warn(msg, self.pos);
                 }
-                Node::Assert(if b == b'b' { Assert::Word(unicode) } else { Assert::NotWord(unicode) })
+                Node::Assert(match kind {
+                    Some(kind) => Assert::Break(kind, negated),
+                    None if self.chars && unicode => Assert::CharWord(negated),
+                    None if negated => Assert::NotWord(unicode),
+                    None => Assert::Word(unicode),
+                })
+            }
+            b'R' if self.chars => {
+                let crlf = Node::Cat(vec![Node::Byte(b'\r', false), Node::Byte(b'\n', false)]);
+                let single = self.set(CharSet::with_property(class::VERTICAL, "vertspace"));
+                Node::Atomic(Box::new(Node::Alt(vec![crlf, single])))
             }
             b'R' => Node::LineBreak,
             b'X' => Node::Cluster,
@@ -1165,12 +1336,14 @@ impl Parser<'_> {
                 self.pos -= 1;
                 return self.error("\\C no longer supported");
             }
-            b'N' if self.peek() == Some(b'{') && !self.is_quantifier(self.pos) => match self.named_char()? {
-                Item::Byte(b) => self.literal(b),
-                Item::Wide(c) => self.wide(c)?,
-                Item::Set(set) => Node::Set(set),
-            },
-            b'N' => Node::Set(class::NOT_NEWLINE),
+            b'N' if self.peek() == Some(b'{') && !self.is_quantifier(self.pos) => {
+                let mut list = Vec::new();
+                for c in self.named_chars()? {
+                    list.push(self.character(c)?);
+                }
+                if list.len() == 1 { list.remove(0) } else { Node::Cat(list) }
+            }
+            b'N' => self.any(false),
             b'g' => return self.group_ref(start),
             b'k' => {
                 let close = match self.peek() {
@@ -1193,16 +1366,15 @@ impl Parser<'_> {
                     }
                     self.pos = start + 1;
                     let c = self.octal(3);
-                    return self.character(c);
+                    return self.character(c.into());
                 }
                 return self.numbered_ref(n);
             }
             _ => {
                 self.pos = start + 1;
                 match self.class_escape(false)? {
-                    Item::Byte(b) => self.literal(b),
-                    Item::Wide(c) => self.wide(c)?,
-                    Item::Set(set) => Node::Set(set),
+                    Item::Char(c) => self.character(c)?,
+                    Item::Set(set) => self.set(set),
                 }
             }
         };
@@ -1210,8 +1382,9 @@ impl Parser<'_> {
     }
 
     /// A character given by its number.
-    fn character(&mut self, c: u32) -> Result<Node, Stop> {
+    fn character(&mut self, c: u64) -> Result<Node, Stop> {
         match u8::try_from(c) {
+            _ if self.chars => Ok(self.char_literal(c)),
             Ok(b) => Ok(self.literal(b)),
             Err(_) => self.wide(c),
         }
@@ -1219,18 +1392,18 @@ impl Parser<'_> {
 
     /// A character above 0xff can't match in byte strings, unless it is the other case
     /// of an ASCII letter. It makes the expression use Unicode rules.
-    fn wide(&mut self, c: u32) -> Result<Node, Stop> {
+    fn wide(&mut self, c: u64) -> Result<Node, Stop> {
+        self.require_utf8();
         self.require_unicode()?;
-        self.utf8 = true;
         let folds = self.flags.fold && self.flags.charset != Charset::AsciiStrict;
+        self.long_folds |= self.flags.fold && u32::try_from(c).is_ok_and(|c| class::long_fold(c, false).is_some());
         Ok(match c {
             0x17f if folds => Node::Byte(b's', true),
             0x212a if folds => Node::Byte(b'k', true),
             0x212b if folds => Node::Byte(0xe5, true),
             0x39c | 0x3bc if folds => Node::Byte(0xb5, false),
             0x178 if folds => Node::Byte(0xff, false),
-            0x1e9e if folds => Node::Byte(0xdf, false),
-            _ => Node::Fail,
+            _ => Node::NoByte,
         })
     }
 
@@ -1242,7 +1415,8 @@ impl Parser<'_> {
                 None => self.need_groups = true,
             }
         }
-        Ok(Node::Ref { groups: vec![n.min(0xffff) as u16], fold: self.flags.fold })
+        self.depends |= self.by_default() && self.flags.fold;
+        Ok(Node::Ref { groups: vec![n.min(0xffff) as u16], fold: self.ref_fold() })
     }
 
     /// `\g1`, `\g{1}`, `\g{-1}`, `\g{name}`, after the letter.
@@ -1309,29 +1483,35 @@ impl Parser<'_> {
             self.skip_blanks();
         }
         if name.is_empty() || self.peek() != Some(close) {
-            let msg = format!("Sequence {}... not terminated", self.text(start, start + 3));
+            let msg = join(&[b"Sequence ", self.text(start, start + 3), b"... not terminated"]);
             return self.error_with(msg, self.pos);
         }
         let groups = self.named(&name)?;
         self.pos += 1;
-        Ok(Node::Ref { groups, fold: self.flags.fold })
+        Ok(Node::Ref { groups, fold: self.ref_fold() })
     }
 
-    /// `\b{wb}` and the like. In byte strings these are approximately word boundaries.
-    fn bound_type(&mut self) -> Result<(), Stop> {
+    /// `\b{wb}` and the like
+    fn bound_type(&mut self) -> Result<Break, Stop> {
         self.pos += 1;
         let start = self.pos;
         let Some(len) = self.src[start..].iter().position(|&b| b == b'}') else {
             return self.error("Missing right brace on \\b{}");
         };
         let end = start + len;
-        let name = self.src[start..end].trim_ascii();
-        if !matches!(name, b"gcb" | b"g" | b"lb" | b"sb" | b"wb") {
-            let msg = format!("'{}' is an unknown bound type", String::from_utf8_lossy(name));
-            return self.error_with(msg, end);
-        }
+        let kind = match self.src[start..end].trim_ascii() {
+            b"gcb" | b"g" => Break::Cluster,
+            b"lb" => Break::Line,
+            b"sb" => Break::Sentence,
+            b"wb" => Break::Word,
+            name => {
+                let msg = join(&[b"'", name, b"' is an unknown bound type"]);
+                return self.error_with(msg, end);
+            }
+        };
         self.pos = end + 1;
-        Ok(())
+        self.require_unicode()?;
+        Ok(kind)
     }
 
     fn octal(&mut self, max: usize) -> u32 {
@@ -1347,13 +1527,13 @@ impl Parser<'_> {
     }
 
     /// `\x41`, `\x{263a}`, after the letter.
-    fn hex(&mut self) -> Result<u32, Stop> {
+    fn hex(&mut self) -> Result<u64, Stop> {
         let digit = |b: Option<u8>| b.and_then(|b| (b as char).to_digit(16));
         if self.peek() != Some(b'{') {
             let mut n = 0;
             let mut count = 0;
             while let Some(d) = digit(self.peek()).filter(|_| count < 2) {
-                n = n * 16 + d;
+                n = n * 16 + u64::from(d);
                 self.pos += 1;
                 count += 1;
             }
@@ -1398,12 +1578,11 @@ impl Parser<'_> {
             let digits = String::from_utf8_lossy(&digits).replace('_', "");
             return self.error_with(not_allowed_message(&digits, 16), self.pos);
         };
-        // (texts don't have larger characters)
-        Ok(u32::try_from(n).unwrap_or(u32::MAX))
+        Ok(n)
     }
 
-    /// `\N{U+41}`, from the brace on.
-    fn named_char(&mut self) -> Result<Item, Stop> {
+    /// `\N{U+41}`, from the brace on. ("U+41.42" is a sequence of characters.)
+    fn named_chars(&mut self) -> Result<Vec<u64>, Stop> {
         let start = self.pos + 1;
         let Some(len) = self.src[start..].iter().position(|&b| b == b'}') else {
             self.pos = start;
@@ -1412,18 +1591,21 @@ impl Parser<'_> {
         let end = start + len;
         let name = self.src[start..end].trim_ascii();
         let Some(hex) = name.strip_prefix(b"U+") else {
-            let msg = format!("Unknown charname '{}'", String::from_utf8_lossy(name));
-            return self.error_with(msg, end);
+            let Some(chars) = names::lookup(name) else {
+                let msg = join(&[b"Unknown charname '", name, b"'"]);
+                return self.error_with(msg, end);
+            };
+            self.pos = end + 1;
+            self.require_unicode()?;
+            return Ok(chars.into_iter().map(u64::from).collect());
         };
         self.pos = end + 1;
-        // ("U+41.42" is a sequence of characters, of which a class takes the first)
-        let first = hex.split(|&b| b == b'.').next().unwrap_or(&[]);
-        let code = std::str::from_utf8(first).ok().and_then(|s| u32::from_str_radix(s, 16).ok());
-        let Some(code) = code else {
+        let code = |s: &[u8]| u64::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok();
+        let Some(codes) = hex.split(|&b| b == b'.').map(code).collect() else {
             return self.error("Invalid hexadecimal number in \\N{U+...}");
         };
         self.require_unicode()?;
-        Ok(u8::try_from(code).map_or(Item::Wide(code), Item::Byte))
+        Ok(codes)
     }
 
     /// An escape that means the same inside and outside of a character class, after
@@ -1433,27 +1615,26 @@ impl Parser<'_> {
         let start = self.pos;
         self.pos += 1;
         let unicode = self.flags.unicode();
-        let item = |c: u32| u8::try_from(c).map_or(Item::Wide(c), Item::Byte);
+        if self.by_default() && matches!(b, b'w' | b'W' | b's' | b'S') {
+            *(if in_class { &mut self.class_depends } else { &mut self.depends }) = true;
+        }
+        let item = |c: u32| Item::Char(c.into());
+        let set = |set: CharSet, negated: bool| Item::Set(if negated { set.not() } else { set });
         Ok(match b {
-            b'd' => Item::Set(class::DIGIT),
-            b'D' => Item::Set(class::DIGIT.not()),
-            b'w' => Item::Set(class::word(unicode)),
-            b'W' => Item::Set(class::word(unicode).not()),
-            b's' => Item::Set(class::space(unicode)),
-            b'S' => Item::Set(class::space(unicode).not()),
-            b'h' => Item::Set(class::HORIZONTAL),
-            b'H' => Item::Set(class::HORIZONTAL.not()),
-            b'v' => Item::Set(class::VERTICAL),
-            b'V' => Item::Set(class::VERTICAL.not()),
+            b'd' | b'D' => set(self.by_charset(class::DIGIT, "digit"), b == b'D'),
+            b'w' | b'W' => set(self.by_charset(class::word(unicode), "word"), b == b'W'),
+            b's' | b'S' => set(self.by_charset(class::space(unicode), "xposixspace"), b == b'S'),
+            b'h' | b'H' => set(self.with_high(class::HORIZONTAL, "horizspace"), b == b'H'),
+            b'v' | b'V' => set(self.with_high(class::VERTICAL, "vertspace"), b == b'V'),
             b'p' | b'P' => return self.property(b == b'P'),
-            b'n' => Item::Byte(b'\n'),
-            b'r' => Item::Byte(b'\r'),
-            b't' => Item::Byte(b'\t'),
-            b'f' => Item::Byte(0x0c),
-            b'e' => Item::Byte(0x1b),
-            b'a' => Item::Byte(0x07),
-            b'b' if in_class => Item::Byte(0x08),
-            b'x' => item(self.hex()?),
+            b'n' => item(0x0a),
+            b'r' => item(0x0d),
+            b't' => item(0x09),
+            b'f' => item(0x0c),
+            b'e' => item(0x1b),
+            b'a' => item(0x07),
+            b'b' if in_class => item(0x08),
+            b'x' => Item::Char(self.hex()?),
             b'o' => {
                 if self.peek() != Some(b'{') {
                     return self.error("Missing braces on \\o{}");
@@ -1476,7 +1657,7 @@ impl Parser<'_> {
             b'c' => match self.peek() {
                 Some(c @ 0x20..=0x7e) if c != b'{' && !(in_class && c == b']' && self.pos + 1 >= self.src.len()) => {
                     self.pos += 1;
-                    Item::Byte(c.to_ascii_uppercase() ^ 64)
+                    item(u32::from(c.to_ascii_uppercase() ^ 64))
                 }
                 Some(b'{') => {
                     self.pos += 1;
@@ -1488,6 +1669,10 @@ impl Parser<'_> {
                 self.pos = start;
                 item(self.octal(3))
             }
+            _ if b >= 0x80 => {
+                self.pos = start;
+                Item::Char(self.take_char(b))
+            }
             _ => {
                 if b.is_ascii_alphanumeric() {
                     let msg = if in_class {
@@ -1497,9 +1682,20 @@ impl Parser<'_> {
                     };
                     self.warn(&msg, self.pos);
                 }
-                Item::Byte(b)
+                item(b.into())
             }
         })
+    }
+
+    /// These bytes, and in a text of characters those above 0xff that have a property.
+    fn with_high(&self, bytes: ByteSet, property: &str) -> CharSet {
+        if self.chars { CharSet::with_property(bytes, property) } else { CharSet::bytes(bytes) }
+    }
+
+    /// The same for a class that only has ASCII characters with the flag a.
+    fn by_charset(&self, bytes: ByteSet, property: &str) -> CharSet {
+        let ascii = matches!(self.flags.charset, Charset::Ascii | Charset::AsciiStrict);
+        if ascii { CharSet::bytes(bytes) } else { self.with_high(bytes, property) }
     }
 
     /// `\pL`, `\p{Lu}`, `\P{L}`, `\p{^L}`, after the letter.
@@ -1525,8 +1721,8 @@ impl Parser<'_> {
             negate = !negate;
             name = rest.trim_ascii();
         }
-        let Some(set) = super::property::lookup(name, self.flags.fold) else {
-            let msg = format!("Can't find Unicode property definition \"{}\"", String::from_utf8_lossy(name));
+        let Some(set) = CharSet::property(name, self.flags.fold) else {
+            let msg = join(&[b"Can't find Unicode property definition \"", name, b"\""]);
             return self.error_with(msg, self.pos);
         };
         self.require_unicode()?;
@@ -1536,12 +1732,28 @@ impl Parser<'_> {
     // ---- character classes -------------------------------------------------
 
     /// A character class, after the opening bracket and up to the closing one.
-    fn class(&mut self) -> Result<ByteSet, Stop> {
-        let open = self.pos;
-        let unicode = self.flags.unicode();
-        let mut set = ByteSet::EMPTY;
+    #[inline(never)]
+    fn class(&mut self) -> Result<Node, Stop> {
+        let (open, charset, warnings) = (self.pos, self.flags.charset, self.warnings.len());
+        self.class_depends = false;
+        let node = self.class_items(open)?;
+        if self.flags.charset == charset {
+            self.depends |= self.class_depends;
+            return Ok(node);
+        }
+        // something in the class made it use Unicode rules, also for what was before
+        self.warnings.truncate(warnings);
+        self.pos = open;
+        self.class_items(open)
+    }
+
+    fn class_items(&mut self, open: usize) -> Result<Node, Stop> {
+        let mut set = CharSet::EMPTY;
         // a set isn't affected by the flag i
-        let mut fixed = ByteSet::EMPTY;
+        let mut fixed = CharSet::EMPTY;
+        // characters that stand for several letters
+        let mut long = Vec::new();
+        let dash_char = u32::from(b'-');
         let negate = self.peek() == Some(b'^');
         if negate {
             self.pos += 1;
@@ -1566,10 +1778,10 @@ impl Parser<'_> {
             if self.peek() == Some(b'-') && self.peek_at(1).is_some_and(|b| b != b']') {
                 let dash = self.pos;
                 if let Item::Set(s) = low {
-                    let msg = format!("False [] range \"{}\"", self.text(item_start, dash + 1));
+                    let msg = join(&[b"False [] range \"", self.text(item_start, dash + 1), b"\""]);
                     self.warn(&msg, dash + 1);
                     fixed = fixed.or(s);
-                    set.insert(b'-');
+                    set.add_range(dash_char, dash_char);
                     self.pos += 1;
                     blanks(self);
                     continue;
@@ -1578,32 +1790,30 @@ impl Parser<'_> {
                 blanks(self);
                 if self.peek() == Some(b']') || self.at_end() {
                     self.add_item(&mut set, &low);
-                    set.insert(b'-');
+                    set.add_range(dash_char, dash_char);
                     continue;
                 }
                 let high = self.class_item(open)?;
                 let end = self.pos;
                 match high {
                     Item::Set(s) => {
-                        let msg = format!("False [] range \"{}\"", self.text(item_start, end));
+                        let msg = join(&[b"False [] range \"", self.text(item_start, end), b"\""]);
                         self.warn(&msg, end);
                         self.add_item(&mut set, &low);
-                        set.insert(b'-');
+                        set.add_range(dash_char, dash_char);
                         fixed = fixed.or(s);
                     }
                     high => {
                         let (a, z) = (code(&low), code(&high));
                         if a > z {
-                            let msg = format!("Invalid [] range \"{}\"", self.text(item_start, end));
+                            let msg = join(&[b"Invalid [] range \"", self.text(item_start, end), b"\""]);
                             return self.error_with(msg, end);
                         }
                         if z > 0xff {
                             self.require_unicode()?;
                         }
-                        if a <= 0xff {
-                            set = set.with_range(a as u8, z.min(0xff) as u8);
-                        }
-                        self.add_wide_folds(&mut set, a, z);
+                        set.add_range(a, z);
+                        self.add_wide_folds(&mut set.low, a, z);
                     }
                 }
                 blanks(self);
@@ -1613,21 +1823,43 @@ impl Parser<'_> {
                 Item::Set(s) => fixed = fixed.or(s),
                 low => {
                     self.add_item(&mut set, &low);
-                    if let Item::Wide(c) = low {
-                        self.require_unicode()?;
+                    let c = code(&low);
+                    if c > 0xff {
                         // (Perl treats this as a character if it is the only one)
-                        self.utf8 |= item_start == open && self.peek() == Some(b']');
-                        self.add_wide_folds(&mut set, c, c);
+                        if item_start == open && self.peek() == Some(b']') {
+                            self.require_utf8();
+                        }
+                        self.require_unicode()?;
+                        self.add_wide_folds(&mut set.low, c, c);
+                    }
+                    let strict = self.is_strict();
+                    if self.flags.fold && !negate && matches!(low, Item::Char(_)) && class::long_fold(c, strict).is_some() {
+                        self.long_folds |= self.flags.folds_all();
+                        if self.chars {
+                            long.push(Node::Letter { c, strict });
+                        }
                     }
                 }
             }
         }
         self.warn_about_posix(open);
         if self.flags.fold {
-            set = set.folded(unicode);
+            // (sharp s is the same as "ss", which a negated class doesn't care about)
+            let other_letters = |b: u8| class::other_case(b, true) != b || (b == 0xdf && !negate);
+            self.class_depends |= self.by_default() && (0x80..=0xff).any(|b| set.low.contains(b) && other_letters(b));
+            if self.chars {
+                set = set.folded(self.is_strict());
+            } else {
+                set.low = set.low.folded(self.flags.folds_all());
+            }
         }
         let set = set.or(fixed);
-        Ok(if negate { set.not() } else { set })
+        let set = self.set(if negate { set.not() } else { set });
+        if long.is_empty() {
+            return Ok(set);
+        }
+        long.push(set);
+        Ok(Node::Alt(long))
     }
 
     /// Warn about `[:alpha:]` outside of a character class, at the end of a class.
@@ -1654,15 +1886,15 @@ impl Parser<'_> {
         self.warn(&msg, self.pos + 1);
     }
 
-    fn add_item(&self, set: &mut ByteSet, item: &Item) {
-        if let Item::Byte(b) = item {
-            set.insert(*b);
+    fn add_item(&self, set: &mut CharSet, item: &Item) {
+        if let Item::Char(_) = item {
+            set.add_range(code(item), code(item));
         }
     }
 
     /// Characters above 0xff that are the other case of one below.
     fn add_wide_folds(&self, set: &mut ByteSet, from: u32, to: u32) {
-        if !self.flags.fold {
+        if !self.flags.fold || self.chars {
             return;
         }
         let mut add = |c: u32, b: u8| {
@@ -1683,7 +1915,7 @@ impl Parser<'_> {
     /// One item of a class: a character, an escape or a POSIX class.
     fn class_item(&mut self, open: usize) -> Result<Item, Stop> {
         let Some(b) = self.peek() else { return self.error_at("Unmatched [", open) };
-        self.pos += 1;
+        let c = self.take_char(b);
         match b {
             b'[' => {
                 if let Some(kind @ (b':' | b'.' | b'=')) = self.peek() {
@@ -1691,7 +1923,7 @@ impl Parser<'_> {
                         return Ok(item);
                     }
                 }
-                Ok(Item::Byte(b))
+                Ok(Item::Char(c))
             }
             b'\\' => {
                 if self.at_end() {
@@ -1700,13 +1932,14 @@ impl Parser<'_> {
                 if self.peek() == Some(b'N') {
                     self.pos += 1;
                     if self.peek() == Some(b'{') {
-                        return self.named_char();
+                        // (of a sequence, a class takes the first)
+                        return Ok(Item::Char(self.named_chars()?.first().copied().unwrap_or(0)));
                     }
                     return self.error("\\N in a character class must be a named character: \\N{...}");
                 }
                 self.class_escape(true)
             }
-            _ => Ok(Item::Byte(b)),
+            _ => Ok(Item::Char(c)),
         }
     }
 
@@ -1736,12 +1969,24 @@ impl Parser<'_> {
             None => (false, name),
         };
         let Some(set) = class::posix(bare, self.flags.unicode(), self.flags.fold) else {
-            let msg = format!("POSIX class [:{}:] unknown", String::from_utf8_lossy(name));
+            let msg = join(&[b"POSIX class [:", name, b":] unknown"]);
             return self.error_with(msg, end);
         };
         self.pos = end;
+        self.class_depends |= self.by_default() && !matches!(bare, b"ascii" | b"digit" | b"xdigit");
+        let property = match bare {
+            b"upper" | b"lower" if self.flags.fold => "cased".to_string(),
+            b"word" => "word".to_string(),
+            _ => format!("xposix{}", String::from_utf8_lossy(bare)),
+        };
+        let set = if bare == b"ascii" { CharSet::bytes(set) } else { self.by_charset(set, &property) };
         Ok(Some(Item::Set(if negate { set.not() } else { set })))
     }
+}
+
+/// Text of a message with parts of the expression, which can be any bytes.
+fn join(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
 }
 
 enum GroupResult {
@@ -1752,8 +1997,8 @@ enum GroupResult {
 
 fn code(item: &Item) -> u32 {
     match item {
-        Item::Byte(b) => u32::from(*b),
-        Item::Wide(c) => *c,
+        // (sets don't tell larger characters apart)
+        Item::Char(c) => u32::try_from(*c).unwrap_or(u32::MAX),
         Item::Set(_) => 0,
     }
 }

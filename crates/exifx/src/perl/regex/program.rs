@@ -6,10 +6,13 @@
 //! zero times. What is known about the text that has to follow is used to skip alternatives
 //! and iterations that can't lead to a match, so that they don't need any space on the stack.
 
-use super::class::{self, ByteSet};
-use super::parser::{Assert, Node, Test, Verb, INFINITE};
+use super::class::{self, ByteSet, CharSet};
+use super::parser::{Assert, Fold, Node, Test, Verb, INFINITE};
 use super::search::Search;
+use crate::perl::unicode::cases;
+use crate::perl::utf8::{char_len, is_continuation, push_char};
 use memchr::memmem::Finder;
+use std::sync::Arc;
 
 /// An instruction. The numbers are positions in the tables of the [`Program`].
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +31,10 @@ pub(super) enum Inst {
     Lit(u32),
     /// A string that contains letters whose case doesn't matter.
     LitFold(u32),
+    /// A character of a set. This and the next one are for texts of characters.
+    Chars(u32),
+    /// The same as `LitFold`, with any letters.
+    Folded(u32),
     Assert(Assert),
     Keep,
     LineBreak,
@@ -110,6 +117,8 @@ pub(super) enum Scan {
     Sequence(Vec<Scan>),
     /// `\R`
     LineBreak,
+    /// Characters of a set
+    Chars(Arc<CharSet>),
 }
 
 impl Scan {
@@ -137,13 +146,20 @@ impl Scan {
             Scan::Not2(x, y) => b != *x && b != *y,
             Scan::Not3(x, y, z) => b != *x && b != *y && b != *z,
             Scan::Set(table) => table[b as usize],
-            Scan::Sequence(_) | Scan::LineBreak => false,
+            Scan::Sequence(_) | Scan::LineBreak | Scan::Chars(_) => false,
         }
     }
 
     /// Number of bytes at the start of the text that belong to the loop.
     #[inline]
     pub fn count(&self, text: &[u8]) -> usize {
+        if let Scan::Chars(set) = self {
+            let mut len = 0;
+            while let Some(n) = set.len_at(text, len) {
+                len += n;
+            }
+            return len.min(text.len());
+        }
         // (most loops are short, for which it isn't worth to call another function)
         let short = text.iter().take(16).take_while(|&&b| self.matches(b)).count();
         if short < 16 || short == text.len() {
@@ -173,7 +189,7 @@ pub(super) fn run_length(text: &[u8], b: u8) -> usize {
 #[derive(Debug)]
 pub(super) struct Curly {
     pub scan: Scan,
-    /// Number of bytes in each iteration.
+    /// Number of bytes in each iteration. 0 stands for one character of any length.
     pub step: usize,
     pub min: usize,
     pub max: usize,
@@ -194,6 +210,40 @@ pub(super) struct Curly {
     pub at_last: bool,
 }
 
+impl Curly {
+    /// The start of the iteration that ends at a position.
+    #[inline(always)]
+    pub fn back(&self, text: &[u8], pos: usize) -> usize {
+        if self.step == 0 { chars_back(text, pos, 1) } else { pos - self.step }
+    }
+
+    /// The length of the iteration that starts at a position.
+    #[inline(always)]
+    pub fn len_at(&self, text: &[u8], pos: usize) -> usize {
+        if self.step == 0 { char_len(text[pos]).min(text.len() - pos) } else { self.step }
+    }
+}
+
+/// The position that is a number of characters before another one.
+pub(super) fn chars_back(text: &[u8], mut pos: usize, count: usize) -> usize {
+    for _ in 0..count {
+        pos = pos.saturating_sub(1);
+        while pos > 0 && is_continuation(text[pos]) {
+            pos -= 1;
+        }
+    }
+    pos
+}
+
+/// The position that is a number of characters after another one, or the end of the text.
+pub(super) fn chars_on(text: &[u8], mut pos: usize, count: usize) -> usize {
+    for _ in 0..count {
+        let Some(b) = text.get(pos) else { return text.len() };
+        pos += char_len(*b);
+    }
+    pos.min(text.len())
+}
+
 /// A loop over an expression with a fixed length and no groups inside, except for some in
 /// other loops.
 #[derive(Debug)]
@@ -202,6 +252,7 @@ pub(super) struct Block {
     pub max: u32,
     pub lazy: bool,
     pub group: u16,
+    /// Number of characters
     pub len: usize,
     pub next: Next,
     pub body: u32,
@@ -265,7 +316,7 @@ pub(super) struct Look {
 #[derive(Debug)]
 pub(super) struct Ref {
     pub groups: Vec<u16>,
-    pub fold: bool,
+    pub fold: Fold,
 }
 
 /// A condition other than a look-around.
@@ -276,9 +327,21 @@ pub(super) struct Cond {
     pub otherwise: u32,
 }
 
+/// Text whose case doesn't matter, in the form that `fc` returns.
+#[derive(Debug)]
+pub(super) struct Folded {
+    pub chars: Vec<u32>,
+    /// ASCII letters are only the same as others of them.
+    pub strict: bool,
+}
+
 /// A compiled expression.
 #[derive(Debug)]
 pub(super) struct Program {
+    /// This is for texts of characters.
+    pub chars: bool,
+    pub charsets: Vec<Arc<CharSet>>,
+    pub texts: Vec<Folded>,
     pub insts: Vec<Inst>,
     pub sets: Vec<[bool; 256]>,
     pub lits: Vec<Vec<u8>>,
@@ -356,8 +419,11 @@ impl First {
         let new = |node, follow| First::new(node, follow, traces);
         match node {
             Node::Empty | Node::Keep => follow,
-            Node::Fail => First::NONE,
+            Node::Fail | Node::NoByte => First::NONE,
             Node::Byte(..) | Node::Set(_) => First::of(byte_set(node).unwrap_or(ByteSet::ALL)),
+            Node::Char(c) => First::of(ByteSet::single(char_bytes(*c)[0])),
+            Node::Chars(set) => First::of(set.first_bytes()),
+            Node::Letter { c, strict } => First::of(class::letter_starts(*c, *strict)),
             Node::Assert(Assert::End | Assert::LineEnd) => {
                 First { set: follow.set.and(ByteSet::single(b'\n')), end: follow.end }
             }
@@ -420,6 +486,8 @@ impl Literal {
                     }
                 }
                 Node::Byte(b, _) => Literal::Found(ByteSet::single(*b)),
+                Node::Char(c) => Literal::Found(ByteSet::single(char_bytes(*c)[0])),
+                Node::Letter { c, strict } => Literal::Found(class::letter_starts(*c, *strict)),
                 Node::Set(set) if set.len() == 1 => Literal::Found(*set),
                 Node::Keep => Literal::Next,
                 Node::Group(_, n) if **n == Node::Empty => Literal::Next,
@@ -464,8 +532,11 @@ fn string_kind(node: &Node) -> Option<StringKind> {
         Node::Cat(list) => &list[..],
         node => std::slice::from_ref(node),
     };
-    let is_letter = |n: &Node| matches!(n, Node::Byte(b, true) if b.is_ascii_alphabetic());
-    if list.iter().all(|n| matches!(n, Node::Byte(..)) && !is_letter(n)) {
+    let is_letter = |n: &Node| match n {
+        Node::Byte(b, true) => b.is_ascii_alphabetic(),
+        n => matches!(n, Node::Letter { .. }),
+    };
+    if list.iter().all(|n| matches!(n, Node::Byte(..) | Node::Char(_)) && !is_letter(n)) {
         return Some(StringKind::Exact);
     }
     let single = matches!(list, [Node::Byte(b, _)] if !matches!(b, b'k' | b's' | b'K' | b'S'));
@@ -481,17 +552,21 @@ fn is_trie(list: &[Node]) -> bool {
 
 /// The byte that all of these strings start with.
 fn strings_start(list: &[Node]) -> Option<u8> {
-    let start = |n: &Node| match n {
-        Node::Byte(b, _) => Some(*b),
-        Node::Cat(list) => match list.first() {
-            Some(Node::Byte(b, _)) => Some(*b),
-            _ => None,
-        },
+    let start = |n: &Node| match if let Node::Cat(list) = n { list.first()? } else { n } {
+        Node::Byte(b, _) => Some(u64::from(*b)),
+        Node::Char(c) => Some(*c),
         _ => None,
     };
     let first = start(list.first()?)?;
     let same = list.iter().all(|n| string_kind(n) == Some(StringKind::Exact) && start(n) == Some(first));
-    same.then_some(first)
+    same.then(|| char_bytes(first)[0])
+}
+
+/// A character in UTF-8.
+fn char_bytes(c: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    push_char(&mut out, c);
+    out
 }
 
 /// The set of bytes that a node matches, if it always matches exactly one byte.
@@ -505,18 +580,104 @@ pub(super) fn byte_set(node: &Node) -> Option<ByteSet> {
     }
 }
 
-/// Minimum and maximum length of the text a node matches. `usize::MAX` if there is no limit.
+/// The set of characters that a node matches in a text of characters, if it always matches exactly one.
+pub(super) fn char_set(node: &Node) -> Option<CharSet> {
+    match node {
+        Node::Char(c) => u32::try_from(*c).ok().map(CharSet::single),
+        Node::Chars(set) => Some(CharSet::clone(set)),
+        Node::Letter { c, strict } => class::letter_set(*c, *strict),
+        Node::Alt(list) => list.iter().try_fold(CharSet::EMPTY, |set, n| Some(set.or(char_set(n)?))),
+        node => byte_set(node).map(CharSet::bytes),
+    }
+}
+
+/// Number of nodes at the start of a list that are compared with the text at once.
+fn text_run(list: &[Node]) -> usize {
+    // Do letters have to be the same, or does their case not matter? A letter of the second kind can be a part of a
+    // ligature, but only with others like it.
+    let mut kind = None;
+    let fits = |n: &&Node| {
+        let new = match n {
+            Node::Letter { .. } => Some(true),
+            Node::Byte(b, false) if b.is_ascii_alphabetic() => Some(false),
+            Node::Char(c) if u32::try_from(*c).is_ok_and(class::is_letter) => Some(false),
+            Node::Byte(..) | Node::Char(_) => None,
+            _ => return false,
+        };
+        let fits = new.is_none() || kind.is_none() || new == kind;
+        kind = kind.or(new);
+        fits
+    };
+    list.iter().take_while(fits).count()
+}
+
+/// If a list starts with text whose case doesn't matter and that must be compared as a whole: how many nodes this is,
+/// and its width (see [`width`]).
+pub(super) fn folded_run(list: &[Node], bytes: bool) -> Option<(usize, (usize, usize))> {
+    let run = text_run(list);
+    let (min, max) = folded_text(&list[..run])?.width();
+    Some((run, (min, if bytes { max * 4 } else { max })))
+}
+
+/// Text that contains letters whose case doesn't matter, if they need a comparison of characters.
+fn folded_text(list: &[Node]) -> Option<Folded> {
+    let strict = list.iter().find_map(|n| if let Node::Letter { strict, .. } = n { Some(*strict) } else { None })?;
+    let chars = list.iter().flat_map(|n| match n {
+        Node::Byte(b, _) => vec![b.to_ascii_lowercase().into()],
+        Node::Char(c) => vec![u32::try_from(*c).unwrap_or(u32::MAX)],
+        Node::Letter { c, strict } => class::fold(*c, *strict),
+        _ => Vec::new(),
+    });
+    Some(Folded { chars: chars.collect(), strict })
+}
+
+impl Folded {
+    /// The smallest and the largest number of characters that are the same text.
+    fn width(&self) -> (usize, usize) {
+        let (mut min, mut i) = (0, 0);
+        while i < self.chars.len() {
+            let long = |(c, _): (u32, &'static [u32])| class::long_fold(c, self.strict);
+            let here = |l: &&[u32]| self.chars[i..].starts_with(l);
+            i += cases::long_folds().filter_map(long).filter(here).map(<[u32]>::len).max().unwrap_or(1);
+            min += 1;
+        }
+        (min, self.chars.len())
+    }
+}
+
+/// Minimum and maximum length of the text a node matches, in characters. `usize::MAX` if there is no limit.
 pub(super) fn width(node: &Node) -> (usize, usize) {
+    measure(node, false)
+}
+
+/// The same in bytes. The minimum can be smaller than what is possible, and the maximum larger.
+pub(super) fn byte_width(node: &Node) -> (usize, usize) {
+    measure(node, true)
+}
+
+fn measure(node: &Node, bytes: bool) -> (usize, usize) {
+    let width = |n: &Node| measure(n, bytes);
     match node {
         Node::Empty | Node::Keep | Node::Assert(_) | Node::Look { .. } => (0, 0),
         Node::Fail => (0, 0),
-        Node::Byte(..) | Node::Set(_) => (1, 1),
+        Node::Byte(..) | Node::Set(_) | Node::NoByte => (1, 1),
+        Node::Char(c) if bytes => (char_bytes(*c).len(), char_bytes(*c).len()),
+        Node::Chars(set) if bytes => set.byte_len(),
+        Node::Char(_) | Node::Chars(_) => (1, 1),
+        Node::Letter { .. } => folded_run(std::slice::from_ref(node), bytes).map_or((0, 0), |(_, width)| width),
         Node::LineBreak => (1, 2),
         Node::Cluster => (1, usize::MAX),
         Node::Group(_, n) | Node::Atomic(n) => width(n),
-        Node::Cat(list) => list.iter().map(width).fold((0, 0), |(a, b), (min, max)| {
-            (usize::saturating_add(a, min), usize::saturating_add(b, max))
-        }),
+        Node::Cat(list) => {
+            let mut sum = (0usize, 0usize);
+            let mut i = 0;
+            while i < list.len() {
+                let (n, (min, max)) = folded_run(&list[i..], bytes).unwrap_or_else(|| (1, width(&list[i])));
+                sum = (sum.0.saturating_add(min), sum.1.saturating_add(max));
+                i += n;
+            }
+            sum
+        }
         Node::Alt(list) => list.iter().map(width).fold((usize::MAX, 0), |(a, b), (min, max)| (a.min(min), b.max(max))),
         Node::Repeat { node, min, max, .. } => {
             let (a, b) = width(node);
@@ -559,7 +720,7 @@ pub(super) fn walk<'a>(node: &'a Node, f: &mut dyn FnMut(&'a Node)) {
 }
 
 /// Does a node contain one that matches the condition?
-fn contains(node: &Node, condition: impl Fn(&Node) -> bool) -> bool {
+pub(super) fn contains(node: &Node, condition: impl Fn(&Node) -> bool) -> bool {
     let mut found = false;
     walk(node, &mut |n| found |= condition(n));
     found
@@ -567,7 +728,7 @@ fn contains(node: &Node, condition: impl Fn(&Node) -> bool) -> bool {
 
 /// In Perl, "ss" can match a single character if the case is ignored, so its length
 /// isn't fixed.
-fn is_double_s(list: &[Node]) -> bool {
+pub(super) fn is_double_s(list: &[Node]) -> bool {
     list.windows(2).any(|w| matches!(w, [Node::Byte(b's' | b'S', true), Node::Byte(b's' | b'S', true)]))
 }
 
@@ -679,6 +840,24 @@ fn refers_ahead(node: &Node, closed: &mut Vec<u16>) -> bool {
     }
 }
 
+/// How to scan a loop over a node that matches single characters, the length of these in bytes (0 if it varies), and the
+/// bytes they start with.
+pub(super) fn scan_single(node: &Node) -> Option<(Scan, usize, ByteSet)> {
+    if let Some(set) = byte_set(node) {
+        return Some((Scan::new(set), 1, set));
+    }
+    if let Node::Char(c) = node {
+        let bytes = char_bytes(*c);
+        let scans = bytes.iter().map(|b| Scan::Only(*b)).collect();
+        return Some((Scan::Sequence(scans), bytes.len(), ByteSet::single(bytes[0])));
+    }
+    let set = char_set(node)?;
+    let first = set.first_bytes();
+    // (no byte of a character that isn't ASCII ends the loop)
+    let scan = if set.has_all_others() { Scan::new(set.low) } else { Scan::Chars(Arc::new(set)) };
+    Some((scan, 0, first))
+}
+
 struct Compiler<'a> {
     prog: Program,
     root: &'a Node,
@@ -712,11 +891,14 @@ struct Compiler<'a> {
     independent: bool,
 }
 
-/// Compile a parsed expression.
-pub(super) fn compile(root: &Node, groups: u16) -> Program {
+/// Compile a parsed expression, for texts of characters (`chars`) or of bytes.
+pub(super) fn compile(root: &Node, groups: u16, chars: bool) -> Program {
     let recursive = contains(root, |n| matches!(n, Node::Recurse(_)));
     let verbs = contains(root, |n| matches!(n, Node::Verb(_)));
     let prog = Program {
+        chars,
+        charsets: Vec::new(),
+        texts: Vec::new(),
         insts: Vec::new(),
         sets: Vec::new(),
         lits: Vec::new(),
@@ -807,7 +989,7 @@ impl Compiler<'_> {
         let text = std::mem::take(&mut self.text);
         match node {
             Node::Empty => {}
-            Node::Fail => {
+            Node::Fail | Node::NoByte => {
                 self.push(Inst::Fail);
             }
             Node::Byte(b, false) => {
@@ -817,6 +999,12 @@ impl Compiler<'_> {
                 self.push(Inst::Either(*b, class::other_case(*b, true)));
             }
             Node::Set(set) => self.emit_set(*set),
+            Node::Chars(set) => self.emit_char_set(set.clone()),
+            Node::Char(_) => self.emit_string(std::slice::from_ref(node)),
+            Node::Letter { .. } => match char_set(node) {
+                Some(set) => self.emit_char_set(Arc::new(set)),
+                None => self.emit_string(std::slice::from_ref(node)),
+            },
             Node::Assert(a) => {
                 self.push(Inst::Assert(*a));
             }
@@ -842,8 +1030,10 @@ impl Compiler<'_> {
                 self.last_close = *n;
             }
             Node::Cat(list) => self.emit_list(list, follow, &text),
-            Node::Alt(list) => match byte_set(node) {
-                Some(set) if !self.watched || is_trie(list) => self.emit_set(set),
+            Node::Alt(list) if self.watched && !is_trie(list) => self.emit_alt(list, follow),
+            Node::Alt(list) => match (byte_set(node), char_set(node)) {
+                (Some(set), _) => self.emit_set(set),
+                (_, Some(set)) => self.emit_char_set(Arc::new(set)),
                 _ => self.emit_alt(list, follow),
             },
             Node::Repeat { node, min, max, lazy } => {
@@ -899,6 +1089,11 @@ impl Compiler<'_> {
         self.push(inst);
     }
 
+    fn emit_char_set(&mut self, set: Arc<CharSet>) {
+        self.prog.charsets.push(set);
+        self.push(Inst::Chars(self.prog.charsets.len() as u32 - 1));
+    }
+
     fn set_index(&mut self, set: ByteSet) -> u32 {
         let table = set.table();
         let i = self.prog.sets.iter().position(|t| *t == table).unwrap_or_else(|| {
@@ -918,6 +1113,10 @@ impl Compiler<'_> {
         list.iter().all(|node| match node {
             Node::Byte(b, false) => {
                 text.push(*b);
+                true
+            }
+            Node::Char(c) => {
+                text.extend(char_bytes(*c));
                 true
             }
             Node::Group(_, n) if self.can_look_through() => self.add_text(std::slice::from_ref(n), text),
@@ -943,7 +1142,7 @@ impl Compiler<'_> {
         }
         let mut i = 0;
         while i < list.len() {
-            let run = list[i..].iter().take_while(|n| matches!(n, Node::Byte(..))).count();
+            let run = text_run(&list[i..]);
             let any = list[i..].iter().take_while(|n| **n == Node::Set(ByteSet::ALL)).count();
             if run > 1 {
                 self.emit_string(&list[i..i + run]);
@@ -969,16 +1168,24 @@ impl Compiler<'_> {
     }
 
     fn emit_string(&mut self, list: &[Node]) {
-        let bytes = list.iter().filter_map(|n| match n {
-            Node::Byte(b, fold) => Some((*b, *fold)),
-            _ => None,
-        });
-        if bytes.clone().any(|(_, fold)| fold) {
-            let pairs = bytes.map(|(b, fold)| (b, if fold { class::other_case(b, true) } else { b })).collect();
+        if let Some(text) = folded_text(list) {
+            self.prog.texts.push(text);
+            self.push(Inst::Folded(self.prog.texts.len() as u32 - 1));
+            return;
+        }
+        let mut pairs = Vec::with_capacity(list.len());
+        for n in list {
+            match n {
+                Node::Byte(b, fold) => pairs.push((*b, if *fold { class::other_case(*b, true) } else { *b })),
+                Node::Char(c) => pairs.extend(char_bytes(*c).into_iter().map(|b| (b, b))),
+                _ => {}
+            }
+        }
+        if pairs.iter().any(|(a, b)| a != b) {
             self.prog.folded.push(pairs);
             self.push(Inst::LitFold(self.prog.folded.len() as u32 - 1));
         } else {
-            self.prog.lits.push(bytes.map(|(b, _)| b).collect());
+            self.prog.lits.push(pairs.into_iter().map(|(b, _)| b).collect());
             self.push(Inst::Lit(self.prog.lits.len() as u32 - 1));
         }
     }
@@ -1124,21 +1331,28 @@ impl Compiler<'_> {
             Node::Group(n, inner) => (&**inner, *n),
             node => (node, 0),
         };
-        let (scan, step, set) = if let Some(set) = byte_set(inner) {
-            (Scan::new(set), 1, set)
+        let (scan, step, set) = if let Some(single) = scan_single(inner) {
+            single
         } else if *inner == Node::LineBreak && group == 0 {
             (Scan::LineBreak, 1, class::VERTICAL)
         } else if let Node::Cat(list) = inner {
             if is_double_s(list) {
                 return None;
             }
-            let sets: Vec<ByteSet> = list.iter().map(byte_set).collect::<Option<_>>()?;
-            (Scan::Sequence(sets.iter().map(|&s| Scan::new(s)).collect()), sets.len(), sets[0])
+            let mut sets = Vec::with_capacity(list.len());
+            for n in list {
+                match n {
+                    Node::Char(c) => sets.extend(char_bytes(*c).into_iter().map(ByteSet::single)),
+                    n => sets.push(byte_set(n)?),
+                }
+            }
+            let first = *sets.first()?;
+            (Scan::Sequence(sets.iter().map(|&s| Scan::new(s)).collect()), sets.len(), first)
         } else {
             return None;
         };
         // (in Perl this is another kind of loop, which doesn't look ahead at the end of the text)
-        let other = step > 1 || matches!(inner, Node::Alt(_));
+        let other = matches!(inner, Node::Cat(_) | Node::Alt(_));
         let text = std::mem::take(&mut self.text);
         let until = lazy && text.len() > 1 && matches!(scan, Scan::Any | Scan::Not1(_));
         let precise = follow;

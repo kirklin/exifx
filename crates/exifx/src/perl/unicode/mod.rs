@@ -5,6 +5,7 @@
 
 pub mod breaks;
 pub mod cases;
+mod lines;
 pub mod names;
 pub mod normalize;
 pub mod properties;

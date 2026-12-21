@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Perl regular expressions on byte strings.
+//! Perl regular expressions.
 //!
 //! Use [`rx!`](crate::rx) for a fixed expression, which is compiled once:
 //!
@@ -13,8 +13,12 @@
 //!
 //! All of the syntax of Perl 5.34 is supported, except for code (`(?{ })`) and extended
 //! character classes (`(?[ ])`). As in Perl, only ASCII characters are letters, digits or
-//! white space unless the expression contains something that makes it use Unicode rules
-//! (`\p{L}`, `\x{100}`, the flag u).
+//! white space in a string of bytes unless the expression contains something that makes it use
+//! Unicode rules (`\p{L}`, `\x{100}`, the flag u).
+//!
+//! A string that consists of characters ([`PStr::is_utf8`]) is matched in its UTF-8 form, so all
+//! positions are those of bytes here, too. This needs another program, which is compiled when it is used
+//! for the first time.
 //!
 //! An empty expression matches everywhere. (In a Perl program, `$x =~ //` stands for the
 //! last expression that matched instead. This is up to the caller.)
@@ -23,17 +27,20 @@ mod class;
 mod matcher;
 mod parser;
 mod program;
-mod property;
 mod search;
 
-use super::pstr::PStr;
+use super::pstr::{Joined, PStr};
+use super::unicode::properties;
+use super::utf8::{char_count, char_len, upgrade};
 use super::Sv;
+use crate::pcat;
 use matcher::{Input, Matcher, Memory, UNSET};
 use parser::{Assert, Charset, Flags, Node};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 /// Number of expressions that are kept by [`Regex::cached`].
 const CACHE_SIZE: usize = 1000;
@@ -48,6 +55,11 @@ pub struct Regex {
     src: PStr,
     flags: Flags,
     prog: program::Program,
+    /// The program for texts of characters
+    chars: OnceLock<program::Program>,
+    /// Texts of bytes need this program as well, because something can only be found in them with all rules for
+    /// characters.
+    needs_chars: bool,
     names: Vec<(PStr, Vec<u16>)>,
     warnings: Vec<PStr>,
     /// The expression ends in a comment.
@@ -72,10 +84,66 @@ pub struct Variable(RefCell<PStr>);
 #[derive(Clone, Debug)]
 pub struct Captures<'a> {
     text: &'a [u8],
+    /// The text consists of characters.
+    utf8: bool,
     spans: Spans,
     last: u16,
     last_closed: u16,
     zero_length: bool,
+}
+
+/// A text that can be searched: bytes, or a string that may consist of characters.
+pub trait Text {
+    /// The bytes, and whether they are the UTF-8 form of characters.
+    fn text(&self) -> (&[u8], bool);
+}
+
+impl Text for PStr {
+    fn text(&self) -> (&[u8], bool) {
+        (self, self.is_utf8())
+    }
+}
+
+macro_rules! bytes_as_text {
+    ($($type:ty),*) => {
+        $(impl Text for $type {
+            fn text(&self) -> (&[u8], bool) {
+                (AsRef::<[u8]>::as_ref(&**self), false)
+            }
+        })*
+    };
+}
+
+bytes_as_text!(Vec<u8>, String, Cow<'_, [u8]>, Cow<'_, str>, bytes::Bytes);
+
+impl Text for [u8] {
+    fn text(&self) -> (&[u8], bool) {
+        (self, false)
+    }
+}
+
+impl Text for str {
+    fn text(&self) -> (&[u8], bool) {
+        (self.as_bytes(), false)
+    }
+}
+
+impl<const N: usize> Text for [u8; N] {
+    fn text(&self) -> (&[u8], bool) {
+        (self, false)
+    }
+}
+
+impl<T: Text + ?Sized> Text for &T {
+    fn text(&self) -> (&[u8], bool) {
+        T::text(self)
+    }
+}
+
+impl<T: Text + ?Sized> Text for &mut T {
+    fn text(&self) -> (&[u8], bool) {
+        T::text(self)
+    }
 }
 
 /// Start and end of the groups. There are rarely many of them.
@@ -108,12 +176,17 @@ impl<'a> Captures<'a> {
 
     /// A group as a string (empty if it didn't take part in the match).
     pub fn pstr(&self, i: usize) -> PStr {
-        self.get(i).unwrap_or(&[]).into()
+        self.string(self.get(i).unwrap_or(&[]))
+    }
+
+    /// A part of the text as a string.
+    fn string(&self, part: &[u8]) -> PStr {
+        PStr::from(part).with_utf8(self.utf8)
     }
 
     /// A group as a scalar (undefined if it didn't take part in the match).
     pub fn sv(&self, i: usize) -> Sv {
-        self.get(i).into()
+        self.get(i).map_or(Sv::Undef, |s| Sv::Str(self.string(s)))
     }
 
     /// A group as text (empty if it didn't take part in the match).
@@ -192,9 +265,9 @@ impl Variable {
     }
 
     /// Same as [`Regex::cached`], with the warnings of Perl.
-    pub fn compile(&self, src: &[u8], flags: &str) -> Result<Arc<Regex>, PStr> {
+    pub fn compile(&self, src: &(impl Text + ?Sized), flags: &str) -> Result<Arc<Regex>, PStr> {
         let re = Regex::cached(src, flags)?;
-        if self.replace(src) {
+        if self.replace(src.text().0) {
             re.warnings.iter().for_each(super::warn);
         }
         Ok(re)
@@ -220,7 +293,12 @@ impl Default for Variable {
 impl Regex {
     /// Compile an expression. `flags` may contain the flags of a match (a, d, i, l, m, n, p,
     /// s, u, x), others are ignored. The error is worded as in Perl, without the line number.
-    pub fn new(src: &[u8], flags: &str) -> Result<Regex, PStr> {
+    pub fn new(src: &(impl Text + ?Sized), flags: &str) -> Result<Regex, PStr> {
+        let (src, utf8) = src.text();
+        Regex::compile(PStr::from(src).with_utf8(utf8), flags)
+    }
+
+    fn compile(src: PStr, flags: &str) -> Result<Regex, PStr> {
         let mut f = Flags::default();
         for c in flags.bytes() {
             match c {
@@ -240,30 +318,38 @@ impl Regex {
                 _ => {}
             }
         }
-        let src = PStr::from(src);
-        let parsed = parser::parse(&src, f)?;
+        let parsed = parser::parse(&src, f, false)?;
         check_look_behind(&parsed.node, &src)?;
-        if parsed.utf8 && f.charset == Charset::Default {
+        if parsed.unicode && f.charset == Charset::Default {
             f.charset = Charset::Unicode;
         }
+        let mut warnings = parsed.warnings.clone();
+        let src = if parsed.utf8 { src.upgraded() } else { src };
+        if parsed.utf8 {
+            warnings.iter_mut().skip(parsed.warnings_in_bytes).for_each(|w| *w = w.upgraded());
+        }
         Ok(Regex {
-            prog: program::compile(&parsed.node, parsed.groups),
+            prog: program::compile(&parsed.node, parsed.groups, false),
+            chars: OnceLock::new(),
+            needs_chars: parsed.needs_chars(),
             only_caret: parsed.only_caret(),
             src,
             flags: f,
             names: parsed.names,
-            warnings: parsed.warnings,
+            warnings,
             open_comment: parsed.open_comment,
         })
     }
 
     /// Same as [`Regex::new`], keeping compiled expressions for later calls.
-    pub fn cached(src: &[u8], flags: &str) -> Result<Arc<Regex>, PStr> {
-        let key = (PStr::from(src), flags.to_string());
+    pub fn cached(src: &(impl Text + ?Sized), flags: &str) -> Result<Arc<Regex>, PStr> {
+        let (src, utf8) = src.text();
+        // (strings with the same characters aren't the same expression if only one of them has the flag)
+        let key = (PStr::from(src).with_utf8(utf8), if utf8 { format!("{flags}~") } else { flags.to_string() });
         if let Some(re) = CACHE.with_borrow(|cache| cache.get(&key).cloned()) {
             return Ok(re);
         }
-        let re = Arc::new(Regex::new(src, flags)?);
+        let re = Arc::new(Regex::compile(key.0.clone(), flags)?);
         CACHE.with_borrow_mut(|cache| {
             if cache.len() >= CACHE_SIZE {
                 cache.clear();
@@ -301,7 +387,7 @@ impl Regex {
             out.push(b'\n');
         }
         out.push(b')');
-        out.into()
+        PStr::from(out).with_utf8(self.src.is_utf8())
     }
 
     /// The source of the expression.
@@ -331,33 +417,47 @@ impl Regex {
     }
 
     /// `$text =~ /re/`
-    pub fn is_match(&self, text: &[u8]) -> bool {
-        self.run(Input { text, start: 0, pos: 0, till: 0 }, |_, _| ()).is_some()
+    pub fn is_match(&self, text: &(impl Text + ?Sized)) -> bool {
+        let (text, utf8) = text.text();
+        let input = Input { text, start: 0, pos: 0, till: 0 };
+        if self.needs_chars && !utf8 {
+            return self.find(input, utf8).is_some();
+        }
+        self.run(input, utf8, |_, _| ()).is_some()
     }
 
     /// First match, with its groups.
-    pub fn captures<'a>(&self, text: &'a [u8]) -> Option<Captures<'a>> {
+    pub fn captures<'a>(&self, text: &'a (impl Text + ?Sized)) -> Option<Captures<'a>> {
         self.captures_at(text, 0)
     }
 
     /// First match at or after a position. The text before it is visible to `^`, `\b`
     /// and look-behind; `\G` is the position itself.
-    pub fn captures_at<'a>(&self, text: &'a [u8], pos: usize) -> Option<Captures<'a>> {
+    pub fn captures_at<'a>(&self, text: &'a (impl Text + ?Sized), pos: usize) -> Option<Captures<'a>> {
         self.next_match(text, pos, false)
     }
 
     /// The next match with /g. If the last one was empty (`after_empty`), this one must not
     /// end at the same position. The caller keeps both: `pos` is the end of the last match.
-    pub fn next_match<'a>(&self, text: &'a [u8], pos: usize, after_empty: bool) -> Option<Captures<'a>> {
-        self.find(Input { text, start: pos, pos, till: pos + usize::from(after_empty) })
+    pub fn next_match<'a>(
+        &self,
+        text: &'a (impl Text + ?Sized),
+        pos: usize,
+        after_empty: bool,
+    ) -> Option<Captures<'a>> {
+        let (text, utf8) = text.text();
+        self.find(Input { text, start: pos, pos, till: pos + usize::from(after_empty) }, utf8)
     }
 
-    fn find<'a>(&self, input: Input<'a>) -> Option<Captures<'a>> {
+    fn find<'a>(&self, input: Input<'a>, utf8: bool) -> Option<Captures<'a>> {
         let text = input.text;
         if input.start > text.len() || input.pos > text.len() {
             return None;
         }
-        self.run(input, |m, span| {
+        if self.needs_chars && !utf8 {
+            return self.find_in_bytes(input);
+        }
+        self.run(input, utf8, |m, span| {
             let groups = self.prog.groups as usize;
             let spans = if groups < 5 {
                 let mut list = [(UNSET, UNSET); 5];
@@ -370,15 +470,51 @@ impl Regex {
                 let rest = (1..=groups).map(|i| m.span(i).unwrap_or((UNSET, UNSET)));
                 Spans::Many(std::iter::once(span).chain(rest).collect())
             };
-            let zero_length = span.0 + self.prog.search.from.offset() == span.1;
-            Captures { text, spans, last: m.last, last_closed: m.last_closed, zero_length }
+            let offset = self.prog.search.from.offset();
+            let zero_length = match utf8 {
+                true if offset > 0 => span.0 <= span.1 && char_count(&text[span.0..span.1]) == offset,
+                _ => span.0 + offset == span.1,
+            };
+            Captures { text, utf8, spans, last: m.last, last_closed: m.last_closed, zero_length }
+        })
+    }
+
+    /// Search a text of bytes with the rules for characters.
+    fn find_in_bytes<'a>(&self, input: Input<'a>) -> Option<Captures<'a>> {
+        let text = upgrade(input.text);
+        let position = |pos: usize| pos + input.text[..pos.min(input.text.len())].iter().filter(|b| **b >= 0x80).count();
+        let same =
+            Input { text: &text, start: position(input.start), pos: position(input.pos), till: position(input.till) };
+        let m = self.find(same, true)?;
+        let original = |&(start, end): &(usize, usize)| match start {
+            UNSET => (UNSET, UNSET),
+            _ => (char_count(&text[..start]), char_count(&text[..end])),
+        };
+        let spans = Spans::Many(m.spans.as_slice().iter().map(original).collect());
+        let Captures { last, last_closed, zero_length, .. } = m;
+        Some(Captures { text: input.text, utf8: false, spans, last, last_closed, zero_length })
+    }
+
+    /// The program for texts of characters.
+    fn char_program(&self) -> &program::Program {
+        self.chars.get_or_init(|| {
+            // (what is right for bytes is right for characters too)
+            let parsed = parser::parse(&self.src, self.flags, true);
+            let (node, groups) = parsed.map_or((Node::Fail, self.prog.groups), |p| (p.node, p.groups));
+            program::compile(&node, groups, true)
         })
     }
 
     /// Run the expression, and get the result from the matcher.
-    fn run<'t, R>(&self, input: Input<'t>, f: impl FnOnce(&Matcher<'_, 't>, (usize, usize)) -> R) -> Option<R> {
+    fn run<'t, R>(
+        &self,
+        input: Input<'t>,
+        utf8: bool,
+        f: impl FnOnce(&Matcher<'_, 't>, (usize, usize)) -> R,
+    ) -> Option<R> {
         let mut memory = MEMORY.take().unwrap_or_default();
-        let mut m = Matcher::new(&self.prog, input, &mut memory);
+        let prog = if utf8 { self.char_program() } else { &self.prog };
+        let mut m = Matcher::new(prog, input, &mut memory);
         let result = m.find().map(|span| f(&m, span));
         m.finish(&mut memory);
         MEMORY.set(Some(memory));
@@ -386,7 +522,10 @@ impl Regex {
     }
 
     /// All matches (`/re/g`).
-    pub fn captures_iter<'r, 'a>(&'r self, text: &'a [u8]) -> impl Iterator<Item = Captures<'a>> + use<'r, 'a> {
+    pub fn captures_iter<'r, 'a, T: Text + ?Sized>(
+        &'r self,
+        text: &'a T,
+    ) -> impl Iterator<Item = Captures<'a>> + use<'r, 'a, T> {
         let mut pos = 0;
         let mut empty = false;
         std::iter::from_fn(move || {
@@ -401,7 +540,10 @@ impl Regex {
     /// expression contains `\K` or `\G`: a match that starts before the end of the last one
     /// ends the search, and only the text between the start and the end counts to find out
     /// if a match is empty.
-    pub fn replaced_iter<'r, 'a>(&'r self, text: &'a [u8]) -> impl Iterator<Item = Captures<'a>> + use<'r, 'a> {
+    pub fn replaced_iter<'r, 'a, T: Text + ?Sized>(
+        &'r self,
+        text: &'a T,
+    ) -> impl Iterator<Item = Captures<'a>> + use<'r, 'a, T> {
         let mut pos = 0;
         let mut empty = false;
         std::iter::from_fn(move || {
@@ -413,41 +555,50 @@ impl Regex {
     }
 
     /// `s/re/.../`: replace the first match. `None` if there is no match.
-    pub fn replace(&self, text: &[u8], f: impl FnOnce(&Captures<'_>) -> PStr) -> Option<PStr> {
+    pub fn replace(&self, text: &(impl Text + ?Sized), f: impl FnOnce(&Captures<'_>) -> PStr) -> Option<PStr> {
         let m = self.captures(text)?;
         let r = f(&m);
-        Some([m.before(), &r, m.after()].concat().into())
+        if !m.utf8 && !r.is_utf8() {
+            return Some([m.before(), &r, m.after()].concat().into());
+        }
+        Some(pcat![m.string(m.before()), r, m.string(m.after())])
     }
 
     /// `s/re/.../g`: replace all matches. `None` if there is no match.
-    pub fn replace_all(&self, text: &[u8], mut f: impl FnMut(&Captures<'_>) -> PStr) -> Option<PStr> {
-        let mut out = Vec::new();
+    pub fn replace_all(&self, text: &(impl Text + ?Sized), mut f: impl FnMut(&Captures<'_>) -> PStr) -> Option<PStr> {
+        let mut out = Joined::default();
         let mut pos = 0;
         let mut found = false;
+        let (bytes, utf8) = text.text();
+        let push = |out: &mut Joined, part: &[u8]| if utf8 { out.push_utf8(part) } else { out.push_bytes(part) };
         for m in self.replaced_iter(text) {
-            out.extend_from_slice(&text[pos..m.start()]);
-            out.extend_from_slice(&f(&m));
+            push(&mut out, &bytes[pos..m.start()]);
+            out.push(&f(&m));
             pos = m.end();
             found = true;
         }
         found.then(|| {
-            out.extend_from_slice(&text[pos..]);
-            out.into()
+            push(&mut out, &bytes[pos..]);
+            out.finish()
         })
     }
 
     /// `split /re/, $text, $limit` (0 for no limit). Trailing empty fields are removed
     /// unless there is a limit. Groups that didn't take part in a match are empty.
-    pub fn split(&self, text: &[u8], limit: i64) -> Vec<PStr> {
-        self.fields(text, limit).into_iter().map(|field| field.unwrap_or(&[]).into()).collect()
+    pub fn split(&self, text: &(impl Text + ?Sized), limit: i64) -> Vec<PStr> {
+        let (text, utf8) = text.text();
+        let fields = self.fields(text, utf8, limit).into_iter();
+        fields.map(|field| PStr::from(field.unwrap_or(&[])).with_utf8(utf8)).collect()
     }
 
     /// Same as [`Regex::split`], but groups that didn't take part in a match are undefined.
-    pub fn split_sv(&self, text: &[u8], limit: i64) -> Vec<Sv> {
-        self.fields(text, limit).into_iter().map(Sv::from).collect()
+    pub fn split_sv(&self, text: &(impl Text + ?Sized), limit: i64) -> Vec<Sv> {
+        let (text, utf8) = text.text();
+        let string = |s: &[u8]| Sv::Str(PStr::from(s).with_utf8(utf8));
+        self.fields(text, utf8, limit).into_iter().map(|field| field.map_or(Sv::Undef, string)).collect()
     }
 
-    fn fields<'a>(&self, text: &'a [u8], limit: i64) -> Vec<Option<&'a [u8]>> {
+    fn fields<'a>(&self, text: &'a [u8], utf8: bool, limit: i64) -> Vec<Option<&'a [u8]>> {
         let mut fields = Vec::new();
         let mut pos = 0;
         let mut left = limit - 1;
@@ -467,7 +618,7 @@ impl Regex {
             }
             // a match must not be empty at the start of a field. \G is the start of the text
             let input = Input { text, start: pos, pos: 0, till: pos + 1 };
-            let Some(m) = self.find(input).filter(|m| m.start() >= pos) else { break };
+            let Some(m) = self.find(input, utf8).filter(|m| m.start() >= pos) else { break };
             fields.push(text.get(pos..m.start()));
             fields.extend((1..m.len()).map(|i| m.get(i)));
             pos = m.end();
@@ -493,25 +644,53 @@ pub fn split_words(text: &[u8]) -> Vec<PStr> {
     text.split(|b| matches!(b, b' ' | 9..=13)).filter(|w| !w.is_empty()).map(PStr::from).collect()
 }
 
-/// `split ' ', $text, $limit`: the last field contains the rest of the text.
-pub fn split_words_limit(text: &[u8], limit: i64) -> Vec<PStr> {
-    let is_space = |b: &u8| matches!(b, b' ' | 9..=13);
-    let skip = |s: &[u8]| s.iter().take_while(|&b| is_space(b)).count();
+/// `split ' ', $text, $limit`: the last field contains the rest of the text. `unicode`: characters above 0x7f
+/// can be white space even if the text consists of bytes.
+pub fn split_words_limit(text: &PStr, limit: i64, unicode: bool) -> Vec<PStr> {
+    static SPACES: LazyLock<properties::Ranges> =
+        LazyLock::new(|| properties::lookup(b"xposixspace", false).unwrap_or_default());
+    let utf8 = text.is_utf8();
+    // the length of the white space at the start of a text that isn't empty
+    let space = |s: &[u8]| match s[0] {
+        b' ' | 9..=13 => Some(1),
+        0..=0x7f => None,
+        b if utf8 => {
+            let (c, len) = super::utf8::decode_char(s);
+            let c = c.and_then(|c| u32::try_from(c).ok())?;
+            (b < 0xf0 && properties::contains(&SPACES, c)).then_some(len)
+        }
+        b => (unicode && matches!(b, 0x85 | 0xa0)).then_some(1),
+    };
+    let skip = |mut s: &'_ [u8]| {
+        let len = s.len();
+        while let Some(n) = s.first().and_then(|_| space(s)) {
+            s = &s[n..];
+        }
+        len - s.len()
+    };
+    let word = |s: &[u8]| {
+        let mut n = 0;
+        while n < s.len() && space(&s[n..]).is_none() {
+            n += if utf8 { char_len(s[n]) } else { 1 };
+        }
+        (n < s.len()).then_some(n)
+    };
     let mut rest = &text[skip(text)..];
     let mut fields = Vec::new();
     let mut left = limit - 1;
     while left != 0 {
         left -= 1;
-        let Some(n) = rest.iter().position(&is_space) else { break };
+        let Some(n) = word(rest) else { break };
         fields.push(Some(&rest[..n]));
         rest = &rest[n..];
         rest = &rest[skip(rest)..];
     }
-    finish_split(fields, rest, limit).into_iter().map(|field| field.unwrap_or(&[]).into()).collect()
+    let fields = finish_split(fields, rest, limit).into_iter();
+    fields.map(|field| PStr::from(field.unwrap_or(&[])).with_utf8(utf8)).collect()
 }
 
 /// The length of a look-behind is limited.
-fn check_look_behind(root: &Node, src: &[u8]) -> Result<(), PStr> {
+fn check_look_behind(root: &Node, src: &PStr) -> Result<(), PStr> {
     let mut ok = true;
     program::walk(root, &mut |n| {
         if let Node::Look { behind: true, node, .. } = n {
@@ -522,6 +701,13 @@ fn check_look_behind(root: &Node, src: &[u8]) -> Result<(), PStr> {
 }
 
 impl parser::Parsed {
+    /// Do texts of bytes need the program for characters?
+    fn needs_chars(&self) -> bool {
+        let mut found = self.long_folds;
+        program::walk(&self.node, &mut |n| found |= matches!(n, Node::Assert(Assert::Break(..))));
+        found
+    }
+
     fn only_caret(&self) -> bool {
         matches!(self.node, Node::Assert(Assert::Start | Assert::LineStart)) && !self.uses_a
     }

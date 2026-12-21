@@ -8,9 +8,12 @@
 # PATTERNS is a list from regex_patterns.pl, COUNT the number of texts for each of them. The
 # additional 1 only keeps those that match, which makes a smaller file.
 #
+# KIND is "simple" or "full", or "chars" for texts and patterns with any characters.
+#
 # Each line of the output contains fields separated by tabs. Strings are encoded like in
-# URLs. A result with groups contains the start and end of the match and of all groups
-# (u if undefined), and the values of $+ and $^N.
+# URLs. "%u" at the start of a string says that it consists of characters (utf8::is_utf8), and
+# "%{100}" is a character that doesn't fit into a byte. A result with groups contains the start and
+# end of the match and of all groups (u if undefined), and the values of $+ and $^N.
 #   re FLAGS PATTERN RESULT     "ok", with the pattern as a string if this isn't (?^FLAGS:PATTERN),
 #                               or "error" and the message
 #   w WARNINGS                  warnings about this pattern
@@ -33,8 +36,11 @@ my $same_re;
 sub encode {
     my $s = shift;
     return '~' unless defined $s;
+    my $flag = utf8::is_utf8($s) ? '%u' : '';
     $s =~ s/([%,~\0-\x20\x7f-\xff])/sprintf('%%%02x', ord $1)/ge;
-    return $s;
+    $s =~ s/([^\0-\xff])/sprintf('%%{%x}', ord $1)/ge;
+    utf8::encode($s);
+    return $flag . $s;
 }
 
 # the last match
@@ -116,6 +122,14 @@ sub text {
 #------------------------------------------------------------------------------
 # random patterns
 
+my @chars = ('a', 'a', 'b', 'b', 'c', 'A', 'B', '1', ' ', "\n", '_', '-', "\0", "\xe9", "\xe9", "\xc9", "\xdf", 's', 'S', 's',
+    'k', 'K', 'f', 'i', 'l', 't', ',', '.', '3', "'", "\x{100}", "\x{101}", "\x{17f}", "\x{212a}", "\x{1e9e}", "\x{fb01}", "\x{fb05}", "\x{2019}",
+    "\x{2028}", "\x85", "\xa0", "\xb5", "\x{3bc}", "\x{300}", "\x{300}", "\x{3a3}", "\x{3c3}", "\x{3c2}", "\x{1f600}", "\x{390}",
+    "\x{3b9}", "\x{308}", "\x{301}", "\x{661}", "\x{4e2d}", "\x{1c5}", "\x{1c4}", "\r");
+my @char_atoms = ('\x{100}', '[\x{100}-\x{1ff}]', '[^\x{e9}]', '\p{L}', '\p{Lu}', '\PL', '\p{IsUpper}', '\X', '\R', '\h', '\v', '\w', '\W',
+    '\s', '\S', '\d', '\D', '[\w\x{300}]', '\p{Script=Greek}', '[[:alpha:]]', '[[:^upper:]]', '[[:lower:]]', '\x{e9}', '[^\w]', '[\W_]',
+    '\N{U+17f}', '[\x{df}]', '[^\x{df}]', '[s-t]', '[\x{3c2}a]', '\x{1e9e}', '\x{fb01}', '\p{Han}', '\P{Latin}', '[^\n]', '[^a]', '\b', '\B',
+    'ss', 'fi', 'st', '[\x{fb00}-\x{fb06}]', '\x{390}', '[[:punct:]]', '\p{Mn}', '\x{17f}', '\x{4e2d}', '[k]', '[\h\v]', '.', '.', '\b{wb}', '\b{sb}', '\b{gcb}', '\b{lb}', '\B{wb}', '\B{lb}');
 my @alphabet = ('a', 'a', 'a', 'b', 'b', 'b', 'c', 'A', 'B', '1', ' ', "\n", '_', '-', "\0", "\xe9");
 my ($groups, $in_look, $kind);
 
@@ -124,6 +138,11 @@ sub pick { return $_[rand @_] }
 sub random_atom {
     my $depth = shift;
     my $r = rand;
+    if ($kind eq 'chars' and ($r < 0.6 or $depth <= 0)) {
+        return pick(@char_atoms) if $r < 0.35;
+        my $c = pick(@chars);
+        return $c =~ /[\0\n]/ ? 'a' : $c;
+    }
     return pick('a', 'b', 'c') if $r < 0.45 or $depth <= 0;
     return pick('.', '[ab]', '[^a]', '\w', '\W', '\d', '\s', '\S', '[a-c]', '[^\n]', '\N', '[\w-]') if $r < 0.6;
     if ($r < 0.65) {
@@ -167,7 +186,8 @@ sub random_sequence {
     my $s = '';
     foreach (1 .. pick(1, 1, 2, 2, 3, 4)) {
         my $atom = random_atom($depth);
-        $atom .= random_quantifier() if rand() < 0.4 and $atom ne '\K';
+        # (`\b{` starts something else)
+        $atom .= random_quantifier() if rand() < 0.4 and $atom ne '\K' and ($kind ne 'chars' or $atom !~ /^\\[bB]/);
         $s .= $atom;
     }
     return $s;
@@ -182,8 +202,14 @@ sub random_alternatives {
 
 sub random_text {
     my $n = pick(0 .. 12);
+    return join '', map { pick(@chars) } 1 .. $n if $kind eq 'chars';
     my $few = rand() < 0.6 ? 6 : @alphabet;
     return join '', map { $alphabet[rand $few] } 1 .. $n;
+}
+
+# a string without wide characters can have the flag or not
+sub random_flag {
+    rand() < 0.5 ? utf8::upgrade($_[0]) : utf8::downgrade($_[0], 1);
 }
 
 sub random_cases {
@@ -196,12 +222,17 @@ sub random_cases {
         my $src = random_alternatives(3);
         # (elsewhere it depends on the optimizer where Perl starts, and whether //g ends)
         $src = pick('', '', 'a', '.', 'ab') . '\G' . $src if $kind ne 'simple' and rand() < 0.03 and $src !~ /\|/;
-        my $flags = join '', grep { rand() < 0.08 } 'm', 's', 'i';
+        my $flags = join '', grep { rand() < ($kind eq 'chars' && $_ eq 'i' ? 0.4 : 0.08) } 'm', 's', 'i';
+        if ($kind eq 'chars') {
+            $flags .= pick('', '', '', '', '', 'u', 'a', 'aa');
+            random_flag($src);
+        }
         # (Perl 5.34 ignores the limit of a loop over \R)
         next if $src =~ /\\R\)*(?:[?{]|[*+]\?)/;
         my @tests;
         foreach (1 .. 6) {
             my $text = random_text();
+            random_flag($text) if $kind eq 'chars';
             push @tests, [$text, 'm', pick('g', 'r', 's0', 's-1', 's3', 'p' . int(rand(length($text) + 1)))];
         }
         push @all, [$src, $flags, @tests];

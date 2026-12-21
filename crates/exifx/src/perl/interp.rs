@@ -914,7 +914,7 @@ fn single(e: &Expr) -> &Expr {
 /// Is this the same value (and not just an equal one)? Used to find out if an alias has changed.
 pub(super) fn same(a: &Sv, b: &Sv) -> bool {
     match (a, b) {
-        (Sv::Str(a), Sv::Str(b)) => a.as_ptr() == b.as_ptr() && a.len() == b.len(),
+        (Sv::Str(a), Sv::Str(b)) => a.as_ptr() == b.as_ptr() && a.len() == b.len() && a.is_utf8() == b.is_utf8(),
         (Sv::Int(a), Sv::Int(b)) => a == b,
         (Sv::Uint(a), Sv::Uint(b)) => a == b,
         (Sv::Num(a), Sv::Num(b)) => a.to_bits() == b.to_bits(),

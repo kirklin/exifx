@@ -284,6 +284,8 @@ impl PStr {
     }
 
     /// The order of strings that are stored in different ways.
+    #[cold]
+    #[inline(never)]
     fn cmp_mixed(&self, other: &PStr) -> Ordering {
         self.chars().cmp(other.chars())
     }
@@ -318,9 +320,18 @@ impl Hash for PStr {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         if self.utf8 {
-            return self.to_output().0.hash(state);
+            return self.hash_chars(state);
         }
         self.bytes.hash(state);
+    }
+}
+
+impl PStr {
+    // (this is apart so that the usual case is small enough to become a part of the functions for hashes)
+    #[cold]
+    #[inline(never)]
+    fn hash_chars<H: Hasher>(&self, state: &mut H) {
+        self.to_output().0.hash(state);
     }
 }
 
@@ -357,6 +368,17 @@ impl Joined {
             self.bytes.extend_from_slice(s);
         } else {
             self.push_bytes(s);
+        }
+    }
+
+    /// Add a part of a string, given by positions of bytes.
+    #[inline]
+    pub fn push_part(&mut self, s: &PStr, range: std::ops::Range<usize>) {
+        let part = s.get(range).unwrap_or(&[]);
+        match s.utf8 {
+            utf8 if utf8 == self.utf8 => self.bytes.extend_from_slice(part),
+            true => self.push_utf8(part),
+            false => self.push_bytes(part),
         }
     }
 

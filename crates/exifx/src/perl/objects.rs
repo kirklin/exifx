@@ -6,7 +6,7 @@
 
 use super::symtab::{self, Glob};
 use super::var::Var;
-use super::{destroy, library, overload, CodeRef, HashRef, PStr, Sv};
+use super::{destroy, library, overload, CodeRef, HashRef, Hv, PStr, Sv};
 use crate::engine::files::path;
 use crate::engine::registry;
 use std::borrow::Cow;
@@ -102,6 +102,19 @@ pub fn set_autoload_name(auto: &CodeRef, package: &[u8], name: &[u8]) {
     let own = auto.name();
     let home = own.rfind("::").map_or("main", |i| &own[..i]);
     symtab::glob(format!("{home}::AUTOLOAD").as_bytes()).set([package, b"::", name].concat());
+}
+
+/// Assign to an item of a hash. This also decides how its key is stored from then on (see [`PStr::is_utf8`]).
+pub fn insert(hash: &mut Hv, key: PStr, value: Sv) -> Option<Sv> {
+    use indexmap::map::MutableKeys;
+    let utf8 = key.is_utf8();
+    let (i, old) = hash.insert_full(key, value);
+    if old.is_some() {
+        if let Some((key, _)) = hash.get_index_mut2(i).filter(|(key, _)| key.is_utf8() != utf8) {
+            *key = if utf8 { key.upgraded() } else { key.downgraded().unwrap_or_default() };
+        }
+    }
+    old
 }
 
 /// Is this `%ENV`? Changing a variable there may have an effect.

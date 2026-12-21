@@ -9,11 +9,15 @@
 //! What happens to the groups when the matcher goes back is the same as in Perl: a loop
 //! restores all of them, alternatives only forget the ones that weren't set before, and
 //! look-arounds do nothing.
+//!
+//! All positions are positions of bytes, for texts of characters as well: these are matched in their UTF-8 form.
 
 use super::class;
-use super::parser::{Assert, Verb, INFINITE};
-use super::program::{Curly, Inst, Loop, Next, Program, Scan};
+use super::parser::{Assert, Fold, Verb, INFINITE};
+use super::program::{chars_back, chars_on, Block, Curly, Folded, Inst, Loop, Next, Program, Scan};
 use super::search::{is_word, From, Start};
+use crate::perl::unicode::{breaks, cases};
+use crate::perl::utf8::{char_start, decode_char, is_continuation};
 
 /// The position of a group that isn't set.
 pub(super) const UNSET: usize = usize::MAX;
@@ -207,7 +211,13 @@ impl<'p, 't> Matcher<'p, 't> {
             let start = self.start + literal.finder.find(self.text.get(self.start..)?)?;
             return Some((start, start + literal.finder.needle().len()));
         }
+        let chars = self.prog.chars;
         let mut from = match search.from {
+            From::Before(n) if chars => chars_back(self.text, self.start, n),
+            From::BeforePos(n) if chars => {
+                let from = chars_back(self.text, self.pos, n);
+                (chars_on(self.text, from, n) == self.pos).then_some(from)?
+            }
             From::Before(n) => self.start.saturating_sub(n),
             From::BeforePos(n) => self.pos.checked_sub(n)?,
             From::Text => 0,
@@ -235,7 +245,7 @@ impl<'p, 't> Matcher<'p, 't> {
                         if once {
                             return None;
                         }
-                        from = earliest;
+                        from = self.char_at_or_after(earliest);
                         continue;
                     }
                 }
@@ -249,7 +259,7 @@ impl<'p, 't> Matcher<'p, 't> {
                 Control::Commit => return None,
                 Control::SkipTo(pos) => {
                     self.control = Control::Next;
-                    from = pos.max(start + 1);
+                    from = self.char_at_or_after(pos.max(start + 1));
                     continue;
                 }
             }
@@ -260,7 +270,17 @@ impl<'p, 't> Matcher<'p, 't> {
             if let Some(run) = &search.run {
                 from += run.count(&self.text[start..]);
             }
+            from = self.char_at_or_after(from);
         }
+    }
+
+    /// The start of a character at a position or after it.
+    #[inline]
+    fn char_at_or_after(&self, mut pos: usize) -> usize {
+        while self.prog.chars && self.text.get(pos).is_some_and(|b| is_continuation(*b)) {
+            pos += 1;
+        }
+        pos
     }
 
     /// The position of a group, if it is set.
@@ -372,6 +392,8 @@ impl<'p, 't> Matcher<'p, 't> {
                         .filter(|s| s.iter().zip(lit).all(|(&x, &(a, b))| x == a || x == b))
                         .map(|_| (pc + 1, pos + lit.len()))
                 }
+                Inst::Chars(i) => prog.charsets[i as usize].len_at(text, pos).map(|n| (pc + 1, pos + n)),
+                Inst::Folded(i) => folded(text, pos, &prog.texts[i as usize]).map(|pos| (pc + 1, pos)),
                 Inst::Open(n) => {
                     self.spans[n as usize].open = pos;
                     self.max_open = self.max_open.max(n);
@@ -400,6 +422,10 @@ impl<'p, 't> Matcher<'p, 't> {
                     Some((pc + 1, pos))
                 }
                 Inst::LineBreak => line_break(&text[pos..]).map(|n| (pc + 1, pos + n)),
+                Inst::Cluster if prog.chars => {
+                    let rest = Chars { text, pos };
+                    (pos < text.len()).then(|| (pc + 1, chars_on(text, pos, breaks::cluster_len(rest))))
+                }
                 Inst::Cluster => cluster(&text[pos..]).map(|n| (pc + 1, pos + n)),
                 Inst::Save(floor) => {
                     let saved = self.save(floor);
@@ -428,7 +454,7 @@ impl<'p, 't> Matcher<'p, 't> {
                 Inst::AtomicEnd => self.atomic_end(pos),
                 Inst::Ref(i) => {
                     let r = &prog.refs[i as usize];
-                    self.reference(&r.groups, r.fold, pos).map(|len| (pc + 1, pos + len))
+                    self.reference(&r.groups, r.fold, pos).map(|pos| (pc + 1, pos))
                 }
                 Inst::CondGroups(i) => {
                     let cond = &prog.conds[i as usize];
@@ -491,7 +517,7 @@ impl<'p, 't> Matcher<'p, 't> {
                     if c.unwind {
                         self.unwind(last, last_closed);
                     }
-                    if pos > min { self.greedy(curly, c, min, pos - c.step) } else { None }
+                    if pos > min { self.greedy(curly, c, min, c.back(self.text, pos)) } else { None }
                 }
                 Frame::Lazy { curly, last, last_closed, limit, pos } => {
                     self.stack.pop();
@@ -570,7 +596,11 @@ impl<'p, 't> Matcher<'p, 't> {
                     let shorter = info.behind.filter(|(min, _)| len as usize > *min).map(|_| len - 1);
                     if let (Some(shorter), Frame::Look { len, .. }) = (shorter, &mut self.stack[index]) {
                         *len = shorter;
-                        Some((info.body as usize, pos - shorter as usize))
+                        let start = match self.prog.chars {
+                            true => chars_back(self.text, pos, shorter as usize),
+                            false => pos - shorter as usize,
+                        };
+                        Some((info.body as usize, start))
                     } else {
                         self.stack.pop();
                         self.barrier = barrier;
@@ -706,17 +736,32 @@ impl<'p, 't> Matcher<'p, 't> {
                 let boundary = is_word(text, pos.checked_sub(1), unicode) != is_word(text, Some(pos), unicode);
                 boundary == matches!(a, Assert::Word(_))
             }
+            Assert::CharWord(negated) => {
+                let is_word = |pos: usize| class::WORD_CHARS.len_at(text, pos).is_some();
+                let before = pos > 0 && is_word(char_start(text, pos - 1));
+                (before != is_word(pos)) != negated
+            }
+            Assert::Break(kind, negated) => breaks::is_break(kind, text, pos) != negated,
         }
     }
 
-    /// Compare the text with the first of these groups that is set. Returns its length.
-    fn reference(&self, groups: &[u16], fold: bool, pos: usize) -> Option<usize> {
+    /// Compare the text with the first of these groups that is set. Returns the position after it.
+    fn reference(&self, groups: &[u16], fold: Fold, pos: usize) -> Option<usize> {
         let n = *groups.iter().find(|&&n| self.is_set(n))?;
         let (start, end) = self.span(n as usize)?;
         let group = self.text.get(start..end)?;
+        if fold != Fold::None && self.prog.chars {
+            let strict = fold == Fold::Ascii;
+            let chars = Chars { text: group, pos: 0 }.flat_map(|c| class::fold(c, strict)).collect();
+            return folded(self.text, pos, &Folded { chars, strict });
+        }
         let here = self.text.get(pos..pos + group.len())?;
-        let same = if fold { here.eq_ignore_ascii_case(group) } else { here == group };
-        same.then_some(group.len())
+        let same = match fold {
+            Fold::None => here == group,
+            Fold::Ascii => here.eq_ignore_ascii_case(group),
+            Fold::Unicode => here.iter().zip(group).all(|(a, b)| a == b || *a == class::other_case(*b, true)),
+        };
+        same.then_some(pos + group.len())
     }
 
     fn alt(&mut self, index: u32, pos: usize) -> Goto {
@@ -803,6 +848,9 @@ impl<'p, 't> Matcher<'p, 't> {
 
     fn curly(&mut self, index: u32, pos: usize) -> Goto {
         let c = &self.prog.curlies[index as usize];
+        if c.step == 0 {
+            return self.char_curly(index, c, pos);
+        }
         let rest = &self.text[pos..];
         let most = if c.max == usize::MAX { rest.len() } else { rest.len().min(c.max.saturating_mul(c.step)) };
         if c.lazy {
@@ -841,20 +889,46 @@ impl<'p, 't> Matcher<'p, 't> {
         self.greedy(index, c, end - (count - c.min) * c.step, end)
     }
 
+    /// A loop over characters that can have more than one byte.
+    fn char_curly(&mut self, index: u32, c: &Curly, pos: usize) -> Goto {
+        let text = self.text;
+        let limit = if c.max == usize::MAX { text.len() } else { chars_on(text, pos, c.max) };
+        if c.lazy {
+            let mut start = pos;
+            for _ in 0..c.min {
+                start = one_more(c, text, start, limit)?;
+            }
+            return self.lazy(index, c, pos, start, limit);
+        }
+        let end = pos + c.scan.count(&text[pos..limit]);
+        let min = chars_on(&text[..end], pos, c.min);
+        // (are there enough of them?)
+        if c.min > 0 && min == end {
+            let missing = (0..c.min).try_fold(pos, |at, _| (at < end).then(|| at + c.len_at(text, at))).is_none();
+            if missing {
+                return None;
+            }
+        }
+        if c.possessive {
+            return c.next.allows(text, end).then_some((c.exit as usize, end));
+        }
+        self.greedy(index, c, min, end)
+    }
+
     /// Continue after a greedy loop that ends at `end`, or earlier but not before `min`.
     fn greedy(&mut self, index: u32, c: &Curly, min: usize, end: usize) -> Goto {
         let text = self.text;
         // the last position where the rest can match
         let pos = match &c.next {
             Next::Any => end,
-            Next::Byte(b) if c.step == 1 => min + memchr::memrchr(*b, &text[min..text.len().min(end + 1)])?,
+            Next::Byte(b) if c.step <= 1 => min + memchr::memrchr(*b, &text[min..text.len().min(end + 1)])?,
             next => {
                 let mut pos = end;
                 while !next.allows(text, pos) {
                     if pos == min {
                         return None;
                     }
-                    pos -= c.step;
+                    pos = c.back(text, pos);
                 }
                 pos
             }
@@ -862,7 +936,10 @@ impl<'p, 't> Matcher<'p, 't> {
         if pos > min || c.unwind {
             let (last, last_closed) = (self.last, self.last_closed);
             self.stack.push(Frame::Greedy { curly: index, last, last_closed, min, pos });
-            self.set_iteration(c.group, c.step, pos, c.min == 0 && pos == min);
+            if c.group != 0 {
+                let start = (c.min > 0 || pos > min).then(|| c.back(text, pos));
+                self.set_iteration(c.group, start, pos);
+            }
         }
         Some((c.exit as usize, pos))
     }
@@ -874,22 +951,25 @@ impl<'p, 't> Matcher<'p, 't> {
         if pos < limit || c.unwind {
             let (last, last_closed) = (self.last, self.last_closed);
             self.stack.push(Frame::Lazy { curly: index, last, last_closed, limit, pos });
-            self.set_iteration(c.group, c.step, pos, pos == start);
+            if c.group != 0 {
+                self.set_iteration(c.group, (pos != start).then(|| c.back(self.text, pos)), pos);
+            }
         }
         Some((c.exit as usize, pos))
     }
 
-    /// Set the group in a loop to the last iteration.
-    fn set_iteration(&mut self, group: u16, len: usize, pos: usize, none: bool) {
-        if group == 0 {
-            return;
-        }
+    /// Set the group in a loop to the last iteration, which has this start if there was one.
+    fn set_iteration(&mut self, group: u16, start: Option<usize>, end: usize) {
         self.max_open = self.max_open.max(group);
-        if none {
-            self.spans[group as usize].end = UNSET;
-        } else {
-            self.close(group, pos - len, pos);
+        match start {
+            Some(start) => self.close(group, start, end),
+            None => self.spans[group as usize].end = UNSET,
         }
+    }
+
+    /// The start of an iteration that ends at a position.
+    fn block_start(&self, b: &Block, end: usize) -> usize {
+        if self.prog.chars { chars_back(self.text, end, b.len) } else { end - b.len }
     }
 
     fn block(&mut self, index: u32, pos: usize) -> Goto {
@@ -940,7 +1020,9 @@ impl<'p, 't> Matcher<'p, 't> {
         if !b.next.allows(self.text, pos) {
             return if b.lazy { None } else { self.block_failed(index, count, pos, last, last_closed) };
         }
-        self.set_iteration(b.group, b.len, pos, count == 0);
+        if b.group != 0 {
+            self.set_iteration(b.group, (count > 0).then(|| self.block_start(b, pos)), pos);
+        }
         self.stack.push(Frame::BlockNext { block: index, last, last_closed, count, pos });
         Some((b.exit as usize, pos))
     }
@@ -957,7 +1039,7 @@ impl<'p, 't> Matcher<'p, 't> {
         let (mut count, mut pos) = (count, pos);
         while count > b.min {
             count -= 1;
-            pos -= b.len;
+            pos = self.block_start(b, pos);
             if b.next.allows(self.text, pos) {
                 return self.block_next(index, count, pos, last, last_closed);
             }
@@ -1057,16 +1139,26 @@ impl<'p, 't> Matcher<'p, 't> {
 
     fn look(&mut self, index: u32, pc: usize, pos: usize) -> Goto {
         let info = &self.prog.looks[index as usize];
-        let len = match info.behind {
-            None => 0,
-            Some((min, _)) if min > pos => return self.look_failed(index, pos),
-            Some((_, max)) => max.min(pos),
-        };
+        let (mut len, mut start) = (0, pos);
+        if let Some((min, max)) = info.behind {
+            if self.prog.chars {
+                while len < max && start > 0 {
+                    start = char_start(self.text, start - 1);
+                    len += 1;
+                }
+            } else {
+                len = max.min(pos);
+                start = pos - len;
+            }
+            if len < min {
+                return self.look_failed(index, pos);
+            }
+        }
         let frame =
             Frame::Look { look: index, barrier: self.barrier, current: self.current, len: len as u32, pos };
         self.barrier = self.stack.len() as u32;
         self.stack.push(frame);
-        Some((pc + 1, pos - len))
+        Some((pc + 1, start))
     }
 
     /// The expression in a look-around matches.
@@ -1157,13 +1249,15 @@ fn one_more(c: &Curly, text: &[u8], pos: usize, limit: usize) -> Option<usize> {
             part.iter().zip(sets).all(|(&b, set)| set.matches(b)).then_some(pos + c.step)
         }
         Scan::LineBreak => line_break(&text[pos..]).map(|n| pos + n),
+        Scan::Chars(set) if pos < limit => set.len_at(text, pos).map(|n| pos + n),
+        scan if c.step == 0 => (pos < limit && scan.matches(text[pos])).then(|| pos + c.len_at(text, pos)),
         scan => (pos < limit && scan.matches(text[pos])).then_some(pos + 1),
     }
 }
 
 /// The next position at or after `pos` where a lazy loop can end.
 fn next_allowed(c: &Curly, text: &[u8], mut pos: usize, limit: usize) -> Option<usize> {
-    if c.at_last && pos + 1 == text.len() {
+    if c.at_last && pos < text.len() && pos + c.len_at(text, pos) == text.len() {
         return Some(pos);
     }
     let rest = &text[pos..];
@@ -1202,6 +1296,39 @@ fn find_before(finder: &memchr::memmem::Finder<'_>, stop: u8, text: &[u8]) -> Op
         }
         size *= 4;
     }
+}
+
+/// The characters of a text in UTF-8 from a position on. (Characters above 0x10ffff are the same as each other here.)
+struct Chars<'t> {
+    text: &'t [u8],
+    pos: usize,
+}
+
+impl Iterator for Chars<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let rest = self.text.get(self.pos..).filter(|t| !t.is_empty())?;
+        let (c, len) = decode_char(rest);
+        self.pos += len;
+        Some(c.map_or(0xfffd, |c| u32::try_from(c).unwrap_or(u32::MAX)))
+    }
+}
+
+/// Compare a text at a position without regard to the case. Returns the position after it. A character that stands for
+/// several letters must be a part of it as a whole.
+fn folded(text: &[u8], pos: usize, want: &Folded) -> Option<usize> {
+    let mut chars = Chars { text, pos };
+    let mut rest = &want.chars[..];
+    while let Some(first) = rest.first() {
+        let c = chars.next()?;
+        let special = want.strict && c >= 0x80;
+        rest = match cases::map(c, cases::Case::Fold) {
+            cases::Changed::One(f) if !special => (f == *first).then(|| &rest[1..])?,
+            _ => rest.strip_prefix(&class::fold(c, want.strict)[..])?,
+        };
+    }
+    Some(chars.pos.min(text.len()))
 }
 
 /// Length of a line break (`\R`) at the start of the text.

@@ -248,7 +248,7 @@ impl Pdf {
         // read the list of object number/offset pairs from the stream header
         let data = dict.borrow().stream.clone()?;
         let count = dict.num("N", "multiplication (*)") * 2.0;
-        let mut words = split_words_limit(&data, count as i64);
+        let mut words = split_words_limit(&data, count as i64, false);
         if words.len() as f64 != count {
             return None;
         }

@@ -7,7 +7,8 @@
 
 use super::class::{self, ByteSet};
 use super::parser::{Assert, Node, Verb, INFINITE};
-use super::program::{byte_set, run_length, walk, width, First, Scan, Traces};
+use super::program::{byte_set, byte_width, char_set, folded_run, run_length, scan_single, walk, width, First, Scan, Traces};
+use crate::perl::utf8::push_char;
 use memchr::memmem::Finder;
 
 /// Where a match can start.
@@ -124,7 +125,7 @@ impl Search {
         Search {
             start: if matches!(from, From::BeforePos(_)) { Start::Once } else { start },
             literal: literals.best,
-            min_len: if accept { 0 } else { width(root).0 },
+            min_len: if accept { 0 } else { byte_width(root).0 },
             run: if special { None } else { leading_run(root, &references, false) },
             whole: is_string(root),
             from,
@@ -163,7 +164,9 @@ fn leading_run(node: &Node, references: &[u16], atomic: bool) -> Option<Scan> {
         Node::Atomic(n) => leading_run(n, references, true),
         Node::Cat(list) => list.first().and_then(|n| leading_run(n, references, atomic)),
         // (a lazy loop in an atomic group ends where the next start would be)
-        Node::Repeat { node, max: INFINITE, lazy, .. } if !(*lazy && atomic) => byte_set(node).map(Scan::new),
+        Node::Repeat { node, max: INFINITE, lazy, .. } if !(*lazy && atomic) => {
+            scan_single(node).map(|(scan, ..)| scan).filter(|scan| !matches!(scan, Scan::Sequence(_)))
+        }
         _ => None,
     }
 }
@@ -171,8 +174,8 @@ fn leading_run(node: &Node, references: &[u16], atomic: bool) -> Option<Scan> {
 /// Is the expression just a string?
 fn is_string(node: &Node) -> bool {
     match node {
-        Node::Byte(_, false) => true,
-        Node::Cat(list) => list.iter().all(|n| matches!(n, Node::Byte(_, false))),
+        Node::Byte(_, false) | Node::Char(_) => true,
+        Node::Cat(list) => list.iter().all(|n| matches!(n, Node::Byte(_, false) | Node::Char(_))),
         _ => false,
     }
 }
@@ -226,7 +229,7 @@ impl PosStudy {
             Node::Cat(list) => return list.iter().for_each(|n| self.add(n, at, always)),
             Node::Repeat { max: 0, .. } => return,
             Node::Repeat { node, min: min @ 0..=1, max: INFINITE, .. }
-                if at.started && !matches!(**node, Node::Alt(_)) && byte_set(node).is_some() =>
+                if at.started && !matches!(**node, Node::Alt(_)) && char_set(node).is_some() =>
             {
                 at.min += *min as usize;
                 at.unlimited = true;
@@ -309,15 +312,37 @@ impl Literals {
             return;
         }
         match node {
+            Node::Char(c) => {
+                if self.current.is_empty() {
+                    self.start = self.end;
+                }
+                let len = self.current.len();
+                push_char(&mut self.current, *c);
+                let len = self.current.len() - len;
+                self.advance((len, len));
+            }
             Node::Empty | Node::Assert(_) | Node::Keep | Node::Look { .. } => {}
             Node::Group(_, n) | Node::Atomic(n) => self.add(n),
-            Node::Cat(list) => list.iter().for_each(|n| self.add(n)),
+            Node::Cat(list) => {
+                let mut i = 0;
+                while i < list.len() {
+                    // (one character can stand for several of these letters)
+                    if let Some((n, width)) = folded_run(&list[i..], true) {
+                        self.flush();
+                        self.advance(width);
+                        i += n;
+                    } else {
+                        self.add(&list[i]);
+                        i += 1;
+                    }
+                }
+            }
             Node::Repeat { node: inner, min, max, .. } if *min > 0 => {
                 let times = if min == max && *min <= 16 { *min } else { 1 };
                 (0..times).for_each(|_| self.add(inner));
                 if min != max || times != *min {
                     self.flush();
-                    let (a, b) = width(inner);
+                    let (a, b) = byte_width(inner);
                     let rest = if *max == INFINITE { usize::MAX } else { (*max - times) as usize };
                     let longest = if b == 0 { 0 } else { b.saturating_mul(rest) };
                     self.advance((a.saturating_mul((*min - times) as usize), longest));
@@ -325,7 +350,7 @@ impl Literals {
             }
             node => {
                 self.flush();
-                self.advance(width(node));
+                self.advance(byte_width(node));
             }
         }
     }

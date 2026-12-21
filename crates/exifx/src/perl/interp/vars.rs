@@ -181,7 +181,9 @@ impl Interp<'_> {
             Array::Starts | Array::Ends => {
                 let spans = self.matched.as_ref().map_or(&[][..], |m| &m.spans);
                 let end = matches!(a, Array::Ends);
-                let item = |s: &Option<(usize, usize)>| Sv::from(s.map(|s| if end { s.1 } else { s.0 }));
+                let text = self.matched.as_ref().map(|m| &m.text).filter(|t| t.is_utf8());
+                let position = |i: usize| text.map_or(i, |t| t.char_position(i));
+                let item = |s: &Option<(usize, usize)>| Sv::from(s.map(|s| position(if end { s.1 } else { s.0 })));
                 let mut l: Vec<Sv> = spans.iter().map(item).collect();
                 if !end {
                     while l.last().is_some_and(Sv::is_undef) {
@@ -470,7 +472,7 @@ impl Interp<'_> {
                     time::set_tz(&v.to_text());
                 }
                 // (the old value is dropped after the element has the new one)
-                let old = h.borrow_mut().insert(k, v);
+                let old = objects::insert(&mut h.borrow_mut(), k, v);
                 drop(old);
             }
             Sv::Et => members::set(self.et, k, v),
