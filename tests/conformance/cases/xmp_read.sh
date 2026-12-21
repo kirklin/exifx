@@ -331,3 +331,24 @@ for c in UTF8 Latin Cyrillic Greek MacRoman cp437 ShiftJIS UTF16; do
   for a in "" -h -j -X -php -t "-p \$zz:l:\$dc:title" -T; do echo "$c $a"; exiftool -E -charset $c -a -G1 $a -XMP:all x.xmp; echo; done
 done
 exiftool -ex -L -XMP:all x.xmp; exiftool -ec -L -XMP:all x.xmp; exiftool -E -L -listw -XMP-dc:all | head -5
+
+### xmp-lens-values-that-are-not-numbers
+# (-v shows the last warning about the values that ExifTool compares)
+lens() {
+  cat > a.xmp <<EOF
+<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>
+<rdf:Description rdf:about='' xmlns:aux='http://ns.adobe.com/exif/1.0/aux/' xmlns:exif='http://ns.adobe.com/exif/1.0/'
+ xmlns:tiff='http://ns.adobe.com/tiff/1.0/' tiff:Make='$1' aux:LensID='$2' aux:LensInfo='$3' exif:FocalLength='$4'
+ exif:MaxApertureValue='$5'/></rdf:RDF></x:xmpmeta>
+EOF
+  echo "== $*"
+  exiftool -v a.xmp | grep -a 'Warning ='
+  exiftool -s3 -Composite:LensID a.xmp
+  exiftool -if '$lensid' -s3 -LensInfo a.xmp
+}
+for make in Canon SONY PENTAX SIGMA; do
+  lens $make 128 '18/1 8/1 200/1 35/10 63/10' 50/1 4/1
+  lens $make 33 '18/1 200/1 35/10 63/10' x 4/1
+  lens $make 33 'a b c d' 50/1 y
+  lens $make abc '24mm 70mm f/2.8 f/2.8' 0/0 3
+done

@@ -753,12 +753,20 @@ fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
             }
             // for Sony and ambiguous LensID, $info data may be incorrect:
             // use only if it agrees with $focalLength and $maxAv (ref JR)
-            let outside = |v: &Sv, lo: &Sv, hi: &Sv, d: f64| {
-                v.truthy()
-                    && ((lo.truthy() && v.to_num() < lo.to_num() - d) || (hi.truthy() && v.to_num() > hi.to_num() + d))
+            // (the values may be text, about which Perl warns)
+            let is_less = |v: &Sv, lo: &Sv, d: f64| {
+                let lo = num::use_as_number(lo, "", "subtraction (-)") - d;
+                num::use_as_number(v, "", "numeric lt (<)") < lo
             };
-            let is_wrong = outside(&focal, &lens[0], &lens[1], 0.5) || outside(&max_av, &lens[2], &lens[3], 0.15);
-            if mk == "Sony" && is_wrong {
+            let is_greater = |v: &Sv, hi: &Sv, d: f64| {
+                let hi = num::use_as_number(hi, "", "addition (+)") + d;
+                num::use_as_number(v, "", "numeric gt (>)") > hi
+            };
+            let outside = |v: &Sv, lo: &Sv, hi: &Sv, d: f64| {
+                v.truthy() && ((lo.truthy() && is_less(v, lo, d)) || (hi.truthy() && is_greater(v, hi, d)))
+            };
+            let [sf, lf, sa, la] = &lens;
+            if mk == "Sony" && (outside(&focal, sf, lf, 0.5) || outside(&max_av, sa, la, 0.15)) {
                 lens = Default::default();
             } else if max_av.truthy() {
                 // (using the short-focal-length max aperture in place of MaxAperture
@@ -793,7 +801,7 @@ fn print_lens_id(et: &mut ExifTool, a: &[Sv]) -> Sv {
 /// All lenses of Nikon whose ID begins with the given number. (Nikon is a special case because
 /// Adobe doesn't store the full LensID. Apple Photos does, but we have to convert it back to hex.)
 fn nikon_lenses(lenses: Node, id: &mut PStr) -> Sv {
-    let mut hex = format!("{:X}", Sv::Str(id.clone()).to_int());
+    let mut hex = crate::perl::sprintf(b"%X", &[Sv::Str(id.clone())]).to_string();
     if hex.len() & 1 != 0 {
         hex.insert(0, '0'); // pad with leading 0 if necessary
     }
