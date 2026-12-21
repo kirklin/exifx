@@ -680,8 +680,18 @@ pub(super) fn short_name(name: &PStr) -> PStr {
     }
 }
 
+/// Install another function for warnings (`local $SIG{__WARN__} = ...`), or none. Returns the old value.
+pub(in crate::perl) fn replace_warning_handler(handler: Option<Sv>) -> Option<Sv> {
+    let Some(Sv::Hash(sig)) = symtab::find(b"main::SIG").and_then(|g| g.used_hash()) else { return None };
+    let mut sig = sig.borrow_mut();
+    match handler {
+        Some(h) => sig.insert("__WARN__".into(), h),
+        None => sig.shift_remove(&PStr::from("__WARN__")),
+    }
+}
+
 /// The function that Perl code installed for warnings or errors.
-pub(super) fn signal_handler(name: &str) -> Option<Sv> {
+pub(in crate::perl) fn signal_handler(name: &str) -> Option<Sv> {
     let sig = symtab::find(b"main::SIG")?.used_hash()?;
     let v = sig.get(name);
     (v.is_code() || v.as_pstr().is_some_and(|s| !s.is_empty() && *s != "DEFAULT" && *s != "IGNORE")).then_some(v)

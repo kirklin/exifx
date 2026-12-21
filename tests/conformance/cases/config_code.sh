@@ -496,3 +496,40 @@ for o in "" -j -X -php -b "-j -b" "-n -T" "-X -l" -csv "-sep x" "-l -j" "-D -t -
   -struct "-struct -j" "-struct -X" -v2; do echo "[$o]"; r $o -Ref\*; done
 for o in -b -s -struct; do r $o -p '$RefA/$RefD/$RefF/$RefG'; done
 r -if '$RefA =~ /^REF/' -RefB
+
+### function-for-warnings
+# (it gets the warnings that ExifTool doesn't catch. The position in the code isn't part of the messages here.)
+cat > a.config <<'EOF'
+$SIG{__WARN__} = sub { my $w = shift; $w =~ s{( at \S.* line \d+.*)?\n?$}{}s; print "W: $w\n"; };
+%Image::ExifTool::UserDefined = ( 'Image::ExifTool::Composite' => {
+  WarnA => { Require => 'FileName', ValueConv => 'my $x; $x + 1' },
+  WarnB => { Require => 'FileName', RawConv => '"a" * 2', PrintConv => '$val . undef' },
+  WarnC => { Require => 'FileName', ValueConv => sub { my $v; return "c$v" } },
+  WarnD => { Require => 'FileName', Condition => 'my $x; $x == 0', ValueConv => '1' },
+  WarnE => { Require => 'FileName',
+    ValueConv => 'warn "own\n"; local $SIG{__WARN__} = sub { print "L: ", $_[0] =~ /^(.*) at / }; my $x; $x . "e"' },
+} );
+1;
+EOF
+r() { exiftool -config a.config "$@"; }
+r -Warn\* $IMAGES/XMP.xmp
+r -j -Warn\* $IMAGES/XMP.xmp
+r -if '$WarnA' -Warn\* $IMAGES/XMP.xmp
+r -if '$WarnD + undef' -FileName $IMAGES/XMP.xmp
+r -p '$WarnA;$WarnB' $IMAGES/XMP.xmp
+r -api 'Filter=$_ .= undef' -Warn\* $IMAGES/XMP.xmp
+r -validate -Warning $IMAGES/XMP.xmp
+
+### warnings-about-damaged-files
+# (Perl's warnings about values that are missing or aren't numbers)
+cat > a.config <<'EOF'
+$SIG{__WARN__} = sub { my $w = shift; $w =~ s{( at \S.* line \d+.*)?\n?$}{}s; print "W: $w\n"; };
+1;
+EOF
+perl $TOOLS/archives.pl $CORPUS d lnk/noid lnk/item02 ole/page_text2 ole/page_none ole/deep300 7z/trunctime
+# (an X3F file of version 2 without data, and a Google image whose second part has no valid length)
+perl -e 'print "FOVb", pack("V", 0x20000), "\0" x 32, pack("V6", 0, 64, 48, 0, 0, 0), "\0" x 160, pack("V", 0)' > d/a.x3f
+exiftool -q -XMP-GContainer:ContainerDirectory='[{Item={Mime=image/jpeg,Semantic=Primary}},{Item={Mime=image/jpeg,Semantic=GainMap,Length=999}}]' -o b.jpg $IMAGES/Writer.jpg
+for n in abc 9.x 0x9; do (sed "s/>999</>$n</" b.jpg; cat $IMAGES/Writer.jpg) > d/google_$n.jpg; done
+for f in $(find d -type f | sort); do echo "== $f"; exiftool -config a.config -q -FileType $f; done
+rm -r d

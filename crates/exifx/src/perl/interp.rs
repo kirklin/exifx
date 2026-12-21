@@ -31,7 +31,9 @@ use std::sync::Arc;
 use jumps::Active;
 use ops::Bounds;
 pub(super) use builtins::random;
-pub(super) use messages::{error_text, remember_numeric, shown_text, was_used_as_number};
+pub(super) use messages::{
+    error_text, remember_numeric, replace_warning_handler, shown_text, signal_handler, was_used_as_number,
+};
 pub(super) use vars::Place;
 
 /// Context in which code is evaluated.

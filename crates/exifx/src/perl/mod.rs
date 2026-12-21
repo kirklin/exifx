@@ -112,7 +112,9 @@ pub fn warn(msg: impl AsRef<[u8]>) {
         // (Perl shows a byte that isn't a digit as a character with a very large number)
         let is_text = msg.windows(9).any(|w| w == b" digit '\xfe");
         crate::engine::globals::set_warning(Some(if is_text { wide::mark(msg) } else { msg.into() }));
-    } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_none() {
+    } else if COLLECTED.with_borrow_mut(|c| c.as_mut().map(|c| c.push(msg.into()))).is_none()
+        && !eval::call_warning_handler(msg)
+    {
         print_warning(msg);
     }
 }
@@ -163,25 +165,29 @@ impl Drop for Call {
 }
 
 /// Run something with warnings saved for [`get_warning`](crate::engine::globals::get_warning)
-/// instead of printed (`local $SIG{'__WARN__'} = \&SetWarning`).
+/// instead of printed (`local $SIG{'__WARN__'} = \&SetWarning`). A function that Perl code installed for
+/// warnings doesn't get them.
 pub fn catch_warnings<R>(f: impl FnOnce() -> R) -> R {
-    struct Guard;
+    struct Guard(Option<Sv>);
     impl Drop for Guard {
         fn drop(&mut self) {
             CATCHING.set(CATCHING.get() - 1);
+            interp::replace_warning_handler(self.0.take());
         }
     }
     CATCHING.set(CATCHING.get() + 1);
-    let _guard = Guard;
+    let _guard = Guard(interp::replace_warning_handler(None));
     f()
 }
 
 /// Run something, and return its warnings instead of printing or saving them. (Warnings that are
 /// caught within `f` aren't part of them.)
 pub fn collect_warnings<R>(f: impl FnOnce() -> R) -> (R, Vec<PStr>) {
+    let handler = interp::replace_warning_handler(None);
     let old = (COLLECTED.replace(Some(Vec::new())), CATCHING.replace(0));
     let r = f();
     CATCHING.set(old.1);
+    interp::replace_warning_handler(handler);
     (r, COLLECTED.replace(old.0).unwrap_or_default())
 }
 

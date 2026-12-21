@@ -624,6 +624,27 @@ pub fn call_sub_list(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv]) -> R
     call(et, sub, args, Want::List).map(Out::into_list)
 }
 
+/// Pass a warning to the function that Perl code installed for all warnings (`$SIG{__WARN__}`). False if
+/// there is none.
+pub fn call_warning_handler(msg: &[u8]) -> bool {
+    thread_local! {
+        static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if ACTIVE.get() || super::interp::signal_handler("__WARN__").is_none() {
+        return false;
+    }
+    ACTIVE.set(true);
+    // (the function doesn't know the current ExifTool object, so any other one will do)
+    let result = in_file(&mut ExifTool::new(), "Image/ExifTool.pm", |p| {
+        p.issue_warning(msg.into()).map(|()| Sv::Undef)
+    });
+    if let Err(e) = result {
+        super::print_warning(&e);
+    }
+    ACTIVE.set(false);
+    true
+}
+
 /// Find a configuration file, and run it. Its package variables and subroutines remain defined. The
 /// code is in the package `Image::ExifTool` until it says something else.
 pub fn load_file(et: &mut ExifTool, name: &PStr) -> Result<Sv, PStr> {
