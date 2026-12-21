@@ -6,7 +6,7 @@
 
 use super::symtab::{self, Glob};
 use super::var::Var;
-use super::{destroy, library, overload, CodeRef, HashRef, Hv, PStr, Sv};
+use super::{destroy, library, modules, overload, CodeRef, HashRef, Hv, PStr, Sv};
 use crate::engine::files::path;
 use crate::engine::registry;
 use std::borrow::Cow;
@@ -223,8 +223,15 @@ fn find_own_method(class: &[u8], name: &[u8]) -> Option<CodeRef> {
     if let Some(c) = own.filter(|c| !matches!(c, CodeRef::Missing(_))) {
         return Some(c);
     }
-    let name = std::str::from_utf8(&full).ok().filter(|n| crate::engine::table::is_sub_loaded(n))?;
-    registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name))
+    if let Some(name) = std::str::from_utf8(&full).ok().filter(|n| crate::engine::table::is_sub_loaded(n)) {
+        if let Some(code) = registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name)) {
+            return Some(code);
+        }
+    }
+    if modules::run_pending(&String::from_utf8_lossy(class)) {
+        return find_own_method(class, name);
+    }
+    None
 }
 
 /// Does a class inherit from another one (`$class->isa($base)`)?
@@ -233,7 +240,7 @@ pub fn is_a(class: &[u8], base: &[u8]) -> bool {
 }
 
 /// The type of what a reference refers to, even if that is an object.
-fn base_type(v: &Sv) -> &'static str {
+pub fn base_type(v: &Sv) -> &'static str {
     match v {
         Sv::Et | Sv::EtObj(_) | Sv::Raf(_) => "HASH",
         v => v.ref_type(),

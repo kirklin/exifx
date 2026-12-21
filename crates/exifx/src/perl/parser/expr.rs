@@ -6,7 +6,6 @@ use super::lex::{
 };
 use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
-use crate::engine::registry;
 use super::features::smart_match;
 use crate::perl::ast::*;
 use crate::perl::features::Feature;
@@ -926,8 +925,7 @@ impl Parser<'_> {
 
     /// `<FH>`, `<$fh>`, `<*.c>` or a here-document
     fn angle(&mut self) -> Result<Expr> {
-        let next = self.peek_at(1);
-        if next == b'<' && (matches!(self.peek_at(2), b'"' | b'\'' | b'~') || is_word_start(self.peek_at(2))) {
+        if self.peek_at(1) == b'<' {
             self.pos += 2;
             let (text, line, vars) = self.heredoc()?;
             return if vars {
@@ -997,6 +995,11 @@ impl Parser<'_> {
                 self.check_separator(start);
             }
             return Ok(Some(Ident::Name(normal_name(&self.src[start..self.pos]))));
+        }
+        if c == b':' && next == b':' && (sigil == Sigil::Hash || self.peek_at(2) == b'{') {
+            // the symbol table: `%::` or `$::{name}`
+            self.pos += 2;
+            return Ok(Some(Ident::Name("main::".into())));
         }
         if c.is_ascii_digit() {
             let start = self.pos;
@@ -1522,7 +1525,7 @@ impl Parser<'_> {
     /// Has a subroutine with this name been defined?
     pub(super) fn known_sub(&self, name: &[u8]) -> bool {
         match symtab::find(&self.qualify(name)).map(|g| g.code()) {
-            Some(CodeRef::Native(d)) => registry::is_declared(d.name),
+            Some(CodeRef::Native(d)) => d.is_declared(),
             None | Some(CodeRef::Missing(_)) => false,
             Some(CodeRef::Perl(_)) => true,
         }
@@ -1849,12 +1852,10 @@ impl Parser<'_> {
                 if self.peek() != b'&' {
                     return self.jump(Jump::Goto).map(Some);
                 }
-                // calling the subroutine and returning its value has the same effect
-                let mut call = self.ampersand()?;
-                if let Expr::Call(c) = &mut call {
-                    c.same_args = true;
+                match self.ampersand()? {
+                    Expr::Call(c) => Expr::GotoSub(Box::new(c.code)),
+                    _ => return Err(self.syntax_error()),
                 }
-                Expr::Return(Some(Box::new(call)))
             }
             b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach" | b"else" | b"elsif" | b"and" | b"or"
             | b"xor" | b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"cmp" => {
@@ -2204,6 +2205,10 @@ impl Parser<'_> {
             }
             FuncKind::List => self.arguments()?,
         };
+        if f == Func::Scalar && args.len() > 1 {
+            // (the last item is the value of a list)
+            args = vec![self.in_scalar(Expr::List(args))];
+        }
         let (min, max) = f.arity();
         if args.len() < min || args.len() > max {
             return Err(self.wrong_number(args.len() < min, f.desc(), paren));
@@ -2278,6 +2283,8 @@ impl Parser<'_> {
             if self.next_char(end) != b'(' {
                 let name = normal_name(&self.src[self.pos..end]);
                 self.pos = end;
+                // (from now on, this is the name of a package: `import Foo::Bar` can follow)
+                symtab::glob(&[&name[..], b"::"].concat());
                 let path = name.to_text().replace("::", "/") + ".pm";
                 return Ok(Expr::Const(Sv::Str(path.into())));
             }
@@ -2342,9 +2349,8 @@ impl Parser<'_> {
         if self.strict.subs {
             // (this is an error unless it turns out to be a file handle)
             self.barewords.push((name.clone(), 0));
-            return Ok(Expr::Func(Func::Stringify, vec![Expr::Const(Sv::Str(name))]));
         }
-        Ok(Expr::Const(Sv::Str(name)))
+        Ok(Expr::Func(Func::Stringify, vec![Expr::Const(Sv::Str(name))]))
     }
 
     /// Does the name of a class follow a word that is the name of a subroutine? Then this is a method: `new Class`.

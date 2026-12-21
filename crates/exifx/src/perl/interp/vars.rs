@@ -853,6 +853,7 @@ impl Interp<'_> {
         Ok(match &part[..] {
             b"SCALAR" => Sv::Ref(g.scalar()),
             b"ARRAY" => g.used_array().map_or(Sv::Undef, Sv::Array),
+            b"HASH" if g.name.ends_with(b"::") => g.hash(),
             b"HASH" => g.used_hash().unwrap_or_default(),
             b"CODE" if g.is_sub_declared() => Sv::Code(g.code()),
             b"GLOB" => g.reference(),
@@ -868,7 +869,19 @@ impl Interp<'_> {
     }
 
     /// `*x = ...`
-    fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) -> R<()> {
+    pub(in crate::perl) fn assign_glob(&mut self, g: &Rc<Glob>, v: &Sv) -> R<()> {
+        // a variable that another package gives to this one counts as declared
+        let own = self.package();
+        let is_import = g.name.strip_suffix(symtab::last_name(&g.name)).is_some_and(|p| p != format!("{own}::").as_bytes());
+        if is_import {
+            match v {
+                Sv::Ref(c) if !matches!(&*c.borrow(), Sv::Glob(_)) => g.declare(Sigil::Scalar),
+                Sv::Array(_) => g.declare(Sigil::Array),
+                Sv::Hash(_) | Sv::Table(_) => g.declare(Sigil::Hash),
+                Sv::Code(_) => {}
+                _ => [Sigil::Scalar, Sigil::Array, Sigil::Hash].into_iter().for_each(|s| g.declare(s)),
+            }
+        }
         match v {
             Sv::Ref(c) => match &*c.borrow() {
                 Sv::Glob(o) => g.alias(o),

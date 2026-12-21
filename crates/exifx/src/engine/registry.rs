@@ -10,7 +10,7 @@ use super::table::Table;
 use super::tag::TagRef;
 use super::ExifTool;
 use crate::pdata;
-use crate::perl::{eval, CodeRef, PStr, Sv};
+use crate::perl::{eval, CodeRef, NativeFn, PStr, Sv};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
@@ -46,6 +46,10 @@ pub enum SubFn {
     Check(CheckFn),
     Lang(LangFn),
     Init(InitFn),
+    /// Function of one of Perl's modules that needs the interpreter.
+    Native(NativeFn),
+    /// Same for one that changes its arguments.
+    Args(NativeFn),
 }
 
 /// A subroutine that can be found by its Perl name.
@@ -56,6 +60,17 @@ pub struct SubDef {
 }
 
 impl SubDef {
+    /// Is it declared, if code already has a reference to it? (Functions of Perl's modules get their names when the
+    /// module is loaded.)
+    pub fn is_declared(&self) -> bool {
+        !self.name.starts_with("Image::") || is_declared(self.name)
+    }
+
+    /// Is it defined, if code already has a reference to it?
+    pub fn is_defined(&self) -> bool {
+        !self.name.starts_with("Image::") || is_defined(self.name)
+    }
+
     pub const fn new(name: &'static str, f: SubFn) -> SubDef {
         SubDef { name, f }
     }
@@ -405,6 +420,7 @@ impl ExifTool {
                     }
                     SubFn::Write(f) => Ok(with_dir(args, |dir, table| f(self, dir, table)).into()),
                     SubFn::Check(f) => Ok(self.check_args(f, args).into()),
+                    SubFn::Native(_) | SubFn::Args(_) => return eval::call_function(self, c, args),
                     _ => Err(PStr::from(format!("Can't call {} from an expression", d.name))),
                 }?;
                 crate::perl::take_die().map_or(Ok(v), Err)
@@ -420,6 +436,9 @@ impl ExifTool {
             CodeRef::Native(SubDef { f: SubFn::List(f) | SubFn::Ctx((_, f)), .. }) => {
                 let list = f(self, args);
                 crate::perl::take_die().map_or(Ok(list), Err)
+            }
+            CodeRef::Native(SubDef { f: SubFn::Native(_) | SubFn::Args(_), .. }) => {
+                eval::call_function_list(self, c, args)
             }
             CodeRef::Perl(s) => eval::call_sub_list(self, s, args),
             _ => self.call_code(c, args).map(|v| vec![v]),

@@ -22,7 +22,7 @@ use super::eval::PerlSub;
 use super::features::Features;
 use super::symtab::{self, Glob, Sigil};
 use super::warnings::{self, Warnings};
-use super::{PStr, Sv};
+use super::{modules, PStr, Sv};
 use crate::data::Node;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,6 +39,34 @@ pub struct Strict {
 
 impl Strict {
     pub const ALL: Strict = Strict { refs: true, vars: true, subs: true, is_set: (true, true, true) };
+
+    /// The bits of `$^H` for each part: is it in effect, and has code said so?
+    const REFS: (u32, u32) = (0x2, 0x20);
+    const SUBS: (u32, u32) = (0x200, 0x40);
+    const VARS: (u32, u32) = (0x400, 0x80);
+
+    fn from_hints(hints: u32) -> Strict {
+        let has = |bit| hints & bit != 0;
+        Strict {
+            refs: has(Strict::REFS.0),
+            vars: has(Strict::VARS.0),
+            subs: has(Strict::SUBS.0),
+            is_set: (has(Strict::REFS.1), has(Strict::VARS.1), has(Strict::SUBS.1)),
+        }
+    }
+
+    /// Set the bits in `$^H`. (There is always one that says that this is a block.)
+    fn change_hints(self, hints: u32) -> u32 {
+        let bits = [
+            (Strict::REFS.0, self.refs),
+            (Strict::REFS.1, self.is_set.0),
+            (Strict::VARS.0, self.vars),
+            (Strict::VARS.1, self.is_set.1),
+            (Strict::SUBS.0, self.subs),
+            (Strict::SUBS.1, self.is_set.2),
+        ];
+        bits.iter().fold(hints | 0x100, |h, &(bit, on)| if on { h | bit } else { h & !bit })
+    }
 
     /// `use VERSION`
     fn set_default(&mut self, on: bool) {
@@ -95,8 +123,9 @@ pub struct FreeVar {
     pub slot: Slot,
 }
 
-/// Runs code while the source is being parsed (`BEGIN` blocks and `use`), and returns its list.
-pub type RunEarly<'a> = dyn FnMut(&Rc<PerlSub>) -> std::result::Result<Vec<Sv>, PStr> + 'a;
+/// Runs code while the source is being parsed (`BEGIN` blocks and `use`), and returns its list. The number is the
+/// current line in the source.
+pub type RunEarly<'a> = dyn FnMut(&Rc<PerlSub>, u32) -> std::result::Result<Vec<Sv>, PStr> + 'a;
 
 /// Where names are looked up that aren't declared as lexical variables.
 enum Scope {
@@ -248,7 +277,8 @@ pub struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
-    fn parser(self, scope: Scope) -> Parser<'a> {
+    fn parser(mut self, scope: Scope) -> Parser<'a> {
+        self.warnings.set_hints(self.strict.change_hints(self.warnings.pragmas().hints));
         Parser {
             src: self.src,
             pos: 0,
@@ -671,7 +701,12 @@ impl Parser<'_> {
         }
         match self.variable(Sigil::Array, name) {
             Var::Slot(s) => Array::Lex(s),
-            Var::Pkg(g) => Array::Pkg(g),
+            Var::Pkg(g) => {
+                if g.name == "DB::args" {
+                    modules::keep_arguments();
+                }
+                Array::Pkg(g)
+            }
         }
     }
 

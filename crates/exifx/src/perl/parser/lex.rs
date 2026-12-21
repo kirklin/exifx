@@ -365,13 +365,21 @@ impl Parser<'_> {
         if indented {
             self.pos += 1;
         }
-        let (tag, vars) = match self.peek() {
-            q @ (b'"' | b'\'') => (self.quoted(Escapes::Drop, "")?.text, q == b'"'),
+        let blanks = self.rest().iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
+        let (tag, vars) = match self.peek_at(blanks) {
+            q @ (b'"' | b'\'') => {
+                self.pos += blanks;
+                (self.quoted(Escapes::Drop, "")?.text, q == b'"')
+            }
             _ => {
-                let end = name_end(&self.src, self.pos, false);
-                let tag = self.src.slice(self.pos..end);
+                let is_plain = self.peek() == b'\\';
+                let start = self.pos + usize::from(is_plain);
+                let end = name_end(&self.src, start, false);
+                if end == start {
+                    return Err(self.fatal("Use of bare << to mean <<\"\" is forbidden"));
+                }
                 self.pos = end;
-                (tag, true)
+                (self.src.slice(start..end), !is_plain)
             }
         };
         let missing = format!("Can't find string terminator \"{tag}\" anywhere before EOF");

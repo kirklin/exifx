@@ -117,7 +117,7 @@ impl Interp<'_> {
         if self.silent || !self.line.warnings.allow_text(msg) {
             return Ok(());
         }
-        if self.line.warnings.are_fatal() {
+        if self.line.warnings.is_fatal(msg) {
             return Err(self.die(msg));
         }
         let line = if msg.ends_with(b"\n") { PStr::EMPTY } else { self.at_line().into() };
@@ -770,6 +770,7 @@ pub(in crate::perl) fn error_text(c: Ctl) -> PStr {
     match c {
         Ctl::Die(v) => objects::text(&v),
         Ctl::Return(_) => "Can't return outside a subroutine".into(),
+        Ctl::Goto(_) => "Can't goto subroutine outside a subroutine".into(),
         Ctl::Jump(j, Some(label)) => format!("Label not found for \"{} {label}\"", j.name()).into(),
         Ctl::Jump(j, None) => format!("Can't \"{}\" outside a loop block", j.name()).into(),
     }

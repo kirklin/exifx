@@ -3,7 +3,7 @@
 //! the code that has called the current subroutine.
 
 use super::{Ctl, Interp, Out, R};
-use crate::perl::ast::{Block, Expr, Jump, Labels};
+use crate::perl::ast::{Block, Callee, Expr, Jump, Labels};
 use crate::perl::{CodeRef, PStr, Sv};
 
 /// Code that is being run.
@@ -111,13 +111,19 @@ impl Interp<'_> {
         })
     }
 
-    /// `goto $sub`: call a subroutine with the arguments of the current one, and return its value.
+    /// `goto &name`
+    pub(super) fn goto_callee(&mut self, c: &Callee) -> R<Box<Ctl>> {
+        let code = self.callee(c)?;
+        Ok(self.goto_sub(&code))
+    }
+
+    /// `goto $sub`: call another subroutine instead of the current one, with its arguments.
     fn goto_sub(&mut self, sub: &CodeRef) -> Box<Ctl> {
-        let args = self.frame.args.clone().unwrap_or_default();
-        let want = self.frame.want;
-        match self.call_with(sub, args, want) {
-            Ok(out) => Box::new(Ctl::Return(out)),
-            Err(c) => c,
+        match self.active.iter().rev().find(|a| matches!(a, Active::Sub | Active::Eval | Active::Sort)) {
+            Some(Active::Sub) => Box::new(Ctl::Goto(sub.clone())),
+            Some(Active::Sort) => self.die("Can't goto subroutine from a sort sub (or similar callback)"),
+            Some(_) => self.die("Can't goto subroutine from an eval-block"),
+            None => self.die("Can't goto subroutine outside a subroutine"),
         }
     }
 }

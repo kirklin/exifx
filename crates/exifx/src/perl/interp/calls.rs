@@ -9,10 +9,10 @@ use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
 use crate::perl::eval::{PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
-use crate::perl::symtab::{self, Sigil};
-use crate::perl::warnings::Warnings;
+use crate::perl::symtab::{self, Package, Sigil};
+use crate::perl::warnings::{Line, Warnings};
 use crate::perl::{
-    collect_warnings, destroy, library, objects, overload, undefined, version, ArrayRef, CodeRef, PStr, Sv, Var,
+    collect_warnings, destroy, library, objects, undefined, version, ArrayRef, CodeRef, PStr, Sv, Var,
 };
 use std::rc::Rc;
 
@@ -210,6 +210,12 @@ impl Interp<'_> {
         }
     }
 
+    /// An argument was removed from `@_`, but `@DB::args` still has it.
+    pub(super) fn keep_argument(&mut self, array: &ArrayRef, v: &Sv) {
+        let sub = self.callers.iter_mut().rev().find(|c| c.args.as_ref().is_some_and(|a| Rc::ptr_eq(a, array)));
+        sub.into_iter().for_each(|c| c.shifted.push(v.clone()));
+    }
+
     /// Call a subroutine with the given arguments.
     pub(super) fn call_code(&mut self, code: &CodeRef, args: Vec<Sv>, want: Want) -> R<Out> {
         self.call_with(code, Rc::new(Var::new(args)), want)
@@ -228,24 +234,36 @@ impl Interp<'_> {
             CodeRef::Missing(name) => {
                 // it may have been defined since the reference was made
                 match symtab::glob(name).code() {
-                    CodeRef::Missing(_) => {}
-                    code => return self.call_with(&code, args, want),
+                    CodeRef::Missing(_) => self.call_undefined(name, args, want),
+                    code => self.call_with(&code, args, want),
                 }
-                let package = name.windows(2).rposition(|w| w == b"::").map_or(&b"main"[..], |i| &name[..i]);
-                if let Some(auto) = objects::find_method(package, b"AUTOLOAD") {
-                    objects::set_autoload_name(&auto, package, name.get(package.len() + 2..).unwrap_or_default());
-                    return self.call_with(&auto, args, want);
-                }
-                if has_autoload(package) {
-                    return Err(not_autoloaded(&name.to_text()));
-                }
-                Err(self.die(format!("Undefined subroutine &{name} called")))
             }
         }
     }
 
+    /// Call a subroutine that doesn't exist, or is only declared: this is what AUTOLOAD is for.
+    fn call_undefined(&mut self, name: &PStr, args: ArrayRef, want: Want) -> R<Out> {
+        let package = name.windows(2).rposition(|w| w == b"::").map_or(&b"main"[..], |i| &name[..i]);
+        let is_declared_only = |code: &CodeRef| matches!(code, CodeRef::Perl(s) if s.is_forward());
+        if let Some(auto) = objects::find_method(package, b"AUTOLOAD").filter(|auto| !is_declared_only(auto)) {
+            objects::set_autoload_name(&auto, package, name.get(package.len() + 2..).unwrap_or_default());
+            return self.call_with(&auto, args, want);
+        }
+        if has_autoload(package) {
+            return Err(not_autoloaded(&name.to_text()));
+        }
+        Err(self.die(format!("Undefined subroutine &{name} called")))
+    }
+
     fn call_native(&mut self, d: &'static SubDef, args: &ArrayRef, want: Want) -> R<Out> {
-        if !crate::engine::table::is_sub_loaded(d.name) {
+        if let SubFn::Native(f) | SubFn::Args(f) = &d.f {
+            // (the arguments aren't copied, because there may be many of them)
+            let mut list = args.take();
+            let r = self.run_native_fn(d.name, f, &mut list, want);
+            args.replace(list);
+            return r;
+        }
+        if d.name.starts_with("Image::") && !crate::engine::table::is_sub_loaded(d.name) {
             return Err(self.die(format!("Undefined subroutine &{} called", d.name)));
         }
         if !registry::load_file_of(d.name) {
@@ -325,10 +343,7 @@ impl Interp<'_> {
                     _ => Out::Scalar(l.last().cloned().unwrap_or_default()),
                 });
             }
-            SubCode::Missing => {
-                let name = PStr::from(s.name());
-                return Err(self.die(format!("Undefined subroutine &{name} called")));
-            }
+            SubCode::Missing => return self.call_undefined(&s.name().into(), args, want),
             SubCode::Body(b, c) => (b, c),
         };
         let has_args = !std::mem::take(&mut self.same_args);
@@ -344,6 +359,7 @@ impl Interp<'_> {
                 *p = v.clone();
             }
         }
+        let all_args = Some(args.clone());
         let frame = Frame {
             pad,
             args: Some(args),
@@ -356,8 +372,11 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
+            warnings: self.line.warnings,
             called: Called::Sub { name: s.shared_name(), has_args, code: Some(s.clone()) },
             want,
+            args: all_args,
+            shifted: Vec::new(),
         });
         let outer = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
@@ -368,6 +387,9 @@ impl Interp<'_> {
         self.line = line;
         let mut inner = std::mem::replace(&mut self.frame, outer);
         self.callers.pop();
+        // (the next subroutine gets the same arguments)
+        let is_goto = matches!(&r, Err(c) if matches!(**c, Ctl::Goto(_)));
+        let args = if is_goto { inner.args.take() } else { None };
         let mut destroyed = Ok(());
         inner.pad.iter_mut().rev().for_each(recycle);
         let mut spare = body.spare.borrow_mut();
@@ -382,7 +404,15 @@ impl Interp<'_> {
             destroyed = self.destroy_objects();
         }
         destroy::leave(level);
-        destroyed.and(r)
+        destroyed?;
+        match r {
+            Err(c) => match *c {
+                // (the next subroutine is called from where this one was called)
+                Ctl::Goto(code) => self.call_with(&code, args.unwrap_or_default(), want),
+                c => Err(Box::new(c)),
+            },
+            r => r,
+        }
     }
 
     /// Make a reference to an anonymous subroutine, with the variables it uses.
@@ -569,8 +599,7 @@ impl Interp<'_> {
         } else {
             objects::find_method(&class, &name)
         };
-        // (what this does for the modules that are built in follows below)
-        if let Some(c) = code.filter(|c| c.name() != "Exporter::import") {
+        if let Some(c) = code {
             // (a class method gets the name of the class)
             return match places {
                 Some(items) => self.call_with_places(&c, items, want),
@@ -593,25 +622,7 @@ impl Interp<'_> {
                 let version = version::version(&class.to_text(), args.get(1));
                 return version.map(Out::Scalar).map_err(|e| self.die(e));
             }
-            b"import" | b"unimport" if class == "overload" => {
-                let change = if name == "import" { overload::import } else { overload::unimport };
-                let package = self.line.package.name();
-                for remark in change(package.as_bytes(), args.get(1..).unwrap_or_default()) {
-                    match remark.text() {
-                        (text, None) => self.warn(text)?,
-                        (text, Some(position)) => self.issue_warning((text + position).into())?,
-                    }
-                }
-                return Ok(Out::new(want));
-            }
-            b"import" => {
-                let list = args.get(1..).unwrap_or_default();
-                let list = Some(list).filter(|l| !l.is_empty());
-                let package = self.line.package.name();
-                let imported = crate::perl::modules::import(&class.to_text(), &package, list);
-                return imported.map(|()| Out::new(want)).map_err(|e| self.die(e));
-            }
-            b"unimport" => return Ok(Out::new(want)),
+            b"import" | b"unimport" => return Ok(Out::new(want)),
             _ => {}
         }
         if !is_super && objects::is_a(&class, b"Image::ExifTool") {
@@ -654,7 +665,17 @@ impl Interp<'_> {
             ("exiftool", 43, Called::File("Image/ExifTool.pm".into()), Want::Scalar),
         ];
         for (file, line, called, want) in levels {
-            self.callers.push(Caller { package: "main".into(), file: file.into(), line, called, want });
+            let (warnings, args, shifted) = (self.line.warnings, None, Vec::new());
+            self.callers.push(Caller {
+                package: "main".into(),
+                file: file.into(),
+                line,
+                warnings,
+                called,
+                want,
+                args,
+                shifted,
+            });
         }
         // (it is within a block, which ends if the file has a `next` outside of loops)
         self.active.extend([Active::Eval, Active::Sub, Active::Eval, Active::Loop(None), Active::Eval]);
@@ -667,8 +688,11 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
+            warnings: self.line.warnings,
             called: Called::Block,
             want,
+            args: None,
+            shifted: Vec::new(),
         });
     }
 
@@ -745,7 +769,7 @@ impl Interp<'_> {
         let file: Rc<str> = format!("(eval {})", crate::perl::eval::next_eval()).into();
         let pad = self.frame.pad.clone();
         let outer = !self.given.is_empty();
-        let mut run = |s: &Rc<PerlSub>| self.run_early(s);
+        let mut run = |s: &Rc<PerlSub>, line| self.run_early(s, line);
         let source = Source { src, file: file.clone(), package: e.package.clone(), strict: e.strict, warnings: e.warnings, run_early: Some(&mut run) };
         let parsed = source.parse_nested(e, &pad, outer);
         let body = parsed.body;
@@ -785,8 +809,11 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
+            warnings: self.line.warnings,
             called: Called::Text(text),
             want,
+            args: None,
+            shifted: Vec::new(),
         });
         let old = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
@@ -800,8 +827,16 @@ impl Interp<'_> {
     }
 
     /// Run code while other code is being parsed (`BEGIN`, `use`).
-    pub(in crate::perl) fn run_early(&mut self, s: &Rc<PerlSub>) -> Result<Vec<Sv>, PStr> {
-        match self.call_perl(s, ArrayRef::default(), Want::List) {
+    pub(in crate::perl) fn run_early(&mut self, s: &Rc<PerlSub>, line: u32) -> Result<Vec<Sv>, PStr> {
+        // (for `caller`, it is called by an `eval` at the current position of the parser)
+        let Ok(SubCode::Body(body, _)) = s.code() else { return Ok(Vec::new()) };
+        let place = Line { number: line, package: Package::new(&"main".into()), ..self.line };
+        let old = (std::mem::replace(&mut self.frame.file, body.file.clone()), std::mem::replace(&mut self.line, place));
+        self.enter_eval(Want::Void);
+        let r = self.call_perl(s, ArrayRef::default(), Want::List);
+        self.callers.pop();
+        (self.frame.file, self.line) = old;
+        match r {
             Ok(out) => Ok(out.into_list()),
             Err(c) => Err(super::error_text(*c)),
         }
@@ -813,7 +848,7 @@ impl Interp<'_> {
         let name = PStr::from(file);
         let file: Rc<str> = file.into();
         let package = self.package();
-        let mut run = |s: &Rc<PerlSub>| self.run_early(s);
+        let mut run = |s: &Rc<PerlSub>, line| self.run_early(s, line);
         let (strict, warnings) = (if is_file { Strict::default() } else { Strict::ALL }, Warnings::default());
         let source = Source { src, file: file.clone(), package, strict, warnings, run_early: Some(&mut run) };
         let parsed = source.parse_file(is_file);
@@ -830,8 +865,11 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
+            warnings: self.line.warnings,
             called: Called::File(name),
             want,
+            args: None,
+            shifted: Vec::new(),
         });
         let old = std::mem::replace(&mut self.frame, frame);
         let line = self.line;
@@ -867,7 +905,7 @@ fn has_autoload(package: &[u8]) -> bool {
 /// Can a subroutine see whether its arguments are the variables of the caller?
 fn changes_arguments(code: &CodeRef) -> bool {
     match code {
-        CodeRef::Native(d) => matches!(d.f, SubFn::Mut(_)),
+        CodeRef::Native(d) => matches!(d.f, SubFn::Mut(_) | SubFn::Args(_)),
         CodeRef::Perl(s) => s.uses_aliases(),
         // (an `AUTOLOAD` may pass them on)
         CodeRef::Missing(_) => true,

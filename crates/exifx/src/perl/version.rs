@@ -101,6 +101,7 @@ pub fn check_perl(required: &Sv, no: bool) -> Result<bool, String> {
 
 /// `$module->VERSION($required)`: the version of a module. It is an error if it is too old.
 pub fn version(module: &str, required: Option<&Sv>) -> Result<Sv, String> {
+    modules::run_pending(module);
     let name = format!("{module}::VERSION");
     // (a package shouldn't exist only because somebody asks for its version)
     let is_part = module.starts_with("Image::ExifTool") || module == "File::RandomAccess";
@@ -109,7 +110,7 @@ pub fn version(module: &str, required: Option<&Sv>) -> Result<Sv, String> {
     let have = own.clone().defined().map(|v| Version::new(&v).map_err(invalid)).transpose()?;
     let Some(required) = required else { return Ok(own) };
     let Some(have) = have else {
-        if modules::is_built_in(module) {
+        if modules::pragma(module).is_some() {
             return Ok(own); // (they are as new as anybody can want)
         }
         let exists = symtab::package_symbols(module).iter().any(|name| *name != "VERSION");
@@ -146,6 +147,8 @@ mod tests {
         assert_eq!(check("1.2.4"), Err("Versions version v1.2.4 required--this is only version v1.2.3".into()));
         assert!(version("NoSuchPackage", None).is_ok_and(|v| v.is_undef()));
         assert!(version("NoSuchPackage", Some(&1.into())).is_err());
-        assert!(version("List::Util", Some(&1.into())).is_ok());
+        assert!(version("strict", Some(&1.into())).is_ok());
+        modules::load("List::Util");
+        assert_eq!(version("List::Util", None).map(|v| v.to_string()), Ok("1.55".into()));
     }
 }

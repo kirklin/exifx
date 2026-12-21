@@ -13,10 +13,11 @@ use super::symtab::{self, Sigil};
 use super::warnings::Warnings;
 use super::var::Var;
 use super::{destroy, library, CodeRef, HashRef, Hv, PStr, ScalarRef, Sv};
-use crate::engine::{registry, ExifTool};
+use crate::engine::registry::{self, SubFn};
+use crate::engine::ExifTool;
 use crate::pdata;
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 /// Compiled code.
@@ -40,6 +41,9 @@ pub struct PerlSub {
     /// The class into which a reference to it was blessed.
     class: RefCell<Option<PStr>>,
     is_destroyed: Cell<bool>,
+    /// A name and a prototype that have been given to it later.
+    new_name: OnceCell<Rc<str>>,
+    new_prototype: RefCell<Option<Option<PStr>>>,
 }
 
 enum State {
@@ -69,6 +73,8 @@ impl PerlSub {
             state: RefCell::new(state),
             class: RefCell::default(),
             is_destroyed: Cell::new(false),
+            new_name: OnceCell::new(),
+            new_prototype: RefCell::default(),
         })
     }
 
@@ -123,7 +129,17 @@ impl PerlSub {
 
     /// Full name, or "" if it has none.
     pub fn name(&self) -> &str {
-        &self.name
+        self.new_name.get().unwrap_or(&self.name)
+    }
+
+    /// Give it another name, which is possible once.
+    pub(super) fn rename(&self, name: &str) {
+        let _ = self.new_name.set(name.into());
+    }
+
+    /// Give it another prototype, or none.
+    pub(super) fn set_prototype(&self, prototype: Option<PStr>) {
+        *self.new_prototype.borrow_mut() = Some(prototype);
     }
 
     /// Has it the attribute `lvalue`?
@@ -133,7 +149,7 @@ impl PerlSub {
 
     /// Same, for keeping it.
     pub(super) fn shared_name(&self) -> Rc<str> {
-        self.name.clone()
+        self.new_name.get().unwrap_or(&self.name).clone()
     }
 
     /// The code to be run, which is compiled now if necessary.
@@ -171,6 +187,9 @@ impl PerlSub {
 
     /// The prototype, which has an effect on how calls are parsed.
     pub(super) fn prototype(&self) -> Option<PStr> {
+        if let Some(new) = &*self.new_prototype.borrow() {
+            return new.clone();
+        }
         match &*self.state.borrow() {
             // (Perl hasn't seen this one before it loads the file)
             State::Body(..) if self.is_in_library() && !registry::is_declared(&self.name) => None,
@@ -431,9 +450,9 @@ pub fn compile(src: &[u8]) -> Result<Rc<Program>, PStr> {
 /// Compile the source of an expression. `scalar` is set if its value is used in scalar context.
 fn compile_for(src: &[u8], scalar: bool) -> Result<Rc<Program>, PStr> {
     // (code that has to run at once is rare in expressions)
-    let mut run = |s: &Rc<PerlSub>| {
+    let mut run = |s: &Rc<PerlSub>, line| {
         let mut et = ExifTool::new();
-        Interp::new(&mut et, None, Want::List).run_early(s)
+        Interp::new(&mut et, None, Want::List).run_early(s, line)
     };
     let source = Source {
         src: src.into(),
@@ -656,14 +675,23 @@ pub fn run_list(et: &mut ExifTool, prog: &Program, vars: &mut Vars) -> Result<Ve
 }
 
 fn call(et: &mut ExifTool, sub: &Rc<PerlSub>, args: &mut [Sv], want: Want) -> Result<Out, PStr> {
+    call_any(et, &CodeRef::Perl(sub.clone()), args, want)
+}
+
+fn call_any(et: &mut ExifTool, code: &CodeRef, args: &mut [Sv], want: Want) -> Result<Out, PStr> {
     let array = Rc::new(Var::new(args.to_vec()));
     let mut cells = Vec::new();
-    if sub.uses_aliases() {
+    let may_change = match code {
+        CodeRef::Perl(sub) => sub.uses_aliases(),
+        CodeRef::Native(d) => matches!(d.f, SubFn::Args(_)),
+        CodeRef::Missing(_) => false,
+    };
+    if may_change {
         cells = args.iter().map(|v| Rc::new(Var::new(v.clone()))).collect::<Vec<ScalarRef>>();
         Var::set_aliases(&array, cells.iter().map(|c| Some(Place::Cell(c.clone()))).collect());
     }
     let mut p = Interp::new(et, None, want);
-    let out = p.call_with(&CodeRef::Perl(sub.clone()), array, want).map_err(|c| {
+    let out = p.call_with(code, array, want).map_err(|c| {
         let c = p.died(c);
         error_text(*c)
     })?;
@@ -698,6 +726,16 @@ pub fn text_of_object(v: &Sv) -> PStr {
         super::die(error_text(*c));
         PStr::EMPTY
     })
+}
+
+/// Call a native function that needs an interpreter, in scalar context.
+pub fn call_function(et: &mut ExifTool, code: &CodeRef, args: &mut [Sv]) -> Result<Sv, PStr> {
+    call_any(et, code, args, Want::Scalar).map(Out::into_scalar)
+}
+
+/// Same in list context.
+pub fn call_function_list(et: &mut ExifTool, code: &CodeRef, args: &mut [Sv]) -> Result<Vec<Sv>, PStr> {
+    call_any(et, code, args, Want::List).map(Out::into_list)
 }
 
 /// Pass a warning to the function that Perl code installed for all warnings (`$SIG{__WARN__}`). False if

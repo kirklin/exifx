@@ -20,7 +20,7 @@ md-5 = "0.10"
 memchr = "2"
 rustc-hash = "2"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["compress"] }
 
 [workspace.lints.clippy]
 # Ported code keeps the structure of the original where that makes it easier to compare.
@@ -55,7 +55,11 @@ lto = "off"
 debug = "line-tables-only"
 overflow-checks = false
 
+# (the build script compresses the modules of Perl's library)
 [profile.dev.build-override]
+opt-level = 2
+
+[profile.release.build-override]
 opt-level = 2
 
 [profile.dev.package."*"]

@@ -531,6 +531,8 @@ pub enum Expr {
     EvalStr(Box<EvalStr>),
     Local(Box<Expr>),
     Return(Option<Box<Expr>>),
+    /// `goto &name`
+    GotoSub(Box<Callee>),
     /// With the label, which may be calculated.
     Jump(Jump, Option<Box<Expr>>),
     WantArray,

@@ -2,6 +2,9 @@
 //! Compiles the text files under `data/` (written by `tools/extract.pl`) into
 //! one compact binary that is embedded in the library. See `src/data.rs` for the
 //! reader; the two must agree on the layout.
+//!
+//! The modules of Perl's library in `data/perl` (written by `tools/perl_modules.pl`), and those of exifx in
+//! `src/perl/lib`, are packed into one archive. `src/perl/modules/archive.rs` reads it.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -51,8 +54,29 @@ fn main() {
         load(f, &mut roots);
     }
     let blob = Writer::new(&roots).finish();
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("data.bin");
-    fs::write(out, blob).unwrap();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("data.bin"), blob).unwrap();
+
+    let own = root.with_file_name("src").join("perl/lib");
+    println!("cargo::rerun-if-changed={}", own.display());
+    fs::write(out.join("perl.bin"), archive(&root.join("perl"), &own)).unwrap();
+}
+
+/// Pack the modules written in Perl: the size of the index, the index with a line for each file (name, a tab and its
+/// size), and the compressed contents of all files.
+fn archive(library: &Path, own: &Path) -> Vec<u8> {
+    let read = |p: PathBuf| fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display())).replace('\r', "");
+    let mut files: Vec<(String, String)> = Vec::new();
+    for (dir, list) in [(own, read(own.join("order.txt"))), (library, read(library.join("order.txt")))] {
+        files.extend(list.lines().map(|name| (name.to_string(), read(dir.join(name)))));
+    }
+    let index: String = files.iter().map(|(name, text)| format!("{name}\t{}\n", text.len())).collect();
+    let text: String = files.into_iter().map(|(_, text)| text).collect();
+    let mut out = (index.len() as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(index.as_bytes());
+    let params = brotli::enc::BrotliEncoderParams { quality: 11, lgwin: 22, ..Default::default() };
+    brotli::BrotliCompress(&mut text.as_bytes(), &mut out, &params).unwrap();
+    out
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {

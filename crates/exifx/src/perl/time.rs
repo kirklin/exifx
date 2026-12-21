@@ -4,22 +4,14 @@
 //! The C library knows the rules of the time zones, and the names of days and months in the
 //! language of the user. The rest is done here, the way Perl does it.
 
-use super::{die, num, warn, PStr, Sv};
+use super::{num, warn, PStr, Sv};
 use crate::engine::registry::{SubDef, SubFn};
 use std::ffi::CString;
 
 /// Functions that can be called from an expression.
 pub static SUBS: &[SubDef] = &[
-    SubDef::new("Time::Local::timegm", SubFn::Val(|_, a| timegm(six(a)).unwrap_or_else(die))),
-    SubDef::new("Time::Local::timelocal", SubFn::Val(|_, a| timelocal(six(a)).unwrap_or_else(die))),
     SubDef::new("Time::HiRes::time", SubFn::Val(|_, _| Sv::Num(now()))),
-    SubDef::new("POSIX::strftime", SubFn::Val(|_, a| strftime_sv(a).map_or_else(die, Sv::Str))),
 ];
-
-/// The arguments of `timegm`. Missing ones are undefined.
-fn six(args: &[Sv]) -> [Sv; 6] {
-    std::array::from_fn(|i| args.get(i).cloned().unwrap_or_default())
-}
 
 /// Broken-down time, as returned by `localtime`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

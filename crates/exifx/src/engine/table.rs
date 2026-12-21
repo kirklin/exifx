@@ -921,7 +921,7 @@ pub fn is_loaded(module: &str) -> bool {
 pub fn is_sub_loaded(name: &str) -> bool {
     let Some((package, _)) = name.rsplit_once("::") else { return true };
     if !package.starts_with("Image::") {
-        return crate::perl::modules::is_loaded(package);
+        return !crate::perl::modules::needs_loading(name);
     }
     let file = module_file(package);
     globals::with(|g| g.loaded.contains(&file)) || !pdata!("module/package").contains(&file)

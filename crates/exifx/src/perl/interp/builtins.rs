@@ -359,7 +359,13 @@ impl Interp<'_> {
             },
             (Func::Shift, _) => {
                 match self.array_of_shift(args)? {
-                    Some(a) => self.array_shift(&a)?,
+                    Some(a) => {
+                        let v = self.array_shift(&a)?;
+                        if crate::perl::modules::keeps_arguments() {
+                            self.keep_argument(&a, &v);
+                        }
+                        v
+                    }
                     None => Sv::Undef,
                 }
             }
@@ -1075,8 +1081,17 @@ impl Interp<'_> {
                 Called::File(name) => [Sv::Str(name.clone()), Sv::bool(true)],
                 _ => [Sv::Undef, Sv::Undef],
             });
-            // (pragmas, which nobody needs to know)
-            out.extend([Sv::Int(256), Sv::Undef, Sv::Undef]);
+            if let Some(args) = c.args.as_ref().filter(|_| &*self.line.package.name() == "DB") {
+                // (the arguments, for code in this package)
+                let all = c.shifted.iter().chain(&*args.borrow()).cloned().collect();
+                *symtab::glob(b"DB::args").array().borrow_mut() = all;
+            }
+            let pragmas = c.warnings.pragmas();
+            let hash = pragmas.hash.iter().map(|(k, v)| (k.clone(), Sv::Str(v.to_pstr())));
+            let hash = if pragmas.hash.is_empty() { Sv::Undef } else { Sv::hash(hash.collect()) };
+            let all = || symtab::warnings_enabled().then(|| Sv::Str([0x55; 19][..].into()));
+            let mask = pragmas.mask.map(Sv::Str).or_else(all).unwrap_or_default();
+            out.extend([i64::from(pragmas.hints | 0x100).into(), mask, hash]);
         }
         Ok(())
     }

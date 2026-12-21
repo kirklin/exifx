@@ -192,7 +192,7 @@ impl Sv {
             Sv::Uint(u) => PStr::from(u.to_string()),
             Sv::Num(n) => PStr::from(num::fmt_num(*n)),
             Sv::Regex(r) => r.to_pstr(),
-            Sv::Glob(g) => PStr::from([b"*", &g.name[..]].concat()),
+            Sv::Glob(g) => g.to_text(),
             Sv::Et | Sv::EtObj(_) | Sv::Raf(_) => PStr::from(format!("{}=HASH(0x{:x})", self.ref_type(), self.addr())),
             other => PStr::from(format!("{}(0x{:x})", other.ref_type(), other.addr())),
         }

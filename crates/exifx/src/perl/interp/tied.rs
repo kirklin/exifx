@@ -199,7 +199,7 @@ impl Interp<'_> {
                 None => Ok(c.borrow().clone()),
             };
         };
-        let v = self.tied_scalar(&object, "FETCH", Vec::new())?;
+        let v = self.tied_variable(c, &object, "FETCH", Vec::new())?;
         let old = c.replace(v.clone());
         drop(old);
         Ok(v)
@@ -234,9 +234,19 @@ impl Interp<'_> {
         let old = c.replace(v.clone());
         drop(old);
         match c.tied() {
-            Some(object) => self.tied_scalar(&object, "STORE", vec![v]).map(drop),
+            Some(object) => self.tied_variable(c, &object, "STORE", vec![v]).map(drop),
             None => Ok(()),
         }
+    }
+
+    /// Call a method for a tied scalar variable. As long as it runs, this is a normal variable for its code.
+    fn tied_variable(&mut self, c: &ScalarRef, object: &Sv, name: &str, args: Vec<Sv>) -> R<Sv> {
+        Var::set_tied(c, None);
+        let result = self.tied_scalar(object, name, args);
+        if c.tied().is_none() {
+            Var::set_tied(c, Some(object.clone()));
+        }
+        result
     }
 
     // ---- hashes ------------------------------------------------------------------------

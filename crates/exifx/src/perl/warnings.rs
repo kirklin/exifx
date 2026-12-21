@@ -7,6 +7,7 @@
 
 use super::symtab::Package;
 use super::{symtab, PStr, Sv};
+use std::cell::RefCell;
 
 /// Line of a statement, and the package and the warnings that are in effect there.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,10 +19,65 @@ pub struct Line {
     pub strict_refs: bool,
 }
 
-/// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides. (This also has
-/// the effect of `no overloading`, which has to be known where the warnings are.)
+/// The effect of the pragmas.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Warnings(u64);
+pub struct Warnings {
+    /// Categories of warnings that are enabled. All zero if `$^W` decides. (This also has the effect of
+    /// `no overloading`, which has to be known where the warnings are.)
+    bits: u64,
+    /// Index of what is rarely needed.
+    state: u16,
+}
+
+/// What Perl code can find out about the pragmas that are in effect at some place.
+#[derive(Clone, Default)]
+pub struct Pragmas {
+    /// `${^WARNING_BITS}`: two bits for each category, "enabled" and "is an error". `None` if `$^W` decides.
+    pub mask: Option<PStr>,
+    /// `$^H`
+    pub hints: u32,
+    /// `%^H`, if there is something in it.
+    pub hash: Vec<(PStr, Sv)>,
+}
+
+impl PartialEq for Pragmas {
+    fn eq(&self, other: &Pragmas) -> bool {
+        let same = |a: &Sv, b: &Sv| if a.is_ref() { a.addr() == b.addr() } else { !b.is_ref() && a.str_eq(b.to_pstr()) };
+        self.hints == other.hints
+            && self.mask == other.mask
+            && self.hash.len() == other.hash.len()
+            && self.hash.iter().zip(&other.hash).all(|(a, b)| a.0 == b.0 && same(&a.1, &b.1))
+    }
+}
+
+impl Pragmas {
+    /// The values of the variables that Perl code uses to look at the pragmas of the code that is being compiled, and
+    /// to change them.
+    pub fn current() -> Pragmas {
+        let mask = symtab::glob(b"main::^WARNING_BITS").get().defined().map(|v| v.to_pstr());
+        let hints = symtab::glob(b"main::^H").get().to_int() as u32;
+        let hash = symtab::glob(b"main::^H").hash();
+        let hash = hash.as_hash().map_or_else(Vec::new, |h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        Pragmas { mask, hints, hash }
+    }
+
+    /// Set these variables.
+    pub fn publish(self) {
+        symtab::glob(b"main::^WARNING_BITS").set(self.mask.map_or(Sv::Undef, Sv::Str));
+        let var = symtab::glob(b"main::^H");
+        var.set(i64::from(self.hints));
+        if let Sv::Hash(h) = var.hash() {
+            if !(h.borrow().is_empty() && self.hash.is_empty()) {
+                *h.borrow_mut() = self.hash.into_iter().collect();
+            }
+        }
+    }
+}
+
+thread_local! {
+    /// All combinations that have occurred. There are only a few.
+    static PRAGMAS: RefCell<Vec<Pragmas>> = RefCell::new(vec![Pragmas::default()]);
+}
 
 /// One of the pragmas is in effect.
 const SET: u64 = 1 << 63;
@@ -29,7 +85,8 @@ const SET: u64 = 1 << 63;
 const FATAL: u64 = 1 << 62;
 /// `no overloading`: objects have no operators here.
 const PLAIN_OBJECTS: u64 = 1 << 61;
-const ALL: u64 = PLAIN_OBJECTS - 1;
+/// The bit of `$^H` for this.
+const NO_OVERLOADING: u32 = 0x0100_0000;
 
 pub const UNINITIALIZED: u64 = 1;
 pub const NUMERIC: u64 = 1 << 1;
@@ -61,29 +118,67 @@ const OTHER_SYNTAX: u64 = 1 << 26;
 const PROTOTYPE: u64 = 1 << 27;
 const NEWLINE: u64 = 1 << 28;
 const SYSCALLS: u64 = 1 << 29;
+/// `experimental::...`
 const SMARTMATCH: u64 = 1 << 30;
 const SIGNATURES: u64 = 1 << 31;
 const REFALIASING: u64 = 1 << 32;
-const OTHER_EXPERIMENTAL: u64 = 1 << 33;
-const EXPERIMENTAL: u64 = SMARTMATCH | SIGNATURES | REFALIASING | OTHER_EXPERIMENTAL;
-const IO: u64 = CLOSED | UNOPENED | OTHER_IO | NEWLINE | SYSCALLS;
-const SYNTAX: u64 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
+const DECLARED_REFS: u64 = 1 << 33;
+const ISA: u64 = 1 << 34;
+const TRY: u64 = 1 << 35;
 
-/// Names of categories. (Those with 0 are for warnings that don't exist here.)
+
+/// Names of categories in the order of their bits in `${^WARNING_BITS}`. (Those with 0 are for warnings that don't
+/// exist here.)
 #[rustfmt::skip]
-const CATEGORIES: &[(&str, u64)] = &[
-    ("all", ALL), ("ambiguous", AMBIGUOUS), ("bareword", 0), ("closed", CLOSED), ("closure", 0), ("debugging", 0),
-    ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", EXPERIMENTAL), ("glob", 0),
-    ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
-    ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", NEWLINE), ("non_unicode", 0), ("nonchar", 0),
-    ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("parenthesis", PARENTHESIS),
-    ("pipe", 0), ("portable", PORTABLE), ("precedence", 0), ("printf", PRINTF), ("prototype", PROTOTYPE), ("qw", 0),
-    ("recursion", RECURSION), ("redefine", REDEFINE), ("redundant", REDUNDANT), ("regexp", REGEXP),
-    ("reserved", RESERVED), ("semicolon", SEMICOLON), ("severe", 0), ("shadow", SHADOW), ("signal", 0),
-    ("substr", SUBSTR), ("surrogate", 0), ("syntax", SYNTAX), ("syscalls", SYSCALLS), ("taint", 0), ("threads", 0),
-    ("uninitialized", UNINITIALIZED), ("unopened", UNOPENED), ("unpack", UNPACK), ("untie", 0), ("utf8", UTF8),
-    ("void", VOID),
+const CATEGORIES: [(&str, u64); 75] = [
+    ("all", 0), ("closure", 0), ("deprecated", 0), ("exiting", EXITING), ("glob", 0), ("io", OTHER_IO),
+    ("closed", CLOSED), ("exec", 0), ("layer", 0), ("newline", NEWLINE), ("pipe", 0), ("unopened", UNOPENED),
+    ("misc", MISC), ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("portable", PORTABLE),
+    ("recursion", RECURSION), ("redefine", REDEFINE), ("regexp", REGEXP), ("severe", 0), ("debugging", 0),
+    ("inplace", 0), ("internal", 0), ("malloc", 0), ("signal", 0), ("substr", SUBSTR), ("syntax", OTHER_SYNTAX),
+    ("ambiguous", AMBIGUOUS), ("bareword", 0), ("digit", DIGIT), ("parenthesis", PARENTHESIS), ("precedence", 0),
+    ("printf", PRINTF), ("prototype", PROTOTYPE), ("qw", 0), ("reserved", RESERVED), ("semicolon", SEMICOLON),
+    ("taint", 0), ("threads", 0), ("uninitialized", UNINITIALIZED), ("unpack", UNPACK), ("untie", 0), ("utf8", UTF8),
+    ("void", VOID), ("imprecision", 0), ("illegalproto", 0), ("non_unicode", 0), ("nonchar", 0), ("surrogate", 0),
+    ("experimental", 0), ("experimental::lexical_subs", 0), ("experimental::regex_sets", 0),
+    ("experimental::smartmatch", SMARTMATCH), ("experimental::postderef", 0), ("experimental::signatures", SIGNATURES),
+    ("syscalls", SYSCALLS), ("experimental::bitwise", 0), ("experimental::const_attr", 0),
+    ("experimental::re_strict", 0), ("experimental::refaliasing", REFALIASING), ("experimental::win32_perlio", 0),
+    ("locale", 0), ("missing", MISSING), ("redundant", REDUNDANT), ("experimental::declared_refs", DECLARED_REFS),
+    ("experimental::alpha_assertions", 0), ("experimental::script_run", 0), ("shadow", SHADOW),
+    ("experimental::private_use", 0), ("experimental::uniprop_wildcards", 0), ("experimental::vlb", 0),
+    ("experimental::isa", ISA), ("experimental::try", TRY),
 ];
+
+/// Categories that contain others. (Those that start with "experimental::" belong to "experimental".)
+const GROUPS: [(&str, &[&str]); 4] = [
+    ("io", &["closed", "exec", "layer", "newline", "pipe", "unopened", "syscalls"]),
+    ("severe", &["debugging", "inplace", "internal", "malloc"]),
+    (
+        "syntax",
+        &[
+            "ambiguous", "bareword", "digit", "parenthesis", "precedence", "printf", "prototype", "qw", "reserved",
+            "semicolon", "illegalproto",
+        ],
+    ),
+    ("utf8", &["non_unicode", "nonchar", "surrogate"]),
+];
+
+/// The warnings that Perl gives without any pragma: "deprecated", "glob", "experimental"...
+const DEFAULT: [u8; 19] = *b"\x10\x01\0\0\0\x50\x04\0\0\0\0\0\0\x55\x51\x55\x50\x51\x15";
+
+/// Numbers of the categories that a word stands for.
+fn members(word: &[u8]) -> Option<Vec<usize>> {
+    let known = CATEGORIES.iter().any(|(name, _)| name.as_bytes() == word);
+    let group = GROUPS.iter().find(|(name, _)| name.as_bytes() == word).map_or(&[][..], |(_, list)| *list);
+    let is_member = |name: &str| {
+        name.as_bytes() == word
+            || group.contains(&name)
+            || word == b"experimental" && name.starts_with("experimental::")
+    };
+    let numbers = CATEGORIES.iter().enumerate().filter(|(_, (name, _))| is_member(name)).map(|(i, _)| i);
+    known.then(|| numbers.collect())
+}
 
 /// Parts of messages that tell the category.
 const MESSAGES: &[(&str, u64)] = &[
@@ -138,7 +233,9 @@ const MESSAGES: &[(&str, u64)] = &[
     ("Smartmatch is experimental", SMARTMATCH),
     ("signatures feature is experimental", SIGNATURES),
     ("Aliasing via reference is experimental", REFALIASING),
-    (" is experimental", OTHER_EXPERIMENTAL),
+    ("isa is experimental", ISA),
+    ("Declaring references is experimental", DECLARED_REFS),
+    ("try/catch is experimental", TRY),
     ("Too late to run", VOID),
 ];
 
@@ -166,55 +263,98 @@ fn category(text: &[u8]) -> u64 {
     MESSAGES.iter().find(|(part, _)| contains_any(text, &[part])).map_or(MISC, |(_, c)| *c)
 }
 
+/// Is one of the two bits of a category set?
+fn is_set(mask: &[u8], category: usize, bit: usize) -> bool {
+    mask.get(category / 4).is_some_and(|b| b >> (category % 4 * 2 + bit) & 1 != 0)
+}
+
+fn set(mask: &mut [u8], category: usize, bit: usize, on: bool) {
+    let Some(b) = mask.get_mut(category / 4) else { return };
+    let flag = 1 << (category % 4 * 2 + bit);
+    if on { *b |= flag } else { *b &= !flag }
+}
+
 impl Warnings {
+    /// The pragmas are changed by Perl code.
+    pub fn new(pragmas: Pragmas) -> Warnings {
+        let bits = match &pragmas.mask {
+            Some(mask) => {
+                let enabled = CATEGORIES.iter().enumerate().filter(|(i, _)| is_set(mask, *i, 0));
+                let fatal = if mask.iter().any(|b| b & 0xaa != 0) { FATAL } else { 0 };
+                enabled.fold(SET | fatal, |bits, (_, (_, bit))| bits | bit)
+            }
+            None => 0,
+        };
+        let bits = if pragmas.hints & NO_OVERLOADING != 0 { bits | PLAIN_OBJECTS } else { bits };
+        let state = PRAGMAS.with_borrow_mut(|all| {
+            let i = all.iter().position(|p| *p == pragmas).unwrap_or_else(|| {
+                all.push(pragmas);
+                all.len() - 1
+            });
+            // (nobody has so many different combinations)
+            u16::try_from(i).unwrap_or(0)
+        });
+        Warnings { bits, state }
+    }
+
+    /// The effect of the pragmas as Perl code sees it.
+    pub fn pragmas(self) -> Pragmas {
+        PRAGMAS.with_borrow(|all| all.get(usize::from(self.state)).cloned().unwrap_or_default())
+    }
+
+    /// `$^H`
+    pub fn set_hints(&mut self, hints: u32) {
+        *self = Warnings::new(Pragmas { hints, ..self.pragmas() });
+    }
+
     /// `use warnings LIST` if `on` is set, otherwise `no warnings LIST`. The error is the name of
     /// a category that doesn't exist.
     pub fn change(&mut self, on: bool, list: &[Sv]) -> Result<(), PStr> {
-        let mut bits = self.0;
-        if bits & SET == 0 {
-            bits |= SET | if symtab::warnings_enabled() { ALL } else { EXPERIMENTAL };
+        let mut pragmas = self.pragmas();
+        let mut mask = pragmas.mask.take().map_or_else(default_mask, PStr::into_vec);
+        let mut words: Vec<PStr> = list.iter().map(Sv::to_pstr).collect();
+        if words.is_empty() || matches!(&words[..], [w] if w == "FATAL" || on && w == "NONFATAL") {
+            words.push("all".into());
         }
-        let mut categories = 0;
-        let mut only_flags = true;
-        for name in list.iter().map(Sv::to_pstr) {
-            match &name[..] {
-                b"FATAL" => bits |= FATAL,
-                b"NONFATAL" => bits &= !FATAL,
-                _ if name.starts_with(b"experimental::") => {
-                    only_flags = false;
-                    categories |= match &name[14..] {
-                        b"smartmatch" => SMARTMATCH,
-                        b"signatures" => SIGNATURES,
-                        b"refaliasing" => REFALIASING,
-                        _ => OTHER_EXPERIMENTAL,
-                    };
+        let mut fatal = None;
+        for word in &words {
+            let (word, on) = match &word[..] {
+                b"FATAL" | b"NONFATAL" if on => {
+                    fatal = Some(*word == "FATAL");
+                    continue;
                 }
-                _ => {
-                    only_flags = false;
-                    let known = CATEGORIES.iter().find(|(n, _)| n.as_bytes() == &name[..]);
-                    categories |= known.ok_or_else(|| name.clone())?.1;
+                b"FATAL" => continue,
+                [b'-', name @ ..] if on => (name, false),
+                name => (name, on),
+            };
+            if word == b"all" {
+                // (this includes bits that don't have a meaning yet)
+                let fatal = if on { fatal } else { Some(false) };
+                let bits = |old: u8| if on { old | 0x55 } else { old & !0x55 };
+                let errors = |old: u8| fatal.map_or(old, |f| if f { old | 0xaa } else { old & !0xaa });
+                mask.iter_mut().for_each(|b| *b = errors(bits(*b)));
+                continue;
+            }
+            for i in members(word).ok_or_else(|| PStr::from(word))? {
+                set(&mut mask, i, 0, on);
+                if let Some(fatal) = if on { fatal } else { Some(false) } {
+                    set(&mut mask, i, 1, fatal);
                 }
             }
         }
-        if only_flags {
-            categories = ALL;
-        }
-        self.0 = match (on, categories) {
-            (true, _) => bits | categories,
-            (false, ALL) => SET | bits & PLAIN_OBJECTS,
-            (false, _) => bits & !categories,
-        };
+        *self = Warnings::new(Pragmas { mask: Some(mask.into()), ..pragmas });
         Ok(())
     }
 
-    /// `no overloading` and `use overloading`
-    pub fn use_operators(&mut self, on: bool) {
-        self.0 = if on { self.0 & !PLAIN_OBJECTS } else { self.0 | PLAIN_OBJECTS };
+    /// Is the category with this name enabled at this moment?
+    pub fn allow_name(self, name: &str) -> bool {
+        let Some((i, (_, bit))) = CATEGORIES.iter().enumerate().find(|(_, c)| c.0 == name) else { return false };
+        if *bit != 0 { self.allow(*bit) } else { self.pragmas().mask.is_some_and(|mask| is_set(&mask, i, 0)) }
     }
 
     /// Have objects the operators of their classes here?
     pub fn has_operators(self) -> bool {
-        self.0 & PLAIN_OBJECTS == 0
+        self.bits & PLAIN_OBJECTS == 0
     }
 
     /// Are the warnings in a category enabled at this moment?
@@ -237,13 +377,25 @@ impl Warnings {
     }
 
     fn fixed(self, category: u64) -> Option<bool> {
-        (self.0 & SET != 0).then_some(self.0 & category != 0)
+        (self.bits & SET != 0).then_some(self.bits & category != 0)
     }
 
-    /// Are warnings errors (`use warnings FATAL => 'all'`)?
-    pub fn are_fatal(self) -> bool {
-        self.0 & FATAL != 0
+    /// Is a warning with this text an error (`use warnings FATAL => 'all'`)?
+    pub fn is_fatal(self, text: &[u8]) -> bool {
+        self.bits & FATAL != 0 && {
+            let bit = category(text);
+            let number = CATEGORIES.iter().position(|(_, b)| *b == bit).unwrap_or(0);
+            self.pragmas().mask.is_some_and(|mask| is_set(&mask, number, 1))
+        }
     }
+}
+
+/// The warnings that are enabled before the first pragma.
+fn default_mask() -> Vec<u8> {
+    if !symtab::warnings_enabled() {
+        return DEFAULT.to_vec();
+    }
+    vec![0x55; DEFAULT.len()]
 }
 
 #[cfg(test)]
@@ -279,9 +431,27 @@ mod tests {
         symtab::enable_warnings(false);
         assert_eq!(show(w), [true; 3]);
         symtab::enable_warnings(old);
-        assert!(after(&[(true, &["FATAL", "all"])]).are_fatal());
-        assert!(!after(&[(true, &["FATAL", "all"]), (false, &[])]).are_fatal());
+        let text = b"Use of uninitialized value in join";
+        assert!(after(&[(true, &["FATAL", "all"])]).is_fatal(text));
+        assert!(after(&[(true, &["void", "FATAL", "uninitialized"])]).is_fatal(text));
+        assert!(!after(&[(true, &["FATAL", "void"])]).is_fatal(text));
+        assert!(!after(&[(true, &["FATAL", "all"]), (false, &[])]).is_fatal(text));
         assert_eq!(Warnings::default().change(true, &[Sv::str("nosuch")]), Err("nosuch".into()));
+    }
+
+    /// perl -Mwarnings -e 'for (["io"], ["syntax"], ["all", "-experimental"]) {
+    ///     ${^WARNING_BITS} = ""; warnings->import(@$_); print unpack("H*", ${^WARNING_BITS}), "\n" }'
+    #[test]
+    fn bits_of_categories() {
+        let mask = |list: &[&str]| {
+            let mut w = Warnings::new(Pragmas { mask: Some(vec![0; 19].into()), ..Pragmas::default() });
+            w.change(true, &list.iter().map(|n| Sv::str(*n)).collect::<Vec<_>>()).unwrap();
+            w.pragmas().mask.unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        assert_eq!(mask(&["io"]), "00545500000000000000000000000400000000");
+        assert_eq!(mask(&["syntax"]), "00000000000000555515004000000000000000");
+        assert_eq!(mask(&["all", "-experimental"]), "55555555555555555555555515000440050440");
+        assert_eq!(mask(&["FATAL", "utf8"]), "0000000000000000000000033f000000000000");
     }
 
     #[test]

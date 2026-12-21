@@ -740,6 +740,8 @@ impl Parser<'_> {
             if self.unicode && flags.charset == Charset::Default {
                 self.flags.charset = Charset::Unicode;
             }
+            // (they also decide if there can be white space after the group)
+            self.skip_ignored()?;
         }
         self.in_look = look;
         self.depth -= 1;
@@ -784,7 +786,8 @@ impl Parser<'_> {
         if self.peek() != Some(b')') {
             return self.error_at("Unmatched (", open);
         }
-        self.advance()
+        self.pos += 1;
+        Ok(())
     }
 
     fn capture(&mut self, open: usize, name: Option<PStr>) -> Result<GroupResult, Stop> {

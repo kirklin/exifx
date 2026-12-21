@@ -12,6 +12,7 @@ mod files;
 mod jumps;
 mod lists;
 mod messages;
+mod native;
 mod operands;
 mod ops;
 mod overloaded;
@@ -39,6 +40,8 @@ pub(super) use builtins::random;
 pub(super) use messages::{
     error_text, remember_numeric, replace_warning_handler, shown_text, signal_handler, was_used_as_number,
 };
+pub(super) use native::result;
+pub use native::NativeFn;
 pub(super) use vars::Place;
 
 /// Context in which code is evaluated.
@@ -54,6 +57,8 @@ pub(super) enum Ctl {
     Die(Sv),
     Return(Out),
     Jump(Jump, Option<PStr>),
+    /// Call another subroutine instead of the current one, with its arguments.
+    Goto(CodeRef),
 }
 
 pub(super) type R<T> = Result<T, Box<Ctl>>;
@@ -178,8 +183,13 @@ pub(super) struct Caller {
     pub package: Rc<str>,
     pub file: Rc<str>,
     pub line: u32,
+    /// The pragmas in effect there
+    pub warnings: Warnings,
     pub called: Called,
     pub want: Want,
+    /// The arguments, and those that have been removed from the start of the list.
+    pub args: Option<ArrayRef>,
+    pub shifted: Vec<Sv>,
 }
 
 /// What has been called.
@@ -906,6 +916,7 @@ impl<'e> Interp<'e> {
             }
             Expr::Return(e) => Err(self.return_(e.as_deref())),
             Expr::Jump(j @ (Jump::Break | Jump::Continue), _) => Err(self.leave_when(*j)),
+            Expr::GotoSub(c) => Err(self.goto_callee(c)?),
             Expr::Jump(j, label) => Err(self.jump(*j, label.as_deref())),
             Expr::WantArray => Ok(match self.frame.want {
                 Want::List => Sv::Int(1),

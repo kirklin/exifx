@@ -6,7 +6,7 @@
 
 use super::io::FileHandle;
 use super::var::Var;
-use super::{destroy, library, modules, overload, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
+use super::{destroy, library, modules, objects, overload, system, ArrayRef, CodeRef, Hv, PStr, ScalarRef, Sv};
 use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
@@ -109,6 +109,12 @@ impl Glob {
         Sv::Ref(r)
     }
 
+    /// `*x` as a text: "*main::x". (The symbol table of a package belongs to `main` as well.)
+    pub fn to_text(&self) -> PStr {
+        let is_package = self.name.strip_suffix(b"::").is_some_and(|n| memchr::memmem::find(n, b"::").is_none());
+        crate::pcat![if is_package { "*main::" } else { "*" }, &self.name]
+    }
+
     /// Static data for the variable.
     fn data(&self, sigil: Sigil) -> Option<Node> {
         Node::root(&sigil.root_name(std::str::from_utf8(&self.name).ok()?))
@@ -118,6 +124,9 @@ impl Glob {
     pub fn scalar(&self) -> ScalarRef {
         if let Some(s) = &*self.scalar.borrow() {
             return s.clone();
+        }
+        if modules::run_pending_for(&self.name) {
+            return self.scalar();
         }
         let v = self.data(Sigil::Scalar).map_or(Sv::Undef, Node::to_sv);
         let s = Rc::new(Var::new(v));
@@ -164,6 +173,9 @@ impl Glob {
             *self.array.borrow_mut() = list.clone();
             return list.unwrap_or_default();
         }
+        if modules::run_pending_for(&self.name) {
+            return self.array();
+        }
         let a = match self.data(Sigil::Array).map(Node::to_sv) {
             Some(Sv::Array(a)) => a,
             _ => ArrayRef::new(Var::new(modules::initial_array(&self.name.to_text()).unwrap_or_default())),
@@ -175,11 +187,16 @@ impl Glob {
 
     /// `\%x`: a hash or a tag table.
     pub fn hash(&self) -> Sv {
-        if let Some(package) = self.name.strip_suffix(b"::") {
-            return Sv::hash(package_entries(&String::from_utf8_lossy(package)));
-        }
         if let Some(h) = &*self.hash.borrow() {
             return h.clone();
+        }
+        if let Some(package) = self.name.strip_suffix(b"::") {
+            let h = SymbolTable::new(package.into()).to_hash();
+            *self.hash.borrow_mut() = Some(h.clone());
+            return h;
+        }
+        if modules::run_pending_for(&self.name) {
+            return self.hash();
         }
         let h = match self.data(Sigil::Hash) {
             Some(n) => {
@@ -213,9 +230,13 @@ impl Glob {
             return c.clone();
         }
         let name = self.name.to_text();
-        let known = |name: &str| registry::find_sub(name).map(CodeRef::Native).or_else(|| library::find(name));
+        let native = |name: &str| registry::find_sub(name).filter(|_| !modules::needs_loading(name));
+        let known = |name: &str| native(name).map(CodeRef::Native).or_else(|| library::find(name));
         if let Some(code) = known(&name) {
             return code;
+        }
+        if modules::run_pending_for(&self.name) {
+            return self.code();
         }
         if let Some(i) = name.rfind("::").filter(|_| name.starts_with("Image::ExifTool::")) {
             if let Some(code) = known(&format!("Image::ExifTool{}", &name[i..])) {
@@ -231,7 +252,8 @@ impl Glob {
             Some(CodeRef::Perl(s)) if s.is_in_library() => registry::is_defined(s.name()),
             Some(CodeRef::Perl(s)) => !s.is_forward(),
             Some(CodeRef::Missing(_)) => false,
-            Some(CodeRef::Native(d)) => registry::is_defined(d.name),
+            Some(CodeRef::Native(d)) => d.is_defined(),
+            None if modules::run_pending_for(&self.name) => self.is_sub_defined(),
             None => self.is_known_sub(registry::is_defined),
         }
     }
@@ -240,8 +262,9 @@ impl Glob {
     pub fn is_sub_declared(&self) -> bool {
         match self.own_code() {
             Some(CodeRef::Perl(s)) if s.is_in_library() => registry::is_declared(s.name()),
-            Some(CodeRef::Native(d)) => registry::is_declared(d.name),
+            Some(CodeRef::Native(d)) => d.is_declared(),
             Some(_) => true,
+            None if modules::run_pending_for(&self.name) => self.is_sub_declared(),
             None => self.is_known_sub(registry::is_declared),
         }
     }
@@ -254,7 +277,20 @@ impl Glob {
 
     /// The subroutine, if it was defined by Perl code.
     pub fn own_code(&self) -> Option<CodeRef> {
-        self.code.borrow().clone()
+        let own = self.code.borrow().clone()?;
+        let mut code = own.clone();
+        // after `*x = \&y`, this is the subroutine `y`, even if it was only defined later
+        for _ in 0..10 {
+            match &code {
+                CodeRef::Missing(name) if **name != self.name => match find(name).and_then(|g| g.code.borrow().clone()) {
+                    Some(other) => code = other,
+                    None => break,
+                },
+                CodeRef::Missing(_) => break,
+                _ => return Some(code),
+            }
+        }
+        Some(own)
     }
 
     pub fn set_code(&self, c: Option<CodeRef>) {
@@ -389,6 +425,12 @@ impl Glob {
         };
         is_used || self.mentioned.get() & sigil as u8 != 0 || self.is_declared(sigil)
     }
+}
+
+/// The name of a symbol without its package.
+pub fn last_name(name: &[u8]) -> &[u8] {
+    let end = name.strip_suffix(b"::").unwrap_or(name).len();
+    name[..end].windows(2).rposition(|w| w == b"::").map_or(name, |i| &name[i + 2..])
 }
 
 /// Is this the name of one of ExifTool's tag tables? They have at least one of these entries, unlike
@@ -560,12 +602,19 @@ pub fn enable_warnings(on: bool) -> bool {
 
 /// Names of the variables and subroutines in a package.
 pub fn package_symbols(package: &str) -> Vec<PStr> {
-    let prefix = format!("{package}::");
-    SYMTAB.with(|s| {
+    modules::run_pending(package);
+    let prefix = if package == "main" { String::new() } else { format!("{package}::") };
+    let mut names: Vec<PStr> = SYMTAB.with(|s| {
         let globs = s.globs.borrow();
         let names = globs.keys().filter_map(|k| k.strip_prefix(prefix.as_bytes()));
-        names.filter(|n| !n.windows(2).any(|w| w == b"::")).map(PStr::from).collect()
-    })
+        let names = names.map(|n| if prefix.is_empty() { n.strip_prefix(b"main::").unwrap_or(n) } else { n });
+        // (a package within this one has the name "Foo::")
+        let first = |n: &[u8]| memchr::memmem::find(n, b"::").map_or(n.len(), |i| i + 2);
+        names.map(|n| PStr::from(&n[..first(n)])).collect()
+    });
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// Has anything been defined in a package?
@@ -579,14 +628,75 @@ pub fn classes() -> Vec<PStr> {
     SYMTAB.with(|s| s.globs.borrow().keys().filter_map(|k| k.strip_suffix(b"::ISA")).map(PStr::from).collect())
 }
 
-/// `%Foo::`: the entries for a package. (A change of this hash has no effect.)
-fn package_entries(package: &str) -> Hv {
-    let own = package_symbols(package).into_iter().filter(|n| !n.is_empty());
-    let mut names: Vec<PStr> = own.filter(|n| glob(&[package.as_bytes(), b"::", n].concat()).is_known()).collect();
-    names.extend(registry::names_in(package).into_iter().chain(library::names(package)).map(PStr::from));
-    names.sort_unstable();
-    names.dedup();
-    names.into_iter().map(|n| (n.clone(), Sv::Glob(glob(&[package.as_bytes(), b"::", &n[..]].concat())))).collect()
+/// `%Foo::`: the entries for a package.
+pub struct SymbolTable {
+    package: PStr,
+}
+
+impl SymbolTable {
+    pub fn new(package: PStr) -> SymbolTable {
+        SymbolTable { package: if package.is_empty() { "main".into() } else { package } }
+    }
+
+    /// The hash, whose methods are in modules/symbols.rs.
+    fn to_hash(&self) -> Sv {
+        let object = Sv::new_ref(Sv::Str(self.package.clone()));
+        objects::bless(&object, "exifx::SymbolTable".into());
+        let h = Rc::new(Var::new(Hv::default()));
+        Var::set_tied(&h, Some(object));
+        Sv::Hash(h)
+    }
+
+    fn full_name(&self, name: &[u8]) -> PStr {
+        let is_main = self.package == "main";
+        if is_main && name.ends_with(b"::") { name.into() } else { crate::pcat![&self.package, "::", name] }
+    }
+
+    /// The names of all entries, sorted.
+    pub fn names(&self) -> Vec<PStr> {
+        let package = self.package.to_text();
+        let own = package_symbols(&package).into_iter().filter(|n| !n.is_empty());
+        let mut names: Vec<PStr> = own.filter(|n| n.ends_with(b"::") || self.create(n).is_known()).collect();
+        names.extend(registry::names_in(&package).into_iter().chain(library::names(&package)).map(PStr::from));
+        if package == "main" {
+            names.extend(modules::packages());
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// The entry with this name, if there is one.
+    pub fn find(&self, name: &[u8]) -> Option<Rc<Glob>> {
+        if name.ends_with(b"::") {
+            return self.names().iter().any(|n| **n == *name).then(|| self.create(name));
+        }
+        let full = self.full_name(name);
+        let exists = find(&full).is_some_and(|g| g.is_known());
+        (exists || self.names().iter().any(|n| **n == *name)).then(|| glob(&full))
+    }
+
+    /// The entry with this name, which is added if there is none.
+    pub fn create(&self, name: &[u8]) -> Rc<Glob> {
+        glob(&self.full_name(name))
+    }
+
+    /// Use another entry with this name from now on.
+    pub fn replace(&self, name: &[u8], other: &Rc<Glob>) {
+        SYMTAB.with(|s| s.globs.borrow_mut().insert(self.full_name(name), other.clone()));
+    }
+
+    /// Remove an entry. Code that has been compiled still uses it.
+    pub fn remove(&self, name: &[u8]) -> Option<Rc<Glob>> {
+        let old = self.find(name)?;
+        SYMTAB.with(|s| s.globs.borrow_mut().remove(&self.full_name(name)));
+        if name.ends_with(b"::") {
+            // (with everything that is in this package)
+            let start = self.full_name(name);
+            SYMTAB.with(|s| s.globs.borrow_mut().retain(|k, _| !k.starts_with(&start)));
+        }
+        Some(old)
+    }
 }
 
 /// A package by its number, which is small enough to be kept with every statement.

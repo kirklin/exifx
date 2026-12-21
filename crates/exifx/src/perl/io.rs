@@ -531,6 +531,11 @@ impl FileHandle {
         Some(self.text(out))
     }
 
+    /// `ungetc`: this byte is the next one that is read. (Only the last byte can be given back.)
+    pub fn unread(&self, c: u8) -> bool {
+        self.seek(-1, 1) && (self.read(1).is_some_and(|d| d[..] == [c]) && self.seek(-1, 1))
+    }
+
     /// `eof`
     pub fn at_end(&self) -> bool {
         match &mut *self.stream.borrow_mut() {

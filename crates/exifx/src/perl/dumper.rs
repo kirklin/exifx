@@ -48,9 +48,10 @@ impl Settings {
     }
 }
 
-/// `Dumper(@values)`
-pub fn dump(et: &mut ExifTool, values: &[Sv]) -> Sv {
-    write_all(et, &Settings::global(), values, &[]).concat().into()
+/// `Data::Dumper->Dump(\@values, \@names)`: the texts of the values
+pub fn dump(et: &mut ExifTool, values: Option<&Sv>, names: Option<&Sv>) -> Vec<Sv> {
+    let list = |v: Option<&Sv>| v.and_then(|v| v.as_list().map(|l| l.clone())).unwrap_or_default();
+    write_all(et, &Settings::global(), &list(values), &list(names)).into_iter().map(Sv::from).collect()
 }
 
 /// `$object->Dump`: the texts of the values. The object has the settings as members, and the values and their
@@ -330,7 +331,8 @@ mod tests {
         let mut h = super::super::Hv::new();
         h.insert("a".into(), Sv::list(vec![Sv::Int(1), Sv::str("b")]));
         let et = &mut ExifTool::without_tables();
-        let got = dump(et, &[Sv::hash(h), Sv::Int(-5), Sv::str("05"), Sv::str("5")]).to_text();
+        let values = Sv::list(vec![Sv::hash(h), Sv::Int(-5), Sv::str("05"), Sv::str("5")]);
+        let got = Sv::join("", &dump(et, Some(&values), None)).to_text().into_owned();
         let want = "$VAR1 = {\n          'a' => [\n                   1,\n                   'b'\n                 ]\n\
                     \x20       };\n$VAR2 = -5;\n$VAR3 = '05';\n$VAR4 = '5';\n";
         assert_eq!(got, want);

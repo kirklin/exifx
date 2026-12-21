@@ -181,7 +181,7 @@ impl Interp<'_> {
                     }
                 }
             }
-            Expr::Return(_) | Expr::Jump(..) => {
+            Expr::Return(_) | Expr::GotoSub(_) | Expr::Jump(..) => {
                 self.scalar(e)?;
             }
             _ => {

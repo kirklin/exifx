@@ -4,15 +4,15 @@
 use super::expr::scalar;
 use super::lex::{is_space, is_word_start, name_end, normal_name};
 use super::strings::Within;
-use super::{Parser, Result, Unit};
+use super::{Parser, Result, Strict, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::features::{Feature, Features};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::version::{check_perl, version};
-use crate::perl::warnings::Line;
+use crate::perl::version::check_perl;
+use crate::perl::warnings::{Line, Pragmas, Warnings};
 use crate::pcat;
-use crate::perl::{overload, CodeRef, PStr, Sv};
+use crate::perl::{modules, CodeRef, PStr, Sv};
 use std::rc::Rc;
 
 impl Parser<'_> {
@@ -598,12 +598,19 @@ impl Parser<'_> {
         Ok(sub)
     }
 
-    /// Run code while parsing.
+    /// Run code while parsing. It can change the pragmas of the code that follows.
     pub(super) fn run_now(&mut self, sub: &Rc<PerlSub>) -> Result<Vec<Sv>> {
+        let line = self.line();
         let Some(run) = &mut self.run_early else {
             return Err(self.fatal("BEGIN is not supported here"));
         };
-        match run(sub) {
+        let outer = Pragmas::current();
+        self.warnings.pragmas().publish();
+        let result = run(sub, line);
+        self.warnings = Warnings::new(Pragmas::current());
+        self.strict = Strict::from_hints(self.warnings.pragmas().hints);
+        outer.publish();
+        match result {
             Ok(v) => Ok(v),
             Err(e) => {
                 let mut text = e.to_vec();
@@ -654,6 +661,7 @@ impl Parser<'_> {
             if !no {
                 self.strict.set_default(strict);
                 self.features = Features::of_version(minor_version(&required));
+                self.set_strict_hints();
             }
             return Ok(StmtOp::Nop);
         }
@@ -665,33 +673,50 @@ impl Parser<'_> {
         self.pos = end;
         self.skip();
         let required = self.module_version()?;
-        let list = if self.at_term() { Some(self.early_list()?) } else { None };
+        if let Some(name) = modules::pragma(&module) {
+            modules::load(name);
+            let list = if self.at_term() { Some(self.early_list()?) } else { None };
+            self.end_of_statement()?;
+            self.pragma(&module, no, list.as_deref()).map_err(|msg| {
+                self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())
+            })?;
+            return Ok(StmtOp::Nop);
+        }
+        self.import(module, required, no)?;
+        Ok(StmtOp::Nop)
+    }
+
+    /// Keep the bits of `$^H` the same as `self.strict`.
+    fn set_strict_hints(&mut self) {
+        let hints = self.strict.change_hints(self.warnings.pragmas().hints);
+        self.warnings.set_hints(hints);
+    }
+
+    /// The rest of `use Module VERSION LIST`, which is the same as
+    /// `BEGIN { require Module; Module->VERSION(VERSION); Module->import(LIST) }`.
+    fn import(&mut self, module: String, required: Option<Sv>, no: bool) -> Result<()> {
+        self.units.push(Unit { blocks: vec![0], ..Unit::default() });
+        let list = if self.at_term() { Some(self.full_expr()?) } else { None };
         self.end_of_statement()?;
-        match &module[..] {
-            "constant" => {
-                self.constants(list.unwrap_or_default());
-                return Ok(StmtOp::Nop);
-            }
-            "strict" | "warnings" | "vars" | "lib" | "parent" | "base" | "overload" | "overloading" | "utf8" | "bytes" | "integer"
-            | "feature" | "diagnostics" | "locale" | "subs" | "bigint" | "bignum" | "open" | "sort" | "less"
-            | "if" | "mro" | "re" | "encoding" | "experimental" | "charnames" | "fields" => {
-                return match self.pragma(&module, no, list.as_deref()) {
-                    Ok(()) => Ok(StmtOp::Nop),
-                    Err(msg) => Err(self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())),
-                };
-            }
-            _ => {}
+        let file = module.replace("::", "/") + ".pm";
+        let call = |name: &str, args: Vec<Expr>| {
+            let (object, name) = (Expr::Const(Sv::str(&module)), MethodName::Named(name.into()));
+            Expr::Method(Box::new(Method { object, name, args, package: self.package.clone() }))
+        };
+        let mut steps = vec![Expr::Func(Func::Require, vec![Expr::Const(Sv::str(&file))])];
+        steps.extend(required.map(|v| call("VERSION", vec![Expr::Const(v)])));
+        // (nothing is imported if the list is "()")
+        if !matches!(&list, Some(Expr::List(l)) if l.is_empty()) {
+            steps.push(call(if no { "unimport" } else { "import" }, list.into_iter().collect()));
         }
-        let position = format!(" at {} line {}.\n", self.file, self.line());
-        let mut result = self.load_module(&module, &position);
-        let with_position = |e: PStr| PStr::from([&e[..], position.as_bytes()].concat());
-        if let Some(required) = required.filter(|_| result.is_ok()) {
-            result = version(&module, Some(&required)).map(|_| ()).map_err(|e| with_position(e.into()));
-        }
-        if !no && result.is_ok() {
-            result = crate::perl::modules::import(&module, &self.package, list.as_deref()).map_err(with_position);
-        }
-        result.map(|()| StmtOp::Nop).map_err(|e| self.failed_import(&e))
+        let line = self.here();
+        let mut block = Block::new(line, StmtOp::Nop);
+        block.stmts = steps.into_iter().map(|e| Stmt { line, op: StmtOp::Expr(e) }).collect();
+        let body = self.finish_unit(block, "BEGIN".into(), None);
+        let unit = self.units.len() - 1;
+        let captured = body.captures.iter().map(|(outer, _)| self.early_variable(unit, *outer, None)).collect();
+        let name = PStr::from([self.package.as_bytes(), b"::BEGIN"].concat());
+        self.run_now(&PerlSub::new(name, Rc::new(body), captured)).map(|_| ())
     }
 
     /// The minimum version in `use Module 1.5 qw(list)`.
@@ -717,23 +742,6 @@ impl Parser<'_> {
         super::ParseError::fatal([msg, end.as_bytes()].concat())
     }
 
-    /// Load a module, which may be a file written in Perl.
-    fn load_module(&mut self, module: &str, position: &str) -> std::result::Result<(), PStr> {
-        if crate::perl::modules::is_known(module) {
-            return Ok(());
-        }
-        let file = module.replace("::", "/") + ".pm";
-        let require = Expr::Func(Func::Require, vec![Expr::Const(Sv::str(&file))]);
-        let line = self.here();
-        let block = Block::new(line, StmtOp::Expr(require));
-        let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
-        let sub = PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new());
-        match &mut self.run_early {
-            Some(run) => run(&sub).map(|_| ()),
-            None => Err(crate::perl::modules::not_found(&file, position)),
-        }
-    }
-
     /// `use constant NAME => ...` and `use constant { ... }`
     fn constants(&mut self, mut values: Vec<Sv>) {
         let define = |p: &Self, name: &[u8], values: Vec<Sv>| {
@@ -755,8 +763,13 @@ impl Parser<'_> {
         let all = list.is_none();
         let list = list.unwrap_or(&[]);
         match module {
+            "constant" => self.constants(list.to_vec()),
             "strict" => {
                 let has = |k: &str| all || list.iter().any(|v| v.str_eq(k));
+                let wrong: Vec<&Sv> = list.iter().filter(|v| !["refs", "subs", "vars"].iter().any(|k| v.str_eq(k))).collect();
+                if !wrong.is_empty() {
+                    return Err(format!("Unknown 'strict' tag(s) '{}'", Sv::join(" ", wrong)).into());
+                }
                 let strict = &mut self.strict;
                 if has("refs") {
                     (strict.refs, strict.is_set.0) = (!no, true);
@@ -767,6 +780,7 @@ impl Parser<'_> {
                 if has("subs") {
                     (strict.subs, strict.is_set.2) = (!no, true);
                 }
+                self.set_strict_hints();
             }
             "warnings" => {
                 let result = self.warnings.change(!no, list);
@@ -778,14 +792,6 @@ impl Parser<'_> {
                     if let (Some(sigil), Some(name)) = (Sigil::of(v.first().copied()), v.get(1..)) {
                         symtab::glob(&self.qualify(name)).declare(sigil);
                     }
-                }
-            }
-            "lib" => {
-                let inc = symtab::glob(b"main::INC").array();
-                if no {
-                    inc.borrow_mut().retain(|d| !list.iter().any(|v| v.str_eq(d.to_pstr())));
-                } else {
-                    inc.borrow_mut().splice(0..0, list.iter().cloned());
                 }
             }
             "feature" => self.features.change(!no, list)?,
@@ -800,20 +806,15 @@ impl Parser<'_> {
                     drop(self.warnings.change(no, &[warning]));
                 }
             }
-            "overloading" => self.warnings.use_operators(!no),
-            "overload" => {
-                let change = if no { overload::unimport } else { overload::import };
-                for remark in change(self.package.as_bytes(), list) {
-                    match remark.text() {
-                        (text, None) => self.warning(text),
-                        (text, Some(position)) => self.note_if(None, text + position),
-                    }
-                }
-            }
-            "parent" | "base" => {
-                let isa = symtab::glob(&self.qualify(b"ISA")).array();
-                let classes = list.iter().filter(|v| !v.str_eq("-norequire")).cloned();
-                isa.borrow_mut().extend(classes);
+            "integer" | "locale" | "bytes" | "utf8" => {
+                let bit = match module {
+                    "integer" => 0x1,
+                    "locale" => 0x4,
+                    "bytes" => 0x8,
+                    _ => 0x80_0000,
+                };
+                let hints = self.warnings.pragmas().hints;
+                self.warnings.set_hints(if no { hints & !bit } else { hints | bit });
             }
             _ => {}
         }

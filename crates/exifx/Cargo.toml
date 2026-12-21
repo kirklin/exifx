@@ -37,6 +37,7 @@ sha2.workspace = true
 libc.workspace = true
 
 [build-dependencies]
+brotli.workspace = true
 serde_json.workspace = true
 
 [lints]

@@ -1259,7 +1259,7 @@ impl Interp<'_> {
             let (start, end) = (&name[..nul], name[nul..].strip_prefix(b"\0").unwrap_or_default());
             return Err(self.die(pcat!["Can't locate ", start, "\\0", end, ":   ", io::errno().to_pstr()]));
         }
-        let Some((file, src)) = find_file(&name) else {
+        let Some((file, src)) = find_module(&name) else {
             return Err(Box::new(super::Ctl::Die(modules::not_found(&name.to_text(), self.at_line()).into())));
         };
         io::set_errno(0);
@@ -1298,7 +1298,7 @@ impl Interp<'_> {
         if modules::is_known(&name.to_text()) {
             return Ok(Out::Scalar(Sv::Int(1)));
         }
-        let file = if self.is_valid_name(&name, "do")? { find_file(&name) } else { None };
+        let file = if self.is_valid_name(&name, "do")? { find_module(&name) } else { None };
         let Some((file, src)) = file else {
             err.set("");
             return Ok(Out::Scalar(Sv::Undef));
@@ -1322,6 +1322,14 @@ impl Interp<'_> {
             },
         }
     }
+}
+
+/// Find a module or another file for `require`, and read it. The files of the user come before those that are a part of
+/// this program, unless such a module needs functions that are written in Rust.
+fn find_module(name: &PStr) -> Option<(PStr, PStr)> {
+    let file = name.to_text();
+    let own = || modules::archive::source(&file).map(|src| (name.clone(), src));
+    if modules::has_native_part(&file) { own() } else { find_file(name).or_else(own) }
 }
 
 /// Find a file in the directories of `@INC`, and read it. Otherwise `$!` tells why this isn't possible.

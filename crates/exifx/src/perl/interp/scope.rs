@@ -31,9 +31,12 @@ impl Interp<'_> {
                 Sv::Hash(h) => h.is_magical() || !h.borrow().is_empty(),
                 _ => false,
             };
-            // (a variable that was declared with `state` keeps its value)
-            let is_static = |body: &Rc<Body>| body.statics.iter().any(|(slot, _)| *slot == s);
-            if is_used && !self.frame.body.as_ref().is_some_and(is_static) {
+            // (a variable that was declared with `state` keeps its value, and one from outside of the subroutine
+            // that is used here first doesn't belong to the block)
+            let is_kept = |body: &Rc<Body>| {
+                body.statics.iter().any(|(slot, _)| *slot == s) || body.captures.iter().any(|(_, slot)| *slot == s)
+            };
+            if is_used && !self.frame.body.as_ref().is_some_and(is_kept) {
                 self.set_pad(s, Sv::Undef);
             }
         }

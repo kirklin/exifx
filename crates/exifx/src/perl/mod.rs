@@ -50,6 +50,7 @@ pub mod wide;
 pub mod zlib;
 
 pub(crate) use io::{at_exit, exit_after_death};
+pub use interp::NativeFn;
 pub use members::EtPart;
 pub use pack::{pack, unpack, unpack1};
 pub use pstr::PStr;
@@ -58,7 +59,7 @@ pub use sprintf::sprintf;
 pub use sv::{ArrayRef, HashRef, Hv, ScalarRef, Sv};
 pub use var::Var;
 
-use crate::engine::registry::{self, SubDef};
+use crate::engine::registry::SubDef;
 use std::rc::Rc;
 
 thread_local! {
@@ -245,7 +246,7 @@ impl CodeRef {
     fn prototype(&self) -> Option<PStr> {
         match self {
             CodeRef::Perl(s) => s.prototype(),
-            CodeRef::Native(d) if registry::is_declared(d.name) => {
+            CodeRef::Native(d) if d.is_declared() => {
                 prototypes::find(d.name).map(PStr::from)
             }
             _ => None,
