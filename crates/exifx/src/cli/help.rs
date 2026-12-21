@@ -36,6 +36,8 @@ fn page(text: &str) -> bool {
     OutFile::stdout().flush();
     let variables = ["PERLDOC_PAGER", "PAGER"].into_iter().filter_map(|name| std::env::var(name).ok());
     let pagers = variables.filter(|p| !p.is_empty()).chain(["less".to_string(), "more".to_string()]);
+    // (ExifTool always uses the same one on Windows)
+    let pagers: Vec<String> = if cfg!(windows) { vec!["more".to_string()] } else { pagers.collect() };
     for pager in pagers {
         // (may have options and quotes)
         let mut shell = match cfg!(windows) {

@@ -90,12 +90,12 @@ while IFS= read -r line; do
     printf '\n# %s\n' "$line" | tee -a /dev/stderr
     eval "$line" < /dev/null
     echo "[$?]"
-done > "$run/out" 2> "$run/err"
-show "$run/out"
-show "$run/err" >&2
+done > "$run.out" 2> "$run.err"
+show "$run.out"
+show "$run.err" >&2
 
 # the files that aren't the same any more, with the number of the command
-cd "$run" && chmod -R u+rwX . && rm -f out err
+cd "$run" && chmod -R u+rwX .
 find . -type f -print0 | xargs -0 cksum | awk -v count="$count" '
     { name = $0; sub(/^[0-9]+ [0-9]+ /, "", name); sum = $1 " " $2 }
     FILENAME != "-" { old[name] = sum; next }
