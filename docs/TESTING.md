@@ -95,6 +95,9 @@ namespace, new types of files, a report of all photos. The cases in `config_prog
 JPEG, PNG and GIF files from Perl expressions for their segments, chunks and blocks. It is used for
 unusual sequences of blocks, damaged blocks, and data after the end of the image.
 
+The cases in `manual.sh` run the statements and examples of the manual (`docs/exifx.pod`), one command per
+line. `tools/testing/manual.sh` makes the files for them, and prints which files a command has changed.
+
 The cases in `perl_code.sh` are for the interpreter of configuration files. They evaluate the
 snippets of code in `tools/testing/snippets`, which are separated by lines with `----`, in list and
 in scalar context, and print the values, the warnings and the errors. (Those in `files.txt` are

@@ -64,41 +64,49 @@ END
     find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cksum > ../files.txt
 fi
 
-# Print a file without what is different for each run (times and the name of the directory), and without the text of
-# the manual, which isn't the same in both programs.
+run=$(mktemp -d "$top/XXXXXX")
+
+# what is different for each run: times and the name of the directory (and the text of the manual, which isn't the
+# same in both programs)
+varying="$today|$run|InodeChangeDate|AccessDate|Processing Time|^NAME\$"
+
+# Print a file without that.
 show()
 {
-    if grep -a -q -e "$today" -e "$run" -e InodeChangeDate -e AccessDate -e 'Processing Time' -e '^NAME$' "$1"; then
+    if grep -a -q -E "$varying" "$1"; then
         sed -E -e "s#$run/[0-9]+#DIR#g" -e "s/$today [0-9:]+([-+][0-9:]+)?/NOW/g" \
             -e 's/(File(InodeChange|Access)Date = )[0-9.]+/\1NOW/' -e 's/^(Processing Time +: ).*/\1TIME/' \
-            -e '/^NAME$/,$d' "$1"
+            -e '/^NAME$/,/^\[[0-9]+\]$/d' "$1"
     else
         cat "$1"
     fi
 }
 
-exiftool()
-{
-    out=$(mktemp "$run/XXXXXX")
-    command exiftool "$@" > "$out" 2> "$out.err"
-    status=$?
-    show "$out"
-    show "$out.err" >&2
-    return $status
-}
-
-run=$(mktemp -d "$top/XXXXXX")
 count=0
 while IFS= read -r line; do
     count=$((count + 1))
     cp -Rp "$top/files" "$run/$count"
     cd "$run/$count" || exit 1
-    printf '\n# %s\n' "$line"
+    printf '\n# %s\n' "$line" | tee -a /dev/stderr
     eval "$line" < /dev/null
     echo "[$?]"
-    cd "$run/$count" && chmod -R u+rwX .
-    find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cksum | diff "$top/files.txt" - | grep '^[<>]' |
-        while read -r sign _ _ name; do
-            if [ "$sign" = '<' ]; then echo "- $name"; else echo "+ $name $(show "$name" | cksum)"; fi
-        done
+done > "$run/out" 2> "$run/err"
+show "$run/out"
+show "$run/err" >&2
+
+# the files that aren't the same any more, with the number of the command
+cd "$run" && chmod -R u+rwX . && rm -f out err
+find . -type f -print0 | xargs -0 cksum | awk -v count="$count" '
+    { name = $0; sub(/^[0-9]+ [0-9]+ /, "", name); sum = $1 " " $2 }
+    FILENAME != "-" { old[name] = sum; next }
+    { n = name; sub(/^\.\/[0-9]+/, ".", n); seen[name] = 1 }
+    old[n] != sum { print sum, name }
+    END {
+        for (i = 1; i <= count; i++) for (n in old) if (!(("./" i substr(n, 2)) in seen)) print "removed 0 ./" i substr(n, 2)
+    }' "$top/files.txt" - | LC_ALL=C sort -k3 | while read -r sum size name; do
+    if [ "$sum" != removed ] && grep -a -q -E "$varying" "$name"; then
+        echo "$name $(show "$name" | cksum)"
+    else
+        echo "$name $sum $size"
+    fi
 done
