@@ -222,6 +222,15 @@ impl Interp<'_> {
         if c.is_constant() {
             return Err(self.die("Modification of a read-only value attempted"));
         }
+        if let Some(p) = c.alias(0) {
+            // (a part of another variable; this is all of what has been assigned after that)
+            self.store(&p, v.clone())?;
+            if let Place::Substr(p, start, _) = p {
+                let len = self.text(&v)?.char_count() as i64;
+                Var::set_aliases(c, vec![Some(Place::Substr(p, start, Some(len)))]);
+            }
+            return Ok(());
+        }
         let old = c.replace(v.clone());
         drop(old);
         match c.tied() {

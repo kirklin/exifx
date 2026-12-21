@@ -126,6 +126,11 @@ impl PerlSub {
         &self.name
     }
 
+    /// Has it the attribute `lvalue`?
+    pub(super) fn is_lvalue(&self) -> bool {
+        matches!(&*self.state.borrow(), State::Body(b, _) if b.lvalue)
+    }
+
     /// Same, for keeping it.
     pub(super) fn shared_name(&self) -> Rc<str> {
         self.name.clone()
@@ -752,6 +757,32 @@ fn in_file(et: &mut ExifTool, name: &str, run: impl FnOnce(&mut Interp) -> R<Sv>
 thread_local! {
     /// `END` blocks in the order they were defined.
     static END_BLOCKS: RefCell<Vec<Rc<PerlSub>>> = const { RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// `CHECK` and `INIT` blocks, until the program starts.
+    static START_BLOCKS: RefCell<Option<[Vec<Rc<PerlSub>>; 2]>> =
+        const { RefCell::new(Some([Vec::new(), Vec::new()])) };
+}
+
+/// `CHECK { ... }` or `INIT { ... }`: run this code when the program starts. Returns false if it has started already.
+pub fn add_start_block(sub: Rc<PerlSub>, is_init: bool) -> bool {
+    START_BLOCKS.with_borrow_mut(|b| b.as_mut().map(|b| b[usize::from(is_init)].push(sub)).is_some())
+}
+
+/// Run the blocks for the start of the program: in Perl, `exiftool` has been compiled after the configuration file
+/// was loaded.
+pub fn run_start_blocks(et: &mut ExifTool) {
+    let Some([mut checks, inits]) = START_BLOCKS.with_borrow_mut(Option::take) else { return };
+    checks.reverse();
+    for (blocks, name) in [(checks, "CHECK"), (inits, "INIT")] {
+        for block in blocks {
+            if let Err(message) = call(et, &block, &mut [], Want::Void) {
+                let end = format!("{name} failed--call queue aborted.\n");
+                super::io::exit_after_death(&[&message[..], end.as_bytes()].concat());
+            }
+        }
+    }
 }
 
 /// `END { ... }`: run this code when the program ends.

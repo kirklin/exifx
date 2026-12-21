@@ -17,6 +17,7 @@ mod ops;
 mod overloaded;
 mod patterns;
 mod scope;
+mod switch;
 mod tied;
 mod tied_handles;
 mod vars;
@@ -184,7 +185,7 @@ pub(super) struct Caller {
 /// What has been called.
 pub(super) enum Called {
     /// A subroutine, by its name. It has its own `@_`, except for a call like `&name`.
-    Sub { name: Rc<str>, has_args: bool },
+    Sub { name: Rc<str>, has_args: bool, code: Option<Rc<super::eval::PerlSub>> },
     /// `eval { ... }`
     Block,
     /// `eval` with a string
@@ -246,6 +247,10 @@ pub(super) struct Interp<'e> {
     pub limit: Limit,
     /// Memory that calls have used, for the next ones.
     spare: calls::Spare,
+    /// What the subroutine that is running returns
+    returned: calls::Returned,
+    /// The function for errors (`$SIG{__DIE__}`) has been called for the error that is being handled.
+    is_reported: bool,
 }
 
 impl<'e> Interp<'e> {
@@ -283,6 +288,8 @@ impl<'e> Interp<'e> {
             silent: false,
             limit: Limit::new(),
             spare: calls::Spare::default(),
+            returned: calls::Returned::default(),
+            is_reported: false,
         }
     }
 
@@ -297,12 +304,20 @@ impl<'e> Interp<'e> {
             self.set_pad(slot, v);
         }
         for (slot, v) in &body.statics {
-            self.set_pad(*slot, v.clone());
+            // (an anonymous subroutine has its own ones)
+            if self.pad(*slot).is_undef() {
+                self.set_pad(*slot, v.clone());
+            }
         }
         let mut out = Out::new(self.frame.want);
         let mark = self.saved.len();
-        let r = self.statements(&body.block, &mut out);
-        self.restore(mark);
+        let r = if body.lvalue && matches!(self.returned, calls::Returned::Wanted) {
+            self.returned = calls::Returned::Value;
+            self.returned_place(&body.block, &mut out)
+        } else {
+            self.statements(&body.block, &mut out)
+        };
+        let r = self.unwind(r, mark);
         match r {
             Ok(()) => Ok(out),
             Err(mut c) => {
@@ -314,6 +329,22 @@ impl<'e> Interp<'e> {
         }
     }
 
+    /// Run a subroutine whose result is changed by the caller: the last statement gives the variable.
+    fn returned_place(&mut self, b: &Block, out: &mut Out) -> R<()> {
+        let Some((Stmt { line, op: StmtOp::Expr(e) }, others)) = b.stmts.split_last() else {
+            return self.statements(b, out);
+        };
+        for s in others {
+            self.line = s.line;
+            self.statement(&s.op, &mut Out::Void)?;
+            self.end_statement()?;
+        }
+        self.line = *line;
+        let place = self.place(e)?;
+        self.returned = calls::Returned::Place(place);
+        self.end_statement()
+    }
+
     // ---- statements ------------------------------------------------------------------
 
     /// Run a block with its own scope.
@@ -321,7 +352,7 @@ impl<'e> Interp<'e> {
         let mark = self.saved.len();
         let matched = self.matched.clone();
         let r = self.statements(b, out);
-        self.restore(mark);
+        let r = self.unwind(r, mark);
         self.matched = matched;
         if destroy::is_scoped() {
             self.release(b);
@@ -380,6 +411,9 @@ impl<'e> Interp<'e> {
                     None => Ok(()),
                 }
             }
+            StmtOp::Given(b) => self.given(&b.0, &b.1, out),
+            StmtOp::When(w) => self.when(w, out),
+            StmtOp::Signature(s) => self.bind_parameters(s),
             StmtOp::Nop => Ok(()),
         }
     }
@@ -396,7 +430,7 @@ impl<'e> Interp<'e> {
         loop {
             let Err(c) = self.within(Active::Loop(label.clone()), |p| p.block(body, out)) else { return Ok(true) };
             match &*c {
-                Ctl::Jump(Jump::Goto, _) => return Err(c),
+                Ctl::Jump(Jump::Goto | Jump::Break | Jump::Continue, _) => return Err(c),
                 Ctl::Jump(j, l) if l.is_none() || l == label => {
                     let j = *j;
                     self.spare.control = Some(c);
@@ -501,7 +535,7 @@ impl<'e> Interp<'e> {
             }
         }
         let matched = self.matched.clone();
-        let r = self.foreach_items(f);
+        let r = self.within(Active::Topic(false), |p| p.foreach_items(f));
         self.restore(mark);
         self.matched = matched;
         if r? {
@@ -574,7 +608,11 @@ impl<'e> Interp<'e> {
                 g.swap_scalar(Some(cell.clone()));
             }
         }
-        let mut go_on = self.loop_body(&f.body, &f.label, &mut Out::Void)?;
+        let mut go_on = match self.loop_body(&f.body, &f.label, &mut Out::Void) {
+            // (`when` ends a pass of the loop)
+            Err(c) if matches!(*c, Ctl::Jump(Jump::Break, None)) => true,
+            r => r?,
+        };
         if let Some(p) = &place {
             // the variable is an alias for the item
             let now = cell.borrow().clone();
@@ -716,14 +754,13 @@ impl<'e> Interp<'e> {
                 self.new_variable(*s, Sigil::Scalar);
                 Ok(Sv::Undef)
             }
-            Expr::State(s, done, init) => {
-                if let (Some(e), false) = (init, done.get()) {
-                    let v = self.scalar(e)?;
-                    *self.cell(*s).borrow_mut() = v;
-                    done.set(true);
-                }
-                Ok(self.cell(*s).borrow().clone())
+            Expr::Once(done, b) => {
+                self.initialize(*done, &b.1)?;
+                self.scalar(&b.0)
             }
+            Expr::SmartMatch(b) => self.smart_match(&b.0, &b.1),
+            Expr::Isa(b) => self.isa(&b.0, &b.1),
+            Expr::CurrentSub => Ok(self.current_sub()),
             Expr::Special(s) => Ok(self.special(*s)),
             Expr::Deref(e, strict) => {
                 let c = self.deref_scalar(e, *strict, false)?;
@@ -868,6 +905,7 @@ impl<'e> Interp<'e> {
                 self.scalar(e)
             }
             Expr::Return(e) => Err(self.return_(e.as_deref())),
+            Expr::Jump(j @ (Jump::Break | Jump::Continue), _) => Err(self.leave_when(*j)),
             Expr::Jump(j, label) => Err(self.jump(*j, label.as_deref())),
             Expr::WantArray => Ok(match self.frame.want {
                 Want::List => Sv::Int(1),
@@ -894,6 +932,16 @@ impl<'e> Interp<'e> {
             Logic::Or => !self.truth(v)?,
             Logic::Defined => v.is_undef(),
         })
+    }
+
+    /// The first assignment to a variable that is declared with `state`.
+    pub(super) fn initialize(&mut self, done: Slot, assignment: &Expr) -> R<()> {
+        let done = self.cell(done);
+        if done.borrow().is_undef() {
+            self.void(assignment)?;
+            done.replace(Sv::Int(1));
+        }
+        Ok(())
     }
 
     fn return_(&mut self, e: Option<&Expr>) -> Box<Ctl> {

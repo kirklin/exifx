@@ -63,6 +63,16 @@ impl Place {
         }
     }
 
+    /// A variable that stands for a part of another one: assignments to it change this part.
+    pub(super) fn lvalue_cell(&self) -> Option<ScalarRef> {
+        if !matches!(self, Place::Substr(..) | Place::Vec(..) | Place::Pos(_) | Place::LastIndex(_)) {
+            return None;
+        }
+        let c = ScalarRef::default();
+        Var::set_aliases(&c, vec![Some(self.clone())]);
+        Some(c)
+    }
+
     /// The variable for something that can't be changed, if it is this.
     pub(super) fn constant_cell(&self, v: &Sv) -> Option<ScalarRef> {
         match self {
@@ -592,9 +602,15 @@ impl Interp<'_> {
                 self.new_variable(*s, Sigil::Scalar);
                 Place::Cell(self.cell(*s))
             }
-            Expr::State(s, ..) => {
-                self.scalar(e)?;
-                Place::Cell(self.cell(*s))
+            Expr::Once(done, b) => {
+                self.initialize(*done, &b.1)?;
+                self.place(&b.0)?
+            }
+            Expr::Call(c) if self.may_be_lvalue(c) => self.call_place(c)?,
+            // (this only makes a hash larger)
+            Expr::Func(Func::Keys, _) => {
+                let v = self.scalar(e)?;
+                Place::Cell(Rc::new(Var::new(v)))
             }
             Expr::Topic => Place::Cell(symtab::topic().scalar()),
             Expr::Pkg(g) if is_magic(g) => Place::Magic(g.clone()),
@@ -675,6 +691,56 @@ impl Interp<'_> {
             }
             _ => Place::Temp(self.scalar(e)?),
         })
+    }
+
+    /// Can something be assigned to the result of a subroutine?
+    fn may_be_lvalue(&self, c: &Call) -> bool {
+        match &c.code {
+            Callee::Named(g) => matches!(g.code(), CodeRef::Perl(s) if s.is_lvalue()),
+            Callee::Expr(e, _) => match e {
+                Expr::Lex(s) => matches!(self.pad(*s), Sv::Ref(v)
+                    if matches!(&*v.borrow(), Sv::Code(CodeRef::Perl(s)) if s.is_lvalue())),
+                _ => false,
+            },
+        }
+    }
+
+    /// `\$x = \$y`: make a variable another name for what a reference refers to.
+    pub(super) fn assign_alias(&mut self, target: &Expr, v: &Sv) -> R<()> {
+        let v = match v {
+            Sv::Hash(_) | Sv::Array(_) | Sv::Ref(_) | Sv::Code(_) => v.clone(),
+            v if v.is_ref() => v.clone(),
+            _ => return Err(self.die("Assigned value is not a reference")),
+        };
+        let what = match target {
+            Expr::Array(_) => "an ARRAY",
+            Expr::Hash(_) => "a HASH",
+            Expr::Call(_) | Expr::CodeRef(_) => "a CODE",
+            _ => "a SCALAR",
+        };
+        match (target, &v) {
+            (Expr::Local(x), _) => {
+                self.localize(x)?;
+                return self.assign_alias(x, &v);
+            }
+            (Expr::List(l), _) if l.len() == 1 => return self.assign_alias(&l[0], &v),
+            (Expr::Lex(s) | Expr::My(s), Sv::Ref(_)) => self.set_pad(*s, v),
+            (Expr::Array(Array::Lex(s) | Array::My(s)), Sv::Array(_)) => self.set_pad(*s, v),
+            (Expr::Hash(Hash::Lex(s) | Hash::My(s)), Sv::Hash(_)) => self.set_pad(*s, v),
+            (Expr::Pkg(g), Sv::Ref(c)) => drop(g.swap_scalar(Some(c.clone()))),
+            (Expr::Topic, Sv::Ref(c)) => drop(symtab::topic().swap_scalar(Some(c.clone()))),
+            (Expr::Array(Array::Pkg(g)), Sv::Array(a)) => drop(g.swap_array(Some(a.clone()))),
+            (Expr::Hash(Hash::Pkg(g)), Sv::Hash(_)) => drop(g.swap_hash(Some(v))),
+            (Expr::CodeRef(g), Sv::Code(c)) => g.set_code(Some(c.clone())),
+            (Expr::Index(_) | Expr::Key(_), Sv::Ref(c)) => {
+                let place = self.place(target)?;
+                let value = self.cell_value(c)?;
+                self.store(&place, value.clone())?;
+                self.links.push(Link { cell: c.clone(), place, value });
+            }
+            _ => return Err(self.die(format!("Assigned value is not {what} reference"))),
+        }
+        Ok(())
     }
 
     /// The operand that is the result of `a || b || c` etc.
@@ -856,13 +922,16 @@ impl Interp<'_> {
                 self.list(e, &mut items)?;
                 Sv::new_ref(items.pop().unwrap_or_default())
             }
-            Expr::Func(Func::Substr | Func::Pos, _) => Sv::new_ref(self.scalar(e)?),
+
             Expr::Glob(g) => g.reference(),
             _ => match self.place(e)? {
                 Place::Cell(c) => Sv::Ref(c),
                 Place::Glob(g) => g.reference(),
                 p @ (Place::Index(..) | Place::Key(..)) => self.link(p)?,
-                p => Sv::new_ref(self.load(&p)?),
+                p => match p.lvalue_cell() {
+                    Some(c) => Sv::Ref(c),
+                    None => Sv::new_ref(self.load(&p)?),
+                },
             },
         })
     }

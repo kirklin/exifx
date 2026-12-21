@@ -216,8 +216,34 @@ impl Interp<'_> {
         if failed.is_empty() { Ok(()) } else { Err(Box::new(Ctl::Die(Sv::from(failed)))) }
     }
 
+    /// The end of a block or subroutine: local variables get their old values back.
+    #[inline]
+    pub(super) fn unwind(&mut self, mut r: R<()>, mark: usize) -> R<()> {
+        if self.saved.len() > mark {
+            // (the function for errors may be one of them)
+            if let Err(e) = r {
+                r = Err(self.report(e));
+            }
+            self.restore(mark);
+        }
+        r
+    }
+
+    #[inline(never)]
+    fn report(&mut self, e: Box<Ctl>) -> Box<Ctl> {
+        if self.is_reported || !matches!(*e, Ctl::Die(_)) {
+            return e;
+        }
+        let e = self.died(e);
+        self.is_reported = true;
+        e
+    }
+
     /// Call the function for errors (`$SIG{__DIE__}`), if there is one. Returns the error to use.
     pub(in crate::perl) fn died(&mut self, e: Box<Ctl>) -> Box<Ctl> {
+        if std::mem::take(&mut self.is_reported) {
+            return e;
+        }
         let (Ctl::Die(v), Some(handler)) = (&*e, signal_handler("__DIE__")) else { return e };
         let Ok(code) = self.code_of(&handler, false) else { return e };
         let sig = symtab::glob(b"main::SIG").hash();

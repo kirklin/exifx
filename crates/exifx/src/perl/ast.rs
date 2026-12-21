@@ -6,7 +6,7 @@
 //! entry in the symbol table.
 
 use super::regex::Regex;
-use super::symtab::Glob;
+use super::symtab::{Glob, Sigil};
 use super::tr::Tr;
 use super::warnings::{Line, Warnings};
 use super::{PStr, Sv};
@@ -40,6 +40,8 @@ pub struct Body {
     pub proto: Option<PStr>,
     /// The code uses `@_` in a way that shows whether its items are the variables of the caller.
     pub aliases: bool,
+    /// `sub name : lvalue`: something can be assigned to the result.
+    pub lvalue: bool,
     /// The variables of calls that have ended. The next calls use them again if nothing refers to them.
     pub spare: RefCell<Vec<Vec<Sv>>>,
 }
@@ -59,6 +61,7 @@ impl Body {
             name: PStr::EMPTY,
             proto: None,
             aliases: false,
+            lvalue: false,
             spare: RefCell::default(),
         }
     }
@@ -96,8 +99,35 @@ pub enum StmtOp {
     Foreach(Box<Foreach>),
     /// Block that isn't part of another statement: a loop that runs once.
     Block(Box<Bare>),
+    /// `given`, with the expression for the topic
+    Given(Box<(Expr, Block)>),
+    When(Box<When>),
+    /// Give the parameters of a subroutine their values.
+    Signature(Box<Signature>),
     /// Nothing to do at run time (`sub` and `package` declarations).
     Nop,
+}
+
+/// `when (...) { ... }`, or `default { ... }` without a condition
+pub struct When {
+    pub cond: Option<Expr>,
+    pub body: Block,
+}
+
+/// `sub name($x, $y = 5, @rest)`
+pub struct Signature {
+    pub params: Vec<Param>,
+    /// The array or hash for all other arguments
+    pub rest: Option<(Sigil, Option<Slot>)>,
+    /// Number of arguments that have no default value
+    pub required: usize,
+}
+
+/// A parameter of a subroutine, which may have no name.
+pub struct Param {
+    pub slot: Option<Slot>,
+    /// The default value. (`$x =` has none, but isn't required either.)
+    pub default: Option<Option<Expr>>,
 }
 
 /// Condition of a statement.
@@ -221,6 +251,14 @@ pub enum BinOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// `&.`, `|.` and `^.`, which take their operands as strings
+    TextAnd,
+    TextOr,
+    TextXor,
+    /// `&`, `|` and `^` with `use feature 'bitwise'`: these take them as numbers.
+    NumAnd,
+    NumOr,
+    NumXor,
     NumEq,
     NumNe,
     NumLt,
@@ -244,7 +282,8 @@ impl BinOp {
         use BinOp::*;
         matches!(
             self,
-            Add | Sub | Mul | Div | Mod | Pow | Shl | Shr | NumEq | NumNe | NumLt | NumGt | NumLe | NumGe | NumCmp
+            Add | Sub | Mul | Div | Mod | Pow | Shl | Shr | NumAnd | NumOr | NumXor | NumEq | NumNe | NumLt | NumGt
+            | NumLe | NumGe | NumCmp
         )
     }
 
@@ -264,6 +303,12 @@ impl BinOp {
             BinOp::BitAnd => "bitwise and (&)",
             BinOp::BitOr => "bitwise or (|)",
             BinOp::BitXor => "bitwise xor (^)",
+            BinOp::TextAnd => "string bitwise and (&.)",
+            BinOp::TextOr => "string bitwise or (|.)",
+            BinOp::TextXor => "string bitwise xor (^.)",
+            BinOp::NumAnd => "numeric bitwise and (&)",
+            BinOp::NumOr => "numeric bitwise or (|)",
+            BinOp::NumXor => "numeric bitwise xor (^)",
             BinOp::NumEq => "numeric eq (==)",
             BinOp::NumNe => "numeric ne (!=)",
             BinOp::NumLt => "numeric lt (<)",
@@ -297,6 +342,22 @@ pub enum UnOp {
     Not,
     Neg,
     BitNot,
+    /// `~.`, and `~` with `use feature 'bitwise'`
+    TextNot,
+    NumNot,
+}
+
+impl UnOp {
+    /// Description for messages.
+    pub fn desc(self) -> &'static str {
+        match self {
+            UnOp::Not => "not",
+            UnOp::Neg => "negation (-)",
+            UnOp::BitNot => "1's complement (~)",
+            UnOp::NumNot => "numeric 1's complement (~)",
+            UnOp::TextNot => "string 1's complement (~)",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -325,6 +386,10 @@ pub enum Jump {
     Last,
     Redo,
     Goto,
+    /// The end of `given`, or of one pass of a loop with `when`
+    Break,
+    /// `continue`: go on after `when`.
+    Continue,
 }
 
 impl Jump {
@@ -334,6 +399,8 @@ impl Jump {
             Jump::Last => "last",
             Jump::Redo => "redo",
             Jump::Goto => "goto",
+            Jump::Break => "break",
+            Jump::Continue => "continue",
         }
     }
 }
@@ -355,8 +422,9 @@ pub enum Expr {
     Lex(Slot),
     /// `my $x`
     My(Slot),
-    /// `state $x = ...`: the flag is set once it has been initialized.
-    State(Slot, Cell<bool>, Option<Box<Expr>>),
+    /// `state $x = ...`: the variable, and an assignment that is made only once. The variable in the slot is
+    /// true after that.
+    Once(Slot, Box<(Expr, Expr)>),
     /// `$X::y`
     Pkg(Rc<Glob>),
     /// `$_`
@@ -419,7 +487,11 @@ pub enum Expr {
     /// `a ? b : c`
     Cond(Box<(Expr, Expr, Expr)>),
     /// `a .. b`. The state is used in scalar context.
-    Range(Box<(Expr, Expr)>, Cell<i64>),
+    Range(Box<(Expr, Expr)>, FlipFlop),
+    /// `a ~~ b`
+    SmartMatch(Box<(Expr, Expr)>),
+    /// `$x isa Class`
+    Isa(Box<(Expr, Expr)>),
     /// `$x = ...`
     Assign(Box<(Expr, Expr)>),
     /// `($x, @y) = ...`
@@ -462,6 +534,17 @@ pub enum Expr {
     /// With the label, which may be calculated.
     Jump(Jump, Option<Box<Expr>>),
     WantArray,
+    /// `__SUB__`
+    CurrentSub,
+}
+
+/// State of `a .. b` in scalar context.
+#[derive(Default)]
+pub struct FlipFlop {
+    /// How often it has been true since `a` was, or 0
+    pub count: Cell<i64>,
+    /// Written as `...`: `b` isn't tested at the same time as `a`.
+    pub waits: bool,
 }
 
 /// A regular expression, which may contain variables.
@@ -603,6 +686,7 @@ pub struct EvalStr {
     pub package: Rc<str>,
     pub strict: super::parser::Strict,
     pub warnings: Warnings,
+    pub features: super::features::Features,
 }
 
 macro_rules! funcs {

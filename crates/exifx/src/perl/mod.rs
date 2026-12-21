@@ -13,6 +13,7 @@ pub mod bunzip2;
 mod destroy;
 mod dumper;
 pub mod eval;
+mod features;
 pub(crate) mod file_names;
 pub(crate) mod glob;
 mod interp;

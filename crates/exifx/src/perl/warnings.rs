@@ -61,6 +61,11 @@ const OTHER_SYNTAX: u64 = 1 << 26;
 const PROTOTYPE: u64 = 1 << 27;
 const NEWLINE: u64 = 1 << 28;
 const SYSCALLS: u64 = 1 << 29;
+const SMARTMATCH: u64 = 1 << 30;
+const SIGNATURES: u64 = 1 << 31;
+const REFALIASING: u64 = 1 << 32;
+const OTHER_EXPERIMENTAL: u64 = 1 << 33;
+const EXPERIMENTAL: u64 = SMARTMATCH | SIGNATURES | REFALIASING | OTHER_EXPERIMENTAL;
 const IO: u64 = CLOSED | UNOPENED | OTHER_IO | NEWLINE | SYSCALLS;
 const SYNTAX: u64 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHESIS | PROTOTYPE | OTHER_SYNTAX;
 
@@ -68,7 +73,7 @@ const SYNTAX: u64 = AMBIGUOUS | DIGIT | PRINTF | RESERVED | SEMICOLON | PARENTHE
 #[rustfmt::skip]
 const CATEGORIES: &[(&str, u64)] = &[
     ("all", ALL), ("ambiguous", AMBIGUOUS), ("bareword", 0), ("closed", CLOSED), ("closure", 0), ("debugging", 0),
-    ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", 0), ("glob", 0),
+    ("deprecated", 0), ("digit", DIGIT), ("exec", 0), ("exiting", EXITING), ("experimental", EXPERIMENTAL), ("glob", 0),
     ("illegalproto", 0), ("imprecision", 0), ("inplace", 0), ("internal", 0), ("io", IO), ("layer", 0), ("locale", 0),
     ("malloc", 0), ("misc", MISC), ("missing", MISSING), ("newline", NEWLINE), ("non_unicode", 0), ("nonchar", 0),
     ("numeric", NUMERIC), ("once", 0), ("overflow", OVERFLOW), ("pack", PACK), ("parenthesis", PARENTHESIS),
@@ -128,6 +133,13 @@ const MESSAGES: &[(&str, u64)] = &[
     ("\t(", OTHER_SYNTAX),
     ("Old package separator", OTHER_SYNTAX),
     (" operator", OTHER_SYNTAX),
+    ("given is experimental", SMARTMATCH),
+    ("when is experimental", SMARTMATCH),
+    ("Smartmatch is experimental", SMARTMATCH),
+    ("signatures feature is experimental", SIGNATURES),
+    ("Aliasing via reference is experimental", REFALIASING),
+    (" is experimental", OTHER_EXPERIMENTAL),
+    ("Too late to run", VOID),
 ];
 
 /// Parts of messages that Perl gives even if warnings haven't been enabled.
@@ -141,6 +153,7 @@ const SEVERE: &[&str] = &[
     "Operator or semicolon missing before",
     "resolved as operator",
     "\t(",
+    " is experimental",
 ];
 
 /// Does the text contain one of these parts?
@@ -159,7 +172,7 @@ impl Warnings {
     pub fn change(&mut self, on: bool, list: &[Sv]) -> Result<(), PStr> {
         let mut bits = self.0;
         if bits & SET == 0 {
-            bits |= SET | if symtab::warnings_enabled() { ALL } else { 0 };
+            bits |= SET | if symtab::warnings_enabled() { ALL } else { EXPERIMENTAL };
         }
         let mut categories = 0;
         let mut only_flags = true;
@@ -167,7 +180,15 @@ impl Warnings {
             match &name[..] {
                 b"FATAL" => bits |= FATAL,
                 b"NONFATAL" => bits &= !FATAL,
-                _ if name.starts_with(b"experimental::") => only_flags = false,
+                _ if name.starts_with(b"experimental::") => {
+                    only_flags = false;
+                    categories |= match &name[14..] {
+                        b"smartmatch" => SMARTMATCH,
+                        b"signatures" => SIGNATURES,
+                        b"refaliasing" => REFALIASING,
+                        _ => OTHER_EXPERIMENTAL,
+                    };
+                }
                 _ => {
                     only_flags = false;
                     let known = CATEGORIES.iter().find(|(n, _)| n.as_bytes() == &name[..]);

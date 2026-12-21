@@ -111,3 +111,7 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 ### handles-that-are-not-open
 export SNIPPETS=$TOOLS/snippets/open_handles.txt
 exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
+
+### features
+export SNIPPETS=$TOOLS/snippets/features.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?

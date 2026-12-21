@@ -49,6 +49,12 @@ impl Interp<'_> {
                 *c.borrow_mut() = v;
                 Ok(())
             }
+            Expr::Call(c) => {
+                let p = self.call_place(c)?;
+                self.store(&p, v)
+            }
+            Expr::Ref(x) => self.assign_alias(x, &v),
+            Expr::CodeRef(_) => self.assign_alias(target, &v),
             _ => {
                 let p = self.place(target)?;
                 self.store(&p, v)

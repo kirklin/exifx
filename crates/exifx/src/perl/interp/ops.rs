@@ -10,7 +10,6 @@ use crate::perl::num::to_iv;
 use crate::pcat;
 use crate::perl::pstr::Joined;
 use crate::perl::{io, num, objects, overload, PStr, Sv};
-use std::cell::Cell;
 use std::cmp::Ordering;
 
 /// Longest string that the operator `x` makes, and most items of a list.
@@ -239,6 +238,11 @@ impl Interp<'_> {
             }
             Xor => return Ok(Sv::bool(x.truthy() != y.truthy())),
             Repeat => return self.repeat(x, y, a, b),
+            TextAnd | TextOr | TextXor => {
+                self.check_defined(x, y, a, b, op, strict)?;
+                let (x, y) = (objects::plain_text(x), objects::plain_text(y));
+                return self.text_bitop(op, &x, &y);
+            }
             BitAnd | BitOr | BitXor if !is_number(x) && !is_number(y) => {
                 self.check_defined(x, y, a, b, op, strict)?;
                 let (x, y) = (objects::plain_text(x), objects::plain_text(y));
@@ -249,7 +253,7 @@ impl Interp<'_> {
         let (left, right);
         let (mut x, mut y) = (x, y);
         let (left_bits, right_bits);
-        if matches!(op, BitAnd | BitOr | BitXor | Shl | Shr) {
+        if matches!(op, BitAnd | BitOr | BitXor | NumAnd | NumOr | NumXor | Shl | Shr) {
             (left_bits, right_bits) = (self.special_bits(x, a), self.special_bits(y, b));
             (x, y) = (left_bits.as_ref().unwrap_or(x), right_bits.as_ref().unwrap_or(y));
         }
@@ -282,7 +286,9 @@ impl Interp<'_> {
             Pow => num::pow(x, y),
             Shl => num::shl(x, y),
             Shr => num::shr(x, y),
-            BitAnd | BitOr | BitXor => num::bitop(bit_char(op), &x.numify(), &y.numify()),
+            BitAnd | BitOr | BitXor | NumAnd | NumOr | NumXor => {
+                num::bitop(bit_char(op), &x.numify(), &y.numify())
+            }
             _ => compare_result(op, num::cmp(x, y)),
         })
     }
@@ -363,7 +369,8 @@ impl Interp<'_> {
             let name = match op {
                 UnOp::Not => "!",
                 UnOp::Neg => "neg",
-                UnOp::BitNot => "~",
+                UnOp::BitNot | UnOp::NumNot => "~",
+                UnOp::TextNot => "~.",
             };
             if let Some(result) = self.overloaded_unary(name, &v)? {
                 return Ok(result);
@@ -381,8 +388,19 @@ impl Interp<'_> {
             },
             UnOp::BitNot => {
                 if v.is_undef() {
-                    self.uninitialized(e, "1's complement (~)", true)?;
+                    self.uninitialized(e, op.desc(), true)?;
                 }
+            }
+            UnOp::NumNot => {
+                self.check_number(&v, e, op.desc())?;
+                return Ok(num::bitnot(&v.numify()));
+            }
+            UnOp::TextNot => {
+                if v.is_undef() {
+                    self.uninitialized(e, op.desc(), true)?;
+                }
+                let s = self.text(&v)?;
+                return Ok(num::bitnot(&Sv::Str(self.narrow(&s, op.desc())?)));
             }
         }
         if let (UnOp::BitNot, Sv::Str(s)) = (op, &v) {
@@ -530,11 +548,16 @@ impl Interp<'_> {
     /// `++`, with the warnings of Perl for strings that are neither numbers nor names. `op`
     /// describes the operator.
     fn incremented(&mut self, old: &Sv, e: Option<&Expr>, op: &str) -> R<Sv> {
-        let Sv::Str(s) = old else { return Ok(num::inc(old)) };
+        let Sv::Str(s) = old else {
+            if let Some(msg) = num::step_warning(old, 1.0) {
+                self.warn(msg)?;
+            }
+            return Ok(num::incremented(old));
+        };
         let used = self.used_as_number(s);
         let digits = s.iter().position(|c| !c.is_ascii_alphabetic()).unwrap_or(s.len());
         if !used && s[digits..].iter().all(u8::is_ascii_digit) || num::looks_like_number(s) {
-            return Ok(match num::inc(old) {
+            return Ok(match num::incremented(old) {
                 Sv::Str(new) => Sv::Str(new.with_utf8(s.is_utf8())),
                 number => number,
             });
@@ -558,8 +581,10 @@ impl Interp<'_> {
             if num::special(old).is_some_and(f64::is_nan) && !num::looks_like_number(s) && !self.used_as_number(s) {
                 self.not_a_number(s, Some(e), op)?;
             }
+        } else if let Some(msg) = num::step_warning(old, -1.0) {
+            self.warn(msg)?;
         }
-        Ok(num::dec(old))
+        Ok(num::decremented(old))
     }
 
     // ---- ranges --------------------------------------------------------------------------------
@@ -640,7 +665,7 @@ impl Interp<'_> {
 
     /// `a .. b` in scalar context: true from the time `a` is true until `b` is true. A constant
     /// is compared with the current line number.
-    pub(super) fn flip_flop(&mut self, a: &Expr, b: &Expr, state: &Cell<i64>) -> R<Sv> {
+    pub(super) fn flip_flop(&mut self, a: &Expr, b: &Expr, state: &FlipFlop) -> R<Sv> {
         let test = |p: &mut Self, e: &Expr| -> R<bool> {
             let v = p.scalar(e)?;
             Ok(match e {
@@ -648,17 +673,20 @@ impl Interp<'_> {
                 _ => p.truth(&v)?,
             })
         };
-        if state.get() == 0 {
+        if state.count.get() == 0 {
             if !test(self, a)? {
                 return Ok(Sv::bool(false));
             }
-            state.set(1);
+            state.count.set(1);
+            if state.waits {
+                return Ok(Sv::Int(1));
+            }
         } else {
-            state.set(state.get() + 1);
+            state.count.set(state.count.get() + 1);
         }
-        let n = state.get();
+        let n = state.count.get();
         if test(self, b)? {
-            state.set(0);
+            state.count.set(0);
             return Ok(format!("{n}E0").into());
         }
         Ok(Sv::Int(n))
@@ -729,8 +757,8 @@ fn is_strict(op: BinOp) -> bool {
 
 fn bit_char(op: BinOp) -> u8 {
     match op {
-        BinOp::BitAnd => b'&',
-        BinOp::BitOr => b'|',
+        BinOp::BitAnd | BinOp::NumAnd | BinOp::TextAnd => b'&',
+        BinOp::BitOr | BinOp::NumOr | BinOp::TextOr => b'|',
         _ => b'^',
     }
 }

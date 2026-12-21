@@ -11,6 +11,7 @@
 //! This file has the state of the parser and the rules for finding variables.
 
 mod expr;
+mod features;
 mod lex;
 mod stmt;
 mod strings;
@@ -18,6 +19,7 @@ mod void;
 
 use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special, StmtOp};
 use super::eval::PerlSub;
+use super::features::Features;
 use super::symtab::{self, Glob, Sigil};
 use super::warnings::{self, Warnings};
 use super::{PStr, Sv};
@@ -193,6 +195,7 @@ pub struct Parser<'a> {
     package: Rc<str>,
     strict: Strict,
     warnings: Warnings,
+    features: Features,
     notes: Vec<Note>,
     scope: Scope,
     units: Vec<Unit>,
@@ -227,6 +230,8 @@ pub struct Parser<'a> {
     run_early: Option<&'a mut RunEarly<'a>>,
     /// Words without a meaning, and the lines of their statements (0 if it isn't complete).
     barewords: Vec<(PStr, u32)>,
+    /// Blocks that run when all of the source has been read.
+    unit_checks: Vec<Rc<PerlSub>>,
     /// Labels of the statement that has just been read.
     labels: Vec<PStr>,
     limit: super::stack::Limit,
@@ -253,6 +258,7 @@ impl<'a> Source<'a> {
             package: self.package,
             strict: self.strict,
             warnings: self.warnings,
+            features: Features::default(),
             notes: Vec::new(),
             scope,
             units: vec![Unit { blocks: vec![0], ..Unit::default() }],
@@ -272,6 +278,7 @@ impl<'a> Source<'a> {
             evals: false,
             run_early: self.run_early,
             barewords: Vec::new(),
+            unit_checks: Vec::new(),
             labels: Vec::new(),
             limit: super::stack::Limit::new(),
         }
@@ -316,6 +323,7 @@ impl<'a> Source<'a> {
             ..Unit::default()
         };
         p.units.insert(0, unit);
+        p.features = eval.features;
         p.base = 1;
         p.program()
     }
@@ -336,6 +344,13 @@ impl Parser<'_> {
                         self.file
                     );
                     self.notes.push(Note::Error(msg.into()));
+                }
+                if errors(&self.notes).is_none() {
+                    while let Some(sub) = self.unit_checks.pop() {
+                        if let Err(e) = self.run_now(&sub) {
+                            self.notes.push(Note::Error(e.text.into()));
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -383,6 +398,7 @@ impl Parser<'_> {
             name,
             proto,
             aliases: unit.args_used > unit.args_copied,
+            lvalue: false,
             spare: RefCell::default(),
         }
     }

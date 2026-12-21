@@ -22,7 +22,9 @@ impl Parser<'_> {
             }
             StmtOp::Block(b) => self.check_last(&b.body),
             // (this has been done when the loop was complete)
-            StmtOp::Loop(_) | StmtOp::Foreach(_) | StmtOp::Nop => {}
+            StmtOp::Given(b) => self.check_last(&b.1),
+            StmtOp::When(w) => self.check_last(&w.body),
+            StmtOp::Loop(_) | StmtOp::Foreach(_) | StmtOp::Signature(_) | StmtOp::Nop => {}
         }
     }
 
@@ -74,7 +76,9 @@ impl Parser<'_> {
                 }
             }
             StmtOp::Block(b) => self.check_scalar_block(&b.body),
-            StmtOp::Loop(_) | StmtOp::Foreach(_) | StmtOp::Nop => {}
+            StmtOp::Given(b) => self.check_scalar_block(&b.1),
+            StmtOp::When(w) => self.check_scalar_block(&w.body),
+            StmtOp::Loop(_) | StmtOp::Foreach(_) | StmtOp::Signature(_) | StmtOp::Nop => {}
         }
     }
 
@@ -137,7 +141,7 @@ fn without_effect(e: &Expr) -> Option<&'static str> {
         Expr::Concat(_) => BinOp::Concat.desc(),
         Expr::Binary(op, _) => op.desc(),
         Expr::Unary(UnOp::Neg, _) => "negation (-)",
-        Expr::Unary(UnOp::BitNot, _) => "1's complement (~)",
+        Expr::Unary(op @ (UnOp::BitNot | UnOp::NumNot | UnOp::TextNot), _) => op.desc(),
         Expr::Unary(UnOp::Not, x) if matches!(**x, Expr::Match(_) | Expr::Subst(_) | Expr::Trans(_)) => return None,
         Expr::Unary(UnOp::Not, _) => "not",
         Expr::Range(..) => "range (or flop)",

@@ -7,7 +7,9 @@ use super::lex::{
 use super::strings::Within;
 use super::{Note, ParseError, Parser, Result};
 use crate::engine::registry;
+use super::features::smart_match;
 use crate::perl::ast::*;
+use crate::perl::features::Feature;
 use crate::perl::interp::shown_text;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob, Sigil};
@@ -27,7 +29,8 @@ mod prec {
     pub const BIT_AND: u8 = 7;
     pub const EQUAL: u8 = 8;
     pub const LESS: u8 = 9;
-    // (named unary operators are between comparison and shift)
+    pub const ISA: u8 = 10;
+    // (named unary operators are between this and shift)
     pub const SHIFT: u8 = 11;
     pub const ADD: u8 = 12;
     pub const MUL: u8 = 13;
@@ -47,7 +50,10 @@ enum Op {
     /// `=~`, or `!~` if true
     Bind(bool),
     Cond,
-    Range,
+    /// `..`, or `...` if true
+    Range(bool),
+    SmartMatch,
+    Isa,
 }
 
 /// What follows a sigil.
@@ -225,6 +231,7 @@ impl Parser<'_> {
                 Some((Op::Logic(op), level, 2))
             }
         };
+        let bitwise = self.features.has(Feature::Bitwise);
         match (at(0), at(1)) {
             (b'=', b'=') => Some((Op::Bin(NumEq), prec::EQUAL, 2)),
             (b'=', b'~') => Some((Op::Bind(false), prec::BIND, 2)),
@@ -238,7 +245,7 @@ impl Parser<'_> {
             (b'/', b'/') => logic(Logic::Defined, prec::OR),
             (b'/', _) => update(Div, 1, prec::MUL),
             (b'%', _) => update(Mod, 1, prec::MUL),
-            (b'.', b'.') => Some((Op::Range, prec::RANGE, if at(2) == b'.' { 3 } else { 2 })),
+            (b'.', b'.') => Some((Op::Range(at(2) == b'.'), prec::RANGE, if at(2) == b'.' { 3 } else { 2 })),
             (b'.', _) => update(Concat, 1, prec::ADD),
             (b'<', b'<') => update(Shl, 2, prec::SHIFT),
             (b'>', b'>') => update(Shr, 2, prec::SHIFT),
@@ -251,9 +258,13 @@ impl Parser<'_> {
             (b'!', b'~') => Some((Op::Bind(true), prec::BIND, 2)),
             (b'&', b'&') => logic(Logic::And, prec::AND),
             (b'|', b'|') => logic(Logic::Or, prec::OR),
-            (b'&', _) => update(BitAnd, 1, prec::BIT_AND),
-            (b'|', _) => update(BitOr, 1, prec::BIT_OR),
-            (b'^', _) => update(BitXor, 1, prec::BIT_OR),
+            (b'&', b'.') if bitwise => update(TextAnd, 2, prec::BIT_AND),
+            (b'|', b'.') if bitwise => update(TextOr, 2, prec::BIT_OR),
+            (b'^', b'.') if bitwise => update(TextXor, 2, prec::BIT_OR),
+            (b'&', _) => update(if bitwise { NumAnd } else { BitAnd }, 1, prec::BIT_AND),
+            (b'|', _) => update(if bitwise { NumOr } else { BitOr }, 1, prec::BIT_OR),
+            (b'^', _) => update(if bitwise { NumXor } else { BitXor }, 1, prec::BIT_OR),
+            (b'~', b'~') => Some((Op::SmartMatch, prec::EQUAL, 2)),
             (b'?', _) => Some((Op::Cond, prec::COND, 1)),
             (b'x', b'=') if !matches!(at(2), b'=' | b'~' | b'>') => Some((Op::Update(Repeat), prec::ASSIGN, 2)),
             (b'x', c) if !is_word(c) || c.is_ascii_digit() => {
@@ -270,6 +281,7 @@ impl Parser<'_> {
                     b"gt" => (StrGt, prec::LESS),
                     b"le" => (StrLe, prec::LESS),
                     b"ge" => (StrGe, prec::LESS),
+                    b"isa" if self.features.has(Feature::Isa) => return Some((Op::Isa, prec::ISA, 3)),
                     _ => return None,
                 };
                 Some((Op::Bin(op), level, self.word().len()))
@@ -389,9 +401,28 @@ impl Parser<'_> {
                     let right = self.binary(level + 1)?;
                     self.logic(l, left, right)
                 }
-                Op::Range => {
+                Op::Range(waits) => {
                     let right = self.binary(level + 1)?;
-                    Expr::Range(Box::new((scalar(left), scalar(right))), Cell::new(0))
+                    Expr::Range(Box::new((scalar(left), scalar(right))), FlipFlop { waits, ..FlipFlop::default() })
+                }
+                Op::SmartMatch => {
+                    self.warning("Smartmatch is experimental");
+                    let right = self.binary(level + 1)?;
+                    smart_match(left, right)
+                }
+                Op::Isa => {
+                    self.warning("isa is experimental");
+                    self.skip();
+                    let end = name_end(&self.src, self.pos, true);
+                    let word = self.src.slice(self.pos..end);
+                    let is_class = is_word_start(self.peek()) && !is_quote_word(&word) && !self.is_keyword(&word);
+                    let right = if is_class {
+                        self.pos = end;
+                        Expr::Const(Sv::Str(normal_name(&word)))
+                    } else {
+                        self.binary(level + 1)?
+                    };
+                    Expr::Isa(Box::new((self.in_scalar(left), scalar(right))))
                 }
                 Op::Cond => {
                     let yes = self.assign_expr()?;
@@ -475,6 +506,10 @@ impl Parser<'_> {
     }
 
     fn make_assign(&mut self, left: Expr, right: Expr) -> Result<Expr> {
+        if let Expr::Once(done, b) = left {
+            let e = self.make_assign(b.0, right)?;
+            return Ok(Expr::Once(done, Box::new((state_variable(&e), e))));
+        }
         if is_list(&left) {
             self.check_lvalue(&left, "list assignment")?;
             if matches!(right, Expr::Array(Array::Args)) {
@@ -482,10 +517,11 @@ impl Parser<'_> {
             }
             return Ok(Expr::AssignList(Box::new((left, right))));
         }
-        if let Expr::State(slot, done, None) = left {
-            return Ok(Expr::State(slot, done, Some(Box::new(scalar(right)))));
-        }
         self.check_lvalue(&left, "scalar assignment")?;
+        if matches!((&left, &right), (Expr::Lex(a), Expr::Lex(b)) if a == b) {
+            // (`$x = $x` doesn't even change the position of the last match)
+            return Ok(Expr::UpdateLogic(Logic::Or, Box::new((left, right))));
+        }
         self.note_read(&right);
         Ok(Expr::Assign(Box::new((left, self.in_scalar(right)))))
     }
@@ -528,38 +564,27 @@ impl Parser<'_> {
                 self.check_lvalue(&b.1, what)?;
                 return self.check_lvalue(&b.2, what);
             }
-            Expr::Const(Sv::Undef) => "undef operator".to_string(),
-            Expr::Const(_) => "constant item".to_string(),
-            Expr::Interp(_) => "string".to_string(),
-            Expr::Concat(_) => BinOp::Concat.desc().to_string(),
-            Expr::Binary(op, _) => op.desc().to_string(),
-            Expr::Unary(UnOp::Not, _) => "not".to_string(),
-            Expr::Unary(UnOp::Neg, _) => "negation (-)".to_string(),
-            Expr::Match(_) => "pattern match (m//)".to_string(),
-            Expr::Subst(_) => "substitution (s///)".to_string(),
-            Expr::Func(f, _) if !matches!(f, Func::Substr | Func::Pos | Func::Vec | Func::Keys | Func::Undef) => {
-                f.desc().to_string()
+            Expr::Ref(_) | Expr::CodeRef(_) if matches!(what, "scalar assignment" | "list assignment") => {
+                if !self.features.has(Feature::Refaliasing) {
+                    return Err(self.fatal("Experimental aliasing via reference not enabled"));
+                }
+                self.warning("Aliasing via reference is experimental");
+                return Ok(());
             }
-            Expr::Logic(l, _) => match l {
-                Logic::And => "logical and (&&)",
-                Logic::Or => "logical or (||)",
-                Logic::Defined => "defined or (//)",
-            }
-            .to_string(),
-            Expr::AnonArray(_) => "anonymous array ([])".to_string(),
-            Expr::AnonHash(_) => "anonymous hash ({})".to_string(),
-            Expr::AnonSub(_) => "reference to anonymous subroutine".to_string(),
-            Expr::Array(Array::Lex(_) | Array::My(_)) if what != "list assignment" => "private array".to_string(),
-            Expr::Array(_) if what != "list assignment" => "array dereference".to_string(),
-            Expr::Hash(Hash::Lex(_) | Hash::My(_)) if what != "list assignment" => "private hash".to_string(),
-            Expr::Hash(_) if what != "list assignment" => "hash dereference".to_string(),
-            Expr::KeyPairs(_) => "key/value hash slice".to_string(),
-            Expr::IndexPairs(_) => "index/value array slice".to_string(),
-            Expr::Do(_) => "do block".to_string(),
-            Expr::Eval(_) => "eval {block} exit".to_string(),
-            Expr::WantArray => "wantarray".to_string(),
-            Expr::Sort(_) => "sort".to_string(),
-            Expr::ReadLine(_) => "<HANDLE>".to_string(),
+            Expr::Call(c) if what != "local" => match &c.code {
+                Callee::Named(g) => match g.code() {
+                    CodeRef::Perl(s) if s.is_lvalue() || s.is_forward() => return Ok(()),
+                    CodeRef::Missing(_) => return Ok(()),
+                    code => format!("non-lvalue subroutine call of &{}", code.name()),
+                },
+                _ => return Ok(()),
+            },
+            Expr::Func(Func::Substr | Func::Pos | Func::Vec | Func::Keys | Func::Undef, _) => return Ok(()),
+            Expr::Array(_) | Expr::Hash(_) if what == "list assignment" => return Ok(()),
+            Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_) | Expr::Binary(..) | Expr::Unary(..) | Expr::Match(_)
+            | Expr::Subst(_) | Expr::Func(..) | Expr::Logic(..) | Expr::AnonArray(_) | Expr::AnonHash(_)
+            | Expr::AnonSub(_) | Expr::Array(_) | Expr::Hash(_) | Expr::KeyPairs(_) | Expr::IndexPairs(_)
+            | Expr::Do(_) | Expr::Eval(_) | Expr::WantArray | Expr::Sort(_) | Expr::ReadLine(_) => description(e),
             Expr::IncDec(op, _) => op.desc().to_string(),
             _ => return Ok(()),
         };
@@ -646,7 +671,8 @@ impl Parser<'_> {
             b'-' => next != b'>',
             c if is_word_start(c) => {
                 let w = self.word();
-                !is_operator_word(w) || self.arrow_follows(self.pos + w.len())
+                let is_operator = is_operator_word(w) || w == b"isa" && self.features.has(Feature::Isa);
+                !is_operator || self.arrow_follows(self.pos + w.len())
             }
             _ => true,
         }
@@ -665,9 +691,14 @@ impl Parser<'_> {
                 Ok(Expr::Unary(UnOp::Not, Box::new(self.in_scalar(e))))
             }
             b'~' => {
-                self.pos += 1;
+                let op = match next {
+                    _ if !self.features.has(Feature::Bitwise) => UnOp::BitNot,
+                    b'.' => UnOp::TextNot,
+                    _ => UnOp::NumNot,
+                };
+                self.pos += if op == UnOp::TextNot { 2 } else { 1 };
                 let e = self.binary(prec::UNARY)?;
-                Ok(Expr::Unary(UnOp::BitNot, Box::new(self.in_scalar(e))))
+                Ok(Expr::Unary(op, Box::new(self.in_scalar(e))))
             }
             b'\\' => {
                 self.pos += 1;
@@ -977,6 +1008,10 @@ impl Parser<'_> {
         if c == b'^' && (next.is_ascii_uppercase() || b"[]\\^_?".contains(&next)) {
             self.pos += 2;
             return Ok(Some(Ident::Name(self.src.slice(self.pos - 2..self.pos))));
+        }
+        if sigil == Sigil::Scalar && matches!(c, b'*' | b'#') {
+            let msg = format!("${} is no longer supported as of Perl 5.30", char::from(c));
+            return Err(self.fatal(&msg));
         }
         let special: &[u8] = match sigil {
             Sigil::Scalar => b"&`'+!@/\\,;.0|\"<>()[]:?-=~%$^",
@@ -1388,6 +1423,11 @@ impl Parser<'_> {
                 }
             }
             let refs = self.strict.refs;
+            let in_text = self.features.has(Feature::PostderefQq)
+                && match self.peek() {
+                    b'@' => matches!(self.peek_at(1), b'*' | b'[' | b'{'),
+                    _ => true,
+                };
             match self.peek() {
                 b'[' if (arrow || after) && (code || self.is_subscript()) => {
                     e = self.element(Sigil::Scalar, Ident::Code(e))?;
@@ -1402,7 +1442,7 @@ impl Parser<'_> {
                     e = self.call_expr(Callee::Expr(e, refs), args, false);
                     after = true;
                 }
-                b'@' if arrow && code => {
+                b'@' if arrow && (code || in_text) => {
                     self.pos += 1;
                     match self.peek() {
                         b'*' => {
@@ -1413,16 +1453,36 @@ impl Parser<'_> {
                         _ => return Err(self.syntax_error()),
                     }
                 }
+                b'%' if arrow && code && matches!(self.peek_at(1), b'[' | b'{') => {
+                    self.pos += 1;
+                    return self.element(Sigil::Hash, Ident::Code(e));
+                }
+                b'&' if arrow && code && self.peek_at(1) == b'*' => {
+                    self.pos += 2;
+                    self.unit().args_used += 1;
+                    return Ok(self.call_expr(Callee::Expr(e, refs), Vec::new(), true));
+                }
+                b'*' if arrow && code && matches!(self.peek_at(1), b'*' | b'{') => {
+                    self.pos += 1;
+                    let glob = Expr::GlobDeref(Box::new(e), refs);
+                    if self.peek() == b'*' {
+                        self.pos += 1;
+                        return Ok(glob);
+                    }
+                    self.pos += 1;
+                    let part = self.key(true)?;
+                    return Ok(Expr::GlobPart(Box::new((glob, part))));
+                }
                 b'%' if arrow && code && self.peek_at(1) == b'*' => {
                     self.pos += 2;
                     return Ok(Expr::Hash(Hash::Deref(Box::new(e), refs)));
                 }
-                b'$' if arrow && code && self.peek_at(1) == b'*' => {
+                b'$' if arrow && (code || in_text) && self.peek_at(1) == b'*' => {
                     self.pos += 2;
                     e = Expr::Deref(Box::new(e), refs);
                     after = true;
                 }
-                b'$' if arrow && code && self.peek_at(1) == b'#' && self.peek_at(2) == b'*' => {
+                b'$' if arrow && (code || in_text) && self.peek_at(1) == b'#' && self.peek_at(2) == b'*' => {
                     self.pos += 3;
                     return Ok(Expr::LastIndex(Array::Deref(Box::new(e), refs)));
                 }
@@ -1511,7 +1571,12 @@ impl Parser<'_> {
             return Ok(e);
         }
         // (subroutines can't replace built-in functions)
-        if let Some(f) = Func::find(&word).filter(|f| !matches!(f, Func::DoFile | Func::Stringify | Func::Backtick)) {
+        let is_hidden = |f: &Func| match f {
+            Func::DoFile | Func::Stringify | Func::Backtick => true,
+            Func::Fc => !self.features.has(Feature::Fc),
+            _ => false,
+        };
+        if let Some(f) = Func::find(&word).filter(|f| !is_hidden(f)) {
             return self.function(f);
         }
         self.name(word.into())
@@ -1696,6 +1761,7 @@ impl Parser<'_> {
             package: self.package.clone(),
             strict: self.strict,
             warnings: self.warnings,
+            features: self.features,
         }))
     }
 
@@ -1705,7 +1771,22 @@ impl Parser<'_> {
             self.note_line();
         }
         Ok(Some(match word {
+            b"state" if !self.features.has(Feature::State) => return Ok(None),
+            b"say" if !self.features.has(Feature::Say) => return Ok(None),
             b"my" | b"our" | b"state" => self.declaration(word)?,
+            b"__SUB__" if self.features.has(Feature::CurrentSub) => Expr::CurrentSub,
+            b"break" if self.features.has(Feature::Switch) => Expr::Jump(Jump::Break, None),
+            b"continue" if self.features.has(Feature::Switch) && !self.arrow_follows(self.pos) => {
+                Expr::Jump(Jump::Continue, None)
+            }
+            b"evalbytes" if self.features.has(Feature::Evalbytes) => {
+                let arg = match self.next_char(self.pos) {
+                    b'(' => self.paren_arguments()?.pop(),
+                    _ if self.at_term() => Some(self.binary(prec::SHIFT)?),
+                    _ => None,
+                };
+                self.eval_string(arg.unwrap_or(Expr::Topic))
+            }
             b"local" => {
                 let e = self.binary(prec::SHIFT)?;
                 self.forget_slice(&e);
@@ -1823,6 +1904,19 @@ impl Parser<'_> {
                 b')' => {
                     self.mark();
                     self.pos += 1;
+                    self.skip();
+                    if how == b"state" && self.peek() == b'=' && !matches!(self.peek_at(1), b'=' | b'~') {
+                        self.mark();
+                        self.pos += 1;
+                        self.assign_expr()?;
+                        self.skip();
+                        self.mark();
+                        self.pos = (self.pos + 1).min(self.src.len());
+                        // (Perl notices this twice)
+                        let e = self.error("Initialization of state variables in list currently forbidden");
+                        self.notes.push(Note::Error(PStr::copy_from(&e.text)));
+                        return Err(e);
+                    }
                     return Ok(Expr::List(list));
                 }
                 b',' => {
@@ -1865,15 +1959,25 @@ impl Parser<'_> {
             let msg = format!("\"my\" variable {}{name} can't be in a package", sigil.char());
             return Err(self.error(&msg));
         }
+        let words = self.attributes()?;
+        self.check_variable_attributes(sigil, words)?;
         let slot = self.declare(sigil, &name);
         if how == b"state" {
             let v = super::new_variable(sigil);
             self.unit().statics.push((slot, v));
-            return Ok(match sigil {
-                Sigil::Scalar => Expr::State(slot, Cell::new(false), None),
+            let variable = match sigil {
+                Sigil::Scalar => Expr::Lex(slot),
                 Sigil::Array => Expr::Array(Array::Lex(slot)),
                 Sigil::Hash => Expr::Hash(Hash::Lex(slot)),
-            });
+            };
+            self.skip();
+            if self.peek() != b'=' || matches!(self.peek_at(1), b'=' | b'~') {
+                return Ok(variable);
+            }
+            // (it gets its value only once)
+            let done = self.unit().new_slot(PStr::EMPTY);
+            self.unit().statics.push((done, super::new_variable(Sigil::Scalar)));
+            return Ok(Expr::Once(done, Box::new((variable, Expr::Const(Sv::Undef)))));
         }
         Ok(match sigil {
             Sigil::Scalar => Expr::My(slot),
@@ -1921,24 +2025,24 @@ impl Parser<'_> {
         } else if self.peek() == b'$' && is_word_start(self.peek_at(1)) {
             // `sort $code @list`
             let end = name_end(&self.src, self.pos + 1, true);
-            if matches!(self.next_char(end), b'@' | b'(' | b'$') || is_word_start(self.next_char(end)) {
+            if self.is_operand_after(end) || self.next_char(end) == b'(' {
                 let name = normal_name(&self.src[self.pos + 1..end]);
-                let start = self.pos;
                 self.pos = end;
-                self.skip();
-                if self.operator().is_none() {
-                    order = Order::Sub(Callee::Expr(self.scalar(&name), self.strict.refs));
-                } else {
-                    self.pos = start;
-                }
+                order = Order::Sub(Callee::Expr(self.scalar(&name), false));
             }
         } else if is_word_start(self.peek())
             && Func::find(word).is_none()
             && !self.is_keyword(word)
             && self.is_sort_order(self.pos + word.len())
+            // (`sort(foo(...))` is a call)
+            && !(paren && self.src.get(self.pos + word.len()) == Some(&b'('))
         {
             let name = normal_name(word);
             self.pos += word.len();
+            if paren && name.iter().all(u8::is_ascii_lowercase) {
+                let name = name.to_text();
+                self.warning(format!("Unquoted string \"{name}\" may clash with future reserved word"));
+            }
             order = Order::Sub(Callee::Named(symtab::glob(&self.qualify(&name))));
         }
         self.eat(b",");
@@ -2021,8 +2125,10 @@ impl Parser<'_> {
             let end = name_end(&self.src, self.pos, true);
             let name = normal_name(&self.src[self.pos..end]);
             let next = self.next_char(end);
-            let known = Func::find(&name).is_some() || self.is_keyword(&name) || self.known_sub(&name);
-            let is_operator = matches!(next, b'(' | b',' | b'.' | b'=' | b'+' | b'*' | b'?' | b'|' | b':')
+            let is_word = is_operator_word(&name) || self.is_keyword(&name);
+            let known = is_word || Func::find(&name).is_some() || self.known_sub(&name);
+            let is_call = self.src.get(end) == Some(&b'(');
+            let is_operator = is_call || matches!(next, b',' | b'.' | b'=' | b'+' | b'*' | b'?' | b'|' | b':')
                 || next == b'-' && self.src[end..].windows(2).find(|w| w[0] == b'-').is_some_and(|w| w[1] == b'>');
             if known || is_operator || name.starts_with(b"__") {
                 return Ok(None);
@@ -2033,34 +2139,32 @@ impl Parser<'_> {
         // a variable followed by the start of another operand
         if c == b'$' && is_word_start(self.peek_at(1)) {
             let end = name_end(&self.src, self.pos + 1, true);
-            if !self.src.get(end).is_some_and(|&c| is_space(c)) {
-                return Ok(None);
-            }
-            let mut i = end;
-            while self.src.get(i).is_some_and(|&c| is_space(c)) {
-                i += 1;
-            }
-            let at = |n: usize| self.src.get(i + n).copied().unwrap_or(0);
-            let next = at(1);
-            let is_term = match at(0) {
-                b'$' | b'@' | b'"' | b'\'' | b'`' | b'0'..=b'9' => true,
-                b'&' | b'*' | b'%' => is_word_start(next),
-                b'.' => next.is_ascii_digit(),
-                b'?' | b'-' | b'+' | b'/' => !is_space(next) && next != b'=' && next != b'/',
-                b'<' => next == b'<' && !is_space(at(2)) && at(2) != b'=',
-                c if is_word_start(c) => {
-                    let w = &self.src[i..name_end(&self.src, i, false)];
-                    !is_operator_word(w)
-                }
-                _ => false,
-            };
-            if is_term {
+            if self.is_operand_after(end) {
                 let name = normal_name(&self.src[self.pos + 1..end]);
                 self.pos = end;
                 return Ok(Some(self.scalar(&name)));
             }
         }
         Ok(None)
+    }
+
+    /// Does another operand follow after a variable that ends at a position? There must be a space between them.
+    fn is_operand_after(&self, end: usize) -> bool {
+        if !self.src.get(end).is_some_and(|&c| is_space(c)) {
+            return false;
+        }
+        let i = self.after_space(end);
+        let at = |n: usize| self.src.get(i + n).copied().unwrap_or(0);
+        let next = at(1);
+        match at(0) {
+            b'$' | b'@' | b'"' | b'\'' | b'`' | b'0'..=b'9' => true,
+            b'&' | b'*' | b'%' => is_word_start(next),
+            b'.' => next.is_ascii_digit(),
+            b'?' | b'-' | b'+' | b'/' => !is_space(next) && next != b'=' && next != b'/',
+            b'<' => next == b'<' && !is_space(at(2)) && at(2) != b'=',
+            c if is_word_start(c) => !is_operator_word(&self.src[i..name_end(&self.src, i, false)]),
+            _ => false,
+        }
     }
 
     /// A built-in function: the position is after its name.
@@ -2085,7 +2189,7 @@ impl Parser<'_> {
                     f,
                     Func::Shift | Func::Pop | Func::Pos | Func::Readline | Func::Readlink | Func::Umask | Func::Undef
                 );
-                let defined_or = is_short && self.rest().starts_with(b"//");
+                let defined_or = is_short && (self.rest().starts_with(b"//") || self.rest().starts_with(b"~~"));
                 if !defined_or && self.at_term() {
                     if matches!(f, Func::Defined | Func::Exists) {
                         self.sub_argument(false)?
@@ -2347,30 +2451,88 @@ impl Parser<'_> {
             return args;
         }
         let mut p = proto.iter().copied().filter(|c| !matches!(c, b';' | b' ')).peekable();
-        for a in &mut args {
-            match p.next() {
-                Some(b'$' | b'_') if !is_single(a) => {
-                    let e = std::mem::replace(a, Expr::List(Vec::new()));
-                    *a = Expr::Func(Func::Scalar, vec![scalar(e)]);
-                }
-                Some(b'\\') => {
-                    // the array or hash is passed as a reference
-                    if p.next() == Some(b'[') {
-                        while p.next().is_some_and(|c| c != b']') {}
+        let name = match code {
+            Callee::Named(g) => g.code().name().to_string(),
+            Callee::Expr(..) => String::new(),
+        };
+        for (i, a) in args.iter_mut().enumerate() {
+            let wanted = match p.next() {
+                Some(b'$' | b'_') => {
+                    if !is_single(a) {
+                        let e = std::mem::replace(a, Expr::List(Vec::new()));
+                        *a = Expr::Func(Func::Scalar, vec![scalar(e)]);
                     }
-                    let e = std::mem::replace(a, Expr::List(Vec::new()));
-                    *a = reference(e);
+                    continue;
                 }
-                Some(b'$' | b'_' | b'&' | b'+' | b'*') => {}
+                // (a word is the name of a file, and a symbol becomes a reference)
+                Some(b'*') => {
+                    self.take_bareword(a);
+                    if matches!(a, Expr::Glob(_) | Expr::GlobDeref(..)) {
+                        let e = std::mem::replace(a, Expr::Const(Sv::Undef));
+                        *a = Expr::Ref(Box::new(e));
+                    }
+                    continue;
+                }
+                Some(b'+') if matches!(a, Expr::Array(_) | Expr::Hash(_)) => vec![b'@', b'%'],
+                Some(b'+' | b'&') => continue,
+                Some(b'\\') => match p.next() {
+                    // the array or hash is passed as a reference
+                    Some(b'[') => std::iter::from_fn(|| p.next().filter(|c| *c != b']')).collect(),
+                    Some(c) => vec![c],
+                    None => break,
+                },
                 _ => break,
+            };
+            let is_it = |c: &u8| match c {
+                b'@' => matches!(a, Expr::Array(_)),
+                b'%' => matches!(a, Expr::Hash(_)),
+                b'&' => matches!(a, Expr::Call(c) if c.same_args) || matches!(a, Expr::CodeRef(_)),
+                b'*' => matches!(a, Expr::Glob(_) | Expr::GlobDeref(..)),
+                // (all other variables, and what can be assigned to)
+                _ => !matches!(a, Expr::Array(_) | Expr::Hash(_) | Expr::Const(_) | Expr::Interp(_) | Expr::Concat(_)
+                    | Expr::Binary(..) | Expr::AnonArray(_) | Expr::AnonHash(_) | Expr::AnonSub(_) | Expr::Ref(_)),
+            };
+            if !wanted.iter().any(is_it) {
+                let what = match &wanted[..] {
+                    [b'@'] => "array".to_string(),
+                    [b'%'] => "hash".to_string(),
+                    [b'&'] => "subroutine".to_string(),
+                    [b'*'] => "symbol".to_string(),
+                    [_] => "scalar".to_string(),
+                    list => format!("one of {}", String::from_utf8_lossy(list)),
+                };
+                let msg = format!("Type of arg {} to {name} must be {what} (not {})", i + 1, description(a));
+                let e = self.error_for_arguments(&msg, paren);
+                self.notes.push(Note::Error(e.text.into()));
+                continue;
             }
+            let e = std::mem::replace(a, Expr::List(Vec::new()));
+            *a = reference(e);
+        }
+        if args.len() + 1 == max && proto.last() == Some(&b'_') || args.is_empty() && &proto[..] == b"_" {
+            args.push(Expr::Topic);
         }
         args
+    }
+
+    /// A word that has no meaning is a string where the name of a file is allowed.
+    fn take_bareword(&mut self, e: &mut Expr) {
+        let Expr::Func(Func::Stringify, l) = e else { return };
+        let [Expr::Const(Sv::Str(name))] = &l[..] else { return };
+        let name = name.clone();
+        if let Some(i) = self.barewords.iter().rposition(|b| b.0 == name) {
+            self.barewords.remove(i);
+        }
+        *e = Expr::Const(Sv::Str(name));
     }
 
     /// The error for a call with the wrong number of arguments. The position is after them.
     fn wrong_number(&mut self, too_few: bool, name: &str, paren: bool) -> Box<ParseError> {
         let kind = if too_few { "Not enough" } else { "Too many" };
+        self.error_for_arguments(&format!("{kind} arguments for {name}"), paren)
+    }
+
+    fn error_for_arguments(&mut self, msg: &str, paren: bool) -> Box<ParseError> {
         self.skip();
         let end = self.pos;
         if !paren {
@@ -2379,7 +2541,7 @@ impl Parser<'_> {
                 self.pos += 1;
             }
         }
-        let e = self.error(&format!("{kind} arguments for {name}"));
+        let e = self.error(msg);
         self.pos = end;
         e
     }
@@ -2423,7 +2585,68 @@ pub(super) fn scalar(e: Expr) -> Expr {
     }
 }
 
-/// Is this a comparison of numbers without parentheses? (Perl replaces those of constants.)
+/// What an expression is in messages (`OP_DESC` in the source of Perl).
+fn description(e: &Expr) -> String {
+    match e {
+        Expr::Const(Sv::Undef) => "undef operator",
+        Expr::Const(_) => "constant item",
+        Expr::Interp(_) => "string",
+        Expr::Concat(_) => BinOp::Concat.desc(),
+        Expr::Binary(op, _) => op.desc(),
+        Expr::Unary(op, _) => op.desc(),
+        Expr::Match(_) => "pattern match (m//)",
+        Expr::Subst(_) => "substitution (s///)",
+        Expr::Trans(_) => "transliteration (tr///)",
+        Expr::Func(f, _) => f.desc(),
+        Expr::Logic(Logic::And, _) => "logical and (&&)",
+        Expr::Logic(Logic::Or, _) => "logical or (||)",
+        Expr::Logic(Logic::Defined, _) => "defined or (//)",
+        Expr::AnonArray(_) => "anonymous array ([])",
+        Expr::AnonHash(_) => "anonymous hash ({})",
+        Expr::AnonSub(_) => "reference to anonymous subroutine",
+        Expr::Ref(_) | Expr::CodeRef(_) => "single ref constructor",
+        Expr::Lex(_) | Expr::My(_) => "private variable",
+        Expr::Pkg(_) | Expr::Topic | Expr::Deref(..) | Expr::Group(_) | Expr::Special(_) => "scalar dereference",
+        Expr::Array(Array::Lex(_) | Array::My(_)) => "private array",
+        Expr::Array(_) => "array dereference",
+        Expr::Hash(Hash::Lex(_) | Hash::My(_)) => "private hash",
+        Expr::Hash(_) => "hash dereference",
+        Expr::Index(_) => "array element",
+        Expr::Key(_) => "hash element",
+        Expr::Slice(_) => "array slice",
+        Expr::KeySlice(_) => "hash slice",
+        Expr::KeyPairs(_) => "key/value hash slice",
+        Expr::IndexPairs(_) => "index/value array slice",
+        Expr::Do(_) => "do block",
+        Expr::Eval(_) => "eval {block} exit",
+        Expr::EvalStr(_) => "eval \"string\"",
+        Expr::WantArray => "wantarray",
+        Expr::Sort(_) => "sort",
+        Expr::ReadLine(_) => "<HANDLE>",
+        Expr::IncDec(op, _) => op.desc(),
+        Expr::Call(_) | Expr::Method(_) => "subroutine entry",
+        Expr::Cond(_) => "conditional expression",
+        Expr::List(_) => "list",
+        Expr::Map(m) if m.grep => "grep iterator",
+        Expr::Map(_) => "map iterator",
+        Expr::Assign(_) => "scalar assignment",
+        Expr::AssignList(_) => "list assignment",
+        _ => "scalar",
+    }
+    .to_string()
+}
+
+/// The variable of an assignment to one that is declared with `state`.
+fn state_variable(assignment: &Expr) -> Expr {
+    let (Expr::Assign(b) | Expr::AssignList(b)) = assignment else { return Expr::Const(Sv::Undef) };
+    match &b.0 {
+        Expr::Lex(s) => Expr::Lex(*s),
+        Expr::Array(Array::Lex(s)) => Expr::Array(Array::Lex(*s)),
+        Expr::Hash(Hash::Lex(s)) => Expr::Hash(Hash::Lex(*s)),
+        _ => Expr::Const(Sv::Undef),
+    }
+}
+
 /// A subscript in messages.
 fn shown_key(e: &Expr) -> String {
     match e {
@@ -2444,6 +2667,7 @@ fn returns_list(f: Func) -> bool {
     )
 }
 
+/// Is this a comparison of numbers without parentheses? (Perl replaces those of constants.)
 fn is_comparison(e: &Expr) -> bool {
     use BinOp::{NumCmp, NumEq, NumGe, NumGt, NumLe, NumLt, NumNe};
     let Expr::Binary(op, b) = e else { return false };

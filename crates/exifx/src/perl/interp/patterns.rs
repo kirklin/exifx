@@ -208,7 +208,7 @@ impl Interp<'_> {
     }
 
     /// Set the variables `$1` etc.
-    fn set_matched(&mut self, text: &PStr, c: &Captures<'_>, regex: &Arc<Regex>) {
+    pub(super) fn set_matched(&mut self, text: &PStr, c: &Captures<'_>, regex: &Arc<Regex>) {
         let spans = (0..c.len()).map(|i| c.span(i).map(|s| (s.start, s.end))).collect();
         let last_closed = c.last_closed_group();
         self.matched = Some(Rc::new(Matched { text: text.clone(), spans, last_closed, regex: Some(regex.clone()) }));
@@ -247,11 +247,21 @@ impl Interp<'_> {
         Ok((text, Some(p), regex))
     }
 
+    /// The match for a pattern without the modifier `g`. It starts at the position of the last one if it has a `\G`.
+    fn first_match<'t>(&mut self, m: &Match, text: &'t PStr, r: &Regex) -> R<Option<Captures<'t>>> {
+        if self.positions.is_empty() || memchr::memmem::find(r.source(), b"\\G").is_none() {
+            return Ok(r.captures(text));
+        }
+        let p = self.place(m.target.as_ref().unwrap_or(&Expr::Topic))?;
+        let pos = self.find_position(&p, text).map_or(0, |x| x.pos);
+        Ok(r.next_match(text, pos, false))
+    }
+
     /// `m//` in scalar context
     pub(super) fn match_scalar(&mut self, m: &Match) -> R<Sv> {
         let (text, place, r) = self.target(m)?;
         let Some(place) = place else {
-            let Some(c) = r.captures(&text) else { return Ok(Sv::bool(false)) };
+            let Some(c) = self.first_match(m, &text, &r)? else { return Ok(Sv::bool(false)) };
             self.set_matched(&text, &c, &r);
             return Ok(Sv::bool(true));
         };
@@ -276,7 +286,7 @@ impl Interp<'_> {
         let (text, place, r) = self.target(m)?;
         let group = |text: &PStr, c: &Captures<'_>, i: usize| c.span(i).map_or(Sv::Undef, |s| Sv::Str(text.slice(s)));
         let Some(place) = place else {
-            let Some(c) = r.captures(&text) else { return Ok(()) };
+            let Some(c) = self.first_match(m, &text, &r)? else { return Ok(()) };
             self.set_matched(&text, &c, &r);
             if c.len() == 1 {
                 out.push(Sv::Int(1));

@@ -156,6 +156,10 @@ impl Interp<'_> {
                 self.aliases(e, &mut items)?;
                 out.extend(items.into_iter().map(|(v, _)| v));
             }
+            Expr::Once(done, b) => {
+                self.initialize(*done, &b.1)?;
+                self.list(&b.0, out)?;
+            }
             Expr::Local(x) => {
                 self.localize(x)?;
                 self.list(x, out)?;
@@ -286,6 +290,14 @@ impl Interp<'_> {
                         out.push((k.clone().into(), None));
                         out.push((v, Some(Place::Key(h.clone(), k))));
                     }
+                }
+            }
+            Expr::Func(Func::Substr | Func::Vec | Func::Pos, args) if !args.is_empty() => {
+                // (with four arguments, `substr` changes the string itself)
+                let place = if args.len() == 4 { None } else { Some(self.place(e)?) };
+                match place.as_ref().and_then(Place::lvalue_cell) {
+                    Some(c) => out.push((self.cell_value(&c)?, Some(Place::Cell(c)))),
+                    None => out.push((self.scalar(e)?, None)),
                 }
             }
             Expr::AssignList(b) => {

@@ -400,6 +400,12 @@ impl Parser<'_> {
         self.heredocs.push((eol, next));
         let mut text = self.src.slice(start..end);
         if indented {
+            let indent = self.src[end..].iter().take_while(|c| is_space(**c)).count();
+            let indent = self.src.slice(end..end + indent);
+            let is_wrong = |l: &[u8]| !l.is_empty() && !l.starts_with(&indent) && !l.iter().all(|c| is_space(*c));
+            if let Some(n) = text.split(|&c| c == b'\n').position(is_wrong) {
+                return Err(self.fatal(&format!("Indentation on line {} of here-doc doesn't match delimiter", n + 1)));
+            }
             text = remove_indent(&text);
         }
         Ok((text, self.line_of(start), vars))
@@ -505,7 +511,7 @@ impl Parser<'_> {
         }
         let n = num::parse_num(&text);
         // (1e15 is a floating point number, which makes a difference when it is printed)
-        Ok(if text.len() > whole && n.to_num().abs() >= 1e15 { Sv::Num(n.to_num()) } else { n })
+        Ok(if text.len() > whole { Sv::Num(n.to_num()) } else { n })
     }
 
     /// The rest of a number such as `0x1.8p3`, where each of the digits before it stands for

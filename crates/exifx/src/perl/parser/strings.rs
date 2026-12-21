@@ -448,7 +448,10 @@ impl Parser<'_> {
             self.mark();
             return Err(self.fatal("Final $ should be \\$ or $name"));
         }
-        self.dollar().map(Some)
+        let e = self.dollar()?;
+        // (`$x->@*`)
+        let is_list = matches!(e, Expr::Array(_) | Expr::Slice(_) | Expr::KeySlice(_));
+        Ok(Some(if is_list { Expr::Join(Box::new(e)) } else { e }))
     }
 
     /// An array that starts with `@`, or `None` if this is just an "at" sign.

@@ -16,13 +16,16 @@ pub(in crate::perl) enum Active {
     Eval,
     /// The code that compares the items for `sort`.
     Sort,
+    /// `given` if true, otherwise a loop that sets `$_`
+    Topic(bool),
+    When,
 }
 
 impl Active {
     /// The name of what is left, for warnings.
     fn exited(&self) -> Option<&'static str> {
         match self {
-            Active::Loop(_) | Active::Statements(_) => None,
+            Active::Loop(_) | Active::Statements(_) | Active::Topic(_) | Active::When => None,
             Active::Sub => Some("subroutine"),
             Active::Eval => Some("eval"),
             Active::Sort => Some("pseudo-block"),

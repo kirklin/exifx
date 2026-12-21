@@ -29,6 +29,17 @@ pub(super) struct Spare {
     pub control: Option<Box<Ctl>>,
 }
 
+/// What a subroutine with the attribute `lvalue` returns.
+#[derive(Default)]
+pub(super) enum Returned {
+    #[default]
+    Value,
+    /// The caller assigns something to the result.
+    Wanted,
+    /// The variable
+    Place(Place),
+}
+
 /// The number of calls within each other for which memory is kept.
 const MAX_SPARE: usize = 32;
 
@@ -326,7 +337,9 @@ impl Interp<'_> {
         }
         let mut pad = body.spare.borrow_mut().pop().unwrap_or_default();
         pad.resize(body.slots, Sv::Undef);
-        for ((_, slot), v) in body.captures.iter().zip(captured.iter()) {
+        // (the variables of `state` follow after those that are captured)
+        let slots = body.captures.iter().map(|(_, slot)| slot).chain(body.statics.iter().map(|(slot, _)| slot));
+        for (slot, v) in slots.zip(captured.iter()) {
             if let Some(p) = pad.get_mut(*slot as usize) {
                 *p = v.clone();
             }
@@ -343,7 +356,7 @@ impl Interp<'_> {
             package: self.package(),
             file: self.frame.file.clone(),
             line: self.line.number,
-            called: Called::Sub { name: s.shared_name(), has_args },
+            called: Called::Sub { name: s.shared_name(), has_args, code: Some(s.clone()) },
             want,
         });
         let outer = std::mem::replace(&mut self.frame, frame);
@@ -383,8 +396,102 @@ impl Interp<'_> {
             }
             captured.push(self.pad(*outer).clone());
         }
+        for (_, v) in &body.statics {
+            let sigil = match v {
+                Sv::Array(_) => Sigil::Array,
+                Sv::Hash(_) => Sigil::Hash,
+                _ => Sigil::Scalar,
+            };
+            captured.push(parser::new_variable(sigil));
+        }
         let name = [body.package.as_bytes(), b"::", &body.name].concat();
         PerlSub::new(name.into(), body.clone(), captured)
+    }
+
+    /// `__SUB__`: the subroutine that is running
+    pub(super) fn current_sub(&self) -> Sv {
+        // (strings for `eval` have a level of their own)
+        let code = self.callers.iter().rev().find_map(|c| match &c.called {
+            Called::Sub { code, .. } => Some(code.clone()),
+            _ => None,
+        });
+        code.flatten().map_or(Sv::Undef, |s| Sv::Code(CodeRef::Perl(s)))
+    }
+
+    /// Give the parameters of a signature the values of the arguments.
+    #[inline(never)]
+    pub(super) fn bind_parameters(&mut self, s: &Signature) -> R<()> {
+        let args = self.frame.args.clone().unwrap_or_default();
+        let n = self.array_len(&args)?;
+        let is_few = n < s.required;
+        if is_few || s.rest.is_none() && n > s.params.len() {
+            let name = match self.callers.last().map(|c| &c.called) {
+                Some(Called::Sub { name, .. }) => name.to_string(),
+                _ => String::new(),
+            };
+            let (how, expected) = if is_few { ("few", s.required) } else { ("many", s.params.len()) };
+            let is_exact = s.rest.is_none() && s.required == s.params.len();
+            let limit = if is_exact { "" } else if is_few { "at least " } else { "at most " };
+            let msg = format!("Too {how} arguments for subroutine '{name}' (got {n}; expected {limit}{expected})");
+            return Err(self.die(msg));
+        }
+        for (i, p) in s.params.iter().enumerate() {
+            let v = if i < n {
+                self.array_get(&args, i as i64)?
+            } else {
+                match &p.default {
+                    Some(Some(e)) => self.scalar(e)?,
+                    _ => Sv::Undef,
+                }
+            };
+            if let Some(slot) = p.slot {
+                self.new_variable(slot, Sigil::Scalar);
+                self.cell(slot).replace(v);
+            }
+        }
+        let Some((sigil, slot)) = &s.rest else { return Ok(()) };
+        let mut rest = Vec::new();
+        for i in s.params.len()..n {
+            rest.push(self.array_get(&args, i as i64)?);
+        }
+        if *sigil == Sigil::Hash && rest.len() % 2 == 1 {
+            let name = match self.callers.last().map(|c| &c.called) {
+                Some(Called::Sub { name, .. }) => name.to_string(),
+                _ => String::new(),
+            };
+            return Err(self.die(format!("Odd name/value argument for subroutine '{name}'")));
+        }
+        if let Some(slot) = slot {
+            self.new_variable(*slot, *sigil);
+            let v = if *sigil == Sigil::Hash { Sv::hash(super::pairs(self.text_keys(rest)?)) } else { Sv::list(rest) };
+            self.set_pad(*slot, v);
+        }
+        Ok(())
+    }
+
+    /// The variable that a subroutine with the attribute `lvalue` returns.
+    #[inline(never)]
+    pub(super) fn call_place(&mut self, c: &Call) -> R<Place> {
+        let mut args = Vec::with_capacity(c.args.len());
+        if c.same_args {
+            args = self.frame.args.as_ref().map(|a| a.borrow().clone()).unwrap_or_default();
+        } else {
+            self.arguments(&c.args, &mut args)?;
+        }
+        let code = self.callee(&c.code)?;
+        let is_lvalue = matches!(&code, CodeRef::Perl(s) if s.is_lvalue());
+        if !is_lvalue {
+            if let CodeRef::Missing(_) = code {
+                return self.call_code(&code, args, Want::Scalar).map(|v| Place::Temp(v.into_scalar()));
+            }
+            return Err(self.die(format!("Can't modify non-lvalue subroutine call of &{}", code.name())));
+        }
+        self.returned = Returned::Wanted;
+        let v = self.call_code(&code, args, Want::Scalar);
+        match std::mem::take(&mut self.returned) {
+            Returned::Place(p) => v.map(|_| p),
+            _ => v.map(|v| Place::Temp(v.into_scalar())),
+        }
     }
 
     // ---- methods ---------------------------------------------------------------------------------
@@ -543,7 +650,7 @@ impl Interp<'_> {
     pub(in crate::perl) fn enter_config(&mut self, file: &str) {
         let levels = [
             (file, 0, Called::Block, Want::Void),
-            (file, 0, Called::Sub { name: "main::BEGIN".into(), has_args: true }, Want::Void),
+            (file, 0, Called::Sub { name: "main::BEGIN".into(), has_args: true, code: None }, Want::Void),
             ("exiftool", 43, Called::File("Image/ExifTool.pm".into()), Want::Scalar),
         ];
         for (file, line, called, want) in levels {

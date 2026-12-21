@@ -57,9 +57,12 @@ impl BinOp {
             Repeat => "x",
             Shl => "<<",
             Shr => ">>",
-            BitAnd => "&",
-            BitOr => "|",
-            BitXor => "^",
+            BitAnd | NumAnd => "&",
+            BitOr | NumOr => "|",
+            BitXor | NumXor => "^",
+            TextAnd => "&.",
+            TextOr => "|.",
+            TextXor => "^.",
             NumEq => "==",
             NumNe => "!=",
             NumLt => "<",
@@ -103,6 +106,13 @@ impl Interp<'_> {
     /// `x op y` if one of the operands is an object with operators. `assign` is set for `x op= y`: then the
     /// function may change its first operand, so that this gets a copy of its own if anything else refers to it.
     /// `None` means that the operator treats the operands like other values.
+    /// The operator `~~` of an object.
+    pub(super) fn overloaded_smart_match(&mut self, object: &Sv, other: &Sv, swapped: bool) -> R<Option<Sv>> {
+        let Some(class) = self.operators_of(object) else { return Ok(None) };
+        let Some(code) = self.operator(&class, "~~")? else { return Ok(None) };
+        self.call_operator(&code, vec![object.clone(), other.clone(), Sv::bool(swapped)]).map(Some)
+    }
+
     pub(super) fn overloaded(&mut self, op: &str, x: &Sv, y: &Sv, assign: Option<&Place>) -> R<Option<Sv>> {
         let left = self.operators_of(x);
         let with_assign = format!("{op}=");

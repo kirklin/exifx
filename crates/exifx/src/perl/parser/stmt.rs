@@ -7,9 +7,11 @@ use super::strings::Within;
 use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
+use crate::perl::features::{Feature, Features};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::version::{check_perl, version};
 use crate::perl::warnings::Line;
+use crate::pcat;
 use crate::perl::{overload, CodeRef, PStr, Sv};
 use std::rc::Rc;
 
@@ -41,7 +43,7 @@ impl Parser<'_> {
                 break;
             }
             self.forget_line();
-            let is_our = self.word() == b"our";
+            let is_our = matches!(self.word(), b"our" | b"state");
             let stmt = self.statement()?;
             labels.extend(self.labels.drain(..).map(|l| (l, stmts.len())));
             self.introduce();
@@ -80,10 +82,12 @@ impl Parser<'_> {
         self.forget_line();
         let within = std::mem::replace(&mut self.within, Within::Code);
         let (strict, warnings, package) = (self.strict, self.warnings, self.package.clone());
+        let features = self.features;
         self.open_block();
         let b = self.statements(false)?;
         self.close_block();
         (self.strict, self.warnings, self.package) = (strict, warnings, package);
+        self.features = features;
         self.within = within;
         self.expect(b'}')?;
         self.forget_line();
@@ -174,6 +178,12 @@ impl Parser<'_> {
                 }
                 Some(cond)
             }
+            b"when" if self.features.has(Feature::Switch) => {
+                self.modifier(&word);
+                self.warning("when is experimental");
+                let cond = self.full_expr()?;
+                Some(self.when_condition(cond))
+            }
             _ => None,
         };
         self.skip();
@@ -191,6 +201,10 @@ impl Parser<'_> {
         let op = match &word[..] {
             b"if" => StmtOp::Expr(Expr::Logic(Logic::And, vec![self.in_scalar(cond), e])),
             b"unless" => StmtOp::Expr(Expr::Logic(Logic::Or, vec![self.in_scalar(cond), e])),
+            b"when" => {
+                let body = Block::new(line, StmtOp::Expr(e));
+                StmtOp::When(Box::new(When { cond: Some(cond), body }))
+            }
             b"while" | b"until" => {
                 let post = matches!(e, Expr::Do(_));
                 let cond = loop_condition(cond, word == b"until");
@@ -219,7 +233,7 @@ impl Parser<'_> {
         }
     }
 
-    fn modifier(&mut self, word: &[u8]) {
+    pub(super) fn modifier(&mut self, word: &[u8]) {
         self.mark();
         self.pos += word.len();
     }
@@ -245,7 +259,7 @@ impl Parser<'_> {
                 Ok(Some(StmtOp::Loop(Box::new(Loop { label, init: None, cond, step: None, body, cont, post: false }))))
             }
             b"for" | b"foreach" => self.for_statement(word, label).map(Some),
-            _ => Ok(None),
+            _ => self.switch_statement(word),
         }
     }
 
@@ -407,10 +421,16 @@ impl Parser<'_> {
             b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();
                 let sub = self.sub_code(PStr::from(word))?;
-                if word == b"END" {
-                    eval::add_end_block(sub);
-                } else {
-                    self.run_now(&sub)?;
+                match word {
+                    b"END" => eval::add_end_block(sub),
+                    // (these run after the script has been compiled, and before it starts)
+                    b"CHECK" | b"INIT" => {
+                        if !eval::add_start_block(sub, word == b"INIT") {
+                            self.warning(format!("Too late to run {} block", String::from_utf8_lossy(word)));
+                        }
+                    }
+                    b"UNITCHECK" => self.unit_checks.push(sub),
+                    _ => drop(self.run_now(&sub)?),
                 }
             }
             b"package" => {
@@ -423,6 +443,11 @@ impl Parser<'_> {
                 let name = normal_name(&self.src[self.pos..end]).to_text().into_owned();
                 self.pos = end;
                 self.skip();
+                if let Some(version) = self.module_version()? {
+                    let glob = symtab::glob(format!("{name}::VERSION").as_bytes());
+                    glob.set(version);
+                    self.skip();
+                }
                 if self.peek() == b'{' {
                     let outer = std::mem::replace(&mut self.package, name.as_str().into());
                     let body = self.block()?;
@@ -460,8 +485,13 @@ impl Parser<'_> {
         let g = symtab::glob(&self.qualify(name));
         let start = self.pos;
         // a declaration without code makes the prototype known
+        let has_signature = self.features.has(Feature::Signatures);
         self.skip();
-        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
+        let mut proto = if self.peek() == b'(' && !has_signature { Some(self.prototype_text()?) } else { None };
+        let known = self.notes.len();
+        let attributes = self.sub_attributes()?;
+        self.notes.truncate(known);
+        proto = attributes.proto.or(proto);
         self.skip();
         if self.peek() == b';' {
             self.pos += 1;
@@ -518,42 +548,58 @@ impl Parser<'_> {
     /// `sub { ... }`: the position is after `sub`.
     pub(super) fn anonymous_sub(&mut self) -> Result<Expr> {
         self.skip();
-        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
+        let has_signature = self.features.has(Feature::Signatures);
+        let proto = if self.peek() == b'(' && !has_signature { Some(self.prototype_text()?) } else { None };
         self.sub_body(proto)
     }
 
     /// The block of an anonymous subroutine.
     pub(super) fn sub_body(&mut self, proto: Option<PStr>) -> Result<Expr> {
+        let attributes = self.sub_attributes()?;
+        let mut body = self.signature_and_block("__ANON__".into(), attributes.proto.or(proto))?;
+        body.lvalue = attributes.lvalue;
+        let e = Expr::AnonSub(Rc::new(body));
+        if !attributes.others.is_empty() {
+            self.check_attributes("CODE", &Sv::Undef, attributes.others)?;
+        }
+        Ok(e)
+    }
+
+    /// The parameters of a subroutine, if they are allowed here, and its block.
+    fn signature_and_block(&mut self, name: PStr, proto: Option<PStr>) -> Result<Body> {
         self.units.push(Unit { blocks: vec![0], ..Unit::default() });
-        let block = self.block()?;
-        let body = self.finish_unit(block, "__ANON__".into(), proto);
-        Ok(Expr::AnonSub(Rc::new(body)))
+        self.skip();
+        let line = self.here();
+        let signature = if self.peek() == b'(' { Some(self.signature()?) } else { None };
+        let mut block = self.block()?;
+        if let Some(s) = signature {
+            block.stmts.insert(0, Stmt { line, op: StmtOp::Signature(Box::new(s)) });
+            for (_, i) in block.labels.iter_mut().flat_map(|l| Rc::make_mut(l).iter_mut()) {
+                *i += 1;
+            }
+        }
+        Ok(self.finish_unit(block, name, proto))
     }
 
     /// A subroutine that exists while the code around it is being parsed. The position is
     /// before its prototype or block.
     fn sub_code(&mut self, name: PStr) -> Result<Rc<PerlSub>> {
         self.skip();
-        let proto = if self.peek() == b'(' { Some(self.prototype_text()?) } else { None };
-        // attributes have no effect
-        self.skip();
-        while self.peek() == b':' {
-            self.pos += 1;
-            self.skip();
-            self.pos = name_end(&self.src, self.pos, false);
-            self.skip();
-        }
-        self.units.push(Unit { blocks: vec![0], ..Unit::default() });
-        let block = self.block()?;
+        let has_signature = self.features.has(Feature::Signatures);
+        let proto = if self.peek() == b'(' && !has_signature { Some(self.prototype_text()?) } else { None };
+        let attributes = self.sub_attributes()?;
         let short = name.windows(2).rposition(|w| w == b"::").map_or(name.clone(), |i| name.slice(i + 2..));
-        let body = self.finish_unit(block, short, proto);
+        let mut body = self.signature_and_block(short, attributes.proto.or(proto))?;
+        body.lvalue = attributes.lvalue;
         let unit = self.units.len() - 1;
         let captured = body.captures.iter().map(|(outer, _)| self.early_variable(unit, *outer, None)).collect();
-        Ok(PerlSub::new(name, Rc::new(body), captured))
+        let sub = PerlSub::new(name, Rc::new(body), captured);
+        self.check_attributes("CODE", &Sv::Code(CodeRef::Perl(sub.clone())), attributes.others)?;
+        Ok(sub)
     }
 
     /// Run code while parsing.
-    fn run_now(&mut self, sub: &Rc<PerlSub>) -> Result<Vec<Sv>> {
+    pub(super) fn run_now(&mut self, sub: &Rc<PerlSub>) -> Result<Vec<Sv>> {
         let Some(run) = &mut self.run_early else {
             return Err(self.fatal("BEGIN is not supported here"));
         };
@@ -567,6 +613,15 @@ impl Parser<'_> {
                 Err(super::ParseError::fatal(text))
             }
         }
+    }
+
+    /// Call a subroutine with some values while parsing.
+    pub(super) fn run_with(&mut self, code: &CodeRef, args: Vec<Sv>) -> Result<Vec<Sv>> {
+        let args = args.into_iter().map(Expr::Const).collect();
+        let call = Call { code: Callee::Expr(Expr::Const(Sv::Code(code.clone())), false), args, same_args: false };
+        let block = Block::new(self.here(), StmtOp::Expr(Expr::Call(Box::new(call))));
+        let body = Body { block, ..Body::empty(self.file.clone(), self.package.clone()) };
+        self.run_now(&PerlSub::new("BEGIN".into(), Rc::new(body), Vec::new()))
     }
 
     /// The value of an expression that is needed while parsing.
@@ -598,6 +653,7 @@ impl Parser<'_> {
             })?;
             if !no {
                 self.strict.set_default(strict);
+                self.features = Features::of_version(minor_version(&required));
             }
             return Ok(StmtOp::Nop);
         }
@@ -656,7 +712,7 @@ impl Parser<'_> {
     }
 
     /// The error if a module can't be used.
-    fn failed_import(&self, msg: &[u8]) -> Box<super::ParseError> {
+    pub(super) fn failed_import(&self, msg: &[u8]) -> Box<super::ParseError> {
         let end = format!("BEGIN failed--compilation aborted at {} line {}.\n", self.file, self.line());
         super::ParseError::fatal([msg, end.as_bytes()].concat())
     }
@@ -732,6 +788,18 @@ impl Parser<'_> {
                     inc.borrow_mut().splice(0..0, list.iter().cloned());
                 }
             }
+            "feature" => self.features.change(!no, list)?,
+            "experimental" => {
+                for name in list {
+                    // (the feature is enabled, and there is no warning about it)
+                    let mut features = self.features;
+                    if features.change(!no, std::slice::from_ref(name)).is_ok() {
+                        self.features = features;
+                    }
+                    let warning = Sv::Str(pcat!["experimental::", name.to_pstr()]);
+                    drop(self.warnings.change(no, &[warning]));
+                }
+            }
             "overloading" => self.warnings.use_operators(!no),
             "overload" => {
                 let change = if no { overload::unimport } else { overload::import };
@@ -750,6 +818,21 @@ impl Parser<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// The second part of a version of Perl, such as "v5.10.1" or "5.010".
+fn minor_version(v: &Sv) -> u64 {
+    let text = v.to_text();
+    let mut parts = text.trim_start_matches('v').splitn(3, '.');
+    let (major, minor) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let is_decimal = parts.next().is_none() && !text.starts_with('v');
+    // (5.01 is v5.10, and 5.010001 is v5.10.1)
+    let minor: String = if is_decimal { format!("{minor:0<3}").chars().take(3).collect() } else { minor.into() };
+    match (major.parse::<u64>(), minor.parse()) {
+        (Ok(5), Ok(minor)) => minor,
+        (Ok(6..), _) => 35,
+        _ => 0,
     }
 }
 

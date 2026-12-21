@@ -946,13 +946,21 @@ fn shift(v: u64, n: i64) -> Sv {
 /// `++$a`. Letters and digits are incremented like the numbers of an odometer ("a9" is followed
 /// by "b0", and "09" by "10").
 pub fn inc(a: &Sv) -> Sv {
+    if let Some(msg) = step_warning(a, 1.0) {
+        super::warn(msg + "\n");
+    }
+    incremented(a)
+}
+
+/// Same without a warning about lost precision.
+pub fn incremented(a: &Sv) -> Sv {
     match a {
         Sv::Undef => Sv::Int(1),
         Sv::Str(s) if s.is_empty() => Sv::Int(1),
         Sv::Str(s) if skip_digits(s, skip(s, 0, u8::is_ascii_alphabetic)) == s.len() => magic_inc(s).into(),
         _ => match (whole(a), a) {
             (Some(_), _) => add(a, &Sv::Int(1)),
-            (None, Sv::Num(n)) => Sv::Num(step(*n, 1.0)),
+            (None, Sv::Num(n)) => Sv::Num(n + 1.0),
             _ => Sv::Num(a.to_num() + 1.0),
         },
     }
@@ -960,21 +968,32 @@ pub fn inc(a: &Sv) -> Sv {
 
 /// `--$a`. Unlike in a subtraction, a floating point number stays one.
 pub fn dec(a: &Sv) -> Sv {
+    if let Some(msg) = step_warning(a, -1.0) {
+        super::warn(msg + "\n");
+    }
+    decremented(a)
+}
+
+/// Same without a warning about lost precision.
+pub fn decremented(a: &Sv) -> Sv {
     match (a, a.numify()) {
-        (Sv::Num(n), _) => Sv::Num(step(*n, -1.0)),
+        (Sv::Num(n), _) => Sv::Num(n - 1.0),
         (_, Sv::Num(n)) => Sv::Num(n - 1.0),
-        (_, Sv::Int(i64::MIN)) => Sv::Num(step(-TWO_63, -1.0)),
+        (_, Sv::Int(i64::MIN)) => Sv::Num(-TWO_63 - 1.0),
         (_, n) => sub(&n, &Sv::Int(1)),
     }
 }
 
-/// Add 1 or -1, with a warning if a double isn't exact for numbers of this size.
-fn step(n: f64, by: f64) -> f64 {
-    if n.is_finite() && (n.abs() > NV_INT_LIMIT || n == by * NV_INT_LIMIT) {
-        let name = if by > 0.0 { "incrementing" } else { "decrementing" };
-        super::warn(format!("Lost precision when {name} {n:.6} by 1\n"));
-    }
-    n + by
+/// The warning of `++` or `--` if a double isn't exact for numbers of this size.
+pub fn step_warning(v: &Sv, by: f64) -> Option<String> {
+    let n = match v {
+        Sv::Num(n) => *n,
+        Sv::Int(i64::MIN) if by < 0.0 => -TWO_63,
+        _ => return None,
+    };
+    let is_inexact = n.is_finite() && (n.abs() > NV_INT_LIMIT || n == by * NV_INT_LIMIT);
+    let name = if by > 0.0 { "incrementing" } else { "decrementing" };
+    is_inexact.then(|| format!("Lost precision when {name} {n:.6} by 1"))
 }
 
 fn magic_inc(s: &[u8]) -> Vec<u8> {
