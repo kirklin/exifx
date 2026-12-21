@@ -149,3 +149,31 @@ printf 'abc\n' > out4
 exiftool -XMP:Title=t -o - a.eps >> out4
 exiftool -XMP:Title=t -o - a.eps b.eps > out5
 for f in out?; do od -c $f | head -3; cksum < $f; done
+
+### unusual-content
+# Hot keys of links, reserved codes in PICT files, profiles of MIFF files, comments and seals in PPM files
+perl -e '
+    sub file { my $name = shift; open my $fh, ">:raw", $name or die; print $fh @_ }
+    foreach (0, 0x30, 0x41, 0x5a, 0x5b, 0x70, 0x87, 0x88, 0x90, 0x91, 0x92, 0xff, 0x100, 0x141, 0x241, 0x441, 0x741, 0x770, 0xf41, 0x8041) {
+        file(sprintf("%04x.lnk", $_), pack("VH32V2x24V3vx10", 0x4c, "0114020000000000c000000000000046", 0, 0x20, 5, 0, 1, $_), "\0" x 4);
+    }
+    my $start = "\0" x 512 . pack("n5", 0, 0, 0, 10, 10);
+    my $data = pack("n", 2) . "\0\0ab" . "\0" x 300;
+    foreach (0x17, 0x24, 0x27, 0x2f, 0x35, 0x3d, 0x72, 0x92, 0x9a, 0x9f, 0xa2, 0xaf, 0xb0, 0xcf, 0xd0, 0xfe, 0xff, 0x100, 0x1ff, 0x200,
+             0x2ff, 0xbff, 0xc01, 0x7eff, 0x7f00, 0x7fff, 0x8000, 0x80ff, 0x8100, 0x8201, 0xffff) {
+        file(sprintf("%04x.pct", $_), $start, pack("n4x22", 0x11, 0x2ff, 0xc00, 0xffff), pack("n", $_), $data, "\0\xff");
+        file(sprintf("%02x.pct", $_), $start, "\x11\1", chr, $data, "\xff") if $_ < 0x100;
+    }
+    file("a.miff", "id=ImageMagick\ncolumns=1 rows=1 depth=8\nprofile-abc=5\nprofile-exif=4\nprofile-icc=3\nprofile-xmp=2\n\x0c\n:\x1a", "x" x 20);
+    file("b.miff", "id=ImageMagick\nprofile=5 profile-=3 profile-APP1=100\n:\x1a", "x" x 20);
+    my $seal = "<seal seal=1 d=\"x.com\" ka=\"rsa\" s=\"abc\"/>";
+    file("a.ppm", "P6\n# a comment\n# another\n1 1\n255\nabc");
+    file("b.pgm", "P5 # c\n1 1 # d\n65535\nab");
+    file("c.pgm", "P5\n# $seal\n1 1\n255\na");
+    file("d.pgm", "P5\n1 1\n255\na$seal");
+'
+for ext in lnk pct miff ppm pgm; do
+    exiftool -a -G1 -s --system:all *.$ext
+    exiftool -v3 -a -u *.$ext | grep -v Date
+    exiftool -b -a -u --system:all *.$ext | cksum
+done
