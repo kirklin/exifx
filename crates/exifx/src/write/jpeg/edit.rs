@@ -15,7 +15,7 @@ use crate::engine::table::table;
 use crate::engine::ExifTool;
 use crate::pcat;
 use crate::perl::pstr::substr_from;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::rx;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
@@ -196,6 +196,15 @@ impl Writer {
         }
     }
 
+    /// Is the next segment part of this directory? (The EXIF of an image of a Xiaomi phone is the only
+    /// segment.)
+    fn next_is(&self, name: &str) -> bool {
+        if self.dirs.is_empty() {
+            num::warn_undef_var("$dirOrder[0]", "string eq");
+        }
+        self.dirs.front().is_some_and(|d| d == name)
+    }
+
     fn edit_exif(&mut self, et: &mut ExifTool, seg: &mut Segment, junk: usize) -> Option<Flow> {
         let header_len = EXIF_HEADER.len() + junk;
         if junk > 0 {
@@ -214,7 +223,7 @@ impl Writer {
             seg.pos = self.first_pos;
         }
         // peek ahead to see if the next segment is extended EXIF
-        if self.dirs.front().is_some_and(|d| d == "ExtendedEXIF") {
+        if self.next_is("ExtendedEXIF") {
             // initialize combined data if necessary
             if !combined {
                 self.combined = seg.data.take().map(PStr::into_vec);
@@ -330,7 +339,7 @@ impl Writer {
             all.extend_from_slice(substr_from(&seg.data(), PHOTOSHOP_HEADER.len() as i64));
         }
         // peek ahead to see if the next segment is photoshop data too
-        if self.dirs.front().is_some_and(|d| d == "Photoshop") {
+        if self.next_is("Photoshop") {
             // initialize combined data if necessary
             if !combined {
                 self.combined = seg.data.take().map(PStr::into_vec);

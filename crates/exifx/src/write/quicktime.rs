@@ -31,7 +31,7 @@ use crate::engine::{ExifTool, FxIndexMap};
 use crate::formats::quicktime::convert::{get_lang_code, printable_tag_id, quicktime_format, unpack_lang};
 use crate::formats::quicktime::items::{parse_item_prop_assoc, warn_unsorted};
 use crate::formats::quicktime::{identify_trailers, sub_dir_base, trim_null, Trailer};
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::write::new_value::NvRef;
 use crate::write::values::write_value;
 use crate::write::writer::TagsById;
@@ -1594,9 +1594,17 @@ fn has_lang(info: &TagRef) -> bool {
     info.lang_code().is_some_and(|l| l.truthy())
 }
 
-/// Name of a tag with its group.
+/// Name of a tag with its group. There is no tag if the language of a value is unknown.
 fn full_name(et: &ExifTool, info: Option<&TagRef>) -> String {
-    info.map_or(":".into(), |t| format!("{}:{}", et.get_group(t, 1), t.name()))
+    let Some(info) = info else {
+        // (GetGroup looks for the undefined tag, and the name is undefined as well)
+        num::warn_undef_var("$tag", "hash element");
+        num::warn_undef_var("$tag", "hash element");
+        num::warn_undef_var("$tag", "pattern match (m//)");
+        num::warn_undef("concatenation (.) or string");
+        return ":".into();
+    };
+    format!("{}:{}", et.get_group(info, 1), info.name())
 }
 
 /// Add the definition(s) for a tag to the directories to be created.

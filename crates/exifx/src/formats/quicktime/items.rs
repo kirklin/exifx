@@ -81,8 +81,11 @@ pub struct Extent {
 }
 
 impl Extent {
-    /// Position in the file. (An offset that couldn't be read is taken as 0.)
+    /// Position in the file. (An offset that couldn't be read is taken as 0, with a warning of Perl.)
     pub fn pos(&self, base: i64) -> i64 {
+        if self.offset.is_none() {
+            num::warn_undef("addition (+)");
+        }
         self.offset.unwrap_or(0).wrapping_add(base)
     }
 }
@@ -459,12 +462,12 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
     }
     let offset = if item.construction.unwrap_or(0) != 0 { et.qt.media_data.map_or(0, |m| m.0) } else { 0 };
     let base = item.base_offset.unwrap_or(0).wrapping_add(offset);
-    let pos = item.extents.first().map_or(base, |e| e.pos(base));
+    let first_pos = || item.extents.first().map_or(base, |e| e.pos(base));
     if verbose > 2 {
         // do verbose hex dump
         let max = if verbose > 3 { 2048 } else { 96 };
         if let (Some(buff), len) = read_extents(raf, &item.extents, base, Some(max)) {
-            et.verbose_dump(&buff, DumpOpts { data_pos: pos, ..DumpOpts::default() });
+            et.verbose_dump(&buff, DumpOpts { data_pos: first_pos(), ..DumpOpts::default() });
             let snip = len - buff.len() as i64;
             if snip != 0 {
                 et.vprint(0, format!("{indent}    [snip {snip} bytes]\n"));
@@ -508,6 +511,7 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
             }
         }
     }
+    let pos = first_pos();
     let contents = match name {
         "EXIF" if buff.len() >= 4 => match exif_contents(et, &buff, pos) {
             Some(c) => c,

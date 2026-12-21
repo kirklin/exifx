@@ -2,7 +2,7 @@
 //! Port of `Real.pm`: RealAudio (RA), RealMedia (RM, RV and RMVB) files and RealMedia Metafiles
 //! (RAM and RPM).
 
-use crate::engine::binary::{be16, be32, format_size, get8u, read_value, set_byte_order};
+use crate::engine::binary::{be16, be32, format_size, read_value, set_byte_order};
 use crate::engine::convert::decode_bits;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
@@ -10,7 +10,7 @@ use crate::engine::table::{add_tag_to_table, get_tag_table, require, table, Tabl
 use crate::engine::tag::{Conv, TagInfo, TagRef};
 use crate::engine::ExifTool;
 use crate::formats::postscript::get_input_record_separator;
-use crate::perl::{PStr, Sv};
+use crate::perl::{num, PStr, Sv};
 use crate::{pdata, rx};
 use std::collections::HashMap;
 
@@ -52,7 +52,13 @@ fn process_real_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
             continue;
         }
         pos += 6;
-        let tag_len = get8u(&data, pos);
+        let tag_len = usize::try_from(pos).ok().and_then(|n| data.get(n)).map_or_else(
+            || {
+                num::warn_undef_var("$tagLen", "addition (+)");
+                0
+            },
+            |n| i64::from(*n),
+        );
         pos += 1;
         let tag = data.substr(pos, tag_len);
         pos += tag_len;

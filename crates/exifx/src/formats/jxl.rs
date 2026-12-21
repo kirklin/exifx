@@ -272,8 +272,19 @@ struct Segment {
     /// Position and length of the contents in the payload of the 'jbrd' box
     pos: usize,
     len: usize,
-    /// The complete segment, if its contents are in the payload
-    data: PStr,
+    /// The complete segment, if its contents are in the payload. `None` if they aren't, or if the
+    /// payload has a wrong size
+    data: Option<PStr>,
+}
+
+impl Segment {
+    /// The complete segment, for this operation of the original.
+    fn data(&self, op: &str) -> PStr {
+        self.data.clone().unwrap_or_else(|| {
+            num::warn_undef(op);
+            PStr::EMPTY
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -601,7 +612,8 @@ fn add_metadata(
     if !is_deleting(et, &["*"]) {
         for seg in jbrd.segments.iter_mut().filter(|s| s.kind == SegmentKind::App(0)) {
             let header = kind.extended_header();
-            if !seg.data.starts_with(b"\xff\xe1") || !seg.data.slice(4..).starts_with(header) {
+            let data = seg.data("pattern match (m//)");
+            if !data.starts_with(b"\xff\xe1") || !data.slice(4..).starts_with(header) {
                 continue;
             }
             if is_deleting(et, &[kind.tag_name()]) {
@@ -610,9 +622,9 @@ fn add_metadata(
             } else if let Some(all) = &mut all {
                 // deleting jbrd box, so assemble EXIF/XMP for separate processing
                 // (blindly assemble extended XMP boxes. will work  most of the time)
-                all.extend_from_slice(&seg.data.slice(if kind == Meta::Exif { 10 } else { 79 }..));
+                all.extend_from_slice(&data.slice(if kind == Meta::Exif { 10 } else { 79 }..));
             } else {
-                jpeg.extend_from_slice(&seg.data);
+                jpeg.extend_from_slice(&data);
             }
             seg.kind = SegmentKind::Done; // (don't write later)
         }
@@ -718,7 +730,7 @@ fn add_other_segments(et: &mut ExifTool, jbrd: &mut Jbrd, jpeg: &mut Vec<u8>) {
     {
         let segments = jbrd.segments.iter().filter(|s| s.kind == kind);
         if !is_deleting(et, groups) {
-            segments.for_each(|s| jpeg.extend_from_slice(&s.data));
+            segments.for_each(|s| jpeg.extend_from_slice(&s.data("concatenation (.) or string")));
         } else if segments.count() != 0 {
             deleted.push(name);
         }
@@ -962,7 +974,7 @@ impl Jbrd {
             let app_type = bits.get_select(&APP_TYPE);
             let len = bits.get(16) as usize + 1; // stored data length (0xff not stored)
             // unknown app segments are stored in jbrd payload
-            self.segments.push(Segment { kind: SegmentKind::App(app_type), pos, len, data: PStr::EMPTY });
+            self.segments.push(Segment { kind: SegmentKind::App(app_type), pos, len, data: None });
             if verbose != 0 {
                 let name = match app_type {
                     0 => format!("APP segment: pos={pos}"),
@@ -979,7 +991,7 @@ impl Jbrd {
         }
         for _ in 0..self.markers.iter().filter(|&&m| m == COM).count() {
             let len = bits.get(16) as usize + 1; // comment length(s)
-            self.segments.push(Segment { kind: SegmentKind::Comment, pos, len, data: PStr::EMPTY });
+            self.segments.push(Segment { kind: SegmentKind::Comment, pos, len, data: None });
             if verbose != 0 {
                 et.vprint(1, format!("{}COM segment: pos=0x{pos:x} len={len}\n", et.indent));
             }
@@ -998,10 +1010,11 @@ impl Jbrd {
                 _ => continue,
             };
             // (contrary to documentation, COM segment data begins with 0xfe)
-            seg.data = [b"\xff", &payload.slice(seg.pos..seg.pos + seg.len)[..]].concat().into();
+            let data = [b"\xff", &payload.slice(seg.pos..seg.pos + seg.len)[..]].concat().into();
             if verbose > 1 {
-                dump_payload(et, name, &seg.data, 1, seg.pos);
+                dump_payload(et, name, &data, 1, seg.pos);
             }
+            seg.data = Some(data);
         }
         let tail = payload.len() - counts.trailer;
         if counts.intermarkers != 0 && (et.flag("IsWriting") || verbose > 1) {
