@@ -11,12 +11,13 @@ use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
 use crate::perl::stat::Stat;
-use crate::perl::{file_names, objects, symtab, warn, PStr};
+use crate::perl::programs::shell_command;
+use crate::perl::{file_names, symtab, warn, PStr};
 use crate::pcat;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How a file is opened.
@@ -335,6 +336,12 @@ pub fn strerror(number: i32) -> String {
     }
     #[cfg(any(unix, windows))]
     {
+        // (Perl takes higher numbers for errors of Windows)
+        if cfg!(windows) && number > 43 {
+            let text = io::Error::from_raw_os_error(number).to_string();
+            let text = text.strip_suffix(&format!(" (os error {number})")).unwrap_or(&text);
+            return if text.starts_with("OS Error") { "Unknown Error".into() } else { format!("{text}\r\n") };
+        }
         // SAFETY: strerror returns a valid C string for any number
         let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) };
         text.to_string_lossy().into_owned()
@@ -363,69 +370,6 @@ pub fn unix_time(time: SystemTime) -> i64 {
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs_f64().ceil() as i64),
     }
-}
-
-/// The process for a command line, as Perl starts it. What has been printed so far appears before its output.
-#[cfg(windows)]
-pub fn shell_command(line: &[u8]) -> Command {
-    use std::os::windows::process::CommandExt;
-    OutFile::stdout().flush();
-    let mut c = Command::new("cmd");
-    objects::pass_env(&mut c);
-    c.args(["/x", "/d", "/c"]).raw_arg(path(line));
-    c
-}
-
-/// The process for a command line, as Perl starts it: without a shell if it has no special characters. What has been
-/// printed so far appears before its output.
-#[cfg(not(windows))]
-pub fn shell_command(line: &[u8]) -> Command {
-    OutFile::stdout().flush();
-    // (all messages can go to the output without a shell, too)
-    let trimmed = line.trim_ascii_end();
-    let direct = trimmed.strip_suffix(b"2>&1").filter(|l| l.last().is_some_and(u8::is_ascii_whitespace));
-    let words = direct.unwrap_or(line.strip_suffix(b"\n").unwrap_or(line));
-    let mut words_left = words.split(|b| b.is_ascii_whitespace() || *b == 0x0b).filter(|w| !w.is_empty());
-    let mut c = Command::new("/bin/sh");
-    objects::pass_env(&mut c);
-    if needs_shell(words) {
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::arg0(&mut c, "sh");
-        c.arg("-c").arg(path(line));
-        return c;
-    }
-    let Some(program) = words_left.next() else {
-        // (the new process of Perl has nothing to do)
-        c.args(["-c", "exit 255"]);
-        return c;
-    };
-    c = Command::new(path(program));
-    objects::pass_env(&mut c);
-    c.args(words_left.map(path));
-    #[cfg(unix)]
-    if direct.is_some() {
-        // SAFETY: a new process may call this function
-        unsafe {
-            std::os::unix::process::CommandExt::pre_exec(&mut c, || {
-                libc::dup2(libc::STDOUT_FILENO, libc::STDERR_FILENO);
-                Ok(())
-            })
-        };
-    }
-    c
-}
-
-/// Does a command line have variables, more than one command or anything else for the shell?
-#[cfg(not(windows))]
-fn needs_shell(line: &[u8]) -> bool {
-    let is_command = |name: &[u8]| {
-        line.strip_prefix(name).is_some_and(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
-    };
-    let word = line.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
-    is_command(b".")
-        || is_command(b"exec")
-        || line.get(word) == Some(&b'=')
-        || line.iter().any(|b| b"$&*(){}[]'\";\\|?<>~`\n".contains(b))
 }
 
 /// Output of a command. The process is finished when this is dropped.

@@ -115,7 +115,9 @@ fn same_as_perl() {
     if let Ok(file) = std::env::var("EXIFX_REGEX_CASES") {
         cases = std::fs::read_to_string(file).unwrap_or_default();
     }
-    let (count, failed) = check(&cases);
+    // (some patterns are deeply nested, and the threads of tests have a small stack)
+    let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(move || check(&cases));
+    let (count, failed) = thread.expect("a thread").join().expect("the results");
     assert!(count > 0, "no cases");
     let hide = std::env::var("EXIFX_REGEX_HIDE").unwrap_or_default();
     let failed: Vec<String> = failed.into_iter().filter(|f| hide.is_empty() || !f.contains(&hide)).collect();

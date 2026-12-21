@@ -27,6 +27,7 @@ mod overload;
 pub mod pack;
 pub mod parser;
 mod prototypes;
+pub mod programs;
 pub mod pstr;
 pub mod regex;
 pub mod sprintf;

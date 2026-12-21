@@ -10,7 +10,7 @@
 use crate::util;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,7 +19,8 @@ const USAGE: &str = "\
 Usage: cargo xtask windows [OPTIONS] [TEXT]
 
 Compares the output of the commands in tests/windows/commands.txt and the files that they write with
-those of ExifTool. Only groups with this TEXT in their title are run.
+those of ExifTool. Only groups with this TEXT in their title are run. The complete output of commands
+with differences is kept in target/windows/exiftool.txt and target/windows/exifx.txt.
 
   --exiftool PROGRAM   the program to compare with (default: the script in EXIFTOOL_DIR)
   --show N             number of different lines to show for each command (default 12)
@@ -74,6 +75,10 @@ pub fn main(args: &[String]) -> bool {
             return false;
         }
     };
+    let kept = ["exiftool", "exifx"].map(|name| work_dir().join(name).with_extension("txt"));
+    for file in &kept {
+        let _ = std::fs::remove_file(file);
+    }
     let (mut total, mut failed) = (0, 0);
     for group in groups(&text).iter().filter(|g| g.title.contains(&opts.text)) {
         let start = Instant::now();
@@ -87,11 +92,28 @@ pub fn main(args: &[String]) -> bool {
             if !difference.is_empty() {
                 failed += 1;
                 println!("\n[{}] {}\n{difference}", group.title, theirs.command);
+                for (file, output) in kept.iter().zip([theirs, ours]) {
+                    if let Err(e) = keep(file, group.title, output) {
+                        eprintln!("{}: {e}", file.display());
+                    }
+                }
             }
         }
     }
     println!("\n{} of {total} commands have the same result", total - failed);
     total > 0 && failed == 0
+}
+
+/// Where the commands run and the results are kept.
+fn work_dir() -> PathBuf {
+    util::root().join("target/windows")
+}
+
+/// Add everything that a command has printed to a file.
+fn keep(file: &Path, title: &str, output: &Output) -> std::io::Result<()> {
+    let mut f = File::options().create(true).append(true).open(file)?;
+    writeln!(f, "\n=== [{title}] {}", output.command)?;
+    output.parts.iter().try_for_each(|part| f.write_all(&hide_times(part)))
 }
 
 fn groups(text: &str) -> Vec<Group<'_>> {
@@ -121,7 +143,7 @@ fn exiftool(program: Option<&Path>) -> Command {
 
 /// Run a group of commands with a program in an empty directory. The directory keeps the name of the program afterwards.
 fn run(group: &Group, name: &str, program: impl Fn() -> Command) -> Vec<Output> {
-    let work = util::root().join("target/windows");
+    let work = work_dir();
     let dir = work.join("test");
     let _ = std::fs::remove_dir_all(&dir);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -183,6 +205,7 @@ fn prepare(dir: &Path, words: &[&str]) -> std::io::Result<()> {
         }
         ["copy", image] => copy(&images.join(image), &dir.join(image)),
         ["copy", image, name] => copy(&images.join(image), &dir.join(name)),
+        ["add", name] => copy(&util::root().join("tests/windows").join(name), &dir.join(name)),
         ["write", name, text] => {
             let file = dir.join(name);
             std::fs::write(&file, unescape(text))?;

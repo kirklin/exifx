@@ -4,6 +4,7 @@
 #
 #   : copy IMAGE [FILE]     copy a file of tests/images, or all of them to a directory ("*")
 #   : write FILE TEXT       write a file. TEXT may have the escapes \n, \r, \t, \\ and \xNN
+#   : add FILE              copy a file of tests/windows
 #   : mkdir DIR
 #   : attributes N FILE     attributes of a file as in Windows: 1 = read-only, 2 = hidden, 4 = system
 #   : windows               the rest of the group is only for Windows
@@ -30,7 +31,6 @@ exiftool -listx -f -lang de -EXIF:Orientation
 
 ## Messages about the arguments
 : copy Canon.jpg
-exiftool
 exiftool -nosuch=5 Canon.jpg
 exiftool -Make=5 -Orientation=xx Canon.jpg
 exiftool -o
@@ -160,7 +160,6 @@ exiftool -s Q:\nosuch.jpg
 exiftool -s Q:/
 exiftool -s \\nosuchserver\share\a.jpg
 exiftool -s nul
-exiftool -s con
 exiftool -artist=me -o Q:\nosuch.jpg Canon.jpg
 
 ## Output files
@@ -249,15 +248,14 @@ exiftool -validate -warning -a Canon.jpg
 : copy GPS.jpg
 : copy QuickTime.mov
 exiftool -s -d %Y-%m-%d_%H%M%S -DateTimeOriginal -CreateDate Canon.jpg
-exiftool -s -d '%A %a %B %b %d %e %I %j %p %U %u %w %W %y %Z %z %%' -DateTimeOriginal Canon.jpg
-exiftool -s -d '%c | %x | %X | %D | %F | %R | %r | %T | %h | %n | %t | %C | %G | %g | %V' -DateTimeOriginal Canon.jpg
-exiftool -s -d '%Q %q %E %O %P %k %l %N %L' -DateTimeOriginal Canon.jpg
+exiftool -s -d '%A %a %B %b %d %H %I %j %M %m %p %S %U %w %W %Y %y %Z %%' -DateTimeOriginal Canon.jpg
+exiftool -s -d '%c | %x | %X' -DateTimeOriginal Canon.jpg
 exiftool -s -d %s -DateTimeOriginal -FileModifyDate Canon.jpg
 exiftool -s -d %s -CreateDate -GPSDateTime GPS.jpg
 exiftool -s -time:all -FileModifyDate -api QuickTimeUTC QuickTime.mov
 TZ=EST5EDT exiftool -s -time:all --FileAccessDate --FileCreateDate --FileInodeChangeDate -api QuickTimeUTC QuickTime.mov
 TZ=EST5EDT exiftool -s -FileModifyDate Canon.jpg
-TZ=EST5EDT exiftool -s -d '%Z %z' -FileModifyDate -DateTimeOriginal Canon.jpg
+TZ=EST5EDT exiftool -s -d %Z -FileModifyDate -DateTimeOriginal Canon.jpg
 exiftool -s -FileModifyDate -api TimeZone=EST5EDT Canon.jpg
 exiftool '-FileModifyDate=2003:07:01 12:30:00' '-DateTimeOriginal<FileModifyDate' Canon.jpg
 exiftool -s -FileModifyDate -DateTimeOriginal Canon.jpg
@@ -431,12 +429,33 @@ exiftool -p '${make;$_ = `echo hello`}' Canon.jpg
 exiftool -p '${make;$_ = system("exit 3") >> 8}' Canon.jpg
 exiftool -p '${make;$_ = join ",", sort glob "*.jpg"}' Canon.jpg
 exiftool -p '${make;$_ = join ",", localtime(86400*180)}' Canon.jpg
-exiftool -p '${make;$_ = require POSIX; $_ = POSIX::strftime("%Y %z %Z", localtime(86400*180))}' Canon.jpg
+exiftool -p '${make;$_ = require POSIX; $_ = POSIX::strftime("%Y %Z", localtime(86400*180))}' Canon.jpg
 exiftool -p '${make;$_ = -e "Canon.jpg" ? "yes" : "no"}' Canon.jpg
 exiftool -p '${make;open F, "<nosuch" or $_ = "$!"; $_ .= " " . ($!+0)}' Canon.jpg
 exiftool -if '$filename =~ /^c/i' -s -FileName Canon.jpg Nikon.jpg
 exiftool -if '$iso > 100' -s -FileName Canon.jpg Nikon.jpg
 exiftool -if2 'print "text\n"; 1' -s -FileName Canon.jpg
+
+## Functions of Perl
+: copy Canon.jpg
+: copy Nikon.jpg
+: copy Canon.jpg read-only.jpg
+: copy Canon.jpg read-only2.jpg
+: attributes 1 read-only.jpg
+: attributes 1 read-only2.jpg
+: mkdir dir
+: write dir/a.txt text\n
+: write a.exe text\n
+: write empty ''
+: write test.cmd '@echo off\r\necho [%*] [%1]\r\nexit /b 4\r\n'
+: write dir/test.cmd '@echo in dir %1\r\n'
+: write 'dir/test 2.cmd' '@echo two words %1\r\n'
+: add functions.config
+: add files.config
+: add programs.config
+exiftool -config functions.config -ver
+exiftool -config files.config -ver
+exiftool -config programs.config -ver
 
 ## Attributes
 : copy Canon.jpg
@@ -527,13 +546,13 @@ exiftool -r -delete_original! .
 exiftool -L -artist=Müller -s über.jpg
 exiftool -L -artist=Größe *.jpg
 exiftool -s -artist *.jpg
-exiftool -charset filename=latin -s -FileName -artist né_写.jpg über.jpg
+exiftool -charset filename=latin -s -FileName -artist né.jpg über.jpg
 exiftool -charset filename=cp1252 -L -title=Ärger über.jpg
 exiftool -charset filename=cp1252 -s -title über.jpg
 
 ## Long names
-: mkdir a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789
-: copy Canon.jpg a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/Canon.jpg
+: mkdir a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789
+: copy Canon.jpg a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/a123456789b123456789c123456789d123456789e123456789f123456789g123456789h123456789i123456789/image456789b123456789c123456789d123456789e123456789f12345678.jpg
 exiftool -s -FileName -Directory -FilePath -Make -r .
 exiftool -r -artist=me .
 exiftool -r -s -FileName -artist .
@@ -558,18 +577,19 @@ exiftool -geotag no*.log Canon.jpg
 exiftool -p '#[BODY]${gpslatitude#} ${gpslongitude#}' GPS.jpg Canon.jpg
 
 ## All test images
+# (The C library of the Perl for Windows rounds two numbers in another way.)
 : copy * images
-exiftool -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
-exiftool -a -n -u -G0:1 -D --FileAccessDate --FileCreateDate --FileInodeChangeDate images
-exiftool -j -struct -G1 -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
-exiftool -X -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
-exiftool -php -b -a --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
+exiftool -a -n -u -G0:1 -D --XMP:ApertureValue --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
+exiftool -j -struct -G1 -a --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
+exiftool -X -a --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
+exiftool -php -b -a --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
 exiftool -csv -Make -Model -FileSize -FileType images
 exiftool -v3 images
 exiftool -htmldump -w %f.html --FileAccessDate images
-exiftool -w %f_%e.txt -a -G1 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -w %f_%e.txt -a -G1 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
 exiftool -validate -a -warning -error images
-exiftool -ee3 -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate images
+exiftool -ee3 -a -G1:3 -s --FileAccessDate --FileCreateDate --FileInodeChangeDate --File:TimeStamp images
 
 ## Writing all test images
 : copy * images

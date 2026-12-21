@@ -463,7 +463,9 @@ impl SymTab {
         }
         let warnings = add("main::^W");
         warnings.set(1);
-        let env = std::env::vars_os().map(|(k, v)| {
+        let env = std::env::vars_os().filter(|(k, _)| !k.as_encoded_bytes().starts_with(b"=")).map(|(k, v)| {
+            // (Windows doesn't distinguish upper and lower case, and Perl has names in upper case)
+            let k = if cfg!(windows) { k.to_ascii_uppercase() } else { k };
             (PStr::from(k.as_encoded_bytes()), Sv::from(v.as_encoded_bytes()))
         });
         *add("main::ENV").hash.borrow_mut() = Some(Sv::hash(env.collect()));

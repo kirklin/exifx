@@ -443,12 +443,11 @@ impl Interp<'_> {
 
     /// `$$h{key}` for everything that looks like a hash.
     pub(super) fn hash_get(&mut self, h: &Sv, k: &PStr) -> R<Sv> {
+        if let Some(object) = Self::tied_hash(h) {
+            return self.tied_entry(&object, "FETCH", k, None);
+        }
         Ok(match h {
-            Sv::Hash(t) if t.is_magical() => match t.tied() {
-                Some(object) => self.tied_entry(&object, "FETCH", k, None)?,
-                None => t.borrow().get(k).cloned().unwrap_or_default(),
-            },
-            Sv::Hash(h) => h.borrow().get(k).cloned().unwrap_or_default(),
+            Sv::Hash(h) => h.borrow().get(&*objects::hash_key(h, k)).cloned().unwrap_or_default(),
             Sv::Et => members::get(self.et, k),
             Sv::EtPart(p) => members::part_get(self.et, p, k),
             Sv::EtObj(o) => part_of(o, self.with_object(o, |et| members::get(et, k))),
@@ -466,6 +465,7 @@ impl Interp<'_> {
         }
         match h {
             Sv::Hash(h) => {
+                let k = objects::hash_key(h, &k).into_owned();
                 if k == "TZ" && objects::is_env(h) {
                     time::set_tz(&v.to_text());
                 }
@@ -491,10 +491,11 @@ impl Interp<'_> {
         }
         Ok(match h {
             Sv::Hash(h) => {
-                if k == "TZ" && objects::is_env(h) {
+                let k = objects::hash_key(h, k);
+                if *k == "TZ" && objects::is_env(h) {
                     time::forget_tz();
                 }
-                h.borrow_mut().shift_remove(k).unwrap_or_default()
+                h.borrow_mut().shift_remove(&*k).unwrap_or_default()
             }
             Sv::Et => members::delete(self.et, k),
             Sv::EtPart(p) => members::part_delete(self.et, p, k),
@@ -529,7 +530,7 @@ impl Interp<'_> {
             return self.truth(&v);
         }
         Ok(match h {
-            Sv::Hash(h) => h.borrow().contains_key(k),
+            Sv::Hash(h) => h.borrow().contains_key(&*objects::hash_key(h, k)),
             Sv::Et => members::exists(self.et, k),
             Sv::EtPart(p) => members::part_exists(self.et, p, k),
             Sv::EtObj(o) => self.with_object(o, |et| members::exists(et, k)),

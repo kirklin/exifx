@@ -235,7 +235,8 @@ impl<'t> Template<'t> {
                 return Err(format!("'{c}' allowed only after types {allowed} in {action}").into());
             }
             let duplicate = match c {
-                '!' => std::mem::replace(&mut sym.native, true),
+                // (a `long` of Windows has 32 bits, too)
+                '!' => std::mem::replace(&mut sym.native, !(cfg!(windows) && matches!(sym.code, b'l' | b'L'))),
                 _ => {
                     let endian = if c == '<' { Endian::Little } else { Endian::Big };
                     if sym.endian.is_some_and(|e| e != endian) {

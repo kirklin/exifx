@@ -346,7 +346,7 @@ impl Formatter<'_> {
     fn convert(&mut self, spec: &mut Spec) -> Result<bool, PStr> {
         // some conversions are synonyms
         (spec.conv, spec.size) = match spec.conv {
-            c @ (b'D' | b'U' | b'O') => (c.to_ascii_lowercase(), b'l'),
+            c @ (b'D' | b'U' | b'O') => (c.to_ascii_lowercase(), b'q'),
             b'i' => (b'd', spec.size),
             b'F' => (b'f', spec.size),
             c => (c, spec.size),
@@ -451,6 +451,7 @@ impl Formatter<'_> {
             let n = match spec.size {
                 b'c' => i64::from(n as i8),
                 b'h' => i64::from(n as i16),
+                b'l' if cfg!(windows) => i64::from(n as i32),
                 _ => n,
             };
             self.unsigned(spec, n.unsigned_abs(), if n < 0 { Some(b'-') } else { spec.plus });
@@ -459,6 +460,7 @@ impl Formatter<'_> {
             let n = match spec.size {
                 b'c' => u64::from(n as u8),
                 b'h' => u64::from(n as u16),
+                b'l' if cfg!(windows) => u64::from(n as u32),
                 _ => n,
             };
             self.unsigned(spec, n, None);

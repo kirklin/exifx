@@ -12,7 +12,7 @@ use crate::perl::symtab::{self, Glob};
 use crate::perl::stat::{self, Access, Stat};
 use crate::perl::system::{self, UserKey};
 use crate::perl::num::{numify_warn, to_iv};
-use crate::perl::{destroy, glob, modules, objects, version, PStr, Sv};
+use crate::perl::{destroy, glob, modules, objects, programs, version, PStr, Sv};
 use crate::pcat;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -90,7 +90,7 @@ fn starts_with_undef(list: &[Expr], n: usize) -> bool {
 }
 
 fn no_program(args: &[Sv]) -> PStr {
-    pcat!["Can't exec \"", io::program(args), "\": ", io::errno().to_pstr()]
+    pcat!["Can't exec \"", programs::name(args), "\": ", io::errno().to_pstr()]
 }
 
 impl Interp<'_> {
@@ -547,12 +547,11 @@ impl Interp<'_> {
             }
             Func::Exec => {
                 let v = self.values(args)?;
-                let status = io::system(&v);
-                if status == -1 {
+                if !matches!(&v[..], [one] if one.to_pstr().trim_ascii().is_empty()) {
+                    io::exec(&v);
                     self.warn(no_program(&v))?;
-                    return Ok(Sv::bool(false));
                 }
-                io::exit((status >> 8) as i32);
+                Sv::Int(0)
             }
             Func::Backtick => {
                 let c = self.string_arg(&args[0], op, true)?;
@@ -640,7 +639,7 @@ impl Interp<'_> {
             Func::Backtick => {
                 let c = self.string_arg(&args[0], f.desc(), true)?;
                 if let Some(text) = self.backtick(c)? {
-                    out.extend(text.split_inclusive(|&c| c == b'\n').map(Sv::from));
+                    out.extend(io::lines(text).into_iter().map(Sv::Str));
                 }
             }
             Func::Getpwuid | Func::Getgrgid => {

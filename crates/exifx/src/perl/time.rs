@@ -328,14 +328,16 @@ pub fn strftime(format: &[u8], tm: &[i64]) -> PStr {
         *to = v as i32;
     }
     normalize(&mut t);
+    let time = sys::Time::new(&t);
     // (a string ends at the first null in C)
     let format: Vec<u8> = format.iter().copied().take_while(|&b| b != 0).collect();
+    #[cfg(windows)]
+    let format = with_known_codes(&format, &t, || time.offset());
     let Ok(format) = CString::new(format) else { return PStr::EMPTY };
     let len = format.as_bytes().len();
     if len == 0 {
         return PStr::EMPTY;
     }
-    let time = sys::Time::new(&t);
     // The function returns 0 if the buffer is too small, but also if the result is empty. Perl
     // gives up at some point.
     let mut size = 64;
@@ -351,6 +353,59 @@ pub fn strftime(format: &[u8], tm: &[i64]) -> PStr {
         }
         size = if size == 64 { 64 + len } else { 2 * size };
     }
+}
+
+/// Replace the codes of a format that the library doesn't know which Perl uses on Windows: it gives an empty text if there
+/// is one of them. The result is that of other systems. `offset` returns the difference to UTC in minutes.
+#[cfg(any(windows, test))]
+fn with_known_codes(format: &[u8], t: &[i32; 9], offset: impl Fn() -> i64) -> Vec<u8> {
+    let &[.., mday, _, year, wday, yday, _] = t;
+    let year = i64::from(year) + 1900;
+    // days since Monday, and the week of this year or one of its neighbours that has the Thursday of these days
+    let since_monday = i64::from(wday + 6) % 7;
+    let thursday = i64::from(yday) - since_monday + 3;
+    let days = |year| 365 + i64::from(is_leap_year(year));
+    let (iso_year, day) = match thursday {
+        ..0 => (year - 1, thursday + days(year - 1)),
+        d if d >= days(year) => (year + 1, d - days(year)),
+        d => (year, d),
+    };
+    let mut out = Vec::new();
+    let mut rest = format.iter();
+    while let Some(&b) = rest.next() {
+        let code = if b == b'%' { rest.next() } else { None };
+        let text = match code {
+            None => {
+                out.push(b);
+                continue;
+            }
+            Some(b'C') => format!("{:02}", year / 100),
+            Some(b'D') => "%m/%d/%y".into(),
+            Some(b'e') => format!("{mday:2}"),
+            Some(b'F') => "%Y-%m-%d".into(),
+            Some(b'G') => format!("{iso_year:04}"),
+            Some(b'g') => format!("{:02}", iso_year % 100),
+            Some(b'h') => "%b".into(),
+            Some(b'n') => "\n".into(),
+            Some(b'R') => "%H:%M".into(),
+            Some(b'r') => "%I:%M:%S %p".into(),
+            Some(b'T') => "%H:%M:%S".into(),
+            Some(b't') => "\t".into(),
+            Some(b'u') => (since_monday + 1).to_string(),
+            Some(b'V') => format!("{:02}", day / 7 + 1),
+            Some(b'z') => {
+                let offset = offset();
+                let sign = if offset < 0 { '-' } else { '+' };
+                format!("{sign}{:02}{:02}", offset.abs() / 60, offset.abs() % 60)
+            }
+            Some(&code) => {
+                out.extend([b, code]);
+                continue;
+            }
+        };
+        out.extend(text.bytes());
+    }
+    out
 }
 
 /// Call [`strftime`] with the arguments of the Perl function.
@@ -554,33 +609,102 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use super::Tm;
-    use std::ffi::{c_char, c_int, CStr};
-    use std::sync::Once;
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::mem::transmute;
+    use std::sync::{LazyLock, Once};
 
     /// `struct tm`
     #[repr(C)]
-    #[derive(Default)]
     pub struct Time([c_int; 9]);
 
-    type Handler = extern "C" fn(*const u16, *const u16, *const u16, u32, usize);
-
-    // Functions of the C runtime library, which is part of every program.
-    unsafe extern "C" {
-        fn _localtime64_s(tm: *mut Time, time: *const i64) -> c_int;
-        fn _tzset();
-        fn _putenv_s(name: *const c_char, value: *const c_char) -> c_int;
-        fn setlocale(category: c_int, locale: *const c_char) -> *mut c_char;
-        fn strftime(s: *mut c_char, max: usize, format: *const c_char, tm: *const Time) -> usize;
-        fn _set_invalid_parameter_handler(handler: Option<Handler>) -> Option<Handler>;
+    /// The C library that Perl uses on Windows. The one that belongs to this program is newer, and has other formats and
+    /// other names of locales.
+    struct Library {
+        localtime: Localtime,
+        mktime: Mktime,
+        tzset: Tzset,
+        putenv: Putenv,
+        setlocale: Setlocale,
+        strftime: Strftime,
     }
 
-    /// `localtime_s()`
-    pub fn localtime(time: i64) -> Option<Tm> {
-        let mut tm = Time::default();
-        // SAFETY: both pointers are valid.
-        if unsafe { _localtime64_s(&raw mut tm, &raw const time) } != 0 {
-            return None;
+    type Localtime = unsafe extern "C" fn(*const i64) -> *const Time;
+    type Mktime = unsafe extern "C" fn(*mut Time) -> i64;
+    type Tzset = unsafe extern "C" fn();
+    type Putenv = unsafe extern "C" fn(*const c_char) -> c_int;
+    type Setlocale = unsafe extern "C" fn(c_int, *const c_char) -> *const c_char;
+    type Strftime = unsafe extern "C" fn(*mut c_char, usize, *const c_char, *const Time) -> usize;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+        fn GetProcAddress(library: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+
+    static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+        let name: Vec<u16> = "msvcrt.dll\0".encode_utf16().collect();
+        // SAFETY: the library is a part of Windows, and its functions have these types.
+        unsafe {
+            let library = LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            let function = |name: &CStr| {
+                let f = GetProcAddress(library, name.as_ptr());
+                assert!(!f.is_null(), "msvcrt.dll has no function {name:?}");
+                f
+            };
+            let library = Library {
+                localtime: transmute::<*const c_void, Localtime>(function(c"_localtime64")),
+                mktime: transmute::<*const c_void, Mktime>(function(c"_mktime64")),
+                tzset: transmute::<*const c_void, Tzset>(function(c"_tzset")),
+                putenv: transmute::<*const c_void, Putenv>(function(c"_putenv")),
+                setlocale: transmute::<*const c_void, Setlocale>(function(c"setlocale")),
+                strftime: transmute::<*const c_void, Strftime>(function(c"strftime")),
+            };
+            // (it doesn't look at the environment itself if a program is linked to another library)
+            if let Some(tz) = std::env::var("TZ").ok().and_then(|tz| CString::new(tz).ok()) {
+                library.set_tz(&tz);
+            }
+            library
         }
+    });
+
+    impl Library {
+        /// Set the time zone. An empty text is that of the system.
+        fn set_tz(&self, tz: &CStr) {
+            let setting = [c"TZ=".to_bytes(), tz.to_bytes_with_nul()].concat();
+            // SAFETY: the text ends with a null, and options aren't set while other threads use the environment.
+            unsafe {
+                (self.putenv)(setting.as_ptr().cast());
+                (self.tzset)();
+            }
+        }
+
+        /// Perl uses the locale in the environment, or that of the system if there is none. If the name isn't known, this
+        /// is "C".
+        fn set_locale(&self) {
+            const LC_ALL: c_int = 0;
+            const LC_TIME: c_int = 5;
+            let env = |name| std::env::var(name).ok().and_then(|v| CString::new(v).ok());
+            // SAFETY: the name is a valid string.
+            let set = |category, name: &CStr| unsafe { !(self.setlocale)(category, name.as_ptr()).is_null() };
+            let lang = env("LANG");
+            if let Some(all) = env("LC_ALL") {
+                if let Some(lang) = lang.filter(|_| !set(LC_ALL, &all)) {
+                    set(LC_ALL, &lang);
+                }
+            } else {
+                set(LC_ALL, lang.as_deref().unwrap_or(c""));
+                if let Some(time) = env("LC_TIME").filter(|time| !time.is_empty()) {
+                    set(LC_TIME, &time);
+                }
+            }
+        }
+    }
+
+    /// `localtime()`
+    pub fn localtime(time: i64) -> Option<Tm> {
+        // SAFETY: the pointer is valid. The result is null, or belongs to this thread until the next call.
+        let tm = unsafe { (LIBRARY.localtime)(&raw const time).as_ref() }?;
         let [sec, min, hour, mday, mon, year, wday, yday, isdst] = tm.0.map(i64::from);
         Some(Tm { sec, min, hour, mday, mon, year, wday, yday, isdst: isdst > 0 })
     }
@@ -590,32 +714,31 @@ mod sys {
             Time(*t)
         }
 
+        /// Difference between this local time and UTC in minutes.
+        pub fn offset(&self) -> i64 {
+            let mut tm = Time(self.0);
+            // SAFETY: the pointer is valid.
+            let time = unsafe { (LIBRARY.mktime)(&raw mut tm) };
+            // (there are no times before 1970)
+            let (time, tm) = if time < 0 { (0, localtime(0)) } else { (time, localtime(time)) };
+            tm.map_or(0, |tm| {
+                let day = tm.mday + super::days_before_month(tm.mon, tm.year);
+                (((day * 24 + tm.hour) * 60 + tm.min) * 60 + tm.sec - time) / 60
+            })
+        }
+
         /// `strftime()` in the locale of the user: returns the length of the result.
         pub fn strftime(&self, format: &CStr, buf: &mut [u8]) -> usize {
-            extern "C" fn ignore(_: *const u16, _: *const u16, _: *const u16, _: u32, _: usize) {}
-            const LC_TIME: c_int = 5;
             static LOCALE: Once = Once::new();
-            // SAFETY: the function writes `buf.len()` bytes at most, and the other pointers are
-            // valid. An unknown format would end the program without the handler.
-            unsafe {
-                LOCALE.call_once(|| {
-                    setlocale(LC_TIME, c"".as_ptr());
-                });
-                let old = _set_invalid_parameter_handler(Some(ignore));
-                let len = strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &raw const *self);
-                _set_invalid_parameter_handler(old);
-                len
-            }
+            LOCALE.call_once(|| LIBRARY.set_locale());
+            // SAFETY: the function writes `buf.len()` bytes at most, and the other pointers are valid.
+            unsafe { (LIBRARY.strftime)(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &raw const *self) }
         }
     }
 
     pub fn set_tz(tz: Option<&CStr>) {
-        // SAFETY: options aren't set while other threads use the environment.
-        unsafe {
-            // (an empty value removes the variable)
-            _putenv_s(c"TZ".as_ptr(), tz.unwrap_or(c"").as_ptr());
-            _tzset();
-        }
+        // (an empty value removes the variable)
+        LIBRARY.set_tz(tz.unwrap_or(c""));
     }
 }
 
@@ -651,6 +774,27 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The codes for Windows give the same as the C library of other systems.
+    #[test]
+    #[cfg(unix)]
+    fn codes_of_dates() {
+        let codes = "%C|%D|%e|%F|%G|%g|%h|%n|%R|%r|%T|%t|%u|%V|%%V|%%%V|%Y|%";
+        for i in 0..5000 {
+            let t = gmtime(-62_000_000_000 + i * 31_234_567).to_array().map(|v| v as i32);
+            let t = [t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], 0];
+            let time = sys::Time::new(&t);
+            let format = |format: &[u8]| {
+                let mut buf = vec![0; 1000];
+                let n = time.strftime(&CString::new(format).unwrap(), &mut buf);
+                buf.truncate(n);
+                PStr::from(buf)
+            };
+            let known = with_known_codes(codes.as_bytes(), &t, || 0);
+            assert_eq!(format(&known), format(codes.as_bytes()), "{t:?}");
+        }
+        assert_eq!(with_known_codes(b"%z %:z", &[0; 9], || -570), b"-0930 %:z");
+    }
 
     #[test]
     fn gmtime_values() {

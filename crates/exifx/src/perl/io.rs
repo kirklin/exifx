@@ -6,15 +6,16 @@
 
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
+use super::programs::{command, shell_command};
 use super::stat::Stat;
 use crate::engine::files::{
-    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, shell_command, strerror, EBADF,
+    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, strerror, EBADF,
 };
 use crate::engine::out::{end_of_stdout, from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::rc::{Rc, Weak};
 
 /// What a file handle is connected to.
@@ -291,12 +292,12 @@ impl FileHandle {
         let name = first.to_pstr();
         let stream = match mode {
             "-|" => {
-                let mut child = succeeded(command(target).stdout(Stdio::piped()).spawn())?;
+                let mut child = succeeded(command(target, true).stdout(Stdio::piped()).spawn())?;
                 let out = child.stdout.take()?;
                 Stream::PipeFrom(child, BufReader::new(out))
             }
             "|-" => {
-                let mut child = succeeded(command(target).stdin(Stdio::piped()).spawn())?;
+                let mut child = succeeded(command(target, true).stdin(Stdio::piped()).spawn())?;
                 let input = child.stdin.take();
                 Stream::PipeTo(child, input)
             }
@@ -449,6 +450,15 @@ impl FileHandle {
             _ => return false,
         };
         succeeded(r).is_some()
+    }
+
+    /// Read a line as `$/` says.
+    fn next_line(&self) -> Option<PStr> {
+        match symtab::glob(b"main::/").get().defined() {
+            // a reference to a number: read this many bytes
+            Some(Sv::Ref(r)) => self.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty()),
+            sep => self.read_until(sep.map(|s| s.to_pstr()).as_deref()),
+        }
     }
 
     /// Read a line, which ends with the separator. All of the rest if there is none.
@@ -731,14 +741,15 @@ pub fn stream(g: &Glob) -> Option<Rc<FileHandle>> {
 /// `<FH>`: read a line. The variables `$/` and `$.` have their usual meaning.
 pub fn read_line(g: &Glob) -> Option<PStr> {
     let h = stream(g)?;
-    let sep = symtab::glob(b"main::/").get().defined();
-    let line = match sep {
-        // a reference to a number: read this many bytes
-        Some(Sv::Ref(r)) => h.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty()),
-        sep => h.read_until(sep.map(|s| s.to_pstr()).as_deref()),
-    };
+    let line = h.next_line();
     set_last_read(g, &h);
     line
+}
+
+/// The lines of a text as `<FH>` reads them.
+pub fn lines(text: PStr) -> Vec<PStr> {
+    let h = FileHandle::new(Stream::MemRead { data: text, pos: 0 });
+    std::iter::from_fn(|| h.next_line()).collect()
 }
 
 // ---- processes -----------------------------------------------------------------------------------
@@ -764,31 +775,6 @@ pub fn exit_after_death(message: &[u8]) -> ! {
     exit(status(errno_number()).or_else(child).unwrap_or(255))
 }
 
-/// A command given as one string for the shell, or as a list of arguments. What has been printed
-/// so far appears before the output of the command.
-fn command(args: &[Sv]) -> Command {
-    OutFile::stdout().flush();
-    match args {
-        [one] => shell_command(&one.to_pstr()),
-        [first, rest @ ..] => {
-            let mut c = Command::new(path(&first.to_pstr()));
-            c.args(rest.iter().map(|a| path(&a.to_pstr())));
-            super::objects::pass_env(&mut c);
-            c
-        }
-        [] => Command::new(""),
-    }
-}
-
-/// The program that a command starts, for messages.
-pub fn program(args: &[Sv]) -> PStr {
-    let first = args.first().map(Sv::to_pstr).unwrap_or_default();
-    match args.len() {
-        1 => first.split(u8::is_ascii_whitespace).find(|w| !w.is_empty()).unwrap_or_default().into(),
-        _ => first,
-    }
-}
-
 /// Wait for a process and set `$?`.
 fn finish(child: &mut Child) -> bool {
     match child.wait() {
@@ -812,7 +798,7 @@ fn status_code(status: &std::process::ExitStatus) -> i64 {
     }
     #[cfg(not(unix))]
     {
-        i64::from(status.code().unwrap_or(-1)) << 8
+        i64::from(status.code().unwrap_or(-1) & 255) << 8
     }
 }
 
@@ -822,16 +808,33 @@ fn set_status(status: &std::process::ExitStatus) {
 
 /// `system(@args)`: the status of the process, or -1 if it can't be started.
 pub fn system(args: &[Sv]) -> i64 {
-    match command(args).status() {
+    match command(args, false).status() {
         Ok(s) => {
-            set_status(&s);
-            status_code(&s)
+            let n = match s.code() {
+                // (Windows has greater numbers. Those of crashes are negative)
+                Some(n) if cfg!(windows) => i64::from(if n < 0 { 255 << 8 } else { n.wrapping_shl(8) }),
+                _ => status_code(&s),
+            };
+            symtab::glob(b"main::?").set(n);
+            n
         }
         Err(e) => {
             set_error(&e);
             symtab::glob(b"main::?").set(-1);
             -1
         }
+    }
+}
+
+/// `exec(@args)`: another program takes the place of this one. This only returns if it can't be started.
+pub fn exec(args: &[Sv]) {
+    let mut command = command(args, false);
+    #[cfg(unix)]
+    set_error(&std::os::unix::process::CommandExt::exec(&mut command));
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(-1)),
+        Err(e) => set_error(&e),
     }
 }
 

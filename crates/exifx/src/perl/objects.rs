@@ -9,7 +9,9 @@ use super::var::Var;
 use super::{destroy, library, overload, CodeRef, HashRef, PStr, Sv};
 use crate::engine::files::path;
 use crate::engine::registry;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::rc::Rc;
 
 thread_local! {
@@ -111,6 +113,15 @@ pub fn is_env(h: &HashRef) -> bool {
     ENV.get() == addr
 }
 
+/// The key for an element of a hash. The names in `%ENV` have no lower case on Windows.
+pub fn hash_key<'k>(h: &HashRef, k: &'k PStr) -> Cow<'k, PStr> {
+    if cfg!(windows) && k.iter().any(u8::is_ascii_lowercase) && is_env(h) {
+        Cow::Owned(k.to_ascii_uppercase().into())
+    } else {
+        Cow::Borrowed(k)
+    }
+}
+
 /// `$ENV{$name}`
 pub fn env(name: &str) -> Sv {
     symtab::glob(b"main::ENV").hash().get(name)
@@ -118,10 +129,21 @@ pub fn env(name: &str) -> Sv {
 
 /// Give a new process the variables of `%ENV`.
 pub fn pass_env(command: &mut std::process::Command) {
-    if let Sv::Hash(h) = symtab::glob(b"main::ENV").hash() {
-        let vars = h.borrow();
-        command.env_clear().envs(vars.iter().map(|(k, v)| (path(k), path(&text(v)))));
+    let Sv::Hash(h) = symtab::glob(b"main::ENV").hash() else { return };
+    let vars = h.borrow();
+    if cfg!(windows) {
+        // (Perl changes the variables of its own process there: names keep their case, and some aren't in `%ENV`)
+        let is_gone = |k: &OsString| {
+            let k = k.to_ascii_uppercase();
+            !k.as_encoded_bytes().starts_with(b"=") && !vars.contains_key(k.as_encoded_bytes())
+        };
+        std::env::vars_os().map(|v| v.0).filter(is_gone).for_each(|k| {
+            command.env_remove(k);
+        });
+    } else {
+        command.env_clear();
     }
+    command.envs(vars.iter().map(|(k, v)| (path(k), path(&text(v)))));
 }
 
 /// A class and those from which it inherits, in the order in which methods are looked for.

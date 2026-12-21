@@ -384,6 +384,11 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   the names of months and days (`-d %B`) as Unicode text, and ExifTool isn't prepared for this. It prints them in
   Latin-1, with question marks in JSON, or in UTF-8 with the message "Wide character in print". What it writes to
   files is right. exifx always gives UTF-8, or the character set of `-charset`.
+- **Windows.** The Perl of the official `exiftool.exe` uses an old library of C. It gives an empty text for dates with
+  the codes `%C`, `%D`, `%e`, `%F`, `%G`, `%g`, `%h`, `%n`, `%R`, `%r`, `%T`, `%t`, `%u` and `%V` (such as `-d %F`), and
+  the name of the time zone for `%z`. It sometimes rounds the last digit of a number in another way. ExifTool also
+  can't get arguments with characters that aren't in the code page of the system, and doesn't look into directories
+  whose path has more than 260 characters. With exifx all this works as on other systems.
 - **Options for a single call.** Where the methods of the Perl library have options in their arguments, there is
   `ExifTool::with_options`, which sets them before the call. `ExtractInfo` reads its arguments after it has looked
   at `FastScan`, `RequestAll` and `HtmlDump`, so they only work there if they are set before.

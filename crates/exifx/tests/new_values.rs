@@ -270,9 +270,10 @@ fn copied_values() {
 }
 
 /// Does this system give the same result for a line of the output? The output of ExifTool is that of macOS, where files
-/// have no FileCreateDate by default.
+/// have no FileCreateDate by default. There is no FileInodeChangeDate on Windows.
 fn is_portable(line: &str) -> bool {
-    cfg!(target_os = "macos") || !line.contains("FileCreateDate is unsafe for writing")
+    (cfg!(target_os = "macos") || !line.contains("FileCreateDate is unsafe for writing"))
+        && (cfg!(not(windows)) || !line.contains("FileInodeChangeDate"))
 }
 
 /// Run the commands in a file, and compare the output. `test` is the name of the test.
@@ -323,7 +324,7 @@ fn check(test: &str, file: &str) {
                 check(&mut session, last, &mut expected);
                 last = command;
                 session.run(command);
-            } else if !line.starts_with('#') {
+            } else if !line.starts_with('#') && is_portable(line) {
                 expected.push(line);
             }
         }

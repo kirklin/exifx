@@ -144,7 +144,10 @@ fn is_possible(name: &str, line: &[u8]) -> bool {
         // names of time zones, summer time in winter, and rules for summer time in a distant future
         "time" => !has("sstrftime\t") && !(has("stext\t") && has(",M")),
         // conversions that the library doesn't know (ExifTool replaces only the first %f)
-        "date" => !has("%-%") && count("%:z") < 2 && line.split(|b| *b == b'%').skip(1).filter(|c| is_fraction(c)).count() < 2,
+        "date" => {
+            let fractions = line.split(|b| *b == b'%').skip(1).filter(|c| is_fraction(c)).count();
+            !has("%-%") && count("%:z") < 2 && fractions < 2 && !(cfg!(windows) && count("%z") > 1)
+        }
         _ => true,
     }
 }

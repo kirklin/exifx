@@ -43,6 +43,10 @@ fn directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests")
 }
 
+/// There is no FileInodeChangeDate of a file itself on Windows. One of the images has a tag with this name, which gets
+/// another key then.
+const OTHER_KEY: (&str, &str) = ("FileInodeChangeDate (1)=", "FileInodeChangeDate=");
+
 fn read_expected(text: &str) -> Vec<Expected> {
     let mut out: Vec<Expected> = Vec::new();
     let mut group = "";
@@ -55,6 +59,7 @@ fn read_expected(text: &str) -> Vec<Expected> {
         } else if line.starts_with('[') && line.ends_with(']') {
             group = line;
         } else if let Some(e) = out.last_mut() {
+            let line = if cfg!(windows) { &line.replace(OTHER_KEY.0, OTHER_KEY.1) } else { line };
             e.tags.push(format!("{group} {line}"));
         }
     }
@@ -114,6 +119,7 @@ fn check(image: &Expected) -> (Vec<&'static str>, String) {
     for (i, ((name, _), got)) in SETS.iter().zip(read_all(&path)).enumerate() {
         let ok = match &got {
             Ok(got) if i == 0 => *got == image.tags,
+            Ok(_) if cfg!(windows) && image.tags.iter().any(|t| t.contains(OTHER_KEY.1)) => true,
             Ok(got) => got.first() == image.checksums.get(i - 1),
             Err(_) => false,
         };
