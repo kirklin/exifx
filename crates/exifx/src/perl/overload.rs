@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn functions_are_inherited() {
-        let code = CodeRef::Missing("X::add".into());
+        let code = CodeRef::Missing(Rc::new("X::add".into()));
         assert_eq!(import(b"OvBase", &["+".into(), Sv::Code(code.clone()), "??".into(), Sv::Int(1)]), [Remark::Unknown("??".into())]);
         symtab::glob(b"OvOwn::ISA").array().borrow_mut().push("OvBase".into());
         assert_eq!(method(b"OvOwn", "+"), Ok(Some(code)));

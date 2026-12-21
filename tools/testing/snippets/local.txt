@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# "local" for variables, elements and special variables.
+----
+our $l1 = 1; { local $l1 = 2; l1_show() } sub l1_show { push @main::out, $l1 } l1_show(); my @l = splice @main::out; \@l
+----
+our @l2 = (1, 2, 3); { local $l2[1] = 'x'; push @main::out, "@l2" } push @main::out, "@l2"; my @l = splice @main::out; \@l
+----
+our @l2 = (1, 2, 3); { local $l2[5] = 'x'; push @main::out, scalar @l2 } push @main::out, scalar @l2; my @l = splice @main::out; \@l
+----
+our @l2 = (1, 2, 3); { local @l2[0, 1] = ('x', 'y'); push @main::out, "@l2" } push @main::out, "@l2"; my @l = splice @main::out; \@l
+----
+our @l2 = (1, 2, 3); { local $l2[-1] = 'x'; push @main::out, "@l2" } push @main::out, "@l2"; my @l = splice @main::out; \@l
+----
+our %l3 = (a => 1); { local $l3{a} = 'x'; local $l3{b} = 'y'; push @main::out, join ',', map { "$_$l3{$_}" } sort keys %l3 } push @main::out, join ',', %l3; my @l = splice @main::out; \@l
+----
+our %l3 = (a => 1, b => 2); { local @l3{'a', 'c'} = (5, 6); push @main::out, join ',', map { "$_$l3{$_}" } sort keys %l3 } push @main::out, join ',', map { "$_$l3{$_}" } sort keys %l3; my @l = splice @main::out; \@l
+----
+my %h = (a => 1); { local $h{a} = 2; push @main::out, $h{a} } push @main::out, $h{a}; my @l = splice @main::out; \@l
+----
+my @a = (1, 2); { local $a[0]; push @main::out, defined $a[0] ? 1 : 0 } push @main::out, $a[0]; my @l = splice @main::out; \@l
+----
+my $r = { a => { b => 1 } }; { local $$r{a}{b} = 2; local $r->{a}{c} = 3; push @main::out, join ',', map { "$_$r->{a}{$_}" } sort keys %{$r->{a}} } $r
+----
+our %l3 = (a => 1); { local %l3 = (z => 26); push @main::out, keys %l3 } push @main::out, keys %l3; my @l = splice @main::out; \@l
+----
+our %l3 = (a => 1); { local $l3{a} = $l3{a}; $l3{a}++; push @main::out, $l3{a} } push @main::out, $l3{a}; my @l = splice @main::out; \@l
+----
+our %l3 = (a => 1); { local $l3{a} = 5; delete $l3{a}; } $l3{a}
+----
+our %l3 = (a => 1); { local $l3{a} = 5; %l3 = (); } \%l3
+----
+our %l3 = (a => 1, b => 2); { my $x = delete local $l3{a}; push @main::out, $x, exists $l3{a} ? 1 : 0 } push @main::out, $l3{a}; my @l = splice @main::out; \@l
+----
+our %l3 = (a => 1, b => 2); { my @x = delete local @l3{'a', 'b'}; push @main::out, @x, scalar keys %l3 } push @main::out, scalar keys %l3; my @l = splice @main::out; \@l
+----
+our @l2 = (1, 2, 3); { my $x = delete local $l2[1]; push @main::out, $x, defined $l2[1] ? 1 : 0 } push @main::out, "@l2"; my @l = splice @main::out; \@l
+----
+{ local $, = '-'; local $\ = "!\n"; local $" = '+'; my @a = (1, 2); push @main::out, "@a" } my @a = (1, 2); push @main::out, "@a", defined $, ? 1 : 0; my @l = splice @main::out; \@l
+----
+{ local $| = 5; push @main::out, $| } push @main::out, $|; my @l = splice @main::out; \@l
+----
+{ local $; = '|'; my %h; $h{1, 2} = 1; push @main::out, keys %h } my %h; $h{1, 2} = 1; push @main::out, (keys %h)[0] eq "1\x1c2" ? 1 : 0; my @l = splice @main::out; \@l
+----
+my $old = $0; { local $0 = 'name'; push @main::out, $0 } push @main::out, $0 eq $old ? 1 : 0; my @l = splice @main::out; \@l
+----
+{ local $@ = 'error'; push @main::out, $@ } push @main::out, $@; my @l = splice @main::out; \@l
+----
+$! = 0; { local $! = 2; push @main::out, $! + 0 } push @main::out, $! + 0; my @l = splice @main::out; \@l
+----
+{ local $_ = 'x'; push @main::out, $_ } push @main::out, $_; my @l = splice @main::out; \@l
+----
+for (1, 2) { local $_ = 'x'; push @main::out, $_ } my @l = splice @main::out; \@l
+----
+{ local $/ = undef; push @main::out, defined $/ ? 1 : 0 } push @main::out, $/ eq "\n" ? 1 : 0; my @l = splice @main::out; \@l
+----
+{ local $ENV{EXIFX_TEST} = 'value'; push @main::out, $ENV{EXIFX_TEST}, `echo \$EXIFX_TEST` } push @main::out, exists $ENV{EXIFX_TEST} ? 1 : 0; my @l = splice @main::out; \@l
+----
+{ local $SIG{ALRM} = sub { 1 }; push @main::out, ref $SIG{ALRM} } push @main::out, defined $SIG{ALRM} ? 1 : 0; my @l = splice @main::out; \@l
+----
+{ local @ARGV = (1, 2); push @main::out, shift } push @main::out, scalar @ARGV; my @l = splice @main::out; \@l
+----
+sub l4 { 'old' } { no warnings; local *l4 = sub { 'new' }; push @main::out, l4() } push @main::out, l4(); my @l = splice @main::out; \@l
+----
+our ($l5, @l5) = (1, 2, 3); { local ($l5, @l5) = (7, 8); push @main::out, $l5, @l5 } push @main::out, $l5, @l5; my @l = splice @main::out; \@l
+----
+our ($l5, $l6) = (1, 2); { local ($l5, $l6); push @main::out, defined $l5 ? 1 : 0 } push @main::out, $l5, $l6; my @l = splice @main::out; \@l
+----
+our $l7 = 'a'; sub l7 { $l7 } sub l8 { local $l7 = $_[0]; l7() } [l8('b'), l7()]
+----
+our $l7 = 1; eval { local $l7 = 2; die "x\n" }; $l7
+----
+our $l7 = 1; for my $i (1 .. 3) { local $l7 = $i; last if $i == 2 } $l7
+----
+our $l7 = 1; sub l9 { local $l7 = 2; return $l7 } [l9(), $l7]
+----
+our $l7 = 1; sub l10 { local $l7 = 2; return \$l7 } my $r = l10(); [$$r, $l7]
+----
+our $l7 = 1; my $r = \$l7; { local $l7 = 2; $$r = 5; push @main::out, $l7 } push @main::out, $l7; my @l = splice @main::out; \@l
+----
+our @l11 = (1, 2); my $r = \@l11; { local @l11 = (3); push @$r, 9; push @main::out, "@l11" } push @main::out, "@l11"; my @l = splice @main::out; \@l
+----
+our $l12 = 1; { local our $l12 = 3; push @main::out, $l12 } push @main::out, $l12; my @l = splice @main::out; \@l
+----
+our $l7 = 5; { local $l7; $l7 .= 'x'; push @main::out, $l7 } $l7
+----
+our $l7 = 5; { local $l7 = $l7 + 1; push @main::out, $l7 } my @l = splice @main::out; [@l, $l7]
+----
+our $l7 = 5; my $x = local $l7 = 6; $x
+----
+our $l7 = 5; { (local $l7 = 'abc') =~ s/b/x/; push @main::out, $l7 } my @l = splice @main::out; [@l, $l7]
+----
+local $x::y{a}{b} = 5; \%x::y
+----
+{ local $x::y{q}{b} = 5; } join ',', sort keys %x::y
+----
+local $l7 = 1; 1
+----
+use strict; local $undeclared = 1; 1
+----
+my $lex = 1; local $lex = 2; 1
+----
+my $s = 'l13'; { no strict 'refs'; our $l13 = 1; { local $$s = 2; push @main::out, $l13 } push @main::out, $l13 } my @l = splice @main::out; \@l
+----
+{ local $Data::Dumper::Indent = 0; local $Data::Dumper::Terse = 1; require Data::Dumper; push @main::out, Data::Dumper::Dumper([1]) } my @l = splice @main::out; \@l
+----
+{ local $^W = 0; push @main::out, $^W } push @main::out, $^W; my @l = splice @main::out; \@l
+----
+{ local ($a, $b) = (1, 2); push @main::out, $a + $b } my @l = splice @main::out; \@l
+----
+our %l14; { local $l14{x}; push @main::out, exists $l14{x} ? 1 : 0 } push @main::out, exists $l14{x} ? 1 : 0; my @l = splice @main::out; \@l
+----
+our @l15 = (1); { local $#l15 = 5; } 1
+----
+our @l16 = (1, 2, 3); { local $_ = 'q'; for (@l16) { $_++ } push @main::out, $_ } my @l = splice @main::out; [@l, @l16]
+----
+sub l17 { local ($_, $1) = @_; } l17('a'); 1
+----
+if ('abc' =~ /(b)/) { { local $_ = 'x'; /(x)/; push @main::out, $1 } push @main::out, $1 } my @l = splice @main::out; \@l
+----
+my @a = (1, 2); local $#a; 1
+----
+local substr($x, 1, 2); 1
+----
+local vec($x, 1, 2); 1
+----
+local pos($x) = 1; 1
+----
+local my $x = 5; $x
+----
+local (1); 1
+----
+local $x + 1; 1
+----
+local "a"; 1
+----
+our @z = (1, 2); local $z[0] + 1
+----
+our $c = 1; local ($c ? $x::a : $x::b) = 5; $x::a
+----
+our @z = (1, 2); local (@z) = (3); "@z"
+----
+our %z = (1, 2); local (%z) = (3, 4); "@{[%z]}"
+----
+our %z = (1, 2); local (my $q, %z) = (3, 4); "@{[%z]}"
+----
+our $r = [1]; local @$r = (5); "@$r"
+----
+our $r = \5; local $$r = 5; 1
+----
+local $$; 1
+----
+local $1 = 5; 1
+----
+local $& = 5; 1
+----
+local @{"x::y"} = (1, 2); 1
+----
+local @{$x::nm} = 1; 1
+----
+no strict 'refs'; local @{"x::y"} = (1, 2); "@x::y"
+----
+no strict 'refs'; local ${"x::y"} = (1, 2); "$x::y"
+----
+local *x::g = \5; $x::g
+----
+local *x::g = \5; local *x::g; defined $x::g ? 1 : 0
+----
+{ local *x::h = [1, 2]; push @main::out, "@x::h" } push @main::out, "@x::h"; my @l = splice @main::out; \@l
+----
+$x::s = 5; { local *x::s; $x::s = 7 } $x::s
+----
+undef $x::u; { local $x::u->{a} = 5; push @main::out, ref $x::u } push @main::out, ref $x::u, scalar keys %$x::u; my @l = splice @main::out; \@l
+----
+my @a = ([1, 2], [3]); { local $a[0][1] = 9; push @main::out, "@{$a[0]}" } push @main::out, "@{$a[0]}"; my @l = splice @main::out; \@l
+----
+my @a = (1 .. 5); { local @a[1, 3] = (8, 9); push @main::out, "@a" } push @main::out, "@a"; my @l = splice @main::out; \@l
+----
+my %h = (a => 1); { local %h{'a'} = 2; } 1
+----
+my $i = 0; my %h = (0 => 'a', 1 => 'b'); { my $v = delete local $h{$i++}; push @main::out, $v, $i, join ',', %h } push @main::out, scalar keys %h; my @l = splice @main::out; \@l
+----
+my %h = (0 => 'a', 1 => 'b'); { my $v = delete local @h{0, 1}; push @main::out, $v, join ',', %h } push @main::out, scalar keys %h; my @l = splice @main::out; \@l
+----
+my @a = (1 .. 5); { my @v = delete local @a[3, 4]; push @main::out, "@v", scalar @a } push @main::out, scalar @a; my @l = splice @main::out; \@l
+----
+my %h = (a => 1); delete local $h{b}; join ',', %h
+----
+local $_; $_ = 5; $_
+----
+for our $gg (1, 2) { local $gg = 7; push @main::out, $gg } my @l = splice @main::out; \@l
+----
+sub sh1 { my $x = eval 'shift'; [$x, scalar @_] } local @ARGV = (7, 8); [@{sh1(1, 2)}, @ARGV]
+----
+sub sh2 { my $x = eval 'my $f = sub { shift }; $f->(5)'; [$x, scalar @_] } local @ARGV = (7, 8); [@{sh2(1, 2)}, @ARGV]
+----
+sub sh3 { my $x = eval { shift }; [$x, scalar @_] } local @ARGV = (7, 8); [@{sh3(1, 2)}, @ARGV]
+----
+sub sh4 { my $x = eval 'pop'; [$x, scalar @_] } local @ARGV = (7, 8); [@{sh4(1, 2)}, @ARGV]
+----
+sub sh5 { my $x; my $y = eval '$x = $_[0]; "@_"'; [$x, $y] } sh5(1, 2)

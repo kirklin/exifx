@@ -502,4 +502,15 @@ impl Interp<'_> {
         }
         values.into_iter().map(|v| if overload::may_have(&v) { self.text(&v).map(Sv::Str) } else { Ok(v) }).collect()
     }
+
+    /// The arguments of `pack`, with objects converted to what the template needs.
+    pub(super) fn packed_values(&mut self, template: &[u8], mut values: Vec<Sv>) -> R<Vec<Sv>> {
+        if overload::is_used() && values.iter().any(overload::may_have) {
+            let numbers = crate::perl::pack::numbers(template, &values);
+            for (i, v) in values.iter_mut().enumerate().filter(|(_, v)| overload::may_have(v)) {
+                *v = if numbers.contains(&i) { self.number(v)? } else { Sv::Str(self.text(v)?) };
+            }
+        }
+        Ok(values)
+    }
 }

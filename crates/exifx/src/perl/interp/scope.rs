@@ -90,9 +90,11 @@ impl Interp<'_> {
                 io::set_errno(0);
             }
             Expr::Special(Special::LineNumber) => {
-                // (this is about the file that was read last)
-                self.saved.push(Saved::LastRead(io::take_last_read()));
-                self.localize_scalar(symtab::glob(b"main::."));
+                // (only the file that was read last is remembered, and not its number)
+                self.saved.push(Saved::LastRead(io::last_read_state()));
+                if io::last_read().is_none() {
+                    self.localize_scalar(symtab::glob(b"main::."));
+                }
             }
             Expr::Array(Array::Pkg(g)) => self.localize_array(g),
             Expr::Hash(Hash::Pkg(g)) => self.localize_hash(g),
@@ -188,16 +190,13 @@ impl Interp<'_> {
     }
 
     pub(super) fn localize_element(&mut self, place: Place) -> R<()> {
-        match place {
-            Place::Key(h, k) => {
-                let old = if self.hash_exists(&h, &k)? { Some(self.hash_get(&h, &k)?) } else { None };
-                self.saved.push(Saved::Entry(h.clone(), k.clone(), old));
-                // (the object of a tied hash only gets the new value)
-                if !matches!(&h, Sv::Hash(h) if h.is_magical() && h.tied().is_some()) {
-                    self.hash_set(&h, k, Sv::Undef)?;
-                }
+        if let Place::Key(h, k) = place {
+            let old = if self.hash_exists(&h, &k)? { Some(self.hash_get(&h, &k)?) } else { None };
+            self.saved.push(Saved::Entry(h.clone(), k.clone(), old));
+            // (the object of a tied hash only gets the new value)
+            if !matches!(&h, Sv::Hash(h) if h.is_magical() && h.tied().is_some()) {
+                self.hash_set(&h, k, Sv::Undef)?;
             }
-            _ => {}
         }
         Ok(())
     }

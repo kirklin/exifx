@@ -97,9 +97,9 @@ pub fn last_read_handle() -> Option<Rc<Glob>> {
 /// The file handle that was read last, with its name for messages.
 pub type LastRead = Option<(PStr, Weak<FileHandle>)>;
 
-/// `local $.`: no file has been read yet.
-pub fn take_last_read() -> LastRead {
-    LAST_READ.take()
+/// What `local $.` saves.
+pub fn last_read_state() -> LastRead {
+    LAST_READ.with_borrow(Clone::clone)
 }
 
 /// The end of the block with `local $.`

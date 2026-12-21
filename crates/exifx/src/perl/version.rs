@@ -101,7 +101,11 @@ pub fn check_perl(required: &Sv, no: bool) -> Result<bool, String> {
 
 /// `$module->VERSION($required)`: the version of a module. It is an error if it is too old.
 pub fn version(module: &str, required: Option<&Sv>) -> Result<Sv, String> {
-    let own = symtab::find(format!("{module}::VERSION").as_bytes()).map(|g| g.get()).unwrap_or_default();
+    let name = format!("{module}::VERSION");
+    // (a package shouldn't exist only because somebody asks for its version)
+    let is_part = module.starts_with("Image::ExifTool") || module == "File::RandomAccess";
+    let own = if is_part { Some(symtab::glob(name.as_bytes())) } else { symtab::find(name.as_bytes()) };
+    let own = own.map(|g| g.get()).unwrap_or_default();
     let have = own.clone().defined().map(|v| Version::new(&v).map_err(invalid)).transpose()?;
     let Some(required) = required else { return Ok(own) };
     let Some(have) = have else {

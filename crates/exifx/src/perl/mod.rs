@@ -254,7 +254,11 @@ impl CodeRef {
         match self {
             CodeRef::Native(d) => *d as *const SubDef as usize,
             CodeRef::Perl(s) => Rc::as_ptr(s) as *const u8 as usize,
-            CodeRef::Missing(n) => n.as_bytes().as_ptr() as usize,
+            // (it may have been defined since the reference was made)
+            CodeRef::Missing(n) => match symtab::glob(n).own_code() {
+                Some(code) if !matches!(code, CodeRef::Missing(_)) => code.addr(),
+                _ => Rc::as_ptr(&symtab::glob(n)) as *const u8 as usize,
+            },
         }
     }
 

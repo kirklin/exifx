@@ -45,6 +45,30 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 export SNIPPETS=$TOOLS/snippets/library.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 
+### arguments
+export SNIPPETS=$TOOLS/snippets/arguments.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### local
+export SNIPPETS=$TOOLS/snippets/local.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### overload
+export SNIPPETS=$TOOLS/snippets/overload.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### tie
+export SNIPPETS=$TOOLS/snippets/tie.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### destroy
+export SNIPPETS=$TOOLS/snippets/destroy.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### methods
+export SNIPPETS=$TOOLS/snippets/methods.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
 ### file-tests
 mkdir dir; echo text > f.txt; echo 'more text' > f2.txt; ln -s f.txt link; : > empty; printf 'a\0\001\002\377' > bin
 echo ro > ro.txt; chmod 444 ro.txt; echo wo > wo.txt; chmod 222 wo.txt; echo 1 > prog; chmod 755 prog

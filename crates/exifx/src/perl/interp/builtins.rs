@@ -222,7 +222,7 @@ impl Interp<'_> {
             (Func::Pack, [template, list @ ..]) => {
                 let template = self.string_arg(template, op, false)?;
                 let items = self.values(list)?;
-                let items = self.plain_values(items)?;
+                let items = self.packed_values(&template, items)?;
                 let r = self.with_warnings(args.first(), list, &items, op, || pack::try_pack(&template, &items))?;
                 Sv::Str(r.map_err(|e| self.die(without_newline(&e)))?)
             }

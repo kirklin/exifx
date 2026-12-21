@@ -1,0 +1,202 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Variables and handles that are tied to objects.
+----
+package TS; our @log; sub TIESCALAR { my ($c, @a) = @_; push @log, "TIESCALAR(@a)"; bless { v => $a[0] }, $c } sub FETCH { my $s = shift; push @log, 'FETCH'; $s->{v} } sub STORE { my ($s, $v) = @_; push @log, 'STORE(' . (defined $v ? $v : 'undef') . ')'; $s->{v} = $v } sub UNTIE { push @log, 'UNTIE' } sub DESTROY { push @log, 'DESTROY' } sub log { my @l = @log; @log = (); \@l } 1
+----
+{ my $o = tie my $x, 'TS', 5; my $r = $x + 1; $x = 7; } [@{TS::log()}]
+----
+{ tie my $x, 'TS', 5; my $y = $x; my ($z) = ($x); my @l = ($x, $x); } TS::log()
+----
+{ tie my $x, 'TS', 5; if ($x) { 1 } $x ||= 3; $x &&= 4; $x //= 5; } TS::log()
+----
+{ tie my $x, 'TS', 5; $x =~ /5/; $x =~ s/5/6/; $x =~ tr/6/7/; } TS::log()
+----
+{ tie my $x, 'TS', 5; my $r = ref tied $x; untie $x; $x = 1; } TS::log()
+----
+tie my $x, 'TS', 5; my $r = [ref tied $x, defined $x ? 1 : 0, length $x]; untie $x; [$r, tied $x, $x, TS::log()]
+----
+{ tie my $x, 'TS', 5; local $_ = $x; for ($x) { $_ = 8 } my @l = map { $_ } $x; } TS::log()
+----
+{ tie my $x, 'TS', 5; sub ts1 { $_[0] = 'arg' } ts1($x); sub ts2 { my $a = shift; $a } ts2($x); } TS::log()
+----
+{ tie my $x, 'TS', 5; my $r = \$x; $$r = 6; my $y = $$r; } TS::log()
+----
+{ tie my $x, 'TS', undef; my $r = $x // 'default'; undef $x; } TS::log()
+----
+{ tie my $x, 'TS', 5; my %h = (a => $x); my $r = [$x, $x]; my $s = { $x => $x }; } TS::log()
+----
+{ tie my $x, 'TS', 5; my $s = $x == 5 ? 'yes' : 'no'; $s = $x eq '5'; $s = $x <=> 3; $s = -$x; $s = !$x; $s = $x . 'a'; $s = 'a' . $x; $s = $x x 2; } TS::log()
+----
+{ tie our $tsx, 'TS', 5; our $tsy = $tsx; $tsx = 9; untie $tsx; } TS::log()
+----
+{ tie my $x, 'TS', 5; my $s = substr($x, 0, 1); substr($x, 0, 1) = 'b'; substr($x, 0, 1, 'c'); } TS::log()
+----
+{ tie my $x, 'TS', 5; my ($a, $b) = ($x, 2); ($x, $a) = (3, 4); my $n = ($x, $a) = (3, 4); } TS::log()
+----
+package TA; our @log; sub TIEARRAY { my ($c, @a) = @_; bless [@a], $c } sub FETCH { my ($s, $i) = @_; push @log, "FETCH($i)"; $s->[$i] } sub STORE { my ($s, $i, $v) = @_; push @log, "STORE($i," . (defined $v ? $v : 'undef') . ')'; $s->[$i] = $v } sub FETCHSIZE { my $s = shift; push @log, 'SIZE'; scalar @$s } sub STORESIZE { my ($s, $n) = @_; push @log, "STORESIZE($n)"; $#$s = $n - 1 } sub EXTEND { push @log, "EXTEND($_[1])" } sub CLEAR { push @log, 'CLEAR'; @{$_[0]} = () } sub PUSH { my $s = shift; push @log, "PUSH(@_)"; push @$s, @_ } sub POP { push @log, 'POP'; pop @{$_[0]} } sub SHIFT { push @log, 'SHIFT'; shift @{$_[0]} } sub UNSHIFT { my $s = shift; push @log, "UNSHIFT(@_)"; unshift @$s, @_ } sub SPLICE { my $s = shift; push @log, "SPLICE(@_)"; my ($o, $l, @l) = @_; splice @$s, $o, $l, @l } sub DELETE { push @log, "DELETE($_[1])"; delete $_[0][$_[1]] } sub EXISTS { push @log, "EXISTS($_[1])"; exists $_[0][$_[1]] } sub log { my @l = @log; @log = (); join ' ', @l } 1
+----
+tie my @a, 'TA', 1, 2, 3; my $x = $a[1]; $a[0] = 5; my $y = $a[-1]; [$x, $y, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = @a; [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my $n = @a; my $m = $#a; [$n, $m, scalar(@a), TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; push @a, 4, 5; my $x = pop @a; my $y = shift @a; unshift @a, 0; [$x, $y, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = splice(@a, 1, 1, 'a', 'b'); [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = splice(@a, 1); [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = splice(@a, -1, 1); [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = splice(@a); [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; @a = (7, 8); TA::log()
+----
+tie my @a, 'TA', 1, 2, 3; @a = (); TA::log()
+----
+tie my @a, 'TA', 1, 2, 3; undef @a; TA::log()
+----
+tie my @a, 'TA', 1, 2, 3; $#a = 0; TA::log()
+----
+tie my @a, 'TA', 1, 2, 3; my $s = 0; for (@a) { $s += $_ } [$s, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; $_ *= 2 for @a; TA::log()
+----
+tie my @a, 'TA', 1, 2, 3; my @l = map { $_ + 1 } @a; [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my @l = grep { $_ > 1 } @a; [@l, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my $s = "@a"; [$s, TA::log()]
+----
+tie my @a, 'TA', 1, 2, 3; my $s = join '-', @a; [$s, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; my @l = sort @a; [@l, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; my @l = sort { $a <=> $b } @a; [@l, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; my @l = @a[0, 2]; [@l, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; @a[0, 2] = (8, 9); TA::log()
+----
+tie my @a, 'TA', 3, 1, 2; [exists $a[1] ? 1 : 0, exists $a[5] ? 1 : 0, delete $a[1], TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; [exists $a[-1] ? 1 : 0, delete $a[-1], TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; $a[0]++; $a[1] .= 'x'; $a[2] ||= 5; TA::log()
+----
+tie my @a, 'TA', 3, 1, 2; sub ta1 { my @l = @_; scalar @l } [ta1(@a), TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; my $r = \@a; [$$r[0], $r->[1], scalar(@$r), $#$r, $#{$r}, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; if (@a) { 1 } TA::log()
+----
+tie my @a, 'TA', 3, 1, 2; my @k = keys @a; my @v = values @a; [@k, @v, TA::log()]
+----
+tie my @a, 'TA', 3, 1; my @l; while (my ($i, $v) = each @a) { push @l, "$i=$v" } [@l, TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; untie @a; [scalar(@a), TA::log()]
+----
+tie my @a, 'TA', 3, 1, 2; { local $a[1] = 5; } TA::log()
+----
+my @b = (1, 2); my $o = tie @b, 'TA', 7; my $n = @b; untie @b; [$n, @b]
+----
+package TH; our @log; sub TIEHASH { my ($c, @a) = @_; bless {@a}, $c } sub FETCH { push @log, "FETCH($_[1])"; $_[0]{$_[1]} } sub STORE { push @log, "STORE($_[1]," . (defined $_[2] ? $_[2] : 'undef') . ')'; $_[0]{$_[1]} = $_[2] } sub EXISTS { push @log, "EXISTS($_[1])"; exists $_[0]{$_[1]} } sub DELETE { push @log, "DELETE($_[1])"; delete $_[0]{$_[1]} } sub CLEAR { push @log, 'CLEAR'; %{$_[0]} = () } sub FIRSTKEY { push @log, 'FIRSTKEY'; my @k = sort keys %{$_[0]}; $k[0] } sub NEXTKEY { push @log, "NEXTKEY($_[1])"; my @k = sort keys %{$_[0]}; for (0 .. $#k - 1) { return $k[$_ + 1] if $k[$_] eq $_[1] } undef } sub SCALAR { push @log, 'SCALAR'; 'scalar' } sub log { my @l = @log; @log = (); join ' ', @l } 1
+----
+tie my %h, 'TH', a => 1, b => 2; my $x = $h{a}; $h{c} = 3; my $e = exists $h{b}; my $d = delete $h{b}; [$x, $e, $d, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; [keys %h, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; my @l; while (my $k = each %h) { push @l, $k } [@l, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; %h = (x => 9); TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; %h = (); TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; undef %h; TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; my %c = %h; [\%c, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; my $s = scalar %h; [$s, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; my $s = %h ? 'yes' : 'no'; [$s, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; my @l = @h{'a', 'b'}; [@l, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; @h{'a', 'x'} = (5, 6); TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; $h{a}++; $h{b} .= 'x'; $h{n} ||= 5; TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; $_++ for values %h; TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; my $s = "$h{a} $h{b}"; [$s, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; { local $h{a} = 5; } TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; { local $h{new} = 5; } TH::log()
+----
+tie my %h, 'TH', a => { b => 1 }; my $x = $h{a}{b}; $h{a}{c} = 2; [$x, TH::log()]
+----
+tie my %h, 'TH', a => 1; my $r = \%h; [$r->{a}, $$r{a}, keys %$r, TH::log()]
+----
+tie my %h, 'TH', a => 1; my $o = tied %h; [ref $o, ref tied(%h), $o->{a}, TH::log()]
+----
+tie my %h, 'TH', a => 1; delete @h{'a', 'b'}; TH::log()
+----
+tie my %h, 'TH', a => 1, b => 2; my @l = %h; [@l, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; my @l = map { "$_=$h{$_}" } sort keys %h; [@l, TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; untie %h; [scalar(keys %h), TH::log()]
+----
+tie my %h, 'TH', a => 1, b => 2; sub th1 { $_[0] = 'z' } th1($h{a}); th1($h{q}); TH::log()
+----
+package TFH; our @log; sub TIEHANDLE { my ($c, @a) = @_; bless { lines => [@a] }, $c } sub PRINT { my $s = shift; push @log, 'PRINT(' . join('|', @_) . ')'; 1 } sub PRINTF { my $s = shift; push @log, 'PRINTF(' . join('|', @_) . ')'; 1 } sub WRITE { my ($s, $b, $l, $o) = @_; push @log, "WRITE($b," . join(',', map { defined $_ ? $_ : 'undef' } $l, $o) . ')'; $l } sub READLINE { my $s = shift; push @log, wantarray ? 'READLINE(list)' : 'READLINE'; wantarray ? splice(@{$s->{lines}}) : shift @{$s->{lines}} } sub GETC { push @log, 'GETC'; 'c' } sub READ { my ($s, undef, $l, $o) = @_; push @log, 'READ(' . join(',', map { defined $_ ? $_ : 'undef' } $l, $o) . ')'; $_[1] = 'data'; 4 } sub CLOSE { push @log, 'CLOSE'; 1 } sub EOF { push @log, 'EOF(' . (defined $_[1] ? $_[1] : 'undef') . ')'; 1 } sub BINMODE { my $s = shift; push @log, "BINMODE(@_)"; 1 } sub FILENO { push @log, 'FILENO'; 42 } sub SEEK { my $s = shift; push @log, "SEEK(@_)"; 1 } sub TELL { push @log, 'TELL'; 7 } sub OPEN { my $s = shift; push @log, "OPEN(@_)"; 1 } sub log { my @l = @log; @log = (); join ' ', @l } 1
+----
+tie *TF1, 'TFH', "a\n", "b\n", "c\n"; print TF1 'x', 'y'; printf TF1 '%s-%s', 1, 2; my $l = <TF1>; my @l = <TF1>; [$l, @l, TFH::log()]
+----
+tie *TF1, 'TFH'; my $b; my $n = read(TF1, $b, 10); my $c = getc(TF1); my $e = eof(TF1); [$n, $b, $c, $e, TFH::log()]
+----
+tie *TF1, 'TFH'; my $b = 'abc'; my $n = sysread(TF1, $b, 10, 2); [$n, $b, syswrite(TF1, 'text', 3, 1), syswrite(TF1, 'text'), TFH::log()]
+----
+tie *TF1, 'TFH'; [binmode(TF1), binmode(TF1, ':raw'), fileno(TF1), seek(TF1, 1, 0), tell(TF1), close(TF1), open(TF1, '<', 'name'), TFH::log()]
+----
+tie *TF1, 'TFH'; my $o = select(TF1); print 'selected'; printf '%d', 5; select($o); [ref tied *TF1, TFH::log()]
+----
+tie *TF1, 'TFH'; local ($, , $\) = ('-', "!\n"); print TF1 1, 2; TFH::log()
+----
+tie *TF1, 'TFH'; untie *TF1; tied(*TF1) ? 1 : 0
+----
+use Symbol; my $fh = gensym; tie *$fh, 'TFH', "one\n"; my $l = <$fh>; print $fh 'p'; print {$fh} 'q'; [$l, TFH::log()]
+----
+tie *STDOUT, 'TFH'; print 'captured'; print STDOUT 'too'; untie *STDOUT; TFH::log()
+----
+package NoTie; sub new { bless {}, shift } 1
+----
+tie my $x, 'NoTie'; 1
+----
+tie my @x, 'NoTie'; 1
+----
+tie my %x, 'NoTie'; 1
+----
+tie my $x, 'NoSuchClassAtAll'; 1
+----
+package HalfTie; sub TIEHASH { bless {}, shift } sub TIEARRAY { bless [], shift } sub TIESCALAR { bless [], shift } 1
+----
+tie my %h, 'HalfTie'; $h{a}; 1
+----
+tie my %h, 'HalfTie'; $h{a} = 1; 1
+----
+tie my @a, 'HalfTie'; my $x = $a[0]; 1
+----
+tie my $x, 'HalfTie'; my $y = $x; 1
+----
+[tied my $x, do { my %h; tied %h }, do { my @a; tied @a }]
+----
+my $x = 5; untie $x
+----
+my %c; { package Upper; sub TIEHASH { bless {}, shift } sub STORE { $_[0]{uc $_[1]} = $_[2] } sub FETCH { $_[0]{uc $_[1]} } } tie %c, 'Upper'; $c{abc} = 1; [$c{ABC}, $c{Abc}]
+----
+{ package Counter; sub TIESCALAR { my $n = 0; bless \$n, shift } sub FETCH { ${$_[0]}++ } } tie my $c, 'Counter'; [$c, $c, $c, "$c-$c", $c + $c]
+----
+{ package Rev; sub TIESCALAR { my $v; bless \$v, shift } sub FETCH { scalar reverse ${$_[0]} } sub STORE { ${$_[0]} = $_[1] } } tie my $c, 'Rev'; my $r = $c = 'abc'; [$r, $c]

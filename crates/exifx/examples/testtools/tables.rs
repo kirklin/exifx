@@ -18,9 +18,8 @@ use exifx::engine::raf::Raf;
 use exifx::engine::table::{get_tag_table, require, Table};
 use exifx::engine::tag::{same_tag, Conv, TagId, TagRef};
 use exifx::engine::value::ValueType;
-use exifx::perl::Hv;
+use exifx::perl::{Hv, Var};
 use exifx::{ExifTool, PStr, Sv};
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::rc::Rc;
@@ -487,7 +486,7 @@ impl Runner {
             }
         }
         // (the key of a source changes if it has the same name as the Composite tag)
-        let keys = Rc::new(RefCell::new(keys));
+        let keys = Rc::new(Var::new(keys));
         for (index, key) in keys.borrow().iter() {
             self.et.comp_keys.entry(key.to_pstr()).or_default().push((keys.clone(), index.clone()));
         }

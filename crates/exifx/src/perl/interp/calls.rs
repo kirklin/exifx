@@ -402,7 +402,8 @@ impl Interp<'_> {
         } else {
             objects::find_method(&class, &name)
         };
-        if let Some(c) = code {
+        // (what this does for the modules that are built in follows below)
+        if let Some(c) = code.filter(|c| c.name() != "Exporter::import") {
             // (a class method gets the name of the class)
             return match places {
                 Some(items) => self.call_with_places(&c, items, want),

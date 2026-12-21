@@ -250,3 +250,37 @@ my $x = "-inf"; my $n = $x & 1; $n . " " . ($x >> 60)
 my $x = "nan"; my $n = $x | 0; $n . " " . ($x | 0)
 ----
 require Image::ExifTool::Canon; my $x = "4 x"; $x > 1 and Image::ExifTool::Canon::CanonEv($x)
+----
+no strict; my $s = "@un::kn"; 1
+----
+no strict; %un::k2 = (1, 2); my $s = "@un::k2"; 1
+----
+no strict; %un::k3 = (1, 2); my $s = "@un::k3{1}"; 1
+----
+no strict; my $s = "$un::k4[0]"; 1
+----
+no strict; my $s = "@un::k5[0]"; 1
+----
+no strict; push @{"un::k6"}, 1; my $s = "@un::k6"; $s
+----
+use strict; my $s = "@un::k7"; $s
+----
+no strict; my $s = "a@un9.c"; $s
+----
+no strict; my $s = "a@un9.c"; my $t = "x@un9"; [$s, $t]
+----
+no strict; my $s = "x@un10"; @un10 = (1); $s
+----
+no strict; my $s = "x@un11"; my $y = "x@un11"; $s
+----
+no strict; my $s = 'a@b' =~ /a@un12/; $s
+----
+no strict; $un13 = 5; my $s = "x@un13"; $s
+----
+no strict; my $s = "x@un14::"; $s
+----
+no strict; my $s = "x@ y"; $s
+----
+no strict; my $s = "$#un15"; $s
+----
+no strict; my $s = "$#{un16}"; $s

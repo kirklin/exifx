@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Classes: inheritance, can, isa, DOES, VERSION and AUTOLOAD.
+----
+package M1; our $VERSION = '1.5'; sub new { my $c = shift; bless {@_}, ref $c || $c } sub hi { 'M1 hi' } sub who { ref $_[0] || $_[0] } package M2; our @ISA = ('M1'); sub hi { my $s = shift; 'M2+' . $s->SUPER::hi() } package M3; our @ISA = ('M2'); 1
+----
+[M3->new->hi, M3->hi, M3->who, M3->new->who, M3->new->new->who]
+----
+[map { $_ ? 1 : 0 } M3->isa('M1'), M3->isa('M2'), M1->isa('M3'), M3->new->isa('M1'), UNIVERSAL::isa('M3', 'M1'), UNIVERSAL::isa([], 'ARRAY'), UNIVERSAL::isa({}, 'HASH'), UNIVERSAL::isa(M3->new, 'HASH'), UNIVERSAL::isa(undef, 'M1'), UNIVERSAL::isa('Nope', 'M1')]
+----
+[M3->can('hi') == \&M2::hi ? 1 : 0, M3->can('nope'), ref M1->can('new'), UNIVERSAL::can([], 'x'), UNIVERSAL::can('M1', 'hi') == \&M1::hi ? 1 : 0, M1->can('can') ? 1 : 0, M1->can('isa') ? 1 : 0]
+----
+[M1->VERSION, M3->VERSION, M1->new->VERSION]
+----
+M1->VERSION(2)
+----
+M1->VERSION(1.2)
+----
+M3->VERSION(1)
+----
+M1->VERSION('abc')
+----
+Nope->VERSION
+----
+Nope->VERSION(1)
+----
+[M3->DOES('M1') ? 1 : 0, M1->DOES('M3') ? 1 : 0, M3->new->DOES('M2') ? 1 : 0, UNIVERSAL::DOES('M3', 'M1') ? 1 : 0, UNIVERSAL::DOES([], 'ARRAY') ? 1 : 0]
+----
+package M4; our @ISA = 'M1'; sub DOES { $_[1] eq 'role' || shift->SUPER::DOES(@_) } 1
+----
+[M4->DOES('role') ? 1 : 0, M4->DOES('M1') ? 1 : 0, M4->DOES('x') ? 1 : 0]
+----
+package M5; our $AUTOLOAD; sub new { bless [], shift } sub AUTOLOAD { my $s = shift; my $n = $AUTOLOAD; return if $n =~ /DESTROY/; "auto($n)(@_)" } package M6; our @ISA = 'M5'; 1
+----
+[M5->new->foo(1, 2), M5->bar, M6->new->baz(3), M6->qux]
+----
+M5::func(1, 2)
+----
+M5->can('foo') ? 1 : 0
+----
+my $o = M5->new; my $m = 'dyn'; [$o->$m(1), $o->M5::full(2), $o->SUPER::x]
+----
+package M7; our @ISA = 'M1'; sub hi { my $s = shift; my $m = 'SUPER::hi'; [$s->$m, $s->SUPER::hi] } 1
+----
+M7->hi
+----
+M1->nope
+----
+M1->new->nope
+----
+Nope->new
+----
+my $x = 'str'; $x->foo
+----
+my $x; $x->foo
+----
+my $x = ''; $x->foo
+----
+my $x = []; $x->foo
+----
+my $x = 5; $x->foo
+----
+my $x = \5; $x->foo
+----
+my $x = sub { 1 }; $x->foo
+----
+my $m = M1->can('hi'); M1->$m
+----
+my $m = sub { "code(@_)" }; [M1->$m(1), 'any'->$m(2)]
+----
+my $c = 'M1'; [$c->hi, "M1"->hi, M1::->hi, 'M1'->hi]
+----
+my $class = 'M' . 1; $class->new(a => 1)->{a}
+----
+{ package M8; sub new { bless {}, shift } sub get { $_[0]{v} } sub set { $_[0]{v} = $_[1]; $_[0] } } M8->new->set(5)->get
+----
+new M1(a => 5)
+----
+my $o = new M1 a => 5; $o->{a}
+----
+package M9; our @ISA; sub import { my $c = shift; push @main::out, "import($c @_)" } 1
+----
+M9->import(1, 2); my @l = splice @main::out; \@l
+----
+M1->import; M1->unimport; 1
+----
+{ package UNIVERSAL; sub everywhere { 'everywhere ' . (ref $_[0] || $_[0]) } } [M1->everywhere, M1->new->everywhere, 'Any'->everywhere, M1->can('everywhere') ? 1 : 0]
+----
+package M10; our @ISA = ('M1', 'M11'); package M11; sub only11 { 'only11' } sub hi { 'M11 hi' } 1
+----
+[M10->hi, M10->only11]
+----
+my $e = eval { @M12::ISA = ('M13'); @M13::ISA = ('M12'); 1 } ? '' : $@; $e =~ /^Recursive inheritance detected in package '/ ? 1 : 0
+----
+eval { M12->foo }; $@
+----
+@M12::ISA = (); @M14::ISA = 'M1'; my $a = M14->hi; @M14::ISA = 'M11'; [$a, M14->hi]
+----
+{ no strict 'refs'; *{'M15::dyn'} = sub { 'dyn' }; } M15->dyn
+----
+{ no strict 'refs'; push @{'M16::ISA'}, 'M1'; } M16->hi
+----
+{ local @M14::ISA = 'M1'; push @main::out, M14->hi } push @main::out, M14->hi; my @l = splice @main::out; \@l
+----
+my $o = M1->new; bless $o, 'M2'; [$o->hi, ref $o]
+----
+my $o = bless [], 'M1'; [ref $o, "$o" =~ /^M1=ARRAY\(0x/ ? 1 : 0, Scalar::Util::reftype($o), Scalar::Util::blessed($o)]
+----
+my $o = bless {}, 'M1'; my $p = $o; bless $p, 'M3'; ref $o
+----
+my $o = bless \my $s, 'M1'; ref $o
+----
+my $o = bless sub { 'called' }, 'M1'; [ref $o, $o->(), $o->hi]
+----
+my $o = bless qr/x/, 'M1'; [ref $o, 'axb' =~ $o ? 1 : 0]
+----
+my $o = bless {}; ref $o
+----
+my $o = bless {}, ''; ref $o
+----
+my $o = bless 'x', 'M1'; 1
+----
+my $o = bless {}, undef; ref $o
+----
+bless [], M1->new; 1
+----
+sub M1::later { 'later' } M1->later
+----
+package M17; sub AUTOLOAD { our $AUTOLOAD; my $n = $AUTOLOAD; $n =~ s/.*:://; no strict 'refs'; *$AUTOLOAD = sub { "made $n" }; goto &$AUTOLOAD } 1
+----
+[M17->one, M17->one, M17::two(), M17->can('one') ? 1 : 0]
+----
+package M18; sub AUTOLOAD { die "no method $M18::AUTOLOAD\n" } 1
+----
+M18->x
+----
+$M1::VERSION = undef; M1->VERSION
+----
+M1->VERSION(1)
+----
+UNIVERSAL::isa('Image::ExifTool', 'Exporter') ? 1 : 0
+----
+[ref Image::ExifTool->new, Image::ExifTool->can('ImageInfo') ? 1 : 0, Image::ExifTool->can('nope'), Image::ExifTool->new->isa('Image::ExifTool') ? 1 : 0, Image::ExifTool->VERSION]
+----
+package MyTool; our @ISA = 'Image::ExifTool'; sub extra { 'extra' } sub Options { my $s = shift; push @main::out, 'Options'; $s->SUPER::Options(@_) } 1
+----
+my $t = MyTool->new; [ref $t, $t->extra, $t->isa('Image::ExifTool') ? 1 : 0, defined $t->Options('Verbose') ? 1 : 0, scalar(splice @main::out)]
+----
+my $o = M1->new(list => [1, 2]); [scalar @{$o->{list}}, $o->{list}[1], "@{$o->{list}}", "$o->{list}[0]"]
+----
+my $o = M1->new; my $s = "@{[ $o->hi ]} ${\ $o->hi}"; $s
+----
+M1->new->{x}{y} = 1; 1
+----
+my $meth = 'hi'; my $class = 'M2'; "$class"->$meth
+----
+M2->new->M1::hi
+----
+my $o = M2->new; $o->Nope::hi
+----
+[sort grep { defined &{"M1::$_"} } keys %M1::]
+----
+exists $M1::{hi} ? 1 : 0
+----
+M3->SUPER::hi
+----
+package M3; M3->SUPER::hi

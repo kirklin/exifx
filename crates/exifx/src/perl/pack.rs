@@ -21,13 +21,21 @@ pub fn pack(template: impl AsRef<[u8]>, args: &[Sv]) -> PStr {
 
 /// Same as [`pack`], and returns the message of an error, which is fatal in Perl.
 pub fn try_pack(template: impl AsRef<[u8]>, args: &[Sv]) -> Result<PStr> {
-    let mut p = Packer { out: Vec::new(), wide: false, chars: false, args, starts: vec![0] };
+    let mut p = Packer::new(args);
     p.run(&mut Template::new(template.as_ref(), "pack"))?;
     if let Some(i) = utf8::find_malformed(&p.out).filter(|_| p.wide) {
         utf8::warn_malformed(&p.out[i..], "pack");
         return Err("Malformed UTF-8 character (fatal)".into());
     }
     Ok(PStr::from(p.out).with_utf8(p.wide))
+}
+
+/// Which arguments of `pack` are used as numbers, by their index.
+pub fn numbers(template: &[u8], args: &[Sv]) -> Vec<usize> {
+    let mut p = Packer::new(args);
+    // (this is about nothing else)
+    let _ = super::collect_warnings(|| p.run(&mut Template::new(template, "pack")));
+    p.numbers
 }
 
 /// `unpack($template, $data)` in list context. The result is empty if there is an error,
@@ -1014,11 +1022,19 @@ struct Packer<'a> {
     chars: bool,
     /// Arguments that weren't used yet
     args: &'a [Sv],
+    /// The number of all arguments, and the index of those that were used as a number
+    count: usize,
+    numbers: Vec<usize>,
     /// Start of each group being processed
     starts: Vec<usize>,
 }
 
-impl Packer<'_> {
+impl<'a> Packer<'a> {
+    fn new(args: &'a [Sv]) -> Packer<'a> {
+        let count = args.len();
+        Packer { out: Vec::new(), wide: false, chars: false, args, count, numbers: Vec::new(), starts: vec![0] }
+    }
+
     fn run(&mut self, t: &mut Template) -> Result<()> {
         let mut next = t.next()?;
         if t.level == 0 && next.as_ref().is_some_and(|s| s.code == b'U') {
@@ -1090,6 +1106,10 @@ impl Packer<'_> {
 
     /// The next argument as a number.
     fn number(&mut self, count: &mut Option<Sv>, code: u8) -> Result<Sv> {
+        let is_object = count.is_none() && self.args.first().is_some_and(Sv::is_ref);
+        if is_object {
+            self.numbers.push(self.count - self.args.len());
+        }
         let Some(v) = self.arg(count) else { return Ok(Sv::Int(0)) };
         if let Some(n) = num::special(&v) {
             let n = num::fmt_num(n);
