@@ -14,6 +14,8 @@ pub struct Line {
     pub number: u32,
     pub warnings: Warnings,
     pub package: Package,
+    /// `use strict 'refs'`
+    pub strict_refs: bool,
 }
 
 /// The effect of the pragmas: categories of warnings that are enabled. All zero if `$^W` decides.

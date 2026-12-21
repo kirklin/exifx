@@ -2,6 +2,7 @@
 //! Names of files: the modules `File::Spec` and `File::Basename` of Perl, with the rules of Unix and of Windows.
 
 use super::regex::Regex;
+use super::stat::{Access, Stat};
 use super::{die, objects, symtab, PStr, Sv};
 use crate::engine::files::{forward_slashes, path_bytes};
 use crate::engine::registry::{SubDef, SubFn};
@@ -252,11 +253,10 @@ impl Rules {
             Rules::Unix => &["/tmp"],
             Rules::Windows => &["SYS:/temp", r"C:\system\temp", "C:/temp", "/tmp", "/"],
         };
-        let env = symtab::glob(b"main::ENV").hash();
-        let names = vars.iter().filter_map(|v| env.get(v).defined()).map(|v| v.to_pstr());
+        let names = vars.iter().filter_map(|v| objects::env(v).defined()).map(|v| v.to_pstr());
         let is_usable = |name: &PStr| {
-            let dir = std::fs::metadata(crate::engine::files::path(name));
-            dir.is_ok_and(|d| d.is_dir() && super::system::may_access(&d, super::system::Access::Write))
+            let dir = Stat::of(&crate::engine::files::path(name));
+            dir.is_ok_and(|d| d.is_dir() && d.may_access(Access::Write))
         };
         let dir = names.chain(others.iter().map(|n| (*n).into())).find(is_usable);
         let dir = self.canonpath(&dir.unwrap_or_else(|| ".".into()));
@@ -265,7 +265,7 @@ impl Rules {
 
     /// The directories in which programs are searched.
     fn path(self) -> Vec<Sv> {
-        let Some(path) = symtab::glob(b"main::ENV").hash().get("PATH").defined() else {
+        let Some(path) = objects::env("PATH").defined() else {
             return if self == Rules::Windows { vec![Sv::str(".")] } else { Vec::new() };
         };
         let path = path.to_pstr();

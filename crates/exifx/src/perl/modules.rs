@@ -173,13 +173,28 @@ pub fn is_loaded(package: &str) -> bool {
 const PRAGMAS: &[&str] =
     &["strict", "warnings", "vars", "utf8", "bytes", "integer", "lib", "constant", "feature", "overload", "locale"];
 
-/// The error for a module that doesn't exist.
+/// Is a file searched in the directories of `@INC`?
+pub fn is_searched(file: &[u8]) -> bool {
+    let has_drive = cfg!(windows) && file.get(1) == Some(&b':');
+    !(file.starts_with(b"/") || file.starts_with(b"./") || file.starts_with(b"../") || has_drive)
+}
+
+/// The error for a module or another file that doesn't exist.
 pub fn not_found(file: &str, position: impl AsRef<[u8]>) -> PStr {
+    if !is_searched(file.as_bytes()) {
+        return [format!("Can't locate {file}").as_bytes(), position.as_ref()].concat().into();
+    }
     let inc = symtab::glob(b"main::INC").array();
     let dirs = Sv::join(" ", inc.borrow().iter());
+    let is_name = |m: &str| {
+        !m.starts_with(|c: char| !c.is_ascii_alphabetic() && c != '_')
+            && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'/')
+    };
     let hint = match file.strip_suffix(".pm") {
-        Some(m) => format!(" (you may need to install the {} module)", m.replace('/', "::")),
-        None => String::new(),
+        Some(m) if is_name(m) => format!(" (you may need to install the {} module)", m.replace('/', "::")),
+        _ if file.ends_with(".h") => " (change .h to .ph maybe?) (did you run h2ph?)".into(),
+        _ if file.ends_with(".ph") => " (did you run h2ph?)".into(),
+        _ => String::new(),
     };
     [format!("Can't locate {file} in @INC{hint} (@INC contains: {dirs})").as_bytes(), position.as_ref()].concat().into()
 }
@@ -559,7 +574,7 @@ library! {
     "Carp::cluck" Val |_, a| { super::warn(with_newline(with_position(a))); Sv::Int(1) };
     "Storable::dclone" Val |_, a| arg(a, 0).deep_clone();
     "Sys::Hostname::hostname" Val |_, _| hostname();
-    "Symbol::gensym" Val |_, _| Sv::new_ref(Sv::Glob(symtab::numbered()));
+    "Symbol::gensym" Val |_, _| symtab::numbered().reference();
     "FileHandle::new" Val open_file;
     "IO::File::new" Val open_file;
     "Text::ParseWords::shellwords" List |_, a| words(&Sv::join(" ", a));
@@ -827,7 +842,7 @@ fn open_file(_: &mut ExifTool, a: &[Sv]) -> Sv {
             None => return Sv::Undef,
         }
     }
-    Sv::new_ref(Sv::Glob(g))
+    g.reference()
 }
 
 /// Words separated by white space, which may be quoted.

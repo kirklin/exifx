@@ -157,7 +157,7 @@ fn without_effect(e: &Expr) -> Option<&'static str> {
             | Func::Eof | Func::Tell | Func::Readlink | Func::Time | Func::Localtime | Func::Gmtime | Func::Ord
             | Func::Chr | Func::Ucfirst | Func::Lcfirst | Func::Uc | Func::Lc | Func::Quotemeta | Func::Int
             | Func::Abs | Func::Sin | Func::Cos | Func::Exp | Func::Log | Func::Sqrt | Func::Atan2 | Func::Substr
-            | Func::Reverse | Func::Split),
+            | Func::Reverse | Func::Split | Func::Telldir),
             _,
         ) => f.desc(),
         _ => return None,

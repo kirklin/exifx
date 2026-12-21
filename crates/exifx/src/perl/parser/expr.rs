@@ -9,6 +9,7 @@ use super::{Note, ParseError, Parser, Result};
 use crate::engine::registry;
 use crate::perl::ast::*;
 use crate::perl::interp::shown_text;
+use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::tr::Tr;
 use crate::perl::{num, prototypes, CodeRef, PStr, Sv};
@@ -855,9 +856,18 @@ impl Parser<'_> {
         } else if q.text.first() == Some(&b'$') {
             self.scalar(name)
         } else {
-            Expr::Glob(self.handle(name))
+            self.bareword_handle(name)
         };
         Ok(Expr::ReadLine(Box::new(handle)))
+    }
+
+    /// A word that names a file handle. It belongs to a file from the start, although this isn't open.
+    fn bareword_handle(&self, name: &[u8]) -> Expr {
+        let g = self.handle(name);
+        if io::stream(&g).is_none() {
+            g.set_io(Some(FileHandle::unopened()));
+        }
+        Expr::Glob(g)
     }
 
     /// The symbol for the name of a file handle.
@@ -2038,8 +2048,15 @@ impl Parser<'_> {
             | Func::Fileno | Func::Seek | Func::Tell | Func::Read | Func::Readline | Func::Truncate
             | Func::Select | Func::Stat | Func::Lstat | Func::Sysopen | Func::Sysread | Func::Syswrite
             | Func::Sysseek | Func::Getc | Func::Flock | Func::Rewinddir | Func::Telldir | Func::Seekdir => {
+                // (a string is the name of a file for some of these)
+                let is_named = !matches!(f, Func::Stat | Func::Lstat | Func::Truncate) && !(f == Func::Select && args.len() > 1);
                 if let Some(a) = args.first_mut() {
-                    self.handle_name(a);
+                    match a {
+                        Expr::Const(name) if is_named && !name.to_pstr().is_empty() => {
+                            *a = Expr::Glob(self.handle(&name.to_pstr()));
+                        }
+                        _ => self.handle_name(a),
+                    }
                 }
             }
             Func::Split => self.split_arguments(&mut args),
@@ -2084,7 +2101,7 @@ impl Parser<'_> {
 
     /// The argument of `require`: a module or version.
     fn required(&mut self) -> Result<Expr> {
-        if is_word_start(self.peek()) {
+        if is_word_start(self.peek()) && !(self.peek() == b'v' && self.peek_at(1).is_ascii_digit()) {
             let end = name_end(&self.src, self.pos, true);
             if self.next_char(end) != b'(' {
                 let name = normal_name(&self.src[self.pos..end]);
@@ -2203,7 +2220,7 @@ impl Parser<'_> {
         if let Some(i) = self.barewords.iter().rposition(|b| b.0 == name) {
             self.barewords.remove(i);
         }
-        *e = Expr::Glob(self.handle(&name));
+        *e = self.bareword_handle(&name);
     }
 
     /// The prototype of a subroutine that has been defined.

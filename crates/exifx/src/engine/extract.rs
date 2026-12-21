@@ -14,10 +14,11 @@ use super::stack::{Level, MAX_FILES, TOO_DEEP};
 use super::table::{get_tag_table, require, Table};
 use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use crate::perl::num::to_num_warn;
+use crate::perl::stat::Stat;
 use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{CodeRef, Hv, PStr, Sv};
 use rustc_hash::FxHashSet;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -154,69 +155,6 @@ struct Identify {
     start: PStr,
     pos: i64,
     fast: f64,
-}
-
-/// Results of `stat` that are only returned on request.
-struct FileInfo {
-    mode: i64,
-    dev: i64,
-    ino: i64,
-    nlink: i64,
-    uid: i64,
-    gid: i64,
-    rdev: i64,
-    /// (not on Windows)
-    block_size: Option<i64>,
-    blocks: Option<i64>,
-    /// Attributes of a Windows file.
-    attributes: Option<u32>,
-}
-
-impl FileInfo {
-    #[cfg(unix)]
-    fn new(m: &Metadata) -> FileInfo {
-        use std::os::unix::fs::MetadataExt;
-        FileInfo {
-            mode: m.mode().into(),
-            dev: m.dev() as i64,
-            ino: m.ino() as i64,
-            nlink: m.nlink() as i64,
-            uid: m.uid().into(),
-            gid: m.gid().into(),
-            rdev: m.rdev() as i64,
-            block_size: Some(m.blksize() as i64),
-            blocks: Some(m.blocks() as i64),
-            attributes: None,
-        }
-    }
-
-    #[cfg(not(unix))]
-    fn new(m: &Metadata) -> FileInfo {
-        // (the mode bits that Perl makes up on Windows)
-        let mode = if m.is_dir() { 0o40777 } else { 0o100_666 };
-        let mode = if m.permissions().readonly() { mode & !0o222 } else { mode };
-        #[cfg(windows)]
-        let attributes = Some(std::os::windows::fs::MetadataExt::file_attributes(m));
-        #[cfg(not(windows))]
-        let attributes = None;
-        FileInfo { mode, attributes, ..FileInfo::windows_device() }
-    }
-
-    /// A device of Windows such as "nul".
-    fn windows_device() -> FileInfo {
-        FileInfo {
-            mode: 0o20000,
-            dev: 0,
-            ino: 0,
-            nlink: 1,
-            uid: 0,
-            gid: 0,
-            rdev: 0,
-            block_size: None,
-            blocks: None,
-            attributes: None,
-        }
-    }
 }
 
 /// Name of the resource fork of a file on macOS.
@@ -633,14 +571,14 @@ impl ExifTool {
 
     /// Tags with file system information.
     fn file_system_tags(&mut self, raf: Option<&Raf>, filename: Option<&PStr>, input: &mut Input) {
-        let (meta, size) = match raf {
-            None => (filename.and_then(|f| std::fs::metadata(self.encode_file_name(f)).ok()), None),
+        let (stat, size) = match raf {
+            None => (filename.and_then(|f| Stat::of(&self.encode_file_name(f)).ok()), None),
             // get file size from image in memory
             Some(r) if r.is_mem() => (None, r.len()),
-            Some(r) => (r.metadata(), None),
+            Some(r) => (r.stat(), None),
         };
         // (pipe buffer size isn't useful)
-        let file_size = meta.as_ref().filter(|_| !raf.is_some_and(Raf::is_fifo)).map(|m| m.len() as i64);
+        let file_size = stat.as_ref().filter(|s| !s.is_fifo()).map(|s| s.size);
         if let Some(n) = size.or(file_size) {
             self.found_tag("FileSize", n);
         }
@@ -650,55 +588,43 @@ impl ExifTool {
         if input.has_zone {
             self.found_tag("ZoneIdentifier", "Exists");
         }
-        let Some(meta) = meta else {
-            if raf.is_some_and(Raf::is_windows_device) {
-                for tag in ["FileSize", "FileModifyDate", "FileAccessDate", "FileCreateDate"] {
-                    self.found_tag(tag, 0);
-                }
-                self.system_tags(&FileInfo::windows_device());
-            }
-            return;
-        };
-        input.is_dir |= meta.is_dir();
-        let (accessed, modified, created) = files::file_times(&meta);
-        self.found_tag("FileModifyDate", modified);
-        self.found_tag("FileAccessDate", accessed);
-        self.found_tag(if is_windows() { "FileCreateDate" } else { "FileInodeChangeDate" }, created);
-        if cfg!(target_os = "linux") {
-            let created = meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            if let Some(t) = created.map(|t| t.as_secs_f64()).filter(|t| *t != 0.0) {
-                self.found_tag("FileCreateDate", t);
-            }
+        let Some(stat) = stat else { return };
+        input.is_dir |= stat.is_dir();
+        self.found_tag("FileModifyDate", stat.mtime);
+        self.found_tag("FileAccessDate", stat.atime);
+        self.found_tag(if is_windows() { "FileCreateDate" } else { "FileInodeChangeDate" }, stat.ctime);
+        if let Some(t) = stat.created.filter(|t| *t != 0.0) {
+            self.found_tag("FileCreateDate", t);
         }
-        self.system_tags(&FileInfo::new(&meta));
+        self.system_tags(&stat);
         // extract MDItem tags if requested (only on plain files)
         if let (true, Some(name), Some(_)) = (is_mac(), filename, file_size) {
-            self.mac_os_tags(name, raf.is_some() && meta.is_file());
+            self.mac_os_tags(name, raf.is_some() && stat.is_file());
         }
     }
 
     /// Permissions, and more system info if the `SystemTags` option is set.
-    fn system_tags(&mut self, info: &FileInfo) {
-        self.found_tag("FilePermissions", info.mode);
+    fn system_tags(&mut self, stat: &Stat) {
+        self.found_tag("FilePermissions", i64::from(stat.mode));
         let sys = self.options.system_tags.truthy()
             || (self.call.request_all.truthy() && self.options.system_tags.is_undef());
         if sys || self.call.wants("fileattributes") {
-            let mut attr = format!("{} {}", info.mode & 0xf000, info.mode & 0x0e00);
+            let mut attr = format!("{} {}", stat.mode & 0xf000, stat.mode & 0x0e00);
             // add Windows file attributes if available
-            if let Some(a) = info.attributes {
+            if let Some(a) = stat.attributes {
                 attr = format!("{attr} {a}");
             }
             self.found_tag("FileAttributes", attr);
         }
         for (tag, val) in [
-            ("FileDeviceNumber", Some(info.dev)),
-            ("FileInodeNumber", Some(info.ino)),
-            ("FileHardLinks", Some(info.nlink)),
-            ("FileUserID", Some(info.uid)),
-            ("FileGroupID", Some(info.gid)),
-            ("FileDeviceID", Some(info.rdev)),
-            ("FileBlockSize", info.block_size),
-            ("FileBlockCount", info.blocks),
+            ("FileDeviceNumber", Some(stat.dev)),
+            ("FileInodeNumber", Some(stat.ino)),
+            ("FileHardLinks", Some(stat.nlink)),
+            ("FileUserID", Some(stat.uid)),
+            ("FileGroupID", Some(stat.gid)),
+            ("FileDeviceID", Some(stat.rdev)),
+            ("FileBlockSize", stat.block_size),
+            ("FileBlockCount", stat.blocks),
         ] {
             if sys || self.call.wants(&tag.to_ascii_lowercase()) {
                 self.found_tag(tag, val.map_or_else(|| Sv::str(""), Sv::Int));

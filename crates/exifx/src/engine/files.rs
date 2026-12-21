@@ -10,9 +10,10 @@ use super::charset::TextOrder;
 use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
+use crate::perl::stat::Stat;
 use crate::perl::{file_names, objects, symtab, warn, PStr};
 use crate::pcat;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -78,17 +79,14 @@ fn system_text(text: &[u8]) -> std::ffi::OsString {
 #[cfg(windows)]
 mod windows {
     use super::{path, path_bytes, windows_long_path};
-    use std::fs::File;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::path::Path;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
         fn DeleteFileW(file: *const u16) -> i32;
-        fn GetFileType(file: RawHandle) -> u32;
     }
 
     fn wide(p: &Path) -> Vec<u16> {
@@ -113,14 +111,6 @@ mod windows {
         check(unsafe { DeleteFileW(file.as_ptr()) })
     }
 
-    /// Is this a device such as "nul", or a pipe?
-    pub fn is_type(file: &File, pipe: bool) -> bool {
-        const FILE_TYPE_CHAR: u32 = 2;
-        const FILE_TYPE_PIPE: u32 = 3;
-        // SAFETY: the handle is valid
-        let kind = unsafe { GetFileType(file.as_raw_handle()) };
-        kind == if pipe { FILE_TYPE_PIPE } else { FILE_TYPE_CHAR }
-    }
 }
 
 /// Rename a file. An existing file is replaced, unless it is protected on Windows (which the standard library
@@ -138,27 +128,6 @@ pub fn remove(file: &Path) -> io::Result<()> {
     return windows::remove(file);
     #[cfg(not(windows))]
     std::fs::remove_file(file)
-}
-
-/// `-p $file`: is this a pipe?
-pub fn is_pipe(file: &File) -> bool {
-    #[cfg(unix)]
-    return file.metadata().is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type()));
-    #[cfg(windows)]
-    return windows::is_type(file, true);
-    #[cfg(not(any(unix, windows)))]
-    file.metadata().is_ok_and(|m| !m.is_file())
-}
-
-/// Is this a device of Windows such as "nul"? The standard library can't give information about it.
-pub fn is_windows_device(file: &File) -> bool {
-    #[cfg(windows)]
-    return windows::is_type(file, false);
-    #[cfg(not(windows))]
-    {
-        let _ = file;
-        false
-    }
 }
 
 /// Warn about a file name with a NUL character, see [`nul_warning`].
@@ -302,10 +271,37 @@ fn long_path(full: PStr) -> PStr {
     }
 }
 
+/// Numbers of errors that are the same in the C libraries of all systems.
+pub const ENOENT: i32 = 2;
+pub const EIO: i32 = 5;
+pub const EBADF: i32 = 9;
+pub const ENOTDIR: i32 = 20;
+pub const EISDIR: i32 = 21;
+pub const EINVAL: i32 = 22;
+
+/// An error of the C library that isn't one of Windows.
+#[derive(Debug)]
+struct Errno(i32);
+
+impl std::error::Error for Errno {}
+
+impl std::fmt::Display for Errno {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&strerror(self.0))
+    }
+}
+
+/// The error with this number.
+pub fn error_from(number: i32) -> io::Error {
+    if cfg!(windows) { io::Error::other(Errno(number)) } else { io::Error::from_raw_os_error(number) }
+}
+
 /// Number of an error (`$! + 0`).
 pub fn errno(e: &io::Error) -> i32 {
-    const EIO: i32 = 5;
-    e.raw_os_error().map_or(EIO, |n| if cfg!(windows) { errno_of_windows(n) } else { n })
+    match e.raw_os_error() {
+        Some(n) => if cfg!(windows) { errno_of_windows(n) } else { n },
+        None => e.get_ref().and_then(|e| e.downcast_ref()).map_or(EIO, |e: &Errno| e.0),
+    }
 }
 
 /// The C library has fewer errors than Windows.
@@ -366,29 +362,6 @@ pub fn unix_time(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
         Err(e) => -(e.duration().as_secs_f64().ceil() as i64),
-    }
-}
-
-/// Access, modification and creation times of a file in seconds since 1970. The last one
-/// is the time of the last change of the inode except on Windows.
-pub fn file_times(m: &Metadata) -> (f64, f64, f64) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (m.atime() as f64, m.mtime() as f64, m.ctime() as f64)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // FILETIME is in 100 ns intervals since 0:00 UTC Jan 1, 1601
-        // (89 leap years between 1601 and 1970)
-        let unix = |t: u64| t as f64 * 1e-7 - ((1970 - 1601) * 365 + 89) as f64 * 24.0 * 3600.0;
-        (unix(m.last_access_time()), unix(m.last_write_time()), unix(m.creation_time()))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let unix = |t: io::Result<SystemTime>| t.map_or(0.0, |t| unix_time(t) as f64);
-        (unix(m.accessed()), unix(m.modified()), unix(m.created()))
     }
 }
 
@@ -478,26 +451,25 @@ impl Drop for Pipe {
     }
 }
 
+/// Another handle for a stream, as a file.
+#[cfg(windows)]
+pub(crate) fn as_file(stream: &impl std::os::windows::io::AsHandle) -> io::Result<File> {
+    Ok(stream.as_handle().try_clone_to_owned()?.into())
+}
+
+/// Another handle for a stream, as a file.
+#[cfg(not(windows))]
+pub(crate) fn as_file(stream: &impl std::os::fd::AsFd) -> io::Result<File> {
+    Ok(stream.as_fd().try_clone_to_owned()?.into())
+}
+
 /// The standard input or output as a file.
 fn standard_stream(mode: Mode) -> io::Result<File> {
-    #[cfg(windows)]
-    use std::os::windows::io::AsHandle;
-    #[cfg(not(windows))]
-    use std::os::fd::AsFd;
-    macro_rules! dup {
-        ($s:expr) => {{
-            #[cfg(windows)]
-            let h = $s.as_handle().try_clone_to_owned()?;
-            #[cfg(not(windows))]
-            let h = $s.as_fd().try_clone_to_owned()?;
-            h.into()
-        }};
-    }
-    Ok(match mode {
+    match mode {
         // (Perl uses the standard input to update "-", too)
-        Mode::Read | Mode::Update => dup!(io::stdin()),
-        Mode::Write | Mode::Append => dup!(io::stdout()),
-    })
+        Mode::Read | Mode::Update => as_file(&io::stdin()),
+        Mode::Write | Mode::Append => as_file(&io::stdout()),
+    }
 }
 
 /// The standard input as a file, for information about it.
@@ -623,13 +595,15 @@ impl ExifTool {
     /// @perl Image::ExifTool::Exists
     pub fn exists(&mut self, name: &PStr, writing: bool) -> bool {
         let p = self.encode_file_name(name);
-        let is_device = || cfg!(windows) && File::open(&p).is_ok_and(|f| is_windows_device(&f));
+        let is_device = || {
+            cfg!(windows) && File::open(&p).and_then(|f| Stat::of_file(&f)).is_ok_and(|s| s.is_char_device())
+        };
         check_name(name, "ftis");
         if writing {
             check_name(name, "ftlink");
             // (named pipes already exist, but we pretend that they don't
             //  so we will be able to write them)
-            return (p.exists() || p.is_symlink() || is_device()) && !is_fifo(&p);
+            return (p.exists() || p.is_symlink() || is_device()) && !Stat::of(&p).is_ok_and(|s| s.is_fifo());
         }
         p.exists() || is_device()
     }
@@ -676,34 +650,20 @@ impl ExifTool {
     pub fn get_file_time<'a>(&mut self, file: impl Into<Target<'a>>) -> Option<(f64, f64, f64)> {
         let file = match file.into() {
             Target::Name(name) => name,
-            Target::Open(f) => return f.metadata().ok().map(|m| file_times(&m)),
+            Target::Open(f) => return Stat::of_file(f).ok().map(|s| (s.atime, s.mtime, s.ctime)),
         };
-        let meta = match self.open(&file, Mode::Read) {
-            Ok(f) => f.metadata(),
+        let stat = match self.open(&file, Mode::Read) {
+            Ok(f) => Stat::of_file(&f),
             Err(e) if !self.is_directory(&file) => Err(e),
-            Err(_) => std::fs::metadata(self.encode_file_name(&file)),
+            Err(_) => Stat::of(&self.encode_file_name(&file)),
         };
-        match meta {
-            Ok(m) => Some(file_times(&m)),
+        match stat {
+            Ok(s) => Some((s.atime, s.mtime, s.ctime)),
             Err(_) => {
                 self.warn([b"GetFileTime error for '", &file[..], b"'"].concat());
                 None
             }
         }
-    }
-}
-
-/// `-p $path`: is this a named pipe?
-fn is_fifo(p: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        std::fs::metadata(p).is_ok_and(|m| m.file_type().is_fifo())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = p;
-        false
     }
 }
 

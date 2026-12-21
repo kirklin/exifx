@@ -738,9 +738,9 @@ impl Interp<'_> {
             b"ARRAY" => g.used_array().map_or(Sv::Undef, Sv::Array),
             b"HASH" => g.used_hash().unwrap_or_default(),
             b"CODE" if g.is_sub_declared() => Sv::Code(g.code()),
-            b"GLOB" => Sv::new_ref(Sv::Glob(g)),
+            b"GLOB" => g.reference(),
             b"IO" | b"FILEHANDLE" if io::stream(&g).is_some() => {
-                let v = Sv::new_ref(Sv::Glob(g));
+                let v = Sv::new_ref(Sv::Glob(g)); // (`\*x` doesn't belong to this class)
                 objects::bless(&v, "IO::File".into());
                 v
             }
@@ -806,10 +806,10 @@ impl Interp<'_> {
                 Sv::new_ref(items.pop().unwrap_or_default())
             }
             Expr::Func(Func::Substr | Func::Pos, _) => Sv::new_ref(self.scalar(e)?),
-            Expr::Glob(g) => Sv::new_ref(Sv::Glob(g.clone())),
+            Expr::Glob(g) => g.reference(),
             _ => match self.place(e)? {
                 Place::Cell(c) => Sv::Ref(c),
-                Place::Glob(g) => Sv::new_ref(Sv::Glob(g)),
+                Place::Glob(g) => g.reference(),
                 p @ (Place::Index(..) | Place::Key(..)) => self.link(p)?,
                 p => Sv::new_ref(self.load(&p)?),
             },

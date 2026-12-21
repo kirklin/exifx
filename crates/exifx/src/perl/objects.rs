@@ -102,6 +102,11 @@ pub fn is_env(h: &HashRef) -> bool {
     ENV.get() == addr
 }
 
+/// `$ENV{$name}`
+pub fn env(name: &str) -> Sv {
+    symtab::glob(b"main::ENV").hash().get(name)
+}
+
 /// Give a new process the variables of `%ENV`.
 pub fn pass_env(command: &mut std::process::Command) {
     if let Sv::Hash(h) = symtab::glob(b"main::ENV").hash() {

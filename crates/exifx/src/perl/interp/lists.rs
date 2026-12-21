@@ -133,8 +133,8 @@ impl Interp<'_> {
             Expr::Eval(b) => out.extend(self.eval_block(b, Want::List)?.into_list()),
             Expr::EvalStr(s) => out.extend(self.eval_string(s, Want::List)?.into_list()),
             Expr::ReadLine(e) => {
-                let h = self.scalar(e)?;
-                self.read_lines(&h, out)?;
+                let h = self.line_handle(e)?;
+                self.read_lines(h, out)?;
             }
             Expr::Return(_) | Expr::Jump(..) => {
                 self.scalar(e)?;

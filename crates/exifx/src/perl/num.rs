@@ -547,7 +547,7 @@ fn whole(v: &Sv) -> Option<Whole> {
             Sv::Uint(u) => Some(Whole { neg: false, mag: u }),
             _ => None,
         },
-        other => Some(Whole::from_i64(other.addr() as i64)),
+        other => Some(Whole::from_i64(other.ref_number() as i64)),
     }
 }
 
@@ -607,7 +607,7 @@ pub fn to_uv(v: &Sv) -> u64 {
         Sv::Num(n) => f64_to_uv(*n),
         // (a large number has the same bits in both types)
         Sv::Str(s) => str_to_iv(s) as u64,
-        _ => v.addr() as u64,
+        _ => v.ref_number() as u64,
     }
 }
 
@@ -638,7 +638,7 @@ pub fn to_iv(v: &Sv) -> i64 {
         Sv::Uint(u) => *u as i64,
         Sv::Num(n) => f64_to_iv(*n),
         Sv::Str(s) => str_to_iv(s),
-        _ => v.addr() as i64,
+        _ => v.ref_number() as i64,
     }
 }
 

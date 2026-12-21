@@ -13,10 +13,11 @@
 
 use super::files;
 use crate::perl::io::FileHandle;
+use crate::perl::stat::Stat;
 use crate::perl::members::static_name;
 use crate::perl::{num, symtab, PStr, Sv};
 use std::cell::RefCell;
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::rc::Rc;
 
@@ -33,31 +34,8 @@ enum Source {
     Mem(PStr),
     File(File),
     /// A stream that can't seek: everything read so far is kept.
-    Pipe { from: Box<dyn Read>, eof: bool, meta: Option<Box<Metadata>>, kind: Kind },
+    Pipe { from: Box<dyn Read>, eof: bool, stat: Option<Box<Stat>> },
     Closed,
-}
-
-/// What a stream belongs to.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Kind {
-    /// `-p $fh`
-    Pipe,
-    /// A device of Windows such as "nul"
-    WindowsDevice,
-    #[default]
-    Other,
-}
-
-impl Kind {
-    fn of(f: &File) -> Kind {
-        if files::is_pipe(f) {
-            Kind::Pipe
-        } else if files::is_windows_device(f) {
-            Kind::WindowsDevice
-        } else {
-            Kind::Other
-        }
-    }
 }
 
 struct Inner {
@@ -98,25 +76,25 @@ impl Raf {
     ///
     /// @perl File::RandomAccess::SeekTest
     pub fn from_file(mut f: File) -> Raf {
-        let seekable = f.metadata().map(|m| m.is_file()).unwrap_or(false) && f.stream_position().is_ok();
+        let stat = Stat::of_file(&f).ok();
+        let seekable = stat.as_ref().is_some_and(Stat::is_file) && f.stream_position().is_ok();
         if seekable {
             let pos = f.stream_position().unwrap_or(0) as i64;
             let r = Raf::make(Source::File(f));
             r.0.borrow_mut().pos = pos;
             r
         } else {
-            let (meta, kind) = (f.metadata().ok(), Kind::of(&f));
-            Raf::from_stream(Box::new(f), meta, kind)
+            Raf::from_stream(Box::new(f), stat)
         }
     }
 
     /// Read from a stream, keeping its data in memory to allow seeking.
     pub fn from_reader(r: Box<dyn Read>) -> Raf {
-        Raf::from_stream(r, None, Kind::Other)
+        Raf::from_stream(r, None)
     }
 
-    fn from_stream(from: Box<dyn Read>, meta: Option<Metadata>, kind: Kind) -> Raf {
-        Raf::make(Source::Pipe { from, eof: false, meta: meta.map(Box::new), kind })
+    fn from_stream(from: Box<dyn Read>, stat: Option<Stat>) -> Raf {
+        Raf::make(Source::Pipe { from, eof: false, stat: stat.map(Box::new) })
     }
 
     /// Read from a file that has been opened by Perl code, starting at its current position.
@@ -129,9 +107,8 @@ impl Raf {
 
     /// Read from the standard input. (This is buffered even if it is redirected from a file.)
     pub fn stdin() -> Raf {
-        let file = files::standard_input().ok();
-        let kind = file.as_ref().map(Kind::of).unwrap_or_default();
-        Raf::from_stream(Box::new(io::stdin()), file.and_then(|f| f.metadata().ok()), kind)
+        let stat = files::standard_input().and_then(|f| Stat::of_file(&f)).ok();
+        Raf::from_stream(Box::new(io::stdin()), stat)
     }
 
     /// Read from the standard input more than once. A file is read again from its start, even if
@@ -331,28 +308,11 @@ impl Raf {
     }
 
     /// File system information about an open file, or the device or pipe that is read.
-    pub fn metadata(&self) -> Option<Metadata> {
+    pub fn stat(&self) -> Option<Stat> {
         match &self.0.borrow().src {
-            Source::File(f) => f.metadata().ok(),
-            Source::Pipe { meta, .. } => meta.as_deref().cloned(),
+            Source::File(f) => Stat::of_file(f).ok(),
+            Source::Pipe { stat, .. } => stat.as_deref().cloned(),
             _ => None,
-        }
-    }
-
-    /// Reading from a pipe (`-p $fh`)? This isn't the case for other devices.
-    pub fn is_fifo(&self) -> bool {
-        self.kind() == Kind::Pipe
-    }
-
-    /// Reading from a device of Windows such as "nul", for which there is no [`Raf::metadata`]?
-    pub fn is_windows_device(&self) -> bool {
-        self.kind() == Kind::WindowsDevice
-    }
-
-    fn kind(&self) -> Kind {
-        match self.0.borrow().src {
-            Source::Pipe { kind, .. } => kind,
-            _ => Kind::Other,
         }
     }
 

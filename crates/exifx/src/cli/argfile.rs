@@ -8,6 +8,7 @@ use super::messages::print_stderr;
 use super::signals;
 use super::state::{App, StayOpen, StayOpenState};
 use crate::engine::out::from_text;
+use crate::perl::stat::Stat;
 use crate::perl::PStr;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
@@ -115,16 +116,7 @@ impl StayOpen {
 
 /// Is this a pipe or a socket?
 fn is_pipe(file: &File) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        file.metadata().is_ok_and(|m| m.file_type().is_fifo() || m.file_type().is_socket())
-    }
-    #[cfg(not(unix))]
-    {
-        use std::io::IsTerminal;
-        !file.is_terminal() && !file.metadata().is_ok_and(|m| m.is_file())
-    }
+    Stat::of_file(file).is_ok_and(|s| s.is_fifo() || s.is_socket())
 }
 
 impl App {

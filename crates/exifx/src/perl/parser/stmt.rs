@@ -8,7 +8,7 @@ use super::{Parser, Result, Unit};
 use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::symtab::{self, Sigil};
-use crate::perl::version::version;
+use crate::perl::version::{check_perl, version};
 use crate::perl::warnings::Line;
 use crate::perl::{CodeRef, PStr, Sv};
 use std::rc::Rc;
@@ -591,10 +591,14 @@ impl Parser<'_> {
         self.skip();
         // a version of Perl
         if self.peek().is_ascii_digit() || self.peek() == b'v' && self.peek_at(1).is_ascii_digit() {
-            while !self.eof() && self.peek() != b';' && self.peek() != b'}' {
-                self.pos += 1;
-            }
+            let required = self.module_version()?.unwrap_or_default();
             self.end_of_statement()?;
+            let strict = check_perl(&required, no).map_err(|msg| {
+                self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())
+            })?;
+            if !no {
+                self.strict.set_default(strict);
+            }
             return Ok(StmtOp::Nop);
         }
         let end = name_end(&self.src, self.pos, true);
@@ -697,14 +701,15 @@ impl Parser<'_> {
         match module {
             "strict" => {
                 let has = |k: &str| all || list.iter().any(|v| v.str_eq(k));
+                let strict = &mut self.strict;
                 if has("refs") {
-                    self.strict.refs = !no;
+                    (strict.refs, strict.is_set.0) = (!no, true);
                 }
                 if has("vars") {
-                    self.strict.vars = !no;
+                    (strict.vars, strict.is_set.1) = (!no, true);
                 }
                 if has("subs") {
-                    self.strict.subs = !no;
+                    (strict.subs, strict.is_set.2) = (!no, true);
                 }
             }
             "warnings" => {

@@ -253,7 +253,7 @@ impl<'e> Interp<'e> {
                 file: body.map_or_else(|| NATIVE.with(Rc::clone), |b| b.file.clone()),
                 early: Vec::new(),
             },
-            line: Line { number: 1, warnings: Warnings::default(), package },
+            line: Line { number: 1, warnings: Warnings::default(), package, strict_refs: false },
             matched,
             saved: Vec::new(),
             positions: Vec::new(),
@@ -807,8 +807,8 @@ impl<'e> Interp<'e> {
                 self.file_test(*c, &v)
             }
             Expr::ReadLine(e) => {
-                let h = self.scalar(e)?;
-                self.read_line(&h)
+                let h = self.line_handle(e)?;
+                self.read_line(h)
             }
             Expr::Do(b) => {
                 let mut out = Out::Scalar(Sv::Undef);

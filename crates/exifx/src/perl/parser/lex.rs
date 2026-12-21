@@ -579,7 +579,12 @@ impl Parser<'_> {
 
     /// The current line for a statement.
     pub(super) fn here(&self) -> Line {
-        Line { number: self.line(), warnings: self.warnings, package: Package::new(&self.package) }
+        Line {
+            number: self.line(),
+            warnings: self.warnings,
+            package: Package::new(&self.package),
+            strict_refs: self.strict.refs,
+        }
     }
 
     // ---- messages ------------------------------------------------------------------

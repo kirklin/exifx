@@ -234,7 +234,7 @@ impl Sv {
             Sv::Uint(u) => *u as f64,
             Sv::Num(n) => *n,
             Sv::Str(s) => num::atof(s),
-            _ => self.addr() as f64,
+            _ => self.ref_number() as f64,
         }
     }
 
@@ -255,7 +255,7 @@ impl Sv {
             Sv::Int(_) | Sv::Uint(_) | Sv::Num(_) => self.clone(),
             Sv::Undef => Sv::Int(0),
             Sv::Str(s) => num::parse_num(s.as_bytes()),
-            other => Sv::Int(other.addr() as i64),
+            other => Sv::Int(other.ref_number() as i64),
         }
     }
 
@@ -275,6 +275,11 @@ impl Sv {
             Sv::Glob(g) => Rc::as_ptr(g) as *const u8 as usize,
             _ => 0,
         }
+    }
+
+    /// The number of a reference, which is its address. (A glob isn't a reference, but like a string.)
+    pub fn ref_number(&self) -> usize {
+        if matches!(self, Sv::Glob(_)) { 0 } else { self.addr() }
     }
 
     // ---- access to contents -------------------------------------------------

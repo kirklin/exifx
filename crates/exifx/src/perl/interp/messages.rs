@@ -247,6 +247,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            Sv::Glob(_) => self.not_a_number(&v.to_pstr(), None, op),
             _ => Ok(()),
         }
     }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Information from the operating system for Perl code: users, groups and access rights.
+//! Information from the operating system for Perl code: users, groups, processes and constants.
 
 use super::Sv;
-use std::fs::Metadata;
-use std::path::Path;
+
+#[cfg(unix)]
+pub use sys::{is_in_group, user_id};
 
 /// `getpwuid($uid)` and `getpwnam($name)`: name, password, uid, gid, quota, comment, full name,
 /// home directory and shell. Empty if there is no such user.
@@ -31,24 +32,6 @@ pub fn login_name() -> Sv {
     }
 }
 
-/// Kinds of access to a file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Access {
-    Read,
-    Write,
-    Execute,
-}
-
-/// May the user access a file? Like Perl, this only looks at the mode of the file.
-pub fn may_access(file: &Metadata, how: Access) -> bool {
-    sys::may_access(file, how)
-}
-
-/// Does a file belong to the user?
-pub fn is_owner(file: &Metadata) -> bool {
-    sys::is_owner(file)
-}
-
 /// User and system time of this process in seconds.
 pub fn times() -> (f64, f64) {
     sys::times()
@@ -63,11 +46,6 @@ pub fn identity() -> [Sv; 4] {
 /// `umask`: set the access rights that new files don't get, or only return them.
 pub fn umask(new: Option<i64>) -> i64 {
     sys::umask(new)
-}
-
-/// `chown`
-pub fn change_owner(p: &Path, user: i64, group: i64) -> std::io::Result<()> {
-    sys::change_owner(p, user, group)
 }
 
 /// `kill`: send a signal to a process, or to a group of processes if its number is negative.
@@ -93,12 +71,9 @@ pub fn file_constants() -> [&'static [(&'static str, i32)]; 2] {
 
 #[cfg(unix)]
 mod sys {
-    use super::{Access, Sv, UserKey};
+    use super::{Sv, UserKey};
     use std::ffi::{c_char, CStr, CString};
-    use std::fs::Metadata;
     use std::io;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
 
     /// Constants of the C library with their names.
     macro_rules! constants {
@@ -206,32 +181,14 @@ mod sys {
         }
     }
 
-    pub fn may_access(file: &Metadata, how: Access) -> bool {
-        let bit = match how {
-            Access::Read => 0o4,
-            Access::Write => 0o2,
-            Access::Execute => 0o1,
-        };
-        let mode = file.mode();
-        if user_id() == 0 {
-            // (root may do everything, but a program must be executable for somebody)
-            return how != Access::Execute || mode & 0o111 != 0 || file.is_dir();
-        }
-        let shift = if is_owner(file) { 6 } else if is_in_group(file.gid()) { 3 } else { 0 };
-        mode & (bit << shift) != 0
-    }
-
-    pub fn is_owner(file: &Metadata) -> bool {
-        file.uid() == user_id()
-    }
-
-    fn user_id() -> u32 {
+    /// The effective user.
+    pub fn user_id() -> u32 {
         // SAFETY: this function has no arguments and can't fail
         unsafe { libc::geteuid() }
     }
 
     /// Is the user a member of this group?
-    fn is_in_group(id: u32) -> bool {
+    pub fn is_in_group(id: u32) -> bool {
         // SAFETY: this call has no arguments and can't fail
         let effective = unsafe { libc::getegid() };
         effective == id || groups().contains(&id)
@@ -294,11 +251,6 @@ mod sys {
         }
     }
 
-    pub fn change_owner(p: &Path, user: i64, group: i64) -> io::Result<()> {
-        let id = |n: i64| u32::try_from(n).ok();
-        std::os::unix::fs::chown(p, id(user), id(group))
-    }
-
     pub fn send_signal(process: i64, signal: i32) -> io::Result<()> {
         let id = libc::pid_t::try_from(process).map_err(|_| io::Error::from_raw_os_error(libc::ESRCH))?;
         // SAFETY: this call has no pointers
@@ -308,10 +260,8 @@ mod sys {
 
 #[cfg(not(unix))]
 mod sys {
-    use super::{Access, Sv, UserKey};
-    use std::fs::Metadata;
+    use super::{Sv, UserKey};
     use std::io;
-    use std::path::Path;
 
     pub static ERRORS: &[(&str, i32)] = &[
         ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("ENXIO", 6), ("E2BIG", 7),
@@ -343,14 +293,6 @@ mod sys {
         None
     }
 
-    pub fn may_access(file: &Metadata, how: Access) -> bool {
-        how != Access::Write || !file.permissions().readonly()
-    }
-
-    pub fn is_owner(_: &Metadata) -> bool {
-        true
-    }
-
     pub fn times() -> (f64, f64) {
         (0.0, 0.0)
     }
@@ -361,10 +303,6 @@ mod sys {
 
     pub fn umask(_: Option<i64>) -> i64 {
         0
-    }
-
-    pub fn change_owner(_: &Path, _: i64, _: i64) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
     }
 
     pub fn send_signal(_: i64, _: i32) -> io::Result<()> {

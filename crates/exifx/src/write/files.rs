@@ -6,12 +6,10 @@ use crate::engine::files::{self, split_file_name, standard_output, Mode, Target}
 use crate::engine::table::{require, table};
 use crate::engine::ExifTool;
 use crate::formats::mac_os;
+use crate::perl::stat::{self, Stat};
 use crate::perl::symtab::{is_mac, is_windows};
 use crate::perl::{time, PStr, Sv};
 use crate::{pcat, pdata, rx};
-use std::fs::{File, FileTimes};
-use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
 
 impl ExifTool {
     /// `$self->GetNewValue($tag, \$nvHash)` for a tag that describes the file itself, like
@@ -270,10 +268,10 @@ impl ExifTool {
         if let Some(perm) = self.new_file_value("FilePermissions").0 {
             let mode = perm.to_int() as u32 & 0o7777;
             let is_set = match &file {
-                Target::Name(name) => set_permissions(&self.encode_file_name(name), mode),
-                Target::Open(file) => set_permissions_of(file, mode),
+                Target::Name(name) => stat::set_mode(&self.encode_file_name(name), mode),
+                Target::Open(file) => stat::set_mode_of(file, mode),
             };
-            if is_set {
+            if is_set.is_ok() {
                 self.verbose_value("+ FilePermissions", &perm, "");
                 result = 1;
             } else {
@@ -284,12 +282,12 @@ impl ExifTool {
         let uid = self.new_file_value("FileUserID").0;
         let gid = self.new_file_value("FileGroupID").0;
         if uid.is_some() || gid.is_some() {
-            let id = |v: &Option<Sv>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0);
+            let id = |v: &Option<Sv>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0).map(|n| n as u32);
             let is_set = match &file {
-                Target::Name(name) => set_owner(&self.encode_file_name(name), id(&uid), id(&gid)),
-                Target::Open(file) => set_owner_of(file, id(&uid), id(&gid)),
+                Target::Name(name) => stat::set_owner(&self.encode_file_name(name), id(&uid), id(&gid)),
+                Target::Open(file) => stat::set_owner_of(file, id(&uid), id(&gid)),
             };
-            if is_set {
+            if is_set.is_ok() {
                 for (tag, val) in [("+ FileUserID", uid), ("+ FileGroupID", gid)] {
                     if let Some(val) = val.filter(|v| v.to_num() >= 0.0) {
                         self.verbose_value(tag, &val, "");
@@ -387,7 +385,7 @@ impl ExifTool {
             },
         };
         if cfg!(windows) {
-            let set = f.set_times(file_times(atime, mtime, ctime));
+            let set = f.set_times(stat::file_times(atime, mtime, ctime));
             if let Err(e) = &set {
                 self.warn(format!("Win32::API SetFileTime returned {}", e.raw_os_error().unwrap_or_default()));
             }
@@ -397,8 +395,9 @@ impl ExifTool {
             return true; // (nothing to do)
         };
         // (this may fail on the first try if futimes is not implemented)
-        let success = futimes(f, a, m)
-            || name.is_some_and(|name| utime(&self.encode_file_name(&name), a, m));
+        let times = Some((a as i64, m as i64));
+        let success = stat::set_times_of(f, times).is_ok()
+            || name.is_some_and(|name| stat::set_times(&self.encode_file_name(&name), times).is_ok());
         if !success && !no_warn {
             self.warn("Error setting file time");
         }
@@ -411,7 +410,7 @@ impl ExifTool {
         if atime.is_some() || mtime.is_some() {
             let (a, m) = self.get_file_time(file).map_or((None, None), |(a, m, _)| (Some(a), Some(m)));
             if let (Some(a), Some(m)) = (atime.or(a), mtime.or(m)) {
-                success = utime(&self.encode_file_name(file), a, m);
+                success = stat::set_times(&self.encode_file_name(file), Some((a as i64, m as i64))).is_ok();
             }
         }
         if !success {
@@ -436,25 +435,16 @@ impl ExifTool {
     ///
     /// @perl Image::ExifTool::CopyFileAttrs
     pub fn copy_file_attrs(&mut self, src: &PStr, dst: &PStr) {
-        let Ok(meta) = std::fs::metadata(self.encode_file_name(src)) else { return };
+        let Ok(old) = Stat::of(&self.encode_file_name(src)) else { return };
         let dst = self.encode_file_name(dst);
         // copy file attributes unless we already set them
         if self.get_new_values("FilePermissions").is_empty() {
-            #[cfg(unix)]
-            let mode = std::os::unix::fs::MetadataExt::mode(&meta);
-            // (only this one of the attributes of Windows is a part of the mode)
-            #[cfg(not(unix))]
-            let mode = if meta.permissions().readonly() { 0o444 } else { 0o666 };
-            set_permissions(&dst, mode);
+            let _ = stat::set_mode(&dst, old.mode & 0o7777);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{chown, MetadataExt};
-            let mut new = |tag: &str| self.get_new_values(tag).first().map(|v| v.to_int() as u32);
-            let (uid, gid) = (new("FileUserID"), new("FileGroupID"));
-            if uid.is_none() || gid.is_none() {
-                let _ = chown(&dst, uid.or(Some(meta.uid())), gid.or(Some(meta.gid())));
-            }
+        let mut new = |tag: &str| self.get_new_values(tag).first().map(|v| v.to_int() as u32);
+        let (uid, gid) = (new("FileUserID"), new("FileGroupID"));
+        if uid.is_none() || gid.is_none() {
+            let _ = stat::set_owner(&dst, uid.or(Some(old.uid as u32)), gid.or(Some(old.gid as u32)));
         }
     }
 
@@ -504,55 +494,6 @@ impl ExifTool {
     }
 }
 
-/// `chmod($mode, $file)`
-#[cfg(unix)]
-fn set_permissions(file: &Path, mode: u32) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).is_ok()
-}
-
-/// `chmod($mode, $fh)`
-#[cfg(unix)]
-fn set_permissions_of(file: &File, mode: u32) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(std::fs::Permissions::from_mode(mode)).is_ok()
-}
-
-#[cfg(not(unix))]
-fn set_permissions_of(_: &File, _: u32) -> bool {
-    false // (Perl has no fchmod there)
-}
-
-#[cfg(not(unix))]
-fn set_permissions(file: &Path, mode: u32) -> bool {
-    let Ok(meta) = std::fs::metadata(file) else { return false };
-    let mut perm = meta.permissions();
-    perm.set_readonly(mode & 0o200 == 0);
-    std::fs::set_permissions(file, perm).is_ok()
-}
-
-/// `chown($uid, $gid, $file)`
-#[cfg(unix)]
-fn set_owner(file: &Path, uid: Option<i64>, gid: Option<i64>) -> bool {
-    std::os::unix::fs::chown(file, uid.map(|n| n as u32), gid.map(|n| n as u32)).is_ok()
-}
-
-/// `chown($uid, $gid, $fh)`
-#[cfg(unix)]
-fn set_owner_of(file: &File, uid: Option<i64>, gid: Option<i64>) -> bool {
-    std::os::unix::fs::fchown(file, uid.map(|n| n as u32), gid.map(|n| n as u32)).is_ok()
-}
-
-#[cfg(not(unix))]
-fn set_owner_of(_: &File, _: Option<i64>, _: Option<i64>) -> bool {
-    false // (Perl has no fchown there)
-}
-
-#[cfg(not(unix))]
-fn set_owner(_: &Path, _: Option<i64>, _: Option<i64>) -> bool {
-    true // (does nothing)
-}
-
 /// `link($file, $new)`: this follows symbolic links or not, depending on the system.
 #[cfg(unix)]
 fn hard_link(file: &PStr, new: &PStr) -> bool {
@@ -587,69 +528,6 @@ fn sym_link(file: &PStr, new: &PStr) -> Result<(), PStr> {
 #[cfg(not(unix))]
 fn sym_link(_: &PStr, _: &PStr) -> Result<(), PStr> {
     Err("SymLink not supported in Windows".into())
-}
-
-/// Times to be set for a file, given in seconds since 1970.
-fn file_times(atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) -> FileTimes {
-    let time = |t: f64| {
-        // (only Windows has fractions of a second here)
-        let t = if cfg!(windows) { t } else { t.trunc() };
-        let d = Duration::try_from_secs_f64(t.abs()).unwrap_or_default();
-        if t < 0.0 { UNIX_EPOCH.checked_sub(d) } else { UNIX_EPOCH.checked_add(d) }.unwrap_or(UNIX_EPOCH)
-    };
-    let mut times = FileTimes::new();
-    if let Some(t) = atime {
-        times = times.set_accessed(time(t));
-    }
-    if let Some(t) = mtime {
-        times = times.set_modified(time(t));
-    }
-    #[cfg(windows)]
-    if let Some(t) = ctime {
-        times = std::os::windows::fs::FileTimesExt::set_created(times, time(t));
-    }
-    let _ = ctime;
-    times
-}
-
-#[cfg(unix)]
-fn time_values(atime: f64, mtime: f64) -> [libc::timeval; 2] {
-    [atime, mtime].map(|t| libc::timeval { tv_sec: t as libc::time_t, tv_usec: 0 })
-}
-
-/// `utime($atime, $mtime, $handle)`: set the times of an open file. (`File::set_times` doesn't fail on macOS if it is
-/// a pipe.)
-#[cfg(unix)]
-fn futimes(file: &std::fs::File, atime: f64, mtime: f64) -> bool {
-    use std::os::fd::AsRawFd;
-    let times = time_values(atime, mtime);
-    // SAFETY: the file is open, and there are two times
-    unsafe { libc::futimes(file.as_raw_fd(), times.as_ptr()) == 0 }
-}
-
-#[cfg(not(unix))]
-fn futimes(file: &std::fs::File, atime: f64, mtime: f64) -> bool {
-    file.set_times(file_times(Some(atime), Some(mtime), None)).is_ok()
-}
-
-/// `utime($atime, $mtime, $file)`: set the times of a file that can't be opened.
-#[cfg(unix)]
-fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(name) = std::ffi::CString::new(file.as_os_str().as_bytes()) else { return false };
-    let times = time_values(atime, mtime);
-    // SAFETY: the name is a valid C string, and there are two times
-    unsafe { libc::utimes(name.as_ptr(), times.as_ptr()) == 0 }
-}
-
-#[cfg(windows)]
-fn utime(file: &Path, atime: f64, mtime: f64) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    /// Open directories, too
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let times = file_times(Some(atime), Some(mtime), None);
-    let f = std::fs::File::options().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(file);
-    f.and_then(|f| f.set_times(times)).is_ok()
 }
 
 /// `GetNewFileName($file, $newName)`: new path for a file. `new` may be a name, a

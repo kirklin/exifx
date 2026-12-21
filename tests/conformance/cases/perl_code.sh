@@ -79,3 +79,11 @@ HOME=/home/me exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 ### file_names
 export SNIPPETS=$TOOLS/snippets/file_names.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### functions-of-files
+export SNIPPETS=$TOOLS/snippets/file_functions.txt
+exiftool -config $TOOLS/snippets/run.config -ver; echo $?
+
+### handles-that-are-not-open
+export SNIPPETS=$TOOLS/snippets/open_handles.txt
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?

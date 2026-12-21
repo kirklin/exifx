@@ -10,7 +10,7 @@ use crate::data::{Kind, Node};
 use crate::engine::{registry, table};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// The variables, the subroutine and the file handle with one name (Perl calls this a
 /// "typeglob").
@@ -24,6 +24,8 @@ pub struct Glob {
     hash: RefCell<Option<Sv>>,
     code: RefCell<Option<CodeRef>>,
     io: RefCell<Option<Rc<FileHandle>>>,
+    /// The reference to this.
+    own: RefCell<Weak<RefCell<Sv>>>,
     /// Variables that may be used without a package name although `use strict` is in
     /// effect, by their [`Sigil`].
     declared: Cell<u8>,
@@ -77,8 +79,17 @@ impl Glob {
             hash: RefCell::default(),
             code: RefCell::default(),
             io: RefCell::default(),
+            own: RefCell::default(),
             declared: Cell::new(0),
         }
+    }
+
+    /// `\*x`, which is always the same reference.
+    pub fn reference(self: &Rc<Glob>) -> Sv {
+        let mut own = self.own.borrow_mut();
+        let r = own.upgrade().unwrap_or_else(|| Rc::new(RefCell::new(Sv::Glob(self.clone()))));
+        *own = Rc::downgrade(&r);
+        Sv::Ref(r)
     }
 
     /// Static data for the variable.

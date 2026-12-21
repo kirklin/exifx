@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Versions of modules: `use Module 1.5` and `Module->VERSION(1.5)`.
+//! Versions of modules and of Perl: `use Module 1.5`, `Module->VERSION(1.5)` and `use 5.010`.
 
 use super::{modules, symtab, PStr, Sv};
 
@@ -17,9 +17,11 @@ impl Version {
         if text.is_empty() {
             return Err("version required");
         }
-        if text.iter().all(|&c| c < b' ') {
-            // (a literal such as v1.2)
+        if is_literal(&text) {
             return Ok(Version { parts: text.iter().map(|&c| c.into()).collect(), is_dotted: true, text });
+        }
+        if text.starts_with(b"-") {
+            return Err("negative version number");
         }
         let digits = text.strip_prefix(b"v").unwrap_or(&text);
         if !digits.first().is_some_and(u8::is_ascii_digit) {
@@ -59,9 +61,46 @@ impl Version {
     }
 }
 
+/// Is this the value of a literal such as v1.2? Its characters have these codes.
+pub fn is_literal(text: &[u8]) -> bool {
+    text.first().is_some_and(|&c| c < b' ')
+}
+
+fn invalid(reason: &str) -> String {
+    format!("Invalid version format ({reason})")
+}
+
+/// `use VERSION`: is Perl new enough? For `no VERSION` it must be older. The result tells whether this version of
+/// Perl turns on `use strict`.
+pub fn check_perl(required: &Sv, no: bool) -> Result<bool, String> {
+    let have = Version::new(&symtab::glob(b"main::]").get()).map_err(invalid)?;
+    let required = Version::new(required).map_err(invalid)?;
+    let (shown, own) = (required.show(true), have.show(true));
+    if no {
+        if have.is_less(&required) {
+            return Ok(false);
+        }
+        return Err(format!("Perls since {shown} too modern--this is {own}, stopped"));
+    }
+    if !have.is_less(&required) {
+        return Ok(!required.is_less(&Version { text: PStr::EMPTY, parts: vec![5, 11], is_dotted: true }));
+    }
+    let is_clear = required.part(0) > 5
+        || required.is_dotted
+        || required.parts.len() > 2
+        || required.text.windows(2).any(|w| w == b".0");
+    let hint = if is_clear {
+        String::new()
+    } else {
+        // `use 5.8` stands for version 5.800
+        let second = required.part(1);
+        format!(" (did you mean v5.{}.0?)", second / if second >= 600 { 100 } else { 10 })
+    };
+    Err(format!("Perl {shown} required{hint}--this is only {own}, stopped"))
+}
+
 /// `$module->VERSION($required)`: the version of a module. It is an error if it is too old.
 pub fn version(module: &str, required: Option<&Sv>) -> Result<Sv, String> {
-    let invalid = |reason: &str| format!("Invalid version format ({reason})");
     let own = symtab::glob(format!("{module}::VERSION").as_bytes()).get();
     let have = own.clone().defined().map(|v| Version::new(&v).map_err(invalid)).transpose()?;
     let Some(required) = required else { return Ok(own) };

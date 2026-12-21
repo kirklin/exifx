@@ -31,10 +31,20 @@ pub struct Strict {
     pub refs: bool,
     pub vars: bool,
     pub subs: bool,
+    /// The parts named in `use strict` or `no strict`, in the same order. `use VERSION` doesn't change these.
+    pub is_set: (bool, bool, bool),
 }
 
 impl Strict {
-    pub const ALL: Strict = Strict { refs: true, vars: true, subs: true };
+    pub const ALL: Strict = Strict { refs: true, vars: true, subs: true, is_set: (true, true, true) };
+
+    /// `use VERSION`
+    fn set_default(&mut self, on: bool) {
+        let change = |part: &mut bool, is_set: bool| *part = if is_set { *part } else { on };
+        change(&mut self.refs, self.is_set.0);
+        change(&mut self.vars, self.is_set.1);
+        change(&mut self.subs, self.is_set.2);
+    }
 }
 
 /// An error that ends the parsing.

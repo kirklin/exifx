@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Built-in functions.
 
+use super::files::selected;
 use super::lists::Item;
 use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
@@ -59,7 +60,7 @@ impl Interp<'_> {
     /// Run something that may give warnings without a position, and issue them properly. The
     /// arguments (and the one before them) are needed to find the names of undefined variables, and
     /// strings that were used as numbers before.
-    fn with_warnings<T>(
+    pub(super) fn with_warnings<T>(
         &mut self,
         first: Option<&Expr>,
         args: &[Expr],
@@ -958,8 +959,8 @@ impl Interp<'_> {
     /// Evaluate the operands of `print`, and write them.
     pub(super) fn print(&mut self, p: &Print) -> R<Sv> {
         let handle = match &p.to {
-            Some(e) => Some(self.scalar(e)?),
-            None => None,
+            Some(e) => self.output_handle(e)?,
+            None => Some(selected()),
         };
         let values = self.values(&p.args)?;
         let mut data = Vec::new();
@@ -993,7 +994,7 @@ impl Interp<'_> {
             }
             symtab::glob(b"main::\\").get().append_to(&mut data);
         }
-        self.write_to(handle.as_ref(), &data, if p.format { "printf" } else if p.newline { "say" } else { "print" })
+        self.write_to(handle, &data, if p.format { "printf" } else if p.newline { "say" } else { "print" })
     }
 }
 

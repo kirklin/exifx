@@ -2,6 +2,7 @@
 //! Names of files that match a pattern, as in the module `File::Glob` of Perl.
 
 use super::symtab::is_windows;
+use super::objects;
 use super::system::{self, UserKey};
 use super::PStr;
 use crate::engine::files::{path, path_bytes};
@@ -298,8 +299,8 @@ fn expand_home(pattern: &[Char]) -> Vec<Char> {
         let end = rest.iter().position(|c| *c == b'/'.into()).unwrap_or(rest.len());
         let user: Vec<u8> = rest[..end].iter().map(|c| plain(*c)).collect();
         let home = if user.is_empty() {
-            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE").filter(|_| is_windows()));
-            home.map(|h| path_bytes(h.as_ref()))
+            let home = objects::env("HOME").defined();
+            home.or_else(|| objects::env("USERPROFILE").defined().filter(|_| is_windows())).map(|h| h.to_pstr())
         } else {
             system::user(&UserKey::Name(user)).get(7).map(|dir| dir.to_pstr())
         };

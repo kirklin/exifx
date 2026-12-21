@@ -6,7 +6,10 @@
 
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
-use crate::engine::files::{errno as errno_of, errno_text, path, path_bytes, shell_command, strerror};
+use super::stat::Stat;
+use crate::engine::files::{
+    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, shell_command, strerror, EBADF,
+};
 use crate::engine::out::{end_of_stdout, from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
@@ -30,7 +33,7 @@ enum Stream {
     PipeTo(Child, Option<ChildStdin>),
     /// A file that ExifTool is writing.
     Out(OutFile),
-    Dir { names: Vec<PStr>, pos: usize },
+    Dir { names: Vec<PStr>, pos: usize, dir: Option<File> },
 }
 
 /// An open file, pipe or directory.
@@ -39,6 +42,14 @@ pub struct FileHandle {
     /// Number of the last line that was read.
     line: Cell<i64>,
     eof: Cell<bool>,
+    /// This hasn't been a file yet, so that warnings call it "unopened" and not "closed".
+    is_new: Cell<bool>,
+    /// The number of an error that makes `print` and `close` fail, or 0.
+    error: Cell<i32>,
+    /// The file can only be read (the mode `<`).
+    is_input: Cell<bool>,
+    /// Where reading has started. Perl fills its buffer from there.
+    start: Cell<i64>,
     /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`). The default depends on the system.
     crlf: Cell<Option<bool>>,
 }
@@ -163,7 +174,16 @@ impl FileHandle {
         // (ExifTool's own files know this themselves)
         let is_plain = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_) | Stream::Out(_));
         let crlf = Cell::new(is_plain.then_some(false));
-        Rc::new(FileHandle { stream: RefCell::new(stream), line: Cell::new(0), eof: Cell::new(false), crlf })
+        Rc::new(FileHandle {
+            stream: RefCell::new(stream),
+            line: Cell::new(0),
+            eof: Cell::new(false),
+            is_new: Cell::new(false),
+            error: Cell::new(0),
+            is_input: Cell::new(false),
+            start: Cell::new(0),
+            crlf,
+        })
     }
 
     /// A handle for a file that ExifTool is writing.
@@ -174,6 +194,13 @@ impl FileHandle {
     /// A handle without a file, because this couldn't be opened.
     pub fn closed() -> Rc<FileHandle> {
         FileHandle::new(Stream::Closed)
+    }
+
+    /// A handle for which no file has been opened yet.
+    pub fn unopened() -> Rc<FileHandle> {
+        let h = FileHandle::closed();
+        h.is_new.set(true);
+        h
     }
 
     /// The standard input as the file of another handle.
@@ -196,13 +223,17 @@ impl FileHandle {
         let list = succeeded(std::fs::read_dir(path(dir)))?;
         let mut names: Vec<PStr> = vec![".".into(), "..".into()];
         names.extend(list.flatten().map(|e| path_bytes(e.file_name().as_ref())));
-        Some(FileHandle::new(Stream::Dir { names, pos: 0 }))
+        // (directories can't be opened on Windows)
+        let h = FileHandle::new(Stream::Dir { names, pos: 0, dir: File::open(path(dir)).ok() });
+        h.is_new.set(true);
+        Some(h)
     }
 
     /// `open($fh, $mode, @target)`
     pub fn open(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
         let (mode, layers) = mode.split_once(':').unwrap_or((mode, ""));
         let h = FileHandle::open_stream(mode.trim(), target)?;
+        h.is_input.set(mode.trim() == "<");
         h.set_layers(layers);
         Some(h)
     }
@@ -305,6 +336,31 @@ impl FileHandle {
         !matches!(&*self.stream.borrow(), Stream::Closed)
     }
 
+    /// Remember an error until the file is closed. 0 forgets it.
+    pub fn set_error(&self, n: i32) {
+        self.error.set(n);
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.error.get() != 0
+    }
+
+    /// Has no file been opened for this handle yet?
+    pub fn is_new(&self) -> bool {
+        self.is_new.get()
+    }
+
+    /// Can the file only be read?
+    pub fn is_input(&self) -> bool {
+        self.is_input.get() || matches!(&*self.stream.borrow(), Stream::Stdin | Stream::PipeFrom(..))
+    }
+
+    /// Can the file only be written?
+    pub fn is_output(&self) -> bool {
+        let stream = self.stream.borrow();
+        matches!(&*stream, Stream::Writer(_) | Stream::MemWrite(_) | Stream::Stdout | Stream::Stderr | Stream::Out(_))
+    }
+
     /// Is this a directory from `opendir`?
     pub fn is_dir(&self) -> bool {
         matches!(&*self.stream.borrow(), Stream::Dir { .. })
@@ -323,8 +379,21 @@ impl FileHandle {
     /// `close`
     pub fn close(&self) -> bool {
         self.line.set(0);
+        self.is_new.set(false);
+        if !self.is_open() || self.is_dir() {
+            set_errno(EBADF);
+            return false;
+        }
+        let error = self.error.take();
+        let done = self.close_stream();
+        if error != 0 {
+            set_errno(error);
+        }
+        done && error == 0
+    }
+
+    fn close_stream(&self) -> bool {
         match std::mem::replace(&mut *self.stream.borrow_mut(), Stream::Closed) {
-            Stream::Closed => false,
             Stream::PipeFrom(mut child, r) => {
                 drop(r);
                 finish(&mut child)
@@ -335,6 +404,11 @@ impl FileHandle {
             }
             _ => true,
         }
+    }
+
+    /// `closedir`
+    pub fn close_dir(&self) {
+        *self.stream.borrow_mut() = Stream::Closed;
     }
 
     /// Close the file before the handle gets another one. The number of the line stays the same.
@@ -460,7 +534,7 @@ impl FileHandle {
         };
         self.eof.set(false);
         match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => succeeded(r.seek(to)).is_some(),
+            Stream::Reader(r) => succeeded(r.seek(to)).inspect(|&p| self.start.set(p as i64)).is_some(),
             Stream::Writer(f) => succeeded(f.seek(to)).is_some(),
             Stream::MemRead { data, pos: at } => {
                 let base = match whence {
@@ -490,7 +564,7 @@ impl FileHandle {
     /// `readdir`
     pub fn next_entry(&self) -> Option<PStr> {
         match &mut *self.stream.borrow_mut() {
-            Stream::Dir { names, pos } => {
+            Stream::Dir { names, pos, .. } => {
                 *pos += 1;
                 names.get(*pos - 1).cloned()
             }
@@ -561,16 +635,45 @@ impl FileHandle {
         #[cfg(not(unix))]
         let _ = mode;
         let f = succeeded(o.open(path(name)))?;
-        Some(FileHandle::new(if both || !write { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) }))
+        let is_input = !both && !write;
+        let h = FileHandle::new(if both || is_input { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) });
+        h.is_input.set(is_input);
+        Some(h)
     }
 
-    /// Information about an open file, for `stat` and file tests.
-    pub fn metadata(&self) -> Option<std::fs::Metadata> {
+    /// Do something with the file of the system behind this handle. A file in memory has none.
+    pub fn with_file<T>(&self, f: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
         match &*self.stream.borrow() {
-            Stream::Reader(r) => r.get_ref().metadata().ok(),
-            Stream::Writer(f) => f.metadata().ok(),
-            _ => None,
+            Stream::Reader(r) => f(r.get_ref()),
+            Stream::Writer(w) => f(w),
+            Stream::Dir { dir: Some(dir), .. } => f(dir),
+            Stream::Stdin => f(&as_file(&io::stdin())?),
+            Stream::Stdout => f(&as_file(&io::stdout())?),
+            Stream::Stderr => f(&as_file(&io::stderr())?),
+            Stream::PipeFrom(_, r) => f(&as_file(r.get_ref())?),
+            Stream::PipeTo(_, Some(w)) => f(&as_file(w)?),
+            _ => Err(error_from(EBADF)),
         }
+    }
+
+    /// `stat $fh`
+    pub fn stat(&self) -> io::Result<Stat> {
+        self.with_file(Stat::of_file)
+    }
+
+    /// The first bytes in the buffer from which Perl reads the file, for `-T`. There are none at the end of the
+    /// file.
+    pub fn start_of_buffer(&self, n: usize) -> PStr {
+        const BUFFER_SIZE: i64 = 8192;
+        if self.at_end() {
+            return PStr::default();
+        }
+        let (pos, start) = (self.tell(), self.start.get());
+        self.seek(pos - (pos - start).max(0) % BUFFER_SIZE, 0);
+        let data = self.read(n).unwrap_or_default();
+        self.seek(pos, 0);
+        self.start.set(start);
+        data
     }
 
     /// Is this a terminal (`-t`)?
@@ -587,7 +690,10 @@ impl FileHandle {
     /// `fileno`
     pub fn number(&self) -> Option<i64> {
         match &*self.stream.borrow() {
-            Stream::Closed | Stream::MemRead { .. } | Stream::MemWrite(_) | Stream::Dir { .. } => None,
+            Stream::MemRead { .. } | Stream::MemWrite(_) => Some(-1),
+            Stream::Closed => None,
+            #[cfg(unix)]
+            Stream::Dir { dir, .. } => dir.as_ref().map(|d| std::os::fd::AsRawFd::as_raw_fd(d).into()),
             Stream::Stdin => Some(0),
             Stream::Stdout => Some(1),
             Stream::Stderr => Some(2),

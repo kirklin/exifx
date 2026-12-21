@@ -10,6 +10,7 @@ use crate::engine::files::{path, path_bytes, split_file_name, Mode};
 use crate::engine::filetype::{can_write, get_file_type};
 use crate::engine::out::OutFile;
 use crate::engine::{table, ExifTool};
+use crate::perl::stat::Stat;
 use crate::perl::symtab::is_windows;
 use crate::perl::{self, PStr, Sv};
 use std::io::Read;
@@ -367,32 +368,14 @@ impl Command {
 /// Is there a file with this name that would be overwritten? (A named pipe doesn't count,
 /// since it must exist to write to it.)
 pub fn output_exists(file: &PStr) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        let Ok(m) = path(file).symlink_metadata() else { return false };
-        let m = if m.is_symlink() { path(file).metadata().unwrap_or(m) } else { m };
-        !m.file_type().is_fifo()
-    }
-    #[cfg(not(unix))]
-    {
-        path(file).symlink_metadata().is_ok()
-    }
+    let p = path(file);
+    p.symlink_metadata().is_ok() && !Stat::of(&p).is_ok_and(|s| s.is_fifo())
 }
 
 /// Numbers that are the same for two names of the same file, and different for other files. `None` if the file
 /// doesn't exist, or if the system doesn't have such numbers.
-pub fn file_id(file: &PStr) -> Option<(u64, u64)> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        path(file).metadata().ok().map(|m| (m.dev(), m.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = file;
-        None
-    }
+pub fn file_id(file: &PStr) -> Option<(i64, i64)> {
+    Stat::of(&path(file)).ok().filter(|s| s.ino != 0).map(|s| (s.dev, s.ino))
 }
 
 /// Names of the files in a directory, in the order of the directory, without "." and "..".
