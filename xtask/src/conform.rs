@@ -61,9 +61,9 @@ struct Opts {
     refresh: bool,
 }
 
-/// How long one test may take. (ExifTool starts Perl for every command, which takes a while on a busy computer. Its
-/// result is only needed once.)
-const LIMIT: Duration = Duration::from_secs(60);
+/// How long one test may take. (Some tests start more than a hundred programs, which takes a while on a busy
+/// computer. The result of ExifTool, which has to start Perl each time, is only needed once.)
+const LIMIT: Duration = Duration::from_secs(300);
 const LIMIT_OF_EXIFTOOL: Duration = Duration::from_secs(600);
 
 /// One thing to compare.
