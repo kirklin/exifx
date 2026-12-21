@@ -133,3 +133,19 @@ perl -e '
 for f in *.lnk; do exiftool -v3 -u $f | grep -v Date; done
 exiftool -v3 cut.lnk unknown.lnk known.lnk cut.lnk cut2.lnk | grep -v Date
 exiftool -a -u -G1 -s -LNK:all known.lnk cut2.lnk unknown.lnk cut.lnk
+
+### dos-postscript-to-output
+# The header of a file from a DOS program is changed at the end, which isn't possible in a pipe.
+perl -e '
+    my $ps = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n%%Creator: me\n%%EndComments\n%%Page: 1 1\nshowpage\n%%EOF\n";
+    print pack("H8V6v", "c5d0d3c6", 30, length $ps, 0, 0, 0, 0, 0xffff), $ps;
+' > a.eps
+cp a.eps b.eps
+exiftool -XMP:Title=t -o - a.eps | od -c | head -3
+exiftool -XMP:Title=t -o - a.eps > out1
+cat a.eps | exiftool -XMP:Title=t - > out2
+(printf 'abc\n'; exiftool -XMP:Title=t -o - a.eps) > out3
+printf 'abc\n' > out4
+exiftool -XMP:Title=t -o - a.eps >> out4
+exiftool -XMP:Title=t -o - a.eps b.eps > out5
+for f in out?; do od -c $f | head -3; cksum < $f; done

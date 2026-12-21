@@ -160,11 +160,13 @@ impl Stdout {
     fn buffered() -> Stdout {
         let is_terminal = io::stdout().is_terminal();
         // (the standard library has a buffer of its own, which always writes complete lines)
-        let file = if is_terminal { None } else { standard_output().ok() };
+        let mut file = if is_terminal { None } else { standard_output().ok() };
+        // (there may be something in a file already, but a pipe has no position)
+        let start = file.as_mut().and_then(|f| f.stream_position().ok()).unwrap_or(0);
         let screen = || Box::new(Screen::new(io::stdout())) as Box<dyn Write>;
         Stdout {
             out: Buffered::new(file.map_or_else(screen, |f| Box::new(f))),
-            pos: 0,
+            pos: start as i64,
             flush: if is_terminal { Flush::Line } else { Flush::Full },
             crlf: None,
             error: None,
@@ -307,23 +309,24 @@ impl OutFile {
 
     /// Set the position in a file, to write over existing data.
     pub fn seek(&self, to: i64, whence: i32) -> bool {
-        match &mut *self.0.borrow_mut() {
-            Inner::File { f, pos, .. } => {
-                let s = match whence {
-                    0 => SeekFrom::Start(to.max(0) as u64),
-                    1 => SeekFrom::Current(to),
-                    _ => SeekFrom::End(to),
-                };
-                match f.flush().and_then(|()| f.out.seek(s)) {
-                    Ok(p) => {
-                        *pos = p as i64;
-                        true
-                    }
-                    Err(_) => false,
+        let to = match whence {
+            0 => SeekFrom::Start(to.max(0) as u64),
+            1 => SeekFrom::Current(to),
+            _ => SeekFrom::End(to),
+        };
+        let mut out = self.0.borrow_mut();
+        let (new, pos) = match &mut *out {
+            Inner::File { f, pos, .. } => (f.flush().and_then(|()| f.out.seek(to)), pos),
+            Inner::Stdout(out) => {
+                // (this works if the output goes to a file)
+                if !out.empty() {
+                    return false;
                 }
+                (standard_output().and_then(|mut f| f.seek(to)), &mut out.pos)
             }
-            _ => false,
-        }
+            _ => return false,
+        };
+        new.map(|new| *pos = new as i64).is_ok()
     }
 
     /// `binmode($file)`, or `binmode($file, ':crlf')` to write "\r\n" at the end of lines again. This also
