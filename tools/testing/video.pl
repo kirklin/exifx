@@ -1720,7 +1720,7 @@ sub box_files {
         $item->(3, 0, 0, 'binary'), $item->(3, 0, 1, u16be('text')), $item->(11, 0x7fff, 1, u16be('?')),
         $item->(4, 0, 0, 'Encoder'), $item->(99, 0, 0, 'unknown'), $item->(99, 0, 2, 'x'));
     my $usmt = "USMT!\xd2\x4f\xce\xbb\x88\x69\x5c\xfa\xc9\xc7\x40";
-    my $list = sub { return $ftyp . atom('uuid', $usmt, atom('MTDT', @_)) };
+    my $list = sub { return $movie->(atom('uuid', $usmt, atom('MTDT', @_))) };
     put('metadata.mp4', $list->(b16(8), @items));
     put('metadata_cut.mp4', $list->(b16(8), $items[0], b16(9), 'x' x 20));
     put('metadata_end.mp4', $list->(b16(20), @items[0, 1], b16(200), 'x' x 12));
@@ -1970,7 +1970,7 @@ sub heic_image {
         return atom('meta', b32(0), atom('hdlr', b32(0, 0), 'pict', "\0" x 13), atom('pitm', b32(0), b16(1)),
             atom('iinf', b32(0), b16($n), map { my ($type, $more) = @{$items[$_ - 1]};
                 atom('infe', b32(2 << 24), b16($_, 0), "$type\0$more") } 1 .. $n),
-            atom('iref', b32(0), map { atom('cdsc', b16($_, 1, 1)) } 2 .. $n),
+            atom('iref', b32(0), atom('dimg', b16(1, 6, 2 .. 4, 9, 6, 7)), map { atom('cdsc', b16($_, 1, 1)) } 2 .. $n),
             atom('iloc', b32(0), "\x44\0", b16($n), @places));
     };
     return $ftyp . $meta->(length($ftyp . $meta->(0)) + 8) . atom('mdat', map { $$_[2] } @items);
