@@ -236,6 +236,7 @@ sub jpeg_xl {
         splice @boxes, rnd(@boxes + 1), 0, box('jbrd', chance(3) ? "\xd9" . random_bytes(30) : jpeg_reconstruction());
         # (it should be in front of the image)
         push @boxes, @image;
+        push @boxes, box('Exif', b32(0), tiff()), box('xml ', xmp()) if chance(30);
         @boxes = sort { rnd(2) ? 1 : -1 } @boxes if chance(20);
     } else {
         splice @boxes, rnd(@boxes + 1), 0, @image;

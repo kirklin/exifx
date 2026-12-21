@@ -1945,6 +1945,35 @@ sub image_files {
     put('parts.jxl', $xl . atom('jxlp', b32(0), "\xff\x0a\x7f\0\0\0") . atom('Exif', b32(0), $exif)
         . atom('jxlp', b32(0x80000001), 'more') . atom('jxli', 'index'));
     put('last.jxl', $xl . atom('Exif', b32(0), $exif) . b32(0) . 'jxlc' . "\xff\x0a\x7f\0" . "\0" x 8);
+    # HEIC images whose items have EXIF data with all kinds of headers, property lists and previews
+    my $jpeg = sub { return "\xff\xd8" . "\0" x 554 . "\xff\xc0\0\x11\x08" . b16(@_) . "\0" x 50 };
+    my %items = (exif => [ [ 'Exif', '', b32(6) . "Exif\0\0$exif" ] ], exif_only => [ [ 'Exif', '', b32(0) . $exif ] ],
+        no_header => [ [ 'Exif', '', $exif ] ], no_size => [ [ 'Exif', '', "Exif\0\0$exif" ] ],
+        segment => [ [ 'Exif', '', b32(10) . "\xff\xe1" . b16(8 + length $exif) . "Exif\0\0$exif" ] ],
+        too_large => [ [ 'Exif', '', b32(300) . $exif ] ],
+        list => [ [ 'uri ', "tag:apple.com,2023:photo\0", "bplist00\xd1\1\2\x51a\x51b\x08\x0b\x0d" . "\0" x 6 . "\1\1"
+            . b32(0, 3, 0, 0, 0, 15) ], [ 'uri ', "abc\0", 'other data' ] ],
+        previews => [ map { [ 'jpeg', '', $_ ] } $jpeg->(120, 160), $jpeg->(1920, 1080), $jpeg->(640, 480), 'abc' ],
+        texts => [ [ 'mime', "application/rdf+xml\0", $xmp ], [ 'mime', "text/xml\0", '<a/>' ] ]);
+    put("$_.heic", heic_image([ 'hvc1', '', 'x' x 20 ], @{$items{$_}})) foreach sort keys %items;
+}
+
+# HEIC image with items, each with a type, more information and data. All of them describe the first one
+sub heic_image {
+    my @items = @_;
+    my $ftyp = atom('ftyp', "heic\0\0\0\0mif1heic");
+    my $n = @items;
+    my $meta = sub {
+        my $pos = shift;
+        my @places = map { my $start = $pos; $pos += length $items[$_ - 1][2]; b16($_, 0, 1)
+            . b32($start, $pos - $start) } 1 .. $n;
+        return atom('meta', b32(0), atom('hdlr', b32(0, 0), 'pict', "\0" x 13), atom('pitm', b32(0), b16(1)),
+            atom('iinf', b32(0), b16($n), map { my ($type, $more) = @{$items[$_ - 1]};
+                atom('infe', b32(2 << 24), b16($_, 0), "$type\0$more") } 1 .. $n),
+            atom('iref', b32(0), map { atom('cdsc', b16($_, 1, 1)) } 2 .. $n),
+            atom('iloc', b32(0), "\x44\0", b16($n), @places));
+    };
+    return $ftyp . $meta->(length($ftyp . $meta->(0)) + 8) . atom('mdat', map { $$_[2] } @items);
 }
 
 # Brotli stream with data that isn't compressed

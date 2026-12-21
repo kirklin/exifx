@@ -178,5 +178,6 @@ exiftool -v3 d/* | grep -av 'File.*Date ='
 exiftool -a -G1 -s -JUMBF d/*
 exiftool -b -JUMBF d/content.jp2 > content
 for n in 1 2; do exiftool -a -G1 -s -api BlockExtract=$n --system:all d/content.jp2 d/several* d/*.jxl; done
+exiftool -htmldump d/*.heic
 exiftool -s -a -G1 -ImageDataHash -validate -warning d/*
 rm -r d

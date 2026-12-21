@@ -894,7 +894,8 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
         perl::warn("substr outside of string\n");
         num::warn_undef("numeric eq (==)");
         num::warn_undef("subroutine entry"); // unbro
-        num::warn_undef("numeric ge (>=)");
+        // (four attempts to read bits of uncompressed data)
+        (0..4).for_each(|_| num::warn_undef("numeric ge (>=)"));
     }
     let Some(payload) = brotli_uncompress(et, &data.slice(pos.min(data.len())..), Content::Jbrd(payload_len)) else {
         return Payload::Damaged;

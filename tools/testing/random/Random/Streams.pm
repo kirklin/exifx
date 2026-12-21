@@ -107,7 +107,9 @@ sub misb {
         '060e2b34030101010e01030302000000', '060e2b34020b01010e01030199000000';
     my $length = sub { my $n = shift; return $n < 128 ? pack('C', $n) : pick($n < 256 ? "\x81" . pack('C', $n) : (),
         "\x82" . b16($n)) };
-    my $items = join '', times(12, sub { my $val = random_bytes(pick(0, 1, 1, 2, 2, 4, 4, 8, 3, 9, 130));
+    # (a set with an unknown key is only read if there is a 2 or 3 at this place)
+    my $start = pick('', '', '', "\1\2ab\2\2cd", "\3\2ab\3\1c");
+    my $items = $start . join '', times(12, sub { my $val = random_bytes(pick(0, 1, 1, 2, 2, 4, 4, 8, 3, 9, 130));
         my $id = pick(1 + rnd(50), 1 + rnd(126));
         return ($id < 128 ? pack 'C', $id : "\x81" . pack 'C', $id & 0x7f) . $length->(length $val) . $val });
     return hex_data(pick(@keys)) . $length->(length($items) + (chance(3) ? 5 : 0)) . $items;

@@ -606,9 +606,18 @@ sub free_gps_file {
         : box('gps ', b32(0x101, @list / 2, @list))), pick('mp4', 'mov'));
 }
 
+# XMP in front of the tracks: its date is used instead of the date of the movie
+sub xmp_date {
+    my $date = pick('2024-01-02T03:04:05', '2024-01-02T03:04:05+02:00', '1700000000', 'abc', '2024', '0', '');
+    return box('udta', box('XMP_', '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        . '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description'
+        . qq( xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreateDate="$date"/></rdf:RDF></x:xmpmeta>)));
+}
+
 sub samples_file {
     my $media = '';
     my @tracks = map { track(\$media, pick(@kinds)) } 1 .. pick(1, 1, 1, 2, 3);
+    unshift @tracks, xmp_date() if chance(10);
     return ($ftyp . box('mdat', $media) . box('moov', movie_header(), @tracks), 'mp4');
 }
 
