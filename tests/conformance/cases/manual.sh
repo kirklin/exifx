@@ -38,7 +38,7 @@ END
 
 ### tags-4
 . $TOOLS/manual.sh <<'END'
-cp $IMAGES/PDF.pdf .; exiftool -title=x PDF.pdf; exiftool -title PDF.pdf; exiftool -PDF-update:all= PDF.pdf; exiftool -title PDF.pdf; cmp PDF.pdf $IMAGES/PDF.pdf && echo same
+cp $IMAGES/PDF.pdf .; cp PDF.pdf copy.pdf; exiftool -title=x PDF.pdf; exiftool -title PDF.pdf; exiftool -PDF-update:all= PDF.pdf; exiftool -title PDF.pdf; cmp PDF.pdf copy.pdf && echo same
 exiftool -time:all= --exif:time:all a.jpg -v2; exiftool -time:all -G1 a.jpg | grep -v System; exiftool -2all:all= b.jpg -v2 | tail -20; exiftool -all:all= c.jpg -v2 | tail -5
 exiftool -APP14:All= image.jpg; exiftool -Adobe:All= image.jpg; exiftool -all= --app0:all --app1:all image.jpg; exiftool -G1 -a -s image.jpg | tail -8
 exiftool -createdate='2001:01:01 01:01:01' -createdate+=1 a.jpg; exiftool -createdate a.jpg

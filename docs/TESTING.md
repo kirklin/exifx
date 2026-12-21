@@ -78,6 +78,9 @@ is run in an empty directory, where `exiftool` is the program to test, and `$COR
 `$IMAGES` are the directories with the test files. What is printed and the files that are left in
 the directory are compared.
 
+All tests use the same images, and their dates are part of the results. So copy an image before you compare
+it with `cmp` or `diff`: these programs change the time of the last access on macOS.
+
 `$TOOLS` is `tools/testing`. `perl $TOOLS/tiff.pl a.tif 'DESCRIPTION'` makes TIFF files, or JPEG
 files with EXIF data, from a list of their directories and entries. It is used for structures that
 aren't in any of the images, and for damaged ones. `perl $TOOLS/video.pl DIRECTORY FORMAT` writes
