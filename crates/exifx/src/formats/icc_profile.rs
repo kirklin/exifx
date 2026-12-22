@@ -1,32 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `ICC_Profile.pm`: ICC color profiles.
 
+use crate::{strf, tables, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get32u, read_value, read_value_count, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{add_tag_to_table, get_lang_info, get_tag_table, table, Table};
-use crate::engine::tag::{Conv, SubDir, TagId, TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::eval::Vars;
-use crate::perl::num::warn_undef_var;
-use crate::perl::pstr::is_space;
-use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
-use crate::{pdata, psprintf, taginfo};
+use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::regex::split_words;
+use crate::tables::def::{Conv, Found, SubDir};
+use crate::value::{binary, LookUp, Str, Value};
+use crate::value::num::warn_undef_var;
+use crate::value::string::is_space;
 
 /// Convert an MD5 digest from a list of numbers to hex.
-///
-/// @perl Image::ExifTool::ICC_Profile::HexID
-fn hex_id(val: &Sv) -> Sv {
+pub fn hex_id(val: &Value) -> Value {
     if val.is_undef() {
         warn_undef_var("$val", "split");
     }
-    let text = val.to_pstr();
-    let vals: Vec<PStr> = split_words(&text);
+    let text = val.to_str();
+    let vals: Vec<Str> = split_words(&text);
     // return a simple zero if no MD5 done
     if vals.iter().all(|v| v.starts_with(b"0")) {
         return 0.into();
     }
-    vals.into_iter().flat_map(|v| psprintf!("%.2x", v).to_vec()).collect::<Vec<u8>>().into()
+    vals.into_iter().flat_map(|v| strf!("%.2x", v).to_vec()).collect::<Vec<u8>>().into()
 }
 
 /// Get formatted value from ICC tag (which has the type embedded), or undef if the format
@@ -38,11 +36,9 @@ fn hex_id(val: &Sv) -> Sv {
 /// lut16Type, lut8Type, lutAtoBType, lutBtoAType, namedColor2Type, parametricCurveType,
 /// profileSeqDescType, responseCurveSet16Type.
 /// The multiLocalizedUnicodeType must be handled by the calling routine.
-///
-/// @perl Image::ExifTool::ICC_Profile::FormatICCTag
-fn format_icc_tag(data: &PStr, offset: i64, size: i64) -> Sv {
+fn format_icc_tag(data: &Str, offset: i64, size: i64) -> Value {
     if size < 8 {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let start = offset + 8; // (after the type and 4 bytes of padding)
     let len = size - 8;
@@ -86,17 +82,15 @@ fn format_icc_tag(data: &PStr, offset: i64, size: i64) -> Sv {
         // XYZType
         b"XYZ " => {
             let xyz = |pos: i64| read_value(data, offset + pos, "fixed32s", Some(3), Some(size - pos));
-            let items = (8..).step_by(12).take_while(|pos| pos + 12 <= size).map(|pos| xyz(pos).to_pstr());
+            let items = (8..).step_by(12).take_while(|pos| pos + 12 <= size).map(|pos| xyz(pos).to_str());
             items.collect::<Vec<_>>().join(&b", "[..]).into()
         }
-        _ => Sv::Undef, // data type is not supported
+        _ => Value::Undef, // data type is not supported
     }
 }
 
 /// Process ICC metadata record (ref 5).
-///
-/// @perl Image::ExifTool::ICC_Profile::ProcessMetadata
-fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let (data, start, len) = (dir.data(), dir.start(), dir.len());
     if len < 16 || data.substr(start, 4) != "dict" {
         et.warn("Invalid ICC meta dictionary");
@@ -138,7 +132,7 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             if name.is_empty() {
                 continue;
             }
-            et.vprint(0, psprintf!("%s[adding %s]\n", &et.indent, &tag));
+            et.vprint(0, strf!("%s[adding %s]\n", &et.indent, &tag));
             add_tag_to_table(table, &id, TagInfo::new(name), false);
         }
         et.handle_tag(table, id, val);
@@ -165,9 +159,7 @@ fn metadata_name(key: &[u8]) -> Vec<u8> {
 
 /// Write ICC profile file. Returns 1 on success, 0 if this wasn't a valid ICC file, or -1
 /// if a write error occurred.
-///
-/// @perl Image::ExifTool::ICC_Profile::WriteICC
-fn write_icc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn write_icc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // first make sure this is a valid ICC file (or no file at all)
     let head = dir.raf.as_ref().map(|r| r.read(24)).unwrap_or_default();
     if !head.is_empty() && validate_icc(&head).is_some() {
@@ -188,9 +180,7 @@ fn write_icc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Write ICC data as a block.
-///
-/// @perl Image::ExifTool::ICC_Profile::WriteICC_Profile
-fn write_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<PStr> {
+pub fn write_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<Str> {
     // (don't write AsShotICCProfile or CurrentICCProfile here)
     if !dir.name().is_empty() && dir.name() != "ICC_Profile" {
         return None;
@@ -205,9 +195,7 @@ fn write_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<P
 }
 
 /// Validate ICC data. Returns an error message if there is a problem.
-///
-/// @perl Image::ExifTool::ICC_Profile::ValidateICC
-pub fn validate_icc(data: &PStr) -> Option<String> {
+pub fn validate_icc(data: &Str) -> Option<String> {
     if data.len() < 24 {
         return Some("Invalid ICC profile".into());
     }
@@ -222,7 +210,7 @@ pub fn validate_icc(data: &PStr) -> Option<String> {
         "connection space"
     } else if !color_space(&data[16..20]) {
         "color space"
-    } else if !pdata!("ICC_Profile.pm/profileClass").contains(&data[12..16]) {
+    } else if !tables::icc_profile::PROFILE_CLASS.has(&data[12..16]) {
         "profile class"
     } else {
         return None;
@@ -231,9 +219,7 @@ pub fn validate_icc(data: &PStr) -> Option<String> {
 }
 
 /// Process ICC profile file.
-///
-/// @perl Image::ExifTool::ICC_Profile::ProcessICC
-fn process_icc(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_icc(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // check to see if this is a valid ICC profile file
     let Some(head) = raf.read_exact(24).filter(|d| validate_icc(d).is_none()) else { return 0 };
@@ -253,8 +239,6 @@ fn process_icc(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 }
 
 /// Process ICC_Profile record.
-///
-/// @perl Image::ExifTool::ICC_Profile::ProcessICC_Profile
 pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let (data, start, dir_len) = (dir.data(), dir.start(), dir.len());
     if dir_len < 4 {
@@ -262,7 +246,7 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
     }
     // extract binary ICC_Profile data block if binary mode or requested
     // (don't extract from AsShotICCProfile or CurrentICCProfile)
-    let name = dir.get("Name").to_pstr();
+    let name = dir.get("Name").to_str();
     if (et.is_requested("icc_profile")
         || (et.flag("TAGS_FROM_FILE") && !et.excl_tag_lookup.contains(&b"icc_profile"[..])))
         && (name.is_empty() || name == "ICC_Profile")
@@ -306,7 +290,7 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
         et.set_group1 = Some(format!("+{count}").into());
     }
     // process the header block
-    let sub_dir = |name: PStr, start: i64, len: i64| {
+    let sub_dir = |name: Str, start: i64, len: i64| {
         DirInfo {
             data_pt: Some(data.clone()),
             data_len: dir.data_len,
@@ -348,23 +332,20 @@ pub fn process_icc_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) ->
             tag.process_value(et, &data);
             continue;
         };
-        tag.verbose_info(et, &data, Sv::Undef);
+        tag.verbose_info(et, &data, Value::Undef);
         let name = tag.info.name();
         let mut sub_info = sub_dir(name.clone(), tag.start, tag.size);
         sub_info.data_pos = dir.data_pos;
-        let Some(new_table) = sub.tag_table.as_ref().and_then(get_tag_table) else {
-            crate::perl::warn(format!("Must specify TagTable for SubDirectory {name}\n"));
+        let Some(new_table) = sub.table() else {
+            crate::warnings::warn(format!("Must specify TagTable for SubDirectory {name}\n"));
             continue;
         };
-        if let Some(e) = &sub.validate {
-            let mut vars = Vars::et();
-            vars.set("type", tag.kind(&data));
-            if !et.run_expr(e, &mut vars).is_ok_and(|v| v.truthy()) {
-                et.warn(format!("Invalid ICC {name} data"));
-                continue;
-            }
+        let (value, kind) = (Value::Str(data.clone()), tag.kind(&data));
+        if !sub.accepts(&Found { value: &value, data: &value, start: tag.start, size: tag.size, kind: &kind }) {
+            et.warn(format!("Invalid ICC {name} data"));
+            continue;
         }
-        et.process_directory_with(&mut sub_info, new_table, sub.process_proc.as_ref());
+        et.process_directory_with(&mut sub_info, new_table, sub.process);
     }
     et.set_group1 = None;
     1
@@ -382,7 +363,7 @@ struct Element {
 
 impl Element {
     /// Type of the data.
-    fn kind(&self, data: &PStr) -> PStr {
+    fn kind(&self, data: &Str) -> Str {
         if self.size > 4 {
             data.substr(self.start, 4)
         } else {
@@ -390,7 +371,7 @@ impl Element {
         }
     }
 
-    fn parms(&self, data: &PStr) -> Parms {
+    fn parms(&self, data: &Str) -> Parms {
         Parms {
             table: Some(self.tags),
             index: Some(self.index),
@@ -399,14 +380,14 @@ impl Element {
         }
     }
 
-    fn verbose_info(&self, et: &mut ExifTool, data: &PStr, value: Sv) {
+    fn verbose_info(&self, et: &mut ExifTool, data: &Str, value: Value) {
         if et.options.verbose.truthy() {
             let parms = Parms { value: value.defined(), ..self.parms(data) };
             et.verbose_info(Some(&self.id), Some(&self.info), &parms);
         }
     }
 
-    fn process_value(&self, et: &mut ExifTool, data: &PStr) {
+    fn process_value(&self, et: &mut ExifTool, data: &Str) {
         // format the value
         let value = format_icc_tag(data, self.start, self.size);
         self.verbose_info(et, data, value.clone());
@@ -415,7 +396,7 @@ impl Element {
         } else {
             // treat unsupported formats as binary data
             if self.info.value_conv().is_none() {
-                self.info.set_value_conv(Some(Conv::expr("\\$val")));
+                self.info.set_value_conv(Some(Conv::Func(|v, _| binary(v.clone()))));
             }
             et.found_tag(&self.info, data.substr(self.start, self.size));
         }
@@ -434,7 +415,7 @@ impl Element {
     }
 
     /// multiLocalizedUnicodeType: a string in one or more languages.
-    fn process_languages(&self, et: &mut ExifTool, data: &PStr) {
+    fn process_languages(&self, et: &mut ExifTool, data: &Str) {
         let count = get32u(data, self.start + 8);
         let record_len = get32u(data, self.start + 12);
         if self.size < 28 || record_len < 12 {
@@ -453,7 +434,7 @@ impl Element {
             let text = et.decode(&data.substr(self.start + start, len), "UTF16");
             let parms = Parms {
                 tag_info: Some(info.unwrap_or_else(|| self.info.clone())),
-                value: Some(Sv::from(&text)),
+                value: Some(Value::from(&text)),
                 start: Some(self.start + start),
                 size: Some(len),
                 ..self.parms(data)
@@ -461,16 +442,6 @@ impl Element {
             et.handle_tag_with(self.tags, &self.id, text, parms);
         }
     }
-}
-
-crate::subs! { "Image::ExifTool::ICC_Profile" =>
-    Process ProcessICC = process_icc;
-    Process WriteICC = write_icc;
-    Process ProcessICC_Profile = process_icc_profile;
-    Process ProcessMetadata = process_metadata;
-    Write WriteICC_Profile = write_icc_profile;
-    Val HexID = |_, a| hex_id(&a.first().cloned().unwrap_or_default());
-    Val ValidateICC = |_, a| validate_icc(&a.first().map(Sv::data).unwrap_or_default()).into();
 }
 
 #[cfg(test)]
@@ -492,7 +463,7 @@ mod tests {
         assert_eq!(format_ok("dtim", &[7, 0xe8, 0, 1, 0, 2, 0, 3, 0, 4, 0, 5]), "2024:01:02 03:04:05");
         assert_eq!(format_ok("sf32", &[0, 1, 0x80, 0, 0xff, 0xff, 0, 0]), "1.5 -1");
         // (an incomplete number at the end is read as well)
-        let data = PStr::from(&b"sf32\0\0\0\0\x00\x01\x80\x00\x00\x02\x40\x00"[..]);
+        let data = Str::from(&b"sf32\0\0\0\0\x00\x01\x80\x00\x00\x02\x40\x00"[..]);
         assert_eq!(format_icc_tag(&data, 0, 14).to_text(), "1.5 2.25");
         assert_eq!(format_ok("sf32", b""), "");
         assert_eq!(format_ok("sig ", b"ABCDEF"), "ABCD");

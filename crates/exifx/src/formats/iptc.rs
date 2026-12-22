@@ -1,28 +1,34 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `IPTC.pm`: reading IPTC information. (Writing is in
-//! [`write::iptc`](crate::write::iptc).)
-// @perl Image::ExifTool::IPTC::AUTOLOAD (not needed)
 
+use crate::{rx, taginfo};
+use crate::engine::{addr, ExifTool};
 use crate::engine::binary::{be16, format_size};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{add_tag_to_table, get_tag_table, Table};
+use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::{addr, ExifTool};
 use crate::formats::mwg;
-use crate::perl::{num, PStr, Sv};
-use crate::{pdata, rx, taginfo};
+use crate::tables::{self, Cx};
+use crate::value::{cat, num, LookUp, Str, Value};
 use md5::{Digest, Md5};
 use rustc_hash::FxHashSet;
+pub use crate::write::iptc::{convert_picture_number, inv_convert_picture_number, inverse_date_or_time, iptc_date, iptc_time};
+
+/// Print conversion for a date without a time.
+pub fn print_day(v: &Value, cx: &mut Cx<'_>) -> Value {
+    if cx.option("DateFormat").truthy() { cx.date_time(&cat![v, " 00:00:00"]) } else { v.clone() }
+}
+
+/// Print conversion for a time without a date.
+pub fn print_time(v: &Value, cx: &mut Cx<'_>) -> Value {
+    if cx.option("DateFormat").truthy() { cx.date_time(&cat!["1970:01:01 ", v]) } else { v.clone() }
+}
 
 /// Value of a character set that can't be converted.
 const BAD: &str = "bad";
 
 /// Print conversion for CodedCharacterSet.
-///
-/// @perl Image::ExifTool::IPTC::PrintCodedCharset
-fn print_coded_charset(val: &PStr) -> PStr {
-    if let Some(name) = pdata!("Image::ExifTool::IPTC::iptcCharset").lookup(val) {
-        return name.to_pstr();
+pub fn print_coded_charset(val: &Str) -> Str {
+    if let Some(name) = tables::iptc::IPTC_CHARSET.look_up(val) {
+        return name.into();
     }
     // put a space before each character, and write escape as text
     let mut text = Vec::new();
@@ -38,23 +44,19 @@ fn print_coded_charset(val: &PStr) -> PStr {
 
 /// Handle CodedCharacterSet. Returns the IPTC character set if translation is required (or
 /// "bad" if it is unknown).
-///
-/// @perl Image::ExifTool::IPTC::HandleCodedCharset
-pub fn handle_coded_charset(et: &ExifTool, val: &PStr) -> Option<PStr> {
-    let set = match pdata!("Image::ExifTool::IPTC::iptcCharset").lookup(val) {
-        Some(name) => name.to_pstr(),
+pub fn handle_coded_charset(et: &ExifTool, val: &Str) -> Option<Str> {
+    let set = match tables::iptc::IPTC_CHARSET.look_up(val) {
+        Some(name) => name.into(),
         // some unknown character set invoked
         None if val.starts_with(b"\x1b\x25") => BAD.into(), // flag unsupported coding
-        None => et.options.charset_iptc.to_pstr(),
+        None => et.options.charset_iptc.to_str(),
     };
     // no need to translate if Charset is the same
-    Some(set).filter(|s| *s != et.options.charset.to_pstr())
+    Some(set).filter(|s| *s != et.options.charset.to_str())
 }
 
 /// Encode or decode (`read`) coded string. The character set is reset if it is "bad".
-///
-/// @perl Image::ExifTool::IPTC::TranslateCodedString
-pub fn translate_coded_string(et: &mut ExifTool, val: &mut PStr, set: &mut Option<PStr>, read: bool) {
+pub fn translate_coded_string(et: &mut ExifTool, val: &mut Str, set: &mut Option<Str>, read: bool) {
     let name = set.clone().unwrap_or_default().to_text().to_string();
     if name == BAD {
         et.warn("Some IPTC characters not converted (unsupported CodedCharacterSet)");
@@ -72,15 +74,13 @@ pub fn translate_coded_string(et: &mut ExifTool, val: &mut PStr, set: &mut Optio
 /// Is this IPTC in a standard location, given the current metadata path? Returns true if
 /// the path is standard, false if the file type doesn't have standard IPTC, or `None` if IPTC
 /// is non-standard.
-///
-/// @perl Image::ExifTool::IPTC::IsStandardIPTC
-pub fn is_standard_iptc(path: &PStr) -> Option<bool> {
-    let standard = pdata!("IPTC.pm/isStandardIPTC");
-    if standard.lookup(path).is_some_and(|n| n.to_int() != 0) {
+pub fn is_standard_iptc(path: &Str) -> Option<bool> {
+    let standard = tables::iptc::IS_STANDARD_IPTC;
+    if standard.look_up(path).is_some_and(|n| n != 0) {
         return Some(true);
     }
     let word = path.iter().position(|b| !b.is_ascii_alphanumeric() && *b != b'_').unwrap_or(path.len());
-    if word != 0 && standard.contains(&path[..word]) {
+    if word != 0 && standard.has(&path[..word]) {
         return None; // non-standard
     }
     Some(false)
@@ -119,7 +119,7 @@ fn check_location(et: &mut ExifTool, data: &[u8]) -> bool {
 
 /// The data in the right order if each group of 4 bytes is reversed, with a warning. `None`
 /// if it is not.
-pub(crate) fn fix_swapped(et: &mut ExifTool, data: &PStr, start: i64, len: i64) -> Option<PStr> {
+pub(crate) fn fix_swapped(et: &mut ExifTool, data: &Str, start: i64, len: i64) -> Option<Str> {
     if len < 4 {
         return None;
     }
@@ -138,9 +138,9 @@ pub(crate) fn fix_swapped(et: &mut ExifTool, data: &PStr, start: i64, len: i64) 
 
 /// The messages of Perl for a part of the data that starts after its end, and for the first use of its
 /// value. (Damaged PSD files can have less data than they should when they are written.)
-pub(crate) fn warn_outside(data: &PStr, pos: i64, name: &str, operation: &str) {
+pub(crate) fn warn_outside(data: &Str, pos: i64, name: &str, operation: &str) {
     if pos > data.len() as i64 {
-        crate::perl::warn("substr outside of string");
+        crate::warnings::warn("substr outside of string");
         num::warn_undef_var(name, operation);
     }
 }
@@ -148,13 +148,11 @@ pub(crate) fn warn_outside(data: &PStr, pos: i64, name: &str, operation: &str) {
 /// A record: the numbers of its datasets are the tag IDs of a table.
 struct Record {
     number: u8,
-    name: PStr,
+    name: Str,
     table: Table,
 }
 
 /// Get IPTC info.
-///
-/// @perl Image::ExifTool::IPTC::ProcessIPTC
 pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let (mut data, mut pos, dir_len) = (dir.data(), dir.start(), dir.dir_len.unwrap_or(0));
     let mut end = pos + dir_len;
@@ -164,11 +162,11 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut seen = FxHashSet::default();
 
     et.verbose_dir("IPTC", Some(0), dir.dir_len);
-    if table.name() == "Image::ExifTool::IPTC::Main" && !check_location(et, &data.substr(pos, dir_len)) {
+    if table.name() == "IPTC::Main" && !check_location(et, &data.substr(pos, dir_len)) {
         return 1;
     }
     // begin by assuming default IPTC encoding
-    let mut set = Some(et.options.charset_iptc.to_pstr()).filter(|s| *s != et.options.charset.to_pstr());
+    let mut set = Some(et.options.charset_iptc.to_str()).filter(|s| *s != et.options.charset.to_str());
 
     // quick check for improperly byte-swapped IPTC
     if let Some(swapped) = fix_swapped(et, &data, pos, dir_len) {
@@ -219,7 +217,7 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
                 pos += len;
                 continue; // ignore this entry
             };
-            let Some(tags) = info.sub_dir().and_then(|s| get_tag_table(s.tag_table.as_ref()?)) else {
+            let Some(tags) = info.sub_dir().and_then(|s| s.table()) else {
                 et.warn(format!("No table for IPTC record {rec}!"));
                 break; // this shouldn't happen
             };
@@ -246,7 +244,7 @@ pub fn process_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
                 None => info = Some(TagInfo::default().into_ref()),
             }
         }
-        let mut val = Sv::Str(data.substr(pos, len));
+        let mut val = Value::Str(data.substr(pos, len));
         let format = value_format(et, info.as_ref(), &val.data());
         if let Some(format) = &format {
             convert_value(et, &mut val, format, info.as_ref(), (rec, tag), &mut set);
@@ -279,7 +277,7 @@ pub(crate) fn big_endian(data: &[u8]) -> u64 {
 }
 
 /// Format of a value. Its length is checked if the Validate option is set.
-fn value_format(et: &mut ExifTool, info: Option<&TagRef>, val: &[u8]) -> Option<PStr> {
+fn value_format(et: &mut ExifTool, info: Option<&TagRef>, val: &[u8]) -> Option<Str> {
     // (could use FORMAT of the table if no Format below, but don't do this to
     //  be backward compatible with improperly written PhotoMechanic tags)
     let len = val.len() as i64;
@@ -289,7 +287,7 @@ fn value_format(et: &mut ExifTool, info: Option<&TagRef>, val: &[u8]) -> Option<
     };
     if et.options.validate.truthy() {
         let (kind, min, max) = match rx!(r"(.*)\[(\d+)(,(\d+))?\]").captures(&format) {
-            Some(c) => (c.pstr(1), c.int(2), if c.int(4) != 0 { c.int(4) } else { c.int(2) }),
+            Some(c) => (c.str(1), c.int(2), if c.int(4) != 0 { c.int(4) } else { c.int(2) }),
             None => (format.clone(), 1, 1),
         };
         let size = format_size(&kind).max(1);
@@ -313,11 +311,11 @@ fn value_format(et: &mut ExifTool, info: Option<&TagRef>, val: &[u8]) -> Option<
 /// tag for it.
 fn convert_value(
     et: &mut ExifTool,
-    val: &mut Sv,
-    format: &PStr,
+    val: &mut Value,
+    format: &Str,
     info: Option<&TagRef>,
     (rec, tag): (u8, u8),
-    set: &mut Option<PStr>,
+    set: &mut Option<Str>,
 ) {
     let is = |name: &[u8]| format.starts_with(name);
     let data = val.data();
@@ -346,17 +344,8 @@ fn convert_value(
         *val = text.into();
     } else if !is(b"undef") {
         // (this would be a programming error)
-        crate::perl::warn(format!("Invalid IPTC format: {format}\n"));
+        crate::warnings::warn(format!("Invalid IPTC format: {format}\n"));
     }
-}
-
-crate::subs! { "Image::ExifTool::IPTC" =>
-    Process ProcessIPTC = process_iptc;
-    Val IsStandardIPTC = |_, a| {
-        let path = a.first().map(Sv::to_pstr).unwrap_or_default();
-        is_standard_iptc(&path).map_or(Sv::Undef, |standard| Sv::Int(standard.into()))
-    };
-    Val PrintCodedCharset = |_, a| print_coded_charset(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
 }
 
 #[cfg(test)]

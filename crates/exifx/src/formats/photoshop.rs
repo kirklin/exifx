@@ -1,18 +1,14 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `Photoshop.pm`: image resources and PSD files. (Writing resources is in
-//! [`write::photoshop`](crate::write::photoshop).)
-// @perl Image::ExifTool::Photoshop::AUTOLOAD (not needed)
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16s, get16u, get32s, get32u, get64u, get8u, set32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
 use crate::formats::mwg;
-use crate::pdata;
-use crate::perl::{num, PStr, Sv};
+use crate::value::{num, Str, Value};
 use crate::write::photoshop::write_photoshop;
 use crate::write::writer::copy_block;
 use std::collections::BTreeMap;
@@ -24,9 +20,7 @@ fn charset(et: &ExifTool) -> String {
 }
 
 /// Convert pascal string(s) to something we can use: concatenated with ', '.
-///
-/// @perl Image::ExifTool::Photoshop::ConvertPascalString
-pub fn convert_pascal_string(et: &mut ExifTool, val: &PStr) -> PStr {
+pub fn convert_pascal_string(et: &mut ExifTool, val: &Str) -> Str {
     let mut strings = Vec::new();
     let mut i = 0;
     while let Some(&n) = val.get(i) {
@@ -40,9 +34,7 @@ pub fn convert_pascal_string(et: &mut ExifTool, val: &PStr) -> PStr {
 }
 
 /// Process Photoshop Notes annotations from an 'Anno' tagged block.
-///
-/// @perl Image::ExifTool::Photoshop::ProcessAnnotations
-fn process_annotations(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_annotations(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
     if len < 8 || get16u(&data, 0) != 2 || get16u(&data, 2) != 1 {
@@ -68,11 +60,11 @@ fn process_annotations(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         let mut p = pos + 54;
         let [author, _, date] = [(); 3].map(|()| {
             let n = if p < end { get8u(&data, p) } else { 0 };
-            let text = if p + 1 + n <= end { data.substr(p + 1, n) } else { PStr::EMPTY };
+            let text = if p + 1 + n <= end { data.substr(p + 1, n) } else { Str::EMPTY };
             p += (n + 2) & !1; // pad to even length
             text
         });
-        let mut text = PStr::EMPTY;
+        let mut text = Str::EMPTY;
         if p + 12 <= end && data.substr(p + 4, 4) == "txtC" {
             let n = get32u(&data, p + 8).min(end - p - 12);
             let val = data.substr(p + 12, n);
@@ -116,9 +108,7 @@ const MAX_SIZE: i64 = 1 << 60;
 
 /// Read a Photoshop resource header at `pos`, which must be before `end`. Returns the tag
 /// name and data size, and updates the position to the start of the data.
-///
-/// @perl Image::ExifTool::Photoshop::ReadResource
-fn read_resource(raf: &Raf, psb: bool, end: i64, pos: &mut i64) -> Result<(PStr, i64), &'static str> {
+fn read_resource(raf: &Raf, psb: bool, end: i64, pos: &mut i64) -> Result<(Str, i64), &'static str> {
     let head = raf.read_exact(8).ok_or("Error reading resource")?;
     let (order, sig, tag) = match &head[..] {
         [b'8', b'B', b'I', b'M', ..] | [b'8', b'B', b'6', b'4', ..] => (Order::Big, head.slice(..4), head.slice(4..)),
@@ -148,8 +138,6 @@ fn read_resource(raf: &Raf, psb: bool, end: i64, pos: &mut i64) -> Result<(PStr,
 
 /// Process Photoshop layers and mask information section of PSD/PSB file. Returns true on
 /// success (and seeks to the end of this section).
-///
-/// @perl Image::ExifTool::Photoshop::ProcessLayersAndMask
 fn process_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table) -> bool {
     let psb = match &et.str("FileType")[..] {
         b"PSD" => false,
@@ -194,9 +182,9 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
         }
     }
     ok(raf.seek(-2, 1))?;
-    et.set("IsPSB", if psb { Sv::Int(1) } else { Sv::Undef }); // set PSB flag
+    et.set("IsPSB", if psb { Value::Int(1) } else { Value::Undef }); // set PSB flag
     // include layer count with layer info section
-    let exact = if psb { Sv::uint(get64u(&data, 0) as u64) } else { get32u(&data, 0).into() };
+    let exact = if psb { Value::uint(get64u(&data, 0) as u64) } else { get32u(&data, 0).into() };
     read_layers(et, raf, table, get_size(&data, psb) + 2, &num::add(&exact, &2.into()));
 
     // scan the global tagged blocks (after the global layer mask) for
@@ -233,9 +221,7 @@ fn read_layers_and_mask(et: &mut ExifTool, raf: &Raf, table: Table, psb: bool) -
 }
 
 /// Process Photoshop channel options (ref forum16762).
-///
-/// @perl Image::ExifTool::Photoshop::ProcessChannelOptions
-fn process_channel_options(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_channel_options(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let end = dir.start() + dir.len();
     dir.dir_len = Some(13);
     let mut i = 0;
@@ -251,9 +237,7 @@ fn process_channel_options(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
 
 /// Process Photoshop layers (beginning with layer count). The "IsPSB" member tells whether
 /// the file is in PSB format.
-///
-/// @perl Image::ExifTool::Photoshop::ProcessLayers
-fn process_layers(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_layers(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let len = dir.dir_len.unwrap_or(0);
     read_layers(et, &raf, table, len, &len.into())
@@ -261,7 +245,7 @@ fn process_layers(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Process layers. The length of the section may be too large to calculate with it, so its exact value is
 /// also given.
-fn read_layers(et: &mut ExifTool, raf: &Raf, table: Table, len: i64, exact_len: &Sv) -> i64 {
+fn read_layers(et: &mut ExifTool, raf: &Raf, table: Table, len: i64, exact_len: &Value) -> i64 {
     let base = raf.tell();
     let Some(data) = Some(2).filter(|n| len >= *n).and_then(|n| raf.read_exact(n)) else { return 0 };
     // number of layers (first channel is transparency data if negative)
@@ -291,8 +275,8 @@ fn read_layers(et: &mut ExifTool, raf: &Raf, table: Table, len: i64, exact_len: 
 }
 
 /// Add an entry for a layer that doesn't have some information.
-fn add_empty(et: &mut ExifTool, table: Table, tag: &PStr) {
-    et.handle_tag(table, tag, if *tag == "lsct" { Sv::Int(0) } else { "".into() });
+fn add_empty(et: &mut ExifTool, table: Table, tag: &Str) {
+    et.handle_tag(table, tag, if *tag == "lsct" { Value::Int(0) } else { "".into() });
 }
 
 /// State while reading layers.
@@ -307,18 +291,18 @@ struct Layers {
     /// Current position in the section.
     pos: i64,
     /// Number of values for each type of additional information.
-    count: BTreeMap<PStr, i64>,
+    count: BTreeMap<Str, i64>,
 }
 
 impl Layers {
     /// Extract a value from data which was read at a position of the section.
-    fn handle_tag(&self, et: &mut ExifTool, tag: &PStr, data: &PStr, pos: i64, start: i64, size: i64) {
+    fn handle_tag(&self, et: &mut ExifTool, tag: &Str, data: &Str, pos: i64, start: i64, size: i64) {
         let parms = Parms { base: Some(self.base), data_pos: Some(pos), ..Parms::at(data, start, size) };
-        et.handle_tag_with(self.table, tag, Sv::Undef, parms);
+        et.handle_tag_with(self.table, tag, Value::Undef, parms);
     }
 
     /// Read some bytes unless they are beyond the end of the section.
-    fn read(&self, size: i64) -> Option<PStr> {
+    fn read(&self, size: i64) -> Option<Str> {
         if self.pos + size > self.len {
             return None;
         }
@@ -407,9 +391,7 @@ impl Layers {
 }
 
 /// Process Photoshop ImageSourceData.
-///
-/// @perl Image::ExifTool::Photoshop::ProcessDocumentData
-fn process_document_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_document_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     et.verbose_dir("Photoshop Document Data", None, dir.dir_len);
     let raf = match &dir.raf {
         Some(raf) => raf.clone(),
@@ -466,7 +448,7 @@ fn document_block(
     et: &mut ExifTool,
     raf: &Raf,
     table: Table,
-    tag: &PStr,
+    tag: &Str,
     size: i64,
     left: i64,
 ) -> Result<i64, &'static str> {
@@ -478,14 +460,14 @@ fn document_block(
         check(raf.seek(padded, 1), "Seek error")?;
     } else if let Some(sub) = info.and_then(|t| t.sub_dir()) {
         let next = raf.tell() + padded;
-        if let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) {
+        if let Some(sub_table) = sub.table() {
             et.process_directory(&mut DirInfo { dir_len: Some(size), ..DirInfo::from_raf(raf) }, sub_table);
         }
         check(raf.seek(next, 0), "Seek error")?;
     } else {
         let data_pos = Some(raf.tell());
         let data = raf.read_exact(size).ok_or("Error reading photoshop resource")?;
-        et.handle_tag_with(table, tag, Sv::Undef, Parms { data_pos, ..Parms::at(&data, 0, size) });
+        et.handle_tag_with(table, tag, Value::Undef, Parms { data_pos, ..Parms::at(&data, 0, size) });
         check(raf.seek(padded - size, 1), "Seek error")?;
     }
     Ok(padded)
@@ -511,8 +493,6 @@ fn check_location(et: &mut ExifTool) -> bool {
 }
 
 /// Process Photoshop APP13 record.
-///
-/// @perl Image::ExifTool::Photoshop::ProcessPhotoshop
 pub fn process_photoshop(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
@@ -565,9 +545,9 @@ pub fn process_photoshop(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
         success = 1;
         let info = et.get_tag_info(tags, tag);
         // append resource name to value if requested (braced by "/#...#/")
-        let mut val = Sv::Undef;
+        let mut val = Value::Undef;
         if info.as_ref().and_then(|t| t.str("SetResourceName")).is_some_and(|v| v == "1") && !has_marker(&name) {
-            val = Sv::from([&data.substr(pos, size)[..], b"/#", &name, b"#/"].concat());
+            val = Value::from([&data.substr(pos, size)[..], b"/#", &name, b"#/"].concat());
         }
         let parms = Parms {
             tag_info: info,
@@ -605,9 +585,7 @@ fn printable(b: u8) -> String {
 
 /// Extract information from Photoshop PSD file, or write one. Returns 1 if this was a valid
 /// PSD file, or -1 on write error.
-///
-/// @perl Image::ExifTool::Photoshop::ProcessPSD
-fn process_psd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_psd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(30) else { return 0 };
     let kind = match &head[..6] {
@@ -620,7 +598,7 @@ fn process_psd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     if let Some(out) = &dir.out_file {
         return write_psd(et, &raf, out, &head);
     }
-    let photoshop = |data: PStr| {
+    let photoshop = |data: Str| {
         DirInfo { dir_name: Some("Photoshop".into()), data_len: None, ..DirInfo::from_data(data) }
     };
     // process the header
@@ -658,14 +636,12 @@ fn process_psd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 }
 
 /// Rewrite the rest of a PSD file.
-fn write_psd(et: &mut ExifTool, raf: &Raf, out: &OutFile, head: &PStr) -> i64 {
+fn write_psd(et: &mut ExifTool, raf: &Raf, out: &OutFile, head: &Str) -> i64 {
     let mut ok = out.write(head);
     let Some(color) = raf.read_exact(get32u(head, 26)) else { return -1 };
     ok &= out.write(&color); // write color mode data
     // initialize map of where things are written
-    if let Some(map) = pdata!("Photoshop.pm/psdMap").to_sv().as_hash() {
-        et.init_write_dirs_map(&map, None, None);
-    }
+    et.init_write_dirs_map(tables::photoshop::PSD_MAP, None, None);
     // read image resource section
     let len = raf.read_exact(4);
     if len.is_none() {
@@ -718,16 +694,6 @@ fn write_trailer(et: &mut ExifTool, raf: &Raf, out: &OutFile, ok: &mut bool) -> 
     // write the trailer (or not)
     *ok &= et.write_trailer_buffer(&trailer, out);
     true
-}
-
-crate::subs! { "Image::ExifTool::Photoshop" =>
-    Process ProcessPSD = process_psd;
-    Process ProcessPhotoshop = process_photoshop;
-    Process ProcessLayers = process_layers;
-    Process ProcessDocumentData = process_document_data;
-    Process ProcessChannelOptions = process_channel_options;
-    Process ProcessAnnotations = process_annotations;
-    Val ConvertPascalString = |et, a| convert_pascal_string(et, &a.get(1).map(Sv::to_pstr).unwrap_or_default()).into();
 }
 
 #[cfg(test)]
