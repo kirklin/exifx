@@ -112,6 +112,6 @@ setpwent; my $n = 0; while (my @p = getpwent) { $n++; last if $n > 3 } endpwent;
 ----
 my @g = getgrgid(0); my $n = getgrnam($g[0]); [@g[0,1,2], $n, scalar(getgrgid(0))]
 ----
-[getpgrp(0) == getpgrp ? 1 : 0, getpriority(0, 0)]
+[getpgrp(0) == getpgrp ? 1 : 0, getpriority(0, 0) == getpriority(0, $$) ? 1 : 0]
 ----
 [scalar(my @t = times), waitpid(-1, 0), wait]
