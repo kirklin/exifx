@@ -4,23 +4,21 @@
 use super::exif::ifd::process_exif;
 use super::exif::lens::get_lens_info;
 use super::minolta_raw::{process_mrw, write_mrw};
-use crate::data::Node;
-use crate::engine::binary::{
-    byte_order, get16u, get32u, get8u, put32, set16, set32, set_byte_order, toggle_byte_order,
-};
+use crate::rx;
+use crate::engine::ExifTool;
+use crate::engine::binary::{byte_order, get16u, get32u, get8u, put32, set16, set32, set_byte_order, toggle_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
-use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, table, Table};
-use crate::engine::tag::{SubDir, TagInfo};
+use crate::engine::table::{add_tag_to_table, define_table, table, Table};
+use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::pack::pack;
-use crate::perl::regex::split_words;
-use crate::perl::{num, pstr, Hv, PStr, Regex, Sv};
+use crate::regex::{split_words, Regex};
+use crate::tables::def::{Names, SubDir, TableDef};
+use crate::value::{num, string, Hv, LookUp, Str, Value};
+use crate::value::pack::pack;
 use crate::write::exif::{validate_ifd, write_exif};
 use crate::write::fixup::Fixup;
 use crate::write::image_data::BlockRef;
-use crate::{groups, pdata, rx};
 use std::cmp::Ordering;
 
 /// Start of the HiddenData block.
@@ -28,12 +26,10 @@ const HIDDEN_DATA: &[u8] = b"\x55\x26\x11\x05\0";
 
 // ---- value conversions ----------------------------------------------------------
 
-/// `ConvMeter1($val)`, `ConvMeter2($val)`: the values of `n` metering records, which
+/// `ConvMeter1`, `ConvMeter2`: the values of `n` metering records, which
 /// consist of an int16u and two int32u.
-///
-/// @perl Image::ExifTool::Sony::ConvMeter1, Image::ExifTool::Sony::ConvMeter2
-fn conv_meter(val: &Sv, n: usize) -> Sv {
-    let data = val.to_pstr();
+pub fn conv_meter(val: &Value, n: usize) -> Value {
+    let data = val.to_str();
     if data.len() != n * 10 {
         return invalid_length(val);
     }
@@ -44,19 +40,17 @@ fn conv_meter(val: &Sv, n: usize) -> Sv {
 }
 
 /// The value of a tag that hasn't the expected length is shown as binary data.
-fn invalid_length(val: &Sv) -> Sv {
+fn invalid_length(val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "numeric eq (==)");
     }
-    Sv::new_ref(val.clone())
+    Value::new_ref(val.clone())
 }
 
-/// `ConvLensSpec($val)`: unpack a lens specification to a format compatible with
+/// `ConvLensSpec`: unpack a lens specification to a format compatible with
 /// LensInfo, with extra flag bytes at start and end.
-///
-/// @perl Image::ExifTool::Sony::ConvLensSpec
-fn conv_lens_spec(val: &Sv) -> Sv {
-    let data = val.to_pstr();
+pub fn conv_lens_spec(val: &Value) -> Value {
+    let data = val.to_str();
     let &[f1, s1, s2, l1, l2, sa, la, f2] = &data[..] else { return invalid_length(val) };
     // remove leading zeros from focal lengths
     let focal = |a: u8, b: u8| num::numify_warn(&format!("{a:02x}{b:02x}").into(), "addition (+)").to_text();
@@ -67,22 +61,21 @@ fn conv_lens_spec(val: &Sv) -> Sv {
             Some((i, c)) => format!("{}{}{}", &hex[..i], c.to_digit(16).unwrap_or(0), &hex[i + 1..]),
             None => hex,
         };
-        Sv::Num(num::numify_warn(&dec.into(), "division (/)").to_num() / 10.0).to_text()
+        Value::Num(num::numify_warn(&dec.into(), "division (/)").to_num() / 10.0).to_text()
     };
     format!("{f1:02x} {} {} {} {} {f2:02x}", focal(s1, s2), focal(l1, l2), aperture(sa), aperture(la)).into()
 }
 
-/// @perl Image::ExifTool::Sony::ConvInvLensSpec
-fn conv_inv_lens_spec(val: &Sv) -> Sv {
+pub fn conv_inv_lens_spec(val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "split");
     }
-    let words = split_words(&val.to_pstr());
-    let Ok(mut words) = <[PStr; 6]>::try_from(words) else { return val.clone() };
+    let words = split_words(&val.to_str());
+    let Ok(mut words) = <[Str; 6]>::try_from(words) else { return val.clone() };
     for aperture in &mut words[3..5] {
         // f-numbers are multiplied by 10
-        let tenths = num::numify_warn(&Sv::from(&*aperture), "multiplication (*)");
-        let tenths = num::mul(&tenths, &Sv::Int(10)).to_pstr();
+        let tenths = num::numify_warn(&Value::from(&*aperture), "multiplication (*)");
+        let tenths = num::mul(&tenths, &Value::Int(10)).to_str();
         *aperture = match &tenths[..] {
             [d1 @ b'0'..=b'9', d2 @ b'0'..=b'9', b'0'] => format!("{:x}0", (d1 - b'0') * 10 + (d2 - b'0')).into(),
             _ => tenths,
@@ -91,32 +84,24 @@ fn conv_inv_lens_spec(val: &Sv) -> Sv {
     pack("CnnCCC", &words.map(|n| num::hex(&n))).into()
 }
 
-/// A group of lens features in the order they are added to the LensSpec string:
-/// mask, names by bits, and whether the name is a prefix. (The high byte of the bits
-/// represents byte 0 of LensSpec, the low byte is byte 7.)
-struct Feature {
-    mask: i64,
-    names: Node,
-    prefix: bool,
-}
+/// Lens features in the order they are added to the LensSpec string: the mask, the names by bits, and whether the name is a
+/// prefix. (The high byte of the bits represents byte 0 of LensSpec, the low byte is byte 7.)
+static LENS_FEATURES: [(i64, Names, bool); 8] = [
+    (0x4000, &[(0x4000, "PZ")], true),
+    (0x0300, &[(0x0100, "DT"), (0x0200, "FE"), (0x0300, "E")], true),
+    (0x00e0, &[(0x0020, "STF"), (0x0040, "Reflex"), (0x0060, "Macro"), (0x0080, "Fisheye")], false),
+    (0x000c, &[(0x0004, "ZA"), (0x0008, "G")], false),
+    (0x0003, &[(0x0001, "SSM"), (0x0002, "SAM")], false),
+    (0x8000, &[(0x8000, "OSS")], false),
+    (0x2000, &[(0x2000, "LE")], false),
+    (0x0800, &[(0x0800, "II")], false),
+];
 
-fn lens_features() -> impl Iterator<Item = Feature> {
-    pdata!("@Sony.pm/lensFeatures").items().filter_map(|f| {
-        Some(Feature {
-            mask: f.at(0)?.to_int(),
-            names: f.at(1)?,
-            prefix: f.at(2).is_some_and(|p| p.to_int() != 0),
-        })
-    })
-}
-
-/// `PrintLensSpec($val)`: lens specification such as "DT 18-55mm F3.5-5.6 SAM".
+/// Lens specification such as "DT 18-55mm F3.5-5.6 SAM".
 ///
 /// References: <http://equational.org/importphotos/alphalensinfo.html>,
 /// <http://www.dyxum.com/dforum/the-lens-information-different-from-lensid_topic37682.html>
-///
-/// @perl Image::ExifTool::Sony::PrintLensSpec
-fn print_lens_spec(val: &Sv) -> Sv {
+pub fn print_lens_spec(val: &Value) -> Value {
     let warn_undef = |op: &str| {
         if val.is_undef() {
             num::warn_undef_var("$val", op);
@@ -125,7 +110,7 @@ fn print_lens_spec(val: &Sv) -> Sv {
     warn_undef("split");
     // 0=flags1, 1=short focal, 2=long focal, 3=max aperture at short focal,
     // 4=max aperture at long focal, 5=flags2
-    let a = split_words(&val.to_pstr());
+    let a = split_words(&val.to_str());
     let found = match &a[..] {
         [f1, f2] => Some((f1, f2, Vec::new())), // LensSpecFeatures patch
         [f1, sf, lf, sa, la, f2, ..] => lens_range(sf, lf, sa, la).map(|range| (f1, f2, range)),
@@ -133,18 +118,18 @@ fn print_lens_spec(val: &Sv) -> Sv {
     };
     let Some((f1, f2, mut spec)) = found else {
         warn_undef("concatenation (.) or string");
-        return [b"Unknown (", &val.to_pstr()[..], b")"].concat().into();
+        return [b"Unknown (", &val.to_str()[..], b")"].concat().into();
     };
     let flags = num::hex(&[&f1[..], f2].concat()).to_int();
-    for f in lens_features() {
-        let bits = f.mask & flags;
-        let name = f.names.lookup_int(bits);
+    for (mask, names, is_prefix) in LENS_FEATURES {
+        let bits = mask & flags;
+        let name = names.look_up(bits);
         if bits == 0 && name.is_none() {
             continue;
         }
         // add feature name as a prefix or suffix to the LensSpec
-        let name = name.map_or_else(|| format!("Unknown({bits:04x})"), |n| n.text().to_string()).into_bytes();
-        spec = match (spec.is_empty(), f.prefix) {
+        let name = name.map_or_else(|| format!("Unknown({bits:04x})"), str::to_string).into_bytes();
+        spec = match (spec.is_empty(), is_prefix) {
             (true, _) => name,
             (_, true) => [name, spec].join(&b' '),
             (_, false) => [spec, name].join(&b' '),
@@ -155,11 +140,11 @@ fn print_lens_spec(val: &Sv) -> Sv {
 
 /// Focal lengths and apertures of a lens in the style of LensInfo ("18-55mm F3.5-5.6"), or `None` if
 /// they aren't valid.
-fn lens_range(sf: &PStr, lf: &PStr, sa: &PStr, la: &PStr) -> Option<Vec<u8>> {
-    let is_zero = |n: &Sv| n.num_eq(&Sv::Int(0));
+fn lens_range(sf: &Str, lf: &Str, sa: &Str, la: &Str) -> Option<Vec<u8>> {
+    let is_zero = |n: &Value| n.num_eq(&Value::Int(0));
     // (each value is only used if the ones before are valid, which matters for the warnings)
-    let nonzero = |s: &PStr| Some(num::numify_warn(&s.into(), "numeric ne (!=)")).filter(|n| !is_zero(n));
-    let upper = |s: &PStr, lower: &Sv| {
+    let nonzero = |s: &Str| Some(num::numify_warn(&s.into(), "numeric ne (!=)")).filter(|n| !is_zero(n));
+    let upper = |s: &Str, lower: &Value| {
         let n = num::numify_warn(&s.into(), "numeric eq (==)");
         let is_valid = is_zero(&n) || num::cmp(&n, lower).is_some_and(Ordering::is_ge);
         is_valid.then_some(n)
@@ -168,7 +153,7 @@ fn lens_range(sf: &PStr, lf: &PStr, sa: &PStr, la: &PStr) -> Option<Vec<u8>> {
     let (short, wide) = (nonzero(sf)?, nonzero(sa)?);
     let (long, tele) = (upper(lf, &short)?, upper(la, &wide)?);
     // use focal and aperture range if this is a zoom lens
-    let range = |a: &PStr, x: &Sv, b: &PStr, y: &Sv| match x.num_eq(y) || is_zero(y) {
+    let range = |a: &Str, x: &Value, b: &Str, y: &Value| match x.num_eq(y) || is_zero(y) {
         true => a.to_vec(),
         false => [&a[..], b].join(&b'-'),
     };
@@ -178,9 +163,7 @@ fn lens_range(sf: &PStr, lf: &PStr, sa: &PStr, la: &PStr) -> Option<Vec<u8>> {
 
 /// Inverse of [`print_lens_spec`]. With `features`, the focal length and aperture are
 /// ignored.
-///
-/// @perl Image::ExifTool::Sony::PrintInvLensSpec
-fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
+pub fn print_inv_lens_spec(val: &Value, features: bool) -> Value {
     let is_undef = val.is_undef();
     let warn_undef = |name: &str| {
         if is_undef {
@@ -188,30 +171,28 @@ fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
         }
     };
     warn_undef("$val");
-    let val = val.to_pstr();
+    let val = val.to_str();
     if let Some(m) = rx!(r"Unknown \((.*)\)"; "i").captures(&val) {
-        return m.pstr(1).into();
+        return m.str(1).into();
     }
     warn_undef("$lens");
     let info = get_lens_info(&val, false);
     let lens = if features {
         String::new()
-    } else if let Some([sf, lf, sa, la]) = info.filter(|i| Sv::from(&i[0]).truthy()) {
+    } else if let Some([sf, lf, sa, la]) = info.filter(|i| Value::from(&i[0]).truthy()) {
         // fixed focal length and aperture have zero for 2nd number
-        let or_zero = |a: PStr, b: &PStr| if Sv::from(&a).num_eq(&Sv::from(b)) { PStr::from("0") } else { a };
+        let or_zero = |a: Str, b: &Str| if Value::from(&a).num_eq(&Value::from(b)) { Str::from("0") } else { a };
         format!(" {sf} {} {sa} {}", or_zero(lf, &sf), or_zero(la, &sa))
     } else {
-        return Sv::Undef;
+        return Value::Undef;
     };
     let mut flags = 0;
-    for f in lens_features() {
-        for (bits, name) in f.names.iter() {
-            // set corresponding flag bits for each feature name found
-            warn_undef("$val");
-            let re = format!(r"\b{}\b", name.text());
-            if Regex::cached(re.as_bytes(), "i").is_ok_and(|r| r.is_match(&val)) {
-                flags |= Sv::from(bits).to_int();
-            }
+    for (bits, name) in LENS_FEATURES.iter().flat_map(|(_, names, _)| *names) {
+        // set corresponding flag bits for each feature name found
+        warn_undef("$val");
+        let re = format!(r"\b{name}\b");
+        if Regex::cached(re.as_bytes(), "i").is_ok_and(|r| r.is_match(&val)) {
+            flags |= bits;
         }
     }
     format!("{:02x}{lens} {:02x}", flags >> 8, flags & 0xff).into()
@@ -219,11 +200,9 @@ fn print_inv_lens_spec(val: &Sv, features: bool) -> Sv {
 
 // ---- encryption -------------------------------------------------------------------
 
-/// `Decrypt($dataPt, $start, $len, $key)`: decrypt or encrypt data in place (ref 1).
+/// `Decrypt`: decrypt or encrypt data in place (ref 1).
 /// The length should be a multiple of 4. (A word that is cut at the end of the data is dropped,
 /// and words that are missing are taken as zero.)
-///
-/// @perl Image::ExifTool::Sony::Decrypt
 pub fn decrypt(data: &mut Vec<u8>, start: i64, len: i64, key: i64) {
     let (Ok(start), Ok(len)) = (usize::try_from(start), usize::try_from(len)) else { return };
     if start > data.len() {
@@ -254,15 +233,13 @@ pub fn decrypt(data: &mut Vec<u8>, start: i64, len: i64, key: i64) {
     }
 }
 
-/// `Decipher($dataPt, $encipher)`: decipher or encipher the data of tags 0x2010,
+/// `Decipher`: decipher or encipher the data of tags 0x2010,
 /// 0x900b, 0x9050 and 0x940x (ref PH).
 ///
 /// This is a simple substitution cipher: c = b * b * b % 249, where c is the enciphered
 /// byte. (Bytes with values 249-255 are not translated, and 0-1, 82-84, 165-167 and 248
 /// have the same enciphered value.)
-///
-/// @perl Image::ExifTool::Sony::Decipher
-pub fn decipher(data: &[u8], encipher: bool) -> PStr {
+pub fn decipher(data: &[u8], encipher: bool) -> Str {
     let mut map: [u8; 256] = std::array::from_fn(|i| i as u8);
     for b in 2..=247u32 {
         let c = b * b * b % 249;
@@ -277,11 +254,9 @@ pub fn decipher(data: &[u8], encipher: bool) -> PStr {
 
 // ---- reading ---------------------------------------------------------------------
 
-/// `ReadHiddenData($et, $hdOff, $hdLen)`: read HiddenData from the trailer of a JPEG
+/// `ReadHiddenData`: read HiddenData from the trailer of a JPEG
 /// file. The offset is changed if it was incorrect.
-///
-/// @perl Image::ExifTool::Sony::ReadHiddenData
-pub fn read_hidden_data(et: &mut ExifTool, offset: &mut i64, len: i64) -> Option<PStr> {
+pub fn read_hidden_data(et: &mut ExifTool, offset: &mut i64, len: i64) -> Option<Str> {
     let raf = et.raf.clone()?;
     let read = |pos: i64| if raf.seek(pos, 0) { raf.read_exact(len) } else { None };
     if let Some(d) = read(*offset).filter(|d| d.starts_with(HIDDEN_DATA)) {
@@ -305,9 +280,7 @@ pub fn read_hidden_data(et: &mut ExifTool, offset: &mut i64, len: i64) -> Option
 }
 
 /// Process "SONY PIC\0" maker notes (DSC-H200/J10/W370/W510, MHS-TS20, ref PH)
-///
-/// @perl Image::ExifTool::Sony::ProcessSonyPIC
-fn process_sony_pic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_sony_pic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|&n| n != 0).unwrap_or(data.len() as i64 - start);
@@ -337,7 +310,7 @@ fn process_sony_pic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     // 0x600 for all models, except for the TS20 it is at 0x45b.
     let blocks = rx!(r"(\w[\x09\x0a\x0d\x20-\x7e]+)"; "s").captures_iter(&text);
     for (i, m) in blocks.filter(|m| m[1].len() > 32).enumerate() {
-        let val = m.pstr(1);
+        let val = m.str(1);
         let name = format!("TextInfo{}", i + 1);
         if !tags.contains(&name[..]) {
             let info = TagInfo::new(&name);
@@ -346,12 +319,12 @@ fn process_sony_pic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         }
         et.handle_tag(tags, &name[..], &val);
         // extract interesting tags separately (might want to speed this up)
-        let mut ids: Vec<PStr> = tags.keys().iter().map(|k| k.to_pstr()).filter(|k| k.ends_with(b":")).collect();
+        let mut ids: Vec<Str> = tags.keys().iter().map(|k| k.to_str()).filter(|k| k.ends_with(b":")).collect();
         // ('barcode:' and 'BarCode:' are equal in the original, so their order is random there)
         ids.sort_by_key(|k| (k.to_ascii_lowercase(), std::cmp::Reverse(k.clone())));
         for id in ids {
             let re = [br"\b", &id[..], br"\s*([^\s;,:]+)"].concat();
-            if let Some(v) = Regex::cached(&re, "").ok().and_then(|r| Some(r.captures(&val)?.pstr(1))) {
+            if let Some(v) = Regex::cached(&re, "").ok().and_then(|r| Some(r.captures(&val)?.str(1))) {
                 et.handle_tag(tags, id, v);
             }
         }
@@ -421,8 +394,7 @@ fn more_info_index(et: &mut ExifTool, dir: &DirInfo, writing: bool) -> Option<Mo
     Some(MoreInfo { blocks, start, len: dir_len })
 }
 
-/// @perl Image::ExifTool::Sony::ProcessMoreInfo
-fn process_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let Some(info) = more_info_index(et, dir, false) else { return 0 };
     let data = dir.data();
     let unknown = et.unknown();
@@ -433,24 +405,22 @@ fn process_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         // generate binary tables for unknown tags if -U option used
         if !tags.contains(id) && unknown > 1 {
             let name = format!("MoreInfo{id:04x}");
-            let full = format!("Image::ExifTool::Sony::{name}");
-            let t = define_table(&full);
-            t.set("PROCESS_PROC", "Image::ExifTool::ProcessBinaryData");
-            t.set("FIRST_ENTRY", 0);
-            t.set("GROUPS", groups!(0 => "MakerNotes", 2 => "Image").to_sv());
+            let table = define_table(TableDef {
+                groups: ["MakerNotes", "", "Image"],
+                first_entry: Some(0),
+                ..TableDef::binary(format!("Sony::{name}").leak())
+            });
             let tag = TagInfo::new(name);
-            tag.set_sub_dir(Some(SubDir::table(full)));
+            tag.set_sub_dir(Some(SubDir::of(table.def())));
             add_tag_to_table(tags, id, tag, false);
         }
         let p = Parms { index: Some(i as i64), data_pos: dir.data_pos, ..Parms::at(&data, info.start + offset, size) };
-        et.handle_tag_with(tags, id, Sv::Undef, p);
+        et.handle_tag_with(tags, id, Value::Undef, p);
     }
     1
 }
 
 /// Read a PMP file of the Sony DSC-F1.
-///
-/// @perl Image::ExifTool::Sony::ProcessPMP
 pub fn process_pmp(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(data) = raf.read_exact(128) else { return 0 };
@@ -472,10 +442,8 @@ pub fn process_pmp(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     1
 }
 
-/// `SetARW($et, $valPt)`: set the ARW file type and decide between SubIFD and
+/// `SetARW`: set the ARW file type and decide between SubIFD and
 /// A100DataOffset. Returns true if tag 0x14a is a SubIFD.
-///
-/// @perl Image::ExifTool::Sony::SetARW
 pub fn set_arw(et: &mut ExifTool, val: &[u8]) -> bool {
     // assume ARW for now -- SR2's get identified when FileFormat is parsed
     et.tiff_type = "ARW".into();
@@ -498,9 +466,7 @@ pub fn set_arw(et: &mut ExifTool, val: &[u8]) -> bool {
 /// The directory may contain VarFormatData (an empty list) to return details about any
 /// variable-length-format tags in the table (used when writing). A bug in ExifTool
 /// 9.04-9.10 could have double-enciphered these blocks.
-///
-/// @perl Image::ExifTool::Sony::ProcessEnciphered
-fn process_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let mut d = deciphered(et, dir);
     let double = et.flag("DoubleCipher");
     if double {
@@ -520,7 +486,7 @@ fn process_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
 }
 
 /// The data of an enciphered directory.
-fn enciphered(dir: &DirInfo) -> PStr {
+fn enciphered(dir: &DirInfo) -> Str {
     let data = dir.data();
     let len = dir.dir_len.filter(|&n| n != 0).unwrap_or(data.len() as i64 - dir.start());
     data.substr(dir.start(), len)
@@ -536,9 +502,7 @@ fn deciphered(et: &ExifTool, dir: &DirInfo) -> DirInfo {
 }
 
 /// Process "rtmd" timed metadata embedded in Sony MP4 videos (ref PH)
-///
-/// @perl Image::ExifTool::Sony::Process_rtmd
-fn process_rtmd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_rtmd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let data_pos = dir.pos() + dir.base();
     let end = data.len() as i64;
@@ -569,16 +533,14 @@ fn process_rtmd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             break;
         }
         let p = Parms { data_pos: Some(data_pos), ..Parms::at(&data, pos, len) };
-        et.handle_tag_with(tags, id, Sv::Undef, p);
+        et.handle_tag_with(tags, id, Value::Undef, p);
         pos += len; // step to next tag
     }
     1
 }
 
 /// Process SRF maker notes.
-///
-/// @perl Image::ExifTool::Sony::ProcessSRF
-fn process_srf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_srf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
     let mut tags = tags;
     let mut ifd = 0;
@@ -591,7 +553,7 @@ fn process_srf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             _ => {}
         }
         let name = format!("SRF{ifd}");
-        dir.dir_name = Some(PStr::from(&name));
+        dir.dir_name = Some(Str::from(&name));
         et.set_group1 = Some(name.into());
         let success = process_exif(et, dir, tags);
         et.set_group1 = None;
@@ -654,7 +616,7 @@ fn process_srf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 
 /// Big-endian int32u.
 fn be32(data: &[u8], pos: i64) -> i64 {
-    pstr::substr(data, pos, 4).iter().fold(0, |v, &b| v << 8 | i64::from(b))
+    string::substr(data, pos, 4).iter().fold(0, |v, &b| v << 8 | i64::from(b))
 }
 
 // ---- SR2 -------------------------------------------------------------------------
@@ -664,7 +626,7 @@ enum Sr2 {
     /// A normal IFD.
     Ifd,
     /// The MRW data block that the A100 writes: its position in the file and the data.
-    Mrw(i64, PStr),
+    Mrw(i64, Str),
 }
 
 /// Find out what an SR2 directory contains. Only original ARW images from the A100 use an
@@ -690,8 +652,8 @@ fn sr2_type(et: &mut ExifTool, dir: &mut DirInfo) -> Result<Sr2, &'static str> {
             // save information about the RAW data trailer so it will be preserved
             let mut h = Hv::new();
             h.insert("Name".into(), "A100 RAW Data".into());
-            h.insert("Start".into(), Sv::Int(offset));
-            et.set("KnownTrailer", Sv::hash(h));
+            h.insert("Start".into(), Value::Int(offset));
+            et.set("KnownTrailer", Value::hash(h));
         }
         let raf = dir.raf.as_ref().ok_or("Unrecognized SR2 structure")?;
         if offset == 0 {
@@ -704,7 +666,7 @@ fn sr2_type(et: &mut ExifTool, dir: &mut DirInfo) -> Result<Sr2, &'static str> {
     if offset != 0 { Err("Unexpected A100DataOffset tag") } else { Ok(Sr2::Ifd) }
 }
 
-/// `$$dirInfo{DataLen} || length $$dataPt`
+/// Size of the data.
 fn sr2_data_len(dir: &DirInfo) -> i64 {
     dir.data_len.filter(|&n| n != 0).unwrap_or_else(|| dir.data().len() as i64)
 }
@@ -713,16 +675,16 @@ fn sr2_data_len(dir: &DirInfo) -> i64 {
 struct SubIfds {
     /// Offsets of the directories. The data starts at the first one.
     offsets: Vec<i64>,
-    data: PStr,
+    data: Str,
     key: i64,
 }
 
 impl SubIfds {
     /// Read and decrypt the directories using the tags found in the SR2 IFD, which had the
     /// given data (if it was loaded).
-    fn read(et: &mut ExifTool, dir: &DirInfo, ifd: Option<&PStr>, ifd_len: i64) -> Option<SubIfds> {
+    fn read(et: &mut ExifTool, dir: &DirInfo, ifd: Option<&Str>, ifd_len: i64) -> Option<SubIfds> {
         let offsets = et.get("SR2SubIFDOffset").defined()?;
-        let offsets: Vec<i64> = split_words(&offsets.to_pstr()).iter().map(|o| Sv::from(o).to_int()).collect();
+        let offsets: Vec<i64> = split_words(&offsets.to_str()).iter().map(|o| Value::from(o).to_int()).collect();
         let len = et.int("SR2SubIFDLength");
         let key = et.get("SR2SubIFDKey").defined()?.to_int();
         // the first offset is the start of the data
@@ -760,9 +722,7 @@ impl SubIfds {
 }
 
 /// Read an SR2 directory and its encrypted subdirectories.
-///
-/// @perl Image::ExifTool::Sony::ProcessSR2
-fn process_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let (data, data_len) = (dir.data_pt.clone(), sr2_data_len(dir));
     match sr2_type(et, dir) {
         Ok(Sr2::Ifd) => {}
@@ -795,9 +755,7 @@ fn process_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 /// Write an SR2 directory and its subdirectories. These aren't encrypted here: that must be
 /// done after all pointers have been changed. `SR2SubIFDLength` and `SR2SubIFDKey` are set
 /// for this.
-///
-/// @perl Image::ExifTool::Sony::WriteSR2
-fn write_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     let (data, data_len) = (dir.data_pt.clone(), sr2_data_len(dir));
     match sr2_type(et, dir) {
         Ok(Sr2::Ifd) => {}
@@ -838,7 +796,7 @@ fn write_sr2(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> 
     out.resize(start + len, b' ');
     // save the new SR2SubIFD Length and Key to be used later for encryption
     et.set("SR2SubIFDLength", len);
-    et.set("SR2SubIFDKey", et.value.get(&b"SR2SubIFDKey"[..]).cloned().unwrap_or(Sv::Int(sub.key)));
+    et.set("SR2SubIFDKey", et.value.get(&b"SR2SubIFDKey"[..]).cloned().unwrap_or(Value::Int(sub.key)));
     if let Err(e) = set_sr2_pointers(&mut out, dir, &positions, len as i64) {
         et.error(e);
         return None;
@@ -882,9 +840,7 @@ fn set_sr2_pointers(out: &mut [u8], dir: &DirInfo, positions: &[i64], len: i64) 
 // ---- writing ---------------------------------------------------------------------
 
 /// Write MoreInfo data (tag 0x0020). The size of the blocks doesn't change.
-///
-/// @perl Image::ExifTool::Sony::ProcessMoreInfo
-fn write_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     let info = more_info_index(et, dir, true)?;
     let mut out = dir.data().substr(info.start, info.len);
     for (id, offset, size) in info.blocks {
@@ -893,7 +849,7 @@ fn write_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
             continue;
         }
         let Some((tag, sub)) = tags.info(id).and_then(|t| Some((t.clone(), t.sub_dir()?))) else { continue };
-        let Some(sub) = sub.tag_table.as_ref().and_then(get_tag_table) else { continue };
+        let Some(sub) = sub.table() else { continue };
         let mut d = DirInfo {
             dir_name: Some(tag.name()),
             parent: dir.dir_name.clone(),
@@ -912,9 +868,7 @@ fn write_more_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
 }
 
 /// Write a directory with enciphered data (tags 0x94xx).
-///
-/// @perl Image::ExifTool::Sony::WriteEnciphered
-fn write_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     let changed = et.w.changed;
     let mut d = deciphered(et, dir);
     // fix double-enciphered data (due to bug in ExifTool 9.04-9.10)
@@ -933,12 +887,10 @@ fn write_enciphered(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option
 /// Finish writing an ARW image, given its new IFDs: patch necessary Sony quirks, and write
 /// the IFDs, the image data and the MRW block. (It turns out that all of this is for the
 /// A100 only.)
-///
-/// @perl Image::ExifTool::Sony::FinishARW
 pub fn finish_arw(
     et: &mut ExifTool,
     out: &OutFile,
-    data: PStr,
+    data: Str,
     image_data: Option<&[BlockRef]>,
 ) -> Result<(), &'static str> {
     let mut data = data.into_vec();
@@ -951,7 +903,7 @@ pub fn finish_arw(
     let entries: Vec<(i64, i64)> = (0..n).map(|i| 2 + i * 12).map(|e| (get16u(&data, e), e)).collect();
     // (the last one counts if there are duplicates)
     let entry = |id: i64| entries.iter().rev().find(|e| e.0 == id).map(|e| e.1);
-    let mrw = et.get("MRWDirData").defined().map(|d| d.to_pstr()).filter(|d| !d.is_empty());
+    let mrw = et.get("MRWDirData").defined().map(|d| d.to_str()).filter(|d| !d.is_empty());
     let mut trailer = None;
     // fix up SR2Private offset and A100DataOffset (A100 only)
     if let (Some(sr2), Some(mrw)) = (entry(0xc634), &mrw) {
@@ -1006,52 +958,6 @@ pub fn finish_arw(
     Ok(())
 }
 
-crate::subs! { "Image::ExifTool::Sony" =>
-    Process ProcessSonyPIC = process_sony_pic;
-    Both ProcessMoreInfo = (process_more_info, write_more_info);
-    Process ProcessPMP = |et, dir, _| process_pmp(et, dir);
-    Process ProcessEnciphered = process_enciphered;
-    Write WriteEnciphered = write_enciphered;
-    Process Process_rtmd = process_rtmd;
-    Process ProcessSRF = process_srf;
-    Process ProcessSR2 = process_sr2;
-    Write WriteSR2 = write_sr2;
-    Mut ReadHiddenData = |et, a| {
-        let mut offset = a[1].to_int();
-        let data = read_hidden_data(et, &mut offset, a[2].to_int());
-        if offset != a[1].to_int() {
-            a[1] = Sv::Int(offset);
-        }
-        data.map_or(Sv::Undef, Sv::bin)
-    };
-    Val SetARW = |et, a| Sv::bool(set_arw(et, &a[1].data()));
-    Val ConvMeter1 = |_, a| conv_meter(&a[0], 9);
-    Val ConvMeter2 = |_, a| conv_meter(&a[0], 11);
-    Val ConvLensSpec = |_, a| conv_lens_spec(&a[0]);
-    Val ConvInvLensSpec = |_, a| conv_inv_lens_spec(&a[0]);
-    Val PrintLensSpec = |_, a| print_lens_spec(&a[0]);
-    Val PrintInvLensSpec = |_, a| print_inv_lens_spec(&a[0], a.get(2).is_some_and(Sv::truthy));
-    Val Decrypt = |_, a| {
-        if let Some(Sv::Ref(r)) = a.first() {
-            let number = |i: usize| a.get(i).map_or(0, Sv::to_int);
-            let mut data = r.borrow().data().into_vec();
-            if number(1) > data.len() as i64 {
-                return crate::perl::die("'x' outside of string in unpack".into());
-            }
-            decrypt(&mut data, number(1), number(2), number(3));
-            *r.borrow_mut() = data.into();
-        }
-        Sv::Undef
-    };
-    Val Decipher = |_, a| {
-        if let Sv::Ref(r) = &a[0] {
-            let d = decipher(&r.borrow().to_pstr(), a.get(1).is_some_and(Sv::truthy));
-            *r.borrow_mut() = d.into();
-        }
-        Sv::Undef
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1067,10 +973,10 @@ mod tests {
     #[test]
     fn metering() {
         let data: Vec<u8> = (0..90u32).map(|i| (i * 37) as u8).collect();
-        let val = conv_meter(&Sv::from(data), 9).to_text();
+        let val = conv_meter(&Value::from(data), 9).to_text();
         assert!(val.starts_with("9472 3113512778 1294468062 38770 721871292 "));
         assert!(val.ends_with(" 46480 1227161562 3719861102"));
-        assert!(conv_meter(&Sv::from("abc"), 9).is_ref());
+        assert!(conv_meter(&Value::from("abc"), 9).is_ref());
     }
 
     #[test]
@@ -1089,9 +995,9 @@ mod tests {
             ("0000af00500e0ea0", "00 0 50 1.4 1.4 a0", "00000000501414a0", "Unknown (00 0 50 1.4 1.4 a0)"),
             ("00000a0b0b00ab00", "00 0 0 0 1 00", "0000000000001000", "Unknown (00 0 0 0 1 00)"),
         ] {
-            let v = conv_lens_spec(&Sv::from(bytes(data)));
+            let v = conv_lens_spec(&Value::from(bytes(data)));
             assert_eq!(v.to_text(), val);
-            assert_eq!(hex(&conv_inv_lens_spec(&v).to_pstr()), inverse, "{val}");
+            assert_eq!(hex(&conv_inv_lens_spec(&v).to_str()), inverse, "{val}");
             assert_eq!(print_lens_spec(&v).to_text(), print);
         }
         for (val, print) in [
@@ -1101,7 +1007,7 @@ mod tests {
             ("1 2 3", "Unknown (1 2 3)"),
             ("01 18 55 3.5 5.6 02 9", "DT 18-55mm F3.5-5.6 SAM"),
         ] {
-            assert_eq!(print_lens_spec(&Sv::from(val)).to_text(), print);
+            assert_eq!(print_lens_spec(&Value::from(val)).to_text(), print);
         }
     }
 
