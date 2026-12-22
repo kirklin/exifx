@@ -215,7 +215,7 @@ impl Dumper<'_> {
             if !self.set.quote_keys && !needs_quotes(key) {
                 text.extend_from_slice(key);
             } else if self.set.use_qq {
-                write_double_quoted(key, &mut text);
+                write_characters(key, true, &mut text);
             } else {
                 write_string(key, &mut text);
             }
@@ -263,7 +263,7 @@ impl Dumper<'_> {
             // (integers of up to 10 characters have no quotes, but strings do even if they look the same)
             Sv::Int(_) | Sv::Uint(_) if s.len() <= 10 => self.out.extend_from_slice(&s),
             _ if self.set.use_qq && is_decimal(&s) => self.out.extend_from_slice(&s),
-            _ if self.set.use_qq => write_double_quoted(&s, &mut self.out),
+            _ if self.set.use_qq => write_characters(&s, true, &mut self.out),
             _ => write_string(&s, &mut self.out),
         }
     }
@@ -293,9 +293,13 @@ fn needs_quotes(key: &[u8]) -> bool {
     !is_word && !is_decimal(key)
 }
 
-fn write_string(s: &[u8], out: &mut Vec<u8>) {
+/// A string in single quotes, or in double quotes if it has characters that aren't bytes.
+fn write_string(s: &PStr, out: &mut Vec<u8>) {
+    if s.is_utf8() && !s.is_ascii() {
+        return write_characters(s, false, out);
+    }
     out.push(b'\'');
-    for &c in s {
+    for &c in s.iter() {
         if matches!(c, b'\'' | b'\\') {
             out.push(b'\\');
         }
@@ -304,12 +308,22 @@ fn write_string(s: &[u8], out: &mut Vec<u8>) {
     out.push(b'\'');
 }
 
-/// A string for the `Useqq` option.
-fn write_double_quoted(s: &[u8], out: &mut Vec<u8>) {
+/// A string in double quotes, for the `Useqq` option or because it has characters that aren't bytes. Those are written
+/// as numbers. Control characters only have names with `Useqq`.
+fn write_characters(s: &PStr, use_qq: bool, out: &mut Vec<u8>) {
     out.push(b'"');
-    for (i, &c) in s.iter().enumerate() {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let c = match u8::try_from(c) {
+            Ok(c) if c.is_ascii() || !s.is_utf8() => c,
+            _ => {
+                out.extend(format!("\\x{{{c:x}}}").bytes());
+                continue;
+            }
+        };
         match c {
             b'\\' | b'"' | b'$' | b'@' => out.extend([b'\\', c]),
+            _ if !use_qq => out.push(c),
             b'\n' => out.extend(b"\\n"),
             b'\r' => out.extend(b"\\r"),
             b'\t' => out.extend(b"\\t"),
@@ -319,7 +333,7 @@ fn write_double_quoted(s: &[u8], out: &mut Vec<u8>) {
             b'\x1b' => out.extend(b"\\e"),
             b' '..=b'~' => out.push(c),
             // (all digits if a digit follows)
-            _ if s.get(i + 1).is_some_and(u8::is_ascii_digit) => out.extend(format!("\\{c:03o}").bytes()),
+            _ if chars.peek().is_some_and(|c| (0x30..=0x39).contains(c)) => out.extend(format!("\\{c:03o}").bytes()),
             _ => out.extend(format!("\\{c:o}").bytes()),
         }
     }
@@ -341,6 +355,22 @@ mod tests {
         let want = "$VAR1 = {\n          'a' => [\n                   1,\n                   'b'\n                 ]\n\
                     \x20       };\n$VAR2 = -5;\n$VAR3 = '05';\n$VAR4 = '5';\n";
         assert_eq!(got, want);
+    }
+
+    /// The expected texts are those of the C code of Data::Dumper.
+    #[test]
+    fn strings_of_characters() {
+        let write = |s: &str, is_utf8: bool, use_qq: bool| {
+            let mut out = Vec::new();
+            let s = PStr::from(s).with_utf8(is_utf8);
+            if use_qq { write_characters(&s, true, &mut out) } else { write_string(&s, &mut out) }
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(write("a'b\\", false, false), r"'a\'b\\'");
+        assert_eq!(write("a'b\\", true, false), r"'a\'b\\'");
+        assert_eq!(write("\u{e9}$'\u{263a}\n", true, false), "\"\\x{e9}\\$'\\x{263a}\n\"");
+        assert_eq!(write("\u{100}\n\u{1}2", true, true), r#""\x{100}\n\0012""#);
+        assert_eq!(write("\u{e9}", false, true), r#""\303\251""#);
     }
 
     #[test]

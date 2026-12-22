@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Scalar::Util` and `Sub::Util`: what kind of value something is.
 
-use super::{arg, text};
+use super::text;
 use crate::perl::interp::result;
 use crate::perl::{io, num, objects, CodeRef, Sv};
 
@@ -18,10 +18,11 @@ library! {
     });
     // (there are no such values here: the text is used)
     "Scalar::Util::dualvar" ("num, str") |it, a, _| {
+        let text = it.pv(&a[1])?;
         if matches!(a[0], Sv::Undef | Sv::Str(_)) {
             it.nv(&a[0])?;
         }
-        result::value(arg(a, 1))
+        result::value(text)
     };
     "Scalar::Util::isdual" ("sv") |_, _, _| result::boolean(false);
     "Scalar::Util::isvstring" ("sv") |_, _, _| result::boolean(false);

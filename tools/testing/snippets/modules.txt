@@ -180,3 +180,13 @@ use MIME::QuotedPrint; encode_qp("\x{263a}b")
 use MIME::QuotedPrint; decode_qp("..\x{263a}b")
 ----
 use Scalar::Util qw(dualvar); dualvar("12abc", "a b")
+----
+use Data::Dumper; local $Data::Dumper::Sortkeys = 1; Dumper("\x{e9}\x{263a}b", "a\$\@\"\\\x27\x{263a}\n\t\x01", "\xe9\xe8", \"\x{263a}")
+----
+use Data::Dumper; local $Data::Dumper::Sortkeys = 1; my ($s, $n) = ("k\xe9b", "12"); utf8::upgrade($_) for $s, $n; Dumper($s, $n, { $s => 1, "\x{263a}" => ["\x{100}"] })
+----
+use Data::Dumper; local $Data::Dumper::Sortkeys = 1; local $Data::Dumper::Useqq = 1; Dumper("\x{e9}\x{263a}b\n", "\x01\x{100}1\x{02}2", "\xe9\xe8", { "\x{3b1}\$" => undef })
+----
+use Data::Dumper; local $Data::Dumper::Sortkeys = 1; my %h = ("\x{263a}" => 1); $h{self} = \%h; Dumper(\%h, bless { "\x{263a}" => "\x{263b}" }, "Foo")
+----
+use Scalar::Util qw(dualvar); my $x = dualvar(5, undef); defined $x ? "defined" : "undef"
