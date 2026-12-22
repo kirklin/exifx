@@ -6,19 +6,21 @@
 //! blocks between them have a type and a length. The one for version 4 (type 0xffff00f7)
 //! contains the same data as a DR4 file.
 
+use crate::{rx, tables, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, format_size, get32u, read_value, set32, set_byte_order, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
+use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::engine::tiff::process_exif;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{num, unpack1, PStr, Sv};
+use crate::regex::split_words;
+use crate::value::{num, LookUp, Str, Value};
+use crate::value::pack::unpack1;
 use crate::write::info;
 use crate::write::values::write_value;
-use crate::{pdata, rx, taginfo};
 
 /// Identifier at the start of the header and of the footer
 const MAGIC: &[u8] = b"CANON OPTIONAL DATA\0";
@@ -43,21 +45,18 @@ fn is_version4(data: &[u8]) -> bool {
 }
 
 /// Update the length in the header and the footer. The argument is the length of all data.
-fn set_length(data: &PStr, len: i64) -> PStr {
+fn set_length(data: &Str, len: i64) -> Str {
     let n = set32(len - WRAP_LEN);
     data.splice(0x18, 4, n).splice(len - 0x2c, 4, n)
 }
 
-// @perl Image::ExifTool::CanonVRD::SortDR4 (not needed)
 
 /// Print conversion for the points of a tone curve: "(0,0) (255,255)".
-///
-/// @perl Image::ExifTool::CanonVRD::ToneCurvePrint
-fn tone_curve_print(val: &Sv) -> Sv {
+pub fn tone_curve_print(val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "split");
     }
-    let vals = split_words(&val.to_pstr());
+    let vals = split_words(&val.to_str());
     let Some((n, points)) = vals.split_first().filter(|_| vals.len() == 21) else { return val.clone() };
     let n = num::numify_warn(&n.into(), "numeric ge (>=)").to_num();
     if !(2.0..=10.0).contains(&n) {
@@ -68,21 +67,19 @@ fn tone_curve_print(val: &Sv) -> Sv {
     points.join(" ").into()
 }
 
-fn join(vals: &[PStr]) -> String {
+fn join(vals: &[Str]) -> String {
     vals.iter().map(|v| v.to_text()).collect::<Vec<_>>().join(",")
 }
 
 /// Inverse print conversion for a tone curve.
-///
-/// @perl Image::ExifTool::CanonVRD::ToneCurvePrintInv
-fn tone_curve_print_inv(val: &Sv) -> Sv {
+pub fn tone_curve_print_inv(val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "pattern match (m//)");
     }
-    let text = val.to_pstr();
-    let points: Vec<_> = rx!(r"\((\d+),(\d+)\)").captures_iter(&text).map(|m| (m.pstr(1), m.pstr(2))).collect();
+    let text = val.to_str();
+    let points: Vec<_> = rx!(r"\((\d+),(\d+)\)").captures_iter(&text).map(|m| (m.str(1), m.str(2))).collect();
     if !(2..=10).contains(&points.len()) {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let mut vals = vec![points.len().to_string()];
     vals.extend(points.iter().flat_map(|(x, y)| [x.to_string(), y.to_string()]));
@@ -93,14 +90,12 @@ fn tone_curve_print_inv(val: &Sv) -> Sv {
 // ---- edit data --------------------------------------------------------------------
 
 /// Read or rewrite VRD edit data. When reading, returns 1 on success.
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessEditData
-fn process_edit_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_edit_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     edit_data(et, dir, t, false).1.into()
 }
 
 /// Returns the modified edit data, or `None` if nothing changed.
-fn write_edit_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_edit_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     let old_changed = et.w.changed;
     let data = edit_data(et, dir, t, true).0;
     (et.w.changed != old_changed).then_some(data)
@@ -108,7 +103,7 @@ fn write_edit_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PSt
 
 /// The common part of reading and writing: returns the data of the directory, and false if it
 /// is damaged.
-fn edit_data(et: &mut ExifTool, dir: &DirInfo, t: Table, writing: bool) -> (PStr, bool) {
+fn edit_data(et: &mut ExifTool, dir: &DirInfo, t: Table, writing: bool) -> (Str, bool) {
     let mut data = dir.data();
     let mut pos = dir.start();
     let mut data_pos = dir.pos();
@@ -173,7 +168,7 @@ fn edit_data(et: &mut ExifTool, dir: &DirInfo, t: Table, writing: bool) -> (PStr
 
 /// The record with the edit information.
 struct Record {
-    data: PStr,
+    data: Str,
     data_pos: i64,
     pos: i64,
     len: i64,
@@ -217,7 +212,7 @@ impl Record {
         out: Option<&OutFile>,
         writing: bool,
     ) -> i64 {
-        let Some(sub_table) = info.sub_dir().and_then(|s| get_tag_table(s.tag_table.as_ref()?)) else { return len };
+        let Some(sub_table) = info.sub_dir().and_then(|s| s.table()) else { return len };
         let name = info.name();
         let pos = self.pos + start;
         let mut sub = DirInfo {
@@ -239,7 +234,7 @@ impl Record {
         }
         // rewrite this section of the VRD edit information
         et.vprint(0, format!("  Rewriting Canon {name}\n"));
-        let Some(new) = et.write_directory(&mut sub, sub_table).filter(PStr::truthy) else { return len };
+        let Some(new) = et.write_directory(&mut sub, sub_table).filter(Str::truthy) else { return len };
         self.data = self.data.splice(pos, len, &new);
         let new_len = new.len() as i64;
         self.len += new_len - len;
@@ -248,9 +243,7 @@ impl Record {
 }
 
 /// Process VRD IHL data ("IHL Created Optional Item Data").
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessIHL
-fn process_ihl(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_ihl(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let dir_end = pos + dir.len();
@@ -271,36 +264,31 @@ fn process_ihl(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
         }
         pos += 48;
         let parms = Parms { data_pos: dir.data_pos, ..Parms::at(&data, pos, size) };
-        et.handle_tag_with(t, tag, Sv::Str(data.substr(pos, size)), parms);
+        et.handle_tag_with(t, tag, Value::Str(data.substr(pos, size)), parms);
         pos += next;
     }
     1
 }
 
 /// Process VRD IHL EXIF data.
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessIHLExif
-fn process_ihl_exif(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
-    et.doc_num = Sv::Int(1);
+pub fn process_ihl_exif(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+    et.doc_num = Value::Int(1);
     // the IHL-edited maker notes may look messed up, but the offsets should be OK
     let old_fix = et.set_option("FixBase", 0);
-    let proc = crate::engine::registry::find_code("Image::ExifTool::ProcessTIFF");
-    let result = et.call_process(&proc, dir, t);
+    let result = process_exif(et, dir, t);
     et.set_option("FixBase", old_fix);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     result
 }
 
 // ---- version 4 --------------------------------------------------------------------
 
 /// Wrap DR4 data with the VRD header and footer, and an edit record.
-///
-/// @perl Image::ExifTool::CanonVRD::WrapDR4
-pub fn wrap_dr4(val: &[u8]) -> PStr {
+pub fn wrap_dr4(val: &[u8]) -> Str {
     let n = val.len() as i64;
     let old_order = set_order(Order::Big);
     let edit = [b"\xff\xff\0\xf7", &set32(n + 8)[..], &set32(n), val, b"\0\0\0\0"].concat();
-    let data = PStr::from([blank_header(), edit, blank_footer()].concat());
+    let data = Str::from([blank_header(), edit, blank_footer()].concat());
     // update the new VRD length in the header/footer
     let data = set_length(&data, data.len() as i64);
     set_order(old_order);
@@ -310,15 +298,13 @@ pub fn wrap_dr4(val: &[u8]) -> PStr {
 /// What [`dr4`] returns: a status, or data when a directory in memory was edited.
 enum Dr4 {
     Status(i64),
-    Data(PStr),
+    Data(Str),
     /// `undef`: not valid
     Undef,
 }
 
 /// Read DPP version 4 edit data from memory, or read or write a DR4 file. Returns 1 if the
 /// data is valid, 0 or [`info::UNDEFINED`] if not, or -1 on write error.
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessDR4
 pub fn process_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     match dr4(et, dir, t) {
         Dr4::Status(n) => n,
@@ -328,7 +314,7 @@ pub fn process_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 }
 
 /// Edit DPP version 4 data in memory. Returns the modified data.
-fn write_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     match dr4(et, dir, t) {
         Dr4::Status(n) => Some(n.to_string().into()),
         Dr4::Data(d) => Some(d),
@@ -344,7 +330,7 @@ fn dr4(et: &mut ExifTool, dir: &DirInfo, mut t: Table) -> Dr4 {
     // write CanonDR4 as a block if specified
     if is_writing {
         let (new, nv) = et.get_new_extra("CanonDR4");
-        if let Some(new) = new.filter(Sv::truthy).map(|v| v.data()) {
+        if let Some(new) = new.filter(Value::truthy).map(|v| v.data()) {
             et.vprint(0, "  Writing CanonDR4 as a block\n");
             et.set("DidCanonVRD", 1); // set flag so we don't add this twice
             et.w.changed += 1;
@@ -386,7 +372,7 @@ fn dr4(et: &mut ExifTool, dir: &DirInfo, mut t: Table) -> Dr4 {
     let dir_end = pos + dir_len;
     // extract CanonDR4 block if copying tags, or if requested
     if wants_block(et, "canondr4") {
-        et.found_tag("CanonDR4", Sv::str(data.substr(pos, dir_len)));
+        et.found_tag("CanonDR4", Value::str(data.substr(pos, dir_len)));
     }
 
     // version 4 header is 32 bytes (int32u[8])
@@ -465,26 +451,26 @@ struct Dr4Entry {
     len: i64,
     format: String,
     /// The value, for formats that can't be read by `HandleTag`
-    val: Sv,
+    val: Value,
 }
 
 impl Dr4Entry {
     /// Read an entry. Returns `None` if the value isn't in the directory.
-    fn read(data: &PStr, start: i64, entry: i64, dir_end: i64) -> Option<Dr4Entry> {
+    fn read(data: &Str, start: i64, entry: i64, dir_end: i64) -> Option<Dr4Entry> {
         let word = |i: i64| get32u(data, entry + 4 * i);
         let (tag, fmt, off, len) = (word(0), word(1), word(5) + start, word(6));
         if off + len >= dir_end {
             return None;
         }
-        let format = pdata!("CanonVRD.pm/vrdFormat").lookup_int(fmt).map(|n| n.text());
-        let mut val = Sv::Undef;
+        let format = tables::canon_vrd::VRD_FORMAT.look_up(fmt);
+        let mut val = Value::Undef;
         if format.is_none() {
             val = unpack1("H*", &data.substr(off, len));
         } else if format == Some("double") && len == 8 {
             // avoid teeny weeny values
             val = read_value(data, off, "double", None, Some(len));
             if val.to_num().abs() < 1e-100 {
-                val = Sv::Int(0);
+                val = Value::Int(0);
             }
         }
         let format = format.unwrap_or("undef").to_string();
@@ -496,7 +482,7 @@ impl Dr4Entry {
         TagId::from(format!("0x{:x}.{i}", self.tag))
     }
 
-    fn extract(self, et: &mut ExifTool, t: Table, data: &PStr, data_pos: i64, index: i64) {
+    fn extract(self, et: &mut ExifTool, t: Table, data: &Str, data_pos: i64, index: i64) {
         let flag_ids = [0, 1, 2].map(|i| self.flag_id(i));
         // - the first flag is an on/off flag
         // - the second may be an "is default" flag
@@ -517,11 +503,11 @@ impl Dr4Entry {
         }
     }
 
-    fn write(mut self, et: &mut ExifTool, t: Table, data: &mut PStr, new_tags: &crate::write::writer::TagsById) {
+    fn write(mut self, et: &mut ExifTool, t: Table, data: &mut Str, new_tags: &crate::write::writer::TagsById) {
         // write (binary data) subdirectory if it exists
         let info = et.get_tag_info(t, self.tag);
         if let Some((info, sub)) = info.and_then(|t| t.sub_dir().map(|s| (t, s))) {
-            let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { return };
+            let Some(sub_table) = sub.table() else { return };
             let mut dir = DirInfo {
                 data_pt: Some(data.clone()),
                 dir_start: Some(self.off),
@@ -543,7 +529,7 @@ impl Dr4Entry {
                 self.off = self.entry + 4 + 4 * i as i64;
                 self.format = "int32u".into();
                 self.len = 4;
-                self.val = Sv::Undef;
+                self.val = Value::Undef;
             }
             if self.val.is_undef() {
                 self.val = read_value(data, self.off, &self.format, None, Some(self.len));
@@ -568,16 +554,12 @@ impl Dr4Entry {
 // ---- files and trailers -------------------------------------------------------------
 
 /// Read or write a Canon VRD file. Returns 1 if this was one, 0 if not, or -1 on write error.
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessVRD
 pub fn process_vrd(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let buff = raf.read(HEADER_LEN);
     // initialize write directories if necessary
     if let Some(out) = dir.out_file.clone() {
-        if let Sv::Hash(map) = pdata!("CanonVRD.pm/vrdMap").to_sv() {
-            et.init_write_dirs_map(&map.borrow(), Some("XMP"), None);
-        }
+        et.init_write_dirs_map(tables::canon_vrd::VRD_MAP, Some("XMP"), None);
         if buff.is_empty() {
             return create_vrd(et, &out);
         }
@@ -599,7 +581,7 @@ pub fn process_vrd(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 
 /// Create new VRD file from scratch.
 fn create_vrd(et: &mut ExifTool, out: &OutFile) -> i64 {
-    if let Some(new) = et.get_new_extra("CanonVRD").0.filter(Sv::truthy) {
+    if let Some(new) = et.get_new_extra("CanonVRD").0.filter(Value::truthy) {
         et.vprint(0, "  Writing CanonVRD as a block\n");
         if !out.write(new.data()) {
             return -1;
@@ -623,16 +605,14 @@ fn create_vrd(et: &mut ExifTool, out: &OutFile) -> i64 {
 }
 
 /// Create VRD data from the new values. `None` if there was an error.
-pub fn create_canon_vrd(et: &mut ExifTool) -> Option<PStr> {
+pub fn create_canon_vrd(et: &mut ExifTool) -> Option<Str> {
     let out = OutFile::mem();
     let mut dir = DirInfo { out_file: Some(out.clone()), ..DirInfo::default() };
     (process_canon_vrd(et, &mut dir, table("CanonVRD::Main")) > 0).then(|| out.take())
 }
 
 /// Write VRD data record as a block. Returns the data, which may be empty.
-///
-/// @perl Image::ExifTool::CanonVRD::WriteCanonVRD
-fn write_canon_vrd(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> Option<PStr> {
+pub fn write_canon_vrd(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> Option<Str> {
     let (val, nv) = et.get_new_extra("CanonVRD");
     let val = val.unwrap_or_else(|| "".into());
     if et.is_overwriting(&nv?, Some(&val)) == 0 {
@@ -644,9 +624,7 @@ fn write_canon_vrd(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> Option<PStr>
 
 /// Write DR4-type CanonVRD edit record. Returns the VRD data block, which is empty if it is
 /// deleted, or `None` on error.
-///
-/// @perl Image::ExifTool::CanonVRD::WriteCanonDR4
-pub fn write_canon_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_canon_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     let (val, nv) = et.get_new_extra("CanonDR4");
     if let Some(val) = val {
         if et.is_overwriting(&nv?, Some(&val)) == 0 {
@@ -667,8 +645,6 @@ pub fn write_canon_dr4(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option
 ///
 /// Returns 1 on success, 0 if this isn't valid VRD data, or -1 on write error. The start and
 /// the length of the existing data are stored in `data_pos` and `dir_len`.
-///
-/// @perl Image::ExifTool::CanonVRD::ProcessCanonVRD
 pub fn process_canon_vrd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let from_file = dir.raf.is_some();
     let mut created = false;
@@ -729,13 +705,13 @@ pub fn process_canon_vrd(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 
     // extract CanonVRD block if copying tags, or if requested (and not DR4 info)
     if !blocks.is_dr4 && wants_block(et, "canonvrd") {
         // (ExifTool only returns the header if the data was in memory)
-        et.found_tag("CanonVRD", Sv::str(if from_file { data } else { header }));
+        et.found_tag("CanonVRD", Value::str(if from_file { data } else { header }));
     }
     1
 }
 
 /// Edit VRD data. Returns the data to be written, or `None` if there is an error.
-fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Option<PStr> {
+fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: Str, dir_len: i64) -> Option<Str> {
     // exit quickly if writing and no CanonVRD tags are being edited
     if !et.w.edits_any_dir("CanonVRD") {
         et.vprint(0, format!("{}  [nothing changed in CanonVRD]\n", et.indent));
@@ -748,12 +724,12 @@ fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Op
         // also delete if writing as a block (will get added back again later)
         || (et.has_new_extra("CanonVRD") && !is_version4(&data))
         || (et.has_new_extra("CanonDR4") && is_version4(&data));
-    let vrd_block = |et: &mut ExifTool| et.get_new_extra("CanonVRD").0.filter(Sv::truthy).map(|v| v.data());
+    let vrd_block = |et: &mut ExifTool| et.get_new_extra("CanonVRD").0.filter(Value::truthy).map(|v| v.data());
     if delete {
         if !is_vrd {
             et.vprint(0, "  Deleting CanonVRD trailer\n");
             et.w.changed += 1;
-            return Some(PStr::EMPTY);
+            return Some(Str::EMPTY);
         }
         let new = vrd_block(et);
         if new.is_some() {
@@ -771,7 +747,7 @@ fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Op
     let mut block = vrd_block(et).map(|v| (v, "VRD"));
     if block.is_none() {
         // must wrap DR4 data with the VRD header/footer and edit record
-        block = et.get_new_extra("CanonDR4").0.filter(Sv::truthy).map(|v| (wrap_dr4(&v.data()), "DR4"));
+        block = et.get_new_extra("CanonDR4").0.filter(Value::truthy).map(|v| (wrap_dr4(&v.data()), "DR4"));
     }
     if let Some((new, kind)) = block {
         et.vprint(0, format!("  Writing Canon{kind} as a block\n"));
@@ -785,7 +761,7 @@ fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Op
     // create XMP block if necessary (CRW/VRD files only)
     if et.w.adds_dir("CanonVRD") && !blocks.did_xmp {
         let mut sub = DirInfo { parent: Some("CanonVRD".into()), ..DirInfo::default() };
-        if let Some(new) = et.write_directory(&mut sub, table("XMP::Main")).filter(PStr::truthy) {
+        if let Some(new) = et.write_directory(&mut sub, table("XMP::Main")).filter(Str::truthy) {
             let block = [&set32(0xffff_00f6)[..], &set32(new.len() as i64), &new].concat();
             data = data.splice(-FOOTER_LEN, 0, block);
             // update the new VRD length in the header/footer
@@ -801,13 +777,13 @@ fn rewrite_vrd(et: &mut ExifTool, dir: &DirInfo, data: PStr, dir_len: i64) -> Op
 
 /// Result of [`process_blocks`].
 struct Blocks {
-    data: PStr,
+    data: Str,
     is_dr4: bool,
     did_xmp: bool,
 }
 
 /// Loop through the VRD blocks, and extract or edit what is in them.
-fn process_blocks(et: &mut ExifTool, dir: &DirInfo, data: PStr, mut dir_len: i64, writing: bool) -> Blocks {
+fn process_blocks(et: &mut ExifTool, dir: &DirInfo, data: Str, mut dir_len: i64, writing: bool) -> Blocks {
     let mut r = Blocks { data, is_dr4: false, did_xmp: false };
     let t = table("CanonVRD::Main");
     let data_pos = dir.pos();
@@ -840,11 +816,11 @@ fn process_blocks(et: &mut ExifTool, dir: &DirInfo, data: PStr, mut dir_len: i64
             continue;
         };
         let Some(sub) = info.sub_dir() else {
-            et.handle_tag(t, block_type, Sv::str(r.data.substr(pos, len)));
+            et.handle_tag(t, block_type, Value::str(r.data.substr(pos, len)));
             pos += len;
             continue;
         };
-        let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { break };
+        let Some(sub_table) = sub.table() else { break };
         let mut sub_dir = DirInfo {
             data_pt: Some(r.data.clone()),
             data_len: Some(r.data.len() as i64),
@@ -868,7 +844,7 @@ fn process_blocks(et: &mut ExifTool, dir: &DirInfo, data: PStr, mut dir_len: i64
             et.vprint(0, format!("Writing {} as a block\n", info.name()));
             let new = et.get_new_value_hash(&info, None).and_then(|nv| et.get_new_value(&nv));
             et.w.changed += 1;
-            Some(new.map_or(PStr::EMPTY, |v| v.data()))
+            Some(new.map_or(Str::EMPTY, |v| v.data()))
         } else {
             et.write_directory(&mut sub_dir, sub_table)
         };
@@ -909,20 +885,6 @@ fn block_info(et: &ExifTool, t: Table, block_type: i64) -> Option<TagRef> {
         "Binary" => 1,
     };
     Some(add_tag_to_table(t, block_type, info, false))
-}
-
-crate::subs! { "Image::ExifTool::CanonVRD" =>
-    Process ProcessCanonVRD = process_canon_vrd;
-    Write WriteCanonVRD = write_canon_vrd;
-    Write WriteCanonDR4 = write_canon_dr4;
-    Both ProcessEditData = (process_edit_data, write_edit_data);
-    Process ProcessIHL = process_ihl;
-    Process ProcessIHLExif = process_ihl_exif;
-    Both ProcessDR4 = (process_dr4, write_dr4);
-    Process ProcessVRD = process_vrd;
-    Val ToneCurvePrint = |_, a| tone_curve_print(&a[0]);
-    Val ToneCurvePrintInv = |_, a| tone_curve_print_inv(&a[0]);
-    Val WrapDR4 = |_, a| Sv::str(wrap_dr4(&a[0].data()));
 }
 
 #[cfg(test)]

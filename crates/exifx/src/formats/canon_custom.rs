@@ -2,42 +2,56 @@
 //! Port of `CanonCustom.pm`: custom functions of Canon cameras, which are in the maker notes
 //! and in CRW files.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, read_value, set16};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Str, Value};
 use crate::write::values::{check_value, write_value};
 use crate::write::writer::TagsById;
 
 // ---- conversions --------------------------------------------------------------------
 
 /// Print conversion for the personal functions of the 1D.
-///
-/// @perl Image::ExifTool::CanonCustom::ConvertPfn
-fn convert_pfn(val: &Sv) -> Sv {
+pub fn convert_pfn(val: &Value) -> Value {
     if !val.truthy() {
         "Off".into()
     } else if num::numify_warn(val, "numeric eq (==)").to_num() == 1.0 {
         "On".into()
     } else {
-        [b"On (", &val.to_pstr()[..], b")"].concat().into()
+        [b"On (", &val.to_str()[..], b")"].concat().into()
     }
 }
 
+/// The number for a fraction such as "1/8000" (undefined if it isn't one).
+pub fn eval_fraction(text: &Value) -> Value {
+    let number = |digits: &[u8]| -> Option<Value> {
+        let is_octal = digits.len() > 1 && digits[0] == b'0' && !digits.contains(&b'.');
+        let is_valid = digits.iter().any(u8::is_ascii_digit) && digits.iter().filter(|c| **c == b'.').count() < 2;
+        match is_valid {
+            true if is_octal => i64::from_str_radix(std::str::from_utf8(digits).ok()?, 8).ok().map(Value::from),
+            true => Some(num::parse_num(digits)),
+            false => None,
+        }
+    };
+    let text = text.to_str();
+    let mut numbers = text.split(|c| *c == b'/').map(number);
+    let first = numbers.next().flatten();
+    let divide = |a: Value, b: Option<Value>| b.filter(|b| b.to_num() != 0.0).map(|b| a / b);
+    first.and_then(|first| numbers.try_fold(first, divide)).unwrap_or_default()
+}
+
 /// Inverse print conversion for the personal functions.
-///
-/// @perl Image::ExifTool::CanonCustom::ConvertPfnInv
-fn convert_pfn_inv(val: &Sv) -> Sv {
+pub fn convert_pfn_inv(val: &Value) -> Value {
     if val.is_undef() {
         (0..3).for_each(|_| num::warn_undef_var("$val", "pattern match (m//)"));
-        return Sv::Undef;
+        return Value::Undef;
     }
-    let val = val.to_pstr();
+    let val = val.to_str();
     if let Some(m) = rx!(r"(\d+)").captures(&val) {
-        return Sv::Str(m.pstr(1));
+        return Value::Str(m.str(1));
     }
     let contains = |word: &[u8]| val.windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
     if contains(b"on") {
@@ -45,7 +59,7 @@ fn convert_pfn_inv(val: &Sv) -> Sv {
     } else if contains(b"off") {
         0.into()
     } else {
-        Sv::Undef
+        Value::Undef
     }
 }
 
@@ -53,24 +67,20 @@ fn convert_pfn_inv(val: &Sv) -> Sv {
 
 /// Process the custom functions of newer cameras (since the 1D Mark III). Returns 1 on
 /// success.
-///
-/// @perl Image::ExifTool::CanonCustom::ProcessCanonCustom2
-fn process_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let mut data = dir.data();
     custom2(et, &mut data, dir.start(), dir.len(), t, false).into()
 }
 
 /// Write the custom functions of newer cameras. Returns the new data.
-///
-/// @perl Image::ExifTool::CanonCustom::WriteCanonCustom2
-fn write_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_canon_custom2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     // edit a copy of the custom function 2 data
     let mut data = dir.data().substr(dir.start(), dir.len());
     custom2(et, &mut data, 0, dir.len(), t, true).then_some(data)
 }
 
 /// Read or edit the custom functions of newer cameras. Returns false if they are damaged.
-fn custom2(et: &mut ExifTool, data: &mut PStr, offset: i64, size: i64, t: Table, write: bool) -> bool {
+fn custom2(et: &mut ExifTool, data: &mut Str, offset: i64, size: i64, t: Table, write: bool) -> bool {
     if size < 2 {
         return false;
     }
@@ -127,7 +137,7 @@ fn custom2(et: &mut ExifTool, data: &mut PStr, offset: i64, size: i64, t: Table,
 /// Read or edit a group of functions. Returns the number of entries.
 fn custom2_group(
     et: &mut ExifTool,
-    data: &mut PStr,
+    data: &mut Str,
     mut pos: i64,
     end: i64,
     t: Table,
@@ -168,7 +178,7 @@ fn custom2_group(
 }
 
 /// Save extracted tag
-fn extract_custom2(et: &mut ExifTool, t: Table, tag: i64, val: Sv, parms: Parms) {
+fn extract_custom2(et: &mut ExifTool, t: Table, tag: i64, val: Value, parms: Parms) {
     let id = TagId::Int(tag);
     let is_known = t.contains(&id);
     et.handle_tag_with(t, tag, val, parms);
@@ -183,12 +193,12 @@ fn extract_custom2(et: &mut ExifTool, t: Table, tag: i64, val: Sv, parms: Parms)
 #[allow(clippy::too_many_arguments)]
 fn edit_custom2(
     et: &mut ExifTool,
-    data: &mut PStr,
+    data: &mut Str,
     pos: i64,
     t: Table,
     tag: i64,
     count: i64,
-    val: &Sv,
+    val: &Value,
     new_tags: &TagsById,
 ) {
     let id = TagId::Int(tag);
@@ -204,12 +214,12 @@ fn edit_custom2(
 }
 
 /// The value that replaces the existing one. (Tags can't be deleted from a custom table.)
-fn new_value(et: &mut ExifTool, info: &TagRef, old: &Sv) -> Option<Sv> {
+fn new_value(et: &mut ExifTool, info: &TagRef, old: &Value) -> Option<Value> {
     let nv = et.get_new_value_hash(info, None)?;
     (et.is_overwriting(&nv, Some(old)) != 0).then(|| et.get_new_value(&nv)).flatten()
 }
 
-fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Sv, new: &Sv) {
+fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Value, new: &Value) {
     et.verbose_value(format!("- {group}:{}", info.name()), old, "");
     et.verbose_value(format!("+ {group}:{}", info.name()), new, "");
     et.w.changed += 1;
@@ -219,7 +229,7 @@ fn report_change(et: &mut ExifTool, group: &str, info: &TagRef, old: &Sv, new: &
 
 /// The number at a position. It is undefined if the data end before it, which gives a warning for
 /// each of these uses.
-fn entry(data: &PStr, pos: i64, name: &str, uses: &[&str]) -> i64 {
+fn entry(data: &Str, pos: i64, name: &str, uses: &[&str]) -> i64 {
     if pos + 2 > data.len() as i64 {
         uses.iter().for_each(|op| num::warn_undef_var(name, op));
     }
@@ -227,7 +237,7 @@ fn entry(data: &PStr, pos: i64, name: &str, uses: &[&str]) -> i64 {
 }
 
 /// Is the size in the first entry right?
-fn is_valid(et: &mut ExifTool, data: &PStr, offset: i64, size: i64) -> bool {
+fn is_valid(et: &mut ExifTool, data: &Str, offset: i64, size: i64) -> bool {
     let len = entry(data, offset, "$len", &["numeric eq (==)"]);
     let valid = len == size
         || (rx!(r"\bD60\b").is_match(&et.str("Model")) && entry(data, offset, "$len", &["addition (+)"]) + 2 == size);
@@ -238,15 +248,13 @@ fn is_valid(et: &mut ExifTool, data: &PStr, offset: i64, size: i64) -> bool {
 }
 
 /// Process Canon custom directory. Returns 1 on success.
-///
-/// @perl Image::ExifTool::CanonCustom::ProcessCanonCustom
-fn process_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let data = dir.data();
     let (offset, size) = (dir.start(), dir.len());
     if !is_valid(et, &data, offset, size) {
         return 0;
     }
-    et.verbose_dir_num("CanonCustom", size as f64 / 2.0 - 1.0, &Sv::Undef);
+    et.verbose_dir_num("CanonCustom", size as f64 / 2.0 - 1.0, &Value::Undef);
     // (this is the position within custom directory)
     for pos in (2..size).step_by(2) {
         let val = entry(&data, offset + pos, "$val", &["right bitshift (>>)", "bitwise and (&)"]);
@@ -263,16 +271,12 @@ fn process_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 }
 
 /// Check new value for Canon custom data block.
-///
-/// @perl Image::ExifTool::CanonCustom::CheckCanonCustom
-fn check_canon_custom(_: &mut ExifTool, _: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_canon_custom(_: &mut ExifTool, _: &TagRef, val: &mut Value) -> Option<Str> {
     check_value(val, "int8u", None)
 }
 
 /// Write Canon custom data. Returns the new data.
-///
-/// @perl Image::ExifTool::CanonCustom::WriteCanonCustom
-fn write_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
@@ -288,22 +292,12 @@ fn write_canon_custom(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<
         let tag = val >> 8;
         let Some(info) = new_tags.get(&TagId::Int(tag)) else { continue };
         entry(&data, pos, "$val", &["bitwise and (&)"]);
-        let old = Sv::Int(val & 0xff);
+        let old = Value::Int(val & 0xff);
         let Some(new) = new_value(et, info, &old) else { continue };
         data = data.splice(pos, 2, set16((new.to_int() & 0xff) + (tag << 8)));
         report_change(et, &group, info, &old, &new);
     }
     Some(data)
-}
-
-crate::subs! { "Image::ExifTool::CanonCustom" =>
-    Val ConvertPfn = |_, a| convert_pfn(&a[0]);
-    Val ConvertPfnInv = |_, a| convert_pfn_inv(&a[0]);
-    Process ProcessCanonCustom2 = process_canon_custom2;
-    Write WriteCanonCustom2 = write_canon_custom2;
-    Process ProcessCanonCustom = process_canon_custom;
-    Check CheckCanonCustom = check_canon_custom;
-    Write WriteCanonCustom = write_canon_custom;
 }
 
 #[cfg(test)]
@@ -312,7 +306,7 @@ mod tests {
     use crate::engine::binary::{put16, set32, set_order, Order};
     use crate::engine::out::OutFile;
     use crate::engine::table::table;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     /// An object that writes the verbose output to memory
     fn verbose() -> (ExifTool, OutFile) {
@@ -395,7 +389,7 @@ mod tests {
     fn personal_functions() {
         let print = |v: i64| convert_pfn(&v.into()).to_text();
         assert_eq!([0, 1, 2].map(print), ["Off", "On", "On (2)"]);
-        assert_eq!(convert_pfn(&Sv::from(b"\xe9".to_vec())).data(), b"On (\xe9)"[..]);
+        assert_eq!(convert_pfn(&Value::from(b"\xe9".to_vec())).data(), b"On (\xe9)"[..]);
         assert_eq!(["on", "OFF", "x"].map(|v| convert_pfn_inv(&v.into()).to_text()), ["1", "0", ""]);
     }
 }

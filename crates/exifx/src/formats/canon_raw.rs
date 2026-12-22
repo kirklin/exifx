@@ -1,23 +1,15 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `CanonRaw.pm`: raw images of older Canon cameras (CRW), which are in the CIFF
-//! format. The same format is used for metadata in an APP0 segment of JPEG images.
-//!
-//! A CIFF file is a block of data with a directory at its end. The last 4 bytes of the block
-//! are the position of the directory. Some of its entries are blocks with other directories.
-//! All positions are relative to the start of the block that contains the directory.
-// @perl Image::ExifTool::CanonRaw::AUTOLOAD (not needed)
 
+use crate::{tables, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, read_value, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
-use crate::engine::tag::{Conv, SubDir, TagId, TagRef};
-use crate::engine::ExifTool;
+use crate::engine::table::{table, Table};
+use crate::engine::tag::{TagId, TagRef};
 use crate::formats::exif::{format_bytes, format_number};
-use crate::perl::eval::Vars;
-use crate::perl::{warn, PStr, Sv};
+use crate::tables::def::{Conv, Found, SubDir};
+use crate::value::{binary, LookUp, Str, Value};
 use crate::write::canon_raw::{build_maker_notes, init_maker_notes, save_maker_notes, MakerNoteInfo};
-use crate::{pdata, taginfo};
 use rustc_hash::FxHashSet;
 
 /// Size of a directory entry
@@ -35,12 +27,12 @@ pub(crate) struct State {
 }
 
 /// `$crwTagFormat{$tagType}`: format of the values of a type.
-pub(crate) fn type_format(tag_type: i64) -> Option<PStr> {
-    pdata!("Image::ExifTool::CanonRaw::crwTagFormat").lookup_int(tag_type).map(|n| n.text().into())
+pub(crate) fn type_format(tag_type: i64) -> Option<Str> {
+    tables::canon_raw::CRW_TAG_FORMAT.look_up(tag_type).map(Str::from)
 }
 
 /// Number of an EXIF format, and the size of a value.
-pub(crate) fn exif_format(format: &PStr) -> (i64, i64) {
+pub(crate) fn exif_format(format: &Str) -> (i64, i64) {
     let number = format_number(format).unwrap_or(0);
     (number, format_bytes(number).max(1))
 }
@@ -50,7 +42,7 @@ pub(crate) struct Directory {
     /// Position in the file
     pub offset: i64,
     pub entries: i64,
-    pub data: PStr,
+    pub data: Str,
 }
 
 /// An entry of a directory.
@@ -98,7 +90,7 @@ impl Directory {
 
     /// The value of an entry that is stored in the directory, in the place of the size and
     /// the position.
-    pub fn value(&self, e: &Entry) -> PStr {
+    pub fn value(&self, e: &Entry) -> Str {
         self.data.substr(e.pos + 2, 8)
     }
 }
@@ -126,27 +118,20 @@ impl Entry {
 }
 
 /// Number of values, if it isn't in the definition of the tag.
-pub(crate) fn value_count(format: Option<&PStr>, count: Option<i64>, size: i64) -> Option<i64> {
+pub(crate) fn value_count(format: Option<&Str>, count: Option<i64>, size: i64) -> Option<i64> {
     match format {
         Some(f) if count.unwrap_or(0) == 0 => Some(size / exif_format(f).1),
         _ => count,
     }
 }
 
-/// `not defined $$subdir{Validate} or eval $$subdir{Validate}`: is the data valid?
-pub(crate) fn is_valid(et: &mut ExifTool, sub: &SubDir, data: &PStr, start: i64, size: i64) -> bool {
-    let Some(e) = &sub.validate else { return true };
-    let mut vars = Vars::et();
-    vars.set_ref("dirData", Sv::Str(data.clone()));
-    vars.set("subdirStart", start);
-    vars.set("size", size);
-    et.run_expr(e, &mut vars).is_ok_and(|v| v.truthy())
+/// Is the data of a directory in another format valid?
+pub(crate) fn is_valid(sub: &SubDir, data: &Str, start: i64, size: i64) -> bool {
+    sub.accepts(&Found { value: &Value::Undef, data: &data.into(), start, size, kind: &Str::EMPTY })
 }
 
 /// Process a directory of a raw file. Returns 1 on success.
-///
-/// @perl Image::ExifTool::CanonRaw::ProcessCanonRaw
-fn process_canon_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_canon_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(ciff) = Directory::read(et, dir, &raf, false) else { return 0 };
     et.verbose_dir("CIFF", Some(ciff.entries), None);
@@ -173,7 +158,7 @@ struct Reader {
     ciff: Directory,
     /// Start of the block
     block: i64,
-    name: Option<PStr>,
+    name: Option<Str>,
     nesting: i64,
     t: Table,
 }
@@ -182,7 +167,7 @@ impl Reader {
     /// An entry that is a raw subdirectory
     fn block(&self, et: &mut ExifTool, index: i64, e: &Entry, info: Option<TagRef>) {
         let ptr = e.ptr + self.block;
-        let name = info.and_then(|t| t.name_opt()).filter(PStr::truthy);
+        let name = info.and_then(|t| t.name_opt()).filter(Str::truthy);
         let name = name.unwrap_or_else(|| format!("CanonRaw_0x{:04x}", e.tag).into());
         let mut dir = self.sub_dir(&name);
         dir.data_len = Some(0);
@@ -197,7 +182,7 @@ impl Reader {
         et.process_directory(&mut dir, self.t);
     }
 
-    fn sub_dir(&self, name: &PStr) -> DirInfo {
+    fn sub_dir(&self, name: &Str) -> DirInfo {
         let dir = DirInfo {
             dir_name: Some(name.clone()),
             parent: self.name.clone(),
@@ -213,7 +198,7 @@ impl Reader {
         let mut format = type_format(e.kind());
         let mut count = None;
         if let Some(info) = &info {
-            format = info.format().filter(PStr::truthy).or(format);
+            format = info.format().filter(Str::truthy).or(format);
             count = info.count();
         }
         // get value data
@@ -238,7 +223,7 @@ impl Reader {
                 Some(Loaded::Binary(v)) => {
                     // force this to be a binary (scalar reference)
                     if let Some(info) = &info {
-                        info.set_raw_conv(Some(Conv::expr("\\$val")));
+                        info.set_raw_conv(Some(Conv::Func(|v, _| binary(v.clone()))));
                         drop_conv = true;
                     }
                     value = v;
@@ -253,9 +238,9 @@ impl Reader {
         let size = value.len() as i64;
         // set count from tagInfo count if necessary
         count = value_count(format.as_ref(), count, size);
-        let convert = |v: &PStr| match &format {
+        let convert = |v: &Str| match &format {
             Some(f) => read_value(v, 0, f, count, Some(size)),
-            None => Sv::Str(v.clone()),
+            None => Value::Str(v.clone()),
         };
         if et.verbose() > 0 {
             let parms = Parms {
@@ -308,19 +293,12 @@ impl Reader {
     }
 
     /// Process a value that is a directory in another format.
-    fn directory(&self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, value: PStr, pos: i64) {
+    fn directory(&self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, value: Str, pos: i64) {
         let name = info.name();
-        let Some(sub_table) = &sub.tag_table else {
-            warn(format!("Must specify TagTable for SubDirectory {name}\n"));
-            return;
-        };
-        let Some(sub_table) = get_tag_table(sub_table) else {
-            warn(format!("Unknown tag table {sub_table}\n"));
-            return;
-        };
+        let Some(sub_table) = sub.table() else { return };
         let size = value.len() as i64;
-        let start = sub.start.as_ref().map_or(0, |e| et.run_int(e, &mut Vars::et()));
-        if !is_valid(et, sub, &value, start, size) {
+        let start = sub.start.map_or(0, |start| start.position(0, 0, 0));
+        if !is_valid(sub, &value, start, size) {
             et.warn(format!("Invalid {name} data"));
             return;
         }
@@ -330,20 +308,20 @@ impl Reader {
         dir.data_pos = Some(pos);
         dir.dir_start = Some(start);
         dir.dir_len = Some(size - start);
-        et.process_directory_with(&mut dir, sub_table, sub.process_proc.as_ref());
+        et.process_directory_with(&mut dir, sub_table, sub.process);
     }
 }
 
 /// A value that isn't in the directory
 enum Loaded {
-    All(PStr),
+    All(Str),
     /// Large data (or a text that describes it) that must not be converted
-    Binary(PStr),
+    Binary(Str),
 }
 
 /// Signature of a CIFF file, after the byte order and the length of the header. Returns the
 /// type of the file ("CCDR" or "JPGM") and the length of the header.
-pub(crate) fn read_header(raf: &Raf) -> Option<(PStr, i64)> {
+pub(crate) fn read_header(raf: &Raf) -> Option<(Str, i64)> {
     if !set_byte_order(raf.read_exact(2)?) {
         return None;
     }
@@ -354,8 +332,6 @@ pub(crate) fn read_header(raf: &Raf) -> Option<(PStr, i64)> {
 }
 
 /// Get information from a raw file. Returns 1 if this was a valid Canon RAW file.
-///
-/// @perl Image::ExifTool::CanonRaw::ProcessCRW
 pub fn process_crw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some((_, header_len)) = read_header(&raf) else { return 0 };
@@ -407,9 +383,4 @@ pub(crate) fn root_directory(raf: &Raf, header_len: i64, file_size: i64) -> DirI
         ..DirInfo::default()
     };
     dir.with("Nesting", 0)
-}
-
-crate::subs! { "Image::ExifTool::CanonRaw" =>
-    Process ProcessCanonRaw = process_canon_raw;
-    Process ProcessCRW = process_crw;
 }
