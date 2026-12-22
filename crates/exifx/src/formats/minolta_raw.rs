@@ -1,21 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MinoltaRaw.pm`.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set32, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table};
+use crate::engine::table::{table, Table};
 use crate::engine::tag::TagRef;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_named, warn_undef_var};
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::num::{self, numify_named, warn_undef_var};
 
 /// Print conversion for WBMode: a preset with an adjustment.
-///
-/// @perl Image::ExifTool::MinoltaRaw::ConvertWBMode
-fn convert_wb_mode(val: &Sv) -> String {
+pub fn convert_wb_mode(val: &Value) -> String {
     numify_named(val, "$val", "bitwise and (&)");
     if val.is_undef() {
         warn_undef_var("$val", "right bitshift (>>)");
@@ -41,10 +39,17 @@ fn convert_wb_mode(val: &Sv) -> String {
     }
 }
 
+/// Process an MRW directory: this is the function of the tables.
+pub fn process_mrw_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+    process_mrw(et, dir)
+}
+
+pub fn write_mrw_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<Str> {
+    write_mrw(et, dir)
+}
+
 /// Write an MRW directory (eg. in ARW images). `None` if it isn't valid.
-///
-/// @perl Image::ExifTool::MinoltaRaw::WriteMRW
-pub fn write_mrw(et: &mut ExifTool, dir: &mut DirInfo) -> Option<PStr> {
+pub fn write_mrw(et: &mut ExifTool, dir: &mut DirInfo) -> Option<Str> {
     let out = OutFile::mem();
     dir.out_file = Some(out.clone());
     (process_mrw(et, dir) > 0).then(|| out.take())
@@ -52,8 +57,6 @@ pub fn write_mrw(et: &mut ExifTool, dir: &mut DirInfo) -> Option<PStr> {
 
 /// Read or write a Minolta MRW file, or MRW data from another type of file. Returns 0 if it
 /// isn't valid, and -1 if there was a write error.
-///
-/// @perl Image::ExifTool::MinoltaRaw::ProcessMRW
 pub fn process_mrw(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let raf = match (&dir.data_pt, &dir.raf) {
         (Some(data), _) => {
@@ -120,7 +123,7 @@ fn read_segments(et: &mut ExifTool, raf: &Raf, end: i64, mut out: Option<&mut Ve
         let id = header.slice(..4);
         let len = get32u(&header, 4);
         if et.verbose() > 0 {
-            let name = et.printable(&Sv::from(&id), None);
+            let name = et.printable(&Value::from(&id), None);
             et.vprint(0, format!("MRW {name} segment ({len} bytes):\n"));
             if et.verbose() > 2 {
                 let data = raf.read_exact(len)?;
@@ -170,9 +173,9 @@ fn read_segments(et: &mut ExifTool, raf: &Raf, end: i64, mut out: Option<&mut Ve
 
 /// Read or write the directory in a segment. Returns the new data when writing, or `None` if
 /// it doesn't change.
-fn process_segment(et: &mut ExifTool, tag: &TagRef, data: &PStr, pos: i64, writing: bool) -> Option<PStr> {
+fn process_segment(et: &mut ExifTool, tag: &TagRef, data: &Str, pos: i64, writing: bool) -> Option<Str> {
     let sub = tag.sub_dir()?;
-    let sub_table = get_tag_table(sub.tag_table.as_ref()?)?;
+    let sub_table = sub.table()?;
     let mut d = DirInfo {
         data_pos: Some(pos),
         dir_name: Some(tag.name()),
@@ -181,16 +184,10 @@ fn process_segment(et: &mut ExifTool, tag: &TagRef, data: &PStr, pos: i64, writi
     }
     .with("NoTiffEnd", 1); // no end-of-TIFF check
     if writing {
-        return et.write_directory_with(&mut d, sub_table, sub.write_proc.as_ref());
+        return et.write_directory_with(&mut d, sub_table, sub.write);
     }
-    et.process_directory_with(&mut d, sub_table, sub.process_proc.as_ref());
+    et.process_directory_with(&mut d, sub_table, sub.process);
     None
-}
-
-crate::subs! { "Image::ExifTool::MinoltaRaw" =>
-    Process ProcessMRW = |et, dir, _| process_mrw(et, dir);
-    Write WriteMRW = |et, dir, _| write_mrw(et, dir);
-    Val ConvertWBMode = |_, a| convert_wb_mode(&a[0]).into();
 }
 
 #[cfg(test)]

@@ -1,40 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Minolta.pm`.
 
-use crate::perl::num::{self, numify_named, warn_undef_var};
-use crate::perl::Sv;
-use crate::{pcat, pdata, psprintf};
+use crate::{strcat, strf, tables};
+use crate::value::{LookUp, Value};
+use crate::value::num::{self, numify_named, warn_undef_var};
 
 /// Print conversion for the white balance.
-///
-/// @perl Image::ExifTool::Minolta::ConvertWhiteBalance
-fn convert_white_balance(val: &Sv) -> Sv {
-    let names = pdata!("Minolta.pm/minoltaWhiteBalance");
+pub fn convert_white_balance(val: &Value) -> Value {
+    let names = tables::minolta::MINOLTA_WHITE_BALANCE;
     if val.is_undef() {
         warn_undef_var("$val", "hash element");
     }
-    if let Some(name) = names.lookup(val.to_pstr()) {
-        return name.to_sv();
+    if let Some(name) = names.look_up(val) {
+        return name.into();
     }
     numify_named(val, "$val", "bitwise and (&)");
     if num::to_uv(val) & 0xffff_0000 == 0 {
         if val.is_undef() {
             warn_undef_var("$val", "concatenation (.) or string");
         }
-        return psprintf!(&pcat!["Unknown (", val.to_pstr(), ")"]).into();
+        return strf!(&strcat!["Unknown (", val.to_str(), ")"]).into();
     }
     // the A2 values can be shifted by +- 3 settings, where
     // each setting adds or subtracts 0x0010000 (ref 2)
     let val = val.numify();
     let kind = (num::to_uv(&val) & 0xff00_0000) as i64 + 0x80_0000;
-    match names.lookup_int(kind) {
-        Some(name) => psprintf!("%s%+.8g", name.text(), num::sub(&val, &kind.into()).to_num() / 65536.0).into(),
-        None => psprintf!("Unknown (0x%x)", val).into(),
+    match names.look_up(kind) {
+        Some(name) => strf!("%s%+.8g", name, num::sub(&val, &kind.into()).to_num() / 65536.0).into(),
+        None => strf!("Unknown (0x%x)", val).into(),
     }
-}
-
-crate::subs! { "Image::ExifTool::Minolta" =>
-    Val ConvertWhiteBalance = |_, a| convert_white_balance(&a[0]);
 }
 
 #[cfg(test)]
@@ -51,7 +45,7 @@ mod tests {
             (5, "Custom"),
             (6, "Unknown (6)"),
         ] {
-            assert_eq!(convert_white_balance(&Sv::Int(val)).to_text(), want);
+            assert_eq!(convert_white_balance(&Value::Int(val)).to_text(), want);
         }
         for (val, want) in [
             ("8388608.5", "Auto+7.6293945e-06"),
