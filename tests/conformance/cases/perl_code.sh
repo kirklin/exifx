@@ -213,3 +213,26 @@ print state(), "\n", eval { Image::ExifTool::XMP::EscapeJSON("a") } // $@, "\n";
 1;
 END
 exiftool -config a.config -ver
+
+### layers-of-standard-files
+cp $IMAGES/Writer.jpg a.jpg
+cat > a.config <<'END'
+use open ':std', ':utf8';
+%Image::ExifTool::UserDefined = ('Image::ExifTool::Composite' => {
+    MyT => { Require => 'FileName', ValueConv => sub {
+        my $s = "caf\xc3\xa9 \xe2\x98\xba";
+        utf8::decode($s);
+        warn "w $s\n";
+        return $s;
+    } },
+    MyB => { Require => 'FileName', ValueConv => sub { return "caf\xc3\xa9" } },
+});
+print "\x{e9} \x{263a}\n";
+print STDERR "\x{e9} \x{263a}\n";
+1;
+END
+for a in '-MyT -MyB' '-j -MyT -MyB' '-php -MyT -MyB' '-csv -MyT -MyB' '-T -MyT -MyB' '-p $MyT,$MyB' '-h -MyT -MyB' '-X -MyB' '-b -MyB' '-MyB -W+ %f.txt' '-Comment=x -o -'; do
+  echo "== $a"
+  exiftool -config a.config $a a.jpg 2>&1 | head -c 300
+done
+cat a.txt

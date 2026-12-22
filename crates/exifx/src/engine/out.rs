@@ -3,6 +3,7 @@
 
 use super::files::{errno_text, standard_output};
 use crate::perl::io::{self as perl_io, FileHandle};
+use crate::perl::layers::Coding;
 use crate::perl::symtab::is_windows;
 use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
@@ -357,11 +358,31 @@ impl OutFile {
         self.write(data)
     }
 
+    /// `binmode($file)`: bytes are written as they are. This also writes the buffer.
+    pub fn set_binary(&self) {
+        self.set_crlf(false);
+        self.set_utf8(false);
+        // (Perl code may have set layers for its handle)
+        let handle = match &*self.0.borrow() {
+            Inner::Handle(h) => Some(h.clone()),
+            Inner::Stdout(_) => symtab::glob(b"main::STDOUT").io(),
+            _ => None,
+        };
+        if let Some(h) = handle {
+            h.set_crlf(false);
+            h.layers.set_coding(Coding::Bytes);
+        }
+    }
+
     /// Set whether the standard output has the layer `:utf8`.
     pub fn set_utf8(&self, utf8: bool) {
         if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
             out.utf8 = utf8;
         }
+    }
+
+    pub fn is_utf8(&self) -> bool {
+        matches!(&*self.0.borrow(), Inner::Stdout(out) if out.utf8)
     }
 
     /// Current position (`Tell($outfile)`): the length of data in memory.

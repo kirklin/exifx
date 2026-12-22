@@ -24,9 +24,8 @@ impl Command {
     ///
     /// @perl main::Warn
     pub fn warn(&self, msg: impl Output) {
-        let msg = &*msg.output();
-        if self.quiet < 2 || msg.starts_with(b"Error") {
-            print_stderr(msg);
+        if self.quiet < 2 || msg.output().starts_with(b"Error") {
+            write_stderr(msg);
         }
     }
 

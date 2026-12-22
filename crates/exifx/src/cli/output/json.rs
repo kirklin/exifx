@@ -5,7 +5,7 @@ use super::{is_equal, is_true, Printer, Tag};
 use crate::cli::bytes::{cat, split_digits};
 use crate::cli::state::{Binary, Command, Html, IdFormat, Json};
 use crate::engine::charset::{fix_utf8, is_utf8};
-use crate::engine::out::Output;
+use crate::engine::out::{OutFile, Output};
 use crate::engine::value::{ordered_keys, ValueType};
 use crate::formats::xmp::encode_base64;
 use crate::perl::num::{warn_undef, warn_undef_var};
@@ -97,7 +97,8 @@ impl Command {
             });
         }
         // (each string is written on its own)
-        out.output().into_owned()
+        let is_utf8 = self.text_out.format.is_none() && OutFile::stdout().is_utf8();
+        if is_utf8 { out.output_utf8() } else { out.output() }.into_owned()
     }
 
     /// Add a value of any type to the output.
@@ -230,21 +231,28 @@ impl Printer<'_> {
         self.cmd.html != Html::No
     }
 
+    /// Print text with strings that have been encoded for the layers of the file.
+    fn print_encoded(&self, s: Vec<u8>) {
+        if let Some(t) = &self.text {
+            t.out.write_encoded(&s);
+        }
+    }
+
     pub(super) fn start_json(&mut self) {
         let s = self.cmd.json_syntax();
         let name = self.cmd.convert_file_name(self.et, self.file);
         let name = self.cmd.escape_json(&name, Quoting { numbers: true, is_binary: false });
         let comma = if self.cmd.comma { ",\n" } else { "" };
-        self.print(cat![comma, s.open, "\n  \"SourceFile\"", s.separator, " ", name]);
+        self.print_encoded(cat![comma, s.open, "\n  \"SourceFile\"", s.separator, " ", name]);
         self.cmd.comma = true;
     }
 
     pub(super) fn end_json(&mut self) {
         let close = self.cmd.json_syntax().close;
         if is_true(&self.last_group) {
-            self.print(cat!["\n  ", close]);
+            self.print_encoded(cat!["\n  ", close]);
         }
-        self.print(cat!["\n", close]);
+        self.print_encoded(cat!["\n", close]);
         self.cmd.comma = true;
     }
 
@@ -254,7 +262,7 @@ impl Printer<'_> {
         let is_first = !is_true(&self.last_group);
         let close = if is_first { String::new() } else { format!("\n  {}", s.close) };
         let comma = if !is_first || self.cmd.comma { "," } else { "" };
-        self.print(cat![close, comma, "\n  \"", group, "\"", s.separator, " ", s.open]);
+        self.print_encoded(cat![close, comma, "\n  \"", group, "\"", s.separator, " ", s.open]);
         self.cmd.comma = false;
         self.printed.clear(); // allow duplicate names in different groups
     }
@@ -276,7 +284,7 @@ impl Printer<'_> {
         let comma = if self.cmd.comma { "," } else { "" };
         let mut out = cat![comma, "\n", indent, "\"", name, "\"", separator, " "];
         self.cmd.format_json(&mut out, &val, indent, self.json_quoting(tag.is_binary));
-        self.print(out);
+        self.print_encoded(out);
         self.cmd.comma = true;
     }
 
