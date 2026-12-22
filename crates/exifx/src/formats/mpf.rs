@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MPF.pm`: Multi-Picture Format information.
 
+use crate::groups;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::value::ValueType;
-use crate::engine::ExifTool;
 use crate::formats::exif::image::extract_image;
-use crate::groups;
-use crate::perl::{num, PStr, Sv};
+use crate::value::{num, Str, Value};
 
 /// Extract all MP images. This is called when the Composite tags are built.
-///
-/// @perl Image::ExifTool::MPF::ExtractMPImages
-fn extract_mp_images(et: &mut ExifTool) {
+pub fn extract_mp_images(et: &mut ExifTool) {
     let embedded = et.options.extract_embedded.truthy();
     let mut did_preview = false;
     for i in 1.. {
@@ -44,8 +42,8 @@ fn extract_mp_image(
     et: &mut ExifTool,
     i: i64,
     xtra: &str,
-    offset: Sv,
-    len: Sv,
+    offset: Value,
+    len: Value,
     tag: String,
     embedded: bool,
 ) {
@@ -65,24 +63,22 @@ fn extract_mp_image(
         info.set_groups(groups!(0 => "Composite", 1 => "Composite", 2 => "Preview"));
         add_tag_to_table(extra, &tag[..], info, false);
     }
-    let start = PStr::from(format!("MPImageStart{xtra}"));
+    let start = Str::from(format!("MPImageStart{xtra}"));
     let group = |family| Some(et.get_group(&start, family)).filter(|g| !g.is_empty());
     let (g0, g1) = (group(0), group(1));
-    et.found_tag_in(&tag[..], Sv::bin(val.clone()), g0, g1);
+    et.found_tag_in(&tag[..], Value::bin(val.clone()), g0, g1);
     // extract information from MP images if ExtractEmbedded option used
     if embedded {
         let old_base = std::mem::replace(&mut et.base, base);
         et.doc_num = i.into();
         et.extract_embedded(Raf::from_data(val));
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
         et.base = old_base;
     }
 }
 
 /// Process MP Entry list.
-///
-/// @perl Image::ExifTool::MPF::ProcessMPImageList
-fn process_mp_image_list(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_mp_image_list(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let num = dir.len() / 16; // (16 bytes per MP Entry)
     dir.dir_len = Some(16);
     let mut success = 0;
@@ -94,9 +90,4 @@ fn process_mp_image_list(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
     }
     et.set_group1 = old_group;
     success
-}
-
-crate::subs! { "Image::ExifTool::MPF" =>
-    Process ProcessMPImageList = process_mp_image_list;
-    Val ExtractMPImages = |et, _| { extract_mp_images(et); Sv::Undef };
 }

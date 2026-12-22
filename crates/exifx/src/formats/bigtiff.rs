@@ -2,17 +2,16 @@
 //! Port of `BigTIFF.pm`: TIFF files with 64-bit offsets.
 
 use super::exif::{format_bytes, format_name, next_offset_name};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get64u, read_value_rat, set_byte_order, Order};
 use crate::engine::convert::is_int;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{num, PStr, Sv};
+use crate::regex::split_words;
+use crate::value::{num, Str, Value};
 use rustc_hash::FxHashMap;
 
 /// Currently supported maximum data offset and size.
@@ -26,16 +25,16 @@ fn get_big(data: &[u8], pos: i64) -> u64 {
 /// Directories with offsets that aren't integers, by offset.
 #[derive(Default)]
 struct State {
-    offsets: FxHashMap<PStr, PStr>,
+    offsets: FxHashMap<Str, Str>,
 }
 
 /// An IFD while it is being read.
 struct BigIfd {
     table: Table,
     raf: Raf,
-    name: PStr,
+    name: Str,
     /// The entries, and their position in the file.
-    data: PStr,
+    data: Str,
     pos: i64,
     verbose: bool,
     html: bool,
@@ -55,28 +54,26 @@ struct Entry {
     ptr: i64,
     base: i64,
     tag: Option<TagRef>,
-    data: PStr,
-    val: Sv,
-    rational: Option<PStr>,
+    data: Str,
+    val: Value,
+    rational: Option<Str>,
 }
 
 /// Read the IFDs of a BigTIFF file.
-///
-/// @perl Image::ExifTool::BigTIFF::ProcessBigIFD
 pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let html = et.is_dump();
     // (offsets of SubIFDs aren't always integers, and may be negative)
     let (mut start, is_valid) = match dir.get("Offset") {
-        Sv::Num(n) => (n as u64, n.is_nan() || (0.0..f64::INFINITY).contains(&n)),
-        Sv::Int(..0) => (0, false),
+        Value::Num(n) => (n as u64, n.is_nan() || (0.0..f64::INFINITY).contains(&n)),
+        Value::Int(..0) => (0, false),
         _ => (dir.start() as u64, true),
     };
     let mut ifd = BigIfd {
         table,
         raf: raf.clone(),
         name: dir.name(),
-        data: PStr::EMPTY,
+        data: Str::EMPTY,
         pos: 0,
         verbose: et.verbose() > 0 && !html,
         html,
@@ -100,7 +97,7 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         };
         let count = get_big(&count, 0);
         if ifd.verbose {
-            et.verbose_dir_num(&ifd.name, count, &Sv::Undef);
+            et.verbose_dir_num(&ifd.name, count, &Value::Undef);
         }
         let size = count.saturating_mul(20);
         if size > MAX_OFFSET {
@@ -136,7 +133,7 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         start = next;
         ifd.off_name = ifd.next_off_name.clone();
         // protect against infinite loop
-        if let Some(other) = et.processed.get(&(start as i64)).filter(|n| Sv::from(*n).truthy()) {
+        if let Some(other) = et.processed.get(&(start as i64)).filter(|n| Value::from(*n).truthy()) {
             et.warn(format!("{} pointer references previous {other} directory", ifd.name));
             break;
         }
@@ -146,10 +143,10 @@ pub fn process_big_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
 }
 
 /// "IFD1" after "IFD0". `None` for other directories, which aren't in a chain.
-fn next_name(name: &PStr) -> Option<PStr> {
+fn next_name(name: &Str) -> Option<Str> {
     let digits = name.iter().rev().take_while(|b| b.is_ascii_digit()).count();
     let (stem, number) = name.split_at(name.len() - digits);
-    let number = Sv::from(number).to_int() + 1;
+    let number = Value::from(number).to_int() + 1;
     matches!(stem, b"IFD" | b"SubIFD").then(|| [stem, number.to_string().as_bytes()].concat().into())
 }
 
@@ -205,7 +202,7 @@ impl BigIfd {
         };
         if matches!(lookup, TagLookup::NeedValue) {
             // the value is required for a Condition
-            lookup = et.find_tag_info(self.table, &id_key, Some(&Sv::Str(data.clone())), None, None);
+            lookup = et.find_tag_info(self.table, &id_key, Some(&Value::Str(data.clone())), None, None);
         }
         let (count, size) = (count as i64, size as i64);
         let (val, rational) = read_value_rat(&data, 0, format_str, Some(count), Some(size));
@@ -225,7 +222,7 @@ impl BigIfd {
     }
 
     /// Read a value that doesn't fit into the entry.
-    fn load_value(&self, index: i64, offset: u64, size: u64, large_files: bool) -> Result<PStr, String> {
+    fn load_value(&self, index: i64, offset: u64, size: u64, large_files: bool) -> Result<Str, String> {
         let entry = format!("{} entry {index}", self.name);
         if size > MAX_OFFSET {
             return Err(format!("Can't handle {entry} (huge size)"));
@@ -248,8 +245,7 @@ impl BigIfd {
             };
             et.verbose_info(Some(&TagId::Int(entry.id)), Some(tag), &parms);
         }
-        let process = find_code("Image::ExifTool::BigTIFF::ProcessBigIFD");
-        for (i, offset) in split_words(&entry.val.to_pstr()).into_iter().map(Sv::from).enumerate() {
+        for (i, offset) in split_words(&entry.val.to_str()).into_iter().map(Value::from).enumerate() {
             let mut name = tag.name();
             if i > 0 {
                 name = format!("{name}{i}").into();
@@ -260,7 +256,7 @@ impl BigIfd {
                 ..DirInfo::default()
             };
             let offset = num::numify_warn(&offset, "addition (+)");
-            if is_int(&offset.to_pstr()) {
+            if is_int(&offset.to_str()) {
                 dir.data_pos = Some(0);
                 dir.dir_start = Some(offset.to_int());
             } else if !self.is_new_fraction(et, &offset, &name) {
@@ -269,19 +265,19 @@ impl BigIfd {
             dir.set("Offset", offset);
             dir.dir_name = Some(name);
             dir.set("OffsetName", off_name.clone());
-            et.process_directory_with(&mut dir, self.table, Some(&process));
+            et.process_directory_with(&mut dir, self.table, Some(process_big_ifd));
         }
     }
 
     /// Remember an offset that isn't an integer. Returns false after a warning if there was a
     /// directory with the same offset.
-    fn is_new_fraction(&self, et: &mut ExifTool, offset: &Sv, name: &PStr) -> bool {
+    fn is_new_fraction(&self, et: &mut ExifTool, offset: &Value, name: &Str) -> bool {
         let offsets = &mut et.state::<State>().offsets;
-        if let Some(other) = offsets.get(&offset.to_pstr()).cloned() {
+        if let Some(other) = offsets.get(&offset.to_str()).cloned() {
             et.warn(format!("{name} pointer references previous {other} directory"));
             return false;
         }
-        offsets.insert(offset.to_pstr(), name.clone());
+        offsets.insert(offset.to_str(), name.clone());
         true
     }
 
@@ -292,7 +288,7 @@ impl BigIfd {
             Some(t) => t.name().to_string(),
             None => format!("Tag 0x{:04x}", e.id),
         };
-        let mut val = e.val.to_pstr().into_vec();
+        let mut val = e.val.to_str().into_vec();
         // show numerator/denominator separately for rational numbers
         if let Some(r) = &e.rational {
             val.extend_from_slice(&[b" (", &r[..], b")"].concat());
@@ -315,8 +311,8 @@ impl BigIfd {
                 *b = b'.';
             }
         } else if let Some(t) = e.tag.as_ref().filter(|_| is_int(&val)) {
-            let n = Sv::from(&val[..]).to_int();
-            if t.flag("IsOffset") {
+            let n = Value::from(&val[..]).to_int();
+            if t.is_offset() {
                 val = format!("0x{n:04x}").into_bytes();
             } else if t.flag("PrintHex") {
                 val = format!("0x{n:x}").into_bytes();
@@ -353,8 +349,6 @@ impl Entry {
 }
 
 /// Read a BigTIFF file. Returns 0 if it isn't one.
-///
-/// @perl Image::ExifTool::BigTIFF::ProcessBTF
 pub fn process_btf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(header) = raf.read_exact(16) else { return 0 };
@@ -381,12 +375,6 @@ pub fn process_btf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         parent: Some("BigTIFF".into()),
         ..DirInfo::default()
     };
-    let process = find_code("Image::ExifTool::BigTIFF::ProcessBigIFD");
-    et.process_directory_with(&mut ifd, table("Exif::Main"), Some(&process));
+    et.process_directory_with(&mut ifd, table("Exif::Main"), Some(process_big_ifd));
     1
-}
-
-crate::subs! { "Image::ExifTool::BigTIFF" =>
-    Process ProcessBTF = |et, dir, _| process_btf(et, dir);
-    Process ProcessBigIFD = process_big_ifd;
 }

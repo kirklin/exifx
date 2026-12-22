@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PrintIM.pm`: Print Image Matching information by Epson.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, toggle_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
 
 /// Process PrintIM IFD.
-///
-/// @perl Image::ExifTool::PrintIM::ProcessPrintIM
-fn process_print_im(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_print_im(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let offset = dir.start();
     let size = dir.dir_len.unwrap_or(0);
@@ -46,8 +44,4 @@ fn process_print_im(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.handle_tag_with(table, get16u(&data, pos), get32u(&data, pos + 2), parms);
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::PrintIM" =>
-    Process ProcessPrintIM = process_print_im;
 }

@@ -1,28 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `GeoTiff.pm`: geographic information in TIFF images.
 
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, get16u, read_value};
 use crate::engine::dirinfo::Parms;
 use crate::engine::table::{table, Table};
 use crate::engine::value::ValueType;
-use crate::engine::ExifTool;
-use crate::perl::PStr;
-use crate::{pdata, rx};
-
-crate::subs! { "Image::ExifTool::GeoTiff" =>
-}
+use crate::value::{LookUp, Str};
 
 /// Data blocks with GeoTIFF information.
 struct Blocks {
-    directory: PStr,
-    doubles: Option<PStr>,
-    ascii: Option<PStr>,
+    directory: Str,
+    doubles: Option<Str>,
+    ascii: Option<Str>,
 }
 
-/// `ProcessGeoTiff($et)`: extract tags from the GeoTIFF blocks that were found in an IFD.
+/// `ProcessGeoTiff`: extract tags from the GeoTIFF blocks that were found in an IFD.
 /// The byte order must be set before calling this function.
-///
-/// @perl Image::ExifTool::GeoTiff::ProcessGeoTiff
 pub fn process_geotiff(et: &mut ExifTool) {
     let dir = et.get_value("GeoTiffDirectory", Some(ValueType::ValueConv));
     if !dir.truthy() {
@@ -85,7 +80,7 @@ fn process_entry(et: &mut ExifTool, table: Table, blocks: &Blocks, index: i64) {
     let loc = get16u(dir, pt + 2);
     let mut count = get16u(dir, pt + 4);
     let mut offset = get16u(dir, pt + 6);
-    let Some(format) = pdata!("GeoTiff.pm/geoTiffFormat").lookup_int(loc).map(|n| n.text()) else {
+    let Some(format) = tables::geotiff::GEOTIFF_FORMAT.look_up(loc) else {
         et.warn(format!("Unknown GeoTiff location ({loc}) for {}", info.name()));
         return;
     };
@@ -111,7 +106,7 @@ fn process_entry(et: &mut ExifTool, table: Table, blocks: &Blocks, index: i64) {
     let mut val = read_value(data, offset, format, Some(count), Some(data.len() as i64 - offset));
     // remove trailing terminator (NULL or '|') from string value
     if format == "string" {
-        if let Some(s) = rx!(r"(\0|\|)$").replace(&val.to_pstr(), |_| PStr::EMPTY) {
+        if let Some(s) = rx!(r"(\0|\|)$").replace(&val.to_str(), |_| Str::EMPTY) {
             val = s.into();
         }
     }

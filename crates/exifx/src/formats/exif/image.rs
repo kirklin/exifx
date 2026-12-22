@@ -2,20 +2,19 @@
 //! Images stored in IFDs: thumbnails and previews.
 
 use super::{format_bytes, format_number, number};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, put32, set16, set32};
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{num, warn, PStr, Sv};
+use crate::regex::split_words;
+use crate::value::{num, Str, Value};
+use crate::warnings::warn;
 use crate::write::values::write_value;
 use std::cell::Cell;
 
-/// `GenerateTIFF($entries, $dataPt)`: TIFF file in the current byte order with one IFD
+/// `GenerateTIFF`: TIFF file in the current byte order with one IFD
 /// and the raw image data. The entries must be sorted by tag ID, with several values
 /// separated by spaces.
-///
-/// @perl Image::ExifTool::Exif::GenerateTIFF
-pub fn generate_tiff(entries: &[(i64, Sv)], image: &[u8]) -> Option<PStr> {
+pub fn generate_tiff(entries: &[(i64, Value)], image: &[u8]) -> Option<Str> {
     let count = entries.len() as i64;
     let mut ifd = byte_order().name().as_bytes().to_vec();
     ifd.extend_from_slice(&set16(42));
@@ -53,11 +52,11 @@ pub fn generate_tiff(entries: &[(i64, Sv)], image: &[u8]) -> Option<PStr> {
 }
 
 /// Tags needed to rebuild a TIFF image, with the numbers of the values that were used as such.
-struct TiffValues(Vec<(&'static str, Sv, Cell<Option<f64>>)>);
+struct TiffValues(Vec<(&'static str, Value, Cell<Option<f64>>)>);
 
 impl TiffValues {
     /// Find the values in the same group as a SubfileType tag. `None` if one is missing.
-    fn find(et: &ExifTool, group: &str, compression: &Sv) -> Option<TiffValues> {
+    fn find(et: &ExifTool, group: &str, compression: &Value) -> Option<TiffValues> {
         const TAGS: [&str; 10] = [
             "ImageWidth",
             "ImageHeight",
@@ -72,14 +71,14 @@ impl TiffValues {
         ];
         let mut vals = vec![("Compression", compression.clone(), Cell::default())];
         for tag in TAGS {
-            let default = || matches!(tag, "PlanarConfiguration" | "Orientation").then_some(Sv::Int(1));
+            let default = || matches!(tag, "PlanarConfiguration" | "Orientation").then_some(Value::Int(1));
             vals.push((tag, et.find_value(tag, group).defined().or_else(default)?, Cell::default()));
         }
         Some(TiffValues(vals))
     }
 
-    fn get(&self, tag: &str) -> Sv {
-        self.0.iter().find(|v| v.0 == tag).map_or(Sv::Undef, |v| v.1.clone())
+    fn get(&self, tag: &str) -> Value {
+        self.0.iter().find(|v| v.0 == tag).map_or(Value::Undef, |v| v.1.clone())
     }
 
     /// Number of a value. Like in Perl, only the first use of a value that isn't one gives a
@@ -91,8 +90,8 @@ impl TiffValues {
         n
     }
 
-    fn list(&self, tag: &str) -> Vec<Sv> {
-        split_words(&self.get(tag).to_pstr()).into_iter().map(Sv::from).collect()
+    fn list(&self, tag: &str) -> Vec<Value> {
+        split_words(&self.get(tag).to_str()).into_iter().map(Value::from).collect()
     }
 
     /// Bytes in one row of the image.
@@ -113,7 +112,7 @@ impl TiffValues {
         let mut data = Vec::new();
         for (i, offset) in self.list("StripOffsets").into_iter().enumerate() {
             let expected = row_bytes as f64 * self.number("RowsPerStrip", "multiplication (*)");
-            let size = sizes.get(i).unwrap_or(&Sv::Undef);
+            let size = sizes.get(i).unwrap_or(&Value::Undef);
             if number(size, "numeric eq (==)") != expected {
                 return None;
             }
@@ -123,7 +122,7 @@ impl TiffValues {
     }
 
     /// Entries for the IFD of a file with only this image.
-    fn entries(&self, row_bytes: i64) -> Vec<(i64, Sv)> {
+    fn entries(&self, row_bytes: i64) -> Vec<(i64, Value)> {
         let height = self.get("ImageHeight");
         let size = num::mul(&num::numify_warn(&height, "multiplication (*)"), &row_bytes.into());
         vec![
@@ -149,15 +148,13 @@ impl TiffValues {
 /// Rebuild uncompressed TIFF thumbnails and previews as separate files in the current
 /// byte order. Returns the first small image with the family 0 and 1 groups of its IFD.
 /// The others are stored as PreviewTIFF.
-///
-/// @perl Image::ExifTool::Exif::RebuildTIFF
-pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
+pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(Str, Str, Str)> {
     if et.file_type == "RWZ" {
         return None;
     }
     let mut found = None;
     for i in 0.. {
-        let key: PStr = if i == 0 { "SubfileType".into() } else { format!("SubfileType ({i})").into() };
+        let key: Str = if i == 0 { "SubfileType".into() } else { format!("SubfileType ({i})").into() };
         let Some(subfile_type) = et.value.get(&key).filter(|v| v.is_defined()).cloned() else { break };
         // (no warning for EXIF tags: their RawConv has made a number of the value before)
         let is_exif = et.get_group(&key, 0) == "EXIF";
@@ -185,7 +182,7 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
         };
         let (g0, g1) = (et.get_group(&key, 0), et.get_group(&key, 1));
         if found.is_some() || vals.is_large() {
-            et.found_tag_in("PreviewTIFF", Sv::bin(tiff), Some(g0), Some(g1));
+            et.found_tag_in("PreviewTIFF", Value::bin(tiff), Some(g0), Some(g1));
         } else {
             found = Some((tiff, g0, g1));
         }
@@ -193,11 +190,9 @@ pub fn rebuild_tiff(et: &mut ExifTool) -> Option<(PStr, PStr, PStr)> {
     found
 }
 
-/// `ExtractImage($self, $offset, $len, $tag)`: an image from the EXIF data or the file, or
+/// `ExtractImage`: an image from the EXIF data or the file, or
 /// a "Binary data" message if it wasn't requested. `None` if it can't be read.
-///
-/// @perl Image::ExifTool::Exif::ExtractImage
-pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>) -> Option<PStr> {
+pub fn extract_image(et: &mut ExifTool, offset: &Value, len: &Value, tag: Option<&str>) -> Option<Str> {
     // no image if length is zero, and don't try to extract binary from XMP file
     if !len.truthy() || et.file_type == "XMP" {
         return None;
@@ -216,7 +211,7 @@ pub fn extract_image(et: &mut ExifTool, offset: &Sv, len: &Sv, tag: Option<&str>
 
 /// An image that is inside of the EXIF data. `used` tells if the offset and the length were
 /// converted to numbers for this.
-fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv, used: &mut [bool; 2]) -> Option<PStr> {
+fn image_in_exif(et: &ExifTool, offset: &Value, len: &Value, used: &mut [bool; 2]) -> Option<Str> {
     let (data, pos) = (et.patches.apply(et.exif_data.as_ref()?), et.exif_pos?);
     used[0] = true;
     // (these numbers may have a fraction)
@@ -231,7 +226,7 @@ fn image_in_exif(et: &ExifTool, offset: &Sv, len: &Sv, used: &mut [bool; 2]) -> 
 }
 
 /// Patch for incorrect ThumbnailOffset in some Sony DSLR-A100 ARW images.
-fn fix_a100_thumbnail(et: &mut ExifTool, offset: i64, len: i64, tag: Option<&str>, image: &[u8]) -> Option<PStr> {
+fn fix_a100_thumbnail(et: &mut ExifTool, offset: i64, len: i64, tag: Option<&str>, image: &[u8]) -> Option<Str> {
     if tag != Some("ThumbnailImage")
         || et.tiff_type != "ARW"
         || et.str("Model") != "DSLR-A100"
@@ -243,7 +238,7 @@ fn fix_a100_thumbnail(et: &mut ExifTool, offset: i64, len: i64, tag: Option<&str
     }
     let image = et.extract_binary(offset + 0x10000, len, tag).filter(|i| i.starts_with(b"\xff\xd8\xff"))?;
     let start = et.value.entry("ThumbnailOffset".into()).or_default();
-    *start = num::add(start, &Sv::Int(0x10000));
+    *start = num::add(start, &Value::Int(0x10000));
     et.warn_minor("Adjusted incorrect A100 ThumbnailOffset", 1);
     Some(image)
 }

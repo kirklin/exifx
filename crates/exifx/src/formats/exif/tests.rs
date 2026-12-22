@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tests of the conversions. The expected values are from ExifTool.
 
-use super::lens::*;
 use super::*;
+use super::lens::*;
 use crate::engine::binary::{set_order, Order};
-use crate::perl::{collect_warnings, take_die};
+use crate::tables::def::Conv;
+use crate::value::{take_failure, Values};
+use crate::warnings::collect_warnings;
 
 /// Text of a value ("undef" if it isn't defined).
-fn text(v: Sv) -> String {
+fn text(v: Value) -> String {
     if v.is_undef() { "undef".into() } else { v.to_text() }
 }
 
 /// Check a conversion with one argument for several values.
 #[track_caller]
-fn check(convert: impl Fn(&Sv) -> Sv, cases: &[(&str, &str)]) {
+fn check(convert: impl Fn(&Value) -> Value, cases: &[(&str, &str)]) {
     for (val, expected) in cases {
-        assert_eq!(text(convert(&Sv::from(*val))), *expected, "value {val:?}");
+        assert_eq!(text(convert(&Value::from(*val))), *expected, "value {val:?}");
     }
 }
 
-fn list(vals: &[&str]) -> Vec<Sv> {
-    vals.iter().map(|v| if *v == "undef" { Sv::Undef } else { Sv::from(*v) }).collect()
+fn list(vals: &[&str]) -> Vec<Value> {
+    vals.iter().map(|v| if *v == "undef" { Value::Undef } else { Value::from(*v) }).collect()
 }
 
 #[test]
@@ -50,7 +52,7 @@ fn fractions() {
         ("abc", "0"),
     ];
     check(print_fraction, &cases);
-    assert!(print_fraction(&Sv::Undef).is_undef());
+    assert!(print_fraction(&Value::Undef).is_undef());
     let cases = [
         ("1/3", "0.333333333333333"),
         ("5/0", "inf"),
@@ -97,7 +99,7 @@ fn light_value() {
         (["1e-200", "1", "1"], "Can't take log of 0"),
         (["1", "1e-200", "1e-200"], "Illegal division by zero"),
     ] {
-        assert_eq!((&lv(&a)[..], take_die()), ("undef", Some(message.into())));
+        assert_eq!((&lv(&a)[..], take_failure()), ("undef", Some(message.into())));
     }
 }
 
@@ -170,7 +172,7 @@ fn user_comment() {
         et.init();
         set_order(order);
         let text = convert_exif_text(&mut et, &val.into(), false, Some("Test"));
-        let warning = et.value.get(&b"Warning"[..]).map_or(String::new(), Sv::to_text);
+        let warning = et.value.get(&b"Warning"[..]).map_or(String::new(), Value::to_text);
         (text.to_string(), warning)
     };
     for (order, val, expected) in [
@@ -222,8 +224,8 @@ fn spatial_frequency_response() {
     for n in [1u32, 2, 1, 4, 3, 1, 5, 2] {
         data.extend_from_slice(&n.to_be_bytes());
     }
-    assert_eq!(text(print_sfr(&Sv::from(&data[..]))), "a=0.5,3; b=0.25,2.5");
-    assert_eq!(text(print_sfr(&Sv::from(&data[..8]))), "\0\x02\0\x02a\0b\0");
+    assert_eq!(text(print_sfr(&Value::from(&data[..]))), "a=0.5,3; b=0.25,2.5");
+    assert_eq!(text(print_sfr(&Value::from(&data[..8]))), "\0\x02\0\x02a\0b\0");
 }
 
 #[test]
@@ -271,7 +273,7 @@ fn lens_info() {
 #[test]
 fn lens_model() {
     let filter = |lenses: &[&str], model: &str| {
-        let mut lenses = lenses.iter().map(|l| PStr::from(*l)).collect();
+        let mut lenses = lenses.iter().map(|l| Str::from(*l)).collect();
         match_lens_model(&mut lenses, model.as_bytes());
         join_or(&lenses).to_text()
     };
@@ -282,18 +284,18 @@ fn lens_model() {
 }
 
 /// Result of a conversion with its last warning, which is the one that is shown.
-fn warned(convert: impl FnOnce() -> Sv) -> (String, String) {
+fn warned(convert: impl FnOnce() -> Value) -> (String, String) {
     let (v, warnings) = collect_warnings(convert);
-    let died = take_die().map(|m| m.to_string());
+    let died = take_failure().map(|m| m.to_string());
     let last = warnings.last().map(|w| w.to_string()).unwrap_or_default();
     (text(v), died.unwrap_or(last).trim_end().replace("Argument ", "").replace(" isn't numeric in ", " in "))
 }
 
 /// Check the results and warnings of a conversion with one argument.
 #[track_caller]
-fn check_warnings(convert: impl Fn(&Sv) -> Sv, cases: &[(&str, &str, &str)]) {
+fn check_warnings(convert: impl Fn(&Value) -> Value, cases: &[(&str, &str, &str)]) {
     for (val, expected, warning) in cases {
-        let (result, last) = warned(|| convert(&Sv::from(*val)));
+        let (result, last) = warned(|| convert(&Value::from(*val)));
         assert_eq!((&result[..], &last[..]), (*expected, *warning), "value {val:?}");
     }
 }
@@ -385,32 +387,25 @@ fn balance_of_other_values() {
         (true, missing(0), &["0", "1 2 3 4"], "1"),
         (false, undefined(5, "addition (+)"), &["1 2 3"], "6"),
     ] {
-        let mut args = vec![Sv::Undef; skipped];
+        let mut args = vec![Value::Undef; skipped];
         args.extend(list(vals));
         assert_eq!(warned(|| red_blue_balance(blue, &args)), (expected.into(), warning), "{blue} {vals:?}");
     }
 }
 
-/// Arguments of `PrintLensID`: LensType print value, table, LensSpec, LensType, and others.
+/// The lens that has been found: the name of the type is "p", others are the values after LensType.
 fn lens_id(make: &str, spec: &str, lens_type: &str, others: &[&str]) -> (String, String) {
-    let names = [
+    const NAMES: Conv = Conv::Text(&[
         ("1", "Lens 28-70mm F2.8 or other"),
         ("1.1", "Lens A 28-70mm F2.8"),
         ("1.2", "Lens B 35-70mm F4"),
         ("2", "X"),
-    ];
-    let mut table = crate::perl::Hv::default();
-    for (id, name) in names {
-        table.insert(id.into(), name.into());
-    }
-    let mut args = list(&["p"]);
-    args.push(Sv::hash(table));
-    args.extend(list(&[spec, lens_type]));
-    args.extend(list(others));
+    ]);
+    let values: Values = list(&[lens_type]).into_iter().chain(list(others)).collect();
     let mut et = ExifTool::new();
     et.set("Make", make);
     et.set("Model", "NEX-5");
-    warned(|| print_lens_id(&mut et, &args))
+    warned(|| print_lens_id(&mut et, &"p".into(), NAMES, &list(&[spec])[0], &values))
 }
 
 #[test]

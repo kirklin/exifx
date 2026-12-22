@@ -8,31 +8,33 @@
 //! where a value really is, and about what to do if it isn't there.
 
 use super::{format_bytes, format_name, format_number, is_int_format, next_offset_name, tag_name, BINARY_DATA_LIMIT};
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, read_value, read_value_rat, set_order, Order};
 use crate::engine::convert::is_int;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, Table};
-use crate::engine::tag::{Expr, SubDir, TagId, TagRef};
-use crate::engine::{registry, ExifTool};
+use crate::engine::table::{add_tag_to_table, Table};
+use crate::engine::tag::{Condition, TagId, TagInfo, TagRef};
 use crate::formats::{maker_notes, mwg};
+use crate::formats::phase_one::write_phase_one;
 use crate::formats::validate::{validate_exif, validate_offset_info};
-use crate::perl::eval::Vars;
-use crate::perl::regex::split_words;
-use crate::perl::{num, warn, HashRef, PStr, Sv};
-use crate::rx;
+use crate::regex::split_words;
+use crate::tables::Cx;
+use crate::tables::def::{Conv, FixOffsetFn, Found, SubDir, WrongOffset};
+use crate::value::{num, re, HashRef, Str, Value};
+use crate::warnings::warn;
 use crate::write::exif::{add_image_data_hash, get_off_list, rebuild_maker_notes, validate_ifd};
 use crate::write::state::LeicaTrailer;
-use std::rc::Rc;
 
 /// Values that are kept while reading an IFD, for checking or hashing the image data.
 #[derive(Default)]
-pub struct OffsetInfo(Vec<(i64, Option<TagRef>, Sv)>);
+pub struct OffsetInfo(Vec<(i64, Option<TagRef>, Value)>);
 
 impl OffsetInfo {
     /// Set the value of a tag. The definition is given for offsets and sizes.
-    pub fn set(&mut self, id: i64, tag: Option<&TagRef>, val: impl Into<Sv>) {
+    pub fn set(&mut self, id: i64, tag: Option<&TagRef>, val: impl Into<Value>) {
         self.remove(id);
         self.0.push((id, tag.cloned(), val.into()));
     }
@@ -46,12 +48,12 @@ impl OffsetInfo {
     }
 
     /// Value of a tag that isn't an offset or size.
-    pub fn value(&self, id: i64) -> Sv {
-        self.0.iter().find(|x| x.0 == id && x.1.is_none()).map_or(Sv::Undef, |x| x.2.clone())
+    pub fn value(&self, id: i64) -> Value {
+        self.0.iter().find(|x| x.0 == id && x.1.is_none()).map_or(Value::Undef, |x| x.2.clone())
     }
 
     /// Definition and value of an offset or size.
-    pub fn pair(&self, id: i64) -> Option<(TagRef, Sv)> {
+    pub fn pair(&self, id: i64) -> Option<(TagRef, Value)> {
         self.0.iter().find(|x| x.0 == id).and_then(|x| Some((x.1.clone()?, x.2.clone())))
     }
 
@@ -76,7 +78,7 @@ type Step = Result<(), Stop>;
 /// An IFD while it is being read.
 struct Ifd {
     table: Table,
-    data: PStr,
+    data: Str,
     /// Position of the data in the file (relative to `base`).
     data_pos: i64,
     data_len: i64,
@@ -93,10 +95,10 @@ struct Ifd {
     first_base: i64,
     raf: Option<Raf>,
     /// `$dirName`
-    name: PStr,
+    name: Str,
     /// `$dir`: name for messages, which is more descriptive for sub-directories of maker
     /// notes.
-    label: PStr,
+    label: Str,
     in_maker_notes: bool,
     /// Is this the main EXIF table?
     is_exif: bool,
@@ -132,7 +134,7 @@ struct Entry {
     id: i64,
     /// Number and name of the format in which the value is read.
     format: i64,
-    format_name: PStr,
+    format_name: Str,
     /// Format in the file, if it is different.
     orig_format: Option<String>,
     /// Name of the format in the file.
@@ -145,7 +147,7 @@ struct Entry {
     /// The definition of the tag depends on its value.
     needs_value: bool,
     /// Data containing the value, and its position in the file (relative to the base).
-    data: PStr,
+    data: Str,
     data_pos: i64,
     data_len: i64,
     /// Start of the value in the data.
@@ -156,15 +158,15 @@ struct Entry {
     missing: bool,
     /// The value isn't an integer, but should be.
     wrong_format: bool,
-    val: Sv,
-    rational: Option<PStr>,
-    bin_val: Option<PStr>,
+    val: Value,
+    rational: Option<Str>,
+    bin_val: Option<Str>,
     /// Name of the offset to a sub-directory in the HTML dump.
     sub_off_name: Option<String>,
 }
 
 impl Entry {
-    /// `$tagInfo ? $$tagInfo{Name} : sprintf('tag 0x%.4x', $tagID)`
+    /// Name of a tag in messages, such as "tag 0x1234" if it isn't known.
     fn tag_name(&self) -> String {
         match &self.tag {
             Some(t) => t.name().to_string(),
@@ -184,8 +186,6 @@ impl Entry {
 }
 
 /// Process an EXIF directory. Returns 1 on success, or 0 with a warning.
-///
-/// @perl Image::ExifTool::Exif::ProcessExif
 pub fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(mut ifd) = Ifd::new(et, dir, table) else { return 0 };
     let Some(mut success) = ifd.locate(et, dir) else { return 0 };
@@ -238,7 +238,7 @@ impl Ifd {
         let base = dir.base();
         let group0 = table.group(0);
         let in_maker_notes = group0 == "MakerNotes";
-        let is_exif = table.name() == "Image::ExifTool::Exif::Main";
+        let is_exif = table.name() == "Exif::Main";
         let validate = et.options.validate.truthy();
 
         if name == "MakerNotes" {
@@ -269,8 +269,8 @@ impl Ifd {
         }
         // get a more descriptive name for MakerNote sub-directories
         let label = dir.get("Name");
-        let label = if label.truthy() && in_maker_notes && !label.to_pstr().starts_with(b"MakerNote") {
-            label.to_pstr()
+        let label = if label.truthy() && in_maker_notes && !label.to_str().starts_with(b"MakerNote") {
+            label.to_str()
         } else {
             name.clone()
         };
@@ -400,7 +400,7 @@ impl Ifd {
     fn fix_base(&mut self, et: &mut ExifTool, dir: &mut DirInfo) {
         let maker_addr = dir.get("MakerNoteAddr").defined().map(|v| v.to_int());
         if maker_addr.is_some() {
-            dir.set("MakerNoteAddr", Sv::Undef);
+            dir.set("MakerNoteAddr", Value::Undef);
             if maker_notes::fix_base(et, dir) != 0 {
                 self.base = dir.base();
                 self.data_pos = dir.pos();
@@ -514,11 +514,11 @@ fn shorten_indent(et: &mut ExifTool) {
 }
 
 /// "IFD1" after "IFD0", and "SubIFD1" after "SubIFD".
-fn next_ifd_name(name: &PStr) -> PStr {
+fn next_ifd_name(name: &Str) -> Str {
     let digits = name.iter().rev().take_while(|b| b.is_ascii_digit()).count();
     let (stem, number) = name.split_at(name.len() - digits);
-    let number = num::add(&Sv::from(number), &Sv::Int(1));
-    [stem, &number.to_pstr()[..]].concat().into()
+    let number = num::add(&Value::from(number), &Value::Int(1));
+    [stem, &number.to_str()[..]].concat().into()
 }
 
 /// Check maker notes for problems with CR3 files and with the byte order.
@@ -599,9 +599,9 @@ impl Ifd {
             e.needs_value = false;
             if !e.bad {
                 // the value is required for a Condition
-                let start = Sv::from(e.data.substr(e.ptr, e.read_size.min(128)));
+                let start = Value::from(e.data.substr(e.ptr, e.read_size.min(128)));
                 // (use original format name in this call -- e.format_name may have been changed to int8u)
-                let format = PStr::from(e.format_number_name());
+                let format = Str::from(e.format_number_name());
                 let id = TagId::Int(e.id);
                 e.tag = et.find_tag_info(self.table, &id, Some(&start), Some(&format), Some(e.count)).found();
             }
@@ -658,7 +658,7 @@ impl Ifd {
             pos,
             id,
             format,
-            format_name: PStr::from_static(name.as_bytes()),
+            format_name: Str::from_static(name.as_bytes()),
             orig_format: None,
             file_format: name,
             count: get32u(&self.data, pos + 4),
@@ -673,7 +673,7 @@ impl Ifd {
             bad: false,
             missing: false,
             wrong_format: false,
-            val: Sv::Undef,
+            val: Value::Undef,
             rational: None,
             bin_val: None,
             sub_off_name: None,
@@ -729,9 +729,8 @@ impl Ifd {
             self.check_offset(et, e)?;
         }
         // fix offset if necessary
-        let fix = dir.get("FixOffsets");
-        if fix.truthy() {
-            self.fix_offset(et, &fix.to_pstr(), e);
+        if let Some(fix) = dir.fix_offset {
+            self.fix_offset(fix, e);
         }
         let warn_count = self.warn_count;
         // offset shouldn't point into TIFF header
@@ -787,21 +786,14 @@ impl Ifd {
         Ok(())
     }
 
-    /// Correct an offset with the `FixOffsets` expression of a directory.
-    fn fix_offset(&mut self, et: &mut ExifTool, expr: &PStr, e: &mut Entry) {
+    /// Correct the offset of a value.
+    fn fix_offset(&mut self, fix: FixOffsetFn, e: &mut Entry) {
         if self.val_end == 0 {
             self.val_end = self.data_pos + self.end + 4;
         }
-        let mut vars = Vars::et();
-        vars.set("valuePtr", e.ptr);
-        vars.set("valEnd", self.val_end);
-        vars.set("size", e.size);
-        vars.set("tagID", e.id);
-        vars.set("wFlag", Sv::Undef);
-        // (the expression changes the variables)
-        let _ = et.run_src(expr, &mut vars);
-        e.ptr = vars.get("valuePtr").to_int();
-        self.val_end = vars.get("valEnd").to_int();
+        let mut wrong = WrongOffset { tag: e.id, offset: e.ptr, size: e.size, end: self.val_end, is_writing: false };
+        e.ptr = fix(&mut wrong).unwrap_or(0);
+        self.val_end = wrong.end;
     }
 
     /// Read a value from the file.
@@ -811,7 +803,7 @@ impl Ifd {
             // (note: changing the value without changing the size will cause
             // a warning in the verbose output, but we need to maintain the
             // proper size for the HTML dump, so we can't change this)
-            let msg = PStr::from(format!("Binary data {} bytes", e.size));
+            let msg = Str::from(format!("Binary data {} bytes", e.size));
             e.read_size = msg.len() as i64;
             msg
         } else {
@@ -824,15 +816,15 @@ impl Ifd {
         Ok(())
     }
 
-    fn read_file_data(&mut self, et: &mut ExifTool, raf: &Raf, e: &mut Entry) -> Result<PStr, Stop> {
+    fn read_file_data(&mut self, et: &mut ExifTool, raf: &Raf, e: &mut Entry) -> Result<Str, Stop> {
         let pos = self.base + e.ptr + self.data_pos;
         let from_raf = e.tag.clone().filter(|t| t.flag("ReadFromRAF"));
         let mut trunc_ok = false;
-        let mut data = PStr::EMPTY;
+        let mut data = Str::EMPTY;
         let problem = if !raf.seek(pos, 0) {
             format!("Invalid offset for {} entry {}", self.label, e.index)
         } else if let Some(t) = from_raf.as_ref().filter(|t| e.size > BINARY_DATA_LIMIT && !is_requested(et, t)) {
-            let msg = PStr::from(format!("{} data {} bytes", t.name(), e.size));
+            let msg = Str::from(format!("{} data {} bytes", t.name(), e.size));
             e.read_size = msg.len() as i64;
             return Ok(msg);
         } else {
@@ -865,18 +857,14 @@ impl Ifd {
     fn find_outside(&mut self, et: &mut ExifTool, e: &mut Entry) {
         let tag = match &e.tag {
             Some(t) => {
-                let change = t.get("ChangeBase");
-                if change.truthy() {
+                if let Some(change) = t.change_base() {
                     // adjust base offset for this tag only
-                    let mut vars = Vars::et();
-                    vars.set("dirStart", self.start);
-                    vars.set("dataPos", self.data_pos);
-                    e.ptr += et.run_src(&change.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
+                    e.ptr += change(self.start, self.data_pos);
                 }
                 Some(t.clone())
             }
             None if e.needs_value => {
-                let (id, none) = (TagId::Int(e.id), Sv::from(""));
+                let (id, none) = (TagId::Int(e.id), Value::from(""));
                 et.find_tag_info(self.table, &id, Some(&none), Some(&e.format_name), Some(e.count)).found()
             }
             None => None,
@@ -933,21 +921,19 @@ impl Ifd {
             None if self.table.contains(e.id) => return,
             _ => {}
         }
-        let val = read_value(&e.data, e.ptr, &e.format_name, Some(e.count), Some(e.read_size)).to_pstr();
+        let val = read_value(&e.data, e.ptr, &e.format_name, Some(e.count), Some(e.read_size)).to_str();
         let Some(c) = rx!(r"(.*): (.*)").captures(&val) else { return };
         // remove 's (so "Owner's Name" becomes "OwnerName")
-        let name = rx!(r"'s").replace(&c[1], |_| PStr::EMPTY).unwrap_or_else(|| c.pstr(1));
+        let name = rx!(r"'s").replace(&c[1], |_| Str::EMPTY).unwrap_or_else(|| c.str(1));
         // remove unknown characters
         let name: Vec<u8> = name.iter().copied().filter(|b| b.is_ascii_alphanumeric() || *b == b'_').collect();
         if name.is_empty() || name == b"0" {
             return;
         }
-        let tag = crate::taginfo! {
-            "Name" => name,
-            "Condition" => r#"$$self{TIFF_TYPE} ne "DCR""#,
-            "ValueConv" => "$_=$val;s/^.*: //;$_", // remove descr
-            "PSRaw" => 1, // (just as flag to avoid adding this again)
-        };
+        let tag = TagInfo::new(name);
+        tag.set_condition(Some(Condition::Any(|cx| cx.get("TIFF_TYPE") != "DCR")));
+        tag.set_value_conv(Some(Conv::Func(|v, _| re!("^.*: ").replace(v, "")))); // remove description
+        tag.set("PSRaw", 1); // (just as flag to avoid adding this again)
         let tag = add_tag_to_table(self.table, e.id, tag, false);
         // generate conditional list if a conditional tag already existed
         if let Some(old) = old {
@@ -985,17 +971,17 @@ impl Ifd {
             e.format_name = name;
         }
         // verify that offset-type values are integral
-        if (sub_ifd || tag.flag("IsOffset")) && !is_int_format(&e.format_name) {
+        if (sub_ifd || tag.is_offset()) && !is_int_format(&e.format_name) {
             let (label, name) = (&self.label, tag.name());
             et.warn(format!("Wrong format ({}) for {label} 0x{:04x} {name}", e.format_name, e.id));
             if self.validate {
                 let mut wrong = et.get("WrongFormat");
                 if wrong.is_undef() {
-                    wrong = Sv::hash(crate::perl::Hv::new());
+                    wrong = Value::hash(crate::value::Hv::new());
                     et.set("WrongFormat", wrong.clone());
                 }
-                if let Sv::Hash(h) = &mut wrong {
-                    h.borrow_mut().insert(format!("{label}:{name}").into(), Sv::Int(1));
+                if let Value::Hash(h) = &mut wrong {
+                    h.borrow_mut().insert(format!("{label}:{name}").into(), Value::Int(1));
                 }
                 self.offset_info.set(e.id, Some(&tag), "");
             }
@@ -1045,7 +1031,7 @@ impl Ifd {
             e.bin_val = Some(e.data.substr(e.ptr, e.read_size));
         }
         // re-code if necessary
-        if let Sv::Str(v) = &e.val {
+        if let Value::Str(v) = &e.val {
             if e.format_name == "utf8" {
                 e.val = et.decode(v, "UTF8").into();
             } else if let Some(charset) = self.charset.as_ref().filter(|_| e.format_name == "string") {
@@ -1056,33 +1042,22 @@ impl Ifd {
     }
 
     /// Convert the value of an offset to an absolute file position.
-    fn absolute_offset(&self, et: &mut ExifTool, tag: &TagRef, val: &mut Sv) {
-        let kind = tag.get("IsOffset");
-        if !kind.truthy() {
-            return;
-        }
-        let is_offset = match &kind {
-            Sv::Int(_) => true,
-            expr => {
-                let mut vars = Vars::et();
-                vars.set("val", val.clone());
-                et.run_src(&expr.to_pstr(), &mut vars).is_ok_and(|v| v.truthy())
-            }
+    fn absolute_offset(&self, et: &mut ExifTool, tag: &TagRef, val: &mut Value) {
+        let is_offset = match tag.is_offset_if() {
+            Some(f) => Cx::of(et, tag).run(f, val).is_ok_and(|v| v.truthy()),
+            None => tag.is_offset(),
         };
         if !is_offset {
             return;
         }
-        let mut base = et.base + if kind.str_eq("2") { self.first_base } else { self.base };
+        let mut base = et.base + if tag.int("IsOffset") == 2 { self.first_base } else { self.base };
         // handle offsets which use a wrong base (Minolta A200)
-        let wrong = tag.get("WrongBase");
-        if wrong.truthy() {
-            let mut vars = Vars::et();
-            vars.set("self", Sv::Et);
-            base += et.run_src(&wrong.to_pstr(), &mut vars).map_or(0, |v| v.to_int());
+        if let Some(f) = tag.wrong_base() {
+            base += Cx::of(et, tag).run(f, val).map_or(0, |v| v.to_int());
         }
-        let base = Sv::Int(base);
-        let vals: Vec<PStr> =
-            split_words(&val.to_pstr()).into_iter().map(|v| num::add(&v.into(), &base).to_pstr()).collect();
+        let base = Value::Int(base);
+        let vals: Vec<Str> =
+            split_words(&val.to_str()).into_iter().map(|v| num::add(&v.into(), &base).to_str()).collect();
         *val = vals.join(&b' ').into();
     }
 
@@ -1099,7 +1074,7 @@ impl Ifd {
         }
         let Some(key) = et.found_tag(tag, val) else { return };
         // set the group 1 name for tags in specified tables
-        if self.table.flag("SET_GROUP1") {
+        if self.table.more("SET_GROUP1").is_some() {
             et.set_group(&key, &self.name);
         }
         let fixup = et.w.maker_note_fixup.take();
@@ -1122,17 +1097,17 @@ impl Ifd {
     }
 }
 
-/// Remember which formats are used (`$$self{SaveFormat}{$format}`).
+/// Remember which formats are used (`SaveFormat{$format}`).
 fn save_format(et: &mut ExifTool, format: &str) {
     let used = match et.get("SaveFormat") {
-        Sv::Hash(h) => h,
+        Value::Hash(h) => h,
         _ => {
             let h = HashRef::default();
-            et.set("SaveFormat", Sv::Hash(h.clone()));
+            et.set("SaveFormat", Value::Hash(h.clone()));
             h
         }
     };
-    used.borrow_mut().insert(format.into(), Sv::Int(1));
+    used.borrow_mut().insert(format.into(), Value::Int(1));
 }
 
 /// Must a large value be loaded, or is it enough to know its size?
@@ -1161,7 +1136,7 @@ fn must_load(et: &ExifTool, e: &Entry) -> bool {
     et.req_tag_lookup.contains(&name[..])
 }
 
-/// `$$et{REQ_TAG_LOOKUP}{lc $$tagInfo{Name}}`: was the tag requested by name?
+/// Was the tag requested by name?
 fn is_requested(et: &ExifTool, tag: &TagRef) -> bool {
     et.req_tag_lookup.contains(&tag.name().to_ascii_lowercase()[..])
 }
@@ -1174,7 +1149,7 @@ impl Ifd {
         let mut val = e.val.clone();
         // also show as a rational
         if let Some(r) = &e.rational {
-            val = [&val.to_pstr()[..], b" (", r, b")"].concat().into();
+            val = [&val.to_str()[..], b" (", r, b")"].concat().into();
         }
         if self.html {
             return self.dump_entry(et, dir, e, val);
@@ -1210,7 +1185,7 @@ impl Ifd {
     }
 
     /// Add an entry and its value to the HTML dump.
-    fn dump_entry(&mut self, et: &mut ExifTool, dir: &DirInfo, e: &mut Entry, val: Sv) -> Step {
+    fn dump_entry(&mut self, et: &mut ExifTool, dir: &DirInfo, e: &mut Entry, val: Value) -> Step {
         let name = match &e.tag {
             Some(t) => t.name().to_string(),
             None if e.id == 0x927c && self.name == "ExifIFD" => "MakerNotes".into(),
@@ -1261,7 +1236,7 @@ impl Ifd {
         let text = if val.is_undef() {
             b"<bad size/offset>".to_vec()
         } else {
-            let (text, actual) = dump_text(e, &val.to_pstr(), file_base);
+            let (text, actual) = dump_text(e, &val.to_str(), file_base);
             if let Some(actual) = actual.filter(|_| show_file_offset) {
                 tip += &format!("File offset:   0x{:04x}\n", actual + exif_pos);
             }
@@ -1307,7 +1282,7 @@ impl Ifd {
 
 /// Text of a value for the HTML dump. For offsets, also returns the actual offset, which
 /// differs by `file_base`.
-fn dump_text(e: &Entry, val: &PStr, file_base: i64) -> (Vec<u8>, Option<i64>) {
+fn dump_text(e: &Entry, val: &Str, file_base: i64) -> (Vec<u8>, Option<i64>) {
     let mut text = val.to_vec();
     if text.len() > 32 {
         text.truncate(28);
@@ -1319,8 +1294,8 @@ fn dump_text(e: &Entry, val: &PStr, file_base: i64) -> (Vec<u8>, Option<i64>) {
             *b = b'.';
         }
     } else if let (Some(tag), true) = (&e.tag, is_int(&text)) {
-        let n = Sv::from(&text[..]).to_int();
-        if tag.flag("IsOffset") || tag.flag("SubIFD") {
+        let n = Value::from(&text[..]).to_int();
+        if tag.is_offset() || tag.flag("SubIFD") {
             let mut s = format!("0x{n:04x}");
             let offset = e.val.to_int();
             let actual = offset + file_base;
@@ -1365,7 +1340,7 @@ impl Ifd {
         }
         let mut others = Vec::new().into_iter();
         if let Some(max) = sub.max_subdirs.filter(|n| *n != 0) {
-            let mut list = split_words(&e.val.to_pstr());
+            let mut list = split_words(&e.val.to_str());
             // limit the number of subdirectories we parse
             let over = list.len() as i64 - max;
             if over > 0 {
@@ -1375,16 +1350,7 @@ impl Ifd {
             others = list.into_iter();
             e.val = others.next().into();
         }
-        let table = match sub.tag_table.as_ref().filter(|t| !t.is_empty()) {
-            Some(t) => match get_tag_table(t) {
-                Some(t) => t,
-                None => {
-                    warn(format!("Unknown tag table {t}"));
-                    return Err(Stop::Entry);
-                }
-            },
-            None => self.table, // use existing table
-        };
+        let table = sub.table().unwrap_or(self.table); // (or use existing table)
         // loop through all sub-directories specified by this tag
         let mut state = SubState::default();
         for number in 0.. {
@@ -1406,10 +1372,10 @@ impl Ifd {
             return if tag.is_writable() { Ok(()) } else { Err(Stop::Entry) };
         }
         // save maker note byte order (if it was significant and valid)
-        if sub.byte_order.is_some() && !state.invalid {
+        if !sub.byte_order.is_empty() && !state.invalid {
             let order = et.get("UnknownByteOrder");
             et.w.maker_note_byte_order =
-                if order.is_defined() { Order::parse(order.to_pstr()) } else { state.order };
+                if order.is_defined() { Order::parse(order.to_str()) } else { state.order };
         }
         if do_maker.str_eq("2") {
             // extract maker notes without rebuilding (no fixup information)
@@ -1428,16 +1394,6 @@ impl Ifd {
         Ok(())
     }
 
-    /// Variables for the expressions of a sub-directory.
-    fn sub_vars(&self, e: &Entry, value_ptr: i64) -> Vars {
-        let mut vars = Vars::et();
-        vars.set("val", e.val.clone());
-        vars.set("valuePtr", value_ptr);
-        vars.set("dirStart", self.start);
-        vars.set_ref("dataPt", Sv::Str(self.data.clone()));
-        vars
-    }
-
     /// Process one sub-directory. Returns false if the others should be ignored.
     #[allow(clippy::too_many_arguments)]
     fn sub_directory(
@@ -1454,20 +1410,16 @@ impl Ifd {
         let sub_ifd = tag.get("SubIFD");
         let mut base = self.base;
         let mut start = e.ptr;
-        if let Some(expr) = &sub.start {
-            // (the value of the expression is relative to the base)
-            let new = eval(et, expr, self.sub_vars(e, start + e.data_pos));
-            if new.is_undef() {
-                num::warn_undef_var("$_[0]", "pattern match (m//)");
-            }
-            if !is_int(&new.to_pstr()) {
+        if let Some(new) = sub.start {
+            // (this is relative to the base)
+            let Some(new) = new.of_value(start + e.data_pos, &e.val, self.start) else {
                 et.warn(format!("Bad value for {name}"));
                 return false;
-            }
+            };
             // convert back to relative to the data
-            let new = new.to_int() - e.data_pos;
+            let new = new - e.data_pos;
             // adjust directory size if necessary
-            if !sub_ifd.truthy() && !sub.get("BadOffset").truthy() {
+            if !sub_ifd.truthy() {
                 e.size -= new - start;
             }
             start = new;
@@ -1482,26 +1434,12 @@ impl Ifd {
         };
         state.order = order;
         // set base offset if necessary
-        if let Some(expr) = sub.base.as_ref().filter(|b| Sv::from(&b.src).truthy()) {
-            // calculate subdirectory start relative to base for eval
-            let mut vars = Vars::et();
-            vars.set("start", start + e.data_pos);
-            vars.set("base", self.base);
-            let shift = eval(et, expr, vars);
-            if shift.is_undef() {
-                num::warn_undef("addition (+)");
-            }
-            base = shift.to_int() + self.base;
+        if let Some(new) = sub.base {
+            base += new.position(start + e.data_pos, self.base);
         }
         // add offset to the start of the directory if necessary
-        let offset_pt = sub.get("OffsetPt");
-        if offset_pt.truthy() {
-            let mut vars = self.sub_vars(e, e.ptr);
-            let pos = et.run_src(&offset_pt.to_pstr(), &mut vars).unwrap_or_default();
-            if pos.is_undef() {
-                num::warn_undef_var("$pos", "addition (+)");
-            }
-            let pos = pos.to_int();
+        if let Some(pos) = sub.offset_pos {
+            let pos = e.ptr + pos;
             if pos + 4 > e.data_len {
                 et.warn(format!("Bad {name} OffsetPt"));
                 return false;
@@ -1527,7 +1465,7 @@ impl Ifd {
                 return false;
             }
             // reset SubDirectory buffer (we will load it later)
-            data = PStr::EMPTY;
+            data = Str::EMPTY;
             data_len = 0;
             e.size = 0;
         }
@@ -1542,15 +1480,15 @@ impl Ifd {
             dir_len: Some(e.size),
             raf: self.raf.clone(),
             parent: Some(self.name.clone()),
-            dir_name: sub.dir_name.clone(),
-            fix_base: sub.fix_base,
+            dir_name: tag.dir_name(sub),
+            fix_base: sub.more_int("FixBase"),
+            fix_offset: sub.fix_offset,
             tag_info: Some(tag.clone()),
             ..DirInfo::default()
         };
         dir.set("Name", &name);
         for (key, val) in [
-            ("FixOffsets", sub.get("FixOffsets")),
-            ("EntryBased", sub.get("EntryBased")),
+            ("EntryBased", sub.more_int("EntryBased").map(Value::from).into()),
             ("SubIFD", sub_ifd),
             ("OffsetName", e.sub_off_name.clone().into()),
         ] {
@@ -1586,14 +1524,8 @@ impl Ifd {
             set_order(o);
         }
         // validate the subdirectory if necessary
-        let valid = sub.validate.as_ref().is_none_or(|expr| {
-            let mut vars = Vars::et();
-            vars.set("val", e.val.clone());
-            vars.set_ref("dirData", Sv::Str(data));
-            vars.set("subdirStart", start);
-            vars.set("size", e.size);
-            eval(et, expr, vars).truthy()
-        });
+        let found = Found { value: &e.val, data: &data.into(), start, size: e.size, kind: &Str::EMPTY };
+        let valid = sub.accepts(&found);
         let mut ok = 0;
         if valid {
             if dir.name().is_empty() && self.in_maker_notes {
@@ -1601,7 +1533,7 @@ impl Ifd {
             }
             // process the subdirectory
             let changes = et.patches.count();
-            ok = et.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
+            ok = et.process_directory_with(&mut dir, table, sub.process);
             if et.patches.count() != changes {
                 self.data = et.patches.apply(&self.data);
                 e.data = et.patches.apply(&e.data);
@@ -1626,7 +1558,7 @@ impl Ifd {
         tag: &TagRef,
         sub: &SubDir,
         table: Table,
-    ) -> Option<PStr> {
+    ) -> Option<Str> {
         let mut dir = DirInfo {
             base: Some(self.base),
             data_pt: Some(e.data.clone()),
@@ -1638,18 +1570,17 @@ impl Ifd {
             parent: Some(self.name.clone()),
             dir_name: Some("MakerNotes".into()),
             tag_info: Some(tag.clone()),
+            fix_offset: sub.fix_offset,
             ..DirInfo::default()
         };
         dir.set("Name", tag.name());
-        dir.set("FixOffsets", sub.get("FixOffsets"));
         if tag.flag("IsPhaseOne") {
             et.set("DropTags", 1);
-            let write = registry::find_code("Image::ExifTool::PhaseOne::WritePhaseOne");
-            let new = et.call_write(&write, &mut dir, table);
+            let new = write_phase_one(et, &mut dir, table);
             et.delete("DropTags");
             return new;
         }
-        if sub.fix_base.is_some_and(|n| n != 0) {
+        if sub.flag("FixBase") {
             dir.fix_base = Some(1);
         }
         // (also creates the fixup information)
@@ -1657,32 +1588,30 @@ impl Ifd {
     }
 }
 
-/// `$$et{VALUE}{FileSize}` for a comparison. This isn't known if the option IgnoreTags leaves it
+/// `VALUE{FileSize}` for a comparison. This isn't known if the option IgnoreTags leaves it
 /// out, which gives a warning in Perl. (It makes the condition of the `-if` option fail.)
 fn known_file_size(et: &ExifTool) -> f64 {
     let size = et.value.get(&b"FileSize"[..]).filter(|v| v.is_defined());
     if size.is_none() {
         warn("Use of uninitialized value in numeric gt (>)\n");
     }
-    size.map_or(0.0, Sv::to_num)
-}
-
-/// Value of an expression of a sub-directory (undef if there is an error).
-fn eval(et: &mut ExifTool, expr: &Rc<Expr>, mut vars: Vars) -> Sv {
-    et.run_expr(expr, &mut vars).unwrap_or_default()
+    size.map_or(0.0, Value::to_num)
 }
 
 /// Byte order of a sub-directory, or `None` if it isn't known. It is an error if it must be
 /// determined from the data, but the directory is somewhere else.
 fn sub_byte_order(sub: &SubDir, e: &Entry, start: i64) -> Result<Option<Order>, ()> {
     let old = byte_order();
-    let Some(name) = sub.byte_order.as_ref().filter(|n| !n.is_empty()) else { return Ok(Some(old)) };
+    let name = sub.byte_order.as_bytes();
+    if name.is_empty() {
+        return Ok(Some(old));
+    }
     let starts = |s: &[u8]| name.len() >= s.len() && name[..s.len()].eq_ignore_ascii_case(s);
     if starts(b"Little") {
         Ok(Some(Order::Little))
     } else if starts(b"Big") {
         Ok(Some(Order::Big))
-    } else if sub.get("OffsetPt").truthy() {
+    } else if sub.offset_pos.is_some() {
         Err(())
     } else if start + 2 <= e.data_len {
         // attempt to determine the byte ordering by checking

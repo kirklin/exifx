@@ -1,41 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `GPS.pm`: conversions of coordinates and times.
 
-use super::exif::{arg, number};
-use crate::engine::convert::split_seconds;
+use super::exif::number;
+use crate::{rx, strf};
 use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{num, sprintf, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::engine::convert::split_seconds;
+use crate::regex::split_words;
+use crate::value::{num, sprintf, Str, Value};
 
-/// `ConvertTimeStamp($val)`: "HH:MM:SS.ss" from three numbers.
-///
-/// @perl Image::ExifTool::GPS::ConvertTimeStamp
-pub fn convert_time_stamp(val: &Sv) -> PStr {
-    let parts = split_words(&val.to_pstr());
-    let part = |i: usize, op: &str| match parts.get(i).map(Sv::from).filter(Sv::truthy) {
+/// `ConvertTimeStamp`: "HH:MM:SS.ss" from three numbers.
+pub fn convert_time_stamp(val: &Value) -> Str {
+    let parts = split_words(&val.to_str());
+    let part = |i: usize, op: &str| match parts.get(i).map(Value::from).filter(Value::truthy) {
         Some(v) => num::numify_warn(&v, op),
-        None => Sv::Int(0),
+        None => Value::Int(0),
     };
-    let minutes = num::mul(&part(0, "multiplication (*)"), &Sv::Int(60));
+    let minutes = num::mul(&part(0, "multiplication (*)"), &Value::Int(60));
     let minutes = num::add(&minutes, &part(1, "addition (+)"));
-    let seconds = num::add(&num::mul(&minutes, &Sv::Int(60)), &part(2, "addition (+)"));
+    let seconds = num::add(&num::mul(&minutes, &Value::Int(60)), &part(2, "addition (+)"));
     let (h, m, mut s) = split_seconds(&seconds, "%012.9f", "00");
     // trim trailing zeros + decimal, except if this is a whole minute
-    if let Some(t) = rx!(r"\.?0+$").replace(&s, |_| PStr::EMPTY).filter(|_| s != *"00") {
+    if let Some(t) = rx!(r"\.?0+$").replace(&s, |_| Str::EMPTY).filter(|_| s != *"00") {
         s = t;
     }
-    psprintf!("%.2d:%.2d:%s", h, m, s)
+    strf!("%.2d:%.2d:%s", h, m, s)
 }
 
-/// `PrintTimeStamp($val)`: time rounded to the nearest microsecond.
-///
-/// @perl Image::ExifTool::GPS::PrintTimeStamp
-pub fn print_time_stamp(val: &PStr) -> PStr {
+/// `PrintTimeStamp`: time rounded to the nearest microsecond.
+pub fn print_time_stamp(val: &Str) -> Str {
     let Some(c) = rx!(r":(\d{2}\.\d+)$").captures(val) else { return val.clone() };
-    let s = (Sv::from(c.pstr(1)).to_num() * 1_000_000.0 + 0.5).trunc() / 1_000_000.0;
+    let s = (Value::from(c.str(1)).to_num() * 1_000_000.0 + 0.5).trunc() / 1_000_000.0;
     let zero: &[u8] = if s < 10.0 { b"0" } else { b"" };
-    [c.before(), c.after(), b":", zero, &Sv::from(s).to_pstr()].concat().into()
+    [c.before(), c.after(), b":", zero, &Value::from(s).to_str()].concat().into()
 }
 
 /// How [`to_dms`] formats coordinates.
@@ -51,27 +47,13 @@ pub enum DmsFormat {
     Signed,
 }
 
-impl DmsFormat {
-    /// From the `$doPrintConv` argument.
-    fn from_sv(v: &Sv) -> DmsFormat {
-        match &v.to_pstr()[..] {
-            b"" | b"0" => DmsFormat::Plain,
-            b"1" => DmsFormat::CoordFormat,
-            b"3" => DmsFormat::Signed,
-            _ => DmsFormat::Xmp,
-        }
-    }
-}
-
-/// `ToDMS($self, $val, $doPrintConv, $ref)`: coordinate in degrees, minutes and seconds.
+/// `ToDMS`: coordinate in degrees, minutes and seconds.
 /// With `reference` ("N" or "E"), the sign of the value is replaced by a letter for the
 /// direction. Returns undef for an empty value, unless `CoordFormat` is used.
-///
-/// @perl Image::ExifTool::GPS::ToDMS
-pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str>) -> Sv {
-    if val.to_pstr().is_empty() {
+pub fn to_dms(et: &ExifTool, val: &Value, format: DmsFormat, reference: Option<&str>) -> Value {
+    if val.to_str().is_empty() {
         // avoid hiding existing tag when extracting, and avoid writing empty value
-        return if format == DmsFormat::CoordFormat { val.clone() } else { Sv::Undef };
+        return if format == DmsFormat::CoordFormat { val.clone() } else { Value::Undef };
     }
     // (the first operation gives a warning if this isn't a number)
     let op = if reference.is_some() || format == DmsFormat::Signed { "numeric lt (<)" } else { "abs" };
@@ -103,12 +85,12 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
     let specs = fmt.as_ref().map(format_specifiers);
     let coords = split_degrees(&val, !negative, specs.as_deref());
     let Some(fmt) = fmt else {
-        let coords: Vec<PStr> = coords
+        let coords: Vec<Str> = coords
             .iter()
             .map(|c| if negative && reference.is_none() && format == DmsFormat::Signed {
-                num::mul(c, &Sv::Int(-1)).to_pstr()
+                num::mul(c, &Value::Int(-1)).to_str()
             } else {
-                c.to_pstr()
+                c.to_str()
             })
             .collect();
         return [&coords.join(&b' ')[..], dir.as_bytes()].concat().into();
@@ -121,12 +103,12 @@ pub fn to_dms(et: &ExifTool, val: &Sv, format: DmsFormat, reference: Option<&str
 }
 
 /// The `CoordFormat` option with the direction or sign.
-fn coord_format(et: &ExifTool, dir: &str, signs: Option<(&str, &str)>) -> PStr {
+fn coord_format(et: &ExifTool, dir: &str, signs: Option<(&str, &str)>) -> Str {
     let fmt = &et.options.coord_format;
     if !fmt.truthy() {
         return format!("%d deg %d' %.2f\"{dir}").into();
     }
-    let fmt = fmt.to_pstr();
+    let fmt = fmt.to_str();
     let plus = |s: &str| rx!(r"%\+").replace_all(&fmt, |_| [s.as_bytes(), b"%"].concat().into());
     match signs {
         // use signed value instead of reference direction if specified
@@ -138,10 +120,10 @@ fn coord_format(et: &ExifTool, dir: &str, signs: Option<(&str, &str)>) -> PStr {
 }
 
 /// The first three conversions in a format string for `sprintf`.
-fn format_specifiers(fmt: &PStr) -> Vec<PStr> {
+fn format_specifiers(fmt: &Str) -> Vec<Str> {
     rx!(r"(%(%|[^%]*?[diouxXDOUeEfFgGcs]))")
         .captures_iter(fmt)
-        .map(|c| c.pstr(1))
+        .map(|c| c.str(1))
         .filter(|s| *s != "%%")
         .take(3)
         .collect()
@@ -150,8 +132,8 @@ fn format_specifiers(fmt: &PStr) -> Vec<PStr> {
 /// Split an angle into degrees, minutes and seconds, depending on the number of formats. All
 /// three are returned if there is no format. `checked` if there was a warning already in case
 /// the value isn't a number.
-fn split_degrees(val: &Sv, checked: bool, formats: Option<&[PStr]>) -> Vec<Sv> {
-    let count = formats.map_or(3, <[PStr]>::len);
+fn split_degrees(val: &Value, checked: bool, formats: Option<&[Str]>) -> Vec<Value> {
+    let count = formats.map_or(3, <[Str]>::len);
     if count <= 1 {
         let as_text = formats.and_then(|f| f.first()).is_some_and(|f| f.ends_with(b"s"));
         return vec![if checked && !as_text { val.numify() } else { val.clone() }];
@@ -160,12 +142,12 @@ fn split_degrees(val: &Sv, checked: bool, formats: Option<&[PStr]>) -> Vec<Sv> {
     let mut c = vec![num::int(&val)];
     // (a product of integers is never a negative zero in Perl)
     let rest = num::sub(&val, &c[0]);
-    let minutes = num::mul(&rest, &Sv::Int(60));
+    let minutes = num::mul(&rest, &Value::Int(60));
     if count > 2 {
         let minutes = num::int(&minutes);
-        let part = Sv::Num(minutes.to_num() / 60.0);
+        let part = Value::Num(minutes.to_num() / 60.0);
         c.push(minutes);
-        c.push(num::mul(&num::sub(&rest, &part), &Sv::Int(3600)));
+        c.push(num::mul(&num::sub(&rest, &part), &Value::Int(3600)));
     } else {
         c.push(minutes);
     }
@@ -174,21 +156,21 @@ fn split_degrees(val: &Sv, checked: bool, formats: Option<&[PStr]>) -> Vec<Sv> {
     let last = c.len() - 1;
     c[last] = match formats.and_then(|f| f.last()) {
         Some(f) => sprintf(f, &c[last..]).into(),
-        None => c[last].to_pstr().into(),
+        None => c[last].to_str().into(),
     };
     if c[last].to_num() >= 60.0 {
-        c[last] = num::sub(&c[last], &Sv::Int(60));
-        c[last - 1] = num::add(&c[last - 1], &Sv::Int(1));
+        c[last] = num::sub(&c[last], &Value::Int(60));
+        c[last - 1] = num::add(&c[last - 1], &Value::Int(1));
         if count > 2 && c[last - 1].to_num() >= 60.0 {
-            c[1] = num::sub(&c[1], &Sv::Int(60));
-            c[0] = num::add(&c[0], &Sv::Int(1));
+            c[1] = num::sub(&c[1], &Value::Int(60));
+            c[0] = num::add(&c[0], &Value::Int(1));
         }
     }
     c
 }
 
 /// Remove trailing zeros of the number before the direction. One digit is kept.
-fn trim_zeros(text: &PStr, dir: &[u8]) -> PStr {
+fn trim_zeros(text: &Str, dir: &[u8]) -> Str {
     let Some(number) = text.strip_suffix(dir) else { return text.clone() };
     let zeros = number.iter().rev().take_while(|b| **b == b'0').count();
     let mut end = number.len() - zeros;
@@ -208,13 +190,11 @@ pub enum Coord {
     Lon,
 }
 
-/// `ToDegrees($val, $doSign, $coord)`: decimal degrees from a string with up to three
+/// `ToDegrees`: decimal degrees from a string with up to three
 /// numbers and any other text. With `signed`, the result is negative if the coordinate ends
 /// in "S" or "W"; without it, the sign is removed. `coord` tells which part of a string with
 /// two coordinates to use. Returns an empty string if there is no number.
-///
-/// @perl Image::ExifTool::GPS::ToDegrees
-pub fn to_degrees(val: &PStr, signed: bool, coord: Option<Coord>) -> Sv {
+pub fn to_degrees(val: &Str, signed: bool, coord: Option<Coord>) -> Value {
     // ignore invalid values
     if rx!(r"\b(inf|undef)\b").is_match(val) {
         return "".into();
@@ -225,18 +205,18 @@ pub fn to_degrees(val: &PStr, signed: bool, coord: Option<Coord>) -> Sv {
         // (two formatted coordinate values with cardinal directions, separated by a comma)
         let both = rx!(r"^(.*(?:N(?:orth)?|S(?:outh)?)),\s*(.*(?:E(?:ast)?|W(?:est)?))$"; "i").captures(&val);
         if let Some(c) = both {
-            val = c.pstr(if coord == Coord::Lat { 1 } else { 2 });
+            val = c.str(if coord == Coord::Lat { 1 } else { 2 });
         }
     }
     // extract decimal or floating point values out of any other garbage
-    let numbers: Vec<Sv> = rx!(r"((?:[+-]?)(?=\d|\.\d)\d*(?:\.\d*)?(?:[Ee][+-]\d+)?)")
+    let numbers: Vec<Value> = rx!(r"((?:[+-]?)(?=\d|\.\d)\d*(?:\.\d*)?(?:[Ee][+-]\d+)?)")
         .captures_iter(&val)
-        .map(|c| c.pstr(1).into())
+        .map(|c| c.str(1).into())
         .collect();
     let Some(d) = numbers.first() else { return "".into() };
-    let sixty = Sv::Int(60);
-    let part = |i: usize| numbers.get(i).filter(|v| v.truthy()).cloned().unwrap_or(Sv::Int(0));
-    let by_60 = |v: &Sv| num::div(v, &sixty).unwrap_or_default();
+    let sixty = Value::Int(60);
+    let part = |i: usize| numbers.get(i).filter(|v| v.truthy()).cloned().unwrap_or(Value::Int(0));
+    let by_60 = |v: &Value| num::div(v, &sixty).unwrap_or_default();
     let deg = num::add(d, &by_60(&num::add(&part(1), &by_60(&part(2)))));
     // make negative if S or W coordinate
     let negate = if signed {
@@ -247,28 +227,10 @@ pub fn to_degrees(val: &PStr, signed: bool, coord: Option<Coord>) -> Sv {
     if negate { num::neg(&deg) } else { deg }
 }
 
-crate::subs! { "Image::ExifTool::GPS" =>
-    Val ConvertTimeStamp = |_, a| convert_time_stamp(arg(a, 0)).into();
-    Val PrintTimeStamp = |_, a| print_time_stamp(&arg(a, 0).to_pstr()).into();
-    Val ToDMS = |et, a| {
-        let reference = arg(a, 3);
-        let reference = reference.truthy().then(|| reference.to_text());
-        to_dms(et, arg(a, 1), DmsFormat::from_sv(arg(a, 2)), reference.as_deref())
-    };
-    Val ToDegrees = |_, a| {
-        let coord = match &arg(a, 2).to_pstr()[..] {
-            b"lat" => Some(Coord::Lat),
-            b"lon" => Some(Coord::Lon),
-            _ => None,
-        };
-        to_degrees(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), coord)
-    };
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     // (the expected values are from ExifTool)
 
@@ -287,7 +249,7 @@ mod tests {
         ] {
             assert_eq!(convert_time_stamp(&val.into()), expected, "{val}");
         }
-        let (time, warnings) = crate::perl::collect_warnings(|| convert_time_stamp(&"1 x y".into()));
+        let (time, warnings) = crate::warnings::collect_warnings(|| convert_time_stamp(&"1 x y".into()));
         assert_eq!(time, "01:00:00");
         assert_eq!(warnings.len(), 2);
         assert_eq!(warnings[1], "Argument \"y\" isn't numeric in addition (+)\n");

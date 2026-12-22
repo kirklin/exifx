@@ -8,21 +8,21 @@ pub mod lens;
 #[cfg(test)]
 mod tests;
 
+use crate::{rx, strf, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get_rational64u};
 use crate::engine::charset::TextOrder;
 use crate::engine::convert::{is_float, to_float};
-use crate::engine::table::require;
+use crate::engine::modules::require;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{die, num, warn, PStr, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::regex::split_words;
+use crate::tables::def::Lookup;
+use crate::value::{fail, num, LookUp, Str, Value};
+use crate::warnings::warn;
+pub use crate::write::exif::{check_exif, convert_lens_info, encode_exif_text, get_cfa_pattern, inverse_offset_time};
 
-// @perl Image::ExifTool::Exif::AUTOLOAD (not needed)
 
 /// Size limit for loading a block of binary data into memory.
-///
-/// @perl Image::ExifTool::Exif::BINARY_DATA_LIMIT
 pub const BINARY_DATA_LIMIT: i64 = 10 * 1024 * 1024;
 
 /// Name and size in bytes of the TIFF formats, by number. (The structure of "unicode"
@@ -90,24 +90,24 @@ pub fn is_int_format(name: &[u8]) -> bool {
 }
 
 /// Argument of a subroutine, or undef if there are fewer.
-pub(crate) fn arg(a: &[Sv], i: usize) -> &Sv {
-    a.get(i).unwrap_or(&Sv::Undef)
+pub(crate) fn arg(a: &[Value], i: usize) -> &Value {
+    a.get(i).unwrap_or(&Value::Undef)
 }
 
 /// A value as number for a calculation. There is a warning if it isn't one, which becomes a
 /// tag. `op` is Perl's name of the first operation that uses it.
-pub(crate) fn number(v: &Sv, op: &str) -> f64 {
+pub(crate) fn number(v: &Value, op: &str) -> f64 {
     num::numify_warn(v, op).to_num()
 }
 
 /// Division in a conversion, which fails if the divisor is zero.
-fn divide(a: &Sv, b: &Sv) -> Sv {
+fn divide(a: &Value, b: &Value) -> Value {
     let (b, a) = (num::numify_warn(b, "division (/)"), num::numify_warn(a, "division (/)"));
-    num::div(&a, &b).unwrap_or_else(|| die("Illegal division by zero".into()))
+    num::div(&a, &b).unwrap_or_else(|| fail("Illegal division by zero"))
 }
 
 /// Remove a null byte from the end (or before a final newline), like `s/\0$//`.
-fn trim_null(s: PStr) -> PStr {
+fn trim_null(s: Str) -> Str {
     match &s[..] {
         [.., 0] => s.slice(..s.len() - 1),
         [head @ .., 0, b'\n'] => [head, b"\n"].concat().into(),
@@ -118,33 +118,29 @@ fn trim_null(s: PStr) -> PStr {
 // ---- exposure -----------------------------------------------------------------
 
 /// Set the type of a TIFF-based raw file from the value of Compression.
-///
-/// @perl Image::ExifTool::Exif::IdentifyRawFile
-pub fn identify_raw_file(et: &mut ExifTool, compression: &Sv) {
+pub fn identify_raw_file(et: &mut ExifTool, compression: &Value) {
     if et.file_type != "TIFF" || et.flag("IdentifiedRawFile") {
         return;
     }
-    let Some(name) = pdata!("Image::ExifTool::Exif::compression").lookup(compression.to_pstr()) else { return };
-    if let Some(c) = rx!(r"^\w+ ([A-Z]{3}) Compressed$").captures(name.bytes()) {
-        let file_type = c.pstr(1);
+    let Some(name) = tables::exif::COMPRESSION.look_up(compression) else { return };
+    if let Some(c) = rx!(r"^\w+ ([A-Z]{3}) Compressed$").captures(name.as_bytes()) {
+        let file_type = c.str(1);
         et.tiff_type = file_type.clone();
         et.override_file_type(&file_type.to_text(), None, None);
         et.set("IdentifiedRawFile", 1);
     }
 }
 
-/// `CalculateLV($aperture, $shutterSpeed, $iso)`: light value. Changes the arguments to
+/// `CalculateLV`: light value. Changes the arguments to
 /// the number they contain. (A light value of 0 is f/1.0 at 1 second with ISO 100.)
-///
-/// @perl Image::ExifTool::Exif::CalculateLV
-pub fn calculate_lv(a: &mut [Sv]) -> Sv {
+pub fn calculate_lv(a: &mut [Value]) -> Value {
     if a.len() < 3 {
-        return Sv::Undef;
+        return Value::Undef;
     }
     for v in a.iter_mut() {
-        let n = if v.truthy() { to_float(v) } else { Sv::Undef };
+        let n = if v.truthy() { to_float(v) } else { Value::Undef };
         if n.to_num() <= 0.0 {
-            return Sv::Undef;
+            return Value::Undef;
         }
         *v = n; // (without any other garbage)
     }
@@ -152,13 +148,13 @@ pub fn calculate_lv(a: &mut [Sv]) -> Sv {
     let (light, divisor) = (n(0) * n(0) * 100.0, n(1) * n(2));
     // (products of very small numbers are 0)
     if divisor == 0.0 {
-        return die("Illegal division by zero".into());
+        return fail("Illegal division by zero");
     }
     let ratio = light / divisor;
     if ratio == 0.0 {
-        return die("Can't take log of 0".into());
+        return fail("Can't take log of 0");
     }
-    Sv::from(ratio.ln() / 2f64.ln())
+    Value::from(ratio.ln() / 2f64.ln())
 }
 
 /// Scale factor for the 35mm equivalent focal length, or undef if it can't be
@@ -166,10 +162,8 @@ pub fn calculate_lv(a: &mut [Sv]) -> Sv {
 /// zoom factor, focal plane diagonal, sensor size, focal plane X and Y size (all in mm),
 /// focal plane resolution unit, X and Y resolution, and then pairs of image width and
 /// height in order of precedence.
-///
-/// @perl Image::ExifTool::Exif::CalcScaleFactor35efl
-pub fn calc_scale_factor_35efl(et: &mut ExifTool, a: &[Sv]) -> Sv {
-    let v: Vec<Sv> = a.iter().map(to_float).collect();
+pub fn calc_scale_factor_35efl(et: &mut ExifTool, a: &[Value]) -> Value {
+    let v: Vec<Value> = a.iter().map(to_float).collect();
     let get = |i: usize| arg(&v, i).clone();
     let (focal, foc35) = (get(0), get(1));
     if focal.truthy() && foc35.truthy() {
@@ -179,7 +173,7 @@ pub fn calc_scale_factor_35efl(et: &mut ExifTool, a: &[Sv]) -> Sv {
     let mut diag = get(3).to_num();
     // calculate Canon sensor size using a dedicated algorithm
     if et.str("Make") == "Canon" {
-        require("Image::ExifTool::Canon");
+        require("Canon");
         if let Some(d) = super::canon::calc_sensor_diag(et) {
             diag = d;
         }
@@ -187,18 +181,18 @@ pub fn calc_scale_factor_35efl(et: &mut ExifTool, a: &[Sv]) -> Sv {
     if diag == 0.0 || !diag.is_finite() {
         match sensor_diagonal(arg(a, 4), &v).or_else(|| focal_plane_diagonal(arg(a, 7), &v)) {
             Some(d) => diag = d,
-            None => return Sv::Undef,
+            None => return Value::Undef,
         }
     }
-    Sv::from(f64::from(36 * 36 + 24 * 24).sqrt() * digital_zoom / diag)
+    Value::from(f64::from(36 * 36 + 24 * 24).sqrt() * digital_zoom / diag)
 }
 
 /// Diagonal from the sensor size, or the size of the focal plane if it is reasonable.
-fn sensor_diagonal(sensor: &Sv, v: &[Sv]) -> Option<f64> {
+fn sensor_diagonal(sensor: &Value, v: &[Value]) -> Option<f64> {
     let n = |i: usize| arg(v, i).to_num();
     if n(4) != 0.0 {
-        if let Some(c) = rx!(r" (\d+(\.?\d*)?)$").captures(&sensor.to_pstr()) {
-            let height = Sv::from(c.pstr(1)).to_num();
+        if let Some(c) = rx!(r" (\d+(\.?\d*)?)$").captures(&sensor.to_str()) {
+            let height = Value::from(c.str(1)).to_num();
             return Some((n(4) * n(4) + height * height).sqrt());
         }
     }
@@ -214,12 +208,12 @@ fn sensor_diagonal(sensor: &Sv, v: &[Sv]) -> Option<f64> {
 }
 
 /// Diagonal from the resolution of the focal plane and the size of the image.
-fn focal_plane_diagonal(unit: &Sv, v: &[Sv]) -> Option<f64> {
+fn focal_plane_diagonal(unit: &Value, v: &[Value]) -> Option<f64> {
     let nonzero = |i: usize| Some(arg(v, i).to_num()).filter(|n| *n != 0.0 && n.is_finite());
     // get number of mm in units (assume inches unless otherwise specified)
     // (the unit may have been converted to a string)
     let unit = if arg(v, 7).truthy() { arg(v, 7) } else { unit };
-    let mm = match &unit.to_pstr()[..] {
+    let mm = match &unit.to_str()[..] {
         b"3" | b"cm" => 10.0,
         b"4" | b"mm" => 1.0,
         b"5" | b"um" => 0.001,
@@ -240,40 +234,36 @@ fn focal_plane_diagonal(unit: &Sv, v: &[Sv]) -> Option<f64> {
     Some(diag).filter(|d| *d > 1.0 && *d < 100.0)
 }
 
-/// `PrintFraction($val)`: exposure compensation as a number or fraction with sign.
-///
-/// @perl Image::ExifTool::Exif::PrintFraction
-pub fn print_fraction(val: &Sv) -> Sv {
+/// `PrintFraction`: exposure compensation as a number or fraction with sign.
+pub fn print_fraction(val: &Value) -> Value {
     if val.is_undef() {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let v = number(val, "multiplication (*)") * 1.00001; // avoid round-off errors
     if v == 0.0 {
         return "0".into();
     }
     if v.trunc() / v > 0.999 {
-        return psprintf!("%+d", v.trunc()).into();
+        return strf!("%+d", v.trunc()).into();
     }
     for n in [2.0, 3.0] {
         if (v * n).trunc() / (v * n) > 0.999 {
-            return psprintf!(&format!("%+d/{n}"), (v * n).trunc()).into();
+            return strf!(&format!("%+d/{n}"), (v * n).trunc()).into();
         }
     }
-    psprintf!("%+.3g", v).into()
+    strf!("%+.3g", v).into()
 }
 
-/// `ConvertFraction($val)`: number from a fraction ("inf" or "undef" if the denominator
+/// `ConvertFraction`: number from a fraction ("inf" or "undef" if the denominator
 /// is zero).
-///
-/// @perl Image::ExifTool::Exif::ConvertFraction
-pub fn convert_fraction(val: &Sv) -> Sv {
+pub fn convert_fraction(val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "pattern match (m//)");
-        return Sv::Undef;
+        return Value::Undef;
     }
-    let text = val.to_pstr();
+    let text = val.to_str();
     let Some(c) = rx!(r"([-+]?\d+)/(\d+)").captures(&text) else { return val.clone() };
-    let (n, d) = (Sv::from(c.pstr(1)), Sv::from(c.pstr(2)));
+    let (n, d) = (Value::from(c.str(1)), Value::from(c.str(2)));
     if d.truthy() {
         divide(&n, &d) // (this fails for "1/00")
     } else if n.truthy() {
@@ -283,38 +273,32 @@ pub fn convert_fraction(val: &Sv) -> Sv {
     }
 }
 
-/// `PrintExposureTime($secs)`: exposure time as a fraction if it is short.
-///
-/// @perl Image::ExifTool::Exif::PrintExposureTime
-pub fn print_exposure_time(secs: &Sv) -> Sv {
+/// `PrintExposureTime`: exposure time as a fraction if it is short.
+pub fn print_exposure_time(secs: &Value) -> Value {
     let mut secs = secs.clone();
     if !is_float(&mut secs) {
         return secs;
     }
     let s = secs.to_num();
     if s < 0.25001 && s > 0.0 {
-        return psprintf!("1/%d", (0.5 + 1.0 / s).trunc()).into();
+        return strf!("1/%d", (0.5 + 1.0 / s).trunc()).into();
     }
-    let v = psprintf!("%.1f", s);
-    v.strip_suffix(b".0").map(Sv::from).unwrap_or(v.into())
+    let v = strf!("%.1f", s);
+    v.strip_suffix(b".0").map(Value::from).unwrap_or(v.into())
 }
 
-/// `PrintFNumber($val)`: rounded to one decimal place, or two for values below 1.
-///
-/// @perl Image::ExifTool::Exif::PrintFNumber
-pub fn print_f_number(val: &Sv) -> Sv {
+/// `PrintFNumber`: rounded to one decimal place, or two for values below 1.
+pub fn print_f_number(val: &Value) -> Value {
     let mut val = val.clone();
     if is_float(&mut val) && val.to_num() > 0.0 {
         let n = val.to_num();
-        return psprintf!(if n < 1.0 { "%.2f" } else { "%.1f" }, n).into();
+        return strf!(if n < 1.0 { "%.2f" } else { "%.1f" }, n).into();
     }
     val
 }
 
-/// `PrintParameter($val, $inv)`: number with a sign.
-///
-/// @perl Image::ExifTool::Exif::PrintParameter
-pub fn print_parameter(val: &Sv, inverse: bool) -> Sv {
+/// `PrintParameter`: number with a sign.
+pub fn print_parameter(val: &Value, inverse: bool) -> Value {
     if inverse {
         return val.clone();
     }
@@ -324,29 +308,27 @@ pub fn print_parameter(val: &Sv, inverse: bool) -> Sv {
     }
     if n > f64::from(0xfff0) {
         // a negative value in disguise?
-        return num::sub(val, &Sv::Int(0x10000));
+        return num::sub(val, &Value::Int(0x10000));
     }
-    [b"+", &val.to_pstr()[..]].concat().into()
+    [b"+", &val.to_str()[..]].concat().into()
 }
 
-/// `ConvertParameter($val)`: standard EXIF value for contrast, saturation etc.: 0 for
+/// `ConvertParameter`: standard EXIF value for contrast, saturation etc.: 0 for
 /// "Normal" or zero, 1 for "Soft", "Low" or a negative number, 2 for "Hard", "High" or a
 /// positive number.
-///
-/// @perl Image::ExifTool::Exif::ConvertParameter
-pub fn convert_parameter(val: &Sv) -> Sv {
+pub fn convert_parameter(val: &Value) -> Value {
     let mut val = val.clone();
     let float = is_float(&mut val);
-    let text = val.to_pstr();
+    let text = val.to_str();
     let n = val.to_num();
     if rx!(r"\bn"; "i").is_match(&text) || (float && n == 0.0) {
-        Sv::Int(0)
+        Value::Int(0)
     } else if rx!(r"\b(s|l)"; "i").is_match(&text) || (float && n < 0.0) {
-        Sv::Int(1)
+        Value::Int(1)
     } else if rx!(r"\bh"; "i").is_match(&text) || float {
-        Sv::Int(2)
+        Value::Int(2)
     } else {
-        Sv::Undef
+        Value::Undef
     }
 }
 
@@ -364,17 +346,15 @@ const RGGB_LOOKUP: [[usize; 4]; 9] = [
     [0, 256, 256, 1],
 ];
 
-/// `RedBlueBalance($blue, @levels)`: ratio of the red (or blue) level to green. `a` has
+/// `RedBlueBalance`: ratio of the red (or blue) level to green. `a` has
 /// the levels in the different orders of [`RGGB_LOOKUP`], followed by the red (or blue)
 /// and the green level.
-///
-/// @perl Image::ExifTool::Exif::RedBlueBalance
-pub fn red_blue_balance(blue: bool, a: &[Sv]) -> Sv {
+pub fn red_blue_balance(blue: bool, a: &[Value]) -> Value {
     for (lookup, levels) in RGGB_LOOKUP.iter().zip(a) {
         if !levels.truthy() {
             continue;
         }
-        let levels: Vec<Sv> = split_words(&levels.to_pstr()).into_iter().map(Sv::from).collect();
+        let levels: Vec<Value> = split_words(&levels.to_str()).into_iter().map(Value::from).collect();
         if levels.len() < 2 {
             continue;
         }
@@ -383,7 +363,7 @@ pub fn red_blue_balance(blue: bool, a: &[Sv]) -> Sv {
         if lookup[1] == 256 {
             let color = level(index, "numeric lt (<)");
             // some Nikon cameras use a scaling factor of 1 (E5700)
-            return Sv::from(color / if color < 4.0 { 1.0 } else { 256.0 });
+            return Value::from(color / if color < 4.0 { 1.0 } else { 256.0 });
         }
         if levels.len() < 3 {
             continue;
@@ -391,25 +371,23 @@ pub fn red_blue_balance(blue: bool, a: &[Sv]) -> Sv {
         let green2 = level(lookup[2], "addition (+)");
         let green = (level(lookup[1], "addition (+)") + green2) / 2.0;
         if green != 0.0 {
-            return Sv::from(level(index, "division (/)") / green);
+            return Value::from(level(index, "division (/)") / green);
         }
     }
     let (color, green) = (arg(a, 9), arg(a, 10));
-    if color.truthy() && green.truthy() { divide(color, green) } else { Sv::Undef }
+    if color.truthy() && green.truthy() { divide(color, green) } else { Value::Undef }
 }
 
 // ---- text and binary values -------------------------------------------------------
 
-/// `ConvertExifText($self, $val, $asciiFlex, $tag)`: convert text with an 8-byte
+/// `ConvertExifText`: convert text with an 8-byte
 /// character code to the current character set, without trailing spaces. With
 /// `ascii_flex`, the `CharsetEXIF` option applies to ASCII text. The name of the tag is
 /// used in the warning for an unknown character code, and with `ascii_flex` also in the
 /// others.
-///
-/// @perl Image::ExifTool::Exif::ConvertExifText
-pub fn convert_exif_text(et: &mut ExifTool, val: &PStr, ascii_flex: bool, tag: Option<&str>) -> PStr {
+pub fn convert_exif_text(et: &mut ExifTool, val: &Str, ascii_flex: bool, tag: Option<&str>) -> Str {
     let (Some(id), Some(rest)) = (val.get(..8), val.get(8..)) else { return val.clone() };
-    let mut text = PStr::from(rest);
+    let mut text = Str::from(rest);
     let mut kind = "";
     let for_tag = |s: &str| tag.filter(|_| ascii_flex).map_or(String::new(), |t| format!("{s}{t}"));
 
@@ -456,17 +434,15 @@ pub fn convert_exif_text(et: &mut ExifTool, val: &PStr, ascii_flex: bool, tag: O
         et.warn(format!("Wrong byte order for EXIF{}{kind} text", for_tag(" ")));
     }
     // trim trailing blanks
-    match rx!(r" +$").replace(&text, |_| PStr::EMPTY) {
+    match rx!(r" +$").replace(&text, |_| Str::EMPTY) {
         Some(t) => t,
         None => text,
     }
 }
 
 /// Print conversion for SpatialFrequencyResponse: "NAME=V,V,V; NAME=V,V,V".
-///
-/// @perl Image::ExifTool::Exif::PrintSFR
-pub fn print_sfr(val: &Sv) -> Sv {
-    let d = val.to_pstr();
+pub fn print_sfr(val: &Value) -> Value {
+    let d = val.to_str();
     if d.len() <= 4 {
         return val.clone();
     }
@@ -479,17 +455,15 @@ pub fn print_sfr(val: &Sv) -> Sv {
     let columns: Vec<Vec<u8>> = (0..n)
         .zip(names)
         .map(|(i, name)| {
-            let rows: Vec<PStr> = (0..m).map(|j| get_rational64u(&d, pos + 8 * (i + j * n)).to_pstr()).collect();
+            let rows: Vec<Str> = (0..m).map(|j| get_rational64u(&d, pos + 8 * (i + j * n)).to_str()).collect();
             [name, b"=", &rows.join(&b","[..])].concat()
         })
         .collect();
     columns.join(&b"; "[..]).into()
 }
 
-/// `DecodeCFAPattern($self, $val)`: numbers of a raw CFAPattern value.
-///
-/// @perl Image::ExifTool::Exif::DecodeCFAPattern
-pub fn decode_cfa_pattern(et: &mut ExifTool, val: &PStr) -> PStr {
+/// `DecodeCFAPattern`: numbers of a raw CFAPattern value.
+pub fn decode_cfa_pattern(et: &mut ExifTool, val: &Str) -> Str {
     let mut val = val.clone();
     // some panasonic cameras (SV-AS3, SV-AS30) write this in ascii (very odd)
     if rx!(r"^[0-6]+$").is_match(&val) {
@@ -518,12 +492,10 @@ pub fn decode_cfa_pattern(et: &mut ExifTool, val: &PStr) -> PStr {
     out.into()
 }
 
-/// `PrintCFAPattern($val)`: `[Red,Green][Green,Blue]`
-///
-/// @perl Image::ExifTool::Exif::PrintCFAPattern
-pub fn print_cfa_pattern(val: &Sv) -> Sv {
+/// `PrintCFAPattern`: `[Red,Green][Green,Blue]`
+pub fn print_cfa_pattern(val: &Value) -> Value {
     const COLORS: [&str; 7] = ["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow", "White"];
-    let a: Vec<Sv> = split_words(&val.to_pstr()).into_iter().map(Sv::from).collect();
+    let a: Vec<Value> = split_words(&val.to_str()).into_iter().map(Value::from).collect();
     let [rows, cols, pattern @ ..] = &a[..] else { return "<truncated data>".into() };
     if !rows.truthy() || !cols.truthy() {
         return "<zero pattern size>".into();
@@ -548,7 +520,7 @@ pub fn print_cfa_pattern(val: &Sv) -> Sv {
         }
         match num::rem(&next.into(), &cols) {
             Some(r) => out.push_str(if r.truthy() { "," } else { "][" }),
-            None => return die("Illegal modulus zero".into()),
+            None => return fail("Illegal modulus zero"),
         }
     }
     (out + "]").into()
@@ -560,12 +532,10 @@ fn list_item<T: Copy>(list: &[T], index: i64) -> Option<T> {
     list.get(usize::try_from(index).ok()?).copied()
 }
 
-/// `PrintOpcode($val, $inv, $conv)`: names of the opcodes in a DNG opcode list.
-///
-/// @perl Image::ExifTool::Exif::PrintOpcode
-pub fn print_opcode(val: &Sv, inverse: bool, conv: &Sv) -> Sv {
+/// Names of the opcodes in a DNG opcode list.
+pub fn print_opcode(val: &Value, inverse: bool, names: &Lookup) -> Value {
     if inverse {
-        return Sv::Undef; // (can't do inverse conversion)
+        return Value::Undef; // (can't do inverse conversion)
     }
     let d = val.data();
     if d.len() <= 4 {
@@ -576,15 +546,14 @@ pub fn print_opcode(val: &Sv, inverse: bool, conv: &Sv) -> Sv {
         d.get(pos..pos + 4).and_then(|b| b.try_into().ok()).map_or(0, |b| i64::from(u32::from_be_bytes(b)))
     };
     let mut pos = 4;
-    let mut ops: Vec<PStr> = Vec::new();
+    let mut ops: Vec<Str> = Vec::new();
     for _ in 0..word(0) {
         if pos + 16 > d.len() {
             ops.push("<err>".into());
             break;
         }
         let op = word(pos);
-        let name = conv.get(&op.to_string());
-        ops.push(if name.truthy() { name.to_pstr() } else { format!("[opcode {op}]").into() });
+        ops.push(names.look_up(op).map_or_else(|| format!("[opcode {op}]").into(), |name| name.to_str()));
         pos += 16 + word(pos + 12) as usize;
     }
     ops.join(&b", "[..]).into()
@@ -592,10 +561,8 @@ pub fn print_opcode(val: &Sv, inverse: bool, conv: &Sv) -> Sv {
 
 // ---- dates -----------------------------------------------------------------------
 
-/// `ExifDate($date)`: date with colons ("2003:10:22"), from any other separators.
-///
-/// @perl Image::ExifTool::Exif::ExifDate
-pub fn exif_date(date: &PStr) -> PStr {
+/// `ExifDate`: date with colons ("2003:10:22"), from any other separators.
+pub fn exif_date(date: &Str) -> Str {
     let date = trim_null(date.clone());
     // separate year:month:day with colons
     // (have seen many other characters, including nulls, used erroneously)
@@ -604,11 +571,9 @@ pub fn exif_date(date: &PStr) -> PStr {
     new.unwrap_or(date)
 }
 
-/// `ExifTime($time)`: time with colons ("10:30:55"), from "10 30 55" or "103055+0500".
+/// `ExifTime`: time with colons ("10:30:55"), from "10 30 55" or "103055+0500".
 /// Leaves a time zone intact.
-///
-/// @perl Image::ExifTool::Exif::ExifTime
-pub fn exif_time(time: &PStr) -> PStr {
+pub fn exif_time(time: &Str) -> Str {
     // use ':' (not ' ') as a separator
     let time: Vec<u8> = time.iter().map(|&b| if b == b' ' { b':' } else { b }).collect();
     let mut time = trim_null(time.into());
@@ -626,9 +591,7 @@ pub fn exif_time(time: &PStr) -> PStr {
 
 // ---- messages --------------------------------------------------------------------
 
-/// `TagName($tagID, $tagInfo)`: "tag 0xXXXX NAME" for warnings.
-///
-/// @perl Image::ExifTool::Exif::TagName
+/// `TagName`: "tag 0xXXXX NAME" for warnings.
 pub fn tag_name(id: i64, tag: Option<&TagRef>) -> String {
     match tag {
         Some(t) => format!("tag 0x{id:04x} {}", t.name()),
@@ -646,10 +609,8 @@ pub struct OffsetName {
     pub id: String,
 }
 
-/// `NextOffsetName($self, $id)`: names for the next IFD offset in an HTML dump. `class`
+/// `NextOffsetName`: names for the next IFD offset in an HTML dump. `class`
 /// is the class of the current IFD.
-///
-/// @perl Image::ExifTool::Exif::NextOffsetName
 pub fn next_offset_name(et: &mut ExifTool, class: Option<&str>) -> OffsetName {
     let n = et.get("OffsetNum");
     let n = if n.is_defined() { n.to_int() + 1 } else { 0 };
@@ -657,79 +618,4 @@ pub fn next_offset_name(et: &mut ExifTool, class: Option<&str>) -> OffsetName {
     let id = format!("Offset_o{n}");
     let class = class.map_or(String::new(), |c| format!("{c} "));
     OffsetName { name: format!("o{n}"), class: class + &id, id }
-}
-
-crate::subs! { "Image::ExifTool::Exif" =>
-    Process ProcessExif = ifd::process_exif;
-    Val IdentifyRawFile = |et, a| {
-        identify_raw_file(et, arg(a, 1));
-        Sv::Undef
-    };
-    Mut CalculateLV = |_, a| calculate_lv(a);
-    Val CalcScaleFactor35efl = |et, a| calc_scale_factor_35efl(et, a.get(1..).unwrap_or_default());
-    Val PrintFraction = |_, a| print_fraction(arg(a, 0));
-    Val ConvertFraction = |_, a| convert_fraction(arg(a, 0));
-    Val ConvertExifText = |et, a| {
-        // (the third argument is 1 for "ascii flex" with the name of the tag in the fourth,
-        // or the name itself)
-        let flex = arg(a, 2).str_eq("1");
-        let tag = if flex { arg(a, 3) } else { arg(a, 2) };
-        let tag = tag.truthy().then(|| tag.to_text());
-        convert_exif_text(et, &arg(a, 1).to_pstr(), flex, tag.as_deref()).into()
-    };
-    Val PrintSFR = |_, a| print_sfr(arg(a, 0));
-    Val PrintParameter = |_, a| print_parameter(arg(a, 0), arg(a, 1).truthy());
-    Val ConvertParameter = |_, a| convert_parameter(arg(a, 0));
-    Val RedBlueBalance = |_, a| red_blue_balance(arg(a, 0).truthy(), a.get(1..).unwrap_or_default());
-    Val PrintExposureTime = |_, a| print_exposure_time(arg(a, 0));
-    Val PrintFNumber = |_, a| print_f_number(arg(a, 0));
-    Val DecodeCFAPattern = |et, a| decode_cfa_pattern(et, &arg(a, 1).to_pstr()).into();
-    Val PrintCFAPattern = |_, a| print_cfa_pattern(arg(a, 0));
-    Val PrintOpcode = |_, a| print_opcode(arg(a, 0), arg(a, 1).truthy(), arg(a, 2));
-    Val PrintLensInfo = |_, a| lens::print_lens_info(arg(a, 0));
-    List GetLensInfo = |_, a| {
-        let info = lens::get_lens_info(&arg(a, 0).to_pstr(), arg(a, 1).truthy());
-        info.map_or_else(Vec::new, |i| i.map(Sv::from).into())
-    };
-    Val MatchLensModel = |_, a| {
-        if let Sv::Array(lenses) = arg(a, 0) {
-            let mut names: Vec<PStr> = lenses.borrow().iter().map(Sv::to_pstr).collect();
-            lens::match_lens_model(&mut names, &arg(a, 1).to_pstr());
-            *lenses.borrow_mut() = names.into_iter().map(Sv::from).collect();
-        }
-        Sv::Undef
-    };
-    Val TagName = |_, a| {
-        let id = tag_name(arg(a, 0).to_int(), None);
-        match arg(a, 1).as_hash() {
-            Some(tag) => {
-                let name = tag.get(&PStr::from("Name")).map(Sv::to_pstr).unwrap_or_default();
-                PStr::from([id.as_bytes(), b" ", &name[..]].concat()).into()
-            }
-            None => id.into(),
-        }
-    };
-    List NextOffsetName = |et, a| {
-        let class = arg(a, 1).is_defined().then(|| arg(a, 1).to_text());
-        let next = next_offset_name(et, class.as_deref());
-        vec![next.name.into(), next.class.into(), next.id.into()]
-    };
-    Val GenerateTIFF = |_, a| {
-        let (Some(entries), Sv::Ref(image)) = (arg(a, 0).as_hash(), arg(a, 1)) else { return Sv::Undef };
-        let mut entries: Vec<_> = entries.iter().map(|(k, v)| (Sv::from(k).to_int(), v.clone())).collect();
-        entries.sort_by_key(|(id, _)| *id);
-        image::generate_tiff(&entries, &image.borrow().to_pstr()).into()
-    };
-    Val BINARY_DATA_LIMIT = |_, _| Sv::Int(BINARY_DATA_LIMIT);
-    Val PrintLensID = |et, a| lens::print_lens_id(et, a.get(1..).unwrap_or_default());
-    Val ExifDate = |_, a| exif_date(&arg(a, 0).to_pstr()).into();
-    Val ExifTime = |_, a| exif_time(&arg(a, 0).to_pstr()).into();
-    List RebuildTIFF = |et, _| match image::rebuild_tiff(et) {
-        Some((tiff, g0, g1)) => vec![Sv::bin(tiff), g0.into(), g1.into()],
-        None => vec![Sv::Undef; 3],
-    };
-    Val ExtractImage = |et, a| {
-        let tag = arg(a, 3).truthy().then(|| arg(a, 3).to_text());
-        image::extract_image(et, arg(a, 1), arg(a, 2), tag.as_deref()).map_or(Sv::Undef, Sv::bin)
-    };
 }
