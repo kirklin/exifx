@@ -2,12 +2,12 @@
 //! Conversions of autofocus information.
 
 use crate::engine::binary::{get16s, get16u, get32s, get32u, get8u, set_order, Order};
-use crate::perl::{num, PStr, Sv};
+use crate::value::{num, Str, Value};
 
 /// Names of the tracked parts in tracking records.
 const TARGETS: [&str; 6] = ["n/a", "None", "Head", "Body", "Face", "Eye"];
 
-/// `PrintAFPoints1D($val)`: the point used for focusing and all active points.
+/// `PrintAFPoints1D`: the point used for focusing and all active points.
 ///
 /// Focus point pattern:
 ///
@@ -18,9 +18,7 @@ const TARGETS: [&str; 6] = ["n/a", "None", "Head", "Body", "Face", "Eye"];
 ///    D1  D2  D3  D4  D5  D6  D7  D8  D9  D10
 ///          E1  E2  E3  E4  E5  E6  E7
 /// ```
-///
-/// @perl Image::ExifTool::Canon::PrintAFPoints1D
-pub fn print_af_points_1d(val: &Sv) -> PStr {
+pub fn print_af_points_1d(val: &Value) -> Str {
     // focus point values for decoding the first byte of the 8-byte record.
     // they are the x/y positions of each bit in the AF point mask
     // (y is upper 3 bits / x is lower 5 bits)
@@ -37,7 +35,7 @@ pub fn print_af_points_1d(val: &Sv) -> PStr {
     if val.is_undef() {
         num::warn_undef_var("$val", "numeric eq (==)");
     }
-    let val = val.to_pstr();
+    let val = val.to_str();
     let &[focus, ref mask @ ..] = &val[..] else { return "Unknown".into() };
     if mask.len() != 7 {
         return "Unknown".into();
@@ -73,15 +71,13 @@ fn target(code: i64) -> String {
 }
 
 /// Reference to a list with a string for each record, or undef if there are none.
-fn record_list(list: Vec<String>) -> Sv {
-    if list.is_empty() { Sv::Undef } else { Sv::list(list.into_iter().map(Sv::from).collect()) }
+fn record_list(list: Vec<String>) -> Value {
+    if list.is_empty() { Value::Undef } else { Value::list(list.into_iter().map(Value::from).collect()) }
 }
 
-/// `AFTrackingHistory($val)`: decode the ring of AF tracking records (12 of 168 bytes) in the
+/// `AFTrackingHistory`: decode the ring of AF tracking records (12 of 168 bytes) in the
 /// EOS R1, R5 Mark II, R6 Mark III and R8 Mark II CameraInfo.
-///
-/// @perl Image::ExifTool::Canon::AFTrackingHistory
-pub fn tracking_history(data: &[u8]) -> Sv {
+pub fn tracking_history(data: &[u8]) -> Value {
     const EYES: [&str; 4] = ["", "; Left eye", "; Right eye", "; Unresolved eye"];
     const PARTS: [&str; 5] = ["Head", "Body", "Face", "Eye", "Both Eyes"];
     let old_order = set_order(Order::Little);
@@ -136,14 +132,12 @@ pub fn tracking_history(data: &[u8]) -> Sv {
     record_list(list)
 }
 
-/// `AFTrackingHistory128($val, $layout)`: decode the ring of AF tracking records of the bodies
+/// `AFTrackingHistory128`: decode the ring of AF tracking records of the bodies
 /// with 128-byte records.
 ///
 /// Layouts: 0 = EOS R3 (128-byte records with a fixed first byte), 1 = EOS R5 and R6 (128
 /// bytes, no fixed first byte), 2 = EOS R10 (64 bytes, no tracked area).
-///
-/// @perl Image::ExifTool::Canon::AFTrackingHistory128
-pub fn tracking_history_128(data: &[u8], layout: i64) -> Sv {
+pub fn tracking_history_128(data: &[u8], layout: i64) -> Value {
     let old_order = set_order(Order::Little);
     let mut first = None;
     let mut previous = None;
@@ -208,7 +202,7 @@ mod tests {
             ([4, 0, 0, 0, 1, 0, 0, 0], "A1 (C4)"),
             ([5, 0, 2, 0, 0, 0x40, 0, 0x80], "Unknown (0x05) ( 1,D7, 5)"),
         ] {
-            assert_eq!(print_af_points_1d(&Sv::from(val.to_vec())), want);
+            assert_eq!(print_af_points_1d(&Value::from(val.to_vec())), want);
         }
         assert_eq!(print_af_points_1d(&"\0".into()), "Unknown");
     }
@@ -222,8 +216,8 @@ mod tests {
         r
     }
 
-    fn lines(list: Sv) -> Vec<String> {
-        list.as_list().map(|l| l.iter().map(Sv::to_text).collect()).unwrap_or_default()
+    fn lines(list: Value) -> Vec<String> {
+        list.as_list().map(|l| l.iter().map(Value::to_text).collect()).unwrap_or_default()
     }
 
     fn area(vals: [u16; 4]) -> Vec<u8> {

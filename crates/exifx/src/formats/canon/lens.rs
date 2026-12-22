@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Identification of lenses and sensor sizes.
 
-use crate::engine::config::is_user_lens;
+use crate::{rx, strf};
 use crate::engine::ExifTool;
 use crate::formats::exif::lens::{join_or, match_lens_model, LensNames, TagNumber};
-use crate::perl::{warn, HashRef, PStr, Regex, Sv};
-use crate::{psprintf, rx};
+use crate::regex::Regex;
+use crate::value::{Str, Value};
+use crate::warnings::warn;
 
 /// A teleconverter: its factor as text and as a number.
-type Converter = (PStr, f64);
+type Converter = (Str, f64);
 
 /// Factors of all teleconverters, and 1 for no teleconverter.
 fn converters() -> Vec<Converter> {
@@ -16,21 +17,18 @@ fn converters() -> Vec<Converter> {
 }
 
 fn converter(factor: &[u8]) -> Converter {
-    (factor.into(), Sv::from(factor).to_num())
+    (factor.into(), Value::from(factor).to_num())
 }
 
-/// `LensWithTC($lens, $shortFocal)`: name of a lens with the teleconverter, if the focal
-/// length shows that there is one.
-///
-/// @perl Image::ExifTool::Canon::LensWithTC
-pub fn lens_with_tc(lens: &PStr, short_focal: &TagNumber) -> PStr {
+/// Name of a lens with the teleconverter, if the focal length shows that there is one.
+pub fn lens_with_tc(lens: &Str, short_focal: &TagNumber) -> Str {
     // add teleconverter multiplication factor if applicable
     // (and if the LensType doesn't already include one)
     if rx!(r"x$").is_match(lens) {
         return lens.clone();
     }
     let Some(c) = rx!(r"(\d+)").captures(lens) else { return lens.clone() };
-    let focal = Sv::from(c.pstr(1)).to_num(); // short focal length
+    let focal = Value::from(c.str(1)).to_num(); // short focal length
     let short_focal = short_focal.get("subtraction (-)");
     match converters().iter().find(|(_, n)| (short_focal - focal * n).abs() <= 0.9) {
         Some((name, n)) if *n > 1.0 => format!("{lens} + {name}x").into(),
@@ -38,19 +36,17 @@ pub fn lens_with_tc(lens: &PStr, short_focal: &TagNumber) -> PStr {
     }
 }
 
-/// `CalcSensorDiag($self)`: sensor diagonal of a Canon camera in mm.
+/// Sensor diagonal of a Canon camera in mm.
 ///
 /// This algorithm is fairly reliable, but has been found to give incorrect values for some
 /// firmware versions of the EOS 20D, A310, SD40 and IXUS 65
 /// (ref <http://wyw.dcweb.cn/download.asp?path=&file=jhead-2.96-ccdwidth_hack.zip>)
-///
-/// @perl Image::ExifTool::Canon::CalcSensorDiag
 pub fn calc_sensor_diag(et: &ExifTool) -> Option<f64> {
     // calculation is based on the rational value of FocalPlaneX/YResolution
     // (most Canon cameras store the sensor size in the denominator)
     let rational = |tag: &str| {
         let r = et.tag_extra.get(tag.as_bytes())?.rational.clone()?;
-        let mut parts = r.split(|b| matches!(b, b' ' | b'/')).map(|s| Sv::from(s).to_num());
+        let mut parts = r.split(|b| matches!(b, b' ' | b'/')).map(|s| Value::from(s).to_num());
         Some((parts.next()?, parts.next().unwrap_or(0.0)))
     };
     // assumptions: 1) numerators are image width/height * 1000
@@ -77,35 +73,32 @@ pub fn calc_sensor_diag(et: &ExifTool) -> Option<f64> {
 
 /// What is known about the lens that was used.
 pub struct Lens<'a> {
-    pub lens_type: PStr,
+    pub lens_type: Str,
     /// Minimum and maximum focal length.
     pub short_focal: TagNumber<'a>,
     pub long_focal: TagNumber<'a>,
     pub max_aperture: Option<TagNumber<'a>>,
     /// LensModel (may be undefined)
-    pub model: &'a Sv,
+    pub model: &'a Value,
 }
 
 /// Lenses that fit, from the best to the worst match.
 #[derive(Default)]
 struct Found {
     /// Lenses with the right focal lengths and maximum aperture.
-    matches: Vec<PStr>,
+    matches: Vec<Str>,
     /// Lenses with the right focal lengths.
-    likely: Vec<PStr>,
+    likely: Vec<Str>,
     /// Lenses with the right minimum focal length.
-    maybe: Vec<PStr>,
+    maybe: Vec<Str>,
 }
 
-/// `PrintLensID($printConv, $lensType, $shortFocal, $longFocal, $maxAperture, $lensModel)`:
-/// attempt to identify the specific lens if multiple lenses have the same LensType.
-///
-/// @perl Image::ExifTool::Canon::PrintLensID
-pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> PStr {
+/// Attempt to identify the specific lens if multiple lenses have the same LensType.
+pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> Str {
     let id = &lens.lens_type;
     let is_unknown = id == "-1" || id == "65535";
     let has_model = lens.model.truthy();
-    let model = lens.model.to_pstr();
+    let model = lens.model.to_str();
     let name = if is_unknown { None } else { names.get(id) };
     if let Some(name) = name {
         // return this lens unless other lenses have the same LensType
@@ -121,13 +114,13 @@ pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> PStr {
         // (add "Canon" to the start since the Canon cameras only understand Canon lenses)
         return if names.is_canon() { [b"Canon ", &model[..]].concat().into() } else { model };
     }
-    let mut focal = PStr::EMPTY;
+    let mut focal = Str::EMPTY;
     if lens.short_focal.is_true() {
         let short = lens.short_focal.get("sprintf");
         let long = lens.long_focal.is_true().then(|| lens.long_focal.get("numeric ne (!=)"));
         focal = match long.filter(|long| *long != short) {
-            Some(long) => psprintf!(" %d-%dmm", short, long),
-            None => psprintf!(" %dmm", short),
+            Some(long) => strf!(" %d-%dmm", short, long),
+            None => strf!(" %dmm", short),
         };
     }
     // (careful because Sigma LensType's may not be integer, so use string comparison)
@@ -136,28 +129,13 @@ pub fn print_lens_id(names: &LensNames, lens: &Lens<'_>) -> PStr {
 
 impl Lens<'_> {
     /// Choose among several lenses with the same LensType.
-    fn select(&self, lenses: &[PStr]) -> Option<PStr> {
-        // look for lens in user-defined lenses
-        let user: Vec<&PStr> = lenses.iter().filter(|l| is_user_lens(l)).collect();
-        let model = self.model.to_pstr();
+    fn select(&self, lenses: &[Str]) -> Option<Str> {
+        let model = self.model.to_str();
         if self.model.is_undef() {
             warn("Use of uninitialized value $lensModel in pattern match (m//)\n");
         }
         let has_model = self.model.truthy();
         let found = self.find(lenses, &model);
-        if let Some(first) = user.first() {
-            // choose the best match if we have more than one
-            if user.len() > 1 {
-                for list in [&found.matches, &found.likely, &found.maybe] {
-                    let good: Vec<PStr> = list.iter().filter(|l| is_user_lens_with_tc(l)).cloned().collect();
-                    if !good.is_empty() {
-                        return Some(join_or(&good).to_pstr());
-                    }
-                }
-            }
-            // default to returning the first user-defined lens
-            return Some(lens_with_tc(first, &self.short_focal));
-        }
         let mut matches = found.matches;
         // differentiate Sigma Art/Contemporary/Sports models
         if has_model && matches.len() > 1 {
@@ -171,17 +149,17 @@ impl Lens<'_> {
         // use LensModel focal length and aperture if necessary and available
         if has_model && matches.len() > 1 {
             let re = rx!(r"(\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?) ?mm ?f\/?(\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?)"; "i");
-            let parameters = |name: &[u8]| re.captures(name).map(|c| (c.pstr(1), c.pstr(2)));
+            let parameters = |name: &[u8]| re.captures(name).map(|c| (c.str(1), c.str(2)));
             if let Some(wanted) = parameters(&model) {
                 keep_if_any(&mut matches, |l| parameters(l).is_some_and(|p| p == wanted));
             }
         }
         match_lens_model(&mut matches, &model);
-        if matches.is_empty() { None } else { Some(join_or(&matches).to_pstr()) }
+        if matches.is_empty() { None } else { Some(join_or(&matches).to_str()) }
     }
 
     /// Find the lenses that fit, also with teleconverters.
-    fn find(&self, lenses: &[PStr], model: &[u8]) -> Found {
+    fn find(&self, lenses: &[Str], model: &[u8]) -> Found {
         let mut converters = converters();
         let mut model_tc = None;
         if let Some(c) = rx!(r" \+ ((EXTENDER )?RF)?(\d+(\.\d*)?)x\b").captures(model) {
@@ -207,11 +185,11 @@ impl Lens<'_> {
     }
 
     /// Add a lens to those found if it fits with a teleconverter.
-    fn try_lens(&self, lens: &PStr, tc: &Converter, model_tc: Option<&str>, found: &mut Found) {
+    fn try_lens(&self, lens: &Str, tc: &Converter, model_tc: Option<&str>, found: &mut Found) {
         let re = rx!(r"(\d+)(?:-(\d+))?mm.*?(?:[fF]\/?)(\d+(?:\.\d+)?)(?:-(\d+(?:\.\d+)?))?");
         let Some(c) = re.captures(lens) else { return };
         // ($1=short focal, $2=long focal, $3=max aperture wide, $4=max aperture tele)
-        let number = |i: usize| Sv::from(c.pstr(i)).to_num();
+        let number = |i: usize| Value::from(c.str(i)).to_num();
         let (mut sf, mut lf, mut sa, mut la) = (number(1), number(2), number(3), number(4));
         // see if we can rule out this lens by focal length or aperture
         if lf == 0.0 {
@@ -222,7 +200,7 @@ impl Lens<'_> {
         }
         // account for converter-specific LensType's (ie. end with " + #.#x")
         if let Some(c) = rx!(r" \+ (\d+(\.\d+)?)x$").captures(lens) {
-            let factor = Sv::from(c.pstr(1)).to_num();
+            let factor = Value::from(c.str(1)).to_num();
             for v in [&mut sf, &mut lf, &mut sa, &mut la] {
                 *v *= factor;
             }
@@ -233,7 +211,7 @@ impl Lens<'_> {
         }
         let mut name = lens.clone();
         if let Some(c) = rx!(r"^(.*) \+ (RF)?(\d+(\.\d*)?)x$").captures(lens) {
-            if c.pstr(3) != *tc_name {
+            if c.str(3) != *tc_name {
                 return;
             }
             // remove previous entry if same lens
@@ -262,31 +240,8 @@ impl Lens<'_> {
     }
 }
 
-/// The same as [`print_lens_id`] for Perl code, with the arguments in the order given there.
-pub fn print_lens_id_args(a: &[Sv]) -> PStr {
-    let get = |i: usize| a.get(i).unwrap_or(&Sv::Undef);
-    let names = match get(0) {
-        Sv::Hash(h) => LensNames::Conv(h.clone()),
-        _ => LensNames::Conv(HashRef::default()),
-    };
-    let lens = Lens {
-        lens_type: get(1).to_pstr(),
-        short_focal: TagNumber::new(get(2)),
-        long_focal: TagNumber::new(get(3)),
-        max_aperture: TagNumber::if_true(get(4)),
-        model: get(5),
-    };
-    print_lens_id(&names, &lens)
-}
-
-/// Is this one of the user's lenses, or one of them with a teleconverter?
-fn is_user_lens_with_tc(lens: &PStr) -> bool {
-    is_user_lens(lens)
-        || rx!(r"^(.*) \+ \d+(\.\d+)?x$").captures(lens).is_some_and(|c| is_user_lens(&c.pstr(1)))
-}
-
 /// Remove all lenses that don't fit, unless none fits.
-fn keep_if_any(lenses: &mut Vec<PStr>, fits: impl Fn(&PStr) -> bool) {
+fn keep_if_any(lenses: &mut Vec<Str>, fits: impl Fn(&Str) -> bool) {
     if lenses.iter().any(&fits) {
         lenses.retain(fits);
     }
@@ -295,13 +250,13 @@ fn keep_if_any(lenses: &mut Vec<PStr>, fits: impl Fn(&PStr) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::config::add_user_lens;
-    use crate::pdata;
+    use crate::tables::canon::CANON_LENS_TYPES;
+    use crate::tables::def::Conv;
 
     /// Name of a lens from its LensType, focal lengths, maximum aperture and LensModel.
-    fn name(id: i64, short: i64, long: i64, max_aperture: f64, model: Sv) -> PStr {
-        let names = LensNames::Table(pdata!("Image::ExifTool::Canon::canonLensTypes"));
-        let (short, long, max_aperture) = (Sv::Int(short), Sv::Int(long), Sv::Num(max_aperture));
+    fn name(id: i64, short: i64, long: i64, max_aperture: f64, model: Value) -> Str {
+        let names = LensNames::Conv(Conv::Lookup(&CANON_LENS_TYPES));
+        let (short, long, max_aperture) = (Value::Int(short), Value::Int(long), Value::Num(max_aperture));
         let lens = Lens {
             lens_type: id.to_string().into(),
             short_focal: TagNumber::new(&short),
@@ -312,7 +267,7 @@ mod tests {
         print_lens_id(&names, &lens)
     }
 
-    // (all expected values are from Perl)
+    // (all expected values are from ExifTool)
 
     #[test]
     fn lenses_without_model() {
@@ -351,16 +306,5 @@ mod tests {
         ] {
             assert_eq!(name(id, short, long, aperture, model.into()), want, "{model}");
         }
-    }
-
-    #[test]
-    fn user_defined_lenses() {
-        let sigma = "Sigma 50mm f/2.8 EX";
-        add_user_lens(sigma.into());
-        assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
-        assert_eq!(name(10, 99, 99, 2.8, "".into()), sigma);
-        add_user_lens("Canon EF 50mm f/2.5 Macro".into());
-        assert_eq!(name(10, 50, 50, 2.8, "".into()), sigma);
-        assert_eq!(name(10, 50, 50, 2.5, "".into()), "Canon EF 50mm f/2.5 Macro");
     }
 }
