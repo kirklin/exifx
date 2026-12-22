@@ -1,6 +1,6 @@
 package re;
 
-# pragma for controlling the regexp engine
+
 use strict;
 use warnings;
 
@@ -29,7 +29,7 @@ my %reflags = (
     n => 1 << ($PMMOD_SHIFT + 5),
     p => 1 << ($PMMOD_SHIFT + 6),
     strict => 1 << ($PMMOD_SHIFT + 10),
-# special cases:
+
     d => 0,
     l => 1,
     u => 2,
@@ -98,21 +98,21 @@ if (defined &DynaLoader::boot_DynaLoader) {
     require XSLoader;
     XSLoader::load();
 }
-# else we're miniperl
-# We need to work for miniperl, because the XS toolchain uses Text::Wrap, which
-# uses re 'taint'.
+
+
+
 
 sub _load_unload {
     my ($on)= @_;
     if ($on) {
-	# We call install() every time, as if we didn't, we wouldn't
-	# "see" any changes to the color environment var since
-	# the last time it was called.
 
-	# install() returns an integer, which if casted properly
-	# in C resolves to a structure containing the regexp
-	# hooks. Setting it to a random integer will guarantee
-	# segfaults.
+
+
+
+
+
+
+
 	$^H{regcomp} = install();
     } else {
         delete $^H{regcomp};
@@ -127,13 +127,13 @@ sub bits {
     my $seen_debug = 0;
     if ($turning_all_off) {
 
-        # Pretend were called with certain parameters, which are best dealt
-        # with that way.
+
+
         push @_, keys %bitmask; # taint and eval
         push @_, 'strict';
     }
 
-    # Process each subpragma parameter
+
    ARG:
     foreach my $idx (0..$#_){
         my $s=$_[$idx];
@@ -141,9 +141,9 @@ sub bits {
             if (! $seen_Debug) {
                 $seen_Debug = 1;
 
-                # Reset to nothing, and then add what follows.  $seen_Debug
-                # allows, though unlikely someone would do it, more than one
-                # Debug and flags in the arguments
+
+
+
                 ${^RE_DEBUG_FLAGS} = 0;
             }
             setcolor() if $s =~/color/i;
@@ -164,8 +164,8 @@ sub bits {
             last;
         } elsif ($s eq 'debug' or $s eq 'debugcolor') {
 
-            # These default flags should be kept in sync with the same values
-            # in regcomp.h
+
+
             ${^RE_DEBUG_FLAGS} = $flags{'EXECUTE'} | $flags{'DUMP'};
 	    setcolor() if $s =~/color/i;
 	    _load_unload($on);
@@ -181,7 +181,7 @@ sub bits {
                 warnings::warnif('experimental::re_strict',
                                  "\"use re 'strict'\" is experimental");
 
-                # Turn on warnings if not already done.
+
                 if (! warnings::enabled('regexp')) {
                     require warnings;
                     warnings->import('regexp');
@@ -191,7 +191,7 @@ sub bits {
             else {
                 $^H{reflags} &= ~$reflags{$s} if $^H{reflags};
 
-                # Turn off warnings if we turned them on.
+
                 warnings->unimport('regexp') if $^H{re_strict};
             }
 	    if ($^H{reflags}) {
@@ -207,9 +207,9 @@ sub bits {
 	    while ($s =~ m/( . )/gx) {
                 local $_ = $1;
 		if (/[adul]/) {
-                    # The 'a' may be repeated; hide this from the rest of the
-                    # code by counting and getting rid of all of them, then
-                    # changing to 'aa' if there is a repeat.
+
+
+
                     if ($_ eq 'a') {
                         my $sav_pos = pos $s;
                         my $a_count = $s =~ s/a//g;

@@ -12,7 +12,7 @@ use Test2::Util qw/get_tid try pkg_to_file get_tid/;
 use Test2::EventFacet::Trace();
 use Test2::API();
 
-# Preload some key event types
+
 my %LOADED = (
     map {
         my $pkg  = "Test2::Event::$_";
@@ -28,8 +28,8 @@ use Test2::Util::HashBase qw{
     errno eval_error child_error thrown
 };
 
-# Private, not package vars
-# It is safe to cache these.
+
+
 my $ON_RELEASE = Test2::API::_context_release_callbacks_ref();
 my $CONTEXTS   = Test2::API::_contexts_ref();
 
@@ -64,11 +64,11 @@ sub DESTROY {
     my $hub = $self->{+HUB};
     my $hid = $hub->{hid};
 
-    # Do not show the warning if it looks like an exception has been thrown, or
-    # if the context is not local to this process or thread.
+
+
     {
-        # Sometimes $@ is uninitialized, not a problem in this case so do not
-        # show the warning about using eq.
+
+
         no warnings 'uninitialized';
         if($self->{+EVAL_ERROR} eq $@ && $hub->is_local) {
             require Carp;
@@ -100,7 +100,7 @@ Cleaning up the CONTEXT stack...
 
     return if $self->{+_IS_SPAWN};
 
-    # Remove the key itself to avoid a slow memory leak
+
     delete $CONTEXTS->{$hid};
     $self->{+_IS_CANON} = undef;
 
@@ -113,10 +113,10 @@ Cleaning up the CONTEXT stack...
     $_->($self) for reverse @$ON_RELEASE;
 }
 
-# release exists to implement behaviors like die-on-fail. In die-on-fail you
-# want to die after a failure, but only after diagnostics have been reported.
-# The ideal time for the die to happen is when the context is released.
-# Unfortunately die does not work in a DESTROY block.
+
+
+
+
 sub release {
     my ($self) = @_;
 
@@ -134,7 +134,7 @@ sub release {
     croak "context thinks it is canon, but it is not"
         unless $CONTEXTS->{$hid} && $CONTEXTS->{$hid} == $self;
 
-    # Remove the key itself to avoid a slow memory leak
+
     $self->{+_IS_CANON} = undef;
     delete $CONTEXTS->{$hid};
 
@@ -146,9 +146,9 @@ sub release {
     }
     $_->($self) for reverse @$ON_RELEASE;
 
-    # Do this last so that nothing else changes them.
-    # If one of the hooks dies then these do not get restored, this is
-    # intentional
+
+
+
     ($!, $@, $?) = @$self{+ERRNO, +EVAL_ERROR, +CHILD_ERROR};
 
     return;
@@ -158,7 +158,7 @@ sub do_in_context {
     my $self = shift;
     my ($sub, @args) = @_;
 
-    # We need to update the pid/tid and error vars.
+
     my $clone = $self->snapshot;
     @$clone{+ERRNO, +EVAL_ERROR, +CHILD_ERROR} = ($!, $@, $?);
     $clone->{+TRACE} = $clone->{+TRACE}->snapshot(pid => $$, tid => get_tid());
@@ -399,15 +399,15 @@ sub failure_diag {
     my $self = shift;
     my ($e) = @_;
 
-    # Figure out the debug info, this is typically the file name and line
-    # number, but can also be a custom message. If no trace object is provided
-    # then we have nothing useful to display.
+
+
+
     my $name  = $e->name;
     my $trace = $e->trace;
     my $debug = $trace ? $trace->debug : "[No trace info available]";
 
-    # Create the initial diagnostics. If the test has a name we put the debug
-    # info on a second line, this behavior is inherited from Test::Builder.
+
+
     my $msg = defined($name)
         ? qq[Failed test '$name'\n$debug.\n]
         : qq[Failed test $debug.\n];

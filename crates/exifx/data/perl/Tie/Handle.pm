@@ -3,8 +3,8 @@ package Tie::Handle;
 use 5.006_001;
 our $VERSION = '4.2';
 
-# Tie::StdHandle used to be inside Tie::Handle.  For backwards compatibility
-# loading Tie::Handle has to make Tie::StdHandle available.
+
+
 use Tie::StdHandle;
 
 
@@ -128,7 +128,7 @@ sub new {
     $pkg->TIEHANDLE(@_);
 }
 
-# "Grandfather" the new, a la Tie::Hash
+
 
 sub TIEHANDLE {
     my $pkg = shift;

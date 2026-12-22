@@ -1,7 +1,7 @@
-#  You may distribute under the terms of either the GNU General Public License
-#  or the Artistic License (the same terms as Perl itself)
-#
-#  (C) Paul Evans, 2010-2020 -- leonerd@leonerd.org.uk
+
+
+
+
 
 package IO::Socket::IP;
 
@@ -9,8 +9,8 @@ use v5;
 use strict;
 use warnings;
 
-# $VERSION needs to be set before  use base 'IO::Socket'
-#  - https://rt.cpan.org/Ticket/Display.html?id=92107
+
+
 BEGIN {
    our $VERSION = '0.41';
 }
@@ -38,11 +38,11 @@ use Errno qw( EINVAL EINPROGRESS EISCONN ENOTCONN ETIMEDOUT EWOULDBLOCK EOPNOTSU
 
 use constant HAVE_MSWIN32 => ( $^O eq "MSWin32" );
 
-# At least one OS (Android) is known not to have getprotobyname()
+
 use constant HAVE_GETPROTOBYNAME => defined eval { getprotobyname( "tcp" ) };
 
 my $IPv6_re = do {
-   # translation of RFC 3986 3.2.2 ABNF to re
+
    my $IPv4address = do {
       my $dec_octet = q<(?:[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])>;
       qq<$dec_octet(?: \\. $dec_octet){3}>;
@@ -143,7 +143,7 @@ sub import
    goto &IO::Socket::import;
 }
 
-# Convenient capability test function
+
 {
    my $can_disable_v6only;
    sub CAN_DISABLE_V6ONLY
@@ -375,8 +375,8 @@ sub new
    return $class->SUPER::new(%arg);
 }
 
-# IO::Socket may call this one; neaten up the arguments from IO::Socket::INET
-# before calling our real _configure method
+
+
 sub configure
 {
    my $self = shift;
@@ -400,7 +400,7 @@ sub configure
 
       if( defined $arg->{$host} ) {
          ( $arg->{$host}, my $s ) = $self->split_addr( $arg->{$host} );
-         # IO::Socket::INET compat - *Host parsed port always takes precedence
+
          $arg->{$service} = $s if defined $s;
       }
    }
@@ -408,7 +408,7 @@ sub configure
    $self->_io_socket_ip__configure( $arg );
 }
 
-# Avoid simply calling it _configure, as some subclasses of IO::Socket::INET on CPAN already take that
+
 sub _io_socket_ip__configure
 {
    my $self = shift;
@@ -451,15 +451,15 @@ sub _io_socket_ip__configure
       $hints{protocol} = $proto;
    }
 
-   # To maintain compatibility with IO::Socket::INET, imply a default of
-   # SOCK_STREAM + IPPROTO_TCP if neither hint is given
+
+
    if( !defined $hints{socktype} and !defined $hints{protocol} ) {
       $hints{socktype} = SOCK_STREAM;
       $hints{protocol} = IPPROTO_TCP;
    }
 
-   # Some OSes (NetBSD) don't seem to like just a protocol hint without a
-   # socktype hint as well. We'll set a couple of common ones
+
+
    if( !defined $hints{socktype} and defined $hints{protocol} ) {
       $hints{socktype} = SOCK_STREAM if $hints{protocol} == IPPROTO_TCP;
       $hints{socktype} = SOCK_DGRAM  if $hints{protocol} == IPPROTO_UDP;
@@ -472,7 +472,7 @@ sub _io_socket_ip__configure
    elsif( defined $arg->{LocalHost} or
           defined $arg->{LocalService} or
           HAVE_MSWIN32 and $arg->{Listen} ) {
-      # Either may be undef
+
       my $host = $arg->{LocalHost};
       my $service = $arg->{LocalService};
 
@@ -541,7 +541,7 @@ sub _io_socket_ip__configure
             croak "Bad Sockopts item - expected 2 or 3 elements";
 
          my ( $level, $optname, $value ) = @$_;
-         # TODO: consider more sanity checking on argument values
+
 
          defined $value or $value = $INT_1;
          push @sockopts_enabled, [ $level, $optname, $value ];
@@ -553,9 +553,9 @@ sub _io_socket_ip__configure
 
    my $v6only = $arg->{V6Only};
 
-   # IO::Socket::INET defines this key. IO::Socket::IP always implements the
-   # behaviour it requests, so we can ignore it, unless the caller is for some
-   # reason asking to disable it.
+
+
+
    if( defined $arg->{MultiHomed} and !$arg->{MultiHomed} ) {
       croak "Cannot disable the MultiHomed parameter";
    }
@@ -585,7 +585,7 @@ sub _io_socket_ip__configure
    }
 
    if( !@infos ) {
-      # If there was a Family hint then create a plain unbound, unconnected socket
+
       if( defined $hints{family} ) {
          @infos = ( {
             family   => $hints{family},
@@ -593,8 +593,8 @@ sub _io_socket_ip__configure
             protocol => $hints{protocol},
          } );
       }
-      # If there wasn't, use getaddrinfo()'s AI_ADDRCONFIG side-effect to guess a
-      # suitable family first.
+
+
       else {
          ( my $err, @infos ) = getaddrinfo( "", "0", \%hints );
          if( $err ) {
@@ -603,15 +603,15 @@ sub _io_socket_ip__configure
             return;
          }
 
-         # We'll take all the @infos anyway, because some OSes (HPUX) are known to
-         # ignore the AI_ADDRCONFIG hint and return AF_INET6 even if they don't
-         # support them
+
+
+
       }
    }
 
-   # In the nonblocking case, caller will be calling ->setup multiple times.
-   # Store configuration in the object for the ->setup method
-   # Yes, these are messy. Sorry, I can't help that...
+
+
+
 
    ${*$self}{io_socket_ip_infos} = \@infos;
 
@@ -624,7 +624,7 @@ sub _io_socket_ip__configure
 
    ${*$self}{io_socket_ip_errors} = [ undef, undef, undef ];
 
-   # ->setup is allowed to return false in nonblocking mode
+
    $self->setup or !$blocking or return undef;
 
    return $self;
@@ -675,11 +675,11 @@ sub setup
             return 0;
          }
 
-         # If connect failed but we have no system error there must be an error
-         # at the application layer, like a bad certificate with
-         # IO::Socket::SSL.
-         # In this case don't continue IP based multi-homing because the problem
-         # cannot be solved at the IP layer.
+
+
+
+
+
          return 0 if ! $!;
 
          ${*$self}{io_socket_ip_errors}[0] = $!;
@@ -689,7 +689,7 @@ sub setup
       return 1;
    }
 
-   # Pick the most appropriate error, stringified
+
    $! = ( grep defined, @{ ${*$self}{io_socket_ip_errors}} )[0];
    $@ = "$!";
    return undef;
@@ -699,17 +699,17 @@ sub connect :method
 {
    my $self = shift;
 
-   # It seems that IO::Socket hides EINPROGRESS errors, making them look like
-   # a success. This is annoying here.
-   # Instead of putting up with its frankly-irritating intentional breakage of
-   # useful APIs I'm just going to end-run around it and call core's connect()
-   # directly
+
+
+
+
+
 
    if( @_ ) {
       my ( $addr ) = @_;
 
-      # Annoyingly IO::Socket's connect() is where the timeout logic is
-      # implemented, so we'll have to reinvent it here
+
+
       my $timeout = ${*$self}{'io_socket_timeout'};
 
       return connect( $self, $addr ) unless defined $timeout;
@@ -719,17 +719,17 @@ sub connect :method
       my $err = defined connect( $self, $addr ) ? 0 : $!+0;
 
       if( !$err ) {
-         # All happy
+
          $self->blocking( $was_blocking );
          return 1;
       }
       elsif( not( $err == EINPROGRESS or $err == EWOULDBLOCK ) ) {
-         # Failed for some other reason
+
          $self->blocking( $was_blocking );
          return undef;
       }
       elsif( !$was_blocking ) {
-         # We shouldn't block anyway
+
          return undef;
       }
 
@@ -740,7 +740,7 @@ sub connect :method
          return undef;
       }
 
-      # Hoist the error by connect()ing a second time
+
       $err = $self->getsockopt( SOL_SOCKET, SO_ERROR );
       $err = 0 if $err == EISCONN; # Some OSes give EISCONN
 
@@ -752,17 +752,17 @@ sub connect :method
 
    return 1 if !${*$self}{io_socket_ip_connect_in_progress};
 
-   # See if a connect attempt has just failed with an error
+
    if( my $errno = $self->getsockopt( SOL_SOCKET, SO_ERROR ) ) {
       delete ${*$self}{io_socket_ip_connect_in_progress};
       ${*$self}{io_socket_ip_errors}[0] = $! = $errno;
       return $self->setup;
    }
 
-   # No error, so either connect is still in progress, or has completed
-   # successfully. We can tell by trying to connect() again; either it will
-   # succeed or we'll get EISCONN (connected successfully), or EALREADY
-   # (still in progress). This even works on MSWin32.
+
+
+
+
    my $addr = ${*$self}{io_socket_ip_infos}[${*$self}{io_socket_ip_idx}]{peeraddr};
 
    if( connect( $self, $addr ) or $! == EISCONN ) {
@@ -955,9 +955,9 @@ sub peerservice  { my $self = shift; scalar +( $self->_get_host_service( $self->
 
 sub peeraddr { my $self = shift; _unpack_sockaddr $self->peername }
 
-# This unbelievably dodgy hack works around the bug that IO::Socket doesn't do
-# it
-#    https://rt.cpan.org/Ticket/Display.html?id=61577
+
+
+
 sub accept
 {
    my $self = shift;
@@ -969,21 +969,21 @@ sub accept
                     : $new;
 }
 
-# This second unbelievably dodgy hack guarantees that $self->fileno doesn't
-# change, which is useful during nonblocking connect
+
+
 sub socket :method
 {
    my $self = shift;
    return $self->SUPER::socket(@_) if not defined $self->fileno;
 
-   # I hate core prototypes sometimes...
+
    socket( my $tmph, $_[0], $_[1], $_[2] ) or return undef;
 
    dup2( $tmph->fileno, $self->fileno ) or die "Unable to dup2 $tmph onto $self - $!";
 }
 
-# Versions of IO::Socket before 1.35 may leave socktype undef if from, say, an
-#   ->fdopen call. In this case we'll apply a fix
+
+
 BEGIN {
    if( eval($IO::Socket::VERSION) < 1.35 ) {
       *socktype = sub {
@@ -1186,8 +1186,8 @@ sub join_addr
    return $host;
 }
 
-# Since IO::Socket->new( Domain => ... ) will delete the Domain parameter
-# before calling ->configure, we need to keep track of which it was
+
+
 
 package # hide from indexer
    IO::Socket::IP::_ForINET;
@@ -1195,7 +1195,7 @@ use base qw( IO::Socket::IP );
 
 sub configure
 {
-   # This is evil
+
    my $self = shift;
    my ( $arg ) = @_;
 
@@ -1209,7 +1209,7 @@ use base qw( IO::Socket::IP );
 
 sub configure
 {
-   # This is evil
+
    my $self = shift;
    my ( $arg ) = @_;
 

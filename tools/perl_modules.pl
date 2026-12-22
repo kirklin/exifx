@@ -109,17 +109,23 @@ sub strip {
     return join("\n", @out) . "\n";
 }
 
-# the code of a file as Perl has understood it, with line numbers (some modules are loaded by B::Deparse from the
-# original directory)
+# the code of a file as Perl has understood it, with line numbers. (Files must be compared at the same place: a module
+# that B::Deparse uses itself is also loaded from the original directory, and appears twice then.)
 sub code_of {
-    my ($file, $original) = @_;
+    my $file = shift;
     local $ENV{PERL_HASH_SEED} = 0;
     open my $fh, '-|', "$^X -MO=Deparse,-l '$file' 2>/dev/null" or die "$!\n";
     local $/;
     my $code = <$fh>;
     close $fh;
-    $code =~ s/\Q$_\E/FILE/g foreach $file, $original;
     return $code;
+}
+
+sub write_file {
+    my ($file, $text) = @_;
+    open my $out, '>', $file or die "$file: $!\n";
+    print $out $text;
+    close $out;
 }
 
 unless (@ARGV) {
@@ -139,12 +145,11 @@ foreach my $module (@modules) {
     close $in;
     my $new = "$target/$name";
     mkpath($new =~ s{/[^/]+$}{}r);
+    write_file($new, $text);
+    my $original = $check && code_of($new);
     foreach my $keep_comments (0, 1) {
-        open my $out, '>', $new or die "$new: $!\n";
-        print $out strip($text, $keep_comments);
-        close $out;
-        last unless $check;
-        last if code_of($file, $file) eq code_of($new, $file);
+        write_file($new, strip($text, $keep_comments));
+        last if !$check or code_of($new) eq $original;
         print "$module: the code ", $keep_comments ? 'is different' : 'needs its comments', "\n";
     }
 }

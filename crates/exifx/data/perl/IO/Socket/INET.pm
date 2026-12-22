@@ -1,8 +1,8 @@
-# IO::Socket::INET.pm
-#
-# Copyright (c) 1997-8 Graham Barr <gbarr@pobox.com>. All rights reserved.
-# This program is free software; you can redistribute it and/or
-# modify it under the same terms as Perl itself.
+
+
+
+
+
 
 package IO::Socket::INET;
 
@@ -210,7 +210,7 @@ sub configure {
 	    last;
 	}
 
- 	# don't try to connect unless we're given a PeerAddr
+
  	last unless exists($arg->{PeerAddr});
  
         $raddr = shift @raddr;
@@ -224,25 +224,25 @@ sub configure {
 	return _error($sock, $EINVAL, "Bad hostname '",$arg->{PeerAddr},"'")
 	    unless defined $raddr;
 
-#        my $timeout = ${*$sock}{'io_socket_timeout'};
-#        my $before = time() if $timeout;
+
+
 
 	undef $@;
         if ($sock->connect(pack_sockaddr_in($rport, $raddr))) {
-#            ${*$sock}{'io_socket_timeout'} = $timeout;
+
             return $sock;
         }
 
 	return _error($sock, $!, $@ || "Timeout")
 	    unless @raddr;
 
-#	if ($timeout) {
-#	    my $new_timeout = $timeout - (time() - $before);
-#	    return _error($sock,
-#                         (exists(&Errno::ETIMEDOUT) ? Errno::ETIMEDOUT() : $EINVAL),
-#                         "Timeout") if $new_timeout <= 0;
-#	    ${*$sock}{'io_socket_timeout'} = $new_timeout;
-#        }
+
+
+
+
+
+
+
 
     }
 

@@ -3,7 +3,7 @@ package Exporter::Heavy;
 use strict;
 no strict 'refs';
 
-# On one line so MakeMaker will see it.
+
 our $VERSION = '5.76';
 
 
@@ -20,10 +20,10 @@ our $VERSION = '5.76';
 
 
 
-#
-# We go to a lot of trouble not to 'require Carp' at file scope,
-#  because Carp requires Exporter, and something has to give.
-#
+
+
+
+
 
 sub _rebuild_cache {
     my ($pkg, $exports, $cache) = @_;
@@ -38,12 +38,12 @@ sub _rebuild_cache {
 
 sub heavy_export {
 
-    # Save the old __WARN__ handler in case it was defined
+
     my $oldwarn = $SIG{__WARN__};
 
-    # First make import warnings look like they're coming from the "use".
+
     local $SIG{__WARN__} = sub {
-	# restore it back so proper stacking occurs
+
 	local $SIG{__WARN__} = $oldwarn;
 	my $text = shift;
 	if ($text =~ s/ at \S*Exporter\S*.pm line \d+.*\n//) {
@@ -78,7 +78,7 @@ sub heavy_export {
 	    my $tagdata;
 	    my %imports;
 	    my($remove, $spec, @names, @allexports);
-	    # negated first item implies starting with default set:
+
 	    unshift @imports, ':DEFAULT' if $imports[0] =~ m/^!/;
 	    foreach $spec (@imports){
 		$remove = $spec =~ s/^!//;
@@ -123,21 +123,21 @@ sub heavy_export {
 	    if (!$export_cache->{$sym}) {
 		if ($sym =~ m/^\d/) {
 		    $pkg->VERSION($sym); # inherit from UNIVERSAL
-		    # If the version number was the only thing specified
-		    # then we should act as if nothing was specified:
+
+
 		    if (@imports == 1) {
 			@imports = @$exports;
 			last;
 		    }
-		    # We need a way to emulate 'use Foo ()' but still
-		    # allow an easy version check: "use Foo 1.23, ''";
+
+
 		    if (@imports == 2 and !$imports[1]) {
 			@imports = ();
 			last;
 		    }
 		} elsif ($sym !~ s/^&// || !$export_cache->{$sym}) {
-		    # Last chance - see if they've updated EXPORT_OK since we
-		    # cached it.
+
+
 
 		    unless ($cache_is_current) {
 			%$export_cache = ();
@@ -146,7 +146,7 @@ sub heavy_export {
 		    }
 
 		    if (!$export_cache->{$sym}) {
-			# accumulate the non-exports
+
 			push @carp,
 			  qq["$sym" is not exported by the $pkg module];
 			$oops++;
@@ -168,9 +168,9 @@ sub heavy_export {
 
     if (@$fail) {
 	if (!%$fail_cache) {
-	    # Build cache of symbols. Optimise the lookup by adding
-	    # barewords twice... both with and without a leading &.
-	    # (Technique could be applied to $export_cache at cost of memory)
+
+
+
 	    my @expanded = map { /^\w/ ? ($_, '&'.$_) : $_ } @$fail;
 	    warn "${pkg}::EXPORT_FAIL cached: @expanded" if $Exporter::Verbose;
 	    @{$fail_cache}{@expanded} = (1) x @expanded;
@@ -195,7 +195,7 @@ sub heavy_export {
 		join(", ",sort @imports) if $Exporter::Verbose;
 
     foreach $sym (@imports) {
-	# shortcut for the common case of no type character
+
 	(*{"${callpkg}::$sym"} = \&{"${pkg}::$sym"}, next)
 	    unless $sym =~ s/^(\W)//;
 	$type = $1;
@@ -219,7 +219,7 @@ sub heavy_export_to_level
       $pkg->export($callpkg, @_);
 }
 
-# Utility functions
+
 
 sub _push_tags {
     my($pkg, $var, $syms) = @_;
@@ -230,7 +230,7 @@ sub _push_tags {
                                  : scalar(push(@nontag,$_),$_) }
 		(@$syms) ? @$syms : keys %$export_tags);
     if (@nontag and $^W) {
-	# This may change to a die one day
+
 	require Carp;
 	Carp::carp(join(", ", @nontag)." are not tags of $pkg");
     }

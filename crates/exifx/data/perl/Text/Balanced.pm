@@ -1,15 +1,15 @@
-# Copyright (C) 1997-2001 Damian Conway.  All rights reserved.
-# Copyright (C) 2009 Adam Kennedy.
-# Copyright (C) 2015 Steve Hay.  All rights reserved.
 
-# This module is free software; you can redistribute it and/or modify it under
-# the same terms as Perl itself, i.e. under the terms of either the GNU General
-# Public License or the Artistic License, as specified in the F<LICENCE> file.
+
+
+
+
+
+
 
 package Text::Balanced;
 
-# EXTRACT VARIOUSLY DELIMITED TEXT SEQUENCES FROM STRINGS.
-# FOR FULL DOCUMENTATION SEE Balanced.pod
+
+
 
 use 5.008001;
 use strict;
@@ -37,16 +37,16 @@ BEGIN {
 
 Exporter::export_ok_tags('ALL');
 
-## no critic (Subroutines::ProhibitSubroutinePrototypes)
 
-# PROTOTYPES
+
+
 
 sub _match_bracketed($$$$$$);
 sub _match_variable($$);
 sub _match_codeblock($$$$$$$);
 sub _match_quotelike($$$$);
 
-# HANDLE RETURN VALUES IN VARIOUS CONTEXTS
+
 
 sub _failmsg {
     my ($message, $pos) = @_;
@@ -81,7 +81,7 @@ sub _succeed {
             $res[1] = "$extra$res[1]";
             eval { substr($$textref,$remainderpos,0) = $extra;
                    substr($$textref,$extrapos,$extralen,"\n")} ;
-                    #REARRANGE HERE DOC AND FILLET IF POSSIBLE
+
             pos($$textref) = $remainderpos-$extralen+1; # RESET \G
         } else {
             pos($$textref) = $remainderpos;             # RESET \G
@@ -98,7 +98,7 @@ sub _succeed {
     }
 }
 
-# BUILD A PATTERN MATCHING A SIMPLE DELIMITED STRING
+
 
 sub gen_delimited_pat($;$)  # ($delimiters;$escapes)
 {
@@ -127,7 +127,7 @@ sub gen_delimited_pat($;$)  # ($delimiters;$escapes)
 
 *delimited_pat = \&gen_delimited_pat;
 
-# THE EXTRACTION FUNCTIONS
+
 
 sub extract_delimited (;$$$$)
 {
@@ -344,7 +344,7 @@ sub _match_tagged       # ($$$$$$$)
     }
     else
     {
-        ## no critic (BuiltinFunctions::ProhibitStringyEval)
+
         $rdelspec = eval "qq{$rdel}" || do {
             my $del;
             for (qw,~ ! ^ & * ) _ + - = } ] : " ; ' > . ? / | ',)
@@ -445,9 +445,9 @@ sub extract_variable (;$$)
 
 sub _match_variable($$)
 {
-#  $#
-#  $^
-#  $$
+
+
+
     my ($textref, $pre) = @_;
     my $startpos = pos($$textref) = pos($$textref)||0;
     unless ($$textref =~ m/\G($pre)/gc)
@@ -589,7 +589,7 @@ sub _match_codeblock($$$$$$$)
         }
 
 
-        # NEED TO COVER MANY MORE CASES HERE!!!
+
         if ($$textref =~ m#\G\s*(?!$ldel_inner)
                                 ( [-+*x/%^&|.]=?
                                 | [!=]~
@@ -882,7 +882,7 @@ sub extract_multiple (;$$$$)    # ($text, $functions_ref, $max_fields, $ignoreun
     my ($lastpos, $firstpos);
     my @fields = ();
 
-    #for ($$textref)
+
     {
         my @func = defined $_[1] ? @{$_[1]} : @{$def_func};
         my $max  = defined $_[2] && $_[2]>0 ? $_[2] : 1_000_000_000;
