@@ -2,37 +2,33 @@
 //! Storing the value of an XMP property.
 
 use super::*;
-use crate::engine::tag::SubDir;
 
 /// A property that was found, and what is known about its tag so far.
 struct Property<'a> {
     /// Names of the elements that contain the value.
-    props: &'a [PStr],
+    props: &'a [Str],
     /// `xml:lang` attribute.
-    lang: Option<PStr>,
+    lang: Option<Str>,
     /// The value isn't there, but the attributes say that this is a structure.
     is_empty_struct: bool,
     /// Tag table for the namespace.
     table: Table,
     /// ID of the tag in this table.
-    id: PStr,
+    id: Str,
     /// Tag ID without namespace.
-    tag: PStr,
+    tag: Str,
     /// Namespace, as it is used in group names.
-    ns: PStr,
+    ns: Str,
     /// Standard prefix of the namespace, for tables that contain several of them.
-    xmp_ns: Option<PStr>,
+    xmp_ns: Option<Str>,
     /// Properties of structures with their list indices (only if the Struct option is set).
-    struct_props: Vec<Vec<PStr>>,
+    struct_props: Vec<Vec<Str>>,
     /// Names of the properties that contribute to the tag ID if a new tag was added.
-    added: Option<Vec<PStr>>,
+    added: Option<Vec<Str>>,
 }
 
-/// `FoundXMP($et, $tagTablePtr, $props, $val, $attrs)`: store the value of a property. The last
-/// element of `props` is the property itself. Returns 1 if this is a valid tag.
-///
-/// @perl Image::ExifTool::XMP::FoundXMP
-pub fn found_xmp(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, attrs: Option<&Attrs>) -> i64 {
+/// Store the value of a property. The last element of `props` is the property itself. Returns 1 if this is a valid tag.
+pub fn found_xmp(et: &mut ExifTool, table: Table, props: &[Str], val: &Str, attrs: Option<&Attrs>) -> i64 {
     let mut struct_props = Vec::new();
     let is_struct = et.options.struct_.truthy();
     let (tag, ns) = get_xmp_tag_id(props, is_struct.then_some(&mut struct_props), None);
@@ -46,7 +42,7 @@ pub fn found_xmp(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, at
         lang: attr("xml:lang").cloned(),
         is_empty_struct: val.is_empty() && attr("rdf:parseType").is_some_and(|t| *t == "Resource"),
         table,
-        id: PStr::EMPTY,
+        id: Str::EMPTY,
         tag,
         ns: std_ns(&ns),
         xmp_ns: None,
@@ -69,10 +65,10 @@ pub fn found_xmp(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, at
         }
     }
     let val = match decode_value(val, attrs) {
-        Sv::Str(s) => {
+        Value::Str(s) => {
             // un-escape XML character entities, and decode from UTF8
             let s = unescape_cdata(&s);
-            Sv::Str(et.decode(&s, "UTF8"))
+            Value::Str(et.decode(&s, "UTF8"))
         }
         binary => binary,
     };
@@ -81,21 +77,21 @@ pub fn found_xmp(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, at
 
 /// Decode a value if necessary (et:encoding was used before exiftool 7.71). Binary data is
 /// returned as a reference.
-fn decode_value(val: &PStr, attrs: Option<&Attrs>) -> Sv {
+fn decode_value(val: &Str, attrs: Option<&Attrs>) -> Value {
     let attr = |name: &str| attrs.and_then(|a| a.get(name.as_bytes())).filter(|v| v.truthy());
     let enc = attr("rdf:datatype").or_else(|| attr("et:encoding"));
     if enc.is_none_or(|e| find(e, 0, b"base64").is_none()) {
-        return Sv::Str(val.clone());
+        return Value::Str(val.clone());
     }
     let data = decode_base64(val);
     // (the pattern in ExifTool contains "\0x0c" by mistake, so these characters
     // are taken as binary, too)
     let is_binary = |b: &u8| matches!(b, 0..=8 | 0x0b | 0x0e..=0x1f | b'x' | b'0' | b'c');
-    if data.len() > 100 || data.iter().any(is_binary) { Sv::bin(data) } else { Sv::Str(data) }
+    if data.len() > 100 || data.iter().any(is_binary) { Value::bin(data) } else { Value::Str(data) }
 }
 
 /// Un-escape XML character references, except in CDATA sections.
-fn unescape_cdata(val: &PStr) -> PStr {
+fn unescape_cdata(val: &Str) -> Str {
     const START: &[u8] = b"<![CDATA[";
     const END: &[u8] = b"]]>";
     let mut out = Vec::new();
@@ -118,12 +114,12 @@ impl Property<'_> {
     /// groups are "XML" and "XML-ns" instead of the ones of the table.
     fn find_table(&mut self, et: &mut ExifTool) -> bool {
         let has_ns = self.ns.truthy();
-        let mut name = None;
+        let mut table = None;
         // (the groups of the table are found, too, if a namespace has this name)
         let info = self.table.entry(&self.ns);
         if info.is_some() || self.ns == "GROUPS" {
-            name = info.and_then(|i| i.single()?.sub_dir()?.tag_table.clone());
-            if name.is_none() {
+            table = info.and_then(|i| i.single()?.sub_dir()?.table());
+            if table.is_none() {
                 warn([b"Missing TagTable for ", &self.tag[..], b"!\n"].concat());
             }
         } else if self.props.first().is_some_and(|p| *p == "svg:svg") {
@@ -133,10 +129,10 @@ impl Property<'_> {
                     self.tag = "metadataId".into();
                 }
                 // use SVG namespace in SVG files if nothing better to use
-                name = Some("Image::ExifTool::XMP::SVG".into());
+                table = Some(table::table("XMP::SVG"));
             } else if !self.props.iter().any(|p| p.starts_with(b"rdf:")) {
                 // only other SVG information if not inside RDF (call it XMP if in RDF)
-                name = Some("Image::ExifTool::XMP::otherSVG".into());
+                table = Some(table::table("XMP::otherSVG"));
             }
         }
         let group0 = self.table.group(0);
@@ -144,17 +140,14 @@ impl Property<'_> {
             self.id = self.tag.clone();
             return false;
         }
-        if group0 == "XML" && name.is_none() {
+        if group0 == "XML" && table.is_none() {
             // this is an XML table (no namespace lookup)
             self.id = [&self.ns[..], b":", &self.tag].concat().into();
             return false;
         }
         // look up this tag in the appropriate table
-        let name = name.unwrap_or_else(|| "Image::ExifTool::XMP::other".into());
-        if let Some(t) = get_tag_table(&name) {
-            self.table = t;
-        }
-        if self.table.flag("NAMESPACE") {
+        self.table = table.unwrap_or_else(|| table::table("XMP::other"));
+        if self.table.namespace().is_some() {
             self.id = self.tag.clone();
         } else {
             let ns = match xmp_ns(&self.ns) {
@@ -174,7 +167,7 @@ impl Property<'_> {
 
     /// Check the prefix of an unknown namespace, and change it if it can't be used for the
     /// name of a group. Returns the original prefix.
-    fn validate_prefix(&mut self, et: &mut ExifTool) -> PStr {
+    fn validate_prefix(&mut self, et: &mut ExifTool) -> Str {
         let prefix = self.ns.clone();
         let is_start = |b: &u8| b.is_ascii_alphabetic() || *b == b'_' || *b >= 0x80;
         let is_valid = |b: &u8| is_start(b) || b.is_ascii_digit() || matches!(b, b'-' | b'.');
@@ -201,7 +194,7 @@ impl Property<'_> {
         let mut tag_list = Vec::new();
         let mut ns_list = Vec::new();
         get_xmp_tag_id(self.props, Some(&mut tag_list), Some(&mut ns_list));
-        let names: Vec<PStr> = tag_list.iter().filter_map(|l| l.first().cloned()).collect();
+        let names: Vec<Str> = tag_list.iter().filter_map(|l| l.first().cloned()).collect();
         // build tag ID strings for each level in the property path
         // (each one is the start of the next)
         let mut path = Vec::new();
@@ -216,11 +209,11 @@ impl Property<'_> {
             }
             ranges.push(start..path.len());
         }
-        let path = PStr::from(path);
-        let ids: Vec<PStr> = ranges.into_iter().map(|r| path.slice(r)).collect();
+        let path = Str::from(path);
+        let ids: Vec<Str> = ranges.into_iter().map(|r| path.slice(r)).collect();
         // generate flattened tags for top-level structure if necessary
         let mut info = found;
-        let top = ids.iter().find(|id| self.table.info(*id).is_some_and(|t| t.flag("Struct")));
+        let top = ids.iter().find(|id| self.table.info(*id).is_some_and(|t| t.is_struct()));
         if let Some(top) = top {
             if add_flattened_tags(self.table, Some(&top.into()), false, false) != 0 {
                 // all done if we generated the tag we are looking for
@@ -230,7 +223,7 @@ impl Property<'_> {
                 }
             }
         }
-        let mut name: PStr = self.tag.ucfirst();
+        let mut name: Str = self.tag.ucfirst();
         // search for the innermost containing structure
         // (in case tag is an unknown field in a known structure)
         // (only necessary if we found a structure above)
@@ -259,7 +252,7 @@ impl Property<'_> {
         if let [_, .., list, item] = self.props {
             let kind = list.strip_prefix(b"rdf:").filter(|l| matches!(*l, b"Bag" | b"Seq" | b"Alt"));
             if let (Some(kind), Some(_)) = (kind, list_index(item, b"rdf:li")) {
-                if kind == b"Alt" && self.lang.as_ref().is_some_and(PStr::truthy) {
+                if kind == b"Alt" && self.lang.as_ref().is_some_and(Str::truthy) {
                     info.set_writable("lang-alt");
                 } else {
                     info.set_list(kind);
@@ -275,7 +268,7 @@ impl Property<'_> {
             self.added = Some(names);
         }
         // if this is an empty structure, we must add a Struct field
-        if self.is_empty_struct && !info.flag("Struct") {
+        if self.is_empty_struct && !info.is_struct() {
             info.set_struct_table(Some(unknown_struct()));
         }
         info.set_hidden(2); // (don't show in -list outputs)
@@ -289,13 +282,13 @@ impl Property<'_> {
     fn find_structure(
         &mut self,
         et: &mut ExifTool,
-        names: &[PStr],
-        ids: &[PStr],
-        ns_list: &[PStr],
-        name: &mut PStr,
+        names: &[Str],
+        ids: &[Str],
+        ns_list: &[Str],
+        name: &mut Str,
         info: &mut Option<TagRef>,
     ) {
-        let mut field: PStr = PStr::EMPTY; // relative tag ID
+        let mut field: Str = Str::EMPTY; // relative tag ID
         for i in (0..ids.len().saturating_sub(1)).rev() {
             field = [&names[i + 1][..], &field.ucfirst()].concat().into();
             let Some(parent) = self.table.info(&ids[i]) else { continue };
@@ -303,7 +296,7 @@ impl Property<'_> {
             let flat = parent.str("FlatName").unwrap_or_else(|| parent.name());
             *name = [&flat[..], &field.ucfirst()].concat().into();
             // don't continue if structure is known but field is not
-            if fields.flag("NAMESPACE") || !fields.exists("NAMESPACE") {
+            if !matches!(fields.def().namespace, Namespace::Undefined) {
                 return;
             }
             // this is a variable-namespace structure, so we must:
@@ -317,7 +310,7 @@ impl Property<'_> {
             if xns == self.table.namespace().unwrap_or_default() {
                 return;
             }
-            let prefixed = |s: &PStr| PStr::from([&xns[..], b":", s].concat());
+            let prefixed = |s: &Str| Str::from([&xns[..], b":", s].concat());
             self.id = prefixed(&self.tag); // add namespace to avoid collisions
             // change structure properties to add the standard XMP namespace
             // prefix for this field (needed for variable-namespace fields)
@@ -338,7 +331,7 @@ impl Property<'_> {
             t.delete("Description"); // Description will be different
             // can't copy group hash because group 1 will be different and
             // we need to check this when writing tag to a specific group
-            t.delete("Groups");
+            t.remove_groups();
             if let Some(g) = source.groups() {
                 t.set_groups(Rc::new(Groups::new(None, None, g.get(2))));
             }
@@ -348,7 +341,7 @@ impl Property<'_> {
     }
 
     /// Convert the value to a more sensible format and store it.
-    fn store(&mut self, et: &mut ExifTool, info: &TagRef, val: Sv, is_xml_groups: bool) -> i64 {
+    fn store(&mut self, et: &mut ExifTool, info: &TagRef, val: Value, is_xml_groups: bool) -> i64 {
         // convert rational and date values
         let format = info.writable().filter(|f| f.truthy());
         let auto = info.flag("IsDefault") && et.options.xmp_auto_conv.truthy();
@@ -357,7 +350,7 @@ impl Property<'_> {
         let mut rational = None;
         let is_format = |f: &str| format.as_ref().is_some_and(|x| *x == f);
         let has_format = format.is_some() || auto;
-        if let (Sv::Str(s), true) = (&raw, has_format) {
+        if let (Value::Str(s), true) = (&raw, has_format) {
             let number = if auto || is_format("rational") { convert_rational(s) } else { None };
             if let Some(n) = number {
                 val = n;
@@ -370,22 +363,22 @@ impl Property<'_> {
                         Some(g) => g.set(2, "Time"),
                         None => info.set_groups(crate::groups!(2 => "Time")),
                     }
-                    info.set_print_conv(Some(Conv::expr("$self->ConvertDateTime($val)")));
+                    info.set_print_conv(Some(Conv::Func(|v, cx| cx.date_time(v))));
                 }
             }
         }
         if has_format {
             // (this includes the references to binary values)
             if is_format("boolean") && et.xmp().validate.is_some() {
-                self.validate_boolean(et, info, &val.to_pstr());
+                self.validate_boolean(et, info, &val.to_str());
             }
             // protect against large binary data in unknown tags
-            if auto && val.to_pstr().len() > 65536 {
+            if auto && val.to_str().len() > 65536 {
                 info.set_binary(1);
             }
         }
         if et.options.verbose.truthy() {
-            let path = TagId::from(PStr::from(self.props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/')));
+            let path = TagId::from(Str::from(self.props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/')));
             let shown = if raw.truthy() { raw } else { val.clone() };
             et.verbose_info(Some(&path), Some(info), &Parms::value(shown));
         }
@@ -399,7 +392,7 @@ impl Property<'_> {
         1
     }
 
-    fn validate_boolean(&self, et: &mut ExifTool, info: &TagRef, val: &PStr) {
+    fn validate_boolean(&self, et: &mut ExifTool, info: &TagRef, val: &Str) {
         // (the anchors apply to one of the two words only)
         let is_one = |a: &str, b: &str| {
             let val = val.strip_suffix(b"\n").unwrap_or(val);
@@ -418,7 +411,7 @@ impl Property<'_> {
 
     /// Save what belongs to this value but not to the definition of the tag, and tell about a
     /// new tag.
-    fn set_extra(&mut self, et: &mut ExifTool, key: &PStr, info: &TagRef, rational: Option<PStr>, is_xml: bool) {
+    fn set_extra(&mut self, et: &mut ExifTool, key: &Str, info: &TagRef, rational: Option<Str>, is_xml: bool) {
         // save original components of rational numbers (used when copying)
         if rational.is_some() {
             et.tag_extra.entry(key.clone()).or_default().rational = rational;
@@ -450,7 +443,7 @@ impl Property<'_> {
         }
     }
 
-    fn process_sub_dir(&self, et: &mut ExifTool, key: &PStr, info: &TagRef, sub: &SubDir) {
+    fn process_sub_dir(&self, et: &mut ExifTool, key: &Str, info: &TagRef, sub: &SubDir) {
         let mut data = et.raw_value(key).data();
         // decode if necessary (eg. Nikon XMP-ast:XMLPackets)
         if info.str("Encoding").is_some_and(|e| e == "Base64") {
@@ -458,26 +451,27 @@ impl Property<'_> {
         }
         // process subdirectory information
         let mut dir = DirInfo::from_data(data);
-        dir.dir_name = Some(sub.dir_name.clone().filter(|n| n.truthy()).unwrap_or_else(|| info.name()));
+        dir.dir_name = Some(sub.dir_name().unwrap_or_else(|| info.name()));
         dir.tag_info = Some(info.clone());
-        dir.set("IgnoreProp", sub.get("IgnoreProp")); // (allow XML to ignore specified properties)
+        // (allow XML to ignore specified properties)
+        dir.set("IgnoreProp", sub.more("IgnoreProp").map_or(Value::Undef, |list| list.to_value()));
         dir.set("IsExtended", 1); // (hack to avoid Duplicate warning for embedded XMP)
         dir.set("NoStruct", 1); // (don't try to build structures since this isn't true XMP)
         dir.set("NoBlockSave", 1); // (don't save as a block because we already did this)
         let old_order = byte_order();
-        if let Some(o) = sub.byte_order.as_ref().filter(|o| o.truthy()) {
-            set_byte_order(o);
+        if !sub.byte_order.is_empty() {
+            set_byte_order(sub.byte_order.as_bytes());
         }
         let old_ns = std::mem::take(&mut et.xmp().defined_ns);
-        let table = sub.tag_table.as_ref().and_then(get_tag_table).unwrap_or(self.table);
-        et.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
+        let table = sub.table().unwrap_or(self.table);
+        et.process_directory_with(&mut dir, table, sub.process);
         set_order(old_order);
         et.xmp().defined_ns = old_ns;
     }
 }
 
 /// Definition of the top-level tag that corresponds to the field at `i + 1` of a structure.
-fn top_level_tag(et: &mut ExifTool, table: Table, names: &[PStr], i: usize, field: &PStr) -> Option<TagRef> {
+fn top_level_tag(et: &mut ExifTool, table: Table, names: &[Str], i: usize, field: &Str) -> Option<TagRef> {
     let tag = et.get_tag_info(table, field);
     if tag.as_ref().is_some_and(|t| t.flat().is_none_or(|f| f == 0)) {
         return tag;
@@ -486,10 +480,10 @@ fn top_level_tag(et: &mut ExifTool, table: Table, names: &[PStr], i: usize, fiel
     // (but don't bother to recursively apply full logic to
     //  allow nested variable-namespace structures until someone
     //  actually wants to do such a silly thing)
-    let mut id = PStr::EMPTY;
+    let mut id = Str::EMPTY;
     for name in &names[i + 1..] {
         id = [&name[..], &id.ucfirst()].concat().into();
-        if table.info(&id).is_some_and(|t| t.flag("Struct")) {
+        if table.info(&id).is_some_and(|t| t.is_struct()) {
             let added = add_flattened_tags(table, Some(&id.into()), false, false);
             return if added != 0 { table.info(field) } else { tag };
         }
@@ -497,14 +491,13 @@ fn top_level_tag(et: &mut ExifTool, table: Table, names: &[PStr], i: usize, fiel
     tag
 }
 
-/// `{ STRUCT_NAME => 'XMP Unknown' }`: a structure without known fields.
+/// A structure without known fields.
 pub fn unknown_struct() -> Table {
     Table::empty_struct("XMP Unknown")
 }
 
-/// Family 0 and 1 groups from a namespace URI in an RDF/XML file that was written by ExifTool:
-/// `m{^http://ns.exiftool.(?:ca|org)/(.*?)/(.*?)/}`
-fn exiftool_groups(uri: &[u8]) -> Option<(PStr, PStr)> {
+/// Family 0 and 1 groups from a namespace URI in an RDF/XML file that was written by ExifTool.
+fn exiftool_groups(uri: &[u8]) -> Option<(Str, Str)> {
     let rest = strip_pattern(uri, b"http://ns.exiftool.")?;
     let rest = rest.strip_prefix(b"ca/").or_else(|| rest.strip_prefix(b"org/"))?;
     let mut parts = rest.splitn(3, |&b| b == b'/');

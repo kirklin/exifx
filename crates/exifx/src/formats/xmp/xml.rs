@@ -2,7 +2,8 @@
 //! Escaping of text in XML, and base64.
 
 use crate::engine::charset;
-use crate::perl::{utf8, PStr};
+use crate::unicode::utf8;
+use crate::value::Str;
 
 /// Finds the number of a character by the name used in a character reference.
 pub type EntityLookup<'a> = &'a dyn Fn(&[u8]) -> Option<u32>;
@@ -31,17 +32,15 @@ fn char_num(name: &[u8]) -> Option<u32> {
     })
 }
 
-/// `EscapeXML($str)`: escape the characters that have a special meaning in XML.
-///
-/// @perl Image::ExifTool::XMP::EscapeXML
-pub fn escape_xml(s: &PStr) -> PStr {
+/// `EscapeXML`: escape the characters that have a special meaning in XML.
+pub fn escape_xml(s: &Str) -> Str {
     let Some(first) = s.iter().position(|&b| char_name(b).is_some()) else { return s.clone() };
     let mut out = Vec::with_capacity(s.len() + 16);
     out.extend_from_slice(&s[..first]);
     for &b in &s[first..] {
         push_escaped(&mut out, b);
     }
-    PStr::from(out).with_utf8(s.is_utf8())
+    Str::from(out).with_utf8(s.is_utf8())
 }
 
 fn push_escaped(out: &mut Vec<u8>, b: u8) {
@@ -55,16 +54,14 @@ fn push_escaped(out: &mut Vec<u8>, b: u8) {
     }
 }
 
-/// `UnescapeXML($str)`: replace character references by UTF-8 characters.
-pub fn unescape_xml(s: &PStr) -> PStr {
+/// `UnescapeXML`: replace character references by UTF-8 characters.
+pub fn unescape_xml(s: &Str) -> Str {
     unescape_with(s, &char_num, None)
 }
 
-/// `UnescapeXML($str, \%conv, $enc)`: replace character references, with other names for
+/// `UnescapeXML`: replace character references, with other names for
 /// characters and for another character set.
-///
-/// @perl Image::ExifTool::XMP::UnescapeXML
-pub fn unescape_with(s: &PStr, conv: EntityLookup<'_>, enc: Option<&str>) -> PStr {
+pub fn unescape_with(s: &Str, conv: EntityLookup<'_>, enc: Option<&str>) -> Str {
     let Some(mut amp) = s.iter().position(|&b| b == b'&') else { return s.clone() };
     let mut out = Vec::with_capacity(s.len());
     let mut done = 0;
@@ -90,10 +87,8 @@ pub fn unescape_with(s: &PStr, conv: EntityLookup<'_>, enc: Option<&str>) -> PSt
     out.into()
 }
 
-/// `UnescapeChar($ch, \%conv, $enc)`: add the character for a character reference without its
+/// `UnescapeChar`: add the character for a character reference without its
 /// '&' and ';' ("quot", "#34", "#x22"), or the reference itself if it isn't valid.
-///
-/// @perl Image::ExifTool::XMP::UnescapeChar
 fn push_char(out: &mut Vec<u8>, ch: &[u8], conv: EntityLookup<'_>, enc: Option<&str>) {
     let number = |digits: &[u8], radix: u32| {
         digits.iter().try_fold(0u64, |n, &b| {
@@ -103,7 +98,7 @@ fn push_char(out: &mut Vec<u8>, ch: &[u8], conv: EntityLookup<'_>, enc: Option<&
     let val = conv(ch).map(u64::from).or_else(|| match ch {
         [b'#', b'x', hex @ ..] if !hex.is_empty() => number(hex, 16).inspect(|_| {
             if hex.len() > 8 {
-                crate::perl::num::hex(hex); // (for the warnings about large numbers)
+                crate::value::num::hex(hex); // (for the warnings about large numbers)
             }
         }),
         [b'#', dec @ ..] if !dec.is_empty() => number(dec, 10),
@@ -126,11 +121,9 @@ fn push_char(out: &mut Vec<u8>, ch: &[u8], conv: EntityLookup<'_>, enc: Option<&
     }
 }
 
-/// `FullEscapeXML($str)`: escape a string so that it is valid XML and UTF-8 whatever it
+/// `FullEscapeXML`: escape a string so that it is valid XML and UTF-8 whatever it
 /// contains.
-///
-/// @perl Image::ExifTool::XMP::FullEscapeXML
-pub fn full_escape_xml(s: &PStr) -> PStr {
+pub fn full_escape_xml(s: &Str) -> Str {
     let mut out = Vec::with_capacity(s.len());
     for &b in s.iter() {
         match b {
@@ -153,10 +146,8 @@ pub fn full_escape_xml(s: &PStr) -> PStr {
     out.into()
 }
 
-/// `FullUnescapeXML($str)`: the reverse of [`full_escape_xml`].
-///
-/// @perl Image::ExifTool::XMP::FullUnescapeXML
-pub fn full_unescape_xml(s: &PStr) -> PStr {
+/// `FullUnescapeXML`: the reverse of [`full_escape_xml`].
+pub fn full_unescape_xml(s: &Str) -> Str {
     // unescape C escape sequences first
     let digit = |i: usize| match s.get(i) {
         Some(b @ (b'0'..=b'9' | b'a'..=b'f')) => (*b as char).to_digit(16).map(|d| d as u8),
@@ -180,9 +171,7 @@ pub fn full_unescape_xml(s: &PStr) -> PStr {
 
 /// `${DecodeBase64($str)}`: decode base64 text up to the first character that isn't allowed.
 /// White space and padding are ignored wherever they are.
-///
-/// @perl Image::ExifTool::XMP::DecodeBase64
-pub fn decode_base64(s: &[u8]) -> PStr {
+pub fn decode_base64(s: &[u8]) -> Str {
     let mut out = Vec::with_capacity(s.len() / 4 * 3 + 3);
     let mut acc = 0u32;
     let mut bits = 0;
@@ -215,11 +204,9 @@ pub fn decode_base64(s: &[u8]) -> PStr {
     out.into()
 }
 
-/// `EncodeBase64($data, $noNewLines)`: encode data in base64, in lines of 60 characters
+/// `EncodeBase64`: encode data in base64, in lines of 60 characters
 /// (unless `one_line` is set).
-///
-/// @perl Image::ExifTool::XMP::EncodeBase64
-pub fn encode_base64(data: &[u8], one_line: bool) -> PStr {
+pub fn encode_base64(data: &[u8], one_line: bool) -> Str {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4 + data.len() / 45 + 1);
     for line in data.chunks(45) {
@@ -248,7 +235,7 @@ mod tests {
         assert_eq!(escape_xml(&"plain".into()), "plain");
         assert_eq!(full_escape_xml(&"a\\b<\u{e9}>".into()), "a&#92;b&lt;\u{e9}&gt;");
         assert_eq!(full_escape_xml(&"a\n\u{e9}\x7f".into()), "a\\x0a\\xc3\\xa9\\x7f");
-        assert_eq!(full_escape_xml(&PStr::from_static(b"\xe9\\")), "\\xe9&#92;");
+        assert_eq!(full_escape_xml(&Str::from_static(b"\xe9\\")), "\\xe9&#92;");
         assert_eq!(full_unescape_xml(&"a\\x0a\\xc3\\xa9&#92;\\xZ&lt;".into()), "a\n\u{e9}\\\\xZ<");
     }
 

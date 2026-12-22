@@ -5,13 +5,21 @@
 //! kept in a list, so that thousands of nested elements in a damaged file don't use up the stack.
 
 use super::*;
-use crate::perl;
 use crate::write::xmp::capture_xmp;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-/// Name of the function that calls itself in ExifTool.
-const FUNCTION: &str = "Image::ExifTool::XMP::ParseXMPElement";
+/// Attributes with a special meaning. Some of them are stored as tags: the table, the ID and the name are given for these.
+static SPECIAL_ATTRS: [(&str, Option<(&str, &str, &str)>); 8] = [
+    ("et:toolkit", None),
+    ("lastUpdate", Some(("XMP::XML", "lastUpdate", "LastUpdate"))), // (in XML from Sony ILCE-7S MP4)
+    ("rdf:about", Some(("XMP::rdf", "about", "About"))),
+    ("rdf:nodeID", None),
+    ("rdf:parseType", None),
+    ("rdf:xmlns", None), // (this is presumably the default namespace, which is currently ignored)
+    ("x:xaptk", Some(("XMP::x", "xmptk", "XMPToolkit"))),
+    ("x:xmptk", Some(("XMP::x", "xmptk", "XMPToolkit"))),
+];
 
 /// The contents of an element (or all of the XML) while they are being parsed.
 struct Level {
@@ -28,33 +36,32 @@ struct Level {
     /// The translation in the containing scope, if it was changed here.
     save_ns: Option<Rc<RefCell<NameMap>>>,
     /// Node ID of the element that contains this level.
-    node_id: Option<PStr>,
+    node_id: Option<Str>,
     /// Number of elements found.
     count: i64,
     /// Number of list items found.
     items: usize,
     /// Namespaces defined and used in this scope (only if the Validate option is set).
     is_validating: bool,
-    defined_ns: BTreeSet<PStr>,
-    used_ns: BTreeSet<PStr>,
-    error: Option<PStr>,
+    defined_ns: BTreeSet<Str>,
+    used_ns: BTreeSet<Str>,
+    error: Option<Str>,
     /// There is nothing left after the last element.
     is_done: bool,
     /// The element whose contents are parsed at the next level.
     element: Element,
-    _call: perl::Call,
 }
 
 /// An element that contains the value of a property, or other elements.
 #[derive(Default)]
 struct Element {
     /// Name of the property.
-    prop: PStr,
+    prop: Str,
     /// The attributes as they are in the file.
-    raw: PStr,
+    raw: Str,
     attrs: Attrs,
     /// The value, if it was set by a special function for attributes.
-    val: Option<PStr>,
+    val: Option<Str>,
     contents: Range<usize>,
     /// Position after the closing token.
     next: usize,
@@ -63,26 +70,23 @@ struct Element {
     /// The element isn't in the property list because it is just another way to write a
     /// structure.
     parse_resource: bool,
-    node_id: Option<PStr>,
+    node_id: Option<Str>,
     /// Values of properties were given as attributes.
     is_shorthand: bool,
     /// Name of the last attribute that was ignored.
-    ignored: Option<PStr>,
+    ignored: Option<Str>,
 }
 
 struct Parser {
     table: Table,
-    data: PStr,
+    data: Str,
     /// Names of all elements that contain the current position.
-    props: Vec<PStr>,
+    props: Vec<Str>,
     blank: BlankInfo,
 }
 
-/// `ParseXMPElement($et, $tagTablePtr, $dataPt, $start, $end)`: parse XML data from `start` to
-/// `end`, and store all values. Returns the number of elements at the top level.
-///
-/// @perl Image::ExifTool::XMP::ParseXMPElement
-pub(super) fn parse_xmp(et: &mut ExifTool, table: Table, data: &PStr, range: Range<usize>) -> i64 {
+/// Parse XML data and store all values. Returns the number of elements at the top level.
+pub(super) fn parse_xmp(et: &mut ExifTool, table: Table, data: &Str, range: Range<usize>) -> i64 {
     let mut parser = Parser { table, data: data.clone(), props: Vec::new(), blank: BlankInfo::default() };
     let mut levels = vec![Level::new(et, range, None)];
     loop {
@@ -119,7 +123,7 @@ pub(super) fn parse_xmp(et: &mut ExifTool, table: Table, data: &PStr, range: Ran
 }
 
 impl Level {
-    fn new(et: &mut ExifTool, range: Range<usize>, node_id: Option<PStr>) -> Level {
+    fn new(et: &mut ExifTool, range: Range<usize>, node_id: Option<Str>) -> Level {
         let is_validating = et.options.validate.truthy();
         let is_writing = et.is_capturing_xmp();
         let state = et.xmp();
@@ -140,18 +144,17 @@ impl Level {
             error: None,
             is_done: false,
             element: Element::default(),
-            _call: perl::enter(FUNCTION),
         }
     }
 
-    fn use_ns(&mut self, prefix: PStr) {
+    fn use_ns(&mut self, prefix: Str) {
         if self.is_validating {
             self.used_ns.insert(prefix);
         }
     }
 
     /// Use the translation for a namespace prefix.
-    fn translate(&self, name: &PStr, prefix: &PStr) -> Option<PStr> {
+    fn translate(&self, name: &Str, prefix: &Str) -> Option<Str> {
         let ns = self.xlat_ns.borrow().get(prefix).filter(|n| n.truthy()).cloned()?;
         Some([&ns[..], &name[prefix.len()..]].concat().into())
     }
@@ -237,7 +240,6 @@ impl Parser {
                             if contents.len() >= 4 && self.data[contents.clone()].contains(&b'<') {
                                 return Some(contents);
                             }
-                            drop(perl::enter(FUNCTION)); // (ExifTool also calls itself for text)
                             self.finish_element(et, level, 0);
                         }
                     }
@@ -256,7 +258,7 @@ impl Parser {
             return Next::Skip;
         }
         // extract property attributes
-        let mut names: Vec<PStr> = Vec::new(); // (to preserve their order)
+        let mut names: Vec<Str> = Vec::new(); // (to preserve their order)
         for (name, val) in attributes(&e.raw) {
             let (name, val) = self.namespace(et, level, &mut names, &mut e.attrs, name, val);
             names.push(name.clone());
@@ -372,11 +374,11 @@ impl Parser {
         &mut self,
         et: &mut ExifTool,
         level: &mut Level,
-        names: &mut [PStr],
+        names: &mut [Str],
         attrs: &mut Attrs,
-        name: PStr,
-        mut val: PStr,
-    ) -> (PStr, PStr) {
+        name: Str,
+        mut val: Str,
+    ) -> (Str, Str) {
         let Some((prefix, ns)) = split_prefix(&name) else { return (name, val) };
         if prefix != "xmlns" {
             let new = level.translate(&name, &prefix);
@@ -395,7 +397,7 @@ impl Parser {
         if std.is_none() {
             // patch for Nikon NX2 URI bug for Microsoft PhotoInfo namespace
             let other = match val.strip_suffix(b"/") {
-                Some(v) => PStr::from(v),
+                Some(v) => Str::from(v),
                 None => [&val[..], b"/"].concat().into(),
             };
             std = uri_ns(&other).filter(|n| n.truthy());
@@ -412,14 +414,14 @@ impl Parser {
             }
         }
         // tame wild namespace prefixes (patches Microsoft stupidity)
-        let mut new_ns: Option<PStr> = None;
+        let mut new_ns: Option<Str> = None;
         if let Some(std) = std {
             // use standard namespace prefix if pre-defined
             if std != ns {
                 new_ns = Some(std);
-            } else if level.xlat_ns.borrow().get(&ns).is_some_and(PStr::truthy) {
+            } else if level.xlat_ns.borrow().get(&ns).is_some_and(Str::truthy) {
                 // this prefix is re-defined to the standard prefix in this scope
-                new_ns = Some(PStr::EMPTY);
+                new_ns = Some(Str::EMPTY);
             }
         } else if let Some(used) = et.xmp().cur_ns.get(&val).filter(|n| n.truthy()) {
             // use a consistent prefix over the entire XMP for a given namespace URI
@@ -428,7 +430,7 @@ impl Parser {
             }
         } else {
             let state = et.xmp();
-            let is_set = |u: Option<&PStr>| u.is_some_and(PStr::truthy);
+            let is_set = |u: Option<&Str>| u.is_some_and(Str::truthy);
             let mut used = ns.clone();
             // use unique prefixes for all namespaces across the entire XMP
             if is_set(state.cur_uri.get(&ns)) || is_set(ns_uri(&ns).as_ref()) {
@@ -460,7 +462,7 @@ impl Parser {
             if ns == new_ns || split_prefix(name).is_none_or(|(p, _)| p != ns) {
                 continue;
             }
-            let new: PStr = [&new_ns[..], &name[ns.len()..]].concat().into();
+            let new: Str = [&new_ns[..], &name[ns.len()..]].concat().into();
             // (if it is there twice, the value is gone the second time)
             match attrs.shift_remove(name) {
                 Some(v) => attrs.insert(new.clone(), v),
@@ -473,7 +475,7 @@ impl Parser {
 
     /// Handle properties inside element attributes (RDF shorthand format):
     /// attributes take the form `a:b='c'` or `a:b="c"`.
-    fn shorthand(&mut self, et: &mut ExifTool, level: &mut Level, e: &mut Element, names: &[PStr]) {
+    fn shorthand(&mut self, et: &mut ExifTool, level: &mut Level, e: &mut Element, names: &[Str]) {
         // (used attributes are removed together in the end, because there may be very many)
         let mut is_used = vec![false; e.attrs.len()];
         for short in names {
@@ -492,7 +494,7 @@ impl Parser {
                     // a property qualifier is the only property name that may not
                     // have a namespace, and a qualifier shouldn't have attributes,
                     // but what the heck, let's allow this anyway
-                    None => (PStr::EMPTY, short.clone(), short.clone()),
+                    None => (Str::EMPTY, short.clone(), short.clone()),
                 },
             };
             if prop == "rdf:about" {
@@ -506,7 +508,7 @@ impl Parser {
                     }
                     is_used[i] = true; // (handled by namespace logic)
                     continue;
-                } else if pdata!("XMP.pm/recognizedAttrs").contains(&prop) {
+                } else if SPECIAL_ATTRS.has(&prop) {
                     continue;
                 }
             }
@@ -630,7 +632,7 @@ enum Next {
 
 impl Level {
     /// Store a value.
-    fn found(&self, et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, attrs: Option<&Attrs>) {
+    fn found(&self, et: &mut ExifTool, table: Table, props: &[Str], val: &Str, attrs: Option<&Attrs>) {
         self.opts.found_proc.unwrap_or(found_xmp)(et, table, props, val, attrs);
     }
 
@@ -667,11 +669,11 @@ fn version_len(s: &[u8]) -> Option<usize> {
 }
 
 /// The prefix of a known namespace with the same URI except for the version number.
-fn other_version(uri: &[u8]) -> Option<PStr> {
+fn other_version(uri: &[u8]) -> Option<Str> {
     let slashes = (0..uri.len()).filter(|&i| uri[i] == b'/');
     let is_end = |i: usize| uri.get(i).is_none_or(|b| *b == b'/');
     let (start, len) = slashes.filter_map(|i| Some((i, version_len(&uri[i..])?))).find(|(i, len)| is_end(i + len))?;
-    let is_same = |known: &PStr| {
+    let is_same = |known: &Str| {
         let version = known.strip_prefix(&uri[..start]);
         version.is_some_and(|v| version_len(v).is_some_and(|n| v[n..] == uri[start + len..]))
     };
@@ -679,7 +681,7 @@ fn other_version(uri: &[u8]) -> Option<PStr> {
 }
 
 /// Should a property be ignored because it was excluded with `--XMP-ns:tag`?
-fn is_excluded(et: &ExifTool, prop: &PStr) -> bool {
+fn is_excluded(et: &ExifTool, prop: &Str) -> bool {
     let Some(excluded) = &et.excl_xmp_lookup else { return false };
     let Some(i) = prop.iter().rposition(|&b| b == b':').filter(|&i| i > 0) else { return false };
     let ns = std_ns(&prop.slice(..i)).to_ascii_lowercase();
@@ -689,14 +691,14 @@ fn is_excluded(et: &ExifTool, prop: &PStr) -> bool {
 }
 
 /// Check that all `rdf:about` attributes are the same.
-fn check_about(et: &mut ExifTool, level: &Level, val: &PStr) {
+fn check_about(et: &mut ExifTool, level: &Level, val: &Str) {
     const DIFFERENT: &str = "Different 'rdf:about' attributes";
     let about = &mut et.xmp().about;
-    if !about.as_ref().is_some_and(PStr::truthy) {
+    if !about.as_ref().is_some_and(Str::truthy) {
         *about = Some(val.clone());
     } else if about.as_ref() != Some(val) {
         if level.is_writing {
-            let msg = PStr::from(format!("{DIFFERENT} not handled"));
+            let msg = Str::from(format!("{DIFFERENT} not handled"));
             if et.was_warned.get(&msg).is_none_or(|n| *n == 0) {
                 et.error_minor(&msg, true);
                 et.was_warned.insert(msg, 1);
@@ -707,28 +709,21 @@ fn check_about(et: &mut ExifTool, level: &Level, val: &PStr) {
     }
 }
 
-/// Store a special attribute as a tag (`%recognizedAttrs`), unless this value was found already.
-fn recognized_attr(et: &mut ExifTool, prop: &PStr, val: &PStr) {
-    let Some(attr) = pdata!("XMP.pm/recognizedAttrs").lookup(prop).filter(|n| n.len() == 3) else { return };
-    let item = |i: usize| attr.at(i).map(|n| n.to_pstr()).unwrap_or_default();
+/// Store a special attribute as a tag, unless this value was found already.
+fn recognized_attr(et: &mut ExifTool, prop: &Str, val: &Str) {
+    let Some((table, id, name)) = SPECIAL_ATTRS.look_up(prop).flatten() else { return };
     let val = unescape_xml(val);
-    if et.value.get(&item(2)).is_some_and(|v| v.is_defined() && v.to_pstr() == val) {
-        return;
-    }
-    if let Some(t) = get_tag_table(item(0)) {
-        et.handle_tag(t, item(1), val);
+    if !et.value.get(name.as_bytes()).is_some_and(|v| v.is_defined() && v.to_str() == val) {
+        et.handle_tag(table::table(table), id, val);
     }
 }
 
-/// `ValidateProperty($et, $propList, $attr)`: warn about problems with a property if the
-/// Validate option is set.
-///
-/// @perl Image::ExifTool::XMP::ValidateProperty
-fn validate_property(et: &mut ExifTool, props: &[PStr], attrs: Option<&Attrs>) {
+/// Warn about problems with a property if the Validate option is set.
+fn validate_property(et: &mut ExifTool, props: &[Str], attrs: Option<&Attrs>) {
     if props.len() <= 2 || et.xmp().validate.is_none() {
         return;
     }
-    let join = |props: &[PStr]| PStr::from(props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/'));
+    let join = |props: &[Str]| Str::from(props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/'));
     if (props[0] == "x:xmpmeta" || props[0] == "x:xapmeta") && props[1] == "rdf:RDF" && is_description(&props[2]) {
         let [.., previous, last] = props else { return };
         if props.len() <= 3 {
@@ -748,8 +743,8 @@ fn validate_property(et: &mut ExifTool, props: &[PStr], attrs: Option<&Attrs>) {
         // the property itself, or the one that contains a list
         let list = props.get(props.len() - 3).filter(|_| *last == "rdf:li");
         if let Some((ns, name)) = standard_property(last).or_else(|| standard_property(list?)) {
-            let table = get_tag_table(format!("Image::ExifTool::XMP::{ns}"));
-            if table.is_some_and(|t| !t.contains(&name) && !t.flag(&name.to_text())) {
+            let table = table::get_tag_table(format!("XMP::{ns}"));
+            if table.is_some_and(|t| !t.contains(&name) && !t.has_attribute(&(&name).into())) {
                 et.warn([b"Non-standard XMP property: ", &ns[..], b":", &name].concat());
             }
         }
@@ -762,12 +757,12 @@ fn validate_property(et: &mut ExifTool, props: &[PStr], attrs: Option<&Attrs>) {
     }
 }
 
-/// `/^(\w+):(\w+)/` for one of the namespaces with a fixed set of properties (`%validateNS`)
-fn standard_property(prop: &PStr) -> Option<(PStr, PStr)> {
+/// Namespace and name of a property in one of the namespaces with a fixed set of properties.
+fn standard_property(prop: &Str) -> Option<(Str, Str)> {
     let is_word = |b: &&u8| b.is_ascii_alphanumeric() || **b == b'_';
     let n = prop.iter().take_while(is_word).count();
     let ns = prop.slice(..n);
-    if !pdata!("WriteXMP.pl/validateNS").contains(&ns) {
+    if !tables::VALIDATE_NS.has(&ns) {
         return None;
     }
     let name = prop[n..].strip_prefix(b":")?;
@@ -775,7 +770,7 @@ fn standard_property(prop: &PStr) -> Option<(PStr, PStr)> {
     (len > 0).then(|| (ns, name[..len].into()))
 }
 
-/// `/\b(metadata|desc|title)$/`
+/// Does the name of the element end with one of these words?
 fn is_svg_metadata(prop: &[u8]) -> bool {
     [&b"metadata"[..], b"desc", b"title"].iter().any(|name| {
         let start = prop.strip_suffix(*name);
@@ -791,7 +786,7 @@ pub(super) fn list_index_name(n: usize) -> String {
 
 // ---- scanning -----------------------------------------------------------------------------------
 
-/// Characters in the name of an element: `[-\w:.\x80-\xff]`
+/// Is this a character in the name of an element?
 fn is_name(b: &u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.') || *b >= 0x80
 }
@@ -867,8 +862,8 @@ struct Closing {
 
 /// Find the closing token of an element, or return an error message. Elements with the same name
 /// may be nested.
-fn find_closing(d: &[u8], mut pos: usize, end: usize, name: &[u8]) -> Result<Closing, PStr> {
-    let not_closed = || PStr::from([b"XMP format error (no closing tag for ", name, b")"].concat());
+fn find_closing(d: &[u8], mut pos: usize, end: usize, name: &[u8]) -> Result<Closing, Str> {
+    let not_closed = || Str::from([b"XMP format error (no closing tag for ", name, b")"].concat());
     let mut nesting = 1;
     let mut has_comment = false;
     let mut has_end = true; // is there another '>'?
@@ -921,7 +916,7 @@ fn find_closing(d: &[u8], mut pos: usize, end: usize, name: &[u8]) -> Result<Clo
 }
 
 /// Remove the slash at the end of the attributes of an empty element. Returns true if there is one.
-fn strip_slash(attrs: PStr) -> (PStr, bool) {
+fn strip_slash(attrs: Str) -> (Str, bool) {
     if attrs.ends_with(b"/") {
         return (attrs.slice(..attrs.len() - 1), true);
     }
@@ -932,7 +927,7 @@ fn strip_slash(attrs: PStr) -> (PStr, bool) {
 }
 
 /// Names and values of all attributes.
-fn attributes(text: &PStr) -> Vec<(PStr, PStr)> {
+fn attributes(text: &Str) -> Vec<(Str, Str)> {
     let mut list = Vec::new();
     let mut pos = 0;
     // avoid capturing tons of garbage if XMP is corrupted
@@ -997,7 +992,7 @@ fn next_long_attribute(d: &[u8], mut pos: usize) -> Option<(Range<usize>, usize)
 }
 
 /// The value of one of these attributes: `/\brdf:(?:value|resource)=(['"])(.*?)\1/`
-fn rdf_attribute(attrs: &PStr, names: &[&[u8]]) -> Option<PStr> {
+fn rdf_attribute(attrs: &Str, names: &[&[u8]]) -> Option<Str> {
     const PREFIX: &[u8] = b"rdf:";
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut pos = 0;
@@ -1018,7 +1013,7 @@ fn rdf_attribute(attrs: &PStr, names: &[&[u8]]) -> Option<PStr> {
 }
 
 /// `s/<!--.*?-->//g` (a comment with a line break isn't removed)
-fn remove_comments(val: &PStr) -> PStr {
+fn remove_comments(val: &Str) -> Str {
     let mut out: Vec<u8> = Vec::new();
     let mut pos = 0;
     let mut done = 0;
@@ -1041,7 +1036,7 @@ fn remove_comments(val: &PStr) -> PStr {
 }
 
 /// Remove white space at both ends.
-fn trim(val: &PStr) -> PStr {
+fn trim(val: &Str) -> Str {
     let start = val.iter().take_while(|b| is_space(b)).count();
     let end = val.iter().rposition(|b| !is_space(b)).map_or(start, |i| i + 1);
     val.slice(start..end)

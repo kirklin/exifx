@@ -6,40 +6,41 @@
 //! is parsed. Afterwards each of them is stored for every path that leads to the resource.
 
 use super::{found_xmp, Attrs};
-use crate::engine::table::Table;
 use crate::engine::ExifTool;
-use crate::perl::regex::Variable;
-use crate::perl::{num, warn, PStr};
+use crate::engine::table::Table;
+use crate::regex::Variable;
+use crate::value::{num, Str};
+use crate::warnings::warn;
 use crate::write::xmp::capture_xmp;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A property that was found inside of an element with a node ID.
 struct Property {
-    val: PStr,
+    val: Str,
     attrs: Option<Attrs>,
     /// Property path where it was found.
-    path: PStr,
+    path: Str,
 }
 
 /// What is known about one node ID.
 #[derive(Default)]
 struct BlankNode {
     /// Property paths that lead to the resource.
-    pre: BTreeSet<PStr>,
+    pre: BTreeSet<Str>,
     /// Properties of the resource by the rest of the property path.
-    post: BTreeMap<PStr, Property>,
+    post: BTreeMap<Str, Property>,
 }
 
 /// All blank nodes found so far.
 #[derive(Default)]
 pub struct BlankInfo {
-    nodes: BTreeMap<PStr, BlankNode>,
+    nodes: BTreeMap<Str, BlankNode>,
     /// Node ID that applies to the element being parsed.
-    pub node_id: Option<PStr>,
+    pub node_id: Option<Str>,
 }
 
 /// Node IDs in a property path: `m{ #([^ /]*)}g`
-fn node_ids(path: &[u8]) -> Vec<PStr> {
+fn node_ids(path: &[u8]) -> Vec<Str> {
     let mut ids = Vec::new();
     let mut i = 0;
     while i + 1 < path.len() {
@@ -56,7 +57,7 @@ fn node_ids(path: &[u8]) -> Vec<PStr> {
 
 /// The property path before the first element with a node ID, the name of this element, and the
 /// path after it (which may be undefined): `m{^(.*?)/([^/]*) #$id((/.*)?)$}`
-fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, Option<PStr>)> {
+fn split_at_node(path: &Str, id: &Str) -> Option<(Str, Str, Option<Str>)> {
     thread_local!(static PATTERN: Variable = const { Variable::new() });
     let pattern = [b"^(.*?)/([^/]*) #", &id[..], b"((/.*)?)$"].concat();
     let is_special = |b: &u8| br"\|()[{^$*+?.".contains(b);
@@ -64,7 +65,7 @@ fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, Option<PStr>)> {
         // (the ID isn't quoted in ExifTool)
         let split = PATTERN.with(|p| p.compile(&pattern, "")).ok()?;
         let m = split.captures(path)?;
-        return Some((m.get(1)?.into(), m.pstr(2), m.get(3).map(PStr::from)));
+        return Some((m.get(1)?.into(), m.str(2), m.get(3).map(Str::from)));
     }
     PATTERN.with(|p| p.replace(&pattern));
     let slash = |from: usize| path[from..].iter().position(|&b| b == b'/').map(|i| from + i);
@@ -74,19 +75,17 @@ fn split_at_node(path: &PStr, id: &PStr) -> Option<(PStr, PStr, Option<PStr>)> {
         let end = slash(start);
         let prop = path.slice(start..end.unwrap_or(path.len()));
         if let Some(name) = prop.strip_suffix(&mark[..]) {
-            let post = end.map_or(PStr::EMPTY, |end| path.slice(end..));
+            let post = end.map_or(Str::EMPTY, |end| path.slice(end..));
             return Some((path.slice(..start - 1), prop.slice(..name.len()), Some(post)));
         }
         start = end? + 1;
     }
 }
 
-/// `SaveBlankInfo($blankInfo, $propListPt, $val, $attrs)`: remember a property which is inside
+/// `SaveBlankInfo`: remember a property which is inside
 /// of an element with a node ID.
-///
-/// @perl Image::ExifTool::XMP::SaveBlankInfo
-pub fn save_blank_info(info: &mut BlankInfo, props: &[PStr], val: &PStr, attrs: Option<&Attrs>) {
-    let path: PStr = props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/').into();
+pub fn save_blank_info(info: &mut BlankInfo, props: &[Str], val: &Str, attrs: Option<&Attrs>) {
+    let path: Str = props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/').into();
     // split the property path at each nodeID
     for id in node_ids(&path) {
         let Some((mut pre, prop, mut post)) = split_at_node(&path, &id) else {
@@ -107,7 +106,7 @@ pub fn save_blank_info(info: &mut BlankInfo, props: &[PStr], val: &PStr, attrs: 
             // save the property value and attributes for each unique path suffix
             let post = post.unwrap_or_else(|| {
                 num::warn_undef_var("$post", "hash element");
-                PStr::EMPTY
+                Str::EMPTY
             });
             node.post.insert(post, Property { val: val.clone(), attrs: attrs.cloned(), path: path.clone() });
         }
@@ -115,18 +114,16 @@ pub fn save_blank_info(info: &mut BlankInfo, props: &[PStr], val: &PStr, attrs: 
 }
 
 /// `split m{/}, $path` (empty names at the end are removed)
-fn split_path(path: &[u8]) -> Vec<PStr> {
-    let mut v: Vec<PStr> = path.split(|&b| b == b'/').map(PStr::from).collect();
+fn split_path(path: &[u8]) -> Vec<Str> {
+    let mut v: Vec<Str> = path.split(|&b| b == b'/').map(Str::from).collect();
     while v.last().is_some_and(|p| p.is_empty()) {
         v.pop();
     }
     v
 }
 
-/// `ProcessBlankInfo($et, $tagTablePtr, $blankInfo, $isWriting)`: store the properties of all
+/// `ProcessBlankInfo`: store the properties of all
 /// blank nodes.
-///
-/// @perl Image::ExifTool::XMP::ProcessBlankInfo
 pub fn process_blank_info(et: &mut ExifTool, table: Table, info: BlankInfo, is_writing: bool) {
     if info.nodes.is_empty() {
         return;
@@ -174,7 +171,7 @@ mod tests {
 
     #[test]
     fn paths_with_node_ids() {
-        let path = |s: &str| PStr::from(s);
+        let path = |s: &str| Str::from(s);
         let split = |p: &str, id: &str| {
             let (pre, prop, post) = split_at_node(&path(p), &path(id))?;
             Some([pre, prop, post.unwrap_or_default()].map(|s| s.to_text().into_owned()))

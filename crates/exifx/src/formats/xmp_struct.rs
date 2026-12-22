@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Structures in XMP (XMPStruct.pl).
+//! Structures in XMP.
 //!
 //! A structure is a hash with the names of the fields as keys. In text it is written as
 //! `{Field1=value,Field2=[item1,item2]}`, or as JSON.
@@ -9,50 +9,23 @@ mod write;
 pub(crate) use write::{add_new_struct, check_struct, delete_struct};
 
 use super::xmp::{decode_base64, encode_base64, is_space, std_ns, unknown_struct};
-use crate::engine::charset;
-use crate::engine::table::{add_tag_to_table, require};
+use crate::rx;
+use crate::engine::{addr, charset, ExifTool, FxIndexMap};
+use crate::engine::table::add_tag_to_table;
 use crate::engine::tag::{Groups, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
-use crate::engine::{addr, ExifTool, FxIndexMap};
-use crate::perl::{self, num, Hv, PStr, Sv};
-use crate::{pdata, rx};
+use crate::tables::xmp::JSON_ESC;
+use crate::value::{num, Hv, LookUp, Str, Value};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
-
-crate::subs! { "Image::ExifTool::XMP" =>
-    Val EscapeJSON =
-        |_, a| escape_json(a.first().unwrap_or(&Sv::Undef), a.get(1).is_some_and(Sv::truthy)).into();
-    Val SerializeStruct = |et, a| serialize_struct(et, a.get(1).unwrap_or(&Sv::Undef)).into();
-    // (the last value of the list in scalar context)
-    Ctx InflateStruct = (|et, a| inflate_argument(et, a).1, |et, a| {
-        let (val, warn) = inflate_argument(et, a);
-        vec![val, warn]
-    });
-}
-
-/// `InflateStruct($et, \$str, $delim)`
-fn inflate_argument(et: &mut ExifTool, a: &[Sv]) -> (Sv, Sv) {
-    let Some(Sv::Ref(text)) = a.get(1) else { return Default::default() };
-    let ket = a.get(2).filter(|d| d.truthy()).and_then(|d| d.to_pstr().first().copied());
-    let mut rest = text.borrow().to_pstr();
-    let (val, warn) = inflate(&mut rest, et.options.struct_format.truthy(), ket, 0);
-    *text.borrow_mut() = rest.into();
-    (val, warn.map_or(Sv::Undef, Sv::Str))
-}
-
-/// Everything else in ExifTool loads this file before it calls one of its functions.
-pub const FILE: &str = "Image/ExifTool/XMPStruct.pl";
 
 /// Structures can't have more levels than this, because they could use up the stack.
 const MAX_LEVELS: usize = 1000;
 
-/// `SerializeStruct($et, $obj)`: text for a structure or a list, in the format of the
+/// Text for a structure or a list, in the format of the
 /// StructFormat option: `{field=text with {braces|}|, and a comma, field2=[a,b]}` by default.
-///
-/// @perl Image::ExifTool::XMP::SerializeStruct
-pub fn serialize_struct(et: &ExifTool, obj: &Sv) -> PStr {
-    require(FILE);
-    let format = et.options.struct_format.to_pstr();
+pub fn serialize_struct(et: &ExifTool, obj: &Value) -> Str {
+    let format = et.options.struct_format.to_str();
     let mut out = Vec::new();
     let quote = format.truthy().then(|| format == "JSONQ");
     serialize(obj, quote, None, &mut out);
@@ -61,10 +34,9 @@ pub fn serialize_struct(et: &ExifTool, obj: &Sv) -> PStr {
 
 /// `quote` is defined for JSON, and true if numbers must be quoted. `ket` is the bracket that
 /// closes the structure or list which contains the object.
-fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) {
-    let _call = perl::enter("Image::ExifTool::XMP::SerializeStruct");
+fn serialize(obj: &Value, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) {
     match obj {
-        Sv::Hash(h) => {
+        Value::Hash(h) => {
             let h = h.borrow();
             out.push(b'{');
             // support hashes with ordered keys
@@ -73,17 +45,17 @@ fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) 
                     out.push(b',');
                 }
                 if quote.is_some() {
-                    out.extend_from_slice(&escape_json(&Sv::from(&key), false));
+                    out.extend_from_slice(&escape_json(&Value::from(&key), false));
                     out.push(b':');
                 } else {
                     out.extend_from_slice(&key);
                     out.push(b'=');
                 }
-                serialize(h.get(&key).unwrap_or(&Sv::Undef), quote, Some(b'}'), out);
+                serialize(h.get(&key).unwrap_or(&Value::Undef), quote, Some(b'}'), out);
             }
             out.push(b'}');
         }
-        Sv::Array(a) => {
+        Value::Array(a) => {
             out.push(b'[');
             for (i, v) in a.borrow().iter().enumerate() {
                 if i > 0 {
@@ -93,16 +65,16 @@ fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) 
             }
             out.push(b']');
         }
-        Sv::Undef => {
+        Value::Undef => {
             // (allow undefined list items)
             if quote.is_some() {
                 out.extend_from_slice(b"null");
             }
         }
         v => {
-            let text = if v.is_scalar_ref() { v.data() } else { v.to_pstr() };
+            let text = if v.is_scalar_ref() { v.data() } else { v.to_str() };
             if let Some(quote) = quote {
-                out.extend_from_slice(&escape_json(&Sv::from(&text), quote));
+                out.extend_from_slice(&escape_json(&Value::from(&text), quote));
                 return;
             }
             // must escape opening bracket or whitespace at start of string
@@ -120,19 +92,16 @@ fn serialize(obj: &Sv, quote: Option<bool>, ket: Option<u8>, out: &mut Vec<u8>) 
     }
 }
 
-/// `InflateStruct($et, \$str)`: structure, list or simple value from text. Returns a warning if
+/// Structure, list or simple value from text. Returns a warning if
 /// there is something wrong with it, and an undefined value if this is an error. The text that
 /// was used is removed from the string.
-///
-/// @perl Image::ExifTool::XMP::InflateStruct
-pub fn inflate_struct(et: &ExifTool, text: &mut PStr) -> (Sv, Option<PStr>) {
-    require(FILE);
+pub fn inflate_struct(et: &ExifTool, text: &mut Str) -> (Value, Option<Str>) {
     let is_json = et.options.struct_format.truthy();
     inflate(text, is_json, None, 0)
 }
 
 /// Remove white space and one of these characters from the start of a string.
-fn eat(text: &mut PStr, c: u8) -> bool {
+fn eat(text: &mut Str, c: u8) -> bool {
     let i = text.iter().take_while(|b| is_space(b)).count();
     let found = text.get(i) == Some(&c);
     if found {
@@ -142,17 +111,16 @@ fn eat(text: &mut PStr, c: u8) -> bool {
 }
 
 /// `ket` is the bracket that ends a simple value, in addition to the comma.
-fn inflate(text: &mut PStr, is_json: bool, ket: Option<u8>, level: usize) -> (Sv, Option<PStr>) {
+fn inflate(text: &mut Str, is_json: bool, ket: Option<u8>, level: usize) -> (Value, Option<Str>) {
     if level > MAX_LEVELS {
-        return (Sv::Undef, Some("Too many levels in structure".into()));
+        return (Value::Undef, Some("Too many levels in structure".into()));
     }
-    let _call = perl::enter("Image::ExifTool::XMP::InflateStruct");
-    let mut warn: Option<PStr> = None;
+    let mut warn: Option<Str> = None;
     if eat(text, b'{') {
         let mut fields = Hv::new();
         // (field names may have a trailing "#" to disable the print conversion)
         let name = if is_json { rx!(r#"^\s*"(.*?)"\s*:"#; "s") } else { rx!(r"^\s*([-\w:.]+#?)\s*="; "s") };
-        while let Some((tag, len)) = name.captures(text).map(|m| (m.pstr(1), m.end())) {
+        while let Some((tag, len)) = name.captures(text).map(|m| (m.str(1), m.end())) {
             *text = text.slice(len..);
             let (v, w) = inflate(text, is_json, Some(b'}'), level + 1);
             warn = warn.or(w);
@@ -177,7 +145,7 @@ fn inflate(text: &mut PStr, is_json: bool, ket: Option<u8>, level: usize) -> (Sv
                 [b"Invalid structure field at '", &part[..], more.as_bytes(), b"'"].concat().into()
             });
         }
-        return (Sv::hash(fields), warn);
+        return (Value::hash(fields), warn);
     }
     if eat(text, b'[') {
         let mut list = Vec::new();
@@ -196,7 +164,7 @@ fn inflate(text: &mut PStr, is_json: bool, ket: Option<u8>, level: usize) -> (Sv
         if !eat(text, b']') && warn.is_none() {
             warn = Some("Missing closing bracket for list".into());
         }
-        return (Sv::list(list), warn);
+        return (Value::list(list), warn);
     }
     // remove leading whitespace
     *text = text.slice(text.iter().take_while(|b| is_space(b)).count()..);
@@ -208,21 +176,21 @@ fn inflate(text: &mut PStr, is_json: bool, ket: Option<u8>, level: usize) -> (Sv
         return (inflate_json_string(text), None);
     }
     if let Some(m) = rx!(r"^(true|false)\b").captures(text) {
-        let val = [b"\"", &m.pstr(1).ucfirst()[..], b"\""].concat();
+        let val = [b"\"", &m.str(1).ucfirst()[..], b"\""].concat();
         *text = text.slice(m.end()..);
-        return (Sv::str(val), None);
+        return (Value::str(val), None);
     }
     if let Some(m) = rx!(r"^([+-]?(?=\d|\.\d)\d*(\.\d*)?([Ee]([+-]?\d+))?)").captures(text) {
-        let val = m.pstr(1);
+        let val = m.str(1);
         *text = text.slice(m.end()..);
         return (val.into(), None);
     }
-    (Sv::str("\"\""), Some("Unknown JSON object".into()))
+    (Value::str("\"\""), Some("Unknown JSON object".into()))
 }
 
 /// Read a value up to the next delimiter, which is a comma or `ket`. Characters after "|" are
 /// taken as they are.
-fn inflate_text(text: &mut PStr, ket: Option<u8>) -> PStr {
+fn inflate_text(text: &mut Str, ket: Option<u8>) -> Str {
     let mut val = Vec::new();
     let mut i = 0;
     loop {
@@ -245,7 +213,7 @@ fn inflate_text(text: &mut PStr, ket: Option<u8>) -> PStr {
 }
 
 /// Read a JSON string after its opening quote.
-fn inflate_json_string(text: &mut PStr) -> Sv {
+fn inflate_json_string(text: &mut Str) -> Value {
     let mut val: Vec<u8> = Vec::new();
     while let Some(quote) = text.iter().position(|b| *b == b'"') {
         // (text before a line break stays where it is)
@@ -259,7 +227,7 @@ fn inflate_json_string(text: &mut PStr) -> Sv {
         val.push(b'"');
     }
     if let Some(data) = val.strip_prefix(b"base64:") {
-        return Sv::bin(decode_base64(data));
+        return Value::bin(decode_base64(data));
     }
     // un-escape characters in JSON string
     let mut out = Vec::with_capacity(val.len());
@@ -270,22 +238,20 @@ fn inflate_json_string(text: &mut PStr) -> Sv {
             continue;
         }
         match chars.next() {
-            Some(c) => match pdata!("XMPStruct.pl/jsonEsc").lookup([*c]) {
-                Some(n) => out.extend_from_slice(n.bytes()),
+            Some(c) => match JSON_ESC.look_up(&[*c][..]) {
+                Some(n) => out.extend_from_slice(n.as_bytes()),
                 None => out.extend_from_slice(&[b'\\', *c]),
             },
             None => out.push(b),
         }
     }
-    Sv::str(out)
+    Value::str(out)
 }
 
-/// `EscapeJSON($str, $quote)`: a value in JSON format. Numbers and boolean values don't get
+/// `EscapeJSON`: a value in JSON format. Numbers and boolean values don't get
 /// quotes, unless `quote` is set.
-///
-/// @perl Image::ExifTool::XMP::EscapeJSON
-pub fn escape_json(val: &Sv, quote: bool) -> PStr {
-    let text = &val.to_pstr();
+pub fn escape_json(val: &Value, quote: bool) -> Str {
+    let text = &val.to_str();
     if !quote {
         if val.is_undef() {
             return "null".into();
@@ -347,11 +313,9 @@ fn is_json_number(s: &[u8]) -> bool {
     s.is_empty()
 }
 
-/// `GetLangCode($tag)`: split the name of a tag and a language code ("Title-en-US"). The code is
+/// `GetLangCode`: split the name of a tag and a language code ("Title-en-US"). The code is
 /// in standard case, and empty for "x-default".
-///
-/// @perl Image::ExifTool::XMP::GetLangCode
-pub fn get_lang_code(tag: &PStr) -> (PStr, Option<PStr>) {
+pub fn get_lang_code(tag: &Str) -> (Str, Option<Str>) {
     let re = rx!(r"^(\w+)[-_]([a-z]{2,3}|[xi])([-_][a-z\d]{2,8}([-_][a-z\d]{1,8})*)?$"; "i");
     let Some(m) = re.captures(tag) else { return (tag.clone(), None) };
     // normalize case of language codes
@@ -365,13 +329,12 @@ pub fn get_lang_code(tag: &PStr) -> (PStr, Option<PStr>) {
     if lang.eq_ignore_ascii_case(b"x-default") {
         lang.clear();
     }
-    (m.pstr(1), Some(lang.into()))
+    (m.str(1), Some(lang.into()))
 }
 
-// @perl Image::ExifTool::XMP::DumpStruct (not needed)
 
 /// A property that contributes to a structure: its name, followed by the list indices after it.
-pub type StructProp = Vec<PStr>;
+pub type StructProp = Vec<Str>;
 
 /// A new structure for a tag, and its position among the other tags.
 struct NewStruct {
@@ -380,7 +343,7 @@ struct NewStruct {
 }
 
 /// Split at the last colon: `/(.+):(.+)/`
-fn split_group(tag: &PStr) -> Option<(PStr, PStr)> {
+fn split_group(tag: &Str) -> Option<(Str, Str)> {
     let i = tag.get(..tag.len().checked_sub(1)?)?.iter().rposition(|&b| b == b':').filter(|&i| i > 0)?;
     Some((tag.slice(..i), tag.slice(i + 1..)))
 }
@@ -390,26 +353,23 @@ fn list_index(index: &[u8]) -> usize {
     std::str::from_utf8(index).ok().and_then(|s| s.get(1..)?.parse().ok()).unwrap_or(0)
 }
 
-/// `RestoreStruct($et, $keepFlat)`: put structures and lists (including multi-dimensional) of
+/// `RestoreStruct`: put structures and lists (including multi-dimensional) of
 /// extracted XMP together from the flattened tags. The original tags are removed, unless
 /// `keep_flat` is set.
-///
-/// @perl Image::ExifTool::XMP::RestoreStruct
 pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
-    require(FILE);
     let in_struct = et.tag_extra.iter().filter(|(_, x)| x.struct_props.is_some());
-    let mut keys: Vec<PStr> = in_struct.map(|(k, _)| k.clone()).collect();
-    let order = |et: &ExifTool, key: &PStr| et.file_order.get(key).copied().unwrap_or(0.0);
+    let mut keys: Vec<Str> = in_struct.map(|(k, _)| k.clone()).collect();
+    let order = |et: &ExifTool, key: &Str| et.file_order.get(key).copied().unwrap_or(0.0);
     keys.sort_by(|a, b| order(et, a).total_cmp(&order(et, b)));
 
     // structures and lists by the address of the definition of their tag
-    let mut structs: FxIndexMap<usize, Sv> = FxIndexMap::default();
+    let mut structs: FxIndexMap<usize, Value> = FxIndexMap::default();
     let mut new_structs: FxHashMap<usize, NewStruct> = FxHashMap::default();
     // lists which may have undefined items
-    let mut lists: Vec<Sv> = Vec::new();
+    let mut lists: Vec<Value> = Vec::new();
     let mut list_addrs = FxHashSet::default();
     // key of the tag for a list
-    let mut list_keys: FxHashMap<PStr, PStr> = FxHashMap::default();
+    let mut list_keys: FxHashMap<Str, Str> = FxHashMap::default();
     for key in keys {
         // (don't re-use)
         let Some(props) = et.tag_extra.get_mut(&key).and_then(|x| x.struct_props.take()) else { continue };
@@ -434,10 +394,10 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
             // this may happen if we have a structural error in the XMP
             // (like an improperly contained list for example)
             if !et.flag("NO_STRUCT_WARN") {
-                let ns = info.str("Namespace").filter(PStr::truthy);
+                let ns = info.str("Namespace").filter(Str::truthy);
                 let ns = ns.or_else(|| info.table()?.namespace()).unwrap_or_default();
                 let text = format!("Error {e} placing ");
-                let name = [text.as_bytes(), &ns, b":", &info.id().to_pstr(), b" in structure or list"].concat();
+                let name = [text.as_bytes(), &ns, b":", &info.id().to_str(), b" in structure or list"].concat();
                 et.warn_minor(name, 1);
             }
             if !old.truthy() {
@@ -449,7 +409,7 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
                 // keep tag with lowest numbered key (well, not exactly, since
                 // "Tag (10)" is lt "Tag (2)", but at least "Tag" is lt
                 // everything else, and this is really what we care about)
-                if let Some(k) = list_keys.get(&old.to_pstr()).cloned() {
+                if let Some(k) = list_keys.get(&old.to_str()).cloned() {
                     // (there is none for an empty structure)
                     let (first, second) = (order(et, &k), order(et, &key));
                     if k < key {
@@ -467,7 +427,7 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
                 }
             }
             // replace existing value with new list
-            list_keys.insert(builder.value.to_pstr(), key.clone()); // save key for this list tag
+            list_keys.insert(builder.value.to_str(), key.clone()); // save key for this list tag
             et.value.insert(key, builder.value);
         } else {
             // save definition and file order
@@ -482,7 +442,7 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
             match extra {
                 Some(x) if x.no_list.is_some() => {
                     // restore list behaviour of this flattened tag
-                    let list = x.no_list.take().map_or(Sv::Undef, Sv::list);
+                    let list = x.no_list.take().map_or(Value::Undef, Value::list);
                     et.value.insert(key, list);
                 }
                 Some(x) if !x.no_list_del => {}
@@ -496,14 +456,14 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
     // be fine, but in practice the calling code may not check for this (and
     // historically this wasn't necessary, so do this for backward compatibility)
     for list in &lists {
-        if let Sv::Array(l) = list {
+        if let Value::Array(l) = list {
             for v in l.borrow_mut().iter_mut().filter(|v| v.is_undef()) {
-                *v = Sv::str("");
+                *v = Value::str("");
             }
         }
     }
     // make a list of all new structures we generated
-    let mut new: Vec<(NewStruct, Sv)> =
+    let mut new: Vec<(NewStruct, Value)> =
         structs.into_iter().filter_map(|(id, v)| Some((new_structs.remove(&id)?, v))).collect();
     // save new structures in the same order they were read from file
     new.sort_by(|(a, _), (b, _)| a.order.total_cmp(&b.order));
@@ -512,10 +472,10 @@ pub fn restore_struct(et: &mut ExifTool, keep_flat: bool) {
         // (this could happen only if one of the structures in a list was empty)
         let mut key = info.name();
         let mut found = false;
-        if et.value.get(&key).is_some_and(Sv::truthy) {
-            let id = val.to_pstr();
-            let is_copy = |k: &PStr| *k == key || k.strip_prefix(&key[..]).is_some_and(is_copy_number);
-            found = et.value.iter().any(|(k, v)| is_copy(k) && v.is_ref() == val.is_ref() && v.to_pstr() == id);
+        if et.value.get(&key).is_some_and(Value::truthy) {
+            let id = val.to_str();
+            let is_copy = |k: &Str| *k == key || k.strip_prefix(&key[..]).is_some_and(is_copy_number);
+            found = et.value.iter().any(|(k, v)| is_copy(k) && v.is_ref() == val.is_ref() && v.to_str() == id);
         }
         if !found {
             // otherwise, generate a new tag for this structure
@@ -544,40 +504,38 @@ fn structure_tag(et: &mut ExifTool, info: &TagRef, props: &[StructProp]) -> Opti
     // this could happen for invalid XMP containing mixed lists
     // (or for something like this -- what should we do here?:
     // <meta:user-defined meta:name="License">test</meta:user-defined>)
-    let warn_no_structure = |et: &mut ExifTool, name: Option<PStr>| {
+    let warn_no_structure = |et: &mut ExifTool, name: Option<Str>| {
         if !et.flag("NO_STRUCT_WARN") {
             let name = name.unwrap_or_else(|| {
                 num::warn_undef("concatenation (.) or string");
-                PStr::EMPTY
+                Str::EMPTY
             });
             et.warn([&name[..], b" is not a structure!"].concat());
         }
     };
     if let Some(entry) = table.entry(tag) {
         let info = entry.single()?.clone(); // (just to be safe)
-        if !info.flag("Struct") {
+        if !info.is_struct() {
             warn_no_structure(et, Some(info.name()));
             return None;
         }
         return Some(info);
     }
     // (the attributes of a table aren't tags, but ExifTool finds them here)
-    match table.attribute(&tag.into()) {
-        Some(Sv::Hash(_)) => {
+    if table.has_attribute(&tag.into()) {
+        if matches!(&tag[..], b"GROUPS" | b"NAMESPACE" | b"VARS") {
             warn_no_structure(et, None);
-            return None;
         }
-        Some(v) if v.truthy() => return None,
-        _ => {}
+        return None;
     }
     // create new entry in tag table for this structure
-    let mut g1 = Some(table.group(0)).filter(PStr::truthy).unwrap_or_else(|| "XMP".into());
+    let mut g1 = Some(table.group(0)).filter(Str::truthy).unwrap_or_else(|| "XMP".into());
     let mut name = tag.clone();
     // tag keys will have a group 1 prefix when coming from import of XML from -X option
     if let Some((ns, n)) = split_group(tag) {
         name = n;
         // remove leading "XMP-" if it exists because we add it later
-        let ns = ns.strip_prefix(b"XMP-").map_or_else(|| ns.clone(), PStr::from);
+        let ns = ns.strip_prefix(b"XMP-").map_or_else(|| ns.clone(), Str::from);
         g1 = [&g1[..], b"-", &std_ns(&ns)].concat().into();
     }
     let new = crate::taginfo! { "Name" => name.ucfirst() };
@@ -589,9 +547,9 @@ fn structure_tag(et: &mut ExifTool, info: &TagRef, props: &[StructProp]) -> Opti
 /// Adds values to a structure or list.
 struct Builder {
     /// The structure or list itself.
-    value: Sv,
+    value: Value,
     /// All lists that were changed.
-    lists: Vec<Sv>,
+    lists: Vec<Value>,
 }
 
 /// Where a value belongs.
@@ -599,13 +557,13 @@ enum Place {
     /// The structure or list for the tag.
     Top,
     /// A field of a structure.
-    Field(Sv, PStr),
+    Field(Value, Str),
     /// An item of a list.
-    Item(Sv, usize),
+    Item(Value, usize),
 }
 
 impl Builder {
-    fn get(&self, place: &Place) -> Sv {
+    fn get(&self, place: &Place) -> Value {
         match place {
             Place::Top => self.value.clone(),
             Place::Field(s, name) => s.as_hash().and_then(|h| h.get(name).cloned()).unwrap_or_default(),
@@ -613,19 +571,19 @@ impl Builder {
         }
     }
 
-    fn set(&mut self, place: &Place, val: Sv) -> Sv {
+    fn set(&mut self, place: &Place, val: Value) -> Value {
         match place {
             Place::Top => self.value = val.clone(),
             Place::Field(s, name) => {
-                if let Sv::Hash(h) = s {
+                if let Value::Hash(h) = s {
                     h.borrow_mut().insert(name.clone(), val.clone());
                 }
             }
             Place::Item(l, i) => {
-                if let Sv::Array(a) = l {
+                if let Value::Array(a) = l {
                     let mut a = a.borrow_mut();
                     if a.len() <= *i {
-                        a.resize(i + 1, Sv::Undef);
+                        a.resize(i + 1, Value::Undef);
                     }
                     a[*i] = val.clone();
                 }
@@ -636,10 +594,10 @@ impl Builder {
 
     /// Walk through the stored structure property information to rebuild this structure.
     /// Returns an error number if there is something else at this place.
-    fn add(&mut self, info: &TagRef, props: Vec<StructProp>, val: Sv) -> Result<(), i64> {
+    fn add(&mut self, info: &TagRef, props: Vec<StructProp>, val: Value) -> Result<(), i64> {
         // (fyi: 'lang-alt' Writable type will be valid even if tag is not pre-defined)
         let is_lang_alt = info.writable().is_some_and(|w| w == "lang-alt");
-        let lang = info.lang_code().filter(PStr::truthy);
+        let lang = info.lang_code().filter(Str::truthy);
         let mut place = Place::Top;
         let mut props = props.into_iter().peekable();
         while let Some(mut prop) = props.next() {
@@ -674,9 +632,9 @@ impl Builder {
             let inner = if let Some(index) = index {
                 // the field is a list
                 let mut list = match &next {
-                    Sv::Array(_) => next,
+                    Value::Array(_) => next,
                     v if v.truthy() => return Err(2),
-                    _ => self.set(&place, Sv::list(Vec::new())),
+                    _ => self.set(&place, Value::list(Vec::new())),
                 };
                 let mut index = list_index(&index); // remove digit count
                 let mut next = list.at(index);
@@ -689,7 +647,7 @@ impl Builder {
                         list = next;
                     } else {
                         self.lists.push(list.clone());
-                        list = self.set(&Place::Item(list, index), Sv::list(Vec::new()));
+                        list = self.set(&Place::Item(list, index), Value::list(Vec::new()));
                     }
                     next = list.at(index);
                     index = list_index(i);
@@ -703,7 +661,7 @@ impl Builder {
                         self.set(&place, val);
                         return Ok(());
                     }
-                    self.set(&place, Sv::hash(Hv::new()))
+                    self.set(&place, Value::hash(Hv::new()))
                 }
             } else if next.truthy() {
                 if !next.is_hash() {
@@ -714,41 +672,37 @@ impl Builder {
                 self.set(&place, val);
                 return Ok(());
             } else {
-                self.set(&place, Sv::hash(Hv::new()))
+                self.set(&place, Value::hash(Hv::new()))
             };
-            place = Place::Field(inner, PStr::EMPTY);
+            place = Place::Field(inner, Str::EMPTY);
         }
         Ok(())
     }
 }
 
-/// `ConvertStruct($et, $tagInfo, $value, $type)`: convert the values of the fields of a
+/// `ConvertStruct`: convert the values of the fields of a
 /// structure, or of a list of structures. Undefined fields are left out.
-///
-/// @perl Image::ExifTool::XMP::ConvertStruct
-pub fn convert_struct(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueType) -> Sv {
-    require(FILE);
+pub fn convert_struct(et: &mut ExifTool, info: &TagRef, value: &Value, ty: ValueType) -> Value {
     convert_fields(et, info, value, ty, None)
 }
 
 /// `parent` is the ID of the flattened tag for the structure.
-fn convert_fields(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueType, parent: Option<&PStr>) -> Sv {
-    let _call = perl::enter("Image::ExifTool::XMP::ConvertStruct");
+fn convert_fields(et: &mut ExifTool, info: &TagRef, value: &Value, ty: ValueType, parent: Option<&Str>) -> Value {
     match value {
-        Sv::Hash(h) => {
+        Value::Hash(h) => {
             let h = h.borrow().clone();
             let table = info.table();
-            let parent = parent.filter(|p| !p.is_empty()).cloned().unwrap_or_else(|| info.id().to_pstr());
+            let parent = parent.filter(|p| !p.is_empty()).cloned().unwrap_or_else(|| info.id().to_str());
             let is_ordered = h.contains_key(&b"_ordered_keys_"[..]);
             let mut out = Hv::new();
             let mut keys = Vec::new();
             for key in ordered_keys(&h) {
-                let mut id: PStr = [&parent[..], &key.ucfirst()].concat().into();
+                let mut id: Str = [&parent[..], &key.ucfirst()].concat().into();
                 let mut flat = table.and_then(|t| t.info(&id));
                 if flat.is_none() {
                     // handle variable-namespace structures
                     if let Some((ns, name)) = split_namespace(&key) {
-                        id = [ns, &parent, &PStr::from(name).ucfirst()].concat().into();
+                        id = [ns, &parent, &Str::from(name).ucfirst()].concat().into();
                         flat = table.and_then(|t| t.info(&id));
                     }
                 }
@@ -759,28 +713,28 @@ fn convert_fields(et: &mut ExifTool, info: &TagRef, value: &Sv, ty: ValueType, p
                 };
                 if v.is_defined() {
                     // maintain ordered keys if necessary
-                    keys.push(Sv::Str(key.clone()));
+                    keys.push(Value::Str(key.clone()));
                     out.insert(key, v);
                 }
             }
             if is_ordered {
-                out.insert("_ordered_keys_".into(), Sv::list(keys));
+                out.insert("_ordered_keys_".into(), Value::list(keys));
             }
-            Sv::hash(out)
+            Value::hash(out)
         }
-        Sv::Array(a) => {
+        Value::Array(a) => {
             let items = a.borrow().clone();
             let li = et.options.list_item.clone();
             if li.is_undef() {
-                let list = items.iter().map(|v| convert_fields(et, info, v, ty, parent)).filter(Sv::is_defined);
-                return Sv::list(list.collect());
+                let list = items.iter().map(|v| convert_fields(et, info, v, ty, parent)).filter(Value::is_defined);
+                return Value::list(list.collect());
             }
             let i = li.to_int();
             let i = if i < 0 { i + items.len() as i64 } else { i };
             let Some(v) = usize::try_from(i).ok().and_then(|i| items.get(i)).filter(|v| v.is_defined()) else {
-                return Sv::Undef;
+                return Value::Undef;
             };
-            et.options.list_item = Sv::Undef; // only do top-level list
+            et.options.list_item = Value::Undef; // only do top-level list
             let v = convert_fields(et, info, v, ty, parent);
             et.options.list_item = li;
             v
@@ -803,22 +757,22 @@ mod tests {
 
     #[test]
     fn structures() {
-        let text = |s: &str| Sv::from(s);
+        let text = |s: &str| Value::from(s);
         let mut inner = Hv::new();
         inner.insert("t".into(), text("TRUE"));
         let mut h = Hv::new();
         h.insert("a".into(), text(" x}|,y]"));
-        h.insert("b".into(), Sv::list(vec![text("1"), text("[z"), text("q]"), text("-3.5e10"), Sv::Undef]));
-        h.insert("c".into(), Sv::hash(inner));
-        h.insert("d".into(), Sv::Str(PStr::from(b"\xff\0\x01".to_vec())));
-        h.insert("_ordered_keys_".into(), Sv::list(["a", "b", "c", "d"].map(Sv::from).to_vec()));
-        let obj = Sv::hash(h);
+        h.insert("b".into(), Value::list(vec![text("1"), text("[z"), text("q]"), text("-3.5e10"), Value::Undef]));
+        h.insert("c".into(), Value::hash(inner));
+        h.insert("d".into(), Value::Str(Str::from(b"\xff\0\x01".to_vec())));
+        h.insert("_ordered_keys_".into(), Value::list(["a", "b", "c", "d"].map(Value::from).to_vec()));
+        let obj = Value::hash(h);
         let mut et = ExifTool::new();
-        let mut result = |format: Sv| {
+        let mut result = |format: Value| {
             et.options.struct_format = format;
             serialize_struct(&et, &obj)
         };
-        assert_eq!(&result(Sv::Undef)[..], b"{a=| x|}|||,y],b=[1,|[z,q|],-3.5e10,],c={t=TRUE},d=\xff\0\x01}");
+        assert_eq!(&result(Value::Undef)[..], b"{a=| x|}|||,y],b=[1,|[z,q|],-3.5e10,],c={t=TRUE},d=\xff\0\x01}");
         let json = r#"{"a":" x}|,y]","b":[1,"[z","q]",-3.5e10,null],"c":{"t":true},"d":"base64:/wAB"}"#;
         assert_eq!(result("JSON".into()), json);
         let json = r#"{"a":" x}|,y]","b":["1","[z","q]","-3.5e10",null],"c":{"t":"TRUE"},"d":"base64:/wAB"}"#;
@@ -840,26 +794,26 @@ mod tests {
             (b"\xe9", r#""base64:6Q==""#, r#""base64:6Q==""#),
         ];
         for (s, plain, quoted) in cases {
-            let v = Sv::Str(PStr::from(s.to_vec()));
+            let v = Value::Str(Str::from(s.to_vec()));
             assert_eq!(escape_json(&v, false), *plain);
             assert_eq!(escape_json(&v, true), *quoted);
         }
     }
 
-    fn hash(fields: &[(&str, Sv)]) -> Sv {
-        Sv::hash(fields.iter().map(|(k, v)| ((*k).into(), v.clone())).collect())
+    fn hash(fields: &[(&str, Value)]) -> Value {
+        Value::hash(fields.iter().map(|(k, v)| ((*k).into(), v.clone())).collect())
     }
 
     #[test]
     fn serialize_structures() {
         let mut et = ExifTool::new();
-        let list = Sv::list(vec!["p]q".into(), Sv::Undef, " z".into()]);
+        let list = Value::list(vec!["p]q".into(), Value::Undef, " z".into()]);
         let val = hash(&[("a", "x,y".into()), ("b", "[1]".into()), ("c", list), ("d", hash(&[("e", "a}b|".into())]))]);
         assert_eq!(serialize_struct(&et, &val), "{a=x|,y,b=|[1],c=[p|]q,,| z],d={e=a|}b||}}");
-        assert_eq!(serialize_struct(&et, &Sv::list(vec!["{x".into(), "a}b".into()])), "[|{x,a}b]");
-        assert_eq!(serialize_struct(&et, &Sv::bin("abc,d")), "abc|,d");
-        let list = Sv::list(vec!["t\tn\nr\r\x01\x7f\0z".into(), Sv::Undef, "TRUE".into()]);
-        let binary = hash(&[("e", Sv::str(b"\xff\xfe"))]);
+        assert_eq!(serialize_struct(&et, &Value::list(vec!["{x".into(), "a}b".into()])), "[|{x,a}b]");
+        assert_eq!(serialize_struct(&et, &Value::bin("abc,d")), "abc|,d");
+        let list = Value::list(vec!["t\tn\nr\r\x01\x7f\0z".into(), Value::Undef, "TRUE".into()]);
+        let binary = hash(&[("e", Value::str(b"\xff\xfe"))]);
         let val = hash(&[("a", "x\"y\\".into()), ("1", "2.5".into()), ("c", list), ("d", binary)]);
         et.set_option("StructFormat", "JSON");
         let json = r#"{1:2.5,"a":"x\"y\\","c":["t\tn\nr\r\u0001?z",null,true],"d":{"e":"base64://4="}}"#;
@@ -879,7 +833,7 @@ mod tests {
         }
         assert_eq!(escape_json(&"True".into(), false), "true");
         assert_eq!(escape_json(&"-12".into(), true), "\"-12\"");
-        assert_eq!(escape_json(&Sv::Undef, false), "null");
-        assert_eq!(escape_json(&Sv::Undef, true), "\"\"");
+        assert_eq!(escape_json(&Value::Undef, false), "null");
+        assert_eq!(escape_json(&Value::Undef, true), "\"\"");
     }
 }

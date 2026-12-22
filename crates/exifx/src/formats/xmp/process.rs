@@ -1,31 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Processing of a file or a block of XMP: finds out what kind of XML it is and how it is encoded.
 
-use super::parser::parse_xmp;
 use super::*;
+use super::parser::parse_xmp;
+use crate::engine::charset;
 
 /// What is known about the XML before it is parsed.
 #[derive(Default)]
 struct Source {
-    data: PStr,
+    data: Str,
     /// Position and length of the XMP in the data.
     start: usize,
     len: usize,
     /// Length given by the caller, if there is less data (as for the XML of Office documents).
     /// It is only printed.
     given_len: Option<i64>,
-    /// Format of the characters if they have more than one byte (`n`, `v`, `N` or `V`, as in the
-    /// `unpack` function of Perl).
+    /// Format of the characters if they have more than one byte: `n` and `N` for 2 and 4 bytes with the most important one
+    /// first, and `v` and `V` for the opposite order.
     format: Option<char>,
     /// The byte order mark, if the text might be encoded twice.
-    double: Option<PStr>,
+    double: Option<Str>,
     has_bom: bool,
     is_xml: bool,
     is_rdf: bool,
     is_svg: bool,
 }
 
-/// Is there any of the names of the outermost element in XMP: `/^<x(mp)?:x[ma]pmeta/`
+/// The length of the start of the outermost element in XMP, which has one of several names.
 fn is_xmpmeta(d: &[u8]) -> Option<usize> {
     [&b"<x:xmpmeta"[..], b"<x:xapmeta", b"<xmp:xmpmeta", b"<xmp:xapmeta"]
         .iter()
@@ -51,14 +52,13 @@ fn starts_with_spaced(d: &[u8], text: &[u8]) -> bool {
     text.iter().all(|c| d.find(|b| **b != 0) == Some(c))
 }
 
-/// Byte order mark at the beginning of the data: `/((\0\0)?\xfe\xff|\xff\xfe(\0\0)?|\xef\xbb\xbf)/`
+/// Byte order mark at the beginning of the data.
 fn byte_order_mark(d: &[u8]) -> Option<&[u8]> {
     let marks: [&[u8]; 5] = [b"\0\0\xfe\xff", b"\xfe\xff", b"\xff\xfe\0\0", b"\xff\xfe", b"\xef\xbb\xbf"];
     marks.into_iter().find(|m| d.starts_with(m))
 }
 
-/// `ProcessXMP($et, $dirInfo, $tagTablePtr)`: extract information from XMP data, or from an XMP,
-/// SVG, INX, PLIST or other XML file. Returns 1 on success.
+/// Extract information from XMP data, or from an XMP, SVG, INX, PLIST or other XML file. Returns 1 on success.
 ///
 /// The following flavours of XMP files are currently recognized:
 /// - standard XMP with xpacket, x:xmpmeta and rdf:RDF elements
@@ -70,8 +70,6 @@ fn byte_order_mark(d: &[u8]) -> Option<&[u8]> {
 /// - UTF-8, UTF-16 and UTF-32 encoded XMP
 /// - erroneously double-UTF8 encoded XMP
 /// - otherwise valid files with leading XML comment
-///
-/// @perl Image::ExifTool::XMP::ProcessXMP
 pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut table = Some(table).filter(|t| !t.is_none());
     let path = et.metadata_path();
@@ -127,21 +125,21 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         src.len = src.data.len();
     }
     // avoid scanning for XMP later in case ScanForXMP is set
-    if table == main_table() {
+    if table == table::table("XMP::Main") {
         et.set("FoundXMP", 1);
     }
     // set XMP parsing options
     et.xmp().opts = dir.xmp_opts.unwrap_or_default();
     // ignore any specified properties (XML hack)
     let ignored = dir.get("IgnoreProp").as_hash().map(|h| {
-        h.iter().filter(|(_, v)| v.truthy()).map(|(k, _)| k.clone()).collect::<FxHashSet<PStr>>()
+        h.iter().filter(|(_, v)| v.truthy()).map(|(k, _)| k.clone()).collect::<FxHashSet<Str>>()
     });
     NAMESPACES.with_borrow_mut(|n| n.ignore_prop = ignored.unwrap_or_default());
 
     // need to preserve list indices to be able to handle multi-dimensional lists
     let mut keep_flat = false;
     if et.options.struct_.truthy() {
-        if et.options.struct_.to_pstr() == "2" {
+        if et.options.struct_.to_str() == "2" {
             keep_flat = true; // preserve flattened tags
             // setting NO_LIST to 0 combines list items in a TAG_EXTRA "NoList" element
             // to allow them to be re-listed later if necessary.  A "NoListDel" element
@@ -152,7 +150,7 @@ pub fn process_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
     }
     // don't generate structures if this isn't real XMP
-    if dir.flag("BlockInfo") || dir.flag("NoStruct") {
+    if dir.block_info.is_some() || dir.flag("NoStruct") {
         et.xmp().no_struct = true;
     }
 
@@ -208,14 +206,14 @@ impl State {
     }
 }
 
-/// `$stdPath{$$et{FILE_TYPE}}`: standard location of the XMP in this type of file.
-fn standard_path(et: &ExifTool) -> Option<PStr> {
-    pdata!("Image::ExifTool::XMP::stdPath").lookup(&et.file_type).map(|n| n.to_pstr())
+/// Standard location of the XMP in this type of file.
+fn standard_path(et: &ExifTool) -> Option<Str> {
+    tables::STD_PATH.look_up(&et.file_type).map(Str::from)
 }
 
 /// Check if this is the standard location for XMP, if that is important. Returns false if the
 /// XMP must be ignored.
-fn check_path(et: &mut ExifTool, dir: &DirInfo, path: &PStr) -> bool {
+fn check_path(et: &mut ExifTool, dir: &DirInfo, path: &Str) -> bool {
     // ignore non-standard XMP while in strict MWG compatibility mode
     let is_strict = crate::formats::mwg::is_strict();
     let validate = et.options.validate.truthy();
@@ -280,8 +278,8 @@ fn without_nulls(d: &[u8]) -> Vec<u8> {
     d.iter().copied().filter(|b| *b != 0).collect()
 }
 
-/// Length of a comment with the white space around it: `/^\s*<!--.*?-->\s+/s`. The result is
-/// `None` if there is no comment, and 0 if it isn't complete.
+/// Length of a comment with the white space around it. The result is `None` if there is no comment, and 0 if it isn't
+/// complete.
 fn leading_comment(d: &[u8]) -> Option<usize> {
     let start = d.iter().take_while(|b| is_space(b)).count();
     if !d[start..].starts_with(b"<!--") {
@@ -327,7 +325,7 @@ fn from_file(et: &mut ExifTool, dir: &mut DirInfo, table: &mut Option<Table>) ->
         buff.extend_from_slice(&more);
     }
     let mut src = Source::default();
-    let mut file_type: Option<PStr> = None;
+    let mut file_type: Option<Str> = None;
     let mut mime = None;
     let mut has_xmp = false;
     // check to see if this is XMP format
@@ -415,7 +413,7 @@ fn from_file(et: &mut ExifTool, dir: &mut DirInfo, table: &mut Option<Table>) ->
             if ext == "MODD" {
                 file_type = Some(ext);
             }
-            *table = get_tag_table("Image::ExifTool::PLIST::Main");
+            *table = Some(table::table("PLIST::Main"));
             dir.xmp_opts.get_or_insert_default().found_proc = Some(crate::formats::plist::found_tag);
         }
         Some(_) => {}
@@ -450,7 +448,7 @@ fn from_file(et: &mut ExifTool, dir: &mut DirInfo, table: &mut Option<Table>) ->
     Ok(src)
 }
 
-/// Is this an InDesign file: `/^[^\n\r]*[\n\r]+<\?aid /s`
+/// Is this an InDesign file? The second line begins with `<?aid `.
 fn is_indesign(d: &[u8]) -> bool {
     let is_end = |b: &u8| matches!(b, b'\n' | b'\r');
     let Some(end) = d.iter().position(is_end) else { return false };
@@ -458,7 +456,7 @@ fn is_indesign(d: &[u8]) -> bool {
     d[next..].starts_with(b"<?aid ")
 }
 
-/// Name of the document type: `/<!DOCTYPE\s+(\w+)/`
+/// Name of the document type.
 fn doc_type(d: &[u8]) -> Option<&[u8]> {
     const START: &[u8] = b"<!DOCTYPE";
     let mut pos = 0;
@@ -472,7 +470,7 @@ fn doc_type(d: &[u8]) -> Option<&[u8]> {
     }
 }
 
-/// Is there an element with this name: `/<svg[\s>]/`
+/// Is there an element with this start, like `<svg`?
 fn has_element(d: &[u8], name: &[u8]) -> bool {
     let mut pos = 0;
     while let Some(i) = find(d, pos, name) {
@@ -487,7 +485,7 @@ fn has_element(d: &[u8], name: &[u8]) -> bool {
 /// Brute force search for the first XMP packet in an INX file:
 /// - start: `<![CDATA[<?xpacket begin` (24 bytes)
 /// - end: `<?xpacket end="r"?>]]>` (22 bytes)
-fn read_inx(et: &mut ExifTool, raf: &Raf) -> Result<PStr, i64> {
+fn read_inx(et: &mut ExifTool, raf: &Raf) -> Result<Str, i64> {
     const START: &[u8] = b"<![CDATA[<?xpacket begin";
     const END: &[u8] = b"<?xpacket end=\"";
     if !raf.seek(0, 0) {
@@ -531,7 +529,7 @@ fn read_inx(et: &mut ExifTool, raf: &Raf) -> Result<PStr, i64> {
     }
 }
 
-/// `unpack("$fmt*", $data)`
+/// The characters of a text whose format is one of `n`, `v`, `N` and `V`.
 fn unpack(d: &[u8], format: char) -> impl Iterator<Item = u32> + '_ {
     let size = if matches!(format, 'n' | 'v') { 2 } else { 4 };
     let is_big = matches!(format, 'n' | 'N');
@@ -543,7 +541,7 @@ fn unpack(d: &[u8], format: char) -> impl Iterator<Item = u32> + '_ {
 
 /// Decode text that has a byte order mark. If its characters are bytes of UTF-8, it was
 /// converted to UTF twice, otherwise only the mark is removed.
-fn decode_double(et: &mut ExifTool, src: &mut Source, bom: &PStr, is_file: bool) {
+fn decode_double(et: &mut ExifTool, src: &mut Source, bom: &Str, is_file: bool) {
     // remove leading BOM
     let data = src.data.slice(src.start + bom.len()..);
     let decoded: Option<Vec<u8>> = if *bom == "\u{feff}" {
@@ -577,10 +575,7 @@ fn decode_double(et: &mut ExifTool, src: &mut Source, bom: &PStr, is_file: bool)
 
 /// Extract XMP/XML as a block if specified. Returns true if nothing else should be extracted.
 fn extract_block(et: &mut ExifTool, dir: &DirInfo, src: &Source) -> bool {
-    let info = match dir.get("BlockInfo") {
-        Sv::Tag(t) => Some(t),
-        _ => None,
-    };
+    let info = dir.block_info.clone();
     let name = info.as_ref().map_or_else(|| "XMP".into(), |t| t.name());
     let lc = name.to_ascii_lowercase();
     let extract = et.option("BlockExtract");

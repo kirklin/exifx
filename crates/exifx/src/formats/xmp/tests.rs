@@ -8,15 +8,15 @@ const START: &str = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF \
                      xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about=''>";
 const END: &str = "</rdf:Description></rdf:RDF></x:xmpmeta>";
 
-fn show(v: &Sv) -> String {
+fn show(v: &Value) -> String {
     match v {
-        Sv::Array(a) => format!("[{}]", a.borrow().iter().map(show).collect::<Vec<_>>().join(",")),
-        Sv::Hash(h) => {
+        Value::Array(a) => format!("[{}]", a.borrow().iter().map(show).collect::<Vec<_>>().join(",")),
+        Value::Hash(h) => {
             let h = h.borrow();
             let fields: Vec<_> = ordered_keys(&h).iter().map(|k| format!("{k}={}", show(&h[k]))).collect();
             format!("{{{}}}", fields.join(","))
         }
-        Sv::Ref(_) => format!("REF<{}>", v.data()),
+        Value::Ref(_) => format!("REF<{}>", v.data()),
         v => v.to_text(),
     }
 }
@@ -129,7 +129,7 @@ fn rationals() {
         ("1/3", "0.333333333333333"),
         ("4/2\n", "2"),
     ] {
-        assert_eq!(convert_rational(val.as_bytes()).unwrap_or_default().to_pstr(), result);
+        assert_eq!(convert_rational(val.as_bytes()).unwrap_or_default().to_str(), result);
     }
     assert!(convert_rational(b"1/2/3").is_none());
     assert!(convert_rational(b"a/1").is_none());
@@ -142,10 +142,10 @@ fn rationals() {
 #[test]
 fn tag_ids() {
     let id = |path: &str| {
-        let props: Vec<PStr> = path.split('/').map(PStr::from).collect();
+        let props: Vec<Str> = path.split('/').map(Str::from).collect();
         let (mut list, mut ns_list) = (Vec::new(), Vec::new());
         let (id, ns) = get_xmp_tag_id(&props, Some(&mut list), Some(&mut ns_list));
-        let join = |p: &[PStr]| p.iter().map(|s| s.to_text()).collect::<Vec<_>>().join(" ");
+        let join = |p: &[Str]| p.iter().map(|s| s.to_text()).collect::<Vec<_>>().join(" ");
         let list: Vec<_> = list.iter().zip(&ns_list).map(|(p, n)| format!("{n}:{}", join(p))).collect();
         format!("{} {ns} {}", id.unwrap_or_default(), list.join("/"))
     };

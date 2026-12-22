@@ -1,34 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Writing structures: the functions of XMPStruct.pl that are used only for this.
+//! Writing structures.
 
 use super::get_lang_code;
+use crate::strcat;
+use crate::engine::ExifTool;
 use crate::engine::lookup::find_tags;
 use crate::engine::table::Table;
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::value::{ordered_keys, ValueType};
-use crate::engine::ExifTool;
-use crate::formats::xmp::{
-    escape_xml, is_space, register_namespace, std_ns, struct_table, Attrs, Capture, NsMap,
-};
-use crate::pcat;
-use crate::perl::regex::Variable;
-use crate::perl::{self, warn, Hv, PStr, Sv};
+use crate::formats::xmp::{escape_xml, is_space, register_namespace, std_ns, Attrs, Capture, NsMap};
+use crate::value::{Hv, Str, Value};
+use crate::warnings::warn;
 use crate::write::new_value::NvRef;
-use crate::write::xmp::{add_struct_type, check_xmp, conform_path, get_property_path, path};
-use std::collections::{btree_map::Entry, BTreeMap, HashMap};
-use std::thread::LocalKey;
+use crate::write::xmp::{check_xmp, conform_path, get_property_path, path};
+use std::collections::{BTreeMap, HashMap};
 
 /// Name of the field which stands for an empty structure in XMP. (It starts with '~' so it will
 /// come after all valid structure fields, which is necessary when serializing the XMP later.)
 pub const DUMMY_FIELD: &str = "~dummy~";
 
-thread_local! {
-    /// The expressions with the names of fields in `CheckStruct`.
-    static FIELD: Variable = const { Variable::new() };
-    static TRANSLATED_FIELD: Variable = const { Variable::new() };
-}
-
-fn text(parts: &[&[u8]]) -> PStr {
+fn text(parts: &[&[u8]]) -> Str {
     parts.concat().into()
 }
 
@@ -38,21 +29,16 @@ fn is_lang_alt(field: &TagRef) -> bool {
 
 // ---- checking new values ----------------------------------------------------------------------
 
-/// `CheckStruct($et, $struct, $strTable)`: check a structure before it is written. The result is
-/// a copy with the correct names of the fields. The inverse conversions are applied to the
+/// Check a structure before it is written. The result is a copy with the correct names of the fields. The inverse conversions are applied to the
 /// values of the fields, except for the PrintConv if the name of a field ends with "#".
 ///
-/// Fields that can't be written are left out with a warning (`CHECK_WARN`). It is an error if no
-/// other fields are left.
-///
-/// @perl Image::ExifTool::XMP::CheckStruct
-pub fn check_struct(et: &mut ExifTool, value: &Sv, fields: Table) -> Result<Sv, PStr> {
-    let _call = perl::enter("Image::ExifTool::XMP::CheckStruct");
-    let name = fields.get("STRUCT_NAME").to_pstr();
+/// Fields that can't be written are left out with a warning. It is an error if no other fields are left.
+pub fn check_struct(et: &mut ExifTool, value: &Value, fields: Table) -> Result<Value, Str> {
+    let name = Str::from(fields.def().name);
     let name = if name.truthy() { name } else { text(&[b"XMP ", &register_namespace(fields)]) };
-    let Sv::Hash(value) = value else { return Err(text(&[b"Expecting ", &name, b" structure"])) };
+    let Value::Hash(value) = value else { return Err(text(&[b"Expecting ", &name, b" structure"])) };
     let value = value.borrow().clone();
-    let is_ordered = value.get(&b"_ordered_keys_"[..]).is_some_and(Sv::truthy);
+    let is_ordered = value.get(&b"_ordered_keys_"[..]).is_some_and(Value::truthy);
     let mut copy = Hv::new();
     let mut order = Vec::new();
     let mut warning = None;
@@ -68,45 +54,45 @@ pub fn check_struct(et: &mut ExifTool, value: &Sv, fields: Table) -> Result<Sv, 
         }
     }
     if is_ordered {
-        copy.insert("_ordered_keys_".into(), Sv::list(order));
+        copy.insert("_ordered_keys_".into(), Value::list(order));
     }
     match warning {
         Some(w) if copy.is_empty() => return Err(w),
         Some(w) => et.w.check_warn = Some(w),
         None => {}
     }
-    Ok(Sv::hash(copy))
+    Ok(Value::hash(copy))
 }
 
 /// Check one field. Returns its correct name and the new value, or nothing if the field must be
 /// ignored without a warning. `name` is the name of the structure.
 fn check_field(
     et: &mut ExifTool,
-    key: &PStr,
-    val: Sv,
+    key: &Str,
+    val: Value,
     fields: Table,
-    name: &PStr,
-) -> Result<Option<(PStr, Sv)>, PStr> {
+    name: &Str,
+) -> Result<Option<(Str, Value)>, Str> {
     // allow trailing '#' to disable print conversion on a per-field basis
     let (id, ty) = match key.strip_suffix(b"#") {
-        Some(id) => (PStr::from(id), Some(ValueType::ValueConv)),
+        Some(id) => (Str::from(id), Some(ValueType::ValueConv)),
         // (the end of the name may also be before a newline)
         None => match key.strip_suffix(b"#\n") {
-            Some(id) => (pcat![id, "\n"], Some(ValueType::ValueConv)),
+            Some(id) => (strcat![id, "\n"], Some(ValueType::ValueConv)),
             None => (key.clone(), None),
         },
     };
-    let (id, field) = match find_field(fields, &id, &FIELD) {
+    let (id, field) = match find_field(fields, &id) {
         Some(found) => found,
         None => add_field(et, fields, &id, name)?,
     };
     let no_structure = || text(&[&id, b" is not a structure in ", name]);
-    let structure = struct_table(&field);
-    let is_struct = structure.is_some() || field.flag("Struct"); // (its name may be unknown)
+    let structure = field.struct_table();
+    let is_struct = structure.is_some();
     let val = match &val {
         // recursively check this structure
-        Sv::Hash(_) => check_struct(et, &val, structure.ok_or_else(no_structure)?)?,
-        Sv::Array(items) => {
+        Value::Hash(_) => check_struct(et, &val, structure.ok_or_else(no_structure)?)?,
+        Value::Array(items) => {
             if !field.is_list() {
                 return Err(text(&[&id, b" is not a list in ", name]));
             }
@@ -115,25 +101,25 @@ fn check_field(
             let mut copy = Vec::with_capacity(items.len());
             for item in items {
                 copy.push(match &item {
-                    Sv::Hash(_) => check_struct(et, &item, structure.ok_or_else(no_structure)?)?,
+                    Value::Hash(_) => check_struct(et, &item, structure.ok_or_else(no_structure)?)?,
                     v if v.is_ref() => return Err(text(&[b"Invalid value for ", &id, b" in ", name])),
                     v if is_struct => {
                         // (allow empty structures)
-                        if !v.to_pstr().iter().all(is_space) {
+                        if !v.to_str().iter().all(is_space) {
                             return Err(text(&[&id, b" items are not valid structures"]));
                         }
-                        Sv::hash(Hv::new())
+                        Value::hash(Hv::new())
                     }
                     v => check_value(et, v.clone(), &field, &id, name, ty, true)?.unwrap_or_default(),
                 });
             }
-            Sv::list(copy)
+            Value::list(copy)
         }
         _ if is_struct => return Err(text(&[b"Improperly formed structure in ", name, b" ", &id])),
         _ => {
             let Some(val) = check_value(et, val, &field, &id, name, ty, false)? else { return Ok(None) };
             // turn this into a list if necessary
-            if field.is_list() { Sv::list(vec![val]) } else { val }
+            if field.is_list() { Value::list(vec![val]) } else { val }
         }
     };
     Ok(Some((id, val)))
@@ -143,58 +129,44 @@ fn check_field(
 /// aren't ignored: an empty string is used for missing ones.
 fn check_value(
     et: &mut ExifTool,
-    val: Sv,
+    val: Value,
     field: &TagRef,
-    id: &PStr,
-    name: &PStr,
+    id: &Str,
+    name: &Str,
     ty: Option<ValueType>,
     is_item: bool,
-) -> Result<Option<Sv>, PStr> {
-    let or_empty = |v: Sv| if is_item && v.is_undef() { Sv::from("") } else { v };
+) -> Result<Option<Value>, Str> {
+    let or_empty = |v: Value| if is_item && v.is_undef() { Value::from("") } else { v };
     let val = et.sanitize(&or_empty(val));
-    let (val, error) = et.conv_inv(val, field, id, name, ty, Some(&PStr::EMPTY));
-    if let Some(e) = error.filter(PStr::truthy) {
+    let (val, error) = et.conv_inv(val, field, id, name, ty, Some(&Str::EMPTY));
+    if let Some(e) = error.filter(Str::truthy) {
         return Err(e);
     }
     let mut val = or_empty(val);
     if val.is_undef() {
         return Ok(None);
     }
-    match check_xmp(et, field, &mut val, None).filter(PStr::truthy) {
+    match check_xmp(et, field, &mut val, None).filter(Str::truthy) {
         Some(e) => Err(text(&[&e, b" in ", name, b" ", id])),
         None => Ok(Some(val)),
     }
 }
 
-/// Find a field by its name. The case of the name is corrected if necessary, with the given expression.
-fn find_field(fields: Table, id: &PStr, pattern: &'static LocalKey<Variable>) -> Option<(PStr, TagRef)> {
+/// Find a field by its name. The case of the name is corrected if necessary.
+fn find_field(fields: Table, id: &Str) -> Option<(Str, TagRef)> {
     if let Some(field) = fields.info(id) {
         return Some((id.clone(), field));
     }
-    // (ExifTool uses the name as a regular expression. Names in JSON format may have any characters.)
-    let is_plain = id.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b' '));
-    let expression = pcat!["^", id, "$"];
-    let re = match is_plain {
-        true => {
-            pattern.with(|p| p.replace(&expression));
-            None
-        }
-        false => Some(pattern.with(|p| p.compile(&expression, "i")).ok()?),
-    };
-    let is_same = |k: &PStr| match &re {
-        Some(re) => re.is_match(k),
-        None => k.eq_ignore_ascii_case(id),
-    };
+    let is_same = |k: &Str| k.eq_ignore_ascii_case(id);
     // (sort in reverse to get lower case (not special) tags first)
-    let keys = fields.keys().into_iter().map(|k| k.to_pstr()).chain(fields.attributes());
-    let fixed = keys.filter(is_same).max()?;
+    let fixed = fields.keys().into_iter().map(|k| k.to_str()).filter(is_same).max()?;
     let field = fields.info(&fixed)?;
     Some((fixed, field))
 }
 
 /// Add a field to a structure if this is possible: any XMP tag to a structure without a
 /// namespace, or another language of a field.
-fn add_field(et: &mut ExifTool, fields: Table, id: &PStr, name: &PStr) -> Result<(PStr, TagRef), PStr> {
+fn add_field(et: &mut ExifTool, fields: Table, id: &Str, name: &Str) -> Result<(Str, TagRef), Str> {
     // generate wildcard fields on the fly (eg. mwg-rs:Extensions)
     if !fields.namespace().is_some_and(|ns| ns.truthy()) {
         return add_wildcard_field(et, fields, id)
@@ -203,7 +175,7 @@ fn add_field(et: &mut ExifTool, fields: Table, id: &PStr, name: &PStr) -> Result
     // generate lang-alt fields on the fly (eg. Iptc4xmpExt:AOTitle)
     let (base, lang) = get_lang_code(id);
     if let Some(lang) = lang {
-        if let Some((base, src)) = find_field(fields, &base, &TRANSLATED_FIELD).filter(|(_, f)| is_lang_alt(f)) {
+        if let Some((base, src)) = find_field(fields, &base).filter(|(_, f)| is_lang_alt(f)) {
             let id = if lang.truthy() { text(&[&base, b"-", &lang]) } else { id.clone() };
             // create new structure field if necessary
             let field = fields.info(&id).unwrap_or_else(|| {
@@ -221,13 +193,13 @@ fn add_field(et: &mut ExifTool, fields: Table, id: &PStr, name: &PStr) -> Result
 }
 
 /// Add a field for an XMP tag to a structure that may have any fields.
-fn add_wildcard_field(et: &mut ExifTool, fields: Table, id: &PStr) -> Option<(PStr, TagRef)> {
+fn add_wildcard_field(et: &mut ExifTool, fields: Table, id: &Str) -> Option<(Str, TagRef)> {
     // (there must be something before and after the colon)
     let colon = id.iter().enumerate().skip(1).rev().skip(1).find(|(_, b)| **b == b':').map(|(i, _)| i);
     let (group, mut name) = match colon {
         // (ExifTool intended to ignore a group of 'XMP', but this doesn't work)
-        Some(i) => (PStr::from(id[..i].to_ascii_lowercase()), id.slice(i + 1..)),
-        None => (PStr::EMPTY, id.clone()),
+        Some(i) => (Str::from(id[..i].to_ascii_lowercase()), id.slice(i + 1..)),
+        None => (Str::EMPTY, id.clone()),
     };
     let mut lang = None;
     let mut matches = find_tags(&name);
@@ -239,7 +211,7 @@ fn add_wildcard_field(et: &mut ExifTool, fields: Table, id: &PStr) -> Option<(PS
         }
     }
     // find best matching tag
-    let mut best: Option<(i64, TagRef, PStr)> = None;
+    let mut best: Option<(i64, TagRef, Str)> = None;
     for tag in matches {
         let group1 = et.get_group(&tag, 1);
         if et.get_group(&tag, 0) != "XMP"
@@ -270,13 +242,12 @@ fn add_wildcard_field(et: &mut ExifTool, fields: Table, id: &PStr) -> Option<(PS
     // create new structure field if necessary
     // (also copies the necessary TagID and PropertyPath)
     let field = TagInfo::clone(&tag);
-    let ns = tag.str("Namespace").filter(PStr::truthy).or_else(|| tag.table()?.namespace());
+    let ns = tag.str("Namespace").filter(Str::truthy).or_else(|| tag.table()?.namespace());
     field.set("Namespace", ns);
     field.set("LangCode", lang);
     // delete stuff we don't need (shouldn't cause harm, but better safe than sorry)
-    // - need to keep StructType and Table in case we need to call add_struct_type() later
     field.delete("Description");
-    field.delete("Groups");
+    field.remove_groups();
     let field = field.into_ref();
     fields.insert(&id, field.clone());
     Some((id, field))
@@ -296,26 +267,23 @@ pub struct Deleted {
 }
 
 /// A property path with the group name in front of it, as it is printed.
-fn printable_path(path: &PStr) -> Vec<u8> {
+fn printable_path(path: &Str) -> Vec<u8> {
     let n = path.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
     [b"XMP-", &std_ns(&path.slice(..n))[..], &path[n..]].concat()
 }
 
-/// `DeleteStruct($et, $capture, \$path, $nvHash, \$changed)`: delete existing structures if they
-/// must be overwritten. The path is changed to the path of the new structure.
-///
-/// @perl Image::ExifTool::XMP::DeleteStruct
+/// Delete existing structures if they must be overwritten. The path is changed to the path of the new structure.
 pub fn delete_struct(
     et: &mut ExifTool,
     capture: &mut Capture,
-    path: &mut PStr,
+    path: &mut Str,
     nv: &NvRef,
     changed: &mut i64,
 ) -> Deleted {
     // find all existing elements belonging to this structure
-    let root_len = |p: &PStr| path::match_structure(p, path);
-    let paths: Vec<PStr> = capture.keys().filter(|p| root_len(p).is_some()).cloned().collect();
-    let root = |p: Option<&PStr>| p.and_then(|p| Some(p.slice(..root_len(p)?)));
+    let root_len = |p: &Str| path::match_structure(p, path);
+    let paths: Vec<Str> = capture.keys().filter(|p| root_len(p).is_some()).cloned().collect();
+    let root = |p: Option<&Str>| p.and_then(|p| Some(p.slice(..root_len(p)?)));
     let mut result = Deleted { has_existed: !paths.is_empty(), ..Deleted::default() };
     let del_value = nv.del_value.borrow().clone();
     let (mut deleted, new_path) = match del_value {
@@ -372,17 +340,17 @@ pub fn delete_struct(
 /// properties, and the path of the first structure.
 fn matching_structures(
     capture: &Capture,
-    path: &PStr,
-    paths: &[PStr],
+    path: &Str,
+    paths: &[Str],
     nv: &NvRef,
-    values: &[Sv],
-) -> (Vec<PStr>, Option<PStr>) {
+    values: &[Value],
+) -> (Vec<Str>, Option<Str>) {
     let mut deleted = Vec::new();
-    let mut first: Option<PStr> = None;
-    let Some(fields) = struct_table(&nv.tag) else { return (deleted, first) };
+    let mut first: Option<Str> = None;
+    let Some(fields) = nv.tag.struct_table() else { return (deleted, first) };
     // (the paths of all previous fields are compared again if the structure isn't in a list,
     // those of previous values too, as in ExifTool)
-    let mut candidates: Vec<PStr> = Vec::new();
+    let mut candidates: Vec<Str> = Vec::new();
     // all fields must match corresponding elements in the same
     // root structure for it to be deleted
     for val in values.iter().filter(|v| v.is_hash()) {
@@ -391,7 +359,7 @@ fn matching_structures(
         if add_new_struct(None, &NsMap::default(), &mut wanted, path, val, fields) == 0 {
             continue;
         }
-        let mut num_matches: BTreeMap<PStr, usize> = BTreeMap::new();
+        let mut num_matches: BTreeMap<Str, usize> = BTreeMap::new();
         for (p, (val, attrs)) in &wanted {
             if p.contains(&b' ') {
                 candidates = paths.iter().filter(|q| path::matches(q, p)).cloned().collect();
@@ -424,20 +392,17 @@ fn matching_structures(
 
 // ---- adding structures ----------------------------------------------------------------------------
 
-/// `AddNewTag($et, $tagInfo, $capture, $path, \$val, \%langIdx)`: add a field of a structure.
-/// `lang_index` counts the languages for each property path.
-///
-/// @perl Image::ExifTool::XMP::AddNewTag
+/// Add a field of a structure. `lang_index` counts the languages for each property path.
 fn add_new_tag(
     et: Option<&mut ExifTool>,
     field: &TagRef,
     capture: &mut Capture,
-    path: &PStr,
-    val: &Sv,
-    lang_index: &mut HashMap<PStr, u64>,
+    path: &Str,
+    val: &Value,
+    lang_index: &mut HashMap<Str, u64>,
 ) {
     let mut path = path.clone();
-    let mut val = escape_xml(&val.to_pstr());
+    let mut val = escape_xml(&val.to_str());
     let mut attrs = Attrs::default();
     // support writing RDF "resource" values
     if field.flag("Resource") {
@@ -450,7 +415,7 @@ fn add_new_tag(
             path = path::set_index(&path, &at, &path::index(*count)); // set list index
         }
         *count += 1; // save next list index
-        let lang = field.lang_code().filter(PStr::truthy);
+        let lang = field.lang_code().filter(Str::truthy);
         attrs.insert("xml:lang".into(), lang.unwrap_or_else(|| "x-default".into()));
     }
     // print verbose message
@@ -460,27 +425,23 @@ fn add_new_tag(
     capture.insert(path, (val, attrs));
 }
 
-/// `AddNewStruct($et, $tagInfo, $capture, $basePath, $struct, $strTable)`: add all fields of a
-/// structure to the properties of XMP. `used` are the namespaces of the file. There are no
+/// Add all fields of a structure to the properties of XMP. `used` are the namespaces of the file. There are no
 /// messages without an ExifTool object. Returns the number of tags changed.
-///
-/// @perl Image::ExifTool::XMP::AddNewStruct
 pub fn add_new_struct(
     mut et: Option<&mut ExifTool>,
     used: &NsMap,
     capture: &mut Capture,
-    base: &PStr,
-    value: &Sv,
+    base: &Str,
+    value: &Value,
     fields: Table,
 ) -> i64 {
-    let _call = perl::enter("Image::ExifTool::XMP::AddNewStruct");
-    let Sv::Hash(value) = value else { return 0 };
+    let Value::Hash(value) = value else { return 0 };
     // add dummy field to allow empty structures
     if value.borrow().is_empty() {
         value.borrow_mut().insert(DUMMY_FIELD.into(), "".into());
     }
     let value = value.borrow().clone();
-    let ns = fields.namespace().filter(PStr::truthy).unwrap_or_default();
+    let ns = fields.namespace().filter(Str::truthy).unwrap_or_default();
     let mut lang_index = HashMap::new();
     let mut changed = 0;
     for id in ordered_keys(&value) {
@@ -493,13 +454,12 @@ pub fn add_new_struct(
         let val = value.get(&id).cloned().unwrap_or_default();
         let prop_path = field_path(&field, &ns, &id);
         let path = text(&[base, b"/", &conform_path(used, &prop_path)]);
-        let mut added_tag = false;
         match &val {
-            Sv::Hash(_) => {
-                let Some(fields) = struct_table(&field) else { continue };
+            Value::Hash(_) => {
+                let Some(fields) = field.struct_table() else { continue };
                 changed += add_new_struct(et.as_deref_mut(), used, capture, &path, &val, fields);
             }
-            Sv::Array(items) => {
+            Value::Array(items) => {
                 if !field.is_list() {
                     continue;
                 }
@@ -509,14 +469,13 @@ pub fn add_new_struct(
                 for item in items.borrow().iter() {
                     let path = if i == 0 { path.clone() } else { list_item_path(used, base, &prop_path, i) };
                     if item.is_hash() {
-                        let Some(fields) = struct_table(&field) else { continue };
+                        let Some(fields) = field.struct_table() else { continue };
                         if add_new_struct(et.as_deref_mut(), used, capture, &path, item, fields) == 0 {
                             continue;
                         }
                     // don't write empty items in upper-level list
-                    } else if !item.to_pstr().is_empty() || (item.is_defined() && is_simple_list) {
+                    } else if !item.to_str().is_empty() || (item.is_defined() && is_simple_list) {
                         add_new_tag(et.as_deref_mut(), &field, capture, &path, item, &mut lang_index);
-                        added_tag = true;
                     }
                     changed += 1;
                     i += 1;
@@ -524,54 +483,35 @@ pub fn add_new_struct(
             }
             _ => {
                 add_new_tag(et.as_deref_mut(), &field, capture, &path, &val, &mut lang_index);
-                added_tag = true;
                 changed += 1;
             }
-        }
-        // this is tricky, but we must add the rdf:type for contained structures
-        // in the case that a whole hierarchy was added at once by writing a
-        // flattened tag inside a variable-namespace structure
-        if let Some(table) = field.table().filter(|_| added_tag && field.flag("StructType")) {
-            add_struct_type(used, table, capture, &prop_path, Some(base));
-        }
-    }
-    // add 'rdf:type' property if necessary
-    let kind = fields.get("TYPE").to_pstr();
-    if kind.truthy() && changed != 0 {
-        let path = text(&[base, b"/", &conform_path(used, &"rdf:type".into())]);
-        if let Entry::Vacant(entry) = capture.entry(path) {
-            if let Some(et) = et.filter(|et| et.verbose() > 1) {
-                et.verbose_value([b"+ ", &printable_path(entry.key())[..]].concat(), &(&kind).into(), "");
-            }
-            let attrs = Attrs::from_iter([("rdf:resource".into(), kind)]);
-            entry.insert((PStr::EMPTY, attrs));
         }
     }
     changed
 }
 
 /// Property path of a field below its structure, which is saved for the next time.
-fn field_path(field: &TagRef, ns: &PStr, id: &PStr) -> PStr {
-    if let Some(path) = field.str("PropertyPath").filter(PStr::truthy) {
+fn field_path(field: &TagRef, ns: &Str, id: &Str) -> Str {
+    if let Some(path) = field.str("PropertyPath").filter(Str::truthy) {
         return path;
     }
-    let ns = field.str("Namespace").filter(PStr::truthy).unwrap_or_else(|| ns.clone());
-    let id = field.id_opt().map(|i| i.to_pstr()).filter(PStr::truthy).unwrap_or_else(|| id.clone());
+    let ns = field.str("Namespace").filter(Str::truthy).unwrap_or_else(|| ns.clone());
+    let id = field.id_opt().map(|i| i.to_str()).filter(Str::truthy).unwrap_or_else(|| id.clone());
     let mut path = [&ns[..], b":", &id].concat();
-    if let Some(list) = field.list().filter(PStr::truthy) {
+    if let Some(list) = field.list().filter(Str::truthy) {
         path.extend_from_slice(&[b"/rdf:", &list[..], b"/rdf:li 10"].concat());
     }
     if is_lang_alt(field) {
         path.extend_from_slice(b"/rdf:Alt/rdf:li 10");
     }
-    let path = PStr::from(path);
+    let path = Str::from(path);
     field.set("PropertyPath", &path);
     path
 }
 
 /// Path of another item of a list: with another first index in the path of the field, because
 /// this may be a list of lang-alt lists.
-fn list_item_path(used: &NsMap, base: &PStr, prop_path: &PStr, i: u64) -> PStr {
+fn list_item_path(used: &NsMap, base: &Str, prop_path: &Str, i: u64) -> Str {
     let path = conform_path(used, prop_path);
     let path = match path::first_index(&path) {
         Some(at) => path::set_index(&path, &at, &path::index(i)),
@@ -597,12 +537,12 @@ mod tests {
 
     fn tag((name, id): (&str, &str)) -> (TagRef, Table) {
         let tag = table(name).info(id).unwrap();
-        let fields = struct_table(&tag).unwrap();
+        let fields = tag.struct_table().unwrap();
         (tag, fields)
     }
 
     /// Check a structure given as text. The result is text too, with the warning after it.
-    fn check(et: &mut ExifTool, fields: Table, s: &str) -> Result<(Sv, String), String> {
+    fn check(et: &mut ExifTool, fields: Table, s: &str) -> Result<(Value, String), String> {
         let (value, _) = inflate_struct(et, &mut s.into());
         et.w.check_warn = None;
         let checked = check_struct(et, &value, fields).map_err(|e| e.to_text().into_owned())?;
