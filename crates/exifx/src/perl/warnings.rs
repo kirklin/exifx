@@ -7,6 +7,7 @@
 
 use super::symtab::Package;
 use super::{symtab, PStr, Sv};
+use crate::pcat;
 use std::cell::RefCell;
 
 /// Line of a statement, and the package and the warnings that are in effect there.
@@ -44,6 +45,10 @@ pub struct Pragmas {
     pub hash: Vec<(PStr, Sv)>,
 }
 
+/// Names of the values of `${^OPEN}` in [`Pragmas::hash`].
+pub const OPEN_INPUT: &str = "open<";
+pub const OPEN_OUTPUT: &str = "open>";
+
 /// The bit of `$^H` for `use locale`.
 pub const HINT_LOCALE: u32 = 0x4;
 /// The bit of `$^H` for `use bytes`.
@@ -68,18 +73,32 @@ impl Pragmas {
         let mask = symtab::glob(b"main::^WARNING_BITS").get().defined().map(|v| v.to_pstr());
         let hints = symtab::glob(b"main::^H").get().to_int() as u32;
         let hash = symtab::glob(b"main::^H").hash();
-        let hash = hash.as_hash().map_or_else(Vec::new, |h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        let mut hash: Vec<(PStr, Sv)> =
+            hash.as_hash().map_or_else(Vec::new, |h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        // (`use open`: the layers for reading and writing)
+        if let Some(v) = symtab::glob(b"main::^OPEN").get().defined() {
+            let v = v.to_pstr();
+            let end = v.iter().position(|c| *c == 0).unwrap_or(v.len());
+            hash.push((OPEN_INPUT.into(), v.slice(..end).into()));
+            hash.push((OPEN_OUTPUT.into(), v.slice((end + 1).min(v.len())..).into()));
+        }
         Pragmas { mask, hints, hash }
     }
 
     /// Set these variables.
     pub fn publish(self) {
         symtab::glob(b"main::^WARNING_BITS").set(self.mask.map_or(Sv::Undef, Sv::Str));
+        let (open, hash): (Vec<_>, Vec<_>) =
+            self.hash.into_iter().partition(|(k, _)| *k == OPEN_INPUT || *k == OPEN_OUTPUT);
+        let layers = |name: &str| open.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_pstr()).unwrap_or_default();
+        let is_set = !open.is_empty();
+        let value = is_set.then(|| pcat![layers(OPEN_INPUT), [0u8], layers(OPEN_OUTPUT)].into());
+        symtab::glob(b"main::^OPEN").set(value.unwrap_or(Sv::Undef));
         let var = symtab::glob(b"main::^H");
         var.set(i64::from(self.hints));
         if let Sv::Hash(h) = var.hash() {
-            if !(h.borrow().is_empty() && self.hash.is_empty()) {
-                *h.borrow_mut() = self.hash.into_iter().collect();
+            if !(h.borrow().is_empty() && hash.is_empty()) {
+                *h.borrow_mut() = hash.into_iter().collect();
             }
         }
     }
@@ -216,6 +235,13 @@ const MESSAGES: &[(&str, u64)] = &[
     ("Invalid conversion", PRINTF),
     ("Invalid negative number", UTF8),
     ("Wide character in", UTF8),
+    (" does not map to Unicode", UTF8),
+    ("Unicode non-character", UTF8),
+    ("Unicode surrogate", UTF8),
+    ("Code point 0x", UTF8),
+    ("Strings with code points over 0xFF", UTF8),
+    ("Cannot find encoding", OTHER_IO),
+    ("Unknown PerlIO layer", OTHER_IO),
     ("digit '", DIGIT),
     ("Non-hex character", DIGIT),
     ("Non-octal character", MISC),

@@ -1166,6 +1166,7 @@ impl Interp<'_> {
         if let Some(result) = self.print_tied(p, handle.as_ref(), &values)? {
             return Ok(result);
         }
+        let op = if p.format { "printf" } else if p.newline { "say" } else { "print" };
         let mut data = Joined::default();
         if p.format {
             let (format, rest) = match values.split_first() {
@@ -1179,7 +1180,11 @@ impl Interp<'_> {
             let r = self.with_warnings(p.args.first(), args, rest, "printf", || sprintf::try_sprintf(&format, rest))?;
             data.push(&r.map_err(|e| self.die(without_newline(&e)))?);
         } else {
-            let sep = symtab::glob(b"main::,").get();
+            let (sep, end) = (symtab::glob(b"main::,").get(), symtab::glob(b"main::\\").get());
+            let is_text = |v: &Sv| matches!(v, Sv::Str(s) if s.is_utf8() && !s.is_ascii());
+            if is_text(&sep) || is_text(&end) || values.iter().any(is_text) {
+                return self.print_characters(p, handle, &values, &[sep, end], op);
+            }
             data.ascii().reserve(values.len() * 16);
             for (i, v) in values.iter().enumerate() {
                 if i > 0 && sep.is_defined() {
@@ -1187,7 +1192,6 @@ impl Interp<'_> {
                 }
                 match v {
                     Sv::Undef => {
-                        let op = if p.newline { "say" } else { "print" };
                         self.uninitialized_item(None, &p.args, i, op)?;
                     }
                     v if v.is_ref() => data.push(&self.text(v)?),
@@ -1197,9 +1201,9 @@ impl Interp<'_> {
             if p.newline {
                 data.push_bytes(b"\n");
             }
-            symtab::glob(b"main::\\").get().add_to(&mut data);
+            end.add_to(&mut data);
         }
-        self.write_to(handle, &data.finish(), if p.format { "printf" } else if p.newline { "say" } else { "print" })
+        self.write_to(handle, &data.finish(), op)
     }
 }
 

@@ -11,6 +11,7 @@ mod calls;
 mod files;
 mod formats;
 mod jumps;
+mod layers;
 mod lists;
 mod messages;
 mod native;
@@ -43,6 +44,7 @@ pub(super) use builtins::random;
 pub(super) use messages::{
     error_text, remember_numeric, replace_warning_handler, shown_text, signal_handler, was_used_as_number,
 };
+pub(super) use layers::{is_layer, names_of_layers};
 pub(super) use native::result;
 pub use native::NativeFn;
 pub(super) use vars::Place;

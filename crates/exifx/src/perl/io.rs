@@ -2,16 +2,18 @@
 //! Files, directories and processes for Perl code.
 //!
 //! Configuration files read lists of names and write logs, so the usual functions work here.
-//! Files are byte streams: layers such as `:utf8` are ignored, except those for the ends of lines.
+//! Everything here works with the bytes of a file. `interp/layers.rs` converts them for the layers `:utf8` and
+//! `:encoding(...)`.
 
+use super::layers::Layers;
 use super::symtab::{self, Glob};
 use super::{PStr, ScalarRef, Sv};
 use super::programs::{command, shell_command};
 use super::stat::Stat;
 use crate::engine::files::{
-    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, strerror, EBADF,
+    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, strerror, EBADF, EINVAL,
 };
-use crate::engine::out::{end_of_stdout, from_text, with_crlf, without_crlf, write_to_stderr, OutFile};
+use crate::engine::out::{end_of_stdout, from_text, set_stderr_utf8, with_crlf, without_crlf, write_to_stderr, OutFile};
 use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -53,6 +55,7 @@ pub struct FileHandle {
     start: Cell<i64>,
     /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`). The default depends on the system.
     crlf: Cell<Option<bool>>,
+    pub layers: Layers,
 }
 
 thread_local! {
@@ -190,6 +193,7 @@ impl FileHandle {
             is_input: Cell::new(false),
             start: Cell::new(0),
             crlf,
+            layers: Layers::default(),
         })
     }
 
@@ -236,38 +240,59 @@ impl FileHandle {
         Some(h)
     }
 
-    /// `open($fh, $mode, @target)`
+    /// `open($fh, $mode, @target)`, where the mode has no layers
     pub fn open(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
-        let (mode, layers) = mode.split_once(':').unwrap_or((mode, ""));
-        let h = FileHandle::open_stream(mode.trim(), target)?;
-        h.is_input.set(mode.trim() == "<");
-        h.set_layers(layers);
+        let h = FileHandle::open_stream(mode, target)?;
+        h.is_input.set(mode == "<");
         Some(h)
     }
 
-    /// `binmode($fh, $layers)`
-    pub fn binmode(&self, layers: Option<&str>) {
-        match layers {
-            Some(layers) => self.set_layers(layers),
-            None => self.set_crlf(false),
-        }
-    }
-
-    fn set_layers(&self, layers: &str) {
-        for name in layers.split([':', ' ']) {
-            match name {
-                "crlf" => self.set_crlf(true),
-                "raw" | "unix" | "bytes" => self.set_crlf(false),
-                _ => {}
-            }
-        }
-    }
-
-    fn is_crlf(&self) -> bool {
+    pub fn is_crlf(&self) -> bool {
         self.crlf.get().unwrap_or_else(symtab::is_windows)
     }
 
-    fn set_crlf(&self, crlf: bool) {
+    /// Tell the standard output that its layers have changed, because exifx writes to it as well.
+    pub fn show_layers(&self) {
+        let is_utf8 = self.layers.is_text();
+        match &*self.stream.borrow() {
+            Stream::Stdout => OutFile::stdout().set_utf8(is_utf8),
+            Stream::Stderr => set_stderr_utf8(is_utf8),
+            _ => {}
+        }
+    }
+
+    /// Bytes from the file, as many as there are without waiting, or a whole line. Nothing at the end of the file.
+    pub fn read_some(&self, line: bool) -> Vec<u8> {
+        fn from(r: &mut impl BufRead, line: bool) -> io::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            if line {
+                r.read_until(b'\n', &mut out)?;
+            } else {
+                out.extend_from_slice(r.fill_buf()?);
+                r.consume(out.len());
+            }
+            Ok(out)
+        }
+        let mut data = succeeded(match &mut *self.stream.borrow_mut() {
+            Stream::Reader(r) => from(r, line),
+            Stream::Stdin => from(&mut io::stdin().lock(), line),
+            Stream::PipeFrom(_, r) => from(r, line),
+            Stream::MemRead { data, pos } => {
+                let rest = data.get(*pos..).unwrap_or(&[]).to_vec();
+                *pos += rest.len();
+                Ok(rest)
+            }
+            _ => Ok(Vec::new()),
+        })
+        .unwrap_or_default();
+        // (the end of a line stays together)
+        if self.is_crlf() && data.ends_with(b"\r") {
+            data.extend(self.read(1).unwrap_or_default().iter());
+        }
+        self.text(data).into_vec()
+    }
+
+    pub fn set_crlf(&self, crlf: bool) {
         self.crlf.set(Some(crlf));
         match &*self.stream.borrow() {
             Stream::Stdout => OutFile::stdout().set_crlf(crlf),
@@ -280,7 +305,13 @@ impl FileHandle {
         let first = target.first().cloned().unwrap_or_default();
         if let Sv::Ref(r) = &first {
             return Some(FileHandle::new(match mode {
-                "<" => Stream::MemRead { data: r.borrow().to_pstr(), pos: 0 },
+                "<" => match r.borrow().to_pstr().downgraded() {
+                    Some(data) => Stream::MemRead { data, pos: 0 },
+                    None => {
+                        set_errno(EINVAL);
+                        return None;
+                    }
+                },
                 _ => {
                     if mode == ">" || r.borrow().is_undef() {
                         *r.borrow_mut() = Sv::str("");
@@ -436,7 +467,7 @@ impl FileHandle {
                 let at = r.stream_position();
                 at.and_then(|p| r.seek(SeekFrom::Start(p))).and_then(|_| r.get_mut().write_all(data))
             }
-            Stream::Stdout => return OutFile::stdout().write(data),
+            Stream::Stdout => return OutFile::stdout().write_encoded(data),
             Stream::Out(out) => return out.write(data),
             Stream::Stderr => write_to_stderr(data),
             Stream::MemWrite(r) => {
@@ -457,7 +488,10 @@ impl FileHandle {
         match symtab::glob(b"main::/").get().defined() {
             // a reference to a number: read this many bytes
             Some(Sv::Ref(r)) => self.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty()),
-            sep => self.read_until(sep.map(|s| s.to_pstr()).as_deref()),
+            sep => {
+                let bytes = |s: PStr| s.downgraded().unwrap_or(s);
+                self.read_until(sep.map(|s| bytes(s.to_pstr())).as_deref())
+            }
         }
     }
 

@@ -57,6 +57,15 @@ pub fn is_valid(mut d: &[u8]) -> bool {
     true
 }
 
+/// The first byte that doesn't belong to a character.
+pub fn first_mistake(mut d: &[u8]) -> Option<u8> {
+    while !d.is_empty() {
+        let (Some(_), len) = decode_char(d) else { return d.first().copied() };
+        d = &d[len..];
+    }
+    None
+}
+
 /// Is this a number that Unicode will never use for a character?
 pub fn is_noncharacter(c: u64) -> bool {
     c <= MAX_UNICODE && c & 0xfffe == 0xfffe || (0xfdd0..=0xfdef).contains(&c)

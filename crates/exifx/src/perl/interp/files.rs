@@ -273,12 +273,10 @@ impl Interp<'_> {
             Func::Binmode => {
                 let g = self.handle_arg(args.first())?;
                 let layers = args.get(1).map(|a| self.scalar(a)).transpose()?;
+                let layers = layers.map_or(":raw".into(), |l| l.to_text());
                 match self.open_file(g, op)? {
-                    Some(h) => {
-                        h.binmode(layers.map(|l| l.to_text()).as_deref());
-                        Sv::Int(1)
-                    }
-                    None => Sv::Undef,
+                    Some(h) if self.set_layers(&h, &layers)? => Sv::Int(1),
+                    _ => Sv::Undef,
                 }
             }
             Func::Alarm => {
@@ -300,7 +298,7 @@ impl Interp<'_> {
                     }
                     None => io::last_read(),
                 };
-                Sv::bool(h.is_none_or(|h| h.at_end()))
+                Sv::bool(h.map_or(Ok(true), |h| self.at_end(&h))?)
             }
             Func::EofAll => {
                 let g = symtab::glob(b"main::ARGV");
@@ -314,7 +312,7 @@ impl Interp<'_> {
                 let g = self.reading_handle(args)?;
                 let pos = to_iv(&self.scalar(&args[1])?);
                 let whence = to_iv(&self.scalar(&args[2])?);
-                Sv::bool(self.open_file(g, op)?.is_some_and(|h| h.seek(pos, whence)))
+                Sv::bool(self.open_file(g, op)?.map_or(Ok(false), |h| self.seek_to(&h, pos, whence))?)
             }
             Func::Sysseek => {
                 let g = self.reading_handle(args)?;
@@ -333,7 +331,7 @@ impl Interp<'_> {
                     let g = self.reading_handle(args)?;
                     self.open_file(g, op)?
                 };
-                h.map_or(-1, |h| h.tell()).into()
+                h.map_or(Ok(-1), |h| self.tell(&h))?.into()
             }
             Func::Read | Func::Sysread => self.read(args, op)?,
             Func::Syswrite => self.write_part(args)?,
@@ -342,7 +340,10 @@ impl Interp<'_> {
                     Some(_) => self.handle_arg(args.first())?,
                     None => Some(symtab::glob(b"main::STDIN")),
                 };
-                let c = self.input_file(g, op)?.and_then(|h| h.read(1)).filter(|c| !c.is_empty());
+                let c = match self.input_file(g, op)? {
+                    Some(h) => self.read_characters(&h, 1)?.filter(|c| !c.is_empty()),
+                    None => None,
+                };
                 if c.is_none() {
                     io::set_errno(EBADF);
                 }
@@ -737,7 +738,30 @@ impl Interp<'_> {
         if out.is_none() {
             self.warn_no_program(&[command.into()])?;
         }
-        Ok(out)
+        out.map(|text| self.text_of_command(text)).transpose()
+    }
+
+    /// Open a file with the given layers, or with those of `use open`.
+    fn open_with_layers(
+        &mut self,
+        mode: &str,
+        layers: Option<&str>,
+        target: &[Sv],
+        stdin: bool,
+    ) -> R<Option<Rc<FileHandle>>> {
+        let is_input = mode.starts_with('<') || mode == "-|";
+        let layers = layers.map(str::to_string).or_else(|| self.default_layers(is_input)).unwrap_or_default();
+        if !self.are_layers(&crate::perl::layers::split_layers(&layers))? {
+            return Ok(None);
+        }
+        if let Some(Sv::Ref(r)) = target.first().filter(|_| is_input) {
+            if r.borrow().to_pstr().downgraded().is_none() {
+                self.warn("Strings with code points over 0xFF may not be mapped into in-memory file handles\n")?;
+            }
+        }
+        let h = if stdin { Some(FileHandle::stdin()) } else { FileHandle::open(mode, target) };
+        let Some(h) = h else { return Ok(None) };
+        Ok((layers.is_empty() || self.set_layers(&h, &layers)?).then_some(h))
     }
 
     /// Warn about a program that can't be started. Perl does this in the new process, so nobody sees the message if
@@ -816,7 +840,7 @@ impl Interp<'_> {
             return Ok(Sv::Undef);
         }
         let is_stdin = !text.is_empty() && base == "<" && matches!(&rest[0], Sv::Str(name) if name == "-");
-        let h = if is_stdin { Some(FileHandle::stdin()) } else { FileHandle::open(&mode, &rest) };
+        let h = self.open_with_layers(&base, mode.split_once(':').map(|m| m.1), &rest, is_stdin)?;
         let ok = io::set_file(&g, h);
         // (there is no warning if the mode is an argument of its own)
         if let Some(msg) = line_break_warning(&text, "open").filter(|_| !ok && base == "<") {
@@ -840,21 +864,29 @@ impl Interp<'_> {
             None => 0,
         };
         let Some(h) = self.input_file(g, op)? else { return Ok(Sv::Undef) };
+        if op == "sysread" && h.layers.is_text() {
+            return Err(self.die("sysread() isn't allowed on :utf8 handles"));
+        }
         let old = self.load(&place)?;
-        let mut buff = self.text(&old)?.into_vec();
-        let at = if offset < 0 { buff.len() as i64 + offset } else { offset };
+        let old = self.text(&old)?;
+        let size = old.char_count();
+        let at = if offset < 0 { size as i64 + offset } else { offset };
         let Ok(at) = usize::try_from(at) else { return Err(self.die("Offset outside string")) };
-        let Some(data) = h.read(len) else { return Ok(Sv::Undef) };
-        buff.resize(at.min(1 << 30), 0);
-        buff.extend_from_slice(&data);
-        self.store(&place, buff.into())?;
-        Ok(data.len().into())
+        let Some(data) = self.read_characters(&h, len)? else { return Ok(Sv::Undef) };
+        let count = data.char_count();
+        let start = old.slice(..old.byte_position(at.min(size)));
+        let filler = vec![0u8; at.min(1 << 30).saturating_sub(size)];
+        self.store(&place, pcat![start, filler, data].into())?;
+        Ok(count.into())
     }
 
     /// `syswrite($fh, $data, $len, $offset)`: the number of bytes that were written
     fn write_part(&mut self, args: &[Expr]) -> R<Sv> {
         let g = self.handle_arg(args.first())?;
         let data = self.string_arg(&args[1], "syswrite", true)?;
+        if g.as_ref().and_then(|g| io::stream(g)).is_some_and(|h| h.layers.is_text()) {
+            return Err(self.die("syswrite() isn't allowed on :utf8 handles"));
+        }
         let data = data.downgraded().ok_or_else(|| self.die("Wide character in syswrite"))?;
         let len = args.get(2).map(|e| self.scalar(e)).transpose()?.and_then(Sv::defined).map(|v| to_iv(&v));
         let offset = args.get(3).map_or(Ok(Sv::Int(0)), |e| self.scalar(e))?.to_int();
@@ -895,7 +927,7 @@ impl Interp<'_> {
             return self.read_from_arguments(g);
         }
         self.input_file(g.clone(), "readline")?;
-        Ok(g.and_then(|g| io::read_line(&g)).into())
+        Ok(g.map_or(Ok(None), |g| self.next_line(&g))?.into())
     }
 
     /// `<>`: read a line of the files whose names are in `@ARGV`, or of the standard input if there are none.
@@ -916,7 +948,7 @@ impl Interp<'_> {
             }
         }
         loop {
-            if let Some(line) = io::read_line(g) {
+            if let Some(line) = self.next_line(g)? {
                 return Ok(line.into());
             }
             if !self.open_next_argument(g)? {
@@ -936,7 +968,7 @@ impl Interp<'_> {
                 return Ok(false);
             }
         }
-        while g.io().is_none_or(|h| h.at_end()) {
+        while g.io().map_or(Ok(true), |h| self.at_end(&h))? {
             // (the last file stays open, so that `<>` notices its end as well)
             if g.array().borrow().is_empty() || !self.open_next_argument(g)? {
                 return Ok(false);
@@ -964,7 +996,7 @@ impl Interp<'_> {
             let h = if (mode, target) == ("<", b"-") && !self.plain_names {
                 Some(FileHandle::stdin())
             } else {
-                FileHandle::open(mode, &[Sv::from(target)])
+                self.open_with_layers(mode, None, &[Sv::from(target)], false)?
             };
             if io::set_file(g, h) {
                 return Ok(true);
@@ -1000,14 +1032,7 @@ impl Interp<'_> {
             io::set_errno(EBADF);
             return Ok(Sv::Undef);
         }
-        let (bytes, is_wide) = data.to_output();
-        if is_wide {
-            let message = format!("Wide character in {op}");
-            if op == "syswrite" {
-                return Err(self.die(message));
-            }
-            self.warn(message)?;
-        }
+        let bytes = self.encoded(&h, data, op)?;
         let done = h.write(&bytes) && (op == "syswrite" || !h.has_failed());
         Ok(if done { Sv::Int(1) } else { Sv::Undef })
     }

@@ -47,6 +47,7 @@ mod encode;
 mod io_functions;
 mod list_util;
 mod normalize;
+mod perlio;
 mod posix;
 mod posix_constants;
 mod posix_math;
@@ -70,6 +71,7 @@ pub static TABLES: &[&[SubDef]] = &[
     io_functions::SUBS,
     list_util::SUBS,
     normalize::SUBS,
+    perlio::SUBS,
     posix::SUBS,
     pragmas::SUBS,
     scalar_util::SUBS,
@@ -106,6 +108,8 @@ const NATIVE: &[(&str, &[&str])] = &[
     ("List::Util", &["List::Util", "Scalar::Util", "Sub::Util"]),
     ("MIME::Base64", &["MIME::Base64", "MIME::QuotedPrint"]),
     ("POSIX", &["POSIX"]),
+    ("PerlIO::encoding", &[]),
+    ("PerlIO::scalar", &[]),
     ("Storable", &["Storable"]),
     ("Sys::Hostname", &["Sys::Hostname"]),
     ("Time::HiRes", &["Time::HiRes"]),

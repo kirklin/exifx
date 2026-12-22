@@ -19,6 +19,7 @@ pub(crate) mod file_names;
 pub(crate) mod glob;
 mod interp;
 pub(crate) mod io;
+pub mod layers;
 mod library;
 pub mod lzma;
 pub(crate) mod members;
@@ -165,10 +166,12 @@ pub fn is_catching() -> bool {
 }
 
 /// Print a warning, even if warnings are being caught.
-pub fn print_warning(msg: &[u8]) {
+pub fn print_warning(msg: &PStr) {
+    let is_utf8 = crate::engine::out::is_stderr_utf8();
+    let msg = if is_utf8 { msg.upgraded().into_vec() } else { msg.to_output().0.into_owned() };
     // (Perl adds the position in the script and a line break if there is none)
     let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
-    crate::engine::out::write_stderr(&[msg, end].concat());
+    crate::engine::out::write_encoded_stderr(&[&msg, end].concat());
 }
 
 /// A call of a recursive subroutine, which is active until this is dropped.

@@ -155,12 +155,24 @@ impl Interp<'_> {
         } else if self.hash_exists(&symtab::glob(b"main::SIG").hash(), &"__WARN__".into())? {
             // (`local $SIG{__WARN__} = undef` stops ExifTool from catching the warning)
             let text = self.text(&value)?;
+            self.warn_of_characters(&text);
             crate::perl::print_warning(&text);
             return Ok(());
         }
         let text = self.text(&value)?;
+        if !crate::perl::is_catching() {
+            self.warn_of_characters(&text);
+        }
         crate::perl::warn(text);
         Ok(())
+    }
+
+    /// Perl says so before it prints a message with characters that don't fit into bytes.
+    fn warn_of_characters(&self, text: &PStr) {
+        let is_wide = text.is_utf8() && text.to_output().1 && !crate::engine::out::is_stderr_utf8();
+        if is_wide && self.line.warnings.allow_text(b"Wide character in warn") {
+            crate::perl::print_warning(&pcat!["Wide character in warn", self.at_line()]);
+        }
     }
 
     /// Issue the warnings that Perl gives when it compiles code, and stop if the code has errors.

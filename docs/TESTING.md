@@ -420,6 +420,10 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   the names of months and days (`-d %B`) as Unicode text, and ExifTool isn't prepared for this. It prints them in
   Latin-1, with question marks in JSON, or in UTF-8 with the message "Wide character in print". What it writes to
   files is right. exifx always gives UTF-8, or the character set of `-charset`.
+- **Characters that don't fit into bytes.** If Perl code of a configuration file returns text with such characters,
+  exifx prints it like ExifTool, but without the message "Wide character in print at .../exiftool line ...". For
+  files with a layer such as `:encoding(iso-8859-1)`, the warnings about characters that don't exist in the encoding
+  come when the text is printed. In Perl they come when its buffer is written to the file.
 - **Windows.** The Perl of the official `exiftool.exe` uses an old library of C. It gives an empty text for dates with
   the codes `%C`, `%D`, `%e`, `%F`, `%G`, `%g`, `%h`, `%n`, `%R`, `%r`, `%T`, `%t`, `%u` and `%V` (such as `-d %F`), and
   the name of the time zone for `%z`. It sometimes rounds the last digit of a number in another way. ExifTool also

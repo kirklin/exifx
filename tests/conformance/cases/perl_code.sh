@@ -187,3 +187,7 @@ exiftool -config $TOOLS/snippets/run.config -ver
 ### integers-and-functions-with-other-code
 export SNIPPETS=$TOOLS/snippets/integer.txt
 exiftool -config $TOOLS/snippets/run.config -ver
+
+### layers-of-files
+export SNIPPETS=$TOOLS/snippets/layers.txt
+exiftool -config $TOOLS/snippets/run.config -ver 2>&1; echo $?

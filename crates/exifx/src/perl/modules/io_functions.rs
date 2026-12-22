@@ -22,6 +22,10 @@ library! {
     "IO::Handle::ungetc" ("handle, c") |it, a, _| {
         let c = it.iv(&a[1])?;
         let Some(h) = file(it, &a[0])? else { return result::value(-1) };
+        if h.layers.is_text() {
+            h.layers.give_back(c as u64);
+            return result::value(c);
+        }
         result::value(if h.unread(c as u8) { c } else { -1 })
     };
     "IO::Handle::error" ("handle") |it, a, _| {

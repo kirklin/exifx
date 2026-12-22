@@ -6,7 +6,7 @@ use crate::perl::io::{self as perl_io, FileHandle};
 use crate::perl::symtab::is_windows;
 use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, IsTerminal, Seek, SeekFrom, Write};
 use std::rc::Rc;
@@ -49,6 +49,8 @@ struct Stdout {
     flush: Flush,
     /// Are the ends of lines written as "\r\n"? This depends on the system by default.
     crlf: Option<bool>,
+    /// Bytes are characters, and are written in UTF-8 (`binmode(STDOUT, ':utf8')` in Perl code).
+    utf8: bool,
     /// Why data couldn't be written.
     error: Option<io::Error>,
 }
@@ -107,17 +109,30 @@ pub trait Output {
     /// The bytes that are written. A string of characters is converted to Latin-1 if this is possible, and otherwise
     /// to UTF-8, like Perl does it if nothing else is specified for a file.
     fn output(&self) -> Cow<'_, [u8]>;
+
+    /// The same for a file with the layer `:utf8`, where all strings are written as UTF-8.
+    fn output_utf8(&self) -> Cow<'_, [u8]> {
+        PStr::from(&*self.output()).upgraded().into_vec().into()
+    }
 }
 
 impl Output for PStr {
     fn output(&self) -> Cow<'_, [u8]> {
         self.to_output().0
     }
+
+    fn output_utf8(&self) -> Cow<'_, [u8]> {
+        self.upgraded().into_vec().into()
+    }
 }
 
 impl<T: Output + ?Sized> Output for &T {
     fn output(&self) -> Cow<'_, [u8]> {
         (**self).output()
+    }
+
+    fn output_utf8(&self) -> Cow<'_, [u8]> {
+        (**self).output_utf8()
     }
 }
 
@@ -189,7 +204,7 @@ impl Stdout {
     fn new() -> Stdout {
         let out = io::stdout();
         let out: Box<dyn Write> = if out.is_terminal() { Box::new(Screen::new(out)) } else { Box::new(out) };
-        Stdout { out: Buffered::new(out), pos: 0, flush: Flush::Always, crlf: None, error: None }
+        Stdout { out: Buffered::new(out), pos: 0, flush: Flush::Always, crlf: None, utf8: false, error: None }
     }
 
     /// With a buffer like in Perl.
@@ -205,6 +220,7 @@ impl Stdout {
             pos: start as i64,
             flush: if is_terminal { Flush::Line } else { Flush::Full },
             crlf: None,
+            utf8: false,
             error: None,
         }
     }
@@ -315,12 +331,13 @@ impl OutFile {
                 *pos += d.len() as i64;
                 f.write(&d).is_ok()
             }
+            Inner::Stdout(out) if out.utf8 => out.write(&data.output_utf8()),
             Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
                 v.extend_from_slice(d);
                 true
             }
-            Inner::Stderr => write_stderr(d),
+            Inner::Stderr => write_stderr(&data),
             Inner::Handle(h) => h.write(d),
             Inner::Scalar(r) => {
                 let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
@@ -329,6 +346,21 @@ impl OutFile {
                 true
             }
             Inner::Null => true,
+        }
+    }
+
+    /// Write data for which the layers of the standard output have already been used.
+    pub fn write_encoded(&self, data: &[u8]) -> bool {
+        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
+            return out.write(data);
+        }
+        self.write(data)
+    }
+
+    /// Set whether the standard output has the layer `:utf8`.
+    pub fn set_utf8(&self, utf8: bool) {
+        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
+            out.utf8 = utf8;
         }
     }
 
@@ -489,8 +521,27 @@ pub fn end_of_stdout(status: i32) -> i32 {
     if status == 0 { 1 } else { status }
 }
 
+thread_local! {
+    /// The standard error has the layer `:utf8`.
+    static STDERR_UTF8: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Set whether the standard error has the layer `:utf8` (`binmode(STDERR, ':utf8')` in Perl code).
+pub fn set_stderr_utf8(utf8: bool) {
+    STDERR_UTF8.set(utf8);
+}
+
+pub fn is_stderr_utf8() -> bool {
+    STDERR_UTF8.get()
+}
+
 /// Write text to the standard error. Returns false if this failed.
-pub fn write_stderr(text: &[u8]) -> bool {
+pub fn write_stderr(text: impl Output) -> bool {
+    write_encoded_stderr(&if is_stderr_utf8() { text.output_utf8() } else { text.output() })
+}
+
+/// Write text for which the layer of the standard error has already been used.
+pub fn write_encoded_stderr(text: &[u8]) -> bool {
     write_to_stderr(&to_text(text)).is_ok()
 }
 
