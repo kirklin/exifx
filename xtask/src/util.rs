@@ -15,7 +15,7 @@ pub fn exiftool_dir() -> PathBuf {
     let dir = std::env::var_os("EXIFTOOL_DIR").map_or_else(|| root().join("target/exiftool"), PathBuf::from);
     if !dir.join("lib/Image/ExifTool.pm").is_file() {
         eprintln!("ExifTool not found in {}. Get it with:", dir.display());
-        eprintln!("  git clone --branch 13.69 https://github.com/exiftool/exiftool.git {}", dir.display());
+        eprintln!("  git clone --branch 13.70 https://github.com/exiftool/exiftool.git {}", dir.display());
         std::process::exit(2);
     }
     dir.canonicalize().unwrap_or(dir)

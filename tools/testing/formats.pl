@@ -1561,7 +1561,7 @@ put('PLIST_hex.modd', $xml->('<dict><key>MetaDataList</key><array><dict><key>Nam
     put('xmp_microsoft2.xmp', "$begin<xmp:xmpmeta xmlns:xmp='$ns{xmp}'><rdf:RDF $rdf>$text</rdf:RDF></xmp:xmpmeta>$end");
     put('xmp_abouts.xmp', $packet->($desc->('<dc:source>a</dc:source>', '', 'uuid:1'), $desc->('<dc:source>b</dc:source><dc:format>f</dc:format>', '', 'uuid:2')));
     put('xmp_twice.jpg', any_jpeg(map { [ 1, "http://ns.adobe.com/xap/1.0/\0$_" ] } $packet->($text), $packet->($desc->('<dc:source>second</dc:source>'))));
-    put('xmp_xml_groups.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool 13.69'" .
+    put('xmp_xml_groups.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool 13.70'" .
         join('', map { my ($g) = m{([^/]+)$}; "\n xmlns:$g='http://ns.exiftool.org/$_/1.0/'" } 'File', 'File/System', 'EXIF/IFD0', 'XML/XML-abc', 'MakerNotes/Nikon', 'File/1st', 'Composite/Composite') . '>' .
         join('', map { "\n <$_>v</$_>" } 'System:FileName', 'File:FileType', 'IFD0:Make', 'XML-abc:Tag', 'Nikon:Lens', '1st:Name', 'Composite:Aperture', 'other:Tag') . "\n</rdf:Description>\n</rdf:RDF>\n");
     put('xmp_long.rdf', "<?xml version='1.0' encoding='UTF-8'?>\n<rdf:RDF $rdf>\n<rdf:Description rdf:about='a.jpg' xmlns:et='http://ns.exiftool.org/1.0/' et:toolkit='x' xmlns:IFD0='http://ns.exiftool.org/EXIF/IFD0/1.0/'>" .

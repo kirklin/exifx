@@ -107,7 +107,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: exiftool/exiftool
-          ref: "13.69"
+          ref: "13.70"
           path: exiftool
       # (macOS has this module; without it, ExifTool can't read compressed files in archives)
       - name: Install a Perl module
@@ -127,8 +127,8 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: conform
-          key: conform-${{ matrix.part }}-${{ runner.os }}-13.69-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}
-          restore-keys: conform-${{ matrix.part }}-${{ runner.os }}-13.69-
+          key: conform-${{ matrix.part }}-${{ runner.os }}-13.70-${{ hashFiles('exifx/tests/conformance/**', 'exifx/tools/testing/**') }}
+          restore-keys: conform-${{ matrix.part }}-${{ runner.os }}-13.70-
       - name: Clippy for the tools
         if: matrix.part == 'tables'
         working-directory: exifx
@@ -202,11 +202,11 @@ jobs:
       - name: Get ExifTool for Windows
         run: |
           curl.exe --silent --show-error --fail --location --retry 3 --output "$env:RUNNER_TEMP\exiftool.zip" `
-            https://downloads.sourceforge.net/project/exiftool/exiftool-13.69_64.zip
+            https://downloads.sourceforge.net/project/exiftool/exiftool-13.70_64.zip
           $sum = (Get-FileHash "$env:RUNNER_TEMP\exiftool.zip" -Algorithm SHA256).Hash
           if ($sum -ne "e57d6ad01bbfe958f42fecdf9d5ff9aaa8ab6307910fc7a9fef0a34454fabd77") { throw "Another file: $sum" }
           Expand-Archive "$env:RUNNER_TEMP\exiftool.zip" -DestinationPath "$env:RUNNER_TEMP"
-          Rename-Item "$env:RUNNER_TEMP\exiftool-13.69_64\exiftool(-k).exe" exiftool.exe
+          Rename-Item "$env:RUNNER_TEMP\exiftool-13.70_64\exiftool(-k).exe" exiftool.exe
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
@@ -215,7 +215,7 @@ jobs:
         shell: bash
         run: |
           mkdir results
-          cargo xtask windows --release --show 40 --exiftool "$RUNNER_TEMP/exiftool-13.69_64/exiftool.exe" 2>&1 |
+          cargo xtask windows --release --show 40 --exiftool "$RUNNER_TEMP/exiftool-13.70_64/exiftool.exe" 2>&1 |
             tee results/windows.txt | tail -n 300
       - name: Keep the differences
         if: ${{ !success() }}

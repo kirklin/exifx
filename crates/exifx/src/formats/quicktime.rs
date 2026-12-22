@@ -122,7 +122,7 @@ pub struct Trailer {
     pub next: Option<Box<Trailer>>,
 }
 
-/// ExifTool 13.69 doesn't find any trailers here, because it returns if their length (which
+/// ExifTool 13.70 doesn't find any trailers here, because it returns if their length (which
 /// isn't known yet) is zero. Set this when that has been changed.
 const FIND_TRAILERS: bool = false;
 

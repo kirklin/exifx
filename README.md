@@ -4,7 +4,7 @@ Read, write and edit meta information in image, audio, video and document files.
 
 exifx is [ExifTool](https://exiftool.org/) by Phil Harvey, rewritten in Rust. It has the same tags, the same
 options and the same output, and the files that it writes are the same byte by byte. It is a single program
-that needs no Perl. It corresponds to ExifTool 13.69.
+that needs no Perl. It corresponds to ExifTool 13.70.
 
 ```sh
 exifx photo.jpg                                       # show everything

@@ -64,7 +64,7 @@ fn read_until(out: &mut impl BufRead, end: &str) -> String {
 #[test]
 fn version_and_status() {
     let out = run(&["-ver"]);
-    assert_eq!(text(&out.stdout), "13.69\n");
+    assert_eq!(text(&out.stdout), "13.70\n");
     assert_eq!(out.status.code(), Some(0));
     let out = run(&["/no/such/file.jpg"]);
     assert_eq!(out.stdout, b"");
@@ -101,7 +101,7 @@ fn end_blocks() {
         let out = Command::new(env!("CARGO_BIN_EXE_exifx")).args(["-config", &config]).args(args).output().unwrap();
         (text(&out.stdout), out.status.code())
     };
-    assert_eq!(run(&["-ver"]), ("start\n13.69\nfirst\nlast 0\n".into(), Some(5)));
+    assert_eq!(run(&["-ver"]), ("start\n13.70\nfirst\nlast 0\n".into(), Some(5)));
     assert_eq!(run(&["/no/such/file.jpg"]), ("start\nfirst\nlast 1\n".into(), Some(5)));
 }
 
@@ -148,7 +148,7 @@ mod unix {
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         write!(input, "-ver\n-execute\n").unwrap();
-        assert_eq!(read_until(&mut output, "{ready}\n"), "13.69\n{ready}\n");
+        assert_eq!(read_until(&mut output, "{ready}\n"), "13.70\n{ready}\n");
         // (the program may not be waiting yet, so the signal is sent until it has ended)
         for _ in 0..500 {
             if child.try_wait().unwrap().is_some() {
@@ -167,7 +167,7 @@ mod unix {
         let args = dir.file("args", "-ver\n-execute\n");
         let mut child = exifx(&["-stay_open", "1", "-@", &args]).spawn().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
-        assert_eq!(read_until(&mut output, "{ready}\n"), "13.69\n{ready}\n");
+        assert_eq!(read_until(&mut output, "{ready}\n"), "13.70\n{ready}\n");
         // this signal only ends the pause between two attempts to read more arguments
         for _ in 0..3 {
             send(&child, libc::SIGCONT);
@@ -175,7 +175,7 @@ mod unix {
         let mut file = std::fs::OpenOptions::new().append(true).open(&args).unwrap();
         write!(file, "-ver\n-execute2\n").unwrap();
         send(&child, libc::SIGCONT);
-        assert_eq!(read_until(&mut output, "{ready2}\n"), "13.69\n{ready2}\n");
+        assert_eq!(read_until(&mut output, "{ready2}\n"), "13.70\n{ready2}\n");
         send(&child, libc::SIGINT);
         let out = finish(child);
         assert_eq!(out.status.code(), Some(1));

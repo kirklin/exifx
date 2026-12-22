@@ -309,7 +309,7 @@ pub use perl::{PStr, Sv};
 pub use write::writer::{Dest, SetArg, SetOpts};
 
 /// Version of ExifTool that this corresponds to.
-pub const EXIFTOOL_VERSION: &str = "13.69";
+pub const EXIFTOOL_VERSION: &str = "13.70";
 
 /// Tables of all functions that can be called by their Perl name.
 pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::registry::SubDef]> {

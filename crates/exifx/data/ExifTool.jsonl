@@ -404,7 +404,7 @@
 ["1","Shorthand"]
 ["2",["Shorthand","OneDesc"]]
 {"scalar":"Image::ExifTool::RELEASE","value":""}
-{"scalar":"Image::ExifTool::VERSION","value":"13.69"}
+{"scalar":"Image::ExifTool::VERSION","value":"13.70"}
 {"scalar":"Image::ExifTool::configFile","value":""}
 {"scalar":"Image::ExifTool::currentByteOrder","value":"MM"}
 {"scalar":"Image::ExifTool::defaultLang","value":"en"}

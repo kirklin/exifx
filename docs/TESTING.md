@@ -538,7 +538,7 @@ with ExifTool and then with exifx. They must print the same, end with the same s
 program to compare with is the one for Windows from exiftool.org, which has a Perl of its own:
 
 ```sh
-cargo xtask windows --exiftool C:\exiftool-13.69_64\exiftool.exe
+cargo xtask windows --exiftool C:\exiftool-13.70_64\exiftool.exe
 ```
 
 This is the only task that runs on Windows. It also works on other systems, without the commands that are only for

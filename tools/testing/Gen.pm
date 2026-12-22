@@ -30,7 +30,7 @@ sub load {
     no warnings 'once';
     $Image::ExifTool::configFile = '';      # no configuration file
     require Image::ExifTool;
-    $Image::ExifTool::VERSION eq '13.69' or warn "This is ExifTool $Image::ExifTool::VERSION, not 13.69\n";
+    $Image::ExifTool::VERSION eq '13.70' or warn "This is ExifTool $Image::ExifTool::VERSION, not 13.70\n";
     Image::ExifTool::LoadAllTables();
     # (this adds some tags)
     require Image::ExifTool::Validate;

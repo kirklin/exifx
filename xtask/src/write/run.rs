@@ -621,9 +621,9 @@ mod tests {
         let manual = "NAME\n    exifx - Read and write meta information in files\n\nSYNOPSIS\n";
         check(manual, "(manual)\n");
         check(&format!("a\n{manual}"), "a\n(manual)\n");
-        let version = "ExifTool version 13.69\nPerl version 5\nPlatform: x\nOptional libraries:\n  A 1\n";
-        check(version, "ExifTool version 13.69\nPlatform: x\n");
-        check("13.69\n  a\n", "13.69\n  a\n");
+        let version = "ExifTool version 13.70\nPerl version 5\nPlatform: x\nOptional libraries:\n  A 1\n";
+        check(version, "ExifTool version 13.70\nPlatform: x\n");
+        check("13.70\n  a\n", "13.70\n  a\n");
     }
 
     #[test]

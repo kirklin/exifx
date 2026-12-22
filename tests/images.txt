@@ -6381,6 +6381,64 @@ ImageSize=s200x130
 Megapixels=s0.026
 ScaleFactor35efl=-
 CircleOfConfusion=-
+# JXL3.jxl a90a-177f 4ad-2f6b
+[File]
+FileType=sJXL
+FileTypeExtension=sjxl
+MIMEType=simage/jxl
+[Jpeg2000]
+MajorBrand=sJPEG XL Image (.JXL)
+MinorVersion=s0.0.0
+CompatibleBrands=[sjxl ]
+[JXL]
+ImageWidth=s8
+ImageHeight=s8
+Orientation=sHorizontal (normal)
+JPEGReconstructionData=sExists
+[File]
+ExifByteOrder=sBig-endian (Motorola\x2c MM)
+[IFD0]
+Artist=sPhil
+YCbCrPositioning=sCentered
+[XMP-x]
+XMPToolkit=sImage::ExifTool 13.70
+[XMP-dc]
+Subject=sTest
+[Composite]
+ImageSize=s8x8
+Megapixels=s0.000064
+ScaleFactor35efl=-
+CircleOfConfusion=-
+# JXL4.jxl d4ce-c7cd b04-eb05
+[File]
+FileType=sJXL
+FileTypeExtension=sjxl
+MIMEType=simage/jxl
+[Jpeg2000]
+MajorBrand=sJPEG XL Image (.JXL)
+MinorVersion=s0.0.0
+CompatibleBrands=[sjxl ]
+[JXL]
+ImageWidth=s8
+ImageHeight=s8
+Orientation=sHorizontal (normal)
+JPEGReconstructionData=sExists
+[File]
+ExifByteOrder=sBig-endian (Motorola\x2c MM)
+[IFD0]
+Artist=sPhil Harvey
+YCbCrPositioning=sCentered
+[XMP-x]
+XMPToolkit=sImage::ExifTool 13.70
+[XMP-dc]
+Subject=sjbrd test
+[File]
+Comment=sBitstreams are a real pain in the ass. One wrong bit and you're done.
+[Composite]
+ImageSize=s8x8
+Megapixels=s0.000064
+ScaleFactor35efl=-
+CircleOfConfusion=-
 # Jpeg2000.j2c 6980-5b94 2f7-1153
 [File]
 FileType=sJ2C

@@ -257,7 +257,7 @@ pub fn main(args: &[String]) -> bool {
     let corpus = work.join("corpus");
     prepare(&corpus);
     let version = util::exiftool_version();
-    let cache = work.join(if version == "13.69" { "cache".into() } else { format!("cache-{version}") });
+    let cache = work.join(if version == "13.70" { "cache".into() } else { format!("cache-{version}") });
     restore_dates(&corpus.join("images"), &cache);
     let extra = if o.extra {
         let options = files::Opts { jobs: o.jobs, ..files::Opts::new() };
