@@ -236,3 +236,9 @@ for a in '-MyT -MyB' '-j -MyT -MyB' '-php -MyT -MyB' '-csv -MyT -MyB' '-T -MyT -
   exiftool -config a.config $a a.jpg 2>&1 | head -c 300
 done
 cat a.txt
+
+### characters-after-the-code
+code='my $l = <DATA>; chomp $l; print length($l), " ", join(",", PerlIO::get_layers(*DATA)), "\n"; 1;'
+printf 'use utf8;\n%s\n__DATA__\n\303\251\342\230\272\n' "$code" > a.config
+printf '{ use utf8; }\n%s\n__DATA__\n\303\251\342\230\272\n' "$code" > b.config
+for c in a b; do exiftool -config $c.config -ver; done

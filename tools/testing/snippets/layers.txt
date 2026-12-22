@@ -238,3 +238,43 @@ use IO::File; my $h = IO::File->new('l1'); $h->binmode(':utf8'); [map { show1($_
 use IO::File; my $h = IO::File->new('o1', 'w'); binmode $h, ':utf8'; $h->print("\x{263a}"); $h->printf("%s", "\xe9"); $h->close; get('o1')
 ----
 use IO::File; my $h = IO::File->new; $h->open('l1', '<:encoding(UTF-8)'); my @l = $h->getlines; [map { show1($_) } @l]
+----
+open my $h, '>', 'e0'; close $h; open $h, '>', 'e1'; print $h "abcdefg\nhi\n"; close $h; 1
+----
+open my $h, '<', 'e0'; local $/; my $a = <$h>; my $n = $.; my $b = <$h>; [show1($a), $n, show1($b), $.]
+----
+open my $h, '<', 'e0'; local $/; my @l = <$h>; [scalar(@l), $.]
+----
+open my $h, '<:utf8', 'e0'; local $/; my $a = <$h>; my $n = $.; my $b = <$h>; [show1($a), $n, show1($b), $.]
+----
+open my $h, '<:encoding(UTF-8)', 'e0'; local $/; my $a = <$h>; my $n = $.; my $b = <$h>; [show1($a), $n, show1($b), $.]
+----
+open my $h, '<', 'e0'; my $a = <$h>; local $/; my $b = <$h>; [show1($a), show1($b), $.]
+----
+open my $h, '<', 'e1'; local $/ = \3; my @l; while (<$h>) { push @l, $_, $. } \@l
+----
+open my $h, '<', 'e1'; local $/ = \3; my @l = <$h>; [scalar(@l), $.]
+----
+open my $h, '<', 'e1'; local $/; my $a = <$h>; my $b = <$h>; [show1($a), show1($b), $.]
+----
+open my $h, '<', 'e1'; my $a = <$h>; local $/; my $b = <$h>; my $c = <$h>; [show1($a), show1($b), show1($c), $.]
+----
+local @ARGV = ('e0', 'e1'); local $/; my $a = <>; my $b = <>; my $c = <>; [show1($a), show1($b), show1($c)]
+----
+open my $h, '<', \''; local $/; my $a = <$h>; my $b = <$h>; [show1($a), show1($b)]
+----
+open my $h, '<', 'e0'; local $/ = ''; my $a = <$h>; [show1($a), $.]
+----
+open my $h, '<', 'e0'; local $/ = \4; my $a = <$h>; [show1($a), $.]
+----
+use IO::File; my $h = IO::File->new('e0', 'r'); local $/; my $a = $h->getline; my $b = $h->getline; [show1($a), show1($b)]
+----
+open my $h, '-|', 'true'; local $/; my $a = <$h>; my $b = <$h>; [show1($a), show1($b)]
+----
+open my $h, '<', 'e0'; local $/; my $d = 'x'; $d .= <$h>; my $e = <$h>; [$d, show1($e), $.]
+----
+open my $h, '<', 'e0'; my $d = do { local $/; <$h> }; [show1($d), $.]
+----
+sub slurp { open my $h, '<', $_[0] or return; local $/; return <$h> } my $s = slurp('e0'); my @s = slurp('e0'); [show1($s), scalar @s]
+----
+open my $h, '>:encoding(UTF-16)', 'e2'; print $h '', ''; print $h 'a'; print $h ''; close $h; get('e2')

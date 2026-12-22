@@ -923,15 +923,22 @@ impl Interp<'_> {
         if let Some(object) = g.as_ref().and_then(|g| g.tied()) {
             return self.tied_scalar(&object, "READLINE", Vec::new());
         }
-        if let Some(g) = g.as_ref().filter(|g| g.name == "main::ARGV") {
-            return self.read_from_arguments(g);
+        self.one_line(g.as_ref(), true)
+    }
+
+    /// The next line of a file. Where only one is wanted, a file without lines can give an empty text.
+    fn one_line(&mut self, g: Option<&Rc<Glob>>, is_single: bool) -> R<Sv> {
+        let Some(g) = g else { return self.input_file(None, "readline").map(|_| Sv::Undef) };
+        if g.name == "main::ARGV" {
+            return self.read_from_arguments(g, is_single);
         }
-        self.input_file(g.clone(), "readline")?;
-        Ok(g.map_or(Ok(None), |g| self.next_line(&g))?.into())
+        let h = self.input_file(Some(g.clone()), "readline")?;
+        let line = self.next_line(g)?;
+        Ok(line.or_else(|| h.filter(|_| is_single)?.empty_text()).into())
     }
 
     /// `<>`: read a line of the files whose names are in `@ARGV`, or of the standard input if there are none.
-    fn read_from_arguments(&mut self, g: &Rc<Glob>) -> R<Sv> {
+    fn read_from_arguments(&mut self, g: &Rc<Glob>, is_single: bool) -> R<Sv> {
         if g.io().is_none_or(|h| !h.is_open()) {
             if !READING_ARGUMENTS.get() {
                 if let Some(h) = g.io() {
@@ -950,6 +957,9 @@ impl Interp<'_> {
         loop {
             if let Some(line) = self.next_line(g)? {
                 return Ok(line.into());
+            }
+            if let Some(text) = g.io().filter(|_| is_single).and_then(|h| h.empty_text()) {
+                return Ok(text.into());
             }
             if !self.open_next_argument(g)? {
                 return Ok(Sv::Undef);
@@ -1017,7 +1027,7 @@ impl Interp<'_> {
             return Ok(());
         }
         loop {
-            match self.read_line(h.clone())? {
+            match self.one_line(h.as_ref(), false)? {
                 Sv::Undef => return Ok(()),
                 v => out.push(v),
             }

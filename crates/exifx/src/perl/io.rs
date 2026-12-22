@@ -53,6 +53,8 @@ pub struct FileHandle {
     is_input: Cell<bool>,
     /// Where reading has started. Perl fills its buffer from there.
     start: Cell<i64>,
+    /// A line has been read since the file was opened.
+    pub was_read: Cell<bool>,
     /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`). The default depends on the system.
     crlf: Cell<Option<bool>>,
     pub layers: Layers,
@@ -192,6 +194,7 @@ impl FileHandle {
             error: Cell::new(0),
             is_input: Cell::new(false),
             start: Cell::new(0),
+            was_read: Cell::new(false),
             crlf,
             layers: Layers::default(),
         })
@@ -485,14 +488,31 @@ impl FileHandle {
 
     /// Read a line as `$/` says.
     fn next_line(&self) -> Option<PStr> {
-        match symtab::glob(b"main::/").get().defined() {
+        let line = match symtab::glob(b"main::/").get().defined() {
             // a reference to a number: read this many bytes
-            Some(Sv::Ref(r)) => self.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty()),
+            Some(Sv::Ref(r)) => {
+                let part = self.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty());
+                self.set_line(self.line() + i64::from(part.is_some()));
+                part
+            }
             sep => {
                 let bytes = |s: PStr| s.downgraded().unwrap_or(s);
                 self.read_until(sep.map(|s| bytes(s.to_pstr())).as_deref())
             }
+        };
+        if line.is_some() {
+            self.was_read.set(true);
         }
+        line
+    }
+
+    /// What `<$fh>` gives once at the end of a file without lines if `$/` is undefined: an empty text.
+    pub fn empty_text(&self) -> Option<PStr> {
+        if symtab::glob(b"main::/").get().is_defined() || self.was_read.replace(true) {
+            return None;
+        }
+        self.set_line(self.line() + 1);
+        Some(PStr::EMPTY.with_utf8(self.layers.is_text()))
     }
 
     /// Read a line, which ends with the separator. All of the rest if there is none.

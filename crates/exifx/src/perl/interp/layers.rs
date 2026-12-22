@@ -121,6 +121,7 @@ impl Interp<'_> {
             }
         };
         let Some(line) = line else { return Ok(None) };
+        h.was_read.set(true);
         h.set_line(h.line() + 1);
         let line = line.with_utf8(h.layers.is_text());
         if let (Coding::Utf8, Some(bad)) = (h.layers.coding(), utf8::first_mistake(&line)) {
@@ -276,6 +277,8 @@ impl Interp<'_> {
     /// The bytes that a file gets for a string. `op` is the name of the function.
     pub(super) fn encoded(&mut self, h: &FileHandle, data: &PStr, op: &str) -> R<PStr> {
         match h.layers.coding() {
+            // (an encoding with a mark at the start doesn't write it alone)
+            _ if data.is_empty() => Ok(PStr::EMPTY),
             Coding::Bytes if !data.is_utf8() => Ok(data.clone()),
             Coding::Bytes => {
                 let (bytes, is_wide) = data.to_output();
