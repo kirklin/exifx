@@ -96,7 +96,17 @@ These modules of Perl 5.34 are left out:
 | `Compress::Raw::*`, `IO::Compress::*`, `IO::Uncompress::*` | They need the libraries zlib and bzip2, which are written in C. |
 | `autodie`, `Fatal`, `File::Fetch`, `Archive::Tar`, `Net::*` for the internet | They are not useful for ExifTool. |
 
-`Hash::Util` has no functions about the memory that a hash uses (`bucket_*`, `used_buckets`, `hash_seed`...).
+Some functions are missing in modules that exist:
+
+| Module | What is missing |
+|---|---|
+| `IPC::Open2`, `IPC::Open3` | They can be loaded, but a call fails: they need `fcntl` and standard files that are replaced for the new process. |
+| `POSIX` | `SigSet`, `SigAction`, `Termios` and their functions (`sigaction`, `tcflush`...). `strcoll` only knows the order of the C locale. |
+| `Time::HiRes` | `alarm`, `ualarm`, `setitimer`, `getitimer`, `clock_nanosleep`, `stat`, `lstat`, `utime` |
+| `Scalar::Util` | References are never weak, values are never read-only, and `dualvar` returns only the text. |
+| `Hash::Util` | Functions about the memory of a hash (`bucket_*`, `used_buckets`, `hash_seed`...) |
+| `re`, `mro`, `Internals` | `regmust`, `regnames`, `regname`, `optimization`, `get_isarev`, `V` |
+| `Compress::Zlib` | It only has its version. |
 
 ## Output for the test images: `conform`
 

@@ -44,6 +44,7 @@ mod base64;
 mod constants;
 mod digest;
 mod encode;
+mod hires;
 mod io_functions;
 mod langinfo;
 mod list_util;
@@ -70,6 +71,7 @@ pub static TABLES: &[&[SubDef]] = &[
     digest::SUBS,
     digest::ALGORITHMS,
     encode::SUBS,
+    hires::SUBS,
     io_functions::SUBS,
     langinfo::SUBS,
     list_util::SUBS,
@@ -359,10 +361,6 @@ pub fn not_found(file: &str, position: impl AsRef<[u8]>) -> PStr {
 /// The argument with this index.
 fn arg(a: &[Sv], i: usize) -> Sv {
     a.get(i).cloned().unwrap_or_default()
-}
-
-fn number(a: &[Sv], i: usize) -> f64 {
-    a.get(i).map_or(0.0, Sv::to_num)
 }
 
 /// An object whose value is a string.

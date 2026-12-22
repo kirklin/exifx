@@ -190,3 +190,21 @@ use Data::Dumper; local $Data::Dumper::Sortkeys = 1; local $Data::Dumper::Useqq 
 use Data::Dumper; local $Data::Dumper::Sortkeys = 1; my %h = ("\x{263a}" => 1); $h{self} = \%h; Dumper(\%h, bless { "\x{263a}" => "\x{263b}" }, "Foo")
 ----
 use Scalar::Util qw(dualvar); my $x = dualvar(5, undef); defined $x ? "defined" : "undef"
+----
+use Time::HiRes qw(time sleep usleep nanosleep gettimeofday tv_interval); my ($t, $s) = (time, [gettimeofday]); my @r = map { $_ >= 1000 ? 1 : 0 } usleep(1000), nanosleep(1000), 1e6 * sleep(0.001); @r, tv_interval($s) > 0.001 && tv_interval($s) < 100 ? 1 : 0, abs($t - gettimeofday()) < 100 ? 1 : 0, $s->[0] == int $t ? "" : "", $s->[1] < 1e6 ? 1 : 0
+----
+use Time::HiRes; my @e; foreach my $f (qw(sleep usleep nanosleep)) { no strict "refs"; eval { &{"Time::HiRes::$f"}(-1.5) }; push @e, "$@" } @e
+----
+use Time::HiRes qw(clock clock_gettime clock_getres CLOCK_REALTIME CLOCK_MONOTONIC CLOCK_PROCESS_CPUTIME_ID); abs(clock_gettime(CLOCK_REALTIME) - time) < 100 ? 1 : 0, clock_gettime() > 1e9 ? 1 : 0, clock_gettime(CLOCK_MONOTONIC) > 0 ? 1 : 0, clock_gettime(9999), clock_getres(9999), clock_getres() < 0.1 ? 1 : 0, clock() < 1000 ? 1 : 0, clock_gettime(CLOCK_PROCESS_CPUTIME_ID) > 0 ? 1 : 0
+----
+use Time::HiRes; my @r = Time::HiRes::constant("CLOCK_NOSUCH_X"); my @s = Time::HiRes::constant("NOSUCH"); my @t = Time::HiRes::constant("d_usleep"); scalar(@r), scalar(@s), $s[0], @t; 
+----
+use Time::HiRes qw(usleep nosuch_x); 1
+----
+eval { Time::HiRes::NOSUCH_Y() }; "$@"
+----
+use Fcntl qw(:DEFAULT :mode :Fcompat O_EVTONLY O_SYMLINK F_GETLEASE); no strict "refs"; map { my $v = eval { &{"Fcntl::$_"}() }; "$_=$v" } qw(O_ASYNC O_NDELAY O_DSYNC O_EXLOCK O_SHLOCK O_BINARY O_TEXT F_GETOWN F_SETOWN O_EVTONLY O_SYMLINK F_GETLEASE F_SETLEASE FAPPEND FASYNC FNDELAY FNONBLOCK S_IREAD S_IWRITE S_IEXEC S_ISTXT S_IFWHT)
+----
+use Errno qw(EAUTH ENOATTR EFTYPE); $! = 93; EAUTH, $!{ENOATTR} ? 1 : 0, $!{EFTYPE} ? 1 : 0, exists $!{EPWROFF} ? 1 : 0, exists $!{ENOSUCH} ? 1 : 0, "$!", join ",", sort keys %!
+----
+use POSIX (); POSIX::sleep(0), eval { POSIX::sleep() } // "$@", defined &POSIX::EAUTH ? 1 : 0

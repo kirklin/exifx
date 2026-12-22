@@ -320,6 +320,11 @@ library! {
         }))
     };
     "POSIX::pause" ("") |_, _, _| result::status(system::pause());
+    "POSIX::sleep" ("seconds") |it, a, _| {
+        let seconds = u32::try_from(it.iv(&a[0])?).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(seconds.into()));
+        result::value(0) // (nothing is left)
+    };
     "POSIX::setgid" ("gid") |it, a, _| {
         let id = it.iv(&a[0])?;
         result::status(system::set_group(id))

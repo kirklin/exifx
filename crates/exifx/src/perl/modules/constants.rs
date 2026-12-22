@@ -64,8 +64,9 @@ fn small(list: &'static [(&str, i32)]) -> impl Iterator<Item = (&'static str, Sv
 /// The constants that a module gets when it is loaded.
 pub fn of_module(module: &str) -> Vec<(&'static str, Sv)> {
     let [open_flags, file_modes] = system::file_constants();
+    let [errors, own_errors] = system::error_numbers();
     match module {
-        "Errno" => small(system::error_numbers()).collect(),
+        "Errno" => small(errors).chain(small(own_errors)).collect(),
         "Fcntl" => integers(SEEK).chain(integers(LOCK)).chain(small(open_flags)).chain(small(file_modes)).collect(),
         "File::Glob" => integers(GLOB).collect(),
         "I18N::Langinfo" => integers(langinfo::ITEMS).collect(),
@@ -74,7 +75,7 @@ pub fn of_module(module: &str) -> Vec<(&'static str, Sv)> {
             .chain(NUMBERS.iter().map(|(name, v)| (*name, Sv::Num(*v))))
             .chain([("ULONG_MAX", Sv::Uint(u64::MAX))])
             // (it doesn't have this one)
-            .chain(small(system::error_numbers()).filter(|(name, _)| *name != "EMULTIHOP"))
+            .chain(small(errors).filter(|(name, _)| *name != "EMULTIHOP"))
             .chain(posix_constants::values().map(|(name, v)| (name, Sv::Int(v))))
             .collect(),
         _ => Vec::new(),

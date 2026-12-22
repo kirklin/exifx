@@ -109,9 +109,10 @@ pub fn signal_number(name: &str) -> Option<i32> {
     sys::SIGNALS.iter().find(|s| s.0 == name).map(|s| s.1)
 }
 
-/// The numbers of errors (`$!`) by the names that the module Errno has for them.
-pub fn error_numbers() -> &'static [(&'static str, i32)] {
-    sys::ERRORS
+/// The numbers of errors (`$!`) by the names that the module Errno has for them: those that POSIX has, too, and those
+/// that only this system has.
+pub fn error_numbers() -> [&'static [(&'static str, i32)]; 2] {
+    [sys::ERRORS, sys::OWN_ERRORS]
 }
 
 /// Constants of the module Fcntl: those that are always exported, and those that must be requested.
@@ -125,10 +126,13 @@ mod sys {
     use std::ffi::{c_char, CStr, CString};
     use std::io;
 
-    /// Constants of the C library with their names.
+    /// Constants of the C library with their names, and more of them for macOS.
     macro_rules! constants {
-        ($($name:ident)*) => {
-            &[$((stringify!($name), libc::$name as i32)),*]
+        ($($name:ident)* $(; macos $($own:ident = $n:literal)*)?) => {
+            &[
+                $((stringify!($name), libc::$name as i32),)*
+                $($(#[cfg(target_os = "macos")] (stringify!($own), $n),)*)?
+            ]
         };
     }
 
@@ -143,15 +147,33 @@ mod sys {
         ETIME ETIMEDOUT ETOOMANYREFS ETXTBSY EUSERS EWOULDBLOCK EXDEV
     };
 
+    #[cfg(not(target_os = "linux"))]
+    pub static OWN_ERRORS: &[(&str, i32)] = constants! {
+        ; macos EAUTH = 80 EBADARCH = 86 EBADEXEC = 85 EBADMACHO = 88 EBADRPC = 72 EDEVERR = 83 EFTYPE = 79 ELAST = 107
+        ENEEDAUTH = 81 ENOATTR = 93 ENOPOLICY = 103 ENOTCAPABLE = 107 EPROCLIM = 67 EPROCUNAVAIL = 76 EPROGMISMATCH = 75
+        EPROGUNAVAIL = 74 EPWROFF = 82 EQFULL = 106 ERPCMISMATCH = 73 ESHLIBVERS = 87
+    };
+
+    #[cfg(target_os = "linux")]
+    pub static OWN_ERRORS: &[(&str, i32)] = constants! {
+        EADV EBADE EBADFD EBADR EBADRQC EBADSLT EBFONT ECHRNG ECOMM EDEADLOCK EDOTDOT EHWPOISON EISNAM EKEYEXPIRED
+        EKEYREJECTED EKEYREVOKED EL2HLT EL2NSYNC EL3HLT EL3RST ELIBACC ELIBBAD ELIBEXEC ELIBMAX ELIBSCN ELNRNG
+        EMEDIUMTYPE ENAVAIL ENOANO ENOCSI ENOKEY ENOMEDIUM ENONET ENOPKG ENOTNAM ENOTUNIQ EREMCHG EREMOTEIO ERESTART
+        ERFKILL ESRMNT ESTRPIPE EUCLEAN EUNATCH EXFULL
+    };
+
     pub static OPEN_FLAGS: &[(&str, i32)] = constants! {
         O_RDONLY O_WRONLY O_RDWR O_ACCMODE O_APPEND O_CREAT O_EXCL O_TRUNC O_NONBLOCK O_NOCTTY O_NOFOLLOW O_SYNC
         O_DIRECTORY FD_CLOEXEC F_DUPFD F_GETFD F_SETFD F_GETFL F_SETFL F_GETLK F_SETLK F_SETLKW F_RDLCK F_WRLCK
-        F_UNLCK
+        F_UNLCK F_GETOWN F_SETOWN O_ASYNC O_NDELAY O_DSYNC
+        ; macos O_EXLOCK = 32 O_SHLOCK = 16 O_BINARY = 0 O_TEXT = 0
     };
 
     pub static FILE_MODES: &[(&str, i32)] = constants! {
         S_IFREG S_IFDIR S_IFLNK S_IFSOCK S_IFBLK S_IFCHR S_IFIFO S_ISUID S_ISGID S_ISVTX S_IRWXU S_IRUSR S_IWUSR
         S_IXUSR S_IRWXG S_IRGRP S_IWGRP S_IXGRP S_IRWXO S_IROTH S_IWOTH S_IXOTH
+        ; macos S_IREAD = 256 S_IWRITE = 128 S_IEXEC = 64 S_ISTXT = 512 S_IFWHT = 57344 O_EVTONLY = 32768
+        O_SYMLINK = 2_097_152 F_GETLEASE = 107 F_SETLEASE = 106 FAPPEND = 8 FASYNC = 64 FNDELAY = 4 FNONBLOCK = 4
     };
 
     pub static SIGNALS: &[(&str, i32)] = &[
@@ -371,6 +393,8 @@ mod sys {
 mod sys {
     use super::{Sv, UserKey};
     use std::io;
+
+    pub static OWN_ERRORS: &[(&str, i32)] = &[];
 
     pub static ERRORS: &[(&str, i32)] = &[
         ("EPERM", 1), ("ENOENT", 2), ("ESRCH", 3), ("EINTR", 4), ("EIO", 5), ("ENXIO", 6), ("E2BIG", 7),

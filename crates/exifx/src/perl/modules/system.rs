@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Functions for files, directories and time that belong to modules: `Cwd`, `File::Glob`, `Time::HiRes`, `Sys::Hostname`,
+//! Functions for files, directories and time that belong to modules: `Cwd`, `File::Glob`, `Sys::Hostname`,
 //! `Data::Dumper` and `Storable`
 
-use super::{arg, number, text};
+use super::{arg, text};
 use crate::perl::interp::{result, Want};
-use crate::perl::{dumper, file_names, glob, io, objects, time, PStr, Sv};
+use crate::perl::{dumper, file_names, glob, io, objects, PStr, Sv};
 
 library! {
     // ---- methods of all classes, which can also be called as functions
@@ -28,12 +28,6 @@ library! {
     "Fcntl::S_ISCHR" ("mode") |it, a, _| result::boolean(it.iv(&a[0])? & FILE_TYPE == 0o020_000);
     "Fcntl::S_ISFIFO" ("mode") |it, a, _| result::boolean(it.iv(&a[0])? & FILE_TYPE == 0o010_000);
 
-    "Time::HiRes::sleep" Val |_, a| sleep(number(a, 0));
-    "Time::HiRes::usleep" Val |_, a| sleep(number(a, 0) / 1e6);
-    "Time::HiRes::gettimeofday" List |_, _| {
-        let t = time::now();
-        vec![Sv::Int(t as i64), Sv::Int((t.fract() * 1e6) as i64)]
-    };
     "File::Glob::bsd_glob" ("pattern_sv, ...") |it, a, _| {
         let pattern = it.pv(&a[0])?;
         result::list(glob::bsd_glob(&pattern).into_iter().map(Sv::Str).collect())
@@ -63,13 +57,6 @@ library! {
 
 /// The bits of a file's mode for its type.
 const FILE_TYPE: i64 = 0o170_000;
-
-fn sleep(seconds: f64) -> Sv {
-    if seconds > 0.0 && seconds < 1e9 {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
-    }
-    Sv::Num(seconds)
-}
 
 pub fn cwd() -> Sv {
     file_names::current_directory().map_or(Sv::Undef, Sv::Str)

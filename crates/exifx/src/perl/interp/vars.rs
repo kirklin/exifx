@@ -258,7 +258,7 @@ impl Interp<'_> {
             Hash::Errors => {
                 let now = io::errno_number();
                 let value = |n: i32| Sv::Int(if i64::from(n) == now { now } else { 0 });
-                Sv::hash(system::error_numbers().iter().map(|&(name, n)| (name.into(), value(n))).collect())
+                Sv::hash(system::error_numbers().into_iter().flatten().map(|&(name, n)| (name.into(), value(n))).collect())
             }
         }))
     }
