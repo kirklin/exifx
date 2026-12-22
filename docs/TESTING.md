@@ -90,10 +90,13 @@ These modules of Perl 5.34 are left out:
 | `IPC::SysV`, `IPC::Msg`, `IPC::Semaphore`, `IPC::SharedMem`, `Sys::Syslog` | They are written in C, for special purposes. |
 | `Filter::*`, `encoding`, `PerlIO::*`, `Attribute::Handlers` | They change how Perl reads source code and files. |
 | `Tie::Hash::NamedCapture`, `Hash::Util::FieldHash`, `Math::BigInt::FastCalc` | They are written in C. (`%+` and `Math::BigInt` don't need them.) |
+| `Socket`, `IO::Socket`, and with them `HTTP::Tiny` | They need the functions for sockets, which the interpreter doesn't have. |
 | `Unicode::Collate`, `Unicode::UCD`, `unicore` | Their tables would make the program larger by several megabytes. |
 | `CPAN`, `ExtUtils::*`, `Module::CoreList`, `App::*`, `TAP::*`, `Test::Harness`, `Pod::*`, `perlfaq`, `diagnostics`, `AutoSplit`, `Config_heavy.pl` | They install, test and document modules. |
 | `Compress::Raw::*`, `IO::Compress::*`, `IO::Uncompress::*` | They need the libraries zlib and bzip2, which are written in C. |
 | `autodie`, `Fatal`, `File::Fetch`, `Archive::Tar`, `Net::*` for the internet | They are not useful for ExifTool. |
+
+`Hash::Util` has no functions about the memory that a hash uses (`bucket_*`, `used_buckets`, `hash_seed`...).
 
 ## Output for the test images: `conform`
 

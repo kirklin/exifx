@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Data::Dumper`: values as Perl code. (The rest of the module is its original source.)
 
-use super::{objects, symtab, CodeRef, PStr, Sv};
+use super::{modules, objects, symtab, CodeRef, PStr, Sv};
 use crate::engine::ExifTool;
 use rustc_hash::FxHashMap;
 
@@ -130,6 +130,11 @@ impl Dumper<'_> {
             self.out.extend_from_slice(b"bless( ");
             column += if self.set.indent >= 2 { 7 } else { 0 };
         }
+        // (the content of a restricted hash is in another one)
+        let v = &match v {
+            Sv::Hash(h) => Sv::Hash(modules::restricted::content(h)),
+            v => v.clone(),
+        };
         match v {
             Sv::Array(a) => {
                 let list = a.borrow().clone();

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Constants of the modules `POSIX`, `Fcntl` and `Errno`: those of the C library.
 
-use super::posix_constants;
+use super::{langinfo, posix_constants};
 use crate::perl::{system, Sv};
 
 /// The error of a function that gets an argument that it can't use.
@@ -68,6 +68,7 @@ pub fn of_module(module: &str) -> Vec<(&'static str, Sv)> {
         "Errno" => small(system::error_numbers()).collect(),
         "Fcntl" => integers(SEEK).chain(integers(LOCK)).chain(small(open_flags)).chain(small(file_modes)).collect(),
         "File::Glob" => integers(GLOB).collect(),
+        "I18N::Langinfo" => integers(langinfo::ITEMS).collect(),
         "IO" => integers(IO).collect(),
         "POSIX" => integers(COMMON)
             .chain(NUMBERS.iter().map(|(name, v)| (*name, Sv::Num(*v))))

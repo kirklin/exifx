@@ -3,6 +3,7 @@
 
 use super::{Interp, Out, Place, Want, R};
 use crate::perl::ast::*;
+use crate::perl::modules::restricted;
 use crate::perl::{destroy, objects, CodeRef, HashRef, PStr, ScalarRef, Sv, Var};
 use std::rc::Rc;
 
@@ -32,7 +33,8 @@ impl Target {
         match self {
             Target::Scalar(c) => c.tied(),
             Target::Array(a) => a.tied(),
-            Target::Hash(h) => h.tied(),
+            // (Perl has other means for these)
+            Target::Hash(h) => h.tied().filter(|o| !objects::class_of(o).is_some_and(|c| c == restricted::CLASS)),
             Target::Handle(g) => g.tied(),
         }
     }

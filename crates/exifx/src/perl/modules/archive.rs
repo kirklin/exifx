@@ -40,6 +40,11 @@ struct Unpacked {
     rest: brotli::Decompressor<&'static [u8]>,
 }
 
+/// Is this one of the files that are different from those of Perl, or don't exist there?
+pub fn is_own(name: &str) -> bool {
+    include_str!("../lib/order.txt").lines().any(|line| line == name)
+}
+
 /// The contents of a file.
 pub fn source(name: &str) -> Option<PStr> {
     thread_local! {

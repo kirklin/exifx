@@ -693,7 +693,9 @@ impl Parser<'_> {
         }
         let full = with_sigil(sigil, name);
         for (i, unit) in self.units.iter().enumerate().rev() {
-            if let Some(n) = unit.names.iter().rev().find(|n| n.name == full) {
+            // (`our @x = 1 unless @x`: these can be used at once)
+            let new = unit.pending.iter().rev().filter(|n| matches!(n.var, Var::Pkg(_)));
+            if let Some(n) = new.chain(unit.names.iter().rev()).find(|n| n.name == full) {
                 return match n.var.clone() {
                     Var::Slot(s) => Var::Slot(self.capture(i, s)),
                     pkg => pkg,

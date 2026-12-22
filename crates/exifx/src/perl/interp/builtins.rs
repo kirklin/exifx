@@ -5,6 +5,7 @@ use super::files::selected;
 use super::lists::Item;
 use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
+use crate::perl::modules::restricted;
 use crate::perl::symtab;
 use crate::perl::num::to_iv;
 use crate::perl::pstr::Joined;
@@ -777,6 +778,11 @@ impl Interp<'_> {
                 }
             }
             Expr::Hash(h) => {
+                if let Some(Sv::Hash(h)) = &self.hash(h, false)? {
+                    if restricted::is_restricted(h) {
+                        return Err(self.die("Modification of a read-only value attempted"));
+                    }
+                }
                 if let Some(h) = self.hash(h, true)? {
                     if let Sv::Hash(h) = &h {
                         match h.tied() {

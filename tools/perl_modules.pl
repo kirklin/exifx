@@ -27,7 +27,7 @@ my @modules = qw(
     Digest Digest::base Digest::file Digest::MD5 Digest::SHA MIME::Base64 MIME::QuotedPrint Storable
     parent base fields re mro attributes if subs sort less locale open overloading filetest deprecate experimental sigtrap autouse version version::regex Sub::Util List::Util::XS
     Math::Complex Math::Trig JSON::PP JSON::PP::Boolean Getopt::Std Getopt::Long
-    Hash::Util Hash::Util::FieldHash Text::Balanced Term::ANSIColor I18N::Langinfo File::Glob FileHandle DirHandle
+    Hash::Util::FieldHash Text::Balanced Term::ANSIColor I18N::Langinfo File::Glob FileHandle DirHandle
     IO::Dir IO::Pipe IO::Poll IO::Select
     Tie::Array Tie::Handle Tie::Memoize Tie::RefHash Tie::Scalar Tie::StdHandle Tie::SubstrHash Tie::File
     IPC::Open3 IPC::Open2 Search::Dict Memoize Memoize::Expire Benchmark Dumpvalue NEXT

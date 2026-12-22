@@ -110,3 +110,55 @@ use List::Util (); map { my @r = eval "List::Util::min($_)"; join ' ', map { def
 use List::Util (); map { my @r = eval "List::Util::sum($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '"3abc", 1', '1e20, 1', '9223372036854775807, 1', '"1", "2"', '"0x10", 1', '-1, 18446744073709551615'
 ----
 use List::Util (); map { my @r = eval "List::Util::product($_)"; join ' ', map { defined $_ ? $_ : 'undef' } @r, $@ } '4294967296, 4294967296', '"3", "4"', '-1, 9223372036854775808', '1.5, 2', '0, "inf"'
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1, b => 2); lock_keys(%h); my @r; push @r, eval { $h{c} } // "$@"; push @r, eval { $h{c} = 1 } // "$@"; $h{a} = 5; push @r, $h{a}, exists $h{c} ? 1 : 0; push @r, delete $h{a}; push @r, join ",", keys %h; push @r, $h{a}, eval { delete $h{zz} } // "$@"; @r, hash_locked(%h) ? 1 : 0, hash_unlocked(%h) ? 1 : 0
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1, b => 2); lock_keys(%h, qw(a b c d)); $h{c} = 3; my @r = (join(",", sort { $a cmp $b } legal_keys(%h)), join(",", hidden_keys(%h))); unlock_keys(%h); $h{zz} = 1; @r, scalar(keys %h)
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1, b => 2); lock_keys(%h, "a")
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1); lock_hash(%h); my @r = (eval { $h{a} = 2 } // "$@", eval { delete $h{a} } // "$@", eval { %h = (); 1 } // "$@", eval { $h{a}++ } // "$@", eval { $h{a} .= "x" } // "$@"); unlock_hash(%h); $h{a} = 7; @r, $h{a}
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1, b => 2); lock_keys(%h); lock_value(%h, "a"); my @r = (eval { $h{a} = 2 } // "$@", eval { $h{b} = 2 } // "$@"); unlock_value(%h, "a"); $h{a} = 9; @r, $h{a}
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => {x => 1}, b => [1]); lock_hash_recurse(%h); my @r = (eval { $h{a}{y} = 2 } // "$@", eval { $h{a}{x} = 2 } // "$@", eval { push @{$h{b}}, 2 } // "$@"); unlock_hash_recurse(%h); $h{a}{y} = 5; @r, $h{a}{y}
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1); lock_keys_plus(%h, "b", "c"); $h{b} = 2; join(",", sort { $a cmp $b } legal_keys(%h)), join(",", hidden_keys(%h))
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h; hv_store(%h, "x", 5) ? 1 : 0, $h{x}
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1); lock_keys(%h); my @r = (defined tied(%h) ? 1 : 0, ref(\%h), scalar(%h), eval { %h = (a => 2); $h{a} } // "$@", eval { %h = (b => 2); 1 } // "$@", eval { my ($x) = @h{"q"}; 1 } // "$@", eval { local $h{a} = 3; $h{a} } // "$@", $h{a}); @r
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my $h = bless {a => 1}, "Foo"; lock_hashref($h); ref $h, hashref_locked($h) ? 1 : 0, eval { $h->{b} } // "$@"
+----
+package Foo2; use fields qw(a b _p); sub new { my Foo2 $s = shift; $s = fields::new($s) unless ref $s; $s->{a} = 1; $s } my $o = Foo2->new; ref $o, $o->{a}, eval { $o->{zz} = 1 } // "$@", join(",", sort keys %Foo2::FIELDS), eval { $o->{b} = 2 } // "$@"
+----
+package Foo3; use base "Foo2"; use fields qw(c); my $o = Foo2::new("Foo3"); $o->{c} = 1; ref $o, eval { $o->{b} } // "undef", eval { $o->{d} } // "$@"
+----
+my $h = fields::phash(a => 1); 1
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); use Data::Dumper; $Data::Dumper::Indent = 0; my %h = (a => 1); lock_keys(%h, "a", "b"); Dumper(\%h)
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (a => 1, b => 2); lock_keys(%h); delete $h{b}; lock_keys(%h); eval { $h{b} } // "$@"
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (b => 1); lock_keys(%h); undef %h; join ",", %h
+----
+use Hash::Util qw(lock_keys unlock_keys lock_hash unlock_hash lock_value unlock_value legal_keys hidden_keys lock_keys_plus hash_locked hash_unlocked hashref_locked lock_hash_recurse unlock_hash_recurse all_keys hv_store lock_hashref); my %h = (b => 1); lock_keys(%h); my $r = \$h{b}; $$r = 5; $h{b}, eval { my $s = \$h{c}; 1 } // "$@"
+----
+use I18N::Langinfo qw(langinfo CODESET); no strict "refs"; map { my $v = eval { &{"I18N::Langinfo::$_"}() }; "$_=" . ($v // "undef") . "=" . (defined $v ? langinfo($v) : "") } sort grep { !/langinfo/ } @I18N::Langinfo::EXPORT_OK
+----
+{ package Exifx::Dog; sub new { bless {}, shift } } my Exifx::Dog ($x, $y) = (1, 2); "$x$y"
+----
+use strict; our @exifx_q1 = (1, 2) unless @exifx_q1; "@exifx_q1"
+----
+join "|", PerlIO::get_layers(STDIN)
+----
+open my $h, "+>", undef or die "no: $!"; print $h "abc\ndef\n"; seek $h, 0, 0; my @l = <$h>; scalar(@l), $l[1]
+----
+use IO::File; my $h = IO::File->new_tmpfile; print $h "abc\ndef\n"; seek $h, 0, 0; my @l = <$h>; ref $h, scalar(@l), $l[1]
+----
+use English; "a-b" =~ /(\w)-(\w)/; $LAST_PAREN_MATCH, $LAST_MATCH_START[1], $PREMATCH, $MATCH, $POSTMATCH, "$MATCH!"
+----
+use English; $OS_ERROR = 2; "$OS_ERROR", $OS_ERROR + 0, $ERRNO{ENOENT} ? 1 : 0, "$ERRNO"
+----
+use English; my @r = map { $ARG * 2 } 1..3; for (1..2) { push @r, $ARG } local $LIST_SEPARATOR = "-"; "@r"

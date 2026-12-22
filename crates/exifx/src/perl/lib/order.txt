@@ -11,5 +11,6 @@ DynaLoader.pm
 lib.pm
 File/RandomAccess.pm
 Compress/Zlib.pm
+Hash/Util.pm
 Win32.pm
 unicore/Name.pl

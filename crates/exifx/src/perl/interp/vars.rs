@@ -857,6 +857,8 @@ impl Interp<'_> {
         };
         Ok(match &part[..] {
             b"SCALAR" => Sv::Ref(g.scalar()),
+            // (these exist always)
+            b"ARRAY" if matches!(&g.name[..], b"main::-" | b"main::+") => Sv::Array(g.array()),
             b"ARRAY" => g.used_array().map_or(Sv::Undef, Sv::Array),
             b"HASH" if g.name.ends_with(b"::") => g.hash(),
             b"HASH" => g.used_hash().unwrap_or_default(),

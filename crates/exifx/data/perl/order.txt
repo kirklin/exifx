@@ -83,7 +83,6 @@ JSON/PP.pm
 JSON/PP/Boolean.pm
 Getopt/Std.pm
 Getopt/Long.pm
-Hash/Util.pm
 Hash/Util/FieldHash.pm
 Text/Balanced.pm
 Term/ANSIColor.pm

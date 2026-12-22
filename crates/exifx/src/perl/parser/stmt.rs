@@ -351,6 +351,7 @@ impl Parser<'_> {
             let our = how == b"our";
             self.pos += how.len();
             self.skip();
+            self.variable_type()?;
             let name = self.loop_variable()?;
             var = if our {
                 LoopVar::Pkg(self.declare_our(Sigil::Scalar, &name))
@@ -446,7 +447,7 @@ impl Parser<'_> {
             // (these are subroutines also without the word "sub")
             b"AUTOLOAD" | b"DESTROY" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();
-                return self.named_sub(word).map(|()| None);
+                self.named_sub(word)?;
             }
             b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();

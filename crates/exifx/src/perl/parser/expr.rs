@@ -1931,8 +1931,24 @@ impl Parser<'_> {
     }
 
     /// `my $x`, `my ($x, @y)`, and the same with `our` and `state`
+    /// Skip the class in `my Class $x`. It is only used by the module `fields`, for messages at compile time.
+    pub(super) fn variable_type(&mut self) -> Result<()> {
+        let end = name_end(&self.src, self.pos, true);
+        if !is_word_start(self.peek()) || !matches!(self.next_char(end), b'$' | b'@' | b'%' | b'(') {
+            return Ok(());
+        }
+        let class = normal_name(&self.src[self.pos..end]);
+        self.pos = end;
+        if !symtab::has_package(&class) {
+            return Err(self.error(&format!("No such class {class}")));
+        }
+        self.skip();
+        Ok(())
+    }
+
     fn declaration(&mut self, how: &[u8]) -> Result<Expr> {
         self.skip();
+        self.variable_type()?;
         if self.peek() != b'(' {
             return self.declared_variable(how);
         }

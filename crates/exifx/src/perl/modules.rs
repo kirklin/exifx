@@ -45,6 +45,7 @@ mod constants;
 mod digest;
 mod encode;
 mod io_functions;
+mod langinfo;
 mod list_util;
 mod normalize;
 mod perlio;
@@ -53,6 +54,7 @@ mod posix_constants;
 mod posix_math;
 mod posix_system;
 mod pragmas;
+pub(super) mod restricted;
 mod scalar_util;
 mod storable;
 mod symbols;
@@ -69,11 +71,13 @@ pub static TABLES: &[&[SubDef]] = &[
     digest::ALGORITHMS,
     encode::SUBS,
     io_functions::SUBS,
+    langinfo::SUBS,
     list_util::SUBS,
     normalize::SUBS,
     perlio::SUBS,
     posix::SUBS,
     pragmas::SUBS,
+    restricted::SUBS,
     scalar_util::SUBS,
     storable::SUBS,
     symbols::SUBS,
@@ -104,6 +108,8 @@ const NATIVE: &[(&str, &[&str])] = &[
     ("File::Spec::Functions", &["File::Spec::Functions"]),
     ("File::Spec::Unix", &["File::Spec::Unix"]),
     ("File::Spec::Win32", &["File::Spec::Win32"]),
+    ("Hash::Util", &["Hash::Util"]),
+    ("I18N::Langinfo", &["I18N::Langinfo"]),
     ("IO", &["IO::Handle", "IO::File", "IO::Seekable", "IO::Poll", "IO::Socket"]),
     ("List::Util", &["List::Util", "Scalar::Util", "Sub::Util"]),
     ("MIME::Base64", &["MIME::Base64", "MIME::QuotedPrint"]),
@@ -321,7 +327,7 @@ pub fn run_pending_for(name: &[u8]) -> bool {
 
 /// Does the code of a module have parts that are written in Rust? Then no other version of it can be used.
 pub fn has_native_part(file: &str) -> bool {
-    has_native_functions(&file.strip_suffix(".pm").unwrap_or(file).replace('/', "::"))
+    archive::is_own(file) || has_native_functions(&file.strip_suffix(".pm").unwrap_or(file).replace('/', "::"))
 }
 
 /// Is a file searched in the directories of `@INC`?
