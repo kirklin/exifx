@@ -474,6 +474,7 @@ impl Interp<'_> {
         }
         let text = self.text(&v)?;
         let text = self.with_rules(text);
+        self.check_end(&text, "split")?;
         let limit = match (count, limit.first()) {
             (Some(n), _) => n as i64 + 1,
             (None, Some(e)) => to_iv(&self.scalar(e)?),

@@ -3,7 +3,7 @@
 
 use super::text;
 use crate::perl::interp::result;
-use crate::perl::{io, num, objects, CodeRef, Sv};
+use crate::perl::{num, objects, CodeRef, Sv};
 
 library! {
     "Scalar::Util::blessed" ("sv") |_, a, _| result::value(objects::class_of(&a[0]));
@@ -32,7 +32,7 @@ library! {
     "Scalar::Util::tainted" ("sv") |_, _, _| result::boolean(false);
     "Scalar::Util::readonly" ("sv") |_, _, _| result::value(0);
     "Scalar::Util::openhandle" ("sv") |_, a, _| {
-        let open = objects::handle_of(&a[0]).and_then(|g| io::stream(&g)).is_some_and(|h| h.is_open());
+        let open = objects::handle_of(&a[0]).and_then(|g| g.io()).is_some_and(|h| h.is_open());
         result::value(if open { a[0].clone() } else { Sv::Undef })
     };
     "Sub::Util::set_prototype" ("proto, code") |it, a, _| {

@@ -9,7 +9,9 @@
 
 pub mod ast;
 pub mod brotli;
+mod buffer;
 pub mod bunzip2;
+mod descriptor;
 mod destroy;
 mod dumper;
 pub mod encodings;
@@ -19,13 +21,14 @@ pub(crate) mod file_names;
 pub(crate) mod glob;
 mod interp;
 pub(crate) mod io;
-pub mod layers;
+mod layers;
 mod library;
 pub mod lzma;
 pub(crate) mod members;
 pub(crate) mod modules;
 pub mod num;
 pub(crate) mod objects;
+mod open;
 mod overload;
 pub mod pack;
 mod picture;
@@ -37,6 +40,7 @@ pub mod regex;
 pub mod sprintf;
 mod stack;
 pub mod stat;
+pub(crate) mod stream;
 pub mod strptime;
 pub mod sv;
 pub mod symtab;
@@ -88,12 +92,19 @@ pub fn quote_text(text: &PStr) -> PStr {
         return quotemeta(text).with_utf8(text.is_utf8());
     }
     let mut out = Vec::with_capacity(text.len() + 8);
-    for c in text.chars() {
-        let is_word = matches!(c as u8, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_');
-        if if c < 0x80 { !is_word } else { unicode::properties::has("_perl_quotemeta", c) } {
+    let mut rest = &text[..];
+    while let Some(&first) = rest.first() {
+        let (part, after) = rest.split_at(utf8::char_len(first).min(rest.len()));
+        let is_quoted = match utf8::decode_char(part).0 {
+            Some(..0x80) => !(first.is_ascii_alphanumeric() || first == b'_'),
+            Some(c) => unicode::properties::has("_perl_quotemeta", c),
+            None => false,
+        };
+        if is_quoted {
             out.push(b'\\');
         }
-        utf8::push_char(&mut out, c);
+        out.extend_from_slice(part);
+        rest = after;
     }
     PStr::utf8(out)
 }
@@ -167,11 +178,9 @@ pub fn is_catching() -> bool {
 
 /// Print a warning, even if warnings are being caught.
 pub fn print_warning(msg: &PStr) {
-    let is_utf8 = crate::engine::out::is_stderr_utf8();
-    let msg = if is_utf8 { msg.upgraded().into_vec() } else { msg.to_output().0.into_owned() };
     // (Perl adds the position in the script and a line break if there is none)
-    let end: &[u8] = if msg.ends_with(b"\n") { b"" } else { b"\n" };
-    crate::engine::out::write_encoded_stderr(&[&msg, end].concat());
+    let end = if msg.ends_with(b"\n") { "" } else { "\n" };
+    crate::engine::out::write_stderr(crate::pcat![msg, end]);
 }
 
 /// A call of a recursive subroutine, which is active until this is dropped.

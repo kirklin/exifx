@@ -5,7 +5,7 @@
 //! Text is UTF-8 here. A conversion goes on until something can't be converted, because `Encode` has many ways to
 //! treat that (see `modules::encode`), and the caller continues after it.
 
-use super::utf8::{decode_char, is_noncharacter, push_char, MAX_UNICODE};
+use super::utf8::{decode_char, is_noncharacter, is_start_of_char, push_char, MAX_UNICODE};
 use super::zlib::{inflate, Wrap};
 use rustc_hash::FxHashMap;
 use std::sync::{LazyLock, OnceLock};
@@ -297,9 +297,8 @@ pub fn decode_utf8(data: &[u8], strict: bool, out: &mut Vec<u8>) -> Stop {
             Some(c) if !(strict && is_illegal(c)) => out.extend_from_slice(&data[start..start + len]),
             Some(_) => return Stop::Bad(at, len),
             None => {
-                let want = super::utf8::char_len(first);
-                let is_at_end = first >= 0xc0 && at + len == data.len() && len < want;
-                return if is_at_end { Stop::Partial(at) } else { Stop::Bad(at, len.max(1)) };
+                let is_partial = is_start_of_char(&data[at..], strict);
+                return if is_partial { Stop::Partial(at) } else { Stop::Bad(at, len.max(1)) };
             }
         }
         at += len;

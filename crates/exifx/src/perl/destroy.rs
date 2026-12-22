@@ -4,6 +4,7 @@
 //! A variable notices when the last reference to it is gone, but it can't run Perl code at this
 //! moment. So the object waits here until the interpreter reaches the end of the statement.
 
+use super::io::FileHandle;
 use super::symtab;
 use super::var::{Content, Var};
 use super::{objects, CodeRef, PStr, Sv};
@@ -17,6 +18,9 @@ static SCOPED: AtomicBool = AtomicBool::new(false);
 
 /// Does any class have a destructor?
 static DESTRUCTORS: AtomicBool = AtomicBool::new(false);
+
+/// Has there been a file that had to be closed later?
+static FILES: AtomicBool = AtomicBool::new(false);
 
 /// An object that may still exist when the program ends.
 enum Object {
@@ -98,13 +102,25 @@ pub fn add(object: Sv) {
     WAITING.with_borrow_mut(|w| w.push((LEVEL.get(), object)));
 }
 
+/// Nobody uses this file any more, but writing the rest needs Perl code.
+pub fn add_file(file: Rc<FileHandle>) {
+    // (at the end of a thread there is no interpreter)
+    let _ = WAITING.try_with(|w| {
+        let symbol = symtab::anonymous(PStr::EMPTY);
+        symbol.set_io(Some(file));
+        w.borrow_mut().push((LEVEL.get(), Sv::Glob(symbol)));
+        FILES.store(true, Ordering::Relaxed);
+    });
+}
+
 /// Is any object waiting to be destroyed? (Those of the callers live until their statement has ended.)
 #[inline]
 pub fn is_pending() -> bool {
-    DESTRUCTORS.load(Ordering::Relaxed) && WAITING.with_borrow(|w| w.iter().any(|(level, _)| *level >= LEVEL.get()))
+    let is_possible = DESTRUCTORS.load(Ordering::Relaxed) || FILES.load(Ordering::Relaxed);
+    is_possible && WAITING.with_borrow(|w| w.iter().any(|(level, _)| *level >= LEVEL.get()))
 }
 
-/// The next object to be destroyed.
+/// The next object to be destroyed, or the symbol of a file that has to be closed.
 pub fn next() -> Option<Sv> {
     WAITING.with_borrow_mut(|w| {
         let i = w.iter().position(|(level, _)| *level >= LEVEL.get())?;

@@ -110,7 +110,7 @@ impl PStr {
         std::iter::from_fn(move || {
             let first = *rest.first()?;
             let len = if !self.is_utf8() || first < 0x80 { 1 } else { utf8::char_len(first).min(rest.len()) };
-            let c = if len == 1 { first.into() } else { utf8::decode_char(rest).0.unwrap_or(0) };
+            let c = if !self.is_utf8() || first < 0x80 { first.into() } else { utf8::decode_char(rest).0.unwrap_or(0) };
             rest = &rest[len..];
             Some(c)
         })
@@ -176,7 +176,11 @@ impl PStr {
         if let (0.., None | Some(0..)) = (start, len) {
             // (the number of characters isn't needed)
             let first = usize::try_from(start).unwrap_or(usize::MAX);
-            let a = self.byte_position(first);
+            let mut a = self.byte_position(first);
+            if utf8::ends_early(self) && first >= self.char_count() {
+                // (Perl doesn't count the incomplete character at the end)
+                a = self.bytes().len();
+            }
             if a == self.bytes().len() && self.char_count() < first {
                 return None;
             }

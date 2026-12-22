@@ -926,7 +926,7 @@ fn with_sigil(sigil: Sigil, name: &[u8]) -> PStr {
 }
 
 /// The full name if a name contains a package, or if it always belongs to `main`.
-fn qualified(name: &[u8]) -> Option<PStr> {
+pub fn qualified(name: &[u8]) -> Option<PStr> {
     let start = match name.first() {
         Some(c) if c.is_ascii_alphabetic() || *c == b'_' || *c == b':' && name.len() > 1 => name,
         // special variables

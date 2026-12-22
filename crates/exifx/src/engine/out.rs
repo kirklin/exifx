@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Output: files being written, data built in memory, and text output.
 
-use super::files::{errno_text, standard_output};
-use crate::perl::io::{self as perl_io, FileHandle};
-use crate::perl::layers::Coding;
-use crate::perl::symtab::is_windows;
-use crate::perl::{objects, symtab, PStr, ScalarRef, Sv};
+use super::files::strerror;
+use crate::perl::io::FileHandle;
+use crate::perl::symtab::{is_windows, Glob};
+use crate::perl::{objects, stream, symtab, PStr, ScalarRef, Sv};
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, IsTerminal, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::rc::Rc;
 
 /// Destination for output. Clones refer to the same destination.
@@ -23,41 +22,16 @@ enum Inner {
     /// (`crlf`: write "\r\n" at the end of lines)
     File { f: Buffered<File>, pos: i64, crlf: bool },
     Mem(Vec<u8>),
-    Stdout(Stdout),
-    Stderr,
-    /// A file that has been opened by Perl code.
-    Handle(Rc<FileHandle>),
+    /// A file handle of Perl code. `STDOUT` and `STDERR` are the standard output and error, unless a configuration file
+    /// has opened something else there.
+    Handle(Rc<Glob>),
     /// A variable of Perl code.
     Scalar(ScalarRef),
     Null,
 }
 
-/// When the standard output is flushed.
-#[derive(Clone, Copy, PartialEq)]
-enum Flush {
-    /// When the buffer is full, and at the end of the program.
-    Full,
-    /// After each line, if somebody is watching.
-    Line,
-    /// After everything that is written.
-    Always,
-}
-
-/// The standard output.
-struct Stdout {
-    out: Buffered<Box<dyn Write>>,
-    pos: i64,
-    flush: Flush,
-    /// Are the ends of lines written as "\r\n"? This depends on the system by default.
-    crlf: Option<bool>,
-    /// Bytes are characters, and are written in UTF-8 (`binmode(STDOUT, ':utf8')` in Perl code).
-    utf8: bool,
-    /// Why data couldn't be written.
-    error: Option<io::Error>,
-}
-
 /// Output with a buffer like in Perl. It has the same size and is written at the same times, so errors appear at the
-/// same places. Messages, too, if both outputs go to the same file.
+/// same places.
 struct Buffered<W: Write> {
     out: W,
     buf: Vec<u8>,
@@ -199,63 +173,9 @@ pub fn without_crlf(mut s: Vec<u8>) -> Vec<u8> {
     s
 }
 
-impl Stdout {
-    /// Without an own buffer: a program that uses this library may print something itself with `println!`, and
-    /// doesn't know that the buffer must be written before it ends.
-    fn new() -> Stdout {
-        let out = io::stdout();
-        let out: Box<dyn Write> = if out.is_terminal() { Box::new(Screen::new(out)) } else { Box::new(out) };
-        Stdout { out: Buffered::new(out), pos: 0, flush: Flush::Always, crlf: None, utf8: false, error: None }
-    }
-
-    /// With a buffer like in Perl.
-    fn buffered() -> Stdout {
-        let is_terminal = io::stdout().is_terminal();
-        // (the standard library has a buffer of its own, which always writes complete lines)
-        let mut file = if is_terminal { None } else { standard_output().ok() };
-        // (there may be something in a file already, but a pipe has no position)
-        let start = file.as_mut().and_then(|f| f.stream_position().ok()).unwrap_or(0);
-        let screen = || Box::new(Screen::new(io::stdout())) as Box<dyn Write>;
-        Stdout {
-            out: Buffered::new(file.map_or_else(screen, |f| Box::new(f))),
-            pos: start as i64,
-            flush: if is_terminal { Flush::Line } else { Flush::Full },
-            crlf: None,
-            utf8: false,
-            error: None,
-        }
-    }
-
-    fn write(&mut self, d: &[u8]) -> bool {
-        let d = &if self.crlf.unwrap_or_else(is_windows) { with_crlf(d) } else { d.into() };
-        self.pos += d.len() as i64;
-        let is_line = |b: &u8| *b == b'\n' && self.flush == Flush::Line;
-        let (lines, rest) = d.split_at(d.iter().rposition(is_line).map_or(0, |i| i + 1));
-        let mut ok = lines.is_empty() || (self.fill(lines) && self.empty());
-        ok &= self.fill(rest);
-        ok && (self.flush != Flush::Always || self.empty())
-    }
-
-    fn fill(&mut self, d: &[u8]) -> bool {
-        let result = self.out.write(d);
-        self.check(result)
-    }
-
-    /// Write what is in the buffer.
-    fn empty(&mut self) -> bool {
-        let result = self.out.flush();
-        self.check(result)
-    }
-
-    fn check(&mut self, result: io::Result<()>) -> bool {
-        let ok = result.is_ok();
-        self.error = result.err().or(self.error.take());
-        ok
-    }
-}
-
 thread_local! {
-    static STDOUT: OutFile = OutFile::make(Inner::Stdout(Stdout::new()));
+    static STDOUT: OutFile = OutFile::make(Inner::Handle(symtab::glob(b"main::STDOUT")));
+    static STDERR: OutFile = OutFile::make(Inner::Handle(symtab::glob(b"main::STDERR")));
 }
 
 impl OutFile {
@@ -286,11 +206,12 @@ impl OutFile {
     /// Let the standard output of this thread have a buffer, which is written at the same times as in Perl. It
     /// must be flushed before the program ends.
     pub fn buffer_stdout() {
-        STDOUT.with(|out| *out.0.borrow_mut() = Inner::Stdout(Stdout::buffered()));
+        stream::buffer_stdout();
     }
 
+    /// The standard error.
     pub fn stderr() -> OutFile {
-        OutFile::make(Inner::Stderr)
+        STDERR.with(OutFile::clone)
     }
 
     /// Discard everything.
@@ -301,8 +222,7 @@ impl OutFile {
     /// The destination that Perl code means with a file handle or a reference to a scalar.
     pub fn from_perl(v: &Sv) -> Option<OutFile> {
         if let Some(g) = objects::handle_of(v) {
-            let handle = perl_io::stream(&g)?;
-            return Some(handle.out().unwrap_or_else(|| OutFile::make(Inner::Handle(handle))));
+            return Some(g.io()?.out().unwrap_or_else(|| OutFile::make(Inner::Handle(g))));
         }
         match v {
             Sv::Ref(r) => Some(OutFile::make(Inner::Scalar(r.clone()))),
@@ -314,8 +234,7 @@ impl OutFile {
     pub fn to_perl(&self) -> Sv {
         match &*self.0.borrow() {
             Inner::Scalar(r) => return Sv::Ref(r.clone()),
-            Inner::Stdout(_) => return Sv::new_ref(Sv::Glob(symtab::glob(b"main::STDOUT"))),
-            Inner::Stderr => return Sv::new_ref(Sv::Glob(symtab::glob(b"main::STDERR"))),
+            Inner::Handle(g) => return g.reference(),
             _ => {}
         }
         let g = symtab::anonymous("main::__ANONIO__".into());
@@ -325,132 +244,111 @@ impl OutFile {
 
     /// Write data. Returns false if there was an error.
     pub fn write(&self, data: impl Output) -> bool {
-        let d = &*data.output();
+        if let Some(h) = self.handle() {
+            return h.write(&if h.is_text_output() { data.output_utf8() } else { data.output() });
+        }
+        self.write_encoded(&data.output())
+    }
+
+    /// Write data that is in UTF-8 already if the file is a text for characters (see [`Self::is_utf8`]).
+    pub fn write_encoded(&self, d: &[u8]) -> bool {
+        // (an encoding calls Perl code, which can write to the same file)
+        if let Some(h) = self.handle() {
+            return h.write(d);
+        }
         match &mut *self.0.borrow_mut() {
             Inner::File { f, pos, crlf } => {
                 let d = if *crlf { with_crlf(d) } else { d.into() };
                 *pos += d.len() as i64;
                 f.write(&d).is_ok()
             }
-            Inner::Stdout(out) if out.utf8 => out.write(&data.output_utf8()),
-            Inner::Stdout(out) => out.write(d),
             Inner::Mem(v) => {
                 v.extend_from_slice(d);
                 true
             }
-            Inner::Stderr => write_stderr(&data),
-            Inner::Handle(h) => h.write(d),
             Inner::Scalar(r) => {
                 let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
                 v.extend_from_slice(d);
                 *r.borrow_mut() = v.into();
                 true
             }
+            Inner::Handle(_) => false,
             Inner::Null => true,
         }
     }
 
-    /// Write data for which the layers of the standard output have already been used.
-    pub fn write_encoded(&self, data: &[u8]) -> bool {
-        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
-            return out.write(data);
-        }
-        self.write(data)
-    }
-
-    /// `binmode($file)`: bytes are written as they are. This also writes the buffer.
-    pub fn set_binary(&self) {
-        self.set_crlf(false);
-        self.set_utf8(false);
-        // (Perl code may have set layers for its handle)
-        let handle = match &*self.0.borrow() {
-            Inner::Handle(h) => Some(h.clone()),
-            Inner::Stdout(_) => symtab::glob(b"main::STDOUT").io(),
-            _ => None,
-        };
-        if let Some(h) = handle {
-            h.set_crlf(false);
-            h.layers.set_coding(Coding::Bytes);
-        }
-    }
-
-    /// Set whether the standard output has the layer `:utf8`.
-    pub fn set_utf8(&self, utf8: bool) {
-        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
-            out.utf8 = utf8;
-        }
-    }
-
+    /// Is this a file handle of Perl code whose text consists of characters (with a layer like `:utf8`)?
     pub fn is_utf8(&self) -> bool {
-        matches!(&*self.0.borrow(), Inner::Stdout(out) if out.utf8)
+        self.handle().is_some_and(|h| h.is_text_output())
     }
 
     /// Current position (`Tell($outfile)`): the length of data in memory.
     pub fn tell(&self) -> i64 {
+        if let Some(h) = self.handle() {
+            return h.tell();
+        }
         match &*self.0.borrow() {
-            Inner::File { pos, .. } | Inner::Stdout(Stdout { pos, .. }) => *pos,
+            Inner::File { pos, .. } => *pos,
             Inner::Mem(v) => v.len() as i64,
-            Inner::Handle(h) => h.tell(),
             Inner::Scalar(r) => r.borrow().to_pstr().len() as i64,
-            _ => 0,
+            Inner::Handle(_) => -1,
+            Inner::Null => 0,
         }
     }
 
     /// Set the position in a file, to write over existing data.
     pub fn seek(&self, to: i64, whence: i32) -> bool {
-        let to = match whence {
-            0 => SeekFrom::Start(to.max(0) as u64),
-            1 => SeekFrom::Current(to),
-            _ => SeekFrom::End(to),
-        };
-        let mut out = self.0.borrow_mut();
-        let (new, pos) = match &mut *out {
-            Inner::File { f, pos, .. } => (f.flush().and_then(|()| f.out.seek(to)), pos),
-            Inner::Stdout(out) => {
-                // (this works if the output goes to a file)
-                if !out.empty() {
-                    return false;
-                }
-                (standard_output().and_then(|mut f| f.seek(to)), &mut out.pos)
-            }
-            _ => return false,
-        };
-        new.map(|new| *pos = new as i64).is_ok()
-    }
-
-    /// `binmode($file)`, or `binmode($file, ':crlf')` to write "\r\n" at the end of lines again. This also
-    /// writes the buffer.
-    pub fn set_crlf(&self, crlf: bool) {
+        if let Some(h) = self.handle() {
+            return h.seek(to, whence.into());
+        }
         match &mut *self.0.borrow_mut() {
-            Inner::Stdout(out) => {
-                out.empty();
-                out.crlf = Some(crlf);
+            Inner::File { f, pos, .. } => {
+                let to = match whence {
+                    0 => SeekFrom::Start(to.max(0) as u64),
+                    1 => SeekFrom::Current(to),
+                    _ => SeekFrom::End(to),
+                };
+                f.flush().and_then(|()| f.out.seek(to)).map(|new| *pos = new as i64).is_ok()
             }
-            Inner::File { crlf: file, .. } => *file = crlf,
-            _ => {}
+            _ => false,
         }
     }
 
-    /// Write everything to the standard output immediately (`STDOUT->autoflush(1)`).
+    /// `binmode($file)`: write bytes as they are, without any layer. This also writes the buffer.
+    pub fn set_binary(&self) {
+        self.set_crlf(false);
+    }
+
+    /// The same, or `binmode($file, ':crlf')` to write "\r\n" at the end of lines again.
+    pub fn set_crlf(&self, crlf: bool) {
+        if let Some(h) = self.handle() {
+            h.set_crlf(crlf);
+        } else if let Inner::File { crlf: file, .. } = &mut *self.0.borrow_mut() {
+            *file = crlf;
+        }
+    }
+
+    /// Write everything to a file handle immediately (`STDOUT->autoflush(1)`).
     pub fn set_autoflush(&self) {
-        if let Inner::Stdout(out) = &mut *self.0.borrow_mut() {
-            out.flush = Flush::Always;
-            out.empty();
+        if let Some(h) = self.handle() {
+            h.set_autoflush(true);
         }
     }
 
-    /// Show an incomplete line on a terminal before the user is asked for an answer.
-    pub fn show_question(&self) {
-        if let Inner::Stdout(out @ Stdout { flush: Flush::Line, .. }) = &mut *self.0.borrow_mut() {
-            out.empty();
+    /// The file handle that is behind this.
+    fn handle(&self) -> Option<Rc<FileHandle>> {
+        match &*self.0.borrow() {
+            Inner::Handle(g) => g.io(),
+            _ => None,
         }
     }
 
     /// Is this the standard error?
     pub fn is_stderr(&self) -> bool {
-        matches!(&*self.0.borrow(), Inner::Stderr)
+        self.same(&OutFile::stderr())
     }
 
+    /// Is this a buffer in memory, whose data can be changed?
     pub fn is_mem(&self) -> bool {
         matches!(&*self.0.borrow(), Inner::Mem(_) | Inner::Scalar(_))
     }
@@ -489,9 +387,12 @@ impl OutFile {
 
     /// Write everything that is buffered. Returns false if there was an error.
     pub fn flush(&self) -> bool {
+        if let Some(h) = self.handle() {
+            return h.flush();
+        }
         match &mut *self.0.borrow_mut() {
             Inner::File { f, .. } => f.flush().is_ok(),
-            Inner::Stdout(out) => out.empty(),
+            Inner::Handle(_) => false,
             _ => true,
         }
     }
@@ -515,112 +416,37 @@ impl OutFile {
         }
     }
 
+    /// Is this the same destination?
     pub fn same(&self, other: &OutFile) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
+            || matches!((&*self.0.borrow(), &*other.0.borrow()), (Inner::Handle(a), Inner::Handle(b)) if Rc::ptr_eq(a, b))
     }
 }
 
-/// Write the rest of the standard output at the end of the program. It isn't successful if anything couldn't be written,
-/// for example because the disk is full. Returns the new exit status.
+/// Write the rest of the standard output and of all other files at the end of the program. It isn't successful if anything
+/// couldn't be written to the standard output, for example because the disk is full. Returns the new exit status.
 pub fn end_of_stdout(status: i32) -> i32 {
-    let error = STDOUT.with(|out| match &mut *out.0.borrow_mut() {
-        Inner::Stdout(out) => {
-            out.empty();
-            out.error.take()
-        }
-        _ => None,
-    });
-    let Some(e) = error else { return status };
+    let error = stream::finish();
+    if error == 0 {
+        return status;
+    }
     // (If nobody reads the output any more, a signal ends the program. On macOS it may arrive later than the error,
     // because there is more than one thread.)
     #[cfg(unix)]
-    if e.kind() == io::ErrorKind::BrokenPipe {
+    if error == super::files::EPIPE {
         // SAFETY: this ends the program, or does nothing if the signal is ignored
         unsafe { libc::raise(libc::SIGPIPE) };
     }
-    write_stderr(format!("Unable to flush stdout: {}\n", errno_text(&e)).as_bytes());
+    write_stderr(format!("Unable to flush stdout: {}\n", strerror(error)).as_bytes());
     if status == 0 { 1 } else { status }
 }
 
-thread_local! {
-    /// The standard error has the layer `:utf8`.
-    static STDERR_UTF8: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Set whether the standard error has the layer `:utf8` (`binmode(STDERR, ':utf8')` in Perl code).
-pub fn set_stderr_utf8(utf8: bool) {
-    STDERR_UTF8.set(utf8);
-}
-
-pub fn is_stderr_utf8() -> bool {
-    STDERR_UTF8.get()
-}
-
-/// Write text to the standard error. Returns false if this failed.
+/// Write text to the standard error, or to the file that Perl code has opened in its place. Returns false if this failed.
 pub fn write_stderr(text: impl Output) -> bool {
-    write_encoded_stderr(&if is_stderr_utf8() { text.output_utf8() } else { text.output() })
-}
-
-/// Write text for which the layer of the standard error has already been used.
-pub fn write_encoded_stderr(text: &[u8]) -> bool {
-    write_to_stderr(&to_text(text)).is_ok()
-}
-
-/// Write any data to the standard error.
-pub fn write_to_stderr(data: &[u8]) -> io::Result<()> {
-    if io::stderr().is_terminal() { Screen::new(io::stderr()).write_all(data) } else { io::stderr().write_all(data) }
-}
-
-/// The standard output or the standard error if it is the screen.
-#[cfg(not(windows))]
-struct Screen;
-
-#[cfg(not(windows))]
-impl Screen {
-    #[allow(clippy::new_ret_no_self)]
-    fn new<W: Write>(out: W) -> W {
-        out
-    }
-}
-
-/// The standard output or the standard error if it is the screen. The standard library shows only UTF-8 there. Windows
-/// shows everything else in the character set of the console.
-#[cfg(windows)]
-struct Screen<W> {
-    out: W,
-    /// The beginning of a character.
-    rest: Vec<u8>,
-}
-
-#[cfg(windows)]
-impl<W: Write + std::os::windows::io::AsHandle> Screen<W> {
-    fn new(out: W) -> Screen<W> {
-        Screen { out, rest: Vec::new() }
-    }
-}
-
-#[cfg(windows)]
-impl<W: Write + std::os::windows::io::AsHandle> Write for Screen<W> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let mut text = std::mem::take(&mut self.rest);
-        text.extend_from_slice(data);
-        match std::str::from_utf8(&text) {
-            Ok(_) => self.out.write_all(&text)?,
-            Err(e) if e.error_len().is_none() => {
-                self.rest = text.split_off(e.valid_up_to());
-                self.out.write_all(&text)?;
-            }
-            Err(_) => {
-                self.out.flush()?;
-                File::from(self.out.as_handle().try_clone_to_owned()?).write_all(&text)?;
-            }
-        }
-        Ok(data.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
-    }
+    let own = STDERR.try_with(OutFile::handle).ok().flatten().and_then(|h| h.output());
+    let out = own.unwrap_or_else(|| stream::standard(2));
+    let is_written = out.write(&if out.is_text() { text.output_utf8() } else { text.output() });
+    out.flush() && is_written
 }
 
 /// Write text to an [`OutFile`]: `outf!(out, "{}: {}\n", a, b)`. Returns false if

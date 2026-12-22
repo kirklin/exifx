@@ -7,7 +7,7 @@ use super::operands::last_change;
 use super::{Called, Caller, Ctl, Frame, Interp, Out, Place, Want, R};
 use crate::engine::registry::{self, SubDef, SubFn};
 use crate::perl::ast::*;
-use crate::perl::eval::{PerlSub, SubCode};
+use crate::perl::eval::{self, PerlSub, SubCode};
 use crate::perl::parser::{self, Source, Strict};
 use crate::perl::symtab::{self, Package, Sigil};
 use crate::perl::warnings::{Line, Warnings};
@@ -526,6 +526,16 @@ impl Interp<'_> {
 
     // ---- methods ---------------------------------------------------------------------------------
 
+    /// Is this a file handle, or the name of one? They have the methods of `IO::File`, which is loaded when it is needed.
+    fn has_methods_of_files(&mut self, object: &Sv) -> R<bool> {
+        let g = match object {
+            Sv::Glob(_) | Sv::Ref(_) => objects::handle_of(object),
+            Sv::Str(_) => self.handle(object)?,
+            _ => None,
+        };
+        Ok(g.is_some_and(|g| g.io().is_some()))
+    }
+
     pub(super) fn method(&mut self, m: &Method, want: Want) -> R<Out> {
         let object = self.scalar(&m.object)?;
         let name = match &m.name {
@@ -562,18 +572,19 @@ impl Interp<'_> {
             None if object.is_undef() => {
                 return Err(self.die(format!("Can't call method \"{short}\" on an undefined value")));
             }
+            None if self.has_methods_of_files(&object)? => {
+                // (the methods get a reference to the symbol, and not its name)
+                if let (false, Some(g)) = (object.is_ref(), self.handle(&object)?) {
+                    args[0] = g.reference();
+                    places.iter_mut().for_each(|items| items[0] = (g.reference(), None));
+                }
+                "IO::File".into()
+            }
             None => {
-                let handle = self.handle_object(&object);
-                if object.is_ref() && handle.is_none() {
+                if object.is_ref() {
                     return Err(self.die(format!("Can't call method \"{short}\" on unblessed reference")));
                 }
-                let class = if handle.is_some() { "IO::File".into() } else { object.to_pstr() };
-                if let Some(handle) = handle {
-                    args[0] = handle.clone();
-                    if let Some(items) = &mut places {
-                        items[0] = (handle, None);
-                    }
-                }
+                let class = object.to_pstr();
                 if class.is_empty() || !class.iter().all(|&c| c.is_ascii_alphanumeric() || b"_:'".contains(&c)) {
                     let how = if class.is_empty() { "without a package or object reference" } else {
                         return Err(self.die(format!(
@@ -604,6 +615,8 @@ impl Interp<'_> {
             let found = objects::find_method(&class, &name);
             // (this class is loaded when a file handle needs it)
             if found.is_none() && class == "IO::File" && !modules::is_loaded("IO/File.pm") {
+                // (Perl does this in a string of code, which counts)
+                eval::next_eval();
                 self.require(&"IO/File.pm".into())?;
                 objects::find_method(&class, &name)
             } else {
@@ -628,6 +641,9 @@ impl Interp<'_> {
                     None => Sv::Undef,
                 };
                 return Ok(Out::Scalar(is_it));
+            }
+            b"VERSION" if objects::class_of(&object).is_none() && class == "IO::File" => {
+                return Err(self.die("Cannot find version of an unblessed reference"));
             }
             b"VERSION" => {
                 let version = version::version(&class.to_text(), args.get(1));
@@ -777,7 +793,7 @@ impl Interp<'_> {
                 self.set_pad(*slot, parser::new_variable(sigil));
             }
         }
-        let file: Rc<str> = format!("(eval {})", crate::perl::eval::next_eval()).into();
+        let file: Rc<str> = format!("(eval {})", eval::next_eval()).into();
         let pad = self.frame.pad.clone();
         let outer = !self.given.is_empty();
         let mut run = |s: &Rc<PerlSub>, line| self.run_early(s, line);

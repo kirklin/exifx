@@ -6,11 +6,9 @@ use super::args::next_arg_if;
 use super::bytes::{cat, find};
 use super::messages::print_stderr;
 use crate::engine::files::{path, path_bytes};
-use crate::engine::out::without_crlf;
 use crate::engine::{config, globals, ExifTool};
-use crate::perl::{symtab, PStr, Sv};
+use crate::perl::{stream, symtab, PStr, Sv};
 use std::collections::VecDeque;
-use std::io::Read;
 
 /// Directory of the program, where configuration files and argument files are looked for, too.
 pub fn program_dir() -> PStr {
@@ -79,14 +77,13 @@ pub fn user_arguments() -> Vec<PStr> {
 /// Load one file. Returns false if it doesn't exist.
 fn load_file(et: &mut ExifTool, file: &PStr, name: impl AsRef<[u8]>, required: bool) -> bool {
     let result = if *file == "-" {
-        const TOO_LARGE: u64 = 100_000_000;
-        let mut src = Vec::new();
-        let _ = std::io::stdin().take(TOO_LARGE).read_to_end(&mut src);
-        if src.len() as u64 == TOO_LARGE {
+        const TOO_LARGE: usize = 100_000_000;
+        let src = stream::standard(0).read(TOO_LARGE);
+        if src.len() == TOO_LARGE {
             print_stderr("Piped config file is too large\n");
             return true;
         }
-        config::run_piped(et, &without_crlf(src))
+        config::run_piped(et, &src)
     } else {
         // also check program directory unless path is absolute
         let name = name.as_ref();

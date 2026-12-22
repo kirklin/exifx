@@ -243,6 +243,7 @@ pub fn is_a(class: &[u8], base: &[u8]) -> bool {
 pub fn base_type(v: &Sv) -> &'static str {
     match v {
         Sv::Et | Sv::EtObj(_) | Sv::Raf(_) => "HASH",
+        Sv::Regex(_) => "REGEXP",
         v => v.ref_type(),
     }
 }
@@ -270,9 +271,14 @@ pub fn does(v: &Sv, name: &[u8]) -> Sv {
 
 /// `UNIVERSAL::can($v, $name)`: the method of an object or a class.
 pub fn can(v: &Sv, name: &[u8]) -> Sv {
-    let class = if v.is_ref() { class_of(v) } else { Some(v.to_pstr()).filter(|c| !c.is_empty()) };
-    let Some(class) = class else { return Sv::Undef };
-    if !v.is_ref() && !package_exists(&class.to_text()) {
+    let is_handle = matches!(v, Sv::Glob(_) | Sv::Ref(_)) && handle_of(v).is_some_and(|g| g.io().is_some());
+    let class = match class_of(v) {
+        None if is_handle => "IO::File".into(),
+        None if v.is_ref() => return Sv::Undef,
+        None => v.to_pstr(),
+        Some(class) => class,
+    };
+    if class.is_empty() || !v.is_ref() && !is_handle && !package_exists(&class.to_text()) {
         return Sv::Undef;
     }
     find_method(&class, name).map_or(Sv::Undef, Sv::Code)

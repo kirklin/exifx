@@ -5,7 +5,8 @@ use super::{Interp, Place, R};
 use crate::perl::ast::*;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::system::{self, UserKey};
-use crate::perl::io::{self, FileHandle};
+use crate::perl::io;
+use crate::perl::programs::into_file;
 use crate::perl::Sv;
 
 impl Interp<'_> {
@@ -14,7 +15,7 @@ impl Interp<'_> {
         Ok(match f {
             Func::Fork => {
                 // (both processes would write what is waiting)
-                crate::engine::out::OutFile::stdout().flush();
+                self.with_encodings(crate::perl::stream::flush_all)?;
                 Self::result(system::fork())
             }
             Func::Wait => self.wait(-1, 0)?,
@@ -119,9 +120,9 @@ impl Interp<'_> {
                 return Ok(Sv::Undef);
             }
         };
-        let ends = [FileHandle::from_file(into_file(read), true), FileHandle::from_file(into_file(write), false)];
-        for (g, h) in globs.iter().zip(ends) {
-            g.set_io(Some(h));
+        for (g, file, is_input) in [(&globs[0], into_file(read), true), (&globs[1], into_file(write), false)] {
+            let (h, layers) = (g.io_or_new(), self.default_layers(is_input));
+            self.with_encodings(|| h.use_pipe(file, is_input, &layers))?;
         }
         Ok(Sv::Int(1))
     }
@@ -174,29 +175,19 @@ impl Interp<'_> {
     }
 }
 
-/// One end of a pipe as a file.
-#[cfg(unix)]
-fn into_file(end: impl Into<std::os::fd::OwnedFd>) -> std::fs::File {
-    end.into().into()
-}
-
-/// One end of a pipe as a file.
-#[cfg(windows)]
-fn into_file(end: impl Into<std::os::windows::io::OwnedHandle>) -> std::fs::File {
-    end.into().into()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::io::FileHandle;
 
     #[test]
     fn ends_of_a_pipe() {
-        let (read, write) = std::io::pipe().unwrap();
-        let (read, write) =
-            (FileHandle::from_file(into_file(read), true), FileHandle::from_file(into_file(write), false));
+        let ends = std::io::pipe().unwrap();
+        let (read, write) = (FileHandle::unopened(), FileHandle::unopened());
+        read.use_pipe(into_file(ends.0), true, &[]);
+        write.use_pipe(into_file(ends.1), false, &[]);
         assert!(write.write(b"text\nmore"));
         assert!(write.close());
-        assert_eq!(read.read(5).unwrap(), "text\n");
+        assert_eq!(read.read(5).unwrap(), ("text\n".into(), 5));
     }
 }

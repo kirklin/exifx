@@ -7,8 +7,8 @@
 use super::{Ctl, Interp, Out, Want, R};
 use crate::pcat;
 use crate::perl::pstr::Part;
-use crate::perl::io::{self, FileHandle};
-use crate::perl::{num, objects, overload, CodeRef, PStr, Sv};
+use crate::perl::io::FileHandle;
+use crate::perl::{num, open, overload, symtab, CodeRef, PStr, Sv};
 use std::rc::Rc;
 
 /// A function that is called with its arguments, which it may change if it is declared as `Args`.
@@ -152,9 +152,20 @@ impl Interp<'_> {
         self.pv(v)?.downgraded().ok_or_else(|| self.error("Wide character in subroutine entry"))
     }
 
-    /// An argument that is a file handle.
-    pub(in crate::perl) fn file_argument(&mut self, v: &Sv) -> R<Option<Rc<FileHandle>>> {
-        Ok(objects::handle_of(v).and_then(|g| io::stream(&g)))
+    /// The file handle of an argument, which can also be a name in the package that calls the function.
+    pub(in crate::perl) fn file_or_none(&self, v: &Sv) -> Option<Rc<FileHandle>> {
+        open::handle(v, &|name| symtab::find(&self.full_name(name))).ok()
+    }
+
+    /// Same as [`Interp::file_or_none`], but it is an error if there is none (`sv_2io`).
+    pub(in crate::perl) fn file_argument(&mut self, v: &Sv) -> R<Rc<FileHandle>> {
+        let file = open::handle(v, &|name| symtab::find(&self.full_name(name)));
+        file.map_err(|message| self.error(message))
+    }
+
+    /// Same as [`Interp::file_argument`], but there is no result if the file isn't open.
+    pub(in crate::perl) fn open_file_argument(&mut self, v: &Sv) -> R<Option<Rc<FileHandle>>> {
+        Ok(Some(self.file_argument(v)?).filter(|h| h.is_open()))
     }
 
     /// Are warnings of this category enabled where the function is called?

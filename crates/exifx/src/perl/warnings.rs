@@ -287,6 +287,7 @@ const MESSAGES: &[(&str, u64)] = &[
 const SEVERE: &[&str] = &[
     "Can't open ",
     "Wide character in",
+    "Malformed UTF-8 character",
     "Integer overflow in",
     "Prototype mismatch",
     "Constant subroutine",

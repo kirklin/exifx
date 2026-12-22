@@ -112,6 +112,14 @@ exiftool -config $TOOLS/snippets/run.config -ver; echo $?
 export SNIPPETS=$TOOLS/snippets/open_handles.txt
 exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
 
+### streams
+export SNIPPETS=$TOOLS/snippets/streams.txt IMAGES
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
+
+### forms-of-open
+export SNIPPETS=$TOOLS/snippets/open_forms.txt
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
+
 ### features
 export SNIPPETS=$TOOLS/snippets/features.txt
 exiftool -config $TOOLS/snippets/run.config -ver; echo $?

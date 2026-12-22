@@ -8,14 +8,15 @@
 //!
 //! Lines are always read up to a given separator: there is no `$/`.
 
-// @perl File::RandomAccess::BinMode (not needed)
 // @perl File::RandomAccess::Debug (not needed)
 
 use super::files;
-use crate::perl::io::FileHandle;
-use crate::perl::stat::Stat;
+use crate::perl::io::{self as perl_io, FileHandle};
 use crate::perl::members::static_name;
-use crate::perl::{num, symtab, PStr, Sv};
+use crate::perl::stat::Stat;
+use crate::perl::stream::{self, LineEnd, Stream};
+use crate::perl::symtab::Glob;
+use crate::perl::{num, objects, symtab, PStr, Sv};
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -34,7 +35,9 @@ enum Source {
     Mem(PStr),
     File(File),
     /// A stream that can't seek: everything read so far is kept.
-    Pipe { from: Box<dyn Read>, eof: bool, stat: Option<Box<Stat>> },
+    Pipe { from: Box<dyn Read>, eof: bool, stat: Option<Box<Stat>>, stream: Option<Rc<Stream>> },
+    /// A file that has been opened by Perl code. It has a position and a buffer of its own.
+    Handle(Rc<Glob>),
     Closed,
 }
 
@@ -84,31 +87,36 @@ impl Raf {
             r.0.borrow_mut().pos = pos;
             r
         } else {
-            Raf::from_stream(Box::new(f), stat)
+            Raf::from_stream(Box::new(f), stat, None)
         }
     }
 
     /// Read from a stream, keeping its data in memory to allow seeking.
     pub fn from_reader(r: Box<dyn Read>) -> Raf {
-        Raf::from_stream(r, None)
+        Raf::from_stream(r, None, None)
     }
 
-    fn from_stream(from: Box<dyn Read>, stat: Option<Stat>) -> Raf {
-        Raf::make(Source::Pipe { from, eof: false, stat: stat.map(Box::new) })
+    /// `stream` is where the data comes from if Perl code can change how it is read.
+    fn from_stream(from: Box<dyn Read>, stat: Option<Stat>, stream: Option<Rc<Stream>>) -> Raf {
+        Raf::make(Source::Pipe { from, eof: false, stat: stat.map(Box::new), stream })
     }
 
-    /// Read from a file that has been opened by Perl code, starting at its current position.
-    pub fn from_handle(h: &Rc<FileHandle>) -> Raf {
-        match h.reopen() {
-            Some(f) => Raf::from_file(f),
-            None => Raf::from_reader(Box::new(HandleReader(h.clone()))),
+    /// Read from a file that has been opened by Perl code, starting at its current position. This changes when the
+    /// result is used, as in Perl.
+    fn from_handle(g: Rc<Glob>, h: Rc<FileHandle>) -> Raf {
+        if h.seek(1, 1) && h.seek(-1, 1) {
+            Raf::make(Source::Handle(g))
+        } else {
+            let (stat, stream) = (h.stat().ok(), h.stream());
+            Raf::from_stream(Box::new(HandleReader(h)), stat, stream)
         }
     }
 
     /// Read from the standard input. (This is buffered even if it is redirected from a file.)
     pub fn stdin() -> Raf {
-        let stat = files::standard_input().and_then(|f| Stat::of_file(&f)).ok();
-        Raf::from_stream(Box::new(io::stdin()), stat)
+        let stream = stream::standard(0);
+        let stat = stream.with_file(Stat::of_file).ok();
+        Raf::from_stream(Box::new(stream::Reader(stream.clone())), stat, Some(stream))
     }
 
     /// Read from the standard input more than once. A file is read again from its start, even if
@@ -116,6 +124,17 @@ impl Raf {
     pub fn stdin_again() -> Raf {
         let file = files::standard_input().map(Raf::from_file);
         file.ok().filter(|raf| !raf.is_pipe()).unwrap_or_else(Raf::stdin)
+    }
+
+    /// Read the bytes as they are, even if Perl code has chosen something else for this file.
+    ///
+    /// @perl File::RandomAccess::BinMode
+    pub fn set_binary(&self) {
+        match &self.0.borrow().src {
+            Source::Handle(g) => g.io().iter().for_each(|h| h.set_crlf(false)),
+            Source::Pipe { stream: Some(stream), .. } => stream.set_binary(),
+            _ => {}
+        }
     }
 
     /// Read up to `n` bytes. The result is shorter at the end of the file, and
@@ -127,6 +146,9 @@ impl Raf {
             return PStr::EMPTY;
         }
         let mut s = self.0.borrow_mut();
+        if let Some(h) = s.handle() {
+            return s.read_handle(&h, n as usize);
+        }
         let d = s.fetch(n as usize);
         s.pos += d.len() as i64;
         d
@@ -152,7 +174,7 @@ impl Raf {
             return 0;
         }
         *buf = self.read(n);
-        buf.len() as i64
+        buf.char_count() as i64
     }
 
     /// Set the position: `whence` is 0 from the start, 1 from the current position,
@@ -162,6 +184,9 @@ impl Raf {
     /// @perl File::RandomAccess::Seek
     pub fn seek(&self, num: i64, whence: i32) -> bool {
         let mut s = self.0.borrow_mut();
+        if let Some(h) = s.handle() {
+            return h.seek(num, whence.into());
+        }
         let start = match whence {
             0 => 0,
             1 => s.pos,
@@ -229,7 +254,8 @@ impl Raf {
     ///
     /// @perl File::RandomAccess::Tell
     pub fn tell(&self) -> i64 {
-        self.0.borrow().pos
+        let s = self.0.borrow();
+        s.handle().map_or(s.pos, |h| h.tell())
     }
 
     /// Read a line including its terminator (`$/` is "\n"). `None` at the end.
@@ -244,6 +270,10 @@ impl Raf {
     /// @perl File::RandomAccess::ReadLine
     pub fn read_line_sep(&self, sep: &[u8]) -> Option<PStr> {
         let mut s = self.0.borrow_mut();
+        if let Some(h) = s.handle() {
+            let end = if sep.is_empty() { LineEnd::File } else { LineEnd::Text(sep.into()) };
+            return h.read_line_to(&end, true).filter(|line| !line.is_empty());
+        }
         if sep.is_empty() && !matches!(s.src, Source::File(_)) {
             return None;
         }
@@ -273,6 +303,14 @@ impl Raf {
     /// @perl File::RandomAccess::Slurp
     pub fn slurp(&self) -> PStr {
         let mut s = self.0.borrow_mut();
+        if let Some(h) = s.handle() {
+            let n = s.size().unwrap_or(0);
+            let pos = h.tell();
+            h.seek(0, 0);
+            let data = s.read_handle(&h, n as usize);
+            h.seek(pos, 0);
+            return data;
+        }
         let pos = std::mem::replace(&mut s.pos, 0);
         let n = s.size().unwrap_or(0);
         let d = s.fetch(n as usize);
@@ -312,6 +350,7 @@ impl Raf {
         match &self.0.borrow().src {
             Source::File(f) => Stat::of_file(f).ok(),
             Source::Pipe { stat, .. } => stat.as_deref().cloned(),
+            Source::Handle(g) => g.io()?.stat().ok(),
             _ => None,
         }
     }
@@ -332,6 +371,9 @@ impl Raf {
     /// @perl File::RandomAccess::Close
     pub fn close(&self) {
         let mut s = self.0.borrow_mut();
+        if let Some(h) = s.handle() {
+            h.close();
+        }
         s.src = Source::Closed;
         s.win = PStr::EMPTY;
         s.pipe_buf = Vec::new();
@@ -402,12 +444,12 @@ impl Raf {
     }
 }
 
-/// Reads from a file handle of Perl code that can't be used in another way (a pipe, for example).
+/// Reads from a file handle of Perl code that can't seek (a pipe, for example).
 struct HandleReader(Rc<FileHandle>);
 
 impl Read for HandleReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let data = self.0.read(buf.len()).unwrap_or_default();
+        let data = self.0.read_bytes(buf.len()).ok_or_else(|| files::error_from(perl_io::errno_number() as i32))?;
         buf[..data.len()].copy_from_slice(&data);
         Ok(data.len())
     }
@@ -435,8 +477,9 @@ pub fn from_perl(v: &Sv) -> Option<Raf> {
     if let Sv::Raf(r) = v {
         return Some(r.clone());
     }
-    if let Some(h) = crate::perl::objects::handle_of(v).and_then(|g| crate::perl::io::stream(&g)) {
-        return Some(Raf::from_handle(&h));
+    if let Some(g) = objects::handle_of(v) {
+        let h = g.io()?;
+        return Some(Raf::from_handle(g, h));
     }
     match v {
         Sv::Ref(r) => Some(Raf::from_data(r.borrow().to_pstr())),
@@ -447,6 +490,15 @@ pub fn from_perl(v: &Sv) -> Option<Raf> {
 /// `$raf->ReadLine($buff)`: the number of bytes that were read.
 fn read_line(a: &mut [Sv]) -> Sv {
     let [Sv::Raf(raf), line, ..] = a else { return Sv::Int(0) };
+    if let Some(h) = raf.0.borrow().handle() {
+        let new = match h.read_line(true) {
+            Ok(new) => new,
+            Err(message) => return crate::perl::die(message),
+        };
+        let len = new.as_ref().map_or(0, PStr::char_count);
+        *line = new.into();
+        return len.into();
+    }
     let new = match symtab::glob(b"main::/").get() {
         // (only Perl itself knows these special cases, which is used for normal files)
         sep @ (Sv::Undef | Sv::Ref(_)) if !raf.is_mem() && !raf.is_pipe() => {
@@ -491,7 +543,10 @@ crate::subs! { "File::RandomAccess" =>
     Mut ReadLine = |_, a| read_line(a);
     Val Slurp = |_, _| Sv::Undef;
     Val Purge = |_, _| Sv::Int(1);
-    Val BinMode = |_, _| Sv::Int(1);
+    Val BinMode = |_, a| {
+        object(a).iter().for_each(|r| r.set_binary());
+        Sv::Int(1)
+    };
     Val Close = |_, a| {
         if let Some(r) = object(a) {
             r.close();
@@ -501,8 +556,30 @@ crate::subs! { "File::RandomAccess" =>
 }
 
 impl Inner {
+    /// The file handle of Perl code.
+    fn handle(&self) -> Option<Rc<FileHandle>> {
+        match &self.src {
+            Source::Handle(g) => g.io(),
+            _ => None,
+        }
+    }
+
+    fn read_handle(&mut self, h: &FileHandle, n: usize) -> PStr {
+        h.read(n).map(|(data, _)| data).unwrap_or_else(|| {
+            self.error = Some(perl_io::errno().to_text());
+            PStr::EMPTY
+        })
+    }
+
     fn size(&mut self) -> Option<i64> {
         match &mut self.src {
+            Source::Handle(g) => {
+                let h = g.io()?;
+                let pos = h.tell();
+                let size = h.seek(0, 2).then(|| h.tell());
+                h.seek(pos, 0);
+                size
+            }
             Source::Mem(d) => Some(d.len() as i64),
             Source::File(f) => f.metadata().ok().map(|m| m.len() as i64),
             Source::Pipe { .. } if self.no_buffer => None,
@@ -518,7 +595,7 @@ impl Inner {
     fn fetch(&mut self, n: usize) -> PStr {
         let pos = self.pos;
         match &mut self.src {
-            Source::Closed => PStr::EMPTY,
+            Source::Closed | Source::Handle(_) => PStr::EMPTY,
             Source::Mem(d) => {
                 let p = usize::try_from(pos).unwrap_or(usize::MAX);
                 d.slice(p..p.saturating_add(n))

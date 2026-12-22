@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Access to variables, elements and references.
 
+use super::handles::update_autoflush;
 use super::ops::is_plain;
 use super::{Interp, Link, R};
 use crate::engine::tag::TagId;
@@ -49,7 +50,16 @@ pub(in crate::perl) enum Place {
 
 /// Is this one of the special variables that change what is assigned to them?
 pub(super) fn is_magic(g: &Glob) -> bool {
-    matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?" | b"main::-" | b"main::=" | b"main::%")
+    matches!(&g.name[..], b"main::|" | b"main::^W" | b"main::?" | b"main::-" | b"main::=" | b"main::%" | b"main::/")
+}
+
+/// What is wrong with a reference in `$/`? It must be one to a positive number.
+fn wrong_line_end(v: &Sv, number: Option<i64>) -> Option<String> {
+    match (objects::base_type(v), number) {
+        ("SCALAR" | "LVALUE", Some(0)) => Some(" reference to zero".into()),
+        ("SCALAR" | "LVALUE", Some(n)) => (n < 0).then(|| " reference to a negative integer".into()),
+        (kind, _) => Some(format!("{} {kind} reference", if kind == "ARRAY" { "n" } else { "" })),
+    }
 }
 
 impl Place {
@@ -95,6 +105,12 @@ impl Place {
             _ => false,
         }
     }
+}
+
+/// Full name of a variable that is given by a string in code of this package.
+pub(super) fn full_name(package: &str, name: &PStr) -> PStr {
+    let name = name.strip_prefix(b"*").unwrap_or(name);
+    parser::qualified(name).unwrap_or_else(|| [package.as_bytes(), b"::", name].concat().into())
 }
 
 impl Interp<'_> {
@@ -346,15 +362,7 @@ impl Interp<'_> {
 
     /// Full name of a variable that is given by a string.
     pub(super) fn full_name(&self, name: &PStr) -> PStr {
-        let name = name.strip_prefix(b"*").unwrap_or(name);
-        if let Some(name) = name.strip_prefix(b"::").filter(|r| !r.windows(2).any(|w| w == b"::")) {
-            return [b"main::", name].concat().into();
-        }
-        let name = name.strip_prefix(b"::").unwrap_or(name);
-        if name.windows(2).any(|w| w == b"::") {
-            return name.strip_prefix(b"main::").filter(|r| r.windows(2).any(|w| w == b"::")).unwrap_or(name).into();
-        }
-        [self.package().as_bytes(), b"::", name].concat().into()
+        full_name(&self.package(), name)
     }
 
     /// The package of the current statement.
@@ -837,9 +845,21 @@ impl Interp<'_> {
                 }
                 g.set(v);
             }
+            Place::Magic(g) if g.name == "main::/" => {
+                if v.is_ref() {
+                    let number = if let Sv::Ref(c) = &v { Some(to_iv(&self.load(&Place::Cell(c.clone()))?)) } else { None };
+                    if let Some(what) = wrong_line_end(&v, number) {
+                        return Err(self.die(format!("Setting $/ to a{what} is forbidden")));
+                    }
+                }
+                g.set(v);
+            }
             Place::Magic(g) if g.name == "main::-" => g.set(to_iv(&v).max(0)),
             Place::Magic(g) if matches!(&g.name[..], b"main::=" | b"main::%") => g.set(to_iv(&v)),
-            Place::Magic(g) => g.set(i64::from(to_iv(&v) != 0)),
+            Place::Magic(g) => {
+                g.set(i64::from(to_iv(&v) != 0));
+                update_autoflush(g);
+            }
             Place::Temp(_) | Place::Const(..) | Place::Group(_) | Place::Match(_) => {
                 return Err(self.die("Modification of a read-only value attempted"));
             }
@@ -864,7 +884,7 @@ impl Interp<'_> {
             b"HASH" => g.used_hash().unwrap_or_default(),
             b"CODE" if g.is_sub_declared() => Sv::Code(g.code()),
             b"GLOB" => g.reference(),
-            b"IO" | b"FILEHANDLE" if io::stream(&g).is_some() => {
+            b"IO" | b"FILEHANDLE" if g.io().is_some() => {
                 let v = Sv::new_ref(Sv::Glob(g)); // (`\*x` doesn't belong to this class)
                 objects::bless(&v, "IO::File".into());
                 v
@@ -988,6 +1008,7 @@ impl Interp<'_> {
         Ok(match place {
             Place::Cell(c) => Sv::Ref(c),
             Place::Glob(g) => g.reference(),
+            Place::Const(v) => Sv::Ref(Var::constant(v)),
             p @ (Place::Index(..) | Place::Key(..)) => self.link(p, known)?,
             p => match p.lvalue_cell() {
                 Some(c) => Sv::Ref(c),

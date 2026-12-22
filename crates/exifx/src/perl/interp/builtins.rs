@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Built-in functions.
 
-use super::files::selected;
+use super::handles::selected;
 use super::lists::Item;
 use super::{Called, Interp, Place, Want, R};
 use crate::perl::ast::*;
@@ -40,9 +40,29 @@ impl Interp<'_> {
         if self.line.bytes { s.with_utf8(false) } else { s }
     }
 
+    /// The warnings about the malformed character at the start of a string.
+    fn warn_malformed(&mut self, s: &[u8], op: &str) -> R<()> {
+        utf8::malformed_messages(s).iter().try_for_each(|message| self.warn(format!("{message} in {op}")))
+    }
+
+    /// The warning if the last character of a string isn't complete.
+    pub(super) fn check_end(&mut self, s: &PStr, op: &str) -> R<()> {
+        if s.is_utf8() && utf8::ends_early(s) {
+            self.warn(format!("Malformed UTF-8 character (unexpected end of string) in {op}"))?;
+        }
+        Ok(())
+    }
+
     /// `lc`, `uc`...: the letters that are changed in strings of bytes depend on `use feature 'unicode_strings'`.
     fn change_case(&mut self, e: &Expr, f: Func) -> R<PStr> {
         let s = self.string_arg(e, f.desc(), true)?;
+        if s.is_utf8() && !s.is_ascii() {
+            let is_first = matches!(f, Func::Ucfirst | Func::Lcfirst);
+            if let Some(at) = utf8::find_malformed(&s).filter(|at| *at == 0 || !is_first) {
+                self.warn_malformed(&s[at..], f.desc())?;
+                return Err(self.die("Malformed UTF-8 character (fatal)"));
+            }
+        }
         if self.line.unicode_strings && !s.is_ascii() {
             let (case, only_first) = match f {
                 Func::Uc => (Case::Upper, false),
@@ -190,7 +210,9 @@ impl Interp<'_> {
                 Sv::Str(s) if !s.is_utf8() => s.len().into(),
                 v => {
                     let s = self.text(&v)?;
-                    self.with_rules(s).char_count().into()
+                    let s = self.with_rules(s);
+                    self.check_end(&s, op)?;
+                    s.char_count().into()
                 }
             },
             (Func::Substr, [e, start, rest @ ..]) => return self.substr(e, start, rest, args),
@@ -216,7 +238,12 @@ impl Interp<'_> {
             }
             (Func::Stringify, [e]) => Sv::Str(self.string_arg(e, op, true)?),
             (Func::Ord, [e]) => {
-                self.string_arg(e, op, true)?.chars().next().unwrap_or(0).into()
+                let s = self.string_arg(e, op, true)?;
+                let c = s.chars().next().unwrap_or(0);
+                if c == 0 && s.is_utf8() && s.first().is_some_and(|b| *b != 0) {
+                    self.warn_malformed(&s, op)?;
+                }
+                c.into()
             }
             (Func::Chr, [e]) => {
                 let v = self.scalar(e)?;
@@ -616,6 +643,7 @@ impl Interp<'_> {
             }
             let s = self.text(&old)?;
             drop(old);
+            self.check_end(&s, OP)?;
             let Some((a, b)) = s.clip(start, len) else {
                 return Err(self.die("substr outside of string"));
             };
@@ -641,6 +669,7 @@ impl Interp<'_> {
         };
         // (a part of a string that has only ASCII characters doesn't have the flag)
         let s = if s.is_utf8() && (self.line.bytes || s.is_ascii()) { s.with_utf8(false) } else { s };
+        self.check_end(&s, OP)?;
         match s.clip(from, len) {
             Some((a, b)) => Ok(Sv::Str(self.new_text(s.slice(a..b)))),
             None => {

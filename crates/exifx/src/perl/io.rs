@@ -1,83 +1,117 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Files, directories and processes for Perl code.
+//! File handles of Perl code, and what belongs to them: the last handle that was read, `$!`, and programs that are
+//! started.
 //!
-//! Configuration files read lists of names and write logs, so the usual functions work here.
-//! Everything here works with the bytes of a file. `interp/layers.rs` converts them for the layers `:utf8` and
-//! `:encoding(...)`.
+//! A handle ([`FileHandle`]) has streams ([`super::stream`]), which it can share with others. A stream reads and writes
+//! a variable, or a file through a buffer ([`super::buffer`]). The file is a descriptor of the system
+//! ([`super::descriptor`]), so that programs that are started get the same standard input and output as in Perl.
+//! `open` with all its forms is in [`super::open`]. What is read and written is converted by layers ([`super::layers`]).
 
-use super::layers::Layers;
-use super::symtab::{self, Glob};
-use super::{PStr, ScalarRef, Sv};
-use super::programs::{command, shell_command};
+use super::descriptor::Descriptor;
+use super::layers::{self, Spec};
+use super::open::{Arguments, DefaultLayers};
+use super::programs::{command, command_of, shell_command, status_code, Process};
 use super::stat::Stat;
-use crate::engine::files::{
-    as_file, errno as errno_of, errno_text, error_from, path, path_bytes, strerror, EBADF, EINVAL,
-};
-use crate::engine::out::{end_of_stdout, from_text, set_stderr_utf8, with_crlf, without_crlf, write_to_stderr, OutFile};
+use super::stream::{self, Access, LineEnd, Stream};
+use super::symtab::{self, Glob};
+use super::{PStr, Sv};
+use crate::engine::files::{errno as errno_of, errno_text, error_from, path, path_bytes, strerror, EBADF, EINVAL};
+use crate::engine::out::{end_of_stdout, from_text, OutFile};
+use crate::pcat;
 use std::cell::{Cell, RefCell};
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom};
+use std::process::{Command, Stdio};
 use std::rc::{Rc, Weak};
 
-/// What a file handle is connected to.
-enum Stream {
-    Closed,
-    Reader(BufReader<File>),
-    Writer(File),
-    Stdin,
-    Stdout,
-    Stderr,
-    /// `open($fh, '<', \$text)`
-    MemRead { data: PStr, pos: usize },
-    /// `open($fh, '>', \$text)`
-    MemWrite(ScalarRef),
-    PipeFrom(Child, BufReader<ChildStdout>),
-    PipeTo(Child, Option<ChildStdin>),
-    /// A file that ExifTool is writing.
-    Out(OutFile),
-    Dir { names: Vec<PStr>, pos: usize, dir: Option<File> },
-}
-
-/// An open file, pipe or directory.
+/// A file handle (`*FH{IO}`), which may have an open file, pipe or directory.
 pub struct FileHandle {
-    stream: RefCell<Stream>,
+    stream: RefCell<Option<Rc<Stream>>>,
+    /// The stream for writing, if this is possible. It is the same one, except for sockets, which can't share a
+    /// buffer, and for terminals.
+    output: RefCell<Option<Rc<Stream>>>,
+    dir: RefCell<Option<Directory>>,
+    kind: Cell<Kind>,
     /// Number of the last line that was read.
     line: Cell<i64>,
-    eof: Cell<bool>,
-    /// This hasn't been a file yet, so that warnings call it "unopened" and not "closed".
-    is_new: Cell<bool>,
-    /// The number of an error that makes `print` and `close` fail, or 0.
-    error: Cell<i32>,
-    /// The file can only be read (the mode `<`).
-    is_input: Cell<bool>,
-    /// Where reading has started. Perl fills its buffer from there.
-    start: Cell<i64>,
-    /// A line has been read since the file was opened.
-    pub was_read: Cell<bool>,
-    /// The lines of the file end with "\r\n", which Perl hides (the layer `:crlf`). The default depends on the system.
-    crlf: Cell<Option<bool>>,
-    pub layers: Layers,
+    /// Has anything been read since the file was opened?
+    has_read: Cell<bool>,
+    /// The buffer is written after each `print` (`$|`).
+    autoflush: Cell<bool>,
+}
+
+/// What a handle is used for. This decides about messages, and about what happens at the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// There hasn't been a file yet, so that warnings call the handle "unopened" and not "closed".
+    New,
+    Closed,
+    Input,
+    Output,
+    Append,
+    Both,
+    /// There is a program at the other end.
+    Pipe,
+    /// The standard input or output of the program, which isn't closed together with this handle.
+    Standard,
+    Socket,
+}
+
+/// A file that has been opened for a handle.
+pub struct Opened {
+    pub stream: Rc<Stream>,
+    pub kind: Kind,
+    pub is_writing: bool,
+    /// The file belongs to somebody else, who gave its number, and isn't closed.
+    pub is_borrowed: bool,
+    /// The number of the program at the other end of a pipe.
+    pub process: Option<i64>,
+}
+
+impl Opened {
+    pub fn new(stream: Rc<Stream>, kind: Kind, is_writing: bool) -> Opened {
+        Opened { stream, kind, is_writing, is_borrowed: false, process: None }
+    }
+}
+
+/// A directory that is being read.
+struct Directory {
+    names: Vec<PStr>,
+    pos: usize,
+    /// (directories can't be opened on Windows)
+    file: Option<File>,
 }
 
 thread_local! {
     /// `$!`
     static ERRNO: RefCell<(i32, String)> = const { RefCell::new((0, String::new())) };
-    /// The last file handle that was read, and its name for messages.
-    static LAST_READ: RefCell<LastRead> = const { RefCell::new(None) };
+    /// The symbol of the last file handle that was read, if it still exists.
+    static LAST_READ: RefCell<Weak<Glob>> = const { RefCell::new(Weak::new()) };
     /// What the program does before it ends (`END`).
     static AT_EXIT: Cell<Option<fn()>> = const { Cell::new(None) };
 }
 
+/// The error of a function that asks a file about its terminal. This is what `$!` is after a file has been opened.
+pub const ENOTTY: i32 = 25;
+
 /// Remember an error in `$!`.
 pub fn set_error(e: &io::Error) {
-    ERRNO.set((errno_of(e), errno_text(e)));
+    // (nobody can ask for it if this is the end of the thread)
+    let _ = ERRNO.try_with(|last| last.replace((errno_of(e), errno_text(e))));
 }
 
 /// `$! = $n`
 pub fn set_errno(n: i32) {
     let text = if n == 0 { String::new() } else { strerror(n) };
-    ERRNO.set((n, text));
+    let _ = ERRNO.try_with(|last| last.replace((n, text)));
+}
+
+/// Do something that doesn't change `$!`.
+pub fn keep_errno<T>(f: impl FnOnce() -> T) -> T {
+    let old = ERRNO.with_borrow(Clone::clone);
+    let result = f();
+    ERRNO.set(old);
+    result
 }
 
 /// Value of `$!`: the text of the last error. (Its number is available from [`errno_number`].)
@@ -90,72 +124,52 @@ pub fn errno_number() -> i64 {
     ERRNO.with_borrow(|e| e.0.into())
 }
 
-/// The file handle that was read last, if it still exists.
-pub fn last_read() -> Option<Rc<FileHandle>> {
-    LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| l.1.upgrade()))
-}
-
-/// The symbol with the file handle that was read last.
+/// The symbol of the file handle that was read last, if it still exists.
 pub fn last_read_handle() -> Option<Rc<Glob>> {
-    LAST_READ.with_borrow(|l| l.as_ref().and_then(|l| symtab::find(&l.0)))
+    LAST_READ.with_borrow(Weak::upgrade)
 }
 
-/// The file handle that was read last, with its name for messages.
-pub type LastRead = Option<(PStr, Weak<FileHandle>)>;
+/// The file handle that was read last. `$.` belongs to it.
+pub fn last_read() -> Option<Rc<FileHandle>> {
+    last_read_handle()?.io()
+}
 
 /// What `local $.` saves.
-pub fn last_read_state() -> LastRead {
+pub fn last_read_state() -> Weak<Glob> {
     LAST_READ.with_borrow(Clone::clone)
 }
 
 /// The end of the block with `local $.`
-pub fn set_last(last: LastRead) {
+pub fn set_last_read_state(last: Weak<Glob>) {
     LAST_READ.set(last);
 }
 
-/// Remember that the handle that was read last has no file.
-pub fn forget_last_read() {
-    LAST_READ.set(None);
-}
-
 /// Remember that a file handle was read.
-pub fn set_last_read(g: &Glob, h: &Rc<FileHandle>) {
-    let name = g.name.strip_prefix(b"main::").unwrap_or(&g.name);
-    let name: PStr = match name.windows(2).rposition(|w| w == b"::") {
-        Some(i) => name[i + 2..].into(),
-        None => name.into(),
-    };
-    LAST_READ.set(Some((name, Rc::downgrade(h))));
+pub fn set_last_read(g: &Rc<Glob>) {
+    LAST_READ.set(Rc::downgrade(g));
 }
 
 /// Position in the file that was read last: ", <FH> line 5". Perl adds it to messages.
-pub fn last_line_read() -> Vec<u8> {
-    LAST_READ.with_borrow(|l| match l.as_ref().and_then(|(name, h)| Some((name, h.upgrade()?.line()))) {
-        Some((name, line)) if line > 0 => {
+pub fn last_line_read() -> PStr {
+    let Some(g) = last_read_handle() else { return PStr::EMPTY };
+    match g.io().map_or(0, |h| h.line()) {
+        0 => PStr::EMPTY,
+        line => {
             let is_line = matches!(symtab::glob(b"main::/").get(), Sv::Str(s) if s == "\n");
-            let name = if name == "ARGV" { b"" } else { &name[..] };
+            let name = if g.name == "main::ARGV" { PStr::EMPTY } else { short_name(&g.name) };
             let kind = if is_line { "line" } else { "chunk" };
-            [b", <", name, format!("> {kind} {line}").as_bytes()].concat()
+            // (names of lexical variables are in UTF-8, and so are messages with them)
+            pcat![", <", name, format!("> {kind} {line}")]
         }
-        _ => Vec::new(),
-    })
+    }
 }
 
-/// Give a handle the file that was opened for it. If the file before wasn't closed, the number of the line goes on
-/// (`$.`). Returns false if the new file couldn't be opened.
-pub fn set_file(g: &Glob, new: Option<Rc<FileHandle>>) -> bool {
-    let ok = new.is_some();
-    let new = new.unwrap_or_else(FileHandle::closed);
-    if let Some(old) = g.io() {
-        new.set_line(old.line());
-        LAST_READ.with_borrow_mut(|l| {
-            if let Some((_, h)) = l.as_mut().filter(|(_, h)| h.ptr_eq(&Rc::downgrade(&old))) {
-                *h = Rc::downgrade(&new);
-            }
-        });
+/// The name of a file handle without its package.
+pub fn short_name(name: &PStr) -> PStr {
+    match name.windows(2).rposition(|w| w == b"::") {
+        Some(i) => name.slice(i + 2..),
+        None => name.clone(),
     }
-    g.set_io(Some(new));
-    ok
 }
 
 /// Turn a result into a Perl boolean, setting `$!` if there is an error.
@@ -163,248 +177,282 @@ fn succeeded<T>(r: io::Result<T>) -> Option<T> {
     r.inspect_err(set_error).ok()
 }
 
-/// The end of a process is awaited even if nobody closes its handle.
+/// The file is closed with the last use of its handle, which also waits for the end of a program. Only the standard input
+/// and outputs stay open.
 impl Drop for FileHandle {
     fn drop(&mut self) {
-        // (this doesn't change `$?`)
-        match std::mem::replace(self.stream.get_mut(), Stream::Closed) {
-            Stream::PipeTo(mut child, input) => {
-                drop(input);
-                let _ = child.wait();
-            }
-            Stream::PipeFrom(mut child, output) => {
-                drop(output);
-                let _ = child.wait();
-            }
-            _ => {}
+        if self.stream.get_mut().as_ref().is_none_or(|s| s.standard_number().is_some()) {
+            return;
         }
+        if self.streams().any(|s| s.layers.borrow().is_incomplete()) {
+            // (an encoding needs the interpreter for the rest)
+            let rest = FileHandle::unopened();
+            rest.connect_again(self.stream.take(), self.output.take());
+            rest.kind.set(self.kind.get());
+            super::destroy::add_file(rest);
+            return;
+        }
+        self.close_file(false);
     }
 }
 
 impl FileHandle {
-    fn new(stream: Stream) -> Rc<FileHandle> {
-        // (ExifTool's own files know this themselves)
-        let is_plain = matches!(stream, Stream::MemRead { .. } | Stream::MemWrite(_) | Stream::Out(_));
-        let crlf = Cell::new(is_plain.then_some(false));
+    /// A handle for which no file has been opened yet.
+    pub fn unopened() -> Rc<FileHandle> {
         Rc::new(FileHandle {
-            stream: RefCell::new(stream),
+            stream: RefCell::default(),
+            output: RefCell::default(),
+            dir: RefCell::default(),
+            kind: Cell::new(Kind::New),
             line: Cell::new(0),
-            eof: Cell::new(false),
-            is_new: Cell::new(false),
-            error: Cell::new(0),
-            is_input: Cell::new(false),
-            start: Cell::new(0),
-            was_read: Cell::new(false),
-            crlf,
-            layers: Layers::default(),
+            has_read: Cell::new(false),
+            autoflush: Cell::new(false),
         })
+    }
+
+    /// `STDIN` (0), `STDOUT` (1) or `STDERR` (2)
+    pub fn standard(number: usize) -> Rc<FileHandle> {
+        let h = FileHandle::unopened();
+        let is_writing = number != 0;
+        h.connect(stream::standard(number), None, if is_writing { Kind::Output } else { Kind::Input });
+        if is_writing {
+            h.output.replace(h.stream());
+        }
+        h
     }
 
     /// A handle for a file that ExifTool is writing.
     pub fn from_out(out: &OutFile) -> Rc<FileHandle> {
-        FileHandle::new(Stream::Out(out.clone()))
-    }
-
-    /// A handle without a file, because this couldn't be opened.
-    pub fn closed() -> Rc<FileHandle> {
-        FileHandle::new(Stream::Closed)
-    }
-
-    /// A handle for which no file has been opened yet.
-    pub fn unopened() -> Rc<FileHandle> {
-        let h = FileHandle::closed();
-        h.is_new.set(true);
+        let h = FileHandle::unopened();
+        let stream = Stream::for_out(out.clone());
+        h.connect(stream.clone(), Some(stream), Kind::Output);
         h
     }
 
-    /// The standard input as the file of another handle.
-    pub fn stdin() -> Rc<FileHandle> {
-        FileHandle::new(Stream::Stdin)
+    /// Use one end of a pipe, with these layers.
+    pub fn use_pipe(&self, file: File, is_input: bool, layers: &[Spec]) {
+        self.close_file(false);
+        let access = Access { read: is_input, write: !is_input, append: false, is_new: !is_input };
+        let stream = Stream::open(Descriptor::new(file), access);
+        stream.add_layers(layers, true);
+        // (Perl doesn't warn if somebody writes to the end that is read)
+        self.connect(stream.clone(), Some(stream), if is_input { Kind::Input } else { Kind::Output });
     }
 
-    /// The destination of the handle if it is one of ExifTool's.
-    pub fn out(&self) -> Option<OutFile> {
-        match &*self.stream.borrow() {
-            Stream::Stdout => Some(OutFile::stdout()),
-            Stream::Stderr => Some(OutFile::stderr()),
-            Stream::Out(out) => Some(out.clone()),
-            _ => None,
-        }
-    }
-
-    /// `opendir`
-    pub fn open_dir(dir: &PStr) -> Option<Rc<FileHandle>> {
-        let list = succeeded(std::fs::read_dir(path(dir)))?;
-        let mut names: Vec<PStr> = vec![".".into(), "..".into()];
-        names.extend(list.flatten().map(|e| path_bytes(e.file_name().as_ref())));
-        // (directories can't be opened on Windows)
-        let h = FileHandle::new(Stream::Dir { names, pos: 0, dir: File::open(path(dir)).ok() });
-        h.is_new.set(true);
-        Some(h)
-    }
-
-    /// `open($fh, $mode, @target)`, where the mode has no layers
-    pub fn open(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
-        let h = FileHandle::open_stream(mode, target)?;
-        h.is_input.set(mode == "<");
-        Some(h)
-    }
-
-    pub fn is_crlf(&self) -> bool {
-        self.crlf.get().unwrap_or_else(symtab::is_windows)
-    }
-
-    /// Tell the standard output that its layers have changed, because exifx writes to it as well.
-    pub fn show_layers(&self) {
-        let is_utf8 = self.layers.is_text();
-        match &*self.stream.borrow() {
-            Stream::Stdout => OutFile::stdout().set_utf8(is_utf8),
-            Stream::Stderr => set_stderr_utf8(is_utf8),
-            _ => {}
-        }
-    }
-
-    /// Bytes from the file, as many as there are without waiting, or a whole line. Nothing at the end of the file.
-    pub fn read_some(&self, line: bool) -> Vec<u8> {
-        fn from(r: &mut impl BufRead, line: bool) -> io::Result<Vec<u8>> {
-            let mut out = Vec::new();
-            if line {
-                r.read_until(b'\n', &mut out)?;
-            } else {
-                out.extend_from_slice(r.fill_buf()?);
-                r.consume(out.len());
-            }
-            Ok(out)
-        }
-        let mut data = succeeded(match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => from(r, line),
-            Stream::Stdin => from(&mut io::stdin().lock(), line),
-            Stream::PipeFrom(_, r) => from(r, line),
-            Stream::MemRead { data, pos } => {
-                let rest = data.get(*pos..).unwrap_or(&[]).to_vec();
-                *pos += rest.len();
-                Ok(rest)
-            }
-            _ => Ok(Vec::new()),
-        })
-        .unwrap_or_default();
-        // (the end of a line stays together)
-        if self.is_crlf() && data.ends_with(b"\r") {
-            data.extend(self.read(1).unwrap_or_default().iter());
-        }
-        self.text(data).into_vec()
-    }
-
-    pub fn set_crlf(&self, crlf: bool) {
-        self.crlf.set(Some(crlf));
-        match &*self.stream.borrow() {
-            Stream::Stdout => OutFile::stdout().set_crlf(crlf),
-            Stream::Out(out) => out.set_crlf(crlf),
-            _ => {}
-        }
-    }
-
-    fn open_stream(mode: &str, target: &[Sv]) -> Option<Rc<FileHandle>> {
-        let first = target.first().cloned().unwrap_or_default();
-        if let Sv::Ref(r) = &first {
-            return Some(FileHandle::new(match mode {
-                "<" => match r.borrow().to_pstr().downgraded() {
-                    Some(data) => Stream::MemRead { data, pos: 0 },
-                    None => {
-                        set_errno(EINVAL);
-                        return None;
-                    }
-                },
-                _ => {
-                    if mode == ">" || r.borrow().is_undef() {
-                        *r.borrow_mut() = Sv::str("");
-                    }
-                    Stream::MemWrite(r.clone())
-                }
-            }));
-        }
-        let name = first.to_pstr();
-        let stream = match mode {
-            "-|" => {
-                let mut child = succeeded(command(target, true).stdout(Stdio::piped()).spawn())?;
-                let out = child.stdout.take()?;
-                Stream::PipeFrom(child, BufReader::new(out))
-            }
-            "|-" => {
-                let mut child = succeeded(command(target, true).stdin(Stdio::piped()).spawn())?;
-                let input = child.stdin.take();
-                Stream::PipeTo(child, input)
-            }
-            "<" if name == "-" => Stream::Stdin,
-            ">" | ">>" if name == "-" => Stream::Stdout,
-            ">&" | ">>&" | ">&=" => match &name[..] {
-                b"STDERR" | b"2" => Stream::Stderr,
-                _ => Stream::Stdout,
-            },
-            "<&" | "<&=" => Stream::Stdin,
-            "<" => Stream::Reader(BufReader::new(succeeded(File::open(path(&name)))?)),
-            _ => {
-                let mut o = OpenOptions::new();
-                match mode {
-                    ">" => o.write(true).create(true).truncate(true),
-                    ">>" => o.append(true).create(true),
-                    "+<" => o.read(true).write(true),
-                    "+>" => o.read(true).write(true).create(true).truncate(true),
-                    "+>>" => o.read(true).append(true).create(true),
-                    _ => return None,
-                };
-                let f = succeeded(o.open(path(&name)))?;
-                if mode.starts_with('+') { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) }
-            }
+    /// Open a file for a new handle.
+    pub fn open(mode: &str, names: &[Sv]) -> Option<Rc<FileHandle>> {
+        let h = FileHandle::unopened();
+        let find = symtab::find_name;
+        let arguments = Arguments {
+            mode: mode.into(),
+            names: names.into(),
+            is_temporary: matches!(names, [Sv::Undef]),
+            handle: PStr::EMPTY,
+            find: &find,
+            layers: DefaultLayers::default(),
         };
-        Some(FileHandle::new(stream))
+        super::open::open(&h, &arguments).result?;
+        Some(h)
     }
 
-    /// The same file for another reader, at the current position. `None` if this isn't a file that
-    /// is read.
-    pub fn reopen(&self) -> Option<File> {
-        match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => {
-                // (the system doesn't know the position in the buffer)
-                r.stream_position().ok()?;
-                r.get_ref().try_clone().ok()
+    /// A new file for writing and reading, which has no name.
+    pub fn temporary() -> Option<Rc<FileHandle>> {
+        FileHandle::open("+>", &[Sv::Undef])
+    }
+
+    fn connect(&self, stream: Rc<Stream>, output: Option<Rc<Stream>>, kind: Kind) {
+        self.stream.replace(Some(stream));
+        self.output.replace(output);
+        self.kind.set(kind);
+    }
+
+    pub fn stream(&self) -> Option<Rc<Stream>> {
+        self.stream.borrow().clone()
+    }
+
+    /// The stream to which this handle writes.
+    pub fn output(&self) -> Option<Rc<Stream>> {
+        self.output.borrow().clone()
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind.get()
+    }
+
+    /// The destination of the handle if it is one of ExifTool's files.
+    pub fn out(&self) -> Option<OutFile> {
+        self.stream()?.out()
+    }
+
+    // ---- open and close ------------------------------------------------------------------------------
+
+    /// Use the file that `open` opens. The old one is closed before. The standard input and outputs of the program (which have the
+    /// numbers from 0 to 2) stay as they are if this fails. Otherwise, they get the new file, so that it is used by programs that
+    /// are started later, too, and by all other handles for them.
+    ///
+    /// Returns what `open` returns in Perl.
+    pub fn reopen<E>(&self, open: impl FnOnce() -> Result<Option<Opened>, E>) -> Result<Option<i64>, E> {
+        let (stream, output) = (self.stream.take(), self.output.take());
+        let kind = self.kind.get();
+        let old = match stream {
+            Some(stream) if stream.is_standard() && kind != Kind::Standard => Some((stream, output)),
+            Some(_) => {
+                self.connect_again(stream, output);
+                self.close_file(false);
+                None
             }
-            _ => None,
+            None => None,
+        };
+        // (after an error that ends the program, Perl doesn't know that there was a file)
+        self.kind.set(Kind::New);
+        let new = open()?;
+        self.kind.set(Kind::Closed);
+        let mut result = None;
+        if let Some(new) = new {
+            let process = new.process.unwrap_or(1);
+            match self.use_opened(new, old.as_ref()) {
+                Ok(()) => result = Some(process),
+                Err(e) => set_error(&e),
+            }
+        }
+        if let (None, Some((stream, output))) = (result, old) {
+            self.connect(stream, output, kind);
+        }
+        self.has_read.set(self.has_read.get() && result.is_none());
+        Ok(result)
+    }
+
+    fn connect_again(&self, stream: Option<Rc<Stream>>, output: Option<Rc<Stream>>) {
+        self.stream.replace(stream);
+        self.output.replace(output);
+    }
+
+    fn use_opened(&self, new: Opened, old: Option<&(Rc<Stream>, Option<Rc<Stream>>)>) -> io::Result<()> {
+        let Opened { mut stream, mut kind, is_writing, is_borrowed, .. } = new;
+        let mut is_device = false;
+        if !matches!(kind, Kind::Pipe | Kind::Standard) && stream.number() >= 0 {
+            let stat = stream.with_file(Stat::of_file).inspect_err(|_| _ = stream.close())?;
+            if stat.is_socket() {
+                kind = Kind::Socket;
+            }
+            is_device = stat.is_char_device();
+        }
+        if let Some((standard, output)) = old {
+            if let Some(output) = output {
+                output.flush();
+                if !Rc::ptr_eq(output, standard) {
+                    output.close();
+                }
+            }
+            if stream.number() != standard.number() {
+                standard.use_file_of(&stream).inspect_err(|_| _ = stream.close())?;
+                if is_borrowed { stream.release() } else { _ = stream.close() }
+            }
+            standard.clear_error();
+            stream = standard.clone();
+        }
+        let output = match kind {
+            _ if !is_writing => None,
+            Kind::Socket => Some(stream.for_writing()?),
+            Kind::Output if is_device => Some(stream.for_writing()?),
+            _ => Some(stream.clone()),
+        };
+        self.connect(stream, output, kind);
+        Ok(())
+    }
+
+    /// `close`
+    pub fn close(&self) -> bool {
+        let is_closed = self.close_file(true);
+        self.line.set(0);
+        self.kind.set(Kind::Closed);
+        is_closed
+    }
+
+    /// Close the file of a handle that doesn't exist any more.
+    pub fn close_rest(&self) {
+        self.close_file(false);
+    }
+
+    /// Close the file. `$?` is only changed if this `is_explicit`.
+    fn close_file(&self, is_explicit: bool) -> bool {
+        let output = self.output.take();
+        let Some(stream) = self.stream.take() else {
+            if is_explicit {
+                set_errno(EBADF);
+            }
+            return false;
+        };
+        match self.kind.get() {
+            Kind::Standard => true,
+            Kind::Pipe => {
+                // (Perl doesn't wait for the program if another handle still uses the pipe)
+                let child = stream.take_child().filter(|_| stream.is_only_user());
+                let is_closed = stream.close();
+                let status = child.map(Process::wait);
+                if is_explicit {
+                    let status = match status {
+                        _ if !is_closed => -1,
+                        None => 0,
+                        Some(Ok(status)) => status,
+                        Some(Err(e)) => {
+                            set_error(&e);
+                            -1
+                        }
+                    };
+                    symtab::glob(b"main::?").set(status);
+                    if status > 0 {
+                        set_errno(0);
+                    }
+                    return status == 0;
+                }
+                is_closed
+            }
+            _ => {
+                let main = output.as_ref().unwrap_or(&stream);
+                let error = main.error();
+                if error != 0 {
+                    set_errno(error);
+                }
+                let is_closed = main.close() && error == 0;
+                if !Rc::ptr_eq(main, &stream) {
+                    keep_errno(|| stream.close());
+                }
+                is_closed
+            }
         }
     }
+
+    /// The end of the files in `@ARGV`: close the last one. The number of the line stays the same.
+    pub fn close_last(&self) {
+        self.close_file(false);
+        self.kind.set(Kind::Closed);
+    }
+
+    // ---- the state -----------------------------------------------------------------------------------
 
     pub fn is_open(&self) -> bool {
-        !matches!(&*self.stream.borrow(), Stream::Closed)
+        self.has_file() || self.is_dir()
     }
 
-    /// Remember an error until the file is closed. 0 forgets it.
-    pub fn set_error(&self, n: i32) {
-        self.error.set(n);
+    /// Is there an open file or pipe, or the value of a variable, and not a directory?
+    pub fn has_file(&self) -> bool {
+        self.stream.borrow().is_some()
     }
 
-    pub fn has_failed(&self) -> bool {
-        self.error.get() != 0
+    /// Is this the value of a variable that is used as a file?
+    pub fn is_in_memory(&self) -> bool {
+        self.stream().is_some_and(|s| s.is_in_memory())
     }
 
-    /// Has no file been opened for this handle yet?
-    pub fn is_new(&self) -> bool {
-        self.is_new.get()
-    }
-
-    /// Can the file only be read?
-    pub fn is_input(&self) -> bool {
-        self.is_input.get() || matches!(&*self.stream.borrow(), Stream::Stdin | Stream::PipeFrom(..))
-    }
-
-    /// Can the file only be written?
-    pub fn is_output(&self) -> bool {
-        let stream = self.stream.borrow();
-        matches!(&*stream, Stream::Writer(_) | Stream::MemWrite(_) | Stream::Stdout | Stream::Stderr | Stream::Out(_))
+    /// Has the file been opened for writing?
+    pub fn is_writable(&self) -> bool {
+        self.output.borrow().is_some()
     }
 
     /// Is this a directory from `opendir`?
     pub fn is_dir(&self) -> bool {
-        matches!(&*self.stream.borrow(), Stream::Dir { .. })
+        self.dir.borrow().is_some()
     }
 
     /// Number of the last line that was read (`$.`).
@@ -417,346 +465,50 @@ impl FileHandle {
         self.line.set(line);
     }
 
-    /// `close`
-    pub fn close(&self) -> bool {
-        self.line.set(0);
-        self.is_new.set(false);
-        if !self.is_open() || self.is_dir() {
-            set_errno(EBADF);
-            return false;
-        }
-        let error = self.error.take();
-        let done = self.close_stream();
-        if error != 0 {
-            set_errno(error);
-        }
-        done && error == 0
+    /// `$|` for this handle
+    pub fn autoflush(&self) -> bool {
+        self.autoflush.get()
     }
 
-    fn close_stream(&self) -> bool {
-        match std::mem::replace(&mut *self.stream.borrow_mut(), Stream::Closed) {
-            Stream::PipeFrom(mut child, r) => {
-                drop(r);
-                finish(&mut child)
+    /// Set `$|`. This writes the buffer if it wasn't set before.
+    pub fn set_autoflush(&self, on: bool) {
+        if on && !self.autoflush.get() {
+            if let Some(output) = self.output() {
+                output.flush();
             }
-            Stream::PipeTo(mut child, input) => {
-                drop(input);
-                finish(&mut child)
-            }
-            _ => true,
         }
+        self.autoflush.set(on);
     }
 
-    /// `closedir`
-    pub fn close_dir(&self) {
-        *self.stream.borrow_mut() = Stream::Closed;
+    /// Forget an error, which makes `print` and `close` fail, and that the end of the file has been reached.
+    pub fn clear_error(&self) {
+        self.streams().for_each(|s| s.clear_error());
     }
 
-    /// Close the file before the handle gets another one. The number of the line stays the same.
-    pub fn close_to_reopen(&self) {
-        let line = self.line();
-        self.close();
-        self.set_line(line);
+    pub fn has_failed(&self) -> bool {
+        self.stream().is_none_or(|s| s.error() != 0) || self.output().is_some_and(|s| s.error() != 0)
     }
 
-    /// `print`
-    pub fn write(&self, data: &[u8]) -> bool {
-        let is_own = matches!(&*self.stream.borrow(), Stream::Stdout | Stream::Out(_));
-        let data = &if self.is_crlf() && !is_own { with_crlf(data) } else { data.into() };
-        let r = match &mut *self.stream.borrow_mut() {
-            Stream::Writer(f) => f.write_all(data),
-            Stream::Reader(r) => {
-                // (the file is open for both: the position is behind what has been buffered)
-                let at = r.stream_position();
-                at.and_then(|p| r.seek(SeekFrom::Start(p))).and_then(|_| r.get_mut().write_all(data))
-            }
-            Stream::Stdout => return OutFile::stdout().write_encoded(data),
-            Stream::Out(out) => return out.write(data),
-            Stream::Stderr => write_to_stderr(data),
-            Stream::MemWrite(r) => {
-                let old = std::mem::take(&mut *r.borrow_mut()).to_pstr();
-                let mut v = old.into_vec();
-                v.extend_from_slice(data);
-                *r.borrow_mut() = v.into();
-                Ok(())
-            }
-            Stream::PipeTo(_, Some(w)) => w.write_all(data),
-            _ => return false,
-        };
-        succeeded(r).is_some()
-    }
-
-    /// Read a line as `$/` says.
-    fn next_line(&self) -> Option<PStr> {
-        let line = match symtab::glob(b"main::/").get().defined() {
-            // a reference to a number: read this many bytes
-            Some(Sv::Ref(r)) => {
-                let part = self.read(r.borrow().to_int().max(1) as usize).filter(|s| !s.is_empty());
-                self.set_line(self.line() + i64::from(part.is_some()));
-                part
-            }
-            sep => {
-                let bytes = |s: PStr| s.downgraded().unwrap_or(s);
-                self.read_until(sep.map(|s| bytes(s.to_pstr())).as_deref())
-            }
-        };
-        if line.is_some() {
-            self.was_read.set(true);
-        }
-        line
-    }
-
-    /// What `<$fh>` gives once at the end of a file without lines if `$/` is undefined: an empty text.
-    pub fn empty_text(&self) -> Option<PStr> {
-        if symtab::glob(b"main::/").get().is_defined() || self.was_read.replace(true) {
-            return None;
-        }
-        self.set_line(self.line() + 1);
-        Some(PStr::EMPTY.with_utf8(self.layers.is_text()))
-    }
-
-    /// Read a line, which ends with the separator. All of the rest if there is none.
-    fn read_until(&self, sep: Option<&[u8]>) -> Option<PStr> {
-        fn from(r: &mut impl BufRead, sep: Option<&[u8]>) -> io::Result<Vec<u8>> {
-            let mut out = Vec::new();
-            match sep {
-                None => {
-                    r.read_to_end(&mut out)?;
-                }
-                // an empty separator stands for empty lines between paragraphs
-                Some([]) => {
-                    while r.read_until(b'\n', &mut out)? > 0 {
-                        if out == b"\n" {
-                            out.clear();
-                        } else if out.ends_with(b"\n\n") {
-                            break;
-                        }
-                    }
-                }
-                Some(sep) => {
-                    let last = sep.last().copied().unwrap_or(b'\n');
-                    while r.read_until(last, &mut out)? > 0 && !out.ends_with(sep) {}
-                }
-            }
-            Ok(out)
-        }
-        let r = match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => from(r, sep),
-            Stream::Stdin => from(&mut io::stdin().lock(), sep),
-            Stream::PipeFrom(_, r) => from(r, sep),
-            Stream::MemRead { data, pos } => {
-                let mut rest = data.get(*pos..).unwrap_or(&[]);
-                let r = from(&mut rest, sep);
-                *pos = data.len() - rest.len();
-                r
-            }
-            _ => return None,
-        };
-        let line = succeeded(r)?;
-        if line.is_empty() {
-            self.eof.set(true);
-            return None;
-        }
-        self.line.set(self.line.get() + 1);
-        Some(self.text(line))
-    }
-
-    /// Data that was read from the file.
-    fn text(&self, data: Vec<u8>) -> PStr {
-        if self.is_crlf() { without_crlf(data).into() } else { data.into() }
-    }
-
-    /// Read a number of bytes.
-    pub fn read(&self, n: usize) -> Option<PStr> {
-        let mut out = Vec::new();
-        let n64 = n as u64;
-        let r = match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => r.take(n64).read_to_end(&mut out),
-            Stream::Stdin => io::stdin().lock().take(n64).read_to_end(&mut out),
-            Stream::PipeFrom(_, r) => r.take(n64).read_to_end(&mut out),
-            Stream::MemRead { data, pos } => {
-                out.extend_from_slice(&data.slice(*pos..pos.saturating_add(n)));
-                *pos += out.len();
-                Ok(out.len())
-            }
-            _ => return None,
-        };
-        succeeded(r)?;
-        Some(self.text(out))
-    }
-
-    /// `ungetc`: this byte is the next one that is read. (Only the last byte can be given back.)
-    pub fn unread(&self, c: u8) -> bool {
-        self.seek(-1, 1) && (self.read(1).is_some_and(|d| d[..] == [c]) && self.seek(-1, 1))
-    }
-
-    /// `eof`
-    pub fn at_end(&self) -> bool {
-        match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => r.fill_buf().map_or(true, <[u8]>::is_empty),
-            Stream::Stdin => io::stdin().lock().fill_buf().map_or(true, <[u8]>::is_empty),
-            Stream::PipeFrom(_, r) => r.fill_buf().map_or(true, <[u8]>::is_empty),
-            Stream::MemRead { data, pos } => *pos >= data.len(),
-            _ => true,
-        }
-    }
-
-    pub fn seek(&self, pos: i64, whence: i64) -> bool {
-        let to = match whence {
-            0 => SeekFrom::Start(pos.max(0) as u64),
-            1 => SeekFrom::Current(pos),
-            _ => SeekFrom::End(pos),
-        };
-        self.eof.set(false);
-        match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => succeeded(r.seek(to)).inspect(|&p| self.start.set(p as i64)).is_some(),
-            Stream::Writer(f) => succeeded(f.seek(to)).is_some(),
-            Stream::MemRead { data, pos: at } => {
-                let base = match whence {
-                    0 => 0,
-                    1 => *at as i64,
-                    _ => data.len() as i64,
-                };
-                *at = base.saturating_add(pos).clamp(0, data.len() as i64) as usize;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn tell(&self) -> i64 {
-        match &mut *self.stream.borrow_mut() {
-            Stream::Reader(r) => succeeded(r.stream_position()).map_or(-1, |p| p as i64),
-            Stream::Writer(f) => succeeded(f.stream_position()).map_or(-1, |p| p as i64),
-            Stream::MemRead { pos, .. } => *pos as i64,
-            Stream::MemWrite(r) => r.borrow().to_pstr().len() as i64,
-            Stream::Out(out) => out.tell(),
-            Stream::Closed => -1,
-            _ => 0,
-        }
-    }
-
-    /// `readdir`
-    pub fn next_entry(&self) -> Option<PStr> {
-        match &mut *self.stream.borrow_mut() {
-            Stream::Dir { names, pos, .. } => {
-                *pos += 1;
-                names.get(*pos - 1).cloned()
-            }
-            _ => None,
-        }
-    }
-
-    /// `telldir`
-    pub fn entry_position(&self) -> Option<i64> {
-        match &*self.stream.borrow() {
-            Stream::Dir { pos, .. } => i64::try_from(*pos).ok(),
-            _ => None,
-        }
-    }
-
-    /// `seekdir`, or `rewinddir` for the first entry
-    pub fn seek_entry(&self, to: i64) -> bool {
-        match &mut *self.stream.borrow_mut() {
-            Stream::Dir { pos, .. } => {
-                *pos = usize::try_from(to).unwrap_or(0);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// `truncate`
-    pub fn set_len(&self, len: u64) -> io::Result<()> {
-        match &*self.stream.borrow() {
-            Stream::Reader(r) => r.get_ref().set_len(len),
-            Stream::Writer(f) => f.set_len(len),
-            _ => Err(io::ErrorKind::InvalidInput.into()),
-        }
-    }
-
-    /// `flock` with the constants `LOCK_SH` (1), `LOCK_EX` (2), `LOCK_NB` (4) and `LOCK_UN` (8)
-    pub fn lock(&self, how: i64) -> bool {
-        let stream = self.stream.borrow();
-        let file = match &*stream {
-            Stream::Reader(r) => r.get_ref(),
-            Stream::Writer(f) => f,
-            _ => return false,
-        };
-        let or_wait = |r: Result<(), std::fs::TryLockError>| r.map_err(io::Error::from);
-        succeeded(match how {
-            1 => file.lock_shared(),
-            2 => file.lock(),
-            5 => or_wait(file.try_lock_shared()),
-            6 => or_wait(file.try_lock()),
-            _ if how & 8 != 0 => file.unlock(),
-            _ => Err(io::ErrorKind::InvalidInput.into()),
-        })
-        .is_some()
-    }
-
-    /// `sysopen`
-    pub fn open_with_flags(name: &[u8], flags: i32, mode: u32) -> Option<Rc<FileHandle>> {
-        let constants = super::system::file_constants()[0];
-        let has = |name: &str| constants.iter().any(|c| c.0 == name && c.1 != 0 && flags & c.1 == c.1);
-        let both = has("O_RDWR");
-        let write = both || has("O_WRONLY");
-        let mut o = std::fs::OpenOptions::new();
-        o.read(both || !write).write(write).append(has("O_APPEND"));
-        o.truncate(write && has("O_TRUNC")).create(write && has("O_CREAT"));
-        o.create_new(write && has("O_CREAT") && has("O_EXCL"));
+    /// `fileno`, which is -1 for a file in memory
+    pub fn number(&self) -> Option<i64> {
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, mode);
-        #[cfg(not(unix))]
-        let _ = mode;
-        let f = succeeded(o.open(path(name)))?;
-        let is_input = !both && !write;
-        let h = FileHandle::new(if both || is_input { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) });
-        h.is_input.set(is_input);
-        Some(h)
+        if let Some(dir) = &*self.dir.borrow() {
+            return dir.file.as_ref().map(|d| std::os::fd::AsRawFd::as_raw_fd(d).into());
+        }
+        Some(self.stream()?.number().into())
     }
 
-    /// A new file without a name (`open $fh, '+>', undef`). It disappears when it is closed.
-    pub fn temporary() -> Option<Rc<FileHandle>> {
-        let mut o = std::fs::OpenOptions::new();
-        o.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-        // (FILE_FLAG_DELETE_ON_CLOSE)
-        #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0400_0000);
-        let create = |n: u32| {
-            let name = std::env::temp_dir().join(format!("PerlIO_{:x}_{n}", std::process::id()));
-            let file = o.open(&name)?;
-            #[cfg(unix)]
-            std::fs::remove_file(name)?;
-            Ok(file)
-        };
-        let is_free = |r: &io::Result<File>| !matches!(r, Err(e) if e.kind() == io::ErrorKind::AlreadyExists);
-        let file = (0..1000).map(create).find(is_free).unwrap_or_else(|| Err(error_from(EBADF)));
-        Some(FileHandle::new(Stream::Reader(BufReader::new(succeeded(file)?))))
-    }
-
-    /// A handle for an open file.
-    pub fn from_file(f: File, is_input: bool) -> Rc<FileHandle> {
-        let h = FileHandle::new(if is_input { Stream::Reader(BufReader::new(f)) } else { Stream::Writer(f) });
-        h.is_input.set(is_input);
-        h
+    /// Is this a terminal (`-t`)?
+    pub fn is_terminal(&self) -> bool {
+        self.stream().is_some_and(|s| s.is_terminal())
     }
 
     /// Do something with the file of the system behind this handle. A file in memory has none.
     pub fn with_file<T>(&self, f: impl FnOnce(&File) -> io::Result<T>) -> io::Result<T> {
-        match &*self.stream.borrow() {
-            Stream::Reader(r) => f(r.get_ref()),
-            Stream::Writer(w) => f(w),
-            Stream::Dir { dir: Some(dir), .. } => f(dir),
-            Stream::Stdin => f(&as_file(&io::stdin())?),
-            Stream::Stdout => f(&as_file(&io::stdout())?),
-            Stream::Stderr => f(&as_file(&io::stderr())?),
-            Stream::PipeFrom(_, r) => f(&as_file(r.get_ref())?),
-            Stream::PipeTo(_, Some(w)) => f(&as_file(w)?),
-            _ => Err(error_from(EBADF)),
+        if let Some(Directory { file: Some(dir), .. }) = &*self.dir.borrow() {
+            return f(dir);
         }
+        self.stream().ok_or_else(|| error_from(EBADF))?.with_file(f)
     }
 
     /// `stat $fh`
@@ -764,79 +516,227 @@ impl FileHandle {
         self.with_file(Stat::of_file)
     }
 
-    /// The first bytes in the buffer from which Perl reads the file, for `-T`. There are none at the end of the
-    /// file.
+    /// Both streams of the handle, or the only one.
+    fn streams(&self) -> impl Iterator<Item = Rc<Stream>> {
+        let (stream, output) = (self.stream(), self.output());
+        let other = output.filter(|output| stream.as_ref().is_none_or(|s| !Rc::ptr_eq(s, output)));
+        stream.into_iter().chain(other)
+    }
+
+    /// `binmode($fh, $layers)`: false if a layer isn't possible. An error is a warning.
+    pub fn binmode(&self, layers: Option<&PStr>) -> Result<bool, PStr> {
+        let specs = layers.map_or_else(|| Ok(vec![Spec::new("raw")]), |text| layers::parse(text))?;
+        Ok(self.add_layers(&specs))
+    }
+
+    /// Add layers to those of the file. Returns false if this isn't possible.
+    pub fn add_layers(&self, layers: &[Spec]) -> bool {
+        self.streams().all(|s| s.add_layers(layers, false))
+    }
+
+    /// Should "\r\n" at the ends of lines look like "\n"? Otherwise, no other layers stay either.
+    pub fn set_crlf(&self, crlf: bool) {
+        self.add_layers(&[Spec::new(if crlf { "crlf" } else { "raw" })]);
+    }
+
+    /// Is one of the layers an encoding, which calls Perl code?
+    pub fn has_encoding(&self) -> bool {
+        self.streams().any(|s| s.converters().is_some())
+    }
+
+    /// Do the strings that are read consist of characters?
+    pub fn is_text(&self) -> bool {
+        self.stream().is_some_and(|s| s.is_text())
+    }
+
+    /// Do the strings that are written consist of characters?
+    pub fn is_text_output(&self) -> bool {
+        self.output().is_some_and(|s| s.is_text())
+    }
+
+    // ---- writing -------------------------------------------------------------------------------------
+
+    /// `print` with the bytes of a string, which is in UTF-8 if the output is text.
+    pub fn write(&self, data: &[u8]) -> bool {
+        self.output().is_some_and(|output| output.write(data) && (!self.autoflush.get() || output.flush()))
+    }
+
+    /// Write what is in the buffer.
+    pub fn flush(&self) -> bool {
+        match self.output().or_else(|| self.stream()) {
+            Some(stream) => stream.flush(),
+            None => {
+                set_errno(EBADF);
+                false
+            }
+        }
+    }
+
+    /// `syswrite`: write to the file without the buffer. Returns the number of bytes.
+    pub fn write_directly(&self, data: &[u8]) -> io::Result<usize> {
+        self.stream().ok_or_else(|| error_from(EBADF))?.write_directly(data)
+    }
+
+    // ---- reading -------------------------------------------------------------------------------------
+
+    /// Read a line as `$/` says. An error is one for `die`.
+    pub fn read_line(&self, is_scalar: bool) -> Result<Option<PStr>, PStr> {
+        Ok(self.read_line_to(&line_end(self.is_text())?, is_scalar))
+    }
+
+    /// Read a line. The whole file is a line of its own even if it is empty, but only in scalar context, and only once.
+    pub fn read_line_to(&self, end: &LineEnd, is_scalar: bool) -> Option<PStr> {
+        let stream = self.stream()?;
+        let line = stream.read_line(end);
+        if line.is_empty() && !(is_scalar && matches!(end, LineEnd::File) && !self.has_read.get()) {
+            stream.clear_error();
+            return None;
+        }
+        self.line.set(self.line.get() + 1);
+        self.has_read.set(true);
+        Some(PStr::from(line).with_utf8(stream.is_text()))
+    }
+
+    /// `read`: a number of characters, or less at the end of the file, and how many these are. This is missing after an error.
+    pub fn read(&self, n: usize) -> Option<(PStr, usize)> {
+        let stream = self.stream()?;
+        let (data, count) = stream.read_characters(n);
+        let has_failed = data.is_empty() && stream.error() != 0;
+        (!has_failed).then(|| (PStr::from(data).with_utf8(stream.is_text()), count))
+    }
+
+    /// `getc`
+    pub fn read_character(&self) -> Option<PStr> {
+        let stream = self.stream()?;
+        let data = stream.read_record(1);
+        if data.is_empty() && stream.error() != 0 { None } else { Some(PStr::from(data).with_utf8(stream.is_text())) }
+    }
+
+    /// The same for bytes: each character of a text consists of one or more.
+    pub fn read_bytes(&self, n: usize) -> Option<PStr> {
+        let stream = self.stream()?;
+        let data = stream.read(n);
+        if data.is_empty() && stream.error() != 0 { None } else { Some(data.into()) }
+    }
+
+    /// `sysread`: read from the file without the buffer.
+    pub fn read_directly(&self, n: usize) -> io::Result<PStr> {
+        self.stream().ok_or_else(|| error_from(EBADF))?.read_directly(n).map(PStr::from)
+    }
+
+    /// `eof`
+    pub fn at_end(&self) -> bool {
+        self.stream().is_none_or(|s| s.at_end())
+    }
+
+    /// `ungetc`: put the bytes of a character back, which will be the next one
+    pub fn unread(&self, bytes: &[u8]) -> bool {
+        self.stream().is_some_and(|s| s.unread(bytes))
+    }
+
+    /// The first bytes in the buffer from which the file is read, for `-T`. There are none at the end of the file.
     pub fn start_of_buffer(&self, n: usize) -> PStr {
-        const BUFFER_SIZE: i64 = 8192;
-        if self.at_end() {
-            return PStr::default();
-        }
-        let (pos, start) = (self.tell(), self.start.get());
-        self.seek(pos - (pos - start).max(0) % BUFFER_SIZE, 0);
-        let data = self.read(n).unwrap_or_default();
-        self.seek(pos, 0);
-        self.start.set(start);
-        data
+        self.stream().filter(|s| !s.at_end()).map_or(PStr::EMPTY, |s| s.start_of_buffer(n))
     }
 
-    /// Is this a terminal (`-t`)?
-    pub fn is_terminal(&self) -> bool {
-        use std::io::IsTerminal;
-        match &*self.stream.borrow() {
-            Stream::Stdin => io::stdin().is_terminal(),
-            Stream::Stdout => io::stdout().is_terminal(),
-            Stream::Stderr => io::stderr().is_terminal(),
-            _ => false,
-        }
+    // ---- positions and attributes --------------------------------------------------------------------
+
+    pub fn seek(&self, pos: i64, whence: i64) -> bool {
+        self.stream().is_some_and(|s| s.seek(pos, whence))
     }
 
-    /// `fileno`
-    pub fn number(&self) -> Option<i64> {
-        match &*self.stream.borrow() {
-            Stream::MemRead { .. } | Stream::MemWrite(_) => Some(-1),
-            Stream::Closed => None,
-            #[cfg(unix)]
-            Stream::Dir { dir, .. } => dir.as_ref().map(|d| std::os::fd::AsRawFd::as_raw_fd(d).into()),
-            Stream::Stdin => Some(0),
-            Stream::Stdout => Some(1),
-            Stream::Stderr => Some(2),
-            #[cfg(unix)]
-            Stream::Reader(r) => Some(std::os::fd::AsRawFd::as_raw_fd(r.get_ref()).into()),
-            #[cfg(unix)]
-            Stream::Writer(f) => Some(std::os::fd::AsRawFd::as_raw_fd(f).into()),
-            _ => Some(3),
+    pub fn tell(&self) -> i64 {
+        self.stream().map_or(-1, |s| s.tell())
+    }
+
+    /// `sysseek`: the new position in the file. The buffer doesn't get to know it.
+    pub fn seek_directly(&self, pos: i64, whence: i64) -> io::Result<i64> {
+        let to = match whence {
+            0 => u64::try_from(pos).ok().map(SeekFrom::Start),
+            1 => Some(SeekFrom::Current(pos)),
+            2 => Some(SeekFrom::End(pos)),
+            _ => None,
+        };
+        let to = to.ok_or_else(|| error_from(EINVAL))?;
+        let stream = self.stream().filter(|s| s.number() >= 0).ok_or_else(|| error_from(EINVAL))?;
+        stream.with_file(|mut f| f.seek(to)).map(|n| n as i64)
+    }
+
+    /// `truncate`
+    pub fn set_len(&self, len: i64) -> io::Result<()> {
+        let stream = self.stream().filter(|s| s.number() >= 0).ok_or_else(|| error_from(EBADF))?;
+        let len = u64::try_from(len).map_err(|_| error_from(EINVAL))?;
+        stream.flush();
+        stream.with_file(|f| f.set_len(len))
+    }
+
+    /// `flock` with the constants `LOCK_SH` (1), `LOCK_EX` (2), `LOCK_NB` (4) and `LOCK_UN` (8)
+    pub fn lock(&self, how: i64) -> bool {
+        let or_wait = |r: Result<(), std::fs::TryLockError>| r.map_err(io::Error::from);
+        self.flush();
+        let result = self.with_file(|file| match how {
+            1 => file.lock_shared(),
+            2 => file.lock(),
+            5 => or_wait(file.try_lock_shared()),
+            6 => or_wait(file.try_lock()),
+            _ if how & 8 != 0 => file.unlock(),
+            _ => Err(error_from(EINVAL)),
+        });
+        succeeded(result).is_some()
+    }
+
+    // ---- directories ---------------------------------------------------------------------------------
+
+    /// `opendir`
+    pub fn open_dir(&self, dir: &PStr) -> bool {
+        self.dir.take();
+        let Some(list) = succeeded(std::fs::read_dir(path(dir))) else { return false };
+        let mut names: Vec<PStr> = vec![".".into(), "..".into()];
+        names.extend(list.flatten().map(|e| path_bytes(e.file_name().as_ref())));
+        self.dir.replace(Some(Directory { names, pos: 0, file: File::open(path(dir)).ok() }));
+        true
+    }
+
+    /// `closedir`
+    pub fn close_dir(&self) {
+        self.dir.take();
+    }
+
+    /// `readdir`
+    pub fn next_entry(&self) -> Option<PStr> {
+        let mut dir = self.dir.borrow_mut();
+        let dir = dir.as_mut()?;
+        dir.pos += 1;
+        dir.names.get(dir.pos - 1).cloned()
+    }
+
+    /// `telldir`
+    pub fn entry_position(&self) -> Option<i64> {
+        self.dir.borrow().as_ref().and_then(|dir| i64::try_from(dir.pos).ok())
+    }
+
+    /// `seekdir`, or `rewinddir` for the first entry
+    pub fn seek_entry(&self, to: i64) -> bool {
+        let mut dir = self.dir.borrow_mut();
+        if let Some(dir) = dir.as_mut() {
+            dir.pos = usize::try_from(to).unwrap_or(0);
         }
+        dir.is_some()
     }
 }
 
-/// The open file of a file handle. The standard ones exist from the start.
-pub fn stream(g: &Glob) -> Option<Rc<FileHandle>> {
-    if let Some(h) = g.io() {
-        return Some(h);
-    }
-    let s = match &g.name[..] {
-        b"main::STDIN" => Stream::Stdin,
-        b"main::STDOUT" => Stream::Stdout,
-        b"main::STDERR" => Stream::Stderr,
-        _ => return None,
-    };
-    let h = FileHandle::new(s);
-    g.set_io(Some(h.clone()));
-    Some(h)
-}
-
-/// `<FH>`: read a line. The variables `$/` and `$.` have their usual meaning.
-pub fn read_line(g: &Glob) -> Option<PStr> {
-    let h = stream(g)?;
-    let line = h.next_line();
-    set_last_read(g, &h);
-    line
-}
-
-/// The lines of a text as `<FH>` reads them.
-pub fn lines(text: PStr) -> Vec<PStr> {
-    let h = FileHandle::new(Stream::MemRead { data: text, pos: 0 });
-    std::iter::from_fn(|| h.next_line()).collect()
+/// Where a line of a text or of bytes ends (`$/`). An error is one for `die`.
+fn line_end(is_text: bool) -> Result<LineEnd, PStr> {
+    Ok(match symtab::glob(b"main::/").get() {
+        Sv::Undef => LineEnd::File,
+        Sv::Ref(r) => LineEnd::Record(r.borrow().to_int().max(1) as usize),
+        v => {
+            let end = v.to_pstr();
+            let end = if is_text { Some(end.upgraded()) } else { end.downgraded() };
+            let end = end.ok_or("Wide character in $/")?;
+            if end.is_empty() { LineEnd::Paragraph } else { LineEnd::Text(end) }
+        }
+    })
 }
 
 // ---- processes -----------------------------------------------------------------------------------
@@ -862,33 +762,6 @@ pub fn exit_after_death(message: &[u8]) -> ! {
     exit(status(errno_number()).or_else(child).unwrap_or(255))
 }
 
-/// Wait for a process and set `$?`.
-fn finish(child: &mut Child) -> bool {
-    match child.wait() {
-        Ok(status) => {
-            set_status(&status);
-            status.success()
-        }
-        Err(e) => {
-            set_error(&e);
-            false
-        }
-    }
-}
-
-/// Status of a process as in `$?`.
-fn status_code(status: &std::process::ExitStatus) -> i64 {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        status.into_raw().into()
-    }
-    #[cfg(not(unix))]
-    {
-        i64::from(status.code().unwrap_or(-1) & 255) << 8
-    }
-}
-
 fn set_status(status: &std::process::ExitStatus) {
     symtab::glob(b"main::?").set(status_code(status));
 }
@@ -900,7 +773,7 @@ pub fn system(args: &[Sv]) -> i64 {
 
 /// `system {$program} @args`: the first argument is the name that the program gets.
 pub fn system_file(program: &Sv, args: &[Sv]) -> i64 {
-    run_command(super::programs::command_of(program, args))
+    run_command(command_of(program, args))
 }
 
 fn run_command(mut command: Command) -> i64 {
@@ -929,7 +802,7 @@ pub fn exec(args: &[Sv]) {
 
 /// `exec {$program} @args`
 pub fn exec_file(program: &Sv, args: &[Sv]) {
-    replace_process(super::programs::command_of(program, args));
+    replace_process(command_of(program, args));
 }
 
 fn replace_process(mut command: Command) {
@@ -947,6 +820,8 @@ pub fn backtick(text: &PStr) -> Option<PStr> {
     match shell_command(text).stdin(Stdio::inherit()).stderr(Stdio::inherit()).output() {
         Ok(out) => {
             set_status(&out.status);
+            // (the end of the output has been read)
+            set_errno(0);
             Some(from_text(out.stdout).into())
         }
         Err(e) => {
@@ -960,21 +835,21 @@ pub fn backtick(text: &PStr) -> Option<PStr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perl::ScalarRef;
 
     #[test]
     fn memory_files() {
         let text = Sv::new_ref(Sv::str("one\ntwo\nthree"));
-        let g = symtab::glob(b"main::TESTFH");
-        g.set_io(FileHandle::open("<", &[text]));
-        assert_eq!(read_line(&g).unwrap(), "one\n");
-        assert_eq!(last_read().map(|h| h.line()), Some(1));
-        assert_eq!(read_line(&g).unwrap(), "two\n");
-        let h = g.io().unwrap();
+        let h = FileHandle::open("<", &[text]).unwrap();
+        let line = || h.read_line(true).unwrap().unwrap();
+        assert_eq!(line(), "one\n");
+        assert_eq!(h.line(), 1);
+        assert_eq!(line(), "two\n");
         assert!(!h.at_end());
-        assert_eq!(read_line(&g).unwrap(), "three");
-        assert!(read_line(&g).is_none() && h.at_end());
+        assert_eq!(line(), "three");
+        assert!(h.read_line(true).unwrap().is_none() && h.at_end());
         assert!(h.seek(4, 0));
-        assert_eq!(h.read(3).unwrap(), "two");
+        assert_eq!(h.read(3).unwrap(), ("two".into(), 3));
         assert!(h.close() && !h.close());
         let out = ScalarRef::default();
         let h = FileHandle::open(">", &[Sv::Ref(out.clone())]).unwrap();

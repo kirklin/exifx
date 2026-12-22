@@ -10,6 +10,7 @@ mod builtins;
 mod calls;
 mod files;
 mod formats;
+mod handles;
 mod jumps;
 mod layers;
 mod lists;
@@ -32,7 +33,7 @@ use super::regex::Regex;
 use super::stack::Limit;
 use super::symtab::{self, Glob, Package, Sigil};
 use super::warnings::{Line, Warnings};
-use super::{destroy, io, ArrayRef, CodeRef, PStr, ScalarRef, Sv, Var};
+use super::{destroy, ArrayRef, CodeRef, PStr, ScalarRef, Sv, Var};
 use crate::engine::ExifTool;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -44,7 +45,7 @@ pub(super) use builtins::random;
 pub(super) use messages::{
     error_text, remember_numeric, replace_warning_handler, shown_text, signal_handler, was_used_as_number,
 };
-pub(super) use layers::{is_layer, names_of_layers};
+pub(super) use layers::{convert, find_encoding};
 pub(super) use native::result;
 pub use native::NativeFn;
 pub(super) use vars::Place;
@@ -171,7 +172,7 @@ pub(super) enum Saved {
     /// `$!`
     Errno(i32),
     /// The file that was read last.
-    LastRead(io::LastRead),
+    LastRead(Weak<Glob>),
 }
 
 /// An element of an array or hash, and the variable that a reference to it points to. Elements

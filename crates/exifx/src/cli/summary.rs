@@ -8,7 +8,8 @@ use super::state::{Command, Html, Originals, Overwrite};
 use crate::engine::files::Mode;
 use crate::engine::out::{to_text, OutFile};
 use crate::engine::{table, ExifTool};
-use std::io::{BufRead, Write};
+use crate::perl::stream::{self, LineEnd};
+use std::io::Write;
 
 impl Command {
     /// Finish a command after its files were processed, and set the exit status.
@@ -120,10 +121,8 @@ impl Command {
             // verify deletion unless "-delete_original!" was specified
             if what == (Originals::Delete { ask: true }) {
                 out.write(format!("{total:5} originals will be deleted!  Are you sure [y/n]? "));
-                out.show_question();
-                let mut answer = String::new();
-                let _ = std::io::stdin().lock().read_line(&mut answer);
-                if !matches!(&answer.trim_end().to_ascii_lowercase()[..], "y" | "yes") {
+                let answer = stream::standard(0).read_line(&LineEnd::Text("\n".into())).to_ascii_lowercase();
+                if !matches!(answer.strip_suffix(b"\n").unwrap_or(&answer), b"y" | b"yes") {
                     self.warn("Originals not deleted.\n");
                     return false;
                 }

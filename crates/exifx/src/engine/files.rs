@@ -7,12 +7,11 @@
 
 use super::binary::Order;
 use super::charset::TextOrder;
-use super::out::OutFile;
 use super::raf::Raf;
 use super::ExifTool;
 use crate::perl::stat::Stat;
 use crate::perl::programs::shell_command;
-use crate::perl::{file_names, symtab, warn, PStr};
+use crate::perl::{file_names, stream, symtab, warn, PStr};
 use crate::pcat;
 use std::fs::File;
 use std::io::{self, Read};
@@ -279,6 +278,7 @@ pub const EBADF: i32 = 9;
 pub const ENOTDIR: i32 = 20;
 pub const EISDIR: i32 = 21;
 pub const EINVAL: i32 = 22;
+pub const EPIPE: i32 = 32;
 
 /// An error of the C library that isn't one of Windows.
 #[derive(Debug)]
@@ -399,25 +399,13 @@ impl Drop for Pipe {
     }
 }
 
-/// Another handle for a stream, as a file.
-#[cfg(windows)]
-pub(crate) fn as_file(stream: &impl std::os::windows::io::AsHandle) -> io::Result<File> {
-    Ok(stream.as_handle().try_clone_to_owned()?.into())
-}
-
-/// Another handle for a stream, as a file.
-#[cfg(not(windows))]
-pub(crate) fn as_file(stream: &impl std::os::fd::AsFd) -> io::Result<File> {
-    Ok(stream.as_fd().try_clone_to_owned()?.into())
-}
-
 /// The standard input or output as a file.
 fn standard_stream(mode: Mode) -> io::Result<File> {
-    match mode {
-        // (Perl uses the standard input to update "-", too)
-        Mode::Read | Mode::Update => as_file(&io::stdin()),
-        Mode::Write | Mode::Append => as_file(&io::stdout()),
-    }
+    // (Perl uses the standard input to update "-", too)
+    let stream = stream::standard(usize::from(matches!(mode, Mode::Write | Mode::Append)));
+    // (what has been written comes first, and what has been read, but not used, is read again if this is possible)
+    stream.flush();
+    stream.with_file(File::try_clone)
 }
 
 /// The standard input as a file, for information about it.
@@ -509,9 +497,6 @@ impl ExifTool {
     pub fn open(&mut self, name: &PStr, mode: Mode) -> io::Result<File> {
         self.delete("TRUST_PIPE");
         if is_standard_stream(name) {
-            if matches!(mode, Mode::Write | Mode::Append) {
-                OutFile::stdout().flush(); // (what is written to the file comes afterwards)
-            }
             return standard_stream(mode);
         }
         let mut o = File::options();

@@ -675,6 +675,7 @@ impl ExifTool {
             self.done_extract();
             return known;
         }
+        raf.set_binary(); // set binary mode before we start reading
         let pos = raf.tell(); // get file position so we can rewind
         // read start of file for testing
         let start = raf.read(filetype::TEST_LEN);

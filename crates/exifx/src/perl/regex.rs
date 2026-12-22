@@ -66,6 +66,8 @@ pub struct Regex {
     open_comment: bool,
     /// The expression is `^`, which stands for the start of every line in `split`.
     only_caret: bool,
+    /// The expression is empty, so `split` gives all characters.
+    is_empty: bool,
 }
 
 /// An expression with variables in it. Perl compiles it again, and prints its warnings about it, when
@@ -333,6 +335,7 @@ impl Regex {
             chars: OnceLock::new(),
             needs_chars: parsed.needs_chars(),
             only_caret: parsed.only_caret(),
+            is_empty: parsed.is_empty(),
             src,
             flags: f,
             names: parsed.names,
@@ -616,6 +619,12 @@ impl Regex {
                 pos = next;
                 continue;
             }
+            if self.is_empty {
+                let next = pos + if utf8 { char_len(text[pos]) } else { 1 };
+                fields.push(text.get(pos..next.min(text.len())));
+                pos = next;
+                continue;
+            }
             // a match must not be empty at the start of a field. \G is the start of the text
             let input = Input { text, start: pos, pos: 0, till: pos + 1 };
             let Some(m) = self.find(input, utf8).filter(|m| m.start() >= pos) else { break };
@@ -706,6 +715,10 @@ impl parser::Parsed {
         let mut found = self.long_folds;
         program::walk(&self.node, &mut |n| found |= matches!(n, Node::Assert(Assert::Break(..))));
         found
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(&self.node, Node::Empty)
     }
 
     fn only_caret(&self) -> bool {

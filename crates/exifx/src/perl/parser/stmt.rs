@@ -9,7 +9,7 @@ use crate::perl::ast::*;
 use crate::perl::eval::{self, PerlSub, Redefinition};
 use crate::perl::features::{Feature, Features};
 use crate::perl::io::FileHandle;
-use crate::perl::layers::Coding;
+use crate::perl::layers::Spec;
 use crate::perl::symtab::{self, Sigil};
 use crate::perl::version::check_perl;
 use crate::perl::warnings::{Line, Pragmas, Warnings, HINT_BYTES, HINT_LOCALE, HINT_UTF8};
@@ -83,7 +83,7 @@ impl Parser<'_> {
         };
         // (with `use utf8` not only the code is in UTF-8)
         if self.warnings.has_hint(HINT_UTF8) {
-            h.iter().for_each(|h| h.layers.set_coding(Coding::Utf8));
+            h.iter().for_each(|h| _ = h.add_layers(&[Spec::new("utf8")]));
         }
         symtab::glob(format!("{}::DATA", self.package).as_bytes()).set_io(h);
     }
@@ -536,8 +536,9 @@ impl Parser<'_> {
             }
             return Ok(());
         }
-        self.pos = start;
+        // (messages have the line where the block starts)
         let line = self.line();
+        self.pos = start;
         let is_defined = g.is_sub_defined();
         let old = g.code();
         let code = self.sub_code(g.name.clone())?;

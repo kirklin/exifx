@@ -7,6 +7,7 @@ use super::{Ctl, Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::parser::{self, FreeVar, Note};
 use crate::perl::symtab::{self, Sigil};
+use crate::engine::out::OutFile;
 use crate::pcat;
 use crate::perl::num::to_iv;
 use crate::perl::pstr::Part;
@@ -100,11 +101,8 @@ fn with_line_read(text: &PStr) -> PStr {
 
 impl Interp<'_> {
     /// Position of the current statement, for messages: " at (eval 1) line 1.\n".
-    pub(in crate::perl) fn at_line(&self) -> Vec<u8> {
-        let mut text = format!(" at {} line {}", self.frame.file, self.line.number).into_bytes();
-        text.extend(crate::perl::io::last_line_read());
-        text.extend_from_slice(b".\n");
-        text
+    pub(in crate::perl) fn at_line(&self) -> PStr {
+        pcat![format!(" at {} line {}", self.frame.file, self.line.number), io::last_line_read(), ".\n"]
     }
 
     /// An error with the current position.
@@ -121,7 +119,7 @@ impl Interp<'_> {
         if self.line.warnings.is_fatal(&msg) {
             return Err(self.die(msg));
         }
-        let line = if msg.ends_with(b"\n") { PStr::EMPTY } else { self.at_line().into() };
+        let line = if msg.ends_with(b"\n") { PStr::EMPTY } else { self.at_line() };
         self.issue_warning(pcat![msg, line])
     }
 
@@ -169,7 +167,7 @@ impl Interp<'_> {
 
     /// Perl says so before it prints a message with characters that don't fit into bytes.
     fn warn_of_characters(&self, text: &PStr) {
-        let is_wide = text.is_utf8() && text.to_output().1 && !crate::engine::out::is_stderr_utf8();
+        let is_wide = text.is_utf8() && text.to_output().1 && !OutFile::stderr().is_utf8();
         if is_wide && self.line.warnings.allow_text(b"Wide character in warn") {
             crate::perl::print_warning(&pcat!["Wide character in warn", self.at_line()]);
         }

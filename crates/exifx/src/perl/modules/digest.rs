@@ -7,6 +7,7 @@ use super::base64::encode_base64;
 use super::{new_object, object_value, set_object_value};
 use crate::engine::registry::{SubDef, SubFn};
 use crate::perl::interp::{result, Interp, NativeFn, Out, Want, R};
+use crate::perl::io::FileHandle;
 use crate::perl::{objects, PStr, Sv};
 use sha2::digest::generic_array::GenericArray;
 
@@ -35,8 +36,8 @@ library! {
     };
     "Digest::MD5::addfile" ("self, fh") |it, a, _| {
         let mut state = md5_of(it, &a[0])?;
-        let Some(file) = it.file_argument(&a[1])? else { return Err(it.error("No filehandle passed")) };
-        while let Some(data) = file.read(BUFFER).filter(|d| !d.is_empty()) {
+        let Some(file) = it.open_file_argument(&a[1])? else { return Err(it.error("No filehandle passed")) };
+        while let Some(data) = next_block(it, &file)? {
             state.update(&data);
         }
         if file.has_failed() {
@@ -508,11 +509,18 @@ fn sha_result(v: &Sv, form: Form) -> R<Out> {
     form.show(&s.finish())
 }
 
+/// The next bytes of a file, or none at its end. (Characters are used as UTF-8.)
+fn next_block(it: &mut Interp, file: &FileHandle) -> R<Option<PStr>> {
+    Ok(it.with_layers(file, || file.read_bytes(BUFFER))?.filter(|d| !d.is_empty()))
+}
+
 /// Add the contents of a file. With universal line ends, "\r\n" and "\r" count as "\n".
 fn add_file(it: &mut Interp, a: &mut [Sv], is_text: bool) -> R<Out> {
-    let (Some(mut s), Some(file)) = (sha_of(&a[0]), it.file_argument(&a[1])?) else { return result::list(Vec::new()) };
+    let (Some(mut s), Some(file)) = (sha_of(&a[0]), it.open_file_argument(&a[1])?) else {
+        return result::list(Vec::new());
+    };
     let mut after_return = false;
-    while let Some(data) = file.read(BUFFER).filter(|d| !d.is_empty()) {
+    while let Some(data) = next_block(it, &file)? {
         let mut data = data.to_vec();
         if is_text {
             let mut text = Vec::with_capacity(data.len());

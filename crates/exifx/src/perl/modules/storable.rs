@@ -83,7 +83,7 @@ library! {
         Reader::retrieve(it, Input::Text(&data), true, &Sv::Undef)
     };
     "Storable::pretrieve" ("f, flag = 6") |it, a, _| {
-        let Some(file) = it.file_argument(&a[0])? else { return result::value(Sv::Undef) };
+        let Some(file) = it.open_file_argument(&a[0])? else { return result::value(Sv::Undef) };
         Reader::retrieve(it, Input::File(file), false, &arg(a, 1))
     };
     "Storable::mretrieve" ("frozen, flag = 6") |it, a, _| {
@@ -118,9 +118,9 @@ fn bytes(data: Vec<u8>) -> R<Out> {
 }
 
 fn store_file(it: &mut Interp, a: &[Sv], is_net: bool) -> R<Out> {
-    let Some(file) = it.file_argument(&a[0])? else { return result::value(Sv::Undef) };
+    let Some(file) = it.open_file_argument(&a[0])? else { return result::value(Sv::Undef) };
     let data = Writer::store(it, &a[1], is_net, Purpose::File)?;
-    result::boolean(file.write(&data))
+    result::boolean(it.with_layers(&file, || file.write(&data))?)
 }
 
 fn variable(name: &str) -> Sv {
@@ -494,7 +494,10 @@ impl Reader<'_, '_, '_> {
                 Ok(part.into())
             }
             Input::File(_) if n == 0 => Ok(PStr::EMPTY),
-            Input::File(file) => file.read(n).filter(|data| data.len() == n).ok_or(Stop::End),
+            Input::File(file) => {
+                let data = self.it.with_layers(file, || file.read_bytes(n)).map_err(Stop::Died)?;
+                data.filter(|data| data.len() == n).ok_or(Stop::End)
+            }
         }
     }
 

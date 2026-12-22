@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `formline` and `write`: text in columns, on pages with a header.
 
-use super::files::{selected, set_selected, short_name};
+use super::handles::{selected, set_selected, short_name};
 use super::{Interp, Place, Want, R};
 use crate::perl::ast::*;
 use crate::perl::eval::PerlSub;
 use crate::perl::picture::{self, Step};
 use crate::perl::symtab::{self, Glob, PageLayout};
 use crate::perl::pstr::is_space;
-use crate::perl::{io, CodeRef, PStr, Sv};
+use crate::perl::{CodeRef, PStr, Sv};
 use std::rc::Rc;
 
 /// The variables for the pages of the selected file: `$%`, `$=`, `$-`, `$~` and `$^`
@@ -62,6 +62,7 @@ pub(super) fn select(new: &Rc<Glob>) -> Rc<Glob> {
         let page = new.page_layout().unwrap_or_else(|| PageLayout::new(&short_name(new)));
         set_selected(new.clone());
         set_layout(new, page);
+        symtab::glob(b"main::|").set(i64::from(new.io().is_some_and(|h| h.autoflush())));
     }
     old
 }
@@ -362,7 +363,7 @@ impl Interp<'_> {
     #[inline(never)]
     pub(super) fn write_format(&mut self, args: &[Expr]) -> R<Sv> {
         let g = self.handle_arg(args.first())?.unwrap_or_else(selected);
-        if io::stream(&g).is_none() && g.io().is_none() {
+        if g.io().is_none() {
             return Ok(Sv::bool(false));
         }
         let mut page = layout(&g);

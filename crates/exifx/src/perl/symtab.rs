@@ -33,6 +33,8 @@ pub struct Glob {
     own: RefCell<Weak<Var<Sv>>>,
     /// The object to which the file handle is tied.
     tied: RefCell<Option<Sv>>,
+    /// The other name after `*x = *y`.
+    other_name: RefCell<Option<PStr>>,
     /// `format NAME =`, and the layout of the pages that `write` makes.
     format: RefCell<Option<Box<Format>>>,
     /// Variables that may be used without a package name although `use strict` is in
@@ -152,6 +154,7 @@ impl Glob {
             io: RefCell::default(),
             own: RefCell::default(),
             tied: RefCell::default(),
+            other_name: RefCell::default(),
             format: RefCell::default(),
             declared: Cell::new(0),
             mentioned: Cell::new(0),
@@ -359,8 +362,14 @@ impl Glob {
         self.io.borrow().clone()
     }
 
+    /// The file handle, which is created if there is none.
+    pub fn io_or_new(&self) -> Rc<FileHandle> {
+        self.io.borrow_mut().get_or_insert_with(FileHandle::unopened).clone()
+    }
+
+    /// Use another file handle. (This closes the old one if nobody else has it.)
     pub fn set_io(&self, io: Option<Rc<FileHandle>>) {
-        *self.io.borrow_mut() = io;
+        drop(self.io.replace(io));
     }
 
     /// Has a scalar, array or hash with this name been used?
@@ -439,10 +448,6 @@ impl Glob {
         self.code.replace(new)
     }
 
-    pub fn swap_io(&self, new: Option<Rc<FileHandle>>) -> Option<Rc<FileHandle>> {
-        self.io.replace(new)
-    }
-
     /// Move everything into a new entry (`local *x`).
     pub fn take(&self) -> Glob {
         let old = Glob::new(self.name.clone());
@@ -458,6 +463,7 @@ impl Glob {
         self.code.replace(other.code.take());
         self.io.replace(other.io.take());
         self.tied.replace(other.tied.take());
+        self.other_name.replace(other.other_name.take());
     }
 
     /// `*x = *y`: use the variables of another entry.
@@ -469,8 +475,15 @@ impl Glob {
         *self.array.borrow_mut() = Some(other.array());
         *self.hash.borrow_mut() = Some(other.hash());
         *self.code.borrow_mut() = other.own_code();
-        *self.io.borrow_mut() = other.io();
+        // (both names have the same handle, even if a file is opened later)
+        self.set_io(Some(other.io_or_new()));
         self.set_tied(other.tied());
+        self.other_name.replace(Some(other.effective_name()));
+    }
+
+    /// The name of the symbol to which the variables and the file handle belonged first (`*x = *y`).
+    pub fn effective_name(&self) -> PStr {
+        self.other_name.borrow().as_ref().unwrap_or(&self.name).clone()
     }
 
     /// The name of the special variable for which this one is another name. (`$OS_ERROR` is `$!` after `use English`.)
@@ -664,14 +677,34 @@ pub fn glob(name: &[u8]) -> Rc<Glob> {
             return g.clone();
         }
         let g = Rc::new(Glob::new(name.into()));
+        g.set_io(standard_handle(name));
         s.globs.borrow_mut().insert(g.name.clone(), g.clone());
         g
+    })
+}
+
+/// The file handle for `STDIN`, `STDOUT` and `STDERR`. Perl accepts these names in lower case, too.
+fn standard_handle(name: &[u8]) -> Option<Rc<FileHandle>> {
+    let name = name.strip_prefix(b"main::std").or_else(|| name.strip_prefix(b"main::STD"));
+    Some(match name? {
+        b"IN" => FileHandle::standard(0),
+        b"OUT" => FileHandle::standard(1),
+        b"ERR" => FileHandle::standard(2),
+        b"in" => glob(b"main::STDIN").io_or_new(),
+        b"out" => glob(b"main::STDOUT").io_or_new(),
+        b"err" => glob(b"main::STDERR").io_or_new(),
+        _ => return None,
     })
 }
 
 /// Entry for a name if it exists.
 pub fn find(name: &[u8]) -> Option<Rc<Glob>> {
     SYMTAB.with(|s| s.globs.borrow().get(name).cloned())
+}
+
+/// Same for a name that may belong to the package `main`.
+pub fn find_name(name: &PStr) -> Option<Rc<Glob>> {
+    if name.windows(2).any(|w| w == b"::") { find(name) } else { find(&[b"main::", &name[..]].concat()) }
 }
 
 /// All entries with certain names.

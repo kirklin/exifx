@@ -2,6 +2,8 @@
 //! What happens at the end of a statement or block: `local` restores values, files are closed, and
 //! objects without references are destroyed.
 
+use super::handles::update_autoflush;
+use super::vars::is_magic;
 use super::{Ctl, Interp, Place, Saved, Want, R};
 use crate::pcat;
 use crate::perl::ast::*;
@@ -43,10 +45,14 @@ impl Interp<'_> {
         }
     }
 
-    /// Call the method `DESTROY` of objects that have no references any more.
+    /// Call the method `DESTROY` of objects that have no references any more, and close files whose handles are gone.
     #[inline(never)]
     pub(in crate::perl) fn destroy_objects(&mut self) -> R<()> {
         while let Some(object) = destroy::next() {
+            if let Sv::Glob(file) = &object {
+                file.io().map_or(Ok(()), |h| self.with_encodings(|| h.close_rest()))?;
+                continue;
+            }
             self.destroy(&object)?;
             destroy::finish(object);
         }
@@ -175,6 +181,10 @@ impl Interp<'_> {
 
     pub(super) fn localize_scalar(&mut self, g: Rc<Glob>) {
         let old = g.swap_scalar(Some(ScalarRef::default()));
+        if is_magic(&g) && g.name != "main::/" {
+            g.set(0);
+            update_autoflush(&g);
+        }
         self.saved.push(Saved::Scalar(g, old));
     }
 
@@ -226,7 +236,10 @@ impl Interp<'_> {
     pub(super) fn restore(&mut self, mark: usize) {
         while self.saved.len() > mark {
             match self.saved.pop() {
-                Some(Saved::Scalar(g, v)) => drop(g.swap_scalar(v)),
+                Some(Saved::Scalar(g, v)) => {
+                    drop(g.swap_scalar(v));
+                    update_autoflush(&g);
+                }
                 Some(Saved::Array(g, v)) => drop(g.swap_array(v)),
                 Some(Saved::Hash(g, v)) => drop(g.swap_hash(v)),
                 Some(Saved::Glob(g, old)) => g.take_from(&old),
@@ -246,7 +259,7 @@ impl Interp<'_> {
                 }),
                 Some(Saved::Slot(s, v)) => self.set_pad(s, v),
                 Some(Saved::Errno(n)) => io::set_errno(n),
-                Some(Saved::LastRead(last)) => io::set_last(last),
+                Some(Saved::LastRead(last)) => io::set_last_read_state(last),
                 None => break,
             }
         }

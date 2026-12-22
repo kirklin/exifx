@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Programs that are started by `system`, `exec`, `` `command` `` and pipes. Perl uses a shell only if this is needed.
 
-use super::{objects, PStr, Sv};
+use super::stream::flush_all;
+use super::{objects, system, PStr, Sv};
 use crate::engine::files::path;
-use crate::engine::out::OutFile;
-use std::process::Command;
+use std::fs::File;
+use std::io;
+use std::process::{Child, Command};
 
 pub use sys::shell_command;
 
 /// The process for a command given as one string, which may need the shell, or as a list of arguments. What has been
 /// printed so far appears before its output. A pipe with a list never uses the shell.
 pub fn command(args: &[Sv], is_pipe: bool) -> Command {
-    OutFile::stdout().flush();
+    flush_all();
     match args {
         [] => Command::new(""),
         #[cfg(not(windows))]
@@ -23,7 +25,7 @@ pub fn command(args: &[Sv], is_pipe: bool) -> Command {
 
 /// The process for `system {$program} @args`: the first argument is the name that the program gets.
 pub fn command_of(program: &Sv, args: &[Sv]) -> Command {
-    OutFile::stdout().flush();
+    flush_all();
     let mut c = Command::new(path(&objects::text(program)));
     #[cfg(unix)]
     if let Some(name) = args.first() {
@@ -32,6 +34,89 @@ pub fn command_of(program: &Sv, args: &[Sv]) -> Command {
     c.args(args.iter().skip(1).map(|a| path(&objects::text(a)).to_path_buf()));
     objects::pass_env(&mut c);
     c
+}
+
+/// A process at the other end of a pipe.
+pub enum Process {
+    Program(Child),
+    /// A copy of this program (`open($fh, '-|')`).
+    Copy(i64),
+}
+
+impl Process {
+    pub fn id(&self) -> i64 {
+        match self {
+            Process::Program(child) => child.id().into(),
+            Process::Copy(id) => *id,
+        }
+    }
+
+    /// Wait for the end. Returns the value for `$?`.
+    pub fn wait(self) -> io::Result<i64> {
+        match self {
+            Process::Program(mut child) => child.wait().map(|status| status_code(&status)),
+            Process::Copy(id) => system::wait(id, 0).map(|(_, status)| status.into()),
+        }
+    }
+}
+
+/// Start a program that reads what we write to its standard input (`is_input`), or whose output we read. Returns our end
+/// of the pipe.
+pub fn start_with_pipe(args: &[Sv], is_input: bool) -> io::Result<(File, Process)> {
+    let mut command = command(args, true);
+    let (read, write) = io::pipe()?;
+    let ours = if is_input {
+        command.stdin(read);
+        into_file(write)
+    } else {
+        command.stdout(write);
+        into_file(read)
+    };
+    let child = command.spawn()?;
+    drop(command);
+    // (the number of the other end is free now, and Perl uses the lower one)
+    Ok((ours.try_clone().unwrap_or(ours), Process::Program(child)))
+}
+
+/// Start a copy of this program that is connected to this one with a pipe: its standard output is read here, or its
+/// standard input is written (`is_input`). Returns nothing in the new process.
+pub fn copy_with_pipe(is_input: bool) -> io::Result<Option<(File, Process)>> {
+    let (read, write) = io::pipe()?;
+    flush_all();
+    let id = system::fork()?;
+    let (ours, other) = if is_input { (into_file(write), into_file(read)) } else { (into_file(read), into_file(write)) };
+    if id == 0 {
+        drop(ours);
+        super::descriptor::replace_standard(if is_input { 0 } else { 1 }, &other)?;
+        return Ok(None);
+    }
+    drop(other);
+    Ok(Some((ours.try_clone().unwrap_or(ours), Process::Copy(id))))
+}
+
+/// One end of a pipe as a file.
+#[cfg(unix)]
+pub fn into_file(end: impl Into<std::os::fd::OwnedFd>) -> File {
+    end.into().into()
+}
+
+/// One end of a pipe as a file.
+#[cfg(windows)]
+pub fn into_file(end: impl Into<std::os::windows::io::OwnedHandle>) -> File {
+    end.into().into()
+}
+
+/// Status of a process as in `$?`.
+pub fn status_code(status: &std::process::ExitStatus) -> i64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.into_raw().into()
+    }
+    #[cfg(not(unix))]
+    {
+        i64::from(status.code().unwrap_or(-1) & 255) << 8
+    }
 }
 
 /// The name of the program that a command starts, for messages.
@@ -53,7 +138,7 @@ mod sys {
 
     /// Without a shell if the command has no special characters.
     pub fn shell_command(line: &[u8]) -> Command {
-        OutFile::stdout().flush();
+        flush_all();
         let line = &line[line.iter().take_while(|c| is_space(**c)).count()..];
         // (all messages can go to the output without a shell, too)
         let trimmed = line.trim_ascii_end();
@@ -122,7 +207,7 @@ mod sys {
 
     /// Without a shell if the command has no special characters and its program is found.
     pub fn shell_command(line: &[u8]) -> Command {
-        OutFile::stdout().flush();
+        flush_all();
         if !has_shell_characters(line) {
             let words = words(line);
             if let Some(program) = words.first().and_then(|w| find_program(w, &[".exe"])) {

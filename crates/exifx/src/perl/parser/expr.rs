@@ -11,7 +11,6 @@ use crate::pcat;
 use crate::perl::ast::*;
 use crate::perl::features::Feature;
 use crate::perl::interp::shown_text;
-use crate::perl::io::{self, FileHandle};
 use crate::perl::symtab::{self, Glob, Sigil};
 use crate::perl::tr::Tr;
 use crate::perl::{num, objects, prototypes, CodeRef, PStr, Sv};
@@ -969,9 +968,7 @@ impl Parser<'_> {
     /// A word that names a file handle. It belongs to a file from the start, although this isn't open.
     fn bareword_handle(&self, name: &[u8]) -> Expr {
         let g = self.handle(name);
-        if io::stream(&g).is_none() {
-            g.set_io(Some(FileHandle::unopened()));
-        }
+        let _ = g.io_or_new();
         Expr::Glob(g)
     }
 

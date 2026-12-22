@@ -272,6 +272,7 @@ impl ExifTool {
         // write the file
         let mut result = 0;
         if let Some(out) = output.file.clone().filter(|_| !self.has_error()) {
+            input.raf.set_binary();
             let contents = if only_pseudo {
                 // just do a straight copy of the file (no "real" tags are being changed)
                 copy_contents(&input.raf, &out)

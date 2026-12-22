@@ -87,7 +87,39 @@ pub fn char_len(first: u8) -> usize {
 
 /// Number of characters.
 pub fn char_count(d: &[u8]) -> usize {
-    d.iter().filter(|b| !is_continuation(**b)).count()
+    if std::str::from_utf8(d).is_ok() {
+        return d.iter().filter(|b| !is_continuation(**b)).count();
+    }
+    let (count, end) = count_by_first_bytes(d);
+    count - usize::from(end > d.len())
+}
+
+/// Count characters in the way of Perl if they may be malformed: the first byte tells how many bytes belong to one.
+/// Also returns where the last one ends, which can be after the end of the data.
+fn count_by_first_bytes(d: &[u8]) -> (usize, usize) {
+    let (mut count, mut at) = (0, 0);
+    while let Some(first) = d.get(at) {
+        at += char_len(*first);
+        count += 1;
+    }
+    (count, at)
+}
+
+/// Is the last character incomplete? It isn't counted then.
+pub fn ends_early(d: &[u8]) -> bool {
+    !d.is_ascii() && count_by_first_bytes(d).1 > d.len()
+}
+
+/// Can these bytes be the start of a character that isn't complete yet? If this is `strict`, only characters of Unicode
+/// count.
+pub fn is_start_of_char(d: &[u8], strict: bool) -> bool {
+    let Some(&first) = d.first() else { return false };
+    let is_legal = first <= 0xf4 && !matches!((first, d.get(1)), (0xed, Some(0xa0..)) | (0xf4, Some(0x90..)));
+    first >= 0xc2
+        && d.len() < char_len(first)
+        && bytes_present(d) == d.len()
+        && !is_overlong_start(d)
+        && (is_legal || !strict)
 }
 
 /// Position of the character with this index, or the end of the data if there are fewer.

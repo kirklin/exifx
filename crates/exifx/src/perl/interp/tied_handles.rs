@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `tie *HANDLE`: file handles whose functions are methods of an object.
 
-use super::files::selected;
+use super::handles::selected;
 use super::operands::has_no_effects;
 use super::{Interp, Out, Place, Want, R};
 use crate::perl::ast::*;
