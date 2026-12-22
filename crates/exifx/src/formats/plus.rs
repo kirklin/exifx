@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Picture Licensing Universal System (PLUS.pm).
 
-use crate::perl::{warn, Sv};
+use crate::warnings::warn;
 
-crate::subs! { "Image::ExifTool::PLUS" =>
-    Val ValidateMediaSummary = |_, a| {
-        i64::from(validate_media_summary(&a.first().unwrap_or(&Sv::Undef).to_pstr())).into()
-    };
-}
-
-/// `ValidateMediaSummary($val)`: check a Media Summary Code, for example
+/// `ValidateMediaSummary`: check a Media Summary Code, for example
 /// `|PLUS|V0121|U001|1IAB1UNA2BOE|`. Issues a warning for each problem, and returns false for
 /// severe ones.
 ///
 /// (Some warnings say that the problem was fixed. ExifTool does this, but its result is lost
 /// because it is assigned to an argument that was removed from the list.)
-///
-/// @perl Image::ExifTool::PLUS::ValidateMediaSummary
-fn validate_media_summary(val: &[u8]) -> bool {
+pub fn validate_media_summary(val: &[u8]) -> bool {
     let mut parts: Vec<&[u8]> = val.split(|b| *b == b'|').collect();
     // (empty strings at the end aren't returned by "split")
     while parts.last().is_some_and(|p| p.is_empty()) {
@@ -73,7 +65,7 @@ fn validate_media_summary(val: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::engine::globals;
-    use crate::perl::catch_warnings;
+    use crate::warnings::catch_warnings;
 
     #[test]
     fn media_summary() {
