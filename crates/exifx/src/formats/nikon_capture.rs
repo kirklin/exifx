@@ -3,20 +3,14 @@
 //!
 //! References: <http://www.cybercom.net/~dcoffin/dcraw/>, Iliah Borg (LibRaw)
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, read_value, set32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{get_tag_table, Table};
+use crate::engine::table::Table;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
 use crate::write::values::write_value;
 use crate::write::writer::TagsById;
-
-crate::subs! { "Image::ExifTool::NikonCapture" =>
-    Process ProcessNikonCapture = process_nikon_capture;
-    Process ProcessNikonCaptureEditVersions = process_edit_versions;
-    Write WriteNikonCapture = write_nikon_capture;
-}
 
 /// ID of the main block.
 const MAIN_ID: i64 = 0x7a86_a940;
@@ -25,16 +19,13 @@ const SIZE_POS: i64 = 18;
 const HEADER_LEN: i64 = 22;
 
 /// Format of the value of a tag.
-fn value_format(tag: &TagRef) -> Option<PStr> {
-    tag.format().or_else(|| Some(tag.get("Writable")).filter(Sv::truthy).map(|w| w.to_pstr()))
+fn value_format(tag: &TagRef) -> Option<Str> {
+    tag.format().or_else(|| Some(tag.get("Writable")).filter(Value::truthy).map(|w| w.to_str()))
 }
 
 // ---- reading ------------------------------------------------------------------------
 
 /// Process the history of the Nikon Capture data. Each version is a sub-document.
-///
-/// @perl Image::ExifTool::NikonCapture::ProcessNikonCaptureEditVersions
-/// @perl Image::ExifTool::Nikon::ProcessNikonCaptureEditVersions
 pub fn process_edit_versions(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = dir.start() + dir.len();
@@ -67,14 +58,12 @@ pub fn process_edit_versions(et: &mut ExifTool, dir: &mut DirInfo, table: Table)
         et.process_directory(&mut sub, table);
         pos += len + 4;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Process Nikon Capture data.
-///
-/// @perl Image::ExifTool::NikonCapture::ProcessNikonCapture
-fn process_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = dir.start() + dir.len();
     let verbose = et.verbose() != 0;
@@ -105,14 +94,14 @@ fn process_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
 }
 
 /// Read a value (undef if its format isn't known). This may correct its size.
-fn capture_value(data: &PStr, pos: i64, size: &mut i64, tag: Option<&TagRef>) -> Sv {
+fn capture_value(data: &Str, pos: i64, size: &mut i64, tag: Option<&TagRef>) -> Value {
     // (note that Writable will be 0 for Unknown tags)
     let format = tag.and_then(value_format).or_else(|| match *size {
         // generate a reasonable default format type for short values
         1 | 2 | 4 => Some(format!("int{}u", *size * 8).into()),
         _ => None,
     });
-    let Some(format) = format else { return Sv::Undef };
+    let Some(format) = format else { return Value::Undef };
     let mut count = 1;
     if format == "string" || format == "undef" {
         // patch Nikon bug in size of some values (HistogramXML)
@@ -125,9 +114,7 @@ fn capture_value(data: &PStr, pos: i64, size: &mut i64, tag: Option<&TagRef>) ->
 // ---- writing ------------------------------------------------------------------------
 
 /// Write Nikon Capture data. Returns `None` if it doesn't change.
-///
-/// @perl Image::ExifTool::NikonCapture::WriteNikonCapture
-fn write_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     // no need to edit this information unless necessary
     if !et.w.edits_dir("MakerNotes") && !et.w.edits_dir("IPTC") {
         return None;
@@ -147,7 +134,7 @@ fn write_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Op
         return None;
     }
     // determine if there is any data after this block
-    let mut rest = PStr::EMPTY;
+    let mut rest = Str::EMPTY;
     if pad > 0 {
         rest = data.substr(start + SIZE_POS + size, pad);
         len = size + SIZE_POS;
@@ -159,7 +146,7 @@ fn write_nikon_capture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Op
 }
 
 /// Rewrite all entries in the Nikon Capture data.
-fn write_entries(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64, table: Table) -> Option<Vec<u8>> {
+fn write_entries(et: &mut ExifTool, data: &Str, mut pos: i64, end: i64, table: Table) -> Option<Vec<u8>> {
     let new_tags = et.get_new_tag_info_hash(&[table]);
     let mut out = Vec::new();
     while pos + HEADER_LEN < end {
@@ -196,12 +183,12 @@ fn write_entries(et: &mut ExifTool, data: &PStr, mut pos: i64, end: i64, table: 
 /// New data of an entry, or `None` if it doesn't change.
 fn new_entry_value(
     et: &mut ExifTool,
-    data: &PStr,
+    data: &Str,
     pos: i64,
     size: i64,
     tag: &TagRef,
     new_tags: &TagsById,
-) -> Option<PStr> {
+) -> Option<Str> {
     if let Some(sub) = tag.sub_dir() {
         let mut dir = DirInfo {
             data_pt: Some(data.clone()),
@@ -209,11 +196,11 @@ fn new_entry_value(
             dir_len: Some(size),
             ..DirInfo::default()
         };
-        let table = sub.tag_table.as_ref().and_then(get_tag_table)?;
+        let table = sub.table()?;
         // ignore minor errors in IPTC since there is typically trailing garbage
         let old = et.options.ignore_minor_errors.clone();
         if tag.name().windows(4).any(|w| w == b"IPTC") {
-            et.options.ignore_minor_errors = Sv::Int(1);
+            et.options.ignore_minor_errors = Value::Int(1);
         }
         let new = et.write_directory(&mut dir, table);
         // restore our original options
