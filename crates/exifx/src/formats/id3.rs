@@ -17,6 +17,7 @@ use crate::{pdata, psprintf, rx};
 
 crate::subs! { "Image::ExifTool::ID3" =>
     Process ProcessID3v2 = process_id3v2;
+    Val UnSyncSafe = |_, a| un_sync_safe(a.first().map_or(0, Sv::to_int)).into();
     Process ProcessPrivate = process_private;
     Process ProcessSynText = process_syn_text;
     Process ProcessID3Dir = |et, dir, _| process_id3_dir(et, dir);

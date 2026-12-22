@@ -20,6 +20,7 @@ use crate::{pdata, psprintf, rx};
 use std::collections::{HashMap, HashSet};
 
 crate::subs! { "Image::ExifTool::MXF" =>
+    Val UL = |_, a| ul(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
     Val ConvLatLon = |_, a| a.first().map(|v| conv_lat_lon(&v.to_pstr())).into();
     Process ProcessPrimer = process_primer;
     Process ProcessLocalSet = process_local_set;

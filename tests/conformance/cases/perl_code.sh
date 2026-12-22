@@ -198,3 +198,18 @@ while read -r file at missing added; do
   { head -c $at $CORPUS/config_files/$file.config; printf %s "$added"; tail -c +$((at + missing + 1)) $CORPUS/config_files/$file.config; } > a.config
   echo "$file $at"; exiftool -config a.config -ver
 done < $TOOLS/damaged_configs.txt
+
+### functions-of-exiftool
+SEED=5 N=40 exiftool -config $TOOLS/snippets/functions.config -ver; echo $?
+
+### functions-in-files-loaded-later
+cat > a.config <<'END'
+require Image::ExifTool::XMP;
+my $p = 'Image::ExifTool::XMP::';
+sub state { join ' ', map { "$_=" . (defined &{"$p$_"} ? 1 : 0) } qw(SerializeStruct InflateStruct EscapeJSON) }
+print state(), "\n", eval { Image::ExifTool::XMP::EscapeJSON("a") } // $@ =~ s/ at .*//sr, "\n";
+require 'Image/ExifTool/XMPStruct.pl';
+print state(), "\n", eval { Image::ExifTool::XMP::EscapeJSON("a") } // $@, "\n";
+1;
+END
+exiftool -config a.config -ver

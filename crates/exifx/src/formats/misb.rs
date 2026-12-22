@@ -11,6 +11,9 @@ use crate::perl::{num, warn, PStr, Sv};
 
 crate::subs! { "Image::ExifTool::MISB" =>
     Process ProcessKLV = process_klv;
+    Val GetFloat16 = |_, a| {
+        get_float16(&a.first().map(Sv::data).unwrap_or_default(), a.get(1).map_or(0, Sv::to_int)).into()
+    };
 }
 
 /// Read a 16-bit IEEE floating-point value.

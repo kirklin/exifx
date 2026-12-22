@@ -352,6 +352,10 @@ fn convert_value(
 
 crate::subs! { "Image::ExifTool::IPTC" =>
     Process ProcessIPTC = process_iptc;
+    Val IsStandardIPTC = |_, a| {
+        let path = a.first().map(Sv::to_pstr).unwrap_or_default();
+        is_standard_iptc(&path).map_or(Sv::Undef, |standard| Sv::Int(standard.into()))
+    };
     Val PrintCodedCharset = |_, a| print_coded_charset(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
 }
 

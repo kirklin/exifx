@@ -10,6 +10,7 @@ use crate::perl::PStr;
 
 crate::subs! { "Image::ExifTool::ZISRAW" =>
     Process ProcessCZI = process_czi;
+    Val ShortenTagNames = |_, a| shorten_tag_names(&a.first().map(|v| v.to_pstr()).unwrap_or_default()).into();
 }
 
 /// A substitution for part of a tag name: pattern, replacement (which may contain `$1`), and

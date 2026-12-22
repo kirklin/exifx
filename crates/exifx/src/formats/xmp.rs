@@ -51,6 +51,13 @@ crate::subs! { "Image::ExifTool::XMP" =>
     Val FullEscapeXML = |_, a| full_escape_xml(&arg(a, 0)).into();
     Val FullUnescapeXML = |_, a| full_unescape_xml(&arg(a, 0)).into();
     Mut FixUTF8 = fix_utf8;
+    Mut ConvertRational = |_, a| match a.first().and_then(|v| convert_rational(&v.to_pstr())) {
+        Some(number) => {
+            a[0] = number;
+            Sv::Int(1)
+        }
+        None => Sv::Undef,
+    };
     Val DecodeBase64 = |_, a| Sv::bin(decode_base64(&arg(a, 0)));
     Val StandardLangCase = |_, a| standard_lang_case(&arg(a, 0)).into();
     Val PrintLensID = print_lens_id;

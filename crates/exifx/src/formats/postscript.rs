@@ -20,6 +20,7 @@ crate::subs! { "Image::ExifTool::PostScript" =>
     Process ProcessPS = process_ps;
     Process ProcessEPS = process_ps;
     Val ImageSize = image_size;
+    Val UnescapePostScript = |_, a| unescape(&a.first().map(Sv::to_pstr).unwrap_or_default(), true).into();
 }
 
 // @perl Image::ExifTool::PostScript::AUTOLOAD (not needed)

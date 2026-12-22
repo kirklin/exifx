@@ -330,4 +330,8 @@ fn process_rtf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 
 crate::subs! { "Image::ExifTool::RTF" =>
     Process ProcessRTF = process_rtf;
+    Val UnescapeRTF = |et, a| {
+        let text = |i: usize| a.get(i).map(Sv::to_pstr).unwrap_or_default();
+        unescape_rtf(et, &text(1), &text(2).to_text()).into()
+    };
 }

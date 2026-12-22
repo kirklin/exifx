@@ -52,6 +52,15 @@ crate::subs! { "Image::ExifTool::QuickTime" =>
     // (because of the warning, the matrix isn't written if the angle is missing or isn't a number)
     Val GetRotationMatrix =
         |_, a| convert::get_rotation_matrix(numify_warn(&arg(a, 0), "multiplication (*)").to_num()).into();
+    Val GetRotationAngle = |_, a| convert::get_rotation_angle(&arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Num);
+    Val PrintableTagID = |_, a| convert::printable_tag_id(&arg(a, 0).to_pstr(), arg(a, 1).to_int()).into();
+    Val GetLangCode = |_, a| {
+        let lang = arg(a, 0);
+        match convert::get_lang_code(lang.to_int(), arg(a, 1).to_int(), arg(a, 2).truthy()) {
+            None if !lang.truthy() => lang, // (nothing to unpack)
+            code => code.into(),
+        }
+    };
     Val CalcRotation = |et, _| convert::calc_rotation(et).map_or(Sv::Undef, Sv::Num);
     Val GetMatrixStructure = |et, a| convert::get_matrix_structure(et, &arg(a, 0).to_pstr()).into();
     Val CalcSampleRate = |et, a| convert::calc_sample_rate(et, &arg(a, 1).data());

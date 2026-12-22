@@ -37,6 +37,10 @@ crate::subs! { "Image::ExifTool::PNG" =>
     Val ConvertPNGDate = |et, a| convert_png_date(et, &a[0].to_pstr()).into();
     Val InversePNGDate = |et, a| inverse_png_date(et, &a[0].to_pstr()).into();
     Lang GetLangInfo = get_lang_info;
+    Val StandardLangCase = |_, a| standard_lang_case(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
+    Val HexEncode = |_, a| {
+        PStr::from(crate::write::png::hex_encode(&a.first().map(Sv::data).unwrap_or_default())).into()
+    };
     Val CalculateCRC = |_, a| {
         let number = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_int);
         let data = a.first().map(Sv::data).unwrap_or_default();

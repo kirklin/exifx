@@ -337,6 +337,7 @@ pub fn process_fpf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 crate::subs! { "Image::ExifTool::FLIR" =>
+    Val UnescapeFLIR = |_, a| unescape_flir(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
     Val GetImageType = |et, a| match a {
         [_, val, tag, ..] => get_image_type(et, val, &tag.to_text()),
         _ => Sv::Undef,

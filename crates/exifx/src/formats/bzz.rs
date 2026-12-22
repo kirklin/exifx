@@ -8,6 +8,9 @@ use crate::pdata;
 use crate::perl::PStr;
 
 crate::subs! { "Image::ExifTool::BZZ" =>
+    Val FREQMAX = |_, _| (FREQMAX as i64).into();
+    Val CTXIDS = |_, _| (CTXIDS as i64).into();
+    Val MAXBLOCK = |_, _| MAXBLOCK.into();
 }
 
 /// Number of characters whose frequencies are counted

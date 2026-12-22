@@ -20,6 +20,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
 crate::subs! { "Image::ExifTool::XMP" =>
+    Val EscapeJSON =
+        |_, a| escape_json(a.first().unwrap_or(&Sv::Undef), a.get(1).is_some_and(Sv::truthy)).into();
     Val SerializeStruct = |et, a| serialize_struct(et, a.get(1).unwrap_or(&Sv::Undef)).into();
     // (the last value of the list in scalar context)
     Ctx InflateStruct = (|et, a| inflate_argument(et, a).1, |et, a| {

@@ -17,6 +17,10 @@ use rustc_hash::FxHashMap;
 
 crate::subs! { "Image::ExifTool::VCard" =>
     Process ProcessVCard = |et, dir, _| process_vcard(et, dir);
+    Val DecodeVCardText = |et, a| {
+        let text = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_pstr);
+        decode_vcard_text(et, &text(1).unwrap_or_default(), text(2).as_ref())
+    };
 }
 
 /// `ucfirst lc $str`

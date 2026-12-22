@@ -34,6 +34,18 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
 
 crate::subs! { "Image::ExifTool::FlashPix" =>
+    // (constants of the file format and of its types of values)
+    Val HDR_SIZE = |_, _| Sv::Int(512);
+    Val DIF_SECT = |_, _| Sv::Int(0xffff_fffc);
+    Val FAT_SECT = |_, _| Sv::Int(0xffff_fffd);
+    Val END_OF_CHAIN = |_, _| Sv::Int(END_OF_CHAIN);
+    Val FREE_SECT = |_, _| Sv::Int(FREE_SECTOR);
+    Val VT_VECTOR = |_, _| Sv::Int(0x1000);
+    Val VT_ARRAY = |_, _| Sv::Int(0x2000);
+    Val VT_BYREF = |_, _| Sv::Int(0x4000);
+    Val VT_RESERVED = |_, _| Sv::Int(0x8000);
+    Val VT_VARIANT = |_, _| Sv::Int(12);
+    Val VT_LPSTR = |_, _| Sv::Int(30);
     Process ProcessFPX = process_fpx;
     Process ProcessFPXR = process_fpxr;
     Process ProcessProperties = properties::process_properties;

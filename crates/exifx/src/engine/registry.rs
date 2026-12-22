@@ -161,7 +161,7 @@ static AUTOLOADED: &[(&str, &str, &str, &str)] = &[
         "ConvertPictureNumber InvConvertPictureNumber InverseDateOrTime IptcDate IptcTime",
     ),
     ("WritePDF.pl", "PDF", "CheckPDF", "WritePDF WritePDFValue"),
-    ("WritePNG.pl", "PNG", "CalculateCRC", ""),
+    ("WritePNG.pl", "PNG", "CalculateCRC HexEncode", ""),
     ("WritePhotoshop.pl", "Photoshop", "WritePhotoshop", ""),
     ("WritePostScript.pl", "PostScript", "WritePS", ""),
     (
@@ -188,7 +188,8 @@ fn autoloaded(name: &str) -> Option<(&'static str, bool)> {
 /// Is this a function of XMPStruct.pl, which hasn't been loaded yet? (Everything in ExifTool that needs
 /// one of its functions loads this file itself.)
 fn is_struct_missing(name: &str) -> bool {
-    matches!(name, "Image::ExifTool::XMP::InflateStruct" | "Image::ExifTool::XMP::SerializeStruct")
+    let is_in_file = |n: &str| matches!(n, "EscapeJSON" | "InflateStruct" | "SerializeStruct");
+    name.strip_prefix("Image::ExifTool::XMP::").is_some_and(is_in_file)
         && !super::table::is_loaded(crate::formats::xmp_struct::FILE)
 }
 

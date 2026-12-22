@@ -11,6 +11,7 @@ use crate::perl::PStr;
 
 crate::subs! { "Image::ExifTool::LIF" =>
     Process ProcessLIF = process_lif;
+    Val ShortenTagNames = |_, a| shorten_tag_names(&a.first().map(|v| v.to_pstr()).unwrap_or_default()).into();
 }
 
 /// Substitutions to shorten the very long tag names, in this order.

@@ -445,6 +445,10 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   (`perl/parser/recovery.rs`), but doesn't check the types of operands and arguments after the first error, so messages
   like "Can't modify ... in ..." can be missing there. In real configuration files with one wrong, missing or additional
   character (`tools/testing/damaged_configs.txt` has some), about one of a hundred gives other messages.
+- **Internal functions of ExifTool.** Perl code can call every subroutine of ExifTool's modules. Here, about 350 that
+  are only used inside of a module don't exist under their Perl name, and calling one gives "Undefined subroutine":
+  most readers of single structures (`PDF::ReadToNested`, `XMP::ParseXMPElement`), the parts of AES, 7Z and JXL, and
+  `Fixup`. `tools/testing/snippets/functions.config` compares some of those that exist.
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
   "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, "Illegal
   division by zero" if one of the scale factors of a GoPro record is 0, or "Can't use string as an ARRAY ref" if
