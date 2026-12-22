@@ -1,0 +1,108 @@
+frameCount 895 0 }
+example 8152 1 
+fotoware 4377 1 
+depthmap 1130 1 
+example 5908 1 
+bibble 4968 1 
+pix4d 4033 1 )
+guano 1780 1 
+convert_regions 9464 0 (
+picasa_faces 7891 1 
+rotate_regions 4000 1 {
+nksc 784 1 
+age 2316 1 ]
+novelty 1255 1 
+picasa_faces 13074 11 
+time_zone 2212 1 
+onone 726 1 
+photoshop_paths 4708 1 
+fotoware 2644 0 )
+depthmap 663 1 
+acdsee 11428 1 
+gps2utm 5006 1 (
+bibble 4184 1 )
+frameCount 688 0 '
+guano 2370 0 [
+picasa_faces 13519 1 '
+gps2utm 6279 1 
+local_time 1474 1 
+example 11794 25 
+picasa_faces 15459 1 
+bibble 11349 0 "
+acdsee 8012 1 
+bibble 592 1 )
+guano 4244 0 }
+example 11171 1 ;
+pix4d 3184 1 
+example 10066 41 
+frameCount 911 0 {
+local_time 1642 1 
+frameCount 1350 69 
+gps2utm 1330 1 
+tiff_version 5680 1 ;
+tiff_version 871 0 "
+gps2utm 8625 0 '
+acdsee 5256 41 
+local_time 1584 1 
+depthmap 1097 1 
+novelty 874 7 
+photoshop_paths 4485 76 
+picasa_faces 11804 4 
+acdsee 4958 1 
+photoshop_paths 5792 1 ;
+pix4d 1844 1 
+picasa_faces 13715 0 }
+fotoware 4308 1 
+photoshop_paths 6637 1 ;
+depthmap 1377 1 
+photoshop_paths 5833 1 
+picasa_faces 8876 0 ]
+photoshop_paths 6127 0 }
+acdsee 4931 1 
+pix4d 929 1 
+novelty 1194 1 
+novelty 1818 1 
+photoshop_paths 5600 1 
+gps2utm 5710 0 )
+photoshop_paths 4769 1 {
+novelty 990 3 
+local_time 3250 1 {
+gps2utm 7777 1 
+picasa_faces 3958 0 {
+novelty 1398 0 {
+time_zone 3840 1 
+photoshop_paths 5165 9 
+example 5121 1 )
+gps2utm 7426 1 
+acdsee 6427 1 
+age 2757 41 
+nksc 1299 1 )
+pix4d 3937 1 
+frameCount 1080 1 {
+picasa_faces 12214 1 
+acdsee 11206 1 ,
+novelty 1255 1 ]
+gps2utm 2938 1 
+gps2utm 2889 0 ,
+guano 1362 1 
+rotate_regions 3353 1 }
+rotate_regions 1153 1 
+tiff_version 1452 1 
+guano 2922 0 }
+guano 4830 1 
+depthmap 652 1 ;
+cuepointlist 561 26 
+frameCount 637 1 
+gps2utm 7942 1 
+picasa_faces 9858 1 )
+local_time 1681 1 
+local_time 1683 0 )
+local_time 3081 1 }
+onone 782 1 '
+picasa_faces 8203 1 "
+picasa_faces 5902 36 
+rotate_regions 1153 0 "
+novelty 991 1 
+onone 514 1 
+picasa_faces 14391 0 '
+onone 830 0 }

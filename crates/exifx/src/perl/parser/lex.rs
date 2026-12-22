@@ -934,7 +934,10 @@ impl Parser<'_> {
         let mut text = format!("{msg} at {} line {line}, ", self.file).into_bytes();
         let from = |start: &usize| *start < end && end - *start < 200;
         match self.known_tokens().find(from) {
-            _ if self.tokens[1] >= self.src.len() || self.src[self.tokens[1]] == b';' && !self.reads_lines() => {
+            // (there is a semicolon before each closing bracket for Perl)
+            _ if self.tokens[1] >= self.src.len()
+                || matches!(self.src[self.tokens[1]], b';' | b'}') && !self.reads_lines() =>
+            {
                 text.extend_from_slice(if self.in_string { self.kind_of_string() } else { "at EOF" }.as_bytes());
                 text.push(b'\n');
             }

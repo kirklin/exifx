@@ -440,8 +440,11 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
 - **Files of the program.** The database of cities, the languages and the tables of characters are built into
   exifx. So `-v` says "Loaded Geolocation.dat" without a directory, unless a configuration file has set
   `$Image::ExifTool::Geolocation::geoDir`.
-- **Several errors in Perl code.** After an error in a configuration file or an expression, Perl often goes on
-  and prints more messages, which are mostly about the same mistake. exifx stops at the first error.
+- **Several errors in Perl code.** After a syntax error in a configuration file or an expression, Perl goes on and
+  prints more messages. exifx reads the source again with Perl's grammar to give the same ones
+  (`perl/parser/recovery.rs`), but doesn't check the types of operands and arguments after the first error, so messages
+  like "Can't modify ... in ..." can be missing there. In real configuration files with one wrong, missing or additional
+  character (`tools/testing/damaged_configs.txt` has some), about one of a hundred gives other messages.
 - **Files that stop ExifTool.** For a few damaged or unusual files it ends with an error of Perl, such as
   "Can't use an undefined value as a HASH reference" for some tables of QuickTime with `-u`, "Illegal
   division by zero" if one of the scale factors of a GoPro record is 0, or "Can't use string as an ARRAY ref" if

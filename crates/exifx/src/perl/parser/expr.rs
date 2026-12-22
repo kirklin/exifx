@@ -2682,6 +2682,8 @@ fn description(e: &Expr) -> String {
     match e {
         Expr::Const(Sv::Undef) => "undef operator",
         Expr::Const(_) => "constant item",
+        // (a word without quotes)
+        Expr::Func(Func::Stringify, args) if matches!(&args[..], [Expr::Const(_)]) => "constant item",
         Expr::Interp(_) => "string",
         Expr::Concat(_) => BinOp::Concat.desc(),
         Expr::Binary(op, _) => op.desc(),

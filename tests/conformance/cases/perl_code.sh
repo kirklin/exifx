@@ -191,3 +191,10 @@ exiftool -config $TOOLS/snippets/run.config -ver
 ### layers-of-files
 export SNIPPETS=$TOOLS/snippets/layers.txt
 exiftool -config $TOOLS/snippets/run.config -ver 2>&1; echo $?
+
+### damaged-files
+# (each line has the name of a file, a position, the number of characters that are missing there, and what is there instead)
+while read -r file at missing added; do
+  { head -c $at $CORPUS/config_files/$file.config; printf %s "$added"; tail -c +$((at + missing + 1)) $CORPUS/config_files/$file.config; } > a.config
+  echo "$file $at"; exiftool -config a.config -ver
+done < $TOOLS/damaged_configs.txt

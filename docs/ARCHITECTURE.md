@@ -20,7 +20,7 @@ a user can give on the command line (`-if`, `-p`, `-api Filter`) and in configur
 | `crates/exifx/data` | tag tables and other data extracted from ExifTool, as JSON lines |
 | `crates/exifx/build.rs` | packs the data into one binary file |
 | `crates/exifx/src/data.rs` | access to the packed data (`Node`, `pdata!`) |
-| `crates/exifx/src/perl` | what Perl provides: byte strings, scalars, number formatting, regular expressions, `sprintf`, `pack`, time, and the interpreter |
+| `crates/exifx/src/perl` | what Perl provides: byte strings, scalars, number formatting, regular expressions, `sprintf`, `pack`, time, and the interpreter with its parser (after an error, `parser/recovery.rs` reads the source again in the way of Perl's own parser to find all messages) |
 | `crates/exifx/src/engine` | the core of ExifTool (`ExifTool.pm`): tables, options, processing of directories, storing and converting tags |
 | `crates/exifx/src/formats` | one module for each `lib/Image/ExifTool/*.pm` that has code |
 | `crates/exifx/src/write` | writing: `Writer.pl` and the `Write*.pl` files |

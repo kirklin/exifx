@@ -13,14 +13,17 @@
 mod expr;
 mod features;
 mod formats;
+mod grammar;
 mod lex;
+mod recovery;
 mod stmt;
 mod strings;
+mod tokens;
 mod void;
 
 use super::ast::{Array, Block, Body, EvalStr, Expr, Hash, Slot, Special, StmtOp};
 use super::eval::PerlSub;
-use super::features::Features;
+use super::features::{Feature, Features};
 use super::interp::Want;
 use super::symtab::{self, Glob, Sigil};
 use super::warnings::{self, Warnings};
@@ -225,6 +228,8 @@ pub struct Parser<'a> {
     file: Rc<str>,
     package: Rc<str>,
     strict: Strict,
+    /// Was "strict vars" in effect at the start?
+    first_strict: bool,
     warnings: Warnings,
     features: Features,
     notes: Vec<Note>,
@@ -291,6 +296,7 @@ impl<'a> Source<'a> {
             file: self.file,
             package: self.package,
             strict: self.strict,
+            first_strict: self.strict.vars,
             warnings: self.warnings,
             features: Features::default(),
             notes: Vec::new(),
@@ -365,6 +371,21 @@ impl<'a> Source<'a> {
     }
 }
 
+/// The names that are known when an error has been found.
+struct KnownNames<'a, 'b>(&'a Parser<'b>);
+
+impl tokens::Names for KnownNames<'_, '_> {
+    fn sub(&self, name: &[u8]) -> Option<Option<Vec<u8>>> {
+        let known = self.0.known_sub(name);
+        known.then(|| symtab::find(&self.0.qualify(name)).and_then(|g| g.code().prototype()).map(|p| p.to_vec()))
+    }
+
+    fn is_declared(&self, sigil: u8, name: &[u8]) -> bool {
+        let sigil = Sigil::of(Some(sigil)).unwrap_or(Sigil::Scalar);
+        symtab::find(&self.0.qualify(name)).is_some_and(|g| g.is_declared(sigil))
+    }
+}
+
 impl Parser<'_> {
     fn program(mut self) -> Parsed {
         let mut block = Block::default();
@@ -392,11 +413,14 @@ impl Parser<'_> {
                 }
             }
             Err(e) => {
-                let mut fatal = e.fatal.then(|| e.text.clone());
-                if fatal.is_none() {
-                    self.notes.push(Note::Error(e.text.into()));
-                    fatal = self.read_on().err().filter(|e| e.fatal).map(|e| e.text);
-                }
+                let fatal = match self.find_errors(&e) {
+                    Some(fatal) => fatal,
+                    None if e.fatal => Some(e.text),
+                    None => {
+                        self.notes.push(Note::Error(e.text.into()));
+                        self.read_on().err().filter(|e| e.fatal).map(|e| e.text)
+                    }
+                };
                 if let Some(text) = fatal {
                     self.notes.retain(|n| matches!(n, Note::Warning { .. }));
                     self.notes.push(Note::Error(text.into()));
@@ -411,6 +435,85 @@ impl Parser<'_> {
             _ => Vec::new(),
         };
         Parsed { body: Rc::new(body), free, evals: self.evals, notes: std::mem::take(&mut self.notes) }
+    }
+
+    /// Read the source again to find all errors that Perl finds. The result is the text of the last one if that is
+    /// the only one that counts, or `None` if there are no errors for Perl's grammar.
+    fn find_errors(&mut self, first: &ParseError) -> Option<Option<Vec<u8>>> {
+        let is_syntax = |t: &[u8]| {
+            let starts: [&[u8]; 6] = [
+                b"syntax error",
+                b"Missing right",
+                b"Unmatched right",
+                b"Can't find string",
+                b"Bad name after",
+                b"Format not",
+            ];
+            starts.iter().any(|s| t.starts_with(s))
+        };
+        let in_text = memchr::memmem::find(&first.text, b", within ").is_some();
+        if in_text || self.features.has(Feature::Signatures) || first.fatal && !is_syntax(&first.text) {
+            return None;
+        }
+        // (the caller knows other variables)
+        let is_nested = matches!(self.scope, Scope::Caller(_));
+        let outer = self.units.iter().take(self.base).flat_map(|u| u.names.iter().map(|n| n.name.to_vec()));
+        let source = recovery::Code {
+            text: &self.src,
+            file: &self.file,
+            by_line: self.in_file,
+            strict: (!is_nested).then_some(self.first_strict),
+            variables: outer.collect(),
+            error_at: (!is_syntax(&first.text)).then_some(self.pos),
+        };
+        let (found, fatal) = recovery::messages(source, &KnownNames(self));
+        let counts = |t: &[u8]| is_syntax(t) || !is_syntax(&first.text);
+        let has_errors = found.iter().any(|m| matches!(m, tokens::Message::Error(t) if counts(t)));
+        if fatal.is_none() && !has_errors {
+            return None;
+        }
+        // warnings about the same thing, and errors that have been found already
+        let is_same = |t: &[u8]| {
+            let parts: [&[u8]; 5] = [
+                b"found where operator expected",
+                b"\t(",
+                b"Semicolon seems to be missing",
+                b"Operator or semicolon missing before",
+                b"resolved as operator",
+            ];
+            parts.iter().any(|p| memchr::memmem::find(t, p).is_some())
+        };
+        self.notes.retain(|n| !matches!(n, Note::Warning { text, .. } if is_same(text)));
+        let mut known: Vec<PStr> = Vec::new();
+        known.extend(self.notes.iter().filter_map(|n| if let Note::Error(t) = n { Some(t.clone()) } else { None }));
+        if !is_syntax(&first.text) {
+            let text = PStr::from(&first.text[..]);
+            known.push(text.clone());
+            self.notes.push(Note::Error(text));
+        }
+        for m in found {
+            match m {
+                tokens::Message::Warning(text) => self.note_warning(text),
+                tokens::Message::Error(text) => match known.iter().position(|k| k[..] == text[..]) {
+                    Some(i) => drop(known.remove(i)),
+                    None => self.notes.push(Note::Error(text.into())),
+                },
+            }
+        }
+        if let Some(fatal) = &fatal {
+            if fatal.is_last {
+                self.notes.push(Note::Error(fatal.text[..].into()));
+                return Some(None);
+            }
+        }
+        if is_nested && fatal.is_none() {
+            // variables that the caller may know
+            let errors = self.notes.len();
+            _ = self.read_on();
+            let extra = self.notes.split_off(errors);
+            self.notes.extend(extra.into_iter().filter(|n| matches!(n, Note::Unknown { .. })));
+        }
+        Some(fatal.map(|f| f.text))
     }
 
     /// Make the code of the innermost unit.
