@@ -177,12 +177,22 @@ static AUTOLOADED: &[(&str, &str, &str, &str)] = &[
 
 /// The file that has to be loaded for a subroutine, and whether it is declared before.
 fn autoloaded(name: &str) -> Option<(&'static str, bool)> {
+    // (package and name; this is needed for each call of a function)
+    type Files = FxHashMap<(&'static str, &'static str), (&'static str, bool)>;
+    static FILES: OnceLock<Files> = OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let mut files = Files::default();
+        for (file, package, declared, others) in AUTOLOADED {
+            for (names, is_declared) in [(declared, true), (others, false)] {
+                for name in names.split_ascii_whitespace() {
+                    files.entry((*package, name)).or_insert((*file, is_declared));
+                }
+            }
+        }
+        files
+    });
     let name = name.strip_prefix("Image::ExifTool::")?;
-    let (package, name) = name.rsplit_once("::").unwrap_or(("", name));
-    AUTOLOADED.iter().filter(|(_, p, ..)| *p == package).find_map(|(file, _, declared, others)| {
-        let has = |list: &str| list.split(' ').any(|n| n == name);
-        if has(declared) { Some((*file, true)) } else { has(others).then_some((*file, false)) }
-    })
+    files.get(&name.rsplit_once("::").unwrap_or(("", name))).copied()
 }
 
 /// Is this a function of XMPStruct.pl, which hasn't been loaded yet? (Everything in ExifTool that needs
@@ -464,11 +474,37 @@ impl ExifTool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn functions_are_registered_once() {
         let mut names: Vec<_> = crate::all_subs().flat_map(|l| l.iter()).map(|d| d.name).collect();
         names.sort_unstable();
         let twice: Vec<_> = names.windows(2).filter(|n| n[0] == n[1]).map(|n| n[0]).collect();
         assert_eq!(twice, [""; 0]);
+    }
+
+    #[test]
+    fn files_of_subroutines() {
+        // (true if the module declares the subroutine before the file is loaded)
+        for (name, expected) in [
+            ("Image::ExifTool::WriteInfo", Some(("Writer.pl", true))),
+            ("Image::ExifTool::CheckImage", Some(("Writer.pl", false))),
+            ("Image::ExifTool::ShiftTime", Some(("Shift.pl", false))),
+            ("Image::ExifTool::PNG::HexEncode", Some(("WritePNG.pl", true))),
+            ("Image::ExifTool::XMP::ProcessGSpherical", Some(("WriteXMP.pl", false))),
+            ("Image::ExifTool::PNG::WriteInfo", None),
+            ("Image::ExifTool::HexEncode", None),
+            ("ShiftTime", None),
+        ] {
+            assert_eq!(autoloaded(name), expected, "{name}");
+        }
+        // each name is found again in the first list that has it
+        for (file, package, declared, others) in AUTOLOADED {
+            for name in declared.split_ascii_whitespace().chain(others.split_ascii_whitespace()) {
+                let full = ["Image::ExifTool", package, name].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>();
+                assert_eq!(autoloaded(&full.join("::")).map(|f| f.0), Some(*file), "{name}");
+            }
+        }
     }
 }
