@@ -162,3 +162,21 @@ use English; "a-b" =~ /(\w)-(\w)/; $LAST_PAREN_MATCH, $LAST_MATCH_START[1], $PRE
 use English; $OS_ERROR = 2; "$OS_ERROR", $OS_ERROR + 0, $ERRNO{ENOENT} ? 1 : 0, "$ERRNO"
 ----
 use English; my @r = map { $ARG * 2 } 1..3; for (1..2) { push @r, $ARG } local $LIST_SEPARATOR = "-"; "@r"
+----
+use Math::Complex; my $u; CORE::atan2($u, 1)
+----
+use Math::Complex; my ($u, $v); CORE::atan2($u, $v)
+----
+use Math::Complex; my $u; atan2(cplx(1, 2), $u)
+----
+use Math::Trig; join ",", Math::Trig::cartesian_to_spherical(undef, 1, 2)
+----
+use List::Util qw(head tail); join ",", head(2147483648, 1, 2, 3), "x", tail(-2147483648, 1, 2, 3), "y", head(4294967297, 1, 2, 3)
+----
+use MIME::Base64; my $x = encode_base64("ab", "\xe9\xe8"); length($x), $x eq "YWI=\xe9\xe8" ? 1 : 0
+----
+use MIME::QuotedPrint; encode_qp("\x{263a}b")
+----
+use MIME::QuotedPrint; decode_qp("..\x{263a}b")
+----
+use Scalar::Util qw(dualvar); dualvar("12abc", "a b")

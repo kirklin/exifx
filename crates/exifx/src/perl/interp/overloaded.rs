@@ -472,11 +472,23 @@ impl Interp<'_> {
                 if let Some(result) = self.overloaded(f.name(), &x, &y, None)? {
                     return Ok(Some(result));
                 }
-                let (x, y) = (self.number_if_object(x)?, self.number_if_object(y)?);
-                self.func(f, &[value_of(x, a), value_of(y, b)]).map(Some)
+                // (this must not get an expression again that isn't a constant. The second value is used first.)
+                let y = self.defined_number(f, y, b, args)?;
+                let x = self.defined_number(f, x, a, args)?;
+                self.func(f, &[Expr::Const(x), Expr::Const(y)]).map(Some)
             }
             _ => Ok(None),
         }
+    }
+
+    /// The number of one of the arguments, with a warning if it isn't defined.
+    fn defined_number(&mut self, f: Func, v: Sv, e: &Expr, all: &[Expr]) -> R<Sv> {
+        let v = self.number_if_object(v)?;
+        if v.is_undef() {
+            self.check_operand(&v, e, f.desc(), &all.iter().collect::<Vec<_>>())?;
+            return Ok(Sv::Int(0));
+        }
+        Ok(v)
     }
 
     /// Call a function with the value of its argument. (The expression is needed for warnings.)
@@ -523,5 +535,27 @@ impl Interp<'_> {
             }
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::perl::eval::{compile, run, Vars};
+    use crate::ExifTool;
+
+    /// The functions are called again with the values of their arguments, but only once.
+    #[test]
+    fn functions_of_undefined_values() {
+        for (call, expected) in [
+            ("atan2($x, 1)", "0 Use of uninitialized value $x in atan2 at "),
+            ("atan2(0, $x)", "0 Use of uninitialized value $x in atan2 at "),
+            ("cos($x)", "1 Use of uninitialized value $x in cos at "),
+        ] {
+            let code = "{ package OvF; use overload '+' => sub { 5 }; } my ($w, $x) = ''; \
+                        local $SIG{__WARN__} = sub { $w .= $_[0] }; my $r = CALL; \"$r $w\"";
+            let prog = compile(code.replace("CALL", call).as_bytes()).unwrap();
+            let result = run(&mut ExifTool::new(), &prog, &mut Vars::new()).unwrap().to_text();
+            assert!(result.starts_with(expected) && result.matches("Use of").count() == 1, "{call}: {result}");
+        }
     }
 }

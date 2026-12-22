@@ -25,12 +25,12 @@ library! {
         result::value((digits - digits.div_ceil(4)) as i64)
     };
     "MIME::QuotedPrint::encode_qp" ("sv, ...") |it, a, _| {
-        let text = it.pv(&a[0])?;
+        let text = it.pv_bytes(&a[0])?;
         let eol = line_end(it, a)?;
         result::value(encode_qp(&text, &eol, a.get(2).is_some_and(Sv::truthy)))
     };
     "MIME::QuotedPrint::decode_qp" ("sv") |it, a, _| {
-        let text = it.pv(&a[0])?;
+        let text = it.pv_bytes(&a[0])?;
         result::value(decode_qp(&text))
     };
 }
@@ -44,7 +44,7 @@ fn line_end(it: &mut Interp, a: &[Sv]) -> R<PStr> {
 }
 
 /// Base64 with lines of 76 characters.
-pub fn encode_base64(data: &[u8], eol: &[u8]) -> String {
+pub fn encode_base64(data: &[u8], eol: &[u8]) -> Vec<u8> {
     const CHARS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = Vec::with_capacity(data.len() * 4 / 3 + 4);
     for line in data.chunks(57) {
@@ -56,7 +56,7 @@ pub fn encode_base64(data: &[u8], eol: &[u8]) -> String {
         }
         out.extend_from_slice(eol);
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// The value of a character of Base64.
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn base64() {
-        assert_eq!(encode_base64(b"abcd", b"\n"), "YWJjZA==\n");
+        assert_eq!(encode_base64(b"abcd", b"\n"), b"YWJjZA==\n");
         assert_eq!(decode_base64(b"YW-Jj\nZA==YQ"), b"abcd");
     }
 }

@@ -160,7 +160,11 @@ impl Form {
         result::value(match self {
             Form::Binary => PStr::from(digest),
             Form::Hex => digest.iter().map(|b| format!("{b:02x}")).collect::<String>().into(),
-            Form::Base64 => encode_base64(digest, b"").trim_end_matches('=').into(),
+            Form::Base64 => {
+                let mut text = encode_base64(digest, b"");
+                text.truncate(text.iter().take_while(|&&c| c != b'=').count());
+                text.into()
+            }
         })
     }
 }

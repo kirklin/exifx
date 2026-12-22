@@ -18,7 +18,7 @@ library! {
     });
     // (there are no such values here: the text is used)
     "Scalar::Util::dualvar" ("num, str") |it, a, _| {
-        if a[0].is_undef() {
+        if matches!(a[0], Sv::Undef | Sv::Str(_)) {
             it.nv(&a[0])?;
         }
         result::value(arg(a, 1))

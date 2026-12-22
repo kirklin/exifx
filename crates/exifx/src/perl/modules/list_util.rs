@@ -38,13 +38,14 @@ library! {
     "List::Util::maxstr" ("...") |it, a, _| extreme_text(it, a, |best, v| best < v);
 
     "List::Util::head" ("size, ...") |it, a, _| {
-        let (n, items) = (it.iv(&a[0])?, a.len() as i64 - 1);
+        // (the number has 32 bits)
+        let (n, items) = (i64::from(it.iv(&a[0])? as i32), a.len() as i64 - 1);
         let end = if n < 0 { items + n } else { n.min(items) };
         result::list(a[1..(end.max(0) + 1) as usize].to_vec())
     };
     "List::Util::tail" ("size, ...") |it, a, _| {
-        let (n, items) = (it.iv(&a[0])?, a.len() as i64 - 1);
-        let start = if n < 0 { n.saturating_neg() } else { items - n };
+        let (n, items) = (i64::from(it.iv(&a[0])? as i32), a.len() as i64 - 1);
+        let start = if n < 0 { i64::from((n as i32).wrapping_neg()) } else { items - n };
         result::list(a.split_off((start.clamp(0, items) + 1) as usize))
     };
     "List::Util::shuffle" ("...") |it, a, _| {
