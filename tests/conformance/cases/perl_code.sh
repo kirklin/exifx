@@ -250,3 +250,11 @@ code='my $l = <DATA>; chomp $l; print length($l), " ", join(",", PerlIO::get_lay
 printf 'use utf8;\n%s\n__DATA__\n\303\251\342\230\272\n' "$code" > a.config
 printf '{ use utf8; }\n%s\n__DATA__\n\303\251\342\230\272\n' "$code" > b.config
 for c in a b; do exiftool -config $c.config -ver; done
+
+### incomplete-characters
+export SNIPPETS=$TOOLS/snippets/partial.txt
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?
+
+### compiling-code-with-errors
+export SNIPPETS=$TOOLS/snippets/compile.txt
+exiftool -config $TOOLS/snippets/run.config -ver < /dev/null; echo $?

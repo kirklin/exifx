@@ -1824,9 +1824,14 @@ impl Parser<'_> {
                 self.eval_string(arg.unwrap_or(Expr::Topic))
             }
             b"local" => {
+                self.skip();
+                let is_list = self.peek() == b'(';
                 let e = self.binary(prec::SHIFT)?;
                 self.forget_slice(&e);
                 self.check_local(&e)?;
+                if !is_list {
+                    self.check_missing_parentheses("local");
+                }
                 Expr::Local(Box::new(e))
             }
             b"sub" => self.anonymous_sub()?,
@@ -1947,7 +1952,9 @@ impl Parser<'_> {
         self.skip();
         self.variable_type()?;
         if self.peek() != b'(' {
-            return self.declared_variable(how);
+            let variable = self.declared_variable(how)?;
+            self.check_missing_parentheses(&String::from_utf8_lossy(how));
+            return Ok(variable);
         }
         self.mark();
         self.pos += 1;
@@ -1983,6 +1990,32 @@ impl Parser<'_> {
                 }
                 _ => list.push(self.declared_variable(how)?),
             }
+        }
+    }
+
+    /// Warn about "my $a, $b;", which declares only the first variable. (Perl looks at the text after the comma for this, and
+    /// knows only one line of a file.)
+    fn check_missing_parentheses(&mut self, word: &str) {
+        let is_space = |c: &u8| matches!(c, b' ' | b'\t' | b'\n');
+        let is_name = |c: &u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | 0x80..);
+        let after = |text: &[u8], is_part: &dyn Fn(&u8) -> bool| text.iter().take_while(|c| is_part(c)).count();
+        let rest = self.rest();
+        let Some(mut text) = rest[after(rest, &is_space)..].strip_prefix(b",") else { return };
+        if self.reads_lines() {
+            text = text.split_inclusive(|c| *c == b'\n').next().unwrap_or_default();
+        }
+        let is_between = |c: &u8| *c == b',' || is_space(c);
+        text = &text[after(text, &is_between)..];
+        let mut has_variable = false;
+        while let [b'@' | b'%' | b'$' | b'*', name @ ..] = text
+            && name.first().is_some_and(is_name)
+        {
+            has_variable = true;
+            text = &name[after(name, &is_name)..];
+            text = &text[after(text, &is_between)..];
+        }
+        if has_variable && matches!(text.first(), Some(b';' | b'=')) {
+            self.warning(format!("Parentheses missing around \"{word}\" list"));
         }
     }
 

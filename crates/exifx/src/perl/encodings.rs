@@ -5,7 +5,7 @@
 //! Text is UTF-8 here. A conversion goes on until something can't be converted, because `Encode` has many ways to
 //! treat that (see `modules::encode`), and the caller continues after it.
 
-use super::utf8::{decode_char, is_noncharacter, is_start_of_char, push_char, MAX_UNICODE};
+use super::utf8::{char_len, decode_char, is_noncharacter, is_start_of_char, push_char, MAX_UNICODE};
 use super::zlib::{inflate, Wrap};
 use rustc_hash::FxHashMap;
 use std::sync::{LazyLock, OnceLock};
@@ -65,6 +65,8 @@ struct Table {
     several: Vec<Vec<u32>>,
     /// Length of the sequences that start with a byte, or 0 if there are none.
     lengths: Vec<u8>,
+    /// The first bytes of the characters that can be converted, in UTF-8.
+    starts: OnceLock<[bool; 256]>,
 }
 
 const TWO: u32 = 0x100;
@@ -180,7 +182,7 @@ impl Table {
             }
         }
         let seqs = chars.iter().filter(|(_, c)| **c < SEVERAL).map(|(s, c)| (*c, *s)).collect();
-        Table { chars, seqs, several: Vec::new(), lengths }
+        Table { chars, seqs, lengths, ..Table::default() }
     }
 
     fn read(e: &Encoding) -> Table {
@@ -217,6 +219,21 @@ impl Table {
             table.seqs.insert(c, r.number());
         }
         table
+    }
+
+    /// Does a character that starts with this byte exist?
+    fn is_start(&self, first: u8) -> bool {
+        let starts = self.starts.get_or_init(|| {
+            let mut starts = [false; 256];
+            let mut text = Vec::new();
+            for c in self.seqs.keys() {
+                text.clear();
+                push_char(&mut text, (*c).into());
+                starts[usize::from(text[0])] = true;
+            }
+            starts
+        });
+        starts[usize::from(first)]
     }
 }
 
@@ -262,6 +279,10 @@ impl Encoding {
         let mut at = 0;
         while at < text.len() {
             let (c, len) = decode_char(&text[at..]);
+            // (the first byte alone decides this in Perl)
+            if c.is_none() && at + char_len(text[at]) > text.len() && table.is_start(text[at]) {
+                return Stop::Partial(at);
+            }
             let seq = c.and_then(|c| u32::try_from(c).ok()).and_then(|c| table.seqs.get(&c));
             match seq.copied() {
                 Some(seq @ 0..TWO) => out.push(seq as u8),
@@ -311,6 +332,9 @@ pub fn encode_utf8(text: &[u8], out: &mut Vec<u8>) -> Stop {
     let mut at = 0;
     while at < text.len() {
         let (c, len) = decode_char(&text[at..]);
+        if c.is_none() && is_start_of_char(&text[at..], true) {
+            return Stop::Partial(at);
+        }
         if c.is_none_or(is_illegal) {
             return Stop::Bad(at, len.max(1));
         }

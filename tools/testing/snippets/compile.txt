@@ -1,0 +1,245 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# What Perl does and says when it compiles code: after an error it ignores subroutines and doesn't run BEGIN blocks,
+# words without a meaning are found at the end of a subroutine, conditions may be constants, and lists of variables need
+# parentheses.
+----
+my @r; push @r, eval 'use strict; $zz = 1; sub qq1 { 5 } 1'; push @r, $@, defined &qq1 ? 1 : 0; push @r, eval 'use strict; sub qq2 { 5 } $zz = 1; 1'; push @r, $@, defined &qq2 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; BEGIN { push @r, 7 } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; use warnings; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; my $s = sub { 5 }; $yy = 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; use POSIX; $yy = 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; package Foo; $yy = 2; no strict; $xx = 3; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; END { print "end\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; my $x = "a@b"; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; sub qa1 { my $x = Foo; 5 } $zz = 1; sub qa2 { Bar } 1'; push @r, $@, defined &qa1 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $s = sub { my $x = Foo; 5 }; BEGIN { print "in BEGIN\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = Foo; BEGIN { print "in BEGIN 2\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nuse POSIX\n(\n'floor',\n'ceil')\n;\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nBEGIN\n{\n1;\n}\n\n;\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nuse 5.010;\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nno strict;\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nsub qa5;\n1"; push @r, $@, exists &qa5 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nsub BEGIN { print qq{hi\n} }\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nformat QF1 =\n@<<\n1\n.\n1"; push @r, $@, defined *QF1{FORMAT} ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1;\nUNITCHECK { print qq{unit\n} } CHECK { print qq{check\n} } INIT { print qq{init\n} } 1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; my \$x = 1 +* 2;\nBEGIN { print qq{begin\n} }\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; \$zz = 1; \$yy = 2; BEGIN { \$xx = 3 }\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; BEGIN { \$xx = 3; print qq{begin5\n} }\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = "@{[ do { $zz } ]}"; BEGIN { print "in BEGIN 6\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = "$zz[1]"; my $y = "abc@qq.de"; use POSIX; 1'; push @r, $@; join '|', @r
+----
+my @r; my $val = 3; push @r, eval 'use strict; $val = 4; $zz = 1; { package Foo; sub qa7 { 7 } } use POSIX; 1'; push @r, $@, defined &Foo::qa7 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'use strict; $self = 4; use POSIX; sub qa8 { 8 } 1'; push @r, $@, defined &qa8 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'no strict; $zz = 1; my $x; $x = 5 = 6; use POSIX; sub qa9 { 8 } 1'; push @r, $@, defined &qa9 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; my $x = Foo; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = Foo; $zz = 1; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = Foo; sub qb1 { Bar } $zz = 1; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $x = [Foo, sub { Bar; }, Baz]; $zz = 1; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; use POSIX floor; print defined &floor ? 1 : 0, "\n"; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; use lib foo; print "@INC[0]\n"; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; BEGIN { print "a\n"; my $x = Foo; print "b\n" } BEGIN { print "c\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; END { print "a\n"; my $x = Foo; print "b\n" } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; sub qb5; $zz = 1; sub qb6; 1'; push @r, $@, exists &qb5 ? 1 : 0, exists &qb6 ? 1 : 0; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; my $s = sub { Foo }; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $s = sub { Foo }; $zz = 1; my $t = sub { Bar }; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; use constant Five => 5; use constant Bar; my $x = Five + Bar + Baz; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; local $_; eval q{$zz = 1; 1}; push @r, "inner $@"; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; $zz = 1; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; use warnings; $zz = 1; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval q{use strict; eval '$zz = 1; use POSIX; 1'; push @r, "inner $@"; 1}; push @r, $@; join '|', @r
+----
+my @r; push @r, eval "use strict; use POSIX\nqw(floor),\nfoo,\nbar\n;\n1"; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my @l = sort { Foo } 1, 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my @l = grep { Foo } 1, 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my @l = map { Foo } 1, 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my @l = map { Foo, 1 } 1, 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my @l = map { Foo; } 1, 2; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $s = do { Foo }; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $s = eval { Foo }; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; if (1) { Foo } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; { Foo } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; my $s = sub { Foo }; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; sub qc2 { Foo } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; sub qc3 { Foo; } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; sub qc4 { if ($_[0]) { Foo } } 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; Foo'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; Foo; 1'; push @r, $@; join '|', @r
+----
+my @r; push @r, eval 'use strict; foreach (Foo) { 1 } while (Foo) { last } 1'; push @r, $@; join '|', @r
+----
+if (1) { 5 } 1
+----
+if ("Foo") { 5 } 1
+----
+if (0) { 5 } 1
+----
+unless (0) { 5 } 1
+----
+unless (1) { 5 } 1
+----
+if (1) { 5 } else { 6 } 1
+----
+if (0) { 5 } else { 6 } 1
+----
+if (0) { 5 } elsif (1) { 6 } else { 7 } 1
+----
+my $x; if ($x) { 5 } else { 6 } 1
+----
+5 if 1; 1
+----
+5 if 0; 1
+----
+5 unless 0; 1
+----
+1 && 5; 1
+----
+0 || 5; 1
+----
+while (0) { 5 } 1
+----
+for (1) { 5 } 1
+----
+{ 5 } 1
+----
+do { 5 }; 1
+----
+my $x = 1; $x ? 5 : 6; 1
+----
+1 ? 5 : 6; 1
+----
+"a" . "b"; 1
+----
+2 + 3; 1
+----
+if (1) { 2 + 3 } 1
+----
+if (1) { my $x = 1; $x + 1; 7; 8 } 1
+----
+if (1) { { 5 } } 1
+----
+if (2 > 1) { "abc" } 1
+----
+eval 'use strict; $zz = 5; 5; 7; $_ + 5; 1' // $@
+----
+eval 'use strict; 5; 7; $_ + 5; $zz = 5; 1' // $@
+----
+eval 'use strict; sub qd1 { 5; $_ + 6; 7 } $zz = 5; 1' // $@
+----
+eval 'use strict; $zz = 5; sub qd2 { 5; $_ + 6; 7 } 1' // $@
+----
+eval 'use strict; my $x = Foo; 5; $_ + 6; 1' // $@
+----
+eval 'use strict; 5; $_ + 6; my $x = Foo; 1' // $@
+----
+eval 'use strict; { 5; $zz = 6; 7; } 1' // $@
+----
+eval 'use strict; { 5; { $zz = 6; } 7; } 8; 1' // $@
+----
+my $x = 1; 1 && $x + 5; 0 && $x + 6; 0 || $x + 7; 1 || $x + 8; 1
+----
+my $x = 1; $x && 5; $x || 6; $x // 7; undef // 8; 5 // 9; 5 && 6 && 7; $x && 1 && 8; 1
+----
+my $x = 1; 1 ? $x + 1 : $x + 2; 0 ? $x + 3 : $x + 4; !1 ? $x + 5 : $x + 6; 1
+----
+if (!1) { 5 } unless (!0) { 6 } if (not 1) { 7 } if (1 - 1) { 8 } if ('') { 9 } if (undef) { 10 } if (1 && 0) { 11 } if (1 || 0) { 12 } 1
+----
+use constant DEBUG => 0; use constant YES => 1; if (DEBUG) { 5 } if (YES) { 6 } 7 if DEBUG; 8 if YES; DEBUG && 9; 1
+----
+my $n = 3; open my $h, '<', '/etc/hosts'; read $h, my $b, $n; length $b
+----
+my $n = 3; my $o = 0; open my $h, '<', '/etc/hosts'; read $h, my $b, $n, $o; length $b
+----
+my $x, $y = (1, 2); 1
+----
+our $x1, $y1 = (1, 2); 1
+----
+local $x1, $y1 = (1, 2); 1
+----
+my $x, my $y = (1, 2); 1
+----
+my @a, %b; 1
+----
+my $x, $y{a} = 5; 1
+----
+my $x, @y; 1
+----
+my $x , $y; 1
+----
+my ($x), $y; 1
+----
+f(my $x, $y); sub f { 1 }
+----
+use feature 'state'; state $x, $y = 5; 1
+----
+my $x, $y, $z = 5; 1
+----
+my $x, $y + 5; 1
+----
+my $x,
+ $y; 1
+----
+no warnings 'parenthesis'; my $x, $y; 1
+----
+local $_, $x; 1
+----
+local $h{a}, $x; 1
+----
+local @h{'a', 'b'}, $x; 1
+----
+for my $x (1) { my $a = $x, $b; } 1

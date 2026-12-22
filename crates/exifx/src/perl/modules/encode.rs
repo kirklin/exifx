@@ -12,10 +12,10 @@ use crate::perl::{objects, symtab, ArrayRef, CodeRef, PStr, Sv};
 use std::rc::Rc;
 
 // What to do with something that can't be converted (`Encode::FB_CROAK` and so on).
-const DIE_ON_ERR: i64 = 1;
+pub const DIE_ON_ERR: i64 = 1;
 const WARN_ON_ERR: i64 = 2;
 const RETURN_ON_ERR: i64 = 4;
-const LEAVE_SRC: i64 = 8;
+pub const LEAVE_SRC: i64 = 8;
 const ONLY_PRAGMA_WARNINGS: i64 = 0x10;
 const PERLQQ: i64 = 0x100;
 const HTMLCREF: i64 = 0x200;
@@ -211,7 +211,7 @@ fn set_flag(a: &mut [Sv], on: bool) -> R<Out> {
 
 /// What the caller wants to happen with something that can't be converted.
 pub struct Check {
-    flags: i64,
+    pub flags: i64,
     /// A function that returns what is used instead.
     code: Option<CodeRef>,
 }
@@ -219,7 +219,8 @@ pub struct Check {
 /// Something that can't be converted.
 enum Mistake<'a> {
     Bytes(&'a [u8]),
-    Char(u64),
+    /// A character, and how many bytes it has. This is only one if it isn't complete.
+    Char(u64, usize),
 }
 
 impl Check {
@@ -262,7 +263,7 @@ impl Check {
         if has(DIE_ON_ERR | WARN_ON_ERR) {
             self.report(it, match mistake {
                 Mistake::Bytes(b) => format!("{name} \"{}\" does not map to Unicode", escaped(b)),
-                Mistake::Char(c) => format!("\"\\x{{{c:04x}}}\" does not map to {name}"),
+                Mistake::Char(c, _) => format!("\"\\x{{{c:04x}}}\" does not map to {name}"),
             })?;
         }
         if has(RETURN_ON_ERR) {
@@ -271,7 +272,7 @@ impl Check {
         if let Some(code) = &self.code {
             let args = match mistake {
                 Mistake::Bytes(b) => b.iter().map(|b| (*b).into()).collect(),
-                Mistake::Char(c) => vec![Sv::uint(*c)],
+                Mistake::Char(c, _) => vec![Sv::uint(*c)],
             };
             let new = it.call_sub(code, args, Want::Scalar)?.into_scalar();
             return it.pv(&new).map(|s| Some(Some(s)));
@@ -283,10 +284,11 @@ impl Check {
             Mistake::Bytes(b) if !is_utf8 || has(PERLQQ) => escaped(b).into(),
             Mistake::Bytes(b) if has(HTMLCREF) => each(b, |b| format!("&#{b};")),
             Mistake::Bytes(b) => each(b, |b| format!("&#x{b:X};")),
-            Mistake::Char(c) if has(PERLQQ) && is_utf8 => format!("\\x{{{c:04X}}}").into(),
-            Mistake::Char(c) if has(PERLQQ) => format!("\\x{{{c:04x}}}").into(),
-            Mistake::Char(c) if has(HTMLCREF) => format!("&#{c};").into(),
-            Mistake::Char(c) => format!("&#x{c:x};").into(),
+            Mistake::Char(c, 1) if has(PERLQQ) && is_utf8 => format!("\\x{c:04X}").into(),
+            Mistake::Char(c, _) if has(PERLQQ) && is_utf8 => format!("\\x{{{c:04X}}}").into(),
+            Mistake::Char(c, _) if has(PERLQQ) => format!("\\x{{{c:04x}}}").into(),
+            Mistake::Char(c, _) if has(HTMLCREF) => format!("&#{c};").into(),
+            Mistake::Char(c, _) => format!("&#x{c:x};").into(),
         })))
     }
 }
@@ -346,11 +348,12 @@ fn encode_with(it: &mut Interp, a: &mut [Sv], name: &str, default: &[u8], step: 
     let rest = loop {
         let (bad, len) = match step(&source[at..], &mut out) {
             Stop::End => break source.len(),
-            Stop::Partial(n) => break at + n,
+            Stop::Partial(n) if !is_utf8(name) || check.has(STOP_AT_PARTIAL) => break at + n,
+            Stop::Partial(n) => (at + n, source.len() - at - n),
             Stop::Bad(n, len) => (at + n, len),
         };
         let c = decode_char(&source[bad..]).0.unwrap_or(REPLACEMENT);
-        match check.treat(it, &Mistake::Char(c), name)? {
+        match check.treat(it, &Mistake::Char(c, len), name)? {
             None => break bad,
             Some(None) => out.extend_from_slice(default),
             Some(Some(new)) => push_bytes(it, &mut out, &new)?,

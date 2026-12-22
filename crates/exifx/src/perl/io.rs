@@ -364,6 +364,9 @@ impl FileHandle {
     /// `close`
     pub fn close(&self) -> bool {
         let is_closed = self.close_file(true);
+        if self.has_file() {
+            return false;
+        }
         self.line.set(0);
         self.kind.set(Kind::Closed);
         is_closed
@@ -372,10 +375,15 @@ impl FileHandle {
     /// Close the file of a handle that doesn't exist any more.
     pub fn close_rest(&self) {
         self.close_file(false);
+        // (a part of a character is lost)
+        self.streams().for_each(|s| s.layers.borrow().forget());
     }
 
     /// Close the file. `$?` is only changed if this `is_explicit`.
     fn close_file(&self, is_explicit: bool) -> bool {
+        if self.streams().any(|s| s.is_left_incomplete()) {
+            return false;
+        }
         let output = self.output.take();
         let Some(stream) = self.stream.take() else {
             if is_explicit {

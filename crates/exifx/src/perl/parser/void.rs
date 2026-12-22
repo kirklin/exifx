@@ -13,8 +13,15 @@ impl Parser<'_> {
         match &s.op {
             StmtOp::Expr(e) => self.unused(e, s.line.number),
             StmtOp::If(i) => {
-                for (_, _, b) in &i.arms {
-                    self.check_last(b);
+                for (_, test, b) in &i.arms {
+                    // (Perl leaves out the blocks that a constant excludes)
+                    let is_used = known_value(&test.expr).map(|v| v.truthy() != test.negate);
+                    if is_used != Some(false) {
+                        self.check_last(b);
+                    }
+                    if is_used == Some(true) {
+                        return;
+                    }
                 }
                 if let Some(b) = &i.other {
                     self.check_last(b);
@@ -91,16 +98,32 @@ impl Parser<'_> {
             Expr::Const(Sv::Int(0 | 1)) => return,
             Expr::Const(v) => format!("a constant ({})", v.to_text()),
             Expr::List(l) => return l.iter().for_each(|x| self.unused(x, line)),
-            Expr::Logic(_, l) => {
+            Expr::Logic(op, l) => {
+                let mut l = &l[..];
+                while let [first, others @ ..] = l
+                    && !others.is_empty()
+                    && let Some(v) = known_value(first)
+                {
+                    // (Perl leaves out the operator, and accepts that the rest is a constant)
+                    let is_constant = matches!(others, [e] if known_value(e).is_some());
+                    if is_decided(*op, &v) || is_constant {
+                        return;
+                    }
+                    l = others;
+                }
                 if let Some(x) = l.last() {
                     self.unused(x, line);
                 }
                 return;
             }
-            Expr::Cond(b) => {
-                self.unused(&b.1, line);
-                return self.unused(&b.2, line);
-            }
+            Expr::Cond(b) => match known_value(&b.0).map(|v| v.truthy()) {
+                Some(true) => return self.unused(&b.1, line),
+                Some(false) => return self.unused(&b.2, line),
+                None => {
+                    self.unused(&b.1, line);
+                    return self.unused(&b.2, line);
+                }
+            },
             Expr::Do(b) | Expr::Eval(b) => return self.check_last(b),
             Expr::Call(c) => match c.constant() {
                 Some(v) => return self.unused(&Expr::Const(v), line),
@@ -112,6 +135,36 @@ impl Parser<'_> {
             },
         };
         self.note_warning(format!("Useless use of {what} in void context at {} line {line}.\n", self.file));
+    }
+}
+
+/// The value of an expression that Perl replaces by a constant.
+fn known_value(e: &Expr) -> Option<Sv> {
+    match e {
+        Expr::Const(v) => Some(v.clone()),
+        Expr::Call(c) => c.constant(),
+        Expr::Unary(UnOp::Not, e) => Some(Sv::bool(!known_value(e)?.truthy())),
+        Expr::Logic(op, l) => {
+            let mut last = None;
+            for e in l {
+                let v = known_value(e)?;
+                if is_decided(*op, &v) {
+                    return Some(v);
+                }
+                last = Some(v);
+            }
+            last
+        }
+        _ => None,
+    }
+}
+
+/// Is this the result of an operator, without looking at the other operand?
+fn is_decided(op: Logic, v: &Sv) -> bool {
+    match op {
+        Logic::And => !v.truthy(),
+        Logic::Or => v.truthy(),
+        Logic::Defined => v.is_defined(),
     }
 }
 

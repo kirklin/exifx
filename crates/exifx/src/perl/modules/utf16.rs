@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `Encode::Unicode`: UTF-16, UCS-2 and UTF-32. These are the functions that Perl has in C.
 
-use super::encode::{bytes_of, Check, REPLACEMENT, STOP_AT_PARTIAL};
+use super::encode::{bytes_of, Check, DIE_ON_ERR, LEAVE_SRC, REPLACEMENT, STOP_AT_PARTIAL};
 use crate::perl::interp::{result, Interp, Out, R};
-use crate::perl::utf8::{is_noncharacter, push_char, MAX_UNICODE};
+use crate::perl::utf8::{char_len, decode_char, is_noncharacter, malformed_messages, push_char, MAX_UNICODE};
 use crate::perl::{PStr, Sv};
 
 library! {
@@ -170,8 +170,15 @@ fn encode(it: &mut Interp, a: &mut [Sv]) -> R<Out> {
         form.write(&mut out, 0xfeff);
         form.keep_order(&a[0]);
     }
-    for c in source.chars() {
-        let message = mistake(c);
+    let mut at = 0;
+    while at < source.len() && at + char_len(source[at]) <= source.len() {
+        let (c, len) = decode_char(&source[at..]);
+        let message = match c {
+            Some(c) => mistake(c),
+            None => malformed_messages(&source[at..]).into_iter().next(),
+        };
+        at += len;
+        let c = c.unwrap_or(REPLACEMENT);
         let mut n = u32::try_from(c).unwrap_or(0);
         if let Some(message) = message {
             check.report(it, message)?;
@@ -190,8 +197,12 @@ fn encode(it: &mut Interp, a: &mut [Sv]) -> R<Out> {
             n => form.write(&mut out, n),
         }
     }
+    if at < source.len() && check.has(DIE_ON_ERR | LEAVE_SRC) {
+        let message = format!("{}:partial character is not allowed when CHECK = 0x{}", form.name, check.flags);
+        return Err(it.error(message));
+    }
     if check.changes_source() {
-        a[1] = PStr::EMPTY.with_utf8(true).into();
+        a[1] = source.slice(at..).into();
     }
     result::value(PStr::from(out))
 }

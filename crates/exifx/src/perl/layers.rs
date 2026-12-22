@@ -13,7 +13,7 @@ use super::stream::{move_part, LineEnd, Source, Stream};
 use super::symtab::is_windows;
 use super::utf8::char_len;
 use super::{PStr, Sv};
-use crate::engine::files::{EINVAL, ENOENT};
+use crate::engine::files::{EBADF, EINVAL, ENOENT};
 use crate::engine::out::with_crlf;
 use crate::pcat;
 use std::cell::{Cell, RefCell};
@@ -169,6 +169,11 @@ impl Layer {
     fn size(&self) -> usize {
         SIZES[usize::from(self.encoding.is_none())]
     }
+
+    /// Is there something to be written that hasn't been converted? After a flush, this can only be a part of a character.
+    fn is_incomplete(&self) -> bool {
+        self.text.try_borrow().is_ok_and(|t| t.is_writing && !t.data.is_empty())
+    }
 }
 
 /// All layers of a stream, the lowest one first.
@@ -209,14 +214,19 @@ impl Layers {
         Layers { list: self.list.iter().map(copy).collect(), bytes: self.bytes, filled: Cell::default() }
     }
 
+    /// Perl says yes as well if there is no layer at all.
     pub fn is_text(&self) -> bool {
-        self.list.last().is_some_and(|l| l.is_text.get())
+        self.list.last().is_none_or(|l| l.is_text.get())
     }
 
     /// Is there something that hasn't been converted yet?
     pub fn is_incomplete(&self) -> bool {
-        let is_incomplete = |l: &Rc<Layer>| l.text.try_borrow().is_ok_and(|t| t.is_writing && !t.data.is_empty());
-        self.list[self.bytes..].iter().any(is_incomplete)
+        self.list[self.bytes..].iter().any(|l| l.is_incomplete())
+    }
+
+    /// Forget what is in the buffers.
+    pub fn forget(&self) {
+        self.list.iter().for_each(|l| _ = l.text.take());
     }
 
     /// Something has been read from the layers for bytes, or this is the end of the file.
@@ -310,17 +320,23 @@ impl Stream {
             self.layers.replace(Layers::new(&[specs[i].name]));
         }
         let is_done = specs[start.map_or(0, |i| i + 1)..].iter().all(|spec| self.add_layer(spec));
-        // the layers that this stream deals with itself
+        // the layers that this stream deals with itself (some use the file directly, whatever is below them)
         let mut layers = self.layers.borrow_mut();
-        layers.bytes = layers.list.iter().position(|l| l.encoding.is_some()).unwrap_or(layers.list.len());
-        let crlf = layers.list[..layers.bytes].iter().any(|l| l.crlf.get());
-        let is_empty = layers.list.is_empty();
+        let can_write = self.state.borrow().access().write;
+        let list = &layers.list;
+        let first = list.iter().rposition(|l| l.name == "unix" || l.name == "mmap" && !can_write).unwrap_or(0);
+        let is_other = |i: &usize| list[*i].encoding.is_some() || *i > first && list[i - 1].crlf.get();
+        let end = (first..list.len()).find(is_other).unwrap_or(list.len());
+        let crlf = list[first..end].iter().any(|l| l.crlf.get());
+        let is_empty = list.is_empty();
+        layers.bytes = end;
         drop(layers);
         if !specs.is_empty() {
             self.set_bytes_crlf(crlf);
         }
         if is_empty {
             self.release();
+            set_errno(EBADF);
         }
         is_done
     }
@@ -353,6 +369,7 @@ impl Stream {
             }
             // (nobody uses these with a name)
             "scalar" | "via" => return true,
+            "unix" | "mmap" => _ = self.flush(),
             "encoding" => {
                 let Some(encoding) = interp::find_encoding(spec.argument.as_ref().unwrap_or(&PStr::EMPTY)) else { return false };
                 new.encoding = Some(Rc::new(encoding));
@@ -365,7 +382,7 @@ impl Stream {
                 let is_text = below.is_some_and(|l| l.is_text.get());
                 if is_same {
                     top.crlf.set(true);
-                    top.is_text.set(is_text);
+                    top.is_text.set(is_text || top.is_text.get());
                     return true;
                 }
                 new.is_text.set(is_text);
@@ -600,6 +617,10 @@ impl Stream {
         if top.encoding.is_some() {
             // (only this shows how many bytes the characters have)
             self.flush_layer(top, below);
+            if top.is_incomplete() {
+                interp::die_for_file("Cannot tell at partial character");
+                return -1;
+            }
             return self.tell_in(below);
         }
         let text = top.text.borrow();

@@ -46,6 +46,25 @@ of one must keep the flag: use `pcat!`, `Joined`, `slice` and `chars()` instead 
 expressions exist for both kinds of text (`Text` in `perl/regex`), so that bytes don't
 become slower.
 
+## Files in Perl code
+
+Configuration files can open files and start programs, and what they do must have the same result as in Perl: which
+bytes are in a file, when another program can see them, which warnings come when, and what `$!` is afterwards. So
+the interpreter doesn't use the buffers of Rust. From the bottom to the top:
+
+| Module | Contents |
+|---|---|
+| `perl/descriptor.rs` | files of the system with their numbers. 0 to 2 can be replaced, and programs that are started inherit them |
+| `perl/buffer.rs` | a buffer of 8192 bytes that is filled and written at the same times as Perl's |
+| `perl/stream.rs` | a stream of bytes: such a buffer, the value of a variable, or a file that ExifTool writes. It also converts the ends of lines (`:crlf`) |
+| `perl/layers.rs` | the layers above it: encodings with their own buffers of 1024 bytes, and everything on top of them |
+| `perl/io.rs` | file handles, which can share streams, and `open` for all its forms (`perl/open.rs`) |
+| `perl/programs.rs` | programs that are started, with a shell only if Perl uses one |
+| `perl/interp/handles.rs`, `layers.rs` | the functions of the language, and calls of the module Encode |
+
+ExifTool's own code reads and writes with `RandomAccess` and `OutFile` (`engine`), which are faster. A handle for one
+of them can be used in Perl code, too.
+
 ## Tables and tags
 
 `Table` is a handle to a tag table, and `TagRef` a reference to a tag definition. They

@@ -45,7 +45,7 @@ pub(super) use builtins::random;
 pub(super) use messages::{
     error_text, remember_numeric, replace_warning_handler, shown_text, signal_handler, was_used_as_number,
 };
-pub(super) use layers::{convert, find_encoding};
+pub(super) use layers::{convert, die_for_file, find_encoding};
 pub(super) use native::result;
 pub use native::NativeFn;
 pub(super) use vars::Place;

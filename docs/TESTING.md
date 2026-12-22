@@ -434,9 +434,15 @@ exifx does what ExifTool does with all optional Perl modules installed. These di
   Latin-1, with question marks in JSON, or in UTF-8 with the message "Wide character in print". What it writes to
   files is right. exifx always gives UTF-8, or the character set of `-charset`.
 - **Characters that don't fit into bytes.** If Perl code of a configuration file returns text with such characters,
-  exifx prints it like ExifTool, but without the message "Wide character in print at .../exiftool line ...". For
-  files with a layer such as `:encoding(iso-8859-1)`, the warnings about characters that don't exist in the encoding
-  come when the text is printed. In Perl they come when its buffer is written to the file.
+  exifx prints it like ExifTool, but without the message "Wide character in print at .../exiftool line ...".
+- **Text that isn't valid UTF-8.** Perl code can mark any bytes as UTF-8 text (`Encode::_utf8_on`, or a file with the
+  layer `:utf8`). For the most common functions the results are the same if these bytes are invalid, but not for
+  `reverse`, `index`, `chop`, `tr`, `sprintf("%vd")` and regular expressions.
+- **Layers of files that don't make sense.** Files of Perl code have the same layers as in Perl, with the same buffers.
+  These combinations are different: `:unix` above an encoding (Perl writes the older text last), two encodings above each
+  other for text that is invalid, and no layer at all (`:pop:pop`). `:via(...)` is ignored. Perl dies with "Close with
+  partial character" if a text of more than 1024 bytes is written with the encodings UTF-7 or MIME-Header, exifx
+  only warns. After `ungetc`, Perl can't write to a file that is open for both; exifx can.
 - **Windows.** The Perl of the official `exiftool.exe` uses an old library of C. It gives an empty text for dates with
   the codes `%C`, `%D`, `%e`, `%F`, `%G`, `%g`, `%h`, `%n`, `%R`, `%r`, `%T`, `%t`, `%u` and `%V` (such as `-d %F`), and
   the name of the time zone for `%z`. It sometimes rounds the last digit of a number in another way. ExifTool also

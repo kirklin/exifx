@@ -8,6 +8,7 @@ use crate::engine::ExifTool;
 use crate::pcat;
 use crate::perl::io::{self, FileHandle};
 use crate::perl::layers::{self, Encoding, Spec};
+use crate::perl::modules::encode::{LEAVE_SRC, STOP_AT_PARTIAL};
 use crate::perl::pstr::Joined;
 use crate::perl::symtab::{self, Glob};
 use crate::perl::utf8::{is_noncharacter, MAX_UNICODE};
@@ -40,6 +41,11 @@ pub fn find_encoding(name: &PStr) -> Option<Encoding> {
 /// decoding. It is missing after an error.
 pub fn convert(encoding: &Encoding, method: &str, data: &mut Vec<u8>) -> Option<Vec<u8>> {
     run(|it| it.convert(encoding, method, data))
+}
+
+/// Die in the statement that is using a file.
+pub fn die_for_file(message: &str) {
+    let _: Option<()> = run(|it| Err(it.die(message)));
 }
 
 /// Run Perl code for the file that is being used.
@@ -104,7 +110,6 @@ impl Interp<'_> {
     }
 
     fn find_encoding(&mut self, name: &PStr) -> R<Option<Encoding>> {
-        self.require(&"Encode.pm".into())?;
         self.require(&"PerlIO/encoding.pm".into())?;
         let find = symtab::glob(b"Encode::find_encoding").code();
         let object = self.call_code(&find, vec![name.clone().into()], Want::Scalar)?.into_scalar();
@@ -117,7 +122,12 @@ impl Interp<'_> {
         let name = self.tied_scalar(&object, "name", Vec::new())?.to_pstr();
         let needs_lines = self.tied_scalar(&object, "needs_lines", Vec::new())?.truthy();
         let check = symtab::glob(b"PerlIO::encoding::fallback").get();
-        Ok(Some(Encoding { object, name, check, needs_lines }))
+        if check.is_ref() {
+            return Err(self.die("PerlIO::encoding::fallback must be an integer"));
+        }
+        // (a layer continues with what hasn't been converted)
+        let check = self.iv(&check)? & !LEAVE_SRC | STOP_AT_PARTIAL;
+        Ok(Some(Encoding { object, name, check: check.into(), needs_lines }))
     }
 
     fn convert(&mut self, encoding: &Encoding, method: &str, data: &mut Vec<u8>) -> R<Vec<u8>> {

@@ -718,7 +718,7 @@ impl Parser<'_> {
     }
 
     /// Does Perl read the source line by line? (It has all of an evaluated string from the start.)
-    fn reads_lines(&self) -> bool {
+    pub(super) fn reads_lines(&self) -> bool {
         self.in_file && !self.in_string
     }
 

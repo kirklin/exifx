@@ -68,6 +68,10 @@ impl Parser<'_> {
                 break;
             }
         }
+        if self.has_errors() {
+            self.units.pop();
+            return Ok(());
+        }
         let slots = 0..self.unit().slots;
         let g = symtab::glob(&self.qualify(name));
         let body = self.finish_unit(Block { stmts, labels: None, slots }, g.name.clone(), None);

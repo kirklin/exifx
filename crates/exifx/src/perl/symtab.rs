@@ -521,6 +521,7 @@ impl Glob {
     /// Is there anything with this name?
     pub fn is_known(&self) -> bool {
         self.declared.get() != 0
+            || self.mentioned.get() != 0
             || self.scalar.borrow().is_some()
             || self.array.borrow().is_some()
             || self.hash.borrow().is_some()

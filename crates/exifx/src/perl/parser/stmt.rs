@@ -451,7 +451,11 @@ impl Parser<'_> {
             }
             b"BEGIN" | b"UNITCHECK" | b"CHECK" | b"INIT" | b"END" if self.next_char(self.pos + word.len()) == b'{' => {
                 self.pos += word.len();
+                let words = self.barewords.len();
                 let sub = self.sub_code(PStr::from(word))?;
+                if !self.is_sub_right(words, word == b"BEGIN")? || !self.report_barewords(words) {
+                    return Ok(Some(StmtOp::Nop));
+                }
                 match word {
                     b"END" => eval::add_end_block(sub),
                     // (these run after the script has been compiled, and before it starts)
@@ -531,7 +535,7 @@ impl Parser<'_> {
         self.skip();
         if self.peek() == b';' {
             self.pos += 1;
-            if g.own_code().is_none() && matches!(g.code(), CodeRef::Missing(_)) {
+            if !self.has_errors() && g.own_code().is_none() && matches!(g.code(), CodeRef::Missing(_)) {
                 g.set_code(Some(CodeRef::Perl(PerlSub::forward(&g.name, proto))));
             }
             return Ok(());
@@ -541,10 +545,17 @@ impl Parser<'_> {
         self.pos = start;
         let is_defined = g.is_sub_defined();
         let old = g.code();
+        let words = self.barewords.len();
         let code = self.sub_code(g.name.clone())?;
+        if !self.is_sub_right(words, name == b"BEGIN")? {
+            return Ok(());
+        }
         if name == b"END" || name == b"BEGIN" {
             // (these are blocks also after the word "sub")
             g.set_code(None);
+            if !self.report_barewords(words) {
+                return Ok(());
+            }
             if name == b"END" {
                 eval::add_end_block(code);
             } else {
@@ -564,7 +575,22 @@ impl Parser<'_> {
             self.note_if(self.warnings.fixed_for_text(kind), text);
         }
         g.set_code(Some(sub));
+        self.report_barewords(words);
         Ok(())
+    }
+
+    /// May a subroutine be used that has just been read? It is ignored if there are errors, and Perl gives up if it is a
+    /// `BEGIN` block. `words` is the number of words without a meaning before it.
+    fn is_sub_right(&mut self, words: usize, is_begin: bool) -> Result<bool> {
+        if !self.has_errors() {
+            return Ok(true);
+        }
+        self.barewords.truncate(words);
+        if is_begin {
+            let msg = "BEGIN not safe after errors--compilation aborted";
+            return Err(super::ParseError::last(format!("{msg} at {} line {}.\n", self.file, self.line())));
+        }
+        Ok(false)
     }
 
     /// `($$;$)`
@@ -589,7 +615,11 @@ impl Parser<'_> {
     /// The block of an anonymous subroutine.
     pub(super) fn sub_body(&mut self, proto: Option<PStr>) -> Result<Expr> {
         let attributes = self.sub_attributes()?;
+        let words = self.barewords.len();
         let mut body = self.signature_and_block("__ANON__".into(), attributes.proto.or(proto))?;
+        if self.is_sub_right(words, false)? {
+            self.report_barewords(words);
+        }
         body.lvalue = attributes.lvalue;
         let e = Expr::AnonSub(Rc::new(body));
         if !attributes.others.is_empty() {
@@ -684,10 +714,12 @@ impl Parser<'_> {
     /// `use` and `no`: the position is after the word.
     fn use_statement(&mut self, no: bool) -> Result<StmtOp> {
         self.skip();
+        let words = self.barewords.len();
         // a version of Perl
         if self.peek().is_ascii_digit() || self.peek() == b'v' && self.peek_at(1).is_ascii_digit() {
             let required = self.module_version()?.unwrap_or_default();
             self.end_of_statement()?;
+            self.is_sub_right(words, true)?;
             let strict = check_perl(&required, no).map_err(|msg| {
                 self.failed_import(format!("{msg} at {} line {}.\n", self.file, self.line()).as_bytes())
             })?;
@@ -710,6 +742,11 @@ impl Parser<'_> {
             modules::load(name);
             let list = if self.at_term() { Some(self.early_list()?) } else { None };
             self.end_of_statement()?;
+            self.is_sub_right(words, true)?;
+            self.place_barewords(self.line());
+            if !self.report_barewords(words) {
+                return Ok(StmtOp::Nop);
+            }
             if list.as_ref().is_some_and(Vec::is_empty) {
                 // (`use bytes ()` loads only the module)
                 return Ok(StmtOp::Nop);
@@ -733,8 +770,15 @@ impl Parser<'_> {
     /// `BEGIN { require Module; Module->VERSION(VERSION); Module->import(LIST) }`.
     fn import(&mut self, module: String, required: Option<Sv>, no: bool) -> Result<()> {
         self.units.push(Unit { blocks: vec![0], ..Unit::default() });
+        let words = self.barewords.len();
         let list = if self.at_term() { Some(self.full_expr()?) } else { None };
         self.end_of_statement()?;
+        self.is_sub_right(words, true)?;
+        self.place_barewords(self.line());
+        if !self.report_barewords(words) {
+            self.units.pop();
+            return Ok(());
+        }
         let file = module.replace("::", "/") + ".pm";
         let call = |name: &str, args: Vec<Expr>| {
             let (object, name) = (Expr::Const(Sv::str(&module)), MethodName::Named(name.into()));

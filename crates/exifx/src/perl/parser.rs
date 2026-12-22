@@ -89,15 +89,21 @@ struct ParseError {
     text: Vec<u8>,
     /// Perl gives up at once, and forgets the errors that it has found before.
     fatal: bool,
+    /// Perl gives up at once, and this is the last error.
+    is_last: bool,
 }
 
 impl ParseError {
     fn new(text: impl Into<Vec<u8>>) -> Box<ParseError> {
-        Box::new(ParseError { text: text.into(), fatal: false })
+        Box::new(ParseError { text: text.into(), fatal: false, is_last: false })
     }
 
     fn fatal(text: impl Into<Vec<u8>>) -> Box<ParseError> {
-        Box::new(ParseError { text: text.into(), fatal: true })
+        Box::new(ParseError { text: text.into(), fatal: true, is_last: false })
+    }
+
+    fn last(text: impl Into<Vec<u8>>) -> Box<ParseError> {
+        Box::new(ParseError { text: text.into(), fatal: false, is_last: true })
     }
 }
 
@@ -397,13 +403,7 @@ impl Parser<'_> {
                     Want::List => {}
                 }
                 block = b;
-                for (name, line) in std::mem::take(&mut self.barewords) {
-                    let msg = format!(
-                        "Bareword \"{name}\" not allowed while \"strict subs\" in use at {} line {line}.\n",
-                        self.file
-                    );
-                    self.notes.push(Note::Error(msg.into()));
-                }
+                self.report_barewords(0);
                 if errors(&self.notes).is_none() {
                     while let Some(sub) = self.unit_checks.pop() {
                         if let Err(e) = self.run_now(&sub) {
@@ -412,6 +412,7 @@ impl Parser<'_> {
                     }
                 }
             }
+            Err(e) if e.is_last => self.notes.push(Note::Error(e.text.into())),
             Err(e) => {
                 let fatal = match self.find_errors(&e) {
                     Some(fatal) => fatal,
@@ -435,6 +436,32 @@ impl Parser<'_> {
             _ => Vec::new(),
         };
         Parsed { body: Rc::new(body), free, evals: self.evals, notes: std::mem::take(&mut self.notes) }
+    }
+
+    /// Have errors been found? (It isn't known yet whether the caller of an expression provides its variables.)
+    fn has_errors(&self) -> bool {
+        self.notes.iter().any(|n| match (n, &self.scope) {
+            (Note::Error(_), _) => true,
+            (Note::Unknown { var, .. }, Scope::Caller(free)) => {
+                free.get(*var).is_some_and(|f| !super::eval::is_caller_variable(&f.name))
+            }
+            _ => false,
+        })
+    }
+
+    /// Words without a meaning are errors under `use strict`. Perl finds them when a subroutine is complete. `first` is the
+    /// number of words before it. Returns true if there are none.
+    fn report_barewords(&mut self, first: usize) -> bool {
+        let words = self.barewords.split_off(first.min(self.barewords.len()));
+        let is_right = words.is_empty();
+        for (name, line) in words {
+            let msg = format!(
+                "Bareword \"{name}\" not allowed while \"strict subs\" in use at {} line {line}.\n",
+                self.file
+            );
+            self.notes.push(Note::Error(msg.into()));
+        }
+        is_right
     }
 
     /// Read the source again to find all errors that Perl finds. The result is the text of the last one if that is

@@ -43,7 +43,7 @@ macro_rules! library {
 mod base64;
 mod constants;
 mod digest;
-mod encode;
+pub(super) mod encode;
 mod hires;
 mod io_functions;
 mod langinfo;

@@ -7,7 +7,7 @@ use super::descriptor::{Descriptor, LAST_STANDARD};
 use super::io::{set_errno, set_error};
 use super::layers::Layers;
 use super::programs::Process;
-use super::{symtab, PStr, ScalarRef, Sv};
+use super::{interp, symtab, PStr, ScalarRef, Sv};
 use crate::engine::files::{errno, error_from, EBADF, EINVAL};
 use crate::engine::out::{with_crlf, OutFile};
 use std::cell::RefCell;
@@ -685,6 +685,21 @@ impl Stream {
     /// Will the file be closed together with this stream?
     pub fn is_only_user(&self) -> bool {
         matches!(&self.state.borrow().source, Bytes::File(buffer) if Rc::strong_count(buffer.file()) == 1)
+    }
+
+    /// An encoding can't write the rest if this isn't a complete character. Perl closes the file, but dies before it has done
+    /// the same with the handle. So this happens again whenever the handle is closed. Returns true if this is the case.
+    pub fn is_left_incomplete(&self) -> bool {
+        if !self.layers.borrow().is_incomplete() {
+            return false;
+        }
+        self.flush();
+        let is_incomplete = self.layers.borrow().is_incomplete();
+        if is_incomplete {
+            self.release();
+            interp::die_for_file("Close with partial character");
+        }
+        is_incomplete
     }
 
     /// Close the file, if this is the last stream for it. Returns false if this or writing the rest fails.
