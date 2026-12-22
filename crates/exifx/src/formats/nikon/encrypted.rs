@@ -5,17 +5,15 @@
 //! maker notes. Only the parts that contain known tags are decrypted, unless the unknown
 //! information is shown as well.
 
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, format_size, get32u, set_byte_order, set_order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, raw_table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::table::{add_tag_to_table, define_table, defined_table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::formats::exif::arg;
-use crate::perl::{num, warn, PStr, Sv};
-use crate::{groups, pdata, rx};
-use std::cell::RefCell;
+use crate::tables::def::{SubDir, TableDef};
+use crate::value::{num, Str, Value};
 use std::sync::OnceLock;
 
 /// Decryption of a block of data. The algorithm is symmetrical, so this encrypts as well.
@@ -31,7 +29,7 @@ impl Cipher {
     const CK: i128 = 0x60;
 
     /// Initialize the decryption parameters from the serial number and the shutter count.
-    fn new(serial: &Sv, count: &Sv) -> Cipher {
+    fn new(serial: &Value, count: &Value) -> Cipher {
         let key = num::to_uv(count).to_le_bytes()[..4].iter().fold(0, |key, b| key ^ b);
         let [table0, table1] = tables();
         Cipher { ci: table0[usize::from(num::to_uv(serial) as u8)], cj: table1[usize::from(key)], start: None }
@@ -41,8 +39,6 @@ impl Cipher {
     ///
     /// The first call must be for the beginning of the encrypted data (the length may be zero).
     /// Later calls may decrypt data at any start point within the full data block.
-    ///
-    /// @perl Image::ExifTool::Nikon::Decrypt
     fn apply(&mut self, data: &mut [u8], start: i64, len: Option<i64>) {
         let n = i128::from(start - *self.start.get_or_insert(start));
         let (mut cj, mut ck) = (
@@ -59,35 +55,14 @@ impl Cipher {
     }
 }
 
-/// `Decrypt($dataPt, $start, $len, $serial, $count)` for code in configuration files: decrypt a part of
-/// some data, and return all of it. Without the keys, this continues with those of the last call.
-pub(super) fn decrypted(a: &[Sv]) -> Sv {
-    thread_local!(static LAST: RefCell<Option<Cipher>> = const { RefCell::new(None) });
-    let given = |i: usize, op: &str| a.get(i).filter(|v| v.is_defined()).map(|v| num::numify_warn(v, op));
-    let mut data = arg(a, 0).data().into_vec();
-    let start = given(1, "subtraction (-)").map_or(0, |n| n.to_int());
-    let len = given(2, "numeric gt (>)").map(|n| n.to_int());
-    let has_keys = [3, 4].iter().all(|&i| arg(a, i).is_defined());
-    LAST.with_borrow_mut(|last| {
-        if has_keys {
-            let count = given(4, "right bitshift (>>)").unwrap_or_default();
-            *last = Some(Cipher::new(&given(3, "bitwise and (&)").unwrap_or_default(), &count));
-        }
-        if let Some(cipher) = last {
-            cipher.apply(&mut data, start, len);
-        }
-    });
-    data.into()
-}
-
 /// The decoding tables (ref 4: <http://www.cybercom.net/~dcoffin/dcraw/>).
 fn tables() -> &'static [[u8; 256]; 2] {
     static TABLES: OnceLock<[[u8; 256]; 2]> = OnceLock::new();
     TABLES.get_or_init(|| {
         let mut tables = [[0; 256]; 2];
-        for (table, list) in tables.iter_mut().zip(pdata!("@Nikon.pm/xlat").items()) {
-            for (b, n) in table.iter_mut().zip(list.items()) {
-                *b = n.to_int() as u8;
+        for (table, list) in tables.iter_mut().zip(tables::nikon::XLAT.iter()) {
+            for (b, n) in table.iter_mut().zip(*list) {
+                *b = *n as u8;
             }
         }
         tables
@@ -106,24 +81,12 @@ enum Mode {
 
 // ---- limits of known tags -------------------------------------------------------------
 
-/// Change an entry of the SubDirectory of a tag.
-fn set_sub_dir_entry(tag: &TagInfo, key: &str, val: impl Into<Sv>) {
-    if let Some(sub) = tag.sub_dir() {
-        let mut sub = SubDir::clone(&sub);
-        sub.set(key, val.into());
-        tag.set_sub_dir(Some(sub));
-    }
-}
-
 /// First definition of a tag, ignoring its condition.
 fn first_info(table: Table, id: impl Into<TagId>) -> Option<TagRef> {
     table.entry(id)?.as_slice().first().cloned()
 }
 
-/// `GetTagEnd($table, $tagID, $ignoreSubdir)`: offset of the end of the value of a tag.
-/// `None` if it can't be determined.
-///
-/// @perl Image::ExifTool::Nikon::GetTagEnd
+/// The offset of the end of the value of a tag. `None` if it can't be determined.
 fn tag_end(table: Table, id: &TagId, ignore_sub_dir: bool) -> Option<i64> {
     let tag = first_info(table, id);
     // (can't pre-determine position of offset-based subdirectories)
@@ -132,69 +95,47 @@ fn tag_end(table: Table, id: &TagId, ignore_sub_dir: bool) -> Option<i64> {
     }
     let format = tag.and_then(|t| t.format()).or_else(|| table.format()).unwrap_or_else(|| "int8u".into());
     let (format, count) = match rx!(r"^(.*)\[(\d+)\]$").captures(&format) {
-        Some(c) => (c.pstr(1), c.int(2)),
+        Some(c) => (c.str(1), c.int(2)),
         None => (format, 1),
     };
     let size = format_size(&format);
     (size != 0).then(|| id.num() as i64 + size * count)
 }
 
-/// IDs of the tags in a table, in numerical order.
-fn numeric_ids(table: Table) -> Vec<TagId> {
-    let mut ids = table.keys();
-    ids.sort_by(|a, b| a.num().total_cmp(&b.num()));
-    ids
+/// The part of a directory with known tags, relative to its start. The rest isn't decrypted, to save time.
+struct KnownPart {
+    /// Not set if it is the start of the encrypted data.
+    start: Option<i64>,
+    end: Option<i64>,
 }
 
-/// `InitEncryptedSubdir($tagInfo, $table)`: initialize the KnownStart and KnownEnd limits of
-/// known tags in the SubDirectory.
-///
-/// They are relative to the Start of the SubDirectory. If they aren't set then the entire
-/// data is decrypted, so all of this effort is just for speed.
-///
-/// @perl Image::ExifTool::Nikon::InitEncryptedSubdir
-fn init_encrypted_subdir(tag: &TagRef, table: Table) {
-    // for encrypted NIKON_OFFSETS tables we loop through all SubDirectory tags in this table
-    // and set the KnownEnd for each of these according to the last tag in the child tables
-    if table.var("NIKON_OFFSETS").truthy() && !table.var("NIKON_INITIALIZED").truthy() {
-        table.set_var("NIKON_INITIALIZED", 1);
-        for id in table.keys() {
-            let Some(tag) = table.entry(&id).and_then(|e| e.single().cloned()) else { continue };
-            let Some(child) = tag.sub_dir().and_then(|s| s.tag_table.as_ref().and_then(get_tag_table)) else { continue };
-            let end = numeric_ids(child).last().and_then(|last| tag_end(child, last, true));
-            set_sub_dir_entry(&tag, "KnownEnd", end);
-        }
-    }
-    // for other encrypted Nikon tables we set the KnownStart/KnownEnd entries in the
-    // SubDirectory of the parent tag
-    if tag.flag("NikonInitialized") {
-        return;
-    }
-    tag.set("NikonInitialized", 1);
-    let Some(sub) = tag.sub_dir() else { return };
+/// Find the known tags in a table for encrypted data.
+fn known_part(sub: &SubDir, table: Table) -> KnownPart {
     let start = sub.decrypt_start.unwrap_or(0);
-    let mut ids = numeric_ids(table);
+    let mut ids = table.keys();
     let offset = match sub.dir_offset {
-        Some(offset) => offset + start, // (DirOffset, if specified, is relative to DecryptStart)
+        Some(offset) => offset + start, // (relative to the start of the encrypted data)
         None => {
             // ignore tags that come before the start of encryption
             ids.retain(|id| id.num() >= start as f64);
             0
         }
     };
-    let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
-        set_sub_dir_entry(tag, "KnownStart", start);
-        set_sub_dir_entry(tag, "KnownEnd", start);
-        return;
+    let by_number = |a: &&TagId, b: &&TagId| a.num().total_cmp(&b.num());
+    let (Some(first), Some(last)) = (ids.iter().min_by(by_number), ids.iter().max_by(by_number)) else {
+        return KnownPart { start: Some(start), end: Some(start) };
     };
-    if first.num() + offset as f64 > start as f64 {
-        set_sub_dir_entry(tag, "KnownStart", first.num() as i64 + offset);
+    KnownPart {
+        start: (first.num() + offset as f64 > start as f64).then(|| first.num() as i64 + offset),
+        end: tag_end(table, last, false).map(|end| end + offset),
     }
-    let end = tag_end(table, last, false);
-    set_sub_dir_entry(tag, "KnownEnd", end.map(|end| end + offset));
-    if end.is_none() {
-        warn(format!("Internal error setting KnownEnd for {}\n", table.short_name()));
-    }
+}
+
+/// The end of the known tags in a directory that an offset table refers to.
+fn known_end(offsets: Table, id: i64) -> Option<i64> {
+    let table = offsets.entry(id)?.single()?.sub_dir()?.table()?;
+    let last = table.keys().into_iter().max_by(|a, b| a.num().total_cmp(&b.num()))?;
+    tag_end(table, &last, true)
 }
 
 // ---- offset tables ----------------------------------------------------------------------
@@ -207,12 +148,10 @@ struct Section {
     known: bool,
 }
 
-/// `PrepareNikonOffsets($self, $dataPt, $table, $start, $decryptMode)`: prepare to process a
-/// NIKON_OFFSETS directory and decrypt necessary data.
+/// Prepare to process a table of offsets, and decrypt the necessary data.
 ///
-/// Returns the end of the decrypted data (or `None` for piecewise decryption).
-///
-/// @perl Image::ExifTool::Nikon::PrepareNikonOffsets
+/// Returns the end of the decrypted data (or `None` for piecewise decryption). The lengths of the directories are added
+/// to `lens`, with the IDs of their tags.
 fn prepare_nikon_offsets(
     et: &mut ExifTool,
     data: &mut [u8],
@@ -220,6 +159,7 @@ fn prepare_nikon_offsets(
     start: i64,
     mode: Mode,
     cipher: &mut Cipher,
+    lens: &mut Vec<(i64, i64)>,
 ) -> Option<i64> {
     let offset = table.var("NIKON_OFFSETS").to_int();
     let data_len = data.len() as i64;
@@ -237,7 +177,7 @@ fn prepare_nikon_offsets(
     pos += more;
     let mut sections = read_offsets(et, data, table, offset + 4, count);
     // sort offsets in ascending order, and use the differences to calculate
-    // directory lengths and update the SubDirectory DirLen's accordingly
+    // the lengths of the directories
     sections.sort_by_key(|s| (s.offset, s.id));
     sections.push(Section { id: 0, offset: data_len, known: false });
     let mut end = None;
@@ -247,10 +187,7 @@ fn prepare_nikon_offsets(
         // just take the first tag ignoring the condition because we can't
         // necessarily evaluate the Condition before the data has been decrypted
         let tag = first_info(table, this.id);
-        // set DirLen in SubDirectory entry
-        if let Some(tag) = &tag {
-            set_sub_dir_entry(tag, "DirLen", len);
-        }
+        lens.push((this.id, len));
         match tag {
             _ if mode != Mode::Piecewise => {
                 // keep track of end of last known directory
@@ -260,7 +197,7 @@ fn prepare_nikon_offsets(
             }
             Some(tag) if tag.unknown() == 0 => {
                 // decrypt data piecewise as necessary
-                let known_end = tag.sub_dir().map_or(0, |s| s.get("KnownEnd").to_int());
+                let known_end = known_end(table, this.id).unwrap_or(0);
                 if known_end > len {
                     et.warn_minor(format!("Data too short for {}", tag.name()), 1);
                 }
@@ -298,21 +235,21 @@ fn read_offsets(et: &ExifTool, data: &[u8], table: Table, start: i64, count: i64
 }
 
 /// Add an unknown entry in the offset table, with a new table for its information.
-fn add_unknown_section(table: Table, id: i64) {
-    let name = format!("Image::ExifTool::Nikon::UnknownInfo{id:02x}");
-    if raw_table(&name).is_none() {
-        let t = define_table(&name);
-        for (key, val) in pdata!("Nikon.pm/binaryDataAttrs").iter() {
-            t.set(&String::from_utf8_lossy(key), val.to_sv());
-        }
-        t.set("GROUPS", groups!(0 => "MakerNotes", 2 => "Unknown").to_sv());
-        get_tag_table(&name);
-    }
+fn add_unknown_section(offsets: Table, id: i64) {
+    let name = format!("Nikon::UnknownInfo{id:02x}");
+    let info = defined_table(&name).unwrap_or_else(|| {
+        define_table(TableDef {
+            groups: ["MakerNotes", "", "Unknown"],
+            writable: "1",
+            first_entry: Some(0),
+            ..TableDef::binary_rw(name.leak())
+        })
+    });
     let tag = TagInfo::new(format!("UnknownOffset{id:02x}"));
     tag.set_format("int32u");
-    tag.set_sub_dir(Some(SubDir::table(name)));
+    tag.set_sub_dir(Some(SubDir::of(info.def())));
     tag.set_unknown(2);
-    add_tag_to_table(table, id, tag, false);
+    add_tag_to_table(offsets, id, tag, false);
 }
 
 // ---- encrypted directories --------------------------------------------------------------
@@ -325,18 +262,20 @@ struct Decrypted {
     /// Encrypted part of the data.
     start: i64,
     len: i64,
+    /// Lengths of the directories inside.
+    sub_dir_lens: Vec<(i64, i64)>,
 }
 
-/// `IsWriting`: new keys if the serial number or shutter count changes.
+/// New keys, if the serial number or shutter count changes.
 #[derive(Default)]
 struct NewKeys {
-    serial: Option<Sv>,
-    count: Option<Sv>,
+    serial: Option<Value>,
+    count: Option<Value>,
 }
 
 impl NewKeys {
     fn get(et: &ExifTool) -> NewKeys {
-        let key = |name: &str| Some(et.get(name)).filter(Sv::truthy);
+        let key = |name: &str| Some(et.get(name)).filter(Value::truthy);
         NewKeys { serial: key("NewNikonSerialKey"), count: key("NewNikonCountKey") }
     }
 
@@ -347,8 +286,8 @@ impl NewKeys {
 
 /// The serial number and the shutter count, if they can be used as keys. Otherwise there is
 /// a warning, unless both are missing.
-fn keys(et: &mut ExifTool) -> Option<(Sv, Sv)> {
-    let is_key = |v: &Sv| rx!(r"^\d+$").is_match(&v.to_pstr());
+fn keys(et: &mut ExifTool) -> Option<(Value, Value)> {
+    let is_key = |v: &Value| rx!(r"^\d+$").is_match(&v.to_str());
     let (serial, count) = (et.get("NikonSerialKey"), et.get("NikonCountKey"));
     let problem = match (serial.is_defined(), count.is_defined()) {
         (true, true) if !is_key(&serial) => Some("invalid SerialNumber"),
@@ -367,22 +306,20 @@ fn keys(et: &mut ExifTool) -> Option<(Sv, Sv)> {
 }
 
 /// Decrypt the necessary part of a directory. This may set the byte order.
-fn decrypt(et: &mut ExifTool, dir: &DirInfo, table: Table, keys: &(Sv, Sv), new: Option<&NewKeys>) -> Decrypted {
+fn decrypt(et: &mut ExifTool, dir: &DirInfo, table: Table, keys: &(Value, Value), new: Option<&NewKeys>) -> Decrypted {
     let mut data = dir.data().substr(dir.start(), dir.len()).into_vec();
     let mut cipher = Cipher::new(&keys.0, &keys.1);
     let (mut start, mut offset, mut len) = (0, 0, None);
     let mut done = false;
-    if let Some((tag, sub)) = dir.tag_info.as_ref().and_then(|t| Some((t, t.sub_dir()?))) {
-        // initialize SubDirectory entries used in encryption (KnownStart, KnownEnd)
-        init_encrypted_subdir(tag, table);
-        let sub = tag.sub_dir().unwrap_or(sub);
+    let mut sub_dir_lens = Vec::new();
+    if let Some(sub) = dir.tag_info.as_ref().and_then(|t| t.sub_dir()) {
         start = sub.decrypt_start.unwrap_or(0);
         // DirOffset, if specified, is the offset to the start of the
         // directory relative to start of encrypted data
         offset = sub.dir_offset.map_or(0, |n| n + start);
-        // must set byte ordering before calling PrepareNikonOffsets()
-        if let Some(order) = sub.byte_order.as_ref().filter(|o| !o.is_empty()) {
-            set_byte_order(order);
+        // (the byte order is needed for the offsets)
+        if !sub.byte_order.is_empty() {
+            set_byte_order(sub.byte_order);
         }
         let mode = match new {
             Some(new) if new.changed() => Mode::All,
@@ -390,19 +327,18 @@ fn decrypt(et: &mut ExifTool, dir: &DirInfo, table: Table, keys: &(Sv, Sv), new:
             None if et.verbose() > 2 || et.unknown() > 1 => Mode::All,
             None => Mode::Piecewise,
         };
-        let limit = |key: &str| Some(sub.get(key).to_int()).filter(|&n| n != 0);
-        // prepare for processing NIKON_OFFSETS directory if necessary
         if table.var("NIKON_OFFSETS").truthy() {
-            len = prepare_nikon_offsets(et, &mut data, table, start, mode, &mut cipher);
+            len = prepare_nikon_offsets(et, &mut data, table, start, mode, &mut cipher, &mut sub_dir_lens);
             done = true;
         } else if mode != Mode::All {
-            if let (Mode::Piecewise, Some(known)) = (mode, limit("KnownStart")) {
-                // initialize decryption parameters for address DecryptStart address
+            let known = known_part(&sub, table);
+            if let (Mode::Piecewise, Some(known)) = (mode, known.start.filter(|&n| n != 0)) {
+                // initialize the decryption for the start of the encrypted data
                 cipher.apply(&mut data, start, Some(0));
                 // change decryption start to skip unnecessary data
                 start = known;
             }
-            len = limit("KnownEnd").map(|end| end - start);
+            len = known.end.filter(|&n| n != 0).map(|end| end - start);
         }
     }
     // decrypt all the data unless the length was specified
@@ -411,7 +347,7 @@ fn decrypt(et: &mut ExifTool, dir: &DirInfo, table: Table, keys: &(Sv, Sv), new:
     if !done {
         cipher.apply(&mut data, start, Some(len));
     }
-    Decrypted { data, offset, start, len }
+    Decrypted { data, offset, start, len, sub_dir_lens }
 }
 
 /// The directory inside of the decrypted data.
@@ -424,13 +360,12 @@ fn decrypted_dir(dir: &DirInfo, d: &Decrypted) -> DirInfo {
         dir_len: Some(len - d.offset),
         dir_name: dir.dir_name.clone(),
         base: dir.base,
+        sub_dir_lens: d.sub_dir_lens.clone(),
         ..DirInfo::default()
     }
 }
 
 /// Read an encrypted data block.
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikonEncrypted
 pub fn process_nikon_encrypted(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(keys) = keys(et) else { return 0 };
     let old_order = byte_order();
@@ -449,7 +384,7 @@ pub fn process_nikon_encrypted(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
 }
 
 /// Write an encrypted data block. Returns `None` if nothing changed.
-pub fn write_nikon_encrypted(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_nikon_encrypted(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let Some((mut serial, mut count)) = keys(et) else { return Some("0".into()) };
     let old_order = byte_order();
     // must re-encrypt when writing if serial number or shutter count changes
@@ -457,7 +392,7 @@ pub fn write_nikon_encrypted(et: &mut ExifTool, dir: &mut DirInfo, table: Table)
     let decrypted = decrypt(et, dir, table, &(serial.clone(), count.clone()), Some(&new));
     let changed = et.w.changed;
     let mut sub_dir = decrypted_dir(dir, &decrypted);
-    let written = et.call_write(&find_code("Image::ExifTool::WriteBinaryData"), &mut sub_dir, table);
+    let written = et.write_binary_data(&mut sub_dir, table);
     if new.changed() {
         serial = new.serial.unwrap_or(serial);
         count = new.count.unwrap_or(count);
@@ -493,7 +428,7 @@ mod tests {
 
     #[test]
     fn decryption() {
-        let decrypt = |serial: Sv, count: Sv, start: i64, len: Option<i64>| {
+        let decrypt = |serial: Value, count: Value, start: i64, len: Option<i64>| {
             let mut data = sample();
             Cipher::new(&serial, &count).apply(&mut data, start, len);
             hex(&data)
@@ -519,15 +454,13 @@ mod tests {
 
     /// The example is from t/Nikon.t.
     #[test]
-    fn decryption_for_perl_code() {
-        let data = Sv::bin(vec![0x34, 0xa2, 0x90, 0xd3]);
-        let keys = [0x1234_5678.into(), 0x123.into()];
-        let all = decrypted(&[&[data.clone(), Sv::Undef, Sv::Undef], &keys[..]].concat());
-        assert_eq!(hex(&all.to_pstr()), "cae17d2f");
-        // in two parts
-        let first = decrypted(&[&[data, 0.into(), 1.into()], &keys[..]].concat());
-        assert_eq!(hex(&first.to_pstr()), "caa290d3");
-        assert_eq!(hex(&decrypted(&[Sv::new_ref(first), 1.into()]).to_pstr()), "cae17d2f");
+    fn decryption_in_two_parts() {
+        let mut data = vec![0x34, 0xa2, 0x90, 0xd3];
+        let mut cipher = Cipher::new(&0x1234_5678.into(), &0x123.into());
+        cipher.apply(&mut data, 0, Some(1));
+        assert_eq!(hex(&data), "caa290d3");
+        cipher.apply(&mut data, 1, None);
+        assert_eq!(hex(&data), "cae17d2f");
     }
 
     #[test]

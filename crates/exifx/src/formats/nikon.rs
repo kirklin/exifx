@@ -6,74 +6,33 @@
 //! <http://www.rottmerhusen.com/objektives/lensid/thirdparty.html>,
 //! <http://homepage3.nifty.com/kamisaka/makernote/makernote_nikon.htm>
 
-mod af;
-mod encrypted;
+pub mod af;
+pub mod encrypted;
 
+use super::exif::{format_bytes, format_name};
 use super::exif::ifd::process_exif;
-use super::exif::{arg, format_bytes, format_name};
+use super::xmp::process_xmp;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, read_value, read_value_rat, set_byte_order};
-use crate::engine::config::is_user_lens;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::regex::Captures;
-use crate::perl::{self, num, sprintf, PStr, Regex, Sv};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::Nikon" =>
-    Both ProcessNikon = (process_nikon, write_nikon);
-    Both ProcessNikonEncrypted = (encrypted::process_nikon_encrypted, encrypted::write_nikon_encrypted);
-    Process ProcessNikonApp = process_nikon_app;
-    Process ProcessNikonAVI = process_nikon_avi;
-    Process ProcessNikonMOV = process_nikon_mov;
-    Process ProcessNikonCaptureEditVersions = super::nikon_capture::process_edit_versions;
-    Process ProcessNikonCaptureOffsets = process_nikon_capture_offsets;
-    Process ProcessNKA = process_nka;
-    Val PrintAFPoints = |_, a| af::print_af_points(arg(a, 0), arg(a, 1)).into();
-    Val PrintAFPointsInv = |_, a| af::print_af_points_inv(arg(a, 0), arg(a, 1)).into();
-    Val GetAFPointGrid = |_, a| {
-        let columns = arg(a, 1).to_int();
-        if arg(a, 2).truthy() {
-            af::af_point_number(arg(a, 0), columns).unwrap_or_default()
-        } else {
-            af::af_point_name(arg(a, 0), columns).into()
-        }
-    };
-    Val PrintAFPointsGrid = |_, a| af::print_af_points_grid(arg(a, 0), arg(a, 1).to_int()).into();
-    Val PrintAFPointsGridInv = |_, a| {
-        af::print_af_points_grid_inv(arg(a, 0), arg(a, 1).to_int(), arg(a, 2).to_int()).into()
-    };
-    Val PrintAFPointsLeftRight = |_, a| {
-        af::print_relative_af_point(arg(a, 0), "$col", arg(a, 1), ["L of Center", "R of Center"])
-    };
-    Val PrintAFPointsUpDown = |_, a| {
-        af::print_relative_af_point(arg(a, 0), "$row", arg(a, 1), ["U from Center", "D from Center"])
-    };
-    Val PrintPC = |_, a| print_pc(arg(a, 0), arg(a, 1), arg(a, 2), arg(a, 3));
-    Val PrintPCInv = |_, a| print_pc_inv(arg(a, 0), arg(a, 1));
-    Val LensIDConv = |_, a| lens_id_conv(&arg(a, 0).to_pstr(), arg(a, 1).truthy(), arg(a, 2)).into();
-    Val FormatString = |et, a| format_string(et, arg(a, 0));
-    Val Decrypt = |_, a| encrypted::decrypted(a);
-    Val SerialKey = |et, a| serial_key(et, arg(a, 1).clone());
-}
+use crate::regex::{Captures, Regex};
+use crate::tables::def::{Lookup, TextNames};
+use crate::value::{num, LookUp, Str, Value};
+use crate::write::exif::write_exif;
 
 // ---- value conversions ------------------------------------------------------------
 
-/// `PrintPC($val, $norm, $fmt, $div)`: print a PictureControl value, from which 0x80 was
-/// subtracted.
+/// Print a PictureControl value, from which 0x80 was subtracted.
 ///
-/// The other arguments are the name of the value 0 ("Normal" by default), the format of
-/// numbers ("%+d" by default), and the divisor for version 2.
-///
-/// @perl Image::ExifTool::Nikon::PrintPC
-fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> Sv {
-    let or = |v: &Sv, default: &str| if v.truthy() { v.clone() } else { default.into() };
+/// The other arguments are the name of the value 0, the format of numbers, and the divisor (for version 2).
+pub fn print_pc(val: &Value, normal: &str, format: &str, div: i64) -> Value {
     num::check_number(val, "$val", "numeric eq (==)");
     let n = val.to_num();
     if n == 0.0 {
-        or(normal, "Normal")
+        normal.into()
     } else if n == 127.0 {
         "n/a".into()
     } else if n == -128.0 {
@@ -81,33 +40,24 @@ fn print_pc(val: &Sv, normal: &Sv, format: &Sv, div: &Sv) -> Sv {
     } else if n == -127.0 {
         "User".into() // custom curve created in Camera Control Pro (show as "User" by D3)
     } else {
-        let div = if div.truthy() { div } else { &Sv::Int(1) };
-        num::check_number(div, "$div", "division (/)");
-        match num::div(val, div) {
-            Some(n) => sprintf(&or(format, "%+d").to_pstr(), &[n]).into(),
-            None => perl::die("Illegal division by zero".into()),
-        }
+        crate::value::sprintf!(format, val / div)
     }
 }
 
-/// `PrintPCInv($val, $div)`: the inverse of [`print_pc`]. Raw values are: 0=Auto, 1=User,
+/// `PrintPCInv`: the inverse of [`print_pc`]. Raw values are: 0=Auto, 1=User,
 /// 0xff=n/a, ... 0x7f=-1, 0x80=0, 0x81=1, ...
-///
-/// @perl Image::ExifTool::Nikon::PrintPCInv
-fn print_pc_inv(val: &Sv, div: &Sv) -> Sv {
+pub fn print_pc_inv(val: &Value, div: i64) -> Value {
     if val.is_undef() {
         (0..4).for_each(|_| num::warn_undef_var("$val", "pattern match (m//)"));
-        return Sv::Int(0);
+        return Value::Int(0);
     }
-    let text = val.to_pstr();
+    let text = val.to_str();
     if rx!(r"^[-+]?\d+(\.\d+)?$").is_match(&text) {
-        let div = if div.truthy() { div } else { &Sv::Int(1) };
-        num::check_number(div, "$div", "multiplication (*)");
-        return num::mul(val, div);
+        return val * div;
     }
     let lower = text.to_ascii_lowercase();
     let contains = |s: &[u8]| lower.windows(s.len()).any(|w| w == s);
-    Sv::Int(if contains(b"n/a") {
+    Value::Int(if contains(b"n/a") {
         0x7f
     } else if contains(b"auto") {
         -128
@@ -118,45 +68,39 @@ fn print_pc_inv(val: &Sv, div: &Sv) -> Sv {
     })
 }
 
-/// `LensIDConv($val, $inv, $conv)`: convert unknown LensID values ("8 hex bytes").
-///
-/// @perl Image::ExifTool::Nikon::LensIDConv
-fn lens_id_conv(val: &PStr, inverse: bool, names: &Sv) -> Option<PStr> {
-    let names = names.as_hash()?;
-    if inverse {
-        return None;
-    }
+/// Convert a LensID ("8 hex bytes") that isn't in the list of names.
+pub fn lens_id_conv(val: &Value, inverse: bool, names: &Lookup) -> Value {
+    if inverse { Value::Undef } else { find_lens(&val.to_str(), names.texts).into() }
+}
+
+/// Find the name for a LensID.
+fn find_lens(val: &Str, names: TextNames) -> Option<Str> {
     // multiple lenses with the same LensID are distinguished by decimal values
-    let numbered = |i: i32| {
-        let id = [&val[..], format!(".{i}").as_bytes()].concat();
-        names.get(&id[..]).filter(|v| v.truthy()).map(Sv::to_pstr)
-    };
-    let lenses: Vec<PStr> = (1..).map_while(numbered).collect();
+    let numbered = |i: i32| names.look_up([&val[..], format!(".{i}").as_bytes()].concat().as_slice());
+    let lenses: Vec<&str> = (1..).map_while(numbered).collect();
     if !lenses.is_empty() {
-        let (user, others): (Vec<PStr>, Vec<PStr>) = lenses.into_iter().partition(is_user_lens);
-        return Some(if user.is_empty() { others } else { user }.join(&b" or "[..]).into());
+        return Some(lenses.join(" or ").into());
     }
     // Sigma has been changing the LensIDNumber on some new lenses
     // and with some Sigma lenses the LensFStops changes! (argh!)
     // Also, older cameras my not set bits 4-7 of LensType
-    let any = |pattern: &PStr, re: &Regex, with: &str| {
+    let any = |pattern: &Str, re: &Regex, with: &str| {
         re.replace(pattern, |c| with.replace('1', &c.text(1)).into()).unwrap_or_else(|| pattern.clone())
     };
     let (id_number, f_stops) = (rx!(r"^\w+"), rx!(r" \w+"));
     let type_bits = rx!(r"\w(\w)$"); // (bits 4-7 of LensType)
     let pattern = any(&any(val, rx!(r"^\w+ \w+"), ".. .."), type_bits, ".1");
-    let mut ids: Vec<&PStr> = names.keys().filter(|k| fits(k, &pattern)).collect();
-    ids.sort_unstable();
-    let find = |pattern: PStr| ids.iter().find(|id| fits(id, &pattern)).and_then(|id| names.get(*id)).map(Sv::to_pstr);
+    let names: Vec<_> = names.iter().filter(|(id, _)| fits(id.as_bytes(), &pattern)).collect();
+    let find = |pattern: Str| names.iter().find(|(id, _)| fits(id.as_bytes(), &pattern)).map(|(_, name)| *name);
     // first try different LensFStops (2nd value)
     if let Some(name) = find(any(val, f_stops, " ..")) {
-        return Some(name);
+        return Some(name.into());
     }
     // then try different LensIDNumber (1st value)
     let name = find(any(val, id_number, ".."))
         // older cameras may not set bits 4-7 of LensType
         .or_else(|| find(any(val, type_bits, ".1")))?;
-    Some([b"Unknown (", &val[..], b") ", &name, b" ?"].concat().into())
+    Some([b"Unknown (", &val[..], b") ", name.as_bytes(), b" ?"].concat().into())
 }
 
 /// Does an ID fit a pattern in which "." stands for any character?
@@ -164,18 +108,16 @@ fn fits(id: &[u8], pattern: &[u8]) -> bool {
     id.len() == pattern.len() && id.iter().zip(pattern).all(|(b, p)| *p == b'.' || b == p)
 }
 
-/// `FormatString($val, $self)`: clean up the formatting of a string: remove trailing spaces
+/// `FormatString`: clean up the formatting of a string: remove trailing spaces
 /// and change the case to something more sensible.
-///
-/// @perl Image::ExifTool::Nikon::FormatString
-fn format_string(et: &ExifTool, val: &Sv) -> Sv {
+pub fn format_string(et: &ExifTool, val: &Value) -> Value {
     if val.is_undef() {
         num::warn_undef("numeric gt (>)");
         num::warn_undef_var("$str", "substitution (s///)");
         num::warn_undef_var("$str", "pattern match (m//)");
-        return Sv::Undef;
+        return Value::Undef;
     }
-    let val = val.to_pstr();
+    let val = val.to_str();
     // limit string length (can be very long for some unknown tags)
     let limit = et.options.limit_long_values.to_int();
     if val.len() as i64 > limit && limit >= 5 {
@@ -203,16 +145,14 @@ fn format_string(et: &ExifTool, val: &Sv) -> Sv {
 }
 
 /// Replace the first match of an expression, if there is one.
-fn replace_first(s: PStr, re: &Regex, with: &str) -> PStr {
+fn replace_first(s: Str, re: &Regex, with: &str) -> Str {
     re.replace(&s, |_| with.into()).unwrap_or(s)
 }
 
 // ---- videos and trailers ----------------------------------------------------------
 
 /// Process Nikon AVI tags (D5000 videos).
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikonAVI
-fn process_nikon_avi(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_nikon_avi(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
@@ -224,7 +164,7 @@ fn process_nikon_avi(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
         if pos + size > end {
             break;
         }
-        et.handle_tag_with(table, id, Sv::Undef, Parms::at(&data, pos, size));
+        et.handle_tag_with(table, id, Value::Undef, Parms::at(&data, pos, size));
         pos += size;
     }
     1
@@ -246,13 +186,11 @@ struct MovEntry {
 }
 
 /// Read Nikon NCTG tags in MOV videos.
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikonMOV
-fn process_nikon_mov(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_nikon_mov(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir(dir.name(), Some(0), dir.dir_len);
     // do two passes so we can pre-scan for necessary decryption keys
-    let (mut serial, mut count) = (Sv::Int(0), Sv::Undef);
+    let (mut serial, mut count) = (Value::Int(0), Value::Undef);
     each_mov_entry(et, dir, false, |et, e| {
         let val = || read_value(&data, e.pos, e.format, Some(e.count), Some(e.size));
         match e.id {
@@ -311,9 +249,7 @@ fn each_mov_entry(et: &mut ExifTool, dir: &DirInfo, warn: bool, mut f: impl FnMu
 
 /// Extract information from the "NIKON APP" trailer. `dir` returns the position and length of
 /// the trailer.
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikonApp
-fn process_nikon_app(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_nikon_app(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = et.raf.clone() else { return 0 };
     if !raf.seek(-20 - dir.offset.unwrap_or(0), 2) {
         return 0;
@@ -372,9 +308,9 @@ fn process_app_records(et: &mut ExifTool, raf: &Raf) {
             et.warn(format!("Unknown NikonApp record {id}"));
             return;
         }
-        crate::engine::table::require("Image::ExifTool::XMP");
+        crate::engine::modules::require("XMP");
         let mut sub = DirInfo { data_pt: Some(data), ..DirInfo::default() };
-        et.call_process_sub("Image::ExifTool::XMP::ProcessXMP", &mut sub);
+        process_xmp(et, &mut sub, Table::none());
     }
 }
 
@@ -384,9 +320,7 @@ fn be32(data: &[u8], pos: usize) -> i64 {
 }
 
 /// Read a Nikon NKA file.
-///
-/// @perl Image::ExifTool::Nikon::ProcessNKA
-fn process_nka(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> i64 {
+pub fn process_nka(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = et.raf.clone() else { return 0 };
     let Some(header) = raf.read_exact(0x35) else { return 0 };
     let len = header.get(49..53).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
@@ -398,24 +332,22 @@ fn process_nka(et: &mut ExifTool, _: &mut DirInfo, _: Table) -> i64 {
 
 // ---- maker notes ------------------------------------------------------------------
 
-/// `SerialKey($et, $serial)`: key for the decryption from the serial number (undef if there
+/// `SerialKey`: key for the decryption from the serial number (undef if there
 /// is none).
-///
-/// @perl Image::ExifTool::Nikon::SerialKey
-fn serial_key(et: &ExifTool, serial: Sv) -> Sv {
+fn serial_key(et: &ExifTool, serial: Value) -> Value {
     // use serial number as key if integral
-    if serial.is_undef() || rx!(r"^\d+$").is_match(&serial.to_pstr()) {
+    if serial.is_undef() || rx!(r"^\d+$").is_match(&serial.to_str()) {
         serial
     } else if rx!(r"\bD50$").is_match(&et.str("Model")) {
-        Sv::Int(0x22) // D50 (ref 8)
+        Value::Int(0x22) // D50 (ref 8)
     } else {
-        Sv::Int(0x60) // D200 (ref 10), D40X (ref PH), etc
+        Value::Int(0x60) // D200 (ref 10), D40X (ref PH), etc
     }
 }
 
 /// An IFD with everything that is necessary to read its values.
 struct Ifd {
-    data: PStr,
+    data: Str,
     data_pos: i64,
     data_len: i64,
     /// Start of the IFD in the data.
@@ -442,11 +374,9 @@ fn load_ifd(dir: &DirInfo) -> Option<Ifd> {
     Some(Ifd { data_len: data.len() as i64, data: data.into(), data_pos, start: 0, entries })
 }
 
-/// `PrescanExif($et, $dirInfo, \%tags)`: pre-scan an IFD to extract specific tags. The value
+/// `PrescanExif`: pre-scan an IFD to extract specific tags. The value
 /// of a tag is given only if it is there.
-///
-/// @perl Image::ExifTool::Nikon::PrescanExif
-fn prescan_exif<const N: usize>(dir: &DirInfo, ids: [i64; N]) -> [Option<Sv>; N] {
+fn prescan_exif<const N: usize>(dir: &DirInfo, ids: [i64; N]) -> [Option<Value>; N] {
     let mut found = [const { None }; N];
     let Some(ifd) = load_ifd(dir) else { return found };
     for entry in (0..ifd.entries).map(|i| ifd.start + 2 + 12 * i) {
@@ -480,14 +410,12 @@ fn prescan_exif<const N: usize>(dir: &DirInfo, ids: [i64; N]) -> [Option<Sv>; N]
 /// Get the keys for the decryption from the serial number and the shutter count.
 fn set_keys(et: &mut ExifTool, dir: &DirInfo) {
     let [serial, count] = prescan_exif(dir, [SERIAL_NUMBER, SHUTTER_COUNT]);
-    et.set("NikonSerialKey", serial_key(et, serial.unwrap_or(Sv::Int(0))));
+    et.set("NikonSerialKey", serial_key(et, serial.unwrap_or(Value::Int(0))));
     et.set("NikonCountKey", count.unwrap_or_default());
 }
 
 /// Read the Nikon maker notes.
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikon
-fn process_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     set_keys(et, dir);
     let result = process_exif(et, dir, table);
     et.delete("NikonSerialKey");
@@ -496,7 +424,7 @@ fn process_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Write the Nikon maker notes.
-fn write_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     set_keys(et, dir);
     // get new decryption keys if they are being changed
     let main = crate::engine::table::table("Nikon::Main");
@@ -508,7 +436,7 @@ fn write_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PSt
     let (serial, count) = (new_value(SERIAL_NUMBER), new_value(SHUTTER_COUNT));
     et.set("NewNikonSerialKey", serial_key(et, serial.unwrap_or_default()));
     et.set("NewNikonCountKey", count.unwrap_or_default());
-    let result = et.call_write(&find_code("Image::ExifTool::Exif::WriteExif"), dir, table);
+    let result = write_exif(et, dir, table);
     for key in ["NewNikonSerialKey", "NewNikonCountKey", "NikonSerialKey", "NikonCountKey"] {
         et.delete(key);
     }
@@ -516,9 +444,7 @@ fn write_nikon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PSt
 }
 
 /// Process the Nikon Capture Offsets IFD. This isn't a normal IFD, but is close...
-///
-/// @perl Image::ExifTool::Nikon::ProcessNikonCaptureOffsets
-fn process_nikon_capture_offsets(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_nikon_capture_offsets(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let (data, start, len) = (dir.data(), dir.start(), dir.len());
     if len <= 2 {
         return 0;
@@ -545,28 +471,26 @@ fn process_nikon_capture_offsets(et: &mut ExifTool, dir: &mut DirInfo, table: Ta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pdata;
-
+    
     // (all expected values are from Perl)
 
     #[test]
     fn picture_control_values() {
-        let print = |v: i64, normal: Sv, format: Sv, div: Sv| print_pc(&v.into(), &normal, &format, &div).to_text();
-        let u = || Sv::Undef;
+        let print = |v: i64, normal: &str, format: &str, div| print_pc(&v.into(), normal, format, div).to_text();
         assert_eq!(
-            [0, 127, -128, -127, 3, -3].map(|v| print(v, u(), u(), u())),
+            [0, 127, -128, -127, 3, -3].map(|v| print(v, "Normal", "%+d", 1)),
             ["Normal", "n/a", "Auto", "User", "+3", "-3"]
         );
-        assert_eq!(print(0, "None".into(), u(), u()), "None");
-        assert_eq!(print(3, u(), "%d".into(), u()), "3");
-        assert_eq!(print(6, "None".into(), "%.2f".into(), 4.into()), "1.50");
-        assert_eq!(print(-7, u(), "%.2f".into(), 4.into()), "-1.75");
-        let raw = |v: &str, div: Sv| print_pc_inv(&v.into(), &div).to_text();
+        assert_eq!(print(0, "None", "%+d", 1), "None");
+        assert_eq!(print(3, "Normal", "%d", 1), "3");
+        assert_eq!(print(6, "None", "%.2f", 4), "1.50");
+        assert_eq!(print(-7, "Normal", "%.2f", 4), "-1.75");
+        let raw = |v: &str, div| print_pc_inv(&v.into(), div).to_text();
         assert_eq!(
-            ["Normal", "n/a", "Auto", "User", "+3", "-3", "1.", "AUTO (3)", "+3 "].map(|v| raw(v, u())),
+            ["Normal", "n/a", "Auto", "User", "+3", "-3", "1.", "AUTO (3)", "+3 "].map(|v| raw(v, 1)),
             ["0", "127", "-128", "-127", "3", "-3", "0", "-128", "0"]
         );
-        assert_eq!(["1.5", "+0.25"].map(|v| raw(v, 4.into())), ["6", "1"]);
+        assert_eq!(["1.5", "+0.25"].map(|v| raw(v, 4)), ["6", "1"]);
     }
 
     #[test]
@@ -593,8 +517,8 @@ mod tests {
 
     #[test]
     fn lenses_with_changed_ids() {
-        let names = pdata!("Image::ExifTool::Nikon::nikonLensIDs").to_sv();
-        let lens = |id: &str| lens_id_conv(&id.into(), false, &names).map(|n| n.to_text().into_owned());
+        let names = &crate::tables::nikon::NIKON_LENS_IDS;
+        let lens = |id: &str| lens_id_conv(&id.into(), false, names).defined().map(|n| n.to_text());
         let name = "AF Micro-Nikkor 55mm f/2.8";
         assert_eq!(lens("06 99 53 53 24 24 06 00").as_deref(), Some(name));
         for id in ["FF 54 53 53 24 24 06 00", "06 54 53 53 24 24 06 10"] {
@@ -608,7 +532,7 @@ mod tests {
             lens("2F 40 30 44 2C 34 29 02").as_deref(),
             Some("Tokina AF 235 II (AF 20-35mm f/3.5-4.5) or Tokina AF 193 (AF 19-35mm f/3.5-4.5)")
         );
-        assert_eq!(lens_id_conv(&name.into(), true, &names), None);
+        assert!(lens_id_conv(&name.into(), true, names).is_undef());
     }
 
     #[test]
@@ -617,7 +541,7 @@ mod tests {
         assert_eq!(serial_key(&et, "3001234".into()).to_text(), "3001234");
         assert_eq!(serial_key(&et, "NO= 30059fcc".into()).to_text(), "96");
         assert_eq!(serial_key(&et, "".into()).to_text(), "96");
-        assert!(serial_key(&et, Sv::Undef).is_undef());
+        assert!(serial_key(&et, Value::Undef).is_undef());
         et.set("Model", "NIKON D50");
         assert_eq!(serial_key(&et, "D50".into()).to_text(), "34");
     }
