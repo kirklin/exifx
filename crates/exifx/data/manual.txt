@@ -224,7 +224,7 @@ OPTIONS
 
       -api [OPT[[^]=[VAL]]]            Set exifx API option
       -common_args                     Define common arguments
-      -config CFGFILE                  Specify configuration file name
+      -config CFGFILE                  Ignored (no configuration files)
       -echo[NUM] TEXT                  Echo text to stdout or stderr
       -efile[NUM][!] TXTFILE           Save names of files with errors
       -execute[NUM]                    Execute multiple commands on one line
@@ -1413,10 +1413,9 @@ OPTIONS
     -a, --a (-duplicates, --duplicates)
          Allow (-a) or suppress (--a) duplicate tag names to be extracted. By
          default, duplicate tags are suppressed when reading unless the -ee or
-         -X options are used or the Duplicates option is enabled in the
-         configuration file. When writing, this option allows multiple Warning
-         messages to be shown. Duplicate tags are always extracted when
-         copying.
+         -X options are used or the API Duplicates option is enabled. When
+         writing, this option allows multiple Warning messages to be shown.
+         Duplicate tags are always extracted when copying.
 
     -e (--composite)
          Extract existing tags only -- don't generate composite tags.
@@ -1542,18 +1541,16 @@ OPTIONS
 
     -if[NUM] EXPR
          Specify a condition to be evaluated before processing each FILE. EXPR
-         is a Perl-like logic expression containing tag names prefixed by "$"
-         symbols. (Perl expressions are evaluated by exifx itself. Perl does
-         not need to be installed.) It is evaluated with the tags from each
-         FILE in turn, and the file is processed only if the expression
-         returns true. Unlike Perl variable names, tag names are not case
-         sensitive and may contain a hyphen. As well, tag names may have a
-         leading group names separated by colons, and/or a trailing "#"
-         character to disable print conversion. The expression $GROUP:all
-         evaluates to 1 if any tag exists in the specified "GROUP", or 0
-         otherwise (see note 2 below). When multiple -if options are used, all
-         conditions must be satisfied to process the file. Returns an exit
-         status of 2 if all files fail the condition. Below are a few
+         is a logic expression containing tag names prefixed by "$" symbols
+         (see "EXPRESSIONS"). It is evaluated with the tags from each FILE in
+         turn, and the file is processed only if the expression returns true.
+         Tag names are not case sensitive and may contain a hyphen. As well,
+         tag names may have a leading group names separated by colons, and/or
+         a trailing "#" character to disable print conversion. The expression
+         $GROUP:all evaluates to 1 if any tag exists in the specified "GROUP",
+         or 0 otherwise (see note 2 below). When multiple -if options are
+         used, all conditions must be satisfied to process the file. Returns
+         an exit status of 2 if all files fail the condition. Below are a few
          examples:
 
              # extract shutterspeed from all Canon images in a directory
@@ -1594,7 +1591,7 @@ OPTIONS
 
          3) Tags in the string are interpolated in a similar way to -p before
          the expression is evaluated. In this interpolation, $/ is converted
-         to a newline and $$ represents a single "$" symbol. So Perl
+         to a newline and $$ represents a single "$" symbol. So other
          variables, if used, require a double "$", and regular expressions
          ending in $/ must use $$/ instead.
 
@@ -1615,7 +1612,7 @@ OPTIONS
          7) The values of undefined tags in the expression are affected by the
          -f and -m options unless the API UndefTags option is also set.
 
-         8) The condition fails if a Perl error occurs. This could happen for
+         8) The condition fails if an error occurs. This could happen for
          instance if an undefined value (eg. a missing tag) is used
          improperly.
 
@@ -2035,9 +2032,9 @@ OPTIONS
          is not specified a list of available options is returned. The option
          name is not case sensitive, but the option values are. See API
          Options <https://exiftool.org/ExifTool.html#Options> for option
-         details. This overrides API options set via the config file. Note
-         that the exifx app sets some API options internally, and attempts to
-         change these via the command line will have no effect.
+         details. Note that the exifx app sets some API options internally,
+         and attempts to change these via the command line will have no
+         effect.
 
     -common_args
          Specifies that all arguments following this option are common to all
@@ -2047,17 +2044,12 @@ OPTIONS
          other options on the command line.
 
     -config CFGFILE
-         Load specified configuration file instead of the default
-         ".ExifTool_config". If used, this option must come before all other
-         arguments on the command line and applies to all -execute'd commands.
-         This file is used to create user-defined tags as well as set default
-         exifx options. The CFGFILE must exist relative to the current working
-         directory or the exifx application directory unless an absolute path
-         is specified. Loading of the default config file may be disabled by
-         setting CFGFILE to an empty string (ie. ""). See
-         <https://exiftool.org/config.html> and config_files/example.config in
-         the exifx distribution for details about the configuration file
-         syntax.
+         Accepted so that commands for ExifTool don't have to be changed. The
+         configuration files of ExifTool are programs in Perl, which exifx
+         doesn't run: a message is shown, and CFGFILE is ignored. There is no
+         message if CFGFILE is an empty string (ie. ""). If used, this option
+         must come before all other arguments on the command line. Default
+         options may be given in an argument file instead (see the -@ option).
 
     -echo[NUM] TEXT
          Echo TEXT to stdout (-echo or -echo1) or stderr (-echo2). Text is
@@ -2244,17 +2236,17 @@ OPTIONS
     An advanced formatting feature allows modification of the value of any tag
     interpolated within a -if, -p or -fileNUM argument, or a -tagsFromFile
     redirection string. Tag names within these strings are prefixed by a "$"
-    symbol, and an arbitrary Perl expression may be applied to the tag value
-    by placing braces around the tag name and inserting the expression after
-    the name, separated by a semicolon (ie. "${TAG;EXPR}"). The expression
-    acts on the value of the tag through the default input variable ($_), and
-    has access to the full exifx API through the current exifx object ($self)
-    and the tag key ($tag). It may contain any valid Perl code, including
-    translation ("tr///") and substitution ("s///") operations, but note that
-    braces within the expression must be balanced. If the expression does not
-    modify $_ the original tag value is returned. The example below prints the
-    camera Make with spaces translated to underlines, and multiple consecutive
-    underlines replaced by a single underline:
+    symbol, and an expression may be applied to the tag value by placing
+    braces around the tag name and inserting the expression after the name,
+    separated by a semicolon (ie. "${TAG;EXPR}"). The expression acts on the
+    value of the tag through the default input variable ($_), and has access
+    to the tag key ($tag). It may contain anything that is described in
+    "EXPRESSIONS", including translation ("tr///") and substitution ("s///")
+    operations, but note that braces within the expression must be balanced.
+    If the expression does not modify $_ the original tag value is returned.
+    The example below prints the camera Make with spaces translated to
+    underlines, and multiple consecutive underlines replaced by a single
+    underline:
 
         exifx -p '${make;tr/ /_/;s/__+/_/g}' image.jpg
 
@@ -2335,6 +2327,57 @@ OPTIONS
 
         exifx -p '${previewimage;SetTags("comment=test","title<filename")}' ...
 
+EXPRESSIONS
+    The conditions of the -if option, the expressions for values in braces
+    (see "Advanced formatting feature"), and the API options Filter, FilterW
+    and GeoHPosErr are written in a small language. Its syntax is that of
+    Perl, which ExifTool uses for these, so expressions for ExifTool can be
+    used unchanged unless they are complete programs. Perl isn't needed.
+
+    Values
+         Numbers such as 12, 0.5 and 0xff, text in single quotes or "q()", and
+         text in double quotes or "qq()", where variables and escapes such as
+         "\n" are replaced. An empty text, the number 0 and undefined values
+         are false, and all others are true.
+
+    Variables
+         $_ is the value that an expression changes, $tag the key of its tag,
+         and @val has all items of a list. Other variables are declared with
+         "my $name", "my @name" or "my %name". $1, $2, etc. are the groups of
+         the last regular expression.
+
+    Operators
+         "+ - * / % ** . x", "++" and "--", "== != < > <= >= <=>" for numbers,
+         "eq ne lt gt le ge cmp" for text, "&& || // ! and or xor not", "A ? B
+         : C", "..", "& | ^ ~ << >>", and assignments such as "=" and ".=".
+
+    Regular expressions
+         "=~ /EXPR/" and "!~ /EXPR/" to search, "s/EXPR/TEXT/" to replace, and
+         "tr/abc/xyz/" to translate characters. The syntax of regular
+         expressions is that of Perl, with its flags "e g i m r s x".
+
+    Statements
+         Statements are separated by semicolons. "if", "unless", "elsif" and
+         "else" may be used with blocks, and the first two also after a
+         statement ("$_ = undef if /xxx/"). "return" ends the expression.
+
+    Functions
+             abs atan2 chr cos defined delete exists exp grep hex index int join
+             keys lc lcfirst length log map oct ord pop push quotemeta reverse
+             rindex scalar shift sin sort split sprintf sqrt substr time uc
+             ucfirst undef unshift values
+
+         as well as "die" and "warn", the tests of files such as "-e" and
+         "-s", and the "Helper functions".
+
+    Functions of the current file
+         "$self->GetValue('TAG')", "$self->GetGroup('TAG', FAMILY)",
+         "$self->GetDescription('TAG')", "$self->Options('NAME')" and
+         "$self->ConvertDateTime(DATE)".
+
+    Everything else of Perl is an error: loops, own functions, modules,
+    "eval", "print", and whatever starts programs or changes files.
+
 WINDOWS UNICODE FILE NAMES
     In Windows, command-line arguments are specified using the current code
     page and are recoded automatically to the system code page. This recoding
@@ -2365,10 +2408,9 @@ WINDOWS UNICODE FILE NAMES
 
     The filename character set applies to the FILE arguments as well as
     filename arguments of -@, -geotag, -o, -p, -srcfile, -tagsFromFile, -csv=,
-    -j= and -TAG<=. However, it does not apply to the -config filename, which
-    always uses the system character set. The "-charset filename=" option must
-    come before the -@ option to be effective, but the order doesn't matter
-    with respect to other options.
+    -j= and -TAG<=. The "-charset filename=" option must come before the -@
+    option to be effective, but the order doesn't matter with respect to other
+    options.
 
     Notes:
 

@@ -1,4 +1,4 @@
-.\" Made by tools/manual.pl from the documentation of ExifTool 13.70.
+.\" The manual of exifx. crates/exifx/data/manual.txt has the same text.
 .\"
 .\" Standard preamble:
 .\" ========================================================================
@@ -381,7 +381,7 @@ Advanced options
 .Vb 11
 \&  \-api [OPT[[^]=[VAL]]]            Set exifx API option
 \&  \-common_args                     Define common arguments
-\&  \-config CFGFILE                  Specify configuration file name
+\&  \-config CFGFILE                  Ignored (no configuration files)
 \&  \-echo[NUM] TEXT                  Echo text to stdout or stderr
 \&  \-efile[NUM][!] TXTFILE           Save names of files with errors
 \&  \-execute[NUM]                    Execute multiple commands on one line
@@ -1578,7 +1578,7 @@ an \s-1XMP\s0 extension for the output file.
 .IX Item "-a, --a (-duplicates, --duplicates)"
 Allow (\fB\-a\fR) or suppress (\fB\-\-a\fR) duplicate tag names to be extracted.  By
 default, duplicate tags are suppressed when reading unless the \fB\-ee\fR or \fB\-X\fR
-options are used or the Duplicates option is enabled in the configuration file.
+options are used or the \s-1API\s0 Duplicates option is enabled.
 When writing, this option allows multiple Warning messages to be shown.
 Duplicate tags are always extracted when copying.
 .IP "\fB\-e\fR (\fB\-\-composite\fR)" 5
@@ -1708,11 +1708,10 @@ when scanning a directory.
 .IP "\fB\-if\fR[\fI\s-1NUM\s0\fR] \fI\s-1EXPR\s0\fR" 5
 .IX Item "-if[NUM] EXPR"
 Specify a condition to be evaluated before processing each \fI\s-1FILE\s0\fR.  \fI\s-1EXPR\s0\fR
-is a Perl-like logic expression containing tag names prefixed by \f(CW\*(C`$\*(C'\fR
-symbols.  (Perl expressions are evaluated by exifx itself.  Perl does not
-need to be installed.)  It is evaluated with the tags from each \fI\s-1FILE\s0\fR in turn, and the
-file is processed only if the expression returns true.  Unlike Perl variable
-names, tag names are not case sensitive and may contain a hyphen.  As well,
+is a logic expression containing tag names prefixed by \f(CW\*(C`$\*(C'\fR symbols (see
+\&\*(L"\s-1EXPRESSIONS\*(R"\s0).  It is evaluated with the tags from each \fI\s-1FILE\s0\fR in turn,
+and the file is processed only if the expression returns true.  Tag names
+are not case sensitive and may contain a hyphen.  As well,
 tag names may have a leading group names separated by colons, and/or a
 trailing \f(CW\*(C`#\*(C'\fR character to disable print conversion.  The expression
 \&\f(CW$GROUP:all\fR evaluates to 1 if any tag exists in the specified \f(CW\*(C`GROUP\*(C'\fR, or
@@ -1761,8 +1760,7 @@ Notes:
 .Sp
 3) Tags in the string are interpolated in a similar way to \fB\-p\fR before the
 expression is evaluated.  In this interpolation, \f(CW$/\fR is converted to a
-newline and \f(CW$$\fR represents a single \f(CW\*(C`$\*(C'\fR symbol.  So Perl variables, if
-used, require a double \f(CW\*(C`$\*(C'\fR, and regular expressions ending in \f(CW$/\fR must
+newline and \f(CW$$\fR represents a single \f(CW\*(C`$\*(C'\fR symbol.  So other variables, if used, require a double \f(CW\*(C`$\*(C'\fR, and regular expressions ending in \f(CW$/\fR must
 use \f(CW$$/\fR instead.
 .Sp
 4) The condition accesses only tags from the file being processed unless the
@@ -1782,7 +1780,7 @@ condition (ie. \*(L"$OK\*(R").
 7) The values of undefined tags in the expression are affected by the \fB\-f\fR
 and \fB\-m\fR options unless the \s-1API\s0 UndefTags option is also set.
 .Sp
-8) The condition fails if a Perl error occurs.  This could happen for
+8) The condition fails if an error occurs.  This could happen for
 instance if an undefined value (eg. a missing tag) is used improperly.
 .IP "\fB\-m\fR (\fB\-ignoreMinorErrors\fR)" 5
 .IX Item "-m (-ignoreMinorErrors)"
@@ -2215,8 +2213,7 @@ set to 1 if \fI=VAL\fR is omitted.  If just \fI\s-1VAL\s0\fR is omitted, the opt
 is set to undef if \f(CW\*(C`=\*(C'\fR is used, or an empty string with \f(CW\*(C`^=\*(C'\fR.  If \fI\s-1OPT\s0\fR
 is not specified a list of available options is returned.  The option name
 is not case sensitive, but the option values are.  See
-\&\s-1API\s0 Options <https://exiftool.org/ExifTool.html#Options> for option details.  This
-overrides \s-1API\s0 options set via the config file.  Note that the exifx app
+\&\s-1API\s0 Options <https://exiftool.org/ExifTool.html#Options> for option details.  Note that the exifx app
 sets some \s-1API\s0 options internally, and attempts to change these via the
 command line will have no effect.
 .IP "\fB\-common_args\fR" 5
@@ -2228,16 +2225,12 @@ that by definition this option and its arguments \s-1MUST\s0 come after all othe
 options on the command line.
 .IP "\fB\-config\fR \fI\s-1CFGFILE\s0\fR" 5
 .IX Item "-config CFGFILE"
-Load specified configuration file instead of the default \*(L".ExifTool_config\*(R".
-If used, this option must come before all other arguments on the command
-line and applies to all \fB\-execute\fR'd commands.  This file is used to create
-user-defined tags as well as set default exifx options.  The \fI\s-1CFGFILE\s0\fR
-must exist relative to the current working directory or the exifx
-application directory unless an absolute path is specified.  Loading of the
-default config file may be disabled by setting \fI\s-1CFGFILE\s0\fR to an empty string
-(ie. "").  See <https://exiftool.org/config.html> and
-config_files/example.config in the exifx distribution for details
-about the configuration file syntax.
+Accepted so that commands for ExifTool don't have to be changed.  The
+configuration files of ExifTool are programs in Perl, which exifx doesn't
+run: a message is shown, and \fI\s-1CFGFILE\s0\fR is ignored.  There is no message if
+\&\fI\s-1CFGFILE\s0\fR is an empty string (ie. "").  If used, this option must come
+before all other arguments on the command line.  Default options may be
+given in an argument file instead (see the \fB\-@\fR option).
 .IP "\fB\-echo\fR[\fI\s-1NUM\s0\fR] \fI\s-1TEXT\s0\fR" 5
 .IX Item "-echo[NUM] TEXT"
 Echo \fI\s-1TEXT\s0\fR to stdout (\fB\-echo\fR or \fB\-echo1\fR) or stderr (\fB\-echo2\fR).  Text
@@ -2430,13 +2423,12 @@ specifically cleared by \f(CW\*(C`\-userParam PARAM=\*(C'\fR.
 An advanced formatting feature allows modification of the value of any tag
 interpolated within a \fB\-if\fR, \fB\-p\fR or \fB\-fileNUM\fR argument, or a
 \&\fB\-tagsFromFile\fR redirection string.  Tag names within these strings are
-prefixed by a \f(CW\*(C`$\*(C'\fR symbol, and an arbitrary Perl expression may be applied
+prefixed by a \f(CW\*(C`$\*(C'\fR symbol, and an expression may be applied
 to the tag value by placing braces around the tag name and inserting the
 expression after the name, separated by a semicolon (ie. \f(CW\*(C`${TAG;EXPR}\*(C'\fR).
 The expression acts on the value of the tag through the default input
-variable (\f(CW$_\fR), and has access to the full exifx \s-1API\s0 through the
-current exifx object (\f(CW$self\fR) and the tag key (\f(CW$tag\fR).  It may
-contain any valid Perl code, including translation (\f(CW\*(C`tr///\*(C'\fR) and
+variable (\f(CW$_\fR), and has access to the tag key (\f(CW$tag\fR).  It may contain anything that is
+described in \*(L"\s-1EXPRESSIONS\*(R"\s0, including translation (\f(CW\*(C`tr///\*(C'\fR) and
 substitution (\f(CW\*(C`s///\*(C'\fR) operations, but note that braces within the
 expression must be balanced.  If the expression does not modify \f(CW$_\fR the
 original tag value is returned.  The example below prints the camera Make
@@ -2541,6 +2533,60 @@ but without the leading dash.  For example:
 .Vb 1
 \&    exifx \-p \*(Aq${previewimage;SetTags("comment=test","title<filename")}\*(Aq ...
 .Ve
+.SH "EXPRESSIONS"
+.IX Header "EXPRESSIONS"
+The conditions of the \fB\-if\fR option, the expressions for values in braces
+(see \*(L"Advanced formatting feature\*(R"), and the \s-1API\s0 options Filter, FilterW
+and GeoHPosErr are written in a small language.  Its syntax is that of Perl,
+which ExifTool uses for these, so expressions for ExifTool can be used
+unchanged unless they are complete programs.  Perl isn't needed.
+.IP "Values" 5
+.IX Item "Values"
+Numbers such as \f(CW12\fR, \f(CW0.5\fR and \f(CW0xff\fR, text in single quotes or
+\&\f(CW\*(C`q()\*(C'\fR, and text in double quotes or \f(CW\*(C`qq()\*(C'\fR, where variables and escapes
+such as \f(CW\*(C`\en\*(C'\fR are replaced.  An empty text, the number 0 and undefined
+values are false, and all others are true.
+.IP "Variables" 5
+.IX Item "Variables"
+\&\f(CW$_\fR is the value that an expression changes, \f(CW$tag\fR the key of its tag,
+and \f(CW@val\fR has all items of a list.  Other variables are declared with
+\&\f(CW\*(C`my $name\*(C'\fR, \f(CW\*(C`my @name\*(C'\fR or \f(CW\*(C`my %name\*(C'\fR.  \f(CW$1\fR, \f(CW$2\fR, etc. are the groups
+of the last regular expression.
+.IP "Operators" 5
+.IX Item "Operators"
+\&\f(CW\*(C`+ \- * / % ** . x\*(C'\fR, \f(CW\*(C`++\*(C'\fR and \f(CW\*(C`\-\-\*(C'\fR, \f(CW\*(C`== != < > <= >= <=>\*(C'\fR
+for numbers, \f(CW\*(C`eq ne lt gt le ge cmp\*(C'\fR for text, \f(CW\*(C`&& || // ! and or xor not\*(C'\fR,
+\&\f(CW\*(C`A ? B : C\*(C'\fR, \f(CW\*(C`..\*(C'\fR, \f(CW\*(C`& | ^ ~ << >>\*(C'\fR, and assignments
+such as \f(CW\*(C`=\*(C'\fR and \f(CW\*(C`.=\*(C'\fR.
+.IP "Regular expressions" 5
+.IX Item "Regular expressions"
+\&\f(CW\*(C`=~ /EXPR/\*(C'\fR and \f(CW\*(C`!~ /EXPR/\*(C'\fR to search, \f(CW\*(C`s/EXPR/TEXT/\*(C'\fR to replace, and
+\&\f(CW\*(C`tr/abc/xyz/\*(C'\fR to translate characters.  The syntax of regular expressions is
+that of Perl, with its flags \f(CW\*(C`e g i m r s x\*(C'\fR.
+.IP "Statements" 5
+.IX Item "Statements"
+Statements are separated by semicolons.  \f(CW\*(C`if\*(C'\fR, \f(CW\*(C`unless\*(C'\fR, \f(CW\*(C`elsif\*(C'\fR and
+\&\f(CW\*(C`else\*(C'\fR may be used with blocks, and the first two also after a statement
+(\f(CW\*(C`$_ = undef if /xxx/\*(C'\fR).  \f(CW\*(C`return\*(C'\fR ends the expression.
+.IP "Functions" 5
+.IX Item "Functions"
+.Vb 4
+\&    abs atan2 chr cos defined delete exists exp grep hex index int join
+\&    keys lc lcfirst length log map oct ord pop push quotemeta reverse
+\&    rindex scalar shift sin sort split sprintf sqrt substr time uc
+\&    ucfirst undef unshift values
+.Ve
+.Sp
+as well as \f(CW\*(C`die\*(C'\fR and \f(CW\*(C`warn\*(C'\fR, the tests of files such as \f(CW\*(C`\-e\*(C'\fR and \f(CW\*(C`\-s\*(C'\fR,
+and the \*(L"Helper functions\*(R".
+.IP "Functions of the current file" 5
+.IX Item "Functions of the current file"
+\&\f(CW\*(C`$self\->GetValue(\*(AqTAG\*(Aq)\*(C'\fR, \f(CW\*(C`$self\->GetGroup(\*(AqTAG\*(Aq, FAMILY)\*(C'\fR,
+\&\f(CW\*(C`$self\->GetDescription(\*(AqTAG\*(Aq)\*(C'\fR, \f(CW\*(C`$self\->Options(\*(AqNAME\*(Aq)\*(C'\fR and
+\&\f(CW\*(C`$self\->ConvertDateTime(DATE)\*(C'\fR.
+.PP
+Everything else of Perl is an error: loops, own functions, modules, \f(CW\*(C`eval\*(C'\fR,
+\&\f(CW\*(C`print\*(C'\fR, and whatever starts programs or changes files.
 .SH "WINDOWS UNICODE FILE NAMES"
 .IX Header "WINDOWS UNICODE FILE NAMES"
 In Windows, command-line arguments are specified using the current code page
@@ -2572,9 +2618,7 @@ directory.
 .PP
 The filename character set applies to the \fI\s-1FILE\s0\fR arguments as well as
 filename arguments of \fB\-@\fR, \fB\-geotag\fR, \fB\-o\fR, \fB\-p\fR, \fB\-srcfile\fR,
-\&\fB\-tagsFromFile\fR, \fB\-csv\fR=, \fB\-j\fR= and \fB\-\fR\fI\s-1TAG\s0\fR<=.  However, it does
-not apply to the \fB\-config\fR filename, which always uses the system character
-set.  The \f(CW\*(C`\-charset filename=\*(C'\fR option must come before the \fB\-@\fR option to
+\&\fB\-tagsFromFile\fR, \fB\-csv\fR=, \fB\-j\fR= and \fB\-\fR\fI\s-1TAG\s0\fR<=.  The \f(CW\*(C`\-charset filename=\*(C'\fR option must come before the \fB\-@\fR option to
 be effective, but the order doesn't matter with respect to other options.
 .PP
 Notes:
