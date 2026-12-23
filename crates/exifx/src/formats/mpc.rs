@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MPC.pm`: Musepack audio files.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::set_byte_order;
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{require, table};
+use crate::engine::modules::require;
+use crate::engine::table::table;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-
-crate::subs! { "Image::ExifTool::MPC" =>
-    Process ProcessMPC = |et, dir, _| process_mpc(et, dir);
-}
 
 /// Extract information from an MPC file. Returns 1 on success, 0 if this wasn't a valid MPC
 /// file.
-///
-/// @perl Image::ExifTool::MPC::ProcessMPC
 pub fn process_mpc(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // must first check for leading ID3 information
     if !et.flag("DoneID3") {
-        require("Image::ExifTool::ID3");
+        require("ID3");
         if super::id3::process_id3(et, dir) != 0 {
             return 1;
         }
@@ -44,7 +39,7 @@ pub fn process_mpc(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
 
     // process APE trailer if it exists
-    require("Image::ExifTool::APE");
+    require("APE");
     super::ape::process_ape(et, dir);
     1
 }

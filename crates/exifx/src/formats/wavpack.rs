@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WavPack.pm`: WavPack audio files.
 
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-
-crate::subs! { "Image::ExifTool::WavPack" =>
-    Process ProcessWV = |et, dir, _| process_wv(et, dir);
-}
 
 /// Extract metadata from a WavPack file. Returns 1 on success, 0 if this wasn't a valid
 /// WavPack file.
-///
-/// @perl Image::ExifTool::WavPack::ProcessWV
 pub fn process_wv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid WavPack file

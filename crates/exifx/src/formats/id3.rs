@@ -2,39 +2,20 @@
 //! Port of `ID3.pm`: ID3 and Lyrics3 information, and MP3 files.
 
 use super::{ape, flac, mpc, mpeg, ogg};
+use crate::{rx, strf, tables};
+use crate::codec::zlib::{self, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16s, get8u, set_byte_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{self, add_tag_to_table, get_lang_info, get_tag_table, require, table, Table};
+use crate::engine::table::{self, add_tag_to_table, get_lang_info, table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::pstr::index;
-use crate::perl::zlib::{self, Wrap};
-use crate::perl::{num, tr, PStr, Sv};
+use crate::tables::def::Conv;
+use crate::value::{num, tr, LookUp, Str, Value};
+use crate::value::string::index;
 use crate::write::values::reverse_lookup;
-use crate::{pdata, psprintf, rx};
-
-crate::subs! { "Image::ExifTool::ID3" =>
-    Process ProcessID3v2 = process_id3v2;
-    Val UnSyncSafe = |_, a| un_sync_safe(a.first().map_or(0, Sv::to_int)).into();
-    Process ProcessPrivate = process_private;
-    Process ProcessSynText = process_syn_text;
-    Process ProcessID3Dir = |et, dir, _| process_id3_dir(et, dir);
-    Process ProcessID3 = |et, dir, _| process_id3(et, dir);
-    Process ProcessGEOB = process_geob;
-    Process ProcessMP3 = |et, dir, _| process_mp3(et, dir);
-    Val ConvertID3v1Text = |et, a| a.get(1).map_or(Sv::Undef, |v| convert_id3v1_text(et, &v.to_pstr()).into());
-    Val ConvertTimeStamp = |_, a| a.first().map_or(Sv::Undef, |v| convert_time_stamp(&v.to_pstr()).into());
-    Val PrintGenre = |_, a| a.first().map_or(Sv::Undef, |v| print_genre(&v.to_pstr()).into());
-    Ctx GetGenreID = (
-        |et, a| get_genre_id(et, &a.first().cloned().unwrap_or_default()),
-        |et, a| {
-            let name = a.first().cloned().unwrap_or_default();
-            crate::write::values::reverse_lookup_list(et, &name, &pdata!("ID3.pm/genre").to_sv())
-        },
-    );
-}
 
 /// Audio formats that we process after an ID3v2 header (in order), with their modules.
 const AUDIO_FORMATS: [(&str, &str); 5] =
@@ -46,23 +27,21 @@ const TRAILER_SIZE: i64 = 128;
 const ENHANCED_SIZE: i64 = 227;
 
 /// Make tag name for user-defined tag.
-///
-/// @perl Image::ExifTool::ID3::MakeTagName
-fn make_tag_name(name: &PStr) -> PStr {
-    if let Some(n) = pdata!("ID3.pm/userTagName").lookup(name) {
-        return n.to_pstr();
+fn make_tag_name(name: &Str) -> Str {
+    if let Some(n) = tables::id3::USER_TAG_NAME.look_up(name) {
+        return n.into();
     }
     let mut name = name.clone();
     if !name.iter().any(u8::is_ascii_lowercase) {
         // convert all uppercase to mixed case
         name = ucfirst(name.to_ascii_lowercase());
     }
-    let upper = |m: &crate::perl::regex::Captures<'_>| [&m[1], &m[2].to_ascii_uppercase()[..]].concat().into();
+    let upper = |m: &crate::regex::Captures<'_>| [&m[1], &m[2].to_ascii_uppercase()[..]].concat().into();
     let name = rx!(r"([a-z])[_ ]([a-z])").replace_all(&name, upper).unwrap_or(name);
     table::make_tag_name(&name)
 }
 
-fn ucfirst(mut s: Vec<u8>) -> PStr {
+fn ucfirst(mut s: Vec<u8>) -> Str {
     if let Some(c) = s.first_mut() {
         c.make_ascii_uppercase();
     }
@@ -70,31 +49,27 @@ fn ucfirst(mut s: Vec<u8>) -> PStr {
 }
 
 /// Convert ID3v1 text to exiftool character set.
-///
-/// @perl Image::ExifTool::ID3::ConvertID3v1Text
-fn convert_id3v1_text(et: &mut ExifTool, val: &PStr) -> PStr {
-    let charset = et.options.charset_id3.to_pstr();
+pub fn convert_id3v1_text(et: &mut ExifTool, val: &Str) -> Str {
+    let charset = et.options.charset_id3.to_str();
     et.decode(val, &charset.to_text())
 }
 
 /// Re-format time stamp in synchronized lyrics (eg. "[84.030]Da do do do" to
 /// "[01:24.03]Da do do do").
-///
-/// @perl Image::ExifTool::ID3::ConvertTimeStamp
-fn convert_time_stamp(val: &PStr) -> PStr {
+pub fn convert_time_stamp(val: &Str) -> Str {
     // do nothing if this isn't a time stamp (frame count doesn't contain a decimal)
     let Some(m) = rx!(r"^\[(\d+\.\d+)\]").captures(val) else { return val.clone() };
-    let mut time = Sv::Str(m.pstr(1)).to_num();
+    let mut time = Value::Str(m.str(1)).to_num();
     // print hours only if more than 60 minutes
     let hours = (time / 3600.0).trunc();
-    let mut h = Sv::str("");
+    let mut h = Value::str("");
     if hours != 0.0 {
         time -= hours * 3600.0;
-        h = Sv::from(format!("{hours}:"));
+        h = Value::from(format!("{hours}:"));
     }
     let mut min = (time / 60.0).trunc() as i64;
-    let mut sec = psprintf!("%05.2f", time - min as f64 * 60.0);
-    if Sv::Str(sec.clone()).to_num() >= 60.0 {
+    let mut sec = strf!("%05.2f", time - min as f64 * 60.0);
+    if Value::Str(sec.clone()).to_num() >= 60.0 {
         sec = "00.00".into();
         min += 1;
         if min >= 60 {
@@ -105,7 +80,7 @@ fn convert_time_stamp(val: &PStr) -> PStr {
             h = num::inc(&h); // (this removes the colon)
         }
     }
-    let time = psprintf!("[%s%.2d:%s]", h, min, sec);
+    let time = strf!("[%s%.2d:%s]", h, min, sec);
     [&time[..], m.after()].concat().into()
 }
 
@@ -115,9 +90,7 @@ fn wide_null(text: &[u8]) -> Option<usize> {
 }
 
 /// Process ID3 synchronized lyrics/text.
-///
-/// @perl Image::ExifTool::ID3::ProcessSynText
-fn process_syn_text(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_syn_text(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("SynLyrics", Some(0), Some(data.len() as i64));
     if data.len() <= 6 {
@@ -158,9 +131,9 @@ fn process_syn_text(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         let time = be32(&data, end);
         let text = decode_string(et, &data.slice(pos..pos + n), Some(enc));
         let time = match time_code {
-            2 => psprintf!("%.3f", time as f64 / 1000.0), // time in ms
-            1 => psprintf!("%.4d", time),                 // time in MPEG frames
-            _ => psprintf!("%.4d?", time),
+            2 => strf!("%.3f", time as f64 / 1000.0), // time in ms
+            1 => strf!("%.4d", time),                 // time in MPEG frames
+            _ => strf!("%.4d?", time),
         };
         let val = [b"[", &time[..], b"]", &text[..]].concat();
         et.handle_tag_with(table, "text", val, Parms { tag_info: info.clone(), ..Parms::default() });
@@ -170,30 +143,28 @@ fn process_syn_text(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process ID3 PRIV data.
-///
-/// @perl Image::ExifTool::ID3::ProcessPrivate
-fn process_private(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_private(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
     et.verbose_dir("PRIV", Some(0), Some(len));
     let (mut tag, start) = match data.iter().position(|b| *b == 0) {
         Some(n) => (data.slice(..n), n as i64 + 1),
-        None => (PStr::EMPTY, 0),
+        None => (Str::EMPTY, 0),
     };
-    if !table.is_true(&TagId::from(&tag)) {
+    if !table.contains(TagId::from(&tag)) {
         // translate '/' to '_' and remove spaces
         let name = tag.iter().filter(|b| **b != b' ').map(|b| if *b == b'/' { b'_' } else { *b });
         tag = name.collect::<Vec<u8>>().into();
         if !rx!(r"^[-\w]{1,24}$").is_match(&tag) {
             tag = "private".into();
         }
-        if !table.is_true(&TagId::from(&tag)) {
+        if !table.contains(TagId::from(&tag)) {
             let info = TagInfo::new(ucfirst(tag.to_vec()));
             info.set_binary(1);
             add_tag_to_table(table, &tag, info, false);
         }
     }
-    let key = et.handle_tag_with(table, &tag, Sv::Undef, Parms::at(&data, start, len - start));
+    let key = et.handle_tag_with(table, &tag, Value::Undef, Parms::at(&data, start, len - start));
     // set group1 name
     if let Some(key) = key {
         let group = et.str("ID3_Ver");
@@ -203,54 +174,45 @@ fn process_private(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Print ID3v2 Genre: content type with decoded genre numbers.
-///
-/// @perl Image::ExifTool::ID3::PrintGenre
-pub fn print_genre(val: &PStr) -> PStr {
-    let genres = pdata!("ID3.pm/genre").to_sv();
-    let find = |id: &[u8]| genres.as_hash().and_then(|h| h.get(id).cloned()).unwrap_or_default();
-    let name = |id: &[u8]| find(id).to_pstr();
-    // make sure that %genre has an entry for all numbers we are interested in
+pub fn print_genre(val: &Str) -> Str {
+    // find the numbers that aren't in the list
     // (genre numbers are in brackets for ID3v2.2 and v2.3. They are separated by nulls in
     //  ID3v2.4, but nulls are converted to '/' by DecodeString())
+    let mut unknown: Vec<Str> = Vec::new();
     for pattern in [rx!(r"\((\d+)\)"), rx!(r"(?:^|\/)(\d+)(\/|$)")] {
-        for m in pattern.captures_iter(val) {
-            if let (Sv::Hash(h), false) = (&genres, name(&m[1]).truthy()) {
-                h.borrow_mut().insert(m.pstr(1), Sv::from(format!("Unknown ({})", m.text(1))));
-            }
-        }
+        let numbers = pattern.captures_iter(val).map(|m| m.str(1));
+        unknown.extend(numbers.filter(|n| tables::id3::GENRE.look_up(n).is_none()));
     }
+    let name = |number: &[u8]| match tables::id3::GENRE.look_up(number) {
+        Some(name) => name.to_str(),
+        None if unknown.iter().any(|n| n[..] == *number) => [b"Unknown (", number, b")"].concat().into(),
+        None => {
+            num::warn_undef("concatenation (.) or string"); // (the pattern skips every second one of these)
+            Str::EMPTY
+        }
+    };
     let mut val = val.clone();
     if let Some(v) = rx!(r"\((\d+)\)").replace_all(&val, |m| [b"(", &name(&m[1])[..], b")"].concat().into()) {
         val = v;
     }
-    if let Some(v) = rx!(r"(^|\/)(\d+)(?=\/|$)").replace_all(&val, |m| {
-        let genre = find(&m[2]);
-        if genre.is_undef() {
-            num::warn_undef("concatenation (.) or string"); // (every second unknown number has no entry)
-        }
-        [&m[1], &genre.to_pstr()[..]].concat().into()
-    }) {
+    if let Some(v) = rx!(r"(^|\/)(\d+)(?=\/|$)").replace_all(&val, |m| [&m[1], &name(&m[2])[..]].concat().into()) {
         val = v;
     }
     // clean up by removing brackets and duplicates
-    rx!(r"^\(([^)]+)\)\1?$").replace(&val, |m| m.pstr(1)).unwrap_or(val)
+    rx!(r"^\(([^)]+)\)\1?$").replace(&val, |m| m.str(1)).unwrap_or(val)
 }
 
 /// Get Genre ID: genre number for a name, or undef.
-///
-/// @perl Image::ExifTool::ID3::GetGenreID
-pub fn get_genre_id(et: &mut ExifTool, name: &Sv) -> Sv {
-    reverse_lookup(et, name, &pdata!("ID3.pm/genre").to_sv())
+pub fn get_genre_id(name: &Value) -> Value {
+    reverse_lookup(name, Conv::Lookup(&tables::id3::GENRE))
 }
 
 /// Decode ID3 text, which is a list of strings if it contains null characters. It begins
 /// with an encoding byte unless the encoding is given: 0=ISO-8859-1, 1=UTF-16 BOM,
 /// 2=UTF-16BE, 3=UTF-8.
-///
-/// @perl Image::ExifTool::ID3::DecodeString
-fn decode_strings(et: &mut ExifTool, val: &PStr, enc: Option<i64>) -> Vec<PStr> {
+fn decode_strings(et: &mut ExifTool, val: &Str, enc: Option<i64>) -> Vec<Str> {
     if val.is_empty() {
-        return vec![PStr::EMPTY];
+        return vec![Str::EMPTY];
     }
     let (enc, val) = match enc {
         Some(e) => (e, val.clone()),
@@ -274,7 +236,7 @@ fn decode_strings(et: &mut ExifTool, val: &PStr, enc: Option<i64>) -> Vec<PStr> 
 
 /// Decode UTF-16 strings that are terminated by nulls. A byte order mark is also used for
 /// the strings after it.
-fn decode_wide(et: &mut ExifTool, mut text: Vec<u8>) -> Vec<PStr> {
+fn decode_wide(et: &mut ExifTool, mut text: Vec<u8>) -> Vec<Str> {
     let mut order = Order::Big;
     let mut vals = Vec::new();
     let mut pos = 0;
@@ -283,7 +245,7 @@ fn decode_wide(et: &mut ExifTool, mut text: Vec<u8>) -> Vec<PStr> {
         // there aren't any (in this case, a byte is left over for the next string)
         let odd = || Some((1, wide_null(rest.get(1..)?)? + 1));
         let (start, end) = wide_null(rest).map(|n| (0, n)).or_else(odd).unwrap_or((0, rest.len()));
-        let mut v = PStr::from(&rest[start..end]);
+        let mut v = Str::from(&rest[start..end]);
         let first = rest[0];
         pos += end + 2 - start;
         if let (1, Some(b)) = (start, text.get_mut(pos)) {
@@ -299,13 +261,11 @@ fn decode_wide(et: &mut ExifTool, mut text: Vec<u8>) -> Vec<PStr> {
 }
 
 /// Decode ID3 text: strings that are separated by nulls are joined by slashes.
-fn decode_string(et: &mut ExifTool, val: &PStr, enc: Option<i64>) -> PStr {
+fn decode_string(et: &mut ExifTool, val: &Str, enc: Option<i64>) -> Str {
     decode_strings(et, val, enc).join(&b"/"[..]).into()
 }
 
 /// Convert sync-safe integer to a number we can use, or `None` on invalid value.
-///
-/// @perl Image::ExifTool::ID3::UnSyncSafe
 fn un_sync_safe(val: i64) -> Option<i64> {
     if val & 0x80808080 != 0 {
         return None;
@@ -314,7 +274,7 @@ fn un_sync_safe(val: i64) -> Option<i64> {
 }
 
 /// Reverse the unsynchronization: `s/\xff\x00/\xff/g`
-fn remove_sync(data: &PStr) -> PStr {
+fn remove_sync(data: &Str) -> Str {
     let mut out = Vec::with_capacity(data.len());
     let mut rest = &data[..];
     while let Some(n) = index(rest, b"\xff\x00", 0) {
@@ -327,7 +287,7 @@ fn remove_sync(data: &PStr) -> PStr {
 
 /// Header of an ID3v2 frame. The value is at `offset`.
 struct Frame {
-    id: PStr,
+    id: Str,
     offset: i64,
     len: i64,
     flags: Flags,
@@ -352,13 +312,13 @@ impl Flags {
     }
 
     /// Text for verbose messages.
-    fn extra(&self) -> Option<PStr> {
+    fn extra(&self) -> Option<Str> {
         (!self.0.is_empty()).then(|| format!(", Flags={}", self.0.join(",")).into())
     }
 }
 
 /// Read the header of the next frame, at `offset`.
-fn read_frame(et: &mut ExifTool, data: &PStr, offset: i64, size: i64, vers: i64) -> Option<Frame> {
+fn read_frame(et: &mut ExifTool, data: &Str, offset: i64, size: i64, vers: i64) -> Option<Frame> {
     if vers < 0x0300 {
         // version 2.2 frame header is 6 bytes
         let id = data.substr(offset, 3);
@@ -396,7 +356,7 @@ fn frame_length(et: &mut ExifTool, offset: i64, size: i64, len: i64) -> i64 {
 }
 
 /// Get the contents of a frame. `None` with a warning if this isn't possible.
-fn read_contents(et: &mut ExifTool, data: &PStr, frame: &Frame, id: &PStr) -> Option<PStr> {
+fn read_contents(et: &mut ExifTool, data: &Str, frame: &Frame, id: &Str) -> Option<Str> {
     let flags = &frame.flags;
     if flags.has("Encrypt") {
         et.warn("Encrypted frames currently not supported");
@@ -449,9 +409,7 @@ fn read_contents(et: &mut ExifTool, data: &PStr, frame: &Frame, id: &PStr) -> Op
 }
 
 /// Process ID3v2 information.
-///
-/// @perl Image::ExifTool::ID3::ProcessID3v2
-fn process_id3v2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_id3v2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let (mut offset, size) = (dir.start(), dir.len());
     let vers = dir.get("Version").to_int();
@@ -471,16 +429,16 @@ fn process_id3v2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Find the definition of a frame. The ID of an unknown frame is changed so that it can be
 /// used as a tag ID. `None` if the frame should be ignored.
-fn frame_info(et: &mut ExifTool, table: Table, other: &mut Option<Table>, id: &mut PStr) -> Option<Option<TagRef>> {
+fn frame_info(et: &mut ExifTool, table: Table, other: &mut Option<Table>, id: &mut Str) -> Option<Option<TagRef>> {
     let info = et.get_tag_info(table, &*id);
     if info.is_some() {
         return Some(info);
     }
     // check for existence of the tag in other ID3 versions
     if other.is_none() {
-        *other = match &table.name()[..] {
-            b"Image::ExifTool::ID3::v2_4" => get_tag_table("Image::ExifTool::ID3::v2_3"),
-            b"Image::ExifTool::ID3::v2_3" => get_tag_table("Image::ExifTool::ID3::v2_4"),
+        *other = match table.name() {
+            "ID3::v2_4" => Some(self::table("ID3::v2_3")),
+            "ID3::v2_3" => Some(self::table("ID3::v2_4")),
             _ => None,
         };
     }
@@ -495,7 +453,7 @@ fn frame_info(et: &mut ExifTool, table: Table, other: &mut Option<Table>, id: &m
     if id.is_empty() {
         *id = "unknown".into();
     }
-    if table.is_true(&TagId::from(&*id)) {
+    if table.contains(TagId::from(&*id)) {
         return Some(None);
     }
     let info = TagInfo::new(format!("ID3_{id}"));
@@ -505,11 +463,11 @@ fn frame_info(et: &mut ExifTool, table: Table, other: &mut Option<Table>, id: &m
 
 /// Value of a frame.
 enum Decoded {
-    Val(Sv),
+    Val(Value),
     /// The value of a tag with another ID and definition.
-    Tag(PStr, Option<TagRef>, Sv),
+    Tag(Str, Option<TagRef>, Value),
     /// Text in some language.
-    Text(PStr, PStr),
+    Text(Str, Str),
     /// The frame has been processed, or it is invalid.
     Done,
 }
@@ -520,7 +478,7 @@ fn process_frame(
     dir: &DirInfo,
     table: Table,
     other: &mut Option<Table>,
-    data: &PStr,
+    data: &Str,
     frame: &Frame,
 ) {
     let mut id = frame.id.clone();
@@ -533,7 +491,7 @@ fn process_frame(
     };
     let Some(tag) = info.clone() else {
         if et.options.verbose.truthy() {
-            let p = Parms { table: Some(table), value: Some(Sv::Str(val)), ..parms };
+            let p = Parms { table: Some(table), value: Some(Value::Str(val)), ..parms };
             et.verbose_info(Some(&TagId::from(&id)), None, &p);
         }
         return;
@@ -548,7 +506,7 @@ fn process_frame(
             if lang.len() == 3 && lang.iter().all(u8::is_ascii_alphabetic) && lang != b"eng" {
                 info = get_lang_info(&tag, &lang.to_ascii_lowercase());
             }
-            Sv::Str(v)
+            Value::Str(v)
         }
         Decoded::Done => return,
     };
@@ -557,7 +515,7 @@ fn process_frame(
 
 /// Decode data in a frame. (It is bad form to hard-code these, but the ID3 frame formats
 /// are so variable that it would be more work to define format types for each of them.)
-fn decode_frame(et: &mut ExifTool, table: Table, info: &TagRef, id: &PStr, val: PStr) -> Decoded {
+fn decode_frame(et: &mut ExifTool, table: Table, info: &TagRef, id: &Str, val: Str) -> Decoded {
     let len = val.len(); // actual value length (after decompression, etc)
     let min_len = match &id[..] {
         b"COM" | b"COMM" | b"ULT" | b"USLT" | b"USER" => 5,
@@ -605,7 +563,7 @@ fn decode_frame(et: &mut ExifTool, table: Table, info: &TagRef, id: &PStr, val: 
             let mut strs = decode_strings(et, &val, None);
             if let Some(s) = strs.get_mut(1) {
                 // format date
-                let date = |m: &crate::perl::regex::Captures<'_>| {
+                let date = |m: &crate::regex::Captures<'_>| {
                     format!("{}:{}:{} ", m.text(1), m.text(2), m.text(3)).into()
                 };
                 if let Some(d) = rx!(r"^(\d{4})(\d{2})(\d{2})"; "s").replace(s, date) {
@@ -629,12 +587,12 @@ fn decode_frame(et: &mut ExifTool, table: Table, info: &TagRef, id: &PStr, val: 
             return Decoded::Done;
         }
         _ if info.format().is_some_and(|f| f.truthy()) || info.is_sub_dir() => {
-            et.handle_tag_with(table, id, Sv::Undef, Parms { data_pt: Some(val), ..Parms::default() });
+            et.handle_tag_with(table, id, Value::Undef, Parms { data_pt: Some(val), ..Parms::default() });
             return Decoded::Done;
         }
         b"GRP1" | b"MVNM" | b"MVIN" => {
             // (PH guess)
-            rx!(r"(^\0+|\0+$)").replace_all(&val, |_| PStr::EMPTY).unwrap_or(val)
+            rx!(r"(^\0+|\0+$)").replace_all(&val, |_| Str::EMPTY).unwrap_or(val)
         }
         _ if !info.binary() => {
             et.warn(format!("Don't know how to handle {id} frame"));
@@ -642,36 +600,36 @@ fn decode_frame(et: &mut ExifTool, table: Table, info: &TagRef, id: &PStr, val: 
         }
         _ => val,
     };
-    Decoded::Val(Sv::Str(text))
+    Decoded::Val(Value::Str(text))
 }
 
 /// Counter with any number of bytes.
-fn counter(first: u64, bytes: &[u8]) -> Sv {
-    Sv::uint(bytes.iter().fold(first, |n, b| (n << 8).wrapping_add((*b).into())))
+fn counter(first: u64, bytes: &[u8]) -> Value {
+    Value::uint(bytes.iter().fold(first, |n, b| (n << 8).wrapping_add((*b).into())))
 }
 
 /// The tag for a user-defined frame.
-fn user_tag(table: Table, id: &PStr, desc: &PStr, name: &PStr, val: PStr) -> Decoded {
-    let id = PStr::from([&id[..], b"_", &desc[..]].concat());
+fn user_tag(table: Table, id: &Str, desc: &Str, name: &Str, val: Str) -> Decoded {
+    let id = Str::from([&id[..], b"_", &desc[..]].concat());
     let info = table.info(&id).unwrap_or_else(|| {
         add_tag_to_table(table, &id, TagInfo::new(make_tag_name(name)), false)
     });
-    Decoded::Tag(id, Some(info), Sv::Str(val))
+    Decoded::Tag(id, Some(info), Value::Str(val))
 }
 
 /// Decode a user-defined text frame: two encoded strings separated by a null.
-fn user_text(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded {
+fn user_text(et: &mut ExifTool, table: Table, id: &Str, val: &Str) -> Decoded {
     let vals = decode_strings(et, val, None);
     let str = |i: usize| vals.get(i).cloned().unwrap_or_default();
     let (desc, text) = (str(0), str(1));
     if desc.is_empty() {
-        return Decoded::Val(Sv::Str(text));
+        return Decoded::Val(Value::Str(text));
     }
     user_tag(table, id, &desc, &desc, text)
 }
 
 /// Decode a user-defined URL: one encoded string and one Latin string separated by a null.
-fn user_url(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded {
+fn user_url(et: &mut ExifTool, table: Table, id: &Str, val: &Str) -> Decoded {
     if val.is_empty() {
         num::warn_undef_var("$enc", "numeric eq (==)");
     }
@@ -690,7 +648,7 @@ fn user_url(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded {
     let desc = decode_string(et, &val.slice(..end + 1), None);
     let url = et.decode(&rest.slice(next..).before_null(), "Latin");
     if desc.is_empty() {
-        return Decoded::Val(Sv::Str(url));
+        return Decoded::Val(Value::Str(url));
     }
     let mut name = desc.clone();
     if !rx!(r"url"; "i").is_match(&name) {
@@ -701,7 +659,7 @@ fn user_url(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Decoded {
 
 /// Extract the attributes of a picture, and return the image. `None` if the frame is
 /// invalid.
-fn picture(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Option<PStr> {
+fn picture(et: &mut ExifTool, table: Table, id: &Str, val: &Str) -> Option<Str> {
     let enc = get8u(val, 0);
     // header: encoding, image format or MIME type, picture type, description
     let header = match (enc == 1 || enc == 2, &id[..]) {
@@ -714,8 +672,8 @@ fn picture(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Option<PSt
         et.warn(format!("Invalid {id} frame"));
         return None;
     };
-    let mut attrs = vec![Sv::Str(m.pstr(1)), Sv::Int(get8u(&m[2], 0))];
-    attrs.extend(decode_strings(et, &m.pstr(3), Some(enc)).into_iter().map(Sv::Str));
+    let mut attrs = vec![Value::Str(m.str(1)), Value::Int(get8u(&m[2], 0))];
+    attrs.extend(decode_strings(et, &m.str(3), Some(enc)).into_iter().map(Value::Str));
     for (i, attr) in attrs.into_iter().enumerate() {
         // must store descriptions even if they are empty to maintain
         // sync between copy numbers when multiple images
@@ -725,7 +683,7 @@ fn picture(et: &mut ExifTool, table: Table, id: &PStr, val: &PStr) -> Option<PSt
 }
 
 /// Decode the relative volume adjustment of ID3v2.2 and v2.3. `None` if the frame is short.
-fn relative_volume(val: &[u8]) -> Option<PStr> {
+fn relative_volume(val: &[u8]) -> Option<Str> {
     const CHANNELS: [(&str, usize, usize, u8); 6] = [
         ("Right", 0, 2, 0x01),
         ("Left", 1, 3, 0x02),
@@ -739,27 +697,27 @@ fn relative_volume(val: &[u8]) -> Option<PStr> {
         _ => return None,
     };
     let bytes = usize::from(bits).div_ceil(8);
-    let max = num::sub(&num::shl(&Sv::Int(1), &Sv::Int(bits.into())), &Sv::Int(1));
+    let max = num::sub(&num::shl(&Value::Int(1), &Value::Int(bits.into())), &Value::Int(1));
     let mut vals = Vec::new();
     for (name, vol, peak, bit) in CHANNELS {
         // (the peak volume is not used in the printout)
         let (Some(d), true) = (dat.get(vol * bytes..), dat.len() >= (peak + 1) * bytes) else { break };
-        let add = |n: Sv, b: &u8| num::add(&num::mul(&n, &Sv::Int(256)), &Sv::Int((*b).into()));
-        let mut rel = d.iter().take(bytes).fold(Sv::Int(0), add);
+        let add = |n: Value, b: &u8| num::add(&num::mul(&n, &Value::Int(256)), &Value::Int((*b).into()));
+        let mut rel = d.iter().take(bytes).fold(Value::Int(0), add);
         if flag & bit == 0 {
             rel = num::neg(&rel);
         }
-        let percent = num::div(&num::mul(&Sv::Int(100), &rel), &max).unwrap_or_default();
-        vals.push(psprintf!("%+.1f%% %s", percent, name));
+        let percent = num::div(&num::mul(&Value::Int(100), &rel), &max).unwrap_or_default();
+        vals.push(strf!("%+.1f%% %s", percent, name));
     }
     Some(vals.join(&b", "[..]).into())
 }
 
 /// Decode the relative volume adjustment of ID3v2.4.
-fn relative_volume2(val: &PStr) -> PStr {
+fn relative_volume2(val: &Str) -> Str {
     let (mut pos, id) = match val.iter().position(|b| *b == 0) {
         Some(n) => (n as i64 + 1, val.slice(..n)),
-        None => (1, PStr::EMPTY),
+        None => (1, Str::EMPTY),
     };
     let mut vals = Vec::new();
     while pos + 4 <= val.len() as i64 {
@@ -778,8 +736,8 @@ fn relative_volume2(val: &PStr) -> PStr {
         let db = get16s(val, pos + 1) as f64 / 512.0;
         // convert dB to percent as displayed by iTunes 10.5
         // (not sure why I need to divide by 20 instead of 10 as expected - PH)
-        let percent = num::pow(&Sv::Int(10), &Sv::Num(db / 20.0 + 2.0)).to_num() - 100.0;
-        vals.push(psprintf!("%+.1f%% %s", percent, channel));
+        let percent = num::pow(&Value::Int(10), &Value::Num(db / 20.0 + 2.0)).to_num() - 100.0;
+        vals.push(strf!("%+.1f%% %s", percent, channel));
         // step to next channel (ignoring peak volume)
         pos += 4 + (get8u(val, pos + 3) + 7) / 8;
     }
@@ -868,7 +826,7 @@ fn read_id3v2(et: &mut ExifTool, raf: &Raf, data_pos: i64) -> Option<Block> {
 
 /// Read ID3v1 trailer if it exists, and the "Enhanced TAG" information in front of it.
 fn read_id3v1(raf: &Raf, data_pos: i64) -> Vec<Block> {
-    let block = |data: PStr, pos: i64, table, title: &str| {
+    let block = |data: Str, pos: i64, table, title: &str| {
         let len = data.len() as i64;
         let dir = DirInfo {
             data_pos: Some(pos),
@@ -900,7 +858,7 @@ fn read_lyrics3(et: &mut ExifTool, raf: &Raf, trailer_size: i64) {
     let Some(m) = rx!(r"^(.{6})LYRICS(END|200)$").captures(&buff) else { return };
     // Lyrics3 version ('END' for version 1)
     let v1 = &m[2] == b"END";
-    let max_len = if v1 { 5100.0 } else { num::numify_warn(&m.pstr(1).into(), "addition (+)").to_num() + 15.0 };
+    let max_len = if v1 { 5100.0 } else { num::numify_warn(&m.str(1).into(), "addition (+)").to_num() + 15.0 };
     let num = max_len.min(raf.tell() as f64);
     let len = num as i64;
     let data = if num.fract() == 0.0 && raf.seek(-len, 1) { raf.read_exact(len) } else { None };
@@ -916,7 +874,7 @@ fn read_lyrics3(et: &mut ExifTool, raf: &Raf, trailer_size: i64) {
 }
 
 /// Process Lyrics3 data from "LYRICSBEGIN", which is at `start`.
-fn process_lyrics3(et: &mut ExifTool, mut data: PStr, start: i64, len: i64, v1: bool) {
+fn process_lyrics3(et: &mut ExifTool, mut data: Str, start: i64, len: i64, v1: bool) {
     let mut pos = start + 11;
     // (the search for fields starts at this position, but Perl forgets it in verbose mode
     // if the data is changed)
@@ -942,12 +900,12 @@ fn process_lyrics3(et: &mut ExifTool, mut data: PStr, start: i64, len: i64, v1: 
     // Lyrics3 v2.00
     // (note: the size field is 5 digits,, not 6 as per the documentation)
     while let Some(m) = rx!(r"\G(.{3})(\d{5})").captures_at(&data, search_pos) {
-        let (tag, size) = (m.pstr(1), m.int(2));
+        let (tag, size) = (m.str(1), m.int(2));
         pos += 8;
         if pos + size > data.len() as i64 {
             break;
         }
-        if !table.is_true(&TagId::from(&tag)) {
+        if !table.contains(TagId::from(&tag)) {
             let name = table::make_tag_name(&[b"Lyrics3_", &tag[..]].concat());
             add_tag_to_table(table, &tag, TagInfo::new(name), false);
         }
@@ -972,7 +930,7 @@ fn process_audio(et: &mut ExifTool, dir: &mut DirInfo, raf: &Raf, start: i64) {
         raf.seek(start, 0);
         // set type for this file if we are successful
         et.file_type = ty.into();
-        require(&format!("Image::ExifTool::{module}"));
+        require(module);
         // process the file
         let done = match ty {
             "APE" => ape::process_ape(et, dir),
@@ -992,8 +950,6 @@ fn process_audio(et: &mut ExifTool, dir: &mut DirInfo, raf: &Raf, start: i64) {
 /// Returns 1 on success, 0 if this file didn't contain ID3 information.
 /// - also processes audio data if any ID3 information was found
 /// - sets ExifTool DoneID3 to 1 when called, or to trailer size if an ID3v1 trailer exists
-///
-/// @perl Image::ExifTool::ID3::ProcessID3
 pub fn process_id3(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     if et.flag("DoneID3") {
         return 0; // avoid infinite recursion
@@ -1050,18 +1006,19 @@ pub fn process_id3(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     found.into()
 }
 
+/// Process the ID3 information of a file.
+pub fn process_id3_file(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+    process_id3(et, dir)
+}
+
 /// Process ID3 directory.
-///
-/// @perl Image::ExifTool::ID3::ProcessID3Dir
-fn process_id3_dir(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_id3_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     et.verbose_dir("ID3", None, Some(dir.data().len() as i64));
     process_id3(et, dir)
 }
 
 /// Process ID3 General Encapsulated Object.
-///
-/// @perl Image::ExifTool::ID3::ProcessGEOB
-fn process_geob(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_geob(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("GEOB", None, Some(data.len() as i64));
     if data.len() < 4 {
@@ -1079,9 +1036,9 @@ fn process_geob(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.warn("Invalid GEOB frame");
         return 0;
     };
-    let mime = m.pstr(1);
-    let mut names = decode_strings(et, &m.pstr(2), Some(enc));
-    names.extend(decode_strings(et, &m.pstr(3), Some(enc)));
+    let mime = m.str(1);
+    let mut names = decode_strings(et, &m.str(2), Some(enc));
+    names.extend(decode_strings(et, &m.str(3), Some(enc)));
     let data = data.slice(m.end()..); // remove header
     dir.data_pt = Some(data.clone());
     let tags = ["GEOB-Mime", "GEOB-File", "GEOB-Desc"];
@@ -1090,18 +1047,16 @@ fn process_geob(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             et.handle_tag(table, tag, val);
         }
     }
-    if table.is_true(&TagId::from(&mime)) {
-        et.handle_tag_with(table, &mime, Sv::Undef, Parms::at(&data, 0, data.len() as i64));
+    if table.contains(TagId::from(&mime)) {
+        et.handle_tag_with(table, &mime, Value::Undef, Parms::at(&data, 0, data.len() as i64));
     } else {
-        et.handle_tag(table, "GEOB-Data", Sv::bin(data));
+        et.handle_tag(table, "GEOB-Data", Value::bin(data));
     }
     1
 }
 
 /// Extract ID3 information from an MP3 audio file. Returns 1 on success, 0 if this wasn't a
 /// valid MP3 file.
-///
-/// @perl Image::ExifTool::ID3::ProcessMP3
 pub fn process_mp3(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // must first check for leading/trailing ID3 information
     // (and process the rest of the file if found)
@@ -1117,7 +1072,7 @@ pub fn process_mp3(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         let scan_len = if ext == "MP3" { 8192 } else { 256 };
         let mut buff = raf.read(scan_len);
         if !buff.is_empty() {
-            require("Image::ExifTool::MPEG");
+            require("MPEG");
             if rx!(r"\0\0\x01(\xb3|\xc0)").is_match(&buff) {
                 // look for A/V headers in first 64kB
                 buff = [&buff[..], &raf.read(0x10000 - scan_len)[..]].concat().into();
@@ -1133,7 +1088,7 @@ pub fn process_mp3(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
     // check for an APE trailer if this was a valid A/V file and we haven't already done it
     if found && !et.flag("DoneAPE") {
-        require("Image::ExifTool::APE");
+        require("APE");
         ape::process_ape(et, dir);
     }
     found.into()

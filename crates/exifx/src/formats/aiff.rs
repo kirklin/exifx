@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `AIFF.pm`: Audio Interchange File Format, and the similar container of DjVu.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::AIFF" =>
-    Process ProcessComment = process_comment;
-    Process ProcessAIFF = |et, dir, _| process_aiff(et, dir);
-}
+use crate::value::{Str, Value};
 
 /// Process AIFF Comment chunk. Returns 1 on success.
-///
-/// @perl Image::ExifTool::AIFF::ProcessComment
-fn process_comment(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_comment(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = dir.len();
     if len <= 2 {
@@ -49,8 +42,6 @@ fn process_comment(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Extract information from a AIFF file. Returns 1 on success, 0 if this wasn't a valid
 /// AIFF file.
-///
-/// @perl Image::ExifTool::AIFF::ProcessAIFF
 pub fn process_aiff(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid AIFF file
@@ -137,7 +128,7 @@ pub fn process_aiff(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
                 buff = trim_nulls(buff);
             }
             let p = Parms { data_pos: Some(pos), ..Parms::at(&buff, 0, len) };
-            et.handle_tag_with(table, &tag, Sv::from(&buff), p);
+            et.handle_tag_with(table, &tag, Value::from(&buff), p);
         } else if len == 0 {
             empty += 1;
             if empty < 100 {
@@ -166,6 +157,6 @@ pub fn process_aiff(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Remove trailing nulls: `s/\0+$//`
-fn trim_nulls(s: PStr) -> PStr {
+fn trim_nulls(s: Str) -> Str {
     rx!(r"\0+$").replace(&s, |_| "".into()).unwrap_or(s)
 }

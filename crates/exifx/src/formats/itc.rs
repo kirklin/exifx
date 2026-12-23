@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `ITC.pm`: iTunes Cover Flow artwork files.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::set_byte_order;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-
-crate::subs! { "Image::ExifTool::ITC" =>
-    Process ProcessITC = |et, dir, _| process_itc(et, dir);
-}
+use crate::value::{Str, Value};
 
 /// Process an iTunes Cover Flow (ITC) file. Returns 1 on success, 0 if this wasn't a valid
 /// ITC file.
-///
-/// @perl Image::ExifTool::ITC::ProcessITC
 pub fn process_itc(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let mut rtn = 0;
@@ -73,7 +67,7 @@ fn be32(d: &[u8]) -> i64 {
     d.iter().take(4).fold(0, |n, b| n << 8 | i64::from(*b))
 }
 
-fn process_block(et: &mut ExifTool, name: &str, data: PStr, pos: i64, tab: &str) {
+fn process_block(et: &mut ExifTool, name: &str, data: Str, pos: i64, tab: &str) {
     let mut dir =
         DirInfo { dir_name: Some(name.into()), data_pt: Some(data), data_pos: Some(pos), ..DirInfo::default() };
     et.process_directory(&mut dir, table(tab));
@@ -115,7 +109,7 @@ fn process_item(et: &mut ExifTool, raf: &Raf, size: i64) -> Option<()> {
     if size > 0 {
         let info = et.get_tag_info(table("ITC::Main"), "data")?;
         let image = et.extract_binary(pos, size, Some(&info.name().to_text()));
-        et.found_tag(&info, Sv::new_ref(image.into()));
+        et.found_tag(&info, Value::new_ref(image.into()));
         // skip the rest of the block if necessary
         if !raf.seek(pos + size, 0) {
             return None;

@@ -2,24 +2,17 @@
 //! Port of `Audible.pm`: Audible audio books, and their information in M4B files.
 
 use super::html::unescape_html;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
+use crate::engine::modules::require;
+use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::Audible" =>
-    Process ProcessAudible_meta = process_audible_meta;
-    Process ProcessAudible_cvrx = process_audible_cvrx;
-    Process ProcessAA = |et, dir, _| process_aa(et, dir);
-}
+use crate::value::{Str, Value};
 
 /// Process Audible 'meta' tags from M4B files. Returns 1 on success.
-///
-/// @perl Image::ExifTool::Audible::ProcessAudible_meta
-fn process_audible_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_audible_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let dir_len = data.len() as i64;
     if dir_len < 4 {
@@ -65,9 +58,7 @@ fn process_audible_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
 }
 
 /// Process Audible 'cvrx' cover art atom from M4B files. Returns 1 on success.
-///
-/// @perl Image::ExifTool::Audible::ProcessAudible_cvrx
-fn process_audible_cvrx(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_audible_cvrx(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let dir_len = data.len() as i64;
     if 0x0a > dir_len {
@@ -83,15 +74,13 @@ fn process_audible_cvrx(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
     }
     et.verbose_dir("Audible_cvrx", None, Some(dir_len));
     let at = |start, size| Parms { data_pos: dir.data_pos, ..Parms::at(&data, start, size) };
-    et.handle_tag_with(table, "CoverArtType", Sv::Undef, at(0x0a, len));
-    et.handle_tag_with(table, "CoverArt", Sv::Undef, at(0x0a + len + 6, size));
+    et.handle_tag_with(table, "CoverArtType", Value::Undef, at(0x0a, len));
+    et.handle_tag_with(table, "CoverArt", Value::Undef, at(0x0a + len + 6, size));
     1
 }
 
 /// Read information from an Audible .AA file. Returns 1 on success, 0 if this wasn't a valid
 /// AA file.
-///
-/// @perl Image::ExifTool::Audible::ProcessAA
 pub fn process_aa(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // check magic number
@@ -104,7 +93,7 @@ pub fn process_aa(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     if size.is_defined() {
         // first 4 bytes of the file should be the filesize
         let n = head[..4].iter().fold(0, |n, b| n << 8 | i64::from(*b));
-        if !size.num_eq(&Sv::Int(n)) {
+        if !size.num_eq(&Value::Int(n)) {
             return 0;
         }
     }
@@ -173,7 +162,7 @@ pub fn process_aa(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Parse the metadata dictionary of an AA file.
-fn process_dictionary(et: &mut ExifTool, buff: &PStr, offset: i64, table: Table) {
+fn process_dictionary(et: &mut ExifTool, buff: &Str, offset: i64, table: Table) {
     let length = buff.len() as i64;
     if length < 4 {
         et.warn("Bad dictionary");
@@ -185,7 +174,7 @@ fn process_dictionary(et: &mut ExifTool, buff: &PStr, offset: i64, table: Table)
         return;
     }
     let mut pos = 4; // dictionary starts immediately after count
-    require("Image::ExifTool::HTML"); // (for unescape_html)
+    require("HTML"); // (for unescape_html)
     et.verbose_dir("Audible Metadata", Some(num), None);
     for i in 0..num {
         let tag_pos = pos + 9; // position of tag string

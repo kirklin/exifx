@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `DSF.pm`: DSD Stream Files.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get64u, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::PStr;
-
-crate::subs! { "Image::ExifTool::DSF" =>
-    Process ProcessDSF = |et, dir, _| process_dsf(et, dir);
-}
+use crate::value::Str;
 
 /// Process DSF audio file. Returns 1 on success, 0 if this wasn't a valid DSF file.
-///
-/// @perl Image::ExifTool::DSF::ProcessDSF
 pub fn process_dsf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid DSF file
@@ -33,7 +27,7 @@ pub fn process_dsf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let meta_pos = get64u(&head, 20);
 
     // process the DSF 'fmt ' chunk
-    let buff = PStr::from([&head[28..], &fmt[..]].concat());
+    let buff = Str::from([&head[28..], &fmt[..]].concat());
     let len = buff.len() as i64;
     let mut d = DirInfo { data_pt: Some(buff), dir_start: Some(0), dir_len: Some(len), ..DirInfo::default() };
     et.process_binary_data(&mut d, table("DSF::Main"));

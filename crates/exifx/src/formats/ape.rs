@@ -2,23 +2,18 @@
 //! Port of `APE.pm`: Monkey's Audio files, and APE tags in other audio files.
 
 use super::vorbis::comment_name;
+use crate::{groups, rx};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, le32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{add_tag_to_table, is_special, require, table, Table};
+use crate::engine::modules::require;
+use crate::engine::table::{add_tag_to_table, is_special, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-use crate::{groups, rx};
-
-crate::subs! { "Image::ExifTool::APE" =>
-    Process ProcessAPE = |et, dir, _| process_ape(et, dir);
-}
+use crate::value::{num, Str, Value};
 
 /// Make tag info hash for specified tag.
-///
-/// @perl Image::ExifTool::APE::MakeTag
-fn make_tag(tag: &PStr, table: Table) {
+fn make_tag(tag: &Str, table: Table) {
     let info = TagInfo::new(comment_name(tag));
     if tag.starts_with(b"Cover Art") && !rx!(r"Desc$").is_match(tag) {
         info.set_groups(groups!(2 => "Preview"));
@@ -28,12 +23,10 @@ fn make_tag(tag: &PStr, table: Table) {
 
 /// Extract information from an APE file. Just looks for APE trailer if FileType is already
 /// set. Returns 1 on success, 0 if this wasn't a valid APE file.
-///
-/// @perl Image::ExifTool::APE::ProcessAPE
 pub fn process_ape(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // must first check for leading/trailing ID3 information
     if !et.flag("DoneID3") {
-        require("Image::ExifTool::ID3");
+        require("ID3");
         if super::id3::process_id3(et, dir) != 0 {
             return 1;
         }
@@ -83,7 +76,7 @@ pub fn process_ape(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         }
     };
     // read the APE data (we have just read the APE header or footer)
-    let version = num::div(&Sv::Int(le32(&buff, 8)), &Sv::Int(1000)).unwrap_or_default().to_text();
+    let version = num::div(&Value::Int(le32(&buff, 8)), &Value::Int(1000)).unwrap_or_default().to_text();
     let size = le32(&buff, 12) - 32; // get size of data only
     let count = le32(&buff, 16);
     let data = if size & 0x8000_0000 == 0 && (has_header || raf.seek(-size - 32, 1)) {
@@ -110,7 +103,7 @@ pub fn process_ape(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Process the header of a Monkey's Audio file, given its first 32 bytes.
-fn process_mac_header(et: &mut ExifTool, raf: &crate::engine::raf::Raf, buff: PStr) {
+fn process_mac_header(et: &mut ExifTool, raf: &crate::engine::raf::Raf, buff: Str) {
     let vers = get16u(&buff, 4);
     let (data, table) = if vers <= 3970 {
         (buff.slice(4..), table("APE::OldHeader"))
@@ -128,7 +121,7 @@ fn process_mac_header(et: &mut ExifTool, raf: &crate::engine::raf::Raf, buff: PS
 
 /// Process the APE tags. Returns the number of tags, which is less than `count` if there
 /// was a problem.
-fn process_tags(et: &mut ExifTool, data: &PStr, data_pos: i64, count: i64) -> i64 {
+fn process_tags(et: &mut ExifTool, data: &Str, data_pos: i64, count: i64) -> i64 {
     let table = table("APE::Main");
     let size = data.len() as i64;
     let mut pos = 0;
@@ -150,7 +143,7 @@ fn process_tags(et: &mut ExifTool, data: &PStr, data_pos: i64, count: i64) -> i6
         if pos + len > size {
             return i;
         }
-        let mut val = Sv::Str(data.substr(pos, len));
+        let mut val = Value::Str(data.substr(pos, len));
         if !table.contains(&tag) {
             make_tag(&tag, table);
         }
@@ -161,10 +154,10 @@ fn process_tags(et: &mut ExifTool, data: &PStr, data_pos: i64, count: i64) -> i6
             if tag.starts_with(b"Cover Art") {
                 let n = bin.iter().take_while(|b| (0x20..0x7f).contains(*b)).count();
                 if bin.get(n) == Some(&0) {
-                    let desc = Sv::Str(bin.slice(..n));
+                    let desc = Value::Str(bin.slice(..n));
                     bin = bin.slice(n + 1..);
                     if desc.truthy() {
-                        let t = PStr::from([&tag[..], b" Desc"].concat());
+                        let t = Str::from([&tag[..], b" Desc"].concat());
                         if !table.contains(&t) {
                             make_tag(&t, table);
                         }
@@ -172,7 +165,7 @@ fn process_tags(et: &mut ExifTool, data: &PStr, data_pos: i64, count: i64) -> i6
                     }
                 }
             }
-            val = Sv::bin(bin);
+            val = Value::bin(bin);
         }
         let p = Parms { index: Some(i), data_pos: Some(data_pos), ..Parms::at(data, pos, len) };
         et.handle_tag_with(table, &tag, val, p);

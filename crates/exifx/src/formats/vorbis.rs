@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Vorbis.pm`: comments in Ogg Vorbis, Theora, Opus and FLAC files.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, is_special, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::PStr;
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::Vorbis" =>
-    Process ProcessComments = process_comments;
-}
+use crate::value::Str;
 
 /// Process Vorbis comments. Returns 1 on success, otherwise returns 0 and adds a warning.
-///
-/// @perl Image::ExifTool::Vorbis::ProcessComments
 pub fn process_comments(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
@@ -40,7 +34,7 @@ pub fn process_comments(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
                 if is_special(&tag) {
                     tag.push(b'_');
                 }
-                (PStr::from(tag), buff.slice(i + 1..))
+                (Str::from(tag), buff.slice(i + 1..))
             }
             None => {
                 let n = if pos + 4 < end { get32u(&data, pos) } else { 0 };
@@ -71,7 +65,7 @@ pub fn process_comments(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
 
 /// Make a tag name from the name of a comment: "REPLAY GAIN_mode" gives "ReplayGainMode"
 /// (also used for APE tags).
-pub(crate) fn comment_name(tag: &[u8]) -> PStr {
+pub(crate) fn comment_name(tag: &[u8]) -> Str {
     let mut name = tag.to_ascii_lowercase();
     if let Some(c) = name.first_mut() {
         c.make_ascii_uppercase();

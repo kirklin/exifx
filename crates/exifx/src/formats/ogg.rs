@@ -2,20 +2,17 @@
 //! Port of `Ogg.pm`: Ogg container files with Vorbis, Theora, Opus or FLAC streams.
 
 use super::{flac, id3};
+use crate::outf;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get8u, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, require};
+use crate::engine::table::get_tag_table;
 use crate::engine::tag::TagId;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::outf;
-use crate::perl::PStr;
+use crate::value::Str;
 use rustc_hash::FxHashMap;
-
-crate::subs! { "Image::ExifTool::Ogg" =>
-    Process ProcessOGG = |et, dir, _| process_ogg(et, dir);
-}
 
 /// Maximum number of packets to scan from each stream in a file.
 const MAX_PACKETS: i64 = 2;
@@ -36,9 +33,7 @@ fn packet_type(data: &[u8]) -> Option<(&'static str, TagId, i64)> {
 }
 
 /// Process Ogg packet. Returns 1 on success.
-///
-/// @perl Image::ExifTool::Ogg::ProcessPacket
-fn process_packet(et: &mut ExifTool, data: PStr) -> i64 {
+fn process_packet(et: &mut ExifTool, data: Str) -> i64 {
     let Some((codec, tag, pos)) = packet_type(&data) else { return 0 };
     // this is an OGV file if it contains Theora video
     if codec == "Theora" && et.file_type == "OGG" {
@@ -47,18 +42,18 @@ fn process_packet(et: &mut ExifTool, data: PStr) -> i64 {
     if codec == "Opus" && et.file_type == "OGG" {
         et.override_file_type("OPUS", None, None);
     }
-    let Some(main) = get_tag_table(format!("Image::ExifTool::{codec}::Main")) else { return 0 };
+    let Some(main) = get_tag_table(format!("{codec}::Main")) else { return 0 };
     let Some(info) = et.get_tag_info(main, tag) else { return 0 };
     let Some(sub) = info.sub_dir() else { return 0 };
     let mut dir =
         DirInfo { data_pt: Some(data), dir_name: Some(info.name()), dir_start: Some(pos), ..DirInfo::default() };
-    let sub_table = sub.tag_table.as_ref().and_then(get_tag_table);
+    let sub_table = sub.table();
     // set group1 so Theoris comments can be distinguised from Vorbis comments
     if codec == "Theora" {
         et.set_group1 = Some(codec.into());
     }
-    if let Some(o) = &sub.byte_order {
-        set_byte_order(o);
+    if !sub.byte_order.is_empty() {
+        set_byte_order(sub.byte_order);
     }
     let rtn = sub_table.map_or(0, |t| et.process_directory(&mut dir, t));
     set_byte_order("II");
@@ -73,12 +68,10 @@ fn is_header(data: &[u8]) -> bool {
 
 /// Extract information from an Ogg file. Returns 1 on success, 0 if this wasn't a valid Ogg
 /// file.
-///
-/// @perl Image::ExifTool::Ogg::ProcessOGG
 pub fn process_ogg(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // must first check for leading/trailing ID3 information
     if !et.flag("DoneID3") {
-        require("Image::ExifTool::ID3");
+        require("ID3");
         if id3::process_id3(et, dir) != 0 {
             return 1;
         }
@@ -89,7 +82,7 @@ pub fn process_ogg(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut packets = 0;
     let mut streams = 0;
     let mut stream = 0i64;
-    let mut buff = PStr::EMPTY;
+    let mut buff = Str::EMPTY;
     let mut vals: FxHashMap<i64, Vec<u8>> = FxHashMap::default();
     let mut stream_page: FxHashMap<i64, i64> = FxHashMap::default();
     let mut num_flac: Option<i64> = None;
@@ -225,7 +218,7 @@ pub fn process_ogg(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     if num_flac.is_some() {
         if let Some(v) = vals.remove(&stream) {
             // process FLAC headers as if it was a complete FLAC file
-            require("Image::ExifTool::FLAC");
+            require("FLAC");
             flac::process_flac(et, &mut DirInfo::from_raf(&Raf::from_data(v)));
         }
     }

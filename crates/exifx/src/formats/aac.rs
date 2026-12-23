@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `AAC.pm`: Advanced Audio Coding files.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::AAC" =>
-    Process ProcessAAC = |et, dir, _| process_aac(et, dir);
-}
 
 /// Extract information from an AAC audio file. Returns 1 on success, 0 if this wasn't a
 /// valid AAC file.
@@ -26,8 +22,6 @@ crate::subs! { "Image::ExifTool::AAC" =>
 ///  p = private                  N = number of raw data blocks in frame
 ///  C = channel configuration
 /// ```
-///
-/// @perl Image::ExifTool::AAC::ProcessAAC
 pub fn process_aac(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(buff) = raf.read_exact(7) else { return 0 };
