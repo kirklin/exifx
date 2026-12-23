@@ -12,28 +12,26 @@ mod value;
 
 pub use rebuild::rebuild_maker_notes;
 
+use crate::{rx, strcat};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, set16, set32, set_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
+use crate::formats::exif::format_bytes;
 use crate::formats::exif::ifd::{process_exif, OffsetInfo};
 use crate::formats::exif::lens::get_lens_info;
-use crate::formats::exif::{arg, format_bytes};
-use crate::pcat;
-use ifd::IfdWriter;
-use crate::perl::regex::split_words;
-use crate::perl::{num, warn, PStr, Sv};
-use crate::rx;
+use crate::regex::split_words;
+use crate::value::{num, Str, Value};
+use crate::warnings::warn;
 use crate::write::values::check_value;
+use ifd::IfdWriter;
 
 // ---- inverse conversions ----------------------------------------------------------
 
-/// `InverseOffsetTime($val, $self)`: time zone for the OffsetTime tags from a time zone, a
+/// `InverseOffsetTime`: time zone for the OffsetTime tags from a time zone, a
 /// date and time, or "now".
-///
-/// @perl Image::ExifTool::Exif::InverseOffsetTime
-pub fn inverse_offset_time(et: &mut ExifTool, val: &PStr) -> Option<PStr> {
+pub fn inverse_offset_time(et: &mut ExifTool, val: &Str) -> Option<Str> {
     let mut val = val.clone();
     if val.eq_ignore_ascii_case(b"now") {
         val = et.time_now(true).into();
@@ -45,22 +43,18 @@ pub fn inverse_offset_time(et: &mut ExifTool, val: &PStr) -> Option<PStr> {
     Some(format!("{}{:02}:{:02}", c.text(1), c.int(2), c.int(3)).into())
 }
 
-/// `ConvertLensInfo($val)`: the four numbers of LensInfo from a string like
+/// `ConvertLensInfo`: the four numbers of LensInfo from a string like
 /// "12-20mm f/3.8-4.5".
-///
-/// @perl Image::ExifTool::Exif::ConvertLensInfo
-pub fn convert_lens_info(val: &Sv) -> Sv {
+pub fn convert_lens_info(val: &Value) -> Value {
     // (allow unknown "?" values)
-    match get_lens_info(&val.to_pstr(), true) {
+    match get_lens_info(&val.to_str(), true) {
         Some(a) => a.join(&b' ').into(),
         None => val.clone(),
     }
 }
 
-/// `GetCFAPattern($val)`: numbers for CFAPattern from `[Blue,Green][Green,Red]`.
-///
-/// @perl Image::ExifTool::Exif::GetCFAPattern
-pub fn get_cfa_pattern(val: &PStr) -> Option<PStr> {
+/// `GetCFAPattern`: numbers for CFAPattern from `[Blue,Green][Green,Red]`.
+pub fn get_cfa_pattern(val: &Str) -> Option<Str> {
     const COLORS: [&str; 7] = ["red", "green", "blue", "cyan", "magenta", "yellow", "white"];
     let rows = rx!(r"\]\s*\[").split(val, 0);
     let Some(first) = rows.first() else {
@@ -83,7 +77,7 @@ pub fn get_cfa_pattern(val: &PStr) -> Option<PStr> {
             // remove remaining brackets and any spaces
             let name: Vec<u8> = col.iter().copied().filter(|b| !matches!(b, b' ' | b'[' | b']')).collect();
             let Some(i) = COLORS.iter().position(|c| name.eq_ignore_ascii_case(c.as_bytes())) else {
-                warn(pcat!["Unknown color '", name, "'\n"]);
+                warn(strcat!["Unknown color '", name, "'\n"]);
                 return None;
             };
             out.push_str(&format!(" {i}"));
@@ -92,27 +86,23 @@ pub fn get_cfa_pattern(val: &PStr) -> Option<PStr> {
     Some(out.into())
 }
 
-/// `EncodeExifText($self, $val)`: text with an 8-byte character code. This must be called
+/// `EncodeExifText`: text with an 8-byte character code. This must be called
 /// from RawConvInv, so that the byte order of the EXIF is known.
-///
-/// @perl Image::ExifTool::Exif::EncodeExifText
-pub fn encode_exif_text(et: &mut ExifTool, val: &PStr) -> PStr {
+pub fn encode_exif_text(et: &mut ExifTool, val: &Str) -> Str {
     // does the string contain special characters?
     if val.is_ascii() {
         return [b"ASCII\0\0\0", &val[..]].concat().into();
     }
-    let order = et.get_new_values("ExifUnicodeByteOrder").first().and_then(|v| Order::parse(v.to_pstr()));
+    let order = et.get_new_values("ExifUnicodeByteOrder").first().and_then(|v| Order::parse(v.to_str()));
     let text = et.encode(val, "UTF16", order);
     [b"UNICODE\0", &text[..]].concat().into()
 }
 
 // ---- checks ------------------------------------------------------------------------
 
-/// `CheckExif($self, $tagInfo, $valPtr)`: check a raw value before writing it.
-///
-/// @perl Image::ExifTool::Exif::CheckExif
-pub fn check_exif(_: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
-    let set = |v: Option<PStr>| v.filter(|v| !v.is_empty() && *v != "0");
+/// `CheckExif`: check a raw value before writing it.
+pub fn check_exif(_: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
+    let set = |v: Option<Str>| v.filter(|v| !v.is_empty() && *v != "0");
     let table = tag.table();
     let format =
         set(tag.format()).or_else(|| set(tag.writable())).or_else(|| set(table.and_then(|t| t.writable())));
@@ -124,10 +114,8 @@ pub fn check_exif(_: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> 
     }
 }
 
-/// `ValidateIFD($dirInfo, $dirStart)`: do the entries of an IFD look right? This is a strict
+/// `ValidateIFD`: do the entries of an IFD look right? This is a strict
 /// test for IFDs that may not exist. The IFD is read from the file.
-///
-/// @perl Image::ExifTool::Exif::ValidateIFD
 pub fn validate_ifd(dir: &DirInfo, dir_start: Option<i64>) -> bool {
     let Some(raf) = &dir.raf else { return false };
     let start = dir_start.unwrap_or_else(|| dir.start()) + dir.pos() + dir.base();
@@ -154,11 +142,9 @@ pub fn validate_ifd(dir: &DirInfo, dir_start: Option<i64>) -> bool {
     true
 }
 
-/// `GetOffList($dataPt, $dirStart, $dataPos, $numEntries, $table)`: offsets of values after
+/// `GetOffList`: offsets of values after
 /// the end of an IFD. They are sorted as text, not as numbers. This is needed to fix the
 /// count of tags in Kodak SubIFD3.
-///
-/// @perl Image::ExifTool::Exif::GetOffList
 pub fn get_off_list(data: &[u8], dir_start: i64, data_pos: i64, entries: i64, table: Table) -> Vec<i64> {
     let ifd_end = dir_start + 2 + 12 * entries + data_pos;
     let mut offsets: Vec<i64> = Vec::new();
@@ -180,10 +166,8 @@ pub fn get_off_list(data: &[u8], dir_start: i64, data_pos: i64, entries: i64, ta
     offsets
 }
 
-/// `ValidateImageData($self, $vInfo, $dirName, $errFlag)`: check the size of the image data
+/// `ValidateImageData`: check the size of the image data
 /// if it isn't compressed. `writing` makes some of the problems an error.
-///
-/// @perl Image::ExifTool::Exif::ValidateImageData
 pub fn validate_image_data(et: &mut ExifTool, info: &OffsetInfo, dir_name: &str, writing: bool) {
     // determine the expected size of the image data for an uncompressed image
     // (0x102 BitsPerSample, 0x103 Compression and 0x115 SamplesPerPixel
@@ -195,7 +179,7 @@ pub fn validate_image_data(et: &mut ExifTool, info: &OffsetInfo, dir_name: &str,
     }
     let Some((counts_tag, counts)) = info.pair(0x117).or_else(|| info.pair(0x145)) else { return };
     let samples = info.value(0x115);
-    let samples = if samples.truthy() { samples } else { Sv::Int(1) };
+    let samples = if samples.truthy() { samples } else { Value::Int(1) };
     if samples.to_num() > 1000.0 {
         if writing {
             et.error("Invalid SamplesPerPixel");
@@ -205,16 +189,16 @@ pub fn validate_image_data(et: &mut ExifTool, info: &OffsetInfo, dir_name: &str,
         return;
     }
     let bits = info.value(0x102);
-    let bits: Vec<Sv> = if bits.truthy() {
-        split_words(&bits.to_pstr()).into_iter().map(Sv::from).collect()
+    let bits: Vec<Value> = if bits.truthy() {
+        split_words(&bits.to_str()).into_iter().map(Value::from).collect()
     } else {
-        vec![Sv::Int(1); samples.to_int().max(0) as usize]
+        vec![Value::Int(1); samples.to_int().max(0) as usize]
     };
     let bits = check_bits_per_sample(et, bits, &samples, dir_name);
-    let sum = |list: Vec<Sv>| list.iter().fold(Sv::Int(0), |total, n| num::add(&total, n));
-    let total = sum(split_words(&counts.to_pstr()).into_iter().map(Sv::from).collect());
+    let sum = |list: Vec<Value>| list.iter().fold(Value::Int(0), |total, n| num::add(&total, n));
+    let total = sum(split_words(&counts.to_str()).into_iter().map(Value::from).collect());
     let expected = num::mul(&num::mul(&width, &height), &sum(bits));
-    let expected = num::int(&num::div(&num::add(&expected, &Sv::Int(7)), &Sv::Int(8)).unwrap_or_default());
+    let expected = num::int(&num::div(&num::add(&expected, &Value::Int(7)), &Value::Int(8)).unwrap_or_default());
     if expected.num_eq(&total)
         // (this problem seems normal for certain types of RAW files...)
         || matches!(&et.tiff_type[..], b"K25" | b"KDC" | b"MEF" | b"ORF" | b"SRF")
@@ -241,7 +225,7 @@ pub fn validate_image_data(et: &mut ExifTool, info: &OffsetInfo, dir_name: &str,
 }
 
 /// Check that there is a valid number of bits for each sample. Missing values are added.
-fn check_bits_per_sample(et: &mut ExifTool, mut bits: Vec<Sv>, samples: &Sv, dir_name: &str) -> Vec<Sv> {
+fn check_bits_per_sample(et: &mut ExifTool, mut bits: Vec<Value>, samples: &Value, dir_name: &str) -> Vec<Value> {
     let count = samples.to_num();
     if bits.len() as f64 == count {
         return bits;
@@ -257,7 +241,7 @@ fn check_bits_per_sample(et: &mut ExifTool, mut bits: Vec<Sv>, samples: &Sv, dir
         bits.push(first.clone());
     }
     for b in &bits {
-        if !b.str_eq(first.to_pstr()) {
+        if !b.str_eq(first.to_str()) {
             et.warn_minor(format!("{dir_name} BitsPerSample values are different"), minor);
         }
         if b.to_num() < 1.0 || b.to_num() > 32.0 {
@@ -267,17 +251,15 @@ fn check_bits_per_sample(et: &mut ExifTool, mut bits: Vec<Sv>, samples: &Sv, dir
     bits
 }
 
-/// `AddImageDataHash($self, $dirInfo, $offsetInfo)`: add the image data that an IFD refers to
+/// `AddImageDataHash`: add the image data that an IFD refers to
 /// to the hash for ImageDataHash.
-///
-/// @perl Image::ExifTool::Exif::AddImageDataHash
 pub fn add_image_data_hash(et: &mut ExifTool, dir: &DirInfo, info: &OffsetInfo) {
     /// Size of data that runs to the end of the file (for Panasonic).
     const ALL: i64 = 999_999_999;
     let Some(raf) = dir.raf.clone() else { return };
-    let number = |v: &PStr| {
+    let number = |v: &Str| {
         let digits = !v.is_empty() && v.iter().all(u8::is_ascii_digit);
-        digits.then(|| Sv::from(v).to_int())
+        digits.then(|| Value::from(v).to_int())
     };
     for id in info.ids() {
         // (ignore values that are only used for validation)
@@ -289,12 +271,12 @@ pub fn add_image_data_hash(et: &mut ExifTool, dir: &DirInfo, info: &OffsetInfo) 
             vec![Some(ALL)]
         } else {
             match tag.offset_pair().and_then(|i| info.pair(i)) {
-                Some((_, sizes)) => split_words(&sizes.to_pstr()).iter().map(number).collect(),
+                Some((_, sizes)) => split_words(&sizes.to_str()).iter().map(number).collect(),
                 None => continue,
             }
         };
         let mut total = 0;
-        for (offset, size) in split_words(&offsets.to_pstr()).iter().zip(sizes) {
+        for (offset, size) in split_words(&offsets.to_str()).iter().zip(sizes) {
             if let (Some(offset), Some(size @ 1..)) = (number(offset), size) {
                 if raf.seek(offset, 0) {
                     // (offset is absolute)
@@ -304,7 +286,7 @@ pub fn add_image_data_hash(et: &mut ExifTool, dir: &DirInfo, info: &OffsetInfo) 
         }
         if et.verbose() != 0 {
             let name = format!("{}:{}", dir.name(), tag.name());
-            let name = rx!(r"Offsets?|Start$").replace(name.as_bytes(), |_| PStr::EMPTY).unwrap_or(name.into());
+            let name = rx!(r"Offsets?|Start$").replace(name.as_bytes(), |_| Str::EMPTY).unwrap_or(name.into());
             et.vprint(0, format!("{}(ImageDataHash: {total} bytes of {name} data)\n", et.indent));
         }
     }
@@ -314,8 +296,6 @@ pub fn add_image_data_hash(et: &mut ExifTool, dir: &DirInfo, info: &OffsetInfo) 
 
 /// Read an IFD with a header like a TIFF file, and offsets relative to it (camera profiles
 /// in DNG files).
-///
-/// @perl Image::ExifTool::Exif::ProcessTiffIFD
 pub fn process_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     match tiff_ifd_header(et, dir) {
         Ok(mut ifd) => {
@@ -341,7 +321,7 @@ pub fn process_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
 }
 
 /// Write an IFD with a header like a TIFF file.
-fn write_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     match tiff_ifd_header(et, dir) {
         Ok(mut ifd) => {
             let new = write_exif(et, &mut ifd, table)?;
@@ -358,14 +338,13 @@ fn write_tiff_ifd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
             None
         }
         // (the result of the original if there is no header is 0, which is written like that)
-        Err(None) => Some(PStr::from_static(b"0")),
+        Err(None) => Some(Str::from_static(b"0")),
     }
 }
 
 /// Identifier expected in the header.
 fn tiff_ifd_magic(dir: &DirInfo) -> i64 {
-    let magic = dir.tag_info.as_ref().and_then(|t| t.sub_dir()).map_or(Sv::Undef, |s| s.get("Magic"));
-    if magic.truthy() { magic.to_int() } else { 0x2a }
+    dir.tag_info.as_ref().and_then(|t| t.sub_dir()?.more_int("Magic")).unwrap_or(0x2a)
 }
 
 /// Read the header of an IFD, and set the byte order. Returns the location of the IFD, or an
@@ -394,17 +373,13 @@ fn tiff_ifd_header(_: &mut ExifTool, dir: &DirInfo) -> Result<DirInfo, Option<St
     Ok(ifd)
 }
 
-/// `WriteExif($self, $dirInfo, $table)`: write an IFD and everything it refers to.
-///
-/// @perl Image::ExifTool::Exif::WriteExif
-pub fn write_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+/// `WriteExif`: write an IFD and everything it refers to.
+pub fn write_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     IfdWriter::new(et, dir, table).write()
 }
 
-/// `SortIFD($dataPt, $dirStart, $numEntries, $allowZero)`: sort the entries of an IFD by tag ID.
+/// `SortIFD`: sort the entries of an IFD by tag ID.
 /// `allow_zero` means that 0 is a valid ID, and not an empty entry.
-///
-/// @perl Image::ExifTool::Exif::SortIFD
 fn sort_ifd(data: &mut [u8], dir_start: i64, entries: i64, allow_zero: bool) {
     let start = usize::try_from(dir_start + 2).unwrap_or(0);
     let len = 12 * usize::try_from(entries).unwrap_or(0);
@@ -423,16 +398,6 @@ fn sort_ifd(data: &mut [u8], dir_start: i64, entries: i64, allow_zero: bool) {
 }
 
 /// Bytes of a 32-bit integer.
-fn int32(n: i64) -> PStr {
+fn int32(n: i64) -> Str {
     set32(n).as_slice().into()
-}
-
-crate::subs! { "Image::ExifTool::Exif" =>
-    Both ProcessTiffIFD = (process_tiff_ifd, write_tiff_ifd);
-    Write WriteExif = write_exif;
-    Check CheckExif = check_exif;
-    Val InverseOffsetTime = |et, a| inverse_offset_time(et, &arg(a, 0).to_pstr()).into();
-    Val ConvertLensInfo = |_, a| convert_lens_info(arg(a, 0));
-    Val GetCFAPattern = |_, a| get_cfa_pattern(&arg(a, 0).to_pstr()).into();
-    Val EncodeExifText = |et, a| encode_exif_text(et, &arg(a, 1).to_pstr()).into();
 }

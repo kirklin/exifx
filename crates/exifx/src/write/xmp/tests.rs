@@ -4,7 +4,7 @@
 use super::*;
 use crate::formats::xmp::{add_flattened_tags, get_lang_info};
 
-fn text(v: &PStr) -> String {
+fn text(v: &Str) -> String {
     v.to_text().into_owned()
 }
 
@@ -47,10 +47,10 @@ fn check(format: &str, val: &[u8], ty: ValueType) -> Result<String, String> {
     if !format.is_empty() {
         tag.set("Writable", format);
     }
-    let mut val = Sv::Str(val.into());
+    let mut val = Value::Str(val.into());
     match check_xmp(&mut et, &tag.into_ref(), &mut val, Some(ty)) {
         Some(e) => Err(text(&e)),
-        None => Ok(text(&val.to_pstr())),
+        None => Ok(text(&val.to_str())),
     }
 }
 
@@ -117,7 +117,7 @@ fn boolean_values() {
 #[test]
 fn packets() {
     let validate = |xmp: &str, mode: char| {
-        let mut data = PStr::from(xmp);
+        let mut data = Str::from(xmp);
         validate_xmp(&mut data, mode).then(|| text(&data))
     };
     let packet = |xmp: &str, mode: char| {
@@ -189,7 +189,7 @@ fn prefixes_of_the_file() {
     ] {
         assert_eq!(text(&conform_path(&used, &path.into())), want);
     }
-    let path = crate::perl::catch_warnings(|| conform_path(&used, &"nonsense:x/dc:format".into()));
+    let path = crate::warnings::catch_warnings(|| conform_path(&used, &"nonsense:x/dc:format".into()));
     assert_eq!(text(&path), "nonsense:x/pur:format");
     let warning = crate::engine::globals::get_warning();
     assert_eq!(warning.unwrap(), "No URI for namespace prefix nonsense!\n");
@@ -200,7 +200,7 @@ fn captured_properties() {
     let mut et = ExifTool::new();
     et.xmp().capture = Some(Capture::new());
     let mut capture = |props: &[&str], val: &str| {
-        let mut props: Vec<PStr> = props.iter().map(|p| (*p).into()).collect();
+        let mut props: Vec<Str> = props.iter().map(|p| (*p).into()).collect();
         capture_xmp(&mut et, &mut props, &val.into(), Attrs::default());
         let state = et.xmp();
         (state.no_xmpmeta, state.error.take().map(|e| text(&e)))

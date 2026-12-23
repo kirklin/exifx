@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WriteIPTC.pl`: writing IPTC information, and the conversions of its values that
 //! are needed only for writing.
-
-use crate::data::Node;
+use crate::{rx, strf, tables};
+use crate::engine::{addr, ExifTool};
 use crate::engine::charset::fix_utf8;
 use crate::engine::convert::{is_hex, is_int, time_zone_string};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{get_tag_table, require, table, Table};
-use crate::engine::tag::{TagId, TagRef};
-use crate::engine::{addr, ExifTool};
+use crate::engine::modules::require;
+use crate::engine::table::{table, Table};
+use crate::engine::tag::TagRef;
 use crate::formats::iptc::{
     big_endian, fix_swapped, handle_coded_charset, is_standard_iptc, translate_coded_string, warn_outside,
 };
-use crate::perl::regex::split_words;
-use crate::perl::time::{gmtime, localtime, now, timelocal, Tm};
-use crate::perl::{self, num, pack, unpack, PStr, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::regex::split_words;
+use crate::sys::time::{gmtime, localtime, now, timelocal, Tm};
+use crate::value::{num, LookUp, Str, Value};
+use crate::value::pack::{pack, unpack};
 use md5::{Digest, Md5};
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, VecDeque};
@@ -26,15 +26,13 @@ const CODED_CHARACTER_SET: (i64, i64) = (1, 90);
 // ---- conversions -------------------------------------------------------------------------
 
 /// Inverse print conversion for CodedCharacterSet.
-///
-/// @perl Image::ExifTool::IPTC::PrintInvCodedCharset
-fn print_inv_coded_charset(val: &PStr) -> PStr {
-    if let Some(code) = pdata!("WriteIPTC.pl/iptcCharsetInv").lookup(val.to_ascii_uppercase()) {
-        return code.to_pstr();
+pub fn print_inv_coded_charset(val: &Str) -> Str {
+    if let Some(code) = tables::iptc::IPTC_CHARSET_INV.look_up(&val.to_ascii_uppercase()[..]) {
+        return code.into();
     }
     // translate ESC chars
     let Some(code) = rx!(r"ESC *"; "i").replace_all(val, |_| "\x1b".into()) else {
-        perl::warn("Bad syntax (use 'UTF8' or 'ESC X Y[, ...]')\n");
+        crate::warnings::warn("Bad syntax (use 'UTF8' or 'ESC X Y[, ...]')\n");
         return val.clone();
     };
     // remove comma separators and spaces
@@ -44,47 +42,43 @@ fn print_inv_coded_charset(val: &PStr) -> PStr {
 
 /// Generate IPTC-format date (YYYYmmdd) from an EXIF-format date or date/time string.
 /// Returns undef and issues a warning on error.
-///
-/// @perl Image::ExifTool::IPTC::IptcDate
-fn iptc_date(val: &PStr) -> Sv {
+pub fn iptc_date(val: &Str) -> Value {
     let date = rx!(r"^.*?(\d{4})[-:/.]?(\d{2})[-:/.]?(\d{2}).*"; "s");
-    match date.replace(val, |m| [m.pstr(1), m.pstr(2), m.pstr(3)].concat().into()) {
+    match date.replace(val, |m| [m.str(1), m.str(2), m.str(3)].concat().into()) {
         Some(date) => date.into(),
         None => {
-            perl::warn("Invalid date format (use YYYY:mm:dd)\n");
-            Sv::Undef
+            crate::warnings::warn("Invalid date format (use YYYY:mm:dd)\n");
+            Value::Undef
         }
     }
 }
 
 /// Generate IPTC-format time (HHMMSS+HHMM) from an EXIF-format time (HH:MM:SS[+/-HH:MM]) or
 /// date/time string. Returns undef and issues a warning on error.
-///
-/// @perl Image::ExifTool::IPTC::IptcTime
-fn iptc_time(val: &PStr) -> Sv {
+pub fn iptc_time(val: &Str) -> Value {
     let time = rx!(r"(.*?)\b(\d{1,2})(:?)(\d{2})(:?)(\d{2})(\S*)\s*$"; "s").captures(val);
-    let Some(m) = time.filter(|m| !m.pstr(3).is_empty() || m.pstr(5).is_empty()) else {
-        perl::warn("Invalid time format (use HH:MM:SS[+/-HH:MM])\n");
-        return Sv::Undef; // time format error
+    let Some(m) = time.filter(|m| !m.str(3).is_empty() || m.str(5).is_empty()) else {
+        crate::warnings::warn("Invalid time format (use HH:MM:SS[+/-HH:MM])\n");
+        return Value::Undef; // time format error
     };
-    let time = psprintf!("%.2d%.2d%.2d", m.pstr(2), m.pstr(4), m.pstr(6));
-    let zone = m.pstr(7);
+    let time = strf!("%.2d%.2d%.2d", m.str(2), m.str(4), m.str(6));
+    let zone = m.str(7);
     let zone = if let Some(z) = rx!(r"([+-]\d{1,2}):?(\d{2})").captures(&zone) {
-        psprintf!("%+.2d%.2d", z.pstr(1), z.pstr(2))
+        strf!("%+.2d%.2d", z.str(1), z.str(2))
     } else if zone.iter().any(|b| b.eq_ignore_ascii_case(&b'z')) {
         "+0000".into() // UTC
     } else {
         // use local system timezone by default
-        match local_zone(&m.pstr(1), [m.int(2), m.int(4), m.int(6)]) {
+        match local_zone(&m.str(1), [m.int(2), m.int(4), m.int(6)]) {
             Ok(zone) => zone.replace(':', "").into(),
-            Err(msg) => return perl::die(msg),
+            Err(msg) => return crate::value::fail(msg),
         }
     };
     [time, zone].concat().into()
 }
 
 /// The local time zone at a time of a day.
-fn local_zone(date: &[u8], [hour, min, sec]: [i64; 3]) -> Result<String, PStr> {
+fn local_zone(date: &[u8], [hour, min, sec]: [i64; 3]) -> Result<String, Str> {
     let (tm, time) = match rx!(r"^(\d{4}):(\d{2}):(\d{2})\s*$").captures(date) {
         // we were given a date too, so determine the local timezone
         // offset at the specified date/time
@@ -114,9 +108,7 @@ fn local_zone(date: &[u8], [hour, min, sec]: [i64; 3]) -> Result<String, PStr> {
 }
 
 /// Inverse print conversion for IPTC date or time value: it may be "now".
-///
-/// @perl Image::ExifTool::IPTC::InverseDateOrTime
-fn inverse_date_or_time(et: &mut ExifTool, val: &Sv) -> Sv {
+pub fn inverse_date_or_time(et: &mut ExifTool, val: &Value) -> Value {
     if val.data().eq_ignore_ascii_case(b"now") {
         return et.time_now(true).into();
     }
@@ -124,42 +116,38 @@ fn inverse_date_or_time(et: &mut ExifTool, val: &Sv) -> Sv {
 }
 
 /// Convert picture number.
-///
-/// @perl Image::ExifTool::IPTC::ConvertPictureNumber
-fn convert_picture_number(val: &PStr) -> PStr {
+pub fn convert_picture_number(val: &Str) -> Str {
     if val[..] == [0; 16] {
         return "Unknown".into();
     }
     let vals = if val.len() >= 16 { unpack("nNA8n", val) } else { Vec::new() };
     let [manufacturer, equipment, date, number] = &vals[..] else { return "<format error>".into() };
-    let name = pdata!("WriteIPTC.pl/manufacturer").lookup_int(manufacturer.to_int());
-    let name = name.map(|n| format!(" ({})", n.text())).unwrap_or_default();
-    let date = date.to_pstr();
+    let name = tables::iptc::MANUFACTURER.look_up(manufacturer.to_int());
+    let name = name.map(|n| format!(" ({n})")).unwrap_or_default();
+    let date = date.to_str();
     let date = rx!(r"(\d{4})(\d{2})(\d{2})")
-        .replace(&date, |m| [&m.pstr(1)[..], b":", &m.pstr(2), b":", &m.pstr(3)].concat().into())
+        .replace(&date, |m| [&m.str(1)[..], b":", &m.str(2), b":", &m.str(3)].concat().into())
         .unwrap_or(date);
     let start = format!("{}{name}, equip {}, ", manufacturer.to_text(), equipment.to_text());
     [start.as_bytes(), &date, format!(", no. {}", number.to_text()).as_bytes()].concat().into()
 }
 
 /// Inverse picture number conversion. Returns undef on error.
-///
-/// @perl Image::ExifTool::IPTC::InvConvertPictureNumber
-fn inv_convert_picture_number(val: &PStr) -> Sv {
+pub fn inv_convert_picture_number(val: &Str) -> Value {
     // remove manufacturer description
-    let val = rx!(r"\(.*\)").replace_all(val, |_| PStr::EMPTY).unwrap_or_else(|| val.clone());
+    let val = rx!(r"\(.*\)").replace_all(val, |_| Str::EMPTY).unwrap_or_else(|| val.clone());
     // remove date separators, and turn remaining non-numbers to spaces
     let digit_or_space = |b: &u8| if b.is_ascii_digit() { *b } else { b' ' };
     let text: Vec<u8> = val.iter().filter(|b| **b != b':').map(digit_or_space).collect();
-    let vals: Vec<Sv> = split_words(&text).into_iter().map(Sv::from).collect();
+    let vals: Vec<Value> = split_words(&text).into_iter().map(Value::from).collect();
     // (ExifTool also accepts "unknown", but the letters are gone at this point)
-    if vals.len() >= 4 { Sv::str(pack("nNA8n", &vals)) } else { Sv::Undef }
+    if vals.len() >= 4 { Value::str(pack("nNA8n", &vals)) } else { Value::Undef }
 }
 
 // ---- formats -----------------------------------------------------------------------------
 
 /// Format of a dataset, or the default of its table.
-fn format_of(info: &TagRef) -> PStr {
+fn format_of(info: &TagRef) -> Str {
     let format = info.format().filter(|f| !f.is_empty());
     format.or_else(|| info.table()?.format()).unwrap_or_default()
 }
@@ -172,9 +160,7 @@ fn limits(min: i64, max: i64) -> (i64, i64) {
 
 /// Validate a raw value for writing, and possibly change it. Returns a message if it is not
 /// valid.
-///
-/// @perl Image::ExifTool::IPTC::CheckIPTC
-fn check_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Value) -> Option<Str> {
     let format = format_of(info);
     if let Some(m) = rx!(r"^int(\d+)").captures(&format) {
         return check_int(m.int(1) / 8, val);
@@ -182,7 +168,7 @@ fn check_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv) -> Option<PStr> {
     let Some(m) = rx!(r"^(string|digits|undef)\[?(\d+),?(\d*)\]?$").captures(&format) else {
         return Some(format!("Bad IPTC Format ({format})").into());
     };
-    let (kind, (min, max)) = (m.pstr(1), limits(m.int(2), m.int(3)));
+    let (kind, (min, max)) = (m.str(1), limits(m.int(2), m.int(3)));
     if kind == "string" {
         return None; // (must truncate strings later, after recoding)
     }
@@ -213,7 +199,7 @@ fn check_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv) -> Option<PStr> {
 }
 
 /// Check an integer of a number of bytes.
-fn check_int(bytes: i64, val: &mut Sv) -> Option<PStr> {
+fn check_int(bytes: i64, val: &mut Value) -> Option<Str> {
     if !matches!(bytes, 1 | 2 | 4) {
         return Some(format!("Can't write {bytes}-byte integer").into());
     }
@@ -229,14 +215,12 @@ fn check_int(bytes: i64, val: &mut Sv) -> Option<PStr> {
 
 /// Format a value for writing, or convert an existing value (`read`). `rec` is the number of
 /// the record. The character set for the translation is changed if this is the tag for it.
-///
-/// @perl Image::ExifTool::IPTC::FormatIPTC
-fn format_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv, set: &mut Option<PStr>, rec: i64, read: bool) {
+fn format_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Value, set: &mut Option<Str>, rec: i64, read: bool) {
     let format = format_of(info);
     if let Some(m) = rx!(r"^int(\d+)").captures(&format) {
         if !read {
             let number = num::to_uv(val);
-            *val = Sv::str(match m.int(1) / 8 {
+            *val = Value::str(match m.int(1) / 8 {
                 1 => vec![number as u8],
                 2 => (number as u16).to_be_bytes().to_vec(),
                 _ => (number as u32).to_be_bytes().to_vec(),
@@ -269,8 +253,8 @@ fn format_iptc(et: &mut ExifTool, info: &TagRef, val: &mut Sv, set: &mut Option<
         } else if len > max && et.warn_minor(format!("IPTC:{} exceeds length limit (truncated)", info.name()), 2) {
             text = text.substr(0, max);
             // make sure UTF-8 is still valid
-            if set.clone().unwrap_or_else(|| et.options.charset.to_pstr()) == "UTF8" {
-                require("Image::ExifTool::XMP");
+            if set.clone().unwrap_or_else(|| et.options.charset.to_str()) == "UTF8" {
+                require("XMP");
                 fix_utf8(&mut text, Some(b"."));
             }
         }
@@ -298,7 +282,7 @@ struct Dataset {
 
 impl Dataset {
     /// Read the dataset at some position. `None` if there is none.
-    fn read(data: &PStr, mut pos: i64, end: i64) -> Option<Dataset> {
+    fn read(data: &Str, mut pos: i64, end: i64) -> Option<Dataset> {
         if pos + 5 > end {
             return None;
         }
@@ -335,19 +319,19 @@ impl Dataset {
         Some(Dataset { rec: rec.into(), tag, start: pos, end: next, has_size: head.len() == 5 })
     }
 
-    fn value(&self, data: &PStr) -> PStr {
+    fn value(&self, data: &Str) -> Str {
         data.substr(self.start, self.end - self.start)
     }
 }
 
 /// Mandatory tags of a record and their values, by tag ID.
-fn mandatory_tags(rec: i64) -> Option<Node> {
-    pdata!("WriteIPTC.pl/mandatory").lookup_int(rec)
+fn mandatory_tags(rec: i64) -> Option<&'static [(i64, i64)]> {
+    tables::iptc::MANDATORY.look_up(rec)
 }
 
 /// The new data and what must still be written.
 struct Editor {
-    dir_name: PStr,
+    dir_name: Str,
     /// Is this `IPTC::Main`? (Only its records have mandatory tags.)
     is_main: bool,
     /// Table with the tags of each record
@@ -357,7 +341,7 @@ struct Editor {
     /// A tag to write now, because its old value was deleted
     add_now: Option<TagRef>,
     /// Character set of the strings, if it isn't the same as in ExifTool
-    charset: Option<PStr>,
+    charset: Option<Str>,
     /// What happened to each tag, by the number of the record and the tag ID
     found: FxHashMap<(i64, i64), u8>,
     /// Number of the current record, and its start in the new data
@@ -370,11 +354,11 @@ struct Editor {
 
 impl Editor {
     /// Collect the new values for the tables of the records.
-    fn new(et: &ExifTool, dir_name: PStr, table: Table) -> Editor {
+    fn new(et: &ExifTool, dir_name: Str, table: Table) -> Editor {
         // generate lookup so we can find the record numbers
         let mut tables = FxHashMap::default();
         for id in table.keys() {
-            let sub_dir = table.info(id.clone()).and_then(|t| get_tag_table(t.sub_dir()?.tag_table.as_ref()?));
+            let sub_dir = table.info(id.clone()).and_then(|t| t.sub_dir()?.table());
             if let (Some(rec), Some(tags)) = (id.as_int(), sub_dir) {
                 tables.insert(rec, tags);
             }
@@ -395,10 +379,10 @@ impl Editor {
             tags.make_contiguous().sort_by_key(tag_id);
         }
         // start by assuming default IPTC encoding
-        let charset = Some(et.options.charset_iptc.to_pstr()).filter(|s| *s != et.options.charset.to_pstr());
+        let charset = Some(et.options.charset_iptc.to_str()).filter(|s| *s != et.options.charset.to_str());
         Editor {
             dir_name,
-            is_main: table.name() == "Image::ExifTool::IPTC::Main",
+            is_main: table.name() == "IPTC::Main",
             tables,
             new_tags,
             add_now: None,
@@ -477,16 +461,15 @@ impl Editor {
             }
         } else if self.is_main {
             // add required mandatory tags
-            let tags = mandatory_tags(rec).map(|t| t.iter());
-            let mut tags: Vec<_> = tags.into_iter().flatten().map(|(id, v)| (TagId::new(id.into()), v)).collect();
-            tags.sort_by_key(|(id, _)| id.as_int());
-            for (id, value) in tags {
-                let Some(id) = id.as_int().filter(|id| !self.found.contains_key(&(rec, *id))) else { continue };
+            for &(id, value) in mandatory_tags(rec).unwrap_or_default() {
+                if self.found.contains_key(&(rec, id)) {
+                    continue;
+                }
                 let Some(info) = self.tables.get(&rec).and_then(|t| t.info(id)) else {
-                    perl::warn("WriteIPTC: Internal error 2\n");
+                    crate::warnings::warn("WriteIPTC: Internal error 2\n");
                     continue;
                 };
-                let mut value = value.to_sv();
+                let mut value = Value::Int(value);
                 et.verbose_value(format!("+ IPTC:{}", info.name()), &value, " (mandatory)");
                 // apply necessary format conversions
                 format_iptc(et, &info, &mut value, &mut self.charset, rec, false);
@@ -505,7 +488,7 @@ impl Editor {
         if tag < 0 && tags.is_some() && self.all_mandatory != 0 {
             num::warn_undef_var("$tag", "hash element");
         }
-        if !tags.is_some_and(|t| t.lookup_int(tag).is_some()) {
+        if !tags.is_some_and(|t| t.has(tag)) {
             self.all_mandatory = 0;
         }
     }
@@ -556,7 +539,7 @@ impl Editor {
     }
 
     /// Decide what to do with a dataset of the old data. Returns false if it is deleted.
-    fn keep(&mut self, et: &mut ExifTool, data: &PStr, entry: &Dataset, info: Option<&TagRef>) -> bool {
+    fn keep(&mut self, et: &mut ExifTool, data: &Str, entry: &Dataset, info: Option<&TagRef>) -> bool {
         let id = (entry.rec, entry.tag);
         if entry.tag < 0 {
             (0..3).for_each(|_| num::warn_undef_var("$tag", "hash element")); // (the data is incomplete)
@@ -576,10 +559,10 @@ impl Editor {
         let Some(nv) = et.get_new_value_hash(info, None) else { return true };
         // remove null terminator if it exists (written by braindead software like Picasa 2.0)
         let is_string = info.format().is_some_and(|f| f.starts_with(b"string"));
-        let mut value = Sv::from(if is_string { value.trim_nulls() } else { value });
+        let mut value = Value::from(if is_string { value.trim_nulls() } else { value });
         let old_charset = self.charset.clone();
         if entry.start > data.len() as i64 {
-            value = Sv::Undef; // (the data is shorter than it should be)
+            value = Value::Undef; // (the data is shorter than it should be)
         } else {
             format_iptc(et, info, &mut value, &mut self.charset, entry.rec, true);
         }
@@ -612,14 +595,12 @@ fn tag_id(info: &TagRef) -> i64 {
 
 /// Write IPTC data record. The result may be empty if there is no IPTC data, and it is
 /// `None` if nothing should be changed.
-///
-/// @perl Image::ExifTool::IPTC::DoWriteIPTC
-fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr> {
+fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<Str> {
     // avoid editing IPTC directory unless necessary:
     // - improves speed
     // - avoids changing current MD5 digest unnecessarily
     // - avoids adding mandatory tags unless some other IPTC is changed
-    let is_main = table.name() == "Image::ExifTool::IPTC::Main";
+    let is_main = table.name() == "IPTC::Main";
     // standard IPTC tags in other locations should be edited too (eg. AFCP_IPTC)
     if !et.w.edits_any_dir(dir.name()) && !(is_main && et.w.edits_any_dir("IPTC")) {
         return None;
@@ -704,7 +685,7 @@ fn do_write_iptc(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<PStr>
 ///
 /// This may change the data: if it can't be edited but is a value on its own, the new value is
 /// saved as "PaddedData" in `dir`.
-fn calculate_digests(et: &mut ExifTool, dir: &mut DirInfo, new_data: &mut Option<PStr>) {
+fn calculate_digests(et: &mut ExifTool, dir: &mut DirInfo, new_data: &mut Option<Str>) {
     let digest_info = table("Photoshop::Main").info(0x0425);
     let Some(nv) = digest_info.and_then(|t| et.w.new_value.get(&addr(&t)).cloned()) else { return };
     if is_standard_iptc(&et.metadata_path()) != Some(true) {
@@ -714,7 +695,7 @@ fn calculate_digests(et: &mut ExifTool, dir: &mut DirInfo, new_data: &mut Option
     values.extend(nv.del_value.borrow().iter().flatten().cloned());
     let [new, old] = ["new", "old"].map(|name| values.iter().any(|v| v.data() == *name));
     let old_data = dir.data().substr(dir.start(), dir.dir_len.unwrap_or(0));
-    let digest = |data: &PStr| Sv::str(Md5::digest(data).to_vec());
+    let digest = |data: &Str| Value::str(Md5::digest(data).to_vec());
     if new {
         let mut data = new_data.clone().unwrap_or_else(|| old_data.clone());
         // set NewIPTCDigest data member unless IPTC is being deleted
@@ -747,9 +728,7 @@ fn calculate_digests(et: &mut ExifTool, dir: &mut DirInfo, new_data: &mut Option
 
 /// Write IPTC data record and calculate its digests. The result may be empty if there is no
 /// IPTC data, and it is `None` if nothing was changed.
-///
-/// @perl Image::ExifTool::IPTC::WriteIPTC
-fn write_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let mut data = do_write_iptc(et, dir, table);
     calculate_digests(et, dir, &mut data);
     // set changed if ForceWrite tag was set to "IPTC"
@@ -759,26 +738,10 @@ fn write_iptc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr
     data
 }
 
-/// An argument of a conversion as a string.
-fn text(args: &[Sv], i: usize) -> PStr {
-    args.get(i).map(Sv::to_pstr).unwrap_or_default()
-}
-
-crate::subs! { "Image::ExifTool::IPTC" =>
-    Write WriteIPTC = write_iptc;
-    Check CheckIPTC = check_iptc;
-    Val PrintInvCodedCharset = |_, a| print_inv_coded_charset(&text(a, 0)).into();
-    Val IptcDate = |_, a| iptc_date(&text(a, 0));
-    Val IptcTime = |_, a| iptc_time(&text(a, 0));
-    Val InverseDateOrTime = |et, a| inverse_date_or_time(et, a.get(1).unwrap_or(&Sv::Undef));
-    Val ConvertPictureNumber = |_, a| convert_picture_number(&text(a, 0)).into();
-    Val InvConvertPictureNumber = |_, a| inv_convert_picture_number(&text(a, 0));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::catch_warnings;
+    use crate::warnings::catch_warnings;
 
     /// Without the messages of conversions that fail
     fn quiet<R>(f: impl FnOnce() -> R) -> R {
@@ -835,7 +798,7 @@ mod tests {
         let mut check = |id: i64, val: &str, ignore: i64| {
             et.set_option("IgnoreMinorErrors", ignore);
             et.w.check_warn = None;
-            let mut val = Sv::from(val);
+            let mut val = Value::from(val);
             let err = check_iptc(&mut et, &tag("ApplicationRecord", id), &mut val);
             (err.or(et.w.check_warn.take()).unwrap_or_default().to_text().into_owned(), val.to_text())
         };
@@ -860,7 +823,7 @@ mod tests {
         let mut et = ExifTool::new();
         let mut format = |rec: i64, id: i64, val: &[u8], set: Option<&str>, read: bool| {
             let record = if rec == 1 { "EnvelopeRecord" } else { "ApplicationRecord" };
-            let (mut val, mut set) = (Sv::from(PStr::from(val)), set.map(PStr::from));
+            let (mut val, mut set) = (Value::from(Str::from(val)), set.map(Str::from));
             format_iptc(&mut et, &tag(record, id), &mut val, &mut set, rec, read);
             (val.data(), set.unwrap_or_default())
         };

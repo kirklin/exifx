@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! New values for the entries of an IFD.
 
-use super::entry::OldEntry;
-use super::ifd::{Format, Ifd, IfdWriter, NewTag, Res, SubDirData, DIR_PLACEHOLDER};
 use super::int32;
+use super::entry::OldEntry;
+use super::ifd::{DIR_PLACEHOLDER, Format, Ifd, IfdWriter, NewTag, Res, SubDirData};
+use crate::outf;
 use crate::engine::composite::get_composite_tag_info;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::dirs::TagLookup;
-use crate::engine::table::get_tag_table;
 use crate::engine::tag::{same_tag, TagId, TagRef};
 use crate::formats::mwg;
-use crate::outf;
-use crate::perl::eval::Vars;
-use crate::perl::regex::split_words;
-use crate::perl::{warn, PStr, Sv};
+use crate::regex::split_words;
+use crate::tables::Cx;
+use crate::value::{Str, Value};
+use crate::warnings::warn;
 use crate::write::fixup::Fixup;
 use crate::write::new_value::NvRef;
 use crate::write::values::write_value;
@@ -41,7 +41,7 @@ pub(super) struct NewEntry {
     pub format: Format,
     /// `$newCount`: 0 if unknown, and a fraction if the size isn't a multiple of the format.
     pub count: f64,
-    pub value: PStr,
+    pub value: Str,
     /// `$isOverwriting`: the new value replaces the existing one, if there is any.
     pub overwriting: bool,
 }
@@ -57,8 +57,8 @@ enum Outcome {
 }
 
 /// The string if it is true for Perl.
-pub(super) fn non_empty(s: Option<PStr>) -> Option<PStr> {
-    s.filter(PStr::truthy)
+pub(super) fn non_empty(s: Option<Str>) -> Option<Str> {
+    s.filter(Str::truthy)
 }
 
 impl NewEntry {
@@ -74,7 +74,7 @@ impl NewEntry {
             tag: old.tag.clone(),
             format: old.format.clone(),
             count: old.count as f64,
-            value: PStr::EMPTY,
+            value: Str::EMPTY,
             overwriting: false,
         }
     }
@@ -209,7 +209,7 @@ impl IfdWriter<'_> {
                 ifd.may_delete.insert(id);
                 continue;
             };
-            let (val, format) = (Sv::Str(val), Some(&old.format.name));
+            let (val, format) = (Value::Str(val), Some(&old.format.name));
             let found = self.et.find_tag_info(self.table, &TagId::Int(id), Some(&val), format, Some(old.count));
             if let Some(found) = found.found().filter(|t| same_tag(t, tag)) {
                 return Some(found);
@@ -221,28 +221,19 @@ impl IfdWriter<'_> {
     }
 
     /// New value of a tag as binary data.
-    fn binary_value(&mut self, tag: &TagRef) -> Option<PStr> {
+    fn binary_value(&mut self, tag: &TagRef) -> Option<Str> {
         let nv = self.et.get_new_value_hash(tag, None)?;
         let val = self.et.get_new_value(&nv)?;
         match non_empty(tag.format()).or_else(|| non_empty(tag.writable())) {
             Some(format) => write_value(&val, &format.to_text(), tag.count()),
-            None => Some(val.to_pstr()),
+            None => Some(val.to_str()),
         }
     }
 
     /// Should the new value of a tag be written in this directory?
     fn is_written_here(&mut self, ifd: &Ifd, tag: &TagRef, id: i64) -> bool {
-        if let Some(condition) = non_empty(tag.str("WriteCondition")) {
-            let mut vars = Vars::et();
-            vars.set("self", Sv::Et);
-            match self.et.run_src(&condition, &mut vars) {
-                Ok(val) if val.truthy() => {}
-                Ok(_) => return false,
-                Err(e) => {
-                    warn(e);
-                    return false;
-                }
-            }
+        if tag.write_condition().is_some_and(|condition| !Cx::of(self.et, tag).check(condition)) {
+            return false;
         }
         if self.new_value_here(tag).is_some() || ifd.mandatory.values.contains_key(&id) {
             return true;
@@ -257,7 +248,7 @@ impl IfdWriter<'_> {
         // don't cross delete if specifically deleting from the other directory
         // (Note: don't call GetValue() here because it shouldn't be called
         //  if IsOverwriting returns < 0 -- eg. when shifting)
-        let is_wrong = |g: &PStr| g.eq_ignore_ascii_case(wrong_dir);
+        let is_wrong = |g: &Str| g.eq_ignore_ascii_case(wrong_dir);
         if !nv.has_value() && nv.want_group().as_ref().is_some_and(is_wrong) {
             return false;
         }
@@ -266,9 +257,9 @@ impl IfdWriter<'_> {
         true
     }
 
-    /// `$et->GetNewValueHash($tagInfo, $dirName)`
+    /// `GetNewValueHash`
     pub fn new_value_here(&self, tag: &TagRef) -> Option<NvRef> {
-        self.et.get_new_value_hash(tag, Some(&PStr::from(&self.dir_name)))
+        self.et.get_new_value_hash(tag, Some(&Str::from(&self.dir_name)))
     }
 
     // ---- setting the value -----------------------------------------------------------------
@@ -277,7 +268,7 @@ impl IfdWriter<'_> {
     fn set_value(&mut self, ifd: &mut Ifd, old: &OldEntry, new: &mut NewEntry, tag: &TagRef) -> bool {
         new.count = tag.count().unwrap_or(0) as f64;
         let mut new_value = self.new_value_here(tag);
-        let mut old_val = Sv::Undef;
+        let mut old_val = Value::Undef;
         let mut val = None;
         // format for the entry if it isn't the same as the format of the conversion
         let mut ifd_format = None;
@@ -311,7 +302,7 @@ impl IfdWriter<'_> {
                 new_value = self.et.get_new_value_hash(tag, ifd.wrong_dir.as_ref());
             }
             // read value
-            old_val = if old.value.len() as i64 >= old.size { old.read_value() } else { Sv::Str(PStr::EMPTY) };
+            old_val = if old.value.len() as i64 >= old.size { old.read_value() } else { Value::Str(Str::EMPTY) };
             ifd_format = self.set_write_format(old, new, tag);
             if let Some(nv) = &new_value {
                 let known = Some(&old_val).filter(|v| v.is_defined());
@@ -339,17 +330,17 @@ impl IfdWriter<'_> {
 
     /// Does the new value replace the old one? A tag may have its own function for this, which
     /// also returns the new value. (Only the MWG module sets one, for EXIF:Artist.)
-    fn is_overwriting(&mut self, tag: &TagRef, nv: &NvRef, old: Option<&Sv>) -> (bool, Option<Sv>) {
+    fn is_overwriting(&mut self, tag: &TagRef, nv: &NvRef, old: Option<&Value>) -> (bool, Option<Value>) {
         if tag.flag("IsOverwriting") {
             let val = mwg::overwrite_string_list(self.et, nv, old);
-            return (val.is_some(), val.and_then(Sv::defined));
+            return (val.is_some(), val.and_then(Value::defined));
         }
         (self.et.is_overwriting(nv, old) != 0, None)
     }
 
     /// Determine the format to write a new value of an existing tag. Returns the format for
     /// the entry if it is different.
-    fn set_write_format(&self, old: &OldEntry, new: &mut NewEntry, tag: &TagRef) -> Option<PStr> {
+    fn set_write_format(&self, old: &OldEntry, new: &mut NewEntry, tag: &TagRef) -> Option<Str> {
         // by default, use 'Writable' format
         // (or use existing format if 'Writable' not specified)
         let writable = non_empty(tag.writable()).filter(|w| *w != "1").unwrap_or_else(|| old.format.name.clone());
@@ -382,8 +373,8 @@ impl IfdWriter<'_> {
         new: &mut NewEntry,
         tag: &TagRef,
         new_value: Option<&NvRef>,
-        old_val: &Sv,
-        val: Option<Sv>,
+        old_val: &Value,
+        val: Option<Value>,
     ) -> Outcome {
         let val = val.or_else(|| new_value.and_then(|nv| self.et.get_new_value(nv)));
         // value undefined if deleting this tag
@@ -403,7 +394,7 @@ impl IfdWriter<'_> {
         };
         if new.count < 0.0 {
             // set count to number of values if variable
-            new.count = split_words(&val.to_pstr()).len() as f64;
+            new.count = split_words(&val.to_str()).len() as f64;
         }
         // convert to binary format
         // (a fraction would need more values than there are)
@@ -469,11 +460,7 @@ impl IfdWriter<'_> {
             return false;
         }
         let is_ifd = tag.flag("SubIFD");
-        let table = match tag.sub_dir().and_then(|s| non_empty(s.tag_table.clone())) {
-            Some(name) => get_tag_table(&name),
-            None => Some(self.table),
-        };
-        let Some(table) = table else { return false };
+        let table = tag.sub_dir().and_then(|s| s.table()).unwrap_or(self.table);
         // create empty source directory
         let fixup = Fixup::new();
         let mut source = DirInfo {
@@ -523,16 +510,16 @@ impl IfdWriter<'_> {
         // PreviewImage data would be taken from Extra tag)
         let val = match get_composite_tag_info(&name.to_text()) {
             Some(t) => self.et.get_new_value_hash(&t, None).and_then(|nv| self.et.get_new_value(&nv)),
-            None => self.et.get_new_values(&name).into_iter().next().filter(Sv::is_defined),
+            None => self.et.get_new_values(&name).into_iter().next().filter(Value::is_defined),
         };
         let Some(data) = val else {
-            if tag.flag("IsOffset") {
+            if tag.is_offset() {
                 self.et.warn(format!("{name} not found"));
             }
             ifd.set.remove(&id); // remove from list of tags we are setting
             return false;
         };
-        let data = data.to_pstr();
+        let data = data.to_str();
         if name == "PreviewImage" && data.len() <= 4 {
             // must set DEL_PREVIEW flag now if preview fit into IFD
             self.et.w.del_preview = true;

@@ -10,7 +10,7 @@
 //! 5. Call [`Fixup::apply`] to change all pointers.
 
 use crate::engine::binary::{byte_order, get16s, get16u, get32s, get32u, put16, put32, set16, set32, set_order, Order};
-use crate::perl::PStr;
+use crate::value::Str;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::rc::Rc;
@@ -23,7 +23,7 @@ struct Kind {
     order: Order,
     /// 16-bit pointer (instead of 32-bit).
     short: bool,
-    marker: Option<PStr>,
+    marker: Option<Str>,
 }
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ pub struct Fixup {
     /// Amount to shift offsets (relative to `start`).
     pub shift: Cell<i64>,
     pointers: RefCell<Vec<(Kind, Vec<i64>)>>,
-    /// `exists $$fixup{Pointers}`: a pointer has been added, or contained fixups were applied.
+    /// A pointer has been added, or contained fixups were applied.
     has_pointers: Cell<bool>,
     fixups: RefCell<Vec<FixupRef>>,
 }
@@ -44,8 +44,6 @@ impl Fixup {
     }
 
     /// Independent copy, including contained fixups.
-    ///
-    /// @perl Image::ExifTool::Fixup::Clone
     pub fn deep_clone(&self) -> FixupRef {
         Rc::new(Fixup {
             start: self.start.clone(),
@@ -56,12 +54,12 @@ impl Fixup {
         })
     }
 
-    /// `$$fixup{Start} += $n`
+    /// Move the start.
     pub fn add_start(&self, n: i64) {
         self.start.set(self.start.get() + n);
     }
 
-    /// `$$fixup{Shift} += $n`
+    /// Change the shift.
     pub fn add_shift(&self, n: i64) {
         self.shift.set(self.shift.get() + n);
     }
@@ -72,14 +70,12 @@ impl Fixup {
     }
 
     /// Add a 32-bit pointer that can be found by a marker name.
-    pub fn add_marked(&self, pointer: i64, marker: impl Into<PStr>) {
+    pub fn add_marked(&self, pointer: i64, marker: impl Into<Str>) {
         self.add_pointer(pointer, Some(marker.into()), false);
     }
 
     /// Add a pointer with optional marker and format ("int16u" or "int32u").
-    ///
-    /// @perl Image::ExifTool::Fixup::AddFixup
-    pub fn add_pointer(&self, pointer: i64, marker: Option<PStr>, short: bool) {
+    pub fn add_pointer(&self, pointer: i64, marker: Option<Str>, short: bool) {
         self.push(Kind { order: byte_order(), short, marker }, &[pointer]);
     }
 
@@ -100,8 +96,6 @@ impl Fixup {
     /// Change all pointers in the data. Contained fixups are merged into this one,
     /// and `start` and `shift` are reset to zero. A pointer that isn't completely in the data
     /// makes it longer.
-    ///
-    /// @perl Image::ExifTool::Fixup::ApplyFixup
     pub fn apply(&self, data: &mut Vec<u8>) {
         let start = self.start.get();
         let shift = self.shift.get() + start; // make shift relative to start
@@ -145,16 +139,12 @@ impl Fixup {
     }
 
     /// True if there are no pointers (contained fixups aren't considered).
-    ///
-    /// @perl Image::ExifTool::Fixup::IsEmpty
     pub fn is_empty(&self) -> bool {
         self.pointers.borrow().iter().all(|(_, l)| l.is_empty())
     }
 
     /// Is there a pointer with this marker? (As in ExifTool, contained fixups are only
     /// considered if this one has pointers too.)
-    ///
-    /// @perl Image::ExifTool::Fixup::HasMarker
     pub fn has_marker(&self, marker: &str) -> bool {
         self.has_pointers.get()
             && (self.pointers.borrow().iter().any(|(k, _)| is_marker(k, marker))
@@ -163,8 +153,6 @@ impl Fixup {
 
     /// Set all pointers with a marker to a value. `offset` is the start of the data
     /// covered by this fixup.
-    ///
-    /// @perl Image::ExifTool::Fixup::SetMarkerPointers
     pub fn set_marker_pointers(&self, data: &mut [u8], marker: &str, value: i64, offset: i64) {
         let start = self.start.get() + offset;
         let save = byte_order();
@@ -184,8 +172,6 @@ impl Fixup {
     }
 
     /// Values of the pointers with a marker.
-    ///
-    /// @perl Image::ExifTool::Fixup::GetMarkerPointers
     pub fn marker_pointers(&self, data: &[u8], marker: &str, offset: i64) -> Vec<i64> {
         let start = self.start.get() + offset;
         let mut out = Vec::new();
@@ -208,8 +194,6 @@ impl Fixup {
     }
 
     /// Description for debugging.
-    ///
-    /// @perl Image::ExifTool::Fixup::Dump
     pub fn dump(&self, indent: &str) -> String {
         let mut s = format!("{indent}Fixup start=0x{:x} shift=0x{:x}\n", self.start.get(), self.shift.get());
         for (k, l) in self.pointers.borrow().iter() {

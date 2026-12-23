@@ -2,17 +2,17 @@
 //! Reading the entries of an existing IFD for writing.
 
 use super::get_off_list;
-use super::ifd::{Format, Ifd, IfdWriter, NewTag, Res, FAIL};
+use super::ifd::{FAIL, Format, Ifd, IfdWriter, NewTag, Res};
+use crate::rx;
 use crate::engine::binary::{get16u, get32u, read_values};
 use crate::engine::dirs::TagLookup;
 use crate::engine::tag::{TagId, TagRef};
 use crate::formats::exif::{is_int_format, BINARY_DATA_LIMIT};
-use crate::perl::eval::Vars;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::tables::def::WrongOffset;
+use crate::value::{Str, Value};
 use crate::write::fixup::Fixup;
 use crate::write::image_data::{BlockRef, ImageBlock};
-use crate::write::state::{LeicaTrailer, LOAD_PREVIEW};
+use crate::write::state::{LOAD_PREVIEW, LeicaTrailer};
 
 /// An entry of the existing directory.
 #[derive(Clone, Default)]
@@ -24,7 +24,7 @@ pub(super) struct OldEntry {
     /// Size of the value in bytes.
     pub size: i64,
     /// `$oldValue`: the value, which may be shorter if it can't be read.
-    pub value: PStr,
+    pub value: Str,
     /// `$oldImageData`: the value is copied later because it is large.
     pub block: Option<BlockRef>,
     /// `$readFormat`, `$readCount`: how to read the value (a fraction if it has a different
@@ -33,7 +33,7 @@ pub(super) struct OldEntry {
     pub read_count: f64,
 
     /// Data that contains the value, and its position in the file.
-    pub data: PStr,
+    pub data: Str,
     pub data_pos: i64,
     pub data_len: i64,
     /// Start of the value in this data.
@@ -42,7 +42,7 @@ pub(super) struct OldEntry {
 
 impl OldEntry {
     /// The values.
-    pub fn read_values(&self) -> Vec<Sv> {
+    pub fn read_values(&self) -> Vec<Value> {
         let count = self.read_count as i64;
         // (the last value is incomplete if the size doesn't fit)
         let is_fraction = self.read_count.fract() != 0.0;
@@ -51,15 +51,15 @@ impl OldEntry {
             vals = read_values(&self.value, 0, &self.read_format.name, Some(count), Some(self.size));
         }
         if is_fraction {
-            vals.push(Sv::Undef);
+            vals.push(Value::Undef);
         }
         vals
     }
 
     /// The value as a string, or a single value.
-    pub fn read_value(&self) -> Sv {
+    pub fn read_value(&self) -> Value {
         let mut vals = self.read_values();
-        if vals.len() > 1 { Sv::Str(Sv::join(" ", &vals)) } else { vals.pop().unwrap_or_default() }
+        if vals.len() > 1 { Value::Str(Value::join(" ", &vals)) } else { vals.pop().unwrap_or_default() }
     }
 
     /// Name of the tag for messages.
@@ -191,9 +191,9 @@ impl IfdWriter<'_> {
 
     /// `GetTagInfo` including unknown tags. (This is necessary so we don't miss a tag we want
     /// to drop.)
-    fn look_up(&mut self, id: i64, val: Option<&PStr>, old: Option<&OldEntry>) -> TagLookup {
-        let unknown = std::mem::replace(&mut self.et.options.unknown, Sv::Int(1));
-        let val = val.map(|v| Sv::Str(v.clone()));
+    fn look_up(&mut self, id: i64, val: Option<&Str>, old: Option<&OldEntry>) -> TagLookup {
+        let unknown = std::mem::replace(&mut self.et.options.unknown, Value::Int(1));
+        let val = val.map(|v| Value::Str(v.clone()));
         let format = old.map(|o| &o.format.name);
         let tag = self.et.find_tag_info(self.table, &TagId::Int(id), val.as_ref(), format, old.map(|o| o.count));
         self.et.options.unknown = unknown;
@@ -209,7 +209,7 @@ impl IfdWriter<'_> {
         if ifd.new_tags.front() == Some(&id) {
             return;
         }
-        let dir_name = PStr::from(&self.dir_name);
+        let dir_name = Str::from(&self.dir_name);
         let mut delete = self.et.get_new_value_hash(tag, Some(&dir_name)).is_some();
         if let (false, Some(wrong)) = (delete, &ifd.wrong_dir) {
             // delete from wrong directory if necessary
@@ -252,21 +252,15 @@ impl IfdWriter<'_> {
     fn find_value(&mut self, ifd: &mut Ifd, old: &mut OldEntry, id: i64, entry: i64) -> Res<Option<bool>> {
         old.ptr = get32u(&self.data, old.ptr);
         // fix offset if necessary
-        let code = self.dir().get("FixOffsets");
-        if code.truthy() {
-            if !ifd.val_end.truthy() {
-                ifd.val_end = (self.data_pos + self.dir_start + 2 + 12 * ifd.num_entries + 4).into();
+        if let Some(fix) = self.dir().fix_offset {
+            if ifd.val_end == 0 {
+                ifd.val_end = self.data_pos + self.dir_start + 2 + 12 * ifd.num_entries + 4;
             }
-            let mut vars = Vars::et();
-            vars.set("valuePtr", old.ptr);
-            vars.set("valEnd", ifd.val_end.clone());
-            vars.set("size", old.size);
-            vars.set("tagID", id);
-            vars.set("wFlag", 1);
-            let _ = self.et.run_src(&code.to_pstr(), &mut vars);
-            ifd.val_end = vars.get("valEnd");
-            match vars.get("valuePtr").defined() {
-                Some(ptr) => old.ptr = ptr.to_int(),
+            let mut wrong = WrongOffset { tag: id, offset: old.ptr, size: old.size, end: ifd.val_end, is_writing: true };
+            let offset = fix(&mut wrong);
+            ifd.val_end = wrong.end;
+            match offset {
+                Some(offset) => old.ptr = offset,
                 None => {
                     if !self.et.flag("DropTags") {
                         let msg = format!("Bad {} offset for {}", self.name, old.name(id));
@@ -296,7 +290,7 @@ impl IfdWriter<'_> {
     fn load_value(&mut self, ifd: &Ifd, old: &mut OldEntry, id: i64, need_value: bool) -> Res<bool> {
         let mut tag = old.tag.clone();
         if need_value {
-            let val = Some(&Sv::Str(PStr::EMPTY));
+            let val = Some(&Value::Str(Str::EMPTY));
             let format = Some(&old.format.name);
             tag = self.et.find_tag_info(self.table, &TagId::Int(id), val, format, Some(old.count)).found();
         }
@@ -313,12 +307,9 @@ impl IfdWriter<'_> {
                 saved_pos = self.raf.as_ref().map(|r| r.tell());
                 if self.raf.is_none() {
                     is_missing = true;
-                } else if let Some(base) = old.tag.as_ref().and_then(|t| t.str("ChangeBase")) {
+                } else if let Some(change) = old.tag.as_ref().and_then(|t| t.change_base()) {
                     // adjust base offset for this tag only
-                    let mut vars = Vars::et();
-                    vars.set("dirStart", self.dir_start);
-                    vars.set("dataPos", self.data_pos);
-                    old.ptr += self.et.run_src(&base, &mut vars).unwrap_or_default().to_int();
+                    old.ptr += change(self.dir_start, self.data_pos);
                 }
             } else if let Some(tag) = tag.as_ref().filter(|t| t.flag("LeicaTrailer")) {
                 // save information about Leica makernote trailer
@@ -345,7 +336,7 @@ impl IfdWriter<'_> {
         };
         if old.size > BINARY_DATA_LIMIT && self.can_defer && is_block {
             // copy huge data blocks later instead of loading into memory
-            old.value = PStr::EMPTY; // dummy empty value
+            old.value = Str::EMPTY; // dummy empty value
             // copy this value later unless writing a new value
             if !ifd.is_set(id) {
                 // save block information to copy later (set directory offset later)
@@ -382,9 +373,9 @@ impl IfdWriter<'_> {
                 // define dummy value for preview (or Leica MakerNote) to write later
                 // (value must be larger than 4 bytes to generate PREVIEW_INFO,
                 // and an even number of bytes so it won't be padded)
-                old.value = PStr::from_static(LOAD_PREVIEW);
+                old.value = Str::from_static(LOAD_PREVIEW);
             } else {
-                old.value = PStr::from_static(b"none");
+                old.value = Str::from_static(b"none");
                 old.size = 4;
             }
             old.ptr = 0;
@@ -420,7 +411,7 @@ impl IfdWriter<'_> {
     fn set_read_format(&mut self, old: &mut OldEntry) -> bool {
         let Some(tag) = old.tag.clone() else { return true };
         // check for tags which must be integers
-        if (tag.flag("IsOffset") || tag.flag("SubIFD")) && !is_int_format(&old.format.name) {
+        if (tag.is_offset() || tag.flag("SubIFD")) && !is_int_format(&old.format.name) {
             let msg = format!("Invalid format ({}) for {} {}", old.format.name, self.name, tag.name());
             self.et.error_minor(msg, self.in_maker_notes);
             return false;

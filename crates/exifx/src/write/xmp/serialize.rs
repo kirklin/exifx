@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Writing the properties as XML: the last part of `WriteXMP`.
+//! Writing the properties as XML.
 
-use super::{exiftool_uri, path, xml, xmp_open};
-use crate::engine::dirinfo::DirInfo;
+use super::{
+    exiftool_uri, path, xmp_open, PACKET_CLOSE_READ, PACKET_CLOSE_WRITE, PACKET_OPEN, RDF_CLOSE, RDF_OPEN, XML_OPEN,
+    XMP_CLOSE,
+};
 use crate::engine::ExifTool;
+use crate::engine::dirinfo::DirInfo;
 use crate::formats::xmp::{ns_uri, Attrs, Capture, NsMap};
-use crate::pdata;
-use crate::perl::pstr::index;
-use crate::perl::{PStr, Sv};
+use crate::tables::xmp::{EXTENDED_RES, NEW_DESC_THRESH, NUM_PAD_LINES};
+use crate::value::{LookUp, Str, Value};
+use crate::value::string::index;
 use md5::{Digest, Md5};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -54,21 +57,21 @@ enum Kind {
 pub(super) struct Serializer {
     style: Style,
     used_ns: NsMap,
-    about: PStr,
+    about: Str,
     /// Text that is complete.
     out: Vec<u8>,
     /// The resources that are open. New properties are added to the last one.
     resources: Vec<Resource>,
     /// The elements that are open, with their list index.
-    open: Vec<(PStr, Kind)>,
+    open: Vec<(Str, Kind)>,
     /// Namespaces declared by the current description: URI by prefix.
-    cur_ns: BTreeMap<PStr, PStr>,
+    cur_ns: BTreeMap<Str, Str>,
     /// Positions of the descriptions in `out`, and of the first one recommended for extended
     /// XMP. These are used only if the length is limited.
     desc_start: Vec<usize>,
     ext_start: Option<usize>,
     /// Last error message.
-    error: Option<PStr>,
+    error: Option<Str>,
 }
 
 /// Append several strings to a buffer.
@@ -83,17 +86,15 @@ fn spaces(n: usize) -> Vec<u8> {
 }
 
 /// Name of an element without the list index.
-fn element_name(prop: &PStr) -> PStr {
+fn element_name(prop: &Str) -> Str {
     prop.slice(..prop.iter().position(|&b| b == b' ').unwrap_or(prop.len()))
 }
 
 /// `TypeFirst`: compare paths alphabetically, but with `rdf:type` first in the structure.
-///
-/// @perl Image::ExifTool::XMP::TypeFirst
-fn sort_paths(paths: &mut [&PStr]) {
+fn sort_paths(paths: &mut [&Str]) {
     const TYPE: &[u8] = b"rdf:type";
-    let is_type = |p: &PStr| p.ends_with(TYPE);
-    let key = |p: &PStr| p.slice(..if is_type(p) { p.len() - TYPE.len() } else { p.len() });
+    let is_type = |p: &Str| p.ends_with(TYPE);
+    let key = |p: &Str| p.slice(..if is_type(p) { p.len() - TYPE.len() } else { p.len() });
     // (the complete paths of two types are compared, so the order isn't defined if there is
     // another path between them)
     if !paths.iter().any(|p| is_type(p)) {
@@ -110,10 +111,10 @@ fn sort_paths(paths: &mut [&PStr]) {
 }
 
 /// Separate the properties to write last because of their size, if the length is limited.
-fn split_large<'a>(paths: Vec<&'a PStr>, capture: &Capture) -> (Vec<&'a PStr>, Vec<&'a PStr>) {
-    let threshold = pdata!("$WriteXMP.pl/newDescThresh").to_int() as usize;
-    let is_extended = |name: &[u8]| pdata!("WriteXMP.pl/extendedRes").lookup(name).is_some_and(|n| n.truthy());
-    let root = |p: &PStr| p.slice(..p.iter().position(|&b| b == b'/').unwrap_or(p.len()));
+fn split_large<'a>(paths: Vec<&'a Str>, capture: &Capture) -> (Vec<&'a Str>, Vec<&'a Str>) {
+    let threshold = NEW_DESC_THRESH as usize;
+    let is_extended = |name: &[u8]| EXTENDED_RES.has(name);
+    let root = |p: &Str| p.slice(..p.iter().position(|&b| b == b'/').unwrap_or(p.len()));
     let (mut first, mut last) = (Vec::new(), Vec::new());
     // (all paths with the same root stay together)
     for group in paths.chunk_by(|a, b| root(a) == root(b)) {
@@ -127,7 +128,7 @@ fn split_large<'a>(paths: Vec<&'a PStr>, capture: &Capture) -> (Vec<&'a PStr>, V
 }
 
 impl Serializer {
-    pub fn new(et: &ExifTool, used_ns: NsMap, about: PStr) -> Serializer {
+    pub fn new(et: &ExifTool, used_ns: NsMap, about: Str) -> Serializer {
         let is_set = |name| et.compact(name);
         let style = Style {
             shorthand: is_set("Shorthand"),
@@ -157,22 +158,22 @@ impl Serializer {
     }
 
     /// Write everything before the first description.
-    pub fn start(&mut self, et: &mut ExifTool, xmp_open: &PStr) {
+    pub fn start(&mut self, et: &mut ExifTool, xmp_open: &Str) {
         let state = et.xmp();
         match state.no_xpacket {
-            0 => self.out.extend_from_slice(&xml!("$WriteXMP.pl/pktOpen")),
+            0 => self.out.extend_from_slice(PACKET_OPEN.as_bytes()),
             2 => self.out.extend_from_slice(b"\xef\xbb\xbf"), // write BOM if flag is set
             _ => {}
         }
         if state.is_xml {
-            self.out.extend_from_slice(&xml!("$WriteXMP.pl/xmlOpen"));
+            self.out.extend_from_slice(XML_OPEN.as_bytes());
         }
-        push(&mut self.out, &[xmp_open, &xml!("$WriteXMP.pl/rdfOpen")]);
+        push(&mut self.out, &[xmp_open, RDF_OPEN.as_bytes()]);
     }
 
     /// Write all properties. The large ones are written last if `is_limited` is set.
     pub fn write_properties(&mut self, et: &mut ExifTool, capture: &Capture, is_limited: bool, is_file: bool) {
-        let mut paths: Vec<&PStr> = capture.keys().collect();
+        let mut paths: Vec<&Str> = capture.keys().collect();
         sort_paths(&mut paths);
         let (first, last) = if is_limited { split_large(paths, capture) } else { (paths, Vec::new()) };
         for (is_last, paths) in [(false, first), (true, last)] {
@@ -217,8 +218,8 @@ impl Serializer {
     }
 
     /// URI of an existing or new namespace.
-    fn uri(&self, ns: &[u8]) -> Option<PStr> {
-        self.used_ns.get(ns).cloned().filter(PStr::truthy).or_else(|| ns_uri(ns).filter(PStr::truthy))
+    fn uri(&self, ns: &[u8]) -> Option<Str> {
+        self.used_ns.get(ns).cloned().filter(Str::truthy).or_else(|| ns_uri(ns).filter(Str::truthy))
     }
 
     /// Namespaces for a path, and whether some of them aren't declared by the current
@@ -226,9 +227,9 @@ impl Serializer {
     fn needed_namespaces(
         &mut self,
         et: &mut ExifTool,
-        props: &[PStr],
+        props: &[Str],
         is_file: bool,
-    ) -> (BTreeMap<PStr, PStr>, bool) {
+    ) -> (BTreeMap<Str, Str>, bool) {
         let mut found = BTreeMap::new();
         let mut is_new = false;
         for prop in props {
@@ -238,7 +239,7 @@ impl Serializer {
             }
             let Some(uri) = self.uri(&ns) else {
                 // (namespace prefix may be empty if trying to write empty XMP structure, forum12384)
-                let msg = PStr::from([b"Undefined XMP namespace: ", &ns[..]].concat());
+                let msg = Str::from([b"Undefined XMP namespace: ", &ns[..]].concat());
                 if !ns.is_empty() && self.error.as_ref() != Some(&msg) {
                     if is_file { et.error(&msg) } else { et.warn(&msg) };
                     self.error = Some(msg);
@@ -255,7 +256,7 @@ impl Serializer {
     /// Look forward to see if we will want to also open other namespaces at this level (this is
     /// necessary to keep lists and structures from being broken if a property introduces a new
     /// namespace; plus it improves formatting).
-    fn look_ahead(&self, paths: &[&PStr], new_ns: &mut BTreeMap<PStr, PStr>) {
+    fn look_ahead(&self, paths: &[&Str], new_ns: &mut BTreeMap<Str, Str>) {
         for path in paths {
             let mut is_opening = self.style.one_desc;
             for prop in path.split(|&b| b == b'/') {
@@ -280,7 +281,7 @@ impl Serializer {
         }
     }
 
-    fn open_description(&mut self, et: &mut ExifTool, namespaces: BTreeMap<PStr, PStr>) {
+    fn open_description(&mut self, et: &mut ExifTool, namespaces: BTreeMap<Str, Str>) {
         let (sp, nl) = (self.style.sp, self.style.nl);
         let start = [b"\n", sp, sp, b"xmlns:"].concat();
         let out = &mut self.out;
@@ -289,7 +290,7 @@ impl Serializer {
         let is_exiftool = namespaces.values().next().is_some_and(|uri| exiftool_uri(uri).is_some());
         if is_exiftool && et.xmp().no_xmpmeta {
             push(out, &[&start, b"et='http://ns.exiftool.org/1.0/' et:toolkit='Image::ExifTool "]);
-            push(out, &[&crate::engine::config::version(), b"'"]);
+            push(out, &[crate::EXIFTOOL_VERSION.as_bytes(), b"'"]);
         }
         for (ns, uri) in &namespaces {
             push(out, &[&start, ns, b"='", uri, b"'"]);
@@ -307,7 +308,7 @@ impl Serializer {
         }
     }
 
-    fn write_property(&mut self, props: &[PStr], val: &PStr, attrs: &Attrs) {
+    fn write_property(&mut self, props: &[Str], val: &Str, attrs: &Attrs) {
         let nl = self.style.nl;
         let no_indent = self.style.no_indent;
         let indent = |n: usize| if no_indent { Vec::new() } else { spaces(n) };
@@ -352,7 +353,7 @@ impl Serializer {
         let out = self.long();
         push(out, &[&start, b"<", &name]);
         // write out attributes
-        let mut attrs: Vec<(&PStr, &PStr)> = attrs.iter().collect();
+        let mut attrs: Vec<(&Str, &Str)> = attrs.iter().collect();
         attrs.sort();
         for (attr, val) in attrs {
             let quote: &[u8] = if val.contains(&b'\'') { b"\"" } else { b"'" };
@@ -366,8 +367,6 @@ impl Serializer {
     }
 
     /// `CloseProperty`: close the element that was opened last.
-    ///
-    /// @perl Image::ExifTool::XMP::CloseProperty
     fn close_property(&mut self) {
         let Some((prop, kind)) = self.open.pop() else { return };
         let nl = self.style.nl;
@@ -418,10 +417,9 @@ impl Serializer {
     /// is returned in `ExtendedXMP` and `ExtendedGUID` of the directory information.
     pub fn limit_size(&mut self, et: &mut ExifTool, dir: &mut DirInfo, max: usize) {
         // allow room for closing elements
-        let room = [xml!("$WriteXMP.pl/rdfClose"), xml!("$WriteXMP.pl/xmpClose"), xml!("$WriteXMP.pl/pktCloseW")].iter().map(|s| s.len()).sum();
-        let max = max.saturating_sub(room);
+        let max = max.saturating_sub(RDF_CLOSE.len() + XMP_CLOSE.len() + PACKET_CLOSE_WRITE.len());
         let extended = self.split_extended(et, max);
-        let (data, guid) = extended.map_or((Sv::Undef, Sv::Undef), |(data, guid)| (Sv::bin(data), guid.into()));
+        let (data, guid) = extended.map_or((Value::Undef, Value::Undef), |(data, guid)| (Value::bin(data), guid.into()));
         dir.set("ExtendedXMP", data);
         dir.set("ExtendedGUID", guid);
         // compact if necessary to fit
@@ -430,10 +428,8 @@ impl Serializer {
         }
     }
 
-    /// `LimitXMPSize`: move descriptions to the extended XMP if the text is too long. Returns the
+    /// Move descriptions to the extended XMP if the text is too long. Returns the
     /// extended XMP and its ID.
-    ///
-    /// @perl Image::ExifTool::XMP::LimitXMPSize
     fn split_extended(&mut self, et: &mut ExifTool, max: usize) -> Option<(Vec<u8>, String)> {
         // return straight away if it isn't too big
         if self.out.len() < max {
@@ -459,7 +455,7 @@ impl Serializer {
         }
         // write the descriptions from smallest to largest, as many in main XMP as possible
         blocks.sort_by_key(|(_, text)| text.len());
-        let mut extended = [&xmp_open(et)[..], &xml!("$WriteXMP.pl/rdfOpen")].concat();
+        let mut extended = [&xmp_open(et)[..], RDF_OPEN.as_bytes()].concat();
         for is_last in [false, true] {
             // write main XMP first (in order of size), then extended XMP afterwards (in order)
             for (_, text) in blocks.iter().filter(|(start, _)| (*start >= ext_start) == is_last) {
@@ -467,7 +463,7 @@ impl Serializer {
                 if is_too_long { &mut extended } else { &mut main }.extend_from_slice(text);
             }
         }
-        push(&mut extended, &[&xml!("$WriteXMP.pl/rdfClose"), &xml!("$WriteXMP.pl/xmpClose")]); // close rdf:RDF and x:xmpmeta
+        push(&mut extended, &[RDF_CLOSE.as_bytes(), XMP_CLOSE.as_bytes()]); // close rdf:RDF and x:xmpmeta
         // calculate GUID from MD5 of extended XMP data
         let guid: String = Md5::digest(&extended).iter().map(|b| format!("{b:02X}")).collect();
         // update GUID in main XMP segment
@@ -483,10 +479,10 @@ impl Serializer {
     /// isn't enough room in the original place.
     pub fn finish(&mut self, et: &mut ExifTool, dir: &DirInfo, dir_len: usize, is_file: bool) -> Option<Vec<u8>> {
         let mut out = std::mem::take(&mut self.out);
-        out.extend_from_slice(&xml!("$WriteXMP.pl/rdfClose"));
+        out.extend_from_slice(RDF_CLOSE.as_bytes());
         let state = et.xmp();
         if !std::mem::take(&mut state.no_xmpmeta) {
-            out.extend_from_slice(&xml!("$WriteXMP.pl/xmpClose"));
+            out.extend_from_slice(XMP_CLOSE.as_bytes());
         }
         if state.no_xpacket != 0 {
             return Some(out);
@@ -494,8 +490,8 @@ impl Serializer {
         // (the XMP standard recommends writing 2k-4k of white space before the
         // packet trailer, with a newline every 100 characters)
         let pad = [spaces(100), b"\n".to_vec()].concat();
-        let trailer = xml!("$WriteXMP.pl/pktCloseW");
         let is_read_only = dir.flag("ReadOnly");
+        let trailer = if is_read_only { PACKET_CLOSE_READ } else { PACKET_CLOSE_WRITE };
         // get current XMP length without padding
         let len = out.len() + trailer.len();
         let in_place = dir.get("InPlace");
@@ -514,14 +510,14 @@ impl Serializer {
         } else if !self.style.no_padding && !dir.flag("Compact") && !is_file && !is_read_only {
             out.extend_from_slice(&pad.repeat(pad_lines()));
         }
-        out.extend_from_slice(if is_read_only { xml!("$WriteXMP.pl/pktCloseR") } else { trailer }.as_ref());
+        out.extend_from_slice(trailer.as_bytes());
         Some(out)
     }
 }
 
 /// Number of lines with white space at the end of the XMP.
 fn pad_lines() -> usize {
-    pdata!("$WriteXMP.pl/numPadLines").to_int() as usize
+    NUM_PAD_LINES as usize
 }
 
 #[cfg(test)]
@@ -531,8 +527,8 @@ mod tests {
     #[test]
     fn order_of_paths() {
         let sorted = |paths: &[&str]| {
-            let paths: Vec<PStr> = paths.iter().map(|p| (*p).into()).collect();
-            let mut refs: Vec<&PStr> = paths.iter().collect();
+            let paths: Vec<Str> = paths.iter().map(|p| (*p).into()).collect();
+            let mut refs: Vec<&Str> = paths.iter().collect();
             sort_paths(&mut refs);
             refs.iter().map(|p| p.to_text().into_owned()).collect::<Vec<_>>()
         };

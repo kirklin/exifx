@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Changing the properties of XMP: the part of `WriteXMP` between reading and writing.
+//! Changing the properties of XMP between reading and writing.
 
-use super::path::{self, Names};
 use super::*;
+use super::path::{self, Names};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
@@ -24,23 +24,23 @@ pub(super) struct Changes<'a> {
 /// about a tag while its other languages are changed.
 #[derive(Default)]
 struct LangState {
-    /// `$delLangPath`: property path of the tag.
-    path: Option<PStr>,
-    /// `%delLangPaths`: paths of the deleted values by (lower case) language.
-    del_paths: FxHashMap<PStr, Vec<PStr>>,
-    /// `%delAllLang`: lists where all languages were deleted (paths without the last index).
-    del_all: BTreeSet<PStr>,
-    /// `$firstNewPath`: path of the first value that was added to an existing list.
-    first_new: Option<PStr>,
+    /// Property path of the tag.
+    path: Option<Str>,
+    /// Paths of the deleted values by (lower case) language.
+    del_paths: FxHashMap<Str, Vec<Str>>,
+    /// Lists where all languages were deleted (paths without the last index).
+    del_all: BTreeSet<Str>,
+    /// Path of the first value that was added to an existing list.
+    first_new: Option<Str>,
 }
 
 /// Where the new values of a tag go.
 #[derive(Default)]
 struct Target {
-    path: PStr,
+    path: Str,
     attrs: Attrs,
     /// Paths of deleted values, which are used for the new values.
-    del_paths: VecDeque<PStr>,
+    del_paths: VecDeque<Str>,
     /// An existing value was deleted.
     is_deleted: bool,
     /// The new value is added to a list.
@@ -60,18 +60,17 @@ fn is_lang_alt(tag: &TagRef) -> bool {
     tag.writable().is_some_and(|w| w == "lang-alt")
 }
 
-fn lang_code(tag: &TagRef) -> Option<PStr> {
-    tag.lang_code().filter(PStr::truthy)
+fn lang_code(tag: &TagRef) -> Option<Str> {
+    tag.lang_code().filter(Str::truthy)
 }
 
 /// Language of a value in lower case.
-fn language(attrs: &Attrs) -> PStr {
+fn language(attrs: &Attrs) -> Str {
     let lang = attrs.get(&b"xml:lang"[..]).filter(|l| l.truthy());
     lang.map_or_else(|| "x-default".into(), |l| l.to_ascii_lowercase().into())
 }
 
-/// Groups of families 0 and 1 for the URI of a namespace in XML files that are written by
-/// ExifTool: `m{^http://ns.exiftool.(?:ca|org)/(.*?)/(.*?)/}`
+/// Groups of families 0 and 1 for the URI of a namespace in XML files that are written by ExifTool.
 fn exiftool_groups(uri: &[u8]) -> Option<(&[u8], &[u8])> {
     let rest = exiftool_uri(uri)?;
     let i = rest.iter().position(|&b| b == b'/')?;
@@ -90,11 +89,11 @@ impl<'a> Changes<'a> {
     pub fn delete_groups(&mut self) {
         let del = &self.et.w.del_group;
         // (logic is a bit more complex for group names in exiftool XML files)
-        let is_group = |g: &PStr| g.len() > 4 && g.starts_with(b"XMP-");
+        let is_group = |g: &Str| g.len() > 4 && g.starts_with(b"XMP-");
         if !del.is_empty()
             && (del.keys().any(is_group) || self.used_ns.values().any(|uri| exiftool_uri(uri).is_some()))
         {
-            let paths: Vec<PStr> = self.capture.keys().cloned().collect();
+            let paths: Vec<Str> = self.capture.keys().cloned().collect();
             for path in paths {
                 let Some(name) = self.name_if_deleted(&path) else { continue };
                 if let Some((val, _)) = self.capture.remove(&path) {
@@ -110,7 +109,7 @@ impl<'a> Changes<'a> {
     }
 
     /// Group and name of a property if it is in a group that must be deleted.
-    fn name_if_deleted(&self, path: &PStr) -> Option<Vec<u8>> {
+    fn name_if_deleted(&self, path: &Str) -> Option<Vec<u8>> {
         let (tag, ns) = get_xmp_tag_id(&path::split(path), None, None);
         let ns = std_ns(&ns); // translate namespace if necessary
         let w = &self.et.w;
@@ -136,20 +135,20 @@ impl<'a> Changes<'a> {
         is_deleted.then(|| {
             let tag = tag.unwrap_or_else(|| {
                 num::warn_undef_var("$tag", "concatenation (.) or string");
-                PStr::EMPTY
+                Str::EMPTY
             });
             [&group[..], b":", &tag].concat()
         })
     }
 
     /// Add, delete or change information as specified.
-    pub fn change_tags(&mut self, write_group: Option<PStr>) {
-        let write_group = write_group.filter(PStr::truthy);
+    pub fn change_tags(&mut self, write_group: Option<Str>) {
+        let write_group = write_group.filter(Str::truthy);
         // get all information we want to change
         // (sorted by tag name so alternate languages come last, but with structures
         // first so flattened tags may be used to override individual structure elements)
         let mut new_tags = self.et.get_new_tag_info_list(None);
-        new_tags.sort_by_key(|t| t.name()); // @perl Image::ExifTool::XMP::ByTagName
+        new_tags.sort_by_key(|t| t.name());
         let (mut tags, mut structs, mut langs) = (Vec::new(), Vec::new(), Vec::new());
         for tag in new_tags {
             if self.et.get_group(&tag, 0) != "XMP" || tag.name() == "XMP" {
@@ -161,7 +160,7 @@ impl<'a> Changes<'a> {
             }
             if lang_code(&tag).is_some() {
                 langs.push((nv.order.get(), tag));
-            } else if tag.flag("Struct") {
+            } else if tag.is_struct() {
                 structs.push(tag);
             } else {
                 tags.push(tag);
@@ -170,7 +169,7 @@ impl<'a> Changes<'a> {
         // keep original order in which lang-alt entries were added
         langs.sort_by_key(|(order, _)| *order);
         for (_, tag) in langs {
-            if tag.flag("Struct") { structs.push(tag) } else { tags.push(tag) }
+            if tag.is_struct() { structs.push(tag) } else { tags.push(tag) }
         }
         for tag in structs.iter().chain(&tags) {
             self.change_tag(tag);
@@ -179,7 +178,7 @@ impl<'a> Changes<'a> {
 
     fn change_tag(&mut self, tag: &TagRef) {
         let Some(path) = get_property_path(tag) else {
-            let id = tag.id().to_pstr();
+            let id = tag.id().to_str();
             self.et.warn([b"Can't write XMP:", &id[..], b" (namespace unknown)"].concat());
             return;
         };
@@ -198,7 +197,7 @@ impl<'a> Changes<'a> {
         }
         let Some(nv) = self.et.get_new_value_hash(tag, None) else { return };
         let overwrite = self.et.is_overwriting(&nv, None);
-        let structure = struct_table(tag);
+        let structure = tag.struct_table();
         if is_lang_alt(tag) {
             self.start_language(tag, &mut to);
         }
@@ -234,8 +233,8 @@ impl<'a> Changes<'a> {
     /// software, has been known to write the wrong list type or not properly enclose properties
     /// in a list, so we check for this. Returns the attributes of the property if there is one
     /// after this; its path is changed if the list indices are different.
-    fn fix_paths(&mut self, tag: &TagRef, path: &mut PStr) -> Option<Attrs> {
-        let is_struct = tag.flag("Struct");
+    fn fix_paths(&mut self, tag: &TagRef, path: &mut Str) -> Option<Attrs> {
+        let is_struct = tag.is_struct();
         let mut tags: VecDeque<TagRef> = VecDeque::new();
         // find and fix all incorrect property names if this is a structure or a flattened tag
         if is_struct || tag.flat().is_some() {
@@ -243,7 +242,7 @@ impl<'a> Changes<'a> {
             let props = path::split(path);
             for n in (1..=props.len()).rev() {
                 let id = get_xmp_tag_id(&props[..n], None, None).0;
-                let info = id.and_then(|id| tag.table()?.info(id)).filter(|t| t.flag("Struct"));
+                let info = id.and_then(|id| tag.table()?.info(id)).filter(|t| t.is_struct());
                 if let Some(info) = info.filter(|t| tags.front().is_none_or(|first| addr(first) != addr(t))) {
                     tags.push_front(info);
                 }
@@ -265,7 +264,7 @@ impl<'a> Changes<'a> {
             let correct = conform_path(&self.used_ns, &get_property_path(&tag).unwrap_or_default());
             let similar = Similar::new(&correct, is_last);
             // (in the order of the paths)
-            let matches: Vec<PStr> = self.capture.keys().filter(|p| similar.matches(p)).cloned().collect();
+            let matches: Vec<Str> = self.capture.keys().filter(|p| similar.matches(p)).cloned().collect();
             let Some(first) = matches.first() else { break };
             let is_correct = match path::match_start(first, &correct, Names::Same) {
                 Some(n) => n == first.len() || (!is_last && first[n] == b'/'),
@@ -313,10 +312,10 @@ impl<'a> Changes<'a> {
 
     /// The correct path for each of the given paths. `has_failed` is set if one of them exists
     /// already.
-    fn correct_paths(&self, correct: &PStr, old: &[PStr], is_wrong_list: bool, has_failed: &mut bool) -> Vec<PStr> {
+    fn correct_paths(&self, correct: &Str, old: &[Str], is_wrong_list: bool, has_failed: &mut bool) -> Vec<Str> {
         let correct = path::split(correct);
-        let mut fixed: Vec<PStr> = Vec::new();
-        let mut done: FxHashSet<PStr> = FxHashSet::default();
+        let mut fixed: Vec<Str> = Vec::new();
+        let mut done: FxHashSet<Str> = FxHashSet::default();
         for old in old {
             let mut props = path::split(old);
             if is_wrong_list {
@@ -351,7 +350,7 @@ impl<'a> Changes<'a> {
         let lang = new_language(tag);
         let mut paths = self.lang.del_paths.get(&lang).cloned().unwrap_or_default();
         // add missing paths to delete list for entries where all languages were deleted
-        let missing: Vec<PStr> = self.lang.del_all.iter().filter(|p| !paths.iter().any(|d| d.starts_with(p)))
+        let missing: Vec<Str> = self.lang.del_all.iter().filter(|p| !paths.iter().any(|d| d.starts_with(p)))
             .map(|p| [&p[..], b"10"].concat().into()).collect();
         if !missing.is_empty() {
             paths.extend(missing);
@@ -402,7 +401,7 @@ impl<'a> Changes<'a> {
                 self.skip_lists_with_language(tag, &found.langs, to);
             }
             // (match last index to put in same lang-alt list for Bag of lang-alt items)
-            // (without an index, Perl executes the "next" in the arguments of "warn" before it warns)
+            // (ExifTool doesn't get to its warning if there is no index)
             let Some(at) = path::last_index(&to.path) else { return Next::Done };
             added = at;
         } else {
@@ -453,10 +452,10 @@ impl<'a> Changes<'a> {
         let mut found = Found::default();
         let mut add_lang = None;
         let mut del_lang = false;
-        let mut list: Option<PStr> = None; // the list of languages that contains the last value
+        let mut list: Option<Str> = None; // the list of languages that contains the last value
         for path in self.matching_paths(&to.path) {
             let Some((val, attrs)) = self.capture.get(&path).cloned() else { continue };
-            let mut val: Sv = val.into();
+            let mut val: Value = val.into();
             let old_lang = language(&attrs); // get original language code (lc for comparisons)
             if is_lang_alt {
                 found.has_lang = true;
@@ -539,16 +538,16 @@ impl<'a> Changes<'a> {
     }
 
     /// Paths of all items if this is a list.
-    fn matching_paths(&self, path: &PStr) -> Vec<PStr> {
+    fn matching_paths(&self, path: &Str) -> Vec<Str> {
         if !path.contains(&b' ') {
             return vec![path.clone()];
         }
         self.capture.keys().filter(|p| path::matches(p, path)).cloned().collect()
     }
 
-    /// `$et->IsOverwriting($nvHash, UnescapeXML($val))`
-    fn is_overwriting(&mut self, nv: &NvRef, val: &Sv) -> bool {
-        self.et.is_overwriting(nv, Some(&unescape_xml(&val.to_pstr()).into())) != 0
+    /// Must this existing value be overwritten?
+    fn is_overwriting(&mut self, nv: &NvRef, val: &Value) -> bool {
+        self.et.is_overwriting(nv, Some(&unescape_xml(&val.to_str()).into())) != 0
     }
 
     /// Group and name of a tag, with the language of this value.
@@ -566,7 +565,7 @@ impl<'a> Changes<'a> {
 
     /// Delete the `rdf:type` of a structure if it is the only thing left after deleting one of
     /// its fields.
-    fn delete_lonely_type(&mut self, path: &PStr) {
+    fn delete_lonely_type(&mut self, path: &Str) {
         let Some(end) = path.iter().rposition(|&b| b == b'/') else { return };
         let type_path = [&path[..end], b"/rdf:type"].concat();
         if !self.capture.contains_key(&type_path[..]) {
@@ -580,7 +579,7 @@ impl<'a> Changes<'a> {
     }
 
     /// Make sure that a path is unique by changing the last list index.
-    fn unique_path(&self, mut path: PStr) -> PStr {
+    fn unique_path(&self, mut path: Str) -> Str {
         while self.capture.contains_key(&path) && path::increment(&mut path) {}
         path
     }
@@ -624,7 +623,7 @@ impl<'a> Changes<'a> {
         }
         // additional values which don't replace deleted ones get another index after the index of
         // the last one, so they follow it: "10", "1010", "1011"...
-        let mut sub_index: Option<(PStr, Range<usize>, u64)> = None;
+        let mut sub_index: Option<(Str, Range<usize>, u64)> = None;
         let n = values.len();
         for (i, val) in values.into_iter().enumerate() {
             match structure {
@@ -644,7 +643,7 @@ impl<'a> Changes<'a> {
                 // item in a different lang-alt list (so match the 2nd-last for these)
                 let at = if is_lang_alt { path::outer_index(&to.path) } else { path::last_index(&to.path) };
                 let Some(at) = at else {
-                    let id = tag.id().to_pstr();
+                    let id = tag.id().to_str();
                     let pattern: &[u8] = if is_lang_alt { br".* (\d+)(.*? \d+)" } else { br".* (\d+)" };
                     let msg = [b"Internal error: no list index for ", &id[..], b" (", &to.path, b") (", pattern];
                     warn([&msg.concat()[..], b")!\n"].concat());
@@ -667,15 +666,15 @@ impl<'a> Changes<'a> {
     }
 
     /// Add one value of a tag.
-    fn add_value(&mut self, tag: &TagRef, val: &Sv, to: &mut Target) {
-        let val = escape_xml(&val.to_pstr());
+    fn add_value(&mut self, tag: &TagRef, val: &Value, to: &mut Target) {
+        let val = escape_xml(&val.to_str());
         // only store as a resource if it doesn't contain any illegal characters
         let is_uri = |b: &u8| b.is_ascii_alphanumeric() || b":/?#[]@!$&'()*+,;=.-_~".contains(b);
         let is_resource = tag.flag("Resource") && val.iter().all(is_uri);
         if is_resource {
             let mut attrs = to.attrs.clone();
             attrs.insert("rdf:resource".into(), val.clone());
-            self.capture.insert(to.path.clone(), (PStr::EMPTY, attrs));
+            self.capture.insert(to.path.clone(), (Str::EMPTY, attrs));
         } else {
             if tag.flag("Resource") {
                 let name = [&self.et.get_group(tag, 1)[..], b":", &tag.name()].concat();
@@ -693,15 +692,11 @@ impl<'a> Changes<'a> {
             self.et.verbose_value(name, &val.into(), "");
         }
         self.changed += 1;
-        // add rdf:type if necessary
-        if let Some(table) = tag.table().filter(|_| tag.flag("StructType")) {
-            add_struct_type(&self.used_ns, table, &mut self.capture, &to.path, None);
-        }
     }
 
     /// Make sure any empty structures are deleted.
     /// (ExifTool shouldn't write these, but other software may)
-    fn delete_empty_structures(&mut self, path: &PStr) {
+    fn delete_empty_structures(&mut self, path: &Str) {
         let mut path = path.clone();
         while let Some(end) = path.iter().rposition(|&b| b == b'/').filter(|end| end + 1 < path.len()) {
             path = path.slice(..end);
@@ -715,7 +710,7 @@ impl<'a> Changes<'a> {
 }
 
 /// Languages in each list of languages by the path of the list (without index).
-type Languages = std::collections::BTreeMap<PStr, BTreeSet<PStr>>;
+type Languages = std::collections::BTreeMap<Str, BTreeSet<Str>>;
 
 /// What [`Changes::delete_matching`] found.
 #[derive(Default)]
@@ -729,17 +724,17 @@ struct Found {
 }
 
 /// The (lower case) language of a tag.
-fn new_language(tag: &TagRef) -> PStr {
+fn new_language(tag: &TagRef) -> Str {
     lang_code(tag).map_or_else(|| "x-default".into(), |l| l.to_ascii_lowercase().into())
 }
 
-fn is_index_at_end(path: &PStr) -> bool {
+fn is_index_at_end(path: &Str) -> bool {
     path::last_index(path).is_some_and(|at| at.end == path.len())
 }
 
 /// Convert a value that will be shifted from the format of XMP.
-fn unformat(tag: &TagRef, val: &mut Sv) {
-    let text = val.to_pstr();
+fn unformat(tag: &TagRef, val: &mut Value) {
+    let text = val.to_str();
     match tag.writable() {
         Some(w) if w == "rational" => {
             if let Some(v) = convert_rational(&text) {
@@ -763,9 +758,9 @@ struct Similar<'a> {
 #[derive(PartialEq)]
 enum Rest {
     Nothing,
-    /// `(/.*)?`
+    /// Any other properties.
     Anything,
-    /// `(/rdf:(Bag|Seq|Alt)/rdf:li \d+)?`
+    /// An item of a list.
     List,
 }
 
@@ -803,42 +798,5 @@ impl<'a> Similar<'a> {
                     path::match_start(rest, b"/rdf:Bag/rdf:li 10", Names::Similar) == Some(rest.len())
                 }
             }
-    }
-}
-
-/// `AddStructType($et, $table, $capture, $path, $basePath)`: add the necessary `rdf:type`
-/// properties for the structures that contain a property. The base path is given for elements in
-/// variable-namespace structures; it conforms already to the namespaces of the file.
-///
-/// @perl Image::ExifTool::XMP::AddStructType
-pub(crate) fn add_struct_type(used: &NsMap, table: Table, capture: &mut Capture, path: &PStr, base: Option<&PStr>) {
-    let props = path::split(path);
-    let mut done = BTreeSet::new();
-    for n in (1..props.len()).rev() {
-        let id = get_xmp_tag_id(&props[..n], None, None).0.unwrap_or_default();
-        if !done.insert(id.clone()) {
-            continue;
-        }
-        let Some(tag) = table.info(id) else { break };
-        let kind = struct_table(&tag).map(|t| t.get("TYPE").to_pstr()).filter(PStr::truthy);
-        if let Some(kind) = kind {
-            let Some(pattern) = tag.str("PropertyPath").filter(PStr::truthy) else {
-                warn("Missing PropertyPath in AddStructType\n");
-                break;
-            };
-            let Some(len) = path::match_start(path, &conform_path(used, &pattern), Names::Same) else {
-                warn("Wrong path in AddStructType\n");
-                break;
-            };
-            let mut type_path = [&path[..len], b"/rdf:type"].concat();
-            if let Some(base) = base.filter(|b| b.truthy()) {
-                type_path = [&base[..], b"/", &type_path].concat();
-            }
-            let attrs = || Attrs::from_iter([("rdf:resource".into(), kind)]);
-            capture.entry(type_path.into()).or_insert_with(|| (PStr::EMPTY, attrs()));
-        }
-        if !tag.flag("StructType") {
-            break;
-        }
     }
 }

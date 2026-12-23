@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rest of an IFD entry: offsets of image data, data members, and the entry itself.
 
-use super::entry::OldEntry;
-use super::ifd::{Format, Ifd, IfdWriter, Res, FAIL};
 use super::int32;
+use super::entry::OldEntry;
+use super::ifd::{FAIL, Format, Ifd, IfdWriter, Res};
 use super::value::{non_empty, Action, NewEntry};
+use crate::outf;
 use crate::engine::binary::{byte_order, get32u, read_value, read_values, set16, set32, set_byte_order, set_order};
 use crate::engine::composite::get_composite_tag_info;
 use crate::engine::raf::Raf;
 use crate::engine::table::table;
-use crate::engine::tag::{Conv, TagRef};
+use crate::engine::tag::TagRef;
 use crate::formats::canon::read_odd;
 use crate::formats::exif::{format_bytes, format_number};
-use crate::outf;
-use crate::perl::eval::Vars;
-use crate::perl::{warn, PStr, Sv};
+use crate::tables::Cx;
+use crate::tables::def::Conv;
+use crate::value::{Str, Value};
+use crate::warnings::warn;
 use crate::write::fixup::Fixup;
-use crate::write::state::{PreviewInfo, LOAD_PREVIEW};
+use crate::write::state::{LOAD_PREVIEW, PreviewInfo};
 use crate::write::values::write_value;
 use std::collections::BTreeMap;
 
@@ -30,7 +32,7 @@ pub struct OffsetEntry {
     pub pos: i64,
     pub count: i64,
     /// The values in the original file.
-    pub old: Vec<Sv>,
+    pub old: Vec<Value>,
     /// Number of the format in the new file.
     pub format: i64,
     /// Position of another pointer to the same data.
@@ -45,7 +47,7 @@ pub struct OffsetEntry {
 pub type Offsets = BTreeMap<i64, OffsetEntry>;
 
 impl OffsetEntry {
-    pub fn new(tag: Option<TagRef>, pos: i64, count: i64, old: Vec<Sv>, format: i64) -> OffsetEntry {
+    pub fn new(tag: Option<TagRef>, pos: i64, count: i64, old: Vec<Value>, format: i64) -> OffsetEntry {
         OffsetEntry { tag, pos, count, old, format, other_pos: None, tiles: None, fixed: false }
     }
 }
@@ -65,7 +67,7 @@ impl IfdWriter<'_> {
             self.write_decision_data(ifd, new, tag, &data_tag);
             return Ok(());
         }
-        let is_offset = tag.flag("IsOffset");
+        let is_offset = tag.is_offset();
         // save original values (for updating TIFF_END later)
         let mut vals = Vec::new();
         if new.action != Action::Add {
@@ -77,7 +79,7 @@ impl IfdWriter<'_> {
             vals = old.read_values();
             set_order(order);
             if !is_offset {
-                self.validate_info.set(new.id, Some(tag), Sv::Str(Sv::join(" ", &vals)));
+                self.validate_info.set(new.id, Some(tag), Value::Str(Value::join(" ", &vals)));
             }
         }
         // only support int32 pointers (for now)
@@ -92,7 +94,7 @@ impl IfdWriter<'_> {
             }
             // change to int32
             new.format = Format::new("int32u");
-            let val = Sv::Str(Sv::join(" ", &vals));
+            let val = Value::Str(Value::join(" ", &vals));
             let Some(value) = write_value(&val, "int32u", Some(new.count as i64)) else {
                 warn(format!("Internal error writing offsets for {}\n", tag.name()));
                 return Err(FAIL);
@@ -116,10 +118,10 @@ impl IfdWriter<'_> {
     }
 
     /// Decide if we will write CanonVRD information.
-    fn set_vrd_offset(&mut self, ifd: &mut Ifd, new: &mut NewEntry, data_tag: &PStr) {
+    fn set_vrd_offset(&mut self, ifd: &mut Ifd, new: &mut NewEntry, data_tag: &Str) {
         let has_vrd = if self.et.has_new_extra("CanonVRD") {
             // adding or deleting as a block
-            self.et.get_new_values("CanonVRD").first().is_some_and(Sv::truthy)
+            self.et.get_new_values("CanonVRD").first().is_some_and(Value::truthy)
         } else if self.et.w.deletes("CanonVRD") || self.et.w.deletes("Trailer") {
             false // deleting as a group
         } else {
@@ -137,12 +139,12 @@ impl IfdWriter<'_> {
     /// Handle Canon OriginalDecisionData (no associated length tag).
     /// (I'm going out of my way here to preserve data which is
     /// invalidated anyway by our edits.)
-    fn write_decision_data(&mut self, ifd: &mut Ifd, new: &mut NewEntry, tag: &TagRef, data_tag: &PStr) {
+    fn write_decision_data(&mut self, ifd: &mut Ifd, new: &mut NewEntry, tag: &TagRef, data_tag: &Str) {
         let is_jpeg = self.et.file_type == "JPEG";
         let mut data = None;
         let composite = get_composite_tag_info("OriginalDecisionData");
         if composite.is_some_and(|t| self.et.has_new_value(&t)) {
-            data = self.et.get_new_values(data_tag).first().filter(|v| v.truthy()).map(Sv::to_pstr);
+            data = self.et.get_new_values(data_tag).first().filter(|v| v.truthy()).map(Value::to_str);
             if self.et.verbose() > 1 {
                 let out = &self.et.options.text_out;
                 if new.value != NO_OFFSET {
@@ -171,12 +173,12 @@ impl IfdWriter<'_> {
                 ifd.values.extend_from_slice(&data); // add original decision data
                 offset
             }
-            None => PStr::from_static(NO_OFFSET),
+            None => Str::from_static(NO_OFFSET),
         };
     }
 
     /// Save any necessary data members (Make, Model, etc).
-    pub fn save_data_member(&mut self, new: &NewEntry, tag: &TagRef, name: &PStr) {
+    pub fn save_data_member(&mut self, new: &NewEntry, tag: &TagRef, name: &Str) {
         let size = new.value.len() as i64;
         let mut format = new.format.name.clone();
         let mut count = new.count as i64;
@@ -192,16 +194,8 @@ impl IfdWriter<'_> {
         let val = read_value(&new.value, 0, &format, Some(count).filter(|n| *n != 0), Some(size));
         // let the RawConv store the (possibly converted) data member
         match tag.raw_conv() {
-            Some(Conv::Code(code)) => {
-                let _ = self.et.call_conv(&code, val);
-            }
-            Some(Conv::Expr(expr)) => {
-                let mut vars = Vars::et();
-                vars.set("self", Sv::Et);
-                vars.set("val", val);
-                vars.set("tag", tag.name());
-                vars.set("tagInfo", tag.clone());
-                let _ = self.et.run_expr(&expr, &mut vars);
+            Some(Conv::Func(f)) => {
+                let _ = Cx::of(self.et, tag).run(f, &val);
             }
             _ => self.et.set(name.to_text().as_ref(), val),
         }
@@ -220,7 +214,7 @@ impl IfdWriter<'_> {
         let count = new.count as i64;
         if matches!(new.id, 0x100..=0x103 | 0x115) && self.table == table("Exif::Main") {
             let vals = read_values(&new.value, 0, &new.format.name, Some(count), Some(size));
-            self.validate_info.set(new.id, None, Sv::Str(Sv::join(" ", &vals)));
+            self.validate_info.set(new.id, None, Value::Str(Value::join(" ", &vals)));
         }
         let mut offset = new.value.clone(); // save value in offset if 4 bytes or less
         if size > 4 {
@@ -247,7 +241,7 @@ impl IfdWriter<'_> {
     }
 
     /// Add a value with more than 4 bytes after the entries. Returns the offset.
-    fn add_value(&mut self, ifd: &mut Ifd, old: &OldEntry, new: &mut NewEntry) -> PStr {
+    fn add_value(&mut self, ifd: &mut Ifd, old: &OldEntry, new: &mut NewEntry) -> Str {
         let entry_based = self.dir().flag("EntryBased") || new.tag_flag("EntryBased");
         let start = ifd.values.len() as i64;
         let offset = int32(if entry_based { start - ifd.entries.len() as i64 } else { start });
@@ -255,17 +249,19 @@ impl IfdWriter<'_> {
         let is_data = |name: &str| data_tag.as_ref().is_some_and(|t| *t == name);
         if is_data("PreviewImage") && (self.et.file_type == "JPEG" || self.et.flag("GENERATE_PREVIEW_INFO")) {
             // hold onto the PreviewImage until we can determine if it fits
-            let no_base_shift = new.tag.as_ref().and_then(|t| t.str("IsOffset")).is_some_and(|v| v == "2");
+            let tag = new.tag.as_ref();
+            let no_base_shift = tag.is_some_and(|t| t.int("IsOffset") == 2);
+            let change_base = tag.is_some_and(|t| t.change_base().is_some());
             let info = self.et.w.preview_info.get_or_insert_with(|| PreviewInfo::new(new.value.clone()));
-            info.change_base |= new.tag_flag("ChangeBase");
+            info.change_base |= change_base;
             info.no_base_shift |= no_base_shift;
             // use original preview size if we will attempt to load it later
             if new.value == LOAD_PREVIEW {
                 new.count = old.count as f64;
             }
-            new.value = PStr::EMPTY;
+            new.value = Str::EMPTY;
         } else if is_data("LeicaTrailer") && self.et.w.leica_trailer.is_some() {
-            new.value = PStr::EMPTY;
+            new.value = Str::EMPTY;
         }
         if let Some(header) = self.dir().header.clone().filter(|_| new.tag_flag("PutFirst")) {
             // place this value immediately after the TIFF header (eg. IIQ maker notes)
@@ -303,14 +299,12 @@ impl IfdWriter<'_> {
     }
 }
 
-/// `PatchRawDataOffset($offsetInfo, $raf, $ifd)`: find the raw data of a Panasonic RAW, RW2 or
+/// `PatchRawDataOffset`: find the raw data of a Panasonic RAW, RW2 or
 /// RWL file, where the usual tags for offsets and sizes are often wrong or missing.
-///
-/// @perl Image::ExifTool::PanasonicRaw::PatchRawDataOffset
 pub fn patch_raw_data_offset(offsets: &mut Offsets, raf: Option<&Raf>, ifd: usize) -> Result<(), &'static str> {
     /// Value of StripOffsets if RawDataOffset must be used.
     const UNKNOWN: i64 = 0xffff_ffff;
-    let first = |e: &OffsetEntry| e.old.first().map_or(0, Sv::to_int);
+    let first = |e: &OffsetEntry| e.old.first().map_or(0, Value::to_int);
     let strips = offsets.get(&0x111).map(|e| (e.count, first(e), e.pos));
     let size = offsets.get(&0x117).map(first);
     let mut is_known = ifd == 0;
@@ -328,7 +322,7 @@ pub fn patch_raw_data_offset(offsets: &mut Offsets, raf: Option<&Raf>, ifd: usiz
                 // that in this case we should investigate the purpose of the seemily-duplicate raw
                 // data offset contained within PanasonicRaw_0x0044)
                 raw.fixed = true;
-                offsets.insert(0x117, OffsetEntry::new(None, 0, 1, vec![Sv::Int(0)], 4));
+                offsets.insert(0x117, OffsetEntry::new(None, 0, 1, vec![Value::Int(0)], 4));
             }
         }
         _ => is_known = false,

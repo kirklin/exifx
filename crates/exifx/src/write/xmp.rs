@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Writing XMP (WriteXMP.pl).
+//! Writing XMP.
 //!
 //! XMP is never edited in place. All properties are read into a list ([`Capture`]), which is
 //! changed ([`change`]) and written as new XML ([`serialize`]). The key of a property is its path:
@@ -11,61 +11,43 @@ mod change;
 pub(crate) mod path;
 mod serialize;
 
-pub(crate) use change::add_struct_type;
-
+use crate::rx;
+use crate::engine::{addr, convert, ExifTool};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::{addr, convert, ExifTool};
 use crate::formats::xmp::{
-    convert_rational, convert_xmp_date, encode_base64, escape_xml, get_xmp_tag_id, is_description, ns_uri,
-    process_xmp, register_namespace, std_ns, strip_pattern, struct_table, unescape_xml, Attrs, Capture, NsMap,
+    convert_rational, convert_xmp_date, escape_xml, get_xmp_tag_id, is_description, ns_uri, process_xmp,
+    register_namespace, std_ns, strip_pattern, unescape_xml, Attrs, Capture, NsMap,
 };
 use crate::formats::xmp_struct::{add_new_struct, check_struct, delete_struct, inflate_struct};
-use crate::perl::{num, warn, Hv, PStr, Sv};
+use crate::tables::xmp::STD_PATH;
+use crate::value::{num, Hv, LookUp, Str, Value};
+use crate::warnings::warn;
 use crate::write::new_value::NvRef;
 use crate::write::values::rationalize;
-use crate::{pdata, rx};
 use change::Changes;
 use serialize::Serializer;
 use std::collections::btree_map::Entry;
 
-crate::subs! { "Image::ExifTool::XMP" =>
-    Both WriteXMP = (write_xmp_file, write_xmp);
-    Process ProcessGSpherical = process_gspherical;
-    Write WriteGSpherical = write_gspherical;
-    Check CheckXMP = |et, tag, val| {
-        let ty = et.w.check_type;
-        check_xmp(et, tag, val, ty)
-    };
-    Val FormatXMPDate = |_, a| format_xmp_date(&arg(a, 0)).into();
-    Val EncodeBase64 = |_, a| encode_base64(&arg(a, 0), a.get(1).is_some_and(Sv::truthy)).into();
-}
-
-/// An argument of a subroutine as a string.
-fn arg(a: &[Sv], i: usize) -> PStr {
-    a.get(i).map(Sv::to_pstr).unwrap_or_default()
-}
-
-/// Text for the header or the trailer of XMP: a scalar of the original module.
-macro_rules! xml {
-    ($name:literal) => {
-        crate::pdata!($name).to_pstr()
-    };
-}
-use xml;
+// Headers and trailers of a packet, of XML, of the element for XMP, and of RDF.
+const PACKET_OPEN: &str = "<?xpacket begin='\u{feff}' id='W5M0MpCehiHzreSzNTczkc9d'?>\n";
+const PACKET_CLOSE_READ: &str = "<?xpacket end='r'?>";
+const PACKET_CLOSE_WRITE: &str = "<?xpacket end='w'?>";
+const XML_OPEN: &str = "<?xml version='1.0' encoding='UTF-8'?>\n";
+const XMP_OPEN: &str = "<x:xmpmeta xmlns:x='adobe:ns:meta/'";
+const XMP_CLOSE: &str = "</x:xmpmeta>\n";
+const RDF_OPEN: &str = "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n";
+const RDF_CLOSE: &str = "</rdf:RDF>\n";
 
 // ---- values ---------------------------------------------------------------------------------
 
-/// `ValidateXMP(\$xmp, $mode)`: check a packet of XMP, and set read (`r`) or read/write (`w`)
-/// mode. The header and trailer of the packet are added if necessary. Returns true if the XMP is
+/// Check a packet of XMP, and set read (`r`) or read/write (`w`) mode. The header and trailer of the packet are added if necessary. Returns true if the XMP is
 /// good.
-///
-/// @perl Image::ExifTool::XMP::ValidateXMP
-pub fn validate_xmp(xmp: &mut PStr, mode: char) -> bool {
+pub fn validate_xmp(xmp: &mut Str, mode: char) -> bool {
     // remove leading comment if it exists
-    if let Some(new) = rx!(r"^\s*<!--.*?-->\s*"; "s").replace(xmp, |_| PStr::EMPTY) {
+    if let Some(new) = rx!(r"^\s*<!--.*?-->\s*"; "s").replace(xmp, |_| Str::EMPTY) {
         *xmp = new;
     }
     if !rx!(r"^\0*<\0*\?\0*x\0*p\0*a\0*c\0*k\0*e\0*t").is_match(xmp) {
@@ -73,7 +55,7 @@ pub fn validate_xmp(xmp: &mut PStr, mode: char) -> bool {
             return false;
         }
         // add required xpacket header/trailer
-        *xmp = [&xml!("$WriteXMP.pl/pktOpen")[..], xmp, &xml!("$WriteXMP.pl/pktCloseW")].concat().into();
+        *xmp = [PACKET_OPEN.as_bytes(), xmp, PACKET_CLOSE_WRITE.as_bytes()].concat().into();
     }
     let start = xmp.len().saturating_sub(32);
     // check for proper xpacket trailer and set r/w mode if necessary
@@ -87,24 +69,22 @@ pub fn validate_xmp(xmp: &mut PStr, mode: char) -> bool {
     true
 }
 
-/// `FormatXMPDate($val)`: date and time in the format of XMP for one in the format of EXIF, or
+/// Date and time in the format of XMP for one in the format of EXIF, or
 /// `None` if it isn't valid. (The format of XMP is accepted as well.)
-///
-/// @perl Image::ExifTool::XMP::FormatXMPDate
-pub fn format_xmp_date(val: &PStr) -> Option<PStr> {
+pub fn format_xmp_date(val: &Str) -> Option<Str> {
     const TIME: &str = r"(\d{2}:\d{2}(?::\d{2}(?:\.\d*)?)?)(.*)";
-    let find = |pattern: &str| crate::perl::Regex::cached(pattern.replace("TIME", TIME).as_bytes(), "").ok()?.captures(val);
+    let find = |pattern: &str| crate::regex::Regex::cached(pattern.replace("TIME", TIME).as_bytes(), "").ok()?.captures(val);
     let (mut out, zone) = if let Some(m) =
         find(r"(\d{4}):(\d{2}):(\d{2}) TIME").or_else(|| find(r"(\d{4})-(\d{2})-(\d{2})TTIME"))
     {
-        ([&m[1], b"-", &m[2], b"-", &m[3], b"T", &m[4]].concat(), m.pstr(5))
+        ([&m[1], b"-", &m[2], b"-", &m[3], b"T", &m[4]].concat(), m.str(5))
     } else if rx!(r"^\s*\d{4}(:\d{2}){0,2}\s*$").is_match(val) {
         // this is just a date (YYYY, YYYY-mm or YYYY-mm-dd)
-        (val.iter().map(|&b| if b == b':' { b'-' } else { b }).collect(), PStr::EMPTY)
+        (val.iter().map(|&b| if b == b':' { b'-' } else { b }).collect(), Str::EMPTY)
     } else {
         // this is just a time
         let m = find(r"^\s*TIME\s*$")?;
-        (m[1].to_vec(), m.pstr(2))
+        (m[1].to_vec(), m.str(2))
     };
     if zone.truthy() {
         if !rx!(r"^(Z|[+-]\d{2}:\d{2})$").is_match(&zone) {
@@ -115,38 +95,30 @@ pub fn format_xmp_date(val: &PStr) -> Option<PStr> {
     Some(out.into())
 }
 
-/// `CheckXMP($et, $tagInfo, \$val, $convType)`: check a value before it is written, and convert
-/// it to the format of XMP. Returns an error message if it isn't valid. The type of the
+/// Check a value before it is written, and convert it to the format of XMP. Returns an error message if it isn't valid. The type of the
 /// conversion matters only for boolean values.
 ///
 /// (Structures are copied, to avoid conflicts with calling code.)
-///
-/// @perl Image::ExifTool::XMP::CheckXMP
-pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<ValueType>) -> Option<PStr> {
-    if let Some(fields) = struct_table(tag) {
+pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Value, ty: Option<ValueType>) -> Option<Str> {
+    if let Some(fields) = tag.struct_table() {
         return check_structures(et, tag, val, fields);
     }
-    if tag.flag("Struct") {
-        // (The configuration file doesn't define the structure with this name. ExifTool fails later if the
-        // value is really a structure.)
-        return Some("Improperly formed structure".into());
-    }
-    let format = tag.writable().filter(PStr::truthy).unwrap_or_default();
+    let format = tag.writable().filter(Str::truthy).unwrap_or_default();
     match &format[..] {
         // (if no format specified, value is a simple string)
-        b"" | b"string" | b"lang-alt" => *val = check_text(et, val.to_pstr()).into(),
+        b"" | b"string" | b"lang-alt" => *val = check_text(et, val.to_str()).into(),
         b"rational" => {
             // make sure the value is a valid floating point number
             // (allow 'inf' and 'undef' rational values)
             let is_valid = convert::is_float(val) || {
-                let text = val.to_pstr();
+                let text = val.to_str();
                 text == "inf" || text == "undef" || convert::is_rational(&text)
             };
             if !is_valid {
                 return Some("Not a floating point number".into());
             }
             let (n, d) = rationalize(val, 0xffff_ffff);
-            *val = [&n.to_pstr()[..], b"/", &d.to_pstr()].concat().into();
+            *val = [&n.to_str()[..], b"/", &d.to_str()].concat().into();
         }
         b"real" => {
             if !convert::is_float(val) {
@@ -156,7 +128,7 @@ pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<Value
         b"integer" => {
             // make sure the value is integer
             // (converting to 'int' would remove leading '+')
-            let text = val.to_pstr();
+            let text = val.to_str();
             if !convert::is_int(&text) {
                 if !convert::is_hex(&text) {
                     return Some("Not an integer".into());
@@ -164,14 +136,14 @@ pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<Value
                 *val = num::hex(&text);
             }
         }
-        b"date" => match format_xmp_date(&val.to_pstr()).filter(PStr::truthy) {
+        b"date" => match format_xmp_date(&val.to_str()).filter(Str::truthy) {
             Some(date) => *val = date.into(),
             None => return Some("Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z])".into()),
         },
         b"boolean" => {
             // (allow lower-case 'true' and 'false' if not setting PrintConv value)
             let keep = !matches!(ty, None | Some(ValueType::PrintConv));
-            let text = val.to_pstr();
+            let text = val.to_str();
             let has_false = text.windows(5).any(|w| w.eq_ignore_ascii_case(b"false"));
             let is_no = text.strip_suffix(b"\n").unwrap_or(&text).eq_ignore_ascii_case(b"no");
             let (lower, value) =
@@ -182,7 +154,7 @@ pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<Value
         }
         b"1" => {
             // this is the entire XMP data block
-            let mut xmp = val.to_pstr();
+            let mut xmp = val.to_str();
             if !validate_xmp(&mut xmp, 'w') {
                 return Some("Invalid XMP data".into());
             }
@@ -193,9 +165,15 @@ pub fn check_xmp(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, ty: Option<Value
     None
 }
 
+/// Check a new value for a tag of XMP: this is the function of the tables.
+pub fn check_xmp_value(et: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
+    let ty = et.w.check_type;
+    check_xmp(et, tag, val, ty)
+}
+
 /// Text in UTF-8 without invalid characters.
-fn check_text(et: &mut ExifTool, text: PStr) -> PStr {
-    if et.options.charset.to_pstr() != "UTF8" {
+fn check_text(et: &mut ExifTool, text: Str) -> Str {
+    if et.options.charset.to_str() != "UTF8" {
         // convert from Charset to UTF-8 if necessary
         return if text.is_ascii() { text } else { et.encode(&text, "UTF8", crate::engine::charset::TextOrder::Current) };
     }
@@ -215,33 +193,33 @@ fn check_text(et: &mut ExifTool, text: PStr) -> PStr {
 }
 
 /// Check the value of a tag which is a structure, or a list of structures.
-fn check_structures(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, fields: Table) -> Option<PStr> {
+fn check_structures(et: &mut ExifTool, tag: &TagRef, val: &mut Value, fields: Table) -> Option<Str> {
     const BAD: &str = "Improperly formed structure";
     let mut warning = None;
-    if !matches!(val, Sv::Hash(_) | Sv::Array(_)) {
-        let mut text = val.to_pstr();
+    if !matches!(val, Value::Hash(_) | Value::Array(_)) {
+        let mut text = val.to_str();
         (*val, warning) = inflate_struct(et, &mut text);
         // expect a structure HASH ref or ARRAY of structures
-        if !matches!(val, Sv::Hash(_) | Sv::Array(_)) {
-            if val.to_pstr().is_empty() {
-                *val = Sv::hash(Hv::new()); // allow empty structures
+        if !matches!(val, Value::Hash(_) | Value::Array(_)) {
+            if val.to_str().is_empty() {
+                *val = Value::hash(Hv::new()); // allow empty structures
                 return None;
             }
             return Some(BAD.into());
         }
     }
     let mut error = None;
-    if let Sv::Array(items) = val {
+    if let Value::Array(items) = val {
         if !tag.is_list() {
             return Some("Not a list tag".into());
         }
         let mut copy = items.borrow().clone(); // copy the list for ExifTool to use
         for item in &mut copy {
             if !item.is_hash() {
-                let mut text = item.to_pstr();
+                let mut text = item.to_str();
                 let w;
                 (*item, w) = inflate_struct(et, &mut text); // deserialize structure
-                warning = w.filter(PStr::truthy).or(warning);
+                warning = w.filter(Str::truthy).or(warning);
                 if item.is_hash() {
                     continue; // (the fields aren't checked)
                 }
@@ -254,74 +232,73 @@ fn check_structures(et: &mut ExifTool, tag: &TagRef, val: &mut Sv, fields: Table
                 break;
             }
         }
-        *val = Sv::list(copy); // return the copy
+        *val = Value::list(copy); // return the copy
     } else {
         let checked = check_struct(et, val, fields);
         (*val, error) = split_result(checked);
     }
-    if let Some(w) = warning.filter(PStr::truthy) {
+    if let Some(w) = warning.filter(Str::truthy) {
         et.w.check_warn = Some(w);
     }
     error
 }
 
-/// Value and error message as in the original code.
-fn split_result(r: Result<Sv, PStr>) -> (Sv, Option<PStr>) {
+/// Value and error message.
+fn split_result(r: Result<Value, Str>) -> (Value, Option<Str>) {
     match r {
         Ok(v) => (v, None),
-        Err(e) => (Sv::Undef, Some(e)),
+        Err(e) => (Value::Undef, Some(e)),
     }
 }
 
 // ---- property paths -----------------------------------------------------------------------------
 
-/// `GetPropertyPath($tagInfo)`: property path of a tag, or `None` if its namespace isn't known.
-///
-/// @perl Image::ExifTool::XMP::GetPropertyPath
-pub fn get_property_path(tag: &TagRef) -> Option<PStr> {
+/// Property path of a tag, or `None` if its namespace isn't known.
+pub fn get_property_path(tag: &TagRef) -> Option<Str> {
     if !tag.flag("PropertyPath") {
         if let Some(table) = tag.table() {
             set_property_path(table, &tag.id());
         }
     }
-    tag.str("PropertyPath").filter(PStr::truthy)
+    tag.str("PropertyPath").filter(Str::truthy)
 }
 
-/// `SetPropertyPath($table, $tagID)`: set the property path of a tag, and those of all fields if
+/// Set the property path of a tag, and those of all fields if
 /// it is a structure. Flattened tags are added if they don't exist.
-///
-/// @perl Image::ExifTool::XMP::SetPropertyPath
 pub fn set_property_path(table: Table, id: &TagId) {
     let Some(tag) = table.info(id) else { return };
     // don't override existing main table entry if already set by a Struct
     if tag.flag("PropertyPath") {
         return;
     }
-    // use property path from original tagInfo if this is an alternate-language tag
-    if let Sv::Tag(src) = tag.get("SrcTagInfo") {
+    // use the property path of the original tag if this is an alternate-language tag
+    if let Some(src) = tag.source() {
         if let Some(path) = get_property_path(&src) {
             tag.set("PropertyPath", path);
             return;
         }
     }
     // set property path for all flattened tags in structure if necessary
-    if let Sv::Tag(root) = tag.get("RootTagInfo") {
+    let mut root = tag.parent();
+    while let Some(parent) = root.as_ref().and_then(|t| t.parent()) {
+        root = Some(parent);
+    }
+    if let Some(root) = root {
         set_property_path(table, &root.id());
         if tag.flag("PropertyPath") {
             return;
         }
-        warn([b"Internal Error: Didn't set path from root for ", &id.to_pstr()[..], b"\n"].concat());
+        warn([b"Internal Error: Didn't set path from root for ", &id.to_str()[..], b"\n"].concat());
         warn("(Is the Struct NAMESPACE defined?)\n");
     }
-    if let Some(path) = add_property(table, table, &tag, id, None, &[], false) {
+    if let Some(path) = add_property(table, table, &tag, id, None, &[]) {
         tag.set("PropertyPath", path);
     }
 }
 
 /// Set the property path of a structure field in its flattened tag. `parent` is the ID of the tag
-/// for the structure, `props` its property path, and `is_typed` is set if any containing
-/// structure has a `TYPE`.
-fn set_field_path(table: Table, fields: Table, id: &TagId, parent: &PStr, props: &[PStr], is_typed: bool) {
+/// for the structure, and `props` its property path.
+fn set_field_path(table: Table, fields: Table, id: &TagId, parent: &Str, props: &[Str]) {
     let Some(field) = fields.info(id) else { return };
     let flat_id = flat_id(parent, id);
     let flat = match table.entry(&flat_id) {
@@ -338,19 +315,14 @@ fn set_field_path(table: Table, fields: Table, id: &TagId, parent: &PStr, props:
             add_tag_to_table(table, flat_id, flat, false)
         }
     };
-    let is_typed = is_typed || fields.flag("TYPE");
-    if let Some(path) = add_property(table, fields, &field, id, Some(parent), props, is_typed) {
-        // set StructType flag if any containing structure has a TYPE
-        if is_typed {
-            flat.set("StructType", 1);
-        }
+    if let Some(path) = add_property(table, fields, &field, id, Some(parent), props) {
         flat.set("PropertyPath", path);
     }
 }
 
 /// ID of the flattened tag for a field.
-fn flat_id(parent: &PStr, id: &TagId) -> PStr {
-    [&parent[..], &id.to_pstr().ucfirst()].concat().into()
+fn flat_id(parent: &Str, id: &TagId) -> Str {
+    [&parent[..], &id.to_str().ucfirst()].concat().into()
 }
 
 /// The property path of a tag, or of a structure field, after setting those of its own fields.
@@ -359,27 +331,26 @@ fn add_property(
     fields: Table,
     tag: &TagRef,
     id: &TagId,
-    parent: Option<&PStr>,
-    props: &[PStr],
-    is_typed: bool,
-) -> Option<PStr> {
-    let ns = tag.str("Namespace").filter(PStr::truthy).or_else(|| fields.namespace().filter(PStr::truthy));
+    parent: Option<&Str>,
+    props: &[Str],
+) -> Option<Str> {
+    let ns = tag.str("Namespace").filter(Str::truthy).or_else(|| fields.namespace().filter(Str::truthy));
     let Some(ns) = ns else {
-        warn([b"No namespace for ", &id.to_pstr()[..], b"\n"].concat());
+        warn([b"No namespace for ", &id.to_str()[..], b"\n"].concat());
         return None;
     };
     let mut props = props.to_vec();
-    let mut name = [&ns[..], b":", &id.to_pstr()].concat();
+    let mut name = [&ns[..], b":", &id.to_str()].concat();
     // (undefined, or 1 if all items are in the same element)
     let list = tag.list().filter(|l| l.truthy() && *l != "1");
-    let add_list = |props: &mut Vec<PStr>, kind: &[u8]| {
+    let add_list = |props: &mut Vec<Str>, kind: &[u8]| {
         props.push([b"rdf:", kind].concat().into());
         props.push("rdf:li 10".into());
     };
     // lang-alt lists are handled specially, signified by Writable='lang-alt'
     if tag.writable().is_some_and(|w| w == "lang-alt") {
         // remove language code from property path if it exists
-        if let Some(lang) = tag.lang_code().filter(PStr::truthy) {
+        if let Some(lang) = tag.lang_code().filter(Str::truthy) {
             if name.ends_with(&[b"-", &lang[..]].concat()) {
                 name.truncate(name.len() - lang.len() - 1);
             }
@@ -398,19 +369,18 @@ fn add_property(
         }
     }
     // set PropertyPath for all flattened tags of this structure if necessary
-    if let Some(structure) = struct_table(tag) {
+    if let Some(structure) = tag.struct_table() {
         // must test NoSubStruct flag to avoid infinite recursion
-        let is_last = |p: &PStr| p.len() > 500 || table.info(p).is_some_and(|t| t.flag("NoSubStruct"));
+        let is_last = |p: &Str| p.len() > 500 || table.info(p).is_some_and(|t| t.flag("NoSubStruct"));
         if !parent.is_some_and(is_last) {
             // make sure the structure namespace has been registered
-            // (user-defined namespaces may not have been)
             register_namespace(structure);
-            let full_id = parent.map_or_else(|| id.to_pstr(), |p| flat_id(p, id));
+            let full_id = parent.map_or_else(|| id.to_str(), |p| flat_id(p, id));
             for field in structure.keys() {
                 // ignore any lang-alt fields we may have added
                 let is_lang = |t: TagRef| t.lang_code().is_some_and(|l| l.truthy());
                 if !structure.info(&field).is_some_and(is_lang) {
-                    set_field_path(table, structure, &field, &full_id, &props, is_typed);
+                    set_field_path(table, structure, &field, &full_id, &props);
                 }
             }
         }
@@ -418,19 +388,17 @@ fn add_property(
     Some(path::join(&props))
 }
 
-/// `ConformPathToNamespace($et, $path)`: use the same namespace prefixes as the file. (The
+/// Use the same namespace prefixes as the file. (The
 /// specification of XMP only suggests 'preferred' namespace prefixes.)
-///
-/// @perl Image::ExifTool::XMP::ConformPathToNamespace
-pub(crate) fn conform_path(used: &NsMap, path: &PStr) -> PStr {
+pub(crate) fn conform_path(used: &NsMap, path: &Str) -> Str {
     let props = path.split(|&b| b == b'/').map(|prop| {
         // (the prefix has at least one character)
         let colon = prop.iter().skip(1).position(|&b| b == b':').map(|i| i + 1);
         let Some((ns, name)) = colon.map(|i| prop.split_at(i)) else { return prop.to_vec() };
-        if used.get(ns).is_some_and(PStr::truthy) {
+        if used.get(ns).is_some_and(Str::truthy) {
             return prop.to_vec();
         }
-        let Some(uri) = ns_uri(ns).filter(PStr::truthy) else {
+        let Some(uri) = ns_uri(ns).filter(Str::truthy) else {
             warn([b"No URI for namespace prefix ", ns, b"!\n"].concat());
             return prop.to_vec();
         };
@@ -442,11 +410,8 @@ pub(crate) fn conform_path(used: &NsMap, path: &PStr) -> PStr {
     props.collect::<Vec<_>>().join(&b'/').into()
 }
 
-/// `CaptureXMP($et, $propList, $val, $attrs)`: called by the XML parser for each property while
-/// XMP is read in order to change it.
-///
-/// @perl Image::ExifTool::XMP::CaptureXMP
-pub fn capture_xmp(et: &mut ExifTool, props: &mut Vec<PStr>, val: &PStr, attrs: Attrs) {
+/// Called by the XML parser for each property while XMP is read in order to change it.
+pub fn capture_xmp(et: &mut ExifTool, props: &mut Vec<Str>, val: &Str, attrs: Attrs) {
     if props.len() <= 2 {
         return;
     }
@@ -482,10 +447,8 @@ pub fn capture_xmp(et: &mut ExifTool, props: &mut Vec<PStr>, val: &PStr, attrs: 
 
 // ---- spherical video ------------------------------------------------------------------------------
 
-/// `ProcessGSpherical($et, $dirInfo, $tagTablePtr)`: read SphericalVideoXML (see the
+/// Read SphericalVideoXML (see the
 /// documentation of the XMP-GSpherical tags).
-///
-/// @perl Image::ExifTool::XMP::ProcessGSpherical
 pub fn process_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // extract SphericalVideoXML as a block if requested
     if et.req_tag_lookup.contains(&b"sphericalvideoxml"[..]) {
@@ -495,11 +458,8 @@ pub fn process_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) ->
     process_xmp(et, dir, table)
 }
 
-/// `WriteGSpherical($et, $dirInfo, $tagTablePtr)`: write SphericalVideoXML with the functions for
-/// XMP.
-///
-/// @perl Image::ExifTool::XMP::WriteGSpherical
-pub fn write_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+/// Write SphericalVideoXML with the functions for XMP.
+pub fn write_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     dir.set("Compact", 1);
     let data = dir.data();
     if data.truthy() {
@@ -510,7 +470,7 @@ pub fn write_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> O
         let xmp = replace(&data, rx!("<rdf:SphericalVideo"), header);
         let xmp = replace(&xmp, rx!(r"\s*xmlns:GSpherical"; "s"), ">\n<rdf:Description xmlns:GSpherical");
         let xmp = replace(&xmp, rx!("</rdf:SphericalVideo>"), "</rdf:Description>");
-        let xmp: PStr = [&xmp[..], b"</rdf:RDF></x:xmpmeta><?xpacket end='w'?>"].concat().into();
+        let xmp: Str = [&xmp[..], b"</rdf:RDF></x:xmpmeta><?xpacket end='w'?>"].concat().into();
         dir.dir_len = Some(xmp.len() as i64 - dir.start());
         dir.data_pt = Some(xmp);
     }
@@ -526,23 +486,22 @@ pub fn write_gspherical(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> O
     Some(replace(&xmp, rx!(r"\s*</rdf:RDF>\s*</x:xmpmeta>.*"; "s"), ""))
 }
 
-/// The rest of the URI of a namespace in the RDF/XML output of ExifTool:
-/// `m{^http://ns.exiftool.(?:ca|org)/}`
+/// The rest of the URI of a namespace in the RDF/XML output of ExifTool.
 fn exiftool_uri(uri: &[u8]) -> Option<&[u8]> {
     strip_pattern(uri, b"http://ns.exiftool.ca/").or_else(|| strip_pattern(uri, b"http://ns.exiftool.org/"))
 }
 
 /// Replace the first match of a pattern.
-fn replace(s: &PStr, pattern: &crate::perl::Regex, new: &'static str) -> PStr {
-    pattern.replace(s, |_| PStr::from_static(new.as_bytes())).unwrap_or_else(|| s.clone())
+fn replace(s: &Str, pattern: &crate::regex::Regex, new: &'static str) -> Str {
+    pattern.replace(s, |_| Str::from_static(new.as_bytes())).unwrap_or_else(|| s.clone())
 }
 
-// ---- WriteXMP -----------------------------------------------------------------------------------
+// ---- the XMP as a whole -----------------------------------------------------------------------------------
 
 /// What [`rewrite`] did.
 enum Outcome {
     /// The new XMP.
-    New(PStr),
+    New(Str),
     /// Nothing to change.
     Same,
     /// The XMP can't be written.
@@ -553,7 +512,7 @@ enum Outcome {
     Done(i64),
 }
 
-/// `WriteXMP($et, $dirInfo)`: change the information in an XMP file. Returns 1 on success, 0 if
+/// Change the information in an XMP file. Returns 1 on success, 0 if
 /// this isn't a valid XMP file, or -1 on write error.
 pub fn write_xmp_file(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let data = match rewrite(et, dir, Table::none()) {
@@ -563,11 +522,11 @@ pub fn write_xmp_file(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         Outcome::Invalid => return 0,
         Outcome::Done(result) => return result,
     };
-    let is_written = |d: PStr| dir.out_file.as_ref().is_some_and(|out| out.write(d));
+    let is_written = |d: Str| dir.out_file.as_ref().is_some_and(|out| out.write(d));
     if data.is_none_or(is_written) { 1 } else { -1 }
 }
 
-/// `WriteXMP($et, $dirInfo, $tagTablePtr)`: change a block of XMP, or create one. Returns the new
+/// Change a block of XMP, or create one. Returns the new
 /// data (empty if there is no information left), or `None` if nothing changes or on error.
 ///
 /// These entries of `dir` have an influence:
@@ -578,9 +537,7 @@ pub fn write_xmp_file(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 /// - `MaxDataLen`: limit for the length of the data. The rest is returned in `ExtendedXMP`, with
 ///   its ID in `ExtendedGUID`, if extended XMP is required.
 /// - `WriteGroup`: write only tags for this group
-///
-/// @perl Image::ExifTool::XMP::WriteXMP
-pub fn write_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_xmp(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     match rewrite(et, dir, table) {
         Outcome::New(data) => Some(data),
         _ => None,
@@ -630,8 +587,8 @@ fn rewrite(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Outcome {
     let mut changes = Changes::new(et, capture, used_ns, changed, is_file);
     changes.delete_groups();
     // handle xmptk tag first
-    let xmp_open = if changes.et.xmp().no_xmpmeta { PStr::EMPTY } else { xmp_open(changes.et) };
-    changes.change_tags(dir.get("WriteGroup").defined().map(|g| g.to_pstr()));
+    let xmp_open = if changes.et.xmp().no_xmpmeta { Str::EMPTY } else { xmp_open(changes.et) };
+    changes.change_tags(dir.get("WriteGroup").defined().map(|g| g.to_str()));
     let Changes { capture, used_ns, changed, .. } = changes;
 
     let max_len = Some(dir.get("MaxDataLen").to_int()).filter(|n| *n != 0).map(|n| usize::try_from(n).unwrap_or(0));
@@ -675,7 +632,7 @@ fn new_value(et: &ExifTool, table_name: &str, tag: &str) -> Option<NvRef> {
 
 /// Avoid writing XMP in non-standard location when StrictXMP option is set.
 fn check_location(et: &mut ExifTool) -> bool {
-    let standard = pdata!("Image::ExifTool::XMP::stdPath").lookup(&et.file_type).map(|n| n.to_pstr());
+    let standard = STD_PATH.look_up(&et.file_type).map(Str::from);
     let path = et.metadata_path();
     if standard.is_none_or(|p| !p.truthy() || p == path) {
         return true;
@@ -687,16 +644,16 @@ fn check_location(et: &mut ExifTool) -> bool {
 }
 
 /// Read the existing XMP into `State::capture`. Returns the value of the `rdf:about` attribute.
-fn read_existing(et: &mut ExifTool, dir: &mut DirInfo, table: Table, changed: &mut i64) -> Result<PStr, Outcome> {
+fn read_existing(et: &mut ExifTool, dir: &mut DirInfo, table: Table, changed: &mut i64) -> Result<Str, Outcome> {
     let is_file = table.is_none();
     // get value for new rdf:about
     let about = new_value(et, "XMP::rdf", "about").map(|nv| {
-        let val = et.get_new_value(&nv).map(|v| v.to_pstr());
-        val.filter(PStr::truthy).unwrap_or_default()
+        let val = et.get_new_value(&nv).map(|v| v.to_str());
+        val.filter(Str::truthy).unwrap_or_default()
     });
     if !is_file && length(dir) == 0 {
         // (don't increment $changed here because we need another tag to be written)
-        let Some(about) = about else { return Ok(PStr::EMPTY) };
+        let Some(about) = about else { return Ok(Str::EMPTY) };
         et.verbose_value("+ XMP-rdf:About", &(&about).into(), "");
         return Ok(escape_xml(&about)); // must escape for XML
     }
@@ -734,12 +691,12 @@ fn read_existing(et: &mut ExifTool, dir: &mut DirInfo, table: Table, changed: &m
             *changed += 1;
             escape_xml(&about) // must escape for XML
         }
-        None => et.xmp().about.clone().filter(PStr::truthy).unwrap_or_default(),
+        None => et.xmp().about.clone().filter(Str::truthy).unwrap_or_default(),
     };
     et.xmp().error = None;
     // call InitWriteDirs to initialize FORCE_WRITE flags if necessary
     if is_file && et.get_new_extra("ForceWrite").0.is_some_and(|v| v.truthy()) {
-        et.init_write_dirs_map(&Hv::new(), Some("XMP"), None);
+        et.init_write_dirs_map(&[], Some("XMP"), None);
     }
     // set changed if the ForceWrite tag was set to "XMP"
     if et.w.force_write.contains(&b"XMP"[..]) {
@@ -748,22 +705,20 @@ fn read_existing(et: &mut ExifTool, dir: &mut DirInfo, table: Table, changed: &m
     Ok(about)
 }
 
-/// `XMPOpen($et)`: opening tag of the `x:xmpmeta` element, with the name of the program that
+/// Opening tag of the `x:xmpmeta` element, with the name of the program that
 /// writes it.
-///
-/// @perl Image::ExifTool::XMP::XMPOpen
-fn xmp_open(et: &mut ExifTool) -> PStr {
+fn xmp_open(et: &mut ExifTool) -> Str {
     let toolkit = match new_value(et, "XMP::x", "xmptk") {
         Some(nv) => {
             let val = et.get_new_value(&nv).unwrap_or_default();
             et.verbose_value(if val.truthy() { "+ XMP-x:XMPToolkit" } else { "- XMP-x:XMPToolkit" }, &val, "");
             et.w.changed += 1;
-            Some(val.to_pstr()).filter(PStr::truthy)
+            Some(val.to_str()).filter(Str::truthy)
         }
-        None => Some(format!("Image::ExifTool {}", crate::engine::config::version()).into()),
+        None => Some(format!("Image::ExifTool {}", crate::EXIFTOOL_VERSION).into()),
     };
     let toolkit = toolkit.map_or_else(Vec::new, |t| [b" x:xmptk='", &escape_xml(&t)[..], b"'"].concat());
-    [&xml!("$WriteXMP.pl/xmpOpenPrefix")[..], &toolkit, b">\n"].concat().into()
+    [XMP_OPEN.as_bytes(), &toolkit, b">\n"].concat().into()
 }
 
 #[cfg(test)]

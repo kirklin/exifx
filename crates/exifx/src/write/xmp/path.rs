@@ -3,16 +3,16 @@
 //!
 //! The first digit of an index is the number of digits that follow.
 
-use crate::perl::PStr;
+use crate::value::Str;
 use std::ops::Range;
 
 /// `join '/', @props`
-pub fn join(props: &[PStr]) -> PStr {
+pub fn join(props: &[Str]) -> Str {
     props.iter().map(|p| &p[..]).collect::<Vec<_>>().join(&b'/').into()
 }
 
 /// `split '/', $path`
-pub fn split(path: &PStr) -> Vec<PStr> {
+pub fn split(path: &Str) -> Vec<Str> {
     let mut props = Vec::new();
     let mut start = 0;
     for (i, _) in path.iter().enumerate().filter(|(_, b)| **b == b'/') {
@@ -67,12 +67,12 @@ pub fn outer_index(path: &[u8]) -> Option<Range<usize>> {
 }
 
 /// Replace an index in a path.
-pub fn set_index(path: &PStr, at: &Range<usize>, index: &str) -> PStr {
+pub fn set_index(path: &Str, at: &Range<usize>, index: &str) -> Str {
     [&path[..at.start], index.as_bytes(), &path[at.end..]].concat().into()
 }
 
 /// Change the index at the end of a path to the next one. Returns false if there is none.
-pub fn increment(path: &mut PStr) -> bool {
+pub fn increment(path: &mut Str) -> bool {
     match last_index(path) {
         Some(at) if at.end == path.len() && at.len() > 1 => {
             *path = set_index(path, &at, &index(index_number(&path[at.clone()]) + 1));
@@ -83,7 +83,7 @@ pub fn increment(path: &mut PStr) -> bool {
 }
 
 /// The path without the digits at its end. (All items of a list have this in common.)
-pub fn without_index(path: &PStr) -> PStr {
+pub fn without_index(path: &Str) -> Str {
     let n = path.iter().rev().take_while(|b| b.is_ascii_digit()).count();
     path.slice(..path.len() - n)
 }
@@ -161,7 +161,7 @@ mod tests {
     fn list_indices() {
         assert_eq!([0, 9, 10, 123].map(index), ["10", "19", "210", "3123"]);
         assert_eq!([&b"10"[..], b"19", b"210", b"3123", b"1", b""].map(index_number), [0, 9, 10, 123, 0, 0]);
-        let path = PStr::from("plus:Custom/rdf:Bag/rdf:li 19/rdf:Alt/rdf:li 210");
+        let path = Str::from("plus:Custom/rdf:Bag/rdf:li 19/rdf:Alt/rdf:li 210");
         let (last, outer) = (last_index(&path).unwrap(), outer_index(&path).unwrap());
         assert_eq!((&path[last.clone()], &path[outer.clone()]), (&b"210"[..], &b"19"[..]));
         assert_eq!(set_index(&path, &outer, "210"), "plus:Custom/rdf:Bag/rdf:li 210/rdf:Alt/rdf:li 210");

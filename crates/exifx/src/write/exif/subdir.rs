@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sub-directories in the entries of an IFD: maker notes, other IFDs and everything else.
 
-use super::entry::OldEntry;
-use super::ifd::{Format, Ifd, IfdWriter, Res, SubDirData, DIR_PLACEHOLDER, FAIL};
 use super::int32;
+use super::entry::OldEntry;
+use super::ifd::{DIR_PLACEHOLDER, FAIL, Format, Ifd, IfdWriter, Res, SubDirData};
 use super::value::{non_empty, Action, NewEntry};
+use crate::outf;
 use crate::engine::binary::{byte_order, read_value, set_byte_order, set_order};
-use crate::engine::convert::is_int;
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{get_tag_table, Table};
-use crate::engine::tag::{Expr, SubDir, TagRef};
-use crate::formats::maker_notes::{fixed_by, locate_ifd};
-use crate::perl::eval::Vars;
-use crate::perl::{CodeRef, PStr, Sv};
+use crate::engine::table::Table;
+use crate::engine::tag::TagRef;
+use crate::formats::maker_notes::{fixed_by, locate_ifd, write_unknown_or_preview};
+use crate::tables::def::{is_written_by, Start, SubDir};
+use crate::value::{Str, Value};
 use crate::write::fixup::Fixup;
 use crate::write::image_data::ImageData;
-use crate::{outf, rx};
 
 /// Result of rewriting a sub-IFD.
 enum SubIfd {
@@ -40,15 +39,6 @@ impl IfdWriter<'_> {
             raf: self.raf.clone(),
             ..DirInfo::default()
         }
-    }
-
-    /// Value of the `Start` or `Base` expression of a sub-directory.
-    fn eval_dir<const N: usize>(&mut self, expr: &Expr, vars: [(&'static str, Sv); N]) -> Sv {
-        let mut scope = Vars::et();
-        for (name, val) in vars {
-            scope.set(name, val);
-        }
-        self.et.run_expr(expr, &mut scope).unwrap_or_default()
     }
 
     // ---- maker notes -------------------------------------------------------------------
@@ -96,17 +86,20 @@ impl IfdWriter<'_> {
         let mut dir = DirInfo { dir_name: Some("MakerNotes".into()), ..self.value_dir(old, tag) };
         dir.set("Name", tag.name());
         if let Some(sub) = tag.sub_dir() {
-            if sub.fix_base.is_some_and(|n| n != 0) {
+            if sub.flag("FixBase") {
                 dir.fix_base = Some(1);
             }
-            for name in ["FixOffsets", "EntryBased", "AutoFix"] {
-                dir.set(name, sub.get(name));
+            dir.fix_offset = sub.fix_offset;
+            for name in ["EntryBased", "AutoFix"] {
+                if let Some(v) = sub.more_int(name) {
+                    dir.set(name, v);
+                }
             }
             if sub.base.is_some() {
                 dir.set("NoFixBase", 1);
             }
-            if let Some(order) = non_empty(sub.byte_order.clone()) {
-                set_byte_order(&order);
+            if !sub.byte_order.is_empty() {
+                set_byte_order(sub.byte_order);
             }
         }
         let Some((loc, data)) = self.rewrite_maker_notes(old, &mut dir) else { return true };
@@ -156,7 +149,7 @@ impl IfdWriter<'_> {
 
     /// Rewrite maker notes using their own tables. Returns the position of the directory in the
     /// existing value and the new directory, or `None` if nothing has changed.
-    fn rewrite_maker_notes(&mut self, old: &OldEntry, dir: &mut DirInfo) -> Option<(i64, PStr)> {
+    fn rewrite_maker_notes(&mut self, old: &OldEntry, dir: &mut DirInfo) -> Option<(i64, Str)> {
         // get the proper tag table for these maker notes
         let tag = old.tag.as_ref();
         let sub = tag.and_then(|t| t.sub_dir());
@@ -164,13 +157,11 @@ impl IfdWriter<'_> {
             self.et.warn("Internal problem getting maker notes tag table");
         }
         let not_ifd = sub.is_some() && tag.is_some_and(|t| t.flag("NotIFD"));
-        let table = sub.as_ref().and_then(|s| non_empty(s.tag_table.clone())).and_then(|name| get_tag_table(&name));
-        let mut proc = sub.as_ref().and_then(|s| s.write_proc.clone());
-        proc = proc.or_else(|| table.and_then(|t| t.write_proc()));
+        let table = sub.as_ref().and_then(|s| s.table());
+        let write = sub.as_ref().and_then(|s| s.write).or_else(|| table?.write());
         let table = table.unwrap_or(self.table);
-        let is_preview = |p: &CodeRef| p.is("Image::ExifTool::MakerNotes::WriteUnknownOrPreview");
         let mut loc = None;
-        if proc.as_ref().is_some_and(is_preview) && old.value.starts_with(b"\xff\xd8\xff") {
+        if is_written_by(write, write_unknown_or_preview) && old.value.starts_with(b"\xff\xd8\xff") {
             loc = Some(0);
         } else if !not_ifd {
             // look for IFD-style maker notes
@@ -182,14 +173,14 @@ impl IfdWriter<'_> {
             dir.fixup = Some(fixup.clone());
             // rewrite maker notes
             let changed = self.et.w.changed;
-            let data = self.et.write_directory_with(dir, table, proc.as_ref());
+            let data = self.et.write_directory_with(dir, table, write);
             // return original data if nothing changed and no fixups
             return data.filter(|_| changed != self.et.w.changed || !fixup.is_empty()).map(|d| (loc, d));
         }
-        if table.process_proc().is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData")) {
+        if table.is_binary() {
             let mut loc = 0;
-            if let Some(start) = sub.as_ref().and_then(|s| s.start.clone()) {
-                let start = self.eval_dir(&start, [("valuePtr", old.ptr.into())]).to_int();
+            if let Some(start) = sub.as_ref().and_then(|s| s.start) {
+                let start = start.position(old.ptr, 0, 0);
                 loc = start - old.ptr;
                 dir.dir_start = Some(start);
                 dir.dir_len = Some(dir.len() - loc);
@@ -198,7 +189,7 @@ impl IfdWriter<'_> {
             return self.et.write_directory(dir, table).map(|d| (loc, d));
         }
         if not_ifd {
-            proc?;
+            write?;
             return self.et.write_directory(dir, table).map(|d| (0, d));
         }
         let msg = "Maker notes could not be parsed";
@@ -241,10 +232,7 @@ impl IfdWriter<'_> {
     /// Rewrite existing sub-IFDs. Returns false if there are none left.
     pub fn write_sub_ifds(&mut self, ifd: &mut Ifd, old: &OldEntry, new: &mut NewEntry, tag: &TagRef) -> Res<bool> {
         let Some(sub) = tag.sub_dir() else { return Ok(true) };
-        let table = match non_empty(sub.tag_table.clone()) {
-            Some(name) => get_tag_table(&name).ok_or(FAIL)?,
-            None => self.table,
-        };
+        let table = sub.table().unwrap_or(self.table);
         // must handle sub-IFD's specially since the values
         // are actually offsets to subdirectories
         if old.read_count == 0.0 {
@@ -305,26 +293,25 @@ impl IfdWriter<'_> {
     }
 
     /// Rewrite one of the sub-IFDs.
-    fn write_sub_ifd(&mut self, pointer: &Sv, name: &str, sub: &SubDir, table: Table, tag: &TagRef) -> Res<SubIfd> {
+    fn write_sub_ifd(&mut self, pointer: &Value, name: &str, sub: &SubDir, table: Table, tag: &TagRef) -> Res<SubIfd> {
         let mut start = pointer.to_int() - self.data_pos;
         let mut header_len = 0;
-        if let Some(expr) = &sub.start {
+        if let Some(new_start) = sub.start {
             // (the pointer is undefined if the value is too short for the format)
-            let new_start = self.eval_dir(expr, [("val", pointer.clone())]);
-            if !is_int(&new_start.to_pstr()) {
+            let Some(new_start) = new_start.of_value(0, pointer, 0) else {
                 self.et.error(format!("Bad subdirectory start for {}", tag.name()));
                 return Ok(SubIfd::Deleted);
-            }
-            let new_start = new_start.to_int() - self.data_pos;
+            };
+            let new_start = new_start - self.data_pos;
             header_len = new_start - start;
             start = new_start;
         }
         let mut base = self.base;
-        if let Some(expr) = sub.base.as_ref().filter(|e| e.src.truthy()) {
-            base += self.eval_dir(expr, [("start", (start + self.data_pos).into()), ("base", self.base.into())]).to_int();
+        if let Some(new) = sub.base {
+            base += new.position(start + self.data_pos, self.base);
         }
         // (offsets are changed immediately if they are relative (Sony IDC hack))
-        let relative = sub.get("RelativeBase").truthy();
+        let relative = sub.flag("RelativeBase");
         let mut dir = DirInfo {
             base: Some(base),
             data_pt: Some(self.data.clone()),
@@ -351,7 +338,7 @@ impl IfdWriter<'_> {
         if start < 0 || start + 2 > self.data_len {
             if self.raf.is_some() {
                 // reset SubDirectory buffer (we will load it later)
-                dir.data_pt = Some(PStr::EMPTY);
+                dir.data_pt = Some(Str::EMPTY);
                 dir.data_len = Some(0);
             } else {
                 let msg = format!("Can't read {name} data");
@@ -363,7 +350,7 @@ impl IfdWriter<'_> {
                 return Ok(SubIfd::Unreadable); // don't write this directory
             }
         }
-        let Some(mut data) = self.et.write_directory_with(&mut dir, table, sub.write_proc.as_ref()) else {
+        let Some(mut data) = self.et.write_directory_with(&mut dir, table, sub.write) else {
             // WriteDirectory should have issued an error, but check just in case
             if !self.et.value.contains_key(&b"Error"[..]) {
                 self.et.error(format!("Error writing {name}"));
@@ -386,7 +373,7 @@ impl IfdWriter<'_> {
                 return Ok(SubIfd::Deleted);
             }
             // don't delete MakerNote Sub-IFD's, write empty IFD instead
-            data = PStr::from_static(&[0; 6]);
+            data = Str::from_static(&[0; 6]);
             // reset SubIFD ImageData and Fixup just to be safe
             blocks.clear();
             dir.fixup = None;
@@ -398,45 +385,45 @@ impl IfdWriter<'_> {
 
     /// Rewrite an existing sub-directory in the value of a tag. Returns false if it is deleted.
     pub fn write_sub_dir(&mut self, ifd: &mut Ifd, old: &mut OldEntry, new: &mut NewEntry, tag: &TagRef) -> bool {
-        // ('$valuePtr' type only)
+        // (only if the data is in the value)
         let Some(sub) = tag.sub_dir() else { return true };
-        if sub.start.as_ref().is_some_and(|e| !rx!(r"\$valuePtr").is_match(&e.src)) {
+        if !matches!(sub.start, None | Some(Start::Value(_) | Start::AfterName)) {
             return true;
         }
-        let Some(table) = non_empty(sub.tag_table.clone()).and_then(|name| get_tag_table(&name)) else { return true };
+        let Some(table) = sub.table() else { return true };
         // set subdirectory Start and Base
         let mut start = old.ptr;
-        if let Some(expr) = &sub.start {
-            start = self.eval_dir(expr, [("valuePtr", old.ptr.into())]).to_int();
+        if let Some(new) = sub.start {
+            start = new.position(old.ptr, 0, 0);
             // must adjust directory size if start changed
             old.size -= start - old.ptr;
         }
         let mut base = self.base;
-        if let Some(expr) = sub.base.as_ref().filter(|e| e.src.truthy()) {
-            base += self.eval_dir(expr, [("start", (start + old.data_pos).into()), ("base", self.base.into())]).to_int();
+        if let Some(new) = sub.base {
+            base += new.position(start + old.data_pos, self.base);
         }
         let fixup = Fixup::new();
         let mut dir = DirInfo {
             base: Some(base),
             data_pos: Some(old.data_pos - base + self.base),
             dir_start: Some(start),
-            dir_name: sub.dir_name.clone(),
+            dir_name: tag.dir_name(&sub),
             fixup: Some(fixup.clone()),
             ..self.value_dir(old, tag)
         };
         if old.size == 0 {
             // replace with dummy data if empty to prevent WriteDirectory
             // routines from accessing data they shouldn't
-            dir.data_pt = Some(PStr::EMPTY);
+            dir.data_pt = Some(Str::EMPTY);
             dir.data_len = Some(0);
             dir.dir_start = Some(0);
             dir.data_pos = Some(dir.pos() + start);
         }
         let order = byte_order();
-        if let Some(order) = non_empty(sub.byte_order.clone()) {
-            set_byte_order(&order);
+        if !sub.byte_order.is_empty() {
+            set_byte_order(sub.byte_order);
         }
-        let data = self.et.write_directory_with(&mut dir, table, sub.write_proc.as_ref());
+        let data = self.et.write_directory_with(&mut dir, table, sub.write);
         set_order(order);
         let changed = data.is_some();
         let header_len = start - old.ptr;

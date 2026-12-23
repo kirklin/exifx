@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Image data and previews that IFDs refer to, and the final position of the new data.
 
-use super::ifd::{split_name, IfdWriter, Res, FAIL};
+use super::ifd::{split_name, FAIL, IfdWriter, Res};
 use super::offsets::{patch_raw_data_offset, OffsetEntry, Offsets};
 use super::value::{non_empty, DATA_PLACEHOLDER};
-use crate::engine::binary::{
-    byte_order, get16u, get32u, put32, put_bytes, read_value, set_byte_order, set_order,
-};
-use crate::engine::tag::TagRef;
-use crate::formats::exif::{format_bytes, format_name};
-use crate::formats::sony;
-use crate::perl::eval::Vars;
-use crate::perl::{num, warn, PStr, Sv};
 use crate::rx;
+use crate::engine::binary::{byte_order, get16u, get32u, put32, put_bytes, read_value, set_byte_order, set_order};
+use crate::engine::tag::TagRef;
+use crate::formats::sony;
+use crate::formats::exif::{format_bytes, format_name};
+use crate::tables::Cx;
+use crate::value::{num, Str, Value};
+use crate::warnings::warn;
 use crate::write::fixup::{Fixup, FixupRef};
 use crate::write::image_data::{ImageBlock, ImageData};
-use crate::write::state::{PreviewInfo, LOAD_PREVIEW};
+use crate::write::state::{LOAD_PREVIEW, PreviewInfo};
 use crate::write::values::write_value;
 
 /// Offsets of image data and the sizes that belong to them.
@@ -74,7 +73,7 @@ struct ImageWriter {
 /// A copied block: the data for the new directory (`None` if it is copied later), and the new
 /// offset.
 struct Copied {
-    data: Option<PStr>,
+    data: Option<Str>,
     offset: i64,
     /// Size of data that is copied later.
     size: i64,
@@ -145,7 +144,7 @@ impl IfdWriter<'_> {
             // data before main image data if both exist in the same IFD
             for (id, entry) in offsets.iter().rev() {
                 // handle byte counts with offsets
-                let Some(tag) = entry.tag.as_ref().filter(|t| t.flag("IsOffset")) else { continue };
+                let Some(tag) = entry.tag.as_ref().filter(|t| t.is_offset()) else { continue };
                 let Some(sizes) = tag.offset_pair().and_then(|id| offsets.get(&id)) else {
                     self.et.error(format!("No size tag for {name}:{}", tag.name()));
                     continue;
@@ -171,7 +170,7 @@ impl IfdWriter<'_> {
             // SubIFD may contain double-referenced data as both strips and tiles
             // for Sony ARW files when SonyRawFileType is "Lossless Compressed RAW 2"
             // (must be a single strip or the tile offsets could get out of sync)
-            let first = |id: i64| offsets.get(&id).and_then(|e| e.old.first()).map_or(0.0, Sv::to_num);
+            let first = |id: i64| offsets.get(&id).and_then(|e| e.old.first()).map_or(0.0, Value::to_num);
             let is_same = first(0x111) == first(0x144);
             if name == "SubIFD"
                 && self.et.tiff_type == "ARW"
@@ -241,16 +240,14 @@ impl IfdWriter<'_> {
         }
         // get offset base and data pos (abnormal for some preview images)
         let (mut base, mut data_pos) = (self.base, self.data_pos);
-        if tag.str("IsOffset").is_some_and(|v| v == "2") {
+        if tag.int("IsOffset") == 2 {
             base = self.first_base;
             data_pos += self.base - self.first_base;
         }
         // use different base if necessary for some offsets (Minolta A200)
         let mut wrong_base = 0;
-        if let Some(code) = non_empty(tag.str("WrongBase")) {
-            let mut vars = Vars::et();
-            vars.set("self", Sv::Et);
-            wrong_base = self.et.run_src(&code, &mut vars).unwrap_or_default().to_int();
+        if let Some(f) = tag.wrong_base() {
+            wrong_base = Cx::of(self.et, &tag).run(f, &Value::Undef).map_or(0, |v| v.to_int());
             base += wrong_base;
             data_pos -= wrong_base;
         }
@@ -283,7 +280,7 @@ impl IfdWriter<'_> {
         data_pos: i64,
     ) -> Res {
         let (old_offsets, old_sizes) = (&image.pair.offsets.old, &image.pair.sizes.old);
-        let old_val = |list: &[Sv]| list.get(n as usize).cloned().unwrap_or_default();
+        let old_val = |list: &[Value]| list.get(n as usize).cloned().unwrap_or_default();
         let mut end = None;
         if !old_offsets.is_empty() && !old_sizes.is_empty() {
             // calculate end offset of this block
@@ -388,7 +385,7 @@ impl IfdWriter<'_> {
                 }
             }
         }
-        let next = image.pair.offsets.old.get(n as usize + 1).map_or(0, Sv::to_int);
+        let next = image.pair.offsets.old.get(n as usize + 1).map_or(0, Value::to_int);
         let is_last = n + 1 >= count;
         let end = source.end.filter(|e| *e != 0);
         // pad if necessary (but don't pad contiguous image blocks)
@@ -455,26 +452,26 @@ impl IfdWriter<'_> {
             self.data.substr(source.start(), size)
         } else if name == "PreviewImageStart" && self.et.file_type == "JPEG" {
             // set flag if we must load PreviewImage
-            self.read_preview(source)?.unwrap_or(PStr::from_static(LOAD_PREVIEW))
+            self.read_preview(source)?.unwrap_or(Str::from_static(LOAD_PREVIEW))
         } else {
             let data_name = non_empty(image.tag.data_tag()).unwrap_or(name);
             let msg = format!("Error reading {data_name} data in {}", self.name);
             if self.et.error_minor(msg, self.in_maker_notes) {
                 return Err(FAIL);
             }
-            PStr::EMPTY
+            Str::EMPTY
         };
         Ok(Copied { data: Some(data), offset, size })
     }
 
     /// Read data from the file if we are allowed to do so.
-    fn read_file(&self, pos: i64, size: i64) -> Option<PStr> {
+    fn read_file(&self, pos: i64, size: i64) -> Option<Str> {
         self.raf.as_ref().filter(|r| r.seek(pos, 0)).and_then(|r| r.read_exact(size))
     }
 
     /// Patch incorrect ThumbnailOffset in Sony A100 1.00 ARW images.
-    fn fix_a100_thumbnail(&mut self, data: PStr, name: &PStr, pos: i64, size: i64) -> PStr {
-        let is_jpeg = |d: &PStr| d.starts_with(b"\xff\xd8\xff");
+    fn fix_a100_thumbnail(&mut self, data: Str, name: &Str, pos: i64, size: i64) -> Str {
+        let is_jpeg = |d: &Str| d.starts_with(b"\xff\xd8\xff");
         if self.et.tiff_type != "ARW" || *name != "ThumbnailOffset" || !self.is_a100() || is_jpeg(&data) {
             return data;
         }
@@ -508,11 +505,11 @@ impl IfdWriter<'_> {
         if let Some(tiles) = &entry.tiles {
             // the image data was copied as one large strip, and is double-referenced
             // as tile data, so all we need to do now is properly update the tile offsets
-            let old_start = entry.old.first().map_or(0, Sv::to_int);
+            let old_start = entry.old.first().map_or(0, Value::to_int);
             // point to offsets in value data if more than one pointer
             let pos = if tiles.count > 1 { get32u(&self.out, tiles.pos) } else { tiles.pos };
             all.extend((0..tiles.count).map(|i| {
-                let old = tiles.old.get(i as usize).map_or(0, Sv::to_int);
+                let old = tiles.old.get(i as usize).map_or(0, Value::to_int);
                 (pos + 4 * i, offset + old - old_start)
             }));
         }
@@ -532,7 +529,7 @@ impl IfdWriter<'_> {
     // ---- previews ----------------------------------------------------------------------------
 
     /// Try to load the preview image using the specified offset.
-    fn read_preview(&mut self, source: &Source) -> Res<Option<PStr>> {
+    fn read_preview(&mut self, source: &Source) -> Res<Option<Str>> {
         let Some(raf) = self.et.raf.clone().filter(|_| self.raf.is_none()) else { return Ok(None) };
         let pos = raf.tell();
         // read and validate
@@ -554,11 +551,11 @@ impl IfdWriter<'_> {
             if (is_new && block.size != 0) || (!is_new && source.has_size) {
                 let data = block.data.clone().unwrap_or_default();
                 let info = self.et.w.preview_info.get_or_insert_with(|| PreviewInfo::new(data));
-                info.no_base_shift |= image.tag.str("IsOffset").is_some_and(|v| v == "2");
+                info.no_base_shift |= image.tag.int("IsOffset") == 2;
                 // set flag indicating this preview wasn't in a trailer
                 info.was_contained |= source.start() >= 0 && source.start() + block.size <= self.data_len;
             }
-            block.data = Some(PStr::EMPTY);
+            block.data = Some(Str::EMPTY);
         } else if self.et.tiff_type == "ARW" && self.is_a100() {
             // the A100 double-references the same preview, so ignore the
             // second one (the offset and size will be patched later)

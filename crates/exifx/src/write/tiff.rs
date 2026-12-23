@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Writing TIFF files: headers and byte order. The IFDs are written by [`super::exif`].
 
-use crate::engine::binary::{byte_order, set_byte_order, set_order, Order};
+use crate::tables;
 use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{warn, PStr, Sv};
+use crate::engine::binary::{byte_order, set_byte_order, set_order, Order};
+use crate::value::{LookUp, Str, Value};
+use crate::warnings::warn;
 
 impl ExifTool {
-    /// `$self->SetPreferredByteOrder($default)`: set the byte order for new information, and
+    /// `SetPreferredByteOrder`: set the byte order for new information, and
     /// return it. This is the first one of these that is given:
     ///
     /// 1. the ByteOrder option
@@ -15,13 +16,11 @@ impl ExifTool {
     /// 3. `default`
     /// 4. the byte order of the maker notes in the last file read
     /// 5. big endian
-    ///
-    /// @perl Image::ExifTool::SetPreferredByteOrder
     pub fn set_preferred_byte_order(&mut self, default: Option<Order>) -> Order {
         let maker_notes = self.w.maker_note_byte_order.unwrap_or(Order::Big);
-        let given = Some(self.options.byte_order.clone()).filter(Sv::truthy);
-        let given = given.or_else(|| self.get_new_extra("ExifByteOrder").0.filter(Sv::truthy));
-        match given.map(|v| v.to_pstr()) {
+        let given = Some(self.options.byte_order.clone()).filter(Value::truthy);
+        let given = given.or_else(|| self.get_new_extra("ExifByteOrder").0.filter(Value::truthy));
+        match given.map(|v| v.to_str()) {
             Some(order) => {
                 if !set_byte_order(&order) {
                     if self.verbose() != 0 {
@@ -37,23 +36,19 @@ impl ExifTool {
         byte_order()
     }
 
-    /// `$self->IsRawType()`: 1 if the file being written is a RAW image, 2 for CR3 files, 0
+    /// `IsRawType`: 1 if the file being written is a RAW image, 2 for CR3 files, 0
     /// for others.
-    ///
-    /// @perl Image::ExifTool::IsRawType
     pub fn is_raw_type(&self) -> i64 {
-        pdata!("Writer.pl/rawType").lookup(self.str("FileType")).map_or(0, |n| n.to_int())
+        tables::writer::RAW_TYPE.look_up(self.str("FileType")).unwrap_or(0)
     }
 }
 
-/// `MakeTiffHeader($width, $height, $components, $bits, $resolution, $colorMap)`: header that
+/// `MakeTiffHeader`: header that
 /// makes a TIFF file from raw image data. The samples must be little-endian if they have more
 /// than 8 bits.
 ///
 /// `resolution` is 72 by default. `color_map` is the palette (all red values, then green, then
 /// blue) with 8 or 16 bits for each value.
-///
-/// @perl Image::ExifTool::MakeTiffHeader
 pub fn make_tiff_header(
     width: i64,
     height: i64,
@@ -61,7 +56,7 @@ pub fn make_tiff_header(
     bits: i64,
     resolution: Option<i64>,
     color_map: Option<&[u8]>,
-) -> PStr {
+) -> Str {
     let short = |n: i64| (n as u16).to_le_bytes();
     let long = |n: i64| (n as u32).to_le_bytes();
     let colors = 1usize.checked_shl(bits.clamp(0, 63) as u32).unwrap_or(0);
@@ -119,14 +114,6 @@ pub fn make_tiff_header(
     }
     out.extend_from_slice(&map);
     out.into()
-}
-
-crate::subs! { "Image::ExifTool" =>
-    Val MakeTiffHeader = |_, a| {
-        let num = |i: usize| a.get(i).map_or(0, Sv::to_int);
-        let map = a.get(5).filter(|m| m.truthy()).map(Sv::to_pstr);
-        make_tiff_header(num(0), num(1), num(2), num(3), Some(num(4)), map.as_deref()).into()
-    };
 }
 
 #[cfg(test)]

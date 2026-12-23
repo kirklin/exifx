@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WritePhotoshop.pl`: writing Photoshop image resource blocks (IRB).
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, set16, set32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{self, num, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Str, Value};
 use crate::write::writer::TagsById;
 use std::rc::Rc;
 
@@ -20,13 +20,11 @@ const XMP: i64 = 0x0424;
 
 /// Strip the resource name from a value, and prepare it for writing. `name` is the padded
 /// pascal string of the resource. Both are changed if necessary.
-///
-/// @perl Image::ExifTool::Photoshop::SetResourceName
-fn set_resource_name(info: &TagRef, name: &mut PStr, val: &mut PStr) {
+fn set_resource_name(info: &TagRef, name: &mut Str, val: &mut Str) {
     let Some(set_name) = info.str("SetResourceName") else { return };
     // extract resource name from value
     let new = if let Some(m) = rx!(r".*/#(.{0,255})#/$"; "s").captures(val) {
-        let new = m.pstr(1);
+        let new = m.str(1);
         // strip name from value
         *val = val.substr(0, -4 - new.len() as i64);
         new
@@ -45,10 +43,10 @@ fn set_resource_name(info: &TagRef, name: &mut PStr, val: &mut PStr) {
 
 /// A resource of the old data.
 struct Resource {
-    kind: PStr,
+    kind: Str,
     tag: i64,
     /// Padded pascal string
-    name: PStr,
+    name: Str,
     /// Position and size of the value. (The size is missing if the data is shorter than it should be.)
     start: i64,
     size: Option<i64>,
@@ -60,10 +58,10 @@ impl Resource {
     //         2) Name, pascal string padded to even no. bytes
     //         3) Size, 4 bytes - N
     //         4) Data, N bytes
-    fn read(data: &PStr, pos: i64, end: i64) -> Result<Resource, String> {
+    fn read(data: &Str, pos: i64, end: i64) -> Result<Resource, String> {
         if pos > data.len() as i64 {
             // (the data is shorter than it should be)
-            perl::warn("substr outside of string");
+            crate::warnings::warn("substr outside of string");
             num::warn_undef_var("$type", "pattern match (m//)");
         }
         let kind = data.substr(pos, 4);
@@ -91,10 +89,10 @@ impl Resource {
     }
 
     /// The old value, with the messages of Perl if it is missing.
-    fn value(&self, data: &PStr) -> PStr {
+    fn value(&self, data: &Str) -> Str {
         if self.size.is_none() {
             num::warn_undef_var("$size", "substr");
-            perl::warn("substr outside of string");
+            crate::warnings::warn("substr outside of string");
         }
         data.substr(self.start, self.size.unwrap_or(0))
     }
@@ -104,7 +102,7 @@ impl Resource {
 struct Editor {
     table: Table,
     /// Name of the directory
-    name: Option<PStr>,
+    name: Option<Str>,
     /// `$iptcDigestInfo`: definition of IPTCDigest
     digest_info: Option<TagRef>,
     /// Tags with a new value, and those with a sub-directory to create or to edit
@@ -135,11 +133,11 @@ impl Editor {
     }
 
     /// Rewrite an existing resource with a new value. `None` if it is deleted.
-    fn replace(&mut self, et: &mut ExifTool, old: &mut Resource, value: PStr, info: &TagRef) -> Option<PStr> {
+    fn replace(&mut self, et: &mut ExifTool, old: &mut Resource, value: Str, info: &TagRef) -> Option<Str> {
         let nv = et.get_new_value_hash(info, None)?;
         // check to see if we are overwriting this tag
         let is_digest = self.is_digest(info);
-        let mut is_overwriting = et.is_overwriting(&nv, Some(&Sv::str(value.clone()))) != 0;
+        let mut is_overwriting = et.is_overwriting(&nv, Some(&Value::str(value.clone()))) != 0;
         // handle special 'new' and 'old' values for IPTCDigest
         if !is_overwriting && is_digest {
             let deleted = nv.del_value.borrow();
@@ -152,7 +150,7 @@ impl Editor {
         if !is_overwriting {
             return Some(value);
         }
-        et.verbose_value(format!("- Photoshop:{}", info.name()), &Sv::str(value), "");
+        et.verbose_value(format!("- Photoshop:{}", info.name()), &Value::str(value), "");
         et.w.changed += 1;
         // handle IPTCDigest specially because we want to write it last
         // so the new IPTC digest will be known
@@ -163,7 +161,7 @@ impl Editor {
         let mut value = et.get_new_value(&nv)?.data();
         // set resource name if necessary
         set_resource_name(info, &mut old.name, &mut value);
-        et.verbose_value(format!("+ Photoshop:{}", info.name()), &Sv::str(value.clone()), "");
+        et.verbose_value(format!("+ Photoshop:{}", info.name()), &Value::str(value.clone()), "");
         Some(value)
     }
 
@@ -178,17 +176,17 @@ impl Editor {
         //  being written because I have seen cases of XMP in PSD-EXIFInfo-IFD0
         //  and IPTC in PSD-EXIFInfo-IFD0-IPTC, see forum10768 and forum13198)
         let info = et.get_tag_info(self.table, tag)?;
-        let name = info.sub_dir()?.tag_table.clone()?;
+        let table = info.sub_dir()?.table()?;
         let edits = |id: i64| self.edit_dirs.contains_key(&TagId::Int(id));
-        if name == "Image::ExifTool::Exif::Main" && !(et.file_type == "PSD" && (edits(IPTC_DATA) || edits(XMP))) {
+        if table.name() == "Exif::Main" && !(et.file_type == "PSD" && (edits(IPTC_DATA) || edits(XMP))) {
             return None;
         }
-        get_tag_table(&name)?.write_proc().map(|_| info)
+        table.write().map(|_| info)
     }
 
     /// Rewrite tags in the old directory, deleting ones as necessary. (The Photoshop
     /// directory entries aren't in any particular order.)
-    fn rewrite(&mut self, et: &mut ExifTool, data: &PStr, start: i64, len: i64) -> Result<(), String> {
+    fn rewrite(&mut self, et: &mut ExifTool, data: &Str, start: i64, len: i64) -> Result<(), String> {
         let end = start + len;
         let mut pos = start;
         // (as in ExifTool, a resource with another type than '8BIM' has the definition of the
@@ -255,11 +253,11 @@ impl Editor {
         tags_left.sort_unstable();
         for tag in tags_left {
             let id = TagId::Int(tag);
-            let mut name = PStr::from("\0\0");
+            let mut name = Str::from("\0\0");
             let (info, value) = if let Some(info) = self.new_tags.get(&id).cloned() {
                 let value = self.new_value(et, &info);
                 if let Some(value) = &value {
-                    et.verbose_value(format!("+ Photoshop:{}", info.name()), &Sv::str(value.clone()), "");
+                    et.verbose_value(format!("+ Photoshop:{}", info.name()), &Value::str(value.clone()), "");
                     et.w.changed += 1;
                 }
                 (info, value)
@@ -280,7 +278,7 @@ impl Editor {
     }
 
     /// Value of a tag to create. `None` if it is deleted, or shouldn't be added.
-    fn new_value(&self, et: &mut ExifTool, info: &TagRef) -> Option<PStr> {
+    fn new_value(&self, et: &mut ExifTool, info: &TagRef) -> Option<Str> {
         let nv = et.get_new_value_hash(info, None)?;
         let value = et.get_new_value(&nv)?.data();
         // handle new IPTCDigest value specially
@@ -297,18 +295,16 @@ impl Editor {
     }
 
     /// Write the sub-directory of a tag.
-    fn write_sub_dir(&self, et: &mut ExifTool, dir: DirInfo, info: &TagRef) -> Option<PStr> {
+    fn write_sub_dir(&self, et: &mut ExifTool, dir: DirInfo, info: &TagRef) -> Option<Str> {
         let sub = info.sub_dir()?;
-        let tags = get_tag_table(sub.tag_table.as_ref()?)?;
+        let tags = sub.table()?;
         let mut dir = DirInfo { parent: self.name.clone(), ..dir };
-        et.write_directory_with(&mut dir, tags, sub.write_proc.as_ref())
+        et.write_directory_with(&mut dir, tags, sub.write)
     }
 }
 
 /// Write Photoshop IRB resources. The result may be empty if there is no Photoshop data.
-///
-/// @perl Image::ExifTool::Photoshop::WritePhotoshop
-pub fn write_photoshop(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> Option<PStr> {
+pub fn write_photoshop(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> Option<Str> {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
@@ -330,11 +326,7 @@ pub fn write_photoshop(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> Opt
         editor.out = None;
     }
     editor.write_rest(et);
-    editor.out.map(PStr::from)
-}
-
-crate::subs! { "Image::ExifTool::Photoshop" =>
-    Write WritePhotoshop = write_photoshop;
+    editor.out.map(Str::from)
 }
 
 #[cfg(test)]
@@ -346,7 +338,7 @@ mod tests {
     fn resource_names() {
         let set = |default: &str, val: &[u8]| {
             let info = taginfo! { "Name" => "Test", "SetResourceName" => default }.into_ref();
-            let (mut name, mut val) = (PStr::from("\x03old"), PStr::from(val));
+            let (mut name, mut val) = (Str::from("\x03old"), Str::from(val));
             set_resource_name(&info, &mut name, &mut val);
             (name.to_text().into_owned(), val.to_text().into_owned())
         };
@@ -361,7 +353,7 @@ mod tests {
 
     #[test]
     fn resources() {
-        let data = PStr::from(b"8BIM\x04\x04\x03abc\0\0\0\x02xy8BIM\x04\x05\0\0\0\0\0\x03xy");
+        let data = Str::from(b"8BIM\x04\x04\x03abc\0\0\0\x02xy8BIM\x04\x05\0\0\0\0\0\x03xy");
         let read = |pos, end| Resource::read(&data, pos, end).map(|r| (r.tag, r.name, r.start, r.size));
         assert_eq!(read(0, 32), Ok((0x0404, "\x03abc".into(), 14, Some(2))));
         assert_eq!(read(16, 30), Err("Bad APP13 resource data size 3".into()));

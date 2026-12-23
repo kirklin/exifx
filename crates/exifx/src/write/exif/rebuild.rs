@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Extraction of maker notes as a block.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, set_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
+use crate::formats::exif::ifd::process_exif;
 use crate::formats::maker_notes::{fixed_by, locate_ifd};
-use crate::perl::PStr;
-use crate::rx;
+use crate::tables::def::is_read_by;
+use crate::value::Str;
 use crate::write::fixup::{Fixup, FixupRef};
 use crate::write::writer::SetOpts;
 
-/// `RebuildMakerNotes($self, $dirInfo, $table)`: maker notes that contain the data of all
+/// `RebuildMakerNotes`: maker notes that contain the data of all
 /// values, even if it is outside the maker notes in the file. (Some manufacturers put value
 /// data outside maker notes!!) `None` if there is an error. Also sets the fixup for the
 /// offsets in the new data (`MAKER_NOTE_FIXUP`).
-///
-/// @perl Image::ExifTool::Exif::RebuildMakerNotes
-pub fn rebuild_maker_notes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn rebuild_maker_notes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     et.w.maker_note_fixup = None;
     let data = dir.data().substr(dir.start(), dir.len());
     if !needs_rebuild(dir, &data, table) {
@@ -32,16 +32,16 @@ pub fn rebuild_maker_notes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
 /// Text, BinaryData or PreviewImage maker notes don't need to be rebuilt.
 fn needs_rebuild(dir: &DirInfo, data: &[u8], table: Table) -> bool {
     let Some(tag) = &dir.tag_info else { return true };
-    let proc = tag.sub_dir().and_then(|s| s.process_proc.clone()).or_else(|| table.process_proc());
-    let is_exif = proc.as_ref().is_none_or(|p| p.is("Image::ExifTool::Exif::ProcessExif"));
-    let is_binary = proc.is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData"));
+    let process = tag.sub_dir().and_then(|s| s.process).or_else(|| table.process());
+    let is_exif = process.is_none() || is_read_by(process, process_exif);
+    let is_binary = is_read_by(process, ExifTool::process_binary_data);
     let is_text = !is_exif && rx!("Text").is_match(&tag.name());
     let is_preview = tag.flag("PossiblePreview") && data.len() > 6 && data.starts_with(b"\xff\xd8\xff");
     !(is_text || is_binary || is_preview)
 }
 
 /// Rewrite the maker notes without changing any value.
-fn rebuild(et: &mut ExifTool, dir: &DirInfo, data: &PStr, table: Table) -> Option<PStr> {
+fn rebuild(et: &mut ExifTool, dir: &DirInfo, data: &Str, table: Table) -> Option<Str> {
     let mut sub_dir = dir.clone();
     let loc = locate_ifd(et, &mut sub_dir)?;
     let fixup = Fixup::new();
@@ -86,7 +86,7 @@ fn rebuild(et: &mut ExifTool, dir: &DirInfo, data: &PStr, table: Table) -> Optio
 /// (In JPEG, Pentax makernotes are absolute and start with "AOC\0" for some
 /// models, but in DNG images they are stored in tag 0xc634 of IFD0 and
 /// start with either "PENTAX \0" or "SAMSUNG\0".)
-fn make_header(et: &mut ExifTool, dir: &DirInfo, header: PStr, fixup: &FixupRef) -> PStr {
+fn make_header(et: &mut ExifTool, dir: &DirInfo, header: Str, fixup: &FixupRef) -> Str {
     // convert to JPEG-style AOC maker notes if used by this model
     // (Note: this expression also appears in Exif.pm)
     let is_aoc = || rx!(r"\b(K(-[57mrx]|(10|20|100|110|200)D|2000)|GX(10|20))\b").is_match(&et.str("Model"));
@@ -110,7 +110,7 @@ fn maker_note_writer(et: &ExifTool) -> ExifTool {
     writer.set_new_value("PreviewImage", "", &SetOpts::default());
     // copy all transient members over in case they are used for writing
     // (Make, Model, etc)
-    let is_transient = |name: &PStr| name.iter().any(u8::is_ascii_lowercase);
+    let is_transient = |name: &Str| name.iter().any(u8::is_ascii_lowercase);
     let members = et.members.iter().filter(|(name, _)| is_transient(name));
     writer.members.extend(members.map(|(name, val)| (name.clone(), val.clone())));
     writer.w.leica_trailer = et.w.leica_trailer.clone();

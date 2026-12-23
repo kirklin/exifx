@@ -15,34 +15,34 @@
 //! positions are kept in [`Fixup`]s until then. Large image data isn't loaded: it is copied
 //! by the caller, who gets a list of blocks.
 
+use super::{sort_ifd, validate_ifd, validate_image_data};
 use super::entry::OldEntry;
 use super::offsets::Offsets;
 use super::value::NewEntry;
-use super::{sort_ifd, validate_ifd, validate_image_data};
+use crate::{outf, rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, put32, set16};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::formats::exif::ifd::OffsetInfo;
-use crate::formats::exif::{format_bytes, format_name, format_number};
 use crate::formats::maker_notes;
-use crate::perl::{PStr, Sv};
+use crate::formats::exif::{format_bytes, format_name, format_number};
+use crate::formats::exif::ifd::OffsetInfo;
+use crate::value::{LookUp, Str, Value};
 use crate::write::fixup::{Fixup, FixupRef};
 use crate::write::image_data::{BlockRef, ImageData};
 use crate::write::writer::TagsById;
-use crate::{outf, pdata, rx};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
 /// Reason to stop writing: `None` is an error, and empty data means that the directory is
 /// dropped.
-pub(super) struct Stop(pub Option<PStr>);
+pub(super) struct Stop(pub Option<Str>);
 
 pub(super) type Res<T = ()> = Result<T, Stop>;
 
-/// `return undef`
+/// The IFD can't be written.
 pub(super) const FAIL: Stop = Stop(None);
 
 /// Value of an offset in new data until the position of the sub-directory is known.
@@ -53,11 +53,11 @@ pub(super) const DIR_PLACEHOLDER: i64 = 0xfeed_f00d;
 pub(super) struct Format {
     /// 0 if this isn't a format of IFDs.
     pub id: i64,
-    pub name: PStr,
+    pub name: Str,
 }
 
 impl Format {
-    pub fn new(name: impl Into<PStr>) -> Format {
+    pub fn new(name: impl Into<Str>) -> Format {
         let name = name.into();
         Format { id: format_number(&name).unwrap_or(0), name }
     }
@@ -95,7 +95,7 @@ pub(super) enum NewTag {
 #[derive(Default)]
 pub(super) struct Mandatory {
     /// Default value by tag ID.
-    pub values: FxHashMap<i64, Sv>,
+    pub values: FxHashMap<i64, Value>,
     /// `$allMandatory`: number of tags so far if all of them are mandatory and have the
     /// default value, `None` if there are others.
     pub all: Option<i64>,
@@ -105,7 +105,7 @@ pub(super) struct Mandatory {
 
 /// A sub-directory that is added after the values of an IFD.
 pub(super) struct SubDirData {
-    pub data: PStr,
+    pub data: Str,
     pub fixup: Option<FixupRef>,
     /// Position of the pointer to this directory: in the values, or in the entries.
     pub offset: i64,
@@ -127,7 +127,7 @@ pub(super) struct IfdWriter<'a> {
     copy: Option<DirInfo>,
 
     /// Data that contains the IFD, and its position in the file relative to `base`.
-    pub data: PStr,
+    pub data: Str,
     pub data_pos: i64,
     pub data_len: i64,
     /// Start of the IFD in the data. It must be read from the file if it isn't there.
@@ -157,7 +157,7 @@ pub(super) struct IfdWriter<'a> {
     /// `$deleteAll`: number of IFDs with mandatory tags only, `None` if there are others.
     pub delete_all: Option<i64>,
     /// `%offsetData`: new image data by `DataTag`.
-    pub offset_data: FxHashMap<PStr, PStr>,
+    pub offset_data: FxHashMap<Str, Str>,
     /// `@offsetInfo`: offsets and sizes of image data for each IFD.
     pub offsets: Vec<Offsets>,
     /// `%validateInfo`
@@ -190,7 +190,7 @@ pub(super) struct Ifd {
     /// `$offList`: offsets of all values, to correct wrong counts.
     pub offset_list: Option<Vec<i64>>,
     /// `$valEnd`: end of the values so far, to correct wrong offsets.
-    pub val_end: Sv,
+    pub val_end: i64,
     /// Number of invalid entries, and of those with a wrong count.
     pub ignored: i64,
     pub fixed_counts: i64,
@@ -210,7 +210,7 @@ pub(super) struct Ifd {
     pub add_dirs: TagsById,
     pub mandatory: Mandatory,
     /// `$wrongDir`: IFD where tags are deleted when they are written in this one instead.
-    pub wrong_dir: Option<PStr>,
+    pub wrong_dir: Option<Str>,
 
     // ---- position in both ----
     /// Existing tag, or `None` after the last one.
@@ -244,7 +244,7 @@ impl Ifd {
             index: 0,
             last_id: -1,
             offset_list: None,
-            val_end: Sv::Undef,
+            val_end: 0,
             ignored: 0,
             fixed_counts: 0,
             new_tag_info: Vec::new(),
@@ -279,13 +279,13 @@ impl Ifd {
         }
     }
 
-    /// `$$addDirs{$id}`
+    /// The directory that has to be added for this ID.
     pub fn new_dir(&self, id: i64) -> Option<&TagRef> {
         self.add_dirs.get(&TagId::Int(id))
     }
 
     /// The value of the entry that is added next is a pointer.
-    pub fn add_pointer(&self, marker: Option<&PStr>) {
+    pub fn add_pointer(&self, marker: Option<&Str>) {
         if let Some(fixup) = &self.dir_fixup {
             fixup.add_pointer(self.entries.len() as i64 + 8, marker.cloned(), false);
         }
@@ -351,7 +351,7 @@ impl<'a> IfdWriter<'a> {
         }
         // set encoding for strings
         let charset = Some(&et.options.charset_exif).filter(|c| table.group(0) == "EXIF" && c.truthy());
-        let charset = charset.map(Sv::to_text);
+        let charset = charset.map(Value::to_text);
         // allow multiple IFD's in IFD0-IFD1-IFD2... chain
         if (dir_name == "IFD0" || dir_name == "SubIFD") && dir.multi.is_none() {
             dir.multi = Some(1);
@@ -388,7 +388,7 @@ impl<'a> IfdWriter<'a> {
     }
 
     /// Write the chain of IFDs and the image data.
-    pub fn write(mut self) -> Option<PStr> {
+    pub fn write(mut self) -> Option<Str> {
         match self.write_all() {
             Ok(()) => {}
             Err(Stop(data)) => return data,
@@ -400,7 +400,7 @@ impl<'a> IfdWriter<'a> {
         // return empty string if no entries in directory
         // (could be up to 10 bytes and still be empty)
         if self.out.len() < 12 {
-            return Some(PStr::EMPTY);
+            return Some(Str::EMPTY);
         }
         // set changed if ForceWrite tag was set to "EXIF"
         if self.et.w.force_write.contains(&b"EXIF"[..]) {
@@ -441,26 +441,22 @@ impl<'a> IfdWriter<'a> {
         self.finish_ifd(ifd)
     }
 
-    /// `ExifErr($self, $msg, $table)`: report an error in a directory. The result is empty
+    /// `ExifErr`: report an error in a directory. The result is empty
     /// data if it is only a minor error that is ignored.
-    ///
-    /// @perl Image::ExifTool::Exif::ExifErr
     pub fn exif_err(&mut self, msg: String) -> Stop {
         // MakerNote errors are minor by default
         let mut minor = self.in_maker_notes || self.et.file_type == "MOV";
         if self.table.var("MINOR_ERRORS").truthy() {
             if minor && self.et.warn(format!("{msg}. IFD dropped.")) {
-                return Stop(Some(PStr::EMPTY));
+                return Stop(Some(Str::EMPTY));
             }
             minor = true;
         }
-        if self.et.error_minor(msg, minor) { FAIL } else { Stop(Some(PStr::EMPTY)) }
+        if self.et.error_minor(msg, minor) { FAIL } else { Stop(Some(Str::EMPTY)) }
     }
 
-    /// `UpdateTiffEnd($self, $end)`: remember where the known data of a TIFF file ends.
-    ///
-    /// @perl Image::ExifTool::Exif::UpdateTiffEnd
-    pub fn update_tiff_end(&mut self, end: impl Into<Sv>) {
+    /// `UpdateTiffEnd`: remember where the known data of a TIFF file ends.
+    pub fn update_tiff_end(&mut self, end: impl Into<Value>) {
         let end = end.into();
         let old = self.et.get("TIFF_END");
         if old.is_defined() && old.to_num() < end.to_num() {
@@ -594,7 +590,7 @@ impl<'a> IfdWriter<'a> {
 
     /// Get the new values for tags of this table.
     fn find_new_tags(&mut self, ifd: &mut Ifd) {
-        ifd.wrong_dir = pdata!("WriteExif.pl/crossDelete").lookup(&self.dir_name).map(|n| n.to_pstr());
+        ifd.wrong_dir = tables::exif::CROSS_DELETE.look_up(self.dir_name.as_str()).map(Str::from);
         ifd.new_tag_info = self.et.get_new_tag_info_list(Some(self.table));
         for tag in &ifd.new_tag_info {
             let Some(id) = tag.id().as_int() else { continue };
@@ -609,7 +605,7 @@ impl<'a> IfdWriter<'a> {
     /// Add the mandatory tags if a new directory is created.
     fn find_mandatory(&mut self, ifd: &mut Ifd) {
         let no_mandatory = self.et.options.no_mandatory.truthy();
-        let values = pdata!("WriteExif.pl/mandatory").lookup(&self.dir_name).filter(|_| !no_mandatory);
+        let values = tables::exif::MANDATORY.look_up(self.dir_name.as_str()).filter(|_| !no_mandatory);
         let Some(values) = values else {
             self.delete_all = None; // don't remove directory (no mandatory entries)
             return;
@@ -617,10 +613,9 @@ impl<'a> IfdWriter<'a> {
         let mandatory = &mut ifd.mandatory;
         mandatory.all = Some(0);
         let mut ids: Vec<i64> = Vec::new();
-        for (id, val) in values.iter() {
-            let id = Sv::from(id).to_int();
-            ids.push(id);
-            mandatory.values.insert(id, val.to_sv());
+        for (id, val) in values {
+            ids.push(*id);
+            mandatory.values.insert(*id, Value::from(*val));
         }
         // use X/Y resolution values from JFIF if available
         if self.dir_name == "IFD0" && self.et.get("JFIFYResolution").is_defined() {
@@ -920,7 +915,7 @@ impl<'a> IfdWriter<'a> {
 
     /// Continue with an IFD without entries.
     fn use_empty_ifd(&mut self) {
-        self.data = PStr::from_static(&[0, 0]);
+        self.data = Str::from_static(&[0, 0]);
         self.dir_start = 0;
         self.dir_len = 2;
         self.data_len = 2;

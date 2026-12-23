@@ -4,8 +4,8 @@
 
 use super::fixup::FixupRef;
 use super::writer::{copy_block, CopyError};
-use crate::engine::out::OutFile;
 use crate::engine::ExifTool;
+use crate::engine::out::OutFile;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -47,7 +47,7 @@ impl ImageBlock {
     }
 }
 
-/// `$$dirInfo{ImageData}`: whether the blocks of an IFD may be copied later. The writer of
+/// Whether the blocks of an IFD may be copied later. The writer of
 /// the IFD replaces this by the list of blocks if there are any.
 #[derive(Clone, Default)]
 pub enum ImageData {
@@ -62,12 +62,12 @@ pub enum ImageData {
 }
 
 impl ImageData {
-    /// `if ($$dirInfo{ImageData})`
+    /// Is there anything to copy later, or may there be?
     pub fn is_set(&self) -> bool {
         !matches!(self, ImageData::None)
     }
 
-    /// The blocks to copy (`ref $$dirInfo{ImageData}`).
+    /// The blocks to copy.
     pub fn blocks(&self) -> Option<&[BlockRef]> {
         match self {
             ImageData::Blocks(b) => Some(b),
@@ -77,10 +77,8 @@ impl ImageData {
 }
 
 impl ExifTool {
-    /// `$self->CopyImageData($blocks, $outfile)`: copy blocks from the original file. False
+    /// `CopyImageData`: copy blocks from the original file. False
     /// if there was an error.
-    ///
-    /// @perl Image::ExifTool::CopyImageData
     pub fn copy_image_data(&mut self, blocks: &[BlockRef], out: &OutFile) -> bool {
         if !blocks.is_empty() {
             self.vprint(0, format!("  Copying {} image data blocks\n", blocks.len()));
