@@ -3,14 +3,14 @@
 
 use super::exif::ifd::process_exif;
 use super::maker_notes::get_value_blocks;
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_order, toggle_byte_order};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{get_tag_table, Table};
-use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_named, warn_undef_var};
-use crate::perl::{PStr, Sv};
+use crate::engine::table::Table;
+use crate::value::{LookUp, Str, Value};
+use crate::value::num::{self, numify_named, warn_undef_var};
 use crate::write::exif::rebuild_maker_notes;
-use crate::{pdata, rx};
 
 /// Size of the header of Leica maker notes ("LEICA\0" and two bytes).
 const LEICA_HEADER: i64 = 8;
@@ -18,53 +18,47 @@ const LEICA_HEADER: i64 = 8;
 // ---- conversions -----------------------------------------------------------------------
 
 /// Inverse conversion for Leica M9 lens codes. The result is undef if the value isn't valid.
-///
-/// @perl Image::ExifTool::Panasonic::LensTypeConvInv
-fn lens_type_conv_inv(val: &Sv) -> Sv {
+pub fn lens_type_conv_inv(val: &Value) -> Value {
     if val.is_undef() {
         warn_undef_var("$val", "pattern match (m//)");
         warn_undef_var("$val", "pattern match (m//)");
     }
-    let text = val.to_pstr();
-    let two = Sv::from(2);
+    let text = val.to_str();
+    let two = Value::from(2);
     if let Some(m) = rx!(r"^(\d+) (\d+)$").captures(&text) {
-        let bits = num::bitop(b'&', &m.pstr(2).into(), &3.into());
-        return num::add(&num::shl(&m.pstr(1).into(), &two), &bits);
+        let bits = num::bitop(b'&', &m.str(2).into(), &3.into());
+        return num::add(&num::shl(&m.str(1).into(), &two), &bits);
     }
     if !rx!(r"^\d+$").is_match(&text) {
-        return Sv::Undef;
+        return Value::Undef;
     }
-    match pdata!("Panasonic.pm/frameSelectorBits").lookup(&text) {
-        Some(bits) => num::bitop(b'|', &num::shl(&text.into(), &two), &bits.to_int().into()),
-        None => Sv::Undef,
+    match tables::panasonic::FRAME_SELECTOR_BITS.look_up(&text) {
+        Some(bits) => num::bitop(b'|', &num::shl(&text.into(), &two), &bits.into()),
+        None => Value::Undef,
     }
 }
 
 /// Convert Leica Kelvin white balance, or do the inverse conversion. The result is undef if
 /// the value isn't valid.
-///
-/// @perl Image::ExifTool::Panasonic::WhiteBalanceConv
-fn white_balance_conv(val: &Sv, inverse: bool) -> Sv {
+pub fn white_balance_conv(val: &Value, inverse: bool) -> Value {
     const KELVIN: i64 = 0x8000;
     if inverse {
         if val.is_undef() {
             warn_undef_var("$val", "pattern match (m//)");
         }
-        let digits = rx!(r"(\d+)").captures(&val.to_pstr()).map(|m| Sv::from(m.pstr(1)));
-        return digits.map_or(Sv::Undef, |n| num::add(&n, &KELVIN.into()));
+        let digits = rx!(r"(\d+)").captures(&val.to_str()).map(|m| Value::from(m.str(1)));
+        return digits.map_or(Value::Undef, |n| num::add(&n, &KELVIN.into()));
     }
     if numify_named(val, "$val", "numeric gt (>)").to_num() > KELVIN as f64 {
         return format!("{} Kelvin", num::sub(val, &KELVIN.into()).to_text()).into();
     }
-    Sv::Undef
+    Value::Undef
 }
 
 // ---- directories ----------------------------------------------------------------------------
 
 /// Process Leica makernotes in LEIC atom of MP4 videos (Leica T and X Vario).
-///
-/// @perl Image::ExifTool::Panasonic::ProcessLeicaLEIC
-fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
@@ -101,9 +95,7 @@ fn process_leica_leic(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
 ///
 /// For writing, `new_pos` is the new position of the trailer in the file, and the new data
 /// is returned. (In this case, the byte order may be different afterwards.)
-///
-/// @perl Image::ExifTool::Panasonic::ProcessLeicaTrailer
-pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<PStr> {
+pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<Str> {
     let trailer = et.w.leica_trailer.clone()?;
     let raf = et.raf.clone()?;
     // (we know the actual position the second time)
@@ -131,7 +123,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
     };
     // look for Leica MakerNote header (should be at start of
     // trailer, but allow up to 256 bytes of garbage just in case)
-    let start = rx!(r"^(.{0,256})LEICA\0...."; "s").captures(&data).map(|c| c.pstr(1).len() as i64);
+    let start = rx!(r"^(.{0,256})LEICA\0...."; "s").captures(&data).map(|c| c.str(1).len() as i64);
     let Some(start) = start.filter(|n| *n == 0 || trail_pos.is_some()) else {
         let what = if trail_pos.is_some() { "trailer" } else { "offset" };
         et.warn_minor(format!("Invalid Leica MakerNote {what}"), 1);
@@ -174,7 +166,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
         ..DirInfo::default()
     }
     .with("Name", tag.name());
-    let table = get_tag_table(tag.sub_dir()?.tag_table.as_ref()?)?;
+    let table = tag.sub_dir()?.table()?;
     if let Some(new_pos) = new_pos.filter(|n| *n != 0) {
         // are we writing?
         if et.str("Model") != "S2" {
@@ -231,7 +223,7 @@ pub fn process_leica_trailer(et: &mut ExifTool, new_pos: Option<i64>) -> Option<
 
 /// Shift for the base of the offsets in a Leica trailer at `pos`, determined from its
 /// values, which start at `start`.
-fn leica_base(et: &mut ExifTool, data: &PStr, pos: i64, dir_start: i64, start: i64) -> i64 {
+fn leica_base(et: &mut ExifTool, data: &Str, pos: i64, dir_start: i64, start: i64) -> i64 {
     if start >= data.len() as i64 {
         return 0;
     }
@@ -258,20 +250,14 @@ fn leica_base(et: &mut ExifTool, data: &PStr, pos: i64, dir_start: i64, start: i
     if diff == expected && option.is_none() {
         return 0;
     }
-    let fix = Sv::from(expected - diff);
+    let fix = Value::from(expected - diff);
     let Some(option) = option else {
         et.warn_minor(format!("Possibly incorrect maker notes offsets (fixed by {})", fix.to_text()), 1);
         return fix.to_int();
     };
-    let fix = if option.to_pstr().is_empty() { fix } else { option };
+    let fix = if option.to_str().is_empty() { fix } else { option };
     et.warn_minor(format!("Adjusted MakerNotes base by {}", fix.to_text()), 1);
     numify_named(&fix, "", "subtraction (-)").to_int()
-}
-
-crate::subs! { "Image::ExifTool::Panasonic" =>
-    Val LensTypeConvInv = |_, a| lens_type_conv_inv(&a[0]);
-    Val WhiteBalanceConv = |_, a| white_balance_conv(&a[0], a.get(1).is_some_and(Sv::truthy));
-    Process ProcessLeicaLEIC = process_leica_leic;
 }
 
 #[cfg(test)]
