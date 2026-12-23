@@ -2,22 +2,21 @@
 //! Boxes and samples with the positions and sensor data of different cameras. Most of them are
 //! a list of records with a fixed size.
 
+use super::{convert_lat_lon, ee_warn, join, set_gps_date_time, signed, stream_table, times, KNOTS_TO_KPH, MPH_TO_KPH};
 use super::text::{process_text, process_text_dir};
-use super::{
-    convert_lat_lon, ee_warn, join, set_gps_date_time, signed, stream_table, times, KNOTS_TO_KPH, MPH_TO_KPH,
-};
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{
     get16s, get16u, get32s, get32u, get64s, get64u, get8s, get8u, get_double, le16, le32, read_value, set_order, Order,
 };
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{require, table as tag_table, Table};
-use crate::engine::ExifTool;
+use crate::engine::table::{table as tag_table, Table};
 use crate::formats::import::read_json;
 use crate::formats::xmp::decode_base64;
-use crate::perl::{Hv, Sv};
-use crate::{psprintf, rx};
+use crate::value::{Hv, Value};
 
 /// Length of the directory to process: only the first record without the ExtractEmbedded
 /// option.
@@ -31,8 +30,6 @@ fn limit_records(et: &mut ExifTool, dir: &DirInfo, rec_len: i64) -> i64 {
 }
 
 /// Process QuickTime '3gf' timed metadata (Pittasoft Blackvue dashcam).
-///
-/// @perl Image::ExifTool::QuickTime::Process_3gf
 pub fn process_3gf(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     const REC_LEN: i64 = 10;
     let data = dir.data();
@@ -45,19 +42,17 @@ pub fn process_3gf(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         if time == 0xffffffff {
             break;
         }
-        let acc = [4, 6, 8].map(|i| Sv::Num(get16s(&data, pos + i) as f64 / 10.0));
+        let acc = [4, 6, 8].map(|i| Value::Num(get16s(&data, pos + i) as f64 / 10.0));
         et.handle_tag(table, "TimeCode", time as f64 / 1000.0);
         et.handle_tag(table, "Accelerometer", join(&acc));
         pos += REC_LEN;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Process DuDuBell M1 dashcam / VSYS M6L 'gps0' atom.
 /// (Lamax S9 dual dashcam also uses 'gps0' atom, but encrypted text format)
-///
-/// @perl Image::ExifTool::QuickTime::Process_gps0
 pub fn process_gps0(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("gps0", None, dir.dir_len);
@@ -76,7 +71,7 @@ pub fn process_gps0(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             process_text(et, &rec, table, false);
             pos += 2 * REC_LEN; // (skips every other record)
         }
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
         return 1;
     }
     const REC_LEN: i64 = 32;
@@ -93,7 +88,7 @@ pub fn process_gps0(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             continue;
         }
         let d = |i: i64| get8u(&data, start + 22 + i); // date/time
-        let date = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", d(0) + 2000, d(1), d(2), d(3), d(4), d(5));
+        let date = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", d(0) + 2000, d(1), d(2), d(3), d(4), d(5));
         et.handle_tag(table, "GPSDateTime", date);
         et.handle_tag(table, "GPSLatitude", convert_lat_lon(lat));
         et.handle_tag(table, "GPSLongitude", convert_lat_lon(lon));
@@ -103,14 +98,12 @@ pub fn process_gps0(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         // yet to be decoded:
         // 0x1d - int8u[3] seen: "1 1 0"
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     set_order(Order::Big);
     1
 }
 
 /// Process DuDuBell M1 dashcam / VSYS M6L 'gsen' atom.
-///
-/// @perl Image::ExifTool::QuickTime::Process_gsen
 pub fn process_gsen(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     const REC_LEN: i64 = 3;
     let data = dir.data();
@@ -119,24 +112,22 @@ pub fn process_gsen(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut pos = 0;
     while pos + REC_LEN <= end {
         et.next_doc();
-        let acc = [0, 1, 2].map(|i| Sv::Num(get8s(&data, pos + i) as f64 / 16.0));
+        let acc = [0, 1, 2].map(|i| Value::Num(get8s(&data, pos + i) as f64 / 16.0));
         et.handle_tag(table, "Accelerometer", join(&acc));
         // (there are no associated timestamps, but these are sampled at 5 Hz in my test video)
         pos += REC_LEN;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Process 'gdat' atom Base64-encoded JSON-format timed GPS used by Nextbase software.
-///
-/// @perl Image::ExifTool::QuickTime::Process_gdat
 pub fn process_gdat(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if !et.options.extract_embedded.truthy() {
         et.warn_minor("Use the ExtractEmbedded option to extract timed GPSData", 3);
         return 0;
     }
-    require("Image::ExifTool::XMP");
+    require("XMP");
     let mut database = Hv::new();
     // (there is no record if the text isn't valid)
     let _ = read_json(&Raf::from_data(decode_base64(&dir.data())), &mut database, None, None);
@@ -156,7 +147,7 @@ pub fn process_gdat(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
                 b'T' => b' ',
                 _ => *b,
             };
-            et.handle_tag(table, "GPSDateTime", date.to_pstr().iter().map(replace).collect::<Vec<u8>>());
+            et.handle_tag(table, "GPSDateTime", date.to_str().iter().map(replace).collect::<Vec<u8>>());
         }
         let names = [("lat", "GPSLatitude"), ("lon", "GPSLongitude"), ("speed", "GPSSpeed"), ("bearing", "GPSTrack")];
         for (key, name) in names {
@@ -164,17 +155,15 @@ pub fn process_gdat(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             et.handle_tag(table, name, if key == "speed" { times(val, MPH_TO_KPH).into() } else { val });
         }
         let acc = ["xAcc", "yAcc", "zAcc"].map(|key| fix.get(key));
-        if acc.iter().all(Sv::is_defined) {
+        if acc.iter().all(Value::is_defined) {
             et.handle_tag(table, "Accelerometer", join(&acc));
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Extract GPS from Nextbase 'nbmt' atom.
-///
-/// @perl Image::ExifTool::QuickTime::Process_nbmt
 pub fn process_nbmt(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if !et.options.extract_embedded.truthy() {
         et.warn_minor("Use the ExtractEmbedded option to extract timed GPSData", 3);
@@ -184,13 +173,13 @@ pub fn process_nbmt(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.delete("UnknownTextCount");
         et.delete("NoMoreTextDecoding");
     };
-    et.doc_num = Sv::Int(et.doc_count + 1);
+    et.doc_num = Value::Int(et.doc_count + 1);
     forget(et);
     et.set_group1 = Some("Nextbase".into());
     process_text_dir(et, dir, table, true);
     et.set_group1 = None;
     forget(et);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -205,8 +194,6 @@ pub fn process_nbmt(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 /// 0050: 30 35 38 30 30 30 2b 30 30 36 2b 30 30 39 2b 30 [058000+006+009+0]
 /// 0060: 30 34 2b 30 30 32 2b 30 30 39 2b 30 30 35 2b 30 [04+002+009+005+0]
 /// ```
-///
-/// @perl Image::ExifTool::QuickTime::ProcessKenwood
 pub fn process_kenwood(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     for record in rx!(r"\xfe\xfe([^\xfe]+)").captures_iter(&data) {
@@ -218,7 +205,7 @@ pub fn process_kenwood(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
             break;
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -232,18 +219,18 @@ fn kenwood_record(et: &mut ExifTool, data: &[u8], table: Table) -> bool {
     // ignore second date (what is this for?)
     let Some(m) = date.captures_at(data, m.end()) else { return false };
     let Some(m) = rx!(r"\G([NS])(\d+)([EW])(\d+)").captures_at(data, m.end()) else { return false };
-    let degrees = |i: usize| convert_lat_lon(Sv::from(m.pstr(i)).to_num() / 1e4);
+    let degrees = |i: usize| convert_lat_lon(Value::from(m.str(i)).to_num() / 1e4);
     et.next_doc();
     et.handle_tag(table, "GPSDateTime", time);
     et.handle_tag(table, "GPSLatitude", signed(degrees(2), &m[1] == b"S"));
     et.handle_tag(table, "GPSLongitude", signed(degrees(4), &m[3] == b"W"));
     let Some(m) = rx!(r"\G([-+]\d{4})(\d+)").captures_at(data, m.end()) else { return false };
-    et.handle_tag(table, "GPSAltitude", Sv::from(m.pstr(1)).numify()); // (NC, educated guess)
-    et.handle_tag(table, "GPSSpeed", m.pstr(2)); // (km/h)
+    et.handle_tag(table, "GPSAltitude", Value::from(m.str(1)).numify()); // (NC, educated guess)
+    et.handle_tag(table, "GPSSpeed", m.str(2)); // (km/h)
     let mut acc = Vec::new();
     let mut pos = m.end();
     while let Some(m) = rx!(r"\G([-+]\d+)([-+]\d+)([-+]\d+)").captures_at(data, pos) {
-        acc.extend((1..=3).map(|i| Sv::Num(Sv::from(m.pstr(i)).to_num() / 1000.0)));
+        acc.extend((1..=3).map(|i| Value::Num(Value::from(m.str(i)).to_num() / 1000.0)));
         pos = m.end();
     }
     if !acc.is_empty() {
@@ -253,8 +240,6 @@ fn kenwood_record(et: &mut ExifTool, data: &[u8], table: Table) -> bool {
 }
 
 /// Process CAMM metadata.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessCAMM
 pub fn process_camm(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
@@ -293,8 +278,6 @@ pub fn process_camm(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 
 ///
 /// Note: This format is used by the Garmin DriveAssist 51, but the DriveAssist 50
 /// uses a completely different format.  :(
-///
-/// @perl Image::ExifTool::QuickTime::ProcessGarminGPS
 pub fn process_garmin_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     const REC_LEN: usize = 20;
     /// time is relative to Jan 1, 1904
@@ -322,15 +305,13 @@ pub fn process_garmin_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) ->
         }
         pos += REC_LEN;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     et.set_group1 = None;
     1
 }
 
 /// Process 360Fly 'uuid' atom containing sensor data.
 /// (ref <https://github.com/JamesHeinrich/getID3/blob/master/getid3/module.audio-video.quicktime.php>)
-///
-/// @perl Image::ExifTool::QuickTime::Process360Fly
 pub fn process_360fly(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     const REC_LEN: i64 = 32;
     /// Type of GPS records
@@ -345,14 +326,14 @@ pub fn process_360fly(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
             et.next_doc();
             last_time = Some(time);
         }
-        et.handle_tag_with(table, kind, Sv::Undef, Parms::at(&data, pos, REC_LEN));
+        et.handle_tag_with(table, kind, Value::Undef, Parms::at(&data, pos, REC_LEN));
         // synthesize GPSDateTime from the timestamp for GPS records
         if kind == GPS {
-            set_gps_date_time(et, stream_table(), &Sv::Num(time as u64 as f64 / 1e6), false);
+            set_gps_date_time(et, stream_table(), &Value::Num(time as u64 as f64 / 1e6), false);
         }
         pos += REC_LEN;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -370,8 +351,6 @@ pub fn process_360fly(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
 /// 0080: 29 26 27 0c 4b 00 49 00 00 00 00 00 00 00 00 00 [)&'.K.I.........]
 /// 0090: 00 00 00 00 00 00 00 00 00 52 00 00 00 00 00 00 [.........R......]
 /// ```
-///
-/// @perl Image::ExifTool::QuickTime::ProcessFMAS
 pub fn process_fmas(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if data.len() < 160 || !rx!(r"^FMAS\0\0\0\0.{72}SAMM.{36}A"; "s").is_match(&data) {
@@ -386,7 +365,7 @@ pub fn process_fmas(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     };
     let lon = degrees(0x7b, 0x7c, 0x7e); // (why zero byte at 0x7d?)
     let lat = degrees(0x80, 0x81, 0x82);
-    let date = psprintf!(
+    let date = strf!(
         "%.4d:%.2d:%.2d %.2d:%.2d:%.2d",
         le16(&data, 0x60),
         byte(0x62),
@@ -450,8 +429,6 @@ pub fn process_fmas(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 /// 00e0: 64 00 00 00 00 00 00 00 8a 00 00 00 00 00 00 00 [d...............]
 /// 00f0: 0a 00 00 00 00 00 00 00 4d 00 00 00 00 00 00 00 [........M.......]
 /// ```
-///
-/// @perl Image::ExifTool::QuickTime::ProcessWolfbox
 pub fn process_wolfbox(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if data.len() < 0xf8 {
@@ -461,7 +438,7 @@ pub fn process_wolfbox(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
     set_order(Order::Little);
     let t = |pos: usize| le32(&data, pos);
     let time =
-        psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", t(0x70), t(0x6c), t(0x68), t(0xa0), t(0xa4), t(0xa8));
+        strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", t(0x70), t(0x6c), t(0x68), t(0xa0), t(0xa4), t(0xa8));
     let [speed, track, lat, lon, altitude] = [0x48, 0x58, 0xb0, 0xc0, 0xe8].map(|pos: usize| {
         let scale = get64s(&data, pos + 8);
         get64s(&data, pos) as f64 / if scale == 0 { 1.0 } else { scale as f64 }

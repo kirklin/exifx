@@ -11,27 +11,21 @@
 //! 2. <https://developer.garmin.com/fit/protocol/>
 //! 3. <https://github.com/garmin/fit-sdk-tools/blob/main/Profile.xlsx>
 
+use crate::cat;
+use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, get16u, get8u, le32, read_value, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, define_table, get_tag_table, make_tag_name, table, Table};
-use crate::engine::tag::{Conv, SubDir, TagInfo, TagRef};
+use crate::engine::table::{add_tag_to_table, define_table, make_tag_name, table, Table};
+use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::groups;
-use crate::perl::tr::keep;
-use crate::perl::{num, PStr, Sv};
-use crate::pdata;
+use crate::tables::def::{Conv, SubDir, TableDef};
+use crate::value::{num, LookUp, Str, Value};
+use crate::value::tr::keep;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
-crate::subs! { "Image::ExifTool::Garmin" =>
-    Process ProcessFIT = |et, dir, _| process_fit(et, dir);
-}
-
-// @perl Image::ExifTool::Garmin::CRC (not needed)
-
-/// Perl's names of operations, for warnings.
+/// Names of operations, for warnings.
 const NOT_EQUAL: &str = "numeric ne (!=)";
 const BITWISE_AND: &str = "bitwise and (&)";
 const HASH_ELEMENT: &str = "hash element";
@@ -42,26 +36,59 @@ const CONCAT: &str = "concatenation (.) or string";
 const TIME_STAMP: i64 = 253;
 
 /// Type of the data of a field.
+#[derive(Clone, Copy)]
 struct BaseType {
     format: &'static str,
     /// Name in the FIT specification
     name: &'static str,
-    invalid: Sv,
+    invalid: Invalid,
 }
 
+/// The value for invalid data.
+#[derive(Clone, Copy)]
+enum Invalid {
+    Empty,
+    Int(u64),
+    NotANumber,
+}
+
+/// The types by their number.
+static BASE_TYPES: [(i64, BaseType); 17] = {
+    const fn ty(format: &'static str, name: &'static str, invalid: Invalid) -> BaseType {
+        BaseType { format, name, invalid }
+    }
+    [
+        (0x00, ty("int8u", "enum", Invalid::Int(0xff))),
+        (0x01, ty("int8s", "sint8", Invalid::Int(0x7f))),
+        (0x02, ty("int8u", "uint8", Invalid::Int(0xff))),
+        (0x07, ty("string", "string", Invalid::Empty)),
+        (0x0a, ty("int8u", "uint8z", Invalid::Int(0))),
+        (0x0d, ty("undef", "byte", Invalid::Int(0xff))),
+        (0x83, ty("int16s", "sing16", Invalid::Int(0x7fff))),
+        (0x84, ty("int16u", "uint16", Invalid::Int(0xffff))),
+        (0x85, ty("int32s", "sint32", Invalid::Int(0x7fff_ffff))),
+        (0x86, ty("int32u", "unit32", Invalid::Int(0xffff_ffff))),
+        (0x88, ty("float", "float32", Invalid::NotANumber)),
+        (0x89, ty("double", "float64", Invalid::NotANumber)),
+        (0x8b, ty("int16u", "uint16z", Invalid::Int(0))),
+        (0x8c, ty("int32u", "uint32z", Invalid::Int(0))),
+        (0x8e, ty("int64s", "sint64", Invalid::Int(0x7fff_ffff_ffff_ffff))),
+        (0x8f, ty("int64u", "uint64", Invalid::Int(0xffff_ffff_ffff_ffff))),
+        (0x90, ty("int64u", "uint64z", Invalid::Int(0))),
+    ]
+};
+
 impl BaseType {
-    fn get(id: &PStr) -> Option<BaseType> {
-        let info = pdata!("Garmin.pm/baseType").lookup(id)?;
-        Some(BaseType { format: info.at(0)?.text(), name: info.at(1)?.text(), invalid: info.at(2)?.to_sv() })
+    fn get(id: &Str) -> Option<BaseType> {
+        BASE_TYPES.look_up(id)
     }
 
     /// Is this the value for invalid data?
-    fn is_invalid(&self, val: &Sv) -> bool {
-        // (the string representation of NaN depends on the system, so use a numerical test)
-        if self.invalid.str_eq("NaN") {
-            num::use_as_number(val, "$val", NOT_EQUAL).is_nan()
-        } else {
-            val.str_eq(self.invalid.to_pstr())
+    fn is_invalid(&self, val: &Value) -> bool {
+        match self.invalid {
+            Invalid::Empty => val.str_eq(""),
+            Invalid::Int(n) => val.str_eq(n.to_string()),
+            Invalid::NotANumber => num::use_as_number(val, "$val", NOT_EQUAL).is_nan(),
         }
     }
 
@@ -84,7 +111,7 @@ struct Field {
 #[derive(Clone)]
 enum TimeStamp {
     /// From the header of a message
-    Header(Sv),
+    Header(Value),
     /// From a field at this position in the data
     Field { num: i64, size: i64, kind: i64, pos: i64 },
 }
@@ -94,7 +121,7 @@ enum TimeStamp {
 struct Message {
     order: Option<Order>,
     number: Option<i64>,
-    name: PStr,
+    name: Str,
     size: i64,
     time: Option<TimeStamp>,
     /// The fields, only if we care about them
@@ -102,7 +129,7 @@ struct Message {
 }
 
 /// Values of a message by field number.
-type Values = FxHashMap<i64, Sv>;
+type Values = FxHashMap<i64, Value>;
 
 /// What we know about the developer fields of an application.
 #[derive(Default)]
@@ -110,7 +137,7 @@ struct Developer {
     /// DeveloperDataID message
     id: Option<Values>,
     /// FieldDescription messages by the number of the field
-    fields: FxHashMap<PStr, Values>,
+    fields: FxHashMap<Str, Values>,
 }
 
 /// State while a file is read.
@@ -125,13 +152,11 @@ struct Reader {
     /// Types of the data messages that we have seen
     done: FxHashSet<Option<i64>>,
     /// Current time stamp
-    time: Sv,
-    developers: FxHashMap<PStr, Developer>,
+    time: Value,
+    developers: FxHashMap<Str, Developer>,
 }
 
 /// Read Garmin FIT file. Returns 0 if this isn't one.
-///
-/// @perl Image::ExifTool::Garmin::ProcessFIT
 pub fn process_fit(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid Garmin FIT file
@@ -159,7 +184,7 @@ pub fn process_fit(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         unknown: et.unknown() != 0 || et.verbose() != 0,
         messages: FxHashMap::default(),
         done: FxHashSet::default(),
-        time: Sv::Int(0),
+        time: Value::Int(0),
         developers: FxHashMap::default(),
     };
     loop {
@@ -172,7 +197,7 @@ pub fn process_fit(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             }
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -204,7 +229,7 @@ impl Reader {
     }
 
     /// New time stamp for an offset from a compressed header.
-    fn next_time(&self, offset: i64) -> Option<Sv> {
+    fn next_time(&self, offset: i64) -> Option<Value> {
         if offset == 0 {
             return None;
         }
@@ -219,7 +244,7 @@ impl Reader {
         let time = num::to_uv(&self.time);
         let next = (time & 0xffffffe0) as i64 + offset;
         let low_bits = (time & 0x1f) as i64;
-        Some(Sv::Int(if offset < low_bits { next + 0x20 } else { next }))
+        Some(Value::Int(if offset < low_bits { next + 0x20 } else { next }))
     }
 
     /// Process the definition message.
@@ -247,7 +272,7 @@ impl Reader {
         // loop through the message field definitions
         for def in data.as_chunks::<3>().0 {
             let (num, size, kind) = (def[0].into(), def[1].into(), def[2].into());
-            if BaseType::get(&Sv::Int(kind).to_pstr()).is_some() {
+            if BaseType::get(&Value::Int(kind).to_str()).is_some() {
                 // remember offset of timestamp if this message has one
                 // (IsTimeStamp flag is set for timestamps to consider for
                 // incrementing the document number, eg. new GPS fix)
@@ -283,14 +308,14 @@ impl Reader {
     }
 
     /// The tag for a type of message, and its name.
-    fn message_tag(&self, number: i64) -> (TagRef, PStr) {
+    fn message_tag(&self, number: i64) -> (TagRef, Str) {
         let (tag, name) = match self.main.info(number) {
             Some(tag) => {
                 let name = tag.name();
                 (tag, name)
             }
             None => {
-                let name = PStr::from(format!("Unknown{number}"));
+                let name = Str::from(format!("Unknown{number}"));
                 let info = TagInfo::new(name.clone());
                 info.set("Unknown", 1);
                 (add_tag_to_table(self.main, number, info, false), name)
@@ -298,12 +323,14 @@ impl Reader {
         };
         if !tag.is_sub_dir() {
             // construct table for this subdirectory
-            let table_name = format!("Image::ExifTool::Garmin::{}", name.to_text());
-            let table = define_table(&table_name);
-            table.set("GROUPS", groups!(0 => "Garmin", 1 => name.clone(), 2 => "Unknown").to_sv());
+            let table_name: &'static str = format!("Garmin::{name}").leak();
+            let table = define_table(TableDef {
+                groups: ["Garmin", &table_name["Garmin::".len()..], "Unknown"],
+                ..TableDef::new(table_name)
+            });
             table.set_var("ID_FMT", "dec");
             table.set_var("NO_LOOKUP", 1);
-            tag.set_sub_dir(Some(SubDir::table(table_name)));
+            tag.set_sub_dir(Some(SubDir::of(table.def())));
         }
         (tag, name)
     }
@@ -357,7 +384,7 @@ impl Reader {
         let compressed = if flags & 0x80 != 0 { "compressed header, " } else { "" };
         let text = if message.number.is_some() { size.to_string() } else { String::new() };
         let text = format!("(local {local}) {compressed}{text}");
-        et.verbose_dir_num(tag.map(|t| t.name()).unwrap_or_default(), Sv::Undef, &text.into());
+        et.verbose_dir_num(tag.map(|t| t.name()).unwrap_or_default(), Value::Undef, &text.into());
         if et.verbose() != 0 {
             undefined("$name", &[CONCAT]);
         }
@@ -381,14 +408,14 @@ impl Reader {
         &mut self,
         et: &mut ExifTool,
         message: &Message,
-        data: &PStr,
+        data: &Str,
         data_pos: i64,
         sub_table: Option<Table>,
     ) {
         let (val, parms) = match message.time.clone() {
             Some(TimeStamp::Header(time)) => (time, None),
             Some(TimeStamp::Field { num: TIME_STAMP, size, kind, pos }) => {
-                let Some(base) = BaseType::get(&Sv::Int(kind).to_pstr()) else { return };
+                let Some(base) = BaseType::get(&Value::Int(kind).to_str()) else { return };
                 let val = read_value(data, pos, base.format, Some(1), Some(size));
                 let format = Some(base.describe().into());
                 let parms = Parms { data_pos: Some(data_pos), format, ..Parms::at(data, pos, size) };
@@ -421,7 +448,7 @@ impl Reader {
         et: &mut ExifTool,
         message: &Message,
         fields: &[Field],
-        data: &PStr,
+        data: &Str,
         data_pos: i64,
         sub_table: Table,
     ) -> Values {
@@ -466,7 +493,7 @@ impl Reader {
                 } else {
                     values.insert(field.num, val.clone());
                 }
-                let val = if base.format == "undef" { Sv::new_ref(val) } else { val };
+                let val = if base.format == "undef" { Value::new_ref(val) } else { val };
                 let parms = Parms {
                     data_pos: Some(data_pos),
                     index: Some(index),
@@ -503,14 +530,14 @@ impl Reader {
     /// Message XX data:
     ///     uint16 uint32 unit8(speed) uint16(elev) "A380\0"(model)
     /// ```
-    fn developer_field(&self, field: &Field) -> Option<(PStr, PStr)> {
-        let developer = self.developers.get(&PStr::from(field.kind.to_string()))?;
-        let description = developer.fields.get(&PStr::from(field.num.to_string()))?;
-        let value = |n| description.get(&n).filter(|v: &&Sv| v.is_defined()).map(Sv::to_pstr);
+    fn developer_field(&self, field: &Field) -> Option<(Str, Str)> {
+        let developer = self.developers.get(&Str::from(field.kind.to_string()))?;
+        let description = developer.fields.get(&Str::from(field.num.to_string()))?;
+        let value = |n| description.get(&n).filter(|v: &&Value| v.is_defined()).map(Value::to_str);
         let (kind, name) = (value(2)?, value(3)?);
-        let app = developer.id.as_ref()?.get(&1).filter(|v| v.is_defined())?.to_pstr();
+        let app = developer.id.as_ref()?.get(&1).filter(|v| v.is_defined())?.to_str();
         let app: String = app.iter().map(|b| format!("{b:02x}")).collect();
-        let id: PStr = [app.as_bytes(), b"_", &value(1).unwrap_or_default()[..]].concat().into();
+        let id: Str = [app.as_bytes(), b"_", &value(1).unwrap_or_default()[..]].concat().into();
         let table = table("Garmin::Dev");
         if !table.contains(&id) {
             let mut name = make_tag_name(&camel_case(&name));
@@ -520,9 +547,9 @@ impl Reader {
                 name = [&name[..], format!("-{}", field.kind).as_bytes()].concat().into();
             }
             let info = TagInfo::new(name);
-            if let Some(units) = value(8).filter(PStr::truthy) {
-                let units = keep(&units, b"-_a-zA-Z0-9/+*");
-                info.set_print_conv(Some(Conv::expr([b"\"$val ", &units[..], b"\""].concat())));
+            if let Some(units) = value(8).filter(Str::truthy) {
+                info.set("Units", keep(&units, b"-_a-zA-Z0-9/+*"));
+                info.set_print_conv(Some(Conv::Func(|v, cx| cat![v, " ", cx.attribute("Units")])));
             }
             add_tag_to_table(table, &id, info, false);
         }
@@ -531,7 +558,7 @@ impl Reader {
 
     /// Save messages required to decode developer fields.
     fn save_developer_fields(&mut self, number: Option<i64>, values: Values) {
-        let index = |n| values.get(&n).filter(|v| v.is_defined()).map(Sv::to_pstr);
+        let index = |n| values.get(&n).filter(|v| v.is_defined()).map(Value::to_str);
         match number {
             // DeveloperDataID
             Some(207) => {
@@ -552,7 +579,7 @@ impl Reader {
 
 /// The table for the fields of a type of message.
 fn sub_table(tag: &TagRef) -> Option<Table> {
-    get_tag_table(tag.sub_dir()?.tag_table.as_ref()?)
+    tag.sub_dir()?.table()
 }
 
 /// The table for a standard field: the table of the message or the one for common fields. An
@@ -591,7 +618,7 @@ fn camel_case(name: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     // (the expected values are from ExifTool)
 
@@ -604,9 +631,9 @@ mod tests {
 
     #[test]
     fn invalid_values() {
-        let invalid = |kind: i64, val: Sv| BaseType::get(&kind.to_string().into()).unwrap().is_invalid(&val);
+        let invalid = |kind: i64, val: Value| BaseType::get(&kind.to_string().into()).unwrap().is_invalid(&val);
         assert!(invalid(0, 255.into()) && !invalid(0, "255 255".into()));
-        assert!(invalid(0x8f, Sv::Uint(u64::MAX)) && !invalid(0x90, Sv::Uint(u64::MAX)));
+        assert!(invalid(0x8f, Value::Uint(u64::MAX)) && !invalid(0x90, Value::Uint(u64::MAX)));
         assert!(invalid(0x8e, i64::MAX.into()) && invalid(7, "".into()) && invalid(0x90, 0.into()));
         let (_, warnings) = collect_warnings(|| {
             assert!(invalid(0x88, f64::NAN.into()) && invalid(0x89, "NaN 1.2".into()));

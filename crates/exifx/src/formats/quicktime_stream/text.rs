@@ -3,45 +3,44 @@
 //! instead of them.
 
 use super::{divided, found_something, join, signed, times, KNOTS_TO_KPH, MPS_TO_KPH};
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{le16, read_value, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
-use crate::perl::num::numify_warn;
-use crate::perl::{num, Captures, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::regex::Captures;
+use crate::value::{Str, Value};
+use crate::value::num::{self, numify_warn};
 use std::collections::BTreeMap;
 
 /// Tags found in a text, which are stored in alphabetical order.
-type Tags = BTreeMap<&'static str, Sv>;
+type Tags = BTreeMap<&'static str, Value>;
 
 /// Numeric value of a group (0 if it is empty).
 fn number(m: &Captures<'_>, i: usize) -> f64 {
-    Sv::from(m.get(i)).to_num()
+    Value::from(m.get(i)).to_num()
 }
 
 /// `$deg + $min / $unit` for two groups. (Perl calculates with integers if the numbers are whole.)
-fn degrees(m: &Captures<'_>, deg: usize, min: usize, unit: i64) -> Sv {
-    num::add(&m.pstr(deg).into(), &divided(&m.pstr(min).into(), unit))
+fn degrees(m: &Captures<'_>, deg: usize, min: usize, unit: i64) -> Value {
+    num::add(&m.str(deg).into(), &divided(&m.str(min).into(), unit))
 }
 
 /// Coordinate from the groups with the degrees, the minutes and the direction.
-fn coordinate(m: &Captures<'_>, deg: usize, min: usize, positive: u8) -> Sv {
+fn coordinate(m: &Captures<'_>, deg: usize, min: usize, positive: u8) -> Value {
     signed(degrees(m, deg, min, 60), m[min + 1] != [positive])
 }
 
 /// `$year + ($year >= 70 ? 1900 : 2000)`
-fn full_year(m: &Captures<'_>, i: usize) -> Sv {
+fn full_year(m: &Captures<'_>, i: usize) -> Value {
     let century = if number(m, i) >= 70.0 { 1900 } else { 2000 };
-    num::add(&m.pstr(i).into(), &Sv::Int(century))
+    num::add(&m.str(i).into(), &Value::Int(century))
 }
 
 /// Handle tags that we found in the subtitle 'text'. The list is empty then.
-///
-/// @perl Image::ExifTool::QuickTime::HandleTextTags
 fn handle_text_tags(et: &mut ExifTool, table: Table, tags: &mut Tags) {
     tags.remove("done");
-    if tags.get("GPSDateTime").is_some_and(Sv::truthy) {
+    if tags.get("GPSDateTime").is_some_and(Value::truthy) {
         tags.remove("GPSTimeStamp");
     }
     for (name, val) in std::mem::take(tags) {
@@ -51,8 +50,6 @@ fn handle_text_tags(et: &mut ExifTool, table: Table, tags: &mut Tags) {
 }
 
 /// Handle new time in NMEA stream and store queued tags if necessary.
-///
-/// @perl Image::ExifTool::QuickTime::HandleNewTime
 fn handle_new_time(et: &mut ExifTool, time: &str, table: Table, tags: &mut Tags) {
     let last = et.get("LastTime");
     if last.truthy() {
@@ -72,6 +69,11 @@ fn handle_new_time(et: &mut ExifTool, time: &str, table: Table, tags: &mut Tags)
     et.set("LastDoc", et.doc_num.clone());
 }
 
+/// Process a directory with subtitle text.
+pub fn process_subtitles(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    process_text_dir(et, dir, table, false)
+}
+
 /// Process a directory with subtitle text. `handled` is set if text was already stored.
 pub fn process_text_dir(et: &mut ExifTool, dir: &mut DirInfo, table: Table, handled: bool) -> i64 {
     if !et.flag("NoMoreTextDecoding") {
@@ -83,25 +85,23 @@ pub fn process_text_dir(et: &mut ExifTool, dir: &mut DirInfo, table: Table, hand
 }
 
 /// Process subtitle 'text'. `handled` is set if text was already stored.
-///
-/// @perl Image::ExifTool::QuickTime::Process_text
-pub fn process_text(et: &mut ExifTool, data: &PStr, table: Table, handled: bool) {
+pub fn process_text(et: &mut ExifTool, data: &Str, table: Table, handled: bool) {
     if et.flag("NoMoreTextDecoding") {
         return;
     }
     let mut tags = Tags::new();
     dollar_tags(et, data, table, handled, &mut tags);
     if !tags.is_empty() {
-        if !tags.get("Accelerometer").is_some_and(Sv::truthy) {
+        if !tags.get("Accelerometer").is_some_and(Value::truthy) {
             // (probably unnecessary test)
             nextbase_accelerometer(data, &mut tags);
         }
-        let truthy = |name: &str| tags.get(name).is_some_and(Sv::truthy);
+        let truthy = |name: &str| tags.get(name).is_some_and(Value::truthy);
         let date = et.get("LastDate");
         if truthy("GPSTimeStamp") && !truthy("GPSDateTime") && date.truthy() {
             // hack to fill in missing date for NextBase 662GW
             // (note: this doesn't necessarily handle day rollover properly)
-            let time = tags.get("GPSTimeStamp").map(Sv::to_text).unwrap_or_default();
+            let time = tags.get("GPSTimeStamp").map(Value::to_text).unwrap_or_default();
             tags.insert("GPSDateTime", format!("{} {time}Z", date.to_text()).into());
         }
         handle_text_tags(et, table, &mut tags);
@@ -142,7 +142,7 @@ fn dollar_tags(et: &mut ExifTool, data: &[u8], table: Table, handled: bool, tags
     let gs = rx!(r":([-+]?\d+),([-+]?\d+),([-+]?\d+)");
     let sensor = rx!(r"^:([-+]\d+\.\d+):([-+]\d+\.\d+):([-+]\d+\.\d+)");
     let add_text = |tags: &mut Tags, text: &[u8]| {
-        let old = tags.get("Text").map(Sv::to_pstr).unwrap_or_default();
+        let old = tags.get("Text").map(Value::to_str).unwrap_or_default();
         tags.insert("Text", [&old[..], text].concat().into());
     };
     for item in rx!(r"\$(\w+)([^\$\0]*)").captures_iter(data) {
@@ -159,16 +159,16 @@ fn dollar_tags(et: &mut ExifTool, data: &[u8], table: Table, handled: bool, tags
             };
             let time = format!("{}:{}:{}", m.text(1), m.text(2), m.text(3));
             handle_new_time(et, &time, table, tags);
-            let date = psprintf!("%.4d:%.2d:%.2d", full_year(&m, 14), m.pstr(13), m.pstr(12)).to_text().into_owned();
+            let date = strf!("%.4d:%.2d:%.2d", full_year(&m, 14), m.str(13), m.str(12)).to_text().into_owned();
             tags.insert("GPSDateTime", format!("{date} {time}Z").into());
             et.set("LastDate", date);
             tags.insert("GPSLatitude", coordinate(&m, 4, 5, b'N'));
             tags.insert("GPSLongitude", coordinate(&m, 7, 8, b'E'));
             if !m[10].is_empty() {
-                tags.insert("GPSSpeed", times(m.pstr(10), KNOTS_TO_KPH).into());
+                tags.insert("GPSSpeed", times(m.str(10), KNOTS_TO_KPH).into());
             }
             if !m[11].is_empty() {
-                tags.insert("GPSTrack", m.pstr(11).into());
+                tags.insert("GPSTrack", m.str(11).into());
             }
         } else if let Some(m) = gga.captures(dat).filter(|_| rx!(r"^[A-Z]{2}GGA$").is_match(tag)) {
             let time = format!("{}:{}:{}", m.text(1), m.text(2), m.text(3));
@@ -185,18 +185,18 @@ fn dollar_tags(et: &mut ExifTool, data: &[u8], table: Table, handled: bool, tags
             let date = format!("{}:{}:{} {}", m.text(1), m.text(2), m.text(3), m.text(4));
             tags.insert("GPSDateTime", date.into());
             // (unlike in calculations with numbers, the zero of a text has a sign)
-            let sign = |i: usize, negative: &[u8]| Sv::Int(if &m[i] == negative { -1 } else { 1 });
-            tags.insert("GPSLatitude", num::mul(&m.pstr(6).into(), &sign(5, b"S")));
-            tags.insert("GPSLongitude", num::mul(&m.pstr(8).into(), &sign(7, b"W")));
-            tags.insert("GPSSpeed", m.pstr(9).into());
+            let sign = |i: usize, negative: &[u8]| Value::Int(if &m[i] == negative { -1 } else { 1 });
+            tags.insert("GPSLatitude", num::mul(&m.str(6).into(), &sign(5, b"S")));
+            tags.insert("GPSLongitude", num::mul(&m.str(8).into(), &sign(7, b"W")));
+            tags.insert("GPSSpeed", m.str(9).into());
         } else if let Some(m) = gs.captures(dat).filter(|_| tag == b"GS") {
             // scale and re-arrange to match gsensor output from Win app (forum11665)
             let acc = [(number(&m, 2) + 2432.0), (number(&m, 3) + 361.0), (number(&m, 1) - 3708.0)];
-            tags.insert("Accelerometer", join(&acc.map(|v| Sv::Num(v / 1000.0))).into());
+            tags.insert("Accelerometer", join(&acc.map(|v| Value::Num(v / 1000.0))).into());
         } else if let Some(m) = sensor.captures(dat).filter(|_| tag == b"BEGINGSENSOR") {
             tags.insert("Accelerometer", [&m[1], &m[2], &m[3]].join(&b' ').into());
         } else if let Some(m) = rx!(r"^:(\d+)").captures(dat).filter(|_| tag == b"TIME") {
-            let scale = Some(et.get("MediaTS")).filter(Sv::truthy).map_or(1.0, |v| v.to_num());
+            let scale = Some(et.get("MediaTS")).filter(Value::truthy).map_or(1.0, |v| v.to_num());
             tags.insert("TimeCode", (number(&m, 1) / scale).into());
         } else if tag == b"BEGIN" {
             if !dat.is_empty() {
@@ -225,7 +225,7 @@ fn nextbase_accelerometer(data: &[u8], tags: &mut Tags) {
     tags.insert("DateTimeStamp", date_time(&m).into());
     let count = le16(data, 20) as usize; // number of accelerometer readings
     if count != 0 && count * 12 + 22 < data.len() {
-        let acc: Vec<Sv> = (0..count * 6).map(|i| Sv::Int((le16(data, 22 + i * 2) as i16).into())).collect();
+        let acc: Vec<Value> = (0..count * 6).map(|i| Value::Int((le16(data, 22 + i * 2) as i16).into())).collect();
         tags.insert("AccelerometerData", join(&acc).into());
     }
 }
@@ -271,11 +271,11 @@ fn date_time(m: &Captures<'_>) -> String {
 ///   0120: 58 00 58 00 58 00 58 00 00 00 00 00 00 00 00 00 [X.X.X.X.........]
 ///   0130: 00 00 00 00 00 00 00                            [.......]
 /// ```
-fn enciphered_gps(data: &PStr, tags: &mut Tags) {
+fn enciphered_gps(data: &Str, tags: &mut Tags) {
     if data.len() < 282 || !rx!(r"^\0\0(..\xaa\xaa|\xf2\xe1\xf0\xee)"; "s").is_match(data) {
         return;
     }
-    let decrypt = |start: i64, len: i64| -> PStr {
+    let decrypt = |start: i64, len: i64| -> Str {
         data.substr(start, len).iter().map(|b| b ^ 0xaa).collect::<Vec<u8>>().into()
     };
     let date = decrypt(8, 14);
@@ -289,11 +289,11 @@ fn enciphered_gps(data: &PStr, tags: &mut Tags) {
     }
     let altitude = decrypt(0x39, 5);
     if rx!(r"^[-+]\d+$").is_match(&altitude) {
-        tags.insert("GPSAltitude", Sv::from(altitude).numify());
+        tags.insert("GPSAltitude", Value::from(altitude).numify());
     }
     let speed = decrypt(0x3e, 3);
     if rx!(r"^\d+$").is_match(&speed) {
-        tags.insert("GPSSpeed", Sv::from(speed).numify());
+        tags.insert("GPSSpeed", Value::from(speed).numify());
     }
     if data[4..6] == [0xaa, 0xaa] {
         // (BlueSkySea)
@@ -310,7 +310,7 @@ fn enciphered_gps(data: &PStr, tags: &mut Tags) {
         let mut acc = Vec::new();
         let mut pos = 0;
         while let Some(m) = rx!(r"\G([-+]\d{3})([-+]\d{3})([-+]\d{3})").captures_at(&val, pos) {
-            acc.extend((1..=3).map(|i| Sv::from(m.pstr(i))));
+            acc.extend((1..=3).map(|i| Value::from(m.str(i))));
             pos = m.end();
         }
         if !acc.is_empty() {
@@ -326,10 +326,10 @@ fn enciphered_gps(data: &PStr, tags: &mut Tags) {
 fn dji_telemetry(et: &mut ExifTool, data: &[u8], tags: &mut Tags) {
     let Some(m) = rx!(r"GPS \(([-+]?\d*\.\d+),\s*([-+]?\d*\.\d+)").captures(data) else { return };
     et.set("CreateDateAtEnd", 1); // set flag indicating the file creation date is at the end
-    tags.insert("GPSLatitude", m.pstr(2).into());
-    tags.insert("GPSLongitude", m.pstr(1).into());
+    tags.insert("GPSLatitude", m.str(2).into());
+    tags.insert("GPSLongitude", m.str(1).into());
     if let Some(m) = rx!(r",\s*H\s+([-+]?\d+\.?\d*)m").captures(data) {
-        tags.insert("GPSAltitude", m.pstr(1).into());
+        tags.insert("GPSAltitude", m.str(1).into());
     }
     if let Some(m) = rx!(r",\s*H.S\s+([-+]?\d+\.?\d*)").captures(data) {
         tags.insert("GPSSpeed", (number(&m, 1) * MPS_TO_KPH).into());
@@ -338,10 +338,10 @@ fn dji_telemetry(et: &mut ExifTool, data: &[u8], tags: &mut Tags) {
         tags.insert("Distance", (number(&m, 1) * MPS_TO_KPH).into());
     }
     if let Some(m) = rx!(r",\s*V.S\s+([-+]?\d+\.?\d*)").captures(data) {
-        tags.insert("VerticalSpeed", m.pstr(1).into());
+        tags.insert("VerticalSpeed", m.str(1).into());
     }
     if let Some(m) = rx!(r"\bF\/(\d+\.?\d*)").captures(data) {
-        tags.insert("FNumber", m.pstr(1).into());
+        tags.insert("FNumber", m.str(1).into());
     }
     // (ExifTool stops with an error if it has to divide by zero)
     if let Some(m) = rx!(r"\bSS\s+(\d+\.?\d*)").captures(data).filter(|m| number(m, 1) != 0.0) {
@@ -349,13 +349,13 @@ fn dji_telemetry(et: &mut ExifTool, data: &[u8], tags: &mut Tags) {
     }
     if let Some(m) = rx!(r"\bEV\s+([-+]?\d+\.?\d*)(\/\d+)?").captures(data) {
         // (ExifTool also stops for a fraction, since it divides by "/3" instead of "3")
-        let divisor = m.get(2).map_or(1.0, |d| Sv::from(&d[1..]).to_num());
+        let divisor = m.get(2).map_or(1.0, |d| Value::from(&d[1..]).to_num());
         if divisor != 0.0 {
             tags.insert("ExposureCompensation", (number(&m, 1) / divisor).into());
         }
     }
     if let Some(m) = rx!(r"\bISO\s+(\d+\.?\d*)").captures(data) {
-        tags.insert("ISO", m.pstr(1).into());
+        tags.insert("ISO", m.str(1).into());
     }
 }
 
@@ -375,13 +375,13 @@ fn mini_0806(data: &[u8], tags: &mut Tags) {
     }
     let list = rx!(",").split(data, 0);
     let item = |i: usize| list.get(i).cloned().unwrap_or_default();
-    if let Some(altitude) = rx!(r"M$").replace(&item(8), |_| PStr::EMPTY) {
+    if let Some(altitude) = rx!(r"M$").replace(&item(8), |_| Str::EMPTY) {
         tags.insert("GPSAltitude", altitude.into());
     }
     if rx!(r"^\d+\.\d+$").is_match(&item(7)) {
         tags.insert("GPSSpeed", item(7).into()); // (NC)
     }
-    if let Some(last) = rx!(r";\s*$").replace(&item(11), |_| PStr::EMPTY) {
+    if let Some(last) = rx!(r";\s*$").replace(&item(11), |_| Str::EMPTY) {
         tags.insert("Accelerometer", [&item(9)[..], &item(10), &last].join(&b' ').into());
     }
 }
@@ -396,7 +396,7 @@ fn mini_0806(data: &[u8], tags: &mut Tags) {
 ///
 /// (note: "002.1" is magnetic variation and is not decoded; it should have ",E" or ",W"
 /// afterward for direction)
-fn roadhawk(data: &PStr, tags: &mut Tags) -> Option<PStr> {
+fn roadhawk(data: &Str, tags: &mut Tags) -> Option<Str> {
     // (ref https://reverseengineering.stackexchange.com/questions/11582/how-to-reverse-engineer-dash-cam-metadata)
     const DECODE: &[u8] = b"-I8XQWRVNZOYPUTA0B1C2SJ9K.L,M$D3E4F5G6H7";
     if !rx!(r"\*[0-9A-F]{2}~$").is_match(data) {
@@ -419,29 +419,27 @@ fn thinkware(data: &[u8], tags: &mut Tags) {
     // do some basic sanity checks on the date
     let valid = |m: &Captures<'_>| number(m, 13) <= 31.0 && number(m, 14) <= 12.0 && number(m, 15) <= 99.0;
     if let Some(m) = re.captures(data).filter(valid) {
-        let p = |i: usize| m.pstr(i);
-        let date = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", full_year(&m, 15), p(14), p(13), p(1), p(2), p(3));
+        let p = |i: usize| m.str(i);
+        let date = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", full_year(&m, 15), p(14), p(13), p(1), p(2), p(3));
         tags.insert("GPSDateTime", date.into());
         tags.insert("GPSLatitude", coordinate(&m, 5, 6, b'N'));
         tags.insert("GPSLongitude", coordinate(&m, 8, 9, b'E'));
         if !m[11].is_empty() {
-            tags.insert("GPSSpeed", times(m.pstr(11), KNOTS_TO_KPH).into());
+            tags.insert("GPSSpeed", times(m.str(11), KNOTS_TO_KPH).into());
         }
         if !m[12].is_empty() {
-            tags.insert("GPSTrack", m.pstr(12).into());
+            tags.insert("GPSTrack", m.str(12).into());
         }
     }
     if let Some(m) = rx!(r"\bgsensori,(.*?)(;|$)").captures(data) {
-        tags.insert("GSensor", m.pstr(1).into());
+        tags.insert("GSensor", m.str(1).into());
     }
     if let Some(m) = rx!(r"\bCAR,(.*?)(;|$)").captures(data) {
-        tags.insert("Car", m.pstr(1).into());
+        tags.insert("Car", m.str(1).into());
     }
 }
 
 /// Process Yuneec 'tx3g' and Autel sbtl metadata.
-///
-/// @perl Image::ExifTool::QuickTime::Process_tx3g
 pub fn process_tx3g(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if data.len() < 2 {
@@ -461,7 +459,7 @@ pub fn process_tx3g(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.handle_tag(table, "DateTime", val);
     } else {
         for m in rx!(r"(\w+):([^:]*[^:\s])(\s|$)"; "s").captures_iter(&text) {
-            et.handle_tag(table, m.pstr(1), m.pstr(2));
+            et.handle_tag(table, m.str(1), m.str(2));
         }
     }
     1
@@ -479,7 +477,7 @@ fn autel_line(et: &mut ExifTool, line: &[u8], table: Table) {
     // (longitude is first)
     let position = |m: &Captures<'_>| {
         let val = |i: usize, negative: &[u8]| {
-            let v = Sv::from(m.pstr(i + 1));
+            let v = Value::from(m.str(i + 1));
             if &m[i] == negative { num::neg(&v) } else { v }
         };
         (val(1, b"W"), val(3, b"S"))
@@ -499,19 +497,19 @@ fn autel_line(et: &mut ExifTool, line: &[u8], table: Table) {
         let (lon, lat) = position(&m);
         et.handle_tag(table, "Lat", lat);
         et.handle_tag(table, "Lon", lon);
-        et.handle_tag(table, "Alt", m.pstr(5));
+        et.handle_tag(table, "Alt", m.str(5));
     } else if let Some(m) = flight.captures(line) {
         for (i, name) in ["Yaw", "Pitch", "Roll"].into_iter().enumerate() {
-            et.handle_tag(table, name, m.pstr(i + 1));
+            et.handle_tag(table, name, m.str(i + 1));
         }
         if let Some(m) = gimbal.captures(line) {
             for (i, name) in ["GimYaw", "GimPitch", "GimRoll"].into_iter().enumerate() {
-                et.handle_tag(table, name, m.pstr(i + 1));
+                et.handle_tag(table, name, m.str(i + 1));
             }
         }
     } else {
         for m in rx!(r"([-\w]+):([^:]*[^:\s])(\s|$)"; "s").captures_iter(line) {
-            et.handle_tag(table, m.pstr(1), m.pstr(2));
+            et.handle_tag(table, m.str(1), m.str(2));
         }
     }
 }
@@ -520,29 +518,29 @@ fn autel_line(et: &mut ExifTool, line: &[u8], table: Table) {
 #[derive(Default)]
 struct Fix {
     /// Time in the sentence
-    time: PStr,
+    time: Str,
     /// Time code in front of the RMC sentence
-    code: Option<PStr>,
-    date: Option<PStr>,
-    lat: Option<Sv>,
-    lon: Option<Sv>,
-    speed: Option<PStr>,
-    track: Option<PStr>,
-    satellites: Option<PStr>,
-    dop: Option<PStr>,
-    altitude: Option<PStr>,
+    code: Option<Str>,
+    date: Option<Str>,
+    lat: Option<Value>,
+    lon: Option<Value>,
+    speed: Option<Str>,
+    track: Option<Str>,
+    satellites: Option<Str>,
+    dop: Option<Str>,
+    altitude: Option<Str>,
 }
 
 impl Fix {
     /// Store the tags if it is complete.
     fn store(self, et: &mut ExifTool, table: Table) {
         let (Some(date), Some(lat), Some(lon)) = (self.date, self.lat, self.lon) else { return };
-        let mut time = Sv::Undef;
+        let mut time = Value::Undef;
         let start = et.get("StartTime");
-        if let (Some(code), true) = (self.code.map(Sv::from).filter(Sv::truthy), start.truthy()) {
+        if let (Some(code), true) = (self.code.map(Value::from).filter(Value::truthy), start.truthy()) {
             time = ((code.to_num() - start.to_num()) / 1000.0).into();
         }
-        found_something(et, table, &time, &Sv::Undef);
+        found_something(et, table, &time, &Value::Undef);
         et.handle_tag(table, "GPSDateTime", date);
         et.handle_tag(table, "GPSLatitude", lat);
         et.handle_tag(table, "GPSLongitude", lon);
@@ -556,7 +554,7 @@ impl Fix {
             et.handle_tag(table, "GPSAltitude", v);
         }
         if let Some(v) = self.satellites {
-            et.handle_tag(table, "GPSSatellites", Sv::from(v).numify());
+            et.handle_tag(table, "GPSSatellites", Value::from(v).numify());
         }
         if let Some(v) = self.dop {
             et.handle_tag(table, "GPSDOP", v);
@@ -565,8 +563,6 @@ impl Fix {
 }
 
 /// Process 'gps ' atom containing NMEA from Pittasoft Blackvue dashcam.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessNMEA
 fn process_nmea(et: &mut ExifTool, data: &[u8], table: Table) {
     let sentence = rx!(r"(?:\[(\d+)\])?\$[A-Z]{2}(RMC|GGA),(\d{2}\d{2}\d+(\.\d*)?),");
     // (parsing of NMEA strings copied from Geotag.pm)
@@ -577,10 +573,10 @@ fn process_nmea(et: &mut ExifTool, data: &[u8], table: Table) {
     // parse only RMC and GGA sentence [with leading timecode] for now
     loop {
         let found = sentence.captures_at(data, pos);
-        let time = found.as_ref().map(|m| m.pstr(3)).unwrap_or_default();
+        let time = found.as_ref().map(|m| m.str(3)).unwrap_or_default();
         // write out last fix now if complete
         // (use the GPS timestamps because they may be different for the same timecode)
-        if !fix.time.is_empty() && (found.is_none() || !Sv::from(&fix.time).num_eq(&Sv::from(&time))) {
+        if !fix.time.is_empty() && (found.is_none() || !Value::from(&fix.time).num_eq(&Value::from(&time))) {
             std::mem::take(&mut fix).store(et, table);
         }
         let Some(head) = found else { break };
@@ -590,9 +586,9 @@ fn process_nmea(et: &mut ExifTool, data: &[u8], table: Table) {
         if &head[2] == b"RMC" {
             let Some(m) = rmc.captures_at(data, start) else { continue };
             pos = m.end();
-            fix.code = head.get(1).map(PStr::from); // use timecode of RMC sentence
-            let p = |i: usize| m.pstr(i);
-            let date = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%sZ", full_year(&m, 15), p(14), p(13), p(1), p(2), p(3));
+            fix.code = head.get(1).map(Str::from); // use timecode of RMC sentence
+            let p = |i: usize| m.str(i);
+            let date = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%sZ", full_year(&m, 15), p(14), p(13), p(1), p(2), p(3));
             fix.date = Some(date);
             fix.lat = Some(coordinate(&m, 5, 6, b'N'));
             fix.lon = Some(coordinate(&m, 8, 9, b'E'));
@@ -607,16 +603,14 @@ fn process_nmea(et: &mut ExifTool, data: &[u8], table: Table) {
             pos = m.end();
             fix.lat = Some(coordinate(&m, 5, 6, b'N'));
             fix.lon = Some(coordinate(&m, 8, 9, b'E'));
-            let optional = |i: usize| m.get(i).map(PStr::from);
+            let optional = |i: usize| m.get(i).map(Str::from);
             (fix.satellites, fix.dop, fix.altitude) = (optional(11), optional(12), optional(13));
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
 }
 
 /// Process 'gps ' or 'udat' atom possibly containing NMEA.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessGPSLog
 pub fn process_gps_log(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     // try NMEA format first
@@ -629,7 +623,7 @@ pub fn process_gps_log(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
     let re = rx!(r"\b(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\[1\]\[([NS])\]\[(\d{8})\]\[([EW])\]\[(\d{9})\]\[([-+]?\d*)\]\[(\d*)\]\[(\d*)\]\[C?(\d*)\](([-+]\d{3})+)");
     let mut result = 0;
     for m in re.captures_iter(&data) {
-        let num = |d: &[u8]| Sv::from(d).to_num();
+        let num = |d: &[u8]| Value::from(d).to_num();
         let lat = num(&m[8][..2]) + num(&m[8][2..]) / 600000.0;
         let lon = num(&m[10][..3]) + num(&m[10][3..]) / 600000.0;
         et.next_doc();
@@ -641,12 +635,12 @@ pub fn process_gps_log(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i6
         {
             if !m[i].is_empty() {
                 // (the altitude may be only a sign)
-                et.handle_tag(table, name, numify_warn(&m.pstr(i).into(), "division (/)").to_num() / divisor);
+                et.handle_tag(table, name, numify_warn(&m.str(i).into(), "division (/)").to_num() / divisor);
             }
         }
-        et.handle_tag(table, "Accelerometer", m.pstr(15));
+        et.handle_tag(table, "Accelerometer", m.str(15));
         result = 1;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     result
 }

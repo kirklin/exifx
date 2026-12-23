@@ -25,31 +25,10 @@ pub use samples::{parse_tag, process_samples, save_meta_keys};
 pub use scan::scan_media_data;
 pub use trailers::{process_insta360, process_kenwood_trailer, process_riff_trailer};
 
+use crate::engine::ExifTool;
 use crate::engine::convert::{convert_unix_time, get_time_zone};
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{num, Sv};
-
-crate::subs! { "Image::ExifTool::QuickTime" =>
-    Process Process_3gf = boxes::process_3gf;
-    Process Process_gdat = boxes::process_gdat;
-    Process Process_gps0 = boxes::process_gps0;
-    Process Process_gsen = boxes::process_gsen;
-    Process Process_mebx = samples::process_mebx;
-    Process Process_nbmt = boxes::process_nbmt;
-    Process Process_text = |et, dir, table| text::process_text_dir(et, dir, table, false);
-    Process Process_tx3g = text::process_tx3g;
-    Process Process360Fly = boxes::process_360fly;
-    Process ProcessCAMM = boxes::process_camm;
-    Process ProcessFMAS = boxes::process_fmas;
-    Process ProcessFreeGPS = process_free_gps;
-    Process ProcessGarminGPS = boxes::process_garmin_gps;
-    Process ProcessGPSLog = text::process_gps_log;
-    Process ProcessInsta360 = |et, dir, _| process_insta360(et, Some(dir));
-    Process ProcessKenwood = boxes::process_kenwood;
-    Process ProcessTTAD = trailers::process_ttad;
-    Process ProcessWolfbox = boxes::process_wolfbox;
-}
+use crate::value::{num, Value};
 
 /// knots --> km/h
 const KNOTS_TO_KPH: f64 = 1.852;
@@ -69,9 +48,7 @@ fn ee_warn(et: &mut ExifTool) {
 }
 
 /// We found some tags for this sample, so set document number and save timing information.
-///
-/// @perl Image::ExifTool::QuickTime::FoundSomething
-fn found_something(et: &mut ExifTool, table: Table, time: &Sv, duration: &Sv) {
+fn found_something(et: &mut ExifTool, table: Table, time: &Value, duration: &Value) {
     et.next_doc();
     if time.is_defined() {
         et.handle_tag(table, "SampleTime", time.clone());
@@ -84,9 +61,7 @@ fn found_something(et: &mut ExifTool, table: Table, time: &Sv, duration: &Sv) {
 /// Approximate GPSDateTime value from sample time (in seconds) and CreateDate. `is_utc` is set
 /// if CreateDate is UTC. If the member "CreateDateAtEnd" is set, then the duration of the video
 /// is subtracted.
-///
-/// @perl Image::ExifTool::QuickTime::SetGPSDateTime
-fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Sv, is_utc: bool) {
+fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Value, is_utc: bool) {
     let created = et.raw_value("CreateDate");
     if time.is_undef() || !created.truthy() {
         return;
@@ -126,32 +101,30 @@ fn set_gps_date_time(et: &mut ExifTool, table: Table, time: &Sv, is_utc: bool) {
 
 /// Convert a latitude or longitude from DDDMM.MMMM format to decimal degrees.
 /// (This works fine for negative coordinates. Perl calculates with integers if the numbers are whole.)
-///
-/// @perl Image::ExifTool::QuickTime::ConvertLatLon
-pub fn convert_lat_lon(val: impl Into<Sv>) -> Sv {
+pub fn convert_lat_lon(val: impl Into<Value>) -> Value {
     let val = val.into();
     let deg = num::int(&divided(&val, 100));
-    let min = num::sub(&val, &num::mul(&deg, &Sv::Int(100)));
+    let min = num::sub(&val, &num::mul(&deg, &Value::Int(100)));
     num::add(&deg, &divided(&min, 60))
 }
 
 /// Division by a constant
-fn divided(val: &Sv, divisor: i64) -> Sv {
-    num::div(val, &Sv::Int(divisor)).unwrap_or(Sv::Undef)
+fn divided(val: &Value, divisor: i64) -> Value {
+    num::div(val, &Value::Int(divisor)).unwrap_or(Value::Undef)
 }
 
 /// Multiply a number from a text or the data, with the warning of Perl if it isn't one (such as ".") or
 /// doesn't exist.
-fn times(val: impl Into<Sv>, factor: f64) -> f64 {
+fn times(val: impl Into<Value>, factor: f64) -> f64 {
     num::numify_warn(&val.into(), "multiplication (*)").to_num() * factor
 }
 
 /// `$val * ($ref eq 'S' ? -1 : 1)`
-fn signed(val: impl Into<Sv>, negative: bool) -> Sv {
-    num::mul(&val.into(), &Sv::Int(if negative { -1 } else { 1 }))
+fn signed(val: impl Into<Value>, negative: bool) -> Value {
+    num::mul(&val.into(), &Value::Int(if negative { -1 } else { 1 }))
 }
 
 /// Values separated by spaces: `"@vals"`
-fn join(vals: &[Sv]) -> Vec<u8> {
-    vals.iter().map(Sv::to_pstr).collect::<Vec<_>>().join(&b' ')
+fn join(vals: &[Value]) -> Vec<u8> {
+    vals.iter().map(Value::to_str).collect::<Vec<_>>().join(&b' ')
 }

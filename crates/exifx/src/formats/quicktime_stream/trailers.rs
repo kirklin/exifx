@@ -3,26 +3,22 @@
 //! different types of records too.
 
 use super::{convert_lat_lon, ee_warn, found_something, join, stream_table, KNOTS_TO_KPH, MPS_TO_KPH};
-use crate::engine::binary::{
-    get16u, get32s, get32u, get64u, get8s, get8u, get_double, le16, le32, set_order, Order,
-};
+use crate::{rx, strf};
+use crate::engine::ExifTool;
+use crate::engine::binary::{get16u, get32s, get32u, get64u, get8s, get8u, get_double, le16, le32, set_order, Order};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table as tag_table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{self, num, PStr, Sv};
+use crate::value::{num, Str, Value};
 use crate::write::tiff::make_tiff_header;
-use crate::{psprintf, rx};
 
 /// Process RIFF-format trailer written by Auto-Vox dashcam.
 ///
 /// Note: This trailer is basically RIFF chunks added to a QuickTime-format file (augh!),
 /// but there are differences in the record formats so we can't just call
 /// `ProcessRIFF` to process the gps0 and gsen atoms using the usual functions.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessRIFFTrailer
 pub fn process_riff_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let verbose = et.verbose();
@@ -63,7 +59,7 @@ pub fn process_riff_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Table) 
             et.indent.truncate(et.indent.len().saturating_sub(2));
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     set_order(Order::Big);
     1
 }
@@ -107,7 +103,7 @@ fn riff_gps(et: &mut ExifTool, data: &[u8], table: Table) {
             let val = convert_lat_lon(val);
             if byte(i) == 2 { num::neg(&val) } else { val } // wild guess
         };
-        let date = psprintf!(
+        let date = strf!(
             "%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ",
             byte(26) + 1900, // (different than Proces_gps0)
             byte(27),
@@ -144,7 +140,7 @@ fn riff_accelerometer(et: &mut ExifTool, data: &[u8], table: Table) {
             break;
         }
         et.next_doc();
-        let acc = [4, 5, 6].map(|i| Sv::Num(get8s(data, pos + i) as f64 / 24.0));
+        let acc = [4, 5, 6].map(|i| Value::Num(get8s(data, pos + i) as f64 / 24.0));
         et.handle_tag(table, "SampleTime", get32u(data, pos + 8) as f64 / 1000.0);
         // 0=+Up, 1=+Right, 3=+Forward (calibration of 24 counts/g is a wild guess - PH)
         et.handle_tag(table, "Accelerometer", join(&acc));
@@ -166,8 +162,6 @@ fn riff_accelerometer(et: &mut ExifTool, data: &[u8], table: Table) {
 /// 0070:  30 30 30 30 30 30 33 35 37 2d 30 2e 31 34 30 30 [000000357-0.1400]
 /// 0080:  30 30 30 30 30 35 39 47 50 53 44 41 54 41 2d 2d [0000059GPSDATA--]
 /// ```
-///
-/// @perl Image::ExifTool::QuickTime::ProcessKenwoodTrailer
 pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // current file position is 8 bytes into the 14 C's, so test the next 6:
@@ -183,7 +177,7 @@ pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
     loop {
         let data = raf.read(121);
         let Some(m) = date.captures(&data) else { break };
-        found_something(et, table, &Sv::Undef, &Sv::Undef);
+        found_something(et, table, &Value::Undef, &Value::Undef);
         let t = |i: usize| m.text(i);
         et.handle_tag(table, "GPSDateTime", format!("{}:{}:{} {}:{}:{}", t(1), t(2), t(3), t(4), t(5), t(6)));
         let mut acc = Vec::new();
@@ -191,7 +185,7 @@ pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
             let start = 9 + 14 + 14 * i;
             let missing = start > data.len();
             if missing {
-                perl::warn("substr outside of string\n");
+                crate::warnings::warn("substr outside of string\n");
             }
             if tag.is_empty() {
                 continue; // (unknown)
@@ -210,7 +204,7 @@ pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
             if !rx!(r"^[-+]?\d+\.\d+$").is_match(&val) {
                 continue;
             }
-            let val = Sv::from(val);
+            let val = Value::from(val);
             if tag == "acc" {
                 acc.push(val);
             } else {
@@ -221,7 +215,7 @@ pub fn process_kenwood_trailer(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
             et.handle_tag(table, "Accelerometer", join(&acc));
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -240,8 +234,6 @@ fn tomtom_record_len(kind: i64) -> Option<i64> {
 }
 
 /// Process TomTom Bandit Action Cam TTAD atom.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessTTAD
 pub fn process_ttad(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     /// Time code
     const TIME: i64 = 0xff;
@@ -317,20 +309,20 @@ pub fn process_ttad(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         pos += len;
     }
     set_order(Order::Big);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// One TomTom record (but not a time code) at a time in seconds.
 fn tomtom_record(et: &mut ExifTool, data: &[u8], pos: i64, kind: i64, time: f64, table: Table) {
     let unknown = et.unknown() != 0;
-    let time = Sv::Num(time);
+    let time = Value::Num(time);
     let double = |i: i64| get_double(data, pos + i);
     match kind {
         0 | 3 => {
             // (these are both just educated guesses - PH)
-            found_something(et, table, &time, &Sv::Undef);
-            let vals = [0, 4, 8].map(|i| Sv::Num(get32s(data, pos + i) as f64 / 1000.0));
+            found_something(et, table, &time, &Value::Undef);
+            let vals = [0, 4, 8].map(|i| Value::Num(get32s(data, pos + i) as f64 / 1000.0));
             et.handle_tag(table, if kind == 0 { "AngularVelocity" } else { "Accelerometer" }, join(&vals));
         }
         5 => {
@@ -340,7 +332,7 @@ fn tomtom_record(et: &mut ExifTool, data: &[u8], pos: i64, kind: i64, time: f64,
             // 2019:03:05 07:52:59.999Z 3 0.14 242    48.0254203 7.8497567 0 45.7  12.96 15.662 15.662 0 0 0 32760 5 0
             // 2019:03:05 07:53:00.999Z 3 0.67 243.78 48.0254584 7.8497907 0 50.93  9.16 10.84  10.84  0 0 0 32760 5 0
             // (I think "5" may be the number of satellites.  seen: 5,6,7 - PH)
-            found_something(et, table, &time, &Sv::Undef);
+            found_something(et, table, &time, &Value::Undef);
             let date = convert_unix_time(&double(0).into(), false, Some(3));
             et.handle_tag(table, "GPSDateTime", [&date[..], b"Z"].concat());
             et.handle_tag(table, "GPSLatitude", double(0x1c));
@@ -349,16 +341,16 @@ fn tomtom_record(et: &mut ExifTool, data: &[u8], pos: i64, kind: i64, time: f64,
             et.handle_tag(table, "GPSSpeed", double(0x0c) * MPS_TO_KPH);
             et.handle_tag(table, "GPSTrack", double(0x30));
             if unknown {
-                et.handle_tag(table, "Unknown03", join(&[0x38, 0x40, 0x48].map(|i| Sv::Num(double(i)))));
+                et.handle_tag(table, "Unknown03", join(&[0x38, 0x40, 0x48].map(|i| Value::Num(double(i)))));
             }
         }
         // as yet unknown:
         // 1 - int32s[1]? (values around 98k)
         // 2 - int32s[3] (values like "806 8124 4323" -- probably something * 1000 again)
         _ if unknown => {
-            found_something(et, table, &time, &Sv::Undef);
+            found_something(et, table, &time, &Value::Undef);
             let count = if kind == 1 { 1 } else { 3 };
-            let vals: Vec<Sv> = (0..count).map(|i| Sv::Int(get32s(data, pos + 4 * i))).collect();
+            let vals: Vec<Value> = (0..count).map(|i| Value::Int(get32s(data, pos + 4 * i))).collect();
             et.handle_tag(table, format!("Unknown0{kind}"), join(&vals));
         }
         _ => {}
@@ -375,12 +367,10 @@ const INSTA360_FOOTER: i64 = 78;
 ///
 /// Notes: There looks to be some useful information by telemetry-parser, but
 /// the code is cryptic:  <https://github.com/AdrianEddy/telemetry-parser>
-///
-/// @perl Image::ExifTool::QuickTime::ProcessInsta360
 pub fn process_insta360(et: &mut ExifTool, dir: Option<&mut DirInfo>) -> i64 {
     let Some(raf) = et.raf.clone() else { return 0 };
     let mut offset = dir.as_ref().and_then(|d| d.offset).unwrap_or(0);
-    if let Some(end) = dir.as_ref().map(|d| d.get("DirEnd")).filter(Sv::truthy) {
+    if let Some(end) = dir.as_ref().map(|d| d.get("DirEnd")).filter(Value::truthy) {
         raf.seek(0, 2);
         offset = raf.tell() - end.to_int();
     }
@@ -424,11 +414,16 @@ pub fn process_insta360(et: &mut ExifTool, dir: Option<&mut DirInfo>) -> i64 {
     et.set_group1 = Some("Insta360".into());
     set_order(Order::Little);
     insta360_records(et, &raf, Insta360 { offset, trail_end, trailer_len }, footer);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     set_order(Order::Big);
     et.set_group0 = None;
     et.set_group1 = None;
     1
+}
+
+/// The same for a directory.
+pub fn process_insta360_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+    process_insta360(et, Some(dir))
 }
 
 /// Where the Insta360 trailer is.
@@ -440,10 +435,10 @@ struct Insta360 {
 }
 
 /// Loop through all records in the trailer, from last to first.
-fn insta360_records(et: &mut ExifTool, raf: &Raf, trailer: Insta360, mut footer: PStr) {
+fn insta360_records(et: &mut ExifTool, raf: &Raf, trailer: Insta360, mut footer: Str) {
     let Insta360 { offset, trail_end, trailer_len } = trailer;
     // directory table with the location of the records, and the current position in it
-    let mut directory: Option<(PStr, i64)> = None;
+    let mut directory: Option<(Str, i64)> = None;
     // position relative to end of trailer (avoids using large offsets for files > 2 GB)
     let mut end_pos = -INSTA360_FOOTER;
     loop {
@@ -512,7 +507,7 @@ fn next_insta360_record(table: &[u8], pos: &mut i64, trailer_len: i64) -> Option
 
 /// Read the data of an Insta360 record. Also returns the length of each entry in it, or 0 for
 /// records without a known format.
-fn insta360_data(et: &mut ExifTool, raf: &Raf, id: i64, mut len: i64, pos: i64) -> Option<(PStr, i64)> {
+fn insta360_data(et: &mut ExifTool, raf: &Raf, id: i64, mut len: i64, pos: i64) -> Option<(Str, i64)> {
     // data lengths for each INSV/INSP record type
     let rec_len = match id {
         // PreviewImage (any size) (a duplicate of PreviewImage in APP2 of INSP files)
@@ -567,12 +562,12 @@ fn insta360_data(et: &mut ExifTool, raf: &Raf, id: i64, mut len: i64, pos: i64) 
 }
 
 /// Time in milliseconds as seconds.
-fn seconds(data: &[u8], pos: usize) -> PStr {
-    psprintf!("%.3f", get64u(data, pos) as u64 as f64 / 1000.0)
+fn seconds(data: &[u8], pos: usize) -> Str {
+    strf!("%.3f", get64u(data, pos) as u64 as f64 / 1000.0)
 }
 
 /// An Insta360 record with a known format.
-fn insta360_record(et: &mut ExifTool, id: i64, data: &PStr, rec_len: i64) {
+fn insta360_record(et: &mut ExifTool, id: i64, data: &Str, rec_len: i64) {
     let table = stream_table();
     let len = data.len();
     let size = rec_len as usize;
@@ -586,10 +581,10 @@ fn insta360_record(et: &mut ExifTool, id: i64, data: &PStr, rec_len: i64) {
         0x300 => {
             for pos in (0..len).step_by(size) {
                 et.next_doc();
-                let vals: Vec<Sv> = if size == 56 {
-                    (1..=6).map(|i| Sv::Num(get_double(data, pos + 8 * i))).collect()
+                let vals: Vec<Value> = if size == 56 {
+                    (1..=6).map(|i| Value::Num(get_double(data, pos + 8 * i))).collect()
                 } else {
-                    (4..10).map(|i| Sv::Num((le16(data, pos + 2 * i) - 0x8000) as f64 / 1000.0)).collect()
+                    (4..10).map(|i| Value::Num((le16(data, pos + 2 * i) - 0x8000) as f64 / 1000.0)).collect()
                 };
                 et.handle_tag(table, "TimeCode", seconds(data, pos));
                 et.handle_tag(table, "Accelerometer", join(&vals[..3])); // (NC)
@@ -626,7 +621,7 @@ fn insta360_record(et: &mut ExifTool, id: i64, data: &PStr, rec_len: i64) {
 /// 2. TIFF preview (starts with 01 00 00 00, then record length)
 /// 3. Unknown 1 (starts with 00 00 00 01)
 /// 4. Unknown 2 (starts with 00 00 01 34)
-fn insta360_preview(et: &mut ExifTool, data: &PStr, rec_len: i64) {
+fn insta360_preview(et: &mut ExifTool, data: &Str, rec_len: i64) {
     if data.starts_with(b"\xff\xd8\xff") {
         et.found_tag("PreviewImage", data.clone());
     } else if rx!(r"^\x01\0\0\0(.{4})\x01"; "s").is_match(data) && le32(data, 4) == rec_len {
@@ -656,7 +651,7 @@ fn insta360_gps(et: &mut ExifTool, rec: &[u8], table: Table) -> bool {
     et.next_doc();
     let [lat, lon, speed, track, altitude] = [11, 20, 29, 37, 45].map(|i: usize| get_double(rec, i));
     // (abs just in case it was already signed)
-    let signed = |val: Sv, negative: bool| if negative { num::neg(&num::abs(&val)) } else { val };
+    let signed = |val: Value, negative: bool| if negative { num::neg(&num::abs(&val)) } else { val };
     let ms = match le16(rec, 8) {
         0 => String::new(),
         n => format!(".{n:03}").trim_end_matches('0').to_owned(),
@@ -675,7 +670,7 @@ fn insta360_gps(et: &mut ExifTool, rec: &[u8], table: Table) -> bool {
 }
 
 /// Information about the camera: up to 4 entries with an ID, a length and a string.
-fn insta360_maker_notes(et: &mut ExifTool, data: &PStr) {
+fn insta360_maker_notes(et: &mut ExifTool, data: &Str) {
     let table = tag_table("QuickTime::INSV_MakerNotes");
     let mut pos = 0;
     for _ in 0..4 {

@@ -4,23 +4,20 @@
 //!
 //! Reference: <https://exiftool.org/forum/index.php?topic=11335>
 
+use crate::{cat, sprintf, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get64u_sv, get_double};
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::out::OutFile;
-use crate::engine::table::{add_tag_to_table, make_tag_name, require, table, Table};
-use crate::engine::tag::{Conv, TagInfo};
-use crate::engine::ExifTool;
+use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
+use crate::engine::tag::TagInfo;
 use crate::formats::quicktime::convert::printable_tag_id;
 use crate::formats::xmp::add_flattened_tags;
-use crate::perl::{num, Hv, PStr, Sv};
-use crate::{pdata, psprintf};
+use crate::tables::{self, Cx};
+use crate::tables::def::Conv;
+use crate::value::{num, Hv, LookUp, Str, Value};
 use rustc_hash::FxHashMap;
-
-crate::subs! { "Image::ExifTool::GM" =>
-    Process Process_mrlv = process_mrlv;
-    Process Process_mrld = process_mrld;
-    Process Process_marl = process_marl;
-}
 
 /// A Perl array that may have large gaps.
 struct Sparse<T> {
@@ -56,13 +53,13 @@ impl<T> Sparse<T> {
 /// What we need to know about a channel to process its data.
 #[derive(Clone)]
 struct Channel {
-    name: PStr,
-    mult: Sv,
-    offset: Sv,
+    name: Str,
+    mult: Value,
+    offset: Value,
     /// Initial value for difference readings
-    init: Sv,
+    init: Value,
     /// Conversion for the values in CSV output
-    csv_conv: Option<Sv>,
+    csv_conv: Option<Value>,
 }
 
 /// State while the metadata of a video is read.
@@ -71,40 +68,38 @@ struct State {
     /// Channels defined in the dictionary (`GMDictionary`)
     channels: Option<Sparse<Channel>>,
     /// Running values for each channel, 0 = time stamp (`GMVals`)
-    values: Sparse<Sv>,
+    values: Sparse<Value>,
     /// Running channel number (`GMChan`)
     channel: Option<i64>,
     /// Channels with measurements since the last CSV row (`GMCsv`)
     csv: Option<Vec<i64>>,
     /// Largest time stamp until now (`GMMaxTS`)
-    max_time: Sv,
+    max_time: Value,
 }
 
 /// Print a CSV row (`$time` is a time stamp).
-///
-/// @perl Image::ExifTool::GM::PrintCSV
-fn print_csv(et: &mut ExifTool, time: Option<&Sv>) {
+fn print_csv(et: &mut ExifTool, time: Option<&Value>) {
     let state = et.state::<State>();
     // get the list of channels with measurements
     let Some(used) = state.csv.as_mut().filter(|c| !c.is_empty()).map(std::mem::take) else { return };
     let Some(channels) = &state.channels else { return };
-    let mut items: FxHashMap<i64, PStr> = FxHashMap::default();
+    let mut items: FxHashMap<i64, Str> = FxHashMap::default();
     let time = time.filter(|t| t.truthy()).unwrap_or(&state.max_time);
-    items.insert(0, Sv::Num(time.to_num() / 1e7).to_pstr());
+    items.insert(0, Value::Num(time.to_num() / 1e7).to_str());
     // fill in scaled measurements for this TimeStamp
     for i in used {
         let (Some(channel), Some(val)) = (channels.get(i), state.values.get(i)) else { continue };
-        let val = channel.scale(val).to_pstr();
+        let val = channel.scale(val).to_str();
         // apply CSV conversion if applicable (ie. Gear)
         let conv = channel.csv_conv.as_ref().and_then(|c| c.as_hash()?.get(&val).cloned());
-        items.insert(channels.index(i), conv.map_or(val, |v| v.to_pstr()));
+        items.insert(channels.index(i), conv.map_or(val, |v| v.to_str()));
     }
     let row = csv_row(channels.len, &items);
     et.options.text_out.write(row);
 }
 
 /// Items separated by commas. The items that are missing are empty.
-fn csv_row(len: i64, items: &FxHashMap<i64, PStr>) -> Vec<u8> {
+fn csv_row(len: i64, items: &FxHashMap<i64, Str>) -> Vec<u8> {
     let mut row = Vec::new();
     for i in 0..len {
         if i > 0 {
@@ -120,14 +115,12 @@ fn csv_row(len: i64, items: &FxHashMap<i64, PStr>) -> Vec<u8> {
 
 impl Channel {
     /// Value in the units of the channel.
-    fn scale(&self, val: &Sv) -> Sv {
+    fn scale(&self, val: &Value) -> Value {
         num::add(&num::mul(val, &self.mult), &self.offset)
     }
 }
 
 /// Process GM Marlin values ('mrlv' box).
-///
-/// @perl Image::ExifTool::GM::Process_mrlv
 pub fn process_mrlv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
@@ -156,7 +149,7 @@ pub fn process_mrlv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             break;
         }
         let parms = Parms { data_pos: dir.data_pos, ..Parms::at(&data, pos + 8, size) };
-        et.handle_tag_with(table, &tag, Sv::Undef, parms);
+        et.handle_tag_with(table, &tag, Value::Undef, parms);
         pos += 8 + size;
     }
     1
@@ -166,15 +159,13 @@ pub fn process_mrlv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 const DICT_RECORD: i64 = 448;
 
 /// Process GM Marlin dictionary ('mrld' box).
-///
-/// @perl Image::ExifTool::GM::Process_mrld
 pub fn process_mrld(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 {
     let data = dir.data();
     let struct_opt = et.options.struct_.to_int();
     let marl = table("GM::marl");
 
     et.verbose_dir("mrld", None, Some(data.len() as i64));
-    require("Image/ExifTool/XMPStruct.pl");
+    require("XMPStruct");
     add_flattened_tags(tag_table, None, false, true);
     let mut titles = et.option("PrintCSV").truthy().then(FxHashMap::default);
 
@@ -211,24 +202,24 @@ pub fn process_mrld(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i
         state.csv = csv;
     }
     state.values = Sparse::default();
-    state.max_time = Sv::Int(0);
+    state.max_time = Value::Int(0);
     1
 }
 
 /// A record of the dictionary.
 struct DictRecord {
     /// Units as in the file
-    raw_units: PStr,
+    raw_units: Str,
     /// Units, name and description of the channel
-    units: PStr,
-    name: PStr,
-    description: PStr,
+    units: Str,
+    name: Str,
+    description: Str,
     /// Raw minimum and maximum
-    range: (Sv, Sv),
+    range: (Value, Value),
     mult: f64,
     offset: f64,
     /// The values of all fields, for the structure
-    values: Vec<Sv>,
+    values: Vec<Value>,
 }
 
 /// Unpack a 448-byte record. Returns the channel number and the fields:
@@ -249,12 +240,12 @@ struct DictRecord {
 /// | 11. | double     | offset |
 /// | 12. | string\[64] | channel name |
 /// | 13. | string\[64] | channel description |
-fn dict_record(et: &mut ExifTool, data: &PStr) -> (i64, DictRecord) {
-    let int = |pos| Sv::Int(be32(data, pos));
+fn dict_record(et: &mut ExifTool, data: &Str) -> (i64, DictRecord) {
+    let int = |pos| Value::Int(be32(data, pos));
     // convert signed ints (ExifTool tests the wrong bit: 0x8000000)
     let signed = |pos| {
         let val = be32(data, pos);
-        Sv::Int(if val & 0x8000000 != 0 { val - 4294967296 } else { val })
+        Value::Int(if val & 0x8000000 != 0 { val - 4294967296 } else { val })
     };
     let double = |pos| get_double(data, pos);
     let text = |pos| data.substr(pos, 64).before_null();
@@ -293,13 +284,13 @@ fn extract_channel(et: &mut ExifTool, table: Table, number: i64, record: &DictRe
         add_flattened_tags(table, Some(&(&*id).into()), false, true);
         tag
     });
-    let names: Vec<PStr> = pdata!("@GM.pm/channel").items().skip(1).map(|n| n.text().into()).collect();
+    let names: Vec<Str> = tables::gm::CHANNEL.iter().skip(1).map(|name| Str::from(*name)).collect();
     // extract channel structure if specified
     if struct_opt != 0 {
         let mut hash: Hv = names.iter().cloned().zip(record.values.iter().cloned()).collect();
-        let keys = names.iter().map(|n| Sv::from(n.clone())).collect();
-        hash.insert("_ordered_keys_".into(), Sv::list(keys));
-        et.found_tag(&tag, Sv::hash(hash));
+        let keys = names.iter().map(|n| Value::from(n.clone())).collect();
+        hash.insert("_ordered_keys_".into(), Value::list(keys));
+        et.found_tag(&tag, Value::hash(hash));
     }
     // extract flattened channel elements
     if struct_opt == 0 || struct_opt == 2 {
@@ -319,38 +310,38 @@ fn add_channel(et: &mut ExifTool, marl: Table, record: &DictRecord) -> Channel {
     if !tag.flag("Description") {
         tag.set("Description", record.description.clone());
     }
-    let units = pdata!("GM.pm/convertUnits").lookup(&record.raw_units);
-    let units = units.map_or_else(|| record.raw_units.clone(), |u| u.text().into());
+    let units = tables::gm::CONVERT_UNITS.look_up(&record.raw_units);
+    let units = units.map_or_else(|| record.raw_units.clone(), Str::from);
     if tag.print_conv().is_none() {
         // add a default print conversion
-        let conv = pdata!("GM.pm/printConv").lookup(&units).map(|c| PStr::from(c.text()));
-        let conv = conv.unwrap_or_else(|| [b"\"$val ", &quote_meta(&units)[..], b"\""].concat().into());
-        tag.set_print_conv(Some(Conv::expr(conv)));
+        tag.set("Units", units.clone());
+        tag.set_print_conv(Some(Conv::Func(print_with_units)));
     }
     // adjust multiplier/offset as necessary to scale to more appropriate units
     // (ie. to the units actually specified in this dictionary -- d'oh)
-    let scale = pdata!("GM.pm/changeScale").lookup(&units).map_or(Sv::Int(1), |n| n.to_sv());
-    let offset = pdata!("GM.pm/changeOffset").lookup(&units).map_or(Sv::Int(0), |n| n.to_sv());
+    let scale = tables::gm::CHANGE_SCALE.look_up(&units).map_or(Value::Int(1), Value::from);
+    let offset = tables::gm::CHANGE_OFFSET.look_up(&units).map_or(Value::Int(0), Value::from);
     let sum = record.range.0.to_int() + record.range.1.to_int();
     Channel {
         name,
         mult: num::mul(&record.mult.into(), &scale),
         offset: num::add(&num::mul(&record.offset.into(), &scale), &offset),
-        init: Sv::Int(sum / 2), // initial value for difference readings
+        init: Value::Int(sum / 2), // initial value for difference readings
         csv_conv: tag.get("CSVConv").defined(),
     }
 }
 
-/// `"\Q$text\E"`: a backslash before each character that isn't part of a word.
-fn quote_meta(text: &[u8]) -> Vec<u8> {
-    let quote = |b: &u8| if b.is_ascii_alphanumeric() || *b == b'_' { vec![*b] } else { vec![b'\\', *b] };
-    text.iter().flat_map(quote).collect()
+/// Print conversion for a channel whose units are in its definition.
+fn print_with_units(v: &Value, cx: &mut Cx<'_>) -> Value {
+    let units = cx.attribute("Units");
+    match tables::gm::PRINT_CONV.look_up(&units) {
+        Some(format) => sprintf!(format, v),
+        None => cat![v, " ", units],
+    }
 }
 
 /// Process GM 'marl' ctbx data (ref PH).
 /// (see <https://exiftool.org/forum/index.php?topic=11335.msg61393#msg61393>)
-///
-/// @perl Image::ExifTool::GM::Process_marl
 pub fn process_marl(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("marl", None, Some(data.len() as i64));
@@ -360,7 +351,7 @@ pub fn process_marl(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     }
     // (we use the 0th channel for the TimeStamp)
     let state = et.state::<State>();
-    let time = state.values.get(0).cloned().unwrap_or(Sv::Int(-1));
+    let time = state.values.get(0).cloned().unwrap_or(Value::Int(-1));
     state.values.set(0, time.clone());
     let requested = |et: &ExifTool, name: &[u8]| et.req_tag_lookup.contains(name);
     let gps_time = requested(et, b"gpsdatetime");
@@ -384,14 +375,14 @@ pub fn process_marl(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let state = et.state::<State>();
     state.max_time = reader.time.clone();
     state.values.set(0, reader.time); // save last timestamp
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Reads the timed metadata.
 struct MarlReader {
     table: Table,
-    data: PStr,
+    data: Str,
     data_pos: i64,
     /// Extract the TimeStamp and GPSDateTime tags?
     time_stamp: bool,
@@ -399,15 +390,15 @@ struct MarlReader {
     /// Show the binary data of each measurement?
     verbose: bool,
     /// Running time stamp
-    time: Sv,
-    max_time: Sv,
+    time: Value,
+    max_time: Value,
 }
 
 /// A measurement.
 struct Measurement {
     channel: Channel,
     number: i64,
-    val: Sv,
+    val: Value,
     /// Differences of the channel number and the value, for a difference record
     diff: Option<(i64, i64)>,
 }
@@ -432,7 +423,7 @@ impl MarlReader {
                 let number = words.0 & 0x0fffffff;
                 state.channel = Some(number);
                 let Some(channel) = state.channel(number) else { return Some(8) }; // (shouldn't happen)
-                let val = Sv::Int(signed(words.1, 32));
+                let val = Value::Int(signed(words.1, 32));
                 state.values.set(number, val.clone());
                 if pos + 16 > self.data.len() as i64 {
                     return None; // (shouldn't happen)
@@ -500,12 +491,12 @@ impl MarlReader {
     }
 
     /// Show the binary data of a measurement (always in the standard output).
-    fn show(&self, pos: i64, words: (i64, i64), measurement: &Measurement, scaled: &Sv) {
+    fn show(&self, pos: i64, words: (i64, i64), measurement: &Measurement, scaled: &Value) {
         let Measurement { channel, number, val, diff } = measurement;
         let out = OutFile::stdout();
         let addr = self.data_pos + pos;
         let (number_diff, val_diff) = diff.map_or_else(Default::default, |(n, v)| (format!("{n:+}"), format!("{v:+}")));
-        let start = psprintf!("| %8.4x: %.8x %.8x chan%s=%.2d ", addr, words.0, words.1, number_diff, *number);
+        let start = strf!("| %8.4x: %.8x %.8x chan%s=%.2d ", addr, words.0, words.1, number_diff, *number);
         let (mult, offset) = (channel.mult.to_text(), channel.offset.to_text());
         let values = format!("{val_diff} = {} * {mult} + {offset} = {}\n", val.to_text(), scaled.to_text());
         out.write([&start[..], &channel.name[..], values.as_bytes()].concat());
@@ -513,7 +504,7 @@ impl MarlReader {
             let time = (be32(&self.data, pos + 8), be32(&self.data, pos + 12));
             let sec = self.time.to_num() / 1e7;
             let text = "| %8.4x: %.8x %.8x         TimeStamp = %.6f sec\n";
-            out.write(psprintf!(text, addr + 8, time.0, time.1, sec));
+            out.write(strf!(text, addr + 8, time.0, time.1, sec));
         }
     }
 }
@@ -549,10 +540,5 @@ mod tests {
     fn signed_numbers() {
         assert_eq!((signed(0x3f, 6), signed(0x20, 6), signed(0x1f, 6)), (-1, -32, 31));
         assert_eq!((signed(0x800000, 24), signed(0xffffffff, 32)), (-0x800000, -1));
-    }
-
-    #[test]
-    fn quoted_text() {
-        assert_eq!(quote_meta(b"km/h \xc2\xb0_1"), b"km\\/h\\ \\\xc2\\\xb0_1");
     }
 }

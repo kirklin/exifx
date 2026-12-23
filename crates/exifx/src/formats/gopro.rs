@@ -2,34 +2,33 @@
 //! Port of `GoPro.pm`.
 
 use super::quicktime::convert::printable_tag_id;
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, format_size, get8u, read_value};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, table, Table};
-use crate::engine::tag::{SubDir, TagInfo};
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{num, PStr, Sv};
-use crate::{pdata, rx};
+use crate::engine::tag::TagInfo;
+use crate::regex::split_words;
+use crate::tables::def::SubDir;
+use crate::value::{num, LookUp, Str, Value};
 
 // ---- conversions -----------------------------------------------------------------------
 
 /// Convert system time to an EXIF-format date/time string with milliseconds.
-///
-/// @perl Image::ExifTool::GoPro::ConvertSystemTime
-fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
+pub fn convert_system_time(et: &mut ExifTool, val: &Value) -> Value {
     if !et.flag("SystemTimeList") {
         return "<uncalibrated>".into();
     }
     if !et.flag("SystemTimeListSorted") {
         let mut list = et.get("SystemTimeList").as_list().map_or(vec![], |l| l.to_vec());
         list.sort_by(|a, b| a.at(0).to_num().total_cmp(&b.at(0).to_num()));
-        et.set("SystemTimeList", Sv::list(list));
+        et.set("SystemTimeList", Value::list(list));
         et.set("SystemTimeListSorted", 1);
     }
     let list = et.get("SystemTimeList");
-    let Some(times) = list.as_list().filter(|l| !l.is_empty()) else { return Sv::Undef };
-    let known = |i: usize, column: usize| times.get(i).map_or(Sv::Undef, |t| t.at(column));
+    let Some(times) = list.as_list().filter(|l| !l.is_empty()) else { return Value::Undef };
+    let known = |i: usize, column: usize| times.get(i).map_or(Value::Undef, |t| t.at(column));
     let number = val.to_num();
     // perform binary search to find this system time value
     let (mut i, mut j) = (0, times.len() - 1);
@@ -44,8 +43,8 @@ fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
     // (a bit tricky to remove fractional seconds then add them back again after
     //  the date/time conversion while avoiding round-off errors which could
     //  put the seconds out by 1...)
-    let text = time.to_pstr();
-    let parts = rx!(r"^(\d+)(\.\d+)").captures(&text).map(|m| (Sv::from(m.pstr(1)), m.pstr(2)));
+    let text = time.to_str();
+    let parts = rx!(r"^(\d+)(\.\d+)").captures(&text).map(|m| (Value::from(m.str(1)), m.str(2)));
     let known_time = parts.is_some();
     let (seconds, fraction) = parts.unwrap_or_default();
     let date = convert_unix_time(&seconds, et.options.quick_time_utc.truthy(), None);
@@ -58,19 +57,17 @@ fn convert_system_time(et: &mut ExifTool, val: &Sv) -> Sv {
 const DIVISION: &str = "division (/)";
 
 /// Scale values by the last 'SCAL' constants. `val` is a string of values or a list of them.
-///
-/// @perl Image::ExifTool::GoPro::ScaleValues
-fn scale_values(val: &mut Sv, scale: &Sv) {
+fn scale_values(val: &mut Value, scale: &Value) {
     // (a single constant of zero is ignored)
     if !val.truthy() || !scale.truthy() {
         return;
     }
-    let numbers = |v: &Sv| split_words(&v.to_pstr()).into_iter().map(Sv::from).collect::<Vec<Sv>>();
+    let numbers = |v: &Value| split_words(&v.to_str()).into_iter().map(Value::from).collect::<Vec<Value>>();
     let mut scale = numbers(scale);
     if scale.is_empty() {
         return;
     }
-    let mut scaled = |v: &Sv| -> Option<Sv> {
+    let mut scaled = |v: &Value| -> Option<Value> {
         let mut vals = numbers(v);
         for (i, n) in vals.iter_mut().enumerate() {
             let s = i % scale.len();
@@ -79,11 +76,11 @@ fn scale_values(val: &mut Sv, scale: &Sv) {
             num::numify_warn(n, DIVISION);
             *n = num::div(n, &scale[s])?;
         }
-        Some(vals.iter().map(Sv::to_pstr).collect::<Vec<PStr>>().join(&b' ').into())
+        Some(vals.iter().map(Value::to_str).collect::<Vec<Str>>().join(&b' ').into())
     };
     let new = match val.as_list() {
         Some(list) if list.len() == 1 => scaled(&list[0]),
-        Some(list) => list.iter().map(scaled).collect::<Option<Vec<Sv>>>().map(Sv::list),
+        Some(list) => list.iter().map(scaled).collect::<Option<Vec<Value>>>().map(Value::list),
         None => scaled(val),
     };
     // (the original stops with an error if one of the constants is zero)
@@ -92,20 +89,18 @@ fn scale_values(val: &mut Sv, scale: &Sv) {
 }
 
 /// Add units to values for human-readable output, given the key of the tag.
-///
-/// @perl Image::ExifTool::GoPro::AddUnits
-fn add_units(et: &ExifTool, val: &Sv, key: &Sv) -> Sv {
-    let units = et.tag_extra.get(&key.to_pstr()).map_or(Sv::Undef, |x| x.get("Units"));
+pub fn add_units(et: &ExifTool, val: &Value, key: &Str) -> Value {
+    let units = et.tag_extra.get(key).map_or(Value::Undef, |x| x.get("Units"));
     if !units.truthy() {
         return val.clone();
     }
     let units = units.as_list().map_or_else(|| vec![units.clone()], |u| u.to_vec());
-    let mut vals = split_words(&val.to_pstr());
+    let mut vals = split_words(&val.to_str());
     if units.len() != vals.len() {
         return val.clone();
     }
     for (v, unit) in vals.iter_mut().zip(&units).filter(|(_, u)| u.truthy()) {
-        *v = [&v[..], b" ", &unit.to_pstr()].concat().into();
+        *v = [&v[..], b" ", &unit.to_str()].concat().into();
     }
     vals.join(&b' ').into()
 }
@@ -113,9 +108,7 @@ fn add_units(et: &ExifTool, val: &Sv, key: &Sv) -> Sv {
 // ---- reading ------------------------------------------------------------------------------
 
 /// Process a string of values (or an array of strings) to extract as separate tags.
-///
-/// @perl Image::ExifTool::GoPro::ProcessString
-fn process_string(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_string(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let list = dir.get("DataRef");
     let list = list.as_list().map_or_else(|| vec![dir.data().into()], |l| l.to_vec());
     et.verbose_dir("GoPro structure", None, None);
@@ -130,7 +123,7 @@ fn process_string(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     };
     for string in &list {
         let mut i = 0;
-        for val in split_words(&string.to_pstr()) {
+        for val in split_words(&string.to_str()) {
             et.handle_tag(tags, i, val);
             i += 1;
             if !tags.contains(i) {
@@ -150,8 +143,6 @@ fn process_string(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 
 /// Process "GP\x06\0" records in an MP4 'mdat' atom, given the file and the number of bytes.
 /// Returns the size of the GoPro record, or 0 if there is an error.
-///
-/// @perl Image::ExifTool::GoPro::ProcessGP6
 pub fn process_gp6(et: &mut ExifTool, dir: &DirInfo) -> i64 {
     let Some(raf) = &dir.raf else { return 0 };
     let mut len = dir.dir_len.unwrap_or(0);
@@ -170,13 +161,13 @@ pub fn process_gp6(et: &mut ExifTool, dir: &DirInfo) -> i64 {
         }
         len -= size + 16;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     dir.dir_len.unwrap_or(0) - len
 }
 
 /// A record of GoPro metadata.
 struct Record {
-    id: PStr,
+    id: Str,
     /// Code of the format
     format: i64,
     len: i64,
@@ -191,36 +182,36 @@ impl Record {
     }
 
     /// ExifTool format for a code.
-    fn format_name(code: i64) -> Option<PStr> {
-        pdata!("GoPro.pm/goProFmt").lookup_int(code).map(|f| f.text().into())
+    fn format_name(code: i64) -> Option<Str> {
+        tables::gopro::GOPRO_FORMAT.look_up(code).map(Str::from)
     }
 
     /// Read the values. `struct_type` has the formats of the fields of a structure.
-    fn read(&self, data: &PStr, struct_type: Option<&PStr>) -> Sv {
+    fn read(&self, data: &Str, struct_type: Option<&Str>) -> Value {
         let format = Record::format_name(self.format).unwrap_or_else(|| "undef".into());
         if let Some(fields) = struct_type.filter(|_| self.format == 0x3f) {
             // decode structure with format given by previous 'TYPE'
             let items = (0..self.count).map(|i| self.read_struct(data, self.pos + i * self.len, fields));
-            let mut items: Vec<Sv> = items.filter(|s| !s.is_empty()).map(|s| s.join(&b' ').into()).collect();
-            return if items.len() > 1 { Sv::list(items) } else { items.pop().unwrap_or_default() };
+            let mut items: Vec<Value> = items.filter(|s| !s.is_empty()).map(|s| s.join(&b' ').into()).collect();
+            return if items.len() > 1 { Value::list(items) } else { items.pop().unwrap_or_default() };
         }
         let is_text = format == "string";
         if (is_text || format == "undef") && self.count > 1 && self.len > 1 {
             // unpack multiple undef/string values as a list
             let items = (0..self.count).map(|i| data.substr(self.pos + i * self.len, self.len));
-            let end = |s: &PStr| s.iter().rposition(|c| !matches!(c, 0 | 9..=13 | b' ')).map_or(0, |n| n + 1);
+            let end = |s: &Str| s.iter().rposition(|c| !matches!(c, 0 | 9..=13 | b' ')).map_or(0, |n| n + 1);
             let items = items.map(|s| if is_text { s.slice(..end(&s)) } else { s });
-            return Sv::list(items.map(Sv::from).collect());
+            return Value::list(items.map(Value::from).collect());
         }
         read_value(data, self.pos, &format, None, Some(self.size()))
     }
 
-    fn read_struct(&self, data: &PStr, pos: i64, fields: &PStr) -> Vec<PStr> {
+    fn read_struct(&self, data: &Str, pos: i64, fields: &Str) -> Vec<Str> {
         let mut vals = Vec::new();
         let mut offset = 0;
         for code in fields.iter().map(|c| i64::from(*c)) {
             let Some(format) = Record::format_name(code) else { break };
-            let len = pdata!("GoPro.pm/goProSize").lookup_int(code).map_or_else(|| format_size(&format), |n| n.to_int());
+            let len = tables::gopro::GOPRO_SIZE.look_up(code).unwrap_or_else(|| format_size(&format));
             if len == 0 || offset + len > self.len {
                 break;
             }
@@ -228,7 +219,7 @@ impl Record {
             if val.is_undef() {
                 break;
             }
-            vals.push(val.to_pstr());
+            vals.push(val.to_str());
             offset += len;
         }
         vals
@@ -236,15 +227,13 @@ impl Record {
 }
 
 /// Process GoPro metadata (gpmd samples, GPMF box, or APP6).
-///
-/// @perl Image::ExifTool::GoPro::ProcessGoPro
-fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - pos);
     let verbose = et.verbose() > 0;
     if verbose {
-        let name = dir.dir_name.clone().filter(PStr::truthy).unwrap_or_else(|| "GPMF".into());
+        let name = dir.dir_name.clone().filter(Str::truthy).unwrap_or_else(|| "GPMF".into());
         et.verbose_dir(&name[..], None, Some(end - pos));
     }
     et.set("FoundEmbedded", 1);
@@ -258,7 +247,7 @@ fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         et.set_group0 = Some(name.into());
     }
     // values of the last TYPE, UNIT/SIUN and SCAL records
-    let (mut fields, mut unit, mut scale) = (None, Sv::Undef, Sv::Undef);
+    let (mut fields, mut unit, mut scale) = (None, Value::Undef, Value::Undef);
     while pos + 8 <= end {
         let id = data.substr(pos, 4);
         let valid = |c: &u8| c.is_ascii_alphanumeric() || b"-_ ".contains(c);
@@ -283,7 +272,7 @@ fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         let mut val = r.read(&data, fields.as_ref());
         // save TYPE, UNIT/SIUN and SCAL values for later
         match &r.id[..] {
-            b"TYPE" => fields = val.clone().defined().map(|v| v.to_pstr()),
+            b"TYPE" => fields = val.clone().defined().map(|v| v.to_str()),
             b"UNIT" | b"SIUN" => unit = val.clone(),
             b"SCAL" => scale = val.clone(),
             _ => {}
@@ -297,7 +286,7 @@ fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             info.set_description(format!("GoPro {name}"));
             info.set("Unknown", 1);
             if format == 0 {
-                info.set_sub_dir(Some(SubDir::table("Image::ExifTool::GoPro::GPMF")));
+                info.set_sub_dir(Some(SubDir::of(&tables::gopro::GPMF)));
             }
             tag = Some(add_tag_to_table(tags, &r.id, info, false));
         }
@@ -329,30 +318,20 @@ fn process_gopro(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     1
 }
 
-crate::subs! { "Image::ExifTool::GoPro" =>
-    Val ConvertSystemTime = |et, a| convert_system_time(et, &a[0]);
-    Val AddUnits = |et, a| match a {
-        [_, val, key, ..] => add_units(et, val, key),
-        _ => Sv::Undef,
-    };
-    Process ProcessString = process_string;
-    Process ProcessGoPro = process_gopro;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     #[test]
     fn system_time() {
         let mut et = ExifTool::new();
         assert_eq!(convert_system_time(&mut et, &"1.5".into()).to_text(), "<uncalibrated>");
-        let known: Vec<Sv> = [["3", "1544123460.25"], ["1", "1544123456"], ["7", "1544123464.75"]]
+        let known: Vec<Value> = [["3", "1544123460.25"], ["1", "1544123456"], ["7", "1544123464.75"]]
             .iter()
-            .map(|t| Sv::list(vec![t[0].into(), t[1].into()]))
+            .map(|t| Value::list(vec![t[0].into(), t[1].into()]))
             .collect();
-        et.set("SystemTimeList", Sv::list(known));
+        et.set("SystemTimeList", Value::list(known));
         let mut convert = |val: &str| {
             let (date, warnings) = collect_warnings(|| convert_system_time(&mut et, &val.into()));
             (date.to_text().to_string(), warnings.last().map(|w| w.to_text().trim_end().to_string()))
@@ -366,17 +345,17 @@ mod tests {
 
     #[test]
     fn scaling() {
-        let scaled = |val: Sv, scale: &str| {
+        let scaled = |val: Value, scale: &str| {
             let mut val = val;
             scale_values(&mut val, &scale.into());
             match val.as_list() {
-                Some(l) => l.iter().map(Sv::to_text).collect::<Vec<_>>().join("|"),
+                Some(l) => l.iter().map(Value::to_text).collect::<Vec<_>>().join("|"),
                 None => val.to_text(),
             }
         };
         assert_eq!(scaled("331264969 1171481 100".into(), "10000000 1000"), "33.1264969 1171.481 1e-05");
-        assert_eq!(scaled(Sv::list(vec!["1 2 3".into(), "4".into()]), "3"), "0.333333333333333 0.666666666666667 1|1.33333333333333");
-        assert_eq!(scaled(Sv::list(vec!["10".into()]), "4"), "2.5");
+        assert_eq!(scaled(Value::list(vec!["1 2 3".into(), "4".into()]), "3"), "0.333333333333333 0.666666666666667 1|1.33333333333333");
+        assert_eq!(scaled(Value::list(vec!["10".into()]), "4"), "2.5");
         assert_eq!(scaled("5".into(), ""), "5");
         // (there is a warning the first time that a constant isn't a number)
         let (_, warnings) = collect_warnings(|| assert_eq!(scaled("5 6 7 8 B".into(), "10 2z"), "0.5 3 0.7 4 0"));

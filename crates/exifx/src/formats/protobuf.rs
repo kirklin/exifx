@@ -15,19 +15,15 @@
 //!
 //! Reference: <https://protobuf.dev/programming-guides/encoding/>
 
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32s, get32u, get_double, get_float, read_value, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::value::{num, Str, Value};
 use rustc_hash::FxHashMap;
-
-crate::subs! { "Image::ExifTool::Protobuf" =>
-    Process ProcessProtobuf = process_protobuf;
-}
 
 /// Smallest unsigned integer that we interpret as int64s.
 const INT64S_MIN: u64 = 0xffffffff00000000;
@@ -37,7 +33,7 @@ const MAX_DEPTH: usize = 200;
 
 /// Reads records.
 struct Reader<'a> {
-    data: &'a PStr,
+    data: &'a Str,
     pos: usize,
     /// Bit 0 of the last number (necessary for numbers that are too large to be exact)
     bit0: bool,
@@ -45,20 +41,18 @@ struct Reader<'a> {
 
 /// Payload of a record.
 struct Record {
-    data: Sv,
+    data: Value,
     id: u64,
     kind: u64,
 }
 
 impl<'a> Reader<'a> {
-    fn new(data: &'a PStr) -> Reader<'a> {
+    fn new(data: &'a Str) -> Reader<'a> {
         Reader { data, pos: 0, bit0: false }
     }
 
     /// Read bytes. `None` if there are less.
-    ///
-    /// @perl Image::ExifTool::Protobuf::GetBytes
-    fn bytes(&mut self, count: usize) -> Option<PStr> {
+    fn bytes(&mut self, count: usize) -> Option<Str> {
         let end = self.pos.checked_add(count).filter(|end| *end <= self.data.len())?;
         let bytes = self.data.slice(self.pos..end);
         self.pos = end;
@@ -73,29 +67,25 @@ impl<'a> Reader<'a> {
 
     /// Read a variable-length integer. It is a floating-point number if it doesn't fit in 64
     /// bits.
-    ///
-    /// @perl Image::ExifTool::Protobuf::VarInt
-    fn var_int(&mut self) -> Option<Sv> {
+    fn var_int(&mut self) -> Option<Value> {
         let mut byte = self.byte()?;
-        let mut val = Sv::Int(byte & 0x7f);
+        let mut val = Value::Int(byte & 0x7f);
         self.bit0 = byte & 0x01 != 0;
-        let mut factor = Sv::Int(128);
+        let mut factor = Value::Int(128);
         let mut count = 0;
         while byte & 0x80 != 0 {
             byte = self.byte()?;
-            val = num::add(&val, &num::mul(&Sv::Int(byte & 0x7f), &factor));
+            val = num::add(&val, &num::mul(&Value::Int(byte & 0x7f), &factor));
             count += 1;
             if byte & 0x80 != 0 && count > 32 {
                 return None; // (a reasonable limit)
             }
-            factor = num::mul(&factor, &Sv::Int(128));
+            factor = num::mul(&factor, &Value::Int(128));
         }
         Some(val)
     }
 
     /// Read a record. `None` if there is an error.
-    ///
-    /// @perl Image::ExifTool::Protobuf::ReadRecord
     fn record(&mut self) -> Option<Record> {
         let head = num::to_uv(&self.var_int()?);
         let (id, kind) = (head >> 3, head & 0x07);
@@ -106,11 +96,11 @@ impl<'a> Reader<'a> {
             1 => self.bytes(8)?.into(),
             // string, bytes or protobuf
             2 => match self.var_int().map_or(0, |len| num::to_uv(&len)) {
-                0 => PStr::EMPTY.into(),
+                0 => Str::EMPTY.into(),
                 len => self.bytes(usize::try_from(len).ok()?)?.into(),
             },
             // (deprecated start and end group)
-            3 | 4 => PStr::EMPTY.into(),
+            3 | 4 => Str::EMPTY.into(),
             // 32-bit number
             5 => self.bytes(4)?.into(),
             _ => return None,
@@ -120,9 +110,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Check to see if this could be a protobuf object.
-///
-/// @perl Image::ExifTool::Protobuf::IsProtobuf
-fn is_protobuf(data: &PStr) -> bool {
+fn is_protobuf(data: &Str) -> bool {
     let mut reader = Reader::new(data);
     while reader.record().is_some() {
         if reader.pos == data.len() {
@@ -136,17 +124,15 @@ fn is_protobuf(data: &PStr) -> bool {
 /// little-endian afterwards.
 ///
 /// `dir` has `data_pt`, `data_pos`, `dir_name` and `base`.
-///
-/// @perl Image::ExifTool::Protobuf::ProcessProtobuf
 pub fn process_protobuf(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     process(et, dir, table, "", 0);
     1
 }
 
 /// Prefix for the IDs of tags in each type of directory, from the name of the protocol
-/// (`$$et{ProtoPrefix}`).
+/// (`ProtoPrefix`).
 #[derive(Default)]
-struct ProtoPrefix(FxHashMap<PStr, PStr>);
+struct ProtoPrefix(FxHashMap<Str, Str>);
 
 /// Process a directory. `prefix` has the IDs of the parents.
 fn process(et: &mut ExifTool, dir: &DirInfo, table: Table, prefix: &str, depth: usize) {
@@ -173,7 +159,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, table: Table, prefix: &str, depth: 
             et.warn("Protobuf format error");
             break;
         };
-        let value = record.data.to_pstr();
+        let value = record.data.to_str();
         if record.kind == 2 && rx!(r"\.proto$").is_match(&value) {
             // save protocol name separately for directory type
             let protocol = [&value.substr(0, -6)[..], b"_"].concat().into();
@@ -181,7 +167,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, table: Table, prefix: &str, depth: 
             et.handle_tag(table, "Protocol", &value);
         }
         let protocol = et.state::<ProtoPrefix>().0.get(&dir_name).cloned().unwrap_or_default();
-        let id = PStr::from([&protocol[..], format!("{prefix}{}", record.id).as_bytes()].concat());
+        let id = Str::from([&protocol[..], format!("{prefix}{}", record.id).as_bytes()].concat());
         let tag = match table.info(&id) {
             Some(tag) if record.kind != 2 && tag.unknown() != 0 && !unknown => continue,
             Some(tag) => tag,
@@ -244,11 +230,11 @@ fn process(et: &mut ExifTool, dir: &DirInfo, table: Table, prefix: &str, depth: 
 }
 
 /// Format binary payload into a useful value. Also returns the format of the data.
-fn format_value(record: &Record, data: &PStr, bit0: bool, tag: &TagRef) -> (Sv, Option<PStr>) {
-    let Some(format) = tag.format().filter(|f| Sv::from(f).truthy()) else {
+fn format_value(record: &Record, data: &Str, bit0: bool, tag: &TagRef) -> (Value, Option<Str>) {
+    let Some(format) = tag.format().filter(|f| Value::from(f).truthy()) else {
         // (known sub-directories don't have a value)
         let is_dir = record.kind == 2 && tag.sub_dir().is_some();
-        return (if is_dir { Sv::Undef } else { unknown_value(record, data) }, None);
+        return (if is_dir { Value::Undef } else { unknown_value(record, data) }, None);
     };
     let val = match record.kind {
         0 if format == "signed" => zigzag(&record.data, bit0),
@@ -274,32 +260,32 @@ fn format_value(record: &Record, data: &PStr, bit0: bool, tag: &TagRef) -> (Sv, 
 }
 
 /// Signed value of a number with the sign in the lowest bit.
-fn zigzag(val: &Sv, negative: bool) -> Sv {
-    if num::cmp(val, &Sv::Uint(u64::MAX)).is_some_and(|o| o.is_gt()) {
+fn zigzag(val: &Value, negative: bool) -> Value {
+    if num::cmp(val, &Value::Uint(u64::MAX)).is_some_and(|o| o.is_gt()) {
         // use double math (15 decimal digits precision)
         let half = val.to_num() / 2.0;
-        return Sv::Num(if negative { -half.trunc() - 1.0 } else { half });
+        return Value::Num(if negative { -half.trunc() - 1.0 } else { half });
     }
     // use integer math
     let val = num::to_uv(val);
     let half = (val >> 1) as i64;
-    Sv::Int(if val & 1 != 0 { -half - 1 } else { half })
+    Value::Int(if val & 1 != 0 { -half - 1 } else { half })
 }
 
 /// Signed value of a number with all upper 32 bits set (the upper 32 bits are just tossed), or
 /// `None` for other numbers.
-fn signed64(val: &Sv) -> Option<Sv> {
-    let min = Sv::Uint(INT64S_MIN);
+fn signed64(val: &Value) -> Option<Value> {
+    let min = Value::Uint(INT64S_MIN);
     if num::cmp(val, &min)?.is_lt() {
         return None;
     }
     // Note: do the two subtractions because the sum
     // is too large for a 64-bit integer
-    Some(num::sub(&num::sub(val, &min), &Sv::Int(4294967296)))
+    Some(num::sub(&num::sub(val, &min), &Value::Int(4294967296)))
 }
 
 /// Value of a tag without a format: all interpretations that are possible.
-fn unknown_value(record: &Record, data: &PStr) -> Sv {
+fn unknown_value(record: &Record, data: &Str) -> Value {
     let hex = || data.iter().map(|b| format!("{b:02x}")).collect::<String>();
     let text = match record.kind {
         // varInt
@@ -309,11 +295,11 @@ fn unknown_value(record: &Record, data: &PStr) -> Sv {
                 Some(n) => ("int64s", n),
                 None => ("signed", zigzag(val, false)),
             };
-            let hex = psprintf!("%x", val);
+            let hex = strf!("%x", val);
             format!("{} (0x{}, {kind} {})", val.to_text(), hex.to_text(), signed.to_text())
         }
         // 64-bit number
-        1 => format!("0x{} (double {})", hex(), Sv::Num(get_double(data, 0)).to_text()),
+        1 => format!("0x{} (double {})", hex(), Value::Num(get_double(data, 0)).to_text()),
         // string or bytes
         2 => return unknown_bytes(data).into(),
         // 32-bit number
@@ -322,7 +308,7 @@ fn unknown_value(record: &Record, data: &PStr) -> Sv {
             if data.get(3).is_some_and(|b| b & 0x80 != 0) {
                 text.push_str(&format!(", int32s {}", get32s(data, 0)));
             }
-            text + &format!(", float {})", Sv::Num(get_float(data, 0)).to_text())
+            text + &format!(", float {})", Value::Num(get_float(data, 0)).to_text())
         }
         _ => return record.data.clone(),
     };
@@ -330,7 +316,7 @@ fn unknown_value(record: &Record, data: &PStr) -> Sv {
 }
 
 /// Bytes of an unknown record as text or hexadecimal digits.
-fn unknown_bytes(data: &PStr) -> PStr {
+fn unknown_bytes(data: &Str) -> Str {
     // check for rational value (2 varInt values)
     let mut reader = Reader::new(data);
     let mut rational = String::new();
@@ -355,7 +341,7 @@ fn unknown_bytes(data: &PStr) -> PStr {
 mod tests {
     use super::*;
 
-    fn from_hex(hex: &str) -> PStr {
+    fn from_hex(hex: &str) -> Str {
         let digits: Vec<u8> = hex.bytes().filter(u8::is_ascii_hexdigit).collect();
         let byte = |d: &[u8]| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap();
         digits.chunks(2).map(byte).collect::<Vec<_>>().into()
@@ -391,7 +377,7 @@ mod tests {
         let value = |hex: &str| {
             let data = from_hex(hex);
             let record = Reader::new(&data).record().unwrap();
-            unknown_value(&record, &record.data.to_pstr()).to_text()
+            unknown_value(&record, &record.data.to_str()).to_text()
         };
         assert_eq!(value("0805"), "5 (0x5, signed -3)");
         assert_eq!(value("08ffffffffffffffffff01"), "18446744073709551615 (0xffffffffffffffff, int64s -1)");

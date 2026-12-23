@@ -14,20 +14,15 @@
 
 use super::import::read_json;
 use super::quicktime_stream::convert_lat_lon;
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::le32;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
-use crate::perl::{num, Hv, PStr, Regex, Sv};
-use crate::{psprintf, rx};
+use crate::regex::Regex;
+use crate::value::{num, Hv, Str, Value};
 use std::collections::BTreeMap;
-
-crate::subs! { "Image::ExifTool::LigoGPS" =>
-    Process ProcessLigoGPS = |et, dir, table| process_ligo_gps(et, dir, table, false);
-    Process ProcessLigoJSON = |et, dir, table| process_ligo_json(et, &dir.data(), 0, table);
-    Process ProcessGKU = process_gku;
-}
 
 /// knots --> km/h
 const KNOTS_TO_KPH: f64 = 1.852;
@@ -43,11 +38,11 @@ const SPEED_IN_KPH: u8 = 0x02;
 /// Replacement for each enciphered character.
 type CipherTable = [u8; 256];
 
-/// What is known about the cipher so far (`$$et{LigoCipher}`).
+/// What is known about the cipher so far (`LigoCipher`).
 #[derive(Default)]
 struct Cipher {
     /// Records that can't be deciphered yet.
-    cache: Vec<PStr>,
+    cache: Vec<Str>,
     /// Characters that came after each last digit of the seconds.
     next: BTreeMap<u8, Vec<u8>>,
     /// Last digit of the seconds in the previous record.
@@ -57,8 +52,6 @@ struct Cipher {
 }
 
 /// Clean up cipher variables and print warning if deciphering was unsuccessful.
-///
-/// @perl Image::ExifTool::LigoGPS::CleanupCipher
 fn cleanup_cipher(et: &mut ExifTool) {
     if et.state::<Option<Cipher>>().take().is_some_and(|c| c.table.is_none()) {
         et.warn("Not enough GPS points to determine cipher for decoding LIGOGPSINFO");
@@ -66,8 +59,6 @@ fn cleanup_cipher(et: &mut ExifTool) {
 }
 
 /// Un-do LIGOGPS fuzzing of a latitude and longitude.
-///
-/// @perl Image::ExifTool::LigoGPS::UnfuzzLigoGPS
 fn unfuzz(lat: f64, lon: f64, scale: f64) -> (f64, f64) {
     let lat2 = (lat / 10.0).trunc() * 10.0;
     let lon2 = (lon / 10.0).trunc() * 10.0;
@@ -76,9 +67,7 @@ fn unfuzz(lat: f64, lon: f64, scale: f64) -> (f64, f64) {
 
 /// Decrypt a LIGOGPSINFO record (starting with "####" and the size of the encrypted data).
 /// The result starts with a 4-byte counter. `None` if the data is invalid.
-///
-/// @perl Image::ExifTool::LigoGPS::DecryptLigoGPS
-fn decrypt(rec: &[u8]) -> Option<PStr> {
+fn decrypt(rec: &[u8]) -> Option<Str> {
     let len = le32(rec, 4);
     if len < 4 {
         return None;
@@ -118,8 +107,6 @@ fn decrypt(rec: &[u8]) -> Option<PStr> {
 ///
 /// - tries all possible orders until a complete cycle is established
 /// - this complexity is necessary because GPS may skip some seconds
-///
-/// @perl Image::ExifTool::LigoGPS::OrderCipherDigits
 fn order_digits(mut ch: u8, next: &BTreeMap<u8, Vec<u8>>, order: &mut Vec<u8>, mut used: Vec<u8>) -> bool {
     while let Some(list) = next.get(&ch) {
         if order.len() >= 10 {
@@ -158,7 +145,7 @@ impl Cipher {
     /// Remember a record, and try to find the cipher. `first` is the first digit of the year,
     /// `colon` the separator in the time, and `digit` the last digit of the seconds. True if
     /// the cipher is known now.
-    fn add(&mut self, et: &mut ExifTool, rec: &PStr, first: u8, colon: u8, digit: u8) -> bool {
+    fn add(&mut self, et: &mut ExifTool, rec: &Str, first: u8, colon: u8, digit: u8) -> bool {
         self.cache.push(rec.clone()); // cache records until we can decipher them
         let Some(last) = self.last_digit.replace(digit) else { return false };
         if last == digit {
@@ -225,7 +212,7 @@ fn add_quadrant(et: &mut ExifTool, table: &mut CipherTable, rec: &[u8], colon: u
     if south || west {
         return;
     }
-    match rx!(r"^([NS])([EW])$"; "i").captures(&et.options.gps_quadrant.to_pstr()) {
+    match rx!(r"^([NS])([EW])$"; "i").captures(&et.options.gps_quadrant.to_str()) {
         Some(m) => {
             set(ns, m[1][0].to_ascii_uppercase());
             set(ew, m[2][0].to_ascii_uppercase());
@@ -239,9 +226,7 @@ fn add_quadrant(et: &mut ExifTool, table: &mut CipherTable, rec: &[u8], colon: u
 /// Decipher and parse a LIGOGPSINFO record (starting with "####"). True if this looked like
 /// an enciphered string. Handles contained tags, but may defer this until the full cipher is
 /// known.
-///
-/// @perl Image::ExifTool::LigoGPS::DecipherLigoGPS
-fn decipher_ligo_gps(et: &mut ExifTool, rec: &PStr, table: Table, flags: u8) -> bool {
+fn decipher_ligo_gps(et: &mut ExifTool, rec: &Str, table: Table, flags: u8) -> bool {
     // (enciphered characters must be in the range 0x30-0x5f ('0' - '_'))
     let re = rx!(r"^####.{4}([0-_])[0-_]{3}/[0-_]{2}/[0-_]{2} ..([0-_])..([0-_]).([0-_]) "; "s");
     let Some(m) = re.captures(rec) else { return false };
@@ -286,8 +271,6 @@ fn decipher_ligo_gps(et: &mut ExifTool, rec: &PStr, table: Table, flags: u8) -> 
 /// 4-byte counter followed by the text:
 ///
 /// "2022/09/19 12:45:24 N:31.285065 W:124.759483 46.93 km/h x:-0.000 y:-0.000 z:-0.000"
-///
-/// @perl Image::ExifTool::LigoGPS::ParseLigoGPS
 fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     let re = rx!(r"^.{4}(\S+ \S+)\s+([NS?]):(-?)([.\d]+)\s+([EW?]):(-?)([\.\d]+)\s+([.\d]+)"; "s");
     let Some(m) = re.captures(rec) else {
@@ -296,13 +279,13 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     };
     let fuzzed = flags & NOT_FUZZED == 0;
     let mut speed_scale = match flags {
-        _ if fuzzed => Sv::Num(1.85407333),
-        _ if flags & SPEED_IN_KPH != 0 => Sv::Int(1),
-        _ => Sv::Num(KNOTS_TO_KPH),
+        _ if fuzzed => Value::Num(1.85407333),
+        _ if flags & SPEED_IN_KPH != 0 => Value::Int(1),
+        _ => Value::Num(KNOTS_TO_KPH),
     };
     et.next_doc();
     let time: Vec<u8> = m[1].iter().map(|&b| if b == b'/' { b':' } else { b }).collect();
-    let (mut lat, mut lon) = (Sv::from(m.pstr(4)), Sv::from(m.pstr(7)));
+    let (mut lat, mut lon) = (Value::from(m.str(4)), Value::from(m.str(7)));
     // convert from DDMM.MMMMMM to DD.DDDDDD if necessary
     // (speed wasn't scaled in my 1 sample with this format)
     let is_converted = rx!(r"^\d{3}").is_match(&m[4]);
@@ -312,11 +295,11 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     }
     if is_converted {
         (lat, lon) = (convert_lat_lon(lat), convert_lat_lon(lon));
-        speed_scale = Sv::Int(1);
+        speed_scale = Value::Int(1);
     }
     if fuzzed {
         // unfuzz the coordinates
-        let scale = match et.options.get("LigoGPSScale").filter(Sv::truthy).unwrap_or_else(|| et.get("LigoGPSScale")) {
+        let scale = match et.options.get("LigoGPSScale").filter(Value::truthy).unwrap_or_else(|| et.get("LigoGPSScale")) {
             s if s.str_eq("1") || !s.truthy() => 1.524855137,
             s if s.str_eq("2") => 1.456027985,
             s if s.str_eq("3") => 1.15368,
@@ -326,7 +309,7 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
         (lat, lon) = (a.into(), b.into());
     }
     // a final sanity check
-    let is_above = |val: &mut Sv, max| {
+    let is_above = |val: &mut Value, max| {
         *val = num::numify_warn(val, "numeric gt (>)");
         val.to_num() > max
     };
@@ -338,15 +321,15 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
     et.handle_tag(table, "GPSDateTime", time);
     // (ignore N/S/E/W if coordinate is signed)
     let sign = |minus: &[u8], reference: &[u8], negative: &[u8]| {
-        Sv::Int(if !minus.is_empty() || reference == negative { -1 } else { 1 })
+        Value::Int(if !minus.is_empty() || reference == negative { -1 } else { 1 })
     };
     et.handle_tag(table, "GPSLatitude", num::mul(&lat, &sign(&m[3], &m[2], b"S")));
     et.handle_tag(table, "GPSLongitude", num::mul(&lon, &sign(&m[6], &m[5], b"W")));
-    let speed = num::numify_warn(&m.pstr(8).into(), "multiplication (*)");
+    let speed = num::numify_warn(&m.str(8).into(), "multiplication (*)");
     et.handle_tag(table, "GPSSpeed", num::mul(&speed, &speed_scale));
     let mut optional = |tag: &str, re: &Regex| {
         if let Some(m) = re.captures(rec) {
-            et.handle_tag(table, tag, m.pstr(1));
+            et.handle_tag(table, tag, m.str(1));
         }
     };
     optional("GPSTrack", rx!(r"\bA:(\S+)"));
@@ -360,9 +343,7 @@ fn parse_ligo_gps(et: &mut ExifTool, rec: &[u8], table: Table, flags: u8) {
 }
 
 /// Process a GKU dashcam trailer containing JSON-format LigoGPS.
-///
-/// @perl Image::ExifTool::LigoGPS::ProcessGKU
-fn process_gku(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_gku(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let pos = le32(&data, 0);
     if data.len() < 4 || data.substr(pos, 13) != "LIGOGPSINFO {" {
@@ -373,8 +354,6 @@ fn process_gku(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Process LIGOGPSINFO data (non-JSON format). The directory data should start with the string
 /// "LIGOGPSINFO\0". `no_fuzz` is set if the coordinates and speed weren't fuzzed.
-///
-/// @perl Image::ExifTool::LigoGPS::ProcessLigoGPS
 pub fn process_ligo_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table, no_fuzz: bool) -> i64 {
     let data = dir.data();
     let end = data.len() as i64;
@@ -384,7 +363,7 @@ pub fn process_ligo_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table, no_f
     }
     let had_cipher = et.state::<Option<Cipher>>().is_some();
     let name = dir.dir_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "LigoGPS".into());
-    let add_path = !dir.dir_id.as_ref().is_some_and(Sv::truthy);
+    let add_path = !dir.dir_id.as_ref().is_some_and(Value::truthy);
     if add_path {
         et.path.push(name.clone());
     }
@@ -400,13 +379,18 @@ pub fn process_ligo_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table, no_f
     if add_path {
         et.path.pop();
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
+}
+
+/// The same with values that were fuzzed: this is the function of the tables.
+pub fn process_ligo_gps_dir(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    process_ligo_gps(et, dir, table, false)
 }
 
 /// One record of LIGOGPSINFO data. `had_cipher` is set if there was an enciphered record in a
 /// directory before this one.
-fn process_record(et: &mut ExifTool, rec: &PStr, table: Table, flags: u8, had_cipher: bool) {
+fn process_record(et: &mut ExifTool, rec: &Str, table: Table, flags: u8, had_cipher: bool) {
     if !rec.starts_with(b"####") {
         // (have seen blank records filled with zeros, so keep trying)
         if rx!(r"^.{4}\d{4}/\d{2}/\d{2} "; "s").is_match(rec) {
@@ -444,16 +428,14 @@ fn process_record(et: &mut ExifTool, rec: &PStr, table: Table, flags: u8, had_ci
 /// 0050: 68 22 3a 20 22 31 32 22 2c 20 22 44 61 79 22 3a [h": "12", "Day":]
 /// 0060: 20 22 32 38 22 2c 20 22 73 74 61 74 75 73 22 3a [ "28", "status":]
 /// ```
-///
-/// @perl Image::ExifTool::LigoGPS::ProcessLigoJSON
-pub fn process_ligo_json(et: &mut ExifTool, data: &PStr, mut pos: usize, table: Table) -> i64 {
+pub fn process_ligo_json(et: &mut ExifTool, data: &Str, mut pos: usize, table: Table) -> i64 {
     et.verbose_dir("LIGO_JSON", None, Some(data.len().saturating_sub(pos) as i64));
     et.set_group1 = Some("LIGO".into());
     while let Some(m) = rx!(r"LIGOGPSINFO (\{.*?\})").captures_at(data, pos) {
         pos = m.end();
         let mut database = Hv::new();
         // (records with errors are ignored)
-        let _ = read_json(&Raf::from_data(m.pstr(1)), &mut database, None, None);
+        let _ = read_json(&Raf::from_data(m.str(1)), &mut database, None, None);
         let Some(info) = database.get(&b"*"[..]) else { continue };
         // only read if GPS is active
         if !info.get("status").str_eq("A") {
@@ -466,9 +448,14 @@ pub fn process_ligo_json(et: &mut ExifTool, data: &PStr, mut pos: usize, table: 
             break;
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     et.set_group1 = None;
     1
+}
+
+/// The same for a directory.
+pub fn process_ligo_json_dir(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    process_ligo_json(et, &dir.data(), 0, table)
 }
 
 /// One record of LIGOGPSINFO in JSON format.
@@ -480,10 +467,10 @@ pub fn process_ligo_json(et: &mut ExifTool, data: &PStr, mut pos: usize, table: 
 /// - GsensorX GsensorY GsensorZ (units? - only seen "000" for all)
 /// - MHour MMinute MSecond MYear MMonth MDay (local dashcam clock time)
 /// - OLatitude OLongitude (? same values as Latitude/Longitude)
-fn json_record(et: &mut ExifTool, info: &Sv, table: Table) {
-    let all = |names: &[&str]| -> Option<Vec<Sv>> { names.iter().map(|n| info.get(n).defined()).collect() };
-    let time = |v: Vec<Sv>| psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
-    let signed = |val: Sv, name: &str, negative: &str| {
+fn json_record(et: &mut ExifTool, info: &Value, table: Table) {
+    let all = |names: &[&str]| -> Option<Vec<Value>> { names.iter().map(|n| info.get(n).defined()).collect() };
+    let time = |v: Vec<Value>| strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]);
+    let signed = |val: Value, name: &str, negative: &str| {
         if info.get(name).str_eq(negative) { num::neg(&val) } else { val }
     };
     if let Some(v) = all(&["Year", "Month", "Day", "Hour", "Minute", "Second"]) {
@@ -500,7 +487,7 @@ fn json_record(et: &mut ExifTool, info: &Sv, table: Table) {
     }
     if let Some(v) = all(&["GsensorX", "GsensorY", "GsensorZ"]) {
         // (don't know conversion factor for accel data, so leave it raw for now)
-        let v: Vec<PStr> = v.iter().map(Sv::to_pstr).collect();
+        let v: Vec<Str> = v.iter().map(Value::to_str).collect();
         et.handle_tag(table, "Accelerometer", v.join(&b' '));
     }
     if let Some(v) = all(&["MYear", "MMonth", "MDay", "MHour", "MMinute", "MSecond"]) {

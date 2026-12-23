@@ -4,19 +4,19 @@
 //! [`parse_tag`] collects the tables of a track while its boxes are read, and
 //! [`process_samples`] goes through the samples when the last one was found.
 
-use super::text::process_text;
 use super::{found_something, process_free_gps, set_gps_date_time, stream_table, MPH_TO_KPH};
+use super::text::process_text;
+use crate::{rx, strcat};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32s, get32u, get8u, le32, read_value, read_values, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
 use crate::formats::h264::parse_h264_video;
 use crate::formats::quicktime::convert::printable_tag_id;
-use crate::perl::{num, PStr, Sv};
-use crate::{pcat, rx};
+use crate::value::{num, Str, Value};
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
 
@@ -29,7 +29,7 @@ enum Sizes {
     Same { size: i64, count: usize },
     Each(Vec<i64>),
     /// The table is empty or damaged. It counts as one size then: an undefined value or an empty string.
-    Missing(Sv),
+    Missing(Value),
 }
 
 impl Sizes {
@@ -54,7 +54,7 @@ impl Sizes {
         let values = read_values(data, 12, format, count, Some(data.len() as i64 - 12));
         match &values[..] {
             [v] if v.is_undef() || v.str_eq("") => Sizes::Missing(v.clone()),
-            _ => Sizes::Each(values.iter().map(Sv::to_int).collect()),
+            _ => Sizes::Each(values.iter().map(Value::to_int).collect()),
         }
     }
 }
@@ -62,13 +62,13 @@ impl Sizes {
 /// What a local ID in 'mebx' metadata means.
 #[derive(Clone)]
 struct Key {
-    tag: PStr,
+    tag: Str,
     format: &'static str,
 }
 
-type Keys = Rc<FxHashMap<PStr, Key>>;
+type Keys = Rc<FxHashMap<Str, Key>>;
 
-/// Information about the samples of the current track (`$$et{ee}`).
+/// Information about the samples of the current track (`ee`).
 #[derive(Default)]
 struct SampleTables {
     /// Positions of the samples, if they are known.
@@ -81,7 +81,7 @@ struct SampleTables {
     /// Number of samples and their duration, for ranges of samples with the same duration.
     stts: Vec<(i64, i64)>,
     /// AVC compressor configuration
-    avcc: Option<PStr>,
+    avcc: Option<Str>,
     /// There is a JPEG box.
     jpeg: bool,
     keys: Keys,
@@ -129,8 +129,6 @@ fn data_format(id: i64) -> &'static str {
 /// Save information from keys in OtherSampleDesc directory for processing timed metadata.
 /// (See "Timed Metadata Media" in
 /// <https://developer.apple.com/library/content/documentation/QuickTime/QTFF/QTFFChap3/qtff3.html>)
-///
-/// @perl Image::ExifTool::QuickTime::SaveMetaKeys
 pub fn save_meta_keys(et: &mut ExifTool, dir: &DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = data.len() as i64;
@@ -168,9 +166,9 @@ pub fn save_meta_keys(et: &mut ExifTool, dir: &DirInfo, table: Table) -> i64 {
 }
 
 /// The boxes of one entry in the metadata key table.
-fn key_entry(et: &mut ExifTool, dir: &DirInfo, data: &PStr, pos: &mut i64, end: i64, table: Table) -> Option<Key> {
+fn key_entry(et: &mut ExifTool, dir: &DirInfo, data: &Str, pos: &mut i64, end: i64, table: Table) -> Option<Key> {
     let verbose = et.verbose();
-    let mut key: Option<PStr> = None;
+    let mut key: Option<Str> = None;
     let mut format = None;
     while *pos + 4 < end {
         let len = be32(data, *pos);
@@ -183,8 +181,8 @@ fn key_entry(et: &mut ExifTool, dir: &DirInfo, data: &PStr, pos: &mut i64, end: 
         *pos += len;
         let mut text: Option<Vec<u8>> = None;
         if tag == "keyd" {
-            let id = rx!(r"^(mdta|fiel)com\.apple\.quicktime\.").replace(&val, |_| PStr::EMPTY).unwrap_or(val.clone());
-            key = Some(if Sv::from(&id).truthy() { id } else { [b"Tag_", &val[..]].concat().into() });
+            let id = rx!(r"^(mdta|fiel)com\.apple\.quicktime\.").replace(&val, |_| Str::EMPTY).unwrap_or(val.clone());
+            key = Some(if Value::from(&id).truthy() { id } else { [b"Tag_", &val[..]].concat().into() });
             let spaced = rx!(r"(.{4})").replace(&val, |m| [&m[1], b" "].concat().into());
             text = Some(spaced.unwrap_or(val.clone()).into_vec());
         } else if tag == "dtyp" {
@@ -209,7 +207,7 @@ fn key_entry(et: &mut ExifTool, dir: &DirInfo, data: &PStr, pos: &mut i64, end: 
             }
         } else {
             let parms = Parms { data_pt: Some(val), base: Some(base), ..Parms::default() };
-            et.handle_tag_with(table, tag, Sv::Undef, parms);
+            et.handle_tag_with(table, tag, Value::Undef, parms);
             continue;
         }
         if verbose > 1 {
@@ -228,9 +226,7 @@ fn key_entry(et: &mut ExifTool, dir: &DirInfo, data: &PStr, pos: &mut i64, end: 
 }
 
 /// Extract embedded information referenced from a track.
-///
-/// @perl Image::ExifTool::QuickTime::ParseTag
-pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
+pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &Str) {
     let len = data.len() as i64;
     match tag {
         b"stsz" => {
@@ -284,7 +280,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
             let format = if tag == b"stco" { "int32u" } else { "int64u" };
             let count = (len >= 8).then_some(be32(data, 4));
             let vals = read_values(data, 8, format, count, Some(len - 8));
-            tables(et).stco = Some(vals.iter().map(|v| Some(v).filter(|v| !v.str_eq("")).map(Sv::to_int)).collect());
+            tables(et).stco = Some(vals.iter().map(|v| Some(v).filter(|v| !v.str_eq("")).map(Value::to_int)).collect());
         }
         b"stsc" if len > 8 => {
             // read the sample-to-chunk box
@@ -307,7 +303,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
                 tables(et).avcc = Some(data.clone());
             }
         }
-        b"JPEG" => tables(et).jpeg = Sv::from(data).truthy(),
+        b"JPEG" => tables(et).jpeg = Value::from(data).truthy(),
         b"gps " if len > 8 => {
             // decode Novatek 'gps ' box (see http://sergei.nz/files/nvtk_mp42gpx.py)
             let mut count = get32u(data, 4);
@@ -326,7 +322,7 @@ pub fn parse_tag(et: &mut ExifTool, tag: &[u8], data: &PStr) {
 }
 
 /// A 'GPS ' box with records of 36 bytes.
-fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
+fn parse_gps_tag(et: &mut ExifTool, data: &Str) {
     let table = stream_table();
     set_order(Order::Little);
     let mut pos = 0;
@@ -348,7 +344,7 @@ fn parse_gps_tag(et: &mut ExifTool, data: &PStr) {
         pos += 36;
     }
     set_order(Order::Big);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
 }
 
 /// Position and size of a sample, and its time and duration in seconds.
@@ -356,17 +352,17 @@ struct Sample {
     start: i64,
     size: i64,
     /// The value that is there instead of the size if the size isn't known.
-    no_size: Option<Sv>,
+    no_size: Option<Value>,
     /// This value was used as a number already, so there was a warning.
     no_size_used: bool,
-    time: Sv,
-    duration: Sv,
+    time: Value,
+    duration: Value,
 }
 
 impl Sample {
     /// A sample without a time.
     fn new(start: i64, size: i64) -> Sample {
-        Sample { start, size, no_size: None, no_size_used: false, time: Sv::Undef, duration: Sv::Undef }
+        Sample { start, size, no_size: None, no_size_used: false, time: Value::Undef, duration: Value::Undef }
     }
 }
 
@@ -447,7 +443,7 @@ impl<'a> SampleIter<'a> {
     }
 
     /// Time and duration of the next sample. `None` if this was the last entry.
-    fn next_time(&mut self) -> Option<(Sv, Sv)> {
+    fn next_time(&mut self) -> Option<(Value, Value)> {
         while self.delta_count == 0 {
             let Some((entry, rest)) = self.stts.split_first() else {
                 self.time = None;
@@ -459,7 +455,7 @@ impl<'a> SampleIter<'a> {
         let time = self.time?;
         self.time = Some(time + self.delta);
         self.delta_count -= 1;
-        Some((Sv::Num(time as f64 / self.time_scale), Sv::Num(self.delta as f64 / self.time_scale)))
+        Some((Value::Num(time as f64 / self.time_scale), Value::Num(self.delta as f64 / self.time_scale)))
     }
 }
 
@@ -509,9 +505,9 @@ enum Next {
 /// A track that is being processed.
 struct Track {
     /// Type of the data (handler type, or 'avcC' or 'JPEG' for videos).
-    kind: PStr,
+    kind: Str,
     /// Format of the metadata.
-    format: PStr,
+    format: Str,
     /// Number of samples.
     count: usize,
     table: Table,
@@ -543,8 +539,6 @@ fn uses_meta_format(kind: &[u8]) -> bool {
 /// - hash includes only video and audio data
 /// - uses the members "HandlerType", "MetaFormat", "MediaTS", "MediaDataOffset" and
 ///   "MediaDataSize"
-///
-/// @perl Image::ExifTool::QuickTime::ProcessSamples
 pub fn process_samples(et: &mut ExifTool) {
     // use only once
     let Some(tables) = et.state::<Option<SampleTables>>().take() else { return };
@@ -572,7 +566,7 @@ pub fn process_samples(et: &mut ExifTool) {
             (Box::new(list), start.len())
         }
         (None, Some(chunks)) if !tables.stsc.is_empty() => {
-            let scale = Some(et.get("MediaTS")).filter(Sv::truthy).map_or(1.0, |v| v.to_num());
+            let scale = Some(et.get("MediaTS")).filter(Value::truthy).map_or(1.0, |v| v.to_num());
             let all = SampleIter::new(&tables, sizes, chunks, scale);
             let mut check = SampleIter::new(&tables, sizes, chunks, scale);
             let count = check.by_ref().count();
@@ -612,7 +606,7 @@ pub fn process_samples(et: &mut ExifTool) {
     {
         limits = Some((start.to_int(), start.to_int() + size.to_int()));
     }
-    let format = Some(et.get("MetaFormat")).filter(Sv::truthy).unwrap_or_default().to_pstr();
+    let format = Some(et.get("MetaFormat")).filter(Value::truthy).unwrap_or_default().to_str();
     let mut track =
         Track { kind, format, count, table: stream_table(), keys: tables.keys.clone(), hash, hash_size: 0, limits };
     for (i, mut sample) in samples.enumerate() {
@@ -644,12 +638,12 @@ pub fn process_samples(et: &mut ExifTool) {
     }
     // clean up
     raf.seek(tell, 0); // restore original file position
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     et.set("HandlerType", "");
 }
 
 /// Read the data of a sample. Its size changes if there is less.
-fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample: &mut Sample) -> Option<PStr> {
+fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample: &mut Sample) -> Option<Str> {
     let kind = track.kind.to_text().into_owned();
     // range check the sample data for hash if necessary
     if let Some((start, end)) = track.limits {
@@ -669,7 +663,7 @@ fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample
     }
     let data = raf.read(sample.size);
     match &sample.no_size {
-        Some(Sv::Undef) => raf.warn_read_undef("$size"),
+        Some(Value::Undef) => raf.warn_read_undef("$size"),
         Some(empty) if !sample.no_size_used => {
             num::numify_warn(empty, "bitwise and (&)");
             num::numify_warn(empty, "numeric eq (==)");
@@ -691,7 +685,7 @@ fn read_sample(et: &mut ExifTool, raf: &Raf, track: &mut Track, i: usize, sample
 }
 
 /// A frame of H.264 video.
-fn video_sample(et: &mut ExifTool, config: &[u8], data: &PStr) -> Next {
+fn video_sample(et: &mut ExifTool, config: &[u8], data: &Str) -> Next {
     // get required information from avcC box
     let header_len = (get8u(config, 4) & 0x03) + 1;
     let len = data.len() as i64;
@@ -719,12 +713,12 @@ fn video_sample(et: &mut ExifTool, config: &[u8], data: &PStr) -> Next {
 }
 
 /// A sample that isn't H.264 video.
-fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, data: &PStr) -> Next {
+fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, data: &Str) -> Next {
     let kind = &track.kind;
     if et.verbose() > 1 {
         let header = match &et.set_group1 {
-            Some(group) => pcat![group, " Type='", kind, "' Format='", track.format, "'"],
-            None => pcat!["Type='", kind, "'"],
+            Some(group) => strcat![group, " Type='", kind, "' Format='", track.format, "'"],
+            None => strcat!["Type='", kind, "'"],
         };
         let size = match &sample.no_size {
             Some(val) => {
@@ -735,7 +729,7 @@ fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, d
             }
             None => sample.size.to_string(),
         };
-        et.vprint(1, pcat![header, format!(", Sample {} of {} ({size} bytes)
+        et.vprint(1, strcat![header, format!(", Sample {} of {} ({size} bytes)
 ", i + 1, track.count)]);
         et.verbose_dump(data, DumpOpts { addr: Some(sample.start), ..DumpOpts::default() });
     }
@@ -771,32 +765,32 @@ fn process_sample(et: &mut ExifTool, track: &Track, i: usize, sample: &Sample, d
 }
 
 /// Handle a sample as the value of a tag.
-fn handle_sample(et: &mut ExifTool, table: Table, id: &PStr, sample: &Sample, data: &PStr, tag: TagRef) {
+fn handle_sample(et: &mut ExifTool, table: Table, id: &Str, sample: &Sample, data: &Str, tag: TagRef) {
     let parms = Parms {
         data_pt: Some(data.clone()),
         base: Some(sample.start), // (Base must be set for CR3 files)
         tag_info: Some(tag),
         ..Parms::default()
     };
-    et.handle_tag_with(table, id, Sv::Undef, parms);
+    et.handle_tag_with(table, id, Value::Undef, parms);
 }
 
 /// A sample of a 'text' track.
-fn text_sample(et: &mut ExifTool, table: Table, sample: &Sample, data: &PStr) -> Next {
+fn text_sample(et: &mut ExifTool, table: Table, sample: &Sample, data: &Str) -> Next {
     let mut data = data.clone();
     let mut size = sample.size;
     let mut handled = false;
     found_something(et, table, &sample.time, &sample.duration);
     if !data.starts_with(b"$BEGIN") {
         // remove ending "encd" box if it exists
-        if let Some(d) = rx!(r"\0\0\0\x0cencd\0\0\x01\0$").replace(&data, |_| PStr::EMPTY) {
+        if let Some(d) = rx!(r"\0\0\0\x0cencd\0\0\x01\0$").replace(&data, |_| Str::EMPTY) {
             data = d;
             size -= 12;
         }
         // cameras such as the CanonPowerShotN100 store ASCII time codes with a
         // leading 2-byte integer giving the length of the string
         // (and chapter names start with a 2-byte integer too)
-        if sample.no_size.as_ref().is_some_and(Sv::is_undef) {
+        if sample.no_size.as_ref().is_some_and(Value::is_undef) {
             num::warn_undef_var("$size", "numeric ge (>=)");
         }
         if size >= 2 && be16(&data, 0) == size - 2 {
@@ -821,7 +815,7 @@ fn text_sample(et: &mut ExifTool, table: Table, sample: &Sample, data: &PStr) ->
                 if !sensor.is_empty() {
                     et.handle_tag(table, "RawGSensor", sensor);
                 }
-                data = m.pstr(2);
+                data = m.str(2);
                 decrypted = true;
             }
         } else if let Some(m) = rx!(r"^(\0.{3})?PNDM"; "s").captures(&data) {
@@ -848,11 +842,11 @@ fn text_sample(et: &mut ExifTool, table: Table, sample: &Sample, data: &PStr) ->
 }
 
 /// A sample with metadata in one of the formats in our table.
-fn meta_sample(et: &mut ExifTool, track: &Track, sample: &Sample, data: &PStr) {
+fn meta_sample(et: &mut ExifTool, track: &Track, sample: &Sample, data: &Str) {
     let (table, format) = (track.table, &track.format);
     if !table.contains(format) {
         if et.verbose() != 0 {
-            et.vprint(0, pcat!["Unknown ", track.kind, " format (", format, ")"]);
+            et.vprint(0, strcat!["Unknown ", track.kind, " format (", format, ")"]);
         }
         return;
     }
@@ -885,8 +879,6 @@ fn meta_sample(et: &mut ExifTool, track: &Track, sample: &Sample, data: &PStr) {
 
 /// Process QuickTime 'mebx' timed metadata. Uses the keys stored by a previous call to
 /// [`save_meta_keys`].
-///
-/// @perl Image::ExifTool::QuickTime::Process_mebx
 pub fn process_mebx(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(keys) = et.state::<Option<SampleTables>>().as_ref().map(|t| t.keys.clone()) else { return 0 };
     if keys.is_empty() {

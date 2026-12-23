@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Parrot.pm`.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, get8u};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
-use crate::perl::Sv;
+use crate::value::Value;
 
 /// Parse Parrot 'mett' timed metadata.
 ///
 /// (this metadata design is really stupid -- you need to know the size of the base structures)
-///
-/// @perl Image::ExifTool::Parrot::Process_mett
-fn process_mett(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_mett(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let end = data.len() as i64;
     let mut pos = dir.start();
-    let meta_type = et.get("MetaType").to_pstr();
+    let meta_type = et.get("MetaType").to_str();
     et.verbose_dir("Parrot mett", None, Some(end));
 
     if tags.contains(&meta_type) {
@@ -35,7 +33,7 @@ fn process_mett(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                 base: dir.base,
                 ..Parms::default()
             };
-            et.handle_tag_with(tags, &meta_type, Sv::Undef, p);
+            et.handle_tag_with(tags, &meta_type, Value::Undef, p);
             if len == 0 {
                 break; // (use entire record if length is 0)
             }
@@ -68,12 +66,8 @@ fn process_mett(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             break;
         }
         let p = Parms { data_pos: dir.data_pos, base: dir.base, ..Parms::at(&data, pos, size) };
-        et.handle_tag_with(tags, &id, Sv::Undef, p);
+        et.handle_tag_with(tags, &id, Value::Undef, p);
         pos += size;
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::Parrot" =>
-    Process Process_mett = process_mett;
 }

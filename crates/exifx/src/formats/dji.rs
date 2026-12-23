@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `DJI.pm`.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::value::{Str, Value};
 
 /// Process DJI beauty settings.
-///
-/// @perl Image::ExifTool::DJI::ProcessSettings
-fn process_settings(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_settings(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir(&dir.name()[..], None, Some(data.len() as i64));
     for setting in data.split(|c| *c == b';') {
         let mut parts = setting.split(|c| *c == b'=');
         if let (Some(id), Some(val)) = (parts.next(), parts.next()) {
-            et.handle_tag_with(tags, PStr::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
+            et.handle_tag_with(tags, Str::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
         }
     }
     1
 }
 
 /// Process DJI info: names and values in square brackets.
-///
-/// @perl Image::ExifTool::DJI::ProcessDJIInfo
-fn process_dji_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_dji_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let mut data = dir.data();
     let start = dir.start();
     if start != 0 {
@@ -37,17 +33,12 @@ fn process_dji_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         let mut parts = m[1].splitn(2, |c| *c == b':');
         let (Some(id), Some(val)) = (parts.next(), parts.next()) else { continue };
         let val = match rx!(r"^([\x20-\x7e]+)\0*$").captures(val) {
-            Some(m) => Sv::from(m.pstr(1)),
-            None => Sv::bin(val),
+            Some(m) => Value::from(m.str(1)),
+            None => Value::bin(val),
         };
-        et.handle_tag_with(tags, PStr::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
+        et.handle_tag_with(tags, Str::from(id), val, Parms { make_tag_info: 1, ..Parms::default() });
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::DJI" =>
-    Process ProcessSettings = process_settings;
-    Process ProcessDJIInfo = process_dji_info;
 }
 
 #[cfg(test)]
@@ -65,10 +56,10 @@ mod tests {
         et.options.verbose = 1.into();
         et.options.text_out = OutFile::mem();
         et.indent.clear();
-        let data = PStr::from(&b"[a\xe9b_c:12][ae_dbg_info:x]"[..]);
+        let data = Str::from(&b"[a\xe9b_c:12][ae_dbg_info:x]"[..]);
         let mut dir = DirInfo { data_pt: Some(data), ..DirInfo::default() };
         assert_eq!(process_dji_info(&mut et, &mut dir, table("DJI::Info")), 1);
         let expected = b"+ [DJIInfo directory, 25 bytes]\n[adding a\xe9b_c]\nAB_C = 12\nAEDebugInfo = x\n";
-        assert_eq!(et.options.text_out.take(), PStr::from(&expected[..]));
+        assert_eq!(et.options.text_out.take(), Str::from(&expected[..]));
     }
 }

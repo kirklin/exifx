@@ -2,39 +2,32 @@
 //! Kandao metadata (`Kandao.pm`): KVAR files, and the 'kvar', 'kfix' and 'kstb' boxes in videos.
 //! They have a list of named values, and some of these contain records.
 
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, get32u, read_value, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, make_tag_name, table, Table};
+use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, ScalarRef, Sv};
-use crate::{pdata, rx};
-
-crate::subs! { "Image::ExifTool::Kandao" =>
-    Process ProcessKandao = process_kandao;
-    Process ProcessKVAR = |et, dir, _| process_kvar(et, dir);
-}
+use crate::value::{LookUp, ScalarRef, Str, Value};
 
 /// Length of the header of each value: name (32 bytes), format (8 bytes) and count.
 const HEADER_LEN: i64 = 0x2c;
 
 /// Extract information from a Kandao 'kfix' and 'kvar' atoms.
-///
-/// @perl Image::ExifTool::Kandao::ProcessKandao
 pub fn process_kandao(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let raf = dir.raf.clone().unwrap_or_else(|| Raf::from_data(dir.data()));
     let dir_name = dir.name();
     let data_pos = dir.pos() + dir.base();
     // extract as a block from MP4 if specified
-    if let Sv::Tag(tag) = dir.get("BlockInfo") {
+    if let Some(tag) = dir.block_info.clone() {
         let name = tag.name().to_ascii_lowercase();
         let level = et.option("BlockExtract");
         if level.truthy()
             || et.req_tag_lookup.contains(&name[..])
             || (et.flag("TAGS_FROM_FILE") && !et.excl_tag_lookup.contains(&name[..]))
         {
-            et.found_tag(&tag, Sv::bin(dir.data()));
+            et.found_tag(&tag, Value::bin(dir.data()));
             if level.to_num() > 1.0 {
                 return 1;
             }
@@ -64,7 +57,7 @@ struct Input {
 
 impl Input {
     /// Read exactly this number of bytes into the buffer.
-    fn read(&self, len: i64) -> Result<PStr, Option<Vec<u8>>> {
+    fn read(&self, len: i64) -> Result<Str, Option<Vec<u8>>> {
         let data = self.raf.read(len);
         *self.buff.borrow_mut() = data.clone().into();
         if data.len() as i64 == len { Ok(data) } else { Err(None) }
@@ -76,14 +69,14 @@ fn kandao_value(
     et: &mut ExifTool,
     input: &Input,
     index: i64,
-    dir_name: &PStr,
+    dir_name: &Str,
     data_pos: i64,
     table: Table,
 ) -> Result<(), Option<Vec<u8>>> {
     let head = input.read(HEADER_LEN)?;
     let id = head.slice(..0x20).trim_nulls();
     let code = head.slice(0x20..0x28).trim_nulls();
-    let Some(format) = pdata!("Kandao.pm/format").lookup(&code).map(|f| f.text()) else {
+    let Some(format) = tables::kandao::FORMAT.look_up(&code) else {
         return Err(Some([b"Unknown Kandao format '", &code[..], b"'"].concat()));
     };
     let count = get32u(&head, 0x28);
@@ -111,7 +104,7 @@ fn kandao_value(
     }
     let new_format = tag.format();
     let val = if code == "U8" && count > 1 && new_format.is_none() {
-        Sv::Ref(input.buff.clone())
+        Value::Ref(input.buff.clone())
     } else if let Some(new_format) = new_format {
         // override format if necessary
         parms.format = Some([format.as_bytes(), b" read as ", &new_format[..]].concat().into());
@@ -126,7 +119,7 @@ fn kandao_value(
 }
 
 /// Name for an unknown tag: "Some_Name" for "SOME_NAME".
-fn unknown_name(id: &PStr) -> PStr {
+fn unknown_name(id: &Str) -> Str {
     let mut name = id.to_ascii_lowercase();
     let mut upper = true;
     for b in &mut name {
@@ -139,14 +132,14 @@ fn unknown_name(id: &PStr) -> PStr {
 }
 
 /// Process records with timed metadata.
-fn kandao_records(et: &mut ExifTool, id: &PStr, tag: &TagRef, data: &PStr, data_pos: i64) {
+fn kandao_records(et: &mut ExifTool, id: &Str, tag: &TagRef, data: &Str, data_pos: i64) {
     /// Maximum number of records to extract
     const LIMIT: i64 = 10000;
     let Some(sub_dir) = tag.sub_dir() else { return };
-    let Some(table) = sub_dir.tag_table.as_ref().and_then(get_tag_table) else { return };
+    let Some(table) = sub_dir.table() else { return };
     let rec_len = tag.int("RecordSize");
     let extract_all = et.options.extract_embedded.truthy();
-    let mut start = sub_dir.get("Start").to_int();
+    let mut start = sub_dir.start.map_or(0, |s| s.position(0, 0, 0));
     let mut end = data.len() as i64;
     if extract_all && (end - start) / rec_len > LIMIT {
         let msg = format!("Extracting only the first {LIMIT} {} records", tag.name().to_text());
@@ -171,12 +164,10 @@ fn kandao_records(et: &mut ExifTool, id: &PStr, tag: &TagRef, data: &PStr, data_
         }
         start += rec_len;
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
 }
 
 /// Process Kandao KVAR file. Returns 0 if this wasn't a valid KVAR file.
-///
-/// @perl Image::ExifTool::Kandao::ProcessKVAR
 pub fn process_kvar(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid KVAR file

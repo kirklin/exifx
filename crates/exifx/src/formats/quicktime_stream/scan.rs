@@ -2,15 +2,15 @@
 //! Search the media data for metadata that no track refers to.
 
 use super::{process_free_gps, stream_table};
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::be32;
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::require;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
 use crate::formats::gopro::process_gp6;
-use crate::perl::{num, pstr, PStr, Sv};
-use crate::{perl, rx};
+use crate::value::{num, string, Str, Value};
 
 /// Typical (minimum?) size of freeGPS block.
 const GPS_BLOCK_SIZE: i64 = 0x8000;
@@ -31,8 +31,6 @@ enum Found {
 }
 
 /// Scan media data for "freeGPS" and GoPro metadata if not found already.
-///
-/// @perl Image::ExifTool::QuickTime::ScanMediaData
 pub fn scan_media_data(et: &mut ExifTool) {
     let Some(raf) = et.raf.clone() else { return };
     // don't rescan for freeGPS if we already found embedded metadata
@@ -51,7 +49,7 @@ pub fn scan_media_data(et: &mut ExifTool) {
     }
     let found = scan(et, &raf, data_pos, data_len);
     if matches!(found, Found::FreeGps | Found::GoPro) {
-        et.doc_num = Sv::Undef; // reset DOC_NUM after extracting embedded metadata
+        et.doc_num = Value::Undef; // reset DOC_NUM after extracting embedded metadata
         et.vprint(0, "--------------------------\n");
         et.indent.truncate(et.indent.len().saturating_sub(2));
     }
@@ -62,7 +60,7 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
     let scan_all = et.options.extract_embedded.to_num() > 1.0;
     let mut found = Found::Nothing;
     let mut pos = 0;
-    let mut rest = PStr::EMPTY; // data that was read already
+    let mut rest = Str::EMPTY; // data that was read already
     let mut undefined = false; // is it undefined in Perl?
     while data_len != 0 {
         let size = if GPS_BLOCK_SIZE + pos > data_len { data_len - pos } else { GPS_BLOCK_SIZE };
@@ -79,13 +77,13 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
         if more.is_empty() {
             break;
         }
-        let mut data: PStr = if rest.is_empty() { more } else { [&rest[..], &more[..]].concat().into() };
+        let mut data: Str = if rest.is_empty() { more } else { [&rest[..], &more[..]].concat().into() };
         // look for "freeGPS " or GoPro record
         // (freeGPS found on an absolute 0x8000-byte boundary in all of my samples,
         //  but allow for any alignment when searching)
         let re = rx!(r"(\0..\0freeGPS |GP\x06\0\0)"; "s");
         let Some((match_start, match_end)) = re.captures(&data).map(|m| (m.start() as i64, m.end() as i64)) else {
-            rest = pstr::substr_from(&data, -12).into();
+            rest = string::substr_from(&data, -12).into();
             pos += data.len() as i64 - 12;
             if found == Found::FreeGps || found == Found::GoPro || pos < SCAN_LIMIT || scan_all {
                 continue;
@@ -107,7 +105,7 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
             et.vprint(0, format!("Unreferenced GoPro record at 0x{file_pos:x}\n"));
             let mut dir = DirInfo::from_raf(raf);
             dir.dir_len = Some(data_len - (start - data_pos));
-            require("Image::ExifTool::GoPro");
+            require("GoPro");
             let len = process_gp6(et, &dir);
             if len != 0 {
                 if found == Found::MaybeGoPro {
@@ -122,7 +120,7 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
                     break;
                 }
                 pos = start + len - data_pos;
-                rest = PStr::EMPTY;
+                rest = Str::EMPTY;
             } else {
                 // (could have been a random match -- continue with search)
                 if !raf.seek(file_pos, 0) {
@@ -172,9 +170,9 @@ fn scan(et: &mut ExifTool, raf: &Raf, data_pos: i64, mut data_len: i64) -> Found
         pos += len;
         undefined = len > data.len() as i64;
         if undefined {
-            perl::warn("substr outside of string\n"); // (a format without zeros at the end)
+            crate::warnings::warn("substr outside of string\n"); // (a format without zeros at the end)
         }
-        rest = pstr::substr_from(&data, len).into();
+        rest = string::substr_from(&data, len).into();
     }
     found
 }

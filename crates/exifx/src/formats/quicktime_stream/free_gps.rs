@@ -2,64 +2,64 @@
 //! "freeGPS " blocks: the positions stored by Novatek and many other dashcams. All of them start
 //! with a length and "freeGPS ", but almost every brand has its own format after that.
 
-use super::{
-    convert_lat_lon, found_something, join, set_gps_date_time, signed, times, KNOTS_TO_KPH, MPS_TO_KPH,
-};
+use super::{convert_lat_lon, found_something, join, set_gps_date_time, signed, times, KNOTS_TO_KPH, MPS_TO_KPH};
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{
     be16, be32, double_or_undef, float_or_undef, get8u, get_double, get_float, int32s_or_undef, le16, le32, set_order,
     Order,
 };
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{add_tag_to_table, require, Table};
+use crate::engine::modules::require;
+use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
 use crate::formats::ligo_gps::process_ligo_gps;
 use crate::formats::xmp::decode_base64;
-use crate::perl::time::{gmtime, timelocal};
-use crate::perl::{num, Captures, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::regex::Captures;
+use crate::sys::time::{gmtime, timelocal};
+use crate::value::{num, Str, Value};
 
 /// Values of one GPS fix. Everything is optional.
 #[derive(Default)]
 struct Fix {
     /// Year, month, day, hour, minute and second. The time is without a date if the year isn't
     /// defined.
-    time: [Sv; 6],
-    lat: Sv,
+    time: [Value; 6],
+    lat: Value,
     /// 'N' or 'S'
     lat_ref: u8,
-    lon: Sv,
+    lon: Value,
     /// 'E' or 'W'
     lon_ref: u8,
-    speed: Sv,
-    track: Sv,
-    altitude: Sv,
-    acc: Vec<Sv>,
+    speed: Value,
+    track: Value,
+    altitude: Value,
+    acc: Vec<Value>,
     /// Other tags
-    extra: Vec<(PStr, Sv)>,
+    extra: Vec<(Str, Value)>,
     /// lat/long are in decimal degrees, and not in DDDMM.MMMM format.
     decimal: bool,
 }
 
 /// 32-bit unsigned number, or undef if it is outside the data.
-fn long(data: &[u8], pos: usize) -> Sv {
-    if pos + 4 > data.len() { Sv::Undef } else { Sv::Int(le32(data, pos)) }
+fn long(data: &[u8], pos: usize) -> Value {
+    if pos + 4 > data.len() { Value::Undef } else { Value::Int(le32(data, pos)) }
 }
 
 /// 6 of these numbers starting at a position.
-fn longs(data: &[u8], pos: usize) -> [Sv; 6] {
+fn longs(data: &[u8], pos: usize) -> [Value; 6] {
     [0, 4, 8, 12, 16, 20].map(|i| long(data, pos + i))
 }
 
 /// Three readings of an accelerometer: signed 32-bit integers divided by a scale factor.
-fn readings(data: &[u8], pos: usize, scale: f64) -> Vec<Sv> {
+fn readings(data: &[u8], pos: usize, scale: f64) -> Vec<Value> {
     let data = data.get(pos..).unwrap_or_default();
-    data.as_chunks().0.iter().take(3).map(|d| Sv::Num(f64::from(i32::from_le_bytes(*d)) / scale)).collect()
+    data.as_chunks().0.iter().take(3).map(|d| Value::Num(f64::from(i32::from_le_bytes(*d)) / scale)).collect()
 }
 
 /// The groups of a match.
-fn groups<const N: usize>(m: &Captures<'_>, list: [usize; N]) -> [Sv; N] {
+fn groups<const N: usize>(m: &Captures<'_>, list: [usize; N]) -> [Value; N] {
     list.map(|i| m.get(i).into())
 }
 
@@ -67,8 +67,6 @@ fn groups<const N: usize>(m: &Captures<'_>, list: [usize; N]) -> [Sv; N] {
 ///
 /// Returns 1 on success (or 0 on unrecognized or "measurement-void" GPS data). The byte order
 /// is little-endian afterwards. The data is changed for some of the formats.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessFreeGPS
 pub fn process_free_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if data.len() < 82 {
@@ -84,14 +82,14 @@ pub fn process_free_gps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
 }
 
 /// Store the type of the GPS information if the "Debug" option is set.
-fn found_type(et: &mut ExifTool, kind: impl Into<Sv>) {
+fn found_type(et: &mut ExifTool, kind: impl Into<Value>) {
     if et.options.get("Debug").is_some_and(|v| v.truthy()) {
         et.found_tag("GPSType", kind);
     }
 }
 
 /// Find out which format it is. The order of the tests is important.
-fn decode(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, table: Table) -> Option<Fix> {
+fn decode(et: &mut ExifTool, dir: &mut DirInfo, data: &Str, table: Table) -> Option<Fix> {
     if data[18..26] == *b"\xaa\xaa\xf2\xe1\xf0\xee\x54\x54" {
         found_type(et, 1);
         return Some(azdome(et, data));
@@ -209,7 +207,7 @@ impl Fix {
             return 0;
         }
         found_something(et, table, &dir.get("SampleTime"), &dir.get("SampleDuration"));
-        let mut sec = sec.to_pstr();
+        let mut sec = sec.to_str();
         if !rx!(r"^\d{2}").is_match(&sec) {
             sec = [b"0", &sec[..]].concat().into(); // pad integer part of seconds to 2 digits
         }
@@ -221,13 +219,13 @@ impl Fix {
             if day.is_undef() {
                 num::warn_undef_var("$day", "sprintf"); // (the data ends before it)
             }
-            let time = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%sZ", year, month, day, hour, min, sec);
+            let time = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%sZ", year, month, day, hour, min, sec);
             et.handle_tag(table, "GPSDateTime", time);
         } else if hour.is_defined() {
-            et.handle_tag(table, "GPSTimeStamp", psprintf!("%.2d:%.2d:%sZ", hour, min, sec));
+            et.handle_tag(table, "GPSTimeStamp", strf!("%.2d:%.2d:%sZ", hour, min, sec));
         }
         if self.lat.is_defined() && self.lon.is_defined() {
-            let degrees = |val: &Sv, negative: bool| {
+            let degrees = |val: &Value, negative: bool| {
                 signed(if self.decimal { val.clone() } else { convert_lat_lon(val.clone()) }, negative)
             };
             et.handle_tag(table, "GPSLatitude", degrees(&self.lat, self.lat_ref == b'S'));
@@ -278,33 +276,33 @@ impl Fix {
 ///  0030: 31 32 32 32 35 35 30 30 39 2b 30 31 37 35 30 31 [122255009+017501]
 ///  0040: 31 2b 30 31 34 2b 30 30 32 2b 30 32 36 2b 30 31 [1+014+002+026+01]
 /// ```
-fn azdome(et: &mut ExifTool, data: &PStr) -> Fix {
+fn azdome(et: &mut ExifTool, data: &Str) -> Fix {
     let text: Vec<u8> = data.substr(18, 0x101).iter().map(|b| b ^ 0xaa).collect();
     if et.verbose() > 1 {
         et.vprint(1, "[decrypted freeGPS data]");
         et.verbose_dump(&text, DumpOpts::default());
     }
     let mut fix = Fix::default();
-    let mut label: Option<PStr> = None;
+    let mut label: Option<Str> = None;
     // (extract longitude as 9 digits, not 8, ref PH)
     let re = rx!(r"^.{8}(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2}).(.{15})([NS])(\d{8})([EW])(\d{9})(\d{8})?"; "s");
     if let Some(m) = re.captures(&text) {
         fix.time = groups(&m, [1, 2, 3, 4, 5, 6]);
-        label = Some(m.pstr(7));
+        label = Some(m.str(7));
         (fix.lat_ref, fix.lon_ref) = (m[8][0], m[10][0]);
         [fix.lat, fix.lon] = groups(&m, [9, 11]).map(|v| (v.to_num() / 1e4).into());
         // (remove leading 0's of the speed)
         if let Some(speed) = m.get(12) {
-            fix.speed = Sv::from(speed).numify(); // (Azdome)
+            fix.speed = Value::from(speed).numify(); // (Azdome)
         } else if let Some(m) = rx!(r"^.{57}([-+]\d{4})(\d{3})"; "s").captures(&text) {
             // (EEEkit)
             // $alt = $1 + 0;  (doesn't look right for my sample, but the Ambarella A12 text has this)
-            fix.speed = Sv::from(m.pstr(2)).numify();
+            fix.speed = Value::from(m.str(2)).numify();
         }
     }
     // extract accelerometer data (ref PH)
     let hundredths = |m: &Captures<'_>, first: usize| {
-        groups(m, [first, first + 1, first + 2]).map(|v| Sv::Num(v.to_num() / 100.0)).to_vec()
+        groups(m, [first, first + 1, first + 2]).map(|v| Value::Num(v.to_num() / 100.0)).to_vec()
     };
     if let Some(m) = rx!(r"^.{65}(([-+]\d{3})([-+]\d{3})([-+]\d{3})([-+]\d{3})*)"; "s").captures(&text) {
         fix.acc = hundredths(&m, 2);
@@ -317,13 +315,13 @@ fn azdome(et: &mut ExifTool, data: &PStr) -> Fix {
         let re = rx!(r"^.{8}(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2}).(.{15})"; "s");
         if let Some(m) = re.captures(&text).filter(|_| fix.time[0].is_undef()) {
             fix.time = groups(&m, [1, 2, 3, 4, 5, 6]);
-            label = Some(m.pstr(7));
+            label = Some(m.str(7));
         }
     }
     if let Some(label) = label {
         // truncate at null and remove trailing spaces
         let label = label.before_null();
-        let label = rx!(r"\s+$").replace(&label, |_| PStr::EMPTY).unwrap_or(label);
+        let label = rx!(r"\s+$").replace(&label, |_| Str::EMPTY).unwrap_or(label);
         if !label.is_empty() {
             fix.extra.push(("UserLabel".into(), label.into()));
         }
@@ -346,7 +344,7 @@ fn azdome(et: &mut ExifTool, data: &PStr) -> Fix {
 ///  0080: 2e 31 31 2c 31 32 35 2e 35 38 2c 31 39 30 39 31 [.11,125.58,19091]
 ///  0090: 38 2c 2c 2c 41 2a 35 39 0d 0a 00 00 00 00 00 00 [8,,,A*59........]
 /// ```
-fn nextbase_512gw(data: &PStr, date: &Captures<'_>) -> Fix {
+fn nextbase_512gw(data: &Str, date: &Captures<'_>) -> Fix {
     let mut fix = Fix::default();
     let t = |i: usize| date.text(i);
     let date = format!("{}:{}:{} {}:{}:{}", t(1), t(2), t(3), t(4), t(5), t(6));
@@ -358,7 +356,7 @@ fn nextbase_512gw(data: &PStr, date: &Captures<'_>) -> Fix {
     if let Some(m) = gga.captures(data) {
         if fix.time[0].is_undef() {
             let [hour, min, sec] = groups(&m, [1, 2, 3]);
-            fix.time = [Sv::Undef, Sv::Undef, Sv::Undef, hour, min, sec];
+            fix.time = [Value::Undef, Value::Undef, Value::Undef, hour, min, sec];
             [fix.lat, fix.lon] = groups(&m, [5, 7]);
             (fix.lat_ref, fix.lon_ref) = (m[6][0], m[8][0]);
         }
@@ -385,16 +383,16 @@ impl Fix {
         [self.lat, self.lon] = groups(m, [5, 7]);
         (self.lat_ref, self.lon_ref) = (m[6][0], m[8][0]);
         if !m[9].is_empty() {
-            self.speed = times(m.pstr(9), KNOTS_TO_KPH).into();
+            self.speed = times(m.str(9), KNOTS_TO_KPH).into();
         }
         if !m[10].is_empty() {
-            self.track = m.pstr(10).into();
+            self.track = m.str(10).into();
         }
     }
 }
 
 /// Types 3 and 4: binary (similar to Novatek GPS format), or with coordinates as strings.
-fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) -> Fix {
+fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &Str, m: &Captures<'_>) -> Fix {
     let mut data = data.clone();
     if m[1].len() == 85 {
         // Kenwood DRV-A510W (header is 48 bytes longer)
@@ -417,13 +415,13 @@ fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) 
         ..Fix::default()
     };
     // test for base64-encoded and encrypted lucky gps strings
-    let (mut lat, mut lon) = (PStr::EMPTY, PStr::EMPTY);
+    let (mut lat, mut lon) = (Str::EMPTY, Str::EMPTY);
     let mut encoded = false;
     let mut text = false;
     if data.len() >= 0x78 {
         lat = data.substr(0x2c, 20);
         lon = data.substr(0x40, 20);
-        let both = |re: &crate::perl::Regex| re.is_match(&lat) && re.is_match(&lon);
+        let both = |re: &crate::regex::Regex| re.is_match(&lat) && re.is_match(&lon);
         encoded = both(rx!(r"^[A-Za-z0-9+\/]{8,20}={0,2}\0*$"));
         text = both(rx!(r"^\d{1,5}\.\d+\0*$"));
     }
@@ -450,17 +448,17 @@ fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) 
     // (accelerometer scaling is roughly 1G=250-300, but it varies depending on the axis,
     //  so leave the values as raw.  The axes are positive acceleration up,left,forward)
     if !encoded {
-        let trim = |s: PStr| rx!(r"\0+$").replace(&s, |_| PStr::EMPTY).unwrap_or(s);
+        let trim = |s: Str| rx!(r"\0+$").replace(&s, |_| Str::EMPTY).unwrap_or(s);
         (fix.lat, fix.lon) = (trim(lat).into(), trim(lon).into());
         return fix;
     }
     // decode base64 strings
-    require("Image::ExifTool::XMP");
+    require("XMP");
     let (lat, lon) = (decode_base64(&lat), decode_base64(&lon));
     // try various keys to decrypt lat/lon
     let other_keys = (b'a'..=b's').map(|c| format!("customer {0}{0} gps", char::from(c)));
     for key in std::iter::once("luckychip gps".to_owned()).chain(other_keys) {
-        (fix.lat, fix.lon) = (Sv::Undef, Sv::Undef);
+        (fix.lat, fix.lon) = (Value::Undef, Value::Undef);
         let text = decrypt_lucky(&lat, key.as_bytes());
         if !rx!(r"^\d{1,4}\.\d+$").is_match(&text) {
             continue;
@@ -484,15 +482,15 @@ fn novatek(et: &mut ExifTool, dir: &mut DirInfo, data: &PStr, m: &Captures<'_>) 
 /// 0020: 09 00 00 00 1b 00 00 00 41 4e 57 00 25 d1 99 45 [........ANW.%..E]
 /// 0030: f1 47 40 46 66 66 d2 41 85 eb 83 41 00 00 00 00 [.G@Fff.A...A....]
 /// ```
-fn viofo_a119v3(et: &mut ExifTool, data: &PStr, fix: &mut Fix) {
-    let [year, month, day, hour, min, sec] = fix.time.each_ref().map(Sv::to_int);
+fn viofo_a119v3(et: &mut ExifTool, data: &Str, fix: &mut Fix) {
+    let [year, month, day, hour, min, sec] = fix.time.each_ref().map(Value::to_int);
     if year >= 2000 {
         // Kenwood dashcam sometimes stores absolute year and local time
         // (but sometimes year since 2000 and UTC time in same video!)
         // (ExifTool stops with an error if the time isn't valid)
         if let Ok(time) = timelocal([sec, min, hour, day, month - 1, year]) {
             let t = gmtime(time.to_int());
-            fix.time = [t.year + 1900, t.mon + 1, t.mday, t.hour, t.min, t.sec].map(Sv::Int);
+            fix.time = [t.year + 1900, t.mon + 1, t.mday, t.hour, t.min, t.sec].map(Value::Int);
         }
         et.warn_minor("Converting GPSDateTime to UTC based on local time zone", 1);
     }
@@ -508,9 +506,7 @@ fn viofo_a119v3(et: &mut ExifTool, data: &PStr, fix: &mut Fix) {
 }
 
 /// Decrypt Lucky data (this is RC4).
-///
-/// @perl Image::ExifTool::QuickTime::DecryptLucky
-fn decrypt_lucky(data: &[u8], key: &[u8]) -> PStr {
+fn decrypt_lucky(data: &[u8], key: &[u8]) -> Str {
     let mut enc: [u8; 256] = std::array::from_fn(|i| i as u8);
     let mut j = 0u8;
     for (i, k) in (0..256).zip(key.iter().cycle()) {
@@ -572,7 +568,7 @@ fn decrypt_lucky(data: &[u8], key: &[u8]) -> PStr {
 /// minute, second, year, month and day, "A", latitude and longitude ref, then speed (knots) at
 /// 0x24, track at 0x28 and 3 accelerometer readings from 0x2c. But it isn't known how to decode
 /// the latitude and longitude at 0x1c and 0x20.
-fn ligo_gps(et: &mut ExifTool, data: &PStr, pos: usize, table: Table) {
+fn ligo_gps(et: &mut ExifTool, data: &Str, pos: usize, table: Table) {
     // (this is weak, but the only difference I could find between these 2 headers)
     // (NOTE: ../testpics/gps_video/forum16229.mp4 uses this word for a counter!)
     if pos == 16 && rx!(r"^.{12}\xf0\x03\0\0.{16}\0{4}"; "s").is_match(data) {
@@ -607,7 +603,7 @@ fn ligo_gps(et: &mut ExifTool, data: &PStr, pos: usize, table: Table) {
 /// 0060: 19 00 00 00 06 00 00 00 05 00 00 00 f6 ff ff ff [................]
 /// 0070: 03 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 [................]
 /// ```
-fn akaso(data: &PStr, m: &Captures<'_>) -> Fix {
+fn akaso(data: &Str, m: &Captures<'_>) -> Fix {
     let [year, month, day, ..] = longs(data, 0x58);
     let mut fix = Fix {
         time: [year, month, day, long(data, 0x30), long(data, 0x34), long(data, 0x38)],
@@ -639,7 +635,7 @@ fn akaso(data: &PStr, m: &Captures<'_>) -> Fix {
 /// 0050: 41 40 43 3e 41 47 49 48 44 3c 5e 3c 40 41 46 43 [A@C>AGIHD<^<@AFC]
 /// 0060: 42 3e 49 49 40 42 45 3c 55 3c 45 47 3e 45 43 41 [B>II@BE<U<EG>ECA]
 /// ```
-fn shifted_nmea(data: &PStr) -> Option<Fix> {
+fn shifted_nmea(data: &Str) -> Option<Fix> {
     // decipher $GPRMC by subtracting 16 from each character value
     let text: Vec<u8> = data.substr(60, 80).iter().map(|b| b.saturating_sub(16)).collect();
     let re = rx!(r"[A-Z]{2}RMC,(\d{2})(\d{2})(\d+(\.\d*)?),A?,(\d*?\d{1,2}\.\d+),([NS]),(\d*?\d{1,2}\.\d+),([EW]),(\d*\.?\d*),(\d*\.?\d*),(\d{2})(\d{2})(\d+)");
@@ -673,7 +669,7 @@ fn shifted_nmea(data: &PStr) -> Option<Fix> {
 ///  0080: ec ff ff ff 00 00 00 00 0e 00 00 00 01 00 00 00 [................]
 ///  0090: 0a 00 00 00 e5 07 00 00 0c 00 00 00 1c 00 00 00 [................]
 /// ```
-fn akaso_v1(et: &mut ExifTool, data: &PStr) -> Fix {
+fn akaso_v1(et: &mut ExifTool, data: &Str) -> Fix {
     et.warn("GPSLatitude/Longitude encryption is not yet known, so these will be wrong");
     // (see https://exiftool.org/forum/index.php?topic=11320.0)
     let [hour, min, sec, year, month, day] = longs(data, 0x30);
@@ -705,7 +701,7 @@ fn akaso_v1(et: &mut ExifTool, data: &PStr) -> Fix {
 ///  0060: e2 77 a0 45 89 c1 98 42 71 bd ac 42 02 ab 0d 43 [.w.E...Bq..B...C]
 ///  0070: 05 00 00 00 7f 00 00 00 07 01 00 00 00 00 00 00 [................]
 /// ```
-fn vantrue_s1(data: &PStr, m: &Captures<'_>) -> Option<Fix> {
+fn vantrue_s1(data: &Str, m: &Captures<'_>) -> Option<Fix> {
     let time = longs(data, 68);
     if !(1..=12).contains(&time[1].to_int()) || !(1..=31).contains(&time[2].to_int()) {
         return None;
@@ -724,7 +720,7 @@ fn vantrue_s1(data: &PStr, m: &Captures<'_>) -> Option<Fix> {
     })
 }
 
-/// What we know about the ring buffer with ATC records (`$$et{FreeGPS2}`).
+/// What we know about the ring buffer with ATC records (`FreeGPS2`).
 #[derive(Default)]
 struct AtcState {
     /// Date and time of the most recent record: year, month, day, hour, minute, second.
@@ -757,7 +753,7 @@ struct AtcState {
 /// block, but I have never seen this.  Note that there may be some earlier
 /// GPS records at the end of the first block that we will miss decoding, but
 /// these should (I believe) be before the start of the video
-fn atc(et: &mut ExifTool, dir: &DirInfo, data: &PStr, table: Table) {
+fn atc(et: &mut ExifTool, dir: &DirInfo, data: &Str, table: Table) {
     const REC_LEN: usize = 52;
     /// maximums for validating the date and time
     const DATE_MAX: [i64; 6] = [2200, 12, 31, 24, 59, 59];
@@ -883,7 +879,7 @@ fn store_atc(et: &mut ExifTool, rec: &[u8], time: [i64; 6], table: Table) {
 /// 0x78 - int32u day
 /// 0x7c - int32s[3] accelerometer * 1000
 /// ```
-fn double_precision(data: &PStr, m: &Captures<'_>) -> Fix {
+fn double_precision(data: &Str, m: &Captures<'_>) -> Fix {
     let v = |pos: usize| long(data, pos);
     Fix {
         time: [v(0x70), v(0x74), v(0x78), v(0x30), v(0x34), v(0x38)],
@@ -907,7 +903,7 @@ fn double_precision(data: &PStr, m: &Captures<'_>) -> Fix {
 ///  0030: 41 4e 45 00 e3 56 96 45 82 b1 ca 44 5c 8f fa 40 [ANE..V.E...D\..@]
 ///  0040: c3 75 56 43 8c ff ff ff 8c 00 00 00 c3 fd ff ff [.uVC............]
 /// ```
-fn innovv(et: &mut ExifTool, data: &PStr, table: Table) {
+fn innovv(et: &mut ExifTool, data: &Str, table: Table) {
     for m in rx!(r"(A[NS][EW]\0.{28})"; "s").captures_iter(data) {
         let rec = &m[1];
         // (abs just to be safe)
@@ -930,7 +926,7 @@ fn innovv(et: &mut ExifTool, data: &PStr, table: Table) {
 ///  0030: 00 00 00 00 00 17 05 11 0d 25 18 01 41 4e 45 64 [.........%..ANEd]
 ///  0040: 8b 3f 00 00 30 3d c5 02 50 6d ff 07 df 03 00 00 [.?..0=..Pm......]
 /// ```
-fn xbht(et: &mut ExifTool, data: &PStr, table: Table) {
+fn xbht(et: &mut ExifTool, data: &Str, table: Table) {
     for m in rx!(r"(.{7}[\0-\x09]A[NS][EW].{25})"; "s").captures_iter(data) {
         let rec = &m[1];
         let b = |i: usize| rec[i];
@@ -972,7 +968,7 @@ fn xbht(et: &mut ExifTool, data: &PStr, table: Table) {
 /// ```
 ///
 /// (not necessary to read RMC sentence because we already have it all)
-fn vantrue_n4(data: &PStr, m: &Captures<'_>) -> Fix {
+fn vantrue_n4(data: &Str, m: &Captures<'_>) -> Fix {
     let v = |pos: usize| long(data, pos);
     Fix {
         time: [v(80), v(84), v(88), v(16), v(20), v(24)],
@@ -1019,7 +1015,7 @@ fn vantrue_n4(data: &PStr, m: &Captures<'_>) -> Fix {
 /// 0x54 - int32s speed (m/s * 100)
 /// 0x58 - float  altitude (m * 1000, NC)
 /// ```
-fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
+fn viofo(et: &mut ExifTool, data: &Str) -> Fix {
     let [hour, min, sec, year, month, day] = longs(data, 0x30);
     let mut fix = Fix {
         time: [year, month, day, hour, min, sec],
@@ -1040,7 +1036,7 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
         //  0000: 00 00 80 00 66 72 65 65 47 50 53 20 4c 00 00 00 [....freeGPS L...]
         //  0010: 49 51 53 5f 41 37 5f 32 30 31 35 30 34 31 37 00 [IQS_A7_20150417.]
         //  0020: 4d 61 72 20 32 39 20 32 30 31 37 2c 20 31 36 3a [Mar 29 2017, 16:]
-        let number = |val: Sv| num::numify_warn(&val, "division (/)").to_num();
+        let number = |val: Value| num::numify_warn(&val, "division (/)").to_num();
         fix.decimal = true;
         lat = (number(int32s_or_undef(data, 0x4c)) / 1e7).abs();
         lon = Some((number(int32s_or_undef(data, 0x50)) / 1e7).abs());
@@ -1104,10 +1100,10 @@ fn viofo(et: &mut ExifTool, data: &PStr) -> Fix {
 ///  0060: 31 30 20 41 3a 32 36 39 2e 32 20 48 3a 32 34 35 [10 A:269.2 H:245]
 ///  0070: 2e 35 00 00 00 00 00 00 00 00 00 00 00 00 00 00 [.5..............]
 /// ```
-fn xgody(dir: &mut DirInfo, data: &PStr, m: &Captures<'_>, table: Table) -> Fix {
+fn xgody(dir: &mut DirInfo, data: &Str, m: &Captures<'_>, table: Table) -> Fix {
     let mut fix = Fix { time: groups(m, [1, 2, 3, 4, 5, 6]), decimal: true, ..Fix::default() };
     // remove trailing nulls
-    let data = rx!(r"\0+$").replace(data, |_| PStr::EMPTY).unwrap_or(data.clone());
+    let data = rx!(r"\0+$").replace(data, |_| Str::EMPTY).unwrap_or(data.clone());
     dir.data_pt = Some(data.clone());
     for item in data.substr(43, i64::MAX).split(|b| b.is_ascii_whitespace() || *b == 0x0b) {
         let Some(m) = rx!(r"^([A-Z]):([-+]?\d+(\.\d+)?)$"; "i").captures(item) else {
@@ -1117,7 +1113,7 @@ fn xgody(dir: &mut DirInfo, data: &PStr, m: &Captures<'_>, table: Table) -> Fix 
             }
             continue;
         };
-        let val: Sv = m.pstr(2).into();
+        let val: Value = m.str(2).into();
         match m[1][0] {
             c @ (b'N' | b'S') => (fix.lat, fix.lat_ref) = (val, c),
             c @ (b'E' | b'W') => (fix.lon, fix.lon_ref) = (val, c),
@@ -1126,7 +1122,7 @@ fn xgody(dir: &mut DirInfo, data: &PStr, m: &Captures<'_>, table: Table) -> Fix 
             // seen 'H' - one might expect altitude ('H'eight), but it doesn't fit
             // the sample data, so save all other information as an "Unknown_X" tag
             c => {
-                let id = PStr::from(&[c][..]);
+                let id = Str::from(&[c][..]);
                 if !table.contains(&id) {
                     let info = TagInfo::new(format!("Unknown_{}", char::from(c)));
                     info.set("Unknown", 1);
@@ -1167,7 +1163,7 @@ fn xgody(dir: &mut DirInfo, data: &PStr, m: &Captures<'_>, table: Table) -> Fix 
 /// ```
 ///
 /// (ExifTool only reads the first record: the condition for the next one is never true)
-fn nextbase_512g(et: &mut ExifTool, data: &PStr, table: Table) {
+fn nextbase_512g(et: &mut ExifTool, data: &Str, table: Table) {
     let byte = |pos: usize| get8u(data, pos);
     let (year, month, day) = (be16(data, 0x36), byte(0x38), byte(0x39));
     let (hour, min, sec) = (byte(0x3a), byte(0x3b), be16(data, 0x3c));
@@ -1181,7 +1177,7 @@ fn nextbase_512g(et: &mut ExifTool, data: &PStr, table: Table) {
         track += 360.0;
     }
     let time =
-        psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%04.1fZ", year, month, day, hour, min, sec as f64 / 10.0);
+        strf!("%.4d:%.2d:%.2d %.2d:%.2d:%04.1fZ", year, month, day, hour, min, sec as f64 / 10.0);
     et.next_doc();
     et.handle_tag(table, "GPSDateTime", time);
     et.handle_tag(table, "GPSLatitude", be32(data, 0x3f) as i32 as f64 / 1e7);
