@@ -1,25 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Conversions of values in the QuickTime tables, language codes and tag IDs.
 
+use crate::{re, rx, sprintf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get64u_sv, get8u};
 use crate::engine::convert::split_seconds;
-use crate::engine::registry::find_code;
 use crate::engine::table::get_lang_info;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::num;
-use crate::perl::regex::split_words;
-use crate::perl::{die, Captures, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::formats::gps::{to_dms, DmsFormat};
+use crate::regex::{split_words, Captures};
+use crate::value::{fail, num, Str, Value};
 
 // ---- rotation -------------------------------------------------------------------
 
 /// Matrix for a rotation by an angle in degrees, as a string of 9 numbers (with x and y
 /// offsets of 0).
-///
-/// @perl Image::ExifTool::QuickTime::GetRotationMatrix
-pub fn get_rotation_matrix(angle: f64) -> PStr {
-    let angle = std::f64::consts::PI * angle / 180.0;
+pub fn get_rotation_matrix(angle: &Value) -> Str {
+    let angle = (angle * std::f64::consts::PI / 180).to_num();
     // round to zero
     let round = |v: f64| if v.abs() < 1e-12 { 0.0 } else { v };
     let (cos, sin) = (round(angle.cos()), round(angle.sin()));
@@ -31,14 +28,12 @@ pub fn get_rotation_matrix(angle: f64) -> PStr {
 
 /// Rotation angle of a matrix in degrees (0-360), rounded to 3 decimal places. `None` if
 /// the matrix isn't valid.
-///
-/// @perl Image::ExifTool::QuickTime::GetRotationAngle
 pub fn get_rotation_angle(matrix: &[u8]) -> Option<f64> {
     // (this isn't accurate, but the result depends on it)
     #[allow(clippy::approx_constant)]
     const PI: f64 = 3.14159;
     let a = split_words(matrix);
-    let at = |i: usize| a.get(i).map_or(0.0, |v| Sv::from(v).to_num());
+    let at = |i: usize| a.get(i).map_or(0.0, |v| Value::from(v).to_num());
     if at(0) == 0.0 && at(1) == 0.0 {
         return None;
     }
@@ -51,13 +46,11 @@ pub fn get_rotation_angle(matrix: &[u8]) -> Option<f64> {
 }
 
 /// Rotation angle of the first video track.
-///
-/// @perl Image::ExifTool::QuickTime::CalcRotation
 pub fn calc_rotation(et: &ExifTool) -> Option<f64> {
     // values of all tags with this name, until there is one that is false
     let values = |name: &'static str| {
         (0..)
-            .map(move |i| if i == 0 { PStr::from(name) } else { PStr::from(format!("{name} ({i})")) })
+            .map(move |i| if i == 0 { Str::from(name) } else { Str::from(format!("{name} ({i})")) })
             .map_while(|key| Some((et.value.get(&key).filter(|v| v.truthy())?, key)))
     };
     // get the video track family 1 group (eg. "Track1");
@@ -68,26 +61,24 @@ pub fn calc_rotation(et: &ExifTool) -> Option<f64> {
     }
     // get the video track matrix
     let (matrix, _) = values("MatrixStructure").find(|(_, key)| et.get_group(key, 1) == track)?;
-    get_rotation_angle(&matrix.to_pstr())
+    get_rotation_angle(&matrix.to_str())
 }
 
 /// `MatrixStructure` for a matrix from [`get_rotation_matrix`]: adds the offsets that are
 /// needed for the standard rotations. `None` if it can't be rotated. The size of the video
 /// image is taken from `ImageSizeLookahead`.
-///
-/// @perl Image::ExifTool::QuickTime::GetMatrixStructure
-pub fn get_matrix_structure(et: &ExifTool, val: &PStr) -> Option<PStr> {
+pub fn get_matrix_structure(et: &ExifTool, val: &Str) -> Option<Str> {
     let mut a = split_words(val);
     // pass straight through if it already has an offset
-    if [6, 7].iter().any(|&i| a.get(i).is_some_and(|v| Sv::from(v).to_num() != 0.0)) {
+    if [6, 7].iter().any(|&i| a.get(i).is_some_and(|v| Value::from(v).to_num() != 0.0)) {
         return Some(val.clone());
     }
     let size = split_words(&et.str("ImageSizeLookahead"));
-    let side = |i: usize| size.get(i).map(Sv::from).filter(Sv::truthy);
+    let side = |i: usize| size.get(i).map(Value::from).filter(Value::truthy);
     let (w, h) = (side(12)?, side(13)?); // (don't rotate 0-sized track)
-    let (w, h) = (fix_wrong_format(&w).to_pstr(), fix_wrong_format(&h).to_pstr());
+    let (w, h) = (fix_wrong_format(&w).to_str(), fix_wrong_format(&h).to_str());
     // apply necessary offsets for the standard rotations
-    let zero = PStr::from("0");
+    let zero = Str::from("0");
     let offset = match get_rotation_angle(val)? {
         90.0 => Some((h, zero)),
         180.0 => Some((w, h)),
@@ -95,7 +86,7 @@ pub fn get_matrix_structure(et: &ExifTool, val: &PStr) -> Option<PStr> {
         _ => None,
     };
     if let Some((x, y)) = offset {
-        a.resize(a.len().max(8), PStr::EMPTY);
+        a.resize(a.len().max(8), Str::EMPTY);
         (a[6], a[7]) = (x, y);
     }
     Some(a.join(&b' ').into())
@@ -104,28 +95,24 @@ pub fn get_matrix_structure(et: &ExifTool, val: &PStr) -> Option<PStr> {
 // ---- numbers ----------------------------------------------------------------------
 
 /// Average sample rate in Hz from a time-to-sample table (undef if it isn't known).
-///
-/// @perl Image::ExifTool::QuickTime::CalcSampleRate
-pub fn calc_sample_rate(et: &ExifTool, data: &[u8]) -> Sv {
-    let dat: Vec<Sv> = data.as_chunks::<4>().0.iter().map(|b| Sv::from(i64::from(u32::from_be_bytes(*b)))).collect();
-    let (mut num, mut dur) = (Sv::Int(0), Sv::Int(0));
+pub fn calc_sample_rate(et: &ExifTool, data: &[u8]) -> Value {
+    let dat: Vec<Value> = data.as_chunks::<4>().0.iter().map(|b| Value::from(i64::from(u32::from_be_bytes(*b)))).collect();
+    let (mut num, mut dur) = (Value::Int(0), Value::Int(0));
     for d in dat.get(2..).unwrap_or(&[]).as_chunks::<2>().0 {
         num = num::add(&num, &d[0]); // total number of samples
         dur = num::add(&dur, &num::mul(&d[0], &d[1])); // total sample duration
     }
     let scale = et.get("MediaTS");
     if !num.truthy() || !dur.truthy() || !scale.truthy() {
-        return Sv::Undef;
+        return Value::Undef;
     }
     num::div(&num::mul(&num, &scale), &dur).unwrap_or_default()
 }
 
 /// Fix incorrect format for ImageWidth/Height as written by Pentax.
-///
-/// @perl Image::ExifTool::QuickTime::FixWrongFormat
-pub fn fix_wrong_format(val: &Sv) -> Sv {
+pub fn fix_wrong_format(val: &Value) -> Value {
     if !val.truthy() {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let number = num::numify_named(val, "$val", "bitwise and (&)");
     let v = num::to_uv(&number);
@@ -133,8 +120,8 @@ pub fn fix_wrong_format(val: &Sv) -> Sv {
         return val.clone();
     }
     match num::special(&number) {
-        Some(n) => die(format!("Cannot pack {} with 'N'", num::fmt_num(n)).into()),
-        None => Sv::Int((v >> 16 & 0xffff) as i64),
+        Some(n) => fail(format!("Cannot pack {} with 'N'", num::fmt_num(n))),
+        None => Value::Int((v >> 16 & 0xffff) as i64),
     }
 }
 
@@ -144,11 +131,9 @@ pub fn fix_wrong_format(val: &Sv) -> Sv {
 /// altitude is optional.
 ///
 /// (Wikipedia indicates altitude may be in feet -- how is this specified?)
-///
-/// @perl Image::ExifTool::QuickTime::ConvertISO6709
-pub fn convert_iso6709(val: &PStr) -> PStr {
-    let int = |v| Sv::Int(v);
-    let group = |c: &Captures<'_>, i: usize| Sv::Str(c.pstr(i));
+pub fn convert_iso6709(val: &Str) -> Str {
+    let int = |v| Value::Int(v);
+    let group = |c: &Captures<'_>, i: usize| Value::Str(c.str(i));
     // degrees, minutes and seconds with a sign, from consecutive groups
     let angle = |c: &Captures<'_>, first: usize, n: usize| {
         let mut v = group(c, first + 1).numify();
@@ -158,11 +143,11 @@ pub fn convert_iso6709(val: &PStr) -> PStr {
         }
         if c[first] == *b"-" { num::neg(&v) } else { v }
     };
-    let join = |lat: Sv, lon: Sv, c: &Captures<'_>, alt: usize| {
-        let mut s = [&lat.to_pstr()[..], b" ", &lon.to_pstr()].concat();
+    let join = |lat: Value, lon: Value, c: &Captures<'_>, alt: usize| {
+        let mut s = [&lat.to_str()[..], b" ", &lon.to_str()].concat();
         if c.get(alt).is_some() {
             s.push(b' ');
-            s.extend_from_slice(&num::add(&group(c, alt), &int(0)).to_pstr());
+            s.extend_from_slice(&num::add(&group(c, alt), &int(0)).to_str());
         }
         s.into()
     };
@@ -189,26 +174,22 @@ pub fn convert_iso6709(val: &PStr) -> PStr {
 
 /// Format GPSCoordinates for printing: "latitude longitude altitude", where the altitude is
 /// optional.
-///
-/// @perl Image::ExifTool::QuickTime::PrintGPSCoordinates
-pub fn print_gps_coordinates(et: &mut ExifTool, val: &PStr) -> PStr {
+pub fn print_gps_coordinates(et: &mut ExifTool, val: &Str) -> Str {
     let v = split_words(val);
-    let to_dms = find_code("Image::ExifTool::GPS::ToDMS");
-    let mut dms = |i: usize, hemisphere: &str| {
-        let angle = Sv::from(v.get(i).cloned());
-        let args = &mut [Sv::Et, angle, Sv::Int(1), Sv::from(hemisphere)];
-        let dms = et.call_code(&to_dms, args).unwrap_or_default();
+    let dms = |i: usize, hemisphere: &str| {
+        let angle = Value::from(v.get(i).cloned());
+        let dms = to_dms(et, &angle, DmsFormat::CoordFormat, Some(hemisphere));
         if dms.is_undef() {
             num::warn_undef("concatenation (.) or string");
         }
-        dms.to_pstr()
+        dms.to_str()
     };
     let mut s = [&dms(0, "N")[..], b", ", &dms(1, "E")].concat();
-    if let Some(alt) = v.get(2).map(Sv::from) {
+    if let Some(alt) = v.get(2).map(Value::from) {
         let below = num::to_num_warn(&alt, "numeric lt (<)") < 0.0;
         let alt = if below { num::neg(&alt) } else { alt };
         s.extend_from_slice(b", ");
-        s.extend_from_slice(&alt.to_pstr());
+        s.extend_from_slice(&alt.to_str());
         s.extend_from_slice(if below { b" m Below Sea Level" } else { b" m Above Sea Level" });
     }
     s.into()
@@ -218,12 +199,10 @@ pub fn print_gps_coordinates(et: &mut ExifTool, val: &PStr) -> PStr {
 
 /// Convert a Nero chapter list (ref ffmpeg libavformat/movenc.c) to a list of
 /// "time title".
-///
-/// @perl Image::ExifTool::QuickTime::ConvertChapterList
-pub fn convert_chapter_list(val: &PStr) -> Sv {
+pub fn convert_chapter_list(val: &Str) -> Value {
     let size = val.len();
     if size < 9 {
-        return Sv::from("<invalid>");
+        return Value::from("<invalid>");
     }
     let mut chapters = Vec::new();
     let mut pos = 9;
@@ -231,47 +210,43 @@ pub fn convert_chapter_list(val: &PStr) -> Sv {
         if pos + 9 > size {
             break;
         }
-        let dur = num::div(&get64u_sv(val, pos), &Sv::Int(10_000_000)).unwrap_or_default();
+        let dur = num::div(&get64u_sv(val, pos), &Value::Int(10_000_000)).unwrap_or_default();
         let len = get8u(val, pos + 8) as usize;
         if pos + 9 + len > size {
             break;
         }
         let title = &val[pos + 9..pos + 9 + len];
         pos += 9 + len;
-        chapters.push(Sv::from([&dur.to_pstr()[..], b" ", title].concat()));
+        chapters.push(Value::from([&dur.to_str()[..], b" ", title].concat()));
     }
-    Sv::list(chapters) // return as a list
+    Value::list(chapters) // return as a list
 }
 
 /// Format an item of a Nero chapter list for printing.
-///
-/// @perl Image::ExifTool::QuickTime::PrintChapter
-pub fn print_chapter(val: &PStr) -> PStr {
-    let Some(c) = rx!(r"^(\S+) (.*)").captures(val) else { return val.clone() };
-    let duration = num::numify_warn(&Sv::Str(c.pstr(1)), "division (/)");
+pub fn print_chapter(val: &Value) -> Value {
+    let Some(c) = re!(r"^(\S+) (.*)").captures(val) else { return val.clone() };
+    let duration = num::numify_warn(&c[1], "division (/)");
     let (h, m, s) = split_seconds(&duration, "%06.3f", "00.000");
-    psprintf!("[%d:%.2d:%s] %s", h, m, s, c.pstr(2))
+    sprintf!("[%d:%.2d:%s] %s", h, m, s, c[2])
 }
 
 // ---- languages --------------------------------------------------------------------
 
 /// Unpack a packed ISO 639/T language code. `None` for the default language ("eng" or
 /// "und", unless `no_def` is set), and "err" if the code isn't valid.
-///
-/// @perl Image::ExifTool::QuickTime::UnpackLang
-pub fn unpack_lang(lang: i64, no_def: bool) -> Option<PStr> {
+pub fn unpack_lang(lang: i64, no_def: bool) -> Option<Str> {
     if lang == 0 { None } else { unpack_code(lang as u64, no_def) }
 }
 
-/// `UnpackLang($lang, $noDef)` for any value
-pub fn unpack_lang_value(lang: &Sv, no_def: bool) -> Sv {
+/// `UnpackLang` for any value
+pub fn unpack_lang_value(lang: &Value, no_def: bool) -> Value {
     if !lang.truthy() {
         return lang.clone();
     }
     unpack_code(num::to_uv(&num::numify_named(lang, "$lang", "right bitshift (>>)")), no_def).into()
 }
 
-fn unpack_code(lang: u64, no_def: bool) -> Option<PStr> {
+fn unpack_code(lang: u64, no_def: bool) -> Option<Str> {
     // language code is packed in 5-bit characters
     let code = [10, 5, 0].map(|shift| (lang >> shift & 0x1f) as u8 + 0x60);
     // validate language code
@@ -287,9 +262,7 @@ fn unpack_code(lang: u64, no_def: bool) -> Option<PStr> {
 ///
 /// For example, 0x15c7 0x0000 is 'eng' with no country (ie. returns `None` unless `no_def`),
 /// 0x15c7 0x5553 is 'eng-US', 0x1a41 0x4652 is 'fra-FR' and 0x55c4 is 'und'.
-///
-/// @perl Image::ExifTool::QuickTime::GetLangCode
-pub fn get_lang_code(lang: i64, country: i64, no_def: bool) -> Option<PStr> {
+pub fn get_lang_code(lang: i64, country: i64, no_def: bool) -> Option<Str> {
     // ignore country ('ctry') and language lists ('lang') for now
     let lang = if lang <= 255 { 0 } else { lang };
     let country = if country <= 255 { 0 } else { country };
@@ -306,8 +279,6 @@ pub fn get_lang_code(lang: i64, country: i64, no_def: bool) -> Option<PStr> {
 
 /// Definition of a tag for another language. Remembers the names of these tags, to be able
 /// to generate the ones for the default language.
-///
-/// @perl Image::ExifTool::QuickTime::GetLangInfoQT
 pub fn get_lang_info_qt(et: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
     let info = get_lang_info(tag, lang)?;
     et.qt.lang_tags.push(info.name());
@@ -318,8 +289,6 @@ pub fn get_lang_info_qt(et: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<
 
 /// Get a variable-length integer of 0, 4 or 8 bytes, and advance the position (even if the
 /// value can't be read).
-///
-/// @perl Image::ExifTool::QuickTime::GetVarInt
 pub fn get_var_int(data: &[u8], pos: &mut i64, size: i64, default: i64) -> Option<i64> {
     use crate::engine::binary::{get32u, get64u};
     let at = *pos;
@@ -336,9 +305,7 @@ pub fn get_var_int(data: &[u8], pos: &mut i64, size: i64, default: i64) -> Optio
 }
 
 /// Get a null-terminated string, and advance the position.
-///
-/// @perl Image::ExifTool::QuickTime::GetString
-pub fn get_string(data: &PStr, pos: &mut i64) -> PStr {
+pub fn get_string(data: &Str, pos: &mut i64) -> Str {
     let start = usize::try_from(*pos).unwrap_or(usize::MAX).min(data.len());
     let rest = data.slice(start..);
     let end = rest.iter().position(|&b| b == 0);
@@ -348,9 +315,7 @@ pub fn get_string(data: &PStr, pos: &mut i64) -> PStr {
 
 /// Printable version of a tag ID. Flags: 0x01 = as a 4 or 8-digit hex value if necessary,
 /// 0x02 = with a backslash before an escaped character.
-///
-/// @perl Image::ExifTool::QuickTime::PrintableTagID
-pub fn printable_tag_id(tag: &[u8], flags: i64) -> PStr {
+pub fn printable_tag_id(tag: &[u8], flags: i64) -> Str {
     let escape = |prefix: &str| {
         let mut out = Vec::new();
         let mut n = 0;
@@ -362,7 +327,7 @@ pub fn printable_tag_id(tag: &[u8], flags: i64) -> PStr {
                 n += 1;
             }
         }
-        (PStr::from(out), n)
+        (Str::from(out), n)
     };
     let (text, n) = escape("x");
     if n > 2 && flags & 0x01 != 0 {
@@ -373,8 +338,6 @@ pub fn printable_tag_id(tag: &[u8], flags: i64) -> PStr {
 }
 
 /// Format of a value for the type in the flags word of a 'data' atom.
-///
-/// @perl Image::ExifTool::QuickTime::QuickTimeFormat
 pub fn quicktime_format(flags: i64, len: i64) -> Option<&'static str> {
     match (flags, len) {
         (0x15, 1) => Some("int8s"),
@@ -394,17 +357,17 @@ pub fn quicktime_format(flags: i64, len: i64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     // (all expected values are from ExifTool 13.70)
 
     #[test]
     fn rotation() {
-        assert_eq!(get_rotation_matrix(0.0), "1 0 0 0 1 0 0 0 1");
-        assert_eq!(get_rotation_matrix(90.0), "0 1 0 -1 0 0 0 0 1");
-        assert_eq!(get_rotation_matrix(-90.0), "0 -1 0 1 0 0 0 0 1");
+        assert_eq!(get_rotation_matrix(&0.0.into()), "1 0 0 0 1 0 0 0 1");
+        assert_eq!(get_rotation_matrix(&90.0.into()), "0 1 0 -1 0 0 0 0 1");
+        assert_eq!(get_rotation_matrix(&(-90.0).into()), "0 -1 0 1 0 0 0 0 1");
         assert_eq!(
-            get_rotation_matrix(30.5),
+            get_rotation_matrix(&30.5.into()),
             "0.861629160441526 0.507538362960704 0 -0.507538362960704 0.861629160441526 0 0 0 1"
         );
         assert_eq!(get_rotation_angle(b"1 0 0 0 1 0 0 0 1"), Some(0.0));
@@ -417,7 +380,7 @@ mod tests {
     fn matrix_with_offsets() {
         let mut et = ExifTool::new();
         et.set("ImageSizeLookahead", "0 0 0 0 0 0 0 0 0 0 0 0 1920 1080");
-        let matrix = |et: &ExifTool, angle| get_matrix_structure(et, &get_rotation_matrix(angle)).unwrap();
+        let matrix = |et: &ExifTool, angle: f64| get_matrix_structure(et, &get_rotation_matrix(&angle.into())).unwrap();
         assert_eq!(matrix(&et, 0.0), "1 0 0 0 1 0 0 0 1");
         assert_eq!(matrix(&et, 90.0), "0 1 0 -1 0 0 1080 0 1");
         assert_eq!(matrix(&et, 180.0), "-1 0 0 0 -1 0 1920 1080 1");
@@ -445,9 +408,9 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert!(fix_wrong_format(&Sv::Int(0)).is_undef());
-        assert_eq!(fix_wrong_format(&Sv::Int(1920)).to_int(), 1920);
-        assert_eq!(fix_wrong_format(&Sv::Int(125829120)).to_int(), 1920);
+        assert!(fix_wrong_format(&Value::Int(0)).is_undef());
+        assert_eq!(fix_wrong_format(&Value::Int(1920)).to_int(), 1920);
+        assert_eq!(fix_wrong_format(&Value::Int(125829120)).to_int(), 1920);
         let mut et = ExifTool::new();
         let table = |v: &[u32]| v.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
         let stts = table(&[0, 2, 100, 1001, 50, 1000]);
@@ -469,7 +432,7 @@ mod tests {
     fn chapters() {
         let list = |d: &[u8]| {
             let v = convert_chapter_list(&d.into());
-            let l = v.as_list().map(|l| l.iter().map(Sv::to_text).collect::<Vec<_>>());
+            let l = v.as_list().map(|l| l.iter().map(Value::to_text).collect::<Vec<_>>());
             l.unwrap_or_else(|| vec![v.to_text()])
         };
         let head = b"\x01\0\0\0\0\0\0\0\x02";
@@ -512,7 +475,7 @@ mod tests {
         assert_eq!((get_var_int(&d, &mut pos, 8, 0), pos), (Some(0x1_0000_0002), 8));
         assert_eq!((get_var_int(&d, &mut pos, 0, 1), pos), (Some(1), 8));
         assert_eq!((get_var_int(&d, &mut pos, 2, 0), pos), (None, 10));
-        let d = PStr::from("ab\0cd");
+        let d = Str::from("ab\0cd");
         pos = 0;
         assert_eq!((get_string(&d, &mut pos), pos), ("ab".into(), 3));
         assert_eq!((get_string(&d, &mut pos), pos), ("cd".into(), 5));

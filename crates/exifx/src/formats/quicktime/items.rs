@@ -7,16 +7,19 @@
 //! box has been read.
 
 use super::convert::{get_string, get_var_int};
+use crate::{rx, strf, tables};
+use crate::codec::zlib::{inflate, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32u, get8u};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::jpeg::process_jpeg_sub;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
+use crate::engine::tiff::process_exif;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::zlib::{inflate, Wrap};
-use crate::perl::{num, warn, CodeRef, PStr, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::tables::def::ProcessFn;
+use crate::value::{num, LookUp, Str, Value};
+use crate::warnings::warn;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Items by their ID, in numerical order.
@@ -25,7 +28,7 @@ pub type Items = BTreeMap<i64, Item>;
 /// ID of an item for which none was read (an undefined value in Perl).
 pub const NO_ID: i64 = -1;
 
-/// Information about an item (`$$et{ItemInfo}{$id}`).
+/// Information about an item (`ItemInfo{$id}`).
 #[derive(Clone, Debug, Default)]
 pub struct Item {
     // from the 'iloc' box:
@@ -42,14 +45,14 @@ pub struct Item {
     /// `ProtectionIndex`: index if item is protected (0 for unprotected)
     pub protection: i64,
     /// `Type`: four-character code
-    pub kind: PStr,
-    pub name: PStr,
+    pub kind: Str,
+    pub name: Str,
     /// `ContentType`: mime type of item
-    pub content_type: PStr,
+    pub content_type: Str,
     /// `ContentEncoding`
-    pub encoding: PStr,
+    pub encoding: Str,
     /// `URI` of a 'uri '-type item
-    pub uri: PStr,
+    pub uri: Str,
 
     // from the 'ipma' box:
     /// `Association`: list of associated properties in the ipco container
@@ -111,9 +114,7 @@ fn item(et: &mut ExifTool, id: i64) -> &mut Item {
 /// Parse item location (iloc) box (ref ISO 14496-12:2015 pg.79). Stops at the first problem.
 ///
 /// (See also `handle_iloc` for writing.)
-///
-/// @perl Image::ExifTool::QuickTime::ParseItemLocation
-pub fn parse_item_location(et: &mut ExifTool, val: &PStr) -> Option<()> {
+pub fn parse_item_location(et: &mut ExifTool, val: &Str) -> Option<()> {
     let verbose = !et.flag("IsWriting") && et.verbose() != 0;
     et.qt.items.get_or_insert_default();
     let len = val.len() as i64;
@@ -199,9 +200,7 @@ pub fn item_reference(val: &[u8], long: bool) -> Option<(i64, i64, Vec<i64>)> {
 }
 
 /// Parse content describes entry (cdsc) box.
-///
-/// @perl Image::ExifTool::QuickTime::ParseContentDescribes
-pub fn parse_content_describes(et: &mut ExifTool, val: &PStr) {
+pub fn parse_content_describes(et: &mut ExifTool, val: &Str) {
     let Some((id, count, mut to)) = item_reference(val, et.flag("ItemRefVersion")) else { return };
     let found = to.len() as i64;
     if count > found {
@@ -223,9 +222,7 @@ pub fn parse_content_describes(et: &mut ExifTool, val: &PStr) {
 }
 
 /// Parse item information entry (infe) box (ref ISO 14496-12:2015 pg.82).
-///
-/// @perl Image::ExifTool::QuickTime::ParseItemInfoEntry
-pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
+pub fn parse_item_info_entry(et: &mut ExifTool, val: &Str) -> Option<()> {
     let verbose = if et.flag("IsWriting") { 0 } else { et.verbose() };
     et.qt.items.get_or_insert_default();
     let len = val.len() as i64;
@@ -270,12 +267,12 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
     }
     let primary = et.int("PrimaryItem");
     if verbose > 1 {
-        let text = |s: &PStr| if s.truthy() { s.clone() } else { PStr::EMPTY };
+        let text = |s: &Str| if s.truthy() { s.clone() } else { Str::EMPTY };
         let item = item(et, id);
         let (kind, name, mime) = (text(&item.kind), text(&item.name), text(&item.content_type));
         let primary = if primary != 0 && primary == id { " (PrimaryItem)" } else { "" };
         let start = format!("{}  Item {}: Type=", et.indent, id_text(id));
-        et.vprint(1, psprintf!("%s%s Name=%s ContentType=%s%s\n", start, kind, name, mime, primary));
+        et.vprint(1, strf!("%s%s Name=%s ContentType=%s%s\n", start, kind, name, mime, primary));
     }
     // (entries of an unknown version have no ID, and the messages of Perl about this are shown)
     if !et.get("LastItemID").is_defined() {
@@ -287,15 +284,13 @@ pub fn parse_item_info_entry(et: &mut ExifTool, val: &PStr) -> Option<()> {
     if id.max(0) <= et.int("LastItemID") {
         et.warn("Item info entries are out of order");
     }
-    et.set("LastItemID", if id == NO_ID { Sv::Undef } else { Sv::Int(id) });
+    et.set("LastItemID", if id == NO_ID { Value::Undef } else { Value::Int(id) });
     Some(())
 }
 
 /// Parse item property association (ipma) box
 /// (ref <https://github.com/gpac/gpac/blob/master/src/isomedia/iff.c>).
-///
-/// @perl Image::ExifTool::QuickTime::ParseItemPropAssoc
-pub fn parse_item_prop_assoc(et: &mut ExifTool, val: &PStr) -> Option<()> {
+pub fn parse_item_prop_assoc(et: &mut ExifTool, val: &Str) -> Option<()> {
     let verbose = if et.flag("IsWriting") { 0 } else { et.verbose() };
     et.qt.items.get_or_insert_default();
     let len = val.len() as i64;
@@ -340,9 +335,7 @@ pub fn parse_item_prop_assoc(et: &mut ExifTool, val: &PStr) -> Option<()> {
 }
 
 /// Parse alternatives (altr) box for verbose output.
-///
-/// @perl Image::ExifTool::QuickTime::ParseAlternatives
-pub fn parse_alternatives(et: &mut ExifTool, val: &PStr) {
+pub fn parse_alternatives(et: &mut ExifTool, val: &Str) {
     if et.verbose() == 0 || val.len() <= 12 {
         return;
     }
@@ -358,8 +351,6 @@ pub fn parse_alternatives(et: &mut ExifTool, val: &PStr) {
 // ---- processing the items ---------------------------------------------------------------
 
 /// Process item information now: extract the metadata of all items, then the properties.
-///
-/// @perl Image::ExifTool::QuickTime::HandleItemInfo
 pub fn handle_item_info(et: &mut ExifTool) {
     // extract information from EXIF/XMP metadata items
     let ids: Option<Vec<i64>> = et.qt.items.as_ref().map(|items| items.keys().copied().collect());
@@ -378,11 +369,11 @@ pub fn handle_item_info(et: &mut ExifTool) {
         et.path.pop();
     }
     // process the item properties now that we should know their associations and document numbers
-    if let Some((mut dir, table, proc)) = et.qt.item_properties.take() {
+    if let Some((mut dir, table, process)) = et.qt.item_properties.take() {
         et.qt.is_item_property = true; // set item property flag
-        et.process_directory_with(&mut dir, table, proc.as_ref());
+        et.process_directory_with(&mut dir, table, process);
         et.qt.is_item_property = false;
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
     }
     et.qt.items = None;
     et.qt.media_data = None;
@@ -392,9 +383,9 @@ pub fn handle_item_info(et: &mut ExifTool) {
 /// The data is `None` if nothing was read.
 ///
 /// (If there is an error, the last part that could be read may be repeated at the end.)
-fn read_extents(raf: &Raf, extents: &[Extent], base: i64, max: Option<i64>) -> (Option<PStr>, i64) {
+fn read_extents(raf: &Raf, extents: &[Extent], base: i64, max: Option<i64>) -> (Option<Str>, i64) {
     let mut val = Vec::new();
-    let mut buff: Option<PStr> = None;
+    let mut buff: Option<Str> = None;
     let mut len: i64 = 0;
     for e in extents {
         let mut n = e.length;
@@ -426,7 +417,7 @@ fn read_extents(raf: &Raf, extents: &[Extent], base: i64, max: Option<i64>) -> (
 /// How to process the metadata of an item.
 struct Contents {
     table: Table,
-    proc: Option<CodeRef>,
+    process: Option<ProcessFn>,
     /// Start of the directory in the data
     start: i64,
     /// The data starts with a JPEG segment instead of the EXIF header
@@ -441,8 +432,8 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
     if verbose != 0 {
         // add up total length of this item for the verbose output
         let len = item.extents.iter().fold(0i64, |n, e| n.saturating_add(e.length));
-        let enc = if item.encoding.truthy() { psprintf!(", %s encoded", &item.encoding) } else { PStr::EMPTY };
-        et.vprint(0, psprintf!("%sItem %s) '%s' (%d bytes%s)\n", &indent, id_text(id), kind, len, enc));
+        let enc = if item.encoding.truthy() { strf!(", %s encoded", &item.encoding) } else { Str::EMPTY };
+        et.vprint(0, strf!("%sItem %s) '%s' (%d bytes%s)\n", &indent, id_text(id), kind, len, enc));
     }
     // get ExifTool name for this item
     let name = match &kind[..] {
@@ -452,9 +443,9 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
         b"uri " => "PLIST",
         _ => "",
     };
-    let not_extracted = |et: &mut ExifTool, why: &PStr| {
+    let not_extracted = |et: &mut ExifTool, why: &Str| {
         if verbose > 2 {
-            et.vprint(0, psprintf!("%s    [not extracted]  (%s)\n", &indent, why));
+            et.vprint(0, strf!("%s    [not extracted]  (%s)\n", &indent, why));
         }
     };
     if let Some(why) = extraction_problem(et, item, kind, !name.is_empty()) {
@@ -475,7 +466,7 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
         }
     }
     // do hash of AVIF "av01" and HEIC image data
-    if et.image_hash.is_some() && pdata!("QuickTime.pm/isImageData").contains(kind) {
+    if et.image_hash.is_some() && tables::quicktime::IS_IMAGE_DATA.has(kind) {
         let kind = kind.to_text(); // (these are all ASCII)
         let mut tot = 0;
         for e in &item.extents {
@@ -501,11 +492,11 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
             Some(data) => {
                 buff = data.into();
                 let id = id_text(id);
-                et.vprint(0, psprintf!("%sInflated Item %s) '%s' (%d bytes)\n", &indent, id, kind, buff.len()));
+                et.vprint(0, strf!("%sInflated Item %s) '%s' (%d bytes)\n", &indent, id, kind, buff.len()));
                 et.verbose_dump(&buff, DumpOpts::default());
             }
             None => {
-                let why = PStr::from(format!("Error inflating {name} metadata"));
+                let why = Str::from(format!("Error inflating {name} metadata"));
                 et.warn(&why);
                 return not_extracted(et, &why);
             }
@@ -523,8 +514,8 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
         }
         // extract PLIST information from 'uri ' if available
         "PLIST" if !buff.starts_with(b"bplist00") => return,
-        "PLIST" => Contents { table: table("PLIST::Main"), proc: None, start: 0, jpeg: false },
-        _ => Contents { table: table("XMP::Main"), proc: None, start: 0, jpeg: false },
+        "PLIST" => Contents { table: table("PLIST::Main"), process: None, start: 0, jpeg: false },
+        _ => Contents { table: table("XMP::Main"), process: None, start: 0, jpeg: false },
     };
     let len = buff.len() as i64;
     let mut dir = DirInfo {
@@ -551,28 +542,28 @@ fn process_item(et: &mut ExifTool, raf: &Raf, id: i64, item: &Item) {
     }
     let old_base = et.base;
     et.base += pos;
-    et.process_directory_with(&mut dir, contents.table, contents.proc.as_ref());
+    et.process_directory_with(&mut dir, contents.table, contents.process);
     et.base = old_base;
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
 }
 
 /// Tell why the data of an item can't be used, and issue a warning if it is `needed`.
-fn extraction_problem(et: &mut ExifTool, item: &Item, kind: &PStr, needed: bool) -> Option<PStr> {
+fn extraction_problem(et: &mut ExifTool, item: &Item, kind: &Str, needed: bool) -> Option<Str> {
     let mut problem = None;
     if item.encoding.truthy() && item.encoding != "deflate" {
         // (other possible values are 'gzip' and 'compress', but I don't have samples of these)
-        problem = Some(psprintf!("Can't currently decode %s encoded %s metadata", &item.encoding, kind));
+        problem = Some(strf!("Can't currently decode %s encoded %s metadata", &item.encoding, kind));
     }
     if item.protection != 0 {
-        problem = Some(psprintf!("Can't currently decode protected %s metadata", kind));
+        problem = Some(strf!("Can't currently decode protected %s metadata", kind));
     }
     // Note: In HEIC's, these seem to indicate data in 'idat' instead of 'mdat'
     let method = item.construction.unwrap_or(0);
     if method > 1 {
-        problem = Some(psprintf!("Can't currently extract %s with construction method %d", kind, method));
+        problem = Some(strf!("Can't currently extract %s with construction method %d", kind, method));
     }
     if method == 1 && et.qt.media_data.is_none() {
-        problem = Some(psprintf!("No 'idat' for %s object with construction method 1", kind));
+        problem = Some(strf!("No 'idat' for %s object with construction method 1", kind));
     }
     if let Some(p) = problem.as_ref().filter(|_| needed) {
         et.warn(p);
@@ -581,7 +572,7 @@ fn extraction_problem(et: &mut ExifTool, item: &Item, kind: &PStr, needed: bool)
         problem = Some("Not this file".into()); // (can only extract from "this file")
     }
     if item.extents.is_empty() && problem.is_none() {
-        let p = psprintf!("No Extents for %s item", kind);
+        let p = strf!("No Extents for %s item", kind);
         if needed {
             et.warn(&p);
         }
@@ -591,7 +582,7 @@ fn extraction_problem(et: &mut ExifTool, item: &Item, kind: &PStr, needed: bool)
 }
 
 /// Find the start of the TIFF data in an EXIF item. `None` if it can't be processed.
-fn exif_contents(et: &mut ExifTool, buff: &PStr, pos: i64) -> Option<Contents> {
+fn exif_contents(et: &mut ExifTool, buff: &Str, pos: i64) -> Option<Contents> {
     let mut start = 0;
     let mut jpeg = false;
     if buff.starts_with(b"MM\0\x2a") || buff.starts_with(b"II\x2a\0") {
@@ -619,13 +610,13 @@ fn exif_contents(et: &mut ExifTool, buff: &PStr, pos: i64) -> Option<Contents> {
             }
         }
     }
-    let proc = if jpeg { "Image::ExifTool::ProcessJPEG" } else { "Image::ExifTool::ProcessTIFF" };
-    // (the table isn't necessary for ProcessJPEG)
-    Some(Contents { table: table("Exif::Main"), proc: Some(find_code(proc)), start, jpeg })
+    let process: ProcessFn = if jpeg { process_jpeg_sub } else { process_exif };
+    // (the table isn't necessary for a JPEG image)
+    Some(Contents { table: table("Exif::Main"), process: Some(process), start, jpeg })
 }
 
 /// Name of the tag for a JPEG image.
-fn preview_name(buff: &PStr) -> &'static str {
+fn preview_name(buff: &Str) -> &'static str {
     // take a quick stab at determining the size of the image
     // (based on JPEG previews found in Fuji X-H2S HIF images)
     let Some(c) = rx!(r"^\xff\xc0\0\x11.(.{4})"; "s").captures(buff.get(556..).unwrap_or(&[])) else {

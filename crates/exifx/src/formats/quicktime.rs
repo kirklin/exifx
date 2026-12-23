@@ -9,85 +9,31 @@
 //! | [`items`] | items of HEIC and AVIF files |
 //! | [`convert`] | conversions of values, languages, tag IDs |
 
-// @perl Image::ExifTool::QuickTime::AUTOLOAD, Image::ExifTool::LigoGPS::AUTOLOAD (not needed)
 
 pub mod convert;
 pub mod dirs;
 pub mod items;
 
 use super::quicktime_stream as stream;
+use super::ligo_gps::process_ligo_gps_dir;
+use super::mie::process_mie;
+use crate::{rx, strf, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get32u, get64u, read_value, set_byte_order, set_order};
 use crate::engine::charset::is_utf8;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, require, sub_dir_table, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::eval::Vars;
-use crate::perl::num::numify_warn;
-use crate::perl::{sprintf, tr, CodeRef, PStr, Sv};
-use crate::{pdata, psprintf, rx, taginfo};
+use crate::tables::{self, Cx};
+use crate::tables::def::{Conv, ProcessFn, SubDir, TextNames};
+use crate::value::{sprintf, tr, LookUp, Str, Value};
 use convert::{get_lang_code, get_lang_info_qt, printable_tag_id, quicktime_format, unpack_lang};
 use std::collections::HashSet;
-
-crate::subs! { "Image::ExifTool::QuickTime" =>
-    Process ProcessMOV = process_mov;
-    Process ProcessQTIF = |et, dir, _| process_qtif(et, dir);
-    Process ProcessMetaData = dirs::process_meta_data;
-    Process ProcessSampleDesc = dirs::process_sample_desc;
-    Process ProcessHybrid = dirs::process_hybrid;
-    Process ProcessRights = dirs::process_rights;
-    Process ProcessNextbase = dirs::process_nextbase;
-    Process ProcessEncodingParams = dirs::process_encoding_params;
-    Process ProcessKeys = dirs::process_keys;
-    Process ProcessMetaKeys = dirs::process_meta_keys;
-    Val ParseItemLocation = |et, a| { items::parse_item_location(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    Val ParseContentDescribes = |et, a| { items::parse_content_describes(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    Val ParseItemInfoEntry = |et, a| { items::parse_item_info_entry(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    Val ParseItemPropAssoc = |et, a| { items::parse_item_prop_assoc(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    Val ParseAlternatives = |et, a| { items::parse_alternatives(et, &arg(a, 0).to_pstr()); Sv::Undef };
-    // (because of the warning, the matrix isn't written if the angle is missing or isn't a number)
-    Val GetRotationMatrix =
-        |_, a| convert::get_rotation_matrix(numify_warn(&arg(a, 0), "multiplication (*)").to_num()).into();
-    Val GetRotationAngle = |_, a| convert::get_rotation_angle(&arg(a, 0).to_pstr()).map_or(Sv::Undef, Sv::Num);
-    Val PrintableTagID = |_, a| convert::printable_tag_id(&arg(a, 0).to_pstr(), arg(a, 1).to_int()).into();
-    Val GetLangCode = |_, a| {
-        let lang = arg(a, 0);
-        match convert::get_lang_code(lang.to_int(), arg(a, 1).to_int(), arg(a, 2).truthy()) {
-            None if !lang.truthy() => lang, // (nothing to unpack)
-            code => code.into(),
-        }
-    };
-    Val CalcRotation = |et, _| convert::calc_rotation(et).map_or(Sv::Undef, Sv::Num);
-    Val GetMatrixStructure = |et, a| convert::get_matrix_structure(et, &arg(a, 0).to_pstr()).into();
-    Val CalcSampleRate = |et, a| convert::calc_sample_rate(et, &arg(a, 1).data());
-    Val FixWrongFormat = |_, a| convert::fix_wrong_format(&arg(a, 0));
-    Val ConvertISO6709 = |_, a| convert::convert_iso6709(&arg(a, 0).to_pstr()).into();
-    Val ConvertChapterList = |_, a| convert::convert_chapter_list(&arg(a, 0).to_pstr());
-    Val PrintChapter = |_, a| match arg(a, 0) {
-        // (the first item of an empty list)
-        Sv::Undef => {
-            crate::perl::num::warn_undef_var("$val", "pattern match (m//)");
-            Sv::Undef
-        }
-        v => convert::print_chapter(&v.to_pstr()).into(),
-    };
-    Val PrintGPSCoordinates = |et, a| {
-        if arg(a, 0).is_undef() {
-            crate::perl::num::warn_undef_var("$val", "split");
-        }
-        convert::print_gps_coordinates(et, &arg(a, 0).to_pstr()).into()
-    };
-    Val UnpackLang = |_, a| convert::unpack_lang_value(&arg(a, 0), arg(a, 1).truthy());
-    Val EEWarn = |et, _| { ee_warn(et); Sv::Undef };
-}
-
-fn arg(args: &[Sv], i: usize) -> Sv {
-    args.get(i).cloned().unwrap_or_default()
-}
+pub use convert::calc_rotation;
 
 /// What is known about the file being read or written, in addition to the data members set
 /// by the tag tables.
@@ -98,24 +44,22 @@ pub struct State {
     /// `KeysCount`: number of the current 'keys' directory (`None` before the first atom)
     pub keys_count: Option<i64>,
     /// `QTLang`: names of the tags in languages other than the default one
-    pub lang_tags: Vec<PStr>,
+    pub lang_tags: Vec<Str>,
     /// `ItemInfo`: items of a HEIC file
     pub items: Option<items::Items>,
     /// `ItemPropertyContainer`: 'ipco' box, which is processed after all others
-    pub item_properties: Option<(DirInfo, Table, Option<CodeRef>)>,
+    pub item_properties: Option<(DirInfo, Table, Option<ProcessFn>)>,
     /// `IsItemProperty`: this is happening now
     pub is_item_property: bool,
     /// `MediaDataInfo`: position and size of the 'idat' box
     pub media_data: Option<(i64, i64)>,
     /// `ValidatePath`: paths of the atoms found, to look for duplicates
-    pub validate_path: HashSet<PStr>,
+    pub validate_path: HashSet<Str>,
     /// Everything used only when writing
     pub writing: crate::write::quicktime::State,
 }
 
 /// Warn if ExtractEmbedded option isn't used.
-///
-/// @perl Image::ExifTool::QuickTime::EEWarn
 pub fn ee_warn(et: &mut ExifTool) {
     et.warn_minor("The ExtractEmbedded option may find more tags in the media data", 3);
 }
@@ -137,8 +81,6 @@ const FIND_TRAILERS: bool = false;
 
 /// Identify the trailers at the end of a file. Returns the first one, or a message if there
 /// is a problem. The file position doesn't change.
-///
-/// @perl Image::ExifTool::QuickTime::IdentifyTrailers
 pub fn identify_trailers(raf: &Raf) -> Result<Option<Box<Trailer>>, &'static str> {
     if !FIND_TRAILERS {
         return Ok(None);
@@ -207,8 +149,7 @@ fn process_trailers(et: &mut ExifTool, raf: &Raf, first: Option<Box<Trailer>>, l
                     dir_name: Some("LigoGPSTrailer".into()),
                     ..DirInfo::default()
                 };
-                let proc = find_code("Image::ExifTool::LigoGPS::ProcessLigoGPS");
-                et.call_process(&proc, &mut dir, table("QuickTime::Stream"));
+                process_ligo_gps_dir(et, &mut dir, table("QuickTime::Stream"));
             }
             "Insta360" if ee => {
                 // process Insta360 trailer if it exists
@@ -222,10 +163,10 @@ fn process_trailers(et: &mut ExifTool, raf: &Raf, first: Option<Box<Trailer>>, l
                 stream::process_insta360(et, Some(&mut dir));
             }
             "MIE" => {
-                require("Image::ExifTool::MIE");
+                require("MIE");
                 let mut dir = DirInfo::from_raf(raf).with("Trailer", 1);
                 dir.dir_name = Some("MIE".into());
-                et.call_process(&find_code("Image::ExifTool::MIE::ProcessMIE"), &mut dir, Table::none());
+                process_mie(et, &mut dir, Table::none());
             }
             _ => {}
         }
@@ -239,12 +180,12 @@ enum Stop {
     /// Nothing else to do
     End,
     /// There is a problem to warn about
-    Problem(PStr),
+    Problem(Str),
     /// The directory can't be processed
     Fail,
 }
 
-fn problem(msg: impl Into<PStr>) -> Stop {
+fn problem(msg: impl Into<Str>) -> Stop {
     Stop::Problem(msg.into())
 }
 
@@ -253,10 +194,10 @@ struct Atoms {
     raf: Raf,
     table: Table,
     /// Data of the containing atom. `None` if reading from a file.
-    data: Option<PStr>,
-    dir_name: PStr,
+    data: Option<Str>,
+    dir_name: Str,
     /// Tag ID of the containing atom
-    dir_id: PStr,
+    dir_id: Str,
     /// The atoms may contain 'data' atoms
     has_data: bool,
     is_user_data: bool,
@@ -270,14 +211,14 @@ struct Atoms {
     verbose: bool,
     validate: bool,
     fast: i64,
-    charset: PStr,
+    charset: Str,
     /// `ExtractEmbedded` option, or the image data is to be hashed (`ImageDataHash`)
     ee: bool,
     ee_level: i64,
     hash: bool,
-    unknown: Sv,
+    unknown: Value,
     /// `ExtractEmbedded` as it was before it was changed for CRX files
-    saved_ee: Option<Sv>,
+    saved_ee: Option<Value>,
 
     /// Number of the atom, if they are counted
     index: Option<i64>,
@@ -286,25 +227,23 @@ struct Atoms {
     /// Number of tracks
     track: i64,
     /// 'mean' and 'name' atoms before a 'data' atom with iTunes information
-    mean: PStr,
-    name: PStr,
+    mean: Str,
+    name: Str,
 
     /// ID of this atom. It is changed to the ID in the tag table if it is different.
-    tag: PStr,
+    tag: Str,
     /// Size of its data
     size: i64,
     /// The last bytes read from the file: the atom header, or its extended size
-    buff: PStr,
+    buff: Str,
     /// The last tag that is known
-    last_tag: PStr,
+    last_tag: Str,
     /// Position of this atom
     last_pos: i64,
     trailer: Option<Box<Trailer>>,
 }
 
 /// Process a QuickTime atom, or a file.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessMOV
 pub fn process_mov(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let top_level = !et.qt.in_quicktime;
     et.qt.in_quicktime = true;
@@ -333,10 +272,9 @@ pub fn process_mov(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // tweak file type based on track content ("iso*" and "dash" ftyp only ["mp42" added in 13.39])
     if top_level && et.get("FileType").str_eq("MP4") {
         let brand = et.str("save_ftyp");
-        let handler = et.get("HasHandler");
         if [&b"iso"[..], b"dash", b"mp42"].iter().any(|b| brand.starts_with(b))
-            && handler.get("soun").truthy()
-            && !handler.get("vide").truthy()
+            && et.has_item("HasHandler", "soun")
+            && !et.has_item("HasHandler", "vide")
         {
             et.override_file_type("M4A", Some("audio/mp4"), None);
         }
@@ -362,8 +300,6 @@ pub fn process_mov(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process a QuickTime Image File.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessQTIF
 pub fn process_qtif(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     process_mov(et, dir, table("QuickTime::ImageFile"))
 }
@@ -374,7 +310,7 @@ fn add_default_languages(et: &mut ExifTool) {
     let names = std::mem::take(&mut et.qt.lang_tags);
     'tags: for tag in names {
         let Some(value) = et.value.get(&tag).filter(|v| v.is_defined()).cloned() else { continue };
-        let Some(Sv::Tag(info)) = et.tag_info.get(&tag).map(|t| t.get("SrcTagInfo")) else { continue };
+        let Some(info) = et.tag_info.get(&tag).and_then(|t| t.source()) else { continue };
         let name = info.name();
         // loop through all instances of this tag name and generate the default-language
         // version only if we don't already have a QuickTime tag with this name
@@ -402,25 +338,27 @@ fn add_default_languages(et: &mut ExifTool) {
 }
 
 /// How to process a subdirectory: the default is [`process_mov`].
-fn sub_dir_proc(sub: &SubDir, table: Table) -> Option<CodeRef> {
-    let default = || table.process_proc().is_none().then(|| find_code("Image::ExifTool::QuickTime::ProcessMOV"));
-    sub.process_proc.clone().or_else(default)
+fn sub_dir_proc(sub: &SubDir, table: Table) -> Option<ProcessFn> {
+    sub.process.or_else(|| table.process().is_none().then_some(process_mov as ProcessFn))
 }
 
 /// Start of a sub-directory in the data of an atom, and its base in this data if it has one.
-pub fn sub_dir_base(et: &mut ExifTool, sub: &SubDir) -> (i64, Option<i64>) {
-    let start = sub.start.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
-    let base = sub.base.as_ref().map(|e| {
-        let mut vars = Vars::et();
-        vars.set("start", start);
-        et.run_int(e, &mut vars)
-    });
-    (start, base)
+pub fn sub_dir_base(sub: &SubDir) -> (i64, Option<i64>) {
+    let start = sub.start.map_or(0, |start| start.position(0, 0, 0));
+    (start, sub.base.map(|base| base.position(start, 0)))
+}
+
+/// The value of an unknown atom: a text without the null bytes at its end, or binary data.
+fn text_or_binary(val: &Value, _: &mut Cx<'_>) -> Value {
+    match rx!(r"^([\x20-\x7e]*)\0*$").captures(&val.to_str()) {
+        Some(m) => m.str(1).into(),
+        None => Value::new_ref(val.clone()),
+    }
 }
 
 /// `s/\0$//` or `s/\0+$//`: remove one or all null bytes from the end of a text (or before a
 /// newline at the end).
-pub fn trim_null(s: PStr, all: bool) -> PStr {
+pub fn trim_null(s: Str, all: bool) -> Str {
     let end = if s.ends_with(b"\0\n") { s.len() - 1 } else { s.len() };
     let mut n = s[..end].iter().rev().take_while(|b| **b == 0).count();
     if !all {
@@ -473,7 +411,7 @@ impl Atoms {
             table,
             data: dir.data_pt.clone(),
             dir_name: dir.name(),
-            dir_id: dir.dir_id.as_ref().filter(|v| v.truthy()).map_or(PStr::EMPTY, Sv::to_pstr),
+            dir_id: dir.dir_id.as_ref().filter(|v| v.truthy()).map_or(Str::EMPTY, Value::to_str),
             has_data: dir.flag("HasData"),
             is_user_data: table == crate::engine::table::table("QuickTime::UserData"),
             dir_base,
@@ -482,7 +420,7 @@ impl Atoms {
             verbose: et.verbose() != 0,
             validate: et.options.validate.truthy(),
             fast: fast.to_int(),
-            charset: et.options.charset_quick_time.to_pstr(),
+            charset: et.options.charset_quick_time.to_str(),
             ee: false,
             ee_level: 0,
             hash: et.image_hash.is_some(),
@@ -491,12 +429,12 @@ impl Atoms {
             index: None,
             count: None,
             track: 0,
-            mean: PStr::EMPTY,
-            name: PStr::EMPTY,
+            mean: Str::EMPTY,
+            name: Str::EMPTY,
             tag: buff.slice(4..),
             size: be32(&buff, 0),
             buff,
-            last_tag: PStr::EMPTY,
+            last_tag: Str::EMPTY,
             last_pos: 0,
             trailer,
             raf,
@@ -515,7 +453,7 @@ impl Atoms {
         let ee = &et.options.extract_embedded;
         (atoms.ee, atoms.ee_level) = (ee.truthy(), ee.to_int());
         if atoms.ee || atoms.hash {
-            require("Image/ExifTool/QuickTimeStream.pl");
+            require("QuickTimeStream");
         }
         let int = |name| table.var(name).defined().map(|v| v.to_int());
         atoms.index = int("START_INDEX");
@@ -529,7 +467,7 @@ impl Atoms {
         let size = be32(&self.tag, 0);
         let tag = data.substr(8, 4);
         if size >= 8 && size + 4 <= data.len() as i64 && tag.len() == 4 && tag.iter().all(u8::is_ascii_alphabetic) {
-            et.warn(psprintf!("%s fullbox found when a simple box was expected", &self.dir_name));
+            et.warn(strf!("%s fullbox found when a simple box was expected", &self.dir_name));
             self.size = size;
             self.tag = self.raf.read(4);
         }
@@ -540,7 +478,7 @@ impl Atoms {
         if !self.table.contains(&self.tag) {
             return None;
         }
-        let mut file_type = PStr::EMPTY;
+        let mut file_type = Str::EMPTY;
         if self.tag == "ftyp" && self.size >= 12 {
             // read ftyp atom to see what type of file this is
             let n = self.size - 8;
@@ -556,7 +494,7 @@ impl Atoms {
                 if (brand == "mif3" || brand == "msf3") && self.size >= 16 {
                     // mif3 puts CompatibleBrand in the place of MinorVersion (grrr)
                     brand = self.buff.substr(4, 4);
-                    if !pdata!("QuickTime.pm/ftypLookup").contains(&brand) {
+                    if !tables::quicktime::FTYP_LOOKUP.has(&brand) {
                         brand = "HEIF".into();
                     }
                 }
@@ -567,11 +505,11 @@ impl Atoms {
             }
             // set file type from extension if appropriate
             if let Some(ext) = &et.file_ext {
-                if pdata!("QuickTime.pm/useExt").lookup(ext).is_some_and(|t| file_type == t.bytes()) {
+                if tables::quicktime::USE_EXT.look_up(ext).is_some_and(|t| file_type == t) {
                     file_type = ext.clone();
                 }
             }
-            let mime = pdata!("QuickTime.pm/mimeLookup").lookup(&file_type).map_or("video/mp4", |m| m.text());
+            let mime = tables::quicktime::MIME_LOOKUP.look_up(&file_type).unwrap_or("video/mp4");
             et.set_file_type_to(Some(&file_type.to_text()), Some(mime), None);
             // temporarily set ExtractEmbedded option for CRX files
             if file_type == "CRX" {
@@ -589,7 +527,7 @@ impl Atoms {
     }
 
     /// Issue a warning about a problem that ended the loop.
-    fn warn(&self, et: &mut ExifTool, msg: &PStr) {
+    fn warn(&self, et: &mut ExifTool, msg: &Str) {
         // assume this is an unknown trailer if it comes immediately after
         // mdat or moov and has a tag name we don't recognize
         let known = self
@@ -608,7 +546,7 @@ impl Atoms {
     }
 
     /// The tag ID in a message.
-    fn printable_tag(&self) -> PStr {
+    fn printable_tag(&self) -> Str {
         printable_tag_id(&self.tag, 2)
     }
 
@@ -751,7 +689,7 @@ impl Atoms {
             let pos = self.raf.tell() - 4;
             let size = to_end(et, &self.raf)? - pos;
             let (indent, name) = (&et.indent, &self.dir_name);
-            et.vprint(0, psprintf!("%s[Terminator found in %s with %d bytes remaining]", indent, name, size));
+            et.vprint(0, strf!("%s[Terminator found in %s with %d bytes remaining]", indent, name, size));
             return Ok(());
         }
         et.vprint(0, format!("{}Tag '{}' extends to end of file", et.indent, self.printable_tag()));
@@ -773,20 +711,20 @@ impl Atoms {
         if self.tag == "wide" && self.size != 0 {
             et.warn("Invalid 'wide' atom size");
         }
-        let mut path: PStr = [&et.metadata_path()[..], b"-", &self.tag].concat().into();
-        if let Some(group) = et.set_group1.clone().filter(PStr::truthy) {
+        let mut path: Str = [&et.metadata_path()[..], b"-", &self.tag].concat().into();
+        if let Some(group) = et.set_group1.clone().filter(Str::truthy) {
             let group = [b"-", &group[..], b"-"].concat();
             path = rx!(r"-Track-").replace(&path, |_| group.into()).unwrap_or(path);
         }
         if et.qt.validate_path.contains(&path)
-            && !pdata!("QuickTime.pm/dupTagOK").contains(&self.tag)
-            && !pdata!("QuickTime.pm/dupDirOK").contains(&self.dir_id)
+            && !tables::quicktime::DUP_TAG_OK.has(&self.tag)
+            && !tables::quicktime::DUP_DIR_OK.has(&self.dir_id)
         {
             let i = get32u(&self.tag, 0);
             let what = if i < 255 { format!("index {i}") } else { format!("tag '{}'", self.printable_tag()) };
             // remove tag name (only if it is a single character, because of the missing "+")
-            path = rx!(r"-[^-+]$").replace(&path, |_| PStr::EMPTY).unwrap_or(path);
-            et.warn(psprintf!("Duplicate %s at %s", what, &path));
+            path = rx!(r"-[^-+]$").replace(&path, |_| Str::EMPTY).unwrap_or(path);
+            et.warn(strf!("Duplicate %s at %s", what, &path));
             if path == "MOV-moov" {
                 et.qt.validate_path.clear(); // avoid warnings for all contained dups
             }
@@ -804,13 +742,13 @@ impl Atoms {
         self.tag = [&track[..], &self.tag].concat().into();
         let Some(info) = info.filter(|_| !self.table.contains(&self.tag)) else { return };
         let new = TagInfo::clone(&info);
-        let name = |s: PStr| {
+        let name = |s: Str| {
             let s = [&track[..], &s].concat();
             // remove duplicate "Track" in name
-            rx!(r"^(Track\d+)Track").replace(&s, |c| c.pstr(1)).unwrap_or_else(|| s.into())
+            rx!(r"^(Track\d+)Track").replace(&s, |c| c.str(1)).unwrap_or_else(|| s.into())
         };
         new.set_name(name(info.name()));
-        if let Some(desc) = info.description().filter(PStr::truthy) {
+        if let Some(desc) = info.description().filter(Str::truthy) {
             new.set_description(name(desc));
         }
         add_tag_to_table(self.table, &self.tag, new, false);
@@ -819,19 +757,19 @@ impl Atoms {
     /// Is this an atom that is needed to find the samples of a track?
     fn is_sample_info(&self, et: &ExifTool) -> bool {
         let handler = et.str("HandlerType");
-        let in_box = |boxes: crate::data::Node| boxes.lookup(&handler).and_then(|b| b.lookup(&self.tag));
-        if let Some(dir) = in_box(pdata!("Image::ExifTool::QuickTime::eeBox")) {
+        let in_box = |boxes: &[(&str, TextNames)]| boxes.look_up(&handler).and_then(|b| b.look_up(&self.tag));
+        if let Some(dir) = in_box(tables::quicktime::EE_BOX) {
             // (there is another 'gps ' box with a track log that doesn't contain offsets)
-            return (self.ee || self.hash) && (self.tag != "gps " || self.dir_id == dir.to_pstr());
+            return (self.ee || self.hash) && (self.tag != "gps " || self.dir_id == dir);
         }
-        (self.ee_level > 1 && in_box(pdata!("QuickTime.pm/eeBox2")).is_some())
-            || (self.hash && in_box(pdata!("QuickTime.pm/hashBox")).is_some())
+        (self.ee_level > 1 && in_box(tables::quicktime::EE_BOX2).is_some())
+            || (self.hash && in_box(tables::quicktime::HASH_BOX).is_some())
     }
 
     /// Find the definition of this tag, or make one if it isn't known.
     fn find_tag(&mut self, et: &mut ExifTool, extract: bool) -> TagLookup {
         if extract {
-            et.options.unknown = Sv::Int(1); // temporarily enable "Unknown" option
+            et.options.unknown = Value::Int(1); // temporarily enable "Unknown" option
         }
         let mut info = et.find_tag_info(self.table, &TagId::from(&self.tag), None, None, None);
         if extract {
@@ -839,7 +777,7 @@ impl Atoms {
         }
         // allow numerical tag ID's
         if !matches!(info, TagLookup::Found(_)) {
-            let id = PStr::from(format!("{}.{}", et.qt.keys_count.unwrap_or(0), be32(&self.tag, 0)));
+            let id = Str::from(format!("{}.{}", et.qt.keys_count.unwrap_or(0), be32(&self.tag, 0)));
             if self.table.contains(&id) {
                 info = et.find_tag_info(self.table, &TagId::from(&id), None, None, None);
                 self.tag = id;
@@ -853,9 +791,10 @@ impl Atoms {
             let new = if let Some(name) = name.strip_prefix("xa9") {
                 taginfo! { "Name" => format!("UserData_{name}"), "Description" => format!("User Data {name}") }
             } else {
-                let new = TagInfo::from_sv(&pdata!("QuickTime.pm/unknownInfo").to_sv());
-                new.set_name(format!("Unknown_{name}"));
-                new.set_description(format!("Unknown {name}"));
+                let new = taginfo! {
+                    "Name" => format!("Unknown_{name}"), "Description" => format!("Unknown {name}"), "Unknown" => 1
+                };
+                new.set_value_conv(Some(Conv::Func(text_or_binary)));
                 new
             };
             info = TagLookup::Found(add_tag_to_table(self.table, &self.tag, new, false));
@@ -909,9 +848,9 @@ impl Atoms {
             }
             let mut dir = DirInfo::from_raf(&self.raf).with("DirEnd", seek_to);
             dir.dir_name = Some(info.name());
-            dir.dir_id = Some(Sv::Str(self.tag.clone()));
-            let table = sub_dir_table(&sub);
-            et.process_directory_with(&mut dir, table, sub_dir_proc(&sub, table).as_ref());
+            dir.dir_id = Some(Value::Str(self.tag.clone()));
+            let table = sub.table_or_empty();
+            et.process_directory_with(&mut dir, table, sub_dir_proc(&sub, table));
             self.raf.seek(seek_to, 0);
         }
         if self.size != 0 && !(self.raf.seek(seek_to - 1, 0) && self.raf.read(1).len() == 1) {
@@ -967,14 +906,14 @@ impl Atoms {
         } else if self.tag.starts_with(b"\xa9") || info.flag("IText") {
             self.read_international_text(et, &info, &val)
         } else {
-            vec![self.read_simple_value(et, &info, if binary { Sv::bin(val) } else { Sv::Str(val) })]
+            vec![self.read_simple_value(et, &info, if binary { Value::bin(val) } else { Value::Str(val) })]
         };
         // tweak family 1 group names for Keys/ItemList/UserData tags in a track
-        let track = et.set_group1.clone().filter(PStr::truthy);
+        let track = et.set_group1.clone().filter(Str::truthy);
         if let Some(track) = track.filter(|_| self.dir_id == "ilst" || self.dir_id == "udta") {
-            if let Some(suffix) = pdata!("QuickTime.pm/trackPath").lookup(et.metadata_path()) {
-                let av = pdata!("Image::ExifTool::QuickTime::avType").lookup(et.str("MediaType"));
-                let group = [&av.map_or(track, |a| a.to_pstr())[..], suffix.bytes()].concat();
+            if let Some(suffix) = tables::quicktime::TRACK_PATH.look_up(et.metadata_path()) {
+                let av = tables::quicktime::AV_TYPE.look_up(et.str("MediaType"));
+                let group = [&av.map_or(track, Str::from)[..], suffix.as_bytes()].concat();
                 for key in found.iter().flatten() {
                     et.set_group(key, &group[..]);
                 }
@@ -984,15 +923,15 @@ impl Atoms {
     }
 
     /// Find the definition for the value of this tag.
-    fn find_tag_for(&self, et: &mut ExifTool, val: &PStr) -> Option<TagRef> {
-        et.find_tag_info(self.table, &TagId::from(&self.tag), Some(&Sv::Str(val.clone())), None, None).found()
+    fn find_tag_for(&self, et: &mut ExifTool, val: &Str) -> Option<TagRef> {
+        et.find_tag_info(self.table, &TagId::from(&self.tag), Some(&Value::Str(val.clone())), None, None).found()
     }
 
     /// Set the document number for the properties of an item in a HEIC file.
     fn set_item_document(&mut self, et: &mut ExifTool) {
         let primary = et.int("PrimaryItem");
         let index = self.index.unwrap_or(0);
-        let inherit = pdata!("Image::ExifTool::QuickTime::dontInherit").lookup(&self.tag).map_or(0, |n| n.to_int());
+        let inherit = tables::quicktime::DONT_INHERIT.look_up(&self.tag).unwrap_or(0);
         let mut doc_num: Option<i64> = None;
         let mut lowest = None;
         let items = et.qt.items.get_or_insert_default();
@@ -1032,9 +971,9 @@ impl Atoms {
     }
 
     /// Print verbose information about an atom.
-    fn show_atom(&mut self, et: &mut ExifTool, info: Option<&TagRef>, val: &PStr) {
+    fn show_atom(&mut self, et: &mut ExifTool, info: Option<&TagRef>, val: &Str) {
         let len = val.len() as i64;
-        let format = info.and_then(|t| t.format()).filter(PStr::truthy);
+        let format = info.and_then(|t| t.format()).filter(Str::truthy);
         let value = format.as_ref().map(|f| read_value(val, 0, f, info.and_then(|t| t.count()), Some(len)));
         let parms = Parms {
             value,
@@ -1067,7 +1006,7 @@ impl Atoms {
 
     /// Handle iTunesInfo mean/name/data triplets. Returns the definition of the tag when all
     /// of them have been found.
-    fn add_triplet(&mut self, et: &mut ExifTool, info: &TagRef, val: &mut PStr, binary: &mut bool) -> Option<TagRef> {
+    fn add_triplet(&mut self, et: &mut ExifTool, info: &TagRef, val: &mut Str, binary: &mut bool) -> Option<TagRef> {
         let _ = info;
         if self.tag != "data" || !self.mean.truthy() || !self.name.truthy() {
             if val.len() > 4 {
@@ -1089,7 +1028,7 @@ impl Atoms {
             let mut desc = self.name.to_vec();
             tr::tr(&mut desc, b"_", b" ", "");
             et.vprint(0, format!("{}[adding QuickTime:{name}]\n", et.indent));
-            let new = taginfo! { "Name" => &name, "Description" => PStr::from(desc) };
+            let new = taginfo! { "Name" => &name, "Description" => Str::from(desc) };
             add_tag_to_table(self.table, &self.tag, new, false)
         });
         // ignore 8-byte header
@@ -1102,51 +1041,51 @@ impl Atoms {
             && val.iter().any(|b| !(0x20..=0x7e).contains(b));
         info.set_list("1"); // (allow any of these tags to have multiple data elements)
         if self.verbose {
-            let value = if *binary { Sv::bin(val.clone()) } else { Sv::Str(val.clone()) };
+            let value = if *binary { Value::bin(val.clone()) } else { Value::Str(val.clone()) };
             et.verbose_info(Some(&TagId::from(&self.tag)), Some(&info), &Parms::value(value));
         }
         Some(info)
     }
 
     /// Process a subdirectory.
-    fn process_sub_dir(&mut self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, val: PStr) {
-        let (start, base) = sub_dir_base(et, sub);
+    fn process_sub_dir(&mut self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, val: Str) {
+        let (start, base) = sub_dir_base(sub);
         let base = base.unwrap_or(0);
         let mut dir = DirInfo {
             data_pt: Some(val),
             data_len: Some(self.size),
             dir_start: Some(start),
             dir_len: Some(self.size - start),
-            dir_name: sub.dir_name.clone().filter(PStr::truthy).or_else(|| info.name_opt()),
-            dir_id: Some(Sv::Str(self.tag.clone())),
-            multi: sub.get("Multi").defined().map(|v| v.to_int()),
+            dir_name: sub.dir_name().or_else(|| info.name_opt()),
+            dir_id: Some(Value::Str(self.tag.clone())),
+            multi: sub.more_int("Multi"),
             data_pos: Some(-base),
             base: Some(self.data_pos + base), // (needed for IsOffset tags in binary data)
             ..DirInfo::default()
         };
         for name in ["HasData", "IgnoreProp"] {
-            dir.set(name, sub.get(name));
+            dir.set(name, sub.more_value(name));
         }
         if info.flag("BlockExtract") {
-            dir.set("BlockInfo", info);
+            dir.block_info = Some(info.clone());
         }
-        if sub.byte_order.as_ref().is_some_and(|o| o.starts_with(b"Little")) {
+        if sub.byte_order.starts_with("Little") {
             set_byte_order("II");
         }
         let old_group1 = et.set_group1.clone();
-        if sub.tag_table.as_ref().is_some_and(|t| *t == "Image::ExifTool::QuickTime::Track") {
+        if sub.table.is_some_and(|t| t.name == "QuickTime::Track") {
             self.track += 1;
             et.set_group1 = Some(format!("Track{}", self.track).into());
         }
-        let table = sub_dir_table(sub);
-        let proc = sub_dir_proc(sub, table);
+        let table = sub.table_or_empty();
+        let process = sub_dir_proc(sub, table);
         if self.size > start {
             // delay processing of ipco box until after all other boxes
             if self.tag == "ipco" && !et.qt.is_item_property {
-                et.qt.item_properties = Some((dir, table, proc));
+                et.qt.item_properties = Some((dir, table, process));
                 et.vprint(0, format!("{}[Process ipco box later]", et.indent));
             } else if self.fast < 2 || info.maker_notes().unwrap_or(0) == 0 {
-                et.process_directory_with(&mut dir, table, proc.as_ref());
+                et.process_directory_with(&mut dir, table, process);
             }
         }
         if self.tag == "stbl" {
@@ -1163,7 +1102,7 @@ impl Atoms {
 
     /// Handle atoms containing 'data' tags
     /// (currently ignore contained atoms: 'itif', 'name', etc.).
-    fn read_data_atoms(&mut self, et: &mut ExifTool, info: &TagRef, val: &PStr) -> Vec<Option<PStr>> {
+    fn read_data_atoms(&mut self, et: &mut ExifTool, info: &TagRef, val: &Str) -> Vec<Option<Str>> {
         let mut found = Vec::new();
         let mut pos = 0;
         while pos + 16 <= self.size {
@@ -1174,8 +1113,8 @@ impl Atoms {
             if pos + len > self.size || len == 0 {
                 break;
             }
-            let mut value = Sv::Undef;
-            let mut format = info.format().filter(PStr::truthy);
+            let mut value = Value::Undef;
+            let mut format = info.format().filter(Str::truthy);
             if kind == "data" && len >= 16 {
                 pos += 16;
                 len -= 16;
@@ -1188,18 +1127,18 @@ impl Atoms {
                 // save other language tag ID's so we can delete later if necessary
                 if let Some(t) = &lang_info {
                     let mut others = info.get("OtherLang");
-                    others.push(t.id().to_sv());
+                    others.push(t.id().to_value());
                     info.set("OtherLang", others);
                 }
             }
             let lang_info = lang_info.as_ref().unwrap_or(info);
             if self.verbose {
-                let name = pdata!("QuickTime.pm/qtFlags").lookup_int(flags);
-                let name = name.map_or(String::new(), |n| format!(" ({})", n.text()));
+                let name = tables::quicktime::QT_FLAGS.look_up(flags);
+                let name = name.map_or(String::new(), |n| format!(" ({n})"));
                 // (the type is part of the format string)
                 let extra = [b", Type='", &kind[..], b"', Flags=0x%x%s, Lang=0x%.4x"].concat();
                 let parms = Parms {
-                    value: if value.is_ref() { Some(Sv::Str(value.data())) } else { value.clone().defined() },
+                    value: if value.is_ref() { Some(Value::Str(value.data())) } else { value.clone().defined() },
                     data_pt: Some(val.clone()),
                     data_pos: Some(self.data_pos),
                     start: Some(pos),
@@ -1229,11 +1168,11 @@ impl Atoms {
     }
 
     /// Parse international text to extract all languages.
-    fn read_international_text(&mut self, et: &mut ExifTool, info: &TagRef, val: &PStr) -> Vec<Option<PStr>> {
+    fn read_international_text(&mut self, et: &mut ExifTool, info: &TagRef, val: &Str) -> Vec<Option<Str>> {
         let mut found = Vec::new();
         let size = self.size;
         let mut pos = 0;
-        if let Some(format) = info.format().filter(PStr::truthy) {
+        if let Some(format) = info.format().filter(Str::truthy) {
             let v = read_value(val, 0, &format, None, Some(val.len() as i64));
             found.push(et.found_tag(info, v));
             pos = size;
@@ -1281,7 +1220,7 @@ impl Atoms {
                 let n = header - 6;
                 text = [&val.substr(pos - n - 2, n)[..], &text].concat().into();
             }
-            let lang_info = lang.filter(PStr::truthy).and_then(|l| get_lang_info_qt(et, info, &l));
+            let lang_info = lang.filter(Str::truthy).and_then(|l| get_lang_info_qt(et, info, &l));
             found.push(et.found_tag(lang_info.as_ref().unwrap_or(info), text));
             pos += len;
         }
@@ -1290,7 +1229,7 @@ impl Atoms {
 
     /// Language and character set of a string in international text. (A mark for the byte order
     /// is removed from the text.)
-    fn text_language(&self, lang: i64, text: &mut PStr) -> (Option<PStr>, PStr) {
+    fn text_language(&self, lang: i64, text: &mut Str) -> (Option<Str>, Str) {
         if (lang >= 0x400 && lang != 0x7fff) || text.starts_with(b"\xfe\xff") {
             // convert language code to ASCII (ignore read-only bit),
             // may be either UTF-8 or UTF-16BE
@@ -1314,10 +1253,10 @@ impl Atoms {
             // equivalent for 'und', but use 'un' anyway
             0x7fff => Some("un".into()),
             _ => {
-                // use Font.pm to look up language string
-                require("Image::ExifTool::Font");
-                let langs = pdata!("Image::ExifTool::Font::ttLang").lookup("Macintosh");
-                langs.and_then(|l| l.lookup_int(lang)).map(|l| l.to_pstr())
+                // (this is the same list as for fonts)
+                require("Font");
+                let names = tables::font::TT_LANG.look_up("Macintosh").unwrap_or_default();
+                names.look_up(lang).map(Str::from)
             }
         };
         // the spec says only "Macintosh text encoding", but
@@ -1326,10 +1265,10 @@ impl Atoms {
     }
 
     /// Extract the value of an atom that contains nothing else.
-    fn read_simple_value(&mut self, et: &mut ExifTool, info: &TagRef, mut val: Sv) -> Option<PStr> {
-        let format = info.format().filter(PStr::truthy);
+    fn read_simple_value(&mut self, et: &mut ExifTool, info: &TagRef, mut val: Value) -> Option<Str> {
+        let format = info.format().filter(Str::truthy);
         if let Some(f) = &format {
-            let data = val.to_pstr();
+            let data = val.to_str();
             val = read_value(&data, 0, f, info.count(), Some(data.len() as i64));
         }
         let old_base = et.base;
@@ -1347,13 +1286,13 @@ impl Atoms {
                 && !info.binary()
                 && !is_ref
         }) {
-            if let Some(Sv::Str(v)) = et.value.get(key).cloned() {
+            if let Some(Value::Str(v)) = et.value.get(key).cloned() {
                 if v.len() <= 65536 && !v.is_ascii() {
                     // the encoding of this is not specified, so use CharsetQuickTime
                     // unless the string is valid UTF-8
                     let enc = if is_utf8(&v, false) > 0 { "UTF8".into() } else { self.charset.to_text() };
                     let text = et.decode(&v, &enc);
-                    et.value.insert(key.clone(), Sv::Str(text));
+                    et.value.insert(key.clone(), Value::Str(text));
                 }
             }
         }
@@ -1363,10 +1302,10 @@ impl Atoms {
 
 /// File type for the major brand of an 'ftyp' atom, or for the compatible brands if this
 /// isn't known. Empty if there is none.
-fn file_type_for_brand(brand: &PStr, data: &PStr) -> PStr {
-    let known = pdata!("QuickTime.pm/ftypLookup").lookup(brand);
-    if let Some(c) = known.and_then(|n| rx!(r"\(\.(\w+)").captures(n.bytes())) {
-        return c.pstr(1);
+fn file_type_for_brand(brand: &Str, data: &Str) -> Str {
+    let known = tables::quicktime::FTYP_LOOKUP.look_up(brand);
+    if let Some(c) = known.and_then(|n| rx!(r"\(\.(\w+)").captures(n.as_bytes())) {
+        return c.str(1);
     }
     // check compatible brands (the first one is always skipped)
     let brands = data.get(12..).unwrap_or(&[]).as_chunks::<4>().0;
@@ -1378,7 +1317,7 @@ fn file_type_for_brand(brand: &PStr, data: &PStr) -> PStr {
     } else if has(&[b"qt  "]) {
         "MOV".into()
     } else {
-        PStr::EMPTY
+        Str::EMPTY
     }
 }
 
@@ -1389,17 +1328,17 @@ fn file_type_for_brand(brand: &PStr, data: &PStr) -> PStr {
 /// 0x4=UTF-8  0x5=UTF-16, 0xd=JPEG, 0xe=PNG,
 /// 0x15=signed int, 0x16=unsigned int, 0x17=float,
 /// 0x18=double, 0x1b=BMP, 0x1c='meta' atom
-fn read_data(et: &mut ExifTool, info: &TagRef, data: PStr, flags: i64) -> (Sv, Option<PStr>) {
-    let mut format = info.format().filter(PStr::truthy);
-    if let Some(enc) = pdata!("Image::ExifTool::QuickTime::stringEncoding").lookup_int(flags) {
+fn read_data(et: &mut ExifTool, info: &TagRef, data: Str, flags: i64) -> (Value, Option<Str>) {
+    let mut format = info.format().filter(Str::truthy);
+    if let Some(enc) = tables::quicktime::STRING_ENCODING.look_up(flags) {
         // handle all string formats
-        let text = et.decode(&data, enc.text());
+        let text = et.decode(&data, enc);
         // (shouldn't be null terminated, but some software writes it anyway)
-        return (Sv::Str(if info.binary() { text } else { trim_null(text, false) }), format);
+        return (Value::Str(if info.binary() { text } else { trim_null(text, false) }), format);
     }
     let len = data.len() as i64;
     match &format {
-        None => format = quicktime_format(flags, len).map(PStr::from),
+        None => format = quicktime_format(flags, len).map(Str::from),
         Some(f) => {
             // adjust integer to available length (but not int64)
             if let Some(c) = rx!(r"^int\d+([us])$").captures(f) {
@@ -1418,8 +1357,8 @@ fn read_data(et: &mut ExifTool, info: &TagRef, data: PStr, flags: i64) -> (Sv, O
     let value = match &format {
         Some(f) => read_value(&data, 0, f, info.count(), Some(len)),
         // make binary data a scalar reference unless a ValueConv exists
-        None if info.value_conv().is_none() => Sv::bin(data),
-        None => Sv::Str(data),
+        None if info.value_conv().is_none() => Value::bin(data),
+        None => Value::Str(data),
     };
     (value, format)
 }

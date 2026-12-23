@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Directories inside atoms that have a format of their own.
 
-use super::convert::{get_lang_info_qt, printable_tag_id, unpack_lang};
 use super::process_mov;
+use super::convert::{get_lang_info_qt, printable_tag_id, unpack_lang};
+use crate::{rx, strf, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get32u};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, make_tag_name, table, Entry, Table};
 use crate::engine::tag::{Groups, TagId, TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{tr, PStr, Sv};
-use crate::{psprintf, rx, taginfo};
+use crate::value::{tr, Str, Value};
 use std::rc::Rc;
 
 /// Process MPEG-4 MTDT atom (ref 11).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessMetaData
 pub fn process_meta_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
@@ -46,7 +44,7 @@ pub fn process_meta_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
                 info = t;
             }
             if verbose {
-                let parms = Parms { value: Some(Sv::Str(val.clone())), ..Parms::at(&data, pos + 10, size - 10) };
+                let parms = Parms { value: Some(Value::Str(val.clone())), ..Parms::at(&data, pos + 10, size - 10) };
                 et.verbose_info(Some(&TagId::Int(tag)), Some(&info), &parms);
             }
             // convert from UTF-16 BE if necessary
@@ -54,7 +52,7 @@ pub fn process_meta_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
                 val = et.decode(&val, "UTF16");
             }
             if enc == 0 && info.unknown() != 0 {
-                et.found_tag(&info, Sv::bin(val)); // binary data
+                et.found_tag(&info, Value::bin(val)); // binary data
             } else {
                 et.found_tag(&info, val);
             }
@@ -66,8 +64,6 @@ pub fn process_meta_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> 
 
 /// Process sample description table (ref "Sample Description Atoms" in Apple's QuickTime File
 /// Format Specification).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessSampleDesc
 pub fn process_sample_desc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
@@ -92,17 +88,15 @@ pub fn process_sample_desc(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
     }
     let handler = et.get("HandlerType");
     if truncated && handler.truthy() {
-        let is_set = |g: &PStr| !g.is_empty() && *g != "0";
+        let is_set = |g: &Str| !g.is_empty() && *g != "0";
         let group = et.set_group1.clone().filter(is_set).or_else(|| dir.parent.clone().filter(is_set));
         let group = group.unwrap_or_else(|| "unknown".into());
-        et.warn(psprintf!("Truncated %s sample table for %s", handler, group));
+        et.warn(strf!("Truncated %s sample table for %s", handler, group));
     }
     1
 }
 
 /// Process hybrid binary data + QuickTime container (ref PH).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessHybrid
 pub fn process_hybrid(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // brute-force search for child atoms after first 8 bytes of binary data
     let data = dir.data();
@@ -153,13 +147,11 @@ fn verbose_dir_of_8(et: &ExifTool, name: &str, len: usize) {
         et.verbose_dir(name, Some(len as i64 / 8), None);
     } else {
         let indent = &et.indent[..et.indent.len().saturating_sub(2)];
-        et.vprint(0, psprintf!("%s+ [%s directory with %s entries]\n", indent, name, len as f64 / 8.0));
+        et.vprint(0, strf!("%s+ [%s directory with %s entries]\n", indent, name, len as f64 / 8.0));
     }
 }
 
 /// Process iTunes 'righ' atom (ref PH).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessRights
 pub fn process_rights(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let unknown = et.options.unknown.truthy() || et.verbose() != 0;
@@ -194,13 +186,11 @@ pub fn process_rights(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64
 }
 
 /// Process Nextbase 'infi' atom (ref PH).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessNextbase
 pub fn process_nextbase(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("Nextbase", None, Some(data.len() as i64));
     for c in rx!(r"(.*?): +(.*)\x0d").captures_iter(&data) {
-        let (id, val) = (c.pstr(1), c.pstr(2));
+        let (id, val) = (c.str(1), c.str(2));
         if !table.contains(&id) {
             add_tag_to_table(table, &id, TagInfo::new(make_tag_name(&id)), false);
         }
@@ -211,8 +201,6 @@ pub fn process_nextbase(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i
 }
 
 /// Process iTunes Encoding Params (ref PH).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessEncodingParams
 pub fn process_encoding_params(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     verbose_dir_of_8(et, "Encoding Params", data.len());
@@ -223,8 +211,6 @@ pub fn process_encoding_params(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
 }
 
 /// Read Meta Keys and add tags to ItemList table ('mdta' handler) (ref PH).
-///
-/// @perl Image::ExifTool::QuickTime::ProcessKeys
 pub fn process_keys(et: &mut ExifTool, dir: &mut DirInfo, keys: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
@@ -246,7 +232,7 @@ pub fn process_keys(et: &mut ExifTool, dir: &mut DirInfo, keys: Table) -> i64 {
         let mut tag = full.clone();
         if namespace == "mdta" {
             // remove apple quicktime domain
-            tag = rx!(r"^com\.(apple\.quicktime\.)?").replace(&tag, |_| PStr::EMPTY).unwrap_or(tag);
+            tag = rx!(r"^com\.(apple\.quicktime\.)?").replace(&tag, |_| Str::EMPTY).unwrap_or(tag);
         }
         if tag.is_empty() || tag == "0" {
             tag = [b"Tag_", &namespace[..]].concat().into();
@@ -260,13 +246,13 @@ pub fn process_keys(et: &mut ExifTool, dir: &mut DirInfo, keys: Table) -> i64 {
             let new = TagInfo::new(key_name(&tag));
             new.set_groups(Rc::new(Groups::new(None, Some("Keys".into()), None)));
             msg = " (Unknown)";
-            et.vprint(0, psprintf!("%s[adding Keys:%s]\n", &et.indent, &tag));
+            et.vprint(0, strf!("%s[adding Keys:%s]\n", &et.indent, &tag));
             Some(new)
         } else {
             None
         };
         // substitute this tag in the ItemList table with the given index
-        let id = TagId::from(PStr::from(format!("{count}.{index}")));
+        let id = TagId::from(Str::from(format!("{count}.{index}")));
         if let Some(Entry::One(old)) = item_list.entry(&id) {
             // delete other languages too if they exist
             if let Some(others) = old.get("OtherLang").as_list() {
@@ -277,8 +263,8 @@ pub fn process_keys(et: &mut ExifTool, dir: &mut DirInfo, keys: Table) -> i64 {
         if let Some(new) = new {
             new.set("KeysID", &tag); // save original ID for use in family 7 group name
             add_tag_to_table(item_list, &id, new, false);
-            let id = id.to_pstr();
-            et.vprint(0, psprintf!("%sAdded ItemList Tag %s = (%s) %s%s\n", &et.indent, id, namespace, full, msg));
+            let id = id.to_str();
+            et.vprint(0, strf!("%sAdded ItemList Tag %s = (%s) %s%s\n", &et.indent, id, namespace, full, msg));
         }
         pos += size;
         index += 1;
@@ -288,10 +274,10 @@ pub fn process_keys(et: &mut ExifTool, dir: &mut DirInfo, keys: Table) -> i64 {
 
 /// Look up the definition for a key in the Keys, ItemList and UserData tables. Also tries the
 /// full name with the domain, and changes `tag` to the ID that was found.
-fn find_key(et: &mut ExifTool, keys: Table, full: &PStr, tag: &mut PStr) -> Option<TagRef> {
+fn find_key(et: &mut ExifTool, keys: Table, full: &Str, tag: &mut Str) -> Option<TagRef> {
     let item_list = table("QuickTime::ItemList");
     let user_data = table("QuickTime::UserData");
-    let mut find = |tables: &[Table], tag: &PStr| tables.iter().find_map(|&t| et.get_tag_info(t, tag));
+    let mut find = |tables: &[Table], tag: &Str| tables.iter().find_map(|&t| et.get_tag_info(t, tag));
     let short = tag.clone();
     loop {
         // also try ItemList and UserData tables
@@ -314,9 +300,14 @@ fn find_key(et: &mut ExifTool, keys: Table, full: &PStr, tag: &mut PStr) -> Opti
 /// Copy tag information into new Keys tag.
 fn key_from_tag(info: &TagRef, keys: Table) -> TagInfo {
     let new = TagInfo::new(info.name());
-    for name in ["Format", "ValueConv", "ValueConvInv", "PrintConv", "PrintConvInv", "Writable", "SubDirectory"] {
+    for name in ["Format", "Writable"] {
         new.set(name, info.get(name));
     }
+    new.set_value_conv(info.value_conv());
+    new.set_value_conv_inv(info.value_conv_inv());
+    new.set_print_conv(info.print_conv());
+    new.set_print_conv_inv(info.print_conv_inv());
+    new.set_sub_dir(info.sub_dir().map(|dir| *dir));
     if new.writable().is_none() {
         new.set_writable("1");
     }
@@ -330,7 +321,7 @@ fn key_from_tag(info: &TagRef, keys: Table) -> TagInfo {
 }
 
 /// Make a tag name from the ID of a key.
-fn key_name(tag: &PStr) -> PStr {
+fn key_name(tag: &Str) -> Str {
     let mut name = tag.to_vec();
     if let Some(c) = name.first_mut() {
         c.make_ascii_uppercase();
@@ -349,8 +340,6 @@ fn key_name(tag: &PStr) -> PStr {
 }
 
 /// Process keys in MetaSampleDesc directory.
-///
-/// @perl Image::ExifTool::QuickTime::ProcessMetaKeys
 pub fn process_meta_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // save this information to decode timed metadata samples when ExtractEmbedded is used
     if et.options.extract_embedded.truthy() {
