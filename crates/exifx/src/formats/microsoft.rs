@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Microsoft.pm`.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get64u, set16, set32, set_byte_order, Order};
 use crate::engine::convert::{convert_unix_time, get_unix_time, is_int};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{add_tag_to_table, require, Table};
+use crate::engine::modules::require;
+use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
-use crate::engine::ExifTool;
 use crate::formats::flashpix::read_variant;
-use crate::perl::{num, pack, unpack, unpack1, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Str, Value};
+use crate::value::pack::{pack, unpack, unpack1};
 use crate::write::new_value::NvRef;
 use crate::write::values::set_number;
 use rustc_hash::FxHashSet;
@@ -21,15 +23,13 @@ const EPOCH: i64 = 11_644_473_600;
 const MAX_REPEATS: usize = 1_000_000;
 
 /// Check a new value for an Xtra tag. Returns an error message if it isn't valid.
-///
-/// @perl Image::ExifTool::Microsoft::CheckXtra
-fn check_xtra(et: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
-    let format = tag.get("Writable").to_pstr();
+pub fn check_xtra(et: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
+    let format = tag.get("Writable").to_str();
     if format.is_empty() || format == "0" {
         return Some("Unknown format".into());
     }
     if format.starts_with(b"int") {
-        if !is_int(&val.to_pstr()) {
+        if !is_int(&val.to_str()) {
             return Some("Not an integer".into());
         }
     } else if format != "Unicode" && write_xtra_value(et, tag, std::slice::from_ref(val)).is_none() {
@@ -41,15 +41,13 @@ fn check_xtra(et: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
 // ---- reading -------------------------------------------------------------------------
 
 /// Decode value(s) in a Microsoft Xtra tag. Returns the values and their format.
-///
-/// @perl Image::ExifTool::Microsoft::ReadXtraValue
-fn read_xtra_value(et: &mut ExifTool, data: &PStr) -> Option<(Vec<Sv>, PStr)> {
+fn read_xtra_value(et: &mut ExifTool, data: &Str) -> Option<(Vec<Value>, Str)> {
     let len = data.len() as i64;
     if len < 10 {
         return None;
     }
     let mut vals = Vec::new();
-    let mut format = PStr::EMPTY;
+    let mut format = Str::EMPTY;
     // (version flags according to the reference, but looks more like a count - PH)
     let count = get32u(data, 0);
     // point to start of first value (after 4-byte count, 4-byte length and 2-byte type)
@@ -78,15 +76,15 @@ fn read_xtra_value(et: &mut ExifTool, data: &PStr) -> Option<(Vec<Sv>, PStr)> {
 }
 
 /// Decode one value. Returns the value and the name of its format.
-fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (Sv, PStr) {
+fn decode_xtra_value(et: &mut ExifTool, val: Str, val_type: i64, len: i64) -> (Value, Str) {
     let (val, format) = match (val_type, len) {
         (8, _) => (et.decode(&val, "UTF16").into(), "Unicode"),
-        (19, 8) => (Sv::uint(get64u(&val, 0) as u64), "int64u"),
+        (19, 8) => (Value::uint(get64u(&val, 0) as u64), "int64u"),
         (21, 8) => {
             // convert time from 100 ns intervals since Jan 1, 1601
             let time = match get64u(&val, 0) as u64 {
-                0 => Sv::from(0),
-                time => Sv::Num(time as f64 * 1e-7 - EPOCH as f64),
+                0 => Value::from(0),
+                time => Value::Num(time as f64 * 1e-7 - EPOCH as f64),
             };
             // (the Nikon S100 uses UTC timezone, same as ASF - PH)
             (convert_unix_time(&time, true, None).into(), "date")
@@ -99,7 +97,7 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (
         // (empirical)
         (65, 5..) => {
             // read entry as a VT_VARIANT (use FlashPix module for this)
-            require("Image::ExifTool::FlashPix");
+            require("FlashPix");
             (read_variant(et, &val), "variant")
         }
         _ => return (val.into(), format!("Unknown({val_type})").into()),
@@ -109,10 +107,8 @@ fn decode_xtra_value(et: &mut ExifTool, val: PStr, val_type: i64, len: i64) -> (
 
 /// Extract information from an Xtra MP4 atom.
 ///
-/// Reference: http://code.google.com/p/mp4v2/ [since removed from trunk]
-///
-/// @perl Image::ExifTool::Microsoft::ProcessXtra
-fn process_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+/// Reference: <http://code.google.com/p/mp4v2/> [since removed from trunk]
+pub fn process_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let len = dir.data_len.unwrap_or(0);
     et.verbose_dir("Xtra", Some(0), Some(len));
@@ -132,10 +128,10 @@ fn process_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             let val_len = size - 8 - id_len;
             let Some((mut vals, format)) = read_xtra_value(et, &data.substr(val_pos, val_len)) else { break };
             let count = vals.len();
-            let val = if count == 1 { vals.remove(0) } else { Sv::list(vals) };
+            let val = if count == 1 { vals.remove(0) } else { Value::list(vals) };
             let tag = et.get_tag_info(tags, &id).or_else(|| {
                 // generate tag information for unrecognized tags
-                let name = id.strip_prefix(b"WM/").map_or_else(|| id.clone(), PStr::from);
+                let name = id.strip_prefix(b"WM/").map_or_else(|| id.clone(), Str::from);
                 rx!(r"^[-\w]+$").is_match(&name).then(|| {
                     let tag = add_tag_to_table(tags, &id, TagInfo::new(name.ucfirst()), false);
                     et.vprint(0, format!("{}[adding Microsoft:{id}]\n", et.indent));
@@ -159,14 +155,14 @@ fn process_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 // ---- writing ---------------------------------------------------------------------------
 
 /// Encode one value. Returns the type and the data, or `None` if the value isn't valid.
-fn encode_xtra_value(et: &mut ExifTool, tag: &TagRef, val: &Sv) -> Option<(i64, Vec<u8>)> {
-    let text = val.to_pstr();
+fn encode_xtra_value(et: &mut ExifTool, tag: &TagRef, val: &Value) -> Option<(i64, Vec<u8>)> {
+    let text = val.to_str();
     let time = |utc: i64| {
-        let time = get_unix_time(&text, utc).filter(Sv::truthy)?;
+        let time = get_unix_time(&text, utc).filter(Value::truthy)?;
         // 100ns intervals since Jan 1, 1601
         set_number(&num::mul(&num::add(&time, &EPOCH.into()), &10_000_000.into()), "int64u")
     };
-    match &tag.get("Writable").to_pstr()[..] {
+    match &tag.get("Writable").to_str()[..] {
         b"Unicode" => {
             // (must be null terminated)
             let text = et.encode(&text, "UTF16", Order::Little);
@@ -193,9 +189,7 @@ fn encode_xtra_value(et: &mut ExifTool, tag: &TagRef, val: &Sv) -> Option<(i64, 
 }
 
 /// Encode the values of a Microsoft Xtra tag. Returns `None` if none of them is valid.
-///
-/// @perl Image::ExifTool::Microsoft::WriteXtraValue
-fn write_xtra_value(et: &mut ExifTool, tag: &TagRef, vals: &[Sv]) -> Option<Vec<u8>> {
+fn write_xtra_value(et: &mut ExifTool, tag: &TagRef, vals: &[Value]) -> Option<Vec<u8>> {
     let mut data = Vec::new();
     let mut count = 0;
     for val in vals {
@@ -213,12 +207,10 @@ fn write_xtra_value(et: &mut ExifTool, tag: &TagRef, vals: &[Sv]) -> Option<Vec<
 }
 
 /// Add new values to a list. Returns false if there are none.
-///
-/// @perl Image::ExifTool::Microsoft::AddNewValues
-fn add_new_values(et: &mut ExifTool, vals: &mut Vec<Sv>, nv: &NvRef) -> bool {
+fn add_new_values(et: &mut ExifTool, vals: &mut Vec<Value>, nv: &NvRef) -> bool {
     let new = et.get_new_value_list(nv);
     for val in &new {
-        et.vprint(1, [b"  + Microsoft:", &nv.tag.name()[..], b" = ", &val.to_pstr(), b"\n"].concat());
+        et.vprint(1, [b"  + Microsoft:", &nv.tag.name()[..], b" = ", &val.to_str(), b"\n"].concat());
     }
     let found = !new.is_empty();
     vals.extend(new);
@@ -226,21 +218,21 @@ fn add_new_values(et: &mut ExifTool, vals: &mut Vec<Sv>, nv: &NvRef) -> bool {
 }
 
 /// Data of an entry with new values.
-fn xtra_entry(et: &mut ExifTool, id: &PStr, tag: &TagRef, vals: &[Sv]) -> Vec<u8> {
+fn xtra_entry(et: &mut ExifTool, id: &Str, tag: &TagRef, vals: &[Value]) -> Vec<u8> {
     let Some(data) = write_xtra_value(et, tag, vals) else { return vec![] };
     let size = 8 + id.len() + data.len();
     [&set32(size as i64)[..], &set32(id.len() as i64), id, &data].concat()
 }
 
 /// The new values of an entry, or `None` if it doesn't change.
-fn edit_xtra_values(et: &mut ExifTool, tag: &TagRef, nv: &NvRef, old: &PStr, mut done: bool) -> Option<Vec<Sv>> {
+fn edit_xtra_values(et: &mut ExifTool, tag: &TagRef, nv: &NvRef, old: &Str, mut done: bool) -> Option<Vec<Value>> {
     let mut new = Vec::new();
     for val in read_xtra_value(et, old).map_or(vec![], |v| v.0) {
         if et.is_overwriting(nv, Some(&val)) == 0 {
             new.push(val);
             continue;
         }
-        et.vprint(1, [b"  - Microsoft:", &tag.name()[..], b" = ", &val.to_pstr(), b"\n"].concat());
+        et.vprint(1, [b"  - Microsoft:", &tag.name()[..], b" = ", &val.to_str(), b"\n"].concat());
         if !done {
             done = true;
             add_new_values(et, &mut new, nv);
@@ -255,9 +247,7 @@ fn edit_xtra_values(et: &mut ExifTool, tag: &TagRef, nv: &NvRef, old: &PStr, mut
 
 /// Write tags to a Microsoft Xtra MP4 atom. Returns the new data (which may be empty), or
 /// `None` if nothing changes or if there is an error.
-///
-/// @perl Image::ExifTool::Microsoft::WriteXtra
-fn write_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     let deleting = et.w.del_group.get(&b"Microsoft"[..]).is_some_and(|n| *n != 0);
     let mut new_tags = et.get_new_tag_info_hash(&[tags]);
     if !deleting && new_tags.is_empty() {
@@ -267,7 +257,7 @@ fn write_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr>
     let mut changed = false;
     if deleting {
         changed = !data.is_empty();
-        data = PStr::EMPTY;
+        data = Str::EMPTY;
     }
     let len = data.len() as i64;
     let mut out = Vec::new();
@@ -307,7 +297,7 @@ fn write_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr>
         pos += size; // step to next entry
     }
     // add any new tags
-    let mut new_tags: Vec<_> = new_tags.into_iter().map(|(id, tag)| (id.to_pstr(), id, tag)).collect();
+    let mut new_tags: Vec<_> = new_tags.into_iter().map(|(id, tag)| (id.to_str(), id, tag)).collect();
     new_tags.sort_by(|a, b| a.0.cmp(&b.0));
     for (id, key, tag) in new_tags {
         let nv = et.get_new_value_hash(&tag, None).filter(|nv| nv.is_creating() && !nv.edit_only.get());
@@ -324,12 +314,6 @@ fn write_xtra(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr>
         et.w.changed += 1;
     }
     changed.then(|| out.into())
-}
-
-crate::subs! { "Image::ExifTool::Microsoft" =>
-    Check CheckXtra = check_xtra;
-    Process ProcessXtra = process_xtra;
-    Write WriteXtra = write_xtra;
 }
 
 #[cfg(test)]
@@ -362,11 +346,11 @@ mod tests {
         ] {
             let tag = TagInfo::new("X");
             tag.set("Writable", format);
-            let vals: Vec<Sv> = vals.iter().map(|v| Sv::from(*v)).collect();
+            let vals: Vec<Value> = vals.iter().map(|v| Value::from(*v)).collect();
             let out = write_xtra_value(&mut et, &tag.into_ref(), &vals).unwrap_or_default();
             assert_eq!(unpack1("H*", &out).to_text(), data, "{format}");
             if let Some((vals, f)) = read_xtra_value(&mut et, &out.into()) {
-                let vals: Vec<String> = vals.iter().map(Sv::to_text).collect();
+                let vals: Vec<String> = vals.iter().map(Value::to_text).collect();
                 if format != "date" {
                     assert_eq!((vals.join("|").as_str(), &f.to_text()[..]), (read, format));
                 }
@@ -390,7 +374,7 @@ mod tests {
         ] {
             let data = pack("H*", &[data.replace(' ', "").into()]);
             let (vals, f) = read_xtra_value(&mut et, &data).unwrap();
-            let vals: Vec<String> = vals.iter().map(Sv::to_text).collect();
+            let vals: Vec<String> = vals.iter().map(Value::to_text).collect();
             assert_eq!((format!("[{}]", vals.join(", ")).as_str(), &f.to_text()[..]), (expected, format));
         }
     }

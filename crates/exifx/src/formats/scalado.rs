@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Scalado.pm`: metadata in the JPEG APP4 "SCALADO" segment.
 
+use crate::taginfo;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{tr, Sv};
-use crate::taginfo;
-
-crate::subs! { "Image::ExifTool::Scalado" =>
-    Process ProcessScalado = process_scalado;
-}
+use crate::value::{tr, Value};
 
 /// Extract information from the JPEG APP4 SCALADO segment.
-///
-/// @perl Image::ExifTool::Scalado::ProcessScalado
-fn process_scalado(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_scalado(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
     let mut end = len;
@@ -42,7 +36,7 @@ fn process_scalado(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             add_tag_to_table(table, &tag, info, false);
         }
         let parms = Parms { extra: Some(format!(", ver {ver}").into()), ..Parms::at(&data, pos + 8, 4) };
-        et.handle_tag_with(table, &tag, Sv::Undef, parms);
+        et.handle_tag_with(table, &tag, Value::Undef, parms);
         if tag == "SPMO" {
             let val = get32u(&data, pos + 8);
             if ver < 5 {

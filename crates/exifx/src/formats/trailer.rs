@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Trailers of JPEG images written by phones of Vivo, OnePlus and Google (`Trailer.pm`).
 
-crate::subs! { "Image::ExifTool::Trailer" =>
-    Process ProcessVivo = |et, dir, _| process_vivo(et, dir);
-    Process ProcessOnePlus = |et, dir, _| process_one_plus(et, dir);
-    Process ProcessGoogle = |et, dir, _| process_google(et, dir);
-}
 
 use super::import::read_json_object;
+use crate::{groups, rx, strcat};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, make_tag_name, table};
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Regex, ScalarRef, Sv};
-use crate::{groups, pcat, rx, taginfo};
+use crate::engine::tag::TagInfo;
+use crate::regex::Regex;
+use crate::value::{num, ScalarRef, Str, Value};
 
 /// Process Vivo trailer. Returns 1 on success, 0 on failure, -1 if we must scan for the
 /// start of the trailer to set the `TrailerStart` member, or when writing. Takes `offset`
 /// from the end of the trailer to the end of the file, and sets `data_pos` and `dir_len`.
-///
-/// @perl Image::ExifTool::Trailer::ProcessVivo
-fn process_vivo(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_vivo(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // return now unless we are at a position to scan for the trailer
     // (must scan because the trailer footer doesn't indicate the trailer length)
     if !dir.flag("ScanForTrailer") {
@@ -72,9 +67,7 @@ fn process_vivo(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Process OnePlus trailer. See [`process_vivo`] for the parameters and the result.
-///
-/// @perl Image::ExifTool::Trailer::ProcessOnePlus
-fn process_one_plus(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_one_plus(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // return now unless we are at a position to scan for the trailer
     // (must scan because the trailer footer doesn't indicate the entire trailer length)
     // return -1 to let ProcessTrailers copy or delete the entire trailer
@@ -105,11 +98,11 @@ fn process_one_plus(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
 /// Extract the JSON information of a OnePlus trailer, and the items that it lists. The JSON
 /// is `json_len` bytes before the end of the trailer. Returns the length of the trailer.
-fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len: i64) -> i64 {
+fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &Str, end: i64, json_len: i64) -> i64 {
     let tbl = table("Trailer::OnePlus");
-    let json = rx!(r"\0+$").replace(json, |_| PStr::EMPTY).unwrap_or_else(|| json.clone()); // remove trailing null(s)
+    let json = rx!(r"\0+$").replace(json, |_| Str::EMPTY).unwrap_or_else(|| json.clone()); // remove trailing null(s)
     let list = match read_json_object(&json) {
-        Some(Sv::Array(a)) => a.borrow().clone(),
+        Some(Value::Array(a)) => a.borrow().clone(),
         _ => {
             et.handle_tag(tbl, "JSONInfo", json);
             et.warn("Error parsing OnePlus JSON information");
@@ -117,7 +110,7 @@ fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len:
         }
     };
     let mut max_offset = 0.0;
-    for offset in list.iter().map(|item| item.get("offset")).filter(Sv::truthy) {
+    for offset in list.iter().map(|item| item.get("offset")).filter(Value::truthy) {
         let offset = num::use_as_number(&offset, "", "numeric gt (>)");
         if offset > max_offset {
             max_offset = offset;
@@ -147,7 +140,7 @@ fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len:
         let data = raf.read(len.to_int());
         if data.len() as f64 == num::numify_warn(&len, "numeric eq (==)").to_num() {
             let parms = Parms { data_pos: Some(pos), data_pt: Some(data.clone()), ..Parms::default() };
-            et.handle_tag_with(tbl, name.to_pstr(), data, parms);
+            et.handle_tag_with(tbl, name.to_str(), data, parms);
         }
     }
     trail_len
@@ -155,9 +148,7 @@ fn one_plus_items(et: &mut ExifTool, raf: &Raf, json: &PStr, end: i64, json_len:
 
 /// Process Google trailer. See [`process_vivo`] for the parameters and the result. This
 /// trailer won't be identified when writing because XMP isn't extracted then.
-///
-/// @perl Image::ExifTool::Trailer::ProcessGoogle
-fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let value = |et: &ExifTool, tag: &str| et.raw_value(tag);
     let mut tags = value(et, "DirectoryItemSemantic");
@@ -165,7 +156,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let mut lens = value(et, "DirectoryItemLength");
     let mut padding = value(et, "DirectoryItemPadding");
     if !tags.is_array() || !mimes.is_array() {
-        padding = Sv::Undef;
+        padding = Value::Undef;
         tags = value(et, "ContainerDirectoryItemDataURI");
         mimes = value(et, "ContainerDirectoryItemMime");
         lens = value(et, "ContainerDirectoryItemLength");
@@ -184,10 +175,10 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     }
     // sometimes DirectoryItemLength is missing the Primary entry
     // (this also changes the value of the tag)
-    let Sv::Array(lens) = (if lens.is_array() { lens } else { Sv::list(vec![lens]) }) else { return 0 };
+    let Value::Array(lens) = (if lens.is_array() { lens } else { Value::list(vec![lens]) }) else { return 0 };
     let num = mimes.as_list().map_or(0, |m| m.len());
     let missing = num.saturating_sub(lens.borrow().len());
-    lens.borrow_mut().splice(0..0, std::iter::repeat_n(Sv::Int(0), missing));
+    lens.borrow_mut().splice(0..0, std::iter::repeat_n(Value::Int(0), missing));
 
     let start = et.int("TrailerStart");
     if start == 0 {
@@ -204,7 +195,7 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         }
         if len.truthy() && tags.at(i).is_defined() {
             let len = num::numify_warn(&len, "numeric gt (>)").to_num();
-            let item = GoogleItem { tag: tags.at(i).to_pstr(), mime: mimes.at(i).to_pstr(), len };
+            let item = GoogleItem { tag: tags.at(i).to_str(), mime: mimes.at(i).to_str(), len };
             match google_item(et, &raf, &item, &buff, start, &mut pos, end) {
                 // (no file with padding is known, but this is probably how it works)
                 ItemResult::Next => {
@@ -219,8 +210,8 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         i += 1;
     }
     if tags.at(i).is_defined() && mimes.at(i).is_defined() {
-        let (tag, mime) = (tags.at(i).to_pstr(), mimes.at(i).to_pstr());
-        et.warn_minor(pcat!["Error reading ", tag, " ", mime, " from trailer"], 1);
+        let (tag, mime) = (tags.at(i).to_str(), mimes.at(i).to_str());
+        et.warn_minor(strcat!["Error reading ", tag, " ", mime, " from trailer"], 1);
     }
     if pos == 0.0 {
         return 0;
@@ -232,8 +223,8 @@ fn process_google(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
 /// An entry of the directory of a Google trailer.
 struct GoogleItem {
-    tag: PStr,
-    mime: PStr,
+    tag: Str,
+    mime: Str,
     len: f64,
 }
 
@@ -280,7 +271,7 @@ fn google_item(
     } else if *mime == "video/mp4" {
         rx!(r"\0\0\0.ftyp(mp42|isom)"; "s")
     } else {
-        et.warn(pcat!["Google trailer ", tag, " ", mime, " not handled"]);
+        et.warn(strcat!["Google trailer ", tag, " ", mime, " not handled"]);
         return ItemResult::Skip;
     };
     let data = if re.captures(&head).is_some_and(|c| c.start() == 0) {
@@ -300,14 +291,15 @@ fn google_item(
         let name = make_tag_name(tag);
         let (kind, group) = if is_image { ("Image", "Preview") } else { ("Video", "Video") };
         et.vprint(0, format!("{}[adding Google:{name}]\n", et.indent));
-        let info = taginfo! { "Name" => format!("{name}{kind}"), "Groups" => groups!(2 => group) };
+        let info = TagInfo::new(format!("{name}{kind}"));
+        info.set_groups(groups!(2 => group));
         add_tag_to_table(tbl, tag, info, false);
     }
     let addr = (start as f64 + *pos) as i64;
     if *len as i64 == 0 {
         // (a length like "abc" isn't a missing one)
         if !et.is_dump() {
-            et.vprint(0, pcat![et.indent, tag, format!(" trailer (0 bytes at offset 0x{addr:04x}):\n")]);
+            et.vprint(0, strcat![et.indent, tag, format!(" trailer (0 bytes at offset 0x{addr:04x}):\n")]);
         }
     } else if et.verbose() != 0 || et.is_dump() {
         et.dump_trailer(&DirInfo {
@@ -319,7 +311,7 @@ fn google_item(
     }
     *buff.borrow_mut() = data.clone().into();
     let parms = Parms { data_pos: Some(addr), data_pt: Some(data), ..Parms::default() };
-    et.handle_tag_with(tbl, tag, Sv::Ref(buff.clone()), parms);
+    et.handle_tag_with(tbl, tag, Value::Ref(buff.clone()), parms);
     ItemResult::Next
 }
 
@@ -374,9 +366,9 @@ mod tests {
     fn google_trailer() {
         const JPG: &[u8] = b"\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj";
         const MP4: &[u8] = b"\0\0\0\x18ftypmp42mmmmmmmmmm";
-        let list = |items: &[&str]| Sv::list(items.iter().map(|&i| Sv::str(i)).collect());
+        let list = |items: &[&str]| Value::list(items.iter().map(|&i| Value::str(i)).collect());
         // result, position, length and tags
-        let read = |data: &[&[u8]], tags_: &[&str], mimes: &[&str], lens: Sv, padding: Sv| {
+        let read = |data: &[&[u8]], tags_: &[&str], mimes: &[&str], lens: Value, padding: Value| {
             let mut et = ExifTool::new();
             for (tag, val) in [("Semantic", list(tags_)), ("Mime", list(mimes)), ("Length", lens), ("Padding", padding)] {
                 et.value.insert(format!("DirectoryItem{tag}").into(), val);
@@ -389,13 +381,13 @@ mod tests {
             let result = process_google(&mut et, &mut dir);
             (result, dir.dir_len.unwrap_or(0), tags(&et).join("; "))
         };
-        let nums = |n: &[i64]| Sv::list(n.iter().map(|&n| Sv::Int(n)).collect());
+        let nums = |n: &[i64]| Value::list(n.iter().map(|&n| Value::Int(n)).collect());
         let (image, video) = ("image/jpeg", "video/mp4");
         let mp4 = r"\x00\x00\x00\x18ftypmp42mmmmmmmmmm";
         // (all values refer to the same data)
         let names = ["Primary", "GainMap", "MotionPhoto"];
         assert_eq!(
-            read(&[b"??", JPG, MP4], &names, &[image, image, video], nums(&[20, 22]), Sv::Undef),
+            read(&[b"??", JPG, MP4], &names, &[image, image, video], nums(&[20, 22]), Value::Undef),
             (1, 44, format!("Google:GainMapImage=REF<{mp4}>; Google:MotionPhotoVideo=REF<{mp4}>"))
         );
         assert_eq!(
@@ -403,13 +395,13 @@ mod tests {
             (1, 44, format!("Google:My-mapImage=REF<{mp4}>; Google:TagBVideo=REF<{mp4}>"))
         );
         assert_eq!(
-            read(&[JPG], &names, &[image, image, video], nums(&[0, 20, 22]), Sv::Undef).2,
+            read(&[JPG], &names, &[image, image, video], nums(&[0, 20, 22]), Value::Undef).2,
             r"Google:GainMapImage=REF<\xff\xd8\xff\xdbjjjjjjjjjjjjjjjj>; ExifTool:Warning=[minor] Error reading MotionPhoto video/mp4 from trailer"
         );
         // unusual lengths
         let names = ["Primary", "GainMap", "Clip"];
         let read_odd = |first: &str, second: &str| {
-            read(&[JPG, MP4], &names, &[image, image, video], list(&["0", first, second]), Sv::Undef)
+            read(&[JPG, MP4], &names, &[image, image, video], list(&["0", first, second]), Value::Undef)
         };
         let cut = r"\x00\x00\x00\x18ftypmp42mmmmm";
         assert_eq!(
@@ -419,6 +411,6 @@ mod tests {
         assert!(read_odd("20", "-3").2.starts_with(r"Google:GainMapImage=REF<\x00\x00\x00\x18ftypmp42mmmm>; ExifTool:W"));
         assert_eq!(read_odd("inf", "4").0, 0);
         let error = "ExifTool:Warning=[minor] Error reading GainMap image/jpeg from trailer";
-        assert_eq!(read(&[JPG], &names, &[image, image], 21.into(), Sv::Undef), (0, 0, error.into()));
+        assert_eq!(read(&[JPG], &names, &[image, image], 21.into(), Value::Undef), (0, 0, error.into()));
     }
 }

@@ -3,18 +3,16 @@
 
 use super::plist::process_binary_plist;
 use super::xmp_struct::serialize_struct;
-use crate::engine::dirinfo::DirInfo;
 use crate::engine::ExifTool;
-use crate::perl::Sv;
+use crate::engine::dirinfo::DirInfo;
+use crate::value::Value;
 
 /// Convert from binary PLIST format to a tag value we can use. The byte order is that of the
-/// property list afterwards. (ExifTool tries to restore it with `$et->SetByteOrder($oldOrder)`,
+/// property list afterwards. (ExifTool tries to restore it with `SetByteOrder`,
 /// but this isn't a method, so it does nothing. This only matters for little-endian maker notes
 /// if a value is converted while they are written.)
-///
-/// @perl Image::ExifTool::Apple::ConvertPLIST
-fn convert_plist(et: &mut ExifTool, val: &Sv) -> Sv {
-    let mut dir = DirInfo { data_pt: Some(val.to_pstr()), ..DirInfo::default() }.with("NoVerboseDir", 1);
+pub fn convert_plist(et: &mut ExifTool, val: &Value) -> Value {
+    let mut dir = DirInfo { data_pt: Some(val.to_str()), ..DirInfo::default() }.with("NoVerboseDir", 1);
     process_binary_plist(et, &mut dir, None);
     let mut val = dir.get("Value");
     if val.as_hash().is_some() && !et.options.struct_.truthy() {
@@ -23,20 +21,16 @@ fn convert_plist(et: &mut ExifTool, val: &Sv) -> Sv {
     val
 }
 
-crate::subs! { "Image::ExifTool::Apple" =>
-    Val ConvertPLIST = |et, a| convert_plist(et, &a[0]);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::PStr;
+    use crate::value::Str;
 
-    fn convert(hex: &str, structured: bool) -> Sv {
+    fn convert(hex: &str, structured: bool) -> Value {
         let data: Vec<u8> = (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()).collect();
         let mut et = ExifTool::new();
         et.options.struct_ = i64::from(structured).into();
-        convert_plist(&mut et, &Sv::from(PStr::from(data)))
+        convert_plist(&mut et, &Value::from(Str::from(data)))
     }
 
     /// The values are those of ExifTool.
