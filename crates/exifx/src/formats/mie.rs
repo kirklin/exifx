@@ -5,30 +5,27 @@
 //! format of the value, and the lengths of the tag name and the value. The name and the
 //! value follow. An element without a name ends a group.
 
+use crate::{rx, strcat, tables, taginfo};
+use crate::codec::zlib::{deflate, inflate, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{
     byte_order, format_size, get16u, get32u, get64u, read_value_rat, set16, set32, set_order, Order, ValueRat,
 };
 use crate::engine::charset::{convert, is_utf8, push_utf8, TextOrder};
+use crate::engine::convert::limit_long_value;
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::globals;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::stack::{Level, TOO_DEEP};
-use crate::engine::table::{add_tag_to_table, get_tag_table, is_special, table, Table};
+use crate::engine::table::{self, add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::{table as tables, ExifTool};
-use crate::pcat;
-use crate::perl::regex::Variable;
-use crate::perl::zlib::{deflate, inflate, Wrap};
-use crate::perl::{warn, Hv, PStr, Regex, Sv};
+use crate::regex::{Regex, Variable};
+use crate::tables::def::{Conv, WriteFn};
+use crate::value::{Hv, LookUp, Str, Value};
 use crate::write::values::{check_value, write_value};
 use crate::write::writer::TagsById;
-use crate::{pdata, rx, taginfo};
 use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// Bit of the format code that says that the value is compressed.
@@ -42,20 +39,18 @@ const UNEXPECTED_END: &str = "Unexpected end of file";
 
 // ---- formats --------------------------------------------------------------------
 
-/// `$mieFormat{$format & 0xfb} || 'undef'`
+/// Name of a format.
 fn format_name(code: u8) -> &'static str {
-    pdata!("MIE.pm/mieFormat").lookup_int((code & !COMPRESSED).into()).map_or("undef", |n| n.text())
+    tables::mie::MIE_FORMAT.look_up(i64::from(code & !COMPRESSED)).unwrap_or("undef")
 }
 
 /// `$mieCode{$format}`: format code by name.
 fn format_code(name: &[u8]) -> Option<u8> {
-    let (code, _) = pdata!("MIE.pm/mieFormat").iter().find(|(_, n)| n.bytes() == name)?;
-    std::str::from_utf8(code).ok()?.parse().ok()
+    let (code, _) = tables::mie::MIE_FORMAT.iter().find(|(_, n)| n.as_bytes() == name)?;
+    u8::try_from(*code).ok()
 }
 
 /// Format code of a group with the current byte order.
-///
-/// @perl Image::ExifTool::MIE::MIEGroupFormat
 fn group_format() -> u8 {
     match byte_order() {
         Order::Big => 0x10,
@@ -74,9 +69,7 @@ fn is_raw_format(format: &[u8]) -> bool {
 }
 
 /// `ReadValue` with support for UTF-8, UTF-16 and UTF-32. All text is converted to UTF-8.
-///
-/// @perl Image::ExifTool::MIE::ReadMIEValue
-fn read_mie_value(data: &PStr, format: &str) -> ValueRat {
+fn read_mie_value(data: &Str, format: &str) -> ValueRat {
     let size = data.len() as i64;
     let base = format.trim_end_matches("_list");
     let text = match base {
@@ -95,12 +88,12 @@ fn read_mie_value(data: &PStr, format: &str) -> ValueRat {
     };
     // truncate at null unless this is a list
     let end = if base == format { text.iter().position(|&b| b == 0) } else { None };
-    (Sv::Str(end.map_or(text.clone(), |n| text.slice(..n))), None)
+    (Value::Str(end.map_or(text.clone(), |n| text.slice(..n))), None)
 }
 
 /// `split "\0", $val`
-fn split_list(val: &Sv) -> Vec<PStr> {
-    rx!(r"\0").split(&val.to_pstr(), 0)
+fn split_list(val: &Value) -> Vec<Str> {
+    rx!(r"\0").split(&val.to_str(), 0)
 }
 
 // ---- elements -------------------------------------------------------------------
@@ -110,11 +103,11 @@ fn split_list(val: &Sv) -> Vec<PStr> {
 struct Element {
     format: u8,
     /// Name without units
-    tag: PStr,
+    tag: Str,
     /// Name as it is in the file
-    full_tag: PStr,
+    full_tag: Str,
     /// Units, which are in parentheses after the name
-    units: Option<PStr>,
+    units: Option<Str>,
     /// Length of the value. After decompression, this is the length of the result.
     val_len: i64,
     /// The header as it is in the file, with the name
@@ -138,7 +131,7 @@ impl Element {
 
 /// Read the rest of the header of an element after its first four bytes. The error is the
 /// message for the user. The `verb` says what is being done with the file.
-fn read_header(et: &mut ExifTool, raf: &Raf, head: &[u8], last_tag: &[u8], verb: &str) -> Result<Element, PStr> {
+fn read_header(et: &mut ExifTool, raf: &Raf, head: &[u8], last_tag: &[u8], verb: &str) -> Result<Element, Str> {
     let &[sync, format, tag_len, val_len] = head else { return Err(UNEXPECTED_END.into()) };
     if sync != b'~' {
         return Err("Invalid sync byte".into());
@@ -149,11 +142,11 @@ fn read_header(et: &mut ExifTool, raf: &Raf, head: &[u8], last_tag: &[u8], verb:
         el.tag = el.full_tag.clone();
         el.header.extend_from_slice(&el.full_tag);
         if el.full_tag[..] < *last_tag {
-            et.warn(pcat!["MIE tag '", el.full_tag, "' out of sequence"]);
+            et.warn(strcat!["MIE tag '", el.full_tag, "' out of sequence"]);
         }
         // separate units from tag name if they exist
         if let Some(m) = rx!(r"\((.*)\)$").captures(&el.full_tag) {
-            el.units = Some(m.pstr(1));
+            el.units = Some(m.str(1));
             el.tag = [m.before(), m.after()].concat().into();
         }
     }
@@ -180,21 +173,17 @@ fn group_header(format: u8, tag: &[u8]) -> Vec<u8> {
 }
 
 /// Table of a group in the file, and the name of the directory if its tag has one.
-fn sub_group(info: Option<&TagRef>, parent: Table) -> (Table, Option<PStr>) {
-    match info.and_then(|t| t.sub_dir()) {
-        Some(sub) => {
-            let name = sub.tag_table.as_ref().filter(|n| !n.is_empty());
-            let t = name.map_or(Some(parent), get_tag_table);
-            (t.unwrap_or(parent), sub.dir_name.clone())
-        }
+fn sub_group(info: Option<&TagRef>, parent: Table) -> (Table, Option<Str>) {
+    match info.and_then(|t| Some((t, t.sub_dir()?))) {
+        Some((tag, sub)) => (sub.table().unwrap_or(parent), tag.dir_name(&sub)),
         None => (table("MIE::Unknown"), None),
     }
 }
 
-/// `++$$cnt{$grp}` for `$$et{MIE_COUNT}`
+/// Count a group: its number among those with the same name.
 fn count_group(et: &mut ExifTool, grp: &str) -> i64 {
     let n = group_count(et, grp) + 1;
-    if let Some(Sv::Hash(h)) = et.members.get(&b"MIE_COUNT"[..]) {
+    if let Some(Value::Hash(h)) = et.members.get(&b"MIE_COUNT"[..]) {
         h.borrow_mut().insert(grp.into(), n.into());
     }
     n
@@ -207,9 +196,7 @@ fn group_count(et: &ExifTool, grp: &str) -> i64 {
 // ---- languages and user-defined groups --------------------------------------------
 
 /// Definition of a tag for a language code like "en_CA", if this is allowed.
-///
-/// @perl Image::ExifTool::MIE::GetLangInfo
-pub fn get_lang_info(tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+pub fn get_lang_info(_: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
     // check for properly formatted language code
     if !rx!(r"^[a-z]{2}[-_][A-Z]{2}$").is_match(lang) {
         return None;
@@ -220,131 +207,58 @@ pub fn get_lang_info(tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
     if tag.is_writable() && tag.writable().is_some_and(|w| w != "string") {
         return None;
     }
-    tables::get_lang_info(tag, &lang)
-}
-
-/// `%mieMap` with the groups of user-defined tags: the parent of each directory.
-fn mie_map() -> Rc<Hv> {
-    thread_local!(static MAP: OnceCell<Rc<Hv>> = const { OnceCell::new() });
-    MAP.with(|m| {
-        let map = m.get_or_init(|| {
-            let mut map: Hv = pdata!("MIE.pm/mieMap").iter().map(|(k, v)| (k.into(), v.to_sv())).collect();
-            update_mie_map(&mut map);
-            Rc::new(map)
-        });
-        map.clone()
-    })
-}
-
-/// Add the groups of user-defined tags to the map of MIE directories.
-///
-/// @perl Image::ExifTool::MIE::UpdateMieMap
-fn update_mie_map(map: &mut Hv) {
-    let Some(user) = globals::with(|g| g.user_defined.clone()) else { return };
-    // get list of top-level MIE tables with user-defined tags
-    let mut todo: VecDeque<(PStr, Table, Vec<TagId>)> = VecDeque::new();
-    let mut done: FxHashSet<PStr> = FxHashSet::default();
-    let names: Vec<PStr> = user.borrow().keys().cloned().collect();
-    for name in names {
-        if !name.starts_with(b"Image::ExifTool::MIE::") {
-            continue;
-        }
-        let Some(t) = get_tag_table(&name) else { continue };
-        let tags = user.borrow().get(&name).cloned().unwrap_or_default();
-        let ids = tags.as_hash().map_or_else(Vec::new, |h| {
-            h.keys().filter(|k| !is_special(k)).map(TagId::from).collect()
-        });
-        done.insert(name.clone());
-        todo.push_back((name, t, ids));
-    }
-    // recursively add all user-defined groups to MIE map
-    while let Some((name, t, ids)) = todo.pop_front() {
-        let Some(parent) = t.write_group().filter(|g| !g.is_empty()) else {
-            warn(format!("No WRITE_GROUP for {name}\n"));
-            continue;
-        };
-        if !map.contains_key(&parent) {
-            warn(format!("{parent} is not in MIE map\n"));
-            continue;
-        }
-        for id in ids {
-            let Some(sub) = t.info(&id).and_then(|i| i.sub_dir()) else { continue };
-            let sub_name = sub.tag_table.clone().unwrap_or_default();
-            let Some(sub_table) = get_tag_table(&sub_name) else { continue };
-            // only care about MIE tables
-            if !sub_table.process_proc().is_some_and(|c| c.is("Image::ExifTool::MIE::ProcessMIE")) {
-                continue;
-            }
-            let Some(group) = sub_table.write_group().filter(|g| !g.is_empty()) else {
-                warn(format!("No WRITE_GROUP for {sub_name}\n"));
-                continue;
-            };
-            if let Some(old) = map.get(&group).filter(|p| !p.str_eq(&parent)) {
-                warn(format!("{group} already has different parent ({})\n", old.to_pstr()));
-                continue;
-            }
-            map.insert(group, Sv::Str(parent.clone())); // add to map
-            // process tables within this one too
-            if done.insert(sub_name.clone()) {
-                todo.push_back((sub_name, sub_table, sub_table.keys()));
-            }
-        }
-    }
+    table::get_lang_info(tag, &lang)
 }
 
 // ---- checking values --------------------------------------------------------------
 
-/// `$$tagInfo{Writable} || $$table{WRITABLE}`
-fn writable_format(tag: &TagRef, t: Option<Table>) -> Option<PStr> {
+/// The format in which a tag is written: its own, or that of the table.
+fn writable_format(tag: &TagRef, t: Option<Table>) -> Option<Str> {
     if tag.is_writable() { tag.writable() } else { t?.writable() }
 }
 
 /// `$val =~ /(.*)\((.*)\)$/`: a value and its units.
-fn split_units(val: &[u8]) -> Option<(PStr, PStr)> {
-    rx!(r"(.*)\((.*)\)$").captures(val).map(|m| (m.pstr(1), m.pstr(2)))
+fn split_units(val: &[u8]) -> Option<(Str, Str)> {
+    rx!(r"(.*)\((.*)\)$").captures(val).map(|m| (m.str(1), m.str(2)))
 }
 
 /// Allowed units of a tag. The first ones are the default.
-fn allowed_units(tag: &TagRef) -> Option<Vec<PStr>> {
-    let units = tag.get("Units");
-    let list = units.as_list()?;
-    Some(list.iter().map(Sv::to_pstr).collect())
+fn allowed_units(tag: &TagRef) -> Option<Vec<Str>> {
+    Some(tag.units()?.iter().map(|unit| Str::from(*unit)).collect())
 }
 
 /// The units of a value, which are used as a regular expression. (Perl warns about "deg{mag}".)
-fn units_pattern(units: &PStr) -> Option<Arc<Regex>> {
+fn units_pattern(units: &Str) -> Option<Arc<Regex>> {
     thread_local!(static UNITS: Variable = const { Variable::new() });
-    UNITS.with(|u| u.compile(&pcat!["^", units, "$"], "i")).ok()
+    UNITS.with(|u| u.compile(&strcat!["^", units, "$"], "i")).ok()
 }
 
 /// Check a raw value for writing. The value may have units in parentheses.
-///
-/// @perl Image::ExifTool::MIE::CheckMIE
-fn check_mie(et: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_mie(et: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
     let format = writable_format(tag, tag.table()).filter(|f| !f.is_empty() && *f != "0" && *f != "1");
     let Some(format) = format else { return Some("No writable format".into()) };
     let name = format.to_text();
     // handle units if supported by this tag
     let allowed = allowed_units(tag);
-    if let Some((units, (number, unit))) = allowed.zip(split_units(&val.to_pstr())) {
+    if let Some((units, (number, unit))) = allowed.zip(split_units(&val.to_str())) {
         let Some(unit) = units_pattern(&unit).and_then(|re| units.iter().find(|u| re.is_match(u))) else {
             let units: Vec<_> = units.iter().map(|u| u.to_text()).collect();
             return Some(format!("Allowed units: ({})", units.join("|")).into());
         };
-        let mut number = Sv::Str(number);
+        let mut number = Value::Str(number);
         let err = check_value(&mut number, &name, tag.count());
         if err.is_none() {
             // add units back onto value
-            *val = Sv::from([&number.to_pstr()[..], b"(", unit, b")"].concat());
+            *val = Value::from([&number.to_str()[..], b"(", unit, b")"].concat());
         }
         return err;
     }
-    if !is_raw_format(&format) && rx!(r"\)$").is_match(&val.to_pstr()) {
+    if !is_raw_format(&format) && rx!(r"\)$").is_match(&val.to_str()) {
         return Some("Units not supported".into());
     }
-    if format == "string" && !et.options.charset.str_eq("UTF8") && !val.to_pstr().is_ascii() {
+    if format == "string" && !et.options.charset.str_eq("UTF8") && !val.to_str().is_ascii() {
         // convert from Charset to UTF-8
-        *val = Sv::Str(et.encode(&val.to_pstr(), "UTF8", TextOrder::Current));
+        *val = Value::Str(et.encode(&val.to_str(), "UTF8", TextOrder::Current));
     }
     check_value(val, &name, tag.count())
 }
@@ -355,20 +269,18 @@ fn check_mie(et: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
 struct GroupReader {
     table: Table,
     raf: Raf,
-    name: PStr,
-    parent: Option<PStr>,
+    name: Str,
+    parent: Option<Str>,
     /// Was this element, or one before it, compressed?
     was_compressed: bool,
     /// Name in family 1 (like "MIE1-Doc1")
     grp1: String,
     /// Value of the tag with the type of the file
-    mime: Option<Sv>,
+    mime: Option<Value>,
 }
 
 /// Read a group, starting after its header. Returns a message if there was a problem.
-///
-/// @perl Image::ExifTool::MIE::ProcessMIEGroup
-fn process_mie_group(et: &mut ExifTool, mut group: GroupReader) -> Option<PStr> {
+fn process_mie_group(et: &mut ExifTool, mut group: GroupReader) -> Option<Str> {
     let Some(_level) = Level::enter() else { return Some(TOO_DEEP.into()) };
     // get the name with numbers if there is more than one (like "MIE2-Doc3")
     let mut grp1 = group.table.group(1).to_text().into_owned();
@@ -394,7 +306,7 @@ fn process_mie_group(et: &mut ExifTool, mut group: GroupReader) -> Option<PStr> 
     group.grp1 = grp1;
     let msg = group.read(et).err();
     // modify MIME type if necessary
-    if let (Some(mime), None) = (group.mime.filter(Sv::truthy), group.parent.filter(|p| !p.is_empty())) {
+    if let (Some(mime), None) = (group.mime.filter(Value::truthy), group.parent.filter(|p| !p.is_empty())) {
         et.modify_mime_type(&mime.to_text());
     }
     et.indent = old_indent;
@@ -403,8 +315,8 @@ fn process_mie_group(et: &mut ExifTool, mut group: GroupReader) -> Option<PStr> 
 
 impl GroupReader {
     /// Process all elements of the group.
-    fn read(&mut self, et: &mut ExifTool) -> Result<(), PStr> {
-        let mut last_tag = PStr::EMPTY;
+    fn read(&mut self, et: &mut ExifTool) -> Result<(), Str> {
+        let mut last_tag = Str::EMPTY;
         loop {
             let head = self.raf.read_exact(4).ok_or(UNEXPECTED_END)?;
             let mut el = read_header(et, &self.raf, &head, &last_tag, "read")?;
@@ -421,17 +333,17 @@ impl GroupReader {
         }
     }
 
-    fn element(&mut self, et: &mut ExifTool, el: &mut Element) -> Result<(), PStr> {
+    fn element(&mut self, et: &mut ExifTool, el: &mut Element) -> Result<(), Str> {
         // get tag information hash unless this is free space
         let info = if el.format == FREE { None } else { self.find_tag(et, &el.tag) };
         // read value and uncompress if necessary
-        let mut value = PStr::EMPTY;
+        let mut value = Str::EMPTY;
         if info.is_some() || (el.is_group() && el.is_compressed()) {
             value = self.raf.read_exact(el.val_len).ok_or(UNEXPECTED_END)?;
             if el.is_compressed() {
-                et.vprint(0, pcat![et.indent, "[Tag '", el.tag, format!("' {} bytes compressed]\n", el.val_len)]);
+                et.vprint(0, strcat![et.indent, "[Tag '", el.tag, format!("' {} bytes compressed]\n", el.val_len)]);
                 let Some(data) = inflate(&value, Wrap::Zlib) else {
-                    et.warn(pcat!["Error inflating ", el.tag]);
+                    et.warn(strcat!["Error inflating ", el.tag]);
                     return Ok(());
                 };
                 value = data.into();
@@ -460,7 +372,7 @@ impl GroupReader {
 
     /// Definition of a tag. Unknown tags are added to the table, except if they don't have
     /// a valid name.
-    fn find_tag(&self, et: &mut ExifTool, tag: &PStr) -> Option<TagRef> {
+    fn find_tag(&self, et: &mut ExifTool, tag: &Str) -> Option<TagRef> {
         if let Some(t) = et.get_tag_info(self.table, tag) {
             return Some(t);
         }
@@ -470,17 +382,14 @@ impl GroupReader {
                 et.warn("Invalid MIE tag name");
                 return None;
             };
-            let base = et.get_tag_info(self.table, m.pstr(1));
-            if let Some(t) = base.and_then(|t| get_lang_info(&t, &m[2])) {
+            let base = et.get_tag_info(self.table, m.str(1));
+            if let Some(t) = base.and_then(|t| get_lang_info(et, &t, &m[2])) {
                 return Some(t);
             }
         }
         // extract unknown tags if specified
-        let info = taginfo! {
-            "Name" => tag,
-            "Writable" => 0,
-            "PrintConv" => Sv::Code(find_code("Image::ExifTool::LimitLongValues")),
-        };
+        let info = taginfo! { "Name" => tag, "Writable" => 0 };
+        info.set_print_conv(Some(Conv::Func(limit_long_value)));
         Some(add_tag_to_table(self.table, tag, info, false))
     }
 
@@ -490,8 +399,8 @@ impl GroupReader {
         et: &mut ExifTool,
         el: &Element,
         info: Option<&TagRef>,
-        value: PStr,
-    ) -> Result<(), PStr> {
+        value: Str,
+    ) -> Result<(), Str> {
         let (sub_table, dir_name) = sub_group(info, self.table);
         if et.verbose() > 0 {
             let order = format!(", byte order {}", byte_order().name());
@@ -516,11 +425,11 @@ impl GroupReader {
     }
 
     /// Extract the value of a tag, or process the directory in it.
-    fn value(&mut self, et: &mut ExifTool, el: &Element, info: &TagRef, value: PStr) {
+    fn value(&mut self, et: &mut ExifTool, el: &Element, info: &TagRef, value: Str) {
         let format = format_name(el.format);
         let (mut val, rational) = read_mie_value(&value, format);
         if val.is_undef() {
-            et.warn(pcat!["Error reading ", el.tag, " value"]);
+            et.warn(strcat!["Error reading ", el.tag, " value"]);
             val = "<err>".into();
         }
         // save type or mime type
@@ -542,14 +451,14 @@ impl GroupReader {
                 if el.val_len % size == 0 {
                     parms.count = Some(el.val_len / size);
                 } else {
-                    let count = Sv::Num(el.val_len as f64 / size as f64).to_pstr();
+                    let count = Value::Num(el.val_len as f64 / size as f64).to_str();
                     parms.format = Some(format!("{format}[{count}]").into());
                 }
             }
             et.verbose_info(Some(&TagId::from(&el.full_tag)), Some(info), &parms);
         }
         if let Some(sub) = info.sub_dir() {
-            let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { return };
+            let Some(sub_table) = sub.table() else { return };
             let mut dir = DirInfo {
                 dir_name: Some(info.name()),
                 parent: Some(self.name.clone()),
@@ -565,7 +474,7 @@ impl GroupReader {
             et.processed.clear();
             et.set_group1 = None;
             et.no_list = None;
-            et.process_directory_with(&mut dir, sub_table, sub.process_proc.as_ref());
+            et.process_directory_with(&mut dir, sub_table, sub.process);
             et.set_group1 = Some(self.grp1.as_str().into());
             et.no_list = Some(true);
             return;
@@ -573,16 +482,16 @@ impl GroupReader {
         let is_text = format.starts_with("utf") || format.starts_with("string");
         // convert to specified character set if necessary
         if is_text && !et.options.charset.str_eq("UTF8") {
-            val = Sv::Str(et.decode(&val.to_pstr(), "UTF8"));
+            val = Value::Str(et.decode(&val.to_str(), "UTF8"));
         }
         // split list value into separate strings
         let list = format.ends_with("_list").then(|| split_list(&val));
         if let Some(units) = &el.units {
             // convert string list to number list, and add units to value if specified
-            let text = list.map_or_else(|| val.to_pstr(), |l| l.join(&b' ').into());
-            val = Sv::from([&text[..], b"(", units, b")"].concat());
+            let text = list.map_or_else(|| val.to_str(), |l| l.join(&b' ').into());
+            val = Value::from([&text[..], b"(", units, b")"].concat());
         } else if let Some(l) = list {
-            val = Sv::list(l.into_iter().map(Sv::Str).collect());
+            val = Value::list(l.into_iter().map(Value::Str).collect());
         }
         let Some(key) = et.found_tag(info, val) else { return };
         let save_bin = et.options.save_bin.truthy();
@@ -605,9 +514,9 @@ impl GroupReader {
 /// A group to be written: the entries of `$dirInfo`.
 struct OutGroup {
     table: Table,
-    name: PStr,
+    name: Str,
     /// Name of the parent. The main group has none, and gets a longer end mark.
-    parent: Option<PStr>,
+    parent: Option<Str>,
     /// Existing data, unless the group is created
     raf: Option<Raf>,
     out: OutFile,
@@ -623,9 +532,9 @@ struct OutGroup {
 struct NewElement {
     info: TagRef,
     /// Format name for writing
-    writable: PStr,
+    writable: Str,
     format: u8,
-    value: Sv,
+    value: Value,
     compress: bool,
     /// Has the value of the old element been read?
     read_old: bool,
@@ -651,26 +560,24 @@ struct GroupWriter<'a> {
     /// Name in family 1 with all numbers (like "MIE1-Doc2")
     grp1: String,
     /// All names for this group
-    names: FxHashSet<PStr>,
+    names: FxHashSet<Str>,
     delete: bool,
     new_tags: TagsById,
     add_dirs: TagsById,
     edit_dirs: TagsById,
     /// Sorted names of new tags and directories that aren't written yet
-    todo: VecDeque<PStr>,
+    todo: VecDeque<Str>,
     /// Name of the last tag that was deleted
-    deleted: PStr,
+    deleted: Str,
     /// Was an element found?
     started: bool,
-    msg: Option<PStr>,
+    msg: Option<Str>,
     write_error: bool,
 }
 
 /// Rewrite or create a group. Returns false if there was nothing to write, and the message
 /// if there was an error.
-///
-/// @perl Image::ExifTool::MIE::WriteMIEGroup
-fn write_mie_group(et: &mut ExifTool, dir: OutGroup) -> Result<bool, PStr> {
+fn write_mie_group(et: &mut ExifTool, dir: OutGroup) -> Result<bool, Str> {
     let _level = Level::enter().ok_or("Nesting of groups too deep")?;
     let mut w = GroupWriter::new(et, dir);
     let complete = w.run();
@@ -698,14 +605,14 @@ impl<'a> GroupWriter<'a> {
         let n = if is_main { count_group(et, &grp) } else { group_count(et, "MIE-Main") };
         let mut grp1 = grp.replacen("MIE-", &format!("MIE{n}-"), 1);
         // build lookup for all valid group names for this MIE group
-        let mut names: FxHashSet<PStr> = FxHashSet::default();
+        let mut names: FxHashSet<Str> = FxHashSet::default();
         if !is_main {
             let m = count_group(et, &grp1);
             names.insert(format!("{grp}{m}").into()); // eg. 'MIE-Doc2'
             names.insert(grp1.as_str().into()); // eg. 'MIE1-Doc'
             grp1 += &m.to_string();
         }
-        let main = PStr::from(format!("MIE{n}"));
+        let main = Str::from(format!("MIE{n}"));
         names.insert(grp.as_str().into()); // eg. 'MIE-Doc'
         names.insert(grp1.as_str().into()); // eg. 'MIE1-Doc2'
         names.insert(main.clone()); // eg. 'MIE1'
@@ -717,7 +624,7 @@ impl<'a> GroupWriter<'a> {
         // prepare lookups and lists for writing
         let new_tags = et.get_new_tag_info_hash(&[dir.table]);
         let (add_dirs, edit_dirs) = et.get_add_dir_hash(dir.table, Some(&dir.name));
-        let mut todo: Vec<PStr> = new_tags.keys().chain(edit_dirs.keys()).map(TagId::to_pstr).collect();
+        let mut todo: Vec<Str> = new_tags.keys().chain(edit_dirs.keys()).map(TagId::to_str).collect();
         todo.sort();
         et.vprint(0, format!("{} {grp1}:\n", if dir.raf.is_some() { "Writing" } else { "Creating" }));
         GroupWriter {
@@ -731,7 +638,7 @@ impl<'a> GroupWriter<'a> {
             add_dirs,
             edit_dirs,
             todo: todo.into(),
-            deleted: PStr::EMPTY,
+            deleted: Str::EMPTY,
             started: false,
             msg: None,
             write_error: false,
@@ -740,7 +647,7 @@ impl<'a> GroupWriter<'a> {
 
     /// Loop through the elements of the group. Returns false if the end wasn't reached.
     fn run(&mut self) -> bool {
-        let mut tag = PStr::EMPTY;
+        let mut tag = Str::EMPTY;
         'element: loop {
             let last_tag = tag;
             let mut el = match self.next_element(&last_tag) {
@@ -793,7 +700,7 @@ impl<'a> GroupWriter<'a> {
 
     /// Read the header of the next element. When there are no more elements, this gives the
     /// same as at the end of a group.
-    fn next_element(&mut self, last_tag: &PStr) -> Result<Element, Option<PStr>> {
+    fn next_element(&mut self, last_tag: &Str) -> Result<Element, Option<Str>> {
         let Some(raf) = self.dir.raf.clone() else { return Ok(Element::default()) };
         let head = raf.read(4);
         if head.len() == 4 {
@@ -815,7 +722,7 @@ impl<'a> GroupWriter<'a> {
         }
         let free = if el.format == FREE { " free" } else { "" };
         let size = format!(" ({}{free} bytes)\n", el.val_len);
-        self.et.vprint(1, pcat!["    - ", self.grp1, ":", el.tag, size]);
+        self.et.vprint(1, strcat!["    - ", self.grp1, ":", el.tag, size]);
         if self.delete {
             self.et.w.changed += 1;
         }
@@ -828,14 +735,14 @@ impl<'a> GroupWriter<'a> {
     }
 
     /// Read the value of an existing element as it is in the file.
-    fn read_old(&self, el: &Element) -> Result<PStr, Exit> {
+    fn read_old(&self, el: &Element) -> Result<Str, Exit> {
         self.dir.raf.as_ref().and_then(|r| r.read_exact(el.val_len)).ok_or(Exit::Stop)
     }
 
     /// Decompress the value of an existing element.
-    fn inflate_old(&mut self, data: &[u8], el: &mut Element) -> Result<PStr, Exit> {
+    fn inflate_old(&mut self, data: &[u8], el: &mut Element) -> Result<Str, Exit> {
         let Some(data) = inflate(data, Wrap::Zlib) else {
-            self.msg = Some(pcat!["Error inflating ", el.tag]);
+            self.msg = Some(strcat!["Error inflating ", el.tag]);
             return Err(Exit::Stop);
         };
         el.val_len = data.len() as i64;
@@ -852,7 +759,7 @@ impl<'a> GroupWriter<'a> {
     }
 
     /// Write the element for a new tag or a directory.
-    fn new_tag(&mut self, new_tag: &PStr, el: &mut Element, last_tag: &PStr) -> Result<(), Exit> {
+    fn new_tag(&mut self, new_tag: &Str, el: &mut Element, last_tag: &Str) -> Result<(), Exit> {
         if new_tag.len() > 255 {
             self.et.warn("Tag name too long"); // (just to be safe)
             return Err(Exit::NextTag);
@@ -868,13 +775,13 @@ impl<'a> GroupWriter<'a> {
 
     /// Create a new sub-directory or rewrite an existing one. Existing MIE groups are
     /// rewritten later unless they are compressed.
-    fn edit_dir(&mut self, new_tag: &PStr, info: TagRef, el: &mut Element) -> Result<NewElement, Exit> {
+    fn edit_dir(&mut self, new_tag: &Str, info: TagRef, el: &mut Element) -> Result<NewElement, Exit> {
         let sub = info.sub_dir().unwrap_or_default();
-        let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else {
+        let Some(sub_table) = sub.table() else {
             self.et.warn(format!("No tag table for {new_tag} {}", info.name()));
             return Err(Exit::NextTag);
         };
-        let is_group = sub_table.write_proc().is_some_and(|c| c.is("Image::ExifTool::MIE::ProcessMIE"));
+        let is_group = sub_table.write().is_some_and(|f| std::ptr::fn_addr_eq(f, write_mie as WriteFn));
         let exists = *new_tag == el.tag;
         let mut compress = false;
         let mut old_val = None;
@@ -909,7 +816,7 @@ impl<'a> GroupWriter<'a> {
             }
             let group = OutGroup {
                 table: sub_table,
-                name: sub.dir_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| new_tag.clone()),
+                name: sub.dir_name().unwrap_or_else(|| new_tag.clone()),
                 parent: Some(self.dir.name.clone()),
                 raf: old_val.map(Raf::from_data),
                 out: if compress { mem.clone() } else { self.dir.out.clone() },
@@ -937,7 +844,7 @@ impl<'a> GroupWriter<'a> {
                 info,
                 writable: "undef".into(),
                 format,
-                value: Sv::str(value),
+                value: Value::str(value),
                 compress,
                 read_old: exists,
             });
@@ -964,7 +871,7 @@ impl<'a> GroupWriter<'a> {
         dir.parent = Some(self.dir.name.clone());
         // reset processed lookup to avoid errors in case of multiple EXIF blocks
         self.et.processed.clear();
-        let value = match self.et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref()) {
+        let value = match self.et.write_directory_with(&mut dir, sub_table, sub.write) {
             Some(v) if v.is_empty() => return Err(nothing()),
             Some(v) => v,
             // just copy over the old directory
@@ -972,19 +879,19 @@ impl<'a> GroupWriter<'a> {
         };
         // all other directories are 'undef' format
         let writable = "undef".into();
-        Ok(NewElement { info, writable, format: 0, value: Sv::str(value), compress, read_old: exists })
+        Ok(NewElement { info, writable, format: 0, value: Value::str(value), compress, read_old: exists })
     }
 
     /// Get the new value of a tag, and find out if it should be written now. If the tag
     /// exists, the old element is copied or skipped.
-    fn edit_value(&mut self, new_tag: &PStr, el: &mut Element, last_tag: &PStr) -> Result<NewElement, Exit> {
+    fn edit_value(&mut self, new_tag: &Str, el: &mut Element, last_tag: &Str) -> Result<NewElement, Exit> {
         let info = self.new_tags.get(&id_of(new_tag)).cloned().ok_or(Exit::NextTag)?;
         let nv = self.et.get_new_value_hash(&info, None).ok_or(Exit::KeepOld)?;
         // write information only to specified group
         if !self.names.contains(&nv.write_group()) {
             return Err(Exit::KeepOld);
         }
-        let mut vals: Vec<Sv> = Vec::new();
+        let mut vals: Vec<Value> = Vec::new();
         let exists = *new_tag == el.tag;
         // if tag existed, must decide if we want to overwrite the value
         if exists {
@@ -1019,7 +926,7 @@ impl<'a> GroupWriter<'a> {
         if writable == "string" {
             let (format, text) = encode_text(&vals);
             writable = format.into();
-            value = Sv::str(text);
+            value = Value::str(text);
         }
         let Some(format) = format_code(&writable) else {
             self.msg = Some(format!("Bad format '{writable}' for {}", info.name()).into());
@@ -1036,10 +943,10 @@ impl<'a> GroupWriter<'a> {
         info: &TagRef,
         mut overwrite: i64,
         el: &mut Element,
-    ) -> Result<Vec<Sv>, Exit> {
+    ) -> Result<Vec<Value>, Exit> {
         let verbose = self.et.verbose() > 1;
         let mut keep = Vec::new();
-        let mut val = Sv::Undef;
+        let mut val = Value::Undef;
         let mut original = None; // the old value as it is in the file
         if overwrite < 0 || verbose {
             // read the old value
@@ -1056,7 +963,7 @@ impl<'a> GroupWriter<'a> {
                 if info.is_list() {
                     // handle list values individually
                     let items = if format.ends_with("_list") {
-                        split_list(&val).into_iter().map(Sv::Str).collect()
+                        split_list(&val).into_iter().map(Value::Str).collect()
                     } else {
                         vec![val.clone()]
                     };
@@ -1080,7 +987,7 @@ impl<'a> GroupWriter<'a> {
         }
         if verbose {
             if let Some(units) = &el.units {
-                val = Sv::from([&val.to_pstr()[..], b"(", units, b")"].concat());
+                val = Value::from([&val.to_str()[..], b"(", units, b")"].concat());
             }
             self.et.verbose_value(format!("- {}:{}", self.grp1, info.name()), &val, "");
         }
@@ -1090,28 +997,28 @@ impl<'a> GroupWriter<'a> {
     }
 
     /// Write a new or edited element.
-    fn write_element(&mut self, tag: &PStr, new: &mut NewElement) {
+    fn write_element(&mut self, tag: &Str, new: &mut NewElement) {
         let mut tag = tag.clone();
         let mut value = new.value.clone();
         // remove units from value and add to tag name if supported by this tag
         if let Some(units) = allowed_units(&new.info) {
-            let text = value.to_pstr();
+            let text = value.to_str();
             let unit = match split_units(&text) {
                 Some((number, unit)) => {
-                    value = Sv::Str(number);
+                    value = Value::Str(number);
                     [b"(", &unit[..], b")"].concat()
                 }
                 None => {
                     // add default units
                     let unit = [b"(", &units.first().cloned().unwrap_or_default()[..], b")"].concat();
-                    new.value = Sv::from([&text[..], &unit].concat());
+                    new.value = Value::from([&text[..], &unit].concat());
                     unit
                 }
             };
             tag = [&tag[..], &unit].concat().into();
         }
         // convert value if necessary
-        let mut data = value.to_pstr();
+        let mut data = value.to_str();
         if !is_raw_format(&new.writable) {
             let Some(d) = write_value(&value, &new.writable.to_text(), new.info.count()) else {
                 self.et.warn(format!("Error writing {tag}"));
@@ -1208,15 +1115,15 @@ impl<'a> GroupWriter<'a> {
     }
 }
 
-fn id_of(tag: &PStr) -> TagId {
+fn id_of(tag: &Str) -> TagId {
     TagId::from(tag)
 }
 
 /// Join strings, and encode them in the shortest way: the name of the format and the data.
-fn encode_text(vals: &[Sv]) -> (String, PStr) {
+fn encode_text(vals: &[Value]) -> (String, Str) {
     // join multiple values into a single string
-    let items: Vec<PStr> = vals.iter().map(Sv::to_pstr).collect();
-    let mut text = PStr::from(items.join(&0));
+    let items: Vec<Str> = vals.iter().map(Value::to_str).collect();
+    let mut text = Str::from(items.join(&0));
     let mut format = String::from("string");
     // write string as UTF-8,16 or 32 if value contains valid UTF-8 codes
     let kind = is_utf8(&text, false);
@@ -1241,8 +1148,6 @@ fn encode_text(vals: &[Sv]) -> (String, PStr) {
 
 /// Read or write a MIE file, or a trailer if the directory has the `Trailer` flag. Returns
 /// 1 on success, 0 if this isn't a valid MIE file, or -1 on write error.
-///
-/// @perl Image::ExifTool::MIE::ProcessMIE
 pub fn process_mie(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let is_trailer = dir.flag("Trailer");
@@ -1276,7 +1181,7 @@ pub fn process_mie(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 }
 
 /// Same as [`process_mie`] when used as the function for writing.
-fn write_mie(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_mie(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     Some(process_mie(et, dir, table).to_string().into())
 }
 
@@ -1365,7 +1270,7 @@ fn process_documents(et: &mut ExifTool, raf: &Raf, out: Option<&OutFile>, is_tra
             // this is a valid MIE file (unless a trailer on another file)
             et.set_file_type();
             et.no_list = Some(true); // handle lists ourself
-            et.set("MIE_COUNT", Sv::hash(Hv::new()));
+            et.set("MIE_COUNT", Value::hash(Hv::new()));
         }
         num_docs += 1;
 
@@ -1377,7 +1282,7 @@ fn process_documents(et: &mut ExifTool, raf: &Raf, out: Option<&OutFile>, is_tra
             // (note that this may re-initialize directories when writing trailer
             //  to another type of image, but this is OK because we are done writing
             //  the other format by the time we start writing the trailer)
-            et.init_write_dirs_map(&mie_map(), Some("MIE"), None);
+            et.init_write_dirs_map(tables::mie::MIE_MAP, Some("MIE"), None);
             let group = OutGroup {
                 table: main,
                 name: "MIE".into(),
@@ -1415,14 +1320,6 @@ fn process_documents(et: &mut ExifTool, raf: &Raf, out: Option<&OutFile>, is_tra
     Ok(())
 }
 
-// @perl Image::ExifTool::MIE::HasZlib (not needed)
-
-crate::subs! { "Image::ExifTool::MIE" =>
-    Both ProcessMIE = (process_mie, write_mie);
-    Check CheckMIE = check_mie;
-    Lang GetLangInfo = |_, tag, lang| get_lang_info(tag, lang);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1457,7 +1354,7 @@ mod tests {
     fn encoded_text() {
         set_order(Order::Little);
         let encode = |v: &[&str]| {
-            let vals: Vec<Sv> = v.iter().map(|s| Sv::from(*s)).collect();
+            let vals: Vec<Value> = v.iter().map(|s| Value::from(*s)).collect();
             encode_text(&vals)
         };
         assert_eq!(encode(&["abc"]), ("string".into(), "abc".into()));

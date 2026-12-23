@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! FotoWare FotoStation trailers (`FotoStation.pm`).
 
-crate::subs! { "Image::ExifTool::FotoStation" =>
-    // (this is also the WRITE_PROC so that the tags can be written, but the trailer is only
-    // rewritten when trailers are processed)
-    Both ProcessFotoStation = (|et, dir, _| process_foto_station(et, dir), |_, _, _| None);
-}
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{get_tag_table, table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::engine::table::{table, Table};
+use crate::value::{Str, Value};
 
 /// Mark at the end of each record.
 const SIGNATURE: u32 = 0xa1b2_c3d4;
@@ -19,8 +14,8 @@ const SIGNATURE: u32 = 0xa1b2_c3d4;
 /// A record of the trailer. It is followed by a footer with ID, size and signature.
 struct Record {
     id: u16,
-    data: PStr,
-    footer: PStr,
+    data: Str,
+    footer: Str,
     /// Position in the file.
     pos: i64,
 }
@@ -28,9 +23,7 @@ struct Record {
 /// Read/write FotoStation information in a file. Returns 1 on success, 0 if this file
 /// didn't contain FotoStation information, -1 if there was a write error. Updates `data_pos`
 /// to the start of the information and `dir_len` to the length of the trailer.
-///
-/// @perl Image::ExifTool::FotoStation::ProcessFotoStation
-fn process_foto_station(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_foto_station(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let tbl = table("FotoStation::Main");
     let deleting = et.w.del_group.get(&b"FotoStation"[..]).is_some_and(|n| *n != 0);
@@ -86,6 +79,12 @@ fn process_foto_station(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     result
 }
 
+/// The table has this function so that its tags can be written. The trailer itself is rewritten when all trailers are
+/// processed.
+pub fn write_nothing(_: &mut ExifTool, _: &mut DirInfo, _: Table) -> Option<Str> {
+    None
+}
+
 /// Read the record that ends at the current position, and go to the start of it.
 fn read_record(raf: &crate::engine::raf::Raf) -> Option<Record> {
     // look for trailer signature
@@ -115,12 +114,12 @@ fn write_record(et: &mut ExifTool, tbl: Table, rec: Record) -> Record {
             parent: Some("FotoStation".into()),
             ..DirInfo::from_data(&rec.data)
         };
-        if let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) {
+        if let Some(sub_table) = sub.table() {
             new = et.write_directory(&mut dir, sub_table);
         }
     } else if let Some(nv) = et.get_new_value_hash(&tag, None) {
         if et.is_overwriting(&nv, None) > 0 {
-            let val = et.get_new_value(&nv).as_ref().map(Sv::data).unwrap_or_default();
+            let val = et.get_new_value(&nv).as_ref().map(Value::data).unwrap_or_default();
             if et.verbose() > 1 {
                 let out = &et.options.text_out;
                 let show = |sign: char, n: usize| {
@@ -161,18 +160,18 @@ mod tests {
         let raf = Raf::from_data(file);
         let mut et = ExifTool::new();
         let mut dir = DirInfo { offset: Some(3), ..DirInfo::from_raf(&raf) };
-        assert_eq!(process_foto_station(&mut et, &mut dir), 1);
+        assert_eq!(process_foto_station(&mut et, &mut dir, Table::none()), 1);
         assert_eq!((dir.data_pos, dir.dir_len), (Some(5), Some(trailer.len() as i64)));
         // nothing changes without new values
         let out = OutFile::mem();
         dir.out_file = Some(out.clone());
-        assert_eq!(process_foto_station(&mut et, &mut dir), 1);
+        assert_eq!(process_foto_station(&mut et, &mut dir, Table::none()), 1);
         assert_eq!(out.data(), trailer[..]);
         assert_eq!(et.w.changed, 0);
         // delete it
         et.w.del_group.insert("FotoStation".into(), 1);
         out.take();
-        assert_eq!(process_foto_station(&mut et, &mut dir), 1);
+        assert_eq!(process_foto_station(&mut et, &mut dir, Table::none()), 1);
         assert!(out.data().is_empty());
         assert_eq!(et.w.changed, 2);
     }

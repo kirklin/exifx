@@ -5,20 +5,18 @@
 //! the end of a file. It uses absolute offsets to specify data locations, so they are wrong
 //! if the length of the file changes. The offsets are fixed here when that happened.
 
-crate::subs! { "Image::ExifTool::AFCP" =>
-    Process ProcessAFCP = |et, dir, _| process_afcp(et, dir);
-}
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set16, set32, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table};
+use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::pstr::substr_from;
-use crate::perl::{PStr, Regex};
-use crate::rx;
+use crate::regex::Regex;
+use crate::value::Str;
+use crate::value::string::substr_from;
 use crate::write::fixup::{Fixup, FixupRef};
 
 /// Header of an AFCP trailer that was found.
@@ -26,7 +24,7 @@ struct Header {
     /// It starts with "AXS!" or "AXS*" for the two byte orders.
     name: &'static [u8],
     /// The first 12 bytes.
-    data: PStr,
+    data: Str,
     /// Pointers in the trailer are relative to this position. It is 0 if they are correct.
     fix: i64,
 }
@@ -37,9 +35,7 @@ struct Header {
 /// Returns 1 on success, 0 if this file didn't contain AFCP information, -1 on write error
 /// or if the offsets were incorrect on reading. Updates `data_pos` to point to the actual
 /// AFCP start, `dir_len`, and `fixup` when writing.
-///
-/// @perl Image::ExifTool::AFCP::ProcessAFCP
-fn process_afcp(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_afcp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let start_pos = raf.tell();
     // look for AXS trailer
@@ -131,7 +127,7 @@ fn find_header(raf: &Raf, name: &'static [u8], start: i64, scan_from: i64, scan:
             actual += c.end() as i64 - 4;
             break; // ok, now go back and re-read header
         }
-        let keep: PStr = substr_from(&next, -3).into(); // only need last 3 bytes for next test
+        let keep: Str = substr_from(&next, -3).into(); // only need last 3 bytes for next test
         actual += (buff.len() - keep.len()) as i64;
         buff = keep;
     }
@@ -140,10 +136,10 @@ fn find_header(raf: &Raf, name: &'static [u8], start: i64, scan_from: i64, scan:
 }
 
 /// Extract the information from the AFCP directory.
-fn read_entries(et: &mut ExifTool, raf: &Raf, header: &Header, entries: &PStr) {
+fn read_entries(et: &mut ExifTool, raf: &Raf, header: &Header, entries: &Str) {
     let tbl = table("AFCP::Main");
     for (index, entry) in entries.as_chunks::<12>().0.iter().enumerate() {
-        let (tag, size, offset) = (PStr::from(&entry[..4]), get32u(entry, 4), get32u(entry, 8));
+        let (tag, size, offset) = (Str::from(&entry[..4]), get32u(entry, 4), get32u(entry, 8));
         let Some(data) = read_entry(et, raf, size, offset + header.fix) else { break };
         let parms = Parms {
             index: Some(index as i64),
@@ -155,7 +151,7 @@ fn read_entries(et: &mut ExifTool, raf: &Raf, header: &Header, entries: &PStr) {
 }
 
 /// Read the data of an entry. There is a warning if this isn't possible.
-fn read_entry(et: &mut ExifTool, raf: &Raf, size: i64, pos: i64) -> Option<PStr> {
+fn read_entry(et: &mut ExifTool, raf: &Raf, size: i64, pos: i64) -> Option<Str> {
     let data = if size < 0x8000_0000 && raf.seek(pos, 0) { raf.read_exact(size) } else { None };
     if data.is_none() {
         et.warn("Bad AFCP directory");
@@ -168,7 +164,7 @@ fn write_entries(
     et: &mut ExifTool,
     raf: &Raf,
     header: &Header,
-    entries: &PStr,
+    entries: &Str,
     out: &OutFile,
     fixup: &FixupRef,
 ) -> i64 {
@@ -176,14 +172,14 @@ fn write_entries(
     let mut result = 1;
     let (mut dir_buff, mut val_buff) = (Vec::new(), Vec::new());
     for entry in entries.as_chunks::<12>().0 {
-        let (tag, size, offset) = (PStr::from(&entry[..4]), get32u(entry, 4), get32u(entry, 8));
+        let (tag, size, offset) = (Str::from(&entry[..4]), get32u(entry, 4), get32u(entry, 8));
         let Some(mut data) = read_entry(et, raf, size, offset + header.fix) else {
             result = -1;
             break;
         };
         // rewrite this information
         let sub_dir = et.get_tag_info(tbl, &tag).and_then(|t| t.sub_dir());
-        if let Some(sub_table) = sub_dir.and_then(|s| s.tag_table.as_ref().and_then(get_tag_table)) {
+        if let Some(sub_table) = sub_dir.and_then(|s| s.table()) {
             let mut sub = DirInfo {
                 data_pos: Some(offset + header.fix),
                 parent: Some("AFCP".into()),
@@ -254,7 +250,7 @@ mod tests {
         let raf = Raf::from_data(file);
         raf.seek(2, 0);
         let mut dir = DirInfo { raf: Some(raf), ..dir };
-        let result = process_afcp(&mut et, &mut dir);
+        let result = process_afcp(&mut et, &mut dir, Table::none());
         (result, dir, et)
     }
 
@@ -265,8 +261,8 @@ mod tests {
         let (result, dir, et) = read(file, DirInfo::default());
         assert_eq!(result, 1);
         assert_eq!((dir.data_pos, dir.dir_len), (Some(10), Some(79)));
-        assert_eq!(et.raw_value("Text").to_pstr(), "hello");
-        assert!(!et.raw_value("Warning").to_pstr().to_text().contains("AFCP"));
+        assert_eq!(et.raw_value("Text").to_str(), "hello");
+        assert!(!et.raw_value("Warning").to_str().to_text().contains("AFCP"));
     }
 
     #[test]
@@ -277,8 +273,8 @@ mod tests {
         let (result, dir, et) = read(file, DirInfo::default().with("ScanForTrailer", 1));
         assert_eq!(result, 1);
         assert_eq!((dir.data_pos, dir.dir_len), (Some(10), Some(79)));
-        assert_eq!(et.raw_value("Text").to_pstr(), "hello");
-        assert_eq!(et.raw_value("Warning").to_pstr(), "[minor] Adjusted AFCP offsets by 2");
+        assert_eq!(et.raw_value("Text").to_str(), "hello");
+        assert_eq!(et.raw_value("Warning").to_str(), "[minor] Adjusted AFCP offsets by 2");
     }
 
     #[test]

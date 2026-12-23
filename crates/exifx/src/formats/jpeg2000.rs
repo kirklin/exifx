@@ -8,33 +8,24 @@
 //! front of the image data or at the end of the file.
 
 use super::jxl;
+use super::xmp::process_xmp;
+use crate::{rx, tables};
+use crate::codec::brotli::{bro, unbro, MAX_LEN};
+use crate::engine::{ExifTool, FxIndexMap};
 use crate::engine::binary::{be32, get32u, get8u, read_value_rat, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::dirs::TagLookup;
 use crate::engine::jpeg::add_j2c_markers;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, get_tag_table, make_description, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::table::{add_tag_to_table, make_description, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::engine::tiff::{process_exif, write_tiff};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::{ExifTool, FxIndexMap};
-use crate::pdata;
-use crate::perl::brotli::{bro, unbro, MAX_LEN};
-use crate::perl::eval::Vars;
-use crate::perl::pstr::substr;
-use crate::perl::{tr, PStr, Sv};
-use crate::rx;
+use crate::tables::def::{Start, SubDir};
+use crate::value::{tr, LookUp, Str, Value};
+use crate::value::string::substr;
 use crate::write::writer::TagsById;
-
-crate::subs! { "Image::ExifTool::Jpeg2000" =>
-    Process ProcessJP2 = process_jp2;
-    Process ProcessJUMBF = process_jumbf;
-    Process ProcessJUMB = process_jumb;
-    Process ProcessJUMD = process_jumd;
-    Both ProcessJpeg2000Box = (process_boxes, write_boxes);
-    Both ProcessBrotli = (process_brotli, write_brotli);
-}
 
 /// What the functions of this module remember while a file is processed.
 #[derive(Default)]
@@ -43,10 +34,10 @@ struct State {
     /// with this name since conditions in the tag table use it.)
     level: Vec<i64>,
     /// `JUMBFLabel`: name for the tags in the current JUMBF box.
-    label: Option<PStr>,
+    label: Option<Str>,
     /// `AddJp2Tags`, `AddJp2Dirs`: tags and directories that must be created.
     add_tags: TagsById,
-    add_dirs: FxIndexMap<PStr, Option<PStr>>,
+    add_dirs: FxIndexMap<Str, Option<Str>>,
 }
 
 /// Top-level boxes containing image data (`%isImageData`).
@@ -62,9 +53,7 @@ pub(super) fn box_header(len: usize, id: &[u8]) -> Vec<u8> {
 // ---- JUMBF ---------------------------------------------------------------------------------
 
 /// Read JUMBF box to keep track of sub-document numbers.
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessJUMB
-fn process_jumb(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_jumb(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if let Some(n) = et.state::<State>().level.last_mut() {
         *n += 1; // increment current sub-document number
     } else {
@@ -79,7 +68,7 @@ fn process_jumb(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     level.push(0);
     et.doc_num = doc.into();
     process_boxes(et, dir, table);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     let state = et.state::<State>();
     state.label = None;
     state.level.pop();
@@ -91,10 +80,8 @@ fn process_jumb(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     1
 }
 
-/// Read JUMBF description box (ref https://github.com/thorfdbg/codestream-parser).
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessJUMD
-fn process_jumd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+/// Read JUMBF description box (ref <https://github.com/thorfdbg/codestream-parser>).
+pub fn process_jumd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
@@ -158,9 +145,9 @@ fn process_jumd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Make a tag name from the label of a JUMBF box, which ends with a null byte.
-fn tag_name(label: &PStr) -> PStr {
+fn tag_name(label: &Str) -> Str {
     // capitalize characters after illegal characters
-    let name = rx!(r"[^-_a-zA-Z0-9]([a-z])").replace_all(label, |m| m.pstr(1).to_ascii_uppercase().into());
+    let name = rx!(r"[^-_a-zA-Z0-9]([a-z])").replace_all(label, |m| m.str(1).to_ascii_uppercase().into());
     let name = tr::keep(name.as_ref().unwrap_or(label), b"-_a-zA-Z0-9"); // remove other illegal characters
     let name = rx!("__").replace(&name, |_| "_".into()).unwrap_or(name); // collapse double underlines
     let name = name.ucfirst(); // capitalize first letter
@@ -172,9 +159,7 @@ fn tag_name(label: &PStr) -> PStr {
 }
 
 /// Read meta information from a C2PA/JUMBF file.
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessJUMBF
-fn process_jumbf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_jumbf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // check to be sure this is a valid JPG2000 file
     let Some(header) = raf.read_exact(20).filter(|_| raf.seek(0, 0)) else { return 0 };
@@ -194,9 +179,7 @@ enum Coding {
 }
 
 /// Warn about error in Brotli compression/decompression.
-///
-/// @perl Image::ExifTool::Jpeg2000::BrotliWarn
-fn brotli_warn(et: &mut ExifTool, id: &PStr, what: Coding) {
+fn brotli_warn(et: &mut ExifTool, id: &Str, what: Coding) {
     let (verb, module) = match what {
         Coding::Encoding => ("encoding", "Compress"),
         Coding::Decoding => ("decoding", "Uncompress"),
@@ -208,13 +191,13 @@ fn brotli_warn(et: &mut ExifTool, id: &PStr, what: Coding) {
 /// Contents of a 'brob' box.
 struct Brotli {
     /// Type of the uncompressed box: "Exif", "xml " or "jumb"
-    id: PStr,
-    data: PStr,
+    id: Str,
+    data: Str,
 }
 
 impl Brotli {
     /// Uncompress a 'brob' box. Returns `None` with a warning if this isn't possible.
-    fn read(et: &mut ExifTool, data: &PStr) -> Option<Brotli> {
+    fn read(et: &mut ExifTool, data: &Str) -> Option<Brotli> {
         let id = data.substr(0, 4);
         let known = match &id.to_ascii_lowercase()[..] {
             b"exif" => "Exif",
@@ -228,7 +211,7 @@ impl Brotli {
         if id != known {
             et.warn(format!("Incorrect case for Brotli '{id}' data (should be '{known}')"));
         }
-        let id: PStr = known.into();
+        let id: Str = known.into();
         match unbro(&data.slice(4..), MAX_LEN) {
             Some(data) => Some(Brotli { id, data: data.into() }),
             None => {
@@ -257,7 +240,7 @@ impl Brotli {
     }
 
     /// Write the metadata. Returns the new contents of the box before compression.
-    fn write(&self, et: &mut ExifTool, mut dir: DirInfo, table: Table) -> Option<PStr> {
+    fn write(&self, et: &mut ExifTool, mut dir: DirInfo, table: Table) -> Option<Str> {
         match &self.id[..] {
             b"xml " => {
                 if et.options.compress.truthy() {
@@ -266,9 +249,8 @@ impl Brotli {
                 et.write_directory(&mut dir, table)
             }
             b"Exif" => {
-                let code = find_code("Image::ExifTool::WriteTIFF");
                 // add back header word
-                et.write_directory_with(&mut dir, table, Some(&code)).map(|d| match d.is_empty() {
+                et.write_directory_with(&mut dir, table, Some(write_tiff)).map(|d| match d.is_empty() {
                     true => d,
                     false => [&[0; 4], &d[..]].concat().into(),
                 })
@@ -279,10 +261,8 @@ impl Brotli {
 }
 
 /// Read Brotli-encoded metadata.
-/// (ref https://libjxl.readthedocs.io/en/latest/api_decoder.html)
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessBrotli
-fn process_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+/// (ref <https://libjxl.readthedocs.io/en/latest/api_decoder.html>)
+pub fn process_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if data.len() <= 4 {
         return 0;
@@ -293,18 +273,18 @@ fn process_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         et.verbose_dump(&brotli.data, DumpOpts { prefix: format!("{}  ", et.indent), ..DumpOpts::default() });
     }
     let Some(mut dir) = brotli.dir_info(et) else { return 1 };
-    let name = match &brotli.id[..] {
-        b"xml " => "Image::ExifTool::XMP::ProcessXMP",
-        b"Exif" => "Image::ExifTool::ProcessTIFF",
-        _ => "Image::ExifTool::Jpeg2000::ProcessJUMB", // (untested)
+    let process = match &brotli.id[..] {
+        b"xml " => process_xmp,
+        b"Exif" => process_exif,
+        _ => process_jumb, // (untested)
     };
-    et.call_process(&find_code(name), &mut dir, table);
+    process(et, &mut dir, table);
     1
 }
 
 /// Write Brotli-encoded metadata. Returns the new contents of the box, which aren't compressed
 /// if the Compress option is 0, or `None` if nothing changed.
-fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let data = dir.data();
     if data.len() <= 4 {
         return None;
@@ -334,8 +314,6 @@ fn write_brotli(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PS
 /// Create new JPEG 2000 boxes when writing.
 /// (Currently only supports adding top-level Writable JPEG2000 tags and certain UUID boxes.)
 /// Returns false if there was a write error.
-///
-/// @perl Image::ExifTool::Jpeg2000::CreateNewBoxes
 fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
     if jxl::has_jbrd(et) {
         return true; // completely different logic if jbrd box exists (grrr)
@@ -344,7 +322,7 @@ fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
     let tags = std::mem::take(&mut state.add_tags);
     let dirs = std::mem::take(&mut state.add_dirs);
     // add JPEG2000 tags
-    let mut tags: Vec<(PStr, TagRef)> = tags.into_iter().map(|(id, tag)| (id.to_pstr(), tag)).collect();
+    let mut tags: Vec<(Str, TagRef)> = tags.into_iter().map(|(id, tag)| (id.to_str(), tag)).collect();
     tags.sort_by(|a, b| a.0.cmp(&b.0));
     for (_, tag) in tags {
         let Some(nv) = et.get_new_value_hash(&tag, None) else { continue };
@@ -353,8 +331,8 @@ fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
             continue;
         }
         for val in et.get_new_value_list(&nv) {
-            let val = val.to_pstr();
-            if !out.write(box_header(val.len(), &tag.id().to_pstr())) || !out.write(&val) {
+            let val = val.to_str();
+            if !out.write(box_header(val.len(), &tag.id().to_str())) || !out.write(&val) {
                 return false;
             }
             et.w.changed += 1;
@@ -362,7 +340,7 @@ fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
         }
     }
     // add UUID boxes (and/or JXL Exif/XML boxes)
-    let mut names: Vec<PStr> = dirs.into_keys().collect();
+    let mut names: Vec<Str> = dirs.into_keys().collect();
     names.sort();
     names.iter().all(|name| match &name[..] {
         // handle JPEG XL XMP and EXIF
@@ -372,7 +350,7 @@ fn create_new_boxes(et: &mut ExifTool, out: &OutFile) -> bool {
 }
 
 /// Create the box with the XMP or EXIF of a JPEG XL image.
-fn create_metadata_box(et: &mut ExifTool, out: &OutFile, id: &PStr) -> bool {
+fn create_metadata_box(et: &mut ExifTool, out: &OutFile, id: &Str) -> bool {
     let is_exif = id == "Exif";
     let name = if is_exif { "EXIF" } else { "XMP" };
     let list = table("Jpeg2000::Main").info_list(id.clone());
@@ -385,7 +363,7 @@ fn create_metadata_box(et: &mut ExifTool, out: &OutFile, id: &PStr) -> bool {
         dir.set("Compact", 1);
     }
     let sub_table = table(if is_exif { "Exif::Main" } else { "XMP::Main" });
-    let new = et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref());
+    let new = et.write_directory_with(&mut dir, sub_table, sub.write);
     let Some(new) = new.filter(|d| !d.is_empty()) else { return true };
     // not sure why, but EXIF box is padded with leading 0's in my sample
     let pad: &[u8] = if is_exif { &[0; 4] } else { b"" };
@@ -405,25 +383,25 @@ fn create_metadata_box(et: &mut ExifTool, out: &OutFile, id: &PStr) -> bool {
 
 /// UUIDs for writable UUID directories by tag name (`%uuid`). An empty one or "0" flags a
 /// warning.
-fn known_uuid(name: &[u8]) -> Option<PStr> {
-    pdata!("Jpeg2000.pm/uuid").lookup(name).map(|n| n.to_pstr())
+fn known_uuid(name: &[u8]) -> Option<Str> {
+    tables::jpeg2000::UUID.look_up(name).map(Str::from)
 }
 
 /// Create a UUID box.
-fn create_uuid_box(et: &mut ExifTool, out: &OutFile, name: &PStr) -> bool {
-    let Some(uuid) = known_uuid(name).filter(PStr::truthy) else { return true };
+fn create_uuid_box(et: &mut ExifTool, out: &OutFile, name: &Str) -> bool {
+    let Some(uuid) = known_uuid(name).filter(Str::truthy) else { return true };
     for tag in table("Jpeg2000::Main").info_list("uuid").iter().filter(|t| t.name() == *name) {
         let Some(sub) = tag.sub_dir() else { continue };
-        let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { continue };
+        let Some(sub_table) = sub.table() else { continue };
         // remove "UUID-" from start of directory name to allow appropriate
         // directories to be written as a block
-        let dir_name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or(name.clone());
+        let dir_name = sub.dir_name().unwrap_or(name.clone());
         let mut dir = DirInfo {
             dir_name: Some(without_prefix(&dir_name)),
             parent: Some("JP2".into()),
             ..DirInfo::default()
         };
-        let new = et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref());
+        let new = et.write_directory_with(&mut dir, sub_table, sub.write);
         if let Some(new) = new.filter(|d| !d.is_empty()) {
             return out.write(box_header(new.len() + 16, b"uuid")) && out.write(uuid) && out.write(new);
         }
@@ -432,16 +410,14 @@ fn create_uuid_box(et: &mut ExifTool, out: &OutFile, name: &PStr) -> bool {
 }
 
 /// `s/^UUID-//`
-fn without_prefix(name: &PStr) -> PStr {
-    name.strip_prefix(b"UUID-").map_or_else(|| name.clone(), PStr::from)
+fn without_prefix(name: &Str) -> Str {
+    name.strip_prefix(b"UUID-").map_or_else(|| name.clone(), Str::from)
 }
 
 /// Create Color Specification Box. Returns true on success.
-///
-/// @perl Image::ExifTool::Jpeg2000::CreateColorSpec
 fn create_color_spec(et: &mut ExifTool, out: &OutFile) -> bool {
-    let mut get = |tag: &str| et.get_new_values(tag).into_iter().next().filter(Sv::is_defined);
-    let method = get("Jpeg2000:ColorSpecMethod").filter(Sv::truthy).map(|m| m.to_text());
+    let mut get = |tag: &str| et.get_new_values(tag).into_iter().next().filter(Value::is_defined);
+    let method = get("Jpeg2000:ColorSpecMethod").filter(Value::truthy).map(|m| m.to_text());
     let precedence = get("Jpeg2000:ColorSpecPrecedence").map_or(0, |v| v.to_int());
     let approximation = get("Jpeg2000:ColorSpecApproximation").map_or(0, |v| v.to_int());
     let icc = get("ICC_Profile");
@@ -458,13 +434,13 @@ fn create_color_spec(et: &mut ExifTool, out: &OutFile) -> bool {
         }
     };
     let (method, data) = match &method[..] {
-        "1" => (1, space.map(|s| PStr::from(&(s.to_int() as u32).to_be_bytes())).ok_or("Must specify ColorSpace")),
+        "1" => (1, space.map(|s| Str::from(&(s.to_int() as u32).to_be_bytes())).ok_or("Must specify ColorSpace")),
         "2" => (2, icc.map(|p| p.data()).ok_or("Must specify ICC_Profile")),
         "3" => (3, icc.map(|p| p.data()).ok_or("Must specify ICC_Profile")),
         "4" => (4, data.map(|d| d.data()).ok_or("Must specify ColorSpecData")),
         _ => (0, Err("Unknown ColorSpecMethod")),
     };
-    let data: PStr = match data {
+    let data: Str = match data {
         Ok(d) => d,
         Err(msg) => {
             et.warn(msg);
@@ -504,7 +480,7 @@ enum Color {
 
 /// Box that is being processed.
 struct Current {
-    id: PStr,
+    id: Str,
     /// Length of the header: 8, or 16 with an extended length
     header: i64,
     /// Position of the contents in the data
@@ -519,7 +495,7 @@ struct Boxes {
     raf: Option<Raf>,
     out: Option<OutFile>,
     /// All boxes, or a part of the current box if reading from a file
-    data: PStr,
+    data: Str,
     /// `DataPos`, `DataLen` and `Base` of this data
     data_pos: i64,
     data_len: Option<i64>,
@@ -532,9 +508,7 @@ struct Boxes {
 }
 
 /// Read JPEG 2000 boxes, or write them to a file. Returns 1 on success, or -1 on write error.
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessJpeg2000Box
-fn process_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if dir.data_pt.is_some() {
         if et.flag("IsWriting") {
             // hack necessary to write Jpeg2000 directory in other file types (eg. C2PA in TIFF)
@@ -551,18 +525,18 @@ fn process_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 /// Write JPEG 2000 boxes that are in memory. Returns the new data, or `None` if there was an
 /// error.
-fn write_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     dir.data_pt.as_ref()?;
     let out = OutFile::mem();
     let mut boxes = Boxes::new(et, dir, table);
     boxes.out = Some(out.clone());
     // determine if we will be writing colr box
-    let has = |et: &mut ExifTool, tag: &str| et.get_new_values(tag).first().is_some_and(Sv::is_defined);
+    let has = |et: &mut ExifTool, tag: &str| et.get_new_values(tag).first().is_some_and(Value::is_defined);
     if dir.name() == "JP2Header"
         && (["ColorSpecMethod", "ColorSpecPrecedence", "ColorSpace", "ColorSpecApproximation", "ColorSpecData"]
             .iter()
             .any(|tag| has(et, tag))
-            || et.get_new_values("ICC_Profile").first().is_some_and(Sv::truthy))
+            || et.get_new_values("ICC_Profile").first().is_some_and(Value::truthy))
     {
         boxes.color = Color::Create;
     }
@@ -575,7 +549,7 @@ fn write_boxes(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PSt
 fn save_block(et: &mut ExifTool, dir: &DirInfo) {
     if let Some(data) = dir.data_pt.as_ref().filter(|_| dir.name() == "JUMBF") {
         if et.req_tag_lookup.contains(&b"jumbf"[..]) && !dir.flag("NoBlockSave") {
-            et.found_tag("JUMBF", Sv::bin(data.substr(dir.start(), dir.dir_len.unwrap_or(0))));
+            et.found_tag("JUMBF", Value::bin(data.substr(dir.start(), dir.dir_len.unwrap_or(0))));
         }
     }
 }
@@ -724,7 +698,7 @@ impl Boxes {
     }
 
     /// Process a box that extends to the end of the file.
-    fn last_box(&self, et: &mut ExifTool, id: &PStr) -> Result<(), Problem> {
+    fn last_box(&self, et: &mut ExifTool, id: &Str) -> Result<(), Problem> {
         let Some(raf) = &self.raf else { return Ok(()) };
         if self.out.is_some() {
             self.create_new_boxes(et)?;
@@ -779,7 +753,7 @@ impl Boxes {
         }
         if matches!(lookup, TagLookup::NeedValue) {
             // the value was required for a Condition
-            let val = Sv::Str(self.data.substr(cur.value, cur.len.min(128)));
+            let val = Value::Str(self.data.substr(cur.value, cur.len.min(128)));
             lookup = et.find_tag_info(self.table, &id, Some(&val), None, None);
         }
         let mut tag = lookup.found();
@@ -862,13 +836,13 @@ impl Boxes {
     }
 
     /// Copy of a tag definition with a name made from the label of the JUMBF box.
-    fn named_by_label(&self, tag: &TagRef, label: &PStr, id: &PStr) -> TagRef {
+    fn named_by_label(&self, tag: &TagRef, label: &Str, id: &Str) -> TagRef {
         let new = TagInfo::clone(tag);
-        let name: PStr = [&label[..], &tag.str("JUMBF_Suffix").unwrap_or_default()].concat().into();
+        let name: Str = [&label[..], &tag.str("JUMBF_Suffix").unwrap_or_default()].concat().into();
         let text = make_description(&name, None);
         new.set("Description", rx!("C2 PA").replace(&text, |_| "C2PA".into()).unwrap_or(text));
         new.set_name(name);
-        let new = add_tag_to_table(self.table, PStr::from([b"_JUMBF_", &label[..]].concat()), new, false);
+        let new = add_tag_to_table(self.table, Str::from([b"_JUMBF_", &label[..]].concat()), new, false);
         new.delete("Protected"); // (must do this so -j -b returns JUMBF binary data)
         new.set_id(id.clone());
         new
@@ -877,17 +851,17 @@ impl Boxes {
     /// Process a box that contains a directory.
     fn sub_directory(&mut self, et: &mut ExifTool, tag: &TagRef, sub: &SubDir, cur: Current) -> Result<(), Problem> {
         let (mut start, mut len) = (cur.value, cur.len);
-        if let Some(expr) = &sub.start {
-            let mut vars = Vars::et();
-            vars.set("valuePtr", cur.value);
-            vars.set_ref("dataPt", Sv::Str(self.data.clone()));
-            start = et.run_int(expr, &mut vars);
+        if let Some(new) = sub.start {
+            start = new.position(cur.value, 0, 0);
+            if matches!(new, Start::AfterName) && self.data.len() as i64 - cur.value > 4 {
+                start += be32(&self.data, 0);
+            }
             len -= start - cur.value;
             if len < 0 {
                 (start, len) = (cur.value, 0);
             }
         }
-        let name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or(tag.name());
+        let name = sub.dir_name().unwrap_or(tag.name());
         let mut dir = DirInfo {
             parent: Some("JP2".into()),
             data_pt: Some(self.data.clone()),
@@ -902,7 +876,7 @@ impl Boxes {
             ..DirInfo::default()
         };
         // I have seen 'brob' ID's with funny cases, so standardize these
-        let real_id: PStr = match &self.data.substr(0, 4).to_ascii_lowercase()[..] {
+        let real_id: Str = match &self.data.substr(0, 4).to_ascii_lowercase()[..] {
             b"xml " if cur.id == "brob" => "xml ".into(),
             b"exif" if cur.id == "brob" => "Exif".into(),
             _ => cur.id.clone(),
@@ -915,19 +889,19 @@ impl Boxes {
             }
             return Ok(()); // process later
         }
-        let sub_table = sub.tag_table.as_ref().and_then(get_tag_table).unwrap_or(self.table);
+        let sub_table = sub.table().unwrap_or(self.table);
         let uuid = known_uuid(&tag.name());
         if self.out.is_some() {
             return self.write_sub_directory(et, dir, SubBox { tag, sub, sub_table, uuid, real_id, start, len, cur });
         }
         // extract as a block if specified
         if tag.flag("BlockExtract") {
-            dir.set("BlockInfo", Sv::Tag(tag.clone()));
+            dir.block_info = Some(tag.clone());
         }
         if uuid.is_some_and(|u| u == "0") {
             et.warn(format!("Reading non-standard {} box", tag.name()));
         }
-        if et.process_directory_with(&mut dir, sub_table, sub.process_proc.as_ref()) == 0 {
+        if et.process_directory_with(&mut dir, sub_table, sub.process) == 0 {
             if sub_table == self.table {
                 return Err(Problem::Other("JPEG 2000 format error"));
             }
@@ -945,7 +919,7 @@ impl Boxes {
         let is_jxl = et.flag("IsJXL");
         let is_metadata = b.real_id == "Exif" || b.real_id == "xml " && is_jxl;
         // only edit writable UUID, Exif and jp2h boxes
-        if b.uuid.as_ref().is_some_and(PStr::truthy)
+        if b.uuid.as_ref().is_some_and(Str::truthy)
             || is_metadata
             || id == "jp2h" && et.w.edits_dir("jp2h")
         {
@@ -955,7 +929,7 @@ impl Boxes {
                 dir.set("Compact", 1);
             }
             let changed = et.w.changed;
-            new = et.write_directory_with(&mut dir, b.sub_table, b.sub.write_proc.as_ref());
+            new = et.write_directory_with(&mut dir, b.sub_table, b.sub.write);
             if et.w.changed == changed {
                 new = None;
             }
@@ -972,7 +946,7 @@ impl Boxes {
                             et.vprint(0, format!("  Writing Brotli-compressed {id}\n"));
                             new = Some([&id[..], &d].concat().into());
                             id = "brob".into();
-                            prefix = PStr::EMPTY;
+                            prefix = Str::EMPTY;
                             et.w.changed += 1;
                         }
                         None => brotli_warn(et, &id, Coding::Encoding),
@@ -982,7 +956,7 @@ impl Boxes {
                     //  so change to the uncompressed 'xml ' or 'Exif' box type)
                     et.vprint(0, format!("  Writing uncompressed {}\n", b.real_id));
                     id = b.real_id.clone();
-                    prefix = PStr::EMPTY;
+                    prefix = Str::EMPTY;
                     et.w.changed += 1;
                 }
             }
@@ -1003,7 +977,7 @@ impl Boxes {
                 b"xml " => add_dirs.shift_remove(&b"XMP"[..]),
                 b"Exif" => add_dirs.shift_remove(&b"EXIF"[..]),
                 _ => {
-                    crate::perl::num::warn_undef("delete");
+                    crate::value::num::warn_undef("delete");
                     None
                 }
             };
@@ -1033,7 +1007,7 @@ impl Boxes {
             return self.copy_box(cur);
         }
         // only save tag values if Format was specified
-        let Some(format) = tag.format().filter(PStr::truthy) else { return Ok(()) };
+        let Some(format) = tag.format().filter(Str::truthy) else { return Ok(()) };
         let (val, rational) = read_value_rat(&self.data, cur.value, format, None, Some(cur.len));
         if val.is_defined() {
             let key = et.found_tag(tag, val);
@@ -1052,9 +1026,9 @@ struct SubBox<'a> {
     sub: &'a SubDir,
     sub_table: Table,
     /// Entry of `%uuid` for this tag
-    uuid: Option<PStr>,
+    uuid: Option<Str>,
     /// Type of the box after decompression
-    real_id: PStr,
+    real_id: Str,
     /// Position and length of the directory in the data
     start: i64,
     len: i64,
@@ -1065,9 +1039,7 @@ struct SubBox<'a> {
 
 /// Read/write meta information from a JPEG 2000 image. Returns 1 on success, 0 if this wasn't a
 /// valid JPEG 2000 file, or -1 on write error.
-///
-/// @perl Image::ExifTool::Jpeg2000::ProcessJP2
-pub(super) fn process_jp2(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_jp2(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // check to be sure this is a valid JPG2000 file
     let Some(header) = raf.read_exact(12) else { return 0 };
@@ -1095,9 +1067,9 @@ pub(super) fn process_jp2(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -
             et.init_write_dirs("JPEG", None, None); // will assemble JPEG file for writing
             et.w.add_dirs.shift_remove(&b"ICC_Profile"[..]); // can't add ICC_Profile
         } else if is_jxl {
-            init_write_dirs(et, pdata!("Jpeg2000.pm/jxlMap"));
+            et.init_write_dirs_map(tables::jpeg2000::JXL_MAP, None, None);
         } else {
-            init_write_dirs(et, pdata!("Jpeg2000.pm/jp2Map"));
+            et.init_write_dirs_map(tables::jpeg2000::JP2_MAP, None, None);
             tags = et.get_new_tag_info_hash(&[table("Jpeg2000::Main")]);
         }
         // save list of directories to create
@@ -1126,12 +1098,6 @@ pub(super) fn process_jp2(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -
         ..DirInfo::from_raf(&raf)
     };
     et.process_directory(&mut boxes, table("Jpeg2000::Main"))
-}
-
-fn init_write_dirs(et: &mut ExifTool, map: crate::data::Node) {
-    if let Some(map) = map.to_sv().as_hash() {
-        et.init_write_dirs_map(&map, None, None);
-    }
 }
 
 #[cfg(test)]

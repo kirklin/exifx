@@ -2,12 +2,12 @@
 //! Port of `JPEGDigest.pm`: identify the software or camera that wrote a JPEG image, and
 //! its quality setting, from the quantization tables.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::get8u;
 use crate::engine::table::table;
-use crate::engine::tag::Conv;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::PStr;
+use crate::tables::def::Conv;
+use crate::value::{LookUp, Str};
 use md5::{Digest, Md5};
 
 /// Limits for the sum of some values from the first two tables, and for the sum of all
@@ -77,9 +77,7 @@ const GRAY: Limits = Limits {
 
 /// Estimate the JPEG quality from the DQT segments (this is the method of ImageMagick).
 /// Returns `None` if it is unknown.
-///
-/// @perl Image::ExifTool::JPEGDigest::EstimateQuality
-pub fn estimate_quality(dqt: &[Option<PStr>]) -> Option<i64> {
+pub fn estimate_quality(dqt: &[Option<Str>]) -> Option<i64> {
     // unpack DQT segments and sum quantization tables
     let tables: Vec<&[u8]> = dqt
         .iter()
@@ -103,9 +101,7 @@ pub fn estimate_quality(dqt: &[Option<PStr>]) -> Option<i64> {
 
 /// Calculate JPEGDigest and/or JPEGQualityEstimate from the DQT segments and the
 /// sampling factors of the components.
-///
-/// @perl Image::ExifTool::JPEGDigest::Calculate
-pub fn calculate(et: &mut ExifTool, dqt: &[Option<PStr>], sub_sampling: Option<&str>) {
+pub fn calculate(et: &mut ExifTool, dqt: &[Option<Str>], sub_sampling: Option<&str>) {
     // estimate JPEG quality if requested
     let all = et.options.request_all.to_int() > 2;
     if all || et.is_requested("jpegqualityestimate") {
@@ -117,19 +113,16 @@ pub fn calculate(et: &mut ExifTool, dqt: &[Option<PStr>], sub_sampling: Option<&
     let tables: Vec<&[u8]> = dqt.iter().flatten().map(|d| &d[..]).filter(|d| !d.is_empty()).collect();
     let mut digest: String = Md5::digest(tables.join(&0)).iter().map(|b| format!("{b:02x}")).collect();
     // add sub-sampling string unless we get a match without it
-    let known = pdata!("JPEGDigest.pm/PrintConv");
-    if !known.contains(&digest) {
+    let known = tables::jpeg_digest::PRINT_CONV;
+    if !known.has(digest.as_str()) {
         digest = format!("{digest}:{sub_sampling}");
     }
     // add print conversion for JPEGDigest dynamically so it doesn't
     // bulk up the documentation and slow down loading unnecessarily
     if let Some(info) = table("Extra").info("JPEGDigest").filter(|t| t.print_conv().is_none()) {
-        info.set_print_conv(Conv::from_sv(&known.to_sv()));
+        info.set_print_conv(Some(Conv::Text(known)));
     }
     et.found_tag("JPEGDigest", digest);
-}
-
-crate::subs! { "Image::ExifTool::JPEGDigest" =>
 }
 
 #[cfg(test)]
@@ -137,7 +130,7 @@ mod tests {
     use super::*;
 
     /// Table with the same value everywhere.
-    fn dqt(tables: &[u8]) -> Option<PStr> {
+    fn dqt(tables: &[u8]) -> Option<Str> {
         Some(tables.iter().enumerate().flat_map(|(i, v)| [vec![i as u8], vec![*v; 64]].concat()).collect::<Vec<_>>().into())
     }
 
@@ -145,7 +138,7 @@ mod tests {
     #[test]
     fn quality() {
         assert_eq!(estimate_quality(&[None, None]), None);
-        assert_eq!(estimate_quality(&[Some(PStr::from(b"\0\x01\x02"))]), None);
+        assert_eq!(estimate_quality(&[Some(Str::from(b"\0\x01\x02"))]), None);
         assert_eq!(estimate_quality(&[dqt(&[1]), dqt(&[1])]), Some(100));
         assert_eq!(estimate_quality(&[dqt(&[1, 1])]), Some(100));
         assert_eq!(estimate_quality(&[dqt(&[10])]), Some(92));

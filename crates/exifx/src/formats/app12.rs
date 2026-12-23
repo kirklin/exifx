@@ -2,22 +2,19 @@
 //! Port of `APP12.pm`: the "Picture Info" segment of old cameras, and the "Ducky"
 //! segment written by Photoshop.
 
+use crate::{groups, rx};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, set16, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::groups;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::value::{Str, Value};
 use rustc_hash::FxHashSet;
 
 /// Process APP12 Ducky segment. It has 5 bytes "Ducky", then multiple data blocks (all
 /// integers are big endian): 2 bytes block type (0=end, 1=Quality, 2=Comment,
 /// 3=Copyright), 2 bytes block length, and the data.
-///
-/// @perl Image::ExifTool::APP12::ProcessDucky
-fn process_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
@@ -40,9 +37,7 @@ fn process_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process APP12 Picture Info segment. Returns 0 if this wasn't a recognized APP12.
-///
-/// @perl Image::ExifTool::APP12::ProcessAPP12
-fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data().substr(dir.start(), dir.len());
     let verbose = et.options.verbose.truthy();
     let mut success = 0;
@@ -54,13 +49,13 @@ fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // (APP12 uses CR/LF, but Olympus TextualInfo is similar and uses spaces)
     let tokens = rx!(r"(\[.*?\]|[\w#-]+=[\x20-\x7e]+?(?=\s*([\n\r\0]|[\w#-]+=|\[|$)))");
     for c in tokens.captures_iter(&data) {
-        let token = c.pstr(1);
+        let token = c.str(1);
         // was this a section name?
         if let Some(c) = rx!(r"^\[(.*)\]").captures(&token) {
             if verbose {
-                et.verbose_dir(c.pstr(1), None, None);
+                et.verbose_dir(c.str(1), None, None);
             }
-            let section = rx!(r"\[(\S+) ?Info\]"; "i").captures(&token).map(|c| c.pstr(1)).unwrap_or_default();
+            let section = rx!(r"\[(\S+) ?Info\]"; "i").captures(&token).map(|c| c.str(1)).unwrap_or_default();
             in_camera = rx!("camera"; "i").is_match(&section);
             success = 1;
             continue;
@@ -70,14 +65,14 @@ fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
         success = 1;
         let Some(c) = rx!(r"(\S+)=(.+)").captures(&token) else { continue };
-        let (tag, val) = (TagId::new(c.pstr(1)), c.pstr(2));
+        let (tag, val) = (TagId::new(c.str(1)), c.str(2));
         let mut info = et.get_tag_info(table, &tag);
         if verbose {
             et.verbose_info(Some(&tag), info.as_ref(), &Parms::value(&val));
         }
         let info = info.take().unwrap_or_else(|| {
             // add new tag to table
-            let mut name = tag.to_pstr().into_vec();
+            let mut name = tag.to_str().into_vec();
             if let Some(c) = name.first_mut() {
                 c.make_ascii_uppercase();
             }
@@ -95,9 +90,7 @@ fn process_app12(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Write APP12 Ducky segment. Returns the new data, or `None` if there is an error.
-///
-/// @perl Image::ExifTool::APP12::WriteDucky
-fn write_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let new_tags = et.get_new_tag_info_hash(&[table]);
     let number = |id: &TagId| if let TagId::Int(n) = id { Some(*n) } else { None };
     let mut add_tags: Vec<i64> = new_tags.keys().filter_map(number).collect();
@@ -143,7 +136,7 @@ fn write_ducky(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PSt
 }
 
 /// Value to write for a tag which may have a new value.
-fn new_ducky_value(et: &mut ExifTool, info: &TagRef, old: Option<Sv>) -> Option<Sv> {
+fn new_ducky_value(et: &mut ExifTool, info: &TagRef, old: Option<Value>) -> Option<Value> {
     let Some(nv) = et.get_new_value_hash(info, None) else { return old };
     let name = info.name();
     if let Some(val) = &old {
@@ -160,10 +153,4 @@ fn new_ducky_value(et: &mut ExifTool, info: &TagRef, old: Option<Sv>) -> Option<
         et.verbose_value(format!("+ Ducky:{name}"), val, "");
     }
     val
-}
-
-crate::subs! { "Image::ExifTool::APP12" =>
-    Process ProcessDucky = process_ducky;
-    Process ProcessAPP12 = process_app12;
-    Write WriteDucky = write_ducky;
 }

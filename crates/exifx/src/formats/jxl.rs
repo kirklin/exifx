@@ -12,25 +12,19 @@
 //! all boxes in front of the image are known.
 
 use super::jpeg2000::{box_header, process_jp2};
+use crate::codec::brotli::{bro, unbro, MAX_LEN};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::jpeg::{jpeg_marker, COM, EOI, EXIF_HEADER, EXTENDED_XMP_HEADER, SOS, XMP_HEADER};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
+use crate::engine::tiff::write_tiff;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::brotli::{bro, unbro, MAX_LEN};
-use crate::perl::{self, num, PStr, Sv};
+use crate::value::{num, Str, Value};
 use std::fmt;
 use std::ops::Range;
-
-crate::subs! { "Image::ExifTool::JXL" =>
-    Process ProcessJXL = process_jxl;
-    Process ProcessJXLCodestream = process_codestream;
-    Process Process_jbrd = process_jbrd;
-}
 
 // ---- bit streams -----------------------------------------------------------------------------
 
@@ -51,8 +45,6 @@ impl<'a> BitReader<'a> {
     }
 
     /// Get up to 32 bits from the current position.
-    ///
-    /// @perl Image::ExifTool::JXL::GetBits
     fn get(&mut self, num: u32) -> i64 {
         if num == 0 {
             return 0;
@@ -74,15 +66,11 @@ impl<'a> BitReader<'a> {
     }
 
     /// Skip bits.
-    ///
-    /// @perl Image::ExifTool::JXL::SkipBits
     fn skip(&mut self, num: usize) {
         self.pos += num;
     }
 
     /// Read bits with a 4-choice bit selector.
-    ///
-    /// @perl Image::ExifTool::JXL::GetSel4
     fn get_select(&mut self, select: &Select) -> i64 {
         let (num, add) = select[self.get(2) as usize & 3];
         self.get(num) + add
@@ -104,8 +92,6 @@ struct BitWriter {
 
 impl BitWriter {
     /// Add bits at the end. Values that need more bits are an error.
-    ///
-    /// @perl Image::ExifTool::JXL::SetBits
     fn put(&mut self, num: u32, val: i64) {
         if !(0..1 << num).contains(&val) {
             self.error = true;
@@ -123,8 +109,6 @@ impl BitWriter {
     }
 
     /// Add bits with a 4-choice bit selector.
-    ///
-    /// @perl Image::ExifTool::JXL::SetSel4
     fn put_select(&mut self, select: &Select, val: i64) {
         match select.iter().position(|&(num, add)| (add..add + (1 << num)).contains(&val)) {
             Some(i) => {
@@ -137,8 +121,6 @@ impl BitWriter {
     }
 
     /// Copy bits from another stream.
-    ///
-    /// @perl Image::ExifTool::JXL::CopyBits
     fn copy(&mut self, src: &[u8], range: Range<usize>) {
         let mut reader = BitReader::new(src, range.start);
         while reader.pos < range.end {
@@ -168,8 +150,6 @@ enum Content {
 
 /// Brotli compress data. The result isn't compressed if there is an error in case of the 'jbrd'
 /// box, or `None` in other cases.
-///
-/// @perl Image::ExifTool::JXL::BrotliCompress
 fn brotli_compress(et: &mut ExifTool, data: &[u8], what: Content) -> Option<Vec<u8>> {
     // handle simple case of compressing zero-length data
     if data.is_empty() {
@@ -200,12 +180,10 @@ fn brotli_store(data: &[u8]) -> Vec<u8> {
 }
 
 /// Uncompress Brotli data. `None` if it is damaged.
-///
-/// @perl Image::ExifTool::JXL::BrotliUncompress
-fn brotli_uncompress(et: &mut ExifTool, data: &PStr, what: Content) -> Option<PStr> {
+fn brotli_uncompress(et: &mut ExifTool, data: &Str, what: Content) -> Option<Str> {
     // handle trivial case of compressed zero-length data
     if matches!(data[..], [b] if b & 0x30 == 0x30) {
-        return Some(PStr::EMPTY);
+        return Some(Str::EMPTY);
     }
     let limit = match what {
         Content::Jbrd(len) if len != 0 => len,
@@ -228,7 +206,7 @@ fn brotli_uncompress(et: &mut ExifTool, data: &PStr, what: Content) -> Option<PS
 }
 
 /// Contents of a Brotli stream which has nothing but one uncompressed block.
-fn brotli_stored(data: &PStr) -> Option<PStr> {
+fn brotli_stored(data: &Str) -> Option<Str> {
     let mut bits = BitReader::new(data, 4); // (4 to skip WBITS)
     if bits.flag() {
         return None; // is_last?
@@ -243,22 +221,22 @@ fn brotli_stored(data: &PStr) -> Option<PStr> {
 
 // ---- JPEG reconstruction data ----------------------------------------------------------------
 
-/// Information from the 'jbrd' box and the metadata boxes (`$$et{jbrdInfo}`), collected
+/// Information from the 'jbrd' box and the metadata boxes (`jbrdInfo`), collected
 /// until it is processed by [`finish_jbrd`].
 #[derive(Default)]
-struct Jbrd {
+pub struct Jbrd {
     /// `GreyFlag`
     is_grey: bool,
     /// `DataPt`: original jbrd box data.
-    data: PStr,
+    data: Str,
     /// `Markers`: list of JPEG markers.
     markers: Vec<u8>,
     /// `BitPos`: bit positions of the unchanged parts in the bitstream, which are before and
     /// after the length of the trailer.
     unchanged: [Range<usize>; 2],
     /// `Intermarkers`, `Trailer`: data from uncompressed jbrd payload.
-    intermarkers: PStr,
-    trailer: PStr,
+    intermarkers: Str,
+    trailer: Str,
     /// `Segment`: list of APP/COM segments.
     segments: Vec<Segment>,
     /// `BoxMeta`: contents of the 'Exif' and 'xml ' boxes.
@@ -274,15 +252,15 @@ struct Segment {
     len: usize,
     /// The complete segment, if its contents are in the payload. `None` if they aren't, or if the
     /// payload has a wrong size
-    data: Option<PStr>,
+    data: Option<Str>,
 }
 
 impl Segment {
     /// The complete segment, for this operation of the original.
-    fn data(&self, op: &str) -> PStr {
+    fn data(&self, op: &str) -> Str {
         self.data.clone().unwrap_or_else(|| {
             num::warn_undef(op);
-            PStr::EMPTY
+            Str::EMPTY
         })
     }
 }
@@ -300,9 +278,9 @@ enum SegmentKind {
 #[derive(Default)]
 struct MetaBox {
     /// Type of the box: "Exif", "xml ", or "brob" if it is compressed
-    id: PStr,
+    id: Str,
     /// Contents. `None` if they aren't needed any more, or can't be read
-    data: Option<PStr>,
+    data: Option<Str>,
 }
 
 /// The two types of metadata boxes.
@@ -367,14 +345,14 @@ pub(super) fn has_jbrd(et: &mut ExifTool) -> bool {
     et.state::<State>().jbrd.is_some()
 }
 
-/// `delete $$et{jbrdInfo}`
+/// `delete jbrdInfo`
 pub(super) fn forget_jbrd(et: &mut ExifTool) {
     et.state::<State>().jbrd = None;
 }
 
 /// Keep the contents of an 'Exif' or 'xml ' box for [`finish_jbrd`]. `box_id` is "brob" if they
 /// are compressed.
-pub(super) fn defer_box(et: &mut ExifTool, id: &PStr, box_id: &PStr, data: &PStr) {
+pub(super) fn defer_box(et: &mut ExifTool, id: &Str, box_id: &Str, data: &Str) {
     if let Some(jbrd) = &mut et.state::<State>().jbrd {
         let kind = if id == "Exif" { Meta::Exif } else { Meta::Xmp };
         *jbrd.meta(kind) = Some(MetaBox { id: box_id.clone(), data: Some(data.clone()) });
@@ -383,8 +361,6 @@ pub(super) fn defer_box(et: &mut ExifTool, id: &PStr, box_id: &PStr, data: &PStr
 
 /// Write 'Exif' and 'xml ' metadata boxes, or compressed 'brob' if specified. Returns false if
 /// there was a write error.
-///
-/// @perl Image::ExifTool::JXL::WriteMetaBoxes
 fn write_meta_boxes(et: &mut ExifTool, out: &OutFile, jbrd: &mut Jbrd) -> bool {
     for kind in Meta::ALL {
         let Some(meta) = jbrd.meta(kind).take() else { continue };
@@ -394,7 +370,7 @@ fn write_meta_boxes(et: &mut ExifTool, out: &OutFile, jbrd: &mut Jbrd) -> bool {
         }
         let compress = match &et.options.compress {
             // default is to keep it compressed if it was in a brob box
-            Sv::Undef => meta.id == "brob",
+            Value::Undef => meta.id == "brob",
             c => c.truthy(),
         };
         let compressed = if compress { brotli_compress(et, &data, Content::Meta) } else { None };
@@ -436,7 +412,7 @@ impl Layout {
     /// Iterate through the segments of the edited JPEG, and generate a new payload. The main
     /// EXIF and XMP are stored for the metadata boxes. Returns the position of the trailer, or
     /// `None` if the file isn't valid.
-    fn add_segments(&mut self, jpeg: &PStr, jbrd: &mut Jbrd) -> Option<usize> {
+    fn add_segments(&mut self, jpeg: &Str, jbrd: &mut Jbrd) -> Option<usize> {
         let mut pos = 2; // (skip JPEG SOI)
         while pos + 1 < jpeg.len() {
             let marker = match jpeg[pos..] {
@@ -488,9 +464,7 @@ impl Layout {
 }
 
 /// Write new jbrd box and associated metadata boxes. Returns true on success.
-///
-/// @perl Image::ExifTool::JXL::Write_jbrd
-fn write_jbrd(et: &mut ExifTool, out: &OutFile, jpeg: &PStr, jbrd: &mut Jbrd) -> bool {
+pub fn write_jbrd(et: &mut ExifTool, out: &OutFile, jpeg: &Str, jbrd: &mut Jbrd) -> bool {
     let mut new = Layout::default();
     new.markers.put(1, i64::from(jbrd.is_grey));
     let Some(pos) = new.add_segments(jpeg, jbrd) else { return false };
@@ -534,15 +508,13 @@ fn write_jbrd(et: &mut ExifTool, out: &OutFile, jpeg: &PStr, jbrd: &mut Jbrd) ->
 }
 
 /// Finish processing jbrd-related metadata by rebuilding the JPEG then processing it.
-///
-/// @perl Image::ExifTool::JXL::Finish_jbrd
 pub(super) fn finish_jbrd(et: &mut ExifTool, dir: &mut DirInfo) {
     let Some(mut jbrd) = et.state::<State>().jbrd.take() else { return };
     let writing = et.flag("IsWriting");
     let deleting = writing && is_deleting_jbrd(et);
     let changed = et.w.changed;
     // list of boxes to write if nothing changes
-    let mut boxes = vec![(PStr::from("jbrd"), jbrd.data.clone())];
+    let mut boxes = vec![(Str::from("jbrd"), jbrd.data.clone())];
     let mut jpeg = b"\xff\xd8".to_vec();
     for kind in Meta::ALL {
         if !add_metadata(et, &mut jbrd, kind, deleting, &mut jpeg, &mut boxes) {
@@ -554,7 +526,7 @@ pub(super) fn finish_jbrd(et: &mut ExifTool, dir: &mut DirInfo) {
         return;
     }
     add_other_segments(et, &mut jbrd, &mut jpeg);
-    let jpeg = PStr::from(jpeg);
+    let jpeg = Str::from(jpeg);
     if let Some(out) = &dir.out_file {
         write_jpeg(et, out, jpeg, &mut jbrd, boxes, changed);
     } else if jpeg.len() > 21 {
@@ -590,7 +562,7 @@ fn add_metadata(
     kind: Meta,
     deleting: bool,
     jpeg: &mut Vec<u8>,
-    boxes: &mut Vec<(PStr, PStr)>,
+    boxes: &mut Vec<(Str, Str)>,
 ) -> bool {
     let Some(meta) = jbrd.meta(kind).take() else { return true };
     let mut all = None;
@@ -638,7 +610,7 @@ fn add_metadata(
 /// Result of [`main_metadata`].
 enum Added {
     /// Success. If the 'jbrd' box is deleted, this is the metadata.
-    Ok(Option<PStr>),
+    Ok(Option<Str>),
     /// Leave out this metadata
     Skip,
     /// Leave out all other metadata, too
@@ -646,7 +618,7 @@ enum Added {
 }
 
 /// Add the contents of an 'Exif' or 'xml ' box to the JPEG file.
-fn main_metadata(et: &mut ExifTool, kind: Meta, id: &PStr, mut data: PStr, deleting: bool, jpeg: &mut Vec<u8>) -> Added {
+fn main_metadata(et: &mut ExifTool, kind: Meta, id: &Str, mut data: Str, deleting: bool, jpeg: &mut Vec<u8>) -> Added {
     if id == "brob" {
         data = match brotli_uncompress(et, &data.slice(4..), Content::Meta) {
             Some(d) => d,
@@ -707,8 +679,7 @@ fn write_without_jbrd(et: &mut ExifTool, out: &OutFile, jbrd: &mut Jbrd) {
             DirInfo { dir_name: Some(kind.tag_name().into()), data_pt: Some(data.clone()), ..DirInfo::default() };
         let new = match kind {
             Meta::Exif => {
-                let code = find_code("Image::ExifTool::WriteTIFF");
-                et.write_directory_with(&mut dir, table("Exif::Main"), Some(&code))
+                et.write_directory_with(&mut dir, table("Exif::Main"), Some(write_tiff))
             }
             Meta::Xmp => et.write_directory(&mut dir, table("XMP::Main")),
         };
@@ -769,9 +740,9 @@ fn as_jpeg<R>(et: &mut ExifTool, f: impl FnOnce(&mut ExifTool) -> R) -> R {
 fn write_jpeg(
     et: &mut ExifTool,
     out: &OutFile,
-    jpeg: PStr,
+    jpeg: Str,
     jbrd: &mut Jbrd,
-    boxes: Vec<(PStr, PStr)>,
+    boxes: Vec<(Str, Str)>,
     changed: i64,
 ) {
     let new_jpeg = OutFile::mem();
@@ -779,8 +750,8 @@ fn write_jpeg(
     let compact = et.options.compact.clone();
     if et.options.compress.truthy() || jbrd.xmp.as_ref().is_some_and(|m| m.id == "brob") {
         let mut flags = compact.as_hash().map(|h| h.clone()).unwrap_or_default();
-        flags.insert("NoPadding".into(), Sv::Int(1));
-        et.options.compact = Sv::hash(flags);
+        flags.insert("NoPadding".into(), Value::Int(1));
+        et.options.compact = Value::hash(flags);
     }
     let path = std::mem::replace(&mut et.path, vec!["JPEG".into()]);
     let mut ok = as_jpeg(et, |et| {
@@ -825,15 +796,18 @@ struct Counts {
 }
 
 /// Read JPEG reconstruction data ('jbrd' box).
-///
-/// @perl Image::ExifTool::JXL::Process_jbrd
-fn process_jbrd(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_jbrd(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(mut jbrd) = et.state::<State>().jbrd.take() else { return 0 };
     let ok = read_jbrd(et, dir, &mut jbrd);
     if ok != Payload::Damaged {
         et.state::<State>().jbrd = Some(jbrd);
     }
     i64::from(ok == Payload::Ok)
+}
+
+/// The table has this function so that its tags can be written. The box itself is written when the image is finished.
+pub fn rewrite_jbrd(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
+    Some(process_jbrd(et, dir, table).to_string().into())
 }
 
 /// Result of [`read_jbrd`].
@@ -891,7 +865,7 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
     }
     if pos > data.len() {
         // (the original goes on with an undefined value)
-        perl::warn("substr outside of string\n");
+        crate::warnings::warn("substr outside of string\n");
         num::warn_undef("numeric eq (==)");
         num::warn_undef("subroutine entry"); // unbro
         // (four attempts to read bits of uncompressed data)
@@ -914,7 +888,7 @@ fn read_jbrd(et: &mut ExifTool, dir: &DirInfo, jbrd: &mut Jbrd) -> Payload {
 }
 
 /// Dump a part of the payload.
-fn dump_payload(et: &ExifTool, what: &str, data: &PStr, start: usize, pos: usize) {
+fn dump_payload(et: &ExifTool, what: &str, data: &Str, start: usize, pos: usize) {
     et.vprint(1, format!("{}{what} data: pos=0x{pos:x} len={}\n", et.indent, data.len() - start));
     let opts = DumpOpts { start: start as i64, addr: Some(pos as i64), ..DumpOpts::default() };
     et.verbose_dump(data, opts);
@@ -1003,7 +977,7 @@ impl Jbrd {
 
     /// Extract necessary information from Brotli stream for later processing
     /// (wait until after we have the main EXIF/XMP).
-    fn split_payload(&mut self, et: &ExifTool, payload: &PStr, counts: &Counts, verbose: i64) {
+    fn split_payload(&mut self, et: &ExifTool, payload: &Str, counts: &Counts, verbose: i64) {
         for seg in &mut self.segments {
             let name = match seg.kind {
                 SegmentKind::App(0) => "APP",
@@ -1086,15 +1060,13 @@ fn skip_tables(bits: &mut BitReader<'_>, num_scans: usize, has_restarts: bool) -
 // ---- image -----------------------------------------------------------------------------------
 
 /// Extract parameters from JPEG XL codestream.
-fn process_codestream(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_codestream(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     read_codestream(et, &dir.data(), table);
     1
 }
 
 /// Extract parameters from JPEG XL codestream. Returns false if this isn't one.
-///
-/// @perl Image::ExifTool::JXL::ProcessJXLCodestream
-fn read_codestream(et: &mut ExifTool, data: &PStr, table: Table) -> bool {
+fn read_codestream(et: &mut ExifTool, data: &Str, table: Table) -> bool {
     let data = data.strip_prefix(&[0; 4]).unwrap_or(data); // remove jxlp header word
     if !data.starts_with(b"\xff\x0a") {
         return false; // validate codestream
@@ -1147,9 +1119,7 @@ fn size_header(data: &[u8]) -> (i64, i64, i64) {
 
 /// Read/write meta information in a JPEG XL image. Returns 1 on success, 0 if this wasn't a valid
 /// JPEG XL file, -1 on write error.
-///
-/// @perl Image::ExifTool::JXL::ProcessJXL
-fn process_jxl(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> i64 {
+pub fn process_jxl(et: &mut ExifTool, dir: &mut DirInfo, main: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(header) = raf.read_exact(12) else { return 0 };
     let mut wrap = false;
@@ -1321,7 +1291,7 @@ mod tests {
         assert_eq!(brotli_store(b"abc"), b"\x0b\x01\x80abc\x03");
         for n in [1, 70_000, 2_000_000] {
             let data = vec![b'x'; n];
-            let stored = PStr::from(brotli_store(&data));
+            let stored = Str::from(brotli_store(&data));
             assert_eq!(brotli_stored(&stored), Some(data.into()));
             assert_eq!(brotli_stored(&stored.slice(..stored.len() - 1)), None);
         }

@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! PhotoMechanic trailers (`PhotoMechanic.pm`).
 
-crate::subs! { "Image::ExifTool::PhotoMechanic" =>
-    Process ProcessPhotoMechanic = |et, dir, _| process_photo_mechanic(et, dir);
-}
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::rx;
 
 /// Read/write PhotoMechanic information in a file. Returns 1 on success, 0 if this file
 /// didn't contain PhotoMechanic information, -1 if there was a write error. Updates
 /// `data_pos` to the start of the information and `dir_len` to the length of the trailer.
-///
-/// @perl Image::ExifTool::PhotoMechanic::ProcessPhotoMechanic
-fn process_photo_mechanic(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_photo_mechanic(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read and validate trailer footer (last 12 bytes)
     if !raf.seek(-12 - dir.offset.unwrap_or(0), 2) {
