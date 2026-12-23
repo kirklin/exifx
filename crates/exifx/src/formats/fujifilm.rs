@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `FujiFilm.pm`.
 
-use crate::engine::binary::{be16, be32, byte_order, get16u, get32u, get64u, put32, read_value, set_byte_order, set_order};
+use crate::{rx, strcat, tables};
+use crate::engine::ExifTool;
+use crate::engine::binary::{
+    be16, be32, byte_order, get16u, get32u, get64u, put32, read_value, set_byte_order, set_order,
+};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{pstr, PStr, Sv};
-use crate::{pcat, pdata, rx};
+use crate::value::{string, LookUp, Str, Value};
 
 // ---- maker notes -----------------------------------------------------------------
 
 /// Decode FujiFilm face recognition information.
-///
-/// @perl Image::ExifTool::FujiFilm::ProcessFaceRec
-fn process_face_rec(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_face_rec(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let data_pos = dir.pos() + dir.base();
     let start = dir.start();
@@ -50,7 +50,7 @@ fn process_face_rec(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             .unwrap_or(date);
         et.handle_tag_with(tags, &format!("Face{i}Birthday")[..], date, p);
         let p = Parms { data_pos: Some(data_pos), ..Parms::at(&data, offset + 46, 1) };
-        et.handle_tag_with(tags, &format!("Face{i}Category")[..], Sv::Undef, p);
+        et.handle_tag_with(tags, &format!("Face{i}Category")[..], Value::Undef, p);
         pos += 8;
     }
     1
@@ -59,9 +59,7 @@ fn process_face_rec(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 // ---- RAF files ---------------------------------------------------------------------
 
 /// Get information from a FujiFilm RAF directory.
-///
-/// @perl Image::ExifTool::FujiFilm::ProcessFujiDir
-fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     if !raf.seek(dir.start(), 0) {
         return 0;
@@ -95,10 +93,10 @@ fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                 val
             }
             // interpret unknown 4-byte values as int32u (there is no value at the end of the file)
-            None if len == 4 && data.len() < 4 => Sv::Undef,
+            None if len == 4 && data.len() < 4 => Value::Undef,
             None if len == 4 => get32u(&data, 0).into(),
             // treat other unknown values as binary data
-            None => Sv::bin(data.clone()),
+            None => Value::bin(data.clone()),
         };
         let p = Parms { index: Some(index), data_pos: Some(pos), tag_info: tag, ..Parms::first(&data, Some(len)) };
         et.handle_tag_with(tags, id, val, p);
@@ -108,9 +106,7 @@ fn process_fuji_dir(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 }
 
 /// Get information from a FujiFilm M-RAW header.
-///
-/// @perl Image::ExifTool::FujiFilm::ProcessMRAW
-fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     if et.doc_num.truthy() {
         return 1;
     }
@@ -124,7 +120,7 @@ fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         et.warn("Bad M-RAW header");
         return 0;
     }
-    et.verbose_dir(pcat!["M-RAW ", data.substr(16, 4)], None, Some(data_len));
+    et.verbose_dir(strcat!["M-RAW ", data.substr(16, 4)], None, Some(data_len));
     set_byte_order("MM");
     let size = get16u(&data, 40); // (these are just a guess - PH)
     let entries = get16u(&data, 42);
@@ -150,7 +146,7 @@ fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                 break;
             }
             let p = Parms { data_pos: dir.data_pos, ..Parms::at(&data, pos, size) };
-            et.handle_tag_with(tags, id, Sv::Undef, p);
+            et.handle_tag_with(tags, id, Value::Undef, p);
             pos += size;
         }
         if raf_start != 0 && et.options.extract_embedded.truthy() {
@@ -171,7 +167,7 @@ fn process_mraw(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             raf.seek(tell, 0);
         }
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
@@ -181,8 +177,6 @@ fn location(data: &[u8], pos: i64) -> (i64, i64) {
 }
 
 /// Get information from a FujiFilm RAW file (RAF).
-///
-/// @perl Image::ExifTool::FujiFilm::ProcessRAF
 pub fn process_raf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let base = dir.base();
@@ -222,7 +216,7 @@ pub fn process_raf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         let ok = et.process_jpeg(&mut d, None);
         et.base -= jpeg_pos + base;
         if ok != 0 {
-            et.found_tag("PreviewImage", Sv::bin(jpeg));
+            et.found_tag("PreviewImage", Value::bin(jpeg));
         }
     }
     if !process_raf_directories(et, &raf, base, jpeg_pos, mraw_len) {
@@ -235,13 +229,13 @@ pub fn process_raf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 /// problem.
 fn process_raf_directories(et: &mut ExifTool, raf: &Raf, base: i64, jpeg_pos: i64, mraw_len: i64) -> bool {
     let mut ok = true;
-    let numbered = |name: &str, n: i64| PStr::from(if n > 1 { format!("{name}{n}") } else { name.into() });
+    let numbered = |name: &str, n: i64| Str::from(if n > 1 { format!("{name}{n}") } else { name.into() });
     let (mut raf_num, mut ifd_num) = (1, 1);
     for offset in [0x48, 0x5c, 0x64, 0x78, 0x80] {
         if jpeg_pos != 0 && offset >= jpeg_pos {
             break;
         }
-        let entry = if raf.seek(offset + base, 0) { raf.read(8) } else { PStr::EMPTY };
+        let entry = if raf.seek(offset + base, 0) { raf.read(8) } else { Str::EMPTY };
         if entry.is_empty() {
             return false;
         }
@@ -267,7 +261,7 @@ fn process_raf_directories(et: &mut ExifTool, raf: &Raf, base: i64, jpeg_pos: i6
             }
             0x48 => {
                 if let Some(v) = et.value.get_mut(&b"FileType"[..]) {
-                    *v = [&v.to_pstr()[..], b" (M-RAW)"].concat().into();
+                    *v = [&v.to_str()[..], b" (M-RAW)"].concat().into();
                 }
                 match raf.seek(start, 0).then(|| raf.read_exact(mraw_len)).flatten() {
                     Some(data) => {
@@ -306,11 +300,11 @@ fn process_raf_directories(et: &mut ExifTool, raf: &Raf, base: i64, jpeg_pos: i6
 struct RafHeader {
     header: Vec<u8>,
     jpeg_pos: i64,
-    jpeg: PStr,
+    jpeg: Str,
 }
 
 /// Read what must be changed in a RAF file.
-fn read_raf_header(raf: &Raf, header: PStr) -> Result<RafHeader, String> {
+fn read_raf_header(raf: &Raf, header: Str) -> Result<RafHeader, String> {
     let version = header.substr(0x3c, 4);
     // get position and size of M-RAW header
     let (mraw_pos, mraw_len) = location(&header, 72);
@@ -332,7 +326,7 @@ fn read_raf_header(raf: &Raf, header: PStr) -> Result<RafHeader, String> {
         header.extend_from_slice(&read(mraw_pos, mraw_len).ok_or("Error reading M-RAW header")?);
         // verify that the 1st raw image offset is zero, and that the 1st raw image
         // length is the same as the 2nd raw image offset
-        let word = |pos| pstr::substr(&header, pos, 8);
+        let word = |pos| string::substr(&header, pos, 8);
         if word(0xc0) != [0; 8] || word(0xc8) != word(0x110) {
             return Err("Unexpected layout of M-RAW header".into());
         }
@@ -371,13 +365,11 @@ fn move_raf_pointers(header: &mut [u8], jpeg_pos: i64, diff: i64) -> Result<(), 
 
 /// Write information to a FujiFilm RAW file (RAF). Returns 0 if this isn't a valid RAF file,
 /// or -1 if there was a write error.
-///
-/// @perl Image::ExifTool::FujiFilm::WriteRAF
 pub fn write_raf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     let Some(header) = raf.read_exact(0x94).filter(|h| h.starts_with(b"FUJIFILM")) else { return 0 };
     let version = header.substr(0x3c, 4);
-    if !version.iter().all(u8::is_ascii_digit) && !pdata!("FujiFilm.pm/testedRAF").contains(&version) {
+    if !version.iter().all(u8::is_ascii_digit) && !tables::fujifilm::TESTED_RAF.has(&version) {
         return 0;
     }
     match rewrite_raf(et, &raf, &out, header) {
@@ -390,7 +382,7 @@ pub fn write_raf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Returns false if there was a write error.
-fn rewrite_raf(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: PStr) -> Result<bool, String> {
+fn rewrite_raf(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: Str) -> Result<bool, String> {
     let RafHeader { mut header, jpeg_pos, jpeg } = read_raf_header(raf, header)?;
     let jpeg_end = jpeg_pos + jpeg.len() as i64;
     // use same write directories as JPEG
@@ -436,7 +428,7 @@ fn rewrite_raf(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: PStr) -> Res
     let diff = (new_jpeg.len() + pad) as i64 - (next - jpeg_pos);
     move_raf_pointers(&mut header, jpeg_pos, diff)?;
     // write the new header, and the updated JPEG plus padding
-    let mut ok = out.write(pstr::substr(&header, 0, jpeg_pos)) && out.write(&new_jpeg) && out.write(vec![0; pad]);
+    let mut ok = out.write(string::substr(&header, 0, jpeg_pos)) && out.write(&new_jpeg) && out.write(vec![0; pad]);
     // copy over the rest of the RAF image
     if !raf.seek(next, 0) {
         return Err("Error reading RAF image".into());
@@ -450,21 +442,13 @@ fn rewrite_raf(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: PStr) -> Res
     }
 }
 
-/// `$$et{FILE_TYPE} = $$et{PATH}[0] = $type`
+/// `FILE_TYPE = PATH[0] = $type`
 fn set_file_type(et: &mut ExifTool, file_type: &str) {
     et.file_type = file_type.into();
     match et.path.first_mut() {
         Some(p) => *p = file_type.into(),
         None => et.path.push(file_type.into()),
     }
-}
-
-crate::subs! { "Image::ExifTool::FujiFilm" =>
-    Process ProcessFaceRec = process_face_rec;
-    Process ProcessFujiDir = process_fuji_dir;
-    Process ProcessMRAW = process_mraw;
-    Process ProcessRAF = |et, dir, _| process_raf(et, dir);
-    Process WriteRAF = |et, dir, _| write_raf(et, dir);
 }
 
 #[cfg(test)]
