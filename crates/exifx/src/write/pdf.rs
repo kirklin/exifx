@@ -9,6 +9,8 @@
 //! Dictionary structure: `Main --+--> Info`, `+--> Root --> Metadata`
 
 use super::writer::copy_block;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::Order;
 use crate::engine::convert::is_int;
 use crate::engine::dirinfo::DirInfo;
@@ -17,27 +19,11 @@ use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::formats::pdf::xref::{Xref, XrefEntry};
 use crate::formats::pdf::{take_captured, DictRef, Encryption, KeyExt, Obj, Pdf};
-use crate::perl::num;
-use crate::perl::sv::Hv;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::formats::pdf::xref::{Xref, XrefEntry};
+use crate::value::{num, Str, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-
-crate::subs! { "Image::ExifTool::PDF" =>
-    Process WritePDF = write_pdf;
-    Check CheckPDF = check_pdf;
-    // (used for a date in XMP, which isn't encrypted)
-    Val WritePDFValue = |et, args| {
-        let [_, val, format] = args else { return Sv::Undef };
-        let newline = PStr::from_static(b"\n");
-        let mut encoder = Encoder { crypt: None, newline: &newline, version: 0.0 };
-        encoder.value(et, &val.to_pstr(), &format.to_pstr()).into()
-    };
-}
 
 // comments to mark beginning and end of ExifTool incremental update
 const BEGIN_COMMENT: &str = "%BeginExifToolUpdate";
@@ -48,11 +34,9 @@ const INTERNAL_TAGS: [&str; 7] =
     ["_tags", "_stream", "_decrypted", "_needCrypt", "_filtered", "_entry_size", "_table"];
 
 /// Validate raw PDF values for writing (string date integer real boolean name).
-///
-/// @perl Image::ExifTool::PDF::CheckPDF
-fn check_pdf(_: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_pdf(_: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
     let Some(format) = writable(tag) else { return Some("No writable format".into()) };
-    let text = val.to_pstr();
+    let text = val.to_str();
     let error = match &format[..] {
         // (encode later because list-type string tags need to be encoded as a unit)
         b"string" => return None,
@@ -73,24 +57,28 @@ fn check_pdf(_: &mut ExifTool, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
 }
 
 /// Format in which a tag is written.
-fn writable(tag: &TagRef) -> Option<PStr> {
-    tag.writable().filter(PStr::truthy).or_else(|| tag.table()?.writable()).filter(PStr::truthy)
+fn writable(tag: &TagRef) -> Option<Str> {
+    tag.writable().filter(Str::truthy).or_else(|| tag.table()?.writable()).filter(Str::truthy)
 }
 
 /// Formats and encrypts values for the current object.
 struct Encoder<'a> {
     /// Encryption of the file, and the number of the object which is part of the key.
-    crypt: Option<(&'a mut Encryption, &'a PStr)>,
-    newline: &'a PStr,
+    crypt: Option<(&'a mut Encryption, &'a Str)>,
+    newline: &'a Str,
     /// Version of the file we are writing.
     version: f64,
 }
 
+/// Format a value like one in a PDF file, without encryption.
+pub fn write_pdf_value(et: &mut ExifTool, val: &Str, format: &str) -> Value {
+    let mut encoder = Encoder { crypt: None, newline: &"\n".into(), version: 0.0 };
+    encoder.value(et, val, &format.into()).into()
+}
+
 impl Encoder<'_> {
     /// Format value for writing to PDF file. `None` on error.
-    ///
-    /// @perl Image::ExifTool::PDF::WritePDFValue
-    fn value(&mut self, et: &mut ExifTool, val: &PStr, format: &PStr) -> Option<PStr> {
+    fn value(&mut self, et: &mut ExifTool, val: &Str, format: &Str) -> Option<Str> {
         match &format[..] {
             // encode as UCS2 if it contains any special characters
             b"string" if val.iter().any(|b| *b >= 0x80) => {
@@ -106,7 +94,7 @@ impl Encoder<'_> {
         }
     }
 
-    fn name(&self, val: &PStr) -> Option<PStr> {
+    fn name(&self, val: &Str) -> Option<Str> {
         let is_special = |b: u8| b"\t\n\x0c\r ()<>[]{}/%".contains(&b);
         if val.contains(&0) || (self.version < 1.2 && val.iter().any(|b| is_special(*b))) {
             return None;
@@ -123,9 +111,7 @@ impl Encoder<'_> {
     }
 
     /// Encode PDF string.
-    ///
-    /// @perl Image::ExifTool::PDF::EncodeString
-    fn string(&mut self, s: PStr) -> PStr {
+    fn string(&mut self, s: Str) -> Str {
         let s = match &mut self.crypt {
             Some((crypt, obj)) => crypt.crypt(s, KeyExt::Object(obj), true), // encrypt if necessary
             None => s,
@@ -156,8 +142,8 @@ impl Encoder<'_> {
 }
 
 /// Convert date to "D:YYYYmmddHHMMSS+-HH'MM'" format.
-fn pdf_date(val: &PStr) -> PStr {
-    let replace = |re: &crate::perl::Regex, val: PStr, f: &dyn Fn(&crate::perl::Captures) -> Vec<u8>| {
+fn pdf_date(val: &Str) -> Str {
+    let replace = |re: &crate::regex::Regex, val: Str, f: &dyn Fn(&crate::regex::Captures) -> Vec<u8>| {
         re.replace(&val, |m| f(m).into()).unwrap_or(val)
     };
     // remove sub-seconds
@@ -171,9 +157,7 @@ fn pdf_date(val: &PStr) -> PStr {
 }
 
 /// Write PDF File. Returns 1 on success, 0 if not valid PDF file, -1 on write error.
-///
-/// @perl Image::ExifTool::PDF::WritePDF
-fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     // make sure this is a PDF file
     let pos = raf.tell();
@@ -184,7 +168,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 
     // create a new ExifTool object and use it to read PDF and XMP information
     let mut reader = ExifTool::new();
-    reader.set_option("ListJoin", Sv::Undef);
+    reader.set_option("ListJoin", Value::Undef);
     reader.set_option("Password", et.option("Password"));
     reader.set_option("NoPDFList", et.option("NoPDFList"));
     reader.set("PDF_CAPTURE", 1);
@@ -198,14 +182,14 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     };
     // check version number
     if version.to_num() > 2.0
-        && et.error_minor([b"Writing PDF ", &version.to_pstr()[..], b" is untested"].concat(), true)
+        && et.error_minor([b"Writing PDF ", &version.to_str()[..], b" is untested"].concat(), true)
     {
         return 0;
     }
     let capture = pdf.capture.take().unwrap_or_default();
     // fail if we had any serious errors while extracting information
-    let error = capture.error.clone().filter(PStr::truthy);
-    if let Some(e) = error.or_else(|| info.get("Error").map(Sv::to_pstr).filter(PStr::truthy)) {
+    let error = capture.error.clone().filter(Str::truthy);
+    if let Some(e) = error.or_else(|| info.get("Error").map(Value::to_str).filter(Str::truthy)) {
         et.error(e);
         return 1;
     }
@@ -215,18 +199,18 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         (main, _) => {
             // any warning we received may give a clue about why this object is missing
             if let Some(warning) = info.get("Warning").filter(|w| w.truthy()) {
-                et.error(warning.to_pstr());
+                et.error(warning.to_str());
             }
             et.error(format!("Can't find {} object", if main.is_none() { "Main" } else { "Root" }));
             return 1;
         }
     };
     // map for directories that we can add
-    et.init_write_dirs_map(&Hv::from_iter([(PStr::from("XMP"), Sv::from("PDF"))]), Some("XMP"), None);
+    et.init_write_dirs_map(&[("XMP", "PDF")], Some("XMP"), None);
 
     // get the position of the last update of ExifTool
     // (comment, startxref & EOF with 11-digit offsets and 2-byte newlines is 63 bytes)
-    let end = if raf.seek(-64, 2) { raf.read(64) } else { PStr::EMPTY };
+    let end = if raf.seek(-64, 2) { raf.read(64) } else { Str::EMPTY };
     if end.is_empty() || !raf.seek(0, 0) {
         return -1;
     }
@@ -241,7 +225,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         meta_ref: None,
         main,
         root,
-        key: PStr::EMPTY,
+        key: Str::EMPTY,
         objects: BTreeMap::new(),
         xref: BTreeMap::new(),
         failed: false,
@@ -251,7 +235,7 @@ fn write_pdf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let result = update.copy_original(et, &raf, previous).and_then(|()| {
         update.start(capture.prev.as_ref())?;
         update.info(et, &mut info, capture.info, capture.prev.as_ref())?;
-        update.xmp(et, info.get("XMP").filter(|v| v.truthy()).map(Sv::data));
+        update.xmp(et, info.get("XMP").filter(|v| v.truthy()).map(Value::data));
         update.root()
     });
     match result {
@@ -298,14 +282,14 @@ struct Update {
     main: DictRef,
     root: DictRef,
     /// `$metaRef`: reference of the Metadata object, if it can be used again.
-    meta_ref: Option<PStr>,
+    meta_ref: Option<Str>,
     /// `$nextObject`: number for the next object that is added. (Until then, this is the Size of
     /// the file. If it isn't a number, it is written again, but it can't be used for a reference.)
     next_object: Obj,
     /// `$keyExt`: number of the current object, which is a part of the encryption key.
-    key: PStr,
+    key: Str,
     /// `%newObj`: objects to write by their reference, or `None` to free them.
-    objects: BTreeMap<PStr, Option<DictRef>>,
+    objects: BTreeMap<Str, Option<DictRef>>,
     /// `%newXRef`: new entries of the cross-reference table by object number.
     xref: BTreeMap<Id, XrefEntry>,
     /// There was a write error.
@@ -317,7 +301,7 @@ impl Update {
         if self.failed { -1 } else { 1 }
     }
 
-    fn write(&mut self, start_xref: PStr, free: BTreeMap<i64, XrefEntry>) {
+    fn write(&mut self, start_xref: Str, free: BTreeMap<i64, XrefEntry>) {
         // remember position of original EOF
         let old_end = self.tell();
         self.write_bytes(BEGIN_COMMENT);
@@ -370,7 +354,7 @@ impl Update {
     }
 
     /// Was an object written by the last update? It must be written again then.
-    fn is_updated(&mut self, reference: &PStr) -> bool {
+    fn is_updated(&mut self, reference: &Str) -> bool {
         let Some(previous) = self.previous else { return false };
         self.pdf.xref.locate(reference).is_some_and(|pos| pos > previous)
     }
@@ -425,16 +409,16 @@ impl Update {
 
     /// Is this the number of an object that wasn't added by us?
     fn is_old(&self, id: i64) -> bool {
-        (id as f64) < self.next_object.to_sv().to_num()
+        (id as f64) < self.next_object.to_value().to_num()
     }
 
     /// Reference of the next object, if its generation number is 0.
-    fn next_reference(&self) -> PStr {
+    fn next_reference(&self) -> Str {
         [&self.next_object.text()[..], b" 0 R"].concat().into()
     }
 
     fn count_object(&mut self) {
-        self.next_object = Obj::Plain(num::inc(&self.next_object.to_sv()).to_pstr());
+        self.next_object = Obj::Plain(num::inc(&self.next_object.to_value()).to_str());
     }
 
     /// Change the Info dictionary. The parameters are the information in the file, this
@@ -507,9 +491,9 @@ impl Update {
     fn info_tags(&mut self, et: &mut ExifTool, info: &Info, dict: &DictRef) -> i64 {
         let mut changed = 0;
         let mut tags: Vec<_> = et.get_new_tag_info_hash(&[table("PDF::Info")]).into_iter().collect();
-        tags.sort_by_cached_key(|(id, _)| id.to_pstr());
+        tags.sort_by_cached_key(|(id, _)| id.to_str());
         for (id, tag) in tags {
-            let (id, name) = (id.to_pstr(), tag.name());
+            let (id, name) = (id.to_str(), tag.name());
             if self.version >= 2.0 && !tag.flag("PDF2") {
                 let msg = [b"Writing PDF:", &name[..], b" is deprecated for PDF 2.0 documents"].concat();
                 if et.warn_minor(msg, 2) {
@@ -573,14 +557,14 @@ impl Update {
     }
 
     /// Format value(s) of a tag for writing to PDF file.
-    fn info_value(&mut self, et: &mut ExifTool, tag: &TagRef, list: &Sv, vals: &[Sv]) -> Option<Obj> {
+    fn info_value(&mut self, et: &mut ExifTool, tag: &TagRef, list: &Value, vals: &[Value]) -> Option<Obj> {
         let format = writable(tag).unwrap_or_default();
         let sep = et.options.list_sep.clone();
         let mut encoder = self.encoder();
-        let vals: Vec<PStr> = vals.iter().map(Sv::to_pstr).collect();
+        let vals: Vec<Str> = vals.iter().map(Value::to_str).collect();
         Some(if !list.truthy() {
             Obj::Plain(encoder.value(et, vals.first()?, &format)?)
-        } else if list.to_pstr() == "array" {
+        } else if list.to_str() == "array" {
             let vals: Option<Vec<_>> = vals.iter().map(|v| encoder.value(et, v, &format).map(Obj::Plain)).collect();
             Obj::array(vals?)
         } else {
@@ -598,8 +582,6 @@ impl Update {
 
     /// Encrypt an object in place, and return it. For a dictionary this is done according to
     /// its list of entries to encrypt, which is deleted then.
-    ///
-    /// @perl Image::ExifTool::PDF::CryptObject
     fn crypt_object(&mut self, obj: &Obj) -> Obj {
         match obj {
             // only literal strings and hex strings are encrypted
@@ -607,7 +589,7 @@ impl Update {
                 self.pdf.last_fetched = None; // (reset this just in case)
                 let val = self.pdf.read_value(obj);
                 // (the line separator of the file isn't used yet)
-                let newline = PStr::from_static(b"\n");
+                let newline = Str::from_static(b"\n");
                 let mut encoder = Encoder { newline: &newline, ..self.encoder() };
                 match val {
                     Obj::Plain(s) => return Obj::Plain(encoder.string(s)),
@@ -641,7 +623,7 @@ impl Update {
     }
 
     /// Rewrite XMP.
-    fn xmp(&mut self, et: &mut ExifTool, old: Option<PStr>) {
+    fn xmp(&mut self, et: &mut ExifTool, old: Option<Str>) {
         let mut dir = DirInfo { data_pt: old.clone(), parent: Some("PDF".into()), ..DirInfo::default() };
         let old_changed = et.w.changed;
         let new = et.write_directory(&mut dir, table("XMP::Main"));
@@ -735,7 +717,7 @@ impl Update {
     }
 
     /// Write an object with the given text at its start.
-    fn write_object(&mut self, start: impl Into<PStr>, dict: &DictRef) {
+    fn write_object(&mut self, start: impl Into<Str>, dict: &DictRef) {
         self.key = start.into(); // (must set for stream encryption)
         let mut text = [&self.pdf.newline[..], &self.key].concat();
         self.format_object(&Obj::Dict(dict.clone()), &mut text);
@@ -745,8 +727,6 @@ impl Update {
     }
 
     /// Format PDF object. White space is inserted before the object, but none afterward.
-    ///
-    /// @perl Image::ExifTool::PDF::WriteObject
     fn format_object(&mut self, obj: &Obj, out: &mut Vec<u8>) {
         let newline = self.pdf.newline.clone();
         let dict = match obj {
@@ -835,7 +815,7 @@ impl Update {
         }
         // no need to add free entry for objects added by us
         // in previous edits then freed again
-        let size = self.next_object.to_sv().to_num();
+        let size = self.next_object.to_value().to_num();
         self.xref.retain(|id, entry| !entry.free || id.num < size);
         // connect linked list of free object in our xref table
         let mut prev_free = 0;
@@ -873,7 +853,7 @@ impl Update {
     /// Write the xref table as a stream.
     fn write_xref_stream(&mut self) {
         // create entry for the xref stream object itself
-        let id = Id::new(&self.next_object.to_sv());
+        let id = Id::new(&self.next_object.to_value());
         self.count_object();
         let offset = self.tell() + self.newline_len();
         self.xref.insert(id, XrefEntry { offset, generation: 0, free: false });
@@ -894,7 +874,7 @@ impl Update {
         self.main.set_stream(stream);
         // write the xref stream object (it should NOT be encrypted)
         // (ExifTool uses the last number in the table, even if this is another object)
-        let last = self.xref.keys().next_back().map_or(PStr::EMPTY, |last| last.text.clone());
+        let last = self.xref.keys().next_back().map_or(Str::EMPTY, |last| last.text.clone());
         let main = self.main.clone();
         self.write_object([&last[..], b" 0 obj"].concat(), &main);
     }
@@ -941,12 +921,12 @@ fn number(n: i64) -> Obj {
 /// which may be something like "1e3" in a file that isn't valid.
 struct Id {
     num: f64,
-    text: PStr,
+    text: Str,
 }
 
 impl Id {
-    fn new(n: &Sv) -> Id {
-        Id { num: n.to_num(), text: n.to_pstr() }
+    fn new(n: &Value) -> Id {
+        Id { num: n.to_num(), text: n.to_str() }
     }
 }
 
@@ -977,13 +957,11 @@ impl PartialEq for Id {
 impl Eq for Id {}
 
 /// Object and generation number at the start of a reference.
-fn object_id(reference: &PStr) -> Option<(i64, i64)> {
+fn object_id(reference: &Str) -> Option<(i64, i64)> {
     rx!(r"^(\d+) (\d+)").captures(reference).map(|m| (m.int(1), m.int(2)))
 }
 
 /// Get free entries from xref stream dictionary that we wrote previously.
-///
-/// @perl Image::ExifTool::PDF::GetFreeEntries
 fn free_entries(xref: &Xref) -> BTreeMap<i64, XrefEntry> {
     let mut free = BTreeMap::new();
     let Some(dict) = xref.newest_stream() else { return free };
@@ -1025,7 +1003,7 @@ mod tests {
     fn values() {
         let mut et = ExifTool::new();
         let mut encode = |format: &str, val: &[u8]| {
-            let newline = PStr::from_static(b"\r\n");
+            let newline = Str::from_static(b"\r\n");
             let mut encoder = Encoder { crypt: None, newline: &newline, version: 1.1 };
             encoder.value(&mut et, &val.into(), &format.into()).map(|v| v.to_string())
         };
@@ -1054,7 +1032,7 @@ mod tests {
         let mut check = |format: &str, val: &str| {
             let info = TagInfo::new("Test");
             info.set("Writable", format);
-            let mut val = Sv::from(val);
+            let mut val = Value::from(val);
             match check_pdf(&mut et, &info.into_ref(), &mut val) {
                 Some(e) => e.to_string(),
                 None => val.to_text(),

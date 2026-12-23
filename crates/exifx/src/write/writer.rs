@@ -2,14 +2,13 @@
 //! Port of `Writer.pl`: setting new values and rewriting files.
 
 use super::fixup::FixupRef;
+use crate::tables;
 pub use super::new_value::TagsById;
-use crate::data::Node;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::value::ValueType;
 use crate::engine::{EtHandle, ExifTool};
-use crate::pdata;
-use crate::perl::PStr;
+use crate::value::Str;
 use std::fs::File;
 use std::path::Path;
 
@@ -24,7 +23,7 @@ pub struct SetOpts {
     /// or shift a time.
     pub del_value: i64,
     /// `Group`: family 0 or 1 group name.
-    pub group: Option<PStr>,
+    pub group: Option<Str>,
     /// `Replace`: what to do with new values set before (0, 1 or 2).
     pub replace: Option<i64>,
     /// `Protected`: bit mask of protections to ignore.
@@ -45,15 +44,13 @@ pub struct SetOpts {
     pub ignore_permanent: bool,
     /// `Fixup`: pointers in maker notes that are set as a block.
     pub fixup: Option<FixupRef>,
-    /// Names of options that Perl code gives with a false value. They replace earlier options.
-    pub unset: Vec<&'static str>,
 }
 
 /// Argument of [`ExifTool::set_new_values_from_file`].
 #[derive(Clone)]
 pub enum SetArg {
     /// Tag to copy: "TAG", "-TAG", "DST<SRC", "SRC>DST", "TAG=VALUE"...
-    Tag(PStr),
+    Tag(Str),
     /// Options for the tags that follow.
     Opts(SetOpts),
 }
@@ -63,7 +60,7 @@ pub enum Dest {
     /// Replace the file that is read.
     Overwrite,
     /// To a new file with this name ("-" for the standard output). It must not exist.
-    Path(PStr),
+    Path(Str),
     /// To an open file or to memory.
     Out(OutFile),
 }
@@ -78,8 +75,8 @@ impl From<String> for SetArg {
         SetArg::Tag(tag.into())
     }
 }
-impl From<PStr> for SetArg {
-    fn from(tag: PStr) -> SetArg {
+impl From<Str> for SetArg {
+    fn from(tag: Str) -> SetArg {
         SetArg::Tag(tag)
     }
 }
@@ -100,8 +97,8 @@ impl From<String> for Dest {
         Dest::Path(name.into())
     }
 }
-impl From<PStr> for Dest {
-    fn from(name: PStr) -> Dest {
+impl From<Str> for Dest {
+    fn from(name: Str) -> Dest {
         Dest::Path(name)
     }
 }
@@ -122,12 +119,10 @@ impl From<File> for Dest {
 }
 
 impl ExifTool {
-    /// `$self->SetAlternateFile($group, $file)`: file for the tags of a family 8 group
+    /// `SetAlternateFile`: file for the tags of a family 8 group
     /// ("File1"). The name may contain tag names with a leading "$". Without a name, the
     /// file is no longer used. False if the group name isn't valid.
-    ///
-    /// @perl Image::ExifTool::SetAlternateFile
-    pub fn set_alternate_file(&mut self, g8: &str, file: Option<&PStr>) -> bool {
+    pub fn set_alternate_file(&mut self, g8: &str, file: Option<&Str>) -> bool {
         crate::engine::binary::init_order();
         let digits = match g8.get(..4) {
             Some(s) if s.eq_ignore_ascii_case("file") => &g8[4..],
@@ -136,7 +131,7 @@ impl ExifTool {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
-        let g8 = PStr::from(format!("File{digits}"));
+        let g8 = Str::from(format!("File{digits}"));
         let Some(file) = file else {
             self.alt_exiftool.shift_remove(&g8);
             return true;
@@ -151,29 +146,25 @@ impl ExifTool {
         true
     }
 
-    /// `$self->SetNewGroups(@groups)`: set the priority of groups for new tags. The
+    /// `SetNewGroups`: set the priority of groups for new tags. The
     /// default is used if none are given.
-    ///
-    /// @perl Image::ExifTool::SetNewGroups
     pub fn set_new_groups(&mut self, groups: &[&str]) {
-        let groups: Vec<PStr> = if groups.is_empty() {
-            pdata!("@ExifTool.pm/defaultWriteGroups").items().map(Node::to_pstr).collect()
+        let groups: Vec<Str> = if groups.is_empty() {
+            tables::general::DEFAULT_WRITE_GROUPS.iter().map(|g| Str::from(*g)).collect()
         } else {
-            groups.iter().map(|g| PStr::from(*g)).collect()
+            groups.iter().map(|g| Str::from(*g)).collect()
         };
         let n = groups.len() as i64;
         // set write priority (higher # is higher priority)
-        let lc = |g: &PStr| PStr::from(g.to_ascii_lowercase());
+        let lc = |g: &Str| Str::from(g.to_ascii_lowercase());
         self.w.write_priority = groups.iter().zip(0..).map(|(g, i)| (lc(g), (n - i) * 10)).collect();
         self.w.write_priority.insert("file".into(), 500); // 'File' group is always written (Comment)
         self.w.write_priority.insert("composite".into(), 500); // 'Composite' group is always written
         self.w.write_groups = groups;
     }
 
-    /// `$self->GetNewGroups()`
-    ///
-    /// @perl Image::ExifTool::GetNewGroups
-    pub fn get_new_groups(&self) -> Vec<PStr> {
+    /// `GetNewGroups`
+    pub fn get_new_groups(&self) -> Vec<Str> {
         self.w.write_groups.clone()
     }
 }
@@ -185,9 +176,7 @@ pub enum CopyError {
     Write,
 }
 
-/// `CopyBlock($raf, $outfile, $size)`: copy data from the current position of a file.
-///
-/// @perl Image::ExifTool::CopyBlock
+/// `CopyBlock`: copy data from the current position of a file.
 pub fn copy_block(raf: &Raf, out: &OutFile, size: i64) -> Result<(), CopyError> {
     let mut left = size;
     while left > 0 {

@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Metadata in the items of HEIC and AVIF files.
 
+use super::{BoxPos, Boxes};
 use super::media::{ChunkOffset, Edit};
 use super::values::set_var_int;
-use super::{BoxPos, Boxes};
+use crate::strf;
+use crate::codec::zlib::{self, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get32u, get64u, get8u, put16, put32, put64};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
+use crate::engine::tiff::write_tiff;
 use crate::formats::quicktime::convert::get_var_int;
 use crate::formats::quicktime::items::{warn_unsorted, Item};
-use crate::perl::zlib::{self, Wrap};
-use crate::perl::PStr;
-use crate::psprintf;
+use crate::tables::def::WriteFn;
+use crate::value::Str;
+use crate::write::jpeg::write_embedded_jpeg;
 use std::collections::HashSet;
 
 /// Header of the EXIF data in an item: its length, "Exif" and a version number.
@@ -27,8 +29,6 @@ const EXIF_HEADER: &[u8] = b"\0\0\0\x06Exif\0\0";
 ///
 /// (See also `parse_item_location` for reading. Variable names with underlines correspond to
 /// names in ISO 14496-12.)
-///
-/// @perl Image::ExifTool::QuickTime::Handle_iloc
 pub fn handle_iloc(et: &mut ExifTool, data: &[u8], out_len: i64, offsets: &mut Vec<ChunkOffset>) -> Option<()> {
     let len = data.len() as i64;
     let need = |pos: i64| (pos <= len).then_some(());
@@ -115,8 +115,6 @@ pub fn handle_iloc(et: &mut ExifTool, data: &[u8], out_len: i64, offsets: &mut V
 }
 
 /// Get lookup for ID's used in group list (ref github543). `None` if the box isn't valid.
-///
-/// @perl Image::ExifTool::QuickTime::GroupIDs
 fn group_ids(data: &[u8], group_box: Option<&BoxPos>) -> Option<HashSet<i64>> {
     let mut ids = HashSet::new();
     let Some(group_box) = group_box else { return Some(ids) };
@@ -157,8 +155,6 @@ fn group_ids(data: &[u8], group_box: Option<&BoxPos>) -> Option<HashSet<i64>> {
 
 /// Write ItemInformation in HEIC files. `boxes` has the positions of the boxes in `out`, which
 /// is changed. Returns the changes to be made to the media data.
-///
-/// @perl Image::ExifTool::QuickTime::WriteItemInfo
 pub fn write_item_info(
     et: &mut ExifTool,
     boxes: &mut Boxes,
@@ -258,28 +254,28 @@ fn edit_item(
     raf: &Raf,
     item: &Item,
     name: &str,
-    kind: &PStr,
+    kind: &Str,
     iloc: Option<&BoxPos>,
-) -> Option<(PStr, Vec<Edit>)> {
+) -> Option<(Str, Vec<Edit>)> {
     let mut problem = None;
     if iloc.is_none() {
-        problem = Some(PStr::from("Missing iloc box"));
+        problem = Some(Str::from("Missing iloc box"));
     }
     if item.extents.is_empty() {
-        problem = Some(psprintf!("No Extents for %s item", kind));
+        problem = Some(strf!("No Extents for %s item", kind));
     }
     let is_encoded = item.encoding.truthy();
     if is_encoded && item.encoding != "deflate" {
-        problem = Some(psprintf!("Can't currently decode %s encoded %s metadata", &item.encoding, kind));
+        problem = Some(strf!("Can't currently decode %s encoded %s metadata", &item.encoding, kind));
     }
     if item.protection != 0 {
-        problem = Some(psprintf!("Can't currently decode protected %s metadata", kind));
+        problem = Some(strf!("Can't currently decode protected %s metadata", kind));
     }
     if let Some(method) = item.construction.filter(|&m| m != 0) {
-        problem = Some(psprintf!("Can't currently extract %s with construction method %s", kind, method));
+        problem = Some(strf!("Can't currently extract %s with construction method %s", kind, method));
     }
     if item.data_ref != 0 {
-        problem = Some(psprintf!("%s metadata is not in this file", kind));
+        problem = Some(strf!("%s metadata is not in this file", kind));
     }
     if let Some(msg) = problem {
         et.warn(msg);
@@ -288,14 +284,14 @@ fn edit_item(
     let base = item.base_offset.unwrap_or(0);
     let mut parts = Vec::new();
     let mut val = Vec::new();
-    let mut buff: Option<PStr> = None;
+    let mut buff: Option<Str> = None;
     for e in &item.extents {
         if let Some(b) = &buff {
             val.extend_from_slice(b);
         }
         let pos = e.pos(base);
         if e.length == 0 {
-            buff = Some(PStr::EMPTY);
+            buff = Some(Str::EMPTY);
         } else {
             if !raf.seek(pos, 0) {
                 break;
@@ -336,14 +332,14 @@ fn edit_item(
 }
 
 /// Write new EXIF or XMP data for an existing item. `None` if nothing changed.
-fn rewrite_metadata(et: &mut ExifTool, name: &str, mut buff: PStr) -> Option<PStr> {
-    let mut hdr = PStr::EMPTY;
+fn rewrite_metadata(et: &mut ExifTool, name: &str, mut buff: Str) -> Option<Str> {
+    let mut hdr = Str::EMPTY;
     let mut start = 0;
     let mut proc = None;
     let mut jpeg = None;
     let mut sub_table = table("XMP::Main");
     if name == "EXIF" {
-        proc = Some(find_code("Image::ExifTool::WriteTIFF"));
+        proc = Some(write_tiff as WriteFn);
         sub_table = table("Exif::Main");
         let len = if buff.len() >= 4 { 4 + be32(&buff, 0) } else { i64::MAX };
         if buff.is_empty() {
@@ -358,13 +354,13 @@ fn rewrite_metadata(et: &mut ExifTool, name: &str, mut buff: PStr) -> Option<PSt
                     // recreate EXIF in the usual format (no Xiaomi mess)
                     hdr = EXIF_HEADER.into();
                     start = 0;
-                    buff = PStr::EMPTY;
+                    buff = Str::EMPTY;
                 } else {
                     // (use EXIF table so the group names will be correct for deleting as a group)
-                    proc = Some(find_code("Image::ExifTool::WriteJPEG"));
+                    proc = Some(write_embedded_jpeg);
                     jpeg = Some(OutFile::mem());
                     et.w.edit_dirs.insert("APP1".into(), Some("JPEG".into())); // must parse into JPEG APP1
-                    hdr = PStr::EMPTY;
+                    hdr = Str::EMPTY;
                 }
             }
         } else {
@@ -387,7 +383,7 @@ fn rewrite_metadata(et: &mut ExifTool, name: &str, mut buff: PStr) -> Option<PSt
     }
     let changed = et.w.changed;
     et.set("DemoteErrors", 1);
-    let mut new = et.write_directory_with(&mut dir, sub_table, proc.as_ref());
+    let mut new = et.write_directory_with(&mut dir, sub_table, proc);
     if et.int("DemoteErrors") > 1 {
         // just copy existing subdirectory if a non-quicktime error occurred
         new = None;
@@ -464,12 +460,12 @@ impl NewItems {
         }
         let changed = et.w.changed;
         let (sub_table, proc, hdr) = if name == "EXIF" {
-            (table("Exif::Main"), Some(find_code("Image::ExifTool::WriteTIFF")), EXIF_HEADER)
+            (table("Exif::Main"), Some(write_tiff as WriteFn), EXIF_HEADER)
         } else {
             (table("XMP::Main"), None, &b""[..])
         };
-        let mut dir = DirInfo::from_data(PStr::EMPTY);
-        let new = et.write_directory_with(&mut dir, sub_table, proc.as_ref());
+        let mut dir = DirInfo::from_data(Str::EMPTY);
+        let new = et.write_directory_with(&mut dir, sub_table, proc);
         let Some(new) = new.filter(|_| et.w.changed != changed) else { return Some(Vec::new()) };
         let iref_version = match boxes.get("iref") {
             // (for a new iref box, this is the version of the box at this position)
@@ -615,7 +611,7 @@ impl NewItems {
     ) -> Option<()> {
         let mut added = 0;
         // (a new iref box has the same position as the box that follows it)
-        let mut order: Vec<(i64, i64, PStr)> = boxes.0.iter().map(|(tag, b)| (b.pos, b.len, tag.clone())).collect();
+        let mut order: Vec<(i64, i64, Str)> = boxes.0.iter().map(|(tag, b)| (b.pos, b.len, tag.clone())).collect();
         order.sort();
         for (_, _, tag) in order {
             let Some(place) = boxes.0.get_mut(&tag) else { continue };

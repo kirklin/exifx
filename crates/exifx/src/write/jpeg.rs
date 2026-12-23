@@ -11,6 +11,7 @@
 mod edit;
 mod image;
 
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::jpeg::{
     has_header, is_sof, jpeg_marker_name, COM, EOI, EXIF_HEADER, EXTENDED_XMP_HEADER, MAX_SEGMENT_LEN, PHOTOSHOP_HEADER,
@@ -18,10 +19,9 @@ use crate::engine::jpeg::{
 };
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::engine::table::{table, Table};
+use crate::engine::tiff::write_tiff;
+use crate::value::{Str, Value};
 use edit::{IccChunks, Segment, XmpParts};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
@@ -57,11 +57,11 @@ struct Writer {
     /// The EXIF of HEIC files from some Xiaomi models has other JPEG segments after it.
     xiaomi: bool,
     /// Directory names of the segments that haven't been read yet.
-    dirs: VecDeque<PStr>,
+    dirs: VecDeque<Str>,
     /// Number of these segments for each directory.
-    counts: FxHashMap<PStr, i64>,
+    counts: FxHashMap<Str, i64>,
     /// 0 for directories that exist, and 1 (or more) if they have been written.
-    done: FxHashMap<PStr, i64>,
+    done: FxHashMap<Str, i64>,
     /// Number of parent directories.
     depth: usize,
     /// EXIF or Photoshop data collected from several segments, and the position of the first.
@@ -73,11 +73,15 @@ struct Writer {
     complete: bool,
 }
 
+/// Rewrite a JPEG image in the data of a directory. The image is written to the output file of the directory, and the
+/// result is the one of [`ExifTool::write_jpeg`] as a text.
+pub fn write_embedded_jpeg(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<Str> {
+    Some(et.write_jpeg(dir).to_string().into())
+}
+
 impl ExifTool {
-    /// `$self->WriteJPEG($dirInfo)`: rewrite a JPEG or EXV file, or create an EXV file. Returns
+    /// `WriteJPEG`: rewrite a JPEG or EXV file, or create an EXV file. Returns
     /// 1 if successful, 0 if this isn't a valid JPEG file, and -1 if there was a write error.
-    ///
-    /// @perl Image::ExifTool::WriteJPEG
     pub fn write_jpeg(&mut self, dir: &mut DirInfo) -> i64 {
         let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
         let mut w = Writer {
@@ -174,7 +178,7 @@ impl Writer {
 
     /// Check the start of the file, and return what the new file starts with. `None` if this
     /// isn't a JPEG or EXV file.
-    fn read_header(&mut self, file_type: &PStr) -> Option<PStr> {
+    fn read_header(&mut self, file_type: &Str) -> Option<Str> {
         let mut s = self.raf.read(2);
         if s == b"\xff\xd8"[..] {
             return Some(s);
@@ -227,7 +231,7 @@ impl Writer {
                     let n = len.min(64);
                     let Some(data) = self.raf.read_exact(n) else { break };
                     rest -= n;
-                    dir = directory_name(marker, &data, self.dirs.back()).map(PStr::from);
+                    dir = directory_name(marker, &data, self.dirs.back()).map(Str::from);
                     // (0 = the directory exists, unless we are deleting it anyway)
                     if let Some(d) = dir.as_ref().filter(|d| !et.w.deletes(d)) {
                         self.done.insert(d.clone(), 0);
@@ -292,7 +296,7 @@ impl Writer {
                 self.raf.read_exact(len)
             })
         } else {
-            Some(PStr::EMPTY)
+            Some(Str::EMPTY)
         };
         let Some(data) = data else { return Flow::Done };
         let name = jpeg_marker_name(marker);
@@ -372,7 +376,7 @@ impl Writer {
     }
 
     /// Set the last entry of the path of directories.
-    fn set_path(&self, et: &mut ExifTool, name: impl Into<PStr>) {
+    fn set_path(&self, et: &mut ExifTool, name: impl Into<Str>) {
         et.path.truncate(self.depth);
         et.path.push(name.into());
     }
@@ -408,7 +412,7 @@ impl Writer {
     }
 
     /// Create all segments that must come before a segment (nothing comes before SOI).
-    fn create_segments(&mut self, et: &mut ExifTool, before: &PStr) {
+    fn create_segments(&mut self, et: &mut ExifTool, before: &Str) {
         if before == "SOI" {
             return;
         }
@@ -468,7 +472,7 @@ impl Writer {
     }
 
     /// Create the data of a new directory. `None` if there is nothing to write.
-    fn create(&self, et: &mut ExifTool, app: &str, tags: &str) -> Option<PStr> {
+    fn create(&self, et: &mut ExifTool, app: &str, tags: &str) -> Option<Str> {
         et.vprint(0, format!("Creating {app}:\n"));
         // (the segment may contain several kinds of metadata)
         let app = app.split(' ').next().unwrap_or(app);
@@ -515,8 +519,7 @@ impl Writer {
         let mut dir =
             DirInfo { dir_name: Some("IFD0".into()), parent: Some("APP1".into()), ..DirInfo::default() };
         self.set_path(et, "APP1");
-        let write = find_code("Image::ExifTool::WriteTIFF");
-        let data = et.write_directory_with(&mut dir, table("Exif::Main"), Some(&write));
+        let data = et.write_directory_with(&mut dir, table("Exif::Main"), Some(write_tiff));
         if let Some(data) = data.filter(|d| !d.is_empty()) {
             self.write_exif(et, &data, "Creating");
             et.w.changed += 1;
@@ -565,7 +568,7 @@ impl Writer {
     }
 
     fn create_adobe(&mut self, et: &mut ExifTool) {
-        let Some(data) = et.get_new_extra("Adobe").0.map(|v| v.data()).filter(PStr::truthy) else { return };
+        let Some(data) = et.get_new_extra("Adobe").0.map(|v| v.data()).filter(Str::truthy) else { return };
         et.vprint(0, "Creating APP14:\n  Creating Adobe segment\n");
         if data.len() <= MAX_SEGMENT_LEN {
             self.write_segment(0xee, &[&data]);
@@ -576,7 +579,7 @@ impl Writer {
     }
 
     fn create_comment(&mut self, et: &mut ExifTool) {
-        let Some(comment) = et.get_new_values("Comment").into_iter().next().and_then(Sv::defined) else { return };
+        let Some(comment) = et.get_new_values("Comment").into_iter().next().and_then(Value::defined) else { return };
         et.vprint(0, "Creating COM:\n");
         et.verbose_value("+ Comment", &comment, "");
         self.write_split(COM, b"", &comment.data(), Split::Plain);
@@ -630,8 +633,6 @@ impl Writer {
 
     /// Write XMP data, and the extended XMP that didn't fit into the segment (which the XMP
     /// writer added to `dir`).
-    ///
-    /// @perl Image::ExifTool::WriteMultiXMP
     fn write_xmp(&mut self, et: &mut ExifTool, data: &[u8], dir: &DirInfo) {
         // write main XMP segment
         let size = data.len() + XMP_HEADER.len();
@@ -642,7 +643,7 @@ impl Writer {
         self.write_segment(0xe1, &[XMP_HEADER, data]);
         // write extended XMP segment(s) if necessary
         let Some(guid) = dir.get("ExtendedGUID").defined() else { return };
-        let guid = guid.to_pstr();
+        let guid = guid.to_str();
         let extended = dir.get("ExtendedXMP").data();
         let total = (extended.len() as u32).to_be_bytes();
         // (maximum size without 75-byte header = signature(35) + guid(32) + size(4) + offset(4))
@@ -667,7 +668,7 @@ fn has_length(marker: u8) -> bool {
     !matches!(marker, 0x00 | 0x01 | 0xd0..=0xd7)
 }
 
-/// `$$delGroup{$group} and $$delGroup{$group} != 2`: is a group deleted without adding anything
+/// Is a group deleted without adding anything
 /// afterwards?
 fn deletes_only(et: &ExifTool, group: &str) -> bool {
     et.w.del_group.get(group.as_bytes()).is_some_and(|n| *n != 0 && *n != 2)
@@ -693,7 +694,7 @@ fn is_ciff(data: &[u8]) -> bool {
 
 /// Name of the directory in an APP segment. (It is only necessary to recognize segments that
 /// we can create, or delete as a group.)
-fn directory_name(marker: u8, data: &[u8], previous: Option<&PStr>) -> Option<&'static str> {
+fn directory_name(marker: u8, data: &[u8], previous: Option<&Str>) -> Option<&'static str> {
     let is = |header: &[u8]| data.starts_with(header);
     match marker {
         0xe0 if is_ciff(data) => Some("CIFF"),
@@ -730,11 +731,9 @@ pub enum Split {
     Icc,
 }
 
-/// `WriteMultiSegment($outfile, $marker, $header, $dataPt, $type)`: write data as one or more
+/// `WriteMultiSegment`: write data as one or more
 /// segments, each with the same header. A single empty segment is written if there is no
 /// data. Returns the number of segments, or 0 if there was an error.
-///
-/// @perl Image::ExifTool::WriteMultiSegment
 pub fn write_multi_segment(out: &OutFile, marker: u8, header: &[u8], data: &[u8], split: Split) -> usize {
     let mut max_len = MAX_SEGMENT_LEN - header.len();
     if split == Split::Icc {
@@ -768,11 +767,6 @@ pub fn write_multi_segment(out: &OutFile, marker: u8, header: &[u8], data: &[u8]
             return count;
         }
     }
-}
-
-crate::subs! { "Image::ExifTool" =>
-    // (the writer of HEIC files calls this instead of the one for TIFF data)
-    Write WriteJPEG = |et, dir, _| Some(et.write_jpeg(dir).to_string().into());
 }
 
 #[cfg(test)]

@@ -2,14 +2,15 @@
 //! Writing the image data of JPEG files and everything that follows it: preview images,
 //! maker notes stored after the image, and trailers.
 
-use super::{Writer, SOS};
+use super::{SOS, Writer};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
 use crate::formats::{panasonic, sony};
-use crate::perl::{warn, PStr, Sv};
-use crate::write::state::{PreviewInfo, LOAD_PREVIEW};
+use crate::value::{Str, Value};
+use crate::warnings::warn;
+use crate::write::state::{LOAD_PREVIEW, PreviewInfo};
 use crate::write::writer::copy_block;
 
 /// Size of the blocks for reading.
@@ -21,7 +22,7 @@ const HEADERS: i64 = 10;
 /// What follows the main image.
 struct Rest {
     /// The first part of this data.
-    data: PStr,
+    data: Str,
     /// Position of the data that hasn't been copied yet.
     pos: i64,
     /// Known trailers, already rewritten.
@@ -32,7 +33,7 @@ struct Rest {
 
 impl Writer {
     /// Write the SOS segment, the image, and everything after it.
-    pub(super) fn write_image(&mut self, et: &mut ExifTool, header: &PStr) {
+    pub(super) fn write_image(&mut self, et: &mut ExifTool, header: &Str) {
         et.path.pop();
         et.vprint(0, "JPEG SOS\n");
         self.write_segment(SOS, &[header]);
@@ -67,7 +68,7 @@ impl Writer {
             // access new value directly to avoid copying a potentially very large data block
             let val = nv.value.borrow().as_ref().and_then(|l| l.first().cloned());
             // (note: "0" will also delete the trailer)
-            if let Some(val) = val.filter(Sv::truthy) {
+            if let Some(val) = val.filter(Value::truthy) {
                 et.vprint(0, "  Writing new trailer");
                 self.write(&[&val.data()]);
                 et.w.changed += 1;
@@ -92,7 +93,7 @@ impl Writer {
 
     /// Write the rest of the image (as quickly as possible) up to the EOI. Returns the data
     /// after it that has been read already, or `None` if there is no EOI.
-    fn copy_to_eoi(&mut self, et: &mut ExifTool) -> Option<PStr> {
+    fn copy_to_eoi(&mut self, et: &mut ExifTool) -> Option<Str> {
         let mut ended_with_ff = false;
         loop {
             let data = self.raf.read(BLOCK);
@@ -102,7 +103,7 @@ impl Writer {
             let end = if ended_with_ff && data[0] == 0xd9 {
                 Some(1)
             } else {
-                crate::perl::pstr::index(&data, b"\xff\xd9", 0).map(|i| i + 2)
+                crate::value::string::index(&data, b"\xff\xd9", 0).map(|i| i + 2)
             };
             if let Some(end) = end {
                 self.complete = true; // the JPEG is OK
@@ -156,7 +157,7 @@ impl Writer {
     fn write_hidden_data(&mut self, et: &mut ExifTool, rest: &mut Rest) {
         let Some(hidden) = et.w.hidden_data.clone() else { return };
         let mut pos = hidden.offset + hidden.base;
-        let mut pad = PStr::EMPTY;
+        let mut pad = Str::EMPTY;
         // read HiddenData, updating the position with the actual one if necessary
         let data = sony::read_hidden_data(et, &mut pos, hidden.size);
         if let Some(data) = &data {

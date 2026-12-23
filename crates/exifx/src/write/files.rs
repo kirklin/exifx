@@ -2,26 +2,28 @@
 //! Changing files themselves: names, dates and attributes (from `Writer.pl`).
 
 use super::new_value::NvRef;
-use crate::engine::files::{self, split_file_name, standard_output, Mode, Target};
-use crate::engine::table::{require, table};
+use crate::{rx, strcat, tables};
 use crate::engine::ExifTool;
+use crate::engine::files::{self, standard_output, Mode, Target};
+use crate::engine::modules::require;
+use crate::engine::table::table;
 use crate::formats::mac_os;
-use crate::perl::stat::{self, Stat};
-use crate::perl::symtab::{is_mac, is_windows};
-use crate::perl::{time, PStr, Sv};
-use crate::{pcat, pdata, rx};
+use crate::sys::time;
+use crate::sys::stat::{self, Stat};
+use crate::sys::system::{is_mac, is_windows};
+use crate::value::{LookUp, Str, Value};
 
 impl ExifTool {
-    /// `$self->GetNewValue($tag, \$nvHash)` for a tag that describes the file itself, like
+    /// `GetNewValue` for a tag that describes the file itself, like
     /// FileName or MDItemUserTags: its new value, and what else is known about it.
-    pub(crate) fn new_file_value(&mut self, tag: &str) -> (Option<Sv>, Option<NvRef>) {
+    pub(crate) fn new_file_value(&mut self, tag: &str) -> (Option<Value>, Option<NvRef>) {
         if self.w.new_value.is_empty() {
             return (None, None);
         }
         let info = table("Extra").info(tag).filter(|t| t.is_writable()).or_else(|| {
-            let attr = pdata!("MacOS.pm/delXAttr").lookup(tag);
+            let attr = tables::mac_os::DEL_XATTR.look_up(tag);
             match attr {
-                Some(id) => table("MacOS::XAttr").info(id.to_pstr()),
+                Some(id) => table("MacOS::XAttr").info(id),
                 None => table("MacOS::MDItem").info(tag),
             }
         });
@@ -29,17 +31,15 @@ impl ExifTool {
         (nv.as_ref().and_then(|nv| self.get_new_value(nv)), nv)
     }
 
-    /// `$self->SetFileModifyDate($file, $originalTime, $tag, $isUnixTime)`: set the date of
+    /// `SetFileModifyDate`: set the date of
     /// a file from the new value of FileModifyDate (or `tag`). `original` is the date that is
     /// shifted, in seconds since 1970 if `is_unix_time` is set and otherwise as the age in
     /// days; by default it is the date of the file. Returns 1 if the date was changed, 0 if
     /// there was nothing to do, -1 if there was an error.
-    ///
-    /// @perl Image::ExifTool::SetFileModifyDate
     pub fn set_file_modify_date<'a>(
         &mut self,
         file: impl Into<Target<'a>>,
-        original: Option<Sv>,
+        original: Option<Value>,
         tag: Option<&str>,
         is_unix_time: bool,
     ) -> i64 {
@@ -55,7 +55,7 @@ impl ExifTool {
         }
         if overwriting < 0 {
             // are we shifting time?
-            let original = match original.filter(Sv::is_defined) {
+            let original = match original.filter(Value::is_defined) {
                 Some(t) if is_unix_time => t,
                 Some(age) => (time::now() - age.to_num() * 86400.0 + 0.5).trunc().into(),
                 // use original time of this file if not specified
@@ -83,16 +83,14 @@ impl ExifTool {
         1
     }
 
-    /// `$self->SetFileName($file, $newName, $option, $usedFlag)`: rename a file. The new
+    /// `SetFileName`: rename a file. The new
     /// name is made from the new values of FileName and Directory if it isn't given. An
     /// existing file isn't replaced, and directories are created as necessary.
     ///
     /// `option` is "HardLink" or "SymLink" to create a link instead of renaming, or "Test"
     /// to only print the new name; then `used` is false if a file with the new name will no
     /// longer exist. Returns 1 if the name was changed, 0 if not, -1 if there was an error.
-    ///
-    /// @perl Image::ExifTool::SetFileName
-    pub fn set_file_name(&mut self, file: &PStr, new: Option<&PStr>, option: Option<&str>, used: Option<bool>) -> i64 {
+    pub fn set_file_name(&mut self, file: &Str, new: Option<&Str>, option: Option<&str>, used: Option<bool>) -> i64 {
         let option = option.unwrap_or("");
         let is_link = option.ends_with("Link");
         let Some(mut new) = new.cloned().or_else(|| self.new_name(file, option)) else {
@@ -124,7 +122,7 @@ impl ExifTool {
             }
         }
         if option == "Test" {
-            self.options.text_out.write(pcat!["'", file, "' --> '", new, "'\n"]);
+            self.options.text_out.write(strcat!["'", file, "' --> '", new, "'\n"]);
             return 1;
         }
         // create directory for new file if necessary
@@ -152,7 +150,7 @@ impl ExifTool {
                 return -1;
             }
             "SymLink" => {
-                new = new.strip_prefix(b"./").map_or(new.clone(), PStr::from); // remove leading "./"
+                new = new.strip_prefix(b"./").map_or(new.clone(), Str::from); // remove leading "./"
                 if let Err(e) = sym_link(file, &new) {
                     self.warn(e);
                     return -1;
@@ -173,13 +171,13 @@ impl ExifTool {
     }
 
     /// New name of a file from the new values of its tags.
-    fn new_name(&mut self, file: &PStr, option: &str) -> Option<PStr> {
+    fn new_name(&mut self, file: &Str, option: &str) -> Option<Str> {
         let tag = match option {
             "" => {
                 let mut value = |tag: &str| {
                     let (val, nv) = self.new_file_value(tag);
                     let is_new = val.is_some() && self.is_overwriting(&nv?, Some(&file.into())) != 0;
-                    val.filter(|_| is_new).map(|v| v.to_pstr())
+                    val.filter(|_| is_new).map(|v| v.to_str())
                 };
                 let (name, dir) = (value("FileName"), value("Directory"));
                 let new = name.map(|n| get_new_file_name(file, &n));
@@ -193,12 +191,12 @@ impl ExifTool {
             "Test" => "TestName",
             _ => return None,
         };
-        self.new_file_value(tag).0.map(|v| v.to_pstr())
+        self.new_file_value(tag).0.map(|v| v.to_str())
     }
 
     /// Validate a new file name in Windows. Returns false if it isn't allowed.
-    fn check_windows_name(&mut self, name: &PStr) -> bool {
-        let found = |re: &crate::perl::Regex| re.is_match(name);
+    fn check_windows_name(&mut self, name: &Str) -> bool {
+        let found = |re: &crate::regex::Regex| re.is_match(name);
         let bad = if found(rx!(r#"[\0-\x1f<>"|*]"#)) {
             Some("contains reserved characters")
         } else if name.contains(&b':') && !found(rx!(r"^[A-Z]:[^:]*$"; "i")) {
@@ -226,8 +224,8 @@ impl ExifTool {
     }
 
     /// Move a file that can't be renamed: copy it, and remove the original.
-    fn move_file(&mut self, file: &PStr, new: &PStr) -> bool {
-        let message = |s: &str, name: &PStr| [s.as_bytes(), b" '", name, b"'"].concat();
+    fn move_file(&mut self, file: &Str, new: &Str) -> bool {
+        let message = |s: &str, name: &Str| [s.as_bytes(), b" '", name, b"'"].concat();
         let Ok(mut input) = self.open(file, Mode::Read) else {
             self.error(message("Error opening", file));
             return false;
@@ -258,10 +256,8 @@ impl ExifTool {
         true
     }
 
-    /// `$self->SetSystemTags($file)`: set permissions, owner and macOS attributes of a file.
+    /// `SetSystemTags`: set permissions, owner and macOS attributes of a file.
     /// Returns 1 if something was set, 0 if there was nothing to do, -1 if there was an error.
-    ///
-    /// @perl Image::ExifTool::SetSystemTags
     pub fn set_system_tags<'a>(&mut self, file: impl Into<Target<'a>>) -> i64 {
         let file = file.into();
         let mut result = 0;
@@ -282,7 +278,7 @@ impl ExifTool {
         let uid = self.new_file_value("FileUserID").0;
         let gid = self.new_file_value("FileGroupID").0;
         if uid.is_some() || gid.is_some() {
-            let id = |v: &Option<Sv>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0).map(|n| n as u32);
+            let id = |v: &Option<Value>| v.as_ref().map(|v| v.to_int()).filter(|&n| n >= 0).map(|n| n as u32);
             let is_set = match &file {
                 Target::Name(name) => stat::set_owner(&self.encode_file_name(name), id(&uid), id(&gid)),
                 Target::Open(file) => stat::set_owner_of(file, id(&uid), id(&gid)),
@@ -304,12 +300,12 @@ impl ExifTool {
         let is_new = |et: &mut ExifTool, tag: &str| et.new_file_value(tag).1.is_some();
         let tags = mac_os::writable_tags();
         // (looking up the tags loads their module)
-        require("Image::ExifTool::MacOS");
+        require("MacOS");
         if let Some(first) = tags.iter().position(|t| is_new(self, t)) {
             if is_mac() {
                 match &file {
                     Target::Name(name) => {
-                        let res = mac_os::set_mac_os_tags(self, name, &tags);
+                        let res = mac_os::set_mac_os_tags(self, name, tags);
                         if res == 1 || result == 0 {
                             result = res;
                         }
@@ -360,11 +356,9 @@ impl ExifTool {
         1
     }
 
-    /// `$self->SetFileTime($file, $atime, $mtime, $ctime, $noWarn)`: set the times of a
+    /// `SetFileTime`: set the times of a
     /// file, in seconds since 1970. Times that aren't given don't change. The creation time
     /// can only be set on Windows. `no_warn` suppresses the last of the warnings.
-    ///
-    /// @perl Image::ExifTool::SetFileTime
     pub fn set_file_time<'a>(
         &mut self,
         file: impl Into<Target<'a>>,
@@ -405,7 +399,7 @@ impl ExifTool {
     }
 
     /// The part of `SetFileTime` for a file that can't be opened, such as a directory.
-    fn set_time_by_name(&mut self, file: &PStr, atime: Option<f64>, mtime: Option<f64>) -> bool {
+    fn set_time_by_name(&mut self, file: &Str, atime: Option<f64>, mtime: Option<f64>) -> bool {
         let mut success = false;
         if atime.is_some() || mtime.is_some() {
             let (a, m) = self.get_file_time(file).map_or((None, None), |(a, m, _)| (Some(a), Some(m)));
@@ -421,8 +415,6 @@ impl ExifTool {
 
     /// Set the times of the file that the standard output is redirected to. This fails with a
     /// warning if it isn't a file.
-    ///
-    /// @perl Image::ExifTool::SetFileTime
     pub fn set_stdout_time(&mut self, atime: Option<f64>, mtime: Option<f64>, ctime: Option<f64>) -> bool {
         match standard_output() {
             Ok(f) => self.set_file_time(&f, atime, mtime, ctime, false),
@@ -430,11 +422,9 @@ impl ExifTool {
         }
     }
 
-    /// `$self->CopyFileAttrs($src, $dst)`: copy permissions and owner of a file, except
+    /// `CopyFileAttrs`: copy permissions and owner of a file, except
     /// those that are written.
-    ///
-    /// @perl Image::ExifTool::CopyFileAttrs
-    pub fn copy_file_attrs(&mut self, src: &PStr, dst: &PStr) {
+    pub fn copy_file_attrs(&mut self, src: &Str, dst: &Str) {
         let Ok(old) = Stat::of(&self.encode_file_name(src)) else { return };
         let dst = self.encode_file_name(dst);
         // copy file attributes unless we already set them
@@ -448,10 +438,8 @@ impl ExifTool {
         }
     }
 
-    /// `$self->Rename($from, $to)`: rename a file, replacing an existing file.
-    ///
-    /// @perl Image::ExifTool::Rename
-    pub fn rename_file(&mut self, from: &PStr, to: &PStr) -> bool {
+    /// `Rename`: rename a file, replacing an existing file.
+    pub fn rename_file(&mut self, from: &Str, to: &Str) -> bool {
         let (from, to) = (self.encode_file_name(from), self.encode_file_name(to));
         for _ in 0..50 {
             if files::rename(&from, &to).is_ok() {
@@ -467,23 +455,19 @@ impl ExifTool {
         false
     }
 
-    /// `$self->Unlink(@files)`: returns the number of files deleted.
-    ///
-    /// @perl Image::ExifTool::Unlink
-    pub fn unlink(&mut self, files: &[PStr]) -> i64 {
+    /// `Unlink`: returns the number of files deleted.
+    pub fn unlink(&mut self, files: &[Str]) -> i64 {
         files.iter().filter(|f| files::remove(&self.encode_file_name(f)).is_ok()).count() as i64
     }
 
-    /// `$self->IsSameFile($file, $file2)`: are these names for the same file? They can be
+    /// `IsSameFile`: are these names for the same file? They can be
     /// if only the case is different.
-    ///
-    /// @perl Image::ExifTool::IsSameFile
-    pub fn is_same_file(&mut self, file: &PStr, file2: &PStr) -> bool {
+    pub fn is_same_file(&mut self, file: &Str, file2: &Str) -> bool {
         if !file.eq_ignore_ascii_case(file2) {
             return false; // (only looking for differences in case)
         }
         let suffix = format!("_ExifTool_tmp_{}", std::process::id());
-        let tmp = |f: &PStr| PStr::from([&f[..], suffix.as_bytes()].concat());
+        let tmp = |f: &Str| Str::from([&f[..], suffix.as_bytes()].concat());
         let (tmp1, tmp2) = (tmp(file), tmp(file2));
         if self.open(&tmp1, Mode::Write).is_err() {
             return false;
@@ -496,22 +480,22 @@ impl ExifTool {
 
 /// `link($file, $new)`: this follows symbolic links or not, depending on the system.
 #[cfg(unix)]
-fn hard_link(file: &PStr, new: &PStr) -> bool {
-    let name = |s: &PStr| std::ffi::CString::new(s.to_vec());
+fn hard_link(file: &Str, new: &Str) -> bool {
+    let name = |s: &Str| std::ffi::CString::new(s.to_vec());
     let (Ok(file), Ok(new)) = (name(file), name(new)) else { return false };
     // SAFETY: both names are valid C strings
     unsafe { libc::link(file.as_ptr(), new.as_ptr()) == 0 }
 }
 
-#[cfg(not(unix))]
-fn hard_link(file: &PStr, new: &PStr) -> bool {
+#[cfg(windows)]
+fn hard_link(file: &Str, new: &Str) -> bool {
     use crate::engine::files::path;
     std::fs::hard_link(path(file), path(new)).is_ok()
 }
 
 /// `symlink($file, $new)`. The error is a warning.
 #[cfg(unix)]
-fn sym_link(file: &PStr, new: &PStr) -> Result<(), PStr> {
+fn sym_link(file: &Str, new: &Str) -> Result<(), Str> {
     use crate::engine::files::{path, real_path};
     // path to linked file must be relative to the directory of the link, but this one is
     // relative to the current directory, so convert it to an absolute path
@@ -525,19 +509,17 @@ fn sym_link(file: &PStr, new: &PStr) -> Result<(), PStr> {
         .map_err(|_| [b"Error creating symbolic link '", &new[..], b"'"].concat().into())
 }
 
-#[cfg(not(unix))]
-fn sym_link(_: &PStr, _: &PStr) -> Result<(), PStr> {
+#[cfg(windows)]
+fn sym_link(_: &Str, _: &Str) -> Result<(), Str> {
     Err("SymLink not supported in Windows".into())
 }
 
-/// `GetNewFileName($file, $newName)`: new path for a file. `new` may be a name, a
+/// `GetNewFileName`: new path for a file. `new` may be a name, a
 /// directory with a trailing slash, or both.
-///
-/// @perl Image::ExifTool::GetNewFileName
-pub fn get_new_file_name(file: &PStr, new: &PStr) -> PStr {
+pub fn get_new_file_name(file: &Str, new: &Str) -> Str {
     // (as in Perl, only one line of the name is used if it contains newlines)
     let parts = rx!(r"(.*/)(.*)").captures(file);
-    let (dir, name) = parts.map_or((PStr::EMPTY, file.clone()), |m| (m.pstr(1), m.pstr(2)));
+    let (dir, name) = parts.map_or((Str::EMPTY, file.clone()), |m| (m.str(1), m.str(2)));
     if rx!(r"/$").is_match(new) {
         [&new[..], &name].concat().into() // change dir only
     } else if !new.contains(&b'/') {
@@ -545,56 +527,6 @@ pub fn get_new_file_name(file: &PStr, new: &PStr) -> PStr {
     } else {
         new.clone() // else change dir and name
     }
-}
-
-/// An argument of a function that is called by its Perl name (undef if it is missing).
-fn arg(a: &[Sv], i: usize) -> Sv {
-    a.get(i).cloned().unwrap_or_default()
-}
-
-fn opt_text(a: &[Sv], i: usize) -> Option<String> {
-    arg(a, i).defined().map(|v| v.to_text())
-}
-
-// (for programs in configuration files)
-crate::subs! { "Image::ExifTool" =>
-    List SplitFileName = |_, a| {
-        let (dir, name) = split_file_name(&arg(a, 0).to_pstr());
-        vec![dir.into(), name.into()]
-    };
-    List GetFileTime = |et, a| match et.get_file_time(&arg(a, 1).to_pstr()) {
-        Some((atime, mtime, ctime)) => vec![atime.into(), mtime.into(), ctime.into()],
-        None => Vec::new(),
-    };
-    Val GetNewFileName = |_, a| get_new_file_name(&arg(a, 0).to_pstr(), &arg(a, 1).to_pstr()).into();
-    Val SetFileModifyDate = |et, a| {
-        let tag = opt_text(a, 3);
-        et.set_file_modify_date(&arg(a, 1).to_pstr(), arg(a, 2).defined(), tag.as_deref(), arg(a, 4).truthy()).into()
-    };
-    Val SetFileName = |et, a| {
-        let (new, option) = (arg(a, 2).defined().map(|n| n.to_pstr()), opt_text(a, 3));
-        let used = arg(a, 4).defined().map(|u| u.truthy());
-        et.set_file_name(&arg(a, 1).to_pstr(), new.as_ref(), option.as_deref(), used).into()
-    };
-    Val SetSystemTags = |et, a| et.set_system_tags(&arg(a, 1).to_pstr()).into();
-    Val SetFileTime = |et, a| {
-        let time = |i| arg(a, i).defined().map(|t| t.to_num());
-        Sv::bool(et.set_file_time(&arg(a, 1).to_pstr(), time(2), time(3), time(4), arg(a, 5).truthy()))
-    };
-    Val CopyFileAttrs = |et, a| {
-        et.copy_file_attrs(&arg(a, 1).to_pstr(), &arg(a, 2).to_pstr());
-        Sv::Undef
-    };
-    Val CreateDirectory = |et, a| match et.create_directory(&arg(a, 1).to_pstr()) {
-        Ok(true) => Sv::str(""),
-        Ok(false) => Sv::Undef,
-        Err(e) => e.into(),
-    };
-    Val Rename = |et, a| Sv::bool(et.rename_file(&arg(a, 1).to_pstr(), &arg(a, 2).to_pstr()));
-    Val Unlink = |et, a| {
-        let files: Vec<PStr> = a.iter().skip(1).map(Sv::to_pstr).collect();
-        et.unlink(&files).into()
-    };
 }
 
 #[cfg(test)]
@@ -622,7 +554,7 @@ mod tests {
         let mut et = ExifTool::new();
         let tmp = temporary("times");
         std::fs::create_dir_all(&tmp).unwrap();
-        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
+        let name = |n: &str| Str::from(format!("{tmp}/{n}"));
         let (a, b) = (name("a"), name("b"));
         std::fs::write(format!("{tmp}/a"), "text").unwrap();
         assert!(et.set_file_time(&a, Some(1e9), Some(1.1e9 + 0.5), None, false));
@@ -652,7 +584,7 @@ mod tests {
         et.options.text_out = OutFile::mem();
         let tmp = temporary("names");
         std::fs::create_dir_all(&tmp).unwrap();
-        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
+        let name = |n: &str| Str::from(format!("{tmp}/{n}"));
         let warning = |et: &mut ExifTool| {
             let w = et.raw_value("Warning").to_text().replace(&tmp, "");
             et.delete_tag(&"Warning".into());
@@ -667,7 +599,7 @@ mod tests {
         assert_eq!(warning(&mut et), "File '/b' already exists");
         assert_eq!(et.set_file_name(&a, Some(&a), None, None), 0);
         assert_eq!(warning(&mut et), "File name is unchanged");
-        assert_eq!(et.set_file_name(&a, Some(&PStr::EMPTY), None, None), -1);
+        assert_eq!(et.set_file_name(&a, Some(&Str::EMPTY), None, None), -1);
         assert_eq!(warning(&mut et), "New file name is empty");
         // "Test" only prints the name (even of an existing file if that will be renamed)
         assert_eq!(et.set_file_name(&"a".into(), Some(&"b".into()), Some("Test"), None), 1);
@@ -678,7 +610,7 @@ mod tests {
         assert_eq!(text, "'a' --> 'b'\n'/a' --> '/b'\n");
         // rename a file and link to it
         assert_eq!(et.set_file_name(&a, Some(&c), None, None), 1);
-        assert_eq!(et.get("NewName").to_pstr(), c);
+        assert_eq!(et.get("NewName").to_str(), c);
         assert!(!et.exists(&a, false) && et.exists(&c, false));
         assert_eq!(et.set_file_name(&c, Some(&a), Some("HardLink"), None), 1);
         std::fs::write(format!("{tmp}/a"), "new").unwrap();

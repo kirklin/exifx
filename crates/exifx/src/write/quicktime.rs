@@ -18,53 +18,41 @@ pub mod items;
 pub mod keys;
 pub mod media;
 pub mod values;
-
-use crate::data::Node;
+use crate::rx;
+use crate::engine::{ExifTool, FxIndexMap};
 use crate::engine::binary::{be16, be32, get16u, get32u, read_value, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{get_tag_table, is_set_up, require, sub_dir_table, table, Entry, Table};
-use crate::engine::tag::{code_from_sv, SubDir, TagId, TagRef};
-use crate::engine::{ExifTool, FxIndexMap};
+use crate::engine::table::{table, Entry, Table};
+use crate::engine::tag::{Condition, TagId, TagRef};
+use crate::formats::mie::process_mie;
+use crate::formats::quicktime::{identify_trailers, sub_dir_base, trim_null, Trailer};
 use crate::formats::quicktime::convert::{get_lang_code, printable_tag_id, quicktime_format, unpack_lang};
 use crate::formats::quicktime::items::{parse_item_prop_assoc, warn_unsorted};
-use crate::formats::quicktime::{identify_trailers, sub_dir_base, trim_null, Trailer};
-use crate::perl::{num, PStr, Sv};
+use crate::tables::{self, Cx};
+use crate::tables::def::{SubDir, TextNames};
+use crate::value::{num, LookUp, Str, Value};
 use crate::write::new_value::NvRef;
 use crate::write::values::write_value;
 use crate::write::writer::TagsById;
-use crate::{pdata, rx};
 use keys::{keys_group, media_name, source_tag, Keys};
 use media::{Chunk, ChunkOffset, ChunkOffsets, Edit, OffsetKind};
+use values::{data_type, format_qt_value, get_lang_info, pack_lang_code};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-use values::{data_type, format_qt_value, get_lang_info, pack_lang_code};
 
-crate::subs! { "Image::ExifTool::QuickTime" =>
-    Write WriteQuickTime = write_quicktime;
-    Write WriteKeys = keys::write_keys;
-    Write WriteNextbase = |et, dir, _| keys::write_nextbase(et, dir);
-    Process WriteMOV = |et, dir, _| write_mov(et, dir);
-    Lang GetLangInfo = |_, tag, lang| {
-        require(PERL_FILE);
-        get_lang_info(tag, Some(&lang.into()))
-    };
-    Check CheckQTValue = |_, tag, val| {
-        require(PERL_FILE);
-        values::check_qt_value(tag, val)
-    };
-    Val ConvInvISO6709 = |_, a| values::conv_inv_iso6709(&arg(a)).into();
-    Val PrintInvGPSCoordinates = |_, a| values::print_inv_gps_coordinates(&arg(a)).into();
+/// The tag for another language: this is the function of the tables.
+pub fn lang_info(_: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+    require("WriteQuickTime");
+    get_lang_info(tag, Some(&lang.into()))
 }
 
-fn arg(args: &[Sv]) -> PStr {
-    args.first().map(Sv::to_pstr).unwrap_or_default()
+/// Check a new value for a tag of QuickTime.
+pub fn check_qt_value(_: &mut ExifTool, tag: &TagRef, val: &mut Value) -> Option<Str> {
+    values::check_qt_value(tag, val)
 }
-
-/// The tag tables are changed when this file is loaded: see [`on_load`].
-const PERL_FILE: &str = "Image/ExifTool/WriteQuickTime.pl";
 
 /// Numeric code for default ('und') language
 const UND_LANG: i64 = 0x55c4;
@@ -72,52 +60,13 @@ const UND_LANG: i64 = 0x55c4;
 /// Maximum size of atom to read into memory (100 MB)
 const MAX_READ_LEN: i64 = 100_000_000;
 
-/// Changes made to the QuickTime tables when `WriteQuickTime.pl` is loaded: mark UserData tags
-/// that don't have ItemList counterparts as Preferred, and set Preferred to 0 for any Avoid-ed
-/// tag. Also, for now, set Writable to 0 for any tag with a RawConv and no RawConvInv.
-pub fn on_load() {
-    let mut preferred = HashSet::new();
-    // (Tags that only have a name get a definition when their table is set up. This is done first, except
-    // when all tables are loaded for a list. Then the names of ItemList tags don't matter for them.)
-    let is_set_up = is_set_up("Image::ExifTool::QuickTime::UserData");
-    let user_data = table("QuickTime::UserData");
-    let only_names = user_data.keys().into_iter().filter(|id| !is_set_up && user_data.is_only_name(id));
-    for t in only_names.filter_map(|id| user_data.info(id)) {
-        t.set("Preferred", 1);
-    }
-    let single_tags = |name| {
-        let table = table(name);
-        table.keys().into_iter().filter_map(move |id| table.entry(id)?.single().cloned())
-    };
-    // (returns true for tags that are avoided)
-    let check = |t: &TagRef| {
-        if t.raw_conv().is_some() && t.raw_conv_inv().is_none() {
-            t.set_writable("0");
-        }
-        if t.avoid() {
-            t.set("Preferred", 0);
-        }
-        t.avoid()
-    };
-    for t in single_tags("QuickTime::ItemList") {
-        if !check(&t) && t.get("Preferred").defined().is_none_or(|p| p.truthy()) {
-            preferred.insert(t.name());
-        }
-    }
-    for t in single_tags("QuickTime::UserData") {
-        if !check(&t) && !t.has("Preferred") && !preferred.contains(&t.name()) {
-            t.set("Preferred", 1);
-        }
-    }
-}
-
 // ---- state ----------------------------------------------------------------------------
 
 /// What is known about the file being written.
 #[derive(Default)]
 pub struct State {
-    /// `DirMap`: parent of each directory in this type of file
-    dir_map: Option<Node>,
+    /// Parent of each directory in this type of file.
+    dir_map: TextNames,
     /// `DidTag`: new values that have been written
     did_tag: HashSet<*const crate::write::new_value::NewValue>,
     /// Entries of the 'keys' boxes by the name of their group
@@ -146,7 +95,7 @@ impl State {
 /// Reference to a file with media data.
 struct DataRef {
     /// Type: "alis", "rsrc", "url "
-    kind: PStr,
+    kind: Str,
     /// Version and flags
     flags: i64,
 }
@@ -169,14 +118,14 @@ pub struct BoxPos {
 
 /// Boxes that have been written, by their type. (Only the last one of each type.)
 #[derive(Default)]
-pub struct Boxes(FxIndexMap<PStr, BoxPos>);
+pub struct Boxes(FxIndexMap<Str, BoxPos>);
 
 impl Boxes {
     fn get(&self, tag: &str) -> Option<&BoxPos> {
         self.0.get(tag.as_bytes())
     }
 
-    fn insert(&mut self, tag: impl Into<PStr>, place: BoxPos) {
+    fn insert(&mut self, tag: impl Into<Str>, place: BoxPos) {
         self.0.insert(tag.into(), place);
     }
 }
@@ -190,7 +139,7 @@ enum Stop {
     /// Nothing else to do
     Last,
     /// There is an error that could possibly be due to an unknown trailer
-    Problem(PStr),
+    Problem(Str),
     /// Give up
     Fail,
 }
@@ -201,7 +150,7 @@ impl From<Fail> for Stop {
     }
 }
 
-fn problem(msg: impl Into<PStr>) -> Stop {
+fn problem(msg: impl Into<Str>) -> Stop {
     Stop::Problem(msg.into())
 }
 
@@ -210,11 +159,11 @@ enum Edited {
     /// Copy it
     Keep,
     /// Copy it with this data, which was changed by the function for the directory
-    KeepSorted(PStr),
+    KeepSorted(Str),
     /// Don't write it
     Drop,
     /// Replace its data. The offsets in it are relative to its start.
-    New(PStr, Vec<ChunkOffset>),
+    New(Str, Vec<ChunkOffset>),
 }
 
 /// What to create for new tags in the groups for keys.
@@ -242,7 +191,7 @@ struct Atom {
     header: Vec<u8>,
     /// Size without the header
     size: i64,
-    data: PStr,
+    data: Str,
 }
 
 // ---- the atoms of a directory ---------------------------------------------------------
@@ -252,18 +201,18 @@ struct Atoms {
     raf: Raf,
     table: Table,
     /// Data of the containing atom. `None` if reading from a file.
-    data: Option<PStr>,
-    dir_name: PStr,
-    dir_id: PStr,
-    parent: PStr,
+    data: Option<Str>,
+    dir_name: Str,
+    dir_id: Str,
+    parent: Str,
     dir_base: i64,
     /// The atoms may contain 'data' atoms
     has_data: bool,
 
     /// `$curPath`, `$writePath`: path of this directory, and the one where a directory with
     /// this name is created
-    path: PStr,
-    write_path: PStr,
+    path: Str,
+    write_path: Str,
     keys_group: &'static str,
     keys_path: &'static str,
     create_keys: CreateKeys,
@@ -274,7 +223,7 @@ struct Atoms {
     /// New tags for this directory
     new_tags: TagsById,
     /// Those in other languages, by the ID of the tag for the default language
-    lang_tags: HashMap<PStr, BTreeMap<PStr, TagRef>>,
+    lang_tags: HashMap<Str, BTreeMap<Str, TagRef>>,
 
     /// Atoms that have been written
     out: Vec<u8>,
@@ -282,14 +231,14 @@ struct Atoms {
     /// `%boxPos`: where these atoms are
     boxes: Boxes,
     /// `%didDir`: IDs of the tags with a sub-directory that have been found
-    did_dir: HashSet<PStr>,
+    did_dir: HashSet<Str>,
     /// `%writeLast`: atoms to write after the media data, by their order
-    write_last: BTreeMap<PStr, Vec<u8>>,
+    write_last: BTreeMap<Str, Vec<u8>>,
     /// Media data
     mdat: Vec<Chunk>,
     trailer: Option<Box<Trailer>>,
     /// Terminator at the end of the atoms
-    terminator: Option<PStr>,
+    terminator: Option<Str>,
 
     /// Number of the atom in an 'ipco' box
     index: Option<i64>,
@@ -300,17 +249,14 @@ struct Atoms {
     /// Number of tags that have been deleted without a message
     deleted: i64,
     /// ID of the current atom, and of the last one that is known
-    tag: PStr,
-    last_tag: PStr,
+    tag: Str,
+    last_tag: Str,
     /// Position of the current atom
     last_pos: i64,
 }
 
 /// Write the atoms in another atom. Returns `None` if this isn't possible.
-///
-/// @perl Image::ExifTool::QuickTime::WriteQuickTime
-pub fn write_quicktime(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    require(PERL_FILE);
+pub fn write_quicktime(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let data = dir.data_pt.clone()?;
     let mut atoms = Atoms::new(et, dir, table, Raf::from_data(data));
     atoms.rewrite(et).ok()?;
@@ -345,7 +291,7 @@ fn write_atoms(et: &mut ExifTool, dir: &DirInfo, table: Table) -> bool {
 impl Atoms {
     fn new(et: &mut ExifTool, dir: &DirInfo, table: Table, raf: Raf) -> Atoms {
         let dir_name = dir.name();
-        let path = PStr::from(et.path.join(&b'-'));
+        let path = Str::from(et.path.join(&b'-'));
         if dir.start() != 0 {
             raf.seek(dir.start(), 1); // skip header if it exists
         }
@@ -358,7 +304,7 @@ impl Atoms {
             raf,
             table,
             data: dir.data_pt.clone(),
-            dir_id: dir.dir_id.as_ref().map(Sv::to_pstr).unwrap_or_default(),
+            dir_id: dir.dir_id.as_ref().map(Value::to_str).unwrap_or_default(),
             parent: dir.parent(),
             dir_base: dir.base(),
             has_data: dir.flag("HasData"),
@@ -383,8 +329,8 @@ impl Atoms {
             count,
             track: 0,
             deleted: 0,
-            tag: PStr::EMPTY,
-            last_tag: PStr::EMPTY,
+            tag: Str::EMPTY,
+            last_tag: Str::EMPTY,
             last_pos: 0,
             dir_name,
         };
@@ -422,8 +368,8 @@ impl Atoms {
             // make lookup of language tags for each ID
             for (id, t) in &self.new_tags {
                 if let Some(source) = source_tag(t).filter(|_| has_lang(t)) {
-                    let tags = self.lang_tags.entry(source.id().to_pstr()).or_default();
-                    tags.insert(id.to_pstr(), t.clone());
+                    let tags = self.lang_tags.entry(source.id().to_str()).or_default();
+                    tags.insert(id.to_str(), t.clone());
                 }
             }
         }
@@ -441,13 +387,13 @@ impl Atoms {
         for (tag, t) in new_tags {
             let Some(index) = index_of(&t).or_else(|| index_of(&source_tag(&t)?)) else { continue };
             let mut id = (index as u32).to_be_bytes().to_vec();
-            if let Some(lang) = t.lang_code().filter(PStr::truthy) {
+            if let Some(lang) = t.lang_code().filter(Str::truthy) {
                 // add to lookup of language tags we are writing with this ID
-                self.lang_tags.entry(id[..].into()).or_default().insert(tag.to_pstr(), t.clone());
+                self.lang_tags.entry(id[..].into()).or_default().insert(tag.to_str(), t.clone());
                 id.push(b'-');
                 id.extend_from_slice(&lang);
             }
-            self.new_tags.insert(PStr::from(id).into(), t);
+            self.new_tags.insert(Str::from(id).into(), t);
         }
     }
 
@@ -497,8 +443,8 @@ impl Atoms {
     /// Delete an empty Meta box, and temporary Keys variables after Meta is processed.
     fn finish_meta(&mut self, et: &mut ExifTool) {
         // delete any Meta box with no useful information (ie. only 'hdlr','keys','lang','ctry')
-        let empty = pdata!("WriteQuickTime.pl/emptyMeta");
-        let names: Option<Vec<&str>> = self.boxes.0.keys().map(|tag| Some(empty.lookup(tag)?.text())).collect();
+        let empty = tables::quicktime::EMPTY_META;
+        let names: Option<Vec<&str>> = self.boxes.0.keys().map(|tag| empty.look_up(tag)).collect();
         if let Some(mut names) = names {
             if !names.is_empty() {
                 names.sort_unstable();
@@ -576,7 +522,7 @@ impl Atoms {
             self.check_garbage(et, header.len() as i64, size, data.len() as i64)?;
             header.clear();
         }
-        let data = if header.is_empty() { PStr::EMPTY } else { data };
+        let data = if header.is_empty() { Str::EMPTY } else { data };
         let mut atom = Atom { header, size, data };
         // save the handler type of the track media
         if self.tag == "hdlr" && atom.data.len() >= 12 && et.path.last().is_some_and(|d| d == "Media") {
@@ -795,11 +741,11 @@ impl Atoms {
 
     /// Rewrite an atom, or copy it if nothing changes.
     fn write_atom(&mut self, et: &mut ExifTool, atom: &mut Atom) -> Result<(), Stop> {
-        let val = Sv::Str(atom.data.clone());
+        let val = Value::Str(atom.data.clone());
         let mut info = et.find_tag_info(self.table, &TagId::from(&self.tag), Some(&val), None, None).found();
         // call write hook if it exists
-        if let Some(hook) = info.as_ref().and_then(|t| code_from_sv(&t.get("WriteHook"))) {
-            if let Err(msg) = et.call_uncaught(&hook, &mut [val, Sv::Et]) {
+        if let Some((info, hook)) = info.as_ref().and_then(|t| Some((t, t.write_hook()?))) {
+            if let Err(msg) = Cx::of(et, info).run(hook, &val) {
                 et.warn(msg);
             }
         }
@@ -855,13 +801,13 @@ impl Atoms {
             }
         }
         self.save_data_refs(et, atom)?;
-        let last = info.as_ref().and_then(|t| t.str("WriteLast")).filter(PStr::truthy);
+        let last = info.as_ref().and_then(|t| t.str("WriteLast")).filter(Str::truthy);
         self.write_box(last, &atom.header, &atom.data);
         Ok(())
     }
 
     /// Write the header and data of an atom, either now or after the media data.
-    fn write_box(&mut self, last: Option<PStr>, header: &[u8], data: &[u8]) {
+    fn write_box(&mut self, last: Option<Str>, header: &[u8], data: &[u8]) {
         let out = match last {
             Some(order) => self.write_last.entry(order).or_default(),
             None => {
@@ -885,7 +831,7 @@ impl Atoms {
         let primary = primary.or_else(|| items.keys().next().copied()).unwrap_or(0);
         warn_unsorted(items);
         let primary_refs = items.get(&primary).map(|i| i.refers_to.clone()).unwrap_or_default();
-        let dont = pdata!("Image::ExifTool::QuickTime::dontInherit").lookup(&self.tag).map_or(0, |n| n.to_int());
+        let dont = tables::quicktime::DONT_INHERIT.look_up(&self.tag).unwrap_or(0);
         items.iter().any(|(&id, item)| {
             item.association.iter().flatten().any(|&prop| prop == index)
                 && (id == primary
@@ -903,9 +849,9 @@ impl Atoms {
             et.set("MediaType", ""); // init media type for this track
             et.qt.writing.assumed_data_ref = false;
         }
-        let sub_table = sub_dir_table(sub);
-        let name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or_else(|| info.name());
-        let (start, local_base) = sub_dir_base(et, sub);
+        let sub_table = sub.table_or_empty();
+        let name = sub.dir_name().unwrap_or_else(|| info.name());
+        let (start, local_base) = sub_dir_base(sub);
         let mut base = self.dir_base + self.raf.tell() - atom.size;
         let mut header_len = start;
         // handle case where known trailer is the payload of a "DontRead" box (eg. 'inst')
@@ -926,21 +872,21 @@ impl Atoms {
             parent: Some(self.dir_name.clone()),
             dir_name: Some(name.clone()),
             tag_info: Some(info.clone()),
-            dir_id: Some(Sv::Str(self.tag.clone())),
+            dir_id: Some(Value::Str(self.tag.clone())),
             data_pt: Some(atom.data.clone()),
             data_len: Some(atom.size),
             data_pos: Some(-local_base.unwrap_or(0)),
             dir_start: Some(start),
             dir_len: Some(atom.size - start),
             base: Some(base),
-            multi: sub.get("Multi").defined().map(|v| v.to_int()), // necessary?
+            multi: sub.more_int("Multi"), // necessary?
             out_file: Some(OutFile::mem()),
             // hold details about chunk offset table
             chunk_offsets: Some(chunk_offsets.clone()),
             ..DirInfo::default()
         };
         dir.set("Name", info.name());
-        dir.set("HasData", sub.get("HasData"));
+        dir.set("HasData", sub.more_int("HasData"));
         dir.set("NoRefTest", 1); // don't check directory references
         dir.set("WriteGroup", info.get("WriteGroup"));
         dir.set("Permanent", info.get("Permanent"));
@@ -954,7 +900,7 @@ impl Atoms {
         if header_len != 0 && header_len < atom.size {
             dir.header = Some(Rc::new(atom.data.substr(0, header_len).to_vec().into()));
         }
-        if sub.byte_order.as_ref().is_some_and(|o| o.starts_with(b"Little")) {
+        if sub.byte_order.starts_with("Little") {
             set_byte_order("II");
         }
         let old_group = et.get("CUR_WRITE_GROUP");
@@ -967,15 +913,15 @@ impl Atoms {
             et.set("DemoteErrors", 1);
         }
         let old_changed = et.w.changed;
-        let mut new = et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref());
+        let mut new = et.write_directory_with(&mut dir, sub_table, sub.write);
         if et.int("DemoteErrors") > 1 {
             // just copy existing subdirectory if a non-quicktime error occurred
             et.w.changed = old_changed;
             new = None;
         }
         et.delete("DemoteErrors");
-        let permanent = info.get("Permanent").defined().map(|p| p.truthy());
-        let is_permanent = permanent.unwrap_or_else(|| self.table.flag("PERMANENT"));
+        let permanent = info.permanent().map(|p| p != 0);
+        let is_permanent = permanent.unwrap_or_else(|| self.table.more("PERMANENT").is_some_and(|p| p.is_true()));
         if is_permanent && new.as_ref().is_some_and(|n| n.is_empty()) {
             // do nothing if trying to delete tag from a PERMANENT table
             et.w.changed = old_changed;
@@ -1008,7 +954,7 @@ impl Atoms {
     }
 
     /// Is a directory with this name to be created in this one?
-    fn is_added_here(&self, et: &ExifTool, name: &PStr) -> bool {
+    fn is_added_here(&self, et: &ExifTool, name: &Str) -> bool {
         et.w.add_dirs.get(name).is_some_and(|parent| parent.as_ref() == Some(&self.dir_name))
     }
 
@@ -1023,7 +969,7 @@ impl Atoms {
             let new = self.edit_data_atoms(et, info, default, atom);
             return new.map_or(Edited::Keep, |new| Edited::New(new.into(), Vec::new()));
         }
-        let format = info.format().filter(PStr::truthy);
+        let format = info.format().filter(Str::truthy);
         let text_len = info.int("IText");
         let is_text = self.tag.starts_with(b"\xa9") || text_len != 0;
         let mut lang_info = Some(info.clone());
@@ -1042,15 +988,15 @@ impl Atoms {
                 } else if self.can_create {
                     // delete other languages when writing default
                     let name = full_name(et, lang_info.as_ref());
-                    et.verbose_value(format!("- {name}"), &Sv::Str(t.val), "");
+                    et.verbose_value(format!("- {name}"), &Value::Str(t.val), "");
                     et.w.changed += 1;
                     return Edited::Drop;
                 }
             }
-            val = Sv::Str(t.val.clone());
+            val = Value::Str(t.val.clone());
             text = Some(t);
         } else {
-            val = Sv::Str(atom.data.clone());
+            val = Value::Str(atom.data.clone());
             if is_text {
                 et.warn(format!("Corrupted {} value", info.name()));
             }
@@ -1069,7 +1015,7 @@ impl Atoms {
             if (new.is_none() || et.qt.writing.did(&nv)) && self.index.is_none() {
                 return Edited::Drop;
             }
-            et.verbose_value(format!("+ {name}"), new.as_ref().unwrap_or(&Sv::Undef), "");
+            et.verbose_value(format!("+ {name}"), new.as_ref().unwrap_or(&Value::Undef), "");
             new = new.and_then(|new| match (&text, &format) {
                 // add back necessary header and encode as necessary
                 (Some(text), _) => Some(text.format(et, info, text_len, &new.data()).into()),
@@ -1078,7 +1024,7 @@ impl Atoms {
                         return Some(new);
                     }
                     // format new value for writing
-                    write_value(&new, &f.to_text(), info.count()).map(Sv::from)
+                    write_value(&new, &f.to_text(), info.count()).map(Value::from)
                 }
                 // write all strings as UTF-8
                 _ => Some(et.encode(&new.data(), "UTF8", None).into()),
@@ -1099,7 +1045,7 @@ impl Atoms {
     ) -> Option<Vec<u8>> {
         let buff = &atom.data;
         let size = atom.size;
-        let mut format = info.format().filter(PStr::truthy);
+        let mut format = info.format().filter(Str::truthy);
         let mut new: Option<Vec<u8>> = None;
         let mut pos = 0;
         while pos + 16 <= size {
@@ -1183,7 +1129,7 @@ impl Atoms {
         &self,
         et: &mut ExifTool,
         info: &TagRef,
-        format: Option<&PStr>,
+        format: Option<&Str>,
         before: &[u8],
         new: &mut Option<Vec<u8>>,
     ) {
@@ -1210,7 +1156,7 @@ impl Atoms {
         et: &mut ExifTool,
         info: &TagRef,
         atom: &Atom,
-        data: PStr,
+        data: Str,
         mut offsets: Vec<ChunkOffset>,
     ) -> Result<(), Stop> {
         let mut data = data.to_vec();
@@ -1242,7 +1188,7 @@ impl Atoms {
         self.offsets.append(&mut offsets);
         // write the updated directory with its atom header
         let header = [&(len as u32).to_be_bytes()[..], &self.tag].concat();
-        self.write_box(info.str("WriteLast").filter(PStr::truthy), &header, &data);
+        self.write_box(info.str("WriteLast").filter(Str::truthy), &header, &data);
         Ok(())
     }
 
@@ -1280,14 +1226,14 @@ impl Atoms {
 
     /// Handle an error that could possibly be due to an unknown trailer: find its type from the
     /// first bytes.
-    fn find_unknown_trailer(&mut self, et: &mut ExifTool, msg: PStr) -> Result<(), Fail> {
+    fn find_unknown_trailer(&mut self, et: &mut ExifTool, msg: Str) -> Result<(), Fail> {
         let is_known = self.table.entry(&self.tag).is_some_and(|e| !matches!(&e, Entry::One(t) if t.unknown() != 0));
         if self.data.is_some() || is_known || !(self.last_tag == "mdat" || self.last_tag == "moov") {
             et.error(msg);
             return Err(Fail);
         }
         let start = self.last_pos;
-        let buff = if self.raf.seek(start, 0) { self.raf.read(8) } else { PStr::EMPTY };
+        let buff = if self.raf.seek(start, 0) { self.raf.read(8) } else { Str::EMPTY };
         let name = if buff == "CCCCCCCC" {
             "Kenwood"
         } else if rx!(r"^(gpsa|gps0|gsen|gsea)...\0"; "s").is_match(&buff) {
@@ -1333,8 +1279,8 @@ impl Atoms {
         // get a hash of tagInfo references to add to this directory
         let mut dirs = self.new_directories(et);
         // make sorted list of new tags to be added
-        let mut tags: Vec<PStr> = dirs.keys().cloned().collect();
-        tags.extend(self.new_tags.keys().map(TagId::to_pstr));
+        let mut tags: Vec<Str> = dirs.keys().cloned().collect();
+        tags.extend(self.new_tags.keys().map(TagId::to_str));
         tags.sort();
         // add Keys tags if necessary
         if creating {
@@ -1362,13 +1308,13 @@ impl Atoms {
                 .filter(|_| self.path == format!("{meta_path}-ItemList"))
             {
                 for (&index, t) in &keys.add {
-                    let id = PStr::from(&(index as u32).to_be_bytes()[..]);
+                    let id = Str::from(&(index as u32).to_be_bytes()[..]);
                     self.new_tags.insert(TagId::from(&id), t.clone());
                     tags.push(id);
                 }
             } else {
                 dirs = self.new_directories(et);
-                let mut names: Vec<PStr> = dirs.keys().cloned().collect();
+                let mut names: Vec<Str> = dirs.keys().cloned().collect();
                 names.sort();
                 tags.extend(names);
             }
@@ -1386,7 +1332,7 @@ impl Atoms {
             };
             let Some(info) = info else { continue };
             if info.get("CanCreate").defined().is_some_and(|c| !c.truthy())
-                || info.get("MediaType").defined().is_some_and(|m| m.to_pstr() != et.str("MediaType"))
+                || info.get("MediaType").defined().is_some_and(|m| m.to_str() != et.str("MediaType"))
             {
                 continue;
             }
@@ -1399,9 +1345,9 @@ impl Atoms {
     }
 
     /// Directories that must be created in this one, by their tag ID.
-    fn new_directories(&self, et: &mut ExifTool) -> HashMap<PStr, NewTag> {
+    fn new_directories(&self, et: &mut ExifTool) -> HashMap<Str, NewTag> {
         let (add, _) = et.get_add_dir_hash(self.table, Some(&self.dir_name));
-        add.into_iter().map(|(id, t)| (id.to_pstr(), NewTag::One(t))).collect()
+        add.into_iter().map(|(id, t)| (id.to_str(), NewTag::One(t))).collect()
     }
 
     /// Add a new tag to this directory.
@@ -1435,7 +1381,7 @@ impl Atoms {
             return;
         }
         let header = [&(new.len() as u32 + 8).to_be_bytes()[..], &self.tag].concat();
-        self.write_box(info.str("WriteLast").filter(PStr::truthy), &header, &new);
+        self.write_box(info.str("WriteLast").filter(Str::truthy), &header, &new);
         et.verbose_value(format!("+ {name}"), &value, "");
         et.qt.writing.set_did(&nv);
         et.w.changed += 1;
@@ -1443,7 +1389,7 @@ impl Atoms {
 
     /// Add a new directory to this one.
     fn add_directory(&mut self, et: &mut ExifTool, info: &TagRef, sub: &SubDir) {
-        let name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or_else(|| info.name());
+        let name = sub.dir_name().unwrap_or_else(|| info.name());
         let creating = self.create_keys != CreateKeys::No;
         // QuickTime hierarchy is complex, so check full directory path before adding
         let data: &[u8] = if creating && self.path == self.keys_path && name == "Meta" {
@@ -1463,7 +1409,7 @@ impl Atoms {
         } else {
             return;
         };
-        let Some(sub_table) = sub.tag_table.as_ref().and_then(get_tag_table) else { return };
+        let Some(sub_table) = sub.table() else { return };
         let mut dir = DirInfo {
             parent: Some(self.dir_name.clone()),
             dir_name: Some(name.clone()),
@@ -1472,16 +1418,16 @@ impl Atoms {
             out_file: Some(OutFile::mem()),
             ..DirInfo::default()
         };
-        dir.set("HasData", sub.get("HasData"));
+        dir.set("HasData", sub.more_int("HasData"));
         dir.set("WriteGroup", info.get("WriteGroup"));
-        let new = et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref());
+        let new = et.write_directory_with(&mut dir, sub_table, sub.write);
         if let Some(new) = new.filter(|n| n.truthy() && n.len() <= 0x7fff_fff7) {
             // add atom version or ID if necessary
-            let start = sub_dir_base(et, sub).0;
+            let start = sub_dir_base(sub).0;
             let prefix = new_prefix(et, info, start);
             let len = (8 + new.len() + prefix.len()) as u32;
             let header = [&len.to_be_bytes()[..], &self.tag, &prefix].concat();
-            let last = info.str("WriteLast").filter(PStr::truthy);
+            let last = info.str("WriteLast").filter(Str::truthy);
             if last.is_none() && self.tag == "uuid" {
                 // add offset for new uuid (needed for CR3 CTBO offsets)
                 self.offsets.push(ChunkOffset::table(OffsetKind::Uuid, self.out_len(), len.into()));
@@ -1538,7 +1484,7 @@ impl Atoms {
             let value = table("Extra").info("Trailer").and_then(|tag| et.get_new_value_hash(&tag, None));
             let no_value = |nv: NvRef| {
                 let value = nv.value.borrow();
-                !value.as_ref().and_then(|v| v.first()).is_some_and(Sv::truthy)
+                !value.as_ref().and_then(|v| v.first()).is_some_and(Value::truthy)
             };
             if et.w.deletes("Trailer") || et.w.deletes(t.name) || value.is_some_and(no_value) {
                 et.warn_minor(format!("Deleted {} trailer", t.name), 1);
@@ -1550,10 +1496,9 @@ impl Atoms {
                 return false;
             }
             if t.name == "MIE" {
-                require("Image::ExifTool::MIE");
+                require("MIE");
                 let mut dir = DirInfo { out_file: Some(out.clone()), ..DirInfo::from_raf(raf) };
-                let proc = find_code("Image::ExifTool::MIE::ProcessMIE");
-                if et.call_process(&proc, &mut dir, Table::none()) <= 0 {
+                if process_mie(et, &mut dir, Table::none()) <= 0 {
                     et.error("Error writing MIE trailer");
                     return false;
                 }
@@ -1574,19 +1519,19 @@ impl Atoms {
 // ---- helpers --------------------------------------------------------------------------
 
 /// Path of the place where a directory is created: "MOV-Movie-UserData-Meta-ItemList".
-fn write_path(et: &ExifTool, dir_name: &PStr) -> PStr {
+fn write_path(et: &ExifTool, dir_name: &Str) -> Str {
     let mut path = dir_name.to_vec();
     let mut dir = dir_name.clone();
-    while let Some(parent) = et.qt.writing.dir_map.and_then(|map| map.lookup(&dir)) {
-        dir = parent.to_pstr();
+    while let Some(parent) = et.qt.writing.dir_map.look_up(&dir) {
+        dir = parent.into();
         path = [&dir[..], b"-", &path].concat();
     }
     path.into()
 }
 
 /// The group being written, or the name of a directory if there is none.
-fn write_group(et: &ExifTool, dir_name: &PStr) -> PStr {
-    et.get("CUR_WRITE_GROUP").defined().map(|g| g.to_pstr()).filter(PStr::truthy).unwrap_or_else(|| dir_name.clone())
+fn write_group(et: &ExifTool, dir_name: &Str) -> Str {
+    et.get("CUR_WRITE_GROUP").defined().map(|g| g.to_str()).filter(Str::truthy).unwrap_or_else(|| dir_name.clone())
 }
 
 /// Is this the definition of a tag for another language?
@@ -1608,7 +1553,7 @@ fn full_name(et: &ExifTool, info: Option<&TagRef>) -> String {
 }
 
 /// Add the definition(s) for a tag to the directories to be created.
-fn add_entry(dirs: &mut HashMap<PStr, NewTag>, tags: &mut Vec<PStr>, table: Table, tag: &str) {
+fn add_entry(dirs: &mut HashMap<Str, NewTag>, tags: &mut Vec<Str>, table: Table, tag: &str) {
     let new = match table.entry(tag) {
         Some(Entry::One(t)) => NewTag::One(t),
         _ => NewTag::Conditional,
@@ -1623,13 +1568,12 @@ fn new_prefix(et: &mut ExifTool, info: &TagRef, start: i64) -> Vec<u8> {
         0 => Vec::new(),
         4 => vec![0; 4], // a simple version number
         _ => {
-            // get UUID from Condition expression
-            let cond = info.condition().map(|e| e.src.clone()).unwrap_or_default();
-            let uuid = rx!(r"=~\s*\/\^(.*)/").captures(&cond).map(|c| unescape(&c[1])).unwrap_or_default();
+            // get UUID from the condition
+            let uuid = if let Some(Condition::Start(uuid)) = info.condition() { uuid } else { &[] };
             if uuid.len() as i64 != start {
                 et.error("Internal UUID error");
             }
-            uuid
+            uuid.to_vec()
         }
     }
 }
@@ -1664,7 +1608,7 @@ fn media_data_flag(data: &[u8], refs: &[DataRef]) -> Result<i64, String> {
 /// Find the definition and new value for the language of a 'data' atom.
 fn find_language(et: &mut ExifTool, info: &TagRef, lang: i64, country: i64) -> (Option<TagRef>, Option<NvRef>) {
     let code = get_lang_code(lang, country, true);
-    let find = |code: Option<&PStr>| {
+    let find = |code: Option<&Str>| {
         let lang_info = get_lang_info(info, code);
         let nv = lang_info.as_ref().and_then(|t| et.get_new_value_hash(t, None));
         (lang_info, nv)
@@ -1674,15 +1618,15 @@ fn find_language(et: &mut ExifTool, info: &TagRef, lang: i64, country: i64) -> (
         return found;
     }
     // check to see if tag was written with a 2-char country code only
-    let country = PStr::from((country as u16).to_be_bytes().to_ascii_lowercase());
+    let country = Str::from((country as u16).to_be_bytes().to_ascii_lowercase());
     find(Some(&country))
 }
 
 /// Decode the value of a 'data' atom (see `read_data` of the reader for an explanation). Changes
 /// the flags to those of the format being written.
-fn decode_data(et: &mut ExifTool, info: &TagRef, val: PStr, flags: &mut i64, format: &mut Option<PStr>) -> Sv {
-    if let Some(enc) = pdata!("Image::ExifTool::QuickTime::stringEncoding").lookup_int(*flags) {
-        let mut val = et.decode(&val, enc.text());
+fn decode_data(et: &mut ExifTool, info: &TagRef, val: Str, flags: &mut i64, format: &mut Option<Str>) -> Value {
+    if let Some(enc) = tables::quicktime::STRING_ENCODING.look_up(*flags) {
+        let mut val = et.decode(&val, enc);
         if !info.binary() {
             val = trim_null(val, false);
         }
@@ -1694,7 +1638,7 @@ fn decode_data(et: &mut ExifTool, info: &TagRef, val: PStr, flags: &mut i64, for
         let kind = info.writable().as_ref().and_then(data_type).or_else(|| data_type(format));
         *flags = kind.unwrap_or(*flags);
     } else {
-        *format = quicktime_format(*flags, val.len() as i64).map(PStr::from);
+        *format = quicktime_format(*flags, val.len() as i64).map(Str::from);
     }
     match format {
         Some(f) => read_value(&val, 0, &*f, info.count(), Some(val.len() as i64)),
@@ -1733,10 +1677,10 @@ fn pad_text(text: &mut Vec<u8>, n: usize) {
 
 /// A text with its language.
 struct Text {
-    val: PStr,
+    val: Str,
     lang: i64,
     /// `CharsetQuickTime` option if the text uses this character set
-    charset: PStr,
+    charset: Str,
 }
 
 impl Text {
@@ -1746,7 +1690,7 @@ impl Text {
         let size = atom.size;
         let mut lang;
         let mut val;
-        let mut extra = PStr::EMPTY; // (data before the language)
+        let mut extra = Str::EMPTY; // (data before the language)
         if header_len >= 6 {
             lang = be16(data, header_len - 2);
             extra = data.substr(4, header_len - 6);
@@ -1765,13 +1709,13 @@ impl Text {
         if lang == 0 {
             lang = UND_LANG; // treat both 0 and 'und' as 'und'
         }
-        let mut charset = PStr::EMPTY;
-        let mut enc: PStr = "UTF8".into();
+        let mut charset = Str::EMPTY;
+        let mut enc: Str = "UTF8".into();
         if let Some(text) = val.strip_prefix(b"\xfe\xff") {
             enc = "UTF16".into();
             val = text.into();
         } else if lang < 0x400 {
-            charset = et.options.charset_quick_time.to_pstr();
+            charset = et.options.charset_quick_time.to_str();
             enc = charset.clone();
         }
         if !info.flag("NoDecode") {
@@ -1785,7 +1729,7 @@ impl Text {
     }
 
     /// Add the header back to a new text.
-    fn format(&self, et: &mut ExifTool, info: &TagRef, header_len: i64, new: &PStr) -> Vec<u8> {
+    fn format(&self, et: &mut ExifTool, info: &TagRef, header_len: i64, new: &Str) -> Vec<u8> {
         let extra = (header_len - 6).max(0) as usize;
         let mut new = new.to_vec();
         pad_text(&mut new, extra);
@@ -1800,39 +1744,12 @@ impl Text {
     }
 }
 
-/// Value of a regular expression with fixed text and escape sequences, as a string.
-fn unescape(re: &[u8]) -> Vec<u8> {
-    let digit = |b: Option<&u8>| b.and_then(|&b| (b as char).to_digit(16)).unwrap_or(0) as u8;
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < re.len() {
-        match &re[i..] {
-            [b'\\', b'x', ..] => {
-                out.push(digit(re.get(i + 2)) << 4 | digit(re.get(i + 3)));
-                i += 4;
-            }
-            [b'\\', c, ..] => {
-                out.push(if *c == b'0' { 0 } else { *c });
-                i += 2;
-            }
-            [c, ..] => {
-                out.push(*c);
-                i += 1;
-            }
-            [] => break,
-        }
-    }
-    out
-}
-
 // ---- files ----------------------------------------------------------------------------
 
 /// Write QuickTime-format MOV/MP4 file. Returns 1 on success, 0 if this wasn't a valid QuickTime
 /// file, or -1 if a write error occurred.
-///
-/// @perl Image::ExifTool::QuickTime::WriteMOV
 pub fn write_mov(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
-    require(PERL_FILE);
+    require("WriteQuickTime");
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read the first atom header
     let Some(header) = raf.read_exact(8) else { return 0 };
@@ -1840,7 +1757,7 @@ pub fn write_mov(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let tag = &header[4..];
     // validate the file format
     let table = table("QuickTime::Main");
-    if (size < 8 && size != 1) || !table.contains(PStr::from(tag)) {
+    if (size < 8 && size != 1) || !table.contains(Str::from(tag)) {
         return 0;
     }
     // determine the file type (by default, assume MP4 if 'ftyp' exists
@@ -1868,9 +1785,8 @@ pub fn write_mov(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     et.set_file_type_to(Some(file_type), None, None); // need to set "FileType" tag for a Condition
     // EXIF is preferred in HEIC files (also prefer in MIF3 for now)
     let preferred = if matches!(file_type, "HEIC" | "MIF3") { "EXIF" } else { "XMP" };
-    let map = pdata!("WriteQuickTime.pl/dirMap").lookup(file_type);
-    let parents = map.into_iter().flat_map(Node::iter).map(|(dir, parent)| (dir.into(), parent.to_sv())).collect();
-    et.init_write_dirs_map(&parents, Some(preferred), Some("QuickTime"));
+    let map = tables::quicktime::DIR_MAP.look_up(file_type).unwrap_or_default();
+    et.init_write_dirs_map(map, Some(preferred), Some("QuickTime"));
     et.qt.writing.dir_map = map; // need access to directory map when writing
     // track tags globally to avoid creating multiple tags in the case of duplicate directories
     et.qt.writing.did_tag.clear();
@@ -1879,7 +1795,7 @@ pub fn write_mov(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
     // write the file
     et.set("MediaType", "");
-    dir.parent = Some(PStr::EMPTY);
+    dir.parent = Some(Str::EMPTY);
     dir.dir_name = Some("MOV".into());
     if write_atoms(et, dir, table) { 1 } else { -1 }
 }
@@ -1941,12 +1857,11 @@ mod tests {
 
     #[test]
     fn ids_of_new_uuid_atoms() {
-        assert_eq!(unescape(br"\x00\x11aB\$\/"), b"\x00\x11aB$/");
         let mut et = ExifTool::new();
         let mut uuid = |table_name: &str, name: &str| {
             let entry = table(table_name).entry("uuid").unwrap();
             let info = entry.iter().find(|t| t.name() == name).unwrap();
-            let start = sub_dir_base(&mut et, &info.sub_dir().unwrap()).0;
+            let start = sub_dir_base(&info.sub_dir().unwrap()).0;
             (start, new_prefix(&mut et, info, start))
         };
         let xmp = b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac";

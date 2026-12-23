@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Keys: names of tags, which are referenced by their index in the item list that follows.
 
+use crate::{rx, strf, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get32u, put32, set32};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{require, Table};
+use crate::engine::table::Table;
 use crate::engine::tag::{same_tag, TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::value::{LookUp, Str};
 use crate::write::new_value::NvRef;
-use crate::{pdata, psprintf, rx};
 use std::collections::{BTreeMap, HashSet};
 
 /// Name of the group of the tags in 'keys' boxes: they are in different groups for audio and
@@ -23,10 +23,10 @@ pub fn keys_group(et: &ExifTool) -> &'static str {
 
 /// "Audio" or "Video" if this is the type of the current track.
 pub fn media_name(et: &ExifTool) -> Option<&'static str> {
-    pdata!("Image::ExifTool::QuickTime::avType").lookup(et.str("MediaType")).map(|n| n.text())
+    tables::quicktime::AV_TYPE.look_up(et.str("MediaType"))
 }
 
-/// What has become of the entries of a 'keys' box (`$$et{Keys}`). This is needed to write the
+/// What has become of the entries of a 'keys' box (`Keys`). This is needed to write the
 /// item list.
 #[derive(Default)]
 pub struct Keys {
@@ -53,10 +53,7 @@ impl Keys {
 /// Note: Residual entries may be left in the 'keys' directory when deleting tags with language
 /// codes because the language code(s) are not known until the corresponding ItemList entry(s)
 /// are processed.
-///
-/// @perl Image::ExifTool::QuickTime::WriteKeys
-pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
-    require("Image/ExifTool/WriteQuickTime.pl");
+pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let mut data = dir.data();
     let group = keys_group(et);
     let mut keys = Keys::default();
@@ -89,7 +86,7 @@ pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
         let mut tag = data.substr(pos + 8, size - 8).before_null(); // truncate at null
         if namespace == "mdta" {
             // remove apple quicktime domain
-            tag = tag.strip_prefix(b"com.apple.quicktime.").map_or(tag.clone(), PStr::from);
+            tag = tag.strip_prefix(b"com.apple.quicktime.").map_or(tag.clone(), Str::from);
         }
         if !tag.truthy() {
             tag = [b"Tag_", &namespace[..]].concat().into();
@@ -100,7 +97,7 @@ pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
             if new_tags.contains_key(&TagId::from(&tag)) && is_deleted(et, &info, new_tags.values()) {
                 // delete this key
                 let indent = et.indent.clone();
-                et.vprint(1, psprintf!("%s[deleting %s entry %d '%s']\n", &indent, group, index, &tag));
+                et.vprint(1, strf!("%s[deleting %s entry %d '%s']\n", &indent, group, index, &tag));
                 pos += size;
                 keys.remap.insert(index, 0);
                 index += 1;
@@ -116,11 +113,11 @@ pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
         pos += size;
     }
     // add keys for any tags we need to create
-    let mut new_tags: Vec<(PStr, TagRef)> = new_tags.into_iter().map(|(id, t)| (id.to_pstr(), t)).collect();
+    let mut new_tags: Vec<(Str, TagRef)> = new_tags.into_iter().map(|(id, t)| (id.to_str(), t)).collect();
     new_tags.sort_by(|a, b| a.0.cmp(&b.0));
     for (tag, info) in new_tags {
         let source = source_tag(&info).filter(|_| info.lang_code().is_some_and(|l| l.truthy()));
-        let id = source.map_or(tag, |t| t.id().to_pstr());
+        let id = source.map_or(tag, |t| t.id().to_str());
         if done.contains(&id) {
             continue;
         }
@@ -131,13 +128,13 @@ pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
         // add new entry to 'keys' data
         let is_full = rx!(r"^(.*?)\.")
             .captures(&id)
-            .is_some_and(|c| pdata!("WriteQuickTime.pl/fullKeysID").contains(&c[1]));
+            .is_some_and(|c| tables::quicktime::FULL_KEYS_ID.has(&c[1]));
         let val = if is_full { id.to_vec() } else { [b"com.apple.quicktime.", &id[..]].concat() };
         out.extend_from_slice(&set32(8 + val.len() as i64));
         out.extend_from_slice(b"mdta");
         out.extend_from_slice(&val);
         let indent = et.indent.clone();
-        et.vprint(1, psprintf!("%s[adding %s entry %d '%s']\n", &indent, group, new_index, &id));
+        et.vprint(1, strf!("%s[adding %s entry %d '%s']\n", &indent, group, new_index, &id));
         keys.add.insert(new_index, info);
         new_index += 1;
         et.w.changed += 1;
@@ -155,10 +152,7 @@ pub fn write_keys(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<
 
 /// The definition of a tag for the default language.
 pub fn source_tag(info: &TagRef) -> Option<TagRef> {
-    match info.get("SrcTagInfo") {
-        Sv::Tag(t) => Some(t),
-        _ => None,
-    }
+    info.source()
 }
 
 /// Is a tag being deleted? A key isn't deleted if we could be writing any alternate-language
@@ -178,13 +172,10 @@ fn is_deleted<'a>(et: &mut ExifTool, info: &TagRef, mut new_tags: impl Iterator<
 }
 
 /// Write Nextbase infi atom (ref PH): it can only be deleted.
-///
-/// @perl Image::ExifTool::QuickTime::WriteNextbase
-pub fn write_nextbase(et: &mut ExifTool, dir: &DirInfo) -> Option<PStr> {
-    require("Image/ExifTool/WriteQuickTime.pl");
+pub fn write_nextbase(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> Option<Str> {
     if et.w.deletes("Nextbase") {
         et.w.changed += 1;
-        return Some(PStr::EMPTY);
+        return Some(Str::EMPTY);
     }
     dir.data_pt.clone()
 }

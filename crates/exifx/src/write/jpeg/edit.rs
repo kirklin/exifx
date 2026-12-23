@@ -2,21 +2,21 @@
 //! Changing existing segments of JPEG files.
 
 use super::{
-    deletes_only, exif_junk, is_ciff, Flow, Split, Writer, COM, EXIF_HEADER, EXTENDED_XMP_HEADER, ICC_HEADER, MAX_XMP_LEN,
-    PHOTOSHOP_HEADER, XMP_HEADER,
+    deletes_only, exif_junk, is_ciff, COM, EXIF_HEADER, EXTENDED_XMP_HEADER, Flow, ICC_HEADER, MAX_XMP_LEN,
+    PHOTOSHOP_HEADER, Split, Writer, XMP_HEADER,
 };
+use crate::{rx, strcat};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::jpeg::has_header;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::pcat;
-use crate::perl::pstr::substr_from;
-use crate::perl::{num, PStr, Sv};
-use crate::rx;
+use crate::engine::table::{table, Table};
+use crate::engine::tiff::write_tiff;
+use crate::value::{num, Str, Value};
+use crate::value::string::substr_from;
+use crate::write::canon_raw::write_crw;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
@@ -24,9 +24,9 @@ use std::collections::BTreeMap;
 pub(super) struct Segment {
     pub marker: u8,
     /// Name of the marker.
-    pub name: PStr,
+    pub name: Str,
     /// Contents without the length word, or `None` if there is nothing left to write.
-    pub data: Option<PStr>,
+    pub data: Option<Str>,
     /// Position of the contents in the file.
     pub pos: i64,
     /// What the segment contains, for messages.
@@ -37,9 +37,9 @@ pub(super) struct Segment {
 /// XMP data collected from several segments (`%extendedXMP`).
 #[derive(Default)]
 pub(super) struct XmpParts {
-    main: Vec<PStr>,
+    main: Vec<Str>,
     /// Extended XMP by GUID.
-    extended: BTreeMap<PStr, ExtendedXmp>,
+    extended: BTreeMap<Str, ExtendedXmp>,
     error: Option<&'static str>,
 }
 
@@ -48,12 +48,12 @@ struct ExtendedXmp {
     /// Size of all parts according to the headers.
     size: i64,
     /// Parts by their offset.
-    parts: FxHashMap<i64, PStr>,
+    parts: FxHashMap<i64, Str>,
 }
 
 impl ExtendedXmp {
     /// The parts from the start as far as there are no gaps.
-    fn in_order(&self) -> impl Iterator<Item = (i64, &PStr)> {
+    fn in_order(&self) -> impl Iterator<Item = (i64, &Str)> {
         let mut next = 0;
         std::iter::from_fn(move || {
             let part = self.parts.get(&next)?;
@@ -77,11 +77,11 @@ pub(super) struct IccChunks {
 }
 
 impl Segment {
-    pub fn new(marker: u8, name: PStr, data: PStr, pos: i64) -> Segment {
+    pub fn new(marker: u8, name: Str, data: Str, pos: i64) -> Segment {
         Segment { marker, name, data: Some(data), pos, kind: None, delete: false }
     }
 
-    fn data(&self) -> PStr {
+    fn data(&self) -> Str {
         self.data.clone().unwrap_or_default()
     }
 
@@ -107,7 +107,7 @@ impl Segment {
     }
 }
 
-/// `$$editDirs{$dir}`: is there a new value for a directory in this segment?
+/// Is there a new value for a directory in this segment?
 fn edits(et: &ExifTool, dir: &str) -> bool {
     et.w.edits_dir(dir)
 }
@@ -189,7 +189,7 @@ impl Writer {
         let out = OutFile::mem();
         let mut dir = DirInfo::from_raf(&Raf::from_data(seg.data()));
         dir.out_file = Some(out.clone());
-        if et.call_process_sub("Image::ExifTool::CanonRaw::WriteCRW", &mut dir) > 0 {
+        if write_crw(et, &mut dir, Table::none()) > 0 {
             let new = out.take();
             seg.delete = new.is_empty(); // delete this segment
             seg.data = Some(new).filter(|d| !d.is_empty());
@@ -226,7 +226,7 @@ impl Writer {
         if self.next_is("ExtendedEXIF") {
             // initialize combined data if necessary
             if !combined {
-                self.combined = seg.data.take().map(PStr::into_vec);
+                self.combined = seg.data.take().map(Str::into_vec);
                 self.first_pos = seg.pos;
                 et.warn_minor("File contains multi-segment EXIF", 1);
             }
@@ -256,8 +256,7 @@ impl Writer {
             dir_name: Some("IFD0".into()),
             ..DirInfo::default()
         };
-        let write = find_code("Image::ExifTool::WriteTIFF");
-        match et.write_directory_with(&mut dir, table("Exif::Main"), Some(&write)) {
+        match et.write_directory_with(&mut dir, table("Exif::Main"), Some(write_tiff)) {
             Some(new) => {
                 self.combined = None;
                 seg.data = Some(new);
@@ -299,8 +298,7 @@ impl Writer {
             dir_name: Some("Meta".into()),
             ..DirInfo::default()
         };
-        let write = find_code("Image::ExifTool::WriteTIFF");
-        match et.write_directory_with(&mut dir, table("Kodak::Meta"), Some(&write)) {
+        match et.write_directory_with(&mut dir, table("Kodak::Meta"), Some(write_tiff)) {
             // update segment with new data
             Some(new) => seg.data = Some([&data[..6], &new[..]].concat().into()),
             None if !et.options.ignore_minor_errors.truthy() => return Some(Flow::Done),
@@ -342,7 +340,7 @@ impl Writer {
         if self.next_is("Photoshop") {
             // initialize combined data if necessary
             if !combined {
-                self.combined = seg.data.take().map(PStr::into_vec);
+                self.combined = seg.data.take().map(Str::into_vec);
             }
             return Some(Flow::Next); // get the next segment to combine
         }
@@ -381,7 +379,7 @@ impl Writer {
             if !deletes_only(et, "File") {
                 let nv = table("Extra").info("Comment").and_then(|t| et.get_new_value_hash(&t, None));
                 // allow for stupid software that adds NULL terminator
-                let val = Sv::Str(trim_nulls(&seg.data()));
+                let val = Value::Str(trim_nulls(&seg.data()));
                 let overwrite = nv.as_ref().is_some_and(|nv| et.is_overwriting(nv, Some(&val)) != 0);
                 if !overwrite && !et.w.deletes("File") {
                     et.w.edit_dirs.shift_remove(&b"COM"[..]); // we aren't editing COM after all
@@ -390,7 +388,7 @@ impl Writer {
                 new = nv.and_then(|nv| et.get_new_value(&nv));
             }
         }
-        et.verbose_value("- Comment", &Sv::Str(seg.data()), "");
+        et.verbose_value("- Comment", &Value::Str(seg.data()), "");
         match new {
             Some(comment) => {
                 // write out the comments
@@ -516,7 +514,7 @@ impl Writer {
     }
 
     /// Save the XMP data of one of several segments.
-    fn save_xmp(&mut self, data: &PStr) {
+    fn save_xmp(&mut self, data: &Str) {
         if !has_header(data, EXTENDED_XMP_HEADER) {
             // save all main XMP segments (should normally be only one)
             self.xmp.main.push(data.slice(XMP_HEADER.len()..));
@@ -546,15 +544,15 @@ impl Writer {
     }
 
     /// Reconstruct an XMP super-segment.
-    fn combine_xmp(&mut self, et: &mut ExifTool) -> PStr {
+    fn combine_xmp(&mut self, et: &mut ExifTool) -> Str {
         let mut all = XMP_HEADER.to_vec();
-        let mut good_guid = PStr::EMPTY;
+        let mut good_guid = Str::EMPTY;
         for data in &self.xmp.main {
             // get the HasExtendedXMP GUID if it exists
             if let Some(m) = rx!(r#":HasExtendedXMP\s*(=\s*['"]|>)(\w{32})"#).captures(data) {
                 // warn of subsequent XMP blocks specifying a different
                 // HasExtendedXMP (have never seen this)
-                let guid = m.pstr(2); // GUID for the standard extended XMP
+                let guid = m.str(2); // GUID for the standard extended XMP
                 if good_guid.truthy() && good_guid != guid {
                     et.warn("Multiple XMP segments specifying different extended XMP GUID");
                 }
@@ -563,18 +561,18 @@ impl Writer {
             all.extend_from_slice(data);
         }
         // GUID of the extended XMP that we want to read
-        let mut read_guid = et.options.extended_xmp.to_pstr();
+        let mut read_guid = et.options.extended_xmp.to_str();
         if read_guid == "1" {
             read_guid = good_guid.clone();
         }
         for (guid, xmp) in &self.xmp.extended {
             let non = if *guid == good_guid { "" } else { "non-" };
             if *guid != read_guid && read_guid != "2" {
-                et.warn(pcat!["Ignored ", non, "standard extended XMP (GUID ", guid, ")"]);
+                et.warn(strcat!["Ignored ", non, "standard extended XMP (GUID ", guid, ")"]);
                 continue;
             }
             if *guid != good_guid {
-                et.warn(pcat!["Reading non-standard extended XMP (GUID ", guid, ")"]);
+                et.warn(strcat!["Reading non-standard extended XMP (GUID ", guid, ")"]);
             }
             let parts: Vec<_> = xmp.in_order().take_while(|(offset, _)| *offset < xmp.size).collect();
             let end = parts.last().map_or(0, |(offset, part)| offset + part.len() as i64);
@@ -582,7 +580,7 @@ impl Writer {
                 // add all XMP to super-segment
                 parts.iter().for_each(|(_, part)| all.extend_from_slice(part));
             } else {
-                et.error_minor(pcat!["Incomplete extended XMP (GUID ", guid, ")"], true);
+                et.error_minor(strcat!["Incomplete extended XMP (GUID ", guid, ")"], true);
             }
         }
         if let Some(error) = self.xmp.error {
@@ -614,7 +612,7 @@ fn simple(et: &ExifTool, seg: &mut Segment, kind: &'static str, group: &str) {
 }
 
 /// `s/\0+$//`: remove nulls from the end, or before a newline at the end.
-fn trim_nulls(data: &PStr) -> PStr {
+fn trim_nulls(data: &Str) -> Str {
     let end = |d: &[u8]| d.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
     let n = end(data);
     if n < data.len() {

@@ -39,41 +39,37 @@
 //! ```
 
 use super::writer::TagsById;
+use crate::{rx, EXIFTOOL_VERSION};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, put16, put32, set32, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::TagId;
-use crate::engine::ExifTool;
 use crate::formats::postscript::{decode_comment, decode_hex, get_input_record_separator, Block, Lines};
-use crate::perl::pstr::substr_from;
-use crate::perl::sv::Hv;
-use crate::perl::regex::Variable;
-use crate::perl::{PStr, Regex, Sv};
-use crate::engine::config::version;
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::PostScript" =>
-    Process WritePS = write_ps;
-}
+use crate::regex::{Regex, Variable};
+use crate::tables::def::TextNames;
+use crate::value::{Str, Value};
+use crate::value::string::substr_from;
 
 /// Where information is stored in PS images (`%psMap`).
-const DIRS: [(&str, &str); 14] = [
-    ("XMP", "PostScript"),
-    ("Photoshop", "PostScript"),
-    ("IPTC", "Photoshop"),
-    ("EXIFInfo", "Photoshop"),
+static DIRS: TextNames = &[
     ("EXIF", "EXIFInfo"),
-    ("IFD0", "EXIFInfo"),
-    ("IFD1", "IFD0"),
-    ("ICC_Profile", "PostScript"),
+    ("EXIFInfo", "Photoshop"),
     ("ExifIFD", "IFD0"),
     ("GPS", "IFD0"),
-    ("SubIFD", "IFD0"),
     ("GlobParamIFD", "IFD0"),
-    ("PrintIM", "IFD0"),
+    ("ICC_Profile", "PostScript"),
+    ("IFD0", "EXIFInfo"),
+    ("IFD1", "IFD0"),
+    ("IPTC", "Photoshop"),
     ("InteropIFD", "ExifIFD"),
+    ("MakerNotes", "ExifIFD"),
+    ("Photoshop", "PostScript"),
+    ("PrintIM", "IFD0"),
+    ("SubIFD", "IFD0"),
+    ("XMP", "PostScript"),
 ];
 
 /// Directories in the order in which they are created: Photoshop first, then XMP if necessary.
@@ -100,9 +96,7 @@ ConsumeMetadata
 
 /// Write PS file. Returns 1 on success, 0 if this wasn't a valid PS file, or -1 if a write
 /// error occurred.
-///
-/// @perl Image::ExifTool::PostScript::WritePS
-fn write_ps(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn write_ps(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     let mut start = raf.read(4);
     let mut dos = None;
@@ -149,10 +143,7 @@ fn write_ps(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     // get hash of new information keyed by tagID and directories to add/edit
     let tags = et.get_new_tag_info_hash(&[table("PostScript::Main")]);
     // figure out which directories we need to write (PostScript takes priority)
-    // (MakerNotes are in the ExifIFD as well)
-    let dirs = DIRS.iter().chain(&[("MakerNotes", "ExifIFD")]);
-    let dirs = Hv::from_iter(dirs.map(|(name, parent)| (PStr::from(*name), Sv::from(*parent))));
-    et.init_write_dirs_map(&dirs, Some("PostScript"), None);
+    et.init_write_dirs_map(DIRS, Some("PostScript"), None);
     // set XMP hint flag (1 for adding, 0 for deleting, undef for no change)
     let hint = if et.w.deletes("XMP") { Some(false) } else { et.w.adds_dir("XMP").then_some(true) };
 
@@ -220,10 +211,10 @@ fn write_dos_header(
             .with("NoTiffEnd", 1); // no end-of-TIFF check
         let new_out = OutFile::mem();
         dir.out_file = Some(new_out.clone());
-        let new = (et.process_tiff(&mut dir, None) > 0).then(|| new_out.take()).filter(PStr::truthy);
+        let new = (et.process_tiff(&mut dir, None) > 0).then(|| new_out.take()).filter(Str::truthy);
         set_byte_order("II"); // (WriteTIFF may change this)
         let data = match new {
-            Some(new) => PStr::from(substr_from(&new, tiff)), // remove header written by WriteTIFF()
+            Some(new) => Str::from(substr_from(&new, tiff)), // remove header written by WriteTIFF()
             None => {
                 // error rewriting TIFF, so just copy over original data
                 let data = read(tiff, get32u(header, 24)).ok_or("Error reading embedded TIFF")?;
@@ -242,7 +233,7 @@ fn write_dos_header(
         put32(len, header, 12); // set metafile pointer
         data
     } else {
-        PStr::EMPTY
+        Str::EMPTY
     };
     let new_start = len + preview.len() as i64;
     put32(new_start, header, 4); // set pointer to start of PS
@@ -271,7 +262,7 @@ struct Writer {
     /// Kind of data in the current block, if it is going to be changed.
     mode: Option<Block>,
     /// Comment at the end of the current block.
-    end_token: Option<PStr>,
+    end_token: Option<Str>,
     /// Data of the current block.
     buff: Vec<u8>,
     /// There was a write error.
@@ -280,7 +271,7 @@ struct Writer {
 
 /// What to do with a line.
 enum Action {
-    Write(PStr),
+    Write(Str),
     Drop,
     /// The rest of the file has been written.
     Finish,
@@ -310,7 +301,7 @@ impl Writer {
 
     /// Rewrite the file after the first line. Returns the token which ends a block if it
     /// isn't a valid regular expression (ExifTool stops with an error message of Perl).
-    fn rewrite(&mut self, et: &mut ExifTool) -> Result<(), PStr> {
+    fn rewrite(&mut self, et: &mut ExifTool) -> Result<(), Str> {
         while let Some(line) = self.lines.next_line() {
             if let Some(token) = self.end_token.clone() {
                 self.block_line(et, line, &token)?;
@@ -331,7 +322,7 @@ impl Writer {
     }
 
     /// Process a line in a block of data.
-    fn block_line(&mut self, et: &mut ExifTool, line: PStr, token: &PStr) -> Result<(), PStr> {
+    fn block_line(&mut self, et: &mut ExifTool, line: Str, token: &Str) -> Result<(), Str> {
         // look for end token (which is used as a regular expression)
         thread_local!(static END: Variable = const { Variable::new() });
         let end = [b"^", &token[..], br"\s*$"].concat();
@@ -374,7 +365,7 @@ impl Writer {
 
     /// The beginning of a data block (can only write XMP and Photoshop). The parameters are
     /// the parts of its token.
-    fn begin_block(&mut self, et: &mut ExifTool, line: &PStr, percent: &[u8], begin: &[u8], name: &[u8]) {
+    fn begin_block(&mut self, et: &mut ExifTool, line: &Str, percent: &[u8], begin: &[u8], name: &[u8]) {
         // comments section is over... write any new tags now
         if self.has_new_tags() {
             self.write_new_tags(et);
@@ -400,9 +391,9 @@ impl Writer {
     }
 
     /// Process a line outside of any block.
-    fn comment(&mut self, et: &mut ExifTool, line: PStr) -> Action {
+    fn comment(&mut self, et: &mut ExifTool, line: Str) -> Action {
         if let Some(m) = rx!(r"^%%(?!Page:|PlateFile:|BeginObject:)(\w+): ?(.*)"; "s").captures(&line) {
-            return self.tag_comment(et, &m.pstr(1), &m.pstr(2), &line);
+            return self.tag_comment(et, &m.str(1), &m.str(2), &line);
         }
         // (note: Adobe InDesign doesn't put colon after %ADO_ContainsXMP -- doh!)
         if let Some(hint) = self.hint {
@@ -441,7 +432,7 @@ impl Writer {
     }
 
     /// Rewrite information from PostScript tags in comments.
-    fn tag_comment(&mut self, et: &mut ExifTool, tag: &PStr, val: &PStr, line: &PStr) -> Action {
+    fn tag_comment(&mut self, et: &mut ExifTool, tag: &Str, val: &Str, line: &Str) -> Action {
         // handle Adobe Illustrator files specially
         // - EVENTUALLY IT WOULD BE BETTER TO FIND ANOTHER IDENTIFICATION METHOD
         //   (because Illustrator doesn't care if the Creator is changed)
@@ -469,8 +460,8 @@ impl Writer {
         // decode comment string (reading continuation lines if necessary)
         let mut data = line.to_vec();
         let val = decode_comment(val, &mut self.lines, Some(&mut data));
-        let joined = val.as_list().map(|items| Sv::join(et.options.list_sep.clone(), items.iter()));
-        let val = joined.map_or(val, Sv::from);
+        let joined = val.as_list().map(|items| Value::join(et.options.list_sep.clone(), items.iter()));
+        let val = joined.map_or(val, Value::from);
         let Some(nv) = et.get_new_value_hash(&info, None) else { return Action::Write(data.into()) };
         if et.is_overwriting(&nv, Some(&val)) == 0 {
             return Action::Write(data.into());
@@ -481,21 +472,19 @@ impl Writer {
         et.w.changed += 1;
         let Some(new) = new else { return Action::Drop }; // tag is being deleted
         et.verbose_value(format!("+ PostScript:{name}"), &new, "");
-        Action::Write(encode_tag(tag, &new.to_pstr(), &self.lines.newline))
+        Action::Write(encode_tag(tag, &new.to_str(), &self.lines.newline))
     }
 
     /// Write new tags information in comments section.
-    ///
-    /// @perl Image::ExifTool::PostScript::WriteNewTags
     fn write_new_tags(&mut self, et: &mut ExifTool) {
         let mut tags: Vec<_> =
-            std::mem::take(&mut self.tags).into_iter().map(|(id, info)| (id.to_pstr(), info)).collect();
+            std::mem::take(&mut self.tags).into_iter().map(|(id, info)| (id.to_str(), info)).collect();
         tags.sort_by(|a, b| a.0.cmp(&b.0));
         for (tag, info) in tags {
             let Some(nv) = et.get_new_value_hash(&info, None).filter(|nv| nv.is_creating()) else { continue };
             let val = et.get_new_value(&nv).unwrap_or_default();
             et.verbose_value(format!("+ PostScript:{}", info.name()), &val, "");
-            self.write(&encode_tag(&tag, &val.to_pstr(), &self.lines.newline));
+            self.write(&encode_tag(&tag, &val.to_str(), &self.lines.newline));
             et.w.changed += 1;
         }
         // write XMP hint if necessary
@@ -524,7 +513,7 @@ impl Writer {
     }
 
     /// Copy the rest of the file, which starts with the given line.
-    fn copy_rest(&mut self, line: PStr) {
+    fn copy_rest(&mut self, line: Str) {
         let mut data = Some(line);
         if let Some(trailer) = self.trailer.take() {
             // write trailer before %%EOF
@@ -554,7 +543,7 @@ impl Writer {
     }
 
     /// The next line while looking for the end of the file.
-    fn next_line_before_eof(&mut self) -> Option<PStr> {
+    fn next_line_before_eof(&mut self) -> Option<Str> {
         if let Some(line) = self.lines.queue.pop_front() {
             return Some(line);
         }
@@ -603,9 +592,7 @@ impl Writer {
 
     /// Write a directory inside a PS document. It is created if there is no data, or if the
     /// data is empty.
-    ///
-    /// @perl Image::ExifTool::PostScript::WritePSDirectory
-    fn write_directory(&mut self, et: &mut ExifTool, block: Block, data: Option<PStr>) {
+    fn write_directory(&mut self, et: &mut ExifTool, block: Block, data: Option<Str>) {
         let name = block.name();
         let tags = table(&format!("{name}::Main"));
         // Note: `wrote_begin` may be set for XMP (it is always false for other dirs, but if
@@ -634,8 +621,6 @@ impl Writer {
     }
 
     /// Write XMP directory to file, with begin/end tokens if necessary.
-    ///
-    /// @perl Image::ExifTool::PostScript::WriteXMPDir
     fn write_xmp_dir(&mut self, parts: &[&[u8]]) {
         if !self.wrote_begin {
             self.write_text("%begin_xml_code\n");
@@ -649,7 +634,7 @@ impl Writer {
     }
 
     /// Change the XMP in a block, which contains the code around it as well.
-    fn change_xmp(&mut self, et: &mut ExifTool, tags: Table, data: PStr) {
+    fn change_xmp(&mut self, et: &mut ExifTool, tags: Table, data: Str) {
         // isolate the XMP
         let start = rx!(r"(.*)(<\?xpacket begin=.{7,13}W5M0MpCehiHzreSzNTczkc9d)"; "s").captures(&data);
         let Some((start, header_end)) = start.and_then(|m| Some((m.span(2)?.start, m.end()))) else {
@@ -663,8 +648,8 @@ impl Writer {
         let mut before = data.slice(..start);
         let after = data.slice(end..);
         // determine if we can adjust the XMP size
-        let len = rx!(r"%begin_xml_packet: (\d+)"; "s").captures(&before).map(|m| m.pstr(1));
-        let len = len.filter(PStr::truthy).and_then(|len| Regex::cached(&[br"\b", &len[..], br"\b"].concat(), "s").ok());
+        let len = rx!(r"%begin_xml_packet: (\d+)"; "s").captures(&before).map(|m| m.str(1));
+        let len = len.filter(Str::truthy).and_then(|len| Regex::cached(&[br"\b", &len[..], br"\b"].concat(), "s").ok());
         let len = len.filter(|re| re.captures_iter(&before).count() == 2);
         // process XMP only
         let mut dir = directory("XMP", Some(data.slice(start..end)));
@@ -689,7 +674,7 @@ impl Writer {
     }
 
     /// Create XMP, and necessary PS/EPS code to support it.
-    fn create_xmp(&mut self, et: &mut ExifTool, tags: Table, data: Option<PStr>) {
+    fn create_xmp(&mut self, et: &mut ExifTool, tags: Table, data: Option<Str>) {
         let xmp = et.write_directory(&mut directory("XMP", data), tags);
         let Some(xmp) = xmp.filter(|x| !x.is_empty()) else { return };
         let before = XMP_START.replace("$len", &xmp.len().to_string());
@@ -714,7 +699,7 @@ impl Writer {
     }
 }
 
-fn directory(name: &str, data: Option<PStr>) -> DirInfo {
+fn directory(name: &str, data: Option<Str>) -> DirInfo {
     let len = Some(data.as_ref().map_or(0, |d| d.len() as i64));
     DirInfo {
         data_pt: data,
@@ -728,9 +713,9 @@ fn directory(name: &str, data: Option<PStr>) -> DirInfo {
 }
 
 /// Blank XMP record.
-fn empty_xmp(padding: bool) -> PStr {
+fn empty_xmp(padding: bool) -> Str {
     let mut xmp = b"<?xpacket begin='\xef\xbb\xbf' id='W5M0MpCehiHzreSzNTczkc9d'?>\n".to_vec();
-    let meta = format!("<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool {}'>\n", version());
+    let meta = format!("<x:xmpmeta xmlns:x='adobe:ns:meta/' x:xmptk='Image::ExifTool {}'>\n", EXIFTOOL_VERSION);
     xmp.extend_from_slice(meta.as_bytes());
     xmp.extend_from_slice(b"</x:xmpmeta>\n");
     if padding {
@@ -742,9 +727,7 @@ fn empty_xmp(padding: bool) -> PStr {
 
 /// Encode PostScript tag/value as a comment. This adds brackets, escapes special characters,
 /// and limits line length.
-///
-/// @perl Image::ExifTool::PostScript::EncodeTag
-fn encode_tag(tag: &PStr, val: &PStr, newline: &PStr) -> PStr {
+fn encode_tag(tag: &Str, val: &Str, newline: &Str) -> Str {
     let mut line = [b"%%", &tag[..], b": "].concat();
     if rx!(r"^\d+$").is_match(val) {
         line.extend_from_slice(val);

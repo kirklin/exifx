@@ -5,21 +5,22 @@
 use super::fixup::{Fixup, FixupRef};
 use super::values::{check_value, write_value};
 use super::writer::TagsById;
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, put32, read_value, set16, set32, set_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagRef};
+use crate::engine::table::{table, Table};
+use crate::engine::tag::{TagId, TagRef};
 use crate::engine::value::ValueType;
-use crate::engine::ExifTool;
-use crate::formats::canon_raw::{
-    exif_format, is_valid, read_header, root_directory, type_format, value_count, Directory, Entry, State, ENTRY_LEN,
-};
 use crate::formats::canon_vrd;
-use crate::pdata;
-use crate::perl::eval::Vars;
-use crate::perl::{warn, PStr, Sv};
+use crate::formats::canon_raw::{
+    exif_format, is_valid, read_header, root_directory, type_format, value_count, Directory, ENTRY_LEN, Entry, State,
+};
+use crate::tables::def::SubDir;
+use crate::value::{LookUp, Str, Value};
+use crate::warnings::warn;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -35,7 +36,7 @@ pub(crate) struct MakerNoteInfo {
 
 impl MakerNoteInfo {
     /// The maker notes, and the pointers that change when they are moved.
-    fn build(&self) -> (PStr, FixupRef) {
+    fn build(&self) -> (Str, FixupRef) {
         let fixup = Fixup::new();
         // build the MakerNotes directory
         let mut data = set16(self.entries.len() as i64).to_vec();
@@ -55,8 +56,6 @@ impl MakerNoteInfo {
 }
 
 /// Initialize buffers for building MakerNotes from RAW data.
-///
-/// @perl Image::ExifTool::CanonRaw::InitMakerNotes
 pub(crate) fn init_maker_notes(et: &mut ExifTool) {
     // (start with zero nextIFD pointer)
     let info = MakerNoteInfo { entries: BTreeMap::new(), values: vec![0; 4] };
@@ -65,17 +64,15 @@ pub(crate) fn init_maker_notes(et: &mut ExifTool) {
 
 /// Add an entry to the maker notes for a value of the raw file, if it has the same format in
 /// maker notes.
-///
-/// @perl Image::ExifTool::CanonRaw::BuildMakerNotes
 pub(crate) fn build_maker_notes(
     et: &mut ExifTool,
     raw_tag: i64,
     info: Option<&TagRef>,
-    value: &PStr,
-    format: Option<&PStr>,
+    value: &Str,
+    format: Option<&Str>,
     count: Option<i64>,
 ) {
-    let Some(id) = pdata!("WriteCanonRaw.pl/mapRawTag").lookup_int(raw_tag).map(|n| n.to_int()) else { return };
+    let Some(id) = tables::canon_raw::MAP_RAW_TAG.look_up(raw_tag) else { return };
     let Some(format) = format else {
         warn(format!("No format for tag 0x{raw_tag:x}!\n"));
         return;
@@ -120,8 +117,6 @@ pub(crate) fn build_maker_notes(
 }
 
 /// Finish building and save MakerNotes.
-///
-/// @perl Image::ExifTool::CanonRaw::SaveMakerNotes
 pub(crate) fn save_maker_notes(et: &mut ExifTool) {
     let Some(notes) = et.state::<State>().maker_notes.take() else { return };
     if notes.entries.is_empty() {
@@ -131,7 +126,7 @@ pub(crate) fn save_maker_notes(et: &mut ExifTool) {
     et.w.maker_note_byte_order = Some(byte_order());
     // get MakerNotes tag info, and save the MakerNotes
     let exif = table("Exif::Main");
-    let val = Sv::Str(data);
+    let val = Value::Str(data);
     if let Some(info) = et.find_tag_info(exif, &TagId::Int(0x927c), Some(&val), None, None).found() {
         if let Some(key) = et.found_tag(&info, val) {
             et.tag_extra.entry(key).or_default().fixup = Some(fixup);
@@ -139,10 +134,10 @@ pub(crate) fn save_maker_notes(et: &mut ExifTool) {
     }
     // also generate Orientation tag since Rotation isn't transferred from RAW info
     let rotation = et.get_value("Rotation", Some(ValueType::ValueConv)).defined();
-    let orientation = rotation.and_then(|r| pdata!("WriteCanonRaw.pl/mapRotation").lookup(r.to_pstr()));
+    let orientation = rotation.and_then(|r| tables::canon_raw::MAP_ROTATION.look_up(r.to_str()));
     if let Some(orientation) = orientation {
         if let Some(info) = et.get_tag_info(exif, 0x112) {
-            et.found_tag(&info, orientation.to_int());
+            et.found_tag(&info, orientation);
         }
     }
 }
@@ -150,15 +145,13 @@ pub(crate) fn save_maker_notes(et: &mut ExifTool) {
 // ---- values -----------------------------------------------------------------------
 
 /// Check a new value for CanonRaw information. Returns an error message if it isn't valid.
-///
-/// @perl Image::ExifTool::CanonRaw::CheckCanonRaw
-fn check_canon_raw(et: &mut ExifTool, info: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_canon_raw(et: &mut ExifTool, info: &TagRef, val: &mut Value) -> Option<Str> {
     let name = info.name();
     if name == "JpgFromRaw" || name == "ThumbnailImage" {
         let is_jpeg = val.data().starts_with(b"\xff\xd8");
         return (!is_jpeg && !et.options.ignore_minor_errors.truthy()).then(|| "[Minor] Not a valid image".into());
     }
-    let format = info.format().filter(PStr::truthy);
+    let format = info.format().filter(Str::truthy);
     let format = format.or_else(|| type_format((info.id().as_int()? >> 8) & 0x38))?;
     check_value(val, &format.to_text(), info.count())
 }
@@ -167,8 +160,6 @@ fn check_canon_raw(et: &mut ExifTool, info: &TagRef, val: &mut Sv) -> Option<PSt
 
 /// Write a CR2 file. The data of the directory must be the first 16 bytes of the file.
 /// Returns 1 on success.
-///
-/// @perl Image::ExifTool::CanonRaw::WriteCR2
 pub fn write_cr2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let (Some(data), Some(out), Some(_)) = (dir.data_pt.clone(), dir.out_file.clone(), &dir.raf) else { return 0 };
 
@@ -224,9 +215,7 @@ pub fn write_cr2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 /// This is different from all of the other write functions because Canon RAW files are
 /// designed well! So it isn't necessary to buffer the data in memory before writing it out.
 /// It is written to the output file of `dir` instead, and `OutPos` is updated.
-///
-/// @perl Image::ExifTool::CanonRaw::WriteCanonRaw
-fn write_canon_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
+pub fn write_canon_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
     let ok = rewrite_directory(et, dir, t).is_some();
     Some(if ok { "1" } else { "0" }.into())
 }
@@ -248,7 +237,7 @@ fn rewrite_directory(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<(
     if dir.get("Nesting").to_int() == 0 {
         let mut ids: Vec<i64> = new_tags
             .iter()
-            .filter(|(_, info)| info.get("Permanent").defined().is_some_and(|p| !p.truthy()))
+            .filter(|(_, info)| info.permanent() == Some(0))
             .filter_map(|(id, _)| id.as_int())
             .collect();
         // The order is random in ExifTool. A tag that comes first here is deleted without looking at its old value, so
@@ -296,7 +285,7 @@ struct Writer {
     /// Start and length of the block in the original file
     block: i64,
     block_len: i64,
-    name: Option<PStr>,
+    name: Option<Str>,
     nesting: i64,
     t: Table,
     new_tags: TagsById,
@@ -374,7 +363,7 @@ impl Writer {
         let mut format = type_format(e.kind());
         let mut count = None;
         if let Some(info) = &info {
-            format = info.format().filter(PStr::truthy).or(format);
+            format = info.format().filter(Str::truthy).or(format);
             count = info.count();
         }
         let (mut size, mut ptr) = (e.size, e.ptr);
@@ -400,7 +389,7 @@ impl Writer {
         count = value_count(format.as_ref(), count, size);
         if let Some(info) = &info {
             // edit subdirectory if necessary
-            if let Some(sub) = subdir.filter(|s| s.tag_table.is_some()) {
+            if let Some(sub) = subdir.filter(|s| s.table.is_some()) {
                 self.directory(et, info, &sub, &mut value, size)?;
             } else if self.new_tags.contains_key(&TagId::Int(e.id())) {
                 if self.added.contains(&e.id()) {
@@ -429,7 +418,7 @@ impl Writer {
 
     /// Rewrite an entry that contains another block. Returns its new size and position.
     fn block(&mut self, et: &mut ExifTool, e: &Entry, info: Option<&TagRef>) -> Option<(i64, i64)> {
-        let name = info.and_then(|t| t.name_opt()).filter(PStr::truthy);
+        let name = info.and_then(|t| t.name_opt()).filter(Str::truthy);
         let dir = DirInfo {
             dir_name: Some(name.unwrap_or_else(|| format!("CanonRaw_0x{:04x}", e.id()).into())),
             data_len: Some(0),
@@ -441,7 +430,7 @@ impl Writer {
             ..DirInfo::default()
         };
         let mut dir = dir.with("Nesting", self.nesting + 1).with("OutPos", self.pos);
-        et.write_directory(&mut dir, self.t).filter(PStr::truthy)?;
+        et.write_directory(&mut dir, self.t).filter(Str::truthy)?;
         // set size and pointer for this new directory
         let start = self.pos;
         self.pos = dir.get("OutPos").to_int();
@@ -454,10 +443,10 @@ impl Writer {
         et: &mut ExifTool,
         info: &TagRef,
         sub: &SubDir,
-        value: &mut Option<PStr>,
+        value: &mut Option<Str>,
         size: i64,
     ) -> Option<()> {
-        let sub_table = get_tag_table(sub.tag_table.as_ref()?)?;
+        let sub_table = sub.table()?;
         let dir = DirInfo { raf: Some(self.raf.clone()), parent: self.name.clone(), ..DirInfo::default() };
         let mut dir = dir.with("Nesting", self.nesting + 1);
         let data = value.clone().unwrap_or_default();
@@ -475,13 +464,13 @@ pub(crate) fn edit_directory(
     info: &TagRef,
     sub: &SubDir,
     sub_table: Table,
-    value: &PStr,
+    value: &Str,
     size: i64,
     dir: &mut DirInfo,
-) -> Option<PStr> {
+) -> Option<Str> {
     let name = info.name();
-    let start = sub.start.as_ref().map_or(0, |e| et.run_int(e, &mut Vars::et()));
-    if !is_valid(et, sub, value, start, size) {
+    let start = sub.start.map_or(0, |start| start.position(0, 0, 0));
+    if !is_valid(sub, value, start, size) {
         et.warn(format!("Invalid {name} data"));
         return None;
     }
@@ -499,15 +488,15 @@ pub(crate) fn edit_directory(
 fn edit_value(
     et: &mut ExifTool,
     info: &TagRef,
-    value: &mut Option<PStr>,
-    format: Option<&PStr>,
+    value: &mut Option<Str>,
+    format: Option<&Str>,
     count: Option<i64>,
     size: i64,
 ) {
     let data = value.clone().unwrap_or_default();
     let old = match format {
         Some(f) => read_value(&data, 0, f, count, Some(size)),
-        None => Sv::Str(data),
+        None => Value::Str(data),
     };
     let Some(nv) = et.get_new_value_hash(info, None) else { return };
     if et.is_overwriting(&nv, Some(&old)) == 0 {
@@ -528,7 +517,7 @@ fn edit_value(
 }
 
 /// The 8 bytes of a value that is stored in the directory.
-fn value_in_dir(ciff: &Directory, e: &Entry, value: PStr) -> PStr {
+fn value_in_dir(ciff: &Directory, e: &Entry, value: Str) -> Str {
     let len = value.len() as i64;
     if len < 8 {
         // pad with original garbage in case it contained something useful
@@ -544,7 +533,7 @@ fn value_in_dir(ciff: &Directory, e: &Entry, value: PStr) -> PStr {
 }
 
 /// Make a value fit into the size of the original one, unless it may be resized.
-fn fit_value(mut value: PStr, size: &mut i64, can_resize: bool) -> PStr {
+fn fit_value(mut value: Str, size: &mut i64, can_resize: bool) -> Str {
     let diff = value.len() as i64 - *size;
     if diff != 0 {
         if can_resize {
@@ -565,8 +554,6 @@ fn fit_value(mut value: PStr, size: &mut i64, can_resize: bool) -> PStr {
 
 /// Write a Canon RAW (CRW) file. Returns 1 on success, 0 if this wasn't a valid CRW file, or
 /// -1 if a write error occurred.
-///
-/// @perl Image::ExifTool::CanonRaw::WriteCRW
 pub fn write_crw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     let Some((kind, header_len)) = read_header(&raf) else { return 0 };
@@ -581,9 +568,7 @@ pub fn write_crw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     }
     // make XMP the preferred group for CRW files
     if et.file_type == "CRW" {
-        if let Sv::Hash(map) = pdata!("WriteCanonRaw.pl/crwMap").to_sv() {
-            et.init_write_dirs_map(&map.borrow(), Some("XMP"), None);
-        }
+        et.init_write_dirs_map(tables::canon_raw::CRW_MAP, Some("XMP"), None);
     }
     // write header
     if !raf.seek(0, 0) {
@@ -636,13 +621,6 @@ pub fn write_crw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     if failed { -1 } else { 1 }
 }
 
-crate::subs! { "Image::ExifTool::CanonRaw" =>
-    Write WriteCanonRaw = write_canon_raw;
-    Check CheckCanonRaw = check_canon_raw;
-    Process WriteCR2 = write_cr2;
-    Process WriteCRW = write_crw;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,7 +633,7 @@ mod tests {
         let mut et = ExifTool::new();
         init_maker_notes(&mut et);
         let mut add = |tag, value: &[u8], format: Option<&str>, count| {
-            build_maker_notes(&mut et, tag, None, &value.into(), format.map(PStr::from).as_ref(), count);
+            build_maker_notes(&mut et, tag, None, &value.into(), format.map(Str::from).as_ref(), count);
         };
         add(0x080b, b"1.2.3\0", Some("string"), None);
         add(0x180b, b"\x05\0\0\0\x07\0\0\0", Some("int32u"), Some(1));

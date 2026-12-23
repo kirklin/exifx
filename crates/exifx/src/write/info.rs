@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Rewriting a file: from the arguments of `WriteInfo` to the finished file.
+//! Rewriting a file: from the arguments of [`ExifTool::write_info`] to the finished file.
 
 use super::files::get_new_file_name;
 use super::new_value::NvRef;
 use super::writer::Dest;
-use crate::data::Kind;
+use crate::engine::{filetype, ExifTool};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::extract::Source;
 use crate::engine::files::{Mode, Target};
-use crate::engine::filetype;
+use crate::engine::modules::require;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{get_tag_table, require, table};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::symtab::is_mac;
-use crate::perl::{PStr, Sv};
+use crate::engine::table::{table, Table};
+use crate::engine::tiff::{process_exif, write_tiff};
+use crate::sys::system::is_mac;
+use crate::value::{Str, Value};
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
@@ -30,38 +28,38 @@ struct FileChanges {
     modify_date: bool,
     create_date: bool,
     /// Original times of the file if these dates are shifted.
-    modify_time: Option<Sv>,
-    create_time: Option<Sv>,
+    modify_time: Option<Value>,
+    create_time: Option<Value>,
     /// Links to create, and the name to show for TestName.
-    hard_link: Option<PStr>,
-    sym_link: Option<PStr>,
-    test_name: Option<PStr>,
+    hard_link: Option<Str>,
+    sym_link: Option<Str>,
+    test_name: Option<Str>,
 }
 
 /// The file to rewrite.
 struct Input {
     raf: Raf,
     /// Its name (or a description if there is no file), unless it was already open.
-    name: Option<PStr>,
+    name: Option<Str>,
     /// Was the file opened here?
     opened: bool,
     /// Extension of the file name.
-    ext: Option<PStr>,
+    ext: Option<Str>,
     /// Type according to the name.
-    file_type: Option<PStr>,
+    file_type: Option<Str>,
     /// All types that the file may have.
-    types: Vec<PStr>,
+    types: Vec<Str>,
     /// Type for a file with the structure of a TIFF file.
-    tiff_type: PStr,
+    tiff_type: Str,
     /// Type of the new file if it was given, or if it is created from scratch.
-    new_type: Option<PStr>,
+    new_type: Option<Str>,
 }
 
 /// The file to write.
 struct Output {
     /// This is missing if the file couldn't be created.
     file: Option<OutFile>,
-    name: Option<PStr>,
+    name: Option<Str>,
     /// Was the file created here?
     created: bool,
     /// Position before anything was written.
@@ -80,7 +78,7 @@ enum InPlace<'a> {
 
 impl InPlace<'_> {
     /// Replace the old contents. Returns false if that failed.
-    fn replace(&mut self, new: PStr) -> bool {
+    fn replace(&mut self, new: Str) -> bool {
         match self {
             InPlace::Data(data) => {
                 **data = new.into_vec();
@@ -135,13 +133,13 @@ impl From<i64> for Written {
 struct Contents {
     written: Written,
     /// Type of the file, unless it was just copied.
-    file_type: Option<PStr>,
+    file_type: Option<Str>,
     /// Is the original file empty?
     is_empty: bool,
 }
 
 impl ExifTool {
-    /// `$self->WriteInfo($infile, $outfile, $type)`: write the new values to a file.
+    /// `WriteInfo`: write the new values to a file.
     /// Returns 1 if the file was written, 2 if nothing changed, 0 if there was an error.
     /// Without a source, a new file is created. `file_type` is its type if that can't be
     /// determined from the name.
@@ -165,13 +163,11 @@ impl ExifTool {
     /// // make a new file with only the new values
     /// et.write_info(None, "a.xmp".into(), None);
     /// ```
-    ///
-    /// @perl Image::ExifTool::WriteInfo, Image::ExifTool::Tell, Image::ExifTool::Write
     pub fn write_info(&mut self, src: Option<Source>, dst: Dest, file_type: Option<&str>) -> i64 {
         self.write(src, dst, file_type, None)
     }
 
-    /// `$self->WriteInfo(\$data, undef, $type)`: same as [`ExifTool::write_info`] for data in
+    /// `WriteInfo`: same as [`ExifTool::write_info`] for data in
     /// memory, which is replaced. It stays the same if there is an error.
     ///
     /// ```
@@ -183,10 +179,8 @@ impl ExifTool {
     /// assert_eq!(et.edit_data(&mut jpeg, None), 1);
     /// assert_eq!(exifx::image_info(jpeg).text("Comment"), "just a test");
     /// ```
-    ///
-    /// @perl Image::ExifTool::WriteInfo
     pub fn edit_data(&mut self, data: &mut Vec<u8>, file_type: Option<&str>) -> i64 {
-        let original = PStr::from(std::mem::take(data));
+        let original = Str::from(std::mem::take(data));
         let src = Source::Raf(Raf::from_data(original.clone()));
         let result = self.write(Some(src), Dest::Overwrite, file_type, Some(InPlace::Data(data)));
         // (the new contents are never empty)
@@ -196,7 +190,7 @@ impl ExifTool {
         result
     }
 
-    /// `$self->WriteInfo($fh, undef, $type)`: same as [`ExifTool::write_info`] for a file that is
+    /// `WriteInfo`: same as [`ExifTool::write_info`] for a file that is
     /// open for reading and writing. Its contents are replaced, and stay the same if there is an
     /// error. The result is 0 if the file can't be read.
     ///
@@ -209,8 +203,6 @@ impl ExifTool {
     /// et.edit_file(&mut file, None);
     /// # std::io::Result::Ok(())
     /// ```
-    ///
-    /// @perl Image::ExifTool::WriteInfo
     pub fn edit_file(&mut self, file: &mut File, file_type: Option<&str>) -> i64 {
         let Ok(copy) = file.try_clone() else {
             self.error("Error opening file");
@@ -243,7 +235,7 @@ impl ExifTool {
         let only_pseudo = num_new == num_pseudo;
         let mut erase = false;
         if let (Dest::Overwrite, Some(infile)) = (&dst, &mut src) {
-            let name = |v: Option<Sv>| v.map(|v| v.to_pstr()).filter(|v| !v.is_empty());
+            let name = |v: Option<Value>| v.map(|v| v.to_str()).filter(|v| !v.is_empty());
             changes.hard_link = name(self.new_value("HardLink"));
             changes.sym_link = name(self.new_value("SymLink"));
             changes.test_name = name(self.new_value("TestName"));
@@ -262,7 +254,7 @@ impl ExifTool {
         let tmp = match (&dst, &src) {
             // write to a temporary file if no output file given
             (Dest::Overwrite, Some(Source::File(f))) if !f.is_empty() => {
-                Some(PStr::from([&f[..], b"_exiftool_tmp"].concat()))
+                Some(Str::from([&f[..], b"_exiftool_tmp"].concat()))
             }
             _ => None,
         };
@@ -323,18 +315,18 @@ impl ExifTool {
         }
     }
 
-    /// `$$self{VALUE}{Error}`
+    /// `VALUE{Error}`
     fn has_error(&self) -> bool {
         self.raw_value("Error").truthy()
     }
 
-    /// `$self->GetNewValue($tag)`
-    fn new_value(&mut self, tag: &str) -> Option<Sv> {
+    /// `GetNewValue`
+    fn new_value(&mut self, tag: &str) -> Option<Value> {
         self.get_new_values(tag).into_iter().next()
     }
 
-    /// `$self->GetNewValue($tag, \$nvHash)` for a tag that doesn't belong to a format.
-    fn new_value_hash(&mut self, tag: &str) -> Option<(NvRef, Sv)> {
+    /// `GetNewValue` for a tag that doesn't belong to a format.
+    fn new_value_hash(&mut self, tag: &str) -> Option<(NvRef, Value)> {
         let info = table("Extra").info(tag)?;
         let nv = self.get_new_value_hash(&info, None)?;
         let val = self.get_new_value(&nv)?;
@@ -353,12 +345,12 @@ impl ExifTool {
         // save original file dates if they are shifted
         // (do this now in case we are modifying file in place)
         if let Some(Source::File(name)) = src {
-            let mut is_shift = |v: Option<(NvRef, Sv)>| v.is_some_and(|(nv, _)| self.is_overwriting(&nv, None) < 0);
+            let mut is_shift = |v: Option<(NvRef, Value)>| v.is_some_and(|(nv, _)| self.is_overwriting(&nv, None) < 0);
             let (modify, create) = (is_shift(modify), is_shift(create));
             if modify || create {
                 let times = self.get_file_time(name);
-                changes.modify_time = times.filter(|_| modify).map(|t| Sv::Num(t.1));
-                changes.create_time = times.filter(|_| create).map(|t| Sv::Num(t.2));
+                changes.modify_time = times.filter(|_| modify).map(|t| Value::Num(t.1));
+                changes.create_time = times.filter(|_| create).map(|t| Value::Num(t.2));
             }
         }
         changes
@@ -368,11 +360,11 @@ impl ExifTool {
     /// is the same as for `write_info`.
     fn change_file(&mut self, src: &mut Source, changes: &FileChanges, in_place: Option<&InPlace>) -> i64 {
         let mut changed = false;
-        let mut name = PStr::EMPTY;
+        let mut name = Str::EMPTY;
         if let Source::File(file) = src {
             match self.apply_new_name(file) {
                 1.. => {
-                    *file = self.get("NewName").to_pstr(); // file name changed
+                    *file = self.get("NewName").to_str(); // file name changed
                     changed = true;
                 }
                 0 => {}
@@ -411,21 +403,21 @@ impl ExifTool {
 
     /// Rename a file if there is a new value of FileName or Directory. The return value is the same
     /// as for `set_file_name`.
-    fn apply_new_name(&mut self, file: &PStr) -> i64 {
-        let has_dir = self.new_value("Directory").is_some_and(|d| !d.to_pstr().is_empty());
+    fn apply_new_name(&mut self, file: &Str) -> i64 {
+        let has_dir = self.new_value("Directory").is_some_and(|d| !d.to_str().is_empty());
         if has_dir || self.new_value("FileName").is_some() { self.set_file_name(file, None, None, None) } else { 0 }
     }
 
     /// Name of the output file from the new values of FileName and Directory. We can't simply
     /// rename the file because it must be rewritten.
-    fn new_output_name(&mut self, src: &Source) -> Option<PStr> {
+    fn new_output_name(&mut self, src: &Source) -> Option<Str> {
         let file = match src {
             Source::File(f) => Some(f),
             Source::Raf(_) => None,
         };
         let mut out = None;
         if let Some((nv, name)) = self.new_value_hash("FileName") {
-            let name = name.to_pstr();
+            let name = name.to_str();
             if !name.is_empty() {
                 match file {
                     None => out = Some(name),
@@ -438,7 +430,7 @@ impl ExifTool {
             }
         }
         // set new directory if specified
-        if let Some(dir) = self.new_value("Directory").map(|d| d.to_pstr()).filter(|d| !d.is_empty()) {
+        if let Some(dir) = self.new_value("Directory").map(|d| d.to_str()).filter(|d| !d.is_empty()) {
             let dir = if dir.ends_with(b"/") { dir } else { [&dir[..], b"/"].concat().into() };
             out = out.as_ref().or(file).map(|name| get_new_file_name(name, &dir));
         }
@@ -446,7 +438,7 @@ impl ExifTool {
     }
 
     /// Set dates and attributes of the new file, and create links to it.
-    fn set_attributes(&mut self, file: &PStr, all: bool, changes: &FileChanges) {
+    fn set_attributes(&mut self, file: &Str, all: bool, changes: &FileChanges) {
         // set file permissions if requested
         let mut changed = i64::from(self.set_system_tags(file) > 0);
         if all {
@@ -475,7 +467,8 @@ impl ExifTool {
     /// Open the original file, or make an empty one if a new file is created. Returns `None`
     /// if there was an error.
     fn open_input(&mut self, src: Option<Source>, dst: &Dest, new_type: Option<&str>) -> Option<Input> {
-        let new_type = new_type.filter(|t| !t.is_empty()).map(PStr::from);
+        let new_type = new_type.filter(|t| !t.is_empty()).map(Str::from);
+        let names = |types: &[&'static str]| types.iter().map(|t| Str::from(*t)).collect::<Vec<_>>();
         let mut types = Vec::new();
         let mut input = match src {
             Some(Source::Raf(raf)) => {
@@ -487,7 +480,7 @@ impl ExifTool {
                     ext: None,
                     file_type: None,
                     types: Vec::new(),
-                    tiff_type: PStr::EMPTY,
+                    tiff_type: Str::EMPTY,
                     new_type,
                 }
             }
@@ -497,7 +490,7 @@ impl ExifTool {
                     return None;
                 };
                 let ext = filetype::get_file_extension(&name);
-                types = filetype::get_file_types(&name, false);
+                types = names(filetype::get_file_types(&name, false));
                 self.file_ext = ext.clone();
                 self.vprint(0, [b"Rewriting ", &name[..], b"...\n"].concat());
                 Input {
@@ -517,7 +510,7 @@ impl ExifTool {
             match &input.file_type {
                 Some(t) => types.push(t.clone()),
                 None => {
-                    types = filetype::tested_types().collect();
+                    types = names(filetype::tested_types());
                     input.tiff_type = "TIFF".into();
                 }
             }
@@ -527,7 +520,7 @@ impl ExifTool {
     }
 
     /// Empty input for creating a file from scratch.
-    fn new_file(&mut self, dst: &Dest, new_type: Option<PStr>) -> Option<Input> {
+    fn new_file(&mut self, dst: &Dest, new_type: Option<Str>) -> Option<Input> {
         let new_type = match dst {
             Dest::Overwrite => {
                 self.error("WriteInfo(): Must specify infile or outfile\n");
@@ -544,14 +537,14 @@ impl ExifTool {
             self.error(format!("Can't create {file_type} files"));
             return None;
         }
-        if !self.options.write_mode.to_pstr().iter().any(|b| b.eq_ignore_ascii_case(&b'g')) {
+        if !self.options.write_mode.to_str().iter().any(|b| b.eq_ignore_ascii_case(&b'g')) {
             self.error(format!("Not creating new {file_type} file (disallowed by WriteMode)"));
             return None;
         }
-        let name = PStr::from(format!("{file_type} file")); // make bogus file name
+        let name = Str::from(format!("{file_type} file")); // make bogus file name
         self.vprint(0, format!("Creating {name}...\n"));
         Some(Input {
-            raf: Raf::from_data(PStr::EMPTY),
+            raf: Raf::from_data(Str::EMPTY),
             name: Some(name),
             opened: false,
             ext: None,
@@ -563,7 +556,7 @@ impl ExifTool {
     }
 
     /// Create the output file. If that isn't possible, this sets an error.
-    fn open_output(&mut self, dst: Dest, tmp: Option<&PStr>) -> Option<Output> {
+    fn open_output(&mut self, dst: Dest, tmp: Option<&Str>) -> Option<Output> {
         let name = match (dst, tmp) {
             (Dest::Out(out), _) => {
                 out.set_binary();
@@ -594,11 +587,11 @@ impl ExifTool {
 
     /// Copy the resource fork of a file on macOS. (This isn't possible if the output file has
     /// no name.) Returns false if there was an error.
-    fn copy_resource_fork(&mut self, from: &PStr, to: Option<&PStr>) -> bool {
+    fn copy_resource_fork(&mut self, from: &Str, to: Option<&Str>) -> bool {
         if !is_mac() {
             return true;
         }
-        let fork = |name: &PStr| PStr::from([&name[..], b"/..namedfork/rsrc"].concat());
+        let fork = |name: &Str| Str::from([&name[..], b"/..namedfork/rsrc"].concat());
         let (from, to) = (fork(from), to.map(fork));
         if !std::fs::metadata(self.encode_file_name(&from)).is_ok_and(|m| m.len() > 0) {
             return true;
@@ -716,7 +709,7 @@ impl ExifTool {
     }
 
     /// Rewrite the contents of a file as a specific type.
-    fn write_type(&mut self, file_type: &PStr, input: &Input, dir: &mut DirInfo, out: &OutFile) -> Written {
+    fn write_type(&mut self, file_type: &Str, input: &Input, dir: &mut DirInfo, out: &OutFile) -> Written {
         // save file type in member variable
         self.file_type = file_type.clone();
         match self.path.first_mut() {
@@ -738,25 +731,22 @@ impl ExifTool {
                     self.error_minor("Phocus may not properly update previews of edited FFF images", true);
                 }
                 dir.parent = Some(input.tiff_type.clone());
-                self.call_process_sub("Image::ExifTool::ProcessTIFF", dir).into()
+                process_exif(self, dir, Table::none()).into()
             }
             b"EXIF" => {
-                // go through WriteDirectory so block writes, etc are handled
-                let Some(exif) = get_tag_table("Image::ExifTool::Exif::Main") else {
-                    return Written::WrongFormat;
-                };
-                let write = find_code("Image::ExifTool::WriteTIFF");
-                match self.write_directory_with(dir, exif, Some(&write)) {
+                // write it like other directories so block writes, etc are handled
+                match self.write_directory_with(dir, table("Exif::Main"), Some(write_tiff)) {
                     Some(d) if out.write(&d) => Written::Ok,
                     Some(_) => Written::WriteError,
                     None => Written::WrongFormat,
                 }
             }
-            _ => match writer_name(file_type) {
-                Some(sub) => self.call_process_sub(&sub, dir).into(),
-                None if *file_type == "ORF" || *file_type == "RAW" => {
-                    self.call_process_sub("Image::ExifTool::ProcessTIFF", dir).into()
+            _ => match filetype::writer(file_type) {
+                Some(writer) => {
+                    require(writer.module);
+                    (writer.run)(self, dir, Table::none()).into()
                 }
+                None if *file_type == "ORF" || *file_type == "RAW" => process_exif(self, dir, Table::none()).into(),
                 None => Written::NotSupported, // we don't write this type of file
             },
         }
@@ -764,7 +754,7 @@ impl ExifTool {
 
     /// Error message if no writer could handle the file. This is `None` if there is an error
     /// message already.
-    fn format_error(&self, input: &Input, written: Written, wrong_type: bool, header: &[u8]) -> Option<PStr> {
+    fn format_error(&self, input: &Input, written: Written, wrong_type: bool, header: &[u8]) -> Option<Str> {
         // (these are writable in general, but not this kind)
         let is_tiff = self.file_type == "TIFF" && !wrong_type;
         let file_type = match &input.file_type {
@@ -786,7 +776,7 @@ impl ExifTool {
             let tiff_type = if *file_type == "TIFF" { &input.tiff_type } else { file_type };
             let expected = input.ext.as_ref().filter(|e| !e.is_empty()).unwrap_or(tiff_type);
             // do a quick check to see what this file looks like
-            let found = filetype::tested_types().find(|t| filetype::matches_magic(t, header) == Some(true));
+            let found = filetype::tested_types().iter().find(|t| filetype::matches_magic(t, header) == Some(true));
             let found = found.map_or(String::new(), |t| format!(" (looks more like a {t})"));
             Some(format!("Not a valid {expected}{found}").into())
         } else {
@@ -796,7 +786,7 @@ impl ExifTool {
 
     /// Check what has been written. Returns 1 if everything is good, 0 if there was any error,
     /// -1 for a write error.
-    fn check_contents(&mut self, contents: &Contents, out: &OutFile, new_type: Option<&PStr>) -> i64 {
+    fn check_contents(&mut self, contents: &Contents, out: &OutFile, new_type: Option<&Str>) -> i64 {
         match contents.written {
             Written::Ok => {}
             Written::WriteError => return -1,
@@ -804,7 +794,7 @@ impl ExifTool {
         }
         // don't return success code if any error occurred
         if let (Some(new), Some(t)) = (new_type, &contents.file_type) {
-            if t != new && !filetype::get_file_types(new, false).contains(t) {
+            if t != new && !filetype::get_file_types(new, false).iter().any(|known| t == known) {
                 self.error(format!("Can't create {new} file from {t}"));
                 return 0;
             }
@@ -836,18 +826,4 @@ fn copy_contents(raf: &Raf, out: &OutFile) -> Contents {
         }
     }
     Contents { written, file_type: None, is_empty: true }
-}
-
-/// Name of the subroutine that writes a type of file, after loading its module.
-fn writer_name(file_type: &PStr) -> Option<String> {
-    let entry = pdata!("Writer.pl/writableType").lookup(file_type)?;
-    let text = |n: Option<crate::data::Node>| n.map(|n| n.to_pstr().to_text().into_owned()).filter(|s| !s.is_empty());
-    let (module, func) = match entry.kind() {
-        Kind::List => (text(entry.at(0)), text(entry.at(1))),
-        _ => (text(Some(entry)), None),
-    };
-    let module = module.unwrap_or_else(|| file_type.to_text().into_owned());
-    let func = func.unwrap_or_else(|| format!("Process{file_type}"));
-    require(&format!("Image::ExifTool::{module}"));
-    Some(format!("Image::ExifTool::{module}::{func}"))
 }

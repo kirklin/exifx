@@ -1,20 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WriteRIFF.pl`: write WebP images.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{le16, le32, put32, set32, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{tr, PStr, Sv};
+use crate::engine::tiff::write_tiff;
+use crate::tables::def::WriteFn;
+use crate::value::{tr, LookUp, Str, Value};
 use rustc_hash::{FxHashMap, FxHashSet};
-
-crate::subs! { "Image::ExifTool::RIFF" =>
-    Process WriteRIFF = write_riff;
-}
 
 /// Chunks with metadata that can be created, edited or deleted: chunk, name of the directory
 /// in it, and its tag table. EXIF must come before XMP.
@@ -27,8 +24,6 @@ const CHUNKS: [(&str, &str, &str); 4] = [
 
 /// Write RIFF file (currently WebP-type only). Returns 1 on success, 0 if this wasn't a
 /// valid RIFF file, or -1 if there was a write error.
-///
-/// @perl Image::ExifTool::RIFF::WriteRIFF
 pub fn write_riff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     let mut w = Writer::new(raf, out);
@@ -67,14 +62,14 @@ struct Writer {
     failed: bool,
     out_size: i64,
     /// Chunks of the new file.
-    has: FxHashSet<PStr>,
+    has: FxHashSet<Str>,
     /// New metadata chunks: `None` if there is no change, empty if the chunk is deleted.
-    new_data: FxHashMap<&'static str, Option<PStr>>,
+    new_data: FxHashMap<&'static str, Option<Str>>,
     image_size: Option<(i64, i64)>,
     /// Position in the original file.
     pos: i64,
     /// Metadata chunks found in this pass.
-    done: FxHashSet<PStr>,
+    done: FxHashSet<Str>,
     /// Remove the VP8X chunk because it isn't needed any more.
     delete_vp8x: bool,
 }
@@ -114,7 +109,7 @@ impl Writer {
 
     /// Write the new ICC profile, which must follow the VP8X chunk.
     fn write_icc_profile(&mut self) {
-        if let Some(data) = self.new_data.get("ICCP").cloned().flatten().filter(PStr::truthy) {
+        if let Some(data) = self.new_data.get("ICCP").cloned().flatten().filter(Str::truthy) {
             self.write(&[&data]);
         }
     }
@@ -136,11 +131,9 @@ impl Writer {
         // determine which directories we must write for this file type
         let verbose = et.options.verbose.clone();
         if self.last_pass {
-            et.options.verbose = Sv::Int(0); // (avoid duplicate Verbose options here)
+            et.options.verbose = Value::Int(0); // (avoid duplicate Verbose options here)
         }
-        if let Some(map) = pdata!("WriteRIFF.pl/webpMap").to_sv().as_hash() {
-            et.init_write_dirs_map(&map, None, None);
-        }
+        et.init_write_dirs_map(tables::riff::WEBP_MAP, None, None);
         if et.w.adds_dir("EXIF") {
             // set flag to add IFD0 if adding EXIF (don't ask)
             et.w.add_dirs.insert("IFD0".into(), Some("EXIF".into()));
@@ -158,7 +151,7 @@ impl Writer {
     }
 
     /// Write the RIFF header, and the VP8X chunk if it must be created.
-    fn write_header(&mut self, et: &mut ExifTool, buff: PStr) {
+    fn write_header(&mut self, et: &mut ExifTool, buff: Str) {
         let needs_vp8x = ["ANIM", "XMP ", "EXIF", "ALPH", "ICCP"].iter().any(|t| self.has(t));
         let mut new_size = None;
         if self.has("VP8X") && !needs_vp8x && et.w.changed != 0 {
@@ -207,7 +200,7 @@ impl Writer {
                 return Ok(Next::End);
             }
             // continue to add required EXIF or XMP chunks
-            return self.edit_chunk(et, &PStr::EMPTY, 0);
+            return self.edit_chunk(et, &Str::EMPTY, 0);
         }
         self.pos += 8;
         let (tag, len) = (head.slice(..4), le32(&head, 4));
@@ -228,15 +221,15 @@ impl Writer {
         // RIFF chunks are padded to an even number of bytes
         let padded_len = len + (len & 1);
         // handle incorrect "XMP\0" chunk ID written by Google software
-        if let Some(group) = pdata!("WriteRIFF.pl/deletableGroup").lookup(&tag) {
-            if et.w.deletes(group.bytes()) {
+        if let Some(group) = tables::riff::DELETABLE_GROUP.look_up(&tag) {
+            if et.w.deletes(group) {
                 // just ignore this chunk if deleting the associated group
                 if !self.raf.seek(padded_len, 1) {
                     et.error("Seek error");
                     return Ok(Next::End);
                 }
                 if self.last_pass {
-                    et.vprint(0, format!("  Deleting {}\n", group.text()));
+                    et.vprint(0, format!("  Deleting {group}\n"));
                 }
                 et.w.changed += 1;
                 return Ok(Next::Chunk);
@@ -257,10 +250,10 @@ impl Writer {
     }
 
     /// Write a metadata chunk, or the new ones at the end of the file if there is no `tag`.
-    fn edit_chunk(&mut self, et: &mut ExifTool, tag: &PStr, mut len: i64) -> Step {
+    fn edit_chunk(&mut self, et: &mut ExifTool, tag: &Str, mut len: i64) -> Step {
         let mut handled = false;
         let mut padded_len = len + (len & 1);
-        let mut buff = PStr::EMPTY;
+        let mut buff = Str::EMPTY;
         if padded_len > 0 {
             if !self.done.insert(tag.clone()) && !self.last_pass {
                 et.warn(format!("Duplicate '{tag}' chunk"));
@@ -309,11 +302,11 @@ impl Writer {
                     dir_name: Some(dir_name.into()),
                     // must pass the definition to enable deletion of C2PA information
                     tag_info: table("RIFF::Main").entry(chunk).and_then(|e| e.single().cloned()),
-                    ..DirInfo::from_data(if is_this { buff.clone() } else { PStr::EMPTY }) // or create from scratch
+                    ..DirInfo::from_data(if is_this { buff.clone() } else { Str::EMPTY }) // or create from scratch
                 };
                 // (override writeProc for EXIF because it has the TIFF header)
-                let proc = (chunk == "EXIF").then(|| find_code("Image::ExifTool::WriteTIFF"));
-                let data = et.write_directory_with(&mut dir, table(table_name), proc.as_ref());
+                let write = (chunk == "EXIF").then_some(write_tiff as WriteFn);
+                let data = et.write_directory_with(&mut dir, table(table_name), write);
                 self.new_data.insert(chunk, data);
             }
             et.w.add_dirs.shift_remove(chunk.as_bytes()); // (don't try to add again)
@@ -340,7 +333,7 @@ impl Writer {
             let size = (header.len() + data.len()) as i64;
             // add chunk header and padding
             let pad: &[u8] = if size & 1 != 0 { b"\0" } else { b"" };
-            let data = PStr::from([chunk.as_bytes(), &set32(size), &header, &data, pad].concat());
+            let data = Str::from([chunk.as_bytes(), &set32(size), &header, &data, pad].concat());
             self.out_size += data.len() as i64;
             self.new_data.insert(chunk, Some(data));
             self.has.insert(chunk.into());
@@ -359,7 +352,7 @@ impl Writer {
     }
 
     /// Update necessary flags in VP8X chunk.
-    fn vp8x_chunk(&mut self, et: &mut ExifTool, head: &PStr, len: i64) -> Step {
+    fn vp8x_chunk(&mut self, et: &mut ExifTool, head: &Str, len: i64) -> Step {
         let data = if len < 10 { None } else { self.raf.read_exact(len) };
         let Some(data) = data else {
             et.error("Truncated VP8X chunk");
@@ -385,7 +378,7 @@ impl Writer {
     }
 
     /// Just copy all other chunks.
-    fn copy_chunk(&mut self, et: &mut ExifTool, tag: &PStr, head: &PStr, mut len: i64) -> Step {
+    fn copy_chunk(&mut self, et: &mut ExifTool, tag: &Str, head: &Str, mut len: i64) -> Step {
         if self.last_pass {
             self.write(&[head]);
             // copy the chunk data in 64k blocks

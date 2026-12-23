@@ -2,30 +2,28 @@
 //! Conversion of values to the format in which they are stored, and languages.
 
 use super::UND_LANG;
+use crate::{rx, tables};
+use crate::engine::{table, ExifTool};
 use crate::engine::convert::{is_float, to_float};
-use crate::engine::table;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
 use crate::formats::gps::to_degrees;
-use crate::perl::regex::split_words;
-use crate::perl::{num, warn, PStr, Sv};
+use crate::regex::split_words;
+use crate::value::{num, LookUp, Str, Value};
+use crate::warnings::warn;
 use crate::write::values::{check_value, write_value};
-use crate::{pdata, rx};
 
 // ---- coordinates ----------------------------------------------------------------------
 
 /// Convert formatted GPS coordinates to numbers.
-///
-/// @perl Image::ExifTool::QuickTime::PrintInvGPSCoordinates
-pub fn print_inv_gps_coordinates(val: &PStr) -> Option<PStr> {
-    let v: Vec<PStr> = rx!(r", *").split(val, 0);
+pub fn print_inv_gps_coordinates(val: &Str) -> Option<Str> {
+    let v: Vec<Str> = rx!(r", *").split(val, 0);
     if v.len() == 2 || v.len() == 3 {
-        let mut out = vec![to_degrees(&v[0], true, None).to_pstr(), to_degrees(&v[1], true, None).to_pstr()];
+        let mut out = vec![to_degrees(&v[0], true, None).to_str(), to_degrees(&v[1], true, None).to_str()];
         if let Some(alt) = v.get(2) {
             let below = rx!(r"below"; "i").is_match(alt);
             // (without a number, the warning is the reason why the value isn't accepted)
-            let alt = num::numify_warn(&to_float(&Sv::Str(alt.clone())), "multiplication (*)");
-            out.push(num::mul(&alt, &Sv::Int(if below { -1 } else { 1 })).to_pstr());
+            let alt = num::numify_warn(&to_float(&Value::Str(alt.clone())), "multiplication (*)");
+            out.push(num::mul(&alt, &Value::Int(if below { -1 } else { 1 })).to_str());
         }
         return Some(out.join(&b' ').into());
     }
@@ -34,15 +32,13 @@ pub fn print_inv_gps_coordinates(val: &PStr) -> Option<PStr> {
 }
 
 /// Is this a string of coordinates in ISO6709 format?
-fn is_iso6709(val: &PStr) -> bool {
+fn is_iso6709(val: &Str) -> bool {
     rx!(r"^([-+]\d+(\.\d*)?){2,3}(CRS.*)?\/?$").is_match(val)
 }
 
 /// Convert GPS coordinates back to ISO6709 format.
-///
-/// @perl Image::ExifTool::QuickTime::ConvInvISO6709
-pub fn conv_inv_iso6709(val: &PStr) -> Option<PStr> {
-    let mut a: Vec<Sv> = split_words(val).into_iter().map(Sv::from).collect();
+pub fn conv_inv_iso6709(val: &Str) -> Option<Str> {
+    let mut a: Vec<Value> = split_words(val).into_iter().map(Value::from).collect();
     if a.len() != 2 && a.len() != 3 {
         return is_iso6709(val).then(|| val.clone()); // already in ISO6709 format?
     }
@@ -65,16 +61,16 @@ pub fn conv_inv_iso6709(val: &PStr) -> Option<PStr> {
             1 if size > 180.0 => warn("Longitude out of range\n"),
             _ => {}
         }
-        let v = v.to_pstr();
+        let v = v.to_str();
         // (a number without integer part stays as it is, and the format is used for the next one)
         let Some(c) = rx!(r"^([-+]?)(\d+)\.?(\d*)").captures(&v) else {
             out.extend_from_slice(&v);
             continue;
         };
-        let sign = if c[1].is_empty() { "+" } else { &c.pstr(1).to_text().into_owned() };
-        let (int, frac) = (c.pstr(2), c.pstr(3));
+        let sign = if c[1].is_empty() { "+" } else { &c.str(1).to_text().into_owned() };
+        let (int, frac) = (c.str(2), c.str(3));
         let width = widths.next().unwrap_or(0);
-        out.extend_from_slice(format!("{sign}{:0width$}.{frac:0<3}", Sv::from(int).to_int()).as_bytes());
+        out.extend_from_slice(format!("{sign}{:0width$}.{frac:0<3}", Value::from(int).to_int()).as_bytes());
         out.extend_from_slice(&v[c[0].len()..]);
     }
     out.push(b'/');
@@ -85,9 +81,7 @@ pub fn conv_inv_iso6709(val: &PStr) -> Option<PStr> {
 
 /// Get the definition of a tag for a language ("fra-FR"). `None` if there is no language
 /// code, or if the tag isn't writable.
-///
-/// @perl Image::ExifTool::QuickTime::GetLangInfo
-pub fn get_lang_info(tag: &TagRef, lang: Option<&PStr>) -> Option<TagRef> {
+pub fn get_lang_info(tag: &TagRef, lang: Option<&Str>) -> Option<TagRef> {
     let lang = lang.filter(|l| l.truthy())?;
     // only allow alternate language tags in lang-alt lists
     let writable = tag.writable().or_else(|| tag.table()?.writable());
@@ -105,7 +99,7 @@ pub fn get_lang_info(tag: &TagRef, lang: Option<&PStr>) -> Option<TagRef> {
 /// If the code isn't valid, there is a warning and `None` is returned.
 pub fn pack_lang_code(et: &mut ExifTool, tag: &TagRef) -> Option<(i64, i64)> {
     let (mut lang, mut country) = (0, 0);
-    if let Some(code) = tag.lang_code().filter(PStr::truthy) {
+    if let Some(code) = tag.lang_code().filter(Str::truthy) {
         let Some(c) = rx!(r"^([A-Z]{3})?[-_]?([A-Z]{2})?$"; "i").captures(&code) else {
             et.warn(format!("Invalid language code for {}", tag.name()));
             return None;
@@ -131,27 +125,23 @@ pub fn pack_lang_code(et: &mut ExifTool, tag: &TagRef) -> Option<(i64, i64)> {
 // ---- values ---------------------------------------------------------------------------
 
 /// QuickTime data type for a format of ExifTool. (This is zero for binary data.)
-pub fn data_type(format: &PStr) -> Option<i64> {
-    pdata!("WriteQuickTime.pl/qtFormat").lookup(format).map(|n| n.to_int()).filter(|&t| t != 0)
+pub fn data_type(format: &Str) -> Option<i64> {
+    tables::quicktime::QT_FORMAT.look_up(format).filter(|&t| t != 0)
 }
 
 /// Validate raw values for writing.
-///
-/// @perl Image::ExifTool::QuickTime::CheckQTValue
-pub fn check_qt_value(tag: &TagRef, val: &mut Sv) -> Option<PStr> {
+pub fn check_qt_value(tag: &TagRef, val: &mut Value) -> Option<Str> {
     let format = [tag.format(), tag.writable(), tag.table().and_then(|t| t.format())];
-    let format = format.into_iter().flatten().find(PStr::truthy)?;
+    let format = format.into_iter().flatten().find(Str::truthy)?;
     check_value(val, &format.to_text(), tag.count())
 }
 
 /// Format a QuickTime value for writing. Returns the data (`None` if there was an error), and
 /// its type.
-///
-/// @perl Image::ExifTool::QuickTime::FormatQTValue
-pub fn format_qt_value(et: &mut ExifTool, val: &Sv, tag: &TagRef, format: Option<&PStr>) -> (Option<PStr>, i64) {
-    let format = format.cloned().or_else(|| tag.format()).filter(PStr::truthy);
-    let writable = tag.writable().filter(PStr::truthy);
-    let is_number = |f: &PStr| *f != "string";
+pub fn format_qt_value(et: &mut ExifTool, val: &Value, tag: &TagRef, format: Option<&Str>) -> (Option<Str>, i64) {
+    let format = format.cloned().or_else(|| tag.format()).filter(Str::truthy);
+    let writable = tag.writable().filter(Str::truthy);
+    let is_number = |f: &Str| *f != "string";
     let (data, kind);
     if let Some(f) = format.as_ref().map_or(writable.as_ref(), Some).filter(|f| is_number(f)) {
         data = write_value(val, &f.to_text(), tag.count());
@@ -175,8 +165,6 @@ pub fn format_qt_value(et: &mut ExifTool, val: &Sv, tag: &TagRef, format: Option
 }
 
 /// Data of a variable-length integer with 0, 4 or 8 bytes.
-///
-/// @perl Image::ExifTool::QuickTime::SetVarInt
 pub fn set_var_int(val: i64, size: i64) -> Vec<u8> {
     match size {
         4 => (val as u32).to_be_bytes().to_vec(),
@@ -189,7 +177,7 @@ pub fn set_var_int(val: i64, size: i64) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::engine::table::table;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     #[test]
     fn coordinates_in_iso6709_format() {
@@ -232,7 +220,7 @@ mod tests {
         let mut et = ExifTool::new();
         let mut format = |tag: &str, val: &str, format: Option<&str>| {
             let tag = table("QuickTime::ItemList").info(tag).unwrap();
-            let (data, kind) = format_qt_value(&mut et, &val.into(), &tag, format.map(PStr::from).as_ref());
+            let (data, kind) = format_qt_value(&mut et, &val.into(), &tag, format.map(Str::from).as_ref());
             (data.map(|d| d.to_vec()), kind)
         };
         // the format of the value is the one that exists already, but not the type
@@ -242,7 +230,7 @@ mod tests {
         assert_eq!(format("covr", "\u{e9}", None), (Some("\u{e9}".into()), 0x01));
         assert_eq!(format("covr", "BM0123456789ABCDE\0", None).1, 0x1b);
         let jpg = table("QuickTime::ItemList").info("covr").unwrap();
-        assert_eq!(format_qt_value(&mut et, &PStr::from(&b"\xff\xd8\xff\xe0"[..]).into(), &jpg, None).1, 0x0d);
+        assert_eq!(format_qt_value(&mut et, &Str::from(&b"\xff\xd8\xff\xe0"[..]).into(), &jpg, None).1, 0x0d);
         assert_eq!(set_var_int(1, 4), b"\0\0\0\x01");
         assert_eq!(set_var_int(0x1234_5678, 8), b"\0\0\0\0\x12\x34\x56\x78");
         assert_eq!(set_var_int(5, 0), b"");

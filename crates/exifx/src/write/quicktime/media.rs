@@ -3,12 +3,11 @@
 //! refer to it.
 
 use super::Fail;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get64u, put32, put64};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::PStr;
+use crate::value::Str;
 use crate::write::writer::{copy_block, CopyError};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,7 +27,7 @@ pub enum OffsetKind {
 }
 
 /// Position of an offset table in the data being written (an entry of
-/// `$$dirInfo{ChunkOffset}`).
+/// `ChunkOffset`).
 #[derive(Clone, Debug)]
 pub struct ChunkOffset {
     pub kind: OffsetKind,
@@ -71,7 +70,7 @@ pub struct Chunk {
     /// Position in the new file
     new_pos: i64,
     /// New data that replaces this part of the file
-    data: Option<PStr>,
+    data: Option<Str>,
     /// ID of the item of a HEIC file if the data is new
     item: Option<i64>,
 }
@@ -89,7 +88,7 @@ pub struct Edit {
     pub start: i64,
     pub end: i64,
     /// New data (`None` to delete the old data)
-    pub data: Option<PStr>,
+    pub data: Option<Str>,
     /// ID of the item of a HEIC file that it belongs to
     pub item: Option<i64>,
 }
@@ -296,7 +295,7 @@ fn find_chunk(chunks: &[Chunk], pos: i64, item: Option<i64>) -> Option<&Chunk> {
                 // could have pointed to empty chunk before inserted chunk
                 || (pos == chunk.start && chunk.start != chunk.end)
         } else {
-            // (have seen $pos == $$mdat[1], which is a real PITA)
+            // (some files have an offset right at the end of the data)
             pos >= chunk.start
                 && (pos <= chunk.end || chunk.end == 0)
                 // step to next chunk if contiguous and at the end of this one
@@ -339,9 +338,15 @@ fn update_ctbo(
         }
         // get CTBO entry ID based on 16-byte UUID identifier
         let id = out.get(pos as usize + 8..pos as usize + 24);
-        if let Some(id) = id.and_then(|id| pdata!("WriteQuickTime.pl/ctboID").lookup(id)) {
-            places.insert(id.to_int(), (uuid.pos, Some(uuid.size)));
-        }
+        let id = match id {
+            Some(b"\xbe\x7a\xcf\xcb\x97\xa9\x42\xe8\x9c\x71\x99\x94\x91\xe3\xaf\xac") => 1, // XMP
+            Some(b"\xea\xf4\x2b\x5e\x1c\x98\x4b\x88\xb9\xfb\xb7\xdc\x40\x6e\x4d\x16") => 2, // PreviewImage
+            // (ID 3 is used for the 'mdat' atom, which isn't a uuid; ID 4 hasn't been seen yet)
+            // something to do with burst-roll image
+            Some(b"\x57\x66\xb8\x29\xbb\x6a\x47\xc5\xbc\xfb\x8b\x9f\x22\x60\xd0\x6d") => 5,
+            _ => continue,
+        };
+        places.insert(id, (uuid.pos, Some(uuid.size)));
     }
     // calculate new offset for the first mdat (its size didn't change)
     places.insert(3, (mdat.new_pos - mdat.header.len() as i64, None));
@@ -422,7 +427,7 @@ mod tests {
     }
 
     fn edit(start: i64, end: i64, data: Option<&str>, item: i64) -> Edit {
-        Edit { start, end, data: data.map(PStr::from), item: Some(item) }
+        Edit { start, end, data: data.map(Str::from), item: Some(item) }
     }
 
     #[test]
