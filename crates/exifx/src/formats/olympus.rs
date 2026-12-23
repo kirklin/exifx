@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Olympus.pm`.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::perl::num::{check_operands, hex, warn_undef_var};
-use crate::perl::pack::try_pack;
-use crate::perl::regex::split_words;
-use crate::perl::{die, Sv};
-use crate::rx;
+use crate::regex::split_words;
+use crate::value::{fail, Value};
+use crate::value::num::{check_operands, hex, warn_undef_var};
+use crate::value::pack::try_pack;
 
-/// `ExtenderStatus($extender, $lensType, $maxAperture)`: determine if the extender
+/// `ExtenderStatus`: determine if the extender
 /// (EX-25/EC-14) was really attached (ref 9): 0 = not attached, 1 = attached, 2 = could have
 /// been removed.
 ///
@@ -18,14 +18,12 @@ use crate::rx;
 /// being cached and written into the EXIF data even after the extender has been removed.
 /// You must power cycle the camera to prevent it from writing the cached extender
 /// information into the EXIF data.
-///
-/// @perl Image::ExifTool::Olympus::ExtenderStatus
-fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
+pub fn extender_status(extender: &Value, lens_type: &Value, max_aperture: &Value) -> i64 {
     if extender.is_undef() {
         warn_undef_var("$extender", "split");
     }
     // validate that extender identifier is reasonable
-    let words = split_words(&extender.to_pstr());
+    let words = split_words(&extender.to_str());
     let [first, second, ..] = &words[..] else { return 0 };
     if !hex(second).truthy() {
         return 0;
@@ -39,11 +37,11 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
     if lens_type.is_undef() {
         warn_undef_var("$lensType", "pattern match (m//)");
     }
-    let lens = lens_type.to_pstr();
+    let lens = lens_type.to_str();
     let Some(m) = rx!(r" F(\d+(\.\d+)?)").captures(&lens) else { return 1 };
     // If the maximum aperture at the maximum focal length is greater than the
     // known max/max aperture of the lens, then the extender must be attached
-    let lens_aperture = Sv::from(m.pstr(1));
+    let lens_aperture = Value::from(m.str(1));
     check_operands((max_aperture, "$maxAperture"), (&lens_aperture, "$1"), "subtraction (-)");
     if max_aperture.to_num() - lens_aperture.to_num() > 0.2 { 1 } else { 2 }
 }
@@ -53,14 +51,12 @@ fn extender_status(extender: &Sv, lens_type: &Sv, max_aperture: &Sv) -> i64 {
 /// I'm just guessing that the 2nd and 4th bytes are the Y coordinates, and that more AF
 /// points will show up in the future (derived from E-1 images, and the E-1 uses just one of 3
 /// possible AF points, all centered in Y) - PH
-///
-/// @perl Image::ExifTool::Olympus::PrintAFAreas
-fn print_af_areas(val: &Sv) -> Sv {
+pub fn print_af_areas(val: &Value) -> Value {
     if val.is_undef() {
         warn_undef_var("$val", "split");
     }
     let mut out = Vec::new();
-    for point in split_words(&val.to_pstr()).iter().filter(|p| p.truthy()) {
+    for point in split_words(&val.to_str()).iter().filter(|p| p.truthy()) {
         let name = match &point[..] {
             b"913916549" => "Left ",
             b"2038007173" => "Center ",
@@ -69,7 +65,7 @@ fn print_af_areas(val: &Sv) -> Sv {
         };
         let area = match try_pack("N", &[point.into()]) {
             Ok(area) => area,
-            Err(e) => return die(e),
+            Err(e) => return fail(e),
         };
         if let [x1, y1, x2, y2] = area[..] {
             out.push(format!("{name}({x1},{y1})-({x2},{y2})"));
@@ -79,8 +75,6 @@ fn print_af_areas(val: &Sv) -> Sv {
 }
 
 /// Extract information from a DSS/DS2 voice recorder audio file or ID3 XOLY frame.
-///
-/// @perl Image::ExifTool::Olympus::ProcessDSS
 pub fn process_dss(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let table = table("Olympus::DSS");
     // allow this to be called with either RAF or DataPt
@@ -99,20 +93,8 @@ pub fn process_dss(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 /// Process an ORF file. Returns 0 if it isn't a valid one.
-///
-/// @perl Image::ExifTool::Olympus::ProcessORF
 pub fn process_orf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     et.process_tiff(dir, None)
-}
-
-crate::subs! { "Image::ExifTool::Olympus" =>
-    Val ExtenderStatus = |_, a| match a {
-        [extender, lens_type, max_aperture, ..] => extender_status(extender, lens_type, max_aperture).into(),
-        _ => Sv::Undef,
-    };
-    Val PrintAFAreas = |_, a| print_af_areas(&a[0]);
-    Process ProcessDSS = |et, dir, _| process_dss(et, dir);
-    Process ProcessORF = |et, dir, _| process_orf(et, dir);
 }
 
 #[cfg(test)]
