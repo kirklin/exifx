@@ -2,17 +2,12 @@
 //! Port of `LIF.pm`: Leica Image Format files.
 
 use super::zisraw::{shorten, Substitution};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::charset::TextOrder;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::PStr;
-
-crate::subs! { "Image::ExifTool::LIF" =>
-    Process ProcessLIF = process_lif;
-    Val ShortenTagNames = |_, a| shorten_tag_names(&a.first().map(|v| v.to_pstr()).unwrap_or_default()).into();
-}
+use crate::value::Str;
 
 /// Substitutions to shorten the very long tag names, in this order.
 const SUBSTITUTIONS: &[Substitution] = &[
@@ -50,16 +45,12 @@ const SUBSTITUTIONS: &[Substitution] = &[
 ];
 
 /// Shorten the very long tag names.
-///
-/// @perl Image::ExifTool::LIF::ShortenTagNames
-fn shorten_tag_names(name: &PStr) -> PStr {
+fn shorten_tag_names(name: &Str) -> Str {
     shorten(name, SUBSTITUTIONS)
 }
 
 /// Extract metadata from a LIF image.
-///
-/// @perl Image::ExifTool::LIF::ProcessLIF
-fn process_lif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_lif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid LIF file
     let is_lif = |b: &[u8]| matches!(b, [0x70, 0, 0, 0, _, _, _, _, 0x2a, _, _, _, _, b'<', 0]);
@@ -86,7 +77,7 @@ fn process_lif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 
     let xmp = et.xmp();
     xmp.ignore_props =
-        ["LMSDataContainerHeader", "Element", "Children", "Data", "Image", "Attachment"].map(PStr::from).to_vec();
+        ["LMSDataContainerHeader", "Element", "Children", "Data", "Image", "Attachment"].map(Str::from).to_vec();
     xmp.shorten_tags = Some(shorten_tag_names);
 
     et.process_directory(&mut DirInfo { data_pt: Some(xml), ..DirInfo::default() }, table("LIF::Main"));

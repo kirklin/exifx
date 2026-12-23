@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PhaseOne.pm`.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{format_size, get32u, put32, read_value, set32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{get_tag_table, Table};
+use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::num::div;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::num::div;
 use crate::write::fixup::Fixup;
 use crate::write::values::write_value;
 use std::fmt::Write;
@@ -16,7 +16,7 @@ use std::fmt::Write;
 /// Location of a directory in the data.
 struct Ifd {
     /// Name of the type of directory
-    name: PStr,
+    name: Str,
     /// Start of the header
     start: i64,
     /// Length of the data after the start
@@ -44,7 +44,7 @@ fn read_header(dir: &DirInfo, tags: Table) -> Result<Ifd, BadIfd> {
     }
     let entry_size = tags.var("ENTRY_SIZE").to_int();
     if entry_size == 0 {
-        return Err(BadIfd::Warning(format!("No ENTRY_SIZE for {}", tags.name())));
+        return Err(BadIfd::Warning(format!("No ENTRY_SIZE for Image::ExifTool::{}", tags.name())));
     }
     let name = Some(tags.tag_prefix()).filter(|p| !p.is_empty()).unwrap_or_else(|| "PhaseOne".into());
     let data = dir.data();
@@ -78,7 +78,7 @@ struct Entry {
     /// Position of the entry in the data
     pos: i64,
     /// Default format, or `None` if the size of the format isn't known
-    format: Option<PStr>,
+    format: Option<Str>,
     format_size: i64,
     size: i64,
     /// Position of the value in the data
@@ -88,21 +88,21 @@ struct Entry {
 impl Ifd {
     /// Read an entry. The position of the value is a pointer relative to the start of the
     /// directory if it has more than 4 bytes.
-    fn entry(&self, data: &PStr, index: i64) -> Entry {
+    fn entry(&self, data: &Str, index: i64) -> Entry {
         let pos = self.start + self.entries + self.entry_size * index;
         let size = get32u(data, pos + self.entry_size - 8);
         let value_pos = pos + self.entry_size - 4;
         // (format code only for the 16-byte IFD entry)
         let format_size = if self.entry_size == 16 { get32u(data, pos + 4) } else { 1 };
         let format = match self.entry_size {
-            16 => pdata!("@PhaseOne.pm/formatName").at(format_size as usize).map(|f| f.text().into()),
-            _ => Some("undef".into()),
+            16 => tables::phase_one::FORMAT_NAME.get(format_size as usize).copied().flatten(),
+            _ => Some("undef"),
         };
         Entry {
             index,
             id: get32u(data, pos),
             pos,
-            format: format.filter(|f: &PStr| !f.is_empty()),
+            format: format.map(Str::from),
             format_size,
             size,
             value_pos: if size > 4 { get32u(data, value_pos) } else { value_pos },
@@ -127,9 +127,7 @@ impl Ifd {
 // ---- reading -----------------------------------------------------------------------
 
 /// Do HTML dump of an IFD entry.
-///
-/// @perl Image::ExifTool::PhaseOne::HtmlDump
-fn html_dump(et: &mut ExifTool, ifd: &Ifd, e: &Entry, tag: Option<&TagRef>, format: &PStr, val: &Sv, data_pos: i64) {
+fn html_dump(et: &mut ExifTool, ifd: &Ifd, e: &Entry, tag: Option<&TagRef>, format: &Str, val: &Value, data_pos: i64) {
     let base = ifd.start;
     let tag_format = tag.and_then(|t| t.format());
     let format = tag_format.as_ref().unwrap_or(format);
@@ -151,7 +149,7 @@ fn html_dump(et: &mut ExifTool, ifd: &Ifd, e: &Entry, tag: Option<&TagRef>, form
         col_name = format!("<span class=F>{tag_name}</span>");
     }
     if !val.is_ref() {
-        let text = val.to_pstr();
+        let text = val.to_str();
         let text = if text.len() > 32 { [&text[..28], b"[...]"].concat().into() } else { text };
         let printable = text.iter().map(|c| if (0x20..0x7f).contains(c) { char::from(*c) } else { '.' });
         tip.push_str("Value: ");
@@ -168,9 +166,7 @@ fn html_dump(et: &mut ExifTool, ifd: &Ifd, e: &Entry, tag: Option<&TagRef>, form
 
 /// Read Phase One maker notes: both the main PhaseOne IFD type (with 16 bytes per entry),
 /// and the SensorCalibration IFD type (12 bytes per entry).
-///
-/// @perl Image::ExifTool::PhaseOne::ProcessPhaseOne
-fn process_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let data_pos = dir.pos() + dir.base();
     let ifd = match read_header(dir, tags) {
@@ -213,7 +209,7 @@ fn process_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         let mut format = tag.as_ref().and_then(|t| t.format()).unwrap_or(default);
         let count = e.size / format_size(&format).max(1);
         let val = if count > 100_000 && !et.options.binary.truthy() {
-            Sv::bin(format!("Binary data {} bytes", e.size))
+            Value::bin(format!("Binary data {} bytes", e.size))
         } else {
             read_entry_value(&data, &e, &mut format, count)
         };
@@ -237,15 +233,15 @@ fn process_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 }
 
 /// Read a value. The format of integers is changed to "float" if they look like such numbers.
-fn read_entry_value(data: &PStr, e: &Entry, format: &mut PStr, count: i64) -> Sv {
-    let read = |format: &PStr| read_value(data, e.value_pos, format, Some(count), Some(e.size));
+fn read_entry_value(data: &Str, e: &Entry, format: &mut Str, count: i64) -> Value {
+    let read = |format: &Str| read_value(data, e.value_pos, format, Some(count), Some(e.size));
     let val = read(format);
     // try to distinguish between the various format types
     if *format == "int32s" {
-        let text = val.to_pstr();
+        let text = val.to_str();
         if let Some(first) = text.split(|c| *c == b' ').find(|w| !w.is_empty()) {
             // get floating point exponent (has bias of 127)
-            let exp = (Sv::from(first).to_int() & 0x7f80_0000) >> 23;
+            let exp = (Value::from(first).to_int() & 0x7f80_0000) >> 23;
             if exp > 120 && exp < 140 {
                 *format = "float".into();
                 return read(format);
@@ -259,9 +255,7 @@ fn read_entry_value(data: &PStr, e: &Entry, format: &mut PStr, count: i64) -> Sv
 
 /// Write PhaseOne maker notes (both types of PhaseOne IFD). Returns `None` if there is
 /// nothing to do, or if there is an error.
-///
-/// @perl Image::ExifTool::PhaseOne::WritePhaseOne
-fn write_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     // nothing to do if we aren't changing any PhaseOne tags
     let mut new_tags = et.get_new_tag_info_hash(&[tags]);
     let drop_tags = et.flag("DropTags");
@@ -312,7 +306,7 @@ fn write_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
                 data_len: Some(e.size),
                 ..DirInfo::default()
             };
-            let new = sub.tag_table.as_ref().and_then(get_tag_table).and_then(|t| et.write_directory(&mut d, t));
+            let new = sub.table().and_then(|t| et.write_directory(&mut d, t));
             if let Some(new) = new.filter(|v| !v.is_empty()) {
                 val = new;
             }
@@ -352,7 +346,7 @@ fn write_phase_one(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
 }
 
 /// The new value of a tag, if it is to be changed.
-fn new_entry_value(et: &mut ExifTool, dir: &DirInfo, tag: &TagRef, e: &Entry, old: &PStr) -> Option<PStr> {
+fn new_entry_value(et: &mut ExifTool, dir: &DirInfo, tag: &TagRef, e: &Entry, old: &Str) -> Option<Str> {
     let format = tag.format().or_else(|| e.format.clone())?;
     let count = e.size / format_size(&format).max(1);
     let val = read_value(old, 0, &format, Some(count), Some(e.size));
@@ -369,9 +363,4 @@ fn new_entry_value(et: &mut ExifTool, dir: &DirInfo, tag: &TagRef, e: &Entry, ol
     et.verbose_value(format!("+ {name}"), &new, "");
     et.w.changed += 1;
     Some(data)
-}
-
-crate::subs! { "Image::ExifTool::PhaseOne" =>
-    Process ProcessPhaseOne = process_phase_one;
-    Write WritePhaseOne = write_phase_one;
 }

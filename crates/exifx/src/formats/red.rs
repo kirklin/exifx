@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Red.pm`: Redcode R3D videos.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get8u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::table;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{PStr, Sv};
+use crate::value::{LookUp, Str, Value};
 
 /// Process metadata from a Redcode R3D video. Returns 0 if this isn't a valid R3D file.
 ///
@@ -14,8 +14,6 @@ use crate::perl::{PStr, Sv};
 /// - each block starts with int32u block size followed by 4-byte block type
 /// - first block type is either "RED1" (version 1) or "RED2" (version 2)
 /// - blocks begin on even 0x1000 byte boundaries for version 2 files
-///
-/// @perl Image::ExifTool::Red::ProcessR3D
 pub fn process_r3d(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // validate the file header
@@ -35,11 +33,11 @@ pub fn process_r3d(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
     // read the first block of the file
     let Some(block) = raf.read_exact(size - 8) else { return truncated(et) };
-    let mut data: PStr = [&header[..], &block].concat().into();
+    let mut data: Str = [&header[..], &block].concat().into();
 
     // extract tags from the header
     let p = Parms { data_pt: Some(data.clone()), ..Parms::default() };
-    et.handle_tag_with(tags, &format!("RED{version}")[..], Sv::Undef, p);
+    et.handle_tag_with(tags, &format!("RED{version}")[..], Value::Undef, p);
 
     // read the second block from a version 1 file because
     // the first block doesn't contain a Red directory
@@ -97,7 +95,7 @@ pub fn process_r3d(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         }
         let id = get16u(&data, pos + 2);
         // format is top 4 bits of tag ID (ref PH)
-        let Some(format) = pdata!("Red.pm/redFormat").lookup_int(id >> 12) else {
+        let Some(format) = tables::red::RED_FORMAT.look_up(id >> 12) else {
             if dir_len.is_some() {
                 et.warn("Unknown format code");
             }
@@ -105,16 +103,12 @@ pub fn process_r3d(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         };
         let p = Parms {
             data_pos: Some(data_pos),
-            format: Some(format.text().into()),
+            format: Some(format.into()),
             ..Parms::at(&data, pos + 4, n - 4)
         };
-        et.handle_tag_with(tags, id, Sv::Undef, p);
+        et.handle_tag_with(tags, id, Value::Undef, p);
         pos += n;
     }
     et.indent = indent;
     1
-}
-
-crate::subs! { "Image::ExifTool::Red" =>
-    Process ProcessR3D = |et, dir, _| process_r3d(et, dir);
 }

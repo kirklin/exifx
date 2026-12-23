@@ -1,27 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Rawzor.pm`: images compressed by Rawzor (RWZ).
 
+use crate::codec::bunzip2::bunzip2;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get64u, get64u_sv, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::bunzip2::bunzip2;
-use crate::perl::pstr::substr;
-use crate::perl::{num, PStr};
-
-crate::subs! { "Image::ExifTool::Rawzor" =>
-    Process ProcessRWZ = process_rwz;
-}
+use crate::value::{num, Str};
+use crate::value::string::substr;
 
 /// Newest supported version of Rawzor images (1.99)
 const IMPLEMENTED_VERSION: i64 = 199;
 
 /// Extract information from a Rawzor file. The metadata of the original image is
 /// decompressed and extracted as well.
-///
-/// @perl Image::ExifTool::Rawzor::ProcessRWZ
-fn process_rwz(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_rwz(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read the Rawzor file header:
     //  0 string - "rawzor" signature
@@ -91,7 +85,7 @@ fn process_rwz(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 
 /// Read and decompress the metadata, and re-assemble the original file (sans image data).
 /// Returns an error message if something is wrong.
-fn read_metadata(raf: &Raf, header: &[u8], orig_size: u64) -> Result<PStr, &'static str> {
+fn read_metadata(raf: &Raf, header: &[u8], orig_size: u64) -> Result<Str, &'static str> {
     const DAMAGED: &str = "Error uncompressing image metadata";
     let meta_size = get32u(header, 36);
     // validate the metadata header and read the compressed metadata

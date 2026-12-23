@@ -1,34 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Leaf.pm`.
 
-use crate::engine::binary::{get32u, read_value};
-use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
-use crate::engine::tag::{Conv, SubDir, TagId, TagInfo};
+use crate::{rx, tables};
 use crate::engine::ExifTool;
-use crate::perl::PStr;
-use crate::rx;
+use crate::engine::binary::{get32u, read_value};
+use crate::engine::convert::limit_long_value;
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::tag::{TagId, TagInfo};
+use crate::tables::def::{Conv, SubDir};
+use crate::value::Str;
 
 /// Length of the header of a block.
 const HEADER_LEN: i64 = 52;
 
 /// Generate tag info for unknown tags. In the main table, this is only done for directories
 /// by default.
-fn unknown_tag(id: &PStr, val: &PStr, is_main: bool, unknown: bool) -> Option<TagInfo> {
+fn unknown_tag(id: &Str, val: &Str, is_main: bool, unknown: bool) -> Option<TagInfo> {
     let name = id.ucfirst();
     let name = rx!(r"_(.)").replace_all(&name, |m| m[1].to_ascii_uppercase().into()).unwrap_or(name);
     let tag = TagInfo::new(name);
     if val.starts_with(b"PKTS\0\0\0\x01") {
         // also unpack unknown directories
-        tag.set_sub_dir(Some(SubDir::table("Image::ExifTool::Leaf::Unknown")));
+        tag.set_sub_dir(Some(SubDir::of(&tables::leaf::UNKNOWN)));
         return Some(tag);
     }
     if is_main && !unknown {
         return None;
     }
     tag.set("Writable", 0);
-    tag.set_print_conv(Some(Conv::Code(find_code("Image::ExifTool::LimitLongValues"))));
+    tag.set_print_conv(Some(Conv::Func(limit_long_value)));
     // make tags in main table unknown because they tend to be binary
     if is_main {
         tag.set("Unknown", 1);
@@ -37,9 +38,7 @@ fn unknown_tag(id: &PStr, val: &PStr, is_main: bool, unknown: bool) -> Option<Ta
 }
 
 /// Process Leaf information.
-///
-/// @perl Image::ExifTool::Leaf::ProcessLeaf
-fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len_or_rest("");
@@ -67,7 +66,7 @@ fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         }
         let mut tag = et.get_tag_info(tags, &id);
         let val = match tag.as_ref().and_then(|t| t.format()) {
-            Some(format) => read_value(&data, pos, &format, None, Some(size)).to_pstr(),
+            Some(format) => read_value(&data, pos, &format, None, Some(size)).to_str(),
             None => data.substr(pos, size),
         };
         if tag.is_none() {
@@ -93,14 +92,14 @@ fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                     dir_name: Some("Leaf PKTS".into()),
                     ..DirInfo::default()
                 };
-                if let Some(table) = sub.tag_table.as_ref().and_then(get_tag_table) {
+                if let Some(table) = sub.table() {
                     et.process_directory(&mut d, table);
                 }
             } else {
                 // translate newlines to spaces and remove null terminators
                 let end = val.iter().rposition(|c| *c != 0).map_or(0, |i| i + 1);
                 let text = val[..end].iter().map(|c| if *c == b'\n' { b' ' } else { *c });
-                et.found_tag(tag, PStr::from(text.collect::<Vec<u8>>()));
+                et.found_tag(tag, Str::from(text.collect::<Vec<u8>>()));
             }
         }
         pos += size;
@@ -109,8 +108,4 @@ fn process_leaf(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         et.warn("Bad format Leaf data");
     }
     success
-}
-
-crate::subs! { "Image::ExifTool::Leaf" =>
-    Process ProcessLeaf = process_leaf;
 }

@@ -5,26 +5,20 @@
 //! the names of the objects that contain it.
 
 use super::import::read_json_object;
+use crate::{groups, rx};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo};
 use crate::engine::value::ordered_keys;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::{groups, rx};
-
-crate::subs! { "Image::ExifTool::Lytro" =>
-    Process ProcessLFP = process_lfp;
-}
+use crate::value::{Str, Value};
 
 const TAGS_OF_VENDOR: &[u8] = b"ParametersVendorContentComLytroTags";
 
 /// Extract tags from a parsed JSON hash. `parent` is added in front of the names.
-///
-/// @perl Image::ExifTool::Lytro::ExtractTags
-fn extract_tags(et: &mut ExifTool, meta: &Sv, parent: &[u8]) {
+fn extract_tags(et: &mut ExifTool, meta: &Value, parent: &[u8]) {
     let Some(meta) = meta.as_hash() else {
         et.warn("Invalid LFP metadata");
         return;
@@ -42,7 +36,7 @@ fn extract_tags(et: &mut ExifTool, meta: &Sv, parent: &[u8]) {
             }
             let main = table("Lytro::Main");
             let id = TagId::from(&tag[..]);
-            if !main.is_true(&id) {
+            if !main.contains(&id) {
                 add_tag(et, main, &tag, value.is_array());
             }
             et.handle_tag(main, id, val);
@@ -55,11 +49,11 @@ fn add_tag(et: &mut ExifTool, main: Table, tag: &[u8], is_list: bool) {
     // remove characters that aren't valid, and use a capital letter after them
     let mut name = rx!(r"[^-_a-zA-Z0-9](.?)")
         .replace_all(tag, |c| c[1].to_ascii_uppercase().into())
-        .map_or_else(|| tag.to_vec(), PStr::into_vec);
+        .map_or_else(|| tag.to_vec(), Str::into_vec);
     if let Some(i) = name.windows(TAGS_OF_VENDOR.len()).position(|w| w == TAGS_OF_VENDOR) {
         name.drain(i..i + TAGS_OF_VENDOR.len());
     }
-    let short = name.strip_prefix(b"Devices").map(PStr::from);
+    let short = name.strip_prefix(b"Devices").map(Str::from);
     let is_device = short.is_some();
     let name = short.unwrap_or_else(|| name.into());
     let info = TagInfo::new(&name);
@@ -69,15 +63,13 @@ fn add_tag(et: &mut ExifTool, main: Table, tag: &[u8], is_list: bool) {
     if is_list {
         info.set("List", 1);
     }
-    let new_name = if name == tag { PStr::EMPTY } else { [b" as ", &name[..]].concat().into() };
+    let new_name = if name == tag { Str::EMPTY } else { [b" as ", &name[..]].concat().into() };
     et.vprint(0, [b"  [adding ", tag, &new_name, b"]\n"].concat());
     add_tag_to_table(main, tag, info, false);
 }
 
 /// Read a Lytro LFP image.
-///
-/// @perl Image::ExifTool::Lytro::ProcessLFP
-fn process_lfp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_lfp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // validate the Lytro file header
     if !raf.read_exact(16).is_some_and(|b| b.starts_with(b"\x89LFP\x0d\x0a\x1a\x0a")) {

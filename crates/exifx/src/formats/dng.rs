@@ -9,16 +9,16 @@ use super::canon_raw::{type_format, value_count};
 use super::exif::{format_bytes, format_name};
 use super::maker_notes::locate_ifd;
 use super::minolta_raw::process_mrw;
+use crate::codec::zlib::{inflate, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, read_value, set16, set32, set_byte_order, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{get_tag_table, Table};
+use crate::engine::table::Table;
 use crate::engine::tag::{TagId, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::zlib::{inflate, Wrap};
-use crate::perl::{CodeRef, PStr, Sv};
+use crate::tables::def::{is_read_by, Base, ProcessFn};
+use crate::value::{Str, Value};
 use crate::write::canon_raw::{build_maker_notes, edit_directory, init_maker_notes, save_maker_notes};
 use crate::write::exif::rebuild_maker_notes;
 use crate::write::fixup::Fixup;
@@ -31,9 +31,7 @@ const ADOBE: &[u8] = b"Adobe\0";
 // ---- original raw file ----------------------------------------------------------------
 
 /// Process DNG OriginalRawFileData information. Returns 1.
-///
-/// @perl Image::ExifTool::DNG::ProcessOriginalRaw
-fn process_original_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_original_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let mut r = OriginalRaw { data: dir.data(), start: dir.start(), end: dir.start() + dir.len() };
     set_order(Order::Big); // pointers are always big-endian in this structure
     let mut error = None;
@@ -52,7 +50,7 @@ fn process_original_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
         };
         if index & 0x02 != 0 {
             // extract a simple file type (tags 2, 3, 6 and 7)
-            et.found_tag(&info, Sv::Str(r.data.substr(r.start, 4)));
+            et.found_tag(&info, Value::Str(r.data.substr(r.start, 4)));
             r.start += 4;
             continue;
         }
@@ -76,7 +74,7 @@ fn process_original_raw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 
 /// Position in the data of an original raw file.
 struct OriginalRaw {
-    data: PStr,
+    data: Str,
     start: i64,
     end: i64,
 }
@@ -85,7 +83,7 @@ impl OriginalRaw {
     /// Decompress the next block of data, which has the given size, or skip over it if it
     /// isn't wanted. There may be an error message as well. `None` if the block is
     /// incomplete.
-    fn block(&mut self, size: i64, wanted: bool) -> Option<(Sv, Option<&'static str>)> {
+    fn block(&mut self, size: i64, wanted: bool) -> Option<(Value, Option<&'static str>)> {
         let parts = (size + 65535) / 65536;
         let header_len = 4 * (parts + 2);
         if self.start + header_len > self.end {
@@ -118,16 +116,14 @@ impl OriginalRaw {
             val.extend_from_slice(&data);
         }
         self.start = next;
-        Some((Sv::Str(val.into()), problem))
+        Some((Value::Str(val.into()), problem))
     }
 }
 
 // ---- DNGPrivateData -------------------------------------------------------------------
 
 /// Process Adobe DNGPrivateData directory. Returns 1 on success.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeData
-fn process_adobe_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_adobe_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     if !dir.data().starts_with(ADOBE) {
         return 0;
     }
@@ -141,7 +137,7 @@ fn process_adobe_data(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 }
 
 /// Rewrite Adobe DNGPrivateData.
-fn write_adobe_data(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<PStr> {
+fn write_adobe_data(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<Str> {
     if !dir.data().starts_with(ADOBE) {
         return None;
     }
@@ -218,20 +214,20 @@ fn record(
     pos: i64,
     size: i64,
     writing: bool,
-) -> Option<PStr> {
+) -> Option<Str> {
     let data = dir.data();
     let sub = info.and_then(|i| i.sub_dir());
     if info.is_some() && sub.is_none() {
         if writing {
             return Some(data.substr(pos, size)); // copy value across to outfile
         }
-        et.handle_tag(t, id, Sv::Str(data.substr(pos, size)));
+        et.handle_tag(t, id, Value::Str(data.substr(pos, size)));
         return None;
     }
-    let (sub_table, name, proc) = match (info, &sub) {
-        (Some(info), Some(sub)) => (get_tag_table(sub.tag_table.as_ref()?)?, info.name(), sub.process_proc.clone()),
-        // override process proc for maker notes (the definition depends on the data)
-        _ => (t, "AdobeMakN".into(), Some(find_code("Image::ExifTool::DNG::ProcessAdobeMakN"))),
+    let (sub_table, name, process) = match (info, &sub) {
+        (Some(info), Some(sub)) => (sub.table()?, info.name(), sub.process),
+        // maker notes are processed in their own way (the definition depends on the data)
+        _ => (t, "AdobeMakN".into(), Some(process_adobe_mak_n as ProcessFn)),
     };
     let mut sub_dir = DirInfo {
         base: dir.base,
@@ -244,32 +240,26 @@ fn record(
         ..DirInfo::default()
     };
     if !writing {
-        et.process_directory_with(&mut sub_dir, sub_table, proc.as_ref());
+        et.process_directory_with(&mut sub_dir, sub_table, process);
         return None;
     }
-    // WriteAdobeStuff() calls this to do the actual writing
-    sub_dir.set("Proc", proc.map_or(Sv::Undef, Sv::Code));
-    let write = find_code("Image::ExifTool::DNG::WriteAdobeStuff");
-    let new = et.write_directory_with(&mut sub_dir, sub_table, Some(&write));
+    // (this says how to write the data)
+    sub_dir.process = process;
+    let new = et.write_directory_with(&mut sub_dir, sub_table, Some(write_adobe_stuff));
     // use old directory if an error occurred
     Some(new.unwrap_or_else(|| data.substr(pos, size)))
 }
 
 /// Write Adobe information. Returns the new data, which is empty if the directory is
 /// deleted, or `None` on error or if nothing changed.
-///
-/// @perl Image::ExifTool::DNG::WriteAdobeStuff
-fn write_adobe_stuff(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<PStr> {
-    let proc = match dir.get("Proc") {
-        Sv::Code(c) => c,
-        _ => return write_adobe_data(et, dir, t),
-    };
-    let is = |c: &CodeRef, name: &str| c.is(&format!("Image::ExifTool::DNG::{name}"));
-    if is(&proc, "ProcessAdobeMakN") {
+pub fn write_adobe_stuff(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<Str> {
+    if dir.process.is_none() {
+        write_adobe_data(et, dir, t)
+    } else if is_read_by(dir.process, process_adobe_mak_n) {
         write_adobe_mak_n(et, dir, t)
-    } else if is(&proc, "ProcessAdobeCRW") {
+    } else if is_read_by(dir.process, process_adobe_crw) {
         write_adobe_crw(et, dir, t)
-    } else if is(&proc, "ProcessAdobeMRW") {
+    } else if is_read_by(dir.process, process_adobe_mrw) {
         let out = OutFile::mem();
         let ok = adobe_mrw(et, dir, Some(&out)) != 0;
         Some(out.take()).filter(|d| ok && !d.is_empty())
@@ -284,13 +274,11 @@ fn write_adobe_stuff(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> Option<P
 ///
 /// This would be as simple as MRW if Adobe hadn't pulled the bonehead move of reformatting
 /// the CRW information.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeCRW
-fn process_adobe_crw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_adobe_crw(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     adobe_crw(et, dir, t, &mut CrwMode::Read).into()
 }
 
-fn write_adobe_crw(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<PStr> {
+fn write_adobe_crw(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<Str> {
     let old_changed = et.w.changed;
     let new_tags = et.get_new_tag_info_hash(&[t]);
     let mut mode = CrwMode::Write(Vec::new(), new_tags);
@@ -401,19 +389,19 @@ fn adobe_crw(et: &mut ExifTool, dir: &DirInfo, t: Table, mode: &mut CrwMode) -> 
 struct CrwEntry {
     id: i64,
     info: Option<TagRef>,
-    value: PStr,
-    format: PStr,
+    value: Str,
+    format: Str,
     count: Option<i64>,
 }
 
 impl CrwEntry {
-    fn new(et: &mut ExifTool, t: Table, tag: i64, value: PStr) -> CrwEntry {
+    fn new(et: &mut ExifTool, t: Table, tag: i64, value: Str) -> CrwEntry {
         let id = tag & 0x3fff;
         let mut format = type_format((tag >> 8) & 0x38);
         let mut count = None;
-        let info = et.find_tag_info(t, &TagId::Int(id), Some(&Sv::Str(value.clone())), None, None).found();
+        let info = et.find_tag_info(t, &TagId::Int(id), Some(&Value::Str(value.clone())), None, None).found();
         if let Some(info) = &info {
-            format = info.format().filter(PStr::truthy).or(format);
+            format = info.format().filter(Str::truthy).or(format);
             count = info.count();
         }
         // set count to 1 by default for values that were in the directory entry
@@ -425,20 +413,19 @@ impl CrwEntry {
         CrwEntry { id, info, value, format: format.unwrap_or_else(|| "undef".into()), count }
     }
 
-    fn read(&self) -> Sv {
+    fn read(&self) -> Value {
         read_value(&self.value, 0, &self.format, self.count, Some(self.value.len() as i64))
     }
 
     /// The value after applying the changes
-    fn edit(&self, et: &mut ExifTool, dir: &DirInfo, new_tags: &TagsById) -> PStr {
+    fn edit(&self, et: &mut ExifTool, dir: &DirInfo, new_tags: &TagsById) -> Str {
         self.new_value(et, dir, new_tags).unwrap_or_else(|| self.value.clone())
     }
 
     /// The new value, or `None` if it doesn't change.
-    fn new_value(&self, et: &mut ExifTool, dir: &DirInfo, new_tags: &TagsById) -> Option<PStr> {
+    fn new_value(&self, et: &mut ExifTool, dir: &DirInfo, new_tags: &TagsById) -> Option<Str> {
         let info = self.info.as_ref()?;
-        if let Some((sub, sub_table)) = info.sub_dir().and_then(|s| Some((s.clone(), s.tag_table.clone()?))) {
-            let sub_table = get_tag_table(&sub_table)?;
+        if let Some((sub, sub_table)) = info.sub_dir().and_then(|s| Some((s.clone(), s.table()?))) {
             let mut sub_dir = DirInfo { parent: dir.dir_name.clone(), ..DirInfo::default() };
             return edit_directory(et, info, &sub, sub_table, &self.value, self.value.len() as i64, &mut sub_dir);
         }
@@ -453,7 +440,7 @@ impl CrwEntry {
         let new = et.get_new_value(&nv)?;
         let bytes = write_value(&new, &self.format.to_text(), self.count)?;
         // (the old value is printed as it is in the file)
-        et.verbose_value(format!("- CanonRaw:{}", info.name()), &Sv::Str(self.value.clone()), "");
+        et.verbose_value(format!("- CanonRaw:{}", info.name()), &Value::Str(self.value.clone()), "");
         et.verbose_value(format!("+ CanonRaw:{}", info.name()), &new, "");
         et.w.changed += 1;
         Some(bytes)
@@ -463,9 +450,7 @@ impl CrwEntry {
 // ---- other raw files ------------------------------------------------------------------
 
 /// Process Adobe MRW directory. Returns 1 on success.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeMRW
-fn process_adobe_mrw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_adobe_mrw(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     adobe_mrw(et, dir, None)
 }
 
@@ -496,9 +481,7 @@ fn pack_be(n: i64) -> [u8; 4] {
 }
 
 /// Process Adobe RAF directory. Returns 1 on success.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeRAF
-fn process_adobe_raf(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_adobe_raf(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = dir.len() + pos;
@@ -540,9 +523,7 @@ fn process_adobe_raf(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 }
 
 /// Process Adobe SR2 directory. Returns 1 on success.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeSR2
-fn process_adobe_sr2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_adobe_sr2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     // - data has 6 byte header (2 for byte order and 4 for original offset)
@@ -571,7 +552,7 @@ fn process_adobe_sr2(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 
 /// Read the header of Adobe data that is in its original format: the byte order, which is
 /// set, and the original position of the data. `None` if it isn't valid.
-fn original_position(data: &PStr, start: i64, len: i64) -> Option<i64> {
+fn original_position(data: &Str, start: i64, len: i64) -> Option<i64> {
     if len < 6 {
         return None;
     }
@@ -585,9 +566,7 @@ fn original_position(data: &PStr, start: i64, len: i64) -> Option<i64> {
 /// This is similar to a TIFF IFD, except that data follows directly after Count entry in
 /// IFD, and that the byte order of IFD entries is always big-endian, but the byte order of
 /// data changes. The data has a header with this byte order.
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeIFD
-fn process_adobe_ifd(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
+pub fn process_adobe_ifd(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     if dir.len() < 4 {
@@ -672,10 +651,10 @@ impl MakerNotes {
         let dir_start = start + header_len; // pointer to maker note directory
         let dir_len = len - header_len;
 
-        let header = Sv::Str(data.substr(dir_start, dir_len.min(48)));
+        let header = Value::Str(data.substr(dir_start, dir_len.min(48)));
         let info = et.find_tag_info(t, &TagId::from("MakN"), Some(&header), None, None).found()?;
         let sub = info.sub_dir()?;
-        let sub_table = get_tag_table(sub.tag_table.as_ref()?)?;
+        let sub_table = sub.table()?;
         // initialize subdirectory information
         let notes = DirInfo {
             dir_name: Some("MakerNotes".into()),
@@ -686,12 +665,12 @@ impl MakerNotes {
             dir_start: Some(dir_start),
             dir_len: Some(dir_len),
             tag_info: Some(info.clone()),
-            fix_base: sub.fix_base,
+            fix_base: sub.more_int("FixBase"),
             parent: dir.dir_name.clone(),
             ..DirInfo::default()
         };
         // (the name is needed for maker notes verbose dump)
-        let mut notes = notes.with("Name", info.name()).with("EntryBased", sub.get("EntryBased"));
+        let mut notes = notes.with("Name", info.name()).with("EntryBased", sub.more_int("EntryBased"));
         // look for start of maker notes IFD
         let Some(ifd) = locate_ifd(et, &mut notes) else {
             et.warn("Maker notes could not be parsed");
@@ -703,7 +682,7 @@ impl MakerNotes {
         }
         let mut fix = 0;
         // (Hasselblad has a base of 0)
-        if !sub.base.as_ref().is_some_and(|b| b.src.truthy()) {
+        if matches!(sub.base, None | Some(Base::At(0))) {
             // adjust base offset for current maker note position
             fix = data_pos + dir_start - original_pos;
             notes.base = Some(notes.base() + fix);
@@ -729,7 +708,7 @@ impl MakerNotes {
             return; // extract this directory as a block if specified
         }
         let val = val.unwrap_or_else(|| dir.data().slice(20..));
-        let key = et.found_tag(&self.info, Sv::Str(val));
+        let key = et.found_tag(&self.info, Value::Str(val));
         if let Some(fixup) = et.w.maker_note_fixup.take() {
             if let Some(key) = key {
                 et.tag_extra.entry(key).or_default().fixup = Some(fixup);
@@ -742,13 +721,11 @@ impl MakerNotes {
 ///
 /// The data has a header of 6 bytes: 2 for the byte order and 4 for the original offset (or
 /// 18 bytes for DNG converted from JPG by Adobe Camera Raw!).
-///
-/// @perl Image::ExifTool::DNG::ProcessAdobeMakN
 fn process_adobe_mak_n(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
     let Some(mut notes) = MakerNotes::new(et, dir, t, false) else { return 0 };
     // parse the maker notes directory
-    let proc = notes.info.sub_dir().and_then(|s| s.process_proc.clone());
-    et.process_directory_with(&mut notes.dir, notes.sub_table, proc.as_ref());
+    let process = notes.info.sub_dir().and_then(|s| s.process);
+    et.process_directory_with(&mut notes.dir, notes.sub_table, process);
     // extract maker notes as a block if specified
     if et.options.maker_notes.truthy() || et.is_requested(&notes.info.name().to_text()) {
         // (including the corrections that were made while they were parsed)
@@ -760,7 +737,7 @@ fn process_adobe_mak_n(et: &mut ExifTool, dir: &mut DirInfo, t: Table) -> i64 {
 }
 
 /// Rewrite the maker notes.
-fn write_adobe_mak_n(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<PStr> {
+fn write_adobe_mak_n(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<Str> {
     let mut notes = MakerNotes::new(et, dir, t, true)?;
     let fixup = Fixup::new();
     notes.dir.fixup = Some(fixup.clone());
@@ -794,24 +771,12 @@ fn write_adobe_mak_n(et: &mut ExifTool, dir: &DirInfo, t: Table) -> Option<PStr>
     Some([&header[..], &new].concat().into())
 }
 
-crate::subs! { "Image::ExifTool::DNG" =>
-    Process ProcessOriginalRaw = process_original_raw;
-    Process ProcessAdobeData = process_adobe_data;
-    Process ProcessAdobeCRW = process_adobe_crw;
-    Process ProcessAdobeMRW = process_adobe_mrw;
-    Process ProcessAdobeRAF = process_adobe_raf;
-    Process ProcessAdobeSR2 = process_adobe_sr2;
-    Process ProcessAdobeIFD = process_adobe_ifd;
-    Process ProcessAdobeMakN = process_adobe_mak_n;
-    Write WriteAdobeStuff = write_adobe_stuff;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::table::table;
     use crate::engine::value::ValueType;
-    use crate::perl::zlib::deflate;
+    use crate::codec::zlib::deflate;
 
     /// Run a function, and return its result with the verbose output and the values.
     fn run(f: fn(&mut ExifTool, &mut DirInfo, Table) -> i64, t: &str, data: &[u8], binary: bool) -> (i64, String) {
