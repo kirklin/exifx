@@ -4,17 +4,15 @@
 //!
 //! Port of `HtmlDump.pm`.
 
-crate::subs! { "Image::ExifTool::HtmlDump" =>
-}
 
 use super::html::escape_html;
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::pstr::substr;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::string::substr;
 use std::collections::BTreeMap;
 
 // Flags of a block:
@@ -42,7 +40,7 @@ const DESCRIPTION: usize = 3;
 struct Block {
     size: i64,
     /// Description. The block is shown in the color of unused data if it begins with "[".
-    msg: PStr,
+    msg: Str,
     /// Text of the tool tip in HTML. It is empty if another block has already added it.
     tip: Vec<u8>,
     flags: i64,
@@ -51,12 +49,11 @@ struct Block {
     ifd: Option<String>,
 }
 
-/// `$$self{HTML_DUMP}`: blocks of the file with their descriptions.
-// @perl Image::ExifTool::HtmlDump::new (not needed)
+/// `HTML_DUMP`: blocks of the file with their descriptions.
 #[derive(Default)]
 pub struct HtmlDump {
     /// `Error`: message to show instead of the dump.
-    pub error: Option<PStr>,
+    pub error: Option<Str>,
     /// `Block`: blocks by their position in the file.
     blocks: BTreeMap<i64, Vec<Block>>,
     /// `TipNum`: number of the last tool tip.
@@ -64,13 +61,11 @@ pub struct HtmlDump {
 }
 
 impl HtmlDump {
-    /// `$dump->Add($start, $size, $msg, $tip, $flags, $ifd)`: add a block to the dump.
+    /// `Add`: add a block to the dump.
     ///
     /// The tip "SAME" stands for the tip of the previous block. Flags: 1 begins a new line, 2
     /// prints the address in red, 4 marks maker notes data, 8 limits the length of the block,
     /// 0x10 allows double references.
-    ///
-    /// @perl Image::ExifTool::HtmlDump::Add
     pub fn add(&mut self, start: i64, size: i64, msg: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
         self.add_bytes(start, size, msg.as_bytes(), tip.map(str::as_bytes), flags, ifd);
     }
@@ -117,21 +112,19 @@ impl HtmlDump {
         });
     }
 
-    /// `$dump->Print($raf, $dataPt, $dataPos, $outfile, $level, $title)`: write the page.
+    /// `Print`: write the page.
     /// `data` is a part of the file that is in memory, and `pos` its position: addresses are
     /// relative to it. The `level` (1 to 3) limits the size of the blocks. Returns false if there
-    /// was nothing to dump. The error is what couldn't be read (`$$dump{ERROR}`).
-    ///
-    /// @perl Image::ExifTool::HtmlDump::Print
+    /// was nothing to dump. The error is what couldn't be read.
     pub fn print(
         &mut self,
         raf: &Raf,
-        data: Option<PStr>,
+        data: Option<Str>,
         pos: i64,
         out: &OutFile,
         level: f64,
-        title: &PStr,
-    ) -> Result<bool, PStr> {
+        title: &Str,
+    ) -> Result<bool, Str> {
         let title = if title.is_empty() { "HtmlDump".into() } else { escape_html(title) };
         let tell = raf.tell();
         if !raf.seek(0, 2) {
@@ -157,7 +150,7 @@ impl HtmlDump {
 
         // write output HTML file
         let mut html = Vec::new();
-        html.extend_from_slice(pdata!("$HtmlDump.pm/htmlHeader1").text().as_bytes());
+        html.extend_from_slice(tables::html_dump::HTML_HEADER1.as_bytes());
         html.extend_from_slice(&title);
         let done = !page.columns[ADDRESS].html.is_empty();
         if done {
@@ -179,10 +172,8 @@ impl HtmlDump {
         }
     }
 
-    /// `$dump->FinishTiffDump($et, $size)`: add the image data to the dump of a TIFF
+    /// `FinishTiffDump`: add the image data to the dump of a TIFF
     /// file. `size` is the length of the file.
-    ///
-    /// @perl Image::ExifTool::HtmlDump::FinishTiffDump
     pub fn finish_tiff_dump(&mut self, et: &mut ExifTool, size: i64) {
         // add TIFF data to html dump
         for (tag, size_tag) in OFFSET_PAIRS {
@@ -204,7 +195,7 @@ impl HtmlDump {
                     continue;
                 };
                 // ignore primary MPImage (this is the whole JPEG)
-                if tag == "MPImageStart" && offsets.to_pstr() == "0" {
+                if tag == "MPImageStart" && offsets.to_str() == "0" {
                     continue;
                 }
                 let msg = format!("{}:{tag}", group.to_text());
@@ -231,7 +222,7 @@ impl HtmlDump {
         let raw = et.get_info_for(&["RawDataOffset"]);
         let info = if raw.is_empty() { info } else { &raw };
         let (Some((_, offset)), Some(raf)) = (info.iter().next(), et.raf.clone()) else { return false };
-        let text = offset.to_pstr();
+        let text = offset.to_str();
         // ignore StripByteCounts and assume raw data runs to the end of file
         if info.len() != 1 || text.is_empty() || !text.iter().all(u8::is_ascii_digit) {
             return false;
@@ -310,11 +301,11 @@ const OFFSET_PAIRS: [(&str, &str); 13] = [
 
 /// The numbers in a list (long lists may be SCALAR references). Offsets that are too large are
 /// limited, but stay after all others.
-fn integers(list: &Sv) -> Vec<i64> {
+fn integers(list: &Value) -> Vec<i64> {
     const MAX: i64 = 1 << 62;
-    let text = if list.is_ref() { list.data() } else { list.to_pstr() };
+    let text = if list.is_ref() { list.data() } else { list.to_str() };
     let number = |s: &[u8]| {
-        let n = Sv::from(s).numify();
+        let n = Value::from(s).numify();
         if n.to_num() > MAX as f64 { MAX } else { n.to_int() }
     };
     text.split(|b| b.is_ascii_whitespace()).filter(|s| !s.is_empty()).map(number).collect()
@@ -323,7 +314,7 @@ fn integers(list: &Sv) -> Vec<i64> {
 /// The file, of which a part may be in memory.
 struct Source<'a> {
     raf: &'a Raf,
-    data: PStr,
+    data: Str,
     data_pos: i64,
     data_end: i64,
     file_len: i64,
@@ -411,10 +402,8 @@ struct Column {
 }
 
 impl Column {
-    /// `Open($id, $element)`: open an element, or only close the one that is open if the start
+    /// `Open`: open an element, or only close the one that is open if the start
     /// tag is empty.
-    ///
-    /// @perl Image::ExifTool::HtmlDump::Open
     fn set(&mut self, id: Element, tag: &str) {
         match self.open.iter().find(|(e, _)| *e == id) {
             Some((_, old)) if old == tag => return, // already open
@@ -432,7 +421,7 @@ impl Column {
         }
     }
 
-    /// `Open($id, 0)`: close an element without reopening the temporarily closed ones.
+    /// `Open`: close an element without reopening the temporarily closed ones.
     fn close(&mut self, id: Element) {
         if self.open.iter().any(|(e, _)| *e == id) {
             self.close_to(id);
@@ -510,7 +499,7 @@ struct Page {
     /// `Msg`: this line already has a description.
     has_msg: bool,
     /// Description of the last block that couldn't be read.
-    failed: Option<PStr>,
+    failed: Option<Str>,
 }
 
 impl Page {
@@ -720,8 +709,6 @@ impl Page {
     }
 
     /// Dump a block of data in HTML table form.
-    ///
-    /// @perl Image::ExifTool::HtmlDump::DumpTable
     fn dump_table(&mut self, part: Part) {
         let Part { pos, len, flags, .. } = part;
         // display double-reference addresses in red
@@ -886,19 +873,17 @@ impl Page {
     }
 
     /// Write the rest of the page after its title.
-    ///
-    /// @perl Image::ExifTool::HtmlDump::Write
     fn write(&self, out: &mut Vec<u8>) {
         let mut put = |s: &[u8]| out.extend_from_slice(s);
-        put(pdata!("$HtmlDump.pm/htmlHeader2").text().as_bytes());
+        put(tables::html_dump::HTML_HEADER2.as_bytes());
         for (i, tip) in self.span_tips.iter().enumerate() {
             put(format!("mspan[{i}] = \"t{tip}\";\n").as_bytes());
         }
-        put(pdata!("$HtmlDump.pm/htmlHeader3").text().as_bytes());
+        put(tables::html_dump::HTML_HEADER3.as_bytes());
         put(&self.columns[ADDRESS].html);
         for (column, attr) in [(HEX, ""), (TEXT, " class=c2"), (DESCRIPTION, "")] {
             put(format!("</pre></td><td{attr} valign=\"top\">").as_bytes());
-            put(pdata!("$HtmlDump.pm/preMouse").text().as_bytes());
+            put(tables::html_dump::PRE_MOUSE.as_bytes());
             put(&self.columns[column].html);
         }
         put(b"</pre></td></tr></table>\n<div id=tb class=tb> </div>\n");
@@ -958,7 +943,7 @@ mod tests {
         let out = OutFile::mem();
         // (the last block isn't completely in the file)
         assert_eq!(dump.print(&Raf::from_data(data), None, 0, &out, 1.0, &"Test".into()).unwrap_err(), "Make value");
-        let html = out.data().to_text().replace(pdata!("$HtmlDump.pm/preMouse").text(), "<pre>");
+        let html = out.data().to_text().replace(tables::html_dump::PRE_MOUSE, "<pre>");
         assert!(html.contains("\nmspan[0] = \"t4\";\n\n// End --->"));
         assert_eq!(html.split_once("<tr>").unwrap().1, COLUMNS);
     }

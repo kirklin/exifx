@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Lists what is found in small files, for the unit tests of formats.
 
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::value::ordered_keys;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
 
 /// A value with its structure. Bytes that aren't printable ASCII are escaped.
-pub(super) fn show(v: &Sv) -> String {
+pub(super) fn show(v: &Value) -> String {
     let list = |l: Vec<String>| l.join(",");
     match v {
-        Sv::Undef => "undef".into(),
-        Sv::Array(a) => format!("[{}]", list(a.borrow().iter().map(show).collect())),
-        Sv::Hash(h) => {
+        Value::Undef => "undef".into(),
+        Value::Array(a) => format!("[{}]", list(a.borrow().iter().map(show).collect())),
+        Value::Hash(h) => {
             let h = h.borrow();
             format!("{{{}}}", list(ordered_keys(&h).iter().map(|k| format!("{k}={}", show(&h[k]))).collect()))
         }
-        Sv::Ref(_) => format!("REF<{}>", show(&v.data().into())),
+        Value::Ref(_) => format!("REF<{}>", show(&v.data().into())),
         v => {
             let byte = |b: &u8| match b {
                 b' '..=b'[' | b']'..=b'~' => (*b as char).to_string(),
                 b => format!("\\x{b:02x}"),
             };
-            v.to_pstr().iter().map(byte).collect()
+            v.to_str().iter().map(byte).collect()
         }
     }
 }
@@ -39,7 +39,7 @@ pub(super) fn tags(et: &ExifTool) -> Vec<String> {
 pub(super) fn read(
     et: &mut ExifTool,
     process: fn(&mut ExifTool, &mut DirInfo) -> i64,
-    data: impl Into<PStr>,
+    data: impl Into<Str>,
 ) -> Vec<String> {
     let data = data.into();
     let mut dir = DirInfo::from_raf(&Raf::from_data(data.clone()));

@@ -1,60 +1,221 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `Validate.pm`: additional checks of metadata, done if the `Validate` option is set.
+//! Additional checks of metadata, which are done if the `Validate` option is set.
 //!
 //! This is mainly about EXIF: tags are checked while they are extracted (they have the
 //! standard format and count, and are in the right IFD), and after everything has been read
 //! (required tags exist, and others don't).
 
-use crate::data::{Kind, Node};
-use crate::engine::dirs::TagLookup;
-use crate::engine::filetype::get_file_type;
-use crate::engine::info::get_tag_name;
-use crate::engine::table::{add_tag_to_table, raw_table, table, Table};
-use crate::engine::tag::{Conv, TagId, TagInfo, TagRef};
-use crate::engine::value::ValueType;
+use crate::{rx, strcat};
 use crate::engine::{globals, ExifTool};
+use crate::engine::dirs::TagLookup;
+use crate::engine::filetype::{get_file_type, same_as};
+use crate::engine::info::get_tag_name;
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::engine::value::ValueType;
 use crate::formats::exif::ifd::OffsetInfo;
-use crate::pcat;
-use crate::perl::eval::Vars;
-use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::regex::split_words;
-use crate::perl::{Hv, PStr, Regex, Sv};
+use crate::regex::{split_words, Regex};
+use crate::tables::Cx;
+use crate::tables::def::{info, Attr, Data, Info, Lookup};
+use crate::tables::exif::{FORMAT_NUMBER, FORMAT_SIZE, INT_FORMAT};
+use crate::tables::validate::{EXIF_SPEC, OTHER_SPEC, STD_FORMAT, STD_FORMAT_ANY_IFD, VER_CHECK};
+use crate::value::{num_eq, pow, re, Hv, LookUp, Str, Value};
+use crate::value::num::{warn_undef, warn_undef_var};
+use crate::warnings::collect_warnings;
 use crate::write::exif::validate_image_data;
-use crate::{pdata, rx};
 use rustc_hash::FxHashMap;
 
-crate::subs! { "Image::ExifTool::Validate" =>
-    // (called from the Validate attribute of tags)
-    Val ValidateExifDate = |_, a| validate_exif_date(&a[0].to_pstr()).into();
-    Val ValidateXMPDate = |_, a| validate_xmp_date(&a[0].to_pstr()).into();
+/// The tag with the numbers of errors, warnings and minor warnings.
+static RESULT: Info = info(
+    "Validate",
+    &[
+        Attr::Group0("ExifTool"),
+        Attr::Group1("ExifTool"),
+        Attr::Group2("ExifTool"),
+        Attr::Set("Hidden", Data::Int(0)),
+        Attr::PrintLookup(&Lookup {
+            texts: &[("0 0 0", "OK")],
+            other: Some(|v, _, _| describe_result(&v.to_text()).into()),
+            ..Lookup::EMPTY
+        }),
+    ],
+);
+
+/// Text for the numbers of errors, warnings and minor warnings.
+fn describe_result(numbers: &str) -> String {
+    let mut numbers = numbers.split_whitespace().map(|n| n.parse().unwrap_or(0));
+    let [errors, warnings, minor]: [u64; 3] = std::array::from_fn(|_| numbers.next().unwrap_or(0));
+    let count = |n: u64, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        _ => Some(format!("{n} {what}s")),
+    };
+    let mut parts: Vec<String> = [count(errors, "Error"), count(warnings, "Warning")].into_iter().flatten().collect();
+    if let Some(last) = parts.last_mut().filter(|_| minor > 0) {
+        *last += &match minor {
+            1 if warnings == 1 => " (minor)".to_string(),
+            _ if warnings == minor => " (all minor)".to_string(),
+            _ => format!(" ({minor} minor)"),
+        };
+    }
+    parts.join(" and ")
 }
 
-/// Add the Validate tag to the Extra table. This is done when the module is loaded.
-pub fn on_load() {
-    let info = TagInfo::from_sv(&pdata!("Validate.pm/validateInfo").to_sv());
-    if let Some(extra) = raw_table("Image::ExifTool::Extra") {
-        add_tag_to_table(extra, "Validate", info, true);
-    }
+/// Add the tag with the result to the ones that ExifTool generates. This is done when the module is loaded.
+pub fn add_result_tag() {
+    add_tag_to_table(table("Extra"), "Validate", TagInfo::of(&RESULT), true);
+}
+
+/// Names and ranges of the fields of a date and time after the year.
+const DATE_FIELDS: [(&str, i64, i64); 7] = [
+    ("Month", 1, 12),
+    ("Day", 1, 31),
+    ("Hour", 0, 23),
+    ("Minutes", 0, 59),
+    ("Seconds", 0, 59),
+    ("TZhr", 0, 14),
+    ("TZmin", 0, 59),
+];
+
+/// What a tag must be like in a type of file.
+enum Rule {
+    /// The tag isn't allowed.
+    Absent,
+    /// The value is valid if this returns true. The other values in the group are known, too.
+    Check(fn(&Value, &Hv) -> bool),
+    /// Same as `Check`, but this returns the start of the message if the value isn't valid. It is empty for the usual one.
+    Describe(fn(&Value, &Hv) -> Option<&'static str>),
+}
+
+use Rule::{Absent, Check, Describe};
+
+const EXISTS: Rule = Check(|v, _| v.is_defined());
+const COLOR_SPACE: Rule = Check(|v, _| num_eq(v, 1) || num_eq(v, 0xffff));
+const GPS_VERSION: Rule = Check(|v, _| v.is_defined() && re!(r"^\d \d \d \d$").is_match(v));
+
+/// Rules for the tags in each group of a type of file.
+static RULES: [(&str, &[(&str, &[(i64, Rule)])]); 2] = [
+    ("JPEG", &[
+        ("ExifIFD", &[
+            (0x9000, Check(|v, _| v.is_defined() && re!(r"^\d{4}$").is_match(v))), // ExifVersion
+            (0x9101, EXISTS), // ComponentsConfiguration
+            (0xa001, COLOR_SPACE), // ColorSpace
+            (0xa002, EXISTS), // PixelXDimension
+            (0xa003, EXISTS), // PixelYDimension
+        ]),
+        ("GPS", &[
+            (0x0000, GPS_VERSION), // GPSVersionID
+            // GPSProcessingMethod
+            (0x001b, Check(|v, _| v.is_undef() || re!("^(GPS|CELLID|WLAN|MANUAL)$").is_match(v))),
+        ]),
+        ("IFD0", &[
+            (0x0100, Absent), // ImageWidth
+            (0x0101, Absent), // ImageLength
+            (0x0102, Absent), // BitsPerSample
+            (0x0103, Absent), // Compression
+            (0x0106, Absent), // PhotometricInterpretation
+            (0x0111, Absent), // StripOffsets
+            (0x0115, Absent), // SamplesPerPixel
+            (0x0116, Absent), // RowsPerStrip
+            (0x0117, Absent), // StripByteCounts
+            (0x011c, Absent), // PlanarConfiguration
+            (0x0201, Absent), // JPEGInterchangeFormat
+            (0x0202, Absent), // JPEGInterchangeFormatLength
+            (0x0212, Absent), // YCbCrSubSampling
+            (0x0213, Check(|v, _| re!("^[12]$").is_match(v))), // YCbCrPositioning
+        ]),
+        ("IFD1", &[
+            (0x0100, Absent),
+            (0x0101, Absent),
+            (0x0102, Absent),
+            (0x0103, Check(|v, _| num_eq(v, 6))),
+            (0x0106, Absent),
+            (0x0111, Absent),
+            (0x0115, Absent),
+            (0x0116, Absent),
+            (0x0117, Absent),
+            (0x011a, EXISTS), // XResolution
+            (0x011b, EXISTS), // YResolution
+            (0x011c, Absent),
+            (0x0128, Check(|v, _| re!("^[123]$").is_match(v))), // ResolutionUnit
+            (0x0201, EXISTS),
+            (0x0202, EXISTS),
+            (0x0212, Absent),
+        ]),
+        ("InteropIFD", &[]),
+    ]),
+    ("TIFF", &[
+        ("ExifIFD", &[
+            (0x9000, EXISTS), // ExifVersion
+            (0x9101, Absent), // ComponentsConfiguration
+            (0x9102, Absent), // CompressedBitsPerPixel
+            (0xa000, EXISTS), // FlashpixVersion
+            (0xa001, COLOR_SPACE),
+            (0xa002, Absent),
+            (0xa003, Absent),
+        ]),
+        ("GPS", &[(0x0000, GPS_VERSION), (0x001b, Check(|v, _| re!("^(GPS|CELLID|WLAN|MANUAL)$").is_match(v)))]),
+        ("IFD0", &[
+            (0x0100, EXISTS),
+            (0x0101, EXISTS),
+            (0x0103, Check(|v, vals| {
+                let bits = other(vals, 0x102);
+                v.is_undef()
+                    || re!("^(1|5|6|32773)$").is_match(v)
+                    || num_eq(v, 2) && (bits.is_undef() || num_eq(&bits, 1))
+            })),
+            (0x0106, Check(|v, _| re!("^[0123]$").is_match(v))),
+            (0x0111, EXISTS),
+            (0x0115, Check(|v, vals| {
+                let interpretation = other(vals, 0x106).truthy_or(0);
+                let extra_samples = other(vals, 0x152);
+                let extra = if extra_samples.truthy() { split_words(&extra_samples.to_str()).len() as i64 } else { 0 };
+                if num_eq(&interpretation, 2) || num_eq(&interpretation, 6) {
+                    num_eq(v, 3 + extra)
+                } else if num_eq(&interpretation, 5) {
+                    num_eq(v, 4 + extra)
+                } else {
+                    true
+                }
+            })),
+            (0x0116, EXISTS),
+            (0x0117, EXISTS),
+            (0x011a, EXISTS),
+            (0x011b, EXISTS),
+            (0x0128, Check(|v, _| v.is_undef() || re!("^[123]$").is_match(v))),
+            (0x0140, Describe(|v, vals| { // ColorMap
+                let interpretation = other(vals, 0x106);
+                if (interpretation.is_defined() && num_eq(&interpretation, 3)) != v.is_defined() {
+                    return Some("");
+                }
+                let is_valid = v.is_undef() || num_eq(6 * pow(2, other(vals, 0x102).truthy_or(0)), v.len() as i64);
+                (!is_valid).then_some("Invalid count for")
+            })),
+            (0x0201, Absent),
+            (0x0202, Absent),
+        ]),
+        ("InteropIFD", &[(0x0001, Absent)]),
+    ]),
+];
+
+/// The value of another tag in the group.
+fn other(vals: &Hv, id: i64) -> Value {
+    vals.get(id.to_string().as_bytes()).cloned().unwrap_or_default()
 }
 
 // ---- values ------------------------------------------------------------------------
 
-/// `ValidateRaw($self, $tag, $val)`: check the raw value of a tag, given by its key.
-///
-/// @perl Image::ExifTool::Validate::ValidateRaw
-pub fn validate_raw(et: &mut ExifTool, key: &PStr, val: &Sv) {
+/// Check the raw value of a tag, given by its key.
+pub fn validate_raw(et: &mut ExifTool, key: &Str, val: &Value) {
     let Some(info) = et.tag_info.get(key).cloned() else { return };
     let name = get_tag_name(key);
-    // evaluate Validate code if specified
-    if let Some(code) = info.str("Validate").filter(|c| !c.is_empty()) {
-        run_check(et, &info, &name, &code, val);
-    }
+    run_check(et, &info, &name, val);
     // check for unknown values in PrintConv lookup for all standard EXIF tags
     let mut problem = None;
-    let is_lookup = matches!(info.print_conv(), Some(Conv::Hash(_)));
-    if is_lookup && info.table().is_some_and(|t| t.short_name() == "GPS::Main" || is_exif(t) && in_exif_spec(info.id())) {
+    let is_lookup = info.print_conv().is_some_and(|conv| conv.is_lookup());
+    if is_lookup && info.table().is_some_and(|t| t.name() == "GPS::Main" || is_exif(t) && in_exif_spec(info.id())) {
         let print = et.get_value(key, Some(ValueType::PrintConv));
-        if print.to_pstr().starts_with(b"Unknown (") {
+        if print.to_str().starts_with(b"Unknown (") {
             problem = Some("Unknown value for");
         }
     }
@@ -66,22 +227,19 @@ pub fn validate_raw(et: &mut ExifTool, key: &PStr, val: &Sv) {
     if let Some(p) = problem {
         let dir = et.dir_name.clone().unwrap_or_else(|| {
             warn_undef("concatenation (.) or string"); // (not in a directory)
-            PStr::EMPTY
+            Str::EMPTY
         });
         et.warn_minor(format!("{p} {dir}:{name}"), 1);
     }
 }
 
-/// Run the `Validate` code of a tag, which returns a description of the problem if there
-/// is one.
-fn run_check(et: &mut ExifTool, info: &TagRef, name: &PStr, code: &PStr, val: &Sv) {
-    let mut vars = Vars::val(val.clone());
-    vars.set("self", Sv::Et);
-    vars.set("tagInfo", info);
-    let code = [b"package Image::ExifTool::Validate; ", &code[..]].concat().into();
-    let (problem, error) = match et.eval_src(&code, &mut vars) {
+/// Do the check that belongs to a tag, if there is one. It returns a description of the problem.
+fn run_check(et: &mut ExifTool, info: &TagRef, name: &Str, val: &Value) {
+    let Some(check) = info.validate() else { return };
+    let val = val.or_missing("$val").clone();
+    let (problem, error) = match Cx::of(et, info).convert(check, &val) {
         Ok(v) => (v, globals::get_warning()),
-        Err(e) => (Sv::Undef, globals::get_warning().or(Some(e))),
+        Err(e) => (Value::Undef, globals::get_warning().or(Some(e))),
     };
     let group = info.table().map(|t| t.group(0)).unwrap_or_default();
     if let Some(e) = error {
@@ -92,10 +250,8 @@ fn run_check(et: &mut ExifTool, info: &TagRef, name: &PStr, code: &PStr, val: &S
     }
 }
 
-/// `ValidateExifDate($val)`: returns the problem if a date and time isn't valid.
-///
-/// @perl Image::ExifTool::Validate::ValidateExifDate
-pub fn validate_exif_date(val: &[u8]) -> Option<PStr> {
+/// Returns the problem if a date and time isn't valid.
+pub fn validate_exif_date(val: &[u8]) -> Option<Str> {
     if let Some(c) = rx!(r"^\d{4}:(\d{2}):(\d{2}) (\d{2}):(\d{2}):(\d{2})$").captures(val) {
         return check_date_fields((1..=5).map_while(|i| c.get(i)));
     }
@@ -104,11 +260,9 @@ pub fn validate_exif_date(val: &[u8]) -> Option<PStr> {
     if blank { None } else { Some("Invalid date/time format".into()) }
 }
 
-/// `ValidateXMPDate($val)`: returns the problem if a date and time from XMP isn't valid. It
+/// Returns the problem if a date and time from XMP isn't valid. It
 /// has been converted to the EXIF format.
-///
-/// @perl Image::ExifTool::Validate::ValidateXMPDate
-pub fn validate_xmp_date(val: &[u8]) -> Option<PStr> {
+pub fn validate_xmp_date(val: &[u8]) -> Option<Str> {
     let formats = [
         rx!(r"^\d{4}$"),
         rx!(r"^\d{4}:(\d{2})$"),
@@ -124,12 +278,11 @@ pub fn validate_xmp_date(val: &[u8]) -> Option<PStr> {
 
 /// Check the range of the fields of a date and time after the year: month, day, hours,
 /// minutes, seconds, and hours and minutes of the time zone.
-fn check_date_fields<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<PStr> {
+fn check_date_fields<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<Str> {
     let mut bad = Vec::new();
-    for (val, range) in fields.zip(pdata!("@Validate.pm/validDateField").items()) {
-        let limit = |i| range.at(i).map_or(0, Node::to_int);
-        if !val.is_empty() && !(limit(1)..=limit(2)).contains(&Sv::from(val).to_int()) {
-            bad.push(range.at(0).map_or("", Node::text));
+    for (val, (name, min, max)) in fields.zip(DATE_FIELDS) {
+        if !val.is_empty() && !(min..=max).contains(&Value::from(val).to_int()) {
+            bad.push(name);
         }
     }
     (!bad.is_empty()).then(|| format!("{} out of range", bad.join("+")).into())
@@ -137,40 +290,34 @@ fn check_date_fields<'a>(fields: impl Iterator<Item = &'a [u8]>) -> Option<PStr>
 
 // ---- tags of an IFD ------------------------------------------------------------------
 
-/// `$tagTablePtr eq \%Image::ExifTool::Exif::Main`
 fn is_exif(t: Table) -> bool {
     t == table("Exif::Main")
 }
 
-/// `$exifSpec{$tagID}`: is this tag in the EXIF specification?
+/// Is this tag in the EXIF specification?
 fn in_exif_spec(id: impl Into<TagId>) -> bool {
-    pdata!("Image::ExifTool::Validate::exifSpec").contains(id.into().to_pstr())
+    EXIF_SPEC.has(id.into().to_str())
 }
 
-/// `$stdFormat{$ifd}{$tag}`: regular expression for the standard format of a tag. It is empty
+/// Regular expression for the standard format of a tag. It is empty
 /// for tags that aren't part of the DNG specification, though their ID looks like it.
 fn standard_format(ifd: &str, id: i64) -> Option<&'static str> {
-    let formats = pdata!("Validate.pm/stdFormat");
-    formats.lookup(ifd).or_else(|| formats.lookup("IFD"))?.lookup_int(id).map(Node::text)
+    STD_FORMAT.look_up(ifd).or_else(|| STD_FORMAT.look_up("IFD"))?.look_up(id)
 }
 
 /// Is a tag expected in this type of file, or are all tags accepted in it?
-fn is_expected(file_type: &PStr, id: i64) -> bool {
-    let spec = pdata!("Validate.pm/otherSpec").lookup(file_type);
-    spec.is_some_and(|s| s.lookup_int(id).is_some() || s.contains("All"))
+fn is_expected(file_type: &Str, id: i64) -> bool {
+    OTHER_SPEC.look_up(file_type).is_some_and(|ids| ids.is_none_or(|ids| ids.has(id)))
 }
 
 /// Size of an EXIF format by its name.
-fn exif_format_size(format: Option<PStr>) -> Option<i64> {
-    let number = pdata!("Image::ExifTool::Exif::formatNumber").lookup(format?)?.to_int();
-    pdata!("@Image::ExifTool::Exif::formatSize").at(number as usize).map(Node::to_int)
+fn exif_format_size(format: Option<Str>) -> Option<i64> {
+    let number = FORMAT_NUMBER.look_up(format?)?;
+    FORMAT_SIZE.get(number as usize).copied().flatten()
 }
 
-/// `ValidateExif($et, $table, $tag, $tagInfo, $lastTag, $ifd, $count, $formatStr)`: check an
-/// entry of an IFD. `lookup` is the result of `GetTagInfo` for it, and `last_id` the ID of the
-/// tag before it (-1 for the first one).
-///
-/// @perl Image::ExifTool::Validate::ValidateExif
+/// Check an entry of an IFD. `lookup` is the definition of the tag, and `last_id` the ID of the tag before it (-1 for the
+/// first one).
 pub fn validate_exif(
     et: &mut ExifTool,
     table: Table,
@@ -195,7 +342,7 @@ pub fn validate_exif(
     let need_value = matches!(lookup, TagLookup::NeedValue);
     let any = info.clone().or_else(|| entry.filter(|_| need_value)?.as_slice().last().cloned());
     let file_type = et.str("FileType");
-    let is_other_ifd = pdata!("Validate.pm/otherSpec").contains(ifd);
+    let is_other_ifd = OTHER_SPEC.has(ifd);
     let Some(tag) = any else {
         if !is_expected(&file_type, id) && !is_other_ifd {
             et.warn_minor(format!("Unknown {ifd} tag 0x{id:04x}"), 1);
@@ -203,17 +350,17 @@ pub fn validate_exif(
         return;
     };
     let name = tag.name();
-    let set = |s: Option<PStr>| s.filter(|s| !s.is_empty() && *s != "0");
+    let set = |s: Option<Str>| s.filter(|s| !s.is_empty() && *s != "0");
     let write_group = set(tag.write_group()).or_else(|| set(table.write_group()));
     let has_group = tag.is_writable() || set(tag.write_group()).is_some();
-    let wrong_group = |g: &PStr| format!("Wrong IFD for 0x{id:04x} {name} (should be {g} not {ifd})");
+    let wrong_group = |g: &Str| format!("Wrong IFD for 0x{id:04x} {name} (should be {g} not {ifd})");
     let std_format = standard_format(ifd, id);
     let is_known = || {
         in_exif_spec(id)
             || std_format.is_some_and(|f| !f.is_empty())
             || (0xc612..=0xcd48).contains(&id) && std_format.is_none() // (DNG tags)
     };
-    if is_exif(table) && is_known() || table.short_name() == "GPS::Main" {
+    if is_exif(table) && is_known() || table.name() == "GPS::Main" {
         if let Some(g) = &write_group {
             if *g != ifd
                 && *g != "All"
@@ -225,17 +372,17 @@ pub fn validate_exif(
                 et.warn(wrong_group(g));
             }
         }
-        let expected = std_format.filter(|f| !f.is_empty()).map(PStr::from).or_else(|| set(tag.writable()));
+        let expected = std_format.filter(|f| !f.is_empty()).map(Str::from).or_else(|| set(tag.writable()));
         if let Some(f) = expected {
             let matches = Regex::cached(&[b"^", &f[..], b"$"].concat(), "").is_ok_and(|r| r.is_match(format.as_bytes()));
             if !matches
-                && (!info.as_ref().is_some_and(|t| t.flag("IsOffset"))
-                    || pdata!("Image::ExifTool::Exif::intFormat").contains(format))
+                && (!info.as_ref().is_some_and(|t| t.is_offset())
+                    || INT_FORMAT.has(format))
             {
                 et.warn(format!("Non-standard format ({format}) for {ifd} 0x{id:04x} {name}"));
             }
         }
-    } else if pdata!("Validate.pm/stdFormatAnyIFD").lookup_int(id).is_some_and(|f| !f.bytes().is_empty()) {
+    } else if STD_FORMAT_ANY_IFD.look_up(id).is_some_and(|f| !f.is_empty()) {
         if let Some(g) = write_group.filter(|g| has_group && *g != ifd) {
             et.warn(wrong_group(&g));
         }
@@ -254,12 +401,10 @@ pub fn validate_exif(
     }
 }
 
-/// `ValidateOffsetInfo($et, $offsetInfo, $dirName, $minor)`: check the offsets and sizes of image
+/// Check the offsets and sizes of image
 /// data in an IFD. They are removed from the list. `minor` makes all problems minor.
-///
-/// @perl Image::ExifTool::Validate::ValidateOffsetInfo
 pub fn validate_offset_info(et: &mut ExifTool, info: &mut OffsetInfo, dir_name: &str, minor: bool) {
-    let file_size = et.value.get(&b"FileSize"[..]).map_or(0.0, Sv::to_num);
+    let file_size = et.value.get(&b"FileSize"[..]).map_or(0.0, Value::to_num);
     if file_size == 0.0
         // (don't test RWZ files and some other file types)
         || et.flag("DontValidateImageData")
@@ -278,13 +423,13 @@ pub fn validate_offset_info(et: &mut ExifTool, info: &mut OffsetInfo, dir_name: 
         let pair = tag.offset_pair();
         let Some((other, other_val)) = pair.and_then(|i| info.pair(i)) else {
             if !tag.flag("NotRealPair") && pair != Some(-1) && !minor {
-                let missing = if tag.flag("IsOffset") { "size" } else { "offset" };
+                let missing = if tag.is_offset() { "size" } else { "offset" };
                 et.warn(format!("{dir_name}:{} is missing the corresponding {missing} tag", tag.name()));
             }
             continue;
         };
         info.remove(pair.unwrap_or_default());
-        if other.flag("IsOffset") {
+        if other.is_offset() {
             check_offsets(et, (&other, &other_val), (&tag, &val), file_size, dir_name, minor);
         } else {
             check_offsets(et, (&tag, &val), (&other, &other_val), file_size, dir_name, minor);
@@ -295,20 +440,20 @@ pub fn validate_offset_info(et: &mut ExifTool, info: &mut OffsetInfo, dir_name: 
 /// Check that blocks of data are inside the file. Only the last problem is reported.
 fn check_offsets(
     et: &mut ExifTool,
-    (offset_tag, offsets): (&TagRef, &Sv),
-    (size_tag, sizes): (&TagRef, &Sv),
+    (offset_tag, offsets): (&TagRef, &Value),
+    (size_tag, sizes): (&TagRef, &Value),
     file_size: f64,
     dir_name: &str,
     minor: bool,
 ) {
-    let numbers = |v: &Sv| -> Vec<f64> {
-        split_words(&v.to_pstr()).into_iter().map(|n| Sv::from(n).to_num()).collect()
+    let numbers = |v: &Value| -> Vec<f64> {
+        split_words(&v.to_str()).into_iter().map(|n| Value::from(n).to_num()).collect()
     };
     let (offsets, sizes) = (numbers(offsets), numbers(sizes));
     let mut warn = |msg: String| et.warn_minor(msg, i64::from(minor));
     let (offset_name, size_name) = (offset_tag.name(), size_tag.name());
     if offsets.len() != sizes.len() {
-        let id = offset_tag.id().to_sv().to_int();
+        let id = offset_tag.id().to_value().to_int();
         warn(format!("Wrong number of values in {dir_name} 0x{id:04x} {offset_name}"));
         return;
     }
@@ -336,23 +481,16 @@ fn check_offsets(
 
 // ---- the complete file ----------------------------------------------------------------
 
-/// `FinishValidate($et, $mkTag)`: finish the checks after everything has been read. `make_tag`
+/// Finish the checks after everything has been read. `make_tag`
 /// is set if the Validate tag was requested.
-///
-/// @perl Image::ExifTool::Validate::FinishValidate
 pub fn finish_validate(et: &mut ExifTool, make_tag: bool) {
     let mut file_type = et.file_type.clone();
     if file_type == "TIFF" {
         file_type = et.tiff_type.clone();
     }
-    if let Some(groups) = pdata!("Validate.pm/validValue").lookup(&file_type) {
-        let mut groups: Vec<(&str, Node)> =
-            groups.iter().map(|(g, rules)| (std::str::from_utf8(g).unwrap_or(""), rules)).collect();
-        groups.sort_unstable_by_key(|g| g.0);
-        for (group, rules) in groups {
-            if et.found_dir.contains(group.as_bytes()) {
-                validate_group(et, &file_type.to_text(), group, rules);
-            }
+    if let Some((_, groups)) = RULES.iter().find(|(name, _)| file_type == *name) {
+        for (group, rules) in groups.iter().filter(|(group, _)| et.found_dir.contains(group.as_bytes())).collect::<Vec<_>>() {
+            validate_group(et, &file_type.to_text(), group, rules);
         }
     }
     validate_extension(et, &file_type);
@@ -368,9 +506,9 @@ pub fn finish_validate(et: &mut ExifTool, make_tag: bool) {
         };
         let (errors, warnings) = (count("Error"), count("Warning"));
         let mut minor = 0;
-        let mut key = Some(PStr::from("Warning"));
+        let mut key = Some(Str::from("Warning"));
         while let Some(k) = key {
-            if rx!(r"^\[minor\]"; "i").is_match(&et.raw_value(&k).to_pstr()) {
+            if rx!(r"^\[minor\]"; "i").is_match(&et.raw_value(&k).to_str()) {
                 minor += 1;
             }
             key = et.next_tag_key(&k);
@@ -379,14 +517,13 @@ pub fn finish_validate(et: &mut ExifTool, make_tag: bool) {
     }
 }
 
-/// Check the tags of a group against the rules for this type of file: each tag has an
-/// expression that is true if its value is valid, or undef if it isn't allowed.
-fn validate_group(et: &mut ExifTool, file_type: &str, group: &str, rules: Node) {
+/// Check the tags of a group against the rules for this type of file.
+fn validate_group(et: &mut ExifTool, file_type: &str, group: &str, rules: &[(i64, Rule)]) {
     let version = Version::new(et, group);
     let mut vals = Hv::new();
     let mut infos: FxHashMap<TagId, TagRef> = FxHashMap::default();
     // get all tags in this group
-    let mut keys: Vec<PStr> = et.value.keys().cloned().collect();
+    let mut keys: Vec<Str> = et.value.keys().cloned().collect();
     keys.sort_unstable();
     for key in keys {
         // (ignore sub-documents)
@@ -395,38 +532,35 @@ fn validate_group(et: &mut ExifTool, file_type: &str, group: &str, rules: Node) 
         }
         let Some(info) = et.tag_info.get(&key).cloned() else { continue };
         // remember values based on tag ID
-        vals.insert(info.id().to_pstr(), et.raw_value(&key));
+        vals.insert(info.id().to_str(), et.raw_value(&key));
         if let Some(needed) = version.as_ref().and_then(|v| v.is_too_old(&info.id())) {
             let id = info.id().num() as i64;
             et.warn(format!("{group} tag 0x{id:04x} {} requires {needed} or higher", info.name()));
         }
         infos.insert(info.id(), info);
     }
-    let mut ids: Vec<(i64, Node)> = rules.iter().map(|(id, rule)| (Sv::from(id).to_int(), rule)).collect();
-    ids.sort_unstable_by_key(|r| r.0);
-    let mut vars = Vars::new();
-    vars.set_hash("val", vals.clone());
     // (once this is set it applies to all other tags of the group)
     let mut minor = 0;
-    for (id, rule) in ids {
-        let val = vals.get(id.to_string().as_bytes()).cloned().unwrap_or_default();
-        let (mut before, mut after) = (PStr::EMPTY, String::new());
-        if rule.kind() == Kind::Undef {
-            if val.is_undef() {
-                continue;
-            }
+    for (id, rule) in rules {
+        let id = *id;
+        let val = other(&vals, id);
+        // (warnings about missing values don't matter here)
+        let (problem, _) = collect_warnings(|| match rule {
+            Absent => val.is_defined().then_some(""),
+            Check(is_valid) => (!is_valid(&val, &vals)).then_some(""),
+            Describe(check) => check(&val, &vals),
+        });
+        let Some(problem) = problem else { continue };
+        let (mut before, mut after) = (String::new(), String::new());
+        if matches!(rule, Absent) {
             after = format!(" is not allowed in {file_type}");
             minor = 1;
+        } else if !problem.is_empty() {
+            before = format!("{problem} ");
+        } else if val.is_defined() {
+            before = "Invalid value for ".into();
         } else {
-            vars.set("val", val.clone());
-            before = match et.eval_src(&rule.to_pstr(), &mut vars) {
-                Ok(r) if r.str_eq("1") => continue,
-                Err(_) | Ok(Sv::Undef) => "Internal error validating".into(),
-                Ok(r) if !r.str_eq("") => r.to_pstr(),
-                _ if val.is_defined() => "Invalid value for".into(),
-                _ => format!("Missing required {file_type}").into(),
-            };
-            before = format!("{before} ").into();
+            before = format!("Missing required {file_type} ");
         }
         let info = infos.get(&TagId::Int(id)).cloned().or_else(|| {
             let main = if group == "GPS" { table("GPS::Main") } else { table("Exif::Main") };
@@ -448,23 +582,22 @@ struct Version {
     /// Its value, without any other characters than digits
     number: i64,
     /// Version in which each tag was introduced (1 if it isn't known)
-    since: Node,
+    since: &'static [(i64, i64)],
 }
 
 impl Version {
     /// `None` if there is no version for this group, or it is missing or not valid.
     fn new(et: &ExifTool, group: &str) -> Option<Version> {
-        let (tag, since) = pdata!("Validate.pm/verCheck").lookup(group)?.iter().next()?;
-        let tag = std::str::from_utf8(tag).ok()?;
-        let digits: PStr =
-            et.raw_value(tag).to_pstr().iter().copied().filter(u8::is_ascii_digit).collect::<Vec<u8>>().into();
+        let (tag, since) = VER_CHECK.look_up(group)?.first().copied()?;
+        let digits: Str =
+            et.raw_value(tag).to_str().iter().copied().filter(u8::is_ascii_digit).collect::<Vec<u8>>().into();
         // (already warned if invalid version)
-        (digits.len() == 4).then(|| Version { tag, number: Sv::Str(digits).to_int(), since })
+        (digits.len() == 4).then(|| Version { tag, number: Value::Str(digits).to_int(), since })
     }
 
     /// The name and number of the version that is necessary for a tag, unless it is this one.
     fn is_too_old(&self, id: &TagId) -> Option<String> {
-        let since = self.since.lookup(id.to_pstr())?.to_int();
+        let since = self.since.look_up(id.to_str())?;
         if since == 1 || self.number >= since {
             return None;
         }
@@ -478,37 +611,44 @@ impl Version {
 }
 
 /// Check that the extension of the file is right for its type.
-fn validate_extension(et: &mut ExifTool, file_type: &PStr) {
+fn validate_extension(et: &mut ExifTool, file_type: &Str) {
     let Some(name) = et.filename.clone().filter(|n| !n.is_empty()) else { return };
     let ext = rx!(r"^.*\.([^.]+)$"; "s").captures(&name).map(|c| c[1].to_ascii_uppercase()).unwrap_or_default();
     if get_file_type(&ext).is_none_or(|t| t.is_empty() || t == *file_type) {
         return;
     }
-    let normal = et.raw_value("FileTypeExtension").to_pstr();
+    let normal = et.raw_value("FileTypeExtension").to_str();
     if normal.is_empty() || normal == ext[..] {
         return;
     }
     // (it may also be an alias for the normal extension)
-    let entry = pdata!("Image::ExifTool::fileTypeLookup").lookup(&ext);
-    if entry.is_none_or(|e| e.kind() == Kind::List || normal != e.bytes()) {
-        let ext = PStr::from(ext);
-        et.warn(pcat!["File has wrong extension (should be ", normal, ", not ", ext, ")"]);
+    if same_as(&ext).is_none_or(|e| normal != e) {
+        let ext = Str::from(ext);
+        et.warn(strcat!["File has wrong extension (should be ", normal, ", not ", ext, ")"]);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::table::require;
+    use crate::engine::modules::require;
 
     #[test]
     fn validate_tag() {
-        require("Image::ExifTool::Validate");
+        require("Validate");
         let t = table("Extra").info("Validate").unwrap();
         assert_eq!(t.name(), "Validate");
         assert_eq!(t.groups().unwrap().name(0), "ExifTool");
         assert_eq!(t.hidden(), Some(0));
-        assert!(matches!(t.print_conv(), Some(Conv::Hash(_))));
+        assert!(t.print_conv().is_some_and(|conv| conv.is_lookup()));
+        for (numbers, text) in [
+            ("1 0 0", "1 Error"),
+            ("0 1 1", "1 Warning (minor)"),
+            ("0 3 3", "3 Warnings (all minor)"),
+            ("2 3 1", "2 Errors and 3 Warnings (1 minor)"),
+        ] {
+            assert_eq!(describe_result(numbers), text);
+        }
     }
 
     #[test]

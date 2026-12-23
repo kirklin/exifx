@@ -1,31 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `TagInfoXML.pm`: the definitions of all tags in XML format (`-listx`).
-//!
-//! The functions that build the language modules from such a file aren't needed, because the
-//! translations are part of the static data.
+//! The definitions of all tags in XML format (`-listx`).
 
-use crate::data::{Kind, Node};
-use crate::engine::files;
-use crate::engine::globals;
+use crate::tables;
+use crate::engine::{files, globals, ExifTool};
 use crate::engine::lists::load_all_tables;
-use crate::engine::table::{get_tag_table, make_description};
 use crate::engine::out::OutFile;
-use crate::engine::table::Table;
-use crate::engine::tag::{Conv, TagRef};
-use crate::engine::ExifTool;
+use crate::engine::table::{make_description, Table};
+use crate::engine::tag::TagRef;
 use crate::formats::xmp::{add_flattened_tags, escape_xml, full_escape_xml};
-use crate::perl::{warn, HashRef, PStr, Regex, Sv};
-use crate::pdata;
+use crate::lang::{LANGUAGES, Language, Translation};
+use crate::regex::Regex;
+use crate::tables::def::{Conv, TextNames};
+use crate::value::{LookUp, Str, Value};
+use crate::warnings::warn;
 use rustc_hash::FxHashMap;
 use std::cmp::Ordering;
 use std::fs::File;
-
-crate::subs! { "Image::ExifTool::TagInfoXML" =>
-}
-
-// @perl Image::ExifTool::TagInfoXML::EscapePerl (not needed)
-// @perl Image::ExifTool::TagInfoXML::BuildLangModules (not needed)
-// @perl Image::ExifTool::TagInfoXML::WriteLangModule (not needed)
 
 /// What to include in the list.
 #[derive(Default)]
@@ -35,7 +25,7 @@ pub struct Contents {
     /// `NoDesc`: no descriptions and values.
     pub no_desc: bool,
     /// `Lang`: only this language.
-    pub lang: Option<PStr>,
+    pub lang: Option<Str>,
 }
 
 /// Output is written in parts of about this size.
@@ -47,12 +37,9 @@ macro_rules! put {
     }};
 }
 
-/// `Write($file, $group, %opts)`: write the definitions of all tags to a file, or to standard
-/// output. `group` limits the list to tags of a group, or of several joined with colons. Returns
-/// false if there was an error.
-///
-/// @perl Image::ExifTool::TagInfoXML::Write
-pub fn write(file: Option<&PStr>, group: Option<&PStr>, contents: &Contents) -> bool {
+/// Write the definitions of all tags to a file, or to standard output. `group` limits the list to tags of a group, or of
+/// several joined with colons. Returns false if there was an error.
+pub fn write(file: Option<&Str>, group: Option<&Str>, contents: &Contents) -> bool {
     load_all_tables(); // first load all our tables
     let langs = if contents.no_desc { Languages::default() } else { load_languages(contents.lang.as_ref()) };
     let out = match file.map(|f| File::create(files::path(f))) {
@@ -65,7 +52,7 @@ pub fn write(file: Option<&PStr>, group: Option<&PStr>, contents: &Contents) -> 
         groups: group.filter(|g| g.truthy()).map(group_patterns).unwrap_or_default(),
         contents,
         langs,
-        default_lang: pdata!("$Image::ExifTool::defaultLang").text(),
+        default_lang: tables::general::DEFAULT_LANG,
         out: Vec::with_capacity(CHUNK + CHUNK / 4),
     };
     put!(list.out, "<?xml version='1.0' encoding='UTF-8'?>\n");
@@ -73,12 +60,10 @@ pub fn write(file: Option<&PStr>, group: Option<&PStr>, contents: &Contents) -> 
     put!(list.out, "<taginfo>\n\n");
 
     // loop through all tables
-    let mut names = globals::with(|g| g.tables.keys().cloned().collect::<Vec<PStr>>());
-    names.sort();
-    for name in names {
-        if let Some(table) = get_tag_table(&name) {
-            list.add_table(&name, table);
-        }
+    let mut tables = globals::with(|g| g.table_order.clone());
+    tables.sort_by_key(|table| table.name());
+    for table in tables {
+        list.add_table(table);
         if list.out.len() >= CHUNK {
             out.write(&list.out);
             list.out.clear();
@@ -89,11 +74,11 @@ pub fn write(file: Option<&PStr>, group: Option<&PStr>, contents: &Contents) -> 
 }
 
 /// Expressions for the names of the groups. All of them must match.
-fn group_patterns(group: &PStr) -> Vec<Regex> {
+fn group_patterns(group: &Str) -> Vec<Regex> {
     let end = group.iter().rposition(|&b| b != b':').map_or(0, |i| i + 1);
     let pattern = |name: &[u8]| {
         let exact = Regex::new(&[b"^", name, b"$"].concat(), "i");
-        // (Perl stops here if the name isn't a valid expression)
+        // (nothing matches if the name isn't a valid expression)
         exact.or_else(|_| Regex::new(b"(?!)", "")).ok()
     };
     group[..end].split(|&b| b == b':').filter_map(pattern).collect()
@@ -106,53 +91,37 @@ fn group_patterns(group: &PStr) -> Vec<Regex> {
 struct Languages {
     /// Codes of the languages, sorted.
     codes: Vec<&'static str>,
-    /// The entries for each name of a tag or table: index of the language, and either a
-    /// description or a hash with a `Description` and the translated values of the `PrintConv`.
-    entries: FxHashMap<&'static [u8], Vec<(usize, Node)>>,
+    /// The translations for each name of a tag or table, with the index of the language.
+    entries: FxHashMap<&'static [u8], Vec<(usize, Translation)>>,
 }
 
 impl Languages {
-    fn entries(&self, name: &PStr) -> &[(usize, Node)] {
-        self.entries.get(name.as_bytes()).map_or(&[], |e| e)
+    fn entries(&self, name: &[u8]) -> &[(usize, Translation)] {
+        self.entries.get(name).map_or(&[], |e| e)
     }
 }
 
 /// Load the translations of one language, or of all of them.
-///
-/// @perl Image::ExifTool::TagInfoXML::LoadLangModules
-fn load_languages(lang: Option<&PStr>) -> Languages {
-    crate::engine::table::require("Image::ExifTool::TagInfoXML");
-    let mut found: Vec<(&'static str, Node)> = Vec::new();
-    let default = pdata!("$Image::ExifTool::defaultLang").text();
-    let all = pdata!("@Image::ExifTool::langs");
+fn load_languages(lang: Option<&Str>) -> Languages {
+    crate::engine::modules::require("TagInfoXML");
+    let others = || LANGUAGES.iter().filter(|l| l.0 != tables::general::DEFAULT_LANG);
+    let mut found: Vec<(&'static str, Language)> = Vec::new();
     match lang.filter(|l| l.truthy()) {
-        Some(lang) if *lang == default => {}
-        Some(lang) => match all.items().map(Node::text).find(|l| lang == *l).and_then(translations) {
-            Some(l) => found.push(l),
+        Some(lang) if *lang == tables::general::DEFAULT_LANG => {}
+        Some(lang) => match others().find(|l| *lang == l.0) {
+            Some(l) => found.push((l.0, l.2)),
             None => warn([b"Can't load Lang::", &lang[..], b"\n"].concat()),
         },
-        None => found.extend(all.items().map(Node::text).filter(|l| *l != default).filter_map(translations)),
+        None => found.extend(others().map(|l| (l.0, l.2))),
     }
-    found.sort_by_key(|l| l.0);
     let mut langs = Languages::default();
-    for (i, (code, table)) in found.into_iter().enumerate() {
+    for (i, (code, words)) in found.into_iter().enumerate() {
         langs.codes.push(code);
-        for (name, entry) in table.iter() {
-            langs.entries.entry(name).or_default().push((i, entry));
+        for (name, translation) in words {
+            langs.entries.entry(name.as_bytes()).or_default().push((i, *translation));
         }
     }
     langs
-}
-
-fn translations(lang: &'static str) -> Option<(&'static str, Node)> {
-    let table = Node::root(&format!("Image::ExifTool::Lang::{lang}::Translate"))?;
-    crate::engine::table::require(&format!("Image::ExifTool::Lang::{lang}"));
-    Some((lang, table))
-}
-
-/// Text of a translation, unless it is missing or empty.
-fn text(n: Option<Node>) -> Option<PStr> {
-    n.map(Node::to_pstr).filter(PStr::truthy)
 }
 
 // ---- the list ---------------------------------------------------------------------
@@ -167,20 +136,20 @@ struct List<'a> {
 }
 
 /// Translated values of the `PrintConv` of a tag, with the index of the language.
-type LangConv = Vec<(usize, Option<Node>)>;
+type LangConv = Vec<(usize, TextNames)>;
 
 impl List<'_> {
     /// Add the tags of a table.
-    fn add_table(&mut self, name: &PStr, table: Table) {
+    fn add_table(&mut self, table: Table) {
         // generate flattened tag names for structure fields if this is an XMP table
         if table.group(0) == "XMP" {
             add_flattened_tags(table, None, false, false);
         }
         // sort in same order as tag name documentation
         let order = if table.var("ALPHA_FIRST").truthy() { Order::NumbersLast } else { Order::NegativeLast };
-        let ignore_case = name.windows(7).any(|w| w == b"::XMP::");
+        let ignore_case = table.name().starts_with("XMP::");
         let keys = table.keys();
-        let texts = keys.iter().map(|k| k.to_pstr());
+        let texts = keys.iter().map(|k| k.to_str());
         let mut did_tag = false;
         // loop through all tag ID's in this table
         for (id, key) in sort_keys(texts.zip(keys.iter()), order, ignore_case) {
@@ -192,7 +161,7 @@ impl List<'_> {
                 }
                 if !did_tag {
                     did_tag = true;
-                    self.start_table(name, table);
+                    self.start_table(table);
                 }
                 let index = if infos.len() > 1 { format!(" index='{i}'") } else { String::new() };
                 self.add_tag(table, info, &xml_id, &index);
@@ -215,32 +184,28 @@ impl List<'_> {
         self.groups.iter().all(|p| groups.iter().any(|g| p.is_match(g)))
     }
 
-    fn start_table(&mut self, name: &PStr, table: Table) {
-        let short = table.short_name();
+    fn start_table(&mut self, table: Table) {
+        let name = table.name();
         let groups = table.groups();
-        put!(self.out, "<table name='", short, "' g0='", groups.name(0), "' g1='", groups.name(1));
+        put!(self.out, "<table name='", name, "' g0='", groups.name(0), "' g1='", groups.name(1));
         put!(self.out, "' g2='", groups.name(2), "'>\n");
         if self.contents.no_desc {
             return;
         }
         // print table description
-        let desc = table.get("TABLE_DESC").to_pstr();
-        let desc = if desc.truthy() {
-            desc.to_text().into_owned()
-        } else {
-            let short = short.to_text();
-            short.strip_suffix("::Main").unwrap_or(&short).replace("::", " ")
+        let desc = match table.more("TABLE_DESC").map(|d| d.text()) {
+            Some(desc) => desc.to_owned(),
+            None => name.strip_suffix("::Main").unwrap_or(name).replace("::", " "),
         };
         put!(self.out, " <desc lang='en'>", desc, "</desc>\n");
         // print alternate language descriptions
-        for &(lang, entry) in self.langs.entries(name) {
-            if let Some(desc) = text(Some(entry)) {
-                put!(self.out, " <desc lang='", self.langs.codes[lang], "'>", escape_xml(&desc), "</desc>\n");
-            }
+        for (lang, entry) in self.langs.entries(format!("Image::ExifTool::{name}").as_bytes()) {
+            let desc = escape_xml(&entry.description.into());
+            put!(self.out, " <desc lang='", self.langs.codes[*lang], "'>", desc, "</desc>\n");
         }
     }
 
-    fn add_tag(&mut self, table: Table, info: &TagRef, xml_id: &PStr, index: &str) {
+    fn add_tag(&mut self, table: Table, info: &TagRef, xml_id: &Str, index: &str) {
         let name = info.name();
         let (format, count) = format_and_count(table, info);
         let writable = if is_writable(table, info) { "true" } else { "false" };
@@ -257,17 +222,14 @@ impl List<'_> {
         }
         put!(self.out, ">");
         let conv = self.add_descriptions(info, &name);
-        // (hidden = '' disables PrintConv in -listx output)
-        if !info.hides_values() {
+        if !info.flag("HideValues") {
             match info.print_conv() {
-                Some(Conv::Hash(h)) => self.add_values(&h, None, &conv),
-                Some(Conv::List(l)) => {
-                    for (i, c) in l.iter().enumerate() {
-                        if let Some(Conv::Hash(h)) = c {
-                            self.add_values(h, Some(i), &conv);
-                        }
+                Some(Conv::List(list)) => {
+                    for (i, c) in list.iter().enumerate().filter(|(_, c)| c.is_lookup()) {
+                        self.add_values(c, Some(i), &conv);
                     }
                 }
+                Some(c) if c.is_lookup() => self.add_values(&c, None, &conv),
                 _ => {}
             }
         }
@@ -278,7 +240,7 @@ impl List<'_> {
     fn add_groups(&mut self, table: Table, info: &TagRef) {
         let mut groups = self.et.get_all_groups_of(info, false);
         // use common write group for group 1 (unless fake)
-        let truthy = |g: Option<PStr>| g.filter(PStr::truthy);
+        let truthy = |g: Option<Str>| g.filter(Str::truthy);
         let write_group = truthy(info.write_group()).or_else(|| truthy(table.write_group()));
         if let (Some(g), Some(group1)) = (write_group.filter(|g| !is_fake_group(g)), groups.get_mut(1)) {
             *group1 = g;
@@ -299,30 +261,24 @@ impl List<'_> {
         }
         // add parent structure tag ID
         if self.contents.flags {
-            if let Sv::Tag(parent) = info.get("ParentTagInfo") {
-                put!(self.out, " struct='", parent.id().to_pstr(), "'");
+            if let Some(parent) = info.parent() {
+                put!(self.out, " struct='", parent.id().to_str(), "'");
             }
         }
     }
 
     /// Print the descriptions of a tag, and return the translations of its values.
-    fn add_descriptions(&mut self, info: &TagRef, name: &PStr) -> LangConv {
+    fn add_descriptions(&mut self, info: &TagRef, name: &Str) -> LangConv {
         let desc = info.description().unwrap_or_else(|| make_description(name, None));
-        // add alternate language descriptions and get references
-        // to alternate language PrintConv hashes
+        // add alternate language descriptions
         let mut others: Vec<u8> = Vec::new();
         let mut conv = Vec::new();
         for &(lang, entry) in self.langs.entries(name) {
-            let translated = match entry.kind() {
-                Kind::Hash => {
-                    conv.push((lang, entry.lookup("PrintConv")));
-                    text(entry.lookup("Description"))
-                }
-                _ => text(Some(entry)),
-            };
+            conv.push((lang, entry.values));
             // ignore descriptions that are the same as the default language
-            if let Some(d) = translated.filter(|d| *d != desc) {
-                put!(others, "\n  <desc lang='", self.langs.codes[lang], "'>", escape_xml(&d), "</desc>");
+            if !entry.description.is_empty() && desc != entry.description {
+                let desc = escape_xml(&entry.description.into());
+                put!(others, "\n  <desc lang='", self.langs.codes[lang], "'>", desc, "</desc>");
             }
         }
         // print tag descriptions
@@ -335,50 +291,27 @@ impl List<'_> {
 
     /// Is the text in the default language left out because there is a translation?
     fn is_replaced(&self, translated: &[u8]) -> bool {
-        !translated.is_empty() && self.contents.lang.as_ref().is_some_and(PStr::truthy)
+        !translated.is_empty() && self.contents.lang.as_ref().is_some_and(Str::truthy)
     }
 
     /// Print the values of a `PrintConv`, or of an item of a list of them.
-    fn add_values(&mut self, conv: &HashRef, index: Option<usize>, translated: &LangConv) {
+    fn add_values(&mut self, conv: &Conv, index: Option<usize>, translated: &LangConv) {
         match index {
             Some(i) => put!(self.out, format!("  <values index='{i}'>\n")),
             None => put!(self.out, "  <values>\n"),
         }
-        let conv = conv.borrow();
-        // handle indexed PrintConv entries
-        let translated = translated.iter().filter_map(|&(lang, values)| match (values?, index) {
-            (list, Some(i)) if list.kind() == Kind::List => Some((lang, list.at(i)?)),
-            (list, None) if list.kind() == Kind::List => Some((lang, list.at(0)?)),
-            (values, _) => Some((lang, values)),
-        });
-        let translated: Vec<(usize, Node)> = translated.collect();
-        let mut values: Vec<(PStr, Sv)> = Vec::with_capacity(conv.len());
-        for (key, val) in conv.iter() {
-            if !(*key == "BITMASK" || *key == "OTHER" || *key == "Notes") {
-                values.push((key.clone(), val.clone()));
-            }
-        }
-        // add bitmask values to main lookup
-        if let Some(bits) = conv.get(b"BITMASK".as_slice()).and_then(Sv::as_hash) {
-            for (bit, val) in bits.iter() {
-                let key = PStr::from([b"Bit", &bit[..]].concat());
-                if !conv.get(&key).is_some_and(Sv::truthy) {
-                    values.retain(|(k, _)| *k != key);
-                    values.push((key, val.clone()));
-                }
-            }
-        }
-        for (key, val) in sort_keys(values.into_iter(), Order::NumbersFirst, false) {
-            let val = val.to_pstr();
+        let names = conv.entries().into_iter().map(|(key, val)| (key.to_str(), val.to_str()));
+        // add the names of bits
+        let bits = conv.bits().unwrap_or_default().iter().map(|(bit, name)| (format!("Bit{bit}").into(), (*name).into()));
+        for (key, val) in sort_keys(names.chain(bits), Order::NumbersFirst, false) {
             put!(self.out, "   <key id='", full_escape_xml(&key), "'>\n");
             // add alternate language values
             let mut others: Vec<u8> = Vec::new();
-            for (lang, values) in &translated {
+            for (lang, values) in translated {
                 // ignore values that are missing or same as default
-                if let Some(v) = values.lookup(&val).filter(|v| v.kind() != Kind::Undef).map(Node::to_pstr) {
-                    if v != val {
-                        put!(others, "    <val lang='", self.langs.codes[*lang], "'>", escape_xml(&v), "</val>\n");
-                    }
+                if let Some(v) = values.look_up(&val).filter(|v| val != *v) {
+                    let v = escape_xml(&v.into());
+                    put!(others, "    <val lang='", self.langs.codes[*lang], "'>", v, "</val>\n");
                 }
             }
             if !self.is_replaced(&others) {
@@ -392,7 +325,7 @@ impl List<'_> {
 
 /// Write groups that don't represent real family 1 group names: the JPEG Comment, and the
 /// Jpeg2000 "colr" box.
-fn is_fake_group(name: &PStr) -> bool {
+fn is_fake_group(name: &Str) -> bool {
     *name == "Comment" || *name == "colr"
 }
 
@@ -404,9 +337,8 @@ fn is_writable(table: Table, info: &TagRef) -> bool {
         None => table.writable().is_some_and(|w| w.truthy()),
     };
     let has_inverse = |conv: Option<Conv>, inverse: Option<Conv>| match conv {
-        None | Some(Conv::Hash(_) | Conv::List(_)) => true,
-        Some(Conv::Expr(e)) if !e.src.truthy() => true,
-        _ => inverse.is_some_and(|c| c.src().is_none_or(PStr::truthy)) || info.flag("WriteAlso"),
+        Some(Conv::Func(_)) => inverse.is_some() || info.write_also().is_some(),
+        _ => true,
     };
     is_set
         && has_inverse(info.print_conv(), info.print_conv_inv())
@@ -414,33 +346,29 @@ fn is_writable(table: Table, info: &TagRef) -> bool {
 }
 
 /// Type of the values and their number (as text, empty if there is only one).
-fn format_and_count(table: Table, info: &TagRef) -> (PStr, PStr) {
-    let truthy = |f: Option<PStr>| f.filter(PStr::truthy);
+fn format_and_count(table: Table, info: &TagRef) -> (Str, Str) {
+    let truthy = |f: Option<Str>| f.filter(Str::truthy);
     // (a false value of the last attribute is still used)
     let mut format = truthy(info.writable()).or_else(|| table.writable());
     if format.as_ref().is_none_or(|f| !f.truthy() || *f == "1") {
         format = truthy(info.format()).or_else(|| table.format());
     }
-    if info.flag("Struct") {
+    if info.is_struct() {
         format = Some("struct".into());
     }
-    let mut format = match format {
+    let format = match format {
         // (special case)
         Some(f) if f == "2" => "undef".into(),
         Some(f) => f,
-        None if table.process_proc().is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData")) => "int8u".into(),
+        None if table.is_binary() => "int8u".into(),
         None => "?".into(),
     };
     if format.contains(&b'[') {
-        // remove expressions from format
-        if let Some(f) = crate::rx!(r"\[.*\$.*\]").replace(&format, |_| PStr::EMPTY) {
-            format = f;
-        }
         if let Some(m) = crate::rx!(r"\[.*?(\d*)\]$").captures(&format) {
-            return (m.before().into(), m.pstr(1));
+            return (m.before().into(), m.str(1));
         }
     }
-    let count = info.count().filter(|n| *n > 1).map(|n| PStr::from(n.to_string()));
+    let count = info.count().filter(|n| *n > 1).map(|n| Str::from(n.to_string()));
     (format, count.unwrap_or_default())
 }
 
@@ -470,7 +398,7 @@ fn flags(info: &TagRef, maker_notes: bool) -> Vec<&'static str> {
 
 // ---- sorting -----------------------------------------------------------------------
 
-/// Where numbers are sorted (`$numbersFirst`).
+/// Where numbers are sorted.
 #[derive(Clone, Copy, PartialEq)]
 enum Order {
     /// 1: before strings.
@@ -492,7 +420,7 @@ enum SortKey {
 impl SortKey {
     fn new(key: &[u8], order: Order, ignore_case: bool) -> SortKey {
         if let Some((int, decimal)) = split_number(key) {
-            let number = |digits: &[u8]| Sv::from(digits).to_num();
+            let number = |digits: &[u8]| Value::from(digits).to_num();
             let int = number(int);
             let int = if order == Order::NegativeLast && int < 0.0 { int + 1e9 } else { int };
             return SortKey::Number(int, number(decimal));
@@ -513,10 +441,8 @@ impl SortKey {
 }
 
 /// Sort numbers first numerically, then strings alphabetically.
-///
-/// @perl Image::ExifTool::TagInfoXML::NumbersFirst
-fn sort_keys<T>(items: impl Iterator<Item = (PStr, T)>, order: Order, ignore_case: bool) -> Vec<(PStr, T)> {
-    let mut keys: Vec<(SortKey, (PStr, T))> =
+fn sort_keys<T>(items: impl Iterator<Item = (Str, T)>, order: Order, ignore_case: bool) -> Vec<(Str, T)> {
+    let mut keys: Vec<(SortKey, (Str, T))> =
         items.map(|(key, item)| (SortKey::new(&key, order, ignore_case), (key, item))).collect();
     keys.sort_by(|a, b| a.0.compare(&b.0, order));
     keys.into_iter().map(|k| k.1).collect()
@@ -573,7 +499,6 @@ fn expand_numbers(key: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::engine::out::from_text;
-    use crate::engine::tag::TagInfo;
 
     /// The numbers of the list for the test, and the strings with and without upper case.
     /// (All lists are sorted by the subroutine of ExifTool.)
@@ -586,7 +511,7 @@ mod tests {
 
     fn sorted(order: Order, ignore_case: bool) -> String {
         // (the order is different, except for numbers that are equal)
-        let mut keys: Vec<PStr> = [WITH_CASE, NUMBERS].join("|").split('|').map(PStr::from).collect();
+        let mut keys: Vec<Str> = [WITH_CASE, NUMBERS].join("|").split('|').map(Str::from).collect();
         keys.sort_by_key(|k| (k.len(), *k == "1.09"));
         let keys = sort_keys(keys.into_iter().map(|k| (k, ())), order, ignore_case);
         keys.iter().map(|k| k.0.to_text()).collect::<Vec<_>>().join("|")
@@ -602,21 +527,10 @@ mod tests {
     }
 
     #[test]
-    fn values_can_be_hidden() {
-        let tag = TagInfo::new("Test");
-        assert!(!tag.hides_values());
-        tag.set("Hidden", "");
-        assert!(tag.hides_values());
-        assert_eq!(tag.hidden(), Some(0));
-        tag.set("Hidden", 0);
-        assert!(!tag.hides_values());
-    }
-
-    #[test]
     fn list_of_tags() {
         crate::engine::table::table("GPS::Main");
         let path = std::env::temp_dir().join(format!("exifx-listx-{}", std::process::id()));
-        let file = PStr::from(path.to_string_lossy().into_owned());
+        let file = Str::from(path.to_string_lossy().into_owned());
         let contents = Contents { flags: true, no_desc: false, lang: Some("de".into()) };
         assert!(write(Some(&file), None, &contents));
         let data = std::fs::read(&path);
