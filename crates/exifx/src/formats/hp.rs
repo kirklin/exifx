@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `HP.pm`.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::pstr::index;
-use crate::perl::{PStr, Regex, Sv};
+use crate::regex::Regex;
+use crate::value::{Str, Value};
+use crate::value::string::index;
 
 /// Process HP APP6 TDHD metadata.
-///
-/// @perl Image::ExifTool::HP::ProcessTDHD
-fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
@@ -41,7 +40,7 @@ fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
             if unknown && !tags.contains(&id) {
                 // remove invalid characters
                 let valid = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-';
-                let name: PStr = id.iter().copied().filter(valid).collect::<Vec<u8>>().into();
+                let name: Str = id.iter().copied().filter(valid).collect::<Vec<u8>>().into();
                 let tag = TagInfo::new(format!("HP_TDHD_{name}"));
                 tag.set("Unknown", 1);
                 // guess format based on data size
@@ -55,7 +54,7 @@ fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
                 add_tag_to_table(tags, &id, tag, false);
             }
             let p = Parms { data_pos: dir.data_pos, ..Parms::at(&data, pos, size) };
-            et.handle_tag_with(tags, &id, Sv::Undef, p);
+            et.handle_tag_with(tags, &id, Value::Undef, p);
         }
         pos += size;
     }
@@ -63,9 +62,7 @@ fn process_tdhd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 }
 
 /// Process HP maker notes: look for known text-type tags.
-///
-/// @perl Image::ExifTool::HP::ProcessHP
-fn process_hp(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_hp(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
     let len = dir.len_or_rest("$dataLen");
     let mut data = dir.data().substr(start, len);
@@ -79,19 +76,14 @@ fn process_hp(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         }
     }
     // scan for other tag ID's
-    let mut ids: Vec<PStr> = tags.keys().iter().map(|k| k.to_pstr()).filter(|k| k != "PreviewImage").collect();
+    let mut ids: Vec<Str> = tags.keys().iter().map(|k| k.to_str()).filter(|k| k != "PreviewImage").collect();
     ids.sort();
     for id in ids {
         let expr = [&id[..], br":\s*([\x20-\x7e]+)"].concat();
         let Ok(expr) = Regex::cached(&expr, "i") else { continue };
         if let Some(m) = expr.captures(&data) {
-            et.handle_tag(tags, &id, m.pstr(1));
+            et.handle_tag(tags, &id, m.str(1));
         }
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::HP" =>
-    Process ProcessTDHD = process_tdhd;
-    Process ProcessHP = process_hp;
 }

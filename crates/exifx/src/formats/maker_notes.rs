@@ -1,26 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `MakerNotes.pm`: which table to use for the maker notes of a camera (see the
-//! conditions in `MakerNotes::Main`), and finding the IFD and the base of its offsets.
+//! Finding the IFD in the maker notes of a camera, and the base of its offsets. Which table must be used for a camera is in
+//! [`crate::tables::maker_notes`].
 
 use super::exif::format_bytes;
 use super::exif::ifd::process_exif;
-use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, toggle_byte_order, Order};
+use crate::{outf, rx};
+use crate::engine::ExifTool;
+use crate::engine::binary::{byte_order, get16u, get32u, set_byte_order, set_order, toggle_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::tag::SubDir;
-use crate::engine::ExifTool;
-use crate::outf;
-use crate::perl::eval::Vars;
-use crate::perl::num::numify_warn;
-use crate::perl::pstr;
-use crate::perl::{Hv, PStr, Sv};
-use crate::rx;
+use crate::tables::def::{is_read_by, Base, SubDir};
+use crate::value::{string, Str, Value};
+use crate::value::num::numify_warn;
+use crate::warnings::warn;
 use crate::write::exif::write_exif;
 use std::collections::BTreeMap;
 
 /// Amount of a shift that may be the text of the FixBase option, with the warning that Perl gives if that
 /// isn't a number.
-fn shift_amount(fix: &Sv) -> i64 {
+fn shift_amount(fix: &Value) -> i64 {
     numify_warn(fix, "addition (+)").to_int()
 }
 
@@ -42,8 +40,6 @@ fn shift_base(dir: &mut DirInfo, shift: i64) {
 /// camera. Returns a flag for relative offsets (`None` for no change), and the possible
 /// offsets from the end of the IFD to the first value. There are none if it is unknown.
 /// The first one is used for writing.
-///
-/// @perl Image::ExifTool::MakerNotes::GetMakerNoteOffset
 pub fn get_maker_note_offset(et: &ExifTool) -> (Option<i64>, Vec<i64>) {
     // figure out where we expect the value data based on camera type
     let (make, model) = (et.str("Make"), et.str("Model"));
@@ -154,8 +150,6 @@ pub struct ValueBlocks {
 ///
 /// The Perl function returns `sizes` and `adjusted` (with the entries MIN and MAX), so it
 /// is `adjusted` if only one value is assigned.
-///
-/// @perl Image::ExifTool::MakerNotes::GetValueBlocks
 pub fn get_value_blocks(data: &[u8], start: i64) -> ValueBlocks {
     let mut v = ValueBlocks::default();
     let longest = |sizes: &mut BTreeMap<i64, i64>, offset: i64, size: i64| {
@@ -240,7 +234,7 @@ impl Gaps {
 }
 
 /// The original offset of Canon maker notes, which is in a TIFF header at their end.
-fn canon_footer(data: &PStr, pos: i64) -> Option<i64> {
+fn canon_footer(data: &Str, pos: i64) -> Option<i64> {
     let footer = data.substr(pos, 8);
     let magic: &[u8] = match byte_order() {
         Order::Little => b"II\x2a\0",
@@ -252,11 +246,9 @@ fn canon_footer(data: &PStr, pos: i64) -> Option<i64> {
 /// Fix base for value offsets in maker notes IFD (if necessary). Returns the amount of the
 /// shift. `base` and `data_pos` of the directory are updated, "FixedBy" is set if offsets
 /// were fixed, and "Relative" or "EntryBased" may be set.
-///
-/// @perl Image::ExifTool::MakerNotes::FixBase
 pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // don't fix base if fixing offsets individually or if we don't want to fix them
-    if dir.flag("FixOffsets") || dir.flag("NoFixBase") {
+    if dir.fix_offset.is_some() || dir.flag("NoFixBase") {
         return 0;
     }
     let data = dir.data();
@@ -264,7 +256,7 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let name = dir.name();
     // the base may be set by an option (it is only fixed automatically if this is empty)
     let mut option = et.options.fix_base.clone().defined();
-    let set_base = option.clone().filter(|v| !v.to_pstr().is_empty());
+    let set_base = option.clone().filter(|v| !v.to_str().is_empty());
 
     // get positions of value blocks
     let values = get_value_blocks(&data, dir_start);
@@ -298,7 +290,7 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
                     fix.into()
                 }
             };
-            et.warn_minor([b"Adjusted ", &name[..], b" base by ", &fix.to_pstr()].concat(), 1);
+            et.warn_minor([b"Adjusted ", &name[..], b" base by ", &fix.to_str()].concat(), 1);
             let shift = shift_amount(&fix);
             dir.set("FixedBy", fix);
             shift_base(dir, shift);
@@ -380,7 +372,7 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     // apply the fix, or issue a warning
     // (use default padding of 4 bytes unless already specified)
     let mut fix = make_diff.unwrap_or(4) - diff; // assume standard diff for this make
-    let mut fixed_by: Option<Sv> = None;
+    let mut fixed_by: Option<Value> = None;
     if dir.fix_base.unwrap_or(0) != 0 {
         // set flag if offsets are relative (base is at or above directory start)
         if data_pos - fix + dir_start <= 0 {
@@ -404,7 +396,7 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         return shift;
     }
     if let Some(v) = fixed_by {
-        et.warn_minor([b"Adjusted ", &name[..], b" base by ", &v.to_pstr()].concat(), 1);
+        et.warn_minor([b"Adjusted ", &name[..], b" base by ", &v.to_str()].concat(), 1);
         dir.set("FixedBy", v);
     }
     shift_base(dir, fix);
@@ -417,8 +409,6 @@ pub fn fix_base(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 /// directory. The directory may have a `tag_info` which says where it is. `dir_start`,
 /// `dir_len`, `base` and `data_pos` are updated, and "Relative" is set if offsets are
 /// relative to the IFD. This also changes the byte order!
-///
-/// @perl Image::ExifTool::MakerNotes::LocateIFD
 pub fn locate_ifd(et: &mut ExifTool, dir: &mut DirInfo) -> Option<i64> {
     let dir_start = dir.start();
     // (ignore MakerNotes DirLen since sometimes this is incorrect)
@@ -433,25 +423,16 @@ pub fn locate_ifd(et: &mut ExifTool, dir: &mut DirInfo) -> Option<i64> {
 
     // use tag information (if provided) to determine directory location
     if let Some(sub) = dir.tag_info.as_ref().and_then(|t| t.sub_dir()) {
-        if !has_proc(&sub, "ProcessUnknown") && !has_proc(&sub, "ProcessUnknownOrPreview") {
-            let start = ifd_of_sub_dir(et, dir, &sub);
+        if !is_read_by(sub.process, process_unknown) && !is_read_by(sub.process, process_unknown_or_preview) {
+            let start = ifd_of_sub_dir(dir, &sub);
             // add offset to the start of the directory if necessary
-            let offset_pt = sub.get("OffsetPt");
-            if offset_pt.truthy() {
-                let order = sub.byte_order.clone().unwrap_or_default();
-                match Order::parse(&order) {
-                    Some(o) if order.len() > 2 => crate::engine::binary::set_order(o),
-                    _ => {
-                        crate::perl::warn(
-                            "Can't have variable byte ordering for SubDirectories using OffsetPt\n",
-                        );
-                        return None;
-                    }
+            if sub.offset_pos.is_some() {
+                let Some(order) = Order::parse(sub.byte_order) else {
+                    warn("Can't have variable byte ordering for SubDirectories using OffsetPt\n");
+                    return None;
                 };
-                let mut vars = Vars::et();
-                vars.set("valuePtr", dir_start);
-                let pos = et.run_src(&offset_pt.to_pstr(), &mut vars).unwrap_or_default();
-                ifd_offset_pos = Some(pos.to_int() - dir_start);
+                set_order(order);
+                ifd_offset_pos = sub.offset_pos;
             }
             // pinpoint position to look for this IFD
             tries = (start - dir_start, start - dir_start);
@@ -513,36 +494,20 @@ fn skip(dir: &mut DirInfo, offset: i64) {
     dir.dir_len = Some(dir.dir_len.unwrap_or(0) - offset);
 }
 
-/// Does this sub-directory have one of the subroutines of this module as `ProcessProc`?
-fn has_proc(sub: &SubDir, name: &str) -> bool {
-    let is = |c: &crate::perl::CodeRef| c.is(&format!("Image::ExifTool::MakerNotes::{name}"));
-    sub.process_proc.as_ref().is_some_and(is)
-}
-
-/// Look for the IFD at the "Start" specified in the sub-directory information, and shift
-/// the base of the directory if there is a "Base".
-fn ifd_of_sub_dir(et: &mut ExifTool, dir: &mut DirInfo, sub: &SubDir) -> i64 {
-    let mut start = dir.start();
-    if let Some(e) = &sub.start {
-        let mut vars = Vars::et();
-        vars.set("valuePtr", start);
-        start = et.run_int(e, &mut vars);
-    }
-    let Some(e) = sub.base.as_ref().filter(|e| !e.src.is_empty() && e.src != "0") else { return start };
-    // calculate subdirectory start relative to $base for eval
-    let mut vars = Vars::et();
-    vars.set("start", start + dir.pos());
-    vars.set("base", dir.base());
-    let shift = et.run_int(e, &mut vars);
-    // shift directory base (note: we may do this again below
-    // if an OffsetPt is defined, but that doesn't matter since
-    // the base shift is relative to DataPos, which we set too)
-    shift_base(dir, shift);
-    // this is a relative directory if Base depends on $start
-    if rx!(r"\$start\b").is_match(&e.src) {
+/// The start of the directory as defined for this kind of maker notes. The base of its offsets is changed if necessary.
+fn ifd_of_sub_dir(dir: &mut DirInfo, sub: &SubDir) -> i64 {
+    let old = dir.start();
+    let start = sub.start.map_or(old, |start| start.position(old, 0, 0));
+    let Some(base) = sub.base else { return start };
+    // shift directory base (note: we may do this again later if the
+    // position of an offset is defined, but that doesn't matter since
+    // the base shift is relative to the position of the data, which we set too)
+    shift_base(dir, base.position(start + dir.pos(), dir.base()));
+    // this is a relative directory if the base depends on its start
+    if matches!(base, Base::Start(_)) {
         dir.set("Relative", 1);
         // hack to fix Leica quirk
-        if has_proc(sub, "FixLeicaBase") {
+        if is_read_by(sub.process, fix_leica_base) {
             let old = dir.dir_start.replace(start);
             shift_leica_base(dir);
             dir.dir_start = old;
@@ -572,7 +537,7 @@ fn is_ifd(et: &mut ExifTool, dir: &mut DirInfo, pos: i64, num: i64, size: i64) -
                 continue;
             }
             // patch for Canon EOS 40D firmware 1.0.4 bug: allow zero format for last entry
-            if index == num - 1 && pstr::index(&et.str("Model"), b"EOS 40D", 0).is_some() {
+            if index == num - 1 && string::index(&et.str("Model"), b"EOS 40D", 0).is_some() {
                 continue;
             }
         }
@@ -622,17 +587,13 @@ fn shift_leica_base(dir: &mut DirInfo) {
 // ---- processing -------------------------------------------------------------------
 
 /// Fix base offset for Leica maker notes.
-///
-/// @perl Image::ExifTool::MakerNotes::FixLeicaBase
-fn fix_leica_base(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn fix_leica_base(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     shift_leica_base(dir);
     process_exif(et, dir, table)
 }
 
 /// Process Canon maker notes.
-///
-/// @perl Image::ExifTool::MakerNotes::ProcessCanon
-fn process_canon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_canon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // identify Canon MakerNote footer in HtmlDump
     // (this code moved from FixBase so it also works for Adobe MakN in DNG images)
     let dir_len = dir.dir_len.unwrap_or(0);
@@ -652,9 +613,7 @@ fn process_canon(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process GE type 2 maker notes.
-///
-/// @perl Image::ExifTool::MakerNotes::ProcessGE2
-fn process_ge2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_ge2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // these maker notes are missing the IFD entry count, but they
     // always have 25 entries, so write the entry count manually
     et.patch16(dir, dir.start(), 25);
@@ -662,9 +621,7 @@ fn process_ge2(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process broken Kodak type 8b maker notes.
-///
-/// @perl Image::ExifTool::MakerNotes::ProcessKodakPatch
-fn process_kodak_patch(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_kodak_patch(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // these maker notes have an 2 extra null bytes either before or after the entry count,
     // so fix this by making a 2-byte entry count just before the first IFD entry
     if dir.dir_len.unwrap_or(0) < 4 {
@@ -686,9 +643,7 @@ fn is_preview(dir: &DirInfo) -> bool {
 }
 
 /// Process unknown maker notes or PreviewImage.
-///
-/// @perl Image::ExifTool::MakerNotes::ProcessUnknownOrPreview
-fn process_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     // check to see if this is a preview image
     if !is_preview(dir) {
         return process_unknown(et, dir, table);
@@ -704,9 +659,7 @@ fn process_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, table: Table
 }
 
 /// Write unknown maker notes or PreviewImage. Returns the data (empty to delete it).
-///
-/// @perl Image::ExifTool::MakerNotes::WriteUnknownOrPreview
-fn write_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     // check to see if this is a preview image
     if !is_preview(dir) {
         // rewrite MakerNote IFD
@@ -716,7 +669,7 @@ fn write_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -
     let preview = table("Extra").info("PreviewImage")?;
     let Some(nv) = et.get_new_value_hash(&preview, None) else { return Some(data) };
     // write or delete new preview (if deleted, it can't currently be added back again)
-    let val = et.get_new_value(&nv).filter(Sv::truthy).map(|v| v.data()).unwrap_or_default();
+    let val = et.get_new_value(&nv).filter(Value::truthy).map(|v| v.data()).unwrap_or_default();
     if et.verbose() > 1 {
         et.verbose_value("- MakerNotes:PreviewImage", &data.clone().into(), "");
         if !val.is_empty() {
@@ -728,9 +681,7 @@ fn write_unknown_or_preview(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -
 }
 
 /// Process unknown maker notes assuming it is in EXIF IFD format.
-///
-/// @perl Image::ExifTool::MakerNotes::ProcessUnknown
-fn process_unknown(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_unknown(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     if locate_ifd(et, dir).is_none() {
         et.set("UnknownByteOrder", ""); // indicates we tried but didn't set byte order
         et.warn_minor([b"Unrecognized ", &dir.name()[..]].concat(), 1);
@@ -746,62 +697,11 @@ fn process_unknown(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     process_exif(et, dir, table)
 }
 
-// ---- functions for Perl code ------------------------------------------------------
-
-/// `LocateIFD($et, $dirInfo)`: the offset of the IFD, or undef.
-fn locate_ifd_in(et: &mut ExifTool, a: &[Sv]) -> Sv {
-    let hash = a.get(1).unwrap_or(&Sv::Undef);
-    let mut dir = DirInfo::from_sv(hash);
-    let found = locate_ifd(et, &mut dir);
-    dir.write_back(hash);
-    found.map_or(Sv::Undef, Sv::Int)
-}
-
-/// `GetValueBlocks($dataPt, $dirStart, $tagPtr)`: the two lookups. The last one is the result in
-/// scalar context.
-fn value_blocks(_: &mut ExifTool, a: &[Sv]) -> Vec<Sv> {
-    let data = a.first().map(Sv::data).unwrap_or_default();
-    let blocks = get_value_blocks(&data, a.get(1).map_or(0, Sv::to_int));
-    if let Some(Sv::Hash(tags)) = a.get(2) {
-        tags.borrow_mut().extend(blocks.tags.iter().map(|(id, pos)| (id.to_string().into(), Sv::Int(*pos))));
-    }
-    let lookup = |sizes: &BTreeMap<i64, i64>| -> Hv {
-        sizes.iter().map(|(pos, size)| (pos.to_string().into(), Sv::Int(*size))).collect()
-    };
-    let mut adjusted = lookup(&blocks.adjusted);
-    if let Some(min) = blocks.min {
-        adjusted.extend([("MIN".into(), Sv::Int(min)), ("MAX".into(), Sv::Int(blocks.max))]);
-    }
-    vec![Sv::hash(lookup(&blocks.sizes)), Sv::hash(adjusted)]
-}
-
-crate::subs! { "Image::ExifTool::MakerNotes" =>
-    Process FixBase = |et, dir, _| fix_base(et, dir);
-    Val LocateIFD = locate_ifd_in;
-    Ctx GetMakerNoteOffset = (
-        // (it ends with an array, which gives the number of its elements in scalar context)
-        |et, _| Sv::Int(get_maker_note_offset(et).1.len() as i64),
-        |et, _| {
-            let (relative, offsets) = get_maker_note_offset(et);
-            let relative = relative.map_or(Sv::Undef, Sv::Int);
-            std::iter::once(relative).chain(offsets.into_iter().map(Sv::Int)).collect()
-        },
-    );
-    Ctx GetValueBlocks = (|et, a| value_blocks(et, a).pop().unwrap_or_default(), value_blocks);
-    Process FixLeicaBase = fix_leica_base;
-    Process ProcessCanon = process_canon;
-    Process ProcessGE2 = process_ge2;
-    Process ProcessKodakPatch = process_kodak_patch;
-    Process ProcessUnknown = process_unknown;
-    Process ProcessUnknownOrPreview = process_unknown_or_preview;
-    Write WriteUnknownOrPreview = write_unknown_or_preview;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::binary::put16;
-    use crate::engine::binary::{set16, set32, set_order};
+    use crate::engine::binary::{set16, set32};
 
     /// IFD with strings of the given lengths, which start `pad` bytes after the entries.
     /// `shift` is added to their offsets, or they are relative to their entry.
@@ -832,7 +732,7 @@ mod tests {
     /// Result of fix_base(), new base, and the entries "Relative" and "FixedBy".
     fn fix(make: &str, option: Option<&str>, data: Vec<u8>, edit: fn(&mut DirInfo)) -> String {
         let mut et = reader(make, "");
-        et.options.fix_base = option.map(PStr::from).into();
+        et.options.fix_base = option.map(Str::from).into();
         let mut dir = DirInfo { base: Some(12), data_pos: Some(0), ..DirInfo::from_data(data) };
         edit(&mut dir);
         let sum = dir.base() + dir.pos();
