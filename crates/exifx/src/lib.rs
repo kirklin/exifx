@@ -37,23 +37,22 @@
 //!
 //! # Values
 //!
-//! A value is an [`Sv`], which corresponds to a scalar variable in Perl. It has methods to
-//! convert it to a string or number, and it may be a list, a structure, or a reference to
+//! A value is a [`Value`]. It has methods to convert it to a string or number, and it may be a list, a structure, or a reference to
 //! binary data.
 //!
 //! ```
-//! use exifx::Sv;
+//! use exifx::Value;
 //!
-//! fn describe(val: &Sv) -> String {
+//! fn describe(val: &Value) -> String {
 //!     match val {
-//!         Sv::Array(_) => format!("a list: {val}"),
-//!         Sv::Hash(_) => format!("a structure: {val}"),
-//!         Sv::Ref(_) => format!("{} bytes", val.data().len()),
+//!         Value::Array(_) => format!("a list: {val}"),
+//!         Value::Hash(_) => format!("a structure: {val}"),
+//!         Value::Ref(_) => format!("{} bytes", val.data().len()),
 //!         _ => val.to_text(),
 //!     }
 //! }
-//! # assert_eq!(describe(&Sv::list(vec![1.into(), "b".into()])), "a list: 1, b");
-//! # assert_eq!(describe(&Sv::bin("xyz")), "3 bytes");
+//! # assert_eq!(describe(&Value::list(vec![1.into(), "b".into()])), "a list: 1, b");
+//! # assert_eq!(describe(&Value::bin("xyz")), "3 bytes");
 //! ```
 //!
 //! There are several forms of each value. By default it is the one that is easy to read, such as
@@ -113,7 +112,7 @@
 //! [`ExifTool::clear_new_values`] is called. It isn't necessary to read the file before.
 //!
 //! ```no_run
-//! use exifx::{Dest, ExifTool, SetOpts, Sv};
+//! use exifx::{Dest, ExifTool, SetOpts, Value};
 //!
 //! let mut et = ExifTool::new();
 //! let opts = SetOpts::default();
@@ -121,9 +120,9 @@
 //! et.set_new_value("XMP:Creator", "Ada Lovelace", &opts); // in this group
 //! et.set_new_value("Orientation", "Rotate 90 CW", &opts);
 //! et.set_new_value("Orientation#", 6, &opts); // the same as a number
-//! et.set_new_value("Keywords", Sv::list(vec!["sea".into(), "sky".into()]), &opts); // a list
-//! et.set_new_value("Comment", Sv::Undef, &opts); // delete this tag
-//! et.set_new_value("GPS:all", Sv::Undef, &opts); // delete all tags of this group
+//! et.set_new_value("Keywords", Value::list(vec!["sea".into(), "sky".into()]), &opts); // a list
+//! et.set_new_value("Comment", Value::Undef, &opts); // delete this tag
+//! et.set_new_value("GPS:all", Value::Undef, &opts); // delete all tags of this group
 //!
 //! match et.write_info(Some("a.jpg".into()), "b.jpg".into(), None) {
 //!     0 => eprintln!("Error: {}", et.get_value("Error", None)),
@@ -161,7 +160,7 @@
 //! ```
 //!
 //! Tags that are only written if their name is given explicitly ("unsafe") need `protected: 1` in some
-//! cases, such as FileModifyDate and FileName. Structures of XMP are an [`Sv::Hash`], or a string like
+//! cases, such as FileModifyDate and FileName. Structures of XMP are an [`Value::Hash`], or a string like
 //! "{Mode=on,Fired=true}".
 //!
 //! # Copying tags
@@ -212,35 +211,20 @@
 //! }
 //! ```
 //!
-//! Warnings of Perl, for example about code in a configuration file, are printed to the standard error
-//! output. [`collect_warnings`](perl::collect_warnings) returns them instead.
+//! Warnings about expressions given by the user, such as a text that is used as a number, are printed to the standard
+//! error output. [`collect_warnings`](crate::warnings::collect_warnings) returns them instead.
 //!
-//! # Configuration files
+//! # Expressions
 //!
-//! ExifTool reads the file `.ExifTool_config` of the user when the library is loaded. A program that uses
-//! exifx has to ask for this: [`cli::load_config`] without names finds the file in the same places
-//! (`EXIFTOOL_HOME`, the home directory and the directory of the program). [`load`](engine::config::load)
-//! reads a certain file, and [`run`](engine::config::run) runs a text. It may define tags, shortcuts, types
-//! of files and default options, as in ExifTool:
-//!
-//! ```
-//! let mut et = exifx::ExifTool::new();
-//! let config = br#"%Image::ExifTool::UserDefined = (
-//!     'Image::ExifTool::Composite' => {
-//!         Center => { Require => { 0 => 'ImageWidth', 1 => 'ImageHeight' }, ValueConv => '$val[0] / 2 . "," . $val[1] / 2' },
-//!     },
-//! );"#;
-//! exifx::engine::config::run(&mut et, "my.config", config).unwrap();
-//! let gif = b"GIF89a\x01\0\x02\0\x80\0\0\0\0\0\xff\xff\xff;".to_vec();
-//! assert_eq!(et.image_info(gif, &["Center"]).text("Center"), "0.5,1");
-//! ```
+//! The options `Filter` and `FilterW`, and texts like `${model;tr/ /_/}` for tags that are copied, have
+//! [expressions](engine::expression) that change a value. [`ExifTool::evaluate`] calculates a condition. ExifTool uses
+//! Perl for this, and also for its configuration files, which can't be used here.
 //!
 //! # Several threads
 //!
 //! An [`ExifTool`] object belongs to its thread. Each thread that needs one makes its own, and
-//! has its own definitions of tags: a configuration file must be loaded in each of them, and the option
-//! "UserParam" and some others that ExifTool has only once for all objects are separate. Threads
-//! that read files with many nested structures need a stack of a few megabytes, see
+//! has its own definitions of tags. The option "UserParam" and some others that ExifTool has only once for
+//! all objects are separate. Threads that read files with many nested structures need a stack of a few megabytes, see
 //! [`set_stack_size`].
 //!
 //! # The functions of the Perl library
@@ -276,11 +260,10 @@
 //! | `GetAllGroups`, `GetDeleteGroups` | [`get_all_groups`](engine::lists::get_all_groups), [`get_delete_groups`](engine::lists::get_delete_groups) |
 //! | `GetFileType` | [`get_file_type`](engine::filetype::get_file_type), [`get_file_types`](engine::filetype::get_file_types) in list context, [`get_file_description`](engine::filetype::get_file_description), [`supported_extensions`](engine::filetype::supported_extensions) without a name |
 //! | `CanWrite`, `CanCreate` | [`can_write`](engine::filetype::can_write), [`can_create`](engine::filetype::can_create) |
-//! | `AddUserDefinedTags` | [`add_user_defined_tags`](engine::lookup::add_user_defined_tags) |
 //! | `OrderedKeys` | [`ordered_keys`](engine::value::ordered_keys) |
 //!
 //! The example programs in `crates/exifx/examples` show how to use many of them: `list_tags`,
-//! `groups`, `set_tags`, `copy_tags`, `rename`, `own_tags` and `tag_lists`.
+//! `groups`, `set_tags`, `copy_tags`, `rename` and `tag_lists`.
 
 // (the documentation of a module is also for those who change it, and names its private parts)
 #![allow(rustdoc::private_intra_doc_links)]
@@ -290,12 +273,21 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
+#[cfg(not(any(unix, windows)))]
+compile_error!("exifx needs a system like Unix, or Windows");
+
 pub mod build_geolocation;
 pub mod cli;
-pub mod data;
+pub mod codec;
 pub mod engine;
 pub mod formats;
-pub mod perl;
+pub mod lang;
+pub mod regex;
+pub mod sys;
+pub mod tables;
+pub mod unicode;
+pub mod value;
+pub mod warnings;
 pub mod write;
 
 pub use engine::extract::{image_info, Source};
@@ -305,23 +297,8 @@ pub use engine::raf::Raf;
 pub use engine::stack::set_stack_size;
 pub use engine::value::ValueType;
 pub use engine::ExifTool;
-pub use perl::{PStr, Sv};
+pub use value::{Str, Value};
 pub use write::writer::{Dest, SetArg, SetOpts};
 
 /// Version of ExifTool that this corresponds to.
 pub const EXIFTOOL_VERSION: &str = "13.70";
-
-/// Tables of all functions that can be called by their Perl name.
-pub(crate) fn all_subs() -> impl Iterator<Item = &'static &'static [engine::registry::SubDef]> {
-    const ENGINE: &[&[engine::registry::SubDef]] = &[
-        engine::charset::SUBS,
-        engine::convert::SUBS,
-        engine::geolocate::SUBS,
-        engine::jpeg::SUBS,
-        engine::methods::SUBS,
-        engine::raf::SUBS,
-        engine::tiff::SUBS,
-        cli::condition::SUBS,
-    ];
-    [formats::SUBS, write::SUBS, ENGINE, perl::modules::TABLES].into_iter().flatten()
-}

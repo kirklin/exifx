@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/exifx", "xtask"]
-default-members = ["crates/exifx"]
+members = ["crates/exifx"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,7 +18,6 @@ libc = "0.2"
 md-5 = "0.10"
 memchr = "2"
 rustc-hash = "2"
-serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = { version = "0.10", features = ["compress"] }
 
 [workspace.lints.clippy]
@@ -30,6 +28,7 @@ collapsible_match = "allow"
 too_many_arguments = "allow"
 too_many_lines = "allow"
 type_complexity = "allow"
+manual_range_contains = "allow"
 if_same_then_else = "allow"
 needless_range_loop = "allow"
 new_without_default = "allow"
@@ -40,27 +39,21 @@ chunks_exact_with_const_size = "allow"
 [workspace.lints.rust]
 unknown_lints = "allow"
 
-# Offsets read from damaged files wrap instead of panicking, the way they do in Perl.
+# Offsets read from damaged files wrap instead of panicking, as in ExifTool.
 [profile.release]
 opt-level = 3
 lto = "thin"
+strip = true
 codegen-units = 4
 overflow-checks = false
 
-# Light optimisation keeps the conformance runs fast while staying quick to build.
+# Light optimisation keeps the tests fast while staying quick to build.
 [profile.dev]
 opt-level = 1
 # (Cargo's default optimises across all codegen units again after every small change.)
 lto = "off"
 debug = "line-tables-only"
 overflow-checks = false
-
-# (the build script compresses the modules of Perl's library)
-[profile.dev.build-override]
-opt-level = 2
-
-[profile.release.build-override]
-opt-level = 2
 
 [profile.dev.package."*"]
 opt-level = 3

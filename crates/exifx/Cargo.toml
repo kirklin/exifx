@@ -36,9 +36,5 @@ sha2.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
-[build-dependencies]
-brotli.workspace = true
-serde_json.workspace = true
-
 [lints]
 workspace = true
