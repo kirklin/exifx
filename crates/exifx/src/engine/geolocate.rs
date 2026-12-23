@@ -2,11 +2,12 @@
 //! Geolocation tags: the city for the position or place names in a file (from
 //! `DoneExtract`), and the tags to write for a place.
 
-use super::out::OutFile;
 use super::{globals, ExifTool};
+use super::out::OutFile;
+use crate::{regex, rx};
 use crate::formats::geolocation::{self, SearchOptions};
-use crate::perl::{catch_warnings, num, regex, PStr, Sv};
-use crate::rx;
+use crate::value::{num, Str, Value};
+use crate::warnings::catch_warnings;
 
 /// Tags to read if none are specified.
 const DEFAULT_TAGS: &[&str] = &[
@@ -35,11 +36,11 @@ const DEFAULT_TAGS: &[&str] = &[
 #[derive(Default)]
 struct Place {
     /// Latitude, longitude, and perhaps more.
-    coord: Vec<Option<Sv>>,
+    coord: Vec<Option<Value>>,
     /// The hemispheres (N or S, E or W).
-    coord_ref: [Sv; 2],
+    coord_ref: [Value; 2],
     /// City, region, country... of the first city found.
-    city: Vec<PStr>,
+    city: Vec<Str>,
     /// Another city was found: ignore the tags that follow.
     city_done: bool,
 }
@@ -49,11 +50,11 @@ impl Place {
         self.coord.len() > 1 && self.coord[..2].iter().all(Option::is_some)
     }
 
-    fn add(&mut self, tag: &PStr, val: Sv) {
+    fn add(&mut self, tag: &Str, val: Value) {
         let has = |s: &[u8]| tag.windows(s.len()).any(|w| w == s);
         if has(b"Coordinates") {
             if !self.has_position() {
-                self.coord = regex::split_words(&val.to_pstr()).into_iter().map(|w| Some(Sv::Str(w))).collect();
+                self.coord = regex::split_words(&val.to_str()).into_iter().map(|w| Some(Value::Str(w))).collect();
             }
         } else if has(b"Latitude") || has(b"Longitude") {
             let i = usize::from(!has(b"Latitude"));
@@ -70,12 +71,12 @@ impl Place {
         } else if has(b"City") {
             // handle city tags (save info for first city found)
             if self.city.is_empty() {
-                self.city.push(val.to_pstr());
+                self.city.push(val.to_str());
             } else {
                 self.city_done = true;
             }
         } else if !self.city.is_empty() && !self.city_done {
-            self.city.push(val.to_pstr());
+            self.city.push(val.to_str());
         }
     }
 
@@ -89,7 +90,7 @@ impl Place {
                     }
                 }
             }
-            let coord: Vec<PStr> = self.coord.into_iter().map(|c| c.unwrap_or_default().to_pstr()).collect();
+            let coord: Vec<Str> = self.coord.into_iter().map(|c| c.unwrap_or_default().to_str()).collect();
             return Some(coord.join(&b','));
         }
         (!self.city.is_empty()).then(|| self.city.join(&b','))
@@ -122,8 +123,6 @@ const TAG_GROUPS: &[(&str, &[&str])] = &[
 /// Get a list of tags to write when setting `Geolocate`. `want_group` has the groups to write,
 /// separated by colons. `write_gps` says whether to write the position (true) or the names of
 /// the place (false); all tags are returned if it is `None` (to delete them).
-///
-/// @perl Image::ExifTool::GetGeolocateTags
 pub fn geolocate_tags(want_group: &[u8], write_gps: Option<bool>) -> Vec<String> {
     let has_group = !want_group.is_empty() && want_group != b"0";
     let mut groups: Vec<String> = Vec::new();
@@ -174,21 +173,13 @@ pub fn geolocate_tags(want_group: &[u8], write_gps: Option<bool>) -> Vec<String>
     tags
 }
 
-crate::subs! { "Image::ExifTool" =>
-    List GetGeolocateTags = |_, a| {
-        let group = a.get(1).map(Sv::to_pstr).unwrap_or_default();
-        let write_gps = a.get(2).filter(|v| v.is_defined()).map(Sv::truthy);
-        geolocate_tags(&group, write_gps).into_iter().map(Sv::from).collect()
-    };
-}
-
 impl ExifTool {
     /// Generate geolocation tags as specified by the `Geolocation` option.
     pub(super) fn geolocation_tags(&mut self) {
         let mut both = false;
-        let mut defaults: Vec<PStr> = Vec::new();
-        let mut tags: Vec<PStr> = Vec::new();
-        for arg in rx!(r"\s*,\s*").split(&self.options.geolocation.to_pstr(), 0) {
+        let mut defaults: Vec<Str> = Vec::new();
+        let mut tags: Vec<Str> = Vec::new();
+        for arg in rx!(r"\s*,\s*").split(&self.options.geolocation.to_str(), 0) {
             if arg.eq_ignore_ascii_case(b"both") {
                 both = true;
             } else if arg.starts_with(b"$") {
@@ -198,19 +189,19 @@ impl ExifTool {
             }
         }
         if tags.is_empty() {
-            tags = DEFAULT_TAGS.iter().map(|t| PStr::from(*t)).collect();
+            tags = DEFAULT_TAGS.iter().map(|t| Str::from(*t)).collect();
         }
         // get information for specified tags
         let saved = (self.options.print_conv.clone(), self.options.duplicates.clone());
-        self.options.print_conv = Sv::Int(0);
-        self.options.duplicates = Sv::Int(0);
+        self.options.print_conv = Value::Int(0);
+        self.options.duplicates = Value::Int(0);
         let (info, tags) = self.get_info_list_for(&tags); // (returns tags in proper case)
         (self.options.print_conv, self.options.duplicates) = saved;
         self.set("GeolocationRead", 1);
         let mut place = Place::default();
         for tag in tags {
             if let Some(val) = info.get(&tag) {
-                self.vprint(0, [b"Found ", &tag[..], b" (", &val.to_pstr(), b")\n"].concat());
+                self.vprint(0, [b"Found ", &tag[..], b" (", &val.to_str(), b")\n"].concat());
                 place.add(&tag, val.clone());
             }
         }
@@ -231,7 +222,7 @@ impl ExifTool {
     }
 
     /// Search the database and add tags for the cities found.
-    fn find_cities(&mut self, arg: &PStr) {
+    fn find_cities(&mut self, arg: &Str) {
         geolocation::load();
         if self.options.verbose.truthy() {
             // (this is always printed on the standard output)
@@ -257,7 +248,7 @@ impl ExifTool {
         if found.cities.len() > 1 {
             self.found_tag("GeolocationWarning", format!("Search matched {} cities", found.cities.len()));
         }
-        let lang = self.options.lang.to_pstr();
+        let lang = self.options.lang.to_str();
         for (i, &city) in found.cities.iter().enumerate() {
             if i > 0 {
                 self.next_doc();
@@ -281,12 +272,12 @@ impl ExifTool {
                 break;
             }
         }
-        self.doc_num = Sv::Undef;
+        self.doc_num = Value::Undef;
     }
 
     /// Add a tag, unless the name is missing or empty.
-    fn found_optional(&mut self, tag: &str, name: Option<PStr>) {
-        if let Some(name) = name.map(Sv::Str).filter(Sv::truthy) {
+    fn found_optional(&mut self, tag: &str, name: Option<Str>) {
+        if let Some(name) = name.map(Value::Str).filter(Value::truthy) {
             self.found_tag(tag, name);
         }
     }

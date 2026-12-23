@@ -2,9 +2,9 @@
 //! Output: files being written, data built in memory, and text output.
 
 use super::files::strerror;
-use crate::perl::io::FileHandle;
-use crate::perl::symtab::{is_windows, Glob};
-use crate::perl::{objects, stream, symtab, PStr, ScalarRef, Sv};
+use super::stdio::{self, with_stderr, with_stdout};
+use crate::sys::system::is_windows;
+use crate::value::Str;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fs::File;
@@ -13,8 +13,7 @@ use std::rc::Rc;
 
 /// Destination for output. Clones refer to the same destination.
 ///
-/// This stands in for the two things that Perl's `Write()` accepts: a file handle
-/// and a reference to a scalar.
+/// This is a file, one of the standard outputs, or a buffer in memory.
 #[derive(Clone)]
 pub struct OutFile(Rc<RefCell<Inner>>);
 
@@ -22,30 +21,27 @@ enum Inner {
     /// (`crlf`: write "\r\n" at the end of lines)
     File { f: Buffered<File>, pos: i64, crlf: bool },
     Mem(Vec<u8>),
-    /// A file handle of Perl code. `STDOUT` and `STDERR` are the standard output and error, unless a configuration file
-    /// has opened something else there.
-    Handle(Rc<Glob>),
-    /// A variable of Perl code.
-    Scalar(ScalarRef),
+    Stdout,
+    Stderr,
     Null,
 }
 
-/// Output with a buffer like in Perl. It has the same size and is written at the same times, so errors appear at the
-/// same places.
-struct Buffered<W: Write> {
-    out: W,
+/// Output with a buffer like that of ExifTool. It has the same size and is written at the same times, so errors appear at
+/// the same places.
+pub(super) struct Buffered<W: Write> {
+    pub out: W,
     buf: Vec<u8>,
 }
 
-const BUFFER_SIZE: usize = 0x2000;
+pub(super) const BUFFER_SIZE: usize = 0x2000;
 
 impl<W: Write> Buffered<W> {
-    fn new(out: W) -> Buffered<W> {
+    pub fn new(out: W) -> Buffered<W> {
         Buffered { out, buf: Vec::with_capacity(BUFFER_SIZE) }
     }
 
     /// Add data to the buffer, which is written each time when it's full.
-    fn write(&mut self, mut d: &[u8]) -> io::Result<()> {
+    pub fn write(&mut self, mut d: &[u8]) -> io::Result<()> {
         let mut result = Ok(());
         while self.buf.len() + d.len() >= BUFFER_SIZE {
             if self.buf.is_empty() {
@@ -64,10 +60,15 @@ impl<W: Write> Buffered<W> {
     }
 
     /// Write what is in the buffer. After an error it is lost.
-    fn flush(&mut self) -> io::Result<()> {
+    pub fn flush(&mut self) -> io::Result<()> {
         let result = self.out.write_all(&self.buf).and_then(|()| self.out.flush());
         self.buf.clear();
         result
+    }
+
+    /// Number of bytes that haven't been written yet.
+    pub fn waiting(&self) -> usize {
+        self.buf.len()
     }
 }
 
@@ -82,32 +83,19 @@ impl<W: Write> Drop for Buffered<W> {
 /// What can be written.
 pub trait Output {
     /// The bytes that are written. A string of characters is converted to Latin-1 if this is possible, and otherwise
-    /// to UTF-8, like Perl does it if nothing else is specified for a file.
+    /// to UTF-8.
     fn output(&self) -> Cow<'_, [u8]>;
-
-    /// The same for a file with the layer `:utf8`, where all strings are written as UTF-8.
-    fn output_utf8(&self) -> Cow<'_, [u8]> {
-        PStr::from(&*self.output()).upgraded().into_vec().into()
-    }
 }
 
-impl Output for PStr {
+impl Output for Str {
     fn output(&self) -> Cow<'_, [u8]> {
         self.to_output().0
-    }
-
-    fn output_utf8(&self) -> Cow<'_, [u8]> {
-        self.upgraded().into_vec().into()
     }
 }
 
 impl<T: Output + ?Sized> Output for &T {
     fn output(&self) -> Cow<'_, [u8]> {
         (**self).output()
-    }
-
-    fn output_utf8(&self) -> Cow<'_, [u8]> {
-        (**self).output_utf8()
     }
 }
 
@@ -173,11 +161,6 @@ pub fn without_crlf(mut s: Vec<u8>) -> Vec<u8> {
     s
 }
 
-thread_local! {
-    static STDOUT: OutFile = OutFile::make(Inner::Handle(symtab::glob(b"main::STDOUT")));
-    static STDERR: OutFile = OutFile::make(Inner::Handle(symtab::glob(b"main::STDERR")));
-}
-
 impl OutFile {
     fn make(i: Inner) -> OutFile {
         OutFile(Rc::new(RefCell::new(i)))
@@ -200,18 +183,18 @@ impl OutFile {
 
     /// The standard output.
     pub fn stdout() -> OutFile {
-        STDOUT.with(OutFile::clone)
+        OutFile::make(Inner::Stdout)
     }
 
-    /// Let the standard output of this thread have a buffer, which is written at the same times as in Perl. It
+    /// Let the standard output of this thread have a buffer, which is written at the same times as in ExifTool. It
     /// must be flushed before the program ends.
     pub fn buffer_stdout() {
-        stream::buffer_stdout();
+        with_stdout(stdio::Standard::buffer);
     }
 
     /// The standard error.
     pub fn stderr() -> OutFile {
-        STDERR.with(OutFile::clone)
+        OutFile::make(Inner::Stderr)
     }
 
     /// Discard everything.
@@ -219,155 +202,98 @@ impl OutFile {
         OutFile::make(Inner::Null)
     }
 
-    /// The destination that Perl code means with a file handle or a reference to a scalar.
-    pub fn from_perl(v: &Sv) -> Option<OutFile> {
-        if let Some(g) = objects::handle_of(v) {
-            return Some(g.io()?.out().unwrap_or_else(|| OutFile::make(Inner::Handle(g))));
-        }
-        match v {
-            Sv::Ref(r) => Some(OutFile::make(Inner::Scalar(r.clone()))),
-            _ => None,
-        }
-    }
-
-    /// The same for Perl code: a file handle, or a reference to a scalar.
-    pub fn to_perl(&self) -> Sv {
-        match &*self.0.borrow() {
-            Inner::Scalar(r) => return Sv::Ref(r.clone()),
-            Inner::Handle(g) => return g.reference(),
-            _ => {}
-        }
-        let g = symtab::anonymous("main::__ANONIO__".into());
-        g.set_io(Some(FileHandle::from_out(self)));
-        Sv::new_ref(Sv::Glob(g))
-    }
-
     /// Write data. Returns false if there was an error.
     pub fn write(&self, data: impl Output) -> bool {
-        if let Some(h) = self.handle() {
-            return h.write(&if h.is_text_output() { data.output_utf8() } else { data.output() });
-        }
-        self.write_encoded(&data.output())
-    }
-
-    /// Write data that is in UTF-8 already if the file is a text for characters (see [`Self::is_utf8`]).
-    pub fn write_encoded(&self, d: &[u8]) -> bool {
-        // (an encoding calls Perl code, which can write to the same file)
-        if let Some(h) = self.handle() {
-            return h.write(d);
-        }
+        let d = data.output();
         match &mut *self.0.borrow_mut() {
             Inner::File { f, pos, crlf } => {
-                let d = if *crlf { with_crlf(d) } else { d.into() };
+                let d = if *crlf { with_crlf(&d) } else { d };
                 *pos += d.len() as i64;
                 f.write(&d).is_ok()
             }
             Inner::Mem(v) => {
-                v.extend_from_slice(d);
+                v.extend_from_slice(&d);
                 true
             }
-            Inner::Scalar(r) => {
-                let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
-                v.extend_from_slice(d);
-                *r.borrow_mut() = v.into();
-                true
-            }
-            Inner::Handle(_) => false,
+            Inner::Stdout => with_stdout(|out| out.write(&d)),
+            Inner::Stderr => with_stderr(|out| out.write(&d)),
             Inner::Null => true,
         }
     }
 
-    /// Is this a file handle of Perl code whose text consists of characters (with a layer like `:utf8`)?
-    pub fn is_utf8(&self) -> bool {
-        self.handle().is_some_and(|h| h.is_text_output())
-    }
-
-    /// Current position (`Tell($outfile)`): the length of data in memory.
+    /// Current position: the length of data in memory.
     pub fn tell(&self) -> i64 {
-        if let Some(h) = self.handle() {
-            return h.tell();
-        }
         match &*self.0.borrow() {
             Inner::File { pos, .. } => *pos,
             Inner::Mem(v) => v.len() as i64,
-            Inner::Scalar(r) => r.borrow().to_pstr().len() as i64,
-            Inner::Handle(_) => -1,
+            Inner::Stdout => with_stdout(stdio::Standard::tell),
+            Inner::Stderr => with_stderr(stdio::Standard::tell),
             Inner::Null => 0,
         }
     }
 
     /// Set the position in a file, to write over existing data.
     pub fn seek(&self, to: i64, whence: i32) -> bool {
-        if let Some(h) = self.handle() {
-            return h.seek(to, whence.into());
-        }
+        let to = match whence {
+            0 => SeekFrom::Start(to.max(0) as u64),
+            1 => SeekFrom::Current(to),
+            _ => SeekFrom::End(to),
+        };
         match &mut *self.0.borrow_mut() {
             Inner::File { f, pos, .. } => {
-                let to = match whence {
-                    0 => SeekFrom::Start(to.max(0) as u64),
-                    1 => SeekFrom::Current(to),
-                    _ => SeekFrom::End(to),
-                };
                 f.flush().and_then(|()| f.out.seek(to)).map(|new| *pos = new as i64).is_ok()
             }
-            _ => false,
+            Inner::Stdout => with_stdout(|out| out.seek(to)),
+            Inner::Stderr => with_stderr(|out| out.seek(to)),
+            Inner::Mem(_) | Inner::Null => false,
         }
     }
 
-    /// `binmode($file)`: write bytes as they are, without any layer. This also writes the buffer.
+    /// `binmode($file)`: write bytes as they are. This also writes the buffer.
     pub fn set_binary(&self) {
         self.set_crlf(false);
     }
 
-    /// The same, or `binmode($file, ':crlf')` to write "\r\n" at the end of lines again.
+    /// The same, or write "\r\n" at the end of lines again.
     pub fn set_crlf(&self, crlf: bool) {
-        if let Some(h) = self.handle() {
-            h.set_crlf(crlf);
-        } else if let Inner::File { crlf: file, .. } = &mut *self.0.borrow_mut() {
-            *file = crlf;
+        match &mut *self.0.borrow_mut() {
+            Inner::File { crlf: file, .. } => *file = crlf,
+            Inner::Stdout => with_stdout(|out| out.set_crlf(crlf)),
+            Inner::Stderr => with_stderr(|out| out.set_crlf(crlf)),
+            Inner::Mem(_) | Inner::Null => {}
         }
     }
 
-    /// Write everything to a file handle immediately (`STDOUT->autoflush(1)`).
+    /// Write everything to the standard output immediately.
     pub fn set_autoflush(&self) {
-        if let Some(h) = self.handle() {
-            h.set_autoflush(true);
-        }
-    }
-
-    /// The file handle that is behind this.
-    fn handle(&self) -> Option<Rc<FileHandle>> {
-        match &*self.0.borrow() {
-            Inner::Handle(g) => g.io(),
-            _ => None,
+        if matches!(&*self.0.borrow(), Inner::Stdout) {
+            with_stdout(stdio::Standard::set_unbuffered);
         }
     }
 
     /// Is this the standard error?
     pub fn is_stderr(&self) -> bool {
-        self.same(&OutFile::stderr())
+        matches!(&*self.0.borrow(), Inner::Stderr)
     }
 
     /// Is this a buffer in memory, whose data can be changed?
     pub fn is_mem(&self) -> bool {
-        matches!(&*self.0.borrow(), Inner::Mem(_) | Inner::Scalar(_))
+        matches!(&*self.0.borrow(), Inner::Mem(_))
     }
 
     /// Copy of the data written to memory.
-    pub fn data(&self) -> PStr {
+    pub fn data(&self) -> Str {
         match &*self.0.borrow() {
-            Inner::Mem(v) => PStr::from(v),
-            Inner::Scalar(r) => r.borrow().to_pstr(),
-            _ => PStr::EMPTY,
+            Inner::Mem(v) => Str::from(v),
+            _ => Str::EMPTY,
         }
     }
 
     /// Take the data written to memory, leaving it empty.
-    pub fn take(&self) -> PStr {
+    pub fn take(&self) -> Str {
         match &mut *self.0.borrow_mut() {
-            Inner::Mem(v) => PStr::from(std::mem::take(v)),
-            Inner::Scalar(r) => r.replace(Sv::str("")).to_pstr(),
-            _ => PStr::EMPTY,
+            Inner::Mem(v) => Str::from(std::mem::take(v)),
+            _ => Str::EMPTY,
         }
     }
 
@@ -375,25 +301,17 @@ impl OutFile {
     pub fn with_mem<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> Option<R> {
         match &mut *self.0.borrow_mut() {
             Inner::Mem(v) => Some(f(v)),
-            Inner::Scalar(r) => {
-                let mut v = std::mem::take(&mut *r.borrow_mut()).to_pstr().into_vec();
-                let result = f(&mut v);
-                *r.borrow_mut() = v.into();
-                Some(result)
-            }
             _ => None,
         }
     }
 
     /// Write everything that is buffered. Returns false if there was an error.
     pub fn flush(&self) -> bool {
-        if let Some(h) = self.handle() {
-            return h.flush();
-        }
         match &mut *self.0.borrow_mut() {
             Inner::File { f, .. } => f.flush().is_ok(),
-            Inner::Handle(_) => false,
-            _ => true,
+            Inner::Stdout => with_stdout(stdio::Standard::flush),
+            Inner::Stderr => with_stderr(stdio::Standard::flush),
+            Inner::Mem(_) | Inner::Null => true,
         }
     }
 
@@ -419,34 +337,40 @@ impl OutFile {
     /// Is this the same destination?
     pub fn same(&self, other: &OutFile) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
-            || matches!((&*self.0.borrow(), &*other.0.borrow()), (Inner::Handle(a), Inner::Handle(b)) if Rc::ptr_eq(a, b))
+            || matches!(
+                (&*self.0.borrow(), &*other.0.borrow()),
+                (Inner::Stdout, Inner::Stdout) | (Inner::Stderr, Inner::Stderr)
+            )
     }
 }
 
-/// Write the rest of the standard output and of all other files at the end of the program. It isn't successful if anything
-/// couldn't be written to the standard output, for example because the disk is full. Returns the new exit status.
+/// Write the buffers of the standard outputs, so that a program that is started can add something.
+pub fn flush_all() {
+    with_stdout(stdio::Standard::flush);
+}
+
+/// Show all lines that aren't complete yet on the terminal.
+pub(super) fn flush_lines() {
+    if std::io::IsTerminal::is_terminal(&io::stdout()) {
+        flush_all();
+    }
+}
+
+/// Write the rest of the standard output at the end of the program. It isn't successful if anything couldn't be
+/// written, for example because the disk is full. Returns the new exit status.
 pub fn end_of_stdout(status: i32) -> i32 {
-    let error = stream::finish();
+    let error = with_stdout(stdio::Standard::finish);
     if error == 0 {
         return status;
     }
-    // (If nobody reads the output any more, a signal ends the program. On macOS it may arrive later than the error,
-    // because there is more than one thread.)
-    #[cfg(unix)]
-    if error == super::files::EPIPE {
-        // SAFETY: this ends the program, or does nothing if the signal is ignored
-        unsafe { libc::raise(libc::SIGPIPE) };
-    }
+    stdio::end_after_broken_pipe(error);
     write_stderr(format!("Unable to flush stdout: {}\n", strerror(error)).as_bytes());
     if status == 0 { 1 } else { status }
 }
 
-/// Write text to the standard error, or to the file that Perl code has opened in its place. Returns false if this failed.
+/// Write text to the standard error. Returns false if this failed.
 pub fn write_stderr(text: impl Output) -> bool {
-    let own = STDERR.try_with(OutFile::handle).ok().flatten().and_then(|h| h.output());
-    let out = own.unwrap_or_else(|| stream::standard(2));
-    let is_written = out.write(&if out.is_text() { text.output_utf8() } else { text.output() });
-    out.flush() && is_written
+    with_stderr(|out| out.write(&text.output()))
 }
 
 /// Write text to an [`OutFile`]: `outf!(out, "{}: {}\n", a, b)`. Returns false if
@@ -467,14 +391,5 @@ mod tests {
             assert_eq!(without_crlf(dos.into()), text.as_bytes(), "{dos:?}");
         }
         assert_eq!(without_crlf(b"\ra\rb\r".to_vec()), b"\ra\rb\r");
-    }
-
-    #[test]
-    fn text_depends_on_the_system() {
-        for (system, text) in [("darwin", "a\nb"), ("linux", "a\nb"), ("MSWin32", "a\r\nb")] {
-            crate::perl::symtab::glob(b"main::^O").set(system);
-            assert_eq!(&*to_text(b"a\nb"), text.as_bytes(), "{system}");
-            assert_eq!(from_text(text.into()), b"a\nb", "{system}");
-        }
     }
 }

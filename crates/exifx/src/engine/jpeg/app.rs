@@ -4,15 +4,16 @@
 use super::*;
 use crate::engine::binary::{get32u, get64u, put32, put_bytes, set_order};
 use crate::engine::convert::is_int;
-use crate::engine::table::require;
+use crate::engine::modules::require;
 use crate::formats::canon_raw::process_crw;
-use crate::perl::pstr::index;
+use crate::formats::xmp::process_xmp;
+use crate::value::string::index;
 
 /// The segment being processed.
 struct App {
     marker: u8,
-    name: PStr,
-    data: PStr,
+    name: Str,
+    data: Str,
     /// Position of the data in the file.
     pos: i64,
 }
@@ -28,7 +29,7 @@ impl App {
 
     /// Directory with some other data in this segment. The data starts at the position of
     /// the segment.
-    fn dir_of(&self, data: PStr) -> DirInfo {
+    fn dir_of(&self, data: Str) -> DirInfo {
         DirInfo { parent: Some(self.name.clone()), data_pos: Some(self.pos), base: Some(0), ..DirInfo::from_data(data) }
     }
 
@@ -50,7 +51,7 @@ impl App {
 #[derive(Default)]
 struct Report {
     /// What it contains (empty if it wasn't recognized).
-    kind: PStr,
+    kind: Str,
     desc: Option<String>,
     tip: Option<String>,
     /// Is there a definition for this segment in the JPEG table?
@@ -58,7 +59,7 @@ struct Report {
 }
 
 impl Report {
-    fn new(kind: impl Into<PStr>) -> Option<Report> {
+    fn new(kind: impl Into<Str>) -> Option<Report> {
         Some(Report { kind: kind.into(), ..Report::default() })
     }
 
@@ -73,7 +74,7 @@ type Outcome = Option<Report>;
 
 impl Chunks {
     /// Add a chunk. Returns all data after the last one.
-    fn add(&mut self, et: &mut ExifTool, name: &str, num: i64, total: i64, data: &[u8]) -> Option<PStr> {
+    fn add(&mut self, et: &mut ExifTool, name: &str, num: i64, total: i64, data: &[u8]) -> Option<Str> {
         match self.total {
             // abort parsing if the total chunk count is inconsistent
             Some(t) if t != total => self.count = None,
@@ -106,7 +107,7 @@ impl Chunks {
 
 impl Reader {
     /// Process a segment with data (all but SOF).
-    pub(super) fn segment(&mut self, et: &mut ExifTool, marker: u8, data: PStr, pos: i64) {
+    pub(super) fn segment(&mut self, et: &mut ExifTool, marker: u8, data: Str, pos: i64) {
         let is_app = marker & 0xf0 == 0xe0;
         // save the DQT data only if JPEGDigest has been requested
         // (Note: since we aren't checking the API RequestAll option here, the application
@@ -189,7 +190,7 @@ impl Reader {
     fn finish_preview(&mut self, et: &mut ExifTool, more: u8) {
         if self.next.as_ref().is_none_or(|s| s.marker != Some(more)) {
             if let Some(p) = self.preview.take() {
-                et.found_tag("PreviewImage", PStr::from(p));
+                et.found_tag("PreviewImage", Str::from(p));
             }
         }
     }
@@ -311,7 +312,7 @@ impl Reader {
         let mut data = app.data.clone();
         let mut pos = app.pos;
         if let Some(all) = &mut self.combined {
-            self.skip.push(Sv::list(vec![(pos - 4).into(), (pos + hdr_len).into()]));
+            self.skip.push(Value::list(vec![(pos - 4).into(), (pos + hdr_len).into()]));
             all.extend_from_slice(&data.slice(hdr_len as usize..));
             pos = self.first_pos;
         }
@@ -333,7 +334,7 @@ impl Reader {
         dir_start(&mut dir, hdr_len, Some(hdr_len));
         let skipping = !self.skip.is_empty();
         if skipping {
-            et.set("SkipData", Sv::list(std::mem::take(&mut self.skip)));
+            et.set("SkipData", Value::list(std::mem::take(&mut self.skip)));
         }
         // extract the EXIF information (it is in standard TIFF format)
         if et.process_tiff(&mut dir, Some(table("Exif::Main"))) == 0 {
@@ -341,7 +342,7 @@ impl Reader {
         }
         // scan for Vivo HiddenData if necessary
         // (stored as UserComment by some models)
-        if et.str("Make") == "vivo" && !et.raw_value("UserComment").to_pstr().starts_with(b"filter:") {
+        if et.str("Make") == "vivo" && !et.raw_value("UserComment").to_str().starts_with(b"filter:") {
             let start = index(&data, b"filter: ", 0);
             if let Some((a, b)) = start.and_then(|a| Some((a, index(&data, b"; \n\0", a + 8)? + 3))) {
                 et.hdump(pos + a as i64, (b + 1 - a) as i64, "[Vivo HiddenData]", None, 0x08, None);
@@ -365,7 +366,7 @@ impl Reader {
             start = et.get("PreviewImageStart");
             len = et.get("PreviewImageLength");
         }
-        let valid = |v: &Sv| v.truthy() && is_int(&v.to_pstr());
+        let valid = |v: &Value| v.truthy() && is_int(&v.to_str());
         let exif_end = et.exif_pos.unwrap_or(0) + et.exif_data.as_ref().map_or(0, |d| d.len() as i64);
         if valid(&start)
             && valid(&len)
@@ -480,7 +481,7 @@ impl Reader {
         }
         // set flag if this is the last FPXR segment
         let last = !self.next_is(app, |d| d.starts_with(b"FPXR\0"));
-        let mut dir = app.dir_at(0, None).with("LastFPXR", Sv::bool(last));
+        let mut dir = app.dir_at(0, None).with("LastFPXR", Value::bool(last));
         et.process_directory(&mut dir, table("FlashPix::Main"));
         Some(())
     }
@@ -506,7 +507,7 @@ impl Reader {
                 if data.len() as i64 != *size {
                     et.warn("Size error reding Xiaomi Preview");
                 } else {
-                    et.found_tag("PreviewImage", PStr::from(data));
+                    et.found_tag("PreviewImage", Str::from(data));
                 }
                 self.xmth = None;
             }
@@ -546,7 +547,7 @@ impl Reader {
                     self.combined.get_or_insert_with(|| app.data.to_vec());
                 } else {
                     // process InfiRay/DJI thermal data
-                    let data = self.combined.take().map_or_else(|| app.data.clone(), PStr::from);
+                    let data = self.combined.take().map_or_else(|| app.data.clone(), Str::from);
                     et.handle_tag(table("JPEG::Main"), "APP3", data);
                 }
                 Report::new(if infiray { "InfiRay ImagingData" } else { "DJI ThermalData" })
@@ -625,7 +626,7 @@ impl Reader {
 
     fn scalado_chunk(&mut self, et: &mut ExifTool, app: &App) {
         let v = unpack("x8n2N", &app.data);
-        let at = |i: usize| v.get(i).map_or(0, Sv::to_int);
+        let at = |i: usize| v.get(i).map_or(0, Value::to_int);
         // assume that the segments are in order and just concatinate them
         let all = self.scalado.get_or_insert_default();
         all.extend_from_slice(&app.data.slice(16..));
@@ -635,7 +636,7 @@ impl Reader {
             }
             let mut dir = DirInfo {
                 parent: Some(app.name.clone()),
-                data_pt: self.scalado.take().map(PStr::from),
+                data_pt: self.scalado.take().map(Str::from),
                 ..DirInfo::default()
             };
             et.process_directory(&mut dir, table("Scalado::Main"));
@@ -667,7 +668,7 @@ impl Reader {
             _ => match self.preview.take() {
                 Some(mut p) => {
                     p.extend_from_slice(&app.data);
-                    et.found_tag("PreviewImage", PStr::from(p));
+                    et.found_tag("PreviewImage", Str::from(p));
                     Report::new("PreviewImage")
                 }
                 None => Report::unknown(),
@@ -769,9 +770,8 @@ impl Reader {
                 // (start parsing after the "<MJMD>")
                 let mut dir = app.dir_at(22, None);
                 dir.dir_name = Some("MediaJukebox".into());
-                require("Image::ExifTool::XMP");
-                let proc = find_code("Image::ExifTool::XMP::ProcessXMP");
-                et.process_directory_with(&mut dir, table("JPEG::MediaJukebox"), Some(&proc));
+                require("XMP");
+                et.process_directory_with(&mut dir, table("JPEG::MediaJukebox"), Some(process_xmp));
                 Report::new("MediaJukebox")
             }
             _ if infiray && app.marker == 0xe8 && app.len() >= 32 => {
@@ -821,7 +821,7 @@ impl Reader {
                 if self.next_is(app, |d| d.starts_with(b"HDR_RI ")) {
                     self.combined.get_or_insert_with(|| app.data.to_vec());
                 } else {
-                    let data = self.combined.take().map_or_else(|| app.data.clone(), PStr::from);
+                    let data = self.combined.take().map_or_else(|| app.data.clone(), Str::from);
                     let mut dir = DirInfo { data_pt: Some(data), ..DirInfo::default() };
                     et.process_directory(&mut dir, table("JPEG::HDR"));
                 }
@@ -861,7 +861,7 @@ impl Reader {
             len = get64u(&data, 16);
             hdr_len = 16;
         }
-        let list = self.jumbf.entry(kind.clone()).or_insert_with(|| vec![Some(PStr::EMPTY)]);
+        let list = self.jumbf.entry(kind.clone()).or_insert_with(|| vec![Some(Str::EMPTY)]);
         let index = seq as usize;
         if len < hdr_len as i64 {
             et.warn("Invalid JUMBF segment");
@@ -950,7 +950,7 @@ impl Reader {
             return; // (will handle the Photoshop data the next time around)
         }
         // process APP13 Photoshop record
-        let data = self.combined.take().map_or_else(|| app.data.clone(), PStr::from);
+        let data = self.combined.take().map_or_else(|| app.data.clone(), Str::from);
         let mut dir = DirInfo { base: None, ..app.dir_of(data) };
         dir_start(&mut dir, if is_old { 27 } else { 14 }, None); // directory starts after identifier
         et.process_directory(&mut dir, table("Photoshop::Main"));
@@ -970,10 +970,10 @@ impl Reader {
                     let reg = i64::from(u16::from_be_bytes([app.data[0], app.data[1]])); // get registration value
                     let val = app.data.slice(2..);
                     let val = match reg {
-                        1 => Sv::Str(et.decode(&val, "Latin")),
+                        1 => Value::Str(et.decode(&val, "Latin")),
                         // (actually an extension for 65535, but store as binary comment)
-                        0 | 65535 => Sv::bin(val),
-                        _ => Sv::Str(val),
+                        0 | 65535 => Value::bin(val),
+                        _ => Value::Str(val),
                     };
                     et.found_tag("Comment", val);
                 }

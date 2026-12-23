@@ -1,36 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Trailers: information added after the end of a file.
 
+use super::ExifTool;
 use super::binary::{byte_order, set_order};
 use super::dirinfo::DirInfo;
+use super::modules::require;
 use super::out::OutFile;
 use super::raf::Raf;
+use super::table::Table;
 use super::verbose::{hex_dump, DumpOpts};
-use super::ExifTool;
-use crate::perl::{PStr, Sv};
 use crate::rx;
+use crate::formats::{afcp, canon_vrd, foto_station, mie, nikon, photo_mechanic, quicktime_stream, samsung, trailer};
+use crate::tables::def::ProcessFn;
+use crate::value::{Str, Value};
 use std::collections::BTreeMap;
 
-/// Subroutine that processes a type of trailer. Some are in a module with another name.
-fn trailer_proc(name: &str) -> String {
-    let module = match name {
-        "Insta360" => "QuickTime",
-        "NikonApp" => "Nikon",
-        "Vivo" | "OnePlus" | "Google" => "Trailer",
-        _ => name,
+/// The function that processes a type of trailer, after loading its module.
+fn trailer_function(name: &str) -> Option<ProcessFn> {
+    let (module, run): (_, ProcessFn) = match name {
+        "AFCP" => ("AFCP", afcp::process_afcp),
+        "CanonVRD" => ("CanonVRD", canon_vrd::process_canon_vrd),
+        "FotoStation" => ("FotoStation", foto_station::process_foto_station),
+        "Google" => ("Trailer", |et, dir, _| trailer::process_google(et, dir)),
+        "Insta360" => ("QuickTimeStream", quicktime_stream::trailers::process_insta360_dir),
+        "MIE" => ("MIE", mie::process_mie),
+        "NikonApp" => ("Nikon", nikon::process_nikon_app),
+        "OnePlus" => ("Trailer", |et, dir, _| trailer::process_one_plus(et, dir)),
+        "PhotoMechanic" => ("PhotoMechanic", |et, dir, _| photo_mechanic::process_photo_mechanic(et, dir)),
+        "Samsung" => ("Samsung", samsung::process_samsung_dir),
+        "Vivo" => ("Trailer", |et, dir, _| trailer::process_vivo(et, dir)),
+        _ => return None,
     };
-    super::table::require(match name {
-        "Insta360" => "Image/ExifTool/QuickTimeStream.pl",
-        _ => module,
-    });
-    format!("Image::ExifTool::{module}::Process{name}")
+    require(module);
+    Some(run)
 }
 
 impl ExifTool {
-    /// `$self->IdentifyTrailer($raf, $offset)`: identify the trailer that ends at a
-    /// distance from the end of the file. The file position doesn't change.
-    ///
-    /// @perl Image::ExifTool::IdentifyTrailer
+    /// Identify the trailer that ends at a distance from the end of the file. The file position doesn't change.
     pub fn identify_trailer(&mut self, raf: &Raf, offset: i64) -> Option<DirInfo> {
         let pos = raf.tell();
         let name = self.trailer_name(raf, offset);
@@ -48,7 +54,7 @@ impl ExifTool {
         let len = raf.tell().min(64);
         raf.seek(-len, 1);
         let buff = raf.read_exact(len)?;
-        let found = |re: &crate::perl::Regex| re.is_match(&buff);
+        let found = |re: &crate::regex::Regex| re.is_match(&buff);
         Some(if found(rx!(r"AXS(!|\*).{8}$"; "s")) {
             "AFCP"
         } else if found(rx!(r"\xa1\xb2\xc3\xd4$")) {
@@ -79,8 +85,7 @@ impl ExifTool {
         })
     }
 
-    /// `$self->ProcessTrailers($dirInfo)`: read or rewrite trailer information (including
-    /// multiple trailers). `dir` has `raf`, `dir_name`, and `out_file` (in memory) for
+    /// Read or rewrite trailer information (including multiple trailers). `dir` has `raf`, `dir_name`, and `out_file` (in memory) for
     /// writing. Trailers are searched from the current position in the file if the
     /// "ScanForTrailer" entry is set (it is just after the EOI marker of a JPEG image).
     ///
@@ -105,8 +110,6 @@ impl ExifTool {
     /// when it is known), or when writing if the trailer is to be copied or deleted as it
     /// is. They set `data_pos` (start of the trailer), `dir_len` (its length: more trailers
     /// are only processed if this is set) and `fixup` (for pointers that need adjusting).
-    ///
-    /// @perl Image::ExifTool::ProcessTrailers
     pub fn process_trailers(&mut self, dir: &mut DirInfo) -> i64 {
         let Some(raf) = dir.raf.clone() else { return 0 };
         let outfile = dir.out_file.clone();
@@ -124,7 +127,7 @@ impl ExifTool {
         loop {
             raf.seek(pos, 0);
             let name = dir.name();
-            let proc = trailer_proc(&name.to_text());
+            let Some(process) = trailer_function(&name.to_text()) else { break };
             let mut buffer = None;
             if let Some(out) = &outfile {
                 // write to local buffer so we can add trailer in proper order later
@@ -143,7 +146,7 @@ impl ExifTool {
             // add trailer and DirName to SubDirectory PATH
             self.path.extend(["Trailer".into(), name.clone()]);
             // read or write this trailer
-            let mut result = self.call_process_sub(&proc, dir);
+            let mut result = process(self, dir, Table::none());
             // restore PATH (pop last 2 items)
             self.path.truncate(self.path.len().saturating_sub(2));
 
@@ -207,8 +210,7 @@ impl ExifTool {
         success
     }
 
-    /// The part of `ProcessTrailers` that copies or deletes a trailer as it is. Returns 0 if
-    /// that isn't possible.
+    /// Copy or delete a trailer as it is. Returns 0 if that isn't possible.
     fn copy_trailer(&mut self, raf: &Raf, dir: &DirInfo, offset: i64) -> i64 {
         let name = dir.name();
         let mut data_pos = dir.data_pos.unwrap_or(0);
@@ -240,11 +242,9 @@ impl ExifTool {
         i64::from(data.len() as i64 == dir_len)
     }
 
-    /// `$self->DumpTrailer($dirInfo)`: show a trailer in verbose output or in the HTML
+    /// `DumpTrailer`: show a trailer in verbose output or in the HTML
     /// dump. `dir` has `raf`, `dir_name`, `data_pos` (the current position by default) and
     /// `dir_len` (up to the end of the file by default). The file position doesn't change.
-    ///
-    /// @perl Image::ExifTool::DumpTrailer
     pub fn dump_trailer(&mut self, dir: &DirInfo) {
         let Some(raf) = &dir.raf else { return };
         let current = raf.tell();
@@ -300,7 +300,7 @@ impl ExifTool {
             raf.seek(pos + num, 0);
             buff = [&buff[..], &raf.read(size - num)].concat().into();
         }
-        let dump = |data: &PStr, addr: i64| {
+        let dump = |data: &Str, addr: i64| {
             hex_dump(data, &DumpOpts { addr: Some(addr), prefix: indent.clone(), ..DumpOpts::default() }, &out);
         };
         dump(&buff, pos);
@@ -311,10 +311,8 @@ impl ExifTool {
         Some(())
     }
 
-    /// `$self->DumpUnknownTrailer($dirInfo)`: dump the data after the image, which may have
+    /// `DumpUnknownTrailer`: dump the data after the image, which may have
     /// previews and MPF images. `dir` has `raf`, `data_pos` and `dir_len`.
-    ///
-    /// @perl Image::ExifTool::DumpUnknownTrailer
     pub fn dump_unknown_trailer(&mut self, mut dir: DirInfo) {
         let mut pos = dir.pos();
         let end = pos + dir.dir_len.unwrap_or(0);
@@ -335,7 +333,7 @@ impl ExifTool {
         };
         // account for preview/MPF image trailer
         let member = |et: &ExifTool, tag: &str| {
-            Some(et.raw_value(tag)).filter(Sv::truthy).unwrap_or_else(|| et.get(tag)).to_int()
+            Some(et.raw_value(tag)).filter(Value::truthy).unwrap_or_else(|| et.get(tag)).to_int()
         };
         add("PreviewImage".into(), member(self, "PreviewImageStart"), member(self, "PreviewImageLength"));
         // look for MPF images (in the proper order)

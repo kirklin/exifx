@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Verbose output, hex dumps, and the calls that build the HTML dump.
 
+use super::ExifTool;
 use super::binary::{byte_order, init_order, Order};
 use super::dirinfo::{DirInfo, Parms};
 use super::out::OutFile;
 use super::tag::{TagId, TagRef};
-use super::ExifTool;
-use crate::perl::pstr::clip;
-use crate::perl::symtab::warnings_enabled;
-use crate::perl::{self, num, PStr, Sv};
+use crate::value::{num, Str, Value};
+use crate::value::string::clip;
 
 /// Options of [`hex_dump`].
 #[derive(Clone, Default)]
@@ -30,9 +29,7 @@ pub struct DumpOpts {
     pub max_len: i64,
 }
 
-/// `HexDump($dataPt, $len, %opts)`
-///
-/// @perl Image::ExifTool::HexDump
+/// `HexDump`
 pub fn hex_dump(data: &[u8], opts: &DumpOpts, out: &OutFile) {
     let start = opts.start;
     let width = if opts.width == 0 { 16 } else { opts.width };
@@ -79,20 +76,16 @@ fn data_line(data: &[u8], start: i64, len: i64) -> &[u8] {
     if let Some((start, end)) = clip(data.len(), start, Some(len)) {
         return &data[start..end];
     }
-    if warnings_enabled() {
-        perl::warn("substr outside of string\n");
-        for op in ["unpack", "transliteration (tr///)", "concatenation (.) or string"] {
-            num::warn_undef_var("$dat", op);
-        }
+    crate::warnings::warn("substr outside of string\n");
+    for op in ["unpack", "transliteration (tr///)", "concatenation (.) or string"] {
+        num::warn_undef_var("$dat", op);
     }
     &[]
 }
 
 impl ExifTool {
-    /// `$self->VPrint($level, $text)`: print a message if the verbose level is higher
+    /// `VPrint`: print a message if the verbose level is higher
     /// than `level`. A newline is added if it doesn't end with one.
-    ///
-    /// @perl Image::ExifTool::VPrint
     pub fn vprint(&self, level: i64, text: impl AsRef<[u8]>) {
         if self.verbose() > level {
             let t = text.as_ref();
@@ -103,31 +96,30 @@ impl ExifTool {
         }
     }
 
-    /// `$self->VerboseDir($name, $entries, $size)`: announce a directory.
+    /// `VerboseDir`: announce a directory.
     pub fn verbose_dir(&self, name: impl AsRef<[u8]>, entries: Option<i64>, size: Option<i64>) {
         self.print_dir(name.as_ref(), &entries.into(), &size.into(), false);
     }
 
     /// Same as [`ExifTool::verbose_dir`] for numbers that may be fractional or too large for
     /// an integer.
-    pub fn verbose_dir_num(&self, name: impl AsRef<[u8]>, entries: impl Into<Sv>, size: &Sv) {
+    pub fn verbose_dir_num(&self, name: impl AsRef<[u8]>, entries: impl Into<Value>, size: &Value) {
         self.print_dir(name.as_ref(), &entries.into(), size, false);
     }
 
-    /// `$self->VerboseDir($name, $entries, $size, GetByteOrder())`: also shows the byte
+    /// `VerboseDir`: also shows the byte
     /// order.
     pub fn verbose_dir_order(&self, name: impl AsRef<[u8]>, entries: Option<i64>, size: Option<i64>) {
         self.print_dir(name.as_ref(), &entries.into(), &size.into(), true);
     }
 
-    /// `$self->VerboseDir($dirInfo, $entries)`
+    /// `VerboseDir`
     pub fn verbose_dir_info(&self, dir: &DirInfo, entries: Option<i64>, size: Option<i64>) {
-        let name = dir.get("Name").defined().filter(Sv::truthy).map_or_else(|| dir.name(), |n| n.to_pstr());
+        let name = dir.get("Name").defined().filter(Value::truthy).map_or_else(|| dir.name(), |n| n.to_str());
         self.print_dir(&name, &entries.into(), &size.filter(|s| *s != 0).or(dir.dir_len).into(), false);
     }
 
-    /// @perl Image::ExifTool::VerboseDir
-    fn print_dir(&self, name: &[u8], entries: &Sv, size: &Sv, order: bool) {
+    fn print_dir(&self, name: &[u8], entries: &Value, size: &Value, order: bool) {
         if !self.options.verbose.truthy() {
             return;
         }
@@ -146,9 +138,7 @@ impl ExifTool {
         out.write([indent.as_bytes(), b"+ [", name, b" directory", s.as_bytes(), b"]\n"].concat());
     }
 
-    /// `$self->VerboseDump($dataPt, %opts)`: hex dump if the verbose level is 3 or more.
-    ///
-    /// @perl Image::ExifTool::VerboseDump
+    /// `VerboseDump`: hex dump if the verbose level is 3 or more.
     pub fn verbose_dump(&self, data: &[u8], opts: DumpOpts) {
         let v = self.verbose();
         if v > 2 {
@@ -167,9 +157,7 @@ impl ExifTool {
         }
     }
 
-    /// `$self->VerboseInfo($tagID, $tagInfo, %parms)`: print information about a tag.
-    ///
-    /// @perl Image::ExifTool::VerboseInfo
+    /// `VerboseInfo`: print information about a tag.
     pub fn verbose_info(&mut self, id: Option<&TagId>, info: Option<&TagRef>, parms: &Parms) {
         init_order();
         let verbose = self.verbose();
@@ -177,19 +165,19 @@ impl ExifTool {
         // generate hex number if tagID is numerical
         // (Note: ExifTool looks for ID_FMT in the wrong place, so it is always hex)
         let mut hex = id.filter(|i| i.is_digits()).map(TagId::to_hex);
-        let id = id.map_or_else(|| PStr::from("Unknown"), TagId::to_pstr);
+        let id = id.map_or_else(|| Str::from("Unknown"), TagId::to_str);
         // get tag name
-        let tag: PStr = if let Some(n) = info.map(|t| t.name()).filter(PStr::truthy) {
+        let tag: Str = if let Some(n) = info.map(|t| t.name()).filter(Str::truthy) {
             n
-        } else if let Some(n) = parms.name.clone().filter(PStr::truthy) {
+        } else if let Some(n) = parms.name.clone().filter(Str::truthy) {
             // (used for PNG Plus FPX tags)
             hex = None;
             n
         } else {
-            let prefix = parms.table.map(|t| t.tag_prefix()).filter(PStr::truthy);
+            let prefix = parms.table.map(|t| t.tag_prefix()).filter(Str::truthy);
             if prefix.is_some() || hex.is_some() {
                 let p = prefix.unwrap_or_else(|| "Unknown".into());
-                let n = hex.as_ref().map_or_else(|| id.clone(), PStr::from);
+                let n = hex.as_ref().map_or_else(|| id.clone(), Str::from);
                 [&p[..], b"_", &n].concat().into()
             } else {
                 id.clone()
@@ -216,13 +204,13 @@ impl ExifTool {
             let max = 90 - line.len() as i64;
             let val = match &parms.value {
                 Some(v) if v.is_defined() => Some(match v {
-                    Sv::Array(a) => {
-                        let items: Vec<PStr> = a.borrow().iter().map(Sv::to_pstr).collect();
-                        Sv::from([b"[", &items.join(&b","[..])[..], b"]"].concat())
+                    Value::Array(a) => {
+                        let items: Vec<Str> = a.borrow().iter().map(Value::to_str).collect();
+                        Value::from([b"[", &items.join(&b","[..])[..], b"]"].concat())
                     }
                     other => other.clone(),
                 }),
-                _ => data.map(|d| Sv::Str(d.substr(parms.start.unwrap_or(0), size.unwrap_or(0)))),
+                _ => data.map(|d| Value::Str(d.substr(parms.start.unwrap_or(0), size.unwrap_or(0)))),
             };
             if let Some(v) = val {
                 line.extend_from_slice(b" = ");
@@ -297,10 +285,8 @@ impl ExifTool {
         }
     }
 
-    /// `$self->VerboseValue($str, $value, $extra)`: print a value being written.
-    ///
-    /// @perl Image::ExifTool::VerboseValue
-    pub fn verbose_value(&mut self, label: impl AsRef<[u8]>, val: &Sv, extra: &str) {
+    /// `VerboseValue`: print a value being written.
+    pub fn verbose_value(&mut self, label: impl AsRef<[u8]>, val: &Value, extra: &str) {
         let label = label.as_ref();
         if self.verbose() <= 1 {
             return; // only if the verbose level is 2 or more
@@ -316,10 +302,8 @@ impl ExifTool {
         self.html_dump.is_some()
     }
 
-    /// `$self->HDump($pos, $len, $comment, $tip, $flags, $ifd)`: save information for
+    /// `HDump`: save information for
     /// the HTML dump.
-    ///
-    /// @perl Image::ExifTool::HDump
     pub fn hdump(&mut self, pos: i64, len: i64, comment: &str, tip: Option<&str>, flags: i64, ifd: Option<&str>) {
         self.hdump_bytes(pos, len, comment.as_bytes(), tip.map(str::as_bytes), flags, ifd);
     }

@@ -5,18 +5,18 @@
 //! this option they are passed to the system as they are, except on Windows, where they
 //! are UTF-8.
 
+use super::ExifTool;
 use super::binary::Order;
 use super::charset::TextOrder;
 use super::raf::Raf;
-use super::ExifTool;
-use crate::perl::stat::Stat;
-use crate::perl::programs::shell_command;
-use crate::perl::{file_names, stream, symtab, warn, PStr};
-use crate::pcat;
+use crate::strcat;
+use crate::sys::stat::Stat;
+use crate::sys::system::is_windows;
+use crate::value::Str;
+use crate::warnings::warn;
+use std::io;
 use std::fs::File;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How a file is opened.
@@ -30,10 +30,8 @@ pub enum Mode {
 }
 
 /// `IsPC()`: is this a system where a path may start with a drive or a network name?
-///
-/// @perl Image::ExifTool::IsPC
 pub fn is_pc() -> bool {
-    ["MSWin32", "os2", "dos", "NetWare", "symbian", "cygwin"].iter().any(|name| symtab::os_name() == *name)
+    is_windows()
 }
 
 /// Path for a file name, which can have any encoding. (On Windows, it is UTF-8 or the character set of the system.) A
@@ -51,10 +49,6 @@ pub fn path(name: &[u8]) -> PathBuf {
             Ok(name) => PathBuf::from(name),
             Err(_) => PathBuf::from(system_text(name)),
         }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        PathBuf::from(String::from_utf8_lossy(name).into_owned())
     }
 }
 
@@ -140,16 +134,16 @@ pub fn check_name(name: &[u8], op: &str) {
 /// The warning about a file name with a NUL character, which ends the name for the system. `op` is the
 /// name of the test in Perl: "ftis" for `-e`, "ftfile" for `-f`, "ftdir" for `-d`, "ftlink" for `-l`.
 /// (There is no warning if it is the last character.)
-pub fn nul_warning(name: &[u8], op: &str) -> Option<PStr> {
+pub fn nul_warning(name: &[u8], op: &str) -> Option<Str> {
     let i = name.iter().position(|b| *b == 0).filter(|i| i + 1 < name.len())?;
     let end = name[i + 1..].split(|b| *b == 0).next().unwrap_or_default();
-    Some(pcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end])
+    Some(strcat!["Invalid \\0 character in pathname for ", op, ": ", &name[..i], "\\0", end])
 }
 
 /// The warning about a file that doesn't exist if its name ends with a line break. (Perl assumes that somebody
 /// has forgotten to remove it from a line of text.) `call` is the function of the system: "stat" or "open".
-pub fn line_break_warning(name: &[u8], call: &str) -> Option<PStr> {
-    (name.last() == Some(&b'\n')).then(|| pcat!["Unsuccessful ", call, " on filename containing newline"])
+pub fn line_break_warning(name: &[u8], call: &str) -> Option<Str> {
+    (name.last() == Some(&b'\n')).then(|| strcat!["Unsuccessful ", call, " on filename containing newline"])
 }
 
 /// Name of a temporary directory for a test. The parts are separated by "/" on Windows, too, as in all names
@@ -162,22 +156,22 @@ pub fn temporary(name: &str) -> String {
 }
 
 /// Name of a path as a byte string.
-pub fn path_bytes(p: &Path) -> PStr {
+pub fn path_bytes(p: &Path) -> Str {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        PStr::from(p.as_os_str().as_bytes())
+        Str::from(p.as_os_str().as_bytes())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        PStr::from(p.to_string_lossy())
+        Str::from(p.to_string_lossy())
     }
 }
 
 /// `Cwd::abs_path($file)`: absolute path of a file without symbolic links. The file itself
 /// doesn't have to exist, unless there is a slash after its name.
 #[cfg(unix)]
-pub fn real_path(file: &[u8]) -> Option<PStr> {
+pub fn real_path(file: &[u8]) -> Option<Str> {
     let mut full = match file.first() {
         Some(b'/') => Vec::new(),
         _ => path_bytes(&std::env::current_dir().ok()?).into_vec(),
@@ -229,41 +223,48 @@ pub fn real_path(file: &[u8]) -> Option<PStr> {
     Some(full.into())
 }
 
-/// `Cwd::abs_path($file)`: absolute path of a file with forward slashes. (Links aren't followed on
+/// `Cwd::abs_path($file)`: absolute path of a file with forward slashes. It must exist. (Links aren't followed on
 /// Windows.)
-#[cfg(not(unix))]
-pub fn real_path(file: &[u8]) -> Option<PStr> {
-    let file = if file.is_empty() { ".".into() } else { path(file) };
-    let full = std::path::absolute(file).ok()?;
-    Some(forward_slashes(&path_bytes(&full)))
+#[cfg(windows)]
+pub fn real_path(file: &[u8]) -> Option<Str> {
+    let file = if file.is_empty() { b"." } else { file };
+    if path(file).exists() { full_path(file) } else { None }
+}
+
+/// Absolute path of a file with forward slashes, even if it doesn't exist.
+#[cfg(windows)]
+fn full_path(file: &[u8]) -> Option<Str> {
+    std::path::absolute(path(file)).ok().map(|full| forward_slashes(&path_bytes(&full)))
 }
 
 /// Replace all backslashes in a path.
-pub fn forward_slashes(name: &[u8]) -> PStr {
+pub fn forward_slashes(name: &[u8]) -> Str {
     swap_slashes(name, b'\\', b'/')
 }
 
-fn swap_slashes(name: &[u8], from: u8, to: u8) -> PStr {
+fn swap_slashes(name: &[u8], from: u8, to: u8) -> Str {
     name.iter().map(|&b| if b == from { to } else { b }).collect::<Vec<u8>>().into()
 }
 
-/// `$self->WindowsLongPath($path)`: absolute path with backslashes. It starts with "\\?\" if it is
+/// `WindowsLongPath`: absolute path with backslashes. It starts with "\\?\" if it is
 /// too long for the usual functions of Windows. (All functions used here accept long paths in any
 /// case, so this is only needed for what is printed.)
-///
-/// @perl Image::ExifTool::WindowsLongPath
-pub fn windows_long_path(name: &[u8]) -> PStr {
+pub fn windows_long_path(name: &[u8]) -> Str {
     let name = swap_slashes(name, b'/', b'\\');
     if name.starts_with(br"\\?\") {
         return name; // already a device path in the format we want
     }
     // (this follows links if it isn't really Windows)
     let local = if cfg!(windows) { name.clone() } else { forward_slashes(&name) };
-    long_path(real_path(&local).map_or(name, |full| swap_slashes(&full, b'/', b'\\')))
+    #[cfg(unix)]
+    let full = real_path(&local);
+    #[cfg(windows)]
+    let full = full_path(&local);
+    long_path(full.map_or(name, |full| swap_slashes(&full, b'/', b'\\')))
 }
 
 /// Add the prefix for long paths to an absolute path if it is necessary.
-fn long_path(full: PStr) -> PStr {
+fn long_path(full: Str) -> Str {
     match full.strip_prefix(b"\\") {
         _ if full.len() <= 247 => full,
         Some(network @ [b'\\', ..]) => [br"\\?\UNC", network].concat().into(),
@@ -317,12 +318,47 @@ fn errno_of_windows(error: i32) -> i32 {
         7..=9 | 1816 => 12,                                           // ENOMEM
         5 | 16 | 19..=36 | 65 | 82 | 83 | 108 | 132 | 158 | 167 => 13, // EACCES
         80 | 183 => 17,                                               // EEXIST
-        17 => 18,                                                     // EXDEV
-        4 => 24,                                                      // EMFILE
-        112 => 28,                                                    // ENOSPC
-        109 => 32,                                                    // EPIPE
-        145 => 41,                                                    // ENOTEMPTY
+        17 => 18,                                                 // EXDEV
+        4 => 24,                                                  // EMFILE
+        112 => 28,                                                // ENOSPC
+        109 => 32,                                                // EPIPE
+        145 => 41,                                                // ENOTEMPTY
         _ => 22,                                                      // EINVAL
+    }
+}
+
+/// The error of Windows for one of the C library. Most of these are about the network. There is nothing like the others,
+/// which get number 1 ("Incorrect function").
+fn windows_error(errno: i32) -> i32 {
+    match errno {
+        100 => 10048,                                             // EADDRINUSE
+        101 => 10049,                                             // EADDRNOTAVAIL
+        102 => 10047,                                             // EAFNOSUPPORT
+        103 => 10037,                                             // EALREADY
+        105 => 10103,                                             // ECANCELED
+        106 => 10053,                                             // ECONNABORTED
+        107 => 10061,                                             // ECONNREFUSED
+        108 => 10054,                                             // ECONNRESET
+        109 => 10039,                                             // EDESTADDRREQ
+        110 => 10065,                                             // EHOSTUNREACH
+        112 => 10036,                                             // EINPROGRESS
+        113 => 10056,                                             // EISCONN
+        114 => 10062,                                             // ELOOP
+        115 => 10040,                                             // EMSGSIZE
+        116 => 10050,                                             // ENETDOWN
+        117 => 10052,                                             // ENETRESET
+        118 => 10051,                                             // ENETUNREACH
+        119 => 10055,                                             // ENOBUFS
+        123 => 10042,                                             // ENOPROTOOPT
+        126 => 10057,                                             // ENOTCONN
+        128 => 10038,                                             // ENOTSOCK
+        130 => 10045,                                             // EOPNOTSUPP
+        135 => 10043,                                             // EPROTONOSUPPORT
+        136 => 10041,                                             // EPROTOTYPE
+        138 => 10060,                                             // ETIMEDOUT
+        140 => 10035,                                             // EWOULDBLOCK
+        104 | 111 | 120..=122 | 124 | 125 | 127 | 129 | 132..=134 | 137 | 139 => 1,
+        n => n,
     }
 }
 
@@ -334,24 +370,20 @@ pub fn strerror(number: i32) -> String {
     unsafe extern "C" {
         fn strerror(number: std::ffi::c_int) -> *const std::ffi::c_char;
     }
-    #[cfg(any(unix, windows))]
-    {
-        // (Perl takes higher numbers for errors of Windows)
-        if cfg!(windows) && number > 43 {
-            let text = io::Error::from_raw_os_error(number).to_string();
-            let text = text.strip_suffix(&format!(" (os error {number})")).unwrap_or(&text);
-            return if text.starts_with("OS Error") { "Unknown Error".into() } else { format!("{text}\r\n") };
-        }
-        // SAFETY: strerror returns a valid C string for any number
-        let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) }.to_string_lossy();
-        // (Perl gets no text for these from macOS, and shows the number)
-        if cfg!(target_os = "macos") && text.starts_with("Unknown error") {
-            return number.to_string();
-        }
-        text.into_owned()
+    // (the C library of Perl has no texts for higher numbers, so Perl takes those of Windows)
+    if cfg!(windows) && number > 43 {
+        let number = windows_error(number);
+        let text = io::Error::from_raw_os_error(number).to_string();
+        let text = text.strip_suffix(&format!(" (os error {number})")).unwrap_or(&text);
+        return if text.starts_with("OS Error") { "Unknown Error" } else { text }.into();
     }
-    #[cfg(not(any(unix, windows)))]
-    format!("Error {number}")
+    // SAFETY: strerror returns a valid C string for any number
+    let text = unsafe { std::ffi::CStr::from_ptr(strerror(number)) }.to_string_lossy();
+    // (Perl gets no text for these from macOS, and shows the number)
+    if cfg!(target_os = "macos") && text.starts_with("Unknown error") {
+        return number.to_string();
+    }
+    text.into_owned()
 }
 
 /// The text of an error as Perl shows it for `$!`.
@@ -359,13 +391,43 @@ pub fn errno_text(e: &io::Error) -> String {
     if e.raw_os_error().is_some() { strerror(errno(e)) } else { e.to_string() }
 }
 
-/// `SplitFileName($file)`: directory (without trailing slash) and name.
-///
-/// @perl Image::ExifTool::SplitFileName
-pub fn split_file_name(file: &PStr) -> (PStr, PStr) {
-    crate::perl::modules::load("File::Basename");
-    let dos = symtab::is_windows();
-    (file_names::dirname(file, dos), file_names::basename(file, dos))
+/// `SplitFileName`: directory (without trailing slash) and name.
+pub fn split_file_name(file: &Str) -> (Str, Str) {
+    let dos = is_windows();
+    let without_end = strip_separators(file, dos);
+    let (parent, last) = split_name(without_end, dos);
+    let name = if last.is_empty() { parent } else { last.into() };
+    let (dir, rest) = split_name(file, dos);
+    let dir = strip_separators(&dir, dos);
+    // (the parent directory, if there is a separator at the end)
+    let dir = if rest.is_empty() { strip_separators(&split_name(dir, dos).0, dos).into() } else { dir.into() };
+    (dir, name)
+}
+
+fn is_separator(c: u8, dos: bool) -> bool {
+    c == b'/' || dos && c == b'\\'
+}
+
+/// Directory with a separator at the end, and name. With `dos`, the rules of Windows are used.
+fn split_name(path: &[u8], dos: bool) -> (Str, &[u8]) {
+    let start = path.iter().rposition(|&c| is_separator(c, dos) || dos && c == b':').map_or(0, |i| i + 1);
+    let (dir, name) = path.split_at(start);
+    let dir = match dir.last() {
+        Some(&c) if is_separator(c, dos) => dir.into(),
+        _ if dos => strcat![dir, ".\\"],
+        _ => "./".into(),
+    };
+    (dir, name)
+}
+
+/// Remove separators at the end unless there is nothing else (or only a drive).
+fn strip_separators(path: &[u8], dos: bool) -> &[u8] {
+    let end = path.iter().rposition(|&c| !is_separator(c, dos)).map_or(0, |i| i + 1);
+    match path.get(end) {
+        // keep the first separator
+        Some(_) if end == 0 || dos && path[end - 1] == b':' => &path[..=end],
+        _ => &path[..end],
+    }
 }
 
 /// Seconds since 1970.
@@ -376,36 +438,16 @@ pub fn unix_time(time: SystemTime) -> i64 {
     }
 }
 
-/// Output of a command. The process is finished when this is dropped.
-struct Pipe(Child);
-
-impl Pipe {
-    fn open(command: &[u8]) -> io::Result<Pipe> {
-        shell_command(command).stdout(Stdio::piped()).spawn().map(Pipe)
-    }
-}
-
-impl Read for Pipe {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.stdout.as_mut().map_or(Ok(0), |out| out.read(buf))
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        // (the command gets an error if it tries to write more)
-        drop(self.0.stdout.take());
-        let _ = self.0.wait();
-    }
-}
-
 /// The standard input or output as a file.
 fn standard_stream(mode: Mode) -> io::Result<File> {
-    // (Perl uses the standard input to update "-", too)
-    let stream = stream::standard(usize::from(matches!(mode, Mode::Write | Mode::Append)));
-    // (what has been written comes first, and what has been read, but not used, is read again if this is possible)
-    stream.flush();
-    stream.with_file(File::try_clone)
+    // (the standard input is also used to update "-")
+    if matches!(mode, Mode::Write | Mode::Append) {
+        // (what has been written comes first)
+        super::out::flush_all();
+        super::stdio::output_file()
+    } else {
+        super::stdio::input_file()
+    }
 }
 
 /// The standard input as a file, for information about it.
@@ -432,13 +474,13 @@ pub(crate) fn is_standard_stream(name: &[u8]) -> bool {
 #[derive(Clone)]
 pub enum Target<'a> {
     /// The name of the file
-    Name(PStr),
+    Name(Str),
     /// The file itself, which must be open for writing
     Open(&'a File),
 }
 
-impl From<&PStr> for Target<'_> {
-    fn from(name: &PStr) -> Self {
+impl From<&Str> for Target<'_> {
+    fn from(name: &Str) -> Self {
         Target::Name(name.clone())
     }
 }
@@ -459,14 +501,12 @@ impl<'a> From<&'a File> for Target<'a> {
 }
 
 impl ExifTool {
-    /// `$self->EncodeFileName($file)`: path for a file name in the encoding of the
+    /// `EncodeFileName`: path for a file name in the encoding of the
     /// `CharsetFileName` option. (The options for wide characters and long paths of
     /// Windows aren't needed: this always works.)
-    ///
-    /// @perl Image::ExifTool::EncodeFileName
-    pub fn encode_file_name(&mut self, file: &PStr) -> PathBuf {
+    pub fn encode_file_name(&mut self, file: &Str) -> PathBuf {
         // (nothing after a null can be part of the name)
-        let until_null = |name: &PStr| name.split(|&b| b == 0).next().map(PStr::from).unwrap_or_default();
+        let until_null = |name: &Str| name.split(|&b| b == 0).next().map(Str::from).unwrap_or_default();
         let file = until_null(file);
         if file == "-" || file.is_ascii() {
             return path(&file);
@@ -475,7 +515,7 @@ impl ExifTool {
         if charset.truthy() {
             // recode as UTF-8 if necessary
             let charset = charset.to_text();
-            if !symtab::is_windows() {
+            if !is_windows() {
                 let name = self.decode_to(&file, Some(&charset), TextOrder::Current, Some("UTF8"), TextOrder::Current);
                 return path(&name);
             }
@@ -484,17 +524,15 @@ impl ExifTool {
             let name = self.decode_to(&wide, Some("UTF16"), Order::Little, Some("UTF8"), TextOrder::Current);
             return path(&until_null(&name));
         }
-        if symtab::is_windows() && charset.is_undef() && super::charset::is_utf8(&file, false) < 0 {
+        if is_windows() && charset.is_undef() && super::charset::is_utf8(&file, false) < 0 {
             self.warn("FileName encoding must be specified");
         }
         path(&file)
     }
 
-    /// `$self->Open($file, $mode)`: open a file. "-" is the standard input or output, see
+    /// `Open`: open a file. "-" is the standard input or output, see
     /// [`is_standard_stream`].
-    ///
-    /// @perl Image::ExifTool::Open
-    pub fn open(&mut self, name: &PStr, mode: Mode) -> io::Result<File> {
+    pub fn open(&mut self, name: &Str, mode: Mode) -> io::Result<File> {
         self.delete("TRUST_PIPE");
         if is_standard_stream(name) {
             return standard_stream(mode);
@@ -511,22 +549,20 @@ impl ExifTool {
 
     /// Open a file for reading. This may also be the output of a command ("cmd |") if the
     /// `TRUST_PIPE` member is set.
-    pub fn open_raf(&mut self, name: &PStr) -> io::Result<Raf> {
+    pub fn open_raf(&mut self, name: &Str) -> io::Result<Raf> {
         let trusted = self.flag("TRUST_PIPE");
         self.delete("TRUST_PIPE");
         if is_standard_stream(name) {
             return Ok(Raf::stdin());
         }
         match name.strip_suffix(b"|") {
-            Some(command) if trusted => Ok(Raf::from_reader(Box::new(Pipe::open(command)?))),
+            Some(command) if trusted => Ok(Raf::from_reader(Box::new(super::stdio::output_of(command)?))),
             _ => self.open(name, Mode::Read).map(Raf::from_file),
         }
     }
 
-    /// `$self->Exists($file, $writing)`: does a file exist?
-    ///
-    /// @perl Image::ExifTool::Exists
-    pub fn exists(&mut self, name: &PStr, writing: bool) -> bool {
+    /// `Exists`: does a file exist?
+    pub fn exists(&mut self, name: &Str, writing: bool) -> bool {
         let p = self.encode_file_name(name);
         let is_device = || {
             cfg!(windows) && File::open(&p).and_then(|f| Stat::of_file(&f)).is_ok_and(|s| s.is_char_device())
@@ -541,19 +577,15 @@ impl ExifTool {
         p.exists() || is_device()
     }
 
-    /// `$self->IsDirectory($file)`
-    ///
-    /// @perl Image::ExifTool::IsDirectory
-    pub fn is_directory(&mut self, name: &PStr) -> bool {
+    /// `IsDirectory`
+    pub fn is_directory(&mut self, name: &Str) -> bool {
         check_name(name, "ftdir");
         self.encode_file_name(name).is_dir()
     }
 
-    /// `$self->CreateDirectory($file)`: create the directory for a file if necessary.
+    /// `CreateDirectory`: create the directory for a file if necessary.
     /// Returns true if a directory was created, or an error message.
-    ///
-    /// @perl Image::ExifTool::CreateDirectory
-    pub fn create_directory(&mut self, file: &PStr) -> Result<bool, PStr> {
+    pub fn create_directory(&mut self, file: &Str) -> Result<bool, Str> {
         let mut created = false;
         let end = file.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1); // (without file name)
         let dir = file.slice(..end);
@@ -576,10 +608,8 @@ impl ExifTool {
         Ok(created)
     }
 
-    /// `$self->GetFileTime($file)`: access, modification and creation times, in seconds
+    /// `GetFileTime`: access, modification and creation times, in seconds
     /// since 1970.
-    ///
-    /// @perl Image::ExifTool::GetFileTime
     pub fn get_file_time<'a>(&mut self, file: impl Into<Target<'a>>) -> Option<(f64, f64, f64)> {
         let file = match file.into() {
             Target::Name(name) => name,
@@ -642,7 +672,7 @@ mod tests {
     fn files_and_directories() {
         let mut et = ExifTool::new();
         let tmp = temporary("files");
-        let name = |n: &str| PStr::from(format!("{tmp}/{n}"));
+        let name = |n: &str| Str::from(format!("{tmp}/{n}"));
         assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(true));
         assert_eq!(et.create_directory(&name("a/b/c.txt")), Ok(false));
         assert!(et.is_directory(&name("a/b")) && et.exists(&name("a/b"), false));
@@ -678,6 +708,6 @@ mod tests {
         let mut et = ExifTool::new();
         assert_eq!(et.encode_file_name(&"caf\u{e9}".into()), PathBuf::from("caf\u{e9}"));
         et.options.charset_file_name = "Latin".into();
-        assert_eq!(et.encode_file_name(&PStr::from(&b"caf\xe9"[..])), PathBuf::from("caf\u{e9}"));
+        assert_eq!(et.encode_file_name(&Str::from(&b"caf\xe9"[..])), PathBuf::from("caf\u{e9}"));
     }
 }

@@ -11,20 +11,19 @@
 
 mod app;
 
+use super::ExifTool;
 use super::binary::{get8u, Order};
 use super::dirinfo::DirInfo;
 use super::raf::Raf;
-use super::registry::find_code;
 use super::table::{table, Table};
 use super::value::ValueType;
 use super::verbose::{hex_dump, DumpOpts};
-use super::ExifTool;
+use crate::{outf, strcat, tables};
 use crate::formats::{jpeg_digest, panasonic};
-use crate::perl::num::fmt_num;
-use crate::perl::pstr::is_space;
-use crate::perl::{unpack, PStr, Sv};
-use crate::{outf, pdata};
-use crate::pcat;
+use crate::value::{LookUp, Str, Value};
+use crate::value::num::fmt_num;
+use crate::value::pack::unpack;
+use crate::value::string::is_space;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -54,11 +53,9 @@ pub const DQT: u8 = 0xdb;
 pub const COM: u8 = 0xfe;
 
 /// Name of a marker: "APP1", "SOS"...
-///
-/// @perl Image::ExifTool::JpegMarkerName
-pub fn jpeg_marker_name(marker: u8) -> PStr {
+pub fn jpeg_marker_name(marker: u8) -> Str {
     /// Names of all markers without and with those of JPEG 2000 codestreams
-    static NAMES: OnceLock<[Vec<PStr>; 2]> = OnceLock::new();
+    static NAMES: OnceLock<[Vec<Str>; 2]> = OnceLock::new();
     let names = NAMES.get_or_init(|| [false, true].map(|j2c| (0..=255).map(|m| marker_name(m, j2c).into()).collect()));
     names[usize::from(J2C_MARKERS.get())].get(marker as usize).cloned().unwrap_or_default()
 }
@@ -109,7 +106,7 @@ fn known_marker(marker: u8, j2c: bool) -> Option<&'static str> {
         0xe0 => "APP0", // to APP15
         0xf0 => "JPG0",
         COM => "COM",
-        _ if j2c => pdata!("Jpeg2000.pm/j2cMarker").lookup_int(marker.into())?.text(),
+        _ if j2c => tables::jpeg2000::J2C_MARKER.look_up(i64::from(marker))?,
         _ => return None,
     })
 }
@@ -138,7 +135,7 @@ fn is_restart(marker: u8) -> bool {
 /// What [`next_marker`] found.
 pub struct Found {
     /// Data in front of the marker, including the 0xff that starts it.
-    pub before: PStr,
+    pub before: Str,
     /// Number of extra 0xff bytes in front of the marker.
     pub padding: i64,
     /// The marker, or `None` if the file ends here.
@@ -377,18 +374,16 @@ fn has(data: &[u8], text: &[u8]) -> bool {
 }
 
 /// Quality written by GraphicConverter: "Q 80"
-fn quality(data: &[u8]) -> Option<PStr> {
+fn quality(data: &[u8]) -> Option<Str> {
     let d = data.strip_prefix(b"Q")?;
     let d = &d[d.iter().take_while(|b| is_space(**b)).count()..];
     let n = d.iter().take_while(|b| b.is_ascii_digit()).count();
-    (n > 0).then(|| PStr::from(&d[..n]))
+    (n > 0).then(|| Str::from(&d[..n]))
 }
 
 /// Adjust the start of a directory. If there is a base for the offsets (relative to
 /// `DataPos`), `DataPos` is changed to be relative to it. By default offsets are
 /// relative to the start of the file.
-///
-/// @perl Image::ExifTool::DirStart
 fn dir_start(dir: &mut DirInfo, start: i64, base: Option<i64>) {
     dir.dir_start = Some(start);
     dir.dir_len = dir.dir_len.map(|n| n - start);
@@ -403,7 +398,7 @@ struct Segment {
     /// `None` for the end of the file, if that is a valid end.
     marker: Option<u8>,
     /// Data after the length word, or `None` if there is none (or it was skipped).
-    data: Option<PStr>,
+    data: Option<Str>,
 }
 
 /// What to do after a segment.
@@ -426,7 +421,7 @@ struct Chunks {
 #[derive(Default)]
 struct ExtendedXmp {
     size: i64,
-    chunks: BTreeMap<i64, PStr>,
+    chunks: BTreeMap<i64, Str>,
 }
 
 /// Preview of Xiaomi cameras that is split into segments.
@@ -475,15 +470,15 @@ struct Reader {
     /// Position of the first of these.
     first_pos: i64,
     /// Headers between them.
-    skip: Vec<Sv>,
+    skip: Vec<Value>,
     icc: Chunks,
     flir: Chunks,
-    extended_xmp: BTreeMap<PStr, ExtendedXmp>,
-    jumbf: BTreeMap<PStr, Vec<Option<PStr>>>,
+    extended_xmp: BTreeMap<Str, ExtendedXmp>,
+    jumbf: BTreeMap<Str, Vec<Option<Str>>>,
     preview: Option<Vec<u8>>,
     scalado: Option<Vec<u8>>,
     xmth: Option<XiaomiPreview>,
-    dqt: [Option<PStr>; 4],
+    dqt: [Option<Str>; 4],
     /// Sampling factors of all components (hex).
     sub_sampling: Option<String>,
 
@@ -494,10 +489,8 @@ struct Reader {
 }
 
 impl ExifTool {
-    /// `$self->ProcessJPEG($dirInfo, $table)`: read a JPEG file, or only a list of
+    /// `ProcessJPEG`: read a JPEG file, or only a list of
     /// segments if a table is given. Returns 0 if this isn't a valid JPEG file.
-    ///
-    /// @perl Image::ExifTool::ProcessJPEG
     pub fn process_jpeg(&mut self, dir: &mut DirInfo, optional: Option<Table>) -> i64 {
         let verbose = self.verbose();
         let fast = self.options.fast_scan.to_int();
@@ -738,7 +731,7 @@ impl Reader {
         Some(skipped)
     }
 
-    fn set_path(&self, et: &mut ExifTool, name: PStr) {
+    fn set_path(&self, et: &mut ExifTool, name: Str) {
         et.path.truncate(self.depth);
         et.path.push(name);
     }
@@ -748,7 +741,7 @@ impl Reader {
     }
 
     /// Name and size of a segment in verbose output.
-    fn print_segment(&self, et: &ExifTool, name: &PStr, data: &PStr, pos: i64, max_len: i64) {
+    fn print_segment(&self, et: &ExifTool, name: &Str, data: &Str, pos: i64, max_len: i64) {
         self.print(et, format!("JPEG {name} ({} bytes):\n", data.len()));
         if self.verbose > 2 {
             let opts = DumpOpts { addr: Some(pos), max_len, ..self.dump_opts.clone() };
@@ -757,7 +750,7 @@ impl Reader {
     }
 
     /// SOF: size of the image.
-    fn start_of_frame(&mut self, et: &mut ExifTool, marker: u8, data: &PStr, pos: i64) {
+    fn start_of_frame(&mut self, et: &mut ExifTool, marker: u8, data: &Str, pos: i64) {
         let name = jpeg_marker_name(marker);
         let len = data.len() as i64;
         if self.verbose != 0 {
@@ -828,7 +821,7 @@ impl Reader {
                 if len != 0 {
                     self.raf.seek(pos, 0);
                     if let Some(d) = self.raf.read_exact(len) {
-                        et.found_tag("Trailer", Sv::bin(d));
+                        et.found_tag("Trailer", Value::bin(d));
                     }
                     self.raf.seek(pos, 0);
                 }
@@ -880,7 +873,7 @@ impl Reader {
     }
 
     /// Look for a preview image or video in the trailer.
-    fn find_preview(&self, et: &mut ExifTool, start: &Sv, pos: i64) {
+    fn find_preview(&self, et: &mut ExifTool, start: &Value, pos: i64) {
         // most previews start right after the JPEG EOI, but the Olympus E-20
         // preview is 508 bytes into the trailer, the K-M Maxxum 7D preview is
         // 979 bytes in, and Sony previews can start up to 32 kB into the trailer.
@@ -905,7 +898,7 @@ impl Reader {
             };
             match val {
                 Some(v) => {
-                    et.found_tag("EmbeddedVideo", Sv::bin(v));
+                    et.found_tag("EmbeddedVideo", Value::bin(v));
                 }
                 None => {
                     et.warn("Error reading trailer");
@@ -1008,10 +1001,10 @@ impl Reader {
             return;
         }
         // GUID indicated by the last main XMP segment
-        let good_guid = et.raw_value("HasExtendedXMP").defined().filter(Sv::truthy).map(|v| v.to_pstr());
+        let good_guid = et.raw_value("HasExtendedXMP").defined().filter(Value::truthy).map(|v| v.to_str());
         let good_guid = good_guid.unwrap_or_default();
         // GUID of the extended XMP that we will process ('2' for all)
-        let mut read_guid = et.options.extended_xmp.to_pstr();
+        let mut read_guid = et.options.extended_xmp.to_str();
         if read_guid == "1" {
             read_guid = good_guid.clone();
         }
@@ -1025,7 +1018,7 @@ impl Reader {
                 }
             }
             if data.len() as i64 != xmp.size {
-                et.warn(pcat!["Incomplete extended XMP (GUID ", guid, ")"]);
+                et.warn(strcat!["Incomplete extended XMP (GUID ", guid, ")"]);
                 self.extended_xmp.insert(guid, xmp);
                 continue;
             }
@@ -1041,10 +1034,10 @@ impl Reader {
                 et.process_directory(&mut dir, table("XMP::Main"));
                 et.path.pop();
                 if !other.is_empty() {
-                    et.warn(pcat!["Reading ", other, "standard extended XMP (GUID ", guid, ")"]);
+                    et.warn(strcat!["Reading ", other, "standard extended XMP (GUID ", guid, ")"]);
                 }
             } else {
-                et.warn(pcat!["Ignored ", other, "standard extended XMP (GUID ", guid, ")"]);
+                et.warn(strcat!["Ignored ", other, "standard extended XMP (GUID ", guid, ")"]);
             }
         }
     }
@@ -1097,14 +1090,8 @@ impl Reader {
     }
 }
 
-fn process_jpeg_sub(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_jpeg_sub(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     et.process_jpeg(dir, Some(table).filter(|t| !t.is_none()))
-}
-
-crate::subs! { "Image::ExifTool" =>
-    Process ProcessJPEG = process_jpeg_sub;
-    // @perl Image::ExifTool::ProcessEXV
-    Process ProcessEXV = process_jpeg_sub;
 }
 
 #[cfg(test)]
@@ -1138,9 +1125,9 @@ mod tests {
     fn markers_in_data() {
         let raf = Raf::from_data(&b"\xff\xd8junk\xff\xff\xff\xe1\0\x04ab\xff"[..]);
         let f = next_marker(&raf).unwrap();
-        assert_eq!((f.before, f.padding, f.marker), (PStr::from(b"\xff"), 0, Some(0xd8)));
+        assert_eq!((f.before, f.padding, f.marker), (Str::from(b"\xff"), 0, Some(0xd8)));
         let f = next_marker(&raf).unwrap();
-        assert_eq!((f.before, f.padding, f.marker), (PStr::from(b"junk\xff"), 2, Some(0xe1)));
+        assert_eq!((f.before, f.padding, f.marker), (Str::from(b"junk\xff"), 2, Some(0xe1)));
         assert_eq!(raf.read(4), "\0\x04ab");
         let f = next_marker(&raf).unwrap();
         assert_eq!((f.padding, f.marker), (0, None));

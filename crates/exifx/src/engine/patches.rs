@@ -6,21 +6,21 @@
 //! that are rebuilt. Data is never changed here, so the changes are kept in a list and applied
 //! where they are visible in ExifTool.
 
-use crate::perl::PStr;
+use crate::value::Str;
 
 /// All changes of the data of a file.
 #[derive(Default)]
 pub struct Patches {
     /// Changed copies, and the data from which they were made. (They are kept so that no other data
     /// can have the same address.)
-    copies: Vec<(PStr, PStr)>,
+    copies: Vec<(Str, Str)>,
     /// Addresses in the original data, with the new bytes
     changes: Vec<(usize, u8)>,
 }
 
 impl Patches {
     /// Address of data in memory, or of the original data if this is a changed copy.
-    fn address(&self, data: &PStr) -> usize {
+    fn address(&self, data: &Str) -> usize {
         let mut address = data.as_ptr() as usize;
         // (a copy may have been made from an older copy)
         for (copy, original) in self.copies.iter().rev() {
@@ -33,7 +33,7 @@ impl Patches {
     }
 
     /// Change some bytes of data, and return the changed copy.
-    pub fn change(&mut self, data: &PStr, pos: usize, new: &[u8]) -> PStr {
+    pub fn change(&mut self, data: &Str, pos: usize, new: &[u8]) -> Str {
         let start = self.address(data) + pos;
         let mut copy = data.to_vec();
         for (i, b) in new.iter().enumerate() {
@@ -42,13 +42,13 @@ impl Patches {
                 self.changes.push((start + i, *b));
             }
         }
-        let copy = PStr::from(copy);
+        let copy = Str::from(copy);
         self.copies.push((copy.clone(), data.clone()));
         copy
     }
 
     /// Get data with all changes that have been made to it.
-    pub fn apply(&self, data: &PStr) -> PStr {
+    pub fn apply(&self, data: &Str) -> Str {
         let start = self.address(data);
         let mut copy: Option<Vec<u8>> = None;
         for (address, new) in &self.changes {
@@ -56,7 +56,7 @@ impl Patches {
                 copy.get_or_insert_with(|| data.to_vec())[n] = *new;
             }
         }
-        copy.map_or_else(|| data.clone(), PStr::from)
+        copy.map_or_else(|| data.clone(), Str::from)
     }
 
     /// Number of changes, to find out if there are new ones.
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn test_changes_are_seen_through_all_references() {
         let mut p = Patches::default();
-        let block = PStr::from("0123456789");
+        let block = Str::from("0123456789");
         let part = block.substr(4, 4);
         assert_eq!(p.apply(&block), block);
         // a change of a part is seen in the whole block, and the other way round
@@ -85,7 +85,7 @@ mod tests {
         assert_eq!(p.apply(&block), "01234aX789");
         assert_eq!(p.apply(&changed), "4aX7");
         // data with the same content somewhere else doesn't change
-        let other = PStr::from("0123456789");
+        let other = Str::from("0123456789");
         assert_eq!(p.apply(&other), "0123456789");
         // nothing is written after the end
         assert_eq!(p.change(&other, 9, b"YZ"), "012345678Y");

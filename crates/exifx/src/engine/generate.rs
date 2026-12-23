@@ -2,9 +2,10 @@
 //! Values that are generated instead of read from a file: the current time and unique
 //! IDs (from `Writer.pl`).
 
-use super::convert::local_time_zone;
 use super::ExifTool;
-use crate::perl::{time, Sv};
+use super::convert::local_time_zone;
+use crate::sys::time;
+use crate::value::Value;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -15,8 +16,6 @@ fn random() -> u64 {
 }
 
 /// `NewGUID()`: a new, random GUID.
-///
-/// @perl Image::ExifTool::NewGUID
 pub fn new_guid() -> String {
     static COUNT: AtomicU8 = AtomicU8::new(0);
     super::binary::init_order();
@@ -36,8 +35,6 @@ pub fn new_guid() -> String {
 }
 
 /// `NewUUID()`: a version 4 ("random"), variant 1 UUID (RFC 9562, Section 5.4).
-///
-/// @perl Image::ExifTool::NewUUID
 pub fn new_uuid() -> String {
     super::binary::init_order();
     let high = random() & !0xf000 | 0x4000;
@@ -46,10 +43,8 @@ pub fn new_uuid() -> String {
 }
 
 impl ExifTool {
-    /// `$self->TimeNow($tzFlag)`: current time in EXIF format, with or without time zone.
+    /// `TimeNow`: current time in EXIF format, with or without time zone.
     /// The value is the same for everything that is done with one file.
-    ///
-    /// @perl Image::ExifTool::TimeNow
     pub fn time_now(&mut self, with_zone: bool) -> String {
         super::binary::init_order();
         let mut now = self.get("Now");
@@ -65,7 +60,7 @@ impl ExifTool {
                 t.min,
                 t.sec
             );
-            now = Sv::list(vec![text.into(), local_time_zone(time).into()]);
+            now = Value::list(vec![text.into(), local_time_zone(time).into()]);
             self.set("Now", now.clone());
         }
         let text = now.at(0).to_text();

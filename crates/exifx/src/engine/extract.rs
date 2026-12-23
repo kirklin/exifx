@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Reading a file: from the arguments of `ImageInfo` to the finished set of tags.
 
+use super::{files, filetype, generate, image_hash, shortcuts, EtHandle, ExifTool};
 use super::binary::{byte_order, set_order};
 use super::convert::convert_file_size;
 use super::dirinfo::DirInfo;
-use super::filetype::{self, Module};
 use super::info::{get_tag_name, Info};
 use super::insert::Missing;
+use super::modules::require;
 use super::options::{split_tag_arg, to_list};
 use super::raf::Raf;
-use super::registry::find_code;
 use super::stack::{Level, MAX_FILES, TOO_DEEP};
-use super::table::{get_tag_table, require, Table};
-use super::{files, generate, image_hash, shortcuts, EtHandle, ExifTool};
-use crate::perl::num::to_num_warn;
-use crate::perl::stat::Stat;
-use crate::perl::symtab::{is_mac, is_windows};
-use crate::perl::{CodeRef, Hv, PStr, Sv};
+use super::table::{get_tag_table, Table};
+use crate::EXIFTOOL_VERSION;
+use crate::sys::stat::Stat;
+use crate::sys::system::{is_mac, is_windows};
+use crate::value::{Str, Value};
+use crate::value::num::to_num_warn;
 use rustc_hash::FxHashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub enum Source {
     /// Name of a file ("-" for standard input, "cmd |" to read from a command).
-    File(PStr),
+    File(Str),
     /// An open file, a stream or data in memory.
     Raf(Raf),
 }
@@ -73,13 +73,13 @@ impl From<File> for Source {
         Source::Raf(Raf::from_file(f))
     }
 }
-impl From<PStr> for Source {
-    fn from(s: PStr) -> Source {
+impl From<Str> for Source {
+    fn from(s: Str) -> Source {
         Source::File(s)
     }
 }
-impl From<&PStr> for Source {
-    fn from(s: &PStr) -> Source {
+impl From<&Str> for Source {
+    fn from(s: &Str) -> Source {
         Source::File(s.clone())
     }
 }
@@ -89,8 +89,7 @@ impl From<Raf> for Source {
     }
 }
 
-/// `ImageInfo($file)`: all information from a file, with the default options. See
-/// [`ExifTool::image_info`].
+/// All information from a file, with the default options. See [`ExifTool::image_info`].
 ///
 /// ```no_run
 /// let info = exifx::image_info("photo.jpg");
@@ -111,20 +110,19 @@ enum Outcome {
     Unknown,
 }
 
-/// The settings that `ExtractInfo` reads before it evaluates its arguments. They decide about the
-/// tags that are only generated on request, so the tags that are given in the same call don't
-/// count for those.
+/// The settings before the arguments of [`ExifTool::extract_file`] are evaluated. They decide about the tags that are only
+/// generated on request, so the tags that are given in the same call don't count for those.
 #[derive(Clone, Default, Debug)]
 pub(crate) struct CallState {
     /// The tags that were requested before
-    requested: FxHashSet<PStr>,
-    request_all: Sv,
+    requested: FxHashSet<Str>,
+    request_all: Value,
     fast_scan: f64,
     html_dump: bool,
 }
 
 impl CallState {
-    /// `$$req{$tag}`; the name is in lower case.
+    /// Was a tag requested? The name is in lower case.
     fn wants(&self, tag: &str) -> bool {
         self.requested.contains(tag.as_bytes())
     }
@@ -137,7 +135,7 @@ struct Input {
     reentry: bool,
     /// File name that determines the possible types. This isn't the same as the
     /// file name when reading from a pipe.
-    realname: PStr,
+    realname: Str,
     is_dir: bool,
     /// Size of the resource fork (macOS).
     resource_size: u64,
@@ -148,17 +146,17 @@ struct Input {
 /// What is needed to identify a file.
 struct Identify {
     /// Upper case extension of the file name.
-    ext: Option<PStr>,
+    ext: Option<Str>,
     /// Types that this extension may have.
-    types: Vec<PStr>,
+    types: &'static [&'static str],
     /// Data at the start of the file, and its position.
-    start: PStr,
+    start: Str,
     pos: i64,
     fast: f64,
 }
 
 /// Name of the resource fork of a file on macOS.
-fn resource_fork(filename: &PStr) -> PStr {
+fn resource_fork(filename: &Str) -> Str {
     [&filename[..], b"/..namedfork/rsrc"].concat().into()
 }
 
@@ -171,12 +169,12 @@ fn find_image(d: &[u8]) -> Option<(i64, &'static str)> {
     })
 }
 
-/// `[-\w]`
+/// Is this character used in the names of tags?
 fn is_name_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
 }
 
-/// Find the name of an XMP tag with its group in an argument (`/(xmp-.*:[-\w]+)#?/i`).
+/// Find the name of an XMP tag with its group in an argument.
 fn xmp_tag(s: &[u8]) -> Option<&[u8]> {
     let start = s.windows(4).position(|w| w.eq_ignore_ascii_case(b"xmp-"))?;
     let s = &s[start..];
@@ -186,8 +184,7 @@ fn xmp_tag(s: &[u8]) -> Option<&[u8]> {
 }
 
 impl ExifTool {
-    /// `$self->ImageInfo($file, @tags)`: read a file and return the values of the
-    /// requested tags (all if none are given). Tags may have groups, wildcards, a
+    /// Read a file and return the values of the requested tags (all if none are given). Tags may have groups, wildcards, a
     /// leading "-" to exclude them, or a trailing "#" for unconverted values.
     ///
     /// If the file can't be read, there is a tag "Error" with a message. Problems with parts
@@ -201,16 +198,13 @@ impl ExifTool {
     ///     eprintln!("{e}");
     /// }
     /// ```
-    ///
-    /// @perl Image::ExifTool::ImageInfo
     pub fn image_info(&mut self, src: impl Into<Source>, tags: &[&str]) -> Info {
         self.image_info_list(src, tags).0
     }
 
-    /// `$self->ImageInfo($file, \@tags)`: same as [`ExifTool::image_info`], and also returns the
-    /// sorted list of tag keys, with those of requested tags that don't exist (see
-    /// [`ExifTool::get_info_list`]).
-    pub fn image_info_list(&mut self, src: impl Into<Source>, tags: &[&str]) -> (Info, Vec<PStr>) {
+    /// Same as [`ExifTool::image_info`], and also returns the sorted list of tag keys, with those of requested tags that
+    /// don't exist (see [`ExifTool::get_info_list`]).
+    pub fn image_info_list(&mut self, src: impl Into<Source>, tags: &[&str]) -> (Info, Vec<Str>) {
         let saved = self.options.clone();
         self.set_source(src.into());
         self.parse_tag_args(tags);
@@ -224,23 +218,19 @@ impl ExifTool {
         (self.filename, self.raf) = match src {
             Source::File(f) => (Some(f), None),
             // (an empty name indicates that we have a file but didn't open it)
-            Source::Raf(r) => (Some(PStr::EMPTY), Some(r)),
+            Source::Raf(r) => (Some(Str::EMPTY), Some(r)),
         };
     }
 
-    /// The part of `ParseArguments` that handles tag names: sets the requested and
-    /// excluded tags.
-    ///
-    /// @perl Image::ExifTool::ParseArguments
+    /// Set the requested and the excluded tags.
     pub fn parse_tag_args<T: AsRef<[u8]>>(&mut self, tags: &[T]) {
-        crate::perl::modules::load("Scalar::Util"); // (by the module overload)
         self.requested_tags.clear();
         if !self.flag("ReqTagAlreadySet") {
             self.req_tag_lookup.clear();
         }
         self.excl_tag_lookup.clear();
         self.excl_xmp_lookup = None;
-        let mut exclude: Vec<PStr> = Vec::new();
+        let mut exclude: Vec<Str> = Vec::new();
         for t in tags.iter().map(AsRef::as_ref) {
             match t.strip_prefix(b"-") {
                 Some(t) => exclude.push(t.into()),
@@ -270,7 +260,7 @@ impl ExifTool {
             }
             // expand shortcuts in new exclude list
             shortcuts::expand(&mut exclude, true); // (also remove '#' suffix)
-            self.options.exclude = Sv::list(exclude.into_iter().map(Sv::Str).collect());
+            self.options.exclude = Value::list(exclude.into_iter().map(Value::Str).collect());
         }
         // generate lookup for excluded tags
         if self.options.exclude.truthy() {
@@ -286,14 +276,13 @@ impl ExifTool {
             }
             // exclude list is used only for the lookup when TAGS_FROM_FILE is set
             if self.flag("TAGS_FROM_FILE") {
-                self.options.exclude = Sv::Undef;
+                self.options.exclude = Value::Undef;
             }
         }
     }
 
-    /// `$self->ExtractInfo($file, @tags)`: extract information from a file, which can
-    /// then be read with [`ExifTool::get_info`] and [`ExifTool::get_value`]. The options
-    /// are not changed. Returns false if the file couldn't be read or wasn't recognized.
+    /// Extract information from a file, which can then be read with [`ExifTool::get_info`] and [`ExifTool::get_value`]. The
+    /// options are not changed. Returns false if the file couldn't be read or wasn't recognized.
     ///
     /// In contrast to [`ExifTool::image_info`], this doesn't convert the values. Tags that are only
     /// generated on request, such as "FilePath" or "ImageDataHash", have to be requested before: those in
@@ -316,10 +305,7 @@ impl ExifTool {
         ok
     }
 
-    /// `$self->ExtractInfo()`: extract information from the current file. Returns
-    /// false if the file couldn't be read or wasn't recognized.
-    ///
-    /// @perl Image::ExifTool::ExtractInfo
+    /// Extract information from the current file. Returns false if the file couldn't be read or wasn't recognized.
     pub fn extract_info(&mut self) -> bool {
         let state = self.call_state();
         self.extract_with(state)
@@ -335,8 +321,7 @@ impl ExifTool {
         }
     }
 
-    /// `$self->ExtractInfo(...)` after the arguments have been evaluated. `state` has the settings
-    /// from before that.
+    /// The same after the arguments have been evaluated. `state` has the settings from before that.
     pub(crate) fn extract_with(&mut self, state: CallState) -> bool {
         let validate = state.wants("validate");
         let saved = (state.html_dump || validate).then(|| self.options.clone());
@@ -350,9 +335,7 @@ impl ExifTool {
         }
         // ignore all tags and set ExtractEmbedded if outputting CSV directly
         if self.options.print_csv.truthy() {
-            let mut all = Hv::new();
-            all.insert("all".into(), Sv::Int(1));
-            self.options.ignore_tags = Sv::hash(all);
+            self.options.ignore_tags = Value::hash([("all".into(), Value::Int(1))].into_iter().collect());
             self.set_option("ExtractEmbedded", 1);
         }
         self.call = state;
@@ -381,7 +364,7 @@ impl ExifTool {
             Outcome::Known => true,
         };
         // Note: This should be the only tag generated after build_composite_tags(),
-        // and as such it can't be used in user-defined Composite tags
+        // and as such it can't be used in Composite tags
         if self.call.wants("processingtime") || self.call.request_all.truthy() {
             self.found_tag("ProcessingTime", start.elapsed().as_secs_f64());
         }
@@ -390,25 +373,10 @@ impl ExifTool {
         for f in std::mem::take(&mut self.cleanup) {
             f(self);
         }
-        self.clean_up_perl();
         known && !self.value.contains_key(&b"Error"[..])
     }
 
-    /// Call the subroutines that Perl code has given to `AddCleanup`.
-    fn clean_up_perl(&mut self) {
-        let subs = self.delete("Cleanup");
-        let subs: Vec<Sv> = subs.as_list().map(|l| l.clone()).unwrap_or_default();
-        for sub in subs {
-            if let Sv::Code(code) = sub {
-                if let Err(e) = self.call_uncaught(&code, &mut [Sv::Et]) {
-                    crate::perl::warn(e);
-                }
-            }
-        }
-    }
-
-    /// `$self->ExtractInfo($raf, { ReEntry => 1 })`: process an embedded file with the
-    /// state of the current one.
+    /// Process an embedded file with the state of the current one.
     pub fn extract_embedded(&mut self, raf: Raf) -> bool {
         let level = Level::enter().filter(|_| self.embedded_level < MAX_FILES);
         if level.is_none() {
@@ -449,7 +417,7 @@ impl ExifTool {
         let all = self.call.request_all.truthy();
         let want = |et: &ExifTool, tag: &str| all || et.call.wants(tag);
         // return our version number
-        self.found_tag("ExifToolVersion", super::config::version());
+        self.found_tag("ExifToolVersion", EXIFTOOL_VERSION);
         if want(self, "now") {
             let now = self.time_now(true);
             self.found_tag("Now", now);
@@ -516,7 +484,7 @@ impl ExifTool {
     // ---- file system information ------------------------------------------------------------
 
     /// Tags for the name of the file.
-    fn file_name_tags(&mut self, filename: &PStr, input: &mut Input) {
+    fn file_name_tags(&mut self, filename: &Str, input: &mut Input) {
         let want = |et: &ExifTool, tag: &str| {
             let all = et.call.request_all.truthy() && !et.excl_tag_lookup.contains(tag.as_bytes());
             all || et.call.wants(tag)
@@ -561,7 +529,7 @@ impl ExifTool {
     }
 
     /// Absolute path of a file with forward slashes. The file itself doesn't have to exist.
-    pub fn absolute_path(&mut self, file: &PStr) -> Option<PStr> {
+    pub fn absolute_path(&mut self, file: &Str) -> Option<Str> {
         let name = files::path_bytes(&self.encode_file_name(file));
         if is_windows() && self.options.windows_long_path.truthy() {
             return Some(files::forward_slashes(&files::windows_long_path(&name)));
@@ -570,7 +538,7 @@ impl ExifTool {
     }
 
     /// Tags with file system information.
-    fn file_system_tags(&mut self, raf: Option<&Raf>, filename: Option<&PStr>, input: &mut Input) {
+    fn file_system_tags(&mut self, raf: Option<&Raf>, filename: Option<&Str>, input: &mut Input) {
         let (stat, size) = match raf {
             None => (filename.and_then(|f| Stat::of(&self.encode_file_name(f)).ok()), None),
             // get file size from image in memory
@@ -627,13 +595,13 @@ impl ExifTool {
             ("FileBlockCount", stat.blocks),
         ] {
             if sys || self.call.wants(&tag.to_ascii_lowercase()) {
-                self.found_tag(tag, val.map_or_else(|| Sv::str(""), Sv::Int));
+                self.found_tag(tag, val.map_or_else(|| Value::str(""), Value::Int));
             }
         }
     }
 
     /// Tags stored by macOS, if they are requested.
-    fn mac_os_tags(&mut self, filename: &PStr, plain_file: bool) {
+    fn mac_os_tags(&mut self, filename: &Str, plain_file: bool) {
         use crate::formats::mac_os;
         let all = self.call.request_all.to_int() > 1 || self.call.wants("macos:");
         let any = |et: &ExifTool, start: &[u8]| et.call.requested.iter().any(|t| t.starts_with(start));
@@ -663,8 +631,8 @@ impl ExifTool {
             // don't read the file
             let known = match types.first() {
                 Some(t) => {
-                    self.file_type = t.clone();
-                    self.set_file_type_to(Some(&t.to_text()), None, None);
+                    self.file_type = (*t).into();
+                    self.set_file_type_to(Some(t), None, None);
                     true
                 }
                 None => {
@@ -680,7 +648,7 @@ impl ExifTool {
         // read start of file for testing
         let start = raf.read(filetype::TEST_LEN);
         let mut err = match start.is_empty() {
-            true => raf.error().map(PStr::from),
+            true => raf.error().map(Str::from),
             false => (!raf.seek(pos, 0)).then(|| SEEK_ERROR.into()),
         };
         let mut known = false;
@@ -699,7 +667,7 @@ impl ExifTool {
         } else if self.options.scan_for_xmp.truthy() && (!known || (fast == 0.0 && !self.flag("FoundXMP"))) {
             // scan for XMP
             raf.seek(pos, 0);
-            require("Image::ExifTool::XMP");
+            require("XMP");
             if crate::formats::xmp::scan_for_xmp(self, raf) {
                 known = true;
             }
@@ -725,29 +693,27 @@ impl ExifTool {
     /// false if there is none.
     fn process_types(&mut self, raf: &Raf, id: Identify) -> Result<bool, &'static str> {
         // set if this file type is recognized by extension only
-        let recognized_ext = id.ext.clone().filter(|e| filetype::is_extension_only(e));
-        let tiff_type: PStr =
+        let recognized_ext = id.ext.clone().filter(|ext| filetype::is_extension_only(ext));
+        let tiff_type: Str =
             if id.types.is_empty() { "TIFF".into() } else { id.ext.clone().unwrap_or_default() };
         // don't do magic number test on MXF or DV files
-        let no_magic = |t: &PStr| !id.types.is_empty() && id.fast != 3.0 && (*t == "MXF" || *t == "DV");
+        let no_magic = |t: &str| !id.types.is_empty() && id.fast != 3.0 && matches!(t, "MXF" | "DV");
         // add remaining types to end of list so we test them all
-        let others = filetype::tested_types().filter(|t| !id.types.contains(t));
+        let others = filetype::tested_types().iter().filter(|t| !id.types.contains(t));
         // loop through list of file types to test (with an empty type as end of list marker)
-        for file_type in id.types.iter().cloned().chain(others).chain([PStr::EMPTY]) {
-            let mut file_type = file_type;
+        for file_type in id.types.iter().chain(others).chain([&""]) {
+            let mut file_type = Str::from(*file_type);
             let mut start = id.pos;
-            let mut has_magic = false;
             let mut unknown_header = false;
             let is_last = file_type.is_empty();
             if !is_last {
                 // do quick test for this file type to avoid loading module unnecessarily
                 match filetype::matches_magic(&file_type, &id.start) {
-                    Some(false) if !no_magic(&file_type) => continue,
-                    Some(m) => has_magic = m,
+                    Some(false) if !no_magic(&file_type.to_text()) => continue,
                     // keep checking for other types if we recognize this file only by extension
                     None if filetype::is_extension_only(&file_type) => continue,
                     None if id.fast > 2.0 => continue, // keep checking if we aren't processing the file
-                    None => {}
+                    _ => {}
                 }
                 if filetype::has_weak_magic(&file_type) && recognized_ext.is_some() {
                     continue;
@@ -769,41 +735,26 @@ impl ExifTool {
             self.file_type = file_type.clone();
             let parent = if file_type == "TIFF" { tiff_type.clone() } else { file_type.clone() };
             // don't process the file when FastScan > 2
-            if id.fast > 2.0 && !filetype::is_typed_by_process(&file_type) {
+            if id.fast > 2.0 && !filetype::is_typed_by_reader(&file_type) {
                 if !filetype::has_weak_magic(&file_type) || id.ext.as_ref() == Some(&file_type) {
                     self.set_file_type_to(Some(&parent.to_text()), None, None);
                 }
                 return Ok(true);
             }
-            let ty = file_type.to_text();
-            let func = match filetype::module(&file_type) {
-                Some(Module::Unsupported) => {
-                    self.set_file_type();
-                    self.warn("Unsupported file type");
-                    return Ok(true);
-                }
-                Some(Module::Core) => format!("Image::ExifTool::Process{ty}"),
-                other => {
-                    let module = if let Some(Module::Named(m)) = other { m } else { &*ty };
-                    // load module if necessary (even if it doesn't recognize the file, its Composite
-                    // tags are available from now on)
-                    if filetype::needs_own_module(&file_type) {
-                        self.load_own_module(&ty);
-                    } else {
-                        require(&format!("Image/ExifTool/{module}.pm"));
-                    }
-                    format!("Image::ExifTool::{module}::Process{ty}")
-                }
+            let Some(reader) = filetype::reader(&file_type) else {
+                self.set_file_type();
+                self.warn("Unsupported file type");
+                return Ok(true);
             };
-            let mut dir = DirInfo::from_raf(raf).with("TestBuff", Sv::bin(id.start.clone()));
+            // load module if necessary (even if it doesn't recognize the file, its Composite
+            // tags are available from now on)
+            require(reader.module);
+            let mut dir = DirInfo::from_raf(raf).with("TestBuff", Value::bin(id.start.clone()));
             dir.base = Some(start);
             dir.parent = Some(parent);
             self.path.push(file_type.clone()); // save file type in metadata PATH
             // process the file
-            let ok = match find_code(&func) {
-                CodeRef::Missing(_) => self.without_contents(&file_type, has_magic, &id),
-                code => self.call_process(&code, &mut dir, Table::none()) != 0,
-            };
+            let ok = (reader.run)(self, &mut dir, Table::none()) != 0;
             self.path.pop();
             if ok {
                 // all done if successful
@@ -823,27 +774,8 @@ impl ExifTool {
         Ok(false)
     }
 
-    /// Load the module of the user for a file type that he has added to `@fileTypes`.
-    fn load_own_module(&mut self, file_type: &str) {
-        let source = format!("require Image::ExifTool::{file_type}");
-        if let Err(message) = self.run_src(&source.into(), &mut crate::perl::eval::Vars::new()) {
-            crate::perl::die_uncaught(message);
-        }
-    }
-
-    /// Accept a file type for which there is no code, unless the file might have a
-    /// different type.
-    fn without_contents(&mut self, file_type: &PStr, has_magic: bool, id: &Identify) -> bool {
-        let is_sure = has_magic && !filetype::has_weak_magic(file_type);
-        if !is_sure && !id.types.contains(file_type) {
-            return false;
-        }
-        self.set_file_type();
-        true
-    }
-
     /// The error for a file of unknown type.
-    fn unknown_file_error(&mut self, raf: &Raf, name: &PStr, start: &PStr) -> PStr {
+    fn unknown_file_error(&mut self, raf: &Raf, name: &Str, start: &Str) -> Str {
         // if we were given a single image with a known type there
         // must be a format error since we couldn't read it, otherwise
         // it is likely we don't support images of this type
@@ -876,7 +808,7 @@ impl ExifTool {
 
     /// Size of the part at the start of a file that consists of only one character, or
     /// `None` if this is the whole file.
-    fn count_leading(&mut self, raf: &Raf, ch: u8) -> Option<PStr> {
+    fn count_leading(&mut self, raf: &Raf, ch: u8) -> Option<Str> {
         let mut n = 0;
         loop {
             let d = raf.read(65536);
@@ -920,7 +852,7 @@ impl ExifTool {
         // can't use EXIF block if not contiguous
         let data = self.exif_data.as_ref().filter(|_| same_pos && !self.flag("ExtendedEXIF"));
         let data = data.map(|d| self.patches.apply(d));
-        let title: PStr = match self.filename.as_ref().filter(|f| !f.is_empty()) {
+        let title: Str = match self.filename.as_ref().filter(|f| !f.is_empty()) {
             Some(f) => [b"HTML Dump (", &f[..], b")"].concat().into(),
             None => "HTML Dump".into(),
         };
@@ -933,10 +865,10 @@ impl ExifTool {
     }
 
     /// Process the resource fork of a file as an embedded document.
-    fn process_resource_fork(&mut self, filename: &PStr) {
+    fn process_resource_fork(&mut self, filename: &Str) {
         match self.open_raf(&resource_fork(filename)) {
             Ok(raf) => {
-                self.doc_num = Sv::Int(self.doc_count + 1);
+                self.doc_num = Value::Int(self.doc_count + 1);
                 self.set("IN_RESOURCE", 1);
                 self.extract_embedded(raf);
                 self.delete("IN_RESOURCE");
@@ -952,10 +884,10 @@ impl ExifTool {
         if self.was_warned.is_empty() {
             return;
         }
-        let mut key = PStr::from("Warning");
+        let mut key = Str::from("Warning");
         for i in 1.. {
             let Some(v) = self.value.get_mut(&key).filter(|v| v.truthy()) else { break };
-            let msg = v.to_pstr();
+            let msg = v.to_str();
             if let Some(n) = self.was_warned.get(&msg).filter(|n| **n > 1) {
                 *v = [&msg[..], format!(" [x{n}]").as_bytes()].concat().into();
             }
@@ -965,15 +897,13 @@ impl ExifTool {
 
     // ---- after reading ------------------------------------------------------------------------
 
-    /// `$self->DoneExtract()`: finish after reading: Composite tags, alternate files.
+    /// Finish after reading: Composite tags, alternate files.
     ///
     /// The sequencing here is a bit tricky because tags from the main file may be used in
     /// the names of alternate files, so we finish generating all main file tags first
     /// (including all Composite tags which don't rely on alternate files) before
     /// extracting tags from alternate files, then we finish by generating the remaining
     /// Composite tags.
-    ///
-    /// @perl Image::ExifTool::DoneExtract
     pub fn done_extract(&mut self) {
         // generate ImageDataHash if requested
         // (don't store empty digest)
@@ -995,7 +925,7 @@ impl ExifTool {
             // build all composite tags except those requiring tags from alternate files
             self.build_composite_tags(false);
         }
-        let mut names: Vec<PStr> = self.alt_exiftool.keys().cloned().collect();
+        let mut names: Vec<Str> = self.alt_exiftool.keys().cloned().collect();
         names.sort();
         for g8 in names {
             self.extract_alt_file(&g8);
@@ -1010,17 +940,17 @@ impl ExifTool {
     fn user_param_tags(&mut self) {
         let params = self.options.user_param.clone();
         let Some(params) = params.as_hash() else { return };
-        let mut names: Vec<&PStr> = params.keys().filter(|k| k.ends_with(b"#")).collect();
+        let mut names: Vec<&Str> = params.keys().filter(|k| k.ends_with(b"#")).collect();
         if names.is_empty() {
             return;
         }
-        let Some(table) = get_tag_table("Image::ExifTool::UserParam") else { return };
+        let Some(table) = get_tag_table("UserParam") else { return };
         names.sort();
         self.vprint(0, "UserParam tags:\n");
         for name in names {
             // normalize case of user param to match existing tag
             if let Some(info) = table.info(name) {
-                let same = |k: &PStr| k.eq_ignore_ascii_case(&info.name());
+                let same = |k: &Str| k.eq_ignore_ascii_case(&info.name());
                 if let Some(k) = self.first_key(same) {
                     info.set("Name", k);
                 }
@@ -1030,7 +960,7 @@ impl ExifTool {
     }
 
     /// Extract tags from the alternate file of a family 8 group ("File1").
-    fn extract_alt_file(&mut self, g8: &PStr) {
+    fn extract_alt_file(&mut self, g8: &Str) {
         let Some(handle) = self.alt(&g8.to_text()) else { return };
         let mut alt = handle.0.borrow_mut();
         if alt.flag("DID_EXTRACT") {
@@ -1053,13 +983,13 @@ impl ExifTool {
         }
         alt.extract_file(&file, &[]);
         if alt.flag("GeolocationRead") {
-            // (both files have the same options in Perl, and looking for the location changes them)
-            self.options.print_conv = Sv::Int(0);
-            self.options.duplicates = Sv::Int(0);
+            // (both files have the same options in ExifTool, and looking for the location changes them)
+            self.options.print_conv = Value::Int(0);
+            self.options.duplicates = Value::Int(0);
         }
         let err = alt.raw_value("Error");
         if err.truthy() {
-            self.warn([&err.to_pstr()[..], b" \"", &file, b"\""].concat());
+            self.warn([&err.to_str()[..], b" \"", &file, b"\""].concat());
         }
         // set family 8 group name for all tags
         for key in alt.all_keys() {
@@ -1070,22 +1000,19 @@ impl ExifTool {
         alt.set("DID_EXTRACT", 1);
     }
 
-    /// `$self->CopyAltInfo($group8, $tags)`: copy tags from an alternate file. The keys
-    /// are changed to those used in this object.
-    ///
-    /// @perl Image::ExifTool::CopyAltInfo
-    pub fn copy_alt_info(&mut self, g8: &PStr, tags: &mut [PStr]) {
+    /// Copy tags from an alternate file. The keys are changed to those used in this object.
+    pub fn copy_alt_info(&mut self, g8: &Str, tags: &mut [Str]) {
         let digits: Vec<u8> = g8.iter().copied().filter(u8::is_ascii_digit).collect();
         let Some(handle) = self.alt_exiftool.get(g8).cloned().filter(|_| !digits.is_empty()) else { return };
         let alt = handle.0.borrow();
         // increment file order
-        let alt_order = (Sv::from(digits).to_num() + 1.0) * 100_000.0;
+        let alt_order = (Value::from(digits).to_num() + 1.0) * 100_000.0;
         for tag in tags {
             // (key is like "Make #[File1]", or "Make #[File1](1)" for a duplicate)
             let name = get_tag_name(tag);
             let number = tag.get(name.len() + 1..).unwrap_or(&[]);
-            let key: PStr = [&name[..], b" #[", g8, b"]", number].concat().into();
-            if !self.value.get(&key).is_some_and(Sv::is_defined) {
+            let key: Str = [&name[..], b" #[", g8, b"]", number].concat().into();
+            if !self.value.get(&key).is_some_and(Value::is_defined) {
                 if let Some(v) = alt.value.get(tag) {
                     self.value.insert(key.clone(), v.clone());
                 }
@@ -1100,36 +1027,31 @@ impl ExifTool {
         }
     }
 
-    /// `$self->AddCleanup($sub)`: function to call before returning from ExtractInfo.
-    ///
-    /// @perl Image::ExifTool::AddCleanup
+    /// Add a function to call after a file has been read.
     pub fn add_cleanup(&mut self, f: fn(&mut ExifTool)) {
         self.cleanup.push(f);
     }
 
-    /// `$self->ExtractBinary($offset, $length, $tag)`: read binary data from the file,
-    /// or return a description of it if the tag wasn't requested. `None` on error. (The offset
-    /// and the length may be values of tags that aren't numbers.)
-    ///
-    /// @perl Image::ExifTool::ExtractBinary
+    /// Read binary data from the file, or return a description of it if the tag wasn't requested. `None` on error. (The
+    /// offset and the length may be values of tags that aren't numbers.)
     pub fn extract_binary(
         &mut self,
-        offset: impl Into<Sv>,
-        length: impl Into<Sv>,
+        offset: impl Into<Value>,
+        length: impl Into<Value>,
         tag: Option<&str>,
-    ) -> Option<PStr> {
+    ) -> Option<Str> {
         self.extract_block(&offset.into(), &length.into(), [false; 2], tag)
     }
 
-    /// The same as [`extract_binary`](Self::extract_binary). `used` says that the offset and the
-    /// length were numbers in a calculation before, so that Perl gives no warning about them again.
+    /// The same as [`extract_binary`](Self::extract_binary). `used` says that the offset and the length were numbers in a
+    /// calculation before, so that there is no warning about them again.
     pub fn extract_block(
         &mut self,
-        offset: &Sv,
-        length: &Sv,
+        offset: &Value,
+        length: &Value,
         used: [bool; 2],
         tag: Option<&str>,
-    ) -> Option<PStr> {
+    ) -> Option<Str> {
         let mut is_preview = false;
         if let Some(tag) = tag.filter(|t| !t.is_empty()) {
             if tag == "PreviewImage" {
@@ -1144,11 +1066,11 @@ impl ExifTool {
                 && !self.options.validate.truthy()
                 && !self.req_tag_lookup.contains(lc.as_bytes())
             {
-                return Some([b"Binary data ", &length.to_pstr()[..], b" bytes"].concat().into());
+                return Some([b"Binary data ", &length.to_str()[..], b" bytes"].concat().into());
             }
         }
         let raf = self.raf();
-        let number = |val: &Sv, used: bool| if used { val.numify() } else { val.clone() };
+        let number = |val: &Value, used: bool| if used { val.numify() } else { val.clone() };
         if raf.seek_to(&number(offset, used[0])) {
             if let Some(d) = raf.read_size(&number(length, used[1])) {
                 return Some(d);
@@ -1168,22 +1090,22 @@ impl ExifTool {
         self.alt_exiftool.get(g8.as_bytes()).cloned()
     }
 
-    /// `$$self{REQ_TAG_LOOKUP}{lc $tag}`: was this tag requested by name?
+    /// Was this tag requested by name?
     pub fn is_requested(&self, tag: &str) -> bool {
         self.req_tag_lookup.contains(tag.to_ascii_lowercase().as_bytes())
     }
 
     /// Should a directory be extracted as a block of data? This depends on the BlockExtract
     /// option, and on whether the tag was requested by name or is to be copied to another file.
-    pub fn wants_block(&self, tag: &PStr) -> bool {
+    pub fn wants_block(&self, tag: &Str) -> bool {
         let tag = tag.to_ascii_lowercase();
         self.option("BlockExtract").truthy()
             || self.req_tag_lookup.contains(&tag[..])
             || (self.flag("TAGS_FROM_FILE") && !self.excl_tag_lookup.contains(&tag[..]))
     }
 
-    /// Value of a tag that was stored ([`Sv::Undef`] if it doesn't exist).
-    pub fn raw_value(&self, key: impl AsRef<[u8]>) -> Sv {
+    /// Value of a tag that was stored ([`Value::Undef`] if it doesn't exist).
+    pub fn raw_value(&self, key: impl AsRef<[u8]>) -> Value {
         self.value.get(key.as_ref()).cloned().unwrap_or_default()
     }
 }

@@ -5,8 +5,8 @@
 //! | Module | Contents |
 //! |---|---|
 //! | [`tag`], [`table`] | tag definitions and tables |
-//! | [`registry`], [`methods`] | functions by their Perl name |
-//! | [`options`], [`config`] | API options, configuration files |
+//! | [`modules`] | which parts of ExifTool would be loaded |
+//! | [`options`] | API options |
 //! | [`binary`], [`charset`] | numbers and text in binary data |
 //! | [`raf`], [`out`], [`files`] | reading and writing files |
 //! | [`dirs`], [`binary_data`], [`found`] | processing directories and storing tags |
@@ -15,7 +15,7 @@
 //! | [`convert`] | conversions shared by many formats |
 //! | [`filetype`] | file type identification |
 //! | [`jpeg`], [`tiff`] | JPEG files, and TIFF files and data |
-//! | [`insert`] | tag values in strings (`-p`) |
+//! | [`insert`], [`expression`] | tag values in strings (`-p`), and changes of these values |
 //! | [`lists`] | lists of all tags and groups |
 //! | [`image_hash`] | hash of the image data |
 //! | [`generate`] | generated values: current time, unique IDs |
@@ -25,10 +25,10 @@ pub mod binary;
 pub mod binary_data;
 pub mod charset;
 pub mod composite;
-pub mod config;
 pub mod convert;
 pub mod dirinfo;
 pub mod dirs;
+pub mod expression;
 pub mod extract;
 pub mod files;
 pub mod filetype;
@@ -42,14 +42,14 @@ pub mod insert;
 pub mod jpeg;
 pub mod lists;
 pub mod lookup;
-pub mod methods;
+pub mod modules;
 pub mod options;
 pub mod out;
 pub mod patches;
 pub mod raf;
-pub mod registry;
 pub mod shortcuts;
 pub mod stack;
+pub mod stdio;
 pub mod table;
 pub mod tag;
 pub mod tiff;
@@ -57,64 +57,63 @@ pub mod trailer;
 pub mod value;
 pub mod verbose;
 
-use crate::data::Node;
 use crate::formats::html_dump::HtmlDump;
-use crate::perl::eval::OuterMatch;
-use crate::perl::{HashRef, PStr, Sv};
+use crate::lang::Language;
+use crate::value::{HashRef, Str, Value};
 use crate::write::fixup::FixupRef;
 use crate::write::state::WriteState;
 use indexmap::{IndexMap, IndexSet};
 use options::Options;
 use raf::Raf;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use tag::TagRef;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::rc::Rc;
-use tag::TagRef;
 
 /// Hash that remembers insertion order, for lookups that are listed.
 pub type FxIndexMap<K, V> = IndexMap<K, V, FxBuildHasher>;
 pub type FxIndexSet<K> = IndexSet<K, FxBuildHasher>;
 
-/// Escaping applied to returned values (`ESCAPE_PROC`).
+/// Escaping applied to returned values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Escape {
     Xml,
     Html,
 }
 
-/// Information about one instance of a tag (`$$self{TAG_EXTRA}{$tag}`).
+/// Information about one instance of a tag.
 #[derive(Clone, Default, Debug)]
 pub struct TagExtra {
     /// Group names for families that differ from the definition of the tag.
-    pub g0: Option<PStr>,
-    pub g1: Option<PStr>,
+    pub g0: Option<Str>,
+    pub g1: Option<Str>,
     /// Document number ("1-2").
-    pub g3: Option<PStr>,
+    pub g3: Option<Str>,
     /// Metadata path.
-    pub g5: Option<PStr>,
+    pub g5: Option<Str>,
     /// EXIF format.
-    pub g6: Option<PStr>,
+    pub g6: Option<Str>,
     /// Alternate file ("File1").
-    pub g8: Option<PStr>,
-    /// `BinVal`: original binary value.
-    pub bin_val: Option<PStr>,
-    /// `Rational`: original fractions of rational numbers.
-    pub rational: Option<PStr>,
+    pub g8: Option<Str>,
+    /// Original binary value.
+    pub bin_val: Option<Str>,
+    /// Original fractions of rational numbers.
+    pub rational: Option<Str>,
     /// Items of a list when the NoList option of `ListItem` etc. is in effect.
-    pub no_list: Option<Vec<Sv>>,
+    pub no_list: Option<Vec<Value>>,
     pub no_list_del: bool,
-    /// `Struct`: names and list indices of the XMP properties that contain the value.
-    pub struct_props: Option<Vec<Vec<PStr>>>,
-    /// `Fixup`: pointers in maker notes that were extracted as a block.
+    /// Names and list indices of the XMP properties that contain the value.
+    pub struct_props: Option<Vec<Vec<Str>>>,
+    /// Pointers in maker notes that were extracted as a block.
     pub fixup: Option<FixupRef>,
-    /// Everything else, by Perl name.
-    pub other: Vec<(&'static str, Sv)>,
+    /// Everything else by its name.
+    pub other: Vec<(&'static str, Value)>,
 }
 
 impl TagExtra {
     /// Group name for a family.
-    pub fn group(&self, family: i64) -> Option<&PStr> {
+    pub fn group(&self, family: i64) -> Option<&Str> {
         match family {
             0 => self.g0.as_ref(),
             1 => self.g1.as_ref(),
@@ -126,7 +125,7 @@ impl TagExtra {
         }
     }
 
-    pub fn set_group(&mut self, family: i64, name: PStr) {
+    pub fn set_group(&mut self, family: i64, name: Str) {
         let g = match family {
             0 => &mut self.g0,
             1 => &mut self.g1,
@@ -139,13 +138,13 @@ impl TagExtra {
         *g = Some(name);
     }
 
-    /// One of the values without a field here, by Perl name.
-    pub fn get(&self, key: &str) -> Sv {
+    /// One of the values without a field here.
+    pub fn get(&self, key: &str) -> Value {
         debug_assert!(!matches!(key, "BinVal" | "Rational" | "Struct" | "Fixup" | "NoList"), "{key} has a field");
-        self.other.iter().find(|(k, _)| *k == key).map_or(Sv::Undef, |(_, v)| v.clone())
+        self.other.iter().find(|(k, _)| *k == key).map_or(Value::Undef, |(_, v)| v.clone())
     }
 
-    pub fn set(&mut self, key: &'static str, v: impl Into<Sv>) {
+    pub fn set(&mut self, key: &'static str, v: impl Into<Value>) {
         let v = v.into();
         match self.other.iter_mut().find(|(k, _)| *k == key) {
             Some((_, old)) => *old = v,
@@ -156,84 +155,82 @@ impl TagExtra {
 
 /// The ExifTool object.
 ///
-/// Members that Perl code reaches as `$$self{NAME}` are fields here if they are
-/// used by the core. All others, including every data member set by tag tables
-/// (`$$self{Model}`), are read with [`ExifTool::get`] and changed with
-/// [`ExifTool::set`].
+/// What the core remembers about a file has a field here. Everything else, such as the model of the camera and other values
+/// that the formulas of tag tables need, is read with [`ExifTool::get`] and changed with [`ExifTool::set`].
 pub struct ExifTool {
     pub options: Options,
 
     // ---- what was found in the file: all are keyed by tag key ("Make (1)") ----
     /// `VALUE`: raw values.
-    pub value: FxHashMap<PStr, Sv>,
+    pub value: FxHashMap<Str, Value>,
     /// `TAG_INFO`: definitions.
-    pub tag_info: FxHashMap<PStr, TagRef>,
+    pub tag_info: FxHashMap<Str, TagRef>,
     /// `FILE_ORDER`: order in the file. Fractions are used to insert tags.
-    pub file_order: FxHashMap<PStr, f64>,
+    pub file_order: FxHashMap<Str, f64>,
     /// `TAG_EXTRA`
-    pub tag_extra: FxHashMap<PStr, TagExtra>,
+    pub tag_extra: FxHashMap<Str, TagExtra>,
     /// `PRIORITY`: only for tags with a priority other than 0.
-    pub priority: FxHashMap<PStr, i64>,
+    pub priority: FxHashMap<Str, i64>,
     /// `BOTH`: cached ValueConv and PrintConv values.
-    pub both: FxHashMap<PStr, (Sv, Sv)>,
+    pub both: FxHashMap<Str, (Value, Value)>,
 
     // ---- state while reading a file --------------------------------------------
     /// `FILENAME`
-    pub filename: Option<PStr>,
+    pub filename: Option<Str>,
     /// `RAF`: the file being read.
     pub raf: Option<Raf>,
     /// `FILE_TYPE`: type determined from the extension or contents of the file.
-    pub file_type: PStr,
+    pub file_type: Str,
     /// `FILE_EXT`: upper case file extension.
-    pub file_ext: Option<PStr>,
+    pub file_ext: Option<Str>,
     /// `TIFF_TYPE`: type of TIFF data (APP1, TIFF, NEF...)
-    pub tiff_type: PStr,
+    pub tiff_type: Str,
     /// `BASE`: added to file positions of embedded data.
     pub base: i64,
     /// `DIR_NAME`: directory being processed.
-    pub dir_name: Option<PStr>,
+    pub dir_name: Option<Str>,
     /// `PATH`: names of all directories being processed.
-    pub path: Vec<PStr>,
+    pub path: Vec<Str>,
     /// Number of files that contain the current one.
     pub(crate) embedded_level: usize,
     /// `INDENT`: for verbose messages.
     pub indent: String,
     /// `DOC_NUM`: number of the embedded document being processed ("1-2").
-    pub doc_num: Sv,
+    pub doc_num: Value,
     /// `DOC_COUNT`
     pub doc_count: i64,
     /// `HAS_DOC`
-    pub has_doc: FxHashSet<PStr>,
+    pub has_doc: FxHashSet<Str>,
     /// `SET_GROUP0`, `SET_GROUP1`: override groups of all tags.
-    pub set_group0: Option<PStr>,
-    pub set_group1: Option<PStr>,
+    pub set_group0: Option<Str>,
+    pub set_group1: Option<Str>,
     /// `NUM_FOUND`: number of tags found, including duplicates.
     pub num_found: i64,
     /// `LIST_TAGS`: tag keys of active lists by [address](addr) of their definition.
-    pub list_tags: FxHashMap<usize, PStr>,
+    pub list_tags: FxHashMap<usize, Str>,
     /// `NO_LIST`: if this is set (even to false), further items of a list are collected in
     /// [`TagExtra::no_list`] instead of the value. If it is true, no new list is started.
     pub no_list: Option<bool>,
     /// `DUPL_TAG`: last index used for duplicates.
-    pub dupl_tag: FxHashMap<PStr, i64>,
+    pub dupl_tag: FxHashMap<Str, i64>,
     /// `COMP_KEYS`: references to a tag key from the values of Composite tags.
-    pub comp_keys: FxHashMap<PStr, Vec<(HashRef, PStr)>>,
+    pub comp_keys: FxHashMap<Str, Vec<(HashRef, Str)>>,
     /// `PROCESSED`: directory names by file position.
-    pub processed: FxHashMap<i64, PStr>,
+    pub processed: FxHashMap<i64, Str>,
     /// `DIR_COUNT`
-    pub dir_count: FxHashMap<PStr, i64>,
+    pub dir_count: FxHashMap<Str, i64>,
     /// `FOUND_DIR`
-    pub found_dir: FxHashSet<PStr>,
+    pub found_dir: FxHashSet<Str>,
     /// `PRIORITY_DIR`
-    pub priority_dir: PStr,
+    pub priority_dir: Str,
     /// `LOW_PRIORITY_DIR`
-    pub low_priority_dir: FxHashSet<PStr>,
+    pub low_priority_dir: FxHashSet<Str>,
     /// `WAS_WARNED`: how often each warning was issued.
-    pub was_warned: FxIndexMap<PStr, i64>,
+    pub was_warned: FxIndexMap<Str, i64>,
     /// `NO_UNKNOWN`: don't generate definitions for unknown tags.
     pub no_unknown: bool,
     /// `EXIF_DATA`, `EXIF_POS`, `FIRST_EXIF_POS`
-    pub exif_data: Option<PStr>,
+    pub exif_data: Option<Str>,
     /// Changes of the data that ExifTool makes in place
     pub patches: patches::Patches,
     pub exif_pos: Option<i64>,
@@ -245,29 +242,27 @@ pub struct ExifTool {
 
     // ---- what was requested -----------------------------------------------------
     /// `REQUESTED_TAGS`: tags given as arguments.
-    pub requested_tags: Vec<PStr>,
+    pub requested_tags: Vec<Str>,
     /// `REQ_TAG_LOOKUP`: lower case names of requested tags and groups ("exif:").
-    pub req_tag_lookup: FxHashSet<PStr>,
-    /// Settings at the start of the current call of `ExtractInfo`.
+    pub req_tag_lookup: FxHashSet<Str>,
+    /// Settings when reading the current file was started.
     pub(crate) call: extract::CallState,
     /// `EXCL_TAG_LOOKUP`: lower case names of excluded tags.
-    pub excl_tag_lookup: FxHashSet<PStr>,
+    pub excl_tag_lookup: FxHashSet<Str>,
     /// `EXCL_XMP_LOOKUP`
-    pub excl_xmp_lookup: Option<FxHashSet<PStr>>,
+    pub excl_xmp_lookup: Option<FxHashSet<Str>>,
     /// `FOUND_TAGS`: keys of the tags to return.
-    pub found_tags: Option<Vec<PStr>>,
+    pub found_tags: Option<Vec<Str>>,
 
     // ---- other ------------------------------------------------------------------
     /// `CUR_LANG`: translations for the current language.
-    pub cur_lang: Option<Node>,
+    pub cur_lang: Option<Language>,
     /// `ESCAPE_PROC`
     pub escape_proc: Option<Escape>,
     /// `GLOBAL_TIME_OFFSET`
-    pub global_time_offset: Option<Sv>,
+    pub global_time_offset: Option<Value>,
     /// `ALT_EXIFTOOL`: objects for alternate files by group ("File1").
-    pub alt_exiftool: FxIndexMap<PStr, EtHandle>,
-    /// `$1` etc. in expressions that don't match anything themselves.
-    pub outer_match: OuterMatch,
+    pub alt_exiftool: FxIndexMap<Str, EtHandle>,
     /// `Cleanup`: functions to call after reading a file.
     pub cleanup: Vec<fn(&mut ExifTool)>,
     /// `FILE_SEQUENCE`, `FILES_WRITTEN`
@@ -278,7 +273,7 @@ pub struct ExifTool {
     /// Everything used only for QuickTime files.
     pub qt: crate::formats::quicktime::State,
     /// All other members.
-    pub members: FxHashMap<PStr, Sv>,
+    pub members: FxHashMap<Str, Value>,
     /// State of format modules: see [`ExifTool::state`].
     state: FxHashMap<TypeId, Box<dyn Any>>,
     kept_state: FxHashMap<TypeId, Box<dyn Any>>,
@@ -290,18 +285,7 @@ pub fn addr(t: &TagRef) -> usize {
 }
 
 impl ExifTool {
-    /// @perl Image::ExifTool::new
     pub fn new() -> ExifTool {
-        let et = ExifTool::without_tables();
-        // make sure our main Exif tag table has been loaded
-        table::get_tag_table("Image::ExifTool::Exif::Main");
-        et
-    }
-
-    /// An object for running a configuration file. This is done before the first table is loaded,
-    /// so that the file can change everything that happens then.
-    pub(crate) fn without_tables() -> ExifTool {
-        table::require("Image::ExifTool");
         let mut et = ExifTool {
             options: Options::default(),
             value: FxHashMap::default(),
@@ -312,15 +296,15 @@ impl ExifTool {
             both: FxHashMap::default(),
             filename: None,
             raf: None,
-            file_type: PStr::EMPTY,
+            file_type: Str::EMPTY,
             file_ext: None,
-            tiff_type: PStr::EMPTY,
+            tiff_type: Str::EMPTY,
             base: 0,
             dir_name: None,
             path: Vec::new(),
             embedded_level: 0,
             indent: String::new(),
-            doc_num: Sv::Undef,
+            doc_num: Value::Undef,
             doc_count: 0,
             has_doc: FxHashSet::default(),
             set_group0: None,
@@ -333,7 +317,7 @@ impl ExifTool {
             processed: FxHashMap::default(),
             dir_count: FxHashMap::default(),
             found_dir: FxHashSet::default(),
-            priority_dir: PStr::EMPTY,
+            priority_dir: Str::EMPTY,
             low_priority_dir: FxHashSet::default(),
             was_warned: FxIndexMap::default(),
             no_unknown: false,
@@ -352,7 +336,6 @@ impl ExifTool {
             cur_lang: None,
             escape_proc: None,
             global_time_offset: None,
-            outer_match: OuterMatch::default(),
             alt_exiftool: FxIndexMap::default(),
             cleanup: Vec::new(),
             file_sequence: 0,
@@ -366,12 +349,12 @@ impl ExifTool {
         et.clear_options(); // create default options
         // initialize our new groups for writing
         et.set_new_groups(&[]);
+        // make sure our main Exif tag table has been loaded
+        table::table("Exif::Main");
         et
     }
 
     /// Reset members before reading or writing a new file.
-    ///
-    /// @perl Image::ExifTool::Init
     pub fn init(&mut self) {
         // delete all DataMember variables (lower-case names)
         self.members.retain(|k, _| !k.iter().any(u8::is_ascii_lowercase));
@@ -394,7 +377,7 @@ impl ExifTool {
         self.image_hash = None;
         self.set_group0 = None;
         self.set_group1 = None;
-        self.doc_num = Sv::Undef;
+        self.doc_num = Value::Undef;
         self.doc_count = 0;
         self.base = 0;
         self.file_order.clear();
@@ -415,29 +398,29 @@ impl ExifTool {
         self.path.clear();
         self.num_found = 0;
         self.indent = "  ".into();
-        self.priority_dir = PStr::EMPTY;
+        self.priority_dir = Str::EMPTY;
         self.low_priority_dir.clear();
         self.low_priority_dir.insert("PreviewIFD".into());
-        self.tiff_type = PStr::EMPTY;
+        self.tiff_type = Str::EMPTY;
         self.members.remove(&b"FMT_EXPR"[..]);
         self.has_doc.clear();
         for k in ["Make", "Model", "CameraType", "FileType"] {
             self.set(k, "");
         }
         if self.options.html_dump.truthy() {
-            table::require("Image::ExifTool::HtmlDump");
+            modules::require("HtmlDump");
             self.html_dump = Some(Box::default());
         }
     }
 
     // ---- members ----------------------------------------------------------------
 
-    /// `$$self{$name}`: any member by its Perl name (undef if it doesn't exist).
-    /// Members that have a field are included if they are simple values.
-    pub fn get(&self, name: impl AsRef<[u8]>) -> Sv {
+    /// Something that is remembered about the file (undefined if it isn't known). This includes the fields with simple
+    /// values, by the names that ExifTool has for them.
+    pub fn get(&self, name: impl AsRef<[u8]>) -> Value {
         let name = name.as_ref();
         if name.first().is_some_and(u8::is_ascii_uppercase) {
-            let opt = |v: &Option<PStr>| Sv::from(v.clone());
+            let opt = |v: &Option<Str>| Value::from(v.clone());
             match name {
                 b"FILENAME" => return opt(&self.filename),
                 // (not defined until it is known)
@@ -446,7 +429,7 @@ impl ExifTool {
                 b"TIFF_TYPE" => return self.tiff_type.clone().into(),
                 b"BASE" => return self.base.into(),
                 b"DIR_NAME" => return opt(&self.dir_name),
-                b"INDENT" => return Sv::str(&self.indent),
+                b"INDENT" => return Value::str(&self.indent),
                 b"DOC_NUM" => return self.doc_num.clone(),
                 b"DOC_COUNT" => return self.doc_count.into(),
                 b"SET_GROUP0" => return opt(&self.set_group0),
@@ -458,8 +441,8 @@ impl ExifTool {
                 b"FIRST_EXIF_POS" => return self.first_exif_pos.into(),
                 b"FILE_SEQUENCE" => return self.file_sequence.into(),
                 b"FILES_WRITTEN" => return self.files_written.into(),
-                b"PATH" => return Sv::list(self.path.iter().map(Sv::from).collect()),
-                b"HTML_DUMP" => return if self.html_dump.is_some() { Sv::Int(1) } else { Sv::Undef },
+                b"PATH" => return Value::list(self.path.iter().map(Value::from).collect()),
+                b"HTML_DUMP" => return if self.html_dump.is_some() { Value::Int(1) } else { Value::Undef },
                 b"CHANGED" => return self.w.changed.into(),
                 _ => {}
             }
@@ -467,18 +450,17 @@ impl ExifTool {
         self.members.get(name).cloned().unwrap_or_default()
     }
 
-    /// `$$self{$name} = $val`: set a member by its Perl name. Use the field directly if there is
-    /// one.
-    pub fn set(&mut self, name: impl AsRef<[u8]>, val: impl Into<Sv>) {
+    /// Remember something about the file. Use the field directly if there is one.
+    pub fn set(&mut self, name: impl AsRef<[u8]>, val: impl Into<Value>) {
         let name = name.as_ref();
-        let v: Sv = val.into();
+        let v: Value = val.into();
         if name.first().is_some_and(u8::is_ascii_uppercase) {
-            let opt = |v: Sv| v.defined().map(|v| v.to_pstr());
+            let opt = |v: Value| v.defined().map(|v| v.to_str());
             match name {
                 b"FILENAME" => return self.filename = opt(v),
-                b"FILE_TYPE" => return self.file_type = v.to_pstr(),
+                b"FILE_TYPE" => return self.file_type = v.to_str(),
                 b"FILE_EXT" => return self.file_ext = opt(v),
-                b"TIFF_TYPE" => return self.tiff_type = v.to_pstr(),
+                b"TIFF_TYPE" => return self.tiff_type = v.to_str(),
                 b"BASE" => return self.base = v.to_int(),
                 b"DIR_NAME" => return self.dir_name = opt(v),
                 b"INDENT" => return self.indent = v.to_text(),
@@ -487,14 +469,14 @@ impl ExifTool {
                 b"SET_GROUP0" => return self.set_group0 = opt(v),
                 b"SET_GROUP1" => return self.set_group1 = opt(v),
                 b"NUM_FOUND" => return self.num_found = v.to_int(),
-                b"PRIORITY_DIR" => return self.priority_dir = v.to_pstr(),
+                b"PRIORITY_DIR" => return self.priority_dir = v.to_str(),
                 b"EXIF_DATA" => return self.exif_data = opt(v),
                 b"EXIF_POS" => return self.exif_pos = v.defined().map(|v| v.to_int()),
                 b"FIRST_EXIF_POS" => return self.first_exif_pos = v.defined().map(|v| v.to_int()),
                 b"FILE_SEQUENCE" => return self.file_sequence = v.to_int(),
                 b"FILES_WRITTEN" => return self.files_written = v.to_int(),
                 b"PATH" => {
-                    self.path = v.as_list().map(|l| l.iter().map(Sv::to_pstr).collect()).unwrap_or_default();
+                    self.path = v.as_list().map(|l| l.iter().map(Value::to_str).collect()).unwrap_or_default();
                     return;
                 }
                 b"CHANGED" => return self.w.changed = v.to_int(),
@@ -504,7 +486,7 @@ impl ExifTool {
         self.members.insert(name.into(), v);
     }
 
-    /// `if ($$self{$name})`
+    /// Is this something else than 0 or an empty text?
     pub fn flag(&self, name: impl AsRef<[u8]>) -> bool {
         self.get(name).truthy()
     }
@@ -515,17 +497,22 @@ impl ExifTool {
     }
 
     /// A member as a string (empty if it doesn't exist).
-    pub fn str(&self, name: impl AsRef<[u8]>) -> PStr {
-        self.get(name).to_pstr()
+    pub fn str(&self, name: impl AsRef<[u8]>) -> Str {
+        self.get(name).to_str()
     }
 
-    /// `delete $$self{$name}`
-    pub fn delete(&mut self, name: impl AsRef<[u8]>) -> Sv {
+    /// Is an item in the list with this name?
+    pub fn has_item(&self, list: impl AsRef<[u8]>, item: impl AsRef<[u8]>) -> bool {
+        matches!(self.get(list), Value::Array(items) if items.borrow().iter().any(|v| v.to_str()[..] == *item.as_ref()))
+    }
+
+    /// Forget something, and return what it was.
+    pub fn delete(&mut self, name: impl AsRef<[u8]>) -> Value {
         let name = name.as_ref();
         let old = self.get(name);
         if self.members.remove(name).is_none() && old.is_defined() {
             // (it has a field)
-            self.set(name, Sv::Undef);
+            self.set(name, Value::Undef);
         }
         old
     }
@@ -547,21 +534,20 @@ impl ExifTool {
 
     // ---- frequently used settings -------------------------------------------------
 
-    /// `$$self{OPTIONS}{Verbose}`: verbose level.
+    /// The verbose level.
     pub fn verbose(&self) -> i64 {
         self.options.verbose.to_int()
     }
 
-    /// `$$self{OPTIONS}{Unknown}`: 1 to extract unknown tags, 2 to include those from
-    /// binary data.
+    /// 1 to extract unknown tags, 2 to include those from binary data.
     pub fn unknown(&self) -> i64 {
         self.options.unknown.to_int()
     }
 
-    /// `$$self{DOC_NUM} = ++$$self{DOC_COUNT}`: start the next embedded document.
+    /// Start the next embedded document.
     pub fn next_doc(&mut self) {
         self.doc_count += 1;
-        self.doc_num = Sv::Int(self.doc_count);
+        self.doc_num = Value::Int(self.doc_count);
     }
 
     /// The file being read. Panics if there is none, so use it only while a file is

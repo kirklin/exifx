@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Hash of the image data in a file (the `ImageDataHash` tag).
 
-use super::raf::Raf;
 use super::ExifTool;
+use super::raf::Raf;
 use md5::Digest;
 
-/// `$$self{ImageDataHash}`: a digest object to which readers add the image data they
+/// `ImageDataHash`: a digest object to which readers add the image data they
 /// come across.
 pub struct ImageHash {
     kind: Kind,
@@ -30,7 +30,7 @@ impl ImageHash {
         ImageHash { kind, empty: true }
     }
 
-    /// `$hash->add($data)`
+    /// `add`
     pub fn add(&mut self, data: &[u8]) {
         self.empty &= data.is_empty();
         match &mut self.kind {
@@ -40,7 +40,7 @@ impl ImageHash {
         }
     }
 
-    /// `$hash->hexdigest`, or `None` if there was no data.
+    /// `hexdigest`, or `None` if there was no data.
     pub fn hex_digest(self) -> Option<String> {
         if self.empty {
             return None;
@@ -55,12 +55,10 @@ impl ImageHash {
 }
 
 impl ExifTool {
-    /// `$self->ImageDataHash($raf, $size, $type, $noMsg)`: add data at the current
+    /// `ImageDataHash`: add data at the current
     /// position of the file to the hash (up to the end if `size` is `None`), and return
     /// its length. Nothing is done unless a hash was requested. Problems are only reported
     /// if there is a description of the data.
-    ///
-    /// @perl Image::ExifTool::ImageDataHash
     pub fn image_data_hash(&mut self, raf: &Raf, size: Option<i64>, what: Option<&str>, quiet: bool) -> i64 {
         super::binary::init_order();
         if self.image_hash.is_none() {

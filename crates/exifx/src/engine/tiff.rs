@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TIFF files, and TIFF data in other files (EXIF).
 
+use super::{filetype, ExifTool};
 use super::binary::{get16u, get32u, get8u, put16, put32, set32, set_byte_order, Order};
 use super::dirinfo::DirInfo;
+use super::modules::require;
 use super::out::OutFile;
 use super::raf::Raf;
-use super::table::{get_tag_table, require, table, Table};
-use super::ExifTool;
-use crate::data::Kind;
-use crate::formats::sony::finish_arw;
+use super::table::{get_tag_table, table, Table};
+use crate::rx;
 use crate::formats::{bigtiff, geotiff};
-use crate::perl::{PStr, Sv};
+use crate::formats::sony::finish_arw;
+use crate::value::{Str, Value};
 use crate::write::canon_raw::write_cr2;
 use crate::write::image_data::ImageData;
 use crate::write::writer::copy_block;
-use crate::{pdata, rx};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -24,33 +24,31 @@ const RW2_MAGIC: &[u8; 16] = b"\x88\xe7\x74\xd8\xf8\x25\x1d\x4d\x94\x7a\x6e\x77\
 /// The start of TIFF data.
 pub struct TiffHeader {
     /// The header with an optional signature, or all data if it isn't read from a file.
-    pub data: PStr,
+    pub data: Str,
     pub base: i64,
     /// Byte order: "II" or "MM".
-    pub order: PStr,
+    pub order: Str,
     /// Number that identifies the format: 0x2a for TIFF, but some RAW formats have their own.
     pub identifier: i64,
     /// Offset of the first IFD.
     pub offset: i64,
     /// Type of TIFF data (APP1, TIFF, NEF...).
-    pub file_type: PStr,
+    pub file_type: Str,
     pub table: Option<Table>,
     pub raf: Option<Raf>,
     /// Signature of Canon RAW files.
-    pub canon_sig: Option<PStr>,
+    pub canon_sig: Option<Str>,
     /// Other signature after the header.
-    pub other_sig: Option<PStr>,
+    pub other_sig: Option<Str>,
     /// Was there an error while copying the data before the header?
     pub write_error: bool,
 }
 
 impl ExifTool {
-    /// `$self->ProcessTIFF($dirInfo, $table)`: read or write TIFF data, from a file (`raf`) or
+    /// `ProcessTIFF`: read or write TIFF data, from a file (`raf`) or
     /// from memory. `Parent` is the type of the data. The table for the first IFD is EXIF by
     /// default. Returns 1 if this looks like valid TIFF data, 0 if not, and -1 if there was a
     /// write error. This may be called while other EXIF is being processed.
-    ///
-    /// @perl Image::ExifTool::ProcessTIFF, Image::ExifTool::ProcessEXIF
     pub fn process_tiff(&mut self, dir: &mut DirInfo, table: Option<Table>) -> i64 {
         let (data, pos) = (self.exif_data.clone(), self.exif_pos);
         let result = self.do_process_tiff(dir, table);
@@ -63,16 +61,13 @@ impl ExifTool {
     }
 
     /// Process TIFF data as an embedded document.
-    ///
-    /// @perl Image::ExifTool::ProcessSubTIFF
     fn process_sub_tiff(&mut self, dir: &mut DirInfo, table: Option<Table>) -> i64 {
         self.next_doc();
         let result = self.process_tiff(dir, table);
-        self.doc_num = Sv::Undef;
+        self.doc_num = Value::Undef;
         result
     }
 
-    /// @perl Image::ExifTool::DoProcessTIFF
     fn do_process_tiff(&mut self, dir: &mut DirInfo, given_table: Option<Table>) -> i64 {
         let mut header = match self.read_tiff_header(dir, given_table) {
             Ok(h) => h,
@@ -133,7 +128,7 @@ impl ExifTool {
     /// What must be done after reading all IFDs.
     fn finish_tiff(&mut self, raf: Option<&Raf>) {
         // process GeoTiff information if available
-        if self.value.get(&b"GeoTiffDirectory"[..]).is_some_and(Sv::truthy) {
+        if self.value.get(&b"GeoTiffDirectory"[..]).is_some_and(Value::truthy) {
             geotiff::process_geotiff(self);
         }
         // process information in recognized trailers
@@ -166,7 +161,7 @@ impl ExifTool {
         }
         if self.tiff_type == "TIFF" {
             self.found_page_count();
-        } else if self.tiff_type == "NRW" && self.value.get(&b"NEFLinearizationTable"[..]).is_some_and(Sv::truthy) {
+        } else if self.tiff_type == "NRW" && self.value.get(&b"NEFLinearizationTable"[..]).is_some_and(Value::truthy) {
             // fix NEF type if misidentified as NRW
             self.tiff_type = "NEF".into();
             self.override_file_type("NEF", None, None);
@@ -202,7 +197,7 @@ impl ExifTool {
             // write Canon CR2 specially because it has a header we want to preserve,
             // and possibly trailers added by the Canon utilities and/or PhotoMechanic
             ifd.out_file = Some(out.clone());
-            require("Image::ExifTool::CanonRaw");
+            require("CanonRaw");
             ok &= write_cr2(self, &mut ifd, table) != 0;
         } else {
             ok = self.write_tiff_data(header, &mut ifd, table, &out, ok);
@@ -232,7 +227,7 @@ impl ExifTool {
         let sig = match &header.other_sig {
             _ if header.file_type == "EXIF" => "ExifMeta".into(), // force this signature for all EXIF files
             Some(sig) => sig.clone(),
-            None => PStr::EMPTY,
+            None => Str::EMPTY,
         };
         let offset = 8 + sig.len() as i64;
         // construct tiff header
@@ -261,7 +256,7 @@ impl ExifTool {
                 if self.tiff_type == "ARW" && ok {
                     // write any required ARW trailer and patch other ARW quirks
                     // (this copies the image data as well)
-                    require("Image::ExifTool::Sony");
+                    require("Sony");
                     let image_data = std::mem::take(&mut ifd.image_data);
                     if let Err(problem) = finish_arw(self, out, data, image_data.blocks()) {
                         self.error(problem);
@@ -293,7 +288,7 @@ impl ExifTool {
         if let Some(t) = &mut trailer {
             t.out_file = Some(OutFile::mem()); // rewrite trailer(s)
             t.set("ScanForTrailer", 1); // scan for AFCP if necessary
-            self.set("TrailerStart", Sv::Num(end));
+            self.set("TrailerStart", Value::Num(end));
             // rewrite all trailers to buffer
             if self.process_trailers(t) != 0 {
                 // calculate unused bytes before trailer
@@ -336,7 +331,7 @@ impl ExifTool {
         // (a part of a byte can't be copied)
         let size = exact_size.ceil() as i64;
         let is_whole = exact_size.fract() == 0.0;
-        let bytes = Sv::Num(exact_size);
+        let bytes = Value::Num(exact_size);
         if self.w.deletes("Trailer") && !known.truthy() {
             self.vprint(0, format!("  Deleting unknown trailer ({bytes} bytes)\n"));
             self.w.changed += 1;
@@ -372,9 +367,9 @@ impl ExifTool {
         if !version.truthy() {
             return;
         }
-        let version = version.to_pstr();
+        let version = version.to_str();
         let known = rx!(r"^(\d+) (\d+)").captures(&version).is_some_and(|c| {
-            Sv::from([&c[1], b".", &c[2]].concat()).to_num() <= 1.7
+            Value::from([&c[1], b".", &c[2]].concat()).to_num() <= 1.7
         });
         if !known {
             let version: Vec<u8> = version.iter().map(|b| if *b == b' ' { b'.' } else { *b }).collect();
@@ -472,7 +467,7 @@ impl ExifTool {
         let is_exif = dir.parent() == "EXIF";
         let amount = if is_exif { 65536 * 8 } else { 8 };
         // (this must be a copy: if a value is read from the same place and changed, that isn't seen here)
-        let mut data = PStr::from(raf.read(amount).to_vec());
+        let mut data = Str::from(raf.read(amount).to_vec());
         let n = data.len() as i64;
         if n < 8 {
             if n != 0 || dir.out_file.is_none() || !is_exif {
@@ -505,7 +500,7 @@ impl ExifTool {
                 // (create from scratch if there is no data, or if it starts after the end)
                 ((len > 0 || !writing) && start <= data.len() as i64).then(|| data.substr(start, len))
             }
-            None => (!writing).then_some(PStr::EMPTY),
+            None => (!writing).then_some(Str::EMPTY),
         };
     }
 
@@ -543,7 +538,7 @@ impl ExifTool {
         } else if header.identifier == 0x55 && matches!(&file_type[..], "RAW" | "RW2" | "RWL" | "TIFF") {
             // panasonic RAW, RW2 or RWL file
             // test for RW2/RWL magic number
-            let magic = if header.offset >= 0x18 { raf.read(16) } else { PStr::EMPTY };
+            let magic = if header.offset >= 0x18 { raf.read(16) } else { Str::EMPTY };
             if magic[..] == RW2_MAGIC[..] {
                 if file_type != "RWL" {
                     header.file_type = "RW2".into();
@@ -553,7 +548,7 @@ impl ExifTool {
             } else {
                 header.file_type = "RAW".into();
             }
-            header.table = get_tag_table("Image::ExifTool::PanasonicRaw::Main");
+            header.table = get_tag_table("PanasonicRaw::Main");
         } else if file_type == "TIFF" {
             self.identify_other_magic(dir, header, raf)?;
         } else if file_type == "ARW" {
@@ -595,9 +590,9 @@ impl ExifTool {
     /// We have a valid TIFF (or whatever) file: set its type.
     fn set_tiff_file_type(&mut self, dir: &DirInfo, header: &TiffHeader) -> Result<(), i64> {
         let ty = &header.file_type;
-        if !ty.is_empty() && !self.value.get(&b"FileType"[..]).is_some_and(Sv::truthy) {
+        if !ty.is_empty() && !self.value.get(&b"FileType"[..]).is_some_and(Value::truthy) {
             // use file extension to pre-determine type if extension is TIFF-based or type is RAW
-            let known = is_tiff_based(ty) || ty.windows(3).any(|w| w == b"RAW");
+            let known = filetype::is_tiff_based(ty) || ty.windows(3).any(|w| w == b"RAW");
             let ty = ty.to_text();
             self.set_file_type_to(known.then_some(&ty[..]), None, None);
         }
@@ -609,38 +604,24 @@ impl ExifTool {
     }
 }
 
-/// Is this file type based on TIFF?
-fn is_tiff_based(file_type: &PStr) -> bool {
-    let types = pdata!("Image::ExifTool::fileTypeLookup");
-    let entry = types.lookup(file_type).and_then(|n| match n.kind() {
-        Kind::List => Some(n),
-        _ => types.lookup(n.bytes()), // (the same as another type)
-    });
-    let base = entry.and_then(|n| n.at(0)).and_then(|n| match n.kind() {
-        Kind::List => n.at(0), // (the first of several possible types)
-        _ => Some(n),
-    });
-    base.is_some_and(|b| b.bytes() == b"TIFF")
-}
-
 /// Table for the functions that are called to process a file or a directory.
 fn optional(table: Table) -> Option<Table> {
     Some(table).filter(|t| !t.is_none())
 }
 
+/// Process a TIFF or EXIF directory: this is the function of the tables.
+pub fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    et.process_tiff(dir, optional(table))
+}
+
+/// Process a TIFF image inside of another file.
+pub fn process_sub_tiff(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    et.process_sub_tiff(dir, optional(table))
+}
+
 /// Write TIFF data to memory.
-///
-/// @perl Image::ExifTool::WriteTIFF
-fn write_tiff(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_tiff(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     let out = OutFile::mem();
     dir.out_file = Some(out.clone());
     (et.process_tiff(dir, optional(table)) > 0).then(|| out.data())
-}
-
-crate::subs! { "Image::ExifTool" =>
-    Process ProcessTIFF = |et, dir, table| et.process_tiff(dir, optional(table));
-    Process ProcessEXIF = |et, dir, table| et.process_tiff(dir, optional(table));
-    Process DoProcessTIFF = |et, dir, table| et.do_process_tiff(dir, optional(table));
-    Process ProcessSubTIFF = |et, dir, table| et.process_sub_tiff(dir, optional(table));
-    Write WriteTIFF = write_tiff;
 }
