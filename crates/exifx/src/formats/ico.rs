@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `ICO.pm`: Windows icons (ICO) and cursors (CUR).
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-
-crate::subs! { "Image::ExifTool::ICO" =>
-    Process ProcessICO = process_ico;
-}
 
 /// Read an ICO or CUR file. Each image is a sub-document.
-///
-/// @perl Image::ExifTool::ICO::ProcessICO
-fn process_ico(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_ico(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid ICO/CUR file
     let Some(header) = raf.read_exact(6) else { return 0 };

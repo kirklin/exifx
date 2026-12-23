@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MRC.pm`: MRC (Medical Research Council) images of electron microscopes.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::Sv;
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::MRC" =>
-    Process ProcessMRC = process_mrc;
-}
+use crate::value::Value;
 
 /// Validate axes, "MAP" file type and machine stamp.
 fn is_mrc(header: &[u8]) -> bool {
@@ -24,9 +20,7 @@ fn is_mrc(header: &[u8]) -> bool {
 }
 
 /// Extract metadata from an MRC image.
-///
-/// @perl Image::ExifTool::MRC::ProcessMRC
-fn process_mrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_mrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid MRC file
     let Some(header) = raf.read_exact(1024).filter(|b| is_mrc(b)) else { return 0 };
@@ -38,7 +32,7 @@ fn process_mrc(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     // (no samples with extended headers are available for testing)
     if et.flag("ExtendedHeaderSize") && rx!(r"^FEI[12]").is_match(&et.str("ExtendedHeaderType")) {
         process_extended_header(et, &raf);
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
     }
     1
 }

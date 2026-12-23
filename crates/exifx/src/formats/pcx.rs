@@ -1,19 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PCX.pm`: PC Paintbrush images.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-
-crate::subs! { "Image::ExifTool::PCX" =>
-    Process ProcessPCX = process_pcx;
-}
 
 /// Read a PCX file.
-///
-/// @perl Image::ExifTool::PCX::ProcessPCX
-fn process_pcx(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_pcx(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(header) = dir.raf.as_ref().and_then(|raf| raf.read_exact(0x50)) else { return 0 };
     // manufacturer, version, encoding and bits per pixel
     let is_pcx = matches!(header.as_bytes(), [0x0a, 0..=5, 1, 1 | 2 | 4 | 8, ..]);

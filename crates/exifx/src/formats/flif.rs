@@ -1,28 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `FLIF.pm`: reading and writing FLIF (Free Lossless Image Format) images.
 
+use crate::tables;
+use crate::codec::zlib::{raw_deflate, raw_inflate};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
-use crate::engine::tag::{SubDir, TagRef};
+use crate::engine::table::{table, Table};
+use crate::engine::tag::TagRef;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::eval::Vars;
-use crate::perl::num::warn_undef_var;
-use crate::perl::zlib::{raw_deflate, raw_inflate};
-use crate::perl::{PStr, Sv};
+use crate::tables::def::SubDir;
+use crate::value::{Str, Value};
+use crate::value::num::warn_undef_var;
 use crate::write::writer::copy_block;
 
-crate::subs! { "Image::ExifTool::FLIF" =>
-    Process ProcessFLIF = process_flif;
-    Process WriteFLIF = write_flif;
-}
-
 /// Read a variable-length integer. `None` at the end of the file or if it is too long.
-///
-/// @perl Image::ExifTool::FLIF::GetVarInt
 fn get_var_int(raf: &Raf) -> Option<u64> {
     let mut val = 0u64;
     for _ in 0..=9 {
@@ -37,8 +30,6 @@ fn get_var_int(raf: &Raf) -> Option<u64> {
 }
 
 /// Make a variable-length integer.
-///
-/// @perl Image::ExifTool::FLIF::SetVarInt
 fn set_var_int(mut val: u64) -> Vec<u8> {
     let mut buff = vec![(val & 0x7f) as u8];
     while val >> 7 != 0 {
@@ -51,9 +42,7 @@ fn set_var_int(mut val: u64) -> Vec<u8> {
 
 /// Read the header: type, depth, width, height and number of frames (animations only).
 /// Values that can't be read are undef. `None` if this isn't a FLIF file.
-///
-/// @perl Image::ExifTool::FLIF::ReadFLIFHeader
-fn read_flif_header(raf: &Raf) -> Option<Vec<Sv>> {
+fn read_flif_header(raf: &Raf) -> Option<Vec<Value>> {
     // verify this is a valid FLIF file
     let start = raf.read_exact(6)?;
     let (kind, depth) = match start.strip_prefix(b"FLIF")? {
@@ -61,18 +50,16 @@ fn read_flif_header(raf: &Raf) -> Option<Vec<Sv>> {
         _ => return None,
     };
     // decode header information ("FLIF" chunk)
-    let int = |add: u64| get_var_int(raf).map_or(Sv::Undef, |v| Sv::uint(v.wrapping_add(add)));
-    let mut vals = vec![Sv::str(&[kind]), Sv::str(&[depth]), int(1), int(1)];
+    let int = |add: u64| get_var_int(raf).map_or(Value::Undef, |v| Value::uint(v.wrapping_add(add)));
+    let mut vals = vec![Value::str(&[kind]), Value::str(&[depth]), int(1), int(1)];
     if kind > b'H' {
         vals.push(int(2)); // frames
     }
-    vals.last().is_some_and(Sv::is_defined).then_some(vals)
+    vals.last().is_some_and(Value::is_defined).then_some(vals)
 }
 
 /// Extract information from a FLIF file.
-///
-/// @perl Image::ExifTool::FLIF::ProcessFLIF
-fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid FLIF file and read the header
     let Some(vals) = read_flif_header(&raf) else { return 0 };
@@ -81,7 +68,7 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 
     // save the header information
     et.vprint(0, "FLIF header:\n");
-    for (tag, val) in (0..).zip(vals.into_iter().take_while(Sv::is_defined)) {
+    for (tag, val) in (0..).zip(vals.into_iter().take_while(Value::is_defined)) {
         et.handle_tag(table, tag, val);
     }
 
@@ -128,7 +115,7 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             et.verbose_dump(&buff, DumpOpts { addr: Some(raf.tell() - size), ..DumpOpts::default() });
         }
         // inflate the compressed data
-        let Some(data) = raw_inflate(&buff).map(PStr::from) else {
+        let Some(data) = raw_inflate(&buff).map(Str::from) else {
             et.warn(format!("Error inflating FLIF {tag} chunk"));
             continue;
         };
@@ -139,9 +126,7 @@ fn process_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 }
 
 /// Rewrite a FLIF image with the new metadata. Returns -1 if there was a write error.
-///
-/// @perl Image::ExifTool::FLIF::WriteFLIF
-fn write_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn write_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let (Some(raf), Some(out)) = (dir.raf.clone(), dir.out_file.clone()) else { return 0 };
     // verify FLIF header and copy it to the output file
     if read_flif_header(&raf).is_none() {
@@ -152,9 +137,7 @@ fn write_flif(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     if !out.write(&header) {
         return -1;
     }
-    if let Some(map) = pdata!("FLIF.pm/flifMap").to_sv().as_hash() {
-        et.init_write_dirs_map(&map, None, None);
-    }
+    et.init_write_dirs_map(tables::flif::FLIF_MAP, None, None);
     match write_chunks(et, &raf, &out) {
         Ok(()) => 1,
         Err(WriteError) => -1,
@@ -171,7 +154,7 @@ fn put(out: &OutFile, data: &[u8]) -> Result<(), WriteError> {
 /// Copy the chunks, changing those that contain metadata to be edited and adding new ones.
 fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), WriteError> {
     let table = table("FLIF::Main");
-    let mut done: Vec<PStr> = Vec::new();
+    let mut done: Vec<Str> = Vec::new();
 
     // loop through the FLIF chunks until we hit the start of image (no more metadata)
     let soi = loop {
@@ -216,7 +199,7 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
             continue;
         }
         if let Some((info, sub)) = edited_directory(et, table, &tag.into()) {
-            if !rewrite_chunk(et, out, &tag.into(), &info, &sub, PStr::EMPTY)? {
+            if !rewrite_chunk(et, out, &tag.into(), &info, &sub, Str::EMPTY)? {
                 return Ok(());
             }
         }
@@ -233,10 +216,10 @@ fn write_chunks(et: &mut ExifTool, raf: &Raf, out: &OutFile) -> Result<(), Write
 }
 
 /// Definition of a chunk if it contains a directory that must be edited.
-fn edited_directory(et: &mut ExifTool, table: Table, tag: &PStr) -> Option<(TagRef, SubDir)> {
+fn edited_directory(et: &mut ExifTool, table: Table, tag: &Str) -> Option<(TagRef, SubDir)> {
     let info = et.get_tag_info(table, tag)?;
     let sub = info.sub_dir()?;
-    et.w.edits_dir(info.name()).then(|| (info, (*sub).clone()))
+    et.w.edits_dir(info.name()).then(|| (info, *sub))
 }
 
 /// Write a chunk with new contents, or leave it out if it is empty. False if there was an
@@ -244,18 +227,18 @@ fn edited_directory(et: &mut ExifTool, table: Table, tag: &PStr) -> Option<(TagR
 fn rewrite_chunk(
     et: &mut ExifTool,
     out: &OutFile,
-    tag: &PStr,
+    tag: &Str,
     info: &TagRef,
     sub: &SubDir,
-    mut buff: PStr,
+    mut buff: Str,
 ) -> Result<bool, WriteError> {
     // (no need to inflate if creating from scratch)
     let inflated = if buff.is_empty() { Some(Vec::new()) } else { raw_inflate(&buff) };
-    let Some(data) = inflated.map(PStr::from) else {
+    let Some(data) = inflated.map(Str::from) else {
         et.error(format!("Error inflating FLIF {tag} chunk"));
         return Ok(false);
     };
-    let start = sub.start.as_ref().filter(|_| !data.is_empty()).map(|e| et.run_int(e, &mut Vars::et()));
+    let start = sub.start.filter(|_| !data.is_empty()).map(|start| start.position(0, 0, 0));
     let mut dir = DirInfo {
         dir_name: Some(info.name()),
         data_pt: Some(data),
@@ -263,13 +246,13 @@ fn rewrite_chunk(
         ..DirInfo::default()
     }
     .with("ReadOnly", 1); // (used only by WriteXMP)
-    let sub_table = sub.tag_table.as_ref().and_then(get_tag_table).unwrap_or_else(|| table("FLIF::Main"));
-    if let Some(new) = et.write_directory_with(&mut dir, sub_table, sub.write_proc.as_ref()) {
+    let sub_table = sub.table().unwrap_or_else(|| table("FLIF::Main"));
+    if let Some(new) = et.write_directory_with(&mut dir, sub_table, sub.write) {
         if new.is_empty() {
             return Ok(true); // (delete directory if length is zero)
         }
         // (add back header if necessary)
-        buff = raw_deflate(&[&sub.get("Header").to_pstr()[..], &new].concat()).into();
+        buff = raw_deflate(&[&sub.more_value("Header").to_str()[..], &new].concat()).into();
     }
     put(out, &[&tag[..], &set_var_int(buff.len() as u64), &buff].concat())?;
     Ok(true)
@@ -299,7 +282,7 @@ mod tests {
     fn header() {
         let vals = |d: &[u8]| {
             let v = read_flif_header(&Raf::from_data(d))?;
-            Some(v.iter().map(Sv::to_text).collect::<Vec<_>>().join(" "))
+            Some(v.iter().map(Value::to_text).collect::<Vec<_>>().join(" "))
         };
         assert_eq!(vals(b"FLIF31\x00\x01").as_deref(), Some("3 1 1 2"));
         assert_eq!(vals(b"FLIFQ1\x00\x01\x05").as_deref(), Some("Q 1 1 2 7"));

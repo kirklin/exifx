@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Radiance.pm`: Radiance RGBE high dynamic range images (HDR).
 
+use crate::{rx, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{tr, PStr};
-use crate::{rx, taginfo};
-
-crate::subs! { "Image::ExifTool::Radiance" =>
-    Process ProcessHDR = process_hdr;
-}
+use crate::value::{tr, Str};
 
 /// Extract information from a Radiance HDR file.
-///
-/// @perl Image::ExifTool::Radiance::ProcessHDR
-fn process_hdr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_hdr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let read_line = || raf.read_line_sep(b"\n");
 
@@ -26,11 +20,11 @@ fn process_hdr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let table = table("Radiance::Main");
 
     while let Some(line) = read_line() {
-        let line = PStr::from(line.strip_suffix(b"\n").unwrap_or(&line));
+        let line = Str::from(line.strip_suffix(b"\n").unwrap_or(&line));
         if line.is_empty() || line.len() >= 4096 {
             break;
         }
-        if let Some(text) = rx!(r"^#\s*").replace(&line, |_| PStr::EMPTY) {
+        if let Some(text) = rx!(r"^#\s*").replace(&line, |_| Str::EMPTY) {
             if !text.is_empty() {
                 et.handle_tag(table, "_comment", text);
             }
@@ -41,7 +35,7 @@ fn process_hdr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             continue;
         };
         // use lower-case tag names to avoid conflicts with reserved tag table entries
-        let (tag, val) = (PStr::from(m[1].to_ascii_lowercase()), m.pstr(2));
+        let (tag, val) = (Str::from(m[1].to_ascii_lowercase()), m.str(2));
         let info = match et.get_tag_info(table, &tag) {
             Some(t) => t,
             None => {
@@ -58,8 +52,8 @@ fn process_hdr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let line = read_line().unwrap_or_default();
     if let Some(m) = rx!(r"([-+][XY])\s*(\d+)\s*([-+][XY])\s*(\d+)").captures(&line) {
         et.handle_tag(table, "_orient", [&m[1], b" ", &m[3]].concat());
-        et.found_tag("ImageHeight", m.pstr(2));
-        et.found_tag("ImageWidth", m.pstr(4));
+        et.found_tag("ImageHeight", m.str(2));
+        et.found_tag("ImageWidth", m.str(4));
     }
     1
 }

@@ -1,22 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `BPG.pm`: BPG (Better Portable Graphics) images.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get8u, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::Sv;
+use crate::value::Value;
 
-crate::subs! { "Image::ExifTool::BPG" =>
-    Process ProcessBPG = process_bpg;
-}
-
-/// `Get_ue7($dataPt, $offset)`: read an integer of up to 32 bits stored with 7 bits per
+/// `Get_ue7`: read an integer of up to 32 bits stored with 7 bits per
 /// byte. Returns the value (undef on error) and its size in bytes.
-///
-/// @perl Image::ExifTool::BPG::Get_ue7
-pub fn get_ue7(data: &[u8], offset: i64) -> (Sv, i64) {
+pub fn get_ue7(data: &[u8], offset: i64) -> (Value, i64) {
     let mut val = 0i64;
     for i in 0..5 {
         let Some(&byte) = usize::try_from(offset + i).ok().and_then(|p| data.get(p)) else { break };
@@ -25,26 +19,24 @@ pub fn get_ue7(data: &[u8], offset: i64) -> (Sv, i64) {
             if i == 4 && byte & 0x70 != 0 {
                 break; // error if bits 32-34 are set
             }
-            return (Sv::Int(val), i + 1); // this was the last byte
+            return (Value::Int(val), i + 1); // this was the last byte
         }
         if i == 0 && byte == 0x80 {
             break; // error if first byte is 0x80
         }
     }
-    (Sv::Undef, 0)
+    (Value::Undef, 0)
 }
 
 /// Extract information from a BPG image.
-///
-/// @perl Image::ExifTool::BPG::ProcessBPG
-fn process_bpg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_bpg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid BPG file (21 bytes is maximum header length)
     let Some(header) = raf.read_exact(21).filter(|h| h.starts_with(b"BPG\xfb")) else { return 0 };
     et.set_file_type();
 
     set_order(Order::Big);
-    let mut hdr = DirInfo::from_data(header).with("VarFormatData", Sv::list(Vec::new()));
+    let mut hdr = DirInfo::from_data(header).with("VarFormatData", Value::list(Vec::new()));
     et.process_directory(&mut hdr, table("BPG::Main"));
 
     // all done unless extension flag is set
@@ -110,7 +102,7 @@ fn process_extensions(et: &mut ExifTool, raf: &Raf, mut data_pos: i64) {
             len -= 1;
         }
         let parms = Parms { data_pos: Some(data_pos), parent: Some("BPG".into()), ..Parms::at(&buff, pos, len) };
-        et.handle_tag_with(table, ty, Sv::Undef, parms);
+        et.handle_tag_with(table, ty, Value::Undef, parms);
         pos += len;
     }
 }

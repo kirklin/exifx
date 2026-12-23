@@ -4,19 +4,15 @@
 //! The header is text with entries like `columns=12` or `comment={two words}`. The values of
 //! entries that begin with "profile-" are the lengths of the profiles that follow.
 
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::jpeg::XMP_HEADER;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
-
-crate::subs! { "Image::ExifTool::MIFF" =>
-    Process ProcessMIFF = process_miff;
-}
+use crate::regex::split_words;
+use crate::value::{Str, Value};
 
 const EXIF_HEADER: &[u8] = b"Exif\0\0";
 
@@ -26,9 +22,7 @@ const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const END_OF_TEXT: &[u8] = b":\x1a";
 
 /// Read a MIFF file.
-///
-/// @perl Image::ExifTool::MIFF::ProcessMIFF
-fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // validate the MIFF file (note: MIFF files _may_ begin with other
     // characters, but this starting sequence is strongly suggested.)
@@ -42,7 +36,7 @@ fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     for (tag, val) in entries {
         handle_entry(et, &tag, &val);
         if let Some(kind) = tag.strip_prefix(b"profile-") {
-            profiles.push((PStr::from(kind), val));
+            profiles.push((Str::from(kind), val));
         }
     }
     if !is_complete {
@@ -54,7 +48,7 @@ fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
             et.warn([b"Invalid length for ", &kind[..], b" profile"].concat());
             break; // don't try to read the rest
         }
-        match raf.read_exact(Sv::from(&len).to_int()) {
+        match raf.read_exact(Value::from(&len).to_int()) {
             Some(data) => process_profile(et, &raf, &kind, data),
             None => {
                 et.warn([b"Error reading ", &kind[..], b" profile (", &len, b" bytes)"].concat());
@@ -66,7 +60,7 @@ fn process_miff(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 
 /// Split the text into names and values. A value in braces may have spaces, and there may be
 /// comments in braces. The result is false if there was something that isn't known.
-fn parse_entries(words: &[PStr]) -> (Vec<(PStr, PStr)>, bool) {
+fn parse_entries(words: &[Str]) -> (Vec<(Str, Str)>, bool) {
     enum Mode {
         Entry,
         Comment,
@@ -74,7 +68,7 @@ fn parse_entries(words: &[PStr]) -> (Vec<(PStr, PStr)>, bool) {
     }
     let mut mode = Mode::Entry;
     let mut entries = Vec::new();
-    let (mut tag, mut val) = (PStr::EMPTY, Vec::new());
+    let (mut tag, mut val) = (Str::EMPTY, Vec::new());
     for word in words {
         let is_end = word.ends_with(b"}");
         match mode {
@@ -118,7 +112,7 @@ fn parse_entries(words: &[PStr]) -> (Vec<(PStr, PStr)>, bool) {
 }
 
 /// Store the value of an entry. Any name is allowed.
-fn handle_entry(et: &mut ExifTool, tag: &PStr, val: &PStr) {
+fn handle_entry(et: &mut ExifTool, tag: &Str, val: &Str) {
     let main = table("MIFF::Main");
     let info = match et.get_tag_info(main, tag) {
         Some(t) => t,
@@ -135,7 +129,7 @@ fn handle_entry(et: &mut ExifTool, tag: &PStr, val: &PStr) {
 }
 
 /// Read a profile after the text.
-fn process_profile(et: &mut ExifTool, raf: &Raf, kind: &PStr, data: PStr) {
+fn process_profile(et: &mut ExifTool, raf: &Raf, kind: &Str, data: Str) {
     let len = data.len() as i64;
     let mut dir = DirInfo {
         parent: Some("PNG".into()),
@@ -183,7 +177,7 @@ mod tests {
     use super::*;
 
     fn entries(text: &str) -> (Vec<String>, bool) {
-        let words: Vec<PStr> = text.split_ascii_whitespace().map(PStr::from).collect();
+        let words: Vec<Str> = text.split_ascii_whitespace().map(Str::from).collect();
         let (entries, ok) = parse_entries(&words);
         (entries.iter().map(|(k, v)| format!("{k}:{v}")).collect(), ok)
     }

@@ -2,30 +2,26 @@
 //! Port of `PPM.pm`: PPM, PGM and PBM images. They have a header in text form, which may
 //! contain comments.
 
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Sv};
-use crate::{psprintf, rx};
-
-crate::subs! { "Image::ExifTool::PPM" =>
-    Process ProcessPPM = process_ppm;
-}
+use crate::value::{Str, Value};
 
 /// Contents of the header.
 #[derive(Debug, Default, PartialEq)]
 struct Header {
     /// Number of the format (1-6).
-    number: PStr,
+    number: Str,
     file_type: &'static str,
-    width: PStr,
-    height: PStr,
+    width: Str,
+    height: Str,
     /// Maximum for the values of pixels (not in PBM images).
-    max_val: Option<PStr>,
-    comment: Option<PStr>,
+    max_val: Option<Str>,
+    comment: Option<Str>,
     /// Size of the header.
     len: usize,
 }
@@ -38,15 +34,15 @@ enum Parsed {
 }
 
 /// Read the lines of a comment, after the first "#". Returns the new position.
-fn comment_lines(data: &[u8], pos: usize) -> Option<(PStr, usize)> {
+fn comment_lines(data: &[u8], pos: usize) -> Option<(Str, usize)> {
     let m = rx!(r"\G ?(.*[\n\r]+(#.*[\n\r]+)*)\s*").captures_at(data, pos)?;
-    Some((m.pstr(1), m.end()))
+    Some((m.str(1), m.end()))
 }
 
 fn parse_header(data: &[u8]) -> Parsed {
     // verify this is a valid PPM file
     let Some(m) = rx!(r"^P([1-6])\s+").captures(data) else { return Parsed::Invalid };
-    let mut header = Header { number: m.pstr(1), ..Header::default() };
+    let mut header = Header { number: m.str(1), ..Header::default() };
     let mut pos = m.end();
     // note: may contain comments starting with '#'
     if data.get(pos) == Some(&b'#') {
@@ -59,8 +55,8 @@ fn parse_header(data: &[u8]) -> Parsed {
         pos = end;
     }
     let Some(m) = rx!(r"\G(\S+)\s+(\S+)\s+").captures_at(data, pos) else { return Parsed::NeedMore };
-    header.width = m.pstr(1);
-    header.height = m.pstr(2);
+    header.width = m.str(1);
+    header.height = m.str(2);
     header.file_type = match &header.number[..] {
         b"1" | b"4" => "PBM",
         b"2" | b"5" => "PGM",
@@ -79,16 +75,14 @@ fn parse_header(data: &[u8]) -> Parsed {
         header.len = end;
     }
     let Some(m) = rx!(r"\G(\S+)\s").captures_at(data, header.len) else { return Parsed::NeedMore };
-    header.max_val = Some(m.pstr(1));
+    header.max_val = Some(m.str(1));
     header.len = m.end();
     Parsed::Header(header.into())
 }
 
 /// Read or write information in a PPM/PGM/PBM image. Returns 0 if this isn't a valid PPM file, or
 /// -1 on write error.
-///
-/// @perl Image::ExifTool::PPM::ProcessPPM
-fn process_ppm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_ppm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read as much of the image as necessary to extract the header and comments
     let mut data = Vec::new();
@@ -105,7 +99,7 @@ fn process_ppm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         }
     };
     // validate numerical values
-    let is_number = |n: &PStr| n.iter().all(u8::is_ascii_digit);
+    let is_number = |n: &Str| n.iter().all(u8::is_ascii_digit);
     if !is_number(&header.width) || !is_number(&header.height) || !header.max_val.as_ref().is_none_or(is_number) {
         return 0;
     }
@@ -142,8 +136,8 @@ fn process_ppm(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
 }
 
 /// Remove "# " at the start of each line, and the trailing newline.
-fn clean_comment(comment: &PStr) -> PStr {
-    let text = rx!("^# ?"; "m").replace_all(comment, |_| PStr::EMPTY).unwrap_or_else(|| comment.clone());
+fn clean_comment(comment: &Str) -> Str {
+    let text = rx!("^# ?"; "m").replace_all(comment, |_| Str::EMPTY).unwrap_or_else(|| comment.clone());
     let end = text.iter().rposition(|b| !matches!(b, b'\n' | b'\r')).map_or(0, |i| i + 1);
     text.slice(..end)
 }
@@ -153,14 +147,14 @@ fn rewrite(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: &Header, image: 
     let (new, nv) = et.get_new_extra("Comment");
     let old = header.comment.clone();
     let mut comment = new.map(|c| c.data());
-    let old_value = old.clone().map(Sv::Str);
+    let old_value = old.clone().map(Value::Str);
     if nv.is_some_and(|nv| et.is_overwriting(&nv, old_value.as_ref()) != 0) {
         et.w.changed += 1;
         if let Some(old) = &old_value {
             et.verbose_value("- Comment", old, "");
         }
         if let Some(new) = &comment {
-            et.verbose_value("+ Comment", &Sv::from(new), "");
+            et.verbose_value("+ Comment", &Value::from(new), "");
         }
     } else if is_seal && et.w.deletes("SEAL") {
         // delete SEAL comment
@@ -169,7 +163,7 @@ fn rewrite(et: &mut ExifTool, raf: &Raf, out: &OutFile, header: &Header, image: 
     } else {
         comment = old; // use existing comment
     }
-    let mut text = psprintf!("P%s\n", &header.number).into_vec();
+    let mut text = strf!("P%s\n", &header.number).into_vec();
     if let Some(comment) = comment {
         let lines: Vec<&[u8]> = comment.split(|b| *b == b'\n').collect();
         text.extend([b"# ", &lines.join(&b"\n# "[..])[..], b"\n"].concat());

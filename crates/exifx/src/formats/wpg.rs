@@ -1,50 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WPG.pm`: WordPerfect Graphics images.
 
+use crate::{strcat, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, read_values, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{num, Sv};
-use crate::{pcat, psprintf};
+use crate::tables::def::Lookup;
+use crate::value::{num, Value};
 
-crate::subs! { "Image::ExifTool::WPG" =>
-    Val PrintRecord = |_, a| print_record(&a[0], a.get(2));
-    Process ProcessWPG = process_wpg;
-}
-
-/// `PrintRecord($val, $inv, $printConv)`: name of a record type, which may be followed by "x"
-/// and the number of records.
-///
-/// @perl Image::ExifTool::WPG::PrintRecord
-fn print_record(val: &Sv, print_conv: Option<&Sv>) -> Sv {
+/// Name of a record type, which may be followed by "x" and the number of records.
+pub fn print_record(val: &Value, names: &Lookup) -> Value {
     if val.is_undef() {
         num::warn_undef_var("$val", "split");
     }
-    let val = val.to_pstr();
-    let mut parts = val.split(|c| *c == b'x').map(Sv::from);
+    let val = val.to_str();
+    let mut parts = val.split(|c| *c == b'x').map(Value::from);
     let ty = parts.next().filter(|_| !val.is_empty()).unwrap_or_default();
     if ty.is_undef() {
         num::warn_undef_var("$type", "hash element");
     }
-    let name = print_conv.map(|c| c.get(&ty.to_text())).filter(Sv::truthy);
-    let unknown = |ty: Sv| {
+    let name = names.look_up(&ty);
+    let unknown = |ty: Value| {
         if ty.is_undef() {
             num::warn_undef_var("$type", "sprintf");
         }
-        psprintf!("Unknown (0x%.2x)", ty.defined().unwrap_or(Sv::Int(0)))
+        strf!("Unknown (0x%.2x)", ty.defined().unwrap_or(Value::Int(0)))
     };
-    let text = name.map_or_else(|| unknown(ty), |name| name.to_pstr());
-    match parts.next().filter(Sv::truthy) {
-        Some(count) => pcat![text, " x ", count.to_pstr()].into(),
+    let text = name.map_or_else(|| unknown(ty), |name| name.to_str());
+    match parts.next().filter(Value::truthy) {
+        Some(count) => strcat![text, " x ", count.to_str()].into(),
         None => text.into(),
     }
 }
 
 /// Read a variable-length integer (0 at the end of the file).
-///
-/// @perl Image::ExifTool::WPG::ReadVarInt
 fn read_var_int(raf: &Raf) -> i64 {
     let word = || raf.read_exact(2).map(|b| i64::from(b[0]) | i64::from(b[1]) << 8);
     match raf.read(1).first() {
@@ -59,9 +50,7 @@ fn read_var_int(raf: &Raf) -> i64 {
 }
 
 /// Extract information from a WPG version 1 or 2 image.
-///
-/// @perl Image::ExifTool::WPG::ProcessWPG
-fn process_wpg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_wpg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid WPG file
     let Some(header) = raf.read_exact(16).filter(|b| b.starts_with(b"\xffWPC")) else { return 0 };
@@ -98,7 +87,7 @@ fn process_wpg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             }
         }
         if let Some((ty, count)) = last {
-            let val = if count > 1 { format!("{ty}x{count}").into() } else { Sv::Int(ty) };
+            let val = if count > 1 { format!("{ty}x{count}").into() } else { Value::Int(ty) };
             et.handle_tag(table, tag, val);
         }
         match ty {
@@ -140,13 +129,13 @@ fn process_record(et: &mut ExifTool, table: Table, raf: &Raf, ver: i64) -> Resul
 }
 
 /// `$size / ($resolution || 1200)`
-fn inches(size: i64, resolution: i64) -> Sv {
+fn inches(size: i64, resolution: i64) -> Value {
     let resolution = if resolution == 0 { 1200 } else { resolution };
-    num::div(&Sv::Int(size), &Sv::Int(resolution)).unwrap_or_default()
+    num::div(&Value::Int(size), &Value::Int(resolution)).unwrap_or_default()
 }
 
 /// Width and height in inches from the Start record of version 1.
-fn start_record(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
+fn start_record(data: &[u8]) -> Result<(Value, Value), &'static str> {
     if data.len() < 6 {
         return Err("Truncated start record");
     }
@@ -154,7 +143,7 @@ fn start_record(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
 }
 
 /// Width and height in inches from the Start record of version 2.
-fn start_record_v2(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
+fn start_record_v2(data: &[u8]) -> Result<(Value, Value), &'static str> {
     let len = data.len() as i64;
     if len < 5 {
         ["numeric eq (==)"; 2].iter().for_each(|op| num::warn_undef_var("$precision", op));
@@ -164,7 +153,7 @@ fn start_record_v2(data: &[u8]) -> Result<(Sv, Sv), &'static str> {
         1 if len >= 29 => "int32s",
         _ => return Err("Invalid integer precision"),
     };
-    let corners: Vec<i64> = read_values(data, 13, format, Some(4), Some(len - 13)).iter().map(Sv::to_int).collect();
+    let corners: Vec<i64> = read_values(data, 13, format, Some(4), Some(len - 13)).iter().map(Value::to_int).collect();
     let [x1, y1, x2, y2] = corners[..] else { return Err("Truncated start record") };
     Ok((inches((x2 - x1).abs(), get16u(data, 0)), inches((y2 - y1).abs(), get16u(data, 2))))
 }

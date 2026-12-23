@@ -1,28 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `GIF.pm`: GIF images.
+//! GIF images.
 //!
 //! The images and their descriptions are followed by extension blocks, whose data is divided into
 //! sub-blocks of up to 255 bytes. Comments have a type of their own. XMP, ICC profiles and
 //! others are stored in "application extensions".
 
+use crate::{strf, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::regex::Regex;
-use crate::perl::{PStr, Sv};
+use crate::regex::Regex;
+use crate::value::{Str, Value};
 use crate::write::new_value::NvRef;
 use crate::write::writer::TagsById;
-use crate::{pdata, psprintf};
 use rustc_hash::FxHashMap;
-
-crate::subs! { "Image::ExifTool::GIF" =>
-    Process ProcessGIF = process_gif;
-}
 
 /// State while going through the blocks of a file.
 struct Gif {
@@ -33,25 +29,21 @@ struct Gif {
     ok: bool,
     main: Table,
     extensions: Table,
-    /// Extensions that may be created, in this order.
-    writable: Vec<PStr>,
-    new_comment: Option<PStr>,
+    new_comment: Option<Str>,
     /// Change or delete comments.
     set_comment: bool,
     comment_value: Option<NvRef>,
     /// New values for the extensions themselves.
     new_extensions: TagsById,
     /// Directories which have been written (2 if they were created).
-    done: FxHashMap<PStr, i64>,
+    done: FxHashMap<Str, i64>,
     frame_count: i64,
     delay_time: i64,
 }
 
 /// Read/write meta information in GIF image. Returns 0 if this isn't a valid GIF file, or -1 if
 /// there was a write error.
-///
-/// @perl Image::ExifTool::GIF::ProcessGIF
-fn process_gif(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_gif(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid GIF file
     let Some(mut header) = raf.read_exact(6).filter(|h| *h == "GIF87a" || *h == "GIF89a") else { return 0 };
@@ -65,7 +57,6 @@ fn process_gif(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         ok: false,
         main: table("GIF::Main"),
         extensions: table("GIF::Extensions"),
-        writable: pdata!("@GIF.pm/appExtensions").items().map(|e| e.to_pstr()).collect(),
         new_comment: None,
         set_comment: false,
         comment_value: None,
@@ -149,19 +140,7 @@ impl Gif {
     }
 
     fn init_writing(&mut self, et: &mut ExifTool) {
-        let mut map = pdata!("GIF.pm/gifMap").to_sv().as_hash().map(|h| h.clone()).unwrap_or_default();
-        // add any user-defined writable app extensions to the list
-        let mut ids = self.extensions.keys();
-        ids.sort_by_key(TagId::to_pstr);
-        for id in ids {
-            let Some(info) = self.extensions.info(&id) else { continue };
-            let name = info.name();
-            if info.is_sub_dir() && info.writable().is_some_and(|w| w.truthy()) && !map.contains_key(&name) {
-                map.insert(name, "GIF".into());
-                self.writable.push(id.to_pstr());
-            }
-        }
-        et.init_write_dirs_map(&map, Some("XMP"), None); // make XMP the preferred group for GIF
+        et.init_write_dirs_map(tables::gif::GIF_MAP, Some("XMP"), None); // make XMP the preferred group for GIF
         // determine if we are editing the File:Comment tag
         let (comment, nv) = et.get_new_extra("Comment");
         self.new_comment = comment.map(|c| c.data());
@@ -206,7 +185,7 @@ impl Gif {
             if let Some(comment) = self.new_comment.take() {
                 // write comment marker
                 self.write(&[b"\x21\xfe"]);
-                self.print(et, psprintf!("  + Comment = %s\n", &comment));
+                self.print(et, strf!("  + Comment = %s\n", &comment));
                 // write out the comment in 255-byte chunks
                 self.write_blocks(&comment);
                 self.write(&[b"\0"]); // empty chunk as terminator
@@ -215,9 +194,9 @@ impl Gif {
             }
         }
         // add application extensions if necessary
-        let mut new: Vec<PStr> = self.new_extensions.keys().map(TagId::to_pstr).collect();
+        let mut new: Vec<Str> = self.new_extensions.keys().map(TagId::to_str).collect();
         new.sort();
-        for ext in self.writable.clone().into_iter().chain(new) {
+        for ext in tables::gif::APP_EXTENSIONS.iter().map(|ext| Str::from(*ext)).chain(new) {
             let Some(info) = self.extensions.info(&ext) else { continue };
             let name = info.name();
             let data = if self.new_extensions.shift_remove(&TagId::from(&ext)).is_some() {
@@ -229,7 +208,7 @@ impl Gif {
             } else if et.w.add_dirs.contains_key(&name) && !self.done.contains_key(&name) {
                 self.done.insert(name.clone(), 1);
                 self.print(et, format!("Creating {name} application extension block:\n"));
-                let table = info.sub_dir().and_then(|s| get_tag_table(s.tag_table.clone()?));
+                let table = info.sub_dir().and_then(|s| s.table());
                 table.and_then(|t| et.write_directory(&mut DirInfo { parent: Some("GIF".into()), ..DirInfo::default() }, t))
             } else {
                 continue;
@@ -306,7 +285,7 @@ impl Gif {
                 // sum the individual delay times
                 let delay = get16u(&data, 1);
                 self.delay_time += delay;
-                self.print(et, psprintf!("Graphic Control: delay=%.2f\n", delay as f64 / 100.0));
+                self.print(et, strf!("Graphic Control: delay=%.2f\n", delay as f64 / 100.0));
                 // get transparent colour
                 if data[0] & 1 != 0 {
                     et.handle_tag(self.main, "TransparentColor", data[3]);
@@ -329,7 +308,7 @@ impl Gif {
                     text.extend_from_slice(&data);
                 }
                 self.write(&[b"\0"]); // write terminator block
-                et.handle_tag(self.main, "Text", PStr::from(text));
+                et.handle_tag(self.main, "Text", Str::from(text));
                 return Some(());
             }
             _ => {}
@@ -360,7 +339,7 @@ impl Gif {
             // (a read error if there is none)
             len = *self.raf.read(1).first()? as i64;
         }
-        let comment = PStr::from(comment);
+        let comment = Str::from(comment);
         if self.out.is_none() {
             self.ok = true;
             if comment.truthy() {
@@ -375,7 +354,7 @@ impl Gif {
             // (always for group delete, or deleting additional comments after writing one)
             overwriting = true;
             if let Some(nv) = self.comment_value.clone() {
-                overwriting = et.is_overwriting(&nv, Some(&Sv::from(comment.clone()))) != 0;
+                overwriting = et.is_overwriting(&nv, Some(&Value::from(comment.clone()))) != 0;
                 // get new comment again (may have been shifted)
                 if self.new_comment.is_some() {
                     self.new_comment = et.get_new_value(&nv).map(|c| c.data());
@@ -406,14 +385,14 @@ impl Gif {
 
     // ---- application extensions -------------------------------------------------------
 
-    fn application(&mut self, et: &mut ExifTool, head: &PStr) -> Option<()> {
+    fn application(&mut self, et: &mut ExifTool, head: &Str) -> Option<()> {
         let id = self.raf.read_exact(11)?;
-        let header: PStr = [b"\x21", &head[..], &id].concat().into();
+        let header: Str = [b"\x21", &head[..], &id].concat().into();
         // add "/" for readability
         let mut tag = [&id[..8], b"/", &id[8..]].concat();
         tag.retain(|b| *b > 0x1f); // remove nulls and control characters
-        let tag = PStr::from(tag);
-        self.print(et, psprintf!("Application Extension: %s\n", &tag));
+        let tag = Str::from(tag);
+        self.print(et, strf!("Application Extension: %s\n", &tag));
 
         let info = self.extensions.info(&tag);
         let mut as_block = false; // write the data itself instead of a directory
@@ -456,7 +435,7 @@ impl Gif {
             return Some(());
         }
         let Some(info) = info else {
-            et.handle_tag(self.extensions, &tag, PStr::from(data));
+            et.handle_tag(self.extensions, &tag, Str::from(data));
             return Some(());
         };
         if delete {
@@ -467,7 +446,7 @@ impl Gif {
         if include_len != 0 {
             // remove landing zone or padding
             let terminator = info.str("Terminator");
-            let end = terminator.filter(PStr::truthy).and_then(|t| Regex::cached(&t, "").ok());
+            let end = terminator.filter(Str::truthy).and_then(|t| Regex::cached(&t, "").ok());
             if let Some(m) = end.and_then(|r| r.captures(&data).map(|m| m.end())) {
                 data.truncate(m);
             } else if let Some(i) = data.iter().position(|b| *b == 0) {
@@ -481,7 +460,7 @@ impl Gif {
     }
 
     /// Process the data of a known extension. Returns the data to write.
-    fn extension_data(&mut self, et: &mut ExifTool, info: &TagRef, data: PStr, as_block: bool) -> Option<PStr> {
+    fn extension_data(&mut self, et: &mut ExifTool, info: &TagRef, data: Str, as_block: bool) -> Option<Str> {
         let name = info.name();
         if let Some(sub) = info.sub_dir().filter(|_| !as_block) {
             let mut dir = DirInfo {
@@ -490,7 +469,7 @@ impl Gif {
                 parent: Some("GIF".into()),
                 ..DirInfo::from_data(data.clone())
             };
-            let table = get_tag_table(sub.tag_table.clone()?)?;
+            let table = sub.table()?;
             if self.out.is_none() {
                 et.process_directory(&mut dir, table);
                 return None;
@@ -510,7 +489,7 @@ impl Gif {
             return None;
         }
         let Some(nv) = et.get_new_value_hash(info, None) else { return Some(data) };
-        let old = Sv::Str(data.clone());
+        let old = Value::Str(data.clone());
         if et.is_overwriting(&nv, Some(&old)) == 0 {
             return Some(data);
         }
@@ -518,12 +497,12 @@ impl Gif {
         let val = et.get_new_value(&nv);
         et.verbose_value(format!("- GIF:{name}"), &old, "");
         let val = val.map(|v| v.data()).filter(|v| !v.is_empty())?;
-        et.verbose_value(format!("+ GIF:{name}"), &Sv::from(&val), "");
+        et.verbose_value(format!("+ GIF:{name}"), &Value::from(&val), "");
         self.done.insert(name, 1); // (possibly wrote dir as a block)
         Some(val)
     }
 
-    fn write_extension(&mut self, et: &mut ExifTool, header: &PStr, name: &PStr, include_len: i64, data: PStr) {
+    fn write_extension(&mut self, et: &mut ExifTool, header: &Str, name: &Str, include_len: i64, data: Str) {
         self.write(&[header]); // write extension header
         if include_len != 0 {
             // check for null just to be safe

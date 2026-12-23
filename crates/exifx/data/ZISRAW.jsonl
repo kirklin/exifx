@@ -1,7 +1,0 @@
-{"scalar":"Image::ExifTool::ZISRAW::VERSION","value":"1.01"}
-{"hash":"Image::ExifTool::ZISRAW::Main"}
-["GROUPS",{"0":"File","1":"File","2":"Image"}]
-["PROCESS_PROC",{"$code":"Image::ExifTool::ProcessBinaryData"}]
-["32",{"Name":"ZISRAWVersion","Format":"int32u[2]","PrintConv":"$val =~ tr/ /./; $val"}]
-["48",{"Name":"PrimaryFileGUID","Format":"undef[16]","ValueConv":"unpack(\"H*\",$val)"}]
-["64",{"Name":"FileGUID","Format":"undef[16]","ValueConv":"unpack(\"H*\",$val)"}]

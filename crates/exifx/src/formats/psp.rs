@@ -1,23 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PSP.pm`: Paint Shop Pro images.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set_byte_order, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
 use crate::formats::exif::ifd::process_exif;
-use crate::perl::pstr::substr;
-use crate::perl::Sv;
-
-crate::subs! { "Image::ExifTool::PSP" =>
-    Process ProcessPSP = process_psp;
-    Process ProcessExtData = process_ext_data;
-}
+use crate::value::Value;
+use crate::value::string::substr;
 
 /// Read the sub-blocks of a creator or extended data block.
-///
-/// @perl Image::ExifTool::PSP::ProcessExtData
-fn process_ext_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_ext_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = 0;
     // loop through sub-blocks
@@ -43,7 +36,7 @@ fn process_ext_data(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             continue;
         }
         let parms = Parms { tag_info: Some(tag), data_pos: dir.data_pos, ..Parms::at(&data, start, len) };
-        et.handle_tag_with(table, id, Sv::Undef, parms);
+        et.handle_tag_with(table, id, Value::Undef, parms);
     }
     1
 }
@@ -76,9 +69,7 @@ fn process_exif_block(et: &mut ExifTool, dir: &DirInfo, start: i64, len: i64) {
 }
 
 /// Read a PSP file.
-///
-/// @perl Image::ExifTool::PSP::ProcessPSP
-fn process_psp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_psp(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     if raf.read(32) != "Paint Shop Pro Image File\x0a\x1a\0\0\0\0\0" {
         return 0;

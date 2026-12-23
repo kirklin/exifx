@@ -7,17 +7,12 @@
 //!
 //! Reference: <https://github.com/MediaArea/MediaInfoLib>
 
-use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::table::{get_tag_table, Table};
+use crate::codec::zlib::{self, Inflate, Status, Wrap};
 use crate::engine::ExifTool;
-use crate::perl::zlib::{self, Inflate, Status, Wrap};
-use crate::perl::{PStr, Sv};
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::table::Table;
+use crate::value::{Str, Value};
 use rustc_hash::FxHashMap;
-
-crate::subs! { "Image::ExifTool::Mini" =>
-    Process Process_mini = process_mini;
-    Write Write_mini = write_mini;
-}
 
 /// Values of the header fields by name.
 type Vars = FxHashMap<&'static str, i64>;
@@ -68,8 +63,6 @@ impl Bits<'_> {
     }
 
     /// Get bits from current position in data block.
-    ///
-    /// @perl Image::ExifTool::Mini::GetBits
     fn get(&mut self, count: usize) -> Option<i64> {
         let end = self.pos + count;
         if end > self.data.len() * 8 {
@@ -81,8 +74,6 @@ impl Bits<'_> {
     }
 
     /// Set bits at current position in data block.
-    ///
-    /// @perl Image::ExifTool::Mini::SetBits
     fn set(&mut self, count: usize, val: i64) {
         for i in (0..count).rev() {
             if self.pos.is_multiple_of(8) {
@@ -98,8 +89,6 @@ impl Bits<'_> {
 
 /// Read or write the header. Returns the sizes of all chunks (the first one is the header), or
 /// `None` if there isn't enough data.
-///
-/// @perl Image::ExifTool::Mini::Process_mini
 fn header(bits: &mut Bits<'_>) -> Option<Vec<i64>> {
     bits.field(2, "mini_version");
     bits.field(1, "explicit_codec_types_flag");
@@ -268,8 +257,6 @@ fn chunk_offsets(sizes: &[i64]) -> (Vec<i64>, i64) {
 const METADATA: [&str; 3] = ["icc", "exif", "xmp"];
 
 /// Read a 'mini' box of a mif3 file.
-///
-/// @perl Image::ExifTool::Mini::Process_mini
 pub fn process_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     et.verbose_dir("Mini", None, Some(data.len() as i64));
@@ -300,7 +287,7 @@ pub fn process_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
         parms.name = Some(tag.name());
         et.processed.clear(); // (bypass recursion protection)
-        et.handle_tag_with(table, id, Sv::Undef, parms);
+        et.handle_tag_with(table, id, Value::Undef, parms);
     }
     if end != data.len() as i64 {
         et.warn("Unexpected mini box size");
@@ -309,9 +296,7 @@ pub fn process_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Inflate data block. Also returns the data that follows it, or `None` after a warning.
-///
-/// @perl Image::ExifTool::Mini::Inflate
-fn inflate(et: &mut ExifTool, name: &PStr, data: &PStr) -> Option<(PStr, PStr)> {
+fn inflate(et: &mut ExifTool, name: &Str, data: &Str) -> Option<(Str, Str)> {
     et.vprint(0, [et.indent.as_bytes(), b"[Inflating compressed ", &name[..], b"]\n"].concat());
     let mut inflate = Inflate::new(Wrap::Zlib);
     match inflate.inflate(data) {
@@ -324,9 +309,7 @@ fn inflate(et: &mut ExifTool, name: &PStr, data: &PStr) -> Option<(PStr, PStr)> 
 }
 
 /// Deflate data block. (This can't fail here.)
-///
-/// @perl Image::ExifTool::Mini::Deflate
-fn deflate(et: &mut ExifTool, name: &PStr, data: &PStr) -> PStr {
+fn deflate(et: &mut ExifTool, name: &Str, data: &Str) -> Str {
     et.vprint(0, [et.indent.as_bytes(), b"[Deflating ", &name[..], b" metadata]\n"].concat());
     zlib::deflate(data).into()
 }
@@ -334,12 +317,12 @@ fn deflate(et: &mut ExifTool, name: &PStr, data: &PStr) -> PStr {
 /// A chunk to write.
 enum Chunk {
     /// The original data
-    Old(PStr),
-    New(PStr),
+    Old(Str),
+    New(Str),
 }
 
 impl Chunk {
-    fn data(&self) -> &PStr {
+    fn data(&self) -> &Str {
         match self {
             Chunk::Old(data) | Chunk::New(data) => data,
         }
@@ -360,9 +343,7 @@ struct Writer {
 }
 
 /// Write a 'mini' box. Returns `None` if nothing changed.
-///
-/// @perl Image::ExifTool::Mini::Write_mini
-pub fn write_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<PStr> {
+pub fn write_mini(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> Option<Str> {
     if !et.w.edits_dir("Mini") {
         return None;
     }
@@ -441,9 +422,9 @@ impl Writer {
         let old_changed = et.w.changed;
         let mut new = None;
         if edit_dir {
-            let Some(sub_table) = sub_dir.tag_table.as_ref().and_then(get_tag_table) else { return };
+            let Some(sub_table) = sub_dir.table() else { return };
             let mut dir = DirInfo::from_data(old_data.clone());
-            new = et.write_directory_with(&mut dir, sub_table, sub_dir.write_proc.as_ref());
+            new = et.write_directory_with(&mut dir, sub_table, sub_dir.write);
         }
         // re-use original data if nothing changed (eg. avoid unnecessary restructuring)
         if et.w.changed == old_changed {
@@ -477,7 +458,7 @@ impl Writer {
     }
 
     /// Replace a chunk of metadata.
-    fn replace(&mut self, id: &str, i: usize, compressible: bool, data: PStr) {
+    fn replace(&mut self, id: &str, i: usize, compressible: bool, data: Str) {
         let (flag, size) = match id {
             "icc" => ("icc_flag", "icc_data_size_minus1"),
             "exif" => ("exif_flag", "exif_data_size_minus1"),
@@ -497,7 +478,7 @@ impl Writer {
     }
 
     /// Build the new box.
-    fn finish(mut self, et: &mut ExifTool) -> Option<PStr> {
+    fn finish(mut self, et: &mut ExifTool) -> Option<Str> {
         // account for unedited EXIF or XMP in the compression flags
         for chunk in &self.chunks[10..] {
             // if this chunk wasn't changed, the compression state is same as original

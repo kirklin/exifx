@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `PNG.pm`: PNG images, and the related formats MNG and JNG.
+//! PNG images, and the related formats MNG and JNG.
 //!
 //! These files consist of chunks with names of four letters. There are chunks for some kinds of
 //! meta information, and text chunks with a keyword and a value, which may be compressed.
@@ -9,53 +9,49 @@
 //! returned in the entry `OutBuff` of the directory: it stays undefined if the chunk must be
 //! copied, and is empty if it must be deleted.
 
+use crate::{rx, strf, tables};
+use crate::codec::zlib;
+use crate::engine::{modules, ExifTool};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::jpeg::{has_header, EXIF_HEADER, XMP_HEADER};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::registry::find_code;
-use crate::engine::table::{self, add_tag_to_table, get_tag_table, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::table::{self, add_tag_to_table, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
+use crate::engine::tiff::write_tiff;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::regex::split_words;
-use crate::perl::sv::ScalarRef;
-use crate::perl::zlib;
-use crate::perl::{pack, warn, PStr, Sv};
-use crate::write::png::{add_chunks, add_iccp, build_text_chunk, chunk_crc, done_dir, hex_encode, profile_name, PngState};
+use crate::regex::split_words;
+use crate::tables::def::{is_read_by, SubDir};
+use crate::value::{LookUp, Str, Value};
+use crate::value::pack::pack;
+use crate::value::scalar::ScalarRef;
+use crate::warnings::warn;
+use crate::write::png::{
+    add_chunks, add_iccp, build_text_chunk, chunk_crc, done_dir, hex_encode, profile_name, PngState,
+};
 use crate::write::writer::copy_block;
-use crate::{pdata, psprintf, rx};
+use std::cell::RefCell;
 use std::collections::VecDeque;
-
-crate::subs! { "Image::ExifTool::PNG" =>
-    Process ProcessPNG = process_png;
-    Process ProcessPNG_Compressed = process_compressed;
-    Process ProcessPNG_eXIf = process_exif;
-    Process ProcessPNG_iTXt = process_international_text;
-    Process ProcessPNG_tEXt = process_text;
-    Process ProcessProfile = process_profile;
-    Val ConvertPNGDate = |et, a| convert_png_date(et, &a[0].to_pstr()).into();
-    Val InversePNGDate = |et, a| inverse_png_date(et, &a[0].to_pstr()).into();
-    Lang GetLangInfo = get_lang_info;
-    Val StandardLangCase = |_, a| standard_lang_case(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
-    Val HexEncode = |_, a| {
-        PStr::from(crate::write::png::hex_encode(&a.first().map(Sv::data).unwrap_or_default())).into()
-    };
-    Val CalculateCRC = |_, a| {
-        let number = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_int);
-        let data = a.first().map(Sv::data).unwrap_or_default();
-        let part = data.substr(number(2).unwrap_or(0), number(3).unwrap_or(i64::MAX));
-        i64::from(zlib::crc32(&part, number(1).unwrap_or(0) as u32)).into()
-    };
-}
 
 /// Largest chunk of image data to read into memory.
 const CHUNK_SIZE_LIMIT: i64 = 10_000_000;
 
+thread_local! {
+    /// The type of the last image. (The one of the file before is used if a file has none.)
+    static COLOR_TYPE: RefCell<Value> = const { RefCell::new(Value::Int(-1)) };
+}
+
+/// The `ColorType` of the image that is read.
+pub fn color_type() -> Value {
+    COLOR_TYPE.with_borrow(Value::clone)
+}
+
+pub fn set_color_type(v: &Value) {
+    COLOR_TYPE.replace(v.clone());
+}
+
 /// Get standard case for language code (as in the XMP module).
-///
-/// @perl Image::ExifTool::PNG::StandardLangCase
-fn standard_lang_case(lang: &PStr) -> PStr {
+fn standard_lang_case(lang: &Str) -> Str {
     // make 2nd subtag uppercase only if it is 2 letters
     match rx!(r"^([a-z]{2,3}|[xi])(-[a-z]{2})\b(.*)"; "i").captures(lang) {
         Some(m) => [m[1].to_ascii_lowercase(), m[2].to_ascii_uppercase(), m[3].to_ascii_lowercase()].concat().into(),
@@ -64,33 +60,31 @@ fn standard_lang_case(lang: &PStr) -> PStr {
 }
 
 /// Convert date from PNG to EXIF format.
-///
-/// @perl Image::ExifTool::PNG::ConvertPNGDate
-fn convert_png_date(et: &mut ExifTool, val: &PStr) -> PStr {
+pub fn convert_png_date(et: &mut ExifTool, val: &Str) -> Str {
     // standard format is like "Mon, 1 Jan 2018 12:10:22 EST" (RFC-1123 section 5.2.14)
     let date = rx!(r"(\d+)\s*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*(\d+)\s+(\d+):(\d{2})(:\d{2})?\s*(\S*)"; "i");
     if let Some(m) = date.captures(val) {
         // boost year to 4 digits if necessary
-        let mut year = Sv::Str(m.pstr(3));
+        let mut year = Value::Str(m.str(3));
         let n = year.to_num();
         if n < 100.0 {
-            year = Sv::Int(n as i64 + if n > 70.0 { 1900 } else { 2000 });
+            year = Value::Int(n as i64 + if n > 70.0 { 1900 } else { 2000 });
         }
         let name = ucfirst(&m[2].to_ascii_lowercase());
-        let month = pdata!("PNG.pm/monthNum").lookup(&name).map(|n| n.to_sv());
-        let zone = m.pstr(7);
+        let month = tables::png::MONTH_NUM.look_up(&name).map(Value::from);
+        let zone = m.str(7);
         let zone = if !zone.truthy() {
-            Some(PStr::EMPTY)
-        } else if let Some(z) = pdata!("PNG.pm/tzConv").lookup(zone.to_ascii_uppercase()) {
-            Some(z.to_pstr())
+            Some(Str::EMPTY)
+        } else if let Some(z) = tables::png::TZ_CONV.look_up(&zone.to_ascii_uppercase()[..]) {
+            Some(Str::from(z))
         } else {
             rx!(r"^([-+]\d+):?(\d{2})").captures(&zone).map(|m| [&m[1], b":", &m[2]].concat().into())
             // (otherwise it is a non-standard date)
         };
         if let (Some(month), Some(zone)) = (month, zone) {
-            let sec = Some(m.pstr(6)).filter(PStr::truthy).unwrap_or_else(|| ":00".into());
-            let (day, hour, min) = (m.pstr(1), m.pstr(4), m.pstr(5));
-            return psprintf!("%.4d:%.2d:%.2d %.2d:%.2d%s%s", year, month, day, hour, min, sec, zone);
+            let sec = Some(m.str(6)).filter(Str::truthy).unwrap_or_else(|| ":00".into());
+            let (day, hour, min) = (m.str(1), m.str(4), m.str(5));
+            return strf!("%.4d:%.2d:%.2d %.2d:%.2d%s%s", year, month, day, hour, min, sec, zone);
         }
     }
     if (et.options.strict_date.truthy() && !et.flag("TAGS_FROM_FILE")) || et.options.validate.truthy() {
@@ -100,17 +94,15 @@ fn convert_png_date(et: &mut ExifTool, val: &PStr) -> PStr {
 }
 
 /// Convert EXIF date/time to PNG format. Returns `None` with a warning if it isn't valid.
-///
-/// @perl Image::ExifTool::PNG::InversePNGDate
-fn inverse_png_date(et: &mut ExifTool, val: &PStr) -> Option<PStr> {
+pub fn inverse_png_date(et: &mut ExifTool, val: &Str) -> Option<Str> {
     if !et.options.strict_date.truthy() {
         return Some(val.clone());
     }
     let date = rx!(r"^(\d{4}):(\d{2}):(\d{2}) (\d{2})(:\d{2})(:\d{2})?(?:\.\d*)?\s*(\S*)");
     let Some(m) = date.captures(val) else { return Some(val.clone()) };
     let number = m.int(2);
-    let month = pdata!("PNG.pm/monthNum").iter().find(|(_, n)| n.to_int() == number).map(|(name, _)| name);
-    let mut zone = m.pstr(7);
+    let month = tables::png::MONTH_NUM.iter().find(|(_, n)| *n == number).map(|(name, _)| name.as_bytes());
+    let mut zone = m.str(7);
     let valid = zone.is_empty() || rx!(r"^(Z|[-+]\d{2}:?\d{2})").is_match(&zone);
     let Some(month) = month.filter(|_| valid) else {
         warn("Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z])\n");
@@ -123,9 +115,7 @@ fn inverse_png_date(et: &mut ExifTool, val: &PStr) -> Option<PStr> {
 }
 
 /// Get localized version of a tag, or `None` if there can't be any.
-///
-/// @perl Image::ExifTool::PNG::GetLangInfo
-fn get_lang_info(_: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
+pub fn get_lang_info(_: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> {
     // RFC 3066 specifies '-' as a separator
     let lang: Vec<u8> = lang.iter().map(|b| if *b == b'_' { b'-' } else { *b }).collect();
     // no alternate languages for XMP or raw profile directories
@@ -136,7 +126,7 @@ fn get_lang_info(_: &mut ExifTool, tag: &TagRef, lang: &[u8]) -> Option<TagRef> 
     table::get_lang_info(tag, &standard_lang_case(&lang.into()))
 }
 
-fn ucfirst(s: &[u8]) -> PStr {
+fn ucfirst(s: &[u8]) -> Str {
     let mut s = s.to_vec();
     if let Some(c) = s.first_mut() {
         c.make_ascii_uppercase();
@@ -154,30 +144,28 @@ struct Coding {
     /// Character set of the text (text chunks only).
     charset: Option<&'static str>,
     /// Language code.
-    lang: Option<PStr>,
+    lang: Option<Str>,
 }
 
 /// A value while it is being processed.
 struct Entry {
     table: Table,
     /// ID of the tag without a language code.
-    tag: PStr,
+    tag: Str,
     /// The same with the language code.
-    id: PStr,
-    val: PStr,
+    id: Str,
+    val: Str,
     compressed: i64,
     /// The value was compressed, but isn't any more.
     was_compressed: bool,
-    deflate_err: Option<PStr>,
+    deflate_err: Option<Str>,
     charset: Option<&'static str>,
-    lang: Option<PStr>,
+    lang: Option<Str>,
 }
 
 /// Found a PNG tag: extract info from subdirectory or decompress data if necessary. The changed
 /// value is stored in `out` when writing. Returns 1 on success.
-///
-/// @perl Image::ExifTool::PNG::FoundPNG
-fn found_png(et: &mut ExifTool, table: Table, tag: &PStr, val: Option<PStr>, coding: Coding, out: Option<&ScalarRef>) -> i64 {
+fn found_png(et: &mut ExifTool, table: Table, tag: &Str, val: Option<Str>, coding: Coding, out: Option<&ScalarRef>) -> i64 {
     let Some(val) = val else { return 0 };
     let mut e = Entry {
         table,
@@ -188,7 +176,7 @@ fn found_png(et: &mut ExifTool, table: Table, tag: &PStr, val: Option<PStr>, cod
         was_compressed: false,
         deflate_err: None,
         charset: coding.charset,
-        lang: coding.lang.filter(PStr::truthy),
+        lang: coding.lang.filter(Str::truthy),
     };
     if let Some(lang) = &mut e.lang {
         // case of language code must be normalized since they are case insensitive
@@ -226,7 +214,7 @@ fn found_png(et: &mut ExifTool, table: Table, tag: &PStr, val: Option<PStr>, cod
     } else if let Some(out) = out {
         if et.w.deletes("PNG") && e.table == self::table("PNG::TextualData") {
             // delete all TextualData tags if deleting the PNG group
-            *out.borrow_mut() = PStr::EMPTY.into();
+            *out.borrow_mut() = Str::EMPTY.into();
             et.w.changed += 1;
             et.verbose_value(format!("- PNG:{tag}"), &e.val.into(), "");
         }
@@ -240,7 +228,7 @@ fn found_png(et: &mut ExifTool, table: Table, tag: &PStr, val: Option<PStr>, cod
 impl Entry {
     fn find_tag(&self, et: &mut ExifTool) -> Option<TagRef> {
         // (some software forgets to capitalize first letter)
-        let find = |et: &mut ExifTool, id: &PStr| {
+        let find = |et: &mut ExifTool, id: &Str| {
             et.get_tag_info(self.table, id).or_else(|| et.get_tag_info(self.table, ucfirst(id)))
         };
         find(et, &self.id).or_else(|| {
@@ -262,16 +250,16 @@ impl Entry {
                 }
                 Err(rest) => {
                     self.val = rest.into(); // (inflate has removed what it has read)
-                    self.deflate_err = Some(psprintf!("Error inflating %s", &self.tag));
+                    self.deflate_err = Some(strf!("Error inflating %s", &self.tag));
                 }
             }
         } else {
             self.compressed -= 2;
-            self.deflate_err = Some(psprintf!("Unknown compression method %d for %s", self.compressed, &self.tag));
+            self.deflate_err = Some(strf!("Unknown compression method %d for %s", self.compressed, &self.tag));
         }
         if self.compressed != 0 && et.options.verbose.truthy() {
             if let Some(info) = info.filter(|t| t.is_sub_dir()) {
-                et.verbose_dir(psprintf!("Unable to decompress %s", info.name()), Some(0), Some(self.val.len() as i64));
+                et.verbose_dir(strf!("Unable to decompress %s", info.name()), Some(0), Some(self.val.len() as i64));
             }
         }
         // issue warning if relevant
@@ -285,21 +273,21 @@ impl Entry {
     fn directory(&mut self, et: &mut ExifTool, info: &TagRef, sub: &SubDir, out: Option<&ScalarRef>) -> Option<bool> {
         let non_standard = info.get("NonStandard");
         if et.options.validate.truthy() && non_standard.truthy() {
-            et.warn_minor(psprintf!("Non-standard %s in PNG %s chunk", non_standard.clone(), &self.tag), 1);
+            et.warn_minor(strf!("Non-standard %s in PNG %s chunk", non_standard.clone(), &self.tag), 1);
         }
-        let dir_name = sub.dir_name.clone().filter(PStr::truthy).unwrap_or_else(|| info.name());
+        let dir_name = sub.dir_name().unwrap_or_else(|| info.name());
         if self.compressed == 0 {
             return self.process(et, info, sub, &dir_name, out);
         }
         if let Some(out) = out {
             let has = |f: &dyn Fn(&str) -> bool| f(&dir_name.to_text()) || (dir_name == "EXIF" && f("IFD0"));
             if has(&|g| et.w.deletes(g)) {
-                *out.borrow_mut() = PStr::EMPTY.into();
+                *out.borrow_mut() = Str::EMPTY.into();
                 et.w.changed += 1;
-                et.vprint(0, psprintf!("  Deleting %s chunk", &self.tag));
+                et.vprint(0, strf!("  Deleting %s chunk", &self.tag));
             } else {
                 if has(&|d| et.w.edits_dir(d)) {
-                    et.warn(psprintf!("Can't write %s. Requires Compress::Zlib", &dir_name));
+                    et.warn(strf!("Can't write %s. Requires Compress::Zlib", &dir_name));
                 }
                 // pretend we did this directory so we don't try to recreate it
                 done_dir(et, &dir_name, out, non_standard.truthy());
@@ -314,25 +302,25 @@ impl Entry {
         et: &mut ExifTool,
         info: &TagRef,
         sub: &SubDir,
-        dir_name: &PStr,
+        dir_name: &Str,
         out: Option<&ScalarRef>,
     ) -> Option<bool> {
         let len = self.val.len() as i64;
         if et.options.verbose.truthy() && et.indent != "  " {
             if self.was_compressed && et.verbose() > 2 {
-                et.verbose_dir(psprintf!("Decompressed %s", info.name()), Some(0), Some(len));
+                et.verbose_dir(strf!("Decompressed %s", info.name()), Some(0), Some(len));
                 et.verbose_dump(&self.val, DumpOpts::default());
             }
             // don't indent next directory (since it is really the same data)
             unindent(et);
         }
-        let table = sub.tag_table.as_ref().and_then(get_tag_table)?;
-        if let Some(out) = out.filter(|_| table.write_proc().is_none()) {
+        let table = sub.table()?;
+        if let Some(out) = out.filter(|_| table.write().is_none()) {
             // nothing more to do if writing and subdirectory is not writable
             if et.w.deletes(dir_name) {
                 // non-writable directories may be deleted as a group (eg. SEAL)
-                et.vprint(0, psprintf!("  Deleting %s\n", dir_name));
-                *out.borrow_mut() = PStr::EMPTY.into();
+                et.vprint(0, strf!("  Deleting %s\n", dir_name));
+                *out.borrow_mut() = Str::EMPTY.into();
                 et.w.changed += 1;
             }
             return None;
@@ -344,12 +332,12 @@ impl Entry {
         };
         dir.set("ReadOnly", 1); // (used only by WriteXMP)
         if let Some(out) = out {
-            dir.set("OutBuff", Sv::Ref(out.clone()));
+            dir.set("OutBuff", Value::Ref(out.clone()));
         }
-        dir.set("IgnoreProp", sub.get("IgnoreProp")); // (XML hack for meTa chunk)
+        dir.set("IgnoreProp", sub.more_value("IgnoreProp")); // (XML hack for meTa chunk)
         // no need to re-decompress if already done
-        let is_compressed = |c: &&crate::perl::CodeRef| c.is("Image::ExifTool::PNG::ProcessPNG_Compressed");
-        let proc = sub.process_proc.as_ref().filter(|c| !(self.was_compressed && is_compressed(c)));
+        let is_done = self.was_compressed && is_read_by(sub.process, process_compressed);
+        let proc = sub.process.filter(|_| !is_done);
         let mut processed = false;
         match out {
             // rewrite this directory if necessary (but always process TextualData normally)
@@ -380,13 +368,13 @@ impl Entry {
     /// Write new value for this tag if necessary.
     fn write_value(&self, et: &mut ExifTool, info: &TagRef, out: &ScalarRef) {
         let writable = info.writable();
-        if !writable.as_ref().is_some_and(PStr::truthy)
+        if !writable.as_ref().is_some_and(Str::truthy)
             && !(self.table.writable().is_some_and(|w| w.truthy()) && writable.is_none() && !info.is_sub_dir())
         {
             return;
         }
         let mut new = None;
-        let mut val = Sv::Str(self.val.clone());
+        let mut val = Value::Str(self.val.clone());
         let mut overwriting;
         if et.w.deletes("PNG") {
             // remove this tag now, but keep in ADD_PNG list to add back later
@@ -417,7 +405,7 @@ impl Entry {
             }
         }
         if overwriting != 0 {
-            *out.borrow_mut() = new.clone().unwrap_or_else(|| PStr::EMPTY.into());
+            *out.borrow_mut() = new.clone().unwrap_or_else(|| Str::EMPTY.into());
             et.w.changed += 1;
             let name = info.name();
             et.verbose_value(format!("- PNG:{name}"), &val, "");
@@ -429,7 +417,7 @@ impl Entry {
 
     /// Turn the new value into the contents of a chunk.
     fn encode_output(&self, et: &mut ExifTool, info: &TagRef, out: &ScalarRef) {
-        let data = out.borrow().to_pstr();
+        let data = out.borrow().to_str();
         if data.is_empty() {
             return;
         }
@@ -463,7 +451,7 @@ impl Entry {
         if self.tag.starts_with(b"Raw profile type ") {
             info.set("Binary", 1);
         }
-        et.vprint(0, psprintf!("  [adding %s]\n", &self.tag));
+        et.vprint(0, strf!("  [adding %s]\n", &self.tag));
         add_tag_to_table(self.table, &self.tag, info, false)
     }
 
@@ -476,19 +464,19 @@ impl Entry {
             info.set_sub_dir(None);
             let parms = Parms { table: Some(self.table), data_pt: Some(self.val.clone()), ..Parms::default() };
             et.verbose_info(Some(&TagId::from(&self.tag)), Some(info), &parms);
-            info.set_sub_dir(sub.map(|s| SubDir::clone(&s)));
+            info.set_sub_dir(sub.map(|s| *s));
         }
         // set the RawConv dynamically depending on whether this is binary or not
-        if self.compressed != 0 && !info.has("ValueConv") {
-            info.delete("RawConv");
-            et.found_tag(info, Sv::bin(self.val));
+        if self.compressed != 0 && info.value_conv().is_none() {
+            info.set_raw_conv(None);
+            et.found_tag(info, Value::bin(self.val));
         } else {
             et.found_tag(info, self.val);
         }
     }
 }
 
-/// `$$et{INDENT} =~ s/..$//`
+/// `INDENT =~ s/..$//`
 fn unindent(et: &mut ExifTool) {
     let n = et.indent.len();
     if n >= 2 {
@@ -496,16 +484,16 @@ fn unindent(et: &mut ExifTool) {
     }
 }
 
-/// `$$dirInfo{OutBuff}`
+/// The buffer for the output.
 fn out_buff(dir: &DirInfo) -> Option<ScalarRef> {
     match dir.get("OutBuff") {
-        Sv::Ref(r) => Some(r),
+        Value::Ref(r) => Some(r),
         _ => None,
     }
 }
 
 /// `split /\0/, $data, 2`: a keyword and the value after it.
-fn split_null(data: &PStr) -> (PStr, Option<PStr>) {
+fn split_null(data: &Str) -> (Str, Option<Str>) {
     match data.iter().position(|b| *b == 0) {
         Some(i) => (data.slice(..i), Some(data.slice(i + 1..))),
         None => (data.clone(), None),
@@ -513,9 +501,7 @@ fn split_null(data: &PStr) -> (PStr, Option<PStr>) {
 }
 
 /// Process encoded PNG profile information.
-///
-/// @perl Image::ExifTool::PNG::ProcessProfile
-fn process_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let Some(info) = dir.tag_info.clone() else { return 0 };
     let out = out_buff(dir);
     let tag_name = info.name();
@@ -525,16 +511,16 @@ fn process_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     // and "\ngeneric profile\n"
     let data = dir.data();
     let Some(m) = rx!(r"^\n(.*?)\n\s*(\d+)\n(.*)"; "s").captures(&data) else { return 0 };
-    let (profile_type, len) = (m.pstr(1), m.pstr(2));
+    let (profile_type, len) = (m.str(1), m.str(2));
     // data is encoded in hex, so change back to binary
-    let buff = pack::pack("H*", &[split_words(&m[3]).concat().into()]);
+    let buff = pack("H*", &[split_words(&m[3]).concat().into()]);
     let actual_len = buff.len();
     if len != actual_len.to_string() {
         et.warn(format!("{tag_name} is wrong size (should be {len} bytes but is {actual_len})"));
     }
     if et.options.verbose.truthy() {
         if et.verbose() > 2 {
-            et.verbose_dir(psprintf!("Decoded %s", &tag_name), Some(0), Some(actual_len as i64));
+            et.verbose_dir(strf!("Decoded %s", &tag_name), Some(0), Some(actual_len as i64));
             et.verbose_dump(&buff, DumpOpts::default());
         }
         // don't indent next directory (since it is really the same data)
@@ -552,26 +538,26 @@ fn process_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         return 1;
     };
     if let Some(out) = out {
-        let done = |et: &mut ExifTool, dir: &str, data: Option<PStr>| {
+        let done = |et: &mut ExifTool, dir: &str, data: Option<Str>| {
             *out.borrow_mut() = data.into();
             done_dir(et, dir, &out, info.flag("NonStandard"));
         };
         match result {
             Written::Directory(name, data) => done(et, &name.to_text(), data),
             Written::Deleted => {
-                *out.borrow_mut() = PStr::EMPTY.into();
+                *out.borrow_mut() = Str::EMPTY.into();
                 return 1;
             }
             Written::Nothing => {}
         }
-        let data = out.borrow().clone().defined().map(|d| d.to_pstr()).filter(|d| !d.is_empty());
+        let data = out.borrow().clone().defined().map(|d| d.to_str()).filter(|d| !d.is_empty());
         if let Some(data) = data {
             *out.borrow_mut() = if et.w.changed != old_changed {
-                let header = psprintf!("\n%s\n%8d\n", profile_type, data.len());
+                let header = strf!("\n%s\n%8d\n", profile_type, data.len());
                 // hex encode the data
-                PStr::from([&header[..], &hex_encode(&data)].concat()).into()
+                Str::from([&header[..], &hex_encode(&data)].concat()).into()
             } else {
-                Sv::Undef
+                Value::Undef
             };
         }
     }
@@ -581,7 +567,7 @@ fn process_profile(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 /// Result of writing a profile.
 enum Written {
     /// Name of the directory, and its new data.
-    Directory(PStr, Option<PStr>),
+    Directory(Str, Option<Str>),
     Deleted,
     Nothing,
 }
@@ -592,12 +578,11 @@ fn profile_directory(
     dir: &mut DirInfo,
     tags: Table,
     info: &TagRef,
-    profile_type: &PStr,
+    profile_type: &Str,
     is_writing: bool,
 ) -> Option<(i64, Written)> {
     let buff = dir.data();
     let tag_name = info.name();
-    let write_tiff = find_code("Image::ExifTool::WriteTIFF");
     let deletes_exif = et.w.deletes("EXIF") || et.w.deletes("IFD0");
     let is_exif = tags == table("Exif::Main");
     let mut skip = |header: &[u8]| {
@@ -638,7 +623,7 @@ fn profile_directory(
             et.vprint(0, "  Deleting non-standard APP1 EXIF information");
             written = Written::Deleted;
         } else {
-            let new = et.write_directory_with(dir, tags, Some(&write_tiff));
+            let new = et.write_directory_with(dir, tags, Some(write_tiff));
             let new = new.map(|d| if d.truthy() { [EXIF_HEADER, &d].concat().into() } else { d });
             written = Written::Directory("IFD0".into(), new);
         }
@@ -666,20 +651,18 @@ fn profile_directory(
             et.vprint(0, "  Deleting non-standard EXIF/TIFF information");
             written = Written::Deleted;
         } else {
-            written = Written::Directory("IFD0".into(), et.write_directory_with(dir, tags, Some(&write_tiff)));
+            written = Written::Directory("IFD0".into(), et.write_directory_with(dir, tags, Some(write_tiff)));
         }
     } else {
         let name: Vec<u8> =
             profile_type.iter().map(|b| if matches!(b, 0..=0x1f | 0x7f..=0xff) { b'.' } else { *b }).collect();
-        et.warn(psprintf!("Unknown raw profile '%s'", PStr::from(name)));
+        et.warn(strf!("Unknown raw profile '%s'", Str::from(name)));
     }
     Some((processed, written))
 }
 
 /// Process PNG compressed zTXt or iCCP chunk.
-///
-/// @perl Image::ExifTool::PNG::ProcessPNG_Compressed
-fn process_compressed(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_compressed(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let (tag, Some(val)) = split_null(&dir.data()) else { return 0 };
     // set compressed to 2 + compression method to decompress the data
     let method = val.slice(..val.len().min(1));
@@ -699,14 +682,14 @@ fn process_compressed(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
     let coding = Coding { compressed, ..Coding::default() };
     let success = found_png(et, main, &"iCCP".into(), val, coding, out.as_ref());
     if let Some(out) = out {
-        let data = out.borrow().to_pstr();
+        let data = out.borrow().to_str();
         if data.truthy() {
             let mut name = tag;
             if let Some(new) = profile_name(et) {
-                et.verbose_value("+ PNG:ProfileName", &Sv::from(&new), "");
+                et.verbose_value("+ PNG:ProfileName", &Value::from(&new), "");
                 name = new;
             }
-            *out.borrow_mut() = PStr::from([&name[..], b"\0", &method, &data].concat()).into();
+            *out.borrow_mut() = Str::from([&name[..], b"\0", &method, &data].concat()).into();
         }
     }
     success
@@ -721,9 +704,7 @@ fn unindent_text(et: &mut ExifTool) {
 }
 
 /// Process PNG tEXt chunk.
-///
-/// @perl Image::ExifTool::PNG::ProcessPNG_tEXt
-fn process_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let (tag, val) = split_null(&dir.data());
     unindent_text(et);
     let coding = Coding { charset: Some("Latin"), ..Coding::default() };
@@ -731,9 +712,7 @@ fn process_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 }
 
 /// Process PNG iTXt chunk.
-///
-/// @perl Image::ExifTool::PNG::ProcessPNG_iTXt
-fn process_international_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_international_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let (tag, Some(data)) = split_null(&dir.data()) else { return 0 };
     if data.len() < 4 {
         return 0;
@@ -749,12 +728,10 @@ fn process_international_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table)
 }
 
 /// Process PNG eXIf/zXIf chunk.
-///
-/// @perl Image::ExifTool::PNG::ProcessPNG_eXIf
-fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let out = out_buff(dir);
     let Some(info) = dir.tag_info.clone() else { return 0 };
-    let tag = info.id().to_pstr();
+    let tag = info.id().to_str();
     let delete = out.is_some() && (et.w.deletes("EXIF") || et.w.deletes("IFD0"));
     if dir.data().starts_with(b"Exif\0\0") {
         et.warn("Improper \"Exif00\" header in EXIF chunk");
@@ -767,7 +744,7 @@ fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let deleted = |et: &mut ExifTool, message: &str| {
         et.vprint(0, format!("  Deleting {message}{tag} chunk"));
         if let Some(out) = &out {
-            *out.borrow_mut() = PStr::EMPTY.into();
+            *out.borrow_mut() = Str::EMPTY.into();
         }
         et.w.changed += 1;
         1
@@ -791,7 +768,7 @@ fn process_exif(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         return deleted(et, "");
     }
     if et.w.edits_dir("IFD0") {
-        let new = et.write_directory_with(dir, tags, Some(&find_code("Image::ExifTool::WriteTIFF")));
+        let new = et.write_directory_with(dir, tags, Some(write_tiff));
         *out.borrow_mut() = new.into();
         done_dir(et, "IFD0", out, info.flag("NonStandard"));
     }
@@ -806,20 +783,20 @@ struct Png {
     out: Option<OutFile>,
     write_error: bool,
     /// PNG, MNG or JNG.
-    file_type: PStr,
-    header_chunk: PStr,
-    end_chunk: PStr,
+    file_type: &'static str,
+    header_chunk: &'static str,
+    end_chunk: &'static str,
     main: Table,
     mng: Option<Table>,
     /// Name of the chunk with image data being read (empty for other chunks), number of these
     /// chunks in a row, and their size.
-    data_chunk: PStr,
+    data_chunk: Str,
     data_count: i64,
     data_bytes: i64,
     was_header: bool,
     was_end: bool,
     /// Last chunk with image data.
-    was_data: Option<PStr>,
+    was_data: Option<Str>,
     was_trailer: bool,
     /// Positions of text chunks after the image data, and where to go on after moving them.
     text_offsets: VecDeque<i64>,
@@ -829,52 +806,54 @@ struct Png {
 
 /// A chunk as it is in the file.
 struct Chunk {
-    name: PStr,
+    name: Str,
     len: i64,
     /// Size and name.
-    header: PStr,
-    data: PStr,
-    crc: PStr,
+    header: Str,
+    data: Str,
+    crc: Str,
 }
 
-fn is_data_chunk(name: &PStr) -> bool {
-    pdata!("PNG.pm/isDatChunk").contains(name)
+fn is_data_chunk(name: &Str) -> bool {
+    tables::png::IS_DAT_CHUNK.has(name)
 }
 
-fn is_text_chunk(name: &PStr) -> bool {
-    pdata!("PNG.pm/isTxtChunk").contains(name)
+fn is_text_chunk(name: &Str) -> bool {
+    tables::png::IS_TXT_CHUNK.has(name)
 }
 
 /// Chunks that we shouldn't move other chunks across.
-fn is_barrier(name: &PStr) -> bool {
-    pdata!("PNG.pm/noLeapFrog").contains(name)
+fn is_barrier(name: &Str) -> bool {
+    tables::png::NO_LEAP_FROG.has(name)
 }
 
 /// Size and name of a chunk.
-fn parse_header(header: &PStr) -> (i64, PStr) {
+fn parse_header(header: &Str) -> (i64, Str) {
     (crate::engine::binary::be32(header, 0), header.slice(4..8))
 }
 
 /// Extract meta information from a PNG image, or write it. Returns 0 if this isn't a valid PNG
 /// image, or -1 on write error.
-///
-/// @perl Image::ExifTool::PNG::ProcessPNG
-fn process_png(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_png(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // check to be sure this is a valid PNG/MNG/JNG image
     let Some(sig) = raf.read_exact(8) else { return 0 };
-    let Some(types) = pdata!("PNG.pm/pngLookup").lookup(&sig) else { return 0 };
-    let name = |i| types.at(i).map(|n| n.to_pstr()).unwrap_or_default();
+    let (file_type, header_chunk, end_chunk) = match &sig[..] {
+        b"\x89PNG\r\n\x1a\n" => ("PNG", "IHDR", "IEND"),
+        b"\x8aMNG\r\n\x1a\n" => ("MNG", "MHDR", "MEND"),
+        b"\x8bJNG\r\n\x1a\n" => ("JNG", "JHDR", "IEND"),
+        _ => return 0,
+    };
     let mut png = Png {
         raf,
         out: dir.out_file.clone(),
         write_error: false,
-        file_type: name(0),
-        header_chunk: name(1),
-        end_chunk: name(2),
+        file_type,
+        header_chunk,
+        end_chunk,
         main: table("PNG::Main"),
         mng: None,
-        data_chunk: PStr::EMPTY,
+        data_chunk: Str::EMPTY,
         data_count: 0,
         data_bytes: 0,
         was_header: false,
@@ -890,14 +869,12 @@ fn process_png(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         let add = et.get_new_tag_info_hash(&[table("PNG::Main"), table("PNG::TextualData")]);
         *et.state::<PngState>() = PngState { add, text_chunk: None };
         // initialize with same directories, with PNG tags taking priority
-        if let Some(map) = pdata!("PNG.pm/pngMap").to_sv().as_hash() {
-            et.init_write_dirs_map(&map, Some("PNG"), None);
-        }
+        et.init_write_dirs_map(tables::png::PNG_MAP, Some("PNG"), None);
     } else if et.options.fast_scan.truthy() {
         // disable buffering in FastScan mode
         png.raf.set_no_buffer(true);
     }
-    et.set_file_type_to(Some(&png.file_type.to_text()), None, None); // set the FileType tag
+    et.set_file_type_to(Some(png.file_type), None, None); // set the FileType tag
     crate::engine::binary::set_order(crate::engine::binary::Order::Big); // PNG files are big-endian
     if png.file_type != "PNG" {
         png.mng = Some(table("MNG::Main"));
@@ -916,7 +893,7 @@ fn process_png(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         // (have only seen SEFT type)
         if rx!(r"\0\0(QDIOBS|SEFT)$").is_match(&end) {
             let mut dir = DirInfo { dir_name: Some("Samsung".into()), ..DirInfo::from_raf(&png.raf) };
-            table::require("Image::ExifTool::Samsung");
+            modules::require("Samsung");
             crate::formats::samsung::process_samsung(et, &mut dir);
         }
     }
@@ -997,7 +974,7 @@ impl Png {
         if is_data_chunk(&name) {
             let fast = et.options.fast_scan.clone();
             if fast.to_num() >= 2.0 {
-                et.vprint(0, psprintf!("End processing at %s chunk due to FastScan=%s setting", &name, fast));
+                et.vprint(0, strf!("End processing at %s chunk due to FastScan=%s setting", &name, fast));
                 return None;
             }
             self.data_chunk = name.clone();
@@ -1005,7 +982,7 @@ impl Png {
             self.data_bytes += len;
             self.was_data = Some(name.clone());
         } else {
-            self.data_chunk = PStr::EMPTY;
+            self.data_chunk = Str::EMPTY;
         }
         if let Some(out) = self.out.clone() {
             // add text chunks (including XMP) before any data chunk end chunk
@@ -1056,7 +1033,7 @@ impl Png {
     }
 
     /// Read size and name of the next chunk.
-    fn read_header(&mut self, et: &mut ExifTool) -> Option<PStr> {
+    fn read_header(&mut self, et: &mut ExifTool) -> Option<Str> {
         let header = self.raf.read(8);
         if self.was_end {
             if header.is_empty() {
@@ -1076,10 +1053,10 @@ impl Png {
     }
 
     /// Print information about the chunks before this one, and check the first one.
-    fn start_chunk(&mut self, et: &mut ExifTool, name: &PStr, len: i64) {
+    fn start_chunk(&mut self, et: &mut ExifTool, name: &Str, len: i64) {
         if et.options.verbose.truthy() {
             if self.move_text == Some(true) {
-                self.print(et, psprintf!("  Moving %s from after IDAT (%d bytes)\n", name, len));
+                self.print(et, strf!("  Moving %s from after IDAT (%d bytes)\n", name, len));
             }
             // don't dump image data chunks in verbose mode (only give count instead)
             if self.data_count != 0 && *name != self.data_chunk {
@@ -1105,8 +1082,8 @@ impl Png {
     }
 
     /// Process the last chunk of the image, and copy the trailer when writing.
-    fn finish_image(&mut self, et: &mut ExifTool, header: &PStr) -> Option<()> {
-        let (file_type, name) = (self.file_type.clone(), self.end_chunk.clone());
+    fn finish_image(&mut self, et: &mut ExifTool, header: &Str) -> Option<()> {
+        let (file_type, name) = (self.file_type, self.end_chunk);
         // read CRC
         let Some(crc) = self.raf.read_exact(4) else {
             if !self.was_end {
@@ -1151,7 +1128,7 @@ impl Png {
 
     /// Copy or skip image data if possible. Returns false if the chunk must be read, and
     /// `None` if there is an error.
-    fn copy_data(&mut self, et: &mut ExifTool, header: &PStr, len: i64) -> Option<bool> {
+    fn copy_data(&mut self, et: &mut ExifTool, header: &Str, len: i64) -> Option<bool> {
         if let Some(out) = self.out.clone() {
             // avoid loading very large data chunks into memory
             if len <= CHUNK_SIZE_LIMIT {
@@ -1193,7 +1170,7 @@ impl Png {
         }
         // check CRC when in verbose mode (since we don't care about speed)
         if chunk_crc(&[&chunk.name, &chunk.data]) != chunk.crc[..] {
-            let message = psprintf!("Bad CRC for %s chunk", &chunk.name);
+            let message = strf!("Bad CRC for %s chunk", &chunk.name);
             if is_writing {
                 et.error_minor(message, true);
             } else {
@@ -1221,7 +1198,7 @@ impl Png {
             }
         }
         if verbose {
-            self.print(et, psprintf!("%s %s (%d bytes):\n", &self.file_type, &chunk.name, chunk.len));
+            self.print(et, strf!("%s %s (%d bytes):\n", self.file_type, &chunk.name, chunk.len));
             let addr = self.raf.tell() - chunk.len - 4;
             et.verbose_dump(&chunk.data, DumpOpts { addr: Some(addr), ..DumpOpts::default() });
         }
@@ -1233,13 +1210,13 @@ impl Png {
         let mut name = chunk.name.clone();
         let is_writing = self.out.is_some();
         // translate case of chunk names that have changed since the first implementation
-        let standard = pdata!("Image::ExifTool::PNG::stdCase").lookup(name.to_ascii_lowercase());
-        if let Some(standard) = standard.filter(|_| !self.main.contains(&name)).map(|n| n.to_pstr()) {
+        let standard = tables::png::STD_CASE.look_up(&name.to_ascii_lowercase()[..]);
+        if let Some(standard) = standard.filter(|_| !self.main.contains(&name)).map(Str::from) {
             if is_writing && et.w.edits_dir("IFD0") {
-                et.warn_minor(psprintf!("Changed %s chunk to %s", &name, &standard), 1);
+                et.warn_minor(strf!("Changed %s chunk to %s", &name, &standard), 1);
                 et.w.changed += 1;
             } else {
-                et.warn_minor(psprintf!("%s chunk should be %s", &name, &standard), 1);
+                et.warn_minor(strf!("%s chunk should be %s", &name, &standard), 1);
             }
             name = standard;
         }
@@ -1250,7 +1227,7 @@ impl Png {
             found_png(et, table, &name, Some(chunk.data.clone()), Coding::default(), out.as_ref());
         }
         let Some(out) = out else { return };
-        let Some(data) = out.take().defined().map(|d| d.to_pstr()) else {
+        let Some(data) = out.take().defined().map(|d| d.to_str()) else {
             self.write(&[&chunk.header, &chunk.data, &chunk.crc]);
             return;
         };
@@ -1269,7 +1246,7 @@ impl Png {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     /// Results of ConvertPNGDate in Perl.
     #[test]
@@ -1290,7 +1267,7 @@ mod tests {
             assert_eq!(convert_png_date(&mut et, &val.into()).to_text(), expected, "{val}");
         }
         assert!(et.raw_value("Warning").is_undef());
-        et.options.strict_date = Sv::Int(1);
+        et.options.strict_date = Value::Int(1);
         convert_png_date(&mut et, &"junk".into());
         assert_eq!(et.raw_value("Warning").to_text(), "[minor] Non standard PNG date/time format");
     }
@@ -1300,7 +1277,7 @@ mod tests {
     fn inverse_dates() {
         let mut et = ExifTool::new();
         assert_eq!(inverse_png_date(&mut et, &"2018:13:02 03:04:05".into()).unwrap(), "2018:13:02 03:04:05");
-        et.options.strict_date = Sv::Int(1);
+        et.options.strict_date = Value::Int(1);
         for (val, expected) in [
             ("2018:01:02 03:04:05", Some("02 Jan 2018 03:04:05")),
             ("2018:01:02 03:04:05.123+05:30", Some("02 Jan 2018 03:04:05 +0530")),

@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `GIMP.pm`: GIMP documents (XCF).
 
+use crate::{rx, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{tr, PStr, Sv};
-use crate::{rx, taginfo};
-
-crate::subs! { "Image::ExifTool::GIMP" =>
-    Process ProcessParasites = process_parasites;
-    Process ProcessXCF = process_xcf;
-}
+use crate::value::{tr, Str, Value};
 
 /// Read the "parasites": named blocks of data attached to the image.
-///
-/// @perl Image::ExifTool::GIMP::ProcessParasites
-fn process_parasites(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_parasites(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let unknown = et.options.unknown.truthy() || et.options.verbose.truthy();
     let data = dir.data();
     let mut pos = dir.start();
@@ -47,16 +40,16 @@ fn process_parasites(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
                 None => continue,
             }
         }
-        et.handle_tag_with(table, &tag, Sv::Undef, Parms::at(&data, pos, size));
+        et.handle_tag_with(table, &tag, Value::Undef, Parms::at(&data, pos, size));
         pos += size;
     }
     1
 }
 
 /// Name for an unknown parasite: "gimp-image-grid" becomes "ImageGrid".
-fn parasite_name(tag: &[u8]) -> Option<PStr> {
+fn parasite_name(tag: &[u8]) -> Option<Str> {
     let name = tr::keep(tag, b"-_A-Za-z0-9");
-    let name = PStr::from(name.strip_prefix(b"gimp-").unwrap_or(&name));
+    let name = Str::from(name.strip_prefix(b"gimp-").unwrap_or(&name));
     if name.is_empty() {
         return None;
     }
@@ -71,9 +64,7 @@ fn parasite_name(tag: &[u8]) -> Option<PStr> {
 }
 
 /// Read information in a GIMP XCF document.
-///
-/// @perl Image::ExifTool::GIMP::ProcessXCF
-fn process_xcf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_xcf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(header) = raf.read_exact(26).filter(|b| b.starts_with(b"gimp xcf ")) else { return 0 };
 
@@ -103,7 +94,7 @@ fn process_xcf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         }
         let Some(buff) = raf.read_exact(size) else { break };
         let parms = Parms { data_pos: Some(raf.tell() - size), ..Parms::first(&buff, Some(size)) };
-        et.handle_tag_with(table, tag, Sv::Undef, parms);
+        et.handle_tag_with(table, tag, Value::Undef, parms);
     }
     1
 }

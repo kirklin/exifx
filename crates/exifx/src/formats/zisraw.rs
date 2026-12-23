@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `ZISRAW.pm`: Zeiss Integrated Software RAW images (CZI).
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get64u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::regex::Regex;
-use crate::perl::PStr;
-
-crate::subs! { "Image::ExifTool::ZISRAW" =>
-    Process ProcessCZI = process_czi;
-    Val ShortenTagNames = |_, a| shorten_tag_names(&a.first().map(|v| v.to_pstr()).unwrap_or_default()).into();
-}
+use crate::regex::Regex;
+use crate::value::Str;
 
 /// A substitution for part of a tag name: pattern, replacement (which may contain `$1`), and
 /// whether to replace all matches.
@@ -128,13 +123,13 @@ const SUBSTITUTIONS: &[Substitution] = &[
 ];
 
 /// Apply substitutions to a tag name.
-pub(super) fn shorten(name: &PStr, substitutions: &[Substitution]) -> PStr {
+pub(super) fn shorten(name: &Str, substitutions: &[Substitution]) -> Str {
     let mut name = name.clone();
     for (pattern, replacement, all) in substitutions {
         let Ok(re) = Regex::cached(pattern.as_bytes(), "") else { continue };
-        let expand = |m: &crate::perl::regex::Captures<'_>| match replacement.split_once("$1") {
+        let expand = |m: &crate::regex::Captures<'_>| match replacement.split_once("$1") {
             Some((a, b)) => [a.as_bytes(), m.get(1).unwrap_or_default(), b.as_bytes()].concat().into(),
-            None => PStr::from_static(replacement.as_bytes()),
+            None => Str::from_static(replacement.as_bytes()),
         };
         let new = if *all { re.replace_all(&name, expand) } else { re.replace(&name, expand) };
         name = new.unwrap_or(name);
@@ -143,16 +138,12 @@ pub(super) fn shorten(name: &PStr, substitutions: &[Substitution]) -> PStr {
 }
 
 /// Shorten the very long tag names.
-///
-/// @perl Image::ExifTool::ZISRAW::ShortenTagNames
-fn shorten_tag_names(name: &PStr) -> PStr {
+fn shorten_tag_names(name: &Str) -> Str {
     shorten(name, SUBSTITUTIONS)
 }
 
 /// Extract metadata from a ZISRAW (CZI) image.
-///
-/// @perl Image::ExifTool::ZISRAW::ProcessCZI
-fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid CZI file
     let Some(header) = raf.read_exact(100).filter(|b| b.starts_with(b"ZISRAWFILE\0\0\0\0\0\0")) else { return 0 };
@@ -188,7 +179,7 @@ fn process_czi(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     et.found_tag("XML", &xml); // extract as a block
     // shorten tag names somewhat by removing 'ImageDocumentMetadata' prefix from all
     let xmp = et.xmp();
-    xmp.ignore_props = ["ImageDocument", "Metadata", "Information"].map(PStr::from).to_vec();
+    xmp.ignore_props = ["ImageDocument", "Metadata", "Information"].map(Str::from).to_vec();
     xmp.shorten_tags = Some(shorten_tag_names);
     // (the directory keeps the name that it got from the first table)
     let mut dir = DirInfo { dir_name: dir.dir_name, ..DirInfo::from_data(xml) };

@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `PGF.pm`: Progressive Graphics File images.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get8u, set_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-
-crate::subs! { "Image::ExifTool::PGF" =>
-    Process ProcessPGF = process_pgf;
-}
 
 /// Extract information from a PGF file.
-///
-/// @perl Image::ExifTool::PGF::ProcessPGF
-fn process_pgf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_pgf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read header and check magic number
     let Some(header) = raf.read_exact(24).filter(|b| b.starts_with(b"PGF")) else { return 0 };

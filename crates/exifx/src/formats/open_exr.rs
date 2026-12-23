@@ -1,29 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `OpenEXR.pm`: OpenEXR images.
+//! OpenEXR images.
 
+use crate::{rx, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get8u, read_value, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::{tr, PStr, Sv};
-use crate::{pdata, rx, taginfo};
+use crate::value::{tr, LookUp, Str, Value};
 
-crate::subs! { "Image::ExifTool::OpenEXR" =>
-    Process ProcessEXR = process_exr;
-}
+/// Formats of the attributes by their type. `None` if a type needs more work.
+static FORMATS: [(&str, Option<(&str, i64)>); 22] = [
+    ("box2f", Some(("float", 4))),
+    ("box2i", Some(("int32s", 4))),
+    ("chlist", None),
+    ("chromaticities", Some(("float", 8))),
+    ("compression", Some(("int8u", 1))),
+    ("double", Some(("double", 1))),
+    ("envmap", Some(("int8u", 1))),
+    ("float", Some(("float", 1))),
+    ("int", Some(("int32s", 1))),
+    ("keycode", Some(("int32s", 7))),
+    ("lineOrder", Some(("int8u", 1))),
+    ("m33f", Some(("float", 9))),
+    ("m44f", Some(("float", 16))),
+    ("rational", Some(("rational64s", 1))),
+    ("string", Some(("string", -1))), // (the size of the attribute)
+    ("stringvector", None),
+    ("tiledesc", None),
+    ("timecode", Some(("int32u", 2))),
+    ("v2f", Some(("float", 2))),
+    ("v2i", Some(("int32s", 2))),
+    ("v3f", Some(("float", 3))),
+    ("v3i", Some(("int32s", 3))),
+];
 
 /// Name, type and size of an attribute of the header.
 struct Attribute {
-    tag: PStr,
-    ty: PStr,
+    tag: Str,
+    ty: Str,
     size: i64,
 }
 
 /// Extract information from an EXR image.
-///
-/// @perl Image::ExifTool::OpenEXR::ProcessEXR
-fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let has_verbose = et.options.verbose.truthy();
     let binary = et.options.binary.truthy() || has_verbose;
@@ -72,10 +92,9 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
             Some(t) => t,
             None => add_attribute(et, table, tag),
         };
-        // (the types that need more work have the number 1)
-        let format = pdata!("OpenEXR.pm/formatType").lookup(ty).map(|n| if n.text().is_empty() { "1" } else { n.text() });
+        let format = FORMATS.look_up(ty);
         let is_dir = info.is_sub_dir();
-        let mut data = PStr::EMPTY;
+        let mut data = Str::EMPTY;
         let mut val;
         let success;
         if format.is_some() || binary || is_dir {
@@ -85,15 +104,15 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
                 let pos = Some(raf.tell() - data.len() as i64);
                 // (no size is given, so the last 4 bytes of the EXIF block are lost)
                 let parms = Parms { data_pt: Some(data.clone()), data_pos: pos, ..Parms::default() };
-                et.handle_tag_with(table, tag, Sv::Undef, parms);
+                et.handle_tag_with(table, tag, Value::Undef, parms);
                 if success {
                     continue;
                 }
             }
-            val = format.map_or_else(|| Sv::bin(&data), |f| attribute_value(&data, f, &attr));
+            val = format.map_or_else(|| Value::bin(&data), |f| attribute_value(&data, f, &attr));
         } else {
             // avoid loading binary data
-            val = Sv::bin(format!("Binary data {size} bytes"));
+            val = Value::bin(format!("Binary data {size} bytes"));
             success = raf.seek(size, 1);
         }
         if !success {
@@ -120,7 +139,7 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         }
         et.found_tag(&info, val);
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     if let Some((w, h)) = dim {
         et.found_tag("ImageWidth", w);
         et.found_tag("ImageHeight", h);
@@ -129,7 +148,7 @@ fn process_exr(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 }
 
 /// Parse name, type and size of an attribute. Also returns the number of bytes used.
-fn parse_attribute(buff: &PStr, max_len: usize) -> Option<(Attribute, usize)> {
+fn parse_attribute(buff: &Str, max_len: usize) -> Option<(Attribute, usize)> {
     let text = |from: usize| {
         let n = buff.get(from..)?.iter().position(|&b| b == 0)?;
         (1..=max_len).contains(&n).then(|| buff.slice(from..from + n))
@@ -143,7 +162,7 @@ fn parse_attribute(buff: &PStr, max_len: usize) -> Option<(Attribute, usize)> {
 }
 
 /// Add an unknown attribute to the table.
-fn add_attribute(et: &ExifTool, table: Table, tag: &PStr) -> TagRef {
+fn add_attribute(et: &ExifTool, table: Table, tag: &Str) -> TagRef {
     let mut name = tag.ucfirst();
     // capitalize first letter of each word
     if let Some(s) =
@@ -161,13 +180,10 @@ fn add_attribute(et: &ExifTool, table: Table, tag: &PStr) -> TagRef {
 }
 
 /// Convert the value of an attribute with a known type (undef if it is too short).
-fn attribute_value(data: &PStr, format: &str, attr: &Attribute) -> Sv {
+fn attribute_value(data: &Str, format: Option<(&str, i64)>, attr: &Attribute) -> Value {
     // handle formats which map nicely into ExifTool format codes
-    if format != "1" {
-        let (format, count) = match format.trim_end_matches(']').split_once('[') {
-            Some((f, n)) => (f, n.parse().unwrap_or(1)),
-            None => (format, if format == "string" { attr.size } else { 1 }),
-        };
+    if let Some((format, count)) = format {
+        let count = if count < 0 { attr.size } else { count };
         return read_value(data, 0, format, Some(count), Some(attr.size));
     }
     // handle other format types
@@ -175,14 +191,14 @@ fn attribute_value(data: &PStr, format: &str, attr: &Attribute) -> Sv {
         b"tiledesc" => tile_description(data),
         b"chlist" => channel_list(data),
         b"stringvector" => string_vector(data),
-        _ => Sv::bin(data), // (shouldn't happen)
+        _ => Value::bin(data), // (shouldn't happen)
     }
 }
 
 /// Size and mode of the tiles.
-fn tile_description(data: &[u8]) -> Sv {
+fn tile_description(data: &[u8]) -> Value {
     if data.len() < 9 {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let mode = get8u(data, 8);
     let levels = match mode & 0x0f {
@@ -200,7 +216,7 @@ fn tile_description(data: &[u8]) -> Sv {
 }
 
 /// List of channels with their pixel type and sampling.
-fn channel_list(data: &PStr) -> Sv {
+fn channel_list(data: &Str) -> Value {
     let mut list = Vec::new();
     for m in rx!(r"\G([^\0]{1,31})\0(.{16})"; "s").captures_iter(data) {
         let d = &m[2];
@@ -212,13 +228,13 @@ fn channel_list(data: &PStr) -> Sv {
         };
         let linear = if get8u(d, 4) != 0 { " linear" } else { "" };
         let text = format!(" {ty}{linear} {} {}", get32u(d, 8), get32u(d, 12));
-        list.push(Sv::str([&m[1], text.as_bytes()].concat()));
+        list.push(Value::str([&m[1], text.as_bytes()].concat()));
     }
-    Sv::list(list)
+    Value::list(list)
 }
 
 /// List of strings, each with its length.
-fn string_vector(data: &PStr) -> Sv {
+fn string_vector(data: &Str) -> Value {
     let mut list = Vec::new();
     let mut pos = 0;
     while pos + 4 <= data.len() as i64 {
@@ -226,18 +242,18 @@ fn string_vector(data: &PStr) -> Sv {
         if pos + 4 + len > data.len() as i64 {
             break;
         }
-        list.push(Sv::Str(data.substr(pos + 4, len)));
+        list.push(Value::Str(data.substr(pos + 4, len)));
         pos += 4 + len;
     }
-    Sv::list(list)
+    Value::list(list)
 }
 
 /// Width and height of a window given by its first and last pixels.
-fn window_size(val: &Sv) -> Option<(i64, i64)> {
+fn window_size(val: &Value) -> Option<(i64, i64)> {
     if val.is_ref() {
         return None;
     }
-    let text = val.to_pstr();
+    let text = val.to_str();
     let m = rx!(r"^(-?\d+) (-?\d+) (-?\d+) (-?\d+)$").captures(&text)?;
     Some((m.int(3) - m.int(1) + 1, m.int(4) - m.int(2) + 1))
 }
@@ -249,12 +265,12 @@ mod tests {
     #[test]
     fn attributes() {
         set_order(Order::Little);
-        let d = PStr::from(b"name\0int\0\x04\0\0\0\x01\x02\x03\x04");
+        let d = Str::from(b"name\0int\0\x04\0\0\0\x01\x02\x03\x04");
         let (a, used) = parse_attribute(&d, 31).unwrap();
         assert_eq!((&a.tag[..], &a.ty[..], a.size, used), (&b"name"[..], &b"int"[..], 4, 13));
         assert!(parse_attribute(&d, 3).is_none());
-        assert!(parse_attribute(&PStr::from(b"name\0\0\x04\0\0\0"), 31).is_none());
-        assert!(parse_attribute(&PStr::from(b"name\0int\0\x04\0\0"), 31).is_none());
+        assert!(parse_attribute(&Str::from(b"name\0\0\x04\0\0\0"), 31).is_none());
+        assert!(parse_attribute(&Str::from(b"name\0int\0\x04\0\0"), 31).is_none());
     }
 
     #[test]
