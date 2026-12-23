@@ -2,9 +2,9 @@
 
 Read, write and edit meta information in image, audio, video and document files.
 
-exifx is [ExifTool](https://exiftool.org/) by Phil Harvey, rewritten in Rust. It has the same tags, the same
-options and the same output, and the files that it writes are the same byte by byte. It is a single program
-that needs no Perl. It corresponds to ExifTool 13.70.
+exifx is [ExifTool](https://exiftool.org/) by Phil Harvey, written again in Rust. It has the same tags, the same
+options and the same output, and the files that it writes are the same byte by byte. It is a single program, and
+all of it is Rust, including the formulas that convert values. It corresponds to ExifTool 13.70.
 
 ```sh
 exifx photo.jpg                                       # show everything
@@ -16,8 +16,10 @@ exifx -tagsFromFile a.jpg -all:all b.jpg              # copy the information to 
 exifx -gps:all= -o clean/ dir                         # copies without the position
 ```
 
-What works with `exiftool` works with `exifx`, too: configuration files with Perl code, expressions in `-if` and
-`-p`, argument files, `-stay_open`. Programs that use ExifTool can start `exifx` instead of it.
+What works with `exiftool` works with `exifx`, too: conditions with `-if`, formats with `-p`, argument files,
+`-stay_open`. Programs that use ExifTool can start `exifx` instead of it. The exception is what needs Perl:
+configuration files, and expressions that are complete programs. These and a few small differences are
+[listed here](docs/DIFFERENCES.md).
 
 ## Installation
 
@@ -31,13 +33,12 @@ cargo install --path crates/exifx
 
 ## Documentation
 
-The [manual](docs/exifx.pod) describes all options, with many examples. It is also what
-`exifx` shows when it is run without a file name. The directories `arg_files`, `config_files`
-and `fmt_files` have files that can be used with the options `-@`, `-config` and `-p`.
+The [manual](crates/exifx/data/manual.txt) describes all options, with many examples. It is also what `exifx` shows
+when it is run without a file name. The directories `arg_files` and `fmt_files` have files that can be used with
+the options `-@` and `-p`.
 
 The pages of [exiftool.org](https://exiftool.org/) about [tag names](https://exiftool.org/TagNames/),
-geotagging, structured information and so on are valid for exifx, too. The few intended differences are
-listed [here](docs/TESTING.md#expected-differences).
+geotagging, structured information and so on are valid for exifx, too.
 
 `build_geolocation` makes a larger or smaller [database of cities](docs/GEOLOCATION.md) for the Geolocation option.
 
@@ -67,28 +68,35 @@ et.set_new_value("Artist", "Ada Lovelace", &SetOpts::default());
 et.write_info(Some("photo.jpg".into()), Dest::Overwrite, None);
 ```
 
-There are [example programs](crates/exifx/examples) for groups, copying tags, renaming files, own tags and more.
+There are [example programs](crates/exifx/examples) for groups, copying tags, renaming files and more.
 
 ## How it is tested
 
-Nearly all tests run ExifTool and exifx with the same arguments and compare the results byte by byte:
+ExifTool and exifx were run with the same arguments, and the results compared byte by byte:
 
 | | Compared | The same |
 |---|---:|---:|
-| Output for the test images of ExifTool, with 85 sets of options and many special cases | 18,144 | 18,144 |
-| Tags in 7,121 photos of real cameras and phones | 1,688,189 | 1,688,189 |
-| Tags in generated files for all tables of tags | 2,192,316 | 2,192,316 |
-| Changes to files: each writable tag with many values | 719,598 | 719,596 |
-| Changes to files: each type of file with each kind of change | 119,044 | 119,043 |
-| Changes to photos of real cameras | 149,493 | 149,493 |
+| Output for the test images of ExifTool with 97 sets of options | 17,089 | 17,089 |
+| Tags in 7,121 photos of real cameras | 1,688,189 | 1,688,189 |
+| Changes of tags in these photos | 149,495 | 149,495 |
+| New values for each writable tag | 724,796 | 724,796 |
+| Changes in each type of file | 120,036 | 120,036 |
+| Options for writing, and tags from files | 5,620 | 5,620 |
+| Formulas of all tags, with valid and invalid values | 1,356,227 | 1,354,061 |
+| Tags in 28,524 damaged files | 28,524 | 28,494 |
 
-[Testing](docs/TESTING.md) describes these and other tests, such as the ones with damaged files.
+The names of variables in messages are ignored for the formulas. What is still different are formulas with values that
+don't occur in files, and damaged files that stop ExifTool or have random results. [Differences](docs/DIFFERENCES.md) lists them.
+
+A part of these results is stored in this repository, so `cargo test` compares them again after each change, without
+ExifTool. [Testing](docs/TESTING.md) describes how this works.
 
 ## Development
 
 - [How exifx is built](docs/ARCHITECTURE.md)
-- [Porting code from ExifTool](docs/PORTING.md)
+- [Adding tags, and moving to a new version of ExifTool](docs/PORTING.md)
 - [Testing](docs/TESTING.md)
+- [Differences to ExifTool](docs/DIFFERENCES.md)
 
 ## License
 

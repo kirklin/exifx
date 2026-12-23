@@ -31,15 +31,10 @@ files byte by byte (only the date in the second line is that of the day).
     The files are in the new directory `geonames/Geolocation_out`: `Geolocation.dat` with the places,
     `AltNames.dat` with their other names, and `GeoLang` with a file of translations for each language.
 
-3.  Use the database, with an option or for all commands with a line in the [configuration
-    file](../config_files/example.config). It can also be used with ExifTool.
+3.  Use the database with an option. It can also be used with ExifTool.
 
     ```sh
     exifx -api geodir=geonames/Geolocation_out -api geolocation "-geolocation*" photo.jpg
-    ```
-
-    ```perl
-    $Image::ExifTool::Geolocation::geoDir = '/path/to/Geolocation_out';
     ```
 
     `exifx -api geodir=geonames/Geolocation_out -listgeo` shows all places.

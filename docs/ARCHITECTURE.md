@@ -1,91 +1,93 @@
 # How exifx is built
 
-exifx does everything ExifTool does, the same way ExifTool does it. The two halves of
-ExifTool are handled differently:
+exifx does everything that ExifTool does, in the same order and with the same results. All of it is Rust:
 
-- **Tag tables** (about 1,570 tables with 33,000 tags) are data. They are extracted from
-  ExifTool by `tools/extract.pl` into `crates/exifx/data`, and compiled into the program.
-- **Subroutines** (about 1,300) are ported by hand to Rust, one Rust module for each Perl
-  module.
-
-The tables contain Perl expressions to convert values (`$val / 100`,
-`$self->ConvertDateTime($val)`). These stay as they are in the data, and are run by an
-interpreter for the necessary subset of Perl. The same interpreter runs the expressions
-a user can give on the command line (`-if`, `-p`, `-api Filter`) and in configuration files.
+- **Tag tables** say what the values in each format mean: about 1,600 tables with 33,000 tags, their names, and the
+  formulas that convert the values.
+- **Functions** find these values in files and write them.
+- **The program** has the options of the command line and prints the results.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `crates/exifx/data` | tag tables and other data extracted from ExifTool, as JSON lines |
-| `crates/exifx/build.rs` | packs the data into one binary file |
-| `crates/exifx/src/data.rs` | access to the packed data (`Node`, `pdata!`) |
-| `crates/exifx/src/perl` | what Perl provides: byte strings, scalars, number formatting, regular expressions, `sprintf`, `pack`, time, and the interpreter with its parser (after an error, `parser/recovery.rs` reads the source again in the way of Perl's own parser to find all messages) |
-| `crates/exifx/src/engine` | the core of ExifTool (`ExifTool.pm`): tables, options, processing of directories, storing and converting tags |
-| `crates/exifx/src/formats` | one module for each `lib/Image/ExifTool/*.pm` that has code |
-| `crates/exifx/src/write` | writing: `Writer.pl` and the `Write*.pl` files |
-| `crates/exifx/src/cli` | the `exiftool` script |
-| `xtask` | development tasks: conformance tests and the porting ledger |
-| `tests/conformance` | what the conformance tests run |
+| `crates/exifx/src/tables` | the tag tables, one module for each format or maker of cameras |
+| `crates/exifx/src/engine` | the core: reading files, finding tags in tables, converting and storing values, options, expressions |
+| `crates/exifx/src/formats` | reading of each format, and larger formulas that belong to it |
+| `crates/exifx/src/write` | setting new values, and writing files |
+| `crates/exifx/src/cli` | the command line |
+| `crates/exifx/src/value` | values, and how they are converted between text and numbers |
+| `crates/exifx/src/regex` | regular expressions |
+| `crates/exifx/src/unicode` | properties and names of characters |
+| `crates/exifx/src/codec` | compressed data: zlib, bzip2, LZMA, Brotli |
+| `crates/exifx/src/lang` | names and values in other languages |
+| `crates/exifx/src/sys` | what is different between operating systems |
+| `crates/exifx/src/build_geolocation` | the program that makes [databases of cities](GEOLOCATION.md) |
+| `tests` | test images, and the recorded results of ExifTool |
+
+## Tables
+
+A table is a constant, and a tag is one line of it:
+
+```rust
+pub static CAMERA_SETTINGS: TableDef = TableDef {
+    groups: ["MakerNotes", "", "Camera"],
+    format: "int16s",
+    first_entry: Some(1),
+    tags: &[
+        tag(1, "MacroMode", &[PrintMap(&[(1, "Macro"), (2, "Normal")])]),
+        tag(2, "SelfTimer", &[
+            PrintConv(|v, _| if v.truthy() { cat![v / 10, " s"] } else { "Off".into() }),
+        ]),
+    ],
+    ..TableDef::binary("Canon::CameraSettings")
+};
+```
+
+There are up to three steps from the bytes in a file to what is printed, as in ExifTool. Each can be a formula or a
+list of names:
+
+| Step | Result | Example |
+|---|---|---|
+| `RawConv` | the raw value, or nothing if the tag should be ignored | `[1, 60]` |
+| `ValueConv` | the value for calculations (`-n`) | `0.0166666666666667` |
+| `PrintConv` | the value that is easy to read | `1/60` |
+
+`ValueConvInv` and `PrintConvInv` do the opposite when a value is written. A formula is a function or a closure. It
+gets the value and a `Cx`: the file that is being read, the values of other tags, and what else ExifTool lets formulas
+use. All parts of a definition are described in `tables/def.rs`.
+
+`Table` is a handle to a tag table, and `TagRef` a reference to the definition of a tag. They are made from the
+constants when they are first used, and they can be changed, because ExifTool does so while it runs: unknown tags are
+added to tables, and tags for other languages are created. There is one set of them for each thread, so what was read
+before can influence what is read later.
+
+ExifTool loads its modules when they are needed, which has effects as well: the Composite tags of a module are added.
+That is why `require("Canon")` exists (`engine/modules.rs`).
 
 ## Values
 
-Perl has one kind of value where Rust has many, and ExifTool depends on how it converts
-between them (`"1.50" + 0`, `"3 apples" * 2`, `0.1 + 0.2` printed with 15 digits). So
-values of tags are of type `Sv`, which behaves like a Perl scalar. Strings are
-`PStr`: immutable, reference counted, and cheap to slice. Offsets and sizes are `i64`
-because ExifTool computes with offsets from damaged files that may be negative.
+ExifTool depends on how Perl converts between text and numbers (`"1.50" + 0`, `"3 apples" * 2`, `0.1 + 0.2` printed
+with 15 digits). So the values of tags are of type `Value`, whose operators and methods do this in the same way.
+Strings are `Str`: bytes, immutable, reference counted, and cheap to slice. Offsets and sizes are `i64`, because
+ExifTool computes with offsets from damaged files that may be negative.
 
-A string of Perl is a list of characters. Nearly always these are bytes, and the values
-of ExifTool are UTF-8 as bytes. Code of users can make strings with other characters
-(`decode('UTF-8', $val)`, `"\x{2019}"`), which have a flag and are stored as UTF-8.
-`length`, `substr`, regular expressions and so on count characters then, and the rules
-for characters from 0x80 to 0xff are other ones. Whatever joins strings or takes a part
-of one must keep the flag: use `pcat!`, `Joined`, `slice` and `chars()` instead of
-`concat()` and the bytes of `PStr`. Native code of formats needs none of this. Regular
-expressions exist for both kinds of text (`Text` in `perl/regex`), so that bytes don't
-become slower.
+Nearly all strings are bytes, and text is UTF-8. Only expressions of the user and a few formats have strings of
+characters, which have a flag. `length`, `substr`, regular expressions and so on count characters then. Whatever joins
+strings or takes a part of one must keep the flag: use `cat!`, `slice` and `chars()`.
 
-## Files in Perl code
+## Expressions
 
-Configuration files can open files and start programs, and what they do must have the same result as in Perl: which
-bytes are in a file, when another program can see them, which warnings come when, and what `$!` is afterwards. So
-the interpreter doesn't use the buffers of Rust. From the bottom to the top:
-
-| Module | Contents |
-|---|---|
-| `perl/descriptor.rs` | files of the system with their numbers. 0 to 2 can be replaced, and programs that are started inherit them |
-| `perl/buffer.rs` | a buffer of 8192 bytes that is filled and written at the same times as Perl's |
-| `perl/stream.rs` | a stream of bytes: such a buffer, the value of a variable, or a file that ExifTool writes. It also converts the ends of lines (`:crlf`) |
-| `perl/layers.rs` | the layers above it: encodings with their own buffers of 1024 bytes, and everything on top of them |
-| `perl/io.rs` | file handles, which can share streams, and `open` for all its forms (`perl/open.rs`) |
-| `perl/programs.rs` | programs that are started, with a shell only if Perl uses one |
-| `perl/interp/handles.rs`, `layers.rs` | the functions of the language, and calls of the module Encode |
-
-ExifTool's own code reads and writes with `RandomAccess` and `OutFile` (`engine`), which are faster. A handle for one
-of them can be used in Perl code, too.
-
-## Tables and tags
-
-`Table` is a handle to a tag table, and `TagRef` a reference to a tag definition. They
-are created from the static data when first used, and they are mutable because ExifTool
-changes them while it runs: unknown tags are added to tables, tags for other languages are
-created, flags are set. As in Perl, that state is global (one set for each thread), so what
-was read before can influence what is read later.
-
-Loading a module has effects too: its Composite tags are added. That is why
-`require("Image::ExifTool::Canon")` exists, and is called where the Perl code does.
+The conditions of `-if`, and what can change a value (`${model;tr/ /_/}`, the options `Filter`, `FilterW` and
+`GeoHPosErr`), are given by the user. ExifTool runs them as Perl code. Here, `engine/expression` has a parser and an
+evaluator for a small language with the same syntax. The manual describes it. It isn't used for anything else: no
+formula of a tag table is an expression.
 
 ## Processing a file
 
-`ExifTool::extract_info` identifies the file type and calls the function for it, which
-finds directories and calls `process_directory`. This looks up the function that
-processes the table (`PROCESS_PROC`) by its Perl name in the `SUBS` table of a module.
-Tags are stored with `found_tag` or `handle_tag`. Raw values are converted when they are
-requested, by `get_value`.
+`ExifTool::extract_info` identifies the file type and calls the function for it, which finds directories and calls
+`process_directory`. This calls the function that processes the table (`process`). Tags are stored with `found_tag` or
+`handle_tag`. Raw values are converted when they are requested, by `get_value`.
 
-## Checking the result
-
-`cargo xtask conform` runs ExifTool and exifx with the same arguments on the same files, and
-compares the output byte by byte. `cargo xtask ledger` lists the subroutines of ExifTool
-that have a counterpart in exifx.
+When files are written, `write_info` copies the file and replaces what has changed. Directories are rebuilt by the
+function in the `write` field of their table.

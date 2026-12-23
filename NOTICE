@@ -1,78 +1,85 @@
 exifx
 Copyright (C) 2026 Kirk Lin
 
-exifx is a port of ExifTool to Rust. ExifTool is
+exifx is ExifTool, written again in Rust. ExifTool is
 Copyright 2003-2026 Phil Harvey, https://exiftool.org/
 
-The tag tables in crates/exifx/data, the files in arg_files, config_files and fmt_files,
-the manual, the images and scripts used by the tests, and the algorithms of exifx come
-from ExifTool, which is free software: "you can redistribute it and/or modify it under the
-same terms as Perl itself", that is, under the GNU General Public License, either version
-1 or (at your option) any later version, or the Artistic License. exifx uses ExifTool
-under the terms of version 3 of the GNU General Public License or any later version, which
-is also the license of exifx. See LICENSE.
+The tag tables with their formulas, the translations, the files in arg_files and fmt_files, the manual, the test images,
+and the algorithms of exifx come from ExifTool, which is free software: "you can redistribute it and/or modify it under
+the same terms as Perl itself", that is, under the GNU General Public License, either version 1 or (at your option) any
+later version, or the Artistic License. exifx uses ExifTool under the terms of version 3 of the GNU General Public
+License or any later version, which is also the license of exifx. See LICENSE.
 
-ExifTool credits many people and sources for the information in its tag tables. These
-credits are at the end of each module in the ExifTool distribution.
+ExifTool credits many people and sources for the information in its tag tables. These credits are at the end of each
+module in the ExifTool distribution.
 
-The files in crates/exifx/data/perl are modules of the library of Perl 5.34, without their documentation. Perl is
-Copyright 1987-2021 Larry Wall and others. The modules are free software under the same terms as Perl itself: the GNU
-General Public License, either version 1 or (at your option) any later version, or the Artistic License. exifx uses
-them under the terms of version 3 of the GNU General Public License. The parts of these modules that are written in C
-in Perl are ported to Rust in crates/exifx/src/perl/modules. Their authors:
-
-  Aaron Sherman, Charles Bailey (File::Copy)
-  Alexandr Ciornii, Hal Pomeranz, Joerk Behrends (Text::ParseWords)
-  Anno Siegel, Jerry Hedden (Hash::Util::FieldHash)
-  Artur Bergman, Jerry D. Hedden (threads::shared, Thread::Queue, Thread::Semaphore)
-  Audrey Tang (Locale::Maketext::Simple)
-  Brandon L. Black (mro)
-  Chad Granum, Michael G. Schwern, chromatic, Mark Fowler, Fergal Daly, Eryq (Test::*, Test2::*)
-  Chip Salzenberg, Gregor N. Purdy (Env)
-  Christian Hansen, David Golden (HTTP::Tiny)
-  D. Wegscheid, R. Schertler, Jarkko Hietaniemi, Gisle Aas, Andrew Main (Time::HiRes)
-  Damian Conway, Adam Kennedy, Steve Hay (Text::Balanced, NEXT)
-  Daniel S. Lewart, Jarkko Hietaniemi, Raphael Manfredi, Andrew Main (Math::Complex, Math::Trig)
-  David Golden, Chris Williams, Graham Ollis (Perl::OSType)
-  David Muir Sharnoff, Aristotle Pagaltzis, Tim Pierce, Google, Inc. (Text::Wrap, Text::Tabs)
-  David Sundstrom, Greg Bacon (Sys::Hostname)
-  Dean Roehrich, Jim Miner, Damian Conway (Class::Struct)
-  Gisle Aas, Neil Winton (Digest, Digest::MD5, MIME::Base64, MIME::QuotedPrint)
-  Graham Barr (List::Util, Scalar::Util, IO, IO::*), Tuomas J. Lukka, Matthijs van Duin, cPanel Inc., Paul Evans
-      (List::Util, Scalar::Util, Sub::Util, Socket, IO::Socket::IP)
-  Graham Barr, Nick Ing-Simmons (FindBin)
-  Graham Barr, Dave Rolsky, Tom Christiansen (Time::Local)
-  Gurusamy Sarathy (Data::Dumper, DB), Yuval Kogman, Ed Avis, Karen Etheridge, Florian Ragwitz (Tie::RefHash)
-  Ilya Zakharevich (overload, if, autouse, Tie::Memoize, Dumpvalue)
-  Jarkko Hietaniemi, Tim Bunce (Benchmark, I18N::Langinfo, I18N::Collate)
-  Johan Vromans (Getopt::Long)
-  Jonathan Stowe (Term::Cap)
-  Jos Boumans, Chris Williams (IPC::Cmd, Module::Load, Module::Load::Conditional, Module::Loaded, Params::Check)
-  Larry Wall, Andrew Main (Carp)
-  Leon Timmermans (experimental)
-  Makamaka Hannyaharamitu, Marc Lehmann (JSON::PP)
-  Mark Jason Dominus (Memoize, Memoize::Expire, Tie::File)
-  Mark Shelor (Digest::SHA)
-  Matt Sergeant, Jarkko Hietaniemi, Tobias Brox, Balázs Szabó (Time::Piece, Time::Seconds)
-  Matt S Trout, David Golden, Karen Etheridge (Module::Metadata)
-  Max Maischein, Rafaël Garcia-Suarez, Bart Lateur, Anno Siegel, Michael Schwern (parent)
-  Michael G. Schwern, Nick Ing-Simmons, Jeffrey Friedl, Yves Orton (Hash::Util)
-  Nathan Torkington, Greg Bacon, Gurusamy Sarathy (File::Glob)
-  Nicholas Clark (deprecate)
-  Nick Ing-Simmons, Chip Salzenberg (File::Compare, Tie::Array, PerlIO)
-  Raphael Manfredi, cPanel Inc., Reini Urban (Storable)
-  Russ Allbery, Zenin, Kurt Starsinic (Term::ANSIColor)
-  Sean M. Burke (I18N::LangTags, Locale::Maketext)
-  Steffen Mueller (AutoLoader, SelfLoader)
-  Tels, Mark Biggar, Ilya Zakharevich, Florian Ragwitz, Peter John Acklam (Math::Big*, bigint, bignum, bigrat)
-  Tim Bunce, Charles Bailey, David Landgren, Richard Elberger, James Keenan (File::Path)
-  Tim Jenness and the UK Particle Physics and Astronomy Research Council (File::Temp)
-  Tom Christiansen (File::stat, Time::localtime, Time::gmtime, Time::tm, User::*, Net::*)
-  Tom Phoenix, Casey West (constant)
-  Wayne Thompson (Term::Complete)
-  The Perl 5 Porters (all other modules)
-
-The geolocation database is made from data of GeoNames (https://www.geonames.org/),
-which is available under the Creative Commons Attribution 4.0 License.
+ExifTool gets some of its behavior from Perl, such as how numbers are converted to text and how regular expressions
+work. Where exifx does the same, it follows Perl 5.34, which is Copyright 1987-2021 Larry Wall and others, and free
+software under the same terms as ExifTool.
 
 exifx is an independent project. It is not affiliated with or endorsed by Phil Harvey.
+
+
+Database of cities
+------------------
+
+crates/exifx/data/Geolocation.dat, and the files in tests/geonames, are made from data of GeoNames
+(https://www.geonames.org/), which is available under the Creative Commons Attribution 4.0 License
+(https://creativecommons.org/licenses/by/4.0/).
+
+
+Tables of characters
+--------------------
+
+The files with data in crates/exifx/src/unicode are made from the Unicode Character Database, version 13.0:
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1991-2020 Unicode, Inc. All rights reserved.
+Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of the Unicode data files and any
+associated documentation (the "Data Files") or Unicode software and any associated documentation (the "Software") to
+deal in the Data Files or Software without restriction, including without limitation the rights to use, copy, modify,
+merge, publish, distribute, and/or sell copies of the Data Files or Software, and to permit persons to whom the Data
+Files or Software are furnished to do so, provided that either
+(a) this copyright and permission notice appear with all copies of the Data Files or Software, or
+(b) this copyright and permission notice appear in associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY
+RIGHTS. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE BE LIABLE FOR ANY CLAIM, OR ANY
+SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall not be used in advertising or otherwise to
+promote the sale, use or other dealings in these Data Files or Software without prior written authorization of the
+copyright holder.
+
+
+Names of files with wildcards
+-----------------------------
+
+crates/exifx/src/sys/glob.rs is written after bsd_glob, which Perl uses:
+
+Copyright (c) 1989, 1993 The Regents of the University of California. All rights reserved.
+
+This code is derived from software contributed to Berkeley by Guido van Rossum.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+   disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+   disclaimer in the documentation and/or other materials provided with the distribution.
+3. Neither the name of the University nor the names of its contributors may be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT
+NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
