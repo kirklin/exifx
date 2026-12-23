@@ -3,19 +3,19 @@
 
 use super::fixup::{Fixup, FixupRef};
 use super::new_value::NvRef;
+use crate::engine::FxIndexMap;
 use crate::engine::binary::Order;
 use crate::engine::tag::TagRef;
 use crate::engine::value::ValueType;
-use crate::engine::FxIndexMap;
-use crate::perl::PStr;
+use crate::value::Str;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Preview image that is added when it is known where it fits: into the EXIF segment, or
-/// after the main image (`$$self{PREVIEW_INFO}`).
+/// after the main image (`PREVIEW_INFO`).
 #[derive(Clone)]
 pub struct PreviewInfo {
     /// `Data`: the image, or [`LOAD_PREVIEW`].
-    pub data: PStr,
+    pub data: Str,
     /// `Fixup`: the pointers to the image, with the marker "PreviewImage".
     pub fixup: FixupRef,
     /// `BaseShift`: added to the position of the image.
@@ -35,14 +35,14 @@ pub struct PreviewInfo {
     /// `Absolute`: the pointers are positions in the file.
     pub absolute: bool,
     /// `Junk`: data that precedes the image.
-    pub junk: Option<PStr>,
+    pub junk: Option<Str>,
 }
 
 /// Stands for a preview image that must be copied from the original file.
 pub const LOAD_PREVIEW: &[u8] = b"LOAD_PREVIEW";
 
 impl PreviewInfo {
-    pub fn new(data: impl Into<PStr>) -> PreviewInfo {
+    pub fn new(data: impl Into<Str>) -> PreviewInfo {
         PreviewInfo {
             data: data.into(),
             fixup: Fixup::new(),
@@ -59,7 +59,7 @@ impl PreviewInfo {
     }
 }
 
-/// Leica maker notes in a trailer of a JPEG file (`$$self{LeicaTrailer}`). This is used for
+/// Leica maker notes in a trailer of a JPEG file (`LeicaTrailer`). This is used for
 /// reading as well.
 #[derive(Clone)]
 pub struct LeicaTrailer {
@@ -75,7 +75,7 @@ pub struct LeicaTrailer {
     pub fixup: FixupRef,
 }
 
-/// Sony HiddenData at the end of a file (`$$self{HiddenData}`).
+/// Sony HiddenData at the end of a file (`HiddenData`).
 #[derive(Clone)]
 pub struct HiddenData {
     pub offset: i64,
@@ -95,26 +95,26 @@ pub struct WriteState {
     /// `SAVE_COUNT`, `SAVE_NEW_VALUE`, `SAVE_DEL_GROUP`: state saved by SaveNewValues.
     pub save_count: i64,
     pub save_new_value: Option<FxIndexMap<usize, NvRef>>,
-    pub save_del_group: FxIndexMap<PStr, i64>,
+    pub save_del_group: FxIndexMap<Str, i64>,
     /// `DEL_GROUP`: groups to delete. Names with a leading "-" are excluded.
-    pub del_group: FxIndexMap<PStr, i64>,
+    pub del_group: FxIndexMap<Str, i64>,
     /// `WRITE_PRIORITY`: priority of each (lower case) group for new tags.
-    pub write_priority: FxHashMap<PStr, i64>,
+    pub write_priority: FxHashMap<Str, i64>,
     /// `WRITE_GROUPS`: these groups in the order of their priority.
-    pub write_groups: Vec<PStr>,
+    pub write_groups: Vec<Str>,
     /// `EDIT_DIRS`, `ADD_DIRS`: parent of each directory to change or create.
-    pub edit_dirs: FxIndexMap<PStr, Option<PStr>>,
-    pub add_dirs: FxIndexMap<PStr, Option<PStr>>,
+    pub edit_dirs: FxIndexMap<Str, Option<Str>>,
+    pub add_dirs: FxIndexMap<Str, Option<Str>>,
     /// `FORCE_WRITE`
-    pub force_write: FxHashSet<PStr>,
+    pub force_write: FxHashSet<Str>,
     /// `WRITTEN`
-    pub written: FxHashMap<PStr, i64>,
+    pub written: FxHashMap<Str, i64>,
     /// `Recreated`: paths of deleted directories that were written again.
-    pub recreated: FxHashSet<PStr>,
+    pub recreated: FxHashSet<Str>,
     /// `CHANGED`: number of tags changed.
     pub changed: i64,
     /// `CHECK_WARN`: warning of a `CHECK_PROC` about a value that it accepted
-    pub check_warn: Option<PStr>,
+    pub check_warn: Option<Str>,
     /// `PREVIEW_INFO`
     pub preview_info: Option<PreviewInfo>,
     /// `DEL_PREVIEW`: don't copy the preview image that follows the main image.
@@ -146,24 +146,24 @@ impl WriteState {
         self.hidden_data = None;
     }
 
-    /// `$$self{DEL_GROUP}{$group}`: is this group deleted?
+    /// `DEL_GROUP{$group}`: is this group deleted?
     pub fn deletes(&self, group: impl AsRef<[u8]>) -> bool {
         self.del_group.get(group.as_ref()).is_some_and(|n| *n != 0)
     }
 
-    /// `$$self{EDIT_DIRS}{$dirName}`: does this directory change? This is only true if it is inside
+    /// `EDIT_DIRS{$dirName}`: does this directory change? This is only true if it is inside
     /// of another one in the map of this type of file.
     pub fn edits_dir(&self, name: impl AsRef<[u8]>) -> bool {
-        self.edit_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(PStr::truthy))
+        self.edit_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(Str::truthy))
     }
 
-    /// `exists $$self{EDIT_DIRS}{$dirName}`: does this directory change, wherever it is?
+    /// `exists EDIT_DIRS{$dirName}`: does this directory change, wherever it is?
     pub fn edits_any_dir(&self, name: impl AsRef<[u8]>) -> bool {
         self.edit_dirs.contains_key(name.as_ref())
     }
 
-    /// `$$self{ADD_DIRS}{$dirName}`: is this directory created if it doesn't exist?
+    /// `ADD_DIRS{$dirName}`: is this directory created if it doesn't exist?
     pub fn adds_dir(&self, name: impl AsRef<[u8]>) -> bool {
-        self.add_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(PStr::truthy))
+        self.add_dirs.get(name.as_ref()).is_some_and(|parent| parent.as_ref().is_some_and(Str::truthy))
     }
 }

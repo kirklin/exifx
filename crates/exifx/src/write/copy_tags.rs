@@ -7,15 +7,15 @@
 //! with the names of tags ("DST<$Make $Model").
 
 use super::writer::{SetArg, SetOpts};
+use crate::{rx, strcat};
+use crate::engine::{shortcuts, ExifTool, FxIndexMap};
 use crate::engine::convert::valid_tag_name;
 use crate::engine::extract::Source;
 use crate::engine::info::{get_tag_name, is_same_id, wildcard_expression, Info};
 use crate::engine::insert::Missing;
 use crate::engine::value::ValueType;
-use crate::engine::{shortcuts, ExifTool, FxIndexMap};
-use crate::perl::regex::Variable;
-use crate::perl::{PStr, Regex, Sv};
-use crate::{pcat, rx};
+use crate::regex::{Regex, Variable};
+use crate::value::{Str, Value};
 use rustc_hash::FxHashMap;
 
 /// Options that also apply to the file from which tags are copied. Others have a special value,
@@ -50,9 +50,9 @@ struct CopyOpts {
 /// What a tag is copied from.
 enum Origin {
     /// Text with the names of tags, which are replaced by their values
-    Text(PStr),
+    Text(Str),
     /// This value ("DST=VALUE")
-    Value(Option<PStr>),
+    Value(Option<Str>),
     /// All tags that match
     Tags(Selection),
 }
@@ -60,11 +60,11 @@ enum Origin {
 /// Tags of the source file, selected by their names and groups in lower case.
 struct Selection {
     /// Name of the tag, or "*" for all tags
-    name: PStr,
+    name: Str,
     /// Regular expression for a name with wildcards
-    pattern: Option<PStr>,
+    pattern: Option<Str>,
     /// Name and family (if this was given) of the groups that the tag must be in
-    groups: Vec<(Option<i64>, PStr)>,
+    groups: Vec<(Option<i64>, Str)>,
     /// Are these tags of an alternate file (`GROUP8`)?
     is_alternate: bool,
 }
@@ -79,7 +79,7 @@ impl Selection {
 struct Rule {
     origin: Origin,
     /// Groups and name of the tag to set, or `None` if the tags are excluded
-    dest: Option<(PStr, PStr)>,
+    dest: Option<(Str, Str)>,
     opts: CopyOpts,
 }
 
@@ -90,7 +90,7 @@ struct Rules {
     /// Number of values that don't come from the file
     assigned: usize,
     /// Requested tags of alternate files by group ("File1")
-    alternate: FxIndexMap<PStr, Vec<PStr>>,
+    alternate: FxIndexMap<Str, Vec<Str>>,
 }
 
 impl SetOpts {
@@ -99,23 +99,6 @@ impl SetOpts {
         fn set<T: Clone>(old: &mut Option<T>, new: &Option<T>) {
             if new.is_some() {
                 old.clone_from(new);
-            }
-        }
-        for name in &other.unset {
-            match *name {
-                "Type" => self.ty = None,
-                "AddValue" => self.add_value = 0,
-                "DelValue" => self.del_value = 0,
-                "Group" => self.group = None,
-                "Replace" => self.replace = None,
-                "Protected" => self.protected = 0,
-                "EditOnly" => self.edit_only = false,
-                "EditGroup" => self.edit_group = false,
-                "Shift" => self.shift = None,
-                "NoFlat" => self.no_flat = false,
-                "NoShortcut" => self.no_shortcut = false,
-                "ProtectSaved" => self.protect_saved = None,
-                _ => self.ignore_permanent = false,
             }
         }
         set(&mut self.ty, &other.ty);
@@ -142,20 +125,20 @@ impl SetOpts {
 }
 
 /// `s/\s*([-+])$//`: remove a sign at the end of a name, and return it.
-fn take_last_sign(tag: &mut PStr) -> Option<u8> {
+fn take_last_sign(tag: &mut Str) -> Option<u8> {
     take_sign(tag, rx!(r"\s*([-+])$"))
 }
 
 /// `s/^([-+])\s*//`: remove a sign at the start of a name, and return it.
-fn take_first_sign(tag: &mut PStr) -> Option<u8> {
+fn take_first_sign(tag: &mut Str) -> Option<u8> {
     take_sign(tag, rx!(r"^([-+])\s*"))
 }
 
-fn take_sign(tag: &mut PStr, sign: &Regex) -> Option<u8> {
+fn take_sign(tag: &mut Str, sign: &Regex) -> Option<u8> {
     let mut found = None;
     if let Some(rest) = sign.replace(tag, |m| {
         found = m[1].first().copied();
-        PStr::EMPTY
+        Str::EMPTY
     }) {
         *tag = rest;
     }
@@ -163,8 +146,8 @@ fn take_sign(tag: &mut PStr, sign: &Regex) -> Option<u8> {
 }
 
 /// Remove a prefix or suffix. Returns true if it was there.
-fn strip(tag: &mut PStr, rest: impl FnOnce(&[u8]) -> Option<&[u8]>) -> bool {
-    let rest = rest(tag).map(PStr::from);
+fn strip(tag: &mut Str, rest: impl FnOnce(&[u8]) -> Option<&[u8]>) -> bool {
+    let rest = rest(tag).map(Str::from);
     let found = rest.is_some();
     if let Some(rest) = rest {
         *tag = rest;
@@ -172,16 +155,14 @@ fn strip(tag: &mut PStr, rest: impl FnOnce(&[u8]) -> Option<&[u8]>) -> bool {
     found
 }
 
-/// `NextFreeTagKey($info, $tag)`: a key that isn't used yet ("Warning", "Warning (1)"...).
-///
-/// @perl Image::ExifTool::NextFreeTagKey
-fn next_free_key(info: &Info, tag: &str) -> PStr {
-    let numbered = (1..).map(|i| PStr::from(format!("{tag} ({i})")));
+/// `NextFreeTagKey`: a key that isn't used yet ("Warning", "Warning (1)"...).
+fn next_free_key(info: &Info, tag: &str) -> Str {
+    let numbered = (1..).map(|i| Str::from(format!("{tag} ({i})")));
     std::iter::once(tag.into()).chain(numbered).find(|k| !info.contains_key(k)).unwrap_or_default()
 }
 
 /// Add a warning to the others.
-fn add_warning(info: &mut Info, warning: impl Into<Sv>) {
+fn add_warning(info: &mut Info, warning: impl Into<Value>) {
     let key = next_free_key(info, "Warning");
     info.insert(key, warning.into());
 }
@@ -192,14 +173,14 @@ fn is_message(key: &[u8]) -> bool {
 }
 
 /// Is a message suppressed by the `NoWarning` option, with or without "[minor]" in front of it?
-fn is_suppressed(et: &ExifTool, msg: &PStr) -> bool {
-    let Some(pattern) = et.options.no_warning.clone().defined().filter(Sv::truthy) else { return false };
-    let matches = |msg: &[u8]| Regex::cached(&pattern.to_pstr(), "").is_ok_and(|re| re.is_match(msg));
-    matches(msg) || rx!(r"^\[minor\] "; "i").replace(msg, |_| PStr::EMPTY).is_some_and(|msg| matches(&msg))
+fn is_suppressed(et: &ExifTool, msg: &Str) -> bool {
+    let Some(pattern) = et.options.no_warning.clone().defined().filter(Value::truthy) else { return false };
+    let matches = |msg: &[u8]| Regex::cached(&pattern.to_str(), "").is_ok_and(|re| re.is_match(msg));
+    matches(msg) || rx!(r"^\[minor\] "; "i").replace(msg, |_| Str::EMPTY).is_some_and(|msg| matches(&msg))
 }
 
 impl ExifTool {
-    /// `$self->SetNewValuesFromFile($file, @tags)`: copy tags from another file. Returns
+    /// `SetNewValuesFromFile`: copy tags from another file. Returns
     /// the information that was set, with an Error or Warning if something went wrong.
     ///
     /// ```no_run
@@ -210,21 +191,19 @@ impl ExifTool {
     /// et.set_new_values_from_file("photo.nef", &tags);
     /// et.write_info(Some("photo.jpg".into()), Dest::Overwrite, None);
     /// ```
-    ///
-    /// @perl Image::ExifTool::SetNewValuesFromFile
     pub fn set_new_values_from_file(&mut self, src: impl Into<Source>, tags: &[SetArg]) -> Info {
         crate::engine::binary::init_order();
         let (opts, tags) = split_options(tags);
         let mut print_conv = self.options.print_conv.clone();
         if let Some(ty) = opts.set.ty {
             // override PrintConv option with initial Type if given
-            print_conv = Sv::Int((ty == ValueType::PrintConv).into());
+            print_conv = Value::Int((ty == ValueType::PrintConv).into());
         }
         // copy both structured and flattened tags by default (but flattened tags are "unsafe")
         // copy structures only if no tags specified (since flattened tags are "unsafe")
         let mut structs = self.struct_option();
         if structs.str_eq("2") && tags.is_empty() {
-            structs = Sv::Int(1);
+            structs = Value::Int(1);
         }
         let mut source = self.new_source(&tags, &print_conv, &structs);
         // get all tags from source file (including MakerNotes block)
@@ -232,13 +211,13 @@ impl ExifTool {
         self.copy_tags(&mut source, info, opts, &tags, print_conv.truthy(), &structs)
     }
 
-    /// `$self->SetNewValuesFromFile($exifTool, @tags)`: copy tags that were read with another
+    /// `SetNewValuesFromFile`: copy tags that were read with another
     /// object. Returns the same as [`ExifTool::set_new_values_from_file`].
     pub fn set_new_values_from(&mut self, source: &mut ExifTool, tags: &[SetArg]) -> Info {
         let (opts, tags) = split_options(tags);
         let mut print_conv = self.options.print_conv.clone();
         if let Some(ty) = opts.set.ty {
-            print_conv = Sv::Int((ty == ValueType::PrintConv).into());
+            print_conv = Value::Int((ty == ValueType::PrintConv).into());
         }
         let info = source.with_options(&[("PrintConv", print_conv.clone())], |et| et.get_info_for::<&str>(&[]));
         let structs = self.struct_option();
@@ -246,12 +225,12 @@ impl ExifTool {
     }
 
     /// The `Struct` option. By default, structures are copied together with their fields.
-    fn struct_option(&self) -> Sv {
-        self.options.struct_.clone().defined().unwrap_or(Sv::Int(2))
+    fn struct_option(&self) -> Value {
+        self.options.struct_.clone().defined().unwrap_or(Value::Int(2))
     }
 
     /// The object that reads the file from which tags are copied.
-    fn new_source(&mut self, tags: &[SetArg], print_conv: &Sv, structs: &Sv) -> ExifTool {
+    fn new_source(&mut self, tags: &[SetArg], print_conv: &Value, structs: &Value) -> ExifTool {
         let mut source = ExifTool::new();
         source.set_option("PrintConv", print_conv.clone());
         // set flag to indicate we are being called from inside SetNewValuesFromFile()
@@ -263,20 +242,20 @@ impl ExifTool {
             source.set_option(name, self.options.get(name).unwrap_or_default());
         }
         source.options.list_sep = self.options.list_sep.clone();
-        let or = |v: &Sv, default: Sv| if v.truthy() { v.clone() } else { default };
+        let or = |v: &Value, default: Value| if v.truthy() { v.clone() } else { default };
         let is_fast = self.options.fast_scan.to_num() > 1.0;
         for (name, value) in [
-            ("Binary", Sv::Int(1)),
+            ("Binary", Value::Int(1)),
             // copy coordinates at high resolution unless otherwise specified
             ("CoordFormat", or(&self.options.coord_format, "%d %d %.8f".into())),
-            ("Duplicates", Sv::Int(1)),
+            ("Duplicates", Value::Int(1)),
             // (Exclude is set below)
-            ("LimitLongValues", Sv::Int(10_000_000)), // (10 MB)
-            ("ListJoin", Sv::Undef),
-            ("MakerNotes", if is_fast { Sv::Undef } else { Sv::Int(1) }),
+            ("LimitLongValues", Value::Int(10_000_000)), // (10 MB)
+            ("ListJoin", Value::Undef),
+            ("MakerNotes", if is_fast { Value::Undef } else { Value::Int(1) }),
             // (must request all because the requested tags don't cover wildcards)
-            ("RequestAll", or(&self.options.request_all, Sv::Int(1))),
-            ("StrictDate", self.options.strict_date.clone().defined().unwrap_or(Sv::Int(1))),
+            ("RequestAll", or(&self.options.request_all, Value::Int(1))),
+            ("StrictDate", self.options.strict_date.clone().defined().unwrap_or(Value::Int(1))),
             ("Struct", structs.clone()),
         ] {
             source.set_option(name, value);
@@ -285,7 +264,7 @@ impl ExifTool {
         // reset Geolocation option if we aren't copying any geolocation tags
         if self.options.geolocation.truthy() && !names().any(|t| rx!(r"\bGeolocation"; "i").is_match(t)) {
             self.vprint(0, "(resetting unnecessary Geolocation option)");
-            source.options.geolocation = Sv::Undef;
+            source.options.geolocation = Value::Undef;
         }
         source.global_time_offset = self.global_time_offset.clone();
         source.alt_exiftool = self.alt_exiftool.clone();
@@ -293,7 +272,7 @@ impl ExifTool {
         for tag in names() {
             // avoid extracting tags that are excluded
             match rx!(r"^-(.*)").captures(tag) {
-                Some(m) => excluded.push(m.pstr(1)),
+                Some(m) => excluded.push(m.str(1)),
                 // add specified tags to list of requested tags
                 None => request_source(tag, &mut requested),
             }
@@ -317,14 +296,14 @@ impl ExifTool {
         opts: CopyOpts,
         args: &[SetArg],
         print_conv: bool,
-        structs: &Sv,
+        structs: &Value,
     ) -> Info {
         // (go on after an error because there may be alternate files that have been read OK)
         source.value.remove(&b"Error"[..]); // delete so we can check this later
         let ty = if print_conv { ValueType::PrintConv } else { ValueType::ValueConv };
         // sort tags in file order with priority tags last
-        let mut tags: Vec<PStr> = info.keys().cloned().collect();
-        let order = |tag: &PStr| source.file_order.get(tag).copied().unwrap_or(0.0);
+        let mut tags: Vec<Str> = info.keys().cloned().collect();
+        let order = |tag: &Str| source.file_order.get(tag).copied().unwrap_or(0.0);
         tags.sort_by(|a, b| order(a).total_cmp(&order(b)));
         tags.sort_by_key(|tag| !tag.contains(&b' '));
         // simply transfer all tags from source image if no tags specified
@@ -346,7 +325,7 @@ impl ExifTool {
             if !other.is_empty() {
                 // add to tags list after dummy entry to signify start of tags for this file
                 tags.push(START_OF_ALTERNATE.into());
-                let mut keys: Vec<PStr> = other.keys().cloned().collect();
+                let mut keys: Vec<Str> = other.keys().cloned().collect();
                 keys.sort();
                 tags.extend(keys.into_iter().rev());
                 info.extend(other);
@@ -383,7 +362,7 @@ impl ExifTool {
     }
 
     /// Set new values for all tags of the source. Those that can't be set are removed from `info`.
-    fn copy_all(&mut self, source: &mut ExifTool, info: &mut Info, opts: CopyOpts, tags: &[PStr], ty: ValueType) {
+    fn copy_all(&mut self, source: &mut ExifTool, info: &mut Info, opts: CopyOpts, tags: &[Str], ty: ValueType) {
         // transfer maker note information to this object
         self.w.maker_note_byte_order = source.w.maker_note_byte_order;
         for tag in tags {
@@ -431,11 +410,11 @@ impl ExifTool {
     fn parse_rule(
         &mut self,
         source: &ExifTool,
-        arg: &PStr,
+        arg: &Str,
         mut opts: CopyOpts,
         rules: &mut Rules,
     ) -> Result<(), &'static str> {
-        let mut tag = PStr::from(arg.to_ascii_lowercase()); // change tag/group names to all lower case
+        let mut tag = Str::from(arg.to_ascii_lowercase()); // change tag/group names to all lower case
         // handle redirection to another tag
         let Some(m) = rx!(r"(.+?)\s*(>|<|=)(\s*)(.*)").captures(&tag) else {
             if strip(&mut tag, |t| t.strip_prefix(b"+")) {
@@ -455,13 +434,13 @@ impl ExifTool {
                     groups: Vec::new(),
                     is_alternate: selection.is_alternate,
                 };
-                let dest = Some((PStr::EMPTY, "*".into()));
+                let dest = Some((Str::EMPTY, "*".into()));
                 rules.list.push(Rule { origin: Origin::Tags(all), dest, opts: opts.clone() });
             }
             rules.list.push(Rule { origin: Origin::Tags(selection), dest, opts });
             return Ok(());
         };
-        let (mut dest, mut from) = (m.pstr(1), m.pstr(4));
+        let (mut dest, mut from) = (m.str(1), m.str(4));
         let mut sign = None;
         let mut origin = None;
         match &m[2] {
@@ -474,14 +453,14 @@ impl ExifTool {
                 sign = take_last_sign(&mut dest).or(sign);
                 if op == b"=" {
                     // simple assignment
-                    from = pcat![m[3], from];
+                    from = strcat![m[3], from];
                     let is_empty = strip(&mut dest, |d| d.strip_suffix(b"^"));
                     origin = Some(Origin::Value(Some(from.clone()).filter(|v| is_empty || !v.is_empty())));
                     rules.assigned += 1;
                 } else if from.contains(&b'$') {
                     // handle expressions: restore original case
                     // and recover leading whitespace (except for initial single space)
-                    let text = rx!(r"(.+?)\s*(>|<) ?").replace(arg, |_| PStr::EMPTY);
+                    let text = rx!(r"(.+?)\s*(>|<) ?").replace(arg, |_| Str::EMPTY);
                     origin = Some(Origin::Text(text.unwrap_or_else(|| arg.clone())));
                 } else {
                     // (this allows "<+" or "<-", which is an undocumented feature)
@@ -494,11 +473,11 @@ impl ExifTool {
         }
         // validate tag name(s)
         if origin.is_none() && !valid_tag_name(&from) {
-            self.warn(pcat!["Invalid tag name '", from, "'. Use '=' not '<' to assign a tag value"]);
+            self.warn(strcat!["Invalid tag name '", from, "'. Use '=' not '<' to assign a tag value"]);
             return Ok(());
         }
         if !valid_tag_name(&dest) {
-            self.warn(pcat!["Invalid tag name '", dest, "'"]);
+            self.warn(strcat!["Invalid tag name '", dest, "'"]);
             return Ok(());
         }
         // translate '+' and '-' to appropriate SetNewValue option
@@ -510,9 +489,9 @@ impl ExifTool {
             }
             opts.set.shift = Some(0); // shift if shiftable
         }
-        let mut dest_groups = PStr::EMPTY;
+        let mut dest_groups = Str::EMPTY;
         if let Some(m) = rx!(r"(.*):(.+)").captures(&dest) {
-            (dest_groups, dest) = (m.pstr(1), m.pstr(2));
+            (dest_groups, dest) = (m.str(1), m.str(2));
         }
         // ValueConv may be specified separately on the destination with '#'
         if strip(&mut dest, |d| d.strip_suffix(b"#")) {
@@ -542,14 +521,14 @@ impl ExifTool {
     fn insert_source_tags(
         &mut self,
         source: &mut ExifTool,
-        text: &PStr,
-        tags: &[PStr],
+        text: &Str,
+        tags: &[Str],
         result: &mut Info,
-    ) -> Option<Sv> {
+    ) -> Option<Value> {
         let val = source.insert_tag_values(text, Some(tags), Missing::Error, None, None);
-        if let Some(err) = source.value.remove(&b"Error"[..]).filter(Sv::truthy) {
+        if let Some(err) = source.value.remove(&b"Error"[..]).filter(Value::truthy) {
             // pass on any error as a warning unless it is suppressed
-            if !is_suppressed(source, &err.to_pstr()) {
+            if !is_suppressed(source, &err.to_str()) {
                 add_warning(result, err);
             }
             val.as_ref()?;
@@ -558,7 +537,7 @@ impl ExifTool {
     }
 
     /// Set the new value of a tag to a value that isn't copied from a single tag.
-    fn copy_value(&mut self, val: Sv, (groups, name): (PStr, PStr), mut opts: SetOpts, result: &mut Info) {
+    fn copy_value(&mut self, val: Value, (groups, name): (Str, Str), mut opts: SetOpts, result: &mut Info) {
         if name == "*" || !has_wildcards(&name) {
             opts.protected = 1;
         }
@@ -570,7 +549,7 @@ impl ExifTool {
             result.insert(name, val); // tag was set successfully
         }
         // return warning if any
-        if let Some(warning) = warning.filter(PStr::truthy) {
+        if let Some(warning) = warning.filter(Str::truthy) {
             add_warning(result, warning);
         }
     }
@@ -580,7 +559,7 @@ impl ExifTool {
         &mut self,
         source: &mut ExifTool,
         info: &Info,
-        tag: &PStr,
+        tag: &Str,
         copy: &mut CopySelected,
         result: &mut Info,
     ) {
@@ -598,9 +577,9 @@ impl ExifTool {
                 let Some(m) = rx!(r"^(\d*)(all|\*)$"; "i").captures(&group) else { return group };
                 show_warning = false; // don't warn on wildcard destinations
                 let family = if m[1].is_empty() { 1 } else { m.int(1) };
-                pcat![m[1], source.get_group(tag, family)]
+                strcat![m[1], source.get_group(tag, family)]
             });
-            opts.group = Some(groups.collect::<Vec<PStr>>().join(&b':').into());
+            opts.group = Some(groups.collect::<Vec<Str>>().join(&b':').into());
         }
         let source_tag = source.tag_info.get(tag);
         // transfer maker note information if setting this tag
@@ -644,7 +623,7 @@ impl ExifTool {
 /// An argument that copies the selected tags.
 struct CopySelected {
     opts: CopyOpts,
-    dest: (PStr, PStr),
+    dest: (Str, Str),
     selection: Selection,
     /// Kind of the values that have been read already
     ty: ValueType,
@@ -656,8 +635,8 @@ fn has_wildcards(name: &[u8]) -> bool {
     name.iter().any(|b| matches!(b, b'?' | b'*'))
 }
 
-fn list(tags: Vec<PStr>) -> Sv {
-    Sv::list(tags.into_iter().map(Sv::Str).collect())
+fn list(tags: Vec<Str>) -> Value {
+    Value::list(tags.into_iter().map(Value::Str).collect())
 }
 
 /// Separate the options at the start of the arguments, and expand shortcuts in the names of tags.
@@ -684,18 +663,18 @@ fn split_options(args: &[SetArg]) -> (CopyOpts, Vec<SetArg>) {
 }
 
 /// Add the names of tags that are used as the source of an argument.
-fn request_source(arg: &PStr, requested: &mut Vec<PStr>) {
+fn request_source(arg: &Str, requested: &mut Vec<Str>) {
     let mut tag = arg.clone();
     if let Some(m) = rx!(r"(.+?)\s*(>|<)\s*(.+)").captures(arg) {
-        tag = m.pstr(if &m[2] == b">" { 1 } else { 3 });
+        tag = m.str(if &m[2] == b">" { 1 } else { 3 });
         if &m[2] == b"<" && tag.contains(&b'$') {
-            let names = rx!(r"\$\{?(?:[-\w]+:)*([-\w?*]+)").captures_iter(&tag).map(|m| m.pstr(1));
+            let names = rx!(r"\$\{?(?:[-\w]+:)*([-\w?*]+)").captures_iter(&tag).map(|m| m.str(1));
             requested.extend(names);
             return;
         }
     }
     if let Some(m) = rx!(r"(^|:)([-\w?*]+)#?$").captures(&tag) {
-        requested.push(m.pstr(2));
+        requested.push(m.str(2));
     }
 }
 
@@ -703,20 +682,20 @@ fn request_source(arg: &PStr, requested: &mut Vec<PStr>) {
 /// and name to use for the destination if there is no other.
 fn select(
     source: &ExifTool,
-    mut tag: PStr,
+    mut tag: Str,
     opts: &mut CopyOpts,
-    dest: Option<&PStr>,
+    dest: Option<&Str>,
     rules: &mut Rules,
-) -> (Selection, PStr, PStr) {
-    let mut selection = Selection { name: PStr::EMPTY, pattern: None, groups: Vec::new(), is_alternate: false };
-    let mut groups = PStr::EMPTY;
+) -> (Selection, Str, Str) {
+    let mut selection = Selection { name: Str::EMPTY, pattern: None, groups: Vec::new(), is_alternate: false };
+    let mut groups = Str::EMPTY;
     if let Some(m) = rx!(r"(.*):(.+)").captures(&tag.clone()) {
-        (groups, tag) = (m.pstr(1), m.pstr(2));
+        (groups, tag) = (m.str(1), m.str(2));
         // save family/groups in list (ignoring 'all' and '*')
         for group in groups.split(|&b| b == b':').filter(|g| !g.is_empty()) {
             let Some(m) = rx!(r"^(\d+)?(.*)").captures(group) else { continue };
             let mut family = m.get(1).map(|_| m.int(1));
-            let mut name = m.pstr(2);
+            let mut name = m.str(2);
             if matches!(family, None | Some(0 | 7)) && strip(&mut name, |n| n.strip_prefix(b"id-")) {
                 family = Some(7);
             }
@@ -726,7 +705,7 @@ fn select(
                 if source.alt_exiftool.contains_key(&file) {
                     selection.is_alternate = true;
                     // save list of requested tags for this alternate file
-                    rules.alternate.entry(file).or_default().push(pcat![groups, ":", tag]);
+                    rules.alternate.entry(file).or_default().push(strcat![groups, ":", tag]);
                 }
             }
             if name != "*" && name != "all" {
@@ -747,7 +726,7 @@ fn select(
     }
     // allow wildcards in tag names (handle differently from all tags: '*')
     if tag != "*" && has_wildcards(&tag) {
-        selection.pattern = Some(pcat!["^", wildcard_expression(&tag), "$"]);
+        selection.pattern = Some(strcat!["^", wildcard_expression(&tag), "$"]);
     }
     selection.name = tag.clone();
     (selection, groups, tag)
@@ -759,11 +738,11 @@ fn find_matches(
     source: &ExifTool,
     info: &Info,
     rules: &[Rule],
-    tags: &[PStr],
+    tags: &[Str],
     result: &mut Info,
-) -> FxHashMap<usize, Vec<PStr>> {
+) -> FxHashMap<usize, Vec<Str>> {
     thread_local!(static PATTERN: Variable = const { Variable::new() });
-    let mut matches: FxHashMap<usize, Vec<PStr>> = FxHashMap::default();
+    let mut matches: FxHashMap<usize, Vec<Str>> = FxHashMap::default();
     let mut is_alternate = false;
     for tag in tags {
         // don't try to set errors or warnings
@@ -776,7 +755,7 @@ fn find_matches(
             continue;
         }
         // only set specified tags
-        let name = PStr::from(get_tag_name(tag).to_ascii_lowercase());
+        let name = Str::from(get_tag_name(tag).to_ascii_lowercase());
         let mut groups = None;
         // (in reverse order so we don't set tags before an exclude)
         for (i, rule) in rules.iter().enumerate().rev() {
@@ -797,11 +776,11 @@ fn find_matches(
                 // get lower case group names if not done already
                 let groups = groups.get_or_insert_with(|| {
                     let groups = source.get_all_groups_of(tag, false).into_iter();
-                    groups.map(|g| PStr::from(g.to_ascii_lowercase())).collect::<Vec<PStr>>()
+                    groups.map(|g| Str::from(g.to_ascii_lowercase())).collect::<Vec<Str>>()
                 });
-                let is_in = |(family, group): &(Option<i64>, PStr)| match family {
+                let is_in = |(family, group): &(Option<i64>, Str)| match family {
                     None => groups.contains(group),
-                    Some(7) => source.get_tag_id(tag).0.is_some_and(|id| is_same_id(&id.to_pstr(), group)),
+                    Some(7) => source.get_tag_id(tag).0.is_some_and(|id| is_same_id(&id.to_str(), group)),
                     Some(f) => usize::try_from(*f).is_ok_and(|f| groups.get(f) == Some(group)),
                 };
                 if !selection.groups.iter().all(is_in) {

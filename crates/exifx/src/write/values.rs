@@ -1,43 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Checking and encoding values (`CheckValue`, `WriteValue`...).
+//! Checking and encoding values.
 
-use super::inverse::encode_bits;
-use crate::engine::binary;
+use crate::rx;
+use crate::engine::{binary, globals, ExifTool};
 use crate::engine::binary_data::split_count;
 use crate::engine::convert::{is_float, is_hex, is_int, is_rational};
-use crate::engine::globals;
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::eval::OuterMatch;
-use crate::perl::pack::try_pack;
-use crate::perl::pstr::is_space;
-use crate::perl::regex::split_words;
-use crate::perl::{die, num, warn, PStr, Sv};
-use crate::rx;
+use crate::regex::split_words;
+use crate::tables::def::Conv;
+use crate::value::{num, Str, Value};
+use crate::value::pack::try_pack;
+use crate::value::string::is_space;
+use crate::warnings::warn;
 use std::cmp::Ordering;
 
 // ---- numbers -------------------------------------------------------------------------
 
-/// `Rationalize($val, $max)`: a number as a fraction (numerator, denominator). `val` may also
+/// A number as a fraction (numerator, denominator). `val` may also
 /// be "inf", "undef", or a fraction, which doesn't change. `max` is the limit for both
 /// numbers.
 ///
 /// The result is accurate to at least 8 significant figures if possible: 3.14159265358979
 /// gives 104348/33215, which equals 3.14159265392142.
-///
-/// @perl Image::ExifTool::Rationalize, Image::ExifTool::AssembleRational
-pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
+pub fn rationalize(val: &Value, max: i64) -> (Value, Value) {
     if val.is_undef() {
         for op in ["string eq", "string eq", "pattern match (m//)"] {
             num::warn_undef_var("$val", op);
         }
     }
-    let text = val.to_pstr();
+    let text = val.to_str();
     if text == "inf" {
-        return (Sv::Int(1), Sv::Int(0));
+        return (Value::Int(1), Value::Int(0));
     }
     if text == "undef" {
-        return (Sv::Int(0), Sv::Int(0));
+        return (Value::Int(0), Value::Int(0));
     }
     // accept fractional values
     if let Some((n, d)) = fraction(text.strip_prefix(b"+").unwrap_or(&text)) {
@@ -45,10 +41,10 @@ pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
     }
     let val = num::numify_named(val, "$val", "numeric eq (==)").to_num();
     if val == 0.0 {
-        return (Sv::Int(0), Sv::Int(1));
+        return (Value::Int(0), Value::Int(1));
     }
     if val.is_nan() {
-        return (Sv::Int(0), Sv::Int(0)); // (the original never ends in this case)
+        return (Value::Int(0), Value::Int(0)); // (the original never ends in this case)
     }
     let sign = if val < 0.0 { -1 } else { 1 };
     let (val, limit) = (val.abs(), max as f64);
@@ -78,9 +74,9 @@ pub fn rationalize(val: &Sv, max: i64) -> (Sv, Sv) {
         frac = 1.0 / frac;
     }
     match best {
-        Some((n, d)) => (Sv::Int(n as i64 * sign), Sv::Int(d as i64)),
-        None if val < 1.0 => (Sv::Int(sign), Sv::Int(max)),
-        None => (Sv::Int(sign * max), Sv::Int(1)),
+        Some((n, d)) => (Value::Int(n as i64 * sign), Value::Int(d as i64)),
+        None if val < 1.0 => (Value::Int(sign), Value::Int(max)),
+        None => (Value::Int(sign * max), Value::Int(1)),
     }
 }
 
@@ -93,38 +89,28 @@ fn fraction(s: &[u8]) -> Option<(&[u8], &[u8])> {
     (digits(n.strip_prefix(b"-").unwrap_or(n)) && digits(d)).then_some((n, d))
 }
 
-/// `$writeValueProc{$format}`: binary data for one number. `None` if the format isn't for
+/// Binary data for one number. `None` if the format isn't for
 /// numbers, or if the number is infinite and the format only for integers.
-pub fn set_number(val: &Sv, format: &str) -> Option<PStr> {
+pub fn set_number(val: &Value, format: &str) -> Option<Str> {
     try_set_number(val, format).unwrap_or_default()
 }
 
 /// Same as [`set_number`]. The error is the message for infinite numbers and NaN, where
 /// ExifTool stops.
-///
-/// @perl Image::ExifTool::Set8u, Image::ExifTool::Set8s, Image::ExifTool::Set16u
-/// @perl Image::ExifTool::Set16s, Image::ExifTool::Set16uRev, Image::ExifTool::Set32u
-/// @perl Image::ExifTool::Set32s, Image::ExifTool::Set64u, Image::ExifTool::Set64s
-/// @perl Image::ExifTool::SetRational64u, Image::ExifTool::SetRational64s
-/// @perl Image::ExifTool::SetRational32u, Image::ExifTool::SetRational32s
-/// @perl Image::ExifTool::SetFixed16u, Image::ExifTool::SetFixed16s
-/// @perl Image::ExifTool::SetFixed32u, Image::ExifTool::SetFixed32s
-/// @perl Image::ExifTool::SetFloat, Image::ExifTool::SetDouble
-/// @perl Image::ExifTool::DoPackStd, Image::ExifTool::DoPackRev
-fn try_set_number(val: &Sv, format: &str) -> Result<Option<PStr>, PStr> {
+fn try_set_number(val: &Value, format: &str) -> Result<Option<Str>, Str> {
     let big = binary::byte_order() == binary::Order::Big;
     // code for `pack` with the current byte order
-    let packed = |big_code, little_code, val: &Sv| {
+    let packed = |big_code, little_code, val: &Value| {
         try_pack(if big { big_code } else { little_code }, std::slice::from_ref(val))
     };
-    let set = |val: &Sv, format| try_set_number(val, format).map(Option::unwrap_or_default);
-    let two = |first: &PStr, second: &PStr| PStr::from([&first[..], &second[..]].concat());
-    let rational = |max, numerator, denominator| -> Result<PStr, PStr> {
+    let set = |val: &Value, format| try_set_number(val, format).map(Option::unwrap_or_default);
+    let two = |first: &Str, second: &Str| Str::from([&first[..], &second[..]].concat());
+    let rational = |max, numerator, denominator| -> Result<Str, Str> {
         let (n, d) = rationalize(val, max);
         Ok(two(&set(&n, numerator)?, &set(&d, denominator)?))
     };
     // negative numbers are increased by a power of two
-    let unsigned = |power: Sv| {
+    let unsigned = |power: Value| {
         let val = num::numify_warn(val, "numeric lt (<)");
         if val.to_num() < 0.0 { num::add(&val, &power) } else { val }
     };
@@ -149,7 +135,7 @@ fn try_set_number(val: &Sv, format: &str) -> Result<Option<PStr>, PStr> {
         }
         "int64u" => {
             // (subject to round-off errors)
-            const WORD: Sv = Sv::Int(0x1_0000_0000);
+            const WORD: Value = Value::Int(0x1_0000_0000);
             let val = num::numify_warn(val, "division (/)");
             let high = num::int(&num::div(&val, &WORD).unwrap_or_default());
             let low = set(&num::sub(&val, &num::mul(&high, &WORD)), "int32u")?;
@@ -157,7 +143,7 @@ fn try_set_number(val: &Sv, format: &str) -> Result<Option<PStr>, PStr> {
             if big { two(&high, &low) } else { two(&low, &high) }
         }
         // (small negative numbers don't work due to round-off errors)
-        "int64s" => set(&unsigned(Sv::Num(4_294_967_296.0 * 4_294_967_296.0)), "int64u")?,
+        "int64s" => set(&unsigned(Value::Num(4_294_967_296.0 * 4_294_967_296.0)), "int64u")?,
         "rational64u" => rational(0xffff_ffff, "int32u", "int32u")?,
         "rational64s" => rational(0x7fff_ffff, "int32s", "int32u")?,
         "rational32u" => rational(0xffff, "int16u", "int16u")?,
@@ -172,33 +158,36 @@ fn try_set_number(val: &Sv, format: &str) -> Result<Option<PStr>, PStr> {
     }))
 }
 
+/// The bytes of a number for a formula.
+pub fn number_bytes(val: &Value, format: &str) -> Result<Str, Str> {
+    try_set_number(val, format).map(Option::unwrap_or_default)
+}
+
 // ---- values --------------------------------------------------------------------------
 
-/// `WriteValue($val, $format, $count)`: binary data for a value in the current byte order.
+/// Binary data for a value in the current byte order.
 /// `None` if the value isn't valid for the format.
 ///
 /// `count` is the number of values that are separated by spaces, or the size of a string. The
 /// default is 1 for numbers, and the length of a string. -1 stands for all values.
-pub fn write_value(val: &Sv, format: &str, count: Option<i64>) -> Option<PStr> {
+pub fn write_value(val: &Value, format: &str, count: Option<i64>) -> Option<Str> {
     write_rounded_value(&mut val.clone(), format, count)
 }
 
 /// Same as [`write_value`], but the value is changed if it had to be rounded to an integer.
-pub fn write_rounded_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PStr> {
+pub fn write_rounded_value(val: &mut Value, format: &str, count: Option<i64>) -> Option<Str> {
     try_write_value(val, format, count).unwrap_or_default()
 }
 
 /// Same as [`write_rounded_value`], with the message if a number is infinite after rounding.
-///
-/// @perl Image::ExifTool::WriteValue
-fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Option<PStr>, PStr> {
+fn try_write_value(val: &mut Value, format: &str, count: Option<i64>) -> Result<Option<Str>, Str> {
     let count = count.unwrap_or(0);
     if format == "string" || format == "undef" {
         let is_string = format == "string";
         if val.is_undef() && !is_string && count <= 0 {
             return Ok(None);
         }
-        let mut data = val.to_pstr().into_vec();
+        let mut data = val.to_str().into_vec();
         if is_string {
             data.push(0); // null-terminate strings
         } else if val.is_undef() {
@@ -213,14 +202,14 @@ fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Opt
         }
         return Ok(Some(data.into()));
     }
-    if set_number(&Sv::Int(0), format).is_none() {
+    if set_number(&Value::Int(0), format).is_none() {
         warn(format!("Sorry, Can't write {format} values on this platform\n"));
         return Ok(None);
     }
     if val.is_undef() {
         num::warn_undef_var("$val", "split");
     }
-    let mut vals = split_words(&val.to_pstr()).into_iter().map(Sv::from);
+    let mut vals = split_words(&val.to_str()).into_iter().map(Value::from);
     let count = match count {
         ..=-1 => vals.len() as i64,
         0 => 1, // assume 1 if count not specified
@@ -229,7 +218,7 @@ fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Opt
     let mut packed = Vec::new();
     for _ in 0..count {
         let Some(mut v) = vals.next() else { return Ok(None) };
-        let text = v.to_pstr();
+        let text = v.to_str();
         // validate numerical formats
         if format.starts_with("int") {
             if !is_int(&text) && !is_hex(&text) {
@@ -250,12 +239,12 @@ fn try_write_value(val: &mut Sv, format: &str, count: Option<i64>) -> Result<Opt
 }
 
 /// Round to the nearest integer.
-fn round(val: &Sv) -> Sv {
+fn round(val: &Value) -> Value {
     let half = if val.to_num() < 0.0 { -0.5 } else { 0.5 };
-    num::int(&num::add(val, &Sv::Num(half)))
+    num::int(&num::add(val, &Value::Num(half)))
 }
 
-/// `$intRange{$format}`: smallest and largest number for a format.
+/// The smallest and largest number for a format.
 fn int_range(format: &str) -> Option<(i64, u64)> {
     Some(match format {
         "int8u" => (0, 0xff),
@@ -270,19 +259,17 @@ fn int_range(format: &str) -> Option<(i64, u64)> {
     })
 }
 
-/// `CheckValue(\$val, $format, $count)`: error message if a value isn't valid.
+/// The error message if a value isn't valid.
 ///
 /// The value may change: strings are padded with nulls to the length `count`, hexadecimal
 /// numbers are converted, and a floating point number is rounded for integer formats.
-///
-/// @perl Image::ExifTool::CheckValue
-pub fn check_value(val: &mut Sv, format: &str, count: Option<i64>) -> Option<PStr> {
-    check_values(val, format, &count.map_or(Sv::Undef, Sv::Int))
+pub fn check_value(val: &mut Value, format: &str, count: Option<i64>) -> Option<Str> {
+    check_values(val, format, &count.map_or(Value::Undef, Value::Int))
 }
 
 /// [`check_value`] for a count that may be anything. The count in the definition of a format is an
 /// expression, which can't be evaluated when a value is checked.
-fn check_values(val: &mut Sv, format: &str, count: &Sv) -> Option<PStr> {
+fn check_values(val: &mut Value, format: &str, count: &Value) -> Option<Str> {
     if format == "string" || format == "undef" {
         if !count.truthy() {
             return None;
@@ -291,7 +278,7 @@ fn check_values(val: &mut Sv, format: &str, count: &Sv) -> Option<PStr> {
         if max.is_nan() || max <= 0.0 {
             return None;
         }
-        let data = val.to_pstr();
+        let data = val.to_str();
         let len = data.len() as f64;
         if format == "string" && len >= max {
             return Some("String too long".into());
@@ -307,31 +294,31 @@ fn check_values(val: &mut Sv, format: &str, count: &Sv) -> Option<PStr> {
         return None;
     }
     let (count, number) = match count.truthy() {
-        true => (count.to_pstr(), num::numify_warn(count, "numeric ne (!=)")),
-        false => ("1".into(), Sv::Int(1)),
+        true => (count.to_str(), num::numify_warn(count, "numeric ne (!=)")),
+        false => ("1".into(), Value::Int(1)),
     };
-    let is_single = number.num_eq(&Sv::Int(1));
-    let vals: Vec<Sv> = match is_single {
+    let is_single = number.num_eq(&Value::Int(1));
+    let vals: Vec<Value> = match is_single {
         true => vec![val.clone()],
-        false => split_words(&val.to_pstr()).into_iter().map(Sv::from).collect(),
+        false => split_words(&val.to_str()).into_iter().map(Value::from).collect(),
     };
     // (any number of values is allowed if the count is negative)
-    if num::cmp(&number, &Sv::Int(0)) != Some(Ordering::Less) {
-        let order = num::cmp(&Sv::Int(vals.len() as i64), &number);
+    if num::cmp(&number, &Value::Int(0)) != Some(Ordering::Less) {
+        let order = num::cmp(&Value::Int(vals.len() as i64), &number);
         if order != Some(Ordering::Equal) {
             let what = if order == Some(Ordering::Greater) { "Too many" } else { "Not enough" };
-            return Some(crate::pcat![what, " values specified (", count, " required)"]);
+            return Some(crate::strcat![what, " values specified (", count, " required)"]);
         }
     }
     let is_single = is_single || vals.len() == 1;
-    vals.into_iter().find_map(|v| check_number(v, val, format, is_single).err()).map(PStr::from)
+    vals.into_iter().find_map(|v| check_number(v, val, format, is_single).err()).map(Str::from)
 }
 
 /// Check one number. `all` is the complete value, which is replaced if the number has to be
 /// converted.
-fn check_number(mut v: Sv, all: &mut Sv, format: &str, is_single: bool) -> Result<(), String> {
+fn check_number(mut v: Value, all: &mut Value, format: &str, is_single: bool) -> Result<(), String> {
     // (a number may be above the limit even if its text isn't: "2147483647" for 2147483647.0000008)
-    let text = v.to_pstr();
+    let text = v.to_str();
     if format.starts_with("int") {
         // make sure the value is integer
         if !is_int(&text) {
@@ -347,11 +334,11 @@ fn check_number(mut v: Sv, all: &mut Sv, format: &str, is_single: bool) -> Resul
             *all = v.clone();
         }
         let (min, max) = int_range(format).ok_or_else(|| format!("Bad int format: {format}"))?;
-        if num::cmp(&v, &Sv::Int(min)) == Some(Ordering::Less) {
+        if num::cmp(&v, &Value::Int(min)) == Some(Ordering::Less) {
             return Err(format!("Value below {format} minimum"));
         }
         // (allow 0xfeedfeed code as value for 16-bit pointers)
-        if num::cmp(&v, &Sv::uint(max)) == Some(Ordering::Greater) && !v.num_eq(&Sv::Int(0xfeed_feed)) {
+        if num::cmp(&v, &Value::uint(max)) == Some(Ordering::Greater) && !v.num_eq(&Value::Int(0xfeed_feed)) {
             return Err(format!("Value above {format} maximum"));
         }
     } else if format.starts_with("rational") || format == "float" || format == "double" {
@@ -379,38 +366,42 @@ fn check_number(mut v: Sv, all: &mut Sv, format: &str, is_single: bool) -> Resul
     Ok(())
 }
 
-/// `ReverseLookup($val, \%conv)` in scalar context: see [`reverse_lookup_all`].
-pub fn reverse_lookup(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Sv {
-    reverse_lookup_all(et, val, conv).0
+/// The key for a value in the lists of a conversion: see [`reverse_lookup_all`].
+pub fn reverse_lookup(val: &Value, conv: Conv) -> Value {
+    reverse_lookup_all(val, conv).0
 }
 
-/// `ReverseLookup($val, \%conv)`: the key for a value in the lookup table of a conversion.
-/// The value may be shortened if this is unambiguous, and its case doesn't matter. Returns
-/// undef if it isn't found, and whether the reason is that several values match.
-///
-/// @perl Image::ExifTool::ReverseLookup
-pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) {
-    if val.is_undef() {
-        return (Sv::Undef, false);
+/// The key for a value in the lists of a conversion. The value may be shortened if this is unambiguous, and its case
+/// doesn't matter. Returns undef if it isn't found, and whether the reason is that several values match.
+pub fn reverse_lookup_all(val: &Value, conv: Conv) -> (Value, bool) {
+    reverse_lookup_translated(val, conv, |name| name)
+}
+
+/// The same with names in another language: `translate` is used for each of the names.
+pub fn reverse_lookup_translated(val: &Value, conv: Conv, translate: impl Fn(Str) -> Str) -> (Value, bool) {
+    let name = |name: Value| name.defined().map(|name| translate(name.to_str()));
+    let names = conv.entries().into_iter().map(|(key, text)| (key.to_str(), name(text)));
+    let (key, is_ambiguous) = find_key(val, names.collect());
+    match conv.other() {
+        Some((other, lookup)) if key.is_undef() && val.is_defined() => {
+            globals::set_warning(None);
+            (crate::warnings::catch_warnings(|| other(val, true, lookup)), is_ambiguous)
+        }
+        _ => (key, is_ambiguous),
     }
-    let text = val.to_pstr();
+}
+
+/// Find the key for a name in a list of keys and names: see [`reverse_lookup_all`].
+pub fn find_key(val: &Value, mut names: Vec<(Str, Option<Str>)>) -> (Value, bool) {
+    if val.is_undef() {
+        return (Value::Undef, false);
+    }
+    let text = val.to_str();
     if let Some(v) = unknown_value(&text) {
         return (v, false);
     }
-    // keys and their values (the sort order matters only if several values match exactly)
-    let mut entries: Vec<(PStr, Option<PStr>)> = Vec::new();
-    let mut other = None;
-    if let Some(h) = conv.as_hash() {
-        for (k, v) in h.iter() {
-            match &k[..] {
-                b"OTHER" => other = Some(v.clone()),
-                b"BITMASK" | b"Notes" => {} // (these are not values)
-                _ => entries.push((k.clone(), v.is_defined().then(|| v.to_pstr()))),
-            }
-        }
-    }
-    entries.sort();
-    let has_undef = entries.iter().any(|(_, v)| v.is_none());
+    names.sort(); // (the order matters only if several values match exactly)
+    let has_undef = names.iter().any(|(_, v)| v.is_none());
     let find = &text[..text.iter().rposition(|&b| !is_space(b)).map_or(0, |i| i + 1)];
     let same = |v: &[u8]| v.eq_ignore_ascii_case(find);
     let tests: [(bool, &dyn Fn(&[u8]) -> bool); 4] = [
@@ -421,191 +412,57 @@ pub fn reverse_lookup_all(et: &mut ExifTool, val: &Sv, conv: &Sv) -> (Sv, bool) 
         // substring
         (false, &|v| find.is_empty() || v.windows(find.len()).any(same)),
     ];
-    let mut multi = false;
     for (exact, test) in tests {
         if has_undef {
             num::warn_undef_var("$_", "pattern match (m//)");
         }
-        let mut found = (0..entries.len()).filter(|&i| test(entries[i].1.as_deref().unwrap_or_default()));
+        let mut found = (0..names.len()).filter(|&i| test(names[i].1.as_deref().unwrap_or_default()));
         let Some(first) = found.next() else { continue };
         // multiple matches are bad unless they were exact
         // (or the value ends with "$", since the original looks for this in its patterns)
         if exact || find.ends_with(b"$") || found.next().is_none() {
-            if entries[..=first].iter().any(|(_, v)| v.is_none()) {
+            if names[..=first].iter().any(|(_, v)| v.is_none()) {
                 num::warn_undef("pattern match (m//)");
             }
-            return (Sv::from(&entries[first].0), false);
+            return (Value::from(&names[first].0), false);
         }
-        multi = true;
-        break;
+        return (Value::Undef, true);
     }
-    // call OTHER conversion routine if available
-    let val = match other {
-        Some(Sv::Code(code)) => {
-            globals::set_warning(None);
-            let args = &mut [val.clone(), Sv::Int(1), conv.clone()];
-            let outer = et.outer_match.clone();
-            if find.len() < text.len() {
-                et.outer_match = OuterMatch::new(&[]); // (the space was removed by a match)
-            }
-            let val = crate::perl::catch_warnings(|| et.call_uncaught(&code, args)).unwrap_or_default();
-            et.outer_match = outer;
-            val
-        }
-        _ => Sv::Undef,
-    };
-    (val, multi)
+    (Value::Undef, false)
 }
 
 /// The raw value in "Unknown (5)" or "Unknown (0x5)".
-fn unknown_value(val: &[u8]) -> Option<Sv> {
-    let val = rx!(r"^Unknown\s*\((.*)\)$"; "i").captures(val)?.pstr(1);
+fn unknown_value(val: &[u8]) -> Option<Value> {
+    let val = rx!(r"^Unknown\s*\((.*)\)$"; "i").captures(val)?.str(1);
     Some(match rx!(r"^0x([\da-fA-F]+)$").captures(&val) {
         // (without the warning "Hexadecimal number > 0xffffffff non-portable")
-        Some(hex) => crate::perl::collect_warnings(|| num::hex(&hex[1])).0,
+        Some(hex) => crate::warnings::collect_warnings(|| num::hex(&hex[1])).0,
         None => val.into(),
     })
 }
 
 impl ExifTool {
-    /// `CheckBinaryData($self, $tagInfo, $valPtr)`: check a value for a table of binary data.
-    ///
-    /// @perl Image::ExifTool::CheckBinaryData
-    pub fn check_binary_data(&mut self, tag: &TagRef, val: &mut Sv) -> Option<PStr> {
-        let set = |f: Option<PStr>| f.filter(|f| !f.is_empty() && *f != "0");
+    /// Check a value for a table of binary data.
+    pub fn check_binary_data(&mut self, tag: &TagRef, val: &mut Value) -> Option<Str> {
+        let set = |f: Option<Str>| f.filter(|f| !f.is_empty() && *f != "0");
         // use default 'int8u' unless specified
         let format = set(tag.format()).or_else(|| set(tag.table().and_then(|t| t.format())));
         let format = format.unwrap_or_else(|| "int8u".into());
-        let Some((format, count)) = split_count(&format) else {
-            return check_value(val, &format.to_text(), None);
-        };
-        // can't evaluate a count that depends on $size now because we don't know the size yet
-        // (-1 = any count allowed)
-        let count = if rx!(r"\$size").is_match(count) { Sv::Int(-1) } else { count.into() };
-        check_values(val, &String::from_utf8_lossy(format), &count)
+        // any number of values is allowed if it depends on the data, because this isn't known yet
+        if tag.count_fn().is_some() {
+            return check_values(val, &format.to_text(), &Value::Int(-1));
+        }
+        match split_count(&format) {
+            Some((format, count)) => check_values(val, &String::from_utf8_lossy(format), &count.into()),
+            None => check_value(val, &format.to_text(), None),
+        }
     }
 
-    /// `$self->CheckImage(\$val)`: error message if a value isn't a JPEG image (or empty).
-    ///
-    /// @perl Image::ExifTool::CheckImage
-    pub fn check_image(&mut self, val: &[u8]) -> Option<PStr> {
+    /// The error message if a value isn't a JPEG image (or empty).
+    pub fn check_image(&mut self, val: &[u8]) -> Option<Str> {
         let ok = val.is_empty() || val.starts_with(b"\xff\xd8") || self.options.ignore_minor_errors.truthy();
         (!ok).then(|| "[Minor] Not a valid image".into())
     }
-}
-
-/// `Set16u($val, \$data, $offset)`: encode a number for an expression, and store it if there is a
-/// reference to data.
-fn number(args: &[Sv], format: &str) -> Sv {
-    match try_set_number(args.first().unwrap_or(&Sv::Undef), format) {
-        Ok(packed) => store(packed, args.get(1), args.get(2)),
-        Err(e) => die(e),
-    }
-}
-
-/// The encoded value for an expression. If there is a reference to data, it is also stored there.
-fn store(packed: Option<PStr>, data: Option<&Sv>, offset: Option<&Sv>) -> Sv {
-    if let (Some(packed), Some(Sv::Ref(data))) = (&packed, data) {
-        let mut bytes = data.borrow().to_pstr().into_vec();
-        let start = offset.map_or(0, Sv::to_int);
-        let start = if start < 0 { start + bytes.len() as i64 } else { start };
-        let Some(start) = usize::try_from(start).ok().filter(|&n| n <= bytes.len()) else {
-            return die("substr outside of string".into());
-        };
-        let end = bytes.len().min(start + packed.len());
-        bytes.splice(start..end, packed.iter().copied());
-        *data.borrow_mut() = Sv::from(bytes);
-    }
-    packed.into()
-}
-
-/// `CheckValue(\$val, $format, $count)` called from an expression.
-fn check_value_sub(args: &[Sv]) -> Sv {
-    let Some(Sv::Ref(val)) = args.first() else { return Sv::Undef };
-    let format = args.get(1).map(Sv::to_text).unwrap_or_default();
-    let mut new = val.borrow().clone();
-    let error = check_values(&mut new, &format, args.get(2).unwrap_or(&Sv::Undef));
-    *val.borrow_mut() = new;
-    error.into()
-}
-
-/// `WriteValue($val, $format, $count, \$data, $offset)` called from an expression. The value
-/// changes if it has to be rounded.
-fn write_value_sub(args: &mut [Sv]) -> Sv {
-    let [val, rest @ ..] = args else { return Sv::Undef };
-    let format = rest.first().map(Sv::to_text).unwrap_or_default();
-    match try_write_value(val, &format, rest.get(1).map(Sv::to_int)) {
-        Ok(packed) => store(packed, rest.get(2), rest.get(3)),
-        Err(e) => die(e),
-    }
-}
-
-/// `ReverseLookup($val, \%conv)` called from an expression in list context.
-fn reverse_lookup_sub(et: &mut ExifTool, args: &[Sv]) -> Vec<Sv> {
-    let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
-    reverse_lookup_list(et, &arg(0), &arg(1))
-}
-
-/// The result of `ReverseLookup($val, \%conv)` in list context
-pub fn reverse_lookup_list(et: &mut ExifTool, val: &Sv, conv: &Sv) -> Vec<Sv> {
-    if val.is_undef() {
-        return vec![Sv::Undef];
-    }
-    let (val, multi) = reverse_lookup_all(et, val, conv);
-    vec![val, if multi { Sv::Int(1) } else { Sv::Undef }]
-}
-
-/// `EncodeBits($val, \%lookup, $bitsPerWord, $bitsTotal)` called from an expression in list
-/// context.
-fn encode_bits_sub(et: &mut ExifTool, args: &[Sv]) -> Vec<Sv> {
-    let number = |i: usize| args.get(i).map_or(0, Sv::to_int);
-    let lookup = match args.get(1) {
-        Some(Sv::Hash(h)) => Some(h),
-        _ => None,
-    };
-    match encode_bits(et, args.first().unwrap_or(&Sv::Undef), lookup, number(2), number(3)) {
-        Ok(words) => vec![words.into()],
-        Err(None) => vec![Sv::Undef],
-        Err(Some(message)) => vec![Sv::Undef, message.into()],
-    }
-}
-
-/// The first value of a list.
-fn first(list: Vec<Sv>) -> Sv {
-    list.into_iter().next().unwrap_or_default()
-}
-
-crate::subs! { "Image::ExifTool" =>
-    Check CheckBinaryData = |et, tag, val| et.check_binary_data(tag, val);
-    Val CheckImage = |et, a| et.check_image(&a.get(1).map(Sv::data).unwrap_or_default()).into();
-    Val Set8u = |_, a| number(a, "int8u");
-    Val Set8s = |_, a| number(a, "int8s");
-    Val Set16u = |_, a| number(a, "int16u");
-    Val Set16s = |_, a| number(a, "int16s");
-    Val Set32u = |_, a| number(a, "int32u");
-    Val Set32s = |_, a| number(a, "int32s");
-    Val Set16uRev = |_, a| number(a, "int16uRev");
-    Val Set64u = |_, a| number(a, "int64u");
-    Val Set64s = |_, a| number(a, "int64s");
-    Val SetRational64u = |_, a| number(a, "rational64u");
-    Val SetRational64s = |_, a| number(a, "rational64s");
-    Val SetRational32u = |_, a| number(a, "rational32u");
-    Val SetRational32s = |_, a| number(a, "rational32s");
-    Val SetFixed16u = |_, a| number(a, "fixed16u");
-    Val SetFixed16s = |_, a| number(a, "fixed16s");
-    Val SetFixed32u = |_, a| number(a, "fixed32u");
-    Val SetFixed32s = |_, a| number(a, "fixed32s");
-    Val SetFloat = |_, a| number(a, "float");
-    Val SetDouble = |_, a| number(a, "double");
-    List Rationalize = |_, a| {
-        let max = a.get(1).filter(|m| m.truthy()).map_or(0x7fff_ffff, Sv::to_int);
-        let (n, d) = rationalize(a.first().unwrap_or(&Sv::Undef), max);
-        vec![n, d]
-    };
-    Mut WriteValue = |_, a| write_value_sub(a);
-    Val CheckValue = |_, a| check_value_sub(a);
-    Ctx ReverseLookup = (|et, a| first(reverse_lookup_sub(et, a)), reverse_lookup_sub);
-    Ctx EncodeBits = (|et, a| first(encode_bits_sub(et, a)), encode_bits_sub);
 }
 
 #[cfg(test)]
@@ -696,7 +553,7 @@ mod tests {
         set_order(Order::Big);
         // the caller gets the rounded value
         for (val, expected) in [("1.6", "2"), ("-1.5", "-2"), ("7", "7")] {
-            let mut val = Sv::from(val);
+            let mut val = Value::from(val);
             write_rounded_value(&mut val, "int16s", None);
             assert_eq!(val.to_text(), expected);
         }
@@ -743,7 +600,7 @@ mod tests {
             ("1.5\n", "int8u", None, "", "2"), ("0x1f\n", "int8u", None, "", "31"), ("1e3", "int16u", None, "", "483"),
         ];
         for (val, format, count, error, expected) in tests {
-            let mut val2 = Sv::from(val);
+            let mut val2 = Value::from(val);
             let err = check_value(&mut val2, format, count);
             assert_eq!(err.unwrap_or_default().to_text(), error, "{val} {format} {count:?}");
             assert_eq!(val2.to_text(), expected, "{val} {format} {count:?}");
@@ -753,9 +610,8 @@ mod tests {
     #[test]
     fn reverse_lookups() {
         let names = ["Off", "Auto", "Auto (red-eye)", "On", "On (red-eye)", "Night Scene", "off"];
-        let conv = names.iter().enumerate().map(|(i, n)| (i.to_string().into(), (*n).into())).collect();
-        let conv = Sv::hash(conv);
-        let mut et = ExifTool::new();
+        let names: Vec<(i64, &'static str)> = (0..).zip(names).collect();
+        let conv = Conv::Map(names.leak());
         for (val, want) in [
             ("Off", "0"),
             ("off", "6"),
@@ -769,9 +625,9 @@ mod tests {
             ("Unknown (0xg)", "0xg"),
             ("nothing", ""),
         ] {
-            assert_eq!(reverse_lookup(&mut et, &val.into(), &conv).to_text(), want, "{val}");
+            assert_eq!(reverse_lookup(&val.into(), conv).to_text(), want, "{val}");
         }
-        let (val, multi) = reverse_lookup_all(&mut et, &"red-eye".into(), &conv);
-        assert!(val.is_undef() && multi);
+        let (val, is_ambiguous) = reverse_lookup_all(&"red-eye".into(), conv);
+        assert!(val.is_undef() && is_ambiguous);
     }
 }

@@ -6,22 +6,24 @@
 //! in the preferred group, which is created. Setting a tag may also set related tags
 //! (`WriteAlso`), with a call for each of them.
 
+use super::inverse::run_check;
 use super::new_value::{CreateGroups, NvRef};
 use super::shift::check_shift;
 use super::writer::SetOpts;
-use crate::data::Node;
+use crate::{rx, strcat};
+use crate::engine::{addr, convert, globals, shortcuts, ExifTool};
 use crate::engine::info::is_same_id;
 use crate::engine::lookup::{find_tags, tag_exists};
-use crate::engine::registry::load_writer;
-use crate::engine::shortcuts;
-use crate::engine::table::{get_tag_table, table};
+use crate::engine::modules::{is_loaded, load_writer};
+use crate::engine::table::table;
 use crate::engine::tag::TagRef;
 use crate::engine::value::ValueType;
-use crate::engine::{addr, convert, globals, ExifTool};
 use crate::formats::xmp_struct::serialize_struct;
-use crate::perl::eval::{OuterMatch, Vars};
-use crate::perl::{catch_warnings, num, warn, Hv, PStr, Regex, Sv};
-use crate::{pcat, pdata, rx};
+use crate::regex::Regex;
+use crate::tables::{self, Cx};
+use crate::tables::def::ConvFn;
+use crate::value::{num, LookUp, Str, Value};
+use crate::warnings::{catch_warnings, warn};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,7 +47,7 @@ struct Request {
 struct Outcome {
     /// Number of tags set
     count: i64,
-    error: Option<PStr>,
+    error: Option<Str>,
     /// The error isn't issued as a warning if the caller doesn't ask for it.
     is_quiet: bool,
 }
@@ -60,16 +62,16 @@ impl Outcome {
 #[derive(Default)]
 struct Wanted {
     /// All of them as text, or `None` if the tag may be in any group.
-    text: Option<PStr>,
+    text: Option<Str>,
     /// Family (if given) and lower case name of each group. For family 7 it is a tag ID.
-    groups: Vec<(Option<i64>, PStr)>,
+    groups: Vec<(Option<i64>, Str)>,
     /// Is one of them a family 2 group?
     has_family2: bool,
     /// Names of family 1 groups that depend on the place in the file: a directory with EXIF tags,
     /// a group in MIE information, and a track of a QuickTime file
-    ifd: Option<PStr>,
-    mie: Option<PStr>,
-    track: Option<PStr>,
+    ifd: Option<Str>,
+    mie: Option<Str>,
+    track: Option<Str>,
 }
 
 /// What may be done according to the options.
@@ -86,9 +88,9 @@ struct Mode {
 struct Choice {
     tag: TagRef,
     /// Lower case name
-    key: PStr,
+    key: Str,
     /// The group where it is written
-    write_group: PStr,
+    write_group: Str,
     /// The tags with the highest priority are created.
     priority: i64,
     is_preferred: bool,
@@ -99,13 +101,13 @@ struct Choice {
 /// State of a call while the tags are set one after the other.
 struct Job {
     req: Request,
-    value: Sv,
+    value: Value,
     ty: ValueType,
     want: Wanted,
     mode: Mode,
     /// Number of tags set
     count: i64,
-    error: Option<PStr>,
+    error: Option<Str>,
     /// Was the preferred tag set?
     is_preferred_set: bool,
     /// Why was a tag not created?
@@ -118,7 +120,7 @@ struct Job {
     /// Related tags that were set
     also_set: Rc<RefCell<FxHashSet<usize>>>,
     /// Name of the last tag for messages
-    name: PStr,
+    name: Str,
 }
 
 /// What follows after a tag was set.
@@ -126,7 +128,7 @@ enum Next {
     /// Go on with the next tag.
     Skip,
     /// Count this tag, and set the related tags for this raw value.
-    Count(Option<Sv>),
+    Count(Option<Value>),
     /// Return without setting other tags.
     Stop,
 }
@@ -140,54 +142,49 @@ struct Change {
     add: i64,
 }
 
-fn lower(name: &[u8]) -> PStr {
+fn lower(name: &[u8]) -> Str {
     name.to_ascii_lowercase().into()
 }
 
-/// `$hash{$name}` for a hash in the static data, if it is true.
-fn lookup(map: Node, name: &PStr) -> Option<PStr> {
-    map.lookup(name).filter(|n| n.truthy()).map(Node::to_pstr)
-}
-
 /// Does all of the text match a regular expression given by the user?
-fn matches_all(pattern: &PStr, text: impl AsRef<[u8]>) -> Result<bool, PStr> {
-    Ok(Regex::cached(&pcat!["^", pattern, "$"], "i")?.is_match(text.as_ref()))
+fn matches_all(pattern: &Str, text: impl AsRef<[u8]>) -> Result<bool, Str> {
+    Ok(Regex::cached(&strcat!["^", pattern, "$"], "i")?.is_match(text.as_ref()))
 }
 
 /// The `Permanent` attribute of a tag, or the default for its table.
 fn is_permanent(tag: &TagRef) -> Option<bool> {
-    let default = || tag.table().and_then(|t| t.get("PERMANENT").defined()).map(|v| v.to_int());
-    tag.permanent().or_else(default).map(|n| n != 0)
+    let default = || tag.table().and_then(|t| t.more("PERMANENT")).map(|v| v.is_true());
+    tag.permanent().map(|n| n != 0).or_else(default)
 }
 
 /// A string that is true in a condition.
-fn truthy(text: Option<PStr>) -> Option<PStr> {
-    text.filter(PStr::truthy)
+fn truthy(text: Option<Str>) -> Option<Str> {
+    text.filter(Str::truthy)
 }
 
 impl Wanted {
     /// Split the group names. `None` if a family isn't allowed here.
-    fn new(group: Option<&PStr>) -> Option<Wanted> {
+    fn new(group: Option<&Str>) -> Option<Wanted> {
         let mut want = Wanted::default();
         let Some(group) = group.filter(|g| g.truthy()) else { return Some(want) };
         for part in group.split(|&b| b == b':').filter(|p| !p.is_empty()) {
             // separate family number and group name
             let (digits, name) = part.split_at(part.iter().take_while(|b| b.is_ascii_digit()).count());
-            let family = (!digits.is_empty()).then(|| Sv::from(digits).to_int());
+            let family = (!digits.is_empty()).then(|| Value::from(digits).to_int());
             let lc = lower(name);
             if let Some(id) = lc.strip_prefix(b"id-") {
                 // family 7 is a tag ID (the case is preserved)
                 if !matches!(digits, b"" | b"7") {
                     return None;
                 }
-                want.groups.push((Some(7), PStr::from(&name[name.len() - id.len()..])));
+                want.groups.push((Some(7), Str::from(&name[name.len() - id.len()..])));
                 continue;
             }
             // only allow family 0, 1 or 2
             match family {
                 Some(3..) => return None,
                 Some(2) => want.has_family2 = true,
-                None if pdata!("Writer.pl/family2groups").contains(&lc) => want.has_family2 = true,
+                None if tables::writer::FAMILY2GROUPS.has(&lc) => want.has_family2 = true,
                 _ => {}
             }
             // save group/family unless '*' or 'all'
@@ -201,9 +198,9 @@ impl Wanted {
 
     /// Set the names of family 1 groups, and fix the case of known groups in the text.
     fn find_family1(&mut self) {
-        let numbered = |group: &PStr, prefix: &str, name: &str| -> Option<PStr> {
+        let numbered = |group: &Str, prefix: &str, name: &str| -> Option<Str> {
             let digits = group.strip_prefix(prefix.as_bytes())?;
-            (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then(|| pcat![name, digits])
+            (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit)).then(|| strcat![name, digits])
         };
         for i in 0..self.groups.len() {
             let (family, group) = &self.groups[i];
@@ -216,52 +213,51 @@ impl Wanted {
             if let Some(ifd) = ifd.iter().find_map(|(prefix, name)| numbered(group, prefix, name)) {
                 self.ifd = Some(ifd.clone());
                 name = Some(ifd);
-            } else if let Some(dir) = lookup(pdata!("Writer.pl/exifDirs"), group) {
-                if self.ifd.is_none() || lookup(pdata!("Writer.pl/allFam0"), group).is_none() {
-                    self.ifd = Some(dir.clone());
+            } else if let Some(dir) = tables::writer::EXIF_DIRS.look_up(group) {
+                if self.ifd.is_none() || !tables::writer::ALL_FAM0.has(group) {
+                    self.ifd = Some(dir.into());
                 }
-                name = Some(dir);
-            } else if lookup(pdata!("Writer.pl/allFam0"), group).is_some() {
-                // (the name in this lookup is a 1, which doesn't fix the case)
+                name = Some(dir.into());
+            } else if tables::writer::ALL_FAM0.has(group) {
+                // (this doesn't fix the case)
             } else if let Some(track) = numbered(group, "track", "Track") {
                 self.track = Some(track.clone());
                 name = Some(track);
             } else if let Some(m) = rx!(r"^mie(\d*-?)(\w+)$").captures(group) {
-                let mie = pcat!["MIE", &m[1], m.pstr(2).ucfirst()];
+                let mie = strcat!["MIE", &m[1], m.str(2).ucfirst()];
                 self.mie = Some(mie.clone());
                 name = Some(mie);
             } else if self.ifd.is_none() && rx!(r"^xmp\b").is_match(group) {
                 // must load XMP table to set group1 names
-                if let Some(writer) = table("XMP::Main").write_proc() {
-                    load_writer(&writer);
-                }
+                load_writer(table("XMP::Main"));
             }
             if let (Some(name), Some(text)) = (name, &mut self.text) {
                 if let Some(at) = text.windows(name.len()).position(|w| w.eq_ignore_ascii_case(&name)) {
-                    *text = pcat![&text[..at], name, &text[at + name.len()..]];
+                    *text = strcat![&text[..at], name, &text[at + name.len()..]];
                 }
             }
         }
     }
 
     /// The requested groups in front of the name of a tag in messages.
-    fn prefix(&self) -> PStr {
-        self.text.as_ref().map_or(PStr::EMPTY, |t| pcat![t, ":"])
+    fn prefix(&self) -> Str {
+        self.text.as_ref().map_or(Str::EMPTY, |t| strcat![t, ":"])
     }
 
     /// The group where a tag is written if it is in the requested groups.
-    fn write_group(&self, et: &ExifTool, tag: &TagRef) -> Option<PStr> {
+    fn write_group(&self, et: &ExifTool, tag: &TagRef) -> Option<Str> {
         let groups = [0, 1, 2].map(|family| et.get_group(tag, family));
-        let is_in = |name: &PStr, family: usize| name.eq_ignore_ascii_case(&groups[family]);
-        let is = |name: &PStr, group: &Option<PStr>| group.as_ref().is_some_and(|g| name.eq_ignore_ascii_case(g));
+        let is_in = |name: &Str, family: usize| name.eq_ignore_ascii_case(&groups[family]);
+        let is = |name: &Str, group: &Option<Str>| group.as_ref().is_some_and(|g| name.eq_ignore_ascii_case(g));
         // a WriteGroup of All is special
         let is_all = tag.write_group().is_some_and(|g| g == "All");
         let table_group = truthy(tag.table().and_then(|t| t.write_group()));
-        let allowed = tag.get("AllowGroup").defined().filter(Sv::truthy).map(|v| v.to_pstr());
+        let allowed = tag.get("AllowGroup").defined().filter(Value::truthy).map(|v| v.to_str());
         let mut found = None;
         for (family, name) in &self.groups {
-            let name = &lookup(pdata!("Writer.pl/translateWantGroup"), name).unwrap_or_else(|| name.clone());
-            let family0 = || lookup(pdata!("Writer.pl/allFam0"), name);
+            let name = &tables::writer::TRANSLATE_WANT_GROUP.look_up(name).map_or_else(|| name.clone(), Str::from);
+            // (ExifTool uses the value in its list as the name of the group, which is a 1)
+            let family0 = || tables::writer::ALL_FAM0.has(name).then(|| Str::from("1"));
             // only set tag in specified group
             match family {
                 None if is_in(name, 0) => {
@@ -273,7 +269,7 @@ impl Wanted {
                     continue;
                 }
                 None if is_in(name, 2) => continue,
-                Some(7) if is_same_id(&tag.id().to_pstr(), name) => continue,
+                Some(7) if is_same_id(&tag.id().to_str(), name) => continue,
                 None | Some(7 | 1) => {}
                 Some(_) if allowed.is_some() => {}
                 Some(family) => {
@@ -312,7 +308,7 @@ impl Wanted {
                 found = self.mie.clone();
                 let (Some(mie), Some(group)) = (&self.mie, &table_group) else { continue };
                 if mie.len() > 3 && mie[3..].iter().all(u8::is_ascii_digit) {
-                    found = Some(group.strip_prefix(b"MIE").map_or_else(|| group.clone(), |g| pcat![mie, g]));
+                    found = Some(group.strip_prefix(b"MIE").map_or_else(|| group.clone(), |g| strcat![mie, g]));
                 }
             } else {
                 // allow group1 name to be specified
@@ -327,7 +323,7 @@ impl Wanted {
 }
 
 impl ExifTool {
-    /// `$self->SetNewValue($tag, $value, %options)`: set the new value of a tag. The value
+    /// `SetNewValue`: set the new value of a tag. The value
     /// may be a list; undef deletes the tag. Returns the number of tags set, and an error
     /// message if something went wrong.
     ///
@@ -335,14 +331,12 @@ impl ExifTool {
     /// front of it, separated by colons. The name "\*" or "all" stands for all tags. Without a
     /// value, all tags in the group are deleted. For lists (such as Keywords), call this repeatedly
     /// for each value in the list.
-    ///
-    /// @perl Image::ExifTool::SetNewValue
     pub fn set_new_value(
         &mut self,
         tag: impl AsRef<[u8]>,
-        value: impl Into<Sv>,
+        value: impl Into<Value>,
         opts: &SetOpts,
-    ) -> (i64, Option<PStr>) {
+    ) -> (i64, Option<Str>) {
         crate::engine::binary::init_order();
         let req = Request { opts: opts.clone(), ..Request::default() };
         let result = self.set_value(tag.as_ref().into(), value.into(), req);
@@ -352,16 +346,16 @@ impl ExifTool {
     /// Same as [`ExifTool::set_new_value`], with a [warning](warn) if something went wrong. This
     /// is what a call in Perl does if it doesn't use the error message. Returns the number of
     /// tags set.
-    pub fn set_new_value_or_warn(&mut self, tag: impl AsRef<[u8]>, value: impl Into<Sv>, opts: &SetOpts) -> i64 {
+    pub fn set_new_value_or_warn(&mut self, tag: impl AsRef<[u8]>, value: impl Into<Value>, opts: &SetOpts) -> i64 {
         let req = Request { opts: opts.clone(), ..Request::default() };
         let result = self.set_value(tag.as_ref().into(), value.into(), req);
         if let Some(err) = truthy(result.error).filter(|_| !result.is_quiet) {
-            warn(pcat![err, "\n"]);
+            warn(strcat![err, "\n"]);
         }
         result.count
     }
 
-    /// `$self->SetNewValue()`: forget all new values.
+    /// `SetNewValue`: forget all new values.
     pub fn clear_new_values(&mut self) {
         self.w.new_value.clear();
         self.w.save_count = 0;
@@ -369,18 +363,11 @@ impl ExifTool {
         self.w.del_group.clear();
     }
 
-    fn set_value(&mut self, tag: PStr, value: Sv, req: Request) -> Outcome {
-        let outer = self.outer_match.clone();
-        let result = self.find_and_set(tag, value, req);
-        self.outer_match = outer;
-        result
-    }
-
-    fn find_and_set(&mut self, mut tag: PStr, value: Sv, mut req: Request) -> Outcome {
+    fn set_value(&mut self, mut tag: Str, value: Value, mut req: Request) -> Outcome {
         let mut start = Outcome::default();
         // allow value to be scalar or list reference
         let mut value = match value {
-            Sv::Array(items) => {
+            Value::Array(items) => {
                 let mut items = items.borrow().clone();
                 if items.len() > 1 {
                     match self.set_list(&tag, &items, &mut req, &mut start) {
@@ -389,12 +376,12 @@ impl ExifTool {
                     }
                 } else {
                     match items.pop().unwrap_or_default() {
-                        Sv::Ref(v) => v.borrow().clone(), // (handle single scalar ref in a list)
+                        Value::Ref(v) => v.borrow().clone(), // (handle single scalar ref in a list)
                         v => v,
                     }
                 }
             }
-            Sv::Ref(v) => v.borrow().clone(),
+            Value::Ref(v) => v.borrow().clone(),
             v => v,
         };
         // un-escape as necessary
@@ -403,15 +390,13 @@ impl ExifTool {
         }
         // set group name in options if specified
         if let Some(m) = rx!(r"(.*):(.+)").captures(&tag) {
-            self.outer_match = OuterMatch::new(&[&m[1], &m[2]]);
-            req.opts.group = Some(m.pstr(1));
-            tag = m.pstr(2);
+            req.opts.group = Some(m.str(1));
+            tag = m.str(2);
         }
         // allow trailing '#' for ValueConv value
         if let Some(name) = tag.strip_suffix(b"#") {
             req.opts.ty = Some(ValueType::ValueConv);
             tag = name.into();
-            self.outer_match = OuterMatch::new(&[]);
         }
         let default = if self.options.print_conv.truthy() { ValueType::PrintConv } else { ValueType::ValueConv };
         let ty = req.opts.ty.unwrap_or(default);
@@ -423,7 +408,6 @@ impl ExifTool {
         // convert from tag key to tag name if necessary
         if let Some(end) = tag.iter().position(|&b| b == b' ') {
             tag = tag.slice(..end);
-            self.outer_match = OuterMatch::new(&[]);
         }
         if tag.eq_ignore_ascii_case(b"all") {
             tag = "*".into(); // use '*' instead of 'all'
@@ -478,17 +462,23 @@ impl ExifTool {
             }
             job.name = choice.tag.name();
             // don't write Avoid-ed tags with side effect unless preferred
-            if !choice.is_preferred && choice.tag.avoid() && choice.tag.flag("WriteAlso") {
+            if !choice.is_preferred && choice.tag.avoid() && choice.tag.write_also().is_some() {
                 continue;
             }
-            let mut change = Change { shift: 0, add: job.req.opts.add_value };
-            match self.set_tag(choice, &mut change, &mut job) {
-                Next::Skip => {}
-                Next::Stop => return Outcome::default(),
-                Next::Count(val) => {
-                    job.count += 1;
-                    self.set_related(choice, val, change, &mut job);
+            let is_done = num::with_copies(|| {
+                let mut change = Change { shift: 0, add: job.req.opts.add_value };
+                match self.set_tag(choice, &mut change, &mut job) {
+                    Next::Skip => {}
+                    Next::Stop => return true,
+                    Next::Count(val) => {
+                        job.count += 1;
+                        self.set_related(choice, val, change, &mut job);
+                    }
                 }
+                false
+            });
+            if is_done {
+                return Outcome::default();
             }
         }
         self.finish(&tag, job)
@@ -496,7 +486,7 @@ impl ExifTool {
 
     /// Set a list of values: both separately, for tags that are lists, and as a combined string,
     /// which is returned. `None` if they can't be combined.
-    fn set_list(&mut self, tag: &PStr, items: &[Sv], req: &mut Request, result: &mut Outcome) -> Option<Sv> {
+    fn set_list(&mut self, tag: &Str, items: &[Value], req: &mut Request, result: &mut Outcome) -> Option<Value> {
         // set all list-type tags first
         let replace = req.opts.replace;
         req.list_only = Some(true);
@@ -508,22 +498,22 @@ impl ExifTool {
             result.count += one.count;
             req.opts.replace = None; // don't replace earlier values in list
         }
-        if items.iter().any(Sv::is_ref) {
+        if items.iter().any(Value::is_ref) {
             return None; // don't join if list contains objects
         }
         // and now set only non-list tags
         req.opts.replace = replace;
         req.list_only = Some(false);
-        Some(Sv::join(self.options.list_sep.clone(), items).into())
+        Some(Value::join(self.options.list_sep.clone(), items).into())
     }
 
     /// Delete all tags in a group (or in all groups), or exclude a group when deleting all.
     /// Returns the number of tags set, and an error. `None` if this is a family 2 group.
-    fn delete_groups(&mut self, want: &Wanted, is_excluding: bool) -> Option<(i64, Option<PStr>)> {
-        let all = || pdata!("@Writer.pl/delGroups").items().map(Node::to_pstr);
-        let mut groups: Vec<PStr> = Vec::new();
+    fn delete_groups(&mut self, want: &Wanted, is_excluding: bool) -> Option<(i64, Option<Str>)> {
+        let all = || tables::writer::DEL_GROUPS.iter().map(|g| Str::from(*g));
+        let mut groups: Vec<Str> = Vec::new();
         if let Some(want) = &want.text {
-            let is_match = |group: &PStr| matches_all(want, group);
+            let is_match = |group: &Str| matches_all(want, group);
             if !want.eq_ignore_ascii_case(b"XMP-*") && !want.eq_ignore_ascii_case(b"XML-*") {
                 for group in all() {
                     match is_match(&group) {
@@ -543,16 +533,16 @@ impl ExifTool {
                 groups.push(want.to_ascii_uppercase().into());
             }
             if groups.is_empty() {
-                let is_group2 = |n: Node| is_match(&n.to_pstr()).unwrap_or(false);
-                if pdata!("@Writer.pl/delGroup2").items().any(is_group2) {
+                let is_group2 = |group: &&str| is_match(&Str::from(*group)).unwrap_or(false);
+                if tables::writer::DEL_GROUP2.iter().any(is_group2) {
                     return None;
                 }
-                return Some((0, Some(pcat!["Not a deletable group: ", want])));
+                return Some((0, Some(strcat!["Not a deletable group: ", want])));
             }
         } else {
             // push all groups plus '*', except the protected groups
-            let protected = pdata!("$Writer.pl/protectedGroups").to_pstr();
-            let is_protected = Regex::cached(&pcat!["^", protected, "$"], "").ok()?;
+            let protected = tables::writer::PROTECTED_GROUPS;
+            let is_protected = Regex::cached(&strcat!["^", protected, "$"], "").ok()?;
             groups.extend(all().filter(|g| !is_protected.is_match(g)));
             groups.push("*".into());
         }
@@ -573,12 +563,12 @@ impl ExifTool {
     }
 
     /// Delete a group, and those that belong to it.
-    fn delete_group(&mut self, group: &PStr, done: &mut Vec<PStr>) {
+    fn delete_group(&mut self, group: &Str, done: &mut Vec<Str>) {
         self.w.del_group.insert(group.clone(), 1);
         // add extra groups to delete if necessary
-        for more in pdata!("Writer.pl/delMore").lookup(group).into_iter().flat_map(Node::items) {
-            self.w.del_group.insert(more.to_pstr(), 1);
-            done.push(more.to_pstr());
+        for more in tables::writer::DEL_MORE.look_up(group).into_iter().flatten() {
+            self.w.del_group.insert(Str::from(*more), 1);
+            done.push(Str::from(*more));
         }
         // remove all of this group from previous new values
         self.remove_new_values_for_group(group);
@@ -586,16 +576,16 @@ impl ExifTool {
     }
 
     /// Don't delete a group although others are deleted.
-    fn exclude_group(&mut self, group: PStr, done: &mut Vec<PStr>) {
+    fn exclude_group(&mut self, group: Str, done: &mut Vec<Str>) {
         let deleted = &mut self.w.del_group;
         let mut is_excluded = false;
         // (for XMP, XML and their family 1 groups)
-        if let Some(main) = group.get(..3).filter(|g| matches!(*g, b"XMP" | b"XML")).map(PStr::from) {
-            let all = pcat![main, "-*"];
-            let flag = pcat!["-", group];
+        if let Some(main) = group.get(..3).filter(|g| matches!(*g, b"XMP" | b"XML")).map(Str::from) {
+            let all = strcat![main, "-*"];
+            let flag = strcat!["-", group];
             if group == main {
                 // exclude all related family 1 groups too
-                let prefix = pcat![main, "-"];
+                let prefix = strcat![main, "-"];
                 deleted.retain(|name, _| {
                     let is_flag = name.starts_with(b"-");
                     let is_related = name.strip_prefix(b"-").unwrap_or(name).starts_with(&prefix);
@@ -623,7 +613,7 @@ impl ExifTool {
     /// Initialize write/create flags. `None` if nothing may be written.
     fn write_mode(&self, opts: &SetOpts) -> Option<Mode> {
         let mut mode = Mode { create_only: false, edit_only: opts.edit_only, edit_group: opts.edit_group };
-        let option = self.options.write_mode.to_pstr();
+        let option = self.options.write_mode.to_str();
         let has = |c: u8| option.iter().any(|b| b.eq_ignore_ascii_case(&c));
         mode.create_only = !has(b'w'); // don't write existing tags
         if !has(b'c') {
@@ -641,8 +631,8 @@ impl ExifTool {
     /// Returns the result if there is nothing left to do.
     fn find_related(
         &mut self,
-        tag: &PStr,
-        value: &Sv,
+        tag: &Str,
+        value: &Value,
         want: &Wanted,
         req: &mut Request,
         mut result: Outcome,
@@ -656,7 +646,7 @@ impl ExifTool {
             for tag in find_tags(&name) {
                 // only allow language codes in tables which support them
                 let Some(lang_info) = tag.table().and_then(|t| t.lang_info()) else { continue };
-                tags.extend(self.call_lang_info(&lang_info, &tag, &lang));
+                tags.extend(lang_info(self, &tag, &lang));
             }
             if !tags.is_empty() {
                 return Ok((tags, result));
@@ -668,7 +658,7 @@ impl ExifTool {
                 req.opts.no_shortcut = true;
                 req.is_sanitized = true;
                 for tag in tags {
-                    let one = self.set_value(tag, value.clone(), req.clone());
+                    let one = self.set_value((*tag).into(), value.clone(), req.clone());
                     result.count += one.count;
                     if truthy(one.error.clone()).is_some() {
                         result.error = one.error;
@@ -684,25 +674,25 @@ impl ExifTool {
             let pre = want.prefix();
             let err = if !tag_exists(&name) {
                 if rx!(r"^[-\w*?]+$").is_match(&name) {
-                    let mut err = pcat!["Tag '", pre, tag, "' is not defined"].to_vec();
+                    let mut err = strcat!["Tag '", pre, tag, "' is not defined"].to_vec();
                     if tag.contains(&b'-') {
                         err.extend_from_slice(b" or has a bad language code");
                     }
                     if pre.is_empty() && tag.eq_ignore_ascii_case(b"TAG") {
-                        err.extend(pcat![" (specify a writable tag name, not '", tag, "' literally)"].iter());
+                        err.extend(strcat![" (specify a writable tag name, not '", tag, "' literally)"].iter());
                     }
                     err.into()
                 } else if name.starts_with(b"$") {
-                    pcat!["Invalid tag name '", name, "' (remove the leading '$')"]
+                    strcat!["Invalid tag name '", name, "' (remove the leading '$')"]
                 } else {
-                    pcat!["Invalid tag name '", name, "'"]
+                    strcat!["Invalid tag name '", name, "'"]
                 }
             } else if is_language {
-                pcat!["Tag '", name, "' does not support alternate languages"]
+                strcat!["Tag '", name, "' does not support alternate languages"]
             } else if want.text.is_some() {
-                pcat!["Sorry, ", pre, tag, " doesn't exist or isn't writable"]
+                strcat!["Sorry, ", pre, tag, " doesn't exist or isn't writable"]
             } else {
-                pcat!["Sorry, ", tag, " is not writable"]
+                strcat!["Sorry, ", tag, " is not writable"]
             };
             self.vprint(2, &err);
             result.error = Some(err);
@@ -719,7 +709,7 @@ impl ExifTool {
             job.name = tag.name(); // get tag name for warnings
             if let Some(choice) = self.check_tag(tag, job) {
                 // store WriteAlso tags separately so we can set them first
-                let list = if tag.flag("WriteAlso") { &mut choices } else { &mut others };
+                let list = if tag.write_also().is_some() { &mut choices } else { &mut others };
                 list.push(choice);
             }
         }
@@ -730,7 +720,7 @@ impl ExifTool {
         choices.append(&mut others);
 
         // check priorities for each set of tags we are writing
-        let mut sets: FxHashMap<PStr, Vec<usize>> = FxHashMap::default();
+        let mut sets: FxHashMap<Str, Vec<usize>> = FxHashMap::default();
         for (i, choice) in choices.iter().enumerate() {
             sets.entry(choice.key.clone()).or_default().push(i);
         }
@@ -744,7 +734,12 @@ impl ExifTool {
     fn check_tag(&mut self, tag: &TagRef, job: &mut Job) -> Option<Choice> {
         let table = tag.table()?;
         let own_group = truthy(tag.write_group());
-        let level = || tag.preferred().or_else(|| table.get("PREFERRED").defined().map(|v| v.to_int())).unwrap_or(0);
+        // (the levels of these tags are only set when the module that writes them is loaded)
+        let level = || {
+            let is_set = !table.name().starts_with("QuickTime::") || is_loaded("WriteQuickTime");
+            let level = tag.preferred().filter(|_| is_set);
+            level.or_else(|| Some(table.more("PREFERRED")?.to_value().to_int())).unwrap_or(0)
+        };
         let preferred = level();
         let mut priority = 0;
         let mut write_group = None;
@@ -754,14 +749,10 @@ impl ExifTool {
             priority = 1000 + preferred * job.want.groups.len() as i64;
         }
         job.is_found = true;
-        // must do a dummy call to the write proc to autoload write package
-        // before checking Writable flag
-        // (use source table if this was a user-defined table)
-        let source = || get_tag_table(table.get("SRC_TABLE").defined()?.to_pstr())?.write_proc();
-        if table.write_proc().or_else(source).is_some_and(|writer| !load_writer(&writer)) {
+        // the module that writes these tags must be loaded before checking if the tag is writable
+        if table.write().is_some() && !load_writer(table) {
             return None;
         }
-        // must still check writable flags in case of UserDefined tags
         let is_writable = match tag.writable() {
             Some(format) => format.truthy(),
             None => truthy(table.writable()).is_some() && !tag.is_sub_dir(),
@@ -770,8 +761,8 @@ impl ExifTool {
             return None;
         }
         // set specific write group (if we didn't already)
-        let is_general = |g: &PStr| {
-            pdata!("Writer.pl/translateWriteGroup").contains(g) && own_group.as_ref().is_none_or(|own| *own != "All")
+        let is_general = |g: &Str| {
+            tables::writer::TRANSLATE_WRITE_GROUP.has(g) && own_group.as_ref().is_none_or(|own| *own != "All")
         };
         let mut write_group = match write_group.filter(|g| !is_general(g)) {
             Some(group) => group,
@@ -780,8 +771,8 @@ impl ExifTool {
                 let group0 = self.get_group(tag, 0);
                 let group = own_group.clone().or_else(|| truthy(table.write_group())).unwrap_or_else(|| group0.clone());
                 // get priority for this group
-                if priority == 0 && !(tag.avoid() && tag.flag("WriteAlso")) {
-                    let get = |g: &PStr| self.w.write_priority.get(&lower(g)).copied().filter(|n| *n != 0);
+                if priority == 0 && !(tag.avoid() && tag.write_also().is_some()) {
+                    let get = |g: &Str| self.w.write_priority.get(&lower(g)).copied().filter(|n| *n != 0);
                     priority = get(&group).or_else(|| get(&group0)).unwrap_or(0);
                 }
                 // adjust priority based on Preferred level for this tag
@@ -857,11 +848,9 @@ impl ExifTool {
         }
     }
 
-    /// `$self->GetWriteGroup1($tagInfo, $writeGroup)`: name of the write group or family 1 group
+    /// `GetWriteGroup1`: name of the write group or family 1 group
     /// for messages.
-    ///
-    /// @perl Image::ExifTool::GetWriteGroup1
-    pub(super) fn write_group1(&self, tag: &TagRef, write_group: &PStr) -> PStr {
+    pub(super) fn write_group1(&self, tag: &TagRef, write_group: &Str) -> Str {
         match &write_group[..] {
             b"MakerNotes" | b"XMP" | b"Composite" | b"QuickTime" => self.get_group(tag, 1),
             _ => write_group.clone(),
@@ -871,7 +860,7 @@ impl ExifTool {
     // ---- new values ----------------------------------------------------------------------
 
     /// Save an error of a tag. It is printed if the verbose level is higher than `level`.
-    fn tag_error(&self, job: &mut Job, level: i64, err: PStr) -> Next {
+    fn tag_error(&self, job: &mut Job, level: i64, err: Str) -> Next {
         self.vprint(level, &err);
         job.error = Some(err);
         Next::Skip
@@ -883,12 +872,12 @@ impl ExifTool {
         let permanent = is_permanent(tag).unwrap_or(choice.write_group == "MakerNotes");
         let id = format!("{}:{}", self.write_group1(tag, &choice.write_group), job.name);
         let deletes_value = job.req.opts.del_value != 0;
-        let is_empty = job.value.is_undef() || (!job.value.is_ref() && job.value.to_pstr().is_empty());
+        let is_empty = job.value.is_undef() || (!job.value.is_ref() && job.value.to_str().is_empty());
 
         if let Some(shift) = job.req.opts.shift {
             change.shift = shift;
             // (can't currently shift list-type tags, but can add/delete)
-            let shiftable = if tag.is_list() { Some(PStr::EMPTY) } else { tag.str("Shift") };
+            let shiftable = if tag.is_list() { Some(Str::EMPTY) } else { tag.str("Shift") };
             if !tag.is_list() {
                 if shift == 0 {
                     // set shift according to AddValue/DelValue
@@ -929,12 +918,12 @@ impl ExifTool {
                 val = match shift_value(tag, val, change.shift) {
                     Ok(shift) => shift,
                     Err(None) => return self.tag_error(job, 2, format!("Shift value for {id} is not a number").into()),
-                    Err(Some(err)) => return self.tag_error(job, 2, pcat![err, " for ", id]),
+                    Err(Some(err)) => return self.tag_error(job, 2, strcat![err, " for ", id]),
                 };
                 is_raw = true; // no conversions if shifting tag
             } else if is_empty && deletes_value {
                 is_raw = true; // no conversions for deleting empty value
-            } else if val.is_hash() && !tag.has("Struct") {
+            } else if val.is_hash() && !tag.is_struct() {
                 return self.tag_error(job, 2, format!("Can't write a structure to {id}").into());
             }
         } else if permanent {
@@ -952,19 +941,17 @@ impl ExifTool {
         } else if change.add != 0 || deletes_value {
             return self.tag_error(job, 2, format!("No value to add or delete in {id}").into());
         } else {
-            if let Some(check) = tag.get("DelCheck").defined().filter(Sv::truthy) {
-                let mut vars = Vars::val(Sv::Undef);
-                vars.set("tagInfo", tag);
-                vars.set("wantGroup", job.want.text.clone());
-                let err = self.eval_check(&check.to_pstr(), &mut vars, "DelCheck");
-                val = vars.get("val");
+            if let Some(check) = tag.del_check() {
+                let mut cx = Cx { tag: job.name.clone(), want_group: job.want.text.clone(), ..Cx::of(self, tag) };
+                let err = run_check(&mut cx, check, &Value::Undef, "DelCheck");
+                val = cx.new_value.take().unwrap_or_default();
                 match err {
                     None => {}
                     // (allow other tags to be set using DelCheck as a hook)
                     Some(err) if !err.truthy() => return Next::Count(val.defined()),
                     Some(err) => {
                         let sep = if err.ends_with(b"delete") { " " } else { " for " };
-                        return self.tag_error(job, 2, pcat![err, sep, id]);
+                        return self.tag_error(job, 2, strcat![err, sep, id]);
                     }
                 }
             }
@@ -1043,7 +1030,7 @@ impl ExifTool {
             self.w.indent2 = "+".into();
             for tag in related {
                 let opts = SetOpts { replace: Some(2), ..SetOpts::default() };
-                job.count += self.set_value(tag.name, Sv::Undef, Request { opts, ..Request::default() }).count;
+                job.count += self.set_value(tag.name, Value::Undef, Request { opts, ..Request::default() }).count;
             }
             self.w.indent2.clear();
         }
@@ -1053,7 +1040,7 @@ impl ExifTool {
     fn add_value(
         &mut self,
         choice: &Choice,
-        val: &Sv,
+        val: &Value,
         change: Change,
         permanent: bool,
         id: &str,
@@ -1099,7 +1086,7 @@ impl ExifTool {
         // (will only create the priority tag if it doesn't exist,
         //  others get changed only if they already exist)
         if choice.is_preferred || choice.is_extra {
-            let is_newline = |v: &Sv| matches!(&v.to_pstr()[..], b"" | b"\n");
+            let is_newline = |v: &Value| matches!(&v.to_str()[..], b"" | b"\n");
             // also create tag if any DelValue value is empty ('')
             let is_unconditional = nv.del_value.borrow().as_ref().is_none_or(|d| d.is_empty() || d.iter().any(is_newline));
             if permanent || is_shifting {
@@ -1148,11 +1135,11 @@ impl ExifTool {
     }
 
     /// Add a value to those that are deleted.
-    fn add_del_value(&self, nv: &NvRef, val: &Sv, permanent: bool, id: &str) {
+    fn add_del_value(&self, nv: &NvRef, val: &Value, permanent: bool, id: &str) {
         let is_list = nv.tag.is_list();
         // don't create if we are replacing a specific value
         let vals = match val {
-            Sv::Array(vals) => vals.borrow().clone(),
+            Value::Array(vals) => vals.borrow().clone(),
             val => vec![val.clone()],
         };
         if !is_list && !val.str_eq("") {
@@ -1162,9 +1149,9 @@ impl ExifTool {
             let verb = if permanent { "Replacing" } else { "Deleting" };
             let from_list = if is_list { " from list" } else { "" };
             for val in &vals {
-                let text = if val.is_hash() { serialize_struct(self, val) } else { val.to_pstr() };
+                let text = if val.is_hash() { serialize_struct(self, val) } else { val.to_str() };
                 let indent = &self.w.indent2;
-                self.vprint(1, pcat![indent, verb, " ", id, from_list, " if value is '", text, "'\n"]);
+                self.vprint(1, strcat![indent, verb, " ", id, from_list, " if value is '", text, "'\n"]);
             }
         }
         // add delete value to list
@@ -1189,7 +1176,7 @@ impl ExifTool {
     // ---- related tags --------------------------------------------------------------------
 
     /// Also write related tags. `val` is the raw value of the tag, or `None` if it is deleted.
-    fn set_related(&mut self, choice: &Choice, val: Option<Sv>, change: Change, job: &mut Job) {
+    fn set_related(&mut self, choice: &Choice, val: Option<Value>, change: Change, job: &mut Job) {
         let related = related_tags(choice);
         if related.is_empty() {
             return;
@@ -1204,18 +1191,20 @@ impl ExifTool {
             replace: job.req.opts.replace, // handle lists properly
             ..SetOpts::default()
         };
-        // (this is the same variable for all expressions: Perl warns only once that it isn't a number)
-        let mut vars = Vars::val(val);
-        vars.set("tagInfo", &choice.tag);
-        for Related { key, name, expr } in related {
-            vars.set_hash("opts", opts.to_hash());
-            let result = self.eval_src(&expr, &mut vars);
-            let mut warning = result.as_ref().err().cloned().or_else(globals::get_warning).filter(PStr::truthy);
+        let val = val.unwrap_or_default();
+        for Related { key, name, formula } in related {
+            let mut cx = Cx::of(self, &choice.tag);
+            let result = cx.convert(formula, &val);
+            let (edit_group, keep_type) = (cx.edit_group, cx.keep_type);
+            let mut warning = result.as_ref().err().cloned().or_else(globals::get_warning).filter(Str::truthy);
             if warning.is_none() {
                 // we wanted to do the eval in case there are side effect, but we
                 // don't want to write a value for a tag that is being deleted:
-                let val = result.unwrap_or_default().defined().filter(|_| !vars.get("val").is_undef());
-                let opts = vars.hash("opts").map_or_else(|| opts.clone(), |h| SetOpts::from_hash(&h.borrow()));
+                let val = result.unwrap_or_default().defined().filter(|_| val.is_defined());
+                let mut opts = SetOpts { edit_group, ..opts.clone() };
+                if !keep_type {
+                    opts.ty = None;
+                }
                 let req = Request {
                     opts,
                     create_groups: job.create_groups.clone(),
@@ -1233,10 +1222,10 @@ impl ExifTool {
             };
             let Some(mut text) = truthy(globals::clean_warning(Some(&warning))) else { continue };
             if !rx!(r" for [-\w:]+$").is_match(&text) {
-                text = pcat![text, " for ", key];
+                text = strcat![text, " for ", key];
             }
             let group = self.write_group1(&choice.tag, &choice.write_group);
-            text = pcat![text, " in ", group, ":", job.name, " (WriteAlso)"];
+            text = strcat![text, " in ", group, ":", job.name, " (WriteAlso)"];
             self.vprint(2, &text);
             if truthy(job.error.clone()).is_none() {
                 job.error = Some(text);
@@ -1246,7 +1235,7 @@ impl ExifTool {
     }
 
     /// Decide which error to return.
-    fn finish(&self, tag: &PStr, job: Job) -> Outcome {
+    fn finish(&self, tag: &Str, job: Job) -> Outcome {
         let (count, error) = (job.count, job.error);
         if error.is_some() && !job.is_preferred_set {
             // return the error if we couldn't set our priority tag
@@ -1258,26 +1247,26 @@ impl ExifTool {
             // (don't print messages again that were printed already)
             let (error, is_printed) = if let Some(what) = job.protection {
                 let is_reset = job.req.opts.replace == Some(2);
-                (if is_reset { error } else { Some(pcat!["Sorry, ", pre, name, " is ", what, " for writing"]) }, true)
+                (if is_reset { error } else { Some(strcat!["Sorry, ", pre, name, " is ", what, " for writing"]) }, true)
             } else if job.req.list_only == Some(true) {
                 (error, false)
             } else if tag.iter().any(|b| matches!(b, b'?' | b'*')) {
                 if job.no_create.is_some() {
                     // (ExifTool forgot the "$" before the name of the variable with the group)
-                    (Some(pcat!["No tags matching 'pre", tag, "' will be created"]), true)
+                    (Some(strcat!["No tags matching 'pre", tag, "' will be created"]), true)
                 } else if job.is_found {
-                    (Some(pcat!["Sorry, no writable tags matching '", pre, tag, "'"]), false)
+                    (Some(strcat!["Sorry, no writable tags matching '", pre, tag, "'"]), false)
                 } else {
-                    (Some(pcat!["No matching tags for '", pre, tag, "'"]), false)
+                    (Some(strcat!["No matching tags for '", pre, tag, "'"]), false)
                 }
             } else if job.no_create.is_some() {
-                (Some(pcat!["Not creating ", pre, name]), true)
+                (Some(strcat!["Not creating ", pre, name]), true)
             } else if job.is_found {
-                (Some(pcat!["Sorry, ", pre, name, " is not writable"]), false)
+                (Some(strcat!["Sorry, ", pre, name, " is not writable"]), false)
             } else if job.want.text.is_some() {
-                (Some(pcat!["Sorry, ", pre, name, " doesn't exist or isn't writable"]), false)
+                (Some(strcat!["Sorry, ", pre, name, " doesn't exist or isn't writable"]), false)
             } else {
-                (Some(pcat!["Tag '", pre, name, "' is not defined"]), false)
+                (Some(strcat!["Tag '", pre, name, "' is not defined"]), false)
             };
             if let Some(err) = truthy(error.clone()).filter(|_| !is_printed) {
                 self.vprint(2, err);
@@ -1295,28 +1284,25 @@ impl ExifTool {
 }
 
 /// Names separated by spaces.
-fn names(list: &[PStr]) -> PStr {
+fn names(list: &[Str]) -> Str {
     list.join(&b' ').into()
 }
 
 /// Groups that can't be deleted if this one is kept.
-fn associated_groups(group: &PStr) -> Vec<PStr> {
+fn associated_groups(group: &Str) -> Vec<Str> {
     // remove associated groups in other family
-    let list = pdata!("Writer.pl/excludeGroups").lookup(group);
-    let mut groups: Vec<PStr> = list.into_iter().flat_map(Node::items).map(Node::to_pstr).collect();
+    let list = tables::writer::EXCLUDE_GROUPS.look_up(group).unwrap_or_default();
+    let mut groups: Vec<Str> = list.iter().map(|g| Str::from(*g)).collect();
     // remove upstream groups according to JPEG map
     let mut group = Some(group.clone());
     let mut more = std::collections::VecDeque::new();
     while let Some(name) = group {
-        let parent = pdata!("Writer.pl/jpegMap").lookup(&name);
-        let parent = match parent.map(|p| p.items().map(Node::to_pstr).collect::<Vec<PStr>>()) {
-            Some(parents) if !parents.is_empty() => {
-                more.extend(parents);
-                more.pop_back()
-            }
-            _ => parent.map(Node::to_pstr),
-        };
-        group = truthy(parent).or_else(|| more.pop_front());
+        let parents = tables::writer::JPEG_MAP.look_up(&name).unwrap_or_default();
+        let parent = parents.split_last().map(|(last, others)| {
+            more.extend(others.iter().map(|p| Str::from(*p)));
+            Str::from(*last)
+        });
+        group = parent.or_else(|| more.pop_front());
         groups.extend(group.clone()); // exclude this too
     }
     groups
@@ -1324,22 +1310,22 @@ fn associated_groups(group: &PStr) -> Vec<PStr> {
 
 /// Split the name of a tag with a language suffix of the form "-en_CA" or "-<rfc3066>", with the
 /// code in its normal case.
-fn split_language(tag: &PStr) -> Option<(PStr, PStr)> {
+fn split_language(tag: &Str) -> Option<(Str, Str)> {
     // (the first is for MIE, the other one for XMP, PNG and QuickTime)
     let m = rx!(r"^([?*\w]+)-([a-z]{2})(_[a-z]{2})$"; "i").captures(tag);
     let other = || rx!(r"^([?*\w]+)-([a-z]{2,3}|[xi])(-[a-z\d]{2,8}(-[a-z\d]{1,8})*)?$"; "i").captures(tag);
     let m = m.or_else(other)?;
     let country = if m[3].len() == 3 { m[3].to_ascii_uppercase() } else { m[3].to_ascii_lowercase() };
-    Some((m.pstr(1), pcat![m[2].to_ascii_lowercase(), country]))
+    Some((m.str(1), strcat![m[2].to_ascii_lowercase(), country]))
 }
 
 /// The amount by which a value is shifted, with its direction. The error is `None` if it isn't a
 /// number.
-fn shift_value(tag: &TagRef, mut val: Sv, shift: i64) -> Result<Sv, Option<PStr>> {
+fn shift_value(tag: &TagRef, mut val: Value, shift: i64) -> Result<Value, Option<Str>> {
     let kind = truthy(tag.str("Shift")).filter(|k| *k == "Time");
     if let Some(kind) = kind {
         // add '+' or '-' prefix to indicate shift direction
-        let val = pcat![if shift > 0 { "+" } else { "-" }, val.to_pstr()];
+        let val = strcat![if shift > 0 { "+" } else { "-" }, val.to_str()];
         // check the shift for validity
         check_shift(&kind.to_text(), &val).map_err(Some)?;
         return Ok(val.into());
@@ -1351,7 +1337,7 @@ fn shift_value(tag: &TagRef, mut val: Sv, shift: i64) -> Result<Sv, Option<PStr>
 }
 
 /// Set the value of a tag, or add it to the values of a list.
-fn add_items(nv: &NvRef, val: &Sv) {
+fn add_items(nv: &NvRef, val: &Value) {
     let mut values = nv.value.borrow_mut();
     let values = values.get_or_insert_default();
     if !nv.tag.is_list() {
@@ -1361,7 +1347,7 @@ fn add_items(nv: &NvRef, val: &Sv) {
         return;
     }
     let items = match val {
-        Sv::Array(items) => items.borrow().clone(),
+        Value::Array(items) => items.borrow().clone(),
         val => vec![val.clone()],
     };
     let at = match nv.add_before.get() {
@@ -1396,81 +1382,18 @@ fn condition(nv: &NvRef, choice: &Choice, create_only: bool) -> String {
 /// A tag that is written together with another one (`WriteAlso`).
 struct Related {
     /// The name as it is in the definition of the other tag.
-    key: PStr,
+    key: &'static str,
     /// The name with the group where it is written.
-    name: PStr,
-    /// Expression for the value.
-    expr: PStr,
+    name: Str,
+    /// Calculates its value.
+    formula: ConvFn,
 }
 
 /// The related tags of a tag, sorted by name.
 fn related_tags(choice: &Choice) -> Vec<Related> {
-    let also = choice.tag.get("WriteAlso");
-    let Some(also) = also.as_hash() else { return Vec::new() };
+    let Some(also) = choice.tag.write_also() else { return Vec::new() };
     let is_all = choice.tag.write_group().is_some_and(|g| g == "All");
-    let group = if is_all && choice.write_group.truthy() { pcat![choice.write_group, ":"] } else { PStr::EMPTY };
-    let related = |(key, expr): (&PStr, &Sv)| {
-        let name = pcat![group, key];
-        Related { key: key.clone(), name, expr: expr.to_pstr() }
-    };
-    let mut tags: Vec<Related> = also.iter().map(related).collect();
-    tags.sort_by(|a, b| a.key.cmp(&b.key));
-    tags
-}
-
-impl SetOpts {
-    /// Names of the options in Perl.
-    const NAMES: [&str; 13] = [
-        "Type", "AddValue", "DelValue", "Group", "Replace", "Protected", "EditOnly", "EditGroup", "Shift",
-        "NoFlat", "NoShortcut", "ProtectSaved", "IgnorePermanent",
-    ];
-
-    /// The options as they are in Perl, for expressions that change them.
-    fn to_hash(&self) -> Hv {
-        let ty = match self.ty {
-            None => Sv::Undef,
-            Some(ValueType::PrintConv) => "PrintConv".into(),
-            Some(ValueType::ValueConv) => "ValueConv".into(),
-            Some(_) => "Raw".into(),
-        };
-        let flag = |n: i64| if n == 0 { Sv::Undef } else { n.into() };
-        let opts = [
-            ("Type", ty),
-            ("Protected", self.protected.into()),
-            ("AddValue", flag(self.add_value)),
-            ("DelValue", flag(self.del_value)),
-            ("Shift", self.shift.into()),
-            ("Replace", self.replace.into()),
-        ];
-        opts.into_iter().map(|(k, v)| (k.into(), v)).collect()
-    }
-
-    /// The options in the arguments of a call in Perl code.
-    pub fn from_hash(opts: &Hv) -> SetOpts {
-        let get = |name: &str| opts.get(name.as_bytes()).cloned().and_then(Sv::defined);
-        let flag = |name: &str| get(name).is_some_and(|v| v.truthy());
-        let int = |name: &str| get(name).map(|v| v.to_int());
-        let is_unset = |name: &&str| opts.get(name.as_bytes()).is_some_and(|v| !v.truthy());
-        SetOpts {
-            ty: get("Type").filter(Sv::truthy).map(|ty| match &ty.to_pstr()[..] {
-                b"PrintConv" => ValueType::PrintConv,
-                b"ValueConv" => ValueType::ValueConv,
-                _ => ValueType::Raw,
-            }),
-            add_value: int("AddValue").unwrap_or(0),
-            del_value: int("DelValue").unwrap_or(0),
-            group: get("Group").map(|v| v.to_pstr()),
-            replace: int("Replace"),
-            protected: int("Protected").unwrap_or(0),
-            edit_only: flag("EditOnly"),
-            edit_group: flag("EditGroup"),
-            shift: int("Shift"),
-            no_flat: flag("NoFlat"),
-            no_shortcut: flag("NoShortcut"),
-            protect_saved: int("ProtectSaved"),
-            ignore_permanent: flag("IgnorePermanent"),
-            fixup: None,
-            unset: SetOpts::NAMES.iter().copied().filter(is_unset).collect(),
-        }
-    }
+    let group = if is_all && choice.write_group.truthy() { strcat![choice.write_group, ":"] } else { Str::EMPTY };
+    // (they are sorted already)
+    also.iter().map(|&(key, formula)| Related { key, name: strcat![group, key], formula }).collect()
 }
