@@ -2,21 +2,19 @@
 //! Port of `Kodak.pm`.
 
 use super::exif::ifd::process_exif;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{byte_order, get32u, read_value, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_named, numify_warn, warn_undef_var};
-use crate::perl::regex::{split_words, split_words_limit};
-use crate::perl::{die, not_a_reference, PStr, Sv};
-use crate::rx;
+use crate::regex::{split_words, split_words_limit};
+use crate::value::{fail, not_a_reference, Str, Value};
+use crate::value::num::{self, numify_named, numify_warn, warn_undef_var};
 use crate::write::exif::write_exif;
 
 /// Process Kodak accelerometer data.
-///
-/// @perl Image::ExifTool::Kodak::ProcessPose
-fn process_pose(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_pose(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let len = data.len() as i64;
     if len < 0x14 {
@@ -46,7 +44,7 @@ fn process_pose(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 
 /// Extract vectors of 3 rational numbers. Only the first one is extracted by default, the
 /// others are in embedded documents.
-fn pose_values(et: &mut ExifTool, tags: Table, id: &str, data: &PStr, start: i64, count: i64) {
+fn pose_values(et: &mut ExifTool, tags: Table, id: &str, data: &Str, start: i64, count: i64) {
     let all = et.options.extract_embedded.truthy();
     for i in 0..if all { count } else { count.min(1) } {
         et.doc_num = i.into();
@@ -58,12 +56,10 @@ fn pose_values(et: &mut ExifTool, tags: Table, id: &str, data: &PStr, start: i64
 /// Calculate RGB levels from associated tags: 0) KodakIFD:WhiteBalance, 1-4) WB_RGBMul0-3,
 /// 5-8) WB_RGBCoeffs0-3, 9) (optional) KodakIFD:ColorTemperature, 10) (optional)
 /// Kodak:WB_RGBLevels
-///
-/// @perl Image::ExifTool::Kodak::CalculateRGBLevels
-fn calculate_rgb_levels(a: &[Sv]) -> Sv {
-    let arg = |i: usize| a.get(i).unwrap_or(&Sv::Undef);
+pub fn calculate_rgb_levels(a: &[Value]) -> Value {
+    let arg = |i: usize| a.get(i).unwrap_or(&Value::Undef);
     if arg(10).truthy() {
-        return Sv::Undef; // use existing software levels if they exist
+        return Value::Undef; // use existing software levels if they exist
     }
     let balance = arg(0);
     numify_named(balance, "$wbi", "numeric lt (<)");
@@ -74,7 +70,7 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     }
     let balance = balance.to_num();
     if !(0.0..=3.0).contains(&balance) {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let balance = balance as usize;
     let mul = arg(balance + 1);
@@ -86,41 +82,41 @@ fn calculate_rgb_levels(a: &[Sv]) -> Sv {
     if is_undef {
         warn_undef_var("$wbi", "addition (+)");
     }
-    let mul = split_words_limit(&mul.to_pstr(), 13, false); // (only use the first 12 coeffs)
+    let mul = split_words_limit(&mul.to_str(), 13, false); // (only use the first 12 coeffs)
     let coefs = arg(balance + 5);
-    if !matches!(coefs, Sv::Ref(_)) {
-        return die(not_a_reference(coefs, "a SCALAR"));
+    if !matches!(coefs, Value::Ref(_)) {
+        return fail(not_a_reference(coefs, "a SCALAR"));
     }
     let coefs = split_words(&coefs.data()); // (binary data)
     let temp = Some(arg(9)).filter(|t| t.truthy()).cloned().unwrap_or(6500.into());
     let temp100 = num::div(&numify_warn(&temp, "division (/)"), &100.into()).unwrap_or_default();
     if mul.len() < 3 || coefs.len() < 12 {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let mut levels = Vec::new();
     for (coefs, mul) in coefs.as_chunks::<4>().0.iter().zip(&mul[..3]) {
-        let mut sum = Sv::Int(0);
+        let mut sum = Value::Int(0);
         for (c, i) in coefs.iter().zip(0..) {
-            let factor = num::pow(&temp100, &Sv::Int(i));
+            let factor = num::pow(&temp100, &Value::Int(i));
             sum = num::add(&sum, &num::mul(&numify_warn(&c.into(), "multiplication (*)"), &factor));
         }
         let mul = numify_warn(&mul.into(), "multiplication (*)");
         let Some(level) = num::div(&2048.into(), &num::mul(&sum, &mul)) else {
-            return die("Illegal division by zero".into());
+            return fail("Illegal division by zero");
         };
-        levels.push(level.to_pstr());
+        levels.push(level.to_str());
     }
     levels.join(&b' ').into()
 }
 
 /// Name of a tag for a key of the textual information.
-fn text_tag_name(key: &PStr) -> PStr {
+fn text_tag_name(key: &Str) -> Str {
     let mut name = key.clone();
     let joined = rx!(r"([A-Z])\s+([A-Za-z])")
-        .replace_all(&name, |m| [&m.pstr(1)[..], b"_", &m.pstr(2).to_ascii_uppercase()].concat().into());
+        .replace_all(&name, |m| [&m.str(1)[..], b"_", &m.str(2).to_ascii_uppercase()].concat().into());
     name = joined.unwrap_or(name);
     let joined = rx!(r"([a-z])\s+([A-Za-z0-9])")
-        .replace_all(&name, |m| [&m.pstr(1)[..], &m.pstr(2).to_ascii_uppercase()].concat().into());
+        .replace_all(&name, |m| [&m.str(1)[..], &m.str(2).to_ascii_uppercase()].concat().into());
     name = joined.unwrap_or(name);
     // delete remaining invalid characters
     let valid = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-';
@@ -129,9 +125,7 @@ fn text_tag_name(key: &PStr) -> PStr {
 }
 
 /// Process Kodak textual TextualInfo.
-///
-/// @perl Image::ExifTool::Kodak::ProcessKodakText
-fn process_kodak_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_kodak_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     let len = dir.dir_len.filter(|n| *n != 0).unwrap_or(data.len() as i64 - start);
@@ -145,11 +139,11 @@ fn process_kodak_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
         let Some(m) = rx!(r"(.*?):\s*(.*)").captures(line) else {
             // strip off leading/trailing white space and ignore blank lines
             if let Some(m) = rx!(r"^\s*(\S.*?)\s*$").captures(line) {
-                other.push(Sv::from(m.pstr(1)));
+                other.push(Value::from(m.str(1)));
             }
             continue;
         };
-        let (id, val) = (m.pstr(1), m.pstr(2));
+        let (id, val) = (m.str(1), m.str(2));
         let tag = if tags.contains(&id) {
             et.get_tag_info(tags, &id)
         } else {
@@ -162,7 +156,7 @@ fn process_kodak_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
         et.warn_minor("Can't parse Kodak TextualInfo data", 1);
     } else if !other.is_empty() {
         if let Some(tag) = et.get_tag_info(tags, "_other_info") {
-            et.found_tag(&tag, Sv::list(other));
+            et.found_tag(&tag, Value::list(other));
         }
     }
     success
@@ -186,9 +180,7 @@ fn is_missing(dir: &DirInfo) -> bool {
 }
 
 /// Process a Kodak IFD (with leading byte order mark).
-///
-/// @perl Image::ExifTool::Kodak::ProcessKodakIFD
-fn process_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     if is_missing(dir) {
         return 1;
     }
@@ -205,11 +197,9 @@ fn process_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 
 /// Write a Kodak IFD (with leading byte order mark). Returns the new data, which may be
 /// empty, or `None` if there is an error.
-///
-/// @perl Image::ExifTool::Kodak::WriteKodakIFD
-fn write_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     if is_missing(dir) || !skip_byte_order_mark(dir) {
-        return Some(PStr::EMPTY);
+        return Some(Str::EMPTY);
     }
     let data = write_exif(et, dir, tags)?;
     if data.is_empty() {
@@ -225,14 +215,6 @@ fn write_kodak_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<
     Some(data.into())
 }
 
-crate::subs! { "Image::ExifTool::Kodak" =>
-    Process ProcessPose = process_pose;
-    Val CalculateRGBLevels = |_, a| calculate_rgb_levels(a);
-    Process ProcessKodakText = process_kodak_text;
-    Process ProcessKodakIFD = process_kodak_ifd;
-    Write WriteKodakIFD = write_kodak_ifd;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,10 +222,10 @@ mod tests {
     #[test]
     fn rgb_levels() {
         let coefs = "1.2 0.0031 -0.0000041 0.0000000021 0.9 0.0021 0.0000042 0.0000000011 1.8 -0.0012 0.0000031 0.0000000031";
-        let mut args = vec![Sv::Undef; 11];
+        let mut args = vec![Value::Undef; 11];
         args[0] = 1.into();
         args[2] = "1.25 1 0.77 5".into();
-        args[6] = Sv::bin(coefs);
+        args[6] = Value::bin(coefs);
         assert_eq!(calculate_rgb_levels(&args).to_text(), "1183.17025881588 1942.06595824485 1532.15359939446");
         args[9] = 5123.into();
         assert_eq!(calculate_rgb_levels(&args).to_text(), "1215.12842295902 2010.29914464081 1522.39458773484");

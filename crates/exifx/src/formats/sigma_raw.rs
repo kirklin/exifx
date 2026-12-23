@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `SigmaRaw.pm`: Sigma and Foveon raw (X3F) files.
 
+use crate::{rx, strcat};
+use crate::engine::ExifTool;
 use crate::engine::binary::{le16, le32, set_byte_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, make_description, table, Table};
+use crate::engine::table::{add_tag_to_table, make_description, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::num::warn_undef_var;
-use crate::perl::{PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::num::warn_undef_var;
 use crate::write::writer::copy_block;
-use crate::{pcat, rx};
 
 /// Header of an image section with a JPEG preview (version 2.0, type 2, format 18)
 const JPEG_SECTION: &[u8] = b"SECi\0\0\x02\0\x02\0\0\0\x12\0\0\0";
@@ -21,18 +21,14 @@ const JPEG_SECTION: &[u8] = b"SECi\0\0\x02\0\x02\0\0\0\x12\0\0\0";
 const EXIF_JPEG: &[u8] = b"\xff\xd8\xff\xe1";
 
 /// Extract a null-terminated unicode string from a list of UTF-16 characters.
-///
-/// @perl Image::ExifTool::SigmaRaw::ExtractUnicodeString
-fn extract_unicode_string(et: &mut ExifTool, chars: &[u8], pos: i64) -> PStr {
+fn extract_unicode_string(et: &mut ExifTool, chars: &[u8], pos: i64) -> Str {
     let chars = chars.get(pos as usize * 2..).unwrap_or_default();
     let text: Vec<u8> = chars.as_chunks::<2>().0.iter().take_while(|c| **c != [0, 0]).flatten().copied().collect();
     et.decode_order(&text.into(), "UTF16", Order::Little)
 }
 
 /// Process an X3F header.
-///
-/// @perl Image::ExifTool::SigmaRaw::ProcessX3FHeader
-fn process_x3f_header(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_x3f_header(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let header_len = dir.len();
 
@@ -57,7 +53,7 @@ fn process_x3f_header(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
                 continue;
             }
             let p = Parms { index: Some(i), ..Parms::at(&data, header_len + 32 + i * 4, 4) };
-            et.handle_tag_with(tags, i64::from(id), Sv::Undef, p);
+            et.handle_tag_with(tags, i64::from(id), Value::Undef, p);
         }
         et.vprint(0, format!("{}({unused} entries unused)\n", et.indent));
     }
@@ -65,9 +61,7 @@ fn process_x3f_header(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
 }
 
 /// Process X3F properties: pairs of names and values.
-///
-/// @perl Image::ExifTool::SigmaRaw::ProcessX3FProperties
-fn process_x3f_properties(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_x3f_properties(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let size = data.len() as i64;
     if size < 24 || !data.starts_with(b"SECp") {
@@ -114,7 +108,7 @@ fn process_x3f_properties(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> 
 
 /// Read the subsections of an X3F file. An error message is stored as `Error` in the
 /// directory information.
-fn process_x3f_directory(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_x3f_directory(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     match read_subsections(et, dir, tags) {
         Ok(()) => 1,
         Err(e) => {
@@ -124,7 +118,6 @@ fn process_x3f_directory(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i
     }
 }
 
-/// @perl Image::ExifTool::SigmaRaw::ProcessX3FDirectory
 fn read_subsections(et: &mut ExifTool, dir: &DirInfo, tags: Table) -> Result<(), String> {
     let raf = dir.raf.clone().ok_or("Truncated X3F image")?;
     if !raf.seek(dir.start(), 0) {
@@ -142,10 +135,10 @@ fn read_subsections(et: &mut ExifTool, dir: &DirInfo, tags: Table) -> Result<(),
     }
     let entries = raf.read_exact(entries * 12).ok_or("Truncated X3F directory")?;
     for (index, entry) in entries.as_chunks::<12>().0.iter().enumerate() {
-        let (offset, len, id) = (le32(entry, 0), le32(entry, 4), PStr::from(&entry[8..]));
+        let (offset, len, id) = (le32(entry, 0), le32(entry, 4), Str::from(&entry[8..]));
         let tag = et.get_tag_info(tags, &id);
         if verbose > 0 {
-            et.vprint(0, pcat![et.indent, format!("{index}) "), id, format!(" Subsection ({len} bytes):\n")]);
+            et.vprint(0, strcat![et.indent, format!("{index}) "), id, format!(" Subsection ({len} bytes):\n")]);
             if verbose > 2 {
                 if !raf.seek(offset, 0) {
                     return Err("Error seeking".into());
@@ -161,7 +154,7 @@ fn read_subsections(et: &mut ExifTool, dir: &DirInfo, tags: Table) -> Result<(),
         }
         if name != "PreviewImage" {
             let data = raf.read_exact(len).ok_or_else(|| format!("Error reading {name} data"))?;
-            match tag.sub_dir().and_then(|s| get_tag_table(s.tag_table.as_ref()?)) {
+            match tag.sub_dir().and_then(|s| s.table()) {
                 Some(t) => {
                     et.process_directory(&mut DirInfo { data_pt: Some(data), ..DirInfo::default() }, t);
                 }
@@ -226,8 +219,6 @@ fn put(out: &OutFile, data: impl AsRef<[u8]>) -> Result<(), Failure> {
 
 /// Write an X3F file with a directory at `start`. The metadata is written to the embedded
 /// JpgFromRaw image.
-///
-/// @perl Image::ExifTool::SigmaRaw::WriteX3F
 fn write_x3f(et: &mut ExifTool, raf: &Raf, out: &OutFile, start: i64) -> Result<(), Failure> {
     if !raf.seek(start, 0) {
         return Err("Error seeking to directory start".into());
@@ -373,8 +364,6 @@ fn write_image_section(et: &mut ExifTool, raf: &Raf, out: &OutFile, len: i64) ->
 
 /// Read or write a Sigma raw (X3F) image. Returns 0 if this isn't a valid X3F image, or -1
 /// if there was a write error.
-///
-/// @perl Image::ExifTool::SigmaRaw::ProcessX3F
 pub fn process_x3f(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let out = dir.out_file.clone();
@@ -388,7 +377,7 @@ pub fn process_x3f(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
     // check version number
     let ver = format!("{}.{}", le16(&header, 6), le16(&header, 4));
-    let version = Sv::from(&ver[..]).to_num();
+    let version = Value::from(&ver[..]).to_num();
     if version > 5.0 {
         report(et, format!("Untested X3F version ({ver}). Please submit sample for testing"), true);
     }
@@ -441,11 +430,4 @@ pub fn process_x3f(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         report(et, e, false);
     }
     1
-}
-
-crate::subs! { "Image::ExifTool::SigmaRaw" =>
-    Process ProcessX3FHeader = process_x3f_header;
-    Process ProcessX3FProperties = process_x3f_properties;
-    Process ProcessX3FDirectory = process_x3f_directory;
-    Process ProcessX3F = |et, dir, _| process_x3f(et, dir);
 }
