@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Converting raw values: `GetValue` and the evaluation of conversions.
+//! Converting the values of tags.
 
+use super::{globals, Escape, ExifTool};
 use super::convert::{decode_bits, is_int};
 use super::info::split_group;
-use super::tag::{Conv, Expr, TagRef};
-use super::{globals, Escape, ExifTool};
-use crate::data::{Kind, Node};
-use crate::perl::eval::{self, Vars};
-use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{wide, CodeRef, HashRef, Hv, PStr, Sv};
+use super::tag::TagRef;
+use crate::tables::Cx;
+use crate::tables::def::Conv;
+use crate::unicode::wide;
+use crate::value::{take_failure, HashRef, Hv, LookUp, Str, Value, Values};
+use crate::value::num::{forget_empty_text, warn_undef, warn_undef_var, with_copies};
 
 /// Which form of a value [`ExifTool::get_value`] returns.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -41,69 +42,19 @@ impl Stage {
             Stage::PrintConv => "PrintConv",
         }
     }
-
-    /// Name of the attribute with the inverse conversion.
-    pub(crate) fn inverse_name(self) -> &'static str {
-        match self {
-            Stage::ValueConv => "ValueConvInv",
-            Stage::PrintConv => "PrintConvInv",
-        }
-    }
 }
 
-/// `OrderedKeys($hash)`: keys of a structure in their original order if it was saved (in
-/// the `_ordered_keys_` element), or sorted.
-///
-/// @perl Image::ExifTool::OrderedKeys
-pub fn ordered_keys(h: &Hv) -> Vec<PStr> {
-    if let Some(Sv::Array(keys)) = h.get(&b"_ordered_keys_"[..]) {
-        return keys.borrow().iter().map(Sv::to_pstr).collect();
+/// The keys of a structure in their original order if it was saved (in the element `_ordered_keys_`), or sorted.
+pub fn ordered_keys(h: &Hv) -> Vec<Str> {
+    if let Some(Value::Array(keys)) = h.get(&b"_ordered_keys_"[..]) {
+        return keys.borrow().iter().map(Value::to_str).collect();
     }
-    let mut keys: Vec<PStr> = h.keys().cloned().collect();
+    let mut keys: Vec<Str> = h.keys().cloned().collect();
     keys.sort();
     keys
 }
 
 impl ExifTool {
-    /// Evaluate an expression from a tag table. Warnings issued by the expression are
-    /// available from [`globals::get_warning`] afterwards; an error is returned.
-    pub fn eval_expr(&mut self, e: &Expr, vars: &mut Vars) -> Result<Sv, PStr> {
-        globals::set_warning(None);
-        let prog = e.program()?;
-        crate::perl::catch_warnings(|| eval::run(self, &prog, vars))
-    }
-
-    /// Same as [`ExifTool::eval_expr`] for an expression that isn't a tag attribute.
-    pub fn eval_src(&mut self, src: &PStr, vars: &mut Vars) -> Result<Sv, PStr> {
-        globals::set_warning(None);
-        let prog = eval::compile_scalar(src)?;
-        crate::perl::catch_warnings(|| eval::run(self, &prog, vars))
-    }
-
-    /// Evaluate an expression that says where data is, or how to read it. ExifTool doesn't catch the
-    /// warnings of these expressions, so they are printed (unless something else catches them).
-    pub fn run_expr(&mut self, e: &Expr, vars: &mut Vars) -> Result<Sv, PStr> {
-        let prog = e.program()?;
-        eval::run(self, &prog, vars)
-    }
-
-    /// Same as [`ExifTool::run_expr`] for an expression that isn't a tag attribute.
-    pub fn run_src(&mut self, src: &PStr, vars: &mut Vars) -> Result<Sv, PStr> {
-        let prog = eval::compile_scalar(src)?;
-        eval::run(self, &prog, vars)
-    }
-
-    /// [`ExifTool::run_expr`] for an offset (0 if there is an error).
-    pub fn run_int(&mut self, e: &Expr, vars: &mut Vars) -> i64 {
-        self.run_expr(e, vars).map_or(0, |v| v.to_int())
-    }
-
-    /// `&$conv($val, $self)`: call a conversion function.
-    pub fn call_conv(&mut self, c: &CodeRef, val: Sv) -> Result<Sv, PStr> {
-        globals::set_warning(None);
-        crate::perl::catch_warnings(|| self.call_uncaught(c, &mut [val, Sv::Et]))
-    }
-
     /// Value of a tag. The tag is given by its key (as in the result of
     /// [`ExifTool::get_info`]) or by its name, with optional groups ("EXIF:Make"). The
     /// default type is `PrintConv`, or `ValueConv` if the `PrintConv` option is off. The
@@ -112,7 +63,7 @@ impl ExifTool {
     /// The items of a list are joined with the separator of the `ListJoin` option
     /// (`", "` by default) unless this is undefined. Use [`ExifTool::get_values`] to get
     /// them separately. Binary data is returned as a scalar reference: use
-    /// [`Sv::data`] to get at the bytes.
+    /// [`Value::data`] to get at the bytes.
     ///
     /// ```no_run
     /// use exifx::engine::value::ValueType;
@@ -121,28 +72,26 @@ impl ExifTool {
     /// println!("Exposure time: {} seconds", et.get_value("ExposureTime", None).to_text());
     /// let seconds = et.get_value("ExposureTime", Some(ValueType::ValueConv)).to_num();
     /// ```
-    ///
-    /// @perl Image::ExifTool::GetValue
-    pub fn get_value(&mut self, tag: impl Into<PStr>, ty: Option<ValueType>) -> Sv {
+    pub fn get_value(&mut self, tag: impl Into<Str>, ty: Option<ValueType>) -> Value {
         let ty = self.value_type(ty);
         let tag = self.find_key(tag.into());
         if ty == ValueType::Both {
-            return self.both_values(&tag).map_or(Sv::Undef, |(v, p)| Sv::list(vec![v, p]));
+            return self.both_values(&tag).map_or(Value::Undef, |(v, p)| Value::list(vec![v, p]));
         }
         let v = self.value_as(&tag, ty);
         self.join_list(v, ty)
     }
 
     /// Same as [`ExifTool::get_value`], but returns the items of a list separately.
-    pub fn get_values(&mut self, tag: impl Into<PStr>, ty: Option<ValueType>) -> Vec<Sv> {
+    pub fn get_values(&mut self, tag: impl Into<Str>, ty: Option<ValueType>) -> Vec<Value> {
         let ty = self.value_type(ty);
         let tag = self.find_key(tag.into());
         if ty == ValueType::Both {
             return self.both_values(&tag).map_or_else(Vec::new, |(v, p)| vec![v, p]);
         }
         match self.value_as(&tag, ty) {
-            Sv::Undef => Vec::new(),
-            Sv::Array(a) => match self.list_item(&a.borrow()) {
+            Value::Undef => Vec::new(),
+            Value::Array(a) => match self.list_item(&a.borrow()) {
                 Some(v) => vec![v],
                 None => a.borrow().clone(),
             },
@@ -152,17 +101,17 @@ impl ExifTool {
 
     /// The value for calculations and the one that is easy to read, or `None` if the tag doesn't
     /// exist. The tag is given in the same way as for [`ExifTool::get_value`].
-    pub fn get_both(&mut self, tag: impl Into<PStr>) -> Option<(Sv, Sv)> {
+    pub fn get_both(&mut self, tag: impl Into<Str>) -> Option<(Value, Value)> {
         let key = self.find_key(tag.into());
         self.both_values(&key)
     }
 
-    /// `$self->GetValue($key, 'Both')`: the ValueConv and PrintConv values of a tag. These are
-    /// saved, because they are often needed again for various Composite tags.
-    pub(crate) fn both_values(&mut self, key: &PStr) -> Option<(Sv, Sv)> {
+    /// The value for calculations and the one that is easy to read, by the key of the tag. These are saved, because they
+    /// are often needed again for various Composite tags.
+    pub(crate) fn both_values(&mut self, key: &Str) -> Option<(Value, Value)> {
         let raw = self.value.get(key).filter(|v| v.is_defined()).cloned()?;
         let Some(info) = self.tag_info.get(key).cloned() else { return Some((raw.clone(), raw)) };
-        if is_struct(&info) && raw.is_ref() {
+        if info.is_struct() && raw.is_ref() {
             use crate::formats::xmp_struct::convert_struct;
             // (these values must not be saved because they may have been escaped)
             let v = convert_struct(self, &info, &raw, ValueType::ValueConv);
@@ -192,15 +141,14 @@ impl ExifTool {
         Some((value_conv, print_conv))
     }
 
-    /// Convert a value given a definition, for the fields of structures
-    /// (`$self->GetValue($tagInfo, $type, $rawValue)`). The type can't be `Both`.
-    pub fn convert_value(&mut self, tag: &TagRef, ty: ValueType, raw: Sv) -> Sv {
+    /// Convert a value given a definition, for the fields of structures. The type can't be `Both`.
+    pub fn convert_value(&mut self, tag: &TagRef, ty: ValueType, raw: Value) -> Value {
         let stages: &[Stage] = match ty {
             ValueType::Raw => &[],
             ValueType::ValueConv => &[Stage::ValueConv],
             _ => &[Stage::ValueConv, Stage::PrintConv],
         };
-        let Some((_, v)) = self.convert(&tag.name(), tag, raw, stages) else { return Sv::Undef };
+        let Some((_, v)) = self.convert(&tag.name(), tag, raw, stages) else { return Value::Undef };
         let v = self.escape_and_filter(v, ty);
         self.join_list(v, ty)
     }
@@ -210,12 +158,12 @@ impl ExifTool {
     }
 
     /// Find the key of a tag given by name, with optional groups.
-    fn find_key(&self, tag: PStr) -> PStr {
-        let exists = |k: &PStr| self.value.get(k).is_some_and(Sv::is_defined);
+    fn find_key(&self, tag: Str) -> Str {
+        let exists = |k: &Str| self.value.get(k).is_some_and(Value::is_defined);
         let same_name = |name: &[u8]| self.first_key(|k| k.eq_ignore_ascii_case(name));
         // get specific tag key if tag has a group name
         if let Some((group, name)) = split_group(&tag) {
-            let mut name = PStr::from(name);
+            let mut name = Str::from(name);
             if !exists(&name) {
                 if let Some(k) = same_name(&name) {
                     name = k;
@@ -232,12 +180,12 @@ impl ExifTool {
 
     /// Keys of all tags with this name, in the order of priority (no index is top
     /// priority, otherwise higher index is higher priority).
-    pub(crate) fn keys_by_priority(&self, name: &PStr) -> Vec<PStr> {
+    pub(crate) fn keys_by_priority(&self, name: &Str) -> Vec<Str> {
         let mut keys = Vec::new();
         let mut key = name.clone();
         let mut i = self.dupl_tag.get(name).copied().unwrap_or(0);
         loop {
-            if self.value.get(&key).is_some_and(Sv::is_defined) {
+            if self.value.get(&key).is_some_and(Value::is_defined) {
                 keys.push(key);
             }
             if i <= 0 {
@@ -249,15 +197,15 @@ impl ExifTool {
     }
 
     /// Value of a tag by its key, before the items of a list are joined.
-    fn value_as(&mut self, key: &PStr, ty: ValueType) -> Sv {
+    fn value_as(&mut self, key: &Str, ty: ValueType) -> Value {
         match ty {
             ValueType::Rational => return self.tag_extra.get(key).and_then(|x| x.rational.clone()).into(),
             ValueType::Bin => return self.tag_extra.get(key).and_then(|x| x.bin_val.clone()).into(),
             _ => {}
         }
-        let Some(raw) = self.value.get(key).filter(|v| v.is_defined()).cloned() else { return Sv::Undef };
+        let Some(raw) = self.value.get(key).filter(|v| v.is_defined()).cloned() else { return Value::Undef };
         let Some(info) = self.tag_info.get(key).cloned() else { return raw };
-        if is_struct(&info) && raw.is_ref() {
+        if info.is_struct() && raw.is_ref() {
             // convert structure field values
             // (note: convert_struct handles the filtering and escaping too if necessary)
             return crate::formats::xmp_struct::convert_struct(self, &info, &raw, ty);
@@ -270,10 +218,10 @@ impl ExifTool {
             (ValueType::ValueConv, None) => self.convert(key, &info, raw, &[Stage::ValueConv]).map(|b| b.1),
             (_, None) => self.convert(key, &info, raw, &[Stage::ValueConv, Stage::PrintConv]).map(|b| b.1),
         };
-        v.map_or(Sv::Undef, |v| self.escape_and_filter(v, ty))
+        v.map_or(Value::Undef, |v| self.escape_and_filter(v, ty))
     }
 
-    fn escape_and_filter(&mut self, mut v: Sv, ty: ValueType) -> Sv {
+    fn escape_and_filter(&mut self, mut v: Value, ty: ValueType) -> Value {
         // escape value if necessary
         if let Some(e) = self.escape_proc {
             do_escape(&mut v, e);
@@ -287,67 +235,69 @@ impl ExifTool {
     }
 
     /// The item of a list selected by the `ListItem` option, if this is set.
-    fn list_item(&self, list: &[Sv]) -> Option<Sv> {
+    fn list_item(&self, list: &[Value]) -> Option<Value> {
         let i = self.options.list_item.clone().defined()?.to_int();
         let i = if i < 0 { i + list.len() as i64 } else { i };
         Some(usize::try_from(i).ok().and_then(|i| list.get(i)).cloned().unwrap_or_default())
     }
 
     /// Join the items of a list into a string if the options say so.
-    fn join_list(&self, v: Sv, ty: ValueType) -> Sv {
-        let Sv::Array(list) = &v else { return v };
+    fn join_list(&self, v: Value, ty: ValueType) -> Value {
+        let Value::Array(list) = &v else { return v };
         let items = list.borrow();
         if let Some(item) = self.list_item(&items) {
             return item;
         }
         // join PrintConv values in delimited string if List option not used
         // and list contains simple scalars (otherwise return the list)
-        if ty != ValueType::PrintConv || self.options.list == Some(true) || items.iter().any(Sv::is_ref) {
+        if ty != ValueType::PrintConv || self.options.list == Some(true) || items.iter().any(Value::is_ref) {
             drop(items);
             return v;
         }
         items.iter().filter(|i| i.is_undef()).for_each(|_| warn_undef("join or string"));
-        let items: Vec<PStr> = items.iter().map(Sv::to_pstr).collect();
+        let items: Vec<Str> = items.iter().map(Value::to_str).collect();
         items.join(&self.options.list_sep[..]).into()
     }
 
     // ---- conversions --------------------------------------------------------------------------
 
-    /// Apply conversions to a raw value. Returns the value before the PrintConv (undef if
-    /// there was none) and the final value, or `None` if this is undefined.
-    fn convert(&mut self, tag: &PStr, info: &TagRef, raw: Sv, stages: &[Stage]) -> Option<(Sv, Sv)> {
+    /// Apply conversions to a raw value. Returns the value before the print conversion (undefined if there was none) and
+    /// the final value, or `None` if this is undefined.
+    fn convert(&mut self, tag: &Str, info: &TagRef, raw: Value, stages: &[Stage]) -> Option<(Value, Value)> {
+        with_copies(|| self.convert_stages(tag, info, raw, stages))
+    }
+
+    fn convert_stages(&mut self, tag: &Str, info: &TagRef, raw: Value, stages: &[Stage]) -> Option<(Value, Value)> {
         let mut value = raw;
-        let mut value_conv = Sv::Undef;
-        // (variables are shared by both conversions)
-        let mut vars = ConvVars::default();
+        let mut value_conv = Value::Undef;
+        if info.raw_conv().is_none() {
+            forget_empty_text();
+        }
+        // (these are shared by both conversions)
+        let mut sources = Sources::default();
         for &stage in stages {
-            // don't convert a scalar reference or structure
+            // don't convert binary data or a structure
             if value.is_scalar_ref() && !info.flag("ConvertBinary") {
                 break;
             }
             let conv = match stage {
                 Stage::ValueConv => info.value_conv(),
-                // use PRINT_CONV from tag table if PrintConv doesn't exist
-                Stage::PrintConv if info.exists("PrintConv") => info.print_conv(),
-                Stage::PrintConv => info.table().and_then(|t| t.print_conv()),
+                // use the conversion of the table if the tag has none
+                Stage::PrintConv if info.has_print_conv() => info.print_conv(),
+                Stage::PrintConv => info.table().and_then(|t| t.print_conv()).map(Conv::Func),
             };
-            let (conv, binary) = match conv {
-                Some(c) => (Some(c), false),
-                // return scalar reference for binary values
-                None if stage == Stage::ValueConv && info.binary() => (None, true),
-                None => continue,
-            };
-            // save old ValueConv value if we want Both
-            if stage == Stage::PrintConv {
+            // save the old value if we want both
+            if stage == Stage::PrintConv && conv.is_some() {
                 value_conv = value.clone();
             }
-            value = if binary {
-                match &value {
-                    Sv::Array(a) => Sv::list(a.borrow().iter().cloned().map(Sv::new_ref).collect()),
-                    v => Sv::new_ref(v.clone()),
-                }
-            } else {
-                self.convert_stage(tag, info, stage, conv?, value, &mut vars)?
+            value = match conv {
+                Some(conv) => self.convert_stage(tag, info, stage, conv, value, &mut sources)?,
+                // return a reference for binary values
+                None if stage == Stage::ValueConv && info.binary() => match &value {
+                    Value::Array(a) => Value::list(a.borrow().iter().cloned().map(Value::new_ref).collect()),
+                    v => Value::new_ref(v.clone()),
+                },
+                None => continue,
             };
             // return undefined now if no value
             if value.is_undef() {
@@ -360,56 +310,57 @@ impl ExifTool {
     /// Apply one conversion to a value, or to each item of a list.
     fn convert_stage(
         &mut self,
-        tag: &PStr,
+        tag: &Str,
         info: &TagRef,
         stage: Stage,
         conv: Conv,
-        value: Sv,
-        vars: &mut ConvVars,
-    ) -> Option<Sv> {
-        // split into list if conversion is an array
-        let mut list = match &conv {
-            Conv::List(l) => Some(l.clone()),
+        value: Value,
+        sources: &mut Sources,
+    ) -> Option<Value> {
+        // split into a list if there are several conversions
+        let mut list = match conv {
+            Conv::List(l) => Some(l),
             _ => None,
         };
-        let mut conv = Some(conv);
+        let mut conv = conv;
         let mut value = value;
-        if let Some(l) = &list {
-            conv = l.first().cloned().flatten();
+        if let Some(l) = list {
+            conv = l.first().copied().unwrap_or(Conv::None);
             let items = split_for_list(info, &value);
             if items.is_empty() {
                 return None;
             }
-            value = Sv::list(items);
+            value = Value::list(items);
         }
         // iterate over values in list
         let items = match &value {
-            Sv::Array(a) if info.has("RawJoin") => {
-                let items: Vec<PStr> = a.borrow().iter().map(Sv::to_pstr).collect();
+            Value::Array(a) if info.has("RawJoin") => {
+                let items: Vec<Str> = a.borrow().iter().map(Value::to_str).collect();
                 value = items.join(&b' ').into();
                 None
             }
-            Sv::Array(a) => Some(a.borrow().clone()),
+            Value::Array(a) => Some(a.borrow().clone()),
             _ => None,
         };
         let Some(items) = items else {
-            return self.convert_item(tag, info, stage, conv.as_ref(), value, vars);
+            return self.convert_item(tag, info, stage, conv, value, sources);
         };
         let mut out = Vec::with_capacity(items.len());
         // (Perl also converts the undefined first item of an empty list)
+        // (ExifTool also converts the undefined first item of an empty list)
         let n = items.len().max(1);
         for i in 0..n {
             let item = items.get(i).cloned().unwrap_or_default();
-            match self.convert_item(tag, info, stage, conv.as_ref(), item, vars)? {
-                Sv::Undef => {}
+            match self.convert_item(tag, info, stage, conv, item, sources)? {
+                Value::Undef => {}
                 // must store a separate copy of each binary data value in the list
-                Sv::Ref(r) => out.push(Sv::new_ref(r.borrow().clone())),
+                Value::Ref(r) => out.push(Value::new_ref(r.borrow().clone())),
                 v => out.push(v),
             }
             // (the original leaves the loop before this after the last value)
-            if let Some(l) = list.as_ref().filter(|_| i + 1 < n) {
-                match l.get(i + 1).cloned().flatten() {
-                    Some(c) if c.src().is_some_and(|s| *s == "REPEAT") => list = None,
+            if let Some(l) = list.filter(|_| i + 1 < n) {
+                match l.get(i + 1).copied().unwrap_or(Conv::None) {
+                    Conv::Repeat => list = None,
                     next => conv = next,
                 }
             }
@@ -418,267 +369,209 @@ impl ExifTool {
             return None;
         }
         if list.is_none() {
-            return Some(Sv::list(out));
+            return Some(Value::list(out));
         }
         // join back into single value if split for conversion list
         let sep: &[u8] = if stage == Stage::PrintConv { b"; " } else { b" " };
-        Some(out.iter().map(Sv::to_pstr).collect::<Vec<_>>().join(sep).into())
+        Some(out.iter().map(Value::to_str).collect::<Vec<_>>().join(sep).into())
     }
 
-    /// Apply a conversion to a single value. `None` means that the tag has no value because
-    /// one of those it requires is missing.
+    /// Apply a conversion to a single value. `None` means that the tag has no value because one of those it requires is
+    /// missing.
     fn convert_item(
         &mut self,
-        tag: &PStr,
+        tag: &Str,
         info: &TagRef,
         stage: Stage,
-        conv: Option<&Conv>,
-        val: Sv,
-        vars: &mut ConvVars,
-    ) -> Option<Sv> {
-        let Some(conv) = conv else { return Some(val) };
+        conv: Conv,
+        val: Value,
+        sources: &mut Sources,
+    ) -> Option<Value> {
         let mut val = val;
         // get values of required tags if this is a Composite tag
-        if let (Sv::Hash(keys), true, true) = (&val, vars.val.is_empty(), info.is_composite()) {
-            let keys = keys.clone();
-            self.source_values(info, &keys, vars)?;
-            // set $val to $val[0], or \@val for a CODE ref conversion
-            val = match conv {
-                Conv::Code(_) => Sv::list(vars.val.clone()),
-                _ => vars.val.first().cloned().unwrap_or_default(),
-            };
+        if let (Value::Hash(keys), true, true) = (&val, sources.val.is_empty(), info.is_composite()) {
+            *sources = self.source_values(info, &keys.clone())?;
+            val = sources.val.item(0).clone();
         }
-        let result = match conv {
-            Conv::Hash(h) => return Some(self.look_up(tag, info, stage, h, &val)),
-            // call subroutine or do eval to convert value
-            Conv::Code(c) => self.call_conv(c, val),
-            Conv::Expr(e) => {
-                let mut v = Vars::new();
-                v.set("val", val);
-                v.set("tag", tag);
-                v.set("tagInfo", info);
-                if info.is_composite() {
-                    v.set_list("val", std::mem::take(&mut vars.val));
-                    v.set_list("prt", std::mem::take(&mut vars.prt));
-                    v.set_list("raw", std::mem::take(&mut vars.raw));
-                }
-                let r = self.eval_expr(e, &mut v);
-                if info.is_composite() {
-                    // (the PrintConv sees changes made by the ValueConv)
-                    vars.val = v.list("val").to_vec();
-                    vars.prt = v.list("prt").to_vec();
-                    vars.raw = v.list("raw").to_vec();
-                }
-                r
-            }
-            Conv::List(_) => Ok(val),
+        let f = match conv {
+            Conv::None => return Some(val),
+            Conv::Func(f) => f,
+            _ => return Some(self.look_up(tag, info, stage, conv, &val)),
         };
-        let result = result.unwrap_or_else(|e| {
+        let mut cx = Cx { tag: tag.clone(), ..Cx::of(self, info) };
+        (cx.val, cx.prt, cx.raw) = (sources.val.clone(), sources.prt.clone(), sources.raw.clone());
+        let result = cx.convert(f, val.or_missing("$val"));
+        // (the print conversion sees changes made by the value conversion)
+        *sources = Sources { val: cx.val, prt: cx.prt, raw: cx.raw };
+        Some(self.conv_result(result, tag, stage))
+    }
+
+    /// The result of a conversion. If there was an error, this is undefined. Reports the warning of the conversion.
+    fn conv_result(&mut self, result: Result<Value, Str>, tag: &Str, stage: Stage) -> Value {
+        let value = result.unwrap_or_else(|e| {
             globals::set_warning(Some(e));
-            Sv::Undef
+            Value::Undef
         });
-        self.conv_warning(tag, stage);
-        Some(result)
-    }
-
-    /// Report a warning issued by a conversion.
-    fn conv_warning(&mut self, tag: &PStr, stage: Stage) {
         if let Some(w) = globals::clean_warning(None) {
-            self.warn(wide::concat(&[crate::pcat![stage.name(), " ", tag, ": "], w]));
+            self.warn(wide::concat(&[crate::strcat![stage.name(), " ", tag, ": "], w]));
         }
+        value
     }
 
-    /// Get the values of the tags from which a Composite tag is calculated. `None` if a
-    /// required tag has no value.
-    fn source_values(&mut self, info: &TagRef, keys: &HashRef, vars: &mut ConvVars) -> Option<()> {
+    /// Get the values of the tags from which a Composite tag is calculated. `None` if a required tag has no value.
+    fn source_values(&mut self, info: &TagRef, keys: &HashRef) -> Option<Sources> {
         // disable escape of source values so we don't double escape them,
         // and temporarily delete filter so it isn't applied to the Require'd values
+        // and temporarily delete filter so it isn't applied to the values
         let escape = self.escape_proc.take();
         let filter = std::mem::take(&mut self.options.filter);
-        let require = info.require();
-        let mut ok = Some(());
-        let keys: Vec<(usize, PStr)> = keys
+        let require = info.require().unwrap_or_default();
+        let keys: Vec<(usize, Str)> = keys
             .borrow()
             .iter()
             .filter(|(_, v)| v.is_defined() && !v.is_ref())
-            .map(|(k, v)| (Sv::Str(k.clone()).to_int() as usize, v.to_pstr()))
+            .map(|(k, v)| (Value::Str(k.clone()).to_int() as usize, v.to_str()))
             .collect();
-        let put = |list: &mut Vec<Sv>, i: usize, v: Sv| {
-            if list.len() <= i {
-                list.resize(i + 1, Sv::Undef);
-            }
-            list[i] = v;
-        };
+        let count = keys.iter().map(|(i, _)| i + 1).max().unwrap_or(0);
+        let [mut val, mut prt, mut raw] = [(); 3].map(|()| vec![Value::Undef; count]);
+        let mut is_missing = false;
         for (i, key) in keys {
-            put(&mut vars.raw, i, self.value.get(&key).cloned().unwrap_or_default());
+            raw[i] = self.value.get(&key).cloned().unwrap_or_default();
             // (a tag that wasn't found may still exist with a name in other case)
             let key = self.find_key(key);
-            let (v, p) = self.both_values(&key).unwrap_or_default();
-            let missing = v.is_undef();
-            put(&mut vars.val, i, v);
-            put(&mut vars.prt, i, p);
-            if missing && require.as_ref().is_some_and(|r| r.iter().any(|(n, name)| *n == i && !name.is_empty())) {
-                ok = None;
+            (val[i], prt[i]) = self.both_values(&key).unwrap_or_default();
+            if val[i].is_undef() && require.iter().any(|(n, _)| *n == i) {
+                is_missing = true;
                 break;
             }
         }
         self.options.filter = filter;
         self.escape_proc = escape;
-        ok
+        let list = |items: Vec<Value>, name| Values::from(items).named(name);
+        (!is_missing).then(|| Sources { val: list(val, "val"), prt: list(prt, "prt"), raw: list(raw, "raw") })
     }
 
-    /// Look up converted value in hash.
-    fn look_up(&mut self, tag: &PStr, info: &TagRef, stage: Stage, conv: &HashRef, val: &Sv) -> Sv {
-        let get = |k: &[u8]| conv.borrow().get(k).filter(|v| v.is_defined()).cloned();
-        let mask = || get(b"BITMASK").filter(Sv::truthy);
-        let found = get(&val.to_pstr());
-        let is_mask = found.is_none() && mask().is_some();
+    /// Find the name of a value.
+    fn look_up(&mut self, tag: &Str, info: &TagRef, stage: Stage, conv: Conv, val: &Value) -> Value {
+        let found = conv.look_up(val);
+        let bits = conv.bits().filter(|_| found.is_none());
         if val.is_undef() {
             // (an item of a list which was too short for its format)
             warn_undef_var("$val", "hash element");
-            if is_mask {
+            if bits.is_some() {
                 warn_undef_var("$vals", "split");
             }
         }
-        let mut value = match found {
-            Some(v) => v,
-            None => match (mask(), get(b"OTHER")) {
-                (Some(Sv::Hash(m)), _) => decode_bits(val, Some(&m), info.int("BitsPerWord")).into(),
-                (Some(_), _) => decode_bits(val, None, info.int("BitsPerWord")).into(),
-                (None, other) => {
-                    // use alternate conversion routine if available
-                    let mut v = match other {
-                        Some(Sv::Code(c)) => {
-                            globals::set_warning(None);
-                            let args = &mut [val.clone(), Sv::Undef, Sv::Hash(conv.clone())];
-                            let v = crate::perl::catch_warnings(|| self.call_uncaught(&c, args));
-                            let v = v.unwrap_or_else(|e| {
-                                globals::set_warning(Some(e));
-                                Sv::Undef
-                            });
-                            self.conv_warning(tag, stage);
-                            v
-                        }
-                        _ => Sv::Undef,
-                    };
-                    if v.is_undef() {
-                        v = unknown_value(info, stage, val);
-                    }
-                    v
-                }
-            },
-        };
-        // override with our localized language PrintConv if available
-        // (no need to check for lang-alt tag names -- they won't have a PrintConv)
-        if stage == Stage::PrintConv {
-            if let Some(tr) = self.cur_lang.and_then(|l| translations(l, info)) {
-                value = self.translate(tr, value, is_mask);
+        let value = match (found, bits) {
+            (Some(v), _) => v,
+            (None, Some(names)) => decode_bits(val, Some(names), info.int("BitsPerWord")).into(),
+            (None, None) => {
+                // use alternate conversion routine if available
+                let v = conv.other().map_or(Value::Undef, |(other, lookup)| {
+                    globals::set_warning(None);
+                    let result = crate::warnings::catch_warnings(|| other(val, false, lookup));
+                    self.conv_result(take_failure().map_or(Ok(result), Err), tag, stage)
+                });
+                if v.is_undef() { unknown_value(info, stage, val) } else { v }
             }
+        };
+        if stage == Stage::PrintConv { self.localized(info, value, bits.is_some()) } else { value }
+    }
+
+    /// The name of a value in the current language, if there is a translation. For a bit mask these are several names.
+    pub fn localized(&mut self, info: &TagRef, name: Value, is_mask: bool) -> Value {
+        // (no need to check for tag names with a language -- they don't have a list of names)
+        match self.cur_lang.and_then(|l| l.look_up(info.name())) {
+            Some(t) => self.translate(t.values, name, is_mask),
+            None => name,
         }
-        value
     }
 
     /// Translate the result of a lookup, or each of the bits that are set.
-    fn translate(&mut self, tr: Node, value: Sv, is_mask: bool) -> Sv {
-        let text = value.to_pstr();
+    fn translate(&mut self, translations: &[(&str, &'static str)], value: Value, is_mask: bool) -> Value {
+        let text = value.to_str();
         if is_mask {
-            let mut out: Vec<PStr> = Vec::new();
-            for part in split_str(&text, b", ") {
-                out.push(tr.lookup(&part).filter(|n| n.kind() != Kind::Undef).map_or(part, Node::to_pstr));
-            }
-            return out.join(&b", "[..]).into();
+            let parts = split_str(&text, b", ").into_iter();
+            let parts: Vec<Str> = parts.map(|part| translations.look_up(&part).map_or(part, Str::from)).collect();
+            return parts.join(&b", "[..]).into();
         }
-        match tr.lookup(&text).filter(|n| n.kind() != Kind::Undef) {
-            Some(n) => self.decode(&n.to_pstr(), "UTF8").into(),
+        match translations.look_up(&text) {
+            Some(t) => self.decode(&t.into(), "UTF8").into(),
             None => value,
         }
     }
 
     // ---- filter -----------------------------------------------------------------------------------
 
-    /// Apply the `Filter` option to a value: an expression that changes `$_`. False if the
-    /// filter made it undefined, in which case the value is unchanged.
-    ///
-    /// @perl Image::ExifTool::Filter
-    pub fn filter(&mut self, filter: &Sv, val: &mut Sv) -> bool {
+    /// Apply the `Filter` option to a value: this is a list of changes, such as "s/a/b/". False if the filter made the
+    /// value undefined. Then it is unchanged.
+    pub fn filter(&mut self, filter: &Value, val: &mut Value) -> bool {
         if filter.is_undef() || val.is_undef() {
             return true;
         }
         // (lists etc. are copied to avoid filtering twice)
         let is_binary = val.is_scalar_ref();
         match val {
-            Sv::Ref(r) if is_binary => {
+            Value::Ref(r) if is_binary => {
                 let mut v = r.borrow().clone();
                 let ok = self.filter(filter, &mut v);
-                *val = Sv::new_ref(v);
+                *val = Value::new_ref(v);
                 ok
             }
-            Sv::Array(a) => {
+            Value::Array(a) => {
                 let mut items = a.borrow().clone();
                 let mut ok = false;
                 for v in &mut items {
                     ok |= self.filter(filter, v);
                 }
-                *val = Sv::list(items);
+                *val = Value::list(items);
                 ok
             }
-            Sv::Hash(h) => {
+            Value::Hash(h) => {
                 let mut items = h.borrow().clone();
                 let mut ok = false;
                 for v in items.values_mut() {
                     ok |= self.filter(filter, v);
                 }
-                *val = Sv::hash(items);
+                *val = Value::hash(items);
                 ok
             }
             v if v.is_ref() => true,
-            _ => {
-                let mut vars = Vars::new();
-                vars.set("_", val.clone());
-                if let Ok(prog) = eval::compile_cached(&filter.to_pstr()) {
-                    let _ = eval::run(self, &prog, &mut vars);
+            // (errors are ignored)
+            v => match self.edit_value(&filter.to_str(), v.clone(), None).0 {
+                Value::Undef => false,
+                new => {
+                    *v = new;
+                    true
                 }
-                match vars.get("_") {
-                    Sv::Undef => false,
-                    v => {
-                        *val = v;
-                        true
-                    }
-                }
-            }
+            },
         }
     }
 }
 
-/// Is this the definition of a structure? (`if ($$tagInfo{Struct})`)
-fn is_struct(info: &TagRef) -> bool {
-    info.struct_table().is_some() || info.flag("Struct")
-}
-
-/// Values of the tags from which a Composite tag is calculated (`@val`, `@prt`, `@raw`).
+/// Values of the tags from which a Composite tag is calculated: for calculations, easy to read, and as in the file.
 #[derive(Default)]
-struct ConvVars {
-    val: Vec<Sv>,
-    prt: Vec<Sv>,
-    raw: Vec<Sv>,
+struct Sources {
+    val: Values,
+    prt: Values,
+    raw: Values,
 }
 
-/// Split a value for a list of conversions, and reorganize the list if specified by
-/// `Relist`. (Note: The writer currently doesn't relist values, so they may be grouped but
-/// the order must not change.)
-fn split_for_list(info: &TagRef, value: &Sv) -> Vec<Sv> {
-    let items: Vec<Sv> = match value {
-        Sv::Array(a) => a.borrow().clone(),
-        v => crate::perl::regex::split_words(&v.to_pstr()).into_iter().map(Sv::Str).collect(),
+/// Split a value for a list of conversions, and reorganize the list if specified by `Relist`. (Note: The writer currently
+/// doesn't relist values, so they may be grouped but the order must not change.)
+fn split_for_list(info: &TagRef, value: &Value) -> Vec<Value> {
+    let items: Vec<Value> = match value {
+        Value::Array(a) => a.borrow().clone(),
+        v => crate::regex::split_words(&v.to_str()).into_iter().map(Value::Str).collect(),
     };
     let relist = info.get("Relist");
     let Some(relist) = relist.as_list() else { return items };
-    let get = |i: &Sv| items.get(i.to_int() as usize).filter(|v| v.is_defined());
+    let get = |i: &Value| items.get(i.to_int() as usize).filter(|v| v.is_defined());
     relist
         .iter()
         .filter_map(|old| match old {
-            Sv::Array(group) => {
-                let parts: Vec<PStr> = group.borrow().iter().filter_map(get).map(Sv::to_pstr).collect();
+            Value::Array(group) => {
+                let parts: Vec<Str> = group.borrow().iter().filter_map(get).map(Value::to_str).collect();
                 (!parts.is_empty()).then(|| parts.join(&b' ').into())
             }
             i => get(i).cloned(),
@@ -686,11 +579,10 @@ fn split_for_list(info: &TagRef, value: &Sv) -> Vec<Sv> {
         .collect()
 }
 
-/// `split /\Q$sep\E/, $str`: parts of a string, without empty ones at the end. An empty
-/// separator gives single characters.
-pub(crate) fn split_str(s: &PStr, sep: &[u8]) -> Vec<PStr> {
+/// The parts of a string, without empty ones at the end. An empty separator gives single characters.
+pub(crate) fn split_str(s: &Str, sep: &[u8]) -> Vec<Str> {
     if sep.is_empty() {
-        return s.iter().map(|&b| PStr::from([b].as_slice())).collect();
+        return s.iter().map(|&b| Str::from([b].as_slice())).collect();
     }
     let mut out = Vec::new();
     let mut start = 0;
@@ -711,32 +603,24 @@ pub(crate) fn split_str(s: &PStr, sep: &[u8]) -> Vec<PStr> {
     out
 }
 
-/// Result of a lookup for a value that isn't in the hash.
-fn unknown_value(info: &TagRef, stage: Stage, val: &Sv) -> Sv {
-    if stage == Stage::PrintConv && info.print_hex().unwrap_or(0) != 0 && val.is_defined() && is_int(&val.to_pstr()) {
+/// Result of a lookup for a value that isn't in the list.
+fn unknown_value(info: &TagRef, stage: Stage, val: &Value) -> Value {
+    if stage == Stage::PrintConv && info.print_hex().unwrap_or(0) != 0 && val.is_defined() && is_int(&val.to_str()) {
         return format!("Unknown (0x{:x})", val.to_int()).into();
     }
     if val.is_undef() {
         warn_undef_var("$val", "concatenation (.) or string");
     }
-    [b"Unknown (", &val.to_pstr()[..], b")"].concat().into()
+    [b"Unknown (", &val.to_str()[..], b")"].concat().into()
 }
 
-/// Translations of the PrintConv values of a tag.
-fn translations(lang: Node, info: &TagRef) -> Option<Node> {
-    lang.lookup(info.name())?.lookup("PrintConv")
-}
-
-/// `DoEscape`: escape all strings in a value. As in ExifTool, the items of lists and
-/// structures are changed in place.
-///
-/// @perl Image::ExifTool::DoEscape
-pub fn do_escape(val: &mut Sv, how: Escape) {
+/// Escape all strings in a value. As in ExifTool, the items of lists and structures are changed in place.
+pub fn do_escape(val: &mut Value, how: Escape) {
     match val {
-        Sv::Str(s) => *s = escape(s, how),
-        Sv::Array(a) => a.borrow_mut().iter_mut().for_each(|v| do_escape(v, how)),
-        Sv::Hash(h) => h.borrow_mut().values_mut().for_each(|v| do_escape(v, how)),
-        Sv::Undef => {
+        Value::Str(s) => *s = escape(s, how),
+        Value::Array(a) => a.borrow_mut().iter_mut().for_each(|v| do_escape(v, how)),
+        Value::Hash(h) => h.borrow_mut().values_mut().for_each(|v| do_escape(v, how)),
+        Value::Undef => {
             warn_undef_var("$str", "substitution (s///)");
             if matches!(how, Escape::Html) {
                 warn_undef_var("$str", "pattern match (m//)");
@@ -747,7 +631,7 @@ pub fn do_escape(val: &mut Sv, how: Escape) {
 }
 
 /// Apply an escape function to a string.
-pub fn escape(s: &PStr, how: Escape) -> PStr {
+pub fn escape(s: &Str, how: Escape) -> Str {
     match how {
         Escape::Xml => crate::formats::xmp::escape_xml(s),
         Escape::Html => crate::formats::html::escape_html(s),

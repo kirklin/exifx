@@ -6,10 +6,10 @@
 //! done. Integers are returned as `i64` so they can be used in calculations
 //! without casts. Reading past the end of the data gives 0.
 
-use crate::perl::num::{self, fmt_g, warn_undef, warn_undef_var};
-use crate::perl::pstr::clip;
-use crate::perl::symtab::warnings_enabled;
-use crate::perl::{warn, PStr, Sv};
+use crate::value::{Str, Value};
+use crate::value::num::{self, fmt_g, warn_undef, warn_undef_var};
+use crate::value::string::clip;
+use crate::warnings::warn;
 use std::cell::Cell;
 
 /// Byte order of the data being processed.
@@ -82,14 +82,12 @@ pub fn set_order(o: Order) -> Order {
 pub fn init_order() {
     thread_local!(static IS_LOADED: Cell<bool> = const { Cell::new(false) });
     if !IS_LOADED.replace(true) {
-        super::table::require("Image/ExifTool/Writer.pl");
+        super::modules::require("Writer");
     }
     set_order(byte_order());
 }
 
-/// `SetByteOrder($order)`: false if the order isn't recognized.
-///
-/// @perl Image::ExifTool::SetByteOrder
+/// `SetByteOrder`: false if the order isn't recognized.
 pub fn set_byte_order(s: impl AsRef<[u8]>) -> bool {
     match Order::parse(s) {
         Some(o) => {
@@ -147,10 +145,7 @@ getters! {
     get32s get32s_rev i32, 4, SIGNED_ORDER;
     /// Values above `i64::MAX` are returned as negative numbers. Use [`get64u_sv`]
     /// for the value of a tag.
-    ///
-    /// @perl Image::ExifTool::Get64u
     get64u get64u_rev u64, 8, WIDE_ORDER;
-    /// @perl Image::ExifTool::Get64s
     get64s get64s_rev i64, 8, WIDE_ORDER;
 }
 
@@ -195,8 +190,8 @@ pub fn get8s(d: &[u8], pos: impl Pos) -> i64 {
 }
 
 /// `Get64u` as a Perl number.
-pub fn get64u_sv(d: &[u8], pos: impl Pos) -> Sv {
-    Sv::uint(get64u(d, pos) as u64)
+pub fn get64u_sv(d: &[u8], pos: impl Pos) -> Value {
+    Value::uint(get64u(d, pos) as u64)
 }
 
 pub fn get_float(d: &[u8], pos: impl Pos) -> f64 {
@@ -213,8 +208,6 @@ pub fn get_double(d: &[u8], pos: impl Pos) -> f64 {
 ///
 /// With little endian byte order, ExifTool looks for the exponent in the wrong place. (There is no
 /// file format that uses this.)
-///
-/// @perl Image::ExifTool::GetExtended
 pub fn get_extended(d: &[u8], pos: impl Pos) -> f64 {
     let p = pos.at();
     let (exp, sig) = if byte_order() == Order::Big { (p, p.saturating_add(2)) } else { (p.saturating_add(2), p) };
@@ -229,35 +222,33 @@ fn extended(exp: i64, sig: f64) -> f64 {
 }
 
 /// `RoundFloat`: a number rounded to a number of significant digits, as text.
-///
-/// @perl Image::ExifTool::RoundFloat
-pub fn round_float(val: f64, sig: usize) -> PStr {
+pub fn round_float(val: f64, sig: usize) -> Str {
     fmt_g(val, sig, false, false).into()
 }
 
-fn rational(num: i64, den: i64, sig: usize) -> (Sv, PStr) {
+fn rational(num: i64, den: i64, sig: usize) -> (Value, Str) {
     let v = match (num, den) {
-        (0, 0) => Sv::from("undef"),
-        (_, 0) => Sv::from("inf"),
-        _ => Sv::Str(round_float(num as f64 / den as f64, sig)),
+        (0, 0) => Value::from("undef"),
+        (_, 0) => Value::from("inf"),
+        _ => Value::Str(round_float(num as f64 / den as f64, sig)),
     };
     (v, format!("{num}/{den}").into())
 }
 
 /// Value of a rational number, or "inf" or "undef" if the denominator is zero.
-pub fn get_rational64u(d: &[u8], pos: impl Pos) -> Sv {
+pub fn get_rational64u(d: &[u8], pos: impl Pos) -> Value {
     let p = pos.at();
     rational(get32u(d, p), get32u(d, p.saturating_add(4)), 10).0
 }
-pub fn get_rational64s(d: &[u8], pos: impl Pos) -> Sv {
+pub fn get_rational64s(d: &[u8], pos: impl Pos) -> Value {
     let p = pos.at();
     rational(get32s(d, p), get32s(d, p.saturating_add(4)), 10).0
 }
-pub fn get_rational32u(d: &[u8], pos: impl Pos) -> Sv {
+pub fn get_rational32u(d: &[u8], pos: impl Pos) -> Value {
     let p = pos.at();
     rational(get16u(d, p), get16u(d, p.saturating_add(2)), 7).0
 }
-pub fn get_rational32s(d: &[u8], pos: impl Pos) -> Sv {
+pub fn get_rational32s(d: &[u8], pos: impl Pos) -> Value {
     let p = pos.at();
     rational(get16s(d, p), get16s(d, p.saturating_add(2)), 7).0
 }
@@ -281,7 +272,6 @@ pub fn get_fixed32s(d: &[u8], pos: impl Pos) -> f64 {
 pub fn get_fixed32u(d: &[u8], pos: impl Pos) -> f64 {
     (get32u(d, pos) as f64 / 65536.0 * 1e5 + 0.5).trunc() / 1e5
 }
-/// @perl Image::ExifTool::GetFixed64s
 pub fn get_fixed64s(d: &[u8], pos: impl Pos) -> f64 {
     fixed64(get64s(d, pos) as f64 / 4294967296.0)
 }
@@ -338,8 +328,6 @@ pub fn set_double(v: f64) -> [u8; 8] {
 // ---- formats ------------------------------------------------------------------
 
 /// `$formatSize{$format}`: size of a value in bytes, or 0 if the format isn't known.
-///
-/// @perl Image::ExifTool::FormatSize
 pub fn format_size(format: impl AsRef<[u8]>) -> i64 {
     match format.as_ref() {
         b"int8u" | b"int8s" | b"string" | b"undef" | b"binary" | b"ue7" | b"utf8" => 1,
@@ -409,34 +397,34 @@ impl NumFormat {
     }
 
     /// Read one number. For a rational number, its fraction is also returned.
-    fn read(self, d: &[u8], p: usize) -> (Sv, Option<PStr>) {
+    fn read(self, d: &[u8], p: usize) -> (Value, Option<Str>) {
         let ratio = |get: fn(&[u8], usize) -> i64, size, sig| {
             let (v, r) = rational(get(d, p), get(d, p.saturating_add(size)), sig);
             (v, Some(r))
         };
         let v = match self {
-            NumFormat::Int8u => Sv::Int(get8u(d, p)),
-            NumFormat::Int8s => Sv::Int(get8s(d, p)),
-            NumFormat::Int16u => Sv::Int(get16u(d, p)),
-            NumFormat::Int16s => Sv::Int(get16s(d, p)),
-            NumFormat::Int16uRev => Sv::Int(get16u_rev(d, p)),
-            NumFormat::Int32u => Sv::Int(get32u(d, p)),
-            NumFormat::Int32s => Sv::Int(get32s(d, p)),
-            NumFormat::Int32uRev => Sv::Int(get32u_rev(d, p)),
+            NumFormat::Int8u => Value::Int(get8u(d, p)),
+            NumFormat::Int8s => Value::Int(get8s(d, p)),
+            NumFormat::Int16u => Value::Int(get16u(d, p)),
+            NumFormat::Int16s => Value::Int(get16s(d, p)),
+            NumFormat::Int16uRev => Value::Int(get16u_rev(d, p)),
+            NumFormat::Int32u => Value::Int(get32u(d, p)),
+            NumFormat::Int32s => Value::Int(get32s(d, p)),
+            NumFormat::Int32uRev => Value::Int(get32u_rev(d, p)),
             NumFormat::Int64u => get64u_sv(d, p),
-            NumFormat::Int64s => Sv::Int(get64s(d, p)),
+            NumFormat::Int64s => Value::Int(get64s(d, p)),
             NumFormat::Rational32u => return ratio(get16u, 2, 7),
             NumFormat::Rational32s => return ratio(get16s, 2, 7),
             NumFormat::Rational64u => return ratio(get32u, 4, 10),
             NumFormat::Rational64s => return ratio(get32s, 4, 10),
-            NumFormat::Fixed16u => Sv::Num(get_fixed16u(d, p)),
-            NumFormat::Fixed16s => Sv::Num(get_fixed16s(d, p)),
-            NumFormat::Fixed32u => Sv::Num(get_fixed32u(d, p)),
-            NumFormat::Fixed32s => Sv::Num(get_fixed32s(d, p)),
-            NumFormat::Fixed64s => Sv::Num(get_fixed64s(d, p)),
-            NumFormat::Float => Sv::Num(get_float(d, p)),
-            NumFormat::Double => Sv::Num(get_double(d, p)),
-            NumFormat::Extended => Sv::Num(get_extended(d, p)),
+            NumFormat::Fixed16u => Value::Num(get_fixed16u(d, p)),
+            NumFormat::Fixed16s => Value::Num(get_fixed16s(d, p)),
+            NumFormat::Fixed32u => Value::Num(get_fixed32u(d, p)),
+            NumFormat::Fixed32s => Value::Num(get_fixed32s(d, p)),
+            NumFormat::Fixed64s => Value::Num(get_fixed64s(d, p)),
+            NumFormat::Float => Value::Num(get_float(d, p)),
+            NumFormat::Double => Value::Num(get_double(d, p)),
+            NumFormat::Extended => Value::Num(get_extended(d, p)),
         };
         (v, None)
     }
@@ -471,26 +459,26 @@ fn signed_part(d: &[u8], pos: usize, size: usize, get: fn(&[u8], usize) -> i64) 
 }
 
 /// `Get32s` for data that may end too early: undefined then, with the warnings of Perl.
-pub fn int32s_or_undef(d: &[u8], pos: usize) -> Sv {
+pub fn int32s_or_undef(d: &[u8], pos: usize) -> Value {
     signed_part(d, pos, 4, get32s).into()
 }
 
 /// `GetFloat` for data that may end too early: undefined then, with the warnings of Perl.
-pub fn float_or_undef(d: &[u8], pos: usize) -> Sv {
+pub fn float_or_undef(d: &[u8], pos: usize) -> Value {
     if pos.saturating_add(4) <= d.len() {
         return get_float(d, pos).into();
     }
     warn_missing_bytes(d, pos, 4);
-    Sv::Undef
+    Value::Undef
 }
 
 /// `GetDouble` for data that may end too early: undefined then, with the warnings of Perl.
-pub fn double_or_undef(d: &[u8], pos: usize) -> Sv {
+pub fn double_or_undef(d: &[u8], pos: usize) -> Value {
     if pos.saturating_add(8) <= d.len() {
         return get_double(d, pos).into();
     }
     warn_missing_bytes(d, pos, 8);
-    Sv::Undef
+    Value::Undef
 }
 
 /// The warnings of `DoUnpack` for the bytes of a signed number or a floating point number that are
@@ -510,9 +498,7 @@ fn warn_missing_bytes(d: &[u8], pos: usize, size: usize) {
 }
 
 fn warn_outside() {
-    if warnings_enabled() {
-        warn("substr outside of string\n");
-    }
+    warn("substr outside of string\n");
 }
 
 const CONCAT: &str = "concatenation (.) or string";
@@ -529,7 +515,7 @@ impl NumFormat {
     /// What `ReadValue` adds to its list of values for a number whose last bytes are missing. This is
     /// nothing or an undefined value if the number is read by `unpack`. But if it is calculated,
     /// undefined parts of it are 0.
-    fn read_incomplete(self, d: &[u8], p: usize, fractions: bool) -> Result<Option<(Sv, Option<PStr>)>, OutsideOfString> {
+    fn read_incomplete(self, d: &[u8], p: usize, fractions: bool) -> Result<Option<(Value, Option<Str>)>, OutsideOfString> {
         let next = |n: usize| p.saturating_add(n);
         let ratio = |num: Option<i64>, den: Option<i64>| {
             // (the denominator isn't there)
@@ -546,7 +532,7 @@ impl NumFormat {
             let val = if num.unwrap_or(0) != 0 { "inf" } else { "undef" };
             Ok(Some((val.into(), fraction)))
         };
-        let number = |v: f64| Ok(Some((Sv::Num(v), None)));
+        let number = |v: f64| Ok(Some((Value::Num(v), None)));
         let fixed = |part: Option<i64>| {
             defined(part, "", "division (/)");
             number(0.0)
@@ -557,11 +543,11 @@ impl NumFormat {
             NumFormat::Int16s | NumFormat::Int32s | NumFormat::Float => {
                 warn_missing_bytes(d, p, if self == NumFormat::Int16s { 2 } else { 4 });
                 let is_undefined = p > d.len() && SIGNED_ORDER.get() == Order::NATIVE;
-                Ok(is_undefined.then_some((Sv::Undef, None)))
+                Ok(is_undefined.then_some((Value::Undef, None)))
             }
             NumFormat::Double if p > d.len() => {
                 warn_outside();
-                Ok(Some((Sv::Undef, None)))
+                Ok(Some((Value::Undef, None)))
             }
             NumFormat::Double => {
                 if SIGNED_ORDER.get() != Order::NATIVE {
@@ -598,36 +584,36 @@ impl NumFormat {
 }
 
 /// `Get64u` or `Get64s` for a number whose last bytes are missing.
-fn wide(d: &[u8], p: usize, is_signed: bool) -> Result<Sv, OutsideOfString> {
+fn wide(d: &[u8], p: usize, is_signed: bool) -> Result<Value, OutsideOfString> {
     let low = p.saturating_add(4);
     let (hi, lo) = if WIDE_ORDER.get() == Order::Big { (p, low) } else { (low, p) };
     let hi = if is_signed { signed_part(d, hi, 4, get32s) } else { unsigned_part(d, hi, 4, get32u)? };
     let lo = unsigned_part(d, lo, 4, get32u)?;
     // (the result is a floating point number if one of them is undefined)
     let operand = |part: Option<i64>, name, operation| match part {
-        Some(n) => Sv::Int(n),
+        Some(n) => Value::Int(n),
         None => {
             warn_undef_var(name, operation);
-            Sv::Num(0.0)
+            Value::Num(0.0)
         }
     };
     let hi = num::mul(&operand(hi, "$hi", "multiplication (*)"), &(1i64 << 32).into());
     Ok(match operand(lo, "$lo", "addition (+)") {
-        Sv::Num(lo) => Sv::Num(hi.to_num() + lo),
+        Value::Num(lo) => Value::Num(hi.to_num() + lo),
         lo => num::add(&hi, &lo),
     })
 }
 
 /// Result of [`read_value_rat`]: the value and the fractions it was made from.
-pub type ValueRat = (Sv, Option<PStr>);
+pub type ValueRat = (Value, Option<Str>);
 
-/// `ReadValue($dataPt, $offset, $format, $count, $size)`: read a value from binary
+/// `ReadValue`: read a value from binary
 /// data in the current byte order.
 ///
 /// `count` is the number of items, or `None` to use all data. `size` is the length
 /// of valid data after `offset`, or `None` for all. Several numbers are joined with
 /// spaces. Returns undef if the data isn't there.
-pub fn read_value(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Sv {
+pub fn read_value(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Value {
     read_value_count(d, offset, format.as_ref(), count.map(|n| n as f64), size)
 }
 
@@ -645,9 +631,7 @@ pub fn read_value_rat(
 /// Same as [`read_value`] for a count that may have a fraction, which is the result of
 /// expressions such as "$size/2" in some tag tables. An incomplete item is read as well if
 /// the data continues after `size`.
-///
-/// @perl Image::ExifTool::ReadValue
-pub(crate) fn read_value_count(d: &[u8], offset: i64, format: &[u8], count: Option<f64>, size: Option<i64>) -> Sv {
+pub(crate) fn read_value_count(d: &[u8], offset: i64, format: &[u8], count: Option<f64>, size: Option<i64>) -> Value {
     items(d, offset, format, count, size).map_or_else(|v| v, |items| items.join().0)
 }
 
@@ -667,10 +651,10 @@ pub(crate) fn read_value_count_rat(
 }
 
 /// `ReadValue` in list context.
-pub fn read_values(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Vec<Sv> {
+pub fn read_values(d: &[u8], offset: i64, format: impl AsRef<[u8]>, count: Option<i64>, size: Option<i64>) -> Vec<Value> {
     match items(d, offset, format.as_ref(), count.map(|n| n as f64), size) {
         Ok(Items::Numbers(n)) => n.map(|x| x.0).collect(),
-        Ok(Items::Bytes(b)) => vec![Sv::from(b)],
+        Ok(Items::Bytes(b)) => vec![Value::from(b)],
         Err(v) => vec![v],
     }
 }
@@ -686,9 +670,9 @@ impl Items<'_> {
     fn join(self) -> ValueRat {
         let mut nums = match self {
             Items::Numbers(n) => n,
-            Items::Bytes(b) => return (Sv::from(b), None),
+            Items::Bytes(b) => return (Value::from(b), None),
         };
-        let Some((first, mut rats)) = nums.next() else { return (Sv::Undef, None) };
+        let Some((first, mut rats)) = nums.next() else { return (Value::Undef, None) };
         let Some(second) = nums.next() else { return (first, rats) };
         // (the count may be far too large in a damaged file, so don't reserve memory for all of them)
         let left = nums.left.min(nums.data.len() / nums.len.max(1));
@@ -699,7 +683,7 @@ impl Items<'_> {
             undefined.push(0);
         }
         first.append_to(&mut out);
-        let mut all = rats.take().map(PStr::into_vec);
+        let mut all = rats.take().map(Str::into_vec);
         for (v, r) in std::iter::once(second).chain(nums) {
             if v.is_undef() {
                 undefined.push(count);
@@ -717,7 +701,7 @@ impl Items<'_> {
             let name = if count <= 1001 { format!("$vals[{i}]") } else { "within @vals".into() };
             warn_undef_var(&name, "join or string");
         }
-        (Sv::from(out), all.map(PStr::from))
+        (Value::from(out), all.map(Str::from))
     }
 }
 
@@ -733,7 +717,7 @@ struct Numbers<'a> {
 }
 
 impl Iterator for Numbers<'_> {
-    type Item = (Sv, Option<PStr>);
+    type Item = (Value, Option<Str>);
 
     fn next(&mut self) -> Option<Self::Item> {
         while self.left > 0 {
@@ -764,7 +748,7 @@ fn items<'a>(
     format: &[u8],
     count: Option<f64>,
     size: Option<i64>,
-) -> Result<Items<'a>, Sv> {
+) -> Result<Items<'a>, Value> {
     let mut len = format_size(format);
     if len == 0 {
         warn(format!("Unknown format {}", String::from_utf8_lossy(format)));
@@ -772,15 +756,15 @@ fn items<'a>(
     }
     let size = size.unwrap_or_else(|| (d.len() as i64).saturating_sub(offset));
     let mut count = match count {
-        Some(0.0) => return Err(Sv::Str(PStr::EMPTY)),
-        None if size < len => return Err(Sv::Str(PStr::EMPTY)),
+        Some(0.0) => return Err(Value::Str(Str::EMPTY)),
+        None if size < len => return Err(Value::Str(Str::EMPTY)),
         None => (size / len) as f64,
         Some(n) => n,
     };
     // make sure entry is inside data
     if len as f64 * count > size as f64 {
         if size < len {
-            return Err(Sv::Undef); // return undefined if no data
+            return Err(Value::Undef); // return undefined if no data
         }
         count = (size / len) as f64; // shorten count if necessary
     }
@@ -801,7 +785,7 @@ fn items<'a>(
                 if is_string {
                     warn_undef_var("$vals[0]", "substitution (s///)");
                 }
-                return Err(Sv::Undef);
+                return Err(Value::Undef);
             };
             let mut v = &d[start..end];
             // truncate string at null terminator if necessary
@@ -818,7 +802,7 @@ fn items<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     #[test]
     fn integers_and_order() {

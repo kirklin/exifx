@@ -1,29 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Character sets (`Charset.pm`): converting text between encodings.
+//! Converting text between character sets.
 
-use super::binary::{byte_order, init_order, Order};
 use super::{globals, ExifTool};
-use crate::data::{Kind, Node};
-use crate::pdata;
-use crate::perl::symtab;
-use crate::perl::{utf8, PStr, Sv};
-use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use super::binary::{byte_order, init_order, Order};
+use crate::tables::charsets::{self, Charset, Width};
+use crate::unicode::utf8;
+use crate::value::{LookUp, Str};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
-
-// Flags of the character sets in `%csType`.
-
-/// The character set requires a table.
-const TABLE: i64 = 0x001;
-/// Conversion to this set isn't supported.
-const DECODE_ONLY: i64 = 0x002;
-/// Characters below 0x80 may be different.
-const REMAPS_ASCII: i64 = 0x080;
-const ONE_BYTE: i64 = 0x100;
-const TWO_BYTES: i64 = 0x200;
-const FOUR_BYTES: i64 = 0x400;
-/// One or two bytes for a character, or a byte may stand for several characters.
-const VARIABLE: i64 = 0x800;
 
 /// Byte order of text with a fixed number of bytes for each character.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -57,74 +42,65 @@ impl TextOrder {
     }
 }
 
-/// `$charsetName{lc $name}`: standard name of a character set.
-pub fn charset_name(name: &[u8]) -> Option<PStr> {
-    pdata!("Image::ExifTool::charsetName").lookup(name.to_ascii_lowercase()).map(|n| n.to_pstr())
-}
-
-/// `$csType{$charset}`
-fn charset_type(charset: &str) -> Option<i64> {
-    match charset {
-        "UTF8" => Some(ONE_BYTE), // (the most common one)
-        _ => pdata!("Image::ExifTool::Charset::csType").lookup(charset).map(Node::to_int),
-    }
-}
-
-/// What a code of a character set stands for.
-enum Entry {
-    Char(u32),
-    Chars(Vec<u32>),
-    /// First byte of a two-byte character: entries by the second byte.
-    Lead(FxHashMap<u32, Entry>),
-}
-
-impl Entry {
-    fn new(n: Node) -> Entry {
-        match n.kind() {
-            Kind::List => Entry::Chars(n.items().map(|c| c.to_int() as u32).collect()),
-            Kind::Hash => Entry::Lead(entries(n)),
-            _ => Entry::Char(n.to_int() as u32),
-        }
-    }
-}
-
-fn entries(table: Node) -> FxHashMap<u32, Entry> {
-    let code = |k: &[u8]| std::str::from_utf8(k).ok()?.parse().ok();
-    table.iter().filter_map(|(k, n)| Some((code(k)?, Entry::new(n)))).collect()
+/// The standard name of a character set.
+pub fn charset_name(name: impl AsRef<[u8]>) -> Option<&'static str> {
+    charsets::NAMES.look_up(&name.as_ref().to_ascii_lowercase()[..])
 }
 
 /// Conversion table of a character set. Characters that have the same code in Unicode
 /// aren't in it.
+#[derive(Default)]
 struct Table {
-    to_unicode: FxHashMap<u32, Entry>,
+    to_unicode: FxHashMap<u32, char>,
     from_unicode: FxHashMap<u32, u32>,
+    /// Codes that stand for several characters.
+    sequences: FxHashMap<u32, &'static str>,
+    /// The first bytes of characters with two bytes.
+    lead_bytes: FxHashSet<u32>,
 }
 
 impl Table {
-    fn char(&self, c: u32) -> Option<u32> {
-        match self.to_unicode.get(&c) {
-            Some(Entry::Char(u)) => Some(*u),
-            _ => None,
+    fn new(charset: &Charset) -> Table {
+        let mut table = Table::default();
+        for (first, chars) in charset.chars {
+            for (code, c) in (u32::from(*first)..).zip(chars.chars()) {
+                table.to_unicode.insert(code, c);
+                table.from_unicode.insert(c.into(), code);
+            }
         }
+        table.sequences = charset.sequences.iter().map(|(code, chars)| (u32::from(*code), *chars)).collect();
+        let codes = table.to_unicode.keys().chain(table.sequences.keys());
+        table.lead_bytes = codes.map(|code| code >> 8).filter(|byte| *byte != 0).collect();
+        table
     }
-}
 
-/// `LoadCharset($charset)`: the table for a character set.
-///
-/// @perl Image::ExifTool::Charset::LoadCharset
-fn load_charset(charset: &str) -> Option<Rc<Table>> {
-    thread_local!(static TABLES: RefCell<FxHashMap<String, Rc<Table>>> = RefCell::default());
-    if let Some(t) = TABLES.with(|t| t.borrow().get(charset).cloned()) {
-        return Some(t);
+    /// The Unicode character for a code.
+    fn char(&self, code: u32) -> Option<u32> {
+        self.to_unicode.get(&code).map(|c| u32::from(*c))
     }
-    let to_unicode = entries(Node::root(&format!("Image::ExifTool::Charset::{charset}"))?);
-    super::table::require("Image::ExifTool::Charset");
-    super::table::require(&format!("Image::ExifTool::Charset::{charset}"));
-    let inverse = |(k, e): (&u32, &Entry)| if let Entry::Char(u) = e { Some((*u, *k)) } else { None };
-    let from_unicode = to_unicode.iter().filter_map(inverse).collect();
-    let table = Rc::new(Table { to_unicode, from_unicode });
-    TABLES.with(|t| t.borrow_mut().insert(charset.into(), table.clone()));
-    Some(table)
+
+    /// Add the characters for a code. False if there are none.
+    fn push(&self, code: u32, uni: &mut Vec<u32>) -> bool {
+        if let Some(c) = self.char(code) {
+            uni.push(c);
+        } else if let Some(chars) = self.sequences.get(&code) {
+            uni.extend(chars.chars().map(u32::from));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The table for a character set, unless it is Unicode.
+    fn of(charset: &'static Charset) -> Option<Rc<Table>> {
+        thread_local!(static TABLES: RefCell<FxHashMap<&'static str, Rc<Table>>> = RefCell::default());
+        if charset.chars.is_empty() {
+            return None;
+        }
+        TABLES.with_borrow_mut(|tables| {
+            Some(tables.entry(charset.name).or_insert_with(|| Rc::new(Table::new(charset))).clone())
+        })
+    }
 }
 
 /// Integers of two bytes.
@@ -139,30 +115,17 @@ fn unpack32(val: &[u8], order: Order) -> Vec<u32> {
     val.as_chunks().0.iter().map(int).collect()
 }
 
-/// `Image::ExifTool::Charset::Decompose($et, $val, $charset, $byteOrder)`: Unicode
-/// code points of a string. All character sets are accepted. A byte order mark overrides
+/// Unicode code points of a string. All character sets are accepted. A byte order mark overrides
 /// the byte order and is removed. There are no warnings without the ExifTool object. Sets
 /// the "WrongByteOrder" member if the order is unknown and the current order is wrong.
-///
-/// @perl Image::ExifTool::Charset::Decompose
 pub fn decompose(
     et: Option<&mut ExifTool>,
     val: &[u8],
     charset: &str,
     order: impl Into<TextOrder>,
 ) -> Vec<u32> {
-    let cs_type = charset_type(charset).unwrap_or(0);
-    let mut conv = None;
-    if cs_type & TABLE != 0 {
-        conv = load_charset(charset);
-        if conv.is_none() {
-            // (shouldn't happen)
-            if let Some(et) = et {
-                et.warn(format!("Invalid character set {charset}"));
-            }
-            return Vec::new();
-        }
-    } else if cs_type == ONE_BYTE {
+    let Some(set) = charsets::find(charset) else { return val.iter().map(|b| u32::from(*b)).collect() };
+    if set.is_utf8() {
         // convert ASCII and UTF8 (treat ASCII as UTF8)
         let (uni, bad) = decode_utf8(val);
         // (this replaces an earlier warning, and makes the conversion of a new value fail)
@@ -174,30 +137,33 @@ pub fn decompose(
         }
         return uni;
     }
-    let conv = conv.as_deref();
-    if cs_type & ONE_BYTE != 0 {
-        let to_unicode = |&b: &u8| conv.and_then(|t| t.char(b.into())).unwrap_or(b.into());
-        val.iter().map(to_unicode).collect()
-    } else if cs_type & FOUR_BYTES != 0 {
-        // honour BOM if it exists
-        let (order, val) = match val {
-            [0, 0, 0xfe, 0xff, rest @ ..] => (Order::Big, rest),
-            [0xff, 0xfe, 0, 0, rest @ ..] => (Order::Little, rest),
-            _ => (order.into().get(), val),
-        };
-        unpack32(val, order)
-    } else if cs_type & TWO_BYTES != 0 {
-        let (uni, wrong_order) = decompose16(val, order.into(), conv);
-        if let Some(et) = et.filter(|_| wrong_order) {
-            et.set("WrongByteOrder", 1);
+    let table = Table::of(set);
+    match set.width {
+        Width::One => {
+            let to_unicode = |&b: &u8| table.as_ref().and_then(|t| t.char(b.into())).unwrap_or(b.into());
+            val.iter().map(to_unicode).collect()
         }
-        if charset == "UTF16" { join_surrogates(uni) } else { uni }
-    } else {
-        decompose_variable(val, conv)
+        Width::Four => {
+            // honour BOM if it exists
+            let (order, val) = match val {
+                [0, 0, 0xfe, 0xff, rest @ ..] => (Order::Big, rest),
+                [0xff, 0xfe, 0, 0, rest @ ..] => (Order::Little, rest),
+                _ => (order.into().get(), val),
+            };
+            unpack32(val, order)
+        }
+        Width::Two => {
+            let (uni, wrong_order) = decompose16(val, order.into(), table.as_deref());
+            if let Some(et) = et.filter(|_| wrong_order) {
+                et.set("WrongByteOrder", 1);
+            }
+            if charset == "UTF16" { join_surrogates(uni) } else { uni }
+        }
+        Width::Variable => decompose_variable(val, &table.unwrap_or_default()),
     }
 }
 
-/// `Decompose` for character sets with two bytes for each character. The second result is
+/// [`decompose`] for character sets with two bytes for each character. The second result is
 /// true if the byte order was unknown, and isn't the current one.
 fn decompose16(val: &[u8], order: TextOrder, conv: Option<&Table>) -> (Vec<u32>, bool) {
     let (order, val, unknown) = match val {
@@ -271,51 +237,37 @@ fn join_surrogates(uni: Vec<u32>) -> Vec<u32> {
     out
 }
 
-/// `Decompose` for variable-width characters.
-fn decompose_variable(val: &[u8], conv: Option<&Table>) -> Vec<u32> {
+/// [`decompose`] for characters of one or two bytes.
+fn decompose_variable(val: &[u8], table: &Table) -> Vec<u32> {
     let mut uni = Vec::with_capacity(val.len());
     let mut bytes = val.iter().copied().map(u32::from).peekable();
     while let Some(ch) = bytes.next() {
-        match conv.and_then(|t| t.to_unicode.get(&ch)) {
-            // pass straight through if no translation
-            None => uni.push(ch),
-            // byte translates into single Unicode character
-            Some(Entry::Char(c)) => uni.push(*c),
-            // byte maps into multiple Unicode characters
-            Some(Entry::Chars(v)) => uni.extend(v),
+        if table.lead_bytes.contains(&ch) {
             // handle 2-byte character codes
-            Some(Entry::Lead(second)) => match bytes.peek().and_then(|ch| second.get(ch)) {
-                Some(Entry::Char(c)) => {
-                    uni.push(*c);
-                    bytes.next();
-                }
-                Some(Entry::Chars(v)) => {
-                    uni.extend(v); // multiple Unicode characters
-                    bytes.next();
-                }
-                _ => uni.push('?'.into()), // encoding error
-            },
+            match bytes.peek().filter(|second| table.push(ch << 8 | **second, &mut uni)) {
+                Some(_) => _ = bytes.next(),
+                None => uni.push('?'.into()), // encoding error
+            }
+        } else if !table.push(ch, &mut uni) {
+            uni.push(ch); // pass straight through if no translation
         }
     }
     uni
 }
 
-/// `Image::ExifTool::Charset::Recompose($et, $chars, $charset, $byteOrder)`: string in a
-/// character set from Unicode code points. It is truncated at a null character, except in
+/// The string in a character set for Unicode code points. It is truncated at a null character, except in
 /// sets with more than one byte per character, and empty if the set isn't supported. The
 /// default is the `Charset` option.
-///
-/// @perl Image::ExifTool::Charset::Recompose
 pub fn recompose(
     mut et: Option<&mut ExifTool>,
     chars: &[u32],
     charset: Option<&str>,
     order: impl Into<TextOrder>,
-) -> PStr {
+) -> Str {
     let default = et.as_ref().filter(|_| charset.is_none()).map(|et| et.options.charset.to_text());
     let charset = charset.or(default.as_deref()).unwrap_or("UTF8");
-    let cs_type = charset_type(charset).unwrap_or(0);
-    if cs_type == ONE_BYTE {
+    let set = charsets::find(charset);
+    if set.is_some_and(Charset::is_utf8) {
         // UTF8 (also treat ASCII as UTF8)
         let mut out = Vec::with_capacity(chars.len());
         // truncate at null terminator
@@ -324,20 +276,16 @@ pub fn recompose(
         }
         return out.into();
     }
-    // get references to forward and inverse lookup tables
-    let mut conv = None;
-    if cs_type & (TABLE | VARIABLE) != 0 {
-        conv = load_charset(charset).filter(|_| cs_type & (DECODE_ONLY | VARIABLE) == 0);
-        if conv.is_none() {
-            if let Some(et) = et {
-                et.warn(format!("Invalid destination charset {charset}"));
-            }
-            return PStr::EMPTY;
+    if set.is_some_and(|set| set.decode_only) {
+        if let Some(et) = et {
+            et.warn(format!("Invalid destination charset {charset}"));
         }
+        return Str::EMPTY;
     }
+    let conv = set.and_then(Table::of);
     let conv = conv.as_deref();
     let from_unicode = |c: u32| conv.and_then(|t| t.from_unicode.get(&c).copied());
-    if cs_type & ONE_BYTE != 0 {
+    if set.is_some_and(|set| set.width == Width::One) {
         let mut out = Vec::with_capacity(chars.len());
         // (truncate at null)
         for &c in chars.iter().take_while(|&&c| c != 0) {
@@ -365,7 +313,7 @@ pub fn recompose(
     let mut out = Vec::with_capacity(chars.len() * 2);
     // convert if required
     for c in chars.iter().map(|&c| from_unicode(c).unwrap_or(c)) {
-        if cs_type & FOUR_BYTES != 0 {
+        if set.is_some_and(|set| set.width == Width::Four) {
             out.extend(if big { c.to_be_bytes() } else { c.to_le_bytes() });
             continue;
         }
@@ -385,74 +333,7 @@ pub fn recompose(
     out.into()
 }
 
-/// `IsUTF16(\@chars)`: 0 if these numbers aren't valid UTF-16, 1 if they are, and 2 if there are pairs of
-/// surrogates.
-///
-/// @perl Image::ExifTool::Charset::IsUTF16
-fn is_utf16(chars: impl IntoIterator<Item = i64>) -> i64 {
-    // (none so far, or: is this the first one of a pair?)
-    let mut surrogate = None;
-    for c in chars {
-        let first = match (c & 0xfc00, surrogate) {
-            // check for invalid values in UTF-16
-            (0xfc00, _) if matches!(c, 0xfffe | 0xffff | 0xfdd0..=0xfdef) => return 0,
-            (0xfc00, _) => continue,
-            (0xdc00, Some(true)) => false,
-            (_, Some(true)) | (0xdc00, _) => return 0,
-            (0xd800, _) => true,
-            _ => continue,
-        };
-        surrogate = Some(first);
-    }
-    match surrogate {
-        None => 1,
-        Some(false) => 2,
-        Some(true) => 0,
-    }
-}
-
-/// Byte order in the arguments of a Perl function.
-fn text_order(v: Option<&Sv>) -> TextOrder {
-    match v.filter(|v| v.truthy()).map(Sv::to_pstr) {
-        None => TextOrder::Current,
-        Some(s) if s == "Unknown" => TextOrder::Unknown,
-        Some(s) if s == "MM" => TextOrder::Fixed(Order::Big),
-        Some(_) => TextOrder::Fixed(Order::Little),
-    }
-}
-
-/// The numbers in an array of Perl.
-fn numbers(v: Option<&Sv>) -> Vec<i64> {
-    match v {
-        Some(Sv::Array(a)) => a.borrow().iter().map(Sv::to_int).collect(),
-        _ => Vec::new(),
-    }
-}
-
-crate::subs! { "Image::ExifTool::Charset" =>
-    Val LoadCharset = |_, a| {
-        let name = a.first().map(Sv::to_text).unwrap_or_default();
-        load_charset(&name).map_or(Sv::Undef, |_| {
-            symtab::glob(format!("Image::ExifTool::Charset::{name}").as_bytes()).hash()
-        })
-    };
-    Val IsUTF16 = |_, a| is_utf16(numbers(a.first())).into();
-    Val Decompose = |et, a| {
-        let et = a.first().is_some_and(Sv::truthy).then_some(et);
-        let text = a.get(1).map(Sv::to_pstr).unwrap_or_default();
-        let charset = a.get(2).map(Sv::to_text).unwrap_or_default();
-        Sv::list(decompose(et, &text, &charset, text_order(a.get(3))).into_iter().map(|c| i64::from(c).into()).collect())
-    };
-    Val Recompose = |et, a| {
-        let et = a.first().is_some_and(Sv::truthy).then_some(et);
-        let chars: Vec<u32> = numbers(a.get(1)).into_iter().map(|c| c as u32).collect();
-        let charset = a.get(2).filter(|c| c.truthy()).map(Sv::to_text);
-        recompose(et, &chars, charset.as_deref(), text_order(a.get(3))).into()
-    };
-}
-
-/// Number of bytes for a character that starts with this byte in the UTF-8 of Perl, which
-/// is extended to 13 bytes.
+/// Number of bytes for a character that starts with this byte in extended UTF-8, which has up to 13 bytes.
 fn utf8_len(lead: u8) -> usize {
     match lead {
         0..=0x7f => 1,
@@ -461,8 +342,8 @@ fn utf8_len(lead: u8) -> usize {
     }
 }
 
-/// The last warning of Perl about malformed UTF-8 when it decodes a string.
-fn malformed_warning(val: &[u8]) -> Option<PStr> {
+/// The last warning about malformed UTF-8 when a string is decoded.
+fn malformed_warning(val: &[u8]) -> Option<Str> {
     let (mut rest, mut last) = (val, None);
     while let Some(i) = utf8::find_malformed(rest) {
         last = utf8::malformed_messages(&rest[i..]).pop().or(last);
@@ -471,8 +352,7 @@ fn malformed_warning(val: &[u8]) -> Option<PStr> {
     last.map(|m| format!("{m} in unpack at Image/ExifTool/Charset.pm line 174.\n").into())
 }
 
-/// `unpack('C0U*', $val)`: characters of UTF-8 text the way Perl decodes them. The code is
-/// zero for anything that isn't valid; then the second result is true.
+/// The characters of UTF-8 text. The code is zero for anything that isn't valid; then the second result is true.
 pub fn decode_utf8(val: &[u8]) -> (Vec<u32>, bool) {
     let mut out = Vec::with_capacity(val.len());
     let mut bad = false;
@@ -508,7 +388,7 @@ pub fn decode_utf8(val: &[u8]) -> (Vec<u32>, bool) {
     (out, bad)
 }
 
-/// Number of bytes of a character in the extended UTF-8 of Perl.
+/// Number of bytes of a character in extended UTF-8.
 fn encoded_len(c: u64) -> usize {
     match c {
         0..=0x7f => 1,
@@ -522,7 +402,7 @@ fn encoded_len(c: u64) -> usize {
     }
 }
 
-/// `pack('C0U', $c)`: append the UTF-8 encoding of any number.
+/// Append the UTF-8 encoding of any number.
 pub fn push_utf8(out: &mut Vec<u8>, c: impl Into<u64>) {
     let c: u64 = c.into();
     let len = encoded_len(c);
@@ -536,10 +416,8 @@ pub fn push_utf8(out: &mut Vec<u8>, c: impl Into<u64>) {
     out.extend((0..len - 1).rev().map(|i| 0x80 | c.checked_shr(6 * i as u32).unwrap_or(0) as u8 & 0x3f));
 }
 
-/// `PackUTF8(@chars)`: UTF-8 string from Unicode numbers of up to 21 bits.
-///
-/// @perl Image::ExifTool::PackUTF8
-pub fn pack_utf8(chars: &[u32]) -> PStr {
+/// UTF-8 string from Unicode numbers of up to 21 bits.
+pub fn pack_utf8(chars: &[u32]) -> Str {
     init_order();
     let mut out = Vec::with_capacity(chars.len());
     for &c in chars {
@@ -554,10 +432,8 @@ pub fn pack_utf8(chars: &[u32]) -> PStr {
     out.into()
 }
 
-/// `UnpackUTF8($val)`: Unicode numbers of UTF-8 text, with "?" for anything that isn't
+/// Unicode numbers of UTF-8 text, with "?" for anything that isn't
 /// valid.
-///
-/// @perl Image::ExifTool::UnpackUTF8
 pub fn unpack_utf8(val: &[u8]) -> Vec<u32> {
     init_order();
     let mut out = Vec::with_capacity(val.len());
@@ -622,11 +498,9 @@ fn check_utf8_char(s: &[u8]) -> Utf8Char {
     if bad { Utf8Char::Invalid } else { Utf8Char::Valid(len) }
 }
 
-/// `IsUTF8($val)`: 0 if the string is plain ASCII, -1 if it isn't valid UTF-8, 1 if
+/// 0 if the string is plain ASCII, -1 if it isn't valid UTF-8, 1 if
 /// it is, or 2 if it has characters that need more than 16 bits. With `trunc`, the
 /// last character may be incomplete.
-///
-/// @perl Image::ExifTool::IsUTF8
 pub fn is_utf8(val: &[u8], trunc: bool) -> i64 {
     let mut result = 0;
     let mut rest = val;
@@ -650,11 +524,9 @@ pub fn is_utf8(val: &[u8], trunc: bool) -> i64 {
     result
 }
 
-/// `FixUTF8($val, $bad)`: replace invalid characters of UTF-8 text by "?" or another
+/// Replace invalid characters of UTF-8 text by "?" or another
 /// string. Returns true if there were any.
-///
-/// @perl Image::ExifTool::XMP::FixUTF8
-pub fn fix_utf8(val: &mut PStr, bad: Option<&[u8]>) -> bool {
+pub fn fix_utf8(val: &mut Str, bad: Option<&[u8]>) -> bool {
     if val.is_ascii() {
         return false;
     }
@@ -682,80 +554,63 @@ pub fn fix_utf8(val: &mut PStr, bad: Option<&[u8]>) -> bool {
     fixed
 }
 
-/// `Decode(undef, $val, $from, $fromOrder, $to, $toOrder)`: convert between two
-/// character sets, for use where there is no ExifTool object.
+/// Convert between two character sets, for use where there is no ExifTool object.
 pub fn convert(
-    val: &PStr,
+    val: &Str,
     from: &str,
     from_order: impl Into<TextOrder>,
     to: &str,
     to_order: impl Into<TextOrder>,
-) -> PStr {
-    if from == to || !needs_conversion(val, charset_type(from), charset_type(to)) {
+) -> Str {
+    if from == to || !needs_conversion(val, charsets::find(from), charsets::find(to)) {
         return val.clone();
     }
     recompose(None, &decompose(None, val, from, from_order), Some(to), to_order)
 }
 
-/// `require Image::ExifTool::Charset`
-fn mark_loaded() {
-    thread_local!(static IS_LOADED: Cell<bool> = const { Cell::new(false) });
-    if !IS_LOADED.replace(true) {
-        super::table::require("Image::ExifTool::Charset");
-    }
-}
-
 /// Can and must the text be converted?
-fn needs_conversion(val: &[u8], from: Option<i64>, to: Option<i64>) -> bool {
-    match (from, to) {
-        // treat as straight ASCII if no character will need remapping
-        (Some(cs1), Some(cs2)) if cs2 & DECODE_ONLY == 0 => {
-            mark_loaded();
-            !val.is_empty() && ((cs1 | cs2) & (REMAPS_ASCII | TWO_BYTES | FOUR_BYTES) != 0 || !val.is_ascii())
-        }
-        _ => false,
-    }
+fn needs_conversion(val: &[u8], from: Option<&Charset>, to: Option<&Charset>) -> bool {
+    let (Some(from), Some(to)) = (from, to) else { return false };
+    // treat as straight ASCII if no character will need remapping
+    let changes_ascii = |set: &Charset| set.remaps_ascii || matches!(set.width, Width::Two | Width::Four);
+    !to.decode_only && !val.is_empty() && (changes_ascii(from) || changes_ascii(to) || !val.is_ascii())
 }
 
 impl ExifTool {
-    /// `$self->Decode($val, $from)`: convert text to the character set of the
+    /// Convert text to the character set of the
     /// `Charset` option (UTF-8 by default).
-    pub fn decode(&mut self, val: &PStr, from: &str) -> PStr {
+    pub fn decode(&mut self, val: &Str, from: &str) -> Str {
         self.decode_order(val, from, TextOrder::Current)
     }
 
-    /// `$self->Decode($val, $from, $byteOrder)`: for UTF-16 and other sets with a byte
-    /// order.
-    pub fn decode_order(&mut self, val: &PStr, from: &str, order: impl Into<TextOrder>) -> PStr {
+    /// The same for UTF-16 and other sets with a byte order.
+    pub fn decode_order(&mut self, val: &Str, from: &str, order: impl Into<TextOrder>) -> Str {
         self.decode_to(val, Some(from), order, None, TextOrder::Current)
     }
 
-    /// `$self->Decode($val, $from, $fromOrder, $to, $toOrder)`: convert between two
-    /// character sets. The default for both is the `Charset` option.
-    ///
-    /// @perl Image::ExifTool::Decode
+    /// Convert between two character sets. The default for both is the `Charset` option.
     pub fn decode_to(
         &mut self,
-        val: &PStr,
+        val: &Str,
         from: Option<&str>,
         from_order: impl Into<TextOrder>,
         to: Option<&str>,
         to_order: impl Into<TextOrder>,
-    ) -> PStr {
-        let current = self.options.charset.to_pstr();
+    ) -> Str {
+        let current = self.options.charset.to_str();
         let current = current.to_text();
         let from = from.filter(|c| !c.is_empty()).unwrap_or(&current);
         let to = to.filter(|c| !c.is_empty()).unwrap_or(&current);
         if from == to || val.is_empty() {
             return val.clone();
         }
-        let (cs1, cs2) = (charset_type(from), charset_type(to));
-        if needs_conversion(val, cs1, cs2) {
+        let (from_set, to_set) = (charsets::find(from), charsets::find(to));
+        if needs_conversion(val, from_set, to_set) {
             let uni = decompose(Some(self), val, from, from_order);
             return recompose(Some(self), &uni, Some(to), to_order);
         }
-        if cs1.is_none() || cs2.is_none_or(|c| c & DECODE_ONLY != 0) {
-            let set = if cs1.is_some() { to } else { from };
+        if from_set.is_none() || to_set.is_none_or(|set| set.decode_only) {
+            let set = if from_set.is_some() { to } else { from };
             let warned = format!("DecodeWarn{set}");
             if !self.flag(&warned) {
                 self.warn(format!("Unsupported character set ({set})"));
@@ -765,11 +620,9 @@ impl ExifTool {
         val.clone()
     }
 
-    /// `$self->Encode($val, $to, $toOrder)`: convert text from the character set of the
+    /// Convert text from the character set of the
     /// `Charset` option.
-    ///
-    /// @perl Image::ExifTool::Encode
-    pub fn encode(&mut self, val: &PStr, to: &str, order: impl Into<TextOrder>) -> PStr {
+    pub fn encode(&mut self, val: &Str, to: &str, order: impl Into<TextOrder>) -> Str {
         self.decode_to(val, None, TextOrder::Current, Some(to), order)
     }
 }
@@ -778,7 +631,7 @@ impl ExifTool {
 mod tests {
     use super::*;
 
-    fn hex(s: &str) -> PStr {
+    fn hex(s: &str) -> Str {
         let digit = |b: u8| (b as char).to_digit(16).unwrap() as u8;
         s.as_bytes().chunks(2).map(|c| digit(c[0]) << 4 | digit(c[1])).collect::<Vec<_>>().into()
     }
@@ -789,7 +642,7 @@ mod tests {
         let check = |val: &[u8], want: Option<&str>| {
             globals::set_warning(Some("old".into()));
             decompose(None, val, "UTF8", Order::Big);
-            assert_eq!(globals::clean_warning(None), want.map(PStr::from), "{val:?}");
+            assert_eq!(globals::clean_warning(None), want.map(Str::from), "{val:?}");
         };
         check(b"abc", None);
         check("\u{4e2d}".as_bytes(), None);
@@ -923,7 +776,7 @@ mod tests {
             if !bad {
                 let mut out = Vec::new();
                 push_utf8(&mut out, v[0]);
-                assert_eq!(PStr::from(out), hex(val));
+                assert_eq!(Str::from(out), hex(val));
             }
         }
         assert_eq!(pack_utf8(&[0x41, 0xe9, 0x20ac, 0x1f600, 0x20_0000]), hex("41c3a9e282acf09f9880f0808080"));
@@ -934,40 +787,18 @@ mod tests {
         assert_eq!(recompose(None, &[0x41, 0, 0x42], Some("UCS2"), Order::Little), hex("410000004200"));
     }
 
-    /// (expected values are from ExifTool)
+    /// A code stands for one character or several of them, and no two codes for the same one.
     #[test]
-    fn numbers_that_are_utf16() {
-        let check = |chars: &[i64]| is_utf16(chars.iter().copied());
-        for chars in [&[][..], &[0x41, 0xe9], &[0xfdf0]] {
-            assert_eq!(check(chars), 1, "{chars:x?}");
+    fn character_sets() {
+        for set in charsets::CHARSETS {
+            let table = Table::new(set);
+            let count = |chars: charsets::Chars| chars.iter().map(|(_, text)| text.chars().count()).sum::<usize>();
+            assert_eq!(table.to_unicode.len(), count(set.chars), "{}", set.name);
+            assert_eq!(table.from_unicode.len(), table.to_unicode.len(), "{}", set.name);
+            assert!(set.sequences.iter().all(|(code, _)| !table.to_unicode.contains_key(&u32::from(*code))));
+            // (the first byte of a character isn't a character of its own)
+            assert!(table.lead_bytes.iter().all(|b| table.char(*b).is_none() && !table.sequences.contains_key(b)));
         }
-        for chars in [&[0xd83d, 0xde00][..], &[0xd83d, 0xde00, 0x41, 0xd83d, 0xde00]] {
-            assert_eq!(check(chars), 2, "{chars:x?}");
-        }
-        let wrong: [&[i64]; 9] = [
-            &[0xd83d],
-            &[0xde00],
-            &[0xd83d, 0x41],
-            &[0xd83d, 0xde00, 0xde00],
-            &[0xd83d, 0xd83d, 0xde00],
-            &[0xfffe],
-            &[0xffff],
-            &[0xfdd0],
-            &[0xd83d, 0xde00, 0x41, 0xde00],
-        ];
-        for chars in wrong {
-            assert_eq!(check(chars), 0, "{chars:x?}");
-        }
-    }
-
-    #[test]
-    fn preloaded_table_is_the_same() {
-        let table = load_charset("Latin").unwrap();
-        let latin = pdata!("Charset.pm/unicode2byte").lookup("Latin").unwrap();
-        assert_eq!(latin.len(), table.from_unicode.len());
-        for (k, v) in latin.iter() {
-            let c: u32 = std::str::from_utf8(k).unwrap().parse().unwrap();
-            assert_eq!(table.from_unicode.get(&c), Some(&(v.to_int() as u32)));
-        }
+        assert_eq!(charset_name("CP1252"), Some("Latin"));
     }
 }

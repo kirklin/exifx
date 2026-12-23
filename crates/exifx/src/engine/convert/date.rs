@@ -1,24 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dates, times and time zones.
 
-use crate::engine::value::ValueType;
+use crate::{rx, strf};
 use crate::engine::{globals, ExifTool};
-use crate::perl::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
-use crate::perl::strptime::strptime;
-use crate::perl::symtab::is_windows;
-use crate::perl::time::{self, Tm};
-use crate::perl::{die, modules, warn, HashRef, PStr, Regex, Sv};
+use crate::engine::value::ValueType;
+use crate::formats::iptc;
+use crate::regex::Regex;
+use crate::sys::strptime::strptime;
+use crate::sys::system::is_windows;
+use crate::sys::time::{self, Tm};
+use crate::tables::print_date;
+use crate::tables::def::{Conv, ConvFn};
+use crate::tables::photoshop::print_layer_date;
+use crate::value::{HashRef, Str, Value};
+use crate::value::num::{self, numify_named, numify_warn, warn_undef, warn_undef_var};
+use crate::warnings::warn;
 use crate::write::shift::{days_in_month, shift_time};
-use crate::{psprintf, rx};
 use std::cell::Cell;
 
 use super::is_float;
 
-/// `ConvertTimeSpan($val, $mult)`: "5 seconds", "2.5 minutes", "1.0 hours" or "2.0 days".
+/// Does this conversion use the format of the option `DateFormat`?
+fn is_date_time(conv: Option<Conv>) -> bool {
+    const CONVERSIONS: [ConvFn; 4] = [print_date, iptc::print_day, iptc::print_time, print_layer_date];
+    matches!(conv, Some(Conv::Func(f)) if CONVERSIONS.iter().any(|date| std::ptr::fn_addr_eq(f, *date)))
+}
+
+/// A number of seconds in a form that is easy to read: "5 seconds", "2.5 minutes", "1.0 hours" or "2.0 days".
 /// `mult` is the number of seconds of a tick. Other values than numbers don't change.
-///
-/// @perl Image::ExifTool::ConvertTimeSpan
-pub fn convert_time_span(val: &Sv, mult: Option<f64>) -> Sv {
+pub fn convert_time_span(val: &Value, mult: Option<f64>) -> Value {
     let mult = mult.filter(|&m| m != 0.0);
     let mut val = val.clone();
     if !is_float(&mut val) || val.to_num() == 0.0 {
@@ -30,26 +40,24 @@ pub fn convert_time_span(val: &Sv, mult: Option<f64>) -> Sv {
     };
     let n = seconds.to_num();
     if n < 60.0 {
-        psprintf!("%s seconds", seconds).into()
+        strf!("%s seconds", seconds).into()
     } else if n < 3600.0 {
         let digits = if mult.is_some_and(|m| m >= 60.0) { "%d" } else { "%.1f" };
         let plural = if n == 60.0 && mult.is_some() { "" } else { "s" };
-        psprintf!(&format!("{digits} minute{plural}"), n / 60.0).into()
+        strf!(&format!("{digits} minute{plural}"), n / 60.0).into()
     } else if n < 24.0 * 3600.0 {
-        psprintf!("%.1f hours", n / 3600.0).into()
+        strf!("%.1f hours", n / 3600.0).into()
     } else {
-        psprintf!("%.1f days", n / (24.0 * 3600.0)).into()
+        strf!("%.1f days", n / (24.0 * 3600.0)).into()
     }
 }
 
 // ---- time zones ------------------------------------------------------------------------
 
-/// `TimeLocal($sec, $min, $hour, $mday, $mon, $year)`: Unix time of a local time. The month
+/// `TimeLocal`: Unix time of a local time. The month
 /// counts from 0, and the year is the full year. The error is the message for a value that is
 /// out of range.
-///
-/// @perl Image::ExifTool::TimeLocal
-pub fn time_local<T: Into<Sv>>(fields: [T; 6]) -> Result<Sv, PStr> {
+pub fn time_local<T: Into<Value>>(fields: [T; 6]) -> Result<Value, Str> {
     let time = time::timelocal(fields)?;
     if !is_windows() {
         return Ok(time);
@@ -61,14 +69,14 @@ pub fn time_local<T: Into<Sv>>(fields: [T; 6]) -> Result<Sv, PStr> {
 }
 
 /// Difference between local time and UTC in minutes at a Unix time. It is 0 if the time is out of range.
-pub fn get_time_zone(time: &Sv) -> i64 {
-    zone_at(time::localtime_sv(Some(time)), time)
+pub fn get_time_zone(time: &Value) -> i64 {
+    zone_at(time::localtime_value(Some(time)), time)
 }
 
 /// [`zone_difference`] for the local time and UTC at a Unix time, with the warnings of Perl if they are
 /// undefined because the time is out of range.
-fn zone_at(tm: Option<Tm>, time: &Sv) -> i64 {
-    let gm = time::gmtime_sv(Some(time));
+fn zone_at(tm: Option<Tm>, time: &Value) -> i64 {
+    let gm = time::gmtime_value(Some(time));
     let undefined = [tm.is_none(), gm.is_none()].into_iter().filter(|u| *u);
     for _ in undefined.clone() {
         warn_undef("multiplication (*)");
@@ -78,10 +86,8 @@ fn zone_at(tm: Option<Tm>, time: &Sv) -> i64 {
     zone_difference(&tm.unwrap_or_default(), &gm.unwrap_or_default())
 }
 
-/// `GetTimeZone($tm, $gm)`: time zone in minutes, from the local time and the UTC at some
+/// `GetTimeZone`: time zone in minutes, from the local time and the UTC at some
 /// time.
-///
-/// @perl Image::ExifTool::GetTimeZone
 pub fn zone_difference(tm: &Tm, gm: &Tm) -> i64 {
     // compute the number of minutes between localtime and gmtime
     let minutes = tm.hour * 60 + tm.min - (gm.hour * 60 + gm.min);
@@ -95,22 +101,8 @@ pub fn zone_difference(tm: &Tm, gm: &Tm) -> i64 {
     minutes + days * 24 * 60
 }
 
-/// [`zone_difference`] called from an expression. If one date wraps to the first of the next month,
-/// the day of the second list changes to the one before or after that of the first.
-pub(super) fn get_time_zone_sub(local: &Sv, utc: &Sv) -> Sv {
-    let (tm, gm) = (Tm::from_sv(local), Tm::from_sv(utc));
-    if let (Sv::Array(list), 2..) = (utc, tm.mday.abs_diff(gm.mday)) {
-        if let Some(day) = list.borrow_mut().get_mut(3) {
-            *day = Sv::Int(tm.mday - if tm.mday == 1 { 1 } else { -1 });
-        }
-    }
-    zone_difference(&tm, &gm).into()
-}
-
-/// `TimeZoneString($minutes)`: "+HH:MM"
-///
-/// @perl Image::ExifTool::TimeZoneString
-pub fn time_zone_string(minutes: impl Into<Sv>) -> String {
+/// `TimeZoneString`: "+HH:MM"
+pub fn time_zone_string(minutes: impl Into<Value>) -> String {
     let val = minutes.into();
     let number = numify_named(&val, "$min", "numeric lt (<)");
     if val.is_undef() {
@@ -121,7 +113,7 @@ pub fn time_zone_string(minutes: impl Into<Sv>) -> String {
         // result: from the second time on, it still has the negative number, which is used then.
         thread_local!(static NEGATED: Cell<bool> = const { Cell::new(false) });
         let negated = num::neg(&val);
-        if matches!(negated, Sv::Str(_)) && NEGATED.replace(true) {
+        if matches!(negated, Value::Str(_)) && NEGATED.replace(true) {
             ("-", number)
         } else {
             ("-", numify_warn(&negated, "addition (+)"))
@@ -131,35 +123,33 @@ pub fn time_zone_string(minutes: impl Into<Sv>) -> String {
     };
     minutes = num::int(&num::add(&minutes, &0.5.into())); // round off to nearest minute
     let hours = take_units(&mut minutes, 60);
-    psprintf!("%s%.2d:%.2d", sign, hours, minutes).to_text().into_owned()
+    strf!("%s%.2d:%.2d", sign, hours, minutes).to_text().into_owned()
 }
 
 /// Number of complete units in a value, which are removed from it.
-pub(super) fn take_units(val: &mut Sv, unit: i64) -> Sv {
+pub(super) fn take_units(val: &mut Value, unit: i64) -> Value {
     let n = num::int(&num::div(val, &unit.into()).unwrap_or_default());
     *val = num::sub(val, &num::mul(&n, &unit.into()));
     n
 }
 
-/// `TimeZoneString(\@tm, $time)`: the time zone for which `tm` is the local time at a Unix
+/// `TimeZoneString`: the time zone for which `tm` is the local time at a Unix
 /// time.
-pub fn time_zone_of(tm: &Tm, time: &Sv) -> String {
+pub fn time_zone_of(tm: &Tm, time: &Value) -> String {
     time_zone_string(zone_at(Some(*tm), time))
 }
 
-/// `TimeZoneString([localtime $time], $time)`: time zone in effect at a Unix time.
+/// `TimeZoneString`: time zone in effect at a Unix time.
 pub fn local_time_zone(time: i64) -> String {
     time_zone_of(&time::localtime(time), &time.into())
 }
 
 // ---- Unix time -------------------------------------------------------------------------
 
-/// `ConvertUnixTime($time, $toLocal, $dec)`: EXIF date and time for a Unix time, with the
+/// `ConvertUnixTime`: EXIF date and time for a Unix time, with the
 /// time zone for local times. `dec` is the number of decimals for the seconds, negative to
 /// remove trailing zeros, or `None` for the `SystemTimeRes` option.
-///
-/// @perl Image::ExifTool::ConvertUnixTime
-pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
+pub fn convert_unix_time(time: &Value, to_local: bool, dec: Option<i64>) -> Str {
     let time = numify_named(time, "$time", "numeric eq (==)");
     if time.to_num() == 0.0 {
         return "0000:00:00 00:00:00".into();
@@ -171,7 +161,7 @@ pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
         fraction += 1.0;
         seconds = num::sub(&seconds, &1.into());
     }
-    let digits = psprintf!("%.*f", dec.unsigned_abs(), fraction);
+    let digits = strf!("%.*f", dec.unsigned_abs(), fraction);
     // remove number before decimal and increment integer time if necessary
     let mut decimals = match digits.split_first() {
         Some((b'0', rest)) => rest,
@@ -190,8 +180,8 @@ pub fn convert_unix_time(time: &Sv, to_local: bool, dec: Option<i64>) -> PStr {
     }
     let keep_utc = globals::with(|g| g.keep_utc_time.truthy());
     let tm = match to_local && !keep_utc {
-        true => time::localtime_sv(Some(&seconds)),
-        false => time::gmtime_sv(Some(&seconds)),
+        true => time::localtime_value(Some(&seconds)),
+        false => time::gmtime_value(Some(&seconds)),
     };
     let zone = match (to_local, keep_utc) {
         (false, _) => String::new(),
@@ -215,30 +205,27 @@ pub fn exif_date(t: &Tm) -> String {
     format!("{year:4}:{mon:02}:{:02} {:02}:{:02}:{:02}", t.mday, t.hour, t.min, t.sec)
 }
 
-/// `GetUnixTime($str, $isLocal)`: Unix time of an EXIF date and time, or `None` if it isn't
+/// `GetUnixTime`: Unix time of an EXIF date and time, or `None` if it isn't
 /// one. `is_local` says what a time without time zone means: 1 for local time, 2 for UTC. A
 /// time zone is ignored if it is 0. The error is the message for a value that is out of range.
-///
-/// @perl Image::ExifTool::GetUnixTime
-pub fn try_get_unix_time(date: &[u8], is_local: i64) -> Result<Option<Sv>, PStr> {
+pub fn try_get_unix_time(date: &[u8], is_local: i64) -> Result<Option<Value>, Str> {
     if date == b"0000:00:00 00:00:00" {
-        return Ok(Some(Sv::Int(0)));
+        return Ok(Some(Value::Int(0)));
     }
     let Some(m) = rx!(r"^(\d+)[-:](\d+)[-:](\d+)\s+(\d+):(\d+):(\d+)(.*)").captures(date) else {
         return Ok(None);
     };
-    modules::load("Time::Local");
-    let field = |i| Sv::Str(m.pstr(i));
+    let field = |i| Value::Str(m.str(i));
     let zone = &m[7];
     let mut local = is_local != 0;
-    let mut offset = Sv::Int(0);
+    let mut offset = Value::Int(0);
     // use specified timezone offset (if given) instead of local system time
     // if we are converting a local time value
     if local {
         let zone = rx!(r"(?:Z|([-+])(\d+):(\d+))"; "i").captures(zone);
         if let Some(z) = &zone {
             if z.get(1).is_some() {
-                let minutes = num::add(&num::mul(&z.pstr(2).into(), &60.into()), &z.pstr(3).into());
+                let minutes = num::add(&num::mul(&z.str(2).into(), &60.into()), &z.str(3).into());
                 offset = num::mul(&minutes, &(if &z[1] == b"-" { -60 } else { 60 }).into());
             }
         }
@@ -252,31 +239,15 @@ pub fn try_get_unix_time(date: &[u8], is_local: i64) -> Result<Option<Sv>, PStr>
     };
     // handle fractional seconds
     if let Some(f) = rx!(r"^\.\d+").captures(zone) {
-        time = num::add(&time, &f.pstr(0).into());
+        time = num::add(&time, &f.str(0).into());
     }
     Ok(Some(time))
 }
 
 /// Same as [`try_get_unix_time`], but the result is also `None` for a value out of range, where
 /// ExifTool stops with an error.
-pub fn get_unix_time(date: &[u8], is_local: i64) -> Option<Sv> {
+pub fn get_unix_time(date: &[u8], is_local: i64) -> Option<Value> {
     try_get_unix_time(date, is_local).unwrap_or_default()
-}
-
-/// [`try_get_unix_time`] called from an expression.
-pub(super) fn get_unix_time_sub(args: &[Sv]) -> Sv {
-    let date = args.first().cloned().unwrap_or_default();
-    if date.is_undef() {
-        warn_undef_var("$timeStr", "string eq");
-        warn_undef_var("$timeStr", "pattern match (m//)");
-        return Sv::Undef;
-    }
-    let is_local = match args.get(1) {
-        Some(v) if v.str_eq("2") => 2,
-        Some(v) if v.truthy() => 1,
-        _ => 0,
-    };
-    try_get_unix_time(&date.to_pstr(), is_local).map_or_else(die, Option::unwrap_or_default)
 }
 
 // ---- new values ------------------------------------------------------------------------
@@ -285,13 +256,13 @@ pub(super) fn get_unix_time_sub(args: &[Sv]) -> Sv {
 #[derive(Default)]
 struct Parsed {
     /// The date without the following parts.
-    text: PStr,
-    fraction: PStr,
-    zone: PStr,
+    text: Str,
+    fraction: Str,
+    zone: Str,
 }
 
 impl ExifTool {
-    /// `$self->InverseDateTime($val, $tzFlag, $dateOnly)`: convert a date in about any format, or
+    /// `InverseDateTime`: convert a date in about any format, or
     /// in that of the `DateFormat` option, to `YYYY:mm:dd HH:MM:SS[.ss][+-HH:MM|Z]`. Returns
     /// undef after a warning if it isn't valid.
     ///
@@ -299,9 +270,7 @@ impl ExifTool {
     /// fractional seconds if it is false, and leaves them alone if it is `None`. With
     /// `date_only`, the date may be incomplete ("YYYY", "YYYY:mm", "YYYY:mm:dd" or without
     /// seconds).
-    ///
-    /// @perl Image::ExifTool::InverseDateTime
-    pub fn inverse_date_time(&mut self, val: &Sv, zone: Option<bool>, date_only: bool) -> Result<Sv, PStr> {
+    pub fn inverse_date_time(&mut self, val: &Value, zone: Option<bool>, date_only: bool) -> Result<Value, Str> {
         crate::engine::binary::init_order();
         let format = self.options.date_format.clone();
         let is_undef = val.is_undef();
@@ -310,21 +279,21 @@ impl ExifTool {
                 warn_undef_var("$val", op);
             }
         }
-        let val = val.to_pstr();
+        let val = val.to_str();
         let mut date = Parsed { text: val.clone(), ..Parsed::default() };
         if format.truthy() {
             if val.eq_ignore_ascii_case(b"now") {
                 return Ok(self.time_now(zone != Some(false)).into());
             }
             // only convert date if a format was specified and the date is recognizable
-            let error = match date.parse(&format.to_pstr(), is_undef) {
+            let error = match date.parse(&format.to_str(), is_undef) {
                 Ok(false) if self.options.strict_date.truthy() => "Invalid date/time (no year) using Time::Piece",
                 Ok(_) => "",
                 Err(e) => e,
             };
             if !error.is_empty() {
                 warn(format!("{error}\n"));
-                return Ok(Sv::Undef);
+                return Ok(Value::Undef);
             }
         } else if let Some(m) = rx!(r"([-+])(\d{1,2}):?(\d{2})\s*(DST)?$"; "i").captures(&val) {
             // strip off timezone first if it exists
@@ -341,11 +310,11 @@ impl ExifTool {
             Ok(Some(date)) => Ok(date.into()),
             Ok(None) => {
                 warn("Invalid date/time (use YYYY:mm:dd HH:MM:SS[.ss][+/-HH:MM|Z])\n");
-                Ok(Sv::Undef)
+                Ok(Value::Undef)
             }
             Err(Invalid::Warning(message)) => {
                 warn(message + "\n");
-                Ok(Sv::Undef)
+                Ok(Value::Undef)
             }
             Err(Invalid::Error(e)) => Err(e),
         }
@@ -356,14 +325,14 @@ impl Parsed {
     /// Convert a date in the format of the `DateFormat` option to the usual one. False if it
     /// doesn't have this format; fractional seconds and time zone are recognized anyway.
     /// The error is for dates that aren't tried.
-    fn parse(&mut self, format: &PStr, is_undef: bool) -> Result<bool, &'static str> {
+    fn parse(&mut self, format: &Str, is_undef: bool) -> Result<bool, &'static str> {
         let mut format = format.clone();
         // handle fractional seconds (%f) and time zone (%z)
-        if let Some(f) = rx!(r"(.*[^%])%f").replace(&format, |m| m.pstr(1)) {
+        if let Some(f) = rx!(r"(.*[^%])%f").replace(&format, |m| m.str(1)) {
             format = f;
             // take last .### as fractional seconds
             if let Some(m) = rx!(r"(.*)(\.\d+)").captures(&self.text.clone()) {
-                self.fraction = m.pstr(2);
+                self.fraction = m.str(2);
                 self.text = [m.before(), &m[1], m.after()].concat().into();
             }
         }
@@ -380,7 +349,7 @@ impl Parsed {
         }
         // handle %s format ourself (not supported in Fedora, see forum15032)
         if *format == b"%s"[..] {
-            let time = if is_undef { Sv::Undef } else { self.text.clone().into() };
+            let time = if is_undef { Value::Undef } else { self.text.clone().into() };
             self.text = convert_unix_time(&time, true, None);
             return Ok(true);
         }
@@ -408,7 +377,7 @@ enum Invalid {
     /// Text of a warning.
     Warning(String),
     /// An error of Time::Local.
-    Error(PStr),
+    Error(Str),
 }
 
 /// Put the numbers of a date in the standard format. `None` if there are too few of them.
@@ -417,21 +386,21 @@ fn standard_date(
     formatted: bool,
     zone: Option<bool>,
     date_only: bool,
-) -> Result<Option<PStr>, Invalid> {
+) -> Result<Option<Str>, Invalid> {
     let val = date.text;
     // get YYYY
     let Some(m) = rx!(r"\d{4}").captures(&val) else { return Ok(None) };
     let year = &m[0];
     // get mm, dd, HH, and maybe MM, SS, padded to 2 digits if necessary
-    let mut a: Vec<PStr> = rx!(r"\d{1,2}")
+    let mut a: Vec<Str> = rx!(r"\d{1,2}")
         .captures_iter(m.after())
-        .map(|m| if m[0].len() < 2 { [b"0", &m[0]].concat().into() } else { m.pstr(0) })
+        .map(|m| if m[0].len() < 2 { [b"0", &m[0]].concat().into() } else { m.str(0) })
         .collect();
     if a.len() < 3 {
-        let date = std::iter::once(PStr::from(year)).chain(a).collect::<Vec<_>>().join(&b":"[..]);
+        let date = std::iter::once(Str::from(year)).chain(a).collect::<Vec<_>>().join(&b":"[..]);
         return Ok(date_only.then(|| date.into()));
     }
-    let seconds = a.get(4).filter(|s| Sv::from(*s).to_num() < 60.0).cloned();
+    let seconds = a.get(4).filter(|s| Value::from(*s).to_num() < 60.0).cloned();
     while a.len() < 5 {
         a.push("00".into()); // add MM, SS if not given
     }
@@ -439,15 +408,15 @@ fn standard_date(
     let mut fraction = date.fraction;
     if !formatted {
         fraction = match rx!(r"(\.\d+)\s*$").captures(&val) {
-            Some(m) if a.len() > 5 => m.pstr(1),
-            _ => PStr::EMPTY,
+            Some(m) if a.len() > 5 => m.str(1),
+            _ => Str::EMPTY,
         };
     }
     // add/remove timezone if necessary
     let mut time_zone = date.zone;
-    let number = |i: usize| Sv::from(&a[i]);
+    let number = |i: usize| Value::from(&a[i]);
     match zone {
-        Some(true) if !Sv::from(&time_zone).truthy() => {
+        Some(true) if !Value::from(&time_zone).truthy() => {
             // determine timezone offset for this time
             let month = num::sub(&number(0), &1.into());
             let args = [number(4), number(3), number(2), number(1), month, year.into()];
@@ -455,7 +424,7 @@ fn standard_date(
             let difference = num::sub(&utc, &time_local(args).map_err(Invalid::Error)?);
             time_zone = time_zone_string(difference.to_num() / 60.0).into();
         }
-        Some(false) => (time_zone, fraction) = (PStr::EMPTY, PStr::EMPTY),
+        Some(false) => (time_zone, fraction) = (Str::EMPTY, Str::EMPTY),
         _ => {}
     }
     let seconds = match seconds {
@@ -477,16 +446,14 @@ fn standard_date(
 // ---- the DateFormat and GlobalTimeShift options ------------------------------------------
 
 impl ExifTool {
-    /// `$self->ConvertDateTime($date)`: apply the `GlobalTimeShift` and `DateFormat` options.
+    /// `ConvertDateTime`: apply the `GlobalTimeShift` and `DateFormat` options.
     /// With the `StrictDate` option, the result is undefined if the value isn't a date. The
     /// error is the message for a value that is out of range.
-    ///
-    /// @perl Image::ExifTool::ConvertDateTime
-    pub fn convert_date_time(&mut self, date: &Sv) -> Result<Sv, PStr> {
+    pub fn convert_date_time(&mut self, date: &Value) -> Result<Value, Str> {
         let mut date = date.clone();
         let shift = self.options.global_time_shift.clone();
         if shift.truthy() {
-            date = self.shift_global(date, &shift.to_pstr())?;
+            date = self.shift_global(date, &shift.to_str())?;
         }
         let format = self.options.date_format.clone();
         // only convert date if a format was specified and the date is recognizable
@@ -498,35 +465,34 @@ impl ExifTool {
             warn_undef_var("$date", "pattern match (m//)");
             return Ok(date);
         }
-        self.format_date(&date, &format.to_pstr())
+        self.format_date(&date, &format.to_str())
     }
 
     /// Apply the `GlobalTimeShift` option. The same offset is used for all dates of a file: it
     /// is what the shift changes in the first one, or in the tag given in the option.
-    fn shift_global(&mut self, date: Sv, shift: &PStr) -> Result<Sv, PStr> {
-        crate::engine::registry::load_file_of("Image::ExifTool::ShiftTime");
+    fn shift_global(&mut self, date: Value, shift: &Str) -> Result<Value, Str> {
         let (mut shift, mut dir) = (shift.clone(), 0);
         let mut reference = None;
         if let Some(m) = rx!(r"^((\d?[A-Z][-\w]*\w:)*)([A-Z][-\w]*\w)([-+])"; "i").captures(&shift.clone()) {
-            reference = Some((m.pstr(1), m.pstr(3)));
+            reference = Some((m.str(1), m.str(3)));
             dir = if &m[4] == b"-" { -1 } else { 1 };
             shift = shift.slice(m.end()..);
         }
         let known = match &self.global_time_offset {
-            Some(Sv::Hash(h)) => Some(h.clone()),
+            Some(Value::Hash(h)) => Some(h.clone()),
             _ => None,
         };
         let offset = match known {
             Some(h) => h,
             None => {
                 let offset = HashRef::default();
-                self.global_time_offset = Some(Sv::Hash(offset.clone()));
+                self.global_time_offset = Some(Value::Hash(offset.clone()));
                 if let Some(key) = self.time_shift_reference(reference)? {
                     // determine initial shift from this tag
                     let val = self.get_value(key, Some(ValueType::ValueConv));
                     if val.is_defined() {
                         // (if this fails, the next call tries again)
-                        let _ = shift_time(&mut val.to_pstr(), &shift, dir, Some(&offset));
+                        let _ = shift_time(&mut val.to_str(), &shift, dir, Some(&offset));
                     }
                 }
                 offset
@@ -536,7 +502,7 @@ impl ExifTool {
         if date.is_undef() {
             warn_undef_var("$val", "concatenation (.) or string");
         }
-        let mut new = date.to_pstr();
+        let mut new = date.to_str();
         Ok(match shift_time(&mut new, &shift, dir, Some(&offset)) {
             Ok(()) => new.into(),
             Err(_) => date,
@@ -545,7 +511,7 @@ impl ExifTool {
 
     /// Key of the tag that determines the global time shift: the one given in the option (with
     /// its groups), or the first requested date/time tag.
-    fn time_shift_reference(&mut self, tag: Option<(PStr, PStr)>) -> Result<Option<PStr>, PStr> {
+    fn time_shift_reference(&mut self, tag: Option<(Str, Str)>) -> Result<Option<Str>, Str> {
         // (see forum16692 for a discussion about why this code was added)
         if let Some((group, name)) = tag {
             let mut keys = self.keys_named(&name)?;
@@ -557,14 +523,13 @@ impl ExifTool {
             }
         }
         let requested = match &self.options.request_tags {
-            Sv::Array(tags) if self.flag("TAGS_FROM_FILE") => tags.borrow().clone(),
+            Value::Array(tags) if self.flag("TAGS_FROM_FILE") => tags.borrow().clone(),
             _ => return Ok(None),
         };
-        for name in requested.iter().map(Sv::to_pstr).filter(|t| rx!("date"; "i").is_match(t)) {
+        for name in requested.iter().map(Value::to_str).filter(|t| rx!("date"; "i").is_match(t)) {
             // select the first tag that calls this routine in its PrintConv
-            let is_date = |key: &PStr| {
-                let conv = self.tag_info.get(key).map(|t| t.get("PrintConv").to_pstr());
-                conv.is_some_and(|c| rx!("ConvertDateTime").is_match(&c))
+            let is_date = |key: &Str| {
+                self.tag_info.get(key).is_some_and(|t| is_date_time(t.print_conv()))
             };
             if let Some(key) = self.keys_named(&name)?.into_iter().find(is_date) {
                 return Ok(Some(key));
@@ -574,26 +539,25 @@ impl ExifTool {
     }
 
     /// Sorted keys of the tags with a name, which may contain a regular expression.
-    fn keys_named(&self, name: &[u8]) -> Result<Vec<PStr>, PStr> {
+    fn keys_named(&self, name: &[u8]) -> Result<Vec<Str>, Str> {
         let re = Regex::cached(&[b"^", name, br"( \(|$)"].concat(), "i")?;
-        let mut keys: Vec<PStr> = self.value.keys().filter(|k| re.is_match(k)).cloned().collect();
+        let mut keys: Vec<Str> = self.value.keys().filter(|k| re.is_match(k)).cloned().collect();
         keys.sort_unstable();
         Ok(keys)
     }
 
-    fn format_date(&mut self, date: &Sv, format: &PStr) -> Result<Sv, PStr> {
-        let text = date.to_pstr();
+    fn format_date(&mut self, date: &Value, format: &Str) -> Result<Value, Str> {
+        let text = date.to_str();
         // separate time zone if it exists
         let zone = rx!(r"([-+]\d{2}:\d{2}|Z)$").captures(&text);
         let text = zone.as_ref().map_or(&text[..], |m| m.before());
         let Some(mut t) = split_date(text) else {
             return Ok(match &zone {
-                _ if self.options.strict_date.truthy() => Sv::Undef,
+                _ if self.options.strict_date.truthy() => Value::Undef,
                 Some(_) => text.into(),
                 None => date.clone(), // (this may be a reference to binary data)
             });
         };
-        modules::load("POSIX");
         let mut format = format.clone();
         // parse our %f fractional seconds first (and round up seconds if necessary)
         // - if there are multiple %f codes, they all get the same number of digits as the first
@@ -609,9 +573,8 @@ impl ExifTool {
         if rx!(r"%:?[sz]").is_match(&format) {
             // use system time zone unless otherwise specified
             let zone = match zone {
-                Some(m) => m.pstr(1),
+                Some(m) => m.str(1),
                 None => {
-                    modules::load("Time::Local");
                     let tm = Tm { min: t[1].to_int(), hour: t[2].to_int(), mday: t[3].to_int(), ..Tm::default() };
                     time_zone_of(&tm, &time_local(t.clone())?).into()
                 }
@@ -622,17 +585,16 @@ impl ExifTool {
             let zone: Vec<u8> = zone.iter().copied().filter(|&b| b != b':').collect();
             format = replace_code(rx!(r"(^|[^%])((%%)*)%z"), &format, &zone); // convert '%z' format codes
             if rx!("%s").is_match(&format) {
-                modules::load("Time::Local");
                 // calculate seconds since the Epoch, UTC
-                let zone = Sv::from(zone).to_int();
+                let zone = Value::from(zone).to_int();
                 let time = num::sub(&time::timegm(t.clone())?, &(60 * (zone - zone / 100 * 40)).into());
-                format = replace_code(rx!(r"(^|[^%])((%%)*)%s"), &format, &time.to_pstr());
+                format = replace_code(rx!(r"(^|[^%])((%%)*)%s"), &format, &time.to_str());
             }
         }
-        let mut args = vec![Sv::Str(format.clone())];
+        let mut args = vec![Value::Str(format.clone())];
         args.extend(t);
         args[6] = num::sub(&args[6], &1900.into()); // strftime year starts from 1900
-        let date = time::strftime_sv(&args)?; // generate the formatted date/time
+        let date = time::strftime_values(&args)?; // generate the formatted date/time
         if !format.is_ascii() {
             return Ok(self.sanitize(&date.into()));
         }
@@ -650,31 +612,31 @@ impl ExifTool {
 /// - slashes instead of colons in date (RolleiD330, ImpressCam)
 /// - date/time values separated by colon instead of space (Polariod, Sanyo, Sharp, Vivitar)
 /// - single-digit seconds with leading space (HP scanners)
-fn split_date(date: &[u8]) -> Option<[Sv; 6]> {
-    let mut numbers = date.split(|b| !b.is_ascii_digit()).filter(|n| !n.is_empty()).map(Sv::from);
+fn split_date(date: &[u8]) -> Option<[Value; 6]> {
+    let mut numbers = date.split(|b| !b.is_ascii_digit()).filter(|n| !n.is_empty()).map(Value::from);
     let year = numbers.next().filter(|y| (1000.0..3000.0).contains(&y.to_num()))?;
     // add month, day, h, m, s if necessary
-    let [month, day, hour, min, sec] = [1, 1, 0, 0, 0].map(|default| numbers.next().unwrap_or(Sv::Int(default)));
+    let [month, day, hour, min, sec] = [1, 1, 0, 0, 0].map(|default| numbers.next().unwrap_or(Value::Int(default)));
     Some([sec, min, hour, day, num::sub(&month, &1.into()), year]) // base month is 1
 }
 
 /// `%f`: fractional seconds of a date, rounded to a number of digits. This may increase the
 /// time.
-fn fractional_seconds(date: &[u8], digits: Option<i64>, time: &mut [Sv; 6]) -> PStr {
-    let fraction = rx!(r"\.\d+").captures(date).map(|m| m.pstr(0));
+fn fractional_seconds(date: &[u8], digits: Option<i64>, time: &mut [Value; 6]) -> Str {
+    let fraction = rx!(r"\.\d+").captures(date).map(|m| m.str(0));
     let Some(digits) = digits.map(|n| usize::try_from(n).unwrap_or(0).min(1000)) else {
         return fraction.unwrap_or_default();
     };
     let mut fraction = match fraction {
         Some(f) => f.to_vec(),
-        None if digits == 0 => return PStr::EMPTY,
+        None if digits == 0 => return Str::EMPTY,
         None => b".".to_vec(),
     };
     if digits + 1 >= fraction.len() {
         fraction.resize(digits + 1, b'0');
         return fraction.into();
     }
-    let rounded = num::fmt_f(Sv::from(fraction).to_num(), digits, false);
+    let rounded = num::fmt_f(Value::from(fraction).to_num(), digits, false);
     if rounded.starts_with('1') {
         next_second(time);
     }
@@ -682,7 +644,7 @@ fn fractional_seconds(date: &[u8], digits: Option<i64>, time: &mut [Sv; 6]) -> P
 }
 
 /// Round up to the next second.
-fn next_second(time: &mut [Sv; 6]) {
+fn next_second(time: &mut [Value; 6]) {
     let days = days_in_month(time[4].to_int() + 1, time[5].to_int());
     // seconds, minutes, hours, day, month
     let ranges = [0..60, 0..60, 0..24, 1..days + 1, 0..12];
@@ -698,20 +660,20 @@ fn next_second(time: &mut [Sv; 6]) {
 }
 
 /// Replace a format code. The expression has two groups for the text before it.
-fn replace_code(code: &Regex, format: &PStr, text: &[u8]) -> PStr {
+fn replace_code(code: &Regex, format: &Str, text: &[u8]) -> Str {
     code.replace_all(format, |m| [&m[1], &m[2], text].concat().into()).unwrap_or_else(|| format.clone())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perl::collect_warnings;
+    use crate::warnings::collect_warnings;
 
     /// All warnings of Perl for a time that is out of range.
     #[test]
     fn times_out_of_range() {
-        let time: Sv = 4_796_444_694_690_811_904_i64.into();
-        let warnings = |f: fn(&Sv) -> PStr| {
+        let time: Value = 4_796_444_694_690_811_904_i64.into();
+        let warnings = |f: fn(&Value) -> Str| {
             let (date, warnings) = collect_warnings(|| f(&time));
             (date.to_text().to_string(), warnings.iter().map(|w| w.to_text().to_string()).collect::<Vec<_>>())
         };

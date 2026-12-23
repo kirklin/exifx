@@ -1,44 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Tag definitions: what Perl code calls `$tagInfo`.
+//! The definitions of tags while the program runs.
 //!
-//! ExifTool changes tag definitions while it runs (it fills in groups, adds
-//! descriptions, adjusts conversions for odd files), and identifies tags by the
-//! address of their definition. So a definition is a shared [`TagRef`] with
-//! interior mutability, just like the hash reference it replaces.
+//! The tag tables in [`crate::tables`] are constant, but ExifTool changes definitions while it reads a file: it fills in
+//! groups, adds tags that aren't in the tables, and adjusts conversions for odd files. Tags are identified by the address
+//! of their definition. So a definition is a shared [`TagRef`] whose attributes can be changed.
 //!
-//! The attributes that matter for speed have typed accessors (`tag.name()`,
-//! `tag.unknown()`, `tag.print_conv()`). Every attribute, typed or not, can also
-//! be reached by its Perl name with [`TagInfo::get`] and [`TagInfo::set`].
+//! The attributes that are used often have functions of their own (`tag.name()`, `tag.unknown()`, `tag.print_conv()`).
+//! Those with simple values can also be reached by their name with [`TagInfo::get`] and [`TagInfo::set`].
 
 use super::table::Table;
-use crate::data::{Kind, Node};
-use crate::perl::eval::Program;
-use crate::perl::{CodeRef, HashRef, PStr, Sv};
-use std::cell::{Cell, OnceCell, RefCell};
+use crate::tables::Cx;
+use crate::tables::def::{Attr, CondFn, Conv, ConvFn, CountFn, Data, Id, Info, SubDir};
+use crate::value::{Str, Value};
 use std::fmt;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// Shared tag definition (`$tagInfo`). Compare with [`Rc::ptr_eq`] or [`same_tag`].
+/// Shared definition of a tag. Compare with [`Rc::ptr_eq`] or [`same_tag`].
 pub type TagRef = Rc<TagInfo>;
 
-/// `$tagInfo1 eq $tagInfo2`
+/// Is this the same definition?
 pub fn same_tag(a: &TagRef, b: &TagRef) -> bool {
     Rc::ptr_eq(a, b)
 }
 
 // ---- tag ID ----------------------------------------------------------------
 
-/// The key of a tag in its table. Perl hash keys are strings, but nearly all tag
-/// IDs are integers, so canonical decimal integers are stored as such.
+/// The key of a tag in its table. Nearly all of them are numbers. A text that looks like a number is the same as the
+/// number.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TagId {
     Int(i64),
-    Str(PStr),
+    Str(Str),
 }
 
 impl TagId {
-    /// The ID for a Perl hash key: "12" is the same tag as 12, "012" isn't.
-    pub fn new(key: PStr) -> TagId {
+    /// The ID for a text: "12" is the same tag as 12, "012" isn't.
+    pub fn new(key: Str) -> TagId {
         match canonical_int(&key) {
             Some(i) => TagId::Int(i),
             None => TagId::Str(key),
@@ -56,7 +54,7 @@ impl TagId {
         matches!(self, TagId::Int(_))
     }
 
-    /// `$tagID =~ /^\d+$/`: definitions are generated only for such IDs if they are unknown.
+    /// Does this consist of digits? Definitions are generated only for such IDs if they are unknown.
     pub fn is_digits(&self) -> bool {
         match self {
             TagId::Int(i) => *i >= 0,
@@ -64,35 +62,35 @@ impl TagId {
         }
     }
 
-    /// `sprintf("0x%.4x", $tagID)`
+    /// The hexadecimal number with at least 4 digits: "0x010f"
     pub fn to_hex(&self) -> String {
-        format!("0x{:04x}", crate::perl::num::to_uv(&self.to_sv()))
+        format!("0x{:04x}", crate::value::num::to_uv(&self.to_value()))
     }
 
-    pub fn to_pstr(&self) -> PStr {
+    pub fn to_str(&self) -> Str {
         match self {
-            TagId::Int(i) => PStr::from(i.to_string()),
+            TagId::Int(i) => Str::from(i.to_string()),
             TagId::Str(s) => s.clone(),
         }
     }
 
-    pub fn to_sv(&self) -> Sv {
+    pub fn to_value(&self) -> Value {
         match self {
-            TagId::Int(i) => Sv::Int(*i),
-            TagId::Str(s) => Sv::Str(s.clone()),
+            TagId::Int(i) => Value::Int(*i),
+            TagId::Str(s) => Value::Str(s.clone()),
         }
     }
 
-    /// Numeric value, for tables sorted with `<=>` (IDs may be like "586.1").
+    /// The number, for tables sorted by it (IDs may be like "586.1").
     pub fn num(&self) -> f64 {
         match self {
             TagId::Int(i) => *i as f64,
-            TagId::Str(s) => crate::perl::num::parse_num(s).to_num(),
+            TagId::Str(s) => crate::value::num::parse_num(s).to_num(),
         }
     }
 }
 
-/// Value of a string that is exactly how Perl would print an integer.
+/// The number if a text is written exactly like one.
 fn canonical_int(s: &[u8]) -> Option<i64> {
     let digits = s.strip_prefix(b"-").unwrap_or(s);
     if digits.is_empty() || digits.len() > 19 || !digits.iter().all(u8::is_ascii_digit) {
@@ -138,13 +136,13 @@ impl From<usize> for TagId {
     }
 }
 
-impl From<PStr> for TagId {
-    fn from(s: PStr) -> TagId {
+impl From<Str> for TagId {
+    fn from(s: Str) -> TagId {
         TagId::new(s)
     }
 }
-impl From<&PStr> for TagId {
-    fn from(s: &PStr) -> TagId {
+impl From<&Str> for TagId {
+    fn from(s: &Str) -> TagId {
         TagId::new(s.clone())
     }
 }
@@ -163,17 +161,25 @@ impl From<&[u8]> for TagId {
         TagId::new(s.into())
     }
 }
-impl From<&Sv> for TagId {
-    fn from(v: &Sv) -> TagId {
+impl From<&Value> for TagId {
+    fn from(v: &Value) -> TagId {
         match v {
-            Sv::Int(i) => TagId::Int(*i),
-            other => TagId::new(other.to_pstr()),
+            Value::Int(i) => TagId::Int(*i),
+            other => TagId::new(other.to_str()),
         }
     }
 }
-impl From<Sv> for TagId {
-    fn from(v: Sv) -> TagId {
+impl From<Value> for TagId {
+    fn from(v: Value) -> TagId {
         TagId::from(&v)
+    }
+}
+impl From<Id> for TagId {
+    fn from(id: Id) -> TagId {
+        match id {
+            Id::Int(n) => TagId::Int(n),
+            Id::Text(text) => TagId::Str(Str::from_static(text)),
+        }
     }
 }
 impl From<&TagId> for TagId {
@@ -184,35 +190,35 @@ impl From<&TagId> for TagId {
 
 // ---- groups ----------------------------------------------------------------
 
-/// A `Groups` hash: group names for families 0, 1 and 2. ExifTool shares these
-/// between tags, and fills in missing names from the table as they are needed.
+/// Names of the groups in the families 0, 1 and 2. Missing names are those of the table, and are filled in when the tag
+/// is used.
 #[derive(Default)]
-pub struct Groups([RefCell<Option<PStr>>; 3]);
+pub struct Groups([RefCell<Option<Str>>; 3]);
 
 pub type GroupsRef = Rc<Groups>;
 
 impl Groups {
-    pub fn new(g0: Option<PStr>, g1: Option<PStr>, g2: Option<PStr>) -> Groups {
+    pub fn new(g0: Option<Str>, g1: Option<Str>, g2: Option<Str>) -> Groups {
         Groups([RefCell::new(g0), RefCell::new(g1), RefCell::new(g2)])
     }
 
     /// Name for a family (0-2), or `None` if not set.
-    pub fn get(&self, family: usize) -> Option<PStr> {
+    pub fn get(&self, family: usize) -> Option<Str> {
         self.0.get(family)?.borrow().clone()
     }
 
     /// Name for a family, or the empty string.
-    pub fn name(&self, family: usize) -> PStr {
+    pub fn name(&self, family: usize) -> Str {
         self.get(family).unwrap_or_default()
     }
 
-    pub fn set(&self, family: usize, name: impl Into<PStr>) {
+    pub fn set(&self, family: usize, name: impl Into<Str>) {
         if let Some(g) = self.0.get(family) {
             *g.borrow_mut() = Some(name.into());
         }
     }
 
-    /// Independent copy (`{ %$groups }`).
+    /// Independent copy.
     pub fn copy(&self) -> Groups {
         Groups::new(self.get(0), self.get(1), self.get(2))
     }
@@ -225,31 +231,9 @@ impl Groups {
             }
         }
     }
-
-    pub fn from_sv(v: &Sv) -> Groups {
-        let g = Groups::default();
-        if let Some(h) = v.as_hash() {
-            for (k, v) in h.iter() {
-                if let [d @ b'0'..=b'2'] = k.as_bytes() {
-                    g.set((d - b'0') as usize, v.to_pstr());
-                }
-            }
-        }
-        g
-    }
-
-    pub fn to_sv(&self) -> Sv {
-        let mut h = crate::perl::Hv::new();
-        for i in 0..3 {
-            if let Some(g) = self.get(i) {
-                h.insert(PStr::from(i.to_string()), Sv::Str(g));
-            }
-        }
-        Sv::hash(h)
-    }
 }
 
-/// Build a `Groups` value for [`TagInfo::set`]: `groups!(2 => "Time")`.
+/// Build the groups of a tag: `groups!(2 => "Time")`.
 #[macro_export]
 macro_rules! groups {
     ($($f:literal => $n:expr),* $(,)?) => {{
@@ -259,221 +243,20 @@ macro_rules! groups {
     }};
 }
 
-// ---- expressions and conversions -------------------------------------------
-
-/// A Perl expression from a tag table, compiled when first used.
-pub struct Expr {
-    pub src: PStr,
-    pub(crate) prog: OnceCell<Rc<Program>>,
-    uses_value: OnceCell<bool>,
-}
-
-impl Expr {
-    pub fn new(src: impl Into<PStr>) -> Rc<Expr> {
-        Rc::new(Expr { src: src.into(), prog: OnceCell::new(), uses_value: OnceCell::new() })
-    }
-
-    /// Does a `Condition` depend on the value: `$condition =~ /\$(valPt|format|count)\b/`
-    pub fn uses_value(&self) -> bool {
-        *self.uses_value.get_or_init(|| {
-            let src = &self.src;
-            src.iter().enumerate().filter(|(_, b)| **b == b'$').any(|(i, _)| {
-                ["valPt", "format", "count"].iter().any(|n| {
-                    let rest = src[i + 1..].strip_prefix(n.as_bytes());
-                    rest.is_some_and(|r| !r.first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'))
-                })
-            })
-        })
-    }
-
-    /// The compiled expression.
-    pub fn program(&self) -> Result<Rc<Program>, PStr> {
-        if let Some(p) = self.prog.get() {
-            return Ok(p.clone());
-        }
-        let p = crate::perl::eval::compile_scalar(&self.src)?;
-        Ok(self.prog.get_or_init(|| p).clone())
-    }
-}
-
-impl fmt::Debug for Expr {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Expr({})", self.src)
-    }
-}
-
-/// A conversion: the value of `PrintConv`, `ValueConv`, `RawConv` or one of
-/// their inverses.
-#[derive(Clone, Debug)]
-pub enum Conv {
-    /// Perl expression.
-    Expr(Rc<Expr>),
-    /// Code reference.
-    Code(CodeRef),
-    /// Lookup table. May contain the special keys `OTHER` and `BITMASK`.
-    Hash(HashRef),
-    /// Separate conversions for the items of a list.
-    List(Rc<Vec<Option<Conv>>>),
-}
-
-impl Conv {
-    pub fn expr(src: impl Into<PStr>) -> Conv {
-        Conv::Expr(Expr::new(src))
-    }
-
-    pub fn from_sv(v: &Sv) -> Option<Conv> {
-        Some(match v {
-            Sv::Undef => return None,
-            Sv::Hash(h) => Conv::Hash(h.clone()),
-            Sv::Code(c) => Conv::Code(c.clone()),
-            Sv::Array(a) => Conv::List(Rc::new(a.borrow().iter().map(Conv::from_sv).collect())),
-            other => Conv::expr(other.to_pstr()),
-        })
-    }
-
-    pub fn to_sv(&self) -> Sv {
-        match self {
-            Conv::Expr(e) => Sv::Str(e.src.clone()),
-            Conv::Code(c) => Sv::Code(c.clone()),
-            Conv::Hash(h) => Sv::Hash(h.clone()),
-            Conv::List(l) => {
-                Sv::list(l.iter().map(|c| c.as_ref().map_or(Sv::Undef, Conv::to_sv)).collect())
-            }
-        }
-    }
-
-    /// The lookup, if this is a hash conversion.
-    pub fn as_hash(&self) -> Option<&HashRef> {
-        match self {
-            Conv::Hash(h) => Some(h),
-            _ => None,
-        }
-    }
-
-    /// The source of an expression.
-    pub fn src(&self) -> Option<&PStr> {
-        match self {
-            Conv::Expr(e) => Some(&e.src),
-            _ => None,
-        }
-    }
-}
-
-/// A `SubDirectory` attribute. To change one, store a modified copy in the tag.
-#[derive(Clone, Default, Debug)]
-pub struct SubDir {
-    /// `TagTable`: full name of the table ("Image::ExifTool::Exif::Main").
-    pub tag_table: Option<PStr>,
-    /// `Start`: expression for the start of the directory.
-    pub start: Option<Rc<Expr>>,
-    /// `Base`: expression for the base of the offsets.
-    pub base: Option<Rc<Expr>>,
-    /// `Validate`: expression that must be true.
-    pub validate: Option<Rc<Expr>>,
-    pub byte_order: Option<PStr>,
-    pub dir_name: Option<PStr>,
-    pub process_proc: Option<CodeRef>,
-    pub write_proc: Option<CodeRef>,
-    pub max_subdirs: Option<i64>,
-    pub decrypt_start: Option<i64>,
-    pub dir_offset: Option<i64>,
-    /// `FixBase`
-    pub fix_base: Option<i64>,
-    /// Everything else, by Perl name.
-    pub extra: Vec<(PStr, Sv)>,
-}
-
-impl SubDir {
-    /// `{ TagTable => $name }`
-    pub fn table(name: impl Into<PStr>) -> SubDir {
-        SubDir { tag_table: Some(name.into()), ..SubDir::default() }
-    }
-
-    /// Any attribute by its Perl name.
-    pub fn get(&self, key: &str) -> Sv {
-        let expr = |e: &Option<Rc<Expr>>| Sv::from(e.as_ref().map(|e| e.src.clone()));
-        let code = |c: &Option<CodeRef>| c.clone().map_or(Sv::Undef, Sv::Code);
-        match key {
-            "TagTable" => self.tag_table.clone().into(),
-            "Start" => expr(&self.start),
-            "Base" => expr(&self.base),
-            "Validate" => expr(&self.validate),
-            "ByteOrder" => self.byte_order.clone().into(),
-            "DirName" => self.dir_name.clone().into(),
-            "ProcessProc" => code(&self.process_proc),
-            "WriteProc" => code(&self.write_proc),
-            "MaxSubdirs" => self.max_subdirs.into(),
-            "DecryptStart" => self.decrypt_start.into(),
-            "DirOffset" => self.dir_offset.into(),
-            "FixBase" => self.fix_base.into(),
-            _ => self
-                .extra
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map_or(Sv::Undef, |(_, v)| v.clone()),
-        }
-    }
-
-    pub fn set(&mut self, key: &str, v: Sv) {
-        let expr = |v: &Sv| v.is_defined().then(|| Expr::new(v.to_pstr()));
-        match key {
-            "TagTable" => self.tag_table = v.defined().map(|v| v.to_pstr()),
-            "Start" => self.start = expr(&v),
-            "Base" => self.base = expr(&v),
-            "Validate" => self.validate = expr(&v),
-            "ByteOrder" => self.byte_order = v.defined().map(|v| v.to_pstr()),
-            "DirName" => self.dir_name = v.defined().map(|v| v.to_pstr()),
-            "ProcessProc" => self.process_proc = code_from_sv(&v),
-            "WriteProc" => self.write_proc = code_from_sv(&v),
-            "MaxSubdirs" => self.max_subdirs = v.defined().map(|v| v.to_int()),
-            "DecryptStart" => self.decrypt_start = v.defined().map(|v| v.to_int()),
-            "DirOffset" => self.dir_offset = v.defined().map(|v| v.to_int()),
-            "FixBase" => self.fix_base = v.defined().map(|v| v.to_int()),
-            _ => match self.extra.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, old)) => *old = v,
-                None => self.extra.push((key.into(), v)),
-            },
-        }
-    }
-
-    pub fn from_sv(v: &Sv) -> SubDir {
-        let mut s = SubDir::default();
-        if let Some(h) = v.as_hash() {
-            for (k, v) in h.iter() {
-                s.set(&k.to_text(), v.clone());
-            }
-        }
-        s
-    }
-
-    pub fn to_sv(&self) -> Sv {
-        let mut h = crate::perl::Hv::new();
-        for k in [
-            "TagTable", "Start", "Base", "Validate", "ByteOrder", "DirName", "ProcessProc", "WriteProc",
-            "MaxSubdirs", "DecryptStart", "DirOffset", "FixBase",
-        ] {
-            let v = self.get(k);
-            if v.is_defined() {
-                h.insert(k.into(), v);
-            }
-        }
-        for (k, v) in &self.extra {
-            h.insert(k.clone(), v.clone());
-        }
-        Sv::hash(h)
-    }
-}
-
-/// A subroutine given as a code reference or by name.
-pub fn code_from_sv(v: &Sv) -> Option<CodeRef> {
-    match v {
-        Sv::Undef => None,
-        Sv::Code(c) => Some(c.clone()),
-        other => Some(super::registry::find_code(&other.to_text())),
-    }
-}
-
 // ---- tag definition ---------------------------------------------------------
+
+/// Whether the definition is used, if there are several for a tag.
+#[derive(Clone, Copy)]
+pub enum Condition {
+    Any(CondFn),
+    /// This depends on the data of the value, its format or the number of items.
+    Data(CondFn),
+    /// The data of the value must start with these bytes.
+    Start(&'static [u8]),
+}
+
+/// Tags from which a composite tag is calculated: position in the lists of values, and name.
+pub type Sources = &'static [(usize, &'static str)];
 
 /// Marks an integer attribute that isn't defined.
 const NONE: i64 = i64::MIN;
@@ -482,24 +265,30 @@ macro_rules! tag_info {
     (
         str { $( $sk:literal $sf:ident $ss:ident; )* }
         int { $( $ik:literal $if_:ident $is:ident; )* }
-        conv { $( $ck:literal $cf:ident $cs:ident; )* }
+        conv { $( $(#[$doc:meta])* $cf:ident $cs:ident; )* }
     ) => {
-        /// A tag definition. See the module documentation.
+        /// The definition of a tag. See the module documentation.
         #[derive(Clone)]
         pub struct TagInfo {
-            $( $sf: RefCell<Option<PStr>>, )*
+            $( $sf: RefCell<Option<Str>>, )*
             $( $if_: Cell<i64>, )*
-            $( $cf: RefCell<Option<Conv>>, )*
+            /// (`Conv::None` stands for one that is undefined on purpose.)
+            $( $cf: Cell<Option<Conv>>, )*
+            /// The constant definition, if there is one. Everything that is used rarely is only there.
+            def: Cell<Option<&'static Info>>,
+            /// The constant definition of the field, if this is one of a structure whose tag has a definition of its own.
+            field: Cell<Option<&'static Info>>,
             id: RefCell<Option<TagId>>,
             table: Cell<Option<Table>>,
             groups: RefCell<Option<GroupsRef>>,
-            condition: RefCell<Option<Rc<Expr>>>,
+            condition: Cell<Option<Condition>>,
             sub_dir: RefCell<Option<Rc<SubDir>>>,
             struct_: Cell<Option<Table>>,
-            require: RefCell<Option<Rc<Vec<(usize, PStr)>>>>,
-            desire: RefCell<Option<Rc<Vec<(usize, PStr)>>>>,
-            inhibit: RefCell<Option<Rc<Vec<(usize, PStr)>>>>,
-            extra: RefCell<Vec<(PStr, Sv)>>,
+            /// The definition from which one for another language was made.
+            source: RefCell<Option<TagRef>>,
+            /// The structure that contains this field.
+            parent: RefCell<Option<TagRef>>,
+            extra: RefCell<Vec<(Str, Value)>>,
         }
 
         impl Default for TagInfo {
@@ -507,16 +296,17 @@ macro_rules! tag_info {
                 TagInfo {
                     $( $sf: RefCell::new(None), )*
                     $( $if_: Cell::new(NONE), )*
-                    $( $cf: RefCell::new(None), )*
+                    $( $cf: Cell::new(None), )*
+                    def: Cell::new(None),
+                    field: Cell::new(None),
                     id: RefCell::new(None),
                     table: Cell::new(None),
                     groups: RefCell::new(None),
-                    condition: RefCell::new(None),
+                    condition: Cell::new(None),
                     sub_dir: RefCell::new(None),
                     struct_: Cell::new(None),
-                    require: RefCell::new(None),
-                    desire: RefCell::new(None),
-                    inhibit: RefCell::new(None),
+                    source: RefCell::new(None),
+                    parent: RefCell::new(None),
                     extra: RefCell::new(Vec::new()),
                 }
             }
@@ -524,12 +314,11 @@ macro_rules! tag_info {
 
         impl TagInfo {
             $(
-                #[doc = concat!("`$$tagInfo{", $sk, "}`")]
-                pub fn $sf(&self) -> Option<PStr> { self.$sf.borrow().clone() }
-                pub fn $ss(&self, v: impl Into<PStr>) { *self.$sf.borrow_mut() = Some(v.into()); }
+                pub fn $sf(&self) -> Option<Str> { self.$sf.borrow().clone() }
+                pub fn $ss(&self, v: impl Into<Str>) { *self.$sf.borrow_mut() = Some(v.into()); }
             )*
             $(
-                #[doc = concat!("`$$tagInfo{", $ik, "}`: `None` if undefined.")]
+                /// `None` if undefined.
                 pub fn $if_(&self) -> Option<i64> {
                     let v = self.$if_.get();
                     (v != NONE).then_some(v)
@@ -537,90 +326,64 @@ macro_rules! tag_info {
                 pub fn $is(&self, v: i64) { self.$if_.set(v); }
             )*
             $(
-                #[doc = concat!("`$$tagInfo{", $ck, "}`")]
-                pub fn $cf(&self) -> Option<Conv> { self.$cf.borrow().clone() }
-                pub fn $cs(&self, v: Option<Conv>) { *self.$cf.borrow_mut() = v; }
+                $(#[$doc])*
+                pub fn $cf(&self) -> Option<Conv> { self.$cf.get().filter(|c| !matches!(c, Conv::None)) }
+                pub fn $cs(&self, v: Option<Conv>) { self.$cf.set(v); }
             )*
 
-            /// Any attribute by its Perl name (undef if it doesn't exist).
-            pub fn get(&self, key: &str) -> Sv {
+            /// An attribute with a simple value (undefined if it doesn't exist).
+            pub fn get(&self, key: &str) -> Value {
                 match key {
                     $( $sk => self.$sf().into(), )*
                     $( $ik => self.$if_().into(), )*
-                    $( $ck => self.$cf().map_or(Sv::Undef, |c| c.to_sv()), )*
-                    "TagID" => self.id.borrow().as_ref().map_or(Sv::Undef, TagId::to_sv),
-                    "Table" => self.table.get().map_or(Sv::Undef, Sv::Table),
-                    "Groups" => self.groups().map_or(Sv::Undef, |g| g.to_sv()),
-                    "Condition" => self.condition().map_or(Sv::Undef, |e| Sv::Str(e.src.clone())),
-                    "SubDirectory" => self.sub_dir().map_or(Sv::Undef, |s| s.to_sv()),
-                    "Struct" => self.struct_.get().map_or_else(|| self.extra_get(key), Sv::Table),
-                    "Require" => dep_sv(&self.require()),
-                    "Desire" => dep_sv(&self.desire()),
-                    "Inhibit" => dep_sv(&self.inhibit()),
+                    "TagID" => self.id.borrow().as_ref().map_or(Value::Undef, TagId::to_value),
                     _ => self.extra_get(key),
                 }
             }
 
-            /// Set any attribute by its Perl name. Setting undef removes it.
-            pub fn set(&self, key: &str, v: impl Into<Sv>) {
-                let v: Sv = v.into();
-                self.extra_set(key, Sv::Undef);
-                if key == "Hidden" {
-                    let is_empty = v.is_defined() && v.str_eq("");
-                    self.extra_set("HideValues", if is_empty { 1.into() } else { Sv::Undef });
-                }
+            /// Set an attribute with a simple value. An undefined value removes it.
+            pub fn set(&self, key: &str, v: impl Into<Value>) {
+                let v: Value = v.into();
                 match key {
-                    $( $sk => *self.$sf.borrow_mut() = v.defined().map(|v| v.to_pstr()), )*
+                    $( $sk => *self.$sf.borrow_mut() = v.defined().map(|v| v.to_str()), )*
                     $( $ik => self.$if_.set(if v.is_undef() { NONE } else { v.to_int() }), )*
-                    $( $ck => *self.$cf.borrow_mut() = Conv::from_sv(&v), )*
                     "TagID" => *self.id.borrow_mut() = v.defined().map(TagId::from),
-                    "Table" => self.table.set(if let Sv::Table(t) = v { Some(t) } else { None }),
-                    "Groups" => *self.groups.borrow_mut() = v.defined().map(|v| Rc::new(Groups::from_sv(&v))),
-                    "Condition" => *self.condition.borrow_mut() = v.defined().map(|v| Expr::new(v.to_pstr())),
-                    "SubDirectory" => *self.sub_dir.borrow_mut() = v.defined().map(|v| Rc::new(SubDir::from_sv(&v))),
-                    "Struct" => match v {
-                        Sv::Table(t) => self.struct_.set(Some(t)),
-                        Sv::Hash(_) => self.struct_.set(Some(Table::struct_from_sv(&v))),
-                        other => self.extra_set(key, other),
-                    },
-                    "Require" => *self.require.borrow_mut() = dep_list(&v),
-                    "Desire" => *self.desire.borrow_mut() = dep_list(&v),
-                    "Inhibit" => *self.inhibit.borrow_mut() = dep_list(&v),
                     _ => self.extra_set(key, v),
                 }
             }
 
-            /// Names of all attributes.
-            pub fn keys(&self) -> Vec<PStr> {
-                let mut k: Vec<PStr> = Vec::new();
-                $( if self.$sf.borrow().is_some() { k.push($sk.into()); } )*
-                $( if self.$if_.get() != NONE { k.push($ik.into()); } )*
-                $( if self.$cf.borrow().is_some() { k.push($ck.into()); } )*
-                for n in ["TagID", "Table", "Groups", "Condition", "SubDirectory", "Struct", "Require", "Desire", "Inhibit"] {
-                    if n != "Struct" && self.has(n) || n == "Struct" && self.struct_.get().is_some() {
-                        k.push(n.into());
+            /// Take everything that isn't defined from the definition of a field, except the path of the property. The
+            /// groups become independent.
+            pub fn fill_from(&self, field: &TagInfo) {
+                $( if self.$sf.borrow().is_none() { *self.$sf.borrow_mut() = field.$sf.borrow().clone(); } )*
+                $( if self.$if_.get() == NONE { self.$if_.set(field.$if_.get()); } )*
+                $( if self.$cf.get().is_none() { self.$cf.set(field.$cf.get()); } )*
+                if self.groups.borrow().is_none() {
+                    *self.groups.borrow_mut() = field.groups().map(|g| Rc::new(g.copy()));
+                }
+                if self.condition.get().is_none() {
+                    self.condition.set(field.condition.get());
+                }
+                if self.sub_dir.borrow().is_none() {
+                    *self.sub_dir.borrow_mut() = field.sub_dir.borrow().clone();
+                }
+                if self.struct_.get().is_none() {
+                    self.struct_.set(field.struct_.get());
+                }
+                self.field.set(field.def.get());
+                for (key, v) in &*field.extra.borrow() {
+                    if *key != "PropertyPath" && self.extra_get(&key.to_text()).is_undef() {
+                        self.extra.borrow_mut().push((key.clone(), v.clone()));
                     }
                 }
-                for (n, _) in self.extra.borrow().iter() {
-                    if !k.contains(n) {
-                        k.push(n.clone());
-                    }
-                }
-                k
             }
 
-            /// Set an attribute from the static data.
-            pub(crate) fn set_node(&self, key: &str, n: Node) {
-                match key {
-                    _ if n.kind() == Kind::Undef => self.set_undef(key),
-                    $( $sk => *self.$sf.borrow_mut() = Some(n.to_pstr()), )*
-                    $( $ik => self.$if_.set(n.to_int()), )*
-                    $( $ck => *self.$cf.borrow_mut() = Conv::from_sv(&n.to_sv()), )*
-                    "Groups" => *self.groups.borrow_mut() = Some(super::table::shared_groups(n)),
-                    "Condition" => *self.condition.borrow_mut() = Some(Expr::new(n.to_pstr())),
-                    "SubDirectory" => *self.sub_dir.borrow_mut() = Some(super::table::shared_sub_dir(n)),
-                    "Struct" if n.kind() == Kind::Hash => self.struct_.set(Some(Table::struct_from_node(n))),
-                    _ => self.set(key, n.to_sv()),
+            /// Set an attribute from the constant tables.
+            fn set_constant(&self, key: &'static str, v: Data) {
+                match (key, v) {
+                    $( ($sk, Data::Str(s)) => *self.$sf.borrow_mut() = Some(Str::from_static(s.as_bytes())), )*
+                    $( ($ik, Data::Int(n)) => self.$if_.set(n), )*
+                    _ => self.set(key, v.to_value()),
                 }
             }
         }
@@ -661,35 +424,157 @@ tag_info! {
         "AddedUnknown" added_unknown_opt set_added_unknown;
     }
     conv {
-        "RawConv" raw_conv set_raw_conv;
-        "ValueConv" value_conv set_value_conv;
-        "PrintConv" print_conv set_print_conv;
-        "RawConvInv" raw_conv_inv set_raw_conv_inv;
-        "ValueConvInv" value_conv_inv set_value_conv_inv;
-        "PrintConvInv" print_conv_inv set_print_conv_inv;
+        raw_conv set_raw_conv;
+        value_conv set_value_conv;
+        print_conv set_print_conv;
+        raw_conv_inv set_raw_conv_inv;
+        value_conv_inv set_value_conv_inv;
+        print_conv_inv set_print_conv_inv;
     }
 }
 
+/// Functions for the attributes that are only in the constant definition.
+macro_rules! constant {
+    ($( $(#[$doc:meta])* $name:ident $attr:ident $type:ty; )*) => {
+        impl TagInfo {
+            $(
+                $(#[$doc])*
+                pub fn $name(&self) -> Option<$type> {
+                    self.constant().find_map(|a| match a {
+                        Attr::$attr(v) => Some(*v),
+                        _ => None,
+                    })
+                }
+            )*
+        }
+    };
+}
+
+constant! {
+    /// Is done before the value is read from binary data.
+    hook Hook fn(&mut Cx<'_>);
+    /// The value is an offset if this is true.
+    is_offset_if IsOffsetIf ConvFn;
+    /// Checks the value for the option `Validate`.
+    validate Validate ConvFn;
+    /// Checks a new value.
+    write_check WriteCheck ConvFn;
+    /// Checks whether the tag can be deleted.
+    del_check DelCheck ConvFn;
+    /// Other tags that are written together with this one.
+    write_also WriteAlso &'static [(&'static str, ConvFn)];
+    write_condition WriteCondition CondFn;
+    write_hook WriteHook ConvFn;
+    wrong_base WrongBase ConvFn;
+    change_base ChangeBase fn(i64, i64) -> i64;
+    /// Tags that a composite tag needs.
+    require Require Sources;
+    /// Tags that a composite tag uses if they exist.
+    desire Desire Sources;
+    /// A composite tag isn't calculated if one of these exists.
+    inhibit Inhibit Sources;
+    /// Units of the items in the value.
+    units Units &'static [&'static str];
+}
+
 impl TagInfo {
-    /// `{ Name => $name }`
-    pub fn new(name: impl Into<PStr>) -> TagInfo {
+    /// A definition with this name.
+    pub fn new(name: impl Into<Str>) -> TagInfo {
         let t = TagInfo::default();
         t.set_name(name);
         t
     }
 
-    /// `$name ? { Name => $name } : { }`: a definition given by its name. Without one, the name
-    /// is made from the ID when the tag is added to a table.
-    pub fn named(name: impl Into<PStr>) -> TagInfo {
+    /// The same for a name that may be empty: then it is made from the ID when the tag is added to a table.
+    pub fn named(name: impl Into<Str>) -> TagInfo {
         let name = name.into();
         if name.truthy() { TagInfo::new(name) } else { TagInfo::default() }
     }
 
-    pub fn name(&self) -> PStr {
+    /// The definition from a table in [`crate::tables`].
+    pub fn of(info: &'static Info) -> TagInfo {
+        let t = TagInfo::default();
+        t.def.set(Some(info));
+        if !info.name.is_empty() {
+            *t.name_opt.borrow_mut() = Some(Str::from_static(info.name.as_bytes()));
+        }
+        let text = |s: &'static str| Str::from_static(s.as_bytes());
+        let group = |family: usize, name: &'static str| {
+            t.groups.borrow_mut().get_or_insert_default().set(family, text(name));
+        };
+        let mut is_maker_note = false;
+        for attribute in info.attributes {
+            match *attribute {
+                Attr::RawConv(f) => t.set_raw_conv(Some(Conv::Func(f))),
+                Attr::ValueConv(f) => t.set_value_conv(Some(Conv::Func(f))),
+                Attr::PrintConv(f) => t.set_print_conv(Some(Conv::Func(f))),
+                Attr::RawConvInv(f) => t.set_raw_conv_inv(Some(Conv::Func(f))),
+                Attr::ValueConvInv(f) => t.set_value_conv_inv(Some(Conv::Func(f))),
+                Attr::PrintConvInv(f) => t.set_print_conv_inv(Some(Conv::Func(f))),
+                Attr::PrintMap(names) => t.set_print_conv(Some(Conv::Map(names))),
+                Attr::PrintText(names) => t.set_print_conv(Some(Conv::Text(names))),
+                Attr::PrintLookup(lookup) => t.set_print_conv(Some(Conv::Lookup(lookup))),
+                Attr::PrintBits(names) => t.set_print_conv(Some(Conv::Bits(names))),
+                Attr::PrintConvs(list) => t.set_print_conv(Some(Conv::List(list))),
+                Attr::PrintConvInvs(list) => t.set_print_conv_inv(Some(Conv::List(list))),
+                Attr::ValueLookup(lookup) => t.set_value_conv(Some(Conv::Lookup(lookup))),
+                Attr::ValueConvs(list) => t.set_value_conv(Some(Conv::List(list))),
+                Attr::ValueConvInvs(list) => t.set_value_conv_inv(Some(Conv::List(list))),
+                Attr::NoPrintConv => t.set_print_conv(Some(Conv::None)),
+                Attr::NoPrintConvInv => t.set_print_conv_inv(Some(Conv::None)),
+                Attr::Condition(f) => t.condition.set(Some(Condition::Any(f))),
+                Attr::DataCondition(f) => t.condition.set(Some(Condition::Data(f))),
+                Attr::StartsWith(start) => t.condition.set(Some(Condition::Start(start))),
+                Attr::FormatOf(format, _) => *t.format.borrow_mut() = Some(text(format)),
+                Attr::Group0(name) => group(0, name),
+                Attr::Group1(name) => group(1, name),
+                Attr::Group2(name) => group(2, name),
+                Attr::MakerNote => {
+                    is_maker_note = true;
+                    group(1, "MakerNotes");
+                    for (key, value) in [("Writable", "undef"), ("Format", "undef"), ("WriteGroup", "ExifIFD")] {
+                        t.set_constant(key, Data::Str(value));
+                    }
+                }
+                Attr::SubTable(table) => t.set_sub_dir(Some(SubDir::of(table))),
+                Attr::SubDirectory(sub_dir) => t.set_sub_dir(Some(*sub_dir)),
+                Attr::Struct(fields) => t.struct_.set(Some(Table::of_struct(fields))),
+                Attr::MaxReal(n) => t.set("Max", n),
+                Attr::MinReal(n) => t.set("Min", n),
+                // (these are found in the definition when they are needed)
+                Attr::Hook(_)
+                | Attr::IsOffsetIf(_)
+                | Attr::Validate(_)
+                | Attr::WriteCheck(_)
+                | Attr::DelCheck(_)
+                | Attr::WriteAlso(_)
+                | Attr::WriteCondition(_)
+                | Attr::WriteHook(_)
+                | Attr::WrongBase(_)
+                | Attr::ChangeBase(_)
+                | Attr::Require(_)
+                | Attr::Desire(_)
+                | Attr::Inhibit(_)
+                | Attr::Units(_) => {}
+                _ => {
+                    if let Some((key, value)) = attribute.simple() {
+                        t.set_constant(key, value);
+                    }
+                }
+            }
+        }
+        if is_maker_note && t.is_sub_dir() {
+            t.set_binary(1);
+            t.set_maker_notes(1);
+        }
+        t
+    }
+
+    pub fn name(&self) -> Str {
         self.name_opt().unwrap_or_default()
     }
 
-    /// `$$tagInfo{Unknown}` as a number (0 if undefined).
+    /// `Unknown` as a number (0 if undefined).
     pub fn unknown(&self) -> i64 {
         self.unknown_opt().unwrap_or(0)
     }
@@ -723,10 +608,9 @@ impl TagInfo {
         self.writable().is_some_and(|w| !w.is_empty() && w != "0")
     }
 
-    /// `$$tagInfo{Hidden} eq ''`: the tag isn't hidden, but `-listx` doesn't show its values.
-    /// (`Hidden` is stored as an integer.)
-    pub fn hides_values(&self) -> bool {
-        self.flag("HideValues")
+    /// Can the value be an offset?
+    pub fn is_offset(&self) -> bool {
+        self.flag("IsOffset") || self.is_offset_if().is_some()
     }
 
     /// Is `List` set to a true value?
@@ -734,9 +618,8 @@ impl TagInfo {
         self.list().is_some_and(|w| !w.is_empty() && w != "0")
     }
 
-    /// `$$tagInfo{TagID}`
     pub fn id(&self) -> TagId {
-        self.id.borrow().clone().unwrap_or(TagId::Str(PStr::EMPTY))
+        self.id.borrow().clone().unwrap_or(TagId::Str(Str::EMPTY))
     }
 
     pub fn id_opt(&self) -> Option<TagId> {
@@ -747,9 +630,14 @@ impl TagInfo {
         *self.id.borrow_mut() = Some(id.into());
     }
 
-    /// `$$tagInfo{Table}`
+    /// The table with this tag.
     pub fn table(&self) -> Option<Table> {
         self.table.get()
+    }
+
+    /// The name of the sub-directory of this tag, if it has one.
+    pub fn dir_name(&self, sub: &SubDir) -> Option<Str> {
+        sub.dir_name().or_else(|| self.table().filter(|t| t.names_dirs.get()).map(|_| self.name()))
     }
 
     pub fn set_table(&self, t: Table) {
@@ -764,11 +652,48 @@ impl TagInfo {
         *self.groups.borrow_mut() = Some(g);
     }
 
-    pub fn condition(&self) -> Option<Rc<Expr>> {
-        self.condition.borrow().clone()
+    /// Is this the definition of the maker notes of a camera?
+    pub fn is_maker_note(&self) -> bool {
+        self.def.get().is_some_and(Info::is_maker_note)
     }
 
-    /// `$$tagInfo{SubDirectory}`
+    /// Use the groups of the table.
+    pub fn remove_groups(&self) {
+        *self.groups.borrow_mut() = None;
+    }
+
+    pub fn condition(&self) -> Option<Condition> {
+        self.condition.get()
+    }
+
+    pub fn set_condition(&self, c: Option<Condition>) {
+        self.condition.set(c);
+    }
+
+    /// The attributes in the constant definition.
+    fn constant(&self) -> impl Iterator<Item = &'static Attr> {
+        [self.def.get(), self.field.get()].into_iter().flatten().flat_map(|info| info.attributes)
+    }
+
+    /// The number of items in the value, if this depends on other values. ([`TagInfo::format`] is the format of the
+    /// items then.)
+    pub fn count_fn(&self) -> Option<CountFn> {
+        self.constant().find_map(|a| match a {
+            Attr::FormatOf(_, f) => Some(*f),
+            _ => None,
+        })
+    }
+
+    /// Is the print conversion defined, even if it is defined as none? Then the one of the table isn't used.
+    pub fn has_print_conv(&self) -> bool {
+        self.print_conv.get().is_some()
+    }
+
+    /// The same for the inverse print conversion.
+    pub fn has_print_conv_inv(&self) -> bool {
+        self.print_conv_inv.get().is_some()
+    }
+
     pub fn sub_dir(&self) -> Option<Rc<SubDir>> {
         self.sub_dir.borrow().clone()
     }
@@ -781,7 +706,7 @@ impl TagInfo {
         self.sub_dir.borrow().is_some()
     }
 
-    /// `$$tagInfo{Struct}`: the table describing the fields of a structure.
+    /// The table with the fields if the value is a structure.
     pub fn struct_table(&self) -> Option<Table> {
         self.struct_.get()
     }
@@ -790,67 +715,67 @@ impl TagInfo {
         self.struct_.set(t);
     }
 
-    /// `Require`: index in `@val` and name of each tag that a Composite tag needs.
-    pub fn require(&self) -> Option<Rc<Vec<(usize, PStr)>>> {
-        self.require.borrow().clone()
+    pub fn is_struct(&self) -> bool {
+        self.struct_.get().is_some()
     }
 
-    pub fn desire(&self) -> Option<Rc<Vec<(usize, PStr)>>> {
-        self.desire.borrow().clone()
+    /// The definition from which this one for another language was made.
+    pub fn source(&self) -> Option<TagRef> {
+        self.source.borrow().clone()
     }
 
-    pub fn inhibit(&self) -> Option<Rc<Vec<(usize, PStr)>>> {
-        self.inhibit.borrow().clone()
+    pub fn set_source(&self, tag: &TagRef) {
+        *self.source.borrow_mut() = Some(tag.clone());
     }
 
-    /// `defined $$tagInfo{$key}`
+    /// The structure that contains this field, if the tag stands for one.
+    pub fn parent(&self) -> Option<TagRef> {
+        self.parent.borrow().clone()
+    }
+
+    pub fn set_parent(&self, tag: &TagRef) {
+        *self.parent.borrow_mut() = Some(tag.clone());
+    }
+
+    /// Is a simple attribute defined?
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_defined()
     }
 
-    /// `exists $$tagInfo{$key}`: also true for attributes which are undefined on purpose, such
-    /// as `PrintConv => undef` to avoid the default conversion of the table.
-    pub fn exists(&self, key: &str) -> bool {
-        self.extra.borrow().iter().any(|(k, _)| *k == key) || self.has(key)
-    }
-
-    /// Define an attribute as undef. (It is in `extra`, even if there is a field for it.)
-    fn set_undef(&self, key: &str) {
-        self.set(key, Sv::Undef);
-        self.extra.borrow_mut().push((key.into(), Sv::Undef));
-    }
-
-    /// Truth of any attribute: `if ($$tagInfo{LongBinary})`.
+    /// Is a simple attribute something else than 0 or an empty text?
     pub fn flag(&self, key: &str) -> bool {
         self.get(key).truthy()
     }
 
-    /// Any attribute as an integer (0 if undefined).
+    /// A simple attribute as an integer (0 if undefined).
     pub fn int(&self, key: &str) -> i64 {
         self.get(key).to_int()
     }
 
-    /// Any attribute as a string, if defined.
-    pub fn str(&self, key: &str) -> Option<PStr> {
-        self.get(key).defined().map(|v| v.to_pstr())
+    /// A simple attribute as a text, if defined.
+    pub fn str(&self, key: &str) -> Option<Str> {
+        self.get(key).defined().map(|v| v.to_str())
     }
 
-    /// `delete $$tagInfo{$key}`
-    pub fn delete(&self, key: &str) -> Sv {
-        let old = self.get(key);
-        self.set(key, Sv::Undef);
-        old
+    /// Remove a simple attribute.
+    pub fn delete(&self, key: &str) {
+        self.set(key, Value::Undef);
     }
 
-    fn extra_get(&self, key: &str) -> Sv {
-        self.extra
-            .borrow()
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or(Sv::Undef, |(_, v)| v.clone())
+    /// Attributes that can't be read or changed by their name.
+    const OTHER: &[&str] = &[
+        "ChangeBase", "Condition", "DelCheck", "Desire", "Hook", "Inhibit", "PrintConv", "PrintConvInv", "RawConv",
+        "RawConvInv", "Require", "Struct", "SubDirectory", "Table", "Validate", "ValueConv", "ValueConvInv", "WriteAlso",
+        "WriteCheck", "WriteCondition", "WriteHook", "WrongBase",
+    ];
+
+    fn extra_get(&self, key: &str) -> Value {
+        debug_assert!(!TagInfo::OTHER.contains(&key), "{key} has its own function");
+        self.extra.borrow().iter().find(|(k, _)| *k == key).map_or(Value::Undef, |(_, v)| v.clone())
     }
 
-    fn extra_set(&self, key: &str, v: Sv) {
+    fn extra_set(&self, key: &str, v: Value) {
+        debug_assert!(!TagInfo::OTHER.contains(&key), "{key} has its own function");
         let mut extra = self.extra.borrow_mut();
         match extra.iter().position(|(k, _)| *k == key) {
             Some(i) if v.is_undef() => {
@@ -862,76 +787,12 @@ impl TagInfo {
         }
     }
 
-    /// The definition that Perl code has got from a table, or a new one from a hash.
-    pub fn ref_from_sv(v: &Sv) -> TagRef {
-        match v {
-            Sv::Tag(t) => t.clone(),
-            v => TagInfo::from_sv(v).into_ref(),
-        }
-    }
-
-    /// Build a definition from a Perl hash (or a plain tag name).
-    pub fn from_sv(v: &Sv) -> TagInfo {
-        let t = TagInfo::default();
-        match v {
-            Sv::Hash(h) => {
-                for (k, v) in h.borrow().iter() {
-                    let k = k.to_text();
-                    if v.is_undef() { t.set_undef(&k) } else { t.set(&k, v.clone()) }
-                }
-            }
-            Sv::Tag(src) => return (**src).clone(),
-            other => t.set_name(other.to_pstr()),
-        }
-        t
-    }
-
     pub fn into_ref(self) -> TagRef {
         Rc::new(self)
     }
 }
 
-impl From<GroupsRef> for Sv {
-    fn from(g: GroupsRef) -> Sv {
-        g.to_sv()
-    }
-}
-
-impl From<TagRef> for Sv {
-    fn from(t: TagRef) -> Sv {
-        Sv::Tag(t)
-    }
-}
-impl From<&TagRef> for Sv {
-    fn from(t: &TagRef) -> Sv {
-        Sv::Tag(t.clone())
-    }
-}
-
-/// Dependencies of a Composite tag: a hash of index => name, or a single name.
-fn dep_list(v: &Sv) -> Option<Rc<Vec<(usize, PStr)>>> {
-    match v {
-        Sv::Undef => None,
-        Sv::Hash(h) => {
-            let mut l: Vec<(usize, PStr)> =
-                h.borrow().iter().map(|(k, v)| (Sv::Str(k.clone()).to_int() as usize, v.to_pstr())).collect();
-            l.sort_by_key(|x| x.0);
-            Some(Rc::new(l))
-        }
-        // (index is assigned when the tag is added to the Composite table)
-        other => Some(Rc::new(vec![(usize::MAX, other.to_pstr())])),
-    }
-}
-
-fn dep_sv(l: &Option<Rc<Vec<(usize, PStr)>>>) -> Sv {
-    let Some(l) = l else { return Sv::Undef };
-    match &l[..] {
-        [(usize::MAX, name)] => Sv::Str(name.clone()),
-        _ => Sv::hash(l.iter().map(|(i, n)| (PStr::from(i.to_string()), Sv::Str(n.clone()))).collect()),
-    }
-}
-
-/// Build a tag definition: `taginfo! { "Name" => name, "Unknown" => 1 }`.
+/// Build the definition of a tag: `taginfo! { "Name" => name, "Unknown" => 1 }`.
 #[macro_export]
 macro_rules! taginfo {
     ($($k:literal => $v:expr),* $(,)?) => {{
@@ -943,14 +804,7 @@ macro_rules! taginfo {
 
 impl fmt::Debug for TagInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut m = f.debug_map();
-        for k in self.keys() {
-            let k = k.to_text();
-            if k != "Table" {
-                m.entry(&k, &self.get(&k));
-            }
-        }
-        m.finish()
+        write!(f, "TagInfo({:?} {})", self.id(), self.name())
     }
 }
 
@@ -959,7 +813,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_follow_perl_hash_keys() {
+    fn numbers_and_texts_as_ids() {
         assert_eq!(TagId::from("12"), TagId::Int(12));
         assert_eq!(TagId::from("-3"), TagId::Int(-3));
         for s in ["012", "586.1", "", "-", "-0", "+1", "1e3", "abc"] {
@@ -973,30 +827,18 @@ mod tests {
         }
         for n in [0, i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX] {
             assert_eq!(TagId::from(n), TagId::from(n.to_string()));
-            assert_eq!(TagId::from(n).to_pstr(), n.to_string());
+            assert_eq!(TagId::from(n).to_str(), n.to_string());
         }
     }
 
-    /// An attribute may be undefined to disable a default.
+    /// A conversion may be undefined to disable the one of the table.
     #[test]
-    fn undefined_attributes() {
-        let mut h = crate::perl::Hv::new();
-        h.insert("Name".into(), "Test".into());
-        h.insert("PrintConv".into(), Sv::Undef);
-        h.insert("Other".into(), Sv::Undef);
-        let t = TagInfo::from_sv(&Sv::hash(h)).clone();
-        assert!(t.exists("PrintConv") && !t.has("PrintConv") && t.print_conv().is_none());
-        assert!(t.exists("Other") && !t.exists("ValueConv") && t.exists("Name"));
-        assert_eq!(t.keys().len(), 3);
-        t.set("PrintConv", "$val");
-        assert_eq!(t.keys().len(), 3);
-        assert!(t.has("PrintConv") && t.get("PrintConv").to_text() == "$val");
-        t.delete("PrintConv");
-        t.delete("Other");
-        assert!(!t.exists("PrintConv") && !t.exists("Other"));
-        // PrintConv of Nikon tag 0x001d, whose table has a PRINT_CONV
+    fn undefined_conversions() {
+        // (this tag of Nikon is in a table with a conversion)
         let t = crate::engine::table::table("Nikon::Main").info(0x1d).unwrap();
-        assert!(t.exists("PrintConv") && t.print_conv().is_none());
+        assert!(t.has_print_conv() && t.print_conv().is_none());
+        t.set_print_conv(None);
+        assert!(!t.has_print_conv());
     }
 
     #[test]
@@ -1008,23 +850,15 @@ mod tests {
     }
 
     #[test]
-    fn condition_variables() {
-        assert!(Expr::new("$$valPt =~ /^x/").uses_value());
-        assert!(Expr::new("$count == 3").uses_value());
-        assert!(!Expr::new("$$self{Model} =~ /x/ and $counter").uses_value());
-    }
-
-    #[test]
     fn attributes_by_name() {
-        let t = taginfo! { "Name" => "Test", "Unknown" => 1, "PrintConv" => "$val", "SubIFD" => 2, "Groups" => crate::groups!(2 => "Time") };
+        let t = taginfo! { "Name" => "Test", "Unknown" => 1, "SubIFD" => 2 };
+        t.set_groups(crate::groups!(2 => "Time"));
         assert_eq!(t.name(), "Test");
         assert_eq!(t.unknown(), 1);
-        assert_eq!(t.get("PrintConv").to_text(), "$val");
         assert_eq!(t.int("SubIFD"), 2);
         assert_eq!(t.groups().unwrap().name(2), "Time");
         assert!(t.hidden().is_none());
         t.delete("SubIFD");
         assert!(!t.has("SubIFD"));
-        assert_eq!(t.keys().len(), 4);
     }
 }

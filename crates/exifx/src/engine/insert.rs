@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Tag values in a string: `$make $model`, `${createdate;DateFmt("%Y")}` (from `Writer.pl`).
+//! Tag values in a string: `$make $model`, `${createdate;DateFmt("%Y")}`.
 
+use super::{globals, shortcuts, EtHandle, ExifTool};
 use super::binary::init_order;
+use super::expression::TagValues;
 use super::info::{copy_number, get_tag_name, split_group};
 use super::value::ValueType;
-use super::{globals, shortcuts, EtHandle, ExifTool};
-use crate::perl::eval::{self, Vars};
-use crate::perl::num::{warn_undef, warn_undef_var};
-use crate::perl::{catch_warnings, die, symtab, warn, wide, Hv, PStr, Sv};
+use crate::unicode::wide;
+use crate::value::{fail, Hv, Str, Value};
+use crate::value::num::{warn_undef, warn_undef_var};
+use crate::warnings::{catch_warnings, warn};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What [`ExifTool::insert_tag_values`] does with tags that don't exist.
@@ -26,7 +28,7 @@ pub enum Missing<'a> {
 
 /// Tag keys by document ("0" for the main document), for each tag used in a string. This
 /// makes [`ExifTool::insert_tag_values`] faster when it is called for many documents.
-pub type KeyCache = FxHashMap<PStr, FxHashMap<PStr, PStr>>;
+pub type KeyCache = FxHashMap<Str, FxHashMap<Str, Str>>;
 
 /// Expression that is used if there is nothing after the semicolon: removes characters
 /// that aren't allowed in file names on Windows.
@@ -44,26 +46,26 @@ enum Item {
 /// A tag in a string.
 struct TagSpec {
     /// Name with optional groups.
-    name: PStr,
+    name: Str,
     /// "#": use the ValueConv value.
     by_value: bool,
     /// "@": evaluate the expression for each item of a list.
     as_list: bool,
-    /// Perl expression that changes the value (`$_`).
-    expr: Option<PStr>,
+    /// Expression that changes the value (`$_`).
+    expr: Option<Str>,
 }
 
 fn is_word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Length of a tag or group name at the start of a string (`/^[-\w]*\w/`).
+/// Length of a tag or group name at the start of a string.
 fn name_len(s: &[u8]) -> usize {
     let n = s.iter().take_while(|&&b| is_word(b) || b == b'-').count();
     s[..n].iter().rposition(|&b| is_word(b)).map_or(0, |i| i + 1)
 }
 
-/// Remove optional space and a closing bracket (`s/^\s*\}//`).
+/// Remove optional space and a closing bracket.
 fn strip_bracket(s: &[u8]) -> Option<&[u8]> {
     s.trim_ascii_start().strip_prefix(b"}")
 }
@@ -121,7 +123,7 @@ fn parse_tag<'a>(name: &'a [u8], mut rest: &'a [u8], bracket: bool) -> (TagSpec,
         }
     }
     // remove trailing bracket if there was a leading one
-    // and extract Perl expression from inside brackets if it exists
+    // and extract the expression from inside brackets if it exists
     if let Some(r) = strip_bracket(rest) {
         return (tag, r);
     }
@@ -135,7 +137,7 @@ fn parse_tag<'a>(name: &'a [u8], mut rest: &'a [u8], bracket: bool) -> (TagSpec,
 
 /// Split an expression from the closing bracket and the rest of the string. The expression
 /// may contain brackets, too.
-fn parse_expr(s: &[u8]) -> Option<(PStr, &[u8])> {
+fn parse_expr(s: &[u8]) -> Option<(Str, &[u8])> {
     // (without the space before the closing bracket)
     let part = |s: &[u8]| {
         let end = s.iter().position(|&b| b == b'}')?;
@@ -157,9 +159,8 @@ fn parse_expr(s: &[u8]) -> Option<(PStr, &[u8])> {
     Some((expr.into(), rest))
 }
 
-/// `/\b(main|doc(\d+(-\d+)*)):/`: number of the document in the groups of a tag in lower
-/// case, "0" for the main document.
-fn doc_number(tag: &[u8]) -> Option<PStr> {
+/// Number of the document in the groups of a tag in lower case, "0" for the main document.
+fn doc_number(tag: &[u8]) -> Option<Str> {
     let groups = &tag[..tag.iter().rposition(|&b| b == b':')?];
     groups.split(|&b| b == b':').find_map(|g| {
         // (the group may have a prefix like "3-", but not a family number)
@@ -175,7 +176,7 @@ fn doc_number(tag: &[u8]) -> Option<PStr> {
     })
 }
 
-/// `/\b(main|doc\d+):/i`: does the tag have a group for a document?
+/// Does the tag have a group for a document?
 fn has_doc(tag: &[u8]) -> bool {
     let lc = tag.to_ascii_lowercase();
     lc.iter().rposition(|&b| b == b':').is_some_and(|i| {
@@ -189,7 +190,7 @@ fn has_doc(tag: &[u8]) -> bool {
 }
 
 /// Remove an "All" group from group names. `None` if there isn't any.
-fn strip_all_group(groups: &[u8]) -> Option<PStr> {
+fn strip_all_group(groups: &[u8]) -> Option<Str> {
     let all: Vec<&[u8]> = groups.split(|&b| b == b':').collect();
     let i = all.iter().position(|g| super::info::is_all(g))?;
     let mut rest = all[..i].to_vec();
@@ -197,9 +198,9 @@ fn strip_all_group(groups: &[u8]) -> Option<PStr> {
     Some(rest.join(&b':').into())
 }
 
-/// `grep /^$tag(\s|$)/i, @tags`
-fn same_name(tags: &[PStr], name: &[u8]) -> Vec<PStr> {
-    let same = |k: &&PStr| {
+/// The keys of the tags with a name.
+fn same_name(tags: &[Str], name: &[u8]) -> Vec<Str> {
+    let same = |k: &&Str| {
         k.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
             && k.get(name.len()).is_none_or(u8::is_ascii_whitespace)
     };
@@ -207,12 +208,10 @@ fn same_name(tags: &[PStr], name: &[u8]) -> Vec<PStr> {
 }
 
 impl ExifTool {
-    /// `$self->InsertTagValues($string, $foundTags, $opt, $docGrp, $cache)`: replace the
-    /// tag names in a string by their values.
+    /// Replace the tag names in a string by their values.
     ///
     /// Tag names are not case sensitive and may end with "#" for the ValueConv value. They
-    /// may be in brackets, with a Perl expression that changes the value (`$_`) after a
-    /// semicolon. `$GROUP:all` is 1 if any tag of the group exists, or 0 otherwise.
+    /// may be in brackets, with an expression that changes the value after a semicolon. `$GROUP:all` is 1 if any tag of the group exists, or 0 otherwise.
     ///
     /// `found` are the keys of the tags that can be used (the last result of
     /// [`ExifTool::get_info`] by default). `doc_group` ("Main", "Doc1"...) selects a
@@ -227,16 +226,14 @@ impl ExifTool {
     ///     println!("{name}");
     /// }
     /// ```
-    ///
-    /// @perl Image::ExifTool::InsertTagValues
     pub fn insert_tag_values(
         &mut self,
-        s: &PStr,
-        found: Option<&[PStr]>,
+        s: &Str,
+        found: Option<&[Str]>,
         mut missing: Missing<'_>,
         doc_group: Option<&str>,
         cache: Option<&mut KeyCache>,
-    ) -> Option<PStr> {
+    ) -> Option<Str> {
         init_order();
         let all_found;
         let found = match found {
@@ -250,7 +247,7 @@ impl ExifTool {
         // no cache if no document groups
         let mut cache = cache.filter(|_| doc_group.is_some());
         let mut out: Vec<u8> = Vec::with_capacity(s.len());
-        let mut parts: Vec<PStr> = Vec::new(); // (what comes before `out`, if it has characters above 0xff)
+        let mut parts: Vec<Str> = Vec::new(); // (what comes before `out`, if it has characters above 0xff)
         let mut line: &[u8] = s;
         while let Some((pre, item, rest)) = next_item(line) {
             line = rest;
@@ -262,7 +259,7 @@ impl ExifTool {
                     continue;
                 }
                 Item::Dollar => {
-                    // ("$$self{var}" in string)
+                    // ("var" in string)
                     let is_self = rest.starts_with(b"self") && !rest.get(4).is_some_and(|&b| is_word(b));
                     out.extend_from_slice(if is_self && !after_dollar { b"$$" } else { b"$" });
                     continue;
@@ -276,8 +273,8 @@ impl ExifTool {
             }
             // save advanced formatting expression to allow access by user-defined ValueConv
             self.set("FMT_EXPR", tag.expr.clone());
-            let mut list: Vec<Sv> = Vec::new();
-            let mut key = PStr::EMPTY;
+            let mut list: Vec<Value> = Vec::new();
+            let mut key = Str::EMPTY;
             for name in names {
                 self.tag_values(name, &tag, found, doc_group, cache.as_deref_mut(), &mut key, &mut list);
             }
@@ -289,7 +286,7 @@ impl ExifTool {
             };
             let has_expr = tag.expr.is_some() && val.is_some();
             if let (Some(expr), Some(v)) = (&tag.expr, val.take_if(|_| has_expr)) {
-                val = self.format_value(expr, v, list, &key, tag.as_list);
+                val = self.format_value(expr, v, &key, list, tag.as_list);
                 if let Some(w) = globals::clean_warning(None) {
                     let msg = [&w[..], b" for '", &shown_name(), b"'"].concat();
                     match missing {
@@ -301,7 +298,7 @@ impl ExifTool {
             }
             let undef_ok = matches!(missing, Missing::Info(_)) && self.options.undef_tags.truthy();
             if val.is_none() && !undef_ok {
-                val = self.options.missing_tag_value.clone().defined().map(|v| v.to_pstr());
+                val = self.options.missing_tag_value.clone().defined().map(|v| v.to_str());
                 if val.is_none() {
                     let msg = match has_expr {
                         true => [b"Advanced formatting expression returned undef for '", &shown_name()[..], b"'"].concat(),
@@ -318,7 +315,7 @@ impl ExifTool {
                         return None;
                     }
                     if !matches!(missing, Missing::Info(_)) || self.options.ignore_minor_errors.truthy() {
-                        val = Some(PStr::EMPTY);
+                        val = Some(Str::EMPTY);
                     }
                 }
             }
@@ -358,18 +355,18 @@ impl ExifTool {
     #[allow(clippy::too_many_arguments)]
     fn tag_values(
         &mut self,
-        name: PStr,
+        name: Str,
         tag: &TagSpec,
-        found: &[PStr],
+        found: &[Str],
         doc_group: Option<&str>,
         cache: Option<&mut KeyCache>,
-        key: &mut PStr,
-        list: &mut Vec<Sv>,
+        key: &mut Str,
+        list: &mut Vec<Value>,
     ) {
         // temporarily reset ListJoin option if evaluating list values separately
-        let list_join = tag.as_list.then(|| self.set_option("ListJoin", Sv::Undef));
+        let list_join = tag.as_list.then(|| self.set_option("ListJoin", Value::Undef));
         let ty = tag.by_value.then_some(ValueType::ValueConv);
-        let lc_name = PStr::from(name.to_ascii_lowercase());
+        let lc_name = Str::from(name.to_ascii_lowercase());
         let is_all = lc_name == "all" || lc_name.ends_with(b":all");
         let val = match (cache, doc_group) {
             (Some(cache), Some(doc)) if !is_all => {
@@ -381,7 +378,7 @@ impl ExifTool {
                 let keys = cache.entry(lc_name.clone()).or_insert_with(|| self.keys_by_doc(group, name, found));
                 let doc = doc_number(&lc_name).or_else(|| {
                     let digits = doc.bytes().rev().take_while(|b| b.is_ascii_digit() || *b == b'-').count();
-                    Some(doc[doc.len() - digits..].trim_start_matches('-')).filter(|d| !d.is_empty()).map(PStr::from)
+                    Some(doc[doc.len() - digits..].trim_start_matches('-')).filter(|d| !d.is_empty()).map(Str::from)
                 });
                 match keys.get(&doc.unwrap_or_else(|| "0".into())) {
                     Some(k) => {
@@ -390,7 +387,7 @@ impl ExifTool {
                     }
                     None => {
                         *key = name.into();
-                        Sv::Undef
+                        Value::Undef
                     }
                 }
             }
@@ -403,12 +400,12 @@ impl ExifTool {
     }
 
     /// Find all tags with a name, and return their keys by document number.
-    fn keys_by_doc(&self, group: Option<&[u8]>, name: &[u8], found: &[PStr]) -> FxHashMap<PStr, PStr> {
+    fn keys_by_doc(&self, group: Option<&[u8]>, name: &[u8], found: &[Str]) -> FxHashMap<Str, Str> {
         let mut matches = same_name(found, name);
         if let Some(g) = group {
             matches = self.group_matches(g, &matches);
         }
-        let mut keys: FxHashMap<PStr, PStr> = FxHashMap::default();
+        let mut keys: FxHashMap<Str, Str> = FxHashMap::default();
         for k in matches {
             let doc = self.tag_extra.get(&k).and_then(|x| x.g3.clone()).unwrap_or_else(|| "0".into());
             if let Some(old) = keys.get(&doc) {
@@ -427,16 +424,16 @@ impl ExifTool {
     /// added to `list` instead.
     fn find_tag_value(
         &mut self,
-        name: PStr,
-        found: &[PStr],
+        name: Str,
+        found: &[Str],
         doc_group: Option<&str>,
         ty: Option<ValueType>,
-        key: &mut PStr,
-        list: &mut Vec<Sv>,
-    ) -> Sv {
+        key: &mut Str,
+        list: &mut Vec<Value>,
+    ) -> Value {
         // add document number to tag if specified and it doesn't already exist
         let mut name = match doc_group {
-            Some(d) if !has_doc(&name) => PStr::from([d.as_bytes(), b":", &name].concat()),
+            Some(d) if !has_doc(&name) => Str::from([d.as_bytes(), b":", &name].concat()),
             _ => name,
         };
         let lc_name = name.to_ascii_lowercase();
@@ -451,21 +448,13 @@ impl ExifTool {
         }
         *key = name.clone();
         if lc_name == b"all" {
-            return Sv::Int(1); // always some tag available
+            return Value::Int(1); // always some tag available
         }
-        // ("$self{var}" or "$file1:self{var}" in string)
         let Some(alt) = alt else {
-            return match self.user_param(&lc_name) {
-                Some(v) => v,
-                None if name == "self" => Sv::Et,
-                None => self.value_from(name, found, ty, key, list),
-            };
+            return self.user_param(&lc_name).unwrap_or_else(|| self.value_from(name, found, ty, key, list));
         };
         if let Some(v) = alt.0.borrow().user_param(&lc_name) {
             return v;
-        }
-        if name == "self" {
-            return Sv::EtObj(alt);
         }
         let mut et = alt.0.borrow_mut();
         let found = et.found_tags.clone().unwrap_or_default();
@@ -473,19 +462,19 @@ impl ExifTool {
     }
 
     /// Value of a user-defined parameter.
-    fn user_param(&self, name: &[u8]) -> Option<Sv> {
+    fn user_param(&self, name: &[u8]) -> Option<Value> {
         self.options.user_param.as_hash()?.get(name)?.clone().defined()
     }
 
     /// The part of [`ExifTool::find_tag_value`] that applies to one file.
     fn value_from(
         &mut self,
-        name: PStr,
-        found: &[PStr],
+        name: Str,
+        found: &[Str],
         ty: Option<ValueType>,
-        key: &mut PStr,
-        list: &mut Vec<Sv>,
-    ) -> Sv {
+        key: &mut Str,
+        list: &mut Vec<Value>,
+    ) -> Value {
         let Some((group, tag)) = split_group(&name) else {
             // get the tag value (note: this direct access allows excluded tags
             // to be accessed if the case is correct and a group name is not used)
@@ -499,7 +488,7 @@ impl ExifTool {
                     *key = k.clone();
                     self.get_value(k, ty)
                 }
-                None => Sv::Undef,
+                None => Value::Undef,
             };
         };
         *key = tag.into();
@@ -515,14 +504,14 @@ impl ExifTool {
                 let v = self.get_value(k, ty);
                 self.push_value(v, list, false);
             }
-            return Sv::Undef;
+            return Value::Undef;
         }
         if is_all {
             // return "1" if any tag from the specified group exists
-            return Sv::Int(self.first_group_match(group, found).is_some().into());
+            return Value::Int(self.first_group_match(group, found).is_some().into());
         }
         // find the specified tag
-        let mut val = Sv::Undef;
+        let mut val = Value::Undef;
         for k in self.group_matches(group, &same_name(found, tag)) {
             if val.is_defined() {
                 if let Some(n) = copy_number(&k) {
@@ -541,24 +530,22 @@ impl ExifTool {
         val
     }
 
-    /// `$self->PushValue($val, \@list, $missing)`: add a value to a list of strings. If
+    /// Add a value to a list of strings. If
     /// `missing`, the value of the `MissingTagValue` option is used for an undefined value.
-    ///
-    /// @perl Image::ExifTool::PushValue
-    fn push_value(&mut self, val: Sv, list: &mut Vec<Sv>, missing: bool) {
+    fn push_value(&mut self, val: Value, list: &mut Vec<Value>, missing: bool) {
         match val {
-            Sv::Undef => {
+            Value::Undef => {
                 if missing && self.options.missing_tag_value.is_defined() {
                     list.push(self.options.missing_tag_value.clone());
                 }
             }
-            Sv::Array(a) if !a.borrow().first().is_some_and(Sv::is_hash) => {
+            Value::Array(a) if !a.borrow().first().is_some_and(Value::is_hash) => {
                 let items = a.borrow().clone();
                 for v in items {
                     self.push_value(v, list, missing);
                 }
             }
-            v @ (Sv::Array(_) | Sv::Hash(_)) => {
+            v @ (Value::Array(_) | Value::Hash(_)) => {
                 let text = crate::formats::xmp_struct::serialize_struct(self, &v);
                 list.push(text.into());
             }
@@ -569,9 +556,9 @@ impl ExifTool {
                     warn_undef("pattern match (m//)");
                 }
                 list.push(if is_binary && v.is_unreadable() {
-                    Sv::Undef
+                    Value::Undef
                 } else if is_binary || data.starts_with(b"Binary data") {
-                    Sv::Str(data)
+                    Value::Str(data)
                 } else {
                     format!("Binary data {} bytes", v.data_len()).into()
                 });
@@ -580,62 +567,48 @@ impl ExifTool {
         }
     }
 
-    fn join_values(&self, list: &[Sv]) -> PStr {
+    fn join_values(&self, list: &[Value]) -> Str {
         for (i, _) in list.iter().enumerate().filter(|(_, v)| v.is_undef()) {
             warn_undef_var(&format!("$val[{i}]"), "join or string");
         }
-        let list: Vec<PStr> = list.iter().map(Sv::to_pstr).collect();
+        let list: Vec<Str> = list.iter().map(Value::to_str).collect();
         wide::join(&self.options.list_sep, &list)
     }
 
-    /// Evaluate an advanced formatting expression, which changes `$_`. It is evaluated for
-    /// each item of the list if `as_list`. Warnings and errors are available from
-    /// [`globals::get_warning`].
-    fn format_value(&mut self, expr: &PStr, val: PStr, list: Vec<Sv>, key: &PStr, as_list: bool) -> Option<PStr> {
+    /// Apply an advanced formatting expression, to each item of the list if `as_list`. Warnings and errors are available
+    /// from [`globals::get_warning`].
+    fn format_value(&mut self, expr: &Str, val: Str, key: &Str, list: Vec<Value>, as_list: bool) -> Option<Str> {
         globals::set_warning(None);
-        let mut vars = Vars::new();
-        vars.set("self", Sv::Et);
-        vars.set("advFmtSelf", Sv::Et);
-        vars.set("tag", key);
-        vars.set("val", &val);
-        vars.set_list("val", list.clone());
-        // (functions of a configuration file may use this)
-        let current = symtab::glob(b"Image::ExifTool::advFmtSelf");
-        current.set(Sv::Et);
-        let mut run = |et: &mut ExifTool, v: Sv| {
-            vars.set("_", v);
-            let result = eval::compile_cached(expr).and_then(|p| catch_warnings(|| eval::run(et, &p, &mut vars)));
-            if let Err(e) = result {
-                globals::set_warning(Some(e));
+        let items = list.clone();
+        let mut run = |v: Value| {
+            let tag = TagValues { key: key.clone(), items: items.clone() };
+            let (v, error) = catch_warnings(|| self.edit_value(expr, v, Some(tag)));
+            if error.is_some() {
+                globals::set_warning(error);
             }
-            vars.get("_")
+            v
         };
         if as_list {
-            let list: Vec<Sv> = list.into_iter().map(|v| run(self, v)).filter(Sv::is_defined).collect();
-            current.set(Sv::Undef);
+            let list: Vec<Value> = list.into_iter().map(&mut run).filter(Value::is_defined).collect();
             // join back together if any values are still defined
             return (!list.is_empty()).then(|| self.join_values(&list));
         }
-        let val = run(self, Sv::Str(val));
-        current.set(Sv::Undef);
-        match val {
-            Sv::Undef => None,
-            Sv::Array(a) => Some(self.join_values(&a.borrow())),
-            v => Some(v.to_pstr()),
+        match run(Value::Str(val)) {
+            Value::Undef => None,
+            Value::Array(a) => Some(self.join_values(&a.borrow())),
+            v => Some(v.to_str()),
         }
     }
 
     // ---- functions for expressions ------------------------------------------------------------
 
-    /// `DateFmt($format)`: reformat a date/time value. If this isn't possible, a warning is
+    /// Reformat a date/time value. If this isn't possible, a warning is
     /// issued and the result is undefined.
-    ///
-    /// @perl Image::ExifTool::DateFmt
-    pub fn date_fmt(&mut self, date: &Sv, format: &Sv) -> Sv {
+    pub fn date_fmt(&mut self, date: &Value, format: &Value) -> Value {
         // (all other options have default values)
         let mut et = ExifTool::new();
         et.options.date_format = format.clone();
-        et.options.strict_date = Sv::Int(1);
+        et.options.strict_date = Value::Int(1);
         let shift = self.options.global_time_shift.clone();
         if shift.is_defined() {
             et.options.global_time_shift = shift.clone();
@@ -643,7 +616,7 @@ impl ExifTool {
         }
         let val = match et.convert_date_time(date) {
             Ok(v) => v,
-            Err(e) => return die(e),
+            Err(e) => return fail(e),
         };
         if val.is_undef() {
             warn("Error converting date/time\n");
@@ -654,39 +627,35 @@ impl ExifTool {
         val
     }
 
-    /// `NoDups($flag)`: remove duplicate items from a list. If `only_changes`, the result is
+    /// Remove duplicate items from a list. If `only_changes`, the result is
     /// undefined if there are no duplicates.
-    ///
-    /// @perl Image::ExifTool::NoDups
-    pub fn no_dups(&mut self, val: &Sv, only_changes: bool) -> Sv {
+    pub fn no_dups(&mut self, val: &Value, only_changes: bool) -> Value {
         let sep = self.options.list_sep.clone();
-        let text = val.to_pstr();
-        let mut seen: FxHashSet<PStr> = FxHashSet::default();
-        let items: Vec<PStr> =
+        let text = val.to_str();
+        let mut seen: FxHashSet<Str> = FxHashSet::default();
+        let items: Vec<Str> =
             super::value::split_str(&text, &sep).into_iter().filter(|s| seen.insert(s.clone())).collect();
-        let new = PStr::from(items.join(&sep[..]));
-        if only_changes && new == text { Sv::Undef } else { new.into() }
+        let new = Str::from(items.join(&sep[..]));
+        if only_changes && new == text { Value::Undef } else { new.into() }
     }
 
-    /// `SetTags(@tags)`: copy tags of this file into an image. Returns the new image and the
+    /// Copy tags of this file into an image. Returns the new image and the
     /// result of [`ExifTool::write_info`].
-    ///
-    /// @perl Image::ExifTool::SetTags
-    pub fn set_tags(&mut self, image: &Sv, tags: &[Sv]) -> (Sv, i64) {
+    pub fn set_tags(&mut self, image: &Value, tags: &[Value]) -> (Value, i64) {
         use crate::engine::out::OutFile;
         use crate::write::writer::{Dest, SetArg};
         let mut et = ExifTool::new();
-        let tags: Vec<SetArg> = tags.iter().map(|t| SetArg::Tag(t.to_pstr())).collect();
+        let tags: Vec<SetArg> = tags.iter().map(|t| SetArg::Tag(t.to_str())).collect();
         et.set_new_values_from(self, &tags);
         let out = OutFile::mem();
-        let raf = super::raf::Raf::from_data(image.to_pstr());
+        let raf = super::raf::Raf::from_data(image.to_str());
         let result = et.write_info(Some(raf.into()), Dest::Out(out.clone()), None);
         // (the image stays the same if there was an error, or if nothing was changed)
-        (if result == 1 { Sv::bin(out.take()) } else { image.clone() }, result)
+        (if result == 1 { Value::bin(out.take()) } else { image.clone() }, result)
     }
 }
 
-/// Find a family 8 group (`/\bfile\d+:/i`) in a tag name. Returns its start and end.
+/// Find a family 8 group ("File1:") in a tag name. Returns its start and end.
 fn file_group(name: &[u8]) -> Option<(usize, usize)> {
     (0..name.len()).find_map(|i| {
         name.get(i..i + 4).filter(|s| s.eq_ignore_ascii_case(b"file"))?;
@@ -701,7 +670,7 @@ mod tests {
     use super::*;
 
     /// The string with "<TAG#@;EXPR>" for each tag.
-    fn parsed(mut line: &[u8]) -> PStr {
+    fn parsed(mut line: &[u8]) -> Str {
         let mut out = Vec::new();
         while let Some((pre, item, rest)) = next_item(line) {
             out.extend_from_slice(pre);
@@ -761,7 +730,7 @@ mod tests {
     #[test]
     fn dollar_symbols() {
         let mut et = ExifTool::new();
-        // ("$$self" is kept for Perl code, unless the result ends with "$" already)
+        // ("$$self" is kept for expressions, unless the result ends with "$" already)
         for (s, expected) in [
             ("$$self{a}", "$$self{a}"),
             ("$$$$self{a}", "$$self{a}"),
@@ -773,25 +742,6 @@ mod tests {
             let val = et.insert_tag_values(&s.into(), Some(&[]), Missing::Empty, None, None);
             assert_eq!(val.unwrap_or_default(), expected, "{s}");
         }
-    }
-
-    /// Results of ExifTool for these expressions. Evaluated strings use the same `$_`, and functions
-    /// of a configuration file find the current object in `$advFmtSelf`.
-    #[test]
-    fn code_in_expressions() {
-        let mut et = ExifTool::new();
-        let src = b"sub Own { my $et = $Image::ExifTool::advFmtSelf; return ref($et) . '-' . $et->Options('Lang') } 1;";
-        crate::engine::config::run(&mut et, "test.config", src).unwrap();
-        for (expr, expected) in [
-            (r#"$_ = eval "lc \$_""#, "abc"),
-            (r#"$_ = eval { "$_$_" }"#, "ABCABC"),
-            (r#"eval q($_ = "x$_")"#, "xABC"),
-            ("$_ = Own()", "Image::ExifTool-en"),
-        ] {
-            let val = et.format_value(&expr.into(), "ABC".into(), vec!["ABC".into()], &"Make".into(), false);
-            assert_eq!(val.unwrap_or_default(), expected, "{expr}");
-        }
-        assert!(!symtab::glob(b"Image::ExifTool::advFmtSelf").get().is_defined());
     }
 
     #[test]
@@ -816,7 +766,7 @@ mod tests {
             ("doc0:x", Some("0"), true),
         ];
         for (tag, number, has) in cases {
-            assert_eq!(doc_number(tag.as_bytes()), number.map(PStr::from), "{tag}");
+            assert_eq!(doc_number(tag.as_bytes()), number.map(Str::from), "{tag}");
             assert_eq!(has_doc(tag.as_bytes()), has, "{tag}");
         }
     }
@@ -834,7 +784,7 @@ mod tests {
             ("a:b", None),
         ];
         for (groups, expected) in cases {
-            assert_eq!(strip_all_group(groups.as_bytes()), expected.map(PStr::from), "{groups}");
+            assert_eq!(strip_all_group(groups.as_bytes()), expected.map(Str::from), "{groups}");
         }
     }
 }

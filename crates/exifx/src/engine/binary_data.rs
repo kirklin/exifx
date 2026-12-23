@@ -1,28 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tables of values at fixed positions: the tag ID is the index of a value.
 
+use super::ExifTool;
 use super::binary::{format_size, get16u, get32u, get8u, read_value_count_rat};
 use super::dirinfo::{DirInfo, Parms};
-use super::table::{get_tag_table, Table};
+use super::dirs::TagLookup;
+use super::table::Table;
 use super::tag::{TagId, TagRef};
-use super::{dirs::TagLookup, ExifTool};
-use crate::pcat;
-use crate::perl::eval::Vars;
-use crate::perl::num::{numify_named, numify_warn, warn_undef_var};
-use crate::perl::{warn, Hv, PStr, Sv};
+use crate::strcat;
+use crate::tables::Cx;
+use crate::tables::def::Start;
+use crate::value::{Str, Value, Values};
+use crate::value::num::{numify_named, numify_warn, parse_num, warn_undef_var};
+use crate::warnings::warn;
 use std::rc::Rc;
 
 /// The directory being read.
 struct BinaryDir {
     table: Table,
-    data: PStr,
+    data: Str,
     /// Start of the directory in the data.
     start: i64,
     /// Size of the directory.
     size: i64,
     base: i64,
     data_pos: i64,
-    default_format: PStr,
+    default_format: Str,
     /// Size of a value in the default format: the unit of the indices.
     increment: i64,
     /// The `Unknown` option.
@@ -35,12 +38,12 @@ struct BinaryDir {
     /// Bytes to add to all following positions due to values of variable length.
     var_size: i64,
     /// Values by tag ID, for the expressions in `Format`.
-    vals: Vec<(TagId, Sv)>,
+    vals: Vec<(TagId, Value)>,
     /// `BinVal` of the last string of variable length.
-    bin_val: Option<PStr>,
+    bin_val: Option<Str>,
     /// `VarFormatData`: the caller wants to know the positions after values of variable
     /// length: `[ index, varSize, format ]`.
-    var_data: Sv,
+    var_data: Value,
 }
 
 /// The value being read.
@@ -51,12 +54,12 @@ struct Item<'a> {
     entry: i64,
     /// Number of bytes from there to the end of the directory.
     more: i64,
-    format: PStr,
+    format: Str,
     /// Number of items in the value: `None` for all, and may have a fraction.
     count: Option<f64>,
     /// The count if it is a text, for verbose output.
-    count_text: Option<PStr>,
-    val: Sv,
+    count_text: Option<Str>,
+    val: Value,
     was_var: bool,
 }
 
@@ -74,11 +77,11 @@ impl BinaryDir {
         let start = dir.start();
         let max_len = data.len() as i64 - start;
         // get default format ('int8u' unless specified)
-        let mut default_format = table.format().filter(|f| f.truthy()).unwrap_or(PStr::from_static(b"int8u"));
+        let mut default_format = table.format().filter(|f| f.truthy()).unwrap_or(Str::from_static(b"int8u"));
         let mut increment = format_size(&default_format);
         if increment == 0 {
             warn(format!("Unknown format {default_format}\n"));
-            default_format = PStr::from_static(b"int8u");
+            default_format = Str::from_static(b"int8u");
             increment = 1;
         }
         BinaryDir {
@@ -137,7 +140,7 @@ impl BinaryDir {
             if tags.len() > 1 {
                 // (one of the tables has a key that isn't a number because of a typing error)
                 let names = tags.iter().filter(|id| matches!(id, TagId::Str(_)));
-                names.for_each(|id| drop(numify_warn(&id.to_sv(), "numeric lt (<)")));
+                names.for_each(|id| drop(numify_warn(&id.to_value(), "numeric lt (<)")));
             }
             tags
         }
@@ -146,13 +149,13 @@ impl BinaryDir {
     /// Save the variable size if it is required for writing. `replace` removes the
     /// previous entry for this tag.
     fn save_var_size(&self, item: &Item<'_>, replace: bool) {
-        if let Sv::Array(a) = &self.var_data {
+        if let Value::Array(a) = &self.var_data {
             let mut a = a.borrow_mut();
             if replace {
                 a.pop();
             }
-            let v = vec![item.id.to_sv(), Sv::Int(self.var_size), Sv::Str(item.format.clone())];
-            a.push(Sv::list(v));
+            let v = vec![item.id.to_value(), Value::Int(self.var_size), Value::Str(item.format.clone())];
+            a.push(Value::list(v));
         }
     }
 
@@ -224,7 +227,7 @@ impl BinaryDir {
                 let n = v.iter().position(|&b| b == 0).unwrap_or(v.len());
                 v = v.slice(..n);
             }
-            item.val = Sv::Str(v);
+            item.val = Value::Str(v);
         }
         if et.options.save_bin.truthy() {
             self.bin_val = Some(data);
@@ -240,8 +243,6 @@ impl ExifTool {
     ///
     /// `$dirInfo` may contain `VarFormatData` (reference to an empty list) to return details
     /// about any variable-length-format tags in the table (used when writing).
-    ///
-    /// @perl Image::ExifTool::ProcessBinaryData
     pub fn process_binary_data(&mut self, dir: &mut DirInfo, table: Table) -> i64 {
         let mut b = BinaryDir::new(dir, table);
         b.unknown = self.unknown();
@@ -255,7 +256,7 @@ impl ExifTool {
             self.no_unknown = true;
         }
         for id in tags.iter() {
-            if let Err(Exit::Last) = self.binary_tag(&mut b, id) {
+            if let Err(Exit::Last) = self.binary_tag(dir, &mut b, id) {
                 break;
             }
         }
@@ -264,7 +265,7 @@ impl ExifTool {
     }
 
     /// Process one tag of a binary table.
-    fn binary_tag(&mut self, b: &mut BinaryDir, id: &TagId) -> Result<(), Exit> {
+    fn binary_tag(&mut self, dir: &DirInfo, b: &mut BinaryDir, id: &TagId) -> Result<(), Exit> {
         let index = id.num();
         let info = self.binary_tag_info(b, id, index).ok_or(Exit::Next)?;
         // get relative offset of this entry
@@ -275,7 +276,7 @@ impl ExifTool {
         }
         let format = b.default_format.clone();
         let (count, count_text) = (Some(1.0), None);
-        let mut item = Item { id, index, entry, more, format, count, count_text, val: Sv::Undef, was_var: false };
+        let mut item = Item { id, index, entry, more, format, count, count_text, val: Value::Undef, was_var: false };
         self.binary_format(b, &info, &mut item)?;
         let off_adj = self.binary_hook(b, &info, &mut item);
         let mut save_next = None;
@@ -306,8 +307,8 @@ impl ExifTool {
             }
             mask = info.mask().unwrap_or(0) as u64;
             if mask != 0 {
-                let bits = crate::perl::num::to_uv(&item.val) & mask;
-                item.val = Sv::uint(bits.checked_shr(info.bit_shift().unwrap_or(0) as u32).unwrap_or(0));
+                let bits = crate::value::num::to_uv(&item.val) & mask;
+                item.val = Value::uint(bits.checked_shr(info.bit_shift().unwrap_or(0) as u32).unwrap_or(0));
             }
         }
         if b.verbose != 0 && info.hidden().unwrap_or(0) == 0 {
@@ -318,17 +319,16 @@ impl ExifTool {
         }
         // parse nested BinaryData directories
         if info.is_sub_dir() {
-            self.binary_sub_dir(b, &info, &item);
+            self.binary_sub_dir(dir, b, &info, &item);
             return Ok(());
         }
         let mut val = item.val;
-        if let Some(e) = info.str("IsOffset").filter(|e| e.truthy() && *e != "3") {
-            let mut vars = Vars::new();
-            vars.set("val", val.clone());
-            vars.set("et", Sv::Et);
-            if self.run_src(&e, &mut vars).is_ok_and(|r| r.truthy()) {
-                val = crate::perl::num::add(&val, &Sv::Int(b.base + self.base));
-            }
+        let is_offset = match info.is_offset_if() {
+            Some(f) => Cx::of(self, &info).run(f, &val).is_ok_and(|r| r.truthy()),
+            None => !matches!(info.int("IsOffset"), 0 | 3),
+        };
+        if is_offset {
+            val = crate::value::num::add(&val, &Value::Int(b.base + self.base));
         }
         b.vals.push((id.clone(), val.clone()));
         let old_base = self.base;
@@ -357,7 +357,7 @@ impl ExifTool {
 
     /// Find the definition for an index of a binary table, if the tag should be extracted.
     fn binary_tag_info(&mut self, b: &BinaryDir, id: &TagId, index: f64) -> Option<TagRef> {
-        if b.table.is_true(id) {
+        if b.table.contains(id) {
             let info = match self.find_tag_info(b.table, id, None, None, None) {
                 TagLookup::Found(t) => t,
                 TagLookup::None => return None,
@@ -365,7 +365,7 @@ impl ExifTool {
                     // the condition depends on the value
                     let entry = b.position(index).filter(|&e| e < b.size)?;
                     let v = b.data.substr(entry + b.start, (b.size - entry).min(128));
-                    self.find_tag_info(b.table, id, Some(&Sv::Str(v)), None, None).found()?
+                    self.find_tag_info(b.table, id, Some(&Value::Str(v)), None, None).found()?
                 }
             };
             let unknown = info.unknown();
@@ -374,7 +374,7 @@ impl ExifTool {
         if let (true, TagId::Int(i)) = (b.top_index != 0, id) {
             // (tags at negative indices are relative to the end)
             let from_end = TagId::Int(i - b.top_index);
-            if b.table.is_true(&from_end) {
+            if b.table.contains(&from_end) {
                 return self.get_tag_info(b.table, from_end);
             }
         }
@@ -392,7 +392,18 @@ impl ExifTool {
     fn binary_format(&mut self, b: &mut BinaryDir, info: &TagRef, item: &mut Item<'_>) -> Result<(), Exit> {
         let Some(format) = info.format().filter(|f| f.truthy()) else { return Ok(()) };
         item.format = format;
-        if item.format == "string" {
+        if let Some(f) = info.count_fn() {
+            // the count is based on previous values
+            let mut cx = Cx { val: values_by_index(&b.vals), size: b.size, var_size: b.var_size, ..Cx::of(self, info) };
+            let count = match cx.count(f) {
+                Ok(count) => count,
+                Err(e) => {
+                    warn(format!("Format {}: {e}", info.name()));
+                    return Err(Exit::Next);
+                }
+            };
+            self.binary_count(b, info, item, &count)?;
+        } else if item.format == "string" {
             // string with no specified count runs to end of block
             item.count = Some(item.more as f64);
         } else if item.format == "pstring" {
@@ -402,44 +413,9 @@ impl ExifTool {
             item.more -= 1;
         } else if format_size(&item.format) == 0 {
             if let Some((format, count)) = split_count(&item.format) {
-                // handle format count field
-                // evaluate count to allow count to be based on previous values
-                let mut vars = Vars::new();
-                if count.windows(4).any(|w| w == b"$val") {
-                    let vals: Hv = b.vals.iter().map(|(k, v)| (k.to_pstr(), v.clone())).collect();
-                    vars.set_hash("val", vals);
-                }
-                vars.set("size", b.size);
-                vars.set("varSize", b.var_size);
-                let count = match self.run_src(&count.into(), &mut vars) {
-                    Ok(count) => count,
-                    Err(e) => {
-                        warn(format!("Format {}: {e}", info.name()));
-                        return Err(Exit::Next);
-                    }
-                };
-                let number = numify_named(&count, "$count", "numeric lt (<)").to_num();
-                if number < 0.0 {
-                    return Err(Exit::Next);
-                }
-                item.count = count.is_defined().then_some(number);
-                item.count_text = matches!(count, Sv::Str(_)).then(|| count.to_pstr());
-                // allow a variable-length value of any format
-                // (note: the next incremental index points to data immediately after
-                //  this value, regardless of the size of this value, even if it is zero)
-                if let Some(f) = format.strip_prefix(b"var_") {
-                    item.format = f.into();
-                    b.var_size += item.len() as i64 - b.increment;
-                    item.was_var = true;
-                    b.save_var_size(item, false);
-                    // don't extract value if large and we wanted it just to get
-                    // the variable-format information when writing
-                    if info.flag("LargeTag") && b.var_data.is_array() {
-                        return Err(Exit::Next);
-                    }
-                } else {
-                    item.format = format.into();
-                }
+                let count = parse_num(count);
+                item.format = format.into();
+                self.binary_count(b, info, item, &count)?;
             } else if let Some(f) = item.format.strip_prefix(b"var_") {
                 // handle variable-length string formats
                 item.format = f.into();
@@ -449,27 +425,47 @@ impl ExifTool {
         Ok(())
     }
 
+    /// Set the number of items of a value.
+    fn binary_count(&self, b: &mut BinaryDir, info: &TagRef, item: &mut Item<'_>, count: &Value) -> Result<(), Exit> {
+        let number = numify_named(count, "$count", "numeric lt (<)").to_num();
+        if number < 0.0 {
+            return Err(Exit::Next);
+        }
+        item.count = count.is_defined().then_some(number);
+        item.count_text = matches!(count, Value::Str(_)).then(|| count.to_str());
+        // allow a variable-length value of any format
+        // (note: the next incremental index points to data immediately after
+        //  this value, regardless of the size of this value, even if it is zero)
+        if let Some(f) = item.format.strip_prefix(b"var_") {
+            item.format = f.into();
+            b.var_size += item.len() as i64 - b.increment;
+            item.was_var = true;
+            b.save_var_size(item, false);
+            // don't extract value if large and we wanted it just to get
+            // the variable-format information when writing
+            if info.flag("LargeTag") && b.var_data.is_array() {
+                return Err(Exit::Next);
+            }
+        }
+        Ok(())
+    }
+
     /// Run the `Hook` of a tag, which sets the format etc. dynamically. Returns a message for
     /// verbose output if the offsets have changed.
     fn binary_hook(&mut self, b: &mut BinaryDir, info: &TagRef, item: &mut Item<'_>) -> Option<String> {
-        let hook = info.str("Hook")?;
+        let hook = info.hook()?;
         let old_size = b.var_size;
-        let mut vars = Vars::new();
-        vars.set("format", &item.format);
-        vars.set("varSize", b.var_size);
-        vars.set("size", b.size);
-        vars.set_ref("dataPt", Sv::Str(b.data.clone()));
-        vars.set("pos", item.entry + b.start);
-        let _ = self.run_src(&hook, &mut vars);
-        item.format = vars.get("format").to_pstr();
-        let var_size = vars.get("varSize");
-        b.var_size = var_size.to_int();
+        let data = Value::Str(b.data.clone());
+        let mut cx = Cx { data: &data, size: b.size, pos: item.entry + b.start, ..Cx::of(self, info) };
+        cx.format = Value::from(&item.format);
+        cx.var_size = b.var_size;
+        cx.hook(hook);
+        (item.format, b.var_size) = (cx.format.to_str(), cx.var_size);
         // save variable size data if required for writing (in case changed by Hook)
         if b.var_data.is_array() {
             b.save_var_size(item, item.was_var);
             return None;
         }
-        numify_named(&var_size, "$varSize", "numeric ne (!=)");
         if b.var_size != old_size && b.verbose > 2 {
             return Some(format!(
                 "{}[offsets adjusted by {}0x{:04x} after 0x{:04x} {}]\n",
@@ -497,8 +493,8 @@ impl ExifTool {
         // (the count is a fraction if the size doesn't fit a format such as "int32u[$size/4]")
         let (format, count) = match (&item.count_text, item.count) {
             (Some(text), _) if text.is_empty() || *text == "0" => (item.format.clone(), None),
-            (Some(text), _) => (pcat![item.format, "[", text, "]"], None),
-            (None, Some(n)) if n.fract() != 0.0 => (pcat![item.format, "[", Sv::Num(n).to_pstr(), "]"], None),
+            (Some(text), _) => (strcat![item.format, "[", text, "]"], None),
+            (None, Some(n)) if n.fract() != 0.0 => (strcat![item.format, "[", Value::Num(n).to_str(), "]"], None),
             (None, n) => (item.format.clone(), n.map(|n| n as i64)),
         };
         let parms = Parms {
@@ -517,26 +513,20 @@ impl ExifTool {
     }
 
     /// Process a directory inside the binary data.
-    fn binary_sub_dir(&mut self, b: &mut BinaryDir, info: &TagRef, item: &Item<'_>) {
+    fn binary_sub_dir(&mut self, parent: &DirInfo, b: &mut BinaryDir, info: &TagRef, item: &Item<'_>) {
         let Some(sub) = info.sub_dir() else { return };
-        let Some(table) = sub.tag_table.as_ref().and_then(get_tag_table) else { return };
+        let Some(table) = sub.table() else { return };
         let data_len = b.data.len() as i64;
         // use specified subdirectory length if given
         let mut len = item.more; // (or all of the remaining data)
         let size = format_size(&item.format);
         if info.format().is_some_and(|f| f.truthy()) && size != 0 {
             len = item.len().min(item.more as f64) as i64;
-        } else if table.process_proc().is_some_and(|p| p.is("Image::ExifTool::ProcessBinaryData")) {
+        } else if table.is_binary() {
             // the rest of the data will be printed in the subdirectory
             b.next_index = b.size as f64 / b.increment as f64;
         }
-        let mut base = b.base;
-        if let Some(e) = &sub.base {
-            let mut vars = Vars::new();
-            vars.set("start", item.entry + b.start + b.data_pos);
-            vars.set("base", b.base);
-            base += self.run_int(e, &mut vars);
-        }
+        let base = b.base + sub.base.map_or(0, |base| base.position(item.entry + b.start + b.data_pos, b.base));
         let mut dir = DirInfo {
             data_pt: Some(b.data.clone()),
             data_pos: Some(b.data_pos),
@@ -544,34 +534,28 @@ impl ExifTool {
             base: Some(base),
             ..DirInfo::default()
         };
-        match &sub.start {
-            Some(e) if e.src.contains(&b'$') => {
+        match sub.start {
+            Some(start @ (Start::Offset(_) | Start::Directory)) => {
                 // ignore directories with a zero offset (ie. missing Nikon ShotInfo entries)
                 if !item.val.truthy() {
                     return;
                 }
-                let mut vars = Vars::new();
-                vars.set("val", item.val.clone());
-                vars.set("dirStart", b.start);
-                let start = self.run_int(e, &mut vars);
+                let start = start.position(0, item.val.to_int(), b.start);
                 if start < b.start || start > data_len {
                     return;
                 }
                 dir.dir_start = Some(start);
-                len = sub.get("DirLen").to_int();
-                if len == 0 || len > data_len - start {
-                    len = data_len - start;
-                }
+                len = parent.sub_dir_len(item.id, data_len - start);
             }
             start => {
-                let start = start.as_ref().map_or(0, |e| Sv::Str(e.src.clone()).to_int());
+                let start = start.map_or(0, |start| start.position(0, 0, 0));
                 dir.dir_start = Some(start + b.start + item.entry);
                 dir.set("NotDup", 1);
             }
         }
         dir.dir_len = Some(len);
         self.no_unknown = false;
-        self.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
+        self.process_directory_with(&mut dir, table, sub.process);
         if b.unknown < 2 {
             self.no_unknown = true;
         }
@@ -588,7 +572,19 @@ impl Item<'_> {
     }
 }
 
-/// Split "int8u[$val{3}]" into the format and count expression.
+/// The values that have been read, by their position, for the formulas of counts.
+pub(crate) fn values_by_index(vals: &[(TagId, Value)]) -> Values {
+    let position = |id: &TagId| id.as_int().and_then(|i| usize::try_from(i).ok());
+    let mut items = vec![Value::Undef; vals.iter().filter_map(|(id, _)| position(id)).max().map_or(0, |max| max + 1)];
+    for (id, val) in vals {
+        if let Some(i) = position(id) {
+            items[i] = val.clone();
+        }
+    }
+    Values::from(items).named("val{}")
+}
+
+/// Split "int8u[12]" into the format and the number of items.
 pub(crate) fn split_count(format: &[u8]) -> Option<(&[u8], &[u8])> {
     let end = format.iter().rposition(|&b| b == b']')?;
     let start = format[..end].iter().rposition(|&b| b == b'[')?;
@@ -599,13 +595,14 @@ pub(crate) fn split_count(format: &[u8]) -> Option<(&[u8], &[u8])> {
 mod tests {
     use super::*;
     use crate::engine::binary::{set_order, Order};
+    use crate::engine::table::define_table;
     use crate::engine::tag::TagInfo;
+    use crate::tables::def::TableDef;
     use crate::taginfo;
 
     #[test]
     fn format_counts() {
-        assert_eq!(split_count(b"int8u[$val{3}]"), Some((&b"int8u"[..], &b"$val{3}"[..])));
-        assert_eq!(split_count(b"string[$size-4]"), Some((&b"string"[..], &b"$size-4"[..])));
+        assert_eq!(split_count(b"int8u[3]"), Some((&b"int8u"[..], &b"3"[..])));
         assert_eq!(split_count(b"int16u"), None);
     }
 
@@ -619,11 +616,12 @@ mod tests {
     }
 
     fn table(tags: Vec<(TagId, TagInfo)>) -> Table {
-        let t = Table::new("Image::ExifTool::Test::Main");
-        t.set("GROUPS", crate::groups!(0 => "Test", 1 => "Test", 2 => "Other"));
-        t.set("PROCESS_PROC", "Image::ExifTool::ProcessBinaryData");
-        t.set("TAG_PREFIX", "Test");
-        t.set("FIRST_ENTRY", 0);
+        let t = define_table(TableDef {
+            groups: ["Test", "Test", "Other"],
+            tag_prefix: Some("Test"),
+            first_entry: Some(0),
+            ..TableDef::binary("Test::Main")
+        });
         for (id, tag) in tags {
             tag.set_table(t);
             tag.set_id(id.clone());
@@ -678,7 +676,7 @@ mod tests {
         let mut want = known.to_vec();
         want.extend([("Text", "abc"), ("AfterText", "7"), ("LastOne", "1")]);
         assert_eq!(vals, pairs(&want));
-        et.options.unknown = Sv::Int(2);
+        et.options.unknown = Value::Int(2);
         let vals = read(&mut et, t, data);
         let mut want = known.to_vec();
         want.extend([("Hidden1", "9"), ("Text", "abc"), ("AfterText", "7"), ("Test_0x0007", "8"), ("Test_0x0008", "99")]);

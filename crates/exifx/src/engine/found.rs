@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Storing the tags that are found, warnings and errors, and the file type.
 
+use super::{addr, filetype, globals, ExifTool};
 use super::binary::{byte_order, get16u, read_value_rat, set_byte_order, set_order, toggle_byte_order};
 use super::dirinfo::{DirInfo, Parms};
-use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, shared_groups, Table};
-use super::tag::{Conv, TagId, TagInfo, TagRef};
-use super::{addr, filetype, globals, ExifTool};
-use crate::{pcat, pdata};
-use crate::perl::eval::Vars;
-use crate::perl::{warn, PStr, Sv};
+use super::table::{add_tag_to_table, capitalize_words, get_tag_table, remove_illegal, Table};
+use super::tag::{TagId, TagInfo, TagRef};
+use crate::{groups, strcat};
+use crate::tables::Cx;
+use crate::tables::def::Conv;
+use crate::tables::file_types::NORMAL_EXTENSIONS;
+use crate::value::{LookUp, Str, Value, Values};
+use crate::value::num::forget_empty_text;
+use crate::warnings::warn;
 
 /// What [`ExifTool::found_tag`] accepts: a definition, or the name of a tag.
 pub enum TagArg<'a> {
     Info(&'a TagRef),
-    Name(PStr),
+    Name(Str),
 }
 
 impl<'a> From<&'a TagRef> for TagArg<'a> {
@@ -26,36 +30,33 @@ impl From<&str> for TagArg<'_> {
         TagArg::Name(s.into())
     }
 }
-impl From<PStr> for TagArg<'_> {
-    fn from(s: PStr) -> Self {
+impl From<Str> for TagArg<'_> {
+    fn from(s: Str) -> Self {
         TagArg::Name(s)
     }
 }
-impl From<&PStr> for TagArg<'_> {
-    fn from(s: &PStr) -> Self {
+impl From<&Str> for TagArg<'_> {
+    fn from(s: &Str) -> Self {
         TagArg::Name(s.clone())
     }
 }
 
 impl ExifTool {
-    /// `$self->FoundTag($tagInfo, $value)`: store the value of a tag. The tag is
-    /// given by its definition, or by the name of a tag in the Extra table. Returns
+    /// Store the value of a tag. The tag is given by its definition, or by the name of a tag in the Extra table. Returns
     /// the tag key, or `None` if the tag was ignored.
-    pub fn found_tag<'a>(&mut self, tag: impl Into<TagArg<'a>>, value: impl Into<Sv>) -> Option<PStr> {
+    pub fn found_tag<'a>(&mut self, tag: impl Into<TagArg<'a>>, value: impl Into<Value>) -> Option<Str> {
         self.found_tag_in(tag, value, None, None)
     }
 
     /// Same as [`ExifTool::found_tag`], with group names for families 0 and 1.
-    ///
-    /// @perl Image::ExifTool::FoundTag
     pub fn found_tag_in<'a>(
         &mut self,
         tag: impl Into<TagArg<'a>>,
-        value: impl Into<Sv>,
-        g0: Option<PStr>,
-        g1: Option<PStr>,
-    ) -> Option<PStr> {
-        let mut value: Sv = value.into();
+        value: impl Into<Value>,
+        g0: Option<Str>,
+        g1: Option<Str>,
+    ) -> Option<Str> {
+        let mut value: Value = value.into();
         let (info, mut tag, table) = match tag.into() {
             TagArg::Info(t) => {
                 let name = t.name();
@@ -67,12 +68,12 @@ impl ExifTool {
             }
             TagArg::Name(name) => {
                 // look for tag in Extra
-                let table = get_tag_table("Image::ExifTool::Extra")?;
+                let table = get_tag_table("Extra")?;
                 let info = self.get_tag_info(table, &name).unwrap_or_else(|| {
                     // make temporary definition if tag doesn't exist in Extra
                     // (not advised to do this since the tag won't show in list)
                     let t = TagInfo::new(&name);
-                    t.set_groups(shared_groups(pdata!("ExifTool.pm/allGroupsExifTool")));
+                    t.set_groups(groups!(0 => "ExifTool", 1 => "ExifTool", 2 => "ExifTool"));
                     t.into_ref()
                 });
                 if self.verbose() != 0 {
@@ -89,7 +90,7 @@ impl ExifTool {
                 priority = Some(0);
             }
         }
-        let set = |g: Option<PStr>| g.filter(PStr::truthy);
+        let set = |g: Option<Str>| g.filter(Str::truthy);
         let mut grps = [
             set(g0).or_else(|| self.set_group0.clone()),
             set(g1).or_else(|| self.set_group1.clone()),
@@ -103,54 +104,27 @@ impl ExifTool {
                 }
             }
         }
-        if let Some(conv) = info.raw_conv() {
-            // initialize @val for use in Composite RawConv expressions
-            let mut vars = Vars::new();
+        if value.is_defined() && !value.is_ref() && value.to_str().is_empty() {
+            forget_empty_text();
+        }
+        if let Some(Conv::Func(f)) = info.raw_conv() {
+            // the values of the other tags for a Composite tag
+            let mut items = Vec::new();
             if let (Some(h), true) = (value.as_hash(), info.is_composite()) {
                 for (k, v) in h.iter() {
-                    let i = Sv::Str(k.clone()).to_int();
-                    let v = self.value.get(&v.to_pstr()).cloned().unwrap_or_default();
-                    vars.set_item("val", i as usize, v);
-                }
-            }
-            let r = match &conv {
-                Conv::Code(c) => {
-                    let r = self.call_conv(c, value.clone());
-                    // a RawConv function may set the groups
-                    if let Some(g) = self.delete("grps").as_list() {
-                        grps = [set(g.first().map(Sv::to_pstr)), set(g.get(1).map(Sv::to_pstr))];
+                    let i = Value::Str(k.clone()).to_int() as usize;
+                    if items.len() <= i {
+                        items.resize(i + 1, Value::Undef);
                     }
-                    r
+                    items[i] = self.value.get(&v.to_str()).cloned().unwrap_or_default();
                 }
-                Conv::Expr(e) => {
-                    vars.set("val", value.clone());
-                    vars.set("tag", &tag);
-                    vars.set("tagInfo", &info);
-                    vars.set("priority", priority);
-                    vars.set_list("grps", grps.iter().map(|g| Sv::from(g.clone())).collect());
-                    let r = self.eval_expr(e, &mut vars);
-                    // (the expression may change these)
-                    priority = vars.get("priority").defined().map(|v| v.to_int());
-                    let g = vars.list("grps");
-                    grps = [set(g.first().and_then(|v| v.clone().defined()).map(|v| v.to_pstr())),
-                            set(g.get(1).and_then(|v| v.clone().defined()).map(|v| v.to_pstr()))];
-                    r
-                }
-                _ => Ok(value.clone()),
-            };
-            value = match r {
-                Ok(v) => v,
-                Err(e) => {
-                    globals::set_warning(Some(e));
-                    Sv::Undef
-                }
-            };
-            if let Some(w) = globals::clean_warning(None) {
-                self.warn(pcat!["RawConv ", tag, ": ", w]);
             }
-            if value.is_undef() {
-                return None;
-            }
+            let mut cx = Cx { tag: tag.clone(), groups: grps, ..Cx::of(self, &info) };
+            cx.val = Values::from(items).named("val");
+            let result = cx.convert(f, value.or_missing("$val"));
+            // (the formula may change these)
+            grps = cx.groups.map(set);
+            value = self.raw_conv_result(result, &tag)?;
         }
         // ignore specified tags (AFTER doing RawConv if necessary!)
         if self.options.ignore_tags.truthy() {
@@ -166,7 +140,7 @@ impl ExifTool {
         let id = addr(&info);
         let mut no_list_del = false;
         // handle duplicate tag names
-        if self.value.get(&tag).is_some_and(Sv::is_defined) {
+        if self.value.get(&tag).is_some_and(Value::is_defined) {
             // add to list if there is an active list for this tag
             if let Some(key) = self.list_tags.get(&id).cloned() {
                 tag = key; // use key from previous list tag
@@ -179,7 +153,7 @@ impl ExifTool {
                 } else {
                     let list = self.value.entry(tag.clone()).or_default();
                     if !list.is_array() {
-                        *list = Sv::list(vec![std::mem::take(list)]);
+                        *list = Value::list(vec![std::mem::take(list)]);
                     }
                     list.push(value);
                     return Some(tag); // return without creating a new entry
@@ -188,7 +162,7 @@ impl ExifTool {
             // get next available tag key
             let n = self.dupl_tag.entry(tag.clone()).or_insert(0);
             *n += 1;
-            let next = PStr::from(format!("{tag} ({n})"));
+            let next = Str::from(format!("{tag} ({n})"));
             // take tag with highest priority:
             // promote existing 0-priority tag so it takes precedence over a new 0-tag
             // (unless old tag was a sub-document and new tag isn't. Also, never override
@@ -235,7 +209,7 @@ impl ExifTool {
         self.file_order.insert(tag.clone(), self.num_found as f64);
         self.tag_info.insert(tag.clone(), info.clone());
         let path = if self.options.save_path.truthy() { Some(self.metadata_path()) } else { None };
-        let doc = self.doc_num.truthy().then(|| self.doc_num.to_pstr());
+        let doc = self.doc_num.truthy().then(|| self.doc_num.to_str());
         let extra = self.tag_extra.entry(tag.clone()).or_default();
         // set dynamic groups 0, 1 and 3 if necessary
         let [g0, g1] = grps;
@@ -254,7 +228,7 @@ impl ExifTool {
             // keep track of maximum 1st-level sub-document number
             let n = d.iter().take_while(|b| b.is_ascii_digit()).count();
             if n > 0 {
-                self.doc_count = self.doc_count.max(Sv::Str(d.slice(..n)).to_int());
+                self.doc_count = self.doc_count.max(Value::Str(d.slice(..n)).to_int());
             }
             self.has_doc.insert(d);
         }
@@ -272,8 +246,8 @@ impl ExifTool {
     }
 
     /// Change the key of a tag, to make room for one with higher priority.
-    fn move_tag(&mut self, from: &PStr, to: &PStr) {
-        fn mv<V>(m: &mut rustc_hash::FxHashMap<PStr, V>, from: &PStr, to: &PStr) {
+    fn move_tag(&mut self, from: &Str, to: &Str) {
+        fn mv<V>(m: &mut rustc_hash::FxHashMap<Str, V>, from: &Str, to: &Str) {
             match m.remove(from) {
                 Some(v) => m.insert(to.clone(), v),
                 None => m.remove(to),
@@ -295,31 +269,29 @@ impl ExifTool {
         // update this key if used in a Composite tag
         if let Some(refs) = self.comp_keys.remove(from) {
             for (h, k) in &refs {
-                h.borrow_mut().insert(k.clone(), Sv::Str(to.clone()));
+                h.borrow_mut().insert(k.clone(), Value::Str(to.clone()));
             }
             self.comp_keys.insert(to.clone(), refs);
         }
     }
 
-    /// `$self->HandleTag($table, $tagID, $val)`: look up a tag in a table and store
+    /// `HandleTag`: look up a tag in a table and store
     /// its value, or process it if it is a directory.
-    pub fn handle_tag(&mut self, table: Table, id: impl Into<TagId>, val: impl Into<Sv>) -> Option<PStr> {
+    pub fn handle_tag(&mut self, table: Table, id: impl Into<TagId>, val: impl Into<Value>) -> Option<Str> {
         self.handle_tag_with(table, id, val, Parms::default())
     }
 
     /// Same as [`ExifTool::handle_tag`] with parameters. If the value is undef, it is
     /// read from the data in the parameters.
-    ///
-    /// @perl Image::ExifTool::HandleTag
     pub fn handle_tag_with(
         &mut self,
         table: Table,
         id: impl Into<TagId>,
-        val: impl Into<Sv>,
+        val: impl Into<Value>,
         mut parms: Parms,
-    ) -> Option<PStr> {
+    ) -> Option<Str> {
         let id: TagId = id.into();
-        let mut val: Sv = val.into();
+        let mut val: Value = val.into();
         let verbose = self.verbose();
         let has_verbose = self.options.verbose.truthy();
         let pfmt = parms.format.clone();
@@ -339,7 +311,7 @@ impl ExifTool {
                 return None;
             }
             // max 1024 bytes available for the Condition
-            let dat = Sv::Str(d.substr(start, size.min(1024)));
+            let dat = Value::Str(d.substr(start, size.min(1024)));
             found = self.find_tag_info(table, &id, Some(&dat), pfmt.as_ref(), parms.count);
         }
         let mut no_info = false;
@@ -349,9 +321,9 @@ impl ExifTool {
                 || parms.make_tag_info != 0 && (has_verbose || self.options.unknown.truthy()) =>
             {
                 if has_verbose && parms.make_tag_info == 1 {
-                    self.vprint(0, pcat![self.indent, "[adding ", id.to_pstr(), "]\n"]);
+                    self.vprint(0, strcat![self.indent, "[adding ", id.to_str(), "]\n"]);
                 }
-                let t = TagInfo::new(made_up_name(&id.to_pstr()));
+                let t = TagInfo::new(made_up_name(&id.to_str()));
                 if parms.make_tag_info != 1 {
                     t.set_unknown(1);
                 }
@@ -362,11 +334,11 @@ impl ExifTool {
                     return None;
                 }
                 no_info = true;
-                TagInfo::new(pcat!["tag ", id.to_pstr()]).into_ref() // create temporary definition
+                TagInfo::new(strcat!["tag ", id.to_str()]).into_ref() // create temporary definition
             }
         };
         let subdir = if no_info { None } else { info.sub_dir() };
-        let mut format: Option<PStr> = None;
+        let mut format: Option<Str> = None;
         let mut rational = None;
         let mut bin_val = None;
         // read value if not done already (not necessary for subdir)
@@ -380,13 +352,13 @@ impl ExifTool {
                 return None;
             }
             let d = data_pt.clone().unwrap_or_default();
-            let set = |f: Option<PStr>| f.filter(PStr::truthy);
+            let set = |f: Option<Str>| f.filter(Str::truthy);
             format = set(info.format()).or_else(|| set(table.format()));
             if format.is_none() {
                 format = pfmt.clone().filter(|f| super::binary::format_size(f) != 0);
             }
             match &format {
-                None => val = Sv::Str(d.substr(start, size)),
+                None => val = Value::Str(d.substr(start, size)),
                 Some(f) => {
                     let old = byte_order();
                     if let Some(o) = set(info.str("ByteOrder")) {
@@ -404,7 +376,7 @@ impl ExifTool {
         if has_verbose || verbose != 0 {
             let mut p = parms.clone();
             p.value = Some(match &rational {
-                Some(r) => Sv::from(format!("{} ({r})", val.to_text())),
+                Some(r) => Value::from(format!("{} ({r})", val.to_text())),
                 None => val.clone(),
             });
             p.table = Some(table);
@@ -424,7 +396,7 @@ impl ExifTool {
             let mut start = parms.start; // (may be undefined)
             let mut len = parms.size;
             if let Some(conv) = info.raw_conv().filter(|_| !info.is_writable()) {
-                val = self.raw_conv_value(&conv, val, &id.to_pstr(), &info)?;
+                val = self.raw_conv_value(&conv, val, &id.to_str(), &info)?;
                 let d = val.data();
                 start = Some(0);
                 len = Some(d.len() as i64);
@@ -432,26 +404,24 @@ impl ExifTool {
             } else if data_pt.is_none() {
                 data_pt = Some(val.data());
             }
-            if let Some(e) = &sub.start {
-                let mut vars = Vars::new();
-                vars.set("valuePtr", 0);
-                let off = self.run_int(e, &mut vars);
-                start = Some(start.unwrap_or(0) + off);
-                len = Some(len.unwrap_or(0) - off);
+            if let Some(pos) = sub.start {
+                let offset = pos.position(0, 0, 0);
+                start = Some(start.unwrap_or(0) + offset);
+                len = Some(len.unwrap_or(0) - offset);
             }
             // process subdirectory information
             let data = data_pt.unwrap_or_default();
             let mut dir = DirInfo {
-                dir_name: sub.dir_name.clone().filter(PStr::truthy).or_else(|| info.name_opt()),
+                dir_name: sub.dir_name().or_else(|| info.name_opt()),
                 data_len: Some(data.len() as i64),
                 data_pt: Some(data.clone()),
                 data_pos: parms.data_pos,
                 dir_start: start,
                 dir_len: len,
-                dir_id: Some(id.to_sv()),
+                dir_id: Some(id.to_value()),
                 parent: parms.parent.take(),
                 base: parms.base,
-                multi: sub.get("Multi").defined().map(|v| v.to_int()),
+                multi: sub.more_int("Multi"),
                 tag_info: Some(info.clone()),
                 raf: parms.raf.take(),
                 ..DirInfo::default()
@@ -460,25 +430,27 @@ impl ExifTool {
             if val.is_array() || val.is_hash() {
                 dir.set("DataRef", val.clone());
             }
-            let ignore = sub.get("IgnoreProp");
-            if ignore.is_defined() {
-                dir.set("IgnoreProp", ignore);
+            if let Some(ignore) = sub.more("IgnoreProp") {
+                dir.set("IgnoreProp", ignore.to_value());
             }
             let old = byte_order();
-            if let Some(o) = &sub.byte_order {
-                if *o != "Unknown" {
-                    set_byte_order(o);
-                } else if start.unwrap_or(0) + 2 <= len.unwrap_or(0) {
-                    // attempt to determine the byte ordering of an IFD-style subdirectory
-                    let num = get16u(&data, start.unwrap_or(0));
-                    if num & 0xff00 != 0 && (num >> 8) > (num & 0xff) {
-                        toggle_byte_order();
+            match sub.byte_order {
+                "" => {}
+                // attempt to determine the byte ordering of an IFD-style subdirectory
+                "Unknown" => {
+                    if start.unwrap_or(0) + 2 <= len.unwrap_or(0) {
+                        let num = get16u(&data, start.unwrap_or(0));
+                        if num & 0xff00 != 0 && (num >> 8) > (num & 0xff) {
+                            toggle_byte_order();
+                        }
                     }
                 }
+                order => {
+                    set_byte_order(order);
+                }
             }
-            let sub_table = sub.tag_table.as_ref().and_then(get_tag_table).unwrap_or(table);
-            let proc = sub.process_proc.clone().or(parms.process_proc.take());
-            self.process_directory_with(&mut dir, sub_table, proc.as_ref());
+            let sub_table = sub.table().unwrap_or(table);
+            self.process_directory_with(&mut dir, sub_table, sub.process.or(parms.process));
             set_order(old);
             // return now unless directory is writable as a block
             if !info.is_writable() {
@@ -499,53 +471,43 @@ impl ExifTool {
         Some(key)
     }
 
-    /// Apply a `RawConv` before processing a directory. Problems are reported as
-    /// warnings. `None` if the value is undef.
-    pub fn raw_conv_value(&mut self, conv: &Conv, val: Sv, tag: &PStr, info: &TagRef) -> Option<Sv> {
-        let r = match conv {
-            Conv::Code(c) => self.call_conv(c, val),
-            Conv::Expr(e) => {
-                let mut vars = Vars::new();
-                vars.set("val", val);
-                vars.set("tag", tag);
-                vars.set("tagInfo", info);
-                self.eval_expr(e, &mut vars)
-            }
-            _ => Ok(val),
-        };
-        let v = r.unwrap_or_else(|e| {
-            globals::set_warning(Some(e));
-            Sv::Undef
-        });
-        if let Some(w) = globals::clean_warning(None) {
-            self.warn(pcat!["RawConv ", tag, ": ", w]);
-        }
-        v.defined()
+    /// Apply a `RawConv` before processing a directory. Problems are reported as warnings. `None` if there is no value.
+    pub fn raw_conv_value(&mut self, conv: &Conv, val: Value, tag: &Str, info: &TagRef) -> Option<Value> {
+        let Conv::Func(f) = conv else { return val.defined() };
+        let result = Cx { tag: tag.clone(), ..Cx::of(self, info) }.convert(*f, val.or_missing("$val"));
+        self.raw_conv_result(result, tag)
     }
 
-    /// `SetPriorityDir`: make this the priority directory if there is none already.
+    fn raw_conv_result(&mut self, result: Result<Value, Str>, tag: &Str) -> Option<Value> {
+        let value = result.unwrap_or_else(|e| {
+            globals::set_warning(Some(e));
+            Value::Undef
+        });
+        if let Some(w) = globals::clean_warning(None) {
+            self.warn(strcat!["RawConv ", tag, ": ", w]);
+        }
+        value.defined()
+    }
+
+    /// Make this the priority directory if there is none already.
     pub fn set_priority_dir(&mut self) {
         if self.priority_dir.is_empty() {
             self.priority_dir = self.dir_name.clone().unwrap_or_default();
         }
     }
 
-    /// `$self->SetGroup($key, $name)`: set the family 1 group name of a tag instance.
-    pub fn set_group(&mut self, key: &PStr, name: impl Into<PStr>) {
+    /// `SetGroup`: set the family 1 group name of a tag instance.
+    pub fn set_group(&mut self, key: &Str, name: impl Into<Str>) {
         self.set_group_family(key, name, 1);
     }
 
-    /// `$self->SetGroup($key, $name, $family)`
-    ///
-    /// @perl Image::ExifTool::SetGroup
-    pub fn set_group_family(&mut self, key: &PStr, name: impl Into<PStr>, family: i64) {
+    /// `SetGroup`
+    pub fn set_group_family(&mut self, key: &Str, name: impl Into<Str>, family: i64) {
         self.tag_extra.entry(key.clone()).or_default().set_group(family, name.into());
     }
 
-    /// `$self->DeleteTag($key)`
-    ///
-    /// @perl Image::ExifTool::DeleteTag
-    pub fn delete_tag(&mut self, key: &PStr) {
+    /// `DeleteTag`
+    pub fn delete_tag(&mut self, key: &Str) {
         self.value.remove(key);
         self.file_order.remove(key);
         self.tag_info.remove(key);
@@ -556,22 +518,20 @@ impl ExifTool {
 
     // ---- warnings and errors --------------------------------------------------------
 
-    /// `$self->Warn($msg)`: add a Warning tag.
-    pub fn warn(&mut self, msg: impl Into<PStr>) -> bool {
+    /// `Warn`: add a Warning tag.
+    pub fn warn(&mut self, msg: impl Into<Str>) -> bool {
         self.warn_minor(msg, 0)
     }
 
-    /// `$self->Warn($msg, $ignorable)`: 1 = minor, 2 = minor with a change in
+    /// `Warn`: 1 = minor, 2 = minor with a change in
     /// behaviour when ignored, 3 = not issued with the Validate option. Add 4 to
     /// avoid counting repeated warnings. Returns true if the warning was added (so
     /// for a minor warning, false means to ignore the problem).
-    ///
-    /// @perl Image::ExifTool::Warn
-    pub fn warn_minor(&mut self, msg: impl Into<PStr>, ignorable: i64) -> bool {
-        let mut msg: PStr = msg.into();
-        let pattern = self.options.no_warning.clone().defined().map(|p| p.to_pstr());
-        let suppressed = |m: &PStr| {
-            pattern.as_ref().is_some_and(|p| crate::perl::Regex::cached(p, "").is_ok_and(|r| r.is_match(m)))
+    pub fn warn_minor(&mut self, msg: impl Into<Str>, ignorable: i64) -> bool {
+        let mut msg: Str = msg.into();
+        let pattern = self.options.no_warning.clone().defined().map(|p| p.to_str());
+        let suppressed = |m: &Str| {
+            pattern.as_ref().is_some_and(|p| crate::regex::Regex::cached(p, "").is_ok_and(|r| r.is_match(m)))
         };
         let no_count = ignorable & 4 != 0;
         let minor = ignorable & 3;
@@ -582,7 +542,7 @@ impl ExifTool {
             if suppressed(&msg) {
                 return true;
             }
-            msg = pcat![if minor == 2 { "[Minor] " } else { "[minor] " }, msg];
+            msg = strcat![if minor == 2 { "[Minor] " } else { "[minor] " }, msg];
         }
         if !suppressed(&msg) {
             // add each warning only once but count number of occurrences
@@ -601,17 +561,15 @@ impl ExifTool {
         true
     }
 
-    /// `$self->Error($msg)`: add an Error tag.
-    pub fn error(&mut self, msg: impl Into<PStr>) -> bool {
+    /// `Error`: add an Error tag.
+    pub fn error(&mut self, msg: impl Into<Str>) -> bool {
         self.error_minor(msg, false)
     }
 
-    /// `$self->Error($msg, $ignorable)`: returns false if the error was changed to a
+    /// `Error`: returns false if the error was changed to a
     /// warning because minor errors are ignored.
-    ///
-    /// @perl Image::ExifTool::Error
-    pub fn error_minor(&mut self, msg: impl Into<PStr>, ignorable: bool) -> bool {
-        let mut msg: PStr = msg.into();
+    pub fn error_minor(&mut self, msg: impl Into<Str>, ignorable: bool) -> bool {
+        let mut msg: Str = msg.into();
         if self.flag("DemoteErrors") {
             if self.warn([b"[error] ", &msg[..]].concat()) {
                 let n = self.int("DemoteErrors");
@@ -632,22 +590,19 @@ impl ExifTool {
 
     // ---- file type --------------------------------------------------------------------
 
-    /// `$self->SetFileType()`: store FileType and MIMEType for the current type.
+    /// Store FileType and MIMEType for the current type.
     pub fn set_file_type(&mut self) {
         self.set_file_type_to(None, None, None);
     }
 
-    /// `$self->SetFileType($fileType, $mimeType, $normExt)`. Only the first call for
-    /// the main document has an effect.
-    ///
-    /// @perl Image::ExifTool::SetFileType
+    /// The same for another type, MIME type or file name extension. Only the first call for the main document has an effect.
     pub fn set_file_type_to(&mut self, file_type: Option<&str>, mime: Option<&str>, ext: Option<&str>) {
-        self.set_file_and_mime_type(file_type, mime.map(PStr::from), ext);
+        self.set_file_and_mime_type(file_type, mime.map(Str::from), ext);
     }
 
     /// Same as [`ExifTool::set_file_type_to`] for a MIME type that comes from the file, so it
     /// could be anything.
-    pub fn set_file_and_mime_type(&mut self, file_type: Option<&str>, mime: Option<PStr>, ext: Option<&str>) {
+    pub fn set_file_and_mime_type(&mut self, file_type: Option<&str>, mime: Option<Str>, ext: Option<&str>) {
         let main = !self.doc_num.truthy();
         if main && self.flag("FileType") {
             return;
@@ -660,15 +615,15 @@ impl ExifTool {
             let root = filetype::root_type;
             if let (Some(a), Some(b)) = (root(ft.as_bytes()), root(e)) {
                 // make sure this was a root type and not another sub-type
-                if *e != ft && a == b && (a == ft || !filetype::is_known(&a)) {
+                if *e != ft && a == b && (a == ft || !filetype::is_known(a.as_bytes())) {
                     ft = e.to_text().into_owned();
                 }
             }
         }
-        let mut mime = mime.filter(PStr::truthy).or_else(|| filetype::mime_type(&ft));
+        let mut mime = mime.filter(Str::truthy).or_else(|| filetype::mime_type(&ft).map(Str::from));
         // use base file type if necessary (except if 'TIFF', which is a special case)
         if mime.is_none() && base != "TIFF" {
-            mime = filetype::mime_type(&base);
+            mime = filetype::mime_type(&base).map(Str::from);
         }
         let mime = mime.unwrap_or_else(|| "application/unknown".into());
         let ext = ext.map_or_else(|| normal_extension(&ft), str::to_string);
@@ -680,9 +635,7 @@ impl ExifTool {
         self.found_tag("MIMEType", mime);
     }
 
-    /// `$self->OverrideFileType($fileType, $mimeType, $normExt)`
-    ///
-    /// @perl Image::ExifTool::OverrideFileType
+    /// Change the file type if it turns out that the file has a more specific one.
     pub fn override_file_type(&mut self, file_type: &str, mime: Option<&str>, ext: Option<&str>) {
         let old = self.value.get(&b"FileType"[..]).cloned().unwrap_or_default();
         if old.is_undef() || old.str_eq(file_type) {
@@ -691,29 +644,26 @@ impl ExifTool {
         self.set("FileType", file_type);
         self.value.insert("FileType".into(), file_type.into());
         let ext = ext.map_or_else(|| normal_extension(file_type), str::to_string).to_ascii_uppercase();
-        self.value.insert("FileTypeExtension".into(), Sv::str(&ext));
-        let mime = mime.filter(|m| !m.is_empty()).map(PStr::from).or_else(|| filetype::mime_type(file_type));
+        self.value.insert("FileTypeExtension".into(), Value::str(&ext));
+        let mime = mime.filter(|m| !m.is_empty()).or_else(|| filetype::mime_type(file_type));
         if let Some(m) = &mime {
-            self.value.insert("MIMEType".into(), m.into());
+            self.value.insert("MIMEType".into(), (*m).into());
         }
         if self.verbose() != 0 {
             let i = self.indent.clone();
             self.vprint(0, format!("{i}FileType [override] = {file_type}\n"));
             self.vprint(0, format!("{i}FileTypeExtension [override] = {ext}\n"));
             if let Some(m) = mime {
-                self.vprint(0, format!("{i}MIMEType [override] = {}\n", m.to_text()));
+                self.vprint(0, format!("{i}MIMEType [override] = {m}\n"));
             }
         }
     }
 
-    /// `$self->ModifyMimeType($mime)`: combine a file or MIME type with the existing
+    /// Combine a file or MIME type with the existing
     /// one: "a/b" and "c/d" give "c/b-d".
-    ///
-    /// @perl Image::ExifTool::ModifyMimeType
     pub fn modify_mime_type(&mut self, mime: &str) {
-        let mime = if mime.contains('/') { Some(mime.into()) } else { filetype::mime_type(mime) };
+        let mime = if mime.contains('/') { Some(mime) } else { filetype::mime_type(mime) };
         let Some(mime) = mime else { return };
-        let mime = &*mime.to_text();
         let old = self.value.get(&b"MIMEType"[..]).cloned().unwrap_or_default();
         if old.is_undef() {
             self.found_tag("MIMEType", mime);
@@ -730,11 +680,11 @@ impl ExifTool {
 
 /// Usual file name extension for a file type.
 fn normal_extension(file_type: &str) -> String {
-    pdata!("ExifTool.pm/fileTypeExt").lookup(file_type).map_or(file_type, |n| n.text()).to_string()
+    NORMAL_EXTENSIONS.look_up(file_type).unwrap_or(file_type).to_string()
 }
 
-/// Name for a new tag made from its ID (`MakeTagInfo` of `HandleTag`).
-fn made_up_name(id: &[u8]) -> PStr {
+/// Name for a new tag made from its ID.
+fn made_up_name(id: &[u8]) -> Str {
     let mut n = id.to_vec();
     // underline between acronyms: s/([A-Z]) ([A-Z][ A-Z])/${1}_$2/g
     let mut i = 0;
@@ -760,7 +710,7 @@ fn made_up_name(id: &[u8]) -> PStr {
     if n.len() < 2 || matches!(n[0], b'-' | b'0'..=b'9') {
         n.splice(0..0, *b"Tag");
     }
-    PStr::from(n).ucfirst()
+    Str::from(n).ucfirst()
 }
 
 #[cfg(test)]
@@ -775,14 +725,14 @@ mod tests {
         assert_eq!(k, "CurrentIPTCDigest");
         let k = et.found_tag("CurrentIPTCDigest", "b").unwrap();
         assert_eq!(k, "CurrentIPTCDigest");
-        assert_eq!(et.value[&PStr::from("CurrentIPTCDigest (1)")].to_text(), "a");
+        assert_eq!(et.value[&Str::from("CurrentIPTCDigest (1)")].to_text(), "a");
         assert_eq!(et.file_order[&k], 2.0);
         et.warn("one");
         et.warn("one");
         et.warn("two");
-        assert_eq!(et.value[&PStr::from("Warning")].to_text(), "one");
-        assert_eq!(et.value[&PStr::from("Warning (1)")].to_text(), "two");
-        assert_eq!(et.was_warned[&PStr::from("one")], 2);
+        assert_eq!(et.value[&Str::from("Warning")].to_text(), "one");
+        assert_eq!(et.value[&Str::from("Warning (1)")].to_text(), "two");
+        assert_eq!(et.was_warned[&Str::from("one")], 2);
         assert!(et.warn_minor("x", 1));
         et.set_option("IgnoreMinorErrors", 1);
         assert!(!et.warn_minor("y", 1));
@@ -794,8 +744,8 @@ mod tests {
         et.init();
         et.warn_minor(&b"a \xff\xe4"[..], 2);
         et.error_minor(&b"b \xff"[..], true);
-        assert_eq!(et.value[&PStr::from("Warning")].to_pstr(), b"[Minor] a \xff\xe4"[..]);
-        assert_eq!(et.value[&PStr::from("Error")].to_pstr(), b"[minor] b \xff"[..]);
+        assert_eq!(et.value[&Str::from("Warning")].to_str(), b"[Minor] a \xff\xe4"[..]);
+        assert_eq!(et.value[&Str::from("Error")].to_str(), b"[minor] b \xff"[..]);
     }
 
     #[test]

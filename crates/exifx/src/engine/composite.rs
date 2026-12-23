@@ -4,56 +4,54 @@
 //! The raw value of a Composite tag is a hash with the keys of the tags it is calculated
 //! from. Their values are only looked up when the Composite tag is converted.
 
+use super::{globals, ExifTool};
 use super::info::split_group;
 use super::table::{get_tag_table, Table};
 use super::tag::{TagId, TagRef};
-use super::{globals, ExifTool};
-use crate::perl::{warn, HashRef, Hv, PStr, Sv, Var};
+use crate::value::{HashRef, Hv, Str, Value};
+use crate::warnings::warn;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
 
-/// `GetCompositeTagInfo($name)`: definition of a Composite tag.
-///
-/// @perl Image::ExifTool::GetCompositeTagInfo
+/// Definition of a Composite tag.
 pub fn get_composite_tag_info(name: &str) -> Option<TagRef> {
     let id = globals::with(|g| g.composite_id.get(&TagId::from(name))?.first().cloned())?;
-    get_tag_table("Image::ExifTool::Composite")?.info(id)
+    get_tag_table("Composite")?.info(id)
 }
 
 /// State while Composite tags are built.
 #[derive(Default)]
 struct Builder {
     /// Names of the tags which haven't been built in this pass.
-    not_built: FxHashSet<PStr>,
+    not_built: FxHashSet<Str>,
     /// Try once more, ignoring Composite tags that would inhibit a tag.
     all_built: bool,
     /// Build only the tags that need others from alternate files.
     alt_only: bool,
     /// Tag keys by document number, for each tag used by a tag of sub-documents.
-    by_doc: FxHashMap<PStr, Vec<Option<PStr>>>,
+    by_doc: FxHashMap<Str, Vec<Option<Str>>>,
 }
 
 /// The tags that a Composite tag is calculated from.
 #[derive(Default)]
 struct Sources {
-    keys: Vec<(usize, PStr)>,
+    keys: Vec<(usize, Str)>,
     /// Can the tag be built? `None` if none of the tags was found, but all are optional.
     found: Option<bool>,
     /// At least one of the tags is in an alternate file.
     needs_alt: bool,
 }
 
-type TagList = Option<Rc<Vec<(usize, PStr)>>>;
+type TagList = Option<&'static [(usize, &'static str)]>;
 
-/// `$$list{$index}`
-fn item(list: &TagList, index: usize) -> Option<&PStr> {
-    let (_, tag) = list.as_ref()?.iter().find(|(i, _)| *i == index)?;
-    Some(tag).filter(|t| !t.is_empty())
+/// The tag with a number in one of the lists of a Composite tag.
+fn item(list: TagList, index: usize) -> Option<&'static str> {
+    list?.iter().find(|(i, _)| *i == index).map(|(_, tag)| *tag)
 }
 
-/// Remove a family 3 group name from a tag (`s/\b(Main|Doc(\d+))://`). Returns the
-/// number of the document.
-fn split_doc(tag: &[u8]) -> Option<(usize, PStr)> {
+/// Remove a family 3 group name ("Main" or "Doc1") from a tag. Returns the number of the document.
+fn split_doc(tag: &[u8]) -> Option<(usize, Str)> {
     let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     (0..tag.len()).find_map(|i| {
         if i > 0 && is_word(tag[i - 1]) {
@@ -67,7 +65,7 @@ fn split_doc(tag: &[u8]) -> Option<(usize, PStr)> {
             if digits == 0 || rest.get(3 + digits) != Some(&b':') {
                 return None;
             }
-            (4 + digits, Sv::from(&rest[3..3 + digits]).to_int() as usize)
+            (4 + digits, Value::from(&rest[3..3 + digits]).to_int() as usize)
         };
         Some((doc, [&tag[..i], &rest[len..]].concat().into()))
     })
@@ -86,16 +84,13 @@ fn alt_file(tag: &[u8]) -> Option<&[u8]> {
 }
 
 impl ExifTool {
-    /// `$self->BuildCompositeTags($altOnly)`: calculate Composite tags. With
-    /// `alt_only`, only those which require tags from alternate files.
+    /// Calculate Composite tags. With `alt_only`, only those which require tags from alternate files.
     ///
     /// Tag values are calculated in alphabetical order unless a tag Require's or Desire's
     /// another Composite tag, in which case the calculation is deferred until after the
     /// other tag is calculated.
-    ///
-    /// @perl Image::ExifTool::BuildCompositeTags
     pub fn build_composite_tags(&mut self, alt_only: bool) {
-        let Some(table) = get_tag_table("Image::ExifTool::Composite") else { return };
+        let Some(table) = get_tag_table("Composite") else { return };
         self.set("BuildingComposite", 1);
         let mut tags = table.text_order();
         let mut b = Builder { alt_only, ..Builder::default() };
@@ -137,9 +132,9 @@ impl ExifTool {
             }
             if doc > 0 {
                 if src.found == Some(true) {
-                    self.doc_num = Sv::Int(doc);
+                    self.doc_num = Value::Int(doc);
                     self.store_composite(&info, src.keys);
-                    self.doc_num = Sv::Undef;
+                    self.doc_num = Value::Undef;
                 }
                 doc += 1;
                 if doc > self.doc_count {
@@ -166,19 +161,19 @@ impl ExifTool {
 
     /// Is there a chance to build a tag for sub-documents? (Processing them can be very
     /// time-consuming if there are many.)
-    fn may_have_sub_docs(&self, info: &TagRef, sub_doc: &Sv) -> bool {
-        let exists = |tag: &PStr| {
-            let start = tag.iter().rposition(|&b| b == b':').map_or(0, |i| i + 1);
-            self.value.get(&tag[start..]).is_some_and(Sv::is_defined)
+    fn may_have_sub_docs(&self, info: &TagRef, sub_doc: &Value) -> bool {
+        let exists = |tag: &str| {
+            let name = tag.rsplit(':').next().unwrap_or(tag);
+            self.value.get(name.as_bytes()).is_some_and(Value::is_defined)
         };
-        if let Some(require) = info.require().filter(|r| !r.is_empty()) {
+        if let Some(require) = info.require() {
             return require.iter().all(|(_, tag)| exists(tag));
         }
         // at least one of the specified desire tags must exist
         let desire = info.desire();
         match sub_doc.as_list() {
-            Some(l) => l.iter().filter_map(|i| item(&desire, i.to_int() as usize)).any(exists),
-            None => desire.iter().flat_map(|l| l.iter()).any(|(_, tag)| exists(tag)),
+            Some(l) => l.iter().filter_map(|i| item(desire, i.to_int() as usize)).any(exists),
+            None => desire.unwrap_or_default().iter().any(|(_, tag)| exists(tag)),
         }
     }
 
@@ -188,9 +183,9 @@ impl ExifTool {
         let (require, desire, inhibit) = (info.require(), info.desire(), info.inhibit());
         let mut src = Sources::default();
         for index in 0.. {
-            let is_required = item(&require, index).is_some();
-            let inhibits = item(&inhibit, index).is_some();
-            let tag = item(&require, index).or_else(|| item(&desire, index)).or_else(|| item(&inhibit, index));
+            let is_required = item(require, index).is_some();
+            let inhibits = item(inhibit, index).is_some();
+            let tag = item(require, index).or_else(|| item(desire, index)).or_else(|| item(inhibit, index));
             let Some(tag) = tag else {
                 // allow Composite with no Require'd or Desire'd tags
                 if index == 0 {
@@ -199,24 +194,24 @@ impl ExifTool {
                 break;
             };
             let key = if let Some(doc) = doc {
-                let (doc, tag) = split_doc(tag).unwrap_or_else(|| (doc, tag.clone()));
+                let (doc, tag) = split_doc(tag.as_bytes()).unwrap_or_else(|| (doc, tag.into()));
                 self.key_in_doc(b, &tag, doc)
-            } else if let Some((group, name)) = split_group(tag) {
+            } else if let Some((group, name)) = split_group(tag.as_bytes()) {
                 // defer only until all other tags are built if
                 // we are inhibiting based on another Composite tag
                 if group == b"Composite" && b.not_built.contains(name) && !(inhibits && b.all_built) {
                     return None;
                 }
-                let key = self.key_in_group(group, name, alt_file(tag), &mut src.needs_alt);
+                let key = self.key_in_group(group, name, alt_file(tag.as_bytes()), &mut src.needs_alt);
                 key.unwrap_or_else(|| [name, b" (0)"].concat().into())
-            } else if b.not_built.contains(tag) && !inhibits {
+            } else if b.not_built.contains(tag.as_bytes()) && !inhibits {
                 // calculate this tag later if it relies on another
                 // Composite tag which hasn't been calculated yet
                 return None;
             } else {
-                tag.clone()
+                tag.into()
             };
-            if self.value.get(&key).is_some_and(Sv::is_defined) {
+            if self.value.get(&key).is_some_and(Value::is_defined) {
                 src.found = Some(!inhibits);
                 if inhibits {
                     break;
@@ -232,9 +227,9 @@ impl ExifTool {
 
     /// Find a tag in one of several groups, or in an alternate file if a family 8 group
     /// was specified. This sets `needs_alt` if the file exists.
-    fn key_in_group(&mut self, group: &[u8], name: &[u8], file: Option<&[u8]>, needs_alt: &mut bool) -> Option<PStr> {
-        let name = PStr::from(name);
-        let alt = file.and_then(|f| Some((PStr::from(f), self.alt_exiftool.get(f)?.clone())));
+    fn key_in_group(&mut self, group: &[u8], name: &[u8], file: Option<&[u8]>, needs_alt: &mut bool) -> Option<Str> {
+        let name = Str::from(name);
+        let alt = file.and_then(|f| Some((Str::from(f), self.alt_exiftool.get(f)?.clone())));
         let keys = match alt {
             Some((file, alt)) => {
                 // set flags indicating we require tags from alternate files
@@ -253,9 +248,9 @@ impl ExifTool {
 
     /// Key of a tag in a sub-document. Tag keys are cached for faster processing when there
     /// are a large number of sub-documents.
-    fn key_in_doc(&self, b: &mut Builder, tag: &PStr, doc: usize) -> PStr {
+    fn key_in_doc(&self, b: &mut Builder, tag: &Str, doc: usize) -> Str {
         let (group, name) = match split_group(tag) {
-            Some((g, n)) => (Some(g), PStr::from(n)),
+            Some((g, n)) => (Some(g), Str::from(n)),
             None => (None, tag.clone()),
         };
         let by_doc = b.by_doc.entry(tag.clone()).or_insert_with(|| {
@@ -268,7 +263,7 @@ impl ExifTool {
             // priority tag will win in the case of duplicates within a doc
             let mut by_doc = Vec::new();
             for key in keys.into_iter().rev() {
-                let doc = self.tag_extra.get(&key).and_then(|x| x.g3.clone()).map_or(0, |g| Sv::Str(g).to_int());
+                let doc = self.tag_extra.get(&key).and_then(|x| x.g3.clone()).map_or(0, |g| Value::Str(g).to_int());
                 let doc = doc.clamp(0, self.doc_count.max(0)) as usize;
                 if by_doc.len() <= doc {
                     by_doc.resize(doc + 1, None);
@@ -282,14 +277,14 @@ impl ExifTool {
     }
 
     /// Store a Composite tag, with the keys of its source tags as value.
-    fn store_composite(&mut self, info: &TagRef, keys: Vec<(usize, PStr)>) {
-        let hash: Hv = keys.iter().map(|(i, k)| (PStr::from(i.to_string()), Sv::Str(k.clone()))).collect();
-        let hash: HashRef = Rc::new(Var::new(hash));
+    fn store_composite(&mut self, info: &TagRef, keys: Vec<(usize, Str)>) {
+        let hash: Hv = keys.iter().map(|(i, k)| (Str::from(i.to_string()), Value::Str(k.clone()))).collect();
+        let hash: HashRef = Rc::new(RefCell::new(hash));
         // save pointers to all used tag keys
         for (i, key) in keys {
             self.comp_keys.entry(key).or_default().push((hash.clone(), i.to_string().into()));
         }
-        self.found_tag(info, Sv::Hash(hash));
+        self.found_tag(info, Value::Hash(hash));
     }
 }
 

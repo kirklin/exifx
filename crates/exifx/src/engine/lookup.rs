@@ -1,336 +1,266 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Finding writable tags by name (port of `TagLookup.pm`).
+//! Finding writable tags by their name.
 //!
-//! The names of all writable tags are known in advance, with the tables and IDs where they are
-//! defined, so only tables with a matching tag must be loaded. Tags from configuration files and
-//! plug-in modules are added when they become known.
+//! The names of all writable tags are collected from the constant tables when the first one is needed. So only the tables
+//! with a matching tag must be set up.
 
-use super::globals;
 use super::info::{glob_match, is_glob, wildcard_expression};
-use super::registry::load_writer;
-use super::table::{add_shared_tag, get_tag_table, is_loaded, is_special, make_definitions, make_tag_name};
-use super::table::{raw_table, require, user_definitions, Table};
+use super::modules::{load_writer, require};
+use super::table::{composite_id, make_tag_name, table, table_of};
 use super::tag::{TagId, TagRef};
-use crate::data::{Kind, Node};
-use crate::formats::xmp::{add_flattened_tags, struct_table};
-use crate::pdata;
-use crate::perl::regex::Variable;
-use crate::perl::{self, warn, HashRef, PStr, Sv};
-use rustc_hash::{FxHashMap, FxHashSet};
+use crate::formats::xmp::add_flattened_tags;
+use crate::regex::Variable;
+use crate::tables::{index, mwg};
+use crate::tables::def::{Def, Info, TableDef};
+use crate::value::Str;
+use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::ControlFlow;
 use std::rc::Rc;
 
-/// IDs of the tags with some name in one table.
-#[derive(Clone, Default)]
-struct Ids {
-    /// The tags are fields of this structure. They are added to the table with
-    /// [`add_flattened_tags`] when they are used.
+/// The table of all composite tags. Each module has one of its own with the tags that it adds.
+const COMPOSITE: &str = "Composite";
+
+/// The tags with some name in one table.
+#[derive(Clone)]
+struct Place {
+    table: &'static TableDef,
+    /// The tags are fields of this structure. They are added to the table with [`add_flattened_tags`] when they are used.
     root: Option<TagId>,
     ids: Vec<TagId>,
 }
 
-impl Ids {
-    fn from_node(n: Node) -> Ids {
-        let id = |n: Node| TagId::new(n.to_pstr());
-        if n.kind() != Kind::List {
-            return Ids { root: None, ids: vec![id(n)] };
-        }
-        let root = n.at(0).and_then(Node::target);
-        Ids { root: root.map(id), ids: n.items().skip(usize::from(root.is_some())).map(id).collect() }
-    }
-}
+/// Where the writable tags are, by their name in lower case. The places are in the order of the names of the tables.
+type Places = FxHashMap<Box<str>, Vec<Place>>;
 
-/// Changes to the lookup since the start of the program.
-#[derive(Default)]
-struct Changes {
-    /// `%UserDefined` and the names of its tables that were added.
-    user: Option<HashRef>,
-    user_tables: FxHashSet<PStr>,
-    /// Names of tables that aren't in the static list.
-    tables: Vec<PStr>,
-    /// New and changed entries (by the number of the table).
-    names: FxHashMap<PStr, BTreeMap<usize, Ids>>,
-}
-
-thread_local! {
-    static CHANGES: RefCell<Changes> = RefCell::default();
-}
-
-/// `@tableList`: name of a table by its number.
-fn table_name(i: usize) -> Option<PStr> {
-    let list = pdata!("@TagLookup.pm/tableList");
-    match list.at(i) {
-        Some(n) => Some(n.to_pstr()),
-        None => CHANGES.with_borrow(|c| c.tables.get(i - list.len()).cloned()),
-    }
-}
-
-/// `%tableNumHash`: number of a table in the static list.
-fn table_number(name: &[u8]) -> Option<usize> {
-    thread_local!(static NUMBERS: FxHashMap<&'static [u8], usize> =
-        pdata!("@TagLookup.pm/tableList").items().enumerate().map(|(i, n)| (n.bytes(), i)).collect());
-    NUMBERS.with(|n| n.get(name).copied())
-}
-
-/// `$tagLookup{$lcTag}`: where the tags with a (lower case) name are.
-fn entries(name: &[u8]) -> Option<BTreeMap<usize, Ids>> {
-    if let Some(e) = CHANGES.with_borrow(|c| c.names.get(name).cloned()) {
-        return Some(e);
-    }
-    let node = pdata!("TagLookup.pm/tagLookup").lookup(name)?;
-    let number = |k: &[u8]| std::str::from_utf8(k).ok()?.parse().ok();
-    Some(node.iter().filter_map(|(k, v)| Some((number(k)?, Ids::from_node(v)))).collect())
-}
-
-/// Add the tags that were defined since the last call.
-pub(crate) fn update() {
-    // user-defined tags
-    let user = globals::with(|g| g.user_defined.clone());
-    if let Some(user) = user {
-        let mut names: Vec<PStr> = user.borrow().keys().cloned().collect();
-        names.sort();
-        let new = CHANGES.with_borrow_mut(|c| {
-            if !c.user.as_ref().is_some_and(|u| Rc::ptr_eq(u, &user)) {
-                c.user = Some(user);
-                c.user_tables.clear();
-            }
-            names.retain(|n| c.user_tables.insert(n.clone()));
-            names
-        });
-        for name in new {
-            if let Some(defs) = user_definitions(&name) {
-                add_tags(Defs::Hash(defs), &name);
-            }
-        }
-    }
-    // tags of plug-in modules
-    let plugins = globals::with(|g| std::mem::take(&mut g.plugin_tags));
-    for (tags, table) in plugins {
-        if let Some(t) = raw_table(&tags.to_text()) {
-            add_tags(Defs::Table(t), &table);
-        }
-    }
-}
-
-/// Definitions of tags that are added to the lookup.
-pub enum Defs {
-    /// Tag definitions by their ID.
-    Hash(HashRef),
-    Table(Table),
-}
-
-impl Defs {
-    fn ids(&self) -> Vec<TagId> {
-        match self {
-            Defs::Hash(h) => h.borrow().keys().filter(|k| !is_special(k)).map(|k| TagId::new(k.clone())).collect(),
-            Defs::Table(t) => t.keys(),
-        }
-    }
-
-    fn get(&self, id: &TagId) -> Option<TagRef> {
-        match self {
-            Defs::Hash(h) => match h.borrow().get(&id.to_pstr()) {
-                Some(Sv::Tag(t)) => Some(t.clone()),
-                _ => None,
-            },
-            Defs::Table(t) => t.info(id),
-        }
-    }
-
-    fn contains(&self, id: &TagId) -> bool {
-        match self {
-            Defs::Hash(h) => h.borrow().contains_key(&id.to_pstr()),
-            Defs::Table(t) => t.contains(id),
-        }
-    }
-
-    fn namespace(&self) -> Sv {
-        match self {
-            Defs::Hash(h) => h.borrow().get(&b"NAMESPACE"[..]).cloned().unwrap_or_default(),
-            Defs::Table(t) => t.get("NAMESPACE"),
-        }
-    }
-}
-
-/// One of the fields of a structure, which becomes a tag of its own.
-struct FlatTag {
-    /// ID of the outermost structure
-    root: TagId,
+/// A tag in the constant tables, or a field of a structure in them.
+struct Found {
+    name: Str,
     id: TagId,
-    /// lower case name
-    name: PStr,
+    root: Option<TagId>,
+    is_writable: bool,
 }
 
-/// `AddFields($table, $tagID, $lcTag, ...)`: find the names of the flattened tags for all fields
-/// of a user-defined structure.
-///
-/// @perl Image::ExifTool::TagLookup::AddFields
-fn add_fields(defs: &Defs, tag: &TagRef, root: &TagId, id: &TagId, name: &PStr, out: &mut Vec<FlatTag>) {
-    let _call = perl::enter("Image::ExifTool::TagLookup::AddFields");
-    let id = id.to_pstr();
-    if id.len() > 500 {
-        return; // avoid deep recursion
+/// A field of a structure for which the table has a definition of its own.
+struct Field {
+    root: TagId,
+    info: &'static Info,
+}
+
+/// Goes through the tags of a table, including the fields of structures.
+struct Visitor<'a> {
+    table: &'static TableDef,
+    found: &'a mut dyn FnMut(Found) -> ControlFlow<()>,
+    fields: FxHashMap<TagId, Field>,
+}
+
+/// Call a function for all tags of a table that aren't hidden, until it returns `Break`.
+fn visit(table: &'static TableDef, found: &mut dyn FnMut(Found) -> ControlFlow<()>) -> ControlFlow<()> {
+    if table.var("NO_LOOKUP").is_some() {
+        return ControlFlow::Continue(());
     }
-    let Some(fields) = struct_table(tag) else {
-        warn(format!("No definition for structure '{}'\n", tag.get("Struct").to_pstr()));
-        return;
+    let mut visitor = Visitor { table, found, fields: FxHashMap::default() };
+    if table.has_fields() {
+        for tag in table.tags {
+            if let (Def::One(info), root) = (&tag.def, TagId::from(tag.id)) {
+                let name = info.text("FlatName").map_or_else(|| full_name(info, &root), Str::from);
+                visitor.fields_of(info.structure(), false, &root, &root.to_str(), &name)?;
+            }
+        }
+    }
+    for tag in table.tags {
+        let id = TagId::from(tag.id);
+        for (i, info) in tag.def.infos().iter().enumerate() {
+            if info.flag("Hidden") {
+                // (all of them are hidden if this is the first one)
+                if i == 0 {
+                    break;
+                }
+                continue;
+            }
+            let field = visitor.fields.get(&id);
+            let is_writable = table.can_write(info, field.map(|f| f.info));
+            let root = field.map(|f| f.root.clone());
+            (visitor.found)(Found { name: full_name(info, &id), id: id.clone(), root, is_writable })?;
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// The name of a tag, which may be made from its ID.
+fn full_name(info: &Info, id: &TagId) -> Str {
+    if info.name.is_empty() { make_tag_name(&id.to_str()) } else { Str::from_static(info.name.as_bytes()) }
+}
+
+impl Visitor<'_> {
+    /// The tags for the fields of a structure. `id` and `name` are the start of their IDs and names. Fields that are
+    /// structures themselves are left out if `no_structs` is set.
+    fn fields_of(
+        &mut self,
+        fields: Option<&'static TableDef>,
+        no_structs: bool,
+        root: &TagId,
+        id: &Str,
+        name: &Str,
+    ) -> ControlFlow<()> {
+        let Some(fields) = fields else { return ControlFlow::Continue(()) };
+        for field in fields.tags {
+            let Def::One(info) = &field.def else { continue };
+            if info.flag("LangCode") || (no_structs && info.structure().is_some()) {
+                continue;
+            }
+            let field_name = TagId::from(field.id).to_str().ucfirst();
+            let id: Str = [&id[..], &field_name].concat().into();
+            let flat_name = info.text("FlatName");
+            let own = self.table.infos(&TagId::from(&id)).first();
+            let name = match own {
+                // the table has its own definition of this field
+                Some(own) => {
+                    if own.flag("NotFlat") {
+                        continue;
+                    }
+                    self.fields.insert(TagId::from(&id), Field { root: root.clone(), info });
+                    own.text("FlatName").or(flat_name).map_or_else(|| full_name(own, &TagId::from(&id)), Str::from)
+                }
+                None => {
+                    let name: Str = [&name[..], flat_name.filter(|n| !n.is_empty()).map_or(&field_name[..], str::as_bytes)].concat().into();
+                    let is_writable = self.table.can_write(info, None);
+                    let (id, root) = (TagId::from(&id), Some(root.clone()));
+                    (self.found)(Found { name: name.clone(), id, root, is_writable })?;
+                    name
+                }
+            };
+            let fields = own.and_then(|own| own.structure()).or_else(|| info.structure());
+            let no_structs = own.is_some_and(|own| own.flag("NoSubStruct")) || info.flag("NoSubStruct");
+            self.fields_of(fields, no_structs, root, &id, &name)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl TableDef {
+    /// Are there tags for the fields of structures?
+    fn has_fields(&self) -> bool {
+        self.is_xmp() || self.var("ADD_FLATTENED").is_some()
+    }
+
+    fn is_xmp(&self) -> bool {
+        self.groups[0] == "XMP" || self.groups[0].is_empty() && self.name.starts_with("XMP::")
+    }
+
+    /// Can this tag be written? `field` is the field of a structure from which the tag inherits.
+    fn can_write(&self, info: &Info, field: Option<&Info>) -> bool {
+        let is_writable = match info.writable().or_else(|| field?.writable()) {
+            Some(writable) => writable,
+            None => !matches!(self.writable, "" | "0") && !info.is_sub_dir(),
+        };
+        is_writable && self.has_writer()
+    }
+
+    /// Is there a function that writes this table? Its tags can't be written otherwise.
+    fn has_writer(&self) -> bool {
+        self.write.is_some() || self.is_xmp() || self.is_composite()
+    }
+
+    /// Are these the composite tags of a module?
+    fn is_composite(&self) -> bool {
+        self.name.ends_with(COMPOSITE)
+    }
+}
+
+/// Collect the names of all writable tags.
+fn collect(with_mwg: bool) -> Places {
+    let mut places = Places::default();
+    let mut lower_case = String::new();
+    let mut add = |table: &'static TableDef, found: Found| {
+        if !found.is_writable {
+            return;
+        }
+        let id = match table.name.split_once("::") {
+            Some((module, COMPOSITE)) => composite_id(module, &found.id),
+            _ => found.id,
+        };
+        lower_case.clear();
+        lower_case.push_str(&found.name.to_text());
+        lower_case.make_ascii_lowercase();
+        let Some(list) = places.get_mut(&*lower_case) else {
+            places.insert((&*lower_case).into(), vec![Place { table, root: found.root, ids: vec![id] }]);
+            return;
+        };
+        // (the composite tags of all modules are in the same table)
+        let is_same = |t: &'static TableDef| std::ptr::eq(t, table) || t.is_composite() && table.is_composite();
+        match list.iter_mut().find(|p| is_same(p.table)) {
+            Some(place) => {
+                place.root = place.root.take().or(found.root);
+                if !place.ids.contains(&id) {
+                    place.ids.push(id);
+                }
+            }
+            None => list.push(Place { table, root: found.root, ids: vec![id] }),
+        }
     };
-    // inherit NAMESPACE from parent table if it doesn't exist
-    if !fields.exists("NAMESPACE") {
-        fields.set("NAMESPACE", defs.namespace());
+    for table in index::ALL.iter().filter(|t| t.has_writer() && !std::ptr::eq(**t, &mwg::COMPOSITE)) {
+        let _ = visit(table, &mut |found| {
+            add(table, found);
+            ControlFlow::Continue(())
+        });
     }
-    for field in fields.keys() {
-        let field_name = field.to_pstr();
-        let flat_id = TagId::new([&id[..], &field_name.ucfirst()].concat().into());
-        let info = fields.info(&field);
-        // use name of existing flattened tag if already defined
-        let name = match defs.get(&flat_id).map(|t| t.name()).filter(PStr::truthy) {
-            Some(n) => n.to_ascii_lowercase(),
-            None => {
-                let flat = info.as_ref().and_then(|t| t.str("FlatName")).filter(PStr::truthy);
-                // remove illegal characters
-                let field = field_name.iter().copied().filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-                let flat = flat.map_or_else(|| field.collect(), |n| n.to_vec());
-                [&name[..], &flat.to_ascii_lowercase()].concat()
+    for list in places.values_mut() {
+        // (the table with all composite tags has a different position than those of the modules)
+        let name = |t: &TableDef| if t.is_composite() { COMPOSITE } else { t.name };
+        list.sort_by_key(|p| name(p.table));
+        list.iter_mut().for_each(|p| p.ids.sort_by_key(TagId::to_str));
+    }
+    // the tags of MWG are only used if this module was loaded with the option -use
+    if with_mwg {
+        let mut add = |found: Found| {
+            let list = places.entry(found.name.to_text().to_ascii_lowercase().into()).or_default();
+            let id = composite_id("MWG", &found.id);
+            match list.iter_mut().find(|p| p.table.is_composite()) {
+                Some(place) => place.ids.push(id),
+                None => {
+                    let i = list.partition_point(|p| p.table.name < COMPOSITE);
+                    list.insert(i, Place { table: &mwg::COMPOSITE, root: None, ids: vec![id] });
+                }
             }
         };
-        let name = PStr::from(name);
-        out.push(FlatTag { root: root.clone(), id: flat_id.clone(), name: name.clone() });
-        // recursively add flattened tags for all sub-fields
-        if let Some(info) = info.filter(|t| t.flag("Struct")) {
-            add_fields(defs, &info, root, &flat_id, &name, out);
-        }
+        let _ = visit(&mwg::COMPOSITE, &mut |found| {
+            add(found);
+            ControlFlow::Continue(())
+        });
     }
+    places
 }
 
-/// Change the entry of a name for one table.
-fn change<R>(name: &PStr, table: usize, f: impl FnOnce(&mut Ids) -> R) -> R {
-    let mut entry = entries(name).unwrap_or_default();
-    let result = f(entry.entry(table).or_default());
-    CHANGES.with_borrow_mut(|c| c.names.insert(name.clone(), entry));
-    result
-}
-
-/// Add an ID to the entry for a name. True if it was there already.
-fn add_id(name: &PStr, table: usize, id: &TagId) -> bool {
-    change(name, table, |ids| {
-        let known = ids.ids.contains(id);
-        if !known {
-            ids.ids.push(id.clone());
-        }
-        known
+/// All names of writable tags.
+fn places() -> Rc<Places> {
+    thread_local!(static PLACES: RefCell<Option<(bool, Rc<Places>)>> = const { RefCell::new(None) });
+    let with_mwg = crate::formats::mwg::is_strict();
+    PLACES.with_borrow_mut(|p| match p {
+        Some((mwg, places)) if *mwg == with_mwg => places.clone(),
+        _ => p.insert((with_mwg, Rc::new(collect(with_mwg)))).1.clone(),
     })
 }
 
-/// Add a tag with all fields of its structure. True if it was in the lookup already.
-fn add_tag(defs: &Defs, table: usize, id: &TagId, tag: &TagRef) -> bool {
-    if !tag.name().truthy() {
-        tag.set_name(make_tag_name(&id.to_pstr()));
-    }
-    let name = PStr::from(tag.name().to_ascii_lowercase());
-    // use new ID of tag in Composite table in case it changed
-    let id = tag.get("NewTagID").defined().map_or_else(|| id.clone(), |new| TagId::new(new.to_pstr()));
-    // if this is a structure, add all flattened tag names to lookup
-    let mut fields = Vec::new();
-    if tag.flag("Struct") {
-        let flat = tag.str("FlatName").filter(PStr::truthy).map_or_else(|| name.clone(), |n| n.to_ascii_lowercase().into());
-        add_fields(defs, tag, &id, &id, &flat, &mut fields);
-    }
-    let known = add_id(&name, table, &id);
-    for f in fields {
-        // (there must be only one structure)
-        change(&f.name, table, |ids| {
-            ids.root.get_or_insert(f.root);
-        });
-        if !defs.contains(&f.id) {
-            add_id(&f.name, table, &f.id);
-        }
-    }
-    known
-}
-
-/// A table that exists before it is used for the first time: its module is loaded, or it is
-/// defined in the configuration file.
-fn existing_table(name: &PStr) -> Option<Table> {
-    let name = name.to_text();
-    let module = name.rsplit_once("::").map_or(&name[..], |(m, _)| m);
-    if Node::root(&name).is_some() && !is_loaded(module) {
-        return None;
-    }
-    raw_table(&name)
-}
-
-/// `AddTags(\%tags, $table)`: add tags to the lookup (for user-defined tags, etc). They are
-/// added even though it isn't known if they are writable, to avoid loading the module.
-///
-/// @perl Image::ExifTool::TagLookup::AddTags
-pub fn add_tags(defs: Defs, table: &PStr) {
-    let mut queued = FxHashSet::default();
-    let mut queue = VecDeque::from([(defs, table.clone())]);
-    while let Some((defs, table)) = queue.pop_front() {
-        let number = table_number(&table).unwrap_or_else(|| {
-            // add new table to list
-            CHANGES.with_borrow_mut(|c| {
-                c.tables.push(table.clone());
-                pdata!("@TagLookup.pm/tableList").len() + c.tables.len() - 1
-            })
-        });
-        for id in defs.ids() {
-            let Some(tag) = defs.get(&id) else { continue };
-            if add_tag(&defs, number, &id, &tag) {
-                continue;
-            }
-            // add any new subdirectory tables (unless done already)
-            let Some(sub_name) = tag.sub_dir().and_then(|s| s.tag_table.clone()) else { continue };
-            if table_number(&sub_name).is_some() || queued.contains(&sub_name) {
-                continue;
-            }
-            if let Some(sub_table) = existing_table(&sub_name) {
-                // save source table name so we can load it when necessary
-                sub_table.set("SRC_TABLE", &table);
-                queue.push_back((Defs::Table(sub_table), sub_name.clone()));
-                queued.insert(sub_name);
-            }
-        }
-    }
-}
-
-/// `AddUserDefinedTags($table, %tags)`: add tags to a table at run time. The keys are the tag IDs, and
-/// the values are the definitions or names of the tags. Existing tags with these IDs are replaced.
-/// Returns the number of tags that were added.
-///
-/// @perl Image::ExifTool::AddUserDefinedTags
-pub fn add_user_defined_tags(table_name: &PStr, tags: HashRef) -> i64 {
-    let Some(table) = get_tag_table(table_name) else { return 0 };
-    make_definitions(&mut tags.borrow_mut());
-    // add tags to writer lookup
-    update();
-    add_tags(Defs::Hash(tags.clone()), table_name);
-    let mut count = 0;
-    for (id, tag) in tags.borrow().iter() {
-        let Sv::Tag(tag) = tag else { continue };
-        table.remove(id); // delete old entry if it existed
-        add_shared_tag(table, id, tag.clone(), true);
-        if *table_name == "Image::ExifTool::Composite" {
-            tag.set("IsComposite", 1);
-        }
-        count += 1;
-    }
-    count
-}
-
-/// `TagExists($tag)`: is there a tag with this name (writable or not)?
-///
-/// @perl Image::ExifTool::TagLookup::TagExists
+/// Is there a tag with this name, writable or not?
 pub fn tag_exists(tag: impl AsRef<[u8]>) -> bool {
-    update();
-    let name = tag.as_ref().to_ascii_lowercase();
-    pdata!("TagLookup.pm/tagExists").contains(&name) || entries(&name).is_some()
+    let tag = tag.as_ref();
+    // (this one is only added when it is requested)
+    if tag.eq_ignore_ascii_case(b"Validate") {
+        return true;
+    }
+    let has_tag = |table: &'static TableDef| {
+        let is_same = |found: Found| match found.name.eq_ignore_ascii_case(tag) {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        };
+        visit(table, &mut { is_same }).is_break()
+    };
+    index::ALL.iter().any(|t| (!std::ptr::eq(*t, &mwg::COMPOSITE) || crate::formats::mwg::is_strict()) && has_tag(t))
 }
 
-/// Entries for all names that match a pattern, in the order of the names.
-fn matching_entries(pattern: &[u8]) -> Vec<BTreeMap<usize, Ids>> {
+/// The places of all names that match a pattern, in the order of the names.
+fn matching_places(places: &Places, pattern: &[u8]) -> Vec<Place> {
     thread_local!(static PATTERN: Variable = const { Variable::new() });
     let re = if is_glob(pattern) {
         None
@@ -341,48 +271,43 @@ fn matching_entries(pattern: &[u8]) -> Vec<BTreeMap<usize, Ids>> {
             Err(_) => return Vec::new(),
         }
     };
-    let matches = |name: &PStr| match &re {
-        Some(re) => re.is_match(name),
-        None => glob_match(pattern, name),
+    let matches = |name: &str| match &re {
+        Some(re) => re.is_match(name.as_bytes()),
+        None => glob_match(pattern, name.as_bytes()),
     };
-    let fixed = pdata!("TagLookup.pm/tagLookup").iter().map(|(name, _)| PStr::from_static(name));
-    let mut names: BTreeSet<PStr> = fixed.filter(|n| matches(n)).collect();
-    CHANGES.with_borrow(|c| names.extend(c.names.keys().filter(|n| matches(n)).cloned()));
-    names.iter().filter_map(|n| entries(n)).collect()
+    let mut found: Vec<_> = places.iter().filter(|(name, _)| matches(name)).collect();
+    found.sort_by_key(|(name, _)| *name);
+    found.into_iter().flat_map(|(_, list)| list.iter().cloned()).collect()
 }
 
-/// `FindTagInfo($tag)`: definitions of all writable tags with a name. The case isn't
-/// significant. The name may contain the wildcards `*` and `?`.
-///
-/// @perl Image::ExifTool::TagLookup::FindTagInfo
+/// The definitions of all writable tags with a name. The case isn't significant. The name may contain the wildcards `*`
+/// and `?`.
 pub fn find_tags(tag: impl AsRef<[u8]>) -> Vec<TagRef> {
-    update();
     let name = tag.as_ref().to_ascii_lowercase();
-    let found = match entries(&name) {
-        Some(e) => vec![e],
+    let places = places();
+    let found = match std::str::from_utf8(&name).ok().and_then(|name| places.get(name)) {
+        Some(list) => list.clone(),
         // allow wildcards in tag name
-        None if name.iter().any(|b| matches!(b, b'*' | b'?')) => matching_entries(&name),
+        None if name.iter().any(|b| matches!(b, b'*' | b'?')) => matching_places(&places, &name),
         None => Vec::new(),
     };
     let mut tags = Vec::new();
-    for (number, ids) in found.into_iter().flatten() {
-        let Some(table) = table_name(number).and_then(get_tag_table) else { continue };
-        if let Some(root) = &ids.root {
+    for place in found {
+        let module = place.table.name.strip_suffix("::Composite");
+        let table = if module.is_some() { Some(table(COMPOSITE)) } else { table_of(place.table) };
+        let Some(table) = table else { continue };
+        if let Some(root) = &place.root {
             // this is a flattened tag, so now is the time to generate the flattened tags of the
             // top-level structure that contains it
-            require("Image::ExifTool::XMP");
+            require("XMP");
             add_flattened_tags(table, Some(root), false, false);
         }
-        for id in &ids.ids {
+        for id in &place.ids {
             let mut list = table.info_list(id);
-            if list.is_empty() {
-                // load the writing code in case it adds tags to the table, and the module with
-                // the composite tag
-                if let Some(p) = table.write_proc() {
-                    load_writer(&p);
-                }
-                if let Some(m) = pdata!("TagLookup.pm/compositeModules").lookup(&name) {
-                    require(m.text());
+            if let (Some(_), true) = (module, list.is_empty()) {
+                // load the module with the composite tag
+                if let Some(module) = id.to_str().to_text().split('-').next() {
+                    require(module);
                 }
                 list = table.info_list(id);
             }
@@ -396,11 +321,8 @@ pub fn find_tags(tag: impl AsRef<[u8]>) -> Vec<TagRef> {
     tags
 }
 
-/// `IsWritable($tag)`: can this tag be written? The group name is ignored. `None` if there is
-/// no tag with this name.
-///
-/// @perl Image::ExifTool::IsWritable
-pub fn is_writable(tag: &PStr) -> Option<bool> {
+/// Can this tag be written? The group name is ignored. `None` if there is no tag with this name.
+pub fn is_writable(tag: &Str) -> Option<bool> {
     // (the pattern is greedy, but doesn't match a newline)
     let name = match tag.split(|&b| b == b'\n').next().unwrap_or_default().iter().rposition(|&b| b == b':') {
         Some(i) => tag.slice(i + 1..),
@@ -411,17 +333,14 @@ pub fn is_writable(tag: &PStr) -> Option<bool> {
         return tag_exists(&name).then_some(false);
     }
     for t in &tags {
-        if let Some(w) = t.get("Writable").defined() {
-            return Some(w.truthy());
+        if t.writable().is_some() {
+            return Some(t.is_writable());
         }
         let Some(table) = t.table() else { continue };
-        if table.flag("WRITABLE") {
+        if table.is_writable() {
             return Some(true);
         }
-        // the writing code may set the Writable flag
-        if table.write_proc().is_some_and(|p| load_writer(&p)) && t.flag("Writable") {
-            return Some(true);
-        }
+        load_writer(table);
     }
     Some(false)
 }
@@ -430,13 +349,12 @@ pub fn is_writable(tag: &PStr) -> Option<bool> {
 mod tests {
     use super::*;
     use crate::engine::ExifTool;
-    use crate::perl::Hv;
 
     /// The tags as "TABLE ID NAME".
     fn found(tag: &str) -> Vec<String> {
         let describe = |t: &TagRef| {
-            let table = t.table().map(|t| t.name().to_string()).unwrap_or_default();
-            format!("{} {} {}", table.trim_start_matches("Image::ExifTool::"), t.id().to_pstr(), t.name())
+            let table = t.table().map(|t| t.name()).unwrap_or_default();
+            format!("{table} {} {}", t.id().to_str(), t.name())
         };
         find_tags(tag).iter().map(describe).collect()
     }
@@ -500,62 +418,5 @@ mod tests {
         assert!(tag_exists("artist") && tag_exists("FileType") && !tag_exists("NoSuchTag"));
         // names with wildcards aren't looked up
         assert!(!tag_exists("Arti*"));
-    }
-
-    #[test]
-    fn user_defined_tags() {
-        // (each thread has its own tables)
-        let run = || {
-            let hash = |items: &[(&'static str, Sv)]| -> Sv {
-                Sv::hash(items.iter().map(|(k, v)| (PStr::from(*k), v.clone())).collect::<Hv>())
-            };
-            let def = |name: &str| {
-                hash(&[("Name", name.into()), ("Writable", "int16u".into()), ("WriteGroup", "IFD0".into())])
-            };
-            let exif = hash(&[
-                ("53248", def("NewEXIFTag")),
-                ("53249", "PlainTag".into()),
-                ("53250", hash(&[("Writable", "string".into())])),
-                ("315", def("Artist2")),
-            ]);
-            let sub = hash(&[("STRUCT_NAME", "S2".into()), ("q", hash(&[]))]);
-            let fields = hash(&[
-                ("STRUCT_NAME", "S1".into()),
-                ("f1", hash(&[])),
-                ("a.b", hash(&[("FlatName", "XyZ".into())])),
-                ("sub", hash(&[("Struct", sub)])),
-            ]);
-            let xmp = hash(&[("NewXMPxmpTag", hash(&[])), ("S1", hash(&[("Struct", fields)]))]);
-            let user = Hv::from_iter([
-                (PStr::from("Image::ExifTool::Exif::Main"), exif),
-                ("Image::ExifTool::XMP::xmp".into(), xmp),
-            ]);
-            globals::with(|g| g.user_defined = Some(Rc::new(user.into())));
-            let _et = ExifTool::new();
-            assert_eq!(found("newexiftag"), ["Exif::Main 53248 NewEXIFTag"]);
-            assert_eq!(found("plaintag"), ["Exif::Main 53249 PlainTag"]);
-            assert_eq!(is_writable(&"PlainTag".into()), Some(false));
-            assert_eq!(found("Tag53250"), ["Exif::Main 53250 Tag53250"]);
-            assert_eq!(found("Artist2"), ["Exif::Main 315 Artist2"]);
-            // the static lookup still has the ID under the old name
-            assert_eq!(first("Artist"), ("Exif::Main 315 Artist2".into(), 9));
-            let new = found("new*");
-            assert_eq!(new[..2], ["Exif::Main 53248 NewEXIFTag", "Nikon::LensData0800 47 NewLensData"]);
-            assert_eq!(new.last().unwrap(), "XMP::xmp NewXMPxmpTag NewXMPxmpTag");
-            // fields of structures
-            assert_eq!(found("S1SubQ"), ["XMP::xmp S1SubQ S1SubQ"]);
-            assert_eq!(
-                found("s1*"),
-                [
-                    "XMP::xmp S1 S1",
-                    "XMP::xmp S1F1 S1F1",
-                    "XMP::xmp S1Sub S1Sub",
-                    "XMP::xmp S1SubQ S1SubQ",
-                    "XMP::xmp S1A.b S1XyZ",
-                ]
-            );
-            assert_eq!(is_writable(&"S1XyZ".into()), Some(true));
-        };
-        std::thread::spawn(run).join().unwrap();
     }
 }
