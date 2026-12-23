@@ -4,27 +4,23 @@
 //! A file is a list of elements, identified by two numbers (group and element). The type of an
 //! element is its value representation (VR), two letters. It may be missing (implicit VR).
 
+use crate::{rx, tables, taginfo};
+use crate::codec::zlib::{Inflate, Status, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, read_value, set_order, Order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagRef;
-use crate::engine::ExifTool;
-use crate::perl::zlib::{Inflate, Status, Wrap};
-use crate::perl::{PStr, Regex, Sv};
-use crate::{pdata, rx, taginfo};
-
-crate::subs! { "Image::ExifTool::DICOM" =>
-    Process ProcessDICOM = process_dicom;
-}
+use crate::regex::Regex;
+use crate::tables::def::Conv;
+use crate::value::{LookUp, Str, Value};
 
 /// Length of an element that has a list of items, and ends with a special element.
 const UNDEFINED_LENGTH: i64 = 0xffff_ffff;
 
 /// Read a DICOM or ACR-NEMA file.
-///
-/// @perl Image::ExifTool::DICOM::ProcessDICOM
-fn process_dicom(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_dicom(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // identify the DICOM or ACR-NEMA file
     let Some(start) = raf.read_exact(12) else { return 0 }; // save for ACR identification later
@@ -47,7 +43,7 @@ fn process_dicom(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         implicit
     };
     let pos = raf.tell();
-    let mut reader = Reader { et, raf, pos, implicit, transfer_syntax: PStr::EMPTY, group2_end: 0 };
+    let mut reader = Reader { et, raf, pos, implicit, transfer_syntax: Str::EMPTY, group2_end: 0 };
     let reason = loop {
         if let Err(stop) = reader.read_element() {
             break stop;
@@ -100,7 +96,7 @@ fn is_vr(vr: &[u8]) -> bool {
 
 /// Does this value representation have a 32-bit length in explicit VR syntax?
 fn has_long_length(vr: &[u8]) -> bool {
-    pdata!("DICOM.pm/vr32").contains(vr)
+    tables::dicom::VR32.has(vr)
 }
 
 /// Why reading stopped.
@@ -121,13 +117,13 @@ struct Reader<'a> {
     /// Elements don't have a VR
     implicit: bool,
     /// Syntax of the elements after group 2 (empty once it is in effect)
-    transfer_syntax: PStr,
+    transfer_syntax: Str,
     /// End of group 2, or 0 if it isn't known
     group2_end: i64,
 }
 
 impl Reader<'_> {
-    fn read(&mut self, len: i64) -> Result<PStr, Stop> {
+    fn read(&mut self, len: i64) -> Result<Str, Stop> {
         let data = self.raf.read_exact(len).ok_or(Stop::Corrupted)?;
         self.pos += len;
         Ok(data)
@@ -144,9 +140,9 @@ impl Reader<'_> {
         }
         let (group, element) = (get16u(&header, 0), get16u(&header, 2));
         let id = format!("{group:04X},{element:04X}");
-        let mut vr = PStr::EMPTY;
+        let mut vr = Str::EMPTY;
         let mut len;
-        if self.implicit || pdata!("DICOM.pm/implicitVR").contains(&id) {
+        if self.implicit || tables::dicom::IMPLICIT_VR.has(id.as_str()) {
             // treat everything as string if implicit VR because it
             // isn't worth it to generate the necessary VR lookup tables
             // for the thousands of defined data elements
@@ -179,7 +175,7 @@ impl Reader<'_> {
         let (id, tag) = self.find_tag(id, group, element);
         // get VR from our tag information if implicit
         if let Some(t) = tag.as_ref().filter(|_| vr.is_empty()) {
-            vr = t.str("VR").filter(PStr::truthy).unwrap_or("  ".into());
+            vr = t.str("VR").filter(Str::truthy).unwrap_or("  ".into());
         }
         if element == 0 {
             vr = "UL".into(); // group length element is always unsigned long
@@ -200,7 +196,7 @@ impl Reader<'_> {
     /// 1.2.840.10008.1.2.2 = explicit VR big endian,
     /// 1.2.840.10008.1.2.x = explicit VR little endian,
     /// 1.2.840.10008.1.2.1.99 = deflated
-    fn apply_transfer_syntax(&mut self, syntax: &PStr, header: PStr) -> Result<PStr, Stop> {
+    fn apply_transfer_syntax(&mut self, syntax: &Str, header: Str) -> Result<Str, Stop> {
         let Some(c) = rx!(r"^1\.2\.840\.10008\.1\.2(\.\d+)?(\.\d+)?").captures(syntax) else {
             self.et.warn([b"Unrecognized transfer syntax ", &syntax[..]].concat());
             return Err(Stop::Corrupted);
@@ -217,7 +213,7 @@ impl Reader<'_> {
     }
 
     /// Decompress the rest of the file, starting with the current element.
-    fn inflate(&mut self) -> Result<PStr, Stop> {
+    fn inflate(&mut self) -> Result<Str, Stop> {
         if !self.raf.seek(-8, 1) {
             return Err(Stop::Corrupted);
         }
@@ -282,11 +278,11 @@ impl Reader<'_> {
         element: i64,
         id: &str,
         tag: Option<&TagRef>,
-        vr: &PStr,
-        mut data: PStr,
+        vr: &Str,
+        mut data: Str,
         len: i64,
     ) {
-        let mut format = pdata!("DICOM.pm/dicomFormat").lookup(vr).map(|f| f.to_pstr());
+        let mut format = tables::dicom::DICOM_FORMAT.look_up(vr).map(Str::from);
         // remove trailing space used to pad to an even number of characters
         if format.is_none() && data.len().is_multiple_of(2) {
             data = remove(rx!(r" $"), data);
@@ -303,7 +299,7 @@ impl Reader<'_> {
         // save the group 2 end position and transfer syntax
         match (group, element) {
             (2, 0) => self.group2_end = self.pos + val.to_int(),
-            (2, 0x10) => self.transfer_syntax = val.to_pstr(),
+            (2, 0x10) => self.transfer_syntax = val.to_str(),
             _ => {}
         }
         // handle the new tag information
@@ -317,21 +313,21 @@ impl Reader<'_> {
     }
 
     /// Binary data, or a description of it if it wasn't requested.
-    fn binary_value(&self, tag: Option<&TagRef>, data: &PStr, len: i64) -> Sv {
+    fn binary_value(&self, tag: Option<&TagRef>, data: &Str, len: i64) -> Value {
         let name = tag.map_or_else(|| b"unknown".to_vec(), |t| t.name().to_ascii_lowercase());
         let is_requested = self.et.req_tag_lookup.contains(&name[..])
             || self.et.options.binary.truthy() && !self.et.excl_tag_lookup.contains(&name[..]);
-        if is_requested { Sv::bin(data) } else { Sv::bin(format!("Binary data {len} bytes")) }
+        if is_requested { Value::bin(data) } else { Value::bin(format!("Binary data {len} bytes")) }
     }
 }
 
 /// Remove what matches a regular expression.
-fn remove(re: &Regex, s: PStr) -> PStr {
-    re.replace(&s, |_| PStr::EMPTY).unwrap_or(s)
+fn remove(re: &Regex, s: Str) -> Str {
+    re.replace(&s, |_| Str::EMPTY).unwrap_or(s)
 }
 
 /// Convert a value that isn't a number.
-fn string_value(tag: Option<&TagRef>, vr: &PStr, data: &PStr, len: i64) -> PStr {
+fn string_value(tag: Option<&TagRef>, vr: &Str, data: &Str, len: i64) -> Str {
     let val = data.clone();
     match vr.as_bytes() {
         // date values
@@ -353,13 +349,12 @@ fn string_value(tag: Option<&TagRef>, vr: &PStr, data: &PStr, len: i64) -> PStr 
         b"UI" => {
             let val = val.before_null(); // truncate at null
             if let Some(tag) = tag {
-                // add PrintConv to translate registered UID's
-                let uids = pdata!("Image::ExifTool::DICOM::uid");
-                if uids.contains(&val) {
-                    tag.set("PrintConv", uids.to_sv());
+                // translate registered UID's
+                if tables::dicom::UID.has(&val) {
+                    tag.set_print_conv(Some(Conv::Text(tables::dicom::UID)));
                 }
-                if !tag.has("Hidden") {
-                    tag.set("Hidden", ""); // (don't add PrintConv to -listx output)
+                if tag.hidden().is_none() {
+                    tag.set("HideValues", 1); // (don't add these names to -listx output)
                 }
             }
             val
