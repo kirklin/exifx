@@ -5,7 +5,7 @@
 //! cargo run --example set_tags -- Artist=Ada Keywords+=sea Comment= DateTimeOriginal-=1:00 -- a.jpg b.jpg
 //! ```
 
-use exifx::{Dest, ExifTool, SetOpts, Sv};
+use exifx::{Dest, ExifTool, SetOpts, Value};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -57,7 +57,7 @@ fn set_tag(et: &mut ExifTool, arg: &str) -> Result<(), String> {
         }
         _ => name,
     };
-    let value = if value.is_empty() { Sv::Undef } else { value.into() };
+    let value = if value.is_empty() { Value::Undef } else { value.into() };
     match et.set_new_value(name, value, &opts) {
         (_, Some(message)) => Err(message.to_text().into_owned()),
         _ => Ok(()),

@@ -1,26 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Commands that set and copy new values, with the output of ExifTool. The files are described in
-//! `tools/new_values.pl`, which writes the expected output.
+//! Commands that set and copy new values, with the output of ExifTool.
+//!
+//! The commands in `data/new_values.txt` and `data/copied_values.txt` are lines that start with "> ", each followed by
+//! its output. Every part that starts with a line "## title" uses a new object with the `Verbose` option set to 3. The
+//! words of a command are separated by spaces. Words in double quotes may contain spaces and the escapes `\n`, `\\`, `\"`
+//! and `\xNN`. The commands are:
+//!
+//! - `set [-OPTION[=N]]... TAG [VALUE]...`: `set_new_value`: more than one value is a list
+//! - `option NAME [VALUE]`: `set_option`
+//! - `groups [NAME]...`: `set_new_groups`
+//! - `clear`, `save`, `restore`, `count`: functions for all new values
+//! - `get TAG`: a new value
+//! - `file NAME FILE [TAG]...`: `set_new_values_from_file`
+//! - `dirs TYPE [PREFERRED [ALTERNATE]]`: directories that have to be changed or made
+//! - `compare TAG VALUE [GROUP]`: is an existing value overwritten?
+//! - `members`: names of the groups to delete, and more
+//!
+//! All new values are listed at the end of each part, and by the command `list`. Long values are replaced by their
+//! checksum.
 //!
 //! To run the commands in another file: `EXIFX_NEW_VALUES=FILE cargo test --test new_values new_values`.
 //! The output is written to `FILE.out`, which can be compared with the file.
 
 use exifx::engine::out::OutFile;
 use exifx::engine::table::table;
-use exifx::perl::{Hv, PStr, Sv};
+use exifx::engine::value::ValueType;
+use exifx::value::{Str, Value};
 use exifx::write::new_value::{chain, NvRef};
 use exifx::write::writer::{SetArg, SetOpts};
 use exifx::ExifTool;
 use md5::{Digest, Md5};
 
-/// The time zone for all tests. (`tools/new_values.pl` uses the same.)
+/// The time zone for all tests.
 const TIME_ZONE: &str = "EST5EDT";
 
 /// Copy of the directory `t/images` of ExifTool.
 const IMAGES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/images");
 
 /// Split a command into words. Those in double quotes may contain spaces and escapes.
-fn words(line: &str) -> Vec<PStr> {
+fn words(line: &str) -> Vec<Str> {
     let mut words = Vec::new();
     let mut rest = line.trim_start();
     while !rest.is_empty() {
@@ -55,19 +73,19 @@ fn words(line: &str) -> Vec<PStr> {
 }
 
 /// Write a value so that it can be read.
-fn quote(v: &Sv) -> String {
+fn quote(v: &Value) -> String {
     match v {
-        Sv::Undef => return "undef".into(),
-        Sv::Ref(v) => return format!("&{}", quote(&v.borrow())),
-        Sv::Array(items) => return format!("[{}]", items.borrow().iter().map(quote).collect::<Vec<_>>().join(" ")),
-        Sv::Hash(h) => {
+        Value::Undef => return "undef".into(),
+        Value::Ref(v) => return format!("&{}", quote(&v.borrow())),
+        Value::Array(items) => return format!("[{}]", items.borrow().iter().map(quote).collect::<Vec<_>>().join(" ")),
+        Value::Hash(h) => {
             let mut items: Vec<String> = h.borrow().iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
             items.sort();
             return format!("{{{}}}", items.join(" "));
         }
         _ => {}
     }
-    let text = v.to_pstr();
+    let text = v.to_str();
     let is_plain = |b: &u8| b.is_ascii_alphanumeric() || b"_.:/+*#-".contains(b);
     if !text.is_empty() && text.iter().all(is_plain) {
         return text.to_string();
@@ -85,28 +103,42 @@ fn quote(v: &Sv) -> String {
 }
 
 /// Read the options of a command: "-NAME=VALUE"
-fn options(args: &mut Vec<PStr>) -> SetOpts {
-    let mut opts = Hv::new();
+fn options(args: &mut Vec<Str>) -> SetOpts {
+    let mut opts = SetOpts::default();
     while let Some((name, value)) = args.first().and_then(|a| a.to_text().strip_prefix('-')?.split_once('=').map(
         |(name, value)| (name.to_string(), value.to_string()),
     )) {
-        opts.insert(name.into(), value.into());
+        let number = || value.parse().expect("a number");
+        match &name[..] {
+            "Type" => opts.ty = Some(if value == "Raw" { ValueType::Raw } else { ValueType::ValueConv }),
+            "AddValue" => opts.add_value = number(),
+            "DelValue" => opts.del_value = number(),
+            "Group" => opts.group = Some(value.into()),
+            "Replace" => opts.replace = Some(number()),
+            "Protected" => opts.protected = number(),
+            "EditOnly" => opts.edit_only = value != "0",
+            "EditGroup" => opts.edit_group = value != "0",
+            "ProtectSaved" => opts.protect_saved = Some(number()),
+            "NoShortcut" => opts.no_shortcut = value != "0",
+            "IgnorePermanent" => opts.ignore_permanent = value != "0",
+            _ => panic!("unknown option {name}"),
+        }
         args.remove(0);
     }
-    SetOpts::from_hash(&opts)
+    opts
 }
 
 /// The new values of a tag as a line of text for each.
 fn entries(first: &NvRef, what: &str) -> Vec<(i64, String)> {
     let mut all = Vec::new();
     for (n, nv) in chain(Some(first.clone())).enumerate() {
-        let table = nv.tag.table().map(|t| t.short_name()).unwrap_or_default();
+        let table = nv.tag.table().map(|t| t.name()).unwrap_or_default();
         let mut line = format!("{what}{table} {}:", nv.tag.name());
         if n > 0 {
             line += &format!(" #{}", n + 1);
         }
-        let list = |v: &Option<Vec<Sv>>| v.clone().map_or(Sv::Undef, Sv::list);
-        let flag = |b: bool| if b { Sv::Int(1) } else { Sv::Undef };
+        let list = |v: &Option<Vec<Value>>| v.clone().map_or(Value::Undef, Value::list);
+        let flag = |b: bool| if b { Value::Int(1) } else { Value::Undef };
         let is_created = !nv.create_groups.borrow().borrow().is_empty();
         let attributes = [
             ("WriteGroup", nv.write_group().into()),
@@ -128,7 +160,7 @@ fn entries(first: &NvRef, what: &str) -> Vec<(i64, String)> {
             }
         }
         if is_created {
-            let mut groups: Vec<String> = nv.create_groups.borrow().borrow().iter().map(PStr::to_string).collect();
+            let mut groups: Vec<String> = nv.create_groups.borrow().borrow().iter().map(Str::to_string).collect();
             groups.sort();
             line += &format!(" CreateGroups={}", groups.join(","));
         }
@@ -165,9 +197,9 @@ impl Session {
                 let opts = options(&mut args);
                 let tag = args.remove(0);
                 let value = match args.len() {
-                    0 => Sv::Undef,
+                    0 => Value::Undef,
                     1 => args.remove(0).into(),
-                    _ => Sv::list(args.into_iter().map(Sv::from).collect()),
+                    _ => Value::list(args.into_iter().map(Value::from).collect()),
                 };
                 let (n, err) = et.set_new_value(&tag, value, &opts);
                 self.result(["=".into(), n.to_string()].into_iter().chain(err.map(|e| quote(&e.into()))));
@@ -176,7 +208,7 @@ impl Session {
                 et.set_option(&args[0].to_text(), args.get(1).cloned());
             }
             "groups" => {
-                let groups: Vec<String> = args.iter().map(PStr::to_string).collect();
+                let groups: Vec<String> = args.iter().map(Str::to_string).collect();
                 et.set_new_groups(&groups.iter().map(String::as_str).collect::<Vec<_>>());
             }
             "clear" => et.clear_new_values(),
@@ -202,17 +234,17 @@ impl Session {
                 self.out.extend(values.into_iter().map(|(k, v)| format!("{k} = {}", quote(v))));
             }
             "dirs" => {
-                let args: Vec<String> = args.iter().map(PStr::to_string).collect();
+                let args: Vec<String> = args.iter().map(Str::to_string).collect();
                 et.init_write_dirs(&args[0], args.get(1).map(String::as_str), args.get(2).map(String::as_str));
                 for (name, dirs) in [("EDIT_DIRS", &et.w.edit_dirs), ("ADD_DIRS", &et.w.add_dirs)] {
-                    let parent = |p: &Option<PStr>| p.as_ref().map_or("undef".into(), PStr::to_string);
+                    let parent = |p: &Option<Str>| p.as_ref().map_or("undef".into(), Str::to_string);
                     let mut dirs: Vec<(String, String)> =
                         dirs.iter().map(|(name, p)| (name.to_string(), parent(p))).collect();
                     dirs.sort();
                     let dirs = dirs.into_iter().map(|(name, parent)| format!("{name}={parent}"));
                     self.out.push([format!("{name}:")].into_iter().chain(dirs).collect::<Vec<_>>().join(" "));
                 }
-                let mut force: Vec<String> = et.w.force_write.iter().map(PStr::to_string).collect();
+                let mut force: Vec<String> = et.w.force_write.iter().map(Str::to_string).collect();
                 force.sort();
                 if !force.is_empty() {
                     self.result(["FORCE_WRITE:".to_string()].into_iter().chain(force));
@@ -223,7 +255,7 @@ impl Session {
                 if let (Some(first), Some(group)) = (&nv, args.get(2)) {
                     nv = et.get_new_value_hash(&first.tag, Some(group));
                 }
-                let value = args.get(1).map(Sv::from);
+                let value = args.get(1).map(Value::from);
                 let result = nv.map_or("none".into(), |nv| et.is_overwriting(&nv, value.as_ref()).to_string());
                 self.result(["=".into(), result]);
             }
@@ -288,26 +320,19 @@ fn check(test: &str, file: &str) {
     }
     let _ = table("Extra");
     let text = String::from_utf8_lossy(&std::fs::read(file).expect("file with commands")).into_owned();
-    let (mut failed, mut skipped) = (0, 0);
+    let mut failed = 0;
     let mut output = String::new();
     for part in text.split("\n\n").filter(|p| p.contains("\n> ")) {
         let mut session = Session::new();
         let mut last = "";
         let mut expected: Vec<&str> = Vec::new();
         let title = part.lines().find_map(|l| l.strip_prefix("## ")).unwrap_or("");
-        // functions that aren't there yet change the values that are set
-        let mut is_incomplete = false;
         let mut check = |session: &mut Session, command: &str, expected: &mut Vec<&str>| {
             let mut found = std::mem::take(&mut session.out);
-            let is_missing = |l: &String| l.contains("Not implemented: ") || l.contains("Undefined subroutine ");
-            is_incomplete |= found.iter().any(is_missing);
-            found.retain(|l| !l.contains("Not implemented: ") && is_portable(l));
+            found.retain(|l| is_portable(l));
             let first = if command.is_empty() { format!("## {title}") } else { format!("> {command}") };
             output += &[first].iter().chain(&found).map(|l| format!("{l}\n")).collect::<String>();
-            if found == *expected {
-            } else if is_incomplete {
-                skipped += 1;
-            } else {
+            if found != *expected {
                 failed += 1;
                 println!("\n{title}\n> {command}");
                 for line in expected.iter().filter(|l| !found.iter().any(|f| f == *l)) {
@@ -334,6 +359,5 @@ fn check(test: &str, file: &str) {
     if std::env::var_os("EXIFX_NEW_VALUES").is_some() {
         let _ = std::fs::write(format!("{file}.out"), output);
     }
-    println!("{skipped} commands skipped because functions are missing");
     assert_eq!(failed, 0, "commands with other output than ExifTool");
 }

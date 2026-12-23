@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The text form of values that is used in the files with test cases. It is described
-//! in tools/testing/Gen.pm, which has the same functions.
+//! The text form of values in `tests/formulas.z`:
+//!
+//! - `u`: undefined
+//! - `sTEXT`: a string. The characters `\\ , = [ ] { } |` and everything outside of ASCII are written as `\\`, `\n` or `\x1f`
+//! - `i12`: an integer, `n1.5`: a number (only in input values, because results are compared as text)
+//! - `LSIZE:CHECKSUM:TEXT`: a string of more than 300 bytes, with its first 40 bytes
+//! - `[VALUE,VALUE]`: a list, `{KEY=VALUE,KEY=VALUE}`: a map in alphabetical order, `&VALUE`: a reference
+//! - `*`: a value that isn't compared
 
-use exifx::perl::Hv;
-use exifx::{PStr, Sv};
+use exifx::value::Hv;
+use exifx::{Str, Value};
 use std::fmt::Write;
 
 /// Levels of nested values that are compared.
@@ -12,26 +18,28 @@ const MAX_LEVEL: usize = 6;
 const MAX_LEN: usize = 300;
 
 /// Text form of a result. Numbers are the strings that they would be printed as.
-pub fn out(v: &Sv) -> String {
+pub fn out(v: &Value) -> String {
     let mut s = String::new();
     write_value(&mut s, v, 0);
     s
 }
 
-fn write_value(s: &mut String, v: &Sv, level: usize) {
+fn write_value(s: &mut String, v: &Value, level: usize) {
     if v.is_undef() {
         s.push('u');
     } else if !v.is_ref() {
-        write_str(s, &v.to_pstr());
+        // (characters are printed as bytes if there is none above 0xff)
+        let text = v.to_str();
+        write_str(s, &text.downgraded().unwrap_or(text));
     } else if level >= MAX_LEVEL {
         s.push('*');
     } else {
         match v {
-            Sv::Ref(r) => {
+            Value::Ref(r) => {
                 s.push('&');
                 write_value(s, &r.borrow(), level + 1);
             }
-            Sv::Array(a) => {
+            Value::Array(a) => {
                 s.push('[');
                 for (i, x) in a.borrow().iter().enumerate() {
                     s.push_str(if i > 0 { "," } else { "" });
@@ -39,9 +47,9 @@ fn write_value(s: &mut String, v: &Sv, level: usize) {
                 }
                 s.push(']');
             }
-            Sv::Hash(h) => {
+            Value::Hash(h) => {
                 let h = h.borrow();
-                let mut keys: Vec<&PStr> = h.keys().collect();
+                let mut keys: Vec<&Str> = h.keys().collect();
                 keys.sort();
                 s.push('{');
                 for (i, k) in keys.into_iter().enumerate() {
@@ -113,7 +121,7 @@ pub fn esc(text: &[u8]) -> String {
 }
 
 /// Reverse of [`esc`].
-pub fn unesc(text: &str) -> PStr {
+pub fn unesc(text: &str) -> Str {
     let mut out = Vec::with_capacity(text.len());
     let mut it = text.bytes();
     while let Some(c) = it.next() {
@@ -136,7 +144,7 @@ pub fn unesc(text: &str) -> PStr {
 }
 
 /// Read an input value.
-pub fn dec(text: &str) -> Sv {
+pub fn dec(text: &str) -> Value {
     let mut rest = text;
     dec_next(&mut rest)
 }
@@ -159,38 +167,38 @@ fn accept(rest: &mut &str, c: char) -> bool {
     }
 }
 
-/// The number that Perl gets when it adds 0 to a string: an integer if it is exactly one.
-fn number(text: &str) -> Sv {
+/// The number in a text: an integer if it is exactly one.
+fn number(text: &str) -> Value {
     if let Ok(i) = text.parse() {
-        return Sv::Int(i);
+        return Value::Int(i);
     }
     if let Ok(u) = text.parse() {
-        return Sv::Uint(u);
+        return Value::Uint(u);
     }
     let x: f64 = text.parse().unwrap_or(0.0);
     if x.fract() != 0.0 {
-        Sv::Num(x)
+        Value::Num(x)
     } else if x.abs() < i64::MAX as f64 {
-        Sv::Int(x as i64)
+        Value::Int(x as i64)
     } else if x > 0.0 && x < u64::MAX as f64 {
-        Sv::Uint(x as u64)
+        Value::Uint(x as u64)
     } else {
-        Sv::Num(x)
+        Value::Num(x)
     }
 }
 
-fn dec_next(rest: &mut &str) -> Sv {
-    let Some(kind) = rest.chars().next() else { return Sv::Undef };
+fn dec_next(rest: &mut &str) -> Value {
+    let Some(kind) = rest.chars().next() else { return Value::Undef };
     *rest = &rest[kind.len_utf8()..];
     match kind {
-        '&' => Sv::new_ref(dec_next(rest)),
+        '&' => Value::new_ref(dec_next(rest)),
         '[' => {
             let mut list = Vec::new();
             while !rest.is_empty() && !accept(rest, ']') {
                 list.push(dec_next(rest));
                 accept(rest, ',');
             }
-            Sv::list(list)
+            Value::list(list)
         }
         '{' => {
             let mut hash = Hv::new();
@@ -200,14 +208,14 @@ fn dec_next(rest: &mut &str) -> Sv {
                 hash.insert(unesc(key), dec_next(rest));
                 accept(rest, ',');
             }
-            Sv::hash(hash)
+            Value::hash(hash)
         }
-        's' => Sv::Str(unesc(token(rest))),
+        's' => Value::Str(unesc(token(rest))),
         'i' => {
             let t = token(rest);
-            t.parse().map(Sv::Int).or_else(|_| t.parse().map(Sv::Uint)).unwrap_or(Sv::Num(t.parse().unwrap_or(0.0)))
+            t.parse().map(Value::Int).or_else(|_| t.parse().map(Value::Uint)).unwrap_or(Value::Num(t.parse().unwrap_or(0.0)))
         }
         'n' => number(token(rest)),
-        _ => Sv::Undef,
+        _ => Value::Undef,
     }
 }

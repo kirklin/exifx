@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Files that can only be made on purpose: directories that are nested thousands of times or contain
 //! themselves, numbers of items that can't be true, and thousands of small items. Reading and writing
-//! them must not crash, take long or need much memory. Random damage, as in `cargo xtask damage`, never leads to
-//! such files.
+//! them must not crash, take long or need much memory. Random damage never leads
+//! to such files.
 //!
 //! Each file is read in a thread with the stack that threads have by default (2 MB). What is found
 //! is compared with the results of ExifTool where it can read the file. The environment variable
 //! `EXIFX_EXTREME` gives a directory for the files, so that ExifTool can read them. (Limit its memory:
 //! it needs many gigabytes for some of them.)
 
-#[path = "../examples/testtools/memory.rs"]
+#[path = "common/memory.rs"]
 mod memory;
 
 use exifx::engine::out::OutFile;
@@ -175,8 +175,8 @@ fn read(data: Vec<u8>, tag: &'static str) -> (usize, Vec<String>) {
     }
     et.extract_file(Raf::from_data(data), &[]);
     let keys = et.all_keys();
-    let is_wanted = |k: &&exifx::PStr| k.split(|c| *c == b' ').next() == Some(tag.as_bytes());
-    let values = keys.iter().filter(is_wanted).map(|k| et.raw_value(k).to_pstr().to_text().into_owned());
+    let is_wanted = |k: &&exifx::Str| k.split(|c| *c == b' ').next() == Some(tag.as_bytes());
+    let values = keys.iter().filter(is_wanted).map(|k| et.raw_value(k).to_str().to_text().into_owned());
     let values = values.collect();
     et.get_info(); // (this converts all values)
     (keys.len(), values)
@@ -190,7 +190,7 @@ fn write(data: Vec<u8>) {
         et.set_new_value(tag, "me", &SetOpts::default());
     }
     let result = et.write_info(Some(Raf::from_data(data).into()), Dest::Out(OutFile::mem()), None);
-    let error = et.value.get(&b"Error"[..]).map(|e| e.to_pstr());
+    let error = et.value.get(&b"Error"[..]).map(|e| e.to_str());
     show(format!("    written: {result} {}", error.unwrap_or_default()));
 }
 

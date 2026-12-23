@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Lists all tags that are found in a file, in the form that tools/testing/dump.pl uses for
-//! ExifTool. The integration test `images` includes this module as well.
+//! Lists all tags that are found in a file, with its groups and values.
 
 use super::value::{checksum, esc, out as out_value};
 use exifx::engine::out::OutFile;
 use exifx::engine::value::ValueType;
-use exifx::{ExifTool, PStr, Sv};
+use exifx::{ExifTool, Str, Value};
 
 /// Lines of verbose output with a common checksum.
 const LINES: usize = 50;
@@ -67,27 +66,27 @@ fn is_variable(line: &[u8]) -> bool {
 
 /// Get everything about a tag, or `None` for those that depend on the file system or the
 /// version.
-fn describe(et: &mut ExifTool, key: &PStr) -> Option<Tag> {
+fn describe(et: &mut ExifTool, key: &Str) -> Option<Tag> {
     let mut groups = et.get_all_groups_of(key, false);
     if groups.get(1).is_some_and(|g| *g == "System") || *key == "ExifToolVersion" {
         return None;
     }
     let both = et.get_value(key, Some(ValueType::Both));
-    let get = |i: usize| both.at(i).defined().map_or("-".into(), |v: Sv| out_value(&v));
+    let get = |i: usize| both.at(i).defined().map_or("-".into(), |v: Value| out_value(&v));
     let (value, print) = (get(0), get(1));
     let (id, _) = et.get_tag_id(key);
-    let table = et.get_table_name(key).to_string().trim_start_matches("Image::ExifTool::").to_string();
+    let table = et.get_table_name(key).to_string();
     // (the number of the copy only shows how many messages came before)
     let name = key.split(|&c| c == b' ').next().unwrap_or_default();
     if table == "Extra" && (name == b"Warning" || name == b"Error") {
         if let Some(copy) = groups.get_mut(4) {
-            *copy = PStr::EMPTY;
+            *copy = Str::EMPTY;
         }
     }
     Some(Tag {
         key: hide_address(esc(key)),
         table,
-        id: id.map_or(String::new(), |i| hide_address(esc(&i.to_pstr()))),
+        id: id.map_or(String::new(), |i| hide_address(esc(&i.to_str()))),
         print: if print == value { "=".into() } else { print },
         value,
         groups: hide_address(groups.iter().map(|g| esc(g)).collect::<Vec<_>>().join(":")),

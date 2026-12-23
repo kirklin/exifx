@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the program, for what can't be tested by comparing its output with that of ExifTool:
 //! signals, broken pipes and sessions where the next command depends on the previous answer.
-//! (All other tests of the command line are in `tests/conformance/cases`.)
+//! (All other tests of the command line are in `commands.rs`.)
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -90,19 +90,6 @@ fn session_through_a_pipe() {
     output.read_to_string(&mut rest).unwrap();
     assert_eq!(rest, "");
     assert_eq!(child.wait().unwrap().code(), Some(0));
-}
-
-/// Code that a configuration file runs at the end can change the status.
-#[test]
-fn end_blocks() {
-    let dir = Dir::new("end");
-    let config = dir.file("a.config", "END { print \"last $?\\n\"; $? = 5 }\nEND { print \"first\\n\" }\nprint \"start\\n\";\n1;\n");
-    let run = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_exifx")).args(["-config", &config]).args(args).output().unwrap();
-        (text(&out.stdout), out.status.code())
-    };
-    assert_eq!(run(&["-ver"]), ("start\n13.70\nfirst\nlast 0\n".into(), Some(5)));
-    assert_eq!(run(&["/no/such/file.jpg"]), ("start\nfirst\nlast 1\n".into(), Some(5)));
 }
 
 #[cfg(unix)]

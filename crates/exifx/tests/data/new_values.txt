@@ -1,4 +1,4 @@
-# New values with the output of ExifTool, see tools/new_values.pl
+# New values with the output of ExifTool, see tests/new_values.rs
 
 ## One tag in all groups
 > set Artist "Phil Harvey"
@@ -3020,7 +3020,7 @@ XMP::photoshop City: WriteGroup=XMP Value=[d]
 MIE::Geo City: WriteGroup=MIE-Geo Value=[d] IsCreating=1 CreateGroups=IPTC,MIE
 IPTC::ApplicationRecord City: WriteGroup=IPTC Value=[d] IsCreating=1 CreateGroups=IPTC,MIE
 
-## Expressions that use $1 of the caller if they don't match
+## Numbers with a unit
 > set Nikon:FlashFocalLength abc
 = 0 "Not an integer for Nikon:FlashFocalLength"
 | Not an integer for Nikon:FlashFocalLength

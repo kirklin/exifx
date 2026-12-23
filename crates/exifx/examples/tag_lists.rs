@@ -12,7 +12,6 @@
 use exifx::engine::filetype::{can_create, can_write, get_file_description, get_file_types, supported_extensions};
 use exifx::engine::lists::{get_all_groups, get_all_tags, get_delete_groups, get_writable_tags};
 use exifx::engine::options::available_options;
-use exifx::PStr;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,7 +31,7 @@ fn main() {
         "type" => {
             let file = arg.unwrap_or_default();
             println!("Description: {}", get_file_description(file));
-            println!("Based on: {}", join(&get_file_types(file, false), ", "));
+            println!("Based on: {}", join(get_file_types(file, false), ", "));
             println!("Writable: {}", can_write(file) == Some(true));
             println!("Can be created: {}", can_create(file) == Some(true));
         }
@@ -40,10 +39,10 @@ fn main() {
     }
 }
 
-fn print(names: Vec<PStr>) {
-    println!("{}", join(&names, "\n"));
+fn print(names: impl IntoIterator<Item = impl ToString>) {
+    names.into_iter().for_each(|name| println!("{}", name.to_string()));
 }
 
-fn join(names: &[PStr], separator: &str) -> String {
-    names.iter().map(PStr::to_text).collect::<Vec<_>>().join(separator)
+fn join(names: &[impl ToString], separator: &str) -> String {
+    names.iter().map(ToString::to_string).collect::<Vec<_>>().join(separator)
 }

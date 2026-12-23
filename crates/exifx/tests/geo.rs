@@ -2,16 +2,31 @@
 //! Compares track logs, geotagging, the geolocation database and plots with ExifTool.
 //!
 //! The commands and the results of ExifTool are in `tests/data/geo.txt`, or in the file given by
-//! the environment variable EXIFX_GEO_CASES. They are written by `tools/geo_cases.pl`, which
-//! describes the commands.
+//! the environment variable `EXIFX_GEO_CASES`. The lines after a command that start with two spaces are its results. In the
+//! arguments, `\n`, `\r`, `\t` and `\xNN` are escapes. The commands are:
+//!
+//! - `new`: start again with a new object and a new plot
+//! - `opt NAME [VALUE]`: set an option
+//! - `track TEXT`: load a track log
+//! - `sync VALUE`: convert a value of the Geosync tag
+//! - `geotag TEXT`: write the Geotag tag
+//! - `set NAME VALUE`: write another tag, and show the new values of the GPS tags
+//! - `geo ARG`: search the database: numbers of the entries, distances and bearings
+//! - `entry N [LANG [SORTED]]`: get an entry
+//! - `sort FIELD`: sort the database
+//! - `add FIELD|FIELD...`: add an entry
+//! - `plot SETTINGS`: change the settings of the plot
+//! - `points TAG=VAL<TAB>...`: add the values of a file (a list starts with "[" and is separated by "|")
+//! - `draw`: draw the plot: number of bytes and MD5 of the SVG text
 
 use exifx::engine::info::Info;
 use exifx::engine::out::OutFile;
 use exifx::formats::geolocation::{self, SearchOptions};
 use exifx::formats::geotag::{convert_geosync, load_track_log};
 use exifx::formats::plot::Plot;
-use exifx::perl::time::set_tz;
-use exifx::perl::{collect_warnings, HashRef, PStr, Sv};
+use exifx::sys::time::set_tz;
+use exifx::value::{HashRef, Str, Value};
+use exifx::warnings::collect_warnings;
 use exifx::write::writer::SetOpts;
 use exifx::ExifTool;
 use md5::{Digest, Md5};
@@ -52,12 +67,12 @@ fn show(val: impl AsRef<[u8]>) -> String {
     out
 }
 
-fn member(hash: &HashRef, key: &str) -> Sv {
+fn member(hash: &HashRef, key: &str) -> Value {
     hash.borrow().get(key.as_bytes()).cloned().unwrap_or_default()
 }
 
-fn hash(val: Sv) -> HashRef {
-    if let Sv::Hash(h) = val { h } else { HashRef::default() }
+fn hash(val: Value) -> HashRef {
+    if let Value::Hash(h) = val { h } else { HashRef::default() }
 }
 
 /// The entries of a hash with a defined value as "KEY=VAL", sorted by their keys.
@@ -66,18 +81,18 @@ fn entries(hash: &HashRef) -> Vec<String> {
         .borrow()
         .iter()
         .filter(|(_, v)| v.is_defined())
-        .map(|(k, v)| format!("{}={}", show(k), show(v.to_pstr())))
+        .map(|(k, v)| format!("{}={}", show(k), show(v.to_str())))
         .collect();
     list.sort();
     list
 }
 
 /// All fixes of a track, and its flags.
-fn fixes(track: Sv) -> Vec<String> {
-    let Sv::Hash(track) = track else { return vec![show(track.to_pstr())] };
+fn fixes(track: Value) -> Vec<String> {
+    let Value::Hash(track) = track else { return vec![show(track.to_str())] };
     let points = hash(member(&track, "Points"));
-    let mut times: Vec<PStr> = points.borrow().keys().cloned().collect();
-    times.sort_by(|a, b| Sv::from(a).to_num().total_cmp(&Sv::from(b).to_num()));
+    let mut times: Vec<Str> = points.borrow().keys().cloned().collect();
+    times.sort_by(|a, b| Value::from(a).to_num().total_cmp(&Value::from(b).to_num()));
     let mut lines: Vec<String> = times
         .iter()
         .map(|t| format!("{} {}", show(t), entries(&hash(points.borrow()[t].clone())).join(" ")))
@@ -100,12 +115,12 @@ impl State {
         State { et: ExifTool::new(), plot: Plot::default() }
     }
 
-    fn set(&mut self, tag: &str, val: impl Into<Sv>) -> String {
+    fn set(&mut self, tag: &str, val: impl Into<Value>) -> String {
         let (count, error) = self.et.set_new_value(tag, val, &SetOpts::default());
         error.map_or_else(|| count.to_string(), |e| format!("{count} {}", show(e)))
     }
 
-    fn run(&mut self, command: &str, arg: &[u8]) -> Result<Vec<String>, PStr> {
+    fn run(&mut self, command: &str, arg: &[u8]) -> Result<Vec<String>, Str> {
         let text = String::from_utf8_lossy(arg);
         let args: Vec<&str> = text.split(' ').collect();
         let field = |i: usize| args.get(i).copied().unwrap_or_default();
@@ -115,13 +130,13 @@ impl State {
                 vec![]
             }
             "opt" => {
-                self.et.set_option(field(0), text.split_once(' ').map_or(Sv::Undef, |(_, v)| v.into()));
+                self.et.set_option(field(0), text.split_once(' ').map_or(Value::Undef, |(_, v)| v.into()));
                 vec![]
             }
             "track" => fixes(load_track_log(&mut self.et, &arg.into())?),
             "sync" => match convert_geosync(&mut self.et, &arg.into())? {
-                Sv::Hash(sync) => {
-                    let mut lines = vec![show(member(&sync, "Offset").to_pstr())];
+                Value::Hash(sync) => {
+                    let mut lines = vec![show(member(&sync, "Offset").to_str())];
                     lines.extend(entries(&hash(member(&sync, "Points"))).iter().map(|e| e.replace('=', " ")));
                     lines
                 }
@@ -129,11 +144,11 @@ impl State {
             },
             "geotag" => vec![self.set("Geotag", arg)],
             "set" => {
-                let val = arg.get(field(0).len() + 1..).map_or(Sv::Undef, Sv::from);
+                let val = arg.get(field(0).len() + 1..).map_or(Value::Undef, Value::from);
                 let mut lines = vec![self.set(field(0), val)];
                 for tag in GPS_TAGS {
                     if let Some(val) = self.et.get_new_values(tag).first() {
-                        lines.push(format!("{tag} {}", show(val.to_pstr())));
+                        lines.push(format!("{tag} {}", show(val.to_str())));
                     }
                 }
                 lines
@@ -152,12 +167,12 @@ impl State {
             "entry" => {
                 let number = field(0).parse().expect("number");
                 let entry = geolocation::get_entry(number, field(1).as_bytes(), !field(2).is_empty());
-                let fields = entry.map(|e| e.into_list().iter().map(|v| show(v.to_pstr())).collect::<Vec<_>>());
+                let fields = entry.map(|e| e.into_list().iter().map(|v| show(v.to_str())).collect::<Vec<_>>());
                 vec![fields.map_or("none".into(), |f| f.join("|"))]
             }
             "sort" => vec![i64::from(geolocation::sort_database(arg)).to_string()],
             "add" => {
-                let fields: Vec<Sv> = text.split('|').map(Sv::from).collect();
+                let fields: Vec<Value> = text.split('|').map(Value::from).collect();
                 vec![i64::from(geolocation::add_entry(&fields)).to_string()]
             }
             "plot" => {
@@ -167,8 +182,8 @@ impl State {
             "points" => {
                 let (mut info, mut tags) = (Info::new(), Vec::new());
                 for (tag, val) in text.split('\t').filter_map(|item| item.split_once('=')) {
-                    tags.push(PStr::from(tag));
-                    let list = val.strip_prefix('[').map(|l| Sv::list(l.split('|').map(Sv::from).collect()));
+                    tags.push(Str::from(tag));
+                    let list = val.strip_prefix('[').map(|l| Value::list(l.split('|').map(Value::from).collect()));
                     info.insert(tag.into(), list.unwrap_or_else(|| val.into()));
                 }
                 self.plot.add_points(&info, &tags);

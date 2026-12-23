@@ -1,5 +1,5 @@
 # Test cases for track logs, geotagging, the geolocation database and plots. The results are from
-# ExifTool: see tools/geo_cases.pl.
+# ExifTool. The commands are described in tests/geo.rs.
 
 # ---- track logs in all formats ----
 new

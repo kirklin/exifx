@@ -4,15 +4,15 @@
 
 use exifx::engine::out::OutFile;
 use exifx::write::writer::{Dest, SetOpts};
-use exifx::{ExifTool, Info, PStr, Raf, Sv};
+use exifx::{ExifTool, Info, Str, Raf, Value};
 
 /// Path of a test image.
 fn image(name: &str) -> String {
     format!("{}/../../tests/images/{name}", env!("CARGO_MANIFEST_DIR"))
 }
 
-fn join(keys: &[PStr]) -> String {
-    keys.iter().map(PStr::to_text).collect::<Vec<_>>().join("|")
+fn join(keys: &[Str]) -> String {
+    keys.iter().map(Str::to_text).collect::<Vec<_>>().join("|")
 }
 
 /// All tags as "key=value".
@@ -65,18 +65,18 @@ fn group_options_replace_others() {
 #[test]
 fn recipe_in_memory() {
     let data = std::fs::read(image("CanonVRD.vrd")).expect("a test image");
-    let write = |tag: &str, value: Sv| {
+    let write = |tag: &str, value: Value| {
         let mut et = ExifTool::new();
         et.set_new_value(tag, value, &SetOpts::default());
         let out = OutFile::mem();
         let result = et.write_info(Some(Raf::from_data(data.clone()).into()), Dest::Out(out.clone()), None);
-        let error = et.value.get(&b"Error"[..]).map(|e| e.to_pstr().to_string());
+        let error = et.value.get(&b"Error"[..]).map(|e| e.to_str().to_string());
         (result, out.take(), error.unwrap_or_default())
     };
     // there is an error, but the data is returned
     for tag in ["CanonVRD:*", "all"] {
         let error = "Can't delete all CanonVRD information from a VRD file";
-        assert_eq!(write(tag, Sv::Undef), (0, data.clone().into(), error.to_string()), "{tag}");
+        assert_eq!(write(tag, Value::Undef), (0, data.clone().into(), error.to_string()), "{tag}");
     }
     let (result, new, error) = write("CanonVRD:Rotation", 90.into());
     assert_eq!((result, new.len(), &error[..]), (1, data.len(), ""));
