@@ -10,21 +10,18 @@ use super::h264::parse_h264_video;
 use super::ligo_gps::process_ligo_gps;
 use super::misb::parse_misb;
 use super::mpeg::{parse_mpeg_audio, parse_mpeg_audio_video};
+use crate::{outf, rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16u, get32u, get8u, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{require, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::num::{fmt_num, warn_undef_var};
-use crate::perl::sprintf::sprintf;
-use crate::perl::PStr;
-use crate::{outf, pdata, rx};
+use crate::value::{LookUp, Str};
+use crate::value::num::{fmt_num, warn_undef_var};
+use crate::value::sprintf::sprintf;
 use std::collections::{BTreeMap, HashMap};
-
-crate::subs! { "Image::ExifTool::M2TS" =>
-    Process ProcessM2TS = |et, dir, _| process_m2ts(et, dir);
-}
 
 /// PIDs that may contain GPS info of dashcams.
 const GPS_PIDS: [i64; 4] = [
@@ -40,8 +37,6 @@ const UNREGISTERED: i64 = -1;
 /// Extract information from an AC-3 audio stream.
 ///
 /// Reference: http://www.atsc.org/standards/a_52b.pdf
-///
-/// @perl Image::ExifTool::M2TS::ParseAC3Audio
 fn parse_ac3_audio(et: &mut ExifTool, data: &[u8]) {
     let Some(m) = rx!(r"\x0b\x77..(.)"; "s").captures(data) else { return };
     let sample_rate = m.get(1).map_or(0, |b| get8u(b, 0)) >> 6;
@@ -50,8 +45,6 @@ fn parse_ac3_audio(et: &mut ExifTool, data: &[u8]) {
 
 /// Extract information from an AC-3 stream descriptor. This information is duplicated in the
 /// audio stream, but it is somewhat easier to extract it from the descriptor instead.
-///
-/// @perl Image::ExifTool::M2TS::ParseAC3Descriptor
 fn parse_ac3_descriptor(et: &mut ExifTool, data: &[u8]) {
     let &[_, v1, v2, ..] = data else { return };
     let ac3 = table("M2TS::AC3");
@@ -64,9 +57,7 @@ fn parse_ac3_descriptor(et: &mut ExifTool, data: &[u8]) {
 /// Parse the data of a stream. Returns whether we want to parse more of these, or `None` if
 /// it can't be parsed yet because we don't know the type (the program map may be later in
 /// the file).
-///
-/// @perl Image::ExifTool::M2TS::ParsePID
-fn parse_stream(et: &mut ExifTool, pid: i64, kind: Option<i64>, name: &str, data: &PStr) -> Option<bool> {
+fn parse_stream(et: &mut ExifTool, pid: i64, kind: Option<i64>, name: &str, data: &Str) -> Option<bool> {
     let kind = kind?;
     if et.verbose() > 1 {
         outf!(et.options.text_out, "Parsing stream 0x{pid:04x} ({name}) {} bytes\n", data.len());
@@ -75,19 +66,19 @@ fn parse_stream(et: &mut ExifTool, pid: i64, kind: Option<i64>, name: &str, data
     Some(match kind {
         // MPEG-1/MPEG-2 Video
         0x01 | 0x02 => {
-            require("Image::ExifTool::MPEG");
+            require("MPEG");
             !parse_mpeg_audio_video(et, data)
         }
         // MPEG-1/MPEG-2 Audio
         0x03 | 0x04 => {
-            require("Image::ExifTool::MPEG");
+            require("MPEG");
             !parse_mpeg_audio(et, data, false)
         }
         // LIGOGPSINFO etc.
         0x06 if pid == 0x0300 => gps::parse_private_data(et, data),
         // H.264 Video
         0x1b => {
-            require("Image::ExifTool::H264");
+            require("H264");
             let more = parse_h264_video(et, data);
             // force parsing additional H264 frames with ExtractEmbedded option
             if et.options.extract_embedded.truthy() {
@@ -109,7 +100,7 @@ fn parse_stream(et: &mut ExifTool, pid: i64, kind: Option<i64>, name: &str, data
 }
 
 /// Parse packetized metadata. Returns true if we want to parse more of these.
-fn parse_metadata(et: &mut ExifTool, data: &PStr) -> bool {
+fn parse_metadata(et: &mut ExifTool, data: &Str) -> bool {
     // look for MISB code, possibly starting after 5-byte header
     let is_misb = |start| data.get(start..).is_some_and(|d| d.starts_with(b"\x06\x0e\x2b\x34"));
     let Some(start) = [5, 0].into_iter().find(|n| is_misb(*n)) else { return false };
@@ -182,7 +173,7 @@ struct Parser<'a> {
     table: Table,
     verbose: i64,
     raf: Raf,
-    buff: PStr,
+    buff: Str,
     /// End of the current packet in the buffer.
     end: i64,
     /// True if we have read to the end of the file.
@@ -200,9 +191,7 @@ struct Parser<'a> {
 }
 
 /// Extract information from an M2TS file.
-///
-/// @perl Image::ExifTool::M2TS::ProcessM2TS
-fn process_m2ts(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_m2ts(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read enough to guarantee 4 full packets
     let Some(head) = raf.read_exact(768) else { return 0 };
@@ -276,7 +265,7 @@ fn process_ligo_trailer(et: &mut ExifTool, dir: &DirInfo) {
 }
 
 /// Descriptors of a program or a stream: their tags and data.
-fn descriptors(data: &PStr, start: i64, len: i64) -> Vec<(i64, PStr)> {
+fn descriptors(data: &Str, start: i64, len: i64) -> Vec<(i64, Str)> {
     let mut list = Vec::new();
     let mut pos = 0;
     while pos < len - 2 {
@@ -504,7 +493,7 @@ impl Parser<'_> {
     }
 
     /// Add data to an incomplete section. Returns the section if it is complete now.
-    fn continue_section(&mut self, pid: i64, pos: i64) -> Option<PStr> {
+    fn continue_section(&mut self, pid: i64, pos: i64) -> Option<Str> {
         let stream = self.streams.get_mut(&pid)?;
         let section_len = stream.section_len?;
         let data = stream.data.get_or_insert_default();
@@ -518,7 +507,7 @@ impl Parser<'_> {
         }
         stream.from_start = false;
         stream.section_len = None;
-        stream.data.take().map(PStr::from)
+        stream.data.take().map(Str::from)
     }
 
     /// Parse the program association table or a program map table.
@@ -550,8 +539,8 @@ impl Parser<'_> {
         }
         // validate table ID
         let table_id = get8u(&data, pos);
-        let name = match pdata!("M2TS.pm/tableID").lookup_int(table_id) {
-            Some(name) => format!("{} Table", name.text()),
+        let name = match tables::m2ts::TABLE_ID.look_up(table_id) {
+            Some(name) => format!("{name} Table"),
             None => format!("Unknown (0x{table_id:x}) Table"),
         };
         if table_id != if pid != 0 { 0x02 } else { 0x00 } {
@@ -616,7 +605,7 @@ impl Parser<'_> {
     }
 
     /// Decode PAT (Program Association Table).
-    fn parse_association_table(&mut self, data: &PStr, mut pos: i64, end: i64) {
+    fn parse_association_table(&mut self, data: &Str, mut pos: i64, end: i64) {
         while pos <= end - 4 {
             let program_number = get16u(data, pos);
             let program_map_pid = get16u(data, pos + 2) & 0x1fff;
@@ -632,7 +621,7 @@ impl Parser<'_> {
         &mut self,
         pid: i64,
         program_number: i64,
-        data: &PStr,
+        data: &Str,
         mut pos: i64,
         end: i64,
     ) -> Result<(), &'static str> {
@@ -687,8 +676,8 @@ impl Parser<'_> {
 
     /// Add an elementary stream of a program.
     fn add_stream(&mut self, pid: i64, program_number: i64, stream_type: i64) {
-        let name = match pdata!("M2TS.pm/streamType").lookup_int(stream_type) {
-            Some(name) => name.text(),
+        let name = match tables::m2ts::STREAM_TYPE.look_up(stream_type) {
+            Some(name) => name,
             None if stream_type < 0x7f => "Reserved",
             None => "Private",
         };
@@ -710,7 +699,7 @@ impl Parser<'_> {
     }
 
     /// Parse the data collected for a stream (see [`parse_stream`]).
-    fn parse_data(&mut self, pid: i64, data: &PStr) -> Option<bool> {
+    fn parse_data(&mut self, pid: i64, data: &Str) -> Option<bool> {
         let stream = self.streams.get(&pid)?;
         parse_stream(self.et, pid, stream.kind, stream.name.as_deref().unwrap_or(""), data)
     }
@@ -759,7 +748,7 @@ impl Parser<'_> {
         };
         let from_start = stream.from_start;
         let Some(data) = stream.data.take_if(|d| d.len() as i64 >= save_len) else { return Next::Packet };
-        let data = PStr::from(data);
+        let data = Str::from(data);
         let Some(more) = self.parse_data(pid, &data) else {
             // wait for program map table (hopefully not too long)
             self.stream(pid).data = Some(data.into_vec());
@@ -791,7 +780,7 @@ impl Parser<'_> {
             self.print(format!("  Packet Len: {packet_length}\n"));
         }
         pos += 6;
-        if pdata!("M2TS.pm/noSyntax").lookup_int(stream_id).is_none() {
+        if tables::m2ts::NO_SYNTAX.look_up(stream_id).is_none() {
             if pos + 3 > self.end {
                 return None;
             }
@@ -865,7 +854,7 @@ mod tests {
 
     #[test]
     fn stream_descriptors() {
-        let data = PStr::from(b"\x05\x04KLVA\x81\x01%\x02\x09x");
+        let data = Str::from(b"\x05\x04KLVA\x81\x01%\x02\x09x");
         assert_eq!(descriptors(&data, 0, 12), [(5, "KLVA".into()), (0x81, "%".into())]);
         assert_eq!(escape(b"a\"\x00\x7f\xff~"), "a\"\\x00\\x7f\\xff~");
     }

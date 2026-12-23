@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MISB.pm`: metadata of the Motion Industry Standards Board in M2TS videos.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get8u, read_value, Pos};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, Table};
-use crate::engine::tag::{SubDir, TagInfo};
-use crate::engine::ExifTool;
-use crate::perl::pstr::substr;
-use crate::perl::{num, warn, PStr, Sv};
-
-crate::subs! { "Image::ExifTool::MISB" =>
-    Process ProcessKLV = process_klv;
-    Val GetFloat16 = |_, a| {
-        get_float16(&a.first().map(Sv::data).unwrap_or_default(), a.get(1).map_or(0, Sv::to_int)).into()
-    };
-}
+use crate::engine::tag::TagInfo;
+use crate::tables::def::SubDir;
+use crate::value::{num, Str, Value};
+use crate::value::string::substr;
+use crate::warnings::warn;
 
 /// Read a 16-bit IEEE floating-point value.
-///
-/// @perl Image::ExifTool::MISB::GetFloat16
 fn get_float16(data: &[u8], pos: i64) -> f64 {
     let bits = get16u(data, pos) as u32;
     let sign = (bits & 0x8000) << 16;
@@ -47,8 +41,6 @@ const BITWISE_AND: &str = "bitwise and (&)";
 
 /// Read a BER-OID value, and step to the position after it. `None` if it is invalid or at the end of the
 /// data.
-///
-/// @perl Image::ExifTool::MISB::ReadBEROID
 fn read_ber_oid(data: &[u8], pos: &mut i64, end: i64) -> Option<i64> {
     let mut p = *pos + 1;
     let Some(first) = data.get(pos.at()) else {
@@ -78,7 +70,7 @@ fn read_ber_oid(data: &[u8], pos: &mut i64, end: i64) -> Option<i64> {
 /// Read the length of a KLV value in the short or long form of the Basic Encoding Rules,
 /// and step to the position after it. `None` if it extends past `end` or if the data ends there.
 /// (The length may be larger than any integer in damaged files.)
-fn read_ber_length(data: &[u8], pos: &mut i64, end: i64) -> Option<Sv> {
+fn read_ber_length(data: &[u8], pos: &mut i64, end: i64) -> Option<Value> {
     let Some(first) = data.get(pos.at()) else {
         num::warn_undef_var("$len", BITWISE_AND);
         num::warn_undef_var("$len", "addition (+)");
@@ -93,7 +85,7 @@ fn read_ber_length(data: &[u8], pos: &mut i64, end: i64) -> Option<Sv> {
     if *pos + n > end {
         return None;
     }
-    let mut len = Sv::Int(0);
+    let mut len = Value::Int(0);
     for _ in 0..n {
         len = num::add(&num::mul(&len, &256.into()), &get8u(data, *pos).into());
         *pos += 1;
@@ -103,9 +95,7 @@ fn read_ber_length(data: &[u8], pos: &mut i64, end: i64) -> Option<Sv> {
 
 /// Read an MISB IMAPB value, which maps integers to the range from `min` to `max`.
 /// Returns '<err>' on error.
-///
-/// @perl Image::ExifTool::MISB::ReadIMAPB
-fn read_imapb(data: &[u8], pos: i64, len: i64, min: f64, max: f64) -> Sv {
+fn read_imapb(data: &[u8], pos: i64, len: i64, min: f64, max: f64) -> Value {
     if !(1..=8).contains(&len) {
         return "<err>".into();
     }
@@ -170,10 +160,10 @@ fn integer_range(format: &[u8]) -> Option<(f64, f64)> {
 
 /// Best guess at decoding a value. Returns the value and its format, or `None` if it can't
 /// be read.
-fn read_klv_value(data: &PStr, pos: i64, len: i64, tag: Option<&TagInfo>) -> Option<(Sv, Option<PStr>)> {
+fn read_klv_value(data: &Str, pos: i64, len: i64, tag: Option<&TagInfo>) -> Option<(Value, Option<Str>)> {
     let limits = || tag.map_or((0.0, 0.0), |t| (t.get("Min").to_num(), t.get("Max").to_num()));
     let given = tag.and_then(|t| t.format()).filter(|f| !f.is_empty());
-    let format: Option<PStr> = match given {
+    let format: Option<Str> = match given {
         None => number_format(tag, len).map(Into::into),
         Some(f) if f == "float" => match len {
             2 => Some("float16".into()),
@@ -187,7 +177,7 @@ fn read_klv_value(data: &PStr, pos: i64, len: i64, tag: Option<&TagInfo>) -> Opt
         // treat as string or binary data
         let val = data.substr(pos, len);
         let is_text = val.iter().all(|b| matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7e));
-        return Some((if is_text { val.into() } else { Sv::bin(val) }, None));
+        return Some((if is_text { val.into() } else { Value::bin(val) }, None));
     };
     let val = match &format[..] {
         b"IMAPB" => {
@@ -219,9 +209,7 @@ fn read_klv_value(data: &PStr, pos: i64, len: i64, tag: Option<&TagInfo>) -> Opt
 
 /// Process KLV (Key-Length-Value) metadata. Returns 1 if anything was extracted (and sets
 /// `FoundKLV`).
-///
-/// @perl Image::ExifTool::MISB::ProcessKLV
-fn process_klv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_klv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = dir.start() + dir.len();
     let verbose = et.verbose() != 0;
@@ -264,9 +252,7 @@ fn process_klv(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 ///   2 - int8u: 0x0f (bits: cell fragmentation 00, decoder config 0, random access 0, reserved 1111)
 ///   3-4 - int16u: data length (ie. packet length - 5)
 /// ```
-///
-/// @perl Image::ExifTool::MISB::ParseMISB
-pub fn parse_misb(et: &mut ExifTool, data: &PStr, table: Table, start: i64) -> bool {
+pub fn parse_misb(et: &mut ExifTool, data: &Str, table: Table, start: i64) -> bool {
     let end = data.len() as i64;
     let mut found = false;
     et.set("FoundKLV", 0);
@@ -294,7 +280,7 @@ pub fn parse_misb(et: &mut ExifTool, data: &PStr, table: Table, start: i64) -> b
                     num::warn_undef("pattern match (m//)");
                 }
                 if matches!(substr(data, pos + 4, 1), [2 | 3]) {
-                    tag.set_sub_dir(Some(SubDir::table("Image::ExifTool::MISB::Unknown")));
+                    tag.set_sub_dir(Some(SubDir::of(&tables::misb::UNKNOWN)));
                 }
                 et.vprint(0, format!("  [adding {}]\n", tag.name()));
                 add_tag_to_table(table, &key[..], tag, false)
@@ -307,7 +293,7 @@ pub fn parse_misb(et: &mut ExifTool, data: &PStr, table: Table, start: i64) -> b
         if is_truncated {
             et.vprint(0, format!("{}(truncated record, {} bytes not available)\n", et.indent, len.to_text()));
         }
-        et.handle_tag_with(table, &key[..], Sv::Undef, Parms::at(data, pos, size));
+        et.handle_tag_with(table, &key[..], Value::Undef, Parms::at(data, pos, size));
         et.set_group1 = None;
         if et.flag("FoundKLV") || !tag.is_sub_dir() {
             found = true;
@@ -315,7 +301,7 @@ pub fn parse_misb(et: &mut ExifTool, data: &PStr, table: Table, start: i64) -> b
         pos += size;
     }
     et.indent.truncate(et.indent.len().saturating_sub(2));
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     if !found {
         et.doc_count -= 1;
     }
@@ -347,7 +333,7 @@ mod tests {
             ("7e00", "NaN"),
         ];
         for (hex, expected) in values {
-            assert_eq!(Sv::Num(get_float16(&bytes(hex), 0)).to_text(), expected, "{hex}");
+            assert_eq!(Value::Num(get_float16(&bytes(hex), 0)).to_text(), expected, "{hex}");
         }
     }
 

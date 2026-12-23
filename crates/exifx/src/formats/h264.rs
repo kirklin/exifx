@@ -3,18 +3,15 @@
 //!
 //! RBSP = Raw Byte Sequence Payload
 
+use crate::{outf, sprintf};
+use crate::engine::ExifTool;
 use crate::engine::binary::get8u;
-use crate::engine::dirinfo::Parms;
+use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::outf;
-use crate::perl::pstr::index;
-use crate::perl::{PStr, Sv};
-
-crate::subs! { "Image::ExifTool::H264" =>
-    Process ProcessSEI = |et, dir, _| process_sei(et, &dir.data()).into();
-}
+use crate::tables::def::Conv;
+use crate::value::{unpack, Str, Value};
+use crate::value::string::index;
 
 /// Reader for the bits of an H.264 data unit.
 struct BitStream<'a> {
@@ -29,16 +26,12 @@ struct BitStream<'a> {
 
 impl<'a> BitStream<'a> {
     /// Returns `None` if there is no data.
-    ///
-    /// @perl Image::ExifTool::H264::NewBitStream
     fn new(data: &'a [u8]) -> Option<BitStream<'a>> {
         let mut b = BitStream { data, pos: 0, word: 0, mask: 0 };
         b.next_word().then_some(b)
     }
 
     /// Read the next word. Returns false if there is no more data.
-    ///
-    /// @perl Image::ExifTool::H264::ReadNextWord
     fn next_word(&mut self) -> bool {
         let rest = self.data.get(self.pos..).unwrap_or(&[]);
         if rest.is_empty() {
@@ -59,8 +52,6 @@ impl<'a> BitStream<'a> {
     }
 
     /// Read an unsigned integer with the given number of bits.
-    ///
-    /// @perl Image::ExifTool::H264::GetIntN
     fn int(&mut self, bits: i64) -> i64 {
         let mut val = 0;
         for _ in 0..bits {
@@ -76,8 +67,6 @@ impl<'a> BitStream<'a> {
     }
 
     /// Read an Exp-Golomb integer.
-    ///
-    /// @perl Image::ExifTool::H264::GetGolomb
     fn golomb(&mut self) -> i64 {
         // first, count the number of zero bits to get the integer bit width
         let mut count = 0;
@@ -92,8 +81,6 @@ impl<'a> BitStream<'a> {
     }
 
     /// Read a signed Exp-Golomb integer.
-    ///
-    /// @perl Image::ExifTool::H264::GetGolombS
     fn golomb_signed(&mut self) -> i64 {
         let val = self.golomb().wrapping_add(1);
         if val & 1 != 0 { -(val >> 1) } else { val >> 1 }
@@ -105,11 +92,8 @@ impl<'a> BitStream<'a> {
     }
 }
 
-// @perl Image::ExifTool::H264::BitsLeft (not needed: used only to parse picture timing)
 
 /// Skip the scaling matrices. Reference: http://ffmpeg.org/
-///
-/// @perl Image::ExifTool::H264::DecodeScalingMatrices
 fn skip_scaling_matrices(bits: &mut BitStream<'_>) {
     if bits.int(1) == 0 {
         return;
@@ -134,8 +118,6 @@ fn skip_scaling_matrices(bits: &mut BitStream<'_>) {
 /// Image size from an H.264 sequence parameter set RBSP (ref 1).
 ///
 /// The original can also read the picture timing parameters, but this is disabled.
-///
-/// @perl Image::ExifTool::H264::ParseSeqParamSet
 fn parse_seq_param_set(et: &mut ExifTool, table: Table, data: &[u8]) {
     let Some((width, height)) = image_size(data) else { return };
     // quick validity checks (just in case)
@@ -146,7 +128,6 @@ fn parse_seq_param_set(et: &mut ExifTool, table: Table, data: &[u8]) {
     }
 }
 
-// @perl Image::ExifTool::H264::ParsePictureTiming (not needed: for tests only, never called)
 
 /// Decode a sequence parameter set to get the image size.
 fn image_size(data: &[u8]) -> Option<(i64, i64)> {
@@ -267,9 +248,7 @@ fn find_user_data(et: &ExifTool, data: &[u8]) -> Option<(i64, i64)> {
 
 /// Process H.264 Supplementary Enhancement Information (ref 1/PH). Returns true if it
 /// contained the camera information ("ModifiedDVPackMeta").
-///
-/// @perl Image::ExifTool::H264::ProcessSEI
-fn process_sei(et: &mut ExifTool, data: &PStr) -> bool {
+fn process_sei(et: &mut ExifTool, data: &Str) -> bool {
     let Some((mut pos, size)) = find_user_data(et, data) else { return false };
     // look for our 16-byte UUID
     // - plus "MDPM" for "ModifiedDVPackMeta"
@@ -302,7 +281,7 @@ fn process_sei(et: &mut ExifTool, data: &PStr) -> bool {
         if let Some(info) = et.get_tag_info(table, id) {
             // use our own print conversion for Unknown tags
             if info.unknown() != 0 && !info.flag("SetPrintConv") {
-                info.set("PrintConv", r#"sprintf("0x%.8x", unpack("N", $val))"#);
+                info.set_print_conv(Some(Conv::Func(|v, _| sprintf!("0x%.8x", unpack("N", v)))));
                 info.set("SetPrintConv", 1);
             }
             // combine with next value(s) if necessary
@@ -327,13 +306,18 @@ fn process_sei(et: &mut ExifTool, data: &PStr) -> bool {
                 index_range: (first != index).then(|| format!("{first}-{index}").into()),
                 ..Parms::default()
             };
-            et.handle_tag_with(table, id, Sv::Undef, parms);
+            et.handle_tag_with(table, id, Value::Undef, parms);
         }
         pos += 5;
         index += 1;
     }
     et.indent = old_indent;
     true
+}
+
+/// The same for a directory.
+pub fn process_sei_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+    process_sei(et, &dir.data()).into()
 }
 
 /// Find the next start code (2 or 3 zeros and a 1) at or after a position. Returns the
@@ -345,7 +329,7 @@ fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
 }
 
 /// Data of a NAL unit, with all 0x000003's converted to 0x0000 as per spec.
-fn unescape_nal_unit(data: &PStr, start: usize, end: usize) -> PStr {
+fn unescape_nal_unit(data: &Str, start: usize, end: usize) -> Str {
     let mut out = Vec::new();
     let mut pos = start;
     let mut from = start + 1;
@@ -364,9 +348,7 @@ fn unescape_nal_unit(data: &PStr, start: usize, end: usize) -> PStr {
 
 /// Extract information from an H.264 video stream. Returns true if it should be called for
 /// the next frame as well.
-///
-/// @perl Image::ExifTool::H264::ParseH264Video
-pub fn parse_h264_video(et: &mut ExifTool, data: &PStr) -> bool {
+pub fn parse_h264_video(et: &mut ExifTool, data: &Str) -> bool {
     let table = table("H264::Main");
     let verbose = et.verbose();
     // NAL unit types to parse
@@ -418,7 +400,7 @@ pub fn parse_h264_video(et: &mut ExifTool, data: &PStr) -> bool {
                     et.doc_num = found.into();
                 }
                 found_user_data = process_sei(et, &unit);
-                et.doc_num = Sv::Undef;
+                et.doc_num = Value::Undef;
                 // keep parsing SEI's until we find the user data
                 if !found_user_data {
                     continue;
@@ -486,7 +468,7 @@ mod tests {
 
     #[test]
     fn nal_units() {
-        let d = PStr::from(b"\0\0\0\x01\x06ab\0\0\x03cd\0\0\x01\x07\0\0\0\0\x01");
+        let d = Str::from(b"\0\0\0\x01\x06ab\0\0\x03cd\0\0\x01\x07\0\0\0\0\x01");
         assert_eq!(find_start_code(&d, 0), Some((0, 4)));
         assert_eq!(find_start_code(&d, 4), Some((12, 15)));
         assert_eq!(find_start_code(&d, 15), Some((17, 21)));

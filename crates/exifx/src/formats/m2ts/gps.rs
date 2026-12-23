@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! GPS and accelerometer data in the transport streams of dashcams.
 
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get8u, get_float, le32, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
 use crate::formats::ligo_gps::process_ligo_gps;
 use crate::formats::quicktime_stream::{convert_lat_lon, process_free_gps};
-use crate::perl::pstr::substr;
-use crate::perl::regex::Captures;
-use crate::perl::{num, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::regex::Captures;
+use crate::value::{num, Str, Value};
+use crate::value::string::substr;
 
 /// Knots to km/h
 const KNOTS_TO_KPH: f64 = 1.852;
 
 /// Extract a tag of the QuickTime Stream table.
-fn found(et: &mut ExifTool, tag: &str, val: impl Into<Sv>) {
+fn found(et: &mut ExifTool, tag: &str, val: impl Into<Value>) {
     et.handle_tag(table("QuickTime::Stream"), tag, val);
 }
 
 /// Give a coordinate the sign of its hemisphere.
-fn with_sign(val: impl Into<Sv>, is_negative: bool) -> Sv {
+fn with_sign(val: impl Into<Value>, is_negative: bool) -> Value {
     times(val, if is_negative { -1 } else { 1 })
 }
 
 /// Multiply a number from the text of a record.
-fn times(val: impl Into<Sv>, factor: impl Into<Sv>) -> Sv {
+fn times(val: impl Into<Value>, factor: impl Into<Value>) -> Value {
     num::mul(&num::numify_warn(&val.into(), "multiplication (*)"), &factor.into())
 }
 
@@ -36,7 +36,7 @@ fn join(values: &[i64]) -> String {
 }
 
 /// Process LIGOGPSINFO data.
-fn process_ligo(et: &mut ExifTool, data: &PStr, start: i64, name: String, no_fuzz: bool) {
+fn process_ligo(et: &mut ExifTool, data: &Str, start: i64, name: String, no_fuzz: bool) {
     let dir = DirInfo { data_pt: Some(data.clone()), dir_start: Some(start), ..DirInfo::default() };
     let mut dir = DirInfo { dir_name: Some(name.into()), ..dir };
     process_ligo_gps(et, &mut dir, table("QuickTime::Stream"), no_fuzz);
@@ -44,7 +44,7 @@ fn process_ligo(et: &mut ExifTool, data: &PStr, start: i64, name: String, no_fuz
 }
 
 /// Parse private data with PID 0x0300. Returns true if we want to parse more of these.
-pub(super) fn parse_private_data(et: &mut ExifTool, data: &PStr) -> bool {
+pub(super) fn parse_private_data(et: &mut ExifTool, data: &Str) -> bool {
     if data.starts_with(b"LIGOGPSINFO") {
         // unknown dashcam (160 bytes, not fuzzed)
         // Pruveeo D90 dashcam (200 bytes, fuzzed)
@@ -64,20 +64,20 @@ pub(super) fn parse_private_data(et: &mut ExifTool, data: &PStr) -> bool {
     let Some(m) = re.captures(data) else { return false };
     et.next_doc();
     found(et, "GPSDateTime", format!("{}:{}:{} {}Z", m.text(1), m.text(2), m.text(3), m.text(4)));
-    found(et, "GPSLatitude", with_sign(m.pstr(6), m.get(5) == Some(b"S")));
-    found(et, "GPSLongitude", with_sign(m.pstr(8), m.get(7) == Some(b"W")));
-    found(et, "GPSSpeed", m.pstr(9));
-    found(et, "GPSTrack", m.pstr(10));
-    found(et, "GPSAltitude", m.pstr(11));
+    found(et, "GPSLatitude", with_sign(m.str(6), m.get(5) == Some(b"S")));
+    found(et, "GPSLongitude", with_sign(m.str(8), m.get(7) == Some(b"W")));
+    found(et, "GPSSpeed", m.str(9));
+    found(et, "GPSTrack", m.str(10));
+    found(et, "GPSAltitude", m.str(11));
     // (not sure what group 12 is -- was a constant "10" in my sample)
-    found(et, "Accelerometer", [13, 14, 15].map(|i| m.pstr(i)).join(&b' '));
+    found(et, "Accelerometer", [13, 14, 15].map(|i| m.str(i)).join(&b' '));
     et.set("FoundGoodGPS", 1);
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     true
 }
 
 /// Parse a stream that isn't in the program map. Returns true if we want to parse more of these.
-pub(super) fn parse_dashcam(et: &mut ExifTool, pid: i64, data: &PStr) -> bool {
+pub(super) fn parse_dashcam(et: &mut ExifTool, pid: i64, data: &Str) -> bool {
     let encrypted = rx!(r"^.{44}A\0{3}.{4}([NS])\0{3}.{4}([EW])\0{3}"; "s");
     let more = if let Some(m) = rx!(r"^(.{164})?(.{24})A[NS][EW]"; "s").captures(data) {
         parse_novatek(et, data, &m);
@@ -95,7 +95,7 @@ pub(super) fn parse_dashcam(et: &mut ExifTool, pid: i64, data: &PStr) -> bool {
         // Jomise T860S-GM dashcam
         et.doc_num = et.doc_count.into();
         // (NC - values range from 0 to 6)
-        found(et, "Accelerometer", [1, 2, 3].map(|i| m.pstr(i)).join(&b' '));
+        found(et, "Accelerometer", [1, 2, 3].map(|i| m.str(i)).join(&b' '));
         false
     } else if let Some(m) = encrypted.captures(data).filter(|_| data.len() >= 84) {
         parse_encrypted_record(et, data, &m);
@@ -112,7 +112,7 @@ pub(super) fn parse_dashcam(et: &mut ExifTool, pid: i64, data: &PStr) -> bool {
         // (skip over unrecognized packets)
         et.flag("FoundGoodGPS")
     };
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     more
 }
 
@@ -139,7 +139,7 @@ pub(super) fn parse_dashcam(et: &mut ExifTool, pid: i64, data: &PStr) -> bool {
 /// 0010: 03 00 00 00 0b 00 00 00 41 4e 45 00 01 f2 ac 45 [........ANE....E]
 /// 0020: 2d 7f 6e 45 b8 1e 97 41 d7 23 46 43 00 00 00 00 [-.nE...A.#FC....]
 /// ```
-fn parse_novatek(et: &mut ExifTool, data: &PStr, m: &Captures) {
+fn parse_novatek(et: &mut ExifTool, data: &Str, m: &Captures) {
     // pad with dummy header and parse with existing FreeGPS code (minimum 92 bytes)
     let start = m.get(1).map_or(0, <[u8]>::len);
     let record = [&[0; 16], data.get(start..).unwrap_or(&[]), &[0; 20]].concat();
@@ -147,7 +147,7 @@ fn parse_novatek(et: &mut ExifTool, data: &PStr, m: &Captures) {
 }
 
 /// INNOVV TS video (same format as INNOVV MP4)
-fn parse_innovv(et: &mut ExifTool, data: &PStr) {
+fn parse_innovv(et: &mut ExifTool, data: &Str) {
     set_byte_order("II");
     for m in rx!(r"((V00|A[NS][EW])\0.{28})").captures_iter(data) {
         let d = m.get(1).unwrap_or(&[]);
@@ -174,18 +174,18 @@ fn parse_innovv(et: &mut ExifTool, data: &PStr) {
 /// $GPSINFO,0x0004,2021.08.09 13:27:36,2341.54561,12031.70135,8.0,51,153,0,0,\x0d
 /// $GSNRINFO,0.01,0.04,0.25\0
 /// ```
-fn parse_gpsinfo(et: &mut ExifTool, data: &PStr) {
+fn parse_gpsinfo(et: &mut ExifTool, data: &Str) {
     let text: Vec<u8> =
         data.iter().filter(|b| **b != 0).map(|b| if *b == b'\r' { b'\n' } else { *b }).collect();
     let lines = rx!(r"\x0a").split(&text, 0);
-    let mut last_time: Option<PStr> = None;
+    let mut last_time: Option<Str> = None;
     for line in &lines {
         if line.starts_with(b"$GPSINFO") {
             // (always the first line in ExifTool)
             let fields = rx!(",").split(&lines[0], 0);
             let [_, _, time, lat, lon, speed, _, track, ..] = &fields[..] else { continue };
             // ignore duplicate fixes
-            if last_time.as_ref().is_some_and(|t| t == time && Sv::from(t.clone()).truthy()) {
+            if last_time.as_ref().is_some_and(|t| t == time && Value::from(t.clone()).truthy()) {
                 continue;
             }
             last_time = Some(time.clone());
@@ -222,7 +222,7 @@ fn parse_gpsinfo(et: &mut ExifTool, data: &PStr) {
 /// $GPRMC,002816.00,A,6820.67273,N,13424.26599,W,000.045,000.00,261122,,,A*79 - N29.52096,W95.55953,0mph (seattle)
 /// $GPRMC,035136.00,A,:981.47322,N,17170.14105,W,024.594,180.50,291122,,,D*79 - N47.67180,W122.15328,28mph
 /// ```
-fn parse_encrypted_nmea(et: &mut ExifTool, data: &PStr) {
+fn parse_encrypted_nmea(et: &mut ExifTool, data: &Str) {
     let re = rx!(r"\$[A-Z]{2}RMC,(\d{2})(\d{2})(\d+(\.\d*)?),A?,(.{2})(\d{2}\.\d+),([NS]),(.{3})(\d{2}\.\d+),([EW]),
         (\d*\.?\d*),(\d*\.?\d*),(\d{2})(\d{2})(\d+)"; "x");
     for m in re.captures_iter(data) {
@@ -234,13 +234,13 @@ fn parse_encrypted_nmea(et: &mut ExifTool, data: &PStr) {
         et.next_doc();
         let year = year + if year >= 70 { 1900 } else { 2000 };
         let time = [1, 2, 3].map(|i| m.int(i));
-        let time = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", year, month, day, time[0], time[1], time[2]);
+        let time = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2dZ", year, month, day, time[0], time[1], time[2]);
         found(et, "GPSDateTime", time);
         if m.get(11).is_some_and(|v| !v.is_empty()) {
-            found(et, "GPSSpeed", times(m.pstr(11), KNOTS_TO_KPH));
+            found(et, "GPSSpeed", times(m.str(11), KNOTS_TO_KPH));
         }
         if m.get(12).is_some_and(|v| !v.is_empty()) {
-            found(et, "GPSTrack", m.pstr(12));
+            found(et, "GPSTrack", m.str(12));
         }
         // it looks like maybe the degrees are xor-ed with something,
         // and the minutes have some scaling factor and offset?
@@ -253,7 +253,7 @@ fn parse_encrypted_nmea(et: &mut ExifTool, data: &PStr) {
             continue;
         }
         et.warn("Decryption of this GPS is highly experimental. More testing samples are required");
-        let number = |d: &[u8]| Sv::from(d).to_num();
+        let number = |d: &[u8]| Value::from(d).to_num();
         let minutes = |i| number(m.get(i).unwrap_or(&[]));
         let lat = number(substr(&chars, 0, 2)) + ((minutes(6) - 85.95194) / 2.43051724137931 + 42.2568) / 60.0;
         let lon = number(substr(&chars, 2, 3)) + ((minutes(9) - 70.14674) / 1.460987654320988 + 9.2028) / 60.0;
@@ -263,12 +263,12 @@ fn parse_encrypted_nmea(et: &mut ExifTool, data: &PStr) {
 }
 
 /// Record with encrypted coordinates (forum11320).
-fn parse_encrypted_record(et: &mut ExifTool, data: &PStr, m: &Captures) {
+fn parse_encrypted_record(et: &mut ExifTool, data: &Str, m: &Captures) {
     set_byte_order("II");
     et.warn("GPSLatitude/Longitude encryption is not yet known, so these will be wrong");
     et.next_doc();
     let [hour, minute, second, year, month, day] = [32, 36, 40, 72, 76, 80].map(|i| le32(data, i));
-    let time = psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", year + 2000, month, day, hour, minute, second);
+    let time = strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", year + 2000, month, day, hour, minute, second);
     found(et, "GPSDateTime", time);
     // (abs just to be safe)
     found(et, "GPSLatitude", with_sign(get_float(data, 48).abs(), m.get(1) == Some(b"S")));
@@ -281,7 +281,7 @@ fn parse_encrypted_record(et: &mut ExifTool, data: &PStr, m: &Captures) {
 }
 
 /// DOD_LS600W.TS: a cyclical list of 32-byte samples
-fn parse_dod(et: &mut ExifTool, data: &PStr) {
+fn parse_dod(et: &mut ExifTool, data: &Str) {
     let len = data.len() as i64;
     let is_sample = |pos| substr(data, pos, 2) == b"$S";
     // find the earliest sample time in the cyclical list
@@ -305,8 +305,8 @@ fn parse_dod(et: &mut ExifTool, data: &PStr) {
         et.next_doc();
         let [month, day, hour, minute] = [8, 9, 10, 11].map(|i| get8u(data, pos + i));
         let second = be16(data, pos + 12) as f64 / 10.0;
-        let date = psprintf!("%.4d:%.2d:%.2d", be16(data, pos + 6), month, day);
-        let time = psprintf!("%.2d:%.2d:%04.1fZ", hour, minute, second);
+        let date = strf!("%.4d:%.2d:%.2d", be16(data, pos + 6), month, day);
+        let time = strf!("%.2d:%.2d:%04.1fZ", hour, minute, second);
         found(et, "GPSDateTime", [date, time].join(&b' '));
         found(et, "GPSLatitude", be32(data, pos + 15) as f64 * 1e-7);
         found(et, "GPSLongitude", be32(data, pos + 19) as f64 * 1e-7);

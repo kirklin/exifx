@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `MPEG.pm`: frame headers of MPEG-1 and MPEG-2 audio and video.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::be32;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
 use crate::engine::tag::TagId;
-use crate::engine::ExifTool;
-use crate::perl::pstr::index;
-use crate::perl::{num, PStr};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::MPEG" =>
-    Process ProcessMPEG = process_mpeg;
-}
+use crate::value::{num, Str};
+use crate::value::string::index;
 
 /// Extract the fields of an MPEG audio or video frame header, given as 32-bit words.
-///
-/// @perl Image::ExifTool::MPEG::ProcessFrameHeader
 fn process_frame_header(et: &mut ExifTool, table: Table, words: &[i64]) {
-    let mut ids: Vec<PStr> = table.keys().iter().map(TagId::to_pstr).collect();
+    let mut ids: Vec<Str> = table.keys().iter().map(TagId::to_str).collect();
     ids.sort();
     for id in ids {
         let Some((first, last)) = bit_range(&id) else { continue };
@@ -77,9 +71,7 @@ fn find_audio_header(data: &[u8], mp3: bool, is_mp3_file: bool) -> Option<(i64, 
 
 /// Read an MPEG audio frame header, and the Xing and LAME headers that may follow it.
 /// Set `mp3` to recognize only MP3 files. Returns false if no audio header was found.
-///
-/// @perl Image::ExifTool::MPEG::ParseMPEGAudio
-pub fn parse_mpeg_audio(et: &mut ExifTool, data: &PStr, mp3: bool) -> bool {
+pub fn parse_mpeg_audio(et: &mut ExifTool, data: &Str, mp3: bool) -> bool {
     let is_mp3_file = et.file_ext.as_ref().is_some_and(|e| *e == "MP3");
     let Some((word, pos)) = find_audio_header(data, mp3, is_mp3_file) else { return false };
     // set file type if not done already
@@ -99,7 +91,7 @@ pub fn parse_mpeg_audio(et: &mut ExifTool, data: &PStr, mp3: bool) -> bool {
 
 /// Extract the VBR information (ref MP3::Info) from a Xing or Info frame. Returns `None`
 /// where the original stops because there is no more data or nothing of interest.
-fn read_vbr_header(et: &mut ExifTool, data: &PStr, start: i64) -> Option<()> {
+fn read_vbr_header(et: &mut ExifTool, data: &Str, start: i64) -> Option<()> {
     let mut pos = start;
     let len = data.len() as i64;
     let xing = table("MPEG::Xing");
@@ -171,7 +163,7 @@ fn read_vbr_header(et: &mut ExifTool, data: &PStr, start: i64) -> Option<()> {
 }
 
 /// Attempt to identify encoders other than LAME and GOGO.
-fn other_encoder(data: &PStr) -> Option<PStr> {
+fn other_encoder(data: &Str) -> Option<Str> {
     if index(data, b"RCA mp3PRO Encoder", 0).is_some() {
         return Some("RCA mp3PRO".into());
     }
@@ -186,9 +178,7 @@ fn other_encoder(data: &PStr) -> Option<PStr> {
 }
 
 /// Read an MPEG video frame header at the start of the data. Returns false if it isn't valid.
-///
-/// @perl Image::ExifTool::MPEG::ProcessMPEGVideo
-fn process_mpeg_video(et: &mut ExifTool, data: &PStr) -> bool {
+fn process_mpeg_video(et: &mut ExifTool, data: &Str) -> bool {
     if data.len() < 4 {
         return false;
     }
@@ -228,9 +218,7 @@ fn process_mpeg_video(et: &mut ExifTool, data: &PStr) -> bool {
 ///   0xc0-0xdf - audio stream
 ///   0xe0-0xef - video stream
 /// ```
-///
-/// @perl Image::ExifTool::MPEG::ParseMPEGAudioVideo
-pub fn parse_mpeg_audio_video(et: &mut ExifTool, data: &PStr) -> bool {
+pub fn parse_mpeg_audio_video(et: &mut ExifTool, data: &Str) -> bool {
     let (mut found_audio, mut found_video) = (false, false);
     let mut did_header = false;
     let mut result = false;
@@ -277,9 +265,7 @@ pub fn parse_mpeg_audio_video(et: &mut ExifTool, data: &PStr) -> bool {
 }
 
 /// Read information from an MPEG file.
-///
-/// @perl Image::ExifTool::MPEG::ProcessMPEG
-fn process_mpeg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_mpeg(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(4) else { return 0 };
     if !(head.starts_with(b"\0\0\x01") && matches!(head.last(), Some(0xb0..=0xbf))) {
