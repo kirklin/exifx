@@ -2,7 +2,7 @@
 //! The objects of a PDF file, and the part of `PDF.pm` that parses them.
 
 use crate::engine::{ExifTool, FxIndexMap};
-use crate::perl::{num, Hv, PStr, Sv};
+use crate::value::{num, Hv, Str, Value};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::ops::Range;
@@ -18,9 +18,9 @@ pub enum Obj {
     #[default]
     Undef,
     /// String, name, number, boolean or null, as it is written in the file.
-    Plain(PStr),
+    Plain(Str),
     /// Reference to an object in the file: "12 0 R".
-    Ref(PStr),
+    Ref(Str),
     /// An object that consists of nothing but a reference. ExifTool can't follow it, because
     /// it ends up with a reference that refers to itself.
     BadRef,
@@ -34,11 +34,11 @@ pub type ArrayRef = Rc<RefCell<Vec<Obj>>>;
 /// A dictionary, and the stream that follows it.
 #[derive(Default)]
 pub struct Dict {
-    entries: FxIndexMap<PStr, Obj>,
+    entries: FxIndexMap<Str, Obj>,
     /// `_tags`: the keys in the order of the file. A key may be there twice.
-    pub tags: Vec<PStr>,
+    pub tags: Vec<Str>,
     /// `_stream`: the data of the stream.
-    pub stream: Option<PStr>,
+    pub stream: Option<Str>,
     /// `_decrypted`: true if the stream was encrypted, and must be encrypted again when it is
     /// written. False if it isn't encrypted.
     pub decrypted: Option<bool>,
@@ -46,7 +46,7 @@ pub struct Dict {
     pub filtered: bool,
     /// `_needCrypt`: whether the strings in an entry must be encrypted before writing them.
     /// "*" stands for all other entries.
-    pub need_crypt: Option<FxHashMap<PStr, bool>>,
+    pub need_crypt: Option<FxHashMap<Str, bool>>,
     /// `_entry_size`: size of an entry in a cross-reference stream.
     pub entry_size: f64,
     /// `Index` of a cross-reference stream: the first number and the count of each group of objects.
@@ -61,12 +61,12 @@ pub struct Dict {
 /// used for the first time. (Copies that were made before give another one.)
 #[derive(Clone)]
 pub struct Number {
-    text: Sv,
+    text: Value,
     is_used: Cell<bool>,
 }
 
 impl Number {
-    pub fn new(text: impl Into<Sv>) -> Number {
+    pub fn new(text: impl Into<Value>) -> Number {
         Number { text: text.into(), is_used: Cell::new(false) }
     }
 
@@ -88,7 +88,7 @@ impl Number {
 pub struct DictRef(Rc<RefCell<Dict>>);
 
 impl Obj {
-    pub fn plain(s: impl Into<PStr>) -> Obj {
+    pub fn plain(s: impl Into<Str>) -> Obj {
         Obj::Plain(s.into())
     }
 
@@ -121,30 +121,30 @@ impl Obj {
 
     /// The object as a value for the functions of ExifTool: a reference to a scalar for an
     /// indirect reference.
-    pub fn to_sv(&self) -> Sv {
+    pub fn to_value(&self) -> Value {
         match self {
-            Obj::Undef => Sv::Undef,
-            Obj::Plain(s) => Sv::Str(s.clone()),
-            Obj::Ref(r) => Sv::bin(r),
-            Obj::BadRef => Sv::new_ref(Sv::bin("")),
-            Obj::Array(a) => Sv::list(a.borrow().iter().map(Obj::to_sv).collect()),
-            Obj::Dict(d) => d.to_sv(),
+            Obj::Undef => Value::Undef,
+            Obj::Plain(s) => Value::Str(s.clone()),
+            Obj::Ref(r) => Value::bin(r),
+            Obj::BadRef => Value::new_ref(Value::bin("")),
+            Obj::Array(a) => Value::list(a.borrow().iter().map(Obj::to_value).collect()),
+            Obj::Dict(d) => d.to_value(),
         }
     }
 
     /// The object as a string ("SCALAR(0x...)" etc. for anything but a plain value).
-    pub fn text(&self) -> PStr {
-        self.to_sv().to_pstr()
+    pub fn text(&self) -> Str {
+        self.to_value().to_str()
     }
 
     /// The object as a number (a large one for anything but a plain value).
     pub fn int(&self) -> i64 {
-        self.to_sv().to_int()
+        self.to_value().to_int()
     }
 
     /// The object as a number, with the warning of Perl if it isn't one.
     pub fn num(&self, op: &str) -> f64 {
-        num::numify_warn(&self.to_sv(), op).to_num()
+        num::numify_warn(&self.to_value(), op).to_num()
     }
 
     pub fn as_dict(&self) -> Option<&DictRef> {
@@ -176,7 +176,7 @@ impl DictRef {
         self.0.borrow_mut()
     }
 
-    /// `$$dict{$key}`
+    /// The value for a key.
     pub fn get(&self, key: impl AsRef<[u8]>) -> Obj {
         self.0.borrow().entries.get(key.as_ref()).cloned().unwrap_or_default()
     }
@@ -187,80 +187,78 @@ impl DictRef {
         let val = self.get(key);
         let numbers = &mut self.borrow_mut().numbers;
         if numbers.contains(&key) {
-            return val.to_sv().to_num();
+            return val.to_value().to_num();
         }
         numbers.push(key);
         val.num(op)
     }
 
-    /// `if ($$dict{$key})`
+    /// Is there a value that is true?
     pub fn flag(&self, key: &str) -> bool {
         self.get(key).truthy()
     }
 
-    /// `exists $$dict{$key}`
+    /// Does the key exist?
     pub fn contains(&self, key: &[u8]) -> bool {
         self.0.borrow().entries.contains_key(key)
     }
 
-    /// `$$dict{$key} = $val`
-    pub fn set(&self, key: impl Into<PStr>, val: Obj) {
+    /// Set the value for a key.
+    pub fn set(&self, key: impl Into<Str>, val: Obj) {
         self.0.borrow_mut().entries.insert(key.into(), val);
     }
 
-    /// `push @tags, $key; $$dict{$key} = $val`
-    pub fn push(&self, key: PStr, val: Obj) {
+    /// Set the value for a key and add it to the list of keys.
+    pub fn push(&self, key: Str, val: Obj) {
         self.0.borrow_mut().tags.push(key.clone());
         self.set(key, val);
     }
 
-    /// `delete $$dict{$key}`
+    /// Remove a key.
     pub fn remove(&self, key: impl AsRef<[u8]>) {
         self.0.borrow_mut().entries.shift_remove(key.as_ref());
     }
 
     /// All keys, in no particular order.
-    pub fn keys(&self) -> Vec<PStr> {
+    pub fn keys(&self) -> Vec<Str> {
         self.0.borrow().entries.keys().cloned().collect()
     }
 
-    /// `@{$$dict{_tags}}`
-    pub fn tags(&self) -> Vec<PStr> {
+    /// The keys in the order of the file.
+    pub fn tags(&self) -> Vec<Str> {
         self.0.borrow().tags.clone()
     }
 
-    /// The stream, if it has any data (`if ($$dict{_stream})`).
-    pub fn stream(&self) -> Option<PStr> {
+    /// The stream, if it has any data.
+    pub fn stream(&self) -> Option<Str> {
         self.0.borrow().stream.clone().filter(|s| !matches!(&s[..], b"" | b"0"))
     }
 
-    pub fn set_stream(&self, data: impl Into<PStr>) {
+    pub fn set_stream(&self, data: impl Into<Str>) {
         self.0.borrow_mut().stream = Some(data.into());
     }
 
-    fn to_sv(&self) -> Sv {
+    fn to_value(&self) -> Value {
         let d = self.0.borrow();
-        let mut h: Hv = d.entries.iter().map(|(k, v)| (k.clone(), v.to_sv())).collect();
-        h.insert("_tags".into(), Sv::list(d.tags.iter().map(Sv::from).collect()));
+        let mut h: Hv = d.entries.iter().map(|(k, v)| (k.clone(), v.to_value())).collect();
+        h.insert("_tags".into(), Value::list(d.tags.iter().map(Value::from).collect()));
         if let Some(s) = &d.stream {
             h.insert("_stream".into(), s.into());
         }
-        Sv::hash(h)
+        Value::hash(h)
     }
 }
 
 /// Gives the next line of the file if an object isn't complete.
-pub type NextLine<'a> = &'a mut dyn FnMut() -> Option<PStr>;
+pub type NextLine<'a> = &'a mut dyn FnMut() -> Option<Str>;
 
 /// Take an object from the start of some data, and continue in the file if necessary. The
 /// rest of the data isn't changed. (A stream after a dictionary isn't read by this function.)
-///
-/// @perl Image::ExifTool::PDF::ExtractObject
-pub fn parse_object(et: &mut ExifTool, data: &mut PStr, next_line: NextLine) -> Obj {
+pub fn parse_object(et: &mut ExifTool, data: &mut Str, next_line: NextLine) -> Obj {
     parse_nested(et, data, next_line, 0)
 }
 
-fn parse_nested(et: &mut ExifTool, data: &mut PStr, next_line: NextLine, depth: u32) -> Obj {
+fn parse_nested(et: &mut ExifTool, data: &mut Str, next_line: NextLine, depth: u32) -> Obj {
     if depth > MAX_DEPTH {
         return Obj::Undef;
     }
@@ -287,7 +285,7 @@ fn parse_nested(et: &mut ExifTool, data: &mut PStr, next_line: NextLine, depth: 
 }
 
 /// Boolean, number, name, null or indirect reference.
-fn parse_word(data: &mut PStr, start: usize) -> Obj {
+fn parse_word(data: &mut Str, start: usize) -> Obj {
     let end = word_end(data, start);
     let word = data.slice(start..end);
     *data = data.slice(skip_space(data, end)..);
@@ -304,7 +302,7 @@ fn parse_word(data: &mut PStr, start: usize) -> Obj {
 }
 
 /// Items of an array, which is given with its brackets.
-fn parse_array(et: &mut ExifTool, text: &PStr, depth: u32) -> Obj {
+fn parse_array(et: &mut ExifTool, text: &Str, depth: u32) -> Obj {
     let d = text.slice(1..text.len() - 1);
     let mut list = Vec::new();
     let mut pos = 0;
@@ -325,7 +323,7 @@ fn parse_array(et: &mut ExifTool, text: &PStr, depth: u32) -> Obj {
 
 /// Entries of a dictionary, which is given with its brackets. They are not necessarily
 /// separated by white space (doh!): "/Tag/Name", "/Tag(string)", "/Tag[array]" etc. are legal!
-fn parse_dict(et: &mut ExifTool, text: PStr, next_line: NextLine, depth: u32) -> Obj {
+fn parse_dict(et: &mut ExifTool, text: Str, next_line: NextLine, depth: u32) -> Obj {
     let dict = DictRef::new();
     let mut d = text;
     let mut pos = 0;
@@ -372,7 +370,7 @@ fn next_entry(d: &[u8], mut pos: usize) -> Option<(Range<usize>, Range<usize>)> 
 
 /// A value without delimiters, or an indirect reference if two more words follow. `pos` is
 /// set to its end.
-fn word_or_reference(d: &PStr, word: Range<usize>, pos: &mut usize) -> Obj {
+fn word_or_reference(d: &Str, word: Range<usize>, pos: &mut usize) -> Obj {
     *pos = word.end;
     if d[word.start].is_ascii_digit() {
         let num2 = skip_space(d, word.end);
@@ -456,9 +454,7 @@ impl Delim {
 
 /// Take everything up to and including the matching delimiter from the start of some data.
 /// Comments are removed. `None` if there is no matching delimiter.
-///
-/// @perl Image::ExifTool::PDF::ReadToNested
-fn read_to_nested(data: &mut PStr, next_line: NextLine) -> Option<PStr> {
+fn read_to_nested(data: &mut Str, next_line: NextLine) -> Option<Str> {
     // copy of the data, if it had to be changed
     let mut copy: Option<Vec<u8>> = None;
     // closing delimiter list, most deeply nested last
@@ -537,7 +533,7 @@ pub mod tests {
             Obj::BadRef => "REF".into(),
             Obj::Array(a) => format!("[{}]", a.borrow().iter().map(show).collect::<Vec<_>>().join("|")),
             Obj::Dict(d) => {
-                let item = |t: &PStr| format!("{t}={}", show(&d.get(t)));
+                let item = |t: &Str| format!("{t}={}", show(&d.get(t)));
                 format!("{{{}}}", d.tags().iter().map(item).collect::<Vec<_>>().join("|"))
             }
         }
@@ -597,7 +593,7 @@ pub mod tests {
     fn objects() {
         let mut et = ExifTool::new();
         for (lines, expected, rest) in OBJECTS {
-            let mut lines = lines.iter().map(|s| PStr::from(*s));
+            let mut lines = lines.iter().map(|s| Str::from(*s));
             let mut data = lines.next().unwrap_or_default();
             let obj = parse_object(&mut et, &mut data, &mut || lines.next());
             assert_eq!(show(&obj), *expected);
@@ -611,7 +607,7 @@ pub mod tests {
     fn deeply_nested() {
         let mut et = ExifTool::new();
         for (a, b) in [("[", "]"), ("<</A ", ">>")] {
-            let mut data = PStr::from(a.repeat(2000) + &b.repeat(2000));
+            let mut data = Str::from(a.repeat(2000) + &b.repeat(2000));
             parse_object(&mut et, &mut data, &mut || None);
             assert_eq!(data, "");
         }

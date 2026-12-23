@@ -2,13 +2,13 @@
 //! Encryption of PDF files: the standard security handler with RC4 and AES in revisions 2
 //! to 6.
 
-use super::object::{DictRef, Number, Obj};
 use super::Pdf;
+use super::object::{DictRef, Number, Obj};
+use crate::engine::ExifTool;
 use crate::engine::binary::Order;
 use crate::engine::table::table;
-use crate::engine::ExifTool;
 use crate::formats::aes::{self, Aes};
-use crate::perl::{num, PStr};
+use crate::value::{num, Str};
 use md5::{Digest, Md5};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -32,7 +32,7 @@ pub enum Method {
 pub struct Encryption {
     /// `_key`: the file-level encryption key. Nothing is encrypted or decrypted without it
     /// (`$cryptInfo` isn't defined).
-    key: Option<PStr>,
+    key: Option<Str>,
     pub method: Method,
     /// `_meta`: metadata streams are encrypted as well.
     metadata: bool,
@@ -41,14 +41,14 @@ pub struct Encryption {
     /// `$cryptStream`: streams are encrypted.
     pub streams: bool,
     /// `_error`: message of the last error.
-    pub error: Option<PStr>,
+    pub error: Option<Str>,
 }
 
 /// The key extension for encrypting or decrypting some data.
 #[derive(Clone, Copy)]
 pub enum KeyExt<'a> {
     /// The object that contains the data ("12 0 R").
-    Object(&'a PStr),
+    Object(&'a Str),
     /// Use the encryption key without an extension.
     None,
 }
@@ -60,9 +60,7 @@ impl Encryption {
     }
 
     /// Decrypt or encrypt some data.
-    ///
-    /// @perl Image::ExifTool::PDF::Crypt
-    pub fn crypt(&mut self, data: PStr, key_ext: KeyExt, encrypt: bool) -> PStr {
+    pub fn crypt(&mut self, data: Str, key_ext: KeyExt, encrypt: bool) -> Str {
         let Some(key) = &self.key else { return data };
         let mut key = key.to_vec();
         // apply the necessary crypt key extension
@@ -98,9 +96,7 @@ impl Encryption {
     }
 
     /// Decrypt the stream of a dictionary, or encrypt it again if it has been decrypted.
-    ///
-    /// @perl Image::ExifTool::PDF::CryptStream
-    pub fn crypt_stream(&mut self, dict: &DictRef, key_ext: Option<&PStr>) {
+    pub fn crypt_stream(&mut self, dict: &DictRef, key_ext: Option<&Str>) {
         if !self.streams {
             return;
         }
@@ -137,7 +133,7 @@ fn object_numbers(obj: &[u8]) -> Option<(u32, u32)> {
 
 fn number(d: &[u8]) -> Option<u32> {
     let all_digits = !d.is_empty() && d.iter().all(u8::is_ascii_digit);
-    all_digits.then(|| crate::perl::Sv::from(d).to_int() as u32)
+    all_digits.then(|| crate::value::Value::from(d).to_int() as u32)
 }
 
 /// RC4 stream cipher. Encryption is the same as decryption.
@@ -148,7 +144,6 @@ struct Rc4 {
 }
 
 impl Rc4 {
-    /// @perl Image::ExifTool::PDF::RC4Init
     fn new(key: &[u8]) -> Rc4 {
         let mut state: [u8; 256] = std::array::from_fn(|i| i as u8);
         let mut j = 0u8;
@@ -159,7 +154,6 @@ impl Rc4 {
         Rc4 { state, x: 0, y: 0 }
     }
 
-    /// @perl Image::ExifTool::PDF::RC4Crypt
     fn apply(&mut self, data: &mut [u8]) {
         let Rc4 { state: s, x, y } = self;
         for b in data {
@@ -172,9 +166,6 @@ impl Rc4 {
 }
 
 /// Hash of a password with a salt and an additional vector for encryption version 5.
-///
-/// @perl Image::ExifTool::PDF::GetHash
-/// @perl Image::ExifTool::PDF::CipherUpdate
 fn password_hash(password: &[u8], salt: &[u8], vector: &[u8], rev: f64) -> [u8; 32] {
     let mut hash = Sha256::digest([password, salt, vector].concat()).to_vec();
     // (rev 5 only uses SHA-256, rev 6 a "hardened hash")
@@ -205,25 +196,25 @@ struct Params {
     /// `Length`: number of bits of the key
     length: Option<Number>,
     /// `O` and `U`: hashes of the owner and user passwords
-    owner: PStr,
-    user: PStr,
+    owner: Str,
+    user: Str,
     /// `OE` and `UE`: the encryption key, encrypted with each of the passwords
-    owner_key: PStr,
-    user_key: PStr,
+    owner_key: Str,
+    user_key: Str,
     /// `P`: permissions
     permissions: Number,
     metadata: bool,
-    id: PStr,
+    id: Str,
 }
 
 impl Params {
     /// The key for a password (which has been converted to the necessary character set), or
     /// `None` if it isn't the right one.
-    fn find_key(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+    fn find_key(&self, password: &[u8]) -> Result<Option<Str>, Str> {
         if self.version < 5.0 { self.find_key_md5(password) } else { self.find_key_sha(password) }
     }
 
-    fn find_key_md5(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+    fn find_key_md5(&self, password: &[u8]) -> Result<Option<Str>, Str> {
         // truncate or pad the password to exactly 32 bytes
         let password: Vec<u8> = password.iter().chain(&PAD).take(32).copied().collect();
         let permissions = self.permissions.get("pack") as i64 as u32;
@@ -258,7 +249,7 @@ impl Params {
             }
             let end = self.user.try_substr(16, None).unwrap_or_else(|| {
                 num::warn_undef("concatenation (.) or string");
-                PStr::EMPTY
+                Str::EMPTY
             });
             dat.extend_from_slice(&end);
         } else {
@@ -268,13 +259,13 @@ impl Params {
         Ok((self.user == dat[..]).then(|| key.into())) // all done if this was the correct key
     }
 
-    fn find_key_sha(&self, password: &[u8]) -> Result<Option<PStr>, PStr> {
+    fn find_key_sha(&self, password: &[u8]) -> Result<Option<Str>, Str> {
         let (o, u) = (&self.owner, &self.user);
         if o.len() < 48 || u.len() < 48 {
             return Err("Invalid O or U Encrypt entries".into());
         }
         // test for the owner password, then for the user password
-        for (hash, vector, key) in [(o, u.slice(..48), &self.owner_key), (u, PStr::EMPTY, &self.user_key)] {
+        for (hash, vector, key) in [(o, u.slice(..48), &self.owner_key), (u, Str::EMPTY, &self.user_key)] {
             let revision = || self.revision.clone().get("numeric eq (==)");
             let test = |salt| password_hash(password, &hash.slice(salt), &vector, revision());
             if test(32..40)[..] == hash[..32] {
@@ -291,15 +282,13 @@ impl Params {
 impl Pdf {
     /// Prepare to decrypt a file: find the key for no password, or the one that was given
     /// as an option. `id` is the first item of the ID in the main dictionary.
-    ///
-    /// @perl Image::ExifTool::PDF::DecryptInit
-    pub(super) fn decrypt_init(&mut self, et: &mut ExifTool, encrypt: &Obj, id: Option<PStr>) -> Result<(), PStr> {
+    pub(super) fn decrypt_init(&mut self, et: &mut ExifTool, encrypt: &Obj, id: Option<Str>) -> Result<(), Str> {
         self.crypt.key = None;
         let Obj::Dict(encrypt) = encrypt else {
             return Err("Error loading Encrypt object".into());
         };
         let filter = encrypt.get("Filter").if_true().map(|f| f.text());
-        let Some(filter) = filter.as_ref().and_then(|f| f.strip_prefix(b"/")).map(PStr::from) else {
+        let Some(filter) = filter.as_ref().and_then(|f| f.strip_prefix(b"/")).map(Str::from) else {
             return Err("Encrypt dictionary has no Filter!".into());
         };
         // extract some interesting tags
@@ -334,10 +323,10 @@ impl Pdf {
             // (ExifTool has an AES implementation in Perl)
             et.warn_minor("Decryption is very slow for encryption V5.6 or higher", 3);
         }
-        et.handle_tag(tags, "P", encrypt.get("P").to_sv());
+        et.handle_tag(tags, "P", encrypt.get("P").to_value());
 
         let version = ver.num("numeric eq (==)");
-        let (mut owner_key, mut user_key) = (PStr::EMPTY, PStr::EMPTY);
+        let (mut owner_key, mut user_key) = (Str::EMPTY, Str::EMPTY);
         if version == 1.0 || version == 2.0 {
             self.crypt.strings = true;
             self.crypt.streams = true;
@@ -363,13 +352,13 @@ impl Pdf {
         self.crypt.metadata = version < 4.0 || !meta.windows(5).any(|w| w == b"false");
         let params = Params {
             version,
-            revision: Number::new(rev.to_sv()),
-            length: length.map(|l| Number::new(l.to_sv())),
+            revision: Number::new(rev.to_value()),
+            length: length.map(|l| Number::new(l.to_value())),
             owner: self.read_value(&encrypt.get("O")).text(),
             user: self.read_value(&encrypt.get("U")).text(),
             owner_key,
             user_key,
-            permissions: Number::new(encrypt.get("P").to_sv()),
+            permissions: Number::new(encrypt.get("P").to_value()),
             metadata: self.crypt.metadata,
             id,
         };
@@ -379,7 +368,7 @@ impl Pdf {
             let Some(password) = et.option("Password").defined() else {
                 return Err("Document is password protected (use Password option)".into());
             };
-            let mut password = password.to_pstr();
+            let mut password = password.to_str();
             if !password.is_empty() {
                 // Note: this should be good for passwords containing reasonable characters,
                 // but to be bullet-proof we need to apply the SASLprep (IETF RFC 4013) profile
@@ -397,7 +386,7 @@ impl Pdf {
 
     /// Store the state in the dictionary as ExifTool does. This is visible in one case: if the
     /// Encrypt dictionary is part of the trailer, then these entries are written with it.
-    fn remember_state(&self, encrypt: &DictRef, key: &PStr) {
+    fn remember_state(&self, encrypt: &DictRef, key: &Str) {
         let flag = || Obj::plain("1");
         match self.crypt.method {
             Method::Rc4 => {}
@@ -411,7 +400,7 @@ impl Pdf {
     }
 
     /// Entry of the Encrypt dictionary with an encrypted key (AES-256).
-    fn encrypted_key(&mut self, encrypt: &DictRef, key: &str) -> Result<PStr, PStr> {
+    fn encrypted_key(&mut self, encrypt: &DictRef, key: &str) -> Result<Str, Str> {
         if !encrypt.flag(key) {
             return Err(format!("Missing Encrypt {key} entry").into());
         }
@@ -421,7 +410,7 @@ impl Pdf {
 }
 
 /// Are strings ("StrF") or streams ("StmF") encrypted with the standard crypt filter?
-fn standard_filter(encrypt: &DictRef, key: &str) -> Result<bool, PStr> {
+fn standard_filter(encrypt: &DictRef, key: &str) -> Result<bool, Str> {
     match encrypt.get(key).if_true() {
         None => Ok(false),
         Some(f) if f.is("/Identity") => Ok(false),
@@ -431,7 +420,7 @@ fn standard_filter(encrypt: &DictRef, key: &str) -> Result<bool, PStr> {
 }
 
 /// Encryption method of the standard crypt filter.
-fn crypt_method(encrypt: &DictRef) -> Result<Method, PStr> {
+fn crypt_method(encrypt: &DictRef) -> Result<Method, Str> {
     let sub = |d: &DictRef, key: &str| d.get(key).as_dict().cloned();
     let method = sub(encrypt, "CF").and_then(|cf| sub(&cf, "StdCF")).and_then(|cf| cf.get("CFM").if_true());
     let method = method.ok_or("Missing or invalid Encrypt StdCF entry")?.text();
@@ -475,7 +464,7 @@ mod tests {
     /// digits).
     #[test]
     fn decryption() {
-        let bytes = |hex: &str| -> PStr {
+        let bytes = |hex: &str| -> Str {
             let digit = |b: u8| char::from(b).to_digit(16).unwrap() as u8;
             hex.as_bytes().chunks(2).map(|c| digit(c[0]) << 4 | digit(c[1])).collect::<Vec<u8>>().into()
         };
@@ -529,7 +518,7 @@ mod tests {
         ] {
             let mut et = ExifTool::new();
             et.set_option("Password", password);
-            let mut pdf = Pdf::new(Raf::from_data(PStr::EMPTY), false);
+            let mut pdf = Pdf::new(Raf::from_data(Str::EMPTY), false);
             let encrypt = pdf.extract_object(&mut et, &mut format!("<< {dict} >>").into());
             pdf.decrypt_init(&mut et, &encrypt, Some(bytes(id))).unwrap();
             let decrypted = pdf.crypt.crypt(bytes(encrypted), KeyExt::Object(&"4 0 R".into()), false);

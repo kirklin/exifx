@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Extraction of tags from the dictionaries of PDF files.
 
-use super::object::{DictRef, Obj};
 use super::{convert_pdf_date, unescape_name, Failure, Pdf};
+use super::object::{DictRef, Obj};
+use crate::{rx, tables};
+use crate::engine::{addr, ExifTool};
 use crate::engine::binary::Order;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
-use crate::engine::tag::{SubDir, TagId, TagInfo, TagRef};
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::tag::{TagId, TagInfo, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::{addr, ExifTool};
 use crate::formats::pdf::crypt::Method;
-use crate::perl::regex::split_words;
-use crate::perl::{PStr, Sv};
-use crate::rx;
+use crate::regex::split_words;
+use crate::tables::def::SubDir;
+use crate::value::{Str, Value};
 use std::collections::{BTreeMap, VecDeque};
 
 /// What to do with 'Next' links in verbose mode. They are followed after all other entries,
@@ -32,7 +33,7 @@ struct Walk {
     dict: DictRef,
     nesting: u32,
     /// Entries that are left.
-    tags: VecDeque<PStr>,
+    tags: VecDeque<Str>,
     next: NextLink,
     /// Number of the entry for verbose output.
     index: i64,
@@ -43,12 +44,12 @@ struct Walk {
     /// Check if tags are deprecated.
     validate: bool,
     /// `%join`: streams of numbered tags that must be joined.
-    join: BTreeMap<PStr, BTreeMap<u64, PStr>>,
+    join: BTreeMap<Str, BTreeMap<u64, Str>>,
 }
 
 /// Embedded document for tags with a number.
 struct SubDoc {
-    old_num: Sv,
+    old_num: Value,
     old_found: i64,
 }
 
@@ -73,8 +74,6 @@ impl SubDoc {
 impl Pdf {
     /// Extract the tags of a dictionary. `kind` is the name of a dictionary that must be
     /// captured, if it isn't always the first one of its table.
-    ///
-    /// @perl Image::ExifTool::PDF::ProcessDict
     pub(super) fn process_dict(
         &mut self,
         et: &mut ExifTool,
@@ -89,7 +88,7 @@ impl Pdf {
             return;
         }
         self.save_dict(tags, dict, kind);
-        let unknown = tags.get("EXTRACT_UNKNOWN");
+        let unknown = tags.more("EXTRACT_UNKNOWN").map(|v| v.is_true());
         let mut walk = Walk {
             table: tags,
             dict: dict.clone(),
@@ -97,8 +96,8 @@ impl Pdf {
             tags: dict.tags().into(),
             next: NextLink::None,
             index: 0,
-            unknown: unknown.truthy(),
-            numbered: unknown.is_defined() && !unknown.truthy() && et.option("ExtractEmbedded").truthy(),
+            unknown: unknown == Some(true),
+            numbered: unknown == Some(false) && et.option("ExtractEmbedded").truthy(),
             validate: et.option("Validate").truthy() && tags == table("PDF::Info"),
             join: BTreeMap::new(),
         };
@@ -127,14 +126,14 @@ impl Pdf {
             if kind.is_some_and(|k| !name.str_eq(k)) {
                 continue;
             }
-            if let Some(slot @ None) = capture.slot(&name.to_pstr()) {
+            if let Some(slot @ None) = capture.slot(&name.to_str()) {
                 *slot = Some(dict.clone());
                 break;
             }
         }
     }
 
-    fn process_entry(&mut self, et: &mut ExifTool, walk: &mut Walk, tag: &PStr) {
+    fn process_entry(&mut self, et: &mut ExifTool, walk: &mut Walk, tag: &Str) {
         let mut val = walk.dict.get(tag);
         let mut info = et.get_tag_info(walk.table, tag);
         let mut is_sub_doc = false;
@@ -184,15 +183,15 @@ impl Pdf {
     }
 
     /// Split an unknown tag like "Im12" if the part before the number is known.
-    fn numbered_tag(&self, walk: &Walk, tag: &PStr, val: &Obj) -> Option<(PStr, u64)> {
+    fn numbered_tag(&self, walk: &Walk, tag: &Str, val: &Obj) -> Option<(Str, u64)> {
         // (only fetch objects once)
         if !walk.numbered || matches!(val, Obj::Ref(r) if self.fetched.contains(r)) {
             return None;
         }
         let digits = tag.iter().rev().take_while(|b| b.is_ascii_digit()).count();
         let (name, num) = (tag.slice(..tag.len() - digits), tag.slice(tag.len() - digits..));
-        let known = !num.is_empty() && walk.table.is_true(&TagId::from(&name));
-        known.then(|| (name, Sv::Str(num).to_int() as u64))
+        let known = !num.is_empty() && walk.table.contains(TagId::from(&name));
+        known.then(|| (name, Value::Str(num).to_int() as u64))
     }
 
     /// Save the data of a stream that must be joined with others later. False if there is
@@ -201,9 +200,9 @@ impl Pdf {
         &mut self,
         et: &mut ExifTool,
         walk: &mut Walk,
-        tag: &PStr,
+        tag: &Str,
         val: &Obj,
-        name: PStr,
+        name: Str,
         num: u64,
     ) -> bool {
         let Obj::Ref(r) = val else { return false };
@@ -223,13 +222,13 @@ impl Pdf {
         &mut self,
         et: &mut ExifTool,
         walk: &mut Walk,
-        tag: &PStr,
+        tag: &Str,
         val: &mut Obj,
         info: &mut Option<TagRef>,
     ) -> bool {
         // text to show instead of the value
-        let mut text: Option<PStr> = None;
-        let mut extra: PStr = match &*val {
+        let mut text: Option<Str> = None;
+        let mut extra: Str = match &*val {
             Obj::Dict(_) => ", direct dictionary".into(),
             Obj::Array(a) => format!(", direct array of {} objects", a.borrow().len()).into(),
             _ => ", direct object".into(),
@@ -267,7 +266,7 @@ impl Pdf {
             // create bogus subdirectory to recurse into this dict
             info.get_or_insert_with(|| {
                 let t = TagInfo::new(tag);
-                t.set_sub_dir(Some(SubDir::table("Image::ExifTool::PDF::Unknown")));
+                t.set_sub_dir(Some(SubDir::of(&tables::pdf::UNKNOWN)));
                 t.into_ref()
             });
         } else {
@@ -280,7 +279,7 @@ impl Pdf {
             }
         }
         let parms = Parms {
-            value: Some(text.map_or_else(|| val.to_sv(), Sv::Str)),
+            value: Some(text.map_or_else(|| val.to_value(), Value::Str)),
             extra: Some(extra),
             index: Some(walk.index),
             ..Parms::default()
@@ -291,8 +290,8 @@ impl Pdf {
     }
 
     /// Process the dictionaries of a tag.
-    fn process_sub_dicts(&mut self, et: &mut ExifTool, walk: &mut Walk, tag: &PStr, val: Obj, info: &TagRef) {
-        let Some(sub_table) = info.sub_dir().and_then(|s| s.tag_table.clone()) else { return };
+    fn process_sub_dicts(&mut self, et: &mut ExifTool, walk: &mut Walk, tag: &Str, val: Obj, info: &TagRef) {
+        let Some(sub_table) = info.sub_dir().and_then(|s| s.table()) else { return };
         for sub in sub_dicts(val, info) {
             // save last fetched object in case we fetch another one here
             let prev_fetched = self.last_fetched.clone();
@@ -333,7 +332,6 @@ impl Pdf {
             if self.last_fetched.is_none() {
                 dict.borrow_mut().need_crypt.get_or_insert_default().insert("*".into(), true);
             }
-            let Some(sub_table) = get_tag_table(&sub_table) else { continue };
             let verbose = et.verbose() != 0;
             if verbose && walk.next == NextLink::Following {
                 // handle 'Next' links at this level to avoid deep recursion
@@ -360,27 +358,18 @@ impl Pdf {
         }
     }
 
-    /// Process a dictionary with the function of its table.
+    /// Process a dictionary. Two of the tables have a function of their own.
     fn process_with_proc(&mut self, et: &mut ExifTool, tags: Table, dict: &DictRef, nesting: u32) {
-        match tags.process_proc() {
-            None => {}
-            Some(p) if p.is("Image::ExifTool::PDF::ProcessAcroForm") => {
-                self.process_acro_form(et, tags, dict, nesting);
-                return;
-            }
-            Some(p) if p.is("Image::ExifTool::PDF::ProcessAF") => {
-                self.process_af(et, tags, dict, nesting);
-                return;
-            }
+        match tags.name() {
+            "PDF::AcroForm" => self.process_acro_form(et, tags, dict, nesting),
+            "PDF::AF" => self.process_af(et, tags, dict, nesting),
             // (the functions of other formats don't expect a dictionary)
-            Some(_) => return,
+            _ if tags.process().is_some() => {}
+            _ => self.process_dict(et, tags, dict, nesting, None),
         }
-        self.process_dict(et, tags, dict, nesting, None);
     }
 
     /// Process AcroForm dictionary to set HasXFA flag.
-    ///
-    /// @perl Image::ExifTool::PDF::ProcessAcroForm
     fn process_acro_form(&mut self, et: &mut ExifTool, tags: Table, dict: &DictRef, nesting: u32) {
         et.handle_tag(tags, "_has_xfa", if dict.flag("XFA") { "true" } else { "false" });
         if et.verbose() != 0 {
@@ -389,20 +378,18 @@ impl Pdf {
     }
 
     /// Process AF dictionary to extract C2PA manifest.
-    ///
-    /// @perl Image::ExifTool::PDF::ProcessAF
     fn process_af(&mut self, et: &mut ExifTool, tags: Table, dict: &DictRef, nesting: u32) {
         let relationship = dict.get("AFRelationship").if_true();
         // go no further unless Verbose or this is the C2PA_Manifest item
         let is_manifest = relationship.as_ref().is_some_and(|r| r.is("/C2PA_Manifest"));
-        et.set("AFRelationship", relationship.map_or_else(|| "".into(), |r| r.to_sv()));
+        et.set("AFRelationship", relationship.map_or_else(|| "".into(), |r| r.to_value()));
         if et.verbose() != 0 || is_manifest {
             self.process_dict(et, tags, dict, nesting, None);
         }
     }
 
     /// Extract the value of a simple tag.
-    fn process_value(&mut self, et: &mut ExifTool, walk: &Walk, tag: &PStr, val: Obj, info: &TagRef) {
+    fn process_value(&mut self, et: &mut ExifTool, walk: &Walk, tag: &Str, val: Obj, info: &TagRef) {
         // fetch object if necessary
         // (OS X 10.6 writes indirect objects in the Info dictionary!)
         let val = if let Obj::Ref(r) = &val {
@@ -429,7 +416,7 @@ impl Pdf {
                     et.list_tags.remove(&addr(info));
                 }
                 for v in a.borrow().iter() {
-                    et.found_tag(info, v.to_sv());
+                    et.found_tag(info, v.to_value());
                 }
             }
             Obj::Plain(s) => found_string(et, info, s),
@@ -453,7 +440,7 @@ impl Pdf {
             // extract PostScript information
             et.handle_tag(walk.table, &tag, data);
             doc.end(et);
-            et.doc_num = Sv::Undef;
+            et.doc_num = Value::Undef;
         }
     }
 
@@ -465,12 +452,12 @@ impl Pdf {
             return;
         }
         // add Subtype (if it exists) to stream name and remove leading '/'
-        let mut tag = PStr::from("_stream");
+        let mut tag = Str::from("_stream");
         if let Some(t) = dict.get("Subtype").if_true() {
             let t = t.text();
             tag = [t.strip_prefix(b"/").unwrap_or(&t), &tag[..]].concat().into();
         }
-        if !walk.table.is_true(&TagId::from(&tag)) {
+        if !walk.table.contains(TagId::from(&tag)) {
             return;
         }
         let Some(info) = et.get_tag_info(walk.table, &tag) else { return };
@@ -504,10 +491,10 @@ impl Pdf {
         // extract information from stream
         let mut dir = DirInfo {
             parent: Some("PDF".into()),
-            dir_name: sub_dir.dir_name.clone(),
+            dir_name: info.dir_name(&sub_dir),
             ..DirInfo::from_data(data)
         };
-        let Some(sub_table) = sub_dir.tag_table.as_ref().and_then(get_tag_table) else { return };
+        let Some(sub_table) = sub_dir.table() else { return };
         if et.process_directory(&mut dir, sub_table) == 0 {
             et.warn([b"Error processing ", &info.name()[..], b" information"].concat());
         }
@@ -542,7 +529,7 @@ impl Pdf {
             }
             // save the image itself
             let data = dict.borrow().stream.clone().unwrap_or_default();
-            et.found_tag(info, Sv::bin(&data));
+            et.found_tag(info, Value::bin(&data));
             // extract information from embedded image
             if et.extract_embedded(Raf::from_data(data)) {
                 return;
@@ -579,7 +566,7 @@ fn sub_dicts(val: Obj, info: &TagRef) -> Vec<Obj> {
     // hack to convert array to dictionary if necessary
     if let ([Obj::Plain(name), val], true) = (&items[..], info.flag("ConvertToDict")) {
         let dict = DictRef::new();
-        dict.push(name.strip_prefix(b"/").map_or_else(|| name.clone(), PStr::from), val.clone()); // remove name
+        dict.push(name.strip_prefix(b"/").map_or_else(|| name.clone(), Str::from), val.clone()); // remove name
         return vec![Obj::Dict(dict)];
     }
     let n = items.iter().take_while(|v| v.truthy()).count();
@@ -594,13 +581,13 @@ fn pairs_to_dict(items: &mut Vec<Obj>) -> DictRef {
     let mut pairs = std::mem::replace(items, rest).into_iter();
     while let (Some(key), Some(val)) = (pairs.next(), pairs.next()) {
         let key = key.text();
-        dict.push(key.strip_prefix(b"/").map_or_else(|| key.clone(), PStr::from), val);
+        dict.push(key.strip_prefix(b"/").map_or_else(|| key.clone(), Str::from), val);
     }
     dict
 }
 
 /// Extract a string value, or its parts if the tag is a list.
-fn found_string(et: &mut ExifTool, info: &TagRef, val: PStr) {
+fn found_string(et: &mut ExifTool, info: &TagRef, val: Str) {
     let mut val = val;
     // convert from UTF-16 (big endian) to UTF-8 or Latin if necessary
     // unless this is binary data (hex-encoded strings would not have been converted)
@@ -624,7 +611,7 @@ fn found_string(et: &mut ExifTool, info: &TagRef, val: PStr) {
     // separate tokens in comma or whitespace delimited lists
     let count = |c| val.iter().filter(|b| **b == c).count();
     let (comma, semi) = (count(b','), count(b';'));
-    let values: Vec<PStr> = if comma == 0 && semi == 0 {
+    let values: Vec<Str> = if comma == 0 && semi == 0 {
         split_words(&val)
     } else if comma > semi {
         rx!(r",+\s*").split(&val, 0)
@@ -637,9 +624,7 @@ fn found_string(et: &mut ExifTool, info: &TagRef, val: PStr) {
 }
 
 /// Generate a new PDF tag (based on its ID) and add it to a tag table.
-///
-/// @perl Image::ExifTool::PDF::NewPDFTag
-fn new_tag(tags: Table, tag: &PStr) -> TagRef {
+fn new_tag(tags: Table, tag: &Str) -> TagRef {
     // translate URL-like escape sequences
     let name = unescape_name(tag);
     // translate invalid characters to an underline
@@ -650,10 +635,8 @@ fn new_tag(tags: Table, tag: &PStr) -> TagRef {
 }
 
 /// Expand array into a string.
-///
-/// @perl Image::ExifTool::PDF::ExpandArray
-fn expand_array(items: &[Obj]) -> PStr {
-    let items: Vec<PStr> = items
+fn expand_array(items: &[Obj]) -> Str {
+    let items: Vec<Str> = items
         .iter()
         .map(|v| match v {
             Obj::Ref(r) => [b"ref(", &r[..], b")"].concat().into(),

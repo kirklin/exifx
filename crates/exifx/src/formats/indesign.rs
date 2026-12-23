@@ -5,21 +5,16 @@
 //! valid), the database, and then a list of "contiguous objects", which are streams of data
 //! between a header and a trailer. One of them contains the XMP.
 
+use crate::{outf, rx};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, get8u, put32, set_byte_order, Order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::sv::Hv;
-use crate::perl::{PStr, Sv};
+use crate::value::Str;
 use crate::write::writer::{copy_block, CopyError};
-use crate::{outf, rx};
-
-crate::subs! { "Image::ExifTool::InDesign" =>
-    Process ProcessIND = process_ind;
-}
 
 // GUIDs used in InDesign files
 const MASTER_PAGE: &[u8] = b"\x06\x06\xed\xf5\xd8\x1d\x46\xe5\xbd\x31\xef\xe7\xfe\x74\xb7\x1d";
@@ -59,9 +54,7 @@ struct Document {
 
 /// Read or write meta information in an InDesign file. Returns 1 on success, 0 if this
 /// wasn't a valid InDesign file, or -1 on write error.
-///
-/// @perl Image::ExifTool::InDesign::ProcessIND
-fn process_ind(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_ind(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // validate the InDesign file
     if raf.read(16) != MASTER_PAGE {
@@ -152,15 +145,14 @@ impl Document {
             if !support.truthy() {
                 return Err("InDesign files larger than 2 GB not supported (LargeFileSupport not set)".into());
             }
-            if support.to_pstr() == "2" {
+            if support.to_str() == "2" {
                 et.warn("Processing large file (LargeFileSupport is 2)");
             }
         }
         if self.out.is_some() {
             // make XMP the preferred group for writing
             // (map for writing metadata to InDesign files: currently only write XMP)
-            let dirs = Hv::from_iter([(PStr::from("XMP"), Sv::from("IND"))]);
-            et.init_write_dirs_map(&dirs, Some("XMP"), None);
+            et.init_write_dirs_map(&[("XMP", "IND")], Some("XMP"), None);
             self.write(&page1)?;
             self.write(&page2)?;
         }
@@ -179,14 +171,14 @@ impl Document {
 
     /// Check the end of the file. This must be null padding or we have a possible error
     /// (could be up to 4095 bytes of non-null garbage plus 4095 null bytes from ExifTool).
-    fn process_padding(&mut self, et: &mut ExifTool, start: PStr) -> Result<()> {
+    fn process_padding(&mut self, et: &mut ExifTool, start: Str) -> Result<()> {
         if start.is_empty() || rx!(r"^\0+$").is_match(&start) {
             return Ok(());
         }
-        let data: PStr = [&start[..], &self.raf.read(8192)].concat().into();
+        let data: Str = [&start[..], &self.raf.read(8192)].concat().into();
         let n = data.len();
         // remove trailing nulls
-        let data = rx!(r"\0+$").replace(&data, |_| PStr::EMPTY).unwrap_or(data);
+        let data = rx!(r"\0+$").replace(&data, |_| Str::EMPTY).unwrap_or(data);
         if n > 8190 || data.len() > 4095 {
             return Err("Corrupt file or unsupported InDesign version".into());
         }
@@ -201,11 +193,11 @@ impl Document {
     }
 
     /// Process an object with this header.
-    fn process_object(&mut self, et: &mut ExifTool, header: PStr) -> Result<()> {
+    fn process_object(&mut self, et: &mut ExifTool, header: Str) -> Result<()> {
         let mut len = get32u(&header, 24);
         self.dump(et, len);
         let mut header = header.into_vec();
-        let mut start = PStr::EMPTY; // the part that is written before the rest is copied
+        let mut start = Str::EMPTY; // the part that is written before the rest is copied
         // check for XMP if stream data is long enough
         // (56 bytes is just enough for XMP header)
         if len > 56 {
@@ -265,7 +257,7 @@ impl Document {
     /// Read the XMP in an object, after its first 56 bytes. Returns the new data of this
     /// object when writing. `len_word` is the length of the XMP according to the first bytes
     /// of the object, and `len` the length according to the header.
-    fn process_xmp(&mut self, et: &mut ExifTool, header: &mut [u8], len_word: PStr, len: i64) -> Result<PStr> {
+    fn process_xmp(&mut self, et: &mut ExifTool, header: &mut [u8], len_word: Str, len: i64) -> Result<Str> {
         let writing = self.out.is_some();
         // I have a sample where the XMP is 107 MB, and ActivePerl may run into
         // memory troubles (with its apparent 1 GB limit) if the XMP is larger
@@ -302,7 +294,7 @@ impl Document {
         let tags = table("XMP::Main");
         if !writing {
             et.process_directory(&mut dir, tags);
-            return Ok(PStr::EMPTY);
+            return Ok(Str::EMPTY);
         }
         if let Some(problem) = self.problem.take() {
             return Err(problem);

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Decoding of the streams in PDF files.
 
+use super::Pdf;
 use super::crypt::KeyExt;
 use super::object::{is_space, DictRef, Obj};
-use super::Pdf;
+use crate::codec::zlib::inflate_or_rest;
 use crate::engine::ExifTool;
-use crate::perl::symtab::warnings_enabled;
-use crate::perl::zlib::inflate_or_rest;
-use crate::perl::{num, warn, PStr};
+use crate::value::{num, Str};
+use crate::warnings::warn;
 
 /// Filters that are supported. Images aren't decoded.
 const SUPPORTED: [&str; 8] = [
@@ -26,8 +26,6 @@ const SUPPORTED: [&str; 8] = [
 impl Pdf {
     /// Decrypt the stream of a dictionary, and apply the filters to it. False if that isn't
     /// possible.
-    ///
-    /// @perl Image::ExifTool::PDF::DecodeStream
     pub(super) fn decode_stream(&mut self, et: &mut ExifTool, dict: &DictRef) -> bool {
         if dict.stream().is_none() {
             return false; // no stream to decode
@@ -94,7 +92,7 @@ impl Pdf {
 
     /// Decrypt a stream with a filter that overrides the default encryption. `None` if
     /// nothing is to be done.
-    fn crypt_filter(&mut self, dict: &DictRef, data: PStr, parms: Option<&DictRef>) -> Result<Option<Vec<u8>>, PStr> {
+    fn crypt_filter(&mut self, dict: &DictRef, data: Str, parms: Option<&DictRef>) -> Result<Option<Vec<u8>>, Str> {
         // (we shouldn't have to check the decrypted flag since we
         //  already checked the filtered flag, but what the heck...)
         if dict.borrow().decrypted.is_some() {
@@ -158,7 +156,7 @@ fn inflate(et: &mut ExifTool, dict: &DictRef, data: &[u8], parms: Option<&DictRe
     decoded.map_err(|e| et.warn(e)).ok()
 }
 
-/// The number of repetitions of a list, with the warnings that Perl gives if it isn't possible.
+/// The number of repetitions of a list, with a warning if it isn't possible.
 fn repeat_count(n: f64) -> i64 {
     let problem = if !n.is_finite() {
         "Non-finite"
@@ -167,9 +165,7 @@ fn repeat_count(n: f64) -> i64 {
     } else {
         return n as i64;
     };
-    if warnings_enabled() {
-        warn(format!("{problem} repeat count does nothing\n"));
-    }
+    warn(format!("{problem} repeat count does nothing\n"));
     0
 }
 
@@ -220,8 +216,6 @@ const LZW_CLEAR: usize = 256;
 const LZW_END: usize = 257;
 
 /// Decode LZW-encoded data (ref 1). `None` if it is damaged.
-///
-/// @perl Image::ExifTool::PDF::DecodeLZW
 fn decode_lzw(data: &[u8]) -> Option<Vec<u8>> {
     if data.len() < 4 {
         return None;
@@ -332,7 +326,7 @@ mod tests {
     use crate::engine::raf::Raf;
 
     /// Decode a stream. Returns the new data and the warning.
-    fn decode(filter: &str, data: &[u8], parms: &[(&str, &str)]) -> (bool, PStr, String) {
+    fn decode(filter: &str, data: &[u8], parms: &[(&str, &str)]) -> (bool, Str, String) {
         let mut et = ExifTool::new();
         let mut pdf = Pdf::new(Raf::from_data(""), false);
         let dict = DictRef::new();
@@ -352,7 +346,7 @@ mod tests {
 
     fn check(filter: &str, data: &[u8], parms: &[(&str, &str)], ok: bool, expected: &[u8], warning: &str) {
         let (r, d, w) = decode(filter, data, parms);
-        assert_eq!((r, &d[..], &w[..]), (ok, expected, warning), "{filter} {:?}", PStr::from(data));
+        assert_eq!((r, &d[..], &w[..]), (ok, expected, warning), "{filter} {:?}", Str::from(data));
     }
 
     // (all expected values were made with ExifTool)

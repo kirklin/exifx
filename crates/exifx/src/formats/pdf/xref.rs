@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The cross-reference tables of PDF files: where the objects are.
 
-use super::object::{is_space, DictRef, Number, Obj};
 use super::{Failure, Pdf};
-use crate::engine::ExifTool;
-use crate::perl::pack::unpack;
-use crate::perl::{num, PStr, Sv};
+use super::object::{is_space, DictRef, Number, Obj};
 use crate::rx;
+use crate::engine::ExifTool;
+use crate::value::{num, Str, Value};
+use crate::value::pack::unpack;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
@@ -16,14 +16,14 @@ pub(super) enum Location {
     /// Position in the file, or 0 for a free object.
     File(i64),
     /// Index in an object stream, and reference to the stream.
-    Stream(i64, PStr),
+    Stream(i64, Str),
 }
 
 /// All cross-reference tables of a file.
 #[derive(Default)]
 pub struct Xref {
     /// Locations by reference ("12 0 R"), `None` for null objects.
-    refs: FxHashMap<PStr, Option<Location>>,
+    refs: FxHashMap<Str, Option<Location>>,
     /// Position of the newest copy of each object by its number (or the number of the next
     /// free object, or of the stream that contains the object).
     offsets: FxHashMap<i64, i64>,
@@ -34,9 +34,7 @@ pub struct Xref {
 impl Xref {
     /// Locate any object, including compressed objects. The position is 0 if the object is
     /// free. `None` if there is no such object.
-    ///
-    /// @perl Image::ExifTool::PDF::LocateAnyObject
-    pub(super) fn locate_any(&mut self, reference: &PStr) -> Option<Location> {
+    pub(super) fn locate_any(&mut self, reference: &Str) -> Option<Location> {
         if let Some(found) = self.refs.get(reference) {
             return found.clone();
         }
@@ -53,9 +51,7 @@ impl Xref {
 
     /// Locate a regular object: its position in the file, or 0 if it is free. `None` if
     /// there is no such object, or if it is compressed.
-    ///
-    /// @perl Image::ExifTool::PDF::LocateObject
-    pub fn locate(&mut self, reference: &PStr) -> Option<i64> {
+    pub fn locate(&mut self, reference: &Str) -> Option<i64> {
         match self.locate_any(reference)? {
             Location::File(pos) => Some(pos),
             Location::Stream(..) => None,
@@ -78,7 +74,7 @@ impl Xref {
 
     /// Scan our cross-reference streams for an object, and add what is found to the other
     /// tables. Returns the reference of the object.
-    fn search_streams(&mut self, num: i64) -> Option<PStr> {
+    fn search_streams(&mut self, num: i64) -> Option<Str> {
         let entry = self.streams.iter().find_map(|dict| stream_entry(dict, num))?;
         // by default, use "o g R" as the reference
         // (o = object number, g = generation number)
@@ -106,7 +102,7 @@ impl Xref {
             _ => (format!("{num} {generation} R"), None),
         };
         self.offsets.insert(num, value); // remember offsets by object number too
-        let reference = PStr::from(reference);
+        let reference = Str::from(reference);
         self.refs.insert(reference.clone(), location);
         Some(reference)
     }
@@ -141,7 +137,7 @@ fn stream_entry(dict: &DictRef, num: i64) -> Option<[Option<i64>; 3]> {
             break;
         }
         let number = |op: &str| {
-            count.as_ref().map_or_else(|| num::numify_named(&Sv::Undef, "$count", op).to_num(), |c| c.get(op))
+            count.as_ref().map_or_else(|| num::numify_named(&Value::Undef, "$count", op).to_num(), |c| c.get(op))
         };
         if (num as f64) < start.get(PLUS) + number(PLUS) {
             return table_entry(dict, num as f64 - start.get(PLUS) + total);
@@ -161,7 +157,7 @@ fn table_entry(dict: &DictRef, pos: f64) -> Option<[Option<i64>; 3]> {
         return None;
     }
     // (if one of these numbers is a fraction, its "." adds the position to the bytes)
-    let [start, size] = [start, size].map(|n| Sv::from(n).to_pstr());
+    let [start, size] = [start, size].map(|n| Value::from(n).to_str());
     let mut bytes = unpack(format!("x{start} C{size}"), &data).into_iter().map(|b| b.to_int());
     // extract values from this table entry
     // (can be 1, 2, 3, 4, etc.. bytes per value)
@@ -169,7 +165,7 @@ fn table_entry(dict: &DictRef, pos: f64) -> Option<[Option<i64>; 3]> {
     Some(std::array::from_fn(|i| match widths.get(i) {
         Some(w) if w.truthy() => {
             let mut val = bytes.next();
-            let width = w.to_sv().to_num();
+            let width = w.to_value().to_num();
             let mut k = 1;
             while f64::from(k) < width && k <= MAX_WIDTH {
                 let high = val.unwrap_or_else(|| {
@@ -192,9 +188,9 @@ fn table_entry(dict: &DictRef, pos: f64) -> Option<[Option<i64>; 3]> {
 }
 
 /// The number at the start of a string.
-fn leading_number(s: &PStr) -> Option<i64> {
+fn leading_number(s: &Str) -> Option<i64> {
     let digits = s.iter().take_while(|b| b.is_ascii_digit()).count();
-    (digits > 0).then(|| Sv::Str(s.slice(..digits)).to_int())
+    (digits > 0).then(|| Value::Str(s.slice(..digits)).to_int())
 }
 
 /// An entry of a cross-reference table.
@@ -208,11 +204,11 @@ pub struct XrefEntry {
 }
 
 /// Parse an entry of a cross-reference table: "0000000017 00000 n".
-fn parse_entry(line: &PStr) -> Option<XrefEntry> {
+fn parse_entry(line: &Str) -> Option<XrefEntry> {
     let mut words = line.split(|b| is_space(*b)).filter(|w| !w.is_empty());
     let mut number = || {
         let w = words.next()?;
-        w.iter().all(u8::is_ascii_digit).then(|| Sv::from(w).to_int())
+        w.iter().all(u8::is_ascii_digit).then(|| Value::from(w).to_int())
     };
     let (offset, generation) = (number()?, number()?);
     let free = match words.next()? {
@@ -233,15 +229,15 @@ impl Pdf {
     pub(super) fn read_xrefs(
         &mut self,
         et: &mut ExifTool,
-        start: PStr,
-    ) -> Result<(Trailers, Obj, Option<PStr>), Failure> {
+        start: Str,
+    ) -> Result<(Trailers, Obj, Option<Str>), Failure> {
         let mut offsets = VecDeque::from([(Obj::Plain(start), "Main")]);
-        let mut loaded: FxHashSet<PStr> = FxHashSet::default();
+        let mut loaded: FxHashSet<Str> = FxHashSet::default();
         let mut trailers = Trailers::new();
         let (mut encrypt, mut id) = (Obj::Undef, None);
         // (free objects are saved for the last xref table only)
         let mut save_free = true;
-        let (mut xref_size, mut dict_size) = (0, Sv::from(0));
+        let (mut xref_size, mut dict_size) = (0, Value::from(0));
         while let Some((pos, kind)) = offsets.pop_front() {
             let offset = pos.text();
             if loaded.contains(&offset) {
@@ -284,7 +280,7 @@ impl Pdf {
                 continue;
             };
             // keep track of total trailer dictionary Size
-            let size = dict.get("Size").to_sv();
+            let size = dict.get("Size").to_value();
             if size.truthy() && dict.num("Size", "numeric gt (>)") > dict_size.to_num() {
                 dict_size = size;
             }
@@ -310,7 +306,7 @@ impl Pdf {
         }
         if xref_size as f64 > dict_size.to_num() {
             let msg = format!("Objects in xref table ({xref_size}) exceed trailer dictionary Size (");
-            let msg = [msg.as_bytes(), &dict_size.to_pstr(), b")"].concat();
+            let msg = [msg.as_bytes(), &dict_size.to_str(), b")"].concat();
             if self.capture.is_some() { et.error(msg) } else { et.warn(msg) };
         }
         Ok((trailers, encrypt, id))
@@ -318,7 +314,7 @@ impl Pdf {
 
     /// Read a table up to its "trailer" keyword, starting with the rest of the first line.
     /// Returns the rest of the last one. `last` is set to the highest object number.
-    fn read_table(&mut self, first: PStr, save_free: bool, last: &mut i64) -> Result<PStr, Failure> {
+    fn read_table(&mut self, first: Str, save_free: bool, last: &mut i64) -> Result<Str, Failure> {
         let mut line = first;
         loop {
             // read another line if necessary (skipping blank lines)
@@ -355,7 +351,7 @@ impl Pdf {
                 }
             }
             // (I have a sample from Adobe which has an empty xref table)
-            line = PStr::EMPTY;
+            line = Str::EMPTY;
         }
     }
 
@@ -380,7 +376,7 @@ impl Pdf {
             dict.set("Index", Obj::array(vec![Obj::plain("0"), size]));
         }
         let index = dict.get("Index").items().unwrap_or_default();
-        dict.borrow_mut().index = index.iter().map(|n| Number::new(n.to_sv())).collect();
+        dict.borrow_mut().index = index.iter().map(|n| Number::new(n.to_value())).collect();
         let sum = widths.iter().map(|w| w.num(PLUS)).sum();
         dict.borrow_mut().entry_size = sum;
         // save this stream dictionary to use later if required

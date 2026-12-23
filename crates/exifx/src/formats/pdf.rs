@@ -11,13 +11,13 @@ mod filter;
 pub mod object;
 pub mod xref;
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::regex::{split_words, split_words_limit};
-use crate::perl::{num, pstr, PStr, Sv};
-use crate::rx;
+use crate::regex::{split_words, split_words_limit};
+use crate::value::{num, string, Str, Value};
 pub use crypt::{Encryption, KeyExt};
 pub use object::{DictRef, Obj};
 use object::{is_space, parse_object, Number};
@@ -25,12 +25,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use xref::{Location, Xref, XrefEntry};
 
-crate::subs! { "Image::ExifTool::PDF" =>
-    Process ProcessPDF = process_pdf;
-    Val ConvertPDFDate = |_, args| args.first().map_or(Sv::Undef, |d| convert_pdf_date(&d.to_pstr()).into());
-}
-
-// @perl Image::ExifTool::PDF::AUTOLOAD (not needed)
 
 /// Limit for object streams in object streams, which aren't allowed at all.
 const MAX_STREAM_DEPTH: usize = 20;
@@ -64,7 +58,7 @@ impl Failure {
     }
 }
 
-/// Everything the writer needs to know about a file (`$$et{PDF_CAPTURE}`).
+/// Everything the writer needs to know about a file (`PDF_CAPTURE`).
 #[derive(Default)]
 pub struct Capture {
     /// Trailer dictionary of the newest version, and of the one before
@@ -73,10 +67,10 @@ pub struct Capture {
     pub info: Option<DictRef>,
     pub root: Option<DictRef>,
     /// `startxref`: position of the last cross-reference table, as written in the file
-    pub start_xref: PStr,
+    pub start_xref: Str,
     /// `mainFree`: free objects in this table by object number
     pub free: BTreeMap<i64, XrefEntry>,
-    pub error: Option<PStr>,
+    pub error: Option<Str>,
 }
 
 impl Capture {
@@ -98,20 +92,20 @@ pub struct Pdf {
     /// `PDFBase`: position of the header, which is added to all other positions.
     pub base: i64,
     /// `$/`: how lines end in this file
-    pub newline: PStr,
+    pub newline: Str,
     /// `$pdfVer`: version of PDF from the header of the file
     pub version: f64,
     pub xref: Xref,
     pub crypt: Encryption,
     /// `$lastFetched`: reference of the last object that was read, which is used to decrypt
     /// it. `None` if the object was already decrypted, eg. an object from a stream.
-    pub last_fetched: Option<PStr>,
+    pub last_fetched: Option<Str>,
     /// Was there an entry for this object in the cross-reference tables (`defined $lastOffset`)?
     last_located: bool,
     /// `%streamObjs`: object streams by reference. `None` if they can't be used.
-    object_streams: FxHashMap<PStr, Option<DictRef>>,
+    object_streams: FxHashMap<Str, Option<DictRef>>,
     /// `%fetched`: dictionaries which have been processed (to avoid cyclical recursion)
-    fetched: FxHashSet<PStr>,
+    fetched: FxHashSet<Str>,
     /// Set if the file is to be changed
     pub capture: Option<Capture>,
 }
@@ -121,7 +115,7 @@ impl Pdf {
         Pdf {
             raf,
             base: 0,
-            newline: PStr::from_static(b"\n"),
+            newline: Str::from_static(b"\n"),
             version: 0.0,
             xref: Xref::default(),
             crypt: Encryption::default(),
@@ -133,15 +127,13 @@ impl Pdf {
         }
     }
 
-    fn read_line(&self) -> Option<PStr> {
+    fn read_line(&self) -> Option<Str> {
         self.raf.read_line_sep(&self.newline)
     }
 
     /// Check that the correct object is located at the specified file offset. Returns the
     /// first non-blank line at the start of the object.
-    ///
-    /// @perl Image::ExifTool::PDF::CheckObject
-    fn check_object(&self, et: &mut ExifTool, tag: &PStr, reference: &PStr, offset: i64) -> Option<PStr> {
+    fn check_object(&self, et: &mut ExifTool, tag: &Str, reference: &Str, offset: i64) -> Option<Str> {
         if !self.raf.seek(offset.saturating_add(self.base), 0) {
             et.warn([b"Bad ", &tag[..], b" offset"].concat());
             return None;
@@ -184,13 +176,11 @@ impl Pdf {
 
     /// Fetch indirect object from file (from inside a stream if required). `tag` is only
     /// used for messages.
-    ///
-    /// @perl Image::ExifTool::PDF::FetchObject
-    pub fn fetch_object(&mut self, et: &mut ExifTool, reference: &PStr, tag: impl Into<PStr>) -> Obj {
+    pub fn fetch_object(&mut self, et: &mut ExifTool, reference: &Str, tag: impl Into<Str>) -> Obj {
         self.fetch_nested(et, reference, &tag.into(), 0)
     }
 
-    fn fetch_nested(&mut self, et: &mut ExifTool, reference: &PStr, tag: &PStr, depth: usize) -> Obj {
+    fn fetch_nested(&mut self, et: &mut ExifTool, reference: &Str, tag: &Str, depth: usize) -> Obj {
         self.last_fetched = Some(reference.clone()); // save this for decoding if necessary
         let location = self.xref.locate_any(reference);
         self.last_located = location.is_some();
@@ -210,7 +200,7 @@ impl Pdf {
             Some(Location::Stream(index, stream)) => {
                 let Some(dict) = self.object_stream(et, &stream, tag, depth) else { return Obj::Undef };
                 // use the original object number
-                let num = split_words(reference).first().cloned().map_or(Sv::Undef, Sv::from);
+                let num = split_words(reference).first().cloned().map_or(Value::Undef, Value::from);
                 let Some(data) = stream_object(&dict, index, &num) else {
                     et.warn([b"Bad index for stream object ", &tag[..]].concat());
                     return Obj::Undef;
@@ -230,7 +220,7 @@ impl Pdf {
     }
 
     /// Get a stream that contains objects.
-    fn object_stream(&mut self, et: &mut ExifTool, reference: &PStr, tag: &PStr, depth: usize) -> Option<DictRef> {
+    fn object_stream(&mut self, et: &mut ExifTool, reference: &Str, tag: &Str, depth: usize) -> Option<DictRef> {
         if let Some(found) = self.object_streams.get(reference) {
             return found.clone();
         }
@@ -270,7 +260,7 @@ impl Pdf {
 
     /// Extract an object from data that continues in the file, and the stream after a
     /// dictionary. The data that isn't used remains in `data`.
-    pub fn extract_object(&mut self, et: &mut ExifTool, data: &mut PStr) -> Obj {
+    pub fn extract_object(&mut self, et: &mut ExifTool, data: &mut Str) -> Obj {
         let obj = parse_object(et, data, &mut || self.read_line());
         if let Obj::Dict(dict) = &obj {
             self.read_stream(et, dict, data);
@@ -279,7 +269,7 @@ impl Pdf {
     }
 
     /// Extract the stream object after a dictionary (a part of ExtractObject).
-    fn read_stream(&mut self, et: &mut ExifTool, dict: &DictRef, data: &mut PStr) {
+    fn read_stream(&mut self, et: &mut ExifTool, dict: &DictRef, data: &mut Str) {
         // dictionary must specify stream Length
         let length = match dict.get("Length") {
             Obj::Ref(r) => self.stream_length(et, &r),
@@ -315,12 +305,12 @@ impl Pdf {
             }
         } else {
             dict.set_stream(data.substr(0, length));
-            *data = pstr::substr_from(data, length).into();
+            *data = string::substr_from(data, length).into();
         }
     }
 
     /// Read the length of a stream from another object.
-    fn stream_length(&mut self, et: &mut ExifTool, reference: &PStr) -> Option<Obj> {
+    fn stream_length(&mut self, et: &mut ExifTool, reference: &Str) -> Option<Obj> {
         let old_pos = self.raf.tell();
         // get the location of the object specifying the length
         // (compressed objects are not allowed)
@@ -338,8 +328,6 @@ impl Pdf {
 
     /// Convert a PDF value to something readable: decode strings and names, and decrypt
     /// strings.
-    ///
-    /// @perl Image::ExifTool::PDF::ReadPDFValue
     pub fn read_value(&mut self, obj: &Obj) -> Obj {
         let s = match obj {
             // decode all strings in an array
@@ -356,7 +344,7 @@ impl Pdf {
         }
     }
 
-    fn decrypt_string(&mut self, s: PStr) -> PStr {
+    fn decrypt_string(&mut self, s: Str) -> Str {
         match &self.last_fetched {
             Some(obj) if self.crypt.strings => self.crypt.crypt(s, KeyExt::Object(obj), false),
             _ => s,
@@ -364,7 +352,7 @@ impl Pdf {
     }
 
     /// Remove the slash from a name, and convert escape codes (PDF 1.2 or later).
-    fn name(&self, s: &PStr) -> PStr {
+    fn name(&self, s: &Str) -> Str {
         let s = s.slice(1..);
         if self.version >= 1.2 { unescape_name(&s) } else { s }
     }
@@ -403,7 +391,7 @@ fn find_object_id(data: &[u8], object: &[u8]) -> Option<(usize, usize)> {
 
 /// The data of an object in a stream that contains objects (undefined if it is outside of the stream).
 /// `None` if there is another object at this index.
-fn stream_object(dict: &DictRef, index: i64, num: &Sv) -> Option<Option<PStr>> {
+fn stream_object(dict: &DictRef, index: i64, num: &Value) -> Option<Option<Str>> {
     const MINUS: &str = "subtraction (-)";
     let i = usize::try_from(index).ok()?.checked_mul(2)?;
     let number = |n: Option<&Number>, name: &str, op: &str| match n {
@@ -433,13 +421,13 @@ fn stream_object(dict: &DictRef, index: i64, num: &Sv) -> Option<Option<PStr>> {
     }
     let data = d.stream.clone().unwrap_or_else(|| {
         num::warn_undef("substr");
-        PStr::EMPTY
+        Str::EMPTY
     });
     Some(data.try_substr(start as i64, Some((end - start) as i64)))
 }
 
 /// Decode a literal string.
-fn literal_string(s: &PStr) -> PStr {
+fn literal_string(s: &Str) -> Str {
     // remove brackets
     let s = s.iter().rposition(|b| *b == b')').map_or_else(|| s.clone(), |end| s.slice(1..end));
     if !s.contains(&b'\\') {
@@ -483,29 +471,27 @@ fn literal_string(s: &PStr) -> PStr {
 }
 
 /// Decode a hex string.
-fn hex_string(s: &[u8]) -> PStr {
+fn hex_string(s: &[u8]) -> Str {
     let digits: Vec<u8> = s.iter().filter_map(|b| (*b as char).to_digit(16)).map(|d| d as u8).collect();
     // (the last digit is 0 if it is missing)
     digits.chunks(2).map(|c| c[0] << 4 | c.get(1).copied().unwrap_or(0)).collect::<Vec<_>>().into()
 }
 
 /// Translate "#20" in names.
-fn unescape_name(s: &PStr) -> PStr {
-    let hex = |m: &crate::perl::Captures| hex_string(&m[1]);
+fn unescape_name(s: &Str) -> Str {
+    let hex = |m: &crate::regex::Captures| hex_string(&m[1]);
     rx!(r"#([0-9a-f]{2})"; "i").replace_all(s, hex).unwrap_or_else(|| s.clone())
 }
 
 /// Convert from PDF to EXIF-style date/time: "D:YYYYmmddHHMMSS+HH'MM'" to
 /// "YYYY:mm:dd HH:MM:SS+HH:MM".
-///
-/// @perl Image::ExifTool::PDF::ConvertPDFDate
-pub fn convert_pdf_date(date: &PStr) -> PStr {
+pub fn convert_pdf_date(date: &Str) -> Str {
     // remove optional 'D:' prefix
-    let date = date.strip_prefix(b"D:").map_or_else(|| date.clone(), PStr::from);
+    let date = date.strip_prefix(b"D:").map_or_else(|| date.clone(), Str::from);
     // fill in default values if necessary
     //              YYYYmmddHHMMSS
     let default = b"00000101000000";
-    let date: PStr = [&date[..], default.get(date.len()..).unwrap_or(&[])].concat().into();
+    let date: Str = [&date[..], default.get(date.len()..).unwrap_or(&[])].concat().into();
     let Some(m) = rx!(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(.*)").captures(&date) else {
         return date;
     };
@@ -523,9 +509,7 @@ pub fn convert_pdf_date(date: &PStr) -> PStr {
 }
 
 /// `ProcessPDF`: extract information from a PDF file.
-///
-/// @perl Image::ExifTool::PDF::ProcessPDF
-fn process_pdf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_pdf(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let mut pdf = Pdf::new(raf, et.flag("PDF_CAPTURE"));
     let Some(start) = pdf.read_header(et) else { return 0 };
@@ -556,11 +540,11 @@ pub fn take_captured(et: &mut ExifTool) -> Option<Pdf> {
 impl Pdf {
     /// Validate a PDF file, and extract its version. Returns the first 1024 bytes, or `None`
     /// if this isn't a PDF file.
-    fn read_header(&mut self, et: &mut ExifTool) -> Option<PStr> {
+    fn read_header(&mut self, et: &mut ExifTool) -> Option<Str> {
         // (linearization dictionary must be in the first 1024 bytes of the file)
         let data = self.raf.read(1024);
         let m = rx!(r"^(\s*)%PDF-(\d+\.\d+)").captures(&data).filter(|_| data.len() >= 8)?;
-        let version = Sv::Str(m.pstr(2));
+        let version = Value::Str(m.str(2));
         self.base = m[1].len() as i64;
         if self.base != 0 {
             et.warn_minor("PDF header is not at start of file", 1);
@@ -574,9 +558,7 @@ impl Pdf {
     }
 
     /// Read a file after its header.
-    ///
-    /// @perl Image::ExifTool::PDF::ReadPDF
-    fn read(&mut self, et: &mut ExifTool, start: PStr) -> Result<(), Failure> {
+    fn read(&mut self, et: &mut ExifTool, start: Str) -> Result<(), Failure> {
         // check for a linearized PDF (only if reading)
         if self.capture.is_none() {
             self.check_linearized(et, start);
@@ -602,7 +584,7 @@ impl Pdf {
     }
 
     /// Issue the warning for a problem with the encryption, and save it for the writer.
-    fn crypt_failure(&mut self, et: &mut ExifTool, msg: PStr) -> Failure {
+    fn crypt_failure(&mut self, et: &mut ExifTool, msg: Str) -> Failure {
         et.warn(msg.clone());
         if let Some(c) = &mut self.capture {
             c.error = Some(msg);
@@ -611,15 +593,15 @@ impl Pdf {
     }
 
     /// Find out if a file is linearized. The size of the file is in its first object then.
-    fn check_linearized(&mut self, et: &mut ExifTool, start: PStr) {
+    fn check_linearized(&mut self, et: &mut ExifTool, start: Str) {
         let mut linearized = "false";
-        if let Some(pos) = pstr::index(&start, b"<<", 0) {
+        if let Some(pos) = string::index(&start, b"<<", 0) {
             let dict = parse_object(et, &mut start.slice(pos..), &mut || None);
             if let Obj::Dict(d) = dict {
                 if d.flag("Linearized") && d.flag("L") {
                     let size = et.value.get(&b"FileSize"[..]).filter(|v| v.truthy());
                     let Some(size) = size else { return }; // can't determine if it is linearized
-                    if d.get("L").to_sv().to_num() == size.to_num() - self.base as f64 {
+                    if d.get("L").to_value().to_num() == size.to_num() - self.base as f64 {
                         linearized = "true";
                     }
                 }
@@ -630,7 +612,7 @@ impl Pdf {
 
     /// Find the position of the last xref table at the end of the file. This also sets the
     /// line separator.
-    fn find_start_xref(&mut self, et: &mut ExifTool) -> Result<PStr, Failure> {
+    fn find_start_xref(&mut self, et: &mut ExifTool) -> Result<Str, Failure> {
         let seek = |raf: &Raf, pos| if raf.seek(pos, 2) { Ok(raf.tell()) } else { Err(Failure::Seek) };
         // the %%EOF must occur within the last 1024 bytes of the file (PDF spec, appendix H)
         let len = seek(&self.raf, 0)?.min(1024);
@@ -650,9 +632,9 @@ impl Pdf {
         // set input record separator
         let space = [&m[1], &m[3]].concat();
         if let Some(nl) = rx!(r"\x0d\x0a|\x0d|\x0a").captures(&space) {
-            self.newline = nl.pstr(0);
+            self.newline = nl.str(0);
         }
-        Ok(m.pstr(2))
+        Ok(m.str(2))
     }
 }
 

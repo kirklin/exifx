@@ -4,49 +4,35 @@
 //! Metadata is in comments that follow Adobe's document structuring conventions, and in
 //! blocks of data between two of these comments.
 
+use crate::rx;
+use crate::codec::zlib::{Inflate, Status, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32u, set_byte_order};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{get_tag_table, table, Table};
 use crate::engine::tag::TagId;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::zlib::{Inflate, Status, Wrap};
-use crate::perl::{pstr, PStr, Sv};
-use crate::rx;
+use crate::value::{string, Str, Value, Values};
 use std::collections::VecDeque;
 
-crate::subs! { "Image::ExifTool::PostScript" =>
-    Process ProcessPS = process_ps;
-    Process ProcessEPS = process_ps;
-    Val ImageSize = image_size;
-    Val UnescapePostScript = |_, a| unescape(&a.first().map(Sv::to_pstr).unwrap_or_default(), true).into();
-}
-
-// @perl Image::ExifTool::PostScript::AUTOLOAD (not needed)
 
 /// Limit for compressed Illustrator data in compressed data, which isn't normal at all.
 const MAX_DEPTH: u32 = 10;
 
 /// Get image width or height from the values of ImageData and BoundingBox.
-///
-/// @perl Image::ExifTool::PostScript::ImageSize
-fn image_size(_: &mut ExifTool, args: &[Sv]) -> Sv {
-    let [vals, height] = args else { return Sv::Undef };
-    let height = height.truthy();
-    if let Some(m) = rx!(r"^(\d+) (\d+)").captures(&vals.at(0).to_pstr()) {
-        return Sv::Str(m.pstr(1 + usize::from(height)));
+pub fn image_size(vals: &Values, height: bool) -> Value {
+    if let Some(m) = rx!(r"^(\d+) (\d+)").captures(&vals[0].to_str()) {
+        return Value::Str(m.str(1 + usize::from(height)));
     }
-    if let Some(m) = rx!(r"^(\d+) (\d+) (\d+) (\d+)").captures(&vals.at(1).to_pstr()) {
-        let n = |i| Sv::Str(m.pstr(i)).to_num();
+    if let Some(m) = rx!(r"^(\d+) (\d+) (\d+) (\d+)").captures(&vals[1].to_str()) {
+        let n = |i| Value::Str(m.str(i)).to_num();
         return if height { n(4) - n(2) } else { n(3) - n(1) }.into();
     }
-    Sv::Undef
+    Value::Undef
 }
 
 /// Set PostScript format error warning, and the file type if not done already.
-///
-/// @perl Image::ExifTool::PostScript::PSErr
 fn ps_err(et: &mut ExifTool, msg: &str) -> i64 {
     let ai = et.file_ext.as_ref().is_some_and(|e| *e == "AI");
     et.set_file_type_to(Some(if ai { "AI" } else { "PS" }), None, None);
@@ -56,8 +42,6 @@ fn ps_err(et: &mut ExifTool, msg: &str) -> i64 {
 
 /// Return input record separator to use for the specified file: how the first line ends.
 /// `None` if there are no line breaks in the next 256 bytes.
-///
-/// @perl Image::ExifTool::PostScript::GetInputRecordSeparator
 pub fn get_input_record_separator(raf: &Raf) -> Option<&'static [u8]> {
     let pos = raf.tell(); // save current position
     let data = raf.read(256);
@@ -80,9 +64,7 @@ pub fn get_input_record_separator(raf: &Raf) -> Option<&'static [u8]> {
 
 /// Split into lines ending in any CR, LF or CR+LF combination
 /// (this is annoying, and could be avoided if EPS files didn't mix linefeeds!)
-///
-/// @perl Image::ExifTool::PostScript::SplitLine
-fn split_line(data: &PStr, lines: &mut VecDeque<PStr>) {
+fn split_line(data: &Str, lines: &mut VecDeque<Str>) {
     let mut rest = data.clone();
     while let Some(i) = rest.iter().position(|b| matches!(b, b'\r' | b'\n')) {
         // (remember, CR+LF is a DOS newline...)
@@ -101,16 +83,16 @@ fn split_line(data: &PStr, lines: &mut VecDeque<PStr>) {
 pub(crate) struct Lines {
     pub raf: Raf,
     /// How lines end in this file (`$/`). Other line breaks may occur as well.
-    pub newline: PStr,
+    pub newline: Str,
     /// Lines that have been read but not used.
-    pub queue: VecDeque<PStr>,
+    pub queue: VecDeque<Str>,
     /// `PSEnd`: end of the PostScript data if there is something else after it.
     pub end: Option<i64>,
 }
 
 impl Lines {
     pub fn new(raf: &Raf, newline: &'static [u8], end: Option<i64>) -> Lines {
-        Lines { raf: raf.clone(), newline: PStr::from_static(newline), queue: VecDeque::new(), end }
+        Lines { raf: raf.clone(), newline: Str::from_static(newline), queue: VecDeque::new(), end }
     }
 
     /// The other character that may end a line.
@@ -120,9 +102,7 @@ impl Lines {
 
     /// Check to be sure we haven't read past end of PS data in DOS-style file. Otherwise
     /// shorten the data that was read, and go to the end of the file.
-    ///
-    /// @perl Image::ExifTool::PostScript::CheckPSEnd
-    pub fn check_end(&self, data: PStr) -> PStr {
+    pub fn check_end(&self, data: Str) -> Str {
         let pos = self.raf.tell();
         let Some(end) = self.end.filter(|e| *e != 0 && pos >= *e) else { return data };
         self.raf.seek(0, 2); // seek to end of file so we can't read any more
@@ -131,8 +111,6 @@ impl Lines {
 
     /// Read the next line, and split it if it contains other newline sequences. False at the
     /// end of the file.
-    ///
-    /// @perl Image::ExifTool::PostScript::GetNextLine
     // (a workaround for memory problems of Perl for Windows isn't needed)
     pub fn read_more(&mut self) -> bool {
         let Some(data) = self.raf.read_line_sep(&self.newline) else { return false };
@@ -146,7 +124,7 @@ impl Lines {
     }
 
     /// The next line, with its line break.
-    pub fn next_line(&mut self) -> Option<PStr> {
+    pub fn next_line(&mut self) -> Option<Str> {
         if self.queue.is_empty() {
             self.read_more();
         }
@@ -154,7 +132,7 @@ impl Lines {
     }
 
     /// The next line for reading. Other line breaks than the usual one are removed.
-    fn next_split(&mut self) -> Option<PStr> {
+    fn next_split(&mut self) -> Option<Str> {
         if let Some(line) = self.queue.pop_front() {
             return Some(line);
         }
@@ -167,7 +145,7 @@ impl Lines {
         // split into separate lines
         let mut parts = data.split(|b| *b == other);
         let first = parts.next().unwrap_or(&[]);
-        self.queue.extend(parts.map(PStr::from));
+        self.queue.extend(parts.map(Str::from));
         if self.queue.len() == 1 && self.queue[0] == self.newline {
             // handle case of DOS newline data inside file using Unix newlines
             self.queue.clear();
@@ -178,7 +156,7 @@ impl Lines {
 }
 
 /// Remove trailing CR, LF or CR/LF.
-fn remove_newline(line: &PStr) -> PStr {
+fn remove_newline(line: &Str) -> Str {
     let end = |s: &[u8], c| s.iter().rposition(|b| *b != c).map_or(0, |i| i + 1);
     let n = end(line, b'\n');
     line.slice(..end(&line[..n], b'\r'))
@@ -187,9 +165,7 @@ fn remove_newline(line: &PStr) -> PStr {
 /// Decode comment from PostScript file. This handles multi-line comments and escape
 /// sequences. The result is a list if there are several strings in brackets. Extra lines
 /// that are read from the file are added to `data`.
-///
-/// @perl Image::ExifTool::PostScript::DecodeComment
-pub(crate) fn decode_comment(val: &PStr, lines: &mut Lines, mut data: Option<&mut Vec<u8>>) -> Sv {
+pub(crate) fn decode_comment(val: &Str, lines: &mut Lines, mut data: Option<&mut Vec<u8>>) -> Value {
     let mut val = remove_newline(val);
     // check for continuation comments
     while !lines.queue.is_empty() || lines.read_more() {
@@ -205,14 +181,14 @@ pub(crate) fn decode_comment(val: &PStr, lines: &mut Lines, mut data: Option<&mu
         val = [&val[..], &remove_newline(&line)[3..]].concat().into();
     }
     // handle bracketed string values: remove brackets if necessary
-    let Some(m) = rx!(r"^\((.*)\)$").captures(&val) else { return Sv::Str(val) };
+    let Some(m) = rx!(r"^\((.*)\)$").captures(&val) else { return Value::Str(val) };
     let inner = [&m[1], &val[m.end()..]].concat().into();
-    let mut vals: Vec<Sv> = split_strings(inner).iter().map(|v| Sv::Str(unescape(v, false))).collect();
-    if vals.len() > 1 { Sv::list(vals) } else { vals.remove(0) }
+    let mut vals: Vec<Value> = split_strings(inner).iter().map(|v| Value::Str(unescape(v, false))).collect();
+    if vals.len() > 1 { Value::list(vals) } else { vals.remove(0) }
 }
 
 /// Split the contents of brackets into an array of strings if necessary: "a) (b) (c".
-fn split_strings(text: PStr) -> Vec<PStr> {
+fn split_strings(text: Str) -> Vec<Str> {
     let mut vals = Vec::new();
     let mut val = text;
     let mut nesting = 1;
@@ -252,9 +228,7 @@ fn split_strings(text: PStr) -> Vec<PStr> {
 
 /// Unescape PostScript string. If `continued` is set, line breaks after a backslash are
 /// removed.
-///
-/// @perl Image::ExifTool::PostScript::UnescapePostScript
-pub(crate) fn unescape(s: &PStr, continued: bool) -> PStr {
+pub(crate) fn unescape(s: &Str, continued: bool) -> Str {
     if !s.contains(&b'\\') {
         return s.clone();
     }
@@ -347,10 +321,10 @@ struct Parser {
     buff: Vec<u8>,
     /// Comments at the start and end of this block. There is no end token for XMP outside of
     /// a known block.
-    begin_token: PStr,
-    end_token: Option<PStr>,
+    begin_token: Str,
+    end_token: Option<Str>,
     /// Comment at the end of the embedded document.
-    end_doc: Option<PStr>,
+    end_doc: Option<Str>,
     /// Number of the embedded document ("1-2").
     doc_num: String,
     /// Number of the last document at the next level.
@@ -358,9 +332,6 @@ struct Parser {
 }
 
 /// `ProcessPS`: extract information from EPS, PS or AI file.
-///
-/// @perl Image::ExifTool::PostScript::ProcessPS
-/// @perl Image::ExifTool::PostScript::ProcessEPS
 pub fn process_ps(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     process(et, dir, table, 0)
 }
@@ -396,7 +367,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, tags: Table, depth: u32) -> i64 {
             if ["%!PS-AdobeFont-", "%!PS-Bitstream ", "%!FontType1-"].iter().any(|s| start.starts_with(s.as_bytes())) {
                 et.set_file_type_to(Some("PFA"), None, None); // PostScript ASCII font file
                 let comment = Some(b"1".to_vec());
-                font = get_tag_table("Image::ExifTool::Font::PSInfo").map(|table| FontInfo { table, comment });
+                font = get_tag_table("Font::PSInfo").map(|table| FontInfo { table, comment });
             }
             raf.seek(-(start.len() as i64), 1);
         }
@@ -408,7 +379,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, tags: Table, depth: u32) -> i64 {
     };
     // set file type (PostScript or EPS)
     let first = raf.read_line_sep(newline).unwrap_or_default();
-    let file_type = if pstr::index(&first, b"EPSF", 0).is_some() {
+    let file_type = if string::index(&first, b"EPSF", 0).is_some() {
         "EPS"
     } else {
         // read next line to see if this is an Illustrator file
@@ -435,7 +406,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, tags: Table, depth: u32) -> i64 {
         font,
         mode: None,
         buff: Vec::new(),
-        begin_token: PStr::EMPTY,
+        begin_token: Str::EMPTY,
         end_token: None,
         end_doc: None,
         doc_num: String::new(),
@@ -446,7 +417,7 @@ fn process(et: &mut ExifTool, dir: &DirInfo, tags: Table, depth: u32) -> i64 {
 }
 
 /// Extract TIFF information from DOS header.
-fn extract_tiff(et: &mut ExifTool, tags: Table, raf: &Raf, header: &PStr) {
+fn extract_tiff(et: &mut ExifTool, tags: Table, raf: &Raf, header: &Str) {
     let base = get32u(header, 16);
     if base == 0 {
         return;
@@ -454,7 +425,7 @@ fn extract_tiff(et: &mut ExifTool, tags: Table, raf: &Raf, header: &PStr) {
     let pos = raf.tell();
     // extract the TIFF preview
     let val = et.extract_binary(base, get32u(header, 20), Some("TIFFPreview"));
-    let is_valid = |v: &PStr| [&b"MM\0\x2a"[..], b"II\x2a\0", b"Binary"].iter().any(|s| v.starts_with(s));
+    let is_valid = |v: &Str| [&b"MM\0\x2a"[..], b"II\x2a\0", b"Binary"].iter().any(|s| v.starts_with(s));
     match val.filter(is_valid) {
         Some(v) => {
             et.handle_tag(tags, "TIFFPreview", v);
@@ -465,7 +436,7 @@ fn extract_tiff(et: &mut ExifTool, tags: Table, raf: &Raf, header: &PStr) {
     }
     // extract information from TIFF in DOS header
     // (set Parent to '' to avoid setting FileType tag again)
-    let mut dir = DirInfo { parent: Some(PStr::EMPTY), base: Some(base), ..DirInfo::from_raf(raf) };
+    let mut dir = DirInfo { parent: Some(Str::EMPTY), base: Some(base), ..DirInfo::from_raf(raf) };
     if et.process_tiff(&mut dir, None) == 0 {
         et.warn("Bad embedded TIFF");
     }
@@ -496,7 +467,7 @@ impl Parser {
     }
 
     /// Process a line in a block of data.
-    fn block_line(&mut self, mode: Block, line: &PStr) -> Step {
+    fn block_line(&mut self, mode: Block, line: &Str) -> Step {
         let Some(end_token) = &self.end_token else {
             self.buff.extend_from_slice(line);
             return if is_xmp_end(line) { Step::Process } else { Step::Next };
@@ -526,10 +497,10 @@ impl Parser {
     }
 
     /// Process a line outside of any block.
-    fn line(&mut self, et: &mut ExifTool, line: &PStr) -> Step {
+    fn line(&mut self, et: &mut ExifTool, line: &Str) -> Step {
         if self.end_doc.as_ref().is_some_and(|t| starts_with_token(line, t)) {
             self.sub_doc_num = self.leave_document(); // remember our last sub-document number
-            et.doc_num = Sv::from(&self.doc_num[..]);
+            et.doc_num = Value::from(&self.doc_num[..]);
             if self.doc_num.is_empty() {
                 self.end_doc = None; // done with document if top level
             }
@@ -549,12 +520,12 @@ impl Parser {
             return if is_xmp_end(line) { Step::Process } else { Step::Next };
         }
         if let Some(m) = rx!(r"^%%?(\w+): ?(.*)"; "s").captures(line) {
-            let tag = m.pstr(1);
-            if self.table.is_true(&TagId::from(&tag)) {
+            let tag = m.str(1);
+            if self.table.contains(TagId::from(&tag)) {
                 // only allow 'ImageData' and AI tags to have single leading '%'
                 if rx!(r"^%(%|AI\d+_)").is_match(line) || tag == "ImageData" {
                     // decode comment string (reading continuation lines if necessary)
-                    let val = decode_comment(&m.pstr(2), &mut self.lines, None);
+                    let val = decode_comment(&m.str(2), &mut self.lines, None);
                     et.handle_tag(self.table, &tag, val);
                 }
                 return Step::Next;
@@ -579,11 +550,11 @@ impl Parser {
         if digits > 0 && self.doc_num.ends_with('-') {
             self.doc_num.pop();
         }
-        Sv::from(num).to_int()
+        Value::from(num).to_int()
     }
 
     /// Process the beginning of a data block. The parameters are the parts of its token.
-    fn begin_block(&mut self, et: &mut ExifTool, line: &PStr, percent: &[u8], begin: &[u8], name: &[u8]) -> Step {
+    fn begin_block(&mut self, et: &mut ExifTool, line: &Str, percent: &[u8], begin: &[u8], name: &[u8]) -> Step {
         let mode = match &name.to_ascii_lowercase()[..] {
             b"_xml_packet" => Block::Xmp,
             b"photoshop" => Block::Photoshop,
@@ -619,7 +590,7 @@ impl Parser {
             return Step::Next; // skip over this document
         }
         // set document number for family 4-7 group names
-        et.doc_num = Sv::from(&self.doc_num[..]);
+        et.doc_num = Value::from(&self.doc_num[..]);
         et.list_tags.clear(); // don't build lists across different documents
         et.processed.clear(); // re-initialize processed directory lookup too
         self.end_doc = self.end_token.take(); // parse to EndDocument token
@@ -628,8 +599,8 @@ impl Parser {
         // save document name if available
         if let Some(m) = rx!(r"^%{1,2}BeginDocument:\s+([^\n\r]+)"; "i").captures(line) {
             // remove brackets if necessary
-            let name = m.pstr(1);
-            let inner = name.strip_prefix(b"(").and_then(|n| n.strip_suffix(b")")).map(PStr::from);
+            let name = m.str(1);
+            let inner = name.strip_prefix(b"(").and_then(|n| n.strip_suffix(b")")).map(Str::from);
             et.handle_tag(self.table, "EmbeddedFileName", inner.unwrap_or(name));
         }
         Step::Next
@@ -647,7 +618,7 @@ impl Parser {
 
     /// Extract information from the compressed data of Illustrator files. The rest of the file
     /// is compressed.
-    fn process_ai_data(&mut self, et: &mut ExifTool, line: &PStr) {
+    fn process_ai_data(&mut self, et: &mut ExifTool, line: &Str) {
         // seek back to find the start of the compressed data in the file
         let queue = &self.lines.queue;
         let len = line.len() + queue.len() + queue.iter().map(|l| l.len()).sum::<usize>();
@@ -656,7 +627,7 @@ impl Parser {
             return;
         }
         let mut data = raf.read(2048);
-        let Some(at) = pstr::index(&data, AI_DATA, 0) else { return };
+        let Some(at) = string::index(&data, AI_DATA, 0) else { return };
         let line_start = data[..at].iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
         data = [&data[..line_start], &data[at + AI_DATA.len()..]].concat().into();
         // generate a PS-like file in memory from the compressed data
@@ -689,7 +660,7 @@ const AI_DATA: &[u8] = b"%AI12_CompressedData";
 
 /// Decompress the data of an Illustrator file, which starts with the given data. `None` if
 /// it is damaged.
-fn inflate_ai_data(raf: &Raf, start: PStr, newline: &[u8]) -> Option<Vec<u8>> {
+fn inflate_ai_data(raf: &Raf, start: Str, newline: &[u8]) -> Option<Vec<u8>> {
     let mut inflate = Inflate::new(Wrap::Zlib);
     let mut data = start;
     let mut val: Option<Vec<u8>> = None;
@@ -717,7 +688,7 @@ fn inflate_ai_data(raf: &Raf, start: PStr, newline: &[u8]) -> Option<Vec<u8>> {
 impl FontInfo {
     /// Extract information from a line of a font file. False if there is nothing else to
     /// extract.
-    fn process_line(&mut self, et: &mut ExifTool, line: &PStr) -> bool {
+    fn process_line(&mut self, et: &mut ExifTool, line: &Str) -> bool {
         if let Some(comment) = &mut self.comment {
             // extract initial comments from PostScript Font files
             if let Some(m) = rx!(r"^%\s+(.*?)[\x0d\x0a]").captures(line) {
@@ -736,13 +707,13 @@ impl FontInfo {
             }
         }
         if let Some(m) = rx!(r"^\s*/(\w+)\s*(.*)").captures(line) {
-            let tag = m.pstr(1);
-            if self.table.is_true(&TagId::from(&tag)) {
-                let mut val = m.pstr(2);
+            let tag = m.str(1);
+            if self.table.contains(TagId::from(&tag)) {
+                let mut val = m.str(2);
                 if let Some(s) = rx!(r"^\((.*)\)").captures(&val) {
-                    val = unescape(&s.pstr(1), true);
+                    val = unescape(&s.str(1), true);
                 } else if let Some(s) = rx!(r"/?(\S+)").captures(&val) {
-                    val = s.pstr(1);
+                    val = s.str(1);
                 }
                 et.handle_tag(self.table, &tag, val);
                 return true;
@@ -773,7 +744,7 @@ pub(crate) fn decode_hex(line: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    fn text(v: &Sv) -> String {
+    fn text(v: &Value) -> String {
         match v.as_list() {
             Some(l) => format!("[{}]", l.iter().map(text).collect::<Vec<_>>().join("|")),
             None => v.to_text(),
@@ -781,7 +752,7 @@ mod tests {
     }
 
     fn lines(file: &'static str) -> Lines {
-        Lines::new(&Raf::from_data(PStr::from_static(file.as_bytes())), b"\n", None)
+        Lines::new(&Raf::from_data(Str::from_static(file.as_bytes())), b"\n", None)
     }
 
     /// Comments, followed by the rest of the file, with values from ExifTool.
@@ -809,7 +780,7 @@ mod tests {
             ("(\\)\\)\n", "", "[\\|\\]"),
         ];
         for (val, file, expected) in cases {
-            let val = PStr::from_static(val.as_bytes());
+            let val = Str::from_static(val.as_bytes());
             assert_eq!(text(&decode_comment(&val, &mut lines(file), None)), *expected, "{val:?}");
         }
         // lines that belong to the comment, and the one that doesn't
@@ -838,7 +809,7 @@ mod tests {
 
     #[test]
     fn line_breaks() {
-        let separator = |s: &str| get_input_record_separator(&Raf::from_data(PStr::from(s)));
+        let separator = |s: &str| get_input_record_separator(&Raf::from_data(Str::from(s)));
         assert_eq!(separator("abc\ndef\r"), Some(&b"\n"[..]));
         assert_eq!(separator("abc\rdef\n"), Some(&b"\r"[..]));
         assert_eq!(separator("abc\r\ndef"), Some(&b"\r\n"[..]));
@@ -864,7 +835,7 @@ mod tests {
     /// The PostScript data ends before the end of the file.
     #[test]
     fn end_of_postscript() {
-        let raf = Raf::from_data(PStr::from("line 1\nline 2\nbinary\n"));
+        let raf = Raf::from_data(Str::from("line 1\nline 2\nbinary\n"));
         let mut lines = Lines::new(&raf, b"\n", Some(12));
         assert_eq!(lines.next_line().unwrap(), "line 1\n");
         assert_eq!(lines.next_line().unwrap(), "line ");
@@ -873,10 +844,9 @@ mod tests {
 
     #[test]
     fn image_sizes() {
-        let mut et = ExifTool::new();
-        let mut size = |vals: [&str; 2]| {
-            let vals = Sv::list(vals.map(Sv::from).to_vec());
-            let [w, h] = [0, 1].map(|i| image_size(&mut et, &[vals.clone(), Sv::from(i)]));
+        let size = |vals: [&str; 2]| {
+            let vals = Values::from(vals.map(Value::from).to_vec());
+            let [w, h] = [false, true].map(|height| image_size(&vals, height));
             format!("{} {}", w.to_text(), h.to_text())
         };
         assert_eq!(size(["10 20 1 3", ""]), "10 20");

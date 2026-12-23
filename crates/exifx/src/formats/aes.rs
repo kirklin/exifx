@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `AES.pm`: AES encryption with cipher-block chaining, as used in PDF files.
 
-crate::subs! { "Image::ExifTool::AES" =>
-}
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 
@@ -42,8 +40,6 @@ const fn make_sbox() -> ([u8; 256], [u8; 256]) {
 }
 
 /// Product of 2 and a number in GF(2^8).
-///
-/// @perl Image::ExifTool::AES::xtime
 const fn xtime(x: u8) -> u8 {
     (x << 1) ^ ((x >> 7) * 0x1b)
 }
@@ -59,8 +55,6 @@ pub struct Aes {
 
 impl Aes {
     /// Prepare the cipher for a key of 16, 24 or 32 bytes and an initialization vector.
-    ///
-    /// @perl Image::ExifTool::AES::KeyExpansion
     pub fn new(key: &[u8], iv: Block) -> Result<Aes, String> {
         // validate key length
         if !matches!(key.len(), 16 | 24 | 32) {
@@ -104,8 +98,6 @@ impl Aes {
     }
 
     /// Encrypt a block.
-    ///
-    /// @perl Image::ExifTool::AES::Cipher
     fn cipher(&mut self, block: Block) -> Block {
         let last = self.round_keys.len() - 1;
         let mut s = xor(xor(block, self.chain), self.round_keys[0]);
@@ -122,8 +114,6 @@ impl Aes {
     }
 
     /// Decrypt a block.
-    ///
-    /// @perl Image::ExifTool::AES::InvCipher
     fn inv_cipher(&mut self, block: Block) -> Block {
         let last = self.round_keys.len() - 1;
         let mut s = xor(block, self.round_keys[last]);
@@ -138,26 +128,20 @@ impl Aes {
     }
 }
 
-/// @perl Image::ExifTool::AES::AddRoundKey
 fn xor(a: Block, b: Block) -> Block {
     std::array::from_fn(|i| a[i] ^ b[i])
 }
 
 /// Rotate each row of the state to the left by its number.
-///
-/// @perl Image::ExifTool::AES::ShiftRows
 fn shift_rows(s: Block) -> Block {
     std::array::from_fn(|i| s[(i + i % 4 * 4) % BLOCK])
 }
 
-/// @perl Image::ExifTool::AES::InvShiftRows
 fn inv_shift_rows(s: Block) -> Block {
     std::array::from_fn(|i| s[(i + BLOCK - i % 4 * 4) % BLOCK])
 }
 
 /// Multiply each column of the state by a fixed polynomial.
-///
-/// @perl Image::ExifTool::AES::MixColumns
 fn mix_columns(s: &mut Block) {
     for c in s.as_chunks_mut::<4>().0 {
         let all = c[0] ^ c[1] ^ c[2] ^ c[3];
@@ -167,8 +151,6 @@ fn mix_columns(s: &mut Block) {
 
 /// Undo [`mix_columns`]. The inverse polynomial is the product of the original one and
 /// another that has only two terms.
-///
-/// @perl Image::ExifTool::AES::InvMixColumns
 fn inv_mix_columns(s: &mut Block) {
     for c in s.as_chunks_mut::<4>().0 {
         *c = std::array::from_fn(|i| c[i] ^ xtime(xtime(c[i] ^ c[(i + 2) % 4])));
@@ -177,17 +159,12 @@ fn inv_mix_columns(s: &mut Block) {
 }
 
 // (S-boxes are applied with `map`, and only products with 2 are needed)
-// @perl Image::ExifTool::AES::SubBytes (not needed)
-// @perl Image::ExifTool::AES::InvSubBytes (not needed)
-// @perl Image::ExifTool::AES::Mult (not needed)
 
-/// `Crypt(\$data, $key, $iv, $noPad)`: encrypt data in place, and put the initialization
+/// `Crypt`: encrypt data in place, and put the initialization
 /// vector in front of it. This is random if none is given.
 ///
 /// The data is padded so that its length can be recovered when it is decrypted. `no_pad`
 /// avoids this if the length is a multiple of 16.
-///
-/// @perl Image::ExifTool::AES::Crypt
 pub fn encrypt(data: &mut Vec<u8>, key: &[u8], iv: Option<Block>, no_pad: bool) -> Result<(), String> {
     let iv = iv.unwrap_or_else(random_iv);
     let mut aes = Aes::new(key, iv)?;
@@ -201,7 +178,7 @@ pub fn encrypt(data: &mut Vec<u8>, key: &[u8], iv: Option<Block>, no_pad: bool) 
     Ok(())
 }
 
-/// `Crypt(\$data, $key, 0, $noPad)`: decrypt data in place. It starts with the
+/// `Crypt`: decrypt data in place. It starts with the
 /// initialization vector. `no_pad` avoids that padding is removed.
 ///
 /// If the padding isn't valid, the data is decrypted but an error is returned.
@@ -235,21 +212,12 @@ fn random_iv() -> Block {
 mod tests {
     use super::*;
     use crate::engine::convert::print_hex;
-    use crate::pdata;
-
+    
     fn hex(d: &[u8]) -> String {
         print_hex(d).to_text().replace(' ', "")
     }
 
     const IV: Block = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-
-    #[test]
-    fn substitution_boxes() {
-        for (table, want) in [(SBOX.0, pdata!("@AES.pm/sbox")), (SBOX.1, pdata!("@AES.pm/rsbox"))] {
-            assert_eq!(want.len(), 256);
-            assert!(want.items().zip(table).all(|(a, b)| a.to_int() == i64::from(b)));
-        }
-    }
 
     /// (expected values are from AES.pm)
     #[test]
