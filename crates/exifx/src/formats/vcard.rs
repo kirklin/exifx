@@ -5,27 +5,20 @@
 //! of objects that contain the property, and its "TYPE" parameter, are added to them.
 
 use super::xmp::decode_base64;
-use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_lang_info, require, table, Table};
-use crate::engine::tag::{TagInfo, TagRef};
+use crate::{rx, strcat, tables};
 use crate::engine::ExifTool;
-use crate::perl::num::warn_undef_var;
-use crate::perl::{PStr, Sv};
-use crate::{pcat, pdata, rx};
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
+use crate::engine::raf::Raf;
+use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
+use crate::engine::tag::{TagInfo, TagRef};
+use crate::value::{LookUp, Str, Value};
+use crate::value::num::warn_undef_var;
 use rustc_hash::FxHashMap;
 
-crate::subs! { "Image::ExifTool::VCard" =>
-    Process ProcessVCard = |et, dir, _| process_vcard(et, dir);
-    Val DecodeVCardText = |et, a| {
-        let text = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_pstr);
-        decode_vcard_text(et, &text(1).unwrap_or_default(), text(2).as_ref())
-    };
-}
-
 /// `ucfirst lc $str`
-fn title_case(s: &[u8]) -> PStr {
-    PStr::from(s.to_ascii_lowercase()).ucfirst()
+fn title_case(s: &[u8]) -> Str {
+    Str::from(s.to_ascii_lowercase()).ucfirst()
 }
 
 /// Unescape characters: `s/\\(.)/$unescapeVCard{$1}||$1/sge`. Commas that aren't escaped are
@@ -47,17 +40,15 @@ fn unescape(s: &[u8], comma: u8) -> Vec<u8> {
     out
 }
 
-/// `GetVCardTag($et, $table, $tag, $name, $srcInfo, $langCode)`: get the definition of a tag,
+/// `GetVCardTag`: get the definition of a tag,
 /// creating it if necessary with the properties of the tag for the plain property.
-///
-/// @perl Image::ExifTool::VCard::GetVCardTag
 fn get_vcard_tag(
     et: &mut ExifTool,
     table: Table,
-    tag: &PStr,
-    name: &PStr,
+    tag: &Str,
+    name: &Str,
     source: Option<&TagRef>,
-    lang: Option<&PStr>,
+    lang: Option<&Str>,
 ) -> Option<TagRef> {
     let info = table.info(tag).unwrap_or_else(|| {
         let info = match source {
@@ -78,21 +69,19 @@ fn get_vcard_tag(
     }
 }
 
-/// `DecodeVCardText($et, $val, $enc)`: decode vCard text. Returns a list if the text contains
+/// `DecodeVCardText`: decode vCard text. Returns a list if the text contains
 /// commas.
-///
-/// @perl Image::ExifTool::VCard::DecodeVCardText
-fn decode_vcard_text(et: &mut ExifTool, val: &PStr, enc: Option<&PStr>) -> Sv {
+fn decode_vcard_text(et: &mut ExifTool, val: &Str, enc: Option<&Str>) -> Value {
     let mut val = val.clone();
     match &enc.map(|e| e.to_ascii_lowercase()).unwrap_or_default()[..] {
         b"b" | b"base64" => {
-            require("Image::ExifTool::XMP");
-            return Sv::bin(decode_base64(&val));
+            require("XMP");
+            return Value::bin(decode_base64(&val));
         }
         b"quoted-printable" => {
             // convert "=HH" hex codes to characters
             let hex = |s: &[u8]| s.iter().fold(0, |n, &b| n << 4 | (b as char).to_digit(16).unwrap_or(0) as u8);
-            if let Some(s) = rx!("=([0-9a-f]{2})"; "i").replace_all(&val, |c| PStr::from(&[hex(&c[1])][..])) {
+            if let Some(s) = rx!("=([0-9a-f]{2})"; "i").replace_all(&val, |c| Str::from(&[hex(&c[1])][..])) {
                 val = s;
             }
         }
@@ -108,7 +97,7 @@ fn decode_vcard_text(et: &mut ExifTool, val: &PStr, enc: Option<&PStr>) -> Sv {
         list.pop();
     }
     if list.len() > 1 {
-        return Sv::list(list.into_iter().map(Sv::from).collect());
+        return Value::list(list.into_iter().map(Value::from).collect());
     }
     text.into()
 }
@@ -117,8 +106,8 @@ fn decode_vcard_text(et: &mut ExifTool, val: &PStr, enc: Option<&PStr>) -> Sv {
 #[derive(Default)]
 struct Level {
     /// Name of the object ("Alarm"), or empty for the outermost one.
-    object: PStr,
-    count: FxHashMap<PStr, i64>,
+    object: Str,
+    count: FxHashMap<Str, i64>,
 }
 
 /// State while a file is read.
@@ -128,9 +117,9 @@ struct Reader {
     /// Kind of file, for warnings.
     label: &'static str,
     /// Top-level component of a calendar that contains the current line.
-    component: Option<PStr>,
+    component: Option<Str>,
     /// How many of these there were so far.
-    comp_num: FxHashMap<PStr, i64>,
+    comp_num: FxHashMap<Str, i64>,
     levels: Vec<Level>,
     /// Was the last line the end of a card or calendar?
     ok: bool,
@@ -138,16 +127,14 @@ struct Reader {
 
 /// Name and parameters of a property.
 struct Property {
-    tag: PStr,
-    name: PStr,
+    tag: Str,
+    name: Str,
     source: Option<TagRef>,
-    params: FxHashMap<PStr, PStr>,
+    params: FxHashMap<Str, Str>,
 }
 
 /// Read information in a vCard file. Returns 1 on success, 0 if this wasn't a valid vCard file.
-///
-/// @perl Image::ExifTool::VCard::ProcessVCard
-fn process_vcard(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_vcard(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let buff = raf.read(24);
     if buff.is_empty() || !raf.seek(0, 0) {
@@ -188,7 +175,7 @@ fn process_vcard(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         reader.process_line(et, line.into());
     }
     et.set_group1 = None;
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     if !reader.ok {
         et.warn(format!("Missing {label} end"));
     }
@@ -196,12 +183,12 @@ fn process_vcard(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 }
 
 impl Reader {
-    fn read_line(&self) -> Option<PStr> {
+    fn read_line(&self) -> Option<Str> {
         let line = self.raf.read_line_sep(b"\r\n")?;
         Some(line.strip_suffix(b"\r\n").map_or(line.clone(), |l| line.slice(..l.len())))
     }
 
-    fn process_line(&mut self, et: &mut ExifTool, line: PStr) {
+    fn process_line(&mut self, et: &mut ExifTool, line: Str) {
         if let Some(c) = rx!(r"^(BEGIN|END):(V?)(\w+)$"; "i").captures(&line) {
             let is_begin = c[1].len() == 5;
             self.process_object(is_begin, &title_case(&c[3]), !c[2].is_empty());
@@ -226,7 +213,7 @@ impl Reader {
     }
 
     /// Process a line with the start or end of an object. `is_v`: its name begins with "V".
-    fn process_object(&mut self, is_begin: bool, what: &PStr, is_v: bool) {
+    fn process_object(&mut self, is_begin: bool, what: &Str, is_v: bool) {
         if matches!(what.as_bytes(), b"Card" | b"Calendar" | b"Note") {
             if is_begin {
                 self.levels = vec![Level::default()]; // reset group counters
@@ -236,7 +223,7 @@ impl Reader {
             return;
         }
         // absorb top-level component into family 1 group name
-        if pdata!("VCard.pm/isComponent").contains(what) {
+        if tables::vcard::IS_COMPONENT.has(what) {
             if is_begin && self.component.is_none() {
                 // begin a new top-level component
                 self.levels = vec![Level::default()];
@@ -262,7 +249,7 @@ impl Reader {
     }
 
     /// Tag ID and name for a property, and its definition. Also sets the family 1 group.
-    fn new_property(&self, et: &mut ExifTool, prop: &PStr) -> Property {
+    fn new_property(&self, et: &mut ExifTool, prop: &Str) -> Property {
         let mut tag = prop.clone();
         // set group if it exists
         et.set_group1 = match prop.iter().position(|&b| b == b'.').filter(|&i| i > 0) {
@@ -270,7 +257,7 @@ impl Reader {
                 tag = prop.slice(i + 1..);
                 Some(title_case(&prop[..i]))
             }
-            None => self.component.as_ref().map(|c| pcat![c, self.comp_num.get(c).unwrap_or(&0).to_string()]),
+            None => self.component.as_ref().map(|c| strcat![c, self.comp_num.get(c).unwrap_or(&0).to_string()]),
         };
         // preserve mixed case in name if it exists
         let has_lower = tag.iter().any(u8::is_ascii_lowercase);
@@ -282,7 +269,7 @@ impl Reader {
         if let Some(t) = &source {
             name = t.name(); // use our name
         } else if let Some(n) = name.strip_prefix(b"X-") {
-            name = PStr::from(n).ucfirst(); // remove leading "X-" from name if it exists
+            name = Str::from(n).ucfirst(); // remove leading "X-" from name if it exists
         }
         // add object name(s) to tag if necessary
         for i in (0..self.levels.len() - 1).rev() {
@@ -303,7 +290,7 @@ impl Reader {
         Property { tag, name, source, params: FxHashMap::default() }
     }
 
-    fn save(&self, et: &mut ExifTool, prop: Property, mut val: PStr) {
+    fn save(&self, et: &mut ExifTool, prop: Property, mut val: Str) {
         let Property { mut tag, mut name, source, mut params } = prop;
         let mut add = |s: &[u8]| {
             tag = [&tag[..], s].concat().into();
@@ -332,7 +319,7 @@ impl Reader {
             let param = source.as_ref().map_or_else(|| p.into(), |t| t.name());
             let text = decode_vcard_text(et, val, None);
             // add parameter to tag ID and name
-            let tag: PStr = [&tag[..], p.as_bytes()].concat().into();
+            let tag: Str = [&tag[..], p.as_bytes()].concat().into();
             let name = [&name[..], &param].concat().into();
             let info = get_vcard_tag(et, self.table, &tag, &name, source.as_ref(), lang);
             et.handle_tag_with(self.table, &tag, text, Parms { tag_info: info, ..Parms::default() });
@@ -343,7 +330,7 @@ impl Reader {
 impl Property {
     /// Parse the parameters after the name of a property. Returns the value of the property, or
     /// `None` if the line isn't valid.
-    fn read_params(&mut self, line: &[u8]) -> Option<PStr> {
+    fn read_params(&mut self, line: &[u8]) -> Option<Str> {
         let mut rest = line;
         while let Some(s) = rest.strip_prefix(b";") {
             let len = s.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'-').count();
@@ -364,7 +351,7 @@ impl Property {
             self.params.insert(param, unescape(&val, b',').into());
             rest = s;
         }
-        rest.strip_prefix(b":").map(PStr::from)
+        rest.strip_prefix(b":").map(Str::from)
     }
 }
 

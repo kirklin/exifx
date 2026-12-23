@@ -1,24 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Characteristics of TXT and CSV files (`Text.pm`).
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::charset::is_utf8;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::filetype::TEST_LEN;
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{PStr, Regex};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::Text" =>
-    Process ProcessTXT = |et, dir, _| process_txt(et, dir);
-}
+use crate::regex::Regex;
+use crate::value::Str;
 
 /// What the start of a file tells about its text.
 struct Encoding {
     name: &'static str,
     /// Newline sequence, or empty if there is none.
-    newline: PStr,
+    newline: Str,
     /// Is there a byte order mark? (`None` if that makes no sense for the encoding.)
     bom: Option<bool>,
     /// Result of `IsUTF8`. `None` for UTF-16 and UTF-32.
@@ -28,7 +25,7 @@ struct Encoding {
 /// Make our best guess at the character encoding (EBCDIC is not supported). `None` if this is
 /// probably not a text file.
 fn guess_encoding(data: &[u8]) -> Option<Encoding> {
-    let newline = |re: &Regex| -> PStr {
+    let newline = |re: &Regex| -> Str {
         // (remove nulls from newline sequence)
         let nl = re.captures(data).map_or(&b""[..], |c| c.get(1).unwrap_or_default());
         nl.iter().copied().filter(|&b| b != 0).collect::<Vec<u8>>().into()
@@ -73,9 +70,7 @@ fn encoding_8bit(data: &[u8]) -> &'static str {
 }
 
 /// Extract some stats from a text file. Returns 1 on success, 0 if this wasn't a text file.
-///
-/// @perl Image::ExifTool::Text::ProcessTXT
-fn process_txt(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_txt(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let fast = et.options.fast_scan.to_num();
     let mut data = dir.get("TestBuff").data();
@@ -122,12 +117,12 @@ fn process_txt(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 /// Generate stats for CSV files.
 fn csv_stats(et: &mut ExifTool, raf: &Raf, table: Table) {
     let mut format: Option<(&str, i64)> = None; // (delimiter and number of columns)
-    let mut quote: Option<PStr> = None;
+    let mut quote: Option<Str> = None;
     let mut rows = 0;
     while let Some(line) = raf.read_line() {
         if let Some((delim, _)) = format {
             if quote.is_none() {
-                quote = quoted(delim).captures(&line).map(|c| c.pstr(2));
+                quote = quoted(delim).captures(&line).map(|c| c.str(2));
             }
         } else {
             format = Some(csv_format(&line, &mut quote));
@@ -158,7 +153,7 @@ fn quoted(delim: &str) -> &'static Regex {
 }
 
 /// Delimiter and number of columns in the first line of a CSV file.
-fn csv_format(line: &[u8], quote: &mut Option<PStr>) -> (&'static str, i64) {
+fn csv_format(line: &[u8], quote: &mut Option<Str>) -> (&'static str, i64) {
     let count = |text: &[u8], delim: u8| text.iter().filter(|&&b| b == delim).count() as i64;
     let (comma, semicolon, tab) = (count(line, b','), count(line, b';'), count(line, b'\t'));
     let (delim, mut n) = if comma > semicolon && comma > tab {
@@ -172,24 +167,24 @@ fn csv_format(line: &[u8], quote: &mut Option<PStr>) -> (&'static str, i64) {
     };
     // account for delimiters in quotes (simplistically)
     for c in quoted(delim).captures_iter(line) {
-        *quote = Some(c.pstr(2));
+        *quote = Some(c.str(2));
         n -= count(&c[3], delim.as_bytes()[0]);
     }
     (delim, n + 1)
 }
 
 /// Count lines/words and check encoding of the rest of the file.
-fn text_stats(et: &mut ExifTool, raf: &Raf, table: Table, encoding: &'static str, mut newline: PStr, mut utf8: i64) {
+fn text_stats(et: &mut ExifTool, raf: &Raf, table: Table, encoding: &'static str, mut newline: Str, mut utf8: i64) {
     let mut enc = encoding;
     let (mut lines, mut words) = (0, 0);
-    let sep = if newline.is_empty() { PStr::from("\n") } else { newline.clone() };
+    let sep = if newline.is_empty() { Str::from("\n") } else { newline.clone() };
     while let Some(line) = raf.read_line_sep(&sep) {
         lines += 1;
         words += line.split(|b| matches!(b, b' ' | b'\t'..=b'\r')).filter(|w| !w.is_empty()).count() as i64;
         if newline.is_empty() {
             if let Some(c) = rx!(r"(\r\n|\r|\n)$").captures(&line) {
                 // (the first line must have been longer than 64 kB)
-                newline = c.pstr(1);
+                newline = c.str(1);
                 et.value.insert("Newlines".into(), (&newline).into());
             }
         }

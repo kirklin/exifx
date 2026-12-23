@@ -7,27 +7,25 @@
 
 use super::json::process_json;
 use super::xmp::{self, Attrs};
+use crate::{groups, taginfo};
+use crate::codec::zlib::raw_inflate;
+use crate::engine::{addr, ExifTool};
 use crate::engine::binary::{be16, be32, get64u, get64u_sv, get8u, get_double, get_float, set_order, Order};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::DirInfo;
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, require, table, Table};
+use crate::engine::table::{add_tag_to_table, capitalize_words, remove_illegal, table, Table};
 use crate::engine::tag::{same_tag, TagRef};
-use crate::engine::{addr, ExifTool};
-use crate::perl::zlib::raw_inflate;
-use crate::perl::{self, Hv, PStr, Sv};
-use crate::{groups, pdata, taginfo};
-
-crate::subs! { "Image::ExifTool::PLIST" =>
-    Process ProcessPLIST = process_plist;
-    Process ProcessBinaryPLIST = |et, dir, t| process_binary_plist(et, dir, Some(t).filter(|t| !t.is_none())).into();
-}
+use crate::tables::{self, print_date};
+use crate::tables::def::Conv;
+use crate::value::{Hv, LookUp, Str, Value};
 
 /// What is remembered while a property list is read.
 #[derive(Default)]
 struct State {
     /// `PListKeys`: the keys that contain the current value.
-    keys: Vec<PStr>,
+    keys: Vec<Str>,
     /// `LastPListTag`: the last tag that was found.
     last_tag: Option<TagRef>,
 }
@@ -42,47 +40,45 @@ fn next_tag(et: &mut ExifTool, info: &TagRef) {
 }
 
 /// Add the definition of a tag which isn't in the table.
-fn add_tag(et: &mut ExifTool, table: Table, tag: &PStr, name: &[u8], is_date: bool) -> TagRef {
+fn add_tag(et: &mut ExifTool, table: Table, tag: &Str, name: &[u8], is_date: bool) -> TagRef {
     if et.options.verbose.truthy() {
         et.vprint(0, [et.indent.as_bytes(), b"[adding ", tag, b"]\n"].concat());
     }
-    let info = taginfo! { "Name" => PStr::from(name).ucfirst(), "List" => 1 };
+    let info = taginfo! { "Name" => Str::from(name).ucfirst(), "List" => 1 };
     if is_date {
         info.set_groups(groups!(2 => "Time"));
-        info.set("PrintConv", "$self->ConvertDateTime($val)");
+        info.set_print_conv(Some(Conv::Func(print_date)));
     }
     add_tag_to_table(table, tag, info, false)
 }
 
 // ---- XML ----------------------------------------------------------------------------------
 
-/// `FoundTag($et, $table, $props, $val, $attrs)`: we found a PLIST XML property name/value.
+/// `FoundTag`: we found a PLIST XML property name/value.
 /// `props` are the names of all elements that contain the value. Returns 1 if this was a valid
 /// tag.
-///
-/// @perl Image::ExifTool::PLIST::FoundTag
-pub fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _: Option<&Attrs>) -> i64 {
+pub fn found_tag(et: &mut ExifTool, table: Table, props: &[Str], val: &Str, _: Option<&Attrs>) -> i64 {
     let Some(prop) = props.last() else { return 0 };
     if et.verbose() > 1 {
         let text = et.printable(&val.into(), None);
         et.vprint(0, [et.indent.as_bytes(), b"[", &props.join(&b'/'), b" = ", &text, b"]\n"].concat());
     }
     // un-escape XML character entities
-    let mut val = Sv::Str(xmp::unescape_xml(val));
+    let mut val = Value::Str(xmp::unescape_xml(val));
 
     // handle the various PLIST properties
     match prop.as_bytes() {
-        b"data" => val = Sv::bin(decode_data(&val.to_pstr())),
-        b"date" => val = xmp::convert_xmp_date(&val.to_pstr(), false).0.into(),
+        b"data" => val = Value::bin(decode_data(&val.to_str())),
+        b"date" => val = xmp::convert_xmp_date(&val.to_str(), false).0.into(),
         b"true" | b"false" => val = prop.ucfirst().into(),
         _ => {
             // convert from UTF8 to ExifTool Charset
-            let text = et.decode(&val.to_pstr(), "UTF8");
+            let text = et.decode(&val.to_str(), "UTF8");
             if prop == "key" {
                 let keys = &mut et.state::<State>().keys;
                 // (a top-level key should be plist/dict/key)
                 let level = props.len().saturating_sub(3);
-                keys.resize(level, PStr::EMPTY);
+                keys.resize(level, Str::EMPTY);
                 // save key names to be used in tag name
                 keys.push(text);
                 return 0;
@@ -94,7 +90,7 @@ pub fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _:
     if keys.is_empty() {
         return 0; // can't store value if no associated key
     }
-    let tag = PStr::from(keys.join(&b'/')); // generate tag ID from 'key' values
+    let tag = Str::from(keys.join(&b'/')); // generate tag ID from 'key' values
     let info = table.info(&tag).unwrap_or_else(|| {
         // generate tag name from ID
         let name = tag.strip_prefix(b"MetaDataList//").unwrap_or(&tag); // shorten long MODD metadata tag names
@@ -105,15 +101,15 @@ pub fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _:
     });
     next_tag(et, &info);
     // override file type if applicable
-    if let Some(file_type) = pdata!("PLIST.pm/plistType").lookup(&tag[..]) {
+    if let Some(file_type) = tables::plist::PLIST_TYPE.look_up(&tag[..]) {
         if et.file_type == "XMP" {
-            et.override_file_type(file_type.text(), None, None);
+            et.override_file_type(file_type, None, None);
         }
     }
     // handle compressed PLIST/JSON data
     if info.flag("CompressedPLIST") && val.is_scalar_ref() && !val.data().starts_with(b"bplist00") {
         match raw_inflate(&val.data()) {
-            Some(data) => val = Sv::bin(data),
+            Some(data) => val = Value::bin(data),
             None => {
                 et.warn(format!("Error inflating PLIST::{}", info.name()));
             }
@@ -130,7 +126,7 @@ fn strip_name(name: &[u8]) -> &[u8] {
 }
 
 /// MODD files use ASCII-hex encoded "data", but the PLIST DTD specifies Base64 encoding.
-fn decode_data(val: &PStr) -> PStr {
+fn decode_data(val: &Str) -> Str {
     let digits = val.strip_suffix(b"\n").unwrap_or(val);
     let is_hex = !digits.is_empty() && digits.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !is_hex || val.len() & 1 != 0 {
@@ -163,7 +159,7 @@ struct Objects {
 const MAX_DEPTH: usize = 1000;
 
 /// Access routines to read various-sized integer values.
-fn read_int(d: &[u8], pos: i64, size: i64) -> Option<Sv> {
+fn read_int(d: &[u8], pos: i64, size: i64) -> Option<Value> {
     Some(match size {
         1 => get8u(d, pos).into(),
         2 => be16(d, pos).into(),
@@ -175,12 +171,10 @@ fn read_int(d: &[u8], pos: i64, size: i64) -> Option<Sv> {
 }
 
 impl Objects {
-    /// `ExtractObject($et, $plistInfo, $parent)`: extract object at the current file position.
+    /// `ExtractObject`: extract object at the current file position.
     /// `parent` is the ID of the tag that contains it. Returns `None` if there was an error.
     /// Tags are saved while dictionaries are read, which are returned as empty hashes then.
-    ///
-    /// @perl Image::ExifTool::PLIST::ExtractObject, Image::ExifTool::PLIST::Get24u
-    fn extract(&mut self, et: &mut ExifTool, parent: Option<&PStr>) -> Option<Sv> {
+    fn extract(&mut self, et: &mut ExifTool, parent: Option<&Str>) -> Option<Value> {
         self.left = self.left.checked_sub(1)?;
         if self.depth >= MAX_DEPTH {
             et.warn("Possible deep recursion while parsing PLIST");
@@ -188,13 +182,12 @@ impl Objects {
             return None;
         }
         self.depth += 1;
-        let _call = perl::enter("Image::ExifTool::PLIST::ExtractObject");
         let val = self.extract_value(et, parent);
         self.depth -= 1;
         val
     }
 
-    fn extract_value(&mut self, et: &mut ExifTool, parent: Option<&PStr>) -> Option<Sv> {
+    fn extract_value(&mut self, et: &mut ExifTool, parent: Option<&Str>) -> Option<Value> {
         let buff = self.raf.read_exact(1)?;
         let (kind, size) = (buff[0] >> 4, i64::from(buff[0] & 0x0f));
         match kind {
@@ -213,7 +206,7 @@ impl Objects {
                 let buff = self.raf.read_exact(size + 1)?;
                 Some(read_int(&buff, 0, size + 1).unwrap_or_else(|| match size + 1 {
                     16 => {
-                        require("Image::ExifTool::ASF");
+                        require("ASF");
                         super::asf::get_guid(&buff).into()
                     }
                     _ => buff.iter().fold("0x".to_owned(), |s, b| s + &format!("{b:02x}")).into(),
@@ -222,12 +215,12 @@ impl Objects {
             _ => {
                 let size = if size == 0x0f {
                     // size is stored in extra integer object
-                    let n = self.extract(et, None)?.to_pstr();
+                    let n = self.extract(et, None)?.to_str();
                     let digits = n.strip_suffix(b"\n").unwrap_or(&n);
                     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
                         return None;
                     }
-                    Sv::Str(n).to_int()
+                    Value::Str(n).to_int()
                 } else {
                     size
                 };
@@ -236,7 +229,7 @@ impl Objects {
         }
     }
 
-    fn extract_number(&mut self, kind: u8, size: i64) -> Option<Sv> {
+    fn extract_number(&mut self, kind: u8, size: i64) -> Option<Value> {
         if kind == 1 {
             return read_int(&self.raf.read_exact(size)?, 0, size);
         }
@@ -254,13 +247,13 @@ impl Objects {
     }
 
     /// The part of `ExtractObject` for types with a size.
-    fn extract_sized(&mut self, et: &mut ExifTool, kind: u8, size: i64, parent: Option<&PStr>) -> Option<Sv> {
+    fn extract_sized(&mut self, et: &mut ExifTool, kind: u8, size: i64, parent: Option<&Str>) -> Option<Value> {
         match kind {
             // data (return reference for binary data)
-            4 if size < 1_000_000 || et.options.binary.truthy() => self.raf.read_exact(size).map(Sv::bin),
-            4 => Some(Sv::bin(format!("Binary data {size} bytes"))),
+            4 if size < 1_000_000 || et.options.binary.truthy() => self.raf.read_exact(size).map(Value::bin),
+            4 => Some(Value::bin(format!("Binary data {size} bytes"))),
             // ASCII string
-            5 => self.raf.read_exact(size).map(Sv::from),
+            5 => self.raf.read_exact(size).map(Value::from),
             // UCS-2BE string (might as well support surrogates too)
             6 => {
                 let buff = self.raf.read_exact(size.checked_mul(2)?)?;
@@ -289,7 +282,7 @@ impl Objects {
                     }
                     list.extend(self.extract(et, parent).filter(|v| !v.is_hash()));
                 }
-                Some(Sv::list(list))
+                Some(Value::list(list))
             }
             _ => None,
         }
@@ -297,7 +290,7 @@ impl Objects {
 
     /// The part of `ExtractObject` for a dictionary, given the positions of the keys and after
     /// them those of the values.
-    fn extract_dict(&mut self, et: &mut ExifTool, refs: &[i64], parent: Option<&PStr>) -> Option<Sv> {
+    fn extract_dict(&mut self, et: &mut ExifTool, refs: &[i64], parent: Option<&Str>) -> Option<Value> {
         // prevent infinite recursion
         if parent.is_some_and(|p| p.len() > 1000) {
             et.warn("Possible deep recursion while parsing PLIST");
@@ -311,7 +304,7 @@ impl Objects {
                 return None;
             }
             let key = match self.extract(et, None) {
-                Some(k) if !k.to_pstr().is_empty() => k.to_pstr(),
+                Some(k) if !k.to_str().is_empty() => k.to_str(),
                 _ => continue, // silently ignore bad dict entries
             };
             // get the entry value
@@ -334,19 +327,19 @@ impl Objects {
                 capitalize_words(&mut name);
                 remove_illegal(&mut name);
                 if name.len() < 2 || matches!(name[0], b'-' | b'0'..=b'9') {
-                    name = [b"Tag", &PStr::from(name).ucfirst()[..]].concat();
+                    name = [b"Tag", &Str::from(name).ucfirst()[..]].concat();
                 }
                 add_tag(et, table, &tag, &name, self.is_date)
             });
             next_tag(et, &info);
             et.handle_tag(table, &tag, obj);
         }
-        Some(Sv::hash(dict))
+        Some(Value::hash(dict))
     }
 }
 
 /// Make sure this is a valid structure field name.
-fn field_name(key: &PStr, index: usize) -> PStr {
+fn field_name(key: &Str, index: usize) -> Str {
     let valid = key.strip_suffix(b"\n").unwrap_or(key);
     if valid.is_empty() || !valid.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
         format!("Tag{index}").into() // (generate fake tag name if it had illegal characters)
@@ -360,8 +353,6 @@ fn field_name(key: &PStr, index: usize) -> PStr {
 /// Process binary PLIST data. Returns true on success, with the value of the property list in
 /// the "Value" entry of `dir`. Without a table no tags are saved, but the value contains all
 /// dictionaries.
-///
-/// @perl Image::ExifTool::PLIST::ProcessBinaryPLIST
 pub fn process_binary_plist(et: &mut ExifTool, dir: &mut DirInfo, table: Option<Table>) -> bool {
     if !dir.flag("NoVerboseDir") {
         et.verbose_dir("Binary PLIST", None, None);
@@ -382,6 +373,11 @@ pub fn process_binary_plist(et: &mut ExifTool, dir: &mut DirInfo, table: Option<
     let ok = val.is_some();
     dir.set("Value", val);
     ok
+}
+
+/// The same for a directory.
+pub fn process_binary_plist_dir(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    process_binary_plist(et, dir, Some(table).filter(|t| !t.is_none())).into()
 }
 
 /// Read and parse the trailer and the offset table. Also returns the position of the top object.
@@ -407,9 +403,7 @@ fn read_offset_table(raf: Raf, tags: Option<Table>) -> Option<(Objects, i64)> {
 
 /// Extract information from a PLIST file (binary, XML or JSON format). Returns 1 on success, 0
 /// if this wasn't valid PLIST.
-///
-/// @perl Image::ExifTool::PLIST::ProcessPLIST
-fn process_plist(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 {
+pub fn process_plist(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 {
     let start = dir.start().max(0) as usize;
     if dir.data_pt.as_ref().is_none_or(|d| d.get(start) == Some(&b'<')) {
         // process XML PLIST data using the XMP module
@@ -422,7 +416,7 @@ fn process_plist(et: &mut ExifTool, dir: &mut DirInfo, tag_table: Table) -> i64 
     }
     let data = match (&dir.raf, &dir.data_pt) {
         (Some(raf), _) => {
-            let buff = if raf.seek(0, 0) { raf.read(64) } else { PStr::EMPTY };
+            let buff = if raf.seek(0, 0) { raf.read(64) } else { Str::EMPTY };
             if buff.is_empty() {
                 return 0;
             }

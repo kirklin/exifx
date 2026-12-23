@@ -4,16 +4,16 @@
 //! which consist of properties in a format of their own.
 
 use super::asf::get_guid;
+use crate::{rx, strf, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, le16, le32, read_value, set_order, Order};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, make_tag_name, table, Table};
 use crate::engine::tag::{TagId, TagInfo};
-use crate::engine::ExifTool;
-use crate::perl::pstr::substr_from;
-use crate::perl::regex::split_words;
-use crate::perl::{num, PStr, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::regex::split_words;
+use crate::value::{num, LookUp, Str, Value};
+use crate::value::string::substr_from;
 
 /// Start of the data that the first back references of compressed text refer to.
 const RTF_DICTIONARY: &[u8] = b"{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}\
@@ -28,18 +28,16 @@ const MAX_NULLS: i64 = 100_000;
 
 /// Decompress RTF text (ref <https://metacpan.org/pod/Mail::Exchange::Message>). Returns an
 /// empty string on error.
-///
-/// @perl Image::ExifTool::TNEF::DecompressRTF
-fn decompress_rtf(et: &mut ExifTool, data: &[u8]) -> PStr {
+pub fn decompress_rtf(et: &mut ExifTool, data: &[u8]) -> Str {
     if data.len() <= 16 {
-        return PStr::EMPTY;
+        return Str::EMPTY;
     }
     match le32(data, 8) {
         0x414c_454d => return substr_from(data, 16).into(),
         0x7546_5a4c => {}
         comp => {
             et.warn(format!("Unknown RTF compression 0x{comp:x}"));
-            return PStr::EMPTY;
+            return Str::EMPTY;
         }
     }
     let mut dict = RTF_DICTIONARY.to_vec();
@@ -80,7 +78,7 @@ fn decompress_rtf(et: &mut ExifTool, data: &[u8]) -> PStr {
 
 /// Reader for the properties of a message or an attachment.
 struct Properties<'a> {
-    data: &'a PStr,
+    data: &'a Str,
     data_pos: i64,
     len: i64,
     pos: i64,
@@ -91,7 +89,7 @@ struct Properties<'a> {
 struct PropType {
     code: i64,
     /// Name of the format
-    format: PStr,
+    format: Str,
     /// Number of values
     count: i64,
     /// Set if there is a count in the data, and any number of values
@@ -147,7 +145,7 @@ impl Properties<'_> {
             count = get32u(self.data, self.pos);
             self.pos += 4;
         }
-        let format = pdata!("TNEF.pm/propType").lookup_int(code)?.to_pstr();
+        let format = Str::from(tables::tnef::PROP_TYPE.look_up(code)?);
         if format == "null" {
             count = count.min(MAX_NULLS);
         }
@@ -160,8 +158,8 @@ impl Properties<'_> {
         while kind.count != 0 {
             let format = kind.format.to_text();
             // byte count for non-integer fixed-size formats
-            let mut size = pdata!("TNEF.pm/fmtSize").lookup(&kind.format).map_or(0, |n| n.to_int());
-            let mut val = Sv::Undef;
+            let mut size = tables::tnef::FMT_SIZE.look_up(&kind.format).unwrap_or(0);
+            let mut val = Value::Undef;
             if size == 0 {
                 if let Some(c) = rx!(r"(\d+)").captures(&kind.format) {
                     size = kind.count * c.int(1) / 8;
@@ -187,7 +185,7 @@ impl Properties<'_> {
                 val = self.read_numbers(&kind, size);
                 kind.count = 1; // (read them all already)
             } else {
-                val = convert_text(et, &format, val.to_pstr());
+                val = convert_text(et, &format, val.to_str());
             }
             let parms = Parms {
                 data_pos: Some(self.data_pos),
@@ -206,9 +204,9 @@ impl Properties<'_> {
     /// (GUID's are not a supported format, so there is a warning on the console for these, and
     /// they are extracted as binary data. ExifTool has code to convert them to text, but it
     /// isn't reached.)
-    fn read_numbers(&self, kind: &PropType, size: i64) -> Sv {
+    fn read_numbers(&self, kind: &PropType, size: i64) -> Value {
         let val = read_value(self.data, self.pos, &kind.format, Some(kind.count), Some(size));
-        let convert: fn(&Sv) -> Sv = match kind.code {
+        let convert: fn(&Value) -> Value = match kind.code {
             // currency
             0x06 => |v| num::div(v, &10000.into()).unwrap_or_default(),
             // OLE date: convert time from days since Dec 30, 1899
@@ -226,9 +224,9 @@ impl Properties<'_> {
         if val.is_undef() {
             num::warn_undef_var("$val", "split");
         }
-        let mut list: Vec<Sv> = split_words(&val.to_pstr()).into_iter().map(|w| convert(&w.into())).collect();
+        let mut list: Vec<Value> = split_words(&val.to_str()).into_iter().map(|w| convert(&w.into())).collect();
         if list.len() > 1 {
-            Sv::list(list)
+            Value::list(list)
         } else {
             list.pop().unwrap_or_default()
         }
@@ -236,8 +234,8 @@ impl Properties<'_> {
 }
 
 /// Convert a value with a variable size.
-fn convert_text(et: &mut ExifTool, format: &str, val: PStr) -> Sv {
-    let trim = |v: PStr| rx!(r"\0+$").replace(&v, |_| PStr::EMPTY).unwrap_or(v);
+fn convert_text(et: &mut ExifTool, format: &str, val: Str) -> Value {
+    let trim = |v: Str| rx!(r"\0+$").replace(&v, |_| Str::EMPTY).unwrap_or(v);
     match format {
         "Unicode" => trim(et.decode(&val, "UTF16")).into(),
         "string" => {
@@ -246,15 +244,13 @@ fn convert_text(et: &mut ExifTool, format: &str, val: PStr) -> Sv {
             let charset = et.get("Charset");
             if charset.truthy() { et.decode(&val, &charset.to_text()).into() } else { val.into() }
         }
-        "undef" if !val.is_empty() => Sv::bin(val), // change to a binary data reference
+        "undef" if !val.is_empty() => Value::bin(val), // change to a binary data reference
         _ => val.into(),
     }
 }
 
 /// Process TNEF message properties.
-///
-/// @perl Image::ExifTool::TNEF::ProcessProps
-fn process_props(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_props(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data().clone();
     if data.len() <= 4 {
         return 0;
@@ -271,9 +267,7 @@ fn process_props(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Extract information from a TNEF file.
-///
-/// @perl Image::ExifTool::TNEF::ProcessTNEF
-fn process_tnef(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_tnef(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid TNEF file (read TNEFHeader and TNEFVersion)
     let Some(head) = raf.read_exact(0x15) else { return 0 };
@@ -296,9 +290,9 @@ fn process_tnef(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         let val = match &format {
             Some(f) if f == "date" && data.len() >= 12 => {
                 let d: [i64; 6] = std::array::from_fn(|i| le16(&data, 2 * i));
-                psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", d[0], d[1], d[2], d[3], d[4], d[5]).into()
+                strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d", d[0], d[1], d[2], d[3], d[4], d[5]).into()
             }
-            Some(_) => Sv::Undef,
+            Some(_) => Value::Undef,
             None => data.clone().into(),
         };
         let parms = Parms {
@@ -309,18 +303,12 @@ fn process_tnef(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         };
         et.handle_tag_with(table, tag, val, parms);
         if tag == 0x069005 {
-            et.doc_num = Sv::Undef; // end of attachment
+            et.doc_num = Value::Undef; // end of attachment
         }
         raf.seek(2, 1); // skip checksum
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
-}
-
-crate::subs! { "Image::ExifTool::TNEF" =>
-    Process ProcessTNEF = process_tnef;
-    Process ProcessProps = process_props;
-    Val DecompressRTF = |et, a| decompress_rtf(et, &a.get(1).cloned().unwrap_or_default().to_pstr()).into();
 }
 
 #[cfg(test)]

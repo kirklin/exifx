@@ -2,13 +2,13 @@
 //! The Contents stream of Flash and Scene7 vignette files.
 
 use super::State;
+use crate::engine::ExifTool;
 use crate::engine::binary::le32;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::filetype::set_file_description;
-use crate::engine::registry::find_code;
 use crate::engine::table::Table;
-use crate::engine::ExifTool;
-use crate::perl::PStr;
+use crate::formats::xmp::process_xmp;
+use crate::value::Str;
 
 /// Position and type of an image in a vignette file.
 #[derive(Default)]
@@ -16,16 +16,14 @@ pub(super) struct ImagePosition {
     /// The rectangle
     pub(super) rect: String,
     /// "Cache", "Mask"...
-    pub(super) class: Option<PStr>,
+    pub(super) class: Option<Str>,
 }
 
 /// Scan for XMP in FLA Contents (ref PH).
 ///
 /// Notes: FLA format is proprietary and I couldn't find any documentation, so this routine is
 /// entirely based on observations from sample files.
-///
-/// @perl Image::ExifTool::FlashPix::ProcessContents
-pub(super) fn process_contents(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_contents(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     // all of my FLA samples contain "Contents" data, and no other FPX-like samples have
     // this (except Scene7 VNT viles), but check the data for a familiar pattern to be
@@ -44,7 +42,7 @@ pub(super) fn process_contents(et: &mut ExifTool, dir: &mut DirInfo, table: Tabl
                 dir.data_pt = Some(data.slice(data.len() - 1..));
                 dir.dir_start = Some(0);
             }
-            et.call_process(&find_code("Image::ExifTool::XMP::ProcessXMP"), dir, table);
+            process_xmp(et, dir, table);
             // override format if not already FLA but XMP-dc:Format indicates it is
             let format = et.value.get(&b"Format"[..]);
             is_fla |= et.file_type != "FLA" && format.is_some_and(|f| f.str_eq("application/vnd.adobe.fla"));
@@ -67,7 +65,7 @@ fn is_flash(data: &[u8]) -> bool {
 }
 
 /// Read the information from a Scene7 vignette (VNT) file. Nothing is done if this isn't one.
-fn read_vignette(et: &mut ExifTool, data: &PStr, table: Table) {
+fn read_vignette(et: &mut ExifTool, data: &Str, table: Table) {
     const END: &[u8] = b"\x60\xa1\x3f\x22\0\0\0\0\0";
     if !data.starts_with(b"\0\0\0\0") {
         return;
@@ -123,7 +121,7 @@ fn find_images(data: &[u8], images: &mut rustc_hash::FxHashMap<i64, ImagePositio
         duplicates += usize::from(images.contains_key(&index));
         let image = images.entry(index).or_default();
         image.rect = [8, 12, 16, 20].map(|n| le32(coords, n).to_string()).join(" ");
-        if let Some(class) = class.map(PStr::from).filter(PStr::truthy) {
+        if let Some(class) = class.map(Str::from).filter(Str::truthy) {
             image.class = Some(class);
         }
     }

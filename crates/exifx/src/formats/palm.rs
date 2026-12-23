@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Palm.pm`: Palm databases, Mobipocket and Amazon Kindle books.
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, set_order, Order};
 use crate::engine::charset::charset_name;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{PStr, Sv};
-
-crate::subs! { "Image::ExifTool::Palm" =>
-    Process ProcessEXTH = process_exth;
-    Process ProcessPDB = process_pdb;
-}
+use crate::value::{LookUp, Str, Value};
 
 /// Process the MOBI extended header.
-///
-/// @perl Image::ExifTool::Palm::ProcessEXTH
-fn process_exth(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_exth(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let encoding = dir.get("Encoding").defined().map_or("UTF8".into(), |v| v.to_text());
     let len = data.len() as i64;
@@ -34,10 +27,10 @@ fn process_exth(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             break;
         }
         let parms = Parms { data_pos: dir.data_pos, index: Some(index), ..Parms::at(&data, pos + 8, size - 8) };
-        if let Some(key) = et.handle_tag_with(table, tag, Sv::Undef, parms) {
+        if let Some(key) = et.handle_tag_with(table, tag, Value::Undef, parms) {
             // recode text if necessary (this doesn't change the second and later items of a list,
             // because the value is a reference then)
-            if let Sv::Str(val) = et.raw_value(&key) {
+            if let Value::Str(val) = et.raw_value(&key) {
                 let val = et.decode(&val, &encoding);
                 et.value.insert(key, val.into());
             }
@@ -49,14 +42,12 @@ fn process_exth(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Extract information from a Palm DB file.
-///
-/// @perl Image::ExifTool::Palm::ProcessPDB
-fn process_pdb(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_pdb(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid Palm DB file
     let Some(header) = raf.read_exact(86) else { return 0 };
-    let Some(ty) = pdata!("Palm.pm/palmTypes").lookup(header.slice(60..68)) else { return 0 };
-    let is_mobi = ty.text() == "Mobipocket";
+    let Some(ty) = tables::palm::PALM_TYPES.look_up(&header[60..68]) else { return 0 };
+    let is_mobi = ty == "Mobipocket";
 
     // read and process the Palm DB file header
     et.set_file_type_to(Some(if is_mobi { "MOBI" } else { "PDB" }), None, None);
@@ -87,13 +78,13 @@ fn process_mobi(et: &mut ExifTool, raf: &Raf, offset: i64) {
     // get text encoding
     let code_page = et.get("CodePage");
     let encoding = Some(code_page)
-        .filter(Sv::truthy)
+        .filter(Value::truthy)
         .and_then(|c| charset_name(format!("cp{}", c.to_text()).as_bytes()))
-        .map_or("UTF8".to_string(), |c| c.to_text().into_owned());
+        .unwrap_or("UTF8");
 
     // extract the BookName string
     let name = raf.read_at(offset + get32u(&header, 84), get32u(&header, 88)).unwrap_or("<err>".into());
-    let name = et.decode(&name, &encoding);
+    let name = et.decode(&name, encoding);
     et.value.insert("BookName".into(), name.into());
 
     // process the MOBI extended header if it exists:
@@ -114,6 +105,6 @@ fn process_mobi(et: &mut ExifTool, raf: &Raf, offset: i64) {
     };
     let mut dir = DirInfo { data_pt: Some(data), data_pos: Some(pos + 12), ..DirInfo::default() }
         .with("NumEntries", get32u(&exth, 8))
-        .with("Encoding", PStr::from(encoding));
+        .with("Encoding", Str::from(encoding));
     et.process_directory(&mut dir, table("Palm::EXTH"));
 }

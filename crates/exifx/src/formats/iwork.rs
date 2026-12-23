@@ -4,30 +4,26 @@
 
 use super::xmp::{unescape_xml, Attrs, ParseOpts};
 use super::zip::{handle_member, Zip};
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::pstr::index;
-use crate::perl::{PStr, Sv};
-use crate::{pdata, rx};
+use crate::value::{LookUp, Str, Value};
+use crate::value::string::index;
 
 /// Generate a tag ID for this XML tag.
-///
-/// @perl Image::ExifTool::iWork::GetTagID
-fn get_tag_id(props: &[PStr]) -> Option<PStr> {
+fn get_tag_id(props: &[Str]) -> Option<Str> {
     let (first, last) = (props.first()?, props.last()?);
     if rx!(r"^\w+:ID$").is_match(last) {
         return None; // ignore ID tags
     }
-    let tag = rx!(r"^.*?:(.*)").captures(first).map_or_else(|| first.clone(), |c| c.pstr(1));
+    let tag = rx!(r"^.*?:(.*)").captures(first).map_or_else(|| first.clone(), |c| c.str(1));
     Some(tag).filter(|t| t.truthy())
 }
 
 /// Handle an XML property found by the XMP parser. Returns 1 if a valid tag was found.
-///
-/// @perl Image::ExifTool::iWork::FoundTag
-fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _: Option<&Attrs>) -> i64 {
+fn found_tag(et: &mut ExifTool, table: Table, props: &[Str], val: &Str, _: Option<&Attrs>) -> i64 {
     if props.is_empty() {
         return 0;
     }
@@ -59,24 +55,24 @@ fn found_tag(et: &mut ExifTool, table: Table, props: &[PStr], val: &PStr, _: Opt
 
 /// Try to determine the file type from the names of the files. If the index file had to be
 /// read, it is returned with its name.
-fn find_type(zip: &mut Zip) -> (Option<&'static str>, Option<(PStr, PStr)>) {
-    let types = pdata!("iWork.pm/iWorkType");
+fn find_type(zip: &mut Zip) -> (Option<&'static str>, Option<(Str, Str)>) {
+    let types = tables::iwork::IWORK_TYPE;
     // read the index file
     if let Some(&i) = zip.members_matching(rx!(r"^index\.(xml|apxl)$")).first() {
         let Ok(data) = zip.contents(i) else { return (None, None) };
         let root = rx!(r"^\s*<\?xml version=[^<]+<(\w+:\w+)"; "s").captures(&data);
-        let file_type = root.and_then(|c| types.lookup(&c[1])).map(|n| n.text());
+        let file_type = root.and_then(|c| types.look_up(&c[1]));
         return (file_type, Some((zip.members()[i].name().clone(), data)));
     }
     let Some(&i) = zip.members_matching(rx!(r"(?i)^.*\.(pages|numbers|key)/Index.*")).first() else {
         return (None, None);
     };
     let ext = rx!(r"\.(pages|numbers|key)"; "i").captures(zip.members()[i].name()).map(|c| c[1].to_ascii_uppercase());
-    (ext.and_then(|e| types.lookup(e)).map(|n| n.text()), None)
+    (ext.and_then(|e| types.look_up(&e[..])), None)
 }
 
 /// The "metadata" section of an XML index file, as an XML file of its own.
-fn metadata_section(data: &[u8]) -> Option<PStr> {
+fn metadata_section(data: &[u8]) -> Option<Str> {
     let start = rx!(r"<(\w+):metadata>").captures(data)?;
     let end_tag = [b"</", &start[1], b":metadata>"].concat();
     let end = index(data, &end_tag, start.end())? + end_tag.len();
@@ -85,25 +81,23 @@ fn metadata_section(data: &[u8]) -> Option<PStr> {
 
 /// Extract information from an iWork file. Upon entry to this routine, the file type has
 /// already been verified as ZIP.
-///
-/// @perl Image::ExifTool::iWork::Process_iWork
 pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
     // trust type given by file extension if available
     let ext = et.file_ext.clone().unwrap_or_default();
-    let mut file_type = pdata!("iWork.pm/iWorkType").lookup(&ext).map(|n| n.text());
+    let mut file_type = tables::iwork::IWORK_TYPE.look_up(&ext);
     let mut index_file = None;
     if file_type.is_none() {
         (file_type, index_file) = find_type(zip);
     }
     let file_type = file_type.unwrap_or("ZIP"); // assume ZIP by default
-    et.set_file_type_to(Some(file_type), pdata!("iWork.pm/mimeType").lookup(file_type).map(|n| n.text()), None);
+    et.set_file_type_to(Some(file_type), tables::iwork::MIME_TYPE.look_up(file_type), None);
 
     for i in 0..zip.len() {
         // get filename of this ZIP member
         let file = zip.members()[i].name().clone();
         et.vprint(0, [b"File: ", &file[..], b"\n"].concat());
         // set the document number and extract ZIP tags
-        et.doc_num = Sv::from(i + 1);
+        et.doc_num = Value::from(i + 1);
         handle_member(et, &zip.members()[i]);
 
         // process only the index XML and JPEG thumbnail/preview files
@@ -117,7 +111,7 @@ pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
             // (after the metadata was extracted from it, only this is left)
             Some((name, data)) if *name == file => {
                 let whole = data.clone();
-                *data = if metadata_section(&whole).is_some() { PStr::EMPTY } else { whole.clone() };
+                *data = if metadata_section(&whole).is_some() { Str::EMPTY } else { whole.clone() };
                 whole
             }
             _ => match zip.contents(i) {
@@ -135,7 +129,7 @@ pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
                 Some(_) => "ThumbnailImage",
                 None => "PreviewImage",
             };
-            et.found_tag(tag, Sv::bin(data));
+            et.found_tag(tag, Value::bin(data));
             continue;
         }
         // process "metadata" section of XML index file
@@ -147,8 +141,5 @@ pub fn process_iwork(et: &mut ExifTool, zip: &mut Zip) {
         };
         et.process_directory(&mut dir, table("iWork::Main"));
     }
-    et.doc_num = Sv::Undef;
-}
-
-crate::subs! { "Image::ExifTool::iWork" =>
+    et.doc_num = Value::Undef;
 }

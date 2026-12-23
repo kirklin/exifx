@@ -4,16 +4,14 @@
 //! The WordDocument stream begins with a File Information Block (FIB). It has the positions of
 //! other information in one of two other streams, the "document tables".
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
+use crate::value::{num, Str, Value};
 
 /// Convert Microsoft DTTM structure to date/time ("0000:00:00 00:00:00" for zero date/time).
-///
-/// @perl Image::ExifTool::FlashPix::ConvertDTTM
-pub(super) fn convert_dttm(val: &Sv) -> String {
+pub fn convert_dttm(val: &Value) -> String {
     num::check_number(val, "$val", "right bitshift (>>)");
     if val.is_undef() {
         num::warn_undef_var("$val", "bitwise and (&)");
@@ -28,9 +26,7 @@ pub(super) fn convert_dttm(val: &Sv) -> String {
 }
 
 /// Process WordDocument stream of MSWord doc file (ref 6).
-///
-/// @perl Image::ExifTool::FlashPix::ProcessWordDocument
-pub(super) fn process_word_document(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_word_document(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let Some(data) = dir.data_pt.clone() else { return 0 };
     // validate the FIB signature
     if data.len() <= 2 || get16u(&data, 0) != 0xa5ec {
@@ -43,7 +39,7 @@ pub(super) fn process_word_document(et: &mut ExifTool, dir: &mut DirInfo, table:
 
 /// Continue parsing the WordDocument stream until we find the FibRgFcLcb, and save the positions
 /// that are needed from it. `None` if it isn't there.
-fn process_table_offsets(et: &mut ExifTool, data: &PStr) -> Option<()> {
+fn process_table_offsets(et: &mut ExifTool, data: &Str) -> Option<()> {
     let len = data.len() as i64;
     let count = |pos: i64| (pos + 2 <= len).then(|| get16u(data, pos));
     let mut pos = 32;
@@ -60,56 +56,54 @@ fn process_table_offsets(et: &mut ExifTool, data: &PStr) -> Option<()> {
     let offsets = offsets.flat_map(|off| [off, off + 4]).map(|off| get32u(data, pos + off).into()).collect();
     let table = table("FlashPix::DocTable");
     // extract ModifyDate if it exists
-    et.handle_tag_with(table, "ModifyDate", Sv::Undef, Parms::at(data, pos + 0x2b8, 8));
-    et.handle_tag(table, "TableOffsets", Sv::list(offsets)); // save for later
+    et.handle_tag_with(table, "ModifyDate", Value::Undef, Parms::at(data, pos + 0x2b8, 8));
+    et.handle_tag(table, "TableOffsets", Value::list(offsets)); // save for later
     Some(())
 }
 
 /// Key of a copy of a tag.
-fn copy_key(tag: &str, copy: usize) -> PStr {
+fn copy_key(tag: &str, copy: usize) -> Str {
     if copy == 0 { tag.into() } else { format!("{tag} ({copy})").into() }
 }
 
 /// Raw value of a tag for the document with a number.
-fn value_for_doc(et: &ExifTool, tag: &str, doc: &PStr) -> Option<Sv> {
+fn value_for_doc(et: &ExifTool, tag: &str, doc: &Str) -> Option<Value> {
     let values = (0..).map(|n| copy_key(tag, n)).map_while(|k| Some((et.value.get(&k)?.clone().defined()?, k)));
     values.into_iter().find(|(_, key)| doc_number(et, key) == *doc).map(|(val, _)| val)
 }
 
 /// Document number of a tag (empty for the main document).
-fn doc_number(et: &ExifTool, key: &PStr) -> PStr {
-    et.tag_extra.get(key).and_then(|e| e.g3.clone()).filter(PStr::truthy).unwrap_or_default()
+fn doc_number(et: &ExifTool, key: &Str) -> Str {
+    et.tag_extra.get(key).and_then(|e| e.g3.clone()).filter(Str::truthy).unwrap_or_default()
 }
 
 /// Process Microsoft Word Document Table.
-///
-/// @perl Image::ExifTool::FlashPix::ProcessDocumentTable
 pub(super) fn process_document_table(et: &mut ExifTool) {
     // loop through TableOffsets for each sub-document
     for i in 0.. {
         let key = copy_key("TableOffsets", i);
-        let Some(offsets) = et.value.get(&key).cloned().and_then(Sv::defined) else { break };
+        let Some(offsets) = et.value.get(&key).cloned().and_then(Value::defined) else { break };
         let doc = doc_number(et, &key);
         // get DocFlags for this sub-document
         let Some(flags) = value_for_doc(et, "DocFlags", &doc) else { continue };
         // get table for this sub-document
         let name = if flags.to_int() & 0x200 != 0 { "Table1" } else { "Table0" };
-        let Some(data) = value_for_doc(et, name, &doc).map(|v| v.to_pstr()) else { continue };
+        let Some(data) = value_for_doc(et, name, &doc).map(|v| v.to_str()) else { continue };
         // extract DOP and LastSavedBy information from document table
-        et.doc_num = Sv::Str(doc); // use same document number
+        et.doc_num = Value::Str(doc); // use same document number
         let table = table("FlashPix::DocTable");
         for (n, tag) in ["DOP", "CommentByBlock", "LastSavedByBlock"].into_iter().enumerate() {
             let (start, len) = (offsets.at(2 * n).to_int(), offsets.at(2 * n + 1).to_int());
             if len != 0 && start + len <= data.len() as i64 {
-                et.handle_tag_with(table, tag, Sv::Undef, Parms::at(&data, start, len));
+                et.handle_tag_with(table, tag, Value::Undef, Parms::at(&data, start, len));
             }
         }
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
     }
     // delete intermediate tags
     for tag in ["TableOffsets", "Table0", "Table1"] {
         for key in (0..).map(|n| copy_key(tag, n)) {
-            if !et.value.get(&key).is_some_and(Sv::is_defined) {
+            if !et.value.get(&key).is_some_and(Value::is_defined) {
                 break;
             }
             et.delete_tag(&key);
@@ -119,14 +113,14 @@ pub(super) fn process_document_table(et: &mut ExifTool) {
 
 /// Reads the texts in a block of the document table.
 struct Texts {
-    data: PStr,
+    data: Str,
     pos: i64,
     end: i64,
 }
 
 impl Texts {
     /// Read UTF-16 text after its length.
-    fn read(&mut self, et: &mut ExifTool) -> Option<PStr> {
+    fn read(&mut self, et: &mut ExifTool) -> Option<Str> {
         if self.pos + 2 > self.end {
             return None;
         }
@@ -142,9 +136,7 @@ impl Texts {
 }
 
 /// Extract names of comment authors (ref 6).
-///
-/// @perl Image::ExifTool::FlashPix::ProcessCommentBy
-pub(super) fn process_comment_by(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_comment_by(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut texts = Texts { data: dir.data(), pos: dir.start(), end: dir.start() + dir.len() };
     et.verbose_dir(dir.name(), None, None);
     while texts.pos + 2 < texts.end {
@@ -155,9 +147,7 @@ pub(super) fn process_comment_by(et: &mut ExifTool, dir: &mut DirInfo, table: Ta
 }
 
 /// Extract last-saved-by names (ref 5).
-///
-/// @perl Image::ExifTool::FlashPix::ProcessLastSavedBy
-pub(super) fn process_last_saved_by(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_last_saved_by(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let mut texts = Texts { data: dir.data(), pos: dir.start(), end: dir.start() + dir.len() };
     if texts.pos + 6 > texts.end {
         return 0;
@@ -168,14 +158,14 @@ pub(super) fn process_last_saved_by(et: &mut ExifTool, dir: &mut DirInfo, table:
     for _ in 0..num / 2 {
         let Some(author) = texts.read(et) else { break };
         let Some(path) = texts.read(et) else { break };
-        et.handle_tag(table, "LastSavedBy", PStr::from([&author[..], b" (", &path, b")"].concat()));
+        et.handle_tag(table, "LastSavedBy", Str::from([&author[..], b" (", &path, b")"].concat()));
     }
     1
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::perl::Sv;
+    use crate::value::Value;
 
     #[test]
     fn convert_dttm() {
@@ -187,7 +177,7 @@ mod tests {
             (0xffff_ffff, "2411:15:31 31:63:00"),
             (0x0123_4567, "1918:03:08 21:39:00"),
         ] {
-            assert_eq!(super::convert_dttm(&Sv::Int(val)), date);
+            assert_eq!(super::convert_dttm(&Value::Int(val)), date);
         }
     }
 }

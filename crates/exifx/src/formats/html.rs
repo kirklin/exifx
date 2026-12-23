@@ -3,72 +3,39 @@
 
 use super::postscript::get_input_record_separator;
 use super::xmp::{escape_xml, unescape_with, unescape_xml};
+use crate::{groups, rx, strcat, tables, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::charset::{self, push_utf8, unpack_utf8, TextOrder};
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
-use crate::engine::ExifTool;
-use crate::perl::{self, wide, PStr, Sv};
-use crate::{groups, pdata, rx, taginfo};
-use crate::pcat;
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::unicode::wide;
+use crate::value::{LookUp, Str};
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
-
-crate::subs! { "Image::ExifTool::HTML" =>
-    Process ProcessHTML = |et, dir, _| process_html(et, dir);
-    Val SetHTMLCharset = set_html_charset;
-    Val EscapeHTML = |_, a| escape_html_as(&text(a), charset(a).as_deref()).into();
-    Val UnescapeHTML = |_, a| unescape_html_as(&text(a), charset(a).as_deref()).into();
-}
-
-/// First argument of a function: the text.
-fn text(args: &[Sv]) -> PStr {
-    args.first().map(Sv::to_pstr).unwrap_or_default()
-}
-
-/// Second argument of a function: the character set of the text, if it is given.
-fn charset(args: &[Sv]) -> Option<String> {
-    args.get(1).filter(|e| e.truthy()).map(|e| e.to_pstr().to_text().into_owned())
-}
-
-/// Set HTMLCharset member based on content type. Returns the original string.
-///
-/// @perl Image::ExifTool::HTML::SetHTMLCharset
-fn set_html_charset(et: &mut ExifTool, args: &[Sv]) -> Sv {
-    let val = args.first().cloned().unwrap_or_default();
-    if let Some(m) = rx!(r#"charset=['"]?([-\w]+)"#).captures(&val.to_pstr()) {
-        let name = pdata!("HTML.pm/htmlCharset").lookup(m[1].to_ascii_lowercase());
-        et.set("HTMLCharset", name.map_or(Sv::Undef, |n| n.to_sv()));
-    }
-    val
-}
 
 /// `$entityName{$num}`: name of a character for a character reference.
 fn entity_name(num: u32) -> Option<&'static str> {
     static NAMES: OnceLock<FxHashMap<i64, &'static str>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
-        let names = pdata!("HTML.pm/entityNum").iter().filter_map(|(name, num)| {
-            Some((num.to_int(), std::str::from_utf8(name).ok()?))
-        });
+        let names = tables::html::ENTITY_NUM.iter().map(|(name, num)| (*num, *name));
         names.filter(|(num, _)| *num != 39).collect() // 'apos' is not valid HTML
     });
     names.get(&num.into()).copied()
 }
 
-/// `EscapeHTML($str)`: escape any special characters for HTML, which includes everything that
+/// `EscapeHTML`: escape any special characters for HTML, which includes everything that
 /// isn't ASCII.
-pub fn escape_html(s: &PStr) -> PStr {
+pub fn escape_html(s: &Str) -> Str {
     escape_html_as(s, None)
 }
 
-/// `EscapeHTML($str, $enc)`: escape a string in the given character set (UTF-8 by default).
-///
-/// @perl Image::ExifTool::HTML::EscapeHTML
-pub fn escape_html_as(s: &PStr, enc: Option<&str>) -> PStr {
+/// `EscapeHTML`: escape a string in the given character set (UTF-8 by default).
+pub fn escape_html_as(s: &Str, enc: Option<&str>) -> Str {
     wide::map(s, |s| escape_bytes(&s, enc))
 }
 
-fn escape_bytes(s: &PStr, enc: Option<&str>) -> PStr {
+fn escape_bytes(s: &Str, enc: Option<&str>) -> Str {
     // escape XML characters
     let s = escape_xml(s);
     if s.is_ascii() {
@@ -80,13 +47,11 @@ fn escape_bytes(s: &PStr, enc: Option<&str>) -> PStr {
         let utf8 = charset::convert(&s, enc, order, "UTF8", order);
         charset::convert(&escape_wide(&utf8), "UTF8", order, enc, order)
     };
-    perl::collect_warnings(convert).0
+    crate::warnings::collect_warnings(convert).0
 }
 
 /// Escape any non-ASCII characters for HTML.
-///
-/// @perl Image::ExifTool::HTML::EscapeChar
-fn escape_wide(s: &[u8]) -> PStr {
+fn escape_wide(s: &[u8]) -> Str {
     let mut out = Vec::with_capacity(s.len() + 16);
     let mut rest = s;
     while let Some((&b, next)) = rest.split_first() {
@@ -120,17 +85,15 @@ fn first_char(s: &[u8]) -> u32 {
     }
 }
 
-/// `UnescapeHTML($str)`: convert character references to UTF-8.
-pub fn unescape_html(s: &PStr) -> PStr {
+/// `UnescapeHTML`: convert character references to UTF-8.
+pub fn unescape_html(s: &Str) -> Str {
     unescape_html_as(s, None)
 }
 
-/// `UnescapeHTML($str, $enc)`: convert character references to the given character set.
-///
-/// @perl Image::ExifTool::HTML::UnescapeHTML
-pub fn unescape_html_as(s: &PStr, enc: Option<&str>) -> PStr {
-    let entities = pdata!("HTML.pm/entityNum");
-    unescape_with(s, &|name| entities.lookup(name).and_then(|n| u32::try_from(n.to_int()).ok()), enc)
+/// `UnescapeHTML`: convert character references to the given character set.
+pub fn unescape_html_as(s: &Str, enc: Option<&str>) -> Str {
+    let entities = tables::html::ENTITY_NUM;
+    unescape_with(s, &|name| entities.look_up(name).and_then(|n| u32::try_from(n).ok()), enc)
 }
 
 /// Read the start of an HTML file up to the end of its header. The result begins after
@@ -152,9 +115,7 @@ fn read_header(raf: &Raf, newline: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Extract information from a HTML file.
-///
-/// @perl Image::ExifTool::HTML::ProcessHTML
-fn process_html(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_html(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // validate HTML or XHTML file
     let buff = raf.read(256);
@@ -181,7 +142,7 @@ fn process_html(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         let (name, attrs) = (&m[1], &m[2]);
         let tag = name.to_ascii_lowercase();
         pos = m.end();
-        let mut val = PStr::EMPTY;
+        let mut val = Str::EMPTY;
         if !rx!("/$").is_match(attrs) { // self-contained XHTML tags end in '/>'
             // look for element close
             match find_end_tag(&doc[pos..], name) {
@@ -213,16 +174,16 @@ fn find_end_tag(doc: &[u8], name: &[u8]) -> Option<usize> {
 }
 
 /// Parse HTML META element.
-fn process_meta(et: &mut ExifTool, attrs: &[u8], val: PStr, newline: &[u8]) {
+fn process_meta(et: &mut ExifTool, attrs: &[u8], val: Str, newline: &[u8]) {
     // tag name is in NAME or HTTP-EQUIV attribute
-    let name: PStr = if let Some(m) = rx!(r#"\bname\s*=\s*['"]?([\w:.-]+)"#; "si").captures(attrs) {
-        m.pstr(1)
+    let name: Str = if let Some(m) = rx!(r#"\bname\s*=\s*['"]?([\w:.-]+)"#; "si").captures(attrs) {
+        m.str(1)
     } else if let Some(m) = rx!(r#"\bhttp-equiv\s*=\s*['"]?([\w:.-]+)"#; "si").captures(attrs) {
         [b"HTTP-equiv.", &m[1]].concat().into()
     } else {
         return; // no name
     };
-    let mut tag: PStr = name.to_ascii_lowercase().into();
+    let mut tag: Str = name.to_ascii_lowercase().into();
     if tag == "0" {
         return;
     }
@@ -230,7 +191,7 @@ fn process_meta(et: &mut ExifTool, attrs: &[u8], val: PStr, newline: &[u8]) {
     let content = rx!(r#"\bcontent\s*=\s*(['"])(.*?)\1"#; "si").captures(attrs);
     let content = content.or_else(|| rx!(r#"\bcontent\s*=\s*(['"]?)([\w:.-]+)"#; "si").captures(attrs));
     let val = match content {
-        Some(m) => m.pstr(2),
+        Some(m) => m.str(2),
         None if val.is_empty() => return,
         None => val,
     };
@@ -241,11 +202,11 @@ fn process_meta(et: &mut ExifTool, attrs: &[u8], val: PStr, newline: &[u8]) {
         match sub_table(et, table, &m[1]) {
             Some(t) => {
                 table = t;
-                tag = m.pstr(2);
+                tag = m.str(2);
             }
             None => tag = [&m[1], b".", &m[2]].concat().into(),
         }
-        group = Some(m.pstr(1));
+        group = Some(m.str(1));
     }
     found_html(et, table, group, &tag, &name, &val, newline);
 }
@@ -253,17 +214,17 @@ fn process_meta(et: &mut ExifTool, attrs: &[u8], val: PStr, newline: &[u8]) {
 /// Table for the tags of a group.
 fn sub_table(et: &mut ExifTool, main: Table, group: &[u8]) -> Option<Table> {
     let info = et.get_tag_info(main, group)?;
-    get_tag_table(info.sub_dir()?.tag_table.as_ref()?)
+    info.sub_dir()?.table()
 }
 
 /// Extract a tag, which is added to the table if it isn't there. `name` is the original name.
 fn found_html(
     et: &mut ExifTool,
     table: Table,
-    group: Option<PStr>,
-    tag: &PStr,
-    name: &PStr,
-    val: &PStr,
+    group: Option<Str>,
+    tag: &Str,
+    name: &Str,
+    val: &Str,
     newline: &[u8],
 ) {
     if !table.contains(tag) {
@@ -271,7 +232,7 @@ fn found_html(
         let info = taginfo! { "Name" => new.as_ref().unwrap_or(name) };
         info.set_groups(match group.filter(|g| *g != "0") {
             Some(g) if g == "http-equiv" => groups!(0 => "HTML", 1 => "HTTP-equiv"),
-            Some(g) => groups!(0 => "HTML", 1 => PStr::from([b"HTML-", &g[..]].concat())),
+            Some(g) => groups!(0 => "HTML", 1 => Str::from([b"HTML-", &g[..]].concat())),
             None => groups!(0 => "HTML"),
         });
         add_tag_to_table(table, tag, info, false);
@@ -285,7 +246,7 @@ fn found_html(
 }
 
 /// Recode a value if the character set of the file is known.
-fn decode(et: &mut ExifTool, val: &PStr) -> PStr {
+fn decode(et: &mut ExifTool, val: &Str) -> Str {
     match et.get("HTMLCharset") {
         set if set.truthy() => et.decode(val, &set.to_text()),
         _ => val.clone(),
@@ -293,7 +254,7 @@ fn decode(et: &mut ExifTool, val: &PStr) -> PStr {
 }
 
 /// Replace white space that contains line breaks by single spaces: `s{\s*$/\s*}{ }sg`
-fn join_lines(val: &[u8], newline: &[u8]) -> PStr {
+fn join_lines(val: &[u8], newline: &[u8]) -> Str {
     let is_space = |b: &u8| b.is_ascii_whitespace() || *b == b'\x0b';
     let mut out = Vec::with_capacity(val.len());
     let mut rest = val;
@@ -310,23 +271,23 @@ fn join_lines(val: &[u8], newline: &[u8]) -> PStr {
 }
 
 /// Parse XML tags (quick-and-dirty) of Microsoft Office.
-fn process_xml(et: &mut ExifTool, xml: &PStr) {
+fn process_xml(et: &mut ExifTool, xml: &Str) {
     et.vprint(0, "Parsing XML\n");
     for m in rx!(r"<([\w-]+):([\w-]+)(\s.*?)?>([^<]*?)</\1:\2>").captures_iter(xml) {
         let Some(table) = sub_table(et, table("HTML::Main"), &m[1]) else { continue };
-        let tag = m.pstr(2);
+        let tag = m.str(2);
         if !table.contains(&tag) {
             let name = xml_tag_name(&tag.ucfirst());
-            et.vprint(0, pcat!["  [adding ", tag, " '", name, "']\n"]);
+            et.vprint(0, strcat!["  [adding ", tag, " '", name, "']\n"]);
             add_tag_to_table(table, &tag, taginfo! { "Name" => name }, false);
         }
-        let val = decode(et, &m.pstr(4));
+        let val = decode(et, &m.str(4));
         et.handle_tag(table, &tag, unescape_xml(&val));
     }
 }
 
 /// Tag name for an XML element of Microsoft Office: "My_x0020_name" => "MyName".
-fn xml_tag_name(tag: &PStr) -> PStr {
+fn xml_tag_name(tag: &Str) -> Str {
     // convert hex codes
     let mut wide = false;
     let name = rx!("_x([0-9a-f]{4})_"; "i").replace_all(tag, |m| {

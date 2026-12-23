@@ -2,18 +2,15 @@
 //! JSON files, and JSON data in other files (`JSON.pm`).
 
 use super::import;
+use super::xmp::unknown_struct;
+use crate::{rx, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::raf::Raf;
 use crate::engine::table::{self, add_tag_to_table, capitalize_words, make_tag_name, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::value::ordered_keys;
-use crate::engine::ExifTool;
-use crate::perl::{self, Hv, PStr, Sv};
-use crate::{rx, taginfo};
-
-crate::subs! { "Image::ExifTool::JSON" =>
-    Process ProcessJSON = process_json;
-}
+use crate::value::{Hv, Str, Value};
 
 /// Properties of the definitions for tags that aren't in a table.
 #[derive(Clone, Copy, Default)]
@@ -24,10 +21,8 @@ struct Flags {
     list: bool,
 }
 
-/// `FoundTag($et, $table, $tag, $val, %flags)`: store a tag value.
-///
-/// @perl Image::ExifTool::JSON::FoundTag
-fn found_tag(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv, flags: Flags) {
+/// `FoundTag`: store a tag value.
+fn found_tag(et: &mut ExifTool, table: Table, tag: &Str, val: &Value, flags: Flags) {
     let mut tag = tag.clone();
     // special case to reformat ON1 tag names
     let on1 = rx!(r"^settings\w{8}-\w{4}-\w{4}-\w{4}-\w{12}(Data|Metadata.+)$");
@@ -49,7 +44,7 @@ fn found_tag(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv, flags: Flags
 }
 
 /// Definition for a tag which isn't in the table.
-fn new_tag(tag: &PStr, flags: Flags) -> TagInfo {
+fn new_tag(tag: &Str, flags: Flags) -> TagInfo {
     // use underlines in place of colons in tag name
     let mut name: Vec<u8> = tag.iter().map(|&b| if b == b':' { b'_' } else { b }).collect();
     if name.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(b"c2pa")) {
@@ -61,7 +56,10 @@ fn new_tag(tag: &PStr, flags: Flags) -> TagInfo {
         desc = [b"C2PA", rest].concat().into(); // hack to get "C2PA" correct
     }
     let info = taginfo! { "Name" => name, "Description" => desc, "Temporary" => 1 };
-    for (key, on) in [("Struct", flags.is_struct), ("Flat", flags.flat), ("List", flags.list)] {
+    if flags.is_struct {
+        info.set_struct_table(Some(unknown_struct()));
+    }
+    for (key, on) in [("Flat", flags.flat), ("List", flags.list)] {
         if on {
             info.set(key, 1);
         }
@@ -69,16 +67,13 @@ fn new_tag(tag: &PStr, flags: Flags) -> TagInfo {
     info
 }
 
-/// `ProcessTag($et, $table, $tag, $val, %flags)`: process a JSON tag. Expands structures into
+/// `ProcessTag`: process a JSON tag. Expands structures into
 /// flattened tags as required.
-///
-/// @perl Image::ExifTool::JSON::ProcessTag
-pub fn process_tag(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv) {
+pub fn process_tag(et: &mut ExifTool, table: Table, tag: &Str, val: &Value) {
     process_value(et, table, tag, val, Flags::default());
 }
 
-fn process_value(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv, flags: Flags) {
-    let _call = perl::enter("Image::ExifTool::JSON::ProcessTag");
+fn process_value(et: &mut ExifTool, table: Table, tag: &Str, val: &Value, flags: Flags) {
     if val.is_hash() {
         if et.options.struct_.truthy() {
             found_tag(et, table, tag, val, Flags { is_struct: true, ..flags });
@@ -99,14 +94,14 @@ fn process_value(et: &mut ExifTool, table: Table, tag: &PStr, val: &Sv, flags: F
 }
 
 /// Keys and values of a hash (support hashes with ordered keys).
-fn ordered_fields(val: &Sv) -> Vec<(PStr, Sv)> {
+fn ordered_fields(val: &Value) -> Vec<(Str, Value)> {
     let Some(h) = val.as_hash() else { return Vec::new() };
-    let value = |k: &PStr| h.get(k).cloned().unwrap_or_default();
+    let value = |k: &Str| h.get(k).cloned().unwrap_or_default();
     ordered_keys(&h).into_iter().map(|k| (k.clone(), value(&k))).collect()
 }
 
 /// ID of the tag for a field of a structure.
-fn flat_name(tag: &PStr, field: &PStr) -> PStr {
+fn flat_name(tag: &Str, field: &Str) -> Str {
     let is_digit = |b: Option<&u8>| b.is_some_and(u8::is_ascii_digit);
     let between = is_digit(field.first()) && is_digit(tag.strip_suffix(b"\n").unwrap_or(tag).last());
     let mut name = [&tag[..], if between { b"_" } else { b"" }, &field.ucfirst()].concat();
@@ -114,10 +109,8 @@ fn flat_name(tag: &PStr, field: &PStr) -> PStr {
     name.into()
 }
 
-/// `ProcessJSON($et, $dirInfo, $table)`: extract meta information from a JSON file, or from
+/// `ProcessJSON`: extract meta information from a JSON file, or from
 /// the data in `dir`. Returns 1 on success, 0 if this wasn't recognized as JSON.
-///
-/// @perl Image::ExifTool::JSON::ProcessJSON
 pub fn process_json(et: &mut ExifTool, dir: &mut DirInfo, mut table: Table) -> i64 {
     let is_file = dir.raf.is_some();
     let raf = match dir.raf.clone() {
@@ -128,7 +121,7 @@ pub fn process_json(et: &mut ExifTool, dir: &mut DirInfo, mut table: Table) -> i
                 data = data.substr(dir.start(), dir.dir_len.unwrap_or(0));
             }
             // extract as a block if requested
-            if let Some(info) = dir.block_info().filter(|t| et.wants_block(&t.name())) {
+            if let Some(info) = dir.block_info.clone().filter(|t| et.wants_block(&t.name())) {
                 et.found_tag(&info, data.clone());
                 if et.option("BlockExtract").to_num() > 1.0 {
                     return 1;
@@ -141,7 +134,7 @@ pub fn process_json(et: &mut ExifTool, dir: &mut DirInfo, mut table: Table) -> i
 
     // read information from JSON file into database structure
     let mut database = Hv::new();
-    let missing = et.options.missing_tag_value.clone().defined().map(|v| v.to_pstr());
+    let missing = et.options.missing_tag_value.clone().defined().map(|v| v.to_str());
     let charset = et.options.charset.to_text();
     if import::read_json(&raf, &mut database, missing.as_deref(), Some(&charset)).is_err() || database.is_empty() {
         return 0;

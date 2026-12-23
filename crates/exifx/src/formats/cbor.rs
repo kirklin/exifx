@@ -6,18 +6,15 @@
 
 use super::json::process_tag;
 use super::xmp::convert_xmp_date;
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get64u_sv, get8u, get_double, get_float, read_value, set_order, Order};
 use crate::engine::convert::{convert_unix_time, is_float, is_int};
 use crate::engine::dirinfo::DirInfo;
-use crate::engine::table::{require, Table};
+use crate::engine::modules::require;
+use crate::engine::table::Table;
 use crate::engine::verbose::{hex_dump, DumpOpts};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{self, num, ArrayRef, Hv, PStr, Sv};
-
-crate::subs! { "Image::ExifTool::CBOR" =>
-    Process ProcessCBOR = process_cbor;
-}
+use crate::value::{num, ArrayRef, Hv, LookUp, Str, Value};
 
 /// What the ExifTool object remembers between two values.
 #[derive(Default)]
@@ -35,7 +32,7 @@ const CONCAT: &str = "concatenation (.) or string";
 const MAX_DEPTH: usize = 1000;
 
 /// A value, or `None` for the end of an indefinite list, and the position after it.
-type Value = (Option<Sv>, i64);
+type CborItem = (Option<Value>, i64);
 
 /// CBOR data, and how to read it.
 struct Reader<'a> {
@@ -61,10 +58,8 @@ impl Reader<'_> {
         hex_dump(self.data, &opts, &et.options.text_out);
     }
 
-    /// `ReadCBORValue($et, $dataPt, $pos, $end)`: read the value at a position.
-    ///
-    /// @perl Image::ExifTool::CBOR::ReadCBORValue
-    fn read(&mut self, et: &mut ExifTool, pos: i64) -> Result<Value, String> {
+    /// `ReadCBORValue`: read the value at a position.
+    fn read(&mut self, et: &mut ExifTool, pos: i64) -> Result<CborItem, String> {
         if pos >= self.end {
             return Err("Truncated CBOR data".into());
         }
@@ -72,20 +67,19 @@ impl Reader<'_> {
             return Err("Too many nested CBOR values".into());
         }
         self.depth += 1;
-        let _call = perl::enter("Image::ExifTool::CBOR::ReadCBORValue");
         let val = self.read_value(et, pos);
         self.depth -= 1;
         val
     }
 
-    fn read_value(&mut self, et: &mut ExifTool, start: i64) -> Result<Value, String> {
+    fn read_value(&mut self, et: &mut ExifTool, start: i64) -> Result<CborItem, String> {
         let first = get8u(self.data, start);
         let (kind, info) = (first >> 5, first & 0x1f);
         let mut pos = start + 1;
-        let mut num = Sv::Int(info);
+        let mut num = Value::Int(info);
         if info == 31 {
             // indefinite count (not used in C2PA)
-            num = Sv::Int(-1); // (flag for indefinite count)
+            num = Value::Int(-1); // (flag for indefinite count)
             et.vprint(1, format!("{} (indefinite count):\n", et.indent));
         } else if info >= 24 {
             let size = match info {
@@ -118,7 +112,7 @@ impl Reader<'_> {
             }
             // negative integer
             1 => {
-                let val = num::mul(&Sv::Int(-1), &num);
+                let val = num::mul(&Value::Int(-1), &num);
                 show(et, format!("int-: {}", val.to_text()).as_bytes());
                 val
             }
@@ -131,11 +125,11 @@ impl Reader<'_> {
                 if count < 0.0 {
                     return self.read_chunks(et, pos); // (should not happen in C2PA)
                 }
-                let text = PStr::from(perl::pstr::substr(self.data, pos, count as i64));
+                let text = Str::from(crate::value::string::substr(self.data, pos, count as i64));
                 pos += count as i64;
                 if kind == 2 {
                     show(et, format!("byte: <binary data {} bytes>", text.len()).as_bytes());
-                    Sv::bin(text) // use scalar reference for binary data
+                    Value::bin(text) // use scalar reference for binary data
                 } else {
                     let text = et.decode(&text, "UTF8");
                     show(et, &[b"text: '", &text[..], b"'"].concat());
@@ -156,14 +150,13 @@ impl Reader<'_> {
                 if kind == 5 {
                     to_hash(list)
                 } else {
-                    Sv::list(list)
+                    Value::list(list)
                 }
             }
             // optional tag
             6 => {
                 if et.verbose() != 0 {
-                    let name = pdata!("CBOR.pm/cborType6").lookup(&num.to_pstr()[..]);
-                    let name = name.map_or_else(|| "unknown", |n| n.text());
+                    let name = tables::cbor::CBOR_TYPE6.look_up(&num).unwrap_or("unknown");
                     let space = " ".repeat(et.state::<State>().pre.as_ref().map_or(0, String::len));
                     let n = num.to_text();
                     et.vprint(1, format!("{} {space}<CBOR optional type {n} ({name})>\n", et.indent));
@@ -193,7 +186,7 @@ impl Reader<'_> {
     }
 
     /// Read the parts of a string with indefinite length.
-    fn read_chunks(&mut self, et: &mut ExifTool, mut pos: i64) -> Result<Value, String> {
+    fn read_chunks(&mut self, et: &mut ExifTool, mut pos: i64) -> Result<CborItem, String> {
         let indent = et.indent.clone();
         et.indent += "  ";
         let mut text = Vec::new();
@@ -213,20 +206,20 @@ impl Reader<'_> {
         &mut self,
         et: &mut ExifTool,
         mut pos: i64,
-        mut num: Sv,
+        mut num: Value,
         is_hash: bool,
-    ) -> Result<(Vec<Sv>, i64), String> {
+    ) -> Result<(Vec<Value>, i64), String> {
         let mut list = Vec::new();
         let mut index = 0;
         if is_hash {
-            num = num::mul(&num, &Sv::Int(2));
+            num = num::mul(&num, &Value::Int(2));
         }
         while num.truthy() {
             let mut pre = format!("{index}) ");
             // (a huge number of values is odd, and doesn't get smaller)
             if !is_hash {
                 index += 1;
-            } else if matches!(num, Sv::Num(_)) || num.to_int() & 1 != 0 {
+            } else if matches!(num, Value::Num(_)) || num.to_int() & 1 != 0 {
                 pre = " ".repeat(pre.len()); // (value of a pair)
                 index += 1;
             }
@@ -246,31 +239,31 @@ impl Reader<'_> {
 
 /// Make a hash from a list of keys and values. The order of the keys is saved in it, unless one of
 /// them has the same name.
-fn to_hash(list: Vec<Sv>) -> Sv {
+fn to_hash(list: Vec<Value>) -> Value {
     let mut hash = Hv::new();
     let keys = ArrayRef::default();
-    hash.insert("_ordered_keys_".into(), Sv::Array(keys.clone()));
+    hash.insert("_ordered_keys_".into(), Value::Array(keys.clone()));
     let mut items = list.into_iter();
     while let (Some(key), Some(val)) = (items.next(), items.next()) {
-        hash.insert(key.to_pstr(), val);
+        hash.insert(key.to_str(), val);
         keys.borrow_mut().push(key);
     }
-    Sv::hash(hash)
+    Value::hash(hash)
 }
 
 /// Convert some values according to the optional tag number.
-fn convert_tagged(tag: i64, mut val: Sv) -> Sv {
+fn convert_tagged(tag: i64, mut val: Value) -> Value {
     match tag {
         // date/time string
         0 if !val.is_ref() => {
-            require("Image::ExifTool::XMP");
+            require("XMP");
             if val.is_undef() {
                 // (the end of a list instead of a value)
                 num::warn_undef_var("$val", "pattern match (m//)");
                 num::warn_undef_var("$val", "pattern match (m//)");
                 return val;
             }
-            convert_xmp_date(&val.to_pstr(), false).0.into()
+            convert_xmp_date(&val.to_str(), false).0.into()
         }
         // epoch-based date/time
         1 if !val.is_ref() => {
@@ -282,16 +275,16 @@ fn convert_tagged(tag: i64, mut val: Sv) -> Sv {
         }
         // pos/neg bignum
         2 | 3 if val.is_scalar_ref() => {
-            let add = |n: Sv, b: &u8| num::add(&num::mul(&Sv::Int(256), &n), &Sv::Int((*b).into()));
-            let big = val.data().iter().fold(Sv::Int(0), add);
+            let add = |n: Value, b: &u8| num::add(&num::mul(&Value::Int(256), &n), &Value::Int((*b).into()));
+            let big = val.data().iter().fold(Value::Int(0), add);
             if tag == 2 { big } else { num::neg(&big) }
         }
         // decimal fraction or bigfloat
         4 | 5 => {
             let parts = val.as_list().map(|l| l.clone()).unwrap_or_default();
             match &parts[..] {
-                [exp, mant] if is_int(&exp.to_pstr()) && is_int(&mant.to_pstr()) => {
-                    num::mul(mant, &num::pow(&Sv::Int(if tag == 4 { 10 } else { 2 }), exp))
+                [exp, mant] if is_int(&exp.to_str()) && is_int(&mant.to_str()) => {
+                    num::mul(mant, &num::pow(&Value::Int(if tag == 4 { 10 } else { 2 }), exp))
                 }
                 _ => val,
             }
@@ -302,7 +295,7 @@ fn convert_tagged(tag: i64, mut val: Sv) -> Sv {
 
 /// Value of type 7: a constant or floating point number, or `None` for the end of a list.
 /// `pos` is the position after it.
-fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>, String> {
+fn simple_value(data: &[u8], info: i64, num: &Value, pos: i64) -> Result<Option<Value>, String> {
     Ok(Some(match info {
         24 => return Err(format!("Invalid CBOR type 7 variant {}", num.to_text())),
         // half-precision float
@@ -314,11 +307,11 @@ fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>
                 num::warn_undef_var("$_", "exp");
             }
             let val = match exp {
-                0 => num::pow(&mant.into(), &Sv::Int(-24)),
+                0 => num::pow(&mant.into(), &Value::Int(-24)),
                 _ => num::pow(&(mant + 1024).into(), &(exp - 25).into()),
             };
             if num & 0x8000 != 0 {
-                num::mul(&val, &Sv::Int(-1))
+                num::mul(&val, &Value::Int(-1))
             } else {
                 val
             }
@@ -326,8 +319,8 @@ fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>
         26 => get_float(data, pos - 4).into(),
         27 => get_double(data, pos - 8).into(),
         31 => return Ok(None), // "break" = end of indefinite array/hash (not used in C2PA)
-        _ => match pdata!("CBOR.pm/cborType7").lookup_int(info) {
-            Some(n) => n.to_sv(),
+        _ => match tables::cbor::CBOR_TYPE7.look_up(info) {
+            Some(name) => name.into(),
             None => {
                 num::warn_undef_var("$val", CONCAT);
                 "Unknown ()".into()
@@ -337,9 +330,7 @@ fn simple_value(data: &[u8], info: i64, num: &Sv, pos: i64) -> Result<Option<Sv>
 }
 
 /// Read CBOR box. Returns 1 on success.
-///
-/// @perl Image::ExifTool::CBOR::ProcessCBOR
-fn process_cbor(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_cbor(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let mut reader = Reader { data: &data, end: pos + dir.dir_len.unwrap_or(0), depth: 0 };
@@ -360,7 +351,7 @@ fn process_cbor(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         if val.is_hash() {
             let keys = val.get("_ordered_keys_").as_list().map(|l| l.clone()).unwrap_or_default();
             for key in keys {
-                let key = key.to_pstr();
+                let key = key.to_str();
                 let field = val.as_hash().and_then(|h| h.get(&key).cloned());
                 process_tag(et, table, &key, &field.unwrap_or_default());
             }
@@ -376,7 +367,7 @@ fn process_cbor(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
                 num::warn_undef_var("$val", "string eq");
                 num::warn_undef_var("$val", CONCAT);
             }
-            et.vprint(1, [et.indent.as_bytes(), b" Unknown value: ", &val.to_pstr(), b"\n"].concat());
+            et.vprint(1, [et.indent.as_bytes(), b" Unknown value: ", &val.to_str(), b"\n"].concat());
         }
     }
     1

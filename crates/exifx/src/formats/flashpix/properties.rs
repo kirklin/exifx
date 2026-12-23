@@ -4,16 +4,19 @@
 //! A property set has a list of property numbers, each with the position of a value and its
 //! type. The first property may be a dictionary with the names of the others.
 
-use crate::formats::asf::get_guid;
-use crate::engine::binary::{be32, format_size, get16u, get32u, get64u_sv, get_double, read_values, toggle_byte_order, Order};
+use crate::tables;
+use crate::engine::ExifTool;
+use crate::engine::binary::{
+    be32, format_size, get16u, get32u, get64u_sv, get_double, read_values, toggle_byte_order, Order,
+};
 use crate::engine::charset::charset_name;
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::{TagId, TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::{num, PStr, Sv};
+use crate::formats::asf::get_guid;
+use crate::tables::def::Data;
+use crate::value::{num, LookUp, Str, Value};
 use rustc_hash::FxHashMap;
 
 /// `VT_VECTOR`: flag for a list of values
@@ -25,21 +28,19 @@ const VARIANT: i64 = 12;
 const MAX_DEPTH: usize = 500;
 
 /// Process hyperlinks from PID_HYPERLINKS array. Returns the list of links.
-/// (ref http://msdn.microsoft.com/archive/default.asp?url=/archive/en-us/dnaro97ta/html/msdn_hyper97.asp)
-///
-/// @perl Image::ExifTool::FlashPix::ProcessHyperlinks
-pub(super) fn hyperlinks(et: &mut ExifTool, data: &PStr) -> Sv {
+/// (ref <http://msdn.microsoft.com/archive/default.asp?url=/archive/en-us/dnaro97ta/html/msdn_hyper97.asp>)
+pub fn hyperlinks(et: &mut ExifTool, data: &Str) -> Value {
     // process as an array of VT_VARIANT's
-    let reader = Reader { data, end: data.len() as i64, code_page: Sv::Undef };
+    let reader = Reader { data, end: data.len() as i64, code_page: Value::Undef };
     if reader.end < 4 {
-        return Sv::Undef;
+        return Value::Undef;
     }
     let mut pos = 4;
     let mut vals = Vec::new();
     for _ in 0..get32u(data, 0) {
         // read VT_BLOB entries as an array of VT_VARIANT's
         match reader.read(et, &mut pos, VARIANT, false, 0).join(et) {
-            Some(val) => vals.push(val.to_pstr()),
+            Some(val) => vals.push(val.to_str()),
             None => break,
         }
     }
@@ -47,56 +48,54 @@ pub(super) fn hyperlinks(et: &mut ExifTool, data: &PStr) -> Sv {
     let links = vals.chunks(6).map(|link| {
         // address and subaddress
         match (link.get(4), link.get(5).filter(|s| !s.is_empty())) {
-            (Some(address), Some(sub)) => Sv::Str([&address[..], b"#", sub].concat().into()),
+            (Some(address), Some(sub)) => Value::Str([&address[..], b"#", sub].concat().into()),
             (address, _) => address.cloned().into(),
         }
     });
-    Sv::list(links.collect())
+    Value::list(links.collect())
 }
 
 /// Read data which starts with the type of its value, as in the Xtra atom of videos. The values
 /// of a vector are joined. Undefined if there was an error.
-pub fn read_variant(et: &mut ExifTool, data: &PStr) -> Sv {
-    let reader = Reader { data, end: data.len() as i64, code_page: Sv::Undef };
+pub fn read_variant(et: &mut ExifTool, data: &Str) -> Value {
+    let reader = Reader { data, end: data.len() as i64, code_page: Value::Undef };
     reader.read(et, &mut 0, VARIANT, true, 0).join(et).unwrap_or_default()
 }
 
 /// Values of a property.
 enum Values {
-    Numbers(Vec<Sv>),
+    Numbers(Vec<Value>),
     /// Values with formats that are only used in properties
-    Other(Vec<Sv>),
+    Other(Vec<Value>),
 }
 
 impl Values {
-    fn into_vec(self) -> Vec<Sv> {
+    fn into_vec(self) -> Vec<Value> {
         let (Values::Numbers(v) | Values::Other(v)) = self;
         v
     }
 
     /// All values as one, or `None` if there are none.
-    fn join(self, et: &ExifTool) -> Option<Sv> {
+    fn join(self, et: &ExifTool) -> Option<Value> {
         let sep = match self {
             Values::Numbers(_) => " ".into(),
             Values::Other(_) => et.options.list_sep.clone(),
         };
         let mut vals = self.into_vec();
-        if vals.len() > 1 { Some(Sv::join(&sep, &vals).into()) } else { vals.pop() }
+        if vals.len() > 1 { Some(Value::join(&sep, &vals).into()) } else { vals.pop() }
     }
 }
 
 /// Reads the values of properties.
 struct Reader<'a> {
-    data: &'a PStr,
+    data: &'a Str,
     end: i64,
-    code_page: Sv,
+    code_page: Value,
 }
 
 impl Reader<'_> {
     /// Read FlashPix value. `pos` is updated to the end of the value. Text of a vector isn't
     /// padded, or if `no_pad` is set. There are no values if there was an error.
-    ///
-    /// @perl Image::ExifTool::FlashPix::ReadFPXValue
     fn read(&self, et: &mut ExifTool, pos: &mut i64, mut kind: i64, no_pad: bool, depth: usize) -> Values {
         // (variants of variants don't need recursion)
         let mut nested = false;
@@ -196,7 +195,7 @@ impl Reader<'_> {
     }
 
     /// Read a variant in a vector.
-    fn read_variant(&self, et: &mut ExifTool, pos: &mut i64, no_pad: bool, depth: usize) -> Option<Sv> {
+    fn read_variant(&self, et: &mut ExifTool, pos: &mut i64, no_pad: bool, depth: usize) -> Option<Value> {
         if depth >= MAX_DEPTH {
             et.warn("Too many levels of FPX values");
             return None;
@@ -214,7 +213,7 @@ impl Reader<'_> {
         format: &str,
         no_pad: bool,
         text_len: &mut i64,
-    ) -> Option<Sv> {
+    ) -> Option<Value> {
         *text_len = 0;
         let start = *pos + ole_format_size(format);
         let mut len = 0; // (of the contents)
@@ -254,14 +253,14 @@ impl Reader<'_> {
     }
 
     /// Convert text to the current character set.
-    fn decode(&self, et: &mut ExifTool, text: PStr, format: &str) -> PStr {
+    fn decode(&self, et: &mut ExifTool, text: Str, format: &str) -> Str {
         if format == "VT_LPWSTR" {
             // convert wide string from Unicode
             et.decode(&text, "UTF16")
         } else if !self.code_page.truthy() {
             text
-        } else if let Some(charset) = charset_name(&[b"cp", &self.code_page.to_pstr()[..]].concat()) {
-            et.decode(&text, &charset.to_text())
+        } else if let Some(charset) = charset_name([b"cp", &self.code_page.to_str()[..]].concat()) {
+            et.decode(&text, charset)
         } else if self.code_page.to_num() == 1200.0 {
             et.decode_order(&text, "UTF16", Order::Little) // UTF-16, little endian
         } else {
@@ -272,16 +271,16 @@ impl Reader<'_> {
 
 /// Name of the format for a property type, or `None` if it is unknown or has no value.
 fn ole_format(kind: i64) -> Option<&'static str> {
-    pdata!("FlashPix.pm/oleFormat").lookup_int(kind & 0x0fff).map(|n| n.text()).filter(|f| !f.is_empty())
+    tables::flashpix::OLE_FORMAT.look_up(kind & 0x0fff).flatten()
 }
 
 /// Size of the fixed part of a value.
 fn ole_format_size(format: &str) -> i64 {
-    pdata!("FlashPix.pm/oleFormatSize").lookup(format).map_or(0, |n| n.to_int())
+    tables::flashpix::OLE_FORMAT_SIZE.look_up(format).unwrap_or(0)
 }
 
 /// Convert from time in 100 ns increments since January 1, 1601.
-fn file_time(data: &PStr, pos: i64) -> Sv {
+fn file_time(data: &Str, pos: i64) -> Value {
     const DAY: f64 = 24.0 * 3600.0;
     // shift from Jan 1, 1601 to Jan 1, 1970
     const UNIX_TIME_ZERO: f64 = 134_774.0 * DAY;
@@ -308,9 +307,7 @@ fn file_time(data: &PStr, pos: i64) -> Sv {
 }
 
 /// Check FPX byte order mark (BOM) and set byte order appropriately.
-///
-/// @perl Image::ExifTool::FlashPix::CheckBOM
-fn check_bom(data: &PStr, pos: i64) -> bool {
+fn check_bom(data: &Str, pos: i64) -> bool {
     match get16u(data, pos) {
         0xfffe => true,
         0xfeff => {
@@ -322,9 +319,7 @@ fn check_bom(data: &PStr, pos: i64) -> bool {
 }
 
 /// Process FlashPix properties.
-///
-/// @perl Image::ExifTool::FlashPix::ProcessProperties
-pub(super) fn process_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let len = dir.dir_len.filter(|&n| n != 0).unwrap_or(data.len() as i64 - pos);
@@ -359,7 +354,7 @@ pub(super) fn process_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Ta
             et.warn("Truncated property list");
             break;
         }
-        let reader = Reader { data: &data, end, code_page: Sv::Undef };
+        let reader = Reader { data: &data, end, code_page: Value::Undef };
         let mut section = Section { table, reader, start: pos, dictionary: FxHashMap::default() };
         // issue warning if we hit end of property section prematurely
         if !(0..num).all(|index| section.process_entry(et, index)) {
@@ -380,7 +375,7 @@ struct Section<'a> {
     /// Position of the section in the data
     start: i64,
     /// Dictionary to translate user-defined properties
-    dictionary: FxHashMap<i64, PStr>,
+    dictionary: FxHashMap<i64, Str>,
 }
 
 impl Section<'_> {
@@ -421,7 +416,7 @@ impl Section<'_> {
             }
             self.dictionary.insert(id, name.clone());
             let id = TagId::from(&name);
-            if self.table.is_true(&id) || self.table.flag(&name.to_text()) {
+            if self.table.contains(&id) {
                 continue;
             }
             let name = tag_name(&name);
@@ -444,7 +439,7 @@ impl Section<'_> {
         if vals.is_empty() {
             et.warn("Error reading property value");
         }
-        let mut val = if vals.len() > 1 { Sv::list(vals) } else { vals.pop().unwrap_or_default() };
+        let mut val = if vals.len() > 1 { Value::list(vals) } else { vals.pop().unwrap_or_default() };
         // check for common tag ID's: Dictionary, CodePage and LocaleIndicator
         // (must be done before masking because masked tags may overlap these ID's)
         let tag = if custom.is_none() && matches!(id, 1 | 0x8000_0000) {
@@ -452,7 +447,7 @@ impl Section<'_> {
                 if !val.is_ref() {
                     let num = num::numify_named(&val, "$val", "numeric lt (<)");
                     if num.to_num() < 0.0 {
-                        val = num::add(&num, &Sv::Int(0x10000)); // (may be incorrectly stored as int16s)
+                        val = num::add(&num, &Value::Int(0x10000)); // (may be incorrectly stored as int16s)
                     }
                 }
                 self.reader.code_page = val.clone(); // save code page for translating values
@@ -461,7 +456,7 @@ impl Section<'_> {
             et.get_tag_info(table("FlashPix::SummaryInfo"), id)
         } else {
             let key = custom.clone().unwrap_or_else(|| id.into());
-            if self.table.is_true(&key) {
+            if self.table.contains(&key) {
                 et.get_tag_info(self.table, key)
             } else if custom.is_none() {
                 self.masked_tag(et, id)
@@ -485,17 +480,17 @@ impl Section<'_> {
     /// Mask off insignificant bits of tag ID if necessary.
     fn masked_tag(&self, et: &mut ExifTool, id: i64) -> Option<TagRef> {
         // (the keys are the masks, and the values are lookups for the tag ID's)
-        let vars = self.table.get("VARS");
-        let masked = vars.as_hash()?.iter().find_map(|(mask, ids)| {
-            let masked = id & Sv::Str(mask.clone()).to_int();
-            ids.get(&masked.to_string()).truthy().then_some(masked)
+        let Some(Data::IntMap(masks)) = self.table.more("VARS") else { return None };
+        let masked = masks.iter().find_map(|(mask, ids)| {
+            let masked = id & mask;
+            ids.look_up(masked).is_some().then_some(masked)
         })?;
         et.get_tag_info(self.table, masked)
     }
 }
 
 /// Name of the tag for a property in the dictionary.
-fn tag_name(name: &PStr) -> PStr {
+fn tag_name(name: &Str) -> Str {
     // start with uppercase, also after spaces, and remove illegal characters
     let before = std::iter::once(&b' ').chain(name.iter());
     let upper = name.iter().zip(before).map(|(&c, &before)| if before == b' ' { c.to_ascii_uppercase() } else { c });
@@ -509,8 +504,8 @@ fn type_name(kind: i64) -> String {
     let mut name = ole_format(kind).map_or_else(|| format!("Type {format}"), str::to_string);
     if flags != 0 {
         name.push('|');
-        match pdata!("FlashPix.pm/oleFlags").lookup_int(flags) {
-            Some(flag) => name += flag.text(),
+        match tables::flashpix::OLE_FLAGS.look_up(flags) {
+            Some(flag) => name += flag,
             None => name += &format!("0x{flags:x}"),
         }
     }
@@ -523,14 +518,14 @@ mod tests {
     use crate::engine::binary::set_order;
 
     /// Read a value from data. Returns the values, the position after it, and the warning.
-    fn read(et: &mut ExifTool, kind: i64, data: &[u8]) -> (Values, i64, Option<PStr>) {
+    fn read(et: &mut ExifTool, kind: i64, data: &[u8]) -> (Values, i64, Option<Str>) {
         et.was_warned.clear();
         et.value.clear();
-        let data = PStr::from(data);
-        let reader = Reader { data: &data, end: data.len() as i64, code_page: Sv::Undef };
+        let data = Str::from(data);
+        let reader = Reader { data: &data, end: data.len() as i64, code_page: Value::Undef };
         let mut pos = 0;
         let vals = reader.read(et, &mut pos, kind, false, 0);
-        (vals, pos, et.value.get(&b"Warning"[..]).map(Sv::to_pstr))
+        (vals, pos, et.value.get(&b"Warning"[..]).map(Value::to_str))
     }
 
     #[test]
@@ -579,16 +574,16 @@ mod tests {
         let old = set_order(Order::Little);
         for &(kind, data, expected, end, warning) in tests {
             let (vals, pos, msg) = read(&mut et, kind, data);
-            let vals: Vec<PStr> = vals.into_vec().iter().map(Sv::to_pstr).collect();
+            let vals: Vec<Str> = vals.into_vec().iter().map(Value::to_str).collect();
             assert_eq!(vals, expected, "{kind:x} {data:?}");
-            assert_eq!((pos, msg), (end, warning.map(PStr::from)), "{kind:x} {data:?}");
+            assert_eq!((pos, msg), (end, warning.map(Str::from)), "{kind:x} {data:?}");
         }
         // as one value
         for (kind, data, expected) in [
             (0x1002, &b"\x02\0\0\0\x01\0\x02\0\0\0\0\0"[..], "1 2"),
             (0x1041, b"\x02\0\0\0\x01\0\0\0a\0\0\0\x02\0\0\0bc\0\0", "a, bc"),
         ] {
-            assert_eq!(read(&mut et, kind, data).0.join(&et).map(|v| v.to_pstr()), Some(expected.into()));
+            assert_eq!(read(&mut et, kind, data).0.join(&et).map(|v| v.to_str()), Some(expected.into()));
         }
         // this must not use up the stack
         let nested = b"\x0c\x10\0\0\x01\0\0\0".repeat(100_000);
@@ -613,7 +608,7 @@ mod tests {
         let old = set_order(Order::Little);
         let links = hyperlinks(&mut et, &data.concat().into());
         set_order(old);
-        let links: Vec<PStr> = links.as_list().unwrap().iter().map(Sv::to_pstr).collect();
+        let links: Vec<Str> = links.as_list().unwrap().iter().map(Value::to_str).collect();
         assert_eq!(links, ["http://a/b", "c.doc#sub", ""]);
     }
 

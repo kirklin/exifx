@@ -4,26 +4,14 @@
 //! The code is based on ZPCodec and BSByteStream of DjVuLibre 3.5.21, which are covered
 //! by the GNU General Public License.
 
-use crate::pdata;
-use crate::perl::PStr;
-
-crate::subs! { "Image::ExifTool::BZZ" =>
-    Val FREQMAX = |_, _| (FREQMAX as i64).into();
-    Val CTXIDS = |_, _| (CTXIDS as i64).into();
-    Val MAXBLOCK = |_, _| MAXBLOCK.into();
-}
+use crate::tables;
+use crate::value::Str;
 
 /// Number of characters whose frequencies are counted
-///
-/// @perl Image::ExifTool::BZZ::FREQMAX
 const FREQMAX: usize = 4;
 /// Number of contexts that depend on the previous character
-///
-/// @perl Image::ExifTool::BZZ::CTXIDS
 const CTXIDS: usize = 3;
 /// Largest block in KB
-///
-/// @perl Image::ExifTool::BZZ::MAXBLOCK
 const MAXBLOCK: i64 = 4096;
 
 /// Adaptive binary arithmetic decoder (the "ZP-Coder").
@@ -49,17 +37,11 @@ struct Bzz<'a> {
     truncated: bool,
 }
 
-/// One of the tables of the decoder.
-fn table(node: crate::data::Node) -> Vec<i64> {
-    node.items().map(|n| n.to_int()).collect()
-}
-
 impl<'a> Bzz<'a> {
-    /// @perl Image::ExifTool::BZZ::new, Image::ExifTool::BZZ::Init
     fn new(data: &'a [u8]) -> Bzz<'a> {
         // create machine independent ffz table
         let ffzt = std::array::from_fn(|i| i64::from((i as u8).leading_ones()));
-        let bytes = |v: Vec<i64>| v.into_iter().map(|n| n as u8).collect();
+        let bytes = |v: &[i64]| v.iter().map(|n| *n as u8).collect();
         // read first 16 bits of code
         let (code, pos) = match data {
             [a, b, ..] => (i64::from(*a) << 8 | i64::from(*b), 2),
@@ -70,10 +52,10 @@ impl<'a> Bzz<'a> {
             data,
             pos,
             ffzt,
-            p: table(pdata!("@BZZ.pm/default_ztable_p")),
-            m: table(pdata!("@BZZ.pm/default_ztable_m")),
-            up: bytes(table(pdata!("@BZZ.pm/default_ztable_up"))),
-            dn: bytes(table(pdata!("@BZZ.pm/default_ztable_dn"))),
+            p: tables::bzz::DEFAULT_ZTABLE_P.to_vec(),
+            m: tables::bzz::DEFAULT_ZTABLE_M.to_vec(),
+            up: bytes(tables::bzz::DEFAULT_ZTABLE_UP),
+            dn: bytes(tables::bzz::DEFAULT_ZTABLE_DN),
             a: 0,
             code,
             fence: code.min(0x7fff), // compute initial fence
@@ -85,8 +67,6 @@ impl<'a> Bzz<'a> {
     }
 
     /// Decode a bit with an adaptive context.
-    ///
-    /// @perl Image::ExifTool::BZZ::decoder
     fn decode(&mut self, ctx: &mut u8) -> i64 {
         let z = self.a + self.p[usize::from(*ctx)];
         if z <= self.fence {
@@ -110,7 +90,6 @@ impl<'a> Bzz<'a> {
         n
     }
 
-    /// @perl Image::ExifTool::BZZ::decode_sub
     fn decode_sub(&mut self, mut z: i64, mut ctx: Option<&mut u8>) -> i64 {
         // ensure that we have at least 16 bits of encoded data available
         if self.scount < 16 {
@@ -262,16 +241,14 @@ fn decode_mtf_index(z: &mut Bzz<'_>, ctx: &mut [u8; 300], previous: usize) -> Op
     None
 }
 
-/// `Decode($data)`: decompress BZZ data. `None` if it is damaged.
-///
-/// @perl Image::ExifTool::BZZ::Decode
-pub fn decode(data: &[u8]) -> Option<PStr> {
+/// `Decode`: decompress BZZ data. `None` if it is damaged.
+pub fn decode(data: &[u8]) -> Option<Str> {
     let mut z = Bzz::new(data);
     // decode block size
     let size = z.decode_int(24, |z, _| z.decode_plain()) - (1 << 24);
     z.truncated = false; // (an early end of the data isn't an error yet)
     if size == 0 {
-        return Some(PStr::EMPTY);
+        return Some(Str::EMPTY);
     }
     if size > MAXBLOCK * 1024 {
         return None;

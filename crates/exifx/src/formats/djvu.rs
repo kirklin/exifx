@@ -3,18 +3,12 @@
 //! and their chunks are read by the AIFF module.)
 
 use super::bzz;
+use crate::{rx, taginfo};
+use crate::engine::ExifTool;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{add_tag_to_table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{tr, PStr, Sv};
-use crate::{rx, taginfo};
-
-crate::subs! { "Image::ExifTool::DjVu" =>
-    Process ProcessAnt = process_ant;
-    Process ProcessMeta = process_meta;
-    Process ProcessBZZ = process_bzz;
-}
+use crate::value::{tr, Str, Value};
 
 /// Parse DjVu annotation "s-expression" syntax: lists in parentheses, quoted strings and
 /// names. A list without items is left out. `None` if there are no items at all.
@@ -22,11 +16,9 @@ crate::subs! { "Image::ExifTool::DjVu" =>
 /// Notes: The DjVu annotation syntax is not well documented, so a number of assumptions are
 /// made here! It requires that every single token be parsed in order to properly scan
 /// through the items.
-///
-/// @perl Image::ExifTool::DjVu::ParseAnt
-fn parse_ant(data: &[u8]) -> Option<Vec<Sv>> {
+fn parse_ant(data: &[u8]) -> Option<Vec<Value>> {
     // lists that aren't complete yet
-    let mut open: Vec<Vec<Sv>> = vec![Vec::new()];
+    let mut open: Vec<Vec<Value>> = vec![Vec::new()];
     let mut pos = 0;
     // find the next non-space character
     while let Some(n) = data.get(pos..).and_then(|d| d.iter().position(|b| !is_space(*b))) {
@@ -44,7 +36,7 @@ fn parse_ant(data: &[u8]) -> Option<Vec<Sv>> {
                 let Some((text, end)) = parse_string(data, pos) else { break };
                 pos = end;
                 if let Some(list) = open.last_mut() {
-                    list.push(Sv::Str(text));
+                    list.push(Value::Str(text));
                 }
             }
             _ => {
@@ -72,18 +64,18 @@ fn is_space(b: u8) -> bool {
 
 /// Add the innermost open list to the one that contains it. The contents of deeply nested
 /// lists aren't used, and are dropped to limit the depth of the structure.
-fn close_list(open: &mut Vec<Vec<Sv>>) {
+fn close_list(open: &mut Vec<Vec<Value>>) {
     let deep = open.len() > 8;
     if let (Some(list), Some(parent)) = (open.pop(), open.last_mut()) {
         if !list.is_empty() {
-            parent.push(Sv::list(if deep { Vec::new() } else { list }));
+            parent.push(Value::list(if deep { Vec::new() } else { list }));
         }
     }
 }
 
 /// Parse a quoted string starting after the quotation mark. Returns the text and the
 /// position after it.
-fn parse_string(data: &[u8], mut pos: usize) -> Option<(PStr, usize)> {
+fn parse_string(data: &[u8], mut pos: usize) -> Option<(Str, usize)> {
     let mut text: Vec<u8> = Vec::new();
     loop {
         // get string up to the next quotation mark
@@ -123,9 +115,7 @@ fn parse_string(data: &[u8], mut pos: usize) -> Option<(PStr, usize)> {
 }
 
 /// Process DjVu annotation chunk (ANTa or decoded ANTz).
-///
-/// @perl Image::ExifTool::DjVu::ProcessAnt
-fn process_ant(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_ant(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     // quick pre-scan to check for metadata or XMP
     if !rx!(r#"\(\s*(metadata|xmp)[\s("]"#; "s").is_match(&data) {
@@ -141,7 +131,7 @@ fn process_ant(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
             continue;
         }
         if tag.str_eq("metadata") {
-            et.handle_tag(table, tag, Sv::list(item[1..].to_vec()));
+            et.handle_tag(table, tag, Value::list(item[1..].to_vec()));
         } else if !item[1].is_ref() {
             // (only process simple values)
             et.handle_tag(table, tag, item[1].clone());
@@ -151,9 +141,7 @@ fn process_ant(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process DjVu metadata: a list of parsed entries.
-///
-/// @perl Image::ExifTool::DjVu::ProcessMeta
-fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let list = dir.get("DataRef");
     let Some(items) = list.as_list() else { return 0 };
     et.verbose_dir("Metadata", Some(items.len() as i64), None);
@@ -161,7 +149,7 @@ fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     for item in items.iter() {
         // make sure item is a simple tag/value pair
         let pair = item.as_list().filter(|l| l.len() >= 2 && !l[0].is_ref() && !l[1].is_ref());
-        let Some((tag, val)) = pair.map(|l| (l[0].to_pstr(), l[1].clone())) else {
+        let Some((tag, val)) = pair.map(|l| (l[0].to_str(), l[1].clone())) else {
             err = true;
             continue;
         };
@@ -183,10 +171,8 @@ fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Process BZZ-compressed data (in DjVu images).
-///
-/// @perl Image::ExifTool::DjVu::ProcessBZZ
-fn process_bzz(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
-    crate::engine::table::require("Image::ExifTool::BZZ");
+pub fn process_bzz(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    crate::engine::modules::require("BZZ");
     let Some(data) = bzz::decode(&dir.data()) else {
         et.warn(format!("Error decoding {}", dir.name()));
         return 0;
@@ -201,8 +187,8 @@ fn process_bzz(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     dir.data_len = Some(len);
     dir.dir_len = Some(len);
     // process the data using the default process proc for this table
-    match table.process_proc() {
-        Some(p) => et.call_process(&p, dir, table),
+    match table.process() {
+        Some(process) => process(et, dir, table),
         None => 0,
     }
 }
@@ -212,8 +198,8 @@ mod tests {
     use super::*;
 
     /// Items as text, with lists in brackets.
-    fn show(items: &[Sv]) -> String {
-        let text = |v: &Sv| match v.as_list() {
+    fn show(items: &[Value]) -> String {
+        let text = |v: &Value| match v.as_list() {
             Some(l) => format!("[{}]", show(&l)),
             None => v.to_text(),
         };

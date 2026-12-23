@@ -11,51 +11,26 @@
 //! sets](properties). Some cameras store the streams of a FlashPix image in APP2 segments of
 //! JPEG images, where they are listed in a segment of their own.
 
-mod contents;
-mod properties;
-mod word;
+pub mod contents;
+pub mod properties;
+pub mod word;
 
 pub(crate) use properties::read_variant;
 
+use crate::tables;
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32u, get8u, set_order, Order};
 use crate::engine::charset::{convert, TextOrder};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::tag::{TagId, TagRef};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::pdata;
-use crate::perl::pstr::substr_from;
-use crate::perl::symtab::warnings_enabled;
-use crate::perl::{self, PStr, Sv};
+use crate::value::{LookUp, Str, Value};
+use crate::value::string::substr_from;
 use contents::ImagePosition;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
-
-crate::subs! { "Image::ExifTool::FlashPix" =>
-    // (constants of the file format and of its types of values)
-    Val HDR_SIZE = |_, _| Sv::Int(512);
-    Val DIF_SECT = |_, _| Sv::Int(0xffff_fffc);
-    Val FAT_SECT = |_, _| Sv::Int(0xffff_fffd);
-    Val END_OF_CHAIN = |_, _| Sv::Int(END_OF_CHAIN);
-    Val FREE_SECT = |_, _| Sv::Int(FREE_SECTOR);
-    Val VT_VECTOR = |_, _| Sv::Int(0x1000);
-    Val VT_ARRAY = |_, _| Sv::Int(0x2000);
-    Val VT_BYREF = |_, _| Sv::Int(0x4000);
-    Val VT_RESERVED = |_, _| Sv::Int(0x8000);
-    Val VT_VARIANT = |_, _| Sv::Int(12);
-    Val VT_LPSTR = |_, _| Sv::Int(30);
-    Process ProcessFPX = process_fpx;
-    Process ProcessFPXR = process_fpxr;
-    Process ProcessProperties = properties::process_properties;
-    Process ProcessContents = contents::process_contents;
-    Process ProcessWordDocument = word::process_word_document;
-    Process ProcessCommentBy = word::process_comment_by;
-    Process ProcessLastSavedBy = word::process_last_saved_by;
-    Val ProcessHyperlinks = |et, a| a.first().map(|v| properties::hyperlinks(et, &v.to_pstr())).unwrap_or_default();
-    Val ConvertDTTM = |_, a| word::convert_dttm(&a.first().cloned().unwrap_or_default()).into();
-}
 
 /// `FPXR`: the list of all streams in FPXR segments. It stays for the next file if the last
 /// segment is damaged.
@@ -74,7 +49,7 @@ struct State {
 
 /// A stream in FPXR segments. (The default value and the class ID aren't used.)
 struct FpxrStream {
-    name: PStr,
+    name: Str,
     /// Number of bytes, or [`STORAGE`]
     size: i64,
     tag: Option<TagRef>,
@@ -89,9 +64,7 @@ const STORAGE: i64 = 0xffff_ffff;
 const STREAM_HEADER: i64 = 13;
 
 /// Extract information from a JPEG APP2 FPXR segment.
-///
-/// @perl Image::ExifTool::FlashPix::ProcessFPXR
-fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     if dir.len() < STREAM_HEADER {
         et.warn("FPXR segment too small");
@@ -143,7 +116,7 @@ fn process_fpxr(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 /// Read the list of all streams. Returns a warning if it is damaged.
 fn read_contents_list(
     et: &mut ExifTool,
-    data: &PStr,
+    data: &Str,
     len: i64,
     table: Table,
 ) -> Result<Vec<FpxrStream>, &'static str> {
@@ -170,7 +143,7 @@ fn read_contents_list(
             et.vprint(0, [before.as_bytes(), &path, after.as_bytes()].concat());
         }
         // remove directory specification
-        let name = path.rsplit(|&c| c == b'/').next().map(PStr::from).unwrap_or_default();
+        let name = path.rsplit(|&c| c == b'/').next().map(Str::from).unwrap_or_default();
         // skip storage class ID if necessary
         if size == STORAGE {
             pos += 16;
@@ -179,14 +152,14 @@ fn read_contents_list(
             }
         }
         // find the tagInfo if available
-        let tag = if table.is_true(&TagId::from(&name)) { None } else { find_instance(et, table, &name, false) };
+        let tag = if table.contains(TagId::from(&name)) { None } else { find_instance(et, table, &name, false) };
         list.push(FpxrStream { name, size, tag, data: None });
     }
     Ok(list)
 }
 
 /// Path of a stream at a position: UTF-16 text that starts with a slash, up to a null.
-fn stream_path(data: &PStr, pos: usize) -> Option<PStr> {
+fn stream_path(data: &Str, pos: usize) -> Option<Str> {
     let text = data.get(pos..)?;
     let len = text.as_chunks::<2>().0.iter().position(|c| c == b"\0\0")? * 2;
     text.starts_with(b"/\0").then(|| text[..len].into())
@@ -194,7 +167,7 @@ fn stream_path(data: &PStr, pos: usize) -> Option<PStr> {
 
 /// Definition of a tag after removing the instance number or class ID from the name of its
 /// stream. Files may also have the instance numbers of `IeImg` streams.
-fn find_instance(et: &mut ExifTool, table: Table, name: &PStr, file: bool) -> Option<TagRef> {
+fn find_instance(et: &mut ExifTool, table: Table, name: &Str, file: bool) -> Option<TagRef> {
     let digits = u8::is_ascii_digit;
     let hex = |c: &u8| matches!(c, b'0'..=b'9' | b'a'..=b'f');
     let name = without_newline(name);
@@ -213,11 +186,11 @@ fn without_newline(name: &[u8]) -> &[u8] {
 fn strip_instance(table: Table, name: &[u8], sep: u8, len: usize, is_digit: impl Fn(&u8) -> bool) -> Option<TagId> {
     let (id, number) = name.split_at_checked(name.len().checked_sub(len + 1)?)?;
     let id = TagId::from(id);
-    (number[0] == sep && number[1..].iter().all(is_digit) && table.is_true(&id)).then_some(id)
+    (number[0] == sep && number[1..].iter().all(is_digit) && table.contains(&id)).then_some(id)
 }
 
 /// Add the data of a segment to its stream.
-fn add_stream_data(et: &mut ExifTool, data: &PStr, dir: &DirInfo, table: Table) {
+fn add_stream_data(et: &mut ExifTool, data: &Str, dir: &DirInfo, table: Table) {
     // get the contents list index and stream data offset
     let (index, offset) = (be16(data, 7), be32(data, 9));
     let (start, len) = (dir.start(), dir.len());
@@ -269,7 +242,7 @@ fn add_stream_data(et: &mut ExifTool, data: &PStr, dir: &DirInfo, table: Table) 
 }
 
 /// Extract the information from a complete stream.
-fn handle_stream(et: &mut ExifTool, table: Table, name: &PStr, tag: Option<TagRef>, data: PStr) {
+fn handle_stream(et: &mut ExifTool, table: Table, name: &Str, tag: Option<TagRef>, data: Str) {
     let parms = Parms { data_pt: Some(data.clone()), tag_info: tag, ..Parms::default() };
     et.handle_tag_with(table, name, data, parms);
 }
@@ -291,13 +264,13 @@ struct Sectors {
     /// Size of the header
     start: i64,
     /// Number of the next sector for each sector
-    fat: PStr,
+    fat: Str,
     large_files: bool,
 }
 
 impl Sectors {
     /// Read a sector.
-    fn read(&self, sector: i64) -> Option<PStr> {
+    fn read(&self, sector: i64) -> Option<Str> {
         self.raf.read_at(self.position(sector), self.size)
     }
 
@@ -306,9 +279,7 @@ impl Sectors {
     }
 
     /// Load chain of sectors.
-    ///
-    /// @perl Image::ExifTool::FlashPix::LoadChain
-    fn load_chain(&self, first: i64) -> Option<PStr> {
+    fn load_chain(&self, first: i64) -> Option<Str> {
         let mut chain = Vec::new();
         let mut loaded = FxHashSet::default();
         let mut sector = first;
@@ -342,7 +313,7 @@ fn limited(size: u64) -> i64 {
 
 /// The header of a file.
 struct Header {
-    data: PStr,
+    data: Str,
     /// Number of FAT sectors
     fat_count: i64,
     /// First directory sector
@@ -357,7 +328,7 @@ struct Header {
 }
 
 impl Header {
-    fn new(data: PStr) -> Header {
+    fn new(data: Str) -> Header {
         Header {
             fat_count: get32u(&data, 0x2c),
             dir_start: get32u(&data, 0x30),
@@ -390,7 +361,7 @@ impl Header {
     }
 
     /// Load the FAT. Returns an error if it can't be read.
-    fn load_fat(&self, et: &mut ExifTool, file: &Sectors) -> Result<PStr, String> {
+    fn load_fat(&self, et: &mut ExifTool, file: &Sectors) -> Result<Str, String> {
         let mut fat = Vec::new();
         let mut count = 0;
         let mut dif_count = 0;
@@ -442,7 +413,7 @@ struct Entry {
     index: i64,
     /// Type: 0=invalid, 1=storage, 2=stream, 3=lockbytes, 4=property, 5=root
     kind: i64,
-    name: PStr,
+    name: Str,
     /// 0=red, 1=black
     color: i64,
     /// Left and right sibling, first child
@@ -456,7 +427,7 @@ struct Entry {
 impl Entry {
     const SIZE: usize = 128;
 
-    fn new(index: usize, data: &PStr) -> Entry {
+    fn new(index: usize, data: &Str) -> Entry {
         // get entry name (note: this is supposed to be length in 2-byte
         // characters but this isn't what is done in my sample FPX file, so
         // be very tolerant of this count -- it's null terminated anyway)
@@ -501,7 +472,7 @@ struct Directory {
     /// The "Ministream" with its mini-FAT. It is loaded with the first entry of the directory.
     mini: Option<Sectors>,
     mini_size: i64,
-    mini_fat: PStr,
+    mini_fat: Str,
     mini_cutoff: i64,
     /// Number of the next object to extract, if the ExtractEmbedded option is set
     next_object: Option<i64>,
@@ -554,9 +525,9 @@ impl Directory {
     }
 
     /// Find out what is in a stream by its name.
-    fn identify(&mut self, et: &mut ExifTool, name: &PStr) -> Stream {
+    fn identify(&mut self, et: &mut ExifTool, name: &Str) -> Stream {
         let id = TagId::from(name);
-        let tag = if self.table.is_true(&id) {
+        let tag = if self.table.contains(&id) {
             et.get_tag_info(self.table, id)
         } else if let Some(n) = self.next_object.filter(|n| *name == format!("{n:x}")) {
             self.next_object = Some(n + 1); // tag to look for next
@@ -568,7 +539,7 @@ impl Directory {
     }
 
     /// Load the data for stream types.
-    fn load(&self, et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>) -> PStr {
+    fn load(&self, et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>) -> Str {
         let mini = self.mini.as_ref();
         match entry.type_name() {
             "STREAM" => {
@@ -579,21 +550,21 @@ impl Directory {
                     // stream is in the mini-FAT
                     mini.and_then(|m| m.load_chain(entry.sector))
                 } else {
-                    Some(PStr::EMPTY)
+                    Some(Str::EMPTY)
                 };
                 data.unwrap_or_else(|| {
                     let name = tag.map_or_else(|| "unknown".into(), |t| t.name());
                     et.warn([b"Error reading ", &name[..], b" stream"].concat());
-                    PStr::EMPTY
+                    Str::EMPTY
                 })
             }
             "ROOT" => mini.and_then(|m| m.raf.mem_data()).unwrap_or_default(),
-            _ => PStr::EMPTY,
+            _ => Str::EMPTY,
         }
     }
 
     /// Extract the information from a stream.
-    fn extract(&self, et: &mut ExifTool, entry: &Entry, stream: &Stream, mut data: PStr) {
+    fn extract(&self, et: &mut ExifTool, entry: &Entry, stream: &Stream, mut data: Str) {
         let tag = match stream {
             Stream::Unknown => return,
             Stream::Embedded => None,
@@ -601,14 +572,14 @@ impl Directory {
         };
         if let Some((tag, sub)) = tag.and_then(|t| Some((t, t.sub_dir()?))) {
             let mut dir = DirInfo {
-                dir_start: sub.get("DirStart").defined().map(|v| v.to_int()),
+                dir_start: sub.more_int("DirStart"),
                 dir_len: Some(data.len() as i64),
                 multi: tag.get("Multi").defined().map(|v| v.to_int()),
                 data_pt: Some(data),
                 ..DirInfo::default()
             };
-            if let Some(table) = sub.tag_table.as_ref().and_then(get_tag_table) {
-                et.process_directory_with(&mut dir, table, sub.process_proc.as_ref());
+            if let Some(table) = sub.table() {
+                et.process_directory_with(&mut dir, table, sub.process);
             }
             return;
         }
@@ -630,22 +601,22 @@ impl Directory {
     }
 
     /// Extract an image from a vignette file, and its position if it is known.
-    fn extract_image(&self, et: &mut ExifTool, tag: &TagRef, num: i64, data: PStr) {
+    fn extract_image(&self, et: &mut ExifTool, tag: &TagRef, num: i64, data: Str) {
         // set document number for embedded images and their positions
         et.doc_count += 1;
         et.doc_num = et.doc_count.into();
         et.found_tag(tag, data);
         if let Some(image) = et.state::<State>().images.remove(&num) {
             et.handle_tag(self.table, "IeImg_rect", image.rect);
-            if let Some(class) = image.class.filter(PStr::truthy) {
+            if let Some(class) = image.class.filter(Str::truthy) {
                 et.handle_tag(self.table, "IeImg_class", class);
             }
         }
-        et.doc_num = Sv::Undef;
+        et.doc_num = Value::Undef;
     }
 
     /// Extract some embedded information from PNG Plus images.
-    fn extract_embedded(&self, et: &mut ExifTool, data: &PStr) {
+    fn extract_embedded(&self, et: &mut ExifTool, data: &Str) {
         const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
         const JPEG: &[u8] = b"\xff\xd8\xff\xe0";
         let image = (19..=40).rev().map(|n| substr_from(data, n)).find(|d| d.starts_with(JPEG) || d.starts_with(PNG));
@@ -673,7 +644,7 @@ fn image_number(name: &[u8]) -> Option<i64> {
 }
 
 /// Print an entry of the directory.
-fn print_entry(et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>, data: &PStr) {
+fn print_entry(et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>, data: &Str) {
     let kind = entry.type_name();
     let mut extra = if kind == "ROOT" { " (Ministream)".to_string() } else { String::new() };
     let color = match entry.color {
@@ -705,9 +676,7 @@ fn print_entry(et: &mut ExifTool, entry: &Entry, tag: Option<&TagRef>, data: &PS
 }
 
 /// Extract information from a FlashPix (FPX) file.
-///
-/// @perl Image::ExifTool::FlashPix::ProcessFPX
-fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     // handle FPX format in memory from PNG cpIp chunk
     let raf = dir.raf.clone().unwrap_or_else(|| Raf::from_data(dir.data()));
     // read header and check signature
@@ -716,7 +685,7 @@ fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
         return 0;
     }
     // set FileType initially based on file extension (we may override this later)
-    let ext = et.file_ext.clone().filter(|e| pdata!("FlashPix.pm/fpxFileType").contains(e));
+    let ext = et.file_ext.clone().filter(|e| tables::flashpix::FPX_FILE_TYPE.has(e));
     et.set_file_type_to(Some(&ext.map_or("FPX".into(), |e| e.to_text().into_owned())), None, None);
     set_order(if header[0x1c..0x1e] == *b"\xff\xfe" { Order::Big } else { Order::Little });
 
@@ -724,7 +693,7 @@ fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     header.print(et);
     let size = header.sector_size();
     let large_files = et.options.large_file_support.truthy();
-    let mut file = Sectors { raf, size, start: size.max(HEADER_SIZE), fat: PStr::EMPTY, large_files };
+    let mut file = Sectors { raf, size, start: size.max(HEADER_SIZE), fat: Str::EMPTY, large_files };
     file.fat = match header.load_fat(et, &file) {
         Ok(fat) => fat,
         Err(msg) => {
@@ -772,8 +741,8 @@ fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     et.indent = indent;
     // try to better identify the file type
     if et.str("FileType") == "FPX" {
-        let program = [et.get("CompObjUserType"), et.get("Software")].into_iter().find(Sv::truthy);
-        if let Some(t) = program.and_then(|p| file_type(&p.to_pstr())) {
+        let program = [et.get("CompObjUserType"), et.get("Software")].into_iter().find(Value::truthy);
+        if let Some(t) = program.and_then(|p| file_type(&p.to_str())) {
             et.override_file_type(t, None, None);
         }
     }
@@ -787,7 +756,7 @@ fn process_fpx(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 }
 
 /// Type of a file by the name of the program that wrote it.
-fn file_type(program: &PStr) -> Option<&'static str> {
+fn file_type(program: &Str) -> Option<&'static str> {
     let has = |name: &[u8]| program.windows(name.len()).any(|w| w == name);
     if has(b"Excel") {
         Some("XLS")
@@ -860,15 +829,11 @@ struct Level {
     used: Option<usize>,
     /// Set for metadata levels
     meta: bool,
-    /// How many calls of the original function are active
-    depth: usize,
 }
 
 /// Set document number for objects, beginning at the root.
 ///
 /// (This isn't recursive since a damaged directory may have more levels than fit on the stack.)
-///
-/// @perl Image::ExifTool::FlashPix::SetDocNum
 fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
     enum Step {
         Object(Level),
@@ -876,23 +841,19 @@ fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
     }
     let mut docs = Documents::default();
     let mut used: Vec<Vec<i64>> = Vec::new();
-    let mut steps = vec![Step::Object(Level { index: 0, doc: None, used: None, meta: false, depth: 1 })];
+    let mut steps = vec![Step::Object(Level { index: 0, doc: None, used: None, meta: false })];
     while let Some(step) = steps.pop() {
         match step {
             Step::Object(level) => {
-                if level.depth == 100 && warnings_enabled() {
-                    perl::warn("Deep recursion on subroutine \"Image::ExifTool::FlashPix::SetDocNum\"\n");
-                }
-                let depth = level.depth + 1;
                 let Some(node) = tree.get_mut(&level.index).filter(|n| n.doc.is_none()) else { continue };
                 node.doc = Some(level.doc);
                 let [left, right, child] = node.links;
                 // the last step is done first: left, then right, then the child
                 let siblings = [right, left].map(|n| n.filter(|&n| n != 0));
-                steps.extend(child.map(|index| Step::Child(Level { index, depth, ..level })));
-                steps.extend(siblings.into_iter().flatten().map(|index| Step::Object(Level { index, depth, ..level })));
+                steps.extend(child.map(|index| Step::Child(Level { index, ..level })));
+                steps.extend(siblings.into_iter().flatten().map(|index| Step::Object(Level { index, ..level })));
             }
-            Step::Child(Level { index, mut doc, used: list, meta, depth }) => {
+            Step::Child(Level { index, mut doc, used: list, meta }) => {
                 let list = list.unwrap_or_else(|| {
                     used.push(Vec::new());
                     used.len() - 1
@@ -911,7 +872,7 @@ fn set_doc_numbers(tree: &mut FxHashMap<i64, Node>) -> Documents {
                     numbers[level] += 1;
                     doc = docs.add(parent, numbers[level]);
                 }
-                steps.push(Step::Object(Level { index, doc, used: Some(list), meta: !meta, depth }));
+                steps.push(Step::Object(Level { index, doc, used: Some(list), meta: !meta }));
             }
         }
     }
@@ -936,10 +897,10 @@ fn set_doc_groups(et: &mut ExifTool, tree: &mut FxHashMap<i64, Node>, sources: &
     }
     // swap priority sub-document tags with main document tags if they exist
     for key in priority {
-        let copies = (1..).map(|n| PStr::from([&key[..], format!(" ({n})").as_bytes()].concat()));
+        let copies = (1..).map(|n| Str::from([&key[..], format!(" ({n})").as_bytes()].concat()));
         // not Main if family 3 group is set
-        let is_main = |k: &PStr| !et.tag_extra.get(k).and_then(|e| e.g3.as_ref()).is_some_and(PStr::truthy);
-        let exists = |k: &PStr| et.value.get(k).is_some_and(Sv::is_defined);
+        let is_main = |k: &Str| !et.tag_extra.get(k).and_then(|e| e.g3.as_ref()).is_some_and(Str::truthy);
+        let exists = |k: &Str| et.value.get(k).is_some_and(Value::is_defined);
         let Some(copy) = copies.take_while(exists).find(is_main) else { continue };
         swap(&mut et.priority, &key, &copy);
         swap(&mut et.value, &key, &copy);
@@ -950,7 +911,7 @@ fn set_doc_groups(et: &mut ExifTool, tree: &mut FxHashMap<i64, Node>, sources: &
 }
 
 /// Exchange the values of two keys.
-fn swap<V>(map: &mut FxHashMap<PStr, V>, a: &PStr, b: &PStr) {
+fn swap<V>(map: &mut FxHashMap<Str, V>, a: &Str, b: &Str) {
     let (old_a, old_b) = (map.remove(a), map.remove(b));
     map.extend(old_a.map(|v| (b.clone(), v)));
     map.extend(old_b.map(|v| (a.clone(), v)));
