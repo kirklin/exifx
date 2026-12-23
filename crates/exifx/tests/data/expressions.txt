@@ -1,0 +1,138 @@
+# Expressions with their results in ExifTool, separated by a tab. $_ is the tag Make of tests/images/Canon.jpg. After
+# another tab, there is the warning if there is one.
+$_ = 1 + 2 * 3	7
+$_ = 7 / 2	3.5
+$_ = 2 ** 10 - 1	1023
+$_ = 17 % 5	2
+$_ = -17 % 5	3
+$_ = 1e3 + 0.5	1000.5
+$_ = 0xff | 0x100	511
+$_ = 0b101 ^ 3	6
+$_ = 1 << 4 | 1 >> 1	16
+$_ = ~0 & 0xffff	65535
+$_ = "3 apples" * 2	6	Argument "3 apples" isn't numeric in multiplication (*)
+$_ = 0.1 + 0.2	0.3
+$_ = 1 / 3	0.333333333333333
+$_ = 1e20	1e+20
+$_ = 10 / 5	2
+$_ = "a" . 1 + 2	2	Argument "a1" isn't numeric in addition (+)
+$_ = "ab" x 3	ababab
+$_ = "10" == 10.0	1
+$_ = "abc" lt "abd"	1
+$_ = "b" cmp "a"	1
+$_ = 5 <=> 7	-1
+$_ = !1	
+$_ = not 0	1
+$_ = 0 || "x"	x
+$_ = 0 // "x"	0
+$_ = undef // "x"	x
+$_ = 1 && "y"	y
+$_ = 1 ? "a" : 0 ? "b" : "c"	a
+$_ .= " EOS"	Canon EOS
+$_ = lc	canon
+$_ = uc $_	CANON
+$_ = ucfirst lc $_	Canon
+$_ = lcfirst uc	cANON
+$_ = length	5
+$_ = reverse	nonaC
+$_ = scalar reverse $_	nonaC
+$_ = substr($_, 1, 3)	ano
+$_ = substr $_, -2	on
+substr($_, 0, 1) = "K"	Kanon
+substr($_, 0, 2, "x")	xnon
+$_ = index($_, "n")	2
+$_ = index($_, "n", 3)	4
+$_ = rindex $_, "n"	4
+$_ = join "-", split //	C-a-n-o-n
+$_ = join "|", split /n/, $_	Ca|o
+$_ = join "|", split " ", "  a b  c "	a|b|c
+$_ = join "|", split(/,/, "a,b,c,,,")	a|b|c
+$_ = join "|", split(/,/, "a,b,c,d", 2)	a|b,c,d
+$_ = (split /a/)[1]	non
+$_ = join ",", sort qw(b c a)	a,b,c
+$_ = join ",", sort { $b <=> $a } 3, 10, 2	10,3,2
+$_ = join ",", map { $_ * 2 } 1 .. 4	2,4,6,8
+$_ = join ",", grep { $_ > 2 } 1 .. 4	3,4
+$_ = join ",", grep /a/, qw(ab b ca)	ab,ca
+$_ = join ",", reverse 1 .. 3	3,2,1
+$_ = scalar(my @a = split //)	5
+my @a = split //; $_ = $a[0] . $a[-1] . $#a	Cn4
+my @a = (1, 2); push @a, 3; unshift @a, 0; $_ = "@a"	0 1 2 3
+my @a = (1, 2, 3); my $x = shift @a; my $y = pop @a; $_ = "$x$y@a"	132
+my %h = (a => 1, b => 2); $_ = $h{a} + $h{b}	3
+my %h = (a => 1, b => 2); $_ = join ",", sort keys %h	a,b
+my %h = (a => 1); $_ = exists $h{b} ? "yes" : "no"	no
+my %h = (a => 1); delete $h{a}; $_ = defined $h{a} ? 1 : 0	0
+my ($x, $y) = (3, 4); $_ = sqrt($x ** 2 + $y ** 2)	5
+my $x = 5; $x++; $x += 2; $x *= 3; $_ = $x--	24
+my $x = "az"; $x++; $_ = $x	ba
+$_ = int(7.9) . int(-7.9)	7-7
+$_ = abs(-3)	3
+$_ = sprintf("%.3f", atan2(1, 1) * 4)	3.142
+$_ = sprintf("%.4f", exp(1))	2.7183
+$_ = sprintf("%.4f", log 10)	2.3026
+$_ = sprintf("%.4f %.4f", sin 1, cos 1)	0.8415 0.5403
+$_ = sprintf("%05d|%-5s|%5s|%x|%e|%g", 42, "ab", "cd", 255, 12345.678, 0.0001)	00042|ab   |   cd|ff|1.234568e+04|0.0001
+$_ = sprintf("%s%%", 50)	50%
+$_ = hex("ff") + oct("17") + oct("0x1f")	301
+$_ = ord("A") . chr(66)	65B
+$_ = quotemeta "a.b"	a\.b
+tr/a-z/A-Z/	CANON
+tr/a-zA-Z//cd	Canon
+$_ = tr/n//	2
+($_ = "x") =~ tr/x/y/	y
+$_ = $_ =~ tr/a-y/b-z/r	Cbopo
+s/n/N/	CaNon
+s/n/N/g	CaNoN
+s/(\w)(\w)/$2$1/g	aConn
+s/(\w)/<$1>/	<C>anon
+s/(\w+)/length($1)/e	5
+s/C/c/i	canon
+s/ANON/x/i	Cx
+$_ = s/n/m/gr	Camom
+$_ = s/n/m/g	2
+$_ = "yes" if /can/i	yes
+$_ = "no" unless /xyz/	no
+$_ = /(.)(.)$/ ? "$2$1" : ""	no
+/^(.)/; $_ = $1	C
+$_ = "$&" if /n+/	n
+$_ = join "-", /(n)/g	n-n
+$_ = join "-", "a1b22" =~ /(\d+)/g	1-22
+my ($x) = /^(..)/; $_ = $x	Ca
+$_ = length "a\tb"	3
+$_ = "\x41\x{42}\103"	ABC
+$_ = "\U$_\E-\L$_\E-\u\L$_"	CANON-canon-Canon
+$_ = '$_' . q(a) . qq{$_}	$_aCanon
+$_ = "${_}s @{[1 + 2]}"	Canons 3
+if (/x/) { $_ = 1 } elsif (/C/) { $_ = 2 } else { $_ = 3 }	2
+unless (/x/) { $_ = "none" }	none
+$_ = 1; return; $_ = 2	1
+$_ = $tag	make
+$_ = scalar @val	1
+$_ = "@val"	Canon
+$_ = $self->GetValue("Model")	Canon EOS DIGITAL REBEL
+$_ = $self->GetValue("ExposureTime", "ValueConv")	4
+$_ = $self->GetGroup("Model", 0)	EXIF
+$_ = $$self{Model}	Canon EOS DIGITAL REBEL
+$_ = DateFmt("%Y") || $_		Error converting date/time
+$_ = "2020:01:31 10:20:30"; DateFmt("%d.%m.%Y %H")	31.01.2020 10
+$_ = "2020:01:31 10:20:30"; ShiftTime("0:1:0 0")	2020:03:02 10:20:30
+$_ = "2020:01:31 10:20:30"; ShiftTime("-1")	2020:01:31 09:20:30
+$_ = undef		[Minor] Advanced formatting expression returned undef
+$_ = 1 +	Canon	syntax error
+$_ = (1	Canon	syntax error
+$_ = "x" if not /xyz/ and not /abc/	x
+$_ = join ",", not(1), 2	,2
+my @a = (1); shift @a; $_ = shift(@a) // "none"	none
+substr($_, -1) .= "!"	Canon!
+substr($_, 1, 1) = ""	Cnon
+$_ = "@{[]}|@{[map { $_ + 1 } 1 .. 3]}|@{[ lc $_ ]}"	|2 3 4|canon
+$_ = "a@b.c"	Canon	Global symbol "@b" requires explicit package name (did you forget to declare "my @b"?)
+s/(.)/@{[ord $1]}/	67anon
+s/^/my $x = 5; $x/e	5Canon
+$_ = not(0) || 5	1
+$_ = 3 if not (0) || 5	3
+$_ = 3 if not (1) || 0	Canon
+$_ = 3 if not (1 == 2) and 1	3
+$_ = 3 if not(/a/ or /b/)	Canon
+$_ = not()	1
