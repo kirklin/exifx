@@ -8,24 +8,16 @@
 //! before any text in an alternate language set, and these sets must come after the language
 //! definitions.
 
+use crate::{rx, strf, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, get16u, get32u, get64u_sv, get8u, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
 use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
-use crate::engine::tag::{SubDir, TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::pstr::index;
-use crate::perl::{self, num, CodeRef, Hv, PStr, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::engine::tag::{TagInfo, TagRef};
+use crate::tables::def::SubDir;
+use crate::value::{num, LookUp, Str, Value};
+use crate::value::string::index;
 use std::collections::{HashMap, HashSet};
-
-crate::subs! { "Image::ExifTool::MXF" =>
-    Val UL = |_, a| ul(&a.first().map(Sv::to_pstr).unwrap_or_default()).into();
-    Val ConvLatLon = |_, a| a.first().map(|v| conv_lat_lon(&v.to_pstr())).into();
-    Process ProcessPrimer = process_primer;
-    Process ProcessLocalSet = process_local_set;
-    Process ProcessMXF = |et, dir, _| process_mxf(et, dir);
-}
 
 /// Universal label of the Duration tag.
 const DURATION: &str = "060e2b34.0101.0102.07020201.01030000";
@@ -36,39 +28,39 @@ const LOCAL_SET: &str = "MXFLocalSet";
 /// An object of the header metadata.
 #[derive(Default)]
 struct Object {
-    name: PStr,
+    name: Str,
     /// UIDs of the objects below this one.
-    strong_ref: Vec<PStr>,
-    track_id: Option<PStr>,
-    edit_rate: Option<Sv>,
-    lang_code: Option<PStr>,
+    strong_ref: Vec<Str>,
+    track_id: Option<Str>,
+    edit_rate: Option<Value>,
+    lang_code: Option<Str>,
     /// Whether the group names have been set.
     did_groups: bool,
     /// Names of its tags in the groups 1 and 5.
-    g1: Option<PStr>,
-    g5: Option<PStr>,
+    g1: Option<Str>,
+    g5: Option<Str>,
 }
 
 /// What we need to remember until the whole file has been read.
 #[derive(Default)]
 struct State {
     /// Universal labels of the local tag IDs.
-    primer: HashMap<i64, PStr>,
+    primer: HashMap<i64, Str>,
     /// Objects by UID.
-    objects: HashMap<PStr, Object>,
+    objects: HashMap<Str, Object>,
     /// UID of the object for each local set. (An object may be in more than one local set.)
-    local_sets: Vec<Option<PStr>>,
+    local_sets: Vec<Option<Str>>,
     /// UIDs of all Preface objects, which are the roots of the tree.
-    prefaces: Vec<PStr>,
+    prefaces: Vec<Str>,
     /// Group 1 names by track ID.
-    tracks: HashMap<PStr, PStr>,
+    tracks: HashMap<Str, Str>,
     /// Edit rates by group 1 name.
-    edit_rates: HashMap<PStr, Sv>,
+    edit_rates: HashMap<Str, Value>,
     /// Keys of the durations that must be converted to seconds.
-    durations: HashSet<PStr>,
+    durations: HashSet<Str>,
     /// UIDs of the last timecode component in a source package, and in any other object.
-    source_timecode: Option<PStr>,
-    other_timecode: Option<PStr>,
+    source_timecode: Option<Str>,
+    other_timecode: Option<Str>,
 }
 
 /// Hexadecimal digits of some bytes, starting at a position.
@@ -94,16 +86,12 @@ fn guid(data: &[u8]) -> String {
 }
 
 /// Convert 16 bytes to UL format.
-///
-/// @perl Image::ExifTool::MXF::UL
 fn ul(data: &[u8]) -> String {
     hex_groups(data, &[4, 2, 2, 4, 4], ".")
 }
 
 /// Convert latitude and/or longitude in `[d]ddmmss(N|S|E|W)` format.
-///
-/// @perl Image::ExifTool::MXF::ConvLatLon
-fn conv_lat_lon(val: &PStr) -> PStr {
+pub fn conv_lat_lon(val: &Str) -> Str {
     let lat = rx!(r"(\d{2,3})(\d{2})(\d{2})([NS])").captures(val);
     let lon = rx!(r"(\d{2,3})(\d{2})(\d{2})([EW])").captures(val);
     let mut values = Vec::new();
@@ -111,20 +99,18 @@ fn conv_lat_lon(val: &PStr) -> PStr {
         let [degrees, minutes, seconds] = [1, 2, 3].map(|i| m.int(i) as f64);
         let sign = if matches!(m.get(4), Some(b"N" | b"E")) { 1.0 } else { -1.0 };
         // (the sign isn't applied to the degrees in ExifTool either)
-        values.push(Sv::Num(degrees + (minutes + seconds / 60.0) / 60.0 * sign).to_pstr());
+        values.push(Value::Num(degrees + (minutes + seconds / 60.0) / 60.0 * sign).to_str());
     }
     values.join(&b' ').into()
 }
 
 /// Is this a type that [`read_mxf_value`] can read?
-fn is_known_type(kind: &Option<PStr>) -> bool {
-    kind.as_ref().is_some_and(|t| pdata!("MXF.pm/knownType").contains(t))
+fn is_known_type(kind: &Option<Str>) -> bool {
+    kind.as_ref().is_some_and(|t| tables::mxf::KNOWN_TYPE.has(t))
 }
 
 /// Read a value of one of the known types.
-///
-/// @perl Image::ExifTool::MXF::ReadMXFValue
-fn read_mxf_value(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
+fn read_mxf_value(et: &mut ExifTool, val: &Str, kind: &[u8]) -> Value {
     let len = val.len();
     match kind {
         b"UTF-16" => return et.decode(val, "UTF16").into(),
@@ -187,7 +173,7 @@ fn read_mxf_value(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
 }
 
 /// Read a date and time.
-fn read_timestamp(val: &PStr) -> PStr {
+fn read_timestamp(val: &Str) -> Str {
     let limits = [3000, 12, 31, 24, 59, 59, 249];
     let fields: Vec<i64> = std::iter::once(be16(val, 0)).chain((2..8).map(|i| get8u(val, i))).collect();
     if val.len() < 8 || fields.iter().zip(limits).any(|(field, limit)| *field > limit) {
@@ -195,10 +181,10 @@ fn read_timestamp(val: &PStr) -> PStr {
     }
     // (the original has the bytes after the time in the same list)
     if val.len() > 8 {
-        perl::warn("Redundant argument in sprintf\n");
+        crate::warnings::warn("Redundant argument in sprintf\n");
     }
     let (f, milliseconds) = (&fields, fields[6] * 4);
-    psprintf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d.%.3d", f[0], f[1], f[2], f[3], f[4], f[5], milliseconds)
+    strf!("%.4d:%.2d:%.2d %.2d:%.2d:%.2d.%.3d", f[0], f[1], f[2], f[3], f[4], f[5], milliseconds)
 }
 
 /// Convert an altitude, latitude or longitude, given as 8 hexadecimal digits.
@@ -223,7 +209,7 @@ fn read_position(digits: &str, kind: &[u8]) -> String {
 }
 
 /// Read an array or a batch.
-fn read_list(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
+fn read_list(et: &mut ExifTool, val: &Str, kind: &[u8]) -> Value {
     let len = val.len() as i64;
     let (count, size) = (be32(val, 0), be32(val, 4));
     // validate data length
@@ -243,13 +229,11 @@ fn read_list(et: &mut ExifTool, val: &PStr, kind: &[u8]) -> Sv {
             item.into()
         });
     }
-    Sv::list(items)
+    Value::list(items)
 }
 
 /// Process an MXF primer (to build a lookup for translating local tag IDs).
-///
-/// @perl Image::ExifTool::MXF::ProcessPrimer
-fn process_primer(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
+pub fn process_primer(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
     let data = dir.data();
     let end = dir.len();
     if end <= 8 {
@@ -284,7 +268,7 @@ fn process_primer(et: &mut ExifTool, dir: &mut DirInfo, _table: Table) -> i64 {
 fn set_binary(tag: &TagRef, has_known_type: bool) {
     if tag.unknown() != 0 && !tag.has("Binary") {
         let has_format = tag.format().is_some_and(|f| f.truthy());
-        tag.set("Binary", Sv::bool(!(has_format || has_known_type)));
+        tag.set("Binary", Value::bool(!(has_format || has_known_type)));
     }
 }
 
@@ -293,19 +277,17 @@ fn set_binary(tag: &TagRef, has_known_type: bool) {
 struct LocalSet {
     /// Number of this local set.
     number: i64,
-    instance: Option<PStr>,
-    strong_ref: Vec<PStr>,
-    edit_rate: Option<Sv>,
-    track_id: Option<PStr>,
+    instance: Option<Str>,
+    strong_ref: Vec<Str>,
+    edit_rate: Option<Value>,
+    track_id: Option<Str>,
     /// Language that is defined by this object.
-    lang_code: Option<PStr>,
+    lang_code: Option<Str>,
     /// Language of the text in this object.
-    text_lang: Option<PStr>,
+    text_lang: Option<Str>,
 }
 
 /// Read tags from an MXF local set.
-///
-/// @perl Image::ExifTool::MXF::ProcessLocalSet
 fn process_local_set(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = dir.len();
@@ -334,10 +316,10 @@ fn process_local_set(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
 fn process_local_tag(et: &mut ExifTool, table: Table, local: i64, set: &mut LocalSet, parms: Parms) {
     let global = et.state::<State>().primer.get(&local).filter(|id| table.contains(*id)).cloned();
     let (id, extra) = match global {
-        Some(id) => (Sv::from(id), format!(", Local 0x{local:04x}")),
-        None => (Sv::from(local), ", NOT IN PRIMER!".into()),
+        Some(id) => (Value::from(id), format!(", Local 0x{local:04x}")),
+        None => (Value::from(local), ", NOT IN PRIMER!".into()),
     };
-    let mut val = Sv::Undef;
+    let mut val = Value::Undef;
     let mut lang_info = None;
     let mut has_known_type = false;
     // handle our MXF-specific format types
@@ -349,13 +331,13 @@ fn process_local_tag(et: &mut ExifTool, table: Table, local: i64, set: &mut Loca
             val = read_mxf_value(et, &data, &kind);
             if kind.starts_with(b"StrongReference") {
                 match &val {
-                    Sv::Array(items) => set.strong_ref.extend(items.borrow().iter().map(Sv::to_pstr)),
-                    val => set.strong_ref.push(val.to_pstr()),
+                    Value::Array(items) => set.strong_ref.extend(items.borrow().iter().map(Value::to_str)),
+                    val => set.strong_ref.push(val.to_str()),
                 }
             }
             // remember instance UID of this local set
             if tag.name() == "InstanceUID" {
-                let instance = val.to_pstr();
+                let instance = val.to_str();
                 // set language code for text
                 // (only works if InstanceUID comes before text)
                 if let Some(object) = et.state::<State>().objects.get(&instance) {
@@ -375,7 +357,7 @@ fn process_local_tag(et: &mut ExifTool, table: Table, local: i64, set: &mut Loca
     let parms = Parms {
         extra: Some(extra.into()),
         tag_info: tag.clone(),
-        process_proc: Some(local_set_proc()),
+        process: Some(process_local_set),
         ..parms
     };
     let Some(key) = et.handle_tag_with(table, &id, val, parms) else { return };
@@ -391,22 +373,17 @@ fn process_local_tag(et: &mut ExifTool, table: Table, local: i64, set: &mut Loca
     if tag.flag("IsDuration") {
         et.state::<State>().durations.insert(key);
     } else if tag.flag("LanguageCode") {
-        set.lang_code = Some(val.to_pstr());
+        set.lang_code = Some(val.to_str());
     } else if name == "EditRate" {
         set.edit_rate = Some(val);
     } else if name.ends_with(b"TrackID") {
         // save lookup to convert TrackID to our group 1 name
-        let track_id = val.to_pstr();
+        let track_id = val.to_str();
         let tracks = &mut et.state::<State>().tracks;
-        let group: PStr = format!("Track{}", tracks.len() + 1).into();
+        let group: Str = format!("Track{}", tracks.len() + 1).into();
         tracks.entry(track_id.clone()).or_insert(group);
         set.track_id = Some(track_id);
     }
-}
-
-/// `\&ProcessLocalSet`
-fn local_set_proc() -> CodeRef {
-    find_code("Image::ExifTool::MXF::ProcessLocalSet")
 }
 
 /// Save object information now that we know the instance UID.
@@ -428,7 +405,7 @@ fn save_object(et: &mut ExifTool, set: LocalSet) {
     if set.track_id.is_some() {
         object.track_id = set.track_id;
     }
-    if let Some(rate) = set.edit_rate.filter(Sv::truthy) {
+    if let Some(rate) = set.edit_rate.filter(Value::truthy) {
         object.edit_rate = Some(rate);
     }
     if let Some(lang) = set.lang_code.filter(|l| l.truthy()) {
@@ -443,12 +420,12 @@ fn save_object(et: &mut ExifTool, set: LocalSet) {
 }
 
 /// Number of objects of each name.
-type NameCount = HashMap<PStr, i64>;
+type NameCount = HashMap<Str, i64>;
 
 /// Position in the tree of objects.
 struct Level {
-    children: std::vec::IntoIter<PStr>,
-    track_id: Option<PStr>,
+    children: std::vec::IntoIter<Str>,
+    track_id: Option<Str>,
     /// Is this a source package?
     is_source: bool,
     /// Names of the objects at the same level.
@@ -459,7 +436,7 @@ struct Level {
 struct Walker<'a> {
     state: &'a mut State,
     /// Names of the objects from the root, if the path is wanted.
-    path: Option<Vec<PStr>>,
+    path: Option<Vec<Str>>,
     name_count: NameCount,
     /// Are we in a source package?
     in_source: bool,
@@ -469,9 +446,7 @@ impl Walker<'_> {
     /// Set the group names of an object and all those below it. This also generates a lookup
     /// table for the edit rate based on group 1 name, and finds the timecode component with the
     /// preferred Duration value.
-    ///
-    /// @perl Image::ExifTool::MXF::SetGroups
-    fn set_groups(&mut self, root: &PStr) {
+    fn set_groups(&mut self, root: &Str) {
         let mut levels = Vec::from_iter(self.enter(root, None));
         while let Some(level) = levels.last_mut() {
             // walk through remaining objects in tree
@@ -492,7 +467,7 @@ impl Walker<'_> {
     }
 
     /// Set the group names of an object, unless this has been done already.
-    fn enter(&mut self, uid: &PStr, track_id: Option<PStr>) -> Option<Level> {
+    fn enter(&mut self, uid: &Str, track_id: Option<Str>) -> Option<Level> {
         let object = self.state.objects.get_mut(uid).filter(|o| !o.did_groups)?;
         object.did_groups = true; // avoid reprocessing this object
         object.track_id = object.track_id.take().or(track_id);
@@ -532,8 +507,6 @@ impl Walker<'_> {
 }
 
 /// Convert all duration values to seconds.
-///
-/// @perl Image::ExifTool::MXF::ConvertDurations
 fn convert_durations(et: &mut ExifTool, state: &State) {
     for first in &state.durations {
         // loop through all instances of this tag name
@@ -553,9 +526,7 @@ fn convert_durations(et: &mut ExifTool, state: &State) {
 }
 
 /// Read information in an MXF file.
-///
-/// @perl Image::ExifTool::MXF::ProcessMXF
-fn process_mxf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_mxf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // read enough to allow skipping over run-in if it exists
     let head = raf.read(65547);
@@ -566,8 +537,10 @@ fn process_mxf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         et.warn("Seek error");
         return 1;
     }
-    // (the tags of the partition header add their values to this)
-    et.set("MXFInfo", Sv::hash(Hv::new()));
+    // (the tags of the partition header set these)
+    for name in ["MXFHeaderType", "MXFHeaderSize", "MXFFooterPos"] {
+        et.delete(name);
+    }
     *et.state::<State>() = State::default();
     // set group 1 name for all tags (so we can overwrite with track number later)
     et.set_group1 = Some("MXF".into());
@@ -591,7 +564,6 @@ fn process_mxf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     remove_duplicates(et, main, &state);
     // clean up and return
     et.set_group1 = None;
-    et.delete("MXFInfo");
     1
 }
 
@@ -601,8 +573,8 @@ fn remove_duplicates(et: &mut ExifTool, main: Table, state: &State) {
     // determine our best Duration value
     let best = state.source_timecode.as_ref().or(state.other_timecode.as_ref());
     // process tags in reverse order to preserve the last found of each identical tag
-    let order = |key: &PStr| et.file_order.get(key).copied().unwrap_or(0.0);
-    let mut keys: Vec<(f64, PStr)> = et.tag_extra.keys().map(|key| (order(key), key.clone())).collect();
+    let order = |key: &Str| et.file_order.get(key).copied().unwrap_or(0.0);
+    let mut keys: Vec<(f64, Str)> = et.tag_extra.keys().map(|key| (order(key), key.clone())).collect();
     keys.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut seen = HashSet::new();
     for (_, key) in keys {
@@ -613,7 +585,7 @@ fn remove_duplicates(et: &mut ExifTool, main: Table, state: &State) {
         let Some(Some(uid)) = state.local_sets.get(set as usize) else { continue };
         // get tag name without index number
         let name = key.split(|b| *b == b' ').next().unwrap_or(&key);
-        if !seen.insert((PStr::from(name), uid)) {
+        if !seen.insert((Str::from(name), uid)) {
             et.delete_tag(&key); // delete the duplicate
         } else if name == b"Duration" && Some(uid) == best {
             // save best duration value
@@ -628,16 +600,15 @@ fn read_items(et: &mut ExifTool, dir: &DirInfo, main: Table, mut start: i64) -> 
     let raf = dir.raf.as_ref()?;
     let verbose = et.verbose() != 0;
     let unknown = et.unknown() != 0;
-    let mut header_end: Option<Sv> = None;
-    let mut footer_pos = Sv::Undef;
+    let mut header_end: Option<Value> = None;
+    let mut footer_pos = Value::Undef;
     loop {
         let mut pos = raf.tell();
-        let info = et.get("MXFInfo");
         // did we just finish parsing the header partition?
         if header_end.take_if(|end| pos as f64 >= end.to_num()).is_some() {
             // (only test this once)
             // all done if it was a closed and complete header
-            if info.get("HeaderType").str_eq("ClosedCompleteHeader") && !verbose {
+            if et.get("MXFHeaderType").str_eq("ClosedCompleteHeader") && !verbose {
                 return None;
             }
             // skip directly to footer if possible
@@ -650,16 +621,16 @@ fn read_items(et: &mut ExifTool, dir: &DirInfo, main: Table, mut start: i64) -> 
         // read the next KLV Key and first byte of Value
         let head = raf.read_exact(17)?;
         let key = head.slice(..16); // get KLV Key (global tag ID)
-        let mut len = Sv::Int(get8u(&head, 16)); // get KLV Length
+        let mut len = Value::Int(get8u(&head, 16)); // get KLV Length
         let mut len_size = 0;
         if len.to_int() >= 0x80 {
             len_size = len.to_int() & 0x7f;
             let bytes = raf.read_exact(len_size)?;
             // (more than an integer can hold if the file is damaged)
-            len = bytes.iter().fold(Sv::Int(0), |n, b| num::add(&num::mul(&n, &256.into()), &i64::from(*b).into()));
+            len = bytes.iter().fold(Value::Int(0), |n, b| num::add(&num::mul(&n, &256.into()), &i64::from(*b).into()));
         }
         // convert tag ID to ASCII UL notation
-        let id = PStr::from(ul(&key));
+        let id = Str::from(ul(&key));
         let mut tag = main.info(&id);
         if tag.is_none() {
             // generate some unknown set tags automatically
@@ -670,20 +641,20 @@ fn read_items(et: &mut ExifTool, dir: &DirInfo, main: Table, mut start: i64) -> 
             };
             if let Some(name) = name {
                 let new = TagInfo::new(name);
-                new.set_sub_dir(Some(SubDir::table("Image::ExifTool::MXF::Main")));
+                new.set_sub_dir(Some(SubDir::of(&tables::mxf::MAIN)));
                 tag = Some(add_tag_to_table(main, &id, new, false));
             }
         }
         let is_unknown = tag.as_ref().is_some_and(|t| t.unknown() != 0);
-        let mut val = Sv::Undef;
+        let mut val = Value::Undef;
         let data;
         match &tag {
             Some(t) if !is_unknown && len.to_num() < 10000000.0 => {
                 // save information about header/footer positions for skipping over body partitions
-                let header_size = info.get("HeaderSize");
+                let header_size = et.get("MXFHeaderSize");
                 if t.name() == "Primer" && header_size.truthy() {
                     // footer position relative to header start and only valid if non-zero
-                    let footer = info.get("FooterPos");
+                    let footer = et.get("MXFFooterPos");
                     if footer.truthy() {
                         footer_pos = num::add(&start.into(), &footer);
                     }
@@ -729,7 +700,7 @@ fn read_items(et: &mut ExifTool, dir: &DirInfo, main: Table, mut start: i64) -> 
             data_pt: Some(data),
             data_pos: Some(pos + 17 + len_size),
             size: Some(num::to_iv(&len)),
-            process_proc: Some(local_set_proc()),
+            process: Some(process_local_set),
             ..Parms::default()
         };
         et.handle_tag_with(main, &id, val, parms);

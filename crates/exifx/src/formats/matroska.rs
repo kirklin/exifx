@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Matroska.pm`: Matroska and WebM files (MKV, MKA, MKS, WEBM).
 
+use crate::{rx, strf};
+use crate::engine::ExifTool;
 use crate::engine::binary::{get_double, get_float, set_byte_order};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, get_lang_info, table, Table};
 use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::{num, Hv, PStr, Sv};
-use crate::{psprintf, rx};
+use crate::value::{num, Hv, Str, Value};
 use std::cmp::Ordering;
 use std::collections::HashMap;
-
-crate::subs! { "Image::ExifTool::Matroska" =>
-    Process ProcessMKV = |et, dir, _| process_mkv(et, dir);
-}
 
 /// ID of the SeekHead element.
 const SEEK_HEAD: i64 = 0x14d9b74;
@@ -24,7 +20,7 @@ const SEEK_HEAD: i64 = 0x14d9b74;
 const CONCATENATION: &str = "concatenation (.) or string";
 
 /// Size that stands for an unknown one.
-const UNKNOWN_SIZE: Sv = Sv::Num(1e20);
+const UNKNOWN_SIZE: Value = Value::Num(1e20);
 
 /// Contents of a SimpleTag element.
 #[derive(Default)]
@@ -36,14 +32,14 @@ struct SimpleTag {
 }
 
 /// Name of a tag that isn't in the table of standard tags: "ABC_DEF" -> "AbcDef".
-fn standard_name(tag: &PStr) -> PStr {
+fn standard_name(tag: &Str) -> Str {
     let mut name = tag.to_ascii_lowercase();
     if let Some(first) = name.first_mut() {
         first.make_ascii_uppercase();
     }
     name.retain(|b| b.is_ascii_alphanumeric() || *b == b'_');
-    let name = PStr::from(name);
-    let name = rx!(r"_([a-z])").replace_all(&name, |m| m.pstr(1).to_ascii_uppercase().into()).unwrap_or(name);
+    let name = Str::from(name);
+    let name = rx!(r"_([a-z])").replace_all(&name, |m| m.str(1).to_ascii_uppercase().into()).unwrap_or(name);
     if name.len() < 2 { [b"Tag_", &name[..]].concat().into() } else { name }
 }
 
@@ -51,15 +47,13 @@ fn standard_name(tag: &PStr) -> PStr {
 /// language and country.
 #[derive(Clone, Default)]
 struct Context {
-    id: PStr,
-    name: PStr,
-    lang: PStr,
-    country: PStr,
+    id: Str,
+    name: Str,
+    lang: Str,
+    country: Str,
 }
 
 /// Handle MKV SimpleTag structure, and then those in it.
-///
-/// @perl Image::ExifTool::Matroska::HandleStruct
 fn handle_struct(et: &mut ExifTool, structs: &[SimpleTag], root: usize) {
     let mut stack = vec![(root, Context::default())];
     while let Some((i, context)) = stack.pop() {
@@ -82,7 +76,7 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
             num::warn_undef_var(name, op);
         }
     };
-    let tag = tag.to_pstr();
+    let tag = tag.to_str();
     warn("$tag", "hash element");
     // create tag if necessary
     let mut info = tags.info(&tag).unwrap_or_else(|| {
@@ -113,7 +107,7 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
     if val.is_undef() {
         return Context { id, name, lang, country };
     }
-    let lang = [get("TagLanguageBCP47"), get("TagLanguage")].iter().find(|v| v.truthy()).map_or(lang, Sv::to_pstr);
+    let lang = [get("TagLanguageBCP47"), get("TagLanguage")].iter().find(|v| v.truthy()).map_or(lang, Value::to_str);
     // (Note: not currently handling TagDefault attribute)
     let mut code = lang.clone();
     if country.truthy() {
@@ -136,7 +130,7 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
     warn("$tag", "string eq");
     // COUNTRY is handled as an attribute for contained tags
     if tag == "COUNTRY" {
-        return Context { id: parent_id, name: parent_name, lang, country: val.to_pstr() };
+        return Context { id: parent_id, name: parent_name, lang, country: val.to_str() };
     }
     Context { id, name, lang, country }
 }
@@ -144,9 +138,7 @@ fn handle_simple_tag(et: &mut ExifTool, values: &Hv, context: Context) -> Contex
 /// Get variable-length Matroska integer, and step to the position after it. Returns -1 for an
 /// unknown/reserved value, or `None` if there is no data left. (The number may be larger than
 /// any integer in damaged files.)
-///
-/// @perl Image::ExifTool::Matroska::GetVInt
-fn get_vint(data: &[u8], pos: &mut usize) -> Option<Sv> {
+fn get_vint(data: &[u8], pos: &mut usize) -> Option<Value> {
     let mut next = || {
         *pos += 1;
         data.get(*pos - 1).copied()
@@ -159,26 +151,26 @@ fn get_vint(data: &[u8], pos: &mut usize) -> Option<Sv> {
     }
     let mask = (0x7fu32 >> first.leading_zeros()) as u8;
     let mut is_unknown = first & mask == mask;
-    let mut val = Sv::Int((first & mask).into());
+    let mut val = Value::Int((first & mask).into());
     let rest = data.get(*pos..*pos + len as usize)?;
     *pos += rest.len();
     for b in rest {
         is_unknown &= *b == 0xff;
         val = num::add(&num::mul(&val, &256.into()), &i64::from(*b).into());
     }
-    Some(if is_unknown { Sv::Int(-1) } else { val })
+    Some(if is_unknown { Value::Int(-1) } else { val })
 }
 
 /// `$a < $b`
-fn is_less(a: &Sv, b: &Sv) -> bool {
+fn is_less(a: &Value, b: &Value) -> bool {
     num::cmp(a, b) == Some(Ordering::Less)
 }
 
 /// An element that contains other elements.
 struct Master {
     /// Its end in the file.
-    end: Sv,
-    name: PStr,
+    end: Value,
+    name: Str,
     /// SimpleTag element that contains it.
     simple_tag: Option<usize>,
 }
@@ -197,10 +189,10 @@ struct Reader<'a> {
     raf: Raf,
     main: Table,
     /// Part of the file, and the position of the next element in it.
-    buff: PStr,
+    buff: Str,
     pos: usize,
     /// Position of `buff` in the file. (Sizes in damaged files may be larger than any integer.)
-    data_pos: Sv,
+    data_pos: Value,
     /// 0 to stop at the first Cluster, 1 to skip Clusters, 2 to process the entire file
     process_all: i64,
     masters: Vec<Master>,
@@ -210,17 +202,15 @@ struct Reader<'a> {
     /// The group 1 name is valid until we are back at this level.
     track_indent: Option<String>,
     /// Group 1 names by TrackUID.
-    tracks: HashMap<PStr, PStr>,
+    tracks: HashMap<Str, Str>,
     num_chapters: i64,
     /// Values of the current Seek element, and the positions from all of them by name.
     seek_info: Hv,
-    seek: HashMap<PStr, Sv>,
+    seek: HashMap<Str, Value>,
 }
 
 /// Read information from a Matroska multimedia file (MKV, MKA, MKS).
-///
-/// @perl Image::ExifTool::Matroska::ProcessMKV
-fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     if raf.read(4) != b"\x1a\x45\xdf\xa3"[..] {
         return 0;
@@ -241,8 +231,7 @@ fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     if et.options.extract_embedded.truthy() {
         process_all += 1;
     }
-    let track_types = Sv::hash(Hv::new());
-    et.set("TrackTypes", track_types.clone()); // store Track types reference
+    et.delete("TrackTypes"); // (a list of the types that are found)
     et.set("SeekHeadOffset", 0);
     let old_indent = et.indent.clone();
     let mut reader = Reader {
@@ -250,7 +239,7 @@ fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         main: table("Matroska::Main"),
         buff,
         pos,
-        data_pos: Sv::Int(4),
+        data_pos: Value::Int(4),
         process_all,
         masters: Vec::new(),
         structs: Vec::new(),
@@ -267,12 +256,13 @@ fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     et.indent = old_indent;
     et.set_group1 = None;
     // override file type if necessary based on existing track types
-    let has_type = |n: &str| track_types.get(n).truthy();
+    let types = et.get("TrackTypes");
+    let has_type = |n: i64| types.as_list().is_some_and(|types| types.iter().any(|t| t.to_int() == n));
     // video or complex?
-    if !has_type("1") && !has_type("3") {
-        if has_type("2") {
+    if !has_type(0x01) && !has_type(0x03) {
+        if has_type(0x02) {
             et.override_file_type("MKA", None, None); // audio
-        } else if has_type("17") {
+        } else if has_type(0x11) {
             et.override_file_type("MKS", None, None); // subtitle
         }
     }
@@ -281,13 +271,13 @@ fn process_mkv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 
 impl Reader<'_> {
     /// Position of the next element in the file.
-    fn file_pos(&self) -> Sv {
+    fn file_pos(&self) -> Value {
         num::add(&(self.pos as i64).into(), &self.data_pos)
     }
 
     /// Continue at another position of the file.
-    fn jump_to(&mut self, pos: Sv) {
-        self.buff = PStr::EMPTY;
+    fn jump_to(&mut self, pos: Value) {
+        self.buff = Str::EMPTY;
         self.data_pos = pos;
         self.pos = 0;
     }
@@ -397,7 +387,7 @@ impl Reader<'_> {
                 }
             }
         } else if self.et.verbose() != 0 {
-            let text = psprintf!("- Tag 0x%x (Unknown, %d bytes)\n", id.clone(), size.clone());
+            let text = strf!("- Tag 0x%x (Unknown, %d bytes)\n", id.clone(), size.clone());
             self.et.vprint(0, [self.et.indent.as_bytes(), &text].concat());
         }
         if is_unknown_size {
@@ -434,9 +424,9 @@ impl Reader<'_> {
     }
 
     /// Start to process the elements in a master element.
-    fn open_master(&mut self, name: PStr, end: Sv, size: &Sv) {
+    fn open_master(&mut self, name: Str, end: Value, size: &Value) {
         self.et.indent += "| ";
-        self.et.verbose_dir_num(&name, Sv::Undef, size);
+        self.et.verbose_dir_num(&name, Value::Undef, size);
         self.et.path.push(name.clone());
         self.masters.push(Master { end, name: name.clone(), simple_tag: self.simple_tag });
         if name == "SimpleTag" {
@@ -459,7 +449,7 @@ impl Reader<'_> {
 
     /// Skip a block when only part of it is in the buffer. `missing` is the number of bytes after
     /// the buffer.
-    fn skip_large_block(&mut self, missing: &Sv) -> Option<Next> {
+    fn skip_large_block(&mut self, missing: &Value) -> Option<Next> {
         // don't try to skip very large blocks unless LargeFileSupport is enabled
         if missing.to_num() >= f64::from(0x80000000u32) {
             let support = &self.et.options.large_file_support;
@@ -474,9 +464,9 @@ impl Reader<'_> {
     }
 
     /// Decode and extract the value of an element at the current position.
-    fn process_tag(&mut self, id: &Sv, tag: &TagRef, size: i64, is_seek_info_only: bool) {
+    fn process_tag(&mut self, id: &Value, tag: &TagRef, size: i64, is_seek_info_only: bool) {
         let name = tag.name();
-        let mut val = Sv::Undef;
+        let mut val = Value::Undef;
         if let Some(format) = tag.format().filter(|f| f.truthy()) {
             val = self.read_value(&format, size);
             self.set_track_group(&name, &val);
@@ -501,14 +491,14 @@ impl Reader<'_> {
     }
 
     /// Print a value that isn't extracted (yet).
-    fn print_info(&mut self, id: &Sv, tag: &TagRef, val: Sv, parms: Parms) {
+    fn print_info(&mut self, id: &Value, tag: &TagRef, val: Value, parms: Parms) {
         if self.et.verbose() != 0 {
             self.et.verbose_info(Some(&id.into()), Some(tag), &Parms { value: Some(val), ..parms });
         }
     }
 
     /// Read a value.
-    fn read_value(&mut self, format: &[u8], size: i64) -> Sv {
+    fn read_value(&mut self, format: &[u8], size: i64) -> Value {
         let data = self.buff.substr(self.pos as i64, size);
         match format {
             b"string" => data.before_null().into(),
@@ -518,24 +508,24 @@ impl Reader<'_> {
                 8 => get_double(&data, 0).into(),
                 _ => {
                     self.et.warn(format!("Illegal float size ({size})"));
-                    Sv::Undef
+                    Value::Undef
                 }
             },
             _ => {
-                let append = |n: Sv, b: &u8| num::add(&num::mul(&n, &256.into()), &i64::from(*b).into());
-                let mut val = data.iter().fold(Sv::Int(0), append);
+                let append = |n: Value, b: &u8| num::add(&num::mul(&n, &256.into()), &i64::from(*b).into());
+                let mut val = data.iter().fold(Value::Int(0), append);
                 let is_date = format == b"date";
                 if data.is_empty() && (is_date || format == b"signed") {
                     num::warn_undef_var("$vals[0]", "bitwise and (&)");
                 }
                 if (is_date || format == b"signed") && data.first().is_some_and(|b| b & 0x80 != 0) {
                     // interpret negative numbers
-                    let over = data.iter().fold(Sv::Int(1), |n, _| num::mul(&n, &256.into()));
+                    let over = data.iter().fold(Value::Int(1), |n, _| num::mul(&n, &256.into()));
                     val = num::sub(&val, &over);
                 }
                 if is_date {
                     // convert dates (nanoseconds since 2001:01:01)
-                    let time = num::div(&val, &Sv::Num(1e9)).unwrap_or_default();
+                    let time = num::div(&val, &Value::Num(1e9)).unwrap_or_default();
                     // (8 leap days between 1970 and 2001)
                     let time = num::add(&time, &(((2001 - 1970) * 365 + 8) * 24 * 3600).into());
                     return [&convert_unix_time(&time, false, Some(-9))[..], b"Z"].concat().into();
@@ -546,8 +536,8 @@ impl Reader<'_> {
     }
 
     /// Set the family 1 group name of tags that belong to a track.
-    fn set_track_group(&mut self, name: &PStr, val: &Sv) {
-        let val = val.to_pstr();
+    fn set_track_group(&mut self, name: &Str, val: &Value) {
+        let val = val.to_str();
         let group = self.et.set_group1.clone().filter(|g| g.truthy());
         if name == "TrackNumber" {
             // set Track# family 1 group name for tags directly in the track
