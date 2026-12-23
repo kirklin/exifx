@@ -1,33 +1,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `DV.pm`: raw digital video.
+//! Raw digital video (DV).
 
-use crate::data::Node;
+use crate::{rx, tables};
+use crate::engine::ExifTool;
 use crate::engine::binary::get8u;
 use crate::engine::dirinfo::DirInfo;
 use crate::engine::table::{table, Table};
-use crate::engine::ExifTool;
-use crate::perl::Sv;
-use crate::{pdata, rx};
+use crate::value::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-thread_local! {
-    /// `$$profile{Duration}`: the duration of the last file with each profile. It is shown for the
-    /// next one as well if the size of that file isn't known.
-    static DURATIONS: RefCell<HashMap<usize, Sv>> = RefCell::default();
+/// Properties of a type of video.
+struct Profile {
+    /// The DSF flag: 0 for NTSC, 1 for PAL.
+    dsf: i64,
+    /// Type of the video signal.
+    stype: i64,
+    frame_size: i64,
+    frame_rate: f64,
+    width: i64,
+    height: i64,
+    colorimetry: &'static str,
+    format: &'static str,
 }
 
-crate::subs! { "Image::ExifTool::DV" =>
-    Process ProcessDV = process_dv;
+#[rustfmt::skip]
+static PROFILES: [Profile; 10] = [
+    Profile {
+        dsf: 0, stype: 0, frame_size: 120_000, frame_rate: 30000.0 / 1001.0, width: 720, height: 480,
+        colorimetry: "4:1:1", format: "IEC 61834, SMPTE-314M - 525/60 (NTSC)",
+    },
+    Profile {
+        dsf: 1, stype: 0, frame_size: 144_000, frame_rate: 25.0, width: 720, height: 576,
+        colorimetry: "4:2:0", format: "IEC 61834 - 625/50 (PAL)",
+    },
+    Profile {
+        dsf: 1, stype: 0, frame_size: 144_000, frame_rate: 25.0, width: 720, height: 576,
+        colorimetry: "4:1:1", format: "SMPTE-314M - 625/50 (PAL)",
+    },
+    Profile {
+        dsf: 0, stype: 0x04, frame_size: 240_000, frame_rate: 30000.0 / 1001.0, width: 720, height: 480,
+        colorimetry: "4:2:2", format: "DVCPRO50: SMPTE-314M - 525/60 (NTSC) 50 Mbps",
+    },
+    Profile {
+        dsf: 1, stype: 0x04, frame_size: 288_000, frame_rate: 25.0, width: 720, height: 576,
+        colorimetry: "4:2:2", format: "DVCPRO50: SMPTE-314M - 625/50 (PAL) 50 Mbps",
+    },
+    Profile {
+        dsf: 0, stype: 0x14, frame_size: 480_000, frame_rate: 30000.0 / 1001.0, width: 1280, height: 1080,
+        colorimetry: "4:2:2", format: "DVCPRO HD: SMPTE-370M - 1080i60 100 Mbps",
+    },
+    Profile {
+        dsf: 1, stype: 0x14, frame_size: 576_000, frame_rate: 25.0, width: 1440, height: 1080,
+        colorimetry: "4:2:2", format: "DVCPRO HD: SMPTE-370M - 1080i50 100 Mbps",
+    },
+    Profile {
+        dsf: 0, stype: 0x18, frame_size: 240_000, frame_rate: 60000.0 / 1001.0, width: 960, height: 720,
+        colorimetry: "4:2:2", format: "DVCPRO HD: SMPTE-370M - 720p60 100 Mbps",
+    },
+    Profile {
+        dsf: 1, stype: 0x18, frame_size: 288_000, frame_rate: 50.0, width: 960, height: 720,
+        colorimetry: "4:2:2", format: "DVCPRO HD: SMPTE-370M - 720p50 100 Mbps",
+    },
+    Profile {
+        dsf: 1, stype: 0x01, frame_size: 144_000, frame_rate: 25.0, width: 720, height: 576,
+        colorimetry: "4:2:0", format: "IEC 61883-5 - 625/50 (PAL)",
+    },
+];
+
+thread_local! {
+    /// The duration of the last file with each profile. It is shown for the
+    /// next one as well if the size of that file isn't known.
+    static DURATIONS: RefCell<HashMap<usize, Value>> = RefCell::default();
 }
 
 /// Size of a DIF block.
 const BLOCK: i64 = 80;
 
 /// Read a DV file.
-///
-/// @perl Image::ExifTool::DV::ProcessDV
-fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+pub fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let data = raf.read(12000);
     let Some(start) = find_header(&data) else { return 0 };
@@ -40,16 +91,18 @@ fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
         et.warn("Unrecognized DV profile");
         return 1;
     };
-    let Some(profile) = pdata!("@DV.pm/dvProfiles").at(index) else { return 1 };
-    let mut vals: HashMap<&str, Sv> = HashMap::new();
-    for (key, val) in profile.iter() {
-        vals.insert(std::str::from_utf8(key).unwrap_or(""), val.to_sv());
-    }
+    let profile = &PROFILES[index];
+    let mut vals: HashMap<&str, Value> = HashMap::from([
+        ("VideoFormat", profile.format.into()),
+        ("FrameRate", profile.frame_rate.into()),
+        ("ImageWidth", profile.width.into()),
+        ("ImageHeight", profile.height.into()),
+        ("Colorimetry", profile.colorimetry.into()),
+    ]);
     // calculate total bit rate and duration
-    let number = |key: &str| profile.lookup(key).map_or(0.0, Node::to_num);
-    let byte_rate = number("FrameSize") * number("FrameRate");
+    let byte_rate = profile.frame_size as f64 * profile.frame_rate;
     vals.insert("TotalBitrate", (8.0 * byte_rate).into());
-    let duration = et.raw_value("FileSize").defined().map(|size| Sv::from(size.to_num() / byte_rate));
+    let duration = et.raw_value("FileSize").defined().map(|size| Value::from(size.to_num() / byte_rate));
     if let Some(val) = &duration {
         DURATIONS.with_borrow_mut(|d| d.insert(index, val.clone()));
     }
@@ -60,9 +113,9 @@ fn process_dv(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     read_audio_control(&data, start, &mut vals);
     // save our metadata
     let main = table("DV::Main");
-    for tag in pdata!("@DV.pm/dvTags").items() {
-        if let Some(val) = vals.remove(tag.text()) {
-            et.handle_tag(main, tag.text(), val);
+    for tag in tables::dv::DV_TAGS {
+        if let Some(val) = vals.remove(tag) {
+            et.handle_tag(main, *tag, val);
         }
     }
     1
@@ -87,12 +140,11 @@ fn find_profile(data: &[u8], start: i64) -> Option<usize> {
     if dsf == 1 && stype == 0 && get8u(data, 4) & 0x07 != 0 {
         return Some(2);
     }
-    let is = |p: Node, key: &str, val: i64| p.lookup(key).is_some_and(|n| n.to_int() == val);
-    pdata!("@DV.pm/dvProfiles").items().position(|p| is(p, "DSF", dsf) && is(p, "VideoSType", stype))
+    PROFILES.iter().position(|p| p.dsf == dsf && p.stype == stype)
 }
 
 /// Read DVPack metadata from the VAUX DIF's to extract video tags.
-fn read_video_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Sv>) {
+fn read_video_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Value>) {
     let byte = |pos: i64| get8u(data, pos);
     let (mut date, mut time): (Option<String>, Option<String>) = (None, None);
     let mut control = None;
@@ -141,7 +193,7 @@ fn read_video_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Sv>) {
 }
 
 /// Read audio tags if available.
-fn read_audio_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Sv>) {
+fn read_audio_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Value>) {
     let pos = start + BLOCK * 6 + BLOCK * 16 * 3 + 3;
     if pos + 4 >= data.len() as i64 || get8u(data, pos) != 0x50 {
         return;
@@ -150,7 +202,7 @@ fn read_audio_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Sv>) {
     let stype = get8u(data, pos + 3) & 0x1f;
     let quant = get8u(data, pos + 4) & 0x07;
     if let Some(rate) = [48000, 44100, 32000].get(freq as usize) {
-        vals.insert("AudioSampleRate", Sv::Int(*rate));
+        vals.insert("AudioSampleRate", Value::Int(*rate));
     }
     let channels = match stype {
         0 if quant != 0 && freq == 2 => Some(4),
@@ -160,7 +212,7 @@ fn read_audio_control(data: &[u8], start: i64, vals: &mut HashMap<&str, Sv>) {
         _ => None,
     };
     if let Some(n) = channels {
-        vals.insert("AudioChannels", Sv::Int(n));
+        vals.insert("AudioChannels", Value::Int(n));
     }
-    vals.insert("AudioBitsPerSample", Sv::Int(if quant != 0 { 12 } else { 16 }));
+    vals.insert("AudioBitsPerSample", Value::Int(if quant != 0 { 12 } else { 16 }));
 }

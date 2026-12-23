@@ -1,33 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `ASF.pm`: ASF, WMA and WMV files.
 
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get64u_sv, le16, le32, read_values, set_byte_order, Order};
 use crate::engine::charset::{convert, TextOrder};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{get_tag_table, table, Table};
+use crate::engine::table::{table, Table};
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{num, PStr, Sv};
-
-crate::subs! { "Image::ExifTool::ASF" =>
-    Val GetGUID = |_, a| {
-        if a.first().is_some_and(Sv::is_defined) {
-            return a.first().map(|v| get_guid(&v.to_pstr())).into();
-        }
-        num::warn_undef_var("$val", "numeric eq (==)");
-        Sv::Undef
-    };
-    Process ProcessContentDescription = |et, dir, table| process_content_description(et, dir, table).is_some().into();
-    Process ProcessContentBranding = |et, dir, table| process_content_branding(et, dir, table).is_some().into();
-    Process ProcessExtendedContentDescription = |et, dir, table| {
-        process_attributes(et, dir, table, false).is_some().into()
-    };
-    Process ProcessMetadata = |et, dir, table| process_attributes(et, dir, table, true).is_some().into();
-    Process ProcessPicture = |et, dir, table| process_picture(et, dir, table).is_some().into();
-    Process ProcessCodecList = |et, dir, table| process_codec_list(et, dir, table).is_some().into();
-    Process ProcessASF = |et, dir, _| process_asf(et, dir);
-}
+use crate::value::{num, Str, Value};
 
 /// GUID of the object at the start of all ASF files.
 const HEADER_GUID: &str = "75B22630-668E-11CF-A6D9-00AA0062CE6C";
@@ -36,9 +17,7 @@ const HEADER_GUID: &str = "75B22630-668E-11CF-A6D9-00AA0062CE6C";
 const MAX_SIZE: i64 = 0x7fff_ffff << 32;
 
 /// GUID as text from 16 bytes of binary data. Other data is returned unchanged.
-///
-/// @perl Image::ExifTool::ASF::GetGUID
-pub fn get_guid(data: &PStr) -> PStr {
+pub fn get_guid(data: &Str) -> Str {
     let Ok(b) = <[u8; 16]>::try_from(&data[..]) else { return data.clone() };
     // (the first three numbers are stored in little-endian order)
     let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
@@ -52,16 +31,23 @@ pub fn get_guid(data: &PStr) -> PStr {
     s.into()
 }
 
+/// The same for a formula.
+pub fn guid(val: &Value) -> Value {
+    if val.is_undef() {
+        num::warn_undef_var("$val", "numeric eq (==)");
+        return Value::Undef;
+    }
+    get_guid(&val.to_str()).into()
+}
+
 /// Part of a directory, or `None` if the directory is too short.
-fn part(dir: &DirInfo, pos: i64, len: i64) -> Option<PStr> {
+fn part(dir: &DirInfo, pos: i64, len: i64) -> Option<Str> {
     (pos + len <= dir.len()).then(|| dir.data().substr(pos, len))
 }
 
 /// Process the content description: title, author, copyright, description and rating.
 /// Returns `None` if it is truncated.
-///
-/// @perl Image::ExifTool::ASF::ProcessContentDescription
-fn process_content_description(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
+fn read_content_description(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
     let head = part(dir, 0, 10)?;
     let mut pos = 10;
     for tag in 0..5 {
@@ -76,9 +62,7 @@ fn process_content_description(et: &mut ExifTool, dir: &DirInfo, table: Table) -
 }
 
 /// Process the content branding: banner image and URLs. Returns `None` if it is truncated.
-///
-/// @perl Image::ExifTool::ASF::ProcessContentBranding
-fn process_content_branding(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
+fn read_content_branding(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
     let data = part(dir, 0, 40).map(|_| dir.data())?;
     // decode banner image type
     et.handle_tag(table, 0, le32(&data, 0));
@@ -95,10 +79,16 @@ fn process_content_branding(et: &mut ExifTool, dir: &DirInfo, table: Table) -> O
     Some(())
 }
 
+pub fn process_content_description(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_content_description(et, dir, table).is_some().into()
+}
+
+pub fn process_content_branding(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_content_branding(et, dir, table).is_some().into()
+}
+
 /// Read a value of an attribute.
-///
-/// @perl Image::ExifTool::ASF::ReadASF
-fn read_asf(et: &mut ExifTool, data: &PStr, pos: i64, format: i64, size: i64) -> PStr {
+fn read_asf(et: &mut ExifTool, data: &Str, pos: i64, format: i64, size: i64) -> Str {
     let read = |format| read_values(data, pos, format, None, Some(size));
     let values = match format {
         // unicode string
@@ -111,14 +101,12 @@ fn read_asf(et: &mut ExifTool, data: &PStr, pos: i64, format: i64, size: i64) ->
         // any other format (including 1, byte array): return raw data
         _ => return data.substr(pos, size),
     };
-    values.iter().map(Sv::to_pstr).collect::<Vec<_>>().join(&b' ').into()
+    values.iter().map(Value::to_str).collect::<Vec<_>>().join(&b' ').into()
 }
 
 /// Process the extended content description, or the metadata library (which is similar, with
 /// a language, a stream number and longer values). Returns `None` if it is truncated.
-///
-/// @perl Image::ExifTool::ASF::ProcessExtendedContentDescription, Image::ExifTool::ASF::ProcessMetadata
-fn process_attributes(et: &mut ExifTool, dir: &DirInfo, table: Table, is_library: bool) -> Option<()> {
+fn read_attributes(et: &mut ExifTool, dir: &DirInfo, table: Table, is_library: bool) -> Option<()> {
     let count = get16u(&part(dir, 0, 2)?, 0);
     let data = dir.data();
     et.verbose_dir_info(dir, Some(count), None);
@@ -153,10 +141,16 @@ fn process_attributes(et: &mut ExifTool, dir: &DirInfo, table: Table, is_library
     Some(())
 }
 
+pub fn process_extended_content_description(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_attributes(et, dir, table, false).is_some().into()
+}
+
+pub fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_attributes(et, dir, table, true).is_some().into()
+}
+
 /// Process a WM/Picture preview. Returns `None` if it isn't valid.
-///
-/// @perl Image::ExifTool::ASF::ProcessPicture
-fn process_picture(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
+fn read_picture(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
     if dir.len() <= 9 {
         return None;
     }
@@ -185,10 +179,12 @@ fn process_picture(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()>
     Some(())
 }
 
+pub fn process_picture(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_picture(et, dir, table).is_some().into()
+}
+
 /// Process the list of codecs. Returns `None` if it is truncated.
-///
-/// @perl Image::ExifTool::ASF::ProcessCodecList
-fn process_codec_list(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
+fn read_codec_list(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<()> {
     let count = get32u(&part(dir, 0, 20)?, 16);
     et.verbose_dir_info(dir, Some(count), None);
     let mut pos = 20;
@@ -216,17 +212,19 @@ fn process_codec_list(et: &mut ExifTool, dir: &DirInfo, table: Table) -> Option<
     Some(())
 }
 
+pub fn process_codec_list(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+    read_codec_list(et, dir, table).is_some().into()
+}
+
 /// Extract information from an ASF file. Returns 0 if this isn't one.
-///
-/// @perl Image::ExifTool::ASF::ProcessASF
-fn process_asf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_asf(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(24) else { return 0 };
     // verify this is a valid ASF file
     if get_guid(&head.slice(..16)) != HEADER_GUID {
         return 0;
     }
-    let is_known = |ext: &PStr| [&b"ASF"[..], b"WMV", b"WMA", b"DIVX"].contains(&&ext[..]);
+    let is_known = |ext: &Str| [&b"ASF"[..], b"WMV", b"WMA", b"DIVX"].contains(&&ext[..]);
     let file_type = et.file_ext.clone().filter(is_known).unwrap_or("ASF".into());
     et.set_file_type_to(Some(&file_type.to_text()), None, None);
     set_byte_order("II");
@@ -253,7 +251,7 @@ fn skip_data(et: &ExifTool, raf: &Raf, size: i64) -> Result<(), &'static str> {
 /// Process the objects of a file one after the other, starting after the header of the first
 /// one. Those that contain other objects are processed linearly, using another tag table
 /// until their end.
-fn read_objects(et: &mut ExifTool, raf: &Raf, first: PStr) -> Result<(), &'static str> {
+fn read_objects(et: &mut ExifTool, raf: &Raf, first: Str) -> Result<(), &'static str> {
     let verbose = et.verbose();
     let mut tags = table("ASF::Main");
     let mut parents: Vec<(Table, i64)> = Vec::new(); // (table of the parent, end of its child)
@@ -263,7 +261,7 @@ fn read_objects(et: &mut ExifTool, raf: &Raf, first: PStr) -> Result<(), &'stati
         pos += 24;
         let id = get_guid(&h.slice(..16));
         let size = num::sub(&get64u_sv(&h, 16), &24.into());
-        let Sv::Int(size @ 0..=MAX_SIZE) = size else { return Err("Invalid ASF object size") };
+        let Value::Int(size @ 0..=MAX_SIZE) = size else { return Err("Invalid ASF object size") };
         if size > 0x7fffffff {
             skip_large_object(et, raf, size)?;
             pos = pos.saturating_add(size);
@@ -280,11 +278,11 @@ fn read_objects(et: &mut ExifTool, raf: &Raf, first: PStr) -> Result<(), &'stati
             et.verbose_info(Some(&id.into()), tag.as_ref(), &Parms::default());
         }
         let sub_dir = tag.as_ref().and_then(|t| t.sub_dir());
-        let sub_table = sub_dir.as_ref().and_then(|s| get_tag_table(s.tag_table.as_ref()?));
+        let sub_table = sub_dir.as_ref().and_then(|s| s.table());
         match (tag, sub_dir, sub_table) {
             (Some(tag), Some(sub_dir), Some(sub_table)) => {
                 // (tables with a size contain other objects, and are processed by this function)
-                if let Some(start) = sub_dir.get("Size").defined().map(|v| v.to_int()) {
+                if let Some(start) = sub_dir.more_int("Size") {
                     skip_data(et, raf, start)?;
                     // continue processing linearly using the other table
                     parents.push((tags, pos + size));
@@ -302,7 +300,7 @@ fn read_objects(et: &mut ExifTool, raf: &Raf, first: PStr) -> Result<(), &'stati
                     et.verbose_dump(&data, DumpOpts::default());
                 }
                 let mut dir = DirInfo { dir_name: Some(tag.name()), ..DirInfo::from_data(data) };
-                if et.process_directory_with(&mut dir, sub_table, sub_dir.process_proc.as_ref()) == 0 {
+                if et.process_directory_with(&mut dir, sub_table, sub_dir.process) == 0 {
                     et.warn(format!("Error processing {} directory", tag.name().to_text()));
                 }
             }
@@ -335,7 +333,7 @@ mod tests {
 
     #[test]
     fn guid() {
-        let d = PStr::from(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c");
+        let d = Str::from(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c");
         assert_eq!(get_guid(&d), "75B22630-668E-11CF-A6D9-00AA0062CE6C");
         assert_eq!(get_guid(&"abc".into()), "abc");
     }

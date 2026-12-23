@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `WTV.pm`: Windows recorded TV shows.
 
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get32s, get32u, read_value, set_byte_order};
 use crate::engine::charset::TextOrder;
 use crate::engine::dirinfo::{DirInfo, Parms};
@@ -8,14 +10,8 @@ use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
 use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{unpack1, PStr, Sv};
-use crate::rx;
-
-crate::subs! { "Image::ExifTool::WTV" =>
-    Process ProcessMetadata = process_metadata;
-    Process ProcessWTV = |et, dir, _| process_wtv(et, dir);
-}
+use crate::value::{Str, Value};
+use crate::value::pack::unpack1;
 
 /// Before each metadata entry
 const METADATA_GUID: [u8; 16] = *b"\x5a\xfe\xd7\x6d\xc8\x1d\x8f\x4a\x99\x22\xfa\xb1\x1c\x38\x14\x53";
@@ -26,9 +22,7 @@ const DIRECTORY_GUID: [u8; 16] = *b"\x92\xb7\x74\x91\x59\x70\x70\x44\x88\xdf\x06
 
 /// Read specified sectors from the file. Their numbers are at an offset in a sector table.
 /// Returns `None` on error.
-///
-/// @perl Image::ExifTool::WTV::ReadSectors
-fn read_sectors(raf: &Raf, sectors: &[u8], offset: usize, sector_size: i64) -> Option<PStr> {
+fn read_sectors(raf: &Raf, sectors: &[u8], offset: usize, sector_size: i64) -> Option<Str> {
     let mut data = Vec::new();
     for sector in sectors.get(offset..)?.as_chunks::<4>().0 {
         match get32u(sector, 0) {
@@ -44,14 +38,12 @@ fn read_sectors(raf: &Raf, sectors: &[u8], offset: usize, sector_size: i64) -> O
 }
 
 /// Tag ID from UTF-16 text.
-fn tag_id(et: &mut ExifTool, name: &PStr) -> PStr {
+fn tag_id(et: &mut ExifTool, name: &Str) -> Str {
     et.decode_to(name, Some("UTF16"), TextOrder::Current, Some("UTF8"), TextOrder::Current)
 }
 
 /// Process WTV metadata.
-///
-/// @perl Image::ExifTool::WTV::ProcessMetadata
-fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = 0;
     et.verbose_dir("WTV Metadata", None, Some(data.len() as i64));
@@ -66,17 +58,17 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         }
         let name_end = start + name_len.unwrap_or((data.len() - start) / 2) * 2;
         pos = if name_len.is_some() { name_end + 2 } else { name_end };
-        let Some(dat) = data.get(pos..pos + len).map(PStr::from) else { break };
+        let Some(dat) = data.get(pos..pos + len).map(Str::from) else { break };
         let tag = tag_id(et, &data.slice(start..name_end));
         // add tag if not already there
-        if !table.is_true(&(&tag).into()) {
-            let name = rx!(r"^(WTV_Metadata_)?WM/(WMRV)?").replace(&tag, |_| PStr::EMPTY);
+        if !table.contains(&tag) {
+            let name = rx!(r"^(WTV_Metadata_)?WM/(WMRV)?").replace(&tag, |_| Str::EMPTY);
             let name = name.unwrap_or_else(|| tag.clone());
             let info = if name.truthy() { TagInfo::new(name.clone()) } else { TagInfo::default() };
             add_tag_to_table(table, &tag, info, false);
             et.vprint(0, [et.indent.as_bytes(), b"[adding WTV:", &name[..], b"]\n"].concat());
         }
-        let val: Sv = match format {
+        let val: Value = match format {
             0 | 3 => read_value(&dat, 0, "int32s", Some(1), None), // int32u or boolean32
             1 => et.decode(&dat, "UTF16").into(),                  // string
             6 => unpack1("H*", &dat),                              // GUID
@@ -95,9 +87,7 @@ fn process_metadata(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 }
 
 /// Extract information from a WTV video.
-///
-/// @perl Image::ExifTool::WTV::ProcessWTV
-fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     // verify this is a valid WTV file
     let Some(head) = raf.read_exact(0x60).filter(|head| head.starts_with(&HEADER_GUID)) else { return 0 };
@@ -123,7 +113,7 @@ fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             break;
         }
         let len = get32u(&buff, pos + 0x10) as usize;
-        let Some(entry) = buff.get(pos..pos + len).map(PStr::from) else { break };
+        let Some(entry) = buff.get(pos..pos + len).map(Str::from) else { break };
         pos += len;
         let ptr = 0x28 + get32u(&entry, 0x20) as usize * 2;
         if ptr + 8 > len {
@@ -138,7 +128,7 @@ fn process_wtv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
             let sector = if sector < 0 { sector.to_string() } else { format!("0x{sector:x}") };
             et.vprint(1, [b"- Tag '", &tag[..], format!("' (sector={sector}, flag={flag})").as_bytes()].concat());
         }
-        if !table.is_true(&(&tag).into()) || !matches!(flag, 0 | 1) {
+        if !table.contains(&tag) || !matches!(flag, 0 | 1) {
             continue;
         }
         let Some(mut data) = read_sectors(&raf, &entry[ptr..ptr + 4], 0, sector_size) else { break };

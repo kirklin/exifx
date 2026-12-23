@@ -1,29 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Flash.pm`: Shockwave Flash (SWF) and Flash Video files (FLV).
 
+use crate::{rx, tables};
+use crate::codec::zlib::{Inflate, Status, Wrap};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be32, get16s, get16u, get32u, get8u, get_double, set_byte_order};
 use crate::engine::convert::convert_unix_time;
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, table, Table};
+use crate::engine::table::{add_tag_to_table, table, Table};
 use crate::engine::tag::TagInfo;
-use crate::engine::ExifTool;
-use crate::perl::zlib::{Inflate, Status, Wrap};
-use crate::perl::{num, PStr, Sv};
-use crate::{pdata, rx};
-
-crate::subs! { "Image::ExifTool::Flash" =>
-    Process ProcessMeta = process_meta;
-    Process ProcessFLV = |et, dir, _| process_flv(et, dir);
-    Process ProcessSWF = |et, dir, _| process_swf(et, dir);
-}
+use crate::value::{num, LookUp, Str, Value};
 
 /// Largest number of values that contain each other.
 const MAX_DEPTH: usize = 200;
 
 /// Name of an AMF data type.
 fn amf_type(kind: u8) -> Option<&'static str> {
-    pdata!("@Flash.pm/amfType").items().nth(kind.into()).map(|name| name.text())
+    tables::flash::AMF_TYPE.get(usize::from(kind)).copied()
 }
 
 /// Tests for AMF structure types (object, mixed array or typed object).
@@ -33,12 +27,12 @@ fn is_struct(kind: Option<u8>) -> bool {
 
 /// A value in an AMF packet.
 #[derive(Default)]
-struct Value {
+struct AmfValue {
     /// Type of the value. `None` at the end of the data, and for types that aren't supported.
     kind: Option<u8>,
     /// The value. This is an empty string for structures, because their tags are extracted when
     /// they are read, and undef if there isn't enough data.
-    val: Sv,
+    val: Value,
     /// False if the data ends before the value.
     is_complete: bool,
 }
@@ -46,20 +40,18 @@ struct Value {
 /// Reads values in ActionScript Message Format.
 struct Amf<'a> {
     et: &'a mut ExifTool,
-    data: PStr,
+    data: Str,
     data_pos: Option<i64>,
     /// Position of the next value.
     pos: usize,
     /// Added to the start of tag names.
-    struct_name: Option<PStr>,
+    struct_name: Option<Str>,
     /// Number of structures and arrays that contain the current value.
     depth: usize,
 }
 
 /// Process Flash Video AMF Meta packet.
-///
-/// @perl Image::ExifTool::Flash::ProcessMeta
-fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     et.verbose_dir("Meta", None, None);
     let mut amf = Amf { et, data: dir.data(), data_pos: dir.data_pos, pos: 0, struct_name: None, depth: 0 };
     for rec in 0.. {
@@ -73,10 +65,10 @@ fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
         if is_struct(value.kind) {
             continue;
         }
-        let val = value.val.to_pstr();
+        let val = value.val.to_str();
         // only process certain Meta packets
         if value.kind == Some(0x02) && rec == 0 {
-            let is_known = pdata!("Flash.pm/processMetaPacket").contains(&val);
+            let is_known = tables::flash::PROCESS_META_PACKET.has(&val);
             let verb: &[u8] = if is_known { b"processing" } else { b"ignoring" };
             amf.et.vprint(0, [b"  | (", verb, b" ", &val, b" information)\n"].concat());
             if !is_known {
@@ -93,14 +85,14 @@ fn process_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
 
 impl Amf<'_> {
     /// Next `len` bytes.
-    fn take(&mut self, len: usize) -> Option<PStr> {
+    fn take(&mut self, len: usize) -> Option<Str> {
         let data = self.data.get(self.pos..self.pos.checked_add(len)?)?;
         self.pos += len;
         Some(data.into())
     }
 
     /// Next string, after a length with a size of 2 or 4 bytes.
-    fn take_string(&mut self, size: usize) -> Option<PStr> {
+    fn take_string(&mut self, size: usize) -> Option<Str> {
         let start = self.pos;
         let len = self.take(size)?;
         let len = if size == 2 { get16u(&len, 0) } else { get32u(&len, 0) };
@@ -112,22 +104,22 @@ impl Amf<'_> {
     }
 
     /// Read a value in a structure or array.
-    fn read_value(&mut self, table: Table) -> Value {
+    fn read_value(&mut self, table: Table) -> AmfValue {
         let value = self.read(table);
         self.check(&value);
         value
     }
 
     /// Warn if there is no value because the data isn't complete.
-    fn check(&mut self, value: &Value) {
+    fn check(&mut self, value: &AmfValue) {
         if let Some(kind) = value.kind.filter(|_| value.val.is_undef()) {
             self.et.warn(format!("Truncated AMF record 0x{kind:x}"));
         }
     }
 
     /// Read a value, and extract the tags in it.
-    fn read(&mut self, table: Table) -> Value {
-        let mut value = Value { kind: self.data.get(self.pos).copied(), ..Value::default() };
+    fn read(&mut self, table: Table) -> AmfValue {
+        let mut value = AmfValue { kind: self.data.get(self.pos).copied(), ..AmfValue::default() };
         if let Some(kind) = value.kind {
             self.pos += 1;
             self.depth += 1;
@@ -138,7 +130,7 @@ impl Amf<'_> {
     }
 
     /// Read the data of a value. Returns `None` if it isn't complete.
-    fn read_data(&mut self, kind: u8, table: Table, value: &mut Value) -> Option<()> {
+    fn read_data(&mut self, kind: u8, table: Table, value: &mut AmfValue) -> Option<()> {
         value.val = match kind {
             0x00 => get_double(&self.take(8)?, 0).into(),
             0x0b => {
@@ -164,12 +156,12 @@ impl Amf<'_> {
             }
             // object, mixed array or typed object
             0x03 | 0x08 | 0x10 => {
-                value.val = PStr::EMPTY.into(); // dummy value
+                value.val = Str::EMPTY.into(); // dummy value
                 self.read_struct(kind, table)?;
-                PStr::EMPTY.into()
+                Str::EMPTY.into()
             }
             // null, undefined, dirLen of object, or unsupported
-            0x05 | 0x06 | 0x09 | 0x0d => PStr::EMPTY.into(),
+            0x05 | 0x06 | 0x09 | 0x0d => Str::EMPTY.into(),
             0x07 => get16u(&self.take(2)?, 0).into(), // reference
             0x0a => self.read_array(table)?,
             0x0c | 0x0f => self.take_string(4)?.into(), // long string or XML
@@ -211,10 +203,10 @@ impl Amf<'_> {
             // descend into Flash SubDirectory
             let mut sub_table = table;
             if let Some(info) = table.info(&tag) {
-                let name = info.sub_dir().and_then(|d| d.tag_table.clone()).unwrap_or_default();
-                if name.starts_with(b"Image::ExifTool::Flash::") {
+                let sub = info.sub_dir().and_then(|d| d.table());
+                if let Some(sub) = sub.filter(|sub| sub.name().starts_with("Flash::")) {
                     tag = info.name(); // use our name for the tag
-                    sub_table = get_tag_table(&name).unwrap_or(table);
+                    sub_table = sub;
                 }
             }
             // get object value
@@ -225,7 +217,7 @@ impl Amf<'_> {
                 tag = [&name[..], &tag.ucfirst()].concat().into();
             }
             self.struct_name = Some(tag.clone()); // set new structure name
-            let Value { kind, val, .. } = self.read_value(sub_table);
+            let AmfValue { kind, val, .. } = self.read_value(sub_table);
             self.struct_name = struct_name; // restore original structure name
             if kind.is_none() || val.is_undef() {
                 return None;
@@ -233,19 +225,19 @@ impl Amf<'_> {
             if is_struct(kind) {
                 continue; // already handled tags in sub-structures
             }
-            if matches!(&val, Sv::Array(list) if list.borrow().is_empty()) {
+            if matches!(&val, Value::Array(list) if list.borrow().is_empty()) {
                 continue; // ignore empty arrays
             }
             if kind == Some(0x09) {
                 return Some(()); // (end of object)
             }
-            if !sub_table.is_true(&(&tag).into()) && rx!(r"^\w+$").is_match(&tag) {
+            if !sub_table.contains(&tag) && rx!(r"^\w+$").is_match(&tag) {
                 add_tag_to_table(sub_table, &tag, TagInfo::new(tag.ucfirst()), false);
                 self.et.vprint(1, [b"  | (adding ", &tag[..], b")\n"].concat());
             }
             let parms = Parms {
                 data_pos: self.data_pos,
-                format: kind.and_then(amf_type).map(PStr::from),
+                format: kind.and_then(amf_type).map(Str::from),
                 ..Parms::at(&self.data, val_pos as i64, (self.pos - val_pos) as i64)
             };
             self.et.handle_tag_with(sub_table, &tag, val, parms);
@@ -253,7 +245,7 @@ impl Amf<'_> {
     }
 
     /// Read the values in an array, and extract the tags of structures in it.
-    fn read_array(&mut self, table: Table) -> Option<Sv> {
+    fn read_array(&mut self, table: Table) -> Option<Value> {
         let start = self.pos;
         let num = get32u(&self.take(4)?, 0);
         let struct_name = self.struct_name.clone();
@@ -274,14 +266,12 @@ impl Amf<'_> {
             }
         }
         self.struct_name = struct_name;
-        Some(Sv::list(vals))
+        Some(Value::list(vals))
     }
 }
 
 /// Read information from a Flash Video file.
-///
-/// @perl Image::ExifTool::Flash::ProcessFLV
-fn process_flv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_flv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(9).filter(|head| head.starts_with(b"FLV\x01")) else { return 0 };
     set_byte_order("MM");
@@ -325,7 +315,7 @@ fn process_flv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
         if let Some(buff) = buff {
             let data_pos = raf.tell() - buff.len() as i64;
             let parms = Parms { data_pt: Some(buff), data_pos: Some(data_pos), ..Parms::default() };
-            et.handle_tag_with(packets, kind, Sv::Undef, parms);
+            et.handle_tag_with(packets, kind, Value::Undef, parms);
         }
         if flags == 0 || len != 0 && !raf.seek(len, 1) {
             break;
@@ -338,13 +328,11 @@ fn process_flv(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 struct Reader {
     raf: Raf,
     inflate: Option<Inflate>,
-    buff: PStr,
+    buff: Str,
 }
 
 impl Reader {
     /// Add at least `len` bytes to the buffer if possible (more if the data is compressed).
-    ///
-    /// @perl Image::ExifTool::Flash::ReadCompressed
     fn read(&mut self, len: i64) -> Result<(), &'static str> {
         let mut data = self.raf.read(len);
         if data.is_empty() {
@@ -389,9 +377,7 @@ impl Reader {
 }
 
 /// Read information from a Flash file.
-///
-/// @perl Image::ExifTool::Flash::ProcessSWF, Image::ExifTool::Flash::FoundFlashTag
-fn process_swf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_swf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let head = raf.read(8);
     let [kind @ (b'F' | b'C'), b'W', b'S', version @ 1..=255, _, _, _, _] = head[..] else { return 0 };
@@ -402,7 +388,7 @@ fn process_swf(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     et.handle_tag(main, "FlashVersion", i64::from(version));
     et.handle_tag(main, "Compressed", i64::from(is_compressed));
     let inflate = is_compressed.then(|| Inflate::new(Wrap::Zlib));
-    let mut reader = Reader { raf, inflate, buff: PStr::EMPTY };
+    let mut reader = Reader { raf, inflate, buff: Str::EMPTY };
     if let Err(message) = read_header(et, main, &mut reader).and_then(|size| read_tags(et, main, &mut reader, size)) {
         et.warn(message);
     }
@@ -504,7 +490,7 @@ mod tests {
         assert_eq!(amf_type(0x11), Some("AMF3data"));
         assert_eq!(amf_type(0x12), None);
         for kind in 0..=0x12 {
-            let is_known = pdata!("Flash.pm/isStruct").contains(kind.to_string());
+            let is_known = tables::flash::IS_STRUCT.has(i64::from(kind));
             assert_eq!(is_struct(Some(kind)), is_known, "{kind}");
         }
     }
@@ -513,8 +499,8 @@ mod tests {
     #[test]
     fn compressed_data() {
         let data: Vec<u8> = (0..20000u32).map(|i| ((i * i) >> 7) as u8).collect();
-        let raf = Raf::from_data(crate::perl::zlib::deflate(&data));
-        let mut reader = Reader { raf, inflate: Some(Inflate::new(Wrap::Zlib)), buff: PStr::EMPTY };
+        let raf = Raf::from_data(crate::codec::zlib::deflate(&data));
+        let mut reader = Reader { raf, inflate: Some(Inflate::new(Wrap::Zlib)), buff: Str::EMPTY };
         assert_eq!(reader.read(64), Ok(()));
         assert!(reader.buff.len() >= 64 && data.starts_with(&reader.buff));
         assert_eq!(reader.fill(100, 15000), Ok(true));
@@ -523,7 +509,7 @@ mod tests {
         assert_eq!(reader.buff[..], data);
         assert_eq!(reader.read(10), Err("Error reading file"));
         let raf = Raf::from_data(b"this is not compressed".to_vec());
-        let mut reader = Reader { raf, inflate: Some(Inflate::new(Wrap::Zlib)), buff: PStr::EMPTY };
+        let mut reader = Reader { raf, inflate: Some(Inflate::new(Wrap::Zlib)), buff: Str::EMPTY };
         assert_eq!(reader.read(64), Err("Error inflating compressed Flash data"));
     }
 }

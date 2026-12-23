@@ -2,38 +2,26 @@
 //! Port of `Real.pm`: RealAudio (RA), RealMedia (RM, RV and RMVB) files and RealMedia Metafiles
 //! (RAM and RPM).
 
+use crate::{cat, re, rx};
+use crate::engine::ExifTool;
 use crate::engine::binary::{be16, be32, format_size, read_value, set_byte_order};
 use crate::engine::convert::decode_bits;
 use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::modules::require;
 use crate::engine::raf::Raf;
-use crate::engine::table::{add_tag_to_table, get_tag_table, require, table, Table};
-use crate::engine::tag::{Conv, TagInfo, TagRef};
-use crate::engine::ExifTool;
+use crate::engine::table::{add_tag_to_table, table, Table};
+use crate::engine::tag::{TagInfo, TagRef};
 use crate::formats::postscript::get_input_record_separator;
-use crate::perl::{num, PStr, Sv};
-use crate::{pdata, rx};
+use crate::tables::{self, print_date};
+use crate::tables::def::Conv;
+use crate::value::{num, LookUp, Str};
 use std::collections::HashMap;
-
-crate::subs! { "Image::ExifTool::Real" =>
-    Process ProcessRealProperties = process_real_properties;
-    Process ProcessRealMeta = process_real_meta;
-    Process ProcessReal = |et, dir, _| process_real(et, dir);
-}
 
 /// Largest number of metadata structures that contain each other.
 const MAX_DEPTH: usize = 200;
 
-/// Conversion of metadata with the type "date".
-const DATE_CONV: &str = r#"
-    $val =~ /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/ ?
-    sprintf("%.4d:%.2d:%.2d %.2d:%.2d:%.2d",$1,$2,$3,$4,$5,$6) :
-    $val;
-"#;
-
 /// Process Real NameValueProperties.
-///
-/// @perl Image::ExifTool::Real::ProcessRealProperties
-fn process_real_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_real_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let end = dir.len(); // (ExifTool doesn't add the start of the directory)
     let mut pos = dir.start();
@@ -70,13 +58,13 @@ fn process_real_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
         if pos + val_len > end {
             break;
         }
-        let format = pdata!("Real.pm/propertyType").lookup_int(kind).map_or("undef", |f| f.text());
+        let format = tables::real::PROPERTY_TYPE.look_up(kind).unwrap_or("undef");
         let count = val_len / format_size(format);
         let val = read_value(&data, pos, format, Some(count), Some(end - pos));
         let info = match et.get_tag_info(table, &tag) {
             Some(info) => info,
             None => {
-                let name = rx!(r"\s+").replace_all(&tag, |_| PStr::EMPTY).unwrap_or_else(|| tag.clone());
+                let name = rx!(r"\s+").replace_all(&tag, |_| Str::EMPTY).unwrap_or_else(|| tag.clone());
                 if !rx!(r"^\w+$").is_match(&name) {
                     continue; // ignore crazy names
                 }
@@ -101,14 +89,12 @@ fn process_real_properties(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -
 }
 
 /// Process Real metadata properties.
-///
-/// @perl Image::ExifTool::Real::ProcessRealMeta
-fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
+pub fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
     let has_verbose = et.options.verbose.truthy();
-    let prefix = dir.get("Prefix").to_pstr();
+    let prefix = dir.get("Prefix").to_str();
     if has_verbose {
         et.verbose_dir("RealMetadata", None, Some(dir.len()));
     }
@@ -139,9 +125,9 @@ fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
         let info = et.get_tag_info(table, &tag).unwrap_or_else(|| {
             let mut name = tag.to_vec();
             name.retain(u8::is_ascii_alphanumeric);
-            add_tag_to_table(table, &tag, TagInfo::new(PStr::from(name).ucfirst()), false)
+            add_tag_to_table(table, &tag, TagInfo::new(Str::from(name).ucfirst()), false)
         });
-        let format = pdata!("Real.pm/metadataFormat").lookup_int(kind).map(|f| f.text()).filter(|f| !f.is_empty());
+        let format = tables::real::METADATA_FORMAT.look_up(kind).flatten();
         // (binary data of groups and references is only shown in verbose output)
         let format = format.or(has_verbose.then_some("undef"));
         if let Some(format) = format.filter(|_| val_len != 0) {
@@ -158,8 +144,7 @@ fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
             let val = read_value(&data, val_pos, format, Some(count), Some(end - val_pos));
             let mut description = format!("type={kind}, flags=").into_bytes();
             if has_verbose {
-                let Sv::Hash(names) = pdata!("Real.pm/metadataFlag").to_sv() else { return 0 };
-                description.extend_from_slice(&decode_bits(&flags.into(), Some(&names), 0));
+                description.extend_from_slice(&decode_bits(&flags.into(), Some(tables::real::METADATA_FLAG), 0));
             } else {
                 description.extend_from_slice(flags.to_string().as_bytes());
             }
@@ -193,18 +178,19 @@ fn process_real_meta(et: &mut ExifTool, dir: &mut DirInfo, table: Table) -> i64 
 
 /// Add PrintConv and ValueConv for "date" type.
 fn add_date_conversions(info: &TagRef) {
-    if !info.get("ValueConv").truthy() {
-        info.set_value_conv(Some(Conv::expr(DATE_CONV)));
+    if info.value_conv().is_none() {
+        info.set_value_conv(Some(Conv::Func(|v, _| match re!(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})").captures(v) {
+            Some(c) => cat![c[1], ":", c[2], ":", c[3], " ", c[4], ":", c[5], ":", c[6]],
+            None => v.clone(),
+        })));
     }
-    if !info.get("PrintConv").truthy() {
-        info.set_print_conv(Some(Conv::expr("$self->ConvertDateTime($val)")));
+    if info.print_conv().is_none() {
+        info.set_print_conv(Some(Conv::Func(print_date)));
     }
 }
 
 /// Read information from a Real file.
-///
-/// @perl Image::ExifTool::Real::ProcessReal
-fn process_real(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
+pub fn process_real(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let Some(raf) = dir.raf.clone() else { return 0 };
     let Some(head) = raf.read_exact(8) else { return 0 };
     let file_type = if head.starts_with(b".RMF") {
@@ -239,14 +225,14 @@ fn process_real(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
 fn process_metafile(et: &mut ExifTool, raf: &Raf) -> i64 {
     let table = table("Real::Metafile");
     let mut file_type = Some(if et.file_ext.as_ref().is_some_and(|ext| *ext == "RPM") { "RPM" } else { "RAM" });
-    require("Image::ExifTool::PostScript");
+    require("PostScript");
     let separator = get_input_record_separator(raf).unwrap_or(b"\n");
     raf.seek(0, 0);
     while let Some(line) = raf.read_line_sep(separator).filter(|line| line.len() <= 256) {
         if !line.truthy() {
             continue;
         }
-        let line = line.strip_suffix(separator).map_or_else(|| line.clone(), PStr::from);
+        let line = line.strip_suffix(separator).map_or_else(|| line.clone(), Str::from);
         if let Some(file_type) = file_type.take() {
             // must be a Real file type if protocol is http
             if line.starts_with(b"http") && !rx!(r"\.(ra|rm|rv|rmvb|smil)$"; "i").is_match(&line) {
@@ -265,14 +251,14 @@ fn process_metafile(et: &mut ExifTool, raf: &Raf) -> i64 {
 }
 
 /// Process a chunk of a file as a directory.
-fn process_chunk(et: &mut ExifTool, info: &TagRef, data: PStr, data_pos: i64) {
-    let Some(table) = info.sub_dir().and_then(|d| get_tag_table(d.tag_table.as_ref()?)) else { return };
+fn process_chunk(et: &mut ExifTool, info: &TagRef, data: Str, data_pos: i64) {
+    let Some(table) = info.sub_dir().and_then(|d| d.table()) else { return };
     et.process_directory(&mut DirInfo { data_pos: Some(data_pos), ..DirInfo::from_data(data) }, table);
 }
 
 /// Process RealAudio file.
 fn process_audio(et: &mut ExifTool, raf: &Raf, version: i64) {
-    let tag = PStr::from(format!(".ra{version}"));
+    let tag = Str::from(format!(".ra{version}"));
     let data_pos = raf.tell();
     let data = raf.read(512);
     if data.is_empty() {
@@ -335,7 +321,7 @@ fn process_chunks(et: &mut ExifTool, raf: &Raf) {
         process_chunk(et, &info, data, data_pos);
         et.set_group1 = None;
         // keep track of stream MIME types
-        let mime = et.get("RealStreamMime").to_pstr();
+        let mime = et.get("RealStreamMime").to_str();
         if mime.truthy() {
             et.delete("RealStreamMime");
             let mime = mime.before_null();
