@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Port of `Ricoh.pm`.
 
-use crate::engine::binary::{get16u, get32u, set_byte_order};
-use crate::engine::dirinfo::{DirInfo, Parms};
-use crate::engine::registry::find_code;
-use crate::engine::table::{add_tag_to_table, Table};
-use crate::engine::tag::{Conv, TagId, TagInfo};
-use crate::engine::verbose::DumpOpts;
-use crate::engine::ExifTool;
-use crate::perl::{Hv, PStr, Sv};
 use crate::rx;
+use crate::engine::ExifTool;
+use crate::engine::binary::{get16u, get32u, set_byte_order};
+use crate::engine::convert::limit_long_value;
+use crate::engine::dirinfo::{DirInfo, Parms};
+use crate::engine::table::{add_tag_to_table, Table};
+use crate::engine::tag::{TagId, TagInfo};
+use crate::engine::verbose::DumpOpts;
+use crate::tables::Cx;
+use crate::tables::def::Conv;
+use crate::value::{Str, Value};
+use rustc_hash::FxHashMap;
 
 /// More empty records of real-time metadata than this are ignored.
 const MAX_EMPTY_RECORDS: i64 = 1_000_000;
 
 /// Process Ricoh RDT* real-time metadata.
-///
-/// @perl Image::ExifTool::Ricoh::ProcessRicohRDT
-fn process_ricoh_rdt(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_ricoh_rdt(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let dir_len = dir.len();
     let name = dir.name();
@@ -59,14 +60,12 @@ fn process_ricoh_rdt(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
         dir.dir_start = Some(16 + i * len);
         et.process_binary_data(dir, tags);
     }
-    et.doc_num = Sv::Undef;
+    et.doc_num = Value::Undef;
     1
 }
 
 /// Process Ricoh text-based maker notes.
-///
-/// @perl Image::ExifTool::Ricoh::ProcessRicohText
-fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let start = dir.start();
     let len = dir.len_or_rest("$dataLen");
     let data = dir.data().substr(start, len);
@@ -80,7 +79,7 @@ fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
         return 0;
     }
     for m in rx!(r"([A-Z][a-z]{1,2})([0-9A-F]+);").captures_iter(&data) {
-        let (id, val) = (m.pstr(1), m.pstr(2));
+        let (id, val) = (m.str(1), m.str(2));
         let mut tag = et.get_tag_info(tags, &id);
         if et.verbose() > 0 {
             let p = Parms { table: Some(tags), ..Parms::value(&val) };
@@ -92,7 +91,7 @@ fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
             }
             let info = TagInfo::new(format!("Ricoh_Text_{id}"));
             info.set("Unknown", 1);
-            info.set_print_conv(Some(Conv::Code(find_code("Image::ExifTool::LimitLongValues"))));
+            info.set_print_conv(Some(Conv::Func(limit_long_value)));
             // add tag information to table
             tag = Some(add_tag_to_table(tags, &id, info, false));
         }
@@ -104,9 +103,7 @@ fn process_ricoh_text(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 
 }
 
 /// Process Ricoh APP5 RMETA information.
-///
-/// @perl Image::ExifTool::Ricoh::ProcessRicohRMETA
-fn process_ricoh_rmeta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_ricoh_rmeta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let start = dir.start();
     let dir_len = data.len() as i64 - start;
@@ -132,7 +129,7 @@ fn process_ricoh_rmeta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64
         if data.substr(20, 7) == "BARCODE" {
             let codes = barcodes(&data.substr(20, i64::MAX));
             if !codes.is_empty() {
-                et.handle_tag(tags, "_barcode", Sv::list(codes));
+                et.handle_tag(tags, "_barcode", Value::list(codes));
             }
             return 1;
         }
@@ -149,13 +146,13 @@ fn process_ricoh_rmeta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64
 }
 
 /// Texts of the bar codes: each has a length, a comma, and the text.
-fn barcodes(data: &PStr) -> Vec<Sv> {
+fn barcodes(data: &Str) -> Vec<Value> {
     let text = data.split(|c| *c == 0).next().unwrap_or_default();
-    let mut text = rx!(r"^BARCODE\w+,\d{2},").replace(text, |_| PStr::EMPTY).unwrap_or_else(|| text.into());
+    let mut text = rx!(r"^BARCODE\w+,\d{2},").replace(text, |_| Str::EMPTY).unwrap_or_else(|| text.into());
     let mut codes = Vec::new();
     while let Some(m) = rx!(r"(\d+),").captures(&text) {
-        let len = Sv::from(m.pstr(1)).to_int();
-        let rest = PStr::from([m.before(), m.after()].concat());
+        let len = Value::from(m.str(1)).to_int();
+        let rest = Str::from([m.before(), m.after()].concat());
         if (rest.len() as i64) < len {
             break;
         }
@@ -169,7 +166,7 @@ fn barcodes(data: &PStr) -> Vec<Sv> {
 }
 
 /// Extract sound, or add it to the sound of the previous segments.
-fn audio_data(et: &mut ExifTool, tags: Table, data: &PStr, start: i64) -> i64 {
+fn audio_data(et: &mut ExifTool, tags: Table, data: &Str, start: i64) -> i64 {
     let len = get16u(data, start + 12);
     if start + 14 + len > data.len() as i64 {
         et.warn_minor("Truncated Ricoh RMETA audio data", 1);
@@ -177,14 +174,14 @@ fn audio_data(et: &mut ExifTool, tags: Table, data: &PStr, start: i64) -> i64 {
     }
     let audio = data.substr(start + 14, len);
     if audio.starts_with(b"RIFF") {
-        et.handle_tag(tags, "_audio", Sv::bin(audio));
+        et.handle_tag(tags, "_audio", Value::bin(audio));
         return 1;
     }
-    let Some(Sv::Ref(sound)) = et.value.get(&b"SoundFile"[..]).filter(|v| v.truthy()) else {
+    let Some(Value::Ref(sound)) = et.value.get(&b"SoundFile"[..]).filter(|v| v.truthy()) else {
         et.warn_minor("Unknown Ricoh RMETA type", 1);
         return 0;
     };
-    let all = [&sound.borrow().to_pstr()[..], &audio].concat();
+    let all = [&sound.borrow().to_str()[..], &audio].concat();
     *sound.borrow_mut() = all.into();
     1
 }
@@ -193,8 +190,8 @@ fn audio_data(et: &mut ExifTool, tags: Table, data: &PStr, start: i64) -> i64 {
 #[derive(Default)]
 struct Rmeta {
     count: i64,
-    names: Vec<PStr>,
-    values: Vec<PStr>,
+    names: Vec<Str>,
+    values: Vec<Str>,
     /// Position of the first string value
     value_pos: i64,
     /// Numerical values: 0=empty, 0xffff=text input, otherwise menu item number
@@ -203,12 +200,12 @@ struct Rmeta {
 }
 
 /// `split /\0/, $data, $limit`
-fn split_strings(data: &PStr, limit: i64) -> Vec<PStr> {
-    if data.is_empty() { vec![] } else { data.splitn(limit as usize, |c| *c == 0).map(PStr::from).collect() }
+fn split_strings(data: &Str, limit: i64) -> Vec<Str> {
+    if data.is_empty() { vec![] } else { data.splitn(limit as usize, |c| *c == 0).map(Str::from).collect() }
 }
 
 /// Decode the standard RMETA tag directory.
-fn read_rmeta_sections(et: &mut ExifTool, dir: &DirInfo, data: &PStr) -> Option<Rmeta> {
+fn read_rmeta_sections(et: &mut ExifTool, dir: &DirInfo, data: &Str) -> Option<Rmeta> {
     let len = data.len() as i64;
     let mut pos = dir.start() + get16u(data, dir.start() + 8);
     let count = get16u(data, pos);
@@ -262,6 +259,17 @@ fn read_rmeta_sections(et: &mut ExifTool, dir: &DirInfo, data: &PStr) -> Option<
     Some(meta)
 }
 
+/// Texts for the numbers of the RMETA tags in a file.
+#[derive(Default)]
+struct RmetaTexts(FxHashMap<(TagId, Str), Value>);
+
+/// Print conversion of an RMETA tag.
+fn rmeta_text(v: &Value, cx: &mut Cx<'_>) -> Value {
+    let Some(info) = cx.info else { return v.clone() };
+    let text = cx.et.state::<RmetaTexts>().0.get(&(info.id(), v.to_str())).cloned();
+    cx.et.localized(info, text.unwrap_or_else(|| v.clone()), false)
+}
+
 /// Extract the tags of the RMETA directory.
 fn rmeta_tags(et: &mut ExifTool, dir: &DirInfo, tags: Table, meta: &Rmeta) {
     let mut value_pos = meta.value_pos;
@@ -273,18 +281,14 @@ fn rmeta_tags(et: &mut ExifTool, dir: &DirInfo, tags: Table, meta: &Rmeta) {
             continue; // (skip empty entries)
         }
         // use string value directly if no numerical value
-        let num = meta.numbers.get(i).map_or_else(|| Sv::from(&val), |n| Sv::from(*n));
+        let num = meta.numbers.get(i).map_or_else(|| Value::from(&val), |n| Value::from(*n));
         let tag = et.get_tag_info(tags, &id).unwrap_or_else(|| {
             add_tag_to_table(tags, &id, TagInfo::new(rmeta_name(&id)), false)
         });
-        // make sure print conversion is defined
-        let conv = tag.print_conv().and_then(|c| c.as_hash().cloned()).unwrap_or_else(|| {
-            let conv = Sv::hash(Hv::new());
-            tag.set_print_conv(Conv::from_sv(&conv));
-            tag.print_conv().and_then(|c| c.as_hash().cloned()).unwrap_or_default()
-        });
-        // add conversion for this value (replacing any existing entry)
-        conv.borrow_mut().insert(num.to_pstr(), if val.is_empty() { num.clone() } else { Sv::from(&val) });
+        // the text in the file is the print conversion of the number
+        tag.set_print_conv(Some(Conv::Func(rmeta_text)));
+        let text = if val.is_empty() { num.clone() } else { Value::from(&val) };
+        et.state::<RmetaTexts>().0.insert((tag.id(), num.to_str()), text);
         if et.verbose() > 0 {
             let at = |start, size, format: &str| Parms {
                 data_pos: dir.data_pos,
@@ -305,17 +309,11 @@ fn rmeta_tags(et: &mut ExifTool, dir: &DirInfo, tags: Table, meta: &Rmeta) {
 }
 
 /// Name of a tag that isn't in the table.
-fn rmeta_name(id: &PStr) -> PStr {
+fn rmeta_name(id: &Str) -> Str {
     // capitalize all words
-    let upper = |c: &[u8]| PStr::from(c.to_ascii_uppercase());
-    let name = rx!(r"\b([a-z])").replace_all(id, |m| upper(&m.pstr(1))).unwrap_or_else(|| id.clone());
+    let upper = |c: &[u8]| Str::from(c.to_ascii_uppercase());
+    let name = rx!(r"\b([a-z])").replace_all(id, |m| upper(&m.str(1))).unwrap_or_else(|| id.clone());
     // remove special characters
-    let name = rx!(r" (\w)").replace_all(&name, |m| upper(&m.pstr(1))).unwrap_or(name);
+    let name = rx!(r" (\w)").replace_all(&name, |m| upper(&m.str(1))).unwrap_or(name);
     if name.is_empty() { "RMETA_Unknown".into() } else { name }
-}
-
-crate::subs! { "Image::ExifTool::Ricoh" =>
-    Process ProcessRicohRDT = process_ricoh_rdt;
-    Process ProcessRicohText = process_ricoh_text;
-    Process ProcessRicohRMETA = process_ricoh_rmeta;
 }

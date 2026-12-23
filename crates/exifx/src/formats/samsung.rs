@@ -1,92 +1,83 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Port of `Samsung.pm`.
+//! Metadata of Samsung cameras and phones.
 
 use super::exif::ifd::process_exif;
+use crate::rx;
+use crate::engine::ExifTool;
 use crate::engine::binary::{get16u, get32u, get8u, put32, set_byte_order};
 use crate::engine::dirinfo::{DirInfo, Parms};
 use crate::engine::out::OutFile;
 use crate::engine::raf::Raf;
 use crate::engine::table::{add_tag_to_table, table, Table};
-use crate::engine::tag::{TagInfo, TagRef};
-use crate::engine::ExifTool;
-use crate::perl::num::{self, numify_warn};
-use crate::perl::pstr::index;
-use crate::perl::regex::split_words;
-use crate::perl::{die, not_a_reference, PStr, ScalarRef, Sv};
-use crate::rx;
+use crate::engine::tag::TagInfo;
+use crate::tables::Cx;
+use crate::value::{fail, has_failed, num_eq, num_gt, num_lt, ScalarRef, Str, Undef, Value};
+use crate::value::string::index;
 use crate::write::fixup::Fixup;
 
 // ---- maker notes -----------------------------------------------------------------
 
-/// Encrypt/decrypt NX10 information: `val` is a string of integers.
-///
-/// 1) An encryption salt starts with '-' to reverse the encryption algorithm.
-/// 2) Additional salt values are provided when a tag stores multiple arrays (in which case
-///    the first value of the tag gives the array length).
-///
-/// @perl Image::ExifTool::Samsung::Crypt
-fn crypt(et: &ExifTool, val: &Sv, tag: &TagRef, salts: &[Sv]) -> Sv {
-    let key = et.get("EncryptionKey");
+/// Where in the key to start, and whether the numbers from there are added or subtracted.
+#[derive(Clone, Copy)]
+pub enum Salt {
+    Add(i64),
+    Sub(i64),
+}
+
+/// Encrypt or decrypt integers in the maker notes of the NX10. If there is more than one salt, the value consists of
+/// several arrays (one for each of them), and its first number is their length.
+pub fn crypt(cx: &mut Cx<'_>, val: &Value, salts: &[Salt]) -> Value {
+    let key = cx.get("EncryptionKey");
     if !key.truthy() {
-        return Sv::Undef;
+        return Undef;
     }
-    let format = Some(tag.get("Writable")).filter(Sv::truthy).unwrap_or_else(|| tag.get("Format"));
-    let (min, max): (i64, i64) = match &format.to_pstr()[..] {
+    let format = Some(cx.attribute("Writable")).filter(Value::truthy).unwrap_or_else(|| cx.attribute("Format"));
+    let (min, max): (i64, i64) = match &format.to_str()[..] {
         b"int16u" => (0, 65535),
         b"int32u" => (0, 4294967295),
         b"int16s" => (-32768, 32767),
         b"int32s" => (-2147483648, 2147483647),
-        _ => return Sv::Undef,
+        _ => return Undef,
     };
-    let mut vals: Vec<Sv> = split_words(&val.to_pstr()).into_iter().map(Sv::from).collect();
-    if vals.len() <= usize::from(salts.len() > 1) {
-        return val_list(&vals);
+    let mut vals = val.words();
+    let first = usize::from(salts.len() > 1); // skip length entry if this is an array
+    if vals.len() <= first {
+        return vals.join(" ");
     }
-    let Some(key) = key.as_list().map(|k| k.to_vec()) else {
-        return die(not_a_reference(&key, "an ARRAY"));
-    };
+    let key = key.items();
     if key.is_empty() {
-        return die("Illegal modulus zero".into());
+        return if has_failed() { Undef } else { fail("Illegal modulus zero") };
     }
     let mut salts = salts.iter();
-    // (skip length entry if this is an array)
-    let first = usize::from(salts.len() > 1);
-    let mut new_salt = Sv::from(first as i64);
-    let (mut start, mut salt, mut sign) = (0, 0, 1);
+    let mut next = Value::from(first as i64);
+    let (mut start, mut salt) = (0, Salt::Add(0));
     for i in first..vals.len() {
         let index = i as i64;
-        if num::cmp(&index.into(), &new_salt).is_some_and(|o| o.is_eq()) {
+        if num_eq(index, &next) {
             start = index;
-            let s = salts.next().map(Sv::to_pstr).unwrap_or_default();
-            sign = if s.starts_with(b"-") { -1 } else { 1 };
-            salt = Sv::from(s).to_int().abs();
+            salt = salts.next().copied().unwrap_or(Salt::Add(0));
             if !salts.as_slice().is_empty() {
-                new_salt = num::add(&new_salt, &numify_warn(&vals[0], "addition (+)"));
+                next += &vals[0];
             }
         }
-        let k = &key[(salt + index - start).rem_euclid(key.len() as i64) as usize];
-        let mut n = num::add(&numify_warn(&vals[i], "addition (+)"), &num::mul(&Sv::Int(sign), k));
-        // handle integer wrap-around
-        if sign > 0 && n.to_num() > max as f64 {
-            n = num::sub(&n, &(max - min + 1).into());
-        } else if sign < 0 && n.to_num() < min as f64 {
-            n = num::add(&n, &(max - min + 1).into());
-        }
-        vals[i] = n;
+        let part = |salt: i64| key.item((salt + index - start).rem_euclid(key.len() as i64));
+        // (with integer wrap-around)
+        vals[i] = match salt {
+            Salt::Add(n) => {
+                let sum = &vals[i] + part(n);
+                if num_gt(&sum, max) { sum - (max - min + 1) } else { sum }
+            }
+            Salt::Sub(n) => {
+                let difference = &vals[i] + -part(n);
+                if num_lt(&difference, min) { difference + (max - min + 1) } else { difference }
+            }
+        };
     }
-    val_list(&vals)
-}
-
-/// Values separated by spaces.
-fn val_list(vals: &[Sv]) -> Sv {
-    let vals: Vec<PStr> = vals.iter().map(Sv::to_pstr).collect();
-    vals.join(&b' ').into()
+    vals.join(" ")
 }
 
 /// Process Samsung MP4 INFO data.
-///
-/// @perl Image::ExifTool::Samsung::ProcessINFO
-fn process_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let data = dir.data();
     let mut pos = dir.start();
     let end = pos + dir.len();
@@ -106,9 +97,7 @@ fn process_info(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
 }
 
 /// Read Samsung Meta Info from trailer.
-///
-/// @perl Image::ExifTool::Samsung::ProcessSamsungMeta
-fn process_samsung_meta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_samsung_meta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let name = dir.name();
     let data = dir.data();
     let mut pos = dir.start();
@@ -148,7 +137,7 @@ fn process_samsung_meta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i6
             break;
         }
         *position.borrow_mut() = pos.into();
-        let val = if len == 4 { get32u(&data, pos).into() } else { Sv::Ref(position.clone()) };
+        let val = if len == 4 { get32u(&data, pos).into() } else { Value::Ref(position.clone()) };
         et.handle_tag(tags, &id, val);
         pos += len;
         read += 1;
@@ -161,9 +150,7 @@ fn process_samsung_meta(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i6
 }
 
 /// Read an IFD with an entry count of 4 bytes.
-///
-/// @perl Image::ExifTool::Samsung::ProcessSamsungIFD
-fn process_samsung_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
+pub fn process_samsung_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64 {
     let pos = dir.start();
     if pos + 4 >= dir.data_len.unwrap_or(0) {
         return 0;
@@ -201,9 +188,7 @@ fn process_samsung_ifd(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> i64
 }
 
 /// Write Samsung STMN maker notes.
-///
-/// @perl Image::ExifTool::Samsung::WriteSTMN
-fn write_stmn(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr> {
+pub fn write_stmn(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<Str> {
     // create a Fixup for the PreviewImage
     dir.fixup = Some(Fixup::new());
     let val = et.write_binary_data(dir, tags);
@@ -222,14 +207,12 @@ fn write_stmn(et: &mut ExifTool, dir: &mut DirInfo, tags: Table) -> Option<PStr>
 ///
 /// - updates `data_pos` to point to start of Samsung trailer
 /// - updates `dir_len` to existing trailer length
-///
-/// @perl Image::ExifTool::Samsung::ProcessSamsung
 pub fn process_samsung(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     let raf = dir.raf.clone().unwrap_or_else(|| {
         et.verbose_dir("SamsungTrailer", None, None);
         Raf::from_data(dir.data())
     });
-    let end = if raf.seek(-6 - dir.offset.unwrap_or(0), 2) { raf.read(6) } else { PStr::EMPTY };
+    let end = if raf.seek(-6 - dir.offset.unwrap_or(0), 2) { raf.read(6) } else { Str::EMPTY };
     let is_qdio = end == "QDIOBS";
     if !is_qdio && end != "\0\0SEFT" {
         return 0;
@@ -252,9 +235,14 @@ pub fn process_samsung(et: &mut ExifTool, dir: &mut DirInfo) -> i64 {
     })
 }
 
+/// The same for a directory.
+pub fn process_samsung_dir(et: &mut ExifTool, dir: &mut DirInfo, _: Table) -> i64 {
+    process_samsung(et, dir)
+}
+
 /// The directory (SEFH/SEFT block) of a trailer.
 struct Directory {
-    data: PStr,
+    data: Str,
     /// Position of the directory in the file
     pos: i64,
     /// End of the trailer
@@ -267,7 +255,7 @@ struct Directory {
 type Audio = Option<(i64, i64)>;
 
 /// Read data at a position.
-fn read_at(raf: &Raf, pos: i64, len: i64) -> Option<PStr> {
+fn read_at(raf: &Raf, pos: i64, len: i64) -> Option<Str> {
     if raf.seek(pos, 0) { raf.read_exact(len) } else { None }
 }
 
@@ -392,8 +380,8 @@ fn read_directory(et: &mut ExifTool, dir: &mut DirInfo, raf: &Raf, t: &Directory
         et.set("SamsungTagName", data.substr(8, len));
         // extract tag name and value
         let parms = |start, size| Parms { data_pos: Some(pos), ..Parms::at(&data, start, size) };
-        et.handle_tag_with(tags, &name_id[..], Sv::Undef, parms(8, len));
-        et.handle_tag_with(tags, &id[..], Sv::Undef, parms(8 + len, size - (8 + len)));
+        et.handle_tag_with(tags, &name_id[..], Value::Undef, parms(8, len));
+        et.handle_tag_with(tags, &id[..], Value::Undef, parms(8 + len, size - (8 + len)));
         et.delete("SamsungTagName");
     }
     Some(audio)
@@ -427,43 +415,30 @@ fn write_trailer(
     Some(if out.write(data) { 1 } else { -1 })
 }
 
-crate::subs! { "Image::ExifTool::Samsung" =>
-    Val Crypt = |et, a| match a {
-        [_, val, Sv::Tag(tag), salts @ ..] => crypt(et, val, tag, salts),
-        _ => Sv::Undef,
-    };
-    Process ProcessINFO = process_info;
-    Process ProcessSamsungMeta = process_samsung_meta;
-    Process ProcessSamsungIFD = process_samsung_ifd;
-    Process ProcessSamsung = |et, dir, _| process_samsung(et, dir);
-    Write WriteSTMN = write_stmn;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn crypting() {
+        use Salt::{Add, Sub};
         let mut et = ExifTool::new();
         let key = "305 72 737 456 282 307 519 724 13 505 193";
-        et.set("EncryptionKey", Sv::list(key.split(' ').map(Sv::from).collect()));
-        let tag = |format: &str| {
-            let t = TagInfo::new("X");
-            t.set("Writable", format);
-            t.into_ref()
-        };
+        et.set("EncryptionKey", Value::list(key.split(' ').map(Value::from).collect()));
         for (format, val, salts, want) in [
-            ("int32u", "1000 2000 3000 4000", &["-0"][..], "695 1928 2263 3544"),
-            ("int32u", "695 1928 2263 3544", &["0"], "1000 2000 3000 4000"),
-            ("int32u", "10 4294967290", &["-4"], "4294967024 4294966983"),
-            ("int16s", "-32768 32767 5", &["8"], "-32755 -32264 198"),
-            ("int32u", "3 1 2 3 1000 2000 3000 4000", &["0", "-0"], "3 306 74 740 695 1928 2263 3544"),
-            ("int32s", "2 1 2 1000 2000 1 2", &["-0", "-7", "-3"], "2 -304 -70 276 1987 -455 -280"),
-            ("string", "1 2", &["0"], ""),
+            ("int32u", "1000 2000 3000 4000", &[Sub(0)][..], "695 1928 2263 3544"),
+            ("int32u", "695 1928 2263 3544", &[Add(0)], "1000 2000 3000 4000"),
+            ("int32u", "10 4294967290", &[Sub(4)], "4294967024 4294966983"),
+            ("int16s", "-32768 32767 5", &[Add(8)], "-32755 -32264 198"),
+            ("int32u", "3 1 2 3 1000 2000 3000 4000", &[Add(0), Sub(0)], "3 306 74 740 695 1928 2263 3544"),
+            ("int32s", "2 1 2 1000 2000 1 2", &[Sub(0), Sub(7), Sub(3)], "2 -304 -70 276 1987 -455 -280"),
+            ("string", "1 2", &[Add(0)], ""),
         ] {
-            let salts: Vec<Sv> = salts.iter().map(|s| Sv::from(*s)).collect();
-            assert_eq!(crypt(&et, &val.into(), &tag(format), &salts).to_text(), want, "{format} {val}");
+            let tag = TagInfo::new("X");
+            tag.set_writable(format);
+            let tag = tag.into_ref();
+            let result = crypt(&mut Cx::of(&mut et, &tag), &val.into(), salts);
+            assert_eq!(result.to_text(), want, "{format} {val}");
         }
     }
 }
