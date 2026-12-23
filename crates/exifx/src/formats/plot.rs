@@ -1,25 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Plot tag values in SVG format. Port of `Plot.pm`.
 
+use crate::{rx, strf, tables, EXIFTOOL_VERSION};
 use crate::engine::info::Info;
 use crate::engine::out::OutFile;
-use crate::perl::num::{fmt_g, fmt_num};
-use crate::perl::regex::Variable;
-use crate::perl::{Hv, PStr, Sv};
-use crate::engine::config::version;
-use crate::{pdata, psprintf, rx};
+use crate::regex::Variable;
+use crate::value::{Hv, LookUp, Str, Value};
+use crate::value::num::{fmt_g, fmt_num};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
-
-crate::subs! { "Image::ExifTool::Plot" =>
-}
 
 /// Optimal number of grid lines in X and Y for a plot of 800x600.
 const GRID_LINES: [f64; 2] = [20.0, 15.0];
 /// Nominal width of a character (measured at 7.92).
 const CHAR_WIDTH: f64 = 8.0;
-/// The error of Perl for data that can't be plotted.
+/// The error for data that can't be plotted.
 const DIVISION_BY_ZERO: &str = "Illegal division by zero";
+
+/// Default size of the plot.
+const SIZE: [i64; 2] = [800, 600];
+/// Default margins: left, top, right and bottom.
+const MARGIN: [i64; 4] = [60, 15, 15, 30];
+/// Default colors of the lines.
+const COLORS: [&str; 20] = [
+    "red", "green", "blue", "black", "orange", "gray", "fuchsia", "brown", "turquoise", "gold", "lime", "violet",
+    "maroon", "aqua", "navy", "pink", "olive", "indigo", "silver", "teal",
+];
+/// Default markers.
+const MARKS: [&str; 10] =
+    ["circle", "square", "triangle", "diamond", "star", "plus", "pentagon", "left", "down", "right"];
 
 /// What is drawn (`type` setting).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,15 +45,15 @@ pub struct Plot {
     /// A problem that didn't prevent this.
     pub warning: Option<&'static str>,
     /// Sub-document number of the tags in the information for [`Plot::add_points`].
-    pub doc_num: FxHashMap<PStr, i64>,
+    pub doc_num: FxHashMap<Str, i64>,
     /// Plot tags of sub-documents too (ExtractEmbedded option).
     pub extract_embedded: bool,
     /// The settings by their lower-case names. Some are lists.
     settings: Hv,
     /// Names of the variables, in the order they were found.
-    names: Vec<PStr>,
+    names: Vec<Str>,
     /// The values of each variable.
-    data: FxHashMap<PStr, Vec<Option<f64>>>,
+    data: FxHashMap<Str, Vec<Option<f64>>>,
     /// First and last index of the data.
     index_range: Option<(i64, i64)>,
     /// Smallest and largest value.
@@ -55,16 +64,16 @@ pub struct Plot {
     random: Random,
 }
 
-/// Perl's random number generator.
+/// The random number generator `drand48`.
 struct Random(u64);
 
 impl Random {
-    /// `srand($seed)`
+    /// The start of a sequence.
     fn new(seed: u32) -> Random {
         Random((u64::from(seed) << 16) + 0x330e)
     }
 
-    /// `int(rand($max))`
+    /// A number from 0 to `max`.
     fn next(&mut self, max: u32) -> i64 {
         self.0 = (self.0.wrapping_mul(0x5_deec_e66d) + 0xb) & 0xffff_ffff_ffff;
         (f64::from(max) * (self.0 as f64 / (1u64 << 48) as f64)) as i64
@@ -78,12 +87,12 @@ macro_rules! put {
     };
 }
 
-/// A number as Perl prints it.
+/// The text of a number.
 fn n(v: f64) -> String {
     fmt_num(v + 0.0) // (no negative zero)
 }
 
-/// `int($n)`
+/// The integer part.
 fn int(v: f64) -> f64 {
     v.trunc() + 0.0
 }
@@ -93,26 +102,38 @@ fn round1(v: f64) -> f64 {
     int(v * 10.0 + 0.5) / 10.0
 }
 
-/// `$val || $default`
-fn or(val: Sv, default: impl Into<Sv>) -> Sv {
+/// The default if the value is empty or zero.
+fn or(val: Value, default: impl Into<Value>) -> Value {
     if val.truthy() { val } else { default.into() }
 }
 
 impl Default for Plot {
     /// A plot with the default settings.
-    ///
-    /// @perl Image::ExifTool::Plot::new
     fn default() -> Plot {
-        // (each plot must have its own lists)
-        let copy = |v: Sv| v.as_list().map(|l| Sv::list(l.clone())).unwrap_or_else(|| v.clone());
-        // (names with capital letters aren't settings)
-        let settings = pdata!("Plot.pm/defaults").iter().map(|(k, v)| (PStr::from(k), copy(v.to_sv())));
+        let settings: [(&str, Value); 16] = [
+            ("cols", list(COLORS)),
+            ("grid", "darkgray".into()),
+            ("legend", list([0, 0])),
+            ("linespacing", 20.into()),
+            ("margin", list(MARGIN)),
+            ("marks", list(MARKS)),
+            ("nbins", 20.into()),
+            ("size", list(SIZE)),
+            ("stroke", 1.into()),
+            ("style", "".into()),
+            ("text", "black".into()),
+            ("title", "".into()),
+            ("txtpad", list([10, 10])),
+            ("type", "line".into()),
+            ("xlabel", "".into()),
+            ("ylabel", "".into()),
+        ];
         Plot {
             error: None,
             warning: None,
             doc_num: FxHashMap::default(),
             extract_embedded: false,
-            settings: settings.filter(|(k, _)| !k[0].is_ascii_uppercase()).collect(),
+            settings: settings.into_iter().map(|(name, val)| (name.into(), val)).collect(),
             names: Vec::new(),
             data: FxHashMap::default(),
             index_range: None,
@@ -123,12 +144,12 @@ impl Default for Plot {
     }
 }
 
-fn default_list(name: &str) -> Vec<Sv> {
-    pdata!("Plot.pm/defaults").lookup(name).map_or_else(Vec::new, |l| l.items().map(|i| i.to_sv()).collect())
+fn list<T: Into<Value>>(items: impl IntoIterator<Item = T>) -> Value {
+    Value::list(items.into_iter().map(Into::into).collect())
 }
 
 impl Plot {
-    fn get(&self, name: &str) -> Sv {
+    fn get(&self, name: &str) -> Value {
         self.settings.get(name.as_bytes()).cloned().unwrap_or_default()
     }
 
@@ -141,38 +162,36 @@ impl Plot {
         self.get(name).defined().map(|v| v.to_num())
     }
 
-    fn list(&self, name: &str) -> Vec<Sv> {
+    fn list(&self, name: &str) -> Vec<Value> {
         self.get(name).as_list().map_or_else(Vec::new, |l| l.clone())
     }
 
     fn kind(&self) -> Kind {
-        match self.get("type").to_pstr().first() {
+        match self.get("type").to_str().first() {
             Some(b's') => Kind::Scatter,
             Some(b'h') => Kind::Histogram,
             _ => Kind::Line,
         }
     }
 
-    /// `$plot->Settings($set)`: change settings ("name=value,name=value...").
-    ///
-    /// @perl Image::ExifTool::Plot::Settings
-    pub fn settings(&mut self, set: &Sv) {
+    /// Change settings ("name=value,name=value...").
+    pub fn settings(&mut self, set: &Value) {
         if !set.truthy() {
             return;
         }
-        for item in rx!(r",\s*").split(&set.to_pstr(), 0) {
+        for item in rx!(r",\s*").split(&set.to_str(), 0) {
             let Some(m) = rx!(r"^([a-z].*?)(=(.*))?$"; "i").captures(&item) else { continue };
             let name = m[1].to_ascii_lowercase();
             let val = m.get(3);
-            if let Some(Sv::Array(list)) = self.settings.get(&name[..]).cloned() {
+            if let Some(Value::Array(list)) = self.settings.get(&name[..]).cloned() {
                 if let Some(val) = val {
                     self.set_list(&name, &mut list.borrow_mut(), val);
                 }
                 continue;
             }
             let val = match val {
-                None => Sv::Int(1), // default to 1 if no "="
-                Some(b"") => Sv::Undef,
+                None => Value::Int(1), // default to 1 if no "="
+                Some(b"") => Value::Undef,
                 Some(v) => escape(v).into(),
             };
             self.settings.insert(name.into(), val);
@@ -180,12 +199,12 @@ impl Plot {
     }
 
     /// Change the items of a setting that is a list. Items without a value aren't changed.
-    fn set_list(&mut self, name: &[u8], list: &mut Vec<Sv>, val: &[u8]) {
-        let is_num = list.first().is_some_and(|v| rx!(r"^\d+$").is_match(&v.to_pstr()));
+    fn set_list(&mut self, name: &[u8], list: &mut Vec<Value>, val: &[u8]) {
+        let is_num = list.first().is_some_and(|v| rx!(r"^\d+$").is_match(&v.to_str()));
         // allow numbers to also be separated by 'x'
         let sep = if is_num { rx!(r"\s*[x\s\/+]\s*") } else { rx!(r"\s*[\s\/+]\s*") };
         for (i, val) in sep.split(val, 0).into_iter().enumerate() {
-            let mut val = PStr::from(val.to_ascii_lowercase());
+            let mut val = Str::from(val.to_ascii_lowercase());
             if val.is_empty() {
                 continue;
             }
@@ -199,29 +218,27 @@ impl Plot {
                 }
             }
             if list.len() <= i {
-                list.resize(i + 1, Sv::Undef);
+                list.resize(i + 1, Value::Undef);
             }
             list[i] = val.into();
         }
     }
 
-    /// `$plot->AddPoints($info, \@tags)`: add the values of these tags from the information of a
+    /// Add the values of these tags from the information of a
     /// file.
-    ///
-    /// @perl Image::ExifTool::Plot::AddPoints
-    pub fn add_points(&mut self, info: &Info, tags: &[PStr]) {
+    pub fn add_points(&mut self, info: &Info, tags: &[Str]) {
         if !self.get("type").truthy() {
             self.settings.insert("type".into(), "line".into());
         }
         let is_scatter = self.kind() == Kind::Scatter;
         let split = self.get("split");
-        let mut tags: VecDeque<PStr> = tags.iter().cloned().collect();
-        let mut lists: FxHashMap<PStr, Sv> = FxHashMap::default(); // values that were split
-        let mut vals: VecDeque<PStr> = VecDeque::new();
-        let (mut tag, mut name) = (PStr::EMPTY, PStr::EMPTY);
+        let mut tags: VecDeque<Str> = tags.iter().cloned().collect();
+        let mut lists: FxHashMap<Str, Value> = FxHashMap::default(); // values that were split
+        let mut vals: VecDeque<Str> = VecDeque::new();
+        let (mut tag, mut name) = (Str::EMPTY, Str::EMPTY);
         let mut index: Option<usize> = None;
         let mut group_len = 0; // number of items in each part of the list
-        let mut num: FxHashMap<PStr, i64> = FxHashMap::default();
+        let mut num: FxHashMap<Str, i64> = FxHashMap::default();
         loop {
             let mut val = if let Some(val) = vals.pop_front() {
                 if !rx!(r"^[+-]?(?=\.?\d)\d*\.?\d*(?:e[+-]?\d+)?$").is_match(&val) {
@@ -229,14 +246,14 @@ impl Plot {
                 }
                 val
             } else {
-                let Some(next) = tags.pop_front().filter(PStr::truthy) else { break };
+                let Some(next) = tags.pop_front().filter(Str::truthy) else { break };
                 tag = next;
                 // remove index number
                 name = tag.slice(..tag.iter().position(u8::is_ascii_whitespace).unwrap_or(tag.len()));
                 match lists.get(&tag).or_else(|| info.get(&tag)).cloned().unwrap_or_default() {
-                    Sv::Array(list) => {
+                    Value::Array(list) => {
                         let i = index.map_or(0, |i| i + 1);
-                        let Some(item) = list.borrow().get(i).cloned().and_then(Sv::defined) else {
+                        let Some(item) = list.borrow().get(i).cloned().and_then(Value::defined) else {
                             index = None;
                             group_len = 0;
                             continue;
@@ -245,9 +262,9 @@ impl Plot {
                         let shown = if group_len > 0 { i % group_len } else { i };
                         name = [&name[..], format!("[{shown}]").as_bytes()].concat().into();
                         tags.push_front(tag.clone()); // will continue with this tag later
-                        item.to_pstr()
+                        item.to_str()
                     }
-                    Sv::Undef => continue,
+                    Value::Undef => continue,
                     val if val.is_ref() && !val.is_scalar_ref() => continue,
                     val => val.data(), // (handles binary values)
                 }
@@ -260,7 +277,7 @@ impl Plot {
                 let items = rx!(r"[ ,;\t\n\r][\n\r]? *").split(&val, 0);
                 if split.truthy() {
                     // make an array
-                    lists.insert(tag.clone(), Sv::list(items.into_iter().map(Sv::Str).collect()));
+                    lists.insert(tag.clone(), Value::list(items.into_iter().map(Value::Str).collect()));
                     tags.push_front(tag.clone());
                     // split into lists of 'split' elements if split > 1
                     if split.to_num() > 1.0 {
@@ -275,7 +292,7 @@ impl Plot {
             if doc != 0 && !self.extract_embedded {
                 continue;
             }
-            let val = Sv::Str(val).to_num();
+            let val = Value::Str(val).to_num();
             if !self.data.contains_key(&name) {
                 if !self.add_name(&name) {
                     continue;
@@ -310,7 +327,7 @@ impl Plot {
     }
 
     /// Add a variable, unless there are too many.
-    fn add_name(&mut self, name: &PStr) -> bool {
+    fn add_name(&mut self, name: &Str) -> bool {
         let (kind, multi) = (self.kind(), self.get("multi").truthy());
         let one = kind == Kind::Histogram && !multi;
         if self.names.len() >= if one { 1 } else { 20 } + usize::from(kind == Kind::Scatter) {
@@ -328,9 +345,7 @@ impl Plot {
         true
     }
 
-    /// `$plot->Draw($fp)`: write the SVG file. The output isn't valid if this sets `error`.
-    ///
-    /// @perl Image::ExifTool::Plot::Draw
+    /// `Draw`: write the SVG file. The output isn't valid if this sets `error`.
     pub fn draw(&mut self, out: &OutFile) {
         let mut svg = Vec::new();
         self.error = self.draw_all(&mut svg).err();
@@ -346,12 +361,12 @@ impl Plot {
         let kind = self.kind();
         let is_scatter = usize::from(kind == Kind::Scatter);
         let default_style = if kind == Kind::Histogram { "line+fill" } else { "line" };
-        let style = or(self.get("style"), default_style).to_pstr();
+        let style = or(self.get("style"), default_style).to_str();
         if !(rx!(r"\b[mpl]").is_match(&style) || kind == Kind::Histogram && rx!(r"\bf").is_match(&style)) {
             return Err("Invalid plot Style setting");
         }
         // number of columns, followed by the number of variables in each plot
-        let multi = self.get("multi").to_pstr();
+        let multi = self.get("multi").to_str();
         let mut multi = rx!(r"\d+").captures_iter(&multi).map(|m| m.int(0).max(0) as usize);
         let columns = multi.next().unwrap_or(0);
         let counts: Vec<usize> = multi.map(|n| n.max(1)).collect();
@@ -369,24 +384,24 @@ impl Plot {
             num_plots = 1;
         }
         let full_size = self.list("size");
-        let mut size = [0, 1].map(|i| full_size.get(i).map_or(0.0, Sv::to_num));
+        let mut size = [0, 1].map(|i| full_size.get(i).map_or(0.0, Value::to_num));
         let mut full_height = full_size.get(1).cloned().unwrap_or_default();
         if columns > 0 {
             let columns = columns as f64;
-            full_height = Sv::Num(size[1] * int((num_plots as f64 + columns - 1.0) / columns) / columns);
+            full_height = Value::Num(size[1] * int((num_plots as f64 + columns - 1.0) / columns) / columns);
             size = size.map(|s| s / columns);
         }
-        let (width, height) = (full_size.first().map_or(PStr::EMPTY, Sv::to_pstr), full_height.to_pstr());
-        let title = or(self.get("title"), format!("Plot by ExifTool {}", version()));
+        let (width, height) = (full_size.first().map_or(Str::EMPTY, Value::to_str), full_height.to_str());
+        let title = or(self.get("title"), format!("Plot by ExifTool {}", EXIFTOOL_VERSION));
         put!(svg, "<?xml version=\"1.0\" standalone=\"no\"?>\n");
         put!(svg, "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 20010904//EN\"");
         put!(svg, " \"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd\">\n");
         put!(svg, "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\"");
         put!(svg, " width=\"", width, "\" height=\"", height, "\"\n preserveAspectRatio=\"xMidYMid meet\"");
-        put!(svg, " viewBox=\"0 0 ", width, " ", height, "\">\n<title>", title.to_pstr(), "</title>");
+        put!(svg, " viewBox=\"0 0 ", width, " ", height, "\">\n<title>", title.to_str(), "</title>");
 
         // loop through all plots
-        let mut names: VecDeque<PStr> = self.names.iter().skip(is_scatter).cloned().collect();
+        let mut names: VecDeque<Str> = self.names.iter().skip(is_scatter).cloned().collect();
         let mut drawing = Drawing {
             svg,
             kind,
@@ -404,7 +419,7 @@ impl Plot {
                 put!(drawing.svg, "\n<g transform='translate(", n(x), ",", n(y), ")'>");
                 // (undefined names are added if there aren't enough)
                 let count = counts.get(i).copied().unwrap_or(1);
-                let list: Vec<PStr> = (0..count).map(|_| names.pop_front().unwrap_or_default()).collect();
+                let list: Vec<Str> = (0..count).map(|_| names.pop_front().unwrap_or_default()).collect();
                 let vals = list.iter().filter_map(|n| self.data.get(n)).flatten().flatten();
                 if let Some((min, max)) = min_max(vals) {
                     (drawing.y.min, drawing.y.max) = (min, max);
@@ -432,9 +447,9 @@ fn min_max<'a>(vals: impl Iterator<Item = &'a f64>) -> Option<(f64, f64)> {
 }
 
 /// Escape necessary XML characters, but allow a numerical entity.
-fn escape(val: &[u8]) -> PStr {
+fn escape(val: &[u8]) -> Str {
     let escaped = rx!(r"[&><]").replace_all(val, |m| {
-        PStr::from(match &m[0] {
+        Str::from(match &m[0] {
             b"&" => "&amp;",
             b"<" => "&lt;",
             _ => "&gt;",
@@ -447,19 +462,18 @@ fn escape(val: &[u8]) -> PStr {
 
 /// Full specification of a marker ("name-fill-color-opacity"), where the name may be shortened.
 /// `None` if there is no such marker.
-fn marker(val: &[u8], i: usize) -> Option<PStr> {
-    let marks = default_list("marks");
+fn marker(val: &[u8], i: usize) -> Option<Str> {
     let mut parts = rx!(r"-").split(val, 0);
     match parts.first_mut().filter(|p| !p.is_empty() && **p != "0") {
         Some(name) if name.starts_with(b"n") => *name = "none".into(),
         Some(name) => {
             thread_local!(static NAME: Variable = const { Variable::new() });
             let re = NAME.with(|v| v.compile(&[b"^", &name[..]].concat(), "")).ok()?;
-            *name = marks.iter().map(Sv::to_pstr).find(|m| re.is_match(m))?;
+            *name = MARKS.iter().find(|m| re.is_match(m.as_bytes())).copied()?.into();
         }
         None => {
             // cycle through default markers if none specified
-            let name = marks.get(i % marks.len().max(1)).map(Sv::to_pstr)?;
+            let name = Str::from(MARKS[i % MARKS.len()]);
             if parts.is_empty() {
                 parts.push(name);
             } else {
@@ -472,12 +486,10 @@ fn marker(val: &[u8], i: usize) -> Option<PStr> {
 
 /// Calculate a nice round number for grid spacing: 1, 2 or 5 * 10^x. With `next`, this is the
 /// next number after the given one, otherwise the nearest.
-///
-/// @perl Image::ExifTool::Plot::GetGridSpacing
 fn grid_spacing(nominal: f64, next: bool) -> f64 {
-    let s = psprintf!("%.3e", nominal);
+    let s = strf!("%.3e", nominal);
     let digit = s.first().filter(|d| d.is_ascii_digit()).map_or(0, |d| d - b'0');
-    let exp = s.iter().rposition(|&b| b == b'e').map_or(0, |i| Sv::Str(s.slice(i + 1..)).to_int());
+    let exp = s.iter().rposition(|&b| b == b'e').map_or(0, |i| Value::Str(s.slice(i + 1..)).to_int());
     let (digit, exp) = match digit {
         0 | 1 if next => (2, exp),
         2..=4 if next => (5, exp),
@@ -491,7 +503,7 @@ fn grid_spacing(nominal: f64, next: bool) -> f64 {
     } else {
         format!(".{}{digit}", "0".repeat((-exp - 1) as usize))
     };
-    Sv::from(text).to_num()
+    Value::from(text).to_num()
 }
 
 /// Range and grid spacing of an axis.
@@ -504,8 +516,6 @@ struct Axis {
 
 impl Axis {
     /// The range, which is adjusted if necessary to make the difference positive.
-    ///
-    /// @perl Image::ExifTool::Plot::GetRange
     fn range(&mut self) -> f64 {
         if self.min >= self.max {
             self.min = (self.min + self.max) / 2.0;
@@ -552,7 +562,7 @@ impl Axis {
 struct Drawing<'a> {
     svg: &'a mut Vec<u8>,
     kind: Kind,
-    style: PStr,
+    style: Str,
     /// Width and height of each plot.
     size: [f64; 2],
     /// Each plot has only some of the variables.
@@ -565,16 +575,16 @@ struct Drawing<'a> {
 
 /// Texts of a plot.
 struct Labels {
-    title: Sv,
-    x: Sv,
-    y: Sv,
+    title: Value,
+    x: Value,
+    y: Value,
     has_legend: bool,
 }
 
 /// Dimensions and settings of the plot that is being drawn.
 struct Layout {
     /// Left, top, right and bottom margins around plot area.
-    margin: Vec<Sv>,
+    margin: Vec<Value>,
     /// Size of the plot area.
     width: f64,
     height: f64,
@@ -586,40 +596,40 @@ struct Layout {
     text_pad: [f64; 2],
     stroke: f64,
     /// Colour of the grid, and of the text and frame.
-    grid: PStr,
-    text: PStr,
+    grid: Str,
+    text: Str,
     /// Spacing of the labels at the x axis if it isn't the grid spacing.
     x_label_spacing: Option<f64>,
 }
 
 impl Layout {
     fn margin(&self, i: usize) -> f64 {
-        self.margin.get(i).map_or(0.0, Sv::to_num)
+        self.margin.get(i).map_or(0.0, Value::to_num)
     }
 
-    fn margin_text(&self, i: usize) -> PStr {
-        self.margin.get(i).map_or(PStr::EMPTY, Sv::to_pstr)
+    fn margin_text(&self, i: usize) -> Str {
+        self.margin.get(i).map_or(Str::EMPTY, Value::to_str)
     }
 }
 
 impl Drawing<'_> {
-    fn draw(&mut self, plot: &mut Plot, x_name: Option<PStr>, names: &[PStr]) -> Result<(), &'static str> {
+    fn draw(&mut self, plot: &mut Plot, x_name: Option<Str>, names: &[Str]) -> Result<(), &'static str> {
         let labels = self.labels(plot, x_name.as_ref(), names);
         // make room for title/labels
         let mut margin = plot.list("margin");
-        margin.resize(4, Sv::Undef);
+        margin.resize(4, Value::Undef);
         let line_spacing = plot.num("linespacing");
         for (i, text, lines) in [(1, &labels.title, 1.5), (3, &labels.x, 1.0), (0, &labels.y, 1.0)] {
             if text.truthy() {
-                margin[i] = Sv::Num(margin[i].to_num() + line_spacing * lines);
+                margin[i] = Value::Num(margin[i].to_num() + line_spacing * lines);
             }
         }
         // calculate optimal number of X/Y grid lines
-        let inner = |size: f64, margin: &[Sv], i: usize| size - margin[i].to_num() - margin[i + 2].to_num();
+        let inner = |size: f64, margin: &[Value], i: usize| size - margin[i].to_num() - margin[i + 2].to_num();
         let mut lines = [0.0; 2];
-        let (def_size, def_margin) = (default_list("size"), default_list("margin"));
+        let default_margin = MARGIN.map(Value::Int);
         for i in 0..2 {
-            lines[i] = GRID_LINES[i] * inner(self.size[i], &margin, i) / inner(def_size[i].to_num(), &def_margin, i);
+            lines[i] = GRID_LINES[i] * inner(self.size[i], &margin, i) / inner(SIZE[i] as f64, &default_margin, i);
             if lines[i] <= 0.0 {
                 return Err("Invalid plot size");
             }
@@ -632,8 +642,8 @@ impl Drawing<'_> {
             let [r, g, b] = [(); 3].map(|()| plot.random.next(220));
             colors.push(format!("#{r:02x}{g:02x}{b:02x}").into());
         }
-        plot.settings.insert("cols".into(), Sv::list(colors.clone()));
-        let colors: Vec<PStr> = colors.iter().map(Sv::to_pstr).collect();
+        plot.settings.insert("cols".into(), Value::list(colors.clone()));
+        let colors: Vec<Str> = colors.iter().map(Value::to_str).collect();
 
         let bins = self.set_grid(plot, lines, names)?;
         let (width, height) = (inner(self.size[0], &margin, 0), inner(self.size[1], &margin, 1));
@@ -647,10 +657,10 @@ impl Drawing<'_> {
             x_scale: width / x_range,
             y_scale: height / y_range,
             line_spacing,
-            text_pad: [0, 1].map(|i| pad.get(i).map_or(0.0, Sv::to_num)),
+            text_pad: [0, 1].map(|i| pad.get(i).map_or(0.0, Value::to_num)),
             stroke: plot.num("stroke"),
-            grid: plot.get("grid").to_pstr(),
-            text: plot.get("text").to_pstr(),
+            grid: plot.get("grid").to_str(),
+            text: plot.get("text").to_str(),
             x_label_spacing: None,
         };
         let marks = self.definitions(plot, &layout, names, &colors);
@@ -662,8 +672,8 @@ impl Drawing<'_> {
     }
 
     /// Set reasonable default titles and labels.
-    fn labels(&self, plot: &Plot, x_name: Option<&PStr>, names: &[PStr]) -> Labels {
-        let is_default = |v: &Sv| v.is_defined() && !v.truthy();
+    fn labels(&self, plot: &Plot, x_name: Option<&Str>, names: &[Str]) -> Labels {
+        let is_default = |v: &Value| v.is_defined() && !v.truthy();
         let mut l = Labels { title: plot.get("title"), x: plot.get("xlabel"), y: plot.get("ylabel"), has_legend: true };
         let is_histogram = self.kind == Kind::Histogram;
         if let (Some(x), [y], false) = (x_name, names, self.is_multi) {
@@ -716,7 +726,7 @@ impl Drawing<'_> {
 
     /// Determine the grid spacing (nice even numbers), and round the range of the axes to
     /// multiples of it. Returns the contents of the bins for a histogram.
-    fn set_grid(&mut self, plot: &Plot, lines: [f64; 2], names: &[PStr]) -> Result<Option<Vec<f64>>, &'static str> {
+    fn set_grid(&mut self, plot: &Plot, lines: [f64; 2], names: &[Str]) -> Result<Option<Vec<f64>>, &'static str> {
         let range = self.y.range();
         let x_range = self.x.range();
         let is_histogram = self.kind == Kind::Histogram;
@@ -767,7 +777,7 @@ impl Drawing<'_> {
 
     /// Write the definitions of the clipping area and the markers, and the style. Returns the ID
     /// of the marker for each variable.
-    fn definitions(&mut self, plot: &Plot, l: &Layout, names: &[PStr], colors: &[PStr]) -> Vec<Option<String>> {
+    fn definitions(&mut self, plot: &Plot, l: &Layout, names: &[Str], colors: &[Str]) -> Vec<Option<String>> {
         let svg = &mut *self.svg;
         put!(svg, "\n<!-- Definitions -->\n<defs>\n<clipPath id='plot-area'>");
         let border = 6.0 * l.stroke;
@@ -800,7 +810,7 @@ impl Drawing<'_> {
         let background = plot.get("bkg");
         if background.truthy() {
             put!(svg, "\n<rect x='0' y='0' width='", n(self.size[0]), "' height='", n(self.size[1]));
-            put!(svg, "' fill='", background.to_pstr(), "'/>");
+            put!(svg, "' fill='", background.to_str(), "'/>");
         }
         ids
     }
@@ -812,14 +822,14 @@ impl Drawing<'_> {
         let y = round1(l.margin(1) + l.height + l.text_pad[1]);
         let x = round1(l.margin(0) + l.width / 2.0);
         if labels.title.truthy() {
-            put!(svg, "\n<text x='", n(x), "' y='14' font-size='150%'>", labels.title.to_pstr(), "</text>");
+            put!(svg, "\n<text x='", n(x), "' y='14' font-size='150%'>", labels.title.to_str(), "</text>");
         }
         if labels.x.truthy() {
-            put!(svg, "\n<text x='", n(x), "' y='", n(y + l.line_spacing), "'>", labels.x.to_pstr(), "</text>");
+            put!(svg, "\n<text x='", n(x), "' y='", n(y + l.line_spacing), "'>", labels.x.to_str(), "</text>");
         }
         if labels.y.truthy() {
             let y = n(l.margin(1) + l.height / 2.0);
-            put!(svg, "\n<text x='10' y='", y, "' transform='rotate(-90,10,", y, ")'>", labels.y.to_pstr(), "</text>");
+            put!(svg, "\n<text x='10' y='", y, "' transform='rotate(-90,10,", y, ")'>", labels.y.to_str(), "</text>");
         }
         l.x_label_spacing = self.x_label_spacing(l.width);
         let mut grid = Grid::default();
@@ -909,8 +919,8 @@ impl Drawing<'_> {
         plot: &Plot,
         l: &Layout,
         labels: &Labels,
-        names: &[PStr],
-        colors: &[PStr],
+        names: &[Str],
+        colors: &[Str],
         ids: &[Option<String>],
     ) {
         let svg = &mut *self.svg;
@@ -922,11 +932,11 @@ impl Drawing<'_> {
             return;
         }
         let offset = plot.list("legend");
-        let offset = |i: usize| offset.get(i).map_or(0.0, Sv::to_num);
+        let offset = |i: usize| offset.get(i).map_or(0.0, Value::to_num);
         let line = if rx!(r"\bl").is_match(&self.style) {
             " l-20 0".into()
         } else {
-            psprintf!(" m%.4g 0", -5.0 * l.stroke)
+            strf!(" m%.4g 0", -5.0 * l.stroke)
         };
         // (wider for line-only style so colour is more visible)
         let stroke = n(if rx!(r"\bm").is_match(&self.style) { 1.5 } else { 2.0 } * l.stroke);
@@ -947,8 +957,8 @@ impl Drawing<'_> {
         &mut self,
         plot: &Plot,
         l: &Layout,
-        names: &[PStr],
-        colors: &[PStr],
+        names: &[Str],
+        colors: &[Str],
         ids: &[Option<String>],
         x_data: &[Option<f64>],
         bins: Option<&[f64]>,
@@ -962,9 +972,9 @@ impl Drawing<'_> {
             (_, Some(bins)) => {
                 if rx!(r"\bf").is_match(&self.style) {
                     let marks = plot.list("marks");
-                    let opacity = rx!(r"-").split(&marks.first().cloned().unwrap_or_default().to_pstr(), 0);
+                    let opacity = rx!(r"-").split(&marks.first().cloned().unwrap_or_default().to_str(), 0);
                     let default = if has_lines { "20" } else { "50" };
-                    let opacity = or(opacity.get(3).cloned().unwrap_or_default().into(), default).to_pstr();
+                    let opacity = or(opacity.get(3).cloned().unwrap_or_default().into(), default).to_str();
                     put!(fill, " fill='", colors[0], "'");
                     if colors[0] != "none" {
                         put!(fill, " style='fill-opacity: ", opacity, "%'");
@@ -1044,21 +1054,21 @@ impl Grid {
 }
 
 /// The SVG code of the marker for each variable, or `None` if it has none.
-fn plot_markers(plot: &Plot, style: &[u8], count: usize, colors: &[PStr]) -> Vec<Option<Vec<u8>>> {
-    let (marks, defaults) = (plot.list("marks"), default_list("marks"));
+fn plot_markers(plot: &Plot, style: &[u8], count: usize, colors: &[Str]) -> Vec<Option<Vec<u8>>> {
+    let marks = plot.list("marks");
     let is_filled = rx!(r"\bf").is_match(style);
     (0..count)
         .map(|i| {
-            let mark = or(marks.get(i).cloned().unwrap_or_default(), defaults[i % defaults.len()].clone()).to_pstr();
+            let mark = or(marks.get(i).cloned().unwrap_or_default(), MARKS[i % MARKS.len()]).to_str();
             // name, fill, color and opacity
-            let parts: Vec<Sv> = rx!(r"-").split(&mark, 0).into_iter().map(Sv::Str).collect();
+            let parts: Vec<Value> = rx!(r"-").split(&mark, 0).into_iter().map(Value::Str).collect();
             let part = |i: usize| parts.get(i).cloned().unwrap_or_default();
-            let mut svg = pdata!("Plot.pm/markerData").lookup(part(0).to_text())?.bytes().to_vec();
+            let mut svg = tables::plot::MARKER_DATA.look_up(part(0).to_str())?.as_bytes().to_vec();
             let color = &colors[i];
-            let is_filled = if part(1).truthy() { part(1).to_pstr().starts_with(b"f") } else { is_filled };
-            let fill = or(part(2), color).to_pstr();
+            let is_filled = if part(1).truthy() { part(1).to_str().starts_with(b"f") } else { is_filled };
+            let fill = or(part(2), color).to_str();
             if is_filled && !fill.is_empty() && fill != "0" && fill != "none" {
-                let opacity = or(part(3), if *color == "none" { 50 } else { 20 }).to_pstr();
+                let opacity = or(part(3), if *color == "none" { 50 } else { 20 }).to_str();
                 put!(svg, " fill=\"", fill, "\" style=\"fill-opacity: ", opacity, "%\"");
             } else {
                 put!(svg, " fill=\"none\"");

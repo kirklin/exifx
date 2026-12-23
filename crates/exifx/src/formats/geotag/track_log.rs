@@ -4,13 +4,11 @@
 use super::*;
 use crate::engine::raf::Raf;
 use crate::formats::gps::to_degrees;
-use crate::perl::num::numify_warn;
-use crate::perl::regex::split_words;
-use crate::perl::{Captures, Regex, Var};
+use crate::regex::{split_words, Captures, Regex};
+use crate::value::num::numify_warn;
 use rustc_hash::FxHashSet;
 
 /// Maximum time jitter in seconds.
-/// @perl Image::ExifTool::Geotag::JITTER
 pub(super) const JITTER: f64 = 2.0;
 
 /// Format of a track log.
@@ -54,8 +52,8 @@ enum Line {
 }
 
 /// `split /\Q$delim/, $line`
-fn split_delim(line: &[u8], delim: &[u8]) -> Vec<PStr> {
-    let mut items: Vec<PStr> = Vec::new();
+fn split_delim(line: &[u8], delim: &[u8]) -> Vec<Str> {
+    let mut items: Vec<Str> = Vec::new();
     let mut rest = line;
     let width = delim.len().max(1);
     while let Some(i) = if delim.is_empty() {
@@ -73,10 +71,8 @@ fn split_delim(line: &[u8], delim: &[u8]) -> Vec<PStr> {
     items
 }
 
-/// `SplitCSV($line, $delim)`: split a line of CSV.
-///
-/// @perl Image::ExifTool::Geotag::SplitCSV
-pub(super) fn split_csv(line: &[u8], delim: &[u8]) -> Vec<PStr> {
+/// `SplitCSV`: split a line of CSV.
+pub(super) fn split_csv(line: &[u8], delim: &[u8]) -> Vec<Str> {
     let mut toks = split_delim(line, delim).into_iter();
     let mut vals = Vec::new();
     while let Some(tok) = toks.next() {
@@ -94,7 +90,7 @@ pub(super) fn split_csv(line: &[u8], delim: &[u8]) -> Vec<PStr> {
             val.extend_from_slice(&next);
         }
         // remove trailing quote and whitespace
-        let val = rx!(r#""\s*$"#).replace(&val, |_| PStr::EMPTY).unwrap_or(val.into());
+        let val = rx!(r#""\s*$"#).replace(&val, |_| Str::EMPTY).unwrap_or(val.into());
         // un-escape quotes
         vals.push(rx!(r#""""#).replace_all(&val, |_| "\"".into()).unwrap_or(val));
     }
@@ -107,41 +103,39 @@ fn is_xml(data: &[u8]) -> bool {
 }
 
 /// `$1 $2/60...` with the sign of a hemisphere: a coordinate in degrees and minutes.
-fn coordinate(degrees: &[u8], minutes: impl Into<Sv>, positive: bool) -> Sv {
-    let minutes = num::div(&minutes.into(), &Sv::Int(60)).unwrap_or_default();
-    num::mul(&num::add(&degrees.into(), &minutes), &Sv::Int(if positive { 1 } else { -1 }))
+fn coordinate(degrees: &[u8], minutes: impl Into<Value>, positive: bool) -> Value {
+    let minutes = num::div(&minutes.into(), &Value::Int(60)).unwrap_or_default();
+    num::mul(&num::add(&degrees.into(), &minutes), &Value::Int(if positive { 1 } else { -1 }))
 }
 
 /// Seconds since midnight for three groups with hours, minutes and seconds.
 fn day_seconds(m: &Captures, i: usize) -> f64 {
-    let n = |i: usize| Sv::from(&m[i]).to_num();
+    let n = |i: usize| Value::from(&m[i]).to_num();
     (n(i) * 60.0 + n(i + 1)) * 60.0 + n(i + 2)
 }
 
 /// Year with two digits.
 fn full_year(year: &[u8]) -> String {
-    let year = Sv::from(year).to_int();
+    let year = Value::from(year).to_int();
     (year + if year >= 70 { 1900 } else { 2000 }).to_string()
 }
 
 /// Numeric value, with Perl's warning if it isn't a number.
-fn number(val: &Sv, op: &str) -> f64 {
+fn number(val: &Value, op: &str) -> f64 {
     numify_warn(val, op).to_num()
 }
 
 /// Is this a decimal number, maybe followed by something else?
-fn is_decimal(val: &Sv) -> bool {
-    rx!(r"^[+-]?\d+\.?\d*").is_match(&val.to_pstr())
+fn is_decimal(val: &Value) -> bool {
+    rx!(r"^[+-]?\d+\.?\d*").is_match(&val.to_str())
 }
 
-/// `GetTime($timeStr)`: floating point UTC time from an XML time string. `None` if the format is
+/// `GetTime`: floating point UTC time from an XML time string. `None` if the format is
 /// wrong.
-///
-/// @perl Image::ExifTool::Geotag::GetTime
-pub(super) fn get_time(s: &[u8]) -> Result<Option<f64>, PStr> {
+pub(super) fn get_time(s: &[u8]) -> Result<Option<f64>, Str> {
     let Some(m) = rx!(r"^(\d{4})-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?(.*)").captures(s) else { return Ok(None) };
     let mut time = time_gm([&m[6], &m[5], &m[4], &m[3], &m[2], &m[1]])?;
-    time += Sv::from(&m[7]).to_num(); // add fractional seconds
+    time += Value::from(&m[7]).to_num(); // add fractional seconds
     // adjust for time zone (otherwise assume UTC)
     // - allow timezone of +-HH:MM, +-H:MM, +-HHMM or +-HH since
     //   the spec is unclear about timezone format
@@ -160,19 +154,19 @@ struct Loader<'a> {
     has: HashRef,
     format: Format,
     /// Where the data comes from: "data" or the name of the file.
-    from: PStr,
+    from: Str,
     /// Name of the file (`$trackFile`).
-    file: Option<PStr>,
+    file: Option<Str>,
     /// Line terminator (`$/`)
-    terminator: PStr,
+    terminator: Str,
     /// The fix that is being read.
     fix: HashRef,
     /// Time of the fix. This is a string if it was copied from the file.
-    time: Sv,
+    time: Value,
     /// The fix is complete.
     done_fix: bool,
     /// Times of all fixes in the order they were read.
-    fix_times: Vec<Sv>,
+    fix_times: Vec<Value>,
     num_points: i64,
     /// The fixes may not be in order.
     sort_fixes: bool,
@@ -196,9 +190,9 @@ struct XmlState {
     /// The fix of the container that is open.
     last_fix: Option<HashRef>,
     /// Longitude, latitude and altitude of other fixes with the same time.
-    save_fix: Vec<[Sv; 3]>,
+    save_fix: Vec<[Value; 3]>,
     /// Times of the following fixes.
-    save_time: std::collections::VecDeque<PStr>,
+    save_time: std::collections::VecDeque<Str>,
     /// Number of the last TimeSpan.
     time_span: i64,
     /// Errors that were reported.
@@ -210,9 +204,9 @@ struct XmlState {
 #[derive(Default)]
 struct NmeaState {
     /// Type of the first sentence of each fix.
-    start: PStr,
+    start: Str,
     /// Types of the sentences that were read.
-    found: FxHashSet<PStr>,
+    found: FxHashSet<Str>,
     /// Time of day for the current fix.
     fix_secs: Option<f64>,
     no_date_changed: bool,
@@ -226,37 +220,35 @@ struct NmeaState {
 /// State for reading CSV files.
 #[derive(Default)]
 struct CsvState {
-    delim: PStr,
+    delim: Str,
     /// Name of the information in each column, empty if it is ignored.
-    headings: Vec<PStr>,
+    headings: Vec<Str>,
     /// Factor for the speed.
     scale_speed: Option<f64>,
     /// Start time of the log (DJI).
-    track_time: Sv,
+    track_time: Value,
 }
 
-/// `LoadTrackLog($et, $val)`: load a GPS track log, or read the GPS information of an image or
+/// `LoadTrackLog`: load a GPS track log, or read the GPS information of an image or
 /// video. `val` is the track log data or a file name. The new data is added to the track data in
 /// the new value of the Geotag tag. Returns this hash or an error message.
-///
-/// @perl Image::ExifTool::Geotag::LoadTrackLog
-pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
+pub fn load_track_log(et: &mut ExifTool, val: &Str) -> Result<Value, Str> {
     init_user_tags(et);
 
     // add data to existing track
     let geotag = new_value_hash(et, "Geotag").unwrap_or_default();
     let member = |key: &'static str, default: Hv| match get(&geotag, key) {
-        Sv::Hash(h) => h,
+        Value::Hash(h) => h,
         _ => {
-            let h = Rc::new(Var::new(default));
-            set(&geotag, key, Sv::Hash(h.clone()));
+            let h = Rc::new(RefCell::new(default));
+            set(&geotag, key, Value::Hash(h.clone()));
             h
         }
     };
     // initialize track points lookup
     let points = member("Points", Hv::new());
     // get lookup for available information types
-    let has = member("Has", Hv::from([("pos".into(), Sv::Int(1))]));
+    let has = member("Has", Hv::from([("pos".into(), Value::Int(1))]));
 
     let mut format = Format::Unknown;
     let mut file = None;
@@ -266,7 +258,7 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
         format = Format::Xml;
         (Raf::from_data(val), ">".into())
     } else if let Some(m) = new_line.captures(val) {
-        (Raf::from_data(val), m.pstr(1))
+        (Raf::from_data(val), m.str(1))
     } else if let Ok(raf) = et.open_raf(val) {
         // $val is track file name
         let header = raf.read(256);
@@ -278,7 +270,7 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
             format = Format::Xml;
             ">".into() // set input record separator to '>' for XML/GPX data
         } else if let Some(m) = new_line.captures(&header) {
-            m.pstr(1)
+            m.str(1)
         } else {
             return Ok(join!("Invalid track file '", val, "'").into());
         };
@@ -289,11 +281,11 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
         set(&geotag, "DateTimeOnly", 1);
         set(&geotag, "IsDate", 1);
         et.vprint(0, "Geotagging date/time only");
-        return Ok(Sv::Hash(geotag));
+        return Ok(Value::Hash(geotag));
     } else {
         return Ok(join!("Error opening GPS file '", val, "'").into());
     };
-    let delim = et.option("CSVDelim").or(",").to_pstr();
+    let delim = et.option("CSVDelim").or(",").to_str();
     let mut l = Loader {
         et,
         points,
@@ -303,7 +295,7 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
         file,
         terminator,
         fix: HashRef::default(),
-        time: Sv::Undef,
+        time: Value::Undef,
         done_fix: false,
         fix_times: Vec::new(),
         num_points: 0,
@@ -342,12 +334,12 @@ pub fn load_track_log(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
     if found(&["PTNTHPR"]) {
         set(&l.has, "orient", 1); // dir, pitch, roll
     }
-    Ok(Sv::Hash(geotag)) // success!
+    Ok(Value::Hash(geotag)) // success!
 }
 
 impl Loader<'_> {
     /// Read all fixes of a text file. Returns an error message if the file can't be used.
-    fn read_lines(&mut self, raf: &Raf) -> Result<Option<PStr>, PStr> {
+    fn read_lines(&mut self, raf: &Raf) -> Result<Option<Str>, Str> {
         loop {
             // store our fix if complete
             if self.done_fix {
@@ -391,9 +383,9 @@ impl Loader<'_> {
         self.num_points += 1;
     }
 
-    /// `$$points{$time} = $fix; push @fixTimes, $time`
+    /// Add a fix.
     fn add_point(&mut self, fix: HashRef) {
-        set(&self.points, self.time.to_pstr(), Sv::Hash(fix));
+        set(&self.points, self.time.to_str(), Value::Hash(fix));
         self.fix_times.push(self.time.clone());
     }
 
@@ -407,7 +399,7 @@ impl Loader<'_> {
     }
 
     /// Find out the format from a line. An error message is returned if the file can't be used.
-    fn detect_format(&mut self, line: &PStr, raf: &Raf) -> Result<Result<Line, &'static str>, PStr> {
+    fn detect_format(&mut self, line: &Str, raf: &Raf) -> Result<Result<Line, &'static str>, Str> {
         // look for XML or GPX header
         if rx!(r"^<(\?xml|gpx)[\s>]").is_match(line) {
             self.format = Format::Xml;
@@ -415,7 +407,7 @@ impl Loader<'_> {
         // (must ONLY start with ones that have timestamps! eg. not GSA or PTNTHPR!)
         } else if let Some(m) = rx!(r"^.*\$([A-Z]{2}(RMC|GGA|GLL|ZDA)|PMGNTRK),").captures(line) {
             self.format = Format::Nmea;
-            self.nmea.start = m.pstr(if m.get(2).is_some() { 2 } else { 1 }); // save type of first sentence
+            self.nmea.start = m.str(if m.get(2).is_some() { 2 } else { 1 }); // save type of first sentence
         } else if rx!(r"^A(FLA|XSY|FIL)").is_match(line) {
             // (don't set format yet because we want to read HFDTE first)
             self.nmea.start = "B".into();
@@ -459,7 +451,7 @@ impl Loader<'_> {
 
     // ---- XML format (GPX, KML, Garmin XML/TCX etc) ----------------------------------------------
 
-    fn read_xml(&mut self, line: &PStr) -> Result<(), PStr> {
+    fn read_xml(&mut self, line: &Str) -> Result<(), Str> {
         let mut line = line.clone();
         let args = if rx!(r"^([^<]+<\/[^>]+>)").is_match(&line) {
             // handle simple property
@@ -506,12 +498,12 @@ impl Loader<'_> {
     }
 
     /// Name of the information in an XML element or attribute.
-    fn xml_name(&self, lc_name: &[u8]) -> Option<PStr> {
-        xml_tag(lc_name).map(PStr::from).or_else(|| user_tag(lc_name))
+    fn xml_name(&self, lc_name: &[u8]) -> Option<Str> {
+        xml_tag(lc_name).map(Str::from).or_else(|| user_tag(lc_name))
     }
 
     /// Handle an opening or closing tag and the text in front of it.
-    fn read_element(&mut self, m: &Captures, is_cell: &mut bool) -> Result<(), PStr> {
+    fn read_element(&mut self, m: &Captures, is_cell: &mut bool) -> Result<(), Str> {
         let (text, is_closing, name) = (&m[1], m.get(2).is_some(), m[4].to_ascii_lowercase());
         let tag = self.xml_name(&name);
         // parse as a simple property if this element has a value
@@ -558,20 +550,20 @@ impl Loader<'_> {
     }
 
     /// Longitude, latitude and altitude of the current fix.
-    fn coordinates(&self) -> [Sv; 3] {
+    fn coordinates(&self) -> [Value; 3] {
         ["lon", "lat", "alt"].map(|key| get(&self.fix, key))
     }
 
     /// Store the text of an XML element.
-    fn read_property(&mut self, name: &[u8], tag: &PStr, text: &[u8]) {
+    fn read_property(&mut self, name: &[u8], tag: &Str, text: &[u8]) {
         if *tag == "coords" {
             // save other fixes if there are more than one
             let last = self.coordinates();
-            if last.iter().all(Sv::is_defined) {
+            if last.iter().all(Value::is_defined) {
                 self.xml.save_fix.push(last);
             }
             // read KML "Point" coordinates
-            let mut items = split_delim(text, b",").into_iter().map(Sv::Str);
+            let mut items = split_delim(text, b",").into_iter().map(Value::Str);
             for key in ["lon", "lat", "alt"] {
                 set(&self.fix, key, items.next().unwrap_or_default());
             }
@@ -589,19 +581,19 @@ impl Loader<'_> {
     }
 
     /// Validate and store GPS fix.
-    fn end_xml_fix(&mut self) -> Result<(), PStr> {
+    fn end_xml_fix(&mut self) -> Result<(), Str> {
         let [lon, lat, _] = self.coordinates();
         if lat.is_undef() || lon.is_undef() {
             return Ok(());
         }
         let time = match get(&self.fix, "time") {
-            Sv::Undef => {
+            Value::Undef => {
                 // get next time in flightaware KML list
                 let Some(time) = self.xml.save_time.pop_front() else { return Ok(()) };
                 set(&self.fix, "time", &time);
                 time
             }
-            time => time.to_pstr(),
+            time => time.to_str(),
         };
         if !(is_decimal(&lat) && is_decimal(&lon)) {
             if !std::mem::replace(&mut self.xml.coordinate_error, true) {
@@ -620,13 +612,13 @@ impl Loader<'_> {
         // generate extra fixes assuming an equally spaced track
         let begin = get(&self.fix, "begin");
         if begin.truthy() {
-            let begin = get_time(&begin.to_pstr())?;
-            set(&self.fix, "begin", Sv::Undef);
+            let begin = get_time(&begin.to_str())?;
+            set(&self.fix, "begin", Value::Undef);
             if let Some(begin) = begin.filter(|begin| *begin < time) {
                 self.add_time_span(begin, time);
             }
         }
-        self.time = Sv::Num(time);
+        self.time = Value::Num(time);
         self.store_fix();
         self.xml.save_fix.clear();
         Ok(())
@@ -646,7 +638,7 @@ impl Loader<'_> {
         let count = fixes.len() as f64;
         for (i, values) in fixes.into_iter().enumerate() {
             let mut time = begin + (end - begin) * (i as f64 / count);
-            if i == 0 && fix_at(&self.points, &Sv::Num(time)).is_some() {
+            if i == 0 && fix_at(&self.points, &Value::Num(time)).is_some() {
                 time += 0.001; // (avoid duplicates)
             }
             let fix = HashRef::default();
@@ -654,7 +646,7 @@ impl Loader<'_> {
                 set(&fix, key, val);
             }
             set(&fix, "span", span);
-            self.time = Sv::Num(time);
+            self.time = Value::Num(time);
             self.add_point(fix);
         }
     }
@@ -662,7 +654,7 @@ impl Loader<'_> {
     // ---- other text formats ---------------------------------------------------------------------
 
     /// Winplus Beacon text file
-    fn read_winplus(&mut self, line: &[u8]) -> Result<(), PStr> {
+    fn read_winplus(&mut self, line: &[u8]) -> Result<(), Str> {
         // TP,D, 44.933666667, -93.186555556, 10/26/2011, 19:07:28, 0
         //       latitude      longitude      date        time
         let re = rx!(r"^TP,D,\s*([-+]?\d+\.\d*),\s*([-+]?\d+\.\d*),\s*(\d+)\/(\d+)\/(\d{4}),\s*(\d+):(\d+):(\d+)");
@@ -676,7 +668,7 @@ impl Loader<'_> {
     }
 
     /// Bramor gEO log file
-    fn read_bramor(&mut self, line: &[u8]) -> Result<(), PStr> {
+    fn read_bramor(&mut self, line: &[u8]) -> Result<(), Str> {
         //   1 0015   18.723675   50.672752  149 169.31 22/04/2015 07:06:55 169.31    8.88   28.07 ypr
         //   ? index  latitude    longitude  alt track  date       time     dir       pitch  roll
         let parts = split_words(line);
@@ -705,22 +697,22 @@ impl Loader<'_> {
     fn read_70mai(&mut self, line: &[u8]) {
         let re = rx!(r"^(\d{10}(?:\.\d*)?),A,(-?\d+\.\d+),(-?\d+\.\d+),(\d+),(\d+)"; "i");
         if let Some(m) = re.captures(line) {
-            self.time = Sv::from(&m[1]);
+            self.time = Value::from(&m[1]);
             set(&self.fix, "lat", &m[2]);
             set(&self.fix, "lon", &m[3]);
-            set(&self.fix, "track", num::div(&Sv::from(&m[4]), &Sv::Int(100)).unwrap_or_default());
+            set(&self.fix, "track", num::div(&Value::from(&m[4]), &Value::Int(100)).unwrap_or_default());
             // (convert speed from cm/s to km/h)
-            set(&self.fix, "speed", num::mul(&Sv::from(&m[5]), &Sv::Num(0.036)));
+            set(&self.fix, "speed", num::mul(&Value::from(&m[5]), &Value::Num(0.036)));
             self.done_fix = true;
         }
     }
 
     /// Google Takeout JSON format
-    fn read_json(&mut self, line: &[u8]) -> Result<(), PStr> {
+    fn read_json(&mut self, line: &[u8]) -> Result<(), Str> {
         let re = rx!(r#""(latitudeE7|longitudeE7|latE7|lngE7|timestamp|startTime|point|
             durationMinutesOffsetFromStartTime|time)"\s*:\s*"?(.*?)"?,?\s*[\x0d\x0a]"#; "x");
         let Some(m) = re.captures(line) else { return Ok(()) };
-        let scaled = |v: &[u8]| num::mul(&numify_warn(&v.into(), "multiplication (*)"), &Sv::Num(1e-7));
+        let scaled = |v: &[u8]| num::mul(&numify_warn(&v.into(), "multiplication (*)"), &Value::Num(1e-7));
         let time = match &m[1] {
             b"timestamp" | b"time" => get_time(&m[2])?,
             b"startTime" => {
@@ -729,7 +721,7 @@ impl Loader<'_> {
             }
             // note: this assumes that "point" comes first, which it does in my sample
             b"durationMinutesOffsetFromStartTime" => match self.start_time {
-                Some(start) => Some(start + number(&Sv::from(&m[2]), "multiplication (*)") * 60.0), // (new format)
+                Some(start) => Some(start + number(&Value::from(&m[2]), "multiplication (*)") * 60.0), // (new format)
                 None => return Ok(()),
             },
             b"latitudeE7" | b"latE7" => {
@@ -742,7 +734,7 @@ impl Loader<'_> {
             }
             _ => {
                 // "point" (new format)
-                let coords: Vec<PStr> = rx!(r"[-+]?\d+\.\d+").captures_iter(&m[2]).map(|c| c.pstr(0)).collect();
+                let coords: Vec<Str> = rx!(r"[-+]?\d+\.\d+").captures_iter(&m[2]).map(|c| c.str(0)).collect();
                 if let [lat, lon] = &coords[..] {
                     set(&self.fix, "lat", lat);
                     set(&self.fix, "lon", lon);
@@ -750,7 +742,7 @@ impl Loader<'_> {
                 return Ok(());
             }
         };
-        self.time = time.map_or(Sv::Undef, Sv::Num);
+        self.time = time.map_or(Value::Undef, Value::Num);
         self.done_fix = [&self.time, &get(&self.fix, "lat"), &get(&self.fix, "lon")].iter().all(|v| v.truthy());
         Ok(())
     }
@@ -783,15 +775,15 @@ impl Loader<'_> {
     }
 
     /// Convert recognized headings to our parameter names.
-    fn read_csv_headings(&mut self, line: &[u8]) -> Result<Result<(), &'static str>, PStr> {
+    fn read_csv_headings(&mut self, line: &[u8]) -> Result<Result<(), &'static str>, Str> {
         let headings = split_csv(self.chomp(line), &self.csv.delim);
         let is_columbus = headings.first().is_some_and(|h| *h == "INDEX"); // (Columbus GPS logger)
         for heading in headings {
             let is = |re: &Regex, name: &[u8]| re.is_match(name);
             // remove leading "GPS" to simplify regex patterns
-            let name = rx!(r"^GPS ?").replace(&heading, |_| PStr::EMPTY).unwrap_or_else(|| heading.clone());
+            let name = rx!(r"^GPS ?").replace(&heading, |_| Str::EMPTY).unwrap_or_else(|| heading.clone());
             let mut extra = String::new();
-            let param: PStr = if is(rx!(r"^Time ?\(seconds\)$"; "i"), &name) {
+            let param: Str = if is(rx!(r"^Time ?\(seconds\)$"; "i"), &name) {
                 // DJI CSV log files have a column "Time(seconds)" which is seconds since
                 // the start of the flight.  The date/time is obtained from the file name.
                 if !self.read_dji_start_time()? {
@@ -850,9 +842,9 @@ impl Loader<'_> {
     }
 
     /// Get the start time of a DJI log from the name of the file.
-    fn read_dji_start_time(&mut self) -> Result<bool, PStr> {
+    fn read_dji_start_time(&mut self) -> Result<bool, Str> {
         let re = rx!(r"(\d{4})-(\d{2})-(\d{2})[^\/]+(\d{2})-(\d{2})-(\d{2})[^\/]*$");
-        let Some(file) = self.file.clone().filter(PStr::truthy) else { return Ok(false) };
+        let Some(file) = self.file.clone().filter(Str::truthy) else { return Ok(false) };
         let Some(m) = re.captures(&file) else { return Ok(false) };
         let fields = [&m[6], &m[5], &m[4], &m[3], &m[2], &m[1]];
         let time = time::timelocal(local_args(fields))?;
@@ -863,18 +855,18 @@ impl Loader<'_> {
         Ok(true)
     }
 
-    fn read_csv(&mut self, line: &[u8]) -> Result<(), PStr> {
+    fn read_csv(&mut self, line: &[u8]) -> Result<(), Str> {
         let vals = split_csv(self.chomp(line), &self.csv.delim);
-        let (mut date, mut secs) = (Sv::Undef, Sv::Undef);
+        let (mut date, mut secs) = (Value::Undef, Value::Undef);
         let mut negative: Vec<&str> = Vec::new();
         let headings = std::mem::take(&mut self.csv.headings);
         let columns = headings.iter().zip(vals).take_while(|(_, val)| !val.is_empty());
-        let result: Result<(), PStr> = columns.into_iter().try_for_each(|(param, val)| {
+        let result: Result<(), Str> = columns.into_iter().try_for_each(|(param, val)| {
             match &param[..] {
                 b"" => {}
                 b"datetime" => {
                     if let Some(time) = self.csv_date_time(val)? {
-                        (date, secs) = (time, Sv::Int(0));
+                        (date, secs) = (time, Value::Int(0));
                     }
                 }
                 b"date" => {
@@ -894,7 +886,7 @@ impl Loader<'_> {
                 b"runtime" => (date, secs) = (self.csv.track_time.clone(), val.into()),
                 [b'_', ..] => set(&self.fix, param, val),
                 _ => {
-                    let mut val = Sv::Str(val);
+                    let mut val = Value::Str(val);
                     if let (Some(scale), b"speed") = (self.csv.scale_speed, &param[..]) {
                         val = (number(&val, "division (/)") / scale).into();
                     }
@@ -929,15 +921,13 @@ impl Loader<'_> {
     }
 
     /// Unix time for a date and time column.
-    fn csv_date_time(&mut self, val: PStr) -> Result<Option<Sv>, PStr> {
+    fn csv_date_time(&mut self, val: Str) -> Result<Option<Value>, Str> {
         // (fix formats like "24.07.2016 13:47:30")
         let re = rx!(r"^(\d{2})[^\d](\d{2})[^\d](\d{4}) ");
         let val = re.replace(&val, |m| join!(&m[3], ":", &m[2], ":", &m[1], " ")).unwrap_or(val);
         // (ignore the warnings)
-        let inverse = crate::engine::registry::find_code("Image::ExifTool::InverseDateTime");
         let warning = globals::get_warning();
-        let mut args = [Sv::Et, Sv::from(&val)];
-        let date_time = crate::perl::catch_warnings(|| self.et.call_code(&inverse, &mut args));
+        let date_time = crate::warnings::catch_warnings(|| self.et.inverse_date_time(&Value::from(&val), None, false));
         globals::set_warning(warning);
         // (the date is undefined if it hasn't the format of ExifTool)
         if date_time?.truthy() { Ok(Some(unix_time(&val, 2)?.unwrap_or_default())) } else { Ok(None) }
@@ -945,15 +935,15 @@ impl Loader<'_> {
 
     // ---- NMEA-like formats (fix is split between lines) -----------------------------------------
 
-    fn read_nmea(&mut self, line: &[u8]) -> Result<(), PStr> {
+    fn read_nmea(&mut self, line: &[u8]) -> Result<(), Str> {
         let mut line = line;
-        let mut kind = PStr::from("B");
+        let mut kind = Str::from("B");
         if self.format == Format::Nmea {
             // ignore unrecognized NMEA sentences
             // (first 2 characters: GP=GPS, GL=GLONASS, GA=Gallileo, GN=combined, BD=Beidou)
             let re = rx!(r"^(.*)\$([A-Z]{2}(RMC|GGA|GLL|GSA|ZDA)|PMGNTRK|PTNTHPR),");
             let Some(m) = re.captures(line) else { return Ok(()) };
-            kind = m.pstr(if m.get(3).is_some() { 3 } else { 2 });
+            kind = m.str(if m.get(3).is_some() { 3 } else { 2 });
             line = &line[m[1].len()..];
         }
         let mut s = Sentence::default();
@@ -985,7 +975,7 @@ impl Loader<'_> {
     /// Add NMEA/IGC fix to our lookup.
     /// (this is much more complicated than it needs to be because
     ///  the stupid NMEA format provides no end-of-fix indication)
-    fn add_sentence(&mut self, kind: PStr, s: Sentence) {
+    fn add_sentence(&mut self, kind: Str, s: Sentence) {
         let Sentence { fix, secs, mut date } = s;
         let n = &mut self.nmea;
         // use last date if necessary (and appropriate)
@@ -1026,7 +1016,7 @@ impl Loader<'_> {
         n.found.insert(kind);
         if is_new {
             // start a new fix
-            self.fix = Rc::new(Var::new(fix));
+            self.fix = Rc::new(RefCell::new(fix));
             n.fix_secs = secs;
             n.no_date_changed = false;
             // does this fix have a date/time or time stamp?
@@ -1099,7 +1089,7 @@ impl Loader<'_> {
 
     /// If the file wasn't a recognized track log, it could be one of the file types supported for
     /// reading metadata, so try to extract GPS tags from it. Returns false if it isn't.
-    fn read_metadata(&mut self, raf: &Raf) -> Result<bool, PStr> {
+    fn read_metadata(&mut self, raf: &Raf) -> Result<bool, Str> {
         raf.seek(0, 0);
         // load track from metadata in file
         let mut et2 = ExifTool::new();
@@ -1111,7 +1101,7 @@ impl Loader<'_> {
             ("KeepUTCTime", 1.into()),
             ("ExtractEmbedded", 3.into()),
             ("QuickTimeUTC", self.et.option("QuickTimeUTC")),
-        ] as [(&str, Sv); 7]
+        ] as [(&str, Value); 7]
         {
             et2.set_option(name, val);
         }
@@ -1125,8 +1115,8 @@ impl Loader<'_> {
             self.sort_fixes = true; // (fixes may not be in order)
         }
         self.fix = HashRef::default();
-        self.time = Sv::Undef;
-        let (mut last_group, mut last_tag) = (PStr::EMPTY, PStr::EMPTY);
+        self.time = Value::Undef;
+        let (mut last_group, mut last_tag) = (Str::EMPTY, Str::EMPTY);
         for tag in tags {
             let group = et2.get_group(&tag, 3);
             if group != last_group || tag == last_tag {
@@ -1145,7 +1135,7 @@ impl Loader<'_> {
             let val = et2.get_value(&tag, None);
             if *key == "time" {
                 if !self.time.truthy() {
-                    self.time = unix_time(&val.to_pstr(), 0)?.unwrap_or_default();
+                    self.time = unix_time(&val.to_str(), 0)?.unwrap_or_default();
                 }
             } else if get(&self.fix, key).is_undef() {
                 set(&self.fix, *key, val);
@@ -1178,7 +1168,7 @@ impl Loader<'_> {
         }
         self.time = time;
         self.add_point(fix);
-        self.time = Sv::Undef;
+        self.time = Value::Undef;
         self.num_points += 1;
     }
 
@@ -1244,7 +1234,7 @@ impl Loader<'_> {
     /// PDOP, HDOP and number of satellites.
     fn cut_fixes(&mut self) -> [i64; 3] {
         let o = &self.et.options;
-        let [max_pdop, max_hdop, min_sats] = [&o.geo_max_pdop, &o.geo_max_hdop, &o.geo_min_sats].map(Sv::clone);
+        let [max_pdop, max_hdop, min_sats] = [&o.geo_max_pdop, &o.geo_max_hdop, &o.geo_min_sats].map(Value::clone);
         let mut cuts = [0; 3];
         if !self.can_cut || ![&max_pdop, &max_hdop, &min_sats].iter().any(|v| v.truthy()) {
             return cuts;
@@ -1252,7 +1242,7 @@ impl Loader<'_> {
         let points = &self.points;
         self.fix_times.retain(|time| {
             let Some(fix) = fix_at(points, time) else { return false };
-            let is_above = |key: &str, max: &Sv| {
+            let is_above = |key: &str, max: &Value| {
                 let val = get(&fix, key);
                 max.truthy() && val.truthy() && number(&val, "numeric gt (>)") > max.to_num()
             };
@@ -1270,7 +1260,7 @@ impl Loader<'_> {
             } else {
                 return true;
             };
-            points.borrow_mut().swap_remove(&time.to_pstr());
+            points.borrow_mut().swap_remove(&time.to_str());
             cuts[cut] += 1;
             false
         });
@@ -1296,7 +1286,7 @@ const TAG_KEYS: [(&str, &str); 9] = [
 ];
 
 /// Unix time of the date in a CSV file.
-fn csv_date(val: &[u8]) -> Result<Option<f64>, PStr> {
+fn csv_date(val: &[u8]) -> Result<Option<f64>, Str> {
     let (year, m, month, day) = if let Some(m) = rx!(r"^(\d{2})/(\d{2})/(\d{4})$").captures(val) {
         (m.text(3).into_owned(), m, 2, 1)
     } else if let Some(m) = rx!(r"(\d{4}).*?(\d{2}).*?(\d{2})").captures(val) {
@@ -1331,7 +1321,7 @@ struct Sentence {
 }
 
 impl Sentence {
-    fn set(&mut self, key: &'static str, val: Sv) {
+    fn set(&mut self, key: &'static str, val: Value) {
         self.fix.insert(key.into(), val);
     }
 
@@ -1343,7 +1333,7 @@ impl Sentence {
 
     /// Set the date from groups with day, month and a year with two digits. Returns false if
     /// they aren't valid.
-    fn set_date(&mut self, m: &Captures, i: usize) -> Result<bool, PStr> {
+    fn set_date(&mut self, m: &Captures, i: usize) -> Result<bool, Str> {
         if m.int(i) > 31 || m.int(i + 1) > 12 || m.int(i + 2) > 99 {
             return Ok(false); // validate day/month/year
         }
@@ -1362,17 +1352,17 @@ impl Sentence {
             (\d{3})(\d{2})(\d{3})([EW])([AV])(\d{5})(\d{5})"; "x");
         let m = re.captures(line)?;
         let minutes = |i: usize| {
-            num::add(&Sv::from(&m[i]), &num::div(&Sv::from(&m[i + 1]), &Sv::Int(1000)).unwrap_or_default())
+            num::add(&Value::from(&m[i]), &num::div(&Value::from(&m[i + 1]), &Value::Int(1000)).unwrap_or_default())
         };
         self.set("lat", coordinate(&m[4], minutes(5), &m[7] == b"N"));
         self.set("lon", coordinate(&m[8], minutes(9), &m[11] == b"E"));
-        self.set("alt", if &m[12] == b"A" { (&m[14]).into() } else { Sv::Undef });
+        self.set("alt", if &m[12] == b"A" { (&m[14]).into() } else { Value::Undef });
         self.secs = Some(day_seconds(&m, 1));
         Some(())
     }
 
     /// NMEA RMC sentence (contains date)
-    fn read_rmc(&mut self, line: &[u8]) -> Result<Option<()>, PStr> {
+    fn read_rmc(&mut self, line: &[u8]) -> Result<Option<()>, Str> {
         //  $GPRMC,092204.999,A,4250.5589,S,14718.5084,E,0.00,89.68,211200,,*25
         //  $GPRMC,093657.007,,3652.835020,N,01053.104094,E,1.642,,290913,,,A*0F
         //  $GPRMC,hhmmss.sss,A/V,ddmm.mmmm,N/S,dddmm.mmmm,E/W,spd(knots),dir(deg),DDMMYY,,*cs
@@ -1402,7 +1392,7 @@ impl Sentence {
         let m = re.captures(line)?;
         self.set_position(&m, 5);
         for (key, i) in [("nsats", 11), ("hdop", 12), ("alt", 13)] {
-            self.set(key, m.get(i).map_or(Sv::Undef, Sv::from));
+            self.set(key, m.get(i).map_or(Value::Undef, Value::from));
         }
         self.secs = Some(day_seconds(&m, 1));
         Some(())
@@ -1428,7 +1418,7 @@ impl Sentence {
         let m = re.captures(line)?;
         self.set("fixtype", join!(&m[1], "d").into());
         for (key, i) in [("sats", 2), ("pdop", 3), ("hdop", 4), ("vdop", 5)] {
-            self.set(key, m.get(i).map_or(Sv::Undef, Sv::from));
+            self.set(key, m.get(i).map_or(Value::Undef, Value::from));
         }
         // count the number of acquired satellites
         self.set("nsats", m[2].split(|&b| b == b',').filter(|s| !s.is_empty()).count().into());
@@ -1436,7 +1426,7 @@ impl Sentence {
     }
 
     /// NMEA ZDA sentence (date/time, contains date)
-    fn read_zda(&mut self, line: &[u8]) -> Result<Option<()>, PStr> {
+    fn read_zda(&mut self, line: &[u8]) -> Result<Option<()>, Str> {
         //  $GPZDA,093655.000,29,09,2013,,*58
         //  $GPZDA,hhmmss.ss,DD,MM,YYYY,tzh,tzm (hhmmss in UTC)
         let re = rx!(r"^\$[A-Z]{2}ZDA,(\d{2})(\d{2})(\d{2}(\.\d*)?),(\d+),(\d+),(\d+)");
@@ -1447,14 +1437,14 @@ impl Sentence {
     }
 
     /// Magellan eXplorist PMGNTRK (Proprietary MaGellaN TRacK) sentence (optional date)
-    fn read_pmgntrk(&mut self, line: &[u8]) -> Result<Option<()>, PStr> {
+    fn read_pmgntrk(&mut self, line: &[u8]) -> Result<Option<()>, Str> {
         // $PMGNTRK,4415.026,N,07631.091,W,00092,M,185031.06,A,,020409*65
         // $PMGNTRK,ddmm.mmm,N/S,dddmm.mmm,E/W,alt,F/M,hhmmss.ss,A/V,trkname,DDMMYY*cs
         let re = rx!(r"^\$PMGNTRK,(\d+)(\d{2}\.\d+),([NS]),(\d+)(\d{2}\.\d+),([EW]),(-?\d+\.?\d*),([MF]),
             (\d{2})(\d{2})(\d+(\.\d*)?),A,(?:[^,]*,(\d{2})(\d{2})(\d+))?"; "x");
         let Some(m) = re.captures(line) else { return Ok(None) };
         self.set_position(&m, 1);
-        let alt = Sv::from(&m[7]);
+        let alt = Value::from(&m[7]);
         self.set("alt", if &m[8] == b"M" { alt } else { (alt.to_num() * 12.0 * 0.0254).into() });
         self.secs = Some(day_seconds(&m, 9));
         // optional date is available in PMGNTRK sentence

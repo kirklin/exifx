@@ -30,15 +30,15 @@
 //! - `span`: number of the time span (KML)
 //! - "_" and the name of a tag: user-defined tags
 
+use crate::{rx, strf, tables};
+use crate::engine::{files, globals, ExifTool};
 use crate::engine::convert::{convert_unix_time, get_unix_time, time_zone_string};
-use crate::engine::globals;
 use crate::engine::value::ValueType;
-use crate::engine::{files, ExifTool};
-use crate::perl::eval::Vars;
-use crate::perl::num::{self, fmt_num};
-use crate::perl::{die, time, warn, ArrayRef, HashRef, Hv, PStr, Sv, Var};
+use crate::sys::time;
+use crate::value::{fail, ArrayRef, HashRef, Hv, LookUp, Str, Value};
+use crate::value::num::{self, fmt_num};
+use crate::warnings::warn;
 use crate::write::writer::SetOpts;
-use crate::{pdata, psprintf, rx};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -47,30 +47,13 @@ macro_rules! join {
     ($($part:expr),+) => {{
         let mut out = Vec::new();
         $( out.extend_from_slice(::std::convert::AsRef::<[u8]>::as_ref(&$part)); )+
-        PStr::from(out)
+        Str::from(out)
     }};
 }
 
 mod track_log;
 
 pub use track_log::load_track_log;
-
-crate::subs! { "Image::ExifTool::Geotag" =>
-    Val LoadTrackLog = |et, a| load_track_log(et, &arg(a, 1).unwrap_or_default()).unwrap_or_else(die);
-    Val SetGeoValues = |et, a| set_geo_values(et, arg(a, 1), arg(a, 2).as_ref()).map_or_else(die, Sv::from);
-    Val ConvertGeosync = |et, a| convert_geosync(et, &arg(a, 1).unwrap_or_default()).unwrap_or_else(die);
-    Val GetTime = |_, a| track_log::get_time(&arg(a, 0).unwrap_or_default()).map_or_else(die, Sv::from);
-    Val PrintFixTime = |_, a| print_fix_time(a.first().unwrap_or(&Sv::Undef)).into();
-    List SplitCSV = |_, a| {
-        let vals = track_log::split_csv(&arg(a, 0).unwrap_or_default(), &arg(a, 1).unwrap_or_default());
-        vals.into_iter().map(Sv::from).collect()
-    };
-    Val JITTER = |_, _| Sv::Int(track_log::JITTER as i64);
-}
-
-fn arg(args: &[Sv], i: usize) -> Option<PStr> {
-    args.get(i).filter(|v| v.is_defined()).map(Sv::to_pstr)
-}
 
 /// Seconds per day.
 const SECS_PER_DAY: f64 = 86400.0;
@@ -82,25 +65,23 @@ thread_local! {
 }
 
 /// Name of the information for a user-defined tag of a track log.
-fn user_tag(lc_name: &[u8]) -> Option<PStr> {
-    USER_TAGS.with_borrow(|tags| tags.get(lc_name).map(Sv::to_pstr))
+fn user_tag(lc_name: &[u8]) -> Option<Str> {
+    USER_TAGS.with_borrow(|tags| tags.get(lc_name).map(Value::to_str))
 }
 
 /// Read the names of user-defined tags from the `GeoUserTag` option.
-///
-/// @perl Image::ExifTool::Geotag::InitUserTags
 fn init_user_tags(et: &mut ExifTool) {
     let mut tags = Hv::new();
     let option = et.options.geo_user_tag.clone();
     if option.truthy() {
-        for item in rx!(r"\s*,\s*").split(&option.to_pstr(), 0) {
+        for item in rx!(r"\s*,\s*").split(&option.to_str(), 0) {
             let Some(m) = rx!(r"^(.+)=(.+)$").captures(&item) else { continue };
             let name = m[2].to_ascii_lowercase();
             if xml_tag(&name).is_some_and(|tag| !tag.is_empty()) {
                 et.warn([b"User-defined GPX tag '", &m[2], b"' conflicts with existing tag"].concat());
                 continue;
             }
-            tags.insert(name.into(), Sv::from([b"_", &m[1]].concat()));
+            tags.insert(name.into(), Value::from([b"_", &m[1]].concat()));
         }
     }
     USER_TAGS.set(tags);
@@ -109,7 +90,7 @@ fn init_user_tags(et: &mut ExifTool) {
 /// `%xmlTag`: XML elements and attributes that we recognize, by their names in lower case. The
 /// name is empty for elements that contain a fix.
 fn xml_tag(lc_name: &[u8]) -> Option<&'static str> {
-    pdata!("Geotag.pm/xmlTag").lookup(lc_name).map(|n| n.text())
+    tables::geotag::XML_TAG.look_up(lc_name)
 }
 
 /// `%keyCategory`: category of some of the information.
@@ -150,28 +131,28 @@ fn speed_unit(unit: &[u8]) -> Option<(f64, &'static str)> {
     }
 }
 
-/// `$$hash{$key}`
-fn get(hash: &HashRef, key: &str) -> Sv {
+/// The value for a key.
+fn get(hash: &HashRef, key: &str) -> Value {
     hash.borrow().get(key.as_bytes()).cloned().unwrap_or_default()
 }
 
-/// `$$hash{$key} = $val`
-fn set(hash: &HashRef, key: impl Into<PStr>, val: impl Into<Sv>) {
+/// Set the value for a key.
+fn set(hash: &HashRef, key: impl Into<Str>, val: impl Into<Value>) {
     hash.borrow_mut().insert(key.into(), val.into());
 }
 
 /// The GPS fix for a time.
-fn fix_at(points: &HashRef, time: &Sv) -> Option<HashRef> {
-    match points.borrow().get(&time.to_pstr()) {
-        Some(Sv::Hash(fix)) => Some(fix.clone()),
+fn fix_at(points: &HashRef, time: &Value) -> Option<HashRef> {
+    match points.borrow().get(&time.to_str()) {
+        Some(Value::Hash(fix)) => Some(fix.clone()),
         _ => None,
     }
 }
 
-/// `$et->GetNewValue($name)` for a tag with a hash as raw value.
+/// `GetNewValue` for a tag with a hash as raw value.
 fn new_value_hash(et: &mut ExifTool, name: &str) -> Option<HashRef> {
     match et.get_new_extra(name).0 {
-        Some(Sv::Hash(h)) => Some(h),
+        Some(Value::Hash(h)) => Some(h),
         _ => None,
     }
 }
@@ -180,20 +161,20 @@ fn new_value_hash(et: &mut ExifTool, name: &str) -> Option<HashRef> {
 type Fields<'a> = [&'a [u8]; 6];
 
 /// The arguments of the functions of `Time::Local`.
-fn local_args(f: Fields) -> [Sv; 6] {
-    let mut args = f.map(Sv::from);
-    args[4] = num::sub(&num::numify_warn(&args[4], "subtraction (-)"), &Sv::Int(1));
+fn local_args(f: Fields) -> [Value; 6] {
+    let mut args = f.map(Value::from);
+    args[4] = num::sub(&num::numify_warn(&args[4], "subtraction (-)"), &Value::Int(1));
     args
 }
 
 /// Unix time of a date and time in UTC, or the error of Perl if one of the numbers is out of
 /// range.
-fn time_gm(f: Fields) -> Result<f64, PStr> {
+fn time_gm(f: Fields) -> Result<f64, Str> {
     time::timegm(local_args(f)).map(|t| t.to_num())
 }
 
-/// `GetUnixTime($str, $isLocal)`, with the error for a date and time that isn't valid.
-fn unix_time(s: &[u8], is_local: i64) -> Result<Option<Sv>, PStr> {
+/// `GetUnixTime`, with the error for a date and time that isn't valid.
+fn unix_time(s: &[u8], is_local: i64) -> Result<Option<Value>, Str> {
     if let Some(t) = get_unix_time(s, is_local) {
         return Ok(Some(t));
     }
@@ -203,10 +184,10 @@ fn unix_time(s: &[u8], is_local: i64) -> Result<Option<Sv>, PStr> {
     }
 }
 
-/// `TimeZoneString([$sec,$min,$hour,$day...], $time)`: difference between a local time and the
+/// `TimeZoneString`: difference between a local time and the
 /// date and time in UTC for a Unix time.
 fn time_zone_at(local: Fields, time: f64) -> String {
-    let [_, min, hour, day, ..] = local.map(|v| Sv::from(v).to_int());
+    let [_, min, hour, day, ..] = local.map(|v| Value::from(v).to_int());
     let gm = time::gmtime(time as i64);
     let mut minutes = hour * 60 + min - (gm.hour * 60 + gm.min);
     if day != gm.mday {
@@ -223,16 +204,12 @@ fn time_zone_at(local: Fields, time: f64) -> String {
 }
 
 /// Print the time of a fix (in UTC, with fractional seconds).
-///
-/// @perl Image::ExifTool::Geotag::PrintFixTime
-fn print_fix_time(time: &Sv) -> PStr {
+fn print_fix_time(time: &Value) -> Str {
     [&convert_unix_time(time, false, Some(3))[..], b" UTC"].concat().into()
 }
 
 /// Information of the fixes at some times, with leading indent and trailing newline.
-///
-/// @perl Image::ExifTool::Geotag::PrintFix
-fn print_fix(points: &HashRef, times: &[&Sv]) -> Vec<u8> {
+fn print_fix(points: &HashRef, times: &[&Value]) -> Vec<u8> {
     let mut out = Vec::new();
     for time in times {
         out.extend_from_slice(b"    ");
@@ -256,7 +233,7 @@ fn print_fix(points: &HashRef, times: &[&Sv]) -> Vec<u8> {
 
 /// Index of the last time before the given one, and of the first one that isn't. The time must
 /// be between the first and the last of the list.
-fn surrounding(times: &[Sv], time: f64) -> (usize, usize) {
+fn surrounding(times: &[Value], time: f64) -> (usize, usize) {
     let (mut i0, mut i1) = (0, times.len().saturating_sub(1));
     while i1 > i0 + 1 {
         let pt = (i0 + i1) / 2;
@@ -275,16 +252,14 @@ fn factor(time: f64, t0: f64, t1: f64) -> f64 {
 }
 
 /// `$v1 * $f + $v0 * (1 - $f)`
-fn interpolate(v0: &Sv, v1: &Sv, f: f64) -> Sv {
-    num::add(&num::mul(v1, &Sv::Num(f)), &num::mul(v0, &Sv::Num(1.0 - f)))
+fn interpolate(v0: &Value, v1: &Value, f: f64) -> Value {
+    num::add(&num::mul(v1, &Value::Num(f)), &num::mul(v0, &Value::Num(1.0 - f)))
 }
 
 /// Difference between GPS time and the time of the camera for a Unix time, from the Geosync tag.
-///
-/// @perl Image::ExifTool::Geotag::ApplySyncCorr
 fn sync_correction(et: &mut ExifTool, time: f64) -> Option<f64> {
     let sync = new_value_hash(et, "Geosync")?;
-    let Sv::Array(times) = get(&sync, "Times") else {
+    let Value::Array(times) = get(&sync, "Times") else {
         return Some(get(&sync, "Offset").to_num()); // use fixed time offset
     };
     // find the nearest 2 sync points
@@ -293,7 +268,7 @@ fn sync_correction(et: &mut ExifTool, time: f64) -> Option<f64> {
     let (Some(t0), Some(t1)) = (times.get(i0), times.get(i1)) else { return Some(0.0) };
     // interpolate/extrapolate to account for linear camera clock drift
     let points = get(&sync, "Points");
-    let offset = |t: &Sv| points.as_hash().and_then(|p| p.get(&t.to_pstr()).map(Sv::to_num)).unwrap_or(0.0);
+    let offset = |t: &Value| points.as_hash().and_then(|p| p.get(&t.to_str()).map(Value::to_num)).unwrap_or(0.0);
     let f = factor(time, t0.to_num(), t1.to_num());
     Some(offset(t1) * f + offset(t0) * (1.0 - f))
 }
@@ -314,11 +289,11 @@ struct Track<'a> {
     points: HashRef,
     times: ArrayRef,
     has: HashRef,
-    /// `$$geotag{DateTimeOnly}`
+    /// Is only the date and time used?
     date_time_only: bool,
     /// `GeoMaxIntSecs` and `GeoMaxExtSecs`: maximum time from the nearest GPS fix when a position
     /// is still considered valid.
-    max_int_secs: Sv,
+    max_int_secs: Value,
     max_ext_secs: f64,
     /// Index of the nearest fix if this isn't an interpolation (`$iExt`).
     nearest: Option<usize>,
@@ -336,19 +311,19 @@ struct Position {
 impl Track<'_> {
     fn new(et: &mut ExifTool, geotag: HashRef) -> Track<'_> {
         let hash = |key: &str| match get(&geotag, key) {
-            Sv::Hash(h) => h,
+            Value::Hash(h) => h,
             _ => HashRef::default(),
         };
         let (points, has) = (hash("Points"), hash("Has"));
         let times = match get(&geotag, "Times") {
-            Sv::Array(times) => times,
+            Value::Array(times) => times,
             _ => {
                 // generate sorted timestamp list for binary search
-                let mut times: Vec<(f64, Sv)> =
-                    points.borrow().keys().map(Sv::from).map(|k| (k.to_num(), k)).collect();
+                let mut times: Vec<(f64, Value)> =
+                    points.borrow().keys().map(Value::from).map(|k| (k.to_num(), k)).collect();
                 times.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let times = Rc::new(Var::new(times.into_iter().map(|(_, k)| k).collect::<Vec<_>>()));
-                set(&geotag, "Times", Sv::Array(ArrayRef::clone(&times)));
+                let times = Rc::new(RefCell::new(times.into_iter().map(|(_, k)| k).collect::<Vec<_>>()));
+                set(&geotag, "Times", Value::Array(ArrayRef::clone(&times)));
                 times
             }
         };
@@ -360,14 +335,14 @@ impl Track<'_> {
     }
 
     /// Print a message with some fixes at a high verbose level.
-    fn print_fixes(&self, msg: &str, times: &[&Sv]) {
+    fn print_fixes(&self, msg: &str, times: &[&Value]) {
         if self.et.verbose() > 2 {
             self.et.vprint(2, [msg.as_bytes(), &print_fix(&self.points, times)].concat());
         }
     }
 
     /// Convert the value of the Geotime tag to UTC and apply the time synchronization.
-    fn geo_time(&mut self, val: &[u8]) -> Result<Option<GeoTime>, PStr> {
+    fn geo_time(&mut self, val: &[u8]) -> Result<Option<GeoTime>, Str> {
         let date_time = rx!(r"^(\d{4}):(\d+):(\d+)\s+(\d+):(\d+):(\d+)(\.\d*)?(Z|([-+])(\d+):(\d+))?");
         let time_only = rx!(r"^(\d{2}):(\d+):(\d+)(\.\d*)?(Z|([-+])(\d+):(\d+))?");
         let (m, i) = match date_time.captures(val) {
@@ -391,7 +366,7 @@ impl Track<'_> {
             time::timelocal(local_args(fields))?.to_num()
         };
         // add fractional seconds
-        time += m.get(i + 3).map_or(0.0, |s| Sv::from(s).to_num());
+        time += m.get(i + 3).map_or(0.0, |s| Value::from(s).to_num());
 
         // bring UTC time back to Jan. 1 if no date is given
         if no_date {
@@ -404,7 +379,7 @@ impl Track<'_> {
         let mut comment = String::new();
         if self.et.verbose() > 1 {
             if let Some(sync) = sync {
-                comment += &psprintf!(" (incl. Geosync offset of %+.3f sec)", sync).to_text();
+                comment += &strf!(" (incl. Geosync offset of %+.3f sec)", sync).to_text();
             }
             if !has_zone {
                 comment += &format!(" (local timezone is {})", time_zone_at(fields, time));
@@ -415,7 +390,7 @@ impl Track<'_> {
 
     /// Get the position for a date and time. If there is no date, or none of the fixes is near
     /// enough but some have no date, only the time is used.
-    fn find(&mut self, mut val: PStr, no_date: bool) -> Result<Result<Position, &'static str>, PStr> {
+    fn find(&mut self, mut val: Str, no_date: bool) -> Result<Result<Position, &'static str>, Str> {
         let mut err = "";
         let mut second_try = false;
         loop {
@@ -427,7 +402,7 @@ impl Track<'_> {
             };
             let time = t.time;
             if self.et.verbose() > 1 && !second_try {
-                let out = [b"  Geotime value:   ", &print_fix_time(&Sv::Num(time))[..], t.comment.as_bytes(), b"\n"];
+                let out = [b"  Geotime value:   ", &print_fix_time(&Value::Num(time))[..], t.comment.as_bytes(), b"\n"];
                 self.et.options.text_out.write(out.concat());
             }
             match self.fix_for(time) {
@@ -478,7 +453,7 @@ impl Track<'_> {
     }
 
     /// Get the position for a time between two fixes.
-    fn fix_between(&mut self, time: f64, times: &[Sv]) -> Result<HashRef, &'static str> {
+    fn fix_between(&mut self, time: f64, times: &[Value]) -> Result<HashRef, &'static str> {
         const TOO_FAR: &str = "Time is too far from nearest GPS fix";
         // find nearest 2 points in time
         let (i0, i1) = surrounding(times, time);
@@ -514,7 +489,7 @@ impl Track<'_> {
         // copy user-defined tags from nearest fix
         let source = if i == i0 { &p0 } else { &p1 };
         USER_TAGS.with_borrow(|tags| {
-            for tag in tags.values().map(Sv::to_pstr) {
+            for tag in tags.values().map(Value::to_str) {
                 let val = source.borrow().get(&tag).cloned();
                 set(&fix, tag, val.unwrap_or_default());
             }
@@ -536,7 +511,7 @@ impl Track<'_> {
         time: f64,
         (category, keys): (&str, &[&'static str]),
         ends: [End; 2],
-        times: &[Sv],
+        times: &[Value],
         max_secs: f64,
     ) {
         let f0 = factor(time, times[ends[0].i].to_num(), times[ends[1].i].to_num());
@@ -545,11 +520,11 @@ impl Track<'_> {
         // loop through specific fix information keys
         for key in keys {
             let v = [get(&ends[0].fix, key), get(&ends[1].fix, key)];
-            let ([v0, v1], f) = if v.iter().all(Sv::is_defined) {
+            let ([v0, v1], f) = if v.iter().all(Value::is_defined) {
                 (v, f0)
             } else if let Some((p0, p1, f)) = &others {
                 let v = [get(p0, key), get(p1, key)];
-                if v.iter().any(Sv::is_undef) {
+                if v.iter().any(Value::is_undef) {
                     continue;
                 }
                 (v, *f)
@@ -579,9 +554,7 @@ impl Track<'_> {
     }
 
     /// Scan outwards for a fix containing the requested information. Returns its time and the fix.
-    ///
-    /// @perl Image::ExifTool::Geotag::ScanOutwards
-    fn scan_outwards(&self, key: &str, start: usize, dir: i64, max_secs: f64) -> Option<(Sv, HashRef)> {
+    fn scan_outwards(&self, key: &str, start: usize, dir: i64, max_secs: f64) -> Option<(Value, HashRef)> {
         let times = self.times.borrow();
         let t0 = times.get(start)?.to_num();
         let mut i = start as i64;
@@ -599,8 +572,6 @@ impl Track<'_> {
 
     /// Find the fix containing the specified information that is nearest to the one of the
     /// position.
-    ///
-    /// @perl Image::ExifTool::Geotag::FindFix
     fn find_fix(&self, key: &str) -> Option<HashRef> {
         let start = self.nearest?;
         let scan = |dir| self.scan_outwards(key, start, dir, self.max_ext_secs);
@@ -622,7 +593,7 @@ impl Track<'_> {
     /// we aren't interpolating.
     fn fix_with(&self, key: &str, fix: &HashRef) -> HashRef {
         match get(fix, key) {
-            Sv::Undef => self.find_fix(key).unwrap_or_else(|| fix.clone()),
+            Value::Undef => self.find_fix(key).unwrap_or_else(|| fix.clone()),
             _ => fix.clone(),
         }
     }
@@ -635,14 +606,14 @@ struct End {
 }
 
 /// Interpolate a value. The values of angles are interpolated around the circle.
-fn interpolate_info(key: &str, mut v0: Sv, mut v1: Sv, f: f64) -> Sv {
+fn interpolate_info(key: &str, mut v0: Value, mut v1: Value, f: f64) -> Value {
     let is_cyclical = matches!(key, "lon" | "track" | "dir" | "pitch" | "roll");
     if !is_cyclical || (v1.to_num() - v0.to_num()).abs() <= 180.0 {
         return interpolate(&v0, &v1, f); // simple linear interpolation
     }
     // the acute angle spans the discontinuity, so add
     // 360 degrees to the smaller angle before interpolating
-    let circle = Sv::Int(360);
+    let circle = Value::Int(360);
     if v0.to_num() < v1.to_num() {
         // (ExifTool adds this twice, because "$a ? $b += 360 : $c += 360" doesn't mean what it seems
         // to say in Perl. So the result is wrong if a track crosses the date line from east to west.)
@@ -656,12 +627,10 @@ fn interpolate_info(key: &str, mut v0: Sv, mut v1: Sv, f: f64) -> Sv {
     if val.to_num() >= max { num::sub(&val, &circle) } else { val }
 }
 
-/// `SetGeoValues($et, $val, $writeGroup)`: set the new values of the GPS tags for a date and time,
+/// `SetGeoValues`: set the new values of the GPS tags for a date and time,
 /// using the track data stored in the new value of the Geotag tag. Without a date and time, the
 /// tags are deleted. Returns an error message, or an empty string on success.
-///
-/// @perl Image::ExifTool::Geotag::SetGeoValues
-pub fn set_geo_values(et: &mut ExifTool, val: Option<PStr>, write_group: Option<&PStr>) -> Result<&'static str, PStr> {
+pub fn set_geo_values(et: &mut ExifTool, val: Option<Str>, write_group: Option<&Str>) -> Result<&'static str, Str> {
     let Some(mut val) = val else {
         delete_gps_tags(et, false, write_group);
         return Ok("");
@@ -687,15 +656,15 @@ pub fn set_geo_values(et: &mut ExifTool, val: Option<PStr>, write_group: Option<
 }
 
 /// Delete the new values of all tags that we may have set, or delete the tags.
-fn delete_gps_tags(et: &mut ExifTool, replace: bool, write_group: Option<&PStr>) {
+fn delete_gps_tags(et: &mut ExifTool, replace: bool, write_group: Option<&Str>) {
     let mut opts = SetOpts { ignore_permanent: true, ..SetOpts::default() };
     if replace {
         opts.replace = Some(2); // remove existing new values
     }
     // reset user-defined GPX tags
     init_user_tags(et); // (won't be set yet because we didn't read a GPX file)
-    for tag in USER_TAGS.with_borrow(|tags| tags.values().map(Sv::to_pstr).collect::<Vec<_>>()) {
-        et.set_new_value(&tag[1..], Sv::Undef, &opts);
+    for tag in USER_TAGS.with_borrow(|tags| tags.values().map(Value::to_str).collect::<Vec<_>>()) {
+        et.set_new_value(&tag[1..], Value::Undef, &opts);
     }
     opts.group = write_group.filter(|g| g.truthy()).cloned();
     // reset any GPS values we might have already set
@@ -707,13 +676,13 @@ fn delete_gps_tags(et: &mut ExifTool, replace: bool, write_group: Option<&PStr>)
         "AmbientTemperature", "GPSHPositioningError", "GPSCoordinates",
         "GPSMeasureMode", "GPSDOP",
     ] {
-        et.set_new_value(tag, Sv::Undef, &opts);
+        et.set_new_value(tag, Value::Undef, &opts);
     }
 }
 
 impl Track<'_> {
     /// Set new GPS tag values (EXIF, or XMP if write group is 'xmp').
-    fn set_gps_tags(&mut self, pos: &Position, write_group: Option<&PStr>) {
+    fn set_gps_tags(&mut self, pos: &Position, write_group: Option<&Str>) {
         let fix = &pos.fix;
         // write ValueConv values
         let mut opts = SetOpts { ty: Some(ValueType::ValueConv), ..SetOpts::default() };
@@ -722,16 +691,16 @@ impl Track<'_> {
         // write GPSAltitude tags if altitude included in track log, otherwise delete them
         let mut alt = get(fix, "alt");
         if alt.is_undef() && get(&self.has, "alt").truthy() {
-            alt = self.find_fix("alt").map_or(Sv::Undef, |f| get(&f, "alt"));
+            alt = self.find_fix("alt").map_or(Value::Undef, |f| get(&f, "alt"));
         }
         let (lat, lon) = (get(fix, "lat"), get(fix, "lon"));
         // set QuickTime GPSCoordinates
-        let mut coords = join!(lat.to_pstr(), " ", lon.to_pstr());
-        let (mut gps_alt, mut gps_alt_ref) = (Sv::Undef, Sv::Undef);
+        let mut coords = join!(lat.to_str(), " ", lon.to_str());
+        let (mut gps_alt, mut gps_alt_ref) = (Value::Undef, Value::Undef);
         if alt.is_defined() {
             gps_alt = num::abs(&alt);
             gps_alt_ref = i64::from(alt.to_num() < 0.0).into();
-            coords = join!(coords, " ", alt.to_pstr());
+            coords = join!(coords, " ", alt.to_str());
         }
         self.et.set_new_value("GPSCoordinates", coords, &opts);
         self.set_geolocate(&lat, &lon);
@@ -746,29 +715,29 @@ impl Track<'_> {
         self.set_dop(fix, &opts);
         self.set_date_time(pos, &lat, &lon, opts, &group);
         // set user-defined tags
-        let mut tags: Vec<PStr> = USER_TAGS.with_borrow(|tags| tags.values().map(Sv::to_pstr).collect());
+        let mut tags: Vec<Str> = USER_TAGS.with_borrow(|tags| tags.values().map(Value::to_str).collect());
         tags.sort();
         for tag in tags {
-            if let Some(val) = fix.borrow().get(&tag).cloned().and_then(Sv::defined) {
+            if let Some(val) = fix.borrow().get(&tag).cloned().and_then(Value::defined) {
                 self.et.set_new_value(&tag[1..], val, &SetOpts::default());
             }
         }
     }
 
     /// Also set the location if the Geolocate tag was set to "geotag".
-    fn set_geolocate(&mut self, lat: &Sv, lon: &Sv) {
+    fn set_geolocate(&mut self, lat: &Value, lon: &Value) {
         let (Some(geoloc), nv) = self.et.get_new_extra("Geolocate") else { return };
-        let geoloc = geoloc.to_pstr();
+        let geoloc = geoloc.to_str();
         if !rx!(r"\bgeotag\b"; "i").is_match(&geoloc) {
             return;
         }
-        let group = nv.and_then(|nv| nv.want_group()).filter(PStr::truthy);
+        let group = nv.and_then(|nv| nv.want_group()).filter(Str::truthy);
         let tag = group.map_or_else(|| "Geolocate".into(), |g| join!(g, ":Geolocate"));
         // pass along any regular expressions to qualify geolocation search
-        let parms: Vec<PStr> =
+        let parms: Vec<Str> =
             rx!(r"\s*,\s*").split(&geoloc, 0).into_iter().filter(|p| p.contains(&b'/')).collect();
         let parms = parms.join(&b","[..]);
-        let mut val = join!(lat.to_pstr(), ",", lon.to_pstr());
+        let mut val = join!(lat.to_str(), ",", lon.to_str());
         if !parms.is_empty() {
             val = join!(val, ",", parms, ",both");
         }
@@ -781,19 +750,19 @@ impl Track<'_> {
     fn set_motion(&mut self, fix: &HashRef, opts: &SetOpts) {
         let has = |track: &Track, key: &str| get(&track.has, key).truthy();
         // reference direction for an angle: true north
-        let true_north = |v: &Sv| if v.is_defined() { "T".into() } else { Sv::Undef };
+        let true_north = |v: &Value| if v.is_defined() { "T".into() } else { Value::Undef };
         if has(self, "track") || has(self, "speed") {
             let from = self.fix_with(if has(self, "track") { "track" } else { "speed" }, fix);
             let track = get(&from, "track");
             self.et.set_new_value("GPSTrack", track.clone(), opts);
             self.et.set_new_value("GPSTrackRef", true_north(&track), opts);
             let mut speed = get(&from, "speed");
-            let mut reference = Sv::Undef;
+            let mut reference = Value::Undef;
             if speed.is_defined() {
                 reference = "N".into(); // knots by default
                 // convert to specified units if necessary
-                if let Some((f, unit)) = speed_unit(&self.et.options.geo_speed_ref.to_pstr()) {
-                    speed = num::mul(&speed, &Sv::Num(f));
+                if let Some((f, unit)) = speed_unit(&self.et.options.geo_speed_ref.to_str()) {
+                    speed = num::mul(&speed, &Value::Num(f));
                     reference = unit.into();
                 }
             }
@@ -843,12 +812,8 @@ impl Track<'_> {
         if !expr.truthy() {
             return;
         }
-        let expr = expr.to_pstr();
-        let expr = rx!(r"gpsdop"; "i").replace(&expr, |_| "GPSDOP".into()).unwrap_or(expr);
-        let mut vars = Vars::new();
-        vars.set("GPSDOP", dop);
-        let result = self.et.eval_src(&expr, &mut vars);
-        let err = globals::get_warning().filter(PStr::truthy).or_else(|| result.as_ref().err().cloned());
+        let result = self.et.calculate(&expr.to_str(), "GPSDOP", dop);
+        let err = globals::get_warning().filter(Str::truthy).or_else(|| result.as_ref().err().cloned());
         match (err, result) {
             (None, Ok(val)) => {
                 self.et.set_new_value("GPSHPositioningError", val, opts);
@@ -861,7 +826,7 @@ impl Track<'_> {
     }
 
     /// Set the date and time, and the reference directions of the coordinates.
-    fn set_date_time(&mut self, pos: &Position, lat: &Sv, lon: &Sv, mut opts: SetOpts, group: &PStr) {
+    fn set_date_time(&mut self, pos: &Position, lat: &Value, lon: &Value, mut opts: SetOpts, group: &Str) {
         let t = time::gmtime(pos.time as i64);
         let text = fmt_num(pos.time);
         let fraction = rx!(r"(\.\d+)$").captures(text.as_bytes()).map_or("".into(), |m| m.text(1).into_owned());
@@ -870,14 +835,14 @@ impl Track<'_> {
         let date = (!pos.no_date).then(|| format!("{:02}:{:02}:{:02}", t.year + 1900, t.mon + 1, t.mday));
         let date_time = format!("{} {gps_time}", date.as_deref().unwrap_or(""));
         if !rx!(r"xmp"; "i").is_match(group) {
-            let reference = |v: &Sv, positive: &str, negative: &str| match v {
-                Sv::Undef => Sv::Undef,
+            let reference = |v: &Value, positive: &str, negative: &str| match v {
+                Value::Undef => Value::Undef,
                 v if v.to_num() > 0.0 => positive.into(),
                 _ => negative.into(),
             };
             self.et.set_new_value("GPSLatitudeRef", reference(lat, "N", "S"), &opts);
             self.et.set_new_value("GPSLongitudeRef", reference(lon, "E", "W"), &opts);
-            self.et.set_new_value("GPSDateStamp", date.map_or(Sv::Undef, Sv::from), &opts);
+            self.et.set_new_value("GPSDateStamp", date.map_or(Value::Undef, Value::from), &opts);
             self.et.set_new_value("GPSTimeStamp", gps_time, &opts);
             // set options to edit XMP:GPSDateTime only if it already exists
             opts.edit_only = true;
@@ -889,7 +854,7 @@ impl Track<'_> {
     }
 }
 
-/// `ConvertGeosync($et, $val)`: convert the value of the Geosync tag: a time difference
+/// `ConvertGeosync`: convert the value of the Geosync tag: a time difference
 /// ("[+-]DD MM:HH:SS.ss"), the name of a file with GPS time, "GPSTIME@IMAGETIME", or
 /// "GPSTIME@FILENAME". Returns a hash with these members, or undef after a warning:
 ///
@@ -898,9 +863,7 @@ impl Track<'_> {
 /// - `Times`: sorted list of image synchronization times (keys of the Points hash)
 ///
 /// More than one synchronization point causes time drift correction to be implemented.
-///
-/// @perl Image::ExifTool::Geotag::ConvertGeosync
-pub fn convert_geosync(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
+pub fn convert_geosync(et: &mut ExifTool, val: &Str) -> Result<Value, Str> {
     let sync = new_value_hash(et, "Geosync").unwrap_or_default();
     let is_file = |name: &[u8]| {
         files::check_name(name, "ftfile");
@@ -912,11 +875,11 @@ pub fn convert_geosync(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
     };
     let (mut sync_file, mut gps_time, mut img_time) = (None, None, None);
     if let Some(m) = rx!(r"(.*?)\@(.*)").captures(val) {
-        gps_time = Some(m.pstr(1)).filter(PStr::truthy);
+        gps_time = Some(m.str(1)).filter(Str::truthy);
         if is_file(&m[2]) {
-            sync_file = Some(m.pstr(2));
+            sync_file = Some(m.str(2));
         } else {
-            img_time = Some(m.pstr(2));
+            img_time = Some(m.str(2));
         }
     } else if !(rx!(r"^\d").is_match(val) && val.contains(&b':')) && is_file(val) {
         sync_file = Some(val.clone());
@@ -925,45 +888,50 @@ pub fn convert_geosync(et: &mut ExifTool, val: &PStr) -> Result<Sv, PStr> {
         // (this is a simple time difference)
         let Some(offset) = time_difference(val) else {
             warn("Invalid value (please refer to geotag documentation)\n");
-            return Ok(Sv::Undef);
+            return Ok(Value::Undef);
         };
         // set constant sync offset
         set(&sync, "Offset", offset);
-        return Ok(Sv::Hash(sync));
+        return Ok(Value::Hash(sync));
     }
     // (this is a time synchronization vector)
     if let Some(file) = sync_file {
-        let Some((gps, img)) = file_times(et, &file, gps_time) else { return Ok(Sv::Undef) };
+        let Some((gps, img)) = file_times(et, &file, gps_time) else { return Ok(Value::Undef) };
         (gps_time, img_time) = (Some(gps), Some(img));
     }
     let times = SyncTimes::new(gps_time.unwrap_or_default(), img_time.unwrap_or_default());
-    let Some((gps_secs, img_secs)) = times.to_unix()? else { return Ok(Sv::Undef) };
+    let Some((gps_secs, img_secs)) = times.to_unix()? else { return Ok(Value::Undef) };
     // save the synchronization offset
     set(&sync, "Offset", gps_secs - img_secs);
     // save this synchronization point if either timestamp had a date
     if !times.no_date {
         add_sync_point(et, &sync, gps_secs, img_secs);
     }
-    Ok(Sv::Hash(sync))
+    Ok(Value::Hash(sync))
+}
+
+/// The same for a formula.
+pub fn geosync(et: &mut ExifTool, val: &Value) -> Value {
+    convert_geosync(et, &val.to_str()).unwrap_or_else(fail)
 }
 
 /// Seconds for a time difference like "1 02:30:15.5".
-fn time_difference(val: &[u8]) -> Option<Sv> {
+fn time_difference(val: &[u8]) -> Option<Value> {
     // (allow decimal values too)
     let numbers = rx!(r"(?=\d|\.\d)\d*(?:\.\d*)?").captures_iter(val);
-    let vals: Vec<Sv> = numbers.map(|m| m.pstr(0).into()).collect();
+    let vals: Vec<Value> = numbers.map(|m| m.str(0).into()).collect();
     if vals.is_empty() {
         return None;
     }
     // (large numbers without a fraction are exact)
     let parts = vals.iter().rev().zip([1.0, 60.0, 3600.0, SECS_PER_DAY]);
-    let secs = parts.fold(Sv::Int(0), |secs, (v, f)| num::add(&secs, &num::mul(&f.into(), v)));
+    let secs = parts.fold(Value::Int(0), |secs, (v, f)| num::add(&secs, &num::mul(&f.into(), v)));
     Some(if rx!(r"^\s*-").is_match(val) { num::neg(&secs) } else { secs })
 }
 
 /// Get the time of the GPS (unless it is given) and of the camera from a file. Returns `None`
 /// after a warning if there is none.
-fn file_times(et: &mut ExifTool, file: &PStr, gps_time: Option<PStr>) -> Option<(PStr, PStr)> {
+fn file_times(et: &mut ExifTool, file: &Str, gps_time: Option<Str>) -> Option<(Str, Str)> {
     // check the following tags in order to obtain the image timestamp
     const TIME_TAGS: [&str; 7] = [
         "SubSecDateTimeOriginal", "SubSecCreateDate", "SubSecModifyDate",
@@ -972,7 +940,7 @@ fn file_times(et: &mut ExifTool, file: &PStr, gps_time: Option<PStr>) -> Option<
     let mut et2 = ExifTool::new();
     et2.set_option("PrintConv", 0);
     let info = et2.image_info(file, &[&TIME_TAGS[..], &["GPSDateTime", "GPSTimeStamp"]].concat());
-    let value = |tag: &str| info.get(tag.as_bytes()).filter(|v| v.truthy()).map(Sv::to_pstr);
+    let value = |tag: &str| info.get(tag.as_bytes()).filter(|v| v.truthy()).map(Value::to_str);
     if value("Error").is_some() {
         warn("\n"); // (the message is missing in ExifTool too)
         return None;
@@ -992,30 +960,30 @@ fn file_times(et: &mut ExifTool, file: &PStr, gps_time: Option<PStr>) -> Option<
 
 /// Times of the GPS and of the camera at the same moment.
 struct SyncTimes {
-    gps_time: PStr,
-    img_time: PStr,
+    gps_time: Str,
+    img_time: Str,
     /// The same with a date.
-    gps_date_time: PStr,
-    img_date_time: PStr,
+    gps_date_time: Str,
+    img_date_time: Str,
     /// None of them had a date.
     no_date: bool,
 }
 
 impl SyncTimes {
     /// Add date to date-less timestamps.
-    fn new(gps_time: PStr, img_time: PStr) -> SyncTimes {
+    fn new(gps_time: Str, img_time: Str) -> SyncTimes {
         let date_time = rx!(r"^(\d+:\d+:\d+)\s+\d+");
         let (gps, img) = (date_time.captures(&gps_time), date_time.captures(&img_time));
         let no_date = gps.is_none() && img.is_none();
         let date = match img.as_ref().or(gps.as_ref()) {
-            Some(m) => m.pstr(1),
+            Some(m) => m.str(1),
             None => {
                 // use a today's date (so hopefully the DST setting will be intuitive)
                 let t = time::localtime(time::now() as i64);
                 format!("{:04}:{:02}:{:02}", t.year + 1900, t.mon + 1, t.mday).into()
             }
         };
-        let add = |time: &PStr, has_date: bool| if has_date { time.clone() } else { join!(&date, " ", time) };
+        let add = |time: &Str, has_date: bool| if has_date { time.clone() } else { join!(&date, " ", time) };
         SyncTimes {
             gps_date_time: add(&gps_time, gps.is_some()),
             img_date_time: add(&img_time, img.is_some()),
@@ -1026,7 +994,7 @@ impl SyncTimes {
     }
 
     /// Calculate Unix seconds since the epoch. Returns `None` after a warning.
-    fn to_unix(&self) -> Result<Option<(f64, f64)>, PStr> {
+    fn to_unix(&self) -> Result<Option<(f64, f64)>, Str> {
         let Some(img_secs) = unix_time(&self.img_date_time, 1)? else {
             warn(join!("Invalid image time '", &self.img_time, "'\n"));
             return Ok(None);
@@ -1036,14 +1004,14 @@ impl SyncTimes {
             return Ok(None);
         };
         // add fractional seconds
-        let fraction = |t: &[u8]| rx!(r"(\.\d+)").captures(t).map_or(0.0, |m| Sv::from(m.pstr(1)).to_num());
+        let fraction = |t: &[u8]| rx!(r"(\.\d+)").captures(t).map_or(0.0, |m| Value::from(m.str(1)).to_num());
         let mut gps_secs = gps_secs.to_num() + fraction(&self.gps_time);
         let mut img_secs = img_secs.to_num() + fraction(&self.img_time);
         // shift dates within 12 hours of each other if either timestamp was date-less
         let had_gps_date = self.gps_date_time == self.gps_time;
         if !had_gps_date || self.img_date_time != self.img_time {
-            let day = Sv::Num(SECS_PER_DAY);
-            let mut diff = num::rem(&Sv::Num(img_secs - gps_secs), &day).unwrap_or_default().to_num();
+            let day = Value::Num(SECS_PER_DAY);
+            let mut diff = num::rem(&Value::Num(img_secs - gps_secs), &day).unwrap_or_default().to_num();
             if diff > SECS_PER_DAY / 2.0 {
                 diff -= SECS_PER_DAY;
             }
@@ -1060,10 +1028,10 @@ impl SyncTimes {
 /// Save a synchronization point.
 fn add_sync_point(et: &ExifTool, sync: &HashRef, gps_secs: f64, img_secs: f64) {
     let points = match get(sync, "Points") {
-        Sv::Hash(points) => points,
+        Value::Hash(points) => points,
         _ => {
             let points = HashRef::default();
-            set(sync, "Points", Sv::Hash(points.clone()));
+            set(sync, "Points", Value::Hash(points.clone()));
             points
         }
     };
@@ -1071,14 +1039,14 @@ fn add_sync_point(et: &ExifTool, sync: &HashRef, gps_secs: f64, img_secs: f64) {
     // print verbose output
     if et.verbose() > 1 {
         // print GPS and image timestamps in UTC
-        let (gps, img) = (print_fix_time(&Sv::Num(gps_secs)), print_fix_time(&Sv::Num(img_secs)));
+        let (gps, img) = (print_fix_time(&Value::Num(gps_secs)), print_fix_time(&Value::Num(img_secs)));
         let msg = join!("Added Geosync point:\n  GPS time stamp:  ", gps, "\n  Image date/time: ", img, "\n");
         et.vprint(1, msg);
     }
     // save sorted list of image sync times if we have more than one
-    let mut times: Vec<Sv> = points.borrow().keys().map(Sv::from).collect();
+    let mut times: Vec<Value> = points.borrow().keys().map(Value::from).collect();
     if times.len() > 1 {
         times.sort_by(|a, b| a.to_num().total_cmp(&b.to_num()));
-        set(sync, "Times", Sv::list(times));
+        set(sync, "Times", Value::list(times));
     }
 }

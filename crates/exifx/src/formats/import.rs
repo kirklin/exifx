@@ -1,29 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Import CSV and JSON database files (`Import.pm`).
-
-crate::subs! { "Image::ExifTool::Import" =>
-    Val ReadCSV = |et, a| import(et, a, "CSV", read_csv);
-    Val ReadJSON = |et, a| import(et, a, "JSON", |raf, database, missing, charset| {
-        read_json(raf, database, missing, charset.map(String::from_utf8_lossy).as_deref())
-    });
-    Val ReadJSONObject = |_, a| {
-        let raf = a.first().and_then(raf::from_perl);
-        let data = a.get(1).filter(|v| v.is_ref()).map(Sv::data).unwrap_or_default();
-        Json { raf: raf.as_ref(), data, pos: None }.read_object(0).unwrap_or_default()
-    };
-    Val ToUTF8 = |_, a| to_utf8(a.first().map_or(0, Sv::to_int) as u32).into();
-}
+//! Import CSV and JSON database files.
 
 use super::xmp::decode_base64;
-use crate::engine::charset::{recompose, TextOrder};
-use crate::engine::files::Mode;
-use crate::engine::raf::{self, Raf};
-use crate::engine::table::require;
-use crate::engine::ExifTool;
-use crate::perl::num::warn_undef_var;
-use crate::perl::objects::handle_of;
-use crate::perl::{self, Hv, PStr, Sv};
 use crate::rx;
+use crate::engine::charset::{recompose, TextOrder};
+use crate::engine::modules::require;
+use crate::engine::raf::Raf;
+use crate::value::{Hv, Str, Value};
+use crate::value::num::warn_undef_var;
 use std::cell::RefCell;
 
 thread_local! {
@@ -37,53 +21,12 @@ const MAX_DEPTH: usize = 1000;
 /// Amount of data to read from a file at a time.
 const CHUNK: i64 = 65536;
 
-/// `ReadCSV` and `ReadJSON` for Perl code: the file is a name, a file handle, an object of
-/// File::RandomAccess or, for JSON, a reference to the data. Returns undef, or a message with the
-/// name of the file.
-fn import(
-    et: &mut ExifTool,
-    a: &[Sv],
-    kind: &str,
-    read: impl Fn(&Raf, &mut Hv, Option<&[u8]>, Option<&[u8]>) -> Result<(), PStr>,
-) -> Sv {
-    let file = a.first().cloned().unwrap_or_default();
-    let usual_name = format!("{kind} file");
-    let is_open = matches!(file, Sv::Raf(_)) || file.is_ref() && handle_of(&file).is_some();
-    let (raf, name) = if is_open {
-        (raf::from_perl(&file), usual_name.as_str().into())
-    } else if file.is_ref() && kind == "JSON" {
-        (raf::from_perl(&file), "JSON in memory".into())
-    } else {
-        let name = file.to_pstr();
-        (et.open(&name, Mode::Read).ok().map(Raf::from_file), name)
-    };
-    let Some(raf) = raf else {
-        return Sv::from([b"Error opening ", kind.as_bytes(), b" file '", &name[..], b"'"].concat());
-    };
-    let arg = |i: usize| a.get(i).filter(|v| v.is_defined()).map(Sv::to_pstr);
-    let (missing, option) = (arg(2), arg(3));
-    let mut unused = Hv::new();
-    let result = match a.get(1) {
-        Some(Sv::Hash(database)) => read(&raf, &mut database.borrow_mut(), missing.as_deref(), option.as_deref()),
-        _ => read(&raf, &mut unused, missing.as_deref(), option.as_deref()),
-    };
-    let Err(message) = result else { return Sv::Undef };
-    // the functions use the usual name
-    match message.windows(usual_name.len()).rposition(|w| w == usual_name.as_bytes()) {
-        Some(i) => Sv::from([&message[..i], &name, &message[i + usual_name.len()..]].concat()),
-        None => message.into(),
-    }
-}
-
-/// `ReadCSV($file, \%database, $missingValue, $delim)`: read a CSV file into a database
-/// with a hash of tags for each `SourceFile`, which has the names of the tags in the order
-/// of the file in "_ordered_keys_". Values which are the same as `missing` are undef.
+/// Read a CSV file into a database with a hash of tags for each `SourceFile`, which has the names of the tags in the order
+/// of the file in "_ordered_keys_". Values which are the same as `missing` are undefined.
 ///
 /// There are various flavours of CSV, but here we assume that only double quotes are
 /// escaped, and they are escaped by doubling them.
-///
-/// @perl Image::ExifTool::Import::ReadCSV
-pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Option<&[u8]>) -> Result<(), PStr> {
+pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Option<&[u8]>) -> Result<(), Str> {
     let delim = delim.unwrap_or(b",");
     // set input record separator by first newline found in the file
     // (safe because first line should contain only tag names)
@@ -107,7 +50,7 @@ pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Opt
     raf.seek(0, 0);
     let read_line = || raf.read_line_sep(newline);
 
-    let mut tags: Vec<PStr> = Vec::new();
+    let mut tags: Vec<Str> = Vec::new();
     let mut found = false;
     while let Some(line) = read_line() {
         let vals = split_csv(line, delim, &read_line);
@@ -125,15 +68,15 @@ pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Opt
                 continue;
             }
             // delete tag (set value to undef) if value is same as missing tag
-            let val = if missing == Some(&val[..]) { Sv::Undef } else { val.into() };
+            let val = if missing == Some(&val[..]) { Value::Undef } else { val.into() };
             info.insert(tag.clone(), val);
             keys.push(tag.into());
         }
-        info.insert("_ordered_keys_".into(), Sv::list(keys));
+        info.insert("_ordered_keys_".into(), Value::list(keys));
         // figure out the file name to use
         if let Some(file) = info.get(&b"SourceFile"[..]).filter(|f| f.truthy()) {
-            let file = file.to_pstr();
-            database.insert(file, Sv::hash(info));
+            let file = file.to_str();
+            database.insert(file, Value::hash(info));
             found = true;
         }
     }
@@ -141,7 +84,7 @@ pub fn read_csv(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, delim: Opt
 }
 
 /// Values of a row of a CSV file. More lines are read if there are newlines in quotes.
-fn split_csv(line: PStr, delim: &[u8], read_line: &dyn Fn() -> Option<PStr>) -> Vec<PStr> {
+fn split_csv(line: Str, delim: &[u8], read_line: &dyn Fn() -> Option<Str>) -> Vec<Str> {
     let mut vals = Vec::new();
     let mut toks = split(&line, delim).into_iter();
     while let Some(tok) = toks.next() {
@@ -178,10 +121,10 @@ fn split_csv(line: PStr, delim: &[u8], read_line: &dyn Fn() -> Option<PStr>) -> 
 }
 
 /// `split /\Q$delim/, $line`
-fn split(line: &[u8], delim: &[u8]) -> Vec<PStr> {
-    let mut toks: Vec<PStr> = Vec::new();
+fn split(line: &[u8], delim: &[u8]) -> Vec<Str> {
+    let mut toks: Vec<Str> = Vec::new();
     if delim.is_empty() {
-        return line.chunks(1).map(PStr::from).collect();
+        return line.chunks(1).map(Str::from).collect();
     }
     let mut start = 0;
     while let Some(i) = line[start..].windows(delim.len()).position(|w| w == delim) {
@@ -200,7 +143,7 @@ fn is_quote_closed(v: &[u8]) -> bool {
     quotes % 2 == 1
 }
 
-fn unescape_quotes(v: &[u8]) -> PStr {
+fn unescape_quotes(v: &[u8]) -> Str {
     let mut out = Vec::with_capacity(v.len());
     let mut it = v.iter().peekable();
     while let Some(&b) = it.next() {
@@ -213,8 +156,8 @@ fn unescape_quotes(v: &[u8]) -> PStr {
 }
 
 /// Check the first row of a CSV file, which has the names of the tags.
-fn csv_tags(vals: Vec<PStr>) -> Result<Vec<PStr>, PStr> {
-    let mut tags: Vec<PStr> = Vec::new();
+fn csv_tags(vals: Vec<Str>) -> Result<Vec<Str>, Str> {
+    let mut tags: Vec<Str> = Vec::new();
     for mut val in vals {
         // terminate at first blank tag name (eg. extra comma at end of line)
         if val.is_empty() {
@@ -246,9 +189,7 @@ fn is_space(b: u8) -> bool {
 }
 
 /// Convert unicode code point to UTF-8, or to the character set of the JSON file.
-///
-/// @perl Image::ExifTool::Import::ToUTF8
-fn to_utf8(c: u32) -> PStr {
+fn to_utf8(c: u32) -> Str {
     let charset = CHARSET.with_borrow(Option::clone).unwrap_or_else(|| {
         // (this is JSON in another kind of file, and no JSON file was read before: the result is two bytes)
         for (name, op) in [
@@ -268,18 +209,18 @@ fn to_utf8(c: u32) -> PStr {
 
 /// Object or array that is being read.
 enum Partial {
-    Hash(Hv, Vec<Sv>),
-    List(Vec<Sv>),
+    Hash(Hv, Vec<Value>),
+    List(Vec<Value>),
 }
 
-impl From<Partial> for Sv {
-    fn from(p: Partial) -> Sv {
+impl From<Partial> for Value {
+    fn from(p: Partial) -> Value {
         match p {
             Partial::Hash(mut h, keys) => {
-                h.insert("_ordered_keys_".into(), Sv::list(keys));
-                Sv::hash(h)
+                h.insert("_ordered_keys_".into(), Value::list(keys));
+                Value::hash(h)
             }
-            Partial::List(v) => Sv::list(v),
+            Partial::List(v) => Value::list(v),
         }
     }
 }
@@ -288,7 +229,7 @@ impl From<Partial> for Sv {
 struct Json<'a> {
     raf: Option<&'a Raf>,
     /// The part that was read from the file and is needed.
-    data: PStr,
+    data: Str,
     /// Position in this part. `None` after a search that found nothing.
     pos: Option<usize>,
 }
@@ -308,7 +249,7 @@ impl Json<'_> {
         let mut buff = raf.read(CHUNK);
         self.pos = None;
         if buff.is_empty() {
-            self.data = PStr::EMPTY;
+            self.data = Str::EMPTY;
             return false;
         }
         if pos < self.data.len() {
@@ -325,20 +266,17 @@ impl Json<'_> {
         true
     }
 
-    /// `ReadJSONObject($raf, $buffPt)`: JSON object (string, hash or array), or `None` on
+    /// `ReadJSONObject`: JSON object (string, hash or array), or `None` on
     /// EOF or empty object or array.
-    ///
-    /// @perl Image::ExifTool::Import::ReadJSONObject
-    fn read_object(&mut self, depth: usize) -> Option<Sv> {
+    fn read_object(&mut self, depth: usize) -> Option<Value> {
         if depth > MAX_DEPTH {
             return None;
         }
-        let _call = perl::enter("Image::ExifTool::Import::ReadJSONObject");
         let mut pos = Some(self.pos.unwrap_or(0));
         self.pos = pos;
         let (mut read_more, mut did_bom) = (false, false);
         let mut tok = None;
-        let mut key: Option<Sv> = None;
+        let mut key: Option<Value> = None;
         let mut partial = None;
         // (what was read is returned if the end of the file is missing)
         'tok: while let Some(start) = pos {
@@ -380,8 +318,8 @@ impl Json<'_> {
                         pos = self.pos;
                         let val = val?;
                         if let Partial::Hash(h, keys) = hash {
-                            h.insert(k.to_pstr(), val);
-                            keys.push(k.to_pstr().into());
+                            h.insert(k.to_str(), val);
+                            keys.push(k.to_str().into());
                         }
                         key = None;
                     }
@@ -446,7 +384,7 @@ impl Json<'_> {
                 }
             }
         }
-        partial.map(Sv::from)
+        partial.map(Value::from)
     }
 }
 
@@ -461,7 +399,7 @@ fn string_len(data: &[u8]) -> Option<usize> {
 }
 
 /// Unescape characters, and decode base64 (binary data) values.
-fn unescape_string(s: &[u8]) -> PStr {
+fn unescape_string(s: &[u8]) -> Str {
     let mut val = Vec::with_capacity(s.len());
     let mut rest = s;
     while let Some((&b, tail)) = rest.split_first() {
@@ -496,32 +434,30 @@ fn unescape_string(s: &[u8]) -> PStr {
         && val.len() % 4 == 3
         && rx!(r"^base64:[A-Za-z0-9+/]*={0,2}$").is_match(&val)
     {
-        require("Image::ExifTool::XMP");
+        require("XMP");
         return decode_base64(&val[7..]);
     }
     val.into()
 }
 
-/// `ReadJSONObject(undef, \$data)`: read a JSON object (string, hash or array) from memory.
+/// `ReadJSONObject`: read a JSON object (string, hash or array) from memory.
 /// `None` if it is invalid or empty. The order of the keys of a hash is in
 /// "_ordered_keys_".
-pub fn read_json_object(data: &PStr) -> Option<Sv> {
+pub fn read_json_object(data: &Str) -> Option<Value> {
     Json { raf: None, data: data.clone(), pos: None }.read_object(0)
 }
 
-/// `ReadJSON($file, \%database, $missingValue, $charset)`: read a JSON file into a database
+/// `ReadJSON`: read a JSON file into a database
 /// with a hash of tags for each `SourceFile` ("*" if there is none). Tags with the value
 /// `missing` are set to undef.
-///
-/// @perl Image::ExifTool::Import::ReadJSON
-pub fn read_json(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, charset: Option<&str>) -> Result<(), PStr> {
+pub fn read_json(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, charset: Option<&str>) -> Result<(), Str> {
     // initialize character set for converting "\uHHHH" chars
     let charset = charset.filter(|c| !c.is_empty()).unwrap_or("UTF8");
     CHARSET.set(Some(charset.into()));
-    let object = Json { raf: Some(raf), data: PStr::EMPTY, pos: None }.read_object(0).unwrap_or_default();
+    let object = Json { raf: Some(raf), data: Str::EMPTY, pos: None }.read_object(0).unwrap_or_default();
     let list = match &object {
-        Sv::Array(a) => a.borrow().clone(),
-        Sv::Hash(_) => vec![object],
+        Value::Array(a) => a.borrow().clone(),
+        Value::Hash(_) => vec![object],
         _ => {
             let is_binary = raf.seek(0, 0) && raf.read(64).contains(&0);
             let note = if is_binary { " (doesn't look like UTF-8)" } else { "" };
@@ -530,7 +466,7 @@ pub fn read_json(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, charset: 
     };
     let mut found = false;
     for info in list {
-        let Sv::Hash(hash) = &info else { continue };
+        let Value::Hash(hash) = &info else { continue };
         let mut hash = hash.borrow_mut();
         // fix "SourceFile" case, or assume '*' if SourceFile not specified
         if !hash.contains_key(&b"SourceFile"[..]) {
@@ -540,10 +476,10 @@ pub fn read_json(raf: &Raf, database: &mut Hv, missing: Option<&[u8]>, charset: 
         }
         if let Some(missing) = missing {
             for val in hash.values_mut().filter(|v| v.str_eq(missing)) {
-                *val = Sv::Undef;
+                *val = Value::Undef;
             }
         }
-        let file = hash.get(&b"SourceFile"[..]).map(Sv::to_pstr).unwrap_or_default();
+        let file = hash.get(&b"SourceFile"[..]).map(Value::to_str).unwrap_or_default();
         drop(hash);
         database.insert(file, info);
         found = true;

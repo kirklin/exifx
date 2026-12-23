@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Cities of the world: the nearest city for a position, and the position of a city. Port of
-//! `Geolocation.pm`.
+//! Cities of the world: the nearest city for a position, and the position of a city.
 //!
-//! The database is built in. Another version of `Geolocation.dat` is used if the GeoDir option
-//! names a directory that contains one. This directory may also have a file with alternate names
-//! (`AltNames.dat`, entries in the same order as in the database, each a list of names separated
-//! by newlines and terminated by a null byte) and translations (`GeoLang/LANG.pm`).
+//! The database is built in. Another version of `Geolocation.dat` is used if the GeoDir option names a directory that
+//! contains one. This directory may also have a file with alternate names (`AltNames.dat`, entries in the same order as in
+//! the database, each a list of names separated by newlines and terminated by a null byte) and the files with translations
+//! that are available for ExifTool (`GeoLang/LANG.pm`, a list of lines like `'name' => 'translation',`).
 //!
 //! The database is based on data from geonames.org (Creative Commons license). Its format:
 //!
@@ -39,37 +38,18 @@
 //! "\0\0\0\0\0"
 //! ```
 
+use crate::{rx, strf, tables};
 use crate::engine::files;
 use crate::engine::options::Options;
-use crate::engine::ExifTool;
-use crate::perl::num::{f64_to_uv, parse_num};
-use crate::perl::symtab::{self, Glob};
-use crate::perl::{eval, warn, EtPart, HashRef, PStr, Regex, Sv};
-use crate::{pdata, psprintf, rx};
+use crate::regex::Regex;
+use crate::value::{Str, Value};
+use crate::value::num::{f64_to_uv, parse_num};
+use crate::warnings::warn;
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-crate::subs! { "Image::ExifTool::Geolocation" =>
-    Val ReadDatabase = |_, a| Sv::bool(read_database(&arg(a, 0).to_pstr()));
-    Val ReadAltNames = |_, _| Sv::bool(read_alt_names());
-    Val SortDatabase = |_, a| Sv::from(i64::from(sort_database(&arg(a, 0).to_pstr())));
-    Val AddEntry = |_, a| Sv::from(i64::from(add_entry(a)));
-    List GetEntry = |_, a| match usize::try_from(arg(a, 0).to_int()) {
-        Ok(n) => get_entry(n, &arg(a, 1).to_pstr(), arg(a, 2).truthy()).map_or_else(Vec::new, Entry::into_list),
-        Err(_) => Vec::new(),
-    };
-    Val GetAltNames = |_, a| match usize::try_from(arg(a, 0).to_int()) {
-        Ok(n) => get_alt_names(n, arg(a, 1).truthy()).into(),
-        Err(_) => "".into(),
-    };
-    List Geolocate = |et, a| match geolocate(&arg(a, 0).to_pstr(), &SearchOptions::from_hash(et, &arg(a, 1))) {
-        Some(found) => found.into_list(),
-        None => Vec::new(),
-    };
-}
-
-fn arg(args: &[Sv], i: usize) -> Sv {
+fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).cloned().unwrap_or_default()
 }
 
@@ -87,7 +67,7 @@ const HEADER_LEN: usize = 13;
 /// List of names that are referred to by their number.
 #[derive(Default)]
 struct Names {
-    list: Vec<PStr>,
+    list: Vec<Str>,
     /// Numbers by lower-case name (made when first needed).
     index: FxHashMap<Vec<u8>, usize>,
 }
@@ -99,7 +79,7 @@ impl Names {
 
     /// Make the lookup, using part of the names only if a length is given.
     fn make_index(&mut self, len: Option<usize>) {
-        let key = |n: &PStr| n[..len.unwrap_or(n.len()).min(n.len())].to_ascii_lowercase();
+        let key = |n: &Str| n[..len.unwrap_or(n.len()).min(n.len())].to_ascii_lowercase();
         self.index = self.list.iter().enumerate().map(|(i, n)| (key(n), i)).collect();
     }
 
@@ -108,7 +88,7 @@ impl Names {
     }
 
     /// Add an entry, returning its number.
-    fn add(&mut self, key: &[u8], entry: PStr) -> usize {
+    fn add(&mut self, key: &[u8], entry: Str) -> usize {
         let n = self.list.len();
         self.list.push(entry);
         self.index.insert(key.to_ascii_lowercase(), n);
@@ -134,7 +114,7 @@ struct LastMatches {
     /// Arguments of this search.
     args: Option<Vec<u8>>,
     /// Numbers and population codes of the cities.
-    found: Vec<(usize, PStr)>,
+    found: Vec<(usize, Str)>,
     /// Numbers ordered by population.
     by_pop: Vec<usize>,
     /// Numbers ordered by latitude.
@@ -144,40 +124,41 @@ struct LastMatches {
 /// The contents of the database.
 #[derive(Default)]
 struct Database {
+    /// Name, version and size.
+    info: Option<Str>,
     /// The database has version 1.02, which has no list of feature codes.
     is_v102: bool,
     /// Number of cities in the file.
     num_cities: usize,
-    cities: Vec<PStr>,
+    cities: Vec<Str>,
     countries: Names,
     regions: Names,
     subregions: Names,
     time_zones: Names,
     feature_codes: Names,
     /// Names of the features by code.
-    feature_types: FxHashMap<PStr, PStr>,
+    feature_types: FxHashMap<Str, Str>,
     /// Numbers of the cities in the order given by `sorted_by`, if they have been sorted.
     sort_order: Vec<usize>,
     sorted_by: Order,
     /// Alternate names for each city.
-    alt_names: Vec<PStr>,
+    alt_names: Vec<Str>,
     last: LastMatches,
 }
 
 thread_local! {
     static DATABASE: RefCell<Database> = RefCell::default();
+    static IS_LOADED: Cell<bool> = const { Cell::new(false) };
+    /// The directory of the database, which is empty to use none. The built-in one is used if this isn't set.
+    static GEO_DIR: RefCell<Option<Str>> = const { RefCell::new(None) };
+    /// The directory of the alternate names, until they have been read.
+    static ALT_DIR: RefCell<Option<Str>> = const { RefCell::new(None) };
     /// Translated names for each language used so far (`None` if there are none).
-    static LANGUAGES: RefCell<FxHashMap<PStr, Option<HashRef>>> = RefCell::default();
+    static LANGUAGES: RefCell<FxHashMap<Str, Option<Translations>>> = RefCell::default();
 }
 
-/// The package variables of the module, which may also be set in a configuration file.
-///
-/// - `geoDir`: directory of the database, "" to use none
-/// - `altDir`: directory of `AltNames.dat`
-/// - `dbInfo`: name, version and size of the loaded database
-fn variable(name: &str) -> Rc<Glob> {
-    symtab::glob(format!("Image::ExifTool::Geolocation::{name}").as_bytes())
-}
+/// Translated names of places. See [`Entry::translate`] for the keys.
+type Translations = Rc<FxHashMap<Str, Str>>;
 
 /// Use the database, loading it first if necessary.
 fn with<R>(f: impl FnOnce(&mut Database) -> R) -> R {
@@ -185,53 +166,39 @@ fn with<R>(f: impl FnOnce(&mut Database) -> R) -> R {
     DATABASE.with_borrow_mut(f)
 }
 
-/// Load the database, unless this has been done (`require Image::ExifTool::Geolocation`).
+/// Load the database, unless this has been done.
 pub fn load() {
-    crate::engine::table::require("Image::ExifTool::Geolocation");
-}
-
-/// What the module does when it is loaded.
-pub(crate) fn on_load() {
-    let (geo_dir, alt_dir) = (variable("geoDir").get(), variable("altDir"));
-    // read the Geolocation database unless the directory is set to an empty string
-    if geo_dir.is_undef() || geo_dir.truthy() {
-        let path = [&geo_dir.to_pstr()[..], b"/Geolocation.dat"].concat().into();
-        if geo_dir.is_undef() || !read_database(&path) {
-            read_data(&PStr::from_static(BUILT_IN), b"Geolocation.dat");
-        }
+    if IS_LOADED.replace(true) {
+        return;
     }
-    if alt_dir.get().is_undef() && geo_dir.truthy() {
-        let path = [&geo_dir.to_pstr()[..], b"/AltNames.dat"].concat();
-        if files::path(&path).exists() {
-            alt_dir.set(geo_dir);
+    let Some(dir) = GEO_DIR.with_borrow(Option::clone) else {
+        read_data(&Str::from_static(BUILT_IN), b"Geolocation.dat");
+        return;
+    };
+    // read the database unless the directory is set to an empty string
+    if is_true(&dir) {
+        if !read_database(&[&dir[..], b"/Geolocation.dat"].concat().into()) {
+            read_data(&Str::from_static(BUILT_IN), b"Geolocation.dat");
         }
-    }
-    // add user-defined entries to the database
-    if let Some(cities) = symtab::find(b"Image::ExifTool::UserDefined::Geolocation") {
-        for city in cities.array().borrow().iter() {
-            if let Sv::Array(args) = city {
-                let result = DATABASE.with_borrow_mut(|db| db.add_entry(&args.borrow()));
-                result.unwrap_or_else(warn);
-            }
+        if files::path(&[&dir[..], b"/AltNames.dat"].concat()).exists() {
+            ALT_DIR.set(Some(dir));
         }
     }
 }
 
-/// `$geoDir`: directory of the geolocation database. This has no effect on the database after it
-/// has been loaded, but the translations are looked for in the new directory.
-pub fn set_geo_dir(dir: Sv) {
-    variable("geoDir").set(dir);
+/// Set the directory of the database. This has no effect on the database after it has been loaded, but the translations
+/// are looked for in the new directory. The built-in database is used if this is undefined.
+pub fn set_geo_dir(dir: &Value) {
+    GEO_DIR.set(dir.is_defined().then(|| dir.to_str()));
 }
 
-/// `$dbInfo`: name, version and size of the loaded database, or `None` if there is none.
-pub fn db_info() -> Option<PStr> {
-    load();
-    variable("dbInfo").get().defined().map(|v| v.to_pstr())
+/// Name, version and size of the loaded database, or `None` if there is none.
+pub fn db_info() -> Option<Str> {
+    with(|db| db.info.clone())
 }
 
-/// `ReadDatabase($file)`: load another database. Returns false after a warning if it can't be
-/// read.
-pub fn read_database(file: &PStr) -> bool {
+/// Load another database. Returns false after a warning if it can't be read.
+pub fn read_database(file: &Str) -> bool {
     match std::fs::read(files::path(file)) {
         Ok(data) => read_data(&data.into(), file),
         Err(_) => {
@@ -242,7 +209,7 @@ pub fn read_database(file: &PStr) -> bool {
 }
 
 /// Load a database from the contents of a file with this name.
-fn read_data(data: &PStr, file: &[u8]) -> bool {
+fn read_data(data: &Str, file: &[u8]) -> bool {
     DATABASE.with_borrow_mut(|db| db.read(data, file)).unwrap_or_else(|e| {
         warn(e);
         false
@@ -251,18 +218,18 @@ fn read_data(data: &PStr, file: &[u8]) -> bool {
 
 /// The lines of the database file.
 struct Lines<'a> {
-    data: &'a PStr,
+    data: &'a Str,
     pos: usize,
 }
 
 impl Lines<'_> {
     /// The next line, including the newline. `None` at the end of the file.
-    fn next(&mut self) -> Option<PStr> {
+    fn next(&mut self) -> Option<Str> {
         self.next_with(0)
     }
 
     /// The next line, which continues after a newline if this is within the first `min` bytes.
-    fn next_with(&mut self, min: usize) -> Option<PStr> {
+    fn next_with(&mut self, min: usize) -> Option<Str> {
         let rest = self.data.get(self.pos..).filter(|r| !r.is_empty())?;
         let from = min.min(rest.len());
         let len = rest[from..].iter().position(|&b| b == b'\n').map_or(rest.len(), |i| from + i + 1);
@@ -272,7 +239,7 @@ impl Lines<'_> {
 
     /// The entry of the next city, or the end of the section. (There may be newlines in the binary
     /// data.)
-    fn next_city(&mut self) -> Option<PStr> {
+    fn next_city(&mut self) -> Option<Str> {
         let start = self.pos;
         let line = self.next()?;
         if line.len() > HEADER_LEN || is_end(&line) {
@@ -300,7 +267,7 @@ fn is_end(line: &[u8]) -> bool {
     line.len() == 6 && line.windows(4).any(|w| w == [0; 4])
 }
 
-fn chomp(line: PStr) -> PStr {
+fn chomp(line: Str) -> Str {
     let len = line.strip_suffix(b"\n").map_or(line.len(), <[u8]>::len);
     line.slice(..len)
 }
@@ -313,7 +280,7 @@ fn trim(s: &[u8]) -> &[u8] {
     &s[start..end]
 }
 
-/// Is this string true in Perl?
+/// Is this text neither empty nor "0"?
 fn is_true(s: &[u8]) -> bool {
     !s.is_empty() && s != b"0"
 }
@@ -325,8 +292,8 @@ fn digit(c: Option<&u8>) -> u8 {
 
 /// Population as it is stored in the database: exponent and two digits ("N.Fe+0E"). These two
 /// bytes have the same order as the numbers.
-fn population_code(population: &Sv) -> [u8; 2] {
-    let s = psprintf!("%.1e", population.clone()); // format: "3.1e+04" or "3.1e+004"
+fn population_code(population: &Value) -> [u8; 2] {
+    let s = strf!("%.1e", population.clone()); // format: "3.1e+04" or "3.1e+004"
     [digit(s.last()) << 4 | digit(s.first()), digit(s.get(2)) << 4]
 }
 
@@ -362,16 +329,14 @@ struct Header {
 impl Database {
     /// Read the database from the contents of a file. Returns false if it isn't usable, or an
     /// error with the text of the warning.
-    ///
-    /// @perl Image::ExifTool::Geolocation::ReadDatabase
-    fn read(&mut self, data: &PStr, file: &[u8]) -> Result<bool, PStr> {
+    fn read(&mut self, data: &Str, file: &[u8]) -> Result<bool, Str> {
         // verify the header
         let mut lines = Lines { data, pos: 0 };
         let line = lines.next().unwrap_or_default();
         let Some(m) = rx!(r"^Geolocation(\d+\.\d+)\t(\d+)").captures(&line) else {
             return Err("Bad format Geolocation database\n".into());
         };
-        let (version, num) = (m.pstr(1), m.int(2));
+        let (version, num) = (m.str(1), m.int(2));
         self.is_v102 = version == "1.02";
         self.num_cities = num as usize;
         if !self.is_v102 && version != "1.03" {
@@ -382,7 +347,7 @@ impl Database {
         let Some(m) = rx!(r" (\d+) ").captures(&comment) else { return Ok(false) };
         let mut info = [file, b" v", &version].concat();
         info.extend_from_slice(format!(": {num} cities with population > {}", m.text(1)).as_bytes());
-        variable("dbInfo").set(PStr::from(info));
+        self.info = Some(info.into());
         self.alt_names.clear();
         // read city database
         self.cities.clear();
@@ -425,13 +390,13 @@ impl Database {
             self.feature_codes = names;
         } else {
             // hard-coded feature codes for v1.02 database
-            self.feature_codes.list = pdata!("@Geolocation.pm/defFeatureCodes").items().map(|n| n.to_pstr()).collect();
+            self.feature_codes.list = tables::geolocation::DEF_FEATURE_CODES.iter().map(|code| Str::from(*code)).collect();
         }
         true
     }
 
     /// Remember and remove the name of the feature after its code.
-    fn split_feature_code(&mut self, code: &mut PStr) {
+    fn split_feature_code(&mut self, code: &mut Str) {
         if let Some(i) = code.iter().position(|&b| b == b' ') {
             let name = code.slice(i + 1..);
             *code = code.slice(..i);
@@ -455,13 +420,10 @@ impl Database {
     }
 
     /// Clear last city matches cache.
-    ///
-    /// @perl Image::ExifTool::Geolocation::ClearLastMatches
     fn clear_last_matches(&mut self) {
         self.last = LastMatches::default();
     }
 
-    /// @perl Image::ExifTool::Geolocation::SortDatabase
     fn sort(&mut self, order: Order) {
         if order == self.sorted_by {
             return; // already sorted
@@ -487,7 +449,7 @@ impl Database {
     }
 }
 
-/// `SortDatabase($field)`: sort the database by "Latitude", "City" or "Country". Returns false
+/// `SortDatabase`: sort the database by "Latitude", "City" or "Country". Returns false
 /// for other fields.
 pub fn sort_database(field: &[u8]) -> bool {
     let order = match field {
@@ -505,24 +467,20 @@ pub fn sort_database(field: &[u8]) -> bool {
     true
 }
 
-/// `ReadAltNames()`: read the alternate names of the cities. Returns true if this was successful.
-/// (They are only read once: later calls return false.)
-///
-/// @perl Image::ExifTool::Geolocation::ReadAltNames
+/// Read the alternate names of the cities. Returns true if this was successful. (They are only read once: later calls
+/// return false.)
 pub fn read_alt_names() -> bool {
-    load();
-    let dir = variable("altDir").get();
-    let count = DATABASE.with_borrow(|db| db.num_cities);
-    if !dir.truthy() || count == 0 {
+    let count = with(|db| db.num_cities);
+    if count == 0 {
         return false;
     }
-    variable("altDir").set(Sv::Undef);
-    let file = [&dir.to_pstr()[..], b"/AltNames.dat"].concat();
+    let Some(dir) = ALT_DIR.take() else { return false };
+    let file = [&dir[..], b"/AltNames.dat"].concat();
     let Ok(data) = std::fs::read(files::path(&file)) else {
         warn([b"Error reading ", &file[..], b"\n"].concat());
         return false;
     };
-    let data = PStr::from(data);
+    let data = Str::from(data);
     let mut names = Vec::with_capacity(count);
     let mut pos = 0;
     while let Some(rest) = data.get(pos..).filter(|r| !r.is_empty()) {
@@ -545,12 +503,10 @@ pub fn read_alt_names() -> bool {
     ok
 }
 
-/// `AddEntry($city, $region, $subregion, $countryCode, $country, $timezone, $featureCode,
-/// $population, $lat, $lon, $altNames)`: add a city to the database. Returns false after a
-/// warning if there is a problem.
-///
-/// @perl Image::ExifTool::Geolocation::AddEntry
-pub fn add_entry(args: &[Sv]) -> bool {
+/// Add a city to the database. The values are the name of the city, the region, the subregion, the code of the country,
+/// the country, the time zone, the feature code, the population, the latitude, the longitude, and alternate names (separated
+/// by commas). Returns false after a warning if there is a problem.
+pub fn add_entry(args: &[Value]) -> bool {
     match with(|db| db.add_entry(args)) {
         Ok(()) => true,
         Err(e) => {
@@ -561,8 +517,8 @@ pub fn add_entry(args: &[Sv]) -> bool {
 }
 
 impl Database {
-    fn add_entry(&mut self, args: &[Sv]) -> Result<(), PStr> {
-        let text = |i: usize| arg(args, i).to_pstr();
+    fn add_entry(&mut self, args: &[Value]) -> Result<(), Str> {
+        let text = |i: usize| arg(args, i).to_str();
         let (city, region, subregion, country_code) = (text(0), text(1), text(2), text(3));
         let (country, time_zone, mut feature_code) = (text(4), text(5), text(6));
         if args.len() < 10 {
@@ -585,7 +541,7 @@ impl Database {
             self.subregions.make_index(None);
             self.time_zones.make_index(None);
         }
-        let country_entry = PStr::from([&country_code[..], &country].concat());
+        let country_entry = Str::from([&country_code[..], &country].concat());
         let country_num = match self.countries.find(&country_code) {
             Some(n) => {
                 if is_true(&country) {
@@ -597,9 +553,9 @@ impl Database {
             None => self.countries.add(&country_code, country_entry),
         };
         let max_subregion = if self.is_v102 { 0x7fff } else { 0xffff };
-        let number = |list: &mut Names, name: &PStr, max: usize, what: &str| match list.find(name) {
+        let number = |list: &mut Names, name: &Str, max: usize, what: &str| match list.find(name) {
             Some(n) => Ok(n),
-            None if list.list.len() > max => Err(PStr::from(format!("AddEntry: Too many {what}\n"))),
+            None if list.list.len() > max => Err(Str::from(format!("AddEntry: Too many {what}\n"))),
             None => Ok(list.add(name, name.clone())),
         };
         let mut time_zone = number(&mut self.time_zones, &time_zone, 0x1ff, "time zones")?;
@@ -632,7 +588,7 @@ impl Database {
                 names.push(b'\n');
                 names.extend_from_slice(&chomp(text(i)));
             }
-            self.alt_names.resize(self.cities.len(), PStr::EMPTY);
+            self.alt_names.resize(self.cities.len(), Str::EMPTY);
             self.alt_names[self.cities.len() - 1] = names.into();
         }
         self.sorted_by = Order::Unknown;
@@ -644,46 +600,44 @@ impl Database {
 /// Information about a city. (Names are missing if the database is damaged.)
 #[derive(Clone, Debug, Default)]
 pub struct Entry {
-    pub city: PStr,
-    pub region: Option<PStr>,
-    pub subregion: Option<PStr>,
-    pub country_code: PStr,
-    pub country: Option<PStr>,
-    pub time_zone: Option<PStr>,
-    pub feature_code: PStr,
+    pub city: Str,
+    pub region: Option<Str>,
+    pub subregion: Option<Str>,
+    pub country_code: Str,
+    pub country: Option<Str>,
+    pub time_zone: Option<Str>,
+    pub feature_code: Str,
     /// Population, rounded to two digits.
-    pub population: Sv,
+    pub population: Value,
     /// Latitude and longitude with 4 decimals.
-    pub latitude: PStr,
-    pub longitude: PStr,
+    pub latitude: Str,
+    pub longitude: Str,
     /// Name of the feature.
-    pub feature_type: Option<PStr>,
+    pub feature_type: Option<Str>,
 }
 
 impl Entry {
-    /// The values in the order they are returned by `GetEntry` in Perl.
-    pub fn into_list(self) -> Vec<Sv> {
-        let optional = |name: Option<PStr>| name.map_or(Sv::Undef, Sv::Str);
+    /// The values in the order of the fields.
+    pub fn into_list(self) -> Vec<Value> {
+        let optional = |name: Option<Str>| name.map_or(Value::Undef, Value::Str);
         vec![
-            Sv::Str(self.city),
+            Value::Str(self.city),
             optional(self.region),
             optional(self.subregion),
-            Sv::Str(self.country_code),
+            Value::Str(self.country_code),
             optional(self.country),
             optional(self.time_zone),
-            Sv::Str(self.feature_code),
+            Value::Str(self.feature_code),
             self.population,
-            Sv::Str(self.latitude),
-            Sv::Str(self.longitude),
+            Value::Str(self.latitude),
+            Value::Str(self.longitude),
             optional(self.feature_type),
         ]
     }
 }
 
-/// `GetEntry($num, $lang, $sorted)`: information about a city. The number is the position in the
-/// sorted database if `sorted` is set. `None` if it is too large.
-///
-/// @perl Image::ExifTool::Geolocation::GetEntry
+/// Information about a city. The number is the position in the sorted database if `sorted` is set. `None` if it is too
+/// large.
 pub fn get_entry(num: usize, lang: &[u8], sorted: bool) -> Option<Entry> {
     let mut entry = with(|db| db.entry(num, sorted))?;
     if is_true(lang) && lang != b"en" {
@@ -716,8 +670,8 @@ impl Database {
             country: country.map(|c| c.slice(2..)),
             time_zone: name(&self.time_zones, h.time_zone),
             population: parse_num(population.as_bytes()),
-            latitude: psprintf!("%.4f", (lat * 180) as f64 / UNITS - 90.0),
-            longitude: psprintf!("%.4f", (lon * 360) as f64 / UNITS - 180.0),
+            latitude: strf!("%.4f", (lat * 180) as f64 / UNITS - 90.0),
+            longitude: strf!("%.4f", (lon * 360) as f64 / UNITS - 180.0),
             feature_type: self.feature_types.get(&feature_code).cloned(),
             feature_code,
         })
@@ -731,9 +685,8 @@ impl Entry {
     /// - for a subregion: "CCRgn,Sub," and "Sub"
     /// - for a region: "CCRgn," and "Rgn"
     /// - for a country: "CC," and the country name
-    fn translate(&mut self, names: &HashRef) {
-        let names = names.borrow();
-        let find = |parts: &[&[u8]]| names.get(&parts.concat()[..]).filter(|v| v.truthy()).map(Sv::to_pstr);
+    fn translate(&mut self, names: &FxHashMap<Str, Str>) {
+        let find = |parts: &[&[u8]]| names.get(&parts.concat()[..]).filter(|v| v.truthy()).cloned();
         let (cc, city) = (&self.country_code[..], &self.city[..]);
         let [region, sub, country] =
             [&self.region, &self.subregion, &self.country].map(|name| name.as_deref().unwrap_or_default());
@@ -763,43 +716,44 @@ impl Entry {
 }
 
 /// The translations for a language, if there are any.
-fn translations(lang: &[u8]) -> Option<HashRef> {
+fn translations(lang: &[u8]) -> Option<Translations> {
     if let Some(names) = LANGUAGES.with_borrow(|l| l.get(lang).cloned()) {
         return names;
     }
-    let as_hash = |v: Sv| match v {
-        Sv::Hash(h) if !h.borrow().is_empty() => Some(h),
-        _ => None,
-    };
-    let mut names = None;
-    let dir = variable("geoDir").get();
-    if dir.is_defined() {
-        let file = [&dir.to_pstr()[..], b"/GeoLang/", lang, b".pm"].concat();
-        if let Ok(src) = std::fs::read(files::path(&file)) {
-            if eval::run_file(&mut ExifTool::new(), &String::from_utf8_lossy(&file), &src).is_ok_and(|v| v.truthy()) {
-                let name = format!("Image::ExifTool::GeoLang::{}::Translate", String::from_utf8_lossy(lang));
-                names = eval::package_hash(&name).and_then(as_hash);
-            }
-        }
-    }
-    // read user-defined language translations
-    let user = eval::package_hash("Image::ExifTool::Geolocation::geoLang");
-    if let Some(user) = user.and_then(as_hash).and_then(|h| h.borrow().get(lang).cloned()).and_then(as_hash) {
-        match &names {
-            // add user-defined entries to main lookup
-            Some(names) => names.borrow_mut().extend(user.borrow().iter().map(|(k, v)| (k.clone(), v.clone()))),
-            None => names = Some(user),
-        }
-    }
+    let file = GEO_DIR.with_borrow(|dir| dir.as_ref().map(|dir| [&dir[..], b"/GeoLang/", lang, b".pm"].concat()));
+    let source = file.and_then(|file| std::fs::read(files::path(&file)).ok());
+    let names = source.map(|source| source.split(|&b| b == b'\n').filter_map(translation).collect::<FxHashMap<_, _>>());
+    let names = names.filter(|names| !names.is_empty()).map(Rc::new);
     LANGUAGES.with_borrow_mut(|l| l.insert(lang.into(), names.clone()));
     names
 }
 
-/// `GetAltNames($num, $sorted)`: alternate names of a city, separated by commas. They must have
-/// been read with [`read_alt_names`].
-///
-/// @perl Image::ExifTool::Geolocation::GetAltNames
-pub fn get_alt_names(num: usize, sorted: bool) -> PStr {
+/// A line of a file with translations: `'name' => 'translation',`.
+fn translation(line: &[u8]) -> Option<(Str, Str)> {
+    let (name, rest) = quoted(line.trim_ascii_start())?;
+    let (text, _) = quoted(rest.trim_ascii_start().strip_prefix(b"=>")?.trim_ascii_start())?;
+    Some((name, text))
+}
+
+/// Read a text in single quotes. Returns the text and what comes after it. A quote or backslash inside of the text has a
+/// backslash in front of it.
+fn quoted(s: &[u8]) -> Option<(Str, &[u8])> {
+    let mut text = Vec::new();
+    let mut rest = s.strip_prefix(b"'")?;
+    loop {
+        rest = match rest {
+            [b'\'', rest @ ..] => return Some((text.into(), rest)),
+            [b'\\', c @ (b'\'' | b'\\'), rest @ ..] | [c, rest @ ..] => {
+                text.push(*c);
+                rest
+            }
+            [] => return None,
+        };
+    }
+}
+
+/// Alternate names of a city, separated by commas. They must have been read with [`read_alt_names`].
+pub fn get_alt_names(num: usize, sorted: bool) -> Str {
     with(|db| {
         let names = db.alt_names.get(if sorted { db.sorted(num) } else { num }).filter(|n| is_true(n));
         let names = names.cloned().unwrap_or_default();
@@ -811,14 +765,14 @@ pub fn get_alt_names(num: usize, sorted: bool) -> PStr {
 #[derive(Clone, Default)]
 pub struct SearchOptions {
     /// Minimum population of the cities.
-    pub min_pop: Sv,
+    pub min_pop: Value,
     /// Maximum distance in km when searching for the city at a position.
-    pub max_dist: Sv,
+    pub max_dist: Value,
     /// Feature codes of the cities to search for, separated by commas. These are excluded if
     /// the list starts with a dash.
-    pub features: Sv,
+    pub features: Value,
     /// Also search for alternate names, if they are available.
-    pub alt_names: Sv,
+    pub alt_names: Value,
 }
 
 impl From<&Options> for SearchOptions {
@@ -832,39 +786,13 @@ impl From<&Options> for SearchOptions {
     }
 }
 
-impl SearchOptions {
-    /// The options of ExifTool with these names in a hash. This is usually `$$self{OPTIONS}`.
-    fn from_hash(et: &ExifTool, h: &Sv) -> Self {
-        if let Sv::EtPart(EtPart::Options) = h {
-            return SearchOptions::from(&et.options);
-        }
-        SearchOptions {
-            min_pop: h.get("GeolocMinPop"),
-            max_dist: h.get("GeolocMaxDist"),
-            features: h.get("GeolocFeature"),
-            alt_names: h.get("GeolocAltNames"),
-        }
-    }
-}
-
 /// The cities that were found by [`geolocate`].
 #[derive(Clone, Debug)]
 pub struct Found {
     /// Their numbers.
     pub cities: Vec<usize>,
     /// Distance in km and bearing in degrees of each city, if a position was given.
-    pub distances: Option<Vec<(PStr, i64)>>,
-}
-
-impl Found {
-    /// The values returned in Perl: one or two references to lists.
-    fn into_list(self) -> Vec<Sv> {
-        let mut list = vec![Sv::list(self.cities.into_iter().map(|n| Sv::Int(n as i64)).collect())];
-        if let Some(d) = self.distances {
-            list.push(Sv::list(d.into_iter().map(|(km, b)| Sv::list(vec![Sv::Str(km), Sv::Int(b)])).collect()));
-        }
-        list
-    }
+    pub distances: Option<Vec<(Str, i64)>>,
 }
 
 /// Which name a regular expression is for.
@@ -898,7 +826,7 @@ struct Query {
     /// Number of cities to return.
     num: usize,
     /// The names and expressions, to recognize the same search.
-    names: Vec<PStr>,
+    names: Vec<Str>,
     /// Minimum population as in the database, if there is one.
     min_pop: Option<[u8; 2]>,
     /// The allowed feature codes, if there is a restriction.
@@ -906,12 +834,11 @@ struct Query {
     max_dist: Option<f64>,
 }
 
-/// `Geolocate($arg, $opts)`: find cities by position ("lat,lon") or by name
-/// ("city,region,country": the city comes first, the other names are optional and may be region,
-/// subregion, country code and country in any order). Regular expressions may be used for the
-/// names ("/expr/"), with a prefix (ci, re, sr, cc or co) to match only one kind of name. More
-/// arguments are "both", to use the position and the names, and "num=##", to return this number
-/// of nearby cities. Returns `None` after a warning if nothing was found.
+/// Find cities by position ("lat,lon") or by name ("city,region,country": the city comes first, the other names are
+/// optional and may be region, subregion, country code and country in any order). Regular expressions may be used for the
+/// names ("/expr/"), with a prefix (ci, re, sr, cc or co) to match only one kind of name. More arguments are "both", to use
+/// the position and the names, and "num=##", to return this number of nearby cities. Returns `None` after a warning if
+/// nothing was found.
 pub fn geolocate(arg: &[u8], opts: &SearchOptions) -> Option<Found> {
     let result = with(|db| {
         if db.cities.is_empty() {
@@ -949,10 +876,10 @@ impl Query {
 
     /// The result of the search by name depends on this.
     fn cache_key(&self, opts: &SearchOptions) -> Vec<u8> {
-        let pop = if self.min_pop.is_some() { psprintf!("%.1e", opts.min_pop.clone()) } else { PStr::EMPTY };
+        let pop = if self.min_pop.is_some() { strf!("%.1e", opts.min_pop.clone()) } else { Str::EMPTY };
         // (excluding a feature isn't distinguished from searching for it)
-        let features = opts.features.to_pstr();
-        let features = PStr::from(features.strip_prefix(b"-").unwrap_or(&features));
+        let features = opts.features.to_str();
+        let features = Str::from(features.strip_prefix(b"-").unwrap_or(&features));
         let mut key = self.names.clone();
         key.extend([pop, or_empty(&opts.max_dist), or_empty(&features.into())]);
         key.join(&b',')
@@ -960,14 +887,13 @@ impl Query {
 }
 
 /// `$val || ''`
-fn or_empty(v: &Sv) -> PStr {
-    if v.truthy() { v.to_pstr() } else { PStr::EMPTY }
+fn or_empty(v: &Value) -> Str {
+    if v.truthy() { v.to_str() } else { Str::EMPTY }
 }
 
-/// @perl Image::ExifTool::Geolocation::Geolocate
 impl Database {
     /// Process the arguments and options of the search.
-    fn parse_query(&self, arg: &[u8], opts: &SearchOptions) -> Result<Query, PStr> {
+    fn parse_query(&self, arg: &[u8], opts: &SearchOptions) -> Result<Query, Str> {
         let mut q = Query {
             city: None,
             exact: Vec::new(),
@@ -1056,7 +982,7 @@ impl Database {
     }
 
     /// Search for the cities.
-    fn search(&mut self, mut q: Query, opts: &SearchOptions) -> Result<Found, PStr> {
+    fn search(&mut self, mut q: Query, opts: &SearchOptions) -> Result<Found, Str> {
         // sort database by latitude if finding entry based on coordinates
         if q.coords.len() == 2 && (q.both || q.city.is_none()) {
             self.sort(Order::Latitude);
@@ -1098,7 +1024,7 @@ impl Database {
     }
 
     /// Find all cities that match the names. The result is in `last`.
-    fn find_names(&mut self, q: &Query, opts: &SearchOptions) -> Result<(), PStr> {
+    fn find_names(&mut self, q: &Query, opts: &SearchOptions) -> Result<(), Str> {
         let key = q.cache_key(opts);
         if self.last.args.as_ref() == Some(&key) {
             return Ok(()); // bypass search
@@ -1171,7 +1097,7 @@ impl Database {
 
     /// Find the cities that are nearest to the position, among those found by name if there was
     /// such a search.
-    fn find_nearest(&self, q: &Query) -> Result<Found, PStr> {
+    fn find_nearest(&self, q: &Query) -> Result<Found, Str> {
         let &[lat, lon] = &q.coords[..] else { return Err("No Geolocation database\n".into()) };
         let mut search = Nearest::new(q, lat, lon);
         // start from cached city matches if also using city information
@@ -1305,7 +1231,7 @@ impl<'a> Nearest<'a> {
         }
     }
 
-    fn finish(self) -> Result<Found, PStr> {
+    fn finish(self) -> Result<Found, Str> {
         let Some(last) = &self.last else {
             return Err("No suitable location in Geolocation database\n".into());
         };
@@ -1317,12 +1243,27 @@ impl<'a> Nearest<'a> {
     }
 
     /// Distance in km and bearing to a city.
-    fn distance(&self, to: &Near) -> (PStr, i64) {
-        let km = psprintf!("%.2f", 2.0 * EARTH_RADIUS * to.dist);
+    fn distance(&self, to: &Near) -> (Str, i64) {
+        let km = strf!("%.2f", 2.0 * EARTH_RADIUS * to.dist);
         let (d_lat, d_lon) = (to.lat - self.lat_rad, to.lon - self.lon_rad);
         let y = d_lon.sin() * d_lat.cos();
         let x = self.lat_rad.cos() * to.lat.sin() - self.lat_rad.sin() * to.lat.cos() * d_lon.cos();
         // convert from radians to integer degrees
         (km, (y.atan2(x) * 180.0 / PI + 360.5) as i64 % 360)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translations_are_read() {
+        let pair = |line: &str| translation(line.as_bytes()).map(|(name, text)| format!("{name}={text}"));
+        assert_eq!(pair("\t'DE,' => 'Deutschland',").as_deref(), Some("DE,=Deutschland"));
+        assert_eq!(pair(r"'L\'Aquila'=>'C:\\\'a'").as_deref(), Some(r"L'Aquila=C:\'a"));
+        for line in ["", "# Geolocation language translations for de", "%Translate = (", "'a' => 'b", "'a', 'b'", ");"] {
+            assert_eq!(pair(line), None, "{line}");
+        }
     }
 }
